@@ -9,12 +9,14 @@ import { pathToFileURL } from "node:url";
 import cameraModels from "../config/camera-models.json" with { type: "json" };
 import { localVisionOptions } from "../src/server/managed-vision.mjs";
 
-const release = "https://github.com/McFredward/TableTop-Beamer/releases/download/nemesis-edgecrafter-v1";
-const edge = cameraModels.models.find(model => model.id === "nemesis").checkpoints.find(item => item.backend === "onnx");
+const edgeCheckpoints = cameraModels.models.find(model => model.id === "nemesis").checkpoints
+  .filter(item => item.backend === "onnx");
+const edge = edgeCheckpoints.find(item => item.releaseTag);
+const release = `https://github.com/McFredward/TableTop-Beamer/releases/download/${edge.releaseTag}`;
 const files = [
   ["EdgeCrafter-LICENSE.md", "c4ef193229424252f99717c62af22eef637a768cd16139eb5b019934d8372795"],
-  ["EdgeCrafter-NOTICE.md", "07d4e91cf9a891836e5349242c539ee1b4c4f1267cf164239be68e171d01bbaa"],
-  ["nemesis-edgecrafter.onnx", edge.checkpointSha256],
+  ["EdgeCrafter-NOTICE.md", "fe45a7e9f51351fb0028946127473452c3541ceff19ba379ef588b36c2324412"],
+  [edge.fileName, edge.checkpointSha256],
 ];
 const uvVersion = "0.9.28";
 const uvArchives = {
@@ -198,10 +200,7 @@ async function provision(root) {
     UV_PYTHON_INSTALL_DIR: resolve(directory, "python") };
   let options = localVisionOptions({ root });
   if (!options.checkpointConfigured && (!options.modelId || options.modelId === "nemesis")) {
-    for (const [name, sha] of files) {
-      if (name === "nemesis-edgecrafter.onnx" && basename(options.checkpoint) === "nemesis-edgecrafter-18.onnx") continue;
-      await download(`${release}/${name}`, resolve(directory, name), sha);
-    }
+    for (const [name, sha] of files) await download(`${release}/${name}`, resolve(directory, name), sha);
     options = localVisionOptions({ root });
   }
   if (!existsSync(resolve(root, options.checkpoint)) || options.pythonConfigured) return;
@@ -231,18 +230,24 @@ async function provision(root) {
   const canUse = backend => probe(options.python, backend === "migraphx"
     ? "import onnxruntime, cv2, supervision, PIL, onnxruntime_ep_migraphx, _rocm_sdk_core"
     : `import onnxruntime as ort, cv2, supervision, PIL; assert "${modules[backend]}" in ort.get_available_providers()`);
-  const wanted = JSON.stringify([backends, packages, backends.includes("migraphx") ? amdRuntime : [], driver,
-    options.checkpoint, edge.checkpointSha256]);
+  const checkpoint = edgeCheckpoints.find(item => item.fileName === basename(options.checkpoint)) ?? edge;
+  const runtimeSettings = [backends, packages, backends.includes("migraphx") ? amdRuntime : [], driver];
+  const wanted = JSON.stringify([...runtimeSettings, options.checkpoint, checkpoint.checkpointSha256]);
   let prior;
   if (existsSync(stamp)) {
     try { prior = JSON.parse(readFileSync(stamp, "utf8")); } catch {}
   }
   if (prior?.wanted === wanted && backends.includes(prior.backend) && canUse(prior.backend)) return;
+  let sameRuntime = false;
+  try {
+    const previousSettings = JSON.parse(prior?.wanted ?? "[]").slice(0, runtimeSettings.length);
+    sameRuntime = JSON.stringify(previousSettings) === JSON.stringify(runtimeSettings);
+  } catch { /* Older or unreadable stamps start a fresh setup. */ }
 
   let discard = options.device === "auto" && backends.length === 1 && prior?.backend !== undefined && prior.backend !== "cpu";
   for (const backend of backends) {
     try {
-      if (discard || !canUse(backend) || (backend === "migraphx" && prior?.wanted !== wanted)) {
+      if (discard || !canUse(backend) || (backend === "migraphx" && !sameRuntime)) {
         console.log(`[vision] Installing the ${backend} detector runtime …`);
         command(await uv(), ["pip", "uninstall", "--python", options.python,
           "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml", "onnxruntime-ep-migraphx"], env);
@@ -255,7 +260,7 @@ async function provision(root) {
       if (process.platform === "linux" && backend !== "cpu") {
         console.log(`[vision] Checking ${backend} inference on the installed GPU …`);
         command(options.python, [resolve(root, "scripts/onnx_board_detector.py"),
-          resolve(root, options.checkpoint), backend, String(edge.inputSize)], env);
+          resolve(root, options.checkpoint), backend, String(checkpoint.inputSize)], env);
       }
       writeFileSync(stamp, JSON.stringify({ wanted, backend }), "utf8");
       return;

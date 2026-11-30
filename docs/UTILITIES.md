@@ -424,8 +424,10 @@ system supplies the GPU driver. AMD acceleration requires a
 [ROCm-supported GPU](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/inference/onnxruntime.html)
 and access to `/dev/kfd` and the GPU's render device.
 
-The first start downloads the model and runtime. The ROCm setup also installs
-kernels for the detected AMD architecture and compiles the model on the GPU.
+The first start downloads the 18-class model and runtime. After an update,
+the launcher fetches the new checkpoint if its SHA-256 differs or the file
+is missing. The ROCm setup also installs kernels for the detected AMD
+architecture and compiles the model on the GPU.
 Later starts reuse the downloads and compiled files. The launcher tests Linux
 GPU inference before selecting the runtime. The worker checks GPU inference
 at startup and can fall back to CPU. The launcher log and Camera Effects status
@@ -434,7 +436,7 @@ show setup errors and the active detector.
 EdgeCrafter's [model license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md)
 permits noncommercial use and redistribution under its terms. Keep the bundle's
 license and attribution with the model. The launchers fetch these files from
-the separate [model release](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v1).
+the separate [model release](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v2).
 
 An existing Python environment and a different checkpoint can be used through
 these overrides.

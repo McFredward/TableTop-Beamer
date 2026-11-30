@@ -10,6 +10,7 @@
           "name": "Nemesis (EdgeCrafter ECDet-M)",
           "variant": "ecdet-m",
           "backend": "onnx",
+          "fileName": "nemesis-edgecrafter.onnx",
           "inputSize": 704,
           "tileSize": 800,
           "checkpointSha256": "1bd2670beb78ad125a536c6830a6cdccc7029e0792be3541136f8f3c17132c8d"
@@ -18,6 +19,8 @@
           "name": "Nemesis (EdgeCrafter ECDet-M, 18 classes)",
           "variant": "ecdet-m",
           "backend": "onnx",
+          "fileName": "nemesis-edgecrafter-18.onnx",
+          "releaseTag": "nemesis-edgecrafter-v2",
           "inputSize": 704,
           "tileSize": 800,
           "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status"],
