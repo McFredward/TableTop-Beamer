@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, closeSync,
+import { accessSync, constants, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, closeSync,
   readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -31,21 +31,75 @@ const packages = {
   cuda: "onnxruntime-gpu[cuda,cudnn]==1.26.0",
   directml: "onnxruntime-directml==1.24.4",
 };
+const rocmVersion = "10.2.0";
+const amdPackages = [
+  "onnxruntime==1.29.0",
+  `onnxruntime-ep-migraphx==1.0.0+rocm${rocmVersion}`,
+  `migraphx-libs==2.19.0+rocm${rocmVersion}`,
+];
+const amdIndexes = ["onnxruntime/", "migraphx/", ""].flatMap(category => [
+  "--index", `https://stable.repo.amd.com/rocm/${category}whl-next/`,
+]);
+const amdArchitectures = new Set(["gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1102",
+  "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201"]);
 const modules = {
   cpu: "CPUExecutionProvider",
   cuda: "CUDAExecutionProvider",
   directml: "DmlExecutionProvider",
 };
 
-export function preferredBackends({ platform, arch, device, nvidiaDriver }) {
+export function preferredBackends({ platform, arch, device, nvidiaDriver, amdDevices = [] }) {
   if (device === "cpu") return ["cpu"];
   const windows = platform === "win32" && arch === "x64";
-  const cuda = arch === "x64" && (platform === "win32" || platform === "linux");
-  if (device === "cuda" || (device === "auto" && nvidiaDriver >= 570 && cuda)) {
-    return windows ? ["cuda", "directml", "cpu"] : cuda ? ["cuda", "cpu"] : ["cpu"];
+  const linux = platform === "linux" && arch === "x64";
+  if (device === "migraphx") return linux ? ["migraphx"] : ["cpu"];
+  if (device === "cuda") return windows || linux ? ["cuda"] : ["cpu"];
+  if (device === "auto") {
+    return [
+      ...((windows || linux) && nvidiaDriver >= 570 ? ["cuda"] : []),
+      ...(linux && amdDevices.length ? ["migraphx"] : []),
+      ...(windows ? ["directml"] : []),
+      "cpu",
+    ];
   }
-  if (windows) return ["directml", "cpu"];
+  if (device === "directml" && windows) return ["directml"];
   return ["cpu"];
+}
+
+export function amdArchitecture(properties) {
+  const version = Number(/^gfx_target_version (\d+)$/m.exec(properties)?.[1]);
+  if (!version) return null;
+  const major = Math.floor(version / 10000);
+  const minor = Math.floor(version / 100) % 100;
+  const stepping = version % 100;
+  const architecture = `gfx${major}${minor.toString(16)}${stepping.toString(16)}`;
+  return amdArchitectures.has(architecture) ? architecture : null;
+}
+
+function linuxAmdDevices() {
+  if (process.platform !== "linux" || process.arch !== "x64") return [];
+  const nodes = "/sys/class/kfd/kfd/topology/nodes";
+  let entries;
+  try {
+    accessSync("/dev/kfd", constants.R_OK | constants.W_OK);
+    entries = readdirSync(nodes);
+  } catch {
+    return [];
+  }
+  const targets = new Set();
+  for (const node of entries) {
+    try {
+      const properties = readFileSync(resolve(nodes, node, "properties"), "utf8");
+      const architecture = amdArchitecture(properties);
+      const renderNode = /^drm_render_minor (\d+)$/m.exec(properties)?.[1];
+      if (!architecture || !renderNode) continue;
+      accessSync(`/dev/dri/renderD${renderNode}`, constants.R_OK | constants.W_OK);
+      targets.add(architecture);
+    } catch {
+      // Some KFD topology nodes represent CPUs or GPUs inaccessible to this user.
+    }
+  }
+  return [...targets].sort();
 }
 
 function command(command, args, env) {
@@ -135,7 +189,7 @@ async function acquire(lock) {
 function nvidiaDriver() {
   const { status, stdout } = spawnSync("nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"],
     { windowsHide: true, encoding: "utf8", timeout: 3000 });
-  return status === 0 ? Number.parseInt(stdout, 10) : 0;
+  return status === 0 ? stdout.trim().split(/\s+/, 1)[0] : "0";
 }
 
 async function provision(root) {
@@ -164,37 +218,47 @@ async function provision(root) {
     return;
   }
 
+  const driver = ["auto", "cuda"].includes(options.device) ? nvidiaDriver() : "0";
+  const amdDevices = ["auto", "migraphx"].includes(options.device) ? linuxAmdDevices() : [];
   const backends = preferredBackends({ platform: process.platform, arch: process.arch,
-    device: options.device, nvidiaDriver: options.device === "auto" ? nvidiaDriver() : 0 });
+    device: options.device, nvidiaDriver: Number.parseInt(driver, 10), amdDevices });
+  const amdExtras = ["libraries", "devel", ...amdDevices.map(device => `device-${device}`)];
+  const amdRuntime = [...amdPackages, `rocm[${amdExtras.join(",")}]==${rocmVersion}`];
   const stamp = resolve(directory, "onnx-runtime.json");
-  const canUse = backend => probe(options.python,
-    `import onnxruntime as ort, cv2, supervision, PIL; assert "${modules[backend]}" in ort.get_available_providers()`);
-  const wanted = packages[backends[0]];
-  let installed = "";
+  const canUse = backend => probe(options.python, backend === "migraphx"
+    ? "import onnxruntime, cv2, supervision, PIL, onnxruntime_ep_migraphx, _rocm_sdk_core"
+    : `import onnxruntime as ort, cv2, supervision, PIL; assert "${modules[backend]}" in ort.get_available_providers()`);
+  const wanted = JSON.stringify([backends, packages, backends.includes("migraphx") ? amdRuntime : [], driver,
+    options.checkpoint, edge.checkpointSha256]);
+  let prior;
   if (existsSync(stamp)) {
-    try {
-      const prior = JSON.parse(readFileSync(stamp, "utf8"));
-      if (prior.wanted === wanted && backends.includes(prior.backend)) installed = prior.backend;
-    } catch {}
+    try { prior = JSON.parse(readFileSync(stamp, "utf8")); } catch {}
   }
-  if (installed && canUse(installed)) return;
+  if (prior?.wanted === wanted && backends.includes(prior.backend) && canUse(prior.backend)) return;
+
+  let discard = options.device === "auto" && backends.length === 1 && prior?.backend !== undefined && prior.backend !== "cpu";
   for (const backend of backends) {
-    if (canUse(backend)) {
-      writeFileSync(stamp, JSON.stringify({ wanted, backend }), "utf8");
-      return;
-    }
     try {
-      console.log(`[vision] Installing the ${backend} detector runtime …`);
-      command(await uv(), ["pip", "uninstall", "--python", options.python,
-        "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"], env);
-      const imaging = probe(options.python, "import cv2") ? [] : ["opencv-python-headless"];
-      command(await uv(), ["pip", "install", "--python", options.python,
-        packages[backend], "supervision==0.32.0", "Pillow", ...imaging], env);
-      if (!canUse(backend)) throw new Error(`The Python runtime has no ${modules[backend]}`);
+      if (discard || !canUse(backend) || (backend === "migraphx" && prior?.wanted !== wanted)) {
+        console.log(`[vision] Installing the ${backend} detector runtime …`);
+        command(await uv(), ["pip", "uninstall", "--python", options.python,
+          "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml", "onnxruntime-ep-migraphx"], env);
+        const imaging = probe(options.python, "import cv2") ? [] : ["opencv-python-headless"];
+        const runtime = backend === "migraphx" ? [...amdIndexes, ...amdRuntime] : [packages[backend]];
+        command(await uv(), ["pip", "install", "--python", options.python,
+          ...runtime, "supervision==0.32.0", "Pillow", ...imaging], env);
+        if (!canUse(backend)) throw new Error(`The Python runtime could not load ${backend}`);
+      }
+      if (process.platform === "linux" && backend !== "cpu") {
+        console.log(`[vision] Checking ${backend} inference on the installed GPU …`);
+        command(options.python, [resolve(root, "scripts/onnx_board_detector.py"),
+          resolve(root, options.checkpoint), backend, String(edge.inputSize)], env);
+      }
       writeFileSync(stamp, JSON.stringify({ wanted, backend }), "utf8");
       return;
     } catch (error) {
-      if (backend === "cpu") throw error;
+      if (backend === backends.at(-1)) throw error;
+      discard = true;
       console.warn(`[vision] ${backend} setup failed: ${error.message}. Trying another runtime.`);
     }
   }

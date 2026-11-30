@@ -76,7 +76,8 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
       if (status.phase !== phase || status.phase === "ready" || !hasCamera) {
         phase = status.phase;
         phaseSince = time;
-      } else if (time - phaseSince >= 120_000 && !child.killed) {
+      } else if (time - phaseSince >= (phase === "loading" && (device === "migraphx" || device === "auto")
+        ? 600_000 : 120_000) && !child.killed) {
         console.warn("[vision] Managed detector stopped making progress. Restarting it.");
         phaseSince = time;
         stopWorker(child);
@@ -95,7 +96,7 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
         retry("dependencies");
         return;
       }
-      if (!["auto", "cpu", "cuda", "directml", "coreml"].includes(device)) { retry("device"); return; }
+      if (!["auto", "cpu", "cuda", "migraphx", "directml", "coreml"].includes(device)) { retry("device"); return; }
       console.log(`[vision] Starting ${modelId} detector on ${device}.`);
       const worker = start(executable, [resolve(root, "scripts/stream_board_vision.py"), "--port", String(port),
         "--game", "--objects-only", "--checkpoint", weights, "--model-id", modelId, "--device", device, "--max-fps", "1",

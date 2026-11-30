@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createManagedVision, localVisionOptions } from "../src/server/managed-vision.mjs";
-import { preferredBackends } from "../scripts/install-vision.mjs";
+import { amdArchitecture, preferredBackends } from "../scripts/install-vision.mjs";
 
 test("the configured detector starts for its board and recovers from a process exit", () => {
   let time = 0;
@@ -98,4 +98,23 @@ test("automatic setup chooses GPU packages for the local platform and keeps a CP
   assert.deepEqual(preferredBackends({ ...options, platform: "win32", nvidiaDriver: 580 }), ["cuda", "directml", "cpu"]);
   assert.deepEqual(preferredBackends({ ...options, platform: "linux", arch: "arm64" }), ["cpu"]);
   assert.deepEqual(preferredBackends({ ...options, platform: "win32", device: "cpu", nvidiaDriver: 580 }), ["cpu"]);
+});
+
+test("Linux prefers working CUDA on a mixed GPU system and considers AMD before CPU", () => {
+  const options = { platform: "linux", arch: "x64", device: "auto", nvidiaDriver: 0, amdDevices: ["gfx1100"] };
+  assert.deepEqual(preferredBackends(options), ["migraphx", "cpu"]);
+  assert.deepEqual(preferredBackends({ ...options, nvidiaDriver: 580 }), ["cuda", "migraphx", "cpu"]);
+  assert.deepEqual(preferredBackends({ ...options, nvidiaDriver: 550 }), ["migraphx", "cpu"]);
+  assert.deepEqual(preferredBackends({ ...options, nvidiaDriver: 580, device: "cpu" }), ["cpu"]);
+  assert.deepEqual(preferredBackends({ ...options, nvidiaDriver: 580, device: "migraphx" }), ["migraphx"]);
+  assert.deepEqual(preferredBackends({ ...options, arch: "arm64" }), ["cpu"]);
+});
+
+test("KFD target versions select only compatible AMD kernel packages", () => {
+  assert.equal(amdArchitecture("drm_render_minor 128\ngfx_target_version 110000\n"), "gfx1100");
+  assert.equal(amdArchitecture("gfx_target_version 90010\n"), "gfx90a");
+  assert.equal(amdArchitecture("gfx_target_version 110503\n"), "gfx1153");
+  assert.equal(amdArchitecture("gfx_target_version 0\n"), null);
+  assert.equal(amdArchitecture("gfx_target_version 80003\n"), null);
+  assert.equal(amdArchitecture(""), null);
 });

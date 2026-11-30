@@ -416,13 +416,20 @@ under the `nemesis` ID for both Nemesis boards. Game observation shows its
 count larvae. EdgeCrafter uses 800-pixel tiles by default. Set `tileSize` to
 800 in local settings if you previously saved a larger size for RF-DETR.
 
-With automatic device selection, supported NVIDIA drivers on Windows or Linux
-use CUDA. Windows systems can also use DirectML for compatible GPUs. The
-worker checks the inference results and uses CPU if acceleration is unavailable
-or produces inconsistent results. GPU drivers come
-from the operating system. The first launch can take longer while the model
-and runtime download. Later starts reuse them. The launcher log and Camera
-Effects status show setup errors and the active detector.
+With automatic device selection, Linux x86-64 tries CUDA for a supported NVIDIA
+GPU, then ROCm/MIGraphX for a supported AMD GPU, then CPU. One GPU runs the
+detector at a time. Windows x86-64 tries CUDA, then DirectML, then CPU.
+TT-Beamer installs the selected inference libraries locally. The operating
+system supplies the GPU driver. AMD acceleration requires a
+[ROCm-supported GPU](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/inference/onnxruntime.html)
+and access to `/dev/kfd` and the GPU's render device.
+
+The first start downloads the model and runtime. The ROCm setup also installs
+kernels for the detected AMD architecture and compiles the model on the GPU.
+Later starts reuse the downloads and compiled files. The launcher tests Linux
+GPU inference before selecting the runtime. The worker checks GPU inference
+at startup and can fall back to CPU. The launcher log and Camera Effects status
+show setup errors and the active detector.
 
 EdgeCrafter's [model license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md)
 permits noncommercial use and redistribution under its terms. Keep the bundle's
@@ -440,8 +447,9 @@ $env:TT_BEAMER_VISION_CHECKPOINT = (Resolve-Path 'path\to\checkpoint_best_ema.pt
 
 The managed worker defaults to the `nemesis` model ID and up to one analyzed
 frame per second. `TT_BEAMER_VISION_AUTOSTART=0` disables setup and managed startup.
-`TT_BEAMER_VISION_MODEL_ID` selects another binding ID. `TT_BEAMER_VISION_DEVICE=cpu`
-forces CPU inference. A custom Python path uses that environment's installed
+`TT_BEAMER_VISION_MODEL_ID` selects another binding ID. Set
+`TT_BEAMER_VISION_DEVICE` to `cpu`, `cuda` or `migraphx` to request one of those
+backends explicitly. A custom Python path uses that environment's installed
 runtime. `TT_BEAMER_VISION_ROI` and `TT_BEAMER_VISION_TILE_SIZE` use the
 same syntax as `--roi` and `--tile-size`. To keep local settings across launches,
 save a JSON object in `.vision/settings.json` with the keys

@@ -411,7 +411,7 @@ def main():
     parser.add_argument("--game", action="store_true", help="Publish checkpoint classes to Game observation")
     parser.add_argument("--objects-only", action="store_true", help="Skip the separately rendered JPEG preview in game mode")
     parser.add_argument("--model-id", help="Stable name used by animation bindings. Defaults to the registered ID or a checkpoint hash.")
-    parser.add_argument("--device", choices=("auto", "cuda", "directml", "coreml", "cpu"), default="auto")
+    parser.add_argument("--device", choices=("auto", "cuda", "migraphx", "directml", "coreml", "cpu"), default="auto")
     parser.add_argument("--threshold", type=float, default=0.45)
     parser.add_argument("--max-fps", type=float, default=3)
     parser.add_argument("--roi", type=parse_roi, help="Optional crop x,y,width,height in raw camera pixels")
