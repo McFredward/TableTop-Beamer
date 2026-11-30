@@ -146,7 +146,8 @@
   function hydrateRunningAnimationStartTimestamps(runningAnimations) {
     return (Array.isArray(runningAnimations) ? runningAnimations : []).map((animation) => {
       const startedAtEpochMs = ctx.getAnimationStartedAtEpochMs(animation);
-      const ageMs = Math.max(0, Date.now() - startedAtEpochMs);
+      const currentAge = Date.now() - startedAtEpochMs;
+      const ageMs = animation.cameraEventInstance ? currentAge : Math.max(0, currentAge);
       const normalizedClusterMemberRoomIds = animation?.scope === "cluster"
         ? (() => {
           const directRoomIds = Array.isArray(animation.memberRoomIds)

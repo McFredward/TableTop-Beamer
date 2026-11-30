@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
 
 const zone = (id, x) => ({ id, polygon: [
@@ -131,4 +132,14 @@ test("the model count rule uses stable distinct boxes and the configured thresho
   assert.deepEqual(replay.readings([...markers.slice(0, 8), markers[0]]), []);
   assert.deepEqual(replay.readings(markers, 2), []);
   assert.equal(replay.readings(markers, 1)[0].animationId, "destruction");
+});
+
+test("the render client preserves the future start of a delayed camera event", () => {
+  const window = {};
+  const source = readFileSync(new URL("../src/app/runtime/live-sync/runtime-live-sync-helpers.js", import.meta.url), "utf8");
+  runInNewContext(source, { window, Date: { now: () => 25_000 }, performance: { now: () => 500 } });
+  const helpers = window.TT_BEAMER_RUNTIME_LIVE_SYNC_HELPERS;
+  helpers.init({ getAnimationStartedAtEpochMs: animation => animation.startedAtEpochMs });
+  const [delayed] = helpers.hydrateRunningAnimationStartTimestamps([{ cameraEventInstance: true, startedAtEpochMs: 35_000 }]);
+  assert.equal(delayed.startedAt, 10_500);
 });
