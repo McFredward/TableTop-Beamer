@@ -1,4 +1,5 @@
 import { jpegDimensions } from "./output-camera-upload.mjs";
+import cameraModelPresets from "../../config/camera-models.json" with { type: "json" };
 
 const MAX_PREVIEW_BYTES = 3 * 1024 * 1024;
 const MAX_ANNOTATION_AGE_MS = 6000;
@@ -12,9 +13,11 @@ const MODEL_RESULT_GAP_MS = 9_000;
 const MODEL_ERROR_MS = 300_000;
 const modelPhases = new Set(["starting", "loading", "preparing", "waiting-camera", "inference", "running", "reconnecting", "error", "stopped"]);
 const modelErrors = new Set(["checkpoint", "dependencies", "device", "frame-size", "server", "worker"]);
-const visionVariants = /^(seg-nano|seg-large|seg-2xlarge|large)$/;
+const visionVariants = /^(seg-nano|seg-large|seg-2xlarge|large|ecdet-m)$/;
 const visionWeights = /^(pretrained|checkpoint)$/;
 const visionDevices = /^(cpu|cuda)$/;
+const modelEffectAliases = new Map(cameraModelPresets.models.filter(model => model.effectAliases)
+  .map(model => [model.id, model.effectAliases]));
 
 function validContours(contours) {
   return Array.isArray(contours) && contours.length <= 2 && contours.every(polygon =>
@@ -163,7 +166,12 @@ export function createCameraVision(cameraInput, now = Date.now) {
               item.reclassifiedFrom.kind === item.kind || !rect(item.reclassifiedFrom.box))))) return 400;
       const feed = previewOnly ? previewFrames : objectFrames.get(modelId) ?? new Map();
       if (!isFreshFrame(frameId) || feed.has(frameId)) return 409;
+      const aliases = Object.entries(modelEffectAliases.get(modelId) ?? {}).flatMap(([kind, alternatives]) => {
+        const available = alternatives.filter(alternative => classes.includes(alternative));
+        return classes.includes(kind) && available.length ? [[kind, available]] : [];
+      });
       const result = { frameId, classes, coverage, ...(payload.modelId ? { modelId, modelName } : {}),
+        ...(!previewOnly && aliases.length && { effectAliases: Object.fromEntries(aliases) }),
         ...(info && { preview: { variant: info.variant, weights: info.weights, device: info.device, elapsed: info.elapsed } }),
         objects: objects.map(({ kind, confidence, box, anchor, reclassifiedFrom, contours, markerVerified }) => ({ kind, confidence, box, anchor,
           ...(contours && { contours }),

@@ -5,7 +5,7 @@ function overlapArea([x, y, w, h], [a, b, c, d]) {
     Math.max(0, Math.min(y + h, b + d) - Math.max(y, b));
 }
 
-const COUNT_OCCLUDERS = new Set(["alien", "character", "dice", "hand", "door", "corpse"]);
+const COUNT_OCCLUDERS = new Set(["alien", "character", "larva", "dice", "hand", "door", "corpse"]);
 const COUNT_CLEAR_CONFIRMATION = { frames: 4, duration: 1600 };
 
 function countBoxMatches(a, b) {
@@ -31,8 +31,9 @@ export function followDetectedCount(className, confidence) {
       readings = 0;
     }
     const boxes = [];
+    const aliases = frame.effectAliases?.[className] ?? [];
     for (const { kind, confidence: score, box } of frame.objects) {
-      if (kind !== className || score < confidence) continue;
+      if ((kind !== className && !aliases.includes(kind)) || score < confidence) continue;
       if (!boxes.some(other => countBoxMatches(box, other))) boxes.push(box);
     }
     const count = boxes.length;

@@ -4822,7 +4822,7 @@ const server = createServer(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       const models = new Map(cameraModelPresets.models.map(({ id, name, classes }) => [id, { id, name, classes }]));
       for (const model of cameraVision.models()) {
-        models.set(model.id, { ...model, name: models.get(model.id)?.name ?? model.name });
+        models.set(model.id, model);
       }
       sendJson(res, 200, { models: [...models.values()] });
       return;
@@ -4847,7 +4847,7 @@ const server = createServer(async (req, res) => {
       const ids = new Set([...cameraAutomation.modelIds(liveSessionState.snapshot.selectedBoard), ...managedVision.modelIds]);
       const modelProgress = [...ids].map(id => {
         const report = cameraVision.modelStatus(id);
-        return { ...report, id, name: cameraModelPresets.models.find(model => model.id === id)?.name ?? report.name ?? id,
+        return { ...report, id, name: report.name ?? cameraModelPresets.models.find(model => model.id === id)?.name ?? id,
           managed: managedVision.manages(id) };
       });
       sendJson(res, 200, { ...state, modelProgress });

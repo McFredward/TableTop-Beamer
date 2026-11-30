@@ -18,16 +18,23 @@ function Initialize-VisionRuntime {
 
   $checkpoint = $env:TT_BEAMER_VISION_CHECKPOINT
   if (-not $checkpoint -and $settings.checkpoint -is [string]) { $checkpoint = $settings.checkpoint }
-  if (-not $checkpoint) { $checkpoint = '.vision\nemesis.pth' }
+  if (-not $checkpoint) {
+    $edgeCrafter = Join-Path $directory 'nemesis-edgecrafter.onnx'
+    $checkpoint = if (Test-Path -LiteralPath $edgeCrafter -PathType Leaf) { $edgeCrafter } else { '.vision\nemesis.pth' }
+  }
   if (-not [IO.Path]::IsPathRooted($checkpoint)) { $checkpoint = Join-Path $Root $checkpoint }
   if (-not (Test-Path -LiteralPath $checkpoint -PathType Leaf)) {
     Write-Host "[vision] Trained checkpoint missing: $checkpoint"
     return
   }
-  $marker = Join-Path $runtime '.ttb-runtime-v1'
+  $onnx = [IO.Path]::GetExtension($checkpoint) -eq '.onnx'
+  $device = if ($env:TT_BEAMER_VISION_DEVICE) { $env:TT_BEAMER_VISION_DEVICE } else { $settings.device }
+  $cuda = $onnx -and $device -eq 'cuda'
+  $markerName = if ($cuda) { '.ttb-onnx-cuda-v1' } elseif ($onnx) { '.ttb-onnx-cpu-v1' } else { '.ttb-runtime-v1' }
+  $marker = Join-Path $runtime $markerName
   if ((Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $marker)) { return }
   if ($DryRun) {
-    Write-Host "[vision] [dry-run] Would check or install the local CPU detector environment."
+    Write-Host "[vision] [dry-run] Would check or install the local detector environment."
     return
   }
 
@@ -40,13 +47,7 @@ function Initialize-VisionRuntime {
     return
   }
   try {
-    if (Test-Path -LiteralPath $python) {
-      & $python -c 'import importlib.util as u, sys; sys.exit(not all(u.find_spec(m) for m in ("torch", "torchvision", "rfdetr", "supervision")))' 2>$null
-      if ($LASTEXITCODE -eq 0) {
-        New-Item -ItemType File -Force -Path $marker | Out-Null
-        return
-      }
-    } else {
+    if (-not (Test-Path -LiteralPath $python)) {
       $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
       if ($launcher) {
         & $launcher.Source -3 -m venv $runtime
@@ -61,11 +62,31 @@ function Initialize-VisionRuntime {
       if ($LASTEXITCODE -ne 0) { throw 'Creating the Python environment failed.' }
     }
 
-    Write-Host "[vision] Installing the local CPU detector environment (first start only) ..."
-    & $python -m pip --disable-pip-version-check install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cpu
-    if ($LASTEXITCODE -ne 0) { throw 'Installing PyTorch failed.' }
-    & $python -m pip --disable-pip-version-check install rfdetr==1.12.1 supervision==0.32.0
-    if ($LASTEXITCODE -ne 0) { throw 'Installing RF-DETR failed.' }
+    if ($onnx) {
+      $probe = 'import onnxruntime as ort, supervision, PIL'
+      if ($cuda) { $probe += "; assert 'CUDAExecutionProvider' in ort.get_available_providers()" }
+      & $python -c $probe 2>$null
+      if ($LASTEXITCODE -ne 0) {
+        Write-Host "[vision] Installing ONNX Runtime for the board detector (first start only) ..."
+        $package = if ($cuda) { 'onnxruntime-gpu[cuda,cudnn]==1.26.0' } else { 'onnxruntime==1.26.0' }
+        if ($cuda) {
+          # The CPU and GPU wheels install the same Python module.
+          & $python -m pip --disable-pip-version-check uninstall -y onnxruntime 2>$null
+          if ($LASTEXITCODE -ne 0) { throw 'Replacing the CPU ONNX Runtime failed.' }
+        }
+        & $python -m pip --disable-pip-version-check install $package supervision==0.32.0 Pillow
+        if ($LASTEXITCODE -ne 0) { throw 'Installing ONNX Runtime failed.' }
+      }
+    } else {
+      & $python -c 'import importlib.util as u, sys; sys.exit(not all(u.find_spec(m) for m in ("torch", "torchvision", "rfdetr", "supervision")))' 2>$null
+      if ($LASTEXITCODE -ne 0) {
+        Write-Host "[vision] Installing the local CPU detector environment (first start only) ..."
+        & $python -m pip --disable-pip-version-check install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cpu
+        if ($LASTEXITCODE -ne 0) { throw 'Installing PyTorch failed.' }
+        & $python -m pip --disable-pip-version-check install rfdetr==1.12.1 supervision==0.32.0
+        if ($LASTEXITCODE -ne 0) { throw 'Installing RF-DETR failed.' }
+      }
+    }
     New-Item -ItemType File -Force -Path $marker | Out-Null
   } catch {
     Write-Warning "[vision] $($_.Exception.Message) TT-Beamer will still start."

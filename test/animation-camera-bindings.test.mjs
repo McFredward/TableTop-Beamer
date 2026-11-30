@@ -75,6 +75,26 @@ test("an animation can publish its sound on a confirmed board-wide increase", ()
   assert(!read([item]).some(action => action.action === "announce"));
 });
 
+test("a native larva can activate the same room alarm and count rule as an alien", () => {
+  const board = makeBoard();
+  const alarm = board.roomFx.animations[0];
+  alarm.cameraTrigger = { modelId: "nemesis", className: "alien", minConfidence: 0.62, soundRule: "count-increase" };
+  alarm.soundAssetRef = "/resources/sounds/alert.mp3";
+  const controller = createAnimationCameraBindings(board, { at: point => point }, 1, 1);
+  let sequence = 0;
+  const read = objects => controller.observe("nemesis", {
+    frameId: `${1795740000000 + sequence * 650}-1-${++sequence}`, classes: ["alien", "larva"],
+    effectAliases: { alien: ["larva"] }, coverage: [0, 0, 1, 1], objects,
+  }).actions.map(action => action.action);
+  const larva = { ...item, kind: "larva", confidence: 0.98 };
+  assert.deepEqual(read([]), []);
+  assert.deepEqual(read([]), []);
+  assert.deepEqual(read([larva]), ["start"]);
+  assert.deepEqual(read([larva]), []);
+  assert.deepEqual(read([larva]), ["announce"]);
+  assert.equal(larva.kind, "larva");
+});
+
 test("a confirmed room stop rearms its announcement even while another alien is occluded", () => {
   const board = makeBoard();
   board.roomCatalog = [...roomCatalog, { id: "other-room", name: "021",

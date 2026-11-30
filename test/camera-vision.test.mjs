@@ -117,6 +117,18 @@ test("separate detectors can report arbitrary trained classes on the same frame"
   ]);
 });
 
+test("EdgeCrafter readings retain the native larva label and carry the registered alarm alias", () => {
+  const source = cameraFrame(1);
+  const vision = createCameraVision({ latestFrame: () => source });
+  const larva = { kind: "larva", confidence: 0.97, box: [0.1, 0.2, 0.05, 0.05], anchor: [0.13, 0.23] };
+  const reading = { modelId: "nemesis", frameId: cameraFrameId(source), classes: ["alien", "larva"],
+    objects: [larva], coverage: [0, 0, 1, 1],
+    preview: { variant: "ecdet-m", weights: "checkpoint", device: "cuda", elapsed: 150 } };
+  assert.equal(vision.publishObjects(reading), 204);
+  assert.deepEqual(vision.objectsFor().effectAliases, { alien: ["larva"] });
+  assert.deepEqual(vision.objectsFor().objects, [larva]);
+});
+
 test("model progress tracks real startup and requires a fresh result to show ready", () => {
   let now = Date.parse(receivedAt);
   const source = cameraFrame(1);

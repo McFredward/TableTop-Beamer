@@ -387,8 +387,8 @@ dropdown, then set the minimum confidence. The editor lists registered
 checkpoints and detectors currently publishing results. Select **Apply** to save
 the binding with the animation. Select **None** to remove the binding.
 
-Start the worker with `--game --checkpoint path/to/weights.pth`. Registered
-checkpoints supply their model ID and RF-DETR variant. For custom checkpoints,
+Start the worker with `--game --checkpoint path/to/weights`. Registered
+checkpoints supply their model ID and detector format. For custom RF-DETR checkpoints,
 use `--model-id my-detector` to give the worker a stable ID of your choice.
 
 Nemesis A and B already pair the Nemesis detector with Fire,
@@ -406,13 +406,26 @@ fresh result. The local Fire and track checks can already show bounding boxes
 while the trained detector is offline. An independently launched detector
 automatically reconnects to TT-Beamer after a server restart.
 
-The launchers start the installed detector along with the server, before
-the dashboard or camera connects. Put the trained Nemesis checkpoint in
-`.vision/nemesis.pth` once. On Windows, `start.bat` prepares the local CPU
-environment in `.vision/venv` when Python is installed. On Linux, provide
-the Python environment with the vision dependencies at `.vision/venv`
-or set its executable explicitly. An unavailable detector appears in
-the launcher log and Camera Effects status while the server continues to run.
+### Install the Nemesis detector
+
+Extract the EdgeCrafter model bundle into `.vision/`. It contains
+`nemesis-edgecrafter.onnx`, its license and attribution. This model runs locally
+under the `nemesis` ID for both Nemesis boards. Game observation shows its
+15 classes, including Larva. The existing Alien alarm and arrival sound also
+count larvae. EdgeCrafter uses 800-pixel tiles by default. Set `tileSize` to
+800 in local settings if you previously saved a larger size for RF-DETR.
+
+The launchers prefer the installed EdgeCrafter model and use `.vision/nemesis.pth`
+when only the RF-DETR checkpoint is installed. On Windows, `start.bat`
+prepares the dependencies in `.vision/venv` when Python is installed.
+On Linux or with a custom Python environment, install `onnxruntime==1.26.0`
+and `supervision==0.32.0` for EdgeCrafter. A CUDA 12.8 and cuDNN 9 environment
+can use `onnxruntime-gpu==1.26.0` in place of `onnxruntime`, with the worker
+device set to `cuda`. The launcher log and Camera Effects status show setup errors.
+
+EdgeCrafter's [model license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md)
+permits noncommercial use and redistribution under its terms. Keep the bundle's
+license and attribution with the model.
 
 An existing Python environment and a different checkpoint can be used through
 these overrides.

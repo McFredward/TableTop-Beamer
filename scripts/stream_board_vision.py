@@ -1,4 +1,4 @@
-"""Run local RF-DETR inference on the latest TT-Beamer camera frames."""
+"""Run a local detector on the latest TT-Beamer camera frames."""
 
 import argparse
 import hashlib
@@ -28,9 +28,11 @@ def identify_checkpoint(checkpoint, model_id=None):
     with checkpoint.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     presets = json.loads((Path(__file__).resolve().parents[1] / "config" / "camera-models.json").read_text(encoding="utf-8"))
-    preset = next((entry for entry in presets["models"] if entry["checkpointSha256"] == digest), {})
-    identity = {"modelId": model_id or preset.get("id", "checkpoint-" + digest[:20]),
-                "modelName": model_id or preset.get("name", checkpoint.stem[:120])}
+    preset = next(({**entry, **variant} for entry in presets["models"]
+                   for variant in entry.get("checkpoints", [entry]) if variant["checkpointSha256"] == digest), {})
+    stable_id = model_id or preset.get("id", "checkpoint-" + digest[:20])
+    identity = {"modelId": stable_id, "modelName": preset.get("name") if stable_id == preset.get("id")
+                else model_id or checkpoint.stem[:120]}
     return identity, preset
 
 
@@ -429,11 +431,13 @@ def main():
         if args.checkpoint and not args.checkpoint.is_file():
             raise WorkerFailure("checkpoint", f"Checkpoint not found: {args.checkpoint}")
         try:
-            model_identity, preset = identify_checkpoint(args.checkpoint, args.model_id) if args.game else ({}, {})
+            model_identity, preset = identify_checkpoint(args.checkpoint, args.model_id) if args.checkpoint else ({}, {})
         except OSError as error:
             raise WorkerFailure("checkpoint", str(error)) from error
         if args.game and not progress.model_id:
             progress = ModelProgress(url, model_identity["modelId"])
+        if not args.game:
+            model_identity = {}
         run_detector(args, url, model_identity, preset, progress)
     except WorkerFailure as error:
         progress.finish("error", error.code)
@@ -446,42 +450,70 @@ def main():
 
 
 def run_detector(args, url, model_identity, preset, progress):
+    use_onnx = preset.get("backend") == "onnx"
+    if args.checkpoint and args.checkpoint.suffix.lower() == ".onnx" and not use_onnx:
+        raise WorkerFailure("checkpoint", "Unrecognized ONNX checkpoint. Install the registered camera model bundle.")
+    if use_onnx and args.model:
+        raise WorkerFailure("checkpoint", "A registered ONNX checkpoint already selects its detector")
     model_name = args.model or preset.get("variant") or "seg-2xlarge"
+    if args.tile_size is None:
+        args.tile_size = preset.get("tileSize")
     small_objects = preset.get("smallObjectClasses", []) if model_name == "large" else []
     try:
         import numpy as np
         from PIL import Image
         import supervision as sv
-        import torch
-        from rfdetr import RFDETRLarge, RFDETRSeg2XLarge, RFDETRSegLarge, RFDETRSegNano
     except ImportError as error:
-        raise WorkerFailure("dependencies", "Install PyTorch and RF-DETR as described in docs/UTILITIES.md") from error
+        raise WorkerFailure("dependencies", "Install Pillow and Supervision as described in docs/UTILITIES.md") from error
 
-    has_cuda = torch.cuda.is_available()
-    if args.device == "cuda" and not has_cuda:
-        raise WorkerFailure("device", "CUDA requested but unavailable in this PyTorch environment")
-    device = ("cuda" if has_cuda else "cpu") if args.device == "auto" else args.device
-    model_type = {
-        "seg-2xlarge": RFDETRSeg2XLarge, "seg-large": RFDETRSegLarge,
-        "seg-nano": RFDETRSegNano, "large": RFDETRLarge,
-    }[model_name]
-    weights = {"pretrain_weights": str(args.checkpoint.resolve())} if args.checkpoint else {}
-    print(f"Loading RF-DETR {model_name} on {device}…", flush=True)
-    progress.show("loading")
-    model = model_type(device=device, **weights)
-    progress.show("preparing")
     detail = None
-    if small_objects and preset.get("detailAdapter"):
-        adapter_path = Path(__file__).resolve().parents[1] / "config" / preset["detailAdapter"]
-        detail = DetailDetector(model, json.loads(adapter_path.read_text(encoding="utf-8")), torch)
     marker_appearance = None
-    if detail and preset.get("markerAppearance"):
-        from marker_appearance import MarkerAppearance, review_fire_markers
-        marker_path = Path(__file__).resolve().parents[1] / "config" / preset["markerAppearance"]
-        marker_appearance = MarkerAppearance.load(marker_path, device)
+    progress.show("loading")
+    if use_onnx:
+        try:
+            from onnx_board_detector import OnnxBoardDetector, OnnxDeviceUnavailable
+        except ImportError as error:
+            raise WorkerFailure("dependencies", "Install ONNX Runtime as described in docs/UTILITIES.md") from error
+        print(f"Loading EdgeCrafter {model_name} on {args.device}…", flush=True)
+        try:
+            overview_predictor = OnnxBoardDetector(args.checkpoint, preset["classes"], preset["inputSize"], args.device)
+        except OnnxDeviceUnavailable as error:
+            raise WorkerFailure("device", str(error)) from error
+        except ValueError as error:
+            raise WorkerFailure("checkpoint", str(error)) from error
+        device = overview_predictor.device
+        names = overview_predictor.class_names
+        progress.show("preparing")
+    else:
+        try:
+            import torch
+            from rfdetr import RFDETRLarge, RFDETRSeg2XLarge, RFDETRSegLarge, RFDETRSegNano
+        except ImportError as error:
+            raise WorkerFailure("dependencies", "Install PyTorch and RF-DETR as described in docs/UTILITIES.md") from error
+
+        has_cuda = torch.cuda.is_available()
+        if args.device == "cuda" and not has_cuda:
+            raise WorkerFailure("device", "CUDA requested but unavailable in this PyTorch environment")
+        device = ("cuda" if has_cuda else "cpu") if args.device == "auto" else args.device
+        model_type = {
+            "seg-2xlarge": RFDETRSeg2XLarge, "seg-large": RFDETRSegLarge,
+            "seg-nano": RFDETRSegNano, "large": RFDETRLarge,
+        }[model_name]
+        weights = {"pretrain_weights": str(args.checkpoint.resolve())} if args.checkpoint else {}
+        print(f"Loading RF-DETR {model_name} on {device}…", flush=True)
+        model = model_type(device=device, **weights)
+        progress.show("preparing")
+        if small_objects and preset.get("detailAdapter"):
+            adapter_path = Path(__file__).resolve().parents[1] / "config" / preset["detailAdapter"]
+            detail = DetailDetector(model, json.loads(adapter_path.read_text(encoding="utf-8")), torch)
+        if detail and preset.get("markerAppearance"):
+            from marker_appearance import MarkerAppearance, review_fire_markers
+            marker_path = Path(__file__).resolve().parents[1] / "config" / preset["markerAppearance"]
+            marker_appearance = MarkerAppearance.load(marker_path, device)
+        overview_predictor = detail if detail and detail.has_overview_review else model.inference(compile=False)
+        names = detail.classes if detail else model.class_names
+        del model
     context_review = detail is not None and detail.has_context_review
-    overview_predictor = detail if detail and detail.has_overview_review else model.inference(compile=False)
-    names = detail.classes if detail else model.class_names
     classes = {name for name in (names.values() if hasattr(names, "values") else names)
                if isinstance(name, str) and name and name == name.strip() and len(name) <= 80}
     if args.game:
@@ -490,7 +522,6 @@ def run_detector(args, url, model_identity, preset, progress):
         if len(classes) > 128:
             raise WorkerFailure("checkpoint", "Game observation supports up to 128 published classes per detector")
         print(f"Publishing detector {model_identity['modelId']}", flush=True)
-    del model
     annotations = (
         sv.MaskAnnotator(opacity=0.42),
         sv.BoxAnnotator(thickness=2),
@@ -578,7 +609,7 @@ def run_detector(args, url, model_identity, preset, progress):
                 payload = board_objects(last_frame, preview_classes, detections, analysis.size, original_size,
                                         args.roi, np, include_contours=True)
                 payload.update(model_identity, previewOnly=not args.game, preview={
-                    "variant": model_name, "weights": "checkpoint" if weights else "pretrained",
+                    "variant": model_name, "weights": "checkpoint" if args.checkpoint else "pretrained",
                     "device": device, "elapsed": round(elapsed, 1),
                 })
                 request = Request(url + "/api/camera/board-objects", method="POST",
@@ -607,7 +638,7 @@ def run_detector(args, url, model_identity, preset, progress):
                     "Content-Type": "image/jpeg",
                     "X-Camera-Frame-Id": last_frame,
                     "X-Vision-Model": model_name,
-                    "X-Vision-Weights": "checkpoint" if weights else "pretrained",
+                    "X-Vision-Weights": "checkpoint" if args.checkpoint else "pretrained",
                     "X-Vision-Device": device,
                     "X-Vision-Count": str(len(annotated)),
                     "X-Vision-Masks": str(len(annotated) if annotated.mask is not None else 0),

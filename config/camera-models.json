@@ -2,13 +2,27 @@
   "models": [
     {
       "id": "nemesis",
-      "name": "Nemesis (10 classes)",
-      "variant": "large",
-      "checkpointSha256": "3e3337105f3b59720ec4f760f8834b39daab836e12821c4958cff157a324e2ed",
-      "classes": ["alien", "character", "corpse", "dice", "door", "fire", "malfunction", "noise", "track-marker", "xeno-corpse"],
-      "smallObjectClasses": ["alien", "character", "malfunction"],
-      "detailAdapter": "camera-model-adapters/nemesis-detail.json",
-      "markerAppearance": "camera-model-adapters/nemesis-marker-appearance.npz"
+      "name": "Nemesis",
+      "effectAliases": { "alien": ["larva"] },
+      "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod"],
+      "checkpoints": [
+        {
+          "name": "Nemesis (EdgeCrafter ECDet-M)",
+          "variant": "ecdet-m",
+          "backend": "onnx",
+          "inputSize": 704,
+          "tileSize": 800,
+          "checkpointSha256": "1bd2670beb78ad125a536c6830a6cdccc7029e0792be3541136f8f3c17132c8d"
+        },
+        {
+          "name": "Nemesis (RF-DETR)",
+          "variant": "large",
+          "checkpointSha256": "3e3337105f3b59720ec4f760f8834b39daab836e12821c4958cff157a324e2ed",
+          "smallObjectClasses": ["alien", "character", "malfunction"],
+          "detailAdapter": "camera-model-adapters/nemesis-detail.json",
+          "markerAppearance": "camera-model-adapters/nemesis-marker-appearance.npz"
+        }
+      ]
     },
     {
       "id": "nemesis-fire-pilot",

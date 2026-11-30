@@ -79,7 +79,7 @@ function samePosition(a, b) {
   return overlap(a, b) >= 0.6 && overlap(b, a) >= 0.6;
 }
 
-const miniatureKinds = new Set(["alien", "character"]);
+const miniatureKinds = new Set(["alien", "character", "larva"]);
 const occluders = new Set([...miniatureKinds, "hand", "dice"]);
 const uncertainThreshold = 0.25;
 const MAX_CONFIRMATION_GAP_MS = 8000;
@@ -218,12 +218,20 @@ export function createGameObserver(layout, {
 
     const hits = new Map();
     const confirmedRemovals = [];
-    const possibleOccluders = frame.objects.filter(item => item.confidence >= uncertainThreshold);
+    const aliases = new Map();
+    for (const kind of activity) {
+      for (const alias of frame.effectAliases?.[kind] ?? []) {
+        if (!activity.has(alias)) aliases.set(alias, kind);
+      }
+    }
+    const objects = aliases.size ? frame.objects.map(item => aliases.has(item.kind)
+      ? { ...item, kind: aliases.get(item.kind) } : item) : frame.objects;
+    const possibleOccluders = objects.filter(item => item.confidence >= uncertainThreshold);
     const figures = possibleOccluders.filter(item => miniatureKinds.has(item.kind));
     const figureBoxes = figures.map(item => item.box);
     const dice = frame.classes.includes("dice") ? frame.objects.filter(item =>
       item.kind === "dice" && item.confidence >= detectionThreshold) : [];
-    for (const item of frame.objects) {
+    for (const item of objects) {
       if (!activity.has(item.kind) || !frame.classes.includes(item.kind) || item.confidence < detectionThreshold ||
           !layout.effects[item.kind]) continue;
       if (item.kind === "fire" && dice.some(die =>
@@ -234,6 +242,7 @@ export function createGameObserver(layout, {
       if (!zone) continue;
       const key = item.kind + ":" + zone.id;
       const entry = hits.get(key) ?? { kind: item.kind, zone, boxes: [], verifiedAlienBoxes: [], strong: false };
+      if (frame.effectAliases?.[item.kind] && entry.boxes.some(box => samePosition(box, item.box))) continue;
       entry.boxes.push(item.box);
       if (item.kind === "alien" && item.confidence >= strongConfidence) entry.verifiedAlienBoxes.push(item.box);
       if (startOnStrongReading && item.kind !== "malfunction" && !entry.strong &&

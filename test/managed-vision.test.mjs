@@ -77,3 +77,14 @@ test("server startup runs the local detector before any camera or dashboard is c
     TT_BEAMER_VISION_AUTOSTART: "0", TT_BEAMER_VISION_DEVICE: "cuda",
   } }).enabled, false);
 });
+
+test("an installed EdgeCrafter checkpoint is preferred and a local override can select RF-DETR", t => {
+  const root = mkdtempSync(join(tmpdir(), "ttb-vision-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".vision"));
+  writeFileSync(join(root, ".vision", "nemesis.pth"), "");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter.onnx"), "");
+  const options = env => localVisionOptions({ root, env, platform: "win32" });
+  assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter.onnx");
+  assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis.pth" }).checkpoint, ".vision/nemesis.pth");
+});

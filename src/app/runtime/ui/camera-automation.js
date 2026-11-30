@@ -31,7 +31,7 @@ const modelSteps = {
 };
 const modelHelp = {
   checkpoint: "Check that the worker uses the trained checkpoint for this model.",
-  dependencies: "Install PyTorch and RF-DETR in the worker’s Python environment.",
+  dependencies: "Install the vision runtime for this checkpoint in the worker’s Python environment.",
   device: "Restart the worker with --device cpu or check its CUDA installation.",
   "frame-size": "Check the worker’s --roi against the current camera resolution.",
   server: "Check that the worker port matches this TT-Beamer server and use a matching app version.",
