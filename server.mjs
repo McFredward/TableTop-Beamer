@@ -6,7 +6,7 @@ import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } f
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
 import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
-import { createPiOutput, isLocalPiRequest } from "./src/server/pi-output.mjs";
+import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
 import { createCalibrationSession } from "./src/server/calibration-session.mjs";
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
@@ -80,9 +80,10 @@ const cameraAutomation = createCameraAutomation();
 const managedVision = createManagedVision({ ...localVisionOptions({ root: ROOT_DIR }), vision: cameraVision });
 process.on("exit", () => managedVision.stop());
 const cameraPairing = createCameraPairing({ file: PAIRED_CAMERA_PATH, setAddress: outputCamera.setAddress });
+const PI_LAUNCHER_ROUTE = "/scripts/setup-pi-output.sh";
 const piOutput = createPiOutput({
   stateFile: path.join(ROOT_DIR, "config", "runtime-output-pi.json"),
-  launcherFile: path.join(ROOT_DIR, "scripts", "setup-pi-output.sh"),
+  launcherFile: path.join(ROOT_DIR, PI_LAUNCHER_ROUTE.slice(1)),
   configuredAddress: () => fixedCameraAddress ?? readPairedCameraAddress(PAIRED_CAMERA_PATH),
   issueToken: address => cameraSetupAvailable && readPairedCameraAddress(PAIRED_CAMERA_PATH) !== address
     ? cameraPairing.issue().token : null,
@@ -4358,6 +4359,13 @@ async function handleStaticFile(req, res, routePath) {
         routePath.startsWith(`/${OUTPUT_RECEIVER_DIR}/`) || routePath.startsWith("/src/app/runtime/calibration/") ||
         routePath === "/src/app/runtime/ui/camera-preview.js") {
       headers["cache-control"] = "no-cache";
+    }
+
+    if (routePath === PI_LAUNCHER_ROUTE) {
+      const launcher = await readPiLauncher(resolvedPath);
+      res.writeHead(200, { ...headers, "content-length": String(launcher.length), "cache-control": "no-cache" });
+      res.end(req.method === "HEAD" ? undefined : launcher);
+      return;
     }
 
     // Phase 39 Plan 39-2 D-01: HTTP Range request support.

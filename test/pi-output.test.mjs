@@ -34,7 +34,8 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
   t.after(() => rm(folder, { recursive: true, force: true }));
   const launcherFile = join(folder, "launcher.sh");
   const stateFile = join(folder, "state.json");
-  await writeFile(launcherFile, "#!/bin/bash\n");
+  const script = "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' 'started'\n";
+  await writeFile(launcherFile, "\uFEFF" + script.replaceAll("\n", "\r\n"));
   const hosts = {
     "192.168.2.20": { hostname: "projector-flat", fingerprint: "SHA256:" + "a".repeat(43) },
     "192.168.3.40": { hostname: "playroom", fingerprint: "SHA256:" + "b".repeat(43) },
@@ -70,6 +71,7 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
   assert.equal(saved.password, undefined);
   assert.equal(result.launchKey, undefined);
   assert.equal(requests[0].port, 4173);
+  assert.deepEqual(requests[0].script, Buffer.from(script));
 
   const moved = "192.168.3.41";
   hosts[moved] = hosts[first];

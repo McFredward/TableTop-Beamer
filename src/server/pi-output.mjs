@@ -12,6 +12,11 @@ const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const USERNAME = /^[a-z0-9_][a-z0-9_.-]{0,31}$/i;
 const fingerprintOf = (key) => "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=+$/, "");
 
+export async function readPiLauncher(file) {
+  const script = await readFile(file, "utf8");
+  return Buffer.from(script.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"));
+}
+
 class PiError extends Error {
   constructor(status, message) {
     super(message);
@@ -229,7 +234,7 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
     if (starting) throw new PiError(409, "A Pi launch is already in progress.");
     starting = true;
     try {
-      const script = await readFile(launcherFile);
+      const script = await readPiLauncher(launcherFile);
       const user = reusable ? saved.username : username;
       const { launchKey, ...result } = await start({ address, username: user, password: reusable ? undefined : password,
         privateKey: reusable ? saved.launchKey : undefined, fingerprint, issueToken, script, port });
