@@ -1,0 +1,218 @@
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, closeSync,
+  readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { pipeline } from "node:stream/promises";
+import { setTimeout as wait } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import cameraModels from "../config/camera-models.json" with { type: "json" };
+import { localVisionOptions } from "../src/server/managed-vision.mjs";
+
+const release = "https://github.com/McFredward/TableTop-Beamer/releases/download/nemesis-edgecrafter-v1";
+const edge = cameraModels.models.find(model => model.id === "nemesis").checkpoints.find(item => item.backend === "onnx");
+const files = [
+  ["EdgeCrafter-LICENSE.md", "c4ef193229424252f99717c62af22eef637a768cd16139eb5b019934d8372795"],
+  ["EdgeCrafter-NOTICE.md", "07d4e91cf9a891836e5349242c539ee1b4c4f1267cf164239be68e171d01bbaa"],
+  ["nemesis-edgecrafter.onnx", edge.checkpointSha256],
+];
+const uvVersion = "0.9.28";
+const uvArchives = {
+  "win32-x64": ["x86_64-pc-windows-msvc.zip", "9cb567fcd92f31431220ce620787043b946c30b9bb46ca213780e5ef471453be"],
+  "win32-arm64": ["aarch64-pc-windows-msvc.zip", "081703fa19ae05a49f486f97468f7792e1cdacda403a091b151af7f5bd6f4595"],
+  "linux-x64": ["x86_64-unknown-linux-musl.tar.gz", "83cd032167b6b97ac94830608efe11159b3d485654e39fdb0bf84718ef236afe"],
+  "linux-arm64": ["aarch64-unknown-linux-musl.tar.gz", "eec3249254efac972d2555ff858f8ed20f05b40fbb38ac83b15cf0a2ccc86749"],
+  "darwin-x64": ["x86_64-apple-darwin.tar.gz", "3a8030881d13b824e5168f5e4d060e715e40753249766bda3d52d6771d93b169"],
+  "darwin-arm64": ["aarch64-apple-darwin.tar.gz", "12163fe09eb292d3ad1ea0f132a84485c902e2ff360d57562bf676e6615fcba0"],
+};
+const cpuPackage = "onnxruntime==1.26.0";
+const packages = {
+  cpu: cpuPackage,
+  cuda: "onnxruntime-gpu[cuda,cudnn]==1.26.0",
+  directml: "onnxruntime-directml==1.24.4",
+};
+const modules = {
+  cpu: "CPUExecutionProvider",
+  cuda: "CUDAExecutionProvider",
+  directml: "DmlExecutionProvider",
+};
+
+export function preferredBackends({ platform, arch, device, nvidiaDriver }) {
+  if (device === "cpu") return ["cpu"];
+  const windows = platform === "win32" && arch === "x64";
+  const cuda = arch === "x64" && (platform === "win32" || platform === "linux");
+  if (device === "cuda" || (device === "auto" && nvidiaDriver >= 570 && cuda)) {
+    return windows ? ["cuda", "directml", "cpu"] : cuda ? ["cuda", "cpu"] : ["cpu"];
+  }
+  if (windows) return ["directml", "cpu"];
+  return ["cpu"];
+}
+
+function command(command, args, env) {
+  const result = spawnSync(command, args, { env, stdio: "inherit", windowsHide: true, timeout: 600_000 });
+  if (result.status !== 0) throw result.error ?? new Error(`${basename(command)} exited with ${result.status}`);
+}
+
+function probe(python, code) {
+  return spawnSync(python, ["-c", code], { windowsHide: true, stdio: "ignore", timeout: 15_000 }).status === 0;
+}
+
+async function digest(file) {
+  if (!existsSync(file)) return null;
+  const hash = createHash("sha256");
+  for await (const data of createReadStream(file)) hash.update(data);
+  return hash.digest("hex");
+}
+
+async function download(url, path, sha256) {
+  if ((await digest(path)) === sha256) return;
+  console.log(`[vision] Downloading ${basename(path)} …`);
+  const temporary = `${path}.download-${process.pid}`;
+  try {
+    const result = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+    if (!result.ok || !result.body) throw new Error(`Download of ${basename(path)} returned HTTP ${result.status}`);
+    await pipeline(result.body, createWriteStream(temporary));
+    if ((await digest(temporary)) !== sha256) throw new Error(`Checksum mismatch for ${basename(path)}`);
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+async function installUv(directory, env) {
+  const windows = process.platform === "win32";
+  const file = windows ? "uv.exe" : "uv";
+  const output = resolve(directory, file);
+  if (existsSync(output)) return output;
+  const distribution = uvArchives[`${process.platform}-${process.arch}`];
+  if (!distribution) throw new Error(`Portable Python is unavailable on ${process.platform}/${process.arch}`);
+  const [suffix, sha] = distribution;
+  const temporary = mkdtempSync(resolve(directory, "uv-download-"));
+  try {
+    const name = `uv-${suffix}`;
+    const archive = resolve(temporary, name);
+    await download(`https://github.com/astral-sh/uv/releases/download/${uvVersion}/${name}`, archive, sha);
+    command(windows ? "tar.exe" : "tar", ["-xf", archive, "-C", temporary], env);
+    const candidate = [resolve(temporary, file), ...readdirSync(temporary, { withFileTypes: true })
+      .filter(entry => entry.isDirectory()).map(entry => resolve(temporary, entry.name, file))].find(existsSync);
+    if (!candidate) throw new Error("Portable Python installer archive has no uv executable");
+    renameSync(candidate, output);
+    return output;
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+async function acquire(lock) {
+  const deadline = Date.now() + 600_000;
+  while (Date.now() < deadline) {
+    try {
+      const descriptor = openSync(lock, "wx");
+      try { writeFileSync(descriptor, String(process.pid)); } finally { closeSync(descriptor); }
+      return;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      try {
+        const owner = Number(readFileSync(lock, "utf8"));
+        if (owner > 0) {
+          try { process.kill(owner, 0); }
+          catch (signalError) {
+            if (signalError.code === "ESRCH" && Number(readFileSync(lock, "utf8")) === owner) rmSync(lock, { force: true });
+          }
+        } else if (Date.now() - statSync(lock).mtimeMs > 3000) {
+          rmSync(lock, { force: true });
+        }
+      } catch (lockError) {
+        if (lockError.code === "ENOENT") continue;
+        throw lockError;
+      }
+      await wait(1000);
+    }
+  }
+  throw new Error("Another launcher is still installing the vision runtime");
+}
+
+function nvidiaDriver() {
+  const { status, stdout } = spawnSync("nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"],
+    { windowsHide: true, encoding: "utf8", timeout: 3000 });
+  return status === 0 ? Number.parseInt(stdout, 10) : 0;
+}
+
+async function provision(root) {
+  const directory = resolve(root, ".vision");
+  const env = { ...process.env, UV_CACHE_DIR: resolve(directory, "uv-cache"),
+    UV_PYTHON_INSTALL_DIR: resolve(directory, "python") };
+  let options = localVisionOptions({ root });
+  if (!options.checkpointConfigured && (!options.modelId || options.modelId === "nemesis")) {
+    for (const [name, sha] of files) await download(`${release}/${name}`, resolve(directory, name), sha);
+    options = localVisionOptions({ root });
+  }
+  if (!existsSync(resolve(root, options.checkpoint)) || options.pythonConfigured) return;
+  let installer;
+  const uv = async () => installer ??= await installUv(directory, env);
+  if (!probe(options.python, "import sys")) {
+    console.log("[vision] Installing a portable Python environment …");
+    command(await uv(), ["venv", "--python", "3.12", "--managed-python", resolve(directory, "venv")], env);
+  }
+  if (!options.checkpoint.toLowerCase().endsWith(".onnx")) {
+    if (!probe(options.python, "import rfdetr, torch, torchvision, supervision")) {
+      console.log("[vision] Installing the RF-DETR runtime …");
+      command(await uv(), ["pip", "install", "--python", options.python, "--index-url",
+        "https://download.pytorch.org/whl/cpu", "torch==2.10.0", "torchvision==0.25.0"], env);
+      command(await uv(), ["pip", "install", "--python", options.python, "rfdetr==1.12.1", "supervision==0.32.0"], env);
+    }
+    return;
+  }
+
+  const backends = preferredBackends({ platform: process.platform, arch: process.arch,
+    device: options.device, nvidiaDriver: options.device === "auto" ? nvidiaDriver() : 0 });
+  const stamp = resolve(directory, "onnx-runtime.json");
+  const canUse = backend => probe(options.python,
+    `import onnxruntime as ort, cv2, supervision, PIL; assert "${modules[backend]}" in ort.get_available_providers()`);
+  const wanted = packages[backends[0]];
+  let installed = "";
+  if (existsSync(stamp)) {
+    try {
+      const prior = JSON.parse(readFileSync(stamp, "utf8"));
+      if (prior.wanted === wanted && backends.includes(prior.backend)) installed = prior.backend;
+    } catch {}
+  }
+  if (installed && canUse(installed)) return;
+  for (const backend of backends) {
+    if (canUse(backend)) {
+      writeFileSync(stamp, JSON.stringify({ wanted, backend }), "utf8");
+      return;
+    }
+    try {
+      console.log(`[vision] Installing the ${backend} detector runtime …`);
+      command(await uv(), ["pip", "uninstall", "--python", options.python,
+        "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"], env);
+      const imaging = probe(options.python, "import cv2") ? [] : ["opencv-python-headless"];
+      command(await uv(), ["pip", "install", "--python", options.python,
+        packages[backend], "supervision==0.32.0", "Pillow", ...imaging], env);
+      if (!canUse(backend)) throw new Error(`The Python runtime has no ${modules[backend]}`);
+      writeFileSync(stamp, JSON.stringify({ wanted, backend }), "utf8");
+      return;
+    } catch (error) {
+      if (backend === "cpu") throw error;
+      console.warn(`[vision] ${backend} setup failed: ${error.message}. Trying another runtime.`);
+    }
+  }
+}
+
+async function main(root) {
+  if (process.env.TT_BEAMER_VISION_AUTOSTART === "0") return;
+  const directory = resolve(root, ".vision");
+  mkdirSync(directory, { recursive: true });
+  const lock = resolve(directory, "installer.lock");
+  await acquire(lock);
+  try { await provision(root); }
+  finally { rmSync(lock, { force: true }); }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(resolve(process.argv[2] ?? process.cwd())).catch(error => {
+    console.warn(`[vision] ${error.message}. TT-Beamer will still start.`);
+    process.exitCode = 1;
+  });
+}

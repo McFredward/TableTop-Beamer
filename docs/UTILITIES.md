@@ -408,24 +408,26 @@ automatically reconnects to TT-Beamer after a server restart.
 
 ### Install the Nemesis detector
 
-Extract the EdgeCrafter model bundle into `.vision/`. It contains
-`nemesis-edgecrafter.onnx`, its license and attribution. This model runs locally
+`start.bat` on Windows and `start.sh` on Linux download the EdgeCrafter model,
+verify its checksum and prepare a local Python environment on the first run.
+The model, its license and the runtime live in `.vision/`. This model runs
 under the `nemesis` ID for both Nemesis boards. Game observation shows its
 15 classes, including Larva. The existing Alien alarm and arrival sound also
 count larvae. EdgeCrafter uses 800-pixel tiles by default. Set `tileSize` to
 800 in local settings if you previously saved a larger size for RF-DETR.
 
-The launchers prefer the installed EdgeCrafter model and use `.vision/nemesis.pth`
-when only the RF-DETR checkpoint is installed. On Windows, `start.bat`
-prepares the dependencies in `.vision/venv` when Python is installed.
-On Linux or with a custom Python environment, install `onnxruntime==1.26.0`
-and `supervision==0.32.0` for EdgeCrafter. A CUDA 12.8 and cuDNN 9 environment
-can use `onnxruntime-gpu==1.26.0` in place of `onnxruntime`, with the worker
-device set to `cuda`. The launcher log and Camera Effects status show setup errors.
+With automatic device selection, supported NVIDIA drivers on Windows or Linux
+use CUDA. Windows systems can also use DirectML for compatible GPUs. The
+worker checks the inference results and uses CPU if acceleration is unavailable
+or produces inconsistent results. GPU drivers come
+from the operating system. The first launch can take longer while the model
+and runtime download. Later starts reuse them. The launcher log and Camera
+Effects status show setup errors and the active detector.
 
 EdgeCrafter's [model license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md)
 permits noncommercial use and redistribution under its terms. Keep the bundle's
-license and attribution with the model.
+license and attribution with the model. The launchers fetch these files from
+the separate [model release](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v1).
 
 An existing Python environment and a different checkpoint can be used through
 these overrides.
@@ -436,11 +438,11 @@ $env:TT_BEAMER_VISION_CHECKPOINT = (Resolve-Path 'path\to\checkpoint_best_ema.pt
 .\start.bat
 ```
 
-The managed worker defaults to the `nemesis` model ID, CPU inference and up to
-one analyzed frame per second. `TT_BEAMER_VISION_AUTOSTART=0` disables the
-managed startup. `TT_BEAMER_VISION_MODEL_ID` selects another
-binding ID. Set `TT_BEAMER_VISION_DEVICE=cuda` to use a configured CUDA
-environment. `TT_BEAMER_VISION_ROI` and `TT_BEAMER_VISION_TILE_SIZE` use the
+The managed worker defaults to the `nemesis` model ID and up to one analyzed
+frame per second. `TT_BEAMER_VISION_AUTOSTART=0` disables setup and managed startup.
+`TT_BEAMER_VISION_MODEL_ID` selects another binding ID. `TT_BEAMER_VISION_DEVICE=cpu`
+forces CPU inference. A custom Python path uses that environment's installed
+runtime. `TT_BEAMER_VISION_ROI` and `TT_BEAMER_VISION_TILE_SIZE` use the
 same syntax as `--roi` and `--tile-size`. To keep local settings across launches,
 save a JSON object in `.vision/settings.json` with the keys
 `python`, `checkpoint`, `modelId`, `device`, `roi` or `tileSize` as needed.

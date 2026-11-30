@@ -35,14 +35,16 @@ export function localVisionOptions({ root, env = process.env, platform = process
   const get = (key, envKey) => env[envKey] || (typeof settings[key] === "string" ? settings[key] : undefined);
   const explicitPython = get("python", "TT_BEAMER_VISION_PYTHON");
   const explicitCheckpoint = get("checkpoint", "TT_BEAMER_VISION_CHECKPOINT");
-  const python = explicitPython || (!isFile(localPython) && isFile(installedPython) ? installedPython : localPython);
   const edgeCrafter = ".vision/nemesis-edgecrafter.onnx";
   const checkpoint = explicitCheckpoint || (isFile(resolve(root, edgeCrafter)) ? edgeCrafter : ".vision/nemesis.pth");
+  const onnx = checkpoint.toLowerCase().endsWith(".onnx");
+  const python = explicitPython || (!onnx && !isFile(localPython) && isFile(installedPython) ? installedPython : localPython);
   const enabled = env.TT_BEAMER_VISION_AUTOSTART === "0" ? false : Boolean(
     env.TT_BEAMER_VISION_AUTOSTART === "1" || explicitPython || explicitCheckpoint || isFile(resolve(root, checkpoint)),
   );
   return { root, enabled, python, checkpoint, modelId: get("modelId", "TT_BEAMER_VISION_MODEL_ID"),
-    device: get("device", "TT_BEAMER_VISION_DEVICE"), roi: get("roi", "TT_BEAMER_VISION_ROI"),
+    pythonConfigured: Boolean(explicitPython), checkpointConfigured: Boolean(explicitCheckpoint),
+    device: get("device", "TT_BEAMER_VISION_DEVICE") ?? (onnx ? "auto" : "cpu"), roi: get("roi", "TT_BEAMER_VISION_ROI"),
     tileSize: get("tileSize", "TT_BEAMER_VISION_TILE_SIZE") || (Number.isSafeInteger(settings.tileSize) ? settings.tileSize : undefined) };
 }
 
@@ -93,7 +95,7 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
         retry("dependencies");
         return;
       }
-      if (!["cpu", "cuda"].includes(device)) { retry("device"); return; }
+      if (!["auto", "cpu", "cuda", "directml", "coreml"].includes(device)) { retry("device"); return; }
       console.log(`[vision] Starting ${modelId} detector on ${device}.`);
       const worker = start(executable, [resolve(root, "scripts/stream_board_vision.py"), "--port", String(port),
         "--game", "--objects-only", "--checkpoint", weights, "--model-id", modelId, "--device", device, "--max-fps", "1",

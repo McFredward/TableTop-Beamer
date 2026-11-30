@@ -292,8 +292,14 @@ if (Test-NodeModulesStale) {
 # -----------------------------------------------------------------------------
 Write-Host "[start] (5/6) Boot server ..."
 
-. (Join-Path $ScriptDir 'scripts\bootstrap-vision.ps1')
-Initialize-VisionRuntime -Root $ScriptDir -DryRun:$DryRun
+if ($env:TT_BEAMER_VISION_AUTOSTART -ne '0') {
+  if ($DryRun) {
+    Write-Host "[vision] [dry-run] Would prepare the local model and detector runtime."
+  } else {
+    $env:TT_BEAMER_VISION_AUTOSTART = '1'
+    & (Join-Path $script:NodePortableBin 'node.exe') (Join-Path $ScriptDir 'scripts\install-vision.mjs')
+  }
+}
 
 function Stop-ServerProcess {
   if (Test-Path -LiteralPath $PidFile) {

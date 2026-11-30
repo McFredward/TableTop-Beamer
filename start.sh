@@ -284,6 +284,8 @@ fi
 # Stop any prior orphan from a previous run.
 stop_children
 
+"${NODE_PORTABLE_BIN}/node" scripts/install-vision.mjs || true
+
 # Truncate log so the user sees only this session's output.
 : > "$LOG_FILE"
 

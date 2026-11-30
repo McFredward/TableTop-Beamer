@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createManagedVision, localVisionOptions } from "../src/server/managed-vision.mjs";
+import { preferredBackends } from "../scripts/install-vision.mjs";
 
 test("the configured detector starts for its board and recovers from a process exit", () => {
   let time = 0;
@@ -86,5 +87,15 @@ test("an installed EdgeCrafter checkpoint is preferred and a local override can 
   writeFileSync(join(root, ".vision", "nemesis-edgecrafter.onnx"), "");
   const options = env => localVisionOptions({ root, env, platform: "win32" });
   assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter.onnx");
+  assert.equal(options({}).device, "auto");
   assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis.pth" }).checkpoint, ".vision/nemesis.pth");
+});
+
+test("automatic setup chooses GPU packages for the local platform and keeps a CPU option", () => {
+  const options = { arch: "x64", device: "auto", nvidiaDriver: 0 };
+  assert.deepEqual(preferredBackends({ ...options, platform: "win32" }), ["directml", "cpu"]);
+  assert.deepEqual(preferredBackends({ ...options, platform: "linux", nvidiaDriver: 580 }), ["cuda", "cpu"]);
+  assert.deepEqual(preferredBackends({ ...options, platform: "win32", nvidiaDriver: 580 }), ["cuda", "directml", "cpu"]);
+  assert.deepEqual(preferredBackends({ ...options, platform: "linux", arch: "arm64" }), ["cpu"]);
+  assert.deepEqual(preferredBackends({ ...options, platform: "win32", device: "cpu", nvidiaDriver: 580 }), ["cpu"]);
 });

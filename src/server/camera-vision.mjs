@@ -15,7 +15,7 @@ const modelPhases = new Set(["starting", "loading", "preparing", "waiting-camera
 const modelErrors = new Set(["checkpoint", "dependencies", "device", "frame-size", "server", "worker"]);
 const visionVariants = /^(seg-nano|seg-large|seg-2xlarge|large|ecdet-m)$/;
 const visionWeights = /^(pretrained|checkpoint)$/;
-const visionDevices = /^(cpu|cuda)$/;
+const visionDevices = /^(cpu|cuda|directml|coreml)$/;
 const modelEffectAliases = new Map(cameraModelPresets.models.filter(model => model.effectAliases)
   .map(model => [model.id, model.effectAliases]));
 
