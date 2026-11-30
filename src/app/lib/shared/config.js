@@ -139,6 +139,9 @@
     "city-workers",
     "snow",
     "outside-space",
+    "rotating-siren",
+    "ship-breakup",
+    "hyperspace-jump",
   ];
   const SOUND_MAPPING_NONE = "none";
 

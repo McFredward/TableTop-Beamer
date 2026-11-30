@@ -1234,3 +1234,18 @@ details.anim-editor-card-collapsible[open] .anim-editor-card-summary::after {
   font-size: 11px;
   opacity: 0.85;
 }
+.anim-editor-event-condition {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0.75rem 0;
+  padding: 0.65rem;
+  min-width: 0;
+  border: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 0.45rem;
+}
+
+.anim-editor-room-choices {
+  height: auto;
+  min-height: 5.5rem;
+}

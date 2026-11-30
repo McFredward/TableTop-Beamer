@@ -125,6 +125,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     const path = resolveSoundPath(animation);
     if (!id || !path || animation.soundVolume === 0 || active.has(id)) return;
     const loop = animation.soundLoop !== false;
+    const volume = Number.isFinite(animation.soundVolume) ? Math.min(1, Math.max(0, animation.soundVolume)) : 1;
+    const delay = () => animation.cameraEventInstance
+      ? Math.max(0, (animation.startedAtEpochMs - Date.now()) / 1000) : 0;
     const playback = {};
     active.set(id, playback);
     try {
@@ -134,11 +137,17 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       const source = output.createBufferSource();
       source.buffer = buffer;
       source.loop = loop;
-      source.connect(output.destination);
-      source.start(Math.max(output.currentTime + SOUND_START_LEAD_SECONDS, readyAt), 0);
+      const gain = volume < 1 ? output.createGain() : null;
+      if (gain) {
+        gain.gain.value = volume;
+        gain.connect(output.destination);
+      }
+      source.connect(gain ?? output.destination);
+      source.start(Math.max(output.currentTime + Math.max(SOUND_START_LEAD_SECONDS, delay()), readyAt), 0);
       playback.stop = () => { source.stop(); };
       source.onended = () => {
         source.disconnect();
+        gain?.disconnect();
         delete playback.stop;
       };
     } catch {
@@ -146,8 +155,12 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       try {
         const audio = new Audio(path);
         audio.loop = loop;
+        audio.volume = volume;
         audio.currentTime = 0;
         playback.stop = () => { audio.pause(); };
+        const delayMs = delay() * 1000;
+        if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
+        if (active.get(id) !== playback) return;
         await audio.play();
       } catch (error) {
         if (active.get(id) === playback) active.delete(id);

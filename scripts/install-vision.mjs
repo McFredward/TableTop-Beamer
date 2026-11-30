@@ -198,7 +198,10 @@ async function provision(root) {
     UV_PYTHON_INSTALL_DIR: resolve(directory, "python") };
   let options = localVisionOptions({ root });
   if (!options.checkpointConfigured && (!options.modelId || options.modelId === "nemesis")) {
-    for (const [name, sha] of files) await download(`${release}/${name}`, resolve(directory, name), sha);
+    for (const [name, sha] of files) {
+      if (name === "nemesis-edgecrafter.onnx" && basename(options.checkpoint) === "nemesis-edgecrafter-18.onnx") continue;
+      await download(`${release}/${name}`, resolve(directory, name), sha);
+    }
     options = localVisionOptions({ root });
   }
   if (!existsSync(resolve(root, options.checkpoint)) || options.pythonConfigured) return;

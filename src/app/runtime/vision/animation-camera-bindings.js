@@ -95,16 +95,20 @@ export function followDetectedCount(className, confidence) {
   };
 }
 
-export function createAnimationCameraBindings(board, registration, width, height) {
+export function registeredAnimationZones(board, registration, width, height) {
   const at = ([x, y]) => {
     const point = registration.at({ x, y });
     return { x: point.x / width, y: point.y / height };
   };
-  const roomZones = board.roomCatalog.filter(room => room.polygon?.length >= 3).map(room => ({
+  const rooms = board.roomCatalog.filter(room => room.polygon?.length >= 3).map(room => ({
     id: room.id, name: room.name, polygon: room.polygon.map(at),
     corridor: /^(?:\d{3}-\d{3}(?:-\d+)?|TC(?:-\d+)?)$/.test(room.name),
   }));
-  const boardZone = { id: null, name: "Board", polygon: [[0, 0], [1, 0], [1, 1], [0, 1]].map(at) };
+  return { rooms, boardZone: { id: null, name: "Board", polygon: [[0, 0], [1, 0], [1, 1], [0, 1]].map(at) } };
+}
+
+export function createAnimationCameraBindings(board, registration, width, height) {
+  const { rooms, boardZone } = registeredAnimationZones(board, registration, width, height);
   const feeds = new Map();
   for (const scope of ["room", "inside", "outside"]) {
     for (const { id, name, cameraTrigger, soundAssetRef } of board[scope + "Fx"]?.animations ?? []) {
@@ -114,7 +118,7 @@ export function createAnimationCameraBindings(board, registration, width, height
       const countIncrease = soundRule === "count-increase" && soundAssetRef && soundAssetRef !== "none"
         ? followDetectedCount(className, confidence) : null;
       const state = createGameObserver({
-        zones: scope === "room" ? roomZones : [boardZone],
+        zones: scope === "room" ? rooms : [boardZone],
         effects: { [className]: { id, name } }, slots: [],
       }, { kinds: [className], minConfidence: confidence,
         checkVisibility: scope === "room" && Number.isFinite(verificationOpacity), allZones: true, startOnStrongReading: true,

@@ -51,7 +51,8 @@ export function rememberCameraStops(runtime, ids) {
 
 export function removeCameraAnimations(runtime, outsideFxByBoard, fading = new Set()) {
   const running = runtime.runningAnimations ?? [];
-  const isOwned = animation => typeof animation.cameraTriggerOwner === "string" && animation.cameraTriggerOwner.length > 0;
+  const isOwned = animation => !animation.cameraEventLatched &&
+    typeof animation.cameraTriggerOwner === "string" && animation.cameraTriggerOwner.length > 0;
   const owned = running.filter(animation => isOwned(animation) && !fading.has(animation.id));
   if (!owned.length) return { runtime };
 

@@ -207,6 +207,12 @@
       ...(binding.soundRule === "count-increase" && { soundRule: binding.soundRule }) };
   }
 
+  function cameraEventFields(definition) {
+    return Array.isArray(definition?.cameraEvent?.conditions)
+      ? { cameraEvent: structuredClone(definition.cameraEvent) }
+      : {};
+  }
+
   function normalizeInsideAnimationDefinition(definition, fallbackIndex = 0) {
     const fallbackDefaults = ctx.createDefaultInsideAnimationDefinitions()[0] ?? {
       id: `inside-${fallbackIndex + 1}`,
@@ -238,6 +244,7 @@
       assetType,
       assetRef,
       ...(definition?.cameraTrigger ? { cameraTrigger: normalizeCameraTrigger(definition.cameraTrigger) } : {}),
+      ...cameraEventFields(definition),
       intensity: ctx.clampOutsideIntensity(definition?.intensity),
       speed: ctx.clampOutsideSpeed(definition?.speed),
       loopUntilStopped: Boolean(definition?.loopUntilStopped ?? definition?.hold),
@@ -414,6 +421,7 @@
       assetType,
       assetRef,
       ...(definition?.cameraTrigger ? { cameraTrigger: normalizeCameraTrigger(definition.cameraTrigger) } : {}),
+      ...cameraEventFields(definition),
       intensity: ctx.clampOutsideIntensity(definition?.intensity),
       speed: ctx.clampOutsideSpeed(definition?.speed),
       mode: ctx.normalizeOutsideMode(definition?.mode),
@@ -646,6 +654,10 @@
       assetType,
       assetRef,
       ...(definition?.cameraTrigger ? { cameraTrigger: normalizeCameraTrigger(definition.cameraTrigger) } : {}),
+      ...cameraEventFields(definition),
+      ...(Array.isArray(definition?.defaultRoomIds) && {
+        defaultRoomIds: [...new Set(definition.defaultRoomIds.filter(id => typeof id === "string"))].slice(0, 64),
+      }),
       // Per-definition sound selector. Default = none.
       soundAssetRef: normalizeSoundAssetRef(definition?.soundAssetRef),
       soundLoop: definition?.soundLoop !== false,

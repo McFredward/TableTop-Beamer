@@ -1,0 +1,298 @@
+import { createGameObserver } from "./game-observer.js";
+
+const scopes = ["room", "inside", "outside"];
+const tracks = new Set(["round", "self-destruct"]);
+const freshMs = 8000;
+const identifier = value => typeof value === "string" && /^[\w.-]{1,80}$/.test(value);
+const bounded = (value, min, max, fallback) => Number.isInteger(value) ? Math.min(max, Math.max(min, value)) : fallback;
+
+export function normalizeCameraEvent(input, scope) {
+  if (!input || !Array.isArray(input.conditions) || input.conditions.length < 1 || input.conditions.length > 8) return null;
+  const conditions = input.conditions.map(entry => {
+    if (entry?.kind === "track") {
+      const limit = entry.track === "round" ? 15 : 6;
+      if (!tracks.has(entry.track) || !(entry.value === null && entry.track === "self-destruct" ||
+          Number.isInteger(entry.value) && entry.value >= 0 && entry.value <= limit)) return null;
+      return { kind: "track", track: entry.track, value: entry.value };
+    }
+    if (!identifier(entry?.modelId)) return null;
+    const minConfidence = Number.isFinite(entry.minConfidence) ? Math.min(1, Math.max(0.25, entry.minConfidence)) : 0.8;
+    const model = { modelId: entry.modelId, minConfidence };
+    if (entry.kind === "replacement") {
+      return identifier(entry.addedClass) && identifier(entry.removedClass) && entry.addedClass !== entry.removedClass
+        ? { kind: entry.kind, ...model, addedClass: entry.addedClass, removedClass: entry.removedClass }
+        : null;
+    }
+    if (!identifier(entry.className)) return null;
+    if (entry.kind === "count") {
+      return { kind: entry.kind, ...model, className: entry.className,
+        minCount: bounded(entry.minCount, 1, 200, 1) };
+    }
+    return entry.kind === "presence" ? { kind: entry.kind, ...model, className: entry.className } : null;
+  });
+  if (conditions.some(entry => !entry)) return null;
+  const mode = input.mode === "while" ? "while" : "once";
+  const roomIds = scope === "room" && Array.isArray(input.roomIds)
+    ? [...new Set(input.roomIds.filter(identifier))].slice(0, 64) : [];
+  if (mode === "while" && (conditions.length !== 1 || conditions[0].kind !== "presence" || scope !== "room" || roomIds.length)) return null;
+  if (mode === "once" && scope === "room" && !roomIds.length) return null;
+  if (mode === "once" && conditions.some(entry => entry.kind === "presence")) return null;
+  return {
+    conditions, mode, roomIds,
+    logic: input.logic === "any" ? "any" : "all",
+    frames: bounded(input.frames, 2, 20, 4),
+    stableMs: bounded(input.stableMs, 0, 10000, 1400),
+    windowMs: bounded(input.windowMs, 1000, 30000, 7000),
+    durationMs: mode === "once" && Number.isInteger(input.durationMs) ? bounded(input.durationMs, 1000, 60000, 6000) : null,
+    delayMs: mode === "once" && scope === "room" ? bounded(input.delayMs, 0, 60000, 0) : 0,
+    ...(scope === "room" && identifier(input.replacesAnimationId) && { replacesAnimationId: input.replacesAnimationId }),
+    ...(mode === "once" && identifier(input.exclusiveGroup) && {
+      exclusiveGroup: input.exclusiveGroup, priority: bounded(input.priority, 0, 99, 0),
+    }),
+  };
+}
+
+export function cameraAnimationEvents(board) {
+  return scopes.flatMap(scope => (board[scope + "Fx"]?.animations ?? []).flatMap(definition => {
+    const rule = normalizeCameraEvent(definition.cameraEvent, scope);
+    return rule ? [{ definition, rule, scope }] : [];
+  }));
+}
+
+export function eventConditionClasses(condition) {
+  if (condition.kind === "track") return [];
+  return condition.kind === "replacement" ? [condition.addedClass, condition.removedClass] : [condition.className];
+}
+
+function overlap([x, y, w, h], [a, b, c, d]) {
+  return Math.max(0, Math.min(x + w, a + c) - Math.max(x, a)) *
+    Math.max(0, Math.min(y + h, b + d) - Math.max(y, b));
+}
+
+function covers([x, y, w, h], [a, b, c, d]) {
+  const edgeTolerance = 0.003;
+  return a >= x - edgeTolerance && b >= y - edgeTolerance
+    && a + c <= x + w + edgeTolerance && b + d <= y + h + edgeTolerance;
+}
+
+function samePosition(a, b) {
+  return overlap(a, b) >= 0.58 * Math.max(a[2] * a[3], b[2] * b[3]);
+}
+
+function pickObjects(frame, kind, threshold) {
+  const picked = [];
+  for (const item of frame.objects.filter(item => item.kind === kind && item.confidence >= threshold)
+    .sort((a, b) => b.confidence - a.confidence)) {
+    if (!picked.some(other => samePosition(item.box, other.box))) picked.push(item);
+  }
+  return picked;
+}
+
+function contains(polygon, [x, y]) {
+  let inside = false;
+  for (const [i, a] of polygon.entries()) {
+    const b = polygon[(i + 1) % polygon.length];
+    if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+function zoneFor(zones, item) {
+  const matches = zones.filter(zone => !zone.corridor && contains(zone.polygon, item.anchor));
+  return matches.length === 1 ? matches[0].id : null;
+}
+
+function byZone(items, zones) {
+  const counts = new Map();
+  for (const item of items) {
+    const zone = zoneFor(zones, item);
+    if (zone) counts.set(zone, (counts.get(zone) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function confirm(rule) {
+  let lastKey, startedAt, frames;
+  return (key, time) => {
+    if (key !== lastKey) {
+      lastKey = key;
+      startedAt = time;
+      frames = 0;
+    }
+    return ++frames >= rule.frames && time - startedAt >= rule.stableMs;
+  };
+}
+
+function followReplacement(condition, rule, zones) {
+  const { removedClass, addedClass, minConfidence } = condition;
+  const confirmCounts = confirm(rule);
+  const occluders = new Set(["hand", "alien", "larva", "character", "door", "dice", removedClass]);
+  let accepted, loss, gain, candidateAdditions = [];
+  return (frame, time) => {
+    const coverage = frame.coverage ?? [0, 0, 1, 1];
+    const current = {
+      crew: pickObjects(frame, removedClass, minConfidence),
+      additions: pickObjects(frame, addedClass, minConfidence),
+    };
+    if (accepted && current.crew.length < accepted.crew.length) {
+      const missing = accepted.crew.filter(piece => !current.crew.some(item => samePosition(item.box, piece.box)));
+      const obscured = missing.some(({ box }) => !covers(coverage, box) || frame.objects.some(item =>
+        item.kind !== addedClass && occluders.has(item.kind) && item.confidence >= 0.24 &&
+        (item.kind !== removedClass || item.confidence < minConfidence) &&
+        overlap(item.box, box) >= 0.26 * box[2] * box[3]));
+      if (obscured) {
+        confirmCounts("obscured", time);
+        return false;
+      }
+    }
+    const newPositions = accepted && current.additions.length > accepted.additions.length
+      ? current.additions.filter(item => !accepted.additions.some(known => samePosition(item.box, known.box))) : [];
+    if (newPositions.length && !newPositions.some(item => candidateAdditions.some(previous => samePosition(item.box, previous.box)))) {
+      confirmCounts("new-position", time);
+    }
+    candidateAdditions = newPositions;
+    if (!confirmCounts(`${current.crew.length}/${current.additions.length}`, time)) return false;
+    if (accepted) {
+      if (current.crew.length < accepted.crew.length) {
+        const previous = byZone(accepted.crew, zones);
+        const remaining = byZone(current.crew, zones);
+        loss = { time, count: accepted.crew.length,
+          zones: [...previous].filter(([id, count]) => (remaining.get(id) ?? 0) < count).map(([id]) => id) };
+      }
+      if (current.additions.length > accepted.additions.length) {
+        const previous = byZone(accepted.additions, zones);
+        const placed = byZone(current.additions, zones);
+        gain = { time, count: accepted.additions.length,
+          zones: [...placed].filter(([id, count]) => count > (previous.get(id) ?? 0)).map(([id]) => id) };
+      }
+    }
+    accepted = current;
+    if (loss && (time - loss.time > rule.windowMs || current.crew.length >= loss.count)) loss = null;
+    if (gain && (time - gain.time > rule.windowMs || current.additions.length <= gain.count)) gain = null;
+    return Boolean(loss && gain && loss.zones.some(id => gain.zones.includes(id)));
+  };
+}
+
+function followCondition(condition, rule, zones) {
+  if (condition.kind === "replacement") return followReplacement(condition, rule, zones);
+  if (condition.kind === "count") {
+    const stable = confirm(rule);
+    return (frame, time) => {
+      const reached = pickObjects(frame, condition.className, condition.minConfidence).length >= condition.minCount;
+      return stable(reached, time) && reached;
+    };
+  }
+  if (condition.kind === "presence") {
+    const observer = createGameObserver({ zones, effects: { [condition.className]: {} }, slots: [] }, {
+      kinds: [condition.className], minConfidence: condition.minConfidence,
+      clearConfirmation: { frames: rule.frames, duration: rule.stableMs },
+    });
+    const visibility = new Map();
+    const active = new Set();
+    return (frame, time) => {
+      const { effects, confirmedRemovals } = observer.observe(frame);
+      for (const effect of effects) {
+        const id = effect.roomId;
+        if (!visibility.has(id)) visibility.set(id, confirm(rule));
+        if (effect.status === "visible" && visibility.get(id)(true, time)) active.add(id);
+        if (effect.status !== "visible") visibility.get(id)(false, time);
+        if (effect.status === "removed") active.delete(id);
+      }
+      return { visible: [...active], removed: new Set(confirmedRemovals.map(removal => removal.zoneId)) };
+    };
+  }
+  return null;
+}
+
+export function createCameraEventBindings(board, zones, existingTargets = []) {
+  const entries = cameraAnimationEvents(board).map(entry => ({
+    ...entry, fired: false, pending: new Set(), misses: new Map(),
+    active: new Set(existingTargets.filter(target => target.animationId === entry.definition.id && target.scope === entry.scope)
+      .map(target => target.roomId)),
+    states: entry.rule.conditions.map(condition => ({
+      condition, observe: followCondition(condition, entry.rule, zones), value: null, time: -Infinity,
+    })),
+  }));
+  function actionsFor(entry, time, frame) {
+    if (entry.fired || entry.pending.has(null)) return [];
+    const output = (action, roomId) => {
+      entry.pending.add(roomId);
+      return { scope: entry.scope, animationId: entry.definition.id, roomId, action, event: true };
+    };
+    if (entry.rule.mode === "while") {
+      const observed = entry.states[0].value;
+      if (!observed) return [];
+      const { visible: rooms, removed } = observed;
+      const next = new Set(rooms);
+      const { className } = entry.states[0].condition;
+      return [
+        ...rooms.filter(id => id && !entry.active.has(id) && !entry.pending.has(id)).map(id => output("start", id)),
+        ...[...entry.active].flatMap(id => {
+          if (entry.pending.has(id)) return [];
+          if (removed.has(id)) return [output("stop", id)];
+          const stillVisible = frame.objects.some(item => item.kind === className && item.confidence >= .25 &&
+            zoneFor(zones, item) === id);
+          if (next.has(id) || stillVisible) {
+            entry.misses.delete(id);
+            return [];
+          }
+          const zone = zones.find(item => item.id === id);
+          const [x, y, w, h] = frame.coverage ?? [0, 0, 1, 1];
+          const inspectable = zone?.polygon.some(point => point.x >= x && point.y >= y && point.x <= x + w && point.y <= y + h);
+          if (!inspectable) {
+            entry.misses.delete(id);
+            return [];
+          }
+          if (!entry.misses.has(id)) entry.misses.set(id, confirm(entry.rule));
+          return entry.misses.get(id)(true, time) ? [output("stop", id)] : [];
+        }),
+      ];
+    }
+    const matches = state => state.value === true && time - state.time <= freshMs;
+    const ready = entry.rule.logic === "all" ? entry.states.every(matches) : entry.states.some(matches);
+    return ready ? [output("start", null)] : [];
+  }
+
+  return {
+    observeModel(modelId, frame) {
+      const time = Number(frame.frameId.split("-")[0]);
+      return entries.flatMap(entry => {
+        let updated = false;
+        for (const state of entry.states) {
+          if (state.condition.modelId !== modelId || !eventConditionClasses(state.condition).every(kind => frame.classes.includes(kind))) continue;
+          if (time - state.time > freshMs) state.observe = followCondition(state.condition, entry.rule, zones);
+          state.value = state.observe(frame, time);
+          state.time = time;
+          updated = true;
+        }
+        return updated ? actionsFor(entry, time, frame) : [];
+      });
+    },
+    observeTracks(readings, frameId) {
+      const time = Number(frameId.split("-")[0]);
+      return entries.flatMap(entry => {
+        let updated = false;
+        for (const state of entry.states) {
+          if (state.condition.kind !== "track") continue;
+          const reading = readings.find(item => item.kind === state.condition.track);
+          state.value = ["confirmed", "inactive"].includes(reading?.status) && reading.value === state.condition.value;
+          state.time = time;
+          updated = true;
+        }
+        return updated ? actionsFor(entry, time) : [];
+      });
+    },
+    acknowledge(action, applied) {
+      const entry = entries.find(candidate => candidate.scope === action.scope && candidate.definition.id === action.animationId);
+      if (!entry) return;
+      entry.pending.delete(action.roomId);
+      if (!applied) return;
+      if (entry.rule.mode === "once") entry.fired = true;
+      else if (action.action === "start") entry.active.add(action.roomId);
+      else {
+        entry.active.delete(action.roomId);
+        entry.misses.delete(action.roomId);
+      }
+    },
+  };
+}

@@ -88,6 +88,8 @@ test("an installed EdgeCrafter checkpoint is preferred and a local override can 
   const options = env => localVisionOptions({ root, env, platform: "win32" });
   assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter.onnx");
   assert.equal(options({}).device, "auto");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-18.onnx"), "");
+  assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-18.onnx");
   assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis.pth" }).checkpoint, ".vision/nemesis.pth");
 });
 

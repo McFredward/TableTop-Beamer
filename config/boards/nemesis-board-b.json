@@ -7815,6 +7815,121 @@
           "playbackDirection": "forward",
           "soundAssetRef": "none",
           "icon": null
+        },
+        {
+          "id": "casualty-protocol",
+          "name": "Emergency Protocol · First Casualty",
+          "assetType": "coded",
+          "assetRef": "intruder-alert",
+          "opacity": 0.9,
+          "intensity": 1.15,
+          "speed": 1,
+          "soundAssetRef": "/resources/sounds/nemesis-notfallprotokoll-erster-todesfall-de.mp3",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "play-once-disappear",
+          "fadeEnabled": true,
+          "fadeDurationMs": 450,
+          "cameraEvent": {
+            "mode": "once",
+            "logic": "all",
+            "frames": 4,
+            "stableMs": 1800,
+            "windowMs": 8000,
+            "durationMs": 4500,
+            "conditions": [
+              {
+                "kind": "replacement",
+                "modelId": "nemesis",
+                "addedClass": "corpse",
+                "removedClass": "character",
+                "minConfidence": 0.84
+              }
+            ]
+          }
+        },
+        {
+          "id": "ship-destruction",
+          "name": "Ship Destruction",
+          "assetType": "coded",
+          "assetRef": "ship-breakup",
+          "opacity": 0.9,
+          "intensity": 1,
+          "speed": 1,
+          "soundAssetRef": "/resources/sounds/nemesis-schiffszerstoerung-de.mp3",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "play-once-disappear",
+          "fadeEnabled": true,
+          "fadeDurationMs": 700,
+          "cameraEvent": {
+            "mode": "once",
+            "logic": "any",
+            "frames": 4,
+            "stableMs": 1800,
+            "windowMs": 8000,
+            "durationMs": 9000,
+            "conditions": [
+              {
+                "kind": "count",
+                "modelId": "nemesis",
+                "className": "fire",
+                "minConfidence": 0.83,
+                "minCount": 9
+              },
+              {
+                "kind": "count",
+                "modelId": "nemesis",
+                "className": "malfunction",
+                "minConfidence": 0.83,
+                "minCount": 9
+              },
+              {
+                "kind": "track",
+                "track": "self-destruct",
+                "value": 0
+              }
+            ],
+            "exclusiveGroup": "ship-finale",
+            "priority": 2
+          }
+        },
+        {
+          "id": "hyperspace-jump",
+          "name": "Hyperspace Jump",
+          "assetType": "coded",
+          "assetRef": "hyperspace-jump",
+          "opacity": 0.9,
+          "intensity": 1,
+          "speed": 1,
+          "soundAssetRef": "/resources/sounds/nemesis-hyperraumsprung-initiiert-de.mp3",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "play-once-disappear",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "cameraEvent": {
+            "mode": "once",
+            "logic": "all",
+            "frames": 4,
+            "stableMs": 1800,
+            "windowMs": 8000,
+            "durationMs": 5800,
+            "conditions": [
+              {
+                "kind": "track",
+                "track": "round",
+                "value": 0
+              },
+              {
+                "kind": "track",
+                "track": "self-destruct",
+                "value": null
+              }
+            ],
+            "exclusiveGroup": "ship-finale",
+            "priority": 1
+          }
         }
       ],
       "intensity": 1,
@@ -8279,6 +8394,100 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "icon": null
+        },
+        {
+          "id": "pod-standby",
+          "name": "Escape Pods · Standby",
+          "assetType": "coded",
+          "assetRef": "solid-color",
+          "opacity": 0.65,
+          "intensity": 0.72,
+          "speed": 1,
+          "soundAssetRef": "none",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "colorHex": "#2dcc48",
+          "defaultRoomIds": [
+            "room-61",
+            "room-60",
+            "room-58",
+            "room-59"
+          ]
+        },
+        {
+          "id": "pod-emergency",
+          "name": "Escape Pods · Emergency",
+          "assetType": "coded",
+          "assetRef": "solid-color",
+          "opacity": 0.7,
+          "intensity": 0.9,
+          "speed": 1,
+          "soundAssetRef": "none",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "colorHex": "#ef231d",
+          "cameraEvent": {
+            "mode": "once",
+            "logic": "all",
+            "frames": 4,
+            "stableMs": 1800,
+            "windowMs": 8000,
+            "durationMs": null,
+            "conditions": [
+              {
+                "kind": "replacement",
+                "modelId": "nemesis",
+                "addedClass": "corpse",
+                "removedClass": "character",
+                "minConfidence": 0.84
+              }
+            ],
+            "roomIds": [
+              "room-61",
+              "room-60",
+              "room-58",
+              "room-59"
+            ],
+            "delayMs": 10000,
+            "replacesAnimationId": "pod-standby"
+          }
+        },
+        {
+          "id": "decompression-siren",
+          "name": "Emergency Depressurisation",
+          "assetType": "coded",
+          "assetRef": "rotating-siren",
+          "opacity": 0.72,
+          "intensity": 0.88,
+          "speed": 1,
+          "soundAssetRef": "/resources/sounds/nemesis-dekompression-de.mp3",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "cameraEvent": {
+            "mode": "while",
+            "logic": "all",
+            "frames": 3,
+            "stableMs": 950,
+            "windowMs": 8000,
+            "durationMs": null,
+            "conditions": [
+              {
+                "kind": "presence",
+                "modelId": "nemesis",
+                "className": "decompression-token",
+                "minConfidence": 0.37
+              }
+            ]
+          }
         }
       ]
     },

@@ -1158,7 +1158,8 @@
         }
         const roomFadeMul = window.TT_BEAMER_RUNTIME_ANIMATION_FADE
           .computeFadeMultiplier(animation, now);
-        drawRoomComposition(animation, age, room, roomMetrics, roomFadeMul);
+        const replacement = state.runtimePerf.roomAnimationReplacements?.get(`${concurrencyKey}::${animation.type}`) ?? 0;
+        if (replacement < 1) drawRoomComposition(animation, age, room, roomMetrics, roomFadeMul * (1 - replacement));
       } finally {
         c.restore();
       }
@@ -1538,12 +1539,18 @@
       // AND are NOT in the board's outside-fx profile.
       const insideAnimationCountByBoard = new Map();
       const roomAnimationCountByBoard = new Map();
+      const roomAnimationReplacements = new Map();
       for (const entry of state.runningAnimations) {
         const boardId = typeof entry?.boardId === "string" ? entry.boardId : "";
         if (entry?.scope === "room") {
           const roomId = typeof entry.roomId === "string" ? entry.roomId : "";
           if (!roomId) continue;
           const key = `${boardId}::${roomId}`;
+          if (entry.replacesAnimationId && !shouldSkipNotYetStartedAnimation(entry, now)) {
+            const replaced = `${key}::${entry.replacesAnimationId}`;
+            const amount = window.TT_BEAMER_RUNTIME_ANIMATION_FADE.computeFadeMultiplier(entry, now);
+            roomAnimationReplacements.set(replaced, Math.max(amount, roomAnimationReplacements.get(replaced) ?? 0));
+          }
           roomConcurrencyByKey.set(key, (roomConcurrencyByKey.get(key) || 0) + 1);
           roomAnimationCountByBoard.set(boardId, (roomAnimationCountByBoard.get(boardId) || 0) + 1);
         } else if (entry?.scope === "cluster") {
@@ -1560,6 +1567,7 @@
       state.runtimePerf.roomConcurrencyByKey = roomConcurrencyByKey;
       state.runtimePerf.insideAnimationCountByBoard = insideAnimationCountByBoard;
       state.runtimePerf.roomAnimationCountByBoard = roomAnimationCountByBoard;
+      state.runtimePerf.roomAnimationReplacements = roomAnimationReplacements;
 
       // Phase 58 Wave 3.9j: prune fade-in render anchors to the live running
       // set so the fade module's per-id anchor Map stays bounded and a

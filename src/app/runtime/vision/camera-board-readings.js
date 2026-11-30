@@ -6,7 +6,7 @@ import { isClassicNemesisBoard, makeGameLayout } from "./game-observer.js";
 import { followTrackBeads, prepareTrackBeads } from "./track-beads.js";
 
 const pieces = new Set(["alien", "character", "corpse", "dice", "door", "fire", "malfunction", "noise",
-  "track-marker", "xeno-corpse"]);
+  "track-marker", "xeno-corpse", "decompression-token", "sentry-gun", "sentry-status"]);
 
 export async function readCameraBitmap(id, signal) {
   const response = await fetch("/api/camera/latest.jpg?" + new URLSearchParams({ frameId: id }), {

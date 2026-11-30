@@ -96,6 +96,26 @@
       "hash": "bc269d3bc1a6",
       "size": 118799,
       "mtime": "2026-11-28T10:22:02.582Z"
+    },
+    "/resources/sounds/nemesis-notfallprotokoll-erster-todesfall-de.mp3": {
+      "hash": "69d624cfff11",
+      "size": 151328,
+      "mtime": "2026-11-28T10:22:02.581Z"
+    },
+    "/resources/sounds/nemesis-dekompression-de.mp3": {
+      "hash": "258ad83ea4ff",
+      "size": 133202,
+      "mtime": "2026-11-30T23:05:14.440Z"
+    },
+    "/resources/sounds/nemesis-schiffszerstoerung-de.mp3": {
+      "hash": "49047141cb59",
+      "size": 143281,
+      "mtime": "2026-11-30T23:02:44.093Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-initiiert-de.mp3": {
+      "hash": "c2ad2c472af0",
+      "size": 113746,
+      "mtime": "2026-11-30T23:02:44.106Z"
     }
   }
 }

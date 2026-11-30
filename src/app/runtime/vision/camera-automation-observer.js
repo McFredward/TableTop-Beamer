@@ -1,5 +1,6 @@
 import { readBitmap } from "../calibration/calibration-images.js";
-import { createAnimationCameraBindings } from "./animation-camera-bindings.js";
+import { createAnimationCameraBindings, registeredAnimationZones } from "./animation-camera-bindings.js";
+import { cameraAnimationEvents, createCameraEventBindings } from "./animation-camera-events.js";
 import { checkCameraReading, createCameraTrackReader, readBoardObjects, readCameraBitmap,
   registerCameraBoard } from "./camera-board-readings.js";
 import { createGameObserver, makeGameLayout, trackActivation, trackAnimationBindings } from "./game-observer.js";
@@ -21,6 +22,20 @@ export async function runCameraAutomation() {
 
   const heartbeat = () => post("/api/camera/automation/lease", { owner, phase, ...selection?.targets });
 
+  async function sendEvents(events, actions, lease, frameId, modelId) {
+    await Promise.all(actions.map(async action => {
+      try {
+        const result = await post("/api/camera/animation", { ...action, boardId: lease.boardId,
+          token: lease.token, frameId, modelId });
+        events.acknowledge(action, result.ok);
+        if (!result.ok && result.status !== 409) throw new Error(`Camera event returned ${result.status}`);
+      } catch (error) {
+        events.acknowledge(action, false);
+        throw error;
+      }
+    }));
+  }
+
   async function observeTracks(lease, signal, frame) {
     const { frameId, boardId, token, since } = lease;
     if (!setup.tracks || Number(frameId.split("-")[0]) < since) return;
@@ -35,7 +50,8 @@ export async function runCameraAutomation() {
     setup.lastTrackFrame = frameId;
     const { tracks } = setup.tracks.observe({ ...setup.beads.read(frame, Number(frameId.split("-")[0])), frameId,
       classes: ["track-marker"], coverage: [0, 0, 1, 1] });
-    await Promise.all(setup.trackBindings.map(async ({ track, scope, roomId, definition }) => {
+    const detectedEvents = setup.events.observeTracks(tracks, frameId);
+    await Promise.all([sendEvents(setup.events, detectedEvents, lease, frameId), ...setup.trackBindings.map(async ({ track, scope, roomId, definition }) => {
       const reading = tracks.find(item => item.kind === track);
       if (!["confirmed", "inactive"].includes(reading?.status)) return;
       const soundAt = definition.trackSoundValue;
@@ -51,7 +67,7 @@ export async function runCameraAutomation() {
         animationId: definition.id, track, value: reading.value, action: active ? "start" : "stop" });
       if (!result.ok && result.status !== 409) throw new Error(`Camera track returned ${result.status}`);
       if (result.ok) setup.trackTargets.set(track, active);
-    }));
+    })]);
   }
 
   async function observe() {
@@ -76,12 +92,18 @@ export async function runCameraAutomation() {
       if (!catalog.ok) throw new Error("The board catalog is unavailable");
       const board = (await catalog.json()).boards.find(entry => entry.boardId === lease.boardId);
       if (!board) { phase = "board"; return; }
-      const modelIds = [...new Set(["roomFx", "insideFx", "outsideFx"].flatMap(scope =>
-        (board[scope]?.animations ?? []).map(animation => animation.cameraTrigger?.modelId).filter(Boolean)))];
+      const eventConditions = cameraAnimationEvents(board).flatMap(({ rule }) => rule.conditions);
+      const triggers = ["roomFx", "insideFx", "outsideFx"].flatMap(scope =>
+        (board[scope]?.animations ?? []).map(animation => animation.cameraTrigger?.modelId).filter(Boolean));
+      const modelIds = [...new Set([...triggers, ...eventConditions.flatMap(condition => condition.modelId || [])])];
       selection = { key: boardKey, board, trackBindings: trackAnimationBindings(board),
+        readsEventTracks: eventConditions.some(condition => condition.kind === "track"),
         targets: { boardId: lease.boardId, modelIds } };
     }
-    if (!selection.targets.modelIds.length && !selection.trackBindings.length) { phase = "bindings"; return; }
+    if (!selection.targets.modelIds.length && !selection.trackBindings.length && !selection.readsEventTracks) {
+      phase = "bindings";
+      return;
+    }
     if (!lease.frameId) { phase = "camera"; return; }
 
     const generation = lease.frameId.split("-")[1];
@@ -96,9 +118,11 @@ export async function runCameraAutomation() {
       finally { bitmap.close(); }
       const { cv, registration, geometry, reference, width, height } = await registerCameraBoard(selection.board, frame, signal);
       const bindings = createAnimationCameraBindings(selection.board, registration, width, height);
-      setup = { key, cv, geometry, registration, width, height, bindings, modelIds: bindings.modelIds, last: new Map(), checkedModels: new Map(),
+      const zones = registeredAnimationZones(selection.board, registration, width, height);
+      const events = createCameraEventBindings(selection.board, zones.rooms, lease.activeEventTargets);
+      setup = { key, cv, geometry, registration, width, height, bindings, events, modelIds: selection.targets.modelIds, last: new Map(), checkedModels: new Map(),
         trackBindings: selection.trackBindings, trackTargets: new Map(), trackSounds: new Set() };
-      if (setup.trackBindings.length) {
+      if (setup.trackBindings.length || selection.readsEventTracks) {
         const layout = makeGameLayout(selection.board, registration, width, height);
         setup.tracks = createGameObserver(layout, { kinds: [] });
         setup.beads = createCameraTrackReader(selection.board, layout, cv, registration, reference, frame);
@@ -115,7 +139,8 @@ export async function runCameraAutomation() {
       setup.last.set(modelId, model.frameId);
       setup.lastModelResultAt = performance.now();
       const { actions } = setup.bindings.observe(modelId, reading);
-      await Promise.all(actions.map(async action => {
+      const detectedEvents = setup.events.observeModel(modelId, reading);
+      await Promise.all([sendEvents(setup.events, detectedEvents, lease, model.frameId, modelId), ...actions.map(async action => {
         try {
           const result = await post("/api/camera/animation", { ...action, boardId: lease.boardId, token: lease.token,
             frameId: model.frameId, modelId });
@@ -125,7 +150,7 @@ export async function runCameraAutomation() {
           setup.bindings.retry(modelId, action);
           throw error;
         }
-      }));
+      })]);
       return true;
     });
     const [tracks, ...reports] = await Promise.allSettled([observeTracks(lease, signal, frame), ...modelReports]);

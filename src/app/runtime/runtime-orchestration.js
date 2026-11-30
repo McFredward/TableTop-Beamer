@@ -2185,6 +2185,7 @@ if (window.TT_BEAMER_ANIMATION_EDITOR_VIEW) {
     // NOT expose switchBoard() — switching the editor's board must
     // never move the dashboard's stage.
     getBoards: () => BOARDS,
+    getBoard: (boardId) => getBoard(boardId),
     getInsideFxProfile: (boardId) => getInsideFxProfile(boardId),
     getOutsideFxProfile: (boardId) => getOutsideFxProfile(boardId),
     getRoomFxProfile: (boardId) => getRoomFxProfile(boardId),

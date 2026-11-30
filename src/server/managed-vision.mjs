@@ -35,8 +35,8 @@ export function localVisionOptions({ root, env = process.env, platform = process
   const get = (key, envKey) => env[envKey] || (typeof settings[key] === "string" ? settings[key] : undefined);
   const explicitPython = get("python", "TT_BEAMER_VISION_PYTHON");
   const explicitCheckpoint = get("checkpoint", "TT_BEAMER_VISION_CHECKPOINT");
-  const edgeCrafter = ".vision/nemesis-edgecrafter.onnx";
-  const checkpoint = explicitCheckpoint || (isFile(resolve(root, edgeCrafter)) ? edgeCrafter : ".vision/nemesis.pth");
+  const checkpoint = explicitCheckpoint || [".vision/nemesis-edgecrafter-18.onnx", ".vision/nemesis-edgecrafter.onnx"]
+    .find(file => isFile(resolve(root, file))) || ".vision/nemesis.pth";
   const onnx = checkpoint.toLowerCase().endsWith(".onnx");
   const python = explicitPython || (!onnx && !isFile(localPython) && isFile(installedPython) ? installedPython : localPython);
   const enabled = env.TT_BEAMER_VISION_AUTOSTART === "0" ? false : Boolean(

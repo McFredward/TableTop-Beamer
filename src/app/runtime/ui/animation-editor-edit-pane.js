@@ -123,6 +123,7 @@
     if (colorCard) pane.append(colorCard);
     pane.append(buildDefaultsCard(sel.scope, def, boardId));
     pane.append(buildCameraTriggerCard(sel.scope, def, boardId));
+    pane.append(buildCameraEventCard(sel.scope, def, boardId));
     // Phase 50 (2026-05-22): collapsible Transform card per animation
     // (rotation / stretch / scale / offset). Mirrors the live-editor's
     // transform sliders, but persists to the definition directly so
@@ -208,7 +209,7 @@
       const modelId = model.value;
       const className = kind.value;
       if (!confidence.reportValidity() || (opacity && !opacity.reportValidity())) return;
-      patchAnimation(scope, boardId, def.id, { cameraTrigger: modelId && className ? {
+      patchAnimation(scope, boardId, def.id, { ...(modelId && className && { cameraEvent: null }), cameraTrigger: modelId && className ? {
         modelId, className, minConfidence: confidence.valueAsNumber || 0.62,
         verificationOpacity: opacity?.value ? opacity.valueAsNumber : null,
         ...(soundRule.value === "count-increase" && { soundRule: soundRule.value }),
@@ -230,6 +231,210 @@
         if (card.isConnected) showModels(models, model.value, kind.value);
       } catch { /* Keep the saved selection if the catalog is temporarily unavailable. */ }
     });
+    return card;
+  }
+
+  function buildCameraEventCard(scope, def, boardId) {
+    const card = document.createElement("details");
+    card.className = "anim-editor-card anim-editor-card-collapsible";
+    const summary = document.createElement("summary");
+    summary.className = "anim-editor-card-summary";
+    summary.textContent = "Camera event";
+    card.append(summary);
+    const rules = document.createElement("div");
+    const rooms = ctx.getBoard(boardId)?.rooms ?? [];
+    let rule = def.cameraEvent ? structuredClone(def.cameraEvent) : null;
+    let models = [];
+
+    function field(parent, label, input) {
+      const row = document.createElement("label");
+      row.className = "anim-editor-field-label";
+      const caption = document.createElement("span");
+      caption.textContent = label;
+      row.append(caption, input);
+      parent.append(row);
+      return input;
+    }
+
+    function choose(parent, label, choices, value, change) {
+      const select = document.createElement("select");
+      for (const [key, name] of choices) select.add(new Option(name, key));
+      select.value = String(value ?? "");
+      select.addEventListener("change", () => change(select.value));
+      return field(parent, label, select);
+    }
+
+    function number(parent, label, value, min, max, step, change, placeholder = "") {
+      const input = document.createElement("input");
+      Object.assign(input, { type: "number", value: value ?? "", min, max, step, placeholder });
+      input.addEventListener("change", () => {
+        if (input.reportValidity()) change(input.value === "" ? null : input.valueAsNumber);
+      });
+      return field(parent, label, input);
+    }
+
+    function roomChoices(parent, label, chosen, change) {
+      const select = document.createElement("select");
+      select.multiple = true;
+      select.size = 5;
+      select.className = "anim-editor-room-choices";
+      for (const { id, name } of rooms) {
+        select.add(new Option(name, id, false, chosen.includes(id)));
+      }
+      select.addEventListener("change", () => change(Array.from(select.selectedOptions, option => option.value)));
+      return field(parent, label, select);
+    }
+
+    function save() {
+      patchAnimation(scope, boardId, def.id, { cameraEvent: rule ? structuredClone(rule) : null,
+        ...(rule && { cameraTrigger: null }) });
+    }
+
+    const modes = [["", "Off"], ["once", "Once per game"]];
+    if (scope === "room") modes.push(["while", "While an object is in the room"]);
+    choose(card, "Trigger", modes, rule?.mode, mode => {
+      const initial = mode === "while" ? { kind: "presence", modelId: "", className: "", minConfidence: .8 }
+        : { kind: "track", track: "round", value: 0 };
+      rule = mode ? { mode, conditions: [initial], logic: "all", roomIds: [], durationMs: mode === "once" ? 6000 : null,
+        frames: 4, stableMs: 1400, windowMs: 7000 } : null;
+      save();
+      drawRules();
+    });
+    if (scope === "room") {
+      roomChoices(card, "Start by default in rooms", def.defaultRoomIds ?? [], ids =>
+        patchAnimation(scope, boardId, def.id, { defaultRoomIds: ids }));
+    }
+    card.append(rules);
+
+    function drawRules() {
+      rules.replaceChildren();
+      if (!rule) return;
+      const settings = update => { Object.assign(rule, update); save(); };
+      if (rule.mode === "once") {
+        choose(rules, "Match", [["all", "All conditions"], ["any", "Any condition"]], rule.logic,
+          logic => settings({ logic }));
+        number(rules, "Duration (ms)", rule.durationMs, 1000, 60000, 100, durationMs => settings({ durationMs }),
+          "Until cleared");
+        if (scope === "room") {
+          roomChoices(rules, "Target rooms", rule.roomIds ?? [], roomIds => settings({ roomIds }));
+          number(rules, "Start delay (ms)", rule.delayMs ?? 0, 0, 60000, 100, delayMs => settings({ delayMs }));
+        }
+        const group = document.createElement("input");
+        group.type = "text";
+        group.maxLength = 80;
+        group.pattern = "[A-Za-z0-9._\\-]*";
+        group.value = rule.exclusiveGroup ?? "";
+        group.addEventListener("change", () => {
+          if (group.reportValidity()) settings({ exclusiveGroup: group.value.trim() });
+        });
+        field(rules, "Exclusive group (optional)", group);
+        number(rules, "Priority within group", rule.priority ?? 0, 0, 99, 1, priority => settings({ priority }));
+      }
+      if (scope === "room") {
+        const other = (ctx.getRoomFxProfile(boardId)?.animations ?? []).filter(animation => animation.id !== def.id);
+        choose(rules, "Hide this animation while active", [["", "None"], ...other.map(animation => [animation.id, animation.name])],
+          rule.replacesAnimationId, replacesAnimationId => settings({ replacesAnimationId }));
+      }
+      if (rule.conditions.some(condition => condition.kind !== "track")) {
+        number(rules, "Confirmations in camera frames", rule.frames, 2, 20, 1, frames => settings({ frames }));
+        number(rules, "Minimum confirmation time (ms)", rule.stableMs, 0, 10000, 100, stableMs => settings({ stableMs }));
+      }
+      if (rule.conditions.some(condition => condition.kind === "replacement")) {
+        number(rules, "Maximum time between changes (ms)", rule.windowMs, 1000, 30000, 100,
+          windowMs => settings({ windowMs }));
+      }
+
+      rule.conditions.forEach((condition, index) => {
+        const wrapper = document.createElement("fieldset");
+        wrapper.className = "anim-editor-event-condition";
+        const update = patch => { Object.assign(condition, patch); save(); };
+        rules.append(wrapper);
+        if (rule.mode === "once") {
+          choose(wrapper, "Condition", [
+            ["replacement", "An object appears and another disappears in its room"],
+            ["count", "Minimum visible object count"],
+            ["track", "Track reaches a value"],
+          ], condition.kind, kind => {
+            rule.conditions[index] = kind === "track" ? { kind, track: "round", value: 0 }
+              : { kind, modelId: condition.modelId || "", className: "", minConfidence: .8 };
+            save();
+            drawRules();
+          });
+        }
+        if (condition.kind === "track") {
+          choose(wrapper, "Track", [["round", "Round"], ["self-destruct", "Self-destruct"]], condition.track, track => {
+            update({ track, value: 0 });
+            drawRules();
+          });
+          const limit = condition.track === "round" ? 15 : 6;
+          const values = Array.from({ length: limit + 1 }, (_, value) => [String(value), String(value)]);
+          if (condition.track === "self-destruct") values.unshift(["inactive", "Inactive"]);
+          choose(wrapper, "Value", values, condition.value === null ? "inactive" : condition.value,
+            value => update({ value: value === "inactive" ? null : Number(value) }));
+        } else {
+          const modelOptions = models.map(model => [model.id, model.name]);
+          if (condition.modelId && !models.some(model => model.id === condition.modelId)) {
+            modelOptions.push([condition.modelId, condition.modelId]);
+          }
+          choose(wrapper, "Trained model", [["", "Select a model"], ...modelOptions], condition.modelId, modelId => {
+            update({ modelId, className: "", addedClass: "", removedClass: "" });
+            drawRules();
+          });
+          const classes = models.find(model => model.id === condition.modelId)?.classes ?? [];
+          const classField = (label, key) => {
+            const current = condition[key];
+            const choices = [...new Set([...classes, ...(current ? [current] : [])])];
+            choose(wrapper, label, [["", "Select a class"], ...choices.map(name => [name, name])],
+              current, name => update({ [key]: name }));
+          };
+          if (condition.kind === "replacement") {
+            classField("Object added", "addedClass");
+            classField("Object removed", "removedClass");
+          } else {
+            classField("Detected class", "className");
+          }
+          number(wrapper, "Minimum confidence", condition.minConfidence ?? .8, .25, 1, .01,
+            minConfidence => update({ minConfidence }));
+          if (condition.kind === "count") {
+            number(wrapper, "Minimum object count", condition.minCount ?? 1, 1, 200, 1,
+              minCount => update({ minCount }));
+          }
+        }
+        if (rule.conditions.length > 1) {
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.textContent = "Remove condition";
+          remove.addEventListener("click", () => {
+            rule.conditions.splice(index, 1);
+            save();
+            drawRules();
+          });
+          wrapper.append(remove);
+        }
+      });
+      if (rule.mode === "once" && rule.conditions.length < 8) {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.textContent = "Add condition";
+        add.addEventListener("click", () => {
+          rule.conditions.push({ kind: "track", track: "round", value: 0 });
+          save();
+          drawRules();
+        });
+        rules.append(add);
+      }
+    }
+
+    card.addEventListener("toggle", async () => {
+      if (!card.open) return;
+      try {
+        const response = await fetch("/api/camera/models", { cache: "no-store", signal: AbortSignal.timeout(2000) });
+        if (!response.ok) return;
+        models = (await response.json()).models;
+        if (card.isConnected) drawRules();
+      } catch { /* Saved conditions remain editable while the catalog is unavailable. */ }
+    });
+    drawRules();
     return card;
   }
 

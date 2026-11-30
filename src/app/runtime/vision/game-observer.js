@@ -36,8 +36,9 @@ export function trackActivation(kind, value) {
 function animationFor(board, kind) {
   const bank = kind === "self-destruct" ? board.insideFx : board.roomFx;
   const rule = rules[kind];
-  return bank?.animations?.find(animation => animation.assetRef === rule.asset)
-    ?? bank?.animations?.find(animation => animation.name === rule.label);
+  const animations = bank?.animations?.filter(animation => !animation.cameraEvent);
+  return animations?.find(animation => animation.assetRef === rule.asset)
+    ?? animations?.find(animation => animation.name === rule.label);
 }
 
 export function trackAnimationBindings(board) {
