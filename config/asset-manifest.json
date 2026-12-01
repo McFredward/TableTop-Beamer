@@ -238,24 +238,24 @@
       "mtime": "2026-12-01T10:23:16.650Z"
     },
     "/resources/sounds/nemesis-breakup-voice-en.mp3": {
-      "hash": "e7c432b64a90",
-      "size": 110586,
-      "mtime": "2026-12-01T11:10:23.318Z"
+      "hash": "e24995acd78b",
+      "size": 111404,
+      "mtime": "2026-12-01T11:30:27.251Z"
     },
     "/resources/sounds/nemesis-breakup-voice-extended-en.mp3": {
-      "hash": "7f7b3919075f",
-      "size": 217443,
-      "mtime": "2026-12-01T11:10:23.320Z"
+      "hash": "e82d8f221fdd",
+      "size": 203381,
+      "mtime": "2026-12-01T11:30:27.256Z"
     },
     "/resources/sounds/nemesis-dekompression-en.mp3": {
-      "hash": "3107e075be04",
-      "size": 136655,
-      "mtime": "2026-12-01T11:10:23.322Z"
+      "hash": "9c0d82966de4",
+      "size": 139393,
+      "mtime": "2026-12-01T11:30:27.259Z"
     },
     "/resources/sounds/nemesis-dekompression-sirene-en.mp3": {
-      "hash": "f9070b986802",
-      "size": 120822,
-      "mtime": "2026-12-01T11:10:23.322Z"
+      "hash": "20f78767d953",
+      "size": 120464,
+      "mtime": "2026-12-01T11:30:27.262Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-de.mp3": {
       "hash": "d5008d89754a",
@@ -263,9 +263,9 @@
       "mtime": "2026-11-28T00:21:16.562Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-en.mp3": {
-      "hash": "f8bb6493c127",
-      "size": 359203,
-      "mtime": "2026-12-01T11:10:23.322Z"
+      "hash": "7e46bd97c914",
+      "size": 332325,
+      "mtime": "2026-12-01T11:30:27.265Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-funkwarnung-de.mp3": {
       "hash": "5e6edcdb8f4b",
@@ -273,9 +273,9 @@
       "mtime": "2026-11-28T00:21:16.576Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-funkwarnung-en.mp3": {
-      "hash": "b81dc5189761",
-      "size": 499596,
-      "mtime": "2026-12-01T11:10:23.322Z"
+      "hash": "2f187b3f537a",
+      "size": 484238,
+      "mtime": "2026-12-01T11:30:27.270Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-besatzung-de.mp3": {
       "hash": "e3ce2431c961",
@@ -283,9 +283,9 @@
       "mtime": "2026-11-28T00:25:51.991Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-besatzung-en.mp3": {
-      "hash": "24bd07752756",
-      "size": 543579,
-      "mtime": "2026-12-01T11:10:23.322Z"
+      "hash": "80f8eacc5e30",
+      "size": 532397,
+      "mtime": "2026-12-01T11:30:27.273Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-de.mp3": {
       "hash": "4af1032c5632",
@@ -293,9 +293,9 @@
       "mtime": "2026-11-28T00:21:16.572Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-en.mp3": {
-      "hash": "5e7007f52899",
-      "size": 573233,
-      "mtime": "2026-12-01T11:10:23.322Z"
+      "hash": "74a68a597d55",
+      "size": 542467,
+      "mtime": "2026-12-01T11:30:27.276Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-notprotokoll-de.mp3": {
       "hash": "586f6d284f02",
@@ -303,14 +303,14 @@
       "mtime": "2026-11-28T00:25:51.996Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-notprotokoll-en.mp3": {
-      "hash": "d1375d66026c",
-      "size": 547326,
-      "mtime": "2026-12-01T11:10:23.322Z"
+      "hash": "8bce34ae680d",
+      "size": 532832,
+      "mtime": "2026-12-01T11:30:27.281Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-rettungskapseln-en.mp3": {
-      "hash": "56071b990cf5",
-      "size": 202007,
-      "mtime": "2026-12-01T11:10:23.322Z"
+      "hash": "eb504b573fec",
+      "size": 184297,
+      "mtime": "2026-12-01T11:30:27.284Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-retro-de.mp3": {
       "hash": "593f4441ac6d",
@@ -318,19 +318,19 @@
       "mtime": "2026-11-28T00:21:16.567Z"
     },
     "/resources/sounds/nemesis-evakuierungsalarm-retro-en.mp3": {
-      "hash": "0125c676c736",
-      "size": 633193,
-      "mtime": "2026-12-01T11:10:23.323Z"
+      "hash": "64cec3b8070d",
+      "size": 620715,
+      "mtime": "2026-12-01T11:30:27.287Z"
     },
     "/resources/sounds/nemesis-finales-countdown-en.mp3": {
-      "hash": "ffb95f391789",
-      "size": 114730,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "ce51fd01c5d0",
+      "size": 102300,
+      "mtime": "2026-12-01T11:30:27.292Z"
     },
     "/resources/sounds/nemesis-finales-ship-voice-en.mp3": {
-      "hash": "7be7380c2f1d",
-      "size": 114731,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "77bc9d4e97d8",
+      "size": 102301,
+      "mtime": "2026-12-01T11:30:27.296Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-1-de.mp3": {
       "hash": "018781b99894",
@@ -338,9 +338,9 @@
       "mtime": "2026-11-28T10:22:02.582Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-1-en.mp3": {
-      "hash": "862b5bdb97be",
-      "size": 84135,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "5ca80d438b93",
+      "size": 80513,
+      "mtime": "2026-12-01T11:30:27.299Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-2-de.mp3": {
       "hash": "dad53ee5f853",
@@ -348,9 +348,9 @@
       "mtime": "2026-11-28T10:22:02.582Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-2-en.mp3": {
-      "hash": "12863928a7c6",
-      "size": 88503,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "0915d2c7d72b",
+      "size": 83033,
+      "mtime": "2026-12-01T11:30:27.303Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-3-de.mp3": {
       "hash": "91714e18405c",
@@ -358,59 +358,59 @@
       "mtime": "2026-11-28T10:22:02.582Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-3-en.mp3": {
-      "hash": "f3eb250161e6",
-      "size": 117759,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "f749608bb3ed",
+      "size": 104489,
+      "mtime": "2026-12-01T11:30:27.306Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-initiiert-en.mp3": {
-      "hash": "09bbb44b6808",
-      "size": 114515,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "df70be2226a3",
+      "size": 115405,
+      "mtime": "2026-12-01T11:30:27.309Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-sequenz-en.mp3": {
-      "hash": "7c09bf0ef5f1",
-      "size": 65937,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "a87ab040bb55",
+      "size": 61787,
+      "mtime": "2026-12-01T11:30:27.312Z"
     },
     "/resources/sounds/nemesis-jump-count-prefix-en.mp3": {
-      "hash": "87beca2776bf",
-      "size": 23992,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "342c568cae10",
+      "size": 21378,
+      "mtime": "2026-12-01T11:30:27.315Z"
     },
     "/resources/sounds/nemesis-jump-intro-voice-en.mp3": {
-      "hash": "71658367d241",
-      "size": 29679,
-      "mtime": "2026-12-01T11:10:23.324Z"
+      "hash": "ab8e7c971689",
+      "size": 24713,
+      "mtime": "2026-12-01T11:30:27.318Z"
     },
     "/resources/sounds/nemesis-jump-voice-en.mp3": {
-      "hash": "5f89e4cd217b",
-      "size": 34353,
-      "mtime": "2026-12-01T11:10:23.325Z"
+      "hash": "789c2f0b0609",
+      "size": 30107,
+      "mtime": "2026-12-01T11:30:27.321Z"
     },
     "/resources/sounds/nemesis-kryoschlaf-freigegeben-en.mp3": {
-      "hash": "61eece01550c",
-      "size": 99243,
-      "mtime": "2026-12-01T11:10:23.325Z"
+      "hash": "f0b735f842a9",
+      "size": 90965,
+      "mtime": "2026-12-01T11:30:27.324Z"
     },
     "/resources/sounds/nemesis-notfallprotokoll-erster-todesfall-en.mp3": {
-      "hash": "6ac760689038",
-      "size": 143334,
-      "mtime": "2026-12-01T11:10:23.325Z"
+      "hash": "ee0ae638a42f",
+      "size": 134264,
+      "mtime": "2026-12-01T11:30:27.328Z"
     },
     "/resources/sounds/nemesis-schiffszerstoerung-alarm-en.mp3": {
-      "hash": "4cd4a799e2a6",
-      "size": 164602,
-      "mtime": "2026-12-01T11:10:23.325Z"
+      "hash": "c621ceb03ccd",
+      "size": 161316,
+      "mtime": "2026-12-01T11:30:27.332Z"
     },
     "/resources/sounds/nemesis-schiffszerstoerung-en.mp3": {
-      "hash": "0108c61db02e",
-      "size": 140980,
-      "mtime": "2026-12-01T11:10:23.325Z"
+      "hash": "928d78b623f9",
+      "size": 134886,
+      "mtime": "2026-12-01T11:30:27.336Z"
     },
     "/resources/sounds/nemesis-unbekannte-lebensform-entdeckt-en.mp3": {
-      "hash": "6de42fa27a9b",
-      "size": 71188,
-      "mtime": "2026-12-01T11:10:23.325Z"
+      "hash": "28f2008339e9",
+      "size": 66030,
+      "mtime": "2026-12-01T11:30:27.338Z"
     }
   }
 }
