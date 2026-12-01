@@ -6700,7 +6700,21 @@
             "audioOffsetMs": 60,
             "alternateImpactSound": "/resources/sounds/nemesis-explosion-sharp.mp3",
             "hullSound": "/resources/sounds/nemesis-hull-breakup-recorded.mp3",
-            "hullVolume": 0.4
+            "hullVolume": 0.4,
+            "detonationStyles": [
+              "shockwave",
+              "rupture",
+              "electrical",
+              "cascade"
+            ],
+            "detonationVariation": 0.9,
+            "ruptureSound": "/resources/sounds/nemesis-explosion-rupture.mp3",
+            "electricalSound": "/resources/sounds/nemesis-explosion-electrical.mp3",
+            "cascadeSound": "/resources/sounds/nemesis-explosion-cascade.mp3",
+            "fireSpreadMs": 3700,
+            "breakupVoice": "/resources/sounds/nemesis-breakup-voice-de.mp3",
+            "breakupVoiceWindowMs": 6800,
+            "voiceVolume": 0.97
           }
         },
         {
@@ -6797,7 +6811,21 @@
             "hullVolume": 0.4,
             "retainAnimationIds": [
               "intruder-alert"
-            ]
+            ],
+            "detonationStyles": [
+              "shockwave",
+              "rupture",
+              "electrical",
+              "cascade"
+            ],
+            "detonationVariation": 0.9,
+            "ruptureSound": "/resources/sounds/nemesis-explosion-rupture.mp3",
+            "electricalSound": "/resources/sounds/nemesis-explosion-electrical.mp3",
+            "cascadeSound": "/resources/sounds/nemesis-explosion-cascade.mp3",
+            "fireSpreadMs": 3700,
+            "breakupVoice": "/resources/sounds/nemesis-breakup-voice-de.mp3",
+            "breakupVoiceWindowMs": 6800,
+            "voiceVolume": 0.97
           }
         },
         {
@@ -6860,7 +6888,64 @@
             "audioOffsetMs": 60,
             "pulseDirection": "right-to-left",
             "earlyTravelMs": 920,
-            "lateTravelMs": 250
+            "lateTravelMs": 250,
+            "introVoice": "/resources/sounds/nemesis-jump-intro-voice-de.mp3",
+            "introDurationMs": 2600,
+            "jumpVoice": "/resources/sounds/nemesis-jump-voice-de.mp3",
+            "jumpVoiceWindowMs": 2200,
+            "lightFlickerAmount": 0.78,
+            "lightRoomIds": [
+              "a-01",
+              "a-02",
+              "a-03",
+              "a-04",
+              "a-05",
+              "a-06",
+              "a-07",
+              "a-08",
+              "a-09",
+              "a-10",
+              "a-11",
+              "a-12",
+              "a-13",
+              "a-14",
+              "a-15",
+              "a-16",
+              "special-cockpit",
+              "special-cryoschlaf",
+              "room-22",
+              "room-23",
+              "room-24",
+              "room-25",
+              "room-26",
+              "room-27",
+              "room-28",
+              "room-29",
+              "room-30",
+              "room-31",
+              "room-32",
+              "room-33",
+              "room-34",
+              "room-35",
+              "room-36",
+              "room-37",
+              "room-38",
+              "room-39",
+              "room-40",
+              "room-41",
+              "room-42",
+              "room-43",
+              "room-44",
+              "room-45",
+              "room-46",
+              "room-47",
+              "room-48",
+              "room-49",
+              "room-54",
+              "room-68",
+              "room-69",
+              "room-70"
+            ]
           }
         }
       ],

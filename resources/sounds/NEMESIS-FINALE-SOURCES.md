@@ -9,3 +9,8 @@ The linked recordings are available under [CC0 1.0](https://creativecommons.org/
 | `nemesis-hull-breakup-recorded.mp3` | [Crash by moxobna](https://freesound.org/people/moxobna/sounds/40158/) and [Metal Creak 2 by ingudios](https://freesound.org/people/ingudios/sounds/119466/), edited into a 22-second hull-breakup track. |
 | `nemesis-hyperspace-thrust.mp3` | [LAUNCH (Futuristic) by C3Sabertooth](https://freesound.org/people/C3Sabertooth/sounds/480870/), [Warp Speed by DylanTheFish](https://freesound.org/people/DylanTheFish/sounds/454683/), and original synthesis. |
 | `nemesis-protocol-alarm.mp3` | [Emergency Alarm by Mozfoo](https://freesound.org/people/Mozfoo/sounds/699248/), the siren also used in the Emergency Protocol announcement. Trimmed to one cycle. |
+| `nemesis-explosion-rupture.mp3` | Metal impact and creak recordings with a filtered layer from Single Firework. |
+| `nemesis-explosion-electrical.mp3` | Metal impact, Sharp Explosion 5 and an original synthesized electrical crackle. |
+| `nemesis-explosion-cascade.mp3` | Several staggered hits from both firework recordings, followed by metal impact and creaks. |
+
+`nemesis-jump-intro-voice-de.mp3`, `nemesis-jump-voice-de.mp3` and `nemesis-breakup-voice-de.mp3` use the existing TT-Beamer Nemesis voice reference with VoxCPM2. The breakup announcement has an original digital breakup edit.

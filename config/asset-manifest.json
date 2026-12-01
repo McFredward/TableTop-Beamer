@@ -191,6 +191,36 @@
       "hash": "fe8e5256ca77",
       "size": 71798,
       "mtime": "2026-12-01T09:20:26.637Z"
+    },
+    "/resources/sounds/nemesis-jump-intro-voice-de.mp3": {
+      "hash": "f1a7d8909967",
+      "size": 44633,
+      "mtime": "2026-12-01T09:53:15.511Z"
+    },
+    "/resources/sounds/nemesis-jump-voice-de.mp3": {
+      "hash": "0382562b4faf",
+      "size": 34566,
+      "mtime": "2026-12-01T09:57:45.620Z"
+    },
+    "/resources/sounds/nemesis-breakup-voice-de.mp3": {
+      "hash": "04c4d4578d67",
+      "size": 147520,
+      "mtime": "2026-12-01T09:53:15.681Z"
+    },
+    "/resources/sounds/nemesis-explosion-rupture.mp3": {
+      "hash": "74c5b9baa953",
+      "size": 65807,
+      "mtime": "2026-12-01T09:53:15.811Z"
+    },
+    "/resources/sounds/nemesis-explosion-electrical.mp3": {
+      "hash": "756793162ef1",
+      "size": 59413,
+      "mtime": "2026-12-01T09:53:15.864Z"
+    },
+    "/resources/sounds/nemesis-explosion-cascade.mp3": {
+      "hash": "5acf28a22d6c",
+      "size": 85151,
+      "mtime": "2026-12-01T09:53:15.935Z"
     }
   }
 }

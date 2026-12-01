@@ -455,7 +455,7 @@
     return Math.max(0, (Number(entry.totalDurationMs) || 0) / 1000);
   }
 
-  function getGifPlaybackFrame(path, elapsedSeconds, playbackMode = "loop", playbackDirection = "forward", playbackPhase = "") {
+  function getGifPlaybackFrame(path, elapsedSeconds, playbackMode = "loop", playbackDirection = "forward", playbackPhase = "", compact = false) {
     const entry = ensureGifPlaybackReady(path);
     if (!entry || entry.status !== "ready" || entry.frames.length === 0) {
       _gifProbe("trigger-null", { path, status: entry?.status || "missing" });
@@ -470,6 +470,7 @@
     // Parser path (always on /output/, fallback elsewhere) stores
     // ImageData. Lazily blit into the shared playback canvas.
     if (frame.imageData) {
+      if (compact && entry.compactFrames?.has(frameIdx)) return entry.compactFrames.get(frameIdx);
       const canvas = _ensurePlaybackCanvas(entry);
       if (!canvas) return null;
       if (entry._playbackCanvasFrameIndex !== frameIdx) {
@@ -478,6 +479,22 @@
           entry._playbackCanvasFrameIndex = frameIdx;
         } catch (_) {
           return null;
+        }
+      }
+      if (compact) {
+        // Multi-room effects sample different phases of the same GIF. Keep small
+        // drawable frames so switching phases does not upload the full GIF per room.
+        const sampled = document.createElement("canvas");
+        const scale = Math.min(1, 160 / Math.max(canvas.width, canvas.height));
+        sampled.width = Math.max(1, Math.round(canvas.width * scale));
+        sampled.height = Math.max(1, Math.round(canvas.height * scale));
+        const sampledCtx = sampled.getContext("2d");
+        if (sampledCtx) {
+          sampledCtx.drawImage(canvas, 0, 0, sampled.width, sampled.height);
+          const frames = entry.compactFrames ??= new Map();
+          if (frames.size >= 64) frames.delete(frames.keys().next().value);
+          frames.set(frameIdx, sampled);
+          return sampled;
         }
       }
       return canvas;
@@ -494,7 +511,8 @@
       // playbackMode="play-then-freeze" only) overrides the static
       // direction; empty string keeps legacy direction-driven behavior
       // for inside/outside gif usages and non-phase modes.
-      frame: getGifPlaybackFrame(gifPath, timelineAge * playbackSpeed, options.playbackMode || "loop", options.playbackDirection || "forward", options.playbackPhase || ""),
+      frame: getGifPlaybackFrame(gifPath, timelineAge * playbackSpeed, options.playbackMode || "loop",
+        options.playbackDirection || "forward", options.playbackPhase || "", options.compactFrame === true),
       opacity: ctx.clampRoomOpacity(options.opacity ?? intensity),
     };
   }

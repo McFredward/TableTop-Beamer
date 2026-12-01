@@ -1674,50 +1674,91 @@
     });
   }
 
-  function drawDetonation(c, cue, elapsed, diameter, alpha, density) {
-    const { px, py, strength } = cue;
-    const spread = Math.sqrt(saturate(elapsed / 1.1));
-    const radius = diameter * strength * (.045 + .23 * spread);
-    const bloom = c.createRadialGradient(px, py, 0, px, py, radius);
-    bloom.addColorStop(0, "#fff3d4");
-    bloom.addColorStop(.19, "#ffc580");
-    bloom.addColorStop(.48, "rgba(255,97,28,.76)");
-    bloom.addColorStop(1, "rgba(137,25,9,0)");
-    c.globalCompositeOperation = "lighter";
-    c.globalAlpha = alpha * Math.exp(-elapsed * 5.4) * .93;
+  const blastProfiles = {
+    shockwave: { scale: 1.18, aspect: .82, flash: .55, ring: .92, fan: 1, sparks: 24,
+      core: "#fff8de", glow: "#ffd095", flare: "rgba(255,115,40,.76)", debris: "#ffd7a3" },
+    rupture: { scale: .90, aspect: .58, flash: .31, ring: 0, fan: .32, sparks: 35,
+      core: "#fff1d2", glow: "#f9a958", flare: "rgba(221,62,20,.75)", debris: "#fcc079" },
+    electrical: { scale: .48, aspect: .87, flash: .16, ring: 0, fan: .82, sparks: 16,
+      core: "#f4fcff", glow: "#cbebff", flare: "rgba(87,161,255,.82)", debris: "#d8efff" },
+    cascade: { scale: .94, aspect: .73, flash: .34, ring: .28, fan: .88, sparks: 27,
+      core: "#fff3d3", glow: "#fba851", flare: "rgba(243,69,18,.84)", debris: "#ffc784" },
+  };
+
+  function drawBlastBloom(c, x, y, radius, profile, opacity) {
+    const bloom = c.createRadialGradient(x, y, 0, x, y, radius);
+    bloom.addColorStop(0, profile.core);
+    bloom.addColorStop(.19, profile.glow);
+    bloom.addColorStop(.48, profile.flare);
+    bloom.addColorStop(1, "transparent");
+    c.globalAlpha = saturate(opacity);
     c.fillStyle = bloom;
-    c.fillRect(px - radius, py - radius, radius * 2, radius * 2);
+    c.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  }
 
-    c.globalAlpha = alpha * (1 - spread) * .88;
-    c.strokeStyle = "#ffb36b";
-    c.lineWidth = Math.max(1.4, diameter * (.009 - .006 * spread));
-    c.beginPath();
-    c.arc(px, py, radius * .95, 0, Math.PI * 2);
-    c.stroke();
+  function drawDetonation(c, cue, elapsed, diameter, alpha, density, profile) {
+    const duration = cue.duration ?? 1.1;
+    const progress = elapsed / duration;
+    const spread = Math.sqrt(progress);
+    const radius = diameter * cue.strength * profile.scale * (cue.size ?? 1) * (.04 + .22 * spread);
+    const strength = alpha * (cue.brightness ?? 1);
+    c.save();
+    c.translate(cue.px, cue.py);
+    c.rotate(cue.rotation ?? 0);
+    c.scale(1, profile.aspect);
+    c.globalCompositeOperation = "lighter";
+    drawBlastBloom(c, 0, 0, radius, profile, strength * Math.exp(-progress * 5.8) * .93);
+    if (cue.style === "cascade") {
+      for (const [delay, direction] of [[.14, -1], [.28, 1]]) {
+        const local = (elapsed - delay / (cue.soundRate ?? 1)) / duration;
+        if (local < 0) continue;
+        const spread = Math.sqrt(local);
+        drawBlastBloom(c, direction * radius * .65, radius * (.15 - delay),
+          radius * (.23 + .66 * spread), profile, strength * Math.exp(-local * 7) * .88);
+      }
+    }
 
-    const count = Math.max(8, Math.round(26 * density));
+    if (profile.ring > 0) {
+      c.globalAlpha = saturate(strength * (1 - spread) * profile.ring);
+      c.strokeStyle = profile.glow;
+      c.lineWidth = Math.max(1.1, diameter * (.008 - .006 * spread));
+      c.beginPath();
+      c.arc(0, 0, radius * .97, 0, Math.PI * 2);
+      c.stroke();
+    }
+
+    const count = Math.max(7, Math.round(profile.sparks * density));
     const seed = cue.time * 17;
-    c.globalAlpha = alpha * (1 - elapsed / 1.1) * .85;
-    c.strokeStyle = "#ffd19a";
-    c.lineWidth = Math.max(1, diameter * .0024);
+    const electrical = cue.style === "electrical";
+    const chatter = electrical ? .38 + .62 * Math.sin(elapsed * 53 + seed) ** 2 : 1;
+    c.globalAlpha = saturate(strength * (1 - progress) * .85 * chatter);
+    c.strokeStyle = profile.debris;
+    c.lineWidth = Math.max(1, diameter * (electrical ? .0016 : .0024));
     c.beginPath();
     for (let i = 0; i < count; i++) {
-      const angle = cueSeed(seed + i * 31) * Math.PI * 2;
+      const bearing = cueSeed(seed + i * 31) - .5;
+      const angle = (bearing * profile.fan + (profile.fan < .5 && i % 4 === 0 ? .5 : 0)) * 2 * Math.PI;
       const flight = radius * (.39 + .88 * cueSeed(seed + i * 7));
       const dx = Math.cos(angle) * flight;
       const dy = Math.sin(angle) * flight;
-      const fall = diameter * elapsed ** 2 * .053;
-      c.moveTo(px + dx * .88, py + dy * .88 + fall);
-      c.lineTo(px + dx, py + dy + fall);
+      const fall = diameter * elapsed ** 2 * .043;
+      if (electrical && i % 3 === 0) {
+        c.moveTo(dx * .16, dy * .16);
+        c.lineTo(dx * .4 - dy * .14, dy * .4 + dx * .14);
+        c.lineTo(dx * .7 + dy * .09, dy * .67 - dx * .09);
+        c.lineTo(dx, dy);
+      } else {
+        c.moveTo(dx * .85, dy * .85 + fall);
+        c.lineTo(dx, dy + fall);
+      }
     }
     c.stroke();
+    c.restore();
   }
 
   let powerLampSprite;
 
-  function drawFailingShipLights(c, ageMs, brightness, rooms, boardId, sequence) {
-    const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
-    if (!sequence || ageMs >= fx.powerFadeEnd(sequence)) return;
+  function getPowerLampSprite() {
     if (!powerLampSprite) {
       powerLampSprite = document.createElement("canvas");
       powerLampSprite.width = powerLampSprite.height = 96;
@@ -1729,21 +1770,72 @@
       lamp.fillStyle = glow;
       lamp.fillRect(0, 0, 96, 96);
     }
+    return powerLampSprite;
+  }
+
+  function drawShipLights(c, brightness, rooms, boardId, levels) {
+    const lamp = getPowerLampSprite();
     c.globalCompositeOperation = "lighter";
     for (const room of rooms) {
-      if (!sequence.aftermathRoomIds.includes(room.id)) continue;
-      const level = fx.powerLevel(sequence, ageMs, room.id);
+      const level = levels(room.id);
       if (level <= 0) continue;
       const bounds = ctx.getRoomRenderMetrics(room, boardId);
       c.save();
       if (ctx.clipToPolygon(bounds.polygon)) {
         c.globalAlpha = brightness * level * .82;
         const margin = Math.min(bounds.width, bounds.height) * .26;
-        c.drawImage(powerLampSprite, bounds.minX - margin, bounds.minY - margin,
+        c.drawImage(lamp, bounds.minX - margin, bounds.minY - margin,
           bounds.width + 2 * margin, bounds.height + 2 * margin);
       }
       c.restore();
     }
+  }
+
+  function drawShipFire(c, burns, age, diameter, brightness, asset) {
+    c.globalCompositeOperation = "lighter";
+    for (const { fireAt, px, py, room, strength } of burns) {
+      const elapsed = age - fireAt;
+      if (elapsed < 0) continue;
+      const fire = ctx.resolveRoomGifRenderConfig("fire", elapsed, 1, { gifAssetPath: asset, compactFrame: true }).frame;
+      if (!fire) continue;
+      const spanX = room?.width ?? diameter * strength * .21;
+      const spanY = room?.height ?? diameter * strength * .23;
+      c.save();
+      if (!room || ctx.clipToPolygon(room.polygon)) {
+        c.globalAlpha = brightness * saturate(elapsed / .65) * .85;
+        c.drawImage(fire, room?.minX ?? px - spanX / 2, room?.minY ?? py - spanY / 2, spanX, spanY);
+      }
+      c.restore();
+    }
+  }
+
+  let shipScene;
+
+  function getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height) {
+    // Replan after edits to the mapped board without rebuilding the assignment on every frame.
+    const tick = Math.floor(age * 4);
+    if (shipScene && shipScene.sequence === sequence && shipScene.tick === tick && shipScene.boardId === boardId &&
+        shipScene.x === x && shipScene.y === y && shipScene.width === width && shipScene.height === height) return shipScene;
+    const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
+    const aftermathIds = sequence?.aftermathRoomIds ?? [];
+    const isTarget = room => sequence ? sequence.explosionRoomIds.includes(room.id) : /^\d{3}$/.test(room.name);
+    const metrics = rooms.filter(room => isTarget(room) || aftermathIds.includes(room.id))
+      .map(room => ({ ...ctx.getRoomRenderMetrics(room, boardId), id: room.id, target: isTarget(room) }))
+      .filter(room => room.polygon.length >= 3);
+    const cues = planShipDetonations(detonations, x, y, width, height, metrics.filter(room => room.target));
+    const roomBurns = new Map();
+    for (const cue of cues) {
+      const key = cue.room?.id ?? String(cue.time);
+      if (!roomBurns.has(key)) roomBurns.set(key, { ...cue, fireAt: fx.shipFireStart(sequence, key, cue.time) });
+    }
+    for (const room of metrics) {
+      if (aftermathIds.includes(room.id) && !roomBurns.has(room.id)) {
+        roomBurns.set(room.id, { room, fireAt: fx.shipFireStart(sequence, room.id) });
+      }
+    }
+    shipScene = { sequence, tick, boardId, x, y, width, height, cues, roomBurns,
+      aftermath: aftermathIds.map(id => roomBurns.get(id)).filter(Boolean) };
+    return shipScene;
   }
 
   function drawShipBreakup(c, age, x, y, width, height, brightness, density, boardId, sequence) {
@@ -1751,9 +1843,9 @@
     const top = y - height / 2;
     const diameter = Math.min(width, height);
     const baseAlpha = c.globalAlpha * brightness;
-    const failureSeconds = sequence
-      ? Math.max(.001, window.TT_BEAMER_EFFECT_SEQUENCE.powerFadeEnd(sequence) / 1000)
-      : 7.8;
+    const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
+    const powerFadeMs = fx.powerFadeEnd(sequence);
+    const failureSeconds = sequence ? Math.max(.001, powerFadeMs / 1000) : 7.8;
     const failing = saturate(age / failureSeconds);
     c.globalCompositeOperation = "source-over";
     c.globalAlpha = baseAlpha * (.03 + .31 * failing);
@@ -1761,58 +1853,31 @@
     c.fillRect(left, top, width, height);
 
     const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
-    drawFailingShipLights(c, age * 1000, baseAlpha, rooms, boardId, sequence);
+    const aftermathIds = sequence?.aftermathRoomIds ?? [];
+    if (sequence && age * 1000 < powerFadeMs) {
+      drawShipLights(c, baseAlpha, rooms, boardId, id =>
+        aftermathIds.includes(id) ? fx.powerLevel(sequence, age * 1000, id) : 0);
+    }
     const detonations = sequence?.detonations ?? shipDetonations;
     if (age < detonations[0].time) return;
-    const aftermathIds = sequence?.aftermathRoomIds;
-    // One cached frame of the usual fire asset serves all ignited rooms.
-    const fire = ctx.resolveRoomGifRenderConfig("fire", age, 1, { gifAssetPath: sequence?.fireGif }).frame;
-    if (sequence && age >= sequence.durationMs / 1000 && aftermathIds.length && rooms.length) {
-      if (!fire) return;
-      c.globalCompositeOperation = "lighter";
-      c.globalAlpha = baseAlpha * (.8 + .12 * Math.sin(age * 5.2));
-      for (const room of rooms) {
-        if (!aftermathIds.includes(room.id)) continue;
-        const bounds = ctx.getRoomRenderMetrics(room, boardId);
-        c.save();
-        if (ctx.clipToPolygon(bounds.polygon)) {
-          c.drawImage(fire, bounds.minX, bounds.minY, bounds.width, bounds.height);
-        }
-        c.restore();
-      }
-      return;
-    }
-    const candidates = rooms.filter(room => sequence
-      ? sequence.explosionRoomIds.includes(room.id) : /^\d{3}$/.test(room.name))
-      .map(room => ctx.getRoomRenderMetrics(room, boardId)).filter(room => room.polygon.length >= 3);
-    const cues = planShipDetonations(detonations, x, y, width, height, candidates);
-    if (fire) {
-      c.globalCompositeOperation = "lighter";
-      for (const { time, px, py, room, strength } of cues) {
-        const burnAge = age - time - .26;
-        if (burnAge <= 0) continue;
-        const spanX = room?.width ?? diameter * strength * .21;
-        const spanY = room?.height ?? diameter * strength * .23;
-        c.save();
-        if (room) ctx.clipToPolygon(room.polygon);
-        c.globalAlpha = baseAlpha * saturate(burnAge / .65) * (.77 + .12 * Math.sin(age * 6 + time));
-        c.drawImage(fire, room?.minX ?? px - spanX / 2, room?.minY ?? py - spanY / 2, spanX, spanY);
-        c.restore();
-      }
-    }
+    const scene = getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height);
+    const afterLastWave = sequence && age >= sequence.durationMs / 1000 && scene.aftermath.length;
+    const visibleFires = afterLastWave ? scene.aftermath : scene.roomBurns.values();
+    drawShipFire(c, visibleFires, age, diameter, baseAlpha, sequence?.fireGif);
 
-    for (const cue of cues) {
+    for (const cue of scene.cues) {
       const elapsed = age - cue.time;
-      if (elapsed < 0 || elapsed >= 1.1) continue;
+      if (elapsed < 0 || elapsed >= (cue.duration ?? 1.1)) continue;
+      const profile = blastProfiles[cue.style] ?? blastProfiles.shockwave;
       c.globalCompositeOperation = "screen";
-      c.globalAlpha = baseAlpha * cue.strength * .57 * Math.exp(-elapsed * 10);
-      c.fillStyle = "#ffe0bc";
+      c.globalAlpha = saturate(baseAlpha * cue.strength * (cue.brightness ?? 1) * profile.flash * Math.exp(-elapsed * 10));
+      c.fillStyle = profile.core;
       c.fillRect(left, top, width, height);
-      drawDetonation(c, cue, elapsed, diameter, baseAlpha, density);
+      drawDetonation(c, cue, elapsed, diameter, baseAlpha, density, profile);
     }
   }
 
-  function drawHyperspace(c, age, x, y, width, height, brightness, density, sequence) {
+  function drawHyperspace(c, age, x, y, width, height, brightness, density, boardId, sequence) {
     const left = x - width / 2;
     const top = y - height / 2;
     const buildup = sequence ? sequence.durationMs / 1000 : 3.12;
@@ -1834,6 +1899,13 @@
     c.globalAlpha = base * (.28 + .66 * charge ** 2) * wake * flicker;
     c.fillStyle = light;
     c.fillRect(left, top, width, height);
+    if (sequence?.powerFlicker && sequence.lightFlickerAmount > 0 && boardId) {
+      c.save();
+      const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
+      drawShipLights(c, base * (.62 + charge * .38), ctx.getBoard(boardId).rooms, boardId, id =>
+        sequence.lightRoomIds.includes(id) ? fx.hyperspaceLightLevel(sequence, age, id) : 0);
+      c.restore();
+    }
 
     const count = Math.max(18, Math.round(82 * density));
     const stretch = .013 + .36 * charge ** 4;
@@ -1886,7 +1958,7 @@
       c.fillStyle = front;
       c.fillRect(Math.min(leadingEdge, trailingEdge), top, width * .32, height);
     }
-    if (sequence?.showCountdown && jumpAge < .55) {
+    if (sequence?.showCountdown && age >= (sequence.countdownStartMs ?? 0) / 1000 && jumpAge < .55) {
       const step = Math.max(0, Math.ceil(-jumpAge));
       const phase = saturate(step + jumpAge);
       c.globalAlpha = base * (.85 + .15 * Math.cos(phase * Math.PI));
@@ -1923,7 +1995,7 @@
           visualCaps.nonCriticalDensityScale, options.shipBoardId, options.effectSequence);
       } else {
         drawHyperspace(c, age, roomX, roomY, roomWidth, roomHeight, brightness,
-          visualCaps.nonCriticalDensityScale, options.effectSequence);
+          visualCaps.nonCriticalDensityScale, options.shipBoardId, options.effectSequence);
       }
       c.restore();
       return;

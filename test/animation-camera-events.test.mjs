@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
 import {
-  cruisePulses, effectSoundPaths, effectStartTime, makeEffectSequence, outsideBoost, powerFadeEnd, powerLevel,
-  presentationFor, retainsAnimation, sequenceAudio,
+  cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, makeEffectSequence, outsideBoost, powerFadeEnd, powerLevel,
+  presentationFor, retainsAnimation, sequenceAudio, shipFireStart,
 } from "../src/app/lib/domain/effect-sequence.js";
 
 const zone = (id, x) => ({ id, polygon: [
@@ -266,6 +266,49 @@ test("an exclusive held finale wins by priority and releases while fading", () =
   assert.equal(presentationFor([room, jump, blast], "nemesis", 30000), blast);
   assert.equal(presentationFor([room, jump, { ...blast, fadeOutStartedAtEpochMs: 30000 }], "nemesis", 30000), jump);
   assert.equal(presentationFor([room, { ...jump, startedAtEpochMs: 31000 }], "nemesis", 30000), undefined);
+});
+
+test("the introduction precedes the full countdown and speech replaces the zero cue", () => {
+  const sound = name => `/resources/sounds/${name}.mp3`;
+  const sequence = makeEffectSequence({ introDurationMs: 2600, countdownSeconds: 10, introVoice: sound("intro"),
+    countdownVoice: sound("count"), jumpVoice: sound("voice"), impactSound: sound("drive"),
+    jumpVoiceWindowMs: 1900, lightFlickerAmount: .78 }, "hyperspace-jump", () => .5);
+  const base = 10000;
+  const sounds = sequenceAudio({ id: "jump", startedAtEpochMs: base, effectSequence: sequence }, base);
+  assert.equal(sequence.durationMs, 12600);
+  assert.equal(sounds.find(cue => cue.id === "jump:intro").soundStartAtEpochMs, base);
+  assert.equal(sounds.find(cue => cue.id === "jump:voice-0").soundStartAtEpochMs, base + 2600);
+  const digits = sounds.filter(cue => cue.id.startsWith("jump:voice-"));
+  assert.deepEqual(digits.map(cue => cue.soundOffsetSec), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  const voice = sounds.find(cue => cue.id === "jump:jump-voice");
+  assert.equal(voice.soundStartAtEpochMs, base + 12600);
+  assert.equal(sounds.at(-1).soundStartAtEpochMs, voice.soundStartAtEpochMs);
+  assert.equal(sounds.at(-1).duckUntil, voice.soundStartAtEpochMs + 1900);
+  const flicker = id => Array.from({ length: 60 }, (_, i) => hyperspaceLightLevel(sequence, i / 5, id));
+  assert.notDeepEqual(flicker("room"), flicker("corridor"));
+  assert.ok(flicker("corridor").some(level => level === 0) && flicker("corridor").some(level => level > .1));
+});
+
+test("detonations assign distinct styles and sounds while fire retains its own ignition time", () => {
+  let seed = 600;
+  const random = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296;
+  const sound = name => `/resources/sounds/${name}.mp3`;
+  const sequence = makeEffectSequence({
+    durationMs: 22000, detonationCount: 24, detonationStyles: ["shockwave", "rupture", "electrical", "cascade", "unknown"],
+    impactSound: sound("blast"), alternateImpactSound: sound("alternate"), ruptureSound: sound("rip"),
+    electricalSound: sound("arc"), cascadeSound: sound("cluster"), breakupVoice: sound("dying"),
+  }, "ship-breakup", random);
+  const sounds = sequenceAudio({ id: "blast", startedAtEpochMs: 10000, effectSequence: sequence }, 10000);
+  const impacts = sounds.filter(cue => cue.id.startsWith("blast:impact-"));
+  assert.deepEqual(new Set(sequence.detonations.map(cue => cue.style)), new Set(["shockwave", "rupture", "electrical", "cascade"]));
+  assert.equal(new Set(impacts.map(cue => cue.soundAssetRef)).size, 5);
+  assert.ok(new Set(sequence.detonations.map(cue => cue.size)).size > 12);
+  assert.deepEqual(impacts.map(cue => cue.soundPlaybackRate), sequence.detonations.map(cue => cue.soundRate));
+  assert.equal(sounds.find(cue => cue.id === "blast:breakup-voice").soundAssetRef, sound("dying"));
+  const firstRoom = shipFireStart(sequence, "room-a", 3.2);
+  const nextRoom = shipFireStart(sequence, "room-b", 3.9);
+  assert.ok(firstRoom > 3.2 && nextRoom > firstRoom && nextRoom < 4.5);
+  assert.ok(shipFireStart(sequence, "untouched") < 22);
 });
 
 test("the render client preserves the future start of a delayed camera event", () => {

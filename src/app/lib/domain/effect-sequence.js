@@ -12,6 +12,13 @@ const clamp01 = value => Math.max(0, Math.min(1, value));
 const numeric = (value, min, max, fallback) => Number.isFinite(value)
   ? Math.max(min, Math.min(max, value)) : fallback;
 
+const detonationStyles = [
+  { id: "shockwave", name: "Pressure wave" },
+  { id: "rupture", name: "Hull rupture", soundKey: "ruptureSound" },
+  { id: "electrical", name: "Electrical burst", soundKey: "electricalSound" },
+  { id: "cascade", name: "Chain reaction", soundKey: "cascadeSound" },
+];
+
 function hashUnit(seed, key) {
   let hash = seed | 0;
   for (const char of String(key)) hash = Math.imul(hash ^ char.charCodeAt(0), 0x45d9f3b);
@@ -40,7 +47,14 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
     const count = bounded(settings.detonationCount, 1, 36, 16);
     const parallel = bounded(settings.maxParallel, 1, Math.min(4, count), Math.min(3, count));
     const waves = Math.ceil(count / ((parallel + 1) / 2));
+    const styles = ids(settings.detonationStyles)
+      .filter(id => detonationStyles.some(style => style.id === id));
+    const variation = gain(settings.detonationVariation, .8);
+    const styleSounds = Object.fromEntries(detonationStyles.filter(style => style.soundKey)
+      .map(style => [style.id, soundPath(settings[style.soundKey])]));
     const detonations = [];
+    let styleBag = [];
+    let previousStyle;
     for (let wave = 0; wave < waves; wave++) {
       const remaining = count - detonations.length;
       const minimum = Math.max(1, remaining - (waves - wave - 1) * parallel);
@@ -49,12 +63,27 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       const span = (durationMs - 2000) / waves;
       const at = 750 + (wave + random() * .52) * span;
       for (let i = 0; i < size; i++) {
-        detonations.push({
+        const cue = {
           time: (at + random() * Math.min(210, span * .32)) / 1000,
           x: .09 + random() * .82, y: .12 + random() * .76,
           strength: .68 + random() * .46 + .12 * wave / waves,
           gain: i === 0 ? 1 : .65 / (size - 1) ** .64,
-        });
+        };
+        if (styles.length) {
+          if (!styleBag.length) {
+            styleBag = styles.map(id => ({ id, order: random() })).sort((a, b) => a.order - b.order).map(style => style.id);
+            if (styleBag.length > 1 && styleBag.at(-1) === previousStyle) {
+              [styleBag[0], styleBag[styleBag.length - 1]] = [styleBag.at(-1), styleBag[0]];
+            }
+          }
+          cue.style = previousStyle = styleBag.pop();
+          cue.rotation = random() * 2 * Math.PI;
+          cue.size = 1 + (random() * 1.4 - .6) * variation;
+          cue.brightness = 1 + (random() * .95 - .42) * variation;
+          cue.duration = 1.05 + (random() * .9 - .35) * variation;
+          cue.soundRate = 1 + (random() * .28 - .14) * variation;
+        }
+        detonations.push(cue);
       }
     }
     return {
@@ -62,18 +91,27 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       ...presentation,
       explosionRoomIds: ids(settings.explosionRoomIds),
       aftermathRoomIds: ids(settings.aftermathRoomIds),
+      fireSpreadMs: bounded(settings.fireSpreadMs, 500, Math.min(8000, durationMs - 1200),
+        Math.min(3000, durationMs - 1200)),
       fireGif: firePath(settings.fireGif),
       alarmVolume: gain(settings.alarmVolume, .4),
       impactSound: soundPath(settings.impactSound),
       alternateImpactSound: soundPath(settings.alternateImpactSound),
+      styleSounds,
       hullSound: soundPath(settings.hullSound),
       hullVolume: gain(settings.hullVolume, .34),
+      breakupVoice: soundPath(settings.breakupVoice),
+      breakupVoiceWindowMs: bounded(settings.breakupVoiceWindowMs, 800, 10000, 6400),
+      voiceVolume: gain(settings.voiceVolume, .9),
       impactVolume: gain(settings.impactVolume, .5),
       keepAlarm: settings.keepAlarm === true,
     };
   }
   if (asset === "hyperspace-jump") {
-    const durationMs = bounded(settings.countdownSeconds, 1, 10, 10) * 1000;
+    const countdownMs = bounded(settings.countdownSeconds, 1, 10, 10) * 1000;
+    const introVoice = soundPath(settings.introVoice);
+    const countdownStartMs = introVoice ? bounded(settings.introDurationMs, 500, 8000, 3200) : 0;
+    const durationMs = countdownStartMs + countdownMs;
     const earlyInterval = bounded(settings.earlyPulseMs, 800, 7000, 3000);
     const lateInterval = bounded(settings.latePulseMs, 160, earlyInterval, 260);
     const pulseDirection = settings.pulseDirection === "left-to-right" ? -1 : 1;
@@ -81,22 +119,28 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
     const lateTravel = bounded(settings.lateTravelMs, 140, earlyTravel, 280);
     const chargePulses = [];
     let ms = earlyInterval * (.28 + random() * .24);
-    while (ms < durationMs - 200) {
-      const progress = ms / durationMs;
-      chargePulses.push({ time: ms / 1000, strength: .32 + .46 * progress,
+    while (ms < countdownMs - 200) {
+      const progress = ms / countdownMs;
+      chargePulses.push({ time: (countdownStartMs + ms) / 1000, strength: .32 + .46 * progress,
         direction: pulseDirection, travelSeconds: (earlyTravel + (lateTravel - earlyTravel) * progress) / 1000 });
       ms += earlyInterval + (lateInterval - earlyInterval) * (1 - (1 - progress) ** 2);
     }
     return {
-      kind: asset, durationMs, ...presentation, chargePulses, pulseDirection, jumpPulseTravelSec: lateTravel / 1000,
+      kind: asset, durationMs, countdownStartMs, countdownMs, ...presentation, chargePulses,
+      pulseDirection, jumpPulseTravelSec: lateTravel / 1000,
       cruisePulseMs: bounded(settings.cruisePulseMs, 500, 10000, 1000),
       outsideSpeed: numeric(settings.outsideSpeed, 1, 4, 1),
       outsideIntensity: numeric(settings.outsideIntensity, 1, 2.5, 1),
       showCountdown: settings.showCountdown !== false,
       cruiseSpeed: Number.isFinite(settings.cruiseSpeed) ? Math.min(6, Math.max(.25, settings.cruiseSpeed)) : 2.2,
       alarmVolume: gain(settings.alarmVolume, .4),
+      introVoice,
       countdownVoice: soundPath(settings.countdownVoice),
+      jumpVoice: soundPath(settings.jumpVoice),
       voiceVolume: gain(settings.voiceVolume, .75),
+      lightRoomIds: ids(settings.lightRoomIds),
+      lightFlickerAmount: gain(settings.lightFlickerAmount, 0),
+      jumpVoiceWindowMs: bounded(settings.jumpVoiceWindowMs, 500, 7000, 2200),
       impactSound: soundPath(settings.impactSound),
       impactVolume: gain(settings.impactVolume, .56),
       keepAlarm: settings.keepAlarm === true,
@@ -147,8 +191,31 @@ export function effectStartTime(sequence, now, requestedAt, soundEnabled) {
 
 export function effectSoundPaths(definition) {
   const sequence = definition?.sequence ?? definition?.effectSequence;
-  return [definition?.soundAssetRef, sequence?.countdownVoice, sequence?.impactSound,
-    sequence?.alternateImpactSound, sequence?.hullSound].map(soundPath).filter(Boolean);
+  return [definition?.soundAssetRef, sequence?.introVoice, sequence?.countdownVoice, sequence?.jumpVoice,
+    sequence?.impactSound, sequence?.alternateImpactSound, sequence?.hullSound, sequence?.breakupVoice,
+    ...detonationStyles.filter(style => style.soundKey)
+      .map(style => sequence?.[style.soundKey] ?? sequence?.styleSounds?.[style.id])]
+    .map(soundPath).filter(Boolean);
+}
+
+export function hyperspaceLightLevel(sequence, age, roomId) {
+  const stagger = hashUnit(sequence.seed, roomId) * 1.7;
+  const t = age + stagger;
+  const cycle = Math.floor(t / 1.7);
+  const phase = t % 1.7;
+  const progress = clamp01(age * 1000 / sequence.durationMs);
+  const dip = .52 - .33 * hashUnit(sequence.seed, `${roomId}/${cycle}`);
+  if (phase >= dip + progress * .38) return 0;
+  const envelope = clamp01(Math.min(phase * 11, (dip + progress * .38 - phase) * 8));
+  const flutter = Math.sin(t * (17 + progress * 10)) ** 4;
+  return sequence.lightFlickerAmount * envelope * (.25 + .75 * flutter);
+}
+
+export function shipFireStart(sequence, roomId, hitAt) {
+  const stagger = hashUnit(sequence?.seed ?? 0, roomId);
+  if (Number.isFinite(hitAt)) return hitAt + .18 + .34 * stagger;
+  const end = sequence.durationMs / 1000;
+  return end - .4 - (1 - stagger) * (sequence.fireSpreadMs ?? 3000) / 1000;
 }
 
 export function cruisePulses(sequence, age) {
@@ -180,7 +247,7 @@ export function sequenceAudio(animation, now) {
   if (animation.fadeOutStartedAtEpochMs || animation.effectSoundsEnabled === false) return [];
   const base = animation.startedAtEpochMs;
   const audioOffsetMs = sequence.audioOffsetMs ?? 0;
-  const mainAlarm = endAt => ({ ...animation, soundStartAtEpochMs: base + audioOffsetMs,
+  const mainAlarm = (endAt, delay = 0) => ({ ...animation, soundStartAtEpochMs: base + delay + audioOffsetMs,
     ...(sequence.keepAlarm ? {} : { soundEndAtEpochMs: endAt + audioOffsetMs }) });
   const sound = (key, path, volume, time, offset, duration, endAt) => ({
     id: `${animation.id}:${key}`, boardId: animation.boardId,
@@ -193,32 +260,52 @@ export function sequenceAudio(animation, now) {
   const result = [];
   if (sequence.kind === "ship-breakup") {
     const end = base + sequence.durationMs;
+    const duckUntil = sequence.breakupVoice && sequence.voiceVolume > 0
+      ? base + audioOffsetMs + sequence.breakupVoiceWindowMs : undefined;
     if (sequence.keepAlarm || now < end + audioOffsetMs) {
-      result.push(mainAlarm(end));
+      result.push({ ...mainAlarm(end), duckUntil });
     }
     if (sequence.hullSound) {
-      result.push(sound("hull", sequence.hullSound, sequence.hullVolume, 0, undefined, undefined, end));
+      result.push({ ...sound("hull", sequence.hullSound, sequence.hullVolume, 0, undefined, undefined, end), duckUntil });
     }
+    if (sequence.breakupVoice) {
+      result.push(sound("breakup-voice", sequence.breakupVoice, sequence.voiceVolume, 0, 0,
+        sequence.breakupVoiceWindowMs / 1000, end));
+    }
+    let standardBlast = Math.round(hashUnit(sequence.seed, "impact-alternate"));
     sequence.detonations.forEach((blast, index) => {
-      const path = index % 2 === 1 && sequence.alternateImpactSound ? sequence.alternateImpactSound : sequence.impactSound;
+      const styleSound = sequence.styleSounds?.[blast.style];
+      const variant = blast.style && !styleSound ? standardBlast++ % 2 : index % 2;
+      const path = styleSound ?? (variant === 1 && sequence.alternateImpactSound
+        ? sequence.alternateImpactSound : sequence.impactSound);
       if (path) {
-        result.push(sound(`impact-${index}`, path, sequence.impactVolume * blast.gain,
-          blast.time * 1000, undefined, undefined, end));
+        result.push({ ...sound(`impact-${index}`, path, sequence.impactVolume * blast.gain,
+          blast.time * 1000, undefined, undefined, end), soundPlaybackRate: blast.soundRate, duckUntil });
       }
     });
   } else {
     const jumpAt = base + sequence.durationMs;
-    if (sequence.keepAlarm || now < jumpAt + audioOffsetMs) {
-      result.push(mainAlarm(jumpAt));
+    const countdownStartMs = sequence.countdownStartMs ?? 0;
+    if (sequence.introVoice) {
+      result.push(sound("intro", sequence.introVoice, sequence.voiceVolume, 0, 0, countdownStartMs / 1000));
     }
-    const start = sequence.durationMs / 1000;
-    for (let second = 0; second <= start; second++) {
-      if (sequence.countdownVoice) {
-        result.push(sound(`voice-${second}`, sequence.countdownVoice, sequence.voiceVolume, second * 1000, start - second, .9));
-      }
+    if (sequence.keepAlarm || now < jumpAt + audioOffsetMs) {
+      result.push(mainAlarm(jumpAt, countdownStartMs));
+    }
+    const start = (sequence.countdownMs ?? sequence.durationMs) / 1000;
+    const finalNumber = sequence.jumpVoice ? 1 : 0;
+    for (let digit = start; sequence.countdownVoice && digit >= finalNumber; digit--) {
+      result.push(sound(`voice-${start - digit}`, sequence.countdownVoice, sequence.voiceVolume,
+        countdownStartMs + (start - digit) * 1000, digit, .9));
+    }
+    if (sequence.jumpVoice) {
+      result.push(sound("jump-voice", sequence.jumpVoice, sequence.voiceVolume, sequence.durationMs, 0,
+        sequence.jumpVoiceWindowMs / 1000));
     }
     if (sequence.impactSound) {
-      result.push(sound("jump", sequence.impactSound, sequence.impactVolume, sequence.durationMs));
+      result.push({ ...sound("jump", sequence.impactSound, sequence.impactVolume, sequence.durationMs),
+        duckUntil: sequence.jumpVoice && sequence.voiceVolume > 0
+          ? jumpAt + audioOffsetMs + sequence.jumpVoiceWindowMs : undefined });
     }
   }
   return result;
@@ -226,4 +313,5 @@ export function sequenceAudio(animation, now) {
 
 if (typeof window !== "undefined") window.TT_BEAMER_EFFECT_SEQUENCE = {
   makeEffectSequence, presentationFor, powerLevel, powerFadeEnd, retainsAnimation, cruisePulses, outsideBoost,
+  detonationStyles, hyperspaceLightLevel, shipFireStart,
 };

@@ -324,9 +324,9 @@
           sequence[key] = value;
           patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
         };
-        const sound = (key, label) => {
+        const sound = (key, label, emptyLabel = "No sound") => {
           const options = [...new Set([...sounds, ...(sequence[key] ? [sequence[key]] : [])])];
-          choose(group, label, [["", "No sound"], ...options.map(path => [path, path.split("/").pop()])],
+          choose(group, label, [["", emptyLabel], ...options.map(path => [path, path.split("/").pop()])],
             sequence[key], value => update(key, value));
         };
         const toggle = (key, label, enabled, disabled) => {
@@ -349,15 +349,29 @@
         if (def.assetRef === "ship-breakup") {
           number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
           toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Stop");
+          const styles = window.TT_BEAMER_EFFECT_SEQUENCE.detonationStyles;
+          roomChoices(group, "Explosion styles", sequence.detonationStyles ?? [],
+            value => update("detonationStyles", value), styles);
+          number(group, "Detonation variation", sequence.detonationVariation ?? .8, 0, 1, .05,
+            value => update("detonationVariation", value));
+          for (const style of styles.filter(style => style.soundKey)) {
+            sound(style.soundKey, style.name + " sound", "Use default explosion sound");
+          }
           sound("alternateImpactSound", "Alternate explosion sound");
           sound("hullSound", "Hull breakup sound");
           number(group, "Hull volume", sequence.hullVolume ?? .34, 0, 1, .01, value => update("hullVolume", value));
+          sound("breakupVoice", "Systems failure announcement");
+          number(group, "Announcement window (ms)", sequence.breakupVoiceWindowMs ?? 6400, 800, 10000, 50,
+            value => update("breakupVoiceWindowMs", value));
+          number(group, "Voice volume", sequence.voiceVolume ?? .9, 0, 1, .01, value => update("voiceVolume", value));
           number(group, "Number of explosions", sequence.detonationCount ?? 16, 1, 36, 1, value => update("detonationCount", value));
           number(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
           roomChoices(group, "Explosion locations", sequence.explosionRoomIds ?? [],
             value => update("explosionRoomIds", value));
           roomChoices(group, "Rooms burning after the last wave", sequence.aftermathRoomIds ?? [],
             value => update("aftermathRoomIds", value));
+          number(group, "Ignition window for remaining rooms (ms)", sequence.fireSpreadMs ?? 3000, 500, 8000, 50,
+            value => update("fireSpreadMs", value));
           const fireGif = sequence.fireGif || "/resources/animations/fire.gif";
           choose(group, "Fire GIF", [...new Set([fireGif, ...gifs])].map(path => [path, path.split("/").pop()]),
             fireGif, value => update("fireGif", value));
@@ -384,7 +398,17 @@
             value => update("outsideSpeed", value));
           number(group, "Outside intensity multiplier", sequence.outsideIntensity ?? 1, 1, 2.5, .01,
             value => update("outsideIntensity", value));
+          roomChoices(group, "Flickering rooms and corridors", sequence.lightRoomIds ?? [],
+            value => update("lightRoomIds", value));
+          number(group, "Room and corridor flicker intensity", sequence.lightFlickerAmount ?? 0, 0, 1, .01,
+            value => update("lightFlickerAmount", value));
+          sound("introVoice", "Announcement before countdown");
+          number(group, "Announcement before countdown (ms)", sequence.introDurationMs ?? 3200, 500, 8000, 50,
+            value => update("introDurationMs", value));
           sound("countdownVoice", "Countdown voice (one second per digit, zero first)");
+          sound("jumpVoice", "Jump announcement at zero", "Use countdown voice");
+          number(group, "Jump announcement window (ms)", sequence.jumpVoiceWindowMs ?? 2200, 500, 7000, 50,
+            value => update("jumpVoiceWindowMs", value));
           number(group, "Voice volume", sequence.voiceVolume ?? .75, 0, 1, .01, value => update("voiceVolume", value));
         }
         sound("impactSound", def.assetRef === "ship-breakup" ? "Explosion sound" : "Jump sound");
