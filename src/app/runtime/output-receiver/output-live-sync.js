@@ -195,7 +195,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     for (const item of running) {
       if (item?.boardId !== selectedBoardId) continue;
       const sequence = item.effectSequence;
-      if (sequence?.kind === "hyperspace-jump" && item.fadeOutStartedAtEpochMs > 0) {
+      if (sequence?.kind === "hyperspace-jump" && item.fadeOutStartedAtEpochMs > 0 &&
+          item.fadeOutStartedAtEpochMs < item.startedAtEpochMs + sequence.durationMs + (sequence.audioOffsetMs ?? 0)) {
         jumpReleases.set(item.id, { at: item.fadeOutStartedAtEpochMs, durationMs: item.fadeDurationMs ?? 800 });
       }
       const abort = sequence?.abortedJump;
@@ -222,7 +223,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
         if (item.soundLoop === false) suppressedOneShots.add(item.id);
         continue;
       }
-      if (!suppressedOneShots.has(item.id)) liveAnims.push(...sequenceAudio(item, now));
+      if (!suppressedOneShots.has(item.id)) liveAnims.push(...sequenceAudio(item));
     }
     // Aggressive diag — only logs when snapshot actually changed shape vs prev
     // call. Logs snapshot top-level keys + runtime keys + animation count so
@@ -258,8 +259,14 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
         knownAnimationsById.delete(id);
         console.info(`[output-live-sync] snapshot-diff → animationStop for id=${id}`);
         const release = jumpReleases.get(animation.sequenceSourceId);
-        if (release && animation.soundStartAtEpochMs < release.at) {
-          emit("animationStop", id, { ...release, durationMs: animation.sequenceVoice ? release.durationMs / 2 : release.durationMs });
+        if (release) {
+          const crossfade = animation.soundStartAtEpochMs < release.at
+            ? { ...release, durationMs: animation.sequenceVoice ? release.durationMs / 2 : release.durationMs }
+            : undefined;
+          emit("animationStop", id, crossfade);
+        } else if (animation.sequenceSourceId && animation.boardId === selectedBoardId &&
+            (!winner || winner.id === animation.sequenceSourceId)) {
+          emit("animationStop", id, { finish: true });
         } else {
           emit("animationStop", id);
         }
@@ -525,7 +532,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       if (action === "start" && anim && !liveSessionSnap) {
         console.info(`[output-live-sync] ${mt} → animationStart for id=${anim.id ?? "?"} type=${anim.type ?? mutation.animationType} soundAssetRef=${JSON.stringify(anim.soundAssetRef ?? null)}`);
         emit("animationStart", anim);
-      } else if (action === "stop") {
+      } else if (action === "stop" && !liveSessionSnap) {
         const stopId = anim?.id ?? mutation?.animationId ?? null;
         console.info(`[output-live-sync] ${mt} → animationStop for id=${stopId ?? "?"}`);
         if (stopId) emit("animationStop", stopId);

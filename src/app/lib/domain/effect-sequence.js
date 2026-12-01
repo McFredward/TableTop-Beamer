@@ -374,16 +374,19 @@ export function outsideBoost(presentation, now = Date.now()) {
   };
 }
 
-export function sequenceAudio(animation, now) {
+export function sequenceAudio(animation) {
   const sequence = animation.effectSequence;
   if (!sequence || !Number.isFinite(animation.startedAtEpochMs)) return [animation];
-  if (animation.fadeOutStartedAtEpochMs || animation.effectSoundsEnabled === false) return [];
+  if (animation.effectSoundsEnabled === false) return [];
   const base = animation.startedAtEpochMs;
   const audioOffsetMs = sequence.audioOffsetMs ?? 0;
-  const source = sequence.kind === "hyperspace-jump" ? { sequenceSourceId: animation.id } : {};
+  const phaseEnd = base + sequence.durationMs + audioOffsetMs;
+  const fadingAfterJump = sequence.kind === "hyperspace-jump" && animation.fadeOutStartedAtEpochMs >= phaseEnd;
+  if (animation.fadeOutStartedAtEpochMs && !fadingAfterJump) return [];
+  const source = { sequenceSourceId: animation.id, sequenceCrossfade: sequence.kind === "hyperspace-jump" };
   const mainAlarm = (endAt, delay = 0) => ({ ...animation, ...source,
     soundStartAtEpochMs: base + delay + audioOffsetMs,
-    ...(sequence.keepAlarm ? {} : { soundEndAtEpochMs: endAt + audioOffsetMs }) });
+    soundPhaseEndsAtEpochMs: sequence.keepAlarm ? undefined : endAt + audioOffsetMs });
   const sound = (key, path, volume, time, offset, duration, endAt) => ({
     id: `${animation.id}:${key}`, boardId: animation.boardId,
     soundAssetRef: path, soundVolume: volume, soundLoop: false,
@@ -391,7 +394,7 @@ export function sequenceAudio(animation, now) {
     soundStartAtEpochMs: base + time + audioOffsetMs,
     sequenceCue: true, soundOffsetSec: offset, soundDurationSec: duration,
     ...source,
-    soundEndAtEpochMs: endAt === undefined ? undefined : endAt + audioOffsetMs,
+    soundPhaseEndsAtEpochMs: endAt === undefined ? undefined : endAt + audioOffsetMs,
   });
   const voice = (...args) => ({ ...sound(...args), sequenceVoice: true });
   const result = [];
@@ -408,9 +411,7 @@ export function sequenceAudio(animation, now) {
     const breakupMixMs = sequence.breakupMixMs ?? sequence.breakupVoiceWindowMs;
     const mixMs = breakupVoice ? abortVoiceWindowMs + breakupMixMs : Math.min(abortVoiceWindowMs, breakupMixMs);
     const duckUntil = sequence.voiceVolume > 0 && mixMs > 0 ? base + audioOffsetMs + voiceAt + mixMs : undefined;
-    if (sequence.keepAlarm || now < end + audioOffsetMs) {
-      result.push({ ...mainAlarm(end, bedAt), duckUntil, soundFadeInMs: fadeInMs });
-    }
+    result.push({ ...mainAlarm(end, bedAt), duckUntil, soundFadeInMs: fadeInMs });
     if (sequence.hullSound) {
       result.push({ ...sound("hull", sequence.hullSound, sequence.hullVolume, bedAt, undefined, undefined, end),
         duckUntil, soundFadeInMs: fadeInMs });
@@ -443,9 +444,7 @@ export function sequenceAudio(animation, now) {
     if (sequence.introVoice) {
       result.push(voice("intro", sequence.introVoice, sequence.voiceVolume, 0, 0, countdownStartMs / 1000));
     }
-    if (sequence.keepAlarm || now < jumpAt + audioOffsetMs) {
-      result.push(mainAlarm(jumpAt, countdownStartMs));
-    }
+    result.push(mainAlarm(jumpAt, countdownStartMs));
     const start = (sequence.countdownMs ?? sequence.durationMs) / 1000;
     const finalNumber = sequence.jumpVoice ? 1 : 0;
     for (let digit = start; sequence.countdownVoice && digit >= finalNumber; digit--) {

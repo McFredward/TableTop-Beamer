@@ -175,7 +175,7 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
   assert.equal(resumed[0].stopped, true);
 });
 
-test("the jump crossfades a playing sound and cancels a queued sound before it starts", async (t) => {
+test("finale audio crossfades on interruption and finishes the current sample at the end", async (t) => {
   const sources = [];
   let audioTime = 0;
   let wallTime = 10_000;
@@ -221,7 +221,7 @@ test("the jump crossfades a playing sound and cancels a queued sound before it s
   } });
   t.after(() => binder.stop());
   audioTime = 1;
-  const cue = { soundAssetRef: "/resources/sounds/jump.mp3", sequenceCue: true, sequenceSourceId: "jump" };
+  const cue = { soundAssetRef: "/resources/sounds/jump.mp3", sequenceCue: true, sequenceCrossfade: true };
   callbacks.start({ ...cue, id: "playing", soundStartAtEpochMs: wallTime });
   callbacks.start({ ...cue, id: "queued", soundStartAtEpochMs: wallTime + 1600 });
   await flush();
@@ -246,4 +246,36 @@ test("the jump crossfades a playing sound and cancels a queued sound before it s
   callbacks.clear();
   assert.deepEqual(playing.stops.at(-1), []);
   assert.deepEqual(incoming.stops.at(-1), []);
+
+  audioTime = 5;
+  wallTime = 20_000;
+  const alarm = { id: "finale-alarm", soundAssetRef: "/resources/sounds/alarm.mp3", soundLoop: true,
+    soundStartAtEpochMs: wallTime + 250, soundPhaseEndsAtEpochMs: wallTime + 24_250 };
+  callbacks.start(alarm);
+  await flush();
+  const alarmSource = sources.at(-1);
+  assert.deepEqual(alarmSource.startArgs, [5.25, 0]);
+  // The deadline hits in the third repeat. That repeat completes without a fourth starting.
+  assert.deepEqual(alarmSource.stops, [[35.25]]);
+  audioTime = 17;
+  wallTime += 12_000;
+  callbacks.stop(alarm.id, { finish: true });
+  assert.deepEqual(alarmSource.stops.at(-1), [25.25]);
+
+  const impact = { id: "last-impact", soundAssetRef: "/resources/sounds/impact.mp3", soundLoop: false,
+    sequenceCue: true, soundStartAtEpochMs: wallTime + 100, soundPhaseEndsAtEpochMs: wallTime + 200 };
+  callbacks.start(impact);
+  await flush();
+  const impactSource = sources.at(-1);
+  assert.deepEqual(impactSource.startArgs, [17.1, 0]);
+  assert.deepEqual(impactSource.stops, []);
+  audioTime += .3;
+  wallTime += 300;
+  callbacks.stop(impact.id, { finish: true });
+  callbacks.start({ ...impact, id: "expired" });
+  await flush();
+  assert.deepEqual(impactSource.stops, []);
+  assert.equal(sources.at(-1), impactSource);
+  callbacks.clear();
+  assert.deepEqual(impactSource.stops, [[]]);
 });

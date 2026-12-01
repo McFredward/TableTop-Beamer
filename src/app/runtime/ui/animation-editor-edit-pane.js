@@ -371,7 +371,7 @@
             number(group, "Jump audio crossfade (ms)", abort.audioFadeMs ?? 900, 100, 2500, 50,
               value => updateAbort("audioFadeMs", value));
           }
-          toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Stop");
+          toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Finish current sample");
           const styles = window.TT_BEAMER_EFFECT_SEQUENCE.detonationStyles;
           roomChoices(group, "Explosion styles", sequence.detonationStyles ?? [],
             value => update("detonationStyles", value), styles);
@@ -415,7 +415,7 @@
           number(group, "Countdown (seconds)", sequence.countdownSeconds ?? 10, 1, 10, 1, value => update("countdownSeconds", value));
           choose(group, "Countdown on board", [["true", "Show"], ["false", "Hide"]],
             String(sequence.showCountdown !== false), value => update("showCountdown", value === "true"));
-          toggle("keepAlarm", "Alarm after the jump", "Keep playing", "Stop at zero");
+          toggle("keepAlarm", "Alarm after the jump", "Keep playing", "Finish current sample");
           number(group, "Travel speed after jump", sequence.cruiseSpeed ?? 2.2, .25, 6, .05,
             value => update("cruiseSpeed", value));
           choose(group, "Pulse direction", [["right-to-left", "Right to left"], ["left-to-right", "Left to right"]],

@@ -162,9 +162,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     active.delete(id);
     releasing.delete(id);
     if (!playback) return;
-    const elapsed = release ? Math.max(0, serverNow() - release.at) : 0;
-    const duration = release?.durationMs > 0 ? Math.max(.035, (release.durationMs - elapsed) / 1000) : 0;
-    if (duration && playback.release?.(duration)) releasing.set(id, playback);
+    const duration = release?.durationMs > 0
+      ? Math.max(.035, (release.durationMs - Math.max(0, serverNow() - release.at)) / 1000) : 0;
+    if ((duration && playback.release?.(duration)) || (release?.finish && playback.finish?.())) releasing.set(id, playback);
     else playback.stop?.();
   }
 
@@ -200,8 +200,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     const delay = () => Number.isFinite(playAt) ? (playAt - serverNow()) / 1000 : 0;
     const cueAge = () => animation.sequenceCue
       ? Math.max(0, -delay()) : 0;
-    const secondsLeft = () => Number.isFinite(animation.soundEndAtEpochMs)
-      ? (animation.soundEndAtEpochMs - serverNow()) / 1000 : Infinity;
+    const phaseEndsAt = animation.soundPhaseEndsAtEpochMs;
+    const secondsUntilPhaseEnd = () => Number.isFinite(phaseEndsAt) ? (phaseEndsAt - serverNow()) / 1000 : Infinity;
+    if (secondsUntilPhaseEnd() <= 0) return;
     const duckSeconds = () => Number.isFinite(animation.duckUntil)
       ? Math.max(0, (animation.duckUntil - Math.max(serverNow(), playAt ?? 0)) / 1000) : 0;
     const fadeIn = (animation.soundFadeInMs ?? 0) / 1000;
@@ -210,6 +211,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       if (releasing.get(id) === playback) releasing.delete(id);
       delete playback.stop;
       delete playback.release;
+      delete playback.finish;
     };
     active.set(id, playback);
     try {
@@ -228,21 +230,18 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       const age = cueAge();
       const offset = (animation.soundOffsetSec ?? 0) + age * rate;
       const length = animation.soundDurationSec === undefined ? Infinity : animation.soundDurationSec - age * rate;
-      const remaining = secondsLeft();
+      const phaseEnd = Number.isFinite(playAt) && Number.isFinite(phaseEndsAt)
+        ? target + (phaseEndsAt - playAt) / 1000 : output.currentTime + secondsUntilPhaseEnd();
       if (length <= 0 || (animation.sequenceCue && age > (animation.soundDurationSec ?? .5)) ||
-          offset >= buffer.duration || remaining <= start - output.currentTime) return;
+          offset >= buffer.duration || phaseEnd <= start) return;
       const source = output.createBufferSource();
       source.buffer = buffer;
       source.loop = loop;
       if (rate !== 1) source.playbackRate.value = rate;
       const destination = animation.effectSequence || animation.sequenceCue ? getFinaleBus(output) : output.destination;
       const duck = duckSeconds();
-      const end = output.currentTime + remaining;
-      const rampStart = end - .11;
-      const releaseBy = Math.max(start, Math.min(start + duck, rampStart - .16)) + .16;
-      const remainsDucked = duck > 0 && releaseBy > rampStart;
-      const gain = volume < 1 || duck || Number.isFinite(remaining) ? output.createGain() : null;
-      const envelope = fadeIn > 0 || animation.sequenceSourceId ? output.createGain() : null;
+      const gain = volume < 1 || duck > 0 ? output.createGain() : null;
+      const envelope = fadeIn > 0 || animation.sequenceCrossfade ? output.createGain() : null;
       envelope?.connect(destination);
       if (gain) {
         gain.gain.value = volume;
@@ -257,17 +256,23 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       else source.start(start, offset);
       if (duck > 0) {
         gain.gain.setValueAtTime(volume * .48, start);
-        if (!remainsDucked) {
-          gain.gain.setValueAtTime(volume * .48, releaseBy - .16);
-          gain.gain.linearRampToValueAtTime(volume, releaseBy);
-        }
+        gain.gain.setValueAtTime(volume * .48, start + duck);
+        gain.gain.linearRampToValueAtTime(volume, start + duck + .16);
       }
-      if (Number.isFinite(remaining)) {
-        gain.gain.setValueAtTime(volume * (remainsDucked ? .48 : 1), Math.max(start, rampStart));
-        gain.gain.linearRampToValueAtTime(0, end);
-        source.stop(end);
-      }
+      // The phase deadline bars new repeats. Only the buffer boundary stops the last repeat.
+      const endOfCycle = at => {
+        const cycles = ((at - start) * rate + offset) / buffer.duration;
+        return start + (Math.ceil(cycles - Number.EPSILON * 4) * buffer.duration - offset) / rate;
+      };
+      const end = loop && Number.isFinite(phaseEnd) ? endOfCycle(phaseEnd) : Infinity;
+      if (Number.isFinite(end)) source.stop(end);
       playback.stop = () => { source.stop(); };
+      playback.finish = () => {
+        const time = output.currentTime;
+        if (time < start) return false;
+        if (loop && time < end) source.stop(Math.min(end, endOfCycle(time)));
+        return true;
+      };
       if (envelope) playback.release = duration => {
         const time = output.currentTime;
         if (time < start || time >= end) return false;
@@ -298,6 +303,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
           audio.playbackRate = rate;
         }
         let timer;
+        let loopTimer;
         let duckTimer;
         let fadeTimer;
         let fadeGain = fadeIn > 0 ? 0 : 1;
@@ -305,6 +311,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         const syncVolume = () => { audio.volume = volume * fadeGain * duckGain; };
         const stopAudio = () => {
           clearTimeout(timer);
+          clearTimeout(loopTimer);
           clearTimeout(duckTimer);
           clearInterval(fadeTimer);
           audio.pause();
@@ -325,6 +332,12 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
           }, 20);
         };
         playback.stop = stopAudio;
+        playback.finish = () => {
+          if (audio.paused || audio.ended) return false;
+          audio.loop = false;
+          clearTimeout(loopTimer);
+          return true;
+        };
         playback.release = duration => {
           if (audio.paused) return false;
           rampVolume(0, duration, stopAudio);
@@ -335,8 +348,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
         if (active.get(id) !== playback) return;
         const age = cueAge();
-        const limit = Math.min(secondsLeft(), animation.soundDurationSec === undefined ? Infinity : animation.soundDurationSec / rate - age);
-        if (limit <= 0 || (animation.sequenceCue && age > (animation.soundDurationSec ?? .5))) return;
+        const limit = animation.soundDurationSec === undefined ? Infinity : animation.soundDurationSec / rate - age;
+        const remaining = secondsUntilPhaseEnd();
+        if (remaining <= 0 || limit <= 0 || (animation.sequenceCue && age > (animation.soundDurationSec ?? .5))) return;
         audio.currentTime = (animation.soundOffsetSec ?? 0) + age * rate;
         if (duckSeconds() > 0) {
           duckGain = .48;
@@ -344,6 +358,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         }
         syncVolume();
         if (fadeIn > 0) rampVolume(1, fadeIn);
+        if (loop && Number.isFinite(remaining)) loopTimer = setTimeout(() => { audio.loop = false; }, remaining * 1000);
         if (Number.isFinite(limit)) timer = setTimeout(stopAudio, limit * 1000);
         await audio.play();
       } catch (error) {

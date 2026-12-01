@@ -231,21 +231,21 @@ test("the server sequence fixes each impact sound to its visual detonation and s
   const settings = { durationMs: 18000, detonationCount: 25, maxParallel: 3, impactSound: sound };
   const blast = makeEffectSequence(settings, "ship-breakup", () => .63);
   const animation = { id: "finale", boardId: "nemesis", startedAtEpochMs: 10000, effectSequence: blast };
-  const [warning, ...cues] = sequenceAudio(animation, 9000);
-  assert.equal(warning.soundEndAtEpochMs, 28000);
+  const [warning, ...cues] = sequenceAudio(animation);
+  assert.equal(warning.soundPhaseEndsAtEpochMs, 28000);
   assert.equal(cues.length, 25);
-  assert.ok(cues.every(cue => cue.soundEndAtEpochMs === warning.soundEndAtEpochMs));
-  assert.equal(sequenceAudio(animation, 28001).some(cue => cue.id === animation.id), false);
-  assert.equal(sequenceAudio({ ...animation, effectSequence: { ...blast, keepAlarm: true } }, 28001)[0].id, animation.id);
+  assert.ok(cues.every(cue => cue.soundPhaseEndsAtEpochMs === warning.soundPhaseEndsAtEpochMs));
+  assert.equal(sequenceAudio({ ...animation, effectSequence: { ...blast, keepAlarm: true } })[0].soundPhaseEndsAtEpochMs, undefined);
   assert.deepEqual(cues.map(cue => cue.startedAtEpochMs), blast.detonations.map(hit => 10000 + hit.time * 1000));
   assert.ok(blast.detonations.every(hit => hit.time < 18));
   assert.notDeepEqual(blast.detonations, makeEffectSequence(settings, "ship-breakup", () => .26).detonations);
   animation.effectSequence = makeEffectSequence({ countdownSeconds: 8, countdownVoice: sound, impactSound: sound }, "hyperspace-jump");
-  const [alarm, ...steps] = sequenceAudio(animation, 10000);
-  assert.equal(alarm.soundEndAtEpochMs, 18000);
+  const [alarm, ...steps] = sequenceAudio(animation);
+  assert.equal(alarm.soundPhaseEndsAtEpochMs, 18000);
   assert.deepEqual(steps.at(-2), { ...steps.at(-2), soundOffsetSec: 0, startedAtEpochMs: 18000 });
   assert.equal(steps.at(-1).startedAtEpochMs, 18000);
-  assert.deepEqual(sequenceAudio({ ...animation, fadeOutStartedAtEpochMs: 16000 }, 16000), []);
+  assert.deepEqual(sequenceAudio({ ...animation, fadeOutStartedAtEpochMs: 16000 }), []);
+  assert.equal(sequenceAudio({ ...animation, fadeOutStartedAtEpochMs: 18100 })[0].id, alarm.id);
 });
 
 test("finale lighting fades by room and hyperspace pulses persist at cruise", () => {
@@ -290,10 +290,10 @@ test("finales use one scheduled start, preserve selected overlays and cue altern
   assert.equal(retainsAnimation(animation, { scope: "room", type: "intruder-alert", boardId: "nemesis" }), false);
   assert.equal(retainsAnimation(animation, { scope: "global", type: "intruder-alert", boardId: "another" }), false);
   assert.deepEqual(effectSoundPaths(animation), [sound("boom"), sound("sharp"), sound("hull")]);
-  const [alarm, hull, ...impacts] = sequenceAudio(animation, 10000);
+  const [alarm, hull, ...impacts] = sequenceAudio(animation);
   assert.equal(alarm.soundStartAtEpochMs, 11310);
   assert.equal(hull.soundStartAtEpochMs, 11310);
-  assert.equal(hull.soundEndAtEpochMs, 29310);
+  assert.equal(hull.soundPhaseEndsAtEpochMs, 29310);
   assert.deepEqual(impacts.slice(0, 3).map(impact => impact.soundAssetRef), ["boom", "sharp", "boom"].map(sound));
   assert.deepEqual(impacts.map(impact => impact.soundStartAtEpochMs),
     blast.detonations.map(detonation => startedAtEpochMs + detonation.time * 1000 + 60));
@@ -303,7 +303,7 @@ test("finales use one scheduled start, preserve selected overlays and cue altern
   assert.ok(jump.chargePulses.length >= 15);
   assert.ok(jump.chargePulses.at(-1).travelSeconds < jump.chargePulses[0].travelSeconds / 2);
   assert.ok([...jump.chargePulses, ...cruisePulses(jump, 30)].every(pulse => pulse.direction === 1));
-  assert.equal(sequenceAudio({ ...animation, effectSequence: jump }, 10000).at(-1).soundStartAtEpochMs, 21310);
+  assert.equal(sequenceAudio({ ...animation, effectSequence: jump }).at(-1).soundStartAtEpochMs, 21310);
 });
 
 test("an exclusive held finale wins by priority and releases while fading", () => {
@@ -321,7 +321,7 @@ test("the introduction precedes the full countdown and speech replaces the zero 
     countdownVoice: sound("count"), jumpVoice: sound("voice"), impactSound: sound("drive"),
     jumpVoiceWindowMs: 1900, lightFlickerAmount: .78 }, "hyperspace-jump", () => .5);
   const base = 10000;
-  const sounds = sequenceAudio({ id: "jump", startedAtEpochMs: base, effectSequence: sequence }, base);
+  const sounds = sequenceAudio({ id: "jump", startedAtEpochMs: base, effectSequence: sequence });
   assert.equal(sequence.durationMs, 12600);
   assert.equal(sounds.find(cue => cue.id === "jump:intro").soundStartAtEpochMs, base);
   assert.equal(sounds.find(cue => cue.id === "jump:voice-0").soundStartAtEpochMs, base + 2600);
@@ -345,7 +345,7 @@ test("detonations assign distinct styles and sounds while fire retains its own i
     impactSound: sound("blast"), alternateImpactSound: sound("alternate"), ruptureSound: sound("rip"),
     electricalSound: sound("arc"), cascadeSound: sound("cluster"), breakupVoice: sound("dying"),
   }, "ship-breakup", random);
-  const sounds = sequenceAudio({ id: "blast", startedAtEpochMs: 10000, effectSequence: sequence }, 10000);
+  const sounds = sequenceAudio({ id: "blast", startedAtEpochMs: 10000, effectSequence: sequence });
   const impacts = sounds.filter(cue => cue.id.startsWith("blast:impact-"));
   assert.deepEqual(new Set(sequence.detonations.map(cue => cue.style)), new Set(["shockwave", "rupture", "electrical", "cascade"]));
   assert.equal(new Set(impacts.map(cue => cue.soundAssetRef)).size, 5);
@@ -372,14 +372,14 @@ test("spark bursts alternate locations and sharp accents follow existing detonat
     burst.time > (list[index - 1]?.time ?? 0) && burst.time + burst.duration < sequence.durationMs / 1000));
   assert.deepEqual(baseline.sparkBursts, []);
 
-  const cues = sequenceAudio({ id: "finale", startedAtEpochMs: 30000, effectSequence: sequence }, 30000);
+  const cues = sequenceAudio({ id: "finale", startedAtEpochMs: 30000, effectSequence: sequence });
   const accents = cues.filter(cue => cue.soundAssetRef === crackSound);
   assert.equal(accents.length, 3);
   for (const accent of accents) {
     const index = Number(accent.id.split("-").at(-1));
     const impact = cues.find(cue => cue.id === `finale:impact-${index}`);
     assert.equal(accent.soundStartAtEpochMs, impact.soundStartAtEpochMs);
-    assert.equal(accent.soundEndAtEpochMs, 42060);
+    assert.equal(accent.soundPhaseEndsAtEpochMs, 42060);
   }
   assert.ok(effectSoundPaths({ sequence: enhanced }).includes(crackSound));
 });
@@ -393,7 +393,7 @@ test("the five-count jump and extended failure speech keep their configured timi
         effectSequence: makeEffectSequence(def.sequence, asset, () => .5) };
     };
     const jump = wrap("hyperspace-jump", "hyperspace-jump");
-    const timeline = sequenceAudio(jump, 20000);
+    const timeline = sequenceAudio(jump);
     assert.equal(jump.effectSequence.durationMs, 6600);
     assert.equal(jump.effectSequence.pulseDirection, -1);
     assert.ok(jump.effectSequence.hullGlow > 0);
@@ -406,10 +406,10 @@ test("the five-count jump and extended failure speech keep their configured timi
     assert.ok(cruisePulses(jump.effectSequence, 20).every(pulse => pulse.direction === -1));
 
     const blast = wrap("self-destruct-explosion", "ship-breakup");
-    const [alarm, , warning] = sequenceAudio(blast, 20000);
+    const [alarm, , warning] = sequenceAudio(blast);
     assert.match(alarm.soundAssetRef, /warning-alarm/);
     assert.equal(alarm.duckUntil, 26860);
-    assert.equal(alarm.soundEndAtEpochMs, 42060);
+    assert.equal(alarm.soundPhaseEndsAtEpochMs, 42060);
     assert.equal(warning.id, "self-destruct-explosion:breakup-voice");
     assert.equal(warning.soundDurationSec, 14.9);
     assert.match(warning.soundAssetRef, /voice-extended/);
@@ -496,7 +496,7 @@ test("Nemesis uses one dedicated jump abort announcement and preserves standalon
     const startedAtEpochMs = now + breakup.audioLeadMs;
     const abortedJump = { sourceId: "warp", leadMs: breakup.audioLeadMs };
     const event = { id: "fail", boardId, startedAtEpochMs, effectSequence: { ...breakup, abortedJump } };
-    const cues = sequenceAudio(event, now);
+    const cues = sequenceAudio(event);
     const warning = cues.find(cue => cue.id === "fail:jump-abort");
     assert.equal(warning.soundAssetRef, "/resources/sounds/nemesis-jump-abort-voice-de.mp3");
     assert.equal(warning.soundStartAtEpochMs, startedAtEpochMs + 60);
@@ -507,13 +507,13 @@ test("Nemesis uses one dedicated jump abort announcement and preserves standalon
     assert.equal(warning.soundDurationSec, breakup.jumpAbort.voiceWindowMs / 1000);
     assert.ok(!cues.some(cue => cue.id === "fail:breakup-voice"));
     assert.ok(effectSoundPaths(definition).includes(warning.soundAssetRef));
-    const standalone = sequenceAudio({ ...event, effectSequence: breakup }, now);
+    const standalone = sequenceAudio({ ...event, effectSequence: breakup });
     assert.ok(!standalone.some(cue => cue.id === warning.id));
     assert.ok(standalone.some(cue => cue.id === "fail:breakup-voice"));
 
     const { continueWithBreakupVoice, ...originalAbort } = definition.sequence.jumpAbort;
     const legacy = makeEffectSequence({ ...definition.sequence, jumpAbort: originalAbort }, "ship-breakup");
-    const followedByBreakup = sequenceAudio({ ...event, effectSequence: { ...legacy, abortedJump: {} } }, now);
+    const followedByBreakup = sequenceAudio({ ...event, effectSequence: { ...legacy, abortedJump: {} } });
     assert.equal(followedByBreakup.find(cue => cue.id === "fail:breakup-voice").soundStartAtEpochMs,
       warning.soundStartAtEpochMs + breakup.jumpAbort.voiceWindowMs);
   }
