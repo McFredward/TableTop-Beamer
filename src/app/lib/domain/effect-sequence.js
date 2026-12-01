@@ -8,9 +8,30 @@ const firePath = value => typeof value === "string" && !value.split("/").include
   && /^\/resources\/animations\/(?:[^/]+\/)*[^/]+\.gif$/i.test(value) ? value : undefined;
 const roomIds = value => Array.isArray(value)
   ? [...new Set(value.filter(id => typeof id === "string" && id.length <= 80))].slice(0, 64) : [];
+const clamp01 = value => Math.max(0, Math.min(1, value));
+const numeric = (value, min, max, fallback) => Number.isFinite(value)
+  ? Math.max(min, Math.min(max, value)) : fallback;
+
+function hashUnit(seed, key) {
+  let hash = seed | 0;
+  for (const char of String(key)) hash = Math.imul(hash ^ char.charCodeAt(0), 0x45d9f3b);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
+  return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296;
+}
+
+function presentationSettings(settings, seed) {
+  return {
+    seed,
+    keepOutside: settings.keepOutside === true,
+    fadeWindowMs: bounded(settings.fadeWindowMs, 0, 15000, 0),
+    roomFadeMs: bounded(settings.roomFadeMs, 0, 3000, 0),
+    powerFlicker: settings.powerFlicker === true,
+  };
+}
 
 export function makeEffectSequence(settings, asset, random = Math.random) {
   if (!settings || typeof settings !== "object") return null;
+  const presentation = presentationSettings(settings, Math.floor(random() * 4294967296));
   if (asset === "ship-breakup") {
     const durationMs = bounded(settings.durationMs, 4000, 60000, 18000);
     const count = bounded(settings.detonationCount, 1, 36, 16);
@@ -29,23 +50,39 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
           time: (at + random() * Math.min(210, span * .32)) / 1000,
           x: .09 + random() * .82, y: .12 + random() * .76,
           strength: .68 + random() * .46 + .12 * wave / waves,
-          gain: 1 / size ** .78,
+          gain: i === 0 ? 1 : .65 / (size - 1) ** .64,
         });
       }
     }
     return {
       kind: asset, durationMs, detonations: detonations.sort((a, b) => a.time - b.time),
+      ...presentation,
       explosionRoomIds: roomIds(settings.explosionRoomIds),
       aftermathRoomIds: roomIds(settings.aftermathRoomIds),
       fireGif: firePath(settings.fireGif),
       alarmVolume: gain(settings.alarmVolume, .4),
       impactSound: soundPath(settings.impactSound),
       impactVolume: gain(settings.impactVolume, .5),
+      keepAlarm: settings.keepAlarm === true,
     };
   }
   if (asset === "hyperspace-jump") {
+    const durationMs = bounded(settings.countdownSeconds, 1, 10, 10) * 1000;
+    const earlyInterval = bounded(settings.earlyPulseMs, 800, 7000, 3000);
+    const lateInterval = bounded(settings.latePulseMs, 550, earlyInterval, 650);
+    const chargePulses = [];
+    let ms = earlyInterval * (.28 + random() * .24);
+    while (ms < durationMs - 200) {
+      const progress = ms / durationMs;
+      chargePulses.push({ time: ms / 1000, strength: .32 + .46 * progress,
+        direction: random() > .3 ? 1 : -1 });
+      ms += (earlyInterval + (lateInterval - earlyInterval) * progress ** .65) * (.8 + random() * .4);
+    }
     return {
-      kind: asset, durationMs: bounded(settings.countdownSeconds, 1, 10, 10) * 1000,
+      kind: asset, durationMs, ...presentation, chargePulses,
+      cruisePulseMs: bounded(settings.cruisePulseMs, 850, 10000, 2050),
+      outsideSpeed: numeric(settings.outsideSpeed, 1, 4, 1),
+      outsideIntensity: numeric(settings.outsideIntensity, 1, 2.5, 1),
       showCountdown: settings.showCountdown !== false,
       cruiseSpeed: Number.isFinite(settings.cruiseSpeed) ? Math.min(6, Math.max(.25, settings.cruiseSpeed)) : 2.2,
       alarmVolume: gain(settings.alarmVolume, .4),
@@ -59,10 +96,10 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
   return null;
 }
 
-export function presentationFor(animations, boardId, now = Date.now()) {
+export function presentationFor(animations, boardId, now = Date.now(), matches = animation => animation.suppressOthers) {
   let winner;
   for (const animation of animations) {
-    if (!animation?.suppressOthers || animation.boardId !== boardId || animation.fadeOutStartedAtEpochMs ||
+    if (!animation || !matches(animation) || animation.boardId !== boardId || animation.fadeOutStartedAtEpochMs ||
         !(animation.startedAtEpochMs <= now) ||
         (!animation.hold && Number.isFinite(animation.durationMs) && now >= animation.startedAtEpochMs + animation.durationMs)) continue;
     if (!winner || (animation.cameraEventPriority ?? 0) > (winner.cameraEventPriority ?? 0)) winner = animation;
@@ -70,23 +107,70 @@ export function presentationFor(animations, boardId, now = Date.now()) {
   return winner;
 }
 
+// All members of a room use the same power state on every renderer.
+export function powerLevel(sequence, ageMs, roomId) {
+  if (!sequence || (!sequence.fadeWindowMs && !sequence.roomFadeMs)) return 0;
+  const order = roomId == null ? .08 : hashUnit(sequence.seed, roomId);
+  const delay = order * sequence.fadeWindowMs;
+  const elapsed = ageMs - delay;
+  if (elapsed < -460) return 1;
+  const progress = clamp01(elapsed / Math.max(1, sequence.roomFadeMs));
+  const fading = 1 - progress * progress * (3 - 2 * progress);
+  if (!sequence.powerFlicker || ageMs < 0 || !fading) return fading;
+  const tick = Math.floor(elapsed / 90);
+  const jitter = hashUnit(sequence.seed, `${roomId}/${tick}`);
+  const loss = jitter < .26 ? .24 + .38 * jitter : .76 + .24 * jitter;
+  return fading * loss;
+}
+
+export function powerFadeEnd(sequence) {
+  return (sequence?.fadeWindowMs ?? 0) + (sequence?.roomFadeMs ?? 0);
+}
+
+export function cruisePulses(sequence, age) {
+  const start = sequence.durationMs / 1000;
+  if (age < start || !sequence.cruisePulseMs) return [];
+  const interval = sequence.cruisePulseMs / 1000;
+  const segment = Math.floor((age - start) / interval);
+  return [segment - 1, segment].filter(index => index >= 0).map(index => ({
+    time: start + (index + .2 + .62 * hashUnit(sequence.seed, `wave/${index}`)) * interval,
+    strength: .47 + .33 * hashUnit(sequence.seed, index),
+    direction: hashUnit(sequence.seed, `bearing/${index}`) < .4 ? -1 : 1,
+  }));
+}
+
+export function outsideBoost(presentation, now = Date.now()) {
+  const sequence = presentation?.effectSequence;
+  if (sequence?.kind !== "hyperspace-jump" || !sequence.keepOutside) return { speed: 1, intensity: 1 };
+  const charge = clamp01((now - presentation.startedAtEpochMs) / sequence.durationMs);
+  return {
+    speed: 1 + ((sequence.outsideSpeed ?? 1) - 1) * charge ** 2,
+    intensity: 1 + ((sequence.outsideIntensity ?? 1) - 1) * charge ** 2,
+  };
+}
+
 export function sequenceAudio(animation, now) {
   const sequence = animation.effectSequence;
   if (!sequence || !Number.isFinite(animation.startedAtEpochMs)) return [animation];
   if (animation.fadeOutStartedAtEpochMs || animation.effectSoundsEnabled === false) return [];
   const base = animation.startedAtEpochMs;
-  const sound = (key, path, volume, time, offset, duration) => ({
+  const sound = (key, path, volume, time, offset, duration, endAt) => ({
     id: `${animation.id}:${key}`, boardId: animation.boardId,
     soundAssetRef: path, soundVolume: volume, soundLoop: false,
     startedAtEpochMs: base + time, cameraEventInstance: true,
     sequenceCue: true, soundOffsetSec: offset, soundDurationSec: duration,
+    soundEndAtEpochMs: endAt,
   });
   const result = [];
   if (sequence.kind === "ship-breakup") {
-    result.push(animation);
+    const end = base + sequence.durationMs;
+    if (sequence.keepAlarm || now < end) {
+      result.push({ ...animation, ...(sequence.keepAlarm ? {} : { soundEndAtEpochMs: end }) });
+    }
     sequence.detonations.forEach((blast, index) => {
       if (sequence.impactSound) {
-        result.push(sound(`impact-${index}`, sequence.impactSound, sequence.impactVolume * blast.gain, blast.time * 1000));
+        result.push(sound(`impact-${index}`, sequence.impactSound, sequence.impactVolume * blast.gain,
+          blast.time * 1000, undefined, undefined, end));
       }
     });
   } else {
@@ -107,4 +191,6 @@ export function sequenceAudio(animation, now) {
   return result;
 }
 
-if (typeof window !== "undefined") window.TT_BEAMER_EFFECT_SEQUENCE = { makeEffectSequence, presentationFor };
+if (typeof window !== "undefined") window.TT_BEAMER_EFFECT_SEQUENCE = {
+  makeEffectSequence, presentationFor, powerLevel, powerFadeEnd, cruisePulses, outsideBoost,
+};

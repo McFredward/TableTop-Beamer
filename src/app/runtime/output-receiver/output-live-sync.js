@@ -174,13 +174,16 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
     const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
     const winner = presentationFor(running, selectedBoardId, now);
+    const outsideId = (snap.runtime?.outsideFxByBoard ?? snap.outsideFxByBoard)?.[selectedBoardId]?.selectedAnimationId;
     const all = [...running, ...sounds];
     const currentIds = new Set(all.map(item => item?.id));
     for (const id of suppressedOneShots) if (!currentIds.has(id)) suppressedOneShots.delete(id);
     const liveAnims = [];
     for (const item of all) {
       if (!item) continue;
-      if (winner && item.id !== winner.id) {
+      const keepOutside = winner?.effectSequence?.keepOutside &&
+        (item.outsideEffect === true || item.scope === "global" && item.type === outsideId);
+      if (winner && item.id !== winner.id && !keepOutside) {
         if (item.soundLoop === false) suppressedOneShots.add(item.id);
         continue;
       }

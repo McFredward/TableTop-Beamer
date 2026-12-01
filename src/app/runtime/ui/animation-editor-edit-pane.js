@@ -329,8 +329,19 @@
           choose(group, label, [["", "No sound"], ...options.map(path => [path, path.split("/").pop()])],
             sequence[key], value => update(key, value));
         };
+        const toggle = (key, label, enabled, disabled) => {
+          choose(group, label, [["true", enabled], ["false", disabled]],
+            String(sequence[key] === true), value => update(key, value === "true"));
+        };
+        toggle("keepOutside", "Outside animation", "Keep playing", "Pause with other effects");
+        number(group, "Staggered shutdown window (ms)", sequence.fadeWindowMs ?? 0, 0, 15000, 100,
+          value => update("fadeWindowMs", value));
+        number(group, "Fade per room (ms)", sequence.roomFadeMs ?? 0, 0, 3000, 50,
+          value => update("roomFadeMs", value));
+        toggle("powerFlicker", "Lights", "Flicker", "Steady");
         if (def.assetRef === "ship-breakup") {
           number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
+          toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Stop");
           number(group, "Number of explosions", sequence.detonationCount ?? 16, 1, 36, 1, value => update("detonationCount", value));
           number(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
           roomChoices(group, "Explosion locations", sequence.explosionRoomIds ?? [],
@@ -343,11 +354,20 @@
         } else {
           number(group, "Countdown (seconds)", sequence.countdownSeconds ?? 10, 1, 10, 1, value => update("countdownSeconds", value));
           choose(group, "Countdown on board", [["true", "Show"], ["false", "Hide"]],
-            sequence.showCountdown !== false, value => update("showCountdown", value === "true"));
-          choose(group, "Alarm after the jump", [["false", "Stop at zero"], ["true", "Keep playing"]],
-            sequence.keepAlarm === true, value => update("keepAlarm", value === "true"));
+            String(sequence.showCountdown !== false), value => update("showCountdown", value === "true"));
+          toggle("keepAlarm", "Alarm after the jump", "Keep playing", "Stop at zero");
           number(group, "Travel speed after jump", sequence.cruiseSpeed ?? 2.2, .25, 6, .05,
             value => update("cruiseSpeed", value));
+          number(group, "First pulse interval (ms)", sequence.earlyPulseMs ?? 3000, 800, 7000, 50,
+            value => update("earlyPulseMs", value));
+          number(group, "Final countdown pulse interval (ms)", sequence.latePulseMs ?? 650, 550, 7000, 50,
+            value => update("latePulseMs", value));
+          number(group, "Cruise pulse interval (ms)", sequence.cruisePulseMs ?? 2050, 850, 10000, 50,
+            value => update("cruisePulseMs", value));
+          number(group, "Outside speed multiplier", sequence.outsideSpeed ?? 1, 1, 4, .05,
+            value => update("outsideSpeed", value));
+          number(group, "Outside intensity multiplier", sequence.outsideIntensity ?? 1, 1, 2.5, .01,
+            value => update("outsideIntensity", value));
           sound("countdownVoice", "Countdown voice (one second per digit, zero first)");
           number(group, "Voice volume", sequence.voiceVolume ?? .75, 0, 1, .01, value => update("voiceVolume", value));
         }

@@ -20,6 +20,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   const active = new Map();
   const buffers = new Map();
   let context;
+  let finaleBus;
   let keepAlive;
   let readyAt = 0;
   let resume;
@@ -37,6 +38,25 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       context.addEventListener("sinkchange", holdForDevice);
     }
     return context;
+  }
+
+  function getFinaleBus(output) {
+    if (!finaleBus) {
+      // Leave single cues intact while rounding off peaks from overlapping waves.
+      const limiter = output.createWaveShaper();
+      const headroom = output.createGain();
+      headroom.gain.value = 1 / 4;
+      limiter.curve = Float32Array.from({ length: 2049 }, (_, i) => {
+        const sample = (i / 1024 - 1) * 4;
+        const peak = Math.abs(sample);
+        return peak < .76 ? sample : Math.sign(sample) * (.76 + .2 * (1 - Math.exp(-5 * (peak - .76))));
+      });
+      limiter.oversample = "2x";
+      headroom.connect(limiter);
+      limiter.connect(output.destination);
+      finaleBus = headroom;
+    }
+    return finaleBus;
   }
 
   function wakeOutput(output) {
@@ -152,15 +172,21 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       const source = output.createBufferSource();
       source.buffer = buffer;
       source.loop = loop;
-      const gain = volume < 1 ? output.createGain() : null;
+      const destination = animation.effectSequence || animation.sequenceCue ? getFinaleBus(output) : output.destination;
+      const gain = volume < 1 || Number.isFinite(remaining) ? output.createGain() : null;
       if (gain) {
         gain.gain.value = volume;
-        gain.connect(output.destination);
+        gain.connect(destination);
       }
-      source.connect(gain ?? output.destination);
+      source.connect(gain ?? destination);
       if (Number.isFinite(length)) source.start(start, offset, length);
       else source.start(start, offset);
-      if (Number.isFinite(remaining)) source.stop(output.currentTime + remaining);
+      if (Number.isFinite(remaining)) {
+        const end = output.currentTime + remaining;
+        gain.gain.setValueAtTime(volume, Math.max(start, end - .11));
+        gain.gain.linearRampToValueAtTime(0, end);
+        source.stop(end);
+      }
       playback.stop = () => { source.stop(); };
       source.onended = () => {
         source.disconnect();

@@ -2574,7 +2574,7 @@ window.TT_BEAMER_RUNTIME_DRAW_LOOP.init({
   getGifPlaybackTotalDurationSec: (path) => getGifPlaybackTotalDurationSec(path),
   getRoomVideoElement: (path, opts) => getRoomVideoElement(path, opts),
   getOutsideVideoElement: (path, opts) => getOutsideVideoElement(path, opts),
-  pauseAnimationVideos: () => window.TT_BEAMER_RUNTIME_OUTSIDE_MP4.pauseAnimationVideos(),
+  pauseAnimationVideos: options => window.TT_BEAMER_RUNTIME_OUTSIDE_MP4.pauseAnimationVideos(options),
   // Phase 58 Wave 3.2: per-instance video element cleanup
   releaseMp4VideoElementsForInstance: (instanceId) => releaseMp4VideoElementsForInstance(instanceId),
   buildOutsideLifecycleKey: (boardId, definition) => buildOutsideLifecycleKey(boardId, definition),

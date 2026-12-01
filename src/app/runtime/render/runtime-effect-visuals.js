@@ -1713,21 +1713,57 @@
     c.stroke();
   }
 
+  let powerLampSprite;
+
+  function drawFailingShipLights(c, ageMs, brightness, rooms, boardId, sequence) {
+    const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
+    if (!sequence || ageMs >= fx.powerFadeEnd(sequence)) return;
+    if (!powerLampSprite) {
+      powerLampSprite = document.createElement("canvas");
+      powerLampSprite.width = powerLampSprite.height = 96;
+      const lamp = powerLampSprite.getContext("2d");
+      const glow = lamp.createRadialGradient(48, 48, 0, 48, 48, 48);
+      glow.addColorStop(0, "rgba(255,235,185,.48)");
+      glow.addColorStop(.45, "rgba(248,216,163,.22)");
+      glow.addColorStop(1, "rgba(248,216,163,0)");
+      lamp.fillStyle = glow;
+      lamp.fillRect(0, 0, 96, 96);
+    }
+    c.globalCompositeOperation = "lighter";
+    for (const room of rooms) {
+      if (!sequence.aftermathRoomIds.includes(room.id)) continue;
+      const level = fx.powerLevel(sequence, ageMs, room.id);
+      if (level <= 0) continue;
+      const bounds = ctx.getRoomRenderMetrics(room, boardId);
+      c.save();
+      if (ctx.clipToPolygon(bounds.polygon)) {
+        c.globalAlpha = brightness * level * .82;
+        const margin = Math.min(bounds.width, bounds.height) * .26;
+        c.drawImage(powerLampSprite, bounds.minX - margin, bounds.minY - margin,
+          bounds.width + 2 * margin, bounds.height + 2 * margin);
+      }
+      c.restore();
+    }
+  }
+
   function drawShipBreakup(c, age, x, y, width, height, brightness, density, boardId, sequence) {
     const left = x - width / 2;
     const top = y - height / 2;
     const diameter = Math.min(width, height);
     const baseAlpha = c.globalAlpha * brightness;
-    const failing = saturate(age / (sequence ? sequence.durationMs * .00085 : 7.8));
-    const circuit = Math.sin(age * 7.9 + .55 * Math.sin(age * 2.8));
+    const failureSeconds = sequence
+      ? Math.max(.001, window.TT_BEAMER_EFFECT_SEQUENCE.powerFadeEnd(sequence) / 1000)
+      : 7.8;
+    const failing = saturate(age / failureSeconds);
     c.globalCompositeOperation = "source-over";
-    c.globalAlpha = baseAlpha * (.18 + .20 * failing + .17 * circuit ** 2);
+    c.globalAlpha = baseAlpha * (.03 + .31 * failing);
     c.fillStyle = "#100809";
     c.fillRect(left, top, width, height);
 
+    const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
+    drawFailingShipLights(c, age * 1000, baseAlpha, rooms, boardId, sequence);
     const detonations = sequence?.detonations ?? shipDetonations;
     if (age < detonations[0].time) return;
-    const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
     const aftermathIds = sequence?.aftermathRoomIds;
     // One cached frame of the usual fire asset serves all ignited rooms.
     const fire = ctx.resolveRoomGifRenderConfig("fire", age, 1, { gifAssetPath: sequence?.fireGif }).frame;
@@ -1792,7 +1828,10 @@
     light.addColorStop(.18, "rgba(47,130,238,.46)");
     light.addColorStop(.56, "rgba(25,62,171,.24)");
     light.addColorStop(1, "rgba(8,21,80,0)");
-    c.globalAlpha = base * (.28 + .66 * charge ** 2) * wake;
+    const flicker = !sequence || sequence.powerFlicker
+      ? 1 - (.12 + charge * .32) * Math.max(0, Math.sin(age * 20.1) * Math.sin(age * 32.7))
+      : 1;
+    c.globalAlpha = base * (.28 + .66 * charge ** 2) * wake * flicker;
     c.fillStyle = light;
     c.fillRect(left, top, width, height);
 
@@ -1803,7 +1842,7 @@
     c.strokeStyle = "#c5e1ff";
     c.lineWidth = Math.max(1, height * .0031);
     for (let layer = 0; layer < 3; layer++) {
-      c.globalAlpha = base * wake * (.4 + charge * .5) * (.44 + .24 * layer);
+      c.globalAlpha = base * wake * flicker * (.4 + charge * .5) * (.44 + .24 * layer);
       c.beginPath();
       for (let i = layer; i < count; i += 3) {
         const speed = .47 + cueSeed(i * 7 + 13) * .72;
@@ -1824,19 +1863,27 @@
       c.fillStyle = "#e7f6ff";
       c.fillRect(left, top, width, height);
     }
-    for (const delay of [0, .28]) {
-      const travel = (jumpAge - delay) / .77;
+    const pulses = [
+      { time: buildup, strength: .9, direction: 1 },
+      { time: buildup + .28, strength: .34, direction: 1 },
+      ...(sequence?.chargePulses ?? []),
+      ...(sequence ? window.TT_BEAMER_EFFECT_SEQUENCE.cruisePulses(sequence, age) : []),
+    ];
+    for (const pulse of pulses) {
+      const travel = (age - pulse.time) / .77;
       if (travel < 0 || travel >= 1) continue;
-      const edge = left + width * (1.12 - 1.24 * travel);
-      const tail = width * .23;
-      const front = c.createLinearGradient(edge - width * .09, top, edge + tail, top);
+      const direction = pulse.direction;
+      const edge = x + direction * width * (.62 - 1.24 * travel);
+      const leadingEdge = edge - direction * width * .09;
+      const trailingEdge = edge + direction * width * .23;
+      const front = c.createLinearGradient(leadingEdge, top, trailingEdge, top);
       front.addColorStop(0, "rgba(168,222,255,0)");
       front.addColorStop(.28, "#f5fbff");
       front.addColorStop(.52, "rgba(90,183,255,.64)");
       front.addColorStop(1, "rgba(70,107,230,0)");
-      c.globalAlpha = base * (delay ? .34 : .9) * (1 - travel * .68);
+      c.globalAlpha = base * pulse.strength * flicker * (1 - travel * .68);
       c.fillStyle = front;
-      c.fillRect(edge - width * .09, top, width * .32, height);
+      c.fillRect(Math.min(leadingEdge, trailingEdge), top, width * .32, height);
     }
     if (sequence?.showCountdown && jumpAge < .55) {
       const step = Math.max(0, Math.ceil(-jumpAge));
@@ -1893,7 +1940,8 @@
 
       const parallaxLayers = immersive ? outsideSpaceLayers.immersive : outsideSpaceLayers.standard;
       const wrapWidth = w + 8;
-      const intensityAlpha = 0.8 + intensity * 0.7;
+      const boostedIntensity = intensity * (options.outsideIntensityBoost ?? 1);
+      const intensityAlpha = 0.8 + boostedIntensity * 0.7;
 
       for (let layerIndex = 0; layerIndex < parallaxLayers.length; layerIndex += 1) {
         const layer = parallaxLayers[layerIndex];
@@ -1901,13 +1949,13 @@
           16,
           Math.min(
             visualCaps.outsideStarsPerLayer,
-            Math.round(layer.density * intensity * visualCaps.nonCriticalDensityScale),
+            Math.round(layer.density * boostedIntensity * visualCaps.nonCriticalDensityScale),
           ),
         );
         const layerOffset = age * layer.speed * (0.8 + intensity * 0.75) * speedFactor * directionMultiplier;
         const layerWave = h * layer.wave;
         const layerAlpha = layer.alpha * intensityAlpha;
-        const streakLength = (3.5 + layerIndex * 3.2 + speedInfluence * 4.2 + intensity * 2.8) * (immersive ? 1.25 : 1);
+        const streakLength = (3.5 + layerIndex * 3.2 + speedInfluence * 4.2 + boostedIntensity * 2.8) * (immersive ? 1.25 : 1);
         const streakOffset = directionMultiplier < 0 ? -streakLength : 0;
 
         for (let i = 0; i < starCount; i += 1) {
@@ -1935,9 +1983,9 @@
 
       const expressLanes = Math.max(
         4,
-        Math.min(22, Math.round((immersive ? 14 : 9) * intensity * visualCaps.nonCriticalDensityScale)),
+        Math.min(22, Math.round((immersive ? 14 : 9) * boostedIntensity * visualCaps.nonCriticalDensityScale)),
       );
-      const laneLength = 140 + speedInfluence * 55 + intensity * 70;
+      const laneLength = 140 + speedInfluence * 55 + boostedIntensity * 70;
       const laneOffset = directionMultiplier < 0 ? -laneLength : 0;
       c.fillStyle = "#e0e9ff";
       for (let i = 0; i < expressLanes; i += 1) {
@@ -1955,13 +2003,14 @@
 
     if (type === "hull-flicker") {
       const { isOnPeriod, flickerIntensity } = computeHullFlickerGate(age, 1, intensity);
+      const opacity = options.opacity ?? 1;
 
       const dipAlpha = isOnPeriod && flickerIntensity < 0.35 ? (0.35 - flickerIntensity) * 0.5 * intensity : 0;
-      c.fillStyle = `rgba(0, 0, 0, ${Math.min(0.3, dipAlpha)})`;
+      c.fillStyle = `rgba(0, 0, 0, ${Math.min(0.3, dipAlpha) * opacity})`;
       c.fillRect(0, 0, w, h);
 
       const tubeColor = "240, 235, 190";
-      const overlayAlpha = Math.min(0.4, flickerIntensity);
+      const overlayAlpha = Math.min(0.4, flickerIntensity) * opacity;
       if (overlayAlpha > 0.015 && isOnPeriod) {
         c.fillStyle = `rgba(${tubeColor}, ${overlayAlpha})`;
         c.fillRect(0, 0, w, h);
@@ -1979,7 +2028,8 @@
 
     if (type === "power-outage") {
       const pulse = (Math.sin(age * 20) + 1) / 2;
-      const alpha = 0.76 + pulse * 0.2;
+      const opacity = options.opacity ?? 1;
+      const alpha = (0.76 + pulse * 0.2) * opacity;
       c.fillStyle = `rgba(0, 0, 0, ${alpha})`;
       c.fillRect(0, 0, w, h);
 
@@ -1992,7 +2042,7 @@
       // drawRoomCodedVisual), the flash cadence now scales with speed.
       const flashNoise = Math.abs(Math.sin(age * 53.7) * Math.sin(age * 71.3));
       if (flashNoise > 0.78) {
-        c.fillStyle = `rgba(122, 182, 255, ${0.15 * intensity})`;
+        c.fillStyle = `rgba(122, 182, 255, ${0.15 * intensity * opacity})`;
         c.fillRect(0, 0, w, h);
       }
       return;
@@ -2007,6 +2057,7 @@
     if (type === "special-slime") {
       const densityFactor = Number(options.densityFactor) || 1;
       const bands = Math.max(3, Math.round(9 * intensity * densityFactor * visualCaps.nonCriticalDensityScale));
+      const brightness = intensity * (options.opacity ?? 1);
       for (let i = 0; i < bands; i += 1) {
         const wave = Math.sin(age * 1.8 + i * 0.9);
         const y = roomMinY + roomHeight * (0.14 + (i / Math.max(1, bands - 1)) * 0.72);
@@ -2014,9 +2065,9 @@
         const startX = roomMinX - roomWidth * 0.15;
         const endX = roomMinX + roomWidth * 1.15;
         const gradient = c.createLinearGradient(startX, y, endX, y + thickness);
-        gradient.addColorStop(0, `rgba(58, 255, 162, ${(0.08 + i * 0.01) * intensity})`);
-        gradient.addColorStop(0.5, `rgba(132, 255, 196, ${(0.2 + wave * 0.06) * intensity})`);
-        gradient.addColorStop(1, `rgba(41, 149, 92, ${(0.12 + i * 0.015) * intensity})`);
+        gradient.addColorStop(0, `rgba(58, 255, 162, ${(0.08 + i * 0.01) * brightness})`);
+        gradient.addColorStop(0.5, `rgba(132, 255, 196, ${(0.2 + wave * 0.06) * brightness})`);
+        gradient.addColorStop(1, `rgba(41, 149, 92, ${(0.12 + i * 0.015) * brightness})`);
         c.fillStyle = gradient;
         c.beginPath();
         c.moveTo(startX, y + Math.sin(age + i) * 6);

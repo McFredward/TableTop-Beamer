@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
-import { makeEffectSequence, presentationFor, sequenceAudio } from "../src/app/lib/domain/effect-sequence.js";
+import {
+  cruisePulses, makeEffectSequence, outsideBoost, powerFadeEnd, powerLevel, presentationFor, sequenceAudio,
+} from "../src/app/lib/domain/effect-sequence.js";
 
 const zone = (id, x) => ({ id, polygon: [
   { x, y: 0 }, { x: x + .4, y: 0 }, { x: x + .4, y: .5 }, { x, y: .5 },
@@ -181,8 +183,12 @@ test("the server sequence fixes each impact sound to its visual detonation and s
   const settings = { durationMs: 18000, detonationCount: 25, maxParallel: 3, impactSound: sound };
   const blast = makeEffectSequence(settings, "ship-breakup", () => .63);
   const animation = { id: "finale", boardId: "nemesis", startedAtEpochMs: 10000, effectSequence: blast };
-  const cues = sequenceAudio(animation, 9000).slice(1);
+  const [warning, ...cues] = sequenceAudio(animation, 9000);
+  assert.equal(warning.soundEndAtEpochMs, 28000);
   assert.equal(cues.length, 25);
+  assert.ok(cues.every(cue => cue.soundEndAtEpochMs === warning.soundEndAtEpochMs));
+  assert.equal(sequenceAudio(animation, 28001).some(cue => cue.id === animation.id), false);
+  assert.equal(sequenceAudio({ ...animation, effectSequence: { ...blast, keepAlarm: true } }, 28001)[0].id, animation.id);
   assert.deepEqual(cues.map(cue => cue.startedAtEpochMs), blast.detonations.map(hit => 10000 + hit.time * 1000));
   assert.ok(blast.detonations.every(hit => hit.time < 18));
   assert.notDeepEqual(blast.detonations, makeEffectSequence(settings, "ship-breakup", () => .26).detonations);
@@ -192,6 +198,34 @@ test("the server sequence fixes each impact sound to its visual detonation and s
   assert.deepEqual(steps.at(-2), { ...steps.at(-2), soundOffsetSec: 0, startedAtEpochMs: 18000 });
   assert.equal(steps.at(-1).startedAtEpochMs, 18000);
   assert.deepEqual(sequenceAudio({ ...animation, fadeOutStartedAtEpochMs: 16000 }, 16000), []);
+});
+
+test("finale lighting fades by room and hyperspace pulses persist at cruise", () => {
+  const blast = makeEffectSequence({ fadeWindowMs: 6500, roomFadeMs: 1700, powerFlicker: true },
+    "ship-breakup", () => .43);
+  const sampleRoom = id => Array.from({ length: 83 }, (_, tick) => powerLevel(blast, tick * 100, id));
+  const port = sampleRoom("port");
+  const starboard = sampleRoom("starboard");
+  assert.equal(port[0], 1);
+  assert.equal(starboard[0], 1);
+  assert.notDeepEqual(port, starboard);
+  assert.ok(port.some((level, tick) => tick > 0 && level > port[tick - 1]));
+  assert.equal(powerLevel(blast, powerFadeEnd(blast), "port"), 0);
+
+  const jump = makeEffectSequence({
+    keepOutside: true, showCountdown: false, outsideSpeed: 2.35, outsideIntensity: 1.46,
+  }, "hyperspace-jump", () => .5);
+  assert.equal(jump.showCountdown, false);
+  const spacing = jump.chargePulses.slice(1).map((pulse, index) => pulse.time - jump.chargePulses[index].time);
+  assert.ok(spacing.length > 3 && spacing[0] > spacing.at(-1) * 2);
+  const cruise = cruisePulses(jump, 250);
+  assert.equal(cruise.length, 2);
+  assert.deepEqual(cruisePulses(JSON.parse(JSON.stringify(jump)), 250), cruise);
+  assert.notDeepEqual(cruisePulses(jump, 255), cruise);
+  const animation = { effectSequence: jump, startedAtEpochMs: 20000 };
+  assert.deepEqual(outsideBoost(animation, 20000), { speed: 1, intensity: 1 });
+  assert.equal(outsideBoost(animation, 25000).speed, 1 + (2.35 - 1) / 4);
+  assert.deepEqual(outsideBoost(animation, 90000), { speed: 2.35, intensity: 1.46 });
 });
 
 test("an exclusive held finale wins by priority and releases while fading", () => {

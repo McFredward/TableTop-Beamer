@@ -1368,6 +1368,7 @@ function applyGlobalMutationPatch(payload) {
       ...(incomingRoomAssetType ? { roomAssetType: incomingRoomAssetType } : {}),
       ...(incomingRoomAssetRef ? { roomAssetRef: incomingRoomAssetRef } : {}),
       ...(effectSequence && { effectSequence, effectSoundsEnabled: payload?.playSequenceSounds ?? soundEnabled }),
+      ...((payload?.outsideHint === true || animationType === "outside-space") && { outsideEffect: true }),
       ...(incomingAnimation.suppressOthers === true && { suppressOthers: true,
         cameraEventPriority: Math.max(0, Math.min(99, Number(incomingAnimation.cameraEventPriority) || 0)) }),
       ...incomingTransform,

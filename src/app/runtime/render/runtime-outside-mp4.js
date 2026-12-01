@@ -139,10 +139,9 @@
     return getMediaVideoElement(roomVideoCacheByPath, path, opts);
   }
 
-  function pauseAnimationVideos() {
-    for (const cache of [outsideVideoCacheByPath, roomVideoCacheByPath]) {
-      for (const { video } of cache.values()) video?.pause();
-    }
+  function pauseAnimationVideos({ includeOutside = true } = {}) {
+    for (const { video } of roomVideoCacheByPath.values()) video?.pause();
+    if (includeOutside) for (const { video } of outsideVideoCacheByPath.values()) video?.pause();
   }
 
   // Phase 58 Wave 3.2: cleanup hook for per-instance video elements.

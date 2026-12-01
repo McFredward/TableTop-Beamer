@@ -17,7 +17,8 @@
   let lastListRenderAt = 0;
   let frameIntervalMs = 0;
   let nextRenderAt = 0;
-  let lastPresentationId;
+  let pausedPresentationId;
+  let outsideClock;
 
   function init(dependencies) {
     ctx = dependencies;
@@ -1073,9 +1074,11 @@
     return !isPhaseMachineInstance;
   }
 
-  function drawAnimation(animation, now) {
+  function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
+    const level = roomId => !presentation || animation.id === presentation.id ? 1
+      : window.TT_BEAMER_EFFECT_SEQUENCE.powerLevel(presentation.effectSequence, presentationAgeMs, roomId);
     if (shouldSkipNotYetStartedAnimation(animation, now)) {
       return;
     }
@@ -1086,6 +1089,8 @@
       const board = ctx.getBoard(animation.boardId);
       const memberViews = ctx.buildClusterMemberRuntimeViews(animation);
       for (const memberView of memberViews) {
+        const memberLevel = level(memberView.roomId);
+        if (memberLevel <= 0) continue;
         const room = board.rooms.find((entry) => entry.id === memberView.roomId);
         if (!room) {
           continue;
@@ -1117,7 +1122,7 @@
           }
           const memberFadeMul = window.TT_BEAMER_RUNTIME_ANIMATION_FADE
             .computeFadeMultiplier(memberAnimation, now);
-          drawRoomComposition(memberAnimation, age, room, roomMetrics, memberFadeMul);
+          drawRoomComposition(memberAnimation, age, room, roomMetrics, memberFadeMul * memberLevel);
         } finally {
           c.restore();
         }
@@ -1132,6 +1137,8 @@
         return;
       }
     }
+    const lightLevel = level(animation.roomId);
+    if (lightLevel <= 0) return;
     const runtimeSpeed = animation.scope === "room" ? ctx.clampRoomSpeed(animation.speed ?? 1) : 1;
     // Phase 58 Wave 3.7s: same negative-age clamp as the cluster-member
     // branch above (re-stamped startedAt up to one frame in the future).
@@ -1166,7 +1173,7 @@
         const roomFadeMul = window.TT_BEAMER_RUNTIME_ANIMATION_FADE
           .computeFadeMultiplier(animation, now);
         const replacement = state.runtimePerf.roomAnimationReplacements?.get(`${concurrencyKey}::${animation.type}`) ?? 0;
-        if (replacement < 1) drawRoomComposition(animation, age, room, roomMetrics, roomFadeMul * (1 - replacement));
+        if (replacement < 1) drawRoomComposition(animation, age, room, roomMetrics, roomFadeMul * (1 - replacement) * lightLevel);
       } finally {
         c.restore();
       }
@@ -1212,15 +1219,15 @@
       }
       const insideFadeMul = window.TT_BEAMER_RUNTIME_ANIMATION_FADE
         .computeFadeMultiplier(animation, now);
-      drawInsideGlobalVisual(animation, age, insideFadeMul);
+      drawInsideGlobalVisual(animation, age, insideFadeMul * lightLevel);
     } finally {
       c.restore();
     }
   }
 
-  function drawAnimationSafely(animation, now) {
+  function drawAnimationSafely(animation, now, presentation, presentationAgeMs) {
     try {
-      drawAnimation(animation, now);
+      drawAnimation(animation, now, presentation, presentationAgeMs);
       return true;
     } catch (error) {
       ctx.logRender.error("animation_render_failed", {
@@ -1233,17 +1240,19 @@
     }
   }
 
-  function drawOutsideFxLayer(now) {
+  function drawOutsideFxLayer(now, presentation = null, nowEpochMs = Date.now()) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
     const outside = ctx.getOutsideFxProfile(state.boardId);
     if (!outside.enabled) {
+      outsideClock = null;
       ctx.clearOutsideMp4PlaybackState(state.boardId);
       ctx.clearOutsideTimelineState(state.boardId);
       return;
     }
     const selectedDefinition = ctx.getSelectedOutsideAnimationDefinition(state.boardId);
     if (!selectedDefinition) {
+      outsideClock = null;
       ctx.clearOutsideMp4PlaybackState(state.boardId);
       ctx.clearOutsideTimelineState(state.boardId);
       return;
@@ -1274,7 +1283,15 @@
       boardId: state.boardId,
       lifecycleKey: outsideLifecycleKey,
     }) * state.animationSpeed;
-    const timeline = ctx.resolveOutsideTimeline(elapsedSeconds, effectiveSpeed);
+    const boost = window.TT_BEAMER_EFFECT_SEQUENCE?.outsideBoost(presentation, nowEpochMs) ?? { speed: 1, intensity: 1 };
+    const clockKey = `${state.boardId}:${outsideLifecycleKey}`;
+    if (outsideClock?.key !== clockKey || elapsedSeconds < outsideClock.elapsed) {
+      outsideClock = { key: clockKey, elapsed: elapsedSeconds, speed: boost.speed, extra: 0 };
+    }
+    outsideClock.extra += (elapsedSeconds - outsideClock.elapsed) * ((outsideClock.speed + boost.speed) * .5 - 1);
+    outsideClock.elapsed = elapsedSeconds;
+    outsideClock.speed = boost.speed;
+    const timeline = ctx.resolveOutsideTimeline(elapsedSeconds + outsideClock.extra, effectiveSpeed);
     const effectiveDirection = effectiveDirectionRaw === "reverse" ? "reverse" : "forward";
     // Phase 58-w3.9h: global fade multiplier for the outside layer (null
     // running instance ⇒ 1, i.e. no fade).
@@ -1303,7 +1320,9 @@
           ctx.maybeDispatchPlaybackCleanup?.(runningInstance, { hasReachedEnd: totalSec > 0 && timeline.timeline >= totalSec });
         }
         if (frame) {
-          c.globalAlpha = ctx.clampOutsideIntensity(effectiveIntensity) * (Number.isFinite(effectiveOpacity) ? effectiveOpacity : 1) * outsideFadeMul;
+          c.globalAlpha = Math.min(1, ctx.clampOutsideIntensity(effectiveIntensity) *
+            (Number.isFinite(effectiveOpacity) ? effectiveOpacity : 1) * outsideFadeMul);
+          if (boost.intensity > 1) c.filter = `brightness(${boost.intensity})`;
           c.drawImage(frame, 0, 0, ctx.canvas.width, ctx.canvas.height);
         }
         return;
@@ -1324,7 +1343,7 @@
         });
         if (videoEntry?.video) {
           const video = videoEntry.video;
-          const targetRate = Math.max(0.15, Math.min(4, ctx.clampOutsideSpeed(effectiveSpeed) * state.animationSpeed));
+          const targetRate = Math.max(0.15, Math.min(4, ctx.clampOutsideSpeed(effectiveSpeed) * state.animationSpeed * boost.speed));
           const outsideMp4IsBoomerang = outsideMp4Mode === "boomerang";
           const outsideMp4Forward = outsideMp4IsBoomerang ? ctx.resolveMp4AssetUrlForDirection?.(selectedDefinition.assetRef, "forward") || selectedDefinition.assetRef : null;
           const outsideMp4Reverse = outsideMp4IsBoomerang ? ctx.resolveMp4AssetUrlForDirection?.(selectedDefinition.assetRef, "reverse") : null;
@@ -1348,7 +1367,9 @@
             || (!ctx.isRvfcFresh(playbackState) && ctx.shouldDrawOutsideMp4Now(playbackState))
           ));
           const captured = canRefreshFrame && ctx.captureOutsideMp4FallbackFrame(playbackState, video);
-          c.globalAlpha = ctx.clampOutsideIntensity(effectiveIntensity) * (Number.isFinite(effectiveOpacity) ? effectiveOpacity : 1) * outsideFadeMul;
+          c.globalAlpha = Math.min(1, ctx.clampOutsideIntensity(effectiveIntensity) *
+            (Number.isFinite(effectiveOpacity) ? effectiveOpacity : 1) * outsideFadeMul);
+          if (boost.intensity > 1) c.filter = `brightness(${boost.intensity})`;
           // Both current and held frames use the same compositing path.
           // Room effects can keep updating while the decoder seeks or stalls.
           const painted = ctx.drawOutsideMp4FallbackFrame(playbackState);
@@ -1375,10 +1396,12 @@
       // mode/speed/direction options stay so the star-field keeps its
       // parallax controls.
       const outsideRegionMetrics = ctx.getOutsideRegionMetrics(state.boardId);
-      ctx.drawEffectVisual(codedEffectType, timeline.timeline, effectiveIntensity, null, outsideRegionMetrics, {
+      const intensity = codedEffectType === "outside-space" ? effectiveIntensity : effectiveIntensity * boost.intensity;
+      ctx.drawEffectVisual(codedEffectType, timeline.timeline, intensity, null, outsideRegionMetrics, {
         ...buildScopedCodedEffectOptions(selectedDefinition, runningInstance, { fadeMul: outsideFadeMul }),
         outsideMode: effectiveMode,
         outsideSpeed: effectiveSpeed,
+        outsideIntensityBoost: boost.intensity,
         outsideDirection: effectiveDirection,
       });
     } finally {
@@ -1531,11 +1554,27 @@
         ctx.recordRuntimeFrameCost(performance.now() - frameStart);
         return;
       }
-      const presentation = window.TT_BEAMER_EFFECT_SEQUENCE?.presentationFor(state.runningAnimations, state.boardId);
-      if (presentation && presentation.id !== lastPresentationId) ctx.pauseAnimationVideos();
-      lastPresentationId = presentation?.id;
-      const visibleAnimations = presentation ? [presentation] : state.runningAnimations;
-      if (!presentation || ctx.isOutsideAnimationType?.(presentation.type, state.boardId)) drawOutsideFxLayer(now);
+      const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
+      const nowEpochMs = Date.now();
+      const presentation = fx?.presentationFor(state.runningAnimations, state.boardId, nowEpochMs);
+      const presentationAgeMs = presentation ? nowEpochMs - presentation.startedAtEpochMs : 0;
+      const keepOutside = presentation?.effectSequence?.keepOutside === true ||
+        ctx.isOutsideAnimationType?.(presentation?.type, state.boardId);
+      const fading = presentation && presentationAgeMs < fx.powerFadeEnd(presentation.effectSequence);
+      if (presentation && !fading && presentation.id !== pausedPresentationId) {
+        ctx.pauseAnimationVideos({ includeOutside: !keepOutside });
+        pausedPresentationId = presentation.id;
+      } else if (!presentation) {
+        pausedPresentationId = undefined;
+      }
+      const visibleAnimations = presentation
+        ? (fading ? [...state.runningAnimations.filter(item => item !== presentation), presentation] : [presentation])
+        : state.runningAnimations;
+      if (!presentation || keepOutside) {
+        const outsidePresentation = presentation ?? fx?.presentationFor(state.runningAnimations, state.boardId, nowEpochMs,
+          animation => animation.effectSequence?.kind === "hyperspace-jump" && animation.effectSequence.keepOutside);
+        drawOutsideFxLayer(now, outsidePresentation, nowEpochMs);
+      }
 
       // Order-invariant room layering:
       // When ≥ 2 animations (any type) run in the same (board, room), switch
@@ -1595,7 +1634,7 @@
         if (!ctx.isRenderCriticalAnimation(anim) && renderedCount >= maxRenderAnimationsPerFrame) {
           continue;
         }
-        const ok = drawAnimationSafely(anim, now);
+        const ok = drawAnimationSafely(anim, now, presentation, presentationAgeMs);
         renderedCount += 1;
         if (!ok) {
           failedAnimationIds.push(anim.id);

@@ -151,6 +151,21 @@
       "hash": "4fc2f452f9cf",
       "size": 26732,
       "mtime": "2026-12-01T07:59:04.322Z"
+    },
+    "/resources/sounds/nemesis-finales-warning-alarm.mp3": {
+      "hash": "9c1f16191b0b",
+      "size": 61526,
+      "mtime": "2026-12-01T08:29:46.170Z"
+    },
+    "/resources/sounds/nemesis-finales-major-explosion.mp3": {
+      "hash": "960c3d7f7734",
+      "size": 79244,
+      "mtime": "2026-12-01T08:29:46.187Z"
+    },
+    "/resources/sounds/nemesis-finales-ship-voice-de.mp3": {
+      "hash": "e6545fa20a83",
+      "size": 120210,
+      "mtime": "2026-12-01T08:29:46.209Z"
     }
   }
 }
