@@ -1644,87 +1644,116 @@
   const saturate = value => Math.max(0, Math.min(1, value));
   const cueSeed = n => ((n * 0.61803398875) % 1 + 1) % 1;
 
-  function drawShipBreakup(c, age, x, y, width, height, brightness, density) {
+  // The audio impacts use these same times in the nine-second sequence.
+  const shipDetonations = [
+    { time: .95, x: .85, y: .29, strength: .72 },
+    { time: 2.45, x: .23, y: .72, strength: .84 },
+    { time: 4.1, x: .78, y: .75, strength: .88 },
+    { time: 5.85, x: .29, y: .23, strength: .93 },
+    { time: 7.24, x: .52, y: .51, strength: 1.24 },
+  ];
+
+  function planShipDetonations(x, y, width, height, boardId) {
+    const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
+    const available = rooms.filter(room => /^\d{3}$/.test(room.name))
+      .map(room => ctx.getRoomRenderMetrics(room, boardId))
+      .filter(room => room.polygon.length >= 3);
+    return shipDetonations.map(cue => {
+      const px = x + (cue.x - .5) * width;
+      const py = y + (cue.y - .5) * height;
+      let nearest = -1;
+      let distance = Infinity;
+      for (let i = 0; i < available.length; i++) {
+        const room = available[i];
+        const candidate = (room.centerX - px) ** 2 + (room.centerY - py) ** 2;
+        if (candidate < distance) {
+          nearest = i;
+          distance = candidate;
+        }
+      }
+      const room = nearest < 0 ? null : available.splice(nearest, 1)[0];
+      return { ...cue, px: room?.centerX ?? px, py: room?.centerY ?? py, room };
+    });
+  }
+
+  function drawDetonation(c, cue, elapsed, diameter, alpha, density) {
+    const { px, py, strength } = cue;
+    const spread = Math.sqrt(saturate(elapsed / 1.1));
+    const radius = diameter * strength * (.045 + .23 * spread);
+    const bloom = c.createRadialGradient(px, py, 0, px, py, radius);
+    bloom.addColorStop(0, "#fff3d4");
+    bloom.addColorStop(.19, "#ffc580");
+    bloom.addColorStop(.48, "rgba(255,97,28,.76)");
+    bloom.addColorStop(1, "rgba(137,25,9,0)");
+    c.globalCompositeOperation = "lighter";
+    c.globalAlpha = alpha * Math.exp(-elapsed * 5.4) * .93;
+    c.fillStyle = bloom;
+    c.fillRect(px - radius, py - radius, radius * 2, radius * 2);
+
+    c.globalAlpha = alpha * (1 - spread) * .88;
+    c.strokeStyle = "#ffb36b";
+    c.lineWidth = Math.max(1.4, diameter * (.009 - .006 * spread));
+    c.beginPath();
+    c.arc(px, py, radius * .95, 0, Math.PI * 2);
+    c.stroke();
+
+    const count = Math.max(8, Math.round(26 * density));
+    const seed = cue.time * 17;
+    c.globalAlpha = alpha * (1 - elapsed / 1.1) * .85;
+    c.strokeStyle = "#ffd19a";
+    c.lineWidth = Math.max(1, diameter * .0024);
+    c.beginPath();
+    for (let i = 0; i < count; i++) {
+      const angle = cueSeed(seed + i * 31) * Math.PI * 2;
+      const flight = radius * (.39 + .88 * cueSeed(seed + i * 7));
+      const dx = Math.cos(angle) * flight;
+      const dy = Math.sin(angle) * flight;
+      const fall = diameter * elapsed ** 2 * .053;
+      c.moveTo(px + dx * .88, py + dy * .88 + fall);
+      c.lineTo(px + dx, py + dy + fall);
+    }
+    c.stroke();
+  }
+
+  function drawShipBreakup(c, age, x, y, width, height, brightness, density, boardId) {
     const left = x - width / 2;
     const top = y - height / 2;
-    const shockAge = age - 6.38;
-    const failing = saturate(age / 5.9);
-    const cooling = 1 - saturate((shockAge - .35) / 2.2);
-    const circuit = 0.70 + .30 * Math.sin(age * 11.6) * Math.sin(age * 6.2 + 1);
+    const diameter = Math.min(width, height);
     const baseAlpha = c.globalAlpha * brightness;
+    const failing = saturate(age / 7.8);
+    const circuit = Math.sin(age * 7.9 + .55 * Math.sin(age * 2.8));
     c.globalCompositeOperation = "source-over";
-    c.globalAlpha = baseAlpha * (.13 + .48 * failing + .33 * (1 - cooling));
-    c.fillStyle = "#110401";
+    c.globalAlpha = baseAlpha * (.18 + .20 * failing + .17 * circuit ** 2);
+    c.fillStyle = "#100809";
     c.fillRect(left, top, width, height);
 
-    // Fires develop at independent points across the ship. All particles
-    // derive from elapsed time so a delayed frame never changes the motion.
-    const diameter = Math.min(width, height);
-    const zones = Math.max(5, Math.round(13 * density));
-    for (let i = 0; i < zones; i++) {
-      const dx = cueSeed(i + 8);
-      const dy = cueSeed(i * 7 + 4);
-      const life = saturate((age - Math.abs(dx - .5) * 5 - dy * .95) / 1.15) * cooling;
-      if (life <= 0) continue;
-      const px = left + width * (.08 + .84 * dx);
-      const py = top + height * (.15 + .7 * dy);
-      const radius = diameter * (.12 + cueSeed(i * 3 + 9) * .19);
-      const glow = c.createRadialGradient(px, py, radius * .03, px, py, radius);
-      glow.addColorStop(0, "rgba(255,184,78,.75)");
-      glow.addColorStop(.24, "rgba(255,93,26,.55)");
-      glow.addColorStop(.64, "rgba(175,28,5,.34)");
-      glow.addColorStop(1, "rgba(72,3,0,0)");
-      c.globalAlpha = baseAlpha * life * circuit;
-      c.fillStyle = glow;
-      c.fillRect(px - radius, py - radius, radius * 2, radius * 2);
-
-      const scale = radius * life;
-      if (scale < 2) continue;
-      const fire = c.createLinearGradient(px, py - scale * .83, px, py + scale * .14);
-      fire.addColorStop(0, "rgba(159,22,6,0)");
-      fire.addColorStop(.4, "rgba(255,75,13,.4)");
-      fire.addColorStop(.75, "rgba(255,128,26,.66)");
-      fire.addColorStop(1, "rgba(255,192,99,.13)");
-      c.fillStyle = fire;
-      for (let k = 0; k < 4; k++) {
-        const seed = i * 7 + k;
-        const drift = age * (6 + cueSeed(seed) * 5) + 10 * cueSeed(seed + 6);
-        const flicker = .35 + .35 * cueSeed(seed + 11) + .18 * Math.sin(drift);
-        const flameX = px + (cueSeed(seed + 2) - .5) * scale * .67;
-        const lowY = py + (cueSeed(seed + 13) - .42) * scale * .24;
-        const sway = Math.sin(drift * .53 + k) * scale * .26;
-        const thick = scale * (.07 + cueSeed(seed + 9) * .12);
-        c.beginPath();
-        c.moveTo(flameX - thick, lowY);
-        c.bezierCurveTo(flameX - thick * 1.8, lowY - scale * .23, flameX + sway * 1.45, lowY - scale * .41,
-          flameX + sway, lowY - scale * flicker);
-        c.bezierCurveTo(flameX + sway + thick * 1.1, lowY - scale * .40, flameX + thick * .9, lowY - scale * .17,
-          flameX + thick, lowY);
-        c.fill();
+    if (age < shipDetonations[0].time) return;
+    const cues = planShipDetonations(x, y, width, height, boardId);
+    // One cached frame of the usual fire asset serves all ignited rooms.
+    const fire = ctx.resolveRoomGifRenderConfig("fire", age, 1).frame;
+    if (fire) {
+      c.globalCompositeOperation = "lighter";
+      for (const { time, px, py, room, strength } of cues) {
+        const burnAge = age - time - .26;
+        if (burnAge <= 0) continue;
+        const spanX = room?.width ?? diameter * strength * .21;
+        const spanY = room?.height ?? diameter * strength * .23;
+        c.save();
+        if (room) ctx.clipToPolygon(room.polygon);
+        c.globalAlpha = baseAlpha * saturate(burnAge / .65) * (.77 + .12 * Math.sin(age * 6 + time));
+        c.drawImage(fire, room?.minX ?? px - spanX / 2, room?.minY ?? py - spanY / 2, spanX, spanY);
+        c.restore();
       }
     }
 
-    const sparks = Math.max(14, Math.round(60 * density));
-    c.fillStyle = "#ffba62";
-    for (let i = 0; i < sparks; i++) {
-      const rise = (age * (.31 + .27 * cueSeed(i + 19)) + cueSeed(i)) % 1;
-      const px = left + (cueSeed(i + 3) + .025 * Math.sin(age * 2.2 + i)) * width;
-      const py = top + (cueSeed(i * 3 + 5) - rise * .29) * height;
-      const size = Math.max(1, diameter * (.0018 + .004 * cueSeed(i * 5)));
-      c.globalAlpha = baseAlpha * failing * cooling * (1 - rise) * .65;
-      c.fillRect(px, py, size, size * (1 + rise * 2));
-    }
-    if (shockAge >= 0 && shockAge < 1.25) {
-      const limit = Math.hypot(width, height);
-      c.globalAlpha = baseAlpha * Math.exp(-shockAge * 8) * .72;
-      c.fillStyle = "#fff0ce";
+    for (const cue of cues) {
+      const elapsed = age - cue.time;
+      if (elapsed < 0 || elapsed >= 1.1) continue;
+      c.globalCompositeOperation = "screen";
+      c.globalAlpha = baseAlpha * cue.strength * .57 * Math.exp(-elapsed * 10);
+      c.fillStyle = "#ffe0bc";
       c.fillRect(left, top, width, height);
-      c.globalAlpha = baseAlpha * (1 - shockAge / 1.25) * .65;
-      c.strokeStyle = "#ffad55";
-      c.lineWidth = Math.max(2, diameter * .021);
-      c.beginPath();
-      c.arc(x, y, 2 + limit * shockAge * .84, 0, 2 * Math.PI);
-      c.stroke();
+      drawDetonation(c, cue, elapsed, diameter, baseAlpha, density);
     }
   }
 
@@ -1732,37 +1761,60 @@
     const left = x - width / 2;
     const top = y - height / 2;
     const jumpAge = age - 3.12;
-    const charge = saturate((age - .25) / 2.87);
-    const wake = Math.exp(-Math.max(0, jumpAge) * 1.7);
+    const charge = saturate(age / 3.12);
+    const wake = Math.exp(-Math.max(0, jumpAge) * 1.6);
     const base = c.globalAlpha * brightness;
-    const light = c.createLinearGradient(left, y, left + width, y);
-    light.addColorStop(0, "rgba(10,45,103,0)");
-    light.addColorStop(.54, "rgba(36,124,224,.13)");
-    light.addColorStop(1, "rgba(198,228,255,.62)");
-    c.globalAlpha = base * (.12 + .82 * charge) * wake;
+    const focus = x + width * .19 * (1 - charge * .65);
+    const radius = Math.max(width, height) * .63;
+    const light = c.createRadialGradient(focus, y, 0, focus, y, radius);
+    light.addColorStop(0, "rgba(192,233,255,.8)");
+    light.addColorStop(.18, "rgba(47,130,238,.46)");
+    light.addColorStop(.56, "rgba(25,62,171,.24)");
+    light.addColorStop(1, "rgba(8,21,80,0)");
+    c.globalAlpha = base * (.28 + .66 * charge ** 2) * wake;
     c.fillStyle = light;
     c.fillRect(left, top, width, height);
 
     const count = Math.max(18, Math.round(82 * density));
-    const stretch = .004 + .14 * charge ** 3;
-    c.fillStyle = "#badbff";
-    for (let i = 0; i < count; i++) {
-      const speed = .31 + cueSeed(i * 7 + 13) * .92;
-      const progress = (cueSeed(i + 11) + (age * .11 + .045 * age ** 3) * speed) % 1;
-      const px = left + width * (1 - progress);
-      const py = top + height * cueSeed(i * 9 + 1);
-      c.globalAlpha = base * wake * (.12 + charge * .66) * (.44 + .56 * cueSeed(i * 2 + 2));
-      c.fillRect(px, py, width * stretch * speed, Math.max(1, height * .0035 * speed));
+    const stretch = .013 + .36 * charge ** 4;
+    const drive = age * .07 + .021 * age ** 3 + .72 * saturate(jumpAge / .46);
+    c.strokeStyle = "#c5e1ff";
+    c.lineWidth = Math.max(1, height * .0031);
+    for (let layer = 0; layer < 3; layer++) {
+      c.globalAlpha = base * wake * (.4 + charge * .5) * (.44 + .24 * layer);
+      c.beginPath();
+      for (let i = layer; i < count; i += 3) {
+        const speed = .47 + cueSeed(i * 7 + 13) * .72;
+        const distance = (cueSeed(i + 11) + drive * speed) % 1;
+        const angle = cueSeed(i * 9 + 1) * Math.PI * 2;
+        const dx = Math.cos(angle) * width * 1.08;
+        const dy = Math.sin(angle) * height * .98;
+        const end = distance ** 2;
+        const start = end * (1 - stretch * speed * saturate(distance * 6));
+        c.moveTo(focus + dx * start, y + dy * start);
+        c.lineTo(focus + dx * end + 1, y + dy * end);
+      }
+      c.stroke();
     }
-    if (jumpAge >= 0 && jumpAge < 0.9) {
-      c.globalAlpha = base * .72 * Math.exp(-jumpAge * 6.4);
-      const edge = left + width * (1 - saturate(jumpAge * 2));
-      const front = c.createLinearGradient(edge - width * .18, top, edge + width * .12, top);
-      front.addColorStop(0, "rgba(166,214,255,0)");
-      front.addColorStop(.52, "#e7f6ff");
-      front.addColorStop(1, "rgba(175,223,255,0)");
+
+    if (jumpAge >= 0 && jumpAge < .34) {
+      c.globalAlpha = base * .49 * Math.exp(-jumpAge * 13);
+      c.fillStyle = "#e7f6ff";
+      c.fillRect(left, top, width, height);
+    }
+    for (const delay of [0, .28]) {
+      const travel = (jumpAge - delay) / .77;
+      if (travel < 0 || travel >= 1) continue;
+      const edge = left + width * (1.12 - 1.24 * travel);
+      const tail = width * .23;
+      const front = c.createLinearGradient(edge - width * .09, top, edge + tail, top);
+      front.addColorStop(0, "rgba(168,222,255,0)");
+      front.addColorStop(.28, "#f5fbff");
+      front.addColorStop(.52, "rgba(90,183,255,.64)");
+      front.addColorStop(1, "rgba(70,107,230,0)");
+      c.globalAlpha = base * (delay ? .34 : .9) * (1 - travel * .68);
       c.fillStyle = front;
-      c.fillRect(edge - width * .18, top, width * .3, height);
+      c.fillRect(edge - width * .09, top, width * .32, height);
     }
   }
 
@@ -1786,10 +1838,11 @@
       c.save();
       if (type === "rotating-siren") {
         drawSiren(c, age, roomX, roomY, Math.hypot(roomWidth, roomHeight) * .66, brightness);
+      } else if (type === "ship-breakup") {
+        drawShipBreakup(c, age, roomX, roomY, roomWidth, roomHeight, brightness,
+          visualCaps.nonCriticalDensityScale, options.shipBoardId);
       } else {
-        const density = visualCaps.nonCriticalDensityScale;
-        const drawCue = type === "ship-breakup" ? drawShipBreakup : drawHyperspace;
-        drawCue(c, age, roomX, roomY, roomWidth, roomHeight, brightness, density);
+        drawHyperspace(c, age, roomX, roomY, roomWidth, roomHeight, brightness, visualCaps.nonCriticalDensityScale);
       }
       c.restore();
       return;

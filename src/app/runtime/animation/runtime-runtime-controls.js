@@ -390,11 +390,18 @@
     // 4s GLOBAL_ONE_SHOT_DURATION_SEC could remove a "play-then-freeze"
     // instance from the running list before the render layer freezes
     // the video.
-    const effectiveDefaultDurationSec = (effectiveLoopUntilStopped || isNonLoopMode)
+    let effectiveDefaultDurationSec = (effectiveLoopUntilStopped || isNonLoopMode)
       ? null
       : (Number.isFinite(normalizedDefaultDurationSec) && normalizedDefaultDurationSec > 0
         ? normalizedDefaultDurationSec
         : null);
+    // Coded event cues have no media end callback. Use the same length for
+    // a manual start that the camera event uses.
+    const cueDurationMs = matchedDefinition?.cameraEvent?.durationMs;
+    if (!isOutside && matchedDefinition?.assetType === "coded" &&
+        definitionPlaybackMode === "play-once-disappear" && Number.isInteger(cueDurationMs) && cueDurationMs > 0) {
+      effectiveDefaultDurationSec = cueDurationMs / 1000;
+    }
     // Phase 58 Wave 3.4: re-trigger of a frozen reversible-freeze
     // instance should advance the phase (forward→reverse, reverse→
     // forward) instead of stopping. Operator-confirmed semantic: pick

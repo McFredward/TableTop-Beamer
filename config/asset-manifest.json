@@ -116,6 +116,21 @@
       "hash": "c2ad2c472af0",
       "size": 113746,
       "mtime": "2026-11-30T23:02:44.106Z"
+    },
+    "/resources/sounds/nemesis-dekompression-sirene-de.mp3": {
+      "hash": "b0ef33fc91e0",
+      "size": 119039,
+      "mtime": "2026-12-01T00:16:24.840Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-sequenz-de.mp3": {
+      "hash": "fe316d7bd3cb",
+      "size": 63938,
+      "mtime": "2026-12-01T00:16:24.824Z"
+    },
+    "/resources/sounds/nemesis-schiffszerstoerung-alarm-de.mp3": {
+      "hash": "65277ac6d9d9",
+      "size": 166803,
+      "mtime": "2026-12-01T00:16:24.794Z"
     }
   }
 }

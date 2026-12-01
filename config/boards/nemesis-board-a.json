@@ -6604,7 +6604,7 @@
           "opacity": 0.9,
           "intensity": 1,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-schiffszerstoerung-de.mp3",
+          "soundAssetRef": "/resources/sounds/nemesis-schiffszerstoerung-alarm-de.mp3",
           "soundLoop": false,
           "soundVolume": 1,
           "playbackMode": "play-once-disappear",
@@ -6645,7 +6645,7 @@
           "opacity": 0.9,
           "intensity": 1,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-schiffszerstoerung-de.mp3",
+          "soundAssetRef": "/resources/sounds/nemesis-schiffszerstoerung-alarm-de.mp3",
           "soundLoop": false,
           "soundVolume": 1,
           "playbackMode": "play-once-disappear",
@@ -6673,7 +6673,7 @@
           "opacity": 0.9,
           "intensity": 1,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-hyperraumsprung-initiiert-de.mp3",
+          "soundAssetRef": "/resources/sounds/nemesis-hyperraumsprung-sequenz-de.mp3",
           "soundLoop": false,
           "soundVolume": 1,
           "playbackMode": "play-once-disappear",
@@ -6695,7 +6695,8 @@
               {
                 "kind": "track",
                 "track": "self-destruct",
-                "value": null
+                "value": 0,
+                "comparison": "not-equal"
               }
             ],
             "exclusiveGroup": "ship-finale",
@@ -7237,7 +7238,7 @@
           "opacity": 0.72,
           "intensity": 0.88,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-dekompression-de.mp3",
+          "soundAssetRef": "/resources/sounds/nemesis-dekompression-sirene-de.mp3",
           "soundLoop": false,
           "soundVolume": 1,
           "playbackMode": "loop",
@@ -7275,7 +7276,7 @@
           "fadeDurationMs": 800,
           "cameraEvent": {
             "mode": "track-hold",
-            "delayMs": 9000,
+            "delayMs": 8600,
             "conditions": [
               {
                 "kind": "track",

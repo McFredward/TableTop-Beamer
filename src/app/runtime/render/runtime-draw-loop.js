@@ -1033,7 +1033,10 @@
       intensity,
       null,
       insideRegionMetrics,
-      buildScopedCodedEffectOptions(definition, animation, { fadeMul }),
+      {
+        ...buildScopedCodedEffectOptions(definition, animation, { fadeMul }),
+        shipBoardId: boardId,
+      },
     );
   }
 

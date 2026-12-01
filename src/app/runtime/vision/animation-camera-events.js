@@ -17,7 +17,8 @@ export function normalizeCameraEvent(input, scope) {
       const limit = entry.track === "round" ? 15 : 6;
       if (!tracks.has(entry.track) || !(entry.value === null && entry.track === "self-destruct" ||
           Number.isInteger(entry.value) && entry.value >= 0 && entry.value <= limit)) return null;
-      return { kind: "track", track: entry.track, value: entry.value };
+      return { kind: "track", track: entry.track, value: entry.value,
+        ...(entry.comparison === "not-equal" && { comparison: "not-equal" }) };
     }
     if (!identifier(entry?.modelId)) return null;
     const minConfidence = Number.isFinite(entry.minConfidence) ? Math.min(1, Math.max(0.25, entry.minConfidence)) : 0.8;
@@ -291,8 +292,12 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
         for (const state of entry.states) {
           if (state.condition.kind !== "track") continue;
           const reading = readings.find(item => item.kind === state.condition.track);
-          state.value = ["confirmed", "inactive"].includes(reading?.status)
-            ? reading.value === state.condition.value : null;
+          if (["confirmed", "inactive"].includes(reading?.status)) {
+            const equal = reading.value === state.condition.value;
+            state.value = state.condition.comparison === "not-equal" ? !equal : equal;
+          } else {
+            state.value = null;
+          }
           state.time = time;
           updated = true;
         }

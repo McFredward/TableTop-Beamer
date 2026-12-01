@@ -374,6 +374,8 @@
           const limit = condition.track === "round" ? 15 : 6;
           const values = Array.from({ length: limit + 1 }, (_, value) => [String(value), String(value)]);
           if (condition.track === "self-destruct") values.unshift(["inactive", "Inactive"]);
+          choose(wrapper, "Comparison", [["equal", "Equals"], ["not-equal", "Does not equal"]],
+            condition.comparison ?? "equal", comparison => update({ comparison }));
           choose(wrapper, "Value", values, condition.value === null ? "inactive" : condition.value,
             value => update({ value: value === "inactive" ? null : Number(value) }));
         } else {

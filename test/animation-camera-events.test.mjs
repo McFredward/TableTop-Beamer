@@ -112,7 +112,7 @@ test("both Nemesis sides export matching final events, default pod rooms and per
 
     const events = createCameraEventBindings(board, zones);
     assert.deepEqual(events.observeTracks([
-      { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "confirmed", value: 2 },
+      { kind: "round", status: "confirmed", value: 1 }, { kind: "self-destruct", status: "confirmed", value: 2 },
     ], "10000-1-1"), []);
     const [aftermath, explosion] = events.observeTracks([
       { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "confirmed", value: 0 },
@@ -120,11 +120,12 @@ test("both Nemesis sides export matching final events, default pod rooms and per
     assert.equal(explosion.animationId, "self-destruct-explosion");
     assert.equal(aftermath.animationId, "self-destruct-fire");
     const fire = rules.find(item => item.definition.id === aftermath.animationId).rule;
-    assert.equal(fire.delayMs, rules.find(item => item.definition.id === explosion.animationId).rule.durationMs);
+    const explosionDuration = rules.find(item => item.definition.id === explosion.animationId).rule.durationMs;
+    assert.ok(fire.delayMs < explosionDuration && fire.delayMs >= explosionDuration - 800);
     assert.deepEqual(fire.roomIds, board.roomCatalog
       .filter(room => /^(\d{3}|TC(?:-\d+)?)$/.test(room.name)).map(room => room.id));
     const [jump] = events.observeTracks([
-      { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "inactive", value: null },
+      { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "confirmed", value: 2 },
     ], "11000-1-3");
     assert.equal(jump.animationId, "hyperspace-jump");
   }
@@ -178,4 +179,30 @@ test("the render client preserves the future start of a delayed camera event", (
   helpers.init({ getAnimationStartedAtEpochMs: animation => animation.startedAtEpochMs });
   const [delayed] = helpers.hydrateRunningAnimationStartTimestamps([{ cameraEventInstance: true, startedAtEpochMs: 35_000 }]);
   assert.equal(delayed.startedAt, 10_500);
+});
+
+test("manual play-once coded cues use their configured event durations", () => {
+  const window = {};
+  const source = readFileSync(new URL("../src/app/runtime/animation/runtime-runtime-controls.js", import.meta.url), "utf8");
+  runInNewContext(source, { window });
+  const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-a.json", import.meta.url)));
+  const controls = window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS;
+  const commands = [];
+  controls.init({
+    state: { boardId: board.boardId, runningAnimations: [] },
+    getInsideFxProfile: () => board.insideFx,
+    getOutsideFxProfile: () => board.outsideFx,
+    getGlobalAnimationCategory: () => "inside-ship",
+    getOutputRole: () => "control",
+    OUTPUT_ROLE_CONTROL: "control",
+    createAnimation: animation => animation,
+    buildAnimationSnapshotForLiveSync: animation => animation,
+    getAnimationLabel: id => id,
+    triggerFeedback: {},
+    emitLiveMutation: async (mutationType, payload) => commands.push({ mutationType, ...payload }),
+  });
+  controls.upsertGlobalAnimation("self-destruct-explosion", 4);
+  controls.upsertGlobalAnimation("hyperspace-jump", 4);
+  assert.deepEqual(commands.map(command => command.animation.durationSec), [9, 5.8]);
+  assert.ok(commands.every(command => command.mutationType === "trigger-global" && !command.loopUntilStopped));
 });
