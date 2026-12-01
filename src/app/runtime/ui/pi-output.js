@@ -62,6 +62,7 @@ function bindPiOutput(dialog, trigger) {
   const password = document.getElementById("pi-output-password");
   const submit = document.getElementById("pi-output-submit");
   const refresh = document.getElementById("pi-output-refresh");
+  const repairAudio = document.getElementById("pi-output-repair-audio");
   const status = document.getElementById("pi-output-status");
   let selected;
   let loginAction = "start";
@@ -80,7 +81,7 @@ function bindPiOutput(dialog, trigger) {
   async function act(callback) {
     if (busy) return;
     busy = true;
-    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit, refresh];
+    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit, refresh, repairAudio];
     for (const control of controls) control.disabled = true;
     try { await callback(); }
     catch (error) {
@@ -94,6 +95,7 @@ function bindPiOutput(dialog, trigger) {
   function clearIdentity() {
     login.hidden = true;
     refresh.hidden = true;
+    repairAudio.hidden = true;
     password.value = "";
     selected = undefined;
   }
@@ -104,7 +106,7 @@ function bindPiOutput(dialog, trigger) {
     loginAction = action;
     username.value = result.username ?? "";
     identity.textContent = result.trusted ? `Raspberry Pi at ${value}` : `First connection to ${value} · ${result.fingerprint}`;
-    submit.textContent = action === "refresh" ? "Refresh browser"
+    submit.textContent = action === "repair-audio" ? "Repair audio" : action === "refresh" ? "Refresh browser"
       : result.trusted ? "Start fullscreen" : "Trust device and start fullscreen";
     options.open = false;
     login.hidden = false;
@@ -113,14 +115,20 @@ function bindPiOutput(dialog, trigger) {
   }
 
   async function launch(action, fields) {
-    status.textContent = action === "refresh" ? "Refreshing the browser on the Pi…" : "Starting fullscreen output on the Pi…";
-    const response = await request({ action, ...fields }, 30000);
+    const repairing = action === "repair-audio";
+    status.textContent = repairing ? "Reopening HDMI audio on the Pi. This can take two minutes."
+      : action === "refresh" ? "Refreshing the browser on the Pi…" : "Starting fullscreen output on the Pi…";
+    const response = await request({ action, ...fields }, repairing ? 165000 : 30000);
     selected = { address: response.address, fingerprint: fields.fingerprint, trusted: true,
       username: fields.username ?? selected?.username, autoStart: response.autoStart };
     login.hidden = true;
     refresh.hidden = false;
+    repairAudio.hidden = false;
     const name = response.hostname ? `${response.hostname} · ` : "";
-    const output = action === "refresh" ? "Browser refreshed" : "Fullscreen output running";
+    const output = repairing
+      ? response.repair === "ready" && response.audio?.status === "ready"
+        ? "HDMI audio restarted and browser reopened" : "Browser reopened. HDMI audio could not be fully reset."
+      : action === "refresh" ? "Browser refreshed" : "Fullscreen output running";
     const display = response.display ? ` on ${response.display} · ${response.address}`
       : ". Turn on the projector and refresh the browser to enable HDMI.";
     const audio = response.audio?.status === "ready" ? " · HDMI audio configured"
@@ -145,20 +153,25 @@ function bindPiOutput(dialog, trigger) {
     showLogin(value, result);
   }
 
-  refresh.addEventListener("click", () => void act(async () => {
-    if (!selected) return;
-    const current = selected;
-    if (!current.autoStart) {
-      showLogin(current.address, current, "refresh");
-      return;
-    }
-    try {
-      await launch("refresh", { address: current.address, fingerprint: current.fingerprint });
-    } catch (error) {
-      showLogin(current.address, current, "refresh");
-      status.textContent = `${error.message} Sign in to refresh the browser.`;
-    }
-  }));
+  function runForSelected(action) {
+    void act(async () => {
+      if (!selected) return;
+      const current = selected;
+      if (!current.autoStart) {
+        showLogin(current.address, current, action);
+        return;
+      }
+      try {
+        await launch(action, { address: current.address, fingerprint: current.fingerprint });
+      } catch (error) {
+        showLogin(current.address, current, action);
+        status.textContent = `${error.message} Sign in to update the launcher and try again.`;
+      }
+    });
+  }
+
+  refresh.addEventListener("click", () => runForSelected("refresh"));
+  repairAudio.addEventListener("click", () => runForSelected("repair-audio"));
 
   let choices = [];
   async function search(reopen = false) {

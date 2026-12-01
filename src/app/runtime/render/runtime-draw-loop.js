@@ -1077,7 +1077,8 @@
   function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
-    const level = roomId => !presentation || animation.id === presentation.id ? 1
+    const level = roomId => !presentation || animation.id === presentation.id ||
+      window.TT_BEAMER_EFFECT_SEQUENCE.retainsAnimation(presentation, animation) ? 1
       : window.TT_BEAMER_EFFECT_SEQUENCE.powerLevel(presentation.effectSequence, presentationAgeMs, roomId);
     if (shouldSkipNotYetStartedAnimation(animation, now)) {
       return;
@@ -1567,9 +1568,11 @@
       } else if (!presentation) {
         pausedPresentationId = undefined;
       }
+      const retained = presentation
+        ? state.runningAnimations.filter(item => item !== presentation && fx.retainsAnimation(presentation, item)) : [];
       const visibleAnimations = presentation
-        ? (fading ? [...state.runningAnimations.filter(item => item !== presentation), presentation] : [presentation])
-        : state.runningAnimations;
+        ? [...(fading ? state.runningAnimations.filter(item => item !== presentation && !retained.includes(item)) : []),
+          presentation, ...retained] : state.runningAnimations;
       if (!presentation || keepOutside) {
         const outsidePresentation = presentation ?? fx?.presentationFor(state.runningAnimations, state.boardId, nowEpochMs,
           animation => animation.effectSequence?.kind === "hyperspace-jump" && animation.effectSequence.keepOutside);

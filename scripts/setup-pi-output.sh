@@ -143,9 +143,9 @@ prepare_hdmi_audio() {
       fi
     fi
     if read -r id name <<<"$selection" && [[ -n $name ]] &&
-        volume=$(wpctl get-volume "$id" 2>/dev/null) &&
-        wpctl set-default "$id" && wpctl set-mute "$id" 0; then
-      if [[ ! $volume =~ ^Volume:[[:space:]]+0([.]0+)?([[:space:]]|$) ]] || wpctl set-volume "$id" 75%; then
+        volume=$(timeout 3 wpctl get-volume "$id" 2>/dev/null) &&
+        timeout 3 wpctl set-default "$id" && timeout 3 wpctl set-mute "$id" 0; then
+      if [[ ! $volume =~ ^Volume:[[:space:]]+0([.]0+)?([[:space:]]|$) ]] || timeout 3 wpctl set-volume "$id" 75%; then
         audio_sink=$name
       fi
     fi
@@ -153,9 +153,9 @@ prepare_hdmi_audio() {
   if [[ -z $audio_sink ]] && command -v pactl >/dev/null; then
     selection=$(select_hdmi_sink pulse "$card" "$card_number" || true)
     if read -r id name <<<"$selection" && [[ -n $name ]] &&
-        volume=$(pactl get-sink-volume "$name" 2>/dev/null) &&
-        pactl set-default-sink "$name" && pactl set-sink-mute "$name" 0; then
-      if [[ $volume =~ [[:space:]][1-9][0-9]*% ]] || pactl set-sink-volume "$name" 75%; then
+        volume=$(timeout 3 pactl get-sink-volume "$name" 2>/dev/null) &&
+        timeout 3 pactl set-default-sink "$name" && timeout 3 pactl set-sink-mute "$name" 0; then
+      if [[ $volume =~ [[:space:]][1-9][0-9]*% ]] || timeout 3 pactl set-sink-volume "$name" 75%; then
         audio_sink=$name
       fi
     fi
@@ -166,6 +166,60 @@ prepare_hdmi_audio() {
   else
     printf 'Audio: unavailable\n'
   fi
+}
+
+repair_hdmi_audio() {
+  local card unit attempt verified=false
+  local services=(pipewire-pulse.service wireplumber.service pipewire.service)
+  repair_units=()
+  if [[ ! $hdmi_display =~ ^HDMI-([A-Z]-)?([1-9][0-9]*)$ ]] || ! command -v aplay >/dev/null; then
+    printf 'Repair: unavailable\n'
+    return
+  fi
+  card="vc4hdmi$(( BASH_REMATCH[2] - 1 ))"
+  if [[ ! -d /proc/asound/$card ]]; then
+    printf 'Repair: unavailable\n'
+    return
+  fi
+
+  for unit in pipewire-pulse.socket pipewire.socket "${services[@]}"; do
+    if systemctl --user is-active --quiet "$unit"; then repair_units+=("$unit"); fi
+  done
+  restore_audio_units() {
+    if (( ${#repair_units[@]} )); then
+      timeout 4 systemctl --user start --no-block "${repair_units[@]}" 2>/dev/null || true
+    fi
+  }
+  if (( ${#repair_units[@]} )); then
+    trap restore_audio_units EXIT
+    timeout 4 systemctl --user stop --no-block "${repair_units[@]}" 2>/dev/null || true
+    # A stalled PulseAudio bridge can hold the PCM through a normal stop.
+    for attempt in {1..10}; do
+      if ! systemctl --user show -p ActiveState --value "${repair_units[@]}" | grep -Eq '^(active|deactivating|activating)$'; then break; fi
+      if (( attempt >= 5 )); then
+        for unit in "${services[@]}"; do
+          if [[ $(systemctl --user show -p SubState --value "$unit") == stop-sigterm ]]; then
+            systemctl --user kill --kill-whom=main --signal=KILL "$unit" 2>/dev/null || true
+          fi
+        done
+      fi
+      sleep .3
+    done
+  fi
+
+  # Opening the HDMI PCM once from ALSA reinitializes it before PipeWire binds again.
+  if timeout -k 1 4 aplay -q -D "hdmi:CARD=$card,DEV=0" -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero; then
+    verified=true
+  fi
+  restore_audio_units
+  trap - EXIT
+  if (( ${#repair_units[@]} )) && command -v wpctl >/dev/null; then
+    for attempt in {1..29}; do
+      if timeout -k 1 3 wpctl status >/dev/null 2>&1; then break; fi
+      sleep .35
+    done
+  fi
+  printf 'Repair: %s\n' "$([[ $verified == true ]] && printf ready || printf unavailable)"
 }
 
 camera_permission() {
@@ -197,17 +251,20 @@ if [[ ${1:-} == --paired && $# -eq 1 ]]; then
   case "$action" in
     tt-beamer-output) set -- --remote "$remote_origin" "$remote_token" ;;
     tt-beamer-output-refresh) set -- --refresh "$remote_origin" "$remote_token" ;;
+    tt-beamer-output-repair-audio) set -- --repair-audio "$remote_origin" "$remote_token" ;;
     *) fail "Invalid paired launch request." ;;
   esac
 fi
 
 refresh=false
+repair=false
 if [[ ${1:-} == --start && $# -eq 1 ]]; then
   [[ -r $saved_origin_file ]] || fail "Set up this Pi from Pi output in the TT-Beamer dashboard first."
   origin=$(<"$saved_origin_file")
   mode=kiosk
-elif [[ ( ${1:-} == --remote || ${1:-} == --refresh ) && ( $# -eq 2 || $# -eq 3 ) ]]; then
-  [[ $1 != --refresh ]] || refresh=true
+elif [[ ( ${1:-} == --remote || ${1:-} == --refresh || ${1:-} == --repair-audio ) && ( $# -eq 2 || $# -eq 3 ) ]]; then
+  [[ $1 == --remote ]] || refresh=true
+  [[ $1 != --repair-audio ]] || repair=true
   origin=${2%/}
   token=${3:-}
   [[ -z $token || $token =~ ^[0-9a-f]{32}$ ]] || fail "The camera pairing code is invalid."
@@ -275,7 +332,7 @@ pair_camera() {
 
 if [[ $mode == remote ]]; then
   enable_hdmi
-  prepare_hdmi_audio
+  if [[ $repair == false ]]; then prepare_hdmi_audio; fi
   printf 'Host: %s\n' "$(hostname -s)"
   if [[ -n $token ]]; then pair_camera; fi
   if [[ $refresh == false && -z $token && -n $profile_pid && $profile_command == *"--kiosk "*"$origin/output/"* &&
@@ -296,6 +353,10 @@ if [[ $mode == remote ]]; then
       sleep 0.2
     done
     previous_alive && fail "Close the previous TT-Beamer output window and retry."
+  fi
+  if [[ $repair == true ]]; then
+    repair_hdmi_audio
+    prepare_hdmi_audio
   fi
   camera_permission allow || fail "Could not grant the TT-Beamer site camera access in its Chromium profile."
   mkdir -p "$data_dir"

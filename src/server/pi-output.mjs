@@ -10,6 +10,11 @@ const { Client, utils } = ssh2;
 
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const USERNAME = /^[a-z0-9_][a-z0-9_.-]{0,31}$/i;
+const PI_ACTIONS = new Map([
+  ["start", ["tt-beamer-output", "--remote"]],
+  ["refresh", ["tt-beamer-output-refresh", "--refresh"]],
+  ["repair-audio", ["tt-beamer-output-repair-audio", "--repair-audio"]],
+]);
 const fingerprintOf = (key) => "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=+$/, "");
 
 export async function readPiLauncher(file) {
@@ -95,7 +100,8 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
     const socket = createConnection({ host: address, port: 22 });
     let hostMatches = false;
     let settled = false;
-    const timer = setTimeout(() => finish(new PiError(504, "The Pi took too long to respond.")), 26000);
+    const timer = setTimeout(() => finish(new PiError(504, "The Pi took too long to respond.")),
+      action === "repair-audio" ? 160000 : 26000);
     function finish(error, result) {
       if (settled) return;
       settled = true;
@@ -117,9 +123,8 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
       if (!isIPv4(source)) return finish(new PiError(502, "Could not choose the PC’s address for the Pi."));
       const origin = `http://${source}:${port}`;
       const token = issueToken?.(address);
-      const refresh = action === "refresh";
-      const command = privateKey ? (refresh ? "tt-beamer-output-refresh" : "tt-beamer-output")
-        : (refresh ? "bash -s -- --refresh" : "bash -s -- --remote");
+      const [pairedCommand, mode] = PI_ACTIONS.get(action);
+      const command = privateKey ? pairedCommand : `bash -s -- ${mode}`;
       client.exec(`${command} ${origin}${token ? ` ${token}` : ""}`, (error, channel) => {
         if (error) return finish(new PiError(502, "Could not start the launcher on the Pi."));
         let stdout = "";
@@ -130,6 +135,7 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
         channel.once("close", async code => {
           const display = /^Display: (HDMI[-A0-9]+|none)$/m.exec(stdout)?.[1];
           const audio = /^Audio: (ready|no-display|unavailable)(?: ([a-z0-9_.:-]+))?$/im.exec(stdout);
+          const repair = /^Repair: (ready|unavailable)$/m.exec(stdout)?.[1];
           if (privateKey && ((code === 0 && !audio) || stderr.includes("Invalid paired launch request."))) {
             finish(new PiError(409, "The Pi launcher needs an update."));
             return;
@@ -151,7 +157,7 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
             }
           }
           finish(null, { display: display === "none" ? null : display, hostname, launchKey,
-            audio: audio ? { status: audio[1], sink: audio[2] } : null });
+            audio: audio ? { status: audio[1], sink: audio[2] } : null, repair });
         });
         channel.end(privateKey ? undefined : script);
       });
@@ -234,7 +240,7 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
         autoStart: Boolean(trusted && saved.launchKey) };
     }
     const reusable = !password && fingerprint === saved?.fingerprint && saved?.launchKey && USERNAME.test(saved.username);
-    if (!["start", "refresh"].includes(action) || (!reusable && (typeof username !== "string" || !USERNAME.test(username) ||
+    if (!PI_ACTIONS.has(action) || (!reusable && (typeof username !== "string" || !USERNAME.test(username) ||
         typeof password !== "string" || !password || password.length > 256)) ||
         typeof fingerprint !== "string" || !FINGERPRINT.test(fingerprint)) {
       throw new PiError(400, "Enter the Pi user name and password after selecting its SSH identity.");

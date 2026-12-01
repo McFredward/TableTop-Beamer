@@ -104,20 +104,23 @@
     if (!Number.isFinite(durationMs) || durationMs <= 0) {
       return null;
     }
+    const startEpoch = animation.effectSequence
+      ? ctx.getAnimationStartedAtEpochMs(animation) : nowEpochMs;
+    const startPerf = nowPerfMs + startEpoch - nowEpochMs;
     const record = {
       revisionKey,
       triggerKey,
       triggerRevision,
       id: String(animation.id || ""),
       durationMs,
-      startedAtEpochMs: nowEpochMs,
-      startedAt: nowPerfMs,
+      startedAtEpochMs: startEpoch,
+      startedAt: startPerf,
       animationTemplate: {
         ...animation,
         triggerKey,
         triggerRevision,
-        startedAtEpochMs: nowEpochMs,
-        startedAt: nowPerfMs,
+        startedAtEpochMs: startEpoch,
+        startedAt: startPerf,
         durationMs,
       },
     };

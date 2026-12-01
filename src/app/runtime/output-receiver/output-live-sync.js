@@ -99,6 +99,11 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
   let attempt = 0;
   let reconnectTimer = null;
   let pollTimer = null;
+  let effectStartTimer = null;
+  let clockOffsetMs = 0;
+  let bestClockRtt = Infinity;
+  let clockSampleAt = 0;
+  const serverNow = () => Date.now() + clockOffsetMs;
   // Phase 36 iter2 h7 (2026-05-10): single-slot per-type queue for
   // mutations attempted while ws is not OPEN. Flushed on next ws.open.
   // Keys are mutation-type strings; values are the LATEST payload
@@ -169,11 +174,16 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     const liveAnimsTop = Array.isArray(snap?.runningAnimations)
       ? snap.runningAnimations
       : null;
-    const now = Date.now();
+    const now = serverNow();
     const sounds = (Array.isArray(snap.runtime?.cameraSounds) ? snap.runtime.cameraSounds : []).filter(sound =>
       sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
     const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
     const winner = presentationFor(running, selectedBoardId, now);
+    if (effectStartTimer) clearTimeout(effectStartTimer);
+    const pending = running.filter(item => item?.effectSequence && item.boardId === selectedBoardId &&
+      item.startedAtEpochMs > now && !item.fadeOutStartedAtEpochMs);
+    const nextStart = Math.min(...pending.map(item => item.startedAtEpochMs));
+    if (nextStart < Infinity) effectStartTimer = setTimeout(() => reconcileSnapshot(snap), Math.max(1, nextStart - now));
     const outsideId = (snap.runtime?.outsideFxByBoard ?? snap.outsideFxByBoard)?.[selectedBoardId]?.selectedAnimationId;
     const all = [...running, ...sounds];
     const currentIds = new Set(all.map(item => item?.id));
@@ -183,7 +193,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       if (!item) continue;
       const keepOutside = winner?.effectSequence?.keepOutside &&
         (item.outsideEffect === true || item.scope === "global" && item.type === outsideId);
-      if (winner && item.id !== winner.id && !keepOutside) {
+      const startsNext = pending.includes(item) && (!winner || (item.cameraEventPriority ?? 0) > (winner.cameraEventPriority ?? 0));
+      if (winner && item.id !== winner.id && !keepOutside && !startsNext) {
         if (item.soundLoop === false) suppressedOneShots.add(item.id);
         continue;
       }
@@ -571,9 +582,18 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
   async function pollOnce() {
     if (stopped) return;
     try {
+      const sentAt = Date.now();
       const r = await fetch("/api/live/snapshot");
       if (r.ok) {
         const j = await r.json();
+        const receivedAt = Date.now();
+        const rtt = receivedAt - sentAt;
+        if (Number.isFinite(j.serverNowEpochMs) && rtt >= 0 && rtt < 300 &&
+            (rtt <= bestClockRtt * 2 || receivedAt - clockSampleAt > 15000)) {
+          clockOffsetMs = j.serverNowEpochMs - (sentAt + receivedAt) / 2;
+          bestClockRtt = rtt;
+          clockSampleAt = receivedAt;
+        }
         const snap = j?.snapshot ?? j?.session?.snapshot ?? j ?? {};
         reconcileSnapshot(snap);
         // Phase 38 W2: also reconcile the grid snapshot. This is the
@@ -653,6 +673,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     stopped = true;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (effectStartTimer) { clearTimeout(effectStartTimer); effectStartTimer = null; }
     try { ws?.close(); } catch {}
   }
 
@@ -671,6 +692,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     getAlignMode: () => alignMode,
     getActiveProjectionProfileId: () => profileId,
     getSelectedBoardId: () => selectedBoardId,
+    getServerNow: serverNow,
     getCurrentClientId: () => clientId,
     // Phase 36 iter2 h3 (2026-05-10): expose ws-open state so callers
     // can defer emitLiveMutation until the connection is established.

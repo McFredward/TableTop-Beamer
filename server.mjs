@@ -5,7 +5,7 @@ import { cameraFrameId, createCameraVision, isLocalCameraRequest, sendCameraFram
 import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } from "./src/server/camera-automation.mjs";
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
 import { cameraAnimationEvents, eventConditionClasses, isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
-import { makeEffectSequence } from "./src/app/lib/domain/effect-sequence.js";
+import { effectStartTime, makeEffectSequence } from "./src/app/lib/domain/effect-sequence.js";
 import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
@@ -709,7 +709,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
   if (blocked) return { runtime };
 
   const startedAtEpochMs = Date.now() + rule.delayMs;
-  const soundOnce = oneShot && definition.soundLoop === false &&
+  const soundOnce = oneShot && !definition.sequence && definition.soundLoop === false &&
     /^\/resources\/sounds\/[^/]+\.(mp3|wav|ogg|m4a)$/i.test(definition.soundAssetRef ?? "");
   const instances = targetIds.map(target => ({
     ...definition, id: `camera-${randomUUID()}`, boardId, roomId: target, scope: scope === "room" ? "room" : "global",
@@ -773,7 +773,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     cameraAnimationCommands.add(payload);
     setTimeout(() => {
       void acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
-    }, rule.durationMs + rule.delayMs).unref();
+    }, rule.durationMs + Math.max(0, instance.startedAtEpochMs - Date.now())).unref();
   }
   return patch;
 }
@@ -1338,6 +1338,9 @@ function applyGlobalMutationPatch(payload) {
       if (v !== undefined && v !== null) incomingCodedOptions[key] = v;
     }
     const effectSequence = makeEffectSequence(incomingAnimation.sequence, incomingRoomAssetRef);
+    const effectSoundsEnabled = payload?.playSequenceSounds ?? soundEnabled;
+    const plannedStart = incomingAnimation.cameraEventInstance && Number.isFinite(incomingAnimation.startedAtEpochMs)
+      ? Math.min(serverNowEpochMs + 60000, incomingAnimation.startedAtEpochMs) : undefined;
     const authoritativeAnimation = {
       id: "",
       scope: "global",
@@ -1367,7 +1370,7 @@ function applyGlobalMutationPatch(payload) {
       // Phase 58 Wave 3.8n: inside transform + asset type (see above).
       ...(incomingRoomAssetType ? { roomAssetType: incomingRoomAssetType } : {}),
       ...(incomingRoomAssetRef ? { roomAssetRef: incomingRoomAssetRef } : {}),
-      ...(effectSequence && { effectSequence, effectSoundsEnabled: payload?.playSequenceSounds ?? soundEnabled }),
+      ...(effectSequence && { effectSequence, effectSoundsEnabled }),
       ...((payload?.outsideHint === true || animationType === "outside-space") && { outsideEffect: true }),
       ...(incomingAnimation.suppressOthers === true && { suppressOthers: true,
         cameraEventPriority: Math.max(0, Math.min(99, Number(incomingAnimation.cameraEventPriority) || 0)) }),
@@ -1385,7 +1388,7 @@ function applyGlobalMutationPatch(payload) {
       ...(Number.isFinite(Number(incomingAnimation?.fadeDurationMs))
         ? { fadeDurationMs: Number(incomingAnimation.fadeDurationMs) }
         : {}),
-      startedAtEpochMs: serverNowEpochMs,
+      startedAtEpochMs: effectStartTime(effectSequence, serverNowEpochMs, plannedStart, effectSoundsEnabled),
     };
     if (isReversibleFreezeIncoming && incomingStableId) {
       // Phase 58 Wave 3.8o: preserve the client's stable id; no revision
@@ -5342,6 +5345,7 @@ const server = createServer(async (req, res) => {
       sendJson(res, 200, {
         ok: true,
         changed,
+        serverNowEpochMs: Date.now(),
         sinceVersion: normalizedSince,
         session: {
           version: currentVersion,

@@ -6687,15 +6687,20 @@
               "room-69",
               "room-70"
             ],
-            "impactSound": "/resources/sounds/nemesis-finales-major-explosion.mp3",
-            "impactVolume": 0.92,
+            "impactSound": "/resources/sounds/nemesis-explosion-recorded.mp3",
+            "impactVolume": 0.94,
             "alarmVolume": 0.4,
             "fireGif": "/resources/animations/fire.gif",
             "keepAlarm": false,
             "keepOutside": true,
             "fadeWindowMs": 6500,
             "roomFadeMs": 1700,
-            "powerFlicker": true
+            "powerFlicker": true,
+            "audioLeadMs": 1250,
+            "audioOffsetMs": 60,
+            "alternateImpactSound": "/resources/sounds/nemesis-explosion-sharp.mp3",
+            "hullSound": "/resources/sounds/nemesis-hull-breakup-recorded.mp3",
+            "hullVolume": 0.4
           }
         },
         {
@@ -6776,15 +6781,23 @@
               "room-69",
               "room-70"
             ],
-            "impactSound": "/resources/sounds/nemesis-finales-major-explosion.mp3",
-            "impactVolume": 0.92,
+            "impactSound": "/resources/sounds/nemesis-explosion-recorded.mp3",
+            "impactVolume": 0.94,
             "alarmVolume": 0.4,
             "fireGif": "/resources/animations/fire.gif",
             "keepAlarm": false,
             "keepOutside": true,
             "fadeWindowMs": 6500,
             "roomFadeMs": 1700,
-            "powerFlicker": true
+            "powerFlicker": true,
+            "audioLeadMs": 1250,
+            "audioOffsetMs": 60,
+            "alternateImpactSound": "/resources/sounds/nemesis-explosion-sharp.mp3",
+            "hullSound": "/resources/sounds/nemesis-hull-breakup-recorded.mp3",
+            "hullVolume": 0.4,
+            "retainAnimationIds": [
+              "intruder-alert"
+            ]
           }
         },
         {
@@ -6795,7 +6808,7 @@
           "opacity": 0.9,
           "intensity": 1,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-finales-industrial-alarm.mp3",
+          "soundAssetRef": "/resources/sounds/nemesis-protocol-alarm.mp3",
           "soundLoop": true,
           "soundVolume": 1,
           "playbackMode": "loop",
@@ -6830,19 +6843,24 @@
             "countdownVoice": "/resources/sounds/nemesis-finales-ship-voice-de.mp3",
             "voiceVolume": 0.82,
             "keepAlarm": false,
-            "alarmVolume": 0.24,
-            "impactSound": "/resources/sounds/nemesis-finales-jump-impact.mp3",
-            "impactVolume": 0.44,
+            "alarmVolume": 0.29,
+            "impactSound": "/resources/sounds/nemesis-hyperspace-thrust.mp3",
+            "impactVolume": 0.85,
             "cruiseSpeed": 2.2,
-            "earlyPulseMs": 3000,
-            "latePulseMs": 650,
-            "cruisePulseMs": 2050,
+            "earlyPulseMs": 1420,
+            "latePulseMs": 230,
+            "cruisePulseMs": 980,
             "keepOutside": true,
             "outsideSpeed": 2.35,
             "outsideIntensity": 1.46,
             "fadeWindowMs": 1300,
             "roomFadeMs": 1250,
-            "powerFlicker": true
+            "powerFlicker": true,
+            "audioLeadMs": 1250,
+            "audioOffsetMs": 60,
+            "pulseDirection": "right-to-left",
+            "earlyTravelMs": 920,
+            "lateTravelMs": 250
           }
         }
       ],

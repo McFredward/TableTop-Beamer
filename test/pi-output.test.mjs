@@ -53,7 +53,8 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
     start: async request => {
       requests.push(request);
       return { hostname: hosts[request.address].hostname, display: "HDMI-1", launchKey: "fixture-key",
-        audio: { status: "ready", sink: "alsa_output.hdmi-stereo" } };
+        audio: { status: "ready", sink: "alsa_output.hdmi-stereo" },
+        ...(request.action === "repair-audio" && { repair: "ready" }) };
     },
   });
   async function send(body) {
@@ -93,4 +94,8 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
     "192.168.2.80", 4173);
   assert.equal(denied.code, 400);
   assert.equal(requests.length, 3);
+  const repair = await send({ action: "repair-audio", address: moved, fingerprint });
+  assert.equal(repair.repair, "ready");
+  assert.equal(requests[3].privateKey, "fixture-key");
+  assert.equal(requests[3].action, "repair-audio");
 });

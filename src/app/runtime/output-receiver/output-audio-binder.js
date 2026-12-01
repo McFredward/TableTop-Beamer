@@ -1,6 +1,7 @@
 // The thin /output/ page plays locally on the projector host.
 // Live sync owns animation lifetimes, including the stop for one-shot effects.
 import { bootOutputLiveSync } from "./output-live-sync.js";
+import { effectSoundPaths } from "../../lib/domain/effect-sequence.js";
 
 const OUTPUT_WAKE_SECONDS = 0.55;
 const SOUND_START_LEAD_SECONDS = 0.025;
@@ -18,6 +19,7 @@ function resolveSoundPath(animation) {
 
 export async function bootOutputAudioBinder({ logger = console, liveSync = null } = {}) {
   const sub = liveSync ?? bootOutputLiveSync({ logger, role: "final-output" });
+  const serverNow = () => sub.getServerNow?.() ?? Date.now();
   const wanted = new Map();
   const active = new Map();
   const buffers = new Map();
@@ -126,10 +128,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         for (const animation of scope?.animations ?? []) {
           const path = resolveSoundPath(animation);
           if (path) paths.add(path);
-          for (const cue of [animation.sequence?.countdownVoice, animation.sequence?.impactSound]) {
-            const cuePath = resolveSoundPath({ soundAssetRef: cue });
-            if (cuePath) paths.add(cuePath);
-          }
+          for (const cue of effectSoundPaths(animation)) paths.add(cue);
         }
       }
       for (const path of [...paths].slice(0, MAX_CACHED_SOUNDS)) {
@@ -170,19 +169,23 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     if (!id || !path || animation.soundVolume === 0 || active.has(id)) return;
     const loop = animation.soundLoop !== false;
     const volume = Number.isFinite(animation.soundVolume) ? Math.min(1, Math.max(0, animation.soundVolume)) : 1;
-    const delay = () => animation.cameraEventInstance
-      ? Math.max(0, (animation.startedAtEpochMs - Date.now()) / 1000) : 0;
+    const playAt = animation.soundStartAtEpochMs ?? (animation.cameraEventInstance ? animation.startedAtEpochMs : undefined);
+    const delay = () => Number.isFinite(playAt) ? (playAt - serverNow()) / 1000 : 0;
     const cueAge = () => animation.sequenceCue
-      ? Math.max(0, (Date.now() - animation.startedAtEpochMs) / 1000) : 0;
+      ? Math.max(0, -delay()) : 0;
     const secondsLeft = () => Number.isFinite(animation.soundEndAtEpochMs)
-      ? (animation.soundEndAtEpochMs - Date.now()) / 1000 : Infinity;
+      ? (animation.soundEndAtEpochMs - serverNow()) / 1000 : Infinity;
     const playback = {};
     active.set(id, playback);
     try {
       const output = getAudioOutput();
       const [buffer] = await Promise.all([readSound(path, output), wakeOutput(output)]);
       if (active.get(id) !== playback) return;
-      const start = Math.max(output.currentTime + Math.max(SOUND_START_LEAD_SECONDS, delay()), readyAt);
+      const timestamp = Number.isFinite(playAt) ? output.getOutputTimestamp?.() : null;
+      const target = timestamp?.performanceTime > 0
+        ? timestamp.contextTime + (performance.now() - timestamp.performanceTime) / 1000 + delay()
+        : output.currentTime + delay();
+      const start = Math.max(output.currentTime + SOUND_START_LEAD_SECONDS, target, readyAt);
       const age = cueAge();
       const offset = (animation.soundOffsetSec ?? 0) + age;
       const length = animation.soundDurationSec === undefined ? Infinity : animation.soundDurationSec - age;
@@ -256,13 +259,13 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     try { void wakeOutput(getAudioOutput())?.catch(() => {}); } catch {}
   };
   const offConnect = sub.onConnect?.(() => {
-    const now = Date.now();
+      const now = serverNow();
     if (disconnectedAt !== undefined) {
       // The hello snapshot has already reconciled active loops with the server.
       const sounds = [...wanted.values()].filter(animation => animation.soundLoop !== false ||
         (animation.sequenceCue && animation.startedAtEpochMs >= now) ||
         (now - animation.startedAtEpochMs < 350 && !active.get(animation.id)?.stop));
-      if (now - disconnectedAt >= AUDIO_RECONNECT_RESET_MS || context?.state === "closed") resetOutput();
+      if (Date.now() - disconnectedAt >= AUDIO_RECONNECT_RESET_MS || context?.state === "closed") resetOutput();
       disconnectedAt = undefined;
       wake();
       for (const animation of sounds) void play(animation);

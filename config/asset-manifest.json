@@ -166,6 +166,31 @@
       "hash": "e6545fa20a83",
       "size": 120210,
       "mtime": "2026-12-01T08:29:46.209Z"
+    },
+    "/resources/sounds/nemesis-explosion-recorded.mp3": {
+      "hash": "579ba16637ba",
+      "size": 68028,
+      "mtime": "2026-12-01T09:20:26.043Z"
+    },
+    "/resources/sounds/nemesis-explosion-sharp.mp3": {
+      "hash": "14edd1b9c1cf",
+      "size": 57875,
+      "mtime": "2026-12-01T09:20:26.117Z"
+    },
+    "/resources/sounds/nemesis-hull-breakup-recorded.mp3": {
+      "hash": "2ec4f591b05c",
+      "size": 504495,
+      "mtime": "2026-12-01T09:20:26.344Z"
+    },
+    "/resources/sounds/nemesis-hyperspace-thrust.mp3": {
+      "hash": "e0a1325ee857",
+      "size": 98153,
+      "mtime": "2026-12-01T09:20:26.536Z"
+    },
+    "/resources/sounds/nemesis-protocol-alarm.mp3": {
+      "hash": "fe8e5256ca77",
+      "size": 71798,
+      "mtime": "2026-12-01T09:20:26.637Z"
     }
   }
 }

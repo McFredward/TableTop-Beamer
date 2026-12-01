@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
 import {
-  cruisePulses, makeEffectSequence, outsideBoost, powerFadeEnd, powerLevel, presentationFor, sequenceAudio,
+  cruisePulses, effectSoundPaths, effectStartTime, makeEffectSequence, outsideBoost, powerFadeEnd, powerLevel,
+  presentationFor, retainsAnimation, sequenceAudio,
 } from "../src/app/lib/domain/effect-sequence.js";
 
 const zone = (id, x) => ({ id, polygon: [
@@ -226,6 +227,36 @@ test("finale lighting fades by room and hyperspace pulses persist at cruise", ()
   assert.deepEqual(outsideBoost(animation, 20000), { speed: 1, intensity: 1 });
   assert.equal(outsideBoost(animation, 25000).speed, 1 + (2.35 - 1) / 4);
   assert.deepEqual(outsideBoost(animation, 90000), { speed: 2.35, intensity: 1.46 });
+});
+
+test("finales use one scheduled start, preserve selected overlays and cue alternate sounds on the same timeline", () => {
+  const sound = name => `/resources/sounds/${name}.mp3`;
+  const blast = makeEffectSequence({ durationMs: 18000, detonationCount: 6, audioLeadMs: 1250,
+    audioOffsetMs: 60, retainAnimationIds: ["intruder-alert"], impactSound: sound("boom"),
+    alternateImpactSound: sound("sharp"), hullSound: sound("hull") }, "ship-breakup", () => .5);
+  const startedAtEpochMs = effectStartTime(blast, 10000, 10400, true);
+  assert.equal(startedAtEpochMs, 11250);
+  assert.equal(effectStartTime(blast, 10000, 14000, true), 14000);
+  assert.equal(effectStartTime(blast, 10000, 10400, false), 10400);
+  const animation = { id: "blast", effectSequence: blast, startedAtEpochMs, boardId: "nemesis" };
+  assert.equal(retainsAnimation(animation, { scope: "global", type: "intruder-alert", boardId: "nemesis" }), true);
+  assert.equal(retainsAnimation(animation, { scope: "room", type: "intruder-alert", boardId: "nemesis" }), false);
+  assert.equal(retainsAnimation(animation, { scope: "global", type: "intruder-alert", boardId: "another" }), false);
+  assert.deepEqual(effectSoundPaths(animation), [sound("boom"), sound("sharp"), sound("hull")]);
+  const [alarm, hull, ...impacts] = sequenceAudio(animation, 10000);
+  assert.equal(alarm.soundStartAtEpochMs, 11310);
+  assert.equal(hull.soundStartAtEpochMs, 11310);
+  assert.equal(hull.soundEndAtEpochMs, 29310);
+  assert.deepEqual(impacts.slice(0, 3).map(impact => impact.soundAssetRef), ["boom", "sharp", "boom"].map(sound));
+  assert.deepEqual(impacts.map(impact => impact.soundStartAtEpochMs),
+    blast.detonations.map(detonation => startedAtEpochMs + detonation.time * 1000 + 60));
+
+  const jump = makeEffectSequence({ earlyPulseMs: 1420, latePulseMs: 230, earlyTravelMs: 920, lateTravelMs: 250,
+    pulseDirection: "right-to-left", impactSound: sound("jump"), audioOffsetMs: 60 }, "hyperspace-jump", () => .5);
+  assert.ok(jump.chargePulses.length >= 15);
+  assert.ok(jump.chargePulses.at(-1).travelSeconds < jump.chargePulses[0].travelSeconds / 2);
+  assert.ok([...jump.chargePulses, ...cruisePulses(jump, 30)].every(pulse => pulse.direction === 1));
+  assert.equal(sequenceAudio({ ...animation, effectSequence: jump }, 10000).at(-1).soundStartAtEpochMs, 21310);
 });
 
 test("an exclusive held finale wins by priority and releases while fading", () => {

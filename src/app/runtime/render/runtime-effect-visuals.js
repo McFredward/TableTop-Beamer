@@ -1863,19 +1863,20 @@
       c.fillStyle = "#e7f6ff";
       c.fillRect(left, top, width, height);
     }
+    const direction = sequence?.pulseDirection ?? 1;
+    const travelSeconds = sequence?.jumpPulseTravelSec ?? .77;
     const pulses = [
-      { time: buildup, strength: .9, direction: 1 },
-      { time: buildup + .28, strength: .34, direction: 1 },
+      { time: buildup, strength: .9, direction, travelSeconds },
+      { time: buildup + .22, strength: .42, direction, travelSeconds },
       ...(sequence?.chargePulses ?? []),
       ...(sequence ? window.TT_BEAMER_EFFECT_SEQUENCE.cruisePulses(sequence, age) : []),
     ];
     for (const pulse of pulses) {
-      const travel = (age - pulse.time) / .77;
+      const travel = (age - pulse.time) / (pulse.travelSeconds ?? .77);
       if (travel < 0 || travel >= 1) continue;
-      const direction = pulse.direction;
-      const edge = x + direction * width * (.62 - 1.24 * travel);
-      const leadingEdge = edge - direction * width * .09;
-      const trailingEdge = edge + direction * width * .23;
+      const edge = x + pulse.direction * width * (.62 - 1.24 * travel);
+      const leadingEdge = edge - pulse.direction * width * .09;
+      const trailingEdge = edge + pulse.direction * width * .23;
       const front = c.createLinearGradient(leadingEdge, top, trailingEdge, top);
       front.addColorStop(0, "rgba(168,222,255,0)");
       front.addColorStop(.28, "#f5fbff");

@@ -276,12 +276,12 @@
       return field(parent, label, input);
     }
 
-    function roomChoices(parent, label, chosen, change) {
+    function roomChoices(parent, label, chosen, change, entries = rooms) {
       const select = document.createElement("select");
       select.multiple = true;
       select.size = 5;
       select.className = "anim-editor-room-choices";
-      for (const { id, name } of rooms) {
+      for (const { id, name } of entries) {
         select.add(new Option(name, id, false, chosen.includes(id)));
       }
       select.addEventListener("change", () => change(Array.from(select.selectedOptions, option => option.value)));
@@ -334,6 +334,13 @@
             String(sequence[key] === true), value => update(key, value === "true"));
         };
         toggle("keepOutside", "Outside animation", "Keep playing", "Pause with other effects");
+        roomChoices(group, "Keep inside effects visible", sequence.retainAnimationIds ?? [],
+          value => update("retainAnimationIds", value),
+          (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.id !== def.id));
+        number(group, "Audio preparation time (ms)", sequence.audioLeadMs ?? 1100, 0, 3000, 50,
+          value => update("audioLeadMs", value));
+        number(group, "Audio offset (ms)", sequence.audioOffsetMs ?? 0, -450, 450, 10,
+          value => update("audioOffsetMs", value));
         number(group, "Staggered shutdown window (ms)", sequence.fadeWindowMs ?? 0, 0, 15000, 100,
           value => update("fadeWindowMs", value));
         number(group, "Fade per room (ms)", sequence.roomFadeMs ?? 0, 0, 3000, 50,
@@ -342,6 +349,9 @@
         if (def.assetRef === "ship-breakup") {
           number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
           toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Stop");
+          sound("alternateImpactSound", "Alternate explosion sound");
+          sound("hullSound", "Hull breakup sound");
+          number(group, "Hull volume", sequence.hullVolume ?? .34, 0, 1, .01, value => update("hullVolume", value));
           number(group, "Number of explosions", sequence.detonationCount ?? 16, 1, 36, 1, value => update("detonationCount", value));
           number(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
           roomChoices(group, "Explosion locations", sequence.explosionRoomIds ?? [],
@@ -358,11 +368,17 @@
           toggle("keepAlarm", "Alarm after the jump", "Keep playing", "Stop at zero");
           number(group, "Travel speed after jump", sequence.cruiseSpeed ?? 2.2, .25, 6, .05,
             value => update("cruiseSpeed", value));
-          number(group, "First pulse interval (ms)", sequence.earlyPulseMs ?? 3000, 800, 7000, 50,
+          choose(group, "Pulse direction", [["right-to-left", "Right to left"], ["left-to-right", "Left to right"]],
+            sequence.pulseDirection ?? "right-to-left", value => update("pulseDirection", value));
+          number(group, "First pulse interval (ms)", sequence.earlyPulseMs ?? 3000, 800, 7000, 10,
             value => update("earlyPulseMs", value));
-          number(group, "Final countdown pulse interval (ms)", sequence.latePulseMs ?? 650, 550, 7000, 50,
+          number(group, "Final countdown pulse interval (ms)", sequence.latePulseMs ?? 260, 160, 7000, 10,
             value => update("latePulseMs", value));
-          number(group, "Cruise pulse interval (ms)", sequence.cruisePulseMs ?? 2050, 850, 10000, 50,
+          number(group, "First pulse travel time (ms)", sequence.earlyTravelMs ?? 950, 300, 1600, 10,
+            value => update("earlyTravelMs", value));
+          number(group, "Final pulse travel time (ms)", sequence.lateTravelMs ?? 280, 140, 1600, 10,
+            value => update("lateTravelMs", value));
+          number(group, "Cruise pulse interval (ms)", sequence.cruisePulseMs ?? 1000, 500, 10000, 10,
             value => update("cruisePulseMs", value));
           number(group, "Outside speed multiplier", sequence.outsideSpeed ?? 1, 1, 4, .05,
             value => update("outsideSpeed", value));
