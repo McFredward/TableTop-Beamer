@@ -1,4 +1,5 @@
 import { createGameObserver } from "./game-observer.js";
+import { jumpAbortSettings } from "../../lib/domain/effect-sequence.js";
 
 const scopes = ["room", "inside", "outside"];
 const tracks = new Set(["round", "self-destruct"]);
@@ -222,6 +223,9 @@ function followCondition(condition, rule, zones) {
 export function createCameraEventBindings(board, zones, existingTargets = []) {
   const entries = cameraAnimationEvents(board).map(entry => ({
     ...entry, fired: false, pending: new Set(), misses: new Map(),
+    jumpAbort: jumpAbortSettings(entry.definition.sequence),
+    abortedJump: existingTargets.some(target => target.animationId === entry.definition.id && target.scope === entry.scope &&
+      target.abortedJump === true),
     active: new Set(existingTargets.filter(target => target.animationId === entry.definition.id && target.scope === entry.scope)
       .map(target => target.roomId)),
     states: entry.rule.conditions.map(condition => ({
@@ -284,10 +288,11 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
     syncTrackTargets(targets) {
       for (const entry of entries) {
         if (!isTrackEvent(entry.rule.mode) || entry.pending.has(null)) continue;
-        const active = targets.some(target => target.scope === entry.scope &&
+        const active = targets.find(target => target.scope === entry.scope &&
           target.animationId === entry.definition.id && target.roomId === null);
         if (active) entry.active.add(null);
         else entry.active.delete(null);
+        entry.abortedJump = active?.abortedJump === true;
       }
     },
     observeModel(modelId, frame) {
@@ -306,6 +311,7 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
     },
     observeTracks(readings, frameId) {
       const time = Number(frameId.split("-")[0]);
+      const round = readings.find(item => item.kind === "round" && item.status === "confirmed")?.value;
       return entries.flatMap(entry => {
         let updated = false;
         for (const state of entry.states) {
@@ -320,7 +326,15 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
           state.time = time;
           updated = true;
         }
-        return updated ? actionsFor(entry, time) : [];
+        if (!updated) return [];
+        const actions = actionsFor(entry, time);
+        if (!entry.jumpAbort || !Number.isInteger(round) || round !== entry.jumpAbort.roundValue) return actions;
+        if (!actions.length && entry.rule.mode === "track-hold" && entry.active.has(null) &&
+            !entry.abortedJump && !entry.pending.has(null) && entry.states.every(state => state.value === true)) {
+          entry.pending.add(null);
+          actions.push({ scope: entry.scope, animationId: entry.definition.id, roomId: null, action: "start", event: true });
+        }
+        return actions.map(action => action.action === "start" ? { ...action, abortRound: round } : action);
       });
     },
     acknowledge(action, applied) {
@@ -329,10 +343,14 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
       entry.pending.delete(action.roomId);
       if (!applied) return;
       if (entry.rule.mode === "once") entry.fired = true;
-      else if (action.action === "start") entry.active.add(action.roomId);
+      else if (action.action === "start") {
+        entry.active.add(action.roomId);
+        if (Number.isInteger(action.abortRound)) entry.abortedJump = true;
+      }
       else {
         entry.active.delete(action.roomId);
         entry.misses.delete(action.roomId);
+        entry.abortedJump = false;
       }
     },
   };

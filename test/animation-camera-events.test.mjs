@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
 import {
-  cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, makeEffectSequence, outsideBoost, powerFadeEnd, powerLevel,
+  cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, makeEffectSequence, makeJumpAbortTransition,
+  outsideBoost, powerFadeEnd, powerLevel,
   presentationFor, retainsAnimation, sequenceAudio, shipFireStart,
 } from "../src/app/lib/domain/effect-sequence.js";
 
@@ -183,6 +184,29 @@ test("the first confirmed zero starts self-destruct and an outdated target does 
     assert.deepEqual(read(4), [start]);
     events.acknowledge(start, false);
     assert.deepEqual(read(5), [start]);
+  }
+});
+
+test("the skull and round zero select the failed-jump variant on both board sides", () => {
+  for (const side of ["a", "b"]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const events = createCameraEventBindings(board, zones);
+    const skull = { kind: "self-destruct", status: "confirmed", value: 0 };
+    const round = { kind: "round", status: "confirmed", value: 0 };
+    const actions = events.observeTracks([round, skull], "10500-1-2");
+    assert.deepEqual(actions, [{
+      scope: "inside", animationId: "self-destruct-explosion", roomId: null, action: "start", event: true, abortRound: 0,
+    }]);
+    events.acknowledge(actions[0], true);
+    assert.deepEqual(events.observeTracks([round, skull], "11000-1-3"), []);
+
+    const normal = createCameraEventBindings(board, zones);
+    const [alreadyStarted] = normal.observeTracks([skull], "10500-1-2");
+    assert.equal(alreadyStarted.abortRound, undefined);
+    normal.acknowledge(alreadyStarted, true);
+    assert.deepEqual(normal.observeTracks([round, skull], "11000-1-3"), actions);
+    normal.acknowledge(actions[0], true);
+    assert.deepEqual(normal.observeTracks([round, skull], "11500-1-4"), []);
   }
 });
 
@@ -391,6 +415,33 @@ test("the five-count jump and extended failure speech keep their configured timi
     assert.ok(blast.effectSequence.sparkBursts.length > 10);
     assert.equal(blast.effectSequence.detonations.filter(hit => hit.crack).length, 6);
   }
+});
+
+test("an aborted jump starts its visual shutdown immediately and announces the engine failure first", () => {
+  const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-a.json", import.meta.url)));
+  const definitions = board.insideFx.animations;
+  const warp = makeEffectSequence(definitions.find(item => item.id === "hyperspace-jump").sequence, "hyperspace-jump");
+  const definition = definitions.find(item => item.id === "self-destruct-explosion");
+  const breakup = makeEffectSequence(definition.sequence, "ship-breakup");
+  const now = 15000;
+  const startedAtEpochMs = now + breakup.audioLeadMs;
+  const jump = { effectSequence: warp, startedAtEpochMs: 12500 };
+  const abortedJump = makeJumpAbortTransition(breakup, jump, null, now, startedAtEpochMs);
+  const event = { id: "fail", boardId: board.boardId, startedAtEpochMs, suppressOthers: true,
+    effectSequence: { ...breakup, abortedJump } };
+  assert.equal(abortedJump.elapsed, 2500);
+  assert.equal(abortedJump.pulseDirection, warp.pulseDirection);
+  assert.equal(presentationFor([event], board.boardId, now), event);
+  assert.ok(outsideBoost(event, now).speed > 1);
+  assert.deepEqual(outsideBoost(event, now + breakup.jumpAbort.collapseMs), { speed: 1, intensity: 1 });
+  const cues = sequenceAudio(event, now);
+  const warning = cues.find(cue => cue.id === "fail:jump-abort");
+  assert.equal(warning.soundAssetRef, "/resources/sounds/nemesis-jump-abort-voice-de.mp3");
+  assert.equal(warning.soundStartAtEpochMs, startedAtEpochMs + 60);
+  assert.equal(cues.find(cue => cue.id === "fail:breakup-voice").soundStartAtEpochMs,
+    warning.soundStartAtEpochMs + breakup.jumpAbort.voiceWindowMs);
+  assert.ok(effectSoundPaths(definition).includes(warning.soundAssetRef));
+  assert.ok(sequenceAudio({ ...event, effectSequence: breakup }, now).every(cue => cue.id !== warning.id));
 });
 
 test("the render client preserves the future start of a delayed camera event", () => {

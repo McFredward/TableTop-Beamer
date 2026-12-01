@@ -1,6 +1,7 @@
 import { readBitmap } from "../calibration/calibration-images.js";
 import { createAnimationCameraBindings, registeredAnimationZones } from "./animation-camera-bindings.js";
 import { cameraAnimationEvents, createCameraEventBindings } from "./animation-camera-events.js";
+import { jumpAbortSettings } from "../../lib/domain/effect-sequence.js";
 import { checkCameraReading, createCameraTrackReader, readBoardObjects, readCameraBitmap,
   registerCameraBoard } from "./camera-board-readings.js";
 import { createGameObserver, makeGameLayout, trackActivation, trackAnimationBindings } from "./game-observer.js";
@@ -51,7 +52,16 @@ export async function runCameraAutomation() {
     const { tracks } = setup.tracks.observe({ ...setup.beads.read(frame, Number(frameId.split("-")[0])), frameId,
       classes: ["track-marker"], coverage: [0, 0, 1, 1] });
     const detectedEvents = setup.events.observeTracks(tracks, frameId);
-    await Promise.all([sendEvents(setup.events, detectedEvents, lease, frameId), ...setup.trackBindings.map(async ({ track, scope, roomId, definition }) => {
+    const dispatchTrackEvents = async () => {
+      const starts = detectedEvents.filter(action => action.action === "start");
+      const aborts = starts.filter(action => setup.jumpAbortingIds.has(action.animationId));
+      // Capture the active jump before its track rule sends the ordinary stop.
+      for (const actions of [aborts, detectedEvents.filter(action => action.action === "stop"),
+        starts.filter(action => !setup.jumpAbortingIds.has(action.animationId))]) {
+        await sendEvents(setup.events, actions, lease, frameId);
+      }
+    };
+    await Promise.all([dispatchTrackEvents(), ...setup.trackBindings.map(async ({ track, scope, roomId, definition }) => {
       const reading = tracks.find(item => item.kind === track);
       if (!["confirmed", "inactive"].includes(reading?.status)) return;
       const soundAt = definition.trackSoundValue;
@@ -123,11 +133,14 @@ export async function runCameraAutomation() {
       if (!catalog.ok) throw new Error("The board catalog is unavailable");
       const board = (await catalog.json()).boards.find(entry => entry.boardId === lease.boardId);
       if (!board) { phase = "board"; return; }
-      const eventConditions = cameraAnimationEvents(board).flatMap(({ rule }) => rule.conditions);
+      const cameraEvents = cameraAnimationEvents(board);
+      const eventConditions = cameraEvents.flatMap(({ rule }) => rule.conditions);
       const triggers = ["roomFx", "insideFx", "outsideFx"].flatMap(scope =>
         (board[scope]?.animations ?? []).map(animation => animation.cameraTrigger?.modelId).filter(Boolean));
       const modelIds = [...new Set([...triggers, ...eventConditions.flatMap(condition => condition.modelId || [])])];
       selection = { key: boardKey, board, trackBindings: trackAnimationBindings(board),
+        jumpAbortingIds: new Set(cameraEvents.filter(({ definition }) => jumpAbortSettings(definition.sequence))
+          .map(({ definition }) => definition.id)),
         readsEventTracks: eventConditions.some(condition => condition.kind === "track"),
         targets: { boardId: lease.boardId, modelIds } };
     }
@@ -152,7 +165,7 @@ export async function runCameraAutomation() {
       const zones = registeredAnimationZones(selection.board, registration, width, height);
       const events = createCameraEventBindings(selection.board, zones.rooms, lease.activeEventTargets);
       setup = { key, cv, geometry, registration, width, height, bindings, events, modelIds: selection.targets.modelIds, last: new Map(), checkedModels: new Map(),
-        trackBindings: selection.trackBindings, trackTargets: new Map(), trackSounds: new Set() };
+        trackBindings: selection.trackBindings, jumpAbortingIds: selection.jumpAbortingIds, trackTargets: new Map(), trackSounds: new Set() };
       if (setup.trackBindings.length || selection.readsEventTracks) {
         const layout = makeGameLayout(selection.board, registration, width, height);
         setup.tracks = createGameObserver(layout, { kinds: [] });

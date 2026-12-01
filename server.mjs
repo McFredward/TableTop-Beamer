@@ -5,7 +5,7 @@ import { cameraFrameId, createCameraVision, isLocalCameraRequest, sendCameraFram
 import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } from "./src/server/camera-automation.mjs";
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
 import { cameraAnimationEvents, eventConditionClasses, isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
-import { effectStartTime, makeEffectSequence } from "./src/app/lib/domain/effect-sequence.js";
+import { effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition } from "./src/app/lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
 import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
@@ -670,7 +670,16 @@ function eventEvidence(rule, frameId, modelId) {
     eventConditionClasses(condition).every(kind => reading.classes.includes(kind)));
 }
 
-function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, action, definition, rule, token }, observedAt) {
+function scheduleCameraEventExpiry(instance, scope) {
+  if (!instance.durationMs) return;
+  const payload = { action: "expire-event", boardId: instance.boardId, scope, animationId: instance.id };
+  cameraAnimationCommands.add(payload);
+  setTimeout(() => {
+    void acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
+  }, instance.durationMs + Math.max(0, instance.startedAtEpochMs - Date.now())).unref();
+}
+
+function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, action, definition, rule, token, abortJump }, observedAt) {
   if (!eventEvidence(rule, frameId, modelId) || !cameraAutomation.accepts(token, observedAt)) return null;
   const runtime = readRuntimeSnapshot();
   const running = runtime.runningAnimations ?? [];
@@ -689,7 +698,8 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     if (rule.mode === "track-entry") occurrences.delete(eventKey);
     const stopped = new Set();
     for (const item of trackInstances) {
-      if (heldEvent && item.fadeEnabled === true && item.startedAtEpochMs <= Date.now()) {
+      if (heldEvent && item.fadeEnabled === true &&
+          item.startedAtEpochMs - (item.effectSequence?.abortedJump?.leadMs ?? 0) <= Date.now()) {
         beginCameraFadeOut(boardId, scope, item);
       } else {
         stopped.add(item.id);
@@ -703,8 +713,8 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     }
     return { runtime: rememberCameraStops(runtime, [...stopped]) };
   }
-  if (heldEvent && trackInstances.some(item =>
-    !item.fadeOutStartedAtEpochMs || item.cameraTriggerObservedAt > observedAt)) return { runtime };
+  if (heldEvent && trackInstances.some(item => item.cameraTriggerObservedAt > observedAt ||
+    (!item.fadeOutStartedAtEpochMs && (!abortJump || item.effectSequence?.abortedJump)))) return { runtime };
 
   const existing = running.find(item => item.boardId === boardId && item.cameraTriggerOwner === owner(roomId));
   if (action === "stop") {
@@ -755,11 +765,14 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     : applyGlobalMutationPatch({ boardId, animationType: definition.id, action: "start", animation: instances[0],
       outsideHint: scope === "outside", loopUntilStopped: instances[0].hold,
       playSequenceSounds: true,
-      playSound: !soundOnce && Boolean(definition.soundAssetRef && definition.soundAssetRef !== "none") });
+      playSound: !soundOnce && Boolean(definition.soundAssetRef && definition.soundAssetRef !== "none") }, abortJump);
   if (scope !== "room") {
     const started = patch.runtime.runningAnimations.find(item => item.scope === "global" &&
       item.boardId === boardId && item.type === definition.id);
-    if (!started) return null;
+    if (!started) {
+      return patch.runtime.runningAnimations.some(item => item.boardId === boardId &&
+        item.effectSequence?.abortedJump && item.effectSequence.jumpAbort.jumpAnimationId === definition.id) ? patch : null;
+    }
     Object.assign(started, {
       cameraTriggerOwner: owner(roomId), cameraTriggerObservedAt: observedAt, cameraEventInstance: true,
       cameraEventKey: eventKey, cameraEventMode: rule.mode,
@@ -793,19 +806,12 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
       cameraEventGroup: rule.exclusiveGroup, cameraEventPriority: rule.priority,
     }];
   }
-  for (const instance of instances) {
-    if (!rule.durationMs) continue;
-    const payload = { action: "expire-event", boardId, scope, animationId: instance.id };
-    cameraAnimationCommands.add(payload);
-    setTimeout(() => {
-      void acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
-    }, rule.durationMs + Math.max(0, instance.startedAtEpochMs - Date.now())).unref();
-  }
+  for (const instance of instances) scheduleCameraEventExpiry(instance, scope);
   return patch;
 }
 
 function applyCameraAnimationPatch({ boardId, modelId, frameId, scope, roomId, action, definition, rule, token, track, value,
-  animationId, fadeStartedAt }) {
+  animationId, fadeStartedAt, abortJump }) {
   if (action === "expire-event") {
     const runtime = readRuntimeSnapshot();
     const instance = runtime.runningAnimations?.find(item =>
@@ -823,7 +829,7 @@ function applyCameraAnimationPatch({ boardId, modelId, frameId, scope, roomId, a
   }
   const [observedAt, generation, sequence] = frameId.split("-").map(Number);
   if (!definition || cameraAutomationPaused() || !cameraAutomation.accepts(token, observedAt)) return null;
-  if (rule) return applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, action, definition, rule, token }, observedAt);
+  if (rule) return applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, action, definition, rule, token, abortJump }, observedAt);
   if (track ? !cameraVision.sourceFor(frameId) :
     !cameraVision.objectsFor(frameId, modelId)?.classes.includes(definition.cameraTrigger?.className)) return null;
 
@@ -1196,7 +1202,42 @@ function applyRoomMutationPatch(mutationType, payload) {
   };
 }
 
-function applyGlobalMutationPatch(payload) {
+function resolveGlobalJumpAbort(runtime, started, revisions, fallback, now) {
+  const animations = runtime.runningAnimations;
+  const usable = item => item?.scope === "global" && item.boardId === started.boardId && !item.fadeOutStartedAtEpochMs &&
+    (item.hold || !Number.isFinite(item.durationMs) || now < item.startedAtEpochMs + item.durationMs);
+  const sequence = started.effectSequence;
+  let breakup, jump;
+  if (sequence?.jumpAbort) {
+    breakup = started;
+    jump = animations.find(item => usable(item) && item.type === sequence.jumpAbort.jumpAnimationId &&
+      item.effectSequence?.kind === "hyperspace-jump");
+  } else if (sequence?.kind === "hyperspace-jump") {
+    jump = started;
+    breakup = animations.find(item => usable(item) && item.effectSequence?.jumpAbort?.jumpAnimationId === jump.type);
+  }
+  if (!breakup || (!jump && !fallback)) return;
+
+  const stopped = jump ? [jump.id] : [];
+  if (!breakup.effectSequence.abortedJump) {
+    if (breakup !== started) {
+      // Replacing a running finale gives the new cues a fresh ID and cancels all previously queued cues.
+      stopped.push(breakup.id);
+      const key = breakup.triggerKey ?? `${breakup.boardId}:${breakup.type}`;
+      const revision = (Number(revisions[key]) || 0) + 1;
+      revisions[key] = revision;
+      Object.assign(breakup, { id: `global-${key}-${revision}`, triggerKey: key, triggerRevision: revision,
+        startedAtEpochMs: effectStartTime(breakup.effectSequence, now, undefined, breakup.effectSoundsEnabled) });
+      if (breakup.cameraEventInstance) scheduleCameraEventExpiry(breakup, "inside");
+    }
+    const warp = fallback && makeEffectSequence(fallback.sequence, fallback.assetRef);
+    breakup.effectSequence.abortedJump = makeJumpAbortTransition(breakup.effectSequence, jump, warp, now, breakup.startedAtEpochMs);
+  }
+  runtime.runningAnimations = animations.filter(item => item !== jump);
+  Object.assign(runtime, rememberCameraStops(runtime, stopped));
+}
+
+function applyGlobalMutationPatch(payload, abortJump) {
   const nextRuntime = readRuntimeSnapshot();
   const serverNowEpochMs = Date.now();
   const runningAnimations = Array.isArray(nextRuntime.runningAnimations) ? cloneJson(nextRuntime.runningAnimations) : [];
@@ -1444,6 +1485,7 @@ function applyGlobalMutationPatch(payload) {
     ));
     retained.push(authoritativeAnimation);
     nextRuntime.runningAnimations = retained;
+    resolveGlobalJumpAbort(nextRuntime, authoritativeAnimation, globalTriggerRevisions, abortJump, serverNowEpochMs);
   } else {
     nextRuntime.runningAnimations = runningAnimations;
   }
@@ -5116,15 +5158,15 @@ const server = createServer(async (req, res) => {
           !item.cameraEventLatched && !item.fadeOutStartedAtEpochMs && item.scope === "room" &&
           !isHeldEvent(item.cameraEventMode))
         .map(item => ({ scope: "room", animationId: item.type, roomId: item.roomId }));
-      const activeTrackEvents = new Set((liveSessionState.snapshot.runtime?.runningAnimations ?? [])
+      const activeTrackEvents = new Map((liveSessionState.snapshot.runtime?.runningAnimations ?? [])
         .filter(item => item.boardId === boardId && isHeldEvent(item.cameraEventMode) && !item.fadeOutStartedAtEpochMs)
-        .map(item => item.cameraEventKey));
+        .map(item => [item.cameraEventKey, Boolean(item.effectSequence?.abortedJump)]));
       for (const [key, episode] of cameraEventOccurrences.get(boardId) ?? []) {
-        if (episode.repeatable) activeTrackEvents.add(key);
+        if (episode.repeatable) activeTrackEvents.set(key, false);
       }
-      for (const key of activeTrackEvents) {
+      for (const [key, abortedJump] of activeTrackEvents) {
         const [scope, animationId] = JSON.parse(key);
-        activeEventTargets.push({ scope, animationId, roomId: null });
+        activeEventTargets.push({ scope, animationId, roomId: null, ...(abortedJump && { abortedJump }) });
       }
       sendJson(res, 200, { ...lease, paused: cameraAutomationPaused(), boardId,
         frameId: frame ? cameraFrameId(frame) : null, activeEventTargets });
@@ -5176,7 +5218,12 @@ const server = createServer(async (req, res) => {
           res.writeHead(409).end();
           return;
         }
-        const payload = { boardId, modelId, frameId, scope, roomId, action, ...binding, token };
+        const abort = jumpAbortSettings(binding.definition.sequence);
+        const abortJump = action === "start" && trackEvent && Number.isInteger(command.abortRound) &&
+          command.abortRound === abort?.roundValue
+          ? board.insideFx?.animations?.find(item => item.id === abort.jumpAnimationId && item.assetRef === "hyperspace-jump")
+          : undefined;
+        const payload = { boardId, modelId, frameId, scope, roomId, action, ...binding, token, abortJump };
         cameraAnimationCommands.add(payload);
         const ack = await acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
         if (!eventEvidence(binding.rule, frameId, modelId)) res.setHeader("X-Camera-Reading-Expired", "1");

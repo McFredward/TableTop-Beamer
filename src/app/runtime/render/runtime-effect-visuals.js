@@ -1889,7 +1889,24 @@
     c.globalCompositeOperation = "source-over";
     c.globalAlpha = baseAlpha * (.03 + .31 * failing);
     c.fillStyle = "#100809";
-    c.fillRect(left, top, width, height);
+    if (age >= 0) c.fillRect(left, top, width, height);
+    const jump = sequence?.abortedJump;
+    if (jump) {
+      const elapsedMs = Math.max(0, age * 1000 + jump.leadMs);
+      const progress = elapsedMs / sequence.jumpAbort.collapseMs;
+      if (progress < 1) {
+        const motionMs = jump.elapsed + elapsedMs * (1 - progress / 2);
+        const warpAge = jump.elapsed < jump.buildupMs ? Math.min(motionMs, jump.buildupMs - 1) : motionMs;
+        const outage = heatHash01(sequence.seed + Math.floor(elapsedMs / 76));
+        const power = (1 - progress) ** 1.65 * (outage < progress * .72 ? .18 : .86 + .14 * outage);
+        c.save();
+        c.globalAlpha = 1;
+        drawHyperspace(c, warpAge / 1000, x, y, width, height, baseAlpha * power, density, boardId,
+          { ...jump, durationMs: jump.buildupMs }, progress);
+        c.restore();
+      }
+    }
+    if (age < 0) return;
 
     const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
     const aftermathIds = sequence?.aftermathRoomIds ?? [];
@@ -1973,7 +1990,7 @@
   });
   let particleSprites;
 
-  function drawHyperspaceParticles(c, age, buildup, charge, cruiseSpeed, start, span, top, height, density, energy) {
+  function drawHyperspaceParticles(c, age, buildup, charge, cruiseSpeed, start, span, top, height, density, energy, trailScale) {
     if (!particleSprites) {
       particleSprites = ["#9ccfff", "#def2ff"].map(color => {
         const sprite = document.createElement("canvas");
@@ -1992,7 +2009,7 @@
     const jumpAge = Math.max(0, age - buildup);
     const drive = buildup * (.053 * charge + .18 * charge ** 4)
       + .26 * (1 - Math.exp(-jumpAge * 4)) + jumpAge * cruiseSpeed;
-    const stretch = .105 * saturate((charge - .43) / .57) ** 2;
+    const stretch = .105 * saturate((charge - .43) / .57) ** 2 * trailScale;
     const count = Math.min(hyperspaceParticles.length, Math.max(18, Math.round(108 * density)));
     c.save();
     c.globalCompositeOperation = "screen";
@@ -2028,7 +2045,7 @@
     c.restore();
   }
 
-  function drawHyperspace(c, age, x, y, width, height, brightness, density, boardId, sequence) {
+  function drawHyperspace(c, age, x, y, width, height, brightness, density, boardId, sequence, collapse = null) {
     const left = x - width / 2;
     const top = y - height / 2;
     const buildup = sequence ? sequence.durationMs / 1000 : 3.12;
@@ -2060,20 +2077,20 @@
     }
 
     drawHyperspaceParticles(c, age, buildup, charge, sequence?.cruiseSpeed ?? 2.2, startEdge, directionWidth,
-      top, height, density, base * wake * flicker * (.56 + .44 * charge));
+      top, height, density, base * wake * flicker * (.56 + .44 * charge), 1 - (collapse ?? 0));
 
-    if (jumpAge >= 0 && jumpAge < .34) {
+    if (collapse === null && jumpAge >= 0 && jumpAge < .34) {
       c.globalAlpha = base * .49 * Math.exp(-jumpAge * 13);
       c.fillStyle = "#e7f6ff";
       c.fillRect(left, top, width, height);
     }
     const travelSeconds = sequence?.jumpPulseTravelSec ?? .77;
-    const pulses = [
+    const pulses = collapse === null ? [
       { time: buildup, strength: .9, direction, travelSeconds },
       { time: buildup + .22, strength: .42, direction, travelSeconds },
       ...(sequence?.chargePulses ?? []),
       ...(sequence ? window.TT_BEAMER_EFFECT_SEQUENCE.cruisePulses(sequence, age) : []),
-    ];
+    ] : [];
     for (const pulse of pulses) {
       const travel = (age - pulse.time) / (pulse.travelSeconds ?? .77);
       if (travel < 0 || travel >= 1) continue;

@@ -779,9 +779,9 @@
     const definition = profile.animations.find((entry) => entry.id === animation.type) ?? null;
     const intensity = ctx.clampOutsideIntensity(definition?.intensity ?? animation.intensity ?? 1);
     const speed = ctx.clampOutsideSpeed(definition?.speed ?? 1);
-    const timeline = animation.effectSequence
-      ? Math.max(0, (performance.now() - animation.startedAt) / 1000)
-      : age * speed;
+    const elapsed = (performance.now() - animation.startedAt) / 1000;
+    const timeline = animation.effectSequence?.abortedJump ? elapsed
+      : animation.effectSequence ? Math.max(0, elapsed) : age * speed;
     // Phase 58 Wave 3.8n: inside transform draw rect (mp4/gif). With the
     // defaults (stretch=true, rotation 0) this is the full canvas, so the
     // paint is identical to the legacy fullscreen draw. Coded inside
@@ -1064,7 +1064,8 @@
   // = first frame = frozen-first image) — frame-perfect continuity, no
   // gap. Genuine future starts (stagger) keep the skip.
   function shouldSkipNotYetStartedAnimation(animation, now) {
-    if (!Number.isFinite(animation?.startedAt) || now >= Number(animation.startedAt)) {
+    if (!Number.isFinite(animation?.startedAt) ||
+        now >= animation.startedAt - (animation.effectSequence?.abortedJump?.leadMs ?? 0)) {
       return false;
     }
     const isPhaseMachineInstance =
@@ -1218,8 +1219,8 @@
       if (roomConcurrent || insideConcurrent) {
         c.globalCompositeOperation = "lighter";
       }
-      const insideFadeMul = window.TT_BEAMER_RUNTIME_ANIMATION_FADE
-        .computeFadeMultiplier(animation, now);
+      const insideFadeMul = animation.effectSequence?.abortedJump && !animation.fadeOutStartedAtEpochMs
+        ? 1 : window.TT_BEAMER_RUNTIME_ANIMATION_FADE.computeFadeMultiplier(animation, now);
       drawInsideGlobalVisual(animation, age, insideFadeMul * lightLevel);
     } finally {
       c.restore();

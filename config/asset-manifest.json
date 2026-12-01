@@ -411,6 +411,16 @@
       "hash": "28f2008339e9",
       "size": 66030,
       "mtime": "2026-12-01T11:30:27.338Z"
+    },
+    "/resources/sounds/nemesis-jump-abort-voice-de.mp3": {
+      "hash": "89d1c8692d69",
+      "size": 81027,
+      "mtime": "2026-12-01T12:06:16.470Z"
+    },
+    "/resources/sounds/nemesis-jump-abort-voice-en.mp3": {
+      "hash": "78324ca69a80",
+      "size": 66151,
+      "mtime": "2026-12-01T12:06:16.471Z"
     }
   }
 }

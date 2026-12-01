@@ -348,6 +348,23 @@
         toggle("powerFlicker", "Lights", "Flicker", "Steady");
         if (def.assetRef === "ship-breakup") {
           number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
+          const abort = sequence.jumpAbort ?? {};
+          const jumps = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetType === "coded" &&
+            animation.assetRef === "hyperspace-jump");
+          const updateAbort = (key, value) => update("jumpAbort", { ...sequence.jumpAbort, [key]: value });
+          choose(group, "Interrupt hyperspace jump", [["", "Off"], ...jumps.map(jump => [jump.id, jump.name])],
+            abort.jumpAnimationId, value => { updateAbort("jumpAnimationId", value); drawRules(); });
+          if (abort.jumpAnimationId) {
+            number(group, "Abort on simultaneous round value", abort.roundValue, 0, 15, 1,
+              value => updateAbort("roundValue", value), "Only interrupt a running jump");
+            const voices = [...new Set([...sounds, ...(abort.voice ? [abort.voice] : [])])];
+            choose(group, "Jump abort announcement", [["", "No announcement"], ...voices.map(path => [path, path.split("/").pop()])],
+              abort.voice, value => updateAbort("voice", value));
+            number(group, "Jump abort announcement window (ms)", abort.voiceWindowMs ?? 4800, 500, 10000, 50,
+              value => updateAbort("voiceWindowMs", value));
+            number(group, "Jump power loss (ms)", abort.collapseMs ?? 1750, 600, 4000, 50,
+              value => updateAbort("collapseMs", value));
+          }
           toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Stop");
           const styles = window.TT_BEAMER_EFFECT_SEQUENCE.detonationStyles;
           roomChoices(group, "Explosion styles", sequence.detonationStyles ?? [],
