@@ -2,6 +2,7 @@
 // Live sync owns animation lifetimes, including the stop for one-shot effects.
 import { bootOutputLiveSync } from "./output-live-sync.js";
 import { effectSoundPaths } from "../../lib/domain/effect-sequence.js";
+import { resolveSpeechAsset, speechAssetForLanguage } from "../../lib/domain/speech-language.js";
 
 const OUTPUT_WAKE_SECONDS = 0.55;
 const SOUND_START_LEAD_SECONDS = 0.025;
@@ -29,8 +30,21 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   let readyAt = 0;
   let resume;
   let soundCatalogRequest;
+  let speechAssetsRequest;
   let disconnectedAt;
 
+  async function localizedSoundPath(path, language) {
+    if (speechAssetForLanguage(path, language) === path) return path;
+    speechAssetsRequest ??= fetch("/api/resources").then(async response => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return new Set((await response.json()).files ?? []);
+    }).catch(() => {
+      speechAssetsRequest = null;
+      return new Set();
+    });
+    const assets = await speechAssetsRequest;
+    return resolveSpeechAsset(path, language, candidate => assets.has(candidate));
+  }
   function getAudioOutput() {
     if (!context) {
       const AudioContext = globalThis.AudioContext ?? globalThis.webkitAudioContext;
@@ -119,7 +133,8 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       })
       .finally(() => { soundCatalogRequest = null; });
     const request = soundCatalogRequest;
-    void request.then(({ boards }) => {
+    const language = sub.getSpeechLanguage?.();
+    void request.then(async ({ boards }) => {
       if (sub.getSelectedBoardId?.() !== boardId) return;
       const board = boards?.find(entry => entry.boardId === boardId);
       if (!board) return;
@@ -131,7 +146,10 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
           for (const cue of effectSoundPaths(animation)) paths.add(cue);
         }
       }
-      for (const path of [...paths].slice(0, MAX_CACHED_SOUNDS)) {
+      const localized = await Promise.all([...paths].slice(0, MAX_CACHED_SOUNDS)
+        .map(path => localizedSoundPath(path, language)));
+      if (sub.getSelectedBoardId?.() !== boardId || sub.getSpeechLanguage?.() !== language) return;
+      for (const path of new Set(localized)) {
         if (context?.state === "closed") return;
         void readSound(path, getAudioOutput()).catch(() => {});
       }
@@ -165,7 +183,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
 
   async function play(animation) {
     const id = animation?.id;
-    const path = resolveSoundPath(animation);
+    let path = resolveSoundPath(animation);
     if (!id || !path || animation.soundVolume === 0 || active.has(id)) return;
     const loop = animation.soundLoop !== false;
     const volume = Number.isFinite(animation.soundVolume) ? Math.min(1, Math.max(0, animation.soundVolume)) : 1;
@@ -182,6 +200,10 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     active.set(id, playback);
     try {
       const output = getAudioOutput();
+      if (speechAssetForLanguage(path, animation.playbackSpeechLanguage) !== path) {
+        path = await localizedSoundPath(path, animation.playbackSpeechLanguage);
+        if (active.get(id) !== playback) return;
+      }
       const [buffer] = await Promise.all([readSound(path, output), wakeOutput(output)]);
       if (active.get(id) !== playback) return;
       const timestamp = Number.isFinite(playAt) ? output.getOutputTimestamp?.() : null;
@@ -266,8 +288,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
 
   const offStart = sub.onAnimationStart(animation => {
     if (animation?.id && resolveSoundPath(animation) && animation.soundVolume !== 0) {
-      wanted.set(animation.id, animation);
-      void play(animation);
+      const pending = { ...animation, playbackSpeechLanguage: sub.getSpeechLanguage?.() };
+      wanted.set(pending.id, pending);
+      void play(pending);
     }
   });
   const offStop = sub.onAnimationStop(id => { wanted.delete(id); stop(id); });
@@ -275,6 +298,11 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   const offBoardChange = sub.onSelectedBoardChange?.(preloadBoardSounds);
   const preloadSelectedSounds = () => preloadBoardSounds(sub.getSelectedBoardId?.());
   const offConfigUpdate = sub.onBoardConfigChange?.(preloadSelectedSounds);
+  const offSpeechLanguage = sub.onSpeechLanguageChange?.(preloadSelectedSounds);
+  const offSoundAssets = sub.onSoundAssetsChange?.(() => {
+    speechAssetsRequest = null;
+    preloadSelectedSounds();
+  });
   const offDisconnect = sub.onDisconnect?.(() => {
     disconnectedAt ??= Date.now();
     buffers.clear();
@@ -307,6 +335,8 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       offClear?.();
       offBoardChange?.();
       offConfigUpdate?.();
+      offSpeechLanguage?.();
+      offSoundAssets?.();
       offDisconnect?.();
       offConnect?.();
       wanted.clear();

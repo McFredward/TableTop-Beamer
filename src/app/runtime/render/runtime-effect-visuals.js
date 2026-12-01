@@ -1911,7 +1911,9 @@
       c.globalCompositeOperation = "screen";
       c.globalAlpha = saturate(baseAlpha * cue.strength * (cue.brightness ?? 1) * profile.flash * Math.exp(-elapsed * 10));
       c.fillStyle = profile.core;
-      c.fillRect(left, top, width, height);
+      // The draw loop clips board effects to the calibrated hull, which can extend beyond the effect bounds.
+      if (boardId) c.fillRect(0, 0, c.canvas.width, c.canvas.height);
+      else c.fillRect(left, top, width, height);
       drawDetonation(c, cue, elapsed, diameter, baseAlpha, density, profile);
     }
     if (sequence?.sparkIntensity > 0) drawLocalSparks(c, scene.sparks, age, baseAlpha, density, sequence.sparkIntensity);

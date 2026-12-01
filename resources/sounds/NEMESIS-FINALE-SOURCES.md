@@ -17,3 +17,7 @@ The linked recordings are available under [CC0 1.0](https://creativecommons.org/
 `nemesis-jump-intro-voice-de.mp3`, `nemesis-jump-voice-de.mp3` and `nemesis-breakup-voice-de.mp3` use the existing TT-Beamer Nemesis voice reference with VoxCPM2. The breakup announcement has an original digital breakup edit.
 
 `nemesis-jump-count-prefix-de.mp3` and `nemesis-breakup-voice-extended-de.mp3` use the same voice reference. The extended breakup mix adds interrupted recovery instructions and gradually degraded speech.
+
+The English `-en.mp3` announcements use VoxCPM2 with the same Nemesis voice reference. The mixed tracks retain the corresponding sirens and chimes. Both English countdown recordings contain eleven one-second slots from zero to ten and use the same cue schedule as the German countdown. The MP3 metadata credits the recordings used in each mix.
+
+The dashboard's **Voice** selector applies to the next announcement. To provide a second language for an uploaded sound, give the two files the same basename and extension with `-de` and `-en` before the extension. Board ZIPs include both files when a sound references either version.

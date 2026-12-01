@@ -156,6 +156,14 @@
             aria-haspopup="dialog" hidden>Camera</button>
           <button id="auto-calibration-start" class="rd-btn rd-btn-ghost" type="button"
             aria-haspopup="dialog" hidden>Auto calibrate</button>
+          <label class="speech-language-control">
+            Voice
+            <select id="speech-language" aria-label="Voice language" aria-describedby="speech-language-status" disabled>
+              <option value="de" lang="de">Deutsch</option>
+              <option value="en" lang="en">English</option>
+            </select>
+          </label>
+          <span id="speech-language-status" class="sr-only" role="status"></span>
           <div class="camera-effects-control">
             <button id="camera-automation-switch" class="rd-btn rd-btn-ghost" type="button" role="switch"
               aria-checked="false" aria-describedby="camera-automation-status" disabled hidden>
@@ -1147,6 +1155,7 @@
   <script type="module" src="/src/app/runtime/ui/camera-preview.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-automation.js"></script>
   <script type="module" src="/src/app/runtime/ui/pi-output.js"></script>
+  <script type="module" src="/src/app/runtime/ui/speech-language.js"></script>
 
   <!-- Phase 24 W3.1-C4.5: pure self-contained utility IIFE; hoisted to top of
        runtime block so any consumer (e.g. animation-editor-view.js) sees it at

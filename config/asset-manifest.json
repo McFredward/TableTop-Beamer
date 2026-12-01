@@ -236,6 +236,181 @@
       "hash": "f6bd741e195a",
       "size": 313731,
       "mtime": "2026-12-01T10:23:16.650Z"
+    },
+    "/resources/sounds/nemesis-breakup-voice-en.mp3": {
+      "hash": "e7c432b64a90",
+      "size": 110586,
+      "mtime": "2026-12-01T11:10:23.318Z"
+    },
+    "/resources/sounds/nemesis-breakup-voice-extended-en.mp3": {
+      "hash": "7f7b3919075f",
+      "size": 217443,
+      "mtime": "2026-12-01T11:10:23.320Z"
+    },
+    "/resources/sounds/nemesis-dekompression-en.mp3": {
+      "hash": "3107e075be04",
+      "size": 136655,
+      "mtime": "2026-12-01T11:10:23.322Z"
+    },
+    "/resources/sounds/nemesis-dekompression-sirene-en.mp3": {
+      "hash": "f9070b986802",
+      "size": 120822,
+      "mtime": "2026-12-01T11:10:23.322Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-de.mp3": {
+      "hash": "d5008d89754a",
+      "size": 694769,
+      "mtime": "2026-11-28T00:21:16.562Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-en.mp3": {
+      "hash": "f8bb6493c127",
+      "size": 359203,
+      "mtime": "2026-12-01T11:10:23.322Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-funkwarnung-de.mp3": {
+      "hash": "5e6edcdb8f4b",
+      "size": 504057,
+      "mtime": "2026-11-28T00:21:16.576Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-funkwarnung-en.mp3": {
+      "hash": "b81dc5189761",
+      "size": 499596,
+      "mtime": "2026-12-01T11:10:23.322Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-besatzung-de.mp3": {
+      "hash": "e3ce2431c961",
+      "size": 678396,
+      "mtime": "2026-11-28T00:25:51.991Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-besatzung-en.mp3": {
+      "hash": "24bd07752756",
+      "size": 543579,
+      "mtime": "2026-12-01T11:10:23.322Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-de.mp3": {
+      "hash": "4af1032c5632",
+      "size": 700979,
+      "mtime": "2026-11-28T00:21:16.572Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-en.mp3": {
+      "hash": "5e7007f52899",
+      "size": 573233,
+      "mtime": "2026-12-01T11:10:23.322Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-notprotokoll-de.mp3": {
+      "hash": "586f6d284f02",
+      "size": 684111,
+      "mtime": "2026-11-28T00:25:51.996Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-notprotokoll-en.mp3": {
+      "hash": "d1375d66026c",
+      "size": 547326,
+      "mtime": "2026-12-01T11:10:23.322Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-rettungskapseln-en.mp3": {
+      "hash": "56071b990cf5",
+      "size": 202007,
+      "mtime": "2026-12-01T11:10:23.322Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-retro-de.mp3": {
+      "hash": "593f4441ac6d",
+      "size": 660287,
+      "mtime": "2026-11-28T00:21:16.567Z"
+    },
+    "/resources/sounds/nemesis-evakuierungsalarm-retro-en.mp3": {
+      "hash": "0125c676c736",
+      "size": 633193,
+      "mtime": "2026-12-01T11:10:23.323Z"
+    },
+    "/resources/sounds/nemesis-finales-countdown-en.mp3": {
+      "hash": "ffb95f391789",
+      "size": 114730,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-finales-ship-voice-en.mp3": {
+      "hash": "7be7380c2f1d",
+      "size": 114731,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-1-de.mp3": {
+      "hash": "018781b99894",
+      "size": 126784,
+      "mtime": "2026-11-28T10:22:02.582Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-1-en.mp3": {
+      "hash": "862b5bdb97be",
+      "size": 84135,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-2-de.mp3": {
+      "hash": "dad53ee5f853",
+      "size": 125801,
+      "mtime": "2026-11-28T10:22:02.582Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-2-en.mp3": {
+      "hash": "12863928a7c6",
+      "size": 88503,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-3-de.mp3": {
+      "hash": "91714e18405c",
+      "size": 127577,
+      "mtime": "2026-11-28T10:22:02.582Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-3-en.mp3": {
+      "hash": "f3eb250161e6",
+      "size": 117759,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-initiiert-en.mp3": {
+      "hash": "09bbb44b6808",
+      "size": 114515,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-hyperraumsprung-sequenz-en.mp3": {
+      "hash": "7c09bf0ef5f1",
+      "size": 65937,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-jump-count-prefix-en.mp3": {
+      "hash": "87beca2776bf",
+      "size": 23992,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-jump-intro-voice-en.mp3": {
+      "hash": "71658367d241",
+      "size": 29679,
+      "mtime": "2026-12-01T11:10:23.324Z"
+    },
+    "/resources/sounds/nemesis-jump-voice-en.mp3": {
+      "hash": "5f89e4cd217b",
+      "size": 34353,
+      "mtime": "2026-12-01T11:10:23.325Z"
+    },
+    "/resources/sounds/nemesis-kryoschlaf-freigegeben-en.mp3": {
+      "hash": "61eece01550c",
+      "size": 99243,
+      "mtime": "2026-12-01T11:10:23.325Z"
+    },
+    "/resources/sounds/nemesis-notfallprotokoll-erster-todesfall-en.mp3": {
+      "hash": "6ac760689038",
+      "size": 143334,
+      "mtime": "2026-12-01T11:10:23.325Z"
+    },
+    "/resources/sounds/nemesis-schiffszerstoerung-alarm-en.mp3": {
+      "hash": "4cd4a799e2a6",
+      "size": 164602,
+      "mtime": "2026-12-01T11:10:23.325Z"
+    },
+    "/resources/sounds/nemesis-schiffszerstoerung-en.mp3": {
+      "hash": "0108c61db02e",
+      "size": 140980,
+      "mtime": "2026-12-01T11:10:23.325Z"
+    },
+    "/resources/sounds/nemesis-unbekannte-lebensform-entdeckt-en.mp3": {
+      "hash": "6de42fa27a9b",
+      "size": 71188,
+      "mtime": "2026-12-01T11:10:23.325Z"
     }
   }
 }

@@ -46,6 +46,7 @@
 // @property {() => void} stop
 
 import { presentationFor, sequenceAudio } from "../../lib/domain/effect-sequence.js";
+import { normalizeSpeechLanguage } from "../../lib/domain/speech-language.js";
 
 const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 5000, 10000, 30000];
 
@@ -68,6 +69,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     projectionProfileChange: new Set(),
     selectedBoardChange: new Set(),
     boardConfigChange: new Set(),
+    speechLanguageChange: new Set(),
+    soundAssetsChange: new Set(),
     connect: new Set(),
     disconnect: new Set(),
     // Phase 38 W2: align-grid-snapshot subscription so consumers can react
@@ -79,6 +82,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
   let alignMode = false;
   let profileId = null;
   let selectedBoardId = null;
+  let speechLanguage = "de";
   let clientId = null;
   let outputRevision = null;
   // Phase 49 gap-closure-9 (2026-05-17): track currently-running animations
@@ -140,6 +144,14 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       handlers[event].add(handler);
       return () => handlers[event].delete(handler);
     };
+  }
+
+  function applySpeechLanguage(value) {
+    if (value === undefined) return;
+    const language = normalizeSpeechLanguage(value);
+    if (language === speechLanguage) return;
+    speechLanguage = language;
+    emit("speechLanguageChange", language);
   }
 
   function reconcileSnapshot(snap) {
@@ -402,6 +414,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
 
   function dispatch(envelope) {
     if (!envelope || typeof envelope !== "object") return;
+    applySpeechLanguage(envelope.speechLanguage);
     if (envelope.type === "calibration-pattern") {
       emit("calibrationPattern", envelope.pattern);
       return;
@@ -437,6 +450,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     // Skip asset-manifest broadcasts which use the same envelope type.
     if (envelope.type === "global-config-update") {
       if (envelope.target === "config/global-defaults.json") emit("boardConfigChange");
+      if (envelope.target === "config/asset-manifest.json") emit("soundAssetsChange");
       if (envelope.target !== "config/asset-manifest.json") {
         _refreshDiagnosticOverlayFromGlobalDefaults();
       }
@@ -594,6 +608,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
           bestClockRtt = rtt;
           clockSampleAt = receivedAt;
         }
+        if (ws?.readyState !== WebSocket.OPEN) applySpeechLanguage(j.speechLanguage);
         const snap = j?.snapshot ?? j?.session?.snapshot ?? j ?? {};
         reconcileSnapshot(snap);
         // Phase 38 W2: also reconcile the grid snapshot. This is the
@@ -685,6 +700,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     onProjectionProfileChange: on("projectionProfileChange"),
     onSelectedBoardChange: on("selectedBoardChange"),
     onBoardConfigChange: on("boardConfigChange"),
+    onSpeechLanguageChange: on("speechLanguageChange"),
+    onSoundAssetsChange: on("soundAssetsChange"),
     onConnect: on("connect"),
     onDisconnect: on("disconnect"),
     onAlignGridSnapshot: on("alignGridSnapshot"),
@@ -692,6 +709,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     getAlignMode: () => alignMode,
     getActiveProjectionProfileId: () => profileId,
     getSelectedBoardId: () => selectedBoardId,
+    getSpeechLanguage: () => speechLanguage,
     getServerNow: serverNow,
     getCurrentClientId: () => clientId,
     // Phase 36 iter2 h3 (2026-05-10): expose ws-open state so callers

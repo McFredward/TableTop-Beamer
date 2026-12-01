@@ -12,6 +12,7 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
   });
   const sources = [];
   const pcm = { kind: "decoded clip" };
+  const decoded = new WeakMap();
   let currentOutput;
   globalThis.AudioContext = class extends EventTarget {
     state = "suspended";
@@ -25,7 +26,7 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
       const samples = new Float32Array(size);
       return { getChannelData: () => samples };
     }
-    async decodeAudioData() { return pcm; }
+    async decodeAudioData(bytes) { return decoded.get(bytes) ?? pcm; }
     createBufferSource() {
       return {
         connect() {},
@@ -39,7 +40,11 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
   let catalogRequests = 0;
   let release;
   let boardId = null;
+  let speechLanguage = "de";
   globalThis.fetch = async (path) => {
+    if (path === "/api/resources") {
+      return { ok: true, json: async () => ({ files: ["/resources/sounds/voice-de.mp3", "/resources/sounds/voice-en.mp3"] }) };
+    }
     if (path === "/api/boards") {
       catalogRequests++;
       return { ok: true, json: async () => ({ boards: [{
@@ -49,13 +54,18 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
     }
     requests++;
     if (path.endsWith("slow.wav")) await new Promise(resolve => { release = resolve; });
-    return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
+    return { ok: true, arrayBuffer: async () => {
+      const bytes = new ArrayBuffer(8);
+      if (/-(?:de|en)\.mp3$/.test(path)) decoded.set(bytes, { path, duration: 2 });
+      return bytes;
+    } };
   };
   const callbacks = {};
   const subscribe = event => fn => { callbacks[event] = fn; };
   const binder = await bootOutputAudioBinder({ liveSync: {
     onAnimationStart: subscribe("start"), onAnimationStop: subscribe("stop"), onClearAll: subscribe("clear"),
     onSelectedBoardChange: subscribe("board"), getSelectedBoardId: () => boardId,
+    getSpeechLanguage: () => speechLanguage,
     onConnect: subscribe("connect"), onDisconnect: subscribe("disconnect"),
   } });
   t.after(() => {
@@ -146,6 +156,20 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
   assert.equal(resumed[0].loop, true);
   assert.equal(resumed[1].loop, true);
   assert.deepEqual(resumed[1].startArgs, [.55, 0]);
+
+  speechLanguage = "en";
+  callbacks.start({ id: "english", soundAssetRef: "/resources/sounds/voice-de.mp3", soundLoop: false });
+  await flush();
+  const english = sources.at(-1);
+  assert.equal(english.buffer.path, "/resources/sounds/voice-en.mp3");
+  callbacks.start({ id: "missing", soundAssetRef: "/resources/sounds/only-de.mp3", soundLoop: false });
+  await flush();
+  assert.equal(sources.at(-1).buffer.path, "/resources/sounds/only-de.mp3");
+  speechLanguage = "de";
+  callbacks.start({ id: "german", soundAssetRef: "/resources/sounds/voice-en.mp3", soundLoop: false });
+  await flush();
+  assert.equal(sources.at(-1).buffer.path, "/resources/sounds/voice-de.mp3");
+  assert.equal(english.stopped, undefined);
 
   binder.stop();
   assert.equal(resumed[0].stopped, true);

@@ -1141,6 +1141,9 @@
         }
         try {
           const payload = JSON.parse(event.data);
+          if (payload?.type === "speech-language-update" || payload?.type === "live-hello") {
+            window.TT_BEAMER_SPEECH_LANGUAGE?.apply(payload.speechLanguage);
+          }
           if (payload?.type === "live-hello") {
             liveSync.clientId = payload.clientId ?? null;
             liveSync.dirtyHintUntil = Date.now() + 1200;

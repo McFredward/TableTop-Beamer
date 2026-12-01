@@ -6,6 +6,7 @@ import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } f
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
 import { cameraAnimationEvents, eventConditionClasses, isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
 import { effectStartTime, makeEffectSequence } from "./src/app/lib/domain/effect-sequence.js";
+import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
 import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
@@ -92,6 +93,31 @@ const piOutput = createPiOutput({
 });
 const calibration = createCalibrationSession();
 const GLOBAL_DEFAULTS_PATH = path.join(ROOT_DIR, "config", "global-defaults.json");
+const SPEECH_LANGUAGE_PATH = path.join(ROOT_DIR, "config", "runtime-speech-language.json");
+let speechLanguage = "de";
+try {
+  speechLanguage = normalizeSpeechLanguage(JSON.parse(readFileSync(SPEECH_LANGUAGE_PATH, "utf8"))?.speechLanguage);
+} catch (error) {
+  if (error.code !== "ENOENT") console.warn("[speech-language] could not read preference:", error.message);
+}
+let speechLanguageWrite = Promise.resolve();
+
+function saveSpeechLanguage(language) {
+  const save = speechLanguageWrite.then(async () => {
+    if (language === speechLanguage) return;
+    const temporaryFile = SPEECH_LANGUAGE_PATH + ".tmp";
+    try {
+      await writeFile(temporaryFile, JSON.stringify({ speechLanguage: language }) + "\n", "utf8");
+      await rename(temporaryFile, SPEECH_LANGUAGE_PATH);
+    } finally {
+      await unlink(temporaryFile).catch(() => {});
+    }
+    speechLanguage = language;
+    broadcastLiveSession("speech-language-update");
+  });
+  speechLanguageWrite = save.catch(() => {});
+  return save;
+}
 const LIVE_LOG_PATH = process.env.TT_BEAMER_LIVE_LOG_PATH ?? path.join(ROOT_DIR, "logs", "live-sync.jsonl");
 const PROJECTION_PROFILES_PATH = path.join(ROOT_DIR, "config", "projection-profiles.json");
 const AUTO_CALIBRATED_PROFILE = "autocalibrated";
@@ -2246,6 +2272,7 @@ function sendLiveSocketMessage(socket, payload) {
 function buildLiveSessionEnvelope(type, extra = {}) {
   return {
     type,
+    speechLanguage,
     session: {
       version: liveSessionState.version,
       updatedAt: liveSessionState.updatedAt,
@@ -5344,6 +5371,7 @@ const server = createServer(async (req, res) => {
       const changed = currentVersion > normalizedSince;
       sendJson(res, 200, {
         ok: true,
+        speechLanguage,
         changed,
         serverNowEpochMs: Date.now(),
         sinceVersion: normalizedSince,
@@ -5355,6 +5383,30 @@ const server = createServer(async (req, res) => {
         },
       });
       return;
+    }
+
+    if (routePath === "/api/speech-language") {
+      if (req.method === "GET") {
+        sendJson(res, 200, { speechLanguage });
+        return;
+      }
+      if (req.method === "POST") {
+        const origin = req.headers.origin;
+        if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) {
+          sendJson(res, 403, { error: "Use the TT-Beamer dashboard to change the speech language." });
+          return;
+        }
+        let body;
+        try { body = await parseJsonBody(req, { maxBytes: 1024 }); }
+        catch { sendJson(res, 400, { error: "Invalid speech language request." }); return; }
+        if (body?.speechLanguage !== "de" && body?.speechLanguage !== "en") {
+          sendJson(res, 400, { error: "Choose Deutsch or English." });
+          return;
+        }
+        await saveSpeechLanguage(body.speechLanguage);
+        sendJson(res, 200, { speechLanguage });
+        return;
+      }
     }
 
     if (req.method === "POST" && routePath === "/api/live/command") {
@@ -5509,7 +5561,12 @@ const server = createServer(async (req, res) => {
         if (typeof node === "string") {
           const trimmed = node.trim();
           if (/^\/?resources\//i.test(trimmed)) {
-            referencedPaths.add(trimmed.replace(/^\/+/, ""));
+            const resource = "/" + trimmed.replace(/^\/+/, "");
+            referencedPaths.add(resource.slice(1));
+            for (const language of ["de", "en"]) {
+              const variant = speechAssetForLanguage(resource, language);
+              if (variant !== resource) referencedPaths.add(variant.slice(1));
+            }
           }
           return;
         }

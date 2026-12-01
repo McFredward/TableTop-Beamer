@@ -285,6 +285,7 @@
       stopAnimationSound(animation.id);
       return;
     }
+    path = window.TT_BEAMER_SPEECH_LANGUAGE?.localize(path) ?? path;
     const pool = getAudioAssetPool(path);
     if (!pool?.length) {
       return;
