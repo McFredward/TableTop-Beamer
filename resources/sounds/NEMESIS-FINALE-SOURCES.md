@@ -18,7 +18,7 @@ The linked recordings are available under [CC0 1.0](https://creativecommons.org/
 
 `nemesis-jump-count-prefix-de.mp3` and `nemesis-breakup-voice-extended-de.mp3` use the same voice reference. The extended breakup mix adds interrupted recovery instructions and gradually degraded speech.
 
-The English `-en.mp3` announcements use VoxCPM2 with a separate English-only reference designed as a warm, calm General American shipboard voice. The mixed tracks retain the corresponding sirens and chimes. The countdown keeps the existing cue schedule, with one-second slots for zero through ten. The MP3 metadata credits the recordings used in each mix.
+The English `-en.mp3` announcements use VoxCPM2 with a separate English-only reference designed as a warm, calm General American shipboard voice. The mixed tracks retain the corresponding sirens and chimes. The English numbers come from one continuous countdown take, cut at the pauses and scheduled in one-second slots. The MP3 metadata credits the recordings used in each mix.
 
 The breakup warning leads directly into the failed attempt to restore power. The hyperspace introductions, individual countdown numbers, and jump confirmations are mastered to a common speech level in both languages.
 
