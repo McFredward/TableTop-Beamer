@@ -6949,7 +6949,7 @@
             "jumpAbort": {
               "jumpAnimationId": "hyperspace-jump",
               "roundValue": 0,
-              "collapseMs": 3200,
+              "collapseMs": 21500,
               "voice": "/resources/sounds/nemesis-jump-abort-voice-de.mp3",
               "voiceWindowMs": 13500,
               "continueWithBreakupVoice": false

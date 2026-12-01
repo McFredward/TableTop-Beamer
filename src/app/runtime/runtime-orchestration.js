@@ -2642,6 +2642,7 @@ window.TT_BEAMER_RUNTIME_DRAW_LOOP.init({
   refreshGlobalButtons: () => refreshGlobalButtons(),
   isRunningListInteractionActive: () => isRunningListInteractionActive(),
   drawEffectVisual: (type, age, intensity, room, roomMetrics, options) => drawEffectVisual(type, age, intensity, room, roomMetrics, options),
+  warmHyperspace: (boardId, region) => window.TT_BEAMER_RUNTIME_EFFECT_VISUALS.warmHyperspace(boardId, region),
   isHullFlickerLampOff: (age, speed, intensity) => isHullFlickerLampOff(age, speed, intensity),
   isPowerOutageLampOff: (age, speed, intensity) => isPowerOutageLampOff(age, speed, intensity),
   clearRoomDraftEditTarget: () => clearRoomDraftEditTarget(),

@@ -1891,7 +1891,7 @@
     }
     if (age < 0) return;
 
-    const baseAlpha = c.globalAlpha * brightness * (collapse ? smoothRange(collapse.progress, 0, .48) : 1);
+    const baseAlpha = c.globalAlpha * brightness * (collapse?.handoff ?? 1);
     const powerFadeMs = fx.powerFadeEnd(sequence);
     const failureSeconds = sequence ? Math.max(.001, powerFadeMs / 1000) : 7.8;
     const failing = saturate(age / failureSeconds);
@@ -1928,21 +1928,24 @@
     if (sequence?.sparkIntensity > 0) drawLocalSparks(c, scene.sparks, age, baseAlpha, density, sequence.sparkIntensity);
   }
 
-  let hullGlowSprite;
+  const hullGlowSprites = new WeakMap();
 
-  function drawHyperspaceHull(c, age, region, boardId, intensity, pulseHz) {
+  function getHyperspaceHullSprite(canvas, region, boardId) {
     const { left, top, width, height } = region;
     const polygons = boardId ? ctx.getPlayAreaClipPolygons(boardId)
       : [[[left, top], [left + width, top], [left + width, top + height], [left, top + height]]];
     if (!polygons.length) return;
     const feather = Math.min(width, height) * .055;
-    const key = JSON.stringify([c.canvas.width, c.canvas.height, feather, polygons]);
+    const key = JSON.stringify([canvas.width, canvas.height, feather, polygons]);
+    let hullGlowSprite = hullGlowSprites.get(canvas);
     if (hullGlowSprite?.key !== key) {
       const sprite = document.createElement("canvas");
-      sprite.width = Math.ceil(c.canvas.width / 2);
-      sprite.height = Math.ceil(c.canvas.height / 2);
+      // The soft glow needs only a fraction of the display resolution.
+      const scale = Math.min(.25, 480 / Math.max(canvas.width, canvas.height));
+      sprite.width = Math.ceil(canvas.width * scale);
+      sprite.height = Math.ceil(canvas.height * scale);
       const glow = sprite.getContext("2d");
-      glow.scale(sprite.width / c.canvas.width, sprite.height / c.canvas.height);
+      glow.scale(sprite.width / canvas.width, sprite.height / canvas.height);
       glow.lineJoin = "round";
       glow.beginPath();
       for (const polygon of polygons) {
@@ -1958,12 +1961,19 @@
         glow.stroke();
       }
       hullGlowSprite = { key, sprite };
+      hullGlowSprites.set(canvas, hullGlowSprite);
     }
+    return hullGlowSprite.sprite;
+  }
+
+  function drawHyperspaceHull(c, age, region, boardId, intensity, pulseHz) {
+    const sprite = getHyperspaceHullSprite(c.canvas, region, boardId);
+    if (!sprite) return;
     const pulse = .5 + .5 * Math.cos(age * 2 * Math.PI * pulseHz);
     c.save();
     c.globalCompositeOperation = "screen";
     c.globalAlpha = saturate(intensity * (.38 + .62 * pulse));
-    c.drawImage(hullGlowSprite.sprite, 0, 0, c.canvas.width, c.canvas.height);
+    c.drawImage(sprite, 0, 0, c.canvas.width, c.canvas.height);
     c.restore();
   }
 
@@ -1982,7 +1992,7 @@
   });
   let particleSprites;
 
-  function drawHyperspaceParticles(c, age, buildup, charge, cruiseSpeed, start, span, top, height, density, energy, trailScale) {
+  function getHyperspaceParticleSprites() {
     if (!particleSprites) {
       particleSprites = ["#9ccfff", "#def2ff"].map(color => {
         const sprite = document.createElement("canvas");
@@ -1998,9 +2008,26 @@
         return sprite;
       });
     }
-    const jumpAge = Math.max(0, age - buildup);
-    const drive = buildup * (.053 * charge + .18 * charge ** 4)
+    return particleSprites;
+  }
+
+  function warmHyperspace(boardId, { centerX, centerY, width, height }) {
+    getHyperspaceParticleSprites();
+    getPowerLampSprite();
+    getHyperspaceHullSprite(ctx.canvas, { left: centerX - width / 2, top: centerY - height / 2, width, height }, boardId);
+  }
+
+  function drawHyperspaceParticles(c, age, buildup, charge, cruiseSpeed, start, span, top, height, density, energy, trailScale,
+    cutoff = age) {
+    const sprites = getHyperspaceParticleSprites();
+    const jumpAge = Math.max(0, cutoff - buildup);
+    let drive = buildup * (.053 * charge + .18 * charge ** 4)
       + .26 * (1 - Math.exp(-jumpAge * 4)) + jumpAge * cruiseSpeed;
+    if (cutoff < age) {
+      // Keep the speed reached at the failure even if the slowing clock passes ignition.
+      const velocity = cutoff < buildup ? .053 + .72 * charge ** 3 : cruiseSpeed + 1.04 * Math.exp(-jumpAge * 4);
+      drive += (age - cutoff) * velocity;
+    }
     const stretch = .105 * saturate((charge - .43) / .57) ** 2 * trailScale;
     const count = Math.min(hyperspaceParticles.length, Math.max(18, Math.round(108 * density)));
     c.save();
@@ -2032,7 +2059,7 @@
       }
       c.globalAlpha = light;
       const radius = size * 2.25;
-      c.drawImage(particleSprites[grain.layer === 0 ? 0 : 1], x - radius, y - radius, radius * 2, radius * 2);
+      c.drawImage(sprites[grain.layer === 0 ? 0 : 1], x - radius, y - radius, radius * 2, radius * 2);
     }
     c.restore();
   }
@@ -2042,21 +2069,52 @@
     return t * t * (3 - 2 * t);
   }
 
+  function drawHyperspacePulse(c, x, top, width, height, direction, travel, intensity) {
+    const edge = x + direction * width * (.62 - 1.24 * travel);
+    const leadingEdge = edge - direction * width * .09;
+    const trailingEdge = edge + direction * width * .23;
+    const front = c.createLinearGradient(leadingEdge, top, trailingEdge, top);
+    front.addColorStop(0, "rgba(168,222,255,0)");
+    front.addColorStop(.28, "#f5fbff");
+    front.addColorStop(.52, "rgba(90,183,255,.64)");
+    front.addColorStop(1, "rgba(70,107,230,0)");
+    c.globalAlpha = intensity * (1 - travel * .68);
+    c.fillStyle = front;
+    c.fillRect(Math.min(leadingEdge, trailingEdge), top, width * .32, height);
+  }
+
+  function drawFailingJumpPulse(c, collapse, x, top, width, height, direction, seed, brightness) {
+    const total = Math.floor(collapse.durationMs / 2500);
+    if (!total) return;
+    const phase = collapse.progress * total;
+    const index = Math.floor(phase);
+    const seedForPulse = seed + index * 149.4;
+    const start = .16 + .14 * heatHash01(seedForPulse);
+    const length = .47 + .19 * heatHash01(seedForPulse + 1);
+    const wave = saturate((phase - index - start) / length);
+    if (wave === 0 || wave === 1) return;
+    const failing = collapse.progress;
+    const power = (.42 - .26 * failing) * Math.sin(Math.PI * wave) * (1 - .87 * failing ** 2);
+    const travel = wave * (1 - .49 * failing) * (1 - wave * failing * .23);
+    drawHyperspacePulse(c, x, top, width, height, direction, travel, brightness * power);
+  }
+
   function drawHyperspace(c, age, x, y, width, height, brightness, density, boardId, sequence, collapse = null) {
     const left = x - width / 2;
     const top = y - height / 2;
     const buildup = sequence ? sequence.durationMs / 1000 : 3.12;
     const jumpAge = age - buildup;
-    const charge = saturate(age / buildup);
     const cutoff = collapse?.startAge ?? age;
+    const charge = saturate(cutoff / buildup);
     const progress = collapse?.progress ?? 0;
-    const flutter = Math.sin(progress * Math.PI) * Math.sin(progress * 33) ** 4;
-    const roomPower = (1 - smoothRange(progress, 0, .59)) * (1 - .53 * flutter);
-    const pulsePower = 1 - smoothRange(progress, 0, .62);
-    const particlePower = (1 - smoothRange(progress, .08, .83)) * (1 - .39 * flutter);
-    const hullPower = (1 - smoothRange(progress, .12, 1)) * (1 - .65 * flutter);
-    const washPower = 1 - smoothRange(progress, .02, .87);
-    const decay = Math.exp(-Math.max(0, jumpAge) * 1.6);
+    const failureAge = (collapse?.elapsedMs ?? 0) / 1000;
+    const instability = smoothRange(progress, 0, .65);
+    const flutter = instability * Math.sin(failureAge * 7.7 + Math.sin(failureAge * 1.1)) ** 4;
+    const tailPower = 1 - smoothRange(progress, .89, 1);
+    const particlePower = tailPower * (1 - .62 * progress) * (1 - .45 * flutter);
+    const hullPower = tailPower * (1 - .48 * progress) * (1 - .58 * flutter);
+    const washPower = tailPower * (1 - .75 * progress) * (1 - .36 * flutter);
+    const decay = cutoff < buildup ? 1 : Math.exp(-Math.max(0, jumpAge) * 1.6);
     const wake = sequence ? .65 + .35 * decay : decay;
     const base = c.globalAlpha * brightness;
     const direction = sequence?.pulseDirection ?? 1;
@@ -2073,47 +2131,46 @@
     c.globalAlpha = base * (.28 + .66 * charge ** 2) * wake * flicker * washPower;
     c.fillStyle = light;
     c.fillRect(left, top, width, height);
-    if (roomPower > 0 && sequence?.powerFlicker && sequence.lightFlickerAmount > 0 && boardId) {
+    if (sequence?.powerFlicker && sequence.lightFlickerAmount > 0 && boardId) {
       c.save();
       const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
-      drawShipLights(c, base * (.62 + charge * .38) * roomPower, ctx.getBoard(boardId).rooms, boardId, id =>
-        sequence.lightRoomIds.includes(id) ? fx.hyperspaceLightLevel(sequence, age, id) : 0);
+      drawShipLights(c, base * (.62 + charge * .38), ctx.getBoard(boardId).rooms, boardId, id => {
+        const index = sequence.lightRoomIds.indexOf(id);
+        if (index < 0) return 0;
+        const light = fx.hyperspaceLightLevel(sequence, age, id);
+        if (!collapse || !light) return light;
+        const failure = .25 + .64 * heatHash01(sequence.seed + index * 37.2);
+        const sputter = Math.sin(failureAge * 9.2 + index * 1.9) ** 4;
+        return light * (1 - smoothRange(progress, failure, failure + .11)) * (1 - .76 * instability * sputter);
+      });
       c.restore();
     }
 
     if (particlePower > 0) {
       drawHyperspaceParticles(c, age, buildup, charge, sequence?.cruiseSpeed ?? 2.2, startEdge, directionWidth,
         top, height, density, base * wake * flicker * (.56 + .44 * charge) * particlePower,
-        1 - smoothRange(progress, .02, .74));
+        1 - smoothRange(progress, .04, .94), cutoff);
     }
 
     if (cutoff >= buildup && jumpAge < .34) {
-      c.globalAlpha = base * .49 * Math.exp(-jumpAge * 13) * pulsePower;
+      c.globalAlpha = base * .49 * Math.exp(-jumpAge * 13);
       c.fillStyle = "#e7f6ff";
       c.fillRect(left, top, width, height);
     }
     const travelSeconds = sequence?.jumpPulseTravelSec ?? .77;
-    const pulses = pulsePower > 0 ? [
+    const pulses = [
       { time: buildup, strength: .9, direction, travelSeconds },
       { time: buildup + .22, strength: .42, direction, travelSeconds },
       ...(sequence?.chargePulses ?? []),
       ...(sequence ? window.TT_BEAMER_EFFECT_SEQUENCE.cruisePulses(sequence, cutoff) : []),
-    ] : [];
+    ];
     for (const pulse of pulses) {
       const travel = (age - pulse.time) / (pulse.travelSeconds ?? .77);
       if (pulse.time > cutoff || travel < 0 || travel >= 1) continue;
-      const edge = x + pulse.direction * width * (.62 - 1.24 * travel);
-      const leadingEdge = edge - pulse.direction * width * .09;
-      const trailingEdge = edge + pulse.direction * width * .23;
-      const front = c.createLinearGradient(leadingEdge, top, trailingEdge, top);
-      front.addColorStop(0, "rgba(168,222,255,0)");
-      front.addColorStop(.28, "#f5fbff");
-      front.addColorStop(.52, "rgba(90,183,255,.64)");
-      front.addColorStop(1, "rgba(70,107,230,0)");
-      c.globalAlpha = base * pulse.strength * flicker * (1 - travel * .68) * pulsePower;
-      c.fillStyle = front;
-      c.fillRect(Math.min(leadingEdge, trailingEdge), top, width * .32, height);
+      drawHyperspacePulse(c, x, top, width, height, pulse.direction, travel,
+        base * pulse.strength * flicker * (1 - smoothRange(progress, 0, .23)));
     }
+    if (collapse) drawFailingJumpPulse(c, collapse, x, top, width, height, direction, sequence.seed, base * flicker);
     if (sequence?.hullGlow > 0) {
       drawHyperspaceHull(c, age, { left, top, width, height }, boardId,
         base * sequence.hullGlow * (.54 + charge * .46) * hullPower, sequence.hullPulseHz ?? .50);
@@ -3627,6 +3684,7 @@
   window.TT_BEAMER_RUNTIME_EFFECT_VISUALS = {
     init,
     drawEffectVisual,
+    warmHyperspace,
     computeHullFlickerGate,
     isHullFlickerLampOff,
     computePowerOutageGate,

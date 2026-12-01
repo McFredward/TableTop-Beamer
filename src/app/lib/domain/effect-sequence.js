@@ -50,7 +50,7 @@ export function jumpAbortSettings(settings) {
     jumpAnimationId: abort.jumpAnimationId,
     roundValue: Number.isInteger(abort.roundValue) && abort.roundValue >= 0 && abort.roundValue <= 15
       ? abort.roundValue : null,
-    collapseMs: bounded(abort.collapseMs, 600, 4000, 1750),
+    collapseMs: bounded(abort.collapseMs, 600, 60000, 1750),
     voice: soundPath(abort.voice),
     voiceWindowMs: bounded(abort.voiceWindowMs, 500, 20000, 4800),
     continueWithBreakupVoice: abort.continueWithBreakupVoice !== false,
@@ -78,14 +78,20 @@ export function makeJumpAbortTransition(sequence, jump, fallback, now, startedAt
 export function jumpAbortFrame(sequence, ageMs) {
   const jump = sequence?.abortedJump;
   if (!jump?.warp) return null;
-  const duration = sequence.jumpAbort.collapseMs;
-  const progress = clamp01((ageMs + jump.leadMs) / duration);
-  // Integrate the slowing motion with the original velocity at the handoff.
-  const motionMs = duration * progress * (1 - progress + progress * progress / 3);
-  const untilJump = jump.warp.durationMs - jump.elapsed;
-  // A failed charge approaches ignition without starting a successful jump.
-  const advance = untilJump > 0 ? -untilJump * Math.expm1(-motionMs / untilJump) : motionMs;
-  return { progress, startAge: jump.elapsed / 1000, age: (jump.elapsed + advance) / 1000 };
+  const durationMs = Math.min(sequence.jumpAbort.collapseMs, sequence.durationMs + jump.leadMs);
+  const progress = clamp01((ageMs + jump.leadMs) / durationMs);
+  const elapsedMs = durationMs * progress;
+  // Integrate the deceleration from full speed down to a residual drift.
+  const motionMs = elapsedMs * (.09 + .91 * (1 - 1.5 * progress + progress ** 2 - .25 * progress ** 3));
+  return {
+    durationMs, elapsedMs, progress, handoff: jumpAbortHandoff(sequence, ageMs),
+    startAge: jump.elapsed / 1000, age: (jump.elapsed + motionMs) / 1000,
+  };
+}
+
+function jumpAbortHandoff(sequence, ageMs) {
+  const duration = Math.min(1200, sequence.jumpAbort.collapseMs * .45);
+  return smooth01((ageMs + sequence.abortedJump.leadMs) / duration);
 }
 
 function sparkBursts(settings, seed, durationMs) {
@@ -284,7 +290,7 @@ export function presentationPowerLevel(presentation, animation, ageMs, roomId) {
     jump.warp.retainAnimationIds.includes(animation.type);
   const previous = wasRetained ? 1 : powerLevel(jump.warp, jump.elapsed, roomId);
   const target = retained ? 1 : Math.min(previous, level);
-  return previous + (target - previous) * smooth01((ageMs + jump.leadMs) / (sequence.jumpAbort.collapseMs * .45));
+  return previous + (target - previous) * jumpAbortHandoff(sequence, ageMs);
 }
 
 export function effectStartTime(sequence, now, requestedAt, soundEnabled) {
@@ -341,7 +347,7 @@ export function outsideBoost(presentation, now = Date.now()) {
     const jump = sequence.abortedJump;
     if (!jump.warp.keepOutside || !jump.wasRunning) return { speed: 1, intensity: 1 };
     const charge = clamp01(jump.elapsed / jump.warp.durationMs);
-    const power = charge ** 2 * (1 - smooth01(collapse.progress));
+    const power = charge ** 2 * Math.sqrt(1 - smooth01(collapse.progress));
     return {
       speed: 1 + (jump.warp.outsideSpeed - 1) * power,
       intensity: 1 + (jump.warp.outsideIntensity - 1) * power,

@@ -417,7 +417,7 @@ test("the five-count jump and extended failure speech keep their configured timi
   }
 });
 
-test("the warp shutdown inherits the running scene without restarting lights or ignition", () => {
+test("the warp shutdown inherits the running scene and keeps drifting through most of the breakup", () => {
   const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-a.json", import.meta.url)));
   const definitions = board.insideFx.animations;
   const warpDef = definitions.find(item => item.id === "hyperspace-jump");
@@ -437,9 +437,20 @@ test("the warp shutdown inherits the running scene without restarting lights or 
   assert.deepEqual(outsideBoost(event, now), outsideBoost(jump, now));
   assert.deepEqual(outsideBoost(event, now + breakup.jumpAbort.collapseMs), { speed: 1, intensity: 1 });
   const ageAtStart = -abortedJump.leadMs;
-  assert.deepEqual(jumpAbortFrame(event.effectSequence, ageAtStart), { progress: 0, startAge: 6.5, age: 6.5 });
-  const last = jumpAbortFrame(event.effectSequence, ageAtStart + breakup.jumpAbort.collapseMs);
-  assert.ok(last.age > 6.5 && last.age < warp.durationMs / 1000);
+  const start = jumpAbortFrame(event.effectSequence, ageAtStart);
+  assert.equal(start.age, 6.5);
+  assert.equal(start.startAge, start.age);
+  assert.equal(start.progress, 0);
+  assert.equal(start.handoff, 0);
+  assert.ok(start.durationMs >= breakup.durationMs * .9);
+  const frameAt = elapsed => jumpAbortFrame(event.effectSequence, ageAtStart + elapsed);
+  const firstSecond = frameAt(1000);
+  const late = frameAt(start.durationMs - 1000);
+  const last = frameAt(start.durationMs);
+  assert.ok(firstSecond.handoff > .9 && firstSecond.handoff < 1);
+  assert.equal(frameAt(1200).handoff, 1);
+  assert.ok(late.progress < 1 && late.age < last.age);
+  assert.ok(last.age - late.age < (firstSecond.age - start.age) / 4);
   assert.equal(last.progress, 1);
   const intruder = { id: "intruder", type: "intruder-alert", scope: "global", boardId: board.boardId };
   const roomFire = { id: "room-fire", scope: "room" };
@@ -448,8 +459,9 @@ test("the warp shutdown inherits the running scene without restarting lights or 
   assert.equal(presentationPowerLevel(event, roomFire, ageAtStart + 500, "a-01"), 0);
   const cruising = { ...jump, startedAtEpochMs: now - 10500 };
   const cruisingAbort = makeJumpAbortTransition(breakup, cruising, warpDef, now, startedAtEpochMs);
-  assert.deepEqual(jumpAbortFrame({ ...breakup, abortedJump: cruisingAbort }, ageAtStart),
-    { progress: 0, startAge: 10.5, age: 10.5 });
+  assert.equal(jumpAbortFrame({ ...breakup, abortedJump: cruisingAbort }, ageAtStart).age, 10.5);
+  const shortBreakup = { ...event.effectSequence, durationMs: 4000 };
+  assert.equal(jumpAbortFrame(shortBreakup, 4000).progress, 1);
 });
 
 test("Nemesis uses one dedicated jump abort announcement and preserves standalone breakup speech", () => {

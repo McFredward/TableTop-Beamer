@@ -19,6 +19,7 @@
   let nextRenderAt = 0;
   let pausedPresentationId;
   let outsideClock;
+  let hyperspaceWarmup;
 
   function init(dependencies) {
     ctx = dependencies;
@@ -26,6 +27,27 @@
       ctx: dependencies,
       drawRoomComposition,
     });
+  }
+
+  function queueHyperspaceWarmup(boardId, canvas) {
+    const profile = ctx.state.insideFxByBoard?.[boardId];
+    if (!profile || !ctx.warmHyperspace || !canvas.width || !canvas.height) return;
+    const { width, height } = canvas;
+    const previous = hyperspaceWarmup;
+    if (previous?.boardId === boardId && previous.width === width && previous.height === height &&
+        (previous.hasJump || previous.profile === profile)) return;
+    const hasJump = profile.animations?.some(definition => definition.assetType === "coded" &&
+      definition.assetRef === "hyperspace-jump");
+    const request = { profile, boardId, width, height, hasJump };
+    hyperspaceWarmup = request;
+    if (!hasJump) return;
+    const warm = () => {
+      if (hyperspaceWarmup !== request || ctx.state.boardId !== boardId ||
+          canvas.width !== width || canvas.height !== height) return;
+      ctx.warmHyperspace(boardId, ctx.getInsideRegionMetrics(boardId));
+    };
+    if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(warm, { timeout: 1500 });
+    else window.setTimeout(warm, 0);
   }
 
   // Compute the effective draw rect for a room mp4/gif
@@ -1561,6 +1583,7 @@
         ctx.recordRuntimeFrameCost(performance.now() - frameStart);
         return;
       }
+      queueHyperspaceWarmup(state.boardId, canvas);
       const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
       const nowEpochMs = Date.now();
       const presentation = fx?.presentationFor(state.runningAnimations, state.boardId, nowEpochMs);

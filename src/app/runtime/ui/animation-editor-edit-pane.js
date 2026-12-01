@@ -366,7 +366,7 @@
               [["true", "Play systems failure announcement"], ["false", "End announcement"]],
               String(abort.continueWithBreakupVoice !== false),
               value => updateAbort("continueWithBreakupVoice", value === "true"));
-            number(group, "Jump power loss (ms)", abort.collapseMs ?? 1750, 600, 4000, 50,
+            number(group, "Jump power loss (ms)", abort.collapseMs ?? 1750, 600, 60000, 50,
               value => updateAbort("collapseMs", value));
           }
           toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Stop");
