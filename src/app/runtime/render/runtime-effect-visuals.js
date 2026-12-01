@@ -1877,36 +1877,28 @@
     return shipScene;
   }
 
-  function drawShipBreakup(c, age, x, y, width, height, brightness, density, boardId, sequence) {
+  function drawShipBreakup(c, age, x, y, width, height, brightness, density, boardId, sequence, abortFade) {
     const left = x - width / 2;
     const top = y - height / 2;
     const diameter = Math.min(width, height);
-    const baseAlpha = c.globalAlpha * brightness;
     const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
+    const collapse = fx.jumpAbortFrame(sequence, age * 1000);
+    if (collapse && collapse.progress < 1) {
+      const { warp, brightness: jumpBrightness } = sequence.abortedJump;
+      c.save();
+      drawHyperspace(c, collapse.age, x, y, width, height, jumpBrightness * abortFade, density, boardId, warp, collapse);
+      c.restore();
+    }
+    if (age < 0) return;
+
+    const baseAlpha = c.globalAlpha * brightness * (collapse ? smoothRange(collapse.progress, 0, .48) : 1);
     const powerFadeMs = fx.powerFadeEnd(sequence);
     const failureSeconds = sequence ? Math.max(.001, powerFadeMs / 1000) : 7.8;
     const failing = saturate(age / failureSeconds);
     c.globalCompositeOperation = "source-over";
     c.globalAlpha = baseAlpha * (.03 + .31 * failing);
     c.fillStyle = "#100809";
-    if (age >= 0) c.fillRect(left, top, width, height);
-    const jump = sequence?.abortedJump;
-    if (jump) {
-      const elapsedMs = Math.max(0, age * 1000 + jump.leadMs);
-      const progress = elapsedMs / sequence.jumpAbort.collapseMs;
-      if (progress < 1) {
-        const motionMs = jump.elapsed + elapsedMs * (1 - progress / 2);
-        const warpAge = jump.elapsed < jump.buildupMs ? Math.min(motionMs, jump.buildupMs - 1) : motionMs;
-        const outage = heatHash01(sequence.seed + Math.floor(elapsedMs / 76));
-        const power = (1 - progress) ** 1.65 * (outage < progress * .72 ? .18 : .86 + .14 * outage);
-        c.save();
-        c.globalAlpha = 1;
-        drawHyperspace(c, warpAge / 1000, x, y, width, height, baseAlpha * power, density, boardId,
-          { ...jump, durationMs: jump.buildupMs }, progress);
-        c.restore();
-      }
-    }
-    if (age < 0) return;
+    c.fillRect(left, top, width, height);
 
     const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
     const aftermathIds = sequence?.aftermathRoomIds ?? [];
@@ -2045,12 +2037,25 @@
     c.restore();
   }
 
+  function smoothRange(value, from, to) {
+    const t = saturate((value - from) / (to - from));
+    return t * t * (3 - 2 * t);
+  }
+
   function drawHyperspace(c, age, x, y, width, height, brightness, density, boardId, sequence, collapse = null) {
     const left = x - width / 2;
     const top = y - height / 2;
     const buildup = sequence ? sequence.durationMs / 1000 : 3.12;
     const jumpAge = age - buildup;
     const charge = saturate(age / buildup);
+    const cutoff = collapse?.startAge ?? age;
+    const progress = collapse?.progress ?? 0;
+    const flutter = Math.sin(progress * Math.PI) * Math.sin(progress * 33) ** 4;
+    const roomPower = (1 - smoothRange(progress, 0, .59)) * (1 - .53 * flutter);
+    const pulsePower = 1 - smoothRange(progress, 0, .62);
+    const particlePower = (1 - smoothRange(progress, .08, .83)) * (1 - .39 * flutter);
+    const hullPower = (1 - smoothRange(progress, .12, 1)) * (1 - .65 * flutter);
+    const washPower = 1 - smoothRange(progress, .02, .87);
     const decay = Math.exp(-Math.max(0, jumpAge) * 1.6);
     const wake = sequence ? .65 + .35 * decay : decay;
     const base = c.globalAlpha * brightness;
@@ -2065,35 +2070,38 @@
     const flicker = !sequence || sequence.powerFlicker
       ? 1 - (.12 + charge * .32) * Math.max(0, Math.sin(age * 20.1) * Math.sin(age * 32.7))
       : 1;
-    c.globalAlpha = base * (.28 + .66 * charge ** 2) * wake * flicker;
+    c.globalAlpha = base * (.28 + .66 * charge ** 2) * wake * flicker * washPower;
     c.fillStyle = light;
     c.fillRect(left, top, width, height);
-    if (sequence?.powerFlicker && sequence.lightFlickerAmount > 0 && boardId) {
+    if (roomPower > 0 && sequence?.powerFlicker && sequence.lightFlickerAmount > 0 && boardId) {
       c.save();
       const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
-      drawShipLights(c, base * (.62 + charge * .38), ctx.getBoard(boardId).rooms, boardId, id =>
+      drawShipLights(c, base * (.62 + charge * .38) * roomPower, ctx.getBoard(boardId).rooms, boardId, id =>
         sequence.lightRoomIds.includes(id) ? fx.hyperspaceLightLevel(sequence, age, id) : 0);
       c.restore();
     }
 
-    drawHyperspaceParticles(c, age, buildup, charge, sequence?.cruiseSpeed ?? 2.2, startEdge, directionWidth,
-      top, height, density, base * wake * flicker * (.56 + .44 * charge), 1 - (collapse ?? 0));
+    if (particlePower > 0) {
+      drawHyperspaceParticles(c, age, buildup, charge, sequence?.cruiseSpeed ?? 2.2, startEdge, directionWidth,
+        top, height, density, base * wake * flicker * (.56 + .44 * charge) * particlePower,
+        1 - smoothRange(progress, .02, .74));
+    }
 
-    if (collapse === null && jumpAge >= 0 && jumpAge < .34) {
-      c.globalAlpha = base * .49 * Math.exp(-jumpAge * 13);
+    if (cutoff >= buildup && jumpAge < .34) {
+      c.globalAlpha = base * .49 * Math.exp(-jumpAge * 13) * pulsePower;
       c.fillStyle = "#e7f6ff";
       c.fillRect(left, top, width, height);
     }
     const travelSeconds = sequence?.jumpPulseTravelSec ?? .77;
-    const pulses = collapse === null ? [
+    const pulses = pulsePower > 0 ? [
       { time: buildup, strength: .9, direction, travelSeconds },
       { time: buildup + .22, strength: .42, direction, travelSeconds },
       ...(sequence?.chargePulses ?? []),
-      ...(sequence ? window.TT_BEAMER_EFFECT_SEQUENCE.cruisePulses(sequence, age) : []),
+      ...(sequence ? window.TT_BEAMER_EFFECT_SEQUENCE.cruisePulses(sequence, cutoff) : []),
     ] : [];
     for (const pulse of pulses) {
       const travel = (age - pulse.time) / (pulse.travelSeconds ?? .77);
-      if (travel < 0 || travel >= 1) continue;
+      if (pulse.time > cutoff || travel < 0 || travel >= 1) continue;
       const edge = x + pulse.direction * width * (.62 - 1.24 * travel);
       const leadingEdge = edge - pulse.direction * width * .09;
       const trailingEdge = edge + pulse.direction * width * .23;
@@ -2102,18 +2110,18 @@
       front.addColorStop(.28, "#f5fbff");
       front.addColorStop(.52, "rgba(90,183,255,.64)");
       front.addColorStop(1, "rgba(70,107,230,0)");
-      c.globalAlpha = base * pulse.strength * flicker * (1 - travel * .68);
+      c.globalAlpha = base * pulse.strength * flicker * (1 - travel * .68) * pulsePower;
       c.fillStyle = front;
       c.fillRect(Math.min(leadingEdge, trailingEdge), top, width * .32, height);
     }
     if (sequence?.hullGlow > 0) {
       drawHyperspaceHull(c, age, { left, top, width, height }, boardId,
-        base * sequence.hullGlow * (.54 + charge * .46), sequence.hullPulseHz ?? .50);
+        base * sequence.hullGlow * (.54 + charge * .46) * hullPower, sequence.hullPulseHz ?? .50);
     }
-    if (sequence?.showCountdown && age >= (sequence.countdownStartMs ?? 0) / 1000 && jumpAge < .55) {
-      const step = Math.max(0, Math.ceil(-jumpAge));
-      const phase = saturate(step + jumpAge);
-      c.globalAlpha = base * (.85 + .15 * Math.cos(phase * Math.PI));
+    if (sequence?.showCountdown && cutoff >= (sequence.countdownStartMs ?? 0) / 1000 && cutoff - buildup < .55) {
+      const step = Math.max(0, Math.ceil(buildup - cutoff));
+      const phase = saturate(step + cutoff - buildup);
+      c.globalAlpha = base * (.85 + .15 * Math.cos(phase * Math.PI)) * (1 - smoothRange(progress, 0, .25));
       c.fillStyle = "#dff2ff";
       c.font = `700 ${Math.round(Math.min(width, height) * .17)}px monospace`;
       c.textAlign = "center";
@@ -2138,13 +2146,13 @@
     const visualCaps = ctx.getRuntimeVisualCaps();
     if (type === "rotating-siren" || type === "ship-breakup" || type === "hyperspace-jump") {
       const brightness = saturate(intensity * (options.opacity ?? 1));
-      if (!brightness) return;
+      if (!brightness && !options.effectSequence?.abortedJump?.brightness) return;
       c.save();
       if (type === "rotating-siren") {
         drawSiren(c, age, roomX, roomY, Math.hypot(roomWidth, roomHeight) * .66, brightness);
       } else if (type === "ship-breakup") {
         drawShipBreakup(c, age, roomX, roomY, roomWidth, roomHeight, brightness,
-          visualCaps.nonCriticalDensityScale, options.shipBoardId, options.effectSequence);
+          visualCaps.nonCriticalDensityScale, options.shipBoardId, options.effectSequence, options.abortFade ?? 1);
       } else {
         drawHyperspace(c, age, roomX, roomY, roomWidth, roomHeight, brightness,
           visualCaps.nonCriticalDensityScale, options.shipBoardId, options.effectSequence);

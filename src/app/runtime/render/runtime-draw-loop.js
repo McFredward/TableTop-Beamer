@@ -1039,6 +1039,7 @@
       insideRegionMetrics,
       {
         ...buildScopedCodedEffectOptions(definition, animation, { fadeMul }),
+        abortFade: fadeMul,
         shipBoardId: boardId,
         effectSequence: animation.effectSequence,
       },
@@ -1078,9 +1079,8 @@
   function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
-    const level = roomId => !presentation || animation.id === presentation.id ||
-      window.TT_BEAMER_EFFECT_SEQUENCE.retainsAnimation(presentation, animation) ? 1
-      : window.TT_BEAMER_EFFECT_SEQUENCE.powerLevel(presentation.effectSequence, presentationAgeMs, roomId);
+    const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
+    const level = roomId => presentation ? fx.presentationPowerLevel(presentation, animation, presentationAgeMs, roomId) : 1;
     if (shouldSkipNotYetStartedAnimation(animation, now)) {
       return;
     }
@@ -1216,7 +1216,12 @@
       // bases brighten by a negligible amount instead of clearing what is
       // beneath — single-inside-animation looks (count < 2) are unchanged.
       const insideConcurrent = (state.runtimePerf.insideAnimationCountByBoard?.get(animation.boardId ?? state.boardId ?? "") ?? 0) >= 2;
-      if (roomConcurrent || insideConcurrent) {
+      const jump = animation.effectSequence?.abortedJump;
+      const settledWarp = jump?.wasRunning && jump.elapsed >= fx.powerFadeEnd(jump.warp);
+      const useAdditive = settledWarp ? state.runningAnimations.some(entry =>
+        entry.scope === "global" && entry.boardId === animation.boardId && jump.warp.retainAnimationIds.includes(entry.type))
+        : roomConcurrent || insideConcurrent;
+      if (useAdditive) {
         c.globalCompositeOperation = "lighter";
       }
       const insideFadeMul = animation.effectSequence?.abortedJump && !animation.fadeOutStartedAtEpochMs

@@ -1230,8 +1230,7 @@ function resolveGlobalJumpAbort(runtime, started, revisions, fallback, now) {
         startedAtEpochMs: effectStartTime(breakup.effectSequence, now, undefined, breakup.effectSoundsEnabled) });
       if (breakup.cameraEventInstance) scheduleCameraEventExpiry(breakup, "inside");
     }
-    const warp = fallback && makeEffectSequence(fallback.sequence, fallback.assetRef);
-    breakup.effectSequence.abortedJump = makeJumpAbortTransition(breakup.effectSequence, jump, warp, now, breakup.startedAtEpochMs);
+    breakup.effectSequence.abortedJump = makeJumpAbortTransition(breakup.effectSequence, jump, fallback, now, breakup.startedAtEpochMs);
   }
   runtime.runningAnimations = animations.filter(item => item !== jump);
   Object.assign(runtime, rememberCameraStops(runtime, stopped));

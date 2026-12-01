@@ -22,6 +22,6 @@ The English `-en.mp3` announcements use VoxCPM2 with a separate English-only ref
 
 The breakup warning leads directly into the failed attempt to restore power. The hyperspace introductions, individual countdown numbers, and jump confirmations are mastered to a common speech level in both languages.
 
-The jump abort announcements use the corresponding German and English ship voice references. They report the engine failure before the systems failure announcement.
+The jump abort announcements use the corresponding German and English ship voice references. They report overheating engines, jump drive failure and critical hull integrity. The attempt to restore emergency power breaks up through original digital distortion, repeated speech fragments and static.
 
 The dashboard's **Voice** selector applies to the next announcement. To provide a second language for an uploaded sound, give the two files the same basename and extension with `-de` and `-en` before the extension. Board ZIPs include both files when a sound references either version.

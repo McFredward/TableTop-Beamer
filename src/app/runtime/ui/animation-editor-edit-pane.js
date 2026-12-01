@@ -360,8 +360,12 @@
             const voices = [...new Set([...sounds, ...(abort.voice ? [abort.voice] : [])])];
             choose(group, "Jump abort announcement", [["", "No announcement"], ...voices.map(path => [path, path.split("/").pop()])],
               abort.voice, value => updateAbort("voice", value));
-            number(group, "Jump abort announcement window (ms)", abort.voiceWindowMs ?? 4800, 500, 10000, 50,
+            number(group, "Jump abort announcement window (ms)", abort.voiceWindowMs ?? 4800, 500, 20000, 50,
               value => updateAbort("voiceWindowMs", value));
+            choose(group, "After the jump abort announcement",
+              [["true", "Play systems failure announcement"], ["false", "End announcement"]],
+              String(abort.continueWithBreakupVoice !== false),
+              value => updateAbort("continueWithBreakupVoice", value === "true"));
             number(group, "Jump power loss (ms)", abort.collapseMs ?? 1750, 600, 4000, 50,
               value => updateAbort("collapseMs", value));
           }
