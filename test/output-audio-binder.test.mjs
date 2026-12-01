@@ -123,6 +123,30 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
   assert.equal(requests, 4);
   assert.equal(sources.length, 5);
 
+  callbacks.stop("changed-device");
+  let now = 100000;
+  t.mock.method(Date, "now", () => now);
+  callbacks.start({ ...alarm, id: "survives" });
+  callbacks.start({ ...alarm, id: "stale" });
+  callbacks.start(evacuation);
+  await flush();
+  const priorOutput = currentOutput;
+  const priorSources = sources.slice();
+  callbacks.disconnect();
+  now += 9000;
+  callbacks.disconnect();
+  callbacks.stop("stale");
+  callbacks.connect();
+  await flush();
+  assert.equal(priorOutput.state, "closed");
+  assert.notEqual(currentOutput, priorOutput);
+  assert.equal(priorSources[0].stopped, true);
+  const resumed = sources.slice(priorSources.length);
+  assert.equal(resumed.length, 2);
+  assert.equal(resumed[0].loop, true);
+  assert.equal(resumed[1].loop, true);
+  assert.deepEqual(resumed[1].startArgs, [.55, 0]);
+
   binder.stop();
-  assert.equal(sources[0].stopped, true);
+  assert.equal(resumed[0].stopped, true);
 });

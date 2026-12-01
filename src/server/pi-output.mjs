@@ -89,13 +89,13 @@ if ! grep -Fxq -- "$entry" "$keys"; then printf '\\n%s\\n' "$entry" >> "$keys"; 
   });
 }
 
-function startThroughSsh({ address, username, password, privateKey, fingerprint, port, script, issueToken }) {
+function startThroughSsh({ action, address, username, password, privateKey, fingerprint, port, script, issueToken }) {
   return new Promise((resolve, reject) => {
     const client = new Client();
     const socket = createConnection({ host: address, port: 22 });
     let hostMatches = false;
     let settled = false;
-    const timer = setTimeout(() => finish(new PiError(504, "The Pi took too long to start the output.")), 26000);
+    const timer = setTimeout(() => finish(new PiError(504, "The Pi took too long to respond.")), 26000);
     function finish(error, result) {
       if (settled) return;
       settled = true;
@@ -117,7 +117,9 @@ function startThroughSsh({ address, username, password, privateKey, fingerprint,
       if (!isIPv4(source)) return finish(new PiError(502, "Could not choose the PC’s address for the Pi."));
       const origin = `http://${source}:${port}`;
       const token = issueToken?.(address);
-      const command = privateKey ? "tt-beamer-output" : "bash -s -- --remote";
+      const refresh = action === "refresh";
+      const command = privateKey ? (refresh ? "tt-beamer-output-refresh" : "tt-beamer-output")
+        : (refresh ? "bash -s -- --refresh" : "bash -s -- --remote");
       client.exec(`${command} ${origin}${token ? ` ${token}` : ""}`, (error, channel) => {
         if (error) return finish(new PiError(502, "Could not start the launcher on the Pi."));
         let stdout = "";
@@ -127,6 +129,11 @@ function startThroughSsh({ address, username, password, privateKey, fingerprint,
         channel.on("error", () => finish(new PiError(502, "The Pi launcher was interrupted.")));
         channel.once("close", async code => {
           const display = /^Display: (HDMI[-A0-9]+|none)$/m.exec(stdout)?.[1];
+          const audio = /^Audio: (ready|no-display|unavailable)(?: ([a-z0-9_.:-]+))?$/im.exec(stdout);
+          if (privateKey && ((code === 0 && !audio) || stderr.includes("Invalid paired launch request."))) {
+            finish(new PiError(409, "The Pi launcher needs an update."));
+            return;
+          }
           if (code !== 0 || !display) {
             const message = /^TT-Beamer: (.+)$/m.exec(stderr)?.[1] ??
               (stderr.trim().split("\n").at(-1) || "The Pi could not start Chromium in fullscreen.");
@@ -143,7 +150,8 @@ function startThroughSsh({ address, username, password, privateKey, fingerprint,
               // A successful launch can still be repeated using a password.
             }
           }
-          finish(null, { display: display === "none" ? null : display, hostname, launchKey });
+          finish(null, { display: display === "none" ? null : display, hostname, launchKey,
+            audio: audio ? { status: audio[1], sink: audio[2] } : null });
         });
         channel.end(privateKey ? undefined : script);
       });
@@ -226,7 +234,7 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
         autoStart: Boolean(trusted && saved.launchKey) };
     }
     const reusable = !password && fingerprint === saved?.fingerprint && saved?.launchKey && USERNAME.test(saved.username);
-    if (action !== "start" || (!reusable && (typeof username !== "string" || !USERNAME.test(username) ||
+    if (!["start", "refresh"].includes(action) || (!reusable && (typeof username !== "string" || !USERNAME.test(username) ||
         typeof password !== "string" || !password || password.length > 256)) ||
         typeof fingerprint !== "string" || !FINGERPRINT.test(fingerprint)) {
       throw new PiError(400, "Enter the Pi user name and password after selecting its SSH identity.");
@@ -236,7 +244,7 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
     try {
       const script = await readPiLauncher(launcherFile);
       const user = reusable ? saved.username : username;
-      const { launchKey, ...result } = await start({ address, username: user, password: reusable ? undefined : password,
+      const { launchKey, ...result } = await start({ action, address, username: user, password: reusable ? undefined : password,
         privateKey: reusable ? saved.launchKey : undefined, fingerprint, issueToken, script, port });
       const temporary = stateFile + ".tmp";
       let rememberedKey = false;

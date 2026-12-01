@@ -6,6 +6,7 @@ const OUTPUT_WAKE_SECONDS = 0.55;
 const SOUND_START_LEAD_SECONDS = 0.025;
 const KEEP_ALIVE_AMPLITUDE = 1 / 65536;
 const MAX_CACHED_SOUNDS = 16;
+const AUDIO_RECONNECT_RESET_MS = 3000;
 
 function resolveSoundPath(animation) {
   const ref = typeof animation?.soundAssetRef === "string" ? animation.soundAssetRef.trim() : "";
@@ -17,6 +18,7 @@ function resolveSoundPath(animation) {
 
 export async function bootOutputAudioBinder({ logger = console, liveSync = null } = {}) {
   const sub = liveSync ?? bootOutputLiveSync({ logger, role: "final-output" });
+  const wanted = new Map();
   const active = new Map();
   const buffers = new Map();
   let context;
@@ -25,17 +27,19 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   let readyAt = 0;
   let resume;
   let soundCatalogRequest;
+  let disconnectedAt;
 
   function getAudioOutput() {
     if (!context) {
       const AudioContext = globalThis.AudioContext ?? globalThis.webkitAudioContext;
       if (!AudioContext) throw new Error("Web Audio is unavailable");
-      context = new AudioContext({ latencyHint: "playback" });
+      const output = new AudioContext({ latencyHint: "playback" });
       const holdForDevice = () => {
-        if (context.state === "running") readyAt = context.currentTime + OUTPUT_WAKE_SECONDS;
+        if (context === output && output.state === "running") readyAt = output.currentTime + OUTPUT_WAKE_SECONDS;
       };
-      context.addEventListener("statechange", holdForDevice);
-      context.addEventListener("sinkchange", holdForDevice);
+      output.addEventListener("statechange", holdForDevice);
+      output.addEventListener("sinkchange", holdForDevice);
+      context = output;
     }
     return context;
   }
@@ -61,9 +65,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
 
   function wakeOutput(output) {
     if (!resume && (!keepAlive || output.state !== "running")) {
-      resume = (async () => {
+      const pending = (async () => {
         if (output.state !== "running") await output.resume();
-        if (output.state === "closed") return;
+        if (context !== output || output.state === "closed") return;
         if (!keepAlive) {
           // Chromium can pause the real sink when it receives all-zero PCM.
           // Keep the stream active with a DC-free signal below a 16-bit step.
@@ -79,7 +83,8 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
           keepAlive.start();
         }
         readyAt = output.currentTime + OUTPUT_WAKE_SECONDS;
-      })().finally(() => { resume = null; });
+      })().finally(() => { if (resume === pending) resume = null; });
+      resume = pending;
     }
     return resume;
   }
@@ -91,7 +96,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       buffers.set(path, cached);
       return cached;
     }
-    const pending = fetch(path).then(response => {
+    const pending = fetch(path, { signal: AbortSignal.timeout(6000) }).then(response => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.arrayBuffer();
     }).then(bytes => output.decodeAudioData(bytes)).catch(error => {
@@ -142,6 +147,21 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
 
   function clear() {
     for (const id of active.keys()) stop(id);
+  }
+
+  function resetOutput() {
+    clear();
+    buffers.clear();
+    if (keepAlive) {
+      keepAlive.stop();
+      keepAlive.disconnect();
+      keepAlive = null;
+    }
+    if (context) void context.close().catch(() => {});
+    context = null;
+    finaleBus = null;
+    resume = null;
+    readyAt = 0;
   }
 
   async function play(animation) {
@@ -217,17 +237,40 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     }
   }
 
-  const offStart = sub.onAnimationStart(animation => { void play(animation); });
-  const offStop = sub.onAnimationStop(stop);
-  const offClear = sub.onClearAll(clear);
+  const offStart = sub.onAnimationStart(animation => {
+    if (animation?.id && resolveSoundPath(animation) && animation.soundVolume !== 0) {
+      wanted.set(animation.id, animation);
+      void play(animation);
+    }
+  });
+  const offStop = sub.onAnimationStop(id => { wanted.delete(id); stop(id); });
+  const offClear = sub.onClearAll(() => { wanted.clear(); clear(); });
   const offBoardChange = sub.onSelectedBoardChange?.(preloadBoardSounds);
   const preloadSelectedSounds = () => preloadBoardSounds(sub.getSelectedBoardId?.());
   const offConfigUpdate = sub.onBoardConfigChange?.(preloadSelectedSounds);
-  // The server may have been upgraded while this receiver stayed open.
-  const offDisconnect = sub.onDisconnect?.(() => buffers.clear());
-  const offConnect = sub.onConnect?.(preloadSelectedSounds);
+  const offDisconnect = sub.onDisconnect?.(() => {
+    disconnectedAt ??= Date.now();
+    buffers.clear();
+  });
+  const wake = () => {
+    try { void wakeOutput(getAudioOutput())?.catch(() => {}); } catch {}
+  };
+  const offConnect = sub.onConnect?.(() => {
+    const now = Date.now();
+    if (disconnectedAt !== undefined) {
+      // The hello snapshot has already reconciled active loops with the server.
+      const sounds = [...wanted.values()].filter(animation => animation.soundLoop !== false ||
+        (animation.sequenceCue && animation.startedAtEpochMs >= now) ||
+        (now - animation.startedAtEpochMs < 350 && !active.get(animation.id)?.stop));
+      if (now - disconnectedAt >= AUDIO_RECONNECT_RESET_MS || context?.state === "closed") resetOutput();
+      disconnectedAt = undefined;
+      wake();
+      for (const animation of sounds) void play(animation);
+    }
+    preloadSelectedSounds();
+  });
   // Kiosk Chromium can open the audio device while the output connects.
-  try { void wakeOutput(getAudioOutput())?.catch(() => {}); } catch {}
+  wake();
   preloadSelectedSounds();
 
   return {
@@ -239,14 +282,8 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       offConfigUpdate?.();
       offDisconnect?.();
       offConnect?.();
-      clear();
-      buffers.clear();
-      if (keepAlive) {
-        keepAlive.stop();
-        keepAlive.disconnect();
-        keepAlive = null;
-      }
-      if (context) void context.close().catch(() => {});
+      wanted.clear();
+      resetOutput();
       if (!liveSync) sub.stop?.();
     },
   };

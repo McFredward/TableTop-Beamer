@@ -5,6 +5,7 @@ set -euo pipefail
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/tt-beamer-output"
 profile_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chromium-tt-beamer-output"
 saved_origin_file="$data_dir/server"
+audio_binding_file="$data_dir/audio-route"
 launcher="$data_dir/setup-pi-output.sh"
 
 fail() {
@@ -40,25 +41,131 @@ use_pi_desktop() {
 }
 
 enable_hdmi() {
-  local display info
+  local info
+  hdmi_display=
   if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
     info=$(wlr-randr) || fail "Could not read the Pi’s Wayland display settings."
-    display=$(awk '/^HDMI-[A0-9-]+ / && !found {print $1; found=1}' <<<"$info")
-    if [[ -n $display ]]; then
-      wlr-randr --output "$display" --on --preferred || fail "Could not enable HDMI on the Pi."
+    hdmi_display=$(awk '/^HDMI-[A0-9-]+ / && !found {print $1; found=1}' <<<"$info")
+    if [[ -n $hdmi_display ]]; then
+      wlr-randr --output "$hdmi_display" --on --preferred || fail "Could not enable HDMI on the Pi."
     fi
   else
     info=$(xrandr --query) || fail "Could not read the Pi’s X11 display settings."
-    display=$(awk '$1 ~ /^HDMI-[0-9]+$/ && $2 == "connected" {
+    hdmi_display=$(awk '$1 ~ /^HDMI-([A-Z]-)?[0-9]+$/ && $2 == "connected" {
       if (!first) first = $1
+      if ($3 == "primary") primary = $1
       if ($0 ~ /[0-9]+x[0-9]+\+[0-9]+\+[0-9]+/ && !active) active = $1
-    } END {print (active ? active : first)}' <<<"$info")
-    if [[ -n $display ]]; then
-      xrandr --output "$display" --auto --primary || fail "Could not enable HDMI on the Pi."
+    } END {print (primary ? primary : active ? active : first)}' <<<"$info")
+    if [[ -n $hdmi_display ]]; then
+      xrandr --output "$hdmi_display" --auto --primary || fail "Could not enable HDMI on the Pi."
       xset s reset 2>/dev/null || true
     fi
   fi
-  printf 'Display: %s\n' "${display:-none}"
+  printf 'Display: %s\n' "${hdmi_display:-none}"
+}
+
+select_hdmi_sink() {
+  local backend=$1 card=$2 card_number=$3
+  if [[ $backend == pipewire ]]; then
+    timeout 2 pw-dump 2>/dev/null
+  else
+    timeout 2 pactl --format=json list sinks 2>/dev/null
+  fi | python3 -c '
+import json
+import re
+import sys
+
+backend, card, card_number = sys.argv[1:]
+card_name = re.compile(r"\bvc4-?hdmi-?" + re.escape(card.removeprefix("vc4hdmi")) + r"\b")
+try:
+    devices = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+
+matches = []
+for device in devices:
+    if backend == "pipewire":
+        props = (device.get("info") or {}).get("props", {})
+        if props.get("media.class") != "Audio/Sink":
+            continue
+        index, name = device["id"], props.get("node.name", "")
+    else:
+        props = device.get("properties", {})
+        index, name = device["index"], device.get("name", "")
+    alsa_card = str(props.get("api.alsa.pcm.card", props.get("alsa.card", "")))
+    names = " ".join(str(props.get(key, "")) for key in
+                     ("api.alsa.path", "api.alsa.card.name", "alsa.card_name", "alsa.long_card_name", "alsa.id"))
+    if not (card_name.search(names) or (card_number and alsa_card == card_number)):
+        continue
+    if re.fullmatch(r"[a-zA-Z0-9_.:-]+", name):
+        matches.append((not name.startswith("alsa_output."), index, name))
+if matches:
+    _, index, name = min(matches)
+    print(index, name)
+' "$backend" "$card" "$card_number"
+}
+
+prepare_hdmi_audio() {
+  local port card card_number selection id name volume attempt
+  audio_sink=
+  if [[ ! $hdmi_display =~ ^HDMI-([A-Z]-)?([1-9][0-9]*)$ ]]; then
+    printf 'Audio: no-display\n'
+    return
+  fi
+  port=${BASH_REMATCH[2]}
+  card="vc4hdmi$((port - 1))"
+  card_number=$(readlink "/proc/asound/$card" || true)
+  card_number=${card_number##*card}
+
+  if command -v wpctl >/dev/null && command -v pw-dump >/dev/null; then
+    selection=$(select_hdmi_sink pipewire "$card" "$card_number" || true)
+    if [[ -z $selection && -d /proc/asound/$card ]] && command -v pw-cli >/dev/null; then
+      # Some projectors have usable HDMI PCM but no WirePlumber device profile.
+      # Register the stereo adapter in the current audio session.
+      if timeout 2 pw-cli create-node adapter "{
+          factory.name = api.alsa.pcm.sink
+          node.name = ttb_hdmi_projector_$port
+          node.description = \"TT-Beamer HDMI $port\"
+          media.class = Audio/Sink
+          api.alsa.path = \"hdmi:CARD=$card,DEV=0\"
+          api.alsa.disable-mmap = true
+          audio.channels = 2
+          audio.position = [ FL FR ]
+          audio.rate = 48000
+          object.linger = true
+          priority.session = 1100
+        }" >/dev/null 2>&1; then
+        for attempt in 1 2 3; do
+          selection=$(select_hdmi_sink pipewire "$card" "$card_number" || true)
+          [[ -z $selection ]] || break
+          sleep 0.2
+        done
+      fi
+    fi
+    if read -r id name <<<"$selection" && [[ -n $name ]] &&
+        volume=$(wpctl get-volume "$id" 2>/dev/null) &&
+        wpctl set-default "$id" && wpctl set-mute "$id" 0; then
+      if [[ ! $volume =~ ^Volume:[[:space:]]+0([.]0+)?([[:space:]]|$) ]] || wpctl set-volume "$id" 75%; then
+        audio_sink=$name
+      fi
+    fi
+  fi
+  if [[ -z $audio_sink ]] && command -v pactl >/dev/null; then
+    selection=$(select_hdmi_sink pulse "$card" "$card_number" || true)
+    if read -r id name <<<"$selection" && [[ -n $name ]] &&
+        volume=$(pactl get-sink-volume "$name" 2>/dev/null) &&
+        pactl set-default-sink "$name" && pactl set-sink-mute "$name" 0; then
+      if [[ $volume =~ [[:space:]][1-9][0-9]*% ]] || pactl set-sink-volume "$name" 75%; then
+        audio_sink=$name
+      fi
+    fi
+  fi
+  if [[ -n $audio_sink ]]; then
+    export PULSE_SINK=$audio_sink
+    printf 'Audio: ready %s\n' "$audio_sink"
+  else
+    printf 'Audio: unavailable\n'
+  fi
 }
 
 camera_permission() {
@@ -86,15 +193,21 @@ PY
 
 if [[ ${1:-} == --paired && $# -eq 1 ]]; then
   read -r action remote_origin remote_token extra <<< "${SSH_ORIGINAL_COMMAND:-}"
-  [[ $action == tt-beamer-output && -n $remote_origin && -z $extra ]] || fail "Invalid paired launch request."
-  set -- --remote "$remote_origin" "$remote_token"
+  [[ -n $remote_origin && -z $extra ]] || fail "Invalid paired launch request."
+  case "$action" in
+    tt-beamer-output) set -- --remote "$remote_origin" "$remote_token" ;;
+    tt-beamer-output-refresh) set -- --refresh "$remote_origin" "$remote_token" ;;
+    *) fail "Invalid paired launch request." ;;
+  esac
 fi
 
+refresh=false
 if [[ ${1:-} == --start && $# -eq 1 ]]; then
   [[ -r $saved_origin_file ]] || fail "Set up this Pi from Pi output in the TT-Beamer dashboard first."
   origin=$(<"$saved_origin_file")
   mode=kiosk
-elif [[ ${1:-} == --remote && ( $# -eq 2 || $# -eq 3 ) ]]; then
+elif [[ ( ${1:-} == --remote || ${1:-} == --refresh ) && ( $# -eq 2 || $# -eq 3 ) ]]; then
+  [[ $1 != --refresh ]] || refresh=true
   origin=${2%/}
   token=${3:-}
   [[ -z $token || $token =~ ^[0-9a-f]{32}$ ]] || fail "The camera pairing code is invalid."
@@ -162,10 +275,12 @@ pair_camera() {
 
 if [[ $mode == remote ]]; then
   enable_hdmi
+  prepare_hdmi_audio
   printf 'Host: %s\n' "$(hostname -s)"
   if [[ -n $token ]]; then pair_camera; fi
-  if [[ -z $token && -n $profile_pid && $profile_command == *"--kiosk "*"$origin/output/"* &&
+  if [[ $refresh == false && -z $token && -n $profile_pid && $profile_command == *"--kiosk "*"$origin/output/"* &&
     $profile_command == *"--password-store=basic"* && $profile_command == *"--autoplay-policy=no-user-gesture-required"* ]] &&
+    { [[ -z $audio_sink ]] || grep -Fxq -- "$profile_pid $audio_sink" "$audio_binding_file" 2>/dev/null; } &&
     camera_permission check; then
     exit 0
   fi
@@ -189,10 +304,13 @@ if [[ $mode == remote ]]; then
   browser_pid=$!
   sleep 1
   kill -0 "$browser_pid" 2>/dev/null || fail "Chromium did not stay open on the Pi desktop."
+  printf '%s %s\n' "$browser_pid" "$audio_sink" > "$audio_binding_file"
   exit 0
 fi
 
 [[ -z $profile_pid ]] || fail "TT-Beamer Output is already open. Close its window to run setup again."
+enable_hdmi
+prepare_hdmi_audio
 if [[ $mode == kiosk ]]; then
   exec "$browser" "${browser_args[@]}" --kiosk "$origin/output/"
 fi

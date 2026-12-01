@@ -52,7 +52,8 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
     inspect: address => Promise.resolve(hosts[address]?.fingerprint),
     start: async request => {
       requests.push(request);
-      return { hostname: hosts[request.address].hostname, display: "HDMI-1", launchKey: "fixture-key" };
+      return { hostname: hosts[request.address].hostname, display: "HDMI-1", launchKey: "fixture-key",
+        audio: { status: "ready", sink: "alsa_output.hdmi-stereo" } };
     },
   });
   async function send(body) {
@@ -67,6 +68,7 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
   const { fingerprint } = await send({ action: "identify", address: first });
   const result = await send({ action: "start", address: first, username: "player", password: "fixture-password", fingerprint });
   assert.equal(result.autoStart, true);
+  assert.equal(result.audio.status, "ready");
   const saved = JSON.parse(await readFile(stateFile, "utf8"));
   assert.equal(saved.password, undefined);
   assert.equal(result.launchKey, undefined);
@@ -83,4 +85,12 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
   await send({ action: "start", address: moved, fingerprint });
   assert.equal(requests[1].privateKey, "fixture-key");
   assert.equal(requests[1].password, undefined);
+  const refreshed = await send({ action: "refresh", address: moved, fingerprint });
+  assert.equal(refreshed.audio.status, "ready");
+  assert.equal(requests[2].action, "refresh");
+  assert.equal(requests[2].privateKey, "fixture-key");
+  const denied = await pi({ action: "refresh", address: moved, fingerprint: hosts["192.168.3.40"].fingerprint },
+    "192.168.2.80", 4173);
+  assert.equal(denied.code, 400);
+  assert.equal(requests.length, 3);
 });

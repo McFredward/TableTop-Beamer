@@ -61,8 +61,10 @@ function bindPiOutput(dialog, trigger) {
   const username = document.getElementById("pi-output-user");
   const password = document.getElementById("pi-output-password");
   const submit = document.getElementById("pi-output-submit");
+  const refresh = document.getElementById("pi-output-refresh");
   const status = document.getElementById("pi-output-status");
   let selected;
+  let loginAction = "start";
   let busy = false;
 
   async function request(data, timeout = 6500) {
@@ -78,7 +80,7 @@ function bindPiOutput(dialog, trigger) {
   async function act(callback) {
     if (busy) return;
     busy = true;
-    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit];
+    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit, refresh];
     for (const control of controls) control.disabled = true;
     try { await callback(); }
     catch (error) {
@@ -91,29 +93,39 @@ function bindPiOutput(dialog, trigger) {
 
   function clearIdentity() {
     login.hidden = true;
+    refresh.hidden = true;
     password.value = "";
     selected = undefined;
   }
 
-  function showLogin(value, result) {
+  function showLogin(value, result, action = "start") {
     clearIdentity();
-    selected = { address: value, fingerprint: result.fingerprint };
+    selected = { ...result, address: value };
+    loginAction = action;
     username.value = result.username ?? "";
     identity.textContent = result.trusted ? `Raspberry Pi at ${value}` : `First connection to ${value} · ${result.fingerprint}`;
-    submit.textContent = result.trusted ? "Start fullscreen" : "Trust device and start fullscreen";
+    submit.textContent = action === "refresh" ? "Refresh browser"
+      : result.trusted ? "Start fullscreen" : "Trust device and start fullscreen";
     options.open = false;
     login.hidden = false;
     status.textContent = "";
     (result.username ? password : username).focus();
   }
 
-  async function launch(fields) {
-    status.textContent = "Starting fullscreen output on the Pi…";
-    const response = await request({ action: "start", ...fields }, 30000);
+  async function launch(action, fields) {
+    status.textContent = action === "refresh" ? "Refreshing the browser on the Pi…" : "Starting fullscreen output on the Pi…";
+    const response = await request({ action, ...fields }, 30000);
+    selected = { address: response.address, fingerprint: fields.fingerprint, trusted: true,
+      username: fields.username ?? selected?.username, autoStart: response.autoStart };
     login.hidden = true;
+    refresh.hidden = false;
     const name = response.hostname ? `${response.hostname} · ` : "";
-    status.textContent = response.display ? `${name}Fullscreen output running on ${response.display} · ${response.address}`
-      : "Fullscreen browser started. Turn on the projector and start the output again to enable HDMI.";
+    const output = action === "refresh" ? "Browser refreshed" : "Fullscreen output running";
+    const display = response.display ? ` on ${response.display} · ${response.address}`
+      : ". Turn on the projector and refresh the browser to enable HDMI.";
+    const audio = response.audio?.status === "ready" ? " · HDMI audio configured"
+      : response.audio?.status === "unavailable" ? " · No HDMI audio output found" : "";
+    status.textContent = name + output + display + audio;
   }
 
   async function identify(value, known) {
@@ -122,7 +134,7 @@ function bindPiOutput(dialog, trigger) {
     const result = known?.trusted ? known : await request({ action: "identify", address: value });
     if (result.autoStart) {
       try {
-        await launch({ address: value, fingerprint: result.fingerprint });
+        await launch("start", { address: value, fingerprint: result.fingerprint, username: result.username });
         return;
       } catch (error) {
         showLogin(value, result);
@@ -132,6 +144,21 @@ function bindPiOutput(dialog, trigger) {
     }
     showLogin(value, result);
   }
+
+  refresh.addEventListener("click", () => void act(async () => {
+    if (!selected) return;
+    const current = selected;
+    if (!current.autoStart) {
+      showLogin(current.address, current, "refresh");
+      return;
+    }
+    try {
+      await launch("refresh", { address: current.address, fingerprint: current.fingerprint });
+    } catch (error) {
+      showLogin(current.address, current, "refresh");
+      status.textContent = `${error.message} Sign in to refresh the browser.`;
+    }
+  }));
 
   let choices = [];
   async function search(reopen = false) {
@@ -158,8 +185,9 @@ function bindPiOutput(dialog, trigger) {
     if (otherDevices.length) groups.push(optionGroup("Other SSH devices", otherDevices));
     list.replaceChildren(...groups);
     discovered.hidden = !choices.length;
-    if (reopen && pis.length === 1 && pis[0].autoStart) {
-      await identify(pis[0].address, pis[0]);
+    const paired = pis.filter(item => item.autoStart);
+    if (reopen && paired.length === 1) {
+      await identify(paired[0].address, paired[0]);
     } else if (!choices.length) {
       options.open = true;
       status.textContent = "No Pi found. Check that SSH is enabled or enter its IPv4 address.";
@@ -212,7 +240,8 @@ function bindPiOutput(dialog, trigger) {
       return;
     }
     void act(async () => {
-      const pending = launch({ ...selected, username: user, password: password.value });
+      const pending = launch(loginAction, { address: selected.address, fingerprint: selected.fingerprint,
+        username: user, password: password.value });
       password.value = "";
       await pending;
     });
