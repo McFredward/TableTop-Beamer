@@ -358,6 +358,11 @@
             sound(style.soundKey, style.name + " sound", "Use default explosion sound");
           }
           sound("alternateImpactSound", "Alternate explosion sound");
+          sound("crackSound", "Sharp explosion accent");
+          number(group, "Explosions with a sharp accent", sequence.crackCount ?? 0, 0, 12, 1,
+            value => update("crackCount", value));
+          number(group, "Sharp accent volume", sequence.crackVolume ?? .8, 0, 1, .01,
+            value => update("crackVolume", value));
           sound("hullSound", "Hull breakup sound");
           number(group, "Hull volume", sequence.hullVolume ?? .34, 0, 1, .01, value => update("hullVolume", value));
           sound("breakupVoice", "Systems failure announcement");
@@ -370,6 +375,12 @@
           number(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
           roomChoices(group, "Explosion locations", sequence.explosionRoomIds ?? [],
             value => update("explosionRoomIds", value));
+          roomChoices(group, "Rooms with sparks", sequence.sparkRoomIds ?? [], value => update("sparkRoomIds", value));
+          roomChoices(group, "Corridors with sparks", sequence.sparkCorridorIds ?? [], value => update("sparkCorridorIds", value));
+          number(group, "Spark bursts", sequence.sparkBurstCount ?? 0, 0, 40, 1,
+            value => update("sparkBurstCount", value));
+          number(group, "Spark brightness", sequence.sparkIntensity ?? .8, 0, 1, .01,
+            value => update("sparkIntensity", value));
           roomChoices(group, "Rooms burning after the last wave", sequence.aftermathRoomIds ?? [],
             value => update("aftermathRoomIds", value));
           number(group, "Ignition window for remaining rooms (ms)", sequence.fireSpreadMs ?? 3000, 500, 8000, 50,
@@ -406,7 +417,7 @@
             value => update("lightFlickerAmount", value));
           number(group, "Hull pulse brightness", sequence.hullGlow ?? 0, 0, 1, .01,
             value => update("hullGlow", value));
-          number(group, "Hull pulses per second", sequence.hullPulseHz ?? 1.15, .2, 3, .05,
+          number(group, "Hull pulses per second", sequence.hullPulseHz ?? .50, .2, 3, .05,
             value => update("hullPulseHz", value));
           sound("introVoice", "Announcement before countdown");
           number(group, "Announcement before countdown (ms)", sequence.introDurationMs ?? 3200, 500, 8000, 50,

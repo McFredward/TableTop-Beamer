@@ -39,6 +39,25 @@ function presentationSettings(settings, seed) {
   };
 }
 
+function sparkBursts(settings, seed, durationMs) {
+  const rooms = ids(settings.sparkRoomIds);
+  const corridors = ids(settings.sparkCorridorIds);
+  const count = bounded(settings.sparkBurstCount, 0, 40, 0);
+  const span = (durationMs / 1000 - 1.6) / Math.max(1, count);
+  const locations = [rooms, corridors].filter(group => group.length);
+  if (!locations.length) return [];
+  return Array.from({ length: count }, (_, index) => {
+    const group = locations[index % locations.length];
+    const pick = hashUnit(seed, `spark-location/${index}`);
+    return {
+      roomId: group[Math.floor(pick * group.length)],
+      time: .78 + (index + .18 + .62 * hashUnit(seed, `spark-time/${index}`)) * span,
+      duration: .26 + .38 * hashUnit(seed, `spark-duration/${index}`),
+      seed: hashUnit(seed, `spark-draw/${index}`) * 1000,
+    };
+  });
+}
+
 export function makeEffectSequence(settings, asset, random = Math.random) {
   if (!settings || typeof settings !== "object") return null;
   const presentation = presentationSettings(settings, Math.floor(random() * 4294967296));
@@ -86,10 +105,25 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
         detonations.push(cue);
       }
     }
+    detonations.sort((a, b) => a.time - b.time);
+    const crackSound = soundPath(settings.crackSound);
+    const crackCount = bounded(settings.crackCount, 0, 12, 0);
+    const accented = crackSound ? Math.min(crackCount, count) : 0;
+    for (let index = 0; index < accented; index++) {
+      const start = Math.floor(index * count / accented);
+      const end = Math.floor((index + 1) * count / accented);
+      const pick = hashUnit(presentation.seed, `blast-crack/${index}`);
+      detonations[start + Math.floor(pick * (end - start))].crack = true;
+    }
+
     const breakupVoiceWindowMs = bounded(settings.breakupVoiceWindowMs, 800, 20000, 6400);
     return {
-      kind: asset, durationMs, detonations: detonations.sort((a, b) => a.time - b.time),
+      kind: asset, durationMs, detonations,
       ...presentation,
+      sparkBursts: sparkBursts(settings, presentation.seed, durationMs),
+      sparkIntensity: gain(settings.sparkIntensity, .8),
+      crackSound,
+      crackVolume: gain(settings.crackVolume, .8),
       explosionRoomIds: ids(settings.explosionRoomIds),
       aftermathRoomIds: ids(settings.aftermathRoomIds),
       fireSpreadMs: bounded(settings.fireSpreadMs, 500, Math.min(8000, durationMs - 1200),
@@ -143,7 +177,7 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       lightRoomIds: ids(settings.lightRoomIds),
       lightFlickerAmount: gain(settings.lightFlickerAmount, 0),
       hullGlow: gain(settings.hullGlow, 0),
-      hullPulseHz: numeric(settings.hullPulseHz, .2, 3, 1.15),
+      hullPulseHz: numeric(settings.hullPulseHz, .2, 3, .50),
       jumpVoiceWindowMs: bounded(settings.jumpVoiceWindowMs, 500, 7000, 2200),
       impactSound: soundPath(settings.impactSound),
       impactVolume: gain(settings.impactVolume, .56),
@@ -196,7 +230,7 @@ export function effectStartTime(sequence, now, requestedAt, soundEnabled) {
 export function effectSoundPaths(definition) {
   const sequence = definition?.sequence ?? definition?.effectSequence;
   return [definition?.soundAssetRef, sequence?.introVoice, sequence?.countdownVoice, sequence?.jumpVoice,
-    sequence?.impactSound, sequence?.alternateImpactSound, sequence?.hullSound, sequence?.breakupVoice,
+    sequence?.impactSound, sequence?.alternateImpactSound, sequence?.crackSound, sequence?.hullSound, sequence?.breakupVoice,
     ...detonationStyles.filter(style => style.soundKey)
       .map(style => sequence?.[style.soundKey] ?? sequence?.styleSounds?.[style.id])]
     .map(soundPath).filter(Boolean);
@@ -285,6 +319,10 @@ export function sequenceAudio(animation, now) {
         ? sequence.alternateImpactSound : sequence.impactSound);
       if (path) {
         result.push({ ...sound(`impact-${index}`, path, sequence.impactVolume * blast.gain,
+          blast.time * 1000, undefined, undefined, end), soundPlaybackRate: blast.soundRate, duckUntil });
+      }
+      if (blast.crack && sequence.crackSound && sequence.crackVolume > 0) {
+        result.push({ ...sound(`crack-${index}`, sequence.crackSound, sequence.crackVolume * (.65 + .35 * blast.gain),
           blast.time * 1000, undefined, undefined, end), soundPlaybackRate: blast.soundRate, duckUntil });
       }
     });

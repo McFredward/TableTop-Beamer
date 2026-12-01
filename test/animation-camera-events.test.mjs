@@ -311,6 +311,32 @@ test("detonations assign distinct styles and sounds while fire retains its own i
   assert.ok(shipFireStart(sequence, "untouched") < 22);
 });
 
+test("spark bursts alternate locations and sharp accents follow existing detonation times", () => {
+  const crackSound = "/resources/sounds/test-crack.mp3";
+  const settings = { durationMs: 12000, detonationCount: 8, impactSound: "/resources/sounds/test-blast.mp3" };
+  const enhanced = { ...settings, sparkRoomIds: ["room"], sparkCorridorIds: ["hall"],
+    sparkBurstCount: 6, crackSound, crackCount: 3, audioOffsetMs: 60 };
+  const baseline = makeEffectSequence(settings, "ship-breakup", () => .42);
+  const sequence = makeEffectSequence(enhanced, "ship-breakup", () => .42);
+  assert.deepEqual(makeEffectSequence(enhanced, "ship-breakup", () => .42), sequence);
+  assert.deepEqual(sequence.detonations.map(({ crack, ...hit }) => hit), baseline.detonations);
+  assert.deepEqual(sequence.sparkBursts.map(burst => burst.roomId), ["room", "hall", "room", "hall", "room", "hall"]);
+  assert.ok(sequence.sparkBursts.every((burst, index, list) =>
+    burst.time > (list[index - 1]?.time ?? 0) && burst.time + burst.duration < sequence.durationMs / 1000));
+  assert.deepEqual(baseline.sparkBursts, []);
+
+  const cues = sequenceAudio({ id: "finale", startedAtEpochMs: 30000, effectSequence: sequence }, 30000);
+  const accents = cues.filter(cue => cue.soundAssetRef === crackSound);
+  assert.equal(accents.length, 3);
+  for (const accent of accents) {
+    const index = Number(accent.id.split("-").at(-1));
+    const impact = cues.find(cue => cue.id === `finale:impact-${index}`);
+    assert.equal(accent.soundStartAtEpochMs, impact.soundStartAtEpochMs);
+    assert.equal(accent.soundEndAtEpochMs, 42060);
+  }
+  assert.ok(effectSoundPaths({ sequence: enhanced }).includes(crackSound));
+});
+
 test("the five-count jump and extended failure speech keep their configured timing on both boards", () => {
   for (const side of ["a", "b"]) {
     const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
@@ -324,6 +350,7 @@ test("the five-count jump and extended failure speech keep their configured timi
     assert.equal(jump.effectSequence.durationMs, 6600);
     assert.equal(jump.effectSequence.pulseDirection, -1);
     assert.ok(jump.effectSequence.hullGlow > 0);
+    assert.equal(jump.effectSequence.hullPulseHz, .5);
     assert.match(timeline.find(cue => cue.id.endsWith(":intro")).soundAssetRef, /jump-count-prefix/);
     const digits = timeline.filter(cue => cue.id.includes(":voice-"));
     assert.deepEqual(digits.map(cue => cue.soundOffsetSec), [5, 4, 3, 2, 1]);
@@ -339,6 +366,8 @@ test("the five-count jump and extended failure speech keep their configured timi
     assert.equal(warning.id, "self-destruct-explosion:breakup-voice");
     assert.equal(warning.soundDurationSec, 14.9);
     assert.match(warning.soundAssetRef, /voice-extended/);
+    assert.ok(blast.effectSequence.sparkBursts.length > 10);
+    assert.equal(blast.effectSequence.detonations.filter(hit => hit.crack).length, 6);
   }
 });
 

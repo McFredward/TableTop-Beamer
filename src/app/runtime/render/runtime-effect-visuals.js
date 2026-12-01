@@ -1642,7 +1642,6 @@
   }
 
   const saturate = value => Math.max(0, Math.min(1, value));
-  const cueSeed = n => ((n * 0.61803398875) % 1 + 1) % 1;
 
   // Legacy board exports without sequence settings keep their original cue.
   const shipDetonations = [
@@ -1675,39 +1674,81 @@
   }
 
   const blastProfiles = {
-    shockwave: { scale: 1.18, aspect: .82, flash: .55, ring: .92, fan: 1, sparks: 24,
+    shockwave: { scale: 1.18, aspect: .82, flash: .55, fan: 1, sparks: 22,
       core: "#fff8de", glow: "#ffd095", flare: "rgba(255,115,40,.76)", debris: "#ffd7a3" },
-    rupture: { scale: .90, aspect: .58, flash: .31, ring: 0, fan: .32, sparks: 35,
+    rupture: { scale: .90, aspect: .58, flash: .31, fan: .44, sparks: 29,
       core: "#fff1d2", glow: "#f9a958", flare: "rgba(221,62,20,.75)", debris: "#fcc079" },
-    electrical: { scale: .48, aspect: .87, flash: .16, ring: 0, fan: .82, sparks: 16,
+    electrical: { scale: .48, aspect: .87, flash: .16, fan: .82, sparks: 20,
       core: "#f4fcff", glow: "#cbebff", flare: "rgba(87,161,255,.82)", debris: "#d8efff" },
-    cascade: { scale: .94, aspect: .73, flash: .34, ring: .28, fan: .88, sparks: 27,
+    cascade: { scale: .94, aspect: .73, flash: .34, fan: .88, sparks: 25,
       core: "#fff3d3", glow: "#fba851", flare: "rgba(243,69,18,.84)", debris: "#ffc784" },
   };
 
-  function drawBlastBloom(c, x, y, radius, profile, opacity) {
-    const bloom = c.createRadialGradient(x, y, 0, x, y, radius);
-    bloom.addColorStop(0, profile.core);
-    bloom.addColorStop(.19, profile.glow);
-    bloom.addColorStop(.48, profile.flare);
-    bloom.addColorStop(1, "transparent");
+  const blastSprites = new Map();
+
+  function drawBlastBloom(c, x, y, radius, profile, opacity, hot = true) {
+    const color = hot ? profile.core : profile.flare;
+    if (!blastSprites.has(color)) {
+      const sprite = document.createElement("canvas");
+      sprite.width = sprite.height = 96;
+      const g = sprite.getContext("2d");
+      const bloom = g.createRadialGradient(48, 48, 0, 48, 48, 48);
+      bloom.addColorStop(0, color);
+      bloom.addColorStop(.24, hot ? profile.glow : color);
+      bloom.addColorStop(.58, hot ? profile.flare : color.replace(/,[.\d]+\)$/, ",.24)"));
+      bloom.addColorStop(1, "transparent");
+      g.fillStyle = bloom;
+      g.fillRect(0, 0, 96, 96);
+      blastSprites.set(color, sprite);
+    }
     c.globalAlpha = saturate(opacity);
-    c.fillStyle = bloom;
-    c.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    c.drawImage(blastSprites.get(color), x - radius, y - radius, radius * 2, radius * 2);
+  }
+
+  function drawEmberSpray(c, progress, radius, strength, count, seed, fan, color, size) {
+    c.fillStyle = color;
+    c.globalAlpha = saturate(strength);
+    c.beginPath();
+    for (let i = 0; i < count; i++) {
+      const grain = seed + i * 87.37;
+      const age = (progress - .15 * heatHash01(grain)) / (.27 + .73 * heatHash01(grain + 21));
+      if (age <= 0 || age >= 1) continue;
+      const angle = (heatHash01(grain + 1) - .5) * fan * 2 * Math.PI;
+      const travel = radius * (.26 + .85 * heatHash01(grain + 2)) * (1 - (1 - age) ** 2);
+      const x = Math.cos(angle) * travel;
+      const y = Math.sin(angle) * travel + radius * age ** 2 * .18;
+      const ember = size * (.55 + .8 * heatHash01(grain + 3)) * (1 - age * .78);
+      c.moveTo(x + ember, y);
+      c.arc(x, y, ember, 0, 2 * Math.PI);
+    }
+    c.fill();
   }
 
   function drawDetonation(c, cue, elapsed, diameter, alpha, density, profile) {
     const duration = cue.duration ?? 1.1;
     const progress = elapsed / duration;
     const spread = Math.sqrt(progress);
-    const radius = diameter * cue.strength * profile.scale * (cue.size ?? 1) * (.04 + .22 * spread);
+    const radius = diameter * cue.strength * profile.scale * (cue.size ?? 1) * (.05 + .21 * spread);
     const strength = alpha * (cue.brightness ?? 1);
+    const seed = cue.time * 173.7;
     c.save();
     c.translate(cue.px, cue.py);
     c.rotate(cue.rotation ?? 0);
     c.scale(1, profile.aspect);
     c.globalCompositeOperation = "lighter";
-    drawBlastBloom(c, 0, 0, radius, profile, strength * Math.exp(-progress * 5.8) * .93);
+    drawBlastBloom(c, 0, 0, radius * .77, profile, strength * Math.exp(-progress * 8));
+    // Turbulent lobes spread and cool at different rates, so the blast has a diffuse edge.
+    for (let i = 0; i < 7; i++) {
+      const lobe = seed + i * 31.7;
+      const time = progress - heatHash01(lobe) * .07;
+      if (time < 0) continue;
+      const angle = (heatHash01(lobe + 1) - .5) * profile.fan * 2 * Math.PI;
+      const travel = radius * Math.sqrt(time) * (.28 + 1.14 * heatHash01(lobe + 2));
+      const size = radius * (.36 + .42 * heatHash01(lobe + 3)) * (.76 + .45 * time);
+      const heat = Math.exp(-time * (2.9 + 2.8 * heatHash01(lobe + 4)));
+      drawBlastBloom(c, Math.cos(angle) * travel, Math.sin(angle) * travel - radius * time * .24,
+        size, profile, strength * heat * (.20 + .36 * heatHash01(lobe + 5)), i % 3 === 0);
+    }
     if (cue.style === "cascade") {
       for (const [delay, direction] of [[.14, -1], [.28, 1]]) {
         const local = (elapsed - delay / (cue.soundRate ?? 1)) / duration;
@@ -1718,42 +1759,36 @@
       }
     }
 
-    if (profile.ring > 0) {
-      c.globalAlpha = saturate(strength * (1 - spread) * profile.ring);
-      c.strokeStyle = profile.glow;
-      c.lineWidth = Math.max(1.1, diameter * (.008 - .006 * spread));
-      c.beginPath();
-      c.arc(0, 0, radius * .97, 0, Math.PI * 2);
-      c.stroke();
-    }
-
-    const count = Math.max(7, Math.round(profile.sparks * density));
-    const seed = cue.time * 17;
-    const electrical = cue.style === "electrical";
-    const chatter = electrical ? .38 + .62 * Math.sin(elapsed * 53 + seed) ** 2 : 1;
-    c.globalAlpha = saturate(strength * (1 - progress) * .85 * chatter);
-    c.strokeStyle = profile.debris;
-    c.lineWidth = Math.max(1, diameter * (electrical ? .0016 : .0024));
-    c.beginPath();
-    for (let i = 0; i < count; i++) {
-      const bearing = cueSeed(seed + i * 31) - .5;
-      const angle = (bearing * profile.fan + (profile.fan < .5 && i % 4 === 0 ? .5 : 0)) * 2 * Math.PI;
-      const flight = radius * (.39 + .88 * cueSeed(seed + i * 7));
-      const dx = Math.cos(angle) * flight;
-      const dy = Math.sin(angle) * flight;
-      const fall = diameter * elapsed ** 2 * .043;
-      if (electrical && i % 3 === 0) {
-        c.moveTo(dx * .16, dy * .16);
-        c.lineTo(dx * .4 - dy * .14, dy * .4 + dx * .14);
-        c.lineTo(dx * .7 + dy * .09, dy * .67 - dx * .09);
-        c.lineTo(dx, dy);
-      } else {
-        c.moveTo(dx * .85, dy * .85 + fall);
-        c.lineTo(dx, dy + fall);
-      }
-    }
-    c.stroke();
+    drawEmberSpray(c, progress, radius * 1.32, strength * (1 - progress),
+      Math.round(profile.sparks * density), seed, profile.fan, profile.debris, diameter * .0032);
     c.restore();
+  }
+
+  function drawLocalSparks(c, bursts, age, brightness, density, intensity) {
+    for (const { room, seed, time, duration } of bursts) {
+      const progress = (age - time) / duration;
+      if (!room || progress < 0 || progress >= 1) continue;
+      const length = Math.min(Math.max(room.width, room.height) * .47, Math.min(room.width, room.height) * 1.22);
+      const bearing = heatHash01(seed + 12);
+      const narrow = Math.max(room.width, room.height) > Math.min(room.width, room.height) * 2.2;
+      const heading = narrow
+        ? (room.height > room.width ? Math.PI / 2 : 0) + (bearing > .5 ? Math.PI : 0) + (bearing - .5) * .8
+        : bearing * 2 * Math.PI;
+      c.save();
+      if (ctx.clipToPolygon(room.polygon)) {
+        c.translate(room.centerX - Math.cos(heading) * length * .35,
+          room.centerY - Math.sin(heading) * length * .35);
+        c.rotate(heading);
+        c.globalCompositeOperation = "lighter";
+        const strength = brightness * intensity * (1 - progress);
+        drawBlastBloom(c, 0, 0, length * .22, blastProfiles.shockwave, strength * Math.exp(-progress * 16));
+        drawEmberSpray(c, progress, length, strength, Math.round(14 * density),
+          seed, .30, "#ffcb81", Math.max(1.4, length * .049));
+        drawEmberSpray(c, progress, length * .77, strength, Math.round(6 * density),
+          seed + 500, .22, "#fff3d5", Math.max(1.1, length * .031));
+      }
+      c.restore();
+    }
   }
 
   let powerLampSprite;
@@ -1818,10 +1853,13 @@
         shipScene.x === x && shipScene.y === y && shipScene.width === width && shipScene.height === height) return shipScene;
     const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
     const aftermathIds = sequence?.aftermathRoomIds ?? [];
+    const sparkBursts = sequence?.sparkBursts ?? [];
+    const sparkIds = new Set(sparkBursts.map(burst => burst.roomId));
     const isTarget = room => sequence ? sequence.explosionRoomIds.includes(room.id) : /^\d{3}$/.test(room.name);
-    const metrics = rooms.filter(room => isTarget(room) || aftermathIds.includes(room.id))
+    const metrics = rooms.filter(room => isTarget(room) || aftermathIds.includes(room.id) || sparkIds.has(room.id))
       .map(room => ({ ...ctx.getRoomRenderMetrics(room, boardId), id: room.id, target: isTarget(room) }))
       .filter(room => room.polygon.length >= 3);
+    const byId = new Map(metrics.map(room => [room.id, room]));
     const cues = planShipDetonations(detonations, x, y, width, height, metrics.filter(room => room.target));
     const roomBurns = new Map();
     for (const cue of cues) {
@@ -1834,6 +1872,7 @@
       }
     }
     shipScene = { sequence, tick, boardId, x, y, width, height, cues, roomBurns,
+      sparks: sparkBursts.map(burst => ({ ...burst, room: byId.get(burst.roomId) })),
       aftermath: aftermathIds.map(id => roomBurns.get(id)).filter(Boolean) };
     return shipScene;
   }
@@ -1859,7 +1898,7 @@
         aftermathIds.includes(id) ? fx.powerLevel(sequence, age * 1000, id) : 0);
     }
     const detonations = sequence?.detonations ?? shipDetonations;
-    if (age < detonations[0].time) return;
+    if (age < Math.min(detonations[0].time, sequence?.sparkBursts?.[0]?.time ?? Infinity)) return;
     const scene = getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height);
     const afterLastWave = sequence && age >= sequence.durationMs / 1000 && scene.aftermath.length;
     const visibleFires = afterLastWave ? scene.aftermath : scene.roomBurns.values();
@@ -1875,33 +1914,115 @@
       c.fillRect(left, top, width, height);
       drawDetonation(c, cue, elapsed, diameter, baseAlpha, density, profile);
     }
+    if (sequence?.sparkIntensity > 0) drawLocalSparks(c, scene.sparks, age, baseAlpha, density, sequence.sparkIntensity);
   }
+
+  let hullGlowSprite;
 
   function drawHyperspaceHull(c, age, region, boardId, intensity, pulseHz) {
     const { left, top, width, height } = region;
     const polygons = boardId ? ctx.getPlayAreaClipPolygons(boardId)
       : [[[left, top], [left + width, top], [left + width, top + height], [left, top + height]]];
     if (!polygons.length) return;
-    const pulse = ((1 + Math.cos(age * 2 * Math.PI * pulseHz)) * .5) ** 2;
-    const energy = intensity * (.27 + .73 * pulse);
-    const thickness = Math.max(2, Math.min(width, height) * .013);
-    c.save();
-    c.globalCompositeOperation = "lighter";
-    c.lineJoin = "round";
-    c.beginPath();
-    for (const polygon of polygons) {
-      c.moveTo(...polygon[0]);
-      for (let i = 1; i < polygon.length; i++) c.lineTo(...polygon[i]);
-      c.closePath();
+    const feather = Math.min(width, height) * .055;
+    const key = JSON.stringify([c.canvas.width, c.canvas.height, feather, polygons]);
+    if (hullGlowSprite?.key !== key) {
+      const sprite = document.createElement("canvas");
+      sprite.width = Math.ceil(c.canvas.width / 2);
+      sprite.height = Math.ceil(c.canvas.height / 2);
+      const glow = sprite.getContext("2d");
+      glow.scale(sprite.width / c.canvas.width, sprite.height / c.canvas.height);
+      glow.lineJoin = "round";
+      glow.beginPath();
+      for (const polygon of polygons) {
+        glow.moveTo(...polygon[0]);
+        for (let i = 1; i < polygon.length; i++) glow.lineTo(...polygon[i]);
+        glow.closePath();
+      }
+      // Feather only when the mapped outline changes, then pulse the cached glow.
+      for (let i = 12; i >= 1; i--) {
+        glow.strokeStyle = i > 5 ? "#286eff" : "#62b5ff";
+        glow.globalAlpha = .025 + (1 - i / 12) * .15;
+        glow.lineWidth = feather * i / 6;
+        glow.stroke();
+      }
+      hullGlowSprite = { key, sprite };
     }
-    c.strokeStyle = "#144aff";
-    c.lineWidth = thickness * 3;
-    c.globalAlpha = saturate(energy * .55);
-    c.stroke();
-    c.strokeStyle = "#4da7ff";
-    c.lineWidth = thickness;
-    c.globalAlpha = saturate(energy);
-    c.stroke();
+    const pulse = .5 + .5 * Math.cos(age * 2 * Math.PI * pulseHz);
+    c.save();
+    c.globalCompositeOperation = "screen";
+    c.globalAlpha = saturate(intensity * (.38 + .62 * pulse));
+    c.drawImage(hullGlowSprite.sprite, 0, 0, c.canvas.width, c.canvas.height);
+    c.restore();
+  }
+
+  const hyperspaceParticles = Array.from({ length: 108 }, (_, i) => {
+    const seed = i * 117.3;
+    return {
+      layer: i % 3,
+      speed: .57 + .94 * heatHash01(seed + 1),
+      launch: .68 * heatHash01(seed + 2) ** 1.75,
+      lane: heatHash01(seed + 3),
+      phase: 2 * Math.PI * heatHash01(seed + 4),
+      drift: .007 + .021 * heatHash01(seed + 5),
+      radius: .72 + 1.3 * heatHash01(seed + 6) ** 2,
+      tail: heatHash01(seed + 7) ** 2,
+    };
+  });
+  let particleSprites;
+
+  function drawHyperspaceParticles(c, age, buildup, charge, cruiseSpeed, start, span, top, height, density, energy) {
+    if (!particleSprites) {
+      particleSprites = ["#9ccfff", "#def2ff"].map(color => {
+        const sprite = document.createElement("canvas");
+        sprite.width = sprite.height = 32;
+        const g = sprite.getContext("2d");
+        const glow = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+        glow.addColorStop(0, color);
+        glow.addColorStop(.24, color);
+        glow.addColorStop(.48, "rgba(91,170,255,.38)");
+        glow.addColorStop(1, "transparent");
+        g.fillStyle = glow;
+        g.fillRect(0, 0, 32, 32);
+        return sprite;
+      });
+    }
+    const jumpAge = Math.max(0, age - buildup);
+    const drive = buildup * (.053 * charge + .18 * charge ** 4)
+      + .26 * (1 - Math.exp(-jumpAge * 4)) + jumpAge * cruiseSpeed;
+    const stretch = .105 * saturate((charge - .43) / .57) ** 2;
+    const count = Math.min(hyperspaceParticles.length, Math.max(18, Math.round(108 * density)));
+    c.save();
+    c.globalCompositeOperation = "screen";
+    for (let i = 0; i < count; i++) {
+      const grain = hyperspaceParticles[i];
+      const distance = drive * grain.speed - grain.launch;
+      if (distance < 0) continue;
+      // The entire tail clears the far edge before the particle re-enters.
+      const head = distance % 1.21 - .015;
+      const tail = stretch * grain.tail * grain.speed;
+      if (head > 1.014 + tail) continue;
+      const x = start + span * head;
+      const curve = grain.phase + head * 4.7;
+      const y = top + height * (grain.lane + Math.sin(curve) * grain.drift);
+      const size = Math.max(1.15, height * .00355) * grain.radius;
+      const light = energy * (.44 + .24 * grain.layer) * (.79 + .21 * Math.cos(age * 3 + grain.phase));
+      if (tail > .005) {
+        const tailX = x - span * tail;
+        const tailY = top + height * (grain.lane + Math.sin(curve - tail * 4.7) * grain.drift);
+        c.globalAlpha = light * .37;
+        c.fillStyle = "#7bb9ff";
+        c.beginPath();
+        c.moveTo(tailX, tailY);
+        c.quadraticCurveTo((tailX + x) / 2, (tailY + y) / 2 + size * .5, x, y + size * .77);
+        c.lineTo(x, y - size * .77);
+        c.quadraticCurveTo((tailX + x) / 2, (tailY + y) / 2 - size * .5, tailX, tailY);
+        c.fill();
+      }
+      c.globalAlpha = light;
+      const radius = size * 2.25;
+      c.drawImage(particleSprites[grain.layer === 0 ? 0 : 1], x - radius, y - radius, radius * 2, radius * 2);
+    }
     c.restore();
   }
 
@@ -1936,29 +2057,8 @@
       c.restore();
     }
 
-    const count = Math.max(18, Math.round(100 * density));
-    const stretch = .019 + .34 * charge ** 3;
-    const drive = .32 * charge + buildup * (.064 * charge + .21 * charge ** 4)
-      + .72 * saturate(jumpAge / .46) + Math.max(0, jumpAge) * (sequence?.cruiseSpeed ?? 2.2);
-    for (let layer = 0; layer < 3; layer++) {
-      c.strokeStyle = ["#6eacff", "#9dcbff", "#d0ebff"][layer];
-      c.lineWidth = Math.max(1, height * (.0011 + .0007 * layer));
-      c.globalAlpha = base * wake * flicker * (.32 + charge * .56) * (.48 + .20 * layer);
-      c.beginPath();
-      for (let i = layer; i < count; i += 3) {
-        const speed = .56 + cueSeed(i * 7 + 13) * .68;
-        const distance = drive * speed - cueSeed(i + 11) * .72;
-        if (distance < 0) continue;
-        // Wrap beyond the hull so each streak enters from the upstream edge.
-        const head = (distance % 1) * 1.59 - .035;
-        const tail = head - stretch * (.42 + speed * .68);
-        const lane = top + height * cueSeed(i * 9 + 1);
-        const drift = Math.sin(age * 2.8 + i * 1.12) * height * .0034;
-        c.moveTo(startEdge + directionWidth * tail, lane);
-        c.lineTo(startEdge + directionWidth * head, lane + drift);
-      }
-      c.stroke();
-    }
+    drawHyperspaceParticles(c, age, buildup, charge, sequence?.cruiseSpeed ?? 2.2, startEdge, directionWidth,
+      top, height, density, base * wake * flicker * (.56 + .44 * charge));
 
     if (jumpAge >= 0 && jumpAge < .34) {
       c.globalAlpha = base * .49 * Math.exp(-jumpAge * 13);
@@ -1989,7 +2089,7 @@
     }
     if (sequence?.hullGlow > 0) {
       drawHyperspaceHull(c, age, { left, top, width, height }, boardId,
-        base * sequence.hullGlow * (.54 + charge * .46), sequence.hullPulseHz ?? 1.15);
+        base * sequence.hullGlow * (.54 + charge * .46), sequence.hullPulseHz ?? .50);
     }
     if (sequence?.showCountdown && age >= (sequence.countdownStartMs ?? 0) / 1000 && jumpAge < .55) {
       const step = Math.max(0, Math.ceil(-jumpAge));
