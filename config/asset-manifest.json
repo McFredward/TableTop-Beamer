@@ -221,6 +221,16 @@
       "hash": "5acf28a22d6c",
       "size": 85151,
       "mtime": "2026-12-01T09:53:15.935Z"
+    },
+    "/resources/sounds/nemesis-jump-count-prefix-de.mp3": {
+      "hash": "f3233b97789a",
+      "size": 24849,
+      "mtime": "2026-12-01T10:23:16.422Z"
+    },
+    "/resources/sounds/nemesis-breakup-voice-extended-de.mp3": {
+      "hash": "f6bd741e195a",
+      "size": 313731,
+      "mtime": "2026-12-01T10:23:16.650Z"
     }
   }
 }

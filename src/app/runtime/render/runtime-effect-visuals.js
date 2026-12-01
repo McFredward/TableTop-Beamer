@@ -1877,6 +1877,34 @@
     }
   }
 
+  function drawHyperspaceHull(c, age, region, boardId, intensity, pulseHz) {
+    const { left, top, width, height } = region;
+    const polygons = boardId ? ctx.getPlayAreaClipPolygons(boardId)
+      : [[[left, top], [left + width, top], [left + width, top + height], [left, top + height]]];
+    if (!polygons.length) return;
+    const pulse = ((1 + Math.cos(age * 2 * Math.PI * pulseHz)) * .5) ** 2;
+    const energy = intensity * (.27 + .73 * pulse);
+    const thickness = Math.max(2, Math.min(width, height) * .013);
+    c.save();
+    c.globalCompositeOperation = "lighter";
+    c.lineJoin = "round";
+    c.beginPath();
+    for (const polygon of polygons) {
+      c.moveTo(...polygon[0]);
+      for (let i = 1; i < polygon.length; i++) c.lineTo(...polygon[i]);
+      c.closePath();
+    }
+    c.strokeStyle = "#144aff";
+    c.lineWidth = thickness * 3;
+    c.globalAlpha = saturate(energy * .55);
+    c.stroke();
+    c.strokeStyle = "#4da7ff";
+    c.lineWidth = thickness;
+    c.globalAlpha = saturate(energy);
+    c.stroke();
+    c.restore();
+  }
+
   function drawHyperspace(c, age, x, y, width, height, brightness, density, boardId, sequence) {
     const left = x - width / 2;
     const top = y - height / 2;
@@ -1886,13 +1914,14 @@
     const decay = Math.exp(-Math.max(0, jumpAge) * 1.6);
     const wake = sequence ? .65 + .35 * decay : decay;
     const base = c.globalAlpha * brightness;
-    const focus = x + width * .19 * (1 - charge * .65);
-    const radius = Math.max(width, height) * .63;
-    const light = c.createRadialGradient(focus, y, 0, focus, y, radius);
-    light.addColorStop(0, "rgba(192,233,255,.8)");
-    light.addColorStop(.18, "rgba(47,130,238,.46)");
-    light.addColorStop(.56, "rgba(25,62,171,.24)");
-    light.addColorStop(1, "rgba(8,21,80,0)");
+    const direction = sequence?.pulseDirection ?? 1;
+    const startEdge = direction < 0 ? left : left + width;
+    const directionWidth = -direction * width;
+    const light = c.createLinearGradient(startEdge, y, startEdge + directionWidth, y);
+    light.addColorStop(0, "rgba(127,203,255,.60)");
+    light.addColorStop(.23, "rgba(62,133,244,.42)");
+    light.addColorStop(.68, "rgba(29,78,194,.28)");
+    light.addColorStop(1, "rgba(16,39,132,.18)");
     const flicker = !sequence || sequence.powerFlicker
       ? 1 - (.12 + charge * .32) * Math.max(0, Math.sin(age * 20.1) * Math.sin(age * 32.7))
       : 1;
@@ -1907,25 +1936,26 @@
       c.restore();
     }
 
-    const count = Math.max(18, Math.round(82 * density));
-    const stretch = .013 + .36 * charge ** 4;
+    const count = Math.max(18, Math.round(100 * density));
+    const stretch = .019 + .34 * charge ** 3;
     const drive = .32 * charge + buildup * (.064 * charge + .21 * charge ** 4)
       + .72 * saturate(jumpAge / .46) + Math.max(0, jumpAge) * (sequence?.cruiseSpeed ?? 2.2);
-    c.strokeStyle = "#c5e1ff";
-    c.lineWidth = Math.max(1, height * .0031);
     for (let layer = 0; layer < 3; layer++) {
-      c.globalAlpha = base * wake * flicker * (.4 + charge * .5) * (.44 + .24 * layer);
+      c.strokeStyle = ["#6eacff", "#9dcbff", "#d0ebff"][layer];
+      c.lineWidth = Math.max(1, height * (.0011 + .0007 * layer));
+      c.globalAlpha = base * wake * flicker * (.32 + charge * .56) * (.48 + .20 * layer);
       c.beginPath();
       for (let i = layer; i < count; i += 3) {
-        const speed = .47 + cueSeed(i * 7 + 13) * .72;
-        const distance = (cueSeed(i + 11) + drive * speed) % 1;
-        const angle = cueSeed(i * 9 + 1) * Math.PI * 2;
-        const dx = Math.cos(angle) * width * 1.08;
-        const dy = Math.sin(angle) * height * .98;
-        const end = distance ** 2;
-        const start = end * (1 - stretch * speed * saturate(distance * 6));
-        c.moveTo(focus + dx * start, y + dy * start);
-        c.lineTo(focus + dx * end + 1, y + dy * end);
+        const speed = .56 + cueSeed(i * 7 + 13) * .68;
+        const distance = drive * speed - cueSeed(i + 11) * .72;
+        if (distance < 0) continue;
+        // Wrap beyond the hull so each streak enters from the upstream edge.
+        const head = (distance % 1) * 1.59 - .035;
+        const tail = head - stretch * (.42 + speed * .68);
+        const lane = top + height * cueSeed(i * 9 + 1);
+        const drift = Math.sin(age * 2.8 + i * 1.12) * height * .0034;
+        c.moveTo(startEdge + directionWidth * tail, lane);
+        c.lineTo(startEdge + directionWidth * head, lane + drift);
       }
       c.stroke();
     }
@@ -1935,7 +1965,6 @@
       c.fillStyle = "#e7f6ff";
       c.fillRect(left, top, width, height);
     }
-    const direction = sequence?.pulseDirection ?? 1;
     const travelSeconds = sequence?.jumpPulseTravelSec ?? .77;
     const pulses = [
       { time: buildup, strength: .9, direction, travelSeconds },
@@ -1958,6 +1987,10 @@
       c.fillStyle = front;
       c.fillRect(Math.min(leadingEdge, trailingEdge), top, width * .32, height);
     }
+    if (sequence?.hullGlow > 0) {
+      drawHyperspaceHull(c, age, { left, top, width, height }, boardId,
+        base * sequence.hullGlow * (.54 + charge * .46), sequence.hullPulseHz ?? 1.15);
+    }
     if (sequence?.showCountdown && age >= (sequence.countdownStartMs ?? 0) / 1000 && jumpAge < .55) {
       const step = Math.max(0, Math.ceil(-jumpAge));
       const phase = saturate(step + jumpAge);
@@ -1966,7 +1999,7 @@
       c.font = `700 ${Math.round(Math.min(width, height) * .17)}px monospace`;
       c.textAlign = "center";
       c.textBaseline = "middle";
-      c.fillText(String(step), focus, y);
+      c.fillText(String(step), x, y);
     }
   }
 

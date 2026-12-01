@@ -361,8 +361,10 @@
           sound("hullSound", "Hull breakup sound");
           number(group, "Hull volume", sequence.hullVolume ?? .34, 0, 1, .01, value => update("hullVolume", value));
           sound("breakupVoice", "Systems failure announcement");
-          number(group, "Announcement window (ms)", sequence.breakupVoiceWindowMs ?? 6400, 800, 10000, 50,
+          number(group, "Announcement window (ms)", sequence.breakupVoiceWindowMs ?? 6400, 800, 20000, 50,
             value => update("breakupVoiceWindowMs", value));
+          number(group, "Announcement mix window (ms)", sequence.breakupMixMs ?? sequence.breakupVoiceWindowMs ?? 6400,
+            0, 20000, 50, value => update("breakupMixMs", value));
           number(group, "Voice volume", sequence.voiceVolume ?? .9, 0, 1, .01, value => update("voiceVolume", value));
           number(group, "Number of explosions", sequence.detonationCount ?? 16, 1, 36, 1, value => update("detonationCount", value));
           number(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
@@ -402,6 +404,10 @@
             value => update("lightRoomIds", value));
           number(group, "Room and corridor flicker intensity", sequence.lightFlickerAmount ?? 0, 0, 1, .01,
             value => update("lightFlickerAmount", value));
+          number(group, "Hull pulse brightness", sequence.hullGlow ?? 0, 0, 1, .01,
+            value => update("hullGlow", value));
+          number(group, "Hull pulses per second", sequence.hullPulseHz ?? 1.15, .2, 3, .05,
+            value => update("hullPulseHz", value));
           sound("introVoice", "Announcement before countdown");
           number(group, "Announcement before countdown (ms)", sequence.introDurationMs ?? 3200, 500, 8000, 50,
             value => update("introDurationMs", value));

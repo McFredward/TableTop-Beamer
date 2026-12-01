@@ -14,3 +14,5 @@ The linked recordings are available under [CC0 1.0](https://creativecommons.org/
 | `nemesis-explosion-cascade.mp3` | Several staggered hits from both firework recordings, followed by metal impact and creaks. |
 
 `nemesis-jump-intro-voice-de.mp3`, `nemesis-jump-voice-de.mp3` and `nemesis-breakup-voice-de.mp3` use the existing TT-Beamer Nemesis voice reference with VoxCPM2. The breakup announcement has an original digital breakup edit.
+
+`nemesis-jump-count-prefix-de.mp3` and `nemesis-breakup-voice-extended-de.mp3` use the same voice reference. The extended breakup mix adds interrupted recovery instructions and gradually degraded speech.

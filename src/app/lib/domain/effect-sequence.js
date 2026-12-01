@@ -86,6 +86,7 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
         detonations.push(cue);
       }
     }
+    const breakupVoiceWindowMs = bounded(settings.breakupVoiceWindowMs, 800, 20000, 6400);
     return {
       kind: asset, durationMs, detonations: detonations.sort((a, b) => a.time - b.time),
       ...presentation,
@@ -101,7 +102,8 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       hullSound: soundPath(settings.hullSound),
       hullVolume: gain(settings.hullVolume, .34),
       breakupVoice: soundPath(settings.breakupVoice),
-      breakupVoiceWindowMs: bounded(settings.breakupVoiceWindowMs, 800, 10000, 6400),
+      breakupVoiceWindowMs,
+      breakupMixMs: bounded(settings.breakupMixMs, 0, breakupVoiceWindowMs, breakupVoiceWindowMs),
       voiceVolume: gain(settings.voiceVolume, .9),
       impactVolume: gain(settings.impactVolume, .5),
       keepAlarm: settings.keepAlarm === true,
@@ -140,6 +142,8 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       voiceVolume: gain(settings.voiceVolume, .75),
       lightRoomIds: ids(settings.lightRoomIds),
       lightFlickerAmount: gain(settings.lightFlickerAmount, 0),
+      hullGlow: gain(settings.hullGlow, 0),
+      hullPulseHz: numeric(settings.hullPulseHz, .2, 3, 1.15),
       jumpVoiceWindowMs: bounded(settings.jumpVoiceWindowMs, 500, 7000, 2200),
       impactSound: soundPath(settings.impactSound),
       impactVolume: gain(settings.impactVolume, .56),
@@ -260,8 +264,9 @@ export function sequenceAudio(animation, now) {
   const result = [];
   if (sequence.kind === "ship-breakup") {
     const end = base + sequence.durationMs;
-    const duckUntil = sequence.breakupVoice && sequence.voiceVolume > 0
-      ? base + audioOffsetMs + sequence.breakupVoiceWindowMs : undefined;
+    const breakupMixMs = sequence.breakupMixMs ?? sequence.breakupVoiceWindowMs;
+    const duckUntil = sequence.breakupVoice && sequence.voiceVolume > 0 && breakupMixMs > 0
+      ? base + audioOffsetMs + breakupMixMs : undefined;
     if (sequence.keepAlarm || now < end + audioOffsetMs) {
       result.push({ ...mainAlarm(end), duckUntil });
     }

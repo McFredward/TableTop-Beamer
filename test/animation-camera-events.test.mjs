@@ -311,6 +311,37 @@ test("detonations assign distinct styles and sounds while fire retains its own i
   assert.ok(shipFireStart(sequence, "untouched") < 22);
 });
 
+test("the five-count jump and extended failure speech keep their configured timing on both boards", () => {
+  for (const side of ["a", "b"]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const wrap = (id, asset) => {
+      const def = board.insideFx.animations.find(item => item.id === id);
+      return { id, startedAtEpochMs: 20000, soundAssetRef: def.soundAssetRef,
+        effectSequence: makeEffectSequence(def.sequence, asset, () => .5) };
+    };
+    const jump = wrap("hyperspace-jump", "hyperspace-jump");
+    const timeline = sequenceAudio(jump, 20000);
+    assert.equal(jump.effectSequence.durationMs, 6600);
+    assert.equal(jump.effectSequence.pulseDirection, -1);
+    assert.ok(jump.effectSequence.hullGlow > 0);
+    assert.match(timeline.find(cue => cue.id.endsWith(":intro")).soundAssetRef, /jump-count-prefix/);
+    const digits = timeline.filter(cue => cue.id.includes(":voice-"));
+    assert.deepEqual(digits.map(cue => cue.soundOffsetSec), [5, 4, 3, 2, 1]);
+    assert.equal(digits[0].soundStartAtEpochMs, 21660);
+    assert.equal(timeline.at(-1).soundStartAtEpochMs, 26660);
+    assert.ok(cruisePulses(jump.effectSequence, 20).every(pulse => pulse.direction === -1));
+
+    const blast = wrap("self-destruct-explosion", "ship-breakup");
+    const [alarm, , warning] = sequenceAudio(blast, 20000);
+    assert.match(alarm.soundAssetRef, /warning-alarm/);
+    assert.equal(alarm.duckUntil, 26860);
+    assert.equal(alarm.soundEndAtEpochMs, 42060);
+    assert.equal(warning.id, "self-destruct-explosion:breakup-voice");
+    assert.equal(warning.soundDurationSec, 14.9);
+    assert.match(warning.soundAssetRef, /voice-extended/);
+  }
+});
+
 test("the render client preserves the future start of a delayed camera event", () => {
   const window = {};
   const source = readFileSync(new URL("../src/app/runtime/live-sync/runtime-live-sync-helpers.js", import.meta.url), "utf8");

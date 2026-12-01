@@ -6712,9 +6712,10 @@
             "electricalSound": "/resources/sounds/nemesis-explosion-electrical.mp3",
             "cascadeSound": "/resources/sounds/nemesis-explosion-cascade.mp3",
             "fireSpreadMs": 3700,
-            "breakupVoice": "/resources/sounds/nemesis-breakup-voice-de.mp3",
-            "breakupVoiceWindowMs": 6800,
-            "voiceVolume": 0.97
+            "breakupVoice": "/resources/sounds/nemesis-breakup-voice-extended-de.mp3",
+            "breakupVoiceWindowMs": 14900,
+            "voiceVolume": 0.97,
+            "breakupMixMs": 6800
           }
         },
         {
@@ -6823,9 +6824,10 @@
             "electricalSound": "/resources/sounds/nemesis-explosion-electrical.mp3",
             "cascadeSound": "/resources/sounds/nemesis-explosion-cascade.mp3",
             "fireSpreadMs": 3700,
-            "breakupVoice": "/resources/sounds/nemesis-breakup-voice-de.mp3",
-            "breakupVoiceWindowMs": 6800,
-            "voiceVolume": 0.97
+            "breakupVoice": "/resources/sounds/nemesis-breakup-voice-extended-de.mp3",
+            "breakupVoiceWindowMs": 14900,
+            "voiceVolume": 0.97,
+            "breakupMixMs": 6800
           }
         },
         {
@@ -6866,7 +6868,7 @@
             "suppressOthers": true
           },
           "sequence": {
-            "countdownSeconds": 10,
+            "countdownSeconds": 5,
             "showCountdown": false,
             "countdownVoice": "/resources/sounds/nemesis-finales-ship-voice-de.mp3",
             "voiceVolume": 0.82,
@@ -6886,11 +6888,11 @@
             "powerFlicker": true,
             "audioLeadMs": 1250,
             "audioOffsetMs": 60,
-            "pulseDirection": "right-to-left",
+            "pulseDirection": "left-to-right",
             "earlyTravelMs": 920,
             "lateTravelMs": 250,
-            "introVoice": "/resources/sounds/nemesis-jump-intro-voice-de.mp3",
-            "introDurationMs": 2600,
+            "introVoice": "/resources/sounds/nemesis-jump-count-prefix-de.mp3",
+            "introDurationMs": 1600,
             "jumpVoice": "/resources/sounds/nemesis-jump-voice-de.mp3",
             "jumpVoiceWindowMs": 2200,
             "lightFlickerAmount": 0.78,
@@ -6945,7 +6947,9 @@
               "room-68",
               "room-69",
               "room-70"
-            ]
+            ],
+            "hullGlow": 0.88,
+            "hullPulseHz": 1.15
           }
         }
       ],
