@@ -6631,7 +6631,30 @@
                 "className": "malfunction",
                 "minConfidence": 0.83,
                 "minCount": 9
-              },
+              }
+            ],
+            "exclusiveGroup": "ship-finale",
+            "priority": 2
+          }
+        },
+        {
+          "id": "self-destruct-explosion",
+          "name": "Self-Destruct Explosion",
+          "assetType": "coded",
+          "assetRef": "ship-breakup",
+          "opacity": 0.9,
+          "intensity": 1,
+          "speed": 1,
+          "soundAssetRef": "/resources/sounds/nemesis-schiffszerstoerung-de.mp3",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "play-once-disappear",
+          "fadeEnabled": true,
+          "fadeDurationMs": 700,
+          "cameraEvent": {
+            "mode": "track-entry",
+            "durationMs": 9000,
+            "conditions": [
               {
                 "kind": "track",
                 "track": "self-destruct",
@@ -6639,7 +6662,7 @@
               }
             ],
             "exclusiveGroup": "ship-finale",
-            "priority": 2
+            "priority": 3
           }
         },
         {
@@ -6657,7 +6680,7 @@
           "fadeEnabled": true,
           "fadeDurationMs": 650,
           "cameraEvent": {
-            "mode": "once",
+            "mode": "track-entry",
             "logic": "all",
             "frames": 4,
             "stableMs": 1800,
@@ -7235,6 +7258,56 @@
                 "minConfidence": 0.37
               }
             ]
+          }
+        },
+        {
+          "id": "self-destruct-fire",
+          "name": "Self-Destruct Fire",
+          "assetType": "gif",
+          "assetRef": "/resources/animations/fire.gif",
+          "stretchToPolygon": true,
+          "opacity": 0.9,
+          "intensity": 0.8,
+          "speed": 1,
+          "soundAssetRef": "none",
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 800,
+          "cameraEvent": {
+            "mode": "track-hold",
+            "delayMs": 9000,
+            "conditions": [
+              {
+                "kind": "track",
+                "track": "self-destruct",
+                "value": 0
+              }
+            ],
+            "roomIds": [
+              "a-01",
+              "a-02",
+              "a-03",
+              "a-04",
+              "a-05",
+              "a-06",
+              "a-07",
+              "a-08",
+              "a-09",
+              "a-10",
+              "a-11",
+              "a-12",
+              "a-13",
+              "a-14",
+              "a-15",
+              "a-16",
+              "special-cockpit",
+              "special-cryoschlaf",
+              "room-54",
+              "room-68",
+              "room-69",
+              "room-70"
+            ],
+            "replacesAnimationId": "feuer"
           }
         }
       ]

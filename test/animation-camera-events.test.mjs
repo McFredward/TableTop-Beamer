@@ -102,7 +102,7 @@ test("both Nemesis sides export matching final events, default pod rooms and per
   for (const side of ["a", "b"]) {
     const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
     const rules = cameraAnimationEvents(board);
-    assert.equal(rules.length, 5);
+    assert.equal(rules.length, 7);
     const standby = board.roomFx.animations.find(item => item.id === "pod-standby");
     const pods = rules.find(item => item.definition.id === "pod-emergency").rule;
     assert.deepEqual(pods.roomIds, standby.defaultRoomIds);
@@ -114,15 +114,51 @@ test("both Nemesis sides export matching final events, default pod rooms and per
     assert.deepEqual(events.observeTracks([
       { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "confirmed", value: 2 },
     ], "10000-1-1"), []);
-    const [explosion] = events.observeTracks([
+    const [aftermath, explosion] = events.observeTracks([
       { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "confirmed", value: 0 },
     ], "10500-1-2");
-    assert.equal(explosion.animationId, "ship-destruction");
+    assert.equal(explosion.animationId, "self-destruct-explosion");
+    assert.equal(aftermath.animationId, "self-destruct-fire");
+    const fire = rules.find(item => item.definition.id === aftermath.animationId).rule;
+    assert.equal(fire.delayMs, rules.find(item => item.definition.id === explosion.animationId).rule.durationMs);
+    assert.deepEqual(fire.roomIds, board.roomCatalog
+      .filter(room => /^(\d{3}|TC(?:-\d+)?)$/.test(room.name)).map(room => room.id));
     const [jump] = events.observeTracks([
       { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "inactive", value: null },
     ], "11000-1-3");
     assert.equal(jump.animationId, "hyperspace-jump");
   }
+});
+
+test("track effects repeat after a confirmed move away, including after the observer reconnects", () => {
+  const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-a.json", import.meta.url)));
+  const round = (value, status = "confirmed") => ({ kind: "round", status, value });
+  const destruct = (value, status = "confirmed") => ({ kind: "self-destruct", status, value });
+  const off = destruct(null, "inactive");
+  let events = createCameraEventBindings(board, zones);
+  let time = 10_000;
+  const read = (...readings) => {
+    const actions = events.observeTracks(readings, `${time += 550}-1-1`);
+    actions.forEach(action => events.acknowledge(action, true));
+    return actions.map(action => [action.animationId, action.action]);
+  };
+  assert.deepEqual(read(round(0), off), [["hyperspace-jump", "start"]]);
+  assert.deepEqual(read(round(0), off), []);
+  assert.deepEqual(read(round(1, "checking"), off), []);
+  assert.deepEqual(read(round(0), off), []);
+  assert.deepEqual(read(round(1), off), [["hyperspace-jump", "stop"]]);
+  assert.deepEqual(read(round(0), off), [["hyperspace-jump", "start"]]);
+  assert.deepEqual(read(round(1), off), [["hyperspace-jump", "stop"]]);
+  const destructEffects = ["self-destruct-fire", "self-destruct-explosion"];
+  assert.deepEqual(read(round(1), destruct(0)), destructEffects.map(id => [id, "start"]));
+  events = createCameraEventBindings(board, zones, destructEffects.map((id, i) => ({
+    scope: i === 0 ? "room" : "inside", animationId: id, roomId: null,
+  })));
+  assert.deepEqual(read(round(1), destruct(0)), []);
+  assert.deepEqual(read(round(1), destruct(1, "checking")), []);
+  assert.deepEqual(read(round(1), destruct(1)), destructEffects.map(id => [id, "stop"]));
+  assert.deepEqual(read(round(1), destruct(0)), destructEffects.map(id => [id, "start"]));
+  assert.deepEqual(read(round(1), off), destructEffects.map(id => [id, "stop"]));
 });
 
 test("the model count rule uses stable distinct boxes and the configured threshold", () => {

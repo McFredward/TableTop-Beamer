@@ -6,6 +6,10 @@ const freshMs = 8000;
 const identifier = value => typeof value === "string" && /^[\w.-]{1,80}$/.test(value);
 const bounded = (value, min, max, fallback) => Number.isInteger(value) ? Math.min(max, Math.max(min, value)) : fallback;
 
+export function isTrackEvent(mode) {
+  return mode === "track-entry" || mode === "track-hold";
+}
+
 export function normalizeCameraEvent(input, scope) {
   if (!input || !Array.isArray(input.conditions) || input.conditions.length < 1 || input.conditions.length > 8) return null;
   const conditions = input.conditions.map(entry => {
@@ -31,22 +35,27 @@ export function normalizeCameraEvent(input, scope) {
     return entry.kind === "presence" ? { kind: entry.kind, ...model, className: entry.className } : null;
   });
   if (conditions.some(entry => !entry)) return null;
-  const mode = input.mode === "while" ? "while" : "once";
+  const mode = ["while", "track-entry", "track-hold"].includes(input.mode) ? input.mode : "once";
+  const trackEvent = isTrackEvent(mode);
+  const oneShot = mode === "once" || mode === "track-entry";
   const roomIds = scope === "room" && Array.isArray(input.roomIds)
     ? [...new Set(input.roomIds.filter(identifier))].slice(0, 64) : [];
   if (mode === "while" && (conditions.length !== 1 || conditions[0].kind !== "presence" || scope !== "room" || roomIds.length)) return null;
-  if (mode === "once" && scope === "room" && !roomIds.length) return null;
+  if (mode !== "while" && scope === "room" && !roomIds.length) return null;
   if (mode === "once" && conditions.some(entry => entry.kind === "presence")) return null;
+  if (trackEvent && conditions.some(entry => entry.kind !== "track")) return null;
+  if (mode === "track-hold" && (scope !== "room" || conditions.length !== 1)) return null;
   return {
     conditions, mode, roomIds,
-    logic: input.logic === "any" ? "any" : "all",
+    logic: mode === "once" && input.logic === "any" ? "any" : "all",
     frames: bounded(input.frames, 2, 20, 4),
     stableMs: bounded(input.stableMs, 0, 10000, 1400),
     windowMs: bounded(input.windowMs, 1000, 30000, 7000),
-    durationMs: mode === "once" && Number.isInteger(input.durationMs) ? bounded(input.durationMs, 1000, 60000, 6000) : null,
-    delayMs: mode === "once" && scope === "room" ? bounded(input.delayMs, 0, 60000, 0) : 0,
+    durationMs: mode === "track-entry" || (mode === "once" && Number.isInteger(input.durationMs))
+      ? bounded(input.durationMs, 1000, 60000, 6000) : null,
+    delayMs: mode !== "while" && scope === "room" ? bounded(input.delayMs, 0, 60000, 0) : 0,
     ...(scope === "room" && identifier(input.replacesAnimationId) && { replacesAnimationId: input.replacesAnimationId }),
-    ...(mode === "once" && identifier(input.exclusiveGroup) && {
+    ...(oneShot && identifier(input.exclusiveGroup) && {
       exclusiveGroup: input.exclusiveGroup, priority: bounded(input.priority, 0, 99, 0),
     }),
   };
@@ -249,6 +258,13 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
       ];
     }
     const matches = state => state.value === true && time - state.time <= freshMs;
+    if (isTrackEvent(entry.rule.mode)) {
+      const [primary] = entry.states;
+      if (entry.active.has(null)) {
+        return primary.value === false && time === primary.time ? [output("stop", null)] : [];
+      }
+      if (primary.time !== time || primary.value !== true) return [];
+    }
     const ready = entry.rule.logic === "all" ? entry.states.every(matches) : entry.states.some(matches);
     return ready ? [output("start", null)] : [];
   }
@@ -275,7 +291,8 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
         for (const state of entry.states) {
           if (state.condition.kind !== "track") continue;
           const reading = readings.find(item => item.kind === state.condition.track);
-          state.value = ["confirmed", "inactive"].includes(reading?.status) && reading.value === state.condition.value;
+          state.value = ["confirmed", "inactive"].includes(reading?.status)
+            ? reading.value === state.condition.value : null;
           state.time = time;
           updated = true;
         }

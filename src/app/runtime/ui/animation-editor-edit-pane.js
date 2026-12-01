@@ -290,12 +290,13 @@
         ...(rule && { cameraTrigger: null }) });
     }
 
-    const modes = [["", "Off"], ["once", "Once per game"]];
-    if (scope === "room") modes.push(["while", "While an object is in the room"]);
+    const modes = [["", "Off"], ["once", "Once per game"], ["track-entry", "Each time a track reaches a value"]];
+    if (scope === "room") modes.push(["while", "While an object is in the room"], ["track-hold", "While a track holds a value"]);
     choose(card, "Trigger", modes, rule?.mode, mode => {
       const initial = mode === "while" ? { kind: "presence", modelId: "", className: "", minConfidence: .8 }
         : { kind: "track", track: "round", value: 0 };
-      rule = mode ? { mode, conditions: [initial], logic: "all", roomIds: [], durationMs: mode === "once" ? 6000 : null,
+      const durationMs = mode === "once" || mode === "track-entry" ? 6000 : null;
+      rule = mode ? { mode, conditions: [initial], logic: "all", roomIds: [], durationMs,
         frames: 4, stableMs: 1400, windowMs: 7000 } : null;
       save();
       drawRules();
@@ -310,15 +311,18 @@
       rules.replaceChildren();
       if (!rule) return;
       const settings = update => { Object.assign(rule, update); save(); };
+      const oneShot = rule.mode === "once" || rule.mode === "track-entry";
       if (rule.mode === "once") {
         choose(rules, "Match", [["all", "All conditions"], ["any", "Any condition"]], rule.logic,
           logic => settings({ logic }));
+      }
+      if (scope === "room" && rule.mode !== "while") {
+        roomChoices(rules, "Target rooms", rule.roomIds ?? [], roomIds => settings({ roomIds }));
+        number(rules, "Start delay (ms)", rule.delayMs ?? 0, 0, 60000, 100, delayMs => settings({ delayMs }));
+      }
+      if (oneShot) {
         number(rules, "Duration (ms)", rule.durationMs, 1000, 60000, 100, durationMs => settings({ durationMs }),
-          "Until cleared");
-        if (scope === "room") {
-          roomChoices(rules, "Target rooms", rule.roomIds ?? [], roomIds => settings({ roomIds }));
-          number(rules, "Start delay (ms)", rule.delayMs ?? 0, 0, 60000, 100, delayMs => settings({ delayMs }));
-        }
+          rule.mode === "once" ? "Until cleared" : "6000");
         const group = document.createElement("input");
         group.type = "text";
         group.maxLength = 80;
@@ -362,7 +366,8 @@
           });
         }
         if (condition.kind === "track") {
-          choose(wrapper, "Track", [["round", "Round"], ["self-destruct", "Self-destruct"]], condition.track, track => {
+          const label = rule.mode === "track-entry" ? index === 0 ? "Trigger and reset track" : "Required track" : "Track";
+          choose(wrapper, label, [["round", "Round"], ["self-destruct", "Self-destruct"]], condition.track, track => {
             update({ track, value: 0 });
             drawRules();
           });
@@ -412,7 +417,7 @@
           wrapper.append(remove);
         }
       });
-      if (rule.mode === "once" && rule.conditions.length < 8) {
+      if (oneShot && rule.conditions.length < 8) {
         const add = document.createElement("button");
         add.type = "button";
         add.textContent = "Add condition";
