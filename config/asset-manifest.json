@@ -143,9 +143,9 @@
       "mtime": "2026-12-01T07:59:04.266Z"
     },
     "/resources/sounds/nemesis-finales-countdown-de.mp3": {
-      "hash": "b47a4f396132",
-      "size": 81164,
-      "mtime": "2026-12-01T07:59:04.455Z"
+      "hash": "c87acc7da111",
+      "size": 111068,
+      "mtime": "2026-12-01T11:42:31.633Z"
     },
     "/resources/sounds/nemesis-finales-jump-impact.mp3": {
       "hash": "4fc2f452f9cf",
@@ -163,9 +163,9 @@
       "mtime": "2026-12-01T08:29:46.187Z"
     },
     "/resources/sounds/nemesis-finales-ship-voice-de.mp3": {
-      "hash": "e6545fa20a83",
-      "size": 120210,
-      "mtime": "2026-12-01T08:29:46.209Z"
+      "hash": "94563d2a5153",
+      "size": 134730,
+      "mtime": "2026-12-01T11:42:31.634Z"
     },
     "/resources/sounds/nemesis-explosion-recorded.mp3": {
       "hash": "579ba16637ba",
@@ -198,14 +198,14 @@
       "mtime": "2026-12-01T09:20:26.637Z"
     },
     "/resources/sounds/nemesis-jump-intro-voice-de.mp3": {
-      "hash": "f1a7d8909967",
-      "size": 44633,
-      "mtime": "2026-12-01T09:53:15.511Z"
+      "hash": "ed43e774b13b",
+      "size": 45737,
+      "mtime": "2026-12-01T11:42:31.634Z"
     },
     "/resources/sounds/nemesis-jump-voice-de.mp3": {
-      "hash": "0382562b4faf",
-      "size": 34566,
-      "mtime": "2026-12-01T09:57:45.620Z"
+      "hash": "a2900d612356",
+      "size": 35070,
+      "mtime": "2026-12-01T11:42:31.634Z"
     },
     "/resources/sounds/nemesis-breakup-voice-de.mp3": {
       "hash": "04c4d4578d67",
@@ -228,9 +228,9 @@
       "mtime": "2026-12-01T09:53:15.935Z"
     },
     "/resources/sounds/nemesis-jump-count-prefix-de.mp3": {
-      "hash": "f3233b97789a",
-      "size": 24849,
-      "mtime": "2026-12-01T10:23:16.422Z"
+      "hash": "5952c1cc0656",
+      "size": 24921,
+      "mtime": "2026-12-01T11:42:31.634Z"
     },
     "/resources/sounds/nemesis-breakup-voice-extended-de.mp3": {
       "hash": "f6bd741e195a",
@@ -238,14 +238,14 @@
       "mtime": "2026-12-01T10:23:16.650Z"
     },
     "/resources/sounds/nemesis-breakup-voice-en.mp3": {
-      "hash": "e24995acd78b",
-      "size": 111404,
-      "mtime": "2026-12-01T11:30:27.251Z"
+      "hash": "62365c0106a9",
+      "size": 112345,
+      "mtime": "2026-12-01T11:42:31.632Z"
     },
     "/resources/sounds/nemesis-breakup-voice-extended-en.mp3": {
-      "hash": "e82d8f221fdd",
-      "size": 203381,
-      "mtime": "2026-12-01T11:30:27.256Z"
+      "hash": "de1a72aad2ee",
+      "size": 243106,
+      "mtime": "2026-12-01T11:42:31.632Z"
     },
     "/resources/sounds/nemesis-dekompression-en.mp3": {
       "hash": "9c0d82966de4",
@@ -323,14 +323,14 @@
       "mtime": "2026-12-01T11:30:27.287Z"
     },
     "/resources/sounds/nemesis-finales-countdown-en.mp3": {
-      "hash": "ce51fd01c5d0",
-      "size": 102300,
-      "mtime": "2026-12-01T11:30:27.292Z"
+      "hash": "958893de22d4",
+      "size": 114996,
+      "mtime": "2026-12-01T11:42:31.633Z"
     },
     "/resources/sounds/nemesis-finales-ship-voice-en.mp3": {
-      "hash": "77bc9d4e97d8",
-      "size": 102301,
-      "mtime": "2026-12-01T11:30:27.296Z"
+      "hash": "dc2934e29b78",
+      "size": 114997,
+      "mtime": "2026-12-01T11:42:31.634Z"
     },
     "/resources/sounds/nemesis-hyperraumsprung-1-de.mp3": {
       "hash": "018781b99894",
@@ -373,19 +373,19 @@
       "mtime": "2026-12-01T11:30:27.312Z"
     },
     "/resources/sounds/nemesis-jump-count-prefix-en.mp3": {
-      "hash": "342c568cae10",
-      "size": 21378,
-      "mtime": "2026-12-01T11:30:27.315Z"
+      "hash": "f3ac7d2bffb0",
+      "size": 24354,
+      "mtime": "2026-12-01T11:42:31.634Z"
     },
     "/resources/sounds/nemesis-jump-intro-voice-en.mp3": {
-      "hash": "ab8e7c971689",
-      "size": 24713,
-      "mtime": "2026-12-01T11:30:27.318Z"
+      "hash": "50022b503cf2",
+      "size": 28505,
+      "mtime": "2026-12-01T11:42:31.634Z"
     },
     "/resources/sounds/nemesis-jump-voice-en.mp3": {
-      "hash": "789c2f0b0609",
-      "size": 30107,
-      "mtime": "2026-12-01T11:30:27.321Z"
+      "hash": "02f3271d9f90",
+      "size": 34883,
+      "mtime": "2026-12-01T11:42:31.634Z"
     },
     "/resources/sounds/nemesis-kryoschlaf-freigegeben-en.mp3": {
       "hash": "f0b735f842a9",

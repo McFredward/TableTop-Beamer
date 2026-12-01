@@ -341,6 +341,17 @@ test("one missed counter reading does not break confirmation or later removal", 
   assert.equal(observe([four]).effects[0].active, false);
 });
 
+test("a first reading at zero confirms even without a legacy effect assigned to the track", () => {
+  const observer = createGameObserver({ ...layout, effects: {}, cryo: undefined });
+  const objects = [item("track-marker", 369 / 1600, 0.9514)];
+  const observe = n => observer.observe({
+    frameId: `${1795718100000 + n * 350}-1-${n}`,
+    classes: ["track-marker"], coverage: [0, 0, 1, 1], objects,
+  });
+  assert.equal(observe(1).tracks[0].status, "checking");
+  assert.deepEqual(observe(2), { effects: [], tracks: [{ kind: "self-destruct", value: 0, status: "confirmed" }] });
+});
+
 test("a readable empty self-destruct track switches off the alarm and ignores the starting symbol", () => {
   const observer = createGameObserver(layout);
   let i = 0;

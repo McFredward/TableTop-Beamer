@@ -8120,7 +8120,7 @@
             "fadeWindowMs": 6500,
             "roomFadeMs": 1700,
             "powerFlicker": true,
-            "audioLeadMs": 1250,
+            "audioLeadMs": 750,
             "audioOffsetMs": 60,
             "alternateImpactSound": "/resources/sounds/nemesis-explosion-sharp.mp3",
             "hullSound": "/resources/sounds/nemesis-hull-breakup-recorded.mp3",

@@ -281,6 +281,15 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
   }
 
   return {
+    syncTrackTargets(targets) {
+      for (const entry of entries) {
+        if (!isTrackEvent(entry.rule.mode) || entry.pending.has(null)) continue;
+        const active = targets.some(target => target.scope === entry.scope &&
+          target.animationId === entry.definition.id && target.roomId === null);
+        if (active) entry.active.add(null);
+        else entry.active.delete(null);
+      }
+    },
     observeModel(modelId, frame) {
       const time = Number(frame.frameId.split("-")[0]);
       return entries.flatMap(entry => {

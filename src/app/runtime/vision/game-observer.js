@@ -325,7 +325,7 @@ export function createGameObserver(layout, {
     for (const kind of ["round", "self-destruct"]) {
       const zone = kind === "round" ? layout.cryo : { id: null, name: "Ship interior" };
       const slots = layout.slots.filter(slot => slot.track === kind);
-      if (!slots.length || !zone || !layout.effects[kind]) continue;
+      if (!slots.length) continue;
       const matching = [];
       for (const object of frame.objects) {
         if (object.kind !== "track-marker" || object.confidence < detectionThreshold || !frame.classes.includes(object.kind)) continue;
@@ -358,10 +358,12 @@ export function createGameObserver(layout, {
         reading.value = value;
         reading.initialized = true;
         reading.status = empty ? "inactive" : "confirmed";
-        const state = stateFor(kind, { kind, zone });
-        state.active = !empty && matching[0].enabled;
-        state.status = "confirmed";
-        state.confirmed = true;
+        if (zone && layout.effects[kind]) {
+          const state = stateFor(kind, { kind, zone });
+          state.active = !empty && matching[0].enabled;
+          state.status = "confirmed";
+          state.confirmed = true;
+        }
       }
     }
     const result = view();

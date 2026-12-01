@@ -164,6 +164,28 @@ test("track effects repeat after a confirmed move away, including after the obse
   assert.deepEqual(read(round(0), destruct(0)), [["self-destruct-explosion", "start"], ["hyperspace-jump", "stop"]]);
 });
 
+test("the first confirmed zero starts self-destruct and an outdated target does not block a retry", () => {
+  for (const side of ["a", "b"]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const target = { scope: "inside", animationId: "self-destruct-explosion", roomId: null };
+    const start = { ...target, action: "start", event: true };
+    const events = createCameraEventBindings(board, zones);
+    const read = (sequence, status = "confirmed") => events.observeTracks([
+      { kind: "self-destruct", status, value: 0 },
+    ], `${10000 + sequence * 250}-1-${sequence}`);
+    assert.deepEqual(read(1, "checking"), []);
+    assert.deepEqual(read(2), [start]);
+    events.acknowledge(start, true);
+    events.syncTrackTargets([target]);
+    assert.deepEqual(read(3), []);
+
+    events.syncTrackTargets([]);
+    assert.deepEqual(read(4), [start]);
+    events.acknowledge(start, false);
+    assert.deepEqual(read(5), [start]);
+  }
+});
+
 test("the model count rule uses stable distinct boxes and the configured threshold", () => {
   const effect = definition("destruction", { kind: "count", modelId: "nemesis",
     className: "fire", minCount: 9, minConfidence: .9 });

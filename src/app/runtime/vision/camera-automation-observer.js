@@ -70,6 +70,37 @@ export async function runCameraAutomation() {
     })]);
   }
 
+  function observeModels(current, lease, signal, generation) {
+    if (current.modelBatch || !current.modelIds.length) return;
+    // Keep polling the native rails while frame verification waits on the model.
+    current.modelBatch = Promise.allSettled(current.modelIds.map(async modelId => {
+      const model = await readBoardObjects(signal, modelId);
+      const [time, modelGeneration] = model?.frameId.split("-") ?? [];
+      if (setup !== current || modelGeneration !== generation || Number(time) < lease.since ||
+          current.last.get(modelId) === model.frameId) return;
+
+      const reading = await checkCameraReading(model, current, signal);
+      if (setup !== current) return;
+      current.last.set(modelId, model.frameId);
+      current.lastModelResultAt = performance.now();
+      const { actions } = current.bindings.observe(modelId, reading);
+      const detectedEvents = current.events.observeModel(modelId, reading);
+      await Promise.all([sendEvents(current.events, detectedEvents, lease, model.frameId, modelId), ...actions.map(async action => {
+        try {
+          const result = await post("/api/camera/animation", { ...action, boardId: lease.boardId, token: lease.token,
+            frameId: model.frameId, modelId });
+          if (result.headers.get("X-Camera-Reading-Expired")) current.bindings.retry(modelId, action);
+          if (!result.ok && result.status !== 409) throw new Error(`Camera animation returned ${result.status}`);
+        } catch (error) {
+          current.bindings.retry(modelId, action);
+          throw error;
+        }
+      })]);
+    })).then(reports => {
+      current.modelError = reports.every(report => report.status === "rejected");
+    }).finally(() => { current.modelBatch = null; });
+  }
+
   async function observe() {
     const response = await heartbeat();
     if (response.status === 204) {
@@ -129,39 +160,14 @@ export async function runCameraAutomation() {
       }
     }
 
-    const modelReports = setup.modelIds.map(async modelId => {
-      const model = await readBoardObjects(signal, modelId);
-      const [time, modelGeneration] = model?.frameId.split("-") ?? [];
-      if (modelGeneration !== generation || Number(time) < lease.since) return false;
-      if (setup.last.get(modelId) === model.frameId) return true;
-
-      const reading = await checkCameraReading(model, setup, signal);
-      setup.last.set(modelId, model.frameId);
-      setup.lastModelResultAt = performance.now();
-      const { actions } = setup.bindings.observe(modelId, reading);
-      const detectedEvents = setup.events.observeModel(modelId, reading);
-      await Promise.all([sendEvents(setup.events, detectedEvents, lease, model.frameId, modelId), ...actions.map(async action => {
-        try {
-          const result = await post("/api/camera/animation", { ...action, boardId: lease.boardId, token: lease.token,
-            frameId: model.frameId, modelId });
-          if (result.headers.get("X-Camera-Reading-Expired")) setup.bindings.retry(modelId, action);
-          if (!result.ok && result.status !== 409) throw new Error(`Camera animation returned ${result.status}`);
-        } catch (error) {
-          setup.bindings.retry(modelId, action);
-          throw error;
-        }
-      })]);
-      return true;
-    });
-    const [tracks, ...reports] = await Promise.allSettled([observeTracks(lease, signal, frame), ...modelReports]);
-    if (tracks.status === "rejected") throw tracks.reason;
-    const hasModel = reports.some(report => report.status === "fulfilled" && report.value);
-    const waitingForNextResult = reports.some(report => report.status === "fulfilled") &&
-      performance.now() - setup.lastModelResultAt < MODEL_RESPONSE_GRACE_MS;
-    if (hasModel || waitingForNextResult || (!setup.modelIds.length && setup.tracks)) {
+    if (Array.isArray(lease.activeEventTargets)) setup.events.syncTrackTargets(lease.activeEventTargets);
+    observeModels(setup, lease, signal, generation);
+    await observeTracks(lease, signal, frame);
+    const hasRecentModel = performance.now() - (setup.lastModelResultAt ?? -Infinity) < MODEL_RESPONSE_GRACE_MS;
+    if ((hasRecentModel && !setup.modelError) || (!setup.modelIds.length && setup.tracks)) {
       phase = "active";
     } else {
-      phase = reports.every(report => report.status === "rejected") ? "error" : "model";
+      phase = setup.modelError ? "error" : "model";
     }
   }
 
@@ -169,6 +175,7 @@ export async function runCameraAutomation() {
     try { await observe(); }
     catch { phase = "error"; }
     const tracking = phase === "active" || (phase === "model" && (setup?.last.size > 0 || setup?.tracks));
-    await new Promise(resolve => setTimeout(resolve, tracking ? 250 : phase === "error" ? 2500 : 1100));
+    const trackingWithoutModel = phase === "error" && setup?.modelError && setup.tracks;
+    await new Promise(resolve => setTimeout(resolve, tracking || trackingWithoutModel ? 250 : phase === "error" ? 2500 : 1100));
   }
 }
