@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
 import {
-  cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, makeEffectSequence, makeJumpAbortTransition,
+  cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
+  makeEffectSequence, makeJumpAbortTransition,
   outsideBoost, powerFadeEnd, powerLevel,
   presentationFor, presentationPowerLevel, retainsAnimation, sequenceAudio, shipFireStart,
 } from "../src/app/lib/domain/effect-sequence.js";
@@ -426,7 +427,7 @@ test("the warp shutdown inherits the running scene and keeps drifting through mo
   const breakup = makeEffectSequence(definition.sequence, "ship-breakup");
   const now = 15000;
   const startedAtEpochMs = now + breakup.audioLeadMs;
-  const jump = { id: "jump", effectSequence: warp, startedAtEpochMs: now - 6500 };
+  const jump = { id: "jump", effectSequence: warp, startedAtEpochMs: now - 6500, suppressOthers: true };
   const abortedJump = makeJumpAbortTransition(breakup, jump, warpDef, now, startedAtEpochMs);
   const event = { id: "fail", boardId: board.boardId, startedAtEpochMs, suppressOthers: true,
     effectSequence: { ...breakup, abortedJump } };
@@ -464,6 +465,28 @@ test("the warp shutdown inherits the running scene and keeps drifting through mo
   assert.equal(jumpAbortFrame(shortBreakup, 4000).progress, 1);
 });
 
+test("the breakup hands off from the actual jump age, including while it is queued or fading", () => {
+  const warp = makeEffectSequence({ countdownSeconds: 5 }, "hyperspace-jump");
+  const breakup = makeEffectSequence({ jumpAbort: { jumpAnimationId: "warp", audioFadeMs: 1200 } }, "ship-breakup");
+  const now = 15000;
+  const jump = { id: "warp", effectSequence: warp, opacity: .8, fadeEnabled: true, fadeDurationMs: 600, hold: true };
+  const pending = makeJumpAbortTransition(breakup, { ...jump, startedAtEpochMs: now + 250 }, null, now, now);
+  assert.equal(pending.brightness, 0);
+  assert.equal(pending.elapsed, 0);
+  assert.equal(pending.sourceId, jump.id);
+  const simultaneous = makeJumpAbortTransition(breakup, null, null, now, now);
+  assert.equal(simultaneous.brightness, 0);
+  assert.equal(simultaneous.elapsed, 0);
+  const prelude = { ...jump, startedAtEpochMs: now - 200 };
+  const early = makeJumpAbortTransition(breakup, prelude, null, now, now);
+  assert.equal(early.elapsed, 200);
+  assert.equal(early.brightness, .8 * jumpVisualFade(prelude, now));
+  assert.ok(early.brightness > 0 && early.brightness < early.nominalBrightness);
+  const stopping = { ...jump, startedAtEpochMs: now - 1700, fadeOutStartedAtEpochMs: now - 300 };
+  const interruptedFade = makeJumpAbortTransition(breakup, stopping, null, now, now);
+  assert.equal(interruptedFade.brightness, .4);
+});
+
 test("Nemesis uses one dedicated jump abort announcement and preserves standalone breakup speech", () => {
   for (const boardId of ["nemesis-board-a", "nemesis-board-b"]) {
     const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url)));
@@ -471,11 +494,16 @@ test("Nemesis uses one dedicated jump abort announcement and preserves standalon
     const breakup = makeEffectSequence(definition.sequence, "ship-breakup");
     const now = 15000;
     const startedAtEpochMs = now + breakup.audioLeadMs;
-    const event = { id: "fail", boardId, startedAtEpochMs, effectSequence: { ...breakup, abortedJump: {} } };
+    const abortedJump = { sourceId: "warp", leadMs: breakup.audioLeadMs };
+    const event = { id: "fail", boardId, startedAtEpochMs, effectSequence: { ...breakup, abortedJump } };
     const cues = sequenceAudio(event, now);
     const warning = cues.find(cue => cue.id === "fail:jump-abort");
     assert.equal(warning.soundAssetRef, "/resources/sounds/nemesis-jump-abort-voice-de.mp3");
     assert.equal(warning.soundStartAtEpochMs, startedAtEpochMs + 60);
+    for (const bed of cues.slice(0, 2)) {
+      assert.equal(bed.soundStartAtEpochMs, now + 60);
+      assert.equal(bed.soundFadeInMs, breakup.jumpAbort.audioFadeMs);
+    }
     assert.equal(warning.soundDurationSec, breakup.jumpAbort.voiceWindowMs / 1000);
     assert.ok(!cues.some(cue => cue.id === "fail:breakup-voice"));
     assert.ok(effectSoundPaths(definition).includes(warning.soundAssetRef));

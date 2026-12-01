@@ -174,3 +174,76 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
   binder.stop();
   assert.equal(resumed[0].stopped, true);
 });
+
+test("the jump crossfades a playing sound and cancels a queued sound before it starts", async (t) => {
+  const sources = [];
+  let audioTime = 0;
+  let wallTime = 10_000;
+  const node = () => ({
+    connect(destination) { this.destination = destination; },
+    disconnect() {},
+  });
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
+  const originalContext = globalThis.AudioContext;
+  t.after(() => { globalThis.AudioContext = originalContext; });
+  globalThis.AudioContext = class extends EventTarget {
+    state = "running";
+    sampleRate = 48000;
+    destination = {};
+    get currentTime() { return audioTime; }
+    async close() {}
+    createBuffer() { return { getChannelData: () => new Float32Array(128) }; }
+    async decodeAudioData() { return { duration: 10 }; }
+    createGain() {
+      const automation = [];
+      return { ...node(), automation, gain: {
+        value: 1,
+        setValueAtTime: (...args) => automation.push(["set", ...args]),
+        linearRampToValueAtTime: (...args) => automation.push(["ramp", ...args]),
+        cancelAndHoldAtTime: (...args) => automation.push(["hold", ...args]),
+      } };
+    }
+    createWaveShaper() { return node(); }
+    createBufferSource() {
+      return {
+        ...node(),
+        stops: [],
+        start(...args) { this.startArgs = args; sources.push(this); },
+        stop(...args) { this.stops.push(args); },
+      };
+    }
+  };
+  const callbacks = {};
+  const subscribe = event => fn => { callbacks[event] = fn; };
+  const binder = await bootOutputAudioBinder({ liveSync: {
+    onAnimationStart: subscribe("start"), onAnimationStop: subscribe("stop"), onClearAll: subscribe("clear"),
+    getServerNow: () => wallTime,
+  } });
+  t.after(() => binder.stop());
+  audioTime = 1;
+  const cue = { soundAssetRef: "/resources/sounds/jump.mp3", sequenceCue: true, sequenceSourceId: "jump" };
+  callbacks.start({ ...cue, id: "playing", soundStartAtEpochMs: wallTime });
+  callbacks.start({ ...cue, id: "queued", soundStartAtEpochMs: wallTime + 1600 });
+  await flush();
+  const [, playing, queued] = sources;
+  assert.ok(playing.startArgs[0] < queued.startArgs[0]);
+  audioTime = 1.25;
+  wallTime += 250;
+  const release = { at: wallTime, durationMs: 900 };
+  callbacks.stop("playing", release);
+  callbacks.stop("queued", release);
+  assert.deepEqual(playing.destination.automation, [["hold", 1.25], ["ramp", 0, 2.15]]);
+  assert.deepEqual(playing.stops, [[2.15]]);
+  assert.deepEqual(queued.destination.automation, []);
+  assert.deepEqual(queued.stops, [[]]);
+
+  callbacks.start({ id: "failure", soundAssetRef: "/resources/sounds/failure.mp3",
+    soundStartAtEpochMs: wallTime, sequenceCue: true, soundFadeInMs: 900 });
+  await flush();
+  const incoming = sources.at(-1);
+  const [start] = incoming.startArgs;
+  assert.deepEqual(incoming.destination.automation, [["set", 0, start], ["ramp", 1, start + .9]]);
+  callbacks.clear();
+  assert.deepEqual(playing.stops.at(-1), []);
+  assert.deepEqual(incoming.stops.at(-1), []);
+});

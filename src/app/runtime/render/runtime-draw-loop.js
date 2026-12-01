@@ -1239,15 +1239,16 @@
       // beneath — single-inside-animation looks (count < 2) are unchanged.
       const insideConcurrent = (state.runtimePerf.insideAnimationCountByBoard?.get(animation.boardId ?? state.boardId ?? "") ?? 0) >= 2;
       const jump = animation.effectSequence?.abortedJump;
-      const settledWarp = jump?.wasRunning && jump.elapsed >= fx.powerFadeEnd(jump.warp);
+      const settledWarp = (jump?.wasSuppressing ?? jump?.wasRunning) && jump.elapsed >= fx.powerFadeEnd(jump.warp);
       const useAdditive = settledWarp ? state.runningAnimations.some(entry =>
         entry.scope === "global" && entry.boardId === animation.boardId && jump.warp.retainAnimationIds.includes(entry.type))
         : roomConcurrent || insideConcurrent;
       if (useAdditive) {
         c.globalCompositeOperation = "lighter";
       }
-      const insideFadeMul = animation.effectSequence?.abortedJump && !animation.fadeOutStartedAtEpochMs
-        ? 1 : window.TT_BEAMER_RUNTIME_ANIMATION_FADE.computeFadeMultiplier(animation, now);
+      const insideFadeMul = animation.effectSequence?.kind === "hyperspace-jump" ? fx.jumpVisualFade(animation, Date.now())
+        : jump && !animation.fadeOutStartedAtEpochMs ? 1
+        : window.TT_BEAMER_RUNTIME_ANIMATION_FADE.computeFadeMultiplier(animation, now);
       drawInsideGlobalVisual(animation, age, insideFadeMul * lightLevel);
     } finally {
       c.restore();

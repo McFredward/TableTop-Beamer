@@ -1884,9 +1884,14 @@
     const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
     const collapse = fx.jumpAbortFrame(sequence, age * 1000);
     if (collapse && collapse.progress < 1) {
-      const { warp, brightness: jumpBrightness } = sequence.abortedJump;
+      const { warp, brightness: jumpBrightness, nominalBrightness = jumpBrightness } = sequence.abortedJump;
+      const early = 1 - smoothRange(collapse.startAge, 0, warp.durationMs / 2500);
+      const seconds = collapse.elapsedMs / 1000;
+      // An interrupted startup can sputter, but starts from the actual light level.
+      const sputter = early * .29 * smoothRange(seconds, .12, 1.3) * (1 - smoothRange(seconds, 2.2, 6));
+      const warpBrightness = jumpBrightness + Math.max(0, nominalBrightness - jumpBrightness) * sputter;
       c.save();
-      drawHyperspace(c, collapse.age, x, y, width, height, jumpBrightness * abortFade, density, boardId, warp, collapse);
+      drawHyperspace(c, collapse.age, x, y, width, height, warpBrightness * abortFade, density, boardId, warp, collapse);
       c.restore();
     }
     if (age < 0) return;
@@ -2083,7 +2088,7 @@
     c.fillRect(Math.min(leadingEdge, trailingEdge), top, width * .32, height);
   }
 
-  function drawFailingJumpPulse(c, collapse, x, top, width, height, direction, seed, brightness) {
+  function drawFailingJumpPulse(c, collapse, x, top, width, height, direction, seed, brightness, charge) {
     const total = Math.floor(collapse.durationMs / 2500);
     if (!total) return;
     const phase = collapse.progress * total;
@@ -2094,8 +2099,9 @@
     const wave = saturate((phase - index - start) / length);
     if (wave === 0 || wave === 1) return;
     const failing = collapse.progress;
-    const power = (.42 - .26 * failing) * Math.sin(Math.PI * wave) * (1 - .87 * failing ** 2);
-    const travel = wave * (1 - .49 * failing) * (1 - wave * failing * .23);
+    const drive = .46 + .54 * charge;
+    const power = (.42 - .26 * failing) * Math.sin(Math.PI * wave) * (1 - .87 * failing ** 2) * drive;
+    const travel = wave * (1 - .49 * failing) * (1 - wave * failing * .23) * drive;
     drawHyperspacePulse(c, x, top, width, height, direction, travel, brightness * power);
   }
 
@@ -2137,7 +2143,7 @@
       drawShipLights(c, base * (.62 + charge * .38), ctx.getBoard(boardId).rooms, boardId, id => {
         const index = sequence.lightRoomIds.indexOf(id);
         if (index < 0) return 0;
-        const light = fx.hyperspaceLightLevel(sequence, age, id);
+        const light = fx.hyperspaceLightLevel(sequence, age, id, cutoff);
         if (!collapse || !light) return light;
         const failure = .25 + .64 * heatHash01(sequence.seed + index * 37.2);
         const sputter = Math.sin(failureAge * 9.2 + index * 1.9) ** 4;
@@ -2170,12 +2176,13 @@
       drawHyperspacePulse(c, x, top, width, height, pulse.direction, travel,
         base * pulse.strength * flicker * (1 - smoothRange(progress, 0, .23)));
     }
-    if (collapse) drawFailingJumpPulse(c, collapse, x, top, width, height, direction, sequence.seed, base * flicker);
+    if (collapse) drawFailingJumpPulse(c, collapse, x, top, width, height, direction, sequence.seed, base * flicker, charge);
     if (sequence?.hullGlow > 0) {
       drawHyperspaceHull(c, age, { left, top, width, height }, boardId,
         base * sequence.hullGlow * (.54 + charge * .46) * hullPower, sequence.hullPulseHz ?? .50);
     }
-    if (sequence?.showCountdown && cutoff >= (sequence.countdownStartMs ?? 0) / 1000 && cutoff - buildup < .55) {
+    if (sequence?.showCountdown && (!collapse || collapse.wasRunning) &&
+        cutoff >= (sequence.countdownStartMs ?? 0) / 1000 && cutoff - buildup < .55) {
       const step = Math.max(0, Math.ceil(buildup - cutoff));
       const phase = saturate(step + cutoff - buildup);
       c.globalAlpha = base * (.85 + .15 * Math.cos(phase * Math.PI)) * (1 - smoothRange(progress, 0, .25));

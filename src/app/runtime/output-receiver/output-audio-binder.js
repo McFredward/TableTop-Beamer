@@ -23,6 +23,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   const serverNow = () => sub.getServerNow?.() ?? Date.now();
   const wanted = new Map();
   const active = new Map();
+  const releasing = new Map();
   const buffers = new Map();
   let context;
   let finaleBus;
@@ -156,14 +157,20 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     }).catch(() => {});
   }
 
-  function stop(id) {
-    const playback = active.get(id);
+  function stop(id, release) {
+    const playback = active.get(id) ?? releasing.get(id);
     active.delete(id);
-    playback?.stop?.();
+    releasing.delete(id);
+    if (!playback) return;
+    const elapsed = release ? Math.max(0, serverNow() - release.at) : 0;
+    const duration = release?.durationMs > 0 ? Math.max(.035, (release.durationMs - elapsed) / 1000) : 0;
+    if (duration && playback.release?.(duration)) releasing.set(id, playback);
+    else playback.stop?.();
   }
 
   function clear() {
     for (const id of active.keys()) stop(id);
+    for (const id of releasing.keys()) stop(id);
   }
 
   function resetOutput() {
@@ -185,6 +192,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     const id = animation?.id;
     let path = resolveSoundPath(animation);
     if (!id || !path || animation.soundVolume === 0 || active.has(id)) return;
+    if (releasing.has(id)) stop(id);
     const loop = animation.soundLoop !== false;
     const volume = Number.isFinite(animation.soundVolume) ? Math.min(1, Math.max(0, animation.soundVolume)) : 1;
     const rate = animation.soundPlaybackRate ?? 1;
@@ -196,7 +204,13 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       ? (animation.soundEndAtEpochMs - serverNow()) / 1000 : Infinity;
     const duckSeconds = () => Number.isFinite(animation.duckUntil)
       ? Math.max(0, (animation.duckUntil - Math.max(serverNow(), playAt ?? 0)) / 1000) : 0;
+    const fadeIn = (animation.soundFadeInMs ?? 0) / 1000;
     const playback = {};
+    const ended = () => {
+      if (releasing.get(id) === playback) releasing.delete(id);
+      delete playback.stop;
+      delete playback.release;
+    };
     active.set(id, playback);
     try {
       const output = getAudioOutput();
@@ -228,11 +242,17 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       const releaseBy = Math.max(start, Math.min(start + duck, rampStart - .16)) + .16;
       const remainsDucked = duck > 0 && releaseBy > rampStart;
       const gain = volume < 1 || duck || Number.isFinite(remaining) ? output.createGain() : null;
+      const envelope = fadeIn > 0 || animation.sequenceSourceId ? output.createGain() : null;
+      envelope?.connect(destination);
       if (gain) {
         gain.gain.value = volume;
-        gain.connect(destination);
+        gain.connect(envelope ?? destination);
       }
-      source.connect(gain ?? destination);
+      source.connect(gain ?? envelope ?? destination);
+      if (fadeIn > 0) {
+        envelope.gain.setValueAtTime(0, start);
+        envelope.gain.linearRampToValueAtTime(1, start + fadeIn);
+      }
       if (Number.isFinite(length)) source.start(start, offset, length);
       else source.start(start, offset);
       if (duck > 0) {
@@ -248,10 +268,25 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         source.stop(end);
       }
       playback.stop = () => { source.stop(); };
+      if (envelope) playback.release = duration => {
+        const time = output.currentTime;
+        if (time < start || time >= end) return false;
+        const releaseEnd = Math.min(end, time + duration);
+        const param = envelope.gain;
+        if (typeof param.cancelAndHoldAtTime === "function") param.cancelAndHoldAtTime(time);
+        else {
+          param.cancelScheduledValues(time);
+          param.setValueAtTime(fadeIn > 0 ? Math.min(1, (time - start) / fadeIn) : 1, time);
+        }
+        param.linearRampToValueAtTime(0, releaseEnd);
+        source.stop(releaseEnd);
+        return true;
+      };
       source.onended = () => {
         source.disconnect();
         gain?.disconnect();
-        delete playback.stop;
+        envelope?.disconnect();
+        ended();
       };
     } catch {
       if (active.get(id) !== playback) return;
@@ -262,10 +297,40 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
           audio.preservesPitch = false;
           audio.playbackRate = rate;
         }
-        audio.volume = volume;
         let timer;
         let duckTimer;
-        playback.stop = () => { clearTimeout(timer); clearTimeout(duckTimer); audio.pause(); };
+        let fadeTimer;
+        let fadeGain = fadeIn > 0 ? 0 : 1;
+        let duckGain = 1;
+        const syncVolume = () => { audio.volume = volume * fadeGain * duckGain; };
+        const stopAudio = () => {
+          clearTimeout(timer);
+          clearTimeout(duckTimer);
+          clearInterval(fadeTimer);
+          audio.pause();
+          ended();
+        };
+        const rampVolume = (toward, duration, done) => {
+          clearInterval(fadeTimer);
+          const from = fadeGain;
+          const start = performance.now();
+          fadeTimer = setInterval(() => {
+            const progress = Math.min(1, (performance.now() - start) / (duration * 1000));
+            fadeGain = from + (toward - from) * progress;
+            syncVolume();
+            if (progress === 1) {
+              clearInterval(fadeTimer);
+              done?.();
+            }
+          }, 20);
+        };
+        playback.stop = stopAudio;
+        playback.release = duration => {
+          if (audio.paused) return false;
+          rampVolume(0, duration, stopAudio);
+          return true;
+        };
+        audio.addEventListener("ended", stopAudio, { once: true });
         const delayMs = delay() * 1000;
         if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
         if (active.get(id) !== playback) return;
@@ -274,10 +339,12 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         if (limit <= 0 || (animation.sequenceCue && age > (animation.soundDurationSec ?? .5))) return;
         audio.currentTime = (animation.soundOffsetSec ?? 0) + age * rate;
         if (duckSeconds() > 0) {
-          audio.volume = volume * .48;
-          duckTimer = setTimeout(() => { audio.volume = volume; }, duckSeconds() * 1000);
+          duckGain = .48;
+          duckTimer = setTimeout(() => { duckGain = 1; syncVolume(); }, duckSeconds() * 1000);
         }
-        if (Number.isFinite(limit)) timer = setTimeout(playback.stop, limit * 1000);
+        syncVolume();
+        if (fadeIn > 0) rampVolume(1, fadeIn);
+        if (Number.isFinite(limit)) timer = setTimeout(stopAudio, limit * 1000);
         await audio.play();
       } catch (error) {
         if (active.get(id) === playback) active.delete(id);
@@ -293,7 +360,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       void play(pending);
     }
   });
-  const offStop = sub.onAnimationStop(id => { wanted.delete(id); stop(id); });
+  const offStop = sub.onAnimationStop((id, release) => { wanted.delete(id); stop(id, release); });
   const offClear = sub.onClearAll(() => { wanted.clear(); clear(); });
   const offBoardChange = sub.onSelectedBoardChange?.(preloadBoardSounds);
   const preloadSelectedSounds = () => preloadBoardSounds(sub.getSelectedBoardId?.());

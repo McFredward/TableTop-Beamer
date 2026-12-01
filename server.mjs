@@ -1204,17 +1204,19 @@ function applyRoomMutationPatch(mutationType, payload) {
 
 function resolveGlobalJumpAbort(runtime, started, revisions, fallback, now) {
   const animations = runtime.runningAnimations;
-  const usable = item => item?.scope === "global" && item.boardId === started.boardId && !item.fadeOutStartedAtEpochMs &&
+  const alive = item => item?.scope === "global" && item.boardId === started.boardId &&
     (item.hold || !Number.isFinite(item.durationMs) || now < item.startedAtEpochMs + item.durationMs);
   const sequence = started.effectSequence;
   let breakup, jump;
   if (sequence?.jumpAbort) {
     breakup = started;
-    jump = animations.find(item => usable(item) && item.type === sequence.jumpAbort.jumpAnimationId &&
-      item.effectSequence?.kind === "hyperspace-jump");
+    jump = animations.find(item => alive(item) && item.type === sequence.jumpAbort.jumpAnimationId &&
+      item.effectSequence?.kind === "hyperspace-jump" && (!item.fadeOutStartedAtEpochMs ||
+        now - item.fadeOutStartedAtEpochMs < Math.max(100, Math.min(5000, item.fadeDurationMs ?? 800))));
   } else if (sequence?.kind === "hyperspace-jump") {
     jump = started;
-    breakup = animations.find(item => usable(item) && item.effectSequence?.jumpAbort?.jumpAnimationId === jump.type);
+    breakup = animations.find(item => alive(item) && !item.fadeOutStartedAtEpochMs &&
+      item.effectSequence?.jumpAbort?.jumpAnimationId === jump.type);
   }
   if (!breakup || (!jump && !fallback)) return;
 

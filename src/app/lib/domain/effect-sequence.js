@@ -51,6 +51,7 @@ export function jumpAbortSettings(settings) {
     roundValue: Number.isInteger(abort.roundValue) && abort.roundValue >= 0 && abort.roundValue <= 15
       ? abort.roundValue : null,
     collapseMs: bounded(abort.collapseMs, 600, 60000, 1750),
+    audioFadeMs: bounded(abort.audioFadeMs, 100, 2500, 900),
     voice: soundPath(abort.voice),
     voiceWindowMs: bounded(abort.voiceWindowMs, 500, 20000, 4800),
     continueWithBreakupVoice: abort.continueWithBreakupVoice !== false,
@@ -61,18 +62,28 @@ export function makeJumpAbortTransition(sequence, jump, fallback, now, startedAt
   if (!sequence?.jumpAbort) return null;
   const warp = jump?.effectSequence ?? makeEffectSequence(fallback?.sequence ?? {}, "hyperspace-jump");
   const wasRunning = jump?.startedAtEpochMs <= now;
-  const elapsed = wasRunning ? now - jump.startedAtEpochMs : warp.durationMs * .72;
-  const duration = jump?.hold ? Infinity : jump?.durationMs ?? Infinity;
-  const fadeMs = Math.min(numeric(jump?.fadeDurationMs, 100, 5000, 800), duration / 2);
-  const fade = wasRunning && jump.fadeEnabled
-    ? smooth01(Math.min(elapsed, duration - elapsed) / fadeMs) : 1;
+  const elapsed = wasRunning ? now - jump.startedAtEpochMs : 0;
   const intensity = numeric(Number(fallback?.intensity ?? jump?.intensity ?? 1), .2, 1.5, .7);
   const opacity = numeric(Number(jump?.opacity ?? fallback?.opacity ?? 1), 0, 1, 1);
+  const nominalBrightness = intensity * opacity;
   return {
     leadMs: Math.max(0, startedAt - now),
-    elapsed, wasRunning, warp,
-    brightness: clamp01(intensity * opacity * fade),
+    elapsed, wasRunning, warp, sourceId: jump?.id,
+    wasSuppressing: wasRunning && jump.suppressOthers === true && !jump.fadeOutStartedAtEpochMs,
+    brightness: wasRunning ? clamp01(nominalBrightness * jumpVisualFade(jump, now)) : 0,
+    nominalBrightness: clamp01(nominalBrightness),
   };
+}
+
+export function jumpVisualFade(jump, now) {
+  if (!jump.fadeEnabled) return 1;
+  const duration = jump.hold ? Infinity : jump.durationMs ?? Infinity;
+  const fadeMs = numeric(jump.fadeDurationMs, 100, 5000, 800);
+  const edge = Math.min(fadeMs, duration / 2);
+  const stoppedAt = jump.fadeOutStartedAtEpochMs > 0 ? Math.min(jump.fadeOutStartedAtEpochMs, now) : now;
+  const initial = smooth01((stoppedAt - jump.startedAtEpochMs) / edge);
+  const release = 1 - smooth01((now - stoppedAt) / fadeMs);
+  return Math.min(initial * release, smooth01((jump.startedAtEpochMs + duration - now) / edge));
 }
 
 export function jumpAbortFrame(sequence, ageMs) {
@@ -85,7 +96,7 @@ export function jumpAbortFrame(sequence, ageMs) {
   const motionMs = elapsedMs * (.09 + .91 * (1 - 1.5 * progress + progress ** 2 - .25 * progress ** 3));
   return {
     durationMs, elapsedMs, progress, handoff: jumpAbortHandoff(sequence, ageMs),
-    startAge: jump.elapsed / 1000, age: (jump.elapsed + motionMs) / 1000,
+    wasRunning: jump.wasRunning, startAge: jump.elapsed / 1000, age: (jump.elapsed + motionMs) / 1000,
   };
 }
 
@@ -285,12 +296,14 @@ export function presentationPowerLevel(presentation, animation, ageMs, roomId) {
   const retained = retainsAnimation(presentation, animation);
   const level = retained ? 1 : powerLevel(sequence, ageMs, roomId);
   const jump = sequence?.abortedJump;
-  if (!jump?.wasRunning) return level;
+  if (!jump) return level;
+  const handoff = jumpAbortHandoff(sequence, ageMs);
+  if (!(jump.wasSuppressing ?? jump.wasRunning)) return 1 + (level - 1) * handoff;
   const wasRetained = animation.scope === "global" && animation.boardId === presentation.boardId &&
     jump.warp.retainAnimationIds.includes(animation.type);
   const previous = wasRetained ? 1 : powerLevel(jump.warp, jump.elapsed, roomId);
   const target = retained ? 1 : Math.min(previous, level);
-  return previous + (target - previous) * jumpAbortHandoff(sequence, ageMs);
+  return previous + (target - previous) * handoff;
 }
 
 export function effectStartTime(sequence, now, requestedAt, soundEnabled) {
@@ -307,12 +320,12 @@ export function effectSoundPaths(definition) {
     .map(soundPath).filter(Boolean);
 }
 
-export function hyperspaceLightLevel(sequence, age, roomId) {
+export function hyperspaceLightLevel(sequence, age, roomId, chargeAge = age) {
   const stagger = hashUnit(sequence.seed, roomId) * 1.7;
   const t = age + stagger;
   const cycle = Math.floor(t / 1.7);
   const phase = t % 1.7;
-  const progress = clamp01(age * 1000 / sequence.durationMs);
+  const progress = clamp01(chargeAge * 1000 / sequence.durationMs);
   const dip = .52 - .33 * hashUnit(sequence.seed, `${roomId}/${cycle}`);
   if (phase >= dip + progress * .38) return 0;
   const envelope = clamp01(Math.min(phase * 11, (dip + progress * .38 - phase) * 8));
@@ -367,7 +380,9 @@ export function sequenceAudio(animation, now) {
   if (animation.fadeOutStartedAtEpochMs || animation.effectSoundsEnabled === false) return [];
   const base = animation.startedAtEpochMs;
   const audioOffsetMs = sequence.audioOffsetMs ?? 0;
-  const mainAlarm = (endAt, delay = 0) => ({ ...animation, soundStartAtEpochMs: base + delay + audioOffsetMs,
+  const source = sequence.kind === "hyperspace-jump" ? { sequenceSourceId: animation.id } : {};
+  const mainAlarm = (endAt, delay = 0) => ({ ...animation, ...source,
+    soundStartAtEpochMs: base + delay + audioOffsetMs,
     ...(sequence.keepAlarm ? {} : { soundEndAtEpochMs: endAt + audioOffsetMs }) });
   const sound = (key, path, volume, time, offset, duration, endAt) => ({
     id: `${animation.id}:${key}`, boardId: animation.boardId,
@@ -375,28 +390,36 @@ export function sequenceAudio(animation, now) {
     startedAtEpochMs: base + time, cameraEventInstance: true,
     soundStartAtEpochMs: base + time + audioOffsetMs,
     sequenceCue: true, soundOffsetSec: offset, soundDurationSec: duration,
+    ...source,
     soundEndAtEpochMs: endAt === undefined ? undefined : endAt + audioOffsetMs,
   });
+  const voice = (...args) => ({ ...sound(...args), sequenceVoice: true });
   const result = [];
   if (sequence.kind === "ship-breakup") {
     const end = base + sequence.durationMs;
-    const abortVoice = sequence.abortedJump ? sequence.jumpAbort.voice : null;
+    const abort = sequence.abortedJump;
+    const abortVoice = abort ? sequence.jumpAbort.voice : null;
+    const fadeInMs = abort ? sequence.jumpAbort.audioFadeMs ?? 900 : 0;
+    const lead = abort?.leadMs ?? 0;
+    const bedAt = -lead;
+    const voiceAt = abort?.sourceId ? Math.max(0, fadeInMs / 2 - lead) : 0;
     const abortVoiceWindowMs = abortVoice ? sequence.jumpAbort.voiceWindowMs : 0;
     const breakupVoice = !abortVoice || sequence.jumpAbort.continueWithBreakupVoice ? sequence.breakupVoice : null;
     const breakupMixMs = sequence.breakupMixMs ?? sequence.breakupVoiceWindowMs;
     const mixMs = breakupVoice ? abortVoiceWindowMs + breakupMixMs : Math.min(abortVoiceWindowMs, breakupMixMs);
-    const duckUntil = sequence.voiceVolume > 0 && mixMs > 0 ? base + audioOffsetMs + mixMs : undefined;
+    const duckUntil = sequence.voiceVolume > 0 && mixMs > 0 ? base + audioOffsetMs + voiceAt + mixMs : undefined;
     if (sequence.keepAlarm || now < end + audioOffsetMs) {
-      result.push({ ...mainAlarm(end), duckUntil });
+      result.push({ ...mainAlarm(end, bedAt), duckUntil, soundFadeInMs: fadeInMs });
     }
     if (sequence.hullSound) {
-      result.push({ ...sound("hull", sequence.hullSound, sequence.hullVolume, 0, undefined, undefined, end), duckUntil });
+      result.push({ ...sound("hull", sequence.hullSound, sequence.hullVolume, bedAt, undefined, undefined, end),
+        duckUntil, soundFadeInMs: fadeInMs });
     }
     if (abortVoice) {
-      result.push(sound("jump-abort", abortVoice, sequence.voiceVolume, 0, 0, abortVoiceWindowMs / 1000, end));
+      result.push(voice("jump-abort", abortVoice, sequence.voiceVolume, voiceAt, 0, abortVoiceWindowMs / 1000, end));
     }
     if (breakupVoice) {
-      result.push(sound("breakup-voice", breakupVoice, sequence.voiceVolume, abortVoiceWindowMs, 0,
+      result.push(voice("breakup-voice", breakupVoice, sequence.voiceVolume, voiceAt + abortVoiceWindowMs, 0,
         sequence.breakupVoiceWindowMs / 1000, end));
     }
     let standardBlast = Math.round(hashUnit(sequence.seed, "impact-alternate"));
@@ -418,7 +441,7 @@ export function sequenceAudio(animation, now) {
     const jumpAt = base + sequence.durationMs;
     const countdownStartMs = sequence.countdownStartMs ?? 0;
     if (sequence.introVoice) {
-      result.push(sound("intro", sequence.introVoice, sequence.voiceVolume, 0, 0, countdownStartMs / 1000));
+      result.push(voice("intro", sequence.introVoice, sequence.voiceVolume, 0, 0, countdownStartMs / 1000));
     }
     if (sequence.keepAlarm || now < jumpAt + audioOffsetMs) {
       result.push(mainAlarm(jumpAt, countdownStartMs));
@@ -426,11 +449,11 @@ export function sequenceAudio(animation, now) {
     const start = (sequence.countdownMs ?? sequence.durationMs) / 1000;
     const finalNumber = sequence.jumpVoice ? 1 : 0;
     for (let digit = start; sequence.countdownVoice && digit >= finalNumber; digit--) {
-      result.push(sound(`voice-${start - digit}`, sequence.countdownVoice, sequence.voiceVolume,
+      result.push(voice(`voice-${start - digit}`, sequence.countdownVoice, sequence.voiceVolume,
         countdownStartMs + (start - digit) * 1000, digit, .9));
     }
     if (sequence.jumpVoice) {
-      result.push(sound("jump-voice", sequence.jumpVoice, sequence.voiceVolume, sequence.durationMs, 0,
+      result.push(voice("jump-voice", sequence.jumpVoice, sequence.voiceVolume, sequence.durationMs, 0,
         sequence.jumpVoiceWindowMs / 1000));
     }
     if (sequence.impactSound) {
@@ -444,5 +467,5 @@ export function sequenceAudio(animation, now) {
 
 if (typeof window !== "undefined") window.TT_BEAMER_EFFECT_SEQUENCE = {
   makeEffectSequence, presentationFor, powerLevel, powerFadeEnd, retainsAnimation, cruisePulses, outsideBoost,
-  detonationStyles, hyperspaceLightLevel, shipFireStart, jumpAbortFrame, presentationPowerLevel,
+  detonationStyles, hyperspaceLightLevel, shipFireStart, jumpAbortFrame, jumpVisualFade, presentationPowerLevel,
 };

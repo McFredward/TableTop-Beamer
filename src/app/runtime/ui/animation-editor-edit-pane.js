@@ -368,6 +368,8 @@
               value => updateAbort("continueWithBreakupVoice", value === "true"));
             number(group, "Jump power loss (ms)", abort.collapseMs ?? 1750, 600, 60000, 50,
               value => updateAbort("collapseMs", value));
+            number(group, "Jump audio crossfade (ms)", abort.audioFadeMs ?? 900, 100, 2500, 50,
+              value => updateAbort("audioFadeMs", value));
           }
           toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Stop");
           const styles = window.TT_BEAMER_EFFECT_SEQUENCE.detonationStyles;

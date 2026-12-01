@@ -191,6 +191,18 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
     const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
     const winner = presentationFor(running, selectedBoardId, now);
+    const jumpReleases = new Map();
+    for (const item of running) {
+      if (item?.boardId !== selectedBoardId) continue;
+      const sequence = item.effectSequence;
+      if (sequence?.kind === "hyperspace-jump" && item.fadeOutStartedAtEpochMs > 0) {
+        jumpReleases.set(item.id, { at: item.fadeOutStartedAtEpochMs, durationMs: item.fadeDurationMs ?? 800 });
+      }
+      const abort = sequence?.abortedJump;
+      if (abort?.sourceId) {
+        jumpReleases.set(abort.sourceId, { at: item.startedAtEpochMs - abort.leadMs, durationMs: sequence.jumpAbort.audioFadeMs });
+      }
+    }
     if (effectStartTimer) clearTimeout(effectStartTimer);
     const pending = running.filter(item => item?.effectSequence && item.boardId === selectedBoardId &&
       item.startedAtEpochMs > now && !item.fadeOutStartedAtEpochMs);
@@ -241,11 +253,16 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
         emit("animationStart", anim);
       }
     }
-    for (const [id] of knownAnimationsById) {
+    for (const [id, animation] of knownAnimationsById) {
       if (!seenIds.has(id)) {
         knownAnimationsById.delete(id);
         console.info(`[output-live-sync] snapshot-diff → animationStop for id=${id}`);
-        emit("animationStop", id);
+        const release = jumpReleases.get(animation.sequenceSourceId);
+        if (release && animation.soundStartAtEpochMs < release.at) {
+          emit("animationStop", id, { ...release, durationMs: animation.sequenceVoice ? release.durationMs / 2 : release.durationMs });
+        } else {
+          emit("animationStop", id);
+        }
       }
     }
   }
