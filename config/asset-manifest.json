@@ -131,6 +131,26 @@
       "hash": "65277ac6d9d9",
       "size": 166803,
       "mtime": "2026-12-01T00:16:24.794Z"
+    },
+    "/resources/sounds/nemesis-finales-industrial-alarm.mp3": {
+      "hash": "e406875afb50",
+      "size": 25412,
+      "mtime": "2026-12-01T07:59:04.213Z"
+    },
+    "/resources/sounds/nemesis-finales-hull-impact.mp3": {
+      "hash": "041b405f652a",
+      "size": 16748,
+      "mtime": "2026-12-01T07:59:04.266Z"
+    },
+    "/resources/sounds/nemesis-finales-countdown-de.mp3": {
+      "hash": "b47a4f396132",
+      "size": 81164,
+      "mtime": "2026-12-01T07:59:04.455Z"
+    },
+    "/resources/sounds/nemesis-finales-jump-impact.mp3": {
+      "hash": "4fc2f452f9cf",
+      "size": 26732,
+      "mtime": "2026-12-01T07:59:04.322Z"
     }
   }
 }

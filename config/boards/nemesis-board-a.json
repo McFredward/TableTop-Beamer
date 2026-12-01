@@ -6604,19 +6604,18 @@
           "opacity": 0.9,
           "intensity": 1,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-schiffszerstoerung-alarm-de.mp3",
-          "soundLoop": false,
+          "soundAssetRef": "/resources/sounds/nemesis-finales-industrial-alarm.mp3",
+          "soundLoop": true,
           "soundVolume": 1,
-          "playbackMode": "play-once-disappear",
+          "playbackMode": "loop",
           "fadeEnabled": true,
           "fadeDurationMs": 700,
           "cameraEvent": {
-            "mode": "once",
+            "mode": "hold",
             "logic": "any",
             "frames": 4,
             "stableMs": 1800,
             "windowMs": 8000,
-            "durationMs": 9000,
             "conditions": [
               {
                 "kind": "count",
@@ -6634,7 +6633,64 @@
               }
             ],
             "exclusiveGroup": "ship-finale",
-            "priority": 2
+            "priority": 2,
+            "suppressOthers": true
+          },
+          "sequence": {
+            "durationMs": 22000,
+            "detonationCount": 24,
+            "maxParallel": 3,
+            "explosionRoomIds": [
+              "a-01",
+              "a-02",
+              "a-03",
+              "a-04",
+              "a-05",
+              "a-06",
+              "a-07",
+              "a-08",
+              "a-09",
+              "a-10",
+              "a-11",
+              "a-12",
+              "a-13",
+              "a-14",
+              "a-15",
+              "a-16",
+              "special-cockpit",
+              "special-cryoschlaf",
+              "room-68",
+              "room-69",
+              "room-70"
+            ],
+            "aftermathRoomIds": [
+              "a-01",
+              "a-02",
+              "a-03",
+              "a-04",
+              "a-05",
+              "a-06",
+              "a-07",
+              "a-08",
+              "a-09",
+              "a-10",
+              "a-11",
+              "a-12",
+              "a-13",
+              "a-14",
+              "a-15",
+              "a-16",
+              "special-cockpit",
+              "special-cryoschlaf",
+              "room-54",
+              "room-68",
+              "room-69",
+              "room-70"
+            ],
+            "impactSound": "/resources/sounds/nemesis-finales-hull-impact.mp3",
+            "impactVolume": 0.55,
+            "alarmVolume": 0.33,
+            "fireGif": "/resources/animations/fire.gif"
           }
         },
         {
@@ -6645,15 +6701,14 @@
           "opacity": 0.9,
           "intensity": 1,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-schiffszerstoerung-alarm-de.mp3",
-          "soundLoop": false,
+          "soundAssetRef": "/resources/sounds/nemesis-finales-industrial-alarm.mp3",
+          "soundLoop": true,
           "soundVolume": 1,
-          "playbackMode": "play-once-disappear",
+          "playbackMode": "loop",
           "fadeEnabled": true,
           "fadeDurationMs": 700,
           "cameraEvent": {
-            "mode": "track-entry",
-            "durationMs": 9000,
+            "mode": "track-hold",
             "conditions": [
               {
                 "kind": "track",
@@ -6662,7 +6717,64 @@
               }
             ],
             "exclusiveGroup": "ship-finale",
-            "priority": 3
+            "priority": 3,
+            "suppressOthers": true
+          },
+          "sequence": {
+            "durationMs": 22000,
+            "detonationCount": 24,
+            "maxParallel": 3,
+            "explosionRoomIds": [
+              "a-01",
+              "a-02",
+              "a-03",
+              "a-04",
+              "a-05",
+              "a-06",
+              "a-07",
+              "a-08",
+              "a-09",
+              "a-10",
+              "a-11",
+              "a-12",
+              "a-13",
+              "a-14",
+              "a-15",
+              "a-16",
+              "special-cockpit",
+              "special-cryoschlaf",
+              "room-68",
+              "room-69",
+              "room-70"
+            ],
+            "aftermathRoomIds": [
+              "a-01",
+              "a-02",
+              "a-03",
+              "a-04",
+              "a-05",
+              "a-06",
+              "a-07",
+              "a-08",
+              "a-09",
+              "a-10",
+              "a-11",
+              "a-12",
+              "a-13",
+              "a-14",
+              "a-15",
+              "a-16",
+              "special-cockpit",
+              "special-cryoschlaf",
+              "room-54",
+              "room-68",
+              "room-69",
+              "room-70"
+            ],
+            "impactSound": "/resources/sounds/nemesis-finales-hull-impact.mp3",
+            "impactVolume": 0.55,
+            "alarmVolume": 0.33,
+            "fireGif": "/resources/animations/fire.gif"
           }
         },
         {
@@ -6673,19 +6785,18 @@
           "opacity": 0.9,
           "intensity": 1,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-hyperraumsprung-sequenz-de.mp3",
-          "soundLoop": false,
+          "soundAssetRef": "/resources/sounds/nemesis-finales-industrial-alarm.mp3",
+          "soundLoop": true,
           "soundVolume": 1,
-          "playbackMode": "play-once-disappear",
+          "playbackMode": "loop",
           "fadeEnabled": true,
           "fadeDurationMs": 650,
           "cameraEvent": {
-            "mode": "track-entry",
+            "mode": "track-hold",
             "logic": "all",
             "frames": 4,
             "stableMs": 1800,
             "windowMs": 8000,
-            "durationMs": 5800,
             "conditions": [
               {
                 "kind": "track",
@@ -6700,7 +6811,19 @@
               }
             ],
             "exclusiveGroup": "ship-finale",
-            "priority": 1
+            "priority": 1,
+            "suppressOthers": true
+          },
+          "sequence": {
+            "countdownSeconds": 10,
+            "showCountdown": true,
+            "countdownVoice": "/resources/sounds/nemesis-finales-countdown-de.mp3",
+            "voiceVolume": 0.74,
+            "keepAlarm": false,
+            "alarmVolume": 0.24,
+            "impactSound": "/resources/sounds/nemesis-finales-jump-impact.mp3",
+            "impactVolume": 0.44,
+            "cruiseSpeed": 2.2
           }
         }
       ],
@@ -7259,56 +7382,6 @@
                 "minConfidence": 0.37
               }
             ]
-          }
-        },
-        {
-          "id": "self-destruct-fire",
-          "name": "Self-Destruct Fire",
-          "assetType": "gif",
-          "assetRef": "/resources/animations/fire.gif",
-          "stretchToPolygon": true,
-          "opacity": 0.9,
-          "intensity": 0.8,
-          "speed": 1,
-          "soundAssetRef": "none",
-          "playbackMode": "loop",
-          "fadeEnabled": true,
-          "fadeDurationMs": 800,
-          "cameraEvent": {
-            "mode": "track-hold",
-            "delayMs": 8600,
-            "conditions": [
-              {
-                "kind": "track",
-                "track": "self-destruct",
-                "value": 0
-              }
-            ],
-            "roomIds": [
-              "a-01",
-              "a-02",
-              "a-03",
-              "a-04",
-              "a-05",
-              "a-06",
-              "a-07",
-              "a-08",
-              "a-09",
-              "a-10",
-              "a-11",
-              "a-12",
-              "a-13",
-              "a-14",
-              "a-15",
-              "a-16",
-              "special-cockpit",
-              "special-cryoschlaf",
-              "room-54",
-              "room-68",
-              "room-69",
-              "room-70"
-            ],
-            "replacesAnimationId": "feuer"
           }
         }
       ]

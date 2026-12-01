@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
+import { makeEffectSequence, presentationFor, sequenceAudio } from "../src/app/lib/domain/effect-sequence.js";
 
 const zone = (id, x) => ({ id, polygon: [
   { x, y: 0 }, { x: x + .4, y: 0 }, { x: x + .4, y: .5 }, { x, y: .5 },
@@ -102,7 +103,7 @@ test("both Nemesis sides export matching final events, default pod rooms and per
   for (const side of ["a", "b"]) {
     const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
     const rules = cameraAnimationEvents(board);
-    assert.equal(rules.length, 7);
+    assert.equal(rules.length, 6);
     const standby = board.roomFx.animations.find(item => item.id === "pod-standby");
     const pods = rules.find(item => item.definition.id === "pod-emergency").rule;
     assert.deepEqual(pods.roomIds, standby.defaultRoomIds);
@@ -114,15 +115,13 @@ test("both Nemesis sides export matching final events, default pod rooms and per
     assert.deepEqual(events.observeTracks([
       { kind: "round", status: "confirmed", value: 1 }, { kind: "self-destruct", status: "confirmed", value: 2 },
     ], "10000-1-1"), []);
-    const [aftermath, explosion] = events.observeTracks([
+    const [explosion] = events.observeTracks([
       { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "confirmed", value: 0 },
     ], "10500-1-2");
     assert.equal(explosion.animationId, "self-destruct-explosion");
-    assert.equal(aftermath.animationId, "self-destruct-fire");
-    const fire = rules.find(item => item.definition.id === aftermath.animationId).rule;
-    const explosionDuration = rules.find(item => item.definition.id === explosion.animationId).rule.durationMs;
-    assert.ok(fire.delayMs < explosionDuration && fire.delayMs >= explosionDuration - 800);
-    assert.deepEqual(fire.roomIds, board.roomCatalog
+    const { definition: finale, rule } = rules.find(item => item.definition.id === explosion.animationId);
+    assert.ok(rule.suppressOthers && rule.mode === "track-hold");
+    assert.deepEqual(finale.sequence.aftermathRoomIds, board.roomCatalog
       .filter(room => /^(\d{3}|TC(?:-\d+)?)$/.test(room.name)).map(room => room.id));
     const [jump] = events.observeTracks([
       { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "confirmed", value: 2 },
@@ -150,25 +149,58 @@ test("track effects repeat after a confirmed move away, including after the obse
   assert.deepEqual(read(round(1), off), [["hyperspace-jump", "stop"]]);
   assert.deepEqual(read(round(0), off), [["hyperspace-jump", "start"]]);
   assert.deepEqual(read(round(1), off), [["hyperspace-jump", "stop"]]);
-  const destructEffects = ["self-destruct-fire", "self-destruct-explosion"];
-  assert.deepEqual(read(round(1), destruct(0)), destructEffects.map(id => [id, "start"]));
-  events = createCameraEventBindings(board, zones, destructEffects.map((id, i) => ({
-    scope: i === 0 ? "room" : "inside", animationId: id, roomId: null,
-  })));
+  const destructId = "self-destruct-explosion";
+  assert.deepEqual(read(round(1), destruct(0)), [[destructId, "start"]]);
+  events = createCameraEventBindings(board, zones, [{ scope: "inside", animationId: destructId, roomId: null }]);
   assert.deepEqual(read(round(1), destruct(0)), []);
   assert.deepEqual(read(round(1), destruct(1, "checking")), []);
-  assert.deepEqual(read(round(1), destruct(1)), destructEffects.map(id => [id, "stop"]));
-  assert.deepEqual(read(round(1), destruct(0)), destructEffects.map(id => [id, "start"]));
-  assert.deepEqual(read(round(1), off), destructEffects.map(id => [id, "stop"]));
+  assert.deepEqual(read(round(1), destruct(1)), [[destructId, "stop"]]);
+  assert.deepEqual(read(round(1), destruct(0)), [[destructId, "start"]]);
+  assert.deepEqual(read(round(1), off), [[destructId, "stop"]]);
+  assert.deepEqual(read(round(0), off), [["hyperspace-jump", "start"]]);
+  assert.deepEqual(read(round(0), destruct(0)), [["self-destruct-explosion", "start"], ["hyperspace-jump", "stop"]]);
 });
 
 test("the model count rule uses stable distinct boxes and the configured threshold", () => {
-  const replay = init({ insideFx: { animations: [definition("destruction",
-    { kind: "count", modelId: "nemesis", className: "fire", minCount: 9, minConfidence: .9 })] } });
+  const effect = definition("destruction", { kind: "count", modelId: "nemesis",
+    className: "fire", minCount: 9, minConfidence: .9 });
+  effect.cameraEvent.mode = "hold";
+  const replay = init({ insideFx: { animations: [effect] } });
   const markers = Array.from({ length: 9 }, (_, i) => object("fire", .1 + .09 * i));
   assert.deepEqual(replay.readings([...markers.slice(0, 8), markers[0]]), []);
   assert.deepEqual(replay.readings(markers, 2), []);
-  assert.equal(replay.readings(markers, 1)[0].animationId, "destruction");
+  const [start] = replay.readings(markers, 1);
+  assert.equal(start.animationId, "destruction");
+  replay.events.acknowledge(start, true);
+  assert.deepEqual(replay.readings([], 2), []);
+  assert.deepEqual(replay.readings([], 1), [{ ...start, action: "stop" }]);
+});
+
+test("the server sequence fixes each impact sound to its visual detonation and schedules zero at jump time", () => {
+  const sound = "/resources/sounds/test.mp3";
+  const settings = { durationMs: 18000, detonationCount: 25, maxParallel: 3, impactSound: sound };
+  const blast = makeEffectSequence(settings, "ship-breakup", () => .63);
+  const animation = { id: "finale", boardId: "nemesis", startedAtEpochMs: 10000, effectSequence: blast };
+  const cues = sequenceAudio(animation, 9000).slice(1);
+  assert.equal(cues.length, 25);
+  assert.deepEqual(cues.map(cue => cue.startedAtEpochMs), blast.detonations.map(hit => 10000 + hit.time * 1000));
+  assert.ok(blast.detonations.every(hit => hit.time < 18));
+  assert.notDeepEqual(blast.detonations, makeEffectSequence(settings, "ship-breakup", () => .26).detonations);
+  animation.effectSequence = makeEffectSequence({ countdownSeconds: 8, countdownVoice: sound, impactSound: sound }, "hyperspace-jump");
+  const [alarm, ...steps] = sequenceAudio(animation, 10000);
+  assert.equal(alarm.soundEndAtEpochMs, 18000);
+  assert.deepEqual(steps.at(-2), { ...steps.at(-2), soundOffsetSec: 0, startedAtEpochMs: 18000 });
+  assert.equal(steps.at(-1).startedAtEpochMs, 18000);
+  assert.deepEqual(sequenceAudio({ ...animation, fadeOutStartedAtEpochMs: 16000 }, 16000), []);
+});
+
+test("an exclusive held finale wins by priority and releases while fading", () => {
+  const room = { id: "room", boardId: "nemesis", startedAtEpochMs: 1000 };
+  const jump = { ...room, id: "jump", hold: true, suppressOthers: true, cameraEventPriority: 1 };
+  const blast = { ...jump, id: "blast", cameraEventPriority: 3 };
+  assert.equal(presentationFor([room, jump, blast], "nemesis", 30000), blast);
+  assert.equal(presentationFor([room, jump, { ...blast, fadeOutStartedAtEpochMs: 30000 }], "nemesis", 30000), jump);
+  assert.equal(presentationFor([room, { ...jump, startedAtEpochMs: 31000 }], "nemesis", 30000), undefined);
 });
 
 test("the render client preserves the future start of a delayed camera event", () => {
@@ -186,6 +218,11 @@ test("manual play-once coded cues use their configured event durations", () => {
   const source = readFileSync(new URL("../src/app/runtime/animation/runtime-runtime-controls.js", import.meta.url), "utf8");
   runInNewContext(source, { window });
   const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-board-a.json", import.meta.url)));
+  for (const [id, durationMs] of [["self-destruct-explosion", 9000], ["hyperspace-jump", 5800]]) {
+    const cue = board.insideFx.animations.find(item => item.id === id);
+    cue.playbackMode = "play-once-disappear";
+    cue.cameraEvent.durationMs = durationMs;
+  }
   const controls = window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS;
   const commands = [];
   controls.init({

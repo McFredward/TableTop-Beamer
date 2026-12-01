@@ -1644,7 +1644,7 @@
   const saturate = value => Math.max(0, Math.min(1, value));
   const cueSeed = n => ((n * 0.61803398875) % 1 + 1) % 1;
 
-  // The audio impacts use these same times in the nine-second sequence.
+  // Legacy board exports without sequence settings keep their original cue.
   const shipDetonations = [
     { time: .95, x: .85, y: .29, strength: .72 },
     { time: 2.45, x: .23, y: .72, strength: .84 },
@@ -1653,12 +1653,10 @@
     { time: 7.24, x: .52, y: .51, strength: 1.24 },
   ];
 
-  function planShipDetonations(x, y, width, height, boardId) {
-    const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
-    const available = rooms.filter(room => /^\d{3}$/.test(room.name))
-      .map(room => ctx.getRoomRenderMetrics(room, boardId))
-      .filter(room => room.polygon.length >= 3);
-    return shipDetonations.map(cue => {
+  function planShipDetonations(cues, x, y, width, height, rooms) {
+    let available = rooms.slice();
+    return cues.map(cue => {
+      if (!available.length) available = rooms.slice();
       const px = x + (cue.x - .5) * width;
       const py = y + (cue.y - .5) * height;
       let nearest = -1;
@@ -1715,22 +1713,43 @@
     c.stroke();
   }
 
-  function drawShipBreakup(c, age, x, y, width, height, brightness, density, boardId) {
+  function drawShipBreakup(c, age, x, y, width, height, brightness, density, boardId, sequence) {
     const left = x - width / 2;
     const top = y - height / 2;
     const diameter = Math.min(width, height);
     const baseAlpha = c.globalAlpha * brightness;
-    const failing = saturate(age / 7.8);
+    const failing = saturate(age / (sequence ? sequence.durationMs * .00085 : 7.8));
     const circuit = Math.sin(age * 7.9 + .55 * Math.sin(age * 2.8));
     c.globalCompositeOperation = "source-over";
     c.globalAlpha = baseAlpha * (.18 + .20 * failing + .17 * circuit ** 2);
     c.fillStyle = "#100809";
     c.fillRect(left, top, width, height);
 
-    if (age < shipDetonations[0].time) return;
-    const cues = planShipDetonations(x, y, width, height, boardId);
+    const detonations = sequence?.detonations ?? shipDetonations;
+    if (age < detonations[0].time) return;
+    const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
+    const aftermathIds = sequence?.aftermathRoomIds;
     // One cached frame of the usual fire asset serves all ignited rooms.
-    const fire = ctx.resolveRoomGifRenderConfig("fire", age, 1).frame;
+    const fire = ctx.resolveRoomGifRenderConfig("fire", age, 1, { gifAssetPath: sequence?.fireGif }).frame;
+    if (sequence && age >= sequence.durationMs / 1000 && aftermathIds.length && rooms.length) {
+      if (!fire) return;
+      c.globalCompositeOperation = "lighter";
+      c.globalAlpha = baseAlpha * (.8 + .12 * Math.sin(age * 5.2));
+      for (const room of rooms) {
+        if (!aftermathIds.includes(room.id)) continue;
+        const bounds = ctx.getRoomRenderMetrics(room, boardId);
+        c.save();
+        if (ctx.clipToPolygon(bounds.polygon)) {
+          c.drawImage(fire, bounds.minX, bounds.minY, bounds.width, bounds.height);
+        }
+        c.restore();
+      }
+      return;
+    }
+    const candidates = rooms.filter(room => sequence
+      ? sequence.explosionRoomIds.includes(room.id) : /^\d{3}$/.test(room.name))
+      .map(room => ctx.getRoomRenderMetrics(room, boardId)).filter(room => room.polygon.length >= 3);
+    const cues = planShipDetonations(detonations, x, y, width, height, candidates);
     if (fire) {
       c.globalCompositeOperation = "lighter";
       for (const { time, px, py, room, strength } of cues) {
@@ -1757,12 +1776,14 @@
     }
   }
 
-  function drawHyperspace(c, age, x, y, width, height, brightness, density) {
+  function drawHyperspace(c, age, x, y, width, height, brightness, density, sequence) {
     const left = x - width / 2;
     const top = y - height / 2;
-    const jumpAge = age - 3.12;
-    const charge = saturate(age / 3.12);
-    const wake = Math.exp(-Math.max(0, jumpAge) * 1.6);
+    const buildup = sequence ? sequence.durationMs / 1000 : 3.12;
+    const jumpAge = age - buildup;
+    const charge = saturate(age / buildup);
+    const decay = Math.exp(-Math.max(0, jumpAge) * 1.6);
+    const wake = sequence ? .65 + .35 * decay : decay;
     const base = c.globalAlpha * brightness;
     const focus = x + width * .19 * (1 - charge * .65);
     const radius = Math.max(width, height) * .63;
@@ -1777,7 +1798,8 @@
 
     const count = Math.max(18, Math.round(82 * density));
     const stretch = .013 + .36 * charge ** 4;
-    const drive = age * .07 + .021 * age ** 3 + .72 * saturate(jumpAge / .46);
+    const drive = .32 * charge + buildup * (.064 * charge + .21 * charge ** 4)
+      + .72 * saturate(jumpAge / .46) + Math.max(0, jumpAge) * (sequence?.cruiseSpeed ?? 2.2);
     c.strokeStyle = "#c5e1ff";
     c.lineWidth = Math.max(1, height * .0031);
     for (let layer = 0; layer < 3; layer++) {
@@ -1816,6 +1838,16 @@
       c.fillStyle = front;
       c.fillRect(edge - width * .09, top, width * .32, height);
     }
+    if (sequence?.showCountdown && jumpAge < .55) {
+      const step = Math.max(0, Math.ceil(-jumpAge));
+      const phase = saturate(step + jumpAge);
+      c.globalAlpha = base * (.85 + .15 * Math.cos(phase * Math.PI));
+      c.fillStyle = "#dff2ff";
+      c.font = `700 ${Math.round(Math.min(width, height) * .17)}px monospace`;
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillText(String(step), focus, y);
+    }
   }
 
   function drawEffectVisual(type, age, intensity, room, roomMetrics = null, options = {}) {
@@ -1840,9 +1872,10 @@
         drawSiren(c, age, roomX, roomY, Math.hypot(roomWidth, roomHeight) * .66, brightness);
       } else if (type === "ship-breakup") {
         drawShipBreakup(c, age, roomX, roomY, roomWidth, roomHeight, brightness,
-          visualCaps.nonCriticalDensityScale, options.shipBoardId);
+          visualCaps.nonCriticalDensityScale, options.shipBoardId, options.effectSequence);
       } else {
-        drawHyperspace(c, age, roomX, roomY, roomWidth, roomHeight, brightness, visualCaps.nonCriticalDensityScale);
+        drawHyperspace(c, age, roomX, roomY, roomWidth, roomHeight, brightness,
+          visualCaps.nonCriticalDensityScale, options.effectSequence);
       }
       c.restore();
       return;

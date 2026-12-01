@@ -703,6 +703,12 @@
           warmGifAssetPath(def.assetRef, { reason });
         }
       }
+      for (const def of ctx.state?.insideFxByBoard?.[boardId]?.animations ?? []) {
+        const path = def?.sequence?.fireGif;
+        if (typeof path === "string" && path.startsWith("/resources/animations/") && path.endsWith(".gif")) {
+          warmGifAssetPath(path, { reason });
+        }
+      }
     } catch {
       // never let warmup throw — render path is more important
     }

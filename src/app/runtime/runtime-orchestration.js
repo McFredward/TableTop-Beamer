@@ -2539,7 +2539,7 @@ window.TT_BEAMER_RUNTIME_EFFECT_VISUALS.init({
   getRoomLabelPosition: (room, boardId) => getRoomLabelPosition(room, boardId),
   getRoomRenderMetrics: (room, boardId) => getRoomRenderMetrics(room, boardId),
   clipToPolygon: (polygon) => clipToPolygon(polygon),
-  resolveRoomGifRenderConfig: (type, age, intensity) => resolveRoomGifRenderConfig(type, age, intensity),
+  resolveRoomGifRenderConfig: (type, age, intensity, options) => resolveRoomGifRenderConfig(type, age, intensity, options),
   getRuntimeVisualCaps: () => getRuntimeVisualCaps(),
   clampOutsideSpeed: (value) => clampOutsideSpeed(value),
   flickerNoise: (seed) => flickerNoise(seed),
@@ -2574,6 +2574,7 @@ window.TT_BEAMER_RUNTIME_DRAW_LOOP.init({
   getGifPlaybackTotalDurationSec: (path) => getGifPlaybackTotalDurationSec(path),
   getRoomVideoElement: (path, opts) => getRoomVideoElement(path, opts),
   getOutsideVideoElement: (path, opts) => getOutsideVideoElement(path, opts),
+  pauseAnimationVideos: () => window.TT_BEAMER_RUNTIME_OUTSIDE_MP4.pauseAnimationVideos(),
   // Phase 58 Wave 3.2: per-instance video element cleanup
   releaseMp4VideoElementsForInstance: (instanceId) => releaseMp4VideoElementsForInstance(instanceId),
   buildOutsideLifecycleKey: (boardId, definition) => buildOutsideLifecycleKey(boardId, definition),

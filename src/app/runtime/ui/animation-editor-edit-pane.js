@@ -245,6 +245,9 @@
     const rooms = ctx.getBoard(boardId)?.rooms ?? [];
     let rule = def.cameraEvent ? structuredClone(def.cameraEvent) : null;
     let models = [];
+    let sounds = [];
+    let gifs = [];
+    const sequence = { ...def.sequence };
 
     function field(parent, label, input) {
       const row = document.createElement("label");
@@ -290,13 +293,15 @@
         ...(rule && { cameraTrigger: null }) });
     }
 
-    const modes = [["", "Off"], ["once", "Once per game"], ["track-entry", "Each time a track reaches a value"]];
-    if (scope === "room") modes.push(["while", "While an object is in the room"], ["track-hold", "While a track holds a value"]);
+    const modes = [["", "Off"], ["once", "Once per game"], ["track-entry", "Each time a track reaches a value"],
+      ["track-hold", "While the track conditions match"], ["hold", "While the object counts match"]];
+    if (scope === "room") modes.push(["while", "While an object is in the room"]);
+    const conditionFor = mode => mode === "while" || mode === "hold"
+      ? { kind: mode === "hold" ? "count" : "presence", modelId: "", className: "", minConfidence: .8 }
+      : { kind: "track", track: "round", value: 0 };
     choose(card, "Trigger", modes, rule?.mode, mode => {
-      const initial = mode === "while" ? { kind: "presence", modelId: "", className: "", minConfidence: .8 }
-        : { kind: "track", track: "round", value: 0 };
       const durationMs = mode === "once" || mode === "track-entry" ? 6000 : null;
-      rule = mode ? { mode, conditions: [initial], logic: "all", roomIds: [], durationMs,
+      rule = mode ? { mode, conditions: [conditionFor(mode)], logic: "all", roomIds: [], durationMs,
         frames: 4, stableMs: 1400, windowMs: 7000 } : null;
       save();
       drawRules();
@@ -309,10 +314,52 @@
 
     function drawRules() {
       rules.replaceChildren();
+      if (scope === "inside" && def.assetType === "coded" && ["ship-breakup", "hyperspace-jump"].includes(def.assetRef)) {
+        const group = document.createElement("fieldset");
+        group.className = "anim-editor-event-condition";
+        const legend = document.createElement("legend");
+        legend.textContent = "Effect sequence";
+        group.append(legend);
+        const update = (key, value) => {
+          sequence[key] = value;
+          patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
+        };
+        const sound = (key, label) => {
+          const options = [...new Set([...sounds, ...(sequence[key] ? [sequence[key]] : [])])];
+          choose(group, label, [["", "No sound"], ...options.map(path => [path, path.split("/").pop()])],
+            sequence[key], value => update(key, value));
+        };
+        if (def.assetRef === "ship-breakup") {
+          number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
+          number(group, "Number of explosions", sequence.detonationCount ?? 16, 1, 36, 1, value => update("detonationCount", value));
+          number(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
+          roomChoices(group, "Explosion locations", sequence.explosionRoomIds ?? [],
+            value => update("explosionRoomIds", value));
+          roomChoices(group, "Rooms burning after the last wave", sequence.aftermathRoomIds ?? [],
+            value => update("aftermathRoomIds", value));
+          const fireGif = sequence.fireGif || "/resources/animations/fire.gif";
+          choose(group, "Fire GIF", [...new Set([fireGif, ...gifs])].map(path => [path, path.split("/").pop()]),
+            fireGif, value => update("fireGif", value));
+        } else {
+          number(group, "Countdown (seconds)", sequence.countdownSeconds ?? 10, 1, 10, 1, value => update("countdownSeconds", value));
+          choose(group, "Countdown on board", [["true", "Show"], ["false", "Hide"]],
+            sequence.showCountdown !== false, value => update("showCountdown", value === "true"));
+          choose(group, "Alarm after the jump", [["false", "Stop at zero"], ["true", "Keep playing"]],
+            sequence.keepAlarm === true, value => update("keepAlarm", value === "true"));
+          number(group, "Travel speed after jump", sequence.cruiseSpeed ?? 2.2, .25, 6, .05,
+            value => update("cruiseSpeed", value));
+          sound("countdownVoice", "Countdown voice (one second per digit, zero first)");
+          number(group, "Voice volume", sequence.voiceVolume ?? .75, 0, 1, .01, value => update("voiceVolume", value));
+        }
+        sound("impactSound", def.assetRef === "ship-breakup" ? "Explosion sound" : "Jump sound");
+        number(group, "Impact volume", sequence.impactVolume ?? .5, 0, 1, .01, value => update("impactVolume", value));
+        number(group, "Alarm volume", sequence.alarmVolume ?? .4, 0, 1, .01, value => update("alarmVolume", value));
+        rules.append(group);
+      }
       if (!rule) return;
       const settings = update => { Object.assign(rule, update); save(); };
       const oneShot = rule.mode === "once" || rule.mode === "track-entry";
-      if (rule.mode === "once") {
+      if (rule.mode === "once" || rule.mode === "hold") {
         choose(rules, "Match", [["all", "All conditions"], ["any", "Any condition"]], rule.logic,
           logic => settings({ logic }));
       }
@@ -332,7 +379,13 @@
           if (group.reportValidity()) settings({ exclusiveGroup: group.value.trim() });
         });
         field(rules, "Exclusive group (optional)", group);
-        number(rules, "Priority within group", rule.priority ?? 0, 0, 99, 1, priority => settings({ priority }));
+      }
+      if (scope !== "room" && rule.mode !== "while") {
+        choose(rules, "Other animations", [["false", "Keep playing"], ["true", "Suspend while active"]],
+          rule.suppressOthers === true, value => settings({ suppressOthers: value === "true" }));
+      }
+      if (oneShot || (scope !== "room" && rule.mode !== "while")) {
+        number(rules, "Event priority", rule.priority ?? 0, 0, 99, 1, priority => settings({ priority }));
       }
       if (scope === "room") {
         const other = (ctx.getRoomFxProfile(boardId)?.animations ?? []).filter(animation => animation.id !== def.id);
@@ -419,12 +472,12 @@
           wrapper.append(remove);
         }
       });
-      if (oneShot && rule.conditions.length < 8) {
+      if (rule.mode !== "while" && rule.conditions.length < 8) {
         const add = document.createElement("button");
         add.type = "button";
         add.textContent = "Add condition";
         add.addEventListener("click", () => {
-          rule.conditions.push({ kind: "track", track: "round", value: 0 });
+          rule.conditions.push(conditionFor(rule.mode));
           save();
           drawRules();
         });
@@ -435,9 +488,15 @@
     card.addEventListener("toggle", async () => {
       if (!card.open) return;
       try {
-        const response = await fetch("/api/camera/models", { cache: "no-store", signal: AbortSignal.timeout(2000) });
-        if (!response.ok) return;
-        models = (await response.json()).models;
+        const assets = window.TT_BEAMER_RUNTIME_ANIMATION_EDITOR_EDIT_PANE_ASSET_PICKER;
+        const [response, paths, firePaths] = await Promise.all([
+          fetch("/api/camera/models", { cache: "no-store", signal: AbortSignal.timeout(2000) }),
+          assets.fetchSoundResources(["mp3", "wav", "ogg", "m4a"]),
+          assets.fetchAnimationResources("gif"),
+        ]);
+        if (response.ok) models = (await response.json()).models;
+        sounds = paths;
+        gifs = firePaths;
         if (card.isConnected) drawRules();
       } catch { /* Saved conditions remain editable while the catalog is unavailable. */ }
     });
@@ -1055,6 +1114,9 @@
       }
       select.addEventListener("change", () => {
         const patch = { assetRef: select.value };
+        if (scope === "inside" && !def.sequence && ["ship-breakup", "hyperspace-jump"].includes(select.value)) {
+          patch.sequence = {};
+        }
         // heat (Phase 58-w3.7w, renamed from "generator-heat" in
         // w3.7x — the alias can still appear as a legacy option) and
         // city-workers (w3.7y) seed their muted default tints when the

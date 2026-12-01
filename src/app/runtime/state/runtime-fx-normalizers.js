@@ -245,6 +245,9 @@
       assetRef,
       ...(definition?.cameraTrigger ? { cameraTrigger: normalizeCameraTrigger(definition.cameraTrigger) } : {}),
       ...cameraEventFields(definition),
+      ...(definition?.sequence && typeof definition.sequence === "object" && {
+        sequence: structuredClone(definition.sequence),
+      }),
       intensity: ctx.clampOutsideIntensity(definition?.intensity),
       speed: ctx.clampOutsideSpeed(definition?.speed),
       loopUntilStopped: Boolean(definition?.loopUntilStopped ?? definition?.hold),

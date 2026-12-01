@@ -440,5 +440,7 @@
     buildAssetPickerRow,
     buildSoundCard,
     buildSoundPickerRow,
+    fetchSoundResources,
+    fetchAnimationResources,
   };
 })();

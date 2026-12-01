@@ -235,7 +235,9 @@
     stopCodedPreview();
     const key = `${scope}:${def.id}`;
     previewLoopKey = key;
-    const startTime = performance.now();
+    let startTime = performance.now();
+    let sequence;
+    let sequenceKey;
     const c2d = canvas.getContext("2d");
     const roomMetrics = () => {
       const w = canvas.width;
@@ -258,6 +260,12 @@
         return;
       }
       const current = findDefinition(scope, def.id, getEditorBoardId()) ?? def;
+      const currentSequenceKey = current.sequence ? JSON.stringify(current.sequence) : null;
+      if (sequenceKey !== currentSequenceKey) {
+        sequenceKey = currentSequenceKey;
+        sequence = window.TT_BEAMER_EFFECT_SEQUENCE?.makeEffectSequence(current.sequence, current.assetRef);
+        startTime = performance.now();
+      }
       c2d.save();
       c2d.fillStyle = "#000";
       c2d.fillRect(0, 0, canvas.width, canvas.height);
@@ -279,10 +287,11 @@
       const globalSpeed = Number(ctx?.state?.animationSpeed);
       const globalSpeedSafe = Number.isFinite(globalSpeed) && globalSpeed > 0 ? globalSpeed : 1;
       const age = (performance.now() - startTime) / 1000;
-      const scaledAge = age * speed * globalSpeedSafe;
+      const scaledAge = sequence ? age % (sequence.durationMs / 1000 + 3) : age * speed * globalSpeedSafe;
       const intensity = Number.isFinite(Number(current.intensity)) ? Number(current.intensity) : 1;
       const options = {
         opacity: Number.isFinite(Number(current.opacity)) ? Number(current.opacity) : 1,
+        effectSequence: sequence,
         colorHex: current.colorHex,
         outsideMode: current.mode,
         outsideDirection: current.direction,

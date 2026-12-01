@@ -10,6 +10,10 @@ export function isTrackEvent(mode) {
   return mode === "track-entry" || mode === "track-hold";
 }
 
+export function isHeldEvent(mode) {
+  return mode === "track-hold" || mode === "hold";
+}
+
 export function normalizeCameraEvent(input, scope) {
   if (!input || !Array.isArray(input.conditions) || input.conditions.length < 1 || input.conditions.length > 8) return null;
   const conditions = input.conditions.map(entry => {
@@ -36,7 +40,7 @@ export function normalizeCameraEvent(input, scope) {
     return entry.kind === "presence" ? { kind: entry.kind, ...model, className: entry.className } : null;
   });
   if (conditions.some(entry => !entry)) return null;
-  const mode = ["while", "track-entry", "track-hold"].includes(input.mode) ? input.mode : "once";
+  const mode = ["while", "track-entry", "track-hold", "hold"].includes(input.mode) ? input.mode : "once";
   const trackEvent = isTrackEvent(mode);
   const oneShot = mode === "once" || mode === "track-entry";
   const roomIds = scope === "room" && Array.isArray(input.roomIds)
@@ -45,10 +49,11 @@ export function normalizeCameraEvent(input, scope) {
   if (mode !== "while" && scope === "room" && !roomIds.length) return null;
   if (mode === "once" && conditions.some(entry => entry.kind === "presence")) return null;
   if (trackEvent && conditions.some(entry => entry.kind !== "track")) return null;
-  if (mode === "track-hold" && (scope !== "room" || conditions.length !== 1)) return null;
+  if (mode === "hold" && conditions.some(entry => entry.kind !== "count")) return null;
+  const supportsPriority = oneShot || isHeldEvent(mode);
   return {
     conditions, mode, roomIds,
-    logic: mode === "once" && input.logic === "any" ? "any" : "all",
+    logic: (mode === "once" || mode === "hold") && input.logic === "any" ? "any" : "all",
     frames: bounded(input.frames, 2, 20, 4),
     stableMs: bounded(input.stableMs, 0, 10000, 1400),
     windowMs: bounded(input.windowMs, 1000, 30000, 7000),
@@ -56,9 +61,9 @@ export function normalizeCameraEvent(input, scope) {
       ? bounded(input.durationMs, 1000, 60000, 6000) : null,
     delayMs: mode !== "while" && scope === "room" ? bounded(input.delayMs, 0, 60000, 0) : 0,
     ...(scope === "room" && identifier(input.replacesAnimationId) && { replacesAnimationId: input.replacesAnimationId }),
-    ...(oneShot && identifier(input.exclusiveGroup) && {
-      exclusiveGroup: input.exclusiveGroup, priority: bounded(input.priority, 0, 99, 0),
-    }),
+    ...(supportsPriority && identifier(input.exclusiveGroup) && { exclusiveGroup: input.exclusiveGroup }),
+    ...(supportsPriority && { priority: bounded(input.priority, 0, 99, 0),
+      suppressOthers: scope !== "room" && input.suppressOthers === true }),
   };
 }
 
@@ -189,7 +194,7 @@ function followCondition(condition, rule, zones) {
     const stable = confirm(rule);
     return (frame, time) => {
       const reached = pickObjects(frame, condition.className, condition.minConfidence).length >= condition.minCount;
-      return stable(reached, time) && reached;
+      return stable(reached, time) ? reached : null;
     };
   }
   if (condition.kind === "presence") {
@@ -259,6 +264,11 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
       ];
     }
     const matches = state => state.value === true && time - state.time <= freshMs;
+    if (isHeldEvent(entry.rule.mode) && entry.active.has(null)) {
+      const misses = state => state.value === false && time - state.time <= freshMs;
+      const off = entry.rule.logic === "all" ? entry.states.some(misses) : entry.states.every(misses);
+      return off ? [output("stop", null)] : [];
+    }
     if (isTrackEvent(entry.rule.mode)) {
       const [primary] = entry.states;
       if (entry.active.has(null)) {

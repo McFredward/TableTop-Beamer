@@ -139,6 +139,12 @@
     return getMediaVideoElement(roomVideoCacheByPath, path, opts);
   }
 
+  function pauseAnimationVideos() {
+    for (const cache of [outsideVideoCacheByPath, roomVideoCacheByPath]) {
+      for (const { video } of cache.values()) video?.pause();
+    }
+  }
+
   // Phase 58 Wave 3.2: cleanup hook for per-instance video elements.
   // Called from the running-list-prune path so stale instances release
   // their dedicated video elements instead of leaking. Composite keys
@@ -1400,6 +1406,7 @@
     init,
     getOutsideVideoElement,
     getRoomVideoElement,
+    pauseAnimationVideos,
     prewarmBoardOutsideMp4Asset,
     clearOutsideMp4PlaybackState,
     clearOutsideTimelineState,

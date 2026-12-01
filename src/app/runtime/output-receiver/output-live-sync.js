@@ -45,6 +45,8 @@
 // @property {() => string|null} getCurrentClientId
 // @property {() => void} stop
 
+import { presentationFor, sequenceAudio } from "../../lib/domain/effect-sequence.js";
+
 const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 5000, 10000, 30000];
 
 /**
@@ -88,6 +90,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
   // mutation types. This covers ALL mutation flavors uniformly:
   // start-animation, trigger-global, trigger-room — and any future variant.
   const knownAnimationsById = new Map(); // animationId → animation object
+  const suppressedOneShots = new Set();
   let _reconcileShapeLogged = false;
   let _envelopeShapeLogged = false;
 
@@ -166,9 +169,23 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     const liveAnimsTop = Array.isArray(snap?.runningAnimations)
       ? snap.runningAnimations
       : null;
+    const now = Date.now();
     const sounds = (Array.isArray(snap.runtime?.cameraSounds) ? snap.runtime.cameraSounds : []).filter(sound =>
-      sound.boardId === selectedBoardId && Date.now() - sound.startedAtEpochMs < 10000);
-    const liveAnims = [...(liveAnimsRuntime ?? liveAnimsTop ?? []), ...sounds];
+      sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
+    const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
+    const winner = presentationFor(running, selectedBoardId, now);
+    const all = [...running, ...sounds];
+    const currentIds = new Set(all.map(item => item?.id));
+    for (const id of suppressedOneShots) if (!currentIds.has(id)) suppressedOneShots.delete(id);
+    const liveAnims = [];
+    for (const item of all) {
+      if (!item) continue;
+      if (winner && item.id !== winner.id) {
+        if (item.soundLoop === false) suppressedOneShots.add(item.id);
+        continue;
+      }
+      if (!suppressedOneShots.has(item.id)) liveAnims.push(...sequenceAudio(item, now));
+    }
     // Aggressive diag — only logs when snapshot actually changed shape vs prev
     // call. Logs snapshot top-level keys + runtime keys + animation count so
     // operators see if the structure differs from what we expect.
@@ -443,7 +460,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     if (mt === "context-update") {
       const snap = envelope?.session?.snapshot;
       if (snap) reconcileSnapshot(snap);
-    } else if (mt === "start-animation") {
+    } else if (mt === "start-animation" && !liveSessionSnap) {
       console.info(`[output-live-sync] emit animationStart for id=${mutation.animation?.id ?? "?"} soundAssetRef=${JSON.stringify(mutation.animation?.soundAssetRef ?? null)}`);
       emit("animationStart", mutation.animation);
     } else if (mt === "stop-animation") {
@@ -460,7 +477,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       // UAT 2026-05-17: "Intruder Alert" scope=global never produced audio).
       const action = mutation?.action;
       const anim = mutation?.animation;
-      if (action === "start" && anim) {
+      if (action === "start" && anim && !liveSessionSnap) {
         console.info(`[output-live-sync] ${mt} → animationStart for id=${anim.id ?? "?"} type=${anim.type ?? mutation.animationType} soundAssetRef=${JSON.stringify(anim.soundAssetRef ?? null)}`);
         emit("animationStart", anim);
       } else if (action === "stop") {

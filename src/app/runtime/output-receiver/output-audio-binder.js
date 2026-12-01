@@ -101,6 +101,10 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         for (const animation of scope?.animations ?? []) {
           const path = resolveSoundPath(animation);
           if (path) paths.add(path);
+          for (const cue of [animation.sequence?.countdownVoice, animation.sequence?.impactSound]) {
+            const cuePath = resolveSoundPath({ soundAssetRef: cue });
+            if (cuePath) paths.add(cuePath);
+          }
         }
       }
       for (const path of [...paths].slice(0, MAX_CACHED_SOUNDS)) {
@@ -128,12 +132,23 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     const volume = Number.isFinite(animation.soundVolume) ? Math.min(1, Math.max(0, animation.soundVolume)) : 1;
     const delay = () => animation.cameraEventInstance
       ? Math.max(0, (animation.startedAtEpochMs - Date.now()) / 1000) : 0;
+    const cueAge = () => animation.sequenceCue
+      ? Math.max(0, (Date.now() - animation.startedAtEpochMs) / 1000) : 0;
+    const secondsLeft = () => Number.isFinite(animation.soundEndAtEpochMs)
+      ? (animation.soundEndAtEpochMs - Date.now()) / 1000 : Infinity;
     const playback = {};
     active.set(id, playback);
     try {
       const output = getAudioOutput();
       const [buffer] = await Promise.all([readSound(path, output), wakeOutput(output)]);
       if (active.get(id) !== playback) return;
+      const start = Math.max(output.currentTime + Math.max(SOUND_START_LEAD_SECONDS, delay()), readyAt);
+      const age = cueAge();
+      const offset = (animation.soundOffsetSec ?? 0) + age;
+      const length = animation.soundDurationSec === undefined ? Infinity : animation.soundDurationSec - age;
+      const remaining = secondsLeft();
+      if (length <= 0 || (animation.sequenceCue && age > (animation.soundDurationSec ?? .5)) ||
+          offset >= buffer.duration || remaining <= start - output.currentTime) return;
       const source = output.createBufferSource();
       source.buffer = buffer;
       source.loop = loop;
@@ -143,7 +158,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         gain.connect(output.destination);
       }
       source.connect(gain ?? output.destination);
-      source.start(Math.max(output.currentTime + Math.max(SOUND_START_LEAD_SECONDS, delay()), readyAt), 0);
+      if (Number.isFinite(length)) source.start(start, offset, length);
+      else source.start(start, offset);
+      if (Number.isFinite(remaining)) source.stop(output.currentTime + remaining);
       playback.stop = () => { source.stop(); };
       source.onended = () => {
         source.disconnect();
@@ -156,11 +173,16 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         const audio = new Audio(path);
         audio.loop = loop;
         audio.volume = volume;
-        audio.currentTime = 0;
-        playback.stop = () => { audio.pause(); };
+        let timer;
+        playback.stop = () => { clearTimeout(timer); audio.pause(); };
         const delayMs = delay() * 1000;
         if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
         if (active.get(id) !== playback) return;
+        const age = cueAge();
+        const limit = Math.min(secondsLeft(), animation.soundDurationSec === undefined ? Infinity : animation.soundDurationSec - age);
+        if (limit <= 0 || (animation.sequenceCue && age > (animation.soundDurationSec ?? .5))) return;
+        audio.currentTime = (animation.soundOffsetSec ?? 0) + age;
+        if (Number.isFinite(limit)) timer = setTimeout(playback.stop, limit * 1000);
         await audio.play();
       } catch (error) {
         if (active.get(id) === playback) active.delete(id);

@@ -4,7 +4,8 @@ import { createOutputCameraUpload } from "./src/server/output-camera-upload.mjs"
 import { cameraFrameId, createCameraVision, isLocalCameraRequest, sendCameraFrame } from "./src/server/camera-vision.mjs";
 import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } from "./src/server/camera-automation.mjs";
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
-import { cameraAnimationEvents, eventConditionClasses, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
+import { cameraAnimationEvents, eventConditionClasses, isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
+import { makeEffectSequence } from "./src/app/lib/domain/effect-sequence.js";
 import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
@@ -652,16 +653,17 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
   const eventKey = JSON.stringify([scope, definition.id]);
   const occurrences = cameraEventOccurrences.get(boardId) ?? new Map();
   const trackEvent = isTrackEvent(rule.mode);
+  const heldEvent = isHeldEvent(rule.mode);
   const oneShot = rule.mode === "once" || rule.mode === "track-entry";
-  const trackInstances = trackEvent ? running.filter(item => item.boardId === boardId &&
+  const trackInstances = trackEvent || heldEvent ? running.filter(item => item.boardId === boardId &&
     item.cameraEventKey === eventKey && item.cameraEventMode === rule.mode) : [];
-  if (trackEvent && action === "stop") {
+  if ((trackEvent || heldEvent) && action === "stop") {
     if (occurrences.get(eventKey)?.observedAt > observedAt ||
         trackInstances.some(item => item.cameraTriggerObservedAt > observedAt)) return { runtime };
     if (rule.mode === "track-entry") occurrences.delete(eventKey);
     const stopped = new Set();
     for (const item of trackInstances) {
-      if (rule.mode === "track-hold" && item.fadeEnabled === true && item.startedAtEpochMs <= Date.now()) {
+      if (heldEvent && item.fadeEnabled === true && item.startedAtEpochMs <= Date.now()) {
         beginCameraFadeOut(boardId, scope, item);
       } else {
         stopped.add(item.id);
@@ -675,7 +677,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     }
     return { runtime: rememberCameraStops(runtime, [...stopped]) };
   }
-  if (rule.mode === "track-hold" && trackInstances.some(item =>
+  if (heldEvent && trackInstances.some(item =>
     !item.fadeOutStartedAtEpochMs || item.cameraTriggerObservedAt > observedAt)) return { runtime };
 
   const existing = running.find(item => item.boardId === boardId && item.cameraTriggerOwner === owner(roomId));
@@ -717,6 +719,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     cameraEventKey: eventKey, cameraEventMode: rule.mode,
     cameraEventLatched: rule.mode === "once" && rule.durationMs === null,
     cameraEventGroup: rule.exclusiveGroup, cameraEventPriority: rule.priority,
+    suppressOthers: rule.suppressOthers,
     ...(soundOnce && { soundAssetRef: "none" }),
     ...(rule.replacesAnimationId && { replacesAnimationId: rule.replacesAnimationId }),
   }));
@@ -725,6 +728,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     runningAnimations: [...running.filter(item => !superseded.has(item.id)), ...instances] }, [...superseded]) }
     : applyGlobalMutationPatch({ boardId, animationType: definition.id, action: "start", animation: instances[0],
       outsideHint: scope === "outside", loopUntilStopped: instances[0].hold,
+      playSequenceSounds: true,
       playSound: !soundOnce && Boolean(definition.soundAssetRef && definition.soundAssetRef !== "none") });
   if (scope !== "room") {
     const started = patch.runtime.runningAnimations.find(item => item.scope === "global" &&
@@ -735,14 +739,17 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
       cameraEventKey: eventKey, cameraEventMode: rule.mode,
       cameraEventLatched: instances[0].cameraEventLatched,
       cameraEventGroup: rule.exclusiveGroup, cameraEventPriority: rule.priority,
+      suppressOthers: rule.suppressOthers,
       playbackDirection: definition.playbackDirection,
-      ...(!soundOnce && Number.isFinite(definition.soundVolume) && { soundVolume: definition.soundVolume }),
+      ...(!soundOnce && Number.isFinite(definition.soundVolume) && !started.effectSequence &&
+        { soundVolume: definition.soundVolume }),
     });
     instances[0] = started;
   }
-  if (rule.exclusiveGroup) {
+  if (rule.exclusiveGroup && !heldEvent) {
     const cancelled = patch.runtime.runningAnimations.filter(item => item.boardId === boardId &&
-      item.cameraEventGroup === rule.exclusiveGroup && item.cameraEventPriority < rule.priority);
+      item.cameraEventGroup === rule.exclusiveGroup && !isHeldEvent(item.cameraEventMode) &&
+      item.cameraEventPriority < rule.priority);
     const ids = new Set(cancelled.map(item => item.id));
     if (ids.size) {
       patch.runtime = rememberCameraStops({ ...patch.runtime,
@@ -1330,6 +1337,7 @@ function applyGlobalMutationPatch(payload) {
       const v = incomingAnimation?.[key];
       if (v !== undefined && v !== null) incomingCodedOptions[key] = v;
     }
+    const effectSequence = makeEffectSequence(incomingAnimation.sequence, incomingRoomAssetRef);
     const authoritativeAnimation = {
       id: "",
       scope: "global",
@@ -1346,7 +1354,7 @@ function applyGlobalMutationPatch(payload) {
         : (Number.isFinite(requestedDurationMs) && requestedDurationMs > 0
           ? Math.max(1000, Math.trunc(requestedDurationMs))
           : GLOBAL_ONE_SHOT_DEFAULT_DURATION_MS),
-      soundVolume: soundEnabled ? 1 : 0,
+      soundVolume: soundEnabled ? effectSequence?.alarmVolume ?? 1 : 0,
       // Phase 49 gap-closure-10: preserve sound mapping in the snapshot.
       soundAssetRef: incomingSoundAssetRef ?? "none",
       soundLoop: incomingAnimation?.soundLoop !== false,
@@ -1359,6 +1367,9 @@ function applyGlobalMutationPatch(payload) {
       // Phase 58 Wave 3.8n: inside transform + asset type (see above).
       ...(incomingRoomAssetType ? { roomAssetType: incomingRoomAssetType } : {}),
       ...(incomingRoomAssetRef ? { roomAssetRef: incomingRoomAssetRef } : {}),
+      ...(effectSequence && { effectSequence, effectSoundsEnabled: payload?.playSequenceSounds ?? soundEnabled }),
+      ...(incomingAnimation.suppressOthers === true && { suppressOthers: true,
+        cameraEventPriority: Math.max(0, Math.min(99, Number(incomingAnimation.cameraEventPriority) || 0)) }),
       ...incomingTransform,
       // Phase 58 Wave 3.9n: coded-effect options (snow/heat/workers) — see
       // codedOptionKeys above. Brings inside/outside triggers to parity
@@ -3565,8 +3576,7 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
   }
   const inner = outer && typeof outer === "object" ? (outer.board ?? outer) : null;
   if (!inner || typeof inner !== "object") return false;
-  const eventProfile = board => JSON.stringify(cameraAnimationEvents(board));
-  const previousEventProfile = eventProfile(inner);
+  const previousEvents = cameraAnimationEvents(inner);
 
   // Apply incoming profile fields. Profile owns roomCatalog +
   // roomClusters because the runtime is the canonical source for
@@ -3587,8 +3597,23 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
     outer = inner;
   }
   await writeFile(filePath, `${JSON.stringify(outer, null, 2)}\n`, "utf8");
-  if (boardId === liveSessionState.snapshot?.selectedBoard && previousEventProfile !== eventProfile(inner)) {
+  const updatedEvents = cameraAnimationEvents(inner);
+  if (boardId === liveSessionState.snapshot?.selectedBoard && JSON.stringify(previousEvents) !== JSON.stringify(updatedEvents)) {
     cameraAutomation.reset();
+    const updatedRules = new Map(updatedEvents.map(({ scope, definition, rule }) => [
+      JSON.stringify([scope, definition.id]), JSON.stringify(rule),
+    ]));
+    const previousRules = new Map(previousEvents.map(({ scope, definition, rule }) => [
+      JSON.stringify([scope, definition.id]), JSON.stringify(rule),
+    ]));
+    for (const animation of liveSessionState.snapshot.runtime?.runningAnimations ?? []) {
+      if (animation.boardId !== boardId || !animation.suppressOthers || !animation.cameraEventKey ||
+          previousRules.get(animation.cameraEventKey) === updatedRules.get(animation.cameraEventKey)) continue;
+      const [scope] = JSON.parse(animation.cameraEventKey);
+      const payload = { action: "expire-event", boardId, scope, animationId: animation.id };
+      cameraAnimationCommands.add(payload);
+      await acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
+    }
   }
   return true;
 }
@@ -5058,10 +5083,10 @@ const server = createServer(async (req, res) => {
       const activeEventTargets = (liveSessionState.snapshot.runtime?.runningAnimations ?? [])
         .filter(item => item.boardId === boardId && item.cameraEventInstance && item.hold &&
           !item.cameraEventLatched && !item.fadeOutStartedAtEpochMs && item.scope === "room" &&
-          item.cameraEventMode !== "track-hold")
+          !isHeldEvent(item.cameraEventMode))
         .map(item => ({ scope: "room", animationId: item.type, roomId: item.roomId }));
       const activeTrackEvents = new Set((liveSessionState.snapshot.runtime?.runningAnimations ?? [])
-        .filter(item => item.boardId === boardId && item.cameraEventMode === "track-hold" && !item.fadeOutStartedAtEpochMs)
+        .filter(item => item.boardId === boardId && isHeldEvent(item.cameraEventMode) && !item.fadeOutStartedAtEpochMs)
         .map(item => item.cameraEventKey));
       for (const [key, episode] of cameraEventOccurrences.get(boardId) ?? []) {
         if (episode.repeatable) activeTrackEvents.add(key);
@@ -5112,10 +5137,11 @@ const server = createServer(async (req, res) => {
         const binding = board && cameraAnimationEvents(board).find(entry => entry.scope === scope && entry.definition.id === animationId);
         const validRoom = id => board?.roomCatalog.some(room => room.id === id);
         const trackEvent = isTrackEvent(binding?.rule.mode);
+        const modelHold = binding?.rule.mode === "hold";
         if (boardId !== liveSessionState.snapshot.selectedBoard || !binding ||
             (binding.rule.mode === "while" ? !validRoom(roomId) :
               roomId !== null || !binding.rule.roomIds.every(validRoom) ||
-              (trackEvent ? modelId !== undefined : action !== "start"))) {
+              (trackEvent ? modelId !== undefined : modelHold ? modelId === undefined : action !== "start"))) {
           res.writeHead(409).end();
           return;
         }

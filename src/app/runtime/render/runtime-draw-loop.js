@@ -17,6 +17,7 @@
   let lastListRenderAt = 0;
   let frameIntervalMs = 0;
   let nextRenderAt = 0;
+  let lastPresentationId;
 
   function init(dependencies) {
     ctx = dependencies;
@@ -777,7 +778,9 @@
     const definition = profile.animations.find((entry) => entry.id === animation.type) ?? null;
     const intensity = ctx.clampOutsideIntensity(definition?.intensity ?? animation.intensity ?? 1);
     const speed = ctx.clampOutsideSpeed(definition?.speed ?? 1);
-    const timeline = age * speed;
+    const timeline = animation.effectSequence
+      ? Math.max(0, (performance.now() - animation.startedAt) / 1000)
+      : age * speed;
     // Phase 58 Wave 3.8n: inside transform draw rect (mp4/gif). With the
     // defaults (stretch=true, rotation 0) this is the full canvas, so the
     // paint is identical to the legacy fullscreen draw. Coded inside
@@ -1036,6 +1039,7 @@
       {
         ...buildScopedCodedEffectOptions(definition, animation, { fadeMul }),
         shipBoardId: boardId,
+        effectSequence: animation.effectSequence,
       },
     );
   }
@@ -1527,7 +1531,11 @@
         ctx.recordRuntimeFrameCost(performance.now() - frameStart);
         return;
       }
-      drawOutsideFxLayer(now);
+      const presentation = window.TT_BEAMER_EFFECT_SEQUENCE?.presentationFor(state.runningAnimations, state.boardId);
+      if (presentation && presentation.id !== lastPresentationId) ctx.pauseAnimationVideos();
+      lastPresentationId = presentation?.id;
+      const visibleAnimations = presentation ? [presentation] : state.runningAnimations;
+      if (!presentation || ctx.isOutsideAnimationType?.(presentation.type, state.boardId)) drawOutsideFxLayer(now);
 
       // Order-invariant room layering:
       // When ≥ 2 animations (any type) run in the same (board, room), switch
@@ -1543,7 +1551,7 @@
       const insideAnimationCountByBoard = new Map();
       const roomAnimationCountByBoard = new Map();
       const roomAnimationReplacements = new Map();
-      for (const entry of state.runningAnimations) {
+      for (const entry of visibleAnimations) {
         const boardId = typeof entry?.boardId === "string" ? entry.boardId : "";
         if (entry?.scope === "room") {
           const roomId = typeof entry.roomId === "string" ? entry.roomId : "";
@@ -1580,7 +1588,7 @@
       const failedAnimationIds = [];
       let renderedCount = 0;
       const maxRenderAnimationsPerFrame = Math.max(1, Number(state.runtimePerf.maxRenderAnimationsPerFrame) || 96);
-      for (const anim of state.runningAnimations) {
+      for (const anim of visibleAnimations) {
         if (ctx.shouldCoalesceNonCriticalAnimation(anim)) {
           continue;
         }

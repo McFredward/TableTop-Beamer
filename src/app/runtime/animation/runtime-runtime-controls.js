@@ -326,6 +326,11 @@
     const definitionPlaybackMode = matchedDefinition?.playbackMode ?? "loop";
     const definitionOnRetrigger = matchedDefinition?.onRetrigger ?? "instant-disappear";
     const definitionPlaybackDirection = matchedDefinition?.playbackDirection ?? "forward";
+    const sequenceOptions = matchedDefinition?.sequence ? {
+      sequence: matchedDefinition.sequence,
+      suppressOthers: matchedDefinition.cameraEvent?.suppressOthers === true,
+      cameraEventPriority: matchedDefinition.cameraEvent?.priority,
+    } : {};
     // Phase 58 Wave 3.8n: inside transform (1:1 with rooms). Seed the
     // running instance from the definition's transform fields and expose
     // its asset type as roomAssetType so the live-editor Transform
@@ -542,7 +547,7 @@
           outsideHint: isOutside,
           loopUntilStopped: effectiveDefaultDurationSec === null,
           playSound,
-          animation: ctx.buildAnimationSnapshotForLiveSync(animation),
+          animation: { ...ctx.buildAnimationSnapshotForLiveSync(animation), ...sequenceOptions },
         }).then(() => {
           ctx.triggerFeedback.textContent = `Pending: ${ctx.getAnimationLabel(type)} start accepted (waiting for snapshot)`;
         }).catch(() => {
@@ -599,7 +604,7 @@
         outsideHint: isOutside,
         loopUntilStopped: effectiveDefaultDurationSec === null,
         playSound,
-        animation: ctx.buildAnimationSnapshotForLiveSync(animation),
+        animation: { ...ctx.buildAnimationSnapshotForLiveSync(animation), ...sequenceOptions },
       }).catch(() => {
         ctx.triggerFeedback.textContent = `Status: ${ctx.getAnimationLabel(type)} start command failed`;
       });
