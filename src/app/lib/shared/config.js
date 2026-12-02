@@ -248,7 +248,7 @@
   // `package.json` — both must stay in lockstep or the topbar chip
   // drifts from the actual build (surfaced via the small chip in the
   // topbar, index.html #app-version + inline script).
-  const APP_VERSION = "1.3.1";
+  const APP_VERSION = "2.0.0";
 
   // Phase 58 hotfix (2026-06-28): per-board video codec. Mirror of the
   // server's defaultCodecForBoard (ssr-server-rendering-config.mjs) — used

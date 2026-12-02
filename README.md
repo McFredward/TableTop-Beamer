@@ -14,7 +14,7 @@ trigger effects from the state of the physical game.
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENCE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20RPi-orange.svg)](#requirements)
 [![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Version](https://img.shields.io/badge/version-1.3.1-7c3aed.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.0.0-7c3aed.svg)](CHANGELOG.md)
 
 [Board camera](#board-camera) · [Quick start](#quick-start) · [Training and contributions](docs/BOARD-VISION.md)
 
@@ -142,14 +142,22 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 | 🖥️ **Output device** | Raspberry Pi 4/5 (or any Linux mini PC) connected to the projector |
 | 🌐 **Server** | Any 64-bit Linux (Debian/Ubuntu) or Windows 10/11 machine on the same LAN. Node.js auto-installed by the launcher. |
 | 📱 **Controller** | Phone / tablet / desktop with a modern browser |
-| 📷 **Board camera** | Optional USB camera connected to the Raspberry Pi |
+| 📷 **Board camera (optional)** | USB camera connected to the Raspberry Pi for auto calibration and camera-driven effects. Position it so the whole board is visible. |
 
 **Reference setup** I use: BenQ TH671ST projector, ONKRON ceiling holder,
 Raspberry Pi 5 (8 GB).
 
+<p align="center">
+  <img src="readme-assets/projector-camera-setup.jpg" width="320" alt="Ceiling-mounted BenQ short-throw projector with a USB board camera on an adjustable arm" />
+  <br />
+  <em>The short-throw projector and board camera in the reference setup.</em>
+</p>
+
 ---
 
 ## Quick start
+
+[Download the latest release](https://github.com/McFredward/TableTop-Beamer/releases/latest) or clone the repository.
 
 ```bash
 git clone https://github.com/McFredward/TableTop-Beamer
@@ -169,9 +177,8 @@ TT-Beamer is running.
   Output view (open on the Pi):      http://192.168.x.x:4173/output/
 ```
 
-For the camera features described above, switch to `development` with
-`git switch development`. Connect the Pi to the projector and USB camera, then open **Projection → Pi output** on
-the server PC. Pair a Pi with SSH enabled from the dialog, or use **Manual setup
+For camera setup, connect the Pi to the projector and USB camera. Open
+**Projection → Pi output** on the server PC. Pair a Pi with SSH enabled from the dialog, or use **Manual setup
 command** and run the command in the Pi desktop terminal. The starter opens the
 projection fullscreen and installs **TT-Beamer Output** in the Pi's application
 menu. Clear the board, choose **Projection → Auto calibrate**, then turn on

@@ -10,6 +10,31 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.0.0] — 2026-12-02
+
+### Added
+
+- **Camera-driven effects for Nemesis A and B.** The local EdgeCrafter detector reads native pieces, and the track reader follows the round and self-destruct beads. Camera conditions, linked animations, and event settings are editable and travel with a board export.
+- **Automatic projection calibration.** The camera measures projected patterns against the printed board. TT-Beamer refines room and edge alignment, saves the result to `autocalibrated`, and activates the profile.
+- **Live camera and Game observations.** Inspect labeled detections and counters, zoom into the board, and filter object classes in the dashboard.
+- **Raspberry Pi output setup.** Discover and pair a Pi, launch fullscreen Chromium, refresh output, or repair HDMI audio from the dashboard. The launchers prepare the camera model and runtime on Windows and Linux.
+- **Nemesis events and effects.** Configurable hyperspace, self-destruct and failed-jump sequences, decompression lighting, escape-pod states linked to the manual emergency protocol, and coded Slime Seep. German and English announcements and adjustable ship ambience accompany the effects.
+- The [board vision guide](docs/BOARD-VISION.md) explains how to fine-tune the model or contribute labeled scenes on Hugging Face.
+
+### Changed
+
+- Camera, projection, and audio controls are grouped in the dashboard. The README shows the complete setup and real camera detections on a physical board.
+- On a fresh installation, pair your Pi from the dashboard. Existing saved pairings continue to work. A setup that relied on the development default address needs to pair once.
+
+### Fixed
+
+- Smoother Nemesis space animation and Nemesis Lockdown outside-video playback, including while the Pi streams camera frames.
+- Better recovery of Pi audio after reconnects, and more reliable starts and loops for configured samples.
+- More reliable recognition of both zero fields with faint reflections and minor board movement. A weak view of one track no longer hides a clear reading of the other.
+- CPU-only EdgeCrafter inference limits the tiled overview size so 4K camera input can produce timely results. The live preview retains its camera resolution.
+
+---
+
 ## [1.3.1] — 2026-06-28
 
 ### Added

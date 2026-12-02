@@ -104,13 +104,14 @@ command into a terminal on the Pi desktop within five minutes. In Chromium,
 choose **Allow while visiting the site**. The manual setup adds a **TT-Beamer
 Output** shortcut to the Pi’s application menu for later sessions.
 
-For manual installations, the development checkout defaults to `192.168.0.29` until a Pi is paired.
-Set `TT_BEAMER_OUTPUT_CAMERA_IP` to use a fixed LAN IPv4 address instead.
-The server accepts camera uploads from the configured address on the same origin.
+Pair the Pi to authorize camera uploads. A fresh installation starts without a
+paired device. If a previous setup used the preconfigured Pi address, pair the
+Pi once from **Projection → Pi output**. Set `TT_BEAMER_OUTPUT_CAMERA_IP` to
+use a fixed LAN IPv4 address for a manual installation. The server accepts
+camera uploads from the paired or fixed address on the same origin.
 
-Setting `TT_BEAMER_CAMERA_URL` selects µStreamer in place of the checked-in
-default. An explicit IPv4 in `TT_BEAMER_OUTPUT_CAMERA_IP` takes priority over
-the µStreamer URL.
+Set `TT_BEAMER_CAMERA_URL` to use µStreamer. An explicit IPv4 in
+`TT_BEAMER_OUTPUT_CAMERA_IP` takes priority over the µStreamer URL.
 
 For a direct HTTP connection on a trusted LAN, launch Chromium with the exact
 TT-Beamer origin as an exception. Open `/output/` on the Pi and allow camera

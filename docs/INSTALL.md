@@ -26,9 +26,9 @@ When you run `start.sh` or `start.bat`, the script:
    - On **Windows**, Chrome or Edge must already be present (Edge ships
      with Windows by default). ffmpeg is fetched as a portable zip into
      `ffmpeg-portable/` — no admin needed.
-3. **Installs the project dependencies** by running `npm ci`. This pulls
-   the `mediasoup-worker` binary automatically — no Visual Studio Build
-   Tools needed.
+3. **Installs the project dependencies** by running `npm ci`. Mediasoup
+   downloads a prebuilt worker when available. On Linux, the first run can
+   take longer if it needs to compile the worker.
 4. **Starts the server** in the background.
 5. **Opens the dashboard** at http://localhost:4173/ in your default
    browser. The console also prints the **LAN URL** (e.g.
@@ -36,6 +36,16 @@ When you run `start.sh` or `start.bat`, the script:
    the `/output/` URL on your projector Pi.
 
 Press **Ctrl+C** in the terminal/console window to stop the server cleanly.
+
+### Board camera for Nemesis A and B
+
+The launcher downloads and checks the published EdgeCrafter model and prepares
+its local runtime. Allow extra time for the first run. Start TT-Beamer on the PC,
+plug the USB camera into the Pi, then open **Projection → Pi output** from the
+PC dashboard. Select and pair the Pi, or copy **Manual setup command** into the
+Pi desktop terminal. Clear the game board for **Projection → Auto calibrate**.
+Use **Camera** to inspect the view and **Camera effects** to enable automation.
+[Camera setup and manual options](UTILITIES.md#board-camera)
 
 ---
 

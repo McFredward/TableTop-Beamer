@@ -547,6 +547,11 @@ def run_detector(args, url, model_identity, preset, progress):
     published = False
     detection_threshold = min(args.threshold, 0.25) if args.game else args.threshold
     refinement_budget = 5.2 if "malfunction" in small_objects else 4.4
+    overview_limit = 1600 if not args.tile_size else None
+    if args.tile_size and use_onnx and device == "cpu":
+        # Full-resolution 4K tiling can outlast the camera frame's freshness
+        # window on a CPU. Publish boxes in original frame coordinates as usual.
+        overview_limit = 1920
     while True:
         started = time.monotonic()
         try:
@@ -571,9 +576,9 @@ def run_detector(args, url, model_identity, preset, progress):
             refine = small_objects and (args.tile_size or max(image.size)) > SMALL_OBJECT_CROP_SIZE
             previous_frames = projection_samples.copy() if refine else ()
             analysis = image
-            if not args.tile_size and max(image.size) > 1600:
+            if overview_limit and max(image.size) > overview_limit:
                 analysis = image.copy() if refine else image
-                analysis.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                analysis.thumbnail((overview_limit, overview_limit), Image.Resampling.LANCZOS)
             threshold = min(detection_threshold, SMALL_PROPOSAL_THRESHOLD) if refine else detection_threshold
 
             if not published:
