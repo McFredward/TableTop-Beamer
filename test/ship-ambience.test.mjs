@@ -57,6 +57,20 @@ test("loop preparation bridges a hard original seam on both channels", () => {
   }
 });
 
+test("alien cues are silent at zero, become more frequent, and use the separate master volume", async () => {
+  const boardId = "nemesis-board-a";
+  const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+  board.shipAmbience.volume = .35;
+  const config = boardShipAmbience(board);
+  const scene = count => shipAmbienceScene(config, boardId, [], 10000, null, count).mix;
+  assert.equal(scene(0).alien, null);
+  assert.equal(scene(1).volume, .35);
+  assert(scene(2).alien.min < scene(1).alien.min);
+  assert(scene(4).alien.max < scene(2).alien.max);
+  assert.deepEqual(scene(4).alien, scene(70).alien);
+  assert.equal(shipAmbienceScene(config, boardId, [], 10000, { id: "finale" }, 4).mix.alien, null);
+});
+
 test("projector ambience fades in, ducks, crossfades a new layer, and cancels an abandoned load", async () => {
   const sources = [];
   const gains = [];
@@ -112,9 +126,9 @@ test("projector ambience fades in, ducks, crossfades a new layer, and cancels an
   assert.equal(sources[0].started, 1.5);
   assert.equal(gains[0].target, 1);
   assert.equal(gains[1].target, .23);
-  ambience.update(makeMix(wholeShip), true);
+  ambience.update({ ...makeMix(wholeShip), volume: .5 }, true);
   await flush();
-  assert.equal(gains[0].target, .4);
+  assert.equal(gains[0].target, .2);
   assert.equal(gains[1].target, 0);
   assert.equal(gains[2].target, .23);
   assert.equal(gains[1].at, gains[2].at);

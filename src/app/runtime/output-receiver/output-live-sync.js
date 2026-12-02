@@ -86,6 +86,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
   let selectedBoardId = null;
   let speechLanguage = "de";
   let shipAmbience = null;
+  let alienAmbienceReading = null;
   let shipAmbienceKey = "null";
   let clientId = null;
   let outputRevision = null;
@@ -195,10 +196,12 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
     const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
     const winner = presentationFor(running, selectedBoardId, now);
+    const alien = alienAmbienceReading?.boardId === selectedBoardId && alienAmbienceReading.expiresAt > now
+      ? alienAmbienceReading : null;
     // Use real visual instances, before sequenceAudio expands finales into
     // multiple cues. A silent room animation still affects the atmosphere.
     const ambience = snap.shipAmbienceEnabled === true && snap.shipAmbienceConfig
-      ? shipAmbienceScene(snap.shipAmbienceConfig, selectedBoardId, running, now, winner)
+      ? shipAmbienceScene(snap.shipAmbienceConfig, selectedBoardId, running, now, winner, snap.alignMode ? 0 : alien?.count)
       : null;
     const mix = ambience?.mix ?? null;
     const mixKey = JSON.stringify(mix);
@@ -223,7 +226,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     if (effectStartTimer) clearTimeout(effectStartTimer);
     const pending = running.filter(item => item?.effectSequence && item.boardId === selectedBoardId &&
       item.startedAtEpochMs > now && !item.fadeOutStartedAtEpochMs);
-    const nextStart = Math.min(ambience?.nextChange ?? Infinity, ...pending.map(item => item.startedAtEpochMs));
+    const nextStart = Math.min(ambience?.nextChange ?? Infinity, ambience && alien ? alien.expiresAt : Infinity,
+      ...pending.map(item => item.startedAtEpochMs));
     if (nextStart < Infinity) effectStartTimer = setTimeout(() => reconcileSnapshot(snap), Math.max(1, nextStart - now));
     const outsideId = (snap.runtime?.outsideFxByBoard ?? snap.outsideFxByBoard)?.[selectedBoardId]?.selectedAnimationId;
     const all = [...running, ...sounds];
@@ -652,6 +656,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
           clockSampleAt = receivedAt;
         }
         if (ws?.readyState !== WebSocket.OPEN) applySpeechLanguage(j.speechLanguage);
+        alienAmbienceReading = j.alienAmbienceReading ?? null;
         const snap = j?.snapshot ?? j?.session?.snapshot ?? j ?? {};
         reconcileSnapshot(snap);
         // Phase 38 W2: also reconcile the grid snapshot. This is the

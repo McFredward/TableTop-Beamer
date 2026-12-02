@@ -18,7 +18,7 @@ function countBoxMatches(a, b) {
 export function followDetectedCount(className, confidence) {
   let lastId, lastTime = -Infinity, accepted, candidate, newPositions = [], readings = 0, since = 0;
   const clearedZones = new Set();
-  return (frame, { confirmedRemovals = [], positions } = {}) => {
+  const follow = (frame, { confirmedRemovals = [], positions } = {}) => {
     const now = Number(frame.frameId.split("-")[0]);
     if (frame.frameId === lastId || now < lastTime) return false;
     lastId = frame.frameId;
@@ -93,6 +93,8 @@ export function followDetectedCount(className, confidence) {
       : boxes;
     return increases;
   };
+  follow.count = () => accepted?.length;
+  return follow;
 }
 
 export function registeredAnimationZones(board, registration, width, height) {

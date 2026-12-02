@@ -28,6 +28,16 @@ export function createOutputShipAmbience({ getOutput, readSound, wakeOutput, get
   let graph;
   let request;
   let stopTimer;
+  let layerKey;
+  let alienKey;
+  let alienDue;
+  let alienTimer;
+  let alienLoad;
+  let alienVoice;
+  let lastAlienSound;
+
+  const audibleMix = () => mix && (mix.volume ?? 1) > 0 && (mix.layers.length || mix.alien);
+  const assetUrl = path => assetRevisions.has(path) ? `${path}?ambience=${assetRevisions.get(path)}` : path;
 
   function stopLayer(layer) {
     clearTimeout(layer.timer);
@@ -40,7 +50,15 @@ export function createOutputShipAmbience({ getOutput, readSound, wakeOutput, get
     clearTimeout(stopTimer);
     stopTimer = undefined;
     request = undefined;
+    clearTimeout(alienTimer);
+    alienTimer = undefined;
+    alienDue = undefined;
+    alienLoad = undefined;
     if (!graph) return;
+    if (alienVoice) {
+      alienVoice.source.stop();
+      alienVoice = undefined;
+    }
     for (const layer of graph.layers.values()) stopLayer(layer);
     graph.master.disconnect();
     graph = undefined;
@@ -54,11 +72,83 @@ export function createOutputShipAmbience({ getOutput, readSound, wakeOutput, get
 
   function setVolume() {
     if (!graph) return;
-    const volume = mix?.layers.length ? (foreground ? mix.duckGain : 1) : 0;
+    const volume = audibleMix() ? (mix.volume ?? 1) * (foreground ? mix.duckGain : 1) : 0;
     if (volume === graph.volume) return;
     setTarget(graph.master.gain, volume, graph.output.currentTime,
-      volume === 0 && !mix?.layers.length ? OFF_FADE_SECONDS : foreground ? .09 : .38);
+      volume === 0 && !audibleMix() ? OFF_FADE_SECONDS : foreground ? .09 : .38);
     graph.volume = volume;
+  }
+
+  function scheduleAlien() {
+    if (!audibleMix() || !mix.alien || foreground || alienVoice || alienLoad || alienTimer !== undefined) return;
+    const { min, max } = mix.alien;
+    alienDue ??= performance.now() + (min + Math.random() * (max - min)) * 1000;
+    alienTimer = setTimeout(playAlien, Math.max(1000, alienDue - performance.now()));
+  }
+
+  async function playAlien() {
+    alienTimer = undefined;
+    if (!audibleMix() || !mix.alien || foreground || !graph) return;
+    alienDue = undefined;
+    const profile = mix.alien;
+    const { output, master } = graph;
+    const choice = profile.assets.length > 1 ? profile.assets.filter(path => path !== lastAlienSound) : profile.assets;
+    const path = choice[Math.floor(Math.random() * choice.length)];
+    const load = {};
+    alienLoad = load;
+    try {
+      const [buffer] = await Promise.all([readSound(assetUrl(path), output), wakeOutput(output)]);
+      if (alienLoad !== load || !audibleMix() || foreground || !mix.alien || graph?.output !== output) return;
+      const source = output.createBufferSource();
+      const gain = output.createGain();
+      const start = Math.max(output.currentTime + .025, getReadyAt());
+      const end = start + buffer.duration;
+      const fade = Math.min(.09, buffer.duration / 3);
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(mix.alien.volume, start + fade);
+      gain.gain.setValueAtTime(mix.alien.volume, end - fade);
+      gain.gain.linearRampToValueAtTime(0, end);
+      source.buffer = buffer;
+      source.connect(gain);
+      gain.connect(master);
+      const voice = { source, gain, boardId: profile.boardId, start };
+      source.onended = () => {
+        source.disconnect();
+        gain.disconnect();
+        if (alienVoice === voice) alienVoice = undefined;
+        scheduleAlien();
+      };
+      source.start(start);
+      alienVoice = voice;
+      lastAlienSound = path;
+    } catch (error) {
+      if (alienLoad === load) logger?.warn?.(`[output-audio] Could not play alien ambience ${path}:`, error.message);
+    } finally {
+      if (alienLoad === load) alienLoad = undefined;
+      scheduleAlien();
+    }
+  }
+
+  function syncAlien() {
+    const profile = audibleMix() ? mix.alien : null;
+    const key = JSON.stringify(profile ?? null);
+    if (alienKey !== key) {
+      alienKey = key;
+      clearTimeout(alienTimer);
+      alienTimer = undefined;
+      alienDue = undefined;
+      alienLoad = undefined;
+      if (alienVoice && alienVoice.boardId !== profile?.boardId) {
+        const now = graph.output.currentTime;
+        if (now >= alienVoice.start) setTarget(alienVoice.gain.gain, 0, now, .035);
+        alienVoice.source.stop(now < alienVoice.start ? now : now + .24);
+        alienVoice = undefined;
+      }
+    }
+    if (foreground) {
+      clearTimeout(alienTimer);
+      alienTimer = undefined;
+    } else scheduleAlien();
   }
 
   async function prepareLayer(output, path, overlapMs) {
@@ -81,8 +171,7 @@ export function createOutputShipAmbience({ getOutput, readSound, wakeOutput, get
       }
       const { output, master, layers } = graph;
       const desired = next.layers.map(([path, volume]) => {
-        const revision = assetRevisions.get(path);
-        const url = revision ? `${path}?ambience=${revision}` : path;
+        const url = assetUrl(path);
         return { url, volume, key: JSON.stringify([url, next.loopCrossfadeMs]) };
       });
       const pending = Promise.all([
@@ -154,18 +243,21 @@ export function createOutputShipAmbience({ getOutput, readSound, wakeOutput, get
       if (mix?.layers.some(([assetRef]) => assetRef === path)) swapLayers(mix);
     },
     update(next, ducked) {
-      const changed = mix !== next;
       mix = next;
       foreground = ducked;
-      if (mix?.layers.length) {
+      if (audibleMix()) {
+        const key = JSON.stringify([mix.layers, mix.fadeMs, mix.loopCrossfadeMs]);
         clearTimeout(stopTimer);
         stopTimer = undefined;
-        if (changed || !graph) swapLayers(mix);
+        if (layerKey !== key || !graph) swapLayers(mix);
+        layerKey = key;
       } else {
         request = undefined;
+        layerKey = undefined;
         if (graph && stopTimer === undefined) stopTimer = setTimeout(dispose, 450);
       }
       setVolume();
+      syncAlien();
     },
     stop() {
       mix = null;

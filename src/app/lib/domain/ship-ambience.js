@@ -7,9 +7,28 @@ export function normalizeAmbienceSound(assetRef) {
     ? assetRef : "";
 }
 
+export function normalizeAlienAmbience(settings) {
+  const identifier = value => typeof value === "string" && /^[\w][\w.-]{0,79}$/.test(value) ? value : "";
+  const sparseMin = bounded(settings?.sparseMin, 5, 600, 42);
+  const denseMin = bounded(settings?.denseMin, 5, 600, 16);
+  return {
+    modelId: identifier(settings?.modelId),
+    className: identifier(settings?.className),
+    minConfidence: percent(settings?.minConfidence, .62),
+    volume: percent(settings?.volume, .24),
+    assets: [...new Set((Array.isArray(settings?.assets) ? settings.assets : []).map(normalizeAmbienceSound).filter(Boolean))].slice(0, 12),
+    sparseMin,
+    sparseMax: bounded(settings?.sparseMax, sparseMin, 600, Math.max(sparseMin, 78)),
+    denseMin,
+    denseMax: bounded(settings?.denseMax, denseMin, 600, Math.max(denseMin, 33)),
+    denseCount: Math.round(bounded(settings?.denseCount, 2, 100, 4)),
+  };
+}
+
 export function normalizeShipAmbience(settings) {
   return {
     enabled: settings?.enabled === true,
+    volume: percent(settings?.volume, 1),
     layers: (Array.isArray(settings?.layers) ? settings.layers : []).slice(0, 8)
       .map(layer => ({ assetRef: normalizeAmbienceSound(layer?.assetRef), volume: percent(layer?.volume, .15) }))
       .filter(layer => layer.assetRef),
@@ -17,6 +36,7 @@ export function normalizeShipAmbience(settings) {
     duckGain: percent(settings?.duckGain, .4),
     fadeMs: bounded(settings?.fadeMs, 150, 6000, 1800),
     loopCrossfadeMs: bounded(settings?.loopCrossfadeMs, 40, 2000, 250),
+    alienSounds: settings?.alienSounds ? normalizeAlienAmbience(settings.alienSounds) : null,
   };
 }
 
@@ -40,7 +60,7 @@ export function boardShipAmbience(board) {
   return { ...settings, effects };
 }
 
-export function shipAmbienceScene(settings, boardId, animations, now, presentation) {
+export function shipAmbienceScene(settings, boardId, animations, now, presentation, alienCount = 0) {
   let nextChange = Infinity;
   const volumes = new Map();
   function add(layer, instances = 1) {
@@ -86,5 +106,17 @@ export function shipAmbienceScene(settings, boardId, animations, now, presentati
   const total = [...volumes.values()].reduce((sum, volume) => sum + volume, 0);
   const scale = total > settings.maxVolume ? settings.maxVolume / total : 1;
   const layers = [...volumes].map(([path, gain]) => [path, gain * scale]).filter(([, gain]) => gain > 0);
-  return { mix: { layers, fadeMs: settings.fadeMs, duckGain: settings.duckGain, loopCrossfadeMs: settings.loopCrossfadeMs }, nextChange };
+  const sounds = settings.alienSounds;
+  const density = sounds ? Math.max(0, Math.min(1, (alienCount - 1) / (sounds.denseCount - 1))) : 0;
+  const alien = !presentation && alienCount > 0 && sounds?.assets.length && sounds.volume > 0 && settings.maxVolume > 0
+    ? {
+      boardId,
+      assets: sounds.assets,
+      volume: Math.min(sounds.volume, settings.maxVolume),
+      min: Math.round(sounds.sparseMin * (1 - density) + sounds.denseMin * density),
+      max: Math.round(sounds.sparseMax * (1 - density) + sounds.denseMax * density),
+    }
+    : null;
+  return { mix: { layers, volume: settings.volume, alien, fadeMs: settings.fadeMs,
+    duckGain: settings.duckGain, loopCrossfadeMs: settings.loopCrossfadeMs }, nextChange };
 }

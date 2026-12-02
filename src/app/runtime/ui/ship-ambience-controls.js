@@ -1,4 +1,4 @@
-import { normalizeAmbienceSound, normalizeShipAmbience } from "../../lib/domain/ship-ambience.js";
+import { normalizeAlienAmbience, normalizeAmbienceSound, normalizeShipAmbience } from "../../lib/domain/ship-ambience.js";
 
 const button = document.getElementById("ship-ambience-switch");
 const indicator = document.getElementById("ship-ambience-indicator");
@@ -27,6 +27,7 @@ function boardSettings(id, value, save) {
   const key = JSON.stringify([id, settings]);
   if (key === settingsKey) return;
   settingsKey = key;
+  const alienSettingsOpen = container.querySelector("details")?.open ?? false;
   container.replaceChildren();
   const patch = change => {
     const updated = normalizeShipAmbience({ ...settings, ...change });
@@ -52,6 +53,14 @@ function boardSettings(id, value, save) {
   checked.checked = settings.enabled;
   checked.addEventListener("change", () => patch({ enabled: checked.checked }));
   field("Enable ship ambience on this board", checked);
+  const volume = document.createElement("input");
+  Object.assign(volume, { type: "range", min: 0, max: 100, step: 1, value: Math.round(settings.volume * 100) });
+  const volumeValue = document.createElement("span");
+  const syncVolume = () => { volumeValue.textContent = `Background volume · ${volume.value}%`; };
+  syncVolume();
+  volume.addEventListener("input", syncVolume);
+  volume.addEventListener("change", () => patch({ volume: volume.valueAsNumber / 100 }));
+  field(volumeValue, volume);
   number("Overall volume limit (%)", Math.round(settings.maxVolume * 100), 0, 100, 1, max => patch({ maxVolume: max / 100 }));
   number("Volume during event sounds (%)", Math.round(settings.duckGain * 100), 0, 100, 1, gain => patch({ duckGain: gain / 100 }));
   number("Layer transition (seconds)", settings.fadeMs / 1000, .15, 6, .05, time => patch({ fadeMs: time * 1000 }));
@@ -91,6 +100,49 @@ function boardSettings(id, value, save) {
   });
   if (settings.layers.length < 8) {
     sound("Add base layer", "", assetRef => patch({ layers: [...settings.layers, { assetRef, volume: .15 }] }));
+  }
+
+  const alien = settings.alienSounds ?? normalizeAlienAmbience();
+  const details = document.createElement("details");
+  details.open = alienSettingsOpen;
+  const summary = document.createElement("summary");
+  summary.textContent = "Alien sounds";
+  details.append(summary);
+  container.append(details);
+  const patchAlien = change => patch({ alienSounds: { ...alien, ...change } });
+  for (const [label, key] of [["Camera model ID", "modelId"], ["Detection class", "className"]]) {
+    const text = document.createElement("input");
+    text.type = "text";
+    text.value = alien[key];
+    text.addEventListener("change", () => patchAlien({ [key]: text.value.trim() }));
+    field(label, text, details);
+  }
+  number("Detection confidence (%)", Math.round(alien.minConfidence * 100), 0, 100, 1,
+    minConfidence => patchAlien({ minConfidence: minConfidence / 100 }), details);
+  number("Alien volume (%)", Math.round(alien.volume * 100), 0, 100, 1,
+    volume => patchAlien({ volume: volume / 100 }), details);
+  for (const [label, key] of [
+    ["One alien · minimum pause (s)", "sparseMin"], ["One alien · maximum pause (s)", "sparseMax"],
+    ["Many aliens · minimum pause (s)", "denseMin"], ["Many aliens · maximum pause (s)", "denseMax"],
+  ]) {
+    number(label, alien[key], 5, 600, 1, value => patchAlien({ [key]: value }), details);
+  }
+  number("Shortest pauses from this count", alien.denseCount, 2, 100, 1,
+    denseCount => patchAlien({ denseCount }), details);
+  alien.assets.forEach((assetRef, index) => {
+    const group = document.createElement("fieldset");
+    details.append(group);
+    sound(`Alien sound ${index + 1}`, assetRef, selected => patchAlien({
+      assets: alien.assets.map((path, pos) => pos === index ? selected : path),
+    }), group);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove sound";
+    remove.addEventListener("click", () => patchAlien({ assets: alien.assets.filter((_, pos) => pos !== index) }));
+    group.append(remove);
+  });
+  if (alien.assets.length < 12) {
+    sound("Add alien sound", "", assetRef => patchAlien({ assets: [...alien.assets, assetRef] }), details);
   }
 }
 

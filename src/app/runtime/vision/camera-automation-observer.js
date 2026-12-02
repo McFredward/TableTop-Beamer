@@ -1,5 +1,6 @@
 import { readBitmap } from "../calibration/calibration-images.js";
-import { createAnimationCameraBindings, registeredAnimationZones } from "./animation-camera-bindings.js";
+import { createAnimationCameraBindings, followDetectedCount, registeredAnimationZones } from "./animation-camera-bindings.js";
+import { normalizeShipAmbience } from "../../lib/domain/ship-ambience.js";
 import { cameraAnimationEvents, createCameraEventBindings } from "./animation-camera-events.js";
 import { jumpAbortSettings } from "../../lib/domain/effect-sequence.js";
 import { checkCameraReading, createCameraTrackReader, readBoardObjects, readCameraBitmap,
@@ -21,7 +22,7 @@ export async function runCameraAutomation() {
   let setup;
   let selection;
 
-  const heartbeat = () => post("/api/camera/automation/lease", { owner, phase, ...selection?.targets });
+  const heartbeat = () => post("/api/camera/automation/lease", { owner, phase, ...selection?.targets, alienReading: setup?.alienReading });
 
   async function sendEvents(events, actions, lease, frameId, modelId) {
     await Promise.all(actions.map(async action => {
@@ -94,6 +95,11 @@ export async function runCameraAutomation() {
       current.last.set(modelId, model.frameId);
       current.lastModelResultAt = performance.now();
       const { actions } = current.bindings.observe(modelId, reading);
+      if (current.alien?.modelId === modelId && reading.classes.includes(current.alien.className)) {
+        current.alien.follow(reading);
+        const count = current.alien.follow.count();
+        if (count !== undefined) current.alienReading = { count, frameId: reading.frameId, modelId, token: lease.token };
+      }
       const detectedEvents = current.events.observeModel(modelId, reading);
       await Promise.all([sendEvents(current.events, detectedEvents, lease, model.frameId, modelId), ...actions.map(async action => {
         try {
@@ -137,8 +143,12 @@ export async function runCameraAutomation() {
       const eventConditions = cameraEvents.flatMap(({ rule }) => rule.conditions);
       const triggers = ["roomFx", "insideFx", "outsideFx"].flatMap(scope =>
         (board[scope]?.animations ?? []).map(animation => animation.cameraTrigger?.modelId).filter(Boolean));
-      const modelIds = [...new Set([...triggers, ...eventConditions.flatMap(condition => condition.modelId || [])])];
+      const ambience = normalizeShipAmbience(board.shipAmbience);
+      const alien = ambience.enabled && ambience.alienSounds?.assets.length ? ambience.alienSounds : null;
+      const modelIds = [...new Set([...triggers, ...eventConditions.flatMap(condition => condition.modelId || []),
+        ...(alien?.modelId && alien.className ? [alien.modelId] : [])])];
       selection = { key: boardKey, board, trackBindings: trackAnimationBindings(board),
+        alien,
         jumpAbortingIds: new Set(cameraEvents.filter(({ definition }) => jumpAbortSettings(definition.sequence))
           .map(({ definition }) => definition.id)),
         readsEventTracks: eventConditions.some(condition => condition.kind === "track"),
@@ -166,6 +176,8 @@ export async function runCameraAutomation() {
       const events = createCameraEventBindings(selection.board, zones.rooms, lease.activeEventTargets);
       setup = { key, cv, geometry, registration, width, height, bindings, events, modelIds: selection.targets.modelIds, last: new Map(), checkedModels: new Map(),
         trackBindings: selection.trackBindings, jumpAbortingIds: selection.jumpAbortingIds, trackTargets: new Map(), trackSounds: new Set() };
+      if (selection.alien?.modelId && selection.alien.className) setup.alien = { ...selection.alien,
+        follow: followDetectedCount(selection.alien.className, selection.alien.minConfidence) };
       if (setup.trackBindings.length || selection.readsEventTracks) {
         const layout = makeGameLayout(selection.board, registration, width, height);
         setup.tracks = createGameObserver(layout, { kinds: [] });

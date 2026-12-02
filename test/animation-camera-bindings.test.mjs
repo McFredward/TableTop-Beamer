@@ -20,11 +20,14 @@ test("count announcements confirm a new piece across frames and ignore movement 
   let n = 0;
   const read = (objects, time) => follow({ frameId: `${1795740000000 + time}-1-${++n}`, objects });
   assert.equal(read([item], 0), false);
+  assert.equal(follow.count(), undefined);
   assert.equal(read([elsewhere], 600), false);
+  assert.equal(follow.count(), 1);
   assert.equal(read([elsewhere, { ...elsewhere }], 1200), false);
   assert.equal(read([item, elsewhere], 1800), false);
   assert.equal(read([item, elsewhere], 2400), false);
   assert.equal(read([item, elsewhere], 3000), true);
+  assert.equal(follow.count(), 2);
   assert.equal(read([item], 3600), false);
   assert.equal(read([item], 4200), false);
   assert.equal(read([item, elsewhere], 4800), false);

@@ -9428,7 +9428,24 @@
       "maxVolume": 0.58,
       "duckGain": 0.4,
       "fadeMs": 1800,
-      "loopCrossfadeMs": 250
+      "loopCrossfadeMs": 250,
+      "volume": 1,
+      "alienSounds": {
+        "modelId": "nemesis",
+        "className": "alien",
+        "minConfidence": 0.62,
+        "volume": 0.24,
+        "assets": [
+          "/resources/sounds/ambience/nemesis-alien-distant-throat.ogg",
+          "/resources/sounds/ambience/nemesis-alien-duct-hiss.ogg",
+          "/resources/sounds/ambience/nemesis-alien-vent-crawl.ogg"
+        ],
+        "sparseMin": 42,
+        "sparseMax": 78,
+        "denseMin": 16,
+        "denseMax": 33,
+        "denseCount": 4
+      }
     }
   }
 }

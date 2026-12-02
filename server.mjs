@@ -315,6 +315,8 @@ const lastBroadcastVersionByClient = new Map();
 const cameraAnimationCommands = new WeakSet();
 const cameraTrackAnnouncements = new Set();
 const cameraAnimationReadings = new Map();
+let alienAmbienceReading;
+const ALIEN_READING_MAX_AGE_MS = 9_000;
 const cameraEventOccurrences = new Map();
 const MAX_PROCESSED_MUTATIONS = 4000;
 const LIVE_MUTATION_TYPES = new Set([
@@ -641,6 +643,14 @@ function readRuntimeSnapshot() {
 
 function cameraAutomationPaused() {
   return Boolean(liveSessionState.snapshot.alignMode || liveSessionState.snapshot.runtime?.alignMode || calibration.isActive());
+}
+
+function currentAlienAmbienceReading() {
+  const reading = alienAmbienceReading;
+  if (!reading || reading.boardId !== liveSessionState.snapshot.selectedBoard || cameraAutomationPaused() ||
+      !cameraAutomation.accepts(reading.token, reading.observedAt)) return null;
+  const expiresAt = reading.observedAt + ALIEN_READING_MAX_AGE_MS;
+  return expiresAt > Date.now() ? { boardId: reading.boardId, count: reading.count, expiresAt } : null;
 }
 
 function cameraAnimationOwner(scope, animationId, roomId) {
@@ -5186,6 +5196,19 @@ const server = createServer(async (req, res) => {
         ? { boardId, modelIds: [...new Set(request.modelIds)] } : undefined;
       const lease = cameraAutomation.heartbeat(request.owner, request.phase, targets);
       if (!lease) { res.writeHead(204).end(); return; }
+      const paused = cameraAutomationPaused();
+      const configured = liveSessionState.snapshot.shipAmbienceConfig?.alienSounds;
+      const reading = request.alienReading;
+      if (!paused && targets && configured?.assets.length && reading?.modelId === configured.modelId &&
+          reading.token === lease.token && Number.isInteger(reading.count) && reading.count >= 0 && reading.count <= 256 &&
+          typeof reading.frameId === "string" && reading.frameId !== alienAmbienceReading?.frameId) {
+        const observedAt = Number(reading.frameId.split("-")[0]);
+        const model = cameraVision.objectsFor(reading.frameId, reading.modelId);
+        if (model?.classes.includes(configured.className) && cameraAutomation.accepts(lease.token, observedAt) &&
+            (alienAmbienceReading?.token !== lease.token || observedAt >= alienAmbienceReading.observedAt)) {
+          alienAmbienceReading = { boardId, count: reading.count, frameId: reading.frameId, observedAt, token: lease.token };
+        }
+      }
       const frame = cameraInput().latestFrame();
       if (frame) cameraVision.rememberSource(frame);
       const activeEventTargets = (liveSessionState.snapshot.runtime?.runningAnimations ?? [])
@@ -5203,7 +5226,7 @@ const server = createServer(async (req, res) => {
         const [scope, animationId] = JSON.parse(key);
         activeEventTargets.push({ scope, animationId, roomId: null, ...(abortedJump && { abortedJump }) });
       }
-      sendJson(res, 200, { ...lease, paused: cameraAutomationPaused(), boardId,
+      sendJson(res, 200, { ...lease, paused, boardId,
         frameId: frame ? cameraFrameId(frame) : null, activeEventTargets });
       return;
     }
@@ -5456,6 +5479,7 @@ const server = createServer(async (req, res) => {
         speechLanguage,
         changed,
         serverNowEpochMs: Date.now(),
+        alienAmbienceReading: currentAlienAmbienceReading(),
         sinceVersion: normalizedSince,
         session: {
           version: currentVersion,
