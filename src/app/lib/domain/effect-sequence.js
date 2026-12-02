@@ -195,6 +195,8 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       fireSpreadMs: bounded(settings.fireSpreadMs, 500, Math.min(8000, durationMs - 1200),
         Math.min(3000, durationMs - 1200)),
       fireGif: firePath(settings.fireGif),
+      ...(typeof settings.fireAmbienceAnimationId === "string" && settings.fireAmbienceAnimationId.length <= 80 &&
+        { fireAmbienceAnimationId: settings.fireAmbienceAnimationId }),
       alarmVolume: gain(settings.alarmVolume, .4),
       impactSound: soundPath(settings.impactSound),
       alternateImpactSound: soundPath(settings.alternateImpactSound),

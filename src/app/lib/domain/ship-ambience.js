@@ -1,3 +1,5 @@
+import { shipFireStart } from "./effect-sequence.js";
+
 const soundPathPattern = /^\/resources\/sounds\/(?:[^/?#%\\]+\/)*[^/?#%\\]+\.(mp3|wav|ogg|m4a)$/i;
 const percent = (value, fallback) => Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
 const bounded = (value, min, max, fallback) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
@@ -76,6 +78,21 @@ export function boardShipAmbience(board) {
   return { ...settings, effects };
 }
 
+function sequenceFireStarts(sequence) {
+  const { aftermathRoomIds, explosionRoomIds, detonations } = sequence;
+  const starts = new Map(aftermathRoomIds.map(roomId => [roomId, shipFireStart(sequence, roomId)]));
+  // The renderer visits each target once before reusing a room. For sound,
+  // only the progression of the distinct fires is needed, independent of
+  // the projected coordinates used to assign a blast to a room.
+  const firstHits = explosionRoomIds.length ? detonations.slice(0, explosionRoomIds.length) : detonations;
+  firstHits.forEach(({ time }, index) => {
+    const target = explosionRoomIds[index] ?? Symbol();
+    const ignition = shipFireStart(sequence, explosionRoomIds[index] ?? time, time);
+    starts.set(target, Math.min(starts.get(target) ?? Infinity, ignition));
+  });
+  return starts;
+}
+
 export function shipAmbienceScene(settings, boardId, animations, now, presentation, alienCount = 0) {
   let nextChange = Infinity;
   const volumes = new Map();
@@ -88,15 +105,22 @@ export function shipAmbienceScene(settings, boardId, animations, now, presentati
   }
   settings.layers.forEach(layer => add(layer));
   const active = new Map();
+  function record(profile, target) {
+    if (!active.has(profile)) active.set(profile, new Set());
+    active.get(profile).add(target);
+  }
   for (const animation of animations) {
     if (animation?.boardId !== boardId || animation.scope === "cluster") continue;
     if (presentation && animation.id !== presentation.id && !animation.outsideEffect) continue;
     const groups = settings.effects;
-    const lookup = group => Object.hasOwn(group, animation.type) ? group[animation.type] : null;
+    const lookup = (group, id = animation.type) => Object.hasOwn(group, id) ? group[id] : null;
     const profile = animation.scope === "room" ? lookup(groups.room)
       : animation.outsideEffect ? lookup(groups.outside)
       : lookup(groups.inside) ?? lookup(groups.outside);
-    if (!profile) continue;
+    const sequence = animation.effectSequence;
+    const fireProfile = sequence?.kind === "ship-breakup" && sequence.fireAmbienceAnimationId
+      ? lookup(groups.room, sequence.fireAmbienceAnimationId) : null;
+    if (!profile && !fireProfile) continue;
     const start = animation.startedAtEpochMs;
     const end = !animation.hold && start > 0 && animation.durationMs > 0
       ? start + animation.durationMs : Infinity;
@@ -107,10 +131,19 @@ export function shipAmbienceScene(settings, boardId, animations, now, presentati
       nextChange = Math.min(nextChange, start);
       continue;
     }
-    if (!active.has(profile)) active.set(profile, new Set());
-    const target = animation.scope === "room" && animation.roomId ? animation.roomId : animation;
-    active.get(profile).add(target);
     nextChange = Math.min(nextChange, deadline);
+    if (profile) record(profile, animation.scope === "room" && animation.roomId ? animation.roomId : animation);
+    if (fireProfile) {
+      const afterWave = start + sequence.durationMs;
+      const aftermath = new Set(sequence.aftermathRoomIds);
+      if (aftermath.size && now < afterWave) nextChange = Math.min(nextChange, afterWave);
+      for (const [target, ignition] of sequenceFireStarts(sequence)) {
+        if (aftermath.size && now >= afterWave && !aftermath.has(target)) continue;
+        const ignitionAt = start + ignition * 1000;
+        if (ignitionAt <= now) record(fireProfile, target);
+        else nextChange = Math.min(nextChange, ignitionAt);
+      }
+    }
   }
   for (const [profile, { size: count }] of active) {
     if (profile.escalation && count >= profile.escalationCount) {

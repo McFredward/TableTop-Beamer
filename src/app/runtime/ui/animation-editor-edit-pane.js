@@ -434,6 +434,10 @@
           const fireGif = sequence.fireGif || "/resources/animations/fire.gif";
           choose(group, "Fire GIF", [...new Set([fireGif, ...gifs])].map(path => [path, path.split("/").pop()]),
             fireGif, value => update("fireGif", value));
+          const roomAnimations = ctx.getRoomFxProfile(boardId)?.animations ?? [];
+          choose(group, "Fire background sound from room animation", [["", "Off"],
+            ...roomAnimations.map(animation => [animation.id, animation.name])],
+            sequence.fireAmbienceAnimationId ?? "", value => update("fireAmbienceAnimationId", value));
         } else {
           number(group, "Countdown (seconds)", sequence.countdownSeconds ?? 10, 1, 10, 1, value => update("countdownSeconds", value));
           choose(group, "Countdown on board", [["true", "Show"], ["false", "Hide"]],

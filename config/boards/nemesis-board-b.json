@@ -8150,6 +8150,7 @@
             "electricalSound": "/resources/sounds/nemesis-explosion-electrical.mp3",
             "cascadeSound": "/resources/sounds/nemesis-explosion-cascade.mp3",
             "fireSpreadMs": 3700,
+            "fireAmbienceAnimationId": "feuer",
             "breakupVoice": "/resources/sounds/nemesis-breakup-voice-extended-de.mp3",
             "breakupVoiceWindowMs": 14900,
             "voiceVolume": 0.97,
@@ -8351,8 +8352,8 @@
             "hullGlow": 0.83,
             "hullPulseHz": 0.5
           },
-          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-machinery.ogg",
-          "backgroundSoundVolume": 0.17
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hyperspace-drive.ogg",
+          "backgroundSoundVolume": 0.18
         }
       ],
       "intensity": 1,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { setImmediate as flush, setTimeout as sleep } from "node:timers/promises";
+import { makeEffectSequence, presentationFor } from "../src/app/lib/domain/effect-sequence.js";
 import { boardShipAmbience, chooseAlienAmbienceSound, hasAlienAmbienceSounds, shipAmbienceScene } from "../src/app/lib/domain/ship-ambience.js";
 import { createOutputShipAmbience, makeAmbienceLoop } from "../src/app/runtime/output-receiver/output-ship-ambience.js";
 
@@ -37,6 +38,41 @@ test("the saved animation mix counts active instances and switches to the config
   const held = effect({ hold: true, durationMs: 400, fadeOutStartedAtEpochMs: now + 500 });
   assert.equal(scene([held]).nextChange, now + 500);
   assert.deepEqual(scene([effect({ id: "unrelated" })], { id: "winner" }), idle);
+});
+
+test("the Nemesis finales transition from jump ambience to local fire and then ship-wide fire", async () => {
+  const drive = "/resources/sounds/ambience/nemesis-hyperspace-drive.ogg";
+  assert((await readFile(new URL(`..${drive}`, import.meta.url))).length > 0);
+  for (const boardId of ["nemesis-board-a", "nemesis-board-b"]) {
+    const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+    const ambience = boardShipAmbience(board);
+    const start = 10_000;
+    const instance = (type, startedAtEpochMs, cameraEventPriority) => {
+      const { sequence, assetRef } = board.insideFx.animations.find(definition => definition.id === type);
+      return { id: type, type, scope: "global", boardId, startedAtEpochMs, hold: true, suppressOthers: true,
+        cameraEventPriority, effectSequence: makeEffectSequence(sequence, assetRef, () => .5) };
+    };
+    const jump = instance("hyperspace-jump", start - 8000, 1);
+    const breakup = instance("self-destruct-explosion", start, 3);
+    const scene = (now, animations = [jump, breakup]) => {
+      const { mix, nextChange } = shipAmbienceScene(ambience, boardId, animations, now, presentationFor(animations, boardId, now));
+      return { layers: new Map(mix.layers), nextChange };
+    };
+    assert(scene(start - 1).layers.has(drive));
+    assert.equal(scene(start - 1, [breakup]).nextChange, start);
+    assert(!scene(start).layers.has(drive));
+    assert(!scene(start).layers.has(fire));
+    const firstIgnition = scene(start).nextChange;
+    assert(firstIgnition > start);
+    assert(scene(Math.ceil(firstIgnition)).layers.has(fire));
+    assert(!scene(Math.ceil(firstIgnition)).layers.has(wholeShip));
+    const aftermath = start + breakup.effectSequence.durationMs;
+    assert(scene(start + 9000).layers.has(wholeShip));
+    assert(scene(aftermath + 9000).layers.has(wholeShip));
+    assert(!scene(aftermath + 9000).layers.has(fire));
+    const stopped = { ...breakup, fadeOutStartedAtEpochMs: aftermath + 1000 };
+    assert(!scene(aftermath + 1000, [stopped]).layers.has(wholeShip));
+  }
 });
 
 function bufferWithChannels(channels, length, sampleRate) {
