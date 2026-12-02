@@ -8874,7 +8874,7 @@
           "opacity": 0.72,
           "intensity": 0.88,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/nemesis-dekompression-sirene-de.mp3",
+          "soundAssetRef": "none",
           "soundLoop": false,
           "soundVolume": 1,
           "playbackMode": "loop",
@@ -8882,7 +8882,7 @@
           "fadeDurationMs": 650,
           "cameraEvent": {
             "mode": "while",
-            "logic": "all",
+            "logic": "any",
             "frames": 3,
             "stableMs": 950,
             "windowMs": 8000,
@@ -8893,6 +8893,12 @@
                 "modelId": "nemesis",
                 "className": "decompression-token",
                 "minConfidence": 0.37
+              },
+              {
+                "kind": "presence",
+                "modelId": "nemesis",
+                "className": "sentry-gun",
+                "minConfidence": 0.55
               }
             ]
           }

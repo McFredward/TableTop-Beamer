@@ -19,7 +19,7 @@ const player = object("character", .3);
 const blueCorpse = object("corpse", .42);
 const newCorpse = object("corpse", .3);
 const anotherPlayer = object("character", .78);
-const classNames = ["character", "corpse", "alien", "fire", "malfunction", "decompression-token"];
+const classNames = ["character", "corpse", "alien", "fire", "malfunction", "decompression-token", "sentry-gun"];
 const defaults = { mode: "once", frames: 3, stableMs: 1100, windowMs: 7000, durationMs: 4500 };
 const replacement = { kind: "replacement", modelId: "nemesis", addedClass: "corpse",
   removedClass: "character", minConfidence: .84 };
@@ -102,6 +102,29 @@ test("decompression follows the detected room and keeps its visual until a confi
   assert.deepEqual(reconnected.readings([], 5, [.72, 0, .28, 1]), []);
   assert.deepEqual(reconnected.readings([marker]), []);
   assert.equal(reconnected.readings([], 10)[0].action, "stop");
+});
+
+test("either Nemesis marker starts one silent siren per room until both are gone", () => {
+  for (const side of ["a", "b"]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const { definition: siren, rule } = cameraAnimationEvents(board).find(item => item.definition.id === "decompression-siren");
+    assert.equal(siren.assetRef, "rotating-siren");
+    assert.equal(siren.soundAssetRef, "none");
+    assert.equal(siren.backgroundSoundAssetRef, undefined);
+    assert.equal(rule.logic, "any");
+    const decompression = object("decompression-token", .2);
+    const sentry = object("sentry-gun", .4);
+    for (const first of [decompression, sentry]) {
+      const replay = init(board);
+      const [start] = replay.readings([first]);
+      assert.equal(start.animationId, siren.id);
+      assert.equal(start.roomId, "near");
+      replay.events.acknowledge(start, true);
+      assert.deepEqual(replay.readings([decompression, sentry]), []);
+      assert.deepEqual(replay.readings([sentry], 10), []);
+      assert.deepEqual(replay.readings([], 12), [{ ...start, action: "stop" }]);
+    }
+  }
 });
 
 test("both Nemesis sides export matching final events, default pod rooms and per-track routing", () => {

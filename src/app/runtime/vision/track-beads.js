@@ -113,6 +113,8 @@ export function detectTrackBeads(frame, slots) {
   const fits = new Map();
   const faintRounds = [];
   const destructionReads = [];
+  const numberedReads = [];
+  let roundEnd;
   for (const slot of slots) {
     const fit = intensityFit(frame, slot);
     if (fit) {
@@ -121,6 +123,10 @@ export function detectTrackBeads(frame, slots) {
       fits.set(slot.track, correlations);
     }
     if (slot.track === "self-destruct") destructionReads.push(fit);
+    if (slot.track === "round" && fit) {
+      if (slot.value === 0) roundEnd = { slot, fit };
+      else numberedReads.push(fit.correlation);
+    }
     if (!fit || fit.correlation > 0.65) continue;
     // An occluding object distorts the digit and its surrounding print.
     // Only check the border for unusually broad or strong changes.
@@ -138,6 +144,16 @@ export function detectTrackBeads(frame, slots) {
     }
   }
   if (!ranked.has("round") && faintRounds.length) ranked.set("round", faintRounds);
+  // The bead can distort the dark end symbol and its rim without many bright highlights.
+  // Require a registered row and a clear separation from every numbered field.
+  const roundAlignment = numberedReads.toSorted((a, b) => a - b)[Math.floor(numberedReads.length / 2)];
+  if (roundEnd && roundAlignment >= 0.60 && roundEnd.fit.correlation <= 0.42 &&
+      roundEnd.fit.faintHighlights >= 24 && Math.min(...numberedReads) - roundEnd.fit.correlation >= 0.21) {
+    const proposals = (ranked.get("round") ?? []).filter(({ slot }) => slot.value !== 0);
+    const score = 1 - roundEnd.fit.correlation +
+      Math.min(roundEnd.fit.faintHighlights / roundEnd.slot.samples.length, 0.2) * 1.6;
+    ranked.set("round", [...proposals, { ...roundEnd, score }]);
+  }
   const objects = [...ranked.values()].flatMap(proposals => {
     proposals.sort((a, b) => b.score - a.score);
     const [first, next] = proposals;

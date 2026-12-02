@@ -46,7 +46,7 @@ export function normalizeCameraEvent(input, scope) {
   const oneShot = mode === "once" || mode === "track-entry";
   const roomIds = scope === "room" && Array.isArray(input.roomIds)
     ? [...new Set(input.roomIds.filter(identifier))].slice(0, 64) : [];
-  if (mode === "while" && (conditions.length !== 1 || conditions[0].kind !== "presence" || scope !== "room" || roomIds.length)) return null;
+  if (mode === "while" && (conditions.some(entry => entry.kind !== "presence") || scope !== "room" || roomIds.length)) return null;
   if (mode !== "while" && scope === "room" && !roomIds.length) return null;
   if (mode === "once" && conditions.some(entry => entry.kind === "presence")) return null;
   if (trackEvent && conditions.some(entry => entry.kind !== "track")) return null;
@@ -54,7 +54,7 @@ export function normalizeCameraEvent(input, scope) {
   const supportsPriority = oneShot || isHeldEvent(mode);
   return {
     conditions, mode, roomIds,
-    logic: (mode === "once" || mode === "hold") && input.logic === "any" ? "any" : "all",
+    logic: (mode === "once" || mode === "hold" || mode === "while") && input.logic === "any" ? "any" : "all",
     frames: bounded(input.frames, 2, 20, 4),
     stableMs: bounded(input.stableMs, 0, 10000, 1400),
     windowMs: bounded(input.windowMs, 1000, 30000, 7000),
@@ -214,7 +214,10 @@ function followCondition(condition, rule, zones) {
         if (effect.status !== "visible") visibility.get(id)(false, time);
         if (effect.status === "removed") active.delete(id);
       }
-      return { visible: [...active], removed: new Set(confirmedRemovals.map(removal => removal.zoneId)) };
+      const seen = new Set(frame.objects.filter(item => item.kind === condition.className && item.confidence >= .25)
+        .map(item => zoneFor(zones, item)));
+      return { visible: new Set(active), removed: new Set(confirmedRemovals.map(removal => removal.zoneId)),
+        seen, coverage: frame.coverage ?? [0, 0, 1, 1] };
     };
   }
   return null;
@@ -232,33 +235,30 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
       condition, observe: followCondition(condition, entry.rule, zones), value: null, time: -Infinity,
     })),
   }));
-  function actionsFor(entry, time, frame) {
+  function actionsFor(entry, time) {
     if (entry.fired || entry.pending.has(null)) return [];
     const output = (action, roomId) => {
       entry.pending.add(roomId);
       return { scope: entry.scope, animationId: entry.definition.id, roomId, action, event: true };
     };
     if (entry.rule.mode === "while") {
-      const observed = entry.states[0].value;
-      if (!observed) return [];
-      const { visible: rooms, removed } = observed;
-      const next = new Set(rooms);
-      const { className } = entry.states[0].condition;
+      const observations = entry.states.map(state => time - state.time <= freshMs ? state.value : null);
+      const any = entry.rule.logic === "any";
+      const rooms = [...new Set(observations.flatMap(value => value ? [...value.visible] : []))];
+      const next = new Set(any ? rooms : rooms.filter(id => observations.every(value => value?.visible.has(id))));
       return [
-        ...rooms.filter(id => id && !entry.active.has(id) && !entry.pending.has(id)).map(id => output("start", id)),
+        ...[...next].filter(id => id && !entry.active.has(id) && !entry.pending.has(id)).map(id => output("start", id)),
         ...[...entry.active].flatMap(id => {
           if (entry.pending.has(id)) return [];
-          if (removed.has(id)) return [output("stop", id)];
-          const stillVisible = frame.objects.some(item => item.kind === className && item.confidence >= .25 &&
-            zoneFor(zones, item) === id);
-          if (next.has(id) || stillVisible) {
-            entry.misses.delete(id);
-            return [];
-          }
           const zone = zones.find(item => item.id === id);
-          const [x, y, w, h] = frame.coverage ?? [0, 0, 1, 1];
-          const inspectable = zone?.polygon.some(point => point.x >= x && point.y >= y && point.x <= x + w && point.y <= y + h);
-          if (!inspectable) {
+          const absent = value => {
+            if (!value || value.visible.has(id) || value.seen.has(id)) return false;
+            const [x, y, w, h] = value.coverage;
+            return zone?.polygon.some(point => point.x >= x && point.y >= y && point.x <= x + w && point.y <= y + h);
+          };
+          const removed = value => value?.removed.has(id);
+          if (any ? observations.every(removed) : observations.some(removed)) return [output("stop", id)];
+          if (next.has(id) || !(any ? observations.every(absent) : observations.some(absent))) {
             entry.misses.delete(id);
             return [];
           }
@@ -306,7 +306,7 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
           state.time = time;
           updated = true;
         }
-        return updated ? actionsFor(entry, time, frame) : [];
+        return updated ? actionsFor(entry, time) : [];
       });
     },
     observeTracks(readings, frameId) {

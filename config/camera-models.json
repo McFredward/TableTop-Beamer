@@ -15,6 +15,13 @@
           "inputSize": 704,
           "tileSize": 800,
           "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status"],
+          "pieceReview": {
+            "fileName": "camera-model-adapters/nemesis-piece-review.onnx",
+            "classes": ["corpse", "xeno-corpse", "decompression-token", "other"],
+            "verifyClass": "decompression-token",
+            "verificationConfidence": 0.55,
+            "relabelConfidence": 0.82
+          },
           "checkpointSha256": "c232f81f488d9c3aabd0842275707b6d0bf95bbfe443f9c8ba8e4785873cbfb1"
         },
         {

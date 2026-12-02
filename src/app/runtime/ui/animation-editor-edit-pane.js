@@ -459,7 +459,7 @@
       if (!rule) return;
       const settings = update => { Object.assign(rule, update); save(); };
       const oneShot = rule.mode === "once" || rule.mode === "track-entry";
-      if (rule.mode === "once" || rule.mode === "hold") {
+      if (rule.mode === "once" || rule.mode === "hold" || rule.mode === "while") {
         choose(rules, "Match", [["all", "All conditions"], ["any", "Any condition"]], rule.logic,
           logic => settings({ logic }));
       }
@@ -572,7 +572,7 @@
           wrapper.append(remove);
         }
       });
-      if (rule.mode !== "while" && rule.conditions.length < 8) {
+      if (rule.conditions.length < 8) {
         const add = document.createElement("button");
         add.type = "button";
         add.textContent = "Add condition";

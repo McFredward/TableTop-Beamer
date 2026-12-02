@@ -468,6 +468,7 @@ def run_detector(args, url, model_identity, preset, progress):
 
     detail = None
     marker_appearance = None
+    piece_review = None
     progress.show("loading")
     if use_onnx:
         try:
@@ -483,6 +484,10 @@ def run_detector(args, url, model_identity, preset, progress):
             raise WorkerFailure("checkpoint", str(error)) from error
         device = overview_predictor.device
         names = overview_predictor.class_names
+        if review_rules := preset.get("pieceReview"):
+            from board_piece_review import BoardPieceReview
+            path = Path(__file__).resolve().parents[1] / "config" / review_rules["fileName"]
+            piece_review = BoardPieceReview(path, review_rules, names)
         progress.show("preparing")
     else:
         if args.device not in {"auto", "cpu", "cuda"}:
@@ -605,6 +610,8 @@ def run_detector(args, url, model_identity, preset, progress):
                         review_malfunctions=detail is not None, deadline=started + refinement_budget,
                     )
                 analysis = image
+            if piece_review:
+                detections = piece_review.apply(analysis, detections)
             elapsed = (time.monotonic() - inference_start) * 1000
             preview_classes = classes if args.game else set(detections.data.get("class_name", [])) & classes
             if preview_classes or not args.game:
