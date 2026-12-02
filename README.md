@@ -81,6 +81,13 @@ at once.
 
 A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local processing.
 
+> [!IMPORTANT]
+> **All current Nemesis training images come from my setup**, including my
+> table, camera angle, lighting, and projector. The recognition model may miss
+> or misclassify more pieces on other setups. Images from your table can help
+> improve recognition across different setups.
+> [How to contribute your own camera images](docs/BOARD-VISION.md#submit-labeled-camera-scenes)
+
 - **Auto calibrate.** The camera watches a series of projected patterns while TT-Beamer aligns the projection to the board. The result is saved as `autocalibrated` and activated immediately. Clear the board before calibrating.
 - **Camera effects on Nemesis A and B.** The camera reads native tokens, miniatures, and the round and self-destruct tracks. Fire and malfunction effects can follow physical markers, and the tracks can trigger ship-wide sequences. Choose which detections and events drive each effect in the animation editor.
 - **Game observations.** On the TT-Beamer PC, open the dashboard via `localhost` to switch between the live image and labeled detections. Zoom in, filter the bounding boxes by class, and inspect the track readings and observed effects.
@@ -98,7 +105,7 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
   the fit against the printed room outlines, then saves and applies the new
   calibration profile. Tested so far on the original Nemesis board game.
   <div align="center">
-  <img src="readme-assets/auto-calibration.gif" width="520" alt="Time-compressed Nemesis auto-calibration recording showing projected measurement points, room outlines, and the final alignment" />
+  <img src="readme-assets/auto-calibration.gif" width="320" alt="Nemesis auto-calibration recording cutting from projected measurement points to the illuminated room outlines" />
   </div>
 - 📦 **Pre-shipped boards.** `Nemesis` (both base-game boards) and `Nemesis
   Lockdown` (both boards) & `Frostpunk the board game` are included with hand-crafted polygons and a starter
@@ -153,9 +160,9 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 |---|---|
 | 🎥 **Projector** | Short-throw, DLP, ceiling-mounted |
 | 🖥️ **Output device** | Raspberry Pi 4/5 (or any Linux mini PC) connected to the projector |
-| 🌐 **Server** | Any 64-bit Linux (Debian/Ubuntu) or Windows 10/11 machine on the same LAN. The launcher installs Node.js automatically. A GPU is recommended if you use camera-driven effects. |
+| 🌐 **Server** | Any 64-bit Linux (Debian/Ubuntu) or Windows 10/11 machine on the same LAN. A GPU is recommended if you use camera-driven effects. |
 | 📱 **Controller** | Phone / tablet / desktop with a modern browser |
-| 📷 **Board camera (optional)** | USB camera connected to the Raspberry Pi for auto calibration and camera-driven effects. Position it so the whole board is visible. |
+| 📷 **Board camera (optional)** | USB camera with 4K (3840 × 2160) resolution or higher, connected to the Raspberry Pi for auto calibration and camera-driven effects. Position it so the whole board is visible. |
 
 **Reference setup** I use: BenQ TH671ST projector, ONKRON ceiling holder,
 Raspberry Pi 5 (8 GB), and an SVPRO IMX678 4K USB camera

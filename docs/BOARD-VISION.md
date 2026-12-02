@@ -4,12 +4,42 @@ This guide is optional. The TT-Beamer launcher prepares the published runtime mo
 
 ## Submit labeled camera scenes
 
-1. Record a few distinct layouts on either original Nemesis board side. Useful examples include dim or uneven light, projected effects, partly hidden pieces, crowded rooms, and empty rooms with convincing printed or projected lookalikes. Include the board in the frame and crop out unrelated private material.
-2. Use a COCO-capable annotation tool and export tight boxes for every visible game piece from the dataset taxonomy. The dataset includes miniatures, cardboard variants, tokens, dice, doors, and track markers. Keep printed graphics and projected effects as background. For an empty scene, include the image entry with no object annotations.
-3. Add a `scene_group` to each COCO image entry. Use the same group for frames of the same physical layout, even when you change the ambient light, projected effects, or crop. Keep original pixel coordinates for each image, using COCO `[x, y, width, height]` boxes. Use the category IDs and names from an existing archive as your template. Mention any uncertain annotations in the PR description.
-4. Pack the images plus `_annotations.coco.json` into a ZIP at the paths used by `file_name`. Keep the archive self-contained. Name it for the board and setup, for example `nemesis-b-side-light-crowded.zip`. Follow the existing `expansion/candidate/` layout. [Dataset card and archive index](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision/blob/main/index.json)
+You'll need either side of the original Nemesis board, a camera that can see the
+whole board from your usual play angle, a labeling tool that exports COCO, and a
+Hugging Face account to submit the files. A few distinct layouts from a different
+table or camera angle can already help.
 
-With the Hugging Face CLI installed, sign in and open a PR for the archive. Replace the filename and commit message with yours. The command prints the PR link. In the PR, note the board side, lighting, active projections, and the pieces or errors the scene covers. [Hugging Face CLI upload guide](https://huggingface.co/docs/huggingface_hub/guides/upload#upload-from-the-cli) · [Dataset pull requests](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision/discussions)
+1. **Capture a few layouts.** Try a mix of bright and dim light, with and without
+   projected effects. Move small pieces into different rooms and backgrounds.
+   Include crowded rooms, partial occlusions, and empty rooms where the board
+   art or an effect could be mistaken for a piece. Keep the whole board in view
+   and crop out private material around it.
+2. **Save the raw images.** With TT-Beamer and its camera running, open
+   `http://127.0.0.1:4173/api/camera/latest.jpg` on the server PC, save the JPEG,
+   and reload for the next shot. Use your server's port if it differs. These
+   images show what the camera sees, including projected effects, without the
+   model's overlay.
+3. **Label what is physically on the board.** Draw a tight box around each
+   visible piece in a supported class, including miniatures, cardboard pieces,
+   tokens, dice, doors, and track markers. Leave board art and projections as
+   background. An empty board is a valid image with zero boxes. COCO stores the
+   image list, class names and IDs, and boxes as `[x, y, width, height]` in the
+   saved image's pixels. In CVAT, for example, add the class names from the
+   sample archive as labels and export as **COCO 1.0**. Match the exported class
+   IDs to the sample archive by name.
+   [CVAT COCO export](https://docs.cvat.ai/docs/manual/advanced/formats/format-coco/) · [Example COCO archive](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision/blob/main/sources/valid.zip)
+4. **Group and package the images.** Give each COCO image entry a `scene_group`,
+   such as `your-setup-nemesis-b-01`. Give images of the same physical layout the
+   same group even if the light, projection, or crop changed. This keeps closely
+   related shots together when we split data for training and evaluation. Put
+   `_annotations.coco.json` and the images into a ZIP, with each image at the
+   path listed in its `file_name`, such as `images/scene-01.jpg`. Pick a unique
+   name that describes your setup, such as `nemesis-b-side-light-crowded.zip`.
+5. **Open a dataset pull request.** Run the commands below, replacing the ZIP
+   name and commit message with yours. The upload prints your PR link. In the PR
+   description, note the board side, camera position, lighting, active
+   projections, and which errors or pieces you captured. Flag any boxes you
+   were unsure about. [Hugging Face CLI upload guide](https://huggingface.co/docs/huggingface_hub/guides/upload#upload-from-the-cli) · [Dataset pull requests](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision/discussions)
 
 ```bash
 python -m pip install -U huggingface_hub
@@ -20,6 +50,18 @@ hf upload McFredward/tt-beamer-nemesis-board-vision \
   --repo-type dataset --create-pr \
   --commit-message "Add side-lit Nemesis B scenes with overlapping tokens"
 ```
+
+### Get help from a coding agent
+
+If you use a coding agent, give it this guide and the folder with your camera
+images. You can start with this prompt.
+
+> Help me contribute these board-camera images to the TT-Beamer Nemesis dataset.
+> Follow `docs/BOARD-VISION.md`. Help me choose distinct shots and set up a COCO
+> labeling tool. Ask me about pieces you can't identify from the images. Use
+> the dataset's existing classes and group frames by physical layout. Check my
+> boxes and file paths, then prepare the ZIP and show me the Hugging Face pull
+> request command so I can review and upload it.
 
 ## Fine-tune EdgeCrafter ECDet-M
 
