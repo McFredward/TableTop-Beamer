@@ -318,9 +318,6 @@ fi
 
 [[ $origin =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "Use the TT-Beamer server address from the dashboard."
 if [[ $mode == remote ]]; then
-  if [[ $recover == true && ( -z $profile_pid || $profile_command != *"--kiosk "*"$origin/output/"* ) ]]; then
-    fail "The paired TT-Beamer output window is no longer open."
-  fi
   [[ -r /proc/device-tree/model && $(tr -d '\000' </proc/device-tree/model) == Raspberry\ Pi* ]] ||
     fail "This SSH connection does not point to a Raspberry Pi."
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -372,6 +369,9 @@ pair_camera() {
 }
 
 if [[ $mode == remote ]]; then
+  if [[ $recover == true && ( -z $profile_pid || $profile_command != *"--kiosk "*"$origin/output/"* ) ]]; then
+    fail "The paired TT-Beamer output window is no longer open."
+  fi
   enable_hdmi
   if [[ $repair == false ]]; then prepare_hdmi_audio; fi
   printf 'Host: %s\n' "$(hostname -s)"
