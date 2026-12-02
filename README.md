@@ -234,6 +234,9 @@ Full walkthrough, manual setup, and troubleshooting: [**docs/INSTALL.md**](docs/
 
 ## Known issues
 
+- **Camera recognition can miss or misclassify pieces**, especially when they are
+  partly hidden or washed out by projector light. In one replay test, the round
+  counter was read correctly in 327 of 350 recorded camera frames.
 - Mediasoup ships **no prebuilt worker for ARM64 Windows** — the click-and-run
   launcher bails fast on ARM64 Windows with a clear message. AMD64
   (Intel/AMD 64-bit) is fully supported.
