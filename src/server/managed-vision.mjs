@@ -1,6 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import cameraModels from "../../config/camera-models.json" with { type: "json" };
+
+const nemesisOnnxCheckpoints = cameraModels.models.find(model => model.id === "nemesis").checkpoints
+  .filter(checkpoint => checkpoint.backend === "onnx")
+  .map(checkpoint => `.vision/${checkpoint.fileName}`);
 
 function isFile(path) {
   try {
@@ -35,7 +40,7 @@ export function localVisionOptions({ root, env = process.env, platform = process
   const get = (key, envKey) => env[envKey] || (typeof settings[key] === "string" ? settings[key] : undefined);
   const explicitPython = get("python", "TT_BEAMER_VISION_PYTHON");
   const explicitCheckpoint = get("checkpoint", "TT_BEAMER_VISION_CHECKPOINT");
-  const checkpoint = explicitCheckpoint || [".vision/nemesis-edgecrafter-18.onnx", ".vision/nemesis-edgecrafter.onnx"]
+  const checkpoint = explicitCheckpoint || nemesisOnnxCheckpoints
     .find(file => isFile(resolve(root, file))) || ".vision/nemesis.pth";
   const onnx = checkpoint.toLowerCase().endsWith(".onnx");
   const python = explicitPython || (!onnx && !isFile(localPython) && isFile(installedPython) ? installedPython : localPython);

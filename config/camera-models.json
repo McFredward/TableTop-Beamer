@@ -7,13 +7,15 @@
       "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod"],
       "checkpoints": [
         {
-          "name": "Nemesis (EdgeCrafter ECDet-M)",
+          "name": "Nemesis (EdgeCrafter ECDet-M, cumulative training)",
           "variant": "ecdet-m",
           "backend": "onnx",
-          "fileName": "nemesis-edgecrafter.onnx",
+          "fileName": "nemesis-edgecrafter-18-cumulative.onnx",
+          "releaseTag": "nemesis-edgecrafter-v3",
           "inputSize": 704,
           "tileSize": 800,
-          "checkpointSha256": "1bd2670beb78ad125a536c6830a6cdccc7029e0792be3541136f8f3c17132c8d"
+          "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status"],
+          "checkpointSha256": "c232f81f488d9c3aabd0842275707b6d0bf95bbfe443f9c8ba8e4785873cbfb1"
         },
         {
           "name": "Nemesis (EdgeCrafter ECDet-M, 18 classes)",
@@ -25,6 +27,15 @@
           "tileSize": 800,
           "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status"],
           "checkpointSha256": "2924ea2f9401bbbe574ceceb524952fea8971f245e4f7287c085c1b7ed480f3f"
+        },
+        {
+          "name": "Nemesis (EdgeCrafter ECDet-M)",
+          "variant": "ecdet-m",
+          "backend": "onnx",
+          "fileName": "nemesis-edgecrafter.onnx",
+          "inputSize": 704,
+          "tileSize": 800,
+          "checkpointSha256": "1bd2670beb78ad125a536c6830a6cdccc7029e0792be3541136f8f3c17132c8d"
         },
         {
           "name": "Nemesis (RF-DETR)",

@@ -79,7 +79,7 @@ test("server startup runs the local detector before any camera or dashboard is c
   } }).enabled, false);
 });
 
-test("an installed EdgeCrafter checkpoint is preferred and a local override can select RF-DETR", t => {
+test("the newest installed EdgeCrafter checkpoint is preferred and local overrides are honored", t => {
   const root = mkdtempSync(join(tmpdir(), "ttb-vision-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, ".vision"));
@@ -90,6 +90,10 @@ test("an installed EdgeCrafter checkpoint is preferred and a local override can 
   assert.equal(options({}).device, "auto");
   writeFileSync(join(root, ".vision", "nemesis-edgecrafter-18.onnx"), "");
   assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-18.onnx");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-18-cumulative.onnx"), "");
+  assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-18-cumulative.onnx");
+  assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis-edgecrafter-18.onnx" }).checkpoint,
+    ".vision/nemesis-edgecrafter-18.onnx");
   assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis.pth" }).checkpoint, ".vision/nemesis.pth");
 });
 

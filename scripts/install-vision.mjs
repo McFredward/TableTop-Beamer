@@ -15,7 +15,7 @@ const edge = edgeCheckpoints.find(item => item.releaseTag);
 const release = `https://github.com/McFredward/TableTop-Beamer/releases/download/${edge.releaseTag}`;
 const files = [
   ["EdgeCrafter-LICENSE.md", "c4ef193229424252f99717c62af22eef637a768cd16139eb5b019934d8372795"],
-  ["EdgeCrafter-NOTICE.md", "fe45a7e9f51351fb0028946127473452c3541ceff19ba379ef588b36c2324412"],
+  ["EdgeCrafter-NOTICE.md", "8ca0bdf4c7f6c17d1b201c4b7936071ac884c7220e9f3cc85d8c992ed6f3d69d"],
   [edge.fileName, edge.checkpointSha256],
 ];
 const uvVersion = "0.9.28";

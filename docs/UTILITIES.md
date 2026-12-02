@@ -412,7 +412,7 @@ automatically reconnects to TT-Beamer after a server restart.
 verify its checksum and prepare a local Python environment on the first run.
 The model, its license and the runtime live in `.vision/`. This model runs
 under the `nemesis` ID for both Nemesis boards. Game observation shows its
-15 classes, including Larva. The existing Alien alarm and arrival sound also
+18 classes, including Larva. The existing Alien alarm and arrival sound also
 count larvae. EdgeCrafter uses 800-pixel tiles by default. Set `tileSize` to
 800 in local settings if you previously saved a larger size for RF-DETR.
 
@@ -436,7 +436,7 @@ show setup errors and the active detector.
 EdgeCrafter's [model license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md)
 permits noncommercial use and redistribution under its terms. Keep the bundle's
 license and attribution with the model. The launchers fetch these files from
-the separate [model release](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v2).
+the separate [model release](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v3).
 
 An existing Python environment and a different checkpoint can be used through
 these overrides.
