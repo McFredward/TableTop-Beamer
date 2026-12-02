@@ -16,7 +16,8 @@ export function isHeldEvent(mode) {
 }
 
 export function normalizeCameraEvent(input, scope) {
-  if (!input || !Array.isArray(input.conditions) || input.conditions.length < 1 || input.conditions.length > 8) return null;
+  if (!input || input.enabled === false || !Array.isArray(input.conditions) ||
+      input.conditions.length < 1 || input.conditions.length > 8) return null;
   const conditions = input.conditions.map(entry => {
     if (entry?.kind === "track") {
       const limit = entry.track === "round" ? 15 : 6;
@@ -46,7 +47,7 @@ export function normalizeCameraEvent(input, scope) {
   const oneShot = mode === "once" || mode === "track-entry";
   const roomIds = scope === "room" && Array.isArray(input.roomIds)
     ? [...new Set(input.roomIds.filter(identifier))].slice(0, 64) : [];
-  if (mode === "while" && (conditions.some(entry => entry.kind !== "presence") || scope !== "room" || roomIds.length)) return null;
+  if (mode === "while" && (conditions.some(entry => entry.kind !== "presence") || scope !== "room")) return null;
   if (mode !== "while" && scope === "room" && !roomIds.length) return null;
   if (mode === "once" && conditions.some(entry => entry.kind === "presence")) return null;
   if (trackEvent && conditions.some(entry => entry.kind !== "track")) return null;
@@ -244,12 +245,14 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
     if (entry.rule.mode === "while") {
       const observations = entry.states.map(state => time - state.time <= freshMs ? state.value : null);
       const any = entry.rule.logic === "any";
+      const allowsRoom = id => !entry.rule.roomIds.length || entry.rule.roomIds.includes(id);
       const rooms = [...new Set(observations.flatMap(value => value ? [...value.visible] : []))];
-      const next = new Set(any ? rooms : rooms.filter(id => observations.every(value => value?.visible.has(id))));
+      const next = new Set(rooms.filter(id => allowsRoom(id) && (any || observations.every(value => value?.visible.has(id)))));
       return [
         ...[...next].filter(id => id && !entry.active.has(id) && !entry.pending.has(id)).map(id => output("start", id)),
         ...[...entry.active].flatMap(id => {
           if (entry.pending.has(id)) return [];
+          if (!allowsRoom(id)) return [output("stop", id)];
           const zone = zones.find(item => item.id === id);
           const absent = value => {
             if (!value || value.visible.has(id) || value.seen.has(id)) return false;

@@ -482,13 +482,18 @@
       if (!rule) return;
       const settings = update => { Object.assign(rule, update); save(); };
       const oneShot = rule.mode === "once" || rule.mode === "track-entry";
+      choose(rules, "Camera automation", [["true", "Enabled"], ["false", "Paused"]],
+        rule.enabled !== false, value => settings({ enabled: value === "true" }));
       if (rule.mode === "once" || rule.mode === "hold" || rule.mode === "while") {
         choose(rules, "Match", [["all", "All conditions"], ["any", "Any condition"]], rule.logic,
           logic => settings({ logic }));
       }
-      if (scope === "room" && rule.mode !== "while") {
-        roomChoices(rules, "Target rooms", rule.roomIds ?? [], roomIds => settings({ roomIds }));
-        number(rules, "Start delay (ms)", rule.delayMs ?? 0, 0, 60000, 100, delayMs => settings({ delayMs }));
+      if (scope === "room") {
+        const label = rule.mode === "while" ? "Eligible rooms (empty allows any room)" : "Target rooms";
+        roomChoices(rules, label, rule.roomIds ?? [], roomIds => settings({ roomIds }));
+        if (rule.mode !== "while") {
+          number(rules, "Start delay (ms)", rule.delayMs ?? 0, 0, 60000, 100, delayMs => settings({ delayMs }));
+        }
       }
       if (oneShot) {
         number(rules, "Duration (ms)", rule.durationMs, 1000, 60000, 100, durationMs => settings({ durationMs }),

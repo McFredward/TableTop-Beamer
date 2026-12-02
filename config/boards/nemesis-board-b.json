@@ -7837,6 +7837,7 @@
           "fadeEnabled": true,
           "fadeDurationMs": 450,
           "cameraEvent": {
+            "enabled": false,
             "mode": "once",
             "logic": "all",
             "frames": 4,
@@ -8830,7 +8831,7 @@
         },
         {
           "id": "pod-standby",
-          "name": "Escape Pods · Standby",
+          "name": "Escape Pods",
           "assetType": "coded",
           "assetRef": "solid-color",
           "opacity": 0.65,
@@ -8843,12 +8844,25 @@
           "fadeEnabled": true,
           "fadeDurationMs": 650,
           "colorHex": "#2dcc48",
-          "defaultRoomIds": [
-            "room-61",
-            "room-60",
-            "room-58",
-            "room-59"
-          ]
+          "cameraEvent": {
+            "mode": "while",
+            "frames": 2,
+            "stableMs": 500,
+            "conditions": [
+              {
+                "kind": "presence",
+                "modelId": "nemesis",
+                "className": "escape-pod",
+                "minConfidence": 0.6
+              }
+            ],
+            "roomIds": [
+              "room-61",
+              "room-60",
+              "room-58",
+              "room-59"
+            ]
+          }
         },
         {
           "id": "pod-emergency",
@@ -8866,6 +8880,7 @@
           "fadeDurationMs": 650,
           "colorHex": "#ef231d",
           "cameraEvent": {
+            "enabled": false,
             "mode": "once",
             "logic": "all",
             "frames": 4,

@@ -19,13 +19,13 @@ const player = object("character", .3);
 const blueCorpse = object("corpse", .42);
 const newCorpse = object("corpse", .3);
 const anotherPlayer = object("character", .78);
-const classNames = ["character", "corpse", "alien", "fire", "malfunction", "decompression-token", "sentry-gun"];
+const classNames = ["character", "corpse", "alien", "fire", "malfunction", "decompression-token", "sentry-gun", "escape-pod"];
 const defaults = { mode: "once", frames: 3, stableMs: 1100, windowMs: 7000, durationMs: 4500 };
 const replacement = { kind: "replacement", modelId: "nemesis", addedClass: "corpse",
   removedClass: "character", minConfidence: .84 };
 const definition = (id, condition) => ({ id, cameraEvent: { ...defaults, conditions: [condition] } });
-const init = (board, active) => {
-  const events = createCameraEventBindings(board, zones, active);
+const init = (board, active, boardZones = zones) => {
+  const events = createCameraEventBindings(board, boardZones, active);
   let frame = 0;
   let time = 10_000;
   return { events, readings(objects, count = 4, coverage = [0, 0, 1, 1]) {
@@ -127,18 +127,10 @@ test("either Nemesis marker starts one silent siren per room until both are gone
   }
 });
 
-test("both Nemesis sides export matching final events, default pod rooms and per-track routing", () => {
+test("both Nemesis sides export the finale events and per-track routing", () => {
   for (const side of ["a", "b"]) {
     const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
     const rules = cameraAnimationEvents(board);
-    assert.equal(rules.length, 6);
-    const standby = board.roomFx.animations.find(item => item.id === "pod-standby");
-    const pods = rules.find(item => item.definition.id === "pod-emergency").rule;
-    assert.deepEqual(pods.roomIds, standby.defaultRoomIds);
-    assert.equal(pods.roomIds.length, 4);
-    assert.equal(pods.replacesAnimationId, standby.id);
-    assert.equal(pods.delayMs, 10000);
-
     const events = createCameraEventBindings(board, zones);
     assert.deepEqual(events.observeTracks([
       { kind: "round", status: "confirmed", value: 1 }, { kind: "self-destruct", status: "confirmed", value: 2 },
@@ -155,6 +147,34 @@ test("both Nemesis sides export matching final events, default pod rooms and per
       { kind: "round", status: "confirmed", value: 0 }, { kind: "self-destruct", status: "confirmed", value: 2 },
     ], "11000-1-3");
     assert.equal(jump.animationId, "hyperspace-jump");
+  }
+});
+
+test("Nemesis lights only occupied escape-pod slots and leaves the casualty cues manual", () => {
+  for (const side of ["a", "b"]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
+    const rules = cameraAnimationEvents(board);
+    const { definition: light, rule } = rules.find(item => item.definition.id === "pod-standby");
+    assert.equal(light.name, "Escape Pods");
+    assert.equal(light.colorHex, "#2dcc48");
+    assert.equal(light.defaultRoomIds, undefined);
+    assert.equal(rule.mode, "while");
+    assert.deepEqual(rule.roomIds.map(id => board.roomCatalog.find(room => room.id === id).name).sort(),
+      ["A-1", "A-2", "B-1", "B-2"]);
+    assert.ok(!rules.some(({ definition }) => ["casualty-protocol", "pod-emergency"].includes(definition.id)));
+
+    const slot = rule.roomIds[0];
+    const modelReplay = init(board, [], [zone(slot, .1), zone("ordinary-room", .6)]);
+    const pod = object("escape-pod", .28);
+    const outsideSlot = object("escape-pod", .8);
+    assert.deepEqual(modelReplay.readings([], 8), []);
+    assert.deepEqual(modelReplay.readings([outsideSlot], 8), []);
+    assert.deepEqual(modelReplay.readings([pod, outsideSlot], 2), []);
+    const [start] = modelReplay.readings([pod, outsideSlot]);
+    assert.deepEqual(start, { scope: "room", animationId: light.id, roomId: slot, action: "start", event: true });
+    modelReplay.events.acknowledge(start, true);
+    assert.deepEqual(modelReplay.readings([object("hand", .28)], 6), []);
+    assert.deepEqual(modelReplay.readings([outsideSlot], 6), [{ ...start, action: "stop" }]);
   }
 });
 
@@ -579,6 +599,7 @@ test("manual play-once coded cues use their configured event durations", () => {
   });
   controls.upsertGlobalAnimation("self-destruct-explosion", 4);
   controls.upsertGlobalAnimation("hyperspace-jump", 4);
-  assert.deepEqual(commands.map(command => command.animation.durationSec), [9, 5.8]);
+  controls.upsertGlobalAnimation("casualty-protocol", 4);
+  assert.deepEqual(commands.map(command => command.animation.durationSec), [9, 5.8, 4.5]);
   assert.ok(commands.every(command => command.mutationType === "trigger-global" && !command.loopUntilStopped));
 });

@@ -3708,9 +3708,10 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
       JSON.stringify([scope, definition.id]), JSON.stringify(rule),
     ]));
     for (const animation of liveSessionState.snapshot.runtime?.runningAnimations ?? []) {
-      if (animation.boardId !== boardId || !animation.suppressOthers || !animation.cameraEventKey ||
-          previousRules.get(animation.cameraEventKey) === updatedRules.get(animation.cameraEventKey)) continue;
-      const [scope] = JSON.parse(animation.cameraEventKey);
+      const key = animation.cameraEventKey;
+      if (animation.boardId !== boardId || !key || previousRules.get(key) === updatedRules.get(key) ||
+          (!animation.suppressOthers && updatedRules.has(key))) continue;
+      const [scope] = JSON.parse(key);
       const payload = { action: "expire-event", boardId, scope, animationId: animation.id };
       cameraAnimationCommands.add(payload);
       await acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
@@ -5270,7 +5271,8 @@ const server = createServer(async (req, res) => {
         const trackEvent = isTrackEvent(binding?.rule.mode);
         const modelHold = binding?.rule.mode === "hold";
         if (boardId !== liveSessionState.snapshot.selectedBoard || !binding ||
-            (binding.rule.mode === "while" ? !validRoom(roomId) :
+            (binding.rule.mode === "while" ? !validRoom(roomId) ||
+              (action === "start" && binding.rule.roomIds.length && !binding.rule.roomIds.includes(roomId)) :
               roomId !== null || !binding.rule.roomIds.every(validRoom) ||
               (trackEvent ? modelId !== undefined : modelHold ? modelId === undefined : action !== "start"))) {
           res.writeHead(409).end();
