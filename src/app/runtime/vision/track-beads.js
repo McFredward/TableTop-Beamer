@@ -71,13 +71,13 @@ function showsPrintedBorder(frame, { border, borderSum, borderVariance }) {
   return false;
 }
 
-function intensityFit(frame, slot) {
+function intensityFit(frame, slot, range = 2) {
   const { samples, sum, variance } = slot;
   const n = samples.length;
   const values = new Float32Array(n);
   let best;
-  for (let dy = -2; dy <= 2; dy++) {
-    for (let dx = -2; dx <= 2; dx++) {
+  for (let dy = -range; dy <= range; dy++) {
+    for (let dx = -range; dx <= range; dx++) {
       let total = 0, square = 0, product = 0;
       for (const [i, sample] of samples.entries()) {
         const value = gray(frame, sample.x + dx, sample.y + dy);
@@ -95,17 +95,49 @@ function intensityFit(frame, slot) {
       // A dim round field can still have a distorted digit with faint highlights.
       const contrast = Math.sqrt(observedVariance) / n;
       const faintThreshold = Math.max(20, Math.min(36, contrast * 0.82));
-      let highlights = 0, faintHighlights = 0;
+      const relativeThreshold = Math.max(7, contrast * 0.82);
+      let highlights = 0, faintHighlights = 0, relativeHighlights = 0;
       for (const [i, sample] of samples.entries()) {
         if (!sample.dark) continue;
         const residual = values[i] - (gain * sample.value + bias);
         if (residual > 36) highlights++;
         if (residual > faintThreshold) faintHighlights++;
+        if (slot.value === 0 && residual > relativeThreshold) relativeHighlights++;
       }
-      best = { correlation, highlights, faintHighlights };
+      best = { correlation, highlights, faintHighlights, relativeHighlights };
     }
   }
   return best;
+}
+
+function separatesFromNumberedFields(end, numbered) {
+  if (numbered.length < 3) return false;
+  const sorted = numbered.toSorted((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const separation = sorted[0] - end.fit.correlation;
+  return end.slot.track === "round"
+    ? median >= 0.55 && median - end.fit.correlation >= 0.27 && separation >= 0.13
+    : median >= 0.60 && median - end.fit.correlation >= 0.055 && separation >= -0.02;
+}
+
+function recoverZero(frame, endpoint, numbered) {
+  if (!endpoint || numbered.length < 3) return null;
+  // Give the bare end symbol a wider alignment search before treating
+  // a mismatch as a bead. The smaller window is enough for the digits.
+  const { slot } = endpoint;
+  const round = slot.track === "round";
+  const maxCorrelation = round ? 0.35 : 0.65;
+  if (endpoint.fit.correlation > maxCorrelation) return null;
+  const fit = intensityFit(frame, slot, 7);
+  if (!fit || fit.correlation > maxCorrelation || fit.relativeHighlights < (round ? 16 : 24)) return null;
+  const end = { slot, fit };
+  const correlations = numbered.map(item => item.fit.correlation);
+  if (separatesFromNumberedFields(end, correlations)) return { slot };
+
+  // A shift can lower the fit of several neighboring digits together.
+  // Use that evidence to validate the endpoint and refresh its rail alignment.
+  const rematched = numbered.map(({ slot, fit }) => intensityFit(frame, slot, 4)?.correlation ?? fit.correlation);
+  return separatesFromNumberedFields(end, rematched) ? { slot, alignment: [...rematched, fit.correlation] } : null;
 }
 
 export function detectTrackBeads(frame, slots) {
@@ -113,20 +145,24 @@ export function detectTrackBeads(frame, slots) {
   const fits = new Map();
   const faintRounds = [];
   const destructionReads = [];
-  const numberedReads = [];
-  let roundEnd;
+  const numberedByTrack = new Map();
+  const endpoints = new Map();
   for (const slot of slots) {
     const fit = intensityFit(frame, slot);
     if (fit) {
       const correlations = fits.get(slot.track) ?? [];
       correlations.push(fit.correlation);
       fits.set(slot.track, correlations);
+      const reading = { slot, fit };
+      if (slot.value === 0) {
+        endpoints.set(slot.track, reading);
+      } else {
+        const numbered = numberedByTrack.get(slot.track) ?? [];
+        numbered.push(reading);
+        numberedByTrack.set(slot.track, numbered);
+      }
     }
-    if (slot.track === "self-destruct") destructionReads.push(fit);
-    if (slot.track === "round" && fit) {
-      if (slot.value === 0) roundEnd = { slot, fit };
-      else numberedReads.push(fit.correlation);
-    }
+    if (slot.track === "self-destruct") destructionReads.push({ slot, fit });
     if (!fit || fit.correlation > 0.65) continue;
     // An occluding object distorts the digit and its surrounding print.
     // Only check the border for unusually broad or strong changes.
@@ -146,7 +182,9 @@ export function detectTrackBeads(frame, slots) {
   if (!ranked.has("round") && faintRounds.length) ranked.set("round", faintRounds);
   // The bead can distort the dark end symbol and its rim without many bright highlights.
   // Require a registered row and a clear separation from every numbered field.
-  const roundAlignment = numberedReads.toSorted((a, b) => a - b)[Math.floor(numberedReads.length / 2)];
+  const roundEnd = endpoints.get("round");
+  const numberedReads = (numberedByTrack.get("round") ?? []).map(({ fit }) => fit.correlation).sort((a, b) => a - b);
+  const roundAlignment = numberedReads[Math.floor(numberedReads.length / 2)];
   const endFit = roundEnd?.fit;
   const endSeparation = endFit ? Math.min(...numberedReads) - endFit.correlation : 0;
   // A faint reflection can still be corroborated by the distortion of the printed symbol.
@@ -158,9 +196,11 @@ export function detectTrackBeads(frame, slots) {
       Math.min(roundEnd.fit.faintHighlights / roundEnd.slot.samples.length, 0.2) * 1.6;
     ranked.set("round", [...proposals, { ...roundEnd, score }]);
   }
-  const objects = [...ranked.values()].flatMap(proposals => {
+  const objects = [...fits.keys()].flatMap(track => {
+    const proposals = ranked.get(track) ?? [];
     proposals.sort((a, b) => b.score - a.score);
     const [first, next] = proposals;
+    let slot = first?.slot;
     if (next && first.score - next.score < 0.09) {
       // In daylight the bare printed digits can also produce bright residues.
       // A complete bead still distorts its digit more than the other slots.
@@ -169,21 +209,39 @@ export function detectTrackBeads(frame, slots) {
         first.score - next.score >= 0.035 &&
         (next.fit.correlation - first.fit.correlation >= 0.052 ||
           (first.fit.highlights >= 30 && first.fit.highlights - next.fit.highlights >= 14));
-      if (!distinctRoundBead) return [];
+      if (!distinctRoundBead) slot = undefined;
     }
-    return [{ kind: "track-marker", confidence: 0.8, anchor: first.slot.anchor, box: first.slot.box,
-      track: first.slot.track, value: first.slot.value }];
+    if (slot?.value !== 0) {
+      const recovered = recoverZero(frame, endpoints.get(track), numberedByTrack.get(track) ?? []);
+      if (recovered) slot = recovered.slot;
+      if (recovered?.alignment) fits.set(track, recovered.alignment);
+    }
+    return slot ? [{ kind: "track-marker", confidence: 0.8, anchor: slot.anchor, box: slot.box,
+      track: slot.track, value: slot.value }] : [];
   });
-  const emptyDestruction = destructionReads.length > 0 && !ranked.has("self-destruct") &&
-    destructionReads.every(fit => fit && fit.correlation >= 0.67 && fit.highlights < 24);
-  const alignment = [...fits.values()].map(correlations =>
-    correlations.toSorted((a, b) => a - b)[Math.floor(correlations.length / 2)]);
-  return { objects, emptyDestruction, alignment: alignment.length ? Math.min(...alignment) : 0 };
+  let emptyDestruction = false;
+  if (destructionReads.length > 0 && !objects.some(item => item.track === "self-destruct")) {
+    const matchesPrint = (fit, minimum) => fit && fit.correlation >= minimum && fit.highlights < 24;
+    emptyDestruction = !ranked.has("self-destruct") && destructionReads.every(({ fit }) => matchesPrint(fit, 0.67));
+    if (!emptyDestruction) {
+      // Round zero can start the jump if this rail is clearly empty.
+      // Require matching print in every field after a small shift as well.
+      const realigned = destructionReads.map(({ slot, fit }) => matchesPrint(fit, 0.72) ? fit : intensityFit(frame, slot, 4));
+      if (realigned.every(fit => matchesPrint(fit, 0.72))) {
+        emptyDestruction = true;
+        fits.set("self-destruct", realigned.map(fit => fit.correlation));
+      }
+    }
+  }
+  const trackAlignment = Object.fromEntries([...fits].map(([track, correlations]) => [track,
+    correlations.toSorted((a, b) => a - b)[Math.floor(correlations.length / 2)]]));
+  const alignment = Object.values(trackAlignment);
+  return { objects, emptyDestruction, trackAlignment, alignment: alignment.length ? Math.min(...alignment) : 0 };
 }
 
 export function followTrackBeads(initialSlots, remap) {
   let slots = initialSlots;
-  let referenceAlignment;
+  let referenceAlignment = {};
   let weakFrames = 0;
   let lastAttempt = -Infinity;
   let pending = false;
@@ -193,8 +251,13 @@ export function followTrackBeads(initialSlots, remap) {
     read(frame, timestamp) {
       if (!slots.length) return { objects: [], emptyDestruction: false };
       const reading = detectTrackBeads(frame, slots);
-      if (referenceAlignment === undefined || reading.alignment >= referenceAlignment - 0.085) {
-        referenceAlignment = Math.max(reading.alignment, (referenceAlignment ?? 0) - 0.002);
+      const tracks = [...new Set([...Object.keys(referenceAlignment), ...Object.keys(reading.trackAlignment)])];
+      const readingFor = track => reading.trackAlignment[track] ?? 0;
+      const weak = new Set(tracks.filter(track => readingFor(track) < (referenceAlignment[track] ?? 0) - 0.085));
+      for (const track of tracks) {
+        if (!weak.has(track)) referenceAlignment[track] = Math.max(readingFor(track), (referenceAlignment[track] ?? 0) - 0.002);
+      }
+      if (!weak.size) {
         weakFrames = 0;
         return reading;
       }
@@ -204,10 +267,13 @@ export function followTrackBeads(initialSlots, remap) {
         lastAttempt = timestamp;
         const accept = updatedSlots => {
           const updated = detectTrackBeads(frame, updatedSlots);
-          if (updated.alignment < reading.alignment + 0.055 ||
-              updated.alignment < referenceAlignment - 0.12) return;
+          if (tracks.some(track => {
+            const alignment = updated.trackAlignment[track] ?? 0;
+            return weak.has(track) ? alignment < readingFor(track) + 0.055 || alignment < referenceAlignment[track] - 0.12
+              : alignment < readingFor(track) - 0.04;
+          })) return;
           slots = updatedSlots;
-          referenceAlignment = updated.alignment;
+          referenceAlignment = updated.trackAlignment;
           weakFrames = 0;
           return updated;
         };
@@ -224,7 +290,9 @@ export function followTrackBeads(initialSlots, remap) {
           // A physical obstruction may also prevent finding the board.
         }
       }
-      return { objects: [], emptyDestruction: false };
+      // Occlusion or glare on one rail should leave a readable rail usable.
+      return { ...reading, objects: reading.objects.filter(item => !weak.has(item.track)),
+        emptyDestruction: reading.emptyDestruction && !weak.has("self-destruct") };
     },
   };
 }
