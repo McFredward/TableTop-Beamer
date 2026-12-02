@@ -177,7 +177,7 @@ export function createGameReview() {
       : setup.bindings.modelIds.length ? "Waiting for the trained model" : "Local image checks";
     if (source.textContent !== label) source.textContent = label;
     source.dataset.state = view.classes.length && !view.delayed ? "live" : "waiting";
-    const detail = view.classes.length ? view.classes.join(" · ")
+    const detail = view.classes.length ? `${view.classes.length} detection classes`
       : setup.beads.slots.length || setup.fireEffect ? "Fire and counters are available while the trained model is offline."
         : "Waiting for a trained model.";
     if (sourceClasses.textContent !== detail) sourceClasses.textContent = detail;

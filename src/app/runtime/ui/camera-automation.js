@@ -16,6 +16,10 @@ const descriptions = {
   paused: "Camera effects are paused during calibration.",
   error: "Camera observation interrupted. Retrying…",
 };
+const phaseLabels = {
+  host: "Starting", camera: "Waiting for camera", registering: "Finding board", paused: "Calibrating",
+  bindings: "No triggers", board: "Choose a board", error: "Retrying",
+};
 const modelSteps = {
   starting: [0, "Checking the Python environment"],
   loading: [1, "Loading model weights"],
@@ -92,9 +96,9 @@ function show(state) {
   }
   if (!button) return;
   const models = enabled ? state.modelProgress ?? [] : [];
-  showModelProgress(models);
+  showModelProgress(models.filter(model => model.phase !== "ready"));
   const text = descriptions[state.phase] ?? descriptions.host;
-  let label = !enabled ? "Off" : state.phase === "camera" ? "Waiting for camera" : "On";
+  let label = enabled ? phaseLabels[state.phase] ?? "On" : "Off";
   if (state.phase === "model") {
     const modelPhases = models.map(model => model.phase);
     if (modelPhases.includes("error")) label = "Model error";
@@ -104,8 +108,6 @@ function show(state) {
   }
   button.setAttribute("aria-checked", String(enabled));
   if (indicator.textContent !== label) indicator.textContent = label;
-  button.classList.toggle("rd-btn-primary", enabled);
-  button.classList.toggle("rd-btn-ghost", !enabled);
   button.title = text;
   if (status.textContent !== text) status.textContent = text;
   button.disabled = changing;

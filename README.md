@@ -1,221 +1,56 @@
 <div align="center">
 
-<img src="readme-assets/tt-beamer-logo.svg" width="96" height="96" alt="TableTop Beamer logo" />
+<img src="readme-assets/tt-beamer-logo.svg" width="72" height="72" alt="TableTop Beamer logo" />
 
 # TableTop Beamer
 
-**Atmospheric projection mapping for tabletop board games.**
+**Projection mapping for tabletop board games.**
 
-A short-throw ceiling projector beams animations onto your board — alarms, lights,
-intruders, space backdrops — and you trigger them from your phone, room by
-room, in real time.
+Run the dashboard on a phone, tablet, or PC. Trigger effects by tapping rooms, or let a board camera drive them automatically in Nemesis.
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENCE)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20RPi-orange.svg)](#requirements)
-[![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Version](https://img.shields.io/badge/version-1.3.1-7c3aed.svg)](#project-status)
-
-<br>
-
-<img src="readme-assets/tt-beamer-readme.png" width="500" alt="TableTop Beamer overview" />
+[Quick start](#quick-start) · [Board camera](#board-camera) · [Training and contributions](docs/BOARD-VISION.md)
 
 </div>
 
-> [!NOTE]
-> Hobby project, not a perfectly polished product. AI was
-> used heavily during development. Bugs exist 🕷️ — suggestions and PRs welcome.
+![TableTop Beamer dashboard with Nemesis Board B and its room effects](readme-assets/dashboard-play.jpg)
 
----
+## Board camera
 
-## What is it?
+The Raspberry Pi sends the camera feed to the TT-Beamer PC for local processing.
 
-TableTop Beamer turns a ceiling-mounted short-throw projector into an
-interactive atmosphere layer for board games. You define <b>rooms</b>
-(polygons painted onto the board), assign <b>animations</b> (alarms,
-fires, scanners, intruders, MP4 loops…), group rooms into <b>clusters</b>,
-and trigger everything from your phone during play.
+- **Auto calibrate.** A USB camera on the Raspberry Pi watches projected patterns. TT-Beamer aligns the projection to the physical board and applies the saved calibration profile.
+- **Camera effects.** On Nemesis A and B, local detection tracks native pieces, markers, and the round and self-destruct counters. Physical changes can start and stop room effects or cue events such as the hyperspace jump. Configure the bindings in the animation editor.
+- **Game observations.** Inspect the live image, labeled detections and counters, and the effects inferred from them. Zoom in or filter the bounding boxes by class. Open the dashboard via `localhost` on the TT-Beamer PC to view the feed.
+
+![Game observations showing labeled pieces, round counters, and inferred effects on a recorded Nemesis camera frame](readme-assets/camera-observations.jpg)
+
+## What you can play
+
+Nemesis, Nemesis Lockdown, and Frostpunk ship with board layouts and starter effects. Map your own boards, group rooms, and use coded effects or your own GIF, MP4, and audio files. Export a board with its effects and calibration as a `.zip`.
 
 <p align="center">
-  <img
-    src="readme-assets/example_board.gif"
-    width="250"
-    alt="TableTop Beamer overview"
-  />
-  <img
-    src="readme-assets/example_board_frostpunk.gif"
-    width="250"
-    alt="TableTop Beamer overview"
-  />
+  <img src="readme-assets/example_board.gif" width="300" alt="Projected effects on Nemesis" />
+  <img src="readme-assets/example_board_frostpunk.gif" width="300" alt="Projected snow and lights on Frostpunk" />
 </p>
-
-Two browsers run side-by-side:
-
-- **Control dashboard** (`/`) — on your phone or tablet. Tap rooms to fire
-  effects, manage what's running, alter speed/opacity/sound on the fly.
-  <div align="center">
-  <img src="./readme-assets/tab_animations.gif" width="" />
-  </div>
-- **Output view** (`/output`) — fullscreen on a Raspberry Pi connected to the
-  projector. No UI, just the rendered animations warped to fit your physical
-  board.
-  <div align="center">
-  <img src="./readme-assets/output_mode.gif" width="" />
-  </div>
-
-Both browsers stay in sync through the server: a change made on one client
-appears on every other within a frame. Multiple controllers can be connected
-at once.
-
----
-
-## Highlights
-
-- 📦 **Pre-shipped boards.** `Nemesis` (both base-game boards) and `Nemesis
-  Lockdown` (both boards) & `Frostpunk the board game` are included with hand-crafted polygons and a starter
-  animation library.
-- 🎯 **In-browser projection mapping.** A WebGL-accelerated mesh-warp grid you
-  drag, rotate, and scale until the projection sits perfectly on the physical
-  board. Profiles are saved per-board on the server. Corner scale handles stay
-  reachable even at extreme zoom (they clamp into the viewport rather than
-  disappearing off-screen).
-  <div align="center">
-  <img src="./readme-assets/align_mode.gif" width="75%" />
-  </div>
-- 📱 **Mobile-first control UI.** Designed for one-thumb operation during a game.
-- 🪐 **Animation editor.** Built-in coded effects, plus your own GIF / MP4 /
-  audio uploads. Per-scope library (Room / Inside / Outside) with drag-and-drop reorder.
-  The same coded-effect catalog is offered in every scope.
-  <div align="center">
-  <img src="./readme-assets/edit_animations.gif" width="75%" />
-  </div>
-- ❄️ **Rich coded effects.** Decode-free, resolution-independent effects that
-  never hitch like a video: **Snow** — with a menacing, gusting **Snowstorm**
-  blizzard mode and density / speed / mean-flake-size controls — plus
-  **City Workers** (lantern-carrying figures, configurable count, size, and
-  stronger-lighting mode), **Heat**, scanners, alarms, hull-flicker, solid
-  colour, and parallax space.
-- 🎚️ **Fade & live editing.** Fade-in / fade-out for any animation, and live
-  editing of a running coded effect's settings straight from the Active
-  Animations list — tweak it on the fly, then keep it as the new default.
-- 🎬 **Per-animation playback modes.** Each GIF or MP4 can be set to loop,
-  play-once-disappear, play-then-freeze, or boomerang. Freeze mode supports
-  re-trigger to reverse: tap again and the animation plays backward, freezing
-  at the first frame or disappearing. An initial direction control lets you
-  start any animation in reverse. Works on room, inside, and outside scopes,
-  for single rooms and clusters, on dashboard and `/output/` alike. Re-triggering
-  flips direction mid-play — no need to wait for the freeze.
-- 🧩 **Rooms, play areas, clusters.** Paint any polygonal region. Group rooms
-  so one tap fires across many at once.
-  <div align="center">
-  <img src="./readme-assets/edit_polygons.gif" width="75%" />
-  </div>
-- 🔊 **Per-animation sounds** with global master volume.
-- 💾 **Self-contained board packages.** Export everything as a single `.zip`;
-  re-import on another machine, nothing else required.
-- 🥧 **Server-Side-Rendering.** The output path is built and optimised for a "weak" thin client like a Raspberry Pi. Adaptive video quality (default on) automatically downswitches playing MP4 instances to a 480p proxy under sustained frame-drop pressure, with position-preserving mid-play swaps, and recovers to full resolution once load drops.
-
----
-
-## Requirements
-
-| | |
-|---|---|
-| 🎥 **Projector** | Short-throw, DLP, ceiling-mounted |
-| 🖥️ **Output device** | Raspberry Pi 4/5 (or any Linux mini PC) connected to the projector |
-| 🌐 **Server** | Any 64-bit Linux (Debian/Ubuntu) or Windows 10/11 machine on the same LAN. Node.js auto-installed by the launcher. |
-| 📱 **Controller** | Phone / tablet / desktop with a modern browser |
-
-**Reference setup** I use: BenQ TH671ST projector, ONKRON ceiling holder,
-Raspberry Pi 5 (8 GB).
-
----
 
 ## Quick start
 
-```bash
-git clone https://github.com/McFredward/TableTop-Beamer
-cd TableTop-Beamer
-./start.sh             # Linux
-# Windows: double-click start.bat in File Explorer
-```
+1. Run TT-Beamer on a Windows x64 or 64-bit Linux PC on your local network. The camera features described here are on `development`.
 
-The launcher downloads a portable Node 22, installs system deps (with one
-`sudo`/UAC prompt), runs `npm ci`, boots the server, and opens the dashboard.
+   ```bash
+   git clone --branch development https://github.com/McFredward/TableTop-Beamer.git
+   cd TableTop-Beamer
+   ./start.sh
+   ```
 
-The console prints the LAN URLs to open from your phone + Pi:
+   On Windows, double-click `start.bat` instead of running `./start.sh`.
+2. Open `/` on your controller and `/output/` in fullscreen on the computer connected to the projector. The launcher prints both addresses.
+3. For camera setup, connect the USB camera to the Pi and open **Projection → Pi output** on the server PC. Pair a Pi with SSH enabled or follow **Manual setup** in the dialog. Clear the board, then choose **Projection → Auto calibrate**. Turn on **Camera effects** to let detections trigger animations.
 
-```
-TT-Beamer is running.
-  Dashboard (open on phone/tablet):  http://192.168.x.x:4173/
-  Output view (open on the Pi):      http://192.168.x.x:4173/output/
-```
+[Installation and troubleshooting](docs/INSTALL.md) · [Dashboard, mapping, and animation editor](docs/USAGE.md) · [Utilities](docs/UTILITIES.md)
 
-To set up a Pi with a USB camera, open **Camera → Set up Raspberry Pi** in
-the dashboard on the server PC and copy the command to the Pi desktop terminal.
-Grant Chromium camera access once. The starter opens the projection fullscreen
-and installs **TT-Beamer Output** in the Pi's application menu.
+## Contribute
 
-Full walkthrough, manual setup, and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
+Train an EdgeCrafter detector locally or submit new labeled scenes as a pull request. [Training and contribution guide](docs/BOARD-VISION.md) · [Nemesis camera dataset on Hugging Face](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision)
 
----
-
-## Documentation
-
-| | |
-|---|---|
-| 📘 [**INSTALL.md**](docs/INSTALL.md) | Click-and-run launcher, manual / dev setup, troubleshooting |
-| 📗 [**USAGE.md**](docs/USAGE.md) | Aligning the projection, dashboard + settings reference, animation editor, boards, export/import, data layout |
-| 🛠️ [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts — hardware-level `xrandr` cropping, seamless video looping |
-
----
-
-## Performance tips
-
-- **Keep `/output/` in the foreground** on the projector Pi. Chromium throttles
-  background tabs, which causes spurious "lost connection" cycles. Fullscreen-kiosk
-  mode on the projector display avoids this entirely.
-- **Default stream settings** (H.264, 1080p, 30 fps source / 60 fps stream
-  cap, 16 Mbit/s) are tuned for a Pi 5 + a 1080p projector on a quiet LAN.
-  In Settings → System (Server Side Rendering) you can set the **codec mode**
-  (Board-specific / Force H.264 / Force VP9), pick a content-hint (detail /
-  motion / auto), and step the bitrate up to Maximum (30 Mbit) or down to Low
-  (3 Mbit) if you see jitter. The codec is **per board** in Board-specific
-  mode (Settings → Board) — Nemesis boards default to VP9, Frostpunk to H.264.
-  **Keep boards on H.264 unless your server has a hardware VP9 encoder** —
-  software VP9 only sustains ~15 fps at 1080p and makes fast effects (e.g. the
-  Snow blizzard) stutter on `/output/`; H.264 reaches the full ~30 fps. Use
-  **Force H.264** to override every board at once.
-- **Adaptive video quality** — when multiple play-then-freeze MP4 rooms are
-  active simultaneously, the runtime automatically downswitches to 480p proxy
-  variants under frame-drop pressure. The toggle is in Settings → System
-  ("Adaptive Video-Qualität (auto 480p bei Framedrops)") and is on by default. You can disable it if you
-  prefer consistent full resolution regardless of load.
-
----
-
-## Known issues
-
-- Mediasoup ships **no prebuilt worker for ARM64 Windows** — the click-and-run
-  launcher bails fast on ARM64 Windows with a clear message. AMD64
-  (Intel/AMD 64-bit) is fully supported.
-- The board of `Nemesis Lockdown B` is too big - you can compress the too large margins in the align mode to fit the board.
-
----
-
-## Roadmap
-
-- More pre-shipped boards: `Frostpunk: The Board Game`, `Twilight Imperium IV`,
-  `This War of Mine`, …
-- **Computer-vision-driven automation** — train local CV models that watch the
-  board state and trigger animations automatically (no manual taps).
-- Per-cluster live editor (long-press a cluster pad to open it).
-
----
----
-
-If you want to fork or extend, the full architecture + decision history is
-documented under `.planning/phases/`. Open a
-[GitHub issue](https://github.com/McFredward/TableTop-Beamer/issues) for
-suggestions, or reach me as **McFredward** on Discord.
-
-[GNU General Public License v3.0](LICENCE)
+[Report an issue](https://github.com/McFredward/TableTop-Beamer/issues) · [GNU GPL v3](LICENCE)

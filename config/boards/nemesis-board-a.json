@@ -8001,7 +8001,6 @@
         }
       ],
       "maxVolume": 0.58,
-      "duckGain": 0.4,
       "fadeMs": 1800,
       "loopCrossfadeMs": 250,
       "volume": 1,
@@ -8019,7 +8018,12 @@
         "sparseMax": 78,
         "denseMin": 16,
         "denseMax": 33,
-        "denseCount": 4
+        "denseCount": 4,
+        "rareAssets": [
+          "/resources/sounds/ambience/nemesis-alien-distant-screech.ogg",
+          "/resources/sounds/ambience/nemesis-alien-low-growl.ogg"
+        ],
+        "rareChance": 0.16
       }
     }
   }

@@ -46,9 +46,12 @@ Windows operator UAT checklist.
 
 ## Aligning the projection
 
-On the dashboard, hit the **Align Mode** toggle in the topbar. A calibration
+On the dashboard, open **Projection → Manual align**. A calibration
 grid appears on the projector output (`/output/`); drag it until the room
 outlines sit exactly on the board.
+
+With a connected board camera, use **Projection → Auto calibrate** on an
+empty board. The dashboard applies the saved profile when the run finishes.
 
 A fresh grid starts as a centered rectangle with one horizontal and one
 vertical line through the middle — clean enough to see what you're doing,
@@ -110,13 +113,17 @@ deletable, no matter where you click.
 
 ## Dashboard vs. Settings
 
-The control UI has two top-level views; toggle with the big **Dashboard /
-Settings** switch.
+Use the **Dashboard** and **Settings** tabs to switch between play and setup.
 
 | View | When you use it | What's there |
 |---|---|---|
 | **Dashboard** | During the game | Trigger animations, manage what's running, clear all |
 | **Settings** | Before the game | Paint room outlines, set up animations, configure boards |
+
+**Camera** opens the live feed and observations on the server PC. The adjacent
+**Camera effects** switch controls automatic triggers. **Projection** holds
+manual alignment, auto calibration, and Pi output. **Audio** holds voice language
+and the ship ambience switch on supported boards.
 
 ---
 

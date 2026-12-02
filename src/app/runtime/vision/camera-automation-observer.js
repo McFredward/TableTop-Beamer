@@ -1,6 +1,6 @@
 import { readBitmap } from "../calibration/calibration-images.js";
 import { createAnimationCameraBindings, followDetectedCount, registeredAnimationZones } from "./animation-camera-bindings.js";
-import { normalizeShipAmbience } from "../../lib/domain/ship-ambience.js";
+import { hasAlienAmbienceSounds, normalizeShipAmbience } from "../../lib/domain/ship-ambience.js";
 import { cameraAnimationEvents, createCameraEventBindings } from "./animation-camera-events.js";
 import { jumpAbortSettings } from "../../lib/domain/effect-sequence.js";
 import { checkCameraReading, createCameraTrackReader, readBoardObjects, readCameraBitmap,
@@ -144,7 +144,7 @@ export async function runCameraAutomation() {
       const triggers = ["roomFx", "insideFx", "outsideFx"].flatMap(scope =>
         (board[scope]?.animations ?? []).map(animation => animation.cameraTrigger?.modelId).filter(Boolean));
       const ambience = normalizeShipAmbience(board.shipAmbience);
-      const alien = ambience.enabled && ambience.alienSounds?.assets.length ? ambience.alienSounds : null;
+      const alien = ambience.enabled && hasAlienAmbienceSounds(ambience.alienSounds) ? ambience.alienSounds : null;
       const modelIds = [...new Set([...triggers, ...eventConditions.flatMap(condition => condition.modelId || []),
         ...(alien?.modelId && alien.className ? [alien.modelId] : [])])];
       selection = { key: boardKey, board, trackBindings: trackAnimationBindings(board),

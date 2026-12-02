@@ -62,7 +62,6 @@ function boardSettings(id, value, save) {
   volume.addEventListener("change", () => patch({ volume: volume.valueAsNumber / 100 }));
   field(volumeValue, volume);
   number("Overall volume limit (%)", Math.round(settings.maxVolume * 100), 0, 100, 1, max => patch({ maxVolume: max / 100 }));
-  number("Volume during event sounds (%)", Math.round(settings.duckGain * 100), 0, 100, 1, gain => patch({ duckGain: gain / 100 }));
   number("Layer transition (seconds)", settings.fadeMs / 1000, .15, 6, .05, time => patch({ fadeMs: time * 1000 }));
   number("Loop overlap (ms)", settings.loopCrossfadeMs, 40, 2000, 10, time => patch({ loopCrossfadeMs: time }));
 
@@ -129,21 +128,26 @@ function boardSettings(id, value, save) {
   }
   number("Shortest pauses from this count", alien.denseCount, 2, 100, 1,
     denseCount => patchAlien({ denseCount }), details);
-  alien.assets.forEach((assetRef, index) => {
-    const group = document.createElement("fieldset");
-    details.append(group);
-    sound(`Alien sound ${index + 1}`, assetRef, selected => patchAlien({
-      assets: alien.assets.map((path, pos) => pos === index ? selected : path),
-    }), group);
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.textContent = "Remove sound";
-    remove.addEventListener("click", () => patchAlien({ assets: alien.assets.filter((_, pos) => pos !== index) }));
-    group.append(remove);
-  });
-  if (alien.assets.length < 12) {
-    sound("Add alien sound", "", assetRef => patchAlien({ assets: [...alien.assets, assetRef] }), details);
+  number("Chance of a call or growl (%)", Math.round(alien.rareChance * 100), 0, 100, 1,
+    chance => patchAlien({ rareChance: chance / 100 }), details);
+  function soundList(key, title, addText) {
+    const list = alien[key];
+    list.forEach((assetRef, index) => {
+      const group = document.createElement("fieldset");
+      details.append(group);
+      sound(`${title} ${index + 1}`, assetRef, selected => patchAlien({
+        [key]: list.map((path, pos) => pos === index ? selected : path),
+      }), group);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "Remove sound";
+      remove.addEventListener("click", () => patchAlien({ [key]: list.filter((_, pos) => pos !== index) }));
+      group.append(remove);
+    });
+    if (list.length < 12) sound(addText, "", assetRef => patchAlien({ [key]: [...list, assetRef] }), details);
   }
+  soundList("assets", "Alien sound", "Add alien sound");
+  soundList("rareAssets", "Call or growl", "Add call or growl");
 }
 
 if (button) {

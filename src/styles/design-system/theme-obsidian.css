@@ -692,27 +692,11 @@ body[data-output-role="final-output"].dir-obsidian {
 
 /* ----- Top chrome (W2b) ----------------------------------------- */
 
-.dir-obsidian .rd-topbar {
-  /* stack brand on row 1, action cluster on row 2.
-   * Single-row topbar kept clipping "TableTop Beamer" once the
-   * Align + theme + count chip filled the right side. Two rows
-   * give the brand full width and let the actions breathe below. */
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  padding: var(--rd-s-2) 0;
-}
-
 .dir-obsidian .rd-topbar-brand {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-  /* parent topbar is now column-flex, so the brand
-   * row spans the full width — text never gets clipped by the
-   * action cluster (which lives on its own row below). */
-  width: 100%;
 }
 
 .dir-obsidian .rd-topbar-mark {
@@ -770,13 +754,6 @@ body[data-output-role="final-output"].dir-obsidian {
   white-space: nowrap;
 }
 
-.camera-effects-control {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
-}
-
 .speech-language-control {
   display: inline-flex;
   align-items: center;
@@ -812,20 +789,6 @@ body[data-output-role="final-output"].dir-obsidian {
   height: 6px;
   margin: 3px 0;
   accent-color: var(--c-accent, #32d3a3);
-}
-
-.dir-obsidian .rd-topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--rd-s-2);
-  /* actions live on their own row beneath the brand —
-   * pin them to the right edge of that row via justify-content so
-   * the visual hierarchy is clear (chip + Align + theme stay
-   * grouped on the right; brand reads first on row 1). */
-  justify-content: flex-end;
-  width: 100%;
-  flex-wrap: wrap;
-  row-gap: 6px;
 }
 
 /* Icon-only align button — override the generic pill-button rules

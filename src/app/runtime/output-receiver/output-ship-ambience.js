@@ -1,3 +1,5 @@
+import { chooseAlienAmbienceSound } from "../../lib/domain/ship-ambience.js";
+
 const OFF_FADE_SECONDS = .06;
 
 // Join a little of the head and tail before passing the buffer to Web Audio's
@@ -72,10 +74,10 @@ export function createOutputShipAmbience({ getOutput, readSound, wakeOutput, get
 
   function setVolume() {
     if (!graph) return;
-    const volume = audibleMix() ? (mix.volume ?? 1) * (foreground ? mix.duckGain : 1) : 0;
+    const volume = audibleMix() ? (mix.volume ?? 1) : 0;
     if (volume === graph.volume) return;
     setTarget(graph.master.gain, volume, graph.output.currentTime,
-      volume === 0 && !audibleMix() ? OFF_FADE_SECONDS : foreground ? .09 : .38);
+      volume === 0 ? OFF_FADE_SECONDS : .38);
     graph.volume = volume;
   }
 
@@ -92,8 +94,7 @@ export function createOutputShipAmbience({ getOutput, readSound, wakeOutput, get
     alienDue = undefined;
     const profile = mix.alien;
     const { output, master } = graph;
-    const choice = profile.assets.length > 1 ? profile.assets.filter(path => path !== lastAlienSound) : profile.assets;
-    const path = choice[Math.floor(Math.random() * choice.length)];
+    const path = chooseAlienAmbienceSound(profile, lastAlienSound);
     const load = {};
     alienLoad = load;
     try {

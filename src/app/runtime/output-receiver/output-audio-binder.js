@@ -40,8 +40,9 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   });
 
   function syncShipAmbience() {
-    const foreground = ambienceMix !== null && [...active.values(), ...releasing.values()].some(playback => playback.audible);
-    shipAmbience.update(ambienceMix, foreground);
+    const mix = disconnectedAt === undefined ? ambienceMix : null;
+    const foreground = mix !== null && [...active.values(), ...releasing.values()].some(playback => playback.audible);
+    shipAmbience.update(mix, foreground);
   }
 
   async function localizedSoundPath(path, language) {
@@ -415,6 +416,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   });
   const offDisconnect = sub.onDisconnect?.(() => {
     disconnectedAt ??= Date.now();
+    syncShipAmbience();
     buffers.clear();
   });
   const wake = () => {

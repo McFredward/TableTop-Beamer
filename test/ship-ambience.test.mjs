@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { setImmediate as flush, setTimeout as sleep } from "node:timers/promises";
-import { boardShipAmbience, shipAmbienceScene } from "../src/app/lib/domain/ship-ambience.js";
+import { boardShipAmbience, chooseAlienAmbienceSound, hasAlienAmbienceSounds, shipAmbienceScene } from "../src/app/lib/domain/ship-ambience.js";
 import { createOutputShipAmbience, makeAmbienceLoop } from "../src/app/runtime/output-receiver/output-ship-ambience.js";
 
 const fire = "/resources/sounds/ambience/nemesis-cabin-fire.ogg";
@@ -71,7 +71,22 @@ test("alien cues are silent at zero, become more frequent, and use the separate 
   assert.equal(shipAmbienceScene(config, boardId, [], 10000, { id: "finale" }, 4).mix.alien, null);
 });
 
-test("projector ambience fades in, ducks, crossfades a new layer, and cancels an abandoned load", async () => {
+test("alien calls occasionally replace movement sounds and never follow another call in the regular mix", async () => {
+  const boardId = "nemesis-board-a";
+  const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+  const config = boardShipAmbience(board);
+  const profile = shipAmbienceScene(config, boardId, [], 10000, null, 2).mix.alien;
+  const regular = chooseAlienAmbienceSound(profile, null, () => .5);
+  assert(profile.assets.includes(regular));
+  const call = chooseAlienAmbienceSound(profile, regular, () => .02);
+  assert(profile.rareAssets.includes(call));
+  const afterCall = chooseAlienAmbienceSound(profile, call, () => .02);
+  assert(profile.assets.includes(afterCall));
+  assert.notEqual(chooseAlienAmbienceSound(profile, regular, () => .5), regular);
+  assert(!hasAlienAmbienceSounds({ ...profile, assets: [], rareChance: 0 }));
+});
+
+test("projector ambience holds its gain through foreground audio and fades between layers", async () => {
   const sources = [];
   const gains = [];
   const output = {
@@ -111,7 +126,7 @@ test("projector ambience fades in, ducks, crossfades a new layer, and cancels an
     wakeOutput: () => Promise.resolve(),
     getReadyAt: () => 1.5,
   });
-  const makeMix = path => ({ layers: [[path, .23]], fadeMs: 200, duckGain: .4, loopCrossfadeMs: 250 });
+  const makeMix = path => ({ layers: [[path, .23]], fadeMs: 200, loopCrossfadeMs: 250 });
   const base = makeMix(fire);
   ambience.update(base, false);
   ambience.update(null, false);
@@ -126,9 +141,11 @@ test("projector ambience fades in, ducks, crossfades a new layer, and cancels an
   assert.equal(sources[0].started, 1.5);
   assert.equal(gains[0].target, 1);
   assert.equal(gains[1].target, .23);
-  ambience.update({ ...makeMix(wholeShip), volume: .5 }, true);
+  ambience.update(base, true);
+  assert.equal(gains[0].target, 1);
+  ambience.update({ ...makeMix(wholeShip), volume: .5 }, false);
   await flush();
-  assert.equal(gains[0].target, .2);
+  assert.equal(gains[0].target, .5);
   assert.equal(gains[1].target, 0);
   assert.equal(gains[2].target, .23);
   assert.equal(gains[1].at, gains[2].at);

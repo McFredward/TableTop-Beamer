@@ -33,6 +33,7 @@
   <link rel="stylesheet" href="/src/styles/design-system/theme-obsidian.css" />
   <!-- Phase 22 W3b: full-page animation editor layout. -->
   <link rel="stylesheet" href="/src/styles/design-system/animation-editor.css" />
+  <link rel="stylesheet" href="/src/styles/design-system/dashboard.css" />
 </head>
 
 <body class="dir-obsidian dir-obsidian-dark">
@@ -121,11 +122,6 @@
     </main>
 
     <aside id="control-panel" class="dashboard" data-active-view="dashboard" aria-label="Effect control panel">
-      <!-- Phase 22 W2b: compact top chrome — brand mark + active-board
-           sub-line + running-count + align chips + Align icon button.
-           Replaces the verbose h1/eyebrow/lead header. Apply/Discard bar
-           below stays in place (restyled in W2a). Align-mode-indicator
-           lives inside the topbar actions and restyles as a chip. -->
       <div class="rd-topbar" role="banner">
         <div class="rd-topbar-brand">
           <span class="rd-topbar-mark" aria-hidden="true">
@@ -149,102 +145,31 @@
             <p id="topbar-board-label" class="rd-topbar-brand-sub" aria-live="polite">No board yet</p>
           </div>
         </div>
-        <div class="rd-topbar-actions">
-          <button id="pi-output-open" class="rd-btn rd-btn-ghost" type="button"
-            aria-haspopup="dialog" hidden>Pi output</button>
-          <button id="camera-preview-open" class="rd-btn rd-btn-ghost" type="button"
-            aria-haspopup="dialog" hidden>Camera</button>
-          <button id="auto-calibration-start" class="rd-btn rd-btn-ghost" type="button"
-            aria-haspopup="dialog" hidden>Auto calibrate</button>
-          <label class="speech-language-control">
-            Voice
-            <select id="speech-language" aria-label="Voice language" aria-describedby="speech-language-status" disabled>
-              <option value="de" lang="de">Deutsch</option>
-              <option value="en" lang="en">English</option>
-            </select>
-          </label>
-          <span id="speech-language-status" class="sr-only" role="status"></span>
-          <button id="ship-ambience-switch" class="rd-btn rd-btn-ghost" type="button" role="switch"
-            aria-checked="false" aria-describedby="ship-ambience-status" hidden>
-            Ship ambience <span id="ship-ambience-indicator" aria-hidden="true">Off</span>
-          </button>
-          <span id="ship-ambience-status" class="sr-only" role="status"></span>
-          <div class="camera-effects-control">
-            <button id="camera-automation-switch" class="rd-btn rd-btn-ghost" type="button" role="switch"
-              aria-checked="false" aria-describedby="camera-automation-status" disabled hidden>
-              Camera effects <span id="camera-automation-indicator" aria-hidden="true">Off</span>
-            </button>
-            <span id="camera-automation-status" class="sr-only" role="status"></span>
-            <div id="camera-model-progress" class="camera-model-progress" aria-live="polite" hidden></div>
-          </div>
-          <!-- Phase 22 W2b / W5: running-count chip — split into default
-               (auto-restoring) and custom (ad-hoc) animation counts on
-               two lines. Each line only renders when its count is >0,
-               and the whole wrapper hides when both are zero. -->
-          <span id="running-count-chip" class="running-count-chip" hidden aria-live="polite">
-            <span class="rd-dot rd-dot-pulse" aria-hidden="true"></span>
-            <span class="running-count-chip-stack">
-              <span id="running-count-chip-label-default" class="running-count-line is-default" hidden></span>
-              <span id="running-count-chip-label-custom" class="running-count-line is-custom" hidden></span>
-            </span>
-            <span id="running-count-chip-label" class="sr-only" aria-live="polite">0 running</span>
-          </span>
-          <!-- Phase 19: sticky align-mode indicator, restyled as chip. -->
-          <div id="align-mode-indicator" class="align-mode-indicator" style="display:none"
-            role="status" aria-label="Align mode active">
-            <span class="align-mode-indicator-dot" aria-hidden="true"></span>
-            <span>Align active</span>
-          </div>
-          <!-- Align toggle — icon + "Align" label. Stays in the
-               same topbar slot; JS still drives aria-pressed + title
-               via syncAlignModePanel. -->
-          <!-- Phase 28 h5: align button is now always-visible across tabs.
-               Removed `data-view="dashboard"` + `dashboard-only` class so the
-               control stays accessible from Settings + Dashboard alike. -->
-          <button id="align-mode-button" class="rd-btn rd-btn-ghost align-mode-toggle" type="button"
-            data-dashboard-zone="trigger" aria-pressed="false"
-            title="Toggle align mode" aria-label="Toggle align mode">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 12h.01" />
-            </svg>
-            <span>Align</span>
-          </button>
-          <!-- Phase 27 (B5/D-05): screen-reader hint shown when /output/ has unsaved align-mode changes.
-               Populated and shown/hidden by syncAlignModeDirtyDashboardState() in runtime-stage-viewport.js. -->
-          <p id="align-mode-dirty-hint" class="hint"
-             aria-live="polite" hidden></p>
-          <!-- Phase 22 W5: theme toggle. Inline onclick flips dark/light
-               + persists to localStorage. Sun/moon glyphs are drawn from
-               two SVGs; CSS hides the inactive one by body theme class. -->
-          <button id="theme-toggle-button" class="rd-icon-btn theme-toggle" type="button"
-            title="Toggle light/dark mode" aria-label="Toggle light/dark mode"
-            onclick="(function(){try{var b=document.body;var toLight=!b.classList.contains('dir-obsidian-light');b.classList.toggle('dir-obsidian-light',toLight);b.classList.toggle('dir-obsidian-dark',!toLight);window.localStorage?.setItem('tt-beamer.theme.v1',toLight?'light':'dark');}catch(e){}})()">
-            <svg class="theme-toggle-icon theme-toggle-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="4"/>
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
-            </svg>
-            <svg class="theme-toggle-icon theme-toggle-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-            </svg>
-          </button>
-          <!-- Diagnostic chip — visible when body has data-diagnostic-overlay="true".
-               On /output/ renders top-right fixed (current style); on dashboard renders
-               inline inside the topbar flex (Phase 28 B6). -->
-          <div id="output-status-chip" class="output-status-chip" aria-hidden="true">
-            <span id="output-status-version">v?</span>
-            <span class="output-status-sep" aria-hidden="true">·</span>
-            <span id="output-status-fps">- fps</span>
-            <span class="output-status-sep" aria-hidden="true">·</span>
-            <span id="output-status-mode">auto</span>
-            <span class="output-status-sep" aria-hidden="true">·</span>
-            <span id="output-status-canvas">-x-</span>
-            <span class="output-status-sep" aria-hidden="true">·</span>
-            <span id="output-status-frame-cost">- ms</span>
-          </div>
-        </div>
+        <button id="theme-toggle-button" class="rd-icon-btn theme-toggle" type="button"
+          title="Toggle light/dark mode" aria-label="Toggle light/dark mode"
+          onclick="(function(){try{var b=document.body;var toLight=!b.classList.contains('dir-obsidian-light');b.classList.toggle('dir-obsidian-light',toLight);b.classList.toggle('dir-obsidian-dark',!toLight);window.localStorage?.setItem('tt-beamer.theme.v1',toLight?'light':'dark');}catch(e){}})()">
+          <svg class="theme-toggle-icon theme-toggle-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+          <svg class="theme-toggle-icon theme-toggle-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div id="output-status-chip" class="output-status-chip" aria-hidden="true">
+        <span id="output-status-version">v?</span>
+        <span class="output-status-sep" aria-hidden="true">·</span>
+        <span id="output-status-fps">- fps</span>
+        <span class="output-status-sep" aria-hidden="true">·</span>
+        <span id="output-status-mode">auto</span>
+        <span class="output-status-sep" aria-hidden="true">·</span>
+        <span id="output-status-canvas">-x-</span>
+        <span class="output-status-sep" aria-hidden="true">·</span>
+        <span id="output-status-frame-cost">- ms</span>
       </div>
 
       <div class="apply-config-bar apply-config-bar-global" id="apply-global-config-bar">
@@ -258,10 +183,81 @@
         <button id="open-settings-view" type="button">Settings</button>
       </nav>
 
-      <section id="quick-mode-panel" class="panel dashboard-only running-overview-panel" data-view="dashboard"
+      <section class="dashboard-tools" aria-label="Camera, projection and audio">
+        <div class="dashboard-camera-row">
+          <button id="camera-preview-open" class="dashboard-camera-button" type="button" aria-haspopup="dialog" hidden>
+            <svg class="dashboard-tool-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM17 10l4-2v8l-4-2"/>
+            </svg>
+            <span>Camera</span>
+            <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+          <button id="camera-automation-switch" class="dashboard-switch" type="button" role="switch"
+            aria-checked="false" aria-describedby="camera-automation-status" disabled hidden>
+            <span class="dashboard-switch-label">Camera effects <span id="camera-automation-indicator" aria-hidden="true">Off</span></span>
+            <span class="dashboard-switch-track" aria-hidden="true"></span>
+          </button>
+          <span id="camera-automation-status" class="sr-only" role="status"></span>
+        </div>
+        <div id="camera-model-progress" class="camera-model-progress" aria-live="polite" hidden></div>
+        <div class="dashboard-tool-buttons">
+          <button class="dashboard-tool-button" type="button" aria-controls="dashboard-projection-tools" aria-expanded="false">
+            <svg class="dashboard-tool-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 5h18v13H3zM12 18v3m-4 0h8M8 11h8m-4-4v8"/>
+            </svg>
+            <span>Projection</span>
+            <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <button class="dashboard-tool-button" type="button" aria-controls="dashboard-audio-tools" aria-expanded="false">
+            <svg class="dashboard-tool-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 9h4l5-4v14l-5-4H3zM16 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/>
+            </svg>
+            <span>Audio</span>
+            <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+        <div id="dashboard-projection-tools" class="dashboard-tool-panel dashboard-projection-tools" hidden>
+          <button id="align-mode-button" class="rd-btn rd-btn-ghost align-mode-toggle" type="button"
+            aria-pressed="false" title="Toggle align mode" aria-label="Toggle align mode">Manual align</button>
+          <button id="auto-calibration-start" class="rd-btn rd-btn-ghost" type="button"
+            aria-haspopup="dialog" hidden>Auto calibrate</button>
+          <button id="pi-output-open" class="rd-btn rd-btn-ghost" type="button"
+            aria-haspopup="dialog" hidden>Pi output</button>
+        </div>
+        <div id="dashboard-audio-tools" class="dashboard-tool-panel dashboard-audio-tools" hidden>
+          <label class="speech-language-control">
+            Voice language
+            <select id="speech-language" aria-describedby="speech-language-status" disabled>
+              <option value="de" lang="de">Deutsch</option>
+              <option value="en" lang="en">English</option>
+            </select>
+          </label>
+          <span id="speech-language-status" class="sr-only" role="status"></span>
+          <button id="ship-ambience-switch" class="dashboard-switch" type="button" role="switch"
+            aria-checked="false" aria-describedby="ship-ambience-status" hidden>
+            <span class="dashboard-switch-label">Ship ambience <span id="ship-ambience-indicator" aria-hidden="true">Off</span></span>
+            <span class="dashboard-switch-track" aria-hidden="true"></span>
+          </button>
+          <span id="ship-ambience-status" class="sr-only" role="status"></span>
+        </div>
+        <div id="align-mode-indicator" class="align-mode-indicator" style="display:none" role="status" aria-label="Align mode active">
+          <span class="align-mode-indicator-dot" aria-hidden="true"></span>
+          <span>Align active</span>
+        </div>
+        <p id="align-mode-dirty-hint" class="hint" aria-live="polite" hidden></p>
+      </section>
+
+      <div class="dashboard-sticky-shell dashboard-only" data-view="dashboard">
+        <nav id="mobile-zone-switch" class="mobile-zone-switch dashboard-only" data-view="dashboard" aria-label="Mobile focus zone">
+          <button id="open-trigger-zone" type="button" class="active">Control</button>
+          <button id="open-manage-zone" type="button">Active</button>
+        </nav>
+        <p id="mobile-layout-status" class="sr-only mobile-layout-status" aria-live="polite">Mobile focus: Control</p>
+      </div>
+
+      <section id="quick-mode-panel" class="panel dashboard-only" data-view="dashboard"
         data-dashboard-zone="trigger">
-        <h2>Tap Action</h2>
-        <p class="status-line" style="margin-top:-4px">What happens when you click a room on the board.</p>
+        <h2>Tap action</h2>
         <!-- Phase 22 W2e: 4-button Off/Start/Stop/Clear bar replaced by a
              3-segment control. Start + Stop collapsed into a single
              "Toggle" mode: taps start the armed animation in the room
@@ -298,19 +294,6 @@
           <button id="settings-subtab-system" type="button" data-settings-subtab="system">System</button>
         </nav>
       </section>
-
-      <div class="dashboard-sticky-shell dashboard-only" data-view="dashboard">
-
-        <nav id="mobile-zone-switch" class="mobile-zone-switch dashboard-only" data-view="dashboard"
-          aria-label="Mobile focus zone">
-          <button id="open-trigger-zone" type="button" class="active">Control</button>
-          <button id="open-manage-zone" type="button">Active</button>
-        </nav>
-        <p id="mobile-layout-status" class="status-line dashboard-only mobile-layout-status" data-view="dashboard"
-          aria-live="polite">
-          Mobile focus: Control
-        </p>
-      </div>
 
       <section class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
         <h2>Room animation</h2>
@@ -700,7 +683,16 @@
 
       <section id="running-overview-panel" class="panel dashboard-only running-overview-panel" data-view="dashboard"
         data-dashboard-zone="manage">
-        <h2>Active animations</h2>
+        <div class="dashboard-panel-heading">
+          <h2>Active animations</h2>
+          <span id="running-count-chip" class="running-count-chip" hidden>
+            <span class="running-count-chip-stack">
+              <span id="running-count-chip-label-default" class="running-count-line is-default" hidden></span>
+              <span id="running-count-chip-label-custom" class="running-count-line is-custom" hidden></span>
+            </span>
+            <span id="running-count-chip-label" class="sr-only">0 running</span>
+          </span>
+        </div>
         <ul id="running-animations" class="running-list" aria-live="polite"></ul>
         <div id="live-editor-panel" class="live-editor-panel" hidden>
           <div class="live-editor-header">
@@ -1166,6 +1158,7 @@
   <script type="module" src="/src/app/runtime/ui/pi-output.js"></script>
   <script type="module" src="/src/app/runtime/ui/speech-language.js"></script>
   <script type="module" src="/src/app/runtime/ui/ship-ambience-controls.js"></script>
+  <script type="module" src="/src/app/runtime/ui/dashboard-tools.js"></script>
 
   <!-- Phase 24 W3.1-C4.5: pure self-contained utility IIFE; hoisted to top of
        runtime block so any consumer (e.g. animation-editor-view.js) sees it at

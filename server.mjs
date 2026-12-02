@@ -7,7 +7,7 @@ import { trackActivation, trackAnimationBindings } from "./src/app/runtime/visio
 import { cameraAnimationEvents, eventConditionClasses, isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
 import { effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition } from "./src/app/lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
-import { boardShipAmbience, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
+import { boardShipAmbience, hasAlienAmbienceSounds, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
 import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
@@ -5199,7 +5199,7 @@ const server = createServer(async (req, res) => {
       const paused = cameraAutomationPaused();
       const configured = liveSessionState.snapshot.shipAmbienceConfig?.alienSounds;
       const reading = request.alienReading;
-      if (!paused && targets && configured?.assets.length && reading?.modelId === configured.modelId &&
+      if (!paused && targets && hasAlienAmbienceSounds(configured) && reading?.modelId === configured.modelId &&
           reading.token === lease.token && Number.isInteger(reading.count) && reading.count >= 0 && reading.count <= 256 &&
           typeof reading.frameId === "string" && reading.frameId !== alienAmbienceReading?.frameId) {
         const observedAt = Number(reading.frameId.split("-")[0]);

@@ -9,6 +9,8 @@ export function normalizeAmbienceSound(assetRef) {
 
 export function normalizeAlienAmbience(settings) {
   const identifier = value => typeof value === "string" && /^[\w][\w.-]{0,79}$/.test(value) ? value : "";
+  const paths = entries => [...new Set((Array.isArray(entries) ? entries : []).map(normalizeAmbienceSound).filter(Boolean))].slice(0, 12);
+  const rareAssets = paths(settings?.rareAssets);
   const sparseMin = bounded(settings?.sparseMin, 5, 600, 42);
   const denseMin = bounded(settings?.denseMin, 5, 600, 16);
   return {
@@ -16,13 +18,28 @@ export function normalizeAlienAmbience(settings) {
     className: identifier(settings?.className),
     minConfidence: percent(settings?.minConfidence, .62),
     volume: percent(settings?.volume, .24),
-    assets: [...new Set((Array.isArray(settings?.assets) ? settings.assets : []).map(normalizeAmbienceSound).filter(Boolean))].slice(0, 12),
+    assets: paths(settings?.assets).filter(path => !rareAssets.includes(path)),
+    rareAssets,
+    rareChance: percent(settings?.rareChance, .16),
     sparseMin,
     sparseMax: bounded(settings?.sparseMax, sparseMin, 600, Math.max(sparseMin, 78)),
     denseMin,
     denseMax: bounded(settings?.denseMax, denseMin, 600, Math.max(denseMin, 33)),
     denseCount: Math.round(bounded(settings?.denseCount, 2, 100, 4)),
   };
+}
+
+export function hasAlienAmbienceSounds(sounds) {
+  return Boolean(sounds && (sounds.assets.length || sounds.rareChance > 0 && sounds.rareAssets.length));
+}
+
+export function chooseAlienAmbienceSound(sounds, previous, random = Math.random) {
+  const { assets, rareAssets, rareChance } = sounds;
+  const rare = rareAssets.length > 0 && rareChance > 0 &&
+    (!assets.length || !rareAssets.includes(previous) && random() < rareChance);
+  const pool = rare ? rareAssets : assets;
+  const choices = pool.length > 1 ? pool.filter(path => path !== previous) : pool;
+  return choices[Math.floor(random() * choices.length)];
 }
 
 export function normalizeShipAmbience(settings) {
@@ -33,7 +50,6 @@ export function normalizeShipAmbience(settings) {
       .map(layer => ({ assetRef: normalizeAmbienceSound(layer?.assetRef), volume: percent(layer?.volume, .15) }))
       .filter(layer => layer.assetRef),
     maxVolume: percent(settings?.maxVolume, .6),
-    duckGain: percent(settings?.duckGain, .4),
     fadeMs: bounded(settings?.fadeMs, 150, 6000, 1800),
     loopCrossfadeMs: bounded(settings?.loopCrossfadeMs, 40, 2000, 250),
     alienSounds: settings?.alienSounds ? normalizeAlienAmbience(settings.alienSounds) : null,
@@ -108,15 +124,17 @@ export function shipAmbienceScene(settings, boardId, animations, now, presentati
   const layers = [...volumes].map(([path, gain]) => [path, gain * scale]).filter(([, gain]) => gain > 0);
   const sounds = settings.alienSounds;
   const density = sounds ? Math.max(0, Math.min(1, (alienCount - 1) / (sounds.denseCount - 1))) : 0;
-  const alien = !presentation && alienCount > 0 && sounds?.assets.length && sounds.volume > 0 && settings.maxVolume > 0
+  const alien = !presentation && alienCount > 0 && hasAlienAmbienceSounds(sounds) && sounds.volume > 0 && settings.maxVolume > 0
     ? {
       boardId,
       assets: sounds.assets,
+      rareAssets: sounds.rareAssets,
+      rareChance: sounds.rareChance,
       volume: Math.min(sounds.volume, settings.maxVolume),
       min: Math.round(sounds.sparseMin * (1 - density) + sounds.denseMin * density),
       max: Math.round(sounds.sparseMax * (1 - density) + sounds.denseMax * density),
     }
     : null;
   return { mix: { layers, volume: settings.volume, alien, fadeMs: settings.fadeMs,
-    duckGain: settings.duckGain, loopCrossfadeMs: settings.loopCrossfadeMs }, nextChange };
+    loopCrossfadeMs: settings.loopCrossfadeMs }, nextChange };
 }

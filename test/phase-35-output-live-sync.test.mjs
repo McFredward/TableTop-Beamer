@@ -151,3 +151,53 @@ test("the output reloads only when its deployed revision changes", async (t) => 
   assert.equal(reloads, 1);
   assert.equal(socket.closed, true);
 });
+
+test("ship ambience expires when snapshots go silent and stops immediately on socket close", async (t) => {
+  installBrowserGlobals();
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  let expiry;
+  const setTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+    if (delay === 3500) {
+      expiry = callback;
+      return 99999;
+    }
+    return setTimeout(callback, delay, ...args);
+  });
+  let socket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor() { super(); socket = this; }
+    close() {}
+  };
+  const { bootOutputLiveSync } = await import("../src/app/runtime/output-receiver/output-live-sync.js");
+  const live = bootOutputLiveSync({ logger: {} });
+  t.after(live.stop);
+  const received = [];
+  live.onShipAmbienceChange(mix => received.push(mix));
+  const boardId = "nemesis-board-a";
+  function hello() {
+    socket.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({
+        type: "live-hello",
+        session: { snapshot: {
+          selectedBoard: boardId,
+          shipAmbienceEnabled: true,
+          shipAmbienceConfig: {
+            volume: .6, maxVolume: .7, fadeMs: 1800, loopCrossfadeMs: 250,
+            layers: [{ assetRef: "/resources/sounds/ambience/test.ogg", volume: .2 }],
+          },
+        } },
+      }),
+    }));
+  }
+  hello();
+  assert.equal(received.at(-1).volume, .6);
+  expiry();
+  assert.equal(live.getShipAmbience(), null);
+  assert.equal(received.at(-1), null);
+  hello();
+  assert.equal(received.at(-1).volume, .6);
+  socket.dispatchEvent(new Event("close"));
+  assert.equal(live.getShipAmbience(), null);
+  assert.equal(received.at(-1), null);
+});

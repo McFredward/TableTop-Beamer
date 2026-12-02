@@ -50,6 +50,7 @@ import { normalizeSpeechLanguage } from "../../lib/domain/speech-language.js";
 import { shipAmbienceScene } from "../../lib/domain/ship-ambience.js";
 
 const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 5000, 10000, 30000];
+const AMBIENCE_SNAPSHOT_EXPIRY_MS = 3500;
 
 /**
  * Boot a thin live-sync subscriber for the /output/ thin path.
@@ -88,6 +89,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
   let shipAmbience = null;
   let alienAmbienceReading = null;
   let shipAmbienceKey = "null";
+  let shipAmbienceExpiryTimer = null;
+  let lastSnapshotAt = -Infinity;
   let clientId = null;
   let outputRevision = null;
   // Phase 49 gap-closure-9 (2026-05-17): track currently-running animations
@@ -159,8 +162,24 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     emit("speechLanguageChange", language);
   }
 
-  function reconcileSnapshot(snap) {
+  function setShipAmbience(mix) {
+    const key = JSON.stringify(mix);
+    if (key === shipAmbienceKey) return;
+    shipAmbienceKey = key;
+    shipAmbience = mix;
+    emit("shipAmbienceChange", shipAmbience);
+  }
+
+  function expireShipAmbience() {
+    clearTimeout(shipAmbienceExpiryTimer);
+    shipAmbienceExpiryTimer = null;
+    lastSnapshotAt = -Infinity;
+    setShipAmbience(null);
+  }
+
+  function reconcileSnapshot(snap, fromServer = true) {
     if (!snap || typeof snap !== "object") return;
+    if (fromServer) lastSnapshotAt = performance.now();
     const boardId = snap.selectedBoard ?? snap.runtime?.selectedBoardId ?? snap.runtime?.selectedBoard;
     if (typeof boardId === "string" && boardId !== selectedBoardId) {
       selectedBoardId = boardId;
@@ -200,16 +219,15 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       ? alienAmbienceReading : null;
     // Use real visual instances, before sequenceAudio expands finales into
     // multiple cues. A silent room animation still affects the atmosphere.
-    const ambience = snap.shipAmbienceEnabled === true && snap.shipAmbienceConfig
+    const snapshotIsFresh = performance.now() - lastSnapshotAt < AMBIENCE_SNAPSHOT_EXPIRY_MS;
+    const ambience = snapshotIsFresh && snap.shipAmbienceEnabled === true && snap.shipAmbienceConfig
       ? shipAmbienceScene(snap.shipAmbienceConfig, selectedBoardId, running, now, winner, snap.alignMode ? 0 : alien?.count)
       : null;
-    const mix = ambience?.mix ?? null;
-    const mixKey = JSON.stringify(mix);
-    if (mixKey !== shipAmbienceKey) {
-      shipAmbienceKey = mixKey;
-      shipAmbience = mix;
-      emit("shipAmbienceChange", shipAmbience);
+    if (fromServer || !ambience) {
+      clearTimeout(shipAmbienceExpiryTimer);
+      shipAmbienceExpiryTimer = ambience ? setTimeout(expireShipAmbience, AMBIENCE_SNAPSHOT_EXPIRY_MS) : null;
     }
+    setShipAmbience(ambience?.mix ?? null);
     const jumpReleases = new Map();
     for (const item of running) {
       if (item?.boardId !== selectedBoardId) continue;
@@ -228,7 +246,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       item.startedAtEpochMs > now && !item.fadeOutStartedAtEpochMs);
     const nextStart = Math.min(ambience?.nextChange ?? Infinity, ambience && alien ? alien.expiresAt : Infinity,
       ...pending.map(item => item.startedAtEpochMs));
-    if (nextStart < Infinity) effectStartTimer = setTimeout(() => reconcileSnapshot(snap), Math.max(1, nextStart - now));
+    if (nextStart < Infinity) effectStartTimer = setTimeout(() => reconcileSnapshot(snap, false), Math.max(1, nextStart - now));
     const outsideId = (snap.runtime?.outsideFxByBoard ?? snap.outsideFxByBoard)?.[selectedBoardId]?.selectedAnimationId;
     const all = [...running, ...sounds];
     const currentIds = new Set(all.map(item => item?.id));
@@ -632,6 +650,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     ws.addEventListener("close", () => {
       logger?.log?.(`[output-live-sync] WS close — reconnect in ${delayMs()}ms`);
       attempt += 1;
+      expireShipAmbience();
       emit("disconnect");
       scheduleReconnect();
     });
@@ -644,9 +663,10 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     if (stopped) return;
     try {
       const sentAt = Date.now();
-      const r = await fetch("/api/live/snapshot");
+      const r = await fetch("/api/live/snapshot", { cache: "no-store", signal: AbortSignal.timeout(2500) });
       if (r.ok) {
         const j = await r.json();
+        if (stopped) return;
         const receivedAt = Date.now();
         const rtt = receivedAt - sentAt;
         if (Number.isFinite(j.serverNowEpochMs) && rtt >= 0 && rtt < 300 &&
@@ -734,6 +754,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
 
   function stop() {
     stopped = true;
+    expireShipAmbience();
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (effectStartTimer) { clearTimeout(effectStartTimer); effectStartTimer = null; }
