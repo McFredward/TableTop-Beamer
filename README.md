@@ -146,7 +146,7 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 |---|---|
 | 🎥 **Projector** | Short-throw, DLP, ceiling-mounted |
 | 🖥️ **Output device** | Raspberry Pi 4/5 (or any Linux mini PC) connected to the projector |
-| 🌐 **Server** | Any 64-bit Linux (Debian/Ubuntu) or Windows 10/11 machine on the same LAN. Node.js auto-installed by the launcher. |
+| 🌐 **Server** | Any 64-bit Linux (Debian/Ubuntu) or Windows 10/11 machine on the same LAN. The launcher installs Node.js automatically. A GPU is recommended if you use camera-driven effects. |
 | 📱 **Controller** | Phone / tablet / desktop with a modern browser |
 | 📷 **Board camera (optional)** | USB camera connected to the Raspberry Pi for auto calibration and camera-driven effects. Position it so the whole board is visible. |
 
