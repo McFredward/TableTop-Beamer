@@ -7168,7 +7168,7 @@
           },
           "assetType": "coded",
           "assetRef": "intruder-alert",
-          "soundAssetRef": "/resources/sounds/nemesis-unbekannte-lebensform-entdeckt-de.mp3",
+          "soundAssetRef": "none",
           "soundLoop": false,
           "rotationDeg": 0,
           "stretchToPolygon": true,
