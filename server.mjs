@@ -4,7 +4,8 @@ import { createOutputCameraUpload } from "./src/server/output-camera-upload.mjs"
 import { cameraFrameId, createCameraVision, isLocalCameraRequest, sendCameraFrame } from "./src/server/camera-vision.mjs";
 import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } from "./src/server/camera-automation.mjs";
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
-import { cameraAnimationEvents, eventConditionClasses, isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
+import { animationEventKey, animationGateOpen, cameraAnimationEvents, eventConditionClasses,
+  isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
 import { effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition } from "./src/app/lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
 import { boardShipAmbience, hasAlienAmbienceSounds, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
@@ -318,6 +319,7 @@ const cameraAnimationReadings = new Map();
 let alienAmbienceReading;
 const ALIEN_READING_MAX_AGE_MS = 9_000;
 const cameraEventOccurrences = new Map();
+const startedAnimations = new Set();
 const MAX_PROCESSED_MUTATIONS = 4000;
 const LIVE_MUTATION_TYPES = new Set([
   "trigger-global",
@@ -697,11 +699,12 @@ function scheduleCameraEventExpiry(instance, scope) {
 
 function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, action, definition, rule, token, abortJump }, observedAt) {
   if (!eventEvidence(rule, frameId, modelId) || !cameraAutomation.accepts(token, observedAt)) return null;
+  if (action === "start" && !animationGateOpen(rule, startedAnimations)) return null;
   const runtime = readRuntimeSnapshot();
   const running = runtime.runningAnimations ?? [];
   const targetIds = scope !== "room" || rule.mode === "while" ? [roomId] : rule.roomIds;
   const owner = target => cameraAnimationOwner(scope, definition.id, target);
-  const eventKey = JSON.stringify([scope, definition.id]);
+  const eventKey = animationEventKey(scope, definition.id);
   const occurrences = cameraEventOccurrences.get(boardId) ?? new Map();
   const trackEvent = isTrackEvent(rule.mode);
   const heldEvent = isHeldEvent(rule.mode);
@@ -3191,6 +3194,7 @@ function sanitizeProfileName(value) {
 
 function mutateLiveSession({ mutation, nextSnapshotPatch }) {
   const previousBoard = liveSessionState.snapshot.selectedBoard;
+  const previousAnimations = liveSessionState.snapshot.runtime?.runningAnimations ?? [];
   liveSessionState.version += 1;
   liveSessionState.updatedAt = new Date().toISOString();
   liveSessionState.lastMutation = mutation;
@@ -3202,6 +3206,18 @@ function mutateLiveSession({ mutation, nextSnapshotPatch }) {
   liveSessionState.snapshot = sanitizeLiveSnapshotForBoardContext(mergedSnapshot);
   if (liveSessionState.snapshot.selectedBoard !== previousBoard) {
     liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
+  }
+  if (liveSessionState.snapshot.selectedBoard !== previousBoard || mutation?.type === "clear-all") {
+    startedAnimations.clear();
+  }
+  if (["trigger-room", "trigger-global", "camera-animation"].includes(mutation?.type)) {
+    const previousIds = new Set(previousAnimations.map(item => item.id));
+    for (const animation of liveSessionState.snapshot.runtime?.runningAnimations ?? []) {
+      if (previousIds.has(animation.id) || typeof animation.type !== "string") continue;
+      let scope = animation.scope;
+      if (scope === "global") scope = animation.outsideEffect ? "outside" : "inside";
+      if (["room", "inside", "outside"].includes(scope)) startedAnimations.add(animationEventKey(scope, animation.type));
+    }
   }
   const outsideFxByBoard = liveSessionState.snapshot?.runtime?.outsideFxByBoard;
   const outsideEnabledBoards =
@@ -5228,7 +5244,7 @@ const server = createServer(async (req, res) => {
         activeEventTargets.push({ scope, animationId, roomId: null, ...(abortedJump && { abortedJump }) });
       }
       sendJson(res, 200, { ...lease, paused, boardId,
-        frameId: frame ? cameraFrameId(frame) : null, activeEventTargets });
+        frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, startedAnimations: [...startedAnimations] });
       return;
     }
 

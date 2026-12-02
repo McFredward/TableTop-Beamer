@@ -8831,11 +8831,51 @@
         },
         {
           "id": "pod-standby",
-          "name": "Escape Pods",
+          "name": "Escape Pods · Locked",
           "assetType": "coded",
           "assetRef": "solid-color",
           "opacity": 0.65,
           "intensity": 0.72,
+          "speed": 1,
+          "soundAssetRef": "none",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "colorHex": "#ef231d",
+          "cameraEvent": {
+            "mode": "while",
+            "frames": 2,
+            "stableMs": 500,
+            "conditions": [
+              {
+                "kind": "presence",
+                "modelId": "nemesis",
+                "className": "escape-pod",
+                "minConfidence": 0.6
+              }
+            ],
+            "roomIds": [
+              "room-61",
+              "room-60",
+              "room-58",
+              "room-59"
+            ],
+            "animationGate": {
+              "scope": "inside",
+              "animationId": "casualty-protocol",
+              "timing": "before-start"
+            }
+          }
+        },
+        {
+          "id": "pod-emergency",
+          "name": "Escape Pods · Unlocked",
+          "assetType": "coded",
+          "assetRef": "solid-color",
+          "opacity": 0.7,
+          "intensity": 0.9,
           "speed": 1,
           "soundAssetRef": "none",
           "soundLoop": false,
@@ -8861,49 +8901,12 @@
               "room-60",
               "room-58",
               "room-59"
-            ]
-          }
-        },
-        {
-          "id": "pod-emergency",
-          "name": "Escape Pods · Emergency",
-          "assetType": "coded",
-          "assetRef": "solid-color",
-          "opacity": 0.7,
-          "intensity": 0.9,
-          "speed": 1,
-          "soundAssetRef": "none",
-          "soundLoop": false,
-          "soundVolume": 1,
-          "playbackMode": "loop",
-          "fadeEnabled": true,
-          "fadeDurationMs": 650,
-          "colorHex": "#ef231d",
-          "cameraEvent": {
-            "enabled": false,
-            "mode": "once",
-            "logic": "all",
-            "frames": 4,
-            "stableMs": 1800,
-            "windowMs": 8000,
-            "durationMs": null,
-            "conditions": [
-              {
-                "kind": "replacement",
-                "modelId": "nemesis",
-                "addedClass": "corpse",
-                "removedClass": "character",
-                "minConfidence": 0.84
-              }
             ],
-            "roomIds": [
-              "room-61",
-              "room-60",
-              "room-58",
-              "room-59"
-            ],
-            "delayMs": 10000,
-            "replacesAnimationId": "pod-standby"
+            "animationGate": {
+              "scope": "inside",
+              "animationId": "casualty-protocol",
+              "timing": "after-start"
+            }
           },
           "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
           "backgroundSoundVolume": 0.08

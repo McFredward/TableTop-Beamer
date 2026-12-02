@@ -125,6 +125,18 @@ Use the **Dashboard** and **Settings** tabs to switch between play and setup.
 manual alignment, auto calibration, and Pi output. **Audio** holds voice language
 and the ship ambience switch on supported boards.
 
+### Link camera effects to another animation
+
+In **Animation Editor → Camera event**, choose **While an object is in the room**.
+Select a **Linked animation** and choose whether the camera effect is allowed
+before or after that animation first starts. The object and eligible room
+conditions still apply. The link is saved with the board and included in its export.
+
+On Nemesis A and B, detected escape pods start red. Start **Emergency Protocol ·
+First Casualty** from the inside animation controls to switch them to green.
+The green state lasts after the announcement, including for pods placed later.
+**Clear all** resets the link for a new game.
+
 ---
 
 ## Quick-Mode Tap Action

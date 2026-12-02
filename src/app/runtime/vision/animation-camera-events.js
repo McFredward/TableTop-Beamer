@@ -15,6 +15,14 @@ export function isHeldEvent(mode) {
   return mode === "track-hold" || mode === "hold";
 }
 
+export const animationEventKey = (scope, animationId) => JSON.stringify([scope, animationId]);
+
+export function animationGateOpen(rule, startedAnimations) {
+  if (!rule.animationGate) return true;
+  const { scope, animationId, timing } = rule.animationGate;
+  return startedAnimations.has(animationEventKey(scope, animationId)) === (timing === "after-start");
+}
+
 export function normalizeCameraEvent(input, scope) {
   if (!input || input.enabled === false || !Array.isArray(input.conditions) ||
       input.conditions.length < 1 || input.conditions.length > 8) return null;
@@ -53,8 +61,12 @@ export function normalizeCameraEvent(input, scope) {
   if (trackEvent && conditions.some(entry => entry.kind !== "track")) return null;
   if (mode === "hold" && conditions.some(entry => entry.kind !== "count")) return null;
   const supportsPriority = oneShot || isHeldEvent(mode);
+  const gate = mode === "while" ? input.animationGate : null;
+  if (gate != null && (!scopes.includes(gate.scope) || !identifier(gate.animationId) ||
+    !["before-start", "after-start"].includes(gate.timing))) return null;
   return {
     conditions, mode, roomIds,
+    ...(gate && { animationGate: { scope: gate.scope, animationId: gate.animationId, timing: gate.timing } }),
     logic: (mode === "once" || mode === "hold" || mode === "while") && input.logic === "any" ? "any" : "all",
     frames: bounded(input.frames, 2, 20, 4),
     stableMs: bounded(input.stableMs, 0, 10000, 1400),
@@ -72,6 +84,9 @@ export function normalizeCameraEvent(input, scope) {
 export function cameraAnimationEvents(board) {
   return scopes.flatMap(scope => (board[scope + "Fx"]?.animations ?? []).flatMap(definition => {
     const rule = normalizeCameraEvent(definition.cameraEvent, scope);
+    const gate = rule?.animationGate;
+    if (gate && ((gate.scope === scope && gate.animationId === definition.id) ||
+      !board[gate.scope + "Fx"]?.animations?.some(item => item.id === gate.animationId))) return [];
     return rule ? [{ definition, rule, scope }] : [];
   }));
 }
@@ -225,6 +240,7 @@ function followCondition(condition, rule, zones) {
 }
 
 export function createCameraEventBindings(board, zones, existingTargets = []) {
+  let startedAnimations = new Set();
   const entries = cameraAnimationEvents(board).map(entry => ({
     ...entry, fired: false, pending: new Set(), misses: new Map(),
     jumpAbort: jumpAbortSettings(entry.definition.sequence),
@@ -245,7 +261,8 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
     if (entry.rule.mode === "while") {
       const observations = entry.states.map(state => time - state.time <= freshMs ? state.value : null);
       const any = entry.rule.logic === "any";
-      const allowsRoom = id => !entry.rule.roomIds.length || entry.rule.roomIds.includes(id);
+      const gateOpen = animationGateOpen(entry.rule, startedAnimations);
+      const allowsRoom = id => gateOpen && (!entry.rule.roomIds.length || entry.rule.roomIds.includes(id));
       const rooms = [...new Set(observations.flatMap(value => value ? [...value.visible] : []))];
       const next = new Set(rooms.filter(id => allowsRoom(id) && (any || observations.every(value => value?.visible.has(id)))));
       return [
@@ -288,6 +305,9 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
   }
 
   return {
+    syncStartedAnimations(keys) {
+      startedAnimations = new Set(keys);
+    },
     syncTrackTargets(targets) {
       for (const entry of entries) {
         if (!isTrackEvent(entry.rule.mode) || entry.pending.has(null)) continue;

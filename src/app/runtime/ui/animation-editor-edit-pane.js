@@ -495,6 +495,29 @@
           number(rules, "Start delay (ms)", rule.delayMs ?? 0, 0, 60000, 100, delayMs => settings({ delayMs }));
         }
       }
+      if (rule.mode === "while") {
+        const profiles = [
+          ["room", "Room", ctx.getRoomFxProfile(boardId)],
+          ["inside", "Inside", ctx.getInsideFxProfile(boardId)],
+          ["outside", "Outside", ctx.getOutsideFxProfile(boardId)],
+        ];
+        const choices = profiles.flatMap(([sourceScope, label, profile]) => (profile?.animations ?? [])
+          .filter(animation => sourceScope !== scope || animation.id !== def.id)
+          .map(animation => [JSON.stringify([sourceScope, animation.id]), `${label} · ${animation.name}`]));
+        const gate = rule.animationGate;
+        const selected = gate ? JSON.stringify([gate.scope, gate.animationId]) : "";
+        if (selected && !choices.some(([key]) => key === selected)) choices.push([selected, "Missing animation"]);
+        choose(rules, "Linked animation", [["", "None"], ...choices], selected, value => {
+          const [sourceScope, animationId] = value ? JSON.parse(value) : [];
+          settings({ animationGate: value ? { scope: sourceScope, animationId, timing: gate?.timing ?? "after-start" } : null });
+          drawRules();
+        });
+        if (gate) {
+          choose(rules, "Allow this effect", [["before-start", "Before the linked animation first starts"],
+            ["after-start", "After the linked animation first starts"]], gate.timing,
+          timing => settings({ animationGate: { ...gate, timing } }));
+        }
+      }
       if (oneShot) {
         number(rules, "Duration (ms)", rule.durationMs, 1000, 60000, 100, durationMs => settings({ durationMs }),
           rule.mode === "once" ? "Until cleared" : "6000");

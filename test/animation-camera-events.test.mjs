@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
+import { animationEventKey, cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
 import {
   cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
   makeEffectSequence, makeJumpAbortTransition,
@@ -150,31 +150,54 @@ test("both Nemesis sides export the finale events and per-track routing", () => 
   }
 });
 
-test("Nemesis lights only occupied escape-pod slots and leaves the casualty cues manual", () => {
+test("Nemesis switches occupied escape pods from locked to unlocked after the manual protocol", () => {
   for (const side of ["a", "b"]) {
     const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-board-${side}.json`, import.meta.url)));
     const rules = cameraAnimationEvents(board);
-    const { definition: light, rule } = rules.find(item => item.definition.id === "pod-standby");
-    assert.equal(light.name, "Escape Pods");
-    assert.equal(light.colorHex, "#2dcc48");
-    assert.equal(light.defaultRoomIds, undefined);
+    const { definition: locked, rule } = rules.find(item => item.definition.id === "pod-standby");
+    const { definition: unlocked, rule: unlockedRule } = rules.find(item => item.definition.id === "pod-emergency");
+    assert.equal(locked.colorHex, "#ef231d");
+    assert.equal(unlocked.colorHex, "#2dcc48");
+    assert.equal(locked.defaultRoomIds, undefined);
+    assert.equal(unlocked.defaultRoomIds, undefined);
     assert.equal(rule.mode, "while");
     assert.deepEqual(rule.roomIds.map(id => board.roomCatalog.find(room => room.id === id).name).sort(),
       ["A-1", "A-2", "B-1", "B-2"]);
-    assert.ok(!rules.some(({ definition }) => ["casualty-protocol", "pod-emergency"].includes(definition.id)));
+    assert.deepEqual(unlockedRule.roomIds, rule.roomIds);
+    assert.ok(!rules.some(({ definition }) => definition.id === "casualty-protocol"));
 
-    const slot = rule.roomIds[0];
-    const modelReplay = init(board, [], [zone(slot, .1), zone("ordinary-room", .6)]);
+    const [slot, otherSlot] = rule.roomIds;
+    const boardZones = [zone(slot, .1), { ...zone(otherSlot, .1), polygon: zone(otherSlot, .1).polygon
+      .map(point => ({ ...point, y: point.y + .5 })) }, zone("ordinary-room", .6)];
+    const modelReplay = init(board, [], boardZones);
     const pod = object("escape-pod", .28);
+    const anotherPod = { ...pod, anchor: [.28, .71], box: [.262, .65, .036, .07] };
     const outsideSlot = object("escape-pod", .8);
     assert.deepEqual(modelReplay.readings([], 8), []);
     assert.deepEqual(modelReplay.readings([outsideSlot], 8), []);
     assert.deepEqual(modelReplay.readings([pod, outsideSlot], 2), []);
     const [start] = modelReplay.readings([pod, outsideSlot]);
-    assert.deepEqual(start, { scope: "room", animationId: light.id, roomId: slot, action: "start", event: true });
+    assert.deepEqual(start, { scope: "room", animationId: locked.id, roomId: slot, action: "start", event: true });
     modelReplay.events.acknowledge(start, true);
     assert.deepEqual(modelReplay.readings([object("hand", .28)], 6), []);
-    assert.deepEqual(modelReplay.readings([outsideSlot], 6), [{ ...start, action: "stop" }]);
+    modelReplay.events.syncStartedAnimations([animationEventKey("outside", "casualty-protocol")]);
+    assert.deepEqual(modelReplay.readings([pod], 4), []);
+
+    const protocol = animationEventKey("inside", "casualty-protocol");
+    modelReplay.events.syncStartedAnimations([protocol]);
+    const open = { ...start, animationId: unlocked.id };
+    const switchActions = [{ ...start, action: "stop" }, open];
+    assert.deepEqual(modelReplay.readings([pod, outsideSlot], 4), switchActions);
+    for (const action of switchActions) modelReplay.events.acknowledge(action, true);
+    assert.deepEqual(modelReplay.readings([pod, outsideSlot], 10), []);
+
+    const reconnected = init(board, [], boardZones);
+    reconnected.events.syncStartedAnimations([protocol]);
+    assert.deepEqual(reconnected.readings([pod, anotherPod, outsideSlot], 5), [open, { ...open, roomId: otherSlot }]);
+    assert.deepEqual(modelReplay.readings([outsideSlot], 6), [{ ...open, action: "stop" }]);
+    modelReplay.events.acknowledge({ ...open, action: "stop" }, true);
+    modelReplay.events.syncStartedAnimations([]);
+    assert.deepEqual(modelReplay.readings([pod], 5), [start]);
   }
 });
 

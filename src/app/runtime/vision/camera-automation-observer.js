@@ -185,6 +185,7 @@ export async function runCameraAutomation() {
       }
     }
 
+    setup.events.syncStartedAnimations(lease.startedAnimations ?? []);
     if (Array.isArray(lease.activeEventTargets)) setup.events.syncTrackTargets(lease.activeEventTargets);
     observeModels(setup, lease, signal, generation);
     await observeTracks(lease, signal, frame);
