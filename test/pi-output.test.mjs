@@ -99,3 +99,34 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
   assert.equal(requests[3].privateKey, "fixture-key");
   assert.equal(requests[3].action, "repair-audio");
 });
+
+test("startup HDMI recovery only runs once for the configured, remembered Pi", async t => {
+  const folder = await mkdtemp(join(tmpdir(), "ttb-pi-audio-test-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const address = "192.168.2.20";
+  const pc = "192.168.2.80";
+  const fingerprint = "SHA256:" + "a".repeat(43);
+  const stateFile = join(folder, "state.json");
+  const requests = [];
+  const makePi = () => createPiOutput({
+    stateFile,
+    configuredAddress: () => address,
+    networksFor: () => [{ includes: peer => peer === address }],
+    issueToken: () => assert.fail("Recovery must leave the camera paired"),
+    start: async request => {
+      requests.push(request);
+      return { launchKey: "fixture-key", repair: "ready", audio: { status: "ready" } };
+    },
+  });
+  await writeFile(stateFile, JSON.stringify({ address: "192.168.2.21", username: "player", fingerprint, launchKey: "fixture-key" }));
+  assert.equal(await makePi().recoverAudioAfterReconnect(address, pc, 4173), undefined);
+  await writeFile(stateFile, JSON.stringify({ address, username: "player", fingerprint, launchKey: "fixture-key" }));
+  const pi = makePi();
+  assert.equal(pi.recoverAudioAfterReconnect("192.168.2.21", pc, 4173), undefined);
+  const recovering = pi.recoverAudioAfterReconnect(`::ffff:${address}`, pc, 4173);
+  assert.equal(pi.recoverAudioAfterReconnect(address, pc, 4173), undefined);
+  assert.deepEqual(await recovering, { repair: "ready", audio: { status: "ready" } });
+  assert.equal(pi.recoverAudioAfterReconnect(address, pc, 4173), undefined);
+  assert.deepEqual(requests, [{ address, username: "player", fingerprint, privateKey: "fixture-key", port: 4173,
+    action: "repair-audio", recovering: true }]);
+});

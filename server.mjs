@@ -5120,6 +5120,12 @@ const server = createServer(async (req, res) => {
         sendJson(res, code, { error });
       } else {
         res.writeHead(204).end();
+        const recovery = piOutput.recoverAudioAfterReconnect(req.socket.remoteAddress, getAnnouncedIp(), server.address().port);
+        if (recovery) void recovery.then(result => {
+          if (!result) return;
+          if (result.repair === "ready" && result.audio?.status === "ready") console.info("[pi-output] HDMI audio recovered.");
+          else console.warn("[pi-output] Could not fully restore HDMI audio. See Pi output › Repair audio.");
+        }).catch(error => console.warn("[pi-output] Could not restore HDMI audio:", error.message));
       }
       return;
     }

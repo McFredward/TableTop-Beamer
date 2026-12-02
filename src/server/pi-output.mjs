@@ -13,7 +13,7 @@ const USERNAME = /^[a-z0-9_][a-z0-9_.-]{0,31}$/i;
 const PI_ACTIONS = new Map([
   ["start", ["tt-beamer-output", "--remote"]],
   ["refresh", ["tt-beamer-output-refresh", "--refresh"]],
-  ["repair-audio", ["tt-beamer-output-repair-audio", "--repair-audio"]],
+  ["repair-audio", ["tt-beamer-output-reset-hdmi", "--repair-audio"]],
 ]);
 const fingerprintOf = (key) => "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=+$/, "");
 
@@ -94,7 +94,8 @@ if ! grep -Fxq -- "$entry" "$keys"; then printf '\\n%s\\n' "$entry" >> "$keys"; 
   });
 }
 
-function startThroughSsh({ action, address, username, password, privateKey, fingerprint, port, script, issueToken }) {
+function startThroughSsh({ action, address, username, password, privateKey, fingerprint, port, script, issueToken,
+  recovering = false }) {
   return new Promise((resolve, reject) => {
     const client = new Client();
     const socket = createConnection({ host: address, port: 22 });
@@ -124,7 +125,8 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
       const origin = `http://${source}:${port}`;
       const token = issueToken?.(address);
       const [pairedCommand, mode] = PI_ACTIONS.get(action);
-      const command = privateKey ? pairedCommand : `bash -s -- ${mode}`;
+      const command = recovering ? "tt-beamer-output-recover-audio"
+        : privateKey ? pairedCommand : `bash -s -- ${mode}`;
       client.exec(`${command} ${origin}${token ? ` ${token}` : ""}`, (error, channel) => {
         if (error) return finish(new PiError(502, "Could not start the launcher on the Pi."));
         let stdout = "";
@@ -178,6 +180,8 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
   probe = probePiSsh, inspect = inspectHost, start = startThroughSsh }) {
   let searching = false;
   let starting = false;
+  let restartRecoveryAttempted = false;
+  const startupCameraAddress = configuredAddress();
 
   async function remembered() {
     try { return JSON.parse(await readFile(stateFile, "utf8")); }
@@ -252,6 +256,7 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
       const user = reusable ? saved.username : username;
       const { launchKey, ...result } = await start({ action, address, username: user, password: reusable ? undefined : password,
         privateKey: reusable ? saved.launchKey : undefined, fingerprint, issueToken, script, port });
+      if (action === "repair-audio" && address === configuredAddress()) restartRecoveryAttempted = true;
       const temporary = stateFile + ".tmp";
       let rememberedKey = false;
       try {
@@ -268,11 +273,34 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
     }
   }
 
-  return async (body, serverAddress, port) => {
+  const request = async (body, serverAddress, port) => {
     try { return { code: 200, body: await dispatch(body, serverAddress, port) }; }
     catch (error) {
       return error instanceof PiError ? { code: error.status, body: { error: error.message } }
         : { code: 500, body: { error: "The TT-Beamer Pi launcher is unavailable." } };
     }
   };
+
+  // Only react to the configured Pi's live camera and authenticate using its
+  // remembered SSH identity. Restart at most once per server process.
+  request.recoverAudioAfterReconnect = (peer, serverAddress, port) => {
+    if (restartRecoveryAttempted || starting) return;
+    const address = peer?.replace(/^::ffff:/i, "");
+    if (!isIPv4(address) || address !== startupCameraAddress || address !== configuredAddress()) return;
+    restartRecoveryAttempted = true;
+    return (async () => {
+      const saved = await remembered();
+      if (starting || saved?.address !== address || !saved.launchKey || !FINGERPRINT.test(saved.fingerprint) ||
+          !USERNAME.test(saved.username ?? "") || !networksFor(serverAddress).some(network => network.includes(address))) return;
+      starting = true;
+      try {
+        const { repair, audio } = await start({ action: "repair-audio", address, username: saved.username,
+          privateKey: saved.launchKey, fingerprint: saved.fingerprint, port, recovering: true });
+        return { repair, audio };
+      } finally {
+        starting = false;
+      }
+    })();
+  };
+  return request;
 }

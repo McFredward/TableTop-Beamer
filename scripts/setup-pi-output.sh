@@ -168,10 +168,24 @@ prepare_hdmi_audio() {
   fi
 }
 
-repair_hdmi_audio() {
-  local card unit attempt verified=false
+set_hdmi_link() {
+  if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    if [[ $1 == off ]]; then
+      timeout 4 wlr-randr --output "$hdmi_display" --off
+    else
+      timeout 4 wlr-randr --output "$hdmi_display" --on --preferred
+    fi
+  elif [[ $1 == off ]]; then
+    timeout 4 xrandr --output "$hdmi_display" --off
+  else
+    timeout 4 xrandr --output "$hdmi_display" --auto --primary
+  fi
+}
+
+repair_hdmi_audio() (
+  local card card_number unit attempt deadline selection verified=false hdmi_disabled=false
   local services=(pipewire-pulse.service wireplumber.service pipewire.service)
-  repair_units=()
+  local repair_units=()
   if [[ ! $hdmi_display =~ ^HDMI-([A-Z]-)?([1-9][0-9]*)$ ]] || ! command -v aplay >/dev/null; then
     printf 'Repair: unavailable\n'
     return
@@ -190,8 +204,14 @@ repair_hdmi_audio() {
       timeout 4 systemctl --user start --no-block "${repair_units[@]}" 2>/dev/null || true
     fi
   }
+  restore_after_repair() {
+    if [[ $hdmi_disabled == true ]]; then set_hdmi_link on || true; fi
+    restore_audio_units
+  }
+  trap restore_after_repair EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   if (( ${#repair_units[@]} )); then
-    trap restore_audio_units EXIT
     timeout 4 systemctl --user stop --no-block "${repair_units[@]}" 2>/dev/null || true
     # A stalled PulseAudio bridge can hold the PCM through a normal stop.
     for attempt in {1..10}; do
@@ -207,20 +227,33 @@ repair_hdmi_audio() {
     done
   fi
 
-  # Opening the HDMI PCM once from ALSA reinitializes it before PipeWire binds again.
-  if timeout -k 1 4 aplay -q -D "hdmi:CARD=$card,DEV=0" -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero; then
-    verified=true
+  # A working PCM stream does not guarantee that the display is receiving audio.
+  # Cycle the display link before priming its PCM and bringing back PipeWire.
+  hdmi_disabled=true
+  if set_hdmi_link off; then
+    sleep 1.5
+    if set_hdmi_link on; then
+      hdmi_disabled=false
+      sleep 2
+      if timeout -k 1 4 aplay -q -D "hdmi:CARD=$card,DEV=0" -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero; then
+        verified=true
+      fi
+    fi
   fi
-  restore_audio_units
+  restore_after_repair
   trap - EXIT
   if (( ${#repair_units[@]} )) && command -v wpctl >/dev/null; then
-    for attempt in {1..29}; do
-      if timeout -k 1 3 wpctl status >/dev/null 2>&1; then break; fi
+    card_number=$(readlink "/proc/asound/$card" || true)
+    card_number=${card_number##*card}
+    deadline=$((SECONDS + 7))
+    while (( SECONDS < deadline )); do
+      selection=$(select_hdmi_sink pipewire "$card" "$card_number" || true)
+      [[ $selection != *' alsa_output.'* ]] || break
       sleep .35
     done
   fi
   printf 'Repair: %s\n' "$([[ $verified == true ]] && printf ready || printf unavailable)"
-}
+)
 
 camera_permission() {
   python3 - "$profile_dir/Default/Preferences" "$origin" "$1" <<'PY'
@@ -251,20 +284,25 @@ if [[ ${1:-} == --paired && $# -eq 1 ]]; then
   case "$action" in
     tt-beamer-output) set -- --remote "$remote_origin" "$remote_token" ;;
     tt-beamer-output-refresh) set -- --refresh "$remote_origin" "$remote_token" ;;
-    tt-beamer-output-repair-audio) set -- --repair-audio "$remote_origin" "$remote_token" ;;
+    tt-beamer-output-repair-audio|tt-beamer-output-reset-hdmi) set -- --repair-audio "$remote_origin" "$remote_token" ;;
+    tt-beamer-output-recover-audio) set -- --recover-audio "$remote_origin" "$remote_token" ;;
     *) fail "Invalid paired launch request." ;;
   esac
 fi
 
 refresh=false
 repair=false
+recover=false
 if [[ ${1:-} == --start && $# -eq 1 ]]; then
   [[ -r $saved_origin_file ]] || fail "Set up this Pi from Pi output in the TT-Beamer dashboard first."
   origin=$(<"$saved_origin_file")
   mode=kiosk
-elif [[ ( ${1:-} == --remote || ${1:-} == --refresh || ${1:-} == --repair-audio ) && ( $# -eq 2 || $# -eq 3 ) ]]; then
-  [[ $1 == --remote ]] || refresh=true
-  [[ $1 != --repair-audio ]] || repair=true
+elif [[ ( ${1:-} == --remote || ${1:-} == --refresh || ${1:-} == --repair-audio || ${1:-} == --recover-audio ) && ( $# -eq 2 || $# -eq 3 ) ]]; then
+  case $1 in
+    --refresh) refresh=true ;;
+    --repair-audio) refresh=true; repair=true ;;
+    --recover-audio) refresh=true; repair=true; recover=true ;;
+  esac
   origin=${2%/}
   token=${3:-}
   [[ -z $token || $token =~ ^[0-9a-f]{32}$ ]] || fail "The camera pairing code is invalid."
@@ -280,6 +318,9 @@ fi
 
 [[ $origin =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "Use the TT-Beamer server address from the dashboard."
 if [[ $mode == remote ]]; then
+  if [[ $recover == true && ( -z $profile_pid || $profile_command != *"--kiosk "*"$origin/output/"* ) ]]; then
+    fail "The paired TT-Beamer output window is no longer open."
+  fi
   [[ -r /proc/device-tree/model && $(tr -d '\000' </proc/device-tree/model) == Raspberry\ Pi* ]] ||
     fail "This SSH connection does not point to a Raspberry Pi."
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"

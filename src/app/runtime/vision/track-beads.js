@@ -147,8 +147,12 @@ export function detectTrackBeads(frame, slots) {
   // The bead can distort the dark end symbol and its rim without many bright highlights.
   // Require a registered row and a clear separation from every numbered field.
   const roundAlignment = numberedReads.toSorted((a, b) => a - b)[Math.floor(numberedReads.length / 2)];
-  if (roundEnd && roundAlignment >= 0.60 && roundEnd.fit.correlation <= 0.42 &&
-      roundEnd.fit.faintHighlights >= 24 && Math.min(...numberedReads) - roundEnd.fit.correlation >= 0.21) {
+  const endFit = roundEnd?.fit;
+  const endSeparation = endFit ? Math.min(...numberedReads) - endFit.correlation : 0;
+  // A faint reflection can still be corroborated by the distortion of the printed symbol.
+  const faintEnd = endFit && endFit.correlation >= 0.19 && endFit.correlation <= 0.35 && endSeparation >= 0.27;
+  if (endFit && roundAlignment >= 0.60 && endFit.correlation <= 0.42 && endSeparation >= 0.21 &&
+      endFit.faintHighlights >= (faintEnd ? 12 : 24)) {
     const proposals = (ranked.get("round") ?? []).filter(({ slot }) => slot.value !== 0);
     const score = 1 - roundEnd.fit.correlation +
       Math.min(roundEnd.fit.faintHighlights / roundEnd.slot.samples.length, 0.2) * 1.6;
