@@ -362,6 +362,9 @@
     if (!ctx.shouldApplyMutationEnvelope(version, mutationEnvelope)) {
       return false;
     }
+    if (ctx.getOutputRole?.() === ctx.OUTPUT_ROLE_CONTROL) {
+      window.TT_BEAMER_SHIP_AMBIENCE_CONTROLS?.apply(snapshot, effectiveVersion, emitLiveMutation);
+    }
     const runtime = snapshot?.runtime;
     if (!runtime || typeof runtime !== "object") {
       return false;
@@ -1319,6 +1322,7 @@
               || mutationType === "edit-room"
               || mutationType === "camera-animation"
               || mutationType === "camera-automation"
+              || mutationType === "ship-ambience"
               || mutationType === "trigger-room"
               // align mutations apply ONLY on the SSR renderer tab.
               || (isAlignMutation && isFinalRole)

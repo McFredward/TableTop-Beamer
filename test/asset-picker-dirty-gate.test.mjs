@@ -113,7 +113,7 @@ test("B3-D07.3: upload with different content-hash fires dirty=true (patchAnimat
   );
   assert.ok(
     soundGuardBlock.includes(
-      "patchAnimation(scope, boardId, def.id, { soundAssetRef: payload.path })",
+      "patchAnimation(scope, boardId, def.id, { [key]: payload.path })",
     ),
     "sound patchAnimation must live INSIDE the hash-diff branch",
   );
@@ -141,7 +141,7 @@ test("B3-D08: library-only delete fires no dirty (existing animation-delete guar
     "animation-delete patchAnimation must be inside the selection-match guard block",
   );
   // Sound-delete also has its existing guard preserved.
-  const soundDelGuard = 'if (String(def.soundAssetRef || "").trim() === current)';
+  const soundDelGuard = 'if (String(def[key] || "").trim() === current)';
   assert.ok(
     src.includes(soundDelGuard),
     "sound-delete selection-match guard must be preserved verbatim",

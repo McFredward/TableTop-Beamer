@@ -1,6 +1,7 @@
 // The thin /output/ page plays locally on the projector host.
 // Live sync owns animation lifetimes, including the stop for one-shot effects.
 import { bootOutputLiveSync } from "./output-live-sync.js";
+import { createOutputShipAmbience } from "./output-ship-ambience.js";
 import { effectSoundPaths } from "../../lib/domain/effect-sequence.js";
 import { resolveSpeechAsset, speechAssetForLanguage } from "../../lib/domain/speech-language.js";
 
@@ -33,6 +34,15 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   let soundCatalogRequest;
   let speechAssetsRequest;
   let disconnectedAt;
+  let ambienceMix = sub.getShipAmbience?.() ?? null;
+  const shipAmbience = createOutputShipAmbience({
+    getOutput: getAudioOutput, readSound, wakeOutput, getReadyAt: () => readyAt, logger,
+  });
+
+  function syncShipAmbience() {
+    const foreground = ambienceMix !== null && [...active.values(), ...releasing.values()].some(playback => playback.audible);
+    shipAmbience.update(ambienceMix, foreground);
+  }
 
   async function localizedSoundPath(path, language) {
     if (speechAssetForLanguage(path, language) === path) return path;
@@ -166,6 +176,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       ? Math.max(.035, (release.durationMs - Math.max(0, serverNow() - release.at)) / 1000) : 0;
     if ((duration && playback.release?.(duration)) || (release?.finish && playback.finish?.())) releasing.set(id, playback);
     else playback.stop?.();
+    syncShipAmbience();
   }
 
   function clear() {
@@ -175,6 +186,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
 
   function resetOutput() {
     clear();
+    shipAmbience.stop();
     buffers.clear();
     if (keepAlive) {
       keepAlive.stop();
@@ -209,6 +221,8 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     const playback = {};
     const ended = () => {
       if (releasing.get(id) === playback) releasing.delete(id);
+      playback.audible = false;
+      syncShipAmbience();
       delete playback.stop;
       delete playback.release;
       delete playback.finish;
@@ -266,6 +280,8 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       };
       const end = loop && Number.isFinite(phaseEnd) ? endOfCycle(phaseEnd) : Infinity;
       if (Number.isFinite(end)) source.stop(end);
+      playback.audible = true;
+      syncShipAmbience();
       playback.stop = () => { source.stop(); };
       playback.finish = () => {
         const time = output.currentTime;
@@ -361,6 +377,10 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         if (loop && Number.isFinite(remaining)) loopTimer = setTimeout(() => { audio.loop = false; }, remaining * 1000);
         if (Number.isFinite(limit)) timer = setTimeout(stopAudio, limit * 1000);
         await audio.play();
+        if (active.get(id) === playback || releasing.get(id) === playback) {
+          playback.audible = true;
+          syncShipAmbience();
+        }
       } catch (error) {
         if (active.get(id) === playback) active.delete(id);
         logger?.warn?.(`[output-audio] Could not play ${path}: ${error.message}`);
@@ -381,9 +401,17 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   const preloadSelectedSounds = () => preloadBoardSounds(sub.getSelectedBoardId?.());
   const offConfigUpdate = sub.onBoardConfigChange?.(preloadSelectedSounds);
   const offSpeechLanguage = sub.onSpeechLanguageChange?.(preloadSelectedSounds);
-  const offSoundAssets = sub.onSoundAssetsChange?.(() => {
+  const offSoundAssets = sub.onSoundAssetsChange?.(path => {
     speechAssetsRequest = null;
+    if (typeof path === "string" && path.startsWith("/resources/sounds/")) {
+      buffers.delete(path);
+      shipAmbience.refresh(path);
+    }
     preloadSelectedSounds();
+  });
+  const offAmbience = sub.onShipAmbienceChange?.(gains => {
+    ambienceMix = gains;
+    syncShipAmbience();
   });
   const offDisconnect = sub.onDisconnect?.(() => {
     disconnectedAt ??= Date.now();
@@ -404,10 +432,12 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       wake();
       for (const animation of sounds) void play(animation);
     }
+    syncShipAmbience();
     preloadSelectedSounds();
   });
   // Kiosk Chromium can open the audio device while the output connects.
   wake();
+  syncShipAmbience();
   preloadSelectedSounds();
 
   return {
@@ -419,9 +449,11 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       offConfigUpdate?.();
       offSpeechLanguage?.();
       offSoundAssets?.();
+      offAmbience?.();
       offDisconnect?.();
       offConnect?.();
       wanted.clear();
+      ambienceMix = null;
       resetOutput();
       if (!liveSync) sub.stop?.();
     },

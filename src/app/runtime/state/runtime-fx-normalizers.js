@@ -213,6 +213,20 @@
       : {};
   }
 
+  function backgroundSoundFields(definition) {
+    const config = {};
+    for (const key of ["backgroundSoundAssetRef", "escalationSoundAssetRef"]) {
+      if (definition?.[key] !== undefined) config[key] = normalizeSoundAssetRef(definition[key]);
+    }
+    for (const key of ["backgroundSoundVolume", "escalationSoundVolume"]) {
+      if (Number.isFinite(definition?.[key])) config[key] = Math.min(1, Math.max(0, definition[key]));
+    }
+    if (Number.isFinite(definition?.escalationSoundCount)) {
+      config.escalationSoundCount = Math.min(100, Math.max(2, Math.round(definition.escalationSoundCount)));
+    }
+    return config;
+  }
+
   function normalizeInsideAnimationDefinition(definition, fallbackIndex = 0) {
     const fallbackDefaults = ctx.createDefaultInsideAnimationDefinitions()[0] ?? {
       id: `inside-${fallbackIndex + 1}`,
@@ -270,6 +284,7 @@
       playbackDirection: normalizePlaybackDirection(definition),
       // Per-definition sound selector. Default = none.
       soundAssetRef: normalizeSoundAssetRef(definition?.soundAssetRef),
+      ...backgroundSoundFields(definition),
       soundLoop: definition?.soundLoop !== false,
       // User-assigned icon key from the design-system set.
       // Empty string / missing → null so resolveAnimationIcon falls back
@@ -443,6 +458,7 @@
       playbackDirection: normalizePlaybackDirection(definition),
       // Per-definition sound selector. Default = none.
       soundAssetRef: normalizeSoundAssetRef(definition?.soundAssetRef),
+      ...backgroundSoundFields(definition),
       soundLoop: definition?.soundLoop !== false,
       // User-assigned icon key (see Inside normalizer).
       icon: normalizeIconKey(definition?.icon),
@@ -663,6 +679,7 @@
       }),
       // Per-definition sound selector. Default = none.
       soundAssetRef: normalizeSoundAssetRef(definition?.soundAssetRef),
+      ...backgroundSoundFields(definition),
       soundLoop: definition?.soundLoop !== false,
       ...(Number.isInteger(definition?.trackSoundValue) && definition.trackSoundValue >= 0 &&
           definition.trackSoundValue <= 15 && { trackSoundValue: definition.trackSoundValue }),

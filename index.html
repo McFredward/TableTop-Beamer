@@ -164,6 +164,11 @@
             </select>
           </label>
           <span id="speech-language-status" class="sr-only" role="status"></span>
+          <button id="ship-ambience-switch" class="rd-btn rd-btn-ghost" type="button" role="switch"
+            aria-checked="false" aria-describedby="ship-ambience-status" hidden>
+            Ship ambience <span id="ship-ambience-indicator" aria-hidden="true">Off</span>
+          </button>
+          <span id="ship-ambience-status" class="sr-only" role="status"></span>
           <div class="camera-effects-control">
             <button id="camera-automation-switch" class="rd-btn rd-btn-ghost" type="button" role="switch"
               aria-checked="false" aria-describedby="camera-automation-status" disabled hidden>
@@ -457,6 +462,10 @@
           <button id="board-zoom-reset" type="button">Reset zoom</button>
         </div>
         <p id="board-zoom-status" class="status-line" aria-live="polite">Zoom: 100%</p>
+        <details id="ship-ambience-settings">
+          <summary>Ship ambience</summary>
+          <div id="ship-ambience-settings-fields"></div>
+        </details>
       </section>
 
       <!-- Phase 21-2: tabbed import UX (package | image) with two-step flow. -->
@@ -1156,6 +1165,7 @@
   <script type="module" src="/src/app/runtime/ui/camera-automation.js"></script>
   <script type="module" src="/src/app/runtime/ui/pi-output.js"></script>
   <script type="module" src="/src/app/runtime/ui/speech-language.js"></script>
+  <script type="module" src="/src/app/runtime/ui/ship-ambience-controls.js"></script>
 
   <!-- Phase 24 W3.1-C4.5: pure self-contained utility IIFE; hoisted to top of
        runtime block so any consumer (e.g. animation-editor-view.js) sees it at

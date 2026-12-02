@@ -47,6 +47,7 @@
 
 import { presentationFor, sequenceAudio } from "../../lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage } from "../../lib/domain/speech-language.js";
+import { shipAmbienceScene } from "../../lib/domain/ship-ambience.js";
 
 const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 5000, 10000, 30000];
 
@@ -71,6 +72,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     boardConfigChange: new Set(),
     speechLanguageChange: new Set(),
     soundAssetsChange: new Set(),
+    shipAmbienceChange: new Set(),
     connect: new Set(),
     disconnect: new Set(),
     // Phase 38 W2: align-grid-snapshot subscription so consumers can react
@@ -83,6 +85,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
   let profileId = null;
   let selectedBoardId = null;
   let speechLanguage = "de";
+  let shipAmbience = null;
+  let shipAmbienceKey = "null";
   let clientId = null;
   let outputRevision = null;
   // Phase 49 gap-closure-9 (2026-05-17): track currently-running animations
@@ -191,6 +195,18 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
     const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
     const winner = presentationFor(running, selectedBoardId, now);
+    // Use real visual instances, before sequenceAudio expands finales into
+    // multiple cues. A silent room animation still affects the atmosphere.
+    const ambience = snap.shipAmbienceEnabled === true && snap.shipAmbienceConfig
+      ? shipAmbienceScene(snap.shipAmbienceConfig, selectedBoardId, running, now, winner)
+      : null;
+    const mix = ambience?.mix ?? null;
+    const mixKey = JSON.stringify(mix);
+    if (mixKey !== shipAmbienceKey) {
+      shipAmbienceKey = mixKey;
+      shipAmbience = mix;
+      emit("shipAmbienceChange", shipAmbience);
+    }
     const jumpReleases = new Map();
     for (const item of running) {
       if (item?.boardId !== selectedBoardId) continue;
@@ -207,7 +223,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     if (effectStartTimer) clearTimeout(effectStartTimer);
     const pending = running.filter(item => item?.effectSequence && item.boardId === selectedBoardId &&
       item.startedAtEpochMs > now && !item.fadeOutStartedAtEpochMs);
-    const nextStart = Math.min(...pending.map(item => item.startedAtEpochMs));
+    const nextStart = Math.min(ambience?.nextChange ?? Infinity, ...pending.map(item => item.startedAtEpochMs));
     if (nextStart < Infinity) effectStartTimer = setTimeout(() => reconcileSnapshot(snap), Math.max(1, nextStart - now));
     const outsideId = (snap.runtime?.outsideFxByBoard ?? snap.outsideFxByBoard)?.[selectedBoardId]?.selectedAnimationId;
     const all = [...running, ...sounds];
@@ -473,8 +489,11 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     // visible on /output/ today is diagnosticOverlay — refresh it.
     // Skip asset-manifest broadcasts which use the same envelope type.
     if (envelope.type === "global-config-update") {
-      if (envelope.target === "config/global-defaults.json") emit("boardConfigChange");
-      if (envelope.target === "config/asset-manifest.json") emit("soundAssetsChange");
+      if (envelope.target === "config/global-defaults.json") {
+        reconcileSnapshot(envelope.session?.snapshot);
+        emit("boardConfigChange");
+      }
+      if (envelope.target === "config/asset-manifest.json") emit("soundAssetsChange", envelope.assetPath);
       if (envelope.target !== "config/asset-manifest.json") {
         _refreshDiagnosticOverlayFromGlobalDefaults();
       }
@@ -726,6 +745,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     onBoardConfigChange: on("boardConfigChange"),
     onSpeechLanguageChange: on("speechLanguageChange"),
     onSoundAssetsChange: on("soundAssetsChange"),
+    onShipAmbienceChange: on("shipAmbienceChange"),
     onConnect: on("connect"),
     onDisconnect: on("disconnect"),
     onAlignGridSnapshot: on("alignGridSnapshot"),
@@ -734,6 +754,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     getActiveProjectionProfileId: () => profileId,
     getSelectedBoardId: () => selectedBoardId,
     getSpeechLanguage: () => speechLanguage,
+    getShipAmbience: () => shipAmbience,
     getServerNow: serverNow,
     getCurrentClientId: () => clientId,
     // Phase 36 iter2 h3 (2026-05-10): expose ws-open state so callers

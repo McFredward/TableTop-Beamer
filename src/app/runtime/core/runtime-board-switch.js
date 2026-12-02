@@ -338,6 +338,13 @@
         ? vc
         : (window.TT_BEAMER_CONFIG?.defaultVideoCodecForBoard?.(board.id) ?? "vp9");
     }
+    window.TT_BEAMER_SHIP_AMBIENCE_CONTROLS?.boardSettings(
+      board.id, ctx.state.shipAmbienceByBoard?.[board.id], settings => {
+        ctx.state.shipAmbienceByBoard ??= {};
+        ctx.state.shipAmbienceByBoard[board.id] = settings;
+        ctx.persistBoardProfiles();
+      },
+    );
     ctx.syncOutsideRuntimeMirror(board.id);
     ctx.syncBoardZoomPanel();
     ctx.setPanCursorState();

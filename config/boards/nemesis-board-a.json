@@ -6471,7 +6471,9 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
-          "icon": null
+          "icon": null,
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.075
         },
         {
           "id": "intruder-alert",
@@ -6517,7 +6519,9 @@
           "playbackDirection": "forward",
           "soundAssetRef": "/resources/sounds/nemesis-evakuierungsalarm-maschinenalarm-rettungskapseln-de.mp3",
           "soundLoop": false,
-          "icon": null
+          "icon": null,
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.12
         },
         {
           "id": "power-outage",
@@ -6562,7 +6566,9 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
-          "icon": null
+          "icon": null,
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.12
         },
         {
           "id": "casualty-protocol",
@@ -6594,7 +6600,9 @@
                 "minConfidence": 0.84
               }
             ]
-          }
+          },
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.1
         },
         {
           "id": "ship-destruction",
@@ -6775,7 +6783,9 @@
             "crackSound": "/resources/sounds/nemesis-explosion-crack.mp3",
             "crackCount": 6,
             "crackVolume": 0.87
-          }
+          },
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.17
         },
         {
           "id": "self-destruct-explosion",
@@ -6955,7 +6965,9 @@
               "voiceWindowMs": 13500,
               "continueWithBreakupVoice": false
             }
-          }
+          },
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.17
         },
         {
           "id": "hyperspace-jump",
@@ -7077,7 +7089,9 @@
             ],
             "hullGlow": 0.83,
             "hullPulseHz": 0.5
-          }
+          },
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-machinery.ogg",
+          "backgroundSoundVolume": 0.17
         }
       ],
       "intensity": 1,
@@ -7138,7 +7152,9 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
-          "icon": null
+          "icon": null,
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.06
         },
         {
           "id": "alarm",
@@ -7191,7 +7207,9 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
-          "icon": null
+          "icon": null,
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.09
         },
         {
           "id": "kaputt",
@@ -7243,7 +7261,9 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
-          "icon": null
+          "icon": null,
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.08
         },
         {
           "id": "feuer",
@@ -7295,7 +7315,12 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
-          "icon": null
+          "icon": null,
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-cabin-fire.ogg",
+          "backgroundSoundVolume": 0.13,
+          "escalationSoundAssetRef": "/resources/sounds/ambience/nemesis-ship-fire.ogg",
+          "escalationSoundVolume": 0.24,
+          "escalationSoundCount": 4
         },
         {
           "id": "scanning",
@@ -7604,7 +7629,9 @@
             ],
             "delayMs": 10000,
             "replacesAnimationId": "pod-standby"
-          }
+          },
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
+          "backgroundSoundVolume": 0.08
         },
         {
           "id": "decompression-siren",
@@ -7960,6 +7987,23 @@
       "room-63": true
     },
     "lastUsedProfileName": null,
-    "videoCodec": "vp9"
+    "videoCodec": "vp9",
+    "shipAmbience": {
+      "enabled": true,
+      "layers": [
+        {
+          "assetRef": "/resources/sounds/ambience/nemesis-machinery.ogg",
+          "volume": 0.24
+        },
+        {
+          "assetRef": "/resources/sounds/ambience/nemesis-ventilation.ogg",
+          "volume": 0.13
+        }
+      ],
+      "maxVolume": 0.58,
+      "duckGain": 0.4,
+      "fadeMs": 1800,
+      "loopCrossfadeMs": 250
+    }
   }
 }

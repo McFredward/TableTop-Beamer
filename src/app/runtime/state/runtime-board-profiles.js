@@ -69,6 +69,7 @@
           outsideFx: ctx.normalizeOutsideFxProfile(state.outsideFxByBoard[board.id]),
           defaultAnimations: state.defaultAnimationsByBoard[board.id] || [],
           frozenRooms: state.frozenRoomsByBoard[board.id] || {},
+          ...(state.shipAmbienceByBoard?.[board.id] && { shipAmbience: state.shipAmbienceByBoard[board.id] }),
           // Phase 58 hotfix (2026-06-28): per-board video codec.
           videoCodec: state.videoCodecByBoard?.[board.id]
             || (window.TT_BEAMER_CONFIG?.defaultVideoCodecForBoard?.(board.id) ?? "vp9"),
@@ -151,6 +152,9 @@
     );
     state.frozenRoomsByBoard = Object.fromEntries(
       BOARDS.map((board) => [board.id, ctx.normalizeFrozenRoomsMap(profiles?.[board.id]?.frozenRooms, board.id)]),
+    );
+    state.shipAmbienceByBoard = Object.fromEntries(
+      BOARDS.map(board => [board.id, profiles?.[board.id]?.shipAmbience]),
     );
     // The incoming config may carry polygons with a
     // different centroid than whatever we had cached. Clear every

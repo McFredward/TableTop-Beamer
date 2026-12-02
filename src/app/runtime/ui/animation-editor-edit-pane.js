@@ -136,6 +136,29 @@
     soundCard.append(buildToggleRow(sel.scope, { ...def, soundLoop: def.soundLoop !== false }, boardId, {
       key: "soundLoop", label: "Loop sound",
     }));
+    soundCard.append(buildSoundPickerRow(sel.scope, def, boardId, {
+      key: "backgroundSoundAssetRef", title: "Background sound",
+    }));
+    soundCard.append(buildSliderRow(sel.scope, { backgroundSoundVolume: .12, ...def }, boardId, {
+      key: "backgroundSoundVolume", label: "Background volume", min: 0, max: 1, step: .01,
+      format: value => `${Math.round(value * 100)}%`,
+    }));
+    const escalation = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Background sound for multiple instances";
+    escalation.append(summary, buildSoundPickerRow(sel.scope, def, boardId, {
+      key: "escalationSoundAssetRef", title: "Escalation sound",
+    }));
+    const stages = { escalationSoundVolume: .18, escalationSoundCount: 4, ...def };
+    escalation.append(buildSliderRow(sel.scope, stages, boardId, {
+      key: "escalationSoundCount", label: "Escalation starts at", min: 2, max: 100, step: 1,
+      format: value => `${value} active ${sel.scope === "room" ? "rooms" : "instances"}`,
+    }));
+    escalation.append(buildSliderRow(sel.scope, stages, boardId, {
+      key: "escalationSoundVolume", label: "Escalation volume", min: 0, max: 1, step: .01,
+      format: value => `${Math.round(value * 100)}%`,
+    }));
+    soundCard.append(escalation);
     pane.append(soundCard);
   }
 

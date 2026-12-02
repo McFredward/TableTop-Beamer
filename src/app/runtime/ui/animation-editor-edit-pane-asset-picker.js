@@ -251,7 +251,7 @@
   // Sound picker — mirrors the GIF/MP4 asset picker but
   // targets /resources/sounds/ with audio extensions, and includes a
   // "No sound" entry mapped to SOUND_MAPPING_NONE.
-  function buildSoundPickerRow(scope, def, boardId) {
+  function buildSoundPickerRow(scope, def, boardId, { key = "soundAssetRef", title = "Sound file" } = {}) {
     const config = window.TT_BEAMER_CONFIG || {};
     const noneValue = config.SOUND_MAPPING_NONE ?? "none";
     const extensions = ["mp3", "wav", "ogg", "m4a"];
@@ -262,7 +262,7 @@
     const label = document.createElement("label");
     label.className = "anim-editor-field-label";
     const cap = document.createElement("span");
-    cap.textContent = "Sound file";
+    cap.textContent = title;
     const select = document.createElement("select");
     select.className = "anim-editor-asset-select";
     label.append(cap, select);
@@ -311,7 +311,7 @@
         opt.textContent = String(file).split("/").pop() || file;
         select.append(opt);
       }
-      const current = selectedPath ?? String(def.soundAssetRef || noneValue);
+      const current = selectedPath ?? String(def[key] || noneValue);
       select.value = merged.includes(current) ? current : (current === noneValue ? noneValue : noneValue);
       // Delete is only enabled for user-uploaded files (not built-ins).
       const isUploaded = typeof select.value === "string"
@@ -321,7 +321,7 @@
     }
 
     select.addEventListener("change", () => {
-      patchAnimation(scope, boardId, def.id, { soundAssetRef: select.value });
+      patchAnimation(scope, boardId, def.id, { [key]: select.value });
       const builtIn = Array.isArray(config.ALL_SOUND_ASSET_PATHS) ? config.ALL_SOUND_ASSET_PATHS : [];
       const isUploaded = select.value.startsWith("/resources/sounds/") && !builtIn.includes(select.value);
       deleteBtn.disabled = !isUploaded;
@@ -350,7 +350,7 @@
         // Phase 28 B3 (D-07.1 + D-08): symmetric guard for sound assets. Only
         // fire dirty when the uploaded sound is the currently-selected def's
         // soundAssetRef. Pure library uploads do NOT mark dirty.
-        const currentSoundRef = String(def.soundAssetRef || "").trim();
+        const currentSoundRef = String(def[key] || "").trim();
         const uploadedSoundPath = String(payload.path || "").trim();
         if (currentSoundRef && uploadedSoundPath === currentSoundRef) {
           // Phase 28 B5 (D-07.2 + D-07.3): symmetric hash-diff gate for sounds.
@@ -360,16 +360,16 @@
           const newSoundHash = typeof payload.hash === "string" ? payload.hash : null;
           if (newSoundHash && prevSoundHash !== newSoundHash) {
             _lastSeenSoundHashByPath.set(uploadedSoundPath, newSoundHash);
-            patchAnimation(scope, boardId, def.id, { soundAssetRef: payload.path });
+            patchAnimation(scope, boardId, def.id, { [key]: payload.path });
           } else if (!newSoundHash) {
             // Server didn't return a hash (legacy fallback) — fire as before.
-            patchAnimation(scope, boardId, def.id, { soundAssetRef: payload.path });
+            patchAnimation(scope, boardId, def.id, { [key]: payload.path });
           }
           // else: same hash → no-op.
         }
         // else: pure-library sound upload (no selection match) → no
         // patchAnimation, no dirty.
-        await refreshList(payload.path);
+        await refreshList(key === "soundAssetRef" ? payload.path : currentSoundRef || noneValue);
       } catch (error) {
         status.textContent = "Upload failed";
         console.error("sound upload failed", error);
@@ -404,8 +404,8 @@
           return;
         }
         status.textContent = `Deleted ${name}`;
-        if (String(def.soundAssetRef || "").trim() === current) {
-          patchAnimation(scope, boardId, def.id, { soundAssetRef: noneValue });
+        if (String(def[key] || "").trim() === current) {
+          patchAnimation(scope, boardId, def.id, { [key]: noneValue });
         }
         await refreshList(noneValue);
       } catch (error) {

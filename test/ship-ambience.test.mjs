@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFile } from "node:fs/promises";
+import { setImmediate as flush, setTimeout as sleep } from "node:timers/promises";
+import { boardShipAmbience, shipAmbienceScene } from "../src/app/lib/domain/ship-ambience.js";
+import { createOutputShipAmbience, makeAmbienceLoop } from "../src/app/runtime/output-receiver/output-ship-ambience.js";
+
+const fire = "/resources/sounds/ambience/nemesis-cabin-fire.ogg";
+const wholeShip = "/resources/sounds/ambience/nemesis-ship-fire.ogg";
+
+test("the saved animation mix counts active instances and switches to the configured fire stage", async () => {
+  const boardId = "nemesis-board-a";
+  const now = 10000;
+  const getBoard = async key => JSON.parse(await readFile(new URL(`../config/boards/${key}.json`, import.meta.url))).board;
+  const ambient = boardShipAmbience(await getBoard(boardId));
+  assert(boardShipAmbience(await getBoard("nemesis-board-b")));
+  assert.equal(boardShipAmbience(await getBoard("nemesis-lockdown-a")), null);
+  const effect = (options = {}) => ({ boardId, scope: "room", type: "feuer", startedAtEpochMs: now - 100, ...options });
+  const scene = (effects, winner) => shipAmbienceScene(ambient, boardId, effects, now, winner);
+  const layers = (...effects) => new Map(scene(effects).mix.layers);
+  const idle = scene([]);
+  assert.deepEqual(scene([
+    effect({ boardId: "nemesis-board-b" }),
+    effect({ scope: "cluster" }),
+    effect({ durationMs: 99 }),
+    effect({ fadeOutStartedAtEpochMs: now - 1 }),
+    effect({ startedAtEpochMs: now + 100 }),
+  ]), { ...idle, nextChange: now + 100 });
+  assert(layers(effect(), effect(), effect()).get(fire) > layers(effect()).get(fire));
+  assert.deepEqual(layers(...Array.from({ length: 5 }, () => effect({ roomId: "engine" }))),
+    layers(effect({ roomId: "engine" })));
+  const largeFire = layers(effect(), effect(), effect(), effect());
+  assert(largeFire.has(wholeShip));
+  assert(!largeFire.has(fire));
+  assert([...largeFire.values()].reduce((sum, gain) => sum + gain, 0) <= ambient.maxVolume + 1e-10);
+  assert.equal(scene([effect({ durationMs: 400 })]).nextChange, now + 300);
+  const held = effect({ hold: true, durationMs: 400, fadeOutStartedAtEpochMs: now + 500 });
+  assert.equal(scene([held]).nextChange, now + 500);
+  assert.deepEqual(scene([effect({ id: "unrelated" })], { id: "winner" }), idle);
+});
+
+function bufferWithChannels(channels, length, sampleRate) {
+  const samples = Array.from({ length: channels }, () => new Float32Array(length));
+  return { length, sampleRate, numberOfChannels: channels, getChannelData: index => samples[index] };
+}
+
+test("loop preparation bridges a hard original seam on both channels", () => {
+  const input = bufferWithChannels(2, 32, 8000);
+  input.getChannelData(0).set([...Array(16).fill(.7), ...Array(16).fill(-.6)]);
+  input.getChannelData(1).set([...Array(16).fill(-.4), ...Array(16).fill(.8)]);
+  const result = makeAmbienceLoop({ createBuffer: bufferWithChannels }, input, 250);
+  assert.equal(result.length, 24);
+  for (const index of [0, 1]) {
+    const pcm = result.getChannelData(index);
+    assert.equal(pcm[0], pcm.at(-1));
+    assert.equal(pcm[15], pcm[16]);
+  }
+});
+
+test("projector ambience fades in, ducks, crossfades a new layer, and cancels an abandoned load", async () => {
+  const sources = [];
+  const gains = [];
+  const output = {
+    state: "running",
+    currentTime: 1,
+    destination: {},
+    createBuffer: bufferWithChannels,
+    createGain() {
+      const gain = {
+        gain: {
+          value: 0,
+          cancelAndHoldAtTime() {},
+          setTargetAtTime(value, at) { this.target = value; this.at = at; },
+        },
+        connect() {},
+        disconnect() {},
+      };
+      gains.push(gain.gain);
+      return gain;
+    },
+    createBufferSource() {
+      const source = {
+        start(at) { this.started = at; },
+        stop() { this.stopped = true; },
+        connect() {},
+        disconnect() {},
+      };
+      sources.push(source);
+      return source;
+    },
+  };
+  let releaseLoad;
+  const delayed = new Promise(resolve => { releaseLoad = resolve; });
+  const ambience = createOutputShipAmbience({
+    getOutput: () => output,
+    readSound: path => delayed.then(() => ({ ...bufferWithChannels(1, 2000, 8000), path })),
+    wakeOutput: () => Promise.resolve(),
+    getReadyAt: () => 1.5,
+  });
+  const makeMix = path => ({ layers: [[path, .23]], fadeMs: 200, duckGain: .4, loopCrossfadeMs: 250 });
+  const base = makeMix(fire);
+  ambience.update(base, false);
+  ambience.update(null, false);
+  releaseLoad();
+  await flush();
+  assert.equal(sources.length, 0);
+
+  ambience.update(base, false);
+  await flush();
+  assert.equal(sources.length, 1);
+  assert(sources[0].loop);
+  assert.equal(sources[0].started, 1.5);
+  assert.equal(gains[0].target, 1);
+  assert.equal(gains[1].target, .23);
+  ambience.update(makeMix(wholeShip), true);
+  await flush();
+  assert.equal(gains[0].target, .4);
+  assert.equal(gains[1].target, 0);
+  assert.equal(gains[2].target, .23);
+  assert.equal(gains[1].at, gains[2].at);
+  assert.equal(sources[0].stopped, undefined);
+  ambience.update(null, false);
+  assert.equal(gains[0].target, 0);
+  await sleep(480);
+  assert(sources.every(source => source.stopped));
+});

@@ -2005,6 +2005,7 @@ const {
 
 window.TT_BEAMER_RUNTIME_BOARD_SWITCH.init({
   state,
+  persistBoardProfiles: () => persistBoardProfiles(),
   ROOM_GEOMETRY_DEFAULT,
   canvas,
   canvasCtx: ctx,

@@ -7,6 +7,7 @@ import { trackActivation, trackAnimationBindings } from "./src/app/runtime/visio
 import { cameraAnimationEvents, eventConditionClasses, isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
 import { effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition } from "./src/app/lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
+import { boardShipAmbience, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
 import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
@@ -62,7 +63,7 @@ const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const OUTPUT_RECEIVER_DIR = "src/app/runtime/output-receiver";
 const outputRevisionHash = createHash("sha256");
 for (const file of [
-  "output.html", "src/styles.css", "src/app/lib/shared/runtime-env.js",
+  "output.html", "src/styles.css", "src/app/lib/shared/runtime-env.js", "src/app/lib/domain/ship-ambience.js",
   ...readdirSync(path.join(ROOT_DIR, OUTPUT_RECEIVER_DIR)).filter(name => name.endsWith(".js")).sort()
     .map(name => `${OUTPUT_RECEIVER_DIR}/${name}`),
 ]) {
@@ -183,6 +184,7 @@ const BOARD_PROFILE_FIELDS = Object.freeze([
   // The effective codec used by the SSR encoder is this value when the
   // global codec MODE is "board" (see resolveEffectiveCodec).
   "videoCodec",
+  "shipAmbience",
 ]);
 
 // ── Per-board video codec (Phase 58 hotfix, 2026-06-28) ──
@@ -297,6 +299,8 @@ const liveSessionState = {
     // Cleared on /output/ save/discard, OR by the 10s grace timer if /output/
     // disconnects while dirty.
     alignModeDirtyOnOutput: false,
+    shipAmbienceEnabled: false,
+    shipAmbienceConfig: null,
     selectedBoard: null,
     selectedLayout: null,
     outsideFxByBoard: {},
@@ -319,6 +323,7 @@ const LIVE_MUTATION_TYPES = new Set([
   "edit-room",
   "camera-animation",
   "camera-automation",
+  "ship-ambience",
   "stop-animation",
   "clear-all",
   "align-toggle",
@@ -342,6 +347,7 @@ const NON_COALESCING_MUTATIONS = new Set([
   "edit-room",
   "camera-animation",
   "camera-automation",
+  "ship-ambience",
   "stop-animation",
   "clear-all",
   "align-toggle",
@@ -1880,6 +1886,13 @@ function applyLiveMutation({
   let nextSnapshotPatch = null;
   if (mutationType === "outside-update") {
     nextSnapshotPatch = applyOutsideUpdatePatch(payload);
+  } else if (mutationType === "ship-ambience") {
+    const boardId = liveSessionState.snapshot.selectedBoard;
+    if (role !== "control" || payload.boardId !== boardId || !liveSessionState.snapshot.shipAmbienceConfig ||
+        typeof payload.enabled !== "boolean") {
+      return { applied: false, version: liveSessionState.version };
+    }
+    nextSnapshotPatch = { shipAmbienceEnabled: payload.enabled };
   } else if (mutationType === "trigger-global") {
     nextSnapshotPatch = applyGlobalMutationPatch(payload);
   } else if (mutationType === "camera-animation") {
@@ -3167,6 +3180,7 @@ function sanitizeProfileName(value) {
 }
 
 function mutateLiveSession({ mutation, nextSnapshotPatch }) {
+  const previousBoard = liveSessionState.snapshot.selectedBoard;
   liveSessionState.version += 1;
   liveSessionState.updatedAt = new Date().toISOString();
   liveSessionState.lastMutation = mutation;
@@ -3176,6 +3190,9 @@ function mutateLiveSession({ mutation, nextSnapshotPatch }) {
     schema: LIVE_STATE_SCHEMA,
   };
   liveSessionState.snapshot = sanitizeLiveSnapshotForBoardContext(mergedSnapshot);
+  if (liveSessionState.snapshot.selectedBoard !== previousBoard) {
+    liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
+  }
   const outsideFxByBoard = liveSessionState.snapshot?.runtime?.outsideFxByBoard;
   const outsideEnabledBoards =
     outsideFxByBoard && typeof outsideFxByBoard === "object"
@@ -3393,7 +3410,7 @@ function normalizeBoardDefinition(inputBoard, { source = "catalog", allowEmptyRo
   const profileExtras = {};
   for (const field of BOARD_PROFILE_FIELDS) {
     if (inputBoard?.[field] !== undefined) {
-      profileExtras[field] = inputBoard[field];
+      profileExtras[field] = field === "shipAmbience" ? normalizeShipAmbience(inputBoard[field]) : inputBoard[field];
     }
   }
   // Phase 58 hotfix (2026-06-28): the per-board video codec is a first-class
@@ -3660,7 +3677,7 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
     if (Array.isArray(profile.roomClusters)) inner.roomClusters = profile.roomClusters;
     for (const field of BOARD_PROFILE_FIELDS) {
       if (profile[field] !== undefined) {
-        inner[field] = profile[field];
+        inner[field] = field === "shipAmbience" ? normalizeShipAmbience(profile[field]) : profile[field];
       }
     }
   }
@@ -3947,6 +3964,7 @@ async function handleResourceUpload(req, res, config) {
         target: "config/asset-manifest.json",
         savedAt: manifest.generatedAt,
         source: "asset-upload",
+        assetPath: target.url,
       });
     } catch (broadcastErr) {
       console.warn(
@@ -3995,6 +4013,7 @@ async function handleResourceDelete(req, res, config) {
         target: "config/asset-manifest.json",
         savedAt: manifest.generatedAt,
         source: "asset-delete",
+        assetPath: target.url,
       });
     } catch (broadcastErr) {
       console.warn(
@@ -4525,7 +4544,16 @@ async function handleGlobalDefaultsSave(req, res) {
       console.warn(`[global-defaults] persist board profile ${boardId} failed:`, error?.message || error);
     }
   }
-  if (Object.hasOwn(incomingProfiles, liveSessionState.snapshot.selectedBoard)) cameraAutomation.reset();
+  if (Object.hasOwn(incomingProfiles, liveSessionState.snapshot.selectedBoard)) {
+    cameraAutomation.reset();
+    const config = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
+    if (JSON.stringify(config) !== JSON.stringify(liveSessionState.snapshot.shipAmbienceConfig)) {
+      mutateLiveSession({
+        mutation: { type: "ship-ambience-config" },
+        nextSnapshotPatch: { shipAmbienceConfig: config },
+      });
+    }
+  }
 
   // Phase 58 hotfix: a per-board codec edit (Board settings) lands here via
   // the board profile's `videoCodec`. In "board" codec mode this may change
@@ -6229,6 +6257,7 @@ attachLiveWebSocket(server);
                 // already set it to a specific value.
                 if (!normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard)) {
                   liveSessionState.snapshot.selectedBoard = boardId;
+                  liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(boardId));
                 }
                 break;
               }
@@ -6441,17 +6470,23 @@ attachLiveWebSocket(server);
   });
 }
 
+function readConfiguredBoard(boardId) {
+  try {
+    const safeFileName = sanitizeBoardFileName(boardId);
+    if (!safeFileName) return null;
+    const outer = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`), "utf8"));
+    return outer?.board ?? outer;
+  } catch {
+    return null;
+  }
+}
+
 // Phase 26: read defaultAnimations from the board's unified JSON
 // (config/boards/<id>.json) instead of global-defaults.boardProfiles.
 function buildDefaultAnimationsForBoard(targetBoardId) {
   try {
-    const safeFileName = sanitizeBoardFileName(targetBoardId);
-    if (!safeFileName) return [];
-    const boardPath = path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`);
-    const raw = readFileSync(boardPath, "utf8");
-    const outer = JSON.parse(raw);
-    const inner = outer?.board ?? outer;
-    if (!inner || typeof inner !== "object") return [];
+    const inner = readConfiguredBoard(targetBoardId);
+    if (!isPlainObject(inner)) return [];
     const defaults = Array.isArray(inner.defaultAnimations) ? [...inner.defaultAnimations] : [];
     const rooms = new Set((inner.roomCatalog ?? []).map(room => room.id));
     for (const definition of inner.roomFx?.animations ?? []) {
@@ -6552,6 +6587,7 @@ try {
       if (!liveSessionState.snapshot.runtime) liveSessionState.snapshot.runtime = {};
       liveSessionState.snapshot.runtime.runningAnimations = boardDefaults;
       liveSessionState.snapshot.selectedBoard = activeBoardId;
+      liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(activeBoardId));
       liveSessionState.version = 1;
       liveSessionState.updatedAt = new Date().toISOString();
       console.log(
