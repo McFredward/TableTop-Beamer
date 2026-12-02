@@ -67,9 +67,9 @@ enable_hdmi() {
 select_hdmi_sink() {
   local backend=$1 card=$2 card_number=$3
   if [[ $backend == pipewire ]]; then
-    timeout 2 pw-dump 2>/dev/null
+    timeout -k 1 2 pw-dump 2>/dev/null
   else
-    timeout 2 pactl --format=json list sinks 2>/dev/null
+    timeout -k 1 2 pactl --format=json list sinks 2>/dev/null
   fi | python3 -c '
 import json
 import re
@@ -122,7 +122,7 @@ prepare_hdmi_audio() {
     if [[ -z $selection && -d /proc/asound/$card ]] && command -v pw-cli >/dev/null; then
       # Some projectors have usable HDMI PCM but no WirePlumber device profile.
       # Register the stereo adapter in the current audio session.
-      if timeout 2 pw-cli create-node adapter "{
+      if timeout -k 1 2 pw-cli create-node adapter "{
           factory.name = api.alsa.pcm.sink
           node.name = ttb_hdmi_projector_$port
           node.description = \"TT-Beamer HDMI $port\"
@@ -143,9 +143,9 @@ prepare_hdmi_audio() {
       fi
     fi
     if read -r id name <<<"$selection" && [[ -n $name ]] &&
-        volume=$(timeout 3 wpctl get-volume "$id" 2>/dev/null) &&
-        timeout 3 wpctl set-default "$id" && timeout 3 wpctl set-mute "$id" 0; then
-      if [[ ! $volume =~ ^Volume:[[:space:]]+0([.]0+)?([[:space:]]|$) ]] || timeout 3 wpctl set-volume "$id" 75%; then
+        volume=$(timeout -k 1 3 wpctl get-volume "$id" 2>/dev/null) &&
+        timeout -k 1 3 wpctl set-default "$id" && timeout -k 1 3 wpctl set-mute "$id" 0; then
+      if [[ ! $volume =~ ^Volume:[[:space:]]+0([.]0+)?([[:space:]]|$) ]] || timeout -k 1 3 wpctl set-volume "$id" 75%; then
         audio_sink=$name
       fi
     fi
@@ -153,9 +153,9 @@ prepare_hdmi_audio() {
   if [[ -z $audio_sink ]] && command -v pactl >/dev/null; then
     selection=$(select_hdmi_sink pulse "$card" "$card_number" || true)
     if read -r id name <<<"$selection" && [[ -n $name ]] &&
-        volume=$(timeout 3 pactl get-sink-volume "$name" 2>/dev/null) &&
-        timeout 3 pactl set-default-sink "$name" && timeout 3 pactl set-sink-mute "$name" 0; then
-      if [[ $volume =~ [[:space:]][1-9][0-9]*% ]] || timeout 3 pactl set-sink-volume "$name" 75%; then
+        volume=$(timeout -k 1 3 pactl get-sink-volume "$name" 2>/dev/null) &&
+        timeout -k 1 3 pactl set-default-sink "$name" && timeout -k 1 3 pactl set-sink-mute "$name" 0; then
+      if [[ $volume =~ [[:space:]][1-9][0-9]*% ]] || timeout -k 1 3 pactl set-sink-volume "$name" 75%; then
         audio_sink=$name
       fi
     fi
@@ -171,14 +171,14 @@ prepare_hdmi_audio() {
 set_hdmi_link() {
   if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
     if [[ $1 == off ]]; then
-      timeout 4 wlr-randr --output "$hdmi_display" --off
+      timeout -k 1 4 wlr-randr --output "$hdmi_display" --off
     else
-      timeout 4 wlr-randr --output "$hdmi_display" --on --preferred
+      timeout -k 1 4 wlr-randr --output "$hdmi_display" --on --preferred
     fi
   elif [[ $1 == off ]]; then
-    timeout 4 xrandr --output "$hdmi_display" --off
+    timeout -k 1 4 xrandr --output "$hdmi_display" --off
   else
-    timeout 4 xrandr --output "$hdmi_display" --auto --primary
+    timeout -k 1 4 xrandr --output "$hdmi_display" --auto --primary
   fi
 }
 
@@ -197,11 +197,11 @@ repair_hdmi_audio() (
   fi
 
   for unit in pipewire-pulse.socket pipewire.socket "${services[@]}"; do
-    if systemctl --user is-active --quiet "$unit"; then repair_units+=("$unit"); fi
+    if timeout -k 1 2 systemctl --user is-active --quiet "$unit"; then repair_units+=("$unit"); fi
   done
   restore_audio_units() {
     if (( ${#repair_units[@]} )); then
-      timeout 4 systemctl --user start --no-block "${repair_units[@]}" 2>/dev/null || true
+      timeout -k 1 4 systemctl --user start --no-block "${repair_units[@]}" 2>/dev/null || true
     fi
   }
   restore_after_repair() {
@@ -212,14 +212,14 @@ repair_hdmi_audio() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   if (( ${#repair_units[@]} )); then
-    timeout 4 systemctl --user stop --no-block "${repair_units[@]}" 2>/dev/null || true
+    timeout -k 1 4 systemctl --user stop --no-block "${repair_units[@]}" 2>/dev/null || true
     # A stalled PulseAudio bridge can hold the PCM through a normal stop.
     for attempt in {1..10}; do
-      if ! systemctl --user show -p ActiveState --value "${repair_units[@]}" | grep -Eq '^(active|deactivating|activating)$'; then break; fi
+      if ! timeout -k 1 2 systemctl --user show -p ActiveState --value "${repair_units[@]}" | grep -E '^(active|deactivating|activating)$' >/dev/null; then break; fi
       if (( attempt >= 5 )); then
         for unit in "${services[@]}"; do
-          if [[ $(systemctl --user show -p SubState --value "$unit") == stop-sigterm ]]; then
-            systemctl --user kill --kill-whom=main --signal=KILL "$unit" 2>/dev/null || true
+          if [[ $(timeout -k 1 2 systemctl --user show -p SubState --value "$unit") == stop-sigterm ]]; then
+            timeout -k 1 2 systemctl --user kill --kill-whom=main --signal=KILL "$unit" 2>/dev/null || true
           fi
         done
       fi
