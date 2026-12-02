@@ -20,7 +20,7 @@ trigger effects from the state of the physical game.
 
 <br>
 
-<img src="readme-assets/tt-beamer-readme.png" width="500" alt="TableTop Beamer overview" />
+<img src="readme-assets/tt-beamer-readme.png" width="760" alt="TableTop Beamer setup showing the USB camera and projector connected to the Raspberry Pi. The Pi sends camera frames to the PC for detection and auto calibration, and the PC streams rendered effects back to the Pi." />
 
 </div>
 
