@@ -799,6 +799,11 @@
     const boardId = animation.boardId ?? state.boardId;
     const profile = ctx.getInsideFxProfile(boardId);
     const definition = profile.animations.find((entry) => entry.id === animation.type) ?? null;
+    const codedEffectType = ctx.resolveInsideCodedEffectType(definition?.assetRef ?? animation.type);
+    // The finale draws its own masks so the jump light can fade across the hull.
+    const masksHull = definition?.assetType !== "gif" && definition?.assetType !== "mp4" &&
+      (codedEffectType === "hyperspace-jump" || codedEffectType === "ship-breakup");
+    if (!masksHull && !ctx.clipToInsideShip(boardId)) return;
     const intensity = ctx.clampOutsideIntensity(definition?.intensity ?? animation.intensity ?? 1);
     const speed = ctx.clampOutsideSpeed(definition?.speed ?? 1);
     const elapsed = (performance.now() - animation.startedAt) / 1000;
@@ -1045,13 +1050,7 @@
       }
     }
 
-    const codedEffectType = ctx.resolveInsideCodedEffectType(definition?.assetRef ?? animation.type);
-    // Phase 58-w3.8p — pass the inside-ship region metrics + the full
-    // coded-options contract so region-anchored effects (heat,
-    // city-workers, special-slime, special-scanning, solid-color)
-    // render against the ship interior, not the canvas centre. The
-    // canvas is already clipped to the ship region by the caller
-    // (clipToInsideShip); full-screen overlays ignore the metrics.
+    // Region-anchored effects use the same mapped play area as the clip.
     const insideRegionMetrics = ctx.getInsideRegionMetrics(boardId);
     ctx.drawEffectVisual(
       codedEffectType,
@@ -1213,10 +1212,6 @@
 
     c.save();
     try {
-      const clipped = ctx.clipToInsideShip(animation.boardId ?? state.boardId);
-      if (!clipped) {
-        return;
-      }
       // Phase 57 v1.1.7 (2026-06-02): Bug B — when any room animation
       // is concurrently active on this board, draw the inside-
       // animation with additive composite so it cannot opaquely cover

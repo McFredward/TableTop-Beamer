@@ -2540,6 +2540,7 @@ window.TT_BEAMER_RUNTIME_EFFECT_VISUALS.init({
   getRoomLabelPosition: (room, boardId) => getRoomLabelPosition(room, boardId),
   getRoomRenderMetrics: (room, boardId) => getRoomRenderMetrics(room, boardId),
   getPlayAreaClipPolygons: (boardId) => getPlayAreaClipPolygons(boardId),
+  clipToInsideShip: (boardId) => clipToInsideShip(boardId),
   clipToPolygon: (polygon) => clipToPolygon(polygon),
   resolveRoomGifRenderConfig: (type, age, intensity, options) => resolveRoomGifRenderConfig(type, age, intensity, options),
   getRuntimeVisualCaps: () => getRuntimeVisualCaps(),
