@@ -4,6 +4,12 @@
 
 # TableTop Beamer
 
+<p>
+  <a href="https://buymeacoffee.com/mcfredward">
+    <img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-ffdd00.svg?logo=buymeacoffee&amp;logoColor=black" alt="Buy me a coffee" />
+  </a>
+</p>
+
 **Atmospheric projection mapping for tabletop board games.**
 
 A short-throw ceiling projector beams animations onto your board — alarms, lights,
@@ -145,7 +151,8 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 | 📷 **Board camera (optional)** | USB camera connected to the Raspberry Pi for auto calibration and camera-driven effects. Position it so the whole board is visible. |
 
 **Reference setup** I use: BenQ TH671ST projector, ONKRON ceiling holder,
-Raspberry Pi 5 (8 GB).
+Raspberry Pi 5 (8 GB), and an SVPRO IMX678 4K USB camera
+(`SV-USB4KCAM678U3-IB(5-50B)`) with a 5–50 mm CS-mount lens.
 
 <p align="center">
   <img src="readme-assets/projector-camera-setup.jpg" width="320" alt="Ceiling-mounted BenQ short-throw projector with a USB board camera on an adjustable arm" />
