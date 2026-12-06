@@ -10600,6 +10600,22 @@
           "playbackDirection": "forward",
           "soundAssetRef": "none",
           "icon": null
+        },
+        {
+          "id": "alert-procedure",
+          "name": "Alert Procedure",
+          "assetType": "coded",
+          "assetRef": "warning-beacons",
+          "intensity": 0.95,
+          "speed": 1,
+          "colorHex": "#ff8736",
+          "manualDurationMs": 9000,
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "playbackMode": "play-once-disappear",
+          "onRetrigger": "instant-disappear",
+          "soundAssetRef": "/resources/sounds/lockdown-alert-procedure-de.mp3",
+          "soundLoop": false
         }
       ],
       "intensity": 1,
@@ -10995,19 +11011,20 @@
         },
         {
           "id": "elevator-light",
-          "name": "Elevator Light",
+          "name": "Elevator · Docked",
           "assetType": "coded",
-          "assetRef": "solid-color",
-          "soundAssetRef": "none",
+          "assetRef": "mechanical-docking",
+          "soundAssetRef": "/resources/sounds/lockdown-elevator-docking.mp3",
           "stretchToPolygon": true,
-          "opacity": 0.62,
-          "intensity": 0.65,
+          "opacity": 0.87,
+          "intensity": 0.94,
           "speed": 1,
           "colorHex": "#79caff",
           "fadeEnabled": true,
           "fadeDurationMs": 450,
           "playbackMode": "loop",
-          "onRetrigger": "instant-disappear"
+          "onRetrigger": "instant-disappear",
+          "soundLoop": false
         }
       ]
     },

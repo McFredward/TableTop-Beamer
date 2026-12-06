@@ -404,9 +404,9 @@
         : null);
     // Coded event cues have no media end callback. Use the same length for
     // a manual start that the camera event uses.
-    const cueDurationMs = matchedDefinition?.cameraEvent?.durationMs;
-    if (!isOutside && matchedDefinition?.assetType === "coded" &&
-        definitionPlaybackMode === "play-once-disappear" && Number.isInteger(cueDurationMs) && cueDurationMs > 0) {
+    const cueDurationMs = matchedDefinition?.manualDurationMs ?? (definitionPlaybackMode === "play-once-disappear"
+      ? matchedDefinition?.cameraEvent?.durationMs : null);
+    if (!isOutside && matchedDefinition?.assetType === "coded" && Number.isInteger(cueDurationMs) && cueDurationMs > 0) {
       effectiveDefaultDurationSec = cueDurationMs / 1000;
     }
     // Phase 58 Wave 3.4: re-trigger of a frozen reversible-freeze

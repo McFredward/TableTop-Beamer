@@ -1525,6 +1525,16 @@ function applyGlobalMutationPatch(payload, abortJump) {
     retained.push(authoritativeAnimation);
     nextRuntime.runningAnimations = retained;
     resolveGlobalJumpAbort(nextRuntime, authoritativeAnimation, globalTriggerRevisions, abortJump, serverNowEpochMs);
+    if (!authoritativeAnimation.hold && authoritativeAnimation.roomAssetType === "coded") {
+      const { id, startedAtEpochMs, durationMs } = authoritativeAnimation;
+      const delay = Math.min(2147483647, Math.max(0, startedAtEpochMs + durationMs - Date.now()));
+      setTimeout(() => {
+        const cue = liveSessionState.snapshot.runtime?.runningAnimations?.find(item => item.id === id);
+        if (cue && !isAnimationActiveForSnapshot(cue)) {
+          void acceptCommandMutation({ mutationType: "trigger-global", payload: { action: "stop", animationId: id } });
+        }
+      }, delay).unref();
+    }
   } else {
     nextRuntime.runningAnimations = runningAnimations;
   }

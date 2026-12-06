@@ -605,6 +605,10 @@ test("manual play-once coded cues use their configured event durations", () => {
     cue.playbackMode = "play-once-disappear";
     cue.cameraEvent.durationMs = durationMs;
   }
+  const { board: lockdown } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-a.json", import.meta.url)));
+  const manualCue = lockdown.insideFx.animations.find(item => item.id === "alert-procedure");
+  assert.equal(manualCue.cameraEvent, undefined);
+  board.insideFx.animations.push(manualCue);
   const controls = window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS;
   const commands = [];
   controls.init({
@@ -623,6 +627,9 @@ test("manual play-once coded cues use their configured event durations", () => {
   controls.upsertGlobalAnimation("self-destruct-explosion", 4);
   controls.upsertGlobalAnimation("hyperspace-jump", 4);
   controls.upsertGlobalAnimation("casualty-protocol", 4);
-  assert.deepEqual(commands.map(command => command.animation.durationSec), [9, 5.8, 4.5]);
+  controls.upsertGlobalAnimation(manualCue.id, 4);
+  assert.deepEqual(commands.map(command => command.animation.durationSec), [9, 5.8, 4.5, 9]);
+  assert.equal(commands.at(-1).animation.soundAssetRef, manualCue.soundAssetRef);
+  assert.equal(commands.at(-1).animation.soundLoop, false);
   assert.ok(commands.every(command => command.mutationType === "trigger-global" && !command.loopUntilStopped));
 });

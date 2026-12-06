@@ -1643,6 +1643,59 @@
 
   const saturate = value => Math.max(0, Math.min(1, value));
 
+  function drawLightPool(c, x, y, radiusX, radiusY, color, brightness) {
+    if (brightness <= .003) return;
+    c.save();
+    c.translate(x, y);
+    c.scale(radiusX, radiusY);
+    const glow = c.createRadialGradient(0, 0, 0, 0, 0, 1);
+    glow.addColorStop(0, `${color}ff`);
+    glow.addColorStop(.21, `${color}b0`);
+    glow.addColorStop(.56, `${color}3b`);
+    glow.addColorStop(1, `${color}00`);
+    c.fillStyle = glow;
+    c.globalAlpha *= brightness;
+    c.fillRect(-1, -1, 2, 2);
+    c.restore();
+  }
+
+  function drawMechanicalDocking(c, age, x, y, width, height, color, brightness) {
+    const locked = smoothRange(age, 1.24, 1.55);
+    const travel = smoothRange(age, .17, 1.3);
+    const settle = Math.exp(-Math.max(0, age - 1.38) * 4) * smoothRange(age, 1.32, 1.4);
+    const railOffset = width * (.38 - .16 * travel);
+    for (const sign of [-1, 1]) {
+      const railX = x + sign * railOffset;
+      drawLightPool(c, railX, y, width * .23, height * .64, color, brightness * (.47 * (1 - locked) + .25 * settle));
+      const lamp = .21 + .79 * smoothRange(age, .12, .48);
+      for (const end of [-1, 1]) {
+        drawLightPool(c, railX, y + end * height * .22, width * .083, height * .17, color,
+          brightness * lamp * (.7 * (1 - locked) + .17 * locked));
+      }
+    }
+    const idle = .31 + .025 * Math.sin(age * 2.3);
+    drawLightPool(c, x, y, width * .68, height * .67, color, brightness * (idle * locked + .4 * settle));
+  }
+
+  function drawWarningBeacons(c, age, x, y, width, height, color, brightness) {
+    const phase = age / .81;
+    const pulse = Math.sin(Math.PI * (phase % 1)) ** 4;
+    const litPair = Math.floor(phase) % 2 === 0 ? 1 : -1;
+    const attack = smoothRange(age, 0, .28);
+    c.save();
+    c.fillStyle = color;
+    c.globalAlpha *= brightness * attack * (.035 + .11 * pulse);
+    c.fillRect(x - width / 2, y - height / 2, width, height);
+    c.restore();
+    for (const side of [-1, 1]) {
+      for (const end of [-1, 1]) {
+        const lamp = .12 + (side * end === litPair ? .82 : .23) * pulse;
+        drawLightPool(c, x + width * side * .34, y + height * end * .32,
+          width * .46, height * .55, color, brightness * attack * lamp);
+      }
+    }
+  }
+
   // Legacy board exports without sequence settings keep their original cue.
   const shipDetonations = [
     { time: .95, x: .85, y: .29, strength: .72 },
@@ -2247,6 +2300,16 @@
     const roomMinX = roomMetrics?.minX ?? roomX - roomWidth / 2;
     const roomMinY = roomMetrics?.minY ?? roomY - roomHeight / 2;
     const visualCaps = ctx.getRuntimeVisualCaps();
+    if (type === "mechanical-docking" || type === "warning-beacons") {
+      const brightness = saturate(intensity * (options.opacity ?? 1));
+      if (!brightness || roomWidth <= 0 || roomHeight <= 0) return;
+      const docking = type === "mechanical-docking";
+      const fallbackColor = docking ? "#79caff" : "#ff8536";
+      const color = /^#[0-9a-f]{6}$/i.test(options.colorHex) ? options.colorHex : fallbackColor;
+      const draw = docking ? drawMechanicalDocking : drawWarningBeacons;
+      draw(c, age, roomX, roomY, roomWidth, roomHeight, color, brightness);
+      return;
+    }
     if (type === "rotating-siren" || type === "ship-breakup" || type === "hyperspace-jump") {
       const brightness = saturate(intensity * (options.opacity ?? 1));
       if (!brightness && !options.effectSequence?.abortedJump?.brightness) return;

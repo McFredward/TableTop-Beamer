@@ -140,6 +140,8 @@
     "snow",
     "outside-space",
     "rotating-siren",
+    "mechanical-docking",
+    "warning-beacons",
     "ship-breakup",
     "hyperspace-jump",
   ];

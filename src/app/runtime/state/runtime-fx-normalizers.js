@@ -116,10 +116,11 @@
   }
   function normalizeCodedEffectFields(definition, rawAssetRef = "") {
     const ref = String(rawAssetRef || "").trim().toLowerCase();
+    const defaultColor = ref === "mechanical-docking" ? "#79caff" : ref === "warning-beacons" ? "#ff8536" : "#ff0000";
     return {
       colorHex: typeof definition?.colorHex === "string" && /^#[0-9a-f]{6}$/i.test(definition.colorHex)
         ? definition.colorHex
-        : "#ff0000",
+        : defaultColor,
       breaksSolidColor: Boolean(definition?.breaksSolidColor),
       heatShowSource: definition?.heatShowSource !== false,
       heatSyncNearestSource: Boolean(definition?.heatSyncNearestSource),
@@ -264,6 +265,9 @@
       }),
       intensity: ctx.clampOutsideIntensity(definition?.intensity),
       speed: ctx.clampOutsideSpeed(definition?.speed),
+      ...(assetType === "coded" && Number.isInteger(definition?.manualDurationMs) && definition.manualDurationMs > 0 && {
+        manualDurationMs: Math.max(1000, Math.min(60000, definition.manualDurationMs)),
+      }),
       loopUntilStopped: Boolean(definition?.loopUntilStopped ?? definition?.hold),
       // Phase 58 Wave 3.8n: transform (mp4/gif only; harmless no-ops for
       // coded inside effects).

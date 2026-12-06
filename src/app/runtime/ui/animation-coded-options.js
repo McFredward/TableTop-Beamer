@@ -134,6 +134,7 @@
     return {
       coded,
       isSolidColor: coded === "solid-color",
+      isColoredLight: coded === "mechanical-docking" || coded === "warning-beacons",
       isHeat: coded === "heat",
       // resolveRoomCodedEffectType maps the legacy "city-workers-lit"
       // alias to "city-workers", but un-normalized callers can still
@@ -149,7 +150,7 @@
   // Callers use this to decide whether to render the card / panel.
   function hasCodedOptions(codedType, scope) {
     const c = classifyCodedType(codedType, scope);
-    return c.isSolidColor || c.isHeat || c.isCityWorkers
+    return c.isSolidColor || c.isColoredLight || c.isHeat || c.isCityWorkers
       || c.isHullFlicker || c.isPowerOutage || c.isSnow;
   }
 
@@ -159,19 +160,20 @@
     const io = { get, set };
     const rows = [];
     const {
-      isSolidColor, isHeat, isCityWorkers, isHullFlicker, isPowerOutage, isSnow,
+      coded, isSolidColor, isColoredLight, isHeat, isCityWorkers, isHullFlicker, isPowerOutage, isSnow,
     } = classifyCodedType(codedType, scope);
-    if (!isSolidColor && !isHeat && !isCityWorkers && !isHullFlicker && !isPowerOutage && !isSnow) {
+    if (!isSolidColor && !isColoredLight && !isHeat && !isCityWorkers && !isHullFlicker && !isPowerOutage && !isSnow) {
       return rows;
     }
 
-    if (isSolidColor || isHeat || isCityWorkers) {
+    if (isSolidColor || isColoredLight || isHeat || isCityWorkers) {
+      const defaultLightColor = coded === "mechanical-docking" ? "#79caff" : "#ff8536";
       rows.push(makeColorRow(io, {
         key: "colorHex",
         // city-workers: explicit German label (tints the carried
         // lanterns). heat: "Heat tint". solid-color: legacy "Color".
         label: isHeat ? "Heat tint" : isCityWorkers ? "Laternen-Farbe" : "Color",
-        fallbackHex: isHeat ? "#ff7a1a" : isCityWorkers ? "#c98a4b" : "#ff0000",
+        fallbackHex: isHeat ? "#ff7a1a" : isCityWorkers ? "#c98a4b" : isColoredLight ? defaultLightColor : "#ff0000",
       }));
     }
 

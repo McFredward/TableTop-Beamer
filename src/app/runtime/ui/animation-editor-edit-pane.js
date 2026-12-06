@@ -1003,6 +1003,13 @@
     // scopes. Replaces the legacy inside-only `loopUntilStopped` toggle.
     // Stufenweise picker: Mode dropdown, then On-retrigger sub-dropdown
     // appears conditionally when Mode = "play-then-freeze".
+    if (scope === "inside" && def.assetType === "coded") {
+      fields.push({
+        kind: "slider", key: "manualDurationMs", label: "Manual cue duration",
+        min: 0, max: 60000, step: 1000, defaultValue: 0,
+        format: (v) => v > 0 ? `${v / 1000} s` : "Default",
+      });
+    }
     const isMedia = def.assetType === "gif" || def.assetType === "mp4";
     if (isMedia) {
       // Phase 58 Wave 3.3: initial direction is a separate per-animation
@@ -1104,7 +1111,7 @@
     lab.textContent = field.label;
     const val = document.createElement("span");
     val.className = "rd-num";
-    const initial = Number(def[field.key]);
+    const initial = Number(def[field.key] ?? field.defaultValue);
     val.textContent = Number.isFinite(initial) ? field.format(initial) : "—";
     head.append(lab, val);
     const input = document.createElement("input");
