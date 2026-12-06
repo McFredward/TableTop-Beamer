@@ -43,23 +43,31 @@ test("play area undo restores membership, animation coverage and selection", () 
   assert.equal(areas.find(area => area.id === selected).kind, undefined);
 });
 
-test("Lockdown A fills the interior courtyards and ravines while preserving their consoles", () => {
+test("Lockdown A joins adjacent outside regions and includes both outdoor power symbols", () => {
   const file = new URL("../config/boards/nemesis-lockdown-a.json", import.meta.url);
   const { board } = JSON.parse(readFileSync(file, "utf8"));
   const outside = board.playAreas.filter(area => area.kind === "outside");
-  const countAt = (x, y) => outside.filter(({ polygon }) => {
+  const areasAt = (x, y) => outside.filter(({ polygon }) => {
     let contained = false;
     for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
       const [u, v] = polygon[j], [a, b] = polygon[i];
       if ((v > y) !== (b > y) && x < u + (y - v) * (a - u) / (b - v)) contained = !contained;
     }
     return contained;
-  }).length;
+  });
 
   for (const [x, y] of [[351, 571], [469, 327], [912, 703], [1280, 445], [1100, 453]]) {
-    assert.equal(countAt(x / 1400, y / 933), 1, `Outside surface at ${x},${y}`);
+    assert.equal(areasAt(x / 1400, y / 933).length, 1, `Outside surface at ${x},${y}`);
   }
-  for (const [x, y] of [[600, 116], [838, 784], [999, 778], [536, 784], [131, 824], [603, 428]]) {
-    assert.equal(countAt(x / 1400, y / 933), 0, `Room or console at ${x},${y}`);
+  for (const [x, y] of [[600, 116], [838, 784], [131, 824], [603, 428]]) {
+    assert.equal(areasAt(x / 1400, y / 933).length, 0, `Room or console at ${x},${y}`);
+  }
+  const [west] = areasAt(469 / 1400, 327 / 933);
+  const [east] = areasAt(912 / 1400, 703 / 933);
+  assert.deepEqual(areasAt(620 / 1400, 784 / 933), [west], "west rock cut and power yard form one area");
+  assert.deepEqual(areasAt(972 / 1400, 200 / 933), [east], "north and south ravine form one area");
+  for (const [powerId, area] of [["P02", west], ["P03", east]]) {
+    const power = board.roomCatalog.find(room => room.name === powerId);
+    for (const [x, y] of power.polygon) assert.deepEqual(areasAt(x, y), [area], `Entire power symbol ${powerId} is outside`);
   }
 });
