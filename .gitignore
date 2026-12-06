@@ -50,6 +50,7 @@ config/runtime-active-grid.json
 config/runtime-active-system.json
 config/runtime-output-camera.json*
 config/runtime-output-pi.json
+config/runtime-projection-objects.json*
 config/runtime-speech-language.json*
 config/active-board.json
 

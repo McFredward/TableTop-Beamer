@@ -3533,6 +3533,56 @@
           "spawnShape": "hexagon",
           "templateSource": null
         }
+      },
+      {
+        "id": "elevator",
+        "name": "Elevator",
+        "polygon": [
+          [
+            0.878,
+            0.453
+          ],
+          [
+            0.893,
+            0.439
+          ],
+          [
+            0.955,
+            0.439
+          ],
+          [
+            0.97,
+            0.453
+          ],
+          [
+            0.97,
+            0.547
+          ],
+          [
+            0.955,
+            0.561
+          ],
+          [
+            0.893,
+            0.561
+          ],
+          [
+            0.878,
+            0.547
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null,
+          "projectionObject": {
+            "camera": {
+              "modelId": "nemesis",
+              "className": "elevator",
+              "minConfidence": 0.72
+            }
+          }
+        }
       }
     ],
     "roomClusters": [
@@ -7146,6 +7196,22 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "icon": null
+        },
+        {
+          "id": "elevator-light",
+          "name": "Elevator Light",
+          "assetType": "coded",
+          "assetRef": "solid-color",
+          "soundAssetRef": "none",
+          "stretchToPolygon": true,
+          "opacity": 0.62,
+          "intensity": 0.65,
+          "speed": 1,
+          "colorHex": "#79caff",
+          "fadeEnabled": true,
+          "fadeDurationMs": 450,
+          "playbackMode": "loop",
+          "onRetrigger": "instant-disappear"
         }
       ]
     },

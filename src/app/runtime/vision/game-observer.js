@@ -154,8 +154,8 @@ export function makeGameLayout(definition, cameraBoard, width, height) {
     const point = cameraBoard.at({ x, y });
     return { x: point.x / width, y: point.y / height };
   };
-  const zones = definition.roomCatalog.filter(({ name, polygon }) =>
-    /^(?:\d{3}(?:-\d{3}(?:-\d+)?)?|TC(?:-\d+)?)$/.test(name) && polygon?.length >= 3)
+  const zones = definition.roomCatalog.filter(({ name, polygon, meta }) =>
+    !meta?.projectionObject && /^(?:\d{3}(?:-\d{3}(?:-\d+)?)?|TC(?:-\d+)?)$/.test(name) && polygon?.length >= 3)
     .map(({ id, name, polygon }) => ({ id, name, corridor: !/^\d{3}$/.test(name), polygon: polygon.map(at) }));
   const effects = Object.fromEntries(Object.keys(rules).map(kind => {
     const effect = animationFor(definition, kind);

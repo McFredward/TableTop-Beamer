@@ -365,6 +365,7 @@
     const overlayStrokeWidth = Math.max(0.25, 2 * overlayHandleScale);
 
     for (const room of board.rooms) {
+      if (room.meta?.projectionObject) continue;
       const polygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
       polygon.classList.add("room-zone");
       polygon.style.strokeWidth = `${overlayStrokeWidth.toFixed(2)}px`;

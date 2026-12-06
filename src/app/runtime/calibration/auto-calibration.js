@@ -60,7 +60,9 @@ async function runCalibration(signal, progress) {
     const image = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) });
     if (!image.ok) throw new Error("The selected board's reference image is unavailable.");
     const reference = await readImage(await image.blob(), true);
-    const rooms = board.roomCatalog ?? [];
+    const catalogRooms = board.roomCatalog ?? [];
+    const rooms = catalogRooms.filter(room => !room.meta?.projectionObject);
+    const measureSurface = catalogRooms.some(room => room.meta?.projectionObject);
 
     progress("Finding the printed board in the camera image…");
     const unlit = await capture(session.id, { points: [] }, signal, true);
@@ -76,7 +78,7 @@ async function runCalibration(signal, progress) {
       bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal)).gray));
     }
 
-    const registeredProjector = registerProjector(cv, registeredBoard, dark, lit, bits, unlit.size);
+    const registeredProjector = registerProjector(cv, registeredBoard, dark, lit, bits, unlit.size, { measureSurface });
     const measured = await refineProjectionGrid({
       board: registeredBoard,
       projector: registeredProjector,
@@ -109,7 +111,8 @@ async function runCalibration(signal, progress) {
     signal.throwIfAborted();
     progress("Applying the verified calibration…");
     const grid = normalizeGrid(refined.grid, unlit.size);
-    const { profileId } = await jsonRequest("/api/calibration", { action: "apply", id: session.id, grid });
+    const { profileId } = await jsonRequest("/api/calibration", { action: "apply", id: session.id, grid,
+      surface: registeredProjector.surface });
     const profiles = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
     if (profiles?.getCurrentBoardId() === session.boardId) {
       profiles.applyAndCaptureSnapshot(grid, profileId, { broadcast: false, remember: true });

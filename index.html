@@ -223,6 +223,8 @@
             aria-haspopup="dialog" hidden>Auto calibrate</button>
           <button id="pi-output-open" class="rd-btn rd-btn-ghost" type="button"
             aria-haspopup="dialog" hidden>Pi output</button>
+          <button id="projection-objects-open" class="rd-btn rd-btn-ghost" type="button"
+            aria-haspopup="dialog" hidden>Projection objects</button>
         </div>
         <div id="dashboard-audio-tools" class="dashboard-tool-panel dashboard-audio-tools" hidden>
           <label class="speech-language-control">
@@ -546,6 +548,7 @@
             <select id="room-create-shape">
               <option value="hexagon">Hexagon (starter template)</option>
               <option value="free">Free triangle (starter template)</option>
+              <option value="projection-object">Movable projection object</option>
               <option value="template-play-area">Create room from existing polygon: Play Area</option>
             </select>
           </label>
@@ -1154,6 +1157,36 @@
     </div>
   </dialog>
   <script type="module" src="/src/app/runtime/ui/camera-preview.js"></script>
+  <dialog id="projection-objects" class="camera-preview projection-objects" aria-labelledby="projection-objects-title">
+    <header class="camera-preview-header">
+      <h2 id="projection-objects-title">Projection objects</h2>
+      <form method="dialog"><button class="rd-btn rd-btn-ghost" type="submit">Close</button></form>
+    </header>
+    <div class="projection-object-tools">
+      <label>Object <select id="projection-object-select"></select></label>
+      <label id="projection-object-camera-option" hidden>
+        <input id="projection-object-camera" type="checkbox" /> Follow camera
+      </label>
+      <button id="projection-object-target" class="rd-btn rd-btn-ghost" type="button">Select for animation</button>
+    </div>
+    <svg id="projection-object-layout" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-labelledby="projection-object-layout-title">
+      <title id="projection-object-layout-title">Projector image. Drag an object to position it on the table.</title>
+      <polygon class="projection-object-board" />
+      <g class="projection-object-shapes"></g>
+    </svg>
+    <p id="projection-object-status" class="camera-preview-status" role="status"></p>
+    <details id="projection-object-settings">
+      <summary>Object settings</summary>
+      <div class="projection-object-tools">
+        <label>Width (% of output) <input id="projection-object-width" type="number" min="1" max="100" step="0.5" /></label>
+        <label>Height (% of output) <input id="projection-object-height" type="number" min="1" max="100" step="0.5" /></label>
+        <label>Model <select id="projection-object-model"></select></label>
+        <label>Object class <select id="projection-object-class"></select></label>
+        <button id="projection-object-save" class="rd-btn rd-btn-primary" type="button">Keep object edits</button>
+      </div>
+    </details>
+  </dialog>
+  <script type="module" src="/src/app/runtime/ui/projection-objects.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-automation.js"></script>
   <script type="module" src="/src/app/runtime/ui/pi-output.js"></script>
   <script type="module" src="/src/app/runtime/ui/speech-language.js"></script>

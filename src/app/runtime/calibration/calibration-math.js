@@ -268,18 +268,23 @@ function toProjectorDelta(fit, position, target, observed) {
   return { x: (dx*m11 - dy*m01) / determinant, y: (dy*m00 - dx*m10) / determinant };
 }
 
-export function registerProjector(cv, board, dark, lit, bitFrames, size) {
+export function registerProjector(cv, board, dark, lit, bitFrames, size, { measureSurface = false } = {}) {
   if (bitFrames.length !== DOT_BITS || bitFrames.some(frame => frame.width !== dark.width || frame.height !== dark.height)) {
     throw new Error("Camera size changed during calibration.");
   }
   const decoded = new Map();
-  for (const dot of detectDots(cv, dark, lit, board.contains)) {
+  const surfaceDots = [];
+  for (const dot of detectDots(cv, dark, lit, measureSurface ? undefined : board.contains)) {
     const scores = bitFrames.map(frame => (patchMean(frame, dot) - dot.off) / dot.contrast);
     if (scores.some(score => Math.abs(score - 0.5) < 0.1)) continue;
     const id = scores.reduce((sum, value, bit) => sum + (value > 0.5 ? 2 ** bit : 0), 0);
     const pattern = projectorDots[id - 1];
-    if (!pattern || decoded.get(id)?.dst.contrast >= dot.contrast) continue;
-    decoded.set(id, { src: { x: pattern.x * size.width, y: pattern.y * size.height }, dst: dot });
+    if (!pattern) continue;
+    const pair = { id, src: { x: pattern.x * size.width, y: pattern.y * size.height }, dst: dot };
+    if (measureSurface) surfaceDots.push(pair);
+    if ((!measureSurface || board.contains(dot)) && !(decoded.get(id)?.dst.contrast >= dot.contrast)) {
+      decoded.set(id, pair);
+    }
   }
   const fit = fitMap(cv, [...decoded.values()], 16, 8, Math.min(size.width, size.height) * 0.18);
   const spread = span(fit.inliers.map(pair => pair.src));
@@ -290,7 +295,28 @@ export function registerProjector(cv, board, dark, lit, bitFrames, size) {
     count: fit.inliers.length,
     cameraToProjector: position => interpolateProjector(fit, position),
     correction: (projector, target, observed) => toProjectorDelta(fit, projector, target, observed),
+    ...(measureSurface && { surface: projectionSurface(surfaceDots, fit, dark, size) }),
   };
+}
+
+function projectionSurface(dots, fit, camera, projector) {
+  const nodes = new Map();
+  for (const { id, src, dst } of dots) {
+    const error = distance(fit.at(src), dst);
+    // Keep only measured points consistent with the calibrated surface.
+    // A tall object or a reflection on the table is not a calibration target.
+    if (error > 12 || (nodes.has(id) && error >= nodes.get(id).error)) continue;
+    nodes.set(id, { error, point: [dst.x / camera.width, dst.y / camera.height, src.x / projector.width, src.y / projector.height] });
+  }
+  const surface = [];
+  for (const { id } of projectorDots) {
+    if (id % DOT_COLUMNS === 0 || id + DOT_COLUMNS > projectorDots.length) continue;
+    const tl = id, tr = id + 1, bl = id + DOT_COLUMNS, br = bl + 1;
+    for (const triangle of [[tl, tr, br], [tl, br, bl]]) {
+      if (triangle.every(index => nodes.has(index))) surface.push(triangle.map(index => nodes.get(index).point));
+    }
+  }
+  return surface;
 }
 
 const START_LINES = [0, 0.25, 0.5, 0.75, 1];

@@ -13,6 +13,8 @@ import { createManagedVision, localVisionOptions } from "./src/server/managed-vi
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
 import { createCalibrationSession } from "./src/server/calibration-session.mjs";
+import { createProjectionObjects, validProjectionSurface } from "./src/server/projection-objects.mjs";
+import { normalizeProjectionObject } from "./src/app/lib/domain/projection-objects.js";
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
 import { isIPv4 } from "node:net";
@@ -95,6 +97,15 @@ const piOutput = createPiOutput({
     ? cameraPairing.issue().token : null,
 });
 const calibration = createCalibrationSession();
+const projectionObjects = createProjectionObjects({
+  file: path.join(ROOT_DIR, "config", "runtime-projection-objects.json"),
+  getRooms: readProjectionObjectRooms,
+  publish(objects) {
+    for (const { role, socket } of liveClients.values()) {
+      if (role === "control" || role === "final-output") sendLiveSocketMessage(socket, { type: "projection-objects", objects });
+    }
+  },
+});
 const GLOBAL_DEFAULTS_PATH = path.join(ROOT_DIR, "config", "global-defaults.json");
 const SPEECH_LANGUAGE_PATH = path.join(ROOT_DIR, "config", "runtime-speech-language.json");
 let speechLanguage = "de";
@@ -1926,6 +1937,7 @@ function applyLiveMutation({
     if (payload.enabled) {
       nextSnapshotPatch = { runtime };
     } else {
+      projectionObjects.disableCamera();
       const fading = new Set();
       for (const animation of runtime.runningAnimations ?? []) {
         if (animation.fadeEnabled !== true || !animation.cameraTriggerOwner || animation.cameraEventLatched) continue;
@@ -1945,6 +1957,7 @@ function applyLiveMutation({
     // so resolveEffectiveCodec reads the new board; restart SSR only if the
     // effective codec actually changed.
     if (nextBoardForCodec && nextBoardForCodec !== prevBoardForCodec) {
+      projectionObjects.changeBoard();
       void persistActiveBoardId(nextBoardForCodec)
         .then(() => maybeRestartSsrForCodec("board-switch"))
         .catch(() => {});
@@ -2566,6 +2579,8 @@ function attachLiveWebSocket(server) {
 
     const requestUrl = new URL(req.url || "/api/live/ws", "http://localhost");
     const role = requestUrl.searchParams.get("role") || "control";
+    const projectionControls = role === "control" &&
+      [`http://${req.headers.host}`, `https://${req.headers.host}`].includes(req.headers.origin);
     const clientId = `live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const calibrationOutput = role === "final-output" && requestUrl.searchParams.get("calibration") === "1";
     liveClients.set(clientId, { socket, role, calibrationOutput, connectedAt: new Date().toISOString() });
@@ -2587,6 +2602,7 @@ function attachLiveWebSocket(server) {
     sendLiveSocketMessage(socket, buildLiveSessionEnvelope("live-hello", {
       clientId,
       role,
+      projectionObjects: projectionObjects.frame(liveSessionState.snapshot.selectedBoard),
       ...(role === "final-output" && { outputRevision: OUTPUT_REVISION }),
       replay: {
         mode: "snapshot-base-version",
@@ -2615,6 +2631,18 @@ function attachLiveWebSocket(server) {
       }
       try {
         const parsed = JSON.parse(frame.text || "{}");
+        if (projectionControls && parsed?.type === "projection-object-drag") {
+          projectionObjects.drag(clientId, liveSessionState.snapshot.selectedBoard, parsed);
+          return true;
+        }
+        if (projectionControls && parsed?.type === "projection-object-camera") {
+          const { boardId, roomId, enabled } = parsed;
+          if (boardId === liveSessionState.snapshot.selectedBoard && typeof roomId === "string" &&
+              typeof enabled === "boolean" && (!enabled || cameraAutomation.status().enabled)) {
+            projectionObjects.follow(boardId, roomId, enabled);
+          }
+          return true;
+        }
         if (parsed?.type === "live-receive-ack") {
           const envelope = isPlainObject(parsed?.mutationEnvelope) ? parsed.mutationEnvelope : null;
           const commitAt = Date.parse(envelope?.serverTimestamp ?? "");
@@ -2715,6 +2743,7 @@ function attachLiveWebSocket(server) {
     });
 
     socket.on("close", () => {
+      projectionObjects.cancelDrag(clientId);
       liveClients.delete(clientId);
       lastBroadcastVersionByClient.delete(clientId);
       logSessionEvent("disconnect", {
@@ -3351,15 +3380,33 @@ function normalizeRoomCatalogEntry(room, index = 0) {
       schema: "tt-beamer.room.v2",
     },
   };
+  const projectionObject = normalizeProjectionObject(room?.meta?.projectionObject);
+  if (projectionObject) normalized.meta.projectionObject = projectionObject;
+  else delete normalized.meta.projectionObject;
 
   if (polygon) {
-    normalized.polygon = polygon.map((point) => [normalizeUnit(point[0]), normalizeUnit(point[1])]);
+    normalized.polygon = polygon.map(point => point.slice(0, 2).map(value => projectionObject
+      ? Math.max(0, Math.min(1, Number(value))) : normalizeUnit(value)));
   } else {
     normalized.x = normalizeUnit(room?.x, 0.5);
     normalized.y = normalizeUnit(room?.y, 0.5);
   }
 
   return normalized;
+}
+
+function readProjectionObjectRooms(boardId) {
+  const safe = sanitizeBoardFileName(boardId);
+  if (!safe) return [];
+  try {
+    const data = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, safe + ".json"), "utf8"));
+    const board = data.board ?? data;
+    if (board.boardId !== boardId) return [];
+    return (board.roomCatalog ?? []).filter(room => room.meta?.projectionObject && isValidRoomPolygon(room.polygon))
+      .map(normalizeRoomCatalogEntry);
+  } catch {
+    return [];
+  }
 }
 
 function normalizeRoomClusterEntry(cluster, roomIds = new Set(), index = 0) {
@@ -5073,6 +5120,8 @@ const server = createServer(async (req, res) => {
         if (applied) {
           await persistBoardProfileToBoardFile(run.boardId, { lastUsedProfileName: AUTO_CALIBRATED_PROFILE })
             .catch(error => console.warn("[auto-calibration] could not remember profile:", error.message));
+          if (validProjectionSurface(request.surface)) projectionObjects.rememberSurface(run.boardId, request.surface);
+          else if (readProjectionObjectRooms(run.boardId).length) projectionObjects.rememberSurface(run.boardId, null);
           sendJson(res, 200, { profileId: AUTO_CALIBRATED_PROFILE });
         } else sendJson(res, 409, { error: "The board or grid changed during calibration. Run it again." });
         return;
@@ -5213,7 +5262,9 @@ const server = createServer(async (req, res) => {
         await acceptCommandMutation({ mutationType: "camera-automation", role: "camera-observer", payload });
       }
       const state = cameraAutomation.status();
-      const ids = new Set([...cameraAutomation.modelIds(liveSessionState.snapshot.selectedBoard), ...managedVision.modelIds]);
+      const boardId = liveSessionState.snapshot.selectedBoard;
+      const ids = new Set([...cameraAutomation.modelIds(boardId), ...managedVision.modelIds,
+        ...projectionObjects.bindings(boardId).map(binding => binding.modelId)]);
       const modelProgress = [...ids].map(id => {
         const report = cameraVision.modelStatus(id);
         return { ...report, id, name: report.name ?? cameraModelPresets.models.find(model => model.id === id)?.name ?? id,
@@ -5273,7 +5324,7 @@ const server = createServer(async (req, res) => {
         const [scope, animationId] = JSON.parse(key);
         activeEventTargets.push({ scope, animationId, roomId: null, ...(abortedJump && { abortedJump }) });
       }
-      sendJson(res, 200, { ...lease, paused, boardId,
+      sendJson(res, 200, { ...lease, paused, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
         frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, startedAnimations: [...startedAnimations] });
       return;
     }
@@ -5406,7 +5457,11 @@ const server = createServer(async (req, res) => {
         let items;
         try { items = await parseJsonBody(req, { maxBytes: 320 * 1024 }); }
         catch { res.writeHead(400).end(); return; }
-        res.writeHead(cameraVision.publishObjects(items)).end();
+        const status = cameraVision.publishObjects(items);
+        res.writeHead(status).end();
+        if (status === 204 && items.modelId && !items.previewOnly && cameraAutomation.status().enabled && !cameraAutomationPaused()) {
+          projectionObjects.observe(liveSessionState.snapshot.selectedBoard, items);
+        }
       }
       return;
     }
@@ -5691,6 +5746,9 @@ const server = createServer(async (req, res) => {
       }
       const allProjection = await loadProjectionProfilesRaw();
       const projectionProfiles = allProjection[boardId] ?? {};
+      if (Array.isArray(board.roomCatalog)) {
+        board.roomCatalog = board.roomCatalog.map(room => projectionObjects.exportRoom(boardId, room));
+      }
 
       const imagePaths = { boardImagePath: null };
       const imageEntries = new Map();

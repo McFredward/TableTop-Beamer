@@ -8,6 +8,7 @@ works without them, but they cover common operator chores.
 - [`projection_mapper.py` — hardware-level cropping with `xrandr`](#projection_mapperpy--hardware-level-cropping-with-xrandr)
 - [`loop_video.sh` — making non-looping videos loop seamlessly](#loop_videosh--making-non-looping-videos-loop-seamlessly)
 - [Board camera](#board-camera)
+- [Movable projection objects](#movable-projection-objects)
 - [Diagnostic endpoints](#diagnostic-endpoints)
 - [Media cache utilities](#media-cache-utilities)
 - [Browser-side diagnostic flags](#browser-side-diagnostic-flags)
@@ -83,6 +84,27 @@ streams if present. Output drops into the same directory as the input by
 default; use the second argument to override.
 
 ---
+
+## Movable projection objects
+
+Open **Projection → Projection objects** and drag the object in the projector
+preview. The output shows its outline while you hold it. Releasing it saves
+the position and removes the outline. **Select for animation** sends the
+object to the usual room animation controls. Both Lockdown boards include
+an Elevator and an **Elevator Light** effect.
+
+To add another object, choose **Movable projection object** when creating a
+room in **Settings → Board** and apply the board changes. The object's shape,
+current manual placement and optional model binding are included in board
+exports. Its polygon uses normalized projector coordinates, including space
+outside the board. Object settings in the positioning dialog let you adjust
+its size and select a model class.
+
+With **Camera Effects** enabled, run **Auto calibrate** with the surrounding
+table visible and choose **Follow camera** for an object with a model binding.
+It moves after two consistent detections within the measured projection area.
+A manual drop turns off following for that object. The currently published
+Nemesis checkpoint still needs elevator training examples.
 
 ## Board camera
 

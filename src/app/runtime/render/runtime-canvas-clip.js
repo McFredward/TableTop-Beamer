@@ -18,11 +18,11 @@
     ctx = dependencies;
   }
 
-  function clipToPolygon(polygon, { evenodd = false } = {}) {
+  function clipToPolygon(polygon, { evenodd = false, context = ctx.canvasCtx } = {}) {
     if (!Array.isArray(polygon) || polygon.length < 3) {
       return false;
     }
-    const c = ctx.canvasCtx;
+    const c = context;
     c.beginPath();
     polygon.forEach(([x, y], index) => {
       if (index === 0) {

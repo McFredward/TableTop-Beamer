@@ -2367,6 +2367,27 @@ window.TT_BEAMER_RUNTIME_ROOM_DISPATCH.init({
 });
 const { startRoomAnimationFromDraft } = window.TT_BEAMER_RUNTIME_ROOM_DISPATCH;
 
+window.TT_BEAMER_PROJECTION_OBJECTS?.init({
+  output: outputRole === OUTPUT_ROLE_FINAL,
+  board: () => getBoard(state.boardId),
+  remap: projectionRemapPoint,
+  send(message) {
+    if (liveSync.socket?.readyState !== WebSocket.OPEN) return false;
+    liveSync.socket.send(JSON.stringify(message));
+    return true;
+  },
+  selectTarget(roomId) {
+    state.selectedRoomId = roomId;
+    state.selectedRoomByBoard[state.boardId] = roomId;
+    applyRoomDraftTargetFromRoomClick(roomId);
+    syncRoomPanelFromSelection();
+  },
+  saveRoom(room, polygon, binding) {
+    room.meta.projectionObject = binding;
+    setRoomPolygonPoints(state.boardId, room.id, polygon);
+    persistBoardProfiles();
+  },
+});
 
 window.TT_BEAMER_RUNTIME_ANIMATION_LIFECYCLE.init({
   state,
@@ -2623,11 +2644,12 @@ window.TT_BEAMER_RUNTIME_DRAW_LOOP.init({
   isOutsideAnimationType: (type, boardId) => isOutsideAnimationType(type, boardId),
   getRoomAnimationDefinitionById: (id, boardId) => getRoomAnimationDefinitionById(id, boardId),
   clipToRoom: (room, boardId) => clipToRoom(room, boardId),
+  clipToPolygon: (polygon, options) => clipToPolygon(polygon, options),
   clipToInsideShip: (boardId) => clipToInsideShip(boardId),
   clipToOutsideShip: (boardId) => clipToOutsideShip(boardId),
   getBoard: (boardId) => getBoard(boardId),
   buildClusterMemberRuntimeViews: (clusterAnimation) => buildClusterMemberRuntimeViews(clusterAnimation),
-  getRoomRenderMetrics: (room, boardId) => getRoomRenderMetrics(room, boardId),
+  getRoomRenderMetrics: (room, boardId, polygon) => getRoomRenderMetrics(room, boardId, polygon),
   // Phase 58-w3.8p — region metrics for inside/outside coded effects.
   getInsideRegionMetrics: (boardId) => getInsideRegionMetrics(boardId),
   getOutsideRegionMetrics: (boardId) => getOutsideRegionMetrics(boardId),

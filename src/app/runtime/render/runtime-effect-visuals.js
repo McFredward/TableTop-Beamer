@@ -2232,8 +2232,8 @@
   }
 
   function drawEffectVisual(type, age, intensity, room, roomMetrics = null, options = {}) {
-    const canvas = ctx.canvas;
-    const c = ctx.canvasCtx;
+    const c = options.canvasContext ?? ctx.canvasCtx;
+    const canvas = options.canvasContext?.canvas ?? ctx.canvas;
     const w = canvas.width;
     const h = canvas.height;
     const roomCenter = room ? ctx.getRoomLabelPosition(room, ctx.state.boardId) : { x: 0.5, y: 0.5 };

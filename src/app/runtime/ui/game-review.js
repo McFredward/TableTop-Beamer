@@ -141,6 +141,7 @@ export function createGameReview() {
       native: createGameObserver(layout), trained: createGameObserver({ ...layout, slots: [] }),
       fire: createFireTracker(), fireEffect: layout.effects.fire,
       bindings: createAnimationCameraBindings(board, registration, frame.width, frame.height),
+      objectBindings: board.roomCatalog.flatMap(room => room.meta?.projectionObject?.camera ?? []),
       overlays: new Map(),
       knownClasses: new Set(),
       checkedModels: new Map(),
@@ -203,12 +204,19 @@ export function createGameReview() {
 
   async function readModels(generation, signal) {
     const current = setup;
-    const modelIds = current.bindings.modelIds.length ? current.bindings.modelIds : [undefined];
+    const ids = new Set([...current.bindings.modelIds, ...current.objectBindings.map(binding => binding.modelId)]);
+    const modelIds = ids.size ? [...ids] : [undefined];
     return Promise.all(modelIds.map(async modelId => {
       if (!current.overlays.has(modelId)) current.overlays.set(modelId, createGameDetectionOverlay());
       const feed = await readBoardObjects(signal, modelId).catch(() => null);
       const model = feed?.frameId.split("-")[1] === generation ? feed : null;
       const filtered = model && filterCameraObjects(model, current);
+      if (filtered && current.objectBindings.length) {
+        const instances = new Set(filtered.objects.map(item => item.box));
+        const bindings = current.objectBindings.filter(binding => binding.modelId === model.modelId);
+        filtered.objects.push(...model.objects.filter(item => !instances.has(item.box) &&
+          bindings.some(binding => binding.className === item.kind && item.confidence >= binding.minConfidence)));
+      }
       return { modelId, model, overlay: current.overlays.get(modelId)(filtered) };
     }));
   }

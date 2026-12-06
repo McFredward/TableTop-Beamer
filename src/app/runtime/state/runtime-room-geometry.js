@@ -152,9 +152,8 @@
     ));
   }
 
-  function getRoomRenderMetrics(room, boardId) {
+  function getRoomRenderMetrics(room, boardId, polygon = getRoomPolygonPixels(room, ctx.canvas.width, ctx.canvas.height, boardId)) {
     const canvas = ctx.canvas;
-    const polygon = getRoomPolygonPixels(room, canvas.width, canvas.height, boardId);
     if (polygon.length === 0) {
       return {
         polygon,

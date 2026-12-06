@@ -1144,6 +1144,13 @@
         }
         try {
           const payload = JSON.parse(event.data);
+          if (payload?.type === "projection-objects") {
+            window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.objects);
+            return;
+          }
+          if (payload?.type === "live-hello") {
+            window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.projectionObjects);
+          }
           if (payload?.type === "speech-language-update" || payload?.type === "live-hello") {
             window.TT_BEAMER_SPEECH_LANGUAGE?.apply(payload.speechLanguage);
           }

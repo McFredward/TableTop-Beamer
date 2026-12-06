@@ -155,7 +155,20 @@ export async function runCameraAutomation() {
         targets: { boardId: lease.boardId, modelIds } };
     }
     if (!selection.targets.modelIds.length && !selection.trackBindings.length && !selection.readsEventTracks) {
-      phase = "bindings";
+      const objectBindings = lease.projectionObjectBindings ?? [];
+      if (!objectBindings.length) {
+        phase = "bindings";
+      } else if (!lease.frameId) {
+        phase = "camera";
+      } else {
+        const generation = lease.frameId.split("-")[1];
+        const feeds = new Map(await Promise.all([...new Set(objectBindings.map(binding => binding.modelId))]
+          .map(async id => [id, await readBoardObjects(signal, id).catch(() => null)])));
+        phase = objectBindings.every(binding => {
+          const reading = feeds.get(binding.modelId);
+          return reading?.frameId.split("-")[1] === generation && reading.classes.includes(binding.className);
+        }) ? "active" : "model";
+      }
       return;
     }
     if (!lease.frameId) { phase = "camera"; return; }

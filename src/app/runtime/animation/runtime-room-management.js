@@ -40,8 +40,9 @@
     const options = [
       { value: "hexagon", label: "Hexagon (starter template)" },
       { value: "free", label: "Free triangle (starter template)" },
+      { value: "projection-object", label: "Movable projection object" },
       { value: "template-play-area", label: "Create room from existing polygon: Play Area" },
-      ...effectiveBoard.rooms.map((room) => ({
+      ...effectiveBoard.rooms.filter(room => !room.meta?.projectionObject).map((room) => ({
         value: `template-room:${room.id}`,
         label: `Create room from existing polygon: ${room.name ?? room.label ?? room.id}`,
       })),
@@ -485,14 +486,17 @@
     const selectedRoom = ctx.getSelectedRoom() ?? board.rooms[0] ?? null;
     const selectedCenter = selectedRoom ? ctx.getRawRoomCenter(selectedRoom) : { x: 0.5, y: 0.5 };
     const createMode = ctx.roomCreateShapeSelect?.value ?? "hexagon";
+    const projectionObject = createMode === "projection-object";
     const spawnShape = createMode === "free" ? "free" : createMode === "hexagon" ? "hexagon" : "template";
-    const fallbackName = `Room ${board.rooms.length + 1}`;
+    const fallbackName = projectionObject ? "Projection object" : `Room ${board.rooms.length + 1}`;
     const name = ctx.normalizeRoomName(ctx.roomNameInput?.value, fallbackName);
     let templateLabel = null;
     let polygon = null;
     let copiedGeometry = null;
     let copiedTransform = null;
-    if (createMode === "template-play-area") {
+    if (projectionObject) {
+      polygon = [[0.45, 0.45], [0.55, 0.45], [0.55, 0.55], [0.45, 0.55]];
+    } else if (createMode === "template-play-area") {
       templateLabel = "Play Area";
       polygon = ctx.getShipPolygonPoints(state.boardId).map((point) => ctx.normalizeRoomPoint(point));
     } else if (createMode.startsWith("template-room:")) {
@@ -538,6 +542,7 @@
       meta: {
         schema: "tt-beamer.room.v2",
         spawnShape,
+        ...(projectionObject && { projectionObject: {} }),
         templateSource:
           createMode === "template-play-area"
             ? "play-area"
@@ -563,7 +568,8 @@
     ctx.renderRoomOverlay();
     syncRoomManagementPanel(
       persisted
-        ? `Room management: ${name} created (${templateLabel ? `template copy from ${templateLabel}` : spawnShape === "hexagon" ? "hexagon starter" : "free starter"})`
+        ? projectionObject ? `Apply changes, then place ${name} under Projection › Projection objects.`
+          : `Room management: ${name} created (${templateLabel ? `template copy from ${templateLabel}` : spawnShape === "hexagon" ? "hexagon starter" : "free starter"})`
         : `Room management: ${name} created (persistence failed)`,
     );
   }

@@ -14,6 +14,8 @@
 // throttled list re-render is a pure presentation concern.
 (() => {
   let ctx = null;
+  let objectCanvas;
+  let paintedObjects = false;
   let lastListRenderAt = 0;
   let frameIntervalMs = 0;
   let nextRenderAt = 0;
@@ -113,8 +115,7 @@
     };
   }
 
-  function drawRoomComposition(animation, age, room, roomMetrics, fadeMul = 1) {
-    const c = ctx.canvasCtx;
+  function drawRoomComposition(animation, age, room, roomMetrics, fadeMul = 1, c = ctx.canvasCtx) {
     const qualityScale = ctx.getRuntimeQualityScale();
     const assetType = ctx.normalizeRoomAssetType(animation.roomAssetType);
     const assetRef = ctx.normalizeRoomAssetRefForType(assetType, animation.roomAssetRef, "");
@@ -504,6 +505,7 @@
       room,
       roomMetrics,
       {
+        canvasContext: c,
         densityFactor: qualityScale,
         // Phase 58-w3.9h: global fade multiplier folded into the coded
         // effect's opacity (city-workers composes via its overall knob).
@@ -1097,6 +1099,25 @@
     return !isPhaseMachineInstance;
   }
 
+  function roomPaintTarget(room, boardId) {
+    if (!room.meta?.projectionObject) {
+      return { context: ctx.canvasCtx, metrics: ctx.getRoomRenderMetrics(room, boardId) };
+    }
+    if (ctx.getOutputRole() !== ctx.OUTPUT_ROLE_FINAL) return null;
+    if (!objectCanvas) {
+      objectCanvas = document.createElement("canvas");
+      objectCanvas.id = "projection-object-effects";
+      objectCanvas.setAttribute("aria-hidden", "true");
+      document.body.append(objectCanvas);
+    }
+    if (objectCanvas.width !== window.innerWidth) objectCanvas.width = window.innerWidth;
+    if (objectCanvas.height !== window.innerHeight) objectCanvas.height = window.innerHeight;
+    paintedObjects = true;
+    const polygon = window.TT_BEAMER_PROJECTION_OBJECTS?.getPolygon(boardId, room) ?? room.polygon;
+    const pixels = polygon.map(([x, y]) => [x * objectCanvas.width, y * objectCanvas.height]);
+    return { context: objectCanvas.getContext("2d"), metrics: ctx.getRoomRenderMetrics(room, boardId, pixels), pixels };
+  }
+
   function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
@@ -1128,10 +1149,12 @@
         // shouldSkipNotYetStartedAnimation); a negative age must render
         // as age 0 (the frozen boundary frame), not skip or extrapolate.
         const age = Math.max(0, ((now - Number(memberAnimation.startedAt)) / 1000) * state.animationSpeed * runtimeSpeed);
-        const roomMetrics = ctx.getRoomRenderMetrics(room, animation.boardId);
+        const target = roomPaintTarget(room, animation.boardId);
+        if (!target) continue;
+        const { context: c, metrics: roomMetrics, pixels } = target;
         c.save();
         try {
-          const clipped = ctx.clipToRoom(room, animation.boardId);
+          const clipped = pixels ? ctx.clipToPolygon(pixels, { context: c }) : ctx.clipToRoom(room, animation.boardId);
           if (!clipped) {
             continue;
           }
@@ -1145,7 +1168,7 @@
           }
           const memberFadeMul = window.TT_BEAMER_RUNTIME_ANIMATION_FADE
             .computeFadeMultiplier(memberAnimation, now);
-          drawRoomComposition(memberAnimation, age, room, roomMetrics, memberFadeMul * memberLevel);
+          drawRoomComposition(memberAnimation, age, room, roomMetrics, memberFadeMul * memberLevel, c);
         } finally {
           c.restore();
         }
@@ -1174,10 +1197,12 @@
       if (!room) {
         return;
       }
-      const roomMetrics = ctx.getRoomRenderMetrics(room, animation.boardId);
+      const target = roomPaintTarget(room, animation.boardId);
+      if (!target) return;
+      const { context: c, metrics: roomMetrics, pixels } = target;
       c.save();
       try {
-        const clipped = ctx.clipToRoom(room, animation.boardId);
+        const clipped = pixels ? ctx.clipToPolygon(pixels, { context: c }) : ctx.clipToRoom(room, animation.boardId);
         if (!clipped) {
           return;
         }
@@ -1196,7 +1221,7 @@
         const roomFadeMul = window.TT_BEAMER_RUNTIME_ANIMATION_FADE
           .computeFadeMultiplier(animation, now);
         const replacement = state.runtimePerf.roomAnimationReplacements?.get(`${concurrencyKey}::${animation.type}`) ?? 0;
-        if (replacement < 1) drawRoomComposition(animation, age, room, roomMetrics, roomFadeMul * (1 - replacement) * lightLevel);
+        if (replacement < 1) drawRoomComposition(animation, age, room, roomMetrics, roomFadeMul * (1 - replacement) * lightLevel, c);
       } finally {
         c.restore();
       }
@@ -1571,6 +1596,8 @@
       tickLoadingOverlay();
 
       c.clearRect(0, 0, canvas.width, canvas.height);
+      paintedObjects = false;
+      if (objectCanvas) objectCanvas.getContext("2d").clearRect(0, 0, objectCanvas.width, objectCanvas.height);
       pruneFinishedAnimations(now);
       // Pause the render pipeline while a touch gesture or polygon drag is
       // active. Recovers 20–40 ms / frame on mobile and removes drag lag.
@@ -1700,6 +1727,10 @@
       }
       ctx.recordRuntimeFrameCost(performance.now() - frameStart);
     } finally {
+      if (objectCanvas && !paintedObjects) {
+        objectCanvas.remove();
+        objectCanvas = null;
+      }
       requestAnimationFrame(draw);
     }
   }

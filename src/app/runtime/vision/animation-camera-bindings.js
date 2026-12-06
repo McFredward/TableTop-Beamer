@@ -102,7 +102,7 @@ export function registeredAnimationZones(board, registration, width, height) {
     const point = registration.at({ x, y });
     return { x: point.x / width, y: point.y / height };
   };
-  const rooms = board.roomCatalog.filter(room => room.polygon?.length >= 3).map(room => ({
+  const rooms = board.roomCatalog.filter(room => room.polygon?.length >= 3 && !room.meta?.projectionObject).map(room => ({
     id: room.id, name: room.name, polygon: room.polygon.map(at),
     corridor: /^(?:\d{3}-\d{3}(?:-\d+)?|TC(?:-\d+)?)$/.test(room.name),
   }));

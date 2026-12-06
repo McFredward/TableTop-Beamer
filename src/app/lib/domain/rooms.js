@@ -58,6 +58,7 @@
         schema: ROOM_SCHEMA,
         spawnShape: room?.meta?.spawnShape || (room?.points ? "custom" : "hexagon"),
         templateSource: room?.meta?.templateSource ? String(room.meta.templateSource) : null,
+        ...(room?.meta?.projectionObject && { projectionObject: room.meta.projectionObject }),
       },
     };
   }
@@ -105,6 +106,7 @@
         schema: ROOM_SCHEMA,
         spawnShape: room?.meta?.spawnShape || "custom",
         templateSource: room?.meta?.templateSource ? String(room.meta.templateSource) : null,
+        ...(room?.meta?.projectionObject && { projectionObject: room.meta.projectionObject }),
       },
     };
   }

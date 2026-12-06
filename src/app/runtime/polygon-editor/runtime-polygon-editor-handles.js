@@ -237,7 +237,7 @@
     }
     ctx.setActivePolygonRoomId(state.boardId, roomId);
     const room = ctx.getBoard().rooms.find((entry) => entry.id === roomId);
-    if (!room) {
+    if (!room || room.meta?.projectionObject) {
       return;
     }
     const points = ctx.getRoomPoints(room, state.boardId);

@@ -323,3 +323,70 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
 @media (max-width: 920px) and (orientation: landscape) {
   .dir-obsidian .dashboard { padding-bottom: 12px; }
 }
+
+.projection-objects {
+  width: min(840px, 96vw);
+}
+.projection-object-tools {
+  display: flex;
+  gap: .65rem;
+  align-items: end;
+  flex-wrap: wrap;
+  margin-block: .65rem;
+}
+.projection-object-tools label:not([hidden]) {
+  display: grid;
+  gap: .25rem;
+  font-size: .82rem;
+}
+.projection-object-tools select,
+.projection-object-tools input[type="number"] {
+  min-width: 7rem;
+  max-width: 16rem;
+}
+#projection-object-layout {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #101318;
+  border: 1px solid #536478;
+  border-radius: .45rem;
+  touch-action: none;
+}
+.projection-object-board {
+  fill: #293846;
+  stroke: #687889;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.projection-object-shapes polygon {
+  fill: #21564c;
+  stroke: #93e8c9;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+  cursor: grab;
+}
+.projection-object-shapes polygon.selected {
+  fill: #38796b;
+  stroke: #d6fff1;
+}
+#projection-object-effects,
+#projection-object-output-outline {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 20;
+}
+#projection-object-output-outline {
+  z-index: 21;
+}
+#projection-object-output-outline polygon {
+  fill: none;
+  stroke: white;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
