@@ -3385,8 +3385,9 @@ function normalizeRoomCatalogEntry(room, index = 0) {
   else delete normalized.meta.projectionObject;
 
   if (polygon) {
+    const [min, max] = projectionObject?.space === "board" ? [-0.5, 1.5] : [0, 1];
     normalized.polygon = polygon.map(point => point.slice(0, 2).map(value => projectionObject
-      ? Math.max(0, Math.min(1, Number(value))) : normalizeUnit(value)));
+      ? Math.max(min, Math.min(max, Number(value))) : normalizeUnit(value)));
   } else {
     normalized.x = normalizeUnit(room?.x, 0.5);
     normalized.y = normalizeUnit(room?.y, 0.5);

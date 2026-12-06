@@ -324,8 +324,28 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
   .dir-obsidian .dashboard { padding-bottom: 12px; }
 }
 
-.projection-objects {
-  width: min(840px, 96vw);
+.projection-area:has(.has-projection-margin) {
+  container-type: size;
+}
+body:not([data-output-role="final-output"]) .projection-area .stage.has-projection-margin {
+  --projection-extent-x: calc(1 + var(--projection-margin-left) + var(--projection-margin-right));
+  --projection-extent-y: calc(1 + var(--projection-margin-top) + var(--projection-margin-bottom));
+  --projection-board-width: min(calc((100cqw - 1rem) / var(--projection-extent-x)),
+    calc((100cqh - 2.5rem) * var(--board-aspect-num) / var(--projection-extent-y)), 1280px);
+  width: var(--projection-board-width);
+  max-width: min(100%, var(--projection-board-width));
+  margin-inline: calc(var(--projection-board-width) * var(--projection-margin-left))
+    calc(var(--projection-board-width) * var(--projection-margin-right));
+  margin-block: calc(var(--projection-board-width) * var(--projection-margin-top) / var(--board-aspect-num))
+    calc(var(--projection-board-width) * var(--projection-margin-bottom) / var(--board-aspect-num));
+}
+.stage.has-projection-objects {
+  contain: none;
+  overflow: visible;
+}
+.stage.has-projection-objects > #board-image,
+.stage.has-projection-objects > #fx-canvas {
+  border-radius: inherit;
 }
 .projection-object-tools {
   display: flex;
@@ -334,42 +354,92 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
   flex-wrap: wrap;
   margin-block: .65rem;
 }
-.projection-object-tools label:not([hidden]) {
+.projection-object-tools label:not([hidden]),
+.projection-object-dock-controls > label {
   display: grid;
   gap: .25rem;
   font-size: .82rem;
 }
-.projection-object-tools select,
 .projection-object-tools input[type="number"] {
-  min-width: 7rem;
-  max-width: 16rem;
+  width: 5rem;
+}
+.projection-object-tools input[type="file"] {
+  max-width: 100%;
+}
+.projection-object-dock-controls {
+  min-width: 0;
+  margin-block: .6rem;
 }
 #projection-object-layout {
-  display: block;
+  position: absolute;
+  inset: 0;
   width: 100%;
-  aspect-ratio: 16 / 9;
-  background: #101318;
-  border: 1px solid #536478;
-  border-radius: .45rem;
-  touch-action: none;
-}
-.projection-object-board {
-  fill: #293846;
-  stroke: #687889;
-  stroke-width: 1.5px;
-  vector-effect: non-scaling-stroke;
+  height: 100%;
+  overflow: visible;
   pointer-events: none;
+  touch-action: none;
+  z-index: 3;
 }
-.projection-object-shapes polygon {
+.projection-object-tile > polygon {
   fill: #21564c;
   stroke: #93e8c9;
   stroke-width: 1.5px;
   vector-effect: non-scaling-stroke;
+  pointer-events: all;
   cursor: grab;
 }
-.projection-object-shapes polygon.selected {
-  fill: #38796b;
-  stroke: #d6fff1;
+.projection-object-tile.has-artwork > polygon {
+  fill: transparent;
+  stroke: rgba(165, 211, 199, .5);
+}
+.projection-object-tile.selected > polygon,
+.projection-object-tile:hover > polygon,
+.projection-object-tile:focus-visible > polygon {
+  stroke: #b6fbe5;
+  stroke-width: 2px;
+}
+.projection-object-tile.snapping > polygon {
+  stroke: #82f6c6;
+  stroke-width: 3px;
+}
+#projection-object-layout.is-dragging .projection-object-tile > polygon { cursor: grabbing; }
+.projection-object-tile text,
+.projection-dock text {
+  text-anchor: middle;
+  dominant-baseline: middle;
+  font: 600 19px var(--rd-font-body, sans-serif);
+  fill: #dcfff3;
+  stroke: #15252c;
+  stroke-width: 3px;
+  paint-order: stroke;
+}
+.projection-dock ellipse {
+  fill: rgba(117, 204, 184, .14);
+  stroke: #99c5bb;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 4 3;
+}
+.projection-dock.ready ellipse {
+  fill: rgba(110, 229, 186, .35);
+  stroke: #b6fbe5;
+  stroke-width: 2.5px;
+  stroke-dasharray: none;
+}
+.projection-object-feedback {
+  position: absolute;
+  bottom: .45rem;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  border: 1px solid #6bbaaa;
+  border-radius: 999px;
+  padding: .3rem .7rem;
+  background: #162d2c;
+  color: #dafff5;
+  font: 600 .82rem var(--rd-font-body, sans-serif);
+  pointer-events: none;
+  z-index: 7;
 }
 #projection-object-effects,
 #projection-object-output-outline {

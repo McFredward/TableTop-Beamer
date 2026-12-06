@@ -101,7 +101,13 @@
              readback that was the dominant per-frame cost on RPi. -->
         <canvas id="fx-gl-canvas" aria-hidden="true"></canvas>
         <svg id="room-overlay" class="room-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+        <svg id="projection-object-layout" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden>
+          <title>Movable projection objects</title>
+          <g class="projection-object-docks"></g>
+          <g class="projection-object-shapes"></g>
+        </svg>
       </div>
+      <p id="projection-object-feedback" class="projection-object-feedback" role="status" hidden></p>
       <!-- Phase 23 W2 v6: cluster rail moved OUT of #stage entirely.
            position:fixed + JS-driven sync to the stage's bounding
            rect side-steps the parent overflow / stacking-context
@@ -223,8 +229,6 @@
             aria-haspopup="dialog" hidden>Auto calibrate</button>
           <button id="pi-output-open" class="rd-btn rd-btn-ghost" type="button"
             aria-haspopup="dialog" hidden>Pi output</button>
-          <button id="projection-objects-open" class="rd-btn rd-btn-ghost" type="button"
-            aria-haspopup="dialog" hidden>Projection objects</button>
         </div>
         <div id="dashboard-audio-tools" class="dashboard-tool-panel dashboard-audio-tools" hidden>
           <label class="speech-language-control">
@@ -316,6 +320,36 @@
         </label>
 
         <button id="start-room-animation" type="button">Start room animation</button>
+        <details id="projection-object-settings" hidden>
+          <summary>Projection object settings</summary>
+          <div class="projection-object-tools">
+            <label>Width (%) <input id="projection-object-width" type="number" min="1" max="100" step="any" /></label>
+            <label>Height (%) <input id="projection-object-height" type="number" min="1" max="100" step="any" /></label>
+            <label>Artwork <input id="projection-object-image" type="file" accept="image/png,image/jpeg,image/webp" /></label>
+            <button id="projection-object-clear-image" class="rd-btn rd-btn-ghost" type="button">Clear artwork</button>
+            <label>Model <select id="projection-object-model"></select></label>
+            <label>Object class <select id="projection-object-class"></select></label>
+            <label id="projection-object-camera-option" hidden>
+              <input id="projection-object-camera" type="checkbox" /> Follow camera
+            </label>
+          </div>
+          <fieldset class="projection-object-dock-controls">
+            <legend>Snap points</legend>
+            <label>Point <select id="projection-object-dock"></select></label>
+            <button id="projection-object-add-dock" class="rd-btn rd-btn-ghost" type="button">Add at object position</button>
+            <button id="projection-object-remove-dock" class="rd-btn rd-btn-ghost" type="button">Remove point</button>
+            <div class="projection-object-tools">
+              <label>Label <input id="projection-object-dock-label" maxlength="48" type="text" /></label>
+              <label>X (%) <input id="projection-object-dock-x" min="-50" max="150" step="any" type="number" /></label>
+              <label>Y (%) <input id="projection-object-dock-y" min="-50" max="150" step="any" type="number" /></label>
+              <label>Radius X (%) <input id="projection-object-dock-rx" min="0.5" max="25" step="any" type="number" /></label>
+              <label>Radius Y (%) <input id="projection-object-dock-ry" min="0.5" max="25" step="any" type="number" /></label>
+              <label>Start at <select id="projection-object-default-dock"></select></label>
+            </div>
+          </fieldset>
+          <button id="projection-object-save" class="rd-btn rd-btn-primary" type="button">Keep object edits</button>
+          <p id="projection-object-status" class="status-line" role="status"></p>
+        </details>
         <label class="inline-checkbox">
           <input id="dashboard-default-animation" type="checkbox" />
           Auto-start animation
@@ -1157,35 +1191,6 @@
     </div>
   </dialog>
   <script type="module" src="/src/app/runtime/ui/camera-preview.js"></script>
-  <dialog id="projection-objects" class="camera-preview projection-objects" aria-labelledby="projection-objects-title">
-    <header class="camera-preview-header">
-      <h2 id="projection-objects-title">Projection objects</h2>
-      <form method="dialog"><button class="rd-btn rd-btn-ghost" type="submit">Close</button></form>
-    </header>
-    <div class="projection-object-tools">
-      <label>Object <select id="projection-object-select"></select></label>
-      <label id="projection-object-camera-option" hidden>
-        <input id="projection-object-camera" type="checkbox" /> Follow camera
-      </label>
-      <button id="projection-object-target" class="rd-btn rd-btn-ghost" type="button">Select for animation</button>
-    </div>
-    <svg id="projection-object-layout" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-labelledby="projection-object-layout-title">
-      <title id="projection-object-layout-title">Projector image. Drag an object to position it on the table.</title>
-      <polygon class="projection-object-board" />
-      <g class="projection-object-shapes"></g>
-    </svg>
-    <p id="projection-object-status" class="camera-preview-status" role="status"></p>
-    <details id="projection-object-settings">
-      <summary>Object settings</summary>
-      <div class="projection-object-tools">
-        <label>Width (% of output) <input id="projection-object-width" type="number" min="1" max="100" step="0.5" /></label>
-        <label>Height (% of output) <input id="projection-object-height" type="number" min="1" max="100" step="0.5" /></label>
-        <label>Model <select id="projection-object-model"></select></label>
-        <label>Object class <select id="projection-object-class"></select></label>
-        <button id="projection-object-save" class="rd-btn rd-btn-primary" type="button">Keep object edits</button>
-      </div>
-    </details>
-  </dialog>
   <script type="module" src="/src/app/runtime/ui/projection-objects.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-automation.js"></script>
   <script type="module" src="/src/app/runtime/ui/pi-output.js"></script>

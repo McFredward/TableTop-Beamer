@@ -1,22 +1,46 @@
-import { clampProjectionObjectCenter, normalizeProjectionObject, placeProjectionObject, projectionObjectBounds }
-  from "../../lib/domain/projection-objects.js";
+import { boardPointAtProjection, clampProjectionObjectCenter, normalizeProjectionObject, placeProjectionObject,
+  projectionObjectBounds, projectionObjectDock, snapProjectionObject } from "../../lib/domain/projection-objects.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
 const frames = new Map();
-let controls;
-let outputOutline;
-
 const points = polygon => polygon.map(([x, y]) => `${1000 * x},${1000 * y}`).join(" ");
 const objectRooms = board => board?.rooms?.filter(room => room.meta?.projectionObject && room.polygon?.length >= 3) ?? [];
-function centerFor(boardId, room) {
-  const centers = frames.get(boardId)?.centers;
-  return centers && Object.hasOwn(centers, room.id) ? centers[room.id] : projectionObjectBounds(room.polygon).center;
+let controls;
+let outputOutline;
+let mapToProjector = (x, y) => ({ x, y });
+const project = ([x, y]) => {
+  const point = mapToProjector(x, y);
+  return [point.x, point.y];
+};
+const unproject = point => boardPointAtProjection(mapToProjector, point);
+
+function svgElement(name, attributes = {}) {
+  const node = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  return node;
+}
+
+function savedPlacement(boardId, room) {
+  const frame = frames.get(boardId);
+  const object = room.meta.projectionObject;
+  const center = frame?.centers && Object.hasOwn(frame.centers, room.id) ? frame.centers[room.id] : null;
+  if (object.space !== "board") return { center: center ?? projectionObjectBounds(room.polygon).center };
+  if (center && frame.tracked.includes(room.id)) return { center: unproject(center) };
+  const saved = frame?.boardPlacements && Object.hasOwn(frame.boardPlacements, room.id)
+    ? frame.boardPlacements[room.id] : object.placement;
+  const dock = projectionObjectDock(room, saved ? saved.dockId : object.defaultDock);
+  return dock ? { center: dock.at, dockId: dock.id } : saved ?? { center: projectionObjectBounds(room.polygon).center };
+}
+
+function getPlacement(boardId, room) {
+  const drag = frames.get(boardId)?.drag;
+  return drag?.roomId === room.id ? drag : savedPlacement(boardId, room);
 }
 
 function getPolygon(boardId, room) {
-  const drag = frames.get(boardId)?.drag;
-  return placeProjectionObject(room.polygon, drag?.roomId === room.id ? drag.center : centerFor(boardId, room));
+  const { space } = room.meta.projectionObject;
+  const polygon = placeProjectionObject(room.polygon, getPlacement(boardId, room).center, space);
+  return space === "board" ? polygon.map(project) : polygon;
 }
 
 function showOutputOutline(board) {
@@ -28,206 +52,395 @@ function showOutputOutline(board) {
     return;
   }
   if (!outputOutline) {
-    outputOutline = document.createElementNS(SVG_NS, "svg");
-    outputOutline.id = "projection-object-output-outline";
-    outputOutline.setAttribute("viewBox", "0 0 1000 1000");
-    outputOutline.setAttribute("preserveAspectRatio", "none");
-    outputOutline.setAttribute("aria-hidden", "true");
-    outputOutline.append(document.createElementNS(SVG_NS, "polygon"));
+    outputOutline = svgElement("svg", {
+      id: "projection-object-output-outline", viewBox: "0 0 1000 1000", preserveAspectRatio: "none", "aria-hidden": "true",
+    });
+    outputOutline.append(svgElement("polygon"));
     document.body.append(outputOutline);
   }
-  outputOutline.firstElementChild.setAttribute("points", points(placeProjectionObject(room.polygon, drag.center)));
+  outputOutline.firstElementChild.setAttribute("points", points(getPolygon(board.id, room)));
 }
 
-function init({ output, board, remap, send, selectTarget, saveRoom }) {
+function init({ output, board, active, selectedId, remap, send, selectTarget, saveRoom }) {
+  mapToProjector = remap;
   if (output) {
     controls = () => showOutputOutline(board());
     return;
   }
+
   const byId = id => document.getElementById(id);
-  const openButton = byId("projection-objects-open");
-  const dialog = byId("projection-objects");
   const svg = byId("projection-object-layout");
-  const roomSelect = byId("projection-object-select");
+  const stage = svg.parentElement;
+  const shapes = svg.querySelector(".projection-object-shapes");
+  const docksLayer = svg.querySelector(".projection-object-docks");
+  const feedback = byId("projection-object-feedback");
+  const settings = byId("projection-object-settings");
   const camera = byId("projection-object-camera");
   const cameraOption = byId("projection-object-camera-option");
-  const target = byId("projection-object-target");
   const status = byId("projection-object-status");
   const modelSelect = byId("projection-object-model");
   const classSelect = byId("projection-object-class");
-  const width = byId("projection-object-width");
-  const height = byId("projection-object-height");
-  const settings = byId("projection-object-settings");
-  const saveButton = byId("projection-object-save");
-  const shapes = svg.querySelector(".projection-object-shapes");
+  const size = [byId("projection-object-width"), byId("projection-object-height")];
+  const imageInput = byId("projection-object-image");
+  const dockSelect = byId("projection-object-dock");
+  const defaultDock = byId("projection-object-default-dock");
+  const dockLabel = byId("projection-object-dock-label");
+  const dockAt = [byId("projection-object-dock-x"), byId("projection-object-dock-y")];
+  const dockRadius = [byId("projection-object-dock-rx"), byId("projection-object-dock-ry")];
+  const cameraSwitch = byId("camera-automation-switch");
+
   let drag;
-  let models = [];
   let keepDrag;
   let pendingMove;
-  let selectedBoard;
+  let feedbackTimer;
+  let signature;
+  let definitions = [];
+  let tileNumber = 0;
+  const tiles = new Map();
+  let editorRoom;
+  let editorBoard;
+  let draft;
+  let models;
+  const selectedRoom = () => objectRooms(board()).find(room => room.id === selectedId());
 
-  const selectedRoom = () => objectRooms(board()).find(room => room.id === roomSelect.value);
-  const cameraEnabled = () => byId("camera-automation-switch").getAttribute("aria-checked") === "true";
+  function showFeedback(message, transient = false) {
+    clearTimeout(feedbackTimer);
+    if (feedback.textContent !== message) feedback.textContent = message;
+    feedback.hidden = !message;
+    if (transient) feedbackTimer = setTimeout(() => { feedback.hidden = true; }, 2500);
+  }
 
-  function cameraSelectors(binding = null) {
-    const list = [...models];
-    if (binding && !list.some(model => model.id === binding.modelId)) {
-      list.push({ id: binding.modelId, name: binding.modelId, classes: [binding.className] });
-    }
+  function showClasses(value) {
+    const classes = new Set((models ?? []).find(model => model.id === modelSelect.value)?.classes ?? []);
+    if (value) classes.add(value);
+    classSelect.replaceChildren(new Option("Select class", ""), ...[...classes].sort().map(kind => new Option(kind, kind)));
+    classSelect.value = value ?? "";
+    classSelect.disabled = !modelSelect.value;
+  }
+
+  function showModels(binding) {
+    const list = [...(models ?? [])];
+    if (binding && !list.some(model => model.id === binding.modelId)) list.push({ id: binding.modelId, name: binding.modelId });
     modelSelect.replaceChildren(new Option("None", ""), ...list.map(model => new Option(model.name, model.id)));
     modelSelect.value = binding?.modelId ?? "";
     showClasses(binding?.className);
   }
 
-  function showClasses(selected) {
-    const classes = new Set(models.find(model => model.id === modelSelect.value)?.classes ?? []);
-    if (selected) classes.add(selected);
-    classSelect.replaceChildren(new Option("Select class", ""), ...[...classes].sort().map(kind => new Option(kind, kind)));
-    classSelect.value = selected ?? "";
-    classSelect.disabled = !modelSelect.value;
+  function showDockFields() {
+    const dock = draft?.docks.find(point => point.id === dockSelect.value);
+    dockLabel.value = dock?.label ?? "";
+    [...dockAt, ...dockRadius].forEach((input, i) => {
+      input.disabled = !dock;
+      input.value = dock ? Number((100 * [...dock.at, ...dock.radius][i]).toFixed(3)) : "";
+    });
+    for (const input of dockAt) {
+      input.min = draft?.space === "board" ? -50 : 0;
+      input.max = draft?.space === "board" ? 150 : 100;
+    }
+    dockLabel.disabled = !dock;
+    byId("projection-object-remove-dock").disabled = !dock;
   }
 
-  function showSettings() {
-    const room = selectedRoom();
+  function showDocks(id = dockSelect.value) {
+    const options = () => draft.docks.map(dock => new Option(dock.label, dock.id));
+    dockSelect.replaceChildren(...options());
+    if (draft.docks.some(dock => dock.id === id)) dockSelect.value = id;
+    defaultDock.replaceChildren(new Option("Object position", ""), ...options());
+    defaultDock.value = draft.defaultDock ?? "";
+    showDockFields();
+  }
+
+  function saveDockFields() {
+    const dock = draft?.docks.find(point => point.id === dockSelect.value);
+    if (!dock) return true;
+    if ([...dockAt, ...dockRadius].some(input => !input.reportValidity() || !Number.isFinite(input.valueAsNumber))) return false;
+    dock.label = dockLabel.value.trim() || dock.id;
+    dock.at = dockAt.map(input => input.valueAsNumber / 100);
+    dock.radius = dockRadius.map(input => input.valueAsNumber / 100);
+    return true;
+  }
+
+  function setEditor(boardId, room) {
+    if (editorRoom === room && editorBoard === boardId) return;
+    editorRoom = room;
+    editorBoard = boardId;
     settings.hidden = !room;
     if (!room) return;
-    const bounds = projectionObjectBounds(room.polygon);
-    width.value = ((bounds.right - bounds.left) * 100).toFixed(1);
-    height.value = ((bounds.bottom - bounds.top) * 100).toFixed(1);
-    cameraSelectors(room.meta.projectionObject.camera);
+    const object = room.meta.projectionObject;
+    draft = { ...structuredClone(object), docks: structuredClone(object.docks ?? []) };
+    const { left, right, top, bottom } = projectionObjectBounds(room.polygon);
+    size[0].value = Number(((right - left) * 100).toFixed(3));
+    size[1].value = Number(((bottom - top) * 100).toFixed(3));
+    imageInput.value = "";
+    showModels(object.camera);
+    showDocks();
+    status.textContent = "";
+  }
+
+  function renderTile(room, placement, selected) {
+    const object = room.meta.projectionObject;
+    const shape = placeProjectionObject(room.polygon, placement.center, object.space);
+    const polygon = object.space === "board" ? shape : shape.map(unproject);
+    const path = points(polygon);
+    const dock = projectionObjectDock(room, placement.dockId);
+    const name = dock ? `${room.name} · ${dock.label}` : room.name;
+    let tile = tiles.get(room.id);
+    if (!tile || tile.imageSrc !== object.imageSrc) {
+      tile?.group.remove();
+      const group = svgElement("g", { class: "projection-object-tile", "data-room-id": room.id, role: "button", tabindex: 0 });
+      const title = svgElement("title");
+      const outline = svgElement("polygon");
+      group.append(title);
+      tile = { group, title, outline, imageSrc: object.imageSrc };
+      if (object.imageSrc) {
+        const clipId = `projection-object-clip-${++tileNumber}`;
+        const clip = svgElement("clipPath", { id: clipId });
+        tile.mask = svgElement("polygon");
+        clip.append(tile.mask);
+        tile.image = svgElement("image", {
+          href: object.imageSrc, "clip-path": `url(#${clipId})`, preserveAspectRatio: "none",
+        });
+        group.classList.add("has-artwork");
+        group.append(clip, tile.image, outline);
+      } else {
+        tile.label = svgElement("text");
+        group.append(outline, tile.label);
+      }
+      shapes.append(group);
+      tiles.set(room.id, tile);
+    }
+    tile.group.classList.toggle("selected", selected);
+    tile.group.classList.toggle("snapping", Boolean(drag?.room.id === room.id && dock));
+    tile.group.dataset.dockId = dock?.id ?? "";
+    tile.group.setAttribute("aria-label", name);
+    tile.title.textContent = name;
+    tile.outline.setAttribute("points", path);
+    if (tile.image) {
+      const bounds = projectionObjectBounds(polygon);
+      tile.mask.setAttribute("points", path);
+      tile.image.setAttribute("x", bounds.left * 1000);
+      tile.image.setAttribute("y", bounds.top * 1000);
+      tile.image.setAttribute("width", (bounds.right - bounds.left) * 1000);
+      tile.image.setAttribute("height", (bounds.bottom - bounds.top) * 1000);
+    } else {
+      const [x, y] = projectionObjectBounds(polygon).center;
+      tile.label.setAttribute("x", x * 1000);
+      tile.label.setAttribute("y", y * 1000);
+      tile.label.textContent = room.name;
+    }
+  }
+
+  function reserveTableSpace(rooms, boardId) {
+    const margins = { left: 0, top: 0, right: 0, bottom: 0 };
+    for (const room of rooms) {
+      const { space, docks = [] } = room.meta.projectionObject;
+      const centers = [savedPlacement(boardId, room).center, ...docks.map(dock => dock.at)];
+      const boardPolygons = centers.map(center => {
+        const polygon = placeProjectionObject(room.polygon, center, space);
+        return space === "board" ? polygon : polygon.map(unproject);
+      });
+      for (const polygon of boardPolygons) {
+        const bounds = projectionObjectBounds(polygon);
+        margins.left = Math.max(margins.left, -bounds.left);
+        margins.top = Math.max(margins.top, -bounds.top);
+        margins.right = Math.max(margins.right, bounds.right - 1);
+        margins.bottom = Math.max(margins.bottom, bounds.bottom - 1);
+      }
+    }
+    stage.classList.toggle("has-projection-margin", Object.values(margins).some(value => value > 0.001));
+    for (const [side, value] of Object.entries(margins)) stage.style.setProperty(`--projection-margin-${side}`, value.toFixed(5));
   }
 
   function render() {
-    if (!dialog.open) return;
-    const currentBoard = board();
-    const rooms = objectRooms(currentBoard);
-    if (selectedBoard !== currentBoard?.id || rooms.some((room, i) => roomSelect.options[i]?.value !== room.id) ||
-        roomSelect.options.length !== rooms.length) {
-      cancelDrag();
-      selectedBoard = currentBoard?.id;
-      const previous = roomSelect.value;
-      roomSelect.replaceChildren(...rooms.map(room => new Option(room.name, room.id)));
-      if (rooms.some(room => room.id === previous)) roomSelect.value = previous;
-      showSettings();
+    const current = board();
+    const rooms = active() ? objectRooms(current) : [];
+    if (drag && (!rooms.length || drag.boardId !== current.id)) {
+      finish("cancel");
+      return;
     }
-    const frame = frames.get(currentBoard?.id);
-    const room = selectedRoom();
-    target.disabled = !room;
-    cameraOption.hidden = !room?.meta.projectionObject.camera;
-    camera.disabled = !cameraEnabled() || !frame?.calibrated;
-    camera.checked = frame?.automations.includes(room?.id) ?? false;
-    status.textContent = !room ? "Add a movable projection object under Settings → Board."
-      : drag ? "Align the projected outline, then release to place."
-      : !cameraOption.hidden && !frame?.calibrated ? "Drag to place. Auto calibrate to enable camera positioning."
-      : camera.checked ? (frame.tracked.includes(room.id) ? "Camera positioned this object. Drag to take manual control."
-        : "Waiting for a confirmed camera detection. Drag to place the object manually.")
-      : "Drag the object to its physical position on the table.";
-    svg.querySelector(".projection-object-board").setAttribute("points", points(corners.map(([x, y]) => {
-      const mapped = remap(x, y);
-      return [mapped.x, mapped.y];
-    })));
-    shapes.replaceChildren(...rooms.map(item => {
-      const polygon = document.createElementNS(SVG_NS, "polygon");
-      const shape = drag?.room.id === item.id ? placeProjectionObject(item.polygon, drag.center) : getPolygon(currentBoard.id, item);
-      polygon.setAttribute("points", points(shape));
-      polygon.dataset.roomId = item.id;
-      polygon.classList.toggle("selected", item.id === room?.id);
-      const label = document.createElementNS(SVG_NS, "title");
-      label.textContent = item.name;
-      polygon.append(label);
-      return polygon;
+    const visible = rooms.length > 0;
+    svg.toggleAttribute("hidden", !visible);
+    stage.classList.toggle("has-projection-objects", visible);
+    const selected = rooms.find(room => room.id === selectedId());
+    setEditor(current?.id, selected);
+    const frame = frames.get(current?.id);
+    cameraOption.hidden = !selected?.meta.projectionObject.camera;
+    camera.disabled = cameraSwitch.getAttribute("aria-checked") !== "true" || !frame?.calibrated;
+    camera.checked = frame?.automations.includes(selected?.id) ?? false;
+    if (!visible) feedback.hidden = true;
+    const placements = rooms.map(room => drag?.room.id === room.id ? drag.placement : getPlacement(current.id, room));
+    const key = JSON.stringify([current?.id, selected?.id, placements,
+      drag?.room.id, project([0, 0]), project([1, 1])]);
+    const nextDefinitions = rooms.flatMap(room => [room.id, room.name, room.polygon, room.meta.projectionObject]);
+    if (signature === key && definitions.length === nextDefinitions.length &&
+        definitions.every((value, i) => value === nextDefinitions[i])) return;
+    signature = key;
+    definitions = nextDefinitions;
+    if (!drag) reserveTableSpace(rooms, current?.id);
+    const visibleIds = new Set(rooms.map(room => room.id));
+    for (const [id, tile] of tiles) {
+      if (visibleIds.has(id)) continue;
+      tile.group.remove();
+      tiles.delete(id);
+    }
+    rooms.forEach((room, i) => renderTile(room, placements[i], selected === room));
+    docksLayer.replaceChildren(...(drag?.room.meta.projectionObject.docks ?? []).map(dock => {
+      const [x, y] = drag.room.meta.projectionObject.space === "board" ? dock.at : unproject(dock.at);
+      const ready = drag.placement.dockId === dock.id;
+      const anchor = svgElement("g", { class: ready ? "projection-dock ready" : "projection-dock", "data-dock-id": dock.id });
+      const [rx, ry] = dock.radius;
+      anchor.append(svgElement("ellipse", { cx: x * 1000, cy: y * 1000, rx: rx * 1000, ry: ry * 1000 }));
+      const label = svgElement("text", { x: x * 1000, y: (y - ry) * 1000 - 12 });
+      label.textContent = dock.label;
+      anchor.append(label);
+      return anchor;
     }));
   }
 
   function tellServer(phase) {
-    return send({ type: "projection-object-drag", phase, boardId: drag.boardId, roomId: drag.room.id, center: drag.center });
+    return send({ type: "projection-object-drag", phase, boardId: drag.boardId, roomId: drag.room.id, center: drag.raw });
   }
 
-  function concludeDrag(phase) {
+  function finish(phase) {
     if (!drag) return;
-    tellServer(phase);
+    const { room, placement } = drag;
+    const sent = tellServer(phase);
     clearInterval(keepDrag);
     clearTimeout(pendingMove);
     pendingMove = undefined;
     drag = null;
+    svg.classList.remove("is-dragging");
+    const dock = projectionObjectDock(room, placement.dockId);
+    showFeedback(phase === "end" ? (sent ? (dock ? `${room.name} docked at ${dock.label}` : `${room.name} placed`)
+      : "Projector connection interrupted.") : "", true);
     render();
   }
-
-  function cancelDrag() { concludeDrag("cancel"); }
 
   function pointer(event) {
     const rect = svg.getBoundingClientRect();
     return [(event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height];
   }
 
-  openButton.hidden = false;
-  openButton.addEventListener("click", async () => {
-    dialog.showModal();
+  function move(event) {
+    const p = pointer(event);
+    const boardCenter = p.map((value, i) => drag.origin[i] + value - drag.pointer[i]);
+    const space = drag.room.meta.projectionObject.space;
+    drag.raw = clampProjectionObjectCenter(drag.room.polygon, space === "board" ? boardCenter : project(boardCenter), space);
+    drag.placement = snapProjectionObject(drag.room, drag.raw);
+    const dock = projectionObjectDock(drag.room, drag.placement.dockId);
+    showFeedback(dock ? `Release to dock at ${dock.label}` : "Release to place");
     render();
-    showSettings();
+  }
+
+  settings.addEventListener("toggle", async () => {
+    if (!settings.open || models) return;
     try {
       const response = await fetch("/api/camera/models", { cache: "no-store" });
-      if (response.ok) models = (await response.json()).models;
-    } catch { /* Positioning works with the local board catalog. */ }
-    if (dialog.open) cameraSelectors(selectedRoom()?.meta.projectionObject.camera);
+      if (response.ok) {
+        models = (await response.json()).models;
+        showModels(selectedRoom()?.meta.projectionObject.camera);
+      }
+    } catch { /* The other object controls are usable without a model catalog. */ }
   });
-  roomSelect.addEventListener("change", () => { showSettings(); render(); });
+  byId("room-target-select").addEventListener("change", () => queueMicrotask(render));
   modelSelect.addEventListener("change", () => showClasses());
-  dialog.addEventListener("close", cancelDrag);
-  window.addEventListener("pagehide", cancelDrag);
-  window.addEventListener("blur", cancelDrag);
-  new MutationObserver(render).observe(byId("camera-automation-switch"), { attributes: true, attributeFilter: ["aria-checked"] });
-  target.addEventListener("click", () => {
-    if (selectedRoom()) selectTarget(roomSelect.value);
-    dialog.close();
-  });
+  new MutationObserver(render).observe(cameraSwitch, { attributes: true, attributeFilter: ["aria-checked"] });
   camera.addEventListener("change", () => {
-    send({ type: "projection-object-camera", boardId: board()?.id, roomId: roomSelect.value, enabled: camera.checked });
+    send({ type: "projection-object-camera", boardId: board()?.id, roomId: selectedId(), enabled: camera.checked });
     render();
   });
-  saveButton.addEventListener("click", () => {
+  imageInput.addEventListener("change", async () => {
+    const file = imageInput.files[0];
+    const currentDraft = draft;
+    if (!currentDraft || !file) return;
+    if (file.size > 256000 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      status.textContent = "Choose a PNG, JPEG or WebP under 256 KB.";
+      imageInput.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.addEventListener("load", () => {
+      if (currentDraft === draft) {
+        draft.imageSrc = reader.result;
+        status.textContent = "Artwork ready to apply.";
+      }
+    }, { once: true });
+    reader.readAsDataURL(file);
+  });
+  byId("projection-object-clear-image").addEventListener("click", () => {
+    if (!draft) return;
+    delete draft.imageSrc;
+    imageInput.value = "";
+    status.textContent = "Artwork will be cleared when you apply changes.";
+  });
+  dockSelect.addEventListener("change", showDockFields);
+  defaultDock.addEventListener("change", () => { draft.defaultDock = defaultDock.value; });
+  for (const input of [dockLabel, ...dockAt, ...dockRadius]) input.addEventListener("change", () => {
+    if (saveDockFields()) showDocks();
+  });
+  byId("projection-object-add-dock").addEventListener("click", () => {
+    if (!draft || draft.docks.length >= 32 || !saveDockFields()) return;
+    let index = 1;
+    while (draft.docks.some(point => point.id === `point-${index}`)) index++;
     const room = selectedRoom();
-    if (!room || !width.reportValidity() || !height.reportValidity()) return;
-    const w = width.valueAsNumber / 100, h = height.valueAsNumber / 100;
-    if (!(w >= 0.01 && w <= 1 && h >= 0.01 && h <= 1)) return;
+    if (!room) return;
+    const id = `point-${index}`;
+    draft.docks.push({ id, label: `Point ${index}`, at: getPlacement(board().id, room).center, radius: [0.04, 0.055] });
+    showDocks(id);
+  });
+  byId("projection-object-remove-dock").addEventListener("click", () => {
+    const id = dockSelect.value;
+    draft.docks = draft.docks.filter(point => point.id !== id);
+    if (draft.defaultDock === id) delete draft.defaultDock;
+    showDocks();
+  });
+  byId("projection-object-save").addEventListener("click", () => {
+    const room = selectedRoom();
+    if (!room || !saveDockFields() || size.some(input => !input.reportValidity() || !Number.isFinite(input.valueAsNumber))) return;
+    const [w, h] = size.map(input => input.valueAsNumber / 100);
     const bounds = projectionObjectBounds(room.polygon);
     if (!(bounds.right > bounds.left && bounds.bottom > bounds.top)) return;
     const polygon = room.polygon.map(([x, y]) => [
       ((x - bounds.left) / (bounds.right - bounds.left) - 0.5) * w + 0.5,
       ((y - bounds.top) / (bounds.bottom - bounds.top) - 0.5) * h + 0.5,
     ]);
-    const binding = normalizeProjectionObject({ camera: {
-      modelId: modelSelect.value, className: classSelect.value, minConfidence: room.meta.projectionObject.camera?.minConfidence,
+    const binding = normalizeProjectionObject({ ...draft, camera: {
+      modelId: modelSelect.value, className: classSelect.value, minConfidence: draft.camera?.minConfidence,
     } });
     send({ type: "projection-object-camera", boardId: board().id, roomId: room.id, enabled: false });
-    saveRoom(room, placeProjectionObject(polygon, bounds.center), binding);
+    saveRoom(room, placeProjectionObject(polygon, bounds.center, binding.space), binding);
     render();
-    status.textContent = "Close this dialog and apply changes in the dashboard.";
+    status.textContent = "Apply changes in the dashboard to save these settings.";
   });
 
   svg.addEventListener("pointerdown", event => {
-    if (drag || event.button !== 0 || !event.target.dataset.roomId) return;
-    roomSelect.value = event.target.dataset.roomId;
-    const room = selectedRoom();
+    const tile = event.target.closest("[data-room-id]");
+    if (drag || event.button !== 0 || !tile) return;
+    const current = board();
+    const room = objectRooms(current).find(item => item.id === tile.dataset.roomId);
     if (!room) return;
-    showSettings();
-    const boardId = board().id;
-    const center = centerFor(boardId, room);
-    drag = { id: event.pointerId, boardId, room, center, origin: center, pointer: pointer(event), lastSent: 0 };
+    const center = getPlacement(current.id, room).center;
+    drag = { id: event.pointerId, boardId: current.id, room, raw: center,
+      placement: snapProjectionObject(room, center), pointer: pointer(event), lastSent: 0,
+      origin: room.meta.projectionObject.space === "board" ? center : unproject(center) };
+    selectTarget(room.id);
     if (!tellServer("start")) {
       drag = null;
-      status.textContent = "Waiting for the projector connection.";
+      showFeedback("Waiting for the projector connection.", true);
+      render();
       return;
     }
     event.preventDefault();
+    event.stopPropagation();
     svg.setPointerCapture(event.pointerId);
+    svg.classList.add("is-dragging");
     keepDrag = setInterval(() => tellServer("move"), 750);
-    render();
+    move(event);
   });
   svg.addEventListener("pointermove", event => {
     if (event.pointerId !== drag?.id) return;
-    const next = pointer(event);
-    drag.center = clampProjectionObjectCenter(drag.room.polygon, next.map((value, i) => drag.origin[i] + value - drag.pointer[i]));
+    event.stopPropagation();
+    move(event);
     if (pendingMove === undefined) {
       pendingMove = setTimeout(() => {
         pendingMove = undefined;
@@ -235,18 +448,31 @@ function init({ output, board, remap, send, selectTarget, saveRoom }) {
         drag.lastSent = performance.now();
       }, Math.max(0, 45 - (performance.now() - drag.lastSent)));
     }
-    const polygon = [...shapes.children].find(shape => shape.dataset.roomId === drag.room.id);
-    polygon?.setAttribute("points", points(placeProjectionObject(drag.room.polygon, drag.center)));
   });
   svg.addEventListener("pointerup", event => {
-    if (event.pointerId === drag?.id) concludeDrag("end");
+    if (event.pointerId !== drag?.id) return;
+    event.stopPropagation();
+    move(event);
+    finish("end");
   });
-  for (const type of ["pointercancel", "lostpointercapture"]) {
-    svg.addEventListener(type, event => {
-      if (event.pointerId === drag?.id) cancelDrag();
-    });
-  }
+  svg.addEventListener("pointercancel", event => { if (event.pointerId === drag?.id) finish("cancel"); });
+  svg.addEventListener("lostpointercapture", event => {
+    if (event.target === svg && event.pointerId === drag?.id) finish("cancel");
+  });
+  svg.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const id = event.target.closest("[data-room-id]")?.dataset.roomId;
+    if (id) {
+      event.preventDefault();
+      selectTarget(id);
+      render();
+    }
+  });
+  window.addEventListener("pagehide", () => finish("cancel"));
+  window.addEventListener("blur", () => finish("cancel"));
+  window.addEventListener("keydown", event => { if (event.key === "Escape") finish("cancel"); });
   controls = render;
+  render();
 }
 
 window.TT_BEAMER_PROJECTION_OBJECTS = {

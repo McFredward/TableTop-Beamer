@@ -2370,6 +2370,8 @@ const { startRoomAnimationFromDraft } = window.TT_BEAMER_RUNTIME_ROOM_DISPATCH;
 window.TT_BEAMER_PROJECTION_OBJECTS?.init({
   output: outputRole === OUTPUT_ROLE_FINAL,
   board: () => getBoard(state.boardId),
+  active: () => state.uiView === "dashboard" && !state.alignMode,
+  selectedId: () => state.roomDraft.targetType === "room" ? state.roomDraft.targetId : null,
   remap: projectionRemapPoint,
   send(message) {
     if (liveSync.socket?.readyState !== WebSocket.OPEN) return false;
@@ -2384,7 +2386,8 @@ window.TT_BEAMER_PROJECTION_OBJECTS?.init({
   },
   saveRoom(room, polygon, binding) {
     room.meta.projectionObject = binding;
-    setRoomPolygonPoints(state.boardId, room.id, polygon);
+    room.polygon = polygon;
+    room.points = polygon.map(point => [...point]);
     persistBoardProfiles();
   },
 });

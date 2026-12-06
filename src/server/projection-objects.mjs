@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
-import { cameraPointOnProjector, clampProjectionObjectCenter, placeProjectionObject } from "../app/lib/domain/projection-objects.js";
+import { cameraPointOnProjector, clampProjectionObjectCenter, isProjectionObjectPoint, placeProjectionObject,
+  projectionObjectDock, snapProjectionObject } from "../app/lib/domain/projection-objects.js";
 
 const DRAG_TIMEOUT_MS = 2500;
-const isPoint = point => Array.isArray(point) && point.length === 2 &&
-  point.every(value => Number.isFinite(value) && value >= 0 && value <= 1);
 
 export function validProjectionSurface(surface) {
   return Array.isArray(surface) && surface.length > 0 && surface.length <= 96 &&
@@ -18,7 +17,9 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   try {
     for (const [boardId, data] of Object.entries(JSON.parse(readFileSync(file, "utf8")))) {
       saved.set(boardId, {
-        centers: new Map(Object.entries(data.centers ?? {}).filter(([, point]) => isPoint(point))),
+        centers: new Map(Object.entries(data.centers ?? {}).filter(([, point]) => isProjectionObjectPoint(point))),
+        boardPlacements: new Map(Object.entries(data.boardPlacements ?? {}).filter(([, placement]) =>
+          isProjectionObjectPoint(placement?.center, "board"))),
         surface: validProjectionSurface(data.surface) ? data.surface : null,
       });
     }
@@ -30,13 +31,13 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   const tracking = new Map();
 
   function savedBoard(boardId) {
-    if (!saved.has(boardId)) saved.set(boardId, { centers: new Map(), surface: null });
+    if (!saved.has(boardId)) saved.set(boardId, { centers: new Map(), boardPlacements: new Map(), surface: null });
     return saved.get(boardId);
   }
 
   function save() {
-    const json = JSON.stringify(Object.fromEntries([...saved].map(([id, { centers, surface }]) =>
-      [id, { centers: Object.fromEntries(centers), ...(surface && { surface }) }])));
+    const json = JSON.stringify(Object.fromEntries([...saved].map(([id, { centers, boardPlacements, surface }]) =>
+      [id, { centers: Object.fromEntries(centers), boardPlacements: Object.fromEntries(boardPlacements), ...(surface && { surface }) }])));
     pendingWrite = pendingWrite.then(async () => {
       await writeFile(file + ".tmp", json + "\n");
       await rename(file + ".tmp", file);
@@ -45,6 +46,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
 
   function frame(boardId) {
     const centers = Object.assign(Object.create(null), Object.fromEntries(saved.get(boardId)?.centers ?? []));
+    const boardPlacements = Object.fromEntries(saved.get(boardId)?.boardPlacements ?? []);
     const automations = [];
     const tracked = [];
     for (const [roomId, state] of tracking) {
@@ -56,9 +58,9 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       automations.push(roomId);
     }
     const drag = activeDrag?.boardId === boardId ? {
-      roomId: activeDrag.room.id, center: activeDrag.center, owner: activeDrag.owner,
+      roomId: activeDrag.room.id, ...activeDrag.placement, owner: activeDrag.owner,
     } : null;
-    return { boardId, centers, drag, automations, tracked, calibrated: Boolean(saved.get(boardId)?.surface) };
+    return { boardId, centers, boardPlacements, drag, automations, tracked, calibrated: Boolean(saved.get(boardId)?.surface) };
   }
 
   const update = boardId => publish(frame(boardId));
@@ -98,18 +100,22 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     drag(owner, activeBoard, { boardId, roomId, phase, center } = {}) {
       if (activeBoard !== boardId || typeof roomId !== "string") return;
       if (phase === "start") {
-        if (activeDrag || !isPoint(center)) return;
+        if (activeDrag) return;
         const room = getRooms(boardId).find(item => item.id === roomId);
-        if (!room) return;
-        activeDrag = { boardId, room, owner, center: clampProjectionObjectCenter(room.polygon, center) };
+        if (!room || !isProjectionObjectPoint(center, room.meta.projectionObject.space)) return;
+        activeDrag = { boardId, room, owner, placement: snapProjectionObject(room, center) };
       } else {
         if (activeDrag?.owner !== owner || activeDrag.room.id !== roomId) return;
         if (phase === "cancel") return clearDrag();
-        if (!["move", "end"].includes(phase) || !isPoint(center)) return;
-        activeDrag.center = clampProjectionObjectCenter(activeDrag.room.polygon, center);
+        const { room } = activeDrag;
+        const { space } = room.meta.projectionObject;
+        if (!["move", "end"].includes(phase) || !isProjectionObjectPoint(center, space)) return;
+        activeDrag.placement = snapProjectionObject(room, center);
         if (phase === "end") {
           tracking.delete(roomId);
-          savedBoard(boardId).centers.set(roomId, activeDrag.center);
+          const target = savedBoard(boardId);
+          if (space === "board") target.boardPlacements.set(roomId, activeDrag.placement);
+          else target.centers.set(roomId, activeDrag.placement.center);
           save();
           return clearDrag();
         }
@@ -152,7 +158,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         if (candidates.length !== 1) { state.pending = null; continue; }
         const [x, y] = candidates[0];
         if (state.pending && Math.hypot(x - state.pending[0], y - state.pending[1]) < 0.024) {
-          const center = clampProjectionObjectCenter(room.polygon, [x, y]);
+          const center = room.meta.projectionObject.space === "board" ? [x, y] : clampProjectionObjectCenter(room.polygon, [x, y]);
           if (!state.center || Math.hypot(center[0] - state.center[0], center[1] - state.center[1]) >= 0.001) {
             state.center = center;
             changed = true;
@@ -163,9 +169,16 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       if (changed) update(boardId);
     },
     exportRoom(boardId, room) {
-      return room.meta?.projectionObject && room.polygon
-        ? { ...room, polygon: placeProjectionObject(room.polygon, saved.get(boardId)?.centers.get(room.id)) }
-        : room;
+      if (!room.meta?.projectionObject || !room.polygon) return room;
+      const { space } = room.meta.projectionObject;
+      const board = saved.get(boardId);
+      if (space !== "board") return { ...room, polygon: placeProjectionObject(room.polygon, board?.centers.get(room.id)) };
+      const placement = board?.boardPlacements.get(room.id);
+      if (!placement) return room;
+      const dock = projectionObjectDock(room, placement.dockId);
+      const object = { ...room.meta.projectionObject, placement: { center: dock?.at ?? placement.center, dockId: dock?.id ?? null } };
+      return { ...room, meta: { ...room.meta, projectionObject: object },
+        polygon: placeProjectionObject(room.polygon, dock?.at ?? placement.center, space) };
     },
   };
 }

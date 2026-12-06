@@ -13,6 +13,12 @@
     return [clampUnit(point?.[0]), clampUnit(point?.[1])];
   }
 
+  function normalizeRoomPoint(room, point) {
+    return room?.meta?.projectionObject?.space === "board"
+      ? [point?.[0], point?.[1]].map(value => Math.max(-0.5, Math.min(1.5, Number(value) || 0)))
+      : normalizePoint(point);
+  }
+
   function isValidPolygon(points) {
     return Array.isArray(points) && points.length >= 3;
   }
@@ -37,9 +43,9 @@
     const x = Number(room?.x);
     const y = Number(room?.y);
     const polygon = isValidPolygon(room?.polygon)
-      ? room.polygon.map(normalizePoint)
+      ? room.polygon.map(point => normalizeRoomPoint(room, point))
       : isValidPolygon(room?.points)
-        ? room.points.map(normalizePoint)
+        ? room.points.map(point => normalizeRoomPoint(room, point))
         : Number.isFinite(x) && Number.isFinite(y)
           ? createHexagonPolygon({ x, y, radius })
           : createHexagonPolygon();
@@ -101,7 +107,7 @@
     return {
       id: room.id,
       name: room.name || room.label || room.id,
-      polygon: (room.polygon || room.points || []).map(normalizePoint),
+      polygon: (room.polygon || room.points || []).map(point => normalizeRoomPoint(room, point)),
       meta: {
         schema: ROOM_SCHEMA,
         spawnShape: room?.meta?.spawnShape || "custom",

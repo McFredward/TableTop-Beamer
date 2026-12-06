@@ -274,6 +274,7 @@
       "pointerdown",
       (event) => {
         if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+        if (event.target.closest?.(".projection-object-tile") || stage.querySelector("#projection-object-layout.is-dragging")) return;
         event.stopImmediatePropagation();
         event.preventDefault?.();
 

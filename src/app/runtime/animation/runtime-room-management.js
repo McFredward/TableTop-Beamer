@@ -542,7 +542,7 @@
       meta: {
         schema: "tt-beamer.room.v2",
         spawnShape,
-        ...(projectionObject && { projectionObject: {} }),
+        ...(projectionObject && { projectionObject: { space: "board" } }),
         templateSource:
           createMode === "template-play-area"
             ? "play-area"
@@ -568,7 +568,7 @@
     ctx.renderRoomOverlay();
     syncRoomManagementPanel(
       persisted
-        ? projectionObject ? `Apply changes, then place ${name} under Projection › Projection objects.`
+        ? projectionObject ? `Apply changes, then drag ${name} on the dashboard board.`
           : `Room management: ${name} created (${templateLabel ? `template copy from ${templateLabel}` : spawnShape === "hexagon" ? "hexagon starter" : "free starter"})`
         : `Room management: ${name} created (persistence failed)`,
     );

@@ -342,6 +342,7 @@
   }
 
   function renderRoomOverlay() {
+    window.TT_BEAMER_PROJECTION_OBJECTS?.update();
     const state = ctx.state;
     const board = ctx.getBoard();
     ctx.syncSelectedRoomStateForBoard(state.boardId);

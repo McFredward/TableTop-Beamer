@@ -87,18 +87,21 @@ default; use the second argument to override.
 
 ## Movable projection objects
 
-Open **Projection → Projection objects** and drag the object in the projector
-preview. The output shows its outline while you hold it. Releasing it saves
-the position and removes the outline. **Select for animation** sends the
-object to the usual room animation controls. Both Lockdown boards include
-an Elevator and an **Elevator Light** effect.
+Drag a projection object directly on the dashboard board. The projector
+shows its outline while you hold it. Release near a highlighted snap point
+to dock the object, or drop it freely elsewhere. The outline disappears on
+release and the position is saved. Selecting the object makes it the target
+for room animations. Both Lockdown boards include an Elevator at S‑01, three
+snap points and **Elevator Light**.
 
 To add another object, choose **Movable projection object** when creating a
-room in **Settings → Board** and apply the board changes. The object's shape,
-current manual placement and optional model binding are included in board
-exports. Its polygon uses normalized projector coordinates, including space
-outside the board. Object settings in the positioning dialog let you adjust
-its size and select a model class.
+room in **Settings → Board** and apply the board changes. Select it on the
+dashboard and expand **Projection object settings** to set its artwork, size,
+snap points, start point and optional model class. **Add at object position**
+creates a snap point at the object's current location. Apply the changes to
+save them. The board package includes artwork, controls and saved placement.
+Board-relative positions can extend beyond the board image and move with its
+projection profile.
 
 With **Camera Effects** enabled, run **Auto calibrate** with the surrounding
 table visible and choose **Follow camera** for an object with a model binding.

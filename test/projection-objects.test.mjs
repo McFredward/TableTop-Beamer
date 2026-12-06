@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import { createProjectionObjects } from "../src/server/projection-objects.mjs";
-import { cameraPointOnProjector } from "../src/app/lib/domain/projection-objects.js";
+import { boardPointAtProjection, cameraPointOnProjector, normalizeProjectionObject } from "../src/app/lib/domain/projection-objects.js";
 
 const surface = [
   [[0.10, 0.10, 0, 0], [0.90, 0.10, 1, 0], [0.90, 0.90, 1, 1]],
@@ -84,4 +84,44 @@ test("camera placement requires coverage and repeated observations, and a manual
   assert.deepEqual(objects.frame("fixture").centers.car, drag.center);
   assert.deepEqual(objects.frame("fixture").automations, []);
   await persisted(file, data => data.fixture.centers.car?.[0] === drag.center[0]);
+});
+
+test("board-relative objects snap outside the board and export placement separately from the original start", async t => {
+  const { file, args, published } = await setup(t);
+  const at = [0.51, 1.07];
+  const imageSrc = "/resources/projection-objects/tile.png";
+  const docked = {
+    id: "platform",
+    polygon: [[0.10, 1], [0.24, 1], [0.24, 1.14], [0.10, 1.14]],
+    meta: { projectionObject: normalizeProjectionObject({
+      space: "board", imageSrc, defaultDock: "first",
+      docks: [{ id: "first", at: [0.17, 1.07] }, { id: "second", label: "Second", at, radius: [0.04, 0.06] }],
+    }) },
+  };
+  const objects = createProjectionObjects({ ...args, getRooms: () => [docked] });
+  const drag = (phase, center) => objects.drag("owner", "fixture", { boardId: "fixture", roomId: docked.id, phase, center });
+  drag("start", [0.17, 1.07]);
+  drag("move", [0.52, 1.095]);
+  assert.equal(published.at(-1).drag.dockId, "second");
+  assert.deepEqual(published.at(-1).drag.center, at);
+  drag("end", [0.52, 1.095]);
+  await persisted(file, data => data.fixture.boardPlacements.platform.dockId === "second");
+  const exported = objects.exportRoom("fixture", docked);
+  assert.equal(exported.meta.projectionObject.defaultDock, "first");
+  assert.equal(exported.meta.projectionObject.imageSrc, imageSrc);
+  assert.deepEqual(exported.meta.projectionObject.placement, { center: at, dockId: "second" });
+  assert.ok(exported.polygon.every(([, y]) => y >= 1));
+
+  drag("start", at);
+  drag("end", [0.63, 1.10]);
+  await persisted(file, data => data.fixture.boardPlacements.platform.dockId === null);
+  assert.deepEqual(published.at(-1).boardPlacements.platform.center, [0.63, 1.10]);
+});
+
+test("dashboard coordinates invert an angled projector mapping beyond the board", () => {
+  const remap = (x, y) => ({ x: 0.08 + 0.82 * x - 0.04 * y, y: 0.06 + 0.035 * x + 0.73 * y });
+  const actual = [0.83, 1.08];
+  const { x, y } = remap(...actual);
+  const recovered = boardPointAtProjection(remap, [x, y]);
+  assert.ok(recovered.every((value, i) => Math.abs(value - actual[i]) < 1e-6));
 });
