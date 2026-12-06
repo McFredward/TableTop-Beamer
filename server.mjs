@@ -2171,6 +2171,9 @@ function applyLiveMutation({
 
   if (typeof payload?.alignMode === "boolean") {
     if (payload.alignMode !== Boolean(liveSessionState.snapshot.alignMode)) cameraAutomation.reset();
+    if (!payload.alignMode && liveSessionState.snapshot.alignMode) {
+      projectionObjects.discardAlignment(liveSessionState.snapshot.selectedBoard);
+    }
     nextSnapshotPatch.alignMode = payload.alignMode;
     if (isPlainObject(nextSnapshotPatch.runtime)) {
       nextSnapshotPatch.runtime.alignMode = payload.alignMode;
@@ -2585,8 +2588,8 @@ function attachLiveWebSocket(server) {
 
     const requestUrl = new URL(req.url || "/api/live/ws", "http://localhost");
     const role = requestUrl.searchParams.get("role") || "control";
-    const projectionControls = role === "control" &&
-      [`http://${req.headers.host}`, `https://${req.headers.host}`].includes(req.headers.origin);
+    const sameOrigin = [`http://${req.headers.host}`, `https://${req.headers.host}`].includes(req.headers.origin);
+    const projectionControls = role === "control" && sameOrigin;
     const clientId = `live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const calibrationOutput = role === "final-output" && requestUrl.searchParams.get("calibration") === "1";
     liveClients.set(clientId, { socket, role, calibrationOutput, connectedAt: new Date().toISOString() });
@@ -2639,6 +2642,14 @@ function attachLiveWebSocket(server) {
         const parsed = JSON.parse(frame.text || "{}");
         if (projectionControls && parsed?.type === "projection-object-drag") {
           if (!cameraAutomation.status().enabled) projectionObjects.drag(clientId, liveSessionState.snapshot.selectedBoard, parsed);
+          return true;
+        }
+        if (sameOrigin && (projectionControls || calibrationOutput) && parsed?.type === "projection-object-align") {
+          const boardId = liveSessionState.snapshot.selectedBoard;
+          if (parsed.boardId === boardId && liveSessionState.snapshot.alignMode && !calibration.isActive() &&
+              projectionObjects.editAlignment(boardId, parsed)) {
+            _setAlignModeDirty(true, "projection-object-align");
+          }
           return true;
         }
         if (parsed?.type === "live-receive-ack") {
@@ -6193,8 +6204,19 @@ const server = createServer(async (req, res) => {
         }
         const base = sanitizeProfileName(parsed.basedOn);
         const previous = all[boardId][name]?.objectCalibration ?? (base && all[boardId][base]?.objectCalibration);
-        all[boardId][name] = previous && !Object.hasOwn(data, "objectCalibration")
-          ? { ...data, objectCalibration: previous } : data;
+        const draft = parsed.includeObjectEdits === true && liveSessionState.snapshot.selectedBoard === boardId
+          ? projectionObjects.alignmentDraft(boardId) : [];
+        if (draft.length) {
+          const active = all[boardId][projectionObjects.profileName(boardId)]?.objectCalibration ?? previous;
+          const objects = new Map((active?.objects ?? []).map(item => [item.roomId, item]));
+          for (const pose of draft) objects.set(pose.roomId, pose);
+          all[boardId][name] = { ...data, objectCalibration: projectionObjects.profileCalibration(boardId, {
+            surface: active?.surface, objects: [...objects.values()],
+          }) };
+        } else {
+          all[boardId][name] = previous && !Object.hasOwn(data, "objectCalibration")
+            ? { ...data, objectCalibration: previous } : data;
+        }
         await saveProjectionProfilesRaw(all);
         return true;
       });

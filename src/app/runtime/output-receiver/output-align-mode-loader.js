@@ -523,7 +523,8 @@ export function bootAlignModeLoader({
 
       const objects = window.TT_BEAMER_PROJECTION_OBJECTS;
       objects.init({ output: true, board: boardAccess.getBoard, remap: normalizers.remapGridPoint,
-        aligning: () => document.body.classList.contains("align-mode-active"), showDrag: false });
+        aligning: () => document.body.classList.contains("align-mode-active"), showDrag: false,
+        send: message => liveSync.sendProjectionObjectAlignment?.(message) });
       objects.apply(liveSync.getProjectionObjects?.(activeBoardId));
 
       // Find the <video> element (passed-in or inferred from DOM)

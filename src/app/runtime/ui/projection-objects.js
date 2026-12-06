@@ -1,13 +1,16 @@
 import { boardPointAtProjection, calibrateProjectionObjectShape, clampProjectionObjectCenter, normalizeProjectionObject,
   placeProjectionObject, placeProjectionObjectPose, projectionObjectBounds, projectionObjectCorners,
   projectionObjectDock, projectionObjectRotation, snapProjectionObject } from "../../lib/domain/projection-objects.js";
+import { createProjectionObjectAlignEditor } from "./projection-object-align-editor.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const frames = new Map();
 const points = polygon => polygon.map(([x, y]) => `${1000 * x},${1000 * y}`).join(" ");
 const objectRooms = board => board?.rooms?.filter(room => room.meta?.projectionObject && room.polygon?.length >= 3) ?? [];
+const hasAlignmentEdits = boardId => frames.get(boardId)?.alignmentDirty === true;
 let controls;
 let outputOutline;
+let outputEditor;
 let dashboardPlacement = getPlacement;
 let getBoardAspect = () => 1;
 let mapToProjector = (x, y) => ({ x, y });
@@ -53,6 +56,7 @@ function withProfileShape(frame, room, pose) {
   const shape = frame?.shapes && Object.hasOwn(frame.shapes, room.id) ? frame.shapes[room.id] : null;
   if (shape) return { ...pose, corners: undefined, localCorners: shape.localCorners, aspect: shape.aspect,
     localOutline: shape.localOutline,
+    localTrackingCorners: shape.localTrackingCorners,
     rotationDeg: pose.rotationDeg ?? (pose.corners ? shape.rotationDeg : 0) };
   return frame?.legacyCalibration === false && pose.corners ? { ...pose, corners: undefined } : pose;
 }
@@ -76,20 +80,34 @@ function getPolygon(boardId, room) {
   return getGeometry(boardId, room, true).polygon;
 }
 
-function showOutputOutline(board, aligning, showDrag) {
+function showOutputOutline(board, aligning, showDrag, commit) {
   const drag = frames.get(board?.id)?.drag;
   const rooms = objectRooms(board).filter(room => aligning || (showDrag && room.id === drag?.roomId));
   if (!rooms.length) {
     outputOutline?.remove();
     outputOutline = null;
+    outputEditor = null;
     return;
   }
   if (!outputOutline) {
     outputOutline = svgElement("svg", {
-      id: "projection-object-output-outline", viewBox: "0 0 1000 1000", preserveAspectRatio: "none", "aria-hidden": "true",
+      id: "projection-object-output-outline", viewBox: "0 0 1000 1000", preserveAspectRatio: "none",
     });
     document.body.append(outputOutline);
   }
+  if (aligning && commit) {
+    if (!outputEditor) {
+      outputOutline.replaceChildren();
+      outputOutline.removeAttribute("aria-hidden");
+      outputEditor = createProjectionObjectAlignEditor(outputOutline, {
+        geometry: (boardId, room) => getGeometry(boardId, room, true), commit,
+      });
+    }
+    outputEditor.render(board, rooms);
+    return;
+  }
+  outputEditor = null;
+  outputOutline.setAttribute("aria-hidden", "true");
   outputOutline.replaceChildren(...rooms.map(room => svgElement("polygon", {
     "data-room-id": room.id, points: points(getPolygon(board.id, room)),
   })));
@@ -102,13 +120,31 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
     const { imageWidth, imageHeight } = board() ?? {};
     return imageWidth > 0 && imageHeight > 0 ? imageWidth / imageHeight : 1;
   };
+  function commitAlignment(boardId, room, geometry) {
+    const { space } = room.meta.projectionObject;
+    const pose = getPlacement(boardId, room);
+    const aspect = pose.aspect ?? (space === "board" ? getBoardAspect() : window.innerWidth / window.innerHeight);
+    const toRoom = output && space === "board" ? unproject
+      : !output && space !== "board" ? project : point => point;
+    const trackingCorners = projectionObjectCorners(room.polygon, pose.localTrackingCorners
+      ? { ...pose, localCorners: pose.localTrackingCorners } : pose, space);
+    return send?.({ type: "projection-object-align", boardId, roomId: room.id, center: pose.center,
+      aspect, rotationDeg: pose.rotationDeg ?? 0, trackingCorners,
+      corners: geometry.corners.map(toRoom), outline: geometry.polygon.map(toRoom),
+    });
+  }
   if (output) {
-    controls = () => showOutputOutline(board(), aligning(), showDrag);
+    controls = () => showOutputOutline(board(), aligning(), showDrag, send && commitAlignment);
     return;
   }
 
   const byId = id => document.getElementById(id);
   const svg = byId("projection-object-layout");
+  const alignSave = byId("projection-object-align-save");
+  const alignDiscard = byId("projection-object-align-discard");
+  const alignEditor = createProjectionObjectAlignEditor(svg, {
+    geometry: (boardId, room) => getGeometry(boardId, room, false), commit: commitAlignment,
+  });
   const stage = svg.parentElement;
   const shapes = svg.querySelector(".projection-object-shapes");
   const docksLayer = svg.querySelector(".projection-object-docks");
@@ -325,6 +361,9 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
   function render() {
     const current = board();
     const showOutline = aligning();
+    const showActions = showOutline && hasAlignmentEdits(current?.id);
+    if (alignSave) alignSave.hidden = !showActions;
+    if (alignDiscard) alignDiscard.hidden = !showActions;
     const rooms = active() || showOutline ? objectRooms(current) : [];
     if (drag && (showOutline || !rooms.length || drag.boardId !== current.id || (drag.started && cameraLocked()))) {
       finish("cancel");
@@ -347,6 +386,7 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
     }
     if (!visible) feedback.hidden = true;
     const placements = rooms.map(room => dashboardPlacement(current.id, room));
+    alignEditor.render(current, showOutline ? rooms : []);
     const guideRoom = drag?.started && !drag.rotate ? drag.room : null;
     const guideObject = guideRoom?.meta.projectionObject;
     const guides = guideObject && guideObject.snapEnabled !== false ? guideObject.docks ?? [] : [];
@@ -558,6 +598,8 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
     svg.setPointerCapture(event.pointerId);
     render();
   });
+  alignSave?.addEventListener("click", () => window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.saveLoadedProfileFlow());
+  alignDiscard?.addEventListener("click", () => window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.discardChanges());
 
   function startPlacement() {
     if (drag.started) return true;
@@ -629,10 +671,15 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
 window.TT_BEAMER_PROJECTION_OBJECTS = {
   init,
   apply(frame) {
-    if (frame?.boardId) frames.set(frame.boardId, frame);
+    if (frame?.boardId) {
+      const dirtyChanged = frames.get(frame.boardId)?.alignmentDirty !== frame.alignmentDirty;
+      frames.set(frame.boardId, frame);
+      if (dirtyChanged) window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.recomputeDirtyOnly();
+    }
     controls?.();
   },
   update: () => controls?.(),
   getPolygon,
   getGeometry,
+  hasAlignmentEdits,
 };

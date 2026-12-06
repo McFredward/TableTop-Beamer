@@ -788,6 +788,11 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     onCalibrationPattern: on("calibrationPattern"),
     onProjectionObjects: on("projectionObjects"),
     getProjectionObjects: boardId => projectionObjectsByBoard.get(boardId),
+    sendProjectionObjectAlignment(message) {
+      if (ws?.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(message));
+      return true;
+    },
     getAlignMode: () => alignMode,
     getActiveProjectionProfileId: () => profileId,
     getSelectedBoardId: () => selectedBoardId,

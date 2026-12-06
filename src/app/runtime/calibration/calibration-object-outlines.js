@@ -1,7 +1,8 @@
 import { distance, fitMap, percentile } from "./calibration-math.js";
-import { sample } from "./calibration-room-outlines.js";
+import { projectedOutlineOffset, sample } from "./calibration-room-outlines.js";
 import { findEdge } from "./printed-board-detail.js";
-import { placeProjectionObjectPose, validProjectionObjectCorners } from "../../lib/domain/projection-objects.js";
+import { combineEdgeDisplacements, edgeDisplacement } from "./calibration-board-perimeter.js";
+import { placeProjectionObjectPose, validProjectionObjectCorners, validProjectionObjectOutline } from "../../lib/domain/projection-objects.js";
 
 const between = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
 
@@ -127,58 +128,83 @@ export async function measureObjectProjection(cv, { toProjector, contour, size, 
   return fit.at;
 }
 
-function outlineReadings(frame, dark, contour) {
-  const search = 12;
-  return contour.flatMap((start, index) => {
+function contourSides(contour) {
+  return contour.map((start, index) => {
     const end = contour[(index + 1) % contour.length];
     const span = distance(start, end);
-    if (span < 15) return [];
     const tangent = { x: (end.x - start.x) / span, y: (end.y - start.y) / span };
     const normal = { x: tangent.y, y: -tangent.x };
-    const readings = [];
-    for (const t of [0.19, 0.39, 0.61, 0.81]) {
-      const at = between(start, end, t);
-      const brightness = Array.from({ length: 2 * search + 1 }, (_, index) => {
-        const offset = index - search;
-        return [-2, 0, 2].reduce((sum, along) => {
-          const point = { x: at.x + offset * normal.x + along * tangent.x, y: at.y + offset * normal.y + along * tangent.y };
-          return sum + sample(frame, point) - sample(dark, point);
-        }, 0) / 3;
-      });
-      const index = brightness.indexOf(Math.max(...brightness));
-      if (index <= 0 || index >= 2 * search || brightness[index] < 21) continue;
-      const left = brightness[index - 1], mid = brightness[index], right = brightness[index + 1];
-      const curve = left - 2 * mid + right;
-      const peak = curve < -0.01 ? (left - right) / (2 * curve) : 0;
-      readings.push({ id: `${at.x},${at.y}`, at, normal, offset: search - index - peak });
-    }
-    return readings.length >= 2 ? [readings] : [];
+    return { span, normal, tangent, at: t => between(start, end, t) };
   });
 }
 
-export async function refineObjectProjection(cv, { contour, center, size, dark, project, captureOutline }) {
-  const path = map => contour.map(point => {
-    const { x, y } = map(point);
+function cutContour(frame, contour, scale) {
+  const search = Math.round(7 * scale);
+  const sides = contourSides(contour).map(({ span, at, normal }) => {
+    if (span < 13 * scale) return null;
+    const edge = findEdge((along, across) => {
+      const { x, y } = at(along / span);
+      return sample(frame, { x: x + normal.x * across, y: y + normal.y * across });
+    }, span, search, { narrow: true });
+    return edge && (t => ({ ...normal, delta: edge(t) }));
+  });
+  if (sides.filter(Boolean).length < 3) return contour;
+  return contour.map((point, i) => {
+    const { x, y } = combineEdgeDisplacements(sides[i]?.(0), sides.at(i - 1)?.(1));
+    return Math.hypot(x, y) <= search * 1.25 ? { x: point.x + x, y: point.y + y } : point;
+  });
+}
+
+export async function refineObjectProjection({ contour, size, dark, project, scale, captureOutline }) {
+  const physical = cutContour(dark, contour, scale);
+  const anchors = contourSides(physical).map(({ span, at, normal, tangent }) => {
+    if (span < 12 * scale) return [];
+    const count = Math.max(6, Math.min(20, Math.floor(span / (4 * scale))));
+    return Array.from({ length: count }, (_, index) => {
+      const t = (index + 0.8) / (count + 0.6);
+      return { t, origin: at(t), normal, tangent, perimeter: true };
+    });
+  });
+  const projectorPath = vertices => vertices.map(point => {
+    const { x, y } = project(point);
     return { x: x / size.width, y: y / size.height };
   });
-  const available = points => points.every(({ x, y }) => x >= 0 && x <= 1 && y >= 0 && y <= 1);
-  const firstPath = path(project);
-  if (!available(firstPath)) return null;
-  const firstFrame = await captureOutline(firstPath, 1);
-  const first = outlineReadings(firstFrame, dark, contour);
-  const readings = first.flat();
-  if (first.length < 3 || percentile(readings.map(item => Math.abs(item.offset)), 0.9) < 1.15) return project;
-  const scale = Math.max(...contour.map(point => distance(point, center)));
-  const correction = fitEdgeOffsets(cv, readings, center, scale);
-  if (!correction || contour.some(point => distance(point, correction(point)) > 12)) return project;
-  const candidate = point => project(correction(point));
-  const candidatePath = path(candidate);
-  if (!available(candidatePath)) return project;
-  const frame = await captureOutline(candidatePath, 2);
-  const before = new Map(readings.map(item => [item.id, Math.abs(item.offset)]));
-  const after = outlineReadings(frame, dark, contour).flat().filter(item => before.has(item.id));
-  if (after.length < 0.85 * readings.length) return project;
-  const previous = percentile(after.map(item => before.get(item.id)), 0.9);
-  const next = percentile(after.map(item => Math.abs(item.offset)), 0.9);
-  return next < previous - 0.2 ? candidate : project;
+  const inside = path => validProjectionObjectOutline(path.map(({ x, y }) => [x, y]));
+  async function measure(path, pass) {
+    const frame = await captureOutline(path, pass);
+    if (dark.width !== frame.width || dark.height !== frame.height) throw new Error("Camera size changed during calibration.");
+    return anchors.map(side => side.flatMap(anchor => {
+      const value = projectedOutlineOffset(frame, dark, anchor, { reach: Math.round(11 * scale), normalizeLight: true });
+      return value === null ? [] : [{ anchor, delta: -value }];
+    }));
+  }
+  let vertices = physical;
+  let path = projectorPath(vertices);
+  if (!inside(path)) return null;
+  let readings = await measure(path, 1);
+  for (let pass = 2; pass <= 4; pass++) {
+    if (readings.filter(side => side.length >= 4).length < 3 ||
+        percentile(readings.flat().map(item => Math.abs(item.delta)), 0.90) <= 0.65 * scale) break;
+    const candidate = vertices.map((point, i) => {
+      const { x, y } = combineEdgeDisplacements(edgeDisplacement(readings[i], 0, scale, 0.45),
+        edgeDisplacement(readings.at(i - 1), 1, scale, 0.45));
+      const limit = Math.max(1, Math.hypot(x, y) / (4 * scale));
+      return { x: point.x + x / limit, y: point.y + y / limit };
+    });
+    const nextPath = projectorPath(candidate);
+    if (!inside(nextPath)) break;
+    const next = await measure(nextPath, pass);
+    const before = new Map(readings.flat().map(item => [item.anchor, Math.abs(item.delta)]));
+    const retained = next.flat().filter(item => before.has(item.anchor));
+    if (retained.length < 0.85 * before.size) break;
+    const previousError = percentile(retained.map(item => before.get(item.anchor)), 0.90);
+    const nextError = percentile(retained.map(item => Math.abs(item.delta)), 0.90);
+    const improvement = retained.reduce((sum, item) => sum + before.get(item.anchor) - Math.abs(item.delta), 0);
+    if (nextError > previousError + 0.2 * scale ||
+        (nextError > previousError - 0.15 * scale && improvement < retained.length * 0.1 * scale)) break;
+    vertices = candidate;
+    path = nextPath;
+    readings = next;
+  }
+  return path;
 }

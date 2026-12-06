@@ -140,6 +140,33 @@ test("dashboard coordinates invert an angled projector mapping beyond the board"
   assert.ok(recovered.every((value, i) => Math.abs(value - actual[i]) < 1e-6));
 });
 
+test("a manual window edits one object's contour independently and reloads with its profile", async t => {
+  const { args, published } = await setup(t);
+  const tile = { ...room, meta: { projectionObject: { space: "board" } } };
+  const objects = createProjectionObjects({ ...args, getRooms: () => [tile] });
+  const boardId = "fixture";
+  objects.activateProfile(boardId, "original", null, { surface });
+  const corners = [[0.56, 1.03], [0.72, 1.02], [0.74, 1.18], [0.55, 1.15]];
+  const outline = [[0.57, 1.045], [0.71, 1.03], [0.728, 1.176], [0.558, 1.142]];
+  const center = [0.65, 1.07], aspect = 1.5, rotationDeg = 19;
+  const edit = { roomId: tile.id, center, corners, outline, aspect, rotationDeg };
+  assert.equal(objects.editAlignment(boardId, { ...edit, outline: [outline[0], outline[2], outline[1], outline[3]] }), false);
+  assert.equal(objects.editAlignment(boardId, edit), true);
+  assert.equal(published.at(-1).alignmentDirty, true);
+  const draft = objects.alignmentDraft(boardId);
+  assert.deepEqual(draft, [edit]);
+  objects.discardAlignment(boardId);
+  assert.deepEqual(objects.alignmentDraft(boardId), []);
+  assert.equal(published.at(-1).shapes[tile.id], undefined);
+  const saved = objects.profileCalibration(boardId, { surface, objects: draft });
+  objects.activateProfile(boardId, "edited", null, saved);
+  const fixed = objects.frame(boardId).shapes[tile.id];
+  assert.equal(objects.frame(boardId).alignmentDirty, false);
+  const restored = placeProjectionObjectPose(tile.polygon, { ...fixed, center, rotationDeg }, "board");
+  assert.ok(restored.every(([x, y], i) => Math.hypot(x - outline[i][0], y - outline[i][1]) < 1e-8));
+  assert.ok(objects.frame(boardId).calibrated);
+});
+
 test("the rotation of an outside dock is applied on preview, drop and export", async t => {
   const { file, args, published } = await setup(t);
   const at = [0.51, 1.07];

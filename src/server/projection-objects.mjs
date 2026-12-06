@@ -3,7 +3,8 @@ import { rename, writeFile } from "node:fs/promises";
 import { alignRigidProjectionObjectToDock, boardPointAtProjection, calibrateProjectionObjectShape,
   cameraPointOnProjector, clampProjectionObjectCenter, fitProjectionObjectPose, isProjectionObjectPoint,
   placeProjectionObject, projectionObjectBounds, projectionObjectCorners, projectionObjectDock,
-  projectionObjectRotation, snapProjectionObject, validProjectionObjectCorners } from "../app/lib/domain/projection-objects.js";
+  projectionObjectRotation, snapProjectionObject, validProjectionObjectCorners,
+  validProjectionObjectOutline } from "../app/lib/domain/projection-objects.js";
 import { gridPoint } from "../app/runtime/calibration/calibration-math.js";
 
 const DRAG_TIMEOUT_MS = 2500;
@@ -39,6 +40,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   let activeDrag;
   const tracking = new Map();
   const profiles = new Map();
+  const alignEdits = new Map();
   let bindingRevision = 0;
 
   function savedBoard(boardId) {
@@ -77,8 +79,12 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       roomId: activeDrag.room.id, ...activeDrag.placement, owner: activeDrag.owner,
     } : null;
     const profile = profiles.get(boardId);
+    const align = alignEdits.get(boardId);
+    const shapes = new Map(profile?.shapes ?? []);
+    for (const [roomId, edit] of align ?? []) shapes.set(roomId, edit.shape);
     return { boardId, centers, boardCenters, boardPlacements, poses, drag, automations, tracked,
-      shapes: Object.fromEntries(profile?.shapes ?? []), legacyCalibration: !profile || profile.legacy,
+      shapes: Object.fromEntries(shapes), alignmentDirty: Boolean(align?.size),
+      legacyCalibration: !profile || profile.legacy,
       calibrated: Boolean(surfaceFor(boardId)) };
   }
 
@@ -90,14 +96,16 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   function profileCalibration(boardId, raw) {
     const rooms = getRooms(boardId);
     const objects = (Array.isArray(raw?.objects) ? raw.objects.slice(0, 32) : []).flatMap(item => {
-      const { roomId, center, corners, outline, trackingCorners, aspect } = item ?? {};
+      const { roomId, center, corners, outline, trackingCorners, aspect, rotationDeg } = item ?? {};
       const room = rooms.find(room => room.id === roomId);
       const object = room?.meta.projectionObject;
-      if (!object?.camera?.artwork || !isProjectionObjectPoint(center, object.space)) return [];
+      const authoredRotation = projectionObjectRotation(rotationDeg, aspect);
+      if (!object || (!object.camera?.artwork && authoredRotation.rotationDeg === undefined) ||
+          !isProjectionObjectPoint(center, object.space)) return [];
       const shape = validAspect(aspect) && validProjectionObjectCorners(corners, object.space) ? {
-        corners, aspect, ...(validProjectionObjectCorners(trackingCorners, object.space) && { trackingCorners }),
-        ...(Array.isArray(outline) && outline.length === room.polygon.length && outline.length <= 256 &&
-          outline.every(point => isProjectionObjectPoint(point, object.space)) && { outline }),
+        corners, aspect, ...authoredRotation,
+        ...(validProjectionObjectCorners(trackingCorners, object.space) && { trackingCorners }),
+        ...(outline?.length === room.polygon.length && validProjectionObjectOutline(outline, object.space) && { outline }),
       } : {};
       return [{ roomId, center, ...shape }];
     });
@@ -166,11 +174,29 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   return {
     frame,
     profileCalibration,
+    editAlignment(boardId, edit) {
+      const room = getRooms(boardId).find(item => item.id === edit?.roomId);
+      if (!room || typeof edit.rotationDeg !== "number") return false;
+      const [pose] = profileCalibration(boardId, { objects: [edit] }).objects;
+      if (!pose?.corners || !pose.outline || pose.rotationDeg === undefined) return false;
+      let edits = alignEdits.get(boardId);
+      if (!edits) alignEdits.set(boardId, edits = new Map());
+      edits.set(room.id, { pose, shape: calibrateProjectionObjectShape(room.polygon, pose, pose.aspect) });
+      update(boardId);
+      return true;
+    },
+    alignmentDraft(boardId) {
+      return [...(alignEdits.get(boardId)?.values() ?? [])].map(edit => edit.pose);
+    },
+    discardAlignment(boardId) {
+      if (alignEdits.delete(boardId)) update(boardId);
+    },
     profileName(boardId) { return profiles.get(boardId)?.name; },
     activateProfile(boardId, name, grid, calibration, { applyPlacement = false } = {}) {
       if (!boardId) return;
       const previous = profiles.get(boardId);
       if (calibration !== undefined || previous?.name !== name) {
+        alignEdits.delete(boardId);
         const legacy = name === "autocalibrated" && !calibration;
         const { surface, objects } = profileCalibration(boardId, calibration);
         const shapes = new Map();
@@ -360,7 +386,9 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
           const aspect = space === "board" && validAspect(reading.boardAspect) ? reading.boardAspect : DEFAULT_PROJECTOR_ASPECT;
           const shape = shapeFor(boardId, state.room, aspect);
           candidate = fitProjectionObjectPose(shape.localTrackingCorners ?? shape.localCorners, corners, shape.aspect);
-          if (space === "board") candidate = alignRigidProjectionObjectToDock(state.room, candidate, shape.localCorners, state.contactDock);
+          if (space === "board" && !shape.localOutline) {
+            candidate = alignRigidProjectionObjectToDock(state.room, candidate, shape.localCorners, state.contactDock);
+          }
         }
         changed = recordPosition(state, isProjectionObjectPoint(candidate?.center, space) ? candidate : null, space, frameId) || changed;
       }

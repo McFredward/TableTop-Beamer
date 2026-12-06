@@ -13,6 +13,24 @@ export function validProjectionObjectCorners(corners, space) {
     });
 }
 
+export function validProjectionObjectOutline(outline, space) {
+  if (!Array.isArray(outline) || outline.length < 3 || outline.length > 256 ||
+      !outline.every(point => isProjectionObjectPoint(point, space))) return false;
+  const cross = ([x, y], [a, b], [c, d]) => (a - x) * (d - y) - (b - y) * (c - x);
+  let area = 0;
+  for (let i = 0; i < outline.length; i++) {
+    const a = outline[i], b = outline[(i + 1) % outline.length];
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-5) return false;
+    area += a[0] * b[1] - a[1] * b[0];
+    for (let j = i + 2; j < outline.length; j++) {
+      if (i === 0 && j === outline.length - 1) continue;
+      const c = outline[j], d = outline[(j + 1) % outline.length];
+      if (cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0) return false;
+    }
+  }
+  return Math.abs(area) > 1e-8;
+}
+
 export function projectionObjectRotation(degrees, aspect) {
   if (!Number.isFinite(degrees) || !Number.isFinite(aspect) || aspect < 0.2 || aspect > 5) return {};
   return { rotationDeg: wrapAngle(degrees), aspect };
@@ -123,15 +141,20 @@ export function fitProjectionObjectPose(localCorners, observedCorners, aspect) {
   return { center: [c - dx, d - dy], rotationDeg, aspect };
 }
 
-export function calibrateProjectionObjectShape(polygon, { center, corners, trackingCorners, outline }, aspect) {
+export function calibrateProjectionObjectShape(polygon, { center, corners, trackingCorners, outline, rotationDeg }, aspect) {
   const [x, y] = projectionObjectBounds(polygon).center;
   const authored = projectionObjectCorners(polygon).map(([u, v]) => [u - x, v - y]);
-  const { rotationDeg } = fitProjectionObjectPose(authored, corners, aspect);
+  rotationDeg ??= fitProjectionObjectPose(authored, corners, aspect).rotationDeg;
   const rotateBack = rotationOf(-rotationDeg, aspect);
   const toLocal = ([u, v]) => rotateBack([u - center[0], v - center[1]]);
   return { localCorners: corners.map(toLocal), rotationDeg, aspect,
     ...(outline && { localOutline: outline.map(toLocal) }),
     ...(trackingCorners && { localTrackingCorners: trackingCorners.map(toLocal) }) };
+}
+
+export function pointInProjectionObjectQuad(corners, u, v) {
+  const weights = [(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v];
+  return [0, 1].map(axis => corners.reduce((sum, point, i) => sum + weights[i] * point[axis], 0));
 }
 
 export function placeProjectionObjectPose(polygon, pose, space) {
@@ -145,11 +168,7 @@ export function placeProjectionObjectPose(polygon, pose, space) {
   const { left, top, right, bottom } = projectionObjectBounds(polygon);
   if (!(right > left && bottom > top)) return polygon;
   const corners = projectionObjectCorners(polygon, pose, space);
-  return polygon.map(([x, y]) => {
-    const u = (x - left) / (right - left), v = (y - top) / (bottom - top);
-    const weights = [(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v];
-    return [0, 1].map(axis => corners.reduce((sum, point, i) => sum + weights[i] * point[axis], 0));
-  });
+  return polygon.map(([x, y]) => pointInProjectionObjectQuad(corners, (x - left) / (right - left), (y - top) / (bottom - top)));
 }
 
 function projectionObjectContact(room, pose, corners, confirmedDock) {

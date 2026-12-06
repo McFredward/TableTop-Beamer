@@ -205,6 +205,7 @@
 
   function isDirty() {
     if (!_gridStateApi) return false;
+    if (window.TT_BEAMER_PROJECTION_OBJECTS?.hasAlignmentEdits?.(getCurrentBoardId())) return true;
     // Phase 29 h3: dirty ONLY means "loaded profile has unsaved edits since
     // load". With no profile loaded, the current geometry IS the session
     // state (auto-persisted to localStorage); there's nothing to be unsaved
@@ -351,11 +352,12 @@
     const boardId = getCurrentBoardId();
     if (!boardId) { _showAlignErrorToast("No board selected."); return { ok: false }; }
     if (!_loadedProfileName || _loadedProfileName.toLowerCase() === AUTO_PROFILE) return saveAsNewProfileFlow();
+    const includeObjectEdits = window.TT_BEAMER_PROJECTION_OBJECTS?.hasAlignmentEdits?.(boardId) === true;
     try {
       const resp = await fetch("/api/projection-profiles", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ boardId, name: _loadedProfileName, data: buildGridPayload() }),
+        body: JSON.stringify({ boardId, name: _loadedProfileName, data: buildGridPayload(), includeObjectEdits }),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       // Re-snapshot the freshly saved geometry so dirty becomes false.
@@ -370,6 +372,7 @@
       if (typeof ctx?.persistBoardProfiles === "function") ctx.persistBoardProfiles();
       _persistLoadedProfileToLs();
       _recomputeAndNotifyDirty();
+      if (includeObjectEdits) _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true });
       return { ok: true, name: _loadedProfileName };
     } catch (err) {
       _showAlignErrorToast("Save failed: " + (err?.message || err));
@@ -388,11 +391,12 @@
       _showAlignErrorToast("Give your manual adjustments a new profile name.");
       return { ok: false };
     }
+    const includeObjectEdits = window.TT_BEAMER_PROJECTION_OBJECTS?.hasAlignmentEdits?.(boardId) === true;
     try {
       const resp = await fetch("/api/projection-profiles", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ boardId, name, data: buildGridPayload(), createOnly, basedOn: _loadedProfileName }),
+        body: JSON.stringify({ boardId, name, data: buildGridPayload(), createOnly, basedOn: _loadedProfileName, includeObjectEdits }),
       });
       if (resp.status === 409 && createOnly) {
         _showAlignErrorToast("That profile already exists. Give this alignment a new name.");

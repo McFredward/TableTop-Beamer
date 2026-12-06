@@ -4,9 +4,9 @@ import { perimeterAnchors, perimeterPath, projectedOutlineOffset } from "./calib
 const SAMPLES = [0.009, 0.017, 0.028, ...Array.from({ length: 47 }, (_, i) => (i + 2) / 50),
   0.972, 0.983, 0.991];
 
-function edgeDisplacement(side, t, scale) {
+export function edgeDisplacement(side, t, scale, radius = 0.085) {
   const near = side.flatMap(({ anchor, delta }) => {
-    const dx = (anchor.t - t) / 0.085;
+    const dx = (anchor.t - t) / radius;
     return Math.abs(dx) <= 1.25 ? [{ anchor, delta, dx, weight: Math.exp(-3 * dx ** 2) }] : [];
   });
   if (near.length < 3 || !near.some(sample => Math.abs(sample.dx) < 0.6)) return null;
@@ -23,6 +23,18 @@ function edgeDisplacement(side, t, scale) {
   return { ...closest.anchor.normal, delta };
 }
 
+export function combineEdgeDisplacements(a, b) {
+  if (!a) return b ? { x: b.x * b.delta, y: b.y * b.delta } : { x: 0, y: 0 };
+  if (b) {
+    const determinant = a.x * b.y - a.y * b.x;
+    if (Math.abs(determinant) > 0.35) {
+      return { x: (a.delta * b.y - b.delta * a.y) / determinant,
+        y: (b.delta * a.x - a.delta * b.x) / determinant };
+    }
+  }
+  return { x: a.x * a.delta, y: a.y * a.delta };
+}
+
 function moveBoundary(grid, sides, board, projector, scale) {
   const { srcXs, srcYs } = grid;
   const bottom = srcYs.length - 1, right = srcXs.length - 1;
@@ -33,16 +45,8 @@ function moveBoundary(grid, sides, board, projector, scale) {
     if (c === right) edges.push(edgeDisplacement(sides[1], y, scale));
     if (r === bottom) edges.push(edgeDisplacement(sides[2], 1 - x, scale));
     if (c === 0) edges.push(edgeDisplacement(sides[3], 1 - y, scale));
-    const [a, b] = edges.filter(Boolean);
-    if (!a) return position;
-    let dx = a.x * a.delta, dy = a.y * a.delta;
-    if (b) {
-      const determinant = a.x * b.y - a.y * b.x;
-      if (Math.abs(determinant) > 0.35) {
-        dx = (a.delta * b.y - b.delta * a.y) / determinant;
-        dy = (b.delta * a.x - a.delta * b.x) / determinant;
-      }
-    }
+    if (!edges.some(Boolean)) return position;
+    const { x: dx, y: dy } = combineEdgeDisplacements(...edges);
     const observed = board.at({ x, y });
     const target = { x: observed.x + dx / scale, y: observed.y + dy / scale };
     const shift = projector.correction(position, target, observed);

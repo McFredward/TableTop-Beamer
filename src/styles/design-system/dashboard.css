@@ -463,13 +463,8 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   pointer-events: none;
   z-index: 20;
 }
-#projection-object-layout.show-align-outlines .projection-object-tile > :not(polygon) {
+#projection-object-layout.show-align-outlines .projection-object-shapes {
   display: none;
-}
-#projection-object-layout.show-align-outlines .projection-object-tile > polygon {
-  fill: none;
-  stroke: #b6f4e3;
-  pointer-events: none;
 }
 .projection-area > #projection-object-effects {
   position: absolute;

@@ -125,12 +125,60 @@ body[data-output-role="final-output"] #room-overlay {
   z-index: 21;
 }
 
-#projection-object-output-outline polygon {
+#projection-object-output-outline > polygon {
   fill: none;
   stroke: white;
   stroke-width: 3px;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
+}
+
+.align-mode-active #projection-object-output-outline {
+  z-index: 10002;
+}
+
+.projection-object-align-window .projection-object-align-quad,
+.projection-object-align-window .projection-object-align-cut {
+  fill: none;
+  stroke: #b6f4e3;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+}
+
+.projection-object-align-window .projection-object-align-quad {
+  stroke: #74dcef;
+  stroke-dasharray: 4px 4px;
+}
+
+.projection-object-align-window .projection-object-align-cut {
+  pointer-events: all;
+  cursor: move;
+  touch-action: none;
+}
+
+.projection-object-align-corner,
+.projection-object-align-edge {
+  fill: #b6f4e3;
+  stroke: #123035;
+  stroke-width: 1.4px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+  touch-action: none;
+  cursor: grab;
+}
+
+.projection-object-align-corner {
+  fill: #74dcef;
+  cursor: crosshair;
+}
+
+.projection-object-align-name {
+  fill: white;
+  stroke: #123035;
+  stroke-width: 3px;
+  vector-effect: non-scaling-stroke;
+  paint-order: stroke;
+  pointer-events: none;
 }
 
 body[data-output-role="final-output"].align-mode-active #room-overlay {

@@ -7,7 +7,7 @@ import {
 } from "../src/app/runtime/calibration/calibration-math.js";
 import { refinePrintedBoard } from "../src/app/runtime/calibration/printed-board-detail.js";
 import { refineRoomOutlines } from "../src/app/runtime/calibration/calibration-room-outlines.js";
-import { measureObjectOutline, measureObjectProjection } from "../src/app/runtime/calibration/calibration-object-outlines.js";
+import { measureObjectOutline, measureObjectProjection, refineObjectProjection } from "../src/app/runtime/calibration/calibration-object-outlines.js";
 import { refineBoardPerimeter } from "../src/app/runtime/calibration/calibration-board-perimeter.js";
 import { edgeContacts, printedIndicators } from "../src/app/runtime/calibration/calibration-targets.js";
 
@@ -102,6 +102,44 @@ test("dedicated dots correct the projector mapping outside the board and verify 
   assert.deepEqual(passes, [1, 2, 3]);
   const mapped = project(center);
   assert.ok(Math.hypot(mapped.x - 213, mapped.y - 396) < 0.05);
+});
+
+test("a loose tile uses native-resolution feedback for each cut edge", async () => {
+  const { cv } = await new Promise(resolve => {
+    if (cvModule.Mat) resolve({ cv: cvModule });
+    else cvModule.onRuntimeInitialized = () => resolve({ cv: cvModule });
+  });
+  const size = { width: 400, height: 320 };
+  const scale = 2, width = size.width * scale, height = size.height * scale;
+  const tile = [[182, 308], [445, 311], [457, 562], [184, 556]].map(([x, y]) => ({ x, y }));
+  function render(vertices, value, filled) {
+    const image = new cv.Mat(height, width, cv.CV_8UC1, new cv.Scalar(0));
+    const vector = new cv.MatVector();
+    const points = cv.matFromArray(vertices.length, 1, cv.CV_32SC2,
+      vertices.flatMap(({ x, y }) => [Math.round(x), Math.round(y)]));
+    try {
+      vector.push_back(points);
+      if (filled) cv.fillPoly(image, vector, new cv.Scalar(value));
+      else cv.polylines(image, vector, true, new cv.Scalar(value), 7, cv.LINE_AA);
+      return Uint8Array.from(image.data);
+    } finally { points.delete(); vector.delete(); image.delete(); }
+  }
+  const pixels = Uint8Array.from(render(tile, 166, true), value => 212 - value);
+  const contour = tile.map(({ x, y }, i) => ({ x: x + (i === 1 || i === 2 ? 8 : -3), y: y + (i >= 2 ? 4 : -3) }));
+  const result = await refineObjectProjection({
+    size, contour, dark: { width, height, pixels }, scale,
+    project: ({ x, y }) => ({ x: x / scale + 2.5, y: y / scale - 2 }),
+    captureOutline(path) {
+      const light = render(path.map(({ x, y }) => ({ x: x * width, y: y * height })), 80, false);
+      return { width, height, pixels: Uint8Array.from(light, (value, i) =>
+        pixels[i] + Math.round((255 - pixels[i]) * value / 100)) };
+    },
+  });
+  assert.ok(result?.length === 4);
+  const inputOffset = (i) => Math.hypot(contour[i].x + 5 - tile[i].x, contour[i].y - 4 - tile[i].y);
+  const outputOffset = (i) => Math.hypot(result[i].x * width - tile[i].x, result[i].y * height - tile[i].y);
+  assert.ok(outputOffset(1) < inputOffset(1) * 0.4, JSON.stringify(result));
+  assert.ok(outputOffset(2) < inputOffset(2) * 0.4, JSON.stringify(result));
 });
 
 test("printed detail and physical edges correct different parts of a coarse board fit", async () => {
