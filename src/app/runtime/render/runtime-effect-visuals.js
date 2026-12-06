@@ -1642,6 +1642,7 @@
   }
 
   const saturate = value => Math.max(0, Math.min(1, value));
+  const intruderPulse = age => .1 + ((Math.sin(age * 9) + 1) / 2) * .24;
 
   function drawLightPool(c, x, y, radiusX, radiusY, color, brightness) {
     if (brightness <= .003) return;
@@ -1679,8 +1680,9 @@
 
   const beaconSprites = new Map();
 
-  function warningBeaconSprite(color) {
-    if (beaconSprites.has(color)) return beaconSprites.get(color);
+  function warningBeaconSprite(color, beamWidth) {
+    const key = `${color}:${beamWidth}`;
+    if (beaconSprites.has(key)) return beaconSprites.get(key);
     const radius = 128;
     const canvas = createOffscreenCanvas(radius * 2, radius * 2);
     const c = canvas.getContext("2d");
@@ -1692,8 +1694,10 @@
     glow.addColorStop(.57, `${color}86`);
     glow.addColorStop(1, `${color}00`);
     c.fillStyle = glow;
+    const halfAngle = beamWidth * Math.PI / 360;
     for (const direction of [0, Math.PI]) {
-      for (const spread of [.36, .3, .24, .18, .12]) {
+      for (const fraction of [1, .84, .68, .51, .34]) {
+        const spread = halfAngle * fraction;
         c.globalAlpha = .25;
         c.beginPath();
         c.moveTo(0, 0);
@@ -1705,7 +1709,7 @@
     c.globalAlpha = 1;
     drawLightPool(c, 0, 0, radius * .073, radius * .073, "#fff0e3", .86);
     if (beaconSprites.size >= 8) beaconSprites.delete(beaconSprites.keys().next().value);
-    beaconSprites.set(color, canvas);
+    beaconSprites.set(key, canvas);
     return canvas;
   }
 
@@ -1724,7 +1728,7 @@
     if (!points.length) return;
     const diameter = anchored ? Math.min(canvasWidth, canvasHeight) : Math.min(width, height);
     const radius = diameter * (effectSequence?.beaconRadius ?? .11);
-    const sprite = warningBeaconSprite(color);
+    const sprite = warningBeaconSprite(color, effectSequence?.beaconBeamWidth ?? 41);
     points.forEach(([px, py], index) => {
       const start = index % 4 * .08;
       const attack = smoothRange(age, start, start + .27);
@@ -1747,23 +1751,40 @@
     { time: 7.24, x: .52, y: .51, strength: 1.24 },
   ];
 
-  function planShipDetonations(cues, x, y, width, height, rooms) {
+  function closestDetonationRoom(rooms, px, py) {
+    let nearest;
+    let distance = Infinity;
+    for (const room of rooms) {
+      const candidate = (room.centerX - px) ** 2 + (room.centerY - py) ** 2;
+      if (candidate < distance) {
+        nearest = room;
+        distance = candidate;
+      }
+    }
+    return nearest;
+  }
+
+  function planShipDetonations(cues, x, y, width, height, rooms, flashGroups) {
+    const poolsByRoom = new Map();
+    for (const { roomIds } of flashGroups ?? []) {
+      const pool = rooms.filter(room => roomIds.includes(room.id) && !poolsByRoom.has(room.id));
+      for (const room of pool) poolsByRoom.set(room.id, pool);
+    }
     let available = rooms.slice();
+    let wave;
+    let wavePool;
     return cues.map(cue => {
       if (!available.length) available = rooms.slice();
       const px = x + (cue.x - .5) * width;
       const py = y + (cue.y - .5) * height;
-      let nearest = -1;
-      let distance = Infinity;
-      for (let i = 0; i < available.length; i++) {
-        const room = available[i];
-        const candidate = (room.centerX - px) ** 2 + (room.centerY - py) ** 2;
-        if (candidate < distance) {
-          nearest = i;
-          distance = candidate;
-        }
+      if (poolsByRoom.size && cue.wave !== wave) {
+        wave = cue.wave;
+        const firstRoom = closestDetonationRoom(available, px, py);
+        wavePool = poolsByRoom.get(firstRoom?.id) ?? (firstRoom && [firstRoom]);
       }
-      const room = nearest < 0 ? null : available.splice(nearest, 1)[0];
+      const candidates = wavePool ? available.filter(room => wavePool.includes(room)) : available;
+      const room = closestDetonationRoom(candidates.length ? candidates : wavePool ?? rooms, px, py);
+      if (room && available.includes(room)) available.splice(available.indexOf(room), 1);
       return { ...cue, px: room?.centerX ?? px, py: room?.centerY ?? py, room };
     });
   }
@@ -1941,6 +1962,28 @@
 
   let shipScene;
 
+  function getShipFlashGroups(settings, byId, cues, roomBurns) {
+    const byRoom = new Map();
+    const groups = [];
+    for (const { roomIds } of settings) {
+      const path = new Path2D();
+      const group = { path, startsAt: Infinity };
+      for (const id of roomIds) {
+        const room = byId.get(id);
+        if (!room || byRoom.has(id)) continue;
+        byRoom.set(id, group);
+        ctx.appendPolygonPath(room.polygon, true, path);
+        group.startsAt = Math.min(group.startsAt, roomBurns.get(id)?.fireAt ?? Infinity);
+      }
+      groups.push(group);
+    }
+    for (const cue of cues) {
+      const group = byRoom.get(cue.room?.id);
+      if (group) group.startsAt = Math.min(group.startsAt, cue.time);
+    }
+    return { byRoom, groups };
+  }
+
   function getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height) {
     // Replan after edits to the mapped board without rebuilding the assignment on every frame.
     const tick = Math.floor(age * 4);
@@ -1950,12 +1993,14 @@
     const aftermathIds = sequence?.aftermathRoomIds ?? [];
     const sparkBursts = sequence?.sparkBursts ?? [];
     const sparkIds = new Set(sparkBursts.map(burst => burst.roomId));
+    const flashGroups = boardId && sequence?.flashGroups?.length ? sequence.flashGroups : null;
+    const flashRooms = new Set(flashGroups?.flatMap(group => group.roomIds));
     const isTarget = room => sequence ? sequence.explosionRoomIds.includes(room.id) : /^\d{3}$/.test(room.name);
-    const metrics = rooms.filter(room => isTarget(room) || aftermathIds.includes(room.id) || sparkIds.has(room.id))
+    const metrics = rooms.filter(room => isTarget(room) || aftermathIds.includes(room.id) || sparkIds.has(room.id) || flashRooms.has(room.id))
       .map(room => ({ ...ctx.getRoomRenderMetrics(room, boardId), id: room.id, target: isTarget(room) }))
       .filter(room => room.polygon.length >= 3);
     const byId = new Map(metrics.map(room => [room.id, room]));
-    const cues = planShipDetonations(detonations, x, y, width, height, metrics.filter(room => room.target));
+    const cues = planShipDetonations(detonations, x, y, width, height, metrics.filter(room => room.target), flashGroups);
     const roomBurns = new Map();
     for (const cue of cues) {
       const key = cue.room?.id ?? String(cue.time);
@@ -1967,6 +2012,7 @@
       }
     }
     shipScene = { sequence, tick, boardId, x, y, width, height, cues, roomBurns,
+      flash: flashGroups && getShipFlashGroups(flashGroups, byId, cues, roomBurns),
       sparks: sparkBursts.map(burst => ({ ...burst, room: byId.get(burst.roomId) })),
       aftermath: aftermathIds.map(id => roomBurns.get(id)).filter(Boolean) };
     return shipScene;
@@ -2009,6 +2055,15 @@
     const detonations = sequence?.detonations ?? shipDetonations;
     if (age < Math.min(detonations[0].time, sequence?.sparkBursts?.[0]?.time ?? Infinity)) return;
     const scene = getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height);
+    if (scene.flash && sequence?.intruderAlertIntensity > 0) {
+      const pulse = baseAlpha * sequence.intruderAlertIntensity * intruderPulse(age);
+      c.fillStyle = "#ff2d2d";
+      for (const group of scene.flash.groups) {
+        if (age < group.startsAt) continue;
+        c.globalAlpha = pulse * smoothRange(age, group.startsAt, group.startsAt + .35);
+        c.fill(group.path);
+      }
+    }
     const afterLastWave = sequence && age >= sequence.durationMs / 1000 && scene.aftermath.length;
     const visibleFires = afterLastWave ? scene.aftermath : scene.roomBurns.values();
     drawShipFire(c, visibleFires, age, diameter, baseAlpha, sequence?.fireGif);
@@ -2017,6 +2072,13 @@
       const elapsed = age - cue.time;
       if (elapsed < 0 || elapsed >= (cue.duration ?? 1.1)) continue;
       const profile = blastProfiles[cue.style] ?? blastProfiles.shockwave;
+      if (scene.flash) {
+        if (!cue.room) continue;
+        c.save();
+        const group = scene.flash.byRoom.get(cue.room.id);
+        if (group) c.clip(group.path);
+        else ctx.clipToPolygon(cue.room.polygon);
+      }
       c.globalCompositeOperation = "screen";
       c.globalAlpha = saturate(baseAlpha * cue.strength * (cue.brightness ?? 1) * profile.flash * Math.exp(-elapsed * 10));
       c.fillStyle = profile.core;
@@ -2024,6 +2086,7 @@
       if (boardId) c.fillRect(0, 0, c.canvas.width, c.canvas.height);
       else c.fillRect(left, top, width, height);
       drawDetonation(c, cue, elapsed, diameter, baseAlpha, density, profile);
+      if (scene.flash) c.restore();
     }
     if (sequence?.sparkIntensity > 0) drawLocalSparks(c, scene.sparks, age, baseAlpha, density, sequence.sparkIntensity);
   }
@@ -2461,8 +2524,7 @@
     }
 
     if (type === "intruder-alert") {
-      const pulse = (Math.sin(age * 9) + 1) / 2;
-      c.fillStyle = `rgba(255, 45, 45, ${(0.1 + pulse * 0.24) * intensity * (options.opacity ?? 1)})`;
+      c.fillStyle = `rgba(255, 45, 45, ${intruderPulse(age) * intensity * (options.opacity ?? 1)})`;
       c.fillRect(0, 0, w, h);
       return;
     }

@@ -351,6 +351,8 @@
         roomChoices(group, "Siren positions", sequence.beaconRoomIds ?? [], value => update("beaconRoomIds", value));
         number(group, "Beam reach (% of short board edge)", (sequence.beaconRadius ?? .11) * 100, 3, 30, 1,
           value => update("beaconRadius", value === null ? null : value / 100));
+        number(group, "Beam width (°)", sequence.beaconBeamWidth ?? 41, 10, 100, 1,
+          value => update("beaconBeamWidth", value));
         const voices = [...new Set([...sounds, ...(sequence.introVoice ? [sequence.introVoice] : [])])];
         choose(group, "Announcement", [["", "No announcement"], ...voices.map(path => [path, path.split("/").pop()])],
           sequence.introVoice, path => update("introVoice", path));
@@ -443,6 +445,55 @@
           number(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
           roomChoices(group, "Explosion locations", sequence.explosionRoomIds ?? [],
             value => update("explosionRoomIds", value));
+          const sectors = document.createElement("details");
+          const sectorTitle = document.createElement("summary");
+          sectorTitle.textContent = "Flash and intruder alert areas";
+          const sectorList = document.createElement("div");
+          sectors.append(sectorTitle, sectorList);
+          const renderSectors = (opened = -1) => {
+            const groups = Array.isArray(sequence.flashGroups) ? sequence.flashGroups : [];
+            sectorList.replaceChildren();
+            groups.forEach((entry, index) => {
+              const details = document.createElement("details");
+              details.open = index === opened;
+              const heading = document.createElement("summary");
+              heading.textContent = entry.name || `Area ${index + 1}`;
+              details.append(heading);
+              const edit = changes => update("flashGroups", sequence.flashGroups.map((item, pos) =>
+                pos === index ? { ...item, ...changes } : item));
+              const name = document.createElement("input");
+              name.type = "text";
+              name.maxLength = 80;
+              name.value = entry.name ?? "";
+              name.addEventListener("change", () => {
+                heading.textContent = name.value.trim() || `Area ${index + 1}`;
+                edit({ name: name.value.trim() });
+              });
+              field(details, "Area name", name);
+              roomChoices(details, "Rooms and corridors", entry.roomIds ?? [], roomIds => edit({ roomIds }));
+              const remove = document.createElement("button");
+              remove.type = "button";
+              remove.textContent = "Remove flash area";
+              remove.addEventListener("click", () => {
+                update("flashGroups", sequence.flashGroups.filter((_, pos) => pos !== index));
+                renderSectors();
+              });
+              details.append(remove);
+              sectorList.append(details);
+            });
+            const add = document.createElement("button");
+            add.type = "button";
+            add.textContent = "Add flash area";
+            add.addEventListener("click", () => {
+              update("flashGroups", [...(sequence.flashGroups ?? []), { name: `Area ${groups.length + 1}`, roomIds: [] }]);
+              renderSectors(groups.length);
+            });
+            sectorList.append(add);
+          };
+          renderSectors();
+          number(sectors, "Intruder alert brightness", sequence.intruderAlertIntensity ?? 0, 0, 1, .01,
+            value => update("intruderAlertIntensity", value));
+          group.append(sectors);
           roomChoices(group, "Rooms with sparks", sequence.sparkRoomIds ?? [], value => update("sparkRoomIds", value));
           roomChoices(group, "Corridors with sparks", sequence.sparkCorridorIds ?? [], value => update("sparkCorridorIds", value));
           number(group, "Spark bursts", sequence.sparkBurstCount ?? 0, 0, 40, 1,

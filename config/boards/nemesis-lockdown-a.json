@@ -10455,7 +10455,7 @@
           "soundAssetRef": "none",
           "icon": "play",
           "backgroundSoundAssetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
-          "backgroundSoundVolume": 0.27
+          "backgroundSoundVolume": 0.095
         }
       ],
       "intensity": 0.9,
@@ -10609,7 +10609,7 @@
           "assetType": "coded",
           "assetRef": "warning-beacons",
           "intensity": 0.95,
-          "speed": 1,
+          "speed": 0.55,
           "colorHex": "#ff382d",
           "manualDurationMs": 9000,
           "fadeEnabled": true,
@@ -10620,8 +10620,6 @@
           "soundLoop": false,
           "sequence": {
             "beaconRoomIds": [
-              "room-66",
-              "room-67",
               "room-68",
               "room-69",
               "room-70",
@@ -10641,7 +10639,8 @@
             "alarmVolume": 0.63,
             "introVoice": "/resources/sounds/lockdown-alert-procedure-de.mp3",
             "announcementDelayMs": 950,
-            "voiceVolume": 0.96
+            "voiceVolume": 0.96,
+            "beaconBeamWidth": 72
           }
         },
         {
@@ -10655,7 +10654,7 @@
           "fadeDurationMs": 650,
           "playbackMode": "loop",
           "soundLoop": true,
-          "soundAssetRef": "/resources/sounds/nemesis-protocol-alarm.mp3",
+          "soundAssetRef": "/resources/sounds/nemesis-finales-warning-alarm.mp3",
           "cameraEvent": {
             "enabled": false,
             "mode": "track-hold",
@@ -10766,7 +10765,7 @@
               "room-62",
               "room-63"
             ],
-            "alarmVolume": 0.48,
+            "alarmVolume": 0.4,
             "keepAlarm": false,
             "keepOutside": true,
             "fireGif": "/resources/animations/fire.gif",
@@ -10860,7 +10859,87 @@
             "fadeWindowMs": 6500,
             "roomFadeMs": 1700,
             "audioLeadMs": 750,
-            "audioOffsetMs": 55
+            "audioOffsetMs": 55,
+            "flashGroups": [
+              {
+                "name": "S01",
+                "roomIds": [
+                  "room-22",
+                  "room-28",
+                  "room-29",
+                  "room-30",
+                  "room-9",
+                  "room-41",
+                  "room-10",
+                  "room-42",
+                  "room-5",
+                  "room-46"
+                ]
+              },
+              {
+                "name": "S02",
+                "roomIds": [
+                  "room-51",
+                  "room-32",
+                  "room-6",
+                  "room-47",
+                  "room-39",
+                  "room-40",
+                  "room-4",
+                  "room-50",
+                  "room-48",
+                  "room-1",
+                  "room-52",
+                  "room-21",
+                  "room-37",
+                  "room-33",
+                  "room-8",
+                  "room-38",
+                  "room-25",
+                  "room-45",
+                  "room-49",
+                  "room-2",
+                  "room-53",
+                  "room-54",
+                  "room-7",
+                  "room-3"
+                ]
+              },
+              {
+                "name": "S03",
+                "roomIds": [
+                  "room-34",
+                  "room-55",
+                  "room-18",
+                  "room-43",
+                  "room-36",
+                  "room-17",
+                  "room-63",
+                  "room-16",
+                  "room-61",
+                  "room-60",
+                  "room-11",
+                  "room-56",
+                  "room-20",
+                  "room-35",
+                  "room-19",
+                  "room-44",
+                  "room-15",
+                  "room-62",
+                  "room-12",
+                  "room-59",
+                  "room-57",
+                  "room-14",
+                  "room-58",
+                  "room-13"
+                ]
+              }
+            ],
+            "intruderAlertIntensity": 0.7,
+            "breakupVoice": "/resources/sounds/lockdown-facility-failure-de.mp3",
+            "breakupVoiceWindowMs": 14500,
+            "breakupMixMs": 6800,
+            "voiceVolume": 0.97
           }
         }
       ],
@@ -11630,15 +11709,15 @@
       "layers": [
         {
           "assetRef": "/resources/sounds/ambience/lockdown-facility-pumps.ogg",
-          "volume": 0.24
+          "volume": 0.34
         },
         {
           "assetRef": "/resources/sounds/ambience/lockdown-ventilation-ducts.ogg",
-          "volume": 0.16
+          "volume": 0.205
         },
         {
           "assetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
-          "volume": 0.075
+          "volume": 0.038
         }
       ],
       "maxVolume": 0.63,

@@ -132,6 +132,7 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       kind: asset, ...presentation,
       beaconRoomIds: ids(settings.beaconRoomIds),
       beaconRadius: numeric(settings.beaconRadius, .03, .3, .11),
+      beaconBeamWidth: numeric(settings.beaconBeamWidth, 10, 100, 41),
       alarmVolume: gain(settings.alarmVolume, .45),
       introVoice: soundPath(settings.introVoice),
       announcementDelayMs: bounded(settings.announcementDelayMs, 0, 10000, 950),
@@ -140,6 +141,10 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
   }
   if (asset === "ship-breakup") {
     const durationMs = bounded(settings.durationMs, 4000, 60000, 18000);
+    const flashGroups = Array.isArray(settings.flashGroups) ? settings.flashGroups.flatMap(group => {
+      const roomIds = ids(group?.roomIds);
+      return roomIds.length ? [{ roomIds }] : [];
+    }) : [];
     const count = bounded(settings.detonationCount, 1, 36, 16);
     const parallel = bounded(settings.maxParallel, 1, Math.min(4, count), Math.min(3, count));
     const waves = Math.ceil(count / ((parallel + 1) / 2));
@@ -164,6 +169,7 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
           x: .09 + random() * .82, y: .12 + random() * .76,
           strength: .68 + random() * .46 + .12 * wave / waves,
           gain: i === 0 ? 1 : .65 / (size - 1) ** .64,
+          ...(flashGroups.length && { wave }),
         };
         if (styles.length) {
           if (!styleBag.length) {
@@ -199,6 +205,7 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       ...presentation,
       sparkBursts: sparkBursts(settings, presentation.seed, durationMs),
       sparkIntensity: gain(settings.sparkIntensity, .8),
+      ...(flashGroups.length && { flashGroups, intruderAlertIntensity: gain(settings.intruderAlertIntensity, 0) }),
       crackSound,
       crackVolume: gain(settings.crackVolume, .8),
       explosionRoomIds: ids(settings.explosionRoomIds),

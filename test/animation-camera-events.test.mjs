@@ -634,18 +634,22 @@ test("manual play-once coded cues use their configured event durations", () => {
   assert.ok(commands.every(command => command.mutationType === "trigger-global" && !command.loopUntilStopped));
 });
 
-test("Lockdown sirens use editable board locations and share the OG jump alarm with self-destruct", () => {
+test("Lockdown uses the respective OG alarm for each event and separates self-destruct flashes by area", () => {
   const load = boardId => JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
-  const original = load("nemesis-board-a").insideFx.animations.find(item => item.id === "hyperspace-jump");
+  const original = load("nemesis-board-a").insideFx.animations;
+  const originalJump = original.find(item => item.id === "hyperspace-jump");
+  const originalDestruct = original.find(item => item.id === "self-destruct-explosion");
   for (const boardId of ["nemesis-lockdown-a", "nemesis-lockdown-b"]) {
     const board = load(boardId);
     const alert = board.insideFx.animations.find(item => item.id === "alert-procedure");
     const selfDestruct = board.insideFx.animations.find(item => item.id === "facility-self-destruct");
-    assert.equal(alert.soundAssetRef, original.soundAssetRef);
-    assert.equal(selfDestruct.soundAssetRef, original.soundAssetRef);
+    assert.equal(alert.soundAssetRef, originalJump.soundAssetRef);
+    assert.equal(selfDestruct.soundAssetRef, originalDestruct.soundAssetRef);
     assert.equal(selfDestruct.cameraEvent.enabled, false);
     const sequence = makeEffectSequence(alert.sequence, alert.assetRef);
-    assert.ok(board.roomCatalog.filter(room => /^R\d+$/.test(room.name)).every(room => sequence.beaconRoomIds.includes(room.id)));
+    assert.deepEqual(sequence.beaconRoomIds, board.roomCatalog.filter(room => /^R\d+$/.test(room.name)).map(room => room.id));
+    assert.equal(sequence.beaconBeamWidth, 72);
+    assert.ok(alert.speed < 1);
     const [alarm, announcement] = sequenceAudio({ ...alert, startedAtEpochMs: 20000, durationMs: alert.manualDurationMs, effectSequence: sequence });
     assert.equal(alarm.soundStartAtEpochMs, 20000);
     assert.equal(alarm.soundLoop, false);
@@ -653,5 +657,14 @@ test("Lockdown sirens use editable board locations and share the OG jump alarm w
     assert.equal(announcement.soundStartAtEpochMs, 20950);
     assert.equal(announcement.soundAssetRef, alert.sequence.introVoice);
     assert.equal(announcement.soundPhaseEndsAtEpochMs, undefined);
+    const destruction = makeEffectSequence(selfDestruct.sequence, selfDestruct.assetRef);
+    assert.equal(destruction.flashGroups.length, boardId.endsWith("a") ? 3 : 5);
+    const flashes = destruction.flashGroups.flatMap(group => group.roomIds);
+    assert.equal(new Set(flashes).size, flashes.length);
+    assert.ok(destruction.detonations.every(detonation => Number.isInteger(detonation.wave)));
+    assert.ok(destruction.intruderAlertIntensity > 0);
+    const [destructAlarm, systemFailure] = sequenceAudio({ ...selfDestruct, startedAtEpochMs: 20000, effectSequence: destruction });
+    assert.equal(destructAlarm.soundAssetRef, originalDestruct.soundAssetRef);
+    assert.equal(systemFailure.soundAssetRef, "/resources/sounds/lockdown-facility-failure-de.mp3");
   }
 });

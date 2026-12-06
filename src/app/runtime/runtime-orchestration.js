@@ -2587,6 +2587,7 @@ window.TT_BEAMER_RUNTIME_EFFECT_VISUALS.init({
   getPlayAreaClipPolygons: (boardId) => getPlayAreaClipPolygons(boardId),
   clipToInsideShip: (boardId) => clipToInsideShip(boardId),
   clipToPolygon: (polygon) => clipToPolygon(polygon),
+  appendPolygonPath,
   resolveRoomGifRenderConfig: (type, age, intensity, options) => resolveRoomGifRenderConfig(type, age, intensity, options),
   getRuntimeVisualCaps: () => getRuntimeVisualCaps(),
   clampOutsideSpeed: (value) => clampOutsideSpeed(value),
