@@ -8,6 +8,7 @@
 // tombstone entries).
 (() => {
   let ctx = null;
+  let roomDraftBoardId;
 
   function init(dependencies) {
     ctx = dependencies;
@@ -311,6 +312,11 @@
       : board.rooms[0]?.id ?? null;
     state.selectedRoomByBoard[board.id] = state.selectedRoomId;
     ensureBoardRoomStateMaps(board.id);
+    if (roomDraftBoardId !== board.id) {
+      state.roomDraft.animationId = state.roomFxByBoard?.[board.id]?.selectedAnimationId ?? state.roomDraft.animationId;
+      delete state.roomDraft.lastSyncedAnimationId;
+      roomDraftBoardId = board.id;
+    }
     // Only clear outside mp4 state on actual board switches.
     // syncRuntimePanelsFromState calls switchBoard with the same boardId
     // on every snapshot apply — clearing playback state here would restart

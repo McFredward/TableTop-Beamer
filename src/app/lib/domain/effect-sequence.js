@@ -145,9 +145,14 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
   if (!settings || typeof settings !== "object") return null;
   const presentation = presentationSettings(settings, Math.floor(random() * 4294967296));
   if (asset === "warning-beacons") {
+    const beaconRoomIds = ids(settings.beaconRoomIds);
+    const beaconColorsByRoom = Object.fromEntries(beaconRoomIds.flatMap(id => {
+      const color = settings.beaconColorsByRoom?.[id];
+      return typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color) ? [[id, color]] : [];
+    }));
     return {
       kind: asset, ...presentation,
-      beaconRoomIds: ids(settings.beaconRoomIds),
+      beaconRoomIds, beaconColorsByRoom,
       beaconRadius: numeric(settings.beaconRadius, .03, .3, .11),
       beaconBeamWidth: numeric(settings.beaconBeamWidth, 10, 100, 41),
       alarmVolume: gain(settings.alarmVolume, .45),
@@ -227,6 +232,7 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       ...(afterSparkIntervalMs && { afterSparkIntervalMs, afterSparkIntensity: gain(settings.afterSparkIntensity, .63),
         afterSparkRoomIds: sparkLocations.length ? sparkLocations : ids(settings.aftermathRoomIds) }),
       ...(flashGroups.length && { flashGroups, intruderAlertIntensity: gain(settings.intruderAlertIntensity, 0) }),
+      ...(Array.isArray(settings.powerLightAnimationIds) && { powerLightAnimationIds: ids(settings.powerLightAnimationIds) }),
       warningBeaconAnimationId: ids([settings.warningBeaconAnimationId])[0],
       crackSound,
       crackVolume: gain(settings.crackVolume, .8),
@@ -335,6 +341,8 @@ export function retainsAnimation(presentation, animation) {
 export function presentationPowerLevel(presentation, animation, ageMs, roomId) {
   if (!presentation || animation.id === presentation.id) return 1;
   const sequence = presentation.effectSequence;
+  if (roomId && sequence?.litRoomIds && sequence.powerLightAnimationIds?.includes(animation.type) &&
+      !sequence.litRoomIds.includes(roomId)) return 0;
   const retained = retainsAnimation(presentation, animation);
   const level = retained ? 1 : powerLevel(sequence, ageMs, roomId);
   const jump = sequence?.abortedJump;
@@ -346,6 +354,39 @@ export function presentationPowerLevel(presentation, animation, ageMs, roomId) {
   const previous = wasRetained ? 1 : powerLevel(jump.warp, jump.elapsed, roomId);
   const target = retained ? 1 : Math.min(previous, level);
   return previous + (target - previous) * handoff;
+}
+
+export function capturePowerLights(sequence, boardId, animations, now) {
+  if (!sequence?.powerLightAnimationIds) return sequence;
+  const isOn = (animation, delay = 0) => {
+    const elapsed = now - animation.startedAtEpochMs - delay;
+    return elapsed >= 0 && (animation.hold || !Number.isFinite(animation.durationMs) || elapsed < animation.durationMs) &&
+      (animation.opacity ?? 1) > 0 && (animation.intensity ?? 1) > 0 &&
+      (!animation.fadeOutStartedAtEpochMs ||
+        now - animation.fadeOutStartedAtEpochMs < (animation.fadeDurationMs ?? 800));
+  };
+  const candidates = animations.filter(animation => animation?.boardId === boardId &&
+    sequence.powerLightAnimationIds.includes(animation.type));
+  const linkedRooms = new Map();
+  const litRooms = new Set();
+  for (const animation of candidates) {
+    if (animation.scope !== "room" || typeof animation.roomId !== "string") continue;
+    if (animation.parentClusterRunId) {
+      if (!linkedRooms.has(animation.parentClusterRunId)) linkedRooms.set(animation.parentClusterRunId, new Set());
+      linkedRooms.get(animation.parentClusterRunId).add(animation.roomId);
+    }
+    if (isOn(animation)) litRooms.add(animation.roomId);
+  }
+  for (const animation of candidates) {
+    if (animation.scope !== "cluster") continue;
+    for (const roomId of animation.memberRoomIds ?? []) {
+      if (!linkedRooms.get(animation.id)?.has(roomId) &&
+          isOn(animation, Math.max(0, Number(animation.memberStartDelays?.[roomId]) || 0))) {
+        litRooms.add(roomId);
+      }
+    }
+  }
+  return { ...sequence, litRoomIds: [...litRooms] };
 }
 
 export function effectStartTime(sequence, now, requestedAt, soundEnabled) {

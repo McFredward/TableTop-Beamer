@@ -179,11 +179,16 @@ test("Lockdown defaults illuminate the corresponding printed alert rooms and the
     assert.deepEqual(consoles.defaultRoomIds, [room.id]);
     assert.equal(consoles.assetRef, "console-lighting");
     assert.ok(consoles.consoleLights.some(light => light.pattern === "screen"));
+    assert.ok(consoles.consoleLights.filter(light => light.pattern === "chase").length >= 6);
+    const power = board.roomFx.animations.find(effect => effect.id === board.roomFx.selectedAnimationId);
+    assert.equal(power.assetRef, "power-light");
+    assert.equal(power.defaultRoomIds, undefined);
     const mines = board.roomFx.animations.find(effect => effect.id === "mine-lamps");
     if (side === "a") assert.equal(mines, undefined);
     else {
       assert.equal(mines.defaultRoomIds.length, 3);
       assert.ok(mines.defaultRoomIds.every(id => board.roomCatalog.find(room => room.id === id)?.name.startsWith("Mine light")));
+      assert.ok(mines.consoleLights.some(light => light.pattern === "flash"));
     }
   }
 });

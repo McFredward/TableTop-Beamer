@@ -688,7 +688,7 @@
           radiusX: clamp(light.radiusX, .01, 1, .12), radiusY: clamp(light.radiusY, .01, 1, .12),
           angle: clamp(light.angle, -180, 180, 0), level: clamp(light.level, 0, 1, .65),
           color: /^#[0-9a-f]{6}$/i.test(light.color) ? light.color : "",
-          pattern: ["steady", "pulse", "screen"].includes(light.pattern) ? light.pattern : "pulse",
+          pattern: ["steady", "pulse", "screen", "chase", "flash"].includes(light.pattern) ? light.pattern : "pulse",
         })),
       }),
       // Per-definition sound selector. Default = none.

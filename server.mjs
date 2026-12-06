@@ -6,7 +6,7 @@ import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } f
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
 import { animationEventKey, animationGateOpen, cameraAnimationEvents, eventConditionClasses,
   isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
-import { effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition } from "./src/app/lib/domain/effect-sequence.js";
+import { capturePowerLights, effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition } from "./src/app/lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
 import { boardShipAmbience, hasAlienAmbienceSounds, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
 import playAreaLayout from "./src/app/lib/domain/play-area-layout.cjs";
@@ -1443,7 +1443,8 @@ function applyGlobalMutationPatch(payload, abortJump) {
       const v = incomingAnimation?.[key];
       if (v !== undefined && v !== null) incomingCodedOptions[key] = v;
     }
-    const effectSequence = makeEffectSequence(incomingAnimation.sequence, incomingRoomAssetRef);
+    const effectSequence = capturePowerLights(makeEffectSequence(incomingAnimation.sequence, incomingRoomAssetRef),
+      boardId, runningAnimations, serverNowEpochMs);
     const effectSoundsEnabled = payload?.playSequenceSounds ?? soundEnabled;
     const plannedStart = incomingAnimation.cameraEventInstance && Number.isFinite(incomingAnimation.startedAtEpochMs)
       ? Math.min(serverNowEpochMs + 60000, incomingAnimation.startedAtEpochMs) : undefined;

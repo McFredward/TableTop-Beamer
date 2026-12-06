@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { animationEventKey, cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
 import {
-  cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
+  capturePowerLights, cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
   makeEffectSequence, makeJumpAbortTransition,
   outsideBoost, powerFadeEnd, powerLevel,
   presentationFor, presentationPowerLevel, retainsAnimation, sequenceAudio, shipAfterSparks, shipFireStart,
@@ -648,7 +648,10 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     assert.equal(selfDestruct.cameraEvent.enabled, false);
     assert.equal(board.insideFx.animations.find(item => item.id === "intruder-alert").sequence.flashGroupsFrom, selfDestruct.id);
     const sequence = makeEffectSequence(alert.sequence, alert.assetRef);
-    assert.deepEqual(sequence.beaconRoomIds, board.roomCatalog.filter(room => /^R\d+$/.test(room.name)).map(room => room.id));
+    const printedSirens = board.roomCatalog.filter(room => /^R\d+$/.test(room.name)).map(room => room.id);
+    const mineLights = board.roomCatalog.filter(room => /^Mine light \d+$/.test(room.name)).map(room => room.id);
+    assert.deepEqual(sequence.beaconRoomIds, [...printedSirens, ...mineLights]);
+    assert.deepEqual(sequence.beaconColorsByRoom, Object.fromEntries(mineLights.map(id => [id, "#ffa12b"])));
     assert.equal(sequence.beaconBeamWidth, 72);
     assert.ok(alert.speed < 1);
     const [alarm, announcement] = sequenceAudio({ ...alert, startedAtEpochMs: 20000, durationMs: alert.manualDurationMs, effectSequence: sequence });
@@ -661,6 +664,7 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     const destruction = makeEffectSequence(selfDestruct.sequence, selfDestruct.assetRef);
     assert.equal(destruction.flashGroups.length, boardId.endsWith("a") ? 3 : 5);
     assert.equal(destruction.warningBeaconAnimationId, alert.id);
+    assert.deepEqual(destruction.powerLightAnimationIds, [board.roomFx.selectedAnimationId, "alert-room-consoles"]);
     const flashes = destruction.flashGroups.flatMap(group => group.roomIds);
     assert.equal(new Set(flashes).size, flashes.length);
     assert.ok(destruction.detonations.every(detonation => Number.isInteger(detonation.wave)));
@@ -669,6 +673,31 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     assert.equal(destructAlarm.soundAssetRef, originalDestruct.soundAssetRef);
     assert.equal(systemFailure.soundAssetRef, "/resources/sounds/lockdown-facility-failure-de.mp3");
   }
+});
+
+test("the power outage snapshots only visibly active power lights on this board", () => {
+  const sequence = makeEffectSequence({ fadeWindowMs: 2000, roomFadeMs: 1500, powerFlicker: true,
+    powerLightAnimationIds: ["power"] }, "ship-breakup", () => .5);
+  const now = 20000;
+  const room = (roomId, overrides = {}) => ({ id: roomId, roomId, boardId: "facility", scope: "room",
+    type: "power", startedAtEpochMs: now - 1000, hold: true, ...overrides });
+  const cluster = { ...room("level"), scope: "cluster", memberRoomIds: ["lab", "lift", "hall"],
+    memberStartDelays: { hall: 1200 } };
+  const lit = room("lit");
+  const snapshot = capturePowerLights(sequence, "facility", [
+    lit, room("wrong-board", { boardId: "other" }), room("fire", { type: "fire" }),
+    room("pending", { startedAtEpochMs: now + 25 }), room("hidden", { opacity: 0 }),
+    room("expired", { hold: false, durationMs: 1000 }),
+    room("off", { fadeOutStartedAtEpochMs: now - 800 }), cluster,
+    room("lift", { parentClusterRunId: "level", startedAtEpochMs: now + 25 }),
+  ], now);
+  assert.deepEqual(snapshot.litRoomIds, ["lit", "lab"]);
+  const presentation = { id: "finale", boardId: "facility", effectSequence: snapshot };
+  assert.equal(presentationPowerLevel(presentation, lit, -500, "lit"), 1);
+  assert.ok(presentationPowerLevel(presentation, lit, 2000, "lit") < 1);
+  assert.equal(presentationPowerLevel(presentation, lit, 3500, "lit"), 0);
+  assert.equal(presentationPowerLevel(presentation, room("new"), 0, "new"), 0);
+  assert.deepEqual(capturePowerLights(sequence, "facility", [], now).litRoomIds, []);
 });
 
 test("afterburn sparks keep appearing at irregular times on OG and Lockdown", () => {

@@ -10453,9 +10453,7 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
-          "icon": "play",
-          "backgroundSoundAssetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
-          "backgroundSoundVolume": 0.04
+          "icon": "play"
         }
       ],
       "intensity": 0.9,
@@ -10945,7 +10943,11 @@
             "voiceVolume": 0.97,
             "afterSparkIntervalMs": 4800,
             "afterSparkIntensity": 0.68,
-            "warningBeaconAnimationId": "alert-procedure"
+            "warningBeaconAnimationId": "alert-procedure",
+            "powerLightAnimationIds": [
+              "facility-power-light",
+              "alert-room-consoles"
+            ]
           }
         }
       ],
@@ -10956,7 +10958,7 @@
       "loopUntilStopped": false
     },
     "roomFx": {
-      "selectedAnimationId": "kaputt",
+      "selectedAnimationId": "facility-power-light",
       "animations": [
         {
           "id": "lichtflackern",
@@ -11414,9 +11416,9 @@
               "radiusX": 0.034,
               "radiusY": 0.014,
               "angle": 73,
-              "level": 0.63,
-              "color": "#ffd5a1",
-              "pattern": "steady"
+              "level": 0.9,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.602,
@@ -11424,9 +11426,9 @@
               "radiusX": 0.034,
               "radiusY": 0.014,
               "angle": -73,
-              "level": 0.63,
-              "color": "#ffd5a1",
-              "pattern": "steady"
+              "level": 0.9,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.217,
@@ -11434,9 +11436,9 @@
               "radiusX": 0.036,
               "radiusY": 0.009,
               "angle": 1,
-              "level": 0.57,
-              "color": "#ffd5a1",
-              "pattern": "pulse"
+              "level": 0.84,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.8,
@@ -11444,9 +11446,9 @@
               "radiusX": 0.035,
               "radiusY": 0.009,
               "angle": 0,
-              "level": 0.55,
-              "color": "#ffd5a1",
-              "pattern": "pulse"
+              "level": 0.82,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.422,
@@ -11454,9 +11456,9 @@
               "radiusX": 0.035,
               "radiusY": 0.014,
               "angle": -72,
-              "level": 0.58,
-              "color": "#ffd5a1",
-              "pattern": "steady"
+              "level": 0.85,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.602,
@@ -11464,9 +11466,9 @@
               "radiusX": 0.035,
               "radiusY": 0.014,
               "angle": 72,
-              "level": 0.58,
-              "color": "#ffd5a1",
-              "pattern": "steady"
+              "level": 0.85,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.142,
@@ -11489,6 +11491,21 @@
               "pattern": "pulse"
             }
           ]
+        },
+        {
+          "id": "facility-power-light",
+          "name": "Power / Light",
+          "assetType": "coded",
+          "assetRef": "power-light",
+          "soundAssetRef": "none",
+          "stretchToPolygon": true,
+          "opacity": 1,
+          "intensity": 1,
+          "speed": 1,
+          "playbackMode": "loop",
+          "onRetrigger": "instant-disappear",
+          "fadeEnabled": true,
+          "fadeDurationMs": 600
         }
       ]
     },
@@ -11842,12 +11859,16 @@
       "volume": 1,
       "layers": [
         {
-          "assetRef": "/resources/sounds/ambience/lockdown-facility-pumps.ogg",
-          "volume": 0.34
+          "assetRef": "/resources/sounds/ambience/nemesis-machinery.ogg",
+          "volume": 0.24
         },
         {
-          "assetRef": "/resources/sounds/ambience/lockdown-ventilation-ducts.ogg",
-          "volume": 0.205
+          "assetRef": "/resources/sounds/ambience/nemesis-ventilation.ogg",
+          "volume": 0.13
+        },
+        {
+          "assetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
+          "volume": 0.018
         }
       ],
       "maxVolume": 0.63,

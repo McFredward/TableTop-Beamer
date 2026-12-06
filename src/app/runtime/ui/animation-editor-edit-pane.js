@@ -356,7 +356,49 @@
           sequence[key] = value;
           patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
         };
-        roomChoices(group, "Siren positions", sequence.beaconRoomIds ?? [], value => update("beaconRoomIds", value));
+        roomChoices(group, "Siren positions", sequence.beaconRoomIds ?? [], value => {
+          update("beaconRoomIds", value);
+          drawRules();
+        });
+        const beaconRooms = rooms.filter(room => sequence.beaconRoomIds?.includes(room.id));
+        if (beaconRooms.length) {
+          const colors = document.createElement("div");
+          const colorRow = document.createElement("div");
+          const color = document.createElement("input");
+          color.type = "color";
+          const resetColor = document.createElement("button");
+          resetColor.type = "button";
+          resetColor.textContent = "Use common color";
+          let selectedRoomId;
+          const updateColor = value => {
+            const overrides = { ...sequence.beaconColorsByRoom };
+            if (value) overrides[selectedRoomId] = value;
+            else delete overrides[selectedRoomId];
+            update("beaconColorsByRoom", overrides);
+          };
+          const selectRoom = id => {
+            selectedRoomId = id;
+            const tint = sequence.beaconColorsByRoom?.[id];
+            color.value = tint ?? def.colorHex ?? "#ff382d";
+            resetColor.disabled = !tint;
+            colorRow.hidden = !id;
+          };
+          choose(colors, "Color by siren position", [["", "Choose a position"],
+            ...beaconRooms.map(room => [room.id, room.name])], "", selectRoom);
+          color.addEventListener("change", () => {
+            updateColor(color.value);
+            resetColor.disabled = false;
+          });
+          resetColor.addEventListener("click", () => {
+            updateColor(null);
+            selectRoom(selectedRoomId);
+          });
+          field(colorRow, "Tint", color);
+          colorRow.append(resetColor);
+          selectRoom("");
+          colors.append(colorRow);
+          group.append(colors);
+        }
         number(group, "Beam reach (% of short board edge)", (sequence.beaconRadius ?? .11) * 100, 3, 30, 1,
           value => update("beaconRadius", value === null ? null : value / 100));
         number(group, "Beam width (°)", sequence.beaconBeamWidth ?? 41, 10, 100, 1,
@@ -402,6 +444,20 @@
           value => update("roomFadeMs", value));
         toggle("powerFlicker", "Lights", "Flicker", "Steady");
         if (def.assetRef === "ship-breakup") {
+          const roomAnimations = ctx.getRoomFxProfile(boardId)?.animations ?? [];
+          const usesActiveLights = Array.isArray(sequence.powerLightAnimationIds);
+          choose(group, "Lighting before the outage",
+            [["active", "Use active room lights"], ["all", "Light all affected rooms"]],
+            usesActiveLights ? "active" : "all", value => {
+              update("powerLightAnimationIds", value === "active"
+                ? roomAnimations.filter(animation => animation.assetRef === "power-light").map(animation => animation.id)
+                : null);
+              drawRules();
+            });
+          if (usesActiveLights) {
+            roomChoices(group, "Room animations that supply power lighting", sequence.powerLightAnimationIds,
+              value => update("powerLightAnimationIds", value), roomAnimations);
+          }
           number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
           const sirens = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetRef === "warning-beacons");
           choose(group, "Rotating lights during self-destruct", [["", "Off"], ...sirens.map(source => [source.id, source.name])],
@@ -522,7 +578,6 @@
           const fireGif = sequence.fireGif || "/resources/animations/fire.gif";
           choose(group, "Fire GIF", [...new Set([fireGif, ...gifs])].map(path => [path, path.split("/").pop()]),
             fireGif, value => update("fireGif", value));
-          const roomAnimations = ctx.getRoomFxProfile(boardId)?.animations ?? [];
           choose(group, "Fire background sound from room animation", [["", "Off"],
             ...roomAnimations.map(animation => [animation.id, animation.name])],
             sequence.fireAmbienceAnimationId ?? "", value => update("fireAmbienceAnimationId", value));
@@ -1355,7 +1410,8 @@
         color.addEventListener("change", () => change({ color: color.value }));
         field("Tint", color);
         const pattern = document.createElement("select");
-        for (const [key, name] of [["steady", "Steady"], ["pulse", "Slow pulse"], ["screen", "Screen flicker"]]) pattern.add(new Option(name, key));
+        for (const [key, name] of [["steady", "Steady"], ["pulse", "Slow pulse"], ["screen", "Screen flicker"],
+          ["chase", "Synchronized sweep"], ["flash", "Soft flash"]]) pattern.add(new Option(name, key));
         pattern.value = light.pattern;
         pattern.addEventListener("change", () => change({ pattern: pattern.value }));
         field("Motion", pattern);

@@ -1684,14 +1684,28 @@
     c.save();
     c.translate(left, top);
     c.scale(width, height);
+    const chase = (age % 1.65) / 1.65;
     lights.forEach((light, index) => {
       const time = age + index * .91;
-      const pulse = light.pattern === "screen" ? .64 + .19 * Math.sin(time * 10.1) ** 4 + .16 * Math.sin(time * 3.9) ** 6
-        : light.pattern === "steady" ? 1 : .73 + .24 * Math.cos(time * 2.4);
+      const { radiusX, radiusY, level, pattern } = light;
+      const tint = light.color || color;
+      let pulse;
+      switch (pattern) {
+        case "screen": pulse = .64 + .19 * Math.sin(time * 10.1) ** 4 + .16 * Math.sin(time * 3.9) ** 6; break;
+        case "steady": pulse = 1; break;
+        case "chase": pulse = .39; break;
+        case "flash": pulse = .43 + .57 * (.5 + .5 * Math.cos(time * 3.5)) ** 6; break;
+        default: pulse = .73 + .24 * Math.cos(time * 2.4);
+      }
       c.save();
       c.translate(light.x, light.y);
       c.rotate((light.angle ?? 0) * Math.PI / 180);
-      drawLightPool(c, 0, 0, light.radiusX, light.radiusY, light.color || color, brightness * light.level * pulse);
+      drawLightPool(c, 0, 0, radiusX, radiusY, tint, brightness * level * pulse);
+      if (pattern === "chase") {
+        const envelope = smoothRange(chase, 0, .13) * (1 - smoothRange(chase, .83, 1));
+        drawLightPool(c, (chase * 1.56 - .78) * radiusX, 0, radiusX * .54, radiusY * .91, tint,
+          brightness * level * envelope);
+      }
       c.restore();
     });
     c.restore();
@@ -1740,18 +1754,19 @@
     const points = anchored
       ? rooms.filter(room => roomIds.includes(room.id)).map(room => {
         const center = ctx.getRoomLabelPosition(room, shipBoardId);
-        return [center.x * canvasWidth, center.y * canvasHeight];
+        return [center.x * canvasWidth, center.y * canvasHeight, room.id];
       })
       : [[x - width * .27, y - height * .26], [x + width * .27, y - height * .26],
         [x - width * .27, y + height * .26], [x + width * .27, y + height * .26]];
     if (!points.length) return;
     const diameter = anchored ? Math.min(canvasWidth, canvasHeight) : Math.min(width, height);
     const radius = diameter * (effectSequence?.beaconRadius ?? .11);
-    const sprite = warningBeaconSprite(color, effectSequence?.beaconBeamWidth ?? 41);
-    points.forEach(([px, py], index) => {
+    const beamWidth = effectSequence?.beaconBeamWidth ?? 41;
+    points.forEach(([px, py, roomId], index) => {
       const start = index % 4 * .08;
       const attack = smoothRange(age, start, start + .27);
       if (attack <= 0) return;
+      const sprite = warningBeaconSprite(effectSequence?.beaconColorsByRoom?.[roomId] ?? color, beamWidth);
       c.save();
       c.translate(px, py);
       c.rotate(age * (index % 2 ? -3.72 : 3.72) + index * 1.77);
@@ -1944,21 +1959,27 @@
   }
 
   function drawShipLights(c, brightness, rooms, boardId, levels) {
-    const lamp = getPowerLampSprite();
-    c.globalCompositeOperation = "lighter";
     for (const room of rooms) {
       const level = levels(room.id);
       if (level <= 0) continue;
       const bounds = ctx.getRoomRenderMetrics(room, boardId);
       c.save();
       if (ctx.clipToPolygon(bounds.polygon)) {
-        c.globalAlpha = brightness * level * .82;
-        const margin = Math.min(bounds.width, bounds.height) * .26;
-        c.drawImage(lamp, bounds.minX - margin, bounds.minY - margin,
-          bounds.width + 2 * margin, bounds.height + 2 * margin);
+        c.globalAlpha = 1;
+        drawPowerLight(c, bounds.minX, bounds.minY, bounds.width, bounds.height, brightness * level);
       }
       c.restore();
     }
+  }
+
+  function drawPowerLight(c, x, y, width, height, brightness) {
+    if (brightness <= 0 || width <= 0 || height <= 0) return;
+    const margin = Math.min(width, height) * .26;
+    c.save();
+    c.globalCompositeOperation = "lighter";
+    c.globalAlpha *= brightness * .82;
+    c.drawImage(getPowerLampSprite(), x - margin, y - margin, width + 2 * margin, height + 2 * margin);
+    c.restore();
   }
 
   function drawShipFire(c, burns, age, diameter, brightness, asset) {
@@ -1981,17 +2002,25 @@
 
   let shipScene;
 
-  function getShipFlashGroups(settings, byId, cues, roomBurns) {
+  function getShipFlashGroups(settings, byId, cues, roomBurns, poweredRooms) {
     const byRoom = new Map();
     const groups = [];
     for (const { roomIds } of settings) {
       const path = new Path2D();
       const group = { path, startsAt: cues ? Infinity : 0 };
+      if (poweredRooms) {
+        group.poweredPath = new Path2D();
+        group.poweredRoomIds = [];
+      }
       for (const id of roomIds) {
         const room = byId.get(id);
         if (!room || byRoom.has(id)) continue;
         byRoom.set(id, group);
         ctx.appendPolygonPath(room.polygon, true, path);
+        if (poweredRooms?.has(id)) {
+          ctx.appendPolygonPath(room.polygon, true, group.poweredPath);
+          group.poweredRoomIds.push(id);
+        }
         group.startsAt = Math.min(group.startsAt, roomBurns?.get(id)?.fireAt ?? Infinity);
       }
       groups.push(group);
@@ -2062,7 +2091,8 @@
       }
     }
     shipScene = { sequence, tick, boardId, x, y, width, height, cues, roomBurns, byId,
-      flash: flashGroups && getShipFlashGroups(flashGroups, byId, cues, roomBurns),
+      flash: flashGroups && getShipFlashGroups(flashGroups, byId, cues, roomBurns,
+        sequence.powerLightAnimationIds ? new Set(sequence.litRoomIds) : null),
       sparks: sparkBursts.map(burst => ({ ...burst, room: byId.get(burst.roomId) })),
       aftermath: aftermathIds.map(id => roomBurns.get(id)).filter(Boolean) };
     return shipScene;
@@ -2097,10 +2127,10 @@
     c.fillRect(left, top, width, height);
 
     const rooms = boardId ? ctx.getBoard(boardId).rooms : [];
-    const aftermathIds = sequence?.aftermathRoomIds ?? [];
-    if (sequence && age * 1000 < powerFadeMs) {
+    const activePowerOnly = Array.isArray(sequence?.powerLightAnimationIds);
+    if (sequence && !activePowerOnly && age * 1000 < powerFadeMs) {
       drawShipLights(c, baseAlpha, rooms, boardId, id =>
-        aftermathIds.includes(id) ? fx.powerLevel(sequence, age * 1000, id) : 0);
+        sequence.aftermathRoomIds.includes(id) ? fx.powerLevel(sequence, age * 1000, id) : 0);
     }
     const detonations = sequence?.detonations ?? shipDetonations;
     if (age < Math.min(detonations[0].time, sequence?.sparkBursts?.[0]?.time ?? Infinity)) return;
@@ -2116,15 +2146,30 @@
       const elapsed = age - cue.time;
       if (elapsed < 0 || elapsed >= (cue.duration ?? 1.1)) continue;
       const profile = blastProfiles[cue.style] ?? blastProfiles.shockwave;
+      const flash = saturate(baseAlpha * cue.strength * (cue.brightness ?? 1) * profile.flash * Math.exp(-elapsed * 10));
+      const group = scene.flash?.byRoom.get(cue.room?.id);
+      if (activePowerOnly) {
+        const level = Math.max(0, ...(group?.poweredRoomIds ?? []).map(id => fx.powerLevel(sequence, age * 1000, id)));
+        if (level > 0) {
+          c.globalCompositeOperation = "screen";
+          c.globalAlpha = flash * level;
+          c.fillStyle = profile.core;
+          c.fill(group.poweredPath);
+        }
+        c.save();
+        if (cue.room) ctx.clipToPolygon(cue.room.polygon);
+        drawDetonation(c, cue, elapsed, diameter, baseAlpha, density, profile);
+        c.restore();
+        continue;
+      }
       if (scene.flash) {
         if (!cue.room) continue;
         c.save();
-        const group = scene.flash.byRoom.get(cue.room.id);
         if (group) c.clip(group.path);
         else ctx.clipToPolygon(cue.room.polygon);
       }
       c.globalCompositeOperation = "screen";
-      c.globalAlpha = saturate(baseAlpha * cue.strength * (cue.brightness ?? 1) * profile.flash * Math.exp(-elapsed * 10));
+      c.globalAlpha = flash;
       c.fillStyle = profile.core;
       // The calibrated hull can extend beyond the effect bounds.
       if (boardId) c.fillRect(0, 0, c.canvas.width, c.canvas.height);
@@ -2453,6 +2498,10 @@
     const roomMinX = roomMetrics?.minX ?? roomX - roomWidth / 2;
     const roomMinY = roomMetrics?.minY ?? roomY - roomHeight / 2;
     const visualCaps = ctx.getRuntimeVisualCaps();
+    if (type === "power-light") {
+      drawPowerLight(c, roomMinX, roomMinY, roomWidth, roomHeight, saturate(intensity * (options.opacity ?? 1)));
+      return;
+    }
     if (type === "console-lighting") {
       const color = /^#[0-9a-f]{6}$/i.test(options.colorHex) ? options.colorHex : "#ff982e";
       drawConsoleLighting(c, age, roomMinX, roomMinY, roomWidth, roomHeight, color,

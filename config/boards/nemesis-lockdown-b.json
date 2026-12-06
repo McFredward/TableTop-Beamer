@@ -4339,52 +4339,52 @@
         "name": "Mine light 1",
         "polygon": [
           [
-            0.30958,
+            0.312492,
             0.345554889
           ],
           [
-            0.308883332,
-            0.349454109
+            0.311405198,
+            0.351637672
           ],
           [
-            0.30698,
-            0.352308536
+            0.308436,
+            0.356090578
           ],
           [
             0.30438,
-            0.353353329
+            0.357720455
           ],
           [
-            0.30178,
-            0.352308536
+            0.300324,
+            0.356090578
           ],
           [
-            0.299876668,
-            0.349454109
+            0.297354802,
+            0.351637672
           ],
           [
-            0.29918,
+            0.296268,
             0.345554889
           ],
           [
-            0.299876668,
-            0.341655669
+            0.297354802,
+            0.339472106
           ],
           [
-            0.30178,
-            0.338801242
+            0.300324,
+            0.3350192
           ],
           [
             0.30438,
-            0.337756449
+            0.333389323
           ],
           [
-            0.30698,
-            0.338801242
+            0.308436,
+            0.3350192
           ],
           [
-            0.308883332,
-            0.341655669
+            0.311405198,
+            0.339472106
           ]
         ],
         "meta": {
@@ -4398,52 +4398,52 @@
         "name": "Mine light 2",
         "polygon": [
           [
-            0.380872,
+            0.383784,
             0.258680264
           ],
           [
-            0.380175332,
-            0.262579484
+            0.382697198,
+            0.264763047
           ],
           [
-            0.378272,
-            0.265433911
+            0.379728,
+            0.269215953
           ],
           [
             0.375672,
-            0.266478704
+            0.27084583
           ],
           [
-            0.373072,
-            0.265433911
+            0.371616,
+            0.269215953
           ],
           [
-            0.371168668,
-            0.262579484
+            0.368646802,
+            0.264763047
           ],
           [
-            0.370472,
+            0.36756,
             0.258680264
           ],
           [
-            0.371168668,
-            0.254781044
+            0.368646802,
+            0.252597481
           ],
           [
-            0.373072,
-            0.251926617
+            0.371616,
+            0.248144575
           ],
           [
             0.375672,
-            0.250881824
+            0.246514698
           ],
           [
-            0.378272,
-            0.251926617
+            0.379728,
+            0.248144575
           ],
           [
-            0.380175332,
-            0.254781044
+            0.382697198,
+            0.252597481
           ]
         ],
         "meta": {
@@ -4457,52 +4457,52 @@
         "name": "Mine light 3",
         "polygon": [
           [
-            0.494276,
+            0.497188,
             0.228680264
           ],
           [
-            0.493579332,
-            0.232579484
+            0.496101198,
+            0.234763047
           ],
           [
-            0.491676,
-            0.235433911
+            0.493132,
+            0.239215953
           ],
           [
             0.489076,
-            0.236478704
+            0.24084583
           ],
           [
-            0.486476,
-            0.235433911
+            0.48502,
+            0.239215953
           ],
           [
-            0.484572668,
-            0.232579484
+            0.482050802,
+            0.234763047
           ],
           [
-            0.483876,
+            0.480964,
             0.228680264
           ],
           [
-            0.484572668,
-            0.224781044
+            0.482050802,
+            0.222597481
           ],
           [
-            0.486476,
-            0.221926617
+            0.48502,
+            0.218144575
           ],
           [
             0.489076,
-            0.220881824
+            0.216514698
           ],
           [
-            0.491676,
-            0.221926617
+            0.493132,
+            0.218144575
           ],
           [
-            0.493579332,
-            0.224781044
+            0.496101198,
+            0.222597481
           ]
         ],
         "meta": {
@@ -7684,9 +7684,7 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
-          "icon": null,
-          "backgroundSoundAssetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
-          "backgroundSoundVolume": 0.04
+          "icon": null
         }
       ],
       "intensity": 0.9,
@@ -7865,7 +7863,10 @@
               "room-73",
               "room-74",
               "room-75",
-              "room-76"
+              "room-76",
+              "mine-light-1",
+              "mine-light-2",
+              "mine-light-3"
             ],
             "beaconRadius": 0.13,
             "audioLeadMs": 650,
@@ -7873,7 +7874,12 @@
             "introVoice": "/resources/sounds/lockdown-alert-procedure-de.mp3",
             "announcementDelayMs": 950,
             "voiceVolume": 0.96,
-            "beaconBeamWidth": 72
+            "beaconBeamWidth": 72,
+            "beaconColorsByRoom": {
+              "mine-light-1": "#ffa12b",
+              "mine-light-2": "#ffa12b",
+              "mine-light-3": "#ffa12b"
+            }
           }
         },
         {
@@ -8181,7 +8187,11 @@
             "voiceVolume": 0.97,
             "afterSparkIntervalMs": 4800,
             "afterSparkIntensity": 0.68,
-            "warningBeaconAnimationId": "alert-procedure"
+            "warningBeaconAnimationId": "alert-procedure",
+            "powerLightAnimationIds": [
+              "facility-power-light",
+              "alert-room-consoles"
+            ]
           }
         }
       ],
@@ -8192,7 +8202,7 @@
       "loopUntilStopped": true
     },
     "roomFx": {
-      "selectedAnimationId": "kaputt",
+      "selectedAnimationId": "facility-power-light",
       "animations": [
         {
           "id": "room-moj3thu0-2",
@@ -8650,9 +8660,9 @@
               "radiusX": 0.058,
               "radiusY": 0.014,
               "angle": 15,
-              "level": 0.58,
-              "color": "#ffd5a1",
-              "pattern": "pulse"
+              "level": 0.85,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.322,
@@ -8660,9 +8670,9 @@
               "radiusX": 0.057,
               "radiusY": 0.014,
               "angle": -17,
-              "level": 0.58,
-              "color": "#ffd5a1",
-              "pattern": "pulse"
+              "level": 0.85,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.725,
@@ -8670,9 +8680,9 @@
               "radiusX": 0.041,
               "radiusY": 0.013,
               "angle": -14,
-              "level": 0.64,
-              "color": "#ffd5a1",
-              "pattern": "steady"
+              "level": 0.91,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.725,
@@ -8680,9 +8690,9 @@
               "radiusX": 0.041,
               "radiusY": 0.013,
               "angle": 16,
-              "level": 0.59,
-              "color": "#ffd5a1",
-              "pattern": "steady"
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.465,
@@ -8690,9 +8700,9 @@
               "radiusX": 0.029,
               "radiusY": 0.012,
               "angle": 88,
-              "level": 0.58,
-              "color": "#ffd5a1",
-              "pattern": "steady"
+              "level": 0.85,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.552,
@@ -8700,9 +8710,9 @@
               "radiusX": 0.029,
               "radiusY": 0.012,
               "angle": 89,
-              "level": 0.54,
-              "color": "#ffd5a1",
-              "pattern": "steady"
+              "level": 0.81,
+              "color": "#fff4e3",
+              "pattern": "chase"
             },
             {
               "x": 0.161,
@@ -8737,12 +8747,47 @@
             "mine-light-3"
           ],
           "colorHex": "#ff9b2b",
-          "intensity": 0.9,
-          "opacity": 0.84,
-          "speed": 0.72,
+          "intensity": 1,
+          "opacity": 1,
+          "speed": 0.85,
           "playbackMode": "loop",
           "fadeEnabled": true,
-          "fadeDurationMs": 650
+          "fadeDurationMs": 650,
+          "consoleLights": [
+            {
+              "x": 0.5,
+              "y": 0.5,
+              "radiusX": 0.49,
+              "radiusY": 0.49,
+              "level": 0.74,
+              "color": "#ff861d",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.5,
+              "y": 0.5,
+              "radiusX": 0.43,
+              "radiusY": 0.43,
+              "level": 1,
+              "color": "#ffd578",
+              "pattern": "flash"
+            }
+          ]
+        },
+        {
+          "id": "facility-power-light",
+          "name": "Power / Light",
+          "assetType": "coded",
+          "assetRef": "power-light",
+          "soundAssetRef": "none",
+          "stretchToPolygon": true,
+          "opacity": 1,
+          "intensity": 1,
+          "speed": 1,
+          "playbackMode": "loop",
+          "onRetrigger": "instant-disappear",
+          "fadeEnabled": true,
+          "fadeDurationMs": 600
         }
       ]
     },
@@ -9068,12 +9113,16 @@
       "volume": 1,
       "layers": [
         {
-          "assetRef": "/resources/sounds/ambience/lockdown-facility-pumps.ogg",
-          "volume": 0.34
+          "assetRef": "/resources/sounds/ambience/nemesis-machinery.ogg",
+          "volume": 0.19
         },
         {
-          "assetRef": "/resources/sounds/ambience/lockdown-ventilation-ducts.ogg",
-          "volume": 0.205
+          "assetRef": "/resources/sounds/ambience/nemesis-ventilation.ogg",
+          "volume": 0.18
+        },
+        {
+          "assetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
+          "volume": 0.018
         }
       ],
       "maxVolume": 0.63,

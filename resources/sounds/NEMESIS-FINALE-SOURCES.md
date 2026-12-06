@@ -13,6 +13,7 @@ The linked recordings are available under [CC0 1.0](https://creativecommons.org/
 | `nemesis-explosion-rupture.mp3` | Metal impact and creak recordings with a filtered layer from Single Firework. |
 | `nemesis-explosion-electrical.mp3` | Metal impact, Sharp Explosion 5 and an original synthesized electrical crackle. |
 | `nemesis-explosion-cascade.mp3` | Several staggered hits from both firework recordings, followed by metal impact and creaks. |
+| `lockdown-elevator-docking.mp3` | [Industrial lift by peridactyloptrix](https://freesound.org/people/peridactyloptrix/sounds/221930/), [Industrial Hydraulic Elevator Door by DanJFilms](https://freesound.org/people/DanJFilms/sounds/845142/), and [Sci-Fi Mechanical Door by CheatinSloth](https://freesound.org/people/CheatinSloth/sounds/739197/). The motor, lock and pneumatic release are mixed to match the docking animation. |
 
 `nemesis-jump-intro-voice-de.mp3`, `nemesis-jump-voice-de.mp3` and `nemesis-breakup-voice-de.mp3` use the existing TT-Beamer Nemesis voice reference with VoxCPM2. The breakup announcement has an original digital breakup edit.
 
