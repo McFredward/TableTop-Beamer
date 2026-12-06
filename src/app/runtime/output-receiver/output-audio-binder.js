@@ -256,13 +256,13 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       const destination = animation.effectSequence || animation.sequenceCue ? getFinaleBus(output) : output.destination;
       const duck = duckSeconds();
       const gain = volume < 1 || duck > 0 ? output.createGain() : null;
-      const envelope = fadeIn > 0 || animation.sequenceCrossfade ? output.createGain() : null;
-      envelope?.connect(destination);
+      const envelope = output.createGain();
+      envelope.connect(destination);
       if (gain) {
         gain.gain.value = volume;
-        gain.connect(envelope ?? destination);
+        gain.connect(envelope);
       }
-      source.connect(gain ?? envelope ?? destination);
+      source.connect(gain ?? envelope);
       if (fadeIn > 0) {
         envelope.gain.setValueAtTime(0, start);
         envelope.gain.linearRampToValueAtTime(1, start + fadeIn);
@@ -290,7 +290,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         if (loop && time < end) source.stop(Math.min(end, endOfCycle(time)));
         return true;
       };
-      if (envelope) playback.release = duration => {
+      playback.release = duration => {
         const time = output.currentTime;
         if (time < start || time >= end) return false;
         const releaseEnd = Math.min(end, time + duration);
@@ -307,7 +307,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       source.onended = () => {
         source.disconnect();
         gain?.disconnect();
-        envelope?.disconnect();
+        envelope.disconnect();
         ended();
       };
     } catch {

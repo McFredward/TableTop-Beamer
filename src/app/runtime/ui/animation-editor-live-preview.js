@@ -288,8 +288,9 @@
       const globalSpeedSafe = Number.isFinite(globalSpeed) && globalSpeed > 0 ? globalSpeed : 1;
       const age = (performance.now() - startTime) / 1000;
       const isBeaconSequence = sequence?.kind === "warning-beacons";
+      const previewDurationMs = sequence?.durationMs ?? window.TT_BEAMER_EFFECT_SEQUENCE?.powerFadeEnd(sequence);
       const scaledAge = sequence && !isBeaconSequence
-        ? age % (sequence.durationMs / 1000 + 3) : age * speed * globalSpeedSafe;
+        ? age % (previewDurationMs / 1000 + 3) : age * speed * globalSpeedSafe;
       const intensity = Number.isFinite(Number(current.intensity)) ? Number(current.intensity) : 1;
       const options = {
         opacity: Number.isFinite(Number(current.opacity)) ? Number(current.opacity) : 1,

@@ -268,8 +268,9 @@
     const summary = document.createElement("summary");
     summary.className = "anim-editor-card-summary";
     const hasSirens = scope === "inside" && def.assetType === "coded" && def.assetRef === "warning-beacons";
-    const hasIntruderLights = scope === "inside" && def.assetType === "coded" && def.assetRef === "intruder-alert";
-    summary.textContent = hasSirens ? "Sirens and event" : hasIntruderLights ? "Intruder lights and event" : "Camera event";
+    const hasGroupedLights = scope === "inside" && def.assetType === "coded" && ["intruder-alert", "hull-flicker"].includes(def.assetRef);
+    const hasOutage = scope === "inside" && def.assetType === "coded" && def.assetRef === "power-outage";
+    summary.textContent = hasSirens ? "Sirens and event" : hasGroupedLights || hasOutage ? "Lighting and event" : "Camera event";
     card.append(summary);
     const rules = document.createElement("div");
     const rooms = ctx.getBoard(boardId)?.rooms ?? [];
@@ -348,13 +349,53 @@
 
     function drawRules() {
       rules.replaceChildren();
-      if (hasIntruderLights) {
+      if (hasGroupedLights) {
         const sources = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetRef === "ship-breakup");
         choose(rules, "Pulse areas from", [["", "Whole board in sync"], ...sources.map(source => [source.id, source.name])],
           sequence.flashGroupsFrom, flashGroupsFrom => {
             sequence.flashGroupsFrom = flashGroupsFrom;
             patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
           });
+      } else if (hasOutage) {
+        const group = document.createElement("fieldset");
+        group.className = "anim-editor-event-condition";
+        const legend = document.createElement("legend");
+        legend.textContent = "Power outage";
+        group.append(legend);
+        const roomAnimations = ctx.getRoomFxProfile(boardId)?.animations ?? [];
+        const update = (key, value) => {
+          sequence[key] = value;
+          patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
+        };
+        const usesActiveLights = Array.isArray(sequence.powerLightAnimationIds);
+        choose(group, "Shutdown mode", [["", "Board overlay"], ["active", "Shut off active room lights"]],
+          usesActiveLights ? "active" : "", value => {
+            if (value) {
+              const defaults = { fadeWindowMs: 8500, roomFadeMs: 1400, powerFlicker: true, staggerPowerByRoom: true };
+              for (const [key, setting] of Object.entries(defaults)) sequence[key] ??= setting;
+            }
+            update("powerLightAnimationIds", value
+              ? roomAnimations.filter(animation => ["power-light", "generator-status"].includes(animation.assetRef))
+                .map(animation => animation.id) : null);
+            drawRules();
+          });
+        if (usesActiveLights) {
+          roomChoices(group, "Room animations that supply power lighting", sequence.powerLightAnimationIds,
+            value => update("powerLightAnimationIds", value), roomAnimations);
+          number(group, "Staggered shutdown window (ms)", sequence.fadeWindowMs ?? 8500, 0, 15000, 100,
+            value => update("fadeWindowMs", value));
+          number(group, "Fade per room (ms)", sequence.roomFadeMs ?? 1400, 0, 3000, 50,
+            value => update("roomFadeMs", value));
+          choose(group, "Lights", [["true", "Flicker"], ["false", "Steady"]], String(sequence.powerFlicker === true),
+            value => update("powerFlicker", value === "true"));
+          choose(group, "Shutdown timing and sound", [["true", "Stagger rooms and play each cue"], ["false", "Independent timing and one cue"]],
+            String(sequence.staggerPowerByRoom === true), value => update("staggerPowerByRoom", value === "true"));
+          const paths = [...new Set([...sounds, ...(sequence.powerLossSound ? [sequence.powerLossSound] : [])])];
+          choose(group, "Power loss sound", [["", "No sound"], ...paths.map(path => [path, path.split("/").pop()])],
+            sequence.powerLossSound, value => update("powerLossSound", value));
+          number(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01, value => update("powerLossVolume", value));
+        }
+        rules.append(group);
       } else if (hasSirens) {
         const group = document.createElement("fieldset");
         group.className = "anim-editor-event-condition";
@@ -474,6 +515,7 @@
           if (usesActiveLights) {
             roomChoices(group, "Room animations that supply power lighting", sequence.powerLightAnimationIds,
               value => update("powerLightAnimationIds", value), roomAnimations);
+            toggle("staggerPowerByRoom", "Shutdown timing and sound", "Stagger rooms and play each cue", "Independent timing and one cue");
             sound("powerLossSound", "Power loss sound");
             number(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01,
               value => update("powerLossVolume", value));

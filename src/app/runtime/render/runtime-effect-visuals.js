@@ -2007,23 +2007,49 @@
       return;
     }
 
-    const charge = smoothRange(age, .06, 1.58);
-    const speed = 1 - .92 * shutdownProgress;
-    const rotation = (age - .46 * shutdownAge * shutdownProgress) * (1.4 + charge * 1.7);
-    const core = brightness * (.47 + charge * .53) * (.9 + Math.cos(age * 4.2) * .1);
-    drawLightPool(c, x, y, radius * .38, radius * .31, color, core * .44);
-    drawLightPool(c, x, y, radius * .114, radius * .093, "#d4f5ff", core * .75);
-    for (let index = 0; index < 3; index++) {
-      const phase = rotation + Math.PI * 2 * index / 3;
-      for (let tail = 0; tail < 5; tail++) {
-        const theta = phase - tail * .13 * speed;
-        drawLightPool(c, x + Math.cos(theta) * radius * .235, y + Math.sin(theta) * radius * .30,
-          radius * .071, radius * .065, color, core * (.79 - tail * .14));
-      }
-    }
+    const charge = smoothRange(age, .32, 3.1);
+    const strength = brightness * (.12 + charge * .88);
+    const time = age - .42 * shutdownAge * shutdownProgress;
+    const event = Math.floor(time * (7.5 + charge * 6));
+    const seed = event * 29.3 + x * .31 + y * .67;
+    const flicker = heatHash01(seed);
+    const gap = radius * .27;
+    drawLightPool(c, x, y, radius * .32, radius * .22, color, strength * (.17 + flicker * .16));
     for (const side of [-1, 1]) {
-      const feed = (.5 + .5 * Math.cos(age * 4.2 - side * .76)) ** 4;
-      drawLightPool(c, x + radius * .36 * side, y, radius * .14, radius * .045, color, core * (.18 + .6 * feed));
+      drawLightPool(c, x + side * gap, y, radius * .095, radius * .14, color, strength * .43);
+    }
+
+    if (flicker > .79 - charge * .36 && shutdownProgress < .88) {
+      const arc = new Path2D();
+      const phase = heatHash01(seed + 1);
+      const arcY = y + (phase - .5) * radius * .23;
+      arc.moveTo(x - gap, arcY - radius * .034);
+      for (let n = 1; n <= 7; n++) {
+        const progress = n / 7;
+        const px = x - gap + progress * gap * 2;
+        const wobble = (heatHash01(seed + n * 2.19) - .5) * radius * .18 * Math.sin(Math.PI * progress);
+        const py = arcY + wobble + progress * radius * .075;
+        arc.lineTo(px, py);
+        if (n === 3 || n === 5 && phase > .64) {
+          const direction = phase > .5 ? 1 : -1;
+          arc.lineTo(px + radius * .048, py + direction * radius * .043);
+          arc.lineTo(px + radius * .077, py + direction * radius * .037);
+          arc.lineTo(px, py);
+        }
+      }
+      c.lineCap = "round";
+      c.lineJoin = "round";
+      c.strokeStyle = color;
+      c.lineWidth = Math.max(2, radius * .047);
+      c.globalAlpha = strength * .20;
+      c.stroke(arc);
+      c.lineWidth = Math.max(1, radius * .016);
+      c.globalAlpha = strength * .61;
+      c.stroke(arc);
+      c.strokeStyle = "#ebf9ff";
+      c.lineWidth = Math.max(.6, radius * .007);
+      c.globalAlpha = strength * .89;
+      c.stroke(arc);
     }
     c.restore();
   }
@@ -2090,13 +2116,27 @@
     c.restore();
   }
 
-  let standaloneIntruderGroups;
+  function drawHullFlickerGroups(c, groups, age, intensity, opacity) {
+    c.save();
+    c.fillStyle = "#f0ebbe";
+    const alpha = c.globalAlpha * opacity;
+    groups.forEach((group, index) => {
+      const phase = age * (1 + index * .038) + .43 * index;
+      const { flickerIntensity } = computeHullFlickerGate(phase, 1, intensity);
+      if (flickerIntensity <= .015) return;
+      c.globalAlpha = alpha * Math.min(.4, flickerIntensity);
+      c.fill(group.path);
+    });
+    c.restore();
+  }
 
-  function getStandaloneIntruderGroups(boardId, settings, canvas) {
+  let standaloneLightGroups;
+
+  function getStandaloneLightGroups(boardId, settings, canvas) {
     const tick = Math.floor(performance.now() / 250);
-    if (standaloneIntruderGroups?.boardId === boardId && standaloneIntruderGroups.settings === settings &&
-        standaloneIntruderGroups.tick === tick && standaloneIntruderGroups.width === canvas.width &&
-        standaloneIntruderGroups.height === canvas.height) return standaloneIntruderGroups.groups;
+    if (standaloneLightGroups?.boardId === boardId && standaloneLightGroups.settings === settings &&
+        standaloneLightGroups.tick === tick && standaloneLightGroups.width === canvas.width &&
+        standaloneLightGroups.height === canvas.height) return standaloneLightGroups.groups;
     const ids = new Set(settings.flatMap(group => group?.roomIds ?? []));
     const byId = new Map();
     for (const room of ctx.getBoard(boardId)?.rooms ?? []) {
@@ -2105,7 +2145,7 @@
       if (metrics.polygon.length >= 3) byId.set(room.id, metrics);
     }
     const { groups } = getShipFlashGroups(settings.filter(group => Array.isArray(group?.roomIds)), byId);
-    standaloneIntruderGroups = { boardId, settings, tick, width: canvas.width, height: canvas.height, groups };
+    standaloneLightGroups = { boardId, settings, tick, width: canvas.width, height: canvas.height, groups };
     return groups;
   }
 
@@ -2546,7 +2586,8 @@
     const visualCaps = ctx.getRuntimeVisualCaps();
     const shutdown = saturate(options.shutdownProgress ?? 0);
     if (type === "power-light") {
-      const warmup = .65 + .35 * smoothRange(age, .02, .38);
+      const strike = (from, to) => smoothRange(age, from, from + .026) * (1 - smoothRange(age, to - .038, to));
+      const warmup = .21 + .79 * smoothRange(age, .48, .91) + .59 * strike(.08, .20) + .50 * strike(.29, .41);
       const dip = smoothRange(shutdown, .10, .19) * (1 - smoothRange(shutdown, .27, .38));
       const lastDip = smoothRange(shutdown, .56, .64) * (1 - smoothRange(shutdown, .70, .81));
       const power = warmup * (1 - .34 * dip - .49 * lastDip);
@@ -2668,6 +2709,11 @@
     }
 
     if (type === "hull-flicker") {
+      if (options.shipBoardId && options.flashGroups?.length) {
+        drawHullFlickerGroups(c, getStandaloneLightGroups(options.shipBoardId, options.flashGroups, canvas),
+          age, intensity, options.opacity ?? 1);
+        return;
+      }
       const { isOnPeriod, flickerIntensity } = computeHullFlickerGate(age, 1, intensity);
       const opacity = options.opacity ?? 1;
 
@@ -2686,8 +2732,8 @@
     }
 
     if (type === "intruder-alert") {
-      if (options.shipBoardId && options.intruderFlashGroups?.length) {
-        const groups = getStandaloneIntruderGroups(options.shipBoardId, options.intruderFlashGroups, canvas);
+      if (options.shipBoardId && options.flashGroups?.length) {
+        const groups = getStandaloneLightGroups(options.shipBoardId, options.flashGroups, canvas);
         drawIntruderAlertGroups(c, groups, age, c.globalAlpha * intensity * (options.opacity ?? 1));
         return;
       }
@@ -2697,6 +2743,15 @@
     }
 
     if (type === "power-outage") {
+      if (options.effectSequence?.kind === "power-outage") {
+        // The live draw loop dims the actual room light layers. Show the
+        // same timing on a lamp in the animation editor.
+        if (!options.shipBoardId) {
+          const level = window.TT_BEAMER_EFFECT_SEQUENCE.powerLevel(options.effectSequence, age * 1000, "preview");
+          drawPowerLight(c, roomMinX, roomMinY, roomWidth, roomHeight, level * saturate(intensity * (options.opacity ?? 1)));
+        }
+        return;
+      }
       const pulse = (Math.sin(age * 20) + 1) / 2;
       const opacity = options.opacity ?? 1;
       const alpha = (0.76 + pulse * 0.2) * opacity;

@@ -14,6 +14,8 @@ The linked recordings are available under [CC0 1.0](https://creativecommons.org/
 | `nemesis-explosion-electrical.mp3` | Metal impact, Sharp Explosion 5 and an original synthesized electrical crackle. |
 | `nemesis-explosion-cascade.mp3` | Several staggered hits from both firework recordings, followed by metal impact and creaks. |
 | `lockdown-elevator-docking.mp3` | [Industrial lift by peridactyloptrix](https://freesound.org/people/peridactyloptrix/sounds/221930/), [Industrial Hydraulic Elevator Door by DanJFilms](https://freesound.org/people/DanJFilms/sounds/845142/), and [Sci-Fi Mechanical Door by CheatinSloth](https://freesound.org/people/CheatinSloth/sounds/739197/). The motor, lock and pneumatic release are mixed to match the docking animation. |
+| `lockdown-power-engage.mp3` and `lockdown-power-drop.mp3` | [Faulty Fluorescent Light Starter & Hum by EverydaySounds](https://freesound.org/people/EverydaySounds/sounds/125064/) and [Light switch fluorescent flickering by TRP](https://freesound.org/people/TRP/sounds/574100/). The room outage cue cuts the ballast hum in and out. |
+| `lockdown-generator-start.mp3`, `lockdown-generator-stop.mp3` and `lockdown-generator-idle.ogg` | [Small Diesel Generator by jameswrowles](https://freesound.org/people/jameswrowles/sounds/516759/). The start and stop also use filtered layers from Faulty Fluorescent Light Starter & Hum. |
 
 `nemesis-jump-intro-voice-de.mp3`, `nemesis-jump-voice-de.mp3` and `nemesis-breakup-voice-de.mp3` use the existing TT-Beamer Nemesis voice reference with VoxCPM2. The breakup announcement has an original digital breakup edit.
 
@@ -25,6 +27,6 @@ The breakup warning leads directly into the failed attempt to restore power. The
 
 The jump abort announcements use the corresponding German and English ship voice references. They report overheating engines, jump drive failure and critical hull integrity. The attempt to restore emergency power breaks up through original digital distortion, repeated speech fragments and static.
 
-Lockdown’s German and English facility failure announcements use the corresponding Nemesis voice references. The failed reroute and the loss of reserve power are delivered through a degrading radio signal. The switch-on and power-loss cues use original synthesized relay and transformer sounds.
+Lockdown’s German and English facility failure announcements use the corresponding Nemesis voice references. The failed reroute and loss of life support are reported through repeated speech packets, dropouts, and interference.
 
 The dashboard's **Voice** selector applies to the next announcement. To provide a second language for an uploaded sound, give the two files the same basename and extension with `-de` and `-en` before the extension. Board ZIPs include both files when a sound references either version.

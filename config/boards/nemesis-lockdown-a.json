@@ -10509,7 +10509,10 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
-          "icon": null
+          "icon": null,
+          "sequence": {
+            "flashGroupsFrom": "facility-self-destruct"
+          }
         },
         {
           "id": "intruder-alert",
@@ -10566,7 +10569,7 @@
           "assetRef": "power-outage",
           "intensity": 1,
           "speed": 1,
-          "loopUntilStopped": false,
+          "loopUntilStopped": true,
           "rotationDeg": 0,
           "stretchToPolygon": true,
           "widthScale": 1,
@@ -10597,12 +10600,27 @@
           "snowStorm": false,
           "snowFlakeSize": 50,
           "fadeEnabled": true,
-          "fadeDurationMs": 800,
+          "fadeDurationMs": 850,
           "playbackMode": "play-once-disappear",
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
-          "icon": null
+          "icon": null,
+          "sequence": {
+            "staggerPowerByRoom": true,
+            "fadeWindowMs": 8400,
+            "roomFadeMs": 1550,
+            "powerFlicker": true,
+            "powerLightAnimationIds": [
+              "facility-power-light",
+              "alert-room-consoles",
+              "facility-generator-online"
+            ],
+            "powerLossSound": "/resources/sounds/lockdown-power-drop.mp3",
+            "powerLossVolume": 0.59,
+            "audioLeadMs": 370,
+            "audioOffsetMs": -40
+          }
         },
         {
           "id": "alert-procedure",
@@ -10857,8 +10875,8 @@
             "crackCount": 5,
             "crackVolume": 0.81,
             "powerFlicker": true,
-            "fadeWindowMs": 6500,
-            "roomFadeMs": 1700,
+            "fadeWindowMs": 9400,
+            "roomFadeMs": 1520,
             "audioLeadMs": 750,
             "audioOffsetMs": 55,
             "flashGroups": [
@@ -10950,7 +10968,8 @@
               "facility-generator-online"
             ],
             "powerLossSound": "/resources/sounds/lockdown-power-drop.mp3",
-            "powerLossVolume": 0.56
+            "powerLossVolume": 0.49,
+            "staggerPowerByRoom": true
           }
         }
       ],
@@ -11608,9 +11627,9 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "fadeEnabled": true,
-          "fadeDurationMs": 1050,
+          "fadeDurationMs": 1850,
           "shutdownSoundAssetRef": "/resources/sounds/lockdown-power-drop.mp3",
-          "soundVolume": 0.5,
+          "soundVolume": 0.56,
           "soundLoop": false
         },
         {
@@ -11622,15 +11641,17 @@
           "opacity": 0.88,
           "intensity": 0.94,
           "speed": 1,
-          "soundAssetRef": "/resources/sounds/lockdown-power-engage.mp3",
+          "soundAssetRef": "/resources/sounds/lockdown-generator-start.mp3",
           "soundLoop": false,
-          "shutdownSoundAssetRef": "/resources/sounds/lockdown-power-drop.mp3",
-          "soundVolume": 0.59,
+          "shutdownSoundAssetRef": "/resources/sounds/lockdown-generator-stop.mp3",
+          "soundVolume": 0.69,
           "fadeEnabled": true,
-          "fadeDurationMs": 1350,
+          "fadeDurationMs": 2950,
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
-          "replacesAnimationId": "facility-generator-standby"
+          "replacesAnimationId": "facility-generator-standby",
+          "backgroundSoundAssetRef": "/resources/sounds/ambience/lockdown-generator-idle.ogg",
+          "backgroundSoundVolume": 0.095
         },
         {
           "id": "facility-generator-standby",

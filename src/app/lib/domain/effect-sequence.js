@@ -47,6 +47,15 @@ function presentationSettings(settings, seed) {
   };
 }
 
+function shutdownSettings(settings) {
+  return {
+    ...(Array.isArray(settings.powerLightAnimationIds) && { powerLightAnimationIds: ids(settings.powerLightAnimationIds) }),
+    ...(settings.staggerPowerByRoom === true && { staggerPowerByRoom: true }),
+    powerLossSound: soundPath(settings.powerLossSound),
+    powerLossVolume: gain(settings.powerLossVolume, .45),
+  };
+}
+
 export function jumpAbortSettings(settings) {
   const abort = settings?.jumpAbort;
   if (typeof abort?.jumpAnimationId !== "string" || !/^[\w.-]{1,80}$/.test(abort.jumpAnimationId)) return null;
@@ -148,6 +157,9 @@ export function shipAfterSparks(sequence, age) {
 export function makeEffectSequence(settings, asset, random = Math.random) {
   if (!settings || typeof settings !== "object") return null;
   const presentation = presentationSettings(settings, Math.floor(random() * 4294967296));
+  if (asset === "power-outage" && Array.isArray(settings.powerLightAnimationIds)) {
+    return { kind: asset, ...presentation, ...shutdownSettings(settings) };
+  }
   if (asset === "warning-beacons") {
     const beaconRoomIds = ids(settings.beaconRoomIds);
     const beaconColorsByRoom = Object.fromEntries(beaconRoomIds.flatMap(id => {
@@ -238,11 +250,9 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       ...(afterSparkIntervalMs && { afterSparkIntervalMs, afterSparkIntensity: gain(settings.afterSparkIntensity, .63),
         afterSparkRoomIds: sparkLocations.length ? sparkLocations : ids(settings.aftermathRoomIds) }),
       ...(flashGroups.length && { flashGroups, intruderAlertIntensity: gain(settings.intruderAlertIntensity, 0) }),
-      ...(Array.isArray(settings.powerLightAnimationIds) && { powerLightAnimationIds: ids(settings.powerLightAnimationIds) }),
+      ...shutdownSettings(settings),
       warningBeaconAnimationId: ids([settings.warningBeaconAnimationId])[0],
       warningBeaconIntensityByRoom: lightLevels(settings.warningBeaconIntensityByRoom),
-      powerLossSound: soundPath(settings.powerLossSound),
-      powerLossVolume: gain(settings.powerLossVolume, .45),
       crackSound,
       crackVolume: gain(settings.crackVolume, .8),
       explosionRoomIds: ids(settings.explosionRoomIds),
@@ -325,10 +335,9 @@ export function presentationFor(animations, boardId, now = Date.now(), matches =
 // All members of a room use the same power state on every renderer.
 export function powerLevel(sequence, ageMs, roomId) {
   if (!sequence || (!sequence.fadeWindowMs && !sequence.roomFadeMs)) return 0;
-  const order = roomId == null ? .08 : hashUnit(sequence.seed, roomId);
-  const delay = order * sequence.fadeWindowMs;
+  const delay = powerRoomDelay(sequence, roomId);
   const elapsed = ageMs - delay;
-  if (elapsed < -460) return 1;
+  if (elapsed < (sequence.staggerPowerByRoom ? 0 : -460)) return 1;
   const progress = clamp01(elapsed / Math.max(1, sequence.roomFadeMs));
   const fading = 1 - progress * progress * (3 - 2 * progress);
   if (!sequence.powerFlicker || ageMs < 0 || !fading) return fading;
@@ -336,6 +345,19 @@ export function powerLevel(sequence, ageMs, roomId) {
   const jitter = hashUnit(sequence.seed, `${roomId}/${tick}`);
   const loss = jitter < .26 ? .24 + .38 * jitter : .76 + .24 * jitter;
   return fading * loss;
+}
+
+function powerRoomDelay(sequence, roomId) {
+  const offset = sequence.powerRoomOffsetsMs?.[roomId];
+  if (Number.isFinite(offset)) return offset;
+  return (roomId == null ? .08 : hashUnit(sequence.seed, roomId)) * sequence.fadeWindowMs;
+}
+
+export function roomOutageLevel(outage, animation, ageMs, roomId, blend) {
+  const sequence = outage?.effectSequence;
+  if (!roomId || !sequence?.powerLightAnimationIds?.includes(animation.type)) return 1;
+  const level = sequence.litRoomIds?.includes(roomId) ? powerLevel(sequence, ageMs, roomId) : 0;
+  return 1 + (level - 1) * blend;
 }
 
 export function powerFadeEnd(sequence) {
@@ -397,7 +419,17 @@ export function capturePowerLights(sequence, boardId, animations, now) {
       }
     }
   }
-  return { ...sequence, litRoomIds: [...litRooms] };
+  const litRoomIds = [...litRooms];
+  if (!sequence.staggerPowerByRoom) return { ...sequence, litRoomIds };
+  const first = Math.min(340, sequence.fadeWindowMs * .12);
+  const step = (sequence.fadeWindowMs - first) / Math.max(1, litRoomIds.length - 1);
+  const ordered = litRoomIds.map(id => [id, hashUnit(sequence.seed, `shutdown/${id}`)])
+    .sort((a, b) => a[1] - b[1]);
+  const powerRoomOffsetsMs = Object.fromEntries(ordered.map(([id], index) => {
+    const jitter = index > 0 && index < ordered.length - 1 ? .24 * (hashUnit(sequence.seed, `gap/${id}`) - .5) : 0;
+    return [id, first + step * (index + jitter)];
+  }));
+  return { ...sequence, litRoomIds, powerRoomOffsetsMs };
 }
 
 export function effectStartTime(sequence, now, requestedAt, soundEnabled) {
@@ -470,16 +502,15 @@ export function outsideBoost(presentation, now = Date.now()) {
 }
 
 export function sequenceAudio(animation) {
+  if (animation.fadeOutStartedAtEpochMs > 0) return [];
   const sequence = animation.effectSequence;
   if (!sequence || !Number.isFinite(animation.startedAtEpochMs)) return [animation];
   if (animation.effectSoundsEnabled === false) return [];
   const base = animation.startedAtEpochMs;
   const audioOffsetMs = sequence.audioOffsetMs ?? 0;
   const end = base + (sequence.durationMs ?? animation.durationMs ?? Infinity);
-  const phaseEnd = end + audioOffsetMs;
-  const fadingAfterJump = sequence.kind === "hyperspace-jump" && animation.fadeOutStartedAtEpochMs >= phaseEnd;
-  if (animation.fadeOutStartedAtEpochMs && !fadingAfterJump) return [];
-  const source = { sequenceSourceId: animation.id, sequenceCrossfade: sequence.kind === "hyperspace-jump" };
+  const source = { sequenceSourceId: animation.id, fadeDurationMs: animation.fadeDurationMs,
+    sequenceEndAtEpochMs: !animation.hold && Number.isFinite(animation.durationMs) ? base + animation.durationMs : undefined };
   const mainAlarm = (endAt, delay = 0) => ({ ...animation, ...source,
     soundStartAtEpochMs: base + delay + audioOffsetMs,
     soundPhaseEndsAtEpochMs: sequence.keepAlarm ? undefined : endAt + audioOffsetMs });
@@ -494,6 +525,20 @@ export function sequenceAudio(animation) {
   });
   const voice = (...args) => ({ ...sound(...args), sequenceVoice: true });
   const result = [];
+  const addPowerLoss = () => {
+    const rooms = sequence.litRoomIds ?? [];
+    if (!sequence.powerLossSound || !rooms.length || sequence.powerLossVolume <= 0) return;
+    if (!sequence.staggerPowerByRoom) {
+      result.push(sound("power-loss", sequence.powerLossSound, sequence.powerLossVolume,
+        Math.min(...rooms.map(id => powerRoomDelay(sequence, id)))));
+      return;
+    }
+    const volume = sequence.powerLossVolume * Math.min(1, Math.sqrt(5 / rooms.length));
+    rooms.forEach((id, index) => result.push({
+      ...sound(`power-loss-${index}`, sequence.powerLossSound, volume, powerRoomDelay(sequence, id)),
+      soundPlaybackRate: .88 + hashUnit(sequence.seed, `power-audio/${id}`) * .27,
+    }));
+  };
   if (sequence.kind === "warning-beacons") {
     result.push(mainAlarm(end));
     if (sequence.introVoice && sequence.voiceVolume > 0) {
@@ -523,10 +568,7 @@ export function sequenceAudio(animation) {
       result.push(voice("breakup-voice", breakupVoice, sequence.voiceVolume, voiceAt + abortVoiceWindowMs, 0,
         sequence.breakupVoiceWindowMs / 1000, end));
     }
-    if (sequence.powerLossSound && sequence.litRoomIds?.length) {
-      const firstOutage = Math.min(...sequence.litRoomIds.map(id => hashUnit(sequence.seed, id))) * sequence.fadeWindowMs;
-      result.push(sound("power-loss", sequence.powerLossSound, sequence.powerLossVolume, firstOutage));
-    }
+    addPowerLoss();
     let standardBlast = Math.round(hashUnit(sequence.seed, "impact-alternate"));
     sequence.detonations.forEach((blast, index) => {
       const styleSound = sequence.styleSounds?.[blast.style];
@@ -542,6 +584,8 @@ export function sequenceAudio(animation) {
           blast.time * 1000, undefined, undefined, end), soundPlaybackRate: blast.soundRate, duckUntil });
       }
     });
+  } else if (sequence.kind === "power-outage") {
+    addPowerLoss();
   } else {
     const jumpAt = base + sequence.durationMs;
     const countdownStartMs = sequence.countdownStartMs ?? 0;
@@ -568,8 +612,22 @@ export function sequenceAudio(animation) {
   return result;
 }
 
+export function audioStopTransition(animation, release, now) {
+  const start = animation.soundStartAtEpochMs ?? animation.startedAtEpochMs;
+  if (release) {
+    if (Number.isFinite(start) && start >= release.at) return undefined;
+    return release.jumpAbort && animation.sequenceVoice
+      ? { ...release, durationMs: release.durationMs / 2 } : release;
+  }
+  const naturalEnd = animation.sequenceEndAtEpochMs ??
+    (!animation.hold && Number.isFinite(animation.durationMs) ? start + animation.durationMs : Infinity);
+  if (now >= naturalEnd) return { finish: true };
+  if (Number.isFinite(start) && start >= now) return undefined;
+  return { at: now, durationMs: Math.max(100, Math.min(1200, animation.fadeDurationMs ?? 400)) };
+}
+
 if (typeof window !== "undefined") window.TT_BEAMER_EFFECT_SEQUENCE = {
   makeEffectSequence, presentationFor, powerLevel, powerFadeEnd, retainsAnimation, cruisePulses, outsideBoost,
   detonationStyles, hyperspaceLightLevel, shipFireStart, jumpAbortFrame, jumpVisualFade, presentationPowerLevel,
-  shipAfterSparks,
+  shipAfterSparks, roomOutageLevel,
 };

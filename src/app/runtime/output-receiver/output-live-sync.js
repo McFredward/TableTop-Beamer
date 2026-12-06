@@ -45,7 +45,7 @@
 // @property {() => string|null} getCurrentClientId
 // @property {() => void} stop
 
-import { presentationFor, sequenceAudio } from "../../lib/domain/effect-sequence.js";
+import { audioStopTransition, presentationFor, sequenceAudio } from "../../lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage } from "../../lib/domain/speech-language.js";
 import { shipAmbienceScene } from "../../lib/domain/ship-ambience.js";
 
@@ -233,17 +233,17 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       shipAmbienceExpiryTimer = ambience ? setTimeout(expireShipAmbience, AMBIENCE_SNAPSHOT_EXPIRY_MS) : null;
     }
     setShipAmbience(ambience?.mix ?? null);
-    const jumpReleases = new Map();
+    const releases = new Map();
     for (const item of running) {
       if (item?.boardId !== selectedBoardId) continue;
       const sequence = item.effectSequence;
-      if (sequence?.kind === "hyperspace-jump" && item.fadeOutStartedAtEpochMs > 0 &&
-          item.fadeOutStartedAtEpochMs < item.startedAtEpochMs + sequence.durationMs + (sequence.audioOffsetMs ?? 0)) {
-        jumpReleases.set(item.id, { at: item.fadeOutStartedAtEpochMs, durationMs: item.fadeDurationMs ?? 800 });
+      if (item.fadeOutStartedAtEpochMs > 0) {
+        releases.set(item.id, { at: item.fadeOutStartedAtEpochMs, durationMs: item.fadeDurationMs ?? 800 });
       }
       const abort = sequence?.abortedJump;
       if (abort?.sourceId) {
-        jumpReleases.set(abort.sourceId, { at: item.startedAtEpochMs - abort.leadMs, durationMs: sequence.jumpAbort.audioFadeMs });
+        releases.set(abort.sourceId, { at: item.startedAtEpochMs - abort.leadMs,
+          durationMs: sequence.jumpAbort.audioFadeMs, jumpAbort: true });
       }
     }
     if (effectStartTimer) clearTimeout(effectStartTimer);
@@ -301,18 +301,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       if (!seenIds.has(id)) {
         knownAnimationsById.delete(id);
         console.info(`[output-live-sync] snapshot-diff → animationStop for id=${id}`);
-        const release = jumpReleases.get(animation.sequenceSourceId);
-        if (release) {
-          const crossfade = animation.soundStartAtEpochMs < release.at
-            ? { ...release, durationMs: animation.sequenceVoice ? release.durationMs / 2 : release.durationMs }
-            : undefined;
-          emit("animationStop", id, crossfade);
-        } else if (animation.sequenceSourceId && animation.boardId === selectedBoardId &&
-            (!winner || winner.id === animation.sequenceSourceId)) {
-          emit("animationStop", id, { finish: true });
-        } else {
-          emit("animationStop", id);
-        }
+        const release = releases.get(animation.sequenceSourceId ?? id);
+        emit("animationStop", id, audioStopTransition(animation, release, now));
       }
     }
   }
@@ -569,7 +559,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     } else if (mt === "start-animation" && !liveSessionSnap) {
       console.info(`[output-live-sync] emit animationStart for id=${mutation.animation?.id ?? "?"} soundAssetRef=${JSON.stringify(mutation.animation?.soundAssetRef ?? null)}`);
       emit("animationStart", mutation.animation);
-    } else if (mt === "stop-animation") {
+    } else if (mt === "stop-animation" && !liveSessionSnap) {
       emit("animationStop", mutation.animationId ?? mutation.animation?.id);
     } else if (mt === "trigger-global" || mt === "trigger-room") {
       // Phase 49 gap-closure-8 (2026-05-17): globally-scoped + room-scoped
@@ -591,7 +581,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
         console.info(`[output-live-sync] ${mt} → animationStop for id=${stopId ?? "?"}`);
         if (stopId) emit("animationStop", stopId);
       }
-    } else if (mt === "clear-all") {
+    } else if (mt === "clear-all" && !liveSessionSnap) {
       emit("clearAll");
     } else if (mt === "align-grid-snapshot") {
       // Phase 38 W2: apply the broadcast grid directly to grid-state.

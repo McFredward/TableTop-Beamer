@@ -4,10 +4,10 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { animationEventKey, cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
 import {
-  capturePowerLights, cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
+  audioStopTransition, capturePowerLights, cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
   makeEffectSequence, makeJumpAbortTransition,
   outsideBoost, powerFadeEnd, powerLevel,
-  presentationFor, presentationPowerLevel, retainsAnimation, sequenceAudio, shipAfterSparks, shipFireStart,
+  presentationFor, presentationPowerLevel, retainsAnimation, roomOutageLevel, sequenceAudio, shipAfterSparks, shipFireStart,
 } from "../src/app/lib/domain/effect-sequence.js";
 
 const zone = (id, x) => ({ id, polygon: [
@@ -311,7 +311,20 @@ test("the server sequence fixes each impact sound to its visual detonation and s
   assert.deepEqual(steps.at(-2), { ...steps.at(-2), soundOffsetSec: 0, startedAtEpochMs: 18000 });
   assert.equal(steps.at(-1).startedAtEpochMs, 18000);
   assert.deepEqual(sequenceAudio({ ...animation, fadeOutStartedAtEpochMs: 16000 }), []);
-  assert.equal(sequenceAudio({ ...animation, fadeOutStartedAtEpochMs: 18100 })[0].id, alarm.id);
+  assert.deepEqual(sequenceAudio({ ...animation, fadeOutStartedAtEpochMs: 18100 }), []);
+});
+
+test("stopping a presentation fades a playing voice, drops queued speech and lets a naturally ended run finish", () => {
+  const sequence = makeEffectSequence({ introVoice: "/resources/sounds/test.mp3", announcementDelayMs: 950 },
+    "warning-beacons", () => .44);
+  const effect = { id: "alert", boardId: "facility", startedAtEpochMs: 10000, durationMs: 9000,
+    fadeDurationMs: 650, effectSequence: sequence };
+  const [, voice] = sequenceAudio(effect);
+  assert.equal(audioStopTransition(voice, { at: 10200, durationMs: 650 }, 10200), undefined);
+  assert.deepEqual(audioStopTransition(voice, { at: 12500, durationMs: 650 }, 12500), { at: 12500, durationMs: 650 });
+  assert.deepEqual(audioStopTransition(voice, undefined, 12500), { at: 12500, durationMs: 650 });
+  assert.deepEqual(audioStopTransition(voice, undefined, 19000), { finish: true });
+  assert.deepEqual(sequenceAudio({ ...effect, fadeOutStartedAtEpochMs: 12500 }), []);
 });
 
 test("finale lighting fades by room and hyperspace pulses persist at cruise", () => {
@@ -667,7 +680,13 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     assert.equal(destruction.warningBeaconAnimationId, alert.id);
     assert.deepEqual(destruction.powerLightAnimationIds,
       [board.roomFx.selectedAnimationId, "alert-room-consoles", "facility-generator-online"]);
-    assert.deepEqual(destruction.warningBeaconIntensityByRoom, Object.fromEntries(mineLights.map(id => [id, .32])));
+    assert.deepEqual(destruction.warningBeaconIntensityByRoom, {});
+    assert.deepEqual(sequence.beaconIntensityByRoom, Object.fromEntries(mineLights.map(id => [id, .32])));
+    assert.equal(board.insideFx.animations.find(item => item.id === "hull-flicker").sequence.flashGroupsFrom, selfDestruct.id);
+    const outage = board.insideFx.animations.find(item => item.id === "power-outage");
+    const outageSequence = makeEffectSequence(outage.sequence, outage.assetRef);
+    assert.equal(outageSequence.staggerPowerByRoom, true);
+    assert.equal(outage.loopUntilStopped, true);
     const presentation = { boardId, effectSequence: destruction };
     const lamp = { id: "fixture-mine", boardId, type: "mine-lamps", scope: "room" };
     assert.equal(retainsAnimation(presentation, lamp), mineLights.length > 0);
@@ -679,6 +698,34 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     const [destructAlarm, systemFailure] = sequenceAudio({ ...selfDestruct, startedAtEpochMs: 20000, effectSequence: destruction });
     assert.equal(destructAlarm.soundAssetRef, originalDestruct.soundAssetRef);
     assert.equal(systemFailure.soundAssetRef, "/resources/sounds/lockdown-facility-failure-de.mp3");
+  }
+});
+
+test("room outages stagger random light failures, share their exact schedule with sound and leave unrelated effects alone", () => {
+  const settings = { powerLightAnimationIds: ["lamp"], staggerPowerByRoom: true, fadeWindowMs: 8200, roomFadeMs: 1400,
+    powerFlicker: true, powerLossSound: "/resources/sounds/drop.mp3" };
+  const rooms = Array.from({ length: 5 }, (_, i) => ({ id: `light-${i}`, roomId: `room-${i}`, boardId: "facility",
+    scope: "room", type: "lamp", startedAtEpochMs: 800, hold: true }));
+  const now = 1000;
+  const run = (kind, random) => capturePowerLights(makeEffectSequence(settings, kind, random), "facility", rooms, now);
+  for (const kind of ["power-outage", "ship-breakup"]) {
+    const sequence = run(kind, () => .35);
+    const schedule = Object.entries(sequence.powerRoomOffsetsMs).sort((a, b) => a[1] - b[1]);
+    assert.notDeepEqual(sequence.powerRoomOffsetsMs, run(kind, () => .92).powerRoomOffsetsMs);
+    assert.equal(schedule.length, 5);
+    assert.equal(schedule[0][1], 340);
+    assert.equal(schedule.at(-1)[1], 8200);
+    assert.ok(schedule.slice(1).every(([_, time], i) => time - schedule[i][1] > 1600));
+    const outage = { id: "blackout", boardId: "facility", startedAtEpochMs: now, effectSequence: sequence };
+    const cues = sequenceAudio(outage).filter(event => event.soundAssetRef === settings.powerLossSound);
+    assert.deepEqual(cues.map(event => event.soundStartAtEpochMs - now).sort((a, b) => a - b),
+      schedule.map(([, delay]) => delay));
+    const [early] = schedule[0];
+    const [late] = schedule.at(-1);
+    assert.equal(roomOutageLevel(outage, rooms[0], 3500, early, 1), 0);
+    assert.equal(roomOutageLevel(outage, rooms[0], 3500, late, 1), 1);
+    assert.equal(roomOutageLevel(outage, { type: "mine" }, 3500, early, 1), 1);
+    assert.equal(roomOutageLevel(outage, rooms[0], 3500, early, .5), .5);
   }
 });
 

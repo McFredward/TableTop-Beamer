@@ -27,6 +27,7 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
       return { getChannelData: () => samples };
     }
     async decodeAudioData(bytes) { return decoded.get(bytes) ?? pcm; }
+    createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
     createBufferSource() {
       return {
         connect() {},
@@ -221,7 +222,7 @@ test("finale audio crossfades on interruption and finishes the current sample at
   } });
   t.after(() => binder.stop());
   audioTime = 1;
-  const cue = { soundAssetRef: "/resources/sounds/jump.mp3", sequenceCue: true, sequenceCrossfade: true };
+  const cue = { soundAssetRef: "/resources/sounds/announcement.mp3", sequenceCue: true };
   callbacks.start({ ...cue, id: "playing", soundStartAtEpochMs: wallTime });
   callbacks.start({ ...cue, id: "queued", soundStartAtEpochMs: wallTime + 1600 });
   await flush();

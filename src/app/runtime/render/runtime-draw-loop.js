@@ -1070,7 +1070,7 @@
     // Region-anchored effects use the same mapped play area as the clip.
     const insideRegionMetrics = ctx.getInsideRegionMetrics(boardId);
     const storedEffects = state.insideFxByBoard?.[boardId]?.animations ?? profile.animations;
-    const groupSourceId = codedEffectType === "intruder-alert" ? definition?.sequence?.flashGroupsFrom : null;
+    const groupSourceId = definition?.sequence?.flashGroupsFrom;
     const groupSource = groupSourceId && storedEffects.find(item => item.id === groupSourceId && item.assetRef === "ship-breakup");
     ctx.drawEffectVisual(
       codedEffectType,
@@ -1083,7 +1083,7 @@
         abortFade: fadeMul,
         shipBoardId: boardId,
         effectSequence: animation.effectSequence,
-        intruderFlashGroups: groupSource?.sequence?.flashGroups,
+        flashGroups: groupSource?.sequence?.flashGroups,
       },
     );
     const beaconId = animation.effectSequence?.warningBeaconAnimationId;
@@ -1183,11 +1183,16 @@
       orient() { context.translate(cx, cy); context.rotate(angle); context.translate(-cx, -cy); } };
   }
 
-  function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0) {
+  function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0, outage = null, nowEpochMs = Date.now()) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
     const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
-    const level = roomId => presentation ? fx.presentationPowerLevel(presentation, animation, presentationAgeMs, roomId) : 1;
+    const outageBlend = outage ? window.TT_BEAMER_RUNTIME_ANIMATION_FADE.computeFadeMultiplier(outage, now) : 0;
+    const level = roomId => {
+      const current = presentation ? fx.presentationPowerLevel(presentation, animation, presentationAgeMs, roomId) : 1;
+      return outage && roomId ? current * fx.roomOutageLevel(outage, animation, nowEpochMs - outage.startedAtEpochMs, roomId,
+        outageBlend) : current;
+    };
     if (shouldSkipNotYetStartedAnimation(animation, now)) {
       return;
     }
@@ -1342,9 +1347,9 @@
     }
   }
 
-  function drawAnimationSafely(animation, now, presentation, presentationAgeMs) {
+  function drawAnimationSafely(animation, now, presentation, presentationAgeMs, outage, nowEpochMs) {
     try {
-      drawAnimation(animation, now, presentation, presentationAgeMs);
+      drawAnimation(animation, now, presentation, presentationAgeMs, outage, nowEpochMs);
       return true;
     } catch (error) {
       ctx.logRender.error("animation_render_failed", {
@@ -1671,6 +1676,9 @@
       const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
       const nowEpochMs = Date.now();
       const presentation = fx?.presentationFor(state.runningAnimations, state.boardId, nowEpochMs);
+      const outage = state.runningAnimations.find(item => item.boardId === state.boardId &&
+        item.effectSequence?.kind === "power-outage" && item.startedAtEpochMs <= nowEpochMs &&
+        (item.hold || !Number.isFinite(item.durationMs) || nowEpochMs < item.startedAtEpochMs + item.durationMs));
       const presentationAgeMs = presentation ? nowEpochMs - presentation.startedAtEpochMs : 0;
       const keepOutside = presentation?.effectSequence?.keepOutside === true ||
         ctx.isOutsideAnimationType?.(presentation?.type, state.boardId);
@@ -1752,7 +1760,7 @@
         if (!ctx.isRenderCriticalAnimation(anim) && renderedCount >= maxRenderAnimationsPerFrame) {
           continue;
         }
-        const ok = drawAnimationSafely(anim, now, presentation, presentationAgeMs);
+        const ok = drawAnimationSafely(anim, now, presentation, presentationAgeMs, outage, nowEpochMs);
         renderedCount += 1;
         if (!ok) {
           failedAnimationIds.push(anim.id);
