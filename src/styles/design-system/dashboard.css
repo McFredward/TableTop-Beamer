@@ -327,6 +327,8 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
 .projection-area:has(.has-projection-margin) {
   container-type: size;
 }
+.projection-area:has(> .stage > #room-overlay.is-pan-ready) { cursor: grab; }
+.projection-area:has(> .stage.is-panning) { cursor: grabbing; }
 body:not([data-output-role="final-output"]) .projection-area .stage.has-projection-margin {
   --projection-extent-x: calc(1 + var(--projection-margin-left) + var(--projection-margin-right));
   --projection-extent-y: calc(1 + var(--projection-margin-top) + var(--projection-margin-bottom));

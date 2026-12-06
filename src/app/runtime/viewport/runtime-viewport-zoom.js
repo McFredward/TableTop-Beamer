@@ -345,7 +345,7 @@
     // Pan is always allowed at any zoom level. Users need the
     // freedom to reposition the board even when zoomed out. The opt-in
     // mechanism (middle-click or space-drag) prevents accidental panning.
-    return event.button === 1 || state.panMode.spacePressed;
+    return event.button === 1 || (event.button === 0 && state.panMode.spacePressed);
   }
 
   function isPanArbitrating() {

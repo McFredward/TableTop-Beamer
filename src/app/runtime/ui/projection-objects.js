@@ -230,11 +230,12 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     }
   }
 
-  function reserveTableSpace(rooms, boardId) {
+  function reserveTableSpace(rooms) {
     const margins = { left: 0, top: 0, right: 0, bottom: 0 };
     for (const room of rooms) {
-      const { space, docks = [] } = room.meta.projectionObject;
-      const centers = [savedPlacement(boardId, room).center, ...docks.map(dock => dock.at)];
+      const { space, placement, docks = [] } = room.meta.projectionObject;
+      // Fitting the board to a live pose resizes the animation canvas on drop.
+      const centers = [placement?.center, ...docks.map(dock => dock.at)];
       const boardPolygons = centers.map(center => {
         const polygon = placeProjectionObject(room.polygon, center, space);
         return space === "board" ? polygon : polygon.map(unproject);
@@ -276,7 +277,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
         definitions.every((value, i) => value === nextDefinitions[i])) return;
     signature = key;
     definitions = nextDefinitions;
-    if (!drag) reserveTableSpace(rooms, current?.id);
+    if (!drag) reserveTableSpace(rooms);
     const visibleIds = new Set(rooms.map(room => room.id));
     for (const [id, tile] of tiles) {
       if (visibleIds.has(id)) continue;

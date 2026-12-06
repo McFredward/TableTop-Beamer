@@ -300,6 +300,8 @@
     const {
       state,
       roomOverlay,
+      outputRole,
+      OUTPUT_ROLE_CONTROL,
       canStartPanModeFromEvent,
       startPanMode,
       finishShipPolygonVertexDrag,
@@ -308,8 +310,8 @@
       clearPendingPolygonAreaDragSession,
     } = ctx;
 
-    roomOverlay.addEventListener("pointerdown", (event) => {
-      if (!canStartPanModeFromEvent(event)) {
+    function beginPan(event) {
+      if (state.panMode.active || !canStartPanModeFromEvent(event)) {
         return;
       }
       const pointerType = String(event.pointerType || "").toLowerCase();
@@ -332,7 +334,17 @@
           ? "middle"
           : "space";
       startPanMode(event, trigger);
-    });
+    }
+
+    roomOverlay.addEventListener("pointerdown", beginPan);
+    if (outputRole === OUTPUT_ROLE_CONTROL) {
+      const projectionArea = roomOverlay.closest(".projection-area");
+      projectionArea?.addEventListener("pointerdown", (event) => {
+        if (event.pointerType === "touch" || event.pointerType === "pen") return;
+        if (event.target.closest("button, a, input, select, textarea, summary")) return;
+        beginPan(event);
+      }, { capture: true });
+    }
   }
 
   function _wireOverlayPointerClick(ctx) {
@@ -482,9 +494,14 @@
         }
       }
       if (event.code === "Space") {
-        if (event.repeat) {
+        if (event.defaultPrevented || isTypingShortcutTarget(event.target)) {
           return;
         }
+        if (outputRole === OUTPUT_ROLE_CONTROL &&
+            !event.target.closest?.("button, a, input, select, summary")) {
+          event.preventDefault();
+        }
+        if (event.repeat) return;
         state.panMode.spacePressed = true;
         if (state.polygonEditor.dragVertexIndex !== null) {
           finishPolygonVertexDrag(null, { cancel: true });
