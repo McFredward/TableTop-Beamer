@@ -109,10 +109,10 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
   </div>
 - 📦 **Pre-shipped boards.** `Nemesis` (both base-game boards) and `Nemesis
   Lockdown` (both boards) & `Frostpunk the board game` are included with hand-crafted polygons and a starter
-  animation library. Lockdown A displays the high-resolution
-  [Tabletop Simulator artwork](https://steamcommunity.com/sharedfiles/filedetails/?id=3051567251)
-  aligned with the printed layout. Auto Calibrate uses the matching board reference from
-  [Awaken Realms' German rulebook, p. 4](https://awakenrealms.com/images/download/Nemesis_Lockdown/DE/DE_Nemesis_LD_Rulebook_280x280mm_bleed3mm-32-pages.pdf#page=4).
+  animation library. Lockdown A's high-resolution view uses the printed artwork,
+  with uncovered room artwork from the component overview. Auto Calibrate uses
+  that same empty-board reference.
+  [Awaken Realms' German rulebook, pp. 4 and 7](https://awakenrealms.com/images/download/Nemesis_Lockdown/DE/DE_Nemesis_LD_Rulebook_280x280mm_bleed3mm-32-pages.pdf#page=4)
 - 🎯 **In-browser projection mapping.** A WebGL-accelerated mesh-warp grid you
   drag, rotate, and scale until the projection sits perfectly on the physical
   board. Profiles are saved per-board on the server. Corner scale handles stay
