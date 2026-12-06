@@ -1,9 +1,16 @@
 import { readFileSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
-import { cameraPointOnProjector, clampProjectionObjectCenter, isProjectionObjectPoint, placeProjectionObject,
-  projectionObjectDock, projectionObjectRotation, snapProjectionObject, validProjectionObjectCorners } from "../app/lib/domain/projection-objects.js";
+import { alignRigidProjectionObjectToDock, boardPointAtProjection, calibrateProjectionObjectShape,
+  cameraPointOnProjector, clampProjectionObjectCenter, fitProjectionObjectPose, isProjectionObjectPoint,
+  placeProjectionObject, projectionObjectBounds, projectionObjectCorners, projectionObjectDock,
+  projectionObjectRotation, snapProjectionObject, validProjectionObjectCorners } from "../app/lib/domain/projection-objects.js";
+import { gridPoint } from "../app/runtime/calibration/calibration-math.js";
 
 const DRAG_TIMEOUT_MS = 2500;
+const DEFAULT_PROJECTOR_ASPECT = 16 / 9;
+const validAspect = value => Number.isFinite(value) && value >= 0.2 && value <= 5;
+const turn = (a, b) => ((b - a + 540) % 360) - 180;
+const delta = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 export function validProjectionSurface(surface) {
   return Array.isArray(surface) && surface.length > 0 && surface.length <= 96 &&
@@ -16,10 +23,12 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   const saved = new Map();
   try {
     for (const [boardId, data] of Object.entries(JSON.parse(readFileSync(file, "utf8")))) {
+      const placements = Object.entries(data.boardPlacements ?? {}).filter(([, placement]) =>
+        isProjectionObjectPoint(placement?.center, "board"));
       saved.set(boardId, {
         centers: new Map(Object.entries(data.centers ?? {}).filter(([, point]) => isProjectionObjectPoint(point))),
-        boardPlacements: new Map(Object.entries(data.boardPlacements ?? {}).filter(([, placement]) =>
-          isProjectionObjectPoint(placement?.center, "board"))),
+        boardPlacements: new Map(placements),
+        legacyGeometry: new Map(Object.entries(data.legacyGeometry ?? Object.fromEntries(placements.filter(([, pose]) => pose.corners)))),
         surface: validProjectionSurface(data.surface) ? data.surface : null,
       });
     }
@@ -29,6 +38,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   let pendingWrite = Promise.resolve();
   let activeDrag;
   const tracking = new Map();
+  const profiles = new Map();
   let bindingRevision = 0;
 
   function savedBoard(boardId) {
@@ -37,8 +47,9 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   }
 
   function save() {
-    const json = JSON.stringify(Object.fromEntries([...saved].map(([id, { centers, boardPlacements, surface }]) =>
-      [id, { centers: Object.fromEntries(centers), boardPlacements: Object.fromEntries(boardPlacements), ...(surface && { surface }) }])));
+    const json = JSON.stringify(Object.fromEntries([...saved].map(([id, { centers, boardPlacements, surface, legacyGeometry }]) =>
+      [id, { centers: Object.fromEntries(centers), boardPlacements: Object.fromEntries(boardPlacements),
+        ...(surface && { surface }), ...(legacyGeometry?.size && { legacyGeometry: Object.fromEntries(legacyGeometry) }) }])));
     pendingWrite = pendingWrite.then(async () => {
       await writeFile(file + ".tmp", json + "\n");
       await rename(file + ".tmp", file);
@@ -56,7 +67,8 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       if (state.boardId !== boardId) continue;
       if (state.center) {
         (state.centerSpace === "board" ? boardCenters : centers)[roomId] = state.center;
-        if (state.corners) poses[roomId] = { center: state.center, corners: state.corners, space: state.centerSpace };
+        if (state.rotationDeg !== undefined) poses[roomId] = { center: state.center, rotationDeg: state.rotationDeg,
+          aspect: state.aspect, space: state.centerSpace };
         tracked.push(roomId);
       }
       automations.push(roomId);
@@ -64,7 +76,42 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     const drag = activeDrag?.boardId === boardId ? {
       roomId: activeDrag.room.id, ...activeDrag.placement, owner: activeDrag.owner,
     } : null;
-    return { boardId, centers, boardCenters, boardPlacements, poses, drag, automations, tracked, calibrated: Boolean(saved.get(boardId)?.surface) };
+    const profile = profiles.get(boardId);
+    return { boardId, centers, boardCenters, boardPlacements, poses, drag, automations, tracked,
+      shapes: Object.fromEntries(profile?.shapes ?? []), legacyCalibration: !profile || profile.legacy,
+      calibrated: Boolean(surfaceFor(boardId)) };
+  }
+
+  function surfaceFor(boardId) {
+    const profile = profiles.get(boardId);
+    return profile ? profile.surface : saved.get(boardId)?.surface;
+  }
+
+  function profileCalibration(boardId, raw) {
+    const rooms = getRooms(boardId);
+    const objects = (Array.isArray(raw?.objects) ? raw.objects.slice(0, 32) : []).flatMap(item => {
+      const { roomId, center, corners, aspect } = item ?? {};
+      const room = rooms.find(room => room.id === roomId);
+      const object = room?.meta.projectionObject;
+      if (!object?.camera?.artwork || !isProjectionObjectPoint(center, object.space)) return [];
+      const shape = validAspect(aspect) && validProjectionObjectCorners(corners, object.space) ? { corners, aspect } : {};
+      return [{ roomId, center, ...shape }];
+    });
+    return { surface: validProjectionSurface(raw?.surface) ? raw.surface : null, objects };
+  }
+
+  function shapeFor(boardId, room, aspect) {
+    const profile = profiles.get(boardId);
+    const shape = profile?.shapes.get(room.id);
+    if (shape) return shape;
+    const legacy = profile?.legacy && saved.get(boardId)?.legacyGeometry?.get(room.id);
+    if (legacy && validProjectionObjectCorners(legacy.corners, room.meta.projectionObject.space)) {
+      const measured = calibrateProjectionObjectShape(room.polygon, legacy, aspect);
+      profile.shapes.set(room.id, measured);
+      return measured;
+    }
+    const [x, y] = projectionObjectBounds(room.polygon).center;
+    return { aspect, localCorners: projectionObjectCorners(room.polygon).map(([a, b]) => [a - x, b - y]) };
   }
 
   const update = boardId => publish(frame(boardId));
@@ -82,31 +129,80 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     activeDrag.timer = setTimeout(clearDrag, DRAG_TIMEOUT_MS).unref();
   }
 
-  function recordPosition(state, candidate, space, frameId, corners) {
+  function recordPosition(state, candidate, space, frameId) {
     const frameTime = Number(frameId?.split("-")[0]);
     if (!Number.isFinite(frameTime) || frameTime <= state.lastFrame || now() - frameTime > 8000 ||
         activeDrag?.room.id === state.room.id) return false;
     state.lastFrame = frameTime;
     const pending = state.pending;
-    state.pending = candidate ? { center: candidate, space, corners } : null;
-    if (!candidate || pending?.space !== space || Math.hypot(candidate[0] - pending.center[0],
-        candidate[1] - pending.center[1]) >= 0.024) return false;
-    function cornerDistance(previous) {
-      if (!corners || !previous) return corners === previous ? 0 : Infinity;
-      return Math.max(...corners.map(([x, y], i) => Math.hypot(x - previous[i][0], y - previous[i][1])));
-    }
-    if (corners && pending.corners && cornerDistance(pending.corners) > 0.035) return false;
-    if (state.centerSpace === space && state.center &&
-        Math.hypot(candidate[0] - state.center[0], candidate[1] - state.center[1]) < 0.002 &&
-        cornerDistance(state.corners) < 0.002) return false;
-    state.center = candidate;
+    state.pending = candidate ? { ...candidate, space } : null;
+    if (!candidate || pending?.space !== space || candidate.contactDock !== pending.contactDock ||
+        delta(candidate.center, pending.center) >= 0.024) return false;
+    const rotating = candidate.rotationDeg !== undefined;
+    if (rotating !== (pending.rotationDeg !== undefined)) return false;
+    const angleDelta = rotating ? turn(pending.rotationDeg, candidate.rotationDeg) : 0;
+    if (Math.abs(angleDelta) >= 10) return false;
+    const center = candidate.center.map((value, i) => (value + pending.center[i]) / 2);
+    const rawAngle = rotating ? pending.rotationDeg + angleDelta / 2 : undefined;
+    const rotationDeg = rotating ? projectionObjectRotation(rawAngle, candidate.aspect).rotationDeg : undefined;
+    const sameSpace = state.centerSpace === space && state.center;
+    const steadyPosition = sameSpace && delta(center, state.center) < 0.0035;
+    const steadyAngle = sameSpace && (rotating
+      ? state.rotationDeg !== undefined && Math.abs(turn(state.rotationDeg, rotationDeg)) < 1.5
+      : state.rotationDeg === undefined);
+    state.contactDock = candidate.contactDock;
+    if (steadyPosition && steadyAngle) return false;
+    if (!steadyPosition) state.center = center;
+    if (!steadyAngle) state.rotationDeg = rotationDeg;
     state.centerSpace = space;
-    state.corners = corners;
+    state.aspect = candidate.aspect;
     return true;
   }
 
   return {
     frame,
+    profileCalibration,
+    profileName(boardId) { return profiles.get(boardId)?.name; },
+    activateProfile(boardId, name, grid, calibration, { applyPlacement = false } = {}) {
+      if (!boardId) return;
+      const previous = profiles.get(boardId);
+      if (calibration !== undefined || previous?.name !== name) {
+        const legacy = name === "autocalibrated" && !calibration;
+        const { surface, objects } = profileCalibration(boardId, calibration);
+        const shapes = new Map();
+        const rooms = getRooms(boardId);
+        for (const pose of objects) {
+          const room = rooms.find(item => item.id === pose.roomId);
+          if (pose.corners) shapes.set(pose.roomId, calibrateProjectionObjectShape(room.polygon, pose, pose.aspect));
+          if (applyPlacement) {
+            const target = savedBoard(boardId);
+            const shape = shapes.get(pose.roomId);
+            target.boardPlacements.set(pose.roomId, { center: pose.center, dockId: null,
+              ...(shape && { rotationDeg: shape.rotationDeg, aspect: shape.aspect }) });
+            if (room.meta.projectionObject.space !== "board") target.centers.set(pose.roomId, pose.center);
+          }
+        }
+        profiles.set(boardId, { name, surface: legacy ? saved.get(boardId)?.surface : surface, shapes, legacy });
+        for (const state of tracking.values()) if (state.boardId === boardId) {
+          state.center = null;
+          state.rotationDeg = undefined;
+          state.contactDock = undefined;
+          state.pending = null;
+        }
+        if (applyPlacement && objects.length) save();
+        bindingRevision++;
+        update(boardId);
+      }
+      if (!profiles.has(boardId)) profiles.set(boardId, { name, shapes: new Map() });
+      const profile = profiles.get(boardId);
+      profile.remap = null;
+      if (!grid?.srcXs || !grid.srcYs || !grid.points) return;
+      const points = grid.srcYs.map(() => Array(grid.srcXs.length).fill(null));
+      for (const point of grid.points) if (points[point.row]) points[point.row][point.col] = point;
+      if (points.every(row => row.every(Boolean))) {
+        profile.remap = (x, y) => gridPoint({ srcXs: grid.srcXs, srcYs: grid.srcYs, points }, x, y);
+      }
+    },
     get bindingRevision() { return bindingRevision; },
     bindings(boardId) {
       return [...tracking.values()].filter(state => state.boardId === boardId).map(state => ({
@@ -115,7 +211,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     },
     syncCamera(boardId) {
       if (!boardId) return;
-      const calibrated = Boolean(saved.get(boardId)?.surface);
+      const calibrated = Boolean(surfaceFor(boardId));
       const rooms = getRooms(boardId).filter(({ meta: { projectionObject: object } }) =>
         object.camera && (calibrated || (object.space === "board" && object.camera.artwork)));
       const expected = new Set(rooms.map(room => room.id));
@@ -164,6 +260,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         const room = getRooms(boardId).find(item => item.id === roomId);
         if (!room || !isProjectionObjectPoint(center, room.meta.projectionObject.space)) return;
         const rotation = projectionObjectRotation(rotationDeg, aspect);
+        if (rotation.aspect && profiles.get(boardId)?.legacy) shapeFor(boardId, room, rotation.aspect);
         activeDrag = { boardId, room, owner, rotate: rotate === true,
           placement: snapProjectionObject(room, center, rotation, rotate !== true) };
       } else {
@@ -199,7 +296,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         return;
       }
       const room = getRooms(boardId).find(item => item.id === roomId);
-      if (!room?.meta.projectionObject.camera || !saved.get(boardId)?.surface || activeDrag?.room.id === roomId) return;
+      if (!room?.meta.projectionObject.camera || !surfaceFor(boardId) || activeDrag?.room.id === roomId) return;
       tracking.set(roomId, { boardId, room, lastFrame: 0 });
       update(boardId);
     },
@@ -209,7 +306,8 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       for (const state of tracking.values()) {
         if (state.boardId !== boardId) continue;
         state.center = null;
-        state.corners = undefined;
+        state.rotationDeg = undefined;
+        state.contactDock = undefined;
         state.pending = null;
       }
       const rooms = getRooms(boardId);
@@ -227,7 +325,8 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       update(boardId);
     },
     observeArtwork(boardId, frameId, readings) {
-      const surface = saved.get(boardId)?.surface;
+      const surface = surfaceFor(boardId);
+      const remap = profiles.get(boardId)?.remap;
       let changed = false;
       for (const reading of readings) {
         const state = tracking.get(reading?.roomId);
@@ -243,15 +342,23 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
           ? cameraPointOnProjector(surface, reading.cameraCenter) : null;
         const projectedCorners = projected && validProjectionObjectCorners(reading.cameraCorners)
           ? reading.cameraCorners.map(point => cameraPointOnProjector(surface, point)) : null;
-        const inBoardSpace = object.space === "board" && isProjectionObjectPoint(reading.boardCenter, "board") &&
-          (!projected || (projectedCorners && !validProjectionObjectCorners(projectedCorners) &&
-            validProjectionObjectCorners(reading.boardCorners, "board")));
-        const candidate = inBoardSpace ? clampProjectionObjectCenter(state.room.polygon, reading.boardCenter, "board") : projected;
-        const space = inBoardSpace ? "board" : "projector";
-        const corners = inBoardSpace ? reading.boardCorners : projectedCorners;
-        const validCorners = validProjectionObjectCorners(corners, space);
-        changed = recordPosition(state, validCorners || !state.corners ? candidate : null, space, frameId,
-          validCorners ? corners : undefined) || changed;
+        const boardSpace = object.space === "board";
+        const space = boardSpace && (remap || isProjectionObjectPoint(reading.boardCenter, "board")) ? "board" : "projector";
+        const center = space === "board" ? (projected && remap
+          ? boardPointAtProjection(remap, projected) : reading.boardCenter) : projected;
+        let corners = projectedCorners;
+        if (space === "board") {
+          corners = remap && validProjectionObjectCorners(projectedCorners)
+            ? projectedCorners.map(point => boardPointAtProjection(remap, point)) : reading.boardCorners;
+        }
+        let candidate = isProjectionObjectPoint(center, space) && state.rotationDeg === undefined ? { center } : null;
+        if (validProjectionObjectCorners(corners, space)) {
+          const aspect = space === "board" && validAspect(reading.boardAspect) ? reading.boardAspect : DEFAULT_PROJECTOR_ASPECT;
+          const shape = shapeFor(boardId, state.room, aspect);
+          candidate = fitProjectionObjectPose(shape.localCorners, corners, shape.aspect);
+          if (space === "board") candidate = alignRigidProjectionObjectToDock(state.room, candidate, shape.localCorners, state.contactDock);
+        }
+        changed = recordPosition(state, isProjectionObjectPoint(candidate?.center, space) ? candidate : null, space, frameId) || changed;
       }
       if (changed) update(boardId);
     },
@@ -267,7 +374,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       });
     },
     observe(boardId, model) {
-      const surface = saved.get(boardId)?.surface;
+      const surface = surfaceFor(boardId);
       if (!surface) return;
       let changed = false;
       for (const state of tracking.values()) {
@@ -282,7 +389,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         const candidate = candidates.length === 1 ? candidates[0] : null;
         const center = candidate && (room.meta.projectionObject.space === "board" ? candidate
           : clampProjectionObjectCenter(room.polygon, candidate, "projector"));
-        changed = recordPosition(state, center, "projector", model.frameId) || changed;
+        changed = recordPosition(state, center && { center }, "projector", model.frameId) || changed;
       }
       if (changed) update(boardId);
     },

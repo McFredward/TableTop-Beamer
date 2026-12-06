@@ -84,20 +84,54 @@ export function placeProjectionObject(polygon, center, space) {
 export function projectionObjectCorners(polygon, pose, space) {
   if (pose?.corners) return pose.corners;
   const { left, top, right, bottom, center: [x, y] } = projectionObjectBounds(polygon);
-  const angle = (pose?.rotationDeg ?? 0) * Math.PI / 180;
-  const aspect = pose?.aspect ?? 1;
-  const cos = Math.cos(angle), sin = Math.sin(angle);
-  const corners = [[left, top], [right, top], [right, bottom], [left, bottom]].map(([u, v]) => [
-    x + (u - x) * cos - (v - y) * sin / aspect,
-    y + (u - x) * sin * aspect + (v - y) * cos,
-  ]);
+  const rotate = rotationOf(pose?.rotationDeg ?? 0, pose?.aspect ?? 1);
+  const local = pose?.localCorners ?? [[left - x, top - y], [right - x, top - y],
+    [right - x, bottom - y], [left - x, bottom - y]];
+  const corners = local.map(rotate).map(([dx, dy]) => [x + dx, y + dy]);
   if (!pose?.center) return corners;
-  const [cx, cy] = clampProjectionObjectCenter(corners, pose.center, space);
+  const bounds = { ...projectionObjectBounds(corners), center: [x, y] };
+  const [cx, cy] = clampProjectionObjectCenter(corners, pose.center, space, bounds);
   return corners.map(([u, v]) => [u + cx - x, v + cy - y]);
 }
 
+function rotationOf(degrees, aspect) {
+  const angle = degrees * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return ([x, y]) => [x * cos - y * sin / aspect, x * sin * aspect + y * cos];
+}
+
+function averagePoint(points) {
+  return [0, 1].map(axis => points.reduce((sum, point) => sum + point[axis], 0) / points.length);
+}
+
+// Fit translation and rotation in physical units. Observed scale and shear never enter the pose.
+export function fitProjectionObjectPose(localCorners, observedCorners, aspect) {
+  const [a, b] = averagePoint(localCorners);
+  const [c, d] = averagePoint(observedCorners);
+  let dot = 0, cross = 0;
+  localCorners.forEach(([x, y], i) => {
+    const [u, v] = observedCorners[i];
+    const px = (x - a) * aspect, py = y - b;
+    const qx = (u - c) * aspect, qy = v - d;
+    dot += px * qx + py * qy;
+    cross += px * qy - py * qx;
+  });
+  const rotationDeg = Math.atan2(cross, dot) * 180 / Math.PI;
+  const [dx, dy] = rotationOf(rotationDeg, aspect)([a, b]);
+  return { center: [c - dx, d - dy], rotationDeg, aspect };
+}
+
+export function calibrateProjectionObjectShape(polygon, { center, corners }, aspect) {
+  const [x, y] = projectionObjectBounds(polygon).center;
+  const authored = projectionObjectCorners(polygon).map(([u, v]) => [u - x, v - y]);
+  const { rotationDeg } = fitProjectionObjectPose(authored, corners, aspect);
+  const rotateBack = rotationOf(-rotationDeg, aspect);
+  const localCorners = corners.map(([u, v]) => rotateBack([u - center[0], v - center[1]]));
+  return { localCorners, rotationDeg, aspect };
+}
+
 export function placeProjectionObjectPose(polygon, pose, space) {
-  if (!pose?.corners && !pose?.rotationDeg) return placeProjectionObject(polygon, pose?.center, space);
+  if (!pose?.corners && !pose?.localCorners && !pose?.rotationDeg) return placeProjectionObject(polygon, pose?.center, space);
   const { left, top, right, bottom } = projectionObjectBounds(polygon);
   if (!(right > left && bottom > top)) return polygon;
   const corners = projectionObjectCorners(polygon, pose, space);
@@ -108,10 +142,7 @@ export function placeProjectionObjectPose(polygon, pose, space) {
   });
 }
 
-// Use a configured contact edge to absorb small registration errors at a dock.
-// The measured position along that edge is kept.
-export function alignProjectionObjectToDock(room, pose) {
-  if (!pose.corners) return pose;
+function projectionObjectContact(room, pose, corners, confirmedDock) {
   const object = room.meta.projectionObject;
   const upright = projectionObjectBounds(room.polygon);
   const edges = { top: [0, 1], bottom: [3, 2], left: [0, 3], right: [1, 2] };
@@ -119,20 +150,44 @@ export function alignProjectionObjectToDock(room, pose) {
     if (!dock.alignEdge) return [];
     const axis = ["left", "right"].includes(dock.alignEdge) ? 0 : 1;
     const tangent = 1 - axis;
-    const [a, b] = edges[dock.alignEdge].map(index => pose.corners[index]);
+    const edge = edges[dock.alignEdge];
+    const [a, b] = edge.map(index => corners[index]);
     const span = b[tangent] - a[tangent];
-    if (span <= 0 || Math.abs(b[axis] - a[axis]) > span * 0.08) return [];
+    const held = dock.id === confirmedDock;
+    if (span <= 0 || Math.abs(b[axis] - a[axis]) > span * (held ? 0.22 : 0.08)) return [];
     const along = Math.abs(pose.center[tangent] - dock.at[tangent]) / dock.radius[tangent];
     const boundary = upright[dock.alignEdge] + dock.at[axis] - upright.center[axis];
     const offset = Math.max(Math.abs(boundary - a[axis]), Math.abs(boundary - b[axis])) / dock.radius[axis];
-    if (along > 1 || offset > 0.32) return [];
-    const slope = (b[axis] - a[axis]) / span;
-    return [{ distance: along + offset, align: point => point.map((value, i) => i === axis
-      ? value + boundary - a[axis] - slope * (point[tangent] - a[tangent]) : value) }];
+    if (along > (held ? 1.2 : 1) || offset > (held ? 0.54 : 0.32)) return [];
+    return [{ id: dock.id, distance: along + offset, axis, boundary, edge, a, slope: (b[axis] - a[axis]) / span }];
   });
-  const contact = candidates.sort((a, b) => a.distance - b.distance)[0];
+  return candidates.find(dock => dock.id === confirmedDock) ?? candidates.sort((a, b) => a.distance - b.distance)[0];
+}
+
+// Calibration may correct the measured shape once. A live dock correction is rigid.
+export function alignProjectionObjectToDock(room, pose) {
+  if (!pose.corners) return pose;
+  const contact = projectionObjectContact(room, pose, pose.corners);
   if (!contact) return pose;
-  return { ...pose, center: contact.align(pose.center), corners: pose.corners.map(contact.align) };
+  const { axis, boundary, a, slope } = contact;
+  const align = point => point.map((value, i) => i === axis
+    ? value + boundary - a[axis] - slope * (point[1 - axis] - a[1 - axis]) : value);
+  return { ...pose, center: align(pose.center), corners: pose.corners.map(align) };
+}
+
+export function alignRigidProjectionObjectToDock(room, pose, localCorners, confirmedDock) {
+  const shape = { ...pose, localCorners };
+  const { polygon, meta: { projectionObject: { space } } } = room;
+  const contact = projectionObjectContact(room, pose, projectionObjectCorners(polygon, shape, space), confirmedDock);
+  if (!contact) return pose;
+  const { axis, boundary, edge, slope } = contact;
+  const aspect = pose.aspect ?? 1;
+  const tilt = axis === 1 ? Math.atan(slope / aspect) : -Math.atan(slope * aspect);
+  const rotationDeg = (pose.rotationDeg ?? 0) - tilt * 180 / Math.PI;
+  const corners = projectionObjectCorners(polygon, { ...shape, rotationDeg }, space);
+  const shift = boundary - (corners[edge[0]][axis] + corners[edge[1]][axis]) / 2;
+  return { ...pose, rotationDeg, contactDock: contact.id,
+    center: pose.center.map((value, i) => i === axis ? value + shift : value) };
 }
 
 export function projectionObjectDock(room, id) {

@@ -13,7 +13,7 @@ import { createManagedVision, localVisionOptions } from "./src/server/managed-vi
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
 import { createCalibrationSession } from "./src/server/calibration-session.mjs";
-import { createProjectionObjects, validProjectionSurface } from "./src/server/projection-objects.mjs";
+import { createProjectionObjects } from "./src/server/projection-objects.mjs";
 import { normalizeProjectionObject } from "./src/app/lib/domain/projection-objects.js";
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
@@ -1960,7 +1960,9 @@ function applyLiveMutation({
     // effective codec actually changed.
     if (nextBoardForCodec && nextBoardForCodec !== prevBoardForCodec) {
       projectionObjects.changeBoard();
-      if (cameraAutomation.status().enabled) projectionObjects.syncCamera(nextBoardForCodec);
+      const name = sanitizeProfileName(readConfiguredBoard(nextBoardForCodec)?.lastUsedProfileName) ?? null;
+      const stored = readNamedProjectionProfile(nextBoardForCodec, name);
+      useProjectionObjectProfile(nextBoardForCodec, { ...stored, profileId: name }, true, stored);
       void persistActiveBoardId(nextBoardForCodec)
         .then(() => maybeRestartSsrForCodec("board-switch"))
         .catch(() => {});
@@ -2049,6 +2051,7 @@ function applyLiveMutation({
     if (payload.isBaseline) {
       _setAlignModeDirty(false, "align-grid-snapshot-baseline");
     }
+    useProjectionObjectProfile(liveSessionState.snapshot.selectedBoard, payload, Boolean(payload.isBaseline));
     // Phase-31 h41: persist the active grid to disk so the SSR Chromium
     // tab's next boot and any newly-connecting client picks it up via
     // live-hello + the h40 apply path. Debounced 200 ms inside
@@ -2990,6 +2993,26 @@ async function parseJsonBody(req, { maxBytes = 2 * 1024 * 1024 } = {}) {
 
 // ── Projection profiles (per-board, server-side) ───────────────────────────
 // Layout on disk: { [boardId]: { [profileName]: gridState } }
+
+function readNamedProjectionProfile(boardId, name) {
+  if (!name) return null;
+  try {
+    const all = JSON.parse(readFileSync(PROJECTION_PROFILES_PATH, "utf8"));
+    const profiles = all[boardId];
+    return profiles && Object.hasOwn(profiles, name) ? profiles[name] : null;
+  } catch {
+    return null;
+  }
+}
+
+function useProjectionObjectProfile(boardId, grid, force = false, stored) {
+  if (!boardId) return;
+  const name = sanitizeProfileName(grid?.profileId) ?? null;
+  const changed = force || projectionObjects.profileName(boardId) !== name;
+  const profile = changed ? (stored ?? readNamedProjectionProfile(boardId, name)) : null;
+  projectionObjects.activateProfile(boardId, name, grid, changed ? (profile?.objectCalibration ?? null) : undefined);
+  if (changed && cameraAutomation.status().enabled) projectionObjects.syncCamera(boardId);
+}
 
 async function loadProjectionProfilesRaw() {
   try {
@@ -5090,6 +5113,9 @@ const server = createServer(async (req, res) => {
         }
         const { srcXs, srcYs, points } = request.grid ?? {};
         const grid = { srcXs, srcYs, points };
+        const objectCalibration = projectionObjects.profileCalibration(run.boardId, {
+          surface: request.surface, objects: request.objectPlacements,
+        });
         const payload = {
           ...grid, profileId: AUTO_CALIBRATED_PROFILE, isBaseline: true,
           calibrationAgainst: { boardId: run.boardId, gridAt: run.gridAt },
@@ -5104,7 +5130,7 @@ const server = createServer(async (req, res) => {
               run.gridAt !== (liveSessionState.snapshot.runtime?.lastAlignGridSnapshot?.at ?? null)) return false;
           const profiles = all[run.boardId] ??= {};
           const previous = profiles[AUTO_CALIBRATED_PROFILE];
-          profiles[AUTO_CALIBRATED_PROFILE] = grid;
+          profiles[AUTO_CALIBRATED_PROFILE] = { ...grid, objectCalibration };
           await saveProjectionProfilesRaw(all);
           const ack = await acceptCommandMutation({ mutationType: "align-grid-snapshot", payload });
           if (ack.applied) return true;
@@ -5117,10 +5143,8 @@ const server = createServer(async (req, res) => {
         if (applied) {
           await persistBoardProfileToBoardFile(run.boardId, { lastUsedProfileName: AUTO_CALIBRATED_PROFILE })
             .catch(error => console.warn("[auto-calibration] could not remember profile:", error.message));
-          if (validProjectionSurface(request.surface) || readProjectionObjectRooms(run.boardId).length) {
-            projectionObjects.rememberSurface(run.boardId, request.surface, request.objectPlacements);
-            if (cameraAutomation.status().enabled) projectionObjects.syncCamera(run.boardId);
-          }
+          projectionObjects.activateProfile(run.boardId, AUTO_CALIBRATED_PROFILE, grid, objectCalibration, { applyPlacement: true });
+          if (cameraAutomation.status().enabled) projectionObjects.syncCamera(run.boardId);
           sendJson(res, 200, { profileId: AUTO_CALIBRATED_PROFILE });
         } else sendJson(res, 409, { error: "The board or grid changed during calibration. Run it again." });
         return;
@@ -6167,7 +6191,10 @@ const server = createServer(async (req, res) => {
         if (parsed.createOnly === true && Object.keys(all[boardId]).some(key => key.toLowerCase() === name.toLowerCase())) {
           return false;
         }
-        all[boardId][name] = data;
+        const base = sanitizeProfileName(parsed.basedOn);
+        const previous = all[boardId][name]?.objectCalibration ?? (base && all[boardId][base]?.objectCalibration);
+        all[boardId][name] = previous && !Object.hasOwn(data, "objectCalibration")
+          ? { ...data, objectCalibration: previous } : data;
         await saveProjectionProfilesRaw(all);
         return true;
       });
@@ -6442,6 +6469,7 @@ attachLiveWebSocket(server);
             originatorClientId: "server-disk-restore",
             at: gridSeed.persistedAt || new Date().toISOString(),
           };
+          useProjectionObjectProfile(liveSessionState.snapshot.selectedBoard, gridSeed, true);
           // h42: bump the live-session version so clients DO apply the
           // seeded snapshot via live-hello. shouldApplySnapshotVersion
           // rejects incomingVersion <= client.lastAppliedVersion, and

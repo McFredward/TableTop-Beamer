@@ -47,7 +47,7 @@ async function capture(id, pattern, signal, keepColor = false) {
   throw new Error("The projector did not confirm a fresh camera image. Keep its Output window in the foreground.");
 }
 
-async function calibrateProjectionObjects(cv, rooms, unlit, grid, projector, id, progress, signal) {
+async function calibrateProjectionObjects(cv, rooms, unlit, grid, projector, boardAspect, id, progress, signal) {
   if (!rooms.some(room => room.meta?.projectionObject?.camera?.artwork)) return [];
   progress("Locating movable objects in the camera image…");
   const finder = await createProjectionObjectFinder(cv, rooms, signal);
@@ -76,14 +76,15 @@ async function calibrateProjectionObjects(cv, rooms, unlit, grid, projector, id,
       const polygon = placeProjectionObjectPose(room.polygon, pose, space);
       const path = polygon.map(([x, y]) => space === "board" ? project(x, y) : { x, y });
       if (path.some(({ x, y }) => !isProjectionObjectPoint([x, y]))) return null;
-      return { roomId, pose, cameraCorners, path };
+      const aspect = space === "board" ? boardAspect : unlit.size.width / unlit.size.height;
+      return { roomId, pose, cameraCorners, path, aspect };
     }).filter(Boolean);
     if (!candidates.length) return [];
     progress("Checking the projected outlines of movable objects…");
     const verified = finder.read((await capture(id, { paths: candidates.map(item => item.path) }, signal)).gray);
     return candidates.filter(item => verified.some(other => other.roomId === item.roomId &&
       item.cameraCorners.every(([x, y], i) => Math.hypot(x - other.cameraCorners[i][0], y - other.cameraCorners[i][1]) < 0.012)))
-      .map(({ roomId, pose }) => ({ roomId, ...pose }));
+      .map(({ roomId, pose, aspect }) => ({ roomId, ...pose, aspect }));
   } finally { finder.delete(); }
 }
 
@@ -154,7 +155,7 @@ async function runCalibration(signal, progress) {
     });
     signal.throwIfAborted();
     const objectPlacements = await calibrateProjectionObjects(cv, catalogRooms, unlit, refined.grid,
-      registeredProjector, session.id, progress, signal);
+      registeredProjector, reference.width / reference.height, session.id, progress, signal);
     progress("Applying the verified calibration…");
     const grid = normalizeGrid(refined.grid, unlit.size);
     const { profileId } = await jsonRequest("/api/calibration", { action: "apply", id: session.id, grid,

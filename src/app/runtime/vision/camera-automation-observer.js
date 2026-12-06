@@ -57,7 +57,8 @@ export async function runCameraAutomation() {
         const point = registered.registration.referenceAt({ x: x * registered.width, y: y * registered.height });
         return [point.x, point.y];
       };
-      return { ...position, boardCenter: boardAt(position.cameraCenter), boardCorners: position.cameraCorners.map(boardAt) };
+      return { ...position, boardCenter: boardAt(position.cameraCenter), boardCorners: position.cameraCorners.map(boardAt),
+        boardAspect: registered.reference.width / registered.reference.height };
     });
     const response = await post("/api/camera/projection-objects", {
       token: lease.token, boardId: lease.boardId, frameId: lease.frameId, positions,

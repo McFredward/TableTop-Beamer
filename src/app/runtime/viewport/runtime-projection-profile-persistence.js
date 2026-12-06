@@ -392,7 +392,7 @@
       const resp = await fetch("/api/projection-profiles", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ boardId, name, data: buildGridPayload(), createOnly }),
+        body: JSON.stringify({ boardId, name, data: buildGridPayload(), createOnly, basedOn: _loadedProfileName }),
       });
       if (resp.status === 409 && createOnly) {
         _showAlignErrorToast("That profile already exists. Give this alignment a new name.");
@@ -408,6 +408,7 @@
       if (typeof ctx?.persistBoardProfiles === "function") ctx.persistBoardProfiles();
       _persistLoadedProfileToLs();
       _recomputeAndNotifyDirty();
+      _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true });
       return { ok: true, name };
     } catch (err) {
       _showAlignErrorToast("Save failed: " + (err?.message || err));

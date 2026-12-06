@@ -157,9 +157,9 @@ test("artwork tracking follows a movable room without a model or fixed dock", as
   observe(-700, [0.58, 1.09]);
   assert.equal(objects.frame("fixture").tracked.length, 0);
   observe(-600, [0.59, 1.09]);
-  assert.deepEqual(objects.frame("fixture").boardCenters.tile, [0.59, 1.09]);
+  assert.deepEqual(objects.frame("fixture").boardCenters.tile, [0.585, 1.09]);
   observe(-500);
-  assert.deepEqual(objects.frame("fixture").boardCenters.tile, [0.59, 1.09]);
+  assert.deepEqual(objects.frame("fixture").boardCenters.tile, [0.585, 1.09]);
   const drag = (phase, center) => objects.drag("manual", "fixture", { boardId: "fixture", roomId: "tile", phase, center });
   drag("start", [0.59, 1.09]);
   drag("end", [0.64, 1.09]);
@@ -174,11 +174,15 @@ test("artwork tracking follows a movable room without a model or fixed dock", as
   assert.deepEqual(objects.frame("fixture").boardPlacements.tile, { center: [0.69, 1.09], dockId: null });
   assert.deepEqual(objects.frame("fixture").tracked, []);
   await persisted(file, data => data.fixture.boardPlacements.tile.center[0] === 0.69);
+  const grid = { srcXs: [0, 1], srcYs: [0, 1], points: [
+    { row: 0, col: 0, x: 0, y: 0 }, { row: 0, col: 1, x: 1, y: 0 },
+    { row: 1, col: 0, x: 0, y: 1 }, { row: 1, col: 1, x: 1, y: 1 },
+  ] };
+  objects.activateProfile("fixture", "projection", grid, { surface });
   observe(-200, [0.70, 1.09], [0.76, 0.80]);
   observe(-100, [0.70, 1.09], [0.76, 0.80]);
   assert.deepEqual(objects.frame("fixture").tracked, ["tile"]);
-  assert.equal(objects.frame("fixture").boardCenters.tile, undefined);
-  assert.ok(Math.abs(objects.frame("fixture").centers.tile[0] - 0.825) < 1e-10);
+  assert.ok(Math.abs(objects.frame("fixture").boardCenters.tile[0] - 0.825) < 1e-10);
   objects.disableCamera();
   assert.deepEqual(objects.frame("fixture").automations, []);
   assert.deepEqual(objects.frame("fixture").boardPlacements.tile.center, [0.69, 1.09]);
@@ -209,12 +213,15 @@ test("manual and camera rotations preserve the object's orientation across round
   function read(first, angle) {
     const corners = projectionObjectCorners(room.polygon, { ...rotation, rotationDeg: angle }, "board");
     for (const offset of [first, first + 100]) objects.observeArtwork("fixture", `${time + offset}-1-1`,
-      [{ roomId: "tile", boardCenter: rotation.center, boardCorners: corners }]);
+      [{ roomId: "tile", boardCenter: rotation.center, boardCorners: corners, boardAspect: rotation.aspect }]);
     return corners;
   }
   read(-400, 0);
   const turned = read(-200, 90);
-  assert.deepEqual(objects.frame("fixture").poses.tile.corners, turned);
+  const estimate = objects.frame("fixture").poses.tile;
+  assert.equal(estimate.rotationDeg, 90);
+  assert.equal(estimate.corners, undefined);
+  assert.ok(Math.hypot(...estimate.center.map((value, i) => value - rotation.center[i])) < 1e-8);
 
   const nearby = { center: [0.179, 1.082],
     corners: [[0.109, 1.012], [0.249, 1.012], [0.249, 1.152], [0.109, 1.152]] };
@@ -223,4 +230,52 @@ test("manual and camera rotations preserve the object's orientation across round
   assert.ok(Math.abs(aligned.corners[0][1] - 1) < 1e-8);
   const free = { ...nearby, center: rotation.center, corners: turned };
   assert.equal(alignProjectionObjectToDock(room, free), free);
+});
+
+test("profile geometry stays fixed through noisy detections and returns when the profile is reloaded", async t => {
+  const { args, time } = await setup(t);
+  const room = {
+    id: "tile", polygon: [[0.10, 1], [0.24, 1], [0.24, 1.14], [0.10, 1.14]],
+    meta: { projectionObject: normalizeProjectionObject({ space: "board", camera: { artwork: true },
+      imageSrc: "/resources/projection-objects/tile.png" }) },
+  };
+  const objects = createProjectionObjects({ ...args, getRooms: () => [room] });
+  const center = [0.4, 1.14], aspect = 1.5;
+  const measured = [[0.322, 1.073], [0.482, 1.076], [0.468, 1.211], [0.328, 1.219]];
+  const id = "fixture";
+  const profile = objects.profileCalibration(id, { objects: [{ roomId: room.id, center, corners: measured, aspect }] });
+  const alternate = objects.profileCalibration(id, { objects: [{ roomId: room.id, center, corners:
+    [[0.33, 1.07], [0.47, 1.07], [0.47, 1.21], [0.33, 1.21]], aspect }] });
+  objects.activateProfile(id, "measured", null, profile, { applyPlacement: true });
+  const staticShape = objects.frame(id).shapes.tile;
+  objects.syncCamera(id);
+  let timestamp = time - 2000;
+  function observe(pose, jitter = 0, scale = 1) {
+    const corners = projectionObjectCorners(room.polygon, { ...pose, localCorners: staticShape.localCorners }, "board");
+    const warped = corners.map(([x, y]) => [pose.center[0] + (x - pose.center[0]) * scale + jitter,
+      pose.center[1] + (y - pose.center[1]) * scale - jitter]);
+    objects.observeArtwork(id, `${timestamp += 100}-1-1`, [{
+      roomId: room.id, boardCenter: pose.center, boardCorners: warped, boardAspect: aspect,
+    }]);
+  }
+  const upright = { center, rotationDeg: 0, aspect };
+  observe(upright);
+  observe(upright);
+  const stable = objects.frame(id).poses.tile;
+  for (const jitter of [-0.001, 0.0007, 0.0015, -0.0013, 0.0011]) observe({ ...upright, rotationDeg: jitter * 400 }, jitter, 1.03);
+  assert.deepEqual(objects.frame(id).poses.tile, stable);
+
+  const rotated = { center: [0.63, 1.19], rotationDeg: 41, aspect };
+  observe(rotated, -0.001, 1.02);
+  observe(rotated, 0.001, 0.98);
+  const frame = objects.frame(id);
+  assert.ok(Math.abs(frame.poses.tile.rotationDeg - 41) < .05);
+  assert.ok(Math.hypot(frame.poses.tile.center[0] - 0.63, frame.poses.tile.center[1] - 1.19) < .001);
+  assert.equal(frame.poses.tile.corners, undefined);
+  assert.deepEqual(frame.shapes.tile, staticShape);
+  objects.activateProfile(id, "alternate", null, alternate);
+  assert.notDeepEqual(objects.frame(id).shapes.tile, staticShape);
+  objects.activateProfile(id, "measured", null, profile);
+  assert.deepEqual(objects.frame(id).shapes.tile, staticShape);
+  assert.deepEqual(JSON.parse(JSON.stringify(profile)).objects[0].corners, measured);
 });
