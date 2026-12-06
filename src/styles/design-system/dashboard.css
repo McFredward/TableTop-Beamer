@@ -440,6 +440,26 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   stroke-width: 2.5px;
   stroke-dasharray: none;
 }
+.panel:has(> #projection-object-settings-host[hidden]) { display: none; }
+.projection-dock-object-outline {
+  fill: rgba(130, 246, 198, .12);
+  stroke: #82f6c6;
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+.projection-dock-handle {
+  fill: #15252c;
+  stroke: #82f6c6;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+  cursor: grab;
+}
+.projection-dock-handle:is(:hover, :focus-visible) { fill: #478b75; }
+.projection-dock-handle[data-dock-handle="x"] { cursor: ew-resize; }
+.projection-dock-handle[data-dock-handle="y"] { cursor: ns-resize; }
+.projection-dock-handle[data-dock-handle="rotate"] { stroke: #f5b544; }
 .projection-object-feedback {
   position: absolute;
   bottom: .45rem;

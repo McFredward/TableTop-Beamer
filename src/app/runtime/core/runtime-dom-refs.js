@@ -255,6 +255,7 @@
       polygonRedoButton: document.querySelector("#polygon-redo"),
       showPlayAreaVerticesInput: document.querySelector("#show-play-area-vertices"),
       playAreaSelect: document.querySelector("#play-area-select"),
+      playAreaKindSelect: document.querySelector("#play-area-kind"),
       playAreaNameInput: document.querySelector("#play-area-name"),
       playAreaCreateButton: document.querySelector("#play-area-create"),
       playAreaDeleteButton: document.querySelector("#play-area-delete"),

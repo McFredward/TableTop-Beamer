@@ -338,6 +338,7 @@
           </div>
           <fieldset class="projection-object-dock-controls">
             <legend>Snap points</legend>
+            <p class="status-line" id="projection-object-dock-help" hidden>Drag a point on the board to move it. Use the outer handles to rotate the object or resize the snap zone.</p>
             <label class="inline-checkbox">
               <input id="projection-object-snap-enabled" type="checkbox" checked /> Snap while dragging
             </label>
@@ -505,6 +506,12 @@
       </section>
 
       <!-- Phase 21-2: tabbed import UX (package | image) with two-step flow. -->
+      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="board" hidden>
+        <div id="projection-object-settings-host" hidden>
+          <h2>Movable objects</h2>
+          <label>Object <select id="projection-object-settings-target"></select></label>
+        </div>
+      </section>
       <section class="panel settings-only view-hidden bundle-share-panel" data-view="settings" data-settings-tab="board" hidden>
         <h2>Share a Board</h2>
 
@@ -673,6 +680,13 @@
             <select id="play-area-select"></select>
           </label>
           <button id="play-area-create" type="button">+ Add Play Area</button>
+          <label>
+            Animation coverage
+            <select id="play-area-kind">
+              <option value="inside">Inside</option>
+              <option value="outside">Outside</option>
+            </select>
+          </label>
           <label>
             Rename selected
             <input id="play-area-name" type="text" maxlength="64" placeholder="Rename the active Play Area" />

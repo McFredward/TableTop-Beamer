@@ -37,6 +37,40 @@ function createVideo() {
   };
 }
 
+test("inside and outside polygons can overlap without gaps or double drawing", () => {
+  const rectangle = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+  class Path2D {
+    constructor(path) { this.rings = [...(path?.rings ?? [])]; }
+    rect(x, y, w, h) { this.rings.push(rectangle(x, y, w, h)); }
+    moveTo(x, y) { this.rings.push([[x, y]]); }
+    lineTo(x, y) { this.rings.at(-1).push([x, y]); }
+    closePath() {}
+  }
+  const sandbox = { window: {}, Path2D };
+  loadRuntime(sandbox, "runtime-canvas-clip");
+  const inside = [rectangle(10, 10, 60, 60), rectangle(40, 30, 55, 55).reverse()];
+  const outside = [rectangle(20, 20, 30, 30), rectangle(38, 35, 18, 30).reverse()];
+  const clips = [];
+  const canvasCtx = { clip(path) { clips.push(path.rings); } };
+  const clip = sandbox.window.TT_BEAMER_RUNTIME_CANVAS_CLIP;
+  clip.init({ state: { boardId: "test" }, canvas: { width: 100, height: 100 }, canvasCtx,
+    getPlayAreaPolygonsPixels: (_w, _h, _boardId, kind) => kind === "outside" ? outside : inside });
+  const visible = (x, y) => clips.every(path => path.reduce((winding, ring) => {
+    const [left, right] = [Math.min, Math.max].map(extreme => extreme(...ring.map(point => point[0])));
+    const [top, bottom] = [Math.min, Math.max].map(extreme => extreme(...ring.map(point => point[1])));
+    return winding + (x > left && x < right && y > top && y < bottom ? Math.sign(clip.getPolygonSignedArea(ring)) : 0);
+  }, 0) !== 0);
+  assert.ok(clip.clipToOutsideShip());
+  assert.equal(visible(5, 5), true, "implicit exterior");
+  assert.equal(visible(75, 50), false, "inside only");
+  assert.equal(visible(65, 50), false, "overlapping inside masks remain opaque");
+  assert.equal(visible(30, 25), true, "explicit outside polygon in an interior");
+  assert.equal(visible(44, 42), true, "both inside and outside polygons overlap");
+  clips.length = 0;
+  assert.ok(clip.clipToInsideShip());
+  assert.equal(visible(44, 42), true, "inside coverage is independent of outside coverage");
+});
+
 test("outside MP4 copies each new frame once and keeps the last frame during seeks", () => {
   const copies = [];
   const paints = [];

@@ -69,6 +69,7 @@
       }
       const maskPolygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
       maskPolygon.classList.add("ship-zone-mask");
+      maskPolygon.classList.toggle("is-outside", area.kind === "outside");
       // Scale Play Area stroke linearly with the handle-size slider —
       // matches the room-zone path so both polygon types shrink in
       // proportion with their vertex dots.

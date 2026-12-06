@@ -77,6 +77,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     }
     const drag = activeDrag?.boardId === boardId ? {
       roomId: activeDrag.room.id, ...activeDrag.placement, owner: activeDrag.owner,
+      ...(activeDrag.previewOnly && { previewOnly: true }),
     } : null;
     const profile = profiles.get(boardId);
     const align = alignEdits.get(boardId);
@@ -152,7 +153,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   function recordPosition(state, candidate, space, frameId) {
     const frameTime = Number(frameId?.split("-")[0]);
     if (!Number.isFinite(frameTime) || frameTime <= state.lastFrame || now() - frameTime > 8000 ||
-        activeDrag?.room.id === state.room.id) return false;
+        (activeDrag?.room.id === state.room.id && !activeDrag.previewOnly)) return false;
     state.lastFrame = frameTime;
     const pending = state.pending;
     state.pending = candidate ? { ...candidate, space } : null;
@@ -312,7 +313,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       tracking.clear();
       for (const boardId of boards) update(boardId);
     },
-    drag(owner, activeBoard, { boardId, roomId, phase, center, rotationDeg, aspect, rotate } = {}) {
+    drag(owner, activeBoard, { boardId, roomId, phase, center, rotationDeg, aspect, rotate, previewOnly = false } = {}) {
       if (activeBoard !== boardId || typeof roomId !== "string") return;
       if (phase === "start") {
         if (activeDrag) return;
@@ -321,11 +322,12 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         const rotation = projectionObjectRotation(rotationDeg, aspect);
         if (rotation.aspect && profiles.get(boardId)?.legacy) shapeFor(boardId, room, rotation.aspect);
         const shape = alignEdits.get(boardId)?.get(roomId)?.shape ?? profiles.get(boardId)?.shapes.get(roomId);
-        activeDrag = { boardId, room, owner, rotate: rotate === true, shape,
-          placement: snapProjectionObject(room, center, rotation, rotate !== true, shape) };
+        const freeRotation = rotate === true || previewOnly === true;
+        activeDrag = { boardId, room, owner, rotate: freeRotation, shape, previewOnly: previewOnly === true,
+          placement: snapProjectionObject(room, center, rotation, !freeRotation, shape) };
       } else {
         if (activeDrag?.owner !== owner || activeDrag.room.id !== roomId) return;
-        if (phase === "cancel") return clearDrag();
+        if (phase === "cancel" || (phase === "end" && activeDrag.previewOnly)) return clearDrag();
         const { room } = activeDrag;
         const { space } = room.meta.projectionObject;
         if (!["move", "end"].includes(phase) || !isProjectionObjectPoint(center, space)) return;

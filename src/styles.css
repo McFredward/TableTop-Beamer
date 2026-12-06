@@ -294,6 +294,7 @@ body:not([data-output-role="final-output"]) .output-status-chip {
   vector-effect: non-scaling-stroke;
   pointer-events: none;
 }
+.align-mode-play-area.is-outside { stroke: #f5b544; }
 
 body[data-output-role="final-output"] #stage>*:not(#fx-canvas):not(#room-overlay):not(#fx-gl-canvas) {
   display: none !important;
@@ -2717,14 +2718,14 @@ body[data-ssr-tab="true"] #loading-overlay {
 #settings-server-rendering .ssr-radio-group legend {
   font-size: 13px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--c-text, #fff);
   padding: 0 6px;
 }
 #settings-server-rendering .ssr-radio-group label {
   display: block;
   margin: 4px 0;
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.75);
+  color: var(--c-text-2, rgba(255, 255, 255, 0.75));
 }
 #settings-server-rendering .ssr-radio-group input[type="radio"] {
   margin-right: 8px;
@@ -2735,7 +2736,7 @@ body[data-ssr-tab="true"] #loading-overlay {
   margin: 4px 0 12px;
   font-size: 12px;
   font-family: "Inter", system-ui, sans-serif;
-  color: #32d3a3;
+  color: var(--c-accent-2, #32d3a3);
   background: rgba(50, 211, 163, 0.12);
   border: 1px solid rgba(50, 211, 163, 0.25);
   border-radius: 999px;
@@ -2755,9 +2756,9 @@ body[data-ssr-tab="true"] #loading-overlay {
   font-family: "Inter", system-ui, sans-serif;
   font-size: 12px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.55);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: var(--c-text-2, rgba(255, 255, 255, 0.68));
+  background: var(--c-surface-2, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--c-border-str, rgba(255, 255, 255, 0.18));
   border-radius: 50%;
   cursor: help;
   user-select: none;

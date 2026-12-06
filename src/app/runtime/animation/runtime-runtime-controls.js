@@ -174,6 +174,7 @@
     const state = ctx.state;
     state.settingsSubtab = normalizeSettingsSubtab(nextSubtab);
     syncSettingsSubtabVisibility();
+    window.TT_BEAMER_PROJECTION_OBJECTS?.update();
     if (persist) {
       persistSettingsSubtab(state.settingsSubtab);
     }

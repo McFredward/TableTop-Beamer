@@ -13,9 +13,14 @@
 //   getPlayAreaPolygonsPixels   — returns play area polygons
 (() => {
   let ctx = null;
+  const renderableAreas = new WeakMap();
+  let insideClip;
+  let outsideClip;
 
   function init(dependencies) {
     ctx = dependencies;
+    insideClip = null;
+    outsideClip = null;
   }
 
   function clipToPolygon(polygon, { evenodd = false, context = ctx.canvasCtx } = {}) {
@@ -88,37 +93,40 @@
     return selected.length >= 3 ? selected : null;
   }
 
-  function getPlayAreaClipPolygons(boardId) {
+  function getPlayAreaClipPolygons(boardId, kind = "inside") {
     const effectiveBoardId = boardId ?? ctx.state.boardId;
-    return ctx.getPlayAreaPolygonsPixels(ctx.canvas.width, ctx.canvas.height, effectiveBoardId)
-      .filter((polygon) => isRenderableCanvasPolygon(polygon));
+    const polygons = ctx.getPlayAreaPolygonsPixels(ctx.canvas.width, ctx.canvas.height, effectiveBoardId, kind);
+    if (!renderableAreas.has(polygons)) renderableAreas.set(polygons, polygons.filter(polygon => isRenderableCanvasPolygon(polygon)));
+    return renderableAreas.get(polygons);
   }
 
-  function appendPolygonPath(polygon) {
-    const c = ctx.canvasCtx;
-    polygon.forEach(([x, y], index) => {
-      if (index === 0) {
-        c.moveTo(x, y);
-      } else {
-        c.lineTo(x, y);
-      }
-    });
+  function appendPolygonPath(polygon, clockwise = true, c = ctx.canvasCtx) {
+    const reverse = (getPolygonSignedArea(polygon) > 0) !== clockwise;
+    c.moveTo(...polygon[0]);
+    for (let i = 1; i < polygon.length; i++) c.lineTo(...polygon[reverse ? polygon.length - i : i]);
     c.closePath();
   }
 
   function clipToOutsideShip(boardId) {
     const effectiveBoardId = boardId ?? ctx.state.boardId;
-    const playAreaPolygons = getPlayAreaClipPolygons(effectiveBoardId);
-    if (playAreaPolygons.length === 0) {
-      return false;
+    const inside = getPlayAreaClipPolygons(effectiveBoardId);
+    const outside = getPlayAreaClipPolygons(effectiveBoardId, "outside");
+    if (!inside.length && !outside.length) return false;
+    // Intersect one mask per inside polygon. Within each mask, the
+    // canvas winds +1, the inside polygon -1 and explicit outside
+    // polygons +1. Overlaps always stay visible in the outside layer.
+    if (outsideClip?.inside !== inside || outsideClip.outside !== outside) {
+      const additions = new Path2D();
+      for (const area of outside) appendPolygonPath(area, true, additions);
+      const paths = inside.length ? inside.map(polygon => {
+        const path = new Path2D(additions);
+        path.rect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        appendPolygonPath(polygon, false, path);
+        return path;
+      }) : [additions];
+      outsideClip = { inside, outside, paths };
     }
-    const c = ctx.canvasCtx;
-    c.beginPath();
-    c.rect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    for (const polygon of playAreaPolygons) {
-      appendPolygonPath(polygon);
-    }
-    c.clip("evenodd");
+    for (const path of outsideClip.paths) ctx.canvasCtx.clip(path);
     return true;
   }
 
@@ -128,12 +136,12 @@
     if (playAreaPolygons.length === 0) {
       return false;
     }
-    const c = ctx.canvasCtx;
-    c.beginPath();
-    for (const polygon of playAreaPolygons) {
-      appendPolygonPath(polygon);
+    if (insideClip?.polygons !== playAreaPolygons) {
+      const path = new Path2D();
+      for (const polygon of playAreaPolygons) appendPolygonPath(polygon, true, path);
+      insideClip = { polygons: playAreaPolygons, path };
     }
-    c.clip();
+    ctx.canvasCtx.clip(insideClip.path);
     return true;
   }
 

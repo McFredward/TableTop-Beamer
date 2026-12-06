@@ -240,7 +240,7 @@
       for (const area of playAreas) {
         const option = document.createElement("option");
         option.value = area.id;
-        option.textContent = area.name;
+        option.textContent = area.kind === "outside" ? `${area.name} (Outside)` : area.name;
         ctx.playAreaSelect.append(option);
       }
       ctx.playAreaSelect.value = selectedPlayAreaId;
@@ -250,6 +250,10 @@
       const selectedArea = ctx.getSelectedPlayArea(state.boardId);
       ctx.playAreaNameInput.value = selectedArea?.name ?? "";
       ctx.playAreaNameInput.disabled = playAreas.length === 0;
+    }
+    if (ctx.playAreaKindSelect) {
+      ctx.playAreaKindSelect.value = ctx.getSelectedPlayArea(state.boardId)?.kind ?? "inside";
+      ctx.playAreaKindSelect.disabled = playAreas.length === 0;
     }
     if (ctx.playAreaDeleteButton) {
       ctx.playAreaDeleteButton.disabled = playAreas.length <= 1;

@@ -171,6 +171,24 @@ body[data-output-role="final-output"].dir-obsidian {
 
 /* ----- bundle share / import panel polish ----------- */
 
+.dir-obsidian .bundle-export-row {
+  background: var(--c-surface);
+  border-color: var(--c-border);
+}
+.dir-obsidian :is(.bundle-export-copy, .bundle-import-hint, .bundle-field-label,
+  .bundle-file-card-meta, .bundle-file-card.is-empty .bundle-file-card-name, .bundle-share-panel .status-line) {
+  color: var(--c-text-2);
+}
+.dir-obsidian :is(.bundle-import h3, .bundle-file-card-name, .bundle-file-card-clear) {
+  color: var(--c-text);
+}
+.dir-obsidian .bundle-field input {
+  color: var(--c-text);
+  background: var(--c-bg-raised);
+  border-color: var(--c-border-str);
+}
+.dir-obsidian .bundle-field input::placeholder { color: var(--c-text-2); }
+
 .dir-obsidian .bundle-primary {
   background: var(--c-accent);
   border: 1px solid transparent;
@@ -208,7 +226,7 @@ body[data-output-role="final-output"].dir-obsidian {
 .dir-obsidian .bundle-import-tab {
   background: transparent;
   border: 1px solid transparent;
-  color: var(--c-text-3);
+  color: var(--c-text-2);
   border-radius: var(--rd-r-sm, 8px);
 }
 .dir-obsidian .bundle-import-tab:hover {
@@ -1028,6 +1046,14 @@ body[data-output-role="final-output"].dir-obsidian {
 .dir-obsidian .ship-zone-mask.is-active {
   fill: color-mix(in srgb, var(--c-accent) 14%, transparent);
   stroke: var(--c-accent);
+}
+.dir-obsidian .ship-zone-mask.is-outside {
+  fill: color-mix(in srgb, var(--c-warn) 16%, transparent);
+  stroke: var(--c-warn);
+  stroke-dasharray: 4 3;
+}
+.dir-obsidian .ship-zone-mask.is-outside.is-active {
+  fill: color-mix(in srgb, var(--c-warn) 30%, transparent);
 }
 .dir-obsidian .ship-polygon-vertex-handle {
   /* Lightened lavender so the dot stands apart from the ship-zone

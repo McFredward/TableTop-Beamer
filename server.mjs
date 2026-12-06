@@ -2641,7 +2641,10 @@ function attachLiveWebSocket(server) {
       try {
         const parsed = JSON.parse(frame.text || "{}");
         if (projectionControls && parsed?.type === "projection-object-drag") {
-          if (!cameraAutomation.status().enabled) projectionObjects.drag(clientId, liveSessionState.snapshot.selectedBoard, parsed);
+          const preview = parsed.previewOnly === true;
+          if (preview ? !calibration.isActive() && !liveSessionState.snapshot.alignMode : !cameraAutomation.status().enabled) {
+            projectionObjects.drag(clientId, liveSessionState.snapshot.selectedBoard, parsed);
+          }
           return true;
         }
         if (sameOrigin && (projectionControls || calibrationOutput) && parsed?.type === "projection-object-align") {

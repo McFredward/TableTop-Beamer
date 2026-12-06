@@ -415,10 +415,11 @@
     });
   }
 
-  function _wirePlayAreaNameInputChange(ctx) {
+  function _wirePlayAreaFields(ctx) {
     const {
       state,
       playAreaNameInput,
+      playAreaKindSelect,
       triggerFeedback,
       getPlayAreas,
       getSelectedPlayAreaId,
@@ -447,6 +448,15 @@
       triggerFeedback.textContent = persisted
         ? "Status: Play Area name updated"
         : "Status: Play Area name updated (persistence failed)";
+    });
+    playAreaKindSelect?.addEventListener("change", () => {
+      const selectedPlayAreaId = getSelectedPlayAreaId(state.boardId);
+      const kind = playAreaKindSelect.value;
+      const areas = getPlayAreas(state.boardId).map(area => area.id === selectedPlayAreaId ? { ...area, kind } : area);
+      setPlayAreas(state.boardId, areas, { selectedPlayAreaId });
+      persistBoardProfiles();
+      syncShipPolygonEditorPanel();
+      renderRoomOverlay();
     });
   }
 
@@ -728,7 +738,7 @@
     _wirePolygonResetRoom(ctx);
     _wirePolygonFocusRoom(ctx);
     _wirePlayAreaSelectChange(ctx);
-    _wirePlayAreaNameInputChange(ctx);
+    _wirePlayAreaFields(ctx);
     _wirePlayAreaCreate(ctx);
     _wirePlayAreaDelete(ctx);
     _wireShipPolygonVertexSelect(ctx);

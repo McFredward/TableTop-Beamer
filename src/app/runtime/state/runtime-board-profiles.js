@@ -61,6 +61,7 @@
           playAreas: ctx.getPlayAreas(board.id).map((area) => ({
             id: area.id,
             name: area.name,
+            ...(area.kind === "outside" && { kind: "outside" }),
             polygon: ctx.normalizeShipPolygon(area.polygon),
           })),
           selectedPlayAreaId: ctx.getSelectedPlayAreaId(board.id),

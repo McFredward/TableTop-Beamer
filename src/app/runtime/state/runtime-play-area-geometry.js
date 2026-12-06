@@ -274,6 +274,7 @@
     return {
       id,
       name,
+      ...(entry?.kind === "outside" && { kind: "outside" }),
       polygon,
     };
   }

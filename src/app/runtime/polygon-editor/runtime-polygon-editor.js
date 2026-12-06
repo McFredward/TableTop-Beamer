@@ -528,6 +528,7 @@
       }
       const maskPolygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
       maskPolygon.classList.add("ship-zone-mask", "align-mode-play-area");
+      maskPolygon.classList.toggle("is-outside", area.kind === "outside");
       const useGridRemap = typeof ctx.remapGridPoint === "function"
         && typeof ctx.hasGridDisplacements === "function"
         && ctx.hasGridDisplacements();

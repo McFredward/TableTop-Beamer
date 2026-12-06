@@ -15,6 +15,7 @@
 // via the init() call made once at startup by runtime-orchestration.js.
 (() => {
   let ctx = null;
+  const playAreaPixels = new WeakMap();
 
   function init(dependencies) {
     ctx = dependencies;
@@ -131,12 +132,21 @@
     );
   }
 
-  function getPlayAreaPolygonsPixels(width, height, boardId) {
+  function getPlayAreaPolygonsPixels(width, height, boardId, kind = "inside") {
     const canvas = ctx.canvas;
     const effectiveWidth = width ?? canvas?.width ?? 0;
     const effectiveHeight = height ?? canvas?.height ?? 0;
     const effectiveBoardId = boardId ?? ctx.state.boardId;
-    const sourceAreas = ctx.getPlayAreas(effectiveBoardId);
+    const stored = ctx.state.playAreasByBoard?.[effectiveBoardId];
+    const areas = Array.isArray(stored) ? stored : ctx.getPlayAreas(effectiveBoardId);
+    let cached = playAreaPixels.get(areas);
+    if (cached?.width !== effectiveWidth || cached?.height !== effectiveHeight) {
+      cached = { width: effectiveWidth, height: effectiveHeight };
+      playAreaPixels.set(areas, cached);
+    }
+    if (cached[kind]) return cached[kind];
+    const sourceAreas = areas.filter(area => (area?.kind === "outside" ? "outside" : "inside") === kind);
+    if (!sourceAreas.length && (areas.length || kind === "outside")) return (cached[kind] = []);
     const polygonContract = ctx.polygonContract;
     const normalizedPolygons = polygonContract?.extractRenderablePlayAreaPolygons
       ? polygonContract.extractRenderablePlayAreaPolygons(sourceAreas, {
@@ -147,9 +157,10 @@
         .map((area) => (Array.isArray(area?.polygon) ? area.polygon.map((point) => ctx.normalizePolygonPoint(point)) : []))
         .filter((polygon) => ctx.isRenderableNormalizedPolygon(polygon));
 
-    return normalizedPolygons.map((polygon) => polygon.map(([x, y]) =>
+    cached[kind] = normalizedPolygons.map((polygon) => polygon.map(([x, y]) =>
       ctx.mapNormalizedPointToPixels(x, y, effectiveWidth, effectiveHeight),
     ));
+    return cached[kind];
   }
 
   function getRoomRenderMetrics(room, boardId, polygon = getRoomPolygonPixels(room, ctx.canvas.width, ctx.canvas.height, boardId)) {

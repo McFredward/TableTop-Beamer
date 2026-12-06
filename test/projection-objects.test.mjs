@@ -88,6 +88,18 @@ test("camera placement requires coverage and repeated observations, and a manual
   await persisted(file, data => data.fixture.centers.car?.[0] === drag.center[0]);
 });
 
+test("editing a dock previews only an outline and never persists a loose object's position", async t => {
+  const { objects, published } = await setup(t);
+  const drag = { boardId: "fixture", roomId: room.id, center: [0.35, 0.55], previewOnly: true };
+  objects.drag("manual", "fixture", { ...drag, phase: "start" });
+  assert.equal(published.at(-1).drag.previewOnly, true);
+  objects.drag("manual", "fixture", { ...drag, center: [0.4, 0.5], phase: "move" });
+  assert.deepEqual(published.at(-1).drag.center, [0.4, 0.5]);
+  objects.drag("manual", "fixture", { ...drag, phase: "end", previewOnly: false });
+  assert.deepEqual(published.at(-1).boardPlacements, {});
+  assert.equal(published.at(-1).drag, null);
+});
+
 test("board-relative objects snap outside the board and export placement separately from the original start", async t => {
   const { file, args, published } = await setup(t);
   const at = [0.51, 1.07];
