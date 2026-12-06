@@ -16,6 +16,7 @@
   let ctx = null;
   let objectCanvas;
   let paintedObjects = false;
+  let objectViewport;
   let lastListRenderAt = 0;
   let frameIntervalMs = 0;
   let nextRenderAt = 0;
@@ -1103,18 +1104,35 @@
     if (!room.meta?.projectionObject) {
       return { context: ctx.canvasCtx, metrics: ctx.getRoomRenderMetrics(room, boardId) };
     }
-    if (ctx.getOutputRole() !== ctx.OUTPUT_ROLE_FINAL) return null;
+    const output = ctx.getOutputRole() === ctx.OUTPUT_ROLE_FINAL;
+    if (!output && (ctx.state.uiView !== "dashboard" || ctx.state.alignMode)) return null;
+    if (!objectViewport) {
+      if (output) {
+        objectViewport = { width: window.innerWidth, height: window.innerHeight,
+          x: 0, y: 0, boardWidth: window.innerWidth, boardHeight: window.innerHeight };
+      } else {
+        const layout = document.getElementById("projection-object-layout");
+        if (!layout || layout.hasAttribute("hidden")) return null;
+        const parent = layout.closest(".projection-area");
+        const viewport = parent.getBoundingClientRect();
+        const board = layout.getBoundingClientRect();
+        objectViewport = { parent, width: parent.clientWidth, height: parent.clientHeight,
+          x: board.left - viewport.left, y: board.top - viewport.top, boardWidth: board.width, boardHeight: board.height };
+      }
+    }
+    const { parent, width, height, x, y, boardWidth, boardHeight } = objectViewport;
     if (!objectCanvas) {
       objectCanvas = document.createElement("canvas");
       objectCanvas.id = "projection-object-effects";
       objectCanvas.setAttribute("aria-hidden", "true");
-      document.body.append(objectCanvas);
+      (parent ?? document.body).append(objectCanvas);
     }
-    if (objectCanvas.width !== window.innerWidth) objectCanvas.width = window.innerWidth;
-    if (objectCanvas.height !== window.innerHeight) objectCanvas.height = window.innerHeight;
+    if (objectCanvas.width !== width) objectCanvas.width = width;
+    if (objectCanvas.height !== height) objectCanvas.height = height;
     paintedObjects = true;
-    const polygon = window.TT_BEAMER_PROJECTION_OBJECTS?.getPolygon(boardId, room) ?? room.polygon;
-    const pixels = polygon.map(([x, y]) => [x * objectCanvas.width, y * objectCanvas.height]);
+    const objects = window.TT_BEAMER_PROJECTION_OBJECTS;
+    const polygon = (output ? objects?.getPolygon(boardId, room) : objects?.getDashboardPolygon(boardId, room)) ?? room.polygon;
+    const pixels = polygon.map(([u, v]) => [x + u * boardWidth, y + v * boardHeight]);
     return { context: objectCanvas.getContext("2d"), metrics: ctx.getRoomRenderMetrics(room, boardId, pixels), pixels };
   }
 
@@ -1597,6 +1615,7 @@
 
       c.clearRect(0, 0, canvas.width, canvas.height);
       paintedObjects = false;
+      objectViewport = null;
       if (objectCanvas) objectCanvas.getContext("2d").clearRect(0, 0, objectCanvas.width, objectCanvas.height);
       pruneFinishedAnimations(now);
       // Pause the render pipeline while a touch gesture or polygon drag is

@@ -138,3 +138,47 @@ test("dashboard coordinates invert an angled projector mapping beyond the board"
   const recovered = boardPointAtProjection(remap, [x, y]);
   assert.ok(recovered.every((value, i) => Math.abs(value - actual[i]) < 1e-6));
 });
+
+test("artwork tracking follows a movable room without a model or fixed dock", async t => {
+  const { args, file, time } = await setup(t);
+  const room = {
+    id: "tile", polygon: [[0.10, 1], [0.24, 1], [0.24, 1.14], [0.10, 1.14]],
+    meta: { projectionObject: normalizeProjectionObject({ space: "board", camera: { artwork: true },
+      imageSrc: "/resources/projection-objects/tile.png", defaultDock: "first",
+      docks: [{ id: "first", at: [0.17, 1.07] }] }) },
+  };
+  const objects = createProjectionObjects({ ...args, getRooms: () => [room] });
+  objects.syncCamera("fixture");
+  assert.deepEqual(objects.bindings("fixture"), [{ roomId: "tile", artwork: true }]);
+  function observe(offset, boardCenter, cameraCenter) {
+    objects.observeArtwork("fixture", `${time + offset}-1-1`, [{ roomId: "tile", boardCenter, cameraCenter }]);
+  }
+  observe(-700, [0.58, 1.09]);
+  assert.equal(objects.frame("fixture").tracked.length, 0);
+  observe(-600, [0.59, 1.09]);
+  assert.deepEqual(objects.frame("fixture").boardCenters.tile, [0.59, 1.09]);
+  observe(-500);
+  assert.deepEqual(objects.frame("fixture").boardCenters.tile, [0.59, 1.09]);
+  const drag = (phase, center) => objects.drag("manual", "fixture", { boardId: "fixture", roomId: "tile", phase, center });
+  drag("start", [0.59, 1.09]);
+  drag("end", [0.64, 1.09]);
+  assert.deepEqual(objects.frame("fixture").automations, ["tile"]);
+  assert.equal(objects.frame("fixture").tracked.length, 0);
+  observe(-400, [0.72, 1.08]);
+  observe(-300, [0.72, 1.08]);
+  assert.deepEqual(objects.frame("fixture").boardCenters.tile, [0.72, 1.08]);
+
+  objects.rememberSurface("fixture", surface, [{ roomId: "tile", center: [0.69, 1.09] }]);
+  objects.syncCamera("fixture");
+  assert.deepEqual(objects.frame("fixture").boardPlacements.tile, { center: [0.69, 1.09], dockId: null });
+  assert.deepEqual(objects.frame("fixture").tracked, []);
+  await persisted(file, data => data.fixture.boardPlacements.tile.center[0] === 0.69);
+  observe(-200, [0.70, 1.09], [0.76, 0.80]);
+  observe(-100, [0.70, 1.09], [0.76, 0.80]);
+  assert.deepEqual(objects.frame("fixture").tracked, ["tile"]);
+  assert.equal(objects.frame("fixture").boardCenters.tile, undefined);
+  assert.ok(Math.abs(objects.frame("fixture").centers.tile[0] - 0.825) < 1e-10);
+  objects.disableCamera();
+  assert.deepEqual(objects.frame("fixture").automations, []);
+  assert.deepEqual(objects.frame("fixture").boardPlacements.tile.center, [0.69, 1.09]);
+});

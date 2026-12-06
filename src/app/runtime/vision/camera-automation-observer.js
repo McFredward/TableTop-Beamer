@@ -1,4 +1,4 @@
-import { readBitmap } from "../calibration/calibration-images.js";
+import { loadOpenCV, readBitmap } from "../calibration/calibration-images.js";
 import { createAnimationCameraBindings, followDetectedCount, registeredAnimationZones } from "./animation-camera-bindings.js";
 import { hasAlienAmbienceSounds, normalizeShipAmbience } from "../../lib/domain/ship-ambience.js";
 import { cameraAnimationEvents, createCameraEventBindings } from "./animation-camera-events.js";
@@ -6,6 +6,7 @@ import { jumpAbortSettings } from "../../lib/domain/effect-sequence.js";
 import { checkCameraReading, createCameraTrackReader, readBoardObjects, readCameraBitmap,
   registerCameraBoard } from "./camera-board-readings.js";
 import { createGameObserver, makeGameLayout, trackActivation, trackAnimationBindings } from "./game-observer.js";
+import { createProjectionObjectFinder } from "./projection-object-vision.js";
 
 const MODEL_RESPONSE_GRACE_MS = 9_000;
 
@@ -21,8 +22,46 @@ export async function runCameraAutomation() {
   let phase = "board";
   let setup;
   let selection;
+  let artwork;
 
   const heartbeat = () => post("/api/camera/automation/lease", { owner, phase, ...selection?.targets, alienReading: setup?.alienReading });
+
+  function clearArtwork() {
+    artwork?.finder.delete();
+    artwork = null;
+  }
+
+  async function observeArtwork(lease, key, signal) {
+    const rooms = selection.artworkRooms;
+    if (!rooms.length || !lease.frameId) return false;
+    if (artwork?.key === key && artwork.frameId === lease.frameId) return true;
+    const bitmap = await readCameraBitmap(lease.frameId, signal);
+    if (!bitmap) return false;
+    let frame;
+    try { frame = readBitmap(bitmap); }
+    finally { bitmap.close(); }
+    if (artwork?.key !== key) {
+      clearArtwork();
+      const { cv } = await loadOpenCV();
+      const registered = rooms.some(room => room.meta.projectionObject.space === "board")
+        ? await registerCameraBoard(selection.board, frame, signal).catch(() => null) : null;
+      artwork = { key, registered, finder: await createProjectionObjectFinder(cv, rooms, signal) };
+    }
+    const found = new Map(artwork.finder.read(frame).map(reading => [reading.roomId, reading.cameraCenter]));
+    const positions = rooms.map(room => {
+      const cameraCenter = found.get(room.id);
+      if (!cameraCenter) return { roomId: room.id };
+      const [x, y] = cameraCenter;
+      const registered = artwork.registered;
+      const boardAt = registered?.registration.referenceAt({ x: x * registered.width, y: y * registered.height });
+      return { roomId: room.id, cameraCenter, ...(boardAt && { boardCenter: [boardAt.x, boardAt.y] }) };
+    });
+    const response = await post("/api/camera/projection-objects", {
+      token: lease.token, boardId: lease.boardId, frameId: lease.frameId, positions,
+    });
+    artwork.frameId = lease.frameId;
+    return response.ok;
+  }
 
   async function sendEvents(events, actions, lease, frameId, modelId) {
     await Promise.all(actions.map(async action => {
@@ -121,18 +160,20 @@ export async function runCameraAutomation() {
     const response = await heartbeat();
     if (response.status === 204) {
       setup = undefined;
+      clearArtwork();
       return;
     }
     if (!response.ok) throw new Error(`Camera automation lease returned ${response.status}`);
     const lease = await response.json();
     if (lease.paused) {
       setup = undefined;
+      clearArtwork();
       phase = "paused";
       return;
     }
     if (!lease.boardId) { selection = undefined; phase = "board"; return; }
 
-    const boardKey = `${lease.token}:${lease.boardId}`;
+    const boardKey = `${lease.token}:${lease.boardId}:${lease.projectionObjectRevision ?? 0}`;
     const signal = AbortSignal.timeout(18_000);
     if (selection?.key !== boardKey) {
       const catalog = await fetch("/api/boards", { cache: "no-store", signal });
@@ -147,21 +188,30 @@ export async function runCameraAutomation() {
       const alien = ambience.enabled && hasAlienAmbienceSounds(ambience.alienSounds) ? ambience.alienSounds : null;
       const modelIds = [...new Set([...triggers, ...eventConditions.flatMap(condition => condition.modelId || []),
         ...(alien?.modelId && alien.className ? [alien.modelId] : [])])];
-      selection = { key: boardKey, board, trackBindings: trackAnimationBindings(board),
+      const objectBindings = lease.projectionObjectBindings ?? [];
+      const artworkIds = new Set(objectBindings.filter(binding => binding.artwork).map(binding => binding.roomId));
+      selection = { key: boardKey, board, modelIds, trackBindings: trackAnimationBindings(board),
+        artworkRooms: board.roomCatalog.filter(room => artworkIds.has(room.id)),
         alien,
         jumpAbortingIds: new Set(cameraEvents.filter(({ definition }) => jumpAbortSettings(definition.sequence))
           .map(({ definition }) => definition.id)),
         readsEventTracks: eventConditions.some(condition => condition.kind === "track"),
-        targets: { boardId: lease.boardId, modelIds } };
+        targets: { boardId: lease.boardId, modelIds: [...new Set([...modelIds, ...objectBindings.flatMap(binding => binding.modelId || [])])] } };
     }
-    if (!selection.targets.modelIds.length && !selection.trackBindings.length && !selection.readsEventTracks) {
-      const objectBindings = lease.projectionObjectBindings ?? [];
-      if (!objectBindings.length) {
+    const generation = lease.frameId?.split("-")[1];
+    const key = `${boardKey}:${generation}`;
+    const objectActive = await observeArtwork(lease, key, signal).catch(() => false);
+    if (!selection.modelIds.length && !selection.trackBindings.length && !selection.readsEventTracks) {
+      const objectBindings = (lease.projectionObjectBindings ?? []).filter(binding => binding.modelId);
+      if (objectActive) {
+        phase = "active";
+      } else if (!lease.frameId && selection.artworkRooms.length) {
+        phase = "camera";
+      } else if (!objectBindings.length) {
         phase = "bindings";
       } else if (!lease.frameId) {
         phase = "camera";
       } else {
-        const generation = lease.frameId.split("-")[1];
         const feeds = new Map(await Promise.all([...new Set(objectBindings.map(binding => binding.modelId))]
           .map(async id => [id, await readBoardObjects(signal, id).catch(() => null)])));
         phase = objectBindings.every(binding => {
@@ -173,8 +223,6 @@ export async function runCameraAutomation() {
     }
     if (!lease.frameId) { phase = "camera"; return; }
 
-    const generation = lease.frameId.split("-")[1];
-    const key = `${boardKey}:${generation}`;
     let frame;
     if (setup?.key !== key) {
       phase = "registering";
@@ -187,7 +235,7 @@ export async function runCameraAutomation() {
       const bindings = createAnimationCameraBindings(selection.board, registration, width, height);
       const zones = registeredAnimationZones(selection.board, registration, width, height);
       const events = createCameraEventBindings(selection.board, zones.rooms, lease.activeEventTargets);
-      setup = { key, cv, geometry, registration, width, height, bindings, events, modelIds: selection.targets.modelIds, last: new Map(), checkedModels: new Map(),
+      setup = { key, cv, geometry, registration, width, height, bindings, events, modelIds: selection.modelIds, last: new Map(), checkedModels: new Map(),
         trackBindings: selection.trackBindings, jumpAbortingIds: selection.jumpAbortingIds, trackTargets: new Map(), trackSounds: new Set() };
       if (selection.alien?.modelId && selection.alien.className) setup.alien = { ...selection.alien,
         follow: followDetectedCount(selection.alien.className, selection.alien.minConfidence) };
@@ -203,7 +251,7 @@ export async function runCameraAutomation() {
     observeModels(setup, lease, signal, generation);
     await observeTracks(lease, signal, frame);
     const hasRecentModel = performance.now() - (setup.lastModelResultAt ?? -Infinity) < MODEL_RESPONSE_GRACE_MS;
-    if ((hasRecentModel && !setup.modelError) || (!setup.modelIds.length && setup.tracks)) {
+    if (objectActive || (hasRecentModel && !setup.modelError) || (!setup.modelIds.length && setup.tracks)) {
       phase = "active";
     } else {
       phase = setup.modelError ? "error" : "model";

@@ -1935,6 +1935,7 @@ function applyLiveMutation({
     cameraAnimationReadings.clear();
     const runtime = readRuntimeSnapshot();
     if (payload.enabled) {
+      projectionObjects.syncCamera(liveSessionState.snapshot.selectedBoard);
       nextSnapshotPatch = { runtime };
     } else {
       projectionObjects.disableCamera();
@@ -1958,6 +1959,7 @@ function applyLiveMutation({
     // effective codec actually changed.
     if (nextBoardForCodec && nextBoardForCodec !== prevBoardForCodec) {
       projectionObjects.changeBoard();
+      if (cameraAutomation.status().enabled) projectionObjects.syncCamera(nextBoardForCodec);
       void persistActiveBoardId(nextBoardForCodec)
         .then(() => maybeRestartSsrForCodec("board-switch"))
         .catch(() => {});
@@ -4634,6 +4636,7 @@ async function handleGlobalDefaultsSave(req, res) {
   }
   if (Object.hasOwn(incomingProfiles, liveSessionState.snapshot.selectedBoard)) {
     cameraAutomation.reset();
+    if (cameraAutomation.status().enabled) projectionObjects.syncCamera(liveSessionState.snapshot.selectedBoard);
     const config = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
     if (JSON.stringify(config) !== JSON.stringify(liveSessionState.snapshot.shipAmbienceConfig)) {
       mutateLiveSession({
@@ -5121,8 +5124,10 @@ const server = createServer(async (req, res) => {
         if (applied) {
           await persistBoardProfileToBoardFile(run.boardId, { lastUsedProfileName: AUTO_CALIBRATED_PROFILE })
             .catch(error => console.warn("[auto-calibration] could not remember profile:", error.message));
-          if (validProjectionSurface(request.surface)) projectionObjects.rememberSurface(run.boardId, request.surface);
-          else if (readProjectionObjectRooms(run.boardId).length) projectionObjects.rememberSurface(run.boardId, null);
+          if (validProjectionSurface(request.surface) || readProjectionObjectRooms(run.boardId).length) {
+            projectionObjects.rememberSurface(run.boardId, request.surface, request.objectPlacements);
+            if (cameraAutomation.status().enabled) projectionObjects.syncCamera(run.boardId);
+          }
           sendJson(res, 200, { profileId: AUTO_CALIBRATED_PROFILE });
         } else sendJson(res, 409, { error: "The board or grid changed during calibration. Run it again." });
         return;
@@ -5265,7 +5270,7 @@ const server = createServer(async (req, res) => {
       const state = cameraAutomation.status();
       const boardId = liveSessionState.snapshot.selectedBoard;
       const ids = new Set([...cameraAutomation.modelIds(boardId), ...managedVision.modelIds,
-        ...projectionObjects.bindings(boardId).map(binding => binding.modelId)]);
+        ...projectionObjects.bindings(boardId).flatMap(binding => binding.modelId || [])]);
       const modelProgress = [...ids].map(id => {
         const report = cameraVision.modelStatus(id);
         return { ...report, id, name: report.name ?? cameraModelPresets.models.find(model => model.id === id)?.name ?? id,
@@ -5326,7 +5331,32 @@ const server = createServer(async (req, res) => {
         activeEventTargets.push({ scope, animationId, roomId: null, ...(abortedJump && { abortedJump }) });
       }
       sendJson(res, 200, { ...lease, paused, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
+        projectionObjectRevision: projectionObjects.bindingRevision,
         frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, startedAnimations: [...startedAnimations] });
+      return;
+    }
+
+    if (routePath === "/api/camera/projection-objects" && req.method === "POST") {
+      if (!isLocalCameraRequest(req) || req.headers.origin !== `http://${req.headers.host}`) {
+        req.resume();
+        res.writeHead(403).end();
+        return;
+      }
+      let reading;
+      try { reading = await parseJsonBody(req, { maxBytes: 12000 }); }
+      catch { res.writeHead(400).end(); return; }
+      const { token, boardId, frameId, positions } = reading ?? {};
+      if (typeof frameId !== "string" || !Array.isArray(positions) || positions.length > 32) {
+        res.writeHead(400).end();
+        return;
+      }
+      if (boardId !== liveSessionState.snapshot.selectedBoard || !cameraVision.sourceFor(frameId) ||
+          !cameraAutomation.accepts(token, Number(frameId.split("-")[0])) || cameraAutomationPaused()) {
+        res.writeHead(409).end();
+        return;
+      }
+      projectionObjects.observeArtwork(boardId, frameId, positions);
+      res.writeHead(204).end();
       return;
     }
 

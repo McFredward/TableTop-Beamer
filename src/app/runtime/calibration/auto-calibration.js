@@ -1,11 +1,14 @@
 import {
   DOT_BITS, projectorDots, registerBoard, registerProjector, localContrast,
   detectDots, measureGrid, refineProjectionGrid, normalizeGrid,
+  gridPoint,
 } from "./calibration-math.js";
 import { refineRoomOutlines } from "./calibration-room-outlines.js";
 import { edgeContacts, printedIndicators } from "./calibration-targets.js";
 
 import { loadOpenCV, readImage } from "./calibration-images.js";
+import { createProjectionObjectFinder } from "../vision/projection-object-vision.js";
+import { boardPointAtProjection, cameraPointOnProjector, isProjectionObjectPoint, placeProjectionObject } from "../../lib/domain/projection-objects.js";
 
 async function jsonRequest(path, body, signal) {
   const deadline = AbortSignal.timeout(5000);
@@ -41,6 +44,37 @@ async function capture(id, pattern, signal, keepColor = false) {
     await new Promise(resolve => setTimeout(resolve, 220));
   }
   throw new Error("The projector did not confirm a fresh camera image. Keep its Output window in the foreground.");
+}
+
+async function calibrateProjectionObjects(cv, rooms, unlit, grid, projector, id, progress, signal) {
+  if (!rooms.some(room => room.meta?.projectionObject?.camera?.artwork)) return [];
+  progress("Locating movable objects in the camera image…");
+  const finder = await createProjectionObjectFinder(cv, rooms, signal);
+  try {
+    const normalize = point => ({ x: point.x / unlit.size.width, y: point.y / unlit.size.height });
+    const project = (x, y) => normalize(gridPoint(grid, x, y));
+    const candidates = finder.read(unlit.gray).map(({ roomId, cameraCenter }) => {
+      const room = rooms.find(room => room.id === roomId);
+      const { space } = room.meta.projectionObject;
+      const mapped = projector.surface && cameraPointOnProjector(projector.surface, cameraCenter);
+      const approximate = normalize(projector.cameraToProjector({
+        x: cameraCenter[0] * unlit.gray.width, y: cameraCenter[1] * unlit.gray.height,
+      }));
+      const projected = mapped ?? [approximate.x, approximate.y];
+      const center = space === "board" ? boardPointAtProjection(project, projected) : projected;
+      if (!isProjectionObjectPoint(projected) || !isProjectionObjectPoint(center, space)) return null;
+      const polygon = placeProjectionObject(room.polygon, center, space);
+      const path = polygon.map(([x, y]) => space === "board" ? project(x, y) : { x, y });
+      if (path.some(({ x, y }) => !isProjectionObjectPoint([x, y]))) return null;
+      return { roomId, center, cameraCenter, path };
+    }).filter(Boolean);
+    if (!candidates.length) return [];
+    progress("Checking the projected outlines of movable objects…");
+    const verified = finder.read((await capture(id, { paths: candidates.map(item => item.path) }, signal)).gray);
+    return candidates.filter(item => verified.some(other => other.roomId === item.roomId &&
+      Math.hypot(item.cameraCenter[0] - other.cameraCenter[0], item.cameraCenter[1] - other.cameraCenter[1]) < 0.008))
+      .map(({ roomId, center }) => ({ roomId, center }));
+  } finally { finder.delete(); }
 }
 
 async function runCalibration(signal, progress) {
@@ -109,16 +143,18 @@ async function runCalibration(signal, progress) {
       },
     });
     signal.throwIfAborted();
+    const objectPlacements = await calibrateProjectionObjects(cv, catalogRooms, unlit, refined.grid,
+      registeredProjector, session.id, progress, signal);
     progress("Applying the verified calibration…");
     const grid = normalizeGrid(refined.grid, unlit.size);
     const { profileId } = await jsonRequest("/api/calibration", { action: "apply", id: session.id, grid,
-      surface: registeredProjector.surface });
+      surface: registeredProjector.surface, objectPlacements });
     const profiles = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
     if (profiles?.getCurrentBoardId() === session.boardId) {
       profiles.applyAndCaptureSnapshot(grid, profileId, { broadcast: false, remember: true });
     }
     return { profileId, grid, error: measured.error, verified: measured.matches.length,
-      outline: refined.outline, indicators: refined.indicators, perimeter: refined.perimeter };
+      outline: refined.outline, indicators: refined.indicators, perimeter: refined.perimeter, objects: objectPlacements.length };
   } finally {
     await jsonRequest("/api/calibration", { action: "stop", id: session.id }).catch(() => {});
   }
@@ -151,7 +187,8 @@ export function bindAutoCalibration() {
       const outlines = result.outline ? ` · ${result.outline.count} outline samples · ${result.outline.error.toFixed(1)} px at P90` : "";
       const edges = result.perimeter ? ` · ${result.perimeter.sides}/4 board edges checked · ${result.perimeter.error.toFixed(1)} px at P90` : "";
       const marks = result.indicators ? ` · ${result.indicators.count} printed indicators · ${result.indicators.error.toFixed(1)} px at P90` : "";
-      status.textContent = `${result.profileId} active · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}.`;
+      const objects = result.objects ? ` · ${result.objects} movable objects verified` : "";
+      status.textContent = `${result.profileId} active · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}${objects}.`;
     } catch (error) {
       status.textContent = operation.signal.aborted ? "Calibration cancelled." : error.message;
     } finally {

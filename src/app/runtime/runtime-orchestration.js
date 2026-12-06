@@ -2384,6 +2384,9 @@ window.TT_BEAMER_PROJECTION_OBJECTS?.init({
     applyRoomDraftTargetFromRoomClick(roomId);
     syncRoomPanelFromSelection();
   },
+  quickToggle(roomId) {
+    if (isQuickModeActive() && !isRoomFrozen(state.boardId, roomId)) handleQuickModeRoomTap(roomId);
+  },
   saveRoom(room, polygon, binding) {
     room.meta.projectionObject = binding;
     room.polygon = polygon;
@@ -3223,7 +3226,15 @@ window.TT_BEAMER_RUNTIME_WIRE_ROOM_AUDIO_BINDERS.wireRoomAudioBinders({
   syncAnimationSpeedPanel: () => syncAnimationSpeedPanel(),
   shouldSuppressRapidTap: (key) => shouldSuppressRapidTap(key),
   recordTriggerIntent: () => recordTriggerIntent(),
-  startRoomAnimationFromDraft: () => startRoomAnimationFromDraft(),
+  startRoomAnimationFromDraft() {
+    const { editTargetId, targetType, targetId } = state.roomDraft;
+    if (!editTargetId && targetType === "room" &&
+        getBoard().rooms.find(room => room.id === targetId)?.meta?.projectionObject) {
+      handleQuickModeRoomTap(targetId, "toggle");
+    } else {
+      startRoomAnimationFromDraft();
+    }
+  },
   setAlignMode: (enabled, opts) => setAlignMode(enabled, opts),
   downloadGlobalDefaultsFallback: () => downloadGlobalDefaultsFallback(),
   getGlobalDefaultsApiFacade: () => getGlobalDefaultsApiFacade(),

@@ -527,13 +527,13 @@
     });
   }
 
-  function handleQuickModeRoomTap(roomId) {
+  function handleQuickModeRoomTap(roomId, modeOverride = null) {
     const state = ctx.state;
     if (ctx.isRoomFrozen(state.boardId, roomId)) {
       ctx.triggerFeedback.textContent = "Status: Room is frozen";
       return;
     }
-    const mode = normalizeQuickMode(state.quickMode?.mode);
+    const mode = normalizeQuickMode(modeOverride ?? state.quickMode?.mode);
     ctx.preserveMobileBoardOverview("quick-mode-room-tap");
     if (!markQuickModeRoomInflight(roomId)) {
       ctx.triggerFeedback.textContent = "Status: Quick mode room action already in flight";

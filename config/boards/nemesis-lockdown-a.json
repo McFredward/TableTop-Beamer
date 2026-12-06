@@ -6427,9 +6427,7 @@
           "templateSource": null,
           "projectionObject": {
             "camera": {
-              "modelId": "nemesis",
-              "className": "elevator",
-              "minConfidence": 0.72
+              "artwork": true
             },
             "space": "board",
             "imageSrc": "/resources/projection-objects/nemesis-lockdown-elevator.jpg",

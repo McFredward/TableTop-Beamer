@@ -327,11 +327,9 @@
             <label>Height (%) <input id="projection-object-height" type="number" min="1" max="100" step="any" /></label>
             <label>Artwork <input id="projection-object-image" type="file" accept="image/png,image/jpeg,image/webp" /></label>
             <button id="projection-object-clear-image" class="rd-btn rd-btn-ghost" type="button">Clear artwork</button>
-            <label>Model <select id="projection-object-model"></select></label>
+            <label>Camera tracking <select id="projection-object-model"></select></label>
             <label>Object class <select id="projection-object-class"></select></label>
-            <label id="projection-object-camera-option" hidden>
-              <input id="projection-object-camera" type="checkbox" /> Follow camera
-            </label>
+            <p id="projection-object-camera-status" class="status-line" hidden></p>
           </div>
           <fieldset class="projection-object-dock-controls">
             <legend>Snap points</legend>

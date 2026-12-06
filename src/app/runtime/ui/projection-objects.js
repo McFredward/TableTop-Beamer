@@ -7,6 +7,7 @@ const points = polygon => polygon.map(([x, y]) => `${1000 * x},${1000 * y}`).joi
 const objectRooms = board => board?.rooms?.filter(room => room.meta?.projectionObject && room.polygon?.length >= 3) ?? [];
 let controls;
 let outputOutline;
+let dashboardPlacement = getPlacement;
 let mapToProjector = (x, y) => ({ x, y });
 const project = ([x, y]) => {
   const point = mapToProjector(x, y);
@@ -25,6 +26,7 @@ function savedPlacement(boardId, room) {
   const object = room.meta.projectionObject;
   const center = frame?.centers && Object.hasOwn(frame.centers, room.id) ? frame.centers[room.id] : null;
   if (object.space !== "board") return { center: center ?? projectionObjectBounds(room.polygon).center };
+  if (frame?.boardCenters && Object.hasOwn(frame.boardCenters, room.id)) return { center: frame.boardCenters[room.id] };
   if (center && frame.tracked.includes(room.id)) return { center: unproject(center) };
   const saved = frame?.boardPlacements && Object.hasOwn(frame.boardPlacements, room.id)
     ? frame.boardPlacements[room.id] : object.placement;
@@ -41,6 +43,12 @@ function getPolygon(boardId, room) {
   const { space } = room.meta.projectionObject;
   const polygon = placeProjectionObject(room.polygon, getPlacement(boardId, room).center, space);
   return space === "board" ? polygon.map(project) : polygon;
+}
+
+function getDashboardPolygon(boardId, room) {
+  const { space } = room.meta.projectionObject;
+  const polygon = placeProjectionObject(room.polygon, dashboardPlacement(boardId, room).center, space);
+  return space === "board" ? polygon : polygon.map(unproject);
 }
 
 function showOutputOutline(board) {
@@ -61,7 +69,7 @@ function showOutputOutline(board) {
   outputOutline.firstElementChild.setAttribute("points", points(getPolygon(board.id, room)));
 }
 
-function init({ output, board, active, selectedId, remap, send, selectTarget, saveRoom }) {
+function init({ output, board, active, selectedId, remap, send, selectTarget, quickToggle, saveRoom }) {
   mapToProjector = remap;
   if (output) {
     controls = () => showOutputOutline(board());
@@ -75,8 +83,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
   const docksLayer = svg.querySelector(".projection-object-docks");
   const feedback = byId("projection-object-feedback");
   const settings = byId("projection-object-settings");
-  const camera = byId("projection-object-camera");
-  const cameraOption = byId("projection-object-camera-option");
+  const cameraStatus = byId("projection-object-camera-status");
   const status = byId("projection-object-status");
   const modelSelect = byId("projection-object-model");
   const classSelect = byId("projection-object-class");
@@ -92,6 +99,8 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
   const cameraSwitch = byId("camera-automation-switch");
 
   let drag;
+  dashboardPlacement = (boardId, room) => drag?.boardId === boardId && drag.room.id === room.id
+    ? drag.placement : getPlacement(boardId, room);
   let keepDrag;
   let pendingMove;
   let feedbackTimer;
@@ -117,14 +126,15 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     if (value) classes.add(value);
     classSelect.replaceChildren(new Option("Select class", ""), ...[...classes].sort().map(kind => new Option(kind, kind)));
     classSelect.value = value ?? "";
-    classSelect.disabled = !modelSelect.value;
+    classSelect.disabled = !modelSelect.value || modelSelect.value === "artwork:";
   }
 
   function showModels(binding) {
     const list = [...(models ?? [])];
-    if (binding && !list.some(model => model.id === binding.modelId)) list.push({ id: binding.modelId, name: binding.modelId });
-    modelSelect.replaceChildren(new Option("None", ""), ...list.map(model => new Option(model.name, model.id)));
-    modelSelect.value = binding?.modelId ?? "";
+    if (binding?.modelId && !list.some(model => model.id === binding.modelId)) list.push({ id: binding.modelId, name: binding.modelId });
+    modelSelect.replaceChildren(new Option("None", ""), new Option("Match object artwork", "artwork:"),
+      ...list.map(model => new Option(model.name, model.id)));
+    modelSelect.value = binding?.artwork ? "artwork:" : binding?.modelId ?? "";
     showClasses(binding?.className);
   }
 
@@ -269,11 +279,16 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     const selected = rooms.find(room => room.id === selectedId());
     setEditor(current?.id, selected);
     const frame = frames.get(current?.id);
-    cameraOption.hidden = !selected?.meta.projectionObject.camera;
-    camera.disabled = cameraSwitch.getAttribute("aria-checked") !== "true" || !frame?.calibrated;
-    camera.checked = frame?.automations.includes(selected?.id) ?? false;
+    cameraStatus.hidden = !selected?.meta.projectionObject.camera;
+    if (!cameraStatus.hidden) {
+      const state = cameraSwitch.getAttribute("aria-checked") !== "true" ? "Camera Effects off"
+        : frame?.tracked.includes(selected.id) ? "Camera position confirmed"
+        : frame?.automations.includes(selected.id) ? "Looking for the object"
+        : "Run Auto calibrate to map this object";
+      if (cameraStatus.textContent !== state) cameraStatus.textContent = state;
+    }
     if (!visible) feedback.hidden = true;
-    const placements = rooms.map(room => drag?.room.id === room.id ? drag.placement : getPlacement(current.id, room));
+    const placements = rooms.map(room => dashboardPlacement(current.id, room));
     const guideRoom = drag?.room ?? (settings.open ? selected : null);
     const guideObject = guideRoom?.meta.projectionObject;
     const guides = drag ? (guideObject.snapEnabled === false ? [] : guideObject.docks ?? [])
@@ -356,10 +371,6 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
   byId("room-target-select").addEventListener("change", () => queueMicrotask(render));
   modelSelect.addEventListener("change", () => showClasses());
   new MutationObserver(render).observe(cameraSwitch, { attributes: true, attributeFilter: ["aria-checked"] });
-  camera.addEventListener("change", () => {
-    send({ type: "projection-object-camera", boardId: board()?.id, roomId: selectedId(), enabled: camera.checked });
-    render();
-  });
   imageInput.addEventListener("change", async () => {
     const file = imageInput.files[0];
     const currentDraft = draft;
@@ -430,10 +441,14 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
       ((x - bounds.left) / (bounds.right - bounds.left) - 0.5) * w + 0.5,
       ((y - bounds.top) / (bounds.bottom - bounds.top) - 0.5) * h + 0.5,
     ]);
-    const binding = normalizeProjectionObject({ ...draft, snapEnabled: snapEnabled.checked, camera: {
+    if (modelSelect.value === "artwork:" && !draft.imageSrc) {
+      status.textContent = "Choose artwork for camera tracking.";
+      return;
+    }
+    const camera = modelSelect.value === "artwork:" ? { artwork: true } : {
       modelId: modelSelect.value, className: classSelect.value, minConfidence: draft.camera?.minConfidence,
-    } });
-    send({ type: "projection-object-camera", boardId: board().id, roomId: room.id, enabled: false });
+    };
+    const binding = normalizeProjectionObject({ ...draft, snapEnabled: snapEnabled.checked, camera });
     saveRoom(room, placeProjectionObject(polygon, bounds.center, binding.space), binding);
     render();
     status.textContent = "Apply changes in the dashboard to save these settings.";
@@ -448,7 +463,8 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     const center = getPlacement(current.id, room).center;
     drag = { id: event.pointerId, boardId: current.id, room, raw: center,
       placement: snapProjectionObject(room, center), pointer: pointer(event), lastSent: 0,
-      origin: room.meta.projectionObject.space === "board" ? center : unproject(center) };
+      origin: room.meta.projectionObject.space === "board" ? center : unproject(center),
+      client: [event.clientX, event.clientY], moved: false };
     selectTarget(room.id);
     if (!tellServer("start")) {
       drag = null;
@@ -466,6 +482,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
   svg.addEventListener("pointermove", event => {
     if (event.pointerId !== drag?.id) return;
     event.stopPropagation();
+    drag.moved ||= Math.hypot(event.clientX - drag.client[0], event.clientY - drag.client[1]) >= 5;
     move(event);
     if (pendingMove === undefined) {
       pendingMove = setTimeout(() => {
@@ -478,6 +495,12 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
   svg.addEventListener("pointerup", event => {
     if (event.pointerId !== drag?.id) return;
     event.stopPropagation();
+    if (!drag.moved && Math.hypot(event.clientX - drag.client[0], event.clientY - drag.client[1]) < 5) {
+      const id = drag.room.id;
+      finish("cancel");
+      quickToggle(id);
+      return;
+    }
     move(event);
     finish("end");
   });
@@ -491,6 +514,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     if (id) {
       event.preventDefault();
       selectTarget(id);
+      quickToggle(id);
       render();
     }
   });
@@ -509,4 +533,5 @@ window.TT_BEAMER_PROJECTION_OBJECTS = {
   },
   update: () => controls?.(),
   getPolygon,
+  getDashboardPolygon,
 };

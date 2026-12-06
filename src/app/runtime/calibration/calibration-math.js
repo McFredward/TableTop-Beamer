@@ -331,8 +331,8 @@ export function initialGrid(board, projector) {
 
 // The renderer splits each grid cell into TL/TR/BR and TL/BR/BL triangles.
 export function gridPoint(grid, x, y) {
-  const col = Math.max(0, grid.srcXs.findLastIndex(value => value <= x) - Number(x === 1));
-  const row = Math.max(0, grid.srcYs.findLastIndex(value => value <= y) - Number(y === 1));
+  const col = Math.min(grid.srcXs.length - 2, Math.max(0, grid.srcXs.findLastIndex(value => value <= x)));
+  const row = Math.min(grid.srcYs.length - 2, Math.max(0, grid.srcYs.findLastIndex(value => value <= y)));
   const u = (x - grid.srcXs[col]) / (grid.srcXs[col+1] - grid.srcXs[col]);
   const v = (y - grid.srcYs[row]) / (grid.srcYs[row+1] - grid.srcYs[row]);
   const [tl, tr] = grid.points[row].slice(col, col+2);

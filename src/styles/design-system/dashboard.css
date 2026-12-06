@@ -455,6 +455,11 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
 #projection-object-output-outline {
   z-index: 21;
 }
+.projection-area > #projection-object-effects {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+}
 #projection-object-output-outline polygon {
   fill: none;
   stroke: white;

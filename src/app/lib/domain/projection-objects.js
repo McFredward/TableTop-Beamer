@@ -8,7 +8,7 @@ export function normalizeProjectionObject(value) {
   if (!value || typeof value !== "object") return null;
   const space = value.space === "board" ? "board" : "projector";
   const { modelId, className, minConfidence } = value.camera ?? {};
-  const camera = typeof modelId === "string" && /^[a-zA-Z0-9][\w.-]{0,79}$/.test(modelId) &&
+  const modelCamera = typeof modelId === "string" && /^[a-zA-Z0-9][\w.-]{0,79}$/.test(modelId) &&
     typeof className === "string" && className.trim() === className && className.length > 0 && className.length <= 80
     ? { modelId, className, minConfidence: Number.isFinite(minConfidence) ? Math.min(1, Math.max(0.25, minConfidence)) : 0.65 }
     : null;
@@ -26,6 +26,7 @@ export function normalizeProjectionObject(value) {
   const imageSrc = typeof image === "string" && image.length <= 350_000 &&
     (/^\/resources\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(image) ||
       /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(image)) ? image : null;
+  const camera = value.camera?.artwork === true && imageSrc ? { artwork: true } : modelCamera;
   const placement = isProjectionObjectPoint(value.placement?.center, space) ? {
     center: value.placement.center,
     dockId: ids.has(value.placement.dockId) ? value.placement.dockId : null,

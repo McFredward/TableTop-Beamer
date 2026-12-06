@@ -212,6 +212,7 @@
         ctx.roomStaggerOffsetInput.disabled = parsed.targetType !== "cluster";
       }
       ctx.syncRoomStaggerOffsetControl();
+      syncRoomDraftActionButton();
     }
   }
 
@@ -307,10 +308,12 @@
   }
 
   function syncRoomDraftActionButton() {
-    const isEditMode = Boolean(ctx.state.roomDraft.editTargetId);
-    ctx.startRoomAnimationButton.textContent = isEditMode
+    const { editTargetId, targetType, targetId } = ctx.state.roomDraft;
+    const movable = targetType === "room" && ctx.getBoard()?.rooms.find(room => room.id === targetId)?.meta?.projectionObject;
+    const label = editTargetId
       ? "Update running instance"
-      : "Start room animation";
+      : movable ? "Toggle room animation" : "Start room animation";
+    if (ctx.startRoomAnimationButton.textContent !== label) ctx.startRoomAnimationButton.textContent = label;
   }
 
   function clearRoomDraftEditTarget() {
