@@ -9,11 +9,13 @@ import { amdArchitecture, preferredBackends } from "../scripts/install-vision.mj
 
 test("the configured detector starts for its board and recovers from a process exit", () => {
   let time = 0;
+  let requested = true;
   let state = { phase: "not-connected" };
   const workers = [];
   const vision = {
     modelStatus: () => state,
     reportModelStatus: ({ phase, error }) => { state = { phase, ...(error && { error }) }; },
+    resetModel: () => { state = { phase: "not-connected" }; },
   };
   const managed = createManagedVision({
     root: process.cwd(), python: process.execPath, checkpoint: process.execPath, vision, now: () => time,
@@ -26,30 +28,32 @@ test("the configured detector starts for its board and recovers from a process e
   });
   assert.equal(managed.manages("some-other-model"), false);
   state = { phase: "ready" };
-  managed.start(4173, () => false);
+  managed.start(4173, { hasCamera: () => false, isRequested: () => requested });
   assert.equal(workers.length, 0);
   state = { phase: "disconnected" };
-  managed.ensure(false, 4173);
+  managed.refresh();
   assert.equal(workers.length, 1);
   assert.equal(state.phase, "starting");
   assert.equal(workers[0].args[workers[0].args.indexOf("--device") + 1], "cpu");
   workers[0].worker.emit("close", 1);
   assert.deepEqual(state, { phase: "error", error: "worker" });
   time = 4999;
-  managed.ensure(false, 4173);
+  managed.refresh();
   assert.equal(workers.length, 1);
   time++;
-  managed.ensure(false, 4173);
+  managed.refresh();
+  assert.equal(workers.length, 2);
+  workers[1].worker.emit("close", 1);
+  assert.equal(state.phase, "error");
+  requested = false;
+  managed.refresh();
+  time += 60_000;
+  managed.refresh();
   assert.equal(workers.length, 2);
   managed.stop();
-  assert.equal(workers[1].worker.killed, true);
-  workers[1].worker.emit("close", 1);
-  time += 10_000;
-  managed.ensure(false, 4173);
-  assert.equal(workers.length, 2);
 });
 
-test("server startup runs the local detector before any camera or dashboard is connected", t => {
+test("the local detector only runs on demand and a fresh request can restart it immediately", t => {
   const root = mkdtempSync(join(tmpdir(), "ttb-vision-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, ".vision", "venv", "Scripts"), { recursive: true });
@@ -58,15 +62,29 @@ test("server startup runs the local detector before any camera or dashboard is c
   writeFileSync(join(root, ".vision", "settings.json"), '\uFEFF{"roi":"790,250,2290,1400","tileSize":1280}');
   const options = localVisionOptions({ root, env: {}, platform: "win32" });
   const calls = [];
-  const worker = new EventEmitter();
-  worker.kill = () => { worker.killed = true; };
+  let requested = false;
+  let state = { phase: "not-connected" };
+  const lifecycle = { hasCamera: () => false, isRequested: () => requested };
   const managed = createManagedVision({ ...options, vision: {
-    modelStatus: () => ({ phase: "not-connected" }),
-    reportModelStatus: ({ modelId, phase }) => assert.deepEqual([modelId, phase], ["nemesis", "starting"]),
-  }, start: (executable, args) => { calls.push({ executable, args }); return worker; } });
+    modelStatus: () => state,
+    reportModelStatus: ({ modelId, phase }) => {
+      assert.deepEqual([modelId, phase], ["nemesis", "starting"]);
+      state = { phase };
+    },
+    resetModel: () => { state = { phase: "not-connected" }; },
+  }, start: (executable, args) => {
+    const worker = new EventEmitter();
+    worker.kill = () => { worker.killed = true; };
+    calls.push({ executable, args, worker });
+    return worker;
+  } });
   t.after(() => managed.stop());
-  managed.start(19217, () => false);
-  managed.start(19217, () => false);
+  managed.start(19217, lifecycle);
+  managed.refresh();
+  assert.equal(calls.length, 0);
+  requested = true;
+  managed.refresh();
+  managed.start(19217, lifecycle);
   assert.equal(calls.length, 1);
   assert.deepEqual(managed.modelIds, ["nemesis"]);
   assert.equal(calls[0].executable, join(root, ".vision", "venv", "Scripts", "python.exe"));
@@ -74,6 +92,21 @@ test("server startup runs the local detector before any camera or dashboard is c
   assert.ok(calls[0].args.includes("790,250,2290,1400"));
   assert.ok(calls[0].args.includes("1280"));
   assert.ok(calls[0].args.includes("--objects-only"));
+  state = { phase: "ready" };
+  requested = false;
+  managed.refresh();
+  assert.equal(calls[0].worker.killed, true);
+  assert.equal(state.phase, "not-connected");
+  requested = true;
+  managed.refresh();
+  assert.equal(calls.length, 1);
+  // The old worker can report once more as it shuts down.
+  state = { phase: "ready" };
+  calls[0].worker.emit("close", 0);
+  assert.equal(calls.length, 2);
+  assert.equal(state.phase, "starting");
+  managed.stop();
+  assert.equal(calls[1].worker.killed, true);
   assert.equal(localVisionOptions({ root, platform: "win32", env: {
     TT_BEAMER_VISION_AUTOSTART: "0", TT_BEAMER_VISION_DEVICE: "cuda",
   } }).enabled, false);

@@ -20,7 +20,7 @@ function bootCameraPreview() {
     zoomScale = scale;
     paintOverlay();
   });
-  let mode = "game";
+  let mode = "raw";
   let active;
   let zoomScale = 1;
   let boxes = [];
@@ -118,6 +118,20 @@ function bootCameraPreview() {
     }
   }
 
+  async function requestObservations(signal) {
+    while (!signal.aborted) {
+      try {
+        const response = await fetch("/api/camera/observations", { method: "POST", cache: "no-store", signal });
+        if (response.status === 403) return;
+        // The server releases this view's demand when the request is aborted.
+        await response.text();
+      } catch {
+        if (signal.aborted) return;
+      }
+      if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+
   function start() {
     active?.abort();
     active = new AbortController();
@@ -127,6 +141,7 @@ function bootCameraPreview() {
     metrics.textContent = "";
     setStatus("Connecting to the board camera…");
     for (const button of modeButtons) button.disabled = false;
+    if (mode === "game") void requestObservations(active.signal);
     void refresh(active.signal);
   }
 
@@ -136,6 +151,7 @@ function bootCameraPreview() {
   });
   dialog.addEventListener("close", () => {
     active?.abort();
+    select(modeButtons[0]);
     game.reset(false);
     zoom.reset();
     showFrame(false);
@@ -143,6 +159,10 @@ function bootCameraPreview() {
     canvas.height = 1;
     overlay.width = 1;
     overlay.height = 1;
+  });
+  window.addEventListener("pagehide", () => active?.abort());
+  window.addEventListener("pageshow", event => {
+    if (event.persisted && dialog.open) start();
   });
   function select(button) {
     if (mode === button.dataset.cameraMode) return;
@@ -152,7 +172,7 @@ function bootCameraPreview() {
       option.tabIndex = option === button ? 0 : -1;
     }
     panel.setAttribute("aria-labelledby", button.id);
-    start();
+    if (dialog.open) start();
   }
   for (const button of modeButtons) {
     button.addEventListener("click", () => select(button));

@@ -83,6 +83,7 @@ const cameraInput = () => outputCamera.enabled ? outputCamera : cameraReceiver;
 const cameraVision = createCameraVision({ latestFrame: () => cameraInput().latestFrame() });
 const cameraAutomation = createCameraAutomation();
 const managedVision = createManagedVision({ ...localVisionOptions({ root: ROOT_DIR }), vision: cameraVision });
+let cameraObservationViews = 0;
 process.on("exit", () => managedVision.stop());
 const cameraPairing = createCameraPairing({ file: PAIRED_CAMERA_PATH, setAddress: outputCamera.setAddress });
 const PI_LAUNCHER_ROUTE = "/scripts/setup-pi-output.sh";
@@ -1919,6 +1920,7 @@ function applyLiveMutation({
     if (!cameraAnimationCommands.has(payload) || !cameraAutomation.setEnabled(payload.enabled)) {
       return { applied: false, version: liveSessionState.version };
     }
+    managedVision.refresh();
     cameraAnimationReadings.clear();
     const runtime = readRuntimeSnapshot();
     if (payload.enabled) {
@@ -5178,6 +5180,23 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (routePath === "/api/camera/observations" && req.method === "POST") {
+      req.resume();
+      if (!isLocalCameraRequest(req) || req.headers.origin !== `http://${req.headers.host}`) {
+        res.writeHead(403).end();
+        return;
+      }
+      // The view holds this request open for as long as it needs inference.
+      cameraObservationViews++;
+      res.once("close", () => {
+        cameraObservationViews--;
+        managedVision.refresh();
+      });
+      res.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "text/plain" }).write("\n");
+      managedVision.refresh();
+      return;
+    }
+
     if (routePath === "/api/camera/automation" && ["GET", "POST"].includes(req.method)) {
       res.setHeader("Cache-Control", "no-store");
       if (req.method === "POST") {
@@ -6668,7 +6687,10 @@ server.on("close", () => {
 });
 server.listen(PORT, HOST, () => {
   if (!outputCamera.enabled) cameraReceiver.start();
-  managedVision.start(server.address().port, () => Boolean(cameraInput().latestFrame()));
+  managedVision.start(server.address().port, {
+    hasCamera: () => Boolean(cameraInput().latestFrame()),
+    isRequested: () => cameraAutomation.status().enabled || cameraObservationViews > 0,
+  });
   logSessionEvent("server-start", {
     host: HOST,
     port: PORT,

@@ -117,6 +117,11 @@ export function createCameraVision(cameraInput, now = Date.now) {
       });
     },
 
+    resetModel(id) {
+      objectFrames.delete(id);
+      modelActivity.delete(id);
+    },
+
     reportModelStatus({ modelId, phase, error } = {}) {
       if (typeof modelId !== "string" || !MODEL_ID.test(modelId) || !modelPhases.has(phase) ||
           (error !== undefined && (phase !== "error" || !modelErrors.has(error)))) return 400;

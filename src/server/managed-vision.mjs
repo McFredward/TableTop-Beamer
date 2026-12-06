@@ -15,14 +15,19 @@ function isFile(path) {
   }
 }
 
-function stopWorker(worker) {
+function stopWorker(worker, synchronous = false) {
   if (!worker || worker.killed) return;
   // A Windows venv launches the interpreter through a redirector.
   if (process.platform === "win32" && worker.pid) {
-    const result = spawnSync("taskkill.exe", ["/F", "/T", "/PID", String(worker.pid)], {
-      windowsHide: true, stdio: "ignore", timeout: 3000,
-    });
-    if (result.status === 0) return;
+    const args = ["/F", "/T", "/PID", String(worker.pid)];
+    const options = { windowsHide: true, stdio: "ignore" };
+    if (!synchronous) {
+      const taskkill = spawn("taskkill.exe", args, options);
+      taskkill.on("error", () => worker.kill());
+      taskkill.once("close", code => { if (code !== 0) worker.kill(); });
+      return;
+    }
+    if (spawnSync("taskkill.exe", args, { ...options, timeout: 3000 }).status === 0) return;
   }
   worker.kill();
 }
@@ -64,7 +69,10 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
   let phaseSince = 0;
   let retryAt = 0;
   let retryDelay = 5000;
+  let requested = false;
+  let stopping = false;
   let shuttingDown = false;
+  let tick;
 
   function retry(error) {
     if (error) vision.reportModelStatus({ modelId, phase: "error", error });
@@ -73,7 +81,7 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
   }
 
   function ensure(hasCamera, port) {
-    if (shuttingDown || !enabled) return;
+    if (stopping) return;
     const status = vision.modelStatus(modelId);
     const time = now();
     if (status.phase === "ready") retryDelay = 5000;
@@ -119,7 +127,14 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
       worker.once("close", () => {
         if (child !== worker) return;
         child = undefined;
-        if (!shuttingDown) retry(vision.modelStatus(modelId).phase === "error" ? null : "worker");
+        if (shuttingDown) return;
+        if (stopping) {
+          stopping = false;
+          vision.resetModel(modelId);
+          tick();
+        } else {
+          retry(vision.modelStatus(modelId).phase === "error" ? null : "worker");
+        }
       });
     } catch (error) {
       console.warn(`[vision] Could not start the managed detector: ${error.message}`);
@@ -130,18 +145,33 @@ export function createManagedVision({ root, python, checkpoint, modelId = "nemes
   return {
     manages,
     modelIds: enabled ? [modelId] : [],
-    start(port, hasCamera) {
+    start(port, { hasCamera, isRequested }) {
       if (!enabled || shuttingDown || timer) return;
-      const tick = () => ensure(hasCamera(), port);
+      tick = () => {
+        if (shuttingDown) return;
+        if (isRequested()) {
+          requested = true;
+          ensure(hasCamera(), port);
+        } else if (requested) {
+          requested = false;
+          retryAt = 0;
+          retryDelay = 5000;
+          if (child && !stopping) {
+            stopping = true;
+            stopWorker(child);
+          }
+          vision.resetModel(modelId);
+        }
+      };
       tick();
       timer = setInterval(tick, 2000).unref();
     },
-    ensure,
+    refresh() { tick?.(); },
     stop() {
       if (shuttingDown) return;
       shuttingDown = true;
       clearInterval(timer);
-      stopWorker(child);
+      stopWorker(child, true);
     },
   };
 }

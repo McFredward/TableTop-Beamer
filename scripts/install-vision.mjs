@@ -257,11 +257,6 @@ async function provision(root) {
           ...runtime, "supervision==0.32.0", "Pillow", ...imaging], env);
         if (!canUse(backend)) throw new Error(`The Python runtime could not load ${backend}`);
       }
-      if (process.platform === "linux" && backend !== "cpu") {
-        console.log(`[vision] Checking ${backend} inference on the installed GPU …`);
-        command(options.python, [resolve(root, "scripts/onnx_board_detector.py"),
-          resolve(root, options.checkpoint), backend, String(checkpoint.inputSize)], env);
-      }
       writeFileSync(stamp, JSON.stringify({ wanted, backend }), "utf8");
       return;
     } catch (error) {

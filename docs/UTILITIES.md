@@ -428,11 +428,10 @@ and access to `/dev/kfd` and the GPU's render device.
 The first start downloads the 18-class model and runtime. After an update,
 the launcher fetches the new checkpoint if its SHA-256 differs or the file
 is missing. The ROCm setup also installs kernels for the detected AMD
-architecture and compiles the model on the GPU.
-Later starts reuse the downloads and compiled files. The launcher tests Linux
-GPU inference before selecting the runtime. The worker checks GPU inference
-at startup and can fall back to CPU. The launcher log and Camera Effects status
-show setup errors and the active detector.
+architecture. The worker checks GPU inference and compiles the model for ROCm
+when inference is first requested. With automatic device selection it can fall
+back to CPU. Later starts reuse the downloads and compiled files. The launcher
+log and Camera Effects status show setup errors and the active detector.
 
 EdgeCrafter's [model license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md)
 permits noncommercial use and redistribution under its terms. Keep the bundle's
@@ -449,7 +448,10 @@ $env:TT_BEAMER_VISION_CHECKPOINT = (Resolve-Path 'path\to\checkpoint_best_ema.pt
 ```
 
 The managed worker defaults to the `nemesis` model ID and up to one analyzed
-frame per second. `TT_BEAMER_VISION_AUTOSTART=0` disables setup and managed startup.
+frame per second. It loads the model while **Camera Effects** is enabled or the
+camera dialog is open on **Game observations**. When both are inactive, the
+worker stops and releases the model. **Live Camera** can be used without the model.
+`TT_BEAMER_VISION_AUTOSTART=0` disables setup and managed startup.
 `TT_BEAMER_VISION_MODEL_ID` selects another binding ID. Set
 `TT_BEAMER_VISION_DEVICE` to `cpu`, `cuda` or `migraphx` to request one of those
 backends explicitly. A custom Python path uses that environment's installed

@@ -1101,9 +1101,9 @@
     <div class="camera-preview-controls">
       <div class="camera-preview-controls" role="tablist" aria-label="Camera view">
         <button id="camera-tab-live" class="rd-btn rd-btn-ghost" type="button" data-camera-mode="raw" role="tab"
-          aria-selected="false" aria-controls="camera-view-panel" tabindex="-1">Live Camera</button>
+          aria-selected="true" aria-controls="camera-view-panel">Live Camera</button>
         <button id="camera-tab-game" class="rd-btn rd-btn-ghost" type="button" data-camera-mode="game" role="tab"
-          aria-selected="true" aria-controls="camera-view-panel">Game observations</button>
+          aria-selected="false" aria-controls="camera-view-panel" tabindex="-1">Game observations</button>
       </div>
       <div id="camera-zoom-controls" class="camera-zoom-controls" role="group" aria-label="Camera zoom" hidden>
         <button id="camera-zoom-out" class="rd-btn rd-btn-ghost" type="button" aria-label="Zoom out">−</button>
@@ -1111,7 +1111,7 @@
         <button id="camera-zoom-in" class="rd-btn rd-btn-ghost" type="button" aria-label="Zoom in">+</button>
       </div>
     </div>
-    <div id="camera-view-panel" class="camera-preview-content" role="tabpanel" aria-labelledby="camera-tab-game">
+    <div id="camera-view-panel" class="camera-preview-content" role="tabpanel" aria-labelledby="camera-tab-live">
       <div>
         <div class="camera-preview-frame" tabindex="0" role="region" aria-label="Camera image viewport">
           <canvas id="camera-preview-image" role="img" aria-label="Latest board camera frame" hidden></canvas>
