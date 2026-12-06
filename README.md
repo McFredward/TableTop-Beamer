@@ -103,13 +103,14 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 - 📐 **Automatic projection calibration.** TT-Beamer uses the board camera and
   projected test patterns to align the projection to the board. It fine-tunes
   the fit against the printed room outlines, then saves and applies the new
-  calibration profile. Tested so far on the original Nemesis board game.
+  calibration profile. Tested on the original Nemesis board game and Lockdown A.
   <div align="center">
   <img src="readme-assets/auto-calibration.gif" width="320" alt="Nemesis auto-calibration recording cutting from projected measurement points to the illuminated room outlines" />
   </div>
 - 📦 **Pre-shipped boards.** `Nemesis` (both base-game boards) and `Nemesis
   Lockdown` (both boards) & `Frostpunk the board game` are included with hand-crafted polygons and a starter
-  animation library.
+  animation library. Lockdown A uses the printed layout shown in
+  [Awaken Realms' German rulebook, p. 4](https://awakenrealms.com/images/download/Nemesis_Lockdown/DE/DE_Nemesis_LD_Rulebook_280x280mm_bleed3mm-32-pages.pdf#page=4).
 - 🎯 **In-browser projection mapping.** A WebGL-accelerated mesh-warp grid you
   drag, rotate, and scale until the projection sits perfectly on the physical
   board. Profiles are saved per-board on the server. Corner scale handles stay
