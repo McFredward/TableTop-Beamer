@@ -35,8 +35,8 @@ export function loadOpenCV() {
   return cvReady;
 }
 
-export function readBitmap(bitmap, keepColor = false) {
-  const width = Math.min(1920, bitmap.width);
+export function readBitmap(bitmap, keepColor = false, maxWidth = 1920) {
+  const width = Math.min(maxWidth, bitmap.width);
   const height = Math.round(bitmap.height * width / bitmap.width);
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext("2d", { willReadFrequently: true });
@@ -49,10 +49,10 @@ export function readBitmap(bitmap, keepColor = false) {
   return { width, height, pixels, ...(keepColor && { rgba }) };
 }
 
-export async function readImage(blob, keepColor = false) {
+export async function readImage(blob, keepColor = false, maxWidth = 1920) {
   const bitmap = await createImageBitmap(blob);
   try {
-    return readBitmap(bitmap, keepColor);
+    return readBitmap(bitmap, keepColor, maxWidth);
   } finally {
     bitmap.close();
   }

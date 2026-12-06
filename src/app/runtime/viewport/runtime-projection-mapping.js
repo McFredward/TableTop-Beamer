@@ -60,6 +60,32 @@
   // mesh-warp transformation working in all environments.
   const fallback = window.TT_BEAMER_RUNTIME_PROJECTION_2D_FALLBACK_RENDERER;
   const { postDrawMeshWarp2D } = fallback;
+  let clipVertices = [];
+
+  function syncOutputClip(canvas) {
+    const lastRow = grid.srcYs.length - 1;
+    const lastCol = grid.srcXs.length - 1;
+    let changed = clipVertices.length !== 4 * (lastRow + lastCol);
+    let index = 0;
+    function visit(row, col) {
+      const { x, y } = getPoint(row, col);
+      if (clipVertices[index] !== x || clipVertices[index + 1] !== y) changed = true;
+      clipVertices[index++] = x;
+      clipVertices[index++] = y;
+    }
+    for (let col = 0; col <= lastCol; col++) visit(0, col);
+    for (let row = 1; row <= lastRow; row++) visit(row, lastCol);
+    for (let col = lastCol - 1; col >= 0; col--) visit(lastRow, col);
+    for (let row = lastRow - 1; row > 0; row--) visit(row, 0);
+    clipVertices.length = index;
+    if (changed || !canvas.style.clipPath) {
+      const vertices = [];
+      for (let i = 0; i < index; i += 2) vertices.push(`${clipVertices[i] * 100}% ${clipVertices[i + 1] * 100}%`);
+      // The WebGL seam overlap still fills interior triangles. The compositor
+      // trims it at the calibrated board boundary before stream capture.
+      canvas.style.clipPath = `polygon(${vertices.join(",")})`;
+    }
+  }
 
   // Handle UI (W3.2-C4). Imports the public surface so the shim's
   // public API can delegate to it. onWindowResize moved with the
@@ -286,6 +312,7 @@
     // Mesa-blocklisted hardware until the operator picks a working backend
     // via Settings → System).
     if (_postDrawMeshWarpGL(canvas, canvasCtx)) {
+      if (glCanvasEl) syncOutputClip(glCanvasEl);
       if (glCanvasEl && glCanvasEl.style.display !== "block") {
         glCanvasEl.style.display = "block";
       }

@@ -113,7 +113,7 @@ function roomPolygons(rooms, board, reference, dark, includePerimeter) {
   });
 }
 
-function perimeterPath({ srcXs, srcYs }) {
+export function perimeterPath({ srcXs, srcYs }) {
   // Follow the actual mesh vertices so the line shows the rendered edge,
   // including any non-uniform lines inserted near printed indicators.
   return [
@@ -124,7 +124,9 @@ function perimeterPath({ srcXs, srcYs }) {
   ];
 }
 
-function perimeterAnchors(board, dark) {
+const perimeterSamples = Array.from({ length: 24 }, (_, i) => (i + 1) / 25);
+
+export function perimeterAnchors(board, dark, { samples = perimeterSamples, scale = 1, fine = false } = {}) {
   return CORNERS.map((start, side) => {
     const end = CORNERS[(side + 1) % CORNERS.length];
     const span = distance(board.at(start), board.at(end));
@@ -143,17 +145,31 @@ function perimeterAnchors(board, dark) {
       if (!strips.has(along)) strips.set(along, anchorAt(along / span));
       const { origin, normal, tangent } = strips.get(along);
       return sample(dark, shifted(origin, normal, across, tangent));
-    }, span, 7, { narrow: true });
-    return Array.from({ length: 24 }, (_, index) => {
-      const t = (index + 1) / 25;
-      return { ...anchorAt(t), offset: edge?.(t) ?? 0 };
+    }, span, Math.round(7 * scale), { narrow: true });
+    return samples.map(t => {
+      const anchor = anchorAt(t);
+      const offset = edge?.(t) ?? 0;
+      if (!fine || !edge) return { ...anchor, offset };
+      const read = across => stripe((amount, along) =>
+        sample(dark, shifted(anchor.origin, anchor.normal, amount, anchor.tangent, along)), across);
+      const sign = Math.sign(read(offset - 3 * scale) - read(offset + 3 * scale));
+      const reach = Math.ceil(2 * scale);
+      const gradients = Array.from({ length: 2 * reach + 1 }, (_, index) => {
+        const across = offset + index - reach;
+        return sign * (read(across - 1) - read(across + 1)) - 1.8 * Math.abs(index - reach);
+      });
+      const peak = gradients.indexOf(Math.max(...gradients));
+      const measured = peak > 0 && peak < gradients.length - 1 && gradients[peak] > 13
+        ? offset + peak - reach + peakOffset(gradients, peak) : offset;
+      return { ...anchor, offset: measured };
     });
   });
 }
 
-function lineCenter(profile, peak) {
+function lineCenter(profile, peak, normalizeLight) {
   const baseline = percentile(profile, 0.25);
-  const threshold = baseline + Math.max(14, Math.min(32, (profile[peak] - baseline) * 0.21));
+  const range = profile[peak] - baseline;
+  const threshold = baseline + (normalizeLight ? range * 0.45 : Math.max(14, Math.min(32, range * 0.21)));
   let left = peak, right = peak;
   while (left > 0 && profile[left] > threshold) left--;
   while (right < profile.length - 1 && profile[right] > threshold) right++;
@@ -163,16 +179,26 @@ function lineCenter(profile, peak) {
   return (a + b) / 2;
 }
 
-function observeOutline(frame, dark, anchor, grid, projector) {
-  const { origin, normal, tangent, offset, source } = anchor;
-  const reach = 10;
+export function projectedOutlineOffset(frame, dark, { origin, normal, tangent, perimeter },
+  { reach = 10, normalizeLight = false } = {}) {
   const profile = Array.from({ length: reach * 2 + 1 }, (_, index) => stripe((across, along) => {
     const position = shifted(origin, normal, across, tangent, along);
-    return sample(frame, position) - sample(dark, position);
+    const unlit = sample(dark, position);
+    const difference = sample(frame, position) - unlit;
+    // At a physical rim the unlit table may already be much brighter than
+    // the board. Compare the fraction of available brightness to avoid
+    // shifting the measured line into the darker material.
+    return normalizeLight ? difference * 255 / Math.max(35, 255 - unlit) : difference;
   }, index - reach));
   const peak = profile.indexOf(Math.max(...profile));
   if (peak < 1 || peak >= reach * 2 || profile[peak] - percentile(profile, 0.50) < 18) return null;
-  const observedOffset = (anchor.perimeter ? lineCenter(profile, peak) : peak + peakOffset(profile, peak)) - reach;
+  return (perimeter ? lineCenter(profile, peak, normalizeLight) : peak + peakOffset(profile, peak)) - reach;
+}
+
+function observeOutline(frame, dark, anchor, grid, projector) {
+  const { origin, normal, tangent, offset, source } = anchor;
+  const observedOffset = projectedOutlineOffset(frame, dark, anchor);
+  if (observedOffset === null) return null;
   const error = Math.abs(offset - observedOffset);
   if (error > 10) return null;
   const at = gridPoint(grid, source.x, source.y);

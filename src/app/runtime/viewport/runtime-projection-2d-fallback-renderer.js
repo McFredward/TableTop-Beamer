@@ -166,6 +166,24 @@
     canvasCtx.setTransform(1, 0, 0, 1, 0, 0);
     canvasCtx.clearRect(0, 0, w, h);
 
+    // Keep the triangle overlap at internal seams within the warped board.
+    const lastRow = grid.srcYs.length - 1;
+    const lastCol = grid.srcXs.length - 1;
+    function perimeterVertex(row, col, first = false) {
+      const { x, y } = getPoint(row, col);
+      const px = x * w, py = y * h;
+      if (first) canvasCtx.moveTo(px, py);
+      else canvasCtx.lineTo(px, py);
+    }
+    canvasCtx.beginPath();
+    perimeterVertex(0, 0, true);
+    for (let col = 1; col <= lastCol; col++) perimeterVertex(0, col);
+    for (let row = 1; row <= lastRow; row++) perimeterVertex(row, lastCol);
+    for (let col = lastCol - 1; col >= 0; col--) perimeterVertex(lastRow, col);
+    for (let row = lastRow - 1; row > 0; row--) perimeterVertex(row, 0);
+    canvasCtx.closePath();
+    canvasCtx.clip();
+
     for (let row = 0; row < grid.srcYs.length - 1; row++) {
       for (let col = 0; col < grid.srcXs.length - 1; col++) {
         const sTLx = grid.srcXs[col] * w;

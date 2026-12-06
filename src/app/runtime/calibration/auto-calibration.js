@@ -4,6 +4,7 @@ import {
   gridPoint,
 } from "./calibration-math.js";
 import { refineRoomOutlines } from "./calibration-room-outlines.js";
+import { refineBoardPerimeter } from "./calibration-board-perimeter.js";
 import { measureObjectOutline, measureObjectProjection, refineObjectProjection } from "./calibration-object-outlines.js";
 import { edgeContacts, printedIndicators } from "./calibration-targets.js";
 
@@ -24,7 +25,7 @@ async function jsonRequest(path, body, signal) {
   return result;
 }
 
-async function capture(id, pattern, signal, keepColor = false) {
+async function capture(id, pattern, signal, keepColor = false, maxWidth) {
   const { step } = await jsonRequest("/api/calibration", { action: "pattern", id, ...pattern }, signal);
   const timeout = AbortSignal.timeout(9500);
   const combined = AbortSignal.any([signal, timeout]);
@@ -35,7 +36,7 @@ async function capture(id, pattern, signal, keepColor = false) {
     if (response.status === 200) {
       const blob = await response.blob();
       return {
-        gray: await readImage(blob, keepColor),
+        gray: await readImage(blob, keepColor, maxWidth),
         size: { width: Number(response.headers.get("X-Projector-Width")), height: Number(response.headers.get("X-Projector-Height")) },
       };
     }
@@ -175,11 +176,24 @@ async function runCalibration(signal, progress) {
         return detectDots(cv, dark, localContrast(cv, photo.gray), nearBoard);
       },
     });
+    let rim = refined;
+    if (registeredBoard.edges === 4) {
+      progress("Reading the physical board edges and corners…");
+      const { gray } = await capture(session.id, { points: [] }, signal, false, 4096);
+      rim = await refineBoardPerimeter({
+        grid: refined.grid, board: registeredBoard, projector: registeredProjector, size: unlit.size,
+        dark: gray, scale: gray.width / unlit.gray.width,
+        async capture(path, pass) {
+          progress(`Fine alignment of the board edges and corners · pass ${pass}`);
+          return (await capture(session.id, { paths: [path] }, signal, false, 4096)).gray;
+        },
+      });
+    }
     signal.throwIfAborted();
-    const objectPlacements = await calibrateProjectionObjects(cv, catalogRooms, unlit, refined.grid,
+    const objectPlacements = await calibrateProjectionObjects(cv, catalogRooms, unlit, rim.grid,
       registeredProjector, reference.width / reference.height, session.id, progress, signal);
     progress("Applying the verified calibration…");
-    const grid = normalizeGrid(refined.grid, unlit.size);
+    const grid = normalizeGrid(rim.grid, unlit.size);
     const { profileId } = await jsonRequest("/api/calibration", { action: "apply", id: session.id, grid,
       surface: registeredProjector.surface, objectPlacements });
     const profiles = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
@@ -187,7 +201,8 @@ async function runCalibration(signal, progress) {
       profiles.applyAndCaptureSnapshot(grid, profileId, { broadcast: false, remember: true });
     }
     return { profileId, grid, error: measured.error, verified: measured.matches.length,
-      outline: refined.outline, indicators: refined.indicators, perimeter: refined.perimeter, objects: objectPlacements.length };
+      outline: refined.outline, indicators: refined.indicators, perimeter: rim.perimeter ?? refined.perimeter,
+      objects: objectPlacements.length };
   } finally {
     await jsonRequest("/api/calibration", { action: "stop", id: session.id }).catch(() => {});
   }

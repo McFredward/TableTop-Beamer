@@ -8,6 +8,7 @@ import {
 import { refinePrintedBoard } from "../src/app/runtime/calibration/printed-board-detail.js";
 import { refineRoomOutlines } from "../src/app/runtime/calibration/calibration-room-outlines.js";
 import { measureObjectOutline, measureObjectProjection } from "../src/app/runtime/calibration/calibration-object-outlines.js";
+import { refineBoardPerimeter } from "../src/app/runtime/calibration/calibration-board-perimeter.js";
 import { edgeContacts, printedIndicators } from "../src/app/runtime/calibration/calibration-targets.js";
 
 test("a pattern requires a matching projector acknowledgement and fresh frames from the same camera", () => {
@@ -306,6 +307,53 @@ test("the room-outline pass verifies a mesh correction and preserves its outside
   assert.equal(physical.perimeter.sides, 4);
   assert.ok(Math.abs(gridPoint(physical.grid, 0.5, 0).y - 36) < 1.5);
   assert.ok(Math.abs(gridPoint(physical.grid, 0.5, 1).y - 356) < 1.5);
+});
+
+test("the native-resolution pass brings inset corners and an overshooting edge onto the physical cut", async () => {
+  const { cv } = await new Promise(resolve => {
+    if (cvModule.Mat) resolve({ cv: cvModule });
+    else cvModule.onRuntimeInitialized = () => resolve({ cv: cvModule });
+  });
+  const size = { width: 480, height: 400 };
+  const scale = 2, width = size.width * scale, height = size.height * scale;
+  const board = { at: ({ x, y }) => ({ x: 40 + 400 * x, y: 40 + 320 * y }) };
+  const projector = {
+    cameraToProjector: point => point,
+    correction: (_, target, observed) => ({ x: target.x - observed.x, y: target.y - observed.y }),
+  };
+  const grid = initialGrid(board, projector);
+  grid.points[0][0] = { x: 45, y: 44 };
+  grid.points[0][4] = { x: 435, y: 44 };
+  grid.points[4] = grid.points[4].map(point => ({ ...point, y: point.y + 6 }));
+  const pixels = new Uint8Array(width * height).fill(160);
+  for (let y = 80; y < 720; y++) pixels.fill(40, y * width + 80, y * width + 880);
+  const result = await refineBoardPerimeter({
+    grid, board, projector, size, dark: { width, height, pixels }, scale,
+    capture(path) {
+      const light = new cv.Mat(height, width, cv.CV_8UC1, new cv.Scalar(0));
+      const paths = new cv.MatVector();
+      const points = cv.matFromArray(path.length, 1, cv.CV_32SC2,
+        path.flatMap(({ x, y }) => [Math.round(x * width), Math.round(y * height)]));
+      try {
+        paths.push_back(points);
+        cv.polylines(light, paths, true, new cv.Scalar(87), 7, cv.LINE_AA);
+        return { width, height, pixels: Uint8Array.from(light.data, (value, i) =>
+          pixels[i] + Math.round((255 - pixels[i]) * value / 100)) };
+      } finally {
+        light.delete();
+        paths.delete();
+        points.delete();
+      }
+    },
+  });
+  assert.equal(result.perimeter.sides, 4);
+  assert.ok(result.perimeter.error < 1.4);
+  for (const [x, y] of [[0, 0], [1, 0], [0.5, 1]]) {
+    const target = board.at({ x, y });
+    const actual = gridPoint(result.grid, x, y);
+    assert.ok(Math.hypot(actual.x - target.x, actual.y - target.y) < 1.8, JSON.stringify(actual));
+  }
+  assert.deepEqual(result.grid.points[2].slice(1, -1), grid.points[2].slice(1, -1));
 });
 
 test("small coloured indicators can anchor a local mesh correction independently of room outlines", async () => {
