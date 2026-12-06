@@ -38,11 +38,13 @@
   }
 
   function _wireBoardZoomFit(ctx) {
-    const { state, boardZoomFitButton, endPanMode, fitZoomToActiveSpecialRoom, getSelectedPlayArea, setPanCursorState } = ctx;
+    const { state, boardZoomFitButton, endPanMode, fitZoomToActiveSpecialRoom, getSelectedPlayArea,
+      getShipPolygonPoints, setPanCursorState } = ctx;
 
     boardZoomFitButton.addEventListener("click", () => {
       endPanMode(null, { canceled: true });
-      fitZoomToActiveSpecialRoom(state.settingsSubtab === "areas" ? getSelectedPlayArea(state.boardId) : undefined);
+      const area = state.settingsSubtab === "areas" ? getSelectedPlayArea(state.boardId) : null;
+      fitZoomToActiveSpecialRoom(area ? { ...area, polygon: getShipPolygonPoints(state.boardId) } : undefined);
       setPanCursorState();
     });
   }
@@ -390,6 +392,7 @@
       // dirty state alone — their pending edits still matter.
       const wasClean = !state.localConfigDirty;
       setSelectedPlayAreaId(state.boardId, playAreaSelect.value);
+      state.shipPolygonEditor.selectedOutlineIndex = 0;
       state.shipPolygonEditor.selectedVertexIndex = 0;
       state.shipPolygonEditor.selectedEdgeIndex = 0;
       // Switching the active play area moves the
@@ -419,7 +422,6 @@
     const {
       state,
       playAreaNameInput,
-      playAreaKindSelect,
       triggerFeedback,
       getPlayAreas,
       getSelectedPlayAreaId,
@@ -450,17 +452,6 @@
       triggerFeedback.textContent = persisted
         ? "Status: Play Area name updated"
         : "Status: Play Area name updated (persistence failed)";
-    });
-    playAreaKindSelect?.addEventListener("change", () => {
-      const selectedPlayAreaId = getSelectedPlayAreaId(state.boardId);
-      const kind = playAreaKindSelect.value;
-      ctx.pushUndoState?.("Change Play Area coverage");
-      const areas = getPlayAreas(state.boardId).map(area => area.id === selectedPlayAreaId ? { ...area, kind } : area);
-      setPlayAreas(state.boardId, areas, { selectedPlayAreaId });
-      window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind(kind);
-      persistBoardProfiles();
-      syncShipPolygonEditorPanel();
-      renderRoomOverlay();
     });
   }
 
@@ -504,12 +495,13 @@
         : SHIP_POLYGON_DEFAULT;
       const nextArea = {
         id: nextId,
-        name: `Play Area ${nextIndex}`,
+        name: `Outside area ${nextIndex}`,
+        kind: "outside",
         polygon: normalizeShipPolygon(defaultPolygon),
       };
       ctx.pushUndoState?.("Add Play Area template");
-      window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind("inside");
       setPlayAreas(state.boardId, [...currentAreas, nextArea], { selectedPlayAreaId: nextId });
+      state.shipPolygonEditor.selectedOutlineIndex = 0;
       state.shipPolygonEditor.selectedVertexIndex = 0;
       state.shipPolygonEditor.selectedEdgeIndex = 0;
       const persisted = persistBoardProfiles();
@@ -538,11 +530,10 @@
     playAreaDeleteButton?.addEventListener("click", async () => {
       const { boardId } = state;
       const selectedArea = getSelectedPlayArea(boardId);
-      if (!selectedArea || window.TT_BEAMER_PLAY_AREA_EDITOR?.isVisible(selectedArea) === false) return;
-      const coverage = selectedArea.kind === "outside" ? "Outside" : "Inside";
+      if (!selectedArea) return;
       const confirmation = {
         title: `Delete “${selectedArea.name}”?`,
-        body: `This removes the entire ${coverage} area. You can restore it with Undo.`,
+        body: "This removes the entire Outside area. You can restore it with Undo.",
         confirmLabel: "Delete area",
         danger: true,
       };
@@ -553,9 +544,9 @@
       const currentAreas = getPlayAreas(boardId);
       if (!currentAreas.some(area => area.id === selectedArea.id)) return;
       const remaining = currentAreas.filter((area) => area.id !== selectedArea.id);
-      const next = remaining.find(area => window.TT_BEAMER_PLAY_AREA_EDITOR?.isVisible(area) ?? true) ?? remaining[0];
       ctx.pushUndoState?.("Delete Play Area");
-      setPlayAreas(boardId, remaining, { selectedPlayAreaId: next?.id ?? null });
+      setPlayAreas(boardId, remaining, { selectedPlayAreaId: remaining[0]?.id ?? null });
+      state.shipPolygonEditor.selectedOutlineIndex = 0;
       state.shipPolygonEditor.selectedVertexIndex = 0;
       state.shipPolygonEditor.selectedEdgeIndex = 0;
       const persisted = persistBoardProfiles();

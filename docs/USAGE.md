@@ -211,7 +211,7 @@ Settings has three subtabs:
 | Concept | What it is | When to use |
 |---|---|---|
 | **Room** | A polygon on the board hosting animations | Any indoor zone you want to flash, fill, or animate |
-| **Play Area** | The region the board itself occupies | Defines what's "inside" vs "outside" for backdrop FX (space, sandstorm) |
+| **Play Area** | A surface assigned to Outside effects | Inside effects cover the rest of the projection |
 | **Cluster** | A named group of rooms | Trigger many rooms at once with one tap |
 
 In **Settings → Board**:
@@ -226,12 +226,11 @@ In **Settings → Board**:
   mid-game.
 - **Undo / Redo** — `Ctrl+Z` / `Ctrl+Shift+Z` works across all polygon edits.
 
-**Play Areas** have their own panel under *Settings → Board*:
-
-- **+ Add Play Area** — drops a new area at the default ship outline; edit
-  its polygon afterwards via the vertex / edge controls.
-- **Rename selected** — renames the active play area.
-- **Delete selected** — removes the active play area (one always remains).
+Open **Settings → Play areas** to edit the Outside surfaces. Select an area
+on the board or in the dropdown to edit its vertices, transform it or delete it.
+Use **Draw area** to add coverage, or **Draw cutout** to remove a shape from the
+selected area. Another Outside area can still cover a cutout where they overlap.
+Inside effects use the remaining surface automatically.
 
 Room labels scale with both the polygon-handle slider and the polygon's own
 size, so tiny rooms get tiny labels and large rooms don't blow up.

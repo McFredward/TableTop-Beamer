@@ -108,6 +108,9 @@
     const roomOverlay = ctx?.roomOverlay;
     if (!roomOverlay) return null;
     const mask = roomOverlay.querySelector("polygon.ship-zone-mask.is-active");
+    const cutout = Number(mask?.dataset.playAreaOutline) > 0
+      ? roomOverlay.querySelector(`[data-play-area-cutout-id="${CSS.escape(`${mask.dataset.playAreaId}:${mask.dataset.playAreaOutline}`)}"]`)
+      : null;
     const vertexHitTargets = Array.from(
       roomOverlay.querySelectorAll(".ship-polygon-vertex-hit-target"),
     );
@@ -123,7 +126,7 @@
     const edgeHandles = Array.from(
       roomOverlay.querySelectorAll(".ship-polygon-edge-handle"),
     );
-    return { mask, vertexHitTargets, vertexHandles, vertexLabels, edgeHitTargets, edgeHandles };
+    return { mask, cutout, vertexHitTargets, vertexHandles, vertexLabels, edgeHitTargets, edgeHandles };
   }
 
   // Incremental drag renderer consumes points already
@@ -245,6 +248,7 @@
   function applyIncrementalShipDrag(refs, overlayPoints, changedIndex = null) {
     if (!refs) return;
     applyIncrementalPolygonPointsToDom(refs.mask, overlayPoints);
+    applyIncrementalPolygonPointsToDom(refs.cutout, overlayPoints);
     if (Number.isInteger(changedIndex)) {
       writeVertexAndAdjacentEdges(refs, overlayPoints, changedIndex);
     } else {

@@ -187,6 +187,7 @@ const BUILTIN_BOARD_IDS = new Set();
 const BOARD_PROFILE_FIELDS = Object.freeze([
   "hitareaCalibration",
   "playAreas",
+  "playAreaLayoutVersion",
   "selectedPlayAreaId",
   "outsideFx",
   "insideFx",
@@ -4734,6 +4735,9 @@ async function handleGlobalDefaultsSave(req, res) {
 function resolveStaticPath(urlValue, routePath) {
   if (routePath === "/vendor/calibration-opencv.js") {
     return path.join(ROOT_DIR, "node_modules", "@techstark", "opencv-js", "dist", "opencv.js");
+  }
+  if (routePath === "/vendor/polygon-clipping.js") {
+    return path.join(ROOT_DIR, "node_modules", "polygon-clipping", "dist", "polygon-clipping.umd.min.js");
   }
   // Phase 34 D-04: SSR Chromium tab navigates here for the full app.
   // Localhost-only enforcement is layered at the ssr-tab WS role guard

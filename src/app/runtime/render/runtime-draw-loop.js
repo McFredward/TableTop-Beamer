@@ -1470,14 +1470,7 @@
       }
       ctx.clearOutsideMp4PlaybackState(state.boardId);
       const codedEffectType = ctx.resolveOutsideCodedEffectType(selectedDefinition.assetRef);
-      // Phase 58-w3.8p — outside can now render any coded effect, not
-      // just outside-space. Region-anchored effects (heat, city-workers,
-      // …) radiate from / span the full canvas (the outside region has
-      // no single closed polygon; the clipToOutsideShip clip restricts
-      // the paint to the area around the ship). outside-space ignores
-      // the metrics (it paints the whole frame). The outside
-      // mode/speed/direction options stay so the star-field keeps its
-      // parallax controls.
+      // Coded backdrops span the canvas, with paint clipped to the configured Outside areas.
       const outsideRegionMetrics = ctx.getOutsideRegionMetrics(state.boardId);
       const intensity = codedEffectType === "outside-space" ? effectiveIntensity : effectiveIntensity * boost.intensity;
       ctx.drawEffectVisual(codedEffectType, timeline.timeline, intensity, null, outsideRegionMetrics, {

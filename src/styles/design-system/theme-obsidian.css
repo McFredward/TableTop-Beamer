@@ -203,7 +203,7 @@ body:not([data-settings-section="projection"]):not(.align-mode-active)
 .dir-obsidian .settings-area-selection {
   grid-template-columns: minmax(0, .65fr) minmax(0, 1.35fr);
 }
-.dir-obsidian .settings-area-fields { grid-template-columns: minmax(0, 1.35fr) minmax(0, .65fr); }
+.dir-obsidian .settings-area-fields { grid-template-columns: minmax(0, 1fr); }
 .dir-obsidian .settings-fields :is(input, select) { width: 100%; }
 .dir-obsidian .settings-fields label { min-width: 0; }
 .dir-obsidian .settings-handle-controls {
@@ -260,6 +260,7 @@ body:not([data-settings-section="projection"]):not(.align-mode-active)
 .dir-obsidian #room-overlay.is-drawing-area { cursor: crosshair; }
 .dir-obsidian #room-overlay.is-moving-area { cursor: move; }
 .dir-obsidian #room-overlay .ship-zone-mask[data-play-area-id] { pointer-events: visiblePainted; cursor: pointer; }
+.dir-obsidian #room-overlay .ship-zone-mask.play-area-cutout { fill: none; pointer-events: stroke; }
 .dir-obsidian #room-overlay:is(.is-drawing-area, .is-moving-area) .ship-zone-mask[data-play-area-id] { cursor: inherit; }
 .play-area-edit-preview {
   fill: #32d3a32b;

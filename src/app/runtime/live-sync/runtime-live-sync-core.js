@@ -464,13 +464,17 @@
         shipPolygonDefault: ctx.SHIP_POLYGON_DEFAULT,
       });
       if (polygonHydration && typeof polygonHydration === "object") {
-        state.playAreasByBoard = polygonHydration.playAreasByBoard ?? state.playAreasByBoard;
+        const areasByBoard = polygonHydration.playAreasByBoard ?? state.playAreasByBoard;
+        state.playAreasByBoard = Object.fromEntries(Object.entries(areasByBoard).map(([id, areas]) => {
+          if (areas.every(area => area.kind === "outside")) return [id, areas];
+          return [id, state.playAreasByBoard?.[id] ?? polygonContract.migratePlayAreaLayout(areas)];
+        }));
         state.selectedPlayAreaIdByBoard = polygonHydration.selectedPlayAreaIdByBoard ?? state.selectedPlayAreaIdByBoard;
         ctx.reportCanonicalPolygonIssues(polygonHydration.issues, {
           sourceLabel: "live-snapshot",
         });
         state.shipPolygonsByBoard = Object.fromEntries(
-          BOARDS.map((board) => [board.id, ctx.normalizeShipPolygon(ctx.getSelectedPlayArea(board.id)?.polygon ?? ctx.SHIP_POLYGON_DEFAULT)]),
+          BOARDS.map((board) => [board.id, ctx.getSelectedPlayArea(board.id)?.polygon ?? []]),
         );
       }
     }

@@ -267,10 +267,12 @@
     const fallbackName = `Play Area ${fallbackIndex + 1}`;
     const name = String(entry?.name || "").trim() || fallbackName;
     const polygon = normalizeShipPolygon(entry?.polygon ?? entry?.points ?? entry);
+    const holes = ctx.polygonContract?.normalizePlayAreaHoles(entry?.holes) ?? [];
     return {
       id,
       name,
       ...(entry?.kind === "outside" && { kind: "outside" }),
+      ...(holes.length && { holes }),
       polygon,
     };
   }
@@ -308,30 +310,26 @@
   }
 
   function createDefaultPlayAreasByBoard() {
+    const contract = ctx.polygonContract;
     return Object.fromEntries(
       ctx.getBoards().map((board) => [
         board.id,
-        normalizePlayAreasCollection(null, getDefaultShipPolygonForBoard(board.id)),
+        contract.migratePlayAreaLayout(normalizePlayAreasCollection(null, getDefaultShipPolygonForBoard(board.id))),
       ]),
     );
   }
 
   function createDefaultSelectedPlayAreaIdByBoard() {
-    return Object.fromEntries(
-      ctx.getBoards().map((board) => {
-        const defaults = normalizePlayAreasCollection(null, getDefaultShipPolygonForBoard(board.id));
-        return [board.id, defaults[0].id];
-      }),
-    );
+    return Object.fromEntries(Object.entries(createDefaultPlayAreasByBoard()).map(([id, areas]) => [id, areas[0]?.id ?? null]));
   }
 
   function getPlayAreas(boardId = ctx.state.boardId) {
     const state = ctx.state;
     const source = state.playAreasByBoard?.[boardId];
     const normalizeCollection = ctx.polygonContract?.normalizePlayAreasCollection ?? normalizePlayAreasCollection;
-    const normalized = normalizeCollection(source, ctx.SHIP_POLYGON_DEFAULT);
-    state.playAreasByBoard[boardId] = normalized;
-    return normalized;
+    if (Array.isArray(source)) return source;
+    const defaults = normalizeCollection(null, getDefaultShipPolygonForBoard(boardId));
+    return (state.playAreasByBoard[boardId] = ctx.polygonContract.migratePlayAreaLayout(defaults));
   }
 
   function getSelectedPlayAreaId(boardId = ctx.state.boardId) {
@@ -371,16 +369,21 @@
 
   function getShipPolygonPoints(boardId = ctx.state.boardId) {
     const selected = getSelectedPlayArea(boardId);
-    return selected ? normalizeShipPolygon(selected.polygon) : [];
+    if (!selected) return [];
+    const outlineIndex = boardId === ctx.state.boardId ? ctx.state.shipPolygonEditor.selectedOutlineIndex ?? 0 : 0;
+    return normalizeShipPolygon(selected.holes?.[outlineIndex - 1] ?? selected.polygon);
   }
 
   function setShipPolygonPoints(boardId, points) {
     const areas = getPlayAreas(boardId);
     const selectedId = getSelectedPlayAreaId(boardId);
     const nextPolygon = normalizeShipPolygon(points);
-    const updated = areas.map((area) => (area.id === selectedId
-      ? { ...area, polygon: nextPolygon }
-      : { ...area, polygon: normalizeShipPolygon(area.polygon) }));
+    const outlineIndex = boardId === ctx.state.boardId ? ctx.state.shipPolygonEditor.selectedOutlineIndex ?? 0 : 0;
+    const updated = areas.map(area => {
+      if (area.id !== selectedId) return area;
+      if (!area.holes?.[outlineIndex - 1]) return { ...area, polygon: nextPolygon };
+      return { ...area, holes: area.holes.map((hole, index) => index === outlineIndex - 1 ? nextPolygon : hole) };
+    });
     setPlayAreas(boardId, updated, { selectedPlayAreaId: selectedId });
   }
 

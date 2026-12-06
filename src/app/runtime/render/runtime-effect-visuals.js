@@ -1940,9 +1940,10 @@
     const polygons = boardId ? ctx.getPlayAreaClipPolygons(boardId)
       : [[[left, top], [left + width, top], [left + width, top + height], [left, top + height]]];
     if (!polygons.length) return;
-    const key = JSON.stringify([canvas.width, canvas.height, polygons]);
+    const regionKey = boardId ? "" : `${left},${top},${width},${height}`;
     const cached = hyperspaceSurfaces.get(canvas);
-    if (cached?.key === key) return cached;
+    if (cached?.canvasWidth === canvas.width && cached.canvasHeight === canvas.height
+      && (boardId ? cached.polygons === polygons : cached.regionKey === regionKey)) return cached;
 
     const path = new Path2D();
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -1972,7 +1973,7 @@
     const scaleY = layer.height / canvas.height;
     paint.save();
     paint.scale(scaleX, scaleY);
-    paint.fill(path);
+    paint.fill(path, "evenodd");
     paint.restore();
     const maskCtx = mask.getContext("2d");
     maskCtx.filter = `blur(${Math.max(.75, feather * .22 * scale)}px)`;
@@ -1987,7 +1988,8 @@
       glow.lineWidth = feather * i / 6;
       glow.stroke(path);
     }
-    const surface = { key, bounds, feather, layer, mask, paint, sprite, scaleX, scaleY };
+    const surface = { polygons, regionKey, canvasWidth: canvas.width, canvasHeight: canvas.height,
+      bounds, feather, layer, mask, paint, sprite, scaleX, scaleY };
     hyperspaceSurfaces.set(canvas, surface);
     return surface;
   }

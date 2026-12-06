@@ -9,16 +9,6 @@
   let latestPointer;
 
   const editing = () => ctx?.state.uiView === "settings" && ctx.state.settingsSubtab === "areas" && !ctx.state.alignMode;
-  const kindOf = area => area.kind === "outside" ? "outside" : "inside";
-
-  function isVisible(area) {
-    return !fields || fields.filter.value === "all" || fields.filter.value === kindOf(area);
-  }
-
-  function revealKind(kind) {
-    if (fields && fields.filter.value !== "all") fields.filter.value = kind;
-  }
-
   function pointer(event) {
     return ctx.mapClientPointToNormalized(event.clientX, event.clientY).map(value => Math.max(0, Math.min(1, value)));
   }
@@ -41,12 +31,24 @@
     fields.move.setAttribute("aria-pressed", String(moveMode));
     fields.transformTools.hidden = !moveMode;
     const selected = editing() && ctx.getSelectedPlayArea(ctx.state.boardId);
-    fields.move.disabled = Boolean(draft) || !selected || !isVisible(selected);
+    fields.move.disabled = Boolean(draft) || !selected;
     fields.duplicate.disabled = fields.move.disabled;
+    const editor = ctx.state.shipPolygonEditor;
+    const outlineIndex = Math.min(editor.selectedOutlineIndex ?? 0, selected?.holes?.length ?? 0);
+    editor.selectedOutlineIndex = outlineIndex;
+    fields.outline.replaceChildren();
+    if (selected) {
+      fields.outline.add(new Option("Boundary", "0"));
+      selected.holes?.forEach((_, index) => fields.outline.add(new Option(`Cutout ${index + 1}`, String(index + 1))));
+    }
+    fields.outline.value = String(outlineIndex);
+    fields.outline.disabled = !selected || Boolean(draft);
+    fields.drawCutout.disabled = fields.outline.disabled;
+    fields.deleteCutout.disabled = fields.outline.disabled || outlineIndex === 0;
     ctx.overlay.classList.toggle("is-drawing-area", Boolean(draft));
     ctx.overlay.classList.toggle("is-moving-area", moveMode);
     fields.hint.textContent = draft
-      ? `${draft.points.length} vertices. Click along the outline. Enter finishes, Esc cancels, Backspace removes the last point.`
+      ? `${draft.points.length} vertices. Click along the ${draft.areaId ? "cutout" : "outline"}. Enter finishes, Esc cancels, Backspace removes the last point.`
       : !fields.select.options.length ? "No areas in this mode. Draw an area to add coverage."
         : moveMode ? "Click an area to select it or drag to transform it. Shift rotates and Alt resizes."
           : "Click an area to select it. Drag a vertex to change its outline.";
@@ -55,11 +57,11 @@
   function paintPreview() {
     let layer = ctx.overlay.querySelector(".play-area-edit-preview");
     if (layer) layer.remove();
-    const points = draft?.points ?? drag?.preview;
-    if (!points?.length) return;
+    const rings = draft ? [draft.points] : drag?.preview;
+    if (!rings?.[0]?.length) return;
     layer = node("g", { class: "play-area-edit-preview", "aria-hidden": "true" });
-    layer.append(node(points.length > 2 ? "polygon" : "polyline", { points: path(points) }));
-    if (draft) for (const [x, y] of points) layer.append(node("circle", { cx: x * 1000, cy: y * 1000, r: 3 }));
+    layer.append(...rings.map(points => node(points.length > 2 ? "polygon" : "polyline", { points: path(points) })));
+    if (draft) for (const [x, y] of draft.points) layer.append(node("circle", { cx: x * 1000, cy: y * 1000, r: 3 }));
     ctx.overlay.append(layer);
   }
 
@@ -76,23 +78,27 @@
     if (draft?.boardId !== boardId) draft = undefined;
     if (drag?.boardId !== boardId) clearDrag();
     refreshTools();
-    const selected = ctx.getSelectedPlayArea(boardId);
-    const show = !draft && !moveMode && selected && isVisible(selected) && ctx.state.polygonEditor.playAreaVerticesVisible !== false;
-    syncVertexInputs(show ? selected.polygon[ctx.state.shipPolygonEditor.selectedVertexIndex ?? 0] : null);
+    const show = !draft && !moveMode && ctx.state.polygonEditor.playAreaVerticesVisible !== false;
+    syncVertexInputs(show ? ctx.getShipPolygonPoints(boardId)[ctx.state.shipPolygonEditor.selectedVertexIndex ?? 0] : null);
     paintPreview();
   }
 
-  function newArea(polygon, kind, name) {
+  function newArea(polygon, name, holes) {
     const boardId = ctx.state.boardId;
     const areas = ctx.getPlayAreas(boardId);
     const used = new Set(areas.map(area => area.id));
     let index = 1;
-    while (used.has(`${kind}-area-${index}`)) index++;
-    const id = `${kind}-area-${index}`;
-    const area = { id, kind, name: name ?? `${kind === "outside" ? "Outside" : "Inside"} area ${index}`, polygon };
+    while (used.has(`outside-area-${index}`)) index++;
+    const id = `outside-area-${index}`;
+    const area = { id, kind: "outside", name: name ?? `Outside area ${index}`,
+      ...(holes?.length && { holes }), polygon };
     ctx.pushUndoState("Add Play Area");
-    if (!isVisible(area)) fields.filter.value = kind;
     ctx.setPlayAreas(boardId, [...areas, area], { selectedPlayAreaId: id });
+    updateOutline(0);
+  }
+
+  function updateOutline(index) {
+    ctx.state.shipPolygonEditor.selectedOutlineIndex = index;
     ctx.state.shipPolygonEditor.selectedVertexIndex = 0;
     ctx.state.shipPolygonEditor.selectedEdgeIndex = 0;
     ctx.state.lastPolygonFocus = "ship";
@@ -103,16 +109,32 @@
 
   function finishDrawing() {
     if (!draft || fields.finish.disabled) return;
-    const { points } = draft;
+    const { boardId, areaId, points } = draft;
     draft = undefined;
-    newArea(points, fields.drawKind.value);
+    if (areaId) {
+      const areas = ctx.getPlayAreas(boardId);
+      const area = areas.find(item => item.id === areaId);
+      if (!area) return ctx.renderRoomOverlay();
+      const holes = [...(area.holes ?? []), points];
+      ctx.pushUndoState("Add Outside cutout");
+      ctx.setPlayAreas(boardId, areas.map(item => item === area ? { ...area, holes } : item), { selectedPlayAreaId: areaId });
+      updateOutline(holes.length);
+    } else {
+      newArea(points);
+    }
     fields.select.focus();
   }
 
-  function select(id) {
-    if (!id || id === fields.select.value) return;
-    fields.select.value = id;
-    fields.select.dispatchEvent(new Event("change", { bubbles: true }));
+  function select(area, outlineIndex = 0) {
+    if (!area) return;
+    if (area.id !== fields.select.value) {
+      fields.select.value = area.id;
+      fields.select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    if (outlineIndex !== ctx.state.shipPolygonEditor.selectedOutlineIndex) {
+      fields.outline.value = String(outlineIndex);
+      fields.outline.dispatchEvent(new Event("change", { bubbles: true }));
+    }
   }
 
   function contains([x, y], polygon) {
@@ -125,9 +147,11 @@
   }
 
   function areaAt(point, target) {
-    const hitId = target.closest("[data-play-area-id]")?.dataset.playAreaId;
-    return ctx.getPlayAreas(ctx.state.boardId).filter(area => isVisible(area) &&
-      (area.id === hitId || contains(point, area.polygon)))
+    const hit = target.closest("[data-play-area-id]")?.dataset;
+    const areas = ctx.getPlayAreas(ctx.state.boardId);
+    if (Number(hit?.playAreaOutline) > 0) return areas.find(area => area.id === hit.playAreaId);
+    return areas.filter(area => !area.holes?.some(hole => contains(point, hole)) &&
+      (area.id === hit?.playAreaId || contains(point, area.polygon)))
       .sort((a, b) => ctx.polygonArea(a.polygon) - ctx.polygonArea(b.polygon))[0];
   }
 
@@ -147,18 +171,19 @@
     if (mode === "move") {
       const dx = Math.max(-bounds[0][0], Math.min(1 - bounds[0][1], p[0] - start[0]));
       const dy = Math.max(-bounds[1][0], Math.min(1 - bounds[1][1], p[1] - start[1]));
-      return points.map(([x, y]) => [x + dx, y + dy]);
+      return points.map(ring => ring.map(([x, y]) => [x + dx, y + dy]));
     }
     const relative = ([x, y]) => [(x - center[0]) * aspect, y - center[1]];
     const [a, b] = relative(start), [c, d] = relative(p);
     const angle = mode === "rotate" ? Math.atan2(d, c) - Math.atan2(b, a) : 0;
     const cos = Math.cos(angle), sin = Math.sin(angle);
     const ratio = mode === "scale" ? Math.max(.02, Math.hypot(c, d) / Math.max(.001, Math.hypot(a, b))) : 1;
-    const next = points.map(point => {
+    const next = points.map(ring => ring.map(point => {
       const [x, y] = relative(point);
       return [center[0] + (x * cos - y * sin) * ratio / aspect, center[1] + (x * sin + y * cos) * ratio];
-    });
-    return ctx.isRenderableNormalizedPolygon(next) && next.every(point => point.every(value => value >= 0 && value <= 1))
+    }));
+    return next.every(ring => ctx.isRenderableNormalizedPolygon(ring)
+      && ring.every(point => point.every(value => value >= 0 && value <= 1)))
       ? next : drag.preview;
   }
 
@@ -167,10 +192,10 @@
     const start = pointer(event);
     const area = areaAt(start, event.target);
     if (!area) return;
-    select(area.id);
-    const points = area.polygon;
+    select(area);
+    const points = [area.polygon, ...(area.holes ?? [])];
     const bounds = [0, 1].map(axis => {
-      const values = points.map(point => point[axis]);
+      const values = points.flat().map(point => point[axis]);
       return [Math.min(...values), Math.max(...values)];
     });
     const center = bounds.map(([min, max]) => (min + max) / 2);
@@ -186,11 +211,12 @@
   function endMove(event, save) {
     if (event.pointerId !== drag?.id) return;
     const { area, boardId, points } = drag;
-    const polygon = save ? transform(event) : points;
+    const [polygon, ...holes] = save ? transform(event) : points;
     clearDrag();
-    if (polygon?.some((point, i) => point.some((value, axis) => Math.abs(value - points[i][axis]) > .0001))) {
+    if ([polygon, ...holes].some((ring, r) =>
+      ring.some((point, i) => point.some((value, axis) => Math.abs(value - points[r][i][axis]) > .0001)))) {
       ctx.pushUndoState("Transform Play Area");
-      const areas = ctx.getPlayAreas(boardId).map(item => item.id === area.id ? { ...item, polygon } : item);
+      const areas = ctx.getPlayAreas(boardId).map(item => item.id === area.id ? { ...item, polygon, holes } : item);
       ctx.setPlayAreas(boardId, areas, { selectedPlayAreaId: area.id });
       ctx.persistBoardProfiles();
       ctx.syncPanel();
@@ -210,23 +236,22 @@
     ctx = dependencies;
     const get = name => document.getElementById("play-area-" + name);
     fields = {
-      draw: get("draw"), drawKind: get("draw-kind"), drawTools: get("draw-tools"), move: get("transform"),
+      draw: get("draw"), drawTools: get("draw-tools"), move: get("transform"),
       hint: get("edit-hint"), finish: get("draw-finish"), cancel: get("draw-cancel"), select: get("select"),
-      filter: get("filter"), duplicate: get("duplicate"),
+      duplicate: get("duplicate"),
       transformMode: get("transform-mode"), transformTools: get("transform-tools"),
       coordinates: [get("vertex-x"), get("vertex-y")],
+      outline: get("outline"), drawCutout: get("draw-cutout"), deleteCutout: get("delete-cutout"),
     };
-    fields.filter.addEventListener("change", () => {
-      const areas = ctx.getPlayAreas(ctx.state.boardId).filter(isVisible);
-      ctx.syncPanel();
-      if (!fields.select.value) select(areas[0]?.id);
-      ctx.renderRoomOverlay();
-    });
-    fields.draw.addEventListener("click", () => {
+    function startDrawing(areaId = null) {
       moveMode = false;
-      draft = { boardId: ctx.state.boardId, points: [] };
-      fields.drawKind.value = fields.filter.value === "inside" ? "inside" : "outside";
+      draft = { boardId: ctx.state.boardId, areaId, points: [] };
       ctx.renderRoomOverlay();
+    }
+    fields.draw.addEventListener("click", () => startDrawing());
+    fields.drawCutout.addEventListener("click", () => {
+      const selected = ctx.getSelectedPlayArea(ctx.state.boardId);
+      if (selected) startDrawing(selected.id);
     });
     fields.cancel.addEventListener("click", () => {
       draft = undefined;
@@ -240,7 +265,26 @@
     });
     fields.duplicate.addEventListener("click", () => {
       const area = ctx.getSelectedPlayArea(ctx.state.boardId);
-      if (area && isVisible(area)) newArea(area.polygon, kindOf(area), `${area.name} copy`);
+      if (area) newArea(area.polygon, `${area.name} copy`, area.holes);
+    });
+    fields.outline.addEventListener("change", () => {
+      ctx.state.shipPolygonEditor.selectedOutlineIndex = Number(fields.outline.value);
+      ctx.state.shipPolygonEditor.selectedVertexIndex = 0;
+      ctx.state.shipPolygonEditor.selectedEdgeIndex = 0;
+      ctx.state.lastPolygonFocus = "ship";
+      ctx.syncPanel();
+      ctx.renderRoomOverlay();
+    });
+    fields.deleteCutout.addEventListener("click", () => {
+      const { boardId, shipPolygonEditor } = ctx.state;
+      const area = ctx.getSelectedPlayArea(boardId);
+      const index = shipPolygonEditor.selectedOutlineIndex - 1;
+      if (!area?.holes?.[index]) return;
+      ctx.pushUndoState("Delete Outside cutout");
+      const holes = area.holes.filter((_, i) => i !== index);
+      const next = ctx.getPlayAreas(boardId).map(item => item === area ? { ...item, holes } : item);
+      ctx.setPlayAreas(boardId, next, { selectedPlayAreaId: area.id });
+      updateOutline(Math.min(index + 1, holes.length));
     });
     for (const field of fields.coordinates) field.addEventListener("change", () => {
       const boardId = ctx.state.boardId;
@@ -267,7 +311,8 @@
         paintPreview();
         refreshTools();
       } else {
-        select(areaAt(p, event.target)?.id);
+        const hit = event.target.closest("[data-play-area-outline]");
+        select(areaAt(p, event.target), Number(hit?.dataset.playAreaOutline) || 0);
       }
     });
     ctx.overlay.addEventListener("pointerdown", startMove, { capture: true });
@@ -307,6 +352,6 @@
     }, { capture: true });
   }
 
-  window.TT_BEAMER_PLAY_AREA_EDITOR = { init, render, isVisible, revealKind, syncVertexInputs,
+  window.TT_BEAMER_PLAY_AREA_EDITOR = { init, render, syncVertexInputs,
     showsHandles: () => !draft && !moveMode };
 })();

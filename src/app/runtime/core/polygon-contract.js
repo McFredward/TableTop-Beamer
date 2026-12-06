@@ -89,10 +89,12 @@
     const id = normalizePlayAreaId(entry?.id, fallbackIndex);
     const fallbackName = `Play Area ${fallbackIndex + 1}`;
     const name = String(entry?.name || "").trim() || fallbackName;
+    const holes = normalizePlayAreaHoles(entry?.holes);
     return {
       id,
       name,
       ...(entry?.kind === "outside" && { kind: "outside" }),
+      ...(holes.length && { holes }),
       polygon: normalizedPolygon,
     };
   }
@@ -154,6 +156,34 @@
       });
     }
     return normalized;
+  }
+
+  const PLAY_AREA_LAYOUT_VERSION = 2;
+  const FULL_PLAY_AREA = [[0, 0], [1, 0], [1, 1], [0, 1]];
+
+  function normalizePlayAreaHoles(holes) {
+    return Array.isArray(holes) ? holes.filter(Array.isArray)
+      .map(hole => hole.map(normalizePolygonPoint))
+      .filter(hole => isRenderableNormalizedPolygon(hole)) : [];
+  }
+
+  function migratePlayAreaLayout(playAreas, version) {
+    if (version === PLAY_AREA_LAYOUT_VERSION) {
+      return playAreas.map(area => area.kind === "outside" ? area : { ...area, kind: "outside" });
+    }
+    const outside = playAreas.filter(area => area.kind === "outside");
+    const inside = playAreas.filter(area => area.kind !== "outside");
+    if (!inside.length) return outside;
+    const ids = new Set(outside.map(area => area.id));
+    let id = "outside-surroundings";
+    for (let suffix = 2; ids.has(id); suffix++) id = `outside-surroundings-${suffix}`;
+    return [{
+      id,
+      name: "Surroundings",
+      kind: "outside",
+      polygon: FULL_PLAY_AREA,
+      holes: inside.map(area => area.polygon),
+    }, ...outside];
   }
 
   function mergeSnapshotAndCanonicalPlayAreas(snapshotPlayAreas, canonicalPlayAreas, fallbackPolygon) {
@@ -366,7 +396,9 @@
           detail: "Snapshot playAreas are present but invalid",
         });
       }
-      const mergedSource = mergeSnapshotAndCanonicalPlayAreas(snapshotPlayAreas, contractedPlayAreas, fallbackPolygon);
+      const mergedSource = Array.isArray(profile?.playAreas) && profile.playAreaLayoutVersion === PLAY_AREA_LAYOUT_VERSION
+        ? { playAreas: migratePlayAreaLayout(contractedPlayAreas, profile.playAreaLayoutVersion), preferCanonicalSelection: true }
+        : mergeSnapshotAndCanonicalPlayAreas(snapshotPlayAreas, contractedPlayAreas, fallbackPolygon);
       const normalizedPlayAreas = normalizePlayAreasCollection(mergedSource.playAreas, fallbackPolygon);
 
       const snapshotSelected = String(snapshotSelectedByBoard?.[boardId] || "").trim();
@@ -407,6 +439,10 @@
   }
 
   const api = {
+    PLAY_AREA_LAYOUT_VERSION,
+    FULL_PLAY_AREA,
+    migratePlayAreaLayout,
+    normalizePlayAreaHoles,
     normalizePolygonPoint,
     getNormalizedPolygonArea,
     isRenderableNormalizedPolygon,

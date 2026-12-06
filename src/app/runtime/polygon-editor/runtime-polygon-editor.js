@@ -523,25 +523,23 @@
     if (!allAreas || allAreas.length === 0) {
       return;
     }
+    const useGridRemap = typeof ctx.remapGridPoint === "function"
+      && typeof ctx.hasGridDisplacements === "function"
+      && ctx.hasGridDisplacements();
     for (const area of allAreas) {
-      const areaPoints = ctx.normalizeShipPolygon(area?.polygon).map(([x, y]) => [x * 1000, y * 1000]);
-      if (areaPoints.length < 3) {
-        continue;
+      for (const ring of [area.polygon, ...(area.holes ?? [])]) {
+        if (ring.length < 3) continue;
+        const outline = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+        outline.classList.add("ship-zone-mask", "align-mode-play-area", "is-outside");
+        outline.setAttribute("points", ring.map(([x, y]) => {
+          if (useGridRemap) {
+            const mapped = ctx.remapGridPoint(x, y);
+            return `${(mapped.x * 1000).toFixed(1)},${(mapped.y * 1000).toFixed(1)}`;
+          }
+          return `${(x * 1000).toFixed(1)},${(y * 1000).toFixed(1)}`;
+        }).join(" "));
+        ctx.roomOverlay.append(outline);
       }
-      const maskPolygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-      maskPolygon.classList.add("ship-zone-mask", "align-mode-play-area");
-      maskPolygon.classList.toggle("is-outside", area.kind === "outside");
-      const useGridRemap = typeof ctx.remapGridPoint === "function"
-        && typeof ctx.hasGridDisplacements === "function"
-        && ctx.hasGridDisplacements();
-      maskPolygon.setAttribute("points", areaPoints.map(([x, y]) => {
-        if (useGridRemap) {
-          const r = ctx.remapGridPoint(x / 1000, y / 1000);
-          return `${(r.x * 1000).toFixed(1)},${(r.y * 1000).toFixed(1)}`;
-        }
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      }).join(" "));
-      ctx.roomOverlay.append(maskPolygon);
     }
   }
 

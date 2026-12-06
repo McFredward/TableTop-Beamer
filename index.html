@@ -666,26 +666,12 @@
 
       <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="areas" hidden>
         <h2>Play areas</h2>
+        <p class="settings-hint">Draw Outside areas for backdrop effects. The rest of the projection is Inside.</p>
         <div class="settings-fields settings-area-selection">
-          <label>Edit areas
-            <select id="play-area-filter">
-              <option value="all">All areas</option>
-              <option value="inside">Inside</option>
-              <option value="outside">Outside</option>
-            </select>
-          </label>
-          <label>Active area
+          <label>Outside area
             <select id="play-area-select"></select>
           </label>
-        </div>
-        <div class="settings-fields settings-area-fields">
           <label>Name <input id="play-area-name" type="text" maxlength="64" /></label>
-          <label>Animation coverage
-            <select id="play-area-kind">
-              <option value="inside">Inside</option>
-              <option value="outside">Outside</option>
-            </select>
-          </label>
         </div>
         <div class="button-grid button-grid-3">
           <button id="play-area-draw" type="button" class="rd-btn rd-btn-primary">Draw area</button>
@@ -700,12 +686,6 @@
           </select>
         </label>
         <div id="play-area-draw-tools" class="settings-fields" hidden>
-          <label>New area type
-            <select id="play-area-draw-kind">
-              <option value="outside">Outside</option>
-              <option value="inside">Inside</option>
-            </select>
-          </label>
           <div class="button-grid button-grid-2">
             <button id="play-area-draw-finish" type="button">Finish</button>
             <button id="play-area-draw-cancel" type="button">Cancel</button>
@@ -716,6 +696,13 @@
           <input id="show-play-area-vertices" type="checkbox" checked />
           Show vertices
         </label>
+        <div class="settings-fields settings-area-fields">
+          <label>Outline <select id="play-area-outline"></select></label>
+          <div class="button-grid button-grid-2">
+            <button id="play-area-draw-cutout" type="button">Draw cutout</button>
+            <button id="play-area-delete-cutout" type="button" class="danger">Delete cutout</button>
+          </div>
+        </div>
         <details class="settings-disclosure">
           <summary>Vertices and coordinates</summary>
           <div class="settings-fields">
@@ -1403,6 +1390,7 @@
        the panel-controller wires it. -->
   <script src="/src/app/lib/ui/settings/server-rendering-panel.js" defer></script>
   <script src="/src/app/lib/ui/runtime-panels-controller.js" defer></script>
+  <script src="/vendor/polygon-clipping.js" defer></script>
   <script src="/src/app/runtime/core/polygon-contract.js" defer></script>
   <script src="/src/app/runtime/state/runtime-polygon-normalizers.js" defer></script>
   <script src="/src/app/runtime/state/runtime-local-ui-prefs.js" defer></script>

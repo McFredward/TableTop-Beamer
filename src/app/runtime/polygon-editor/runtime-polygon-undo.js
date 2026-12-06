@@ -30,9 +30,11 @@
       id: area.id,
       name: area.name ?? area.id,
       ...(area.kind === "outside" && { kind: "outside" }),
+      ...(area.holes?.length && { holes: area.holes.map(hole => hole.map(([x, y]) => [x, y])) }),
       polygon: (area.polygon || []).map((p) => [p[0], p[1]]),
     }));
-    return { roomStates, playAreaStates, selectedArea: ctx.getSelectedPlayAreaId?.(state.boardId) };
+    return { roomStates, playAreaStates, selectedArea: ctx.getSelectedPlayAreaId?.(state.boardId),
+      selectedOutline: state.shipPolygonEditor?.selectedOutlineIndex };
   }
 
   function restoreState(snapshot) {
@@ -79,8 +81,7 @@
     // --- Restore Play Area polygons ---
     if (Array.isArray(playAreaStates) && ctx.setPlayAreas) {
       ctx.setPlayAreas(state.boardId, playAreaStates, { selectedPlayAreaId: snapshot.selectedArea });
-      const selected = playAreaStates.find(area => area.id === snapshot.selectedArea);
-      if (selected) window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind(selected.kind ?? "inside");
+      if (state.shipPolygonEditor) state.shipPolygonEditor.selectedOutlineIndex = snapshot.selectedOutline ?? 0;
     }
 
     ctx.persistBoardProfiles();

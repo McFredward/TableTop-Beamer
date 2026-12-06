@@ -96,7 +96,7 @@
   function getPlayAreaClipPolygons(boardId, kind = "inside") {
     const effectiveBoardId = boardId ?? ctx.state.boardId;
     const polygons = ctx.getPlayAreaPolygonsPixels(ctx.canvas.width, ctx.canvas.height, effectiveBoardId, kind);
-    if (!renderableAreas.has(polygons)) renderableAreas.set(polygons, polygons.filter(polygon => isRenderableCanvasPolygon(polygon)));
+    if (!renderableAreas.has(polygons)) renderableAreas.set(polygons, polygons.filter(polygon => isRenderableCanvasPolygon(polygon, { minArea: 1e-8 })));
     return renderableAreas.get(polygons);
   }
 
@@ -108,41 +108,27 @@
   }
 
   function clipToOutsideShip(boardId) {
-    const effectiveBoardId = boardId ?? ctx.state.boardId;
-    const inside = getPlayAreaClipPolygons(effectiveBoardId);
-    const outside = getPlayAreaClipPolygons(effectiveBoardId, "outside");
-    if (!inside.length && !outside.length) return false;
-    // Intersect one mask per inside polygon. Within each mask, the
-    // canvas winds +1, the inside polygon -1 and explicit outside
-    // polygons +1. Overlaps always stay visible in the outside layer.
-    if (outsideClip?.inside !== inside || outsideClip.outside !== outside) {
-      const additions = new Path2D();
-      for (const area of outside) appendPolygonPath(area, true, additions);
-      const paths = inside.length ? inside.map(polygon => {
-        const path = new Path2D(additions);
-        path.rect(0, 0, ctx.canvas.width, ctx.canvas.height);
-        appendPolygonPath(polygon, false, path);
-        return path;
-      }) : [additions];
-      outsideClip = { inside, outside, paths };
-    }
-    for (const path of outsideClip.paths) ctx.canvasCtx.clip(path);
+    const polygons = getPlayAreaClipPolygons(boardId, "outside");
+    if (!polygons.length) return false;
+    outsideClip = clipToAreaRings(polygons, outsideClip);
     return true;
   }
 
   function clipToInsideShip(boardId) {
-    const effectiveBoardId = boardId ?? ctx.state.boardId;
-    const playAreaPolygons = getPlayAreaClipPolygons(effectiveBoardId);
-    if (playAreaPolygons.length === 0) {
-      return false;
-    }
-    if (insideClip?.polygons !== playAreaPolygons) {
-      const path = new Path2D();
-      for (const polygon of playAreaPolygons) appendPolygonPath(polygon, true, path);
-      insideClip = { polygons: playAreaPolygons, path };
-    }
-    ctx.canvasCtx.clip(insideClip.path);
+    const polygons = getPlayAreaClipPolygons(boardId);
+    if (!polygons.length) return false;
+    insideClip = clipToAreaRings(polygons, insideClip);
     return true;
+  }
+
+  function clipToAreaRings(polygons, cached) {
+    if (cached?.polygons !== polygons) {
+      const path = new Path2D();
+      for (const polygon of polygons) appendPolygonPath(polygon, true, path);
+      cached = { polygons, path };
+    }
+    ctx.canvasCtx.clip(cached.path, "evenodd");
+    return cached;
   }
 
   window.TT_BEAMER_RUNTIME_CANVAS_CLIP = {

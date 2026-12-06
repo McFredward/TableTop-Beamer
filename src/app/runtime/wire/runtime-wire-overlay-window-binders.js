@@ -440,14 +440,12 @@
           // Fall back to the legacy "whoever has the active flag"
           // checks when the focus marker isn't set yet (fresh session).
           const lastFocus = state.lastPolygonFocus;
-          const shipPts = state.shipPolygonsByBoard?.[state.boardId];
-          const playAreaVisible = state.polygonEditor.playAreaVerticesVisible !== false;
+          const deletePlayAreaVertex = document.getElementById("ship-polygon-delete-vertex");
           const shipIndex = state.shipPolygonEditor?.selectedVertexIndex;
           const canDeleteShipVertex =
-            state.settingsSubtab === "areas" && playAreaVisible
+            state.settingsSubtab === "areas" && deletePlayAreaVertex && !deletePlayAreaVertex.disabled
             && Number.isInteger(shipIndex)
-            && Array.isArray(shipPts)
-            && shipPts.length > 3;
+            && window.TT_BEAMER_PLAY_AREA_EDITOR?.showsHandles() !== false;
           const roomVertexActive =
             state.polygonEditor.vertexSelectionActive
             && areRoomVerticesEditable()
@@ -455,8 +453,7 @@
 
           if (lastFocus === "ship" && canDeleteShipVertex) {
             event.preventDefault();
-            const button = document.querySelector("#ship-polygon-delete-vertex");
-            if (button && !button.disabled) button.click();
+            deletePlayAreaVertex.click();
             return;
           }
           if (lastFocus === "room" && roomVertexActive) {
@@ -484,8 +481,7 @@
           }
           if (canDeleteShipVertex) {
             event.preventDefault();
-            const button = document.querySelector("#ship-polygon-delete-vertex");
-            if (button && !button.disabled) button.click();
+            deletePlayAreaVertex.click();
             return;
           }
           if (!playAreaContext) {

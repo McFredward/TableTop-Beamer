@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import polygonClipping from "polygon-clipping";
 
 function loadRuntime(sandbox, file) {
   const path = new URL(`../src/app/runtime/render/${file}.js`, import.meta.url);
@@ -37,38 +38,60 @@ function createVideo() {
   };
 }
 
-test("inside and outside polygons can overlap without gaps or double drawing", () => {
+test("the union of all Outside areas and its Inside complement partition the canvas", () => {
   const rectangle = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
   class Path2D {
-    constructor(path) { this.rings = [...(path?.rings ?? [])]; }
-    rect(x, y, w, h) { this.rings.push(rectangle(x, y, w, h)); }
+    rings = [];
     moveTo(x, y) { this.rings.push([[x, y]]); }
     lineTo(x, y) { this.rings.at(-1).push([x, y]); }
     closePath() {}
   }
-  const sandbox = { window: {}, Path2D };
+  const sandbox = { window: { polygonClipping }, Path2D };
+  vm.runInNewContext(readFileSync(new URL("../src/app/runtime/state/runtime-room-geometry.js", import.meta.url), "utf8"), sandbox);
   loadRuntime(sandbox, "runtime-canvas-clip");
-  const inside = [rectangle(10, 10, 60, 60), rectangle(40, 30, 55, 55).reverse()];
-  const outside = [rectangle(20, 20, 30, 30), rectangle(38, 35, 18, 30).reverse()];
-  const clips = [];
-  const canvasCtx = { clip(path) { clips.push(path.rings); } };
+  const frame = rectangle(0, 0, 1, 1);
+  const state = { boardId: "test", playAreasByBoard: { test: [
+    { kind: "outside", polygon: frame, holes: [rectangle(.1, .1, .6, .6), rectangle(.4, .3, .55, .55)] },
+    { kind: "outside", polygon: rectangle(.2, .2, .3, .3) },
+    { kind: "outside", polygon: rectangle(.38, .35, .18, .3).reverse() },
+  ] } };
+  const canvas = { width: 100, height: 100 };
+  const geometry = sandbox.window.TT_BEAMER_RUNTIME_ROOM_GEOMETRY;
+  geometry.init({ state, canvas, polygonContract: { FULL_PLAY_AREA: frame },
+    mapNormalizedPointToPixels: (x, y, width, height) => [x * width, y * height] });
+  let visible;
+  const canvasCtx = {
+    clip(path, rule) {
+      assert.equal(rule, "evenodd");
+      visible = (x, y) => path.rings.reduce((count, ring) => {
+        let inside = false;
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const [a, b] = ring[j], [c, d] = ring[i];
+          if ((b > y) !== (d > y) && x < a + (y - b) * (c - a) / (d - b)) inside = !inside;
+        }
+        return count + Number(inside);
+      }, 0) % 2 !== 0;
+    },
+  };
   const clip = sandbox.window.TT_BEAMER_RUNTIME_CANVAS_CLIP;
-  clip.init({ state: { boardId: "test" }, canvas: { width: 100, height: 100 }, canvasCtx,
-    getPlayAreaPolygonsPixels: (_w, _h, _boardId, kind) => kind === "outside" ? outside : inside });
-  const visible = (x, y) => clips.every(path => path.reduce((winding, ring) => {
-    const [left, right] = [Math.min, Math.max].map(extreme => extreme(...ring.map(point => point[0])));
-    const [top, bottom] = [Math.min, Math.max].map(extreme => extreme(...ring.map(point => point[1])));
-    return winding + (x > left && x < right && y > top && y < bottom ? Math.sign(clip.getPolygonSignedArea(ring)) : 0);
-  }, 0) !== 0);
+  clip.init({ state, canvas, canvasCtx, getPlayAreaPolygonsPixels: geometry.getPlayAreaPolygonsPixels });
+  const samples = [[5, 5, true], [75, 50, false], [65, 50, false], [30, 25, true], [44, 42, true]];
   assert.ok(clip.clipToOutsideShip());
-  assert.equal(visible(5, 5), true, "implicit exterior");
-  assert.equal(visible(75, 50), false, "inside only");
-  assert.equal(visible(65, 50), false, "overlapping inside masks remain opaque");
-  assert.equal(visible(30, 25), true, "explicit outside polygon in an interior");
-  assert.equal(visible(44, 42), true, "both inside and outside polygons overlap");
-  clips.length = 0;
+  for (const [x, y, outside] of samples) assert.equal(visible(x, y), outside);
   assert.ok(clip.clipToInsideShip());
-  assert.equal(visible(44, 42), true, "inside coverage is independent of outside coverage");
+  for (const [x, y, outside] of samples) assert.equal(visible(x, y), !outside);
+  const unchanged = clip.getPlayAreaClipPolygons("test", "inside");
+  assert.equal(clip.getPlayAreaClipPolygons("test", "inside"), unchanged, "geometry is reused between frames");
+
+  state.playAreasByBoard.test = state.playAreasByBoard.test.slice(1);
+  assert.ok(clip.clipToOutsideShip());
+  assert.equal(visible(5, 5), false, "deleting Surroundings removes exterior coverage");
+  assert.equal(visible(44, 42), true, "the remaining Outside areas still overlap");
+  state.playAreasByBoard.test = [];
+  assert.equal(clip.clipToOutsideShip(), false);
+  assert.ok(clip.clipToInsideShip());
+  assert.equal(visible(5, 5), true);
+  assert.equal(visible(44, 42), true);
 });
 
 test("outside MP4 copies each new frame once and keeps the last frame during seeks", () => {

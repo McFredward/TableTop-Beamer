@@ -145,16 +145,13 @@
       playAreaPixels.set(areas, cached);
     }
     if (cached[kind]) return cached[kind];
-    const sourceAreas = areas.filter(area => (area?.kind === "outside" ? "outside" : "inside") === kind);
-    if (!sourceAreas.length) return (cached[kind] = []);
-    const polygonContract = ctx.polygonContract;
-    const normalizedPolygons = polygonContract?.extractRenderablePlayAreaPolygons
-      ? polygonContract.extractRenderablePlayAreaPolygons(sourceAreas)
-      : sourceAreas
-        .map((area) => (Array.isArray(area?.polygon) ? area.polygon.map((point) => ctx.normalizePolygonPoint(point)) : []))
-        .filter((polygon) => ctx.isRenderableNormalizedPolygon(polygon));
-
-    cached[kind] = normalizedPolygons.map((polygon) => polygon.map(([x, y]) =>
+    const frame = [ctx.polygonContract.FULL_PLAY_AREA];
+    const outside = areas.filter(area => area.kind === "outside").map(area => [area.polygon, ...(area.holes ?? [])]);
+    const clipping = window.polygonClipping;
+    const regions = kind === "outside"
+      ? outside.length ? clipping.union(outside) : []
+      : outside.length ? clipping.difference(frame, outside) : [frame];
+    cached[kind] = regions.flat().map(polygon => polygon.map(([x, y]) =>
       ctx.mapNormalizedPointToPixels(x, y, effectiveWidth, effectiveHeight),
     ));
     return cached[kind];
@@ -289,13 +286,7 @@
     return metricsFromPixelPolygons(polygons, getFullCanvasMetrics());
   }
 
-  // Outside region = canvas minus the ship (clipToOutsideShip). There
-  // is no single closed polygon for it, so coded effects radiate from
-  // the full-canvas centroid and span the whole frame; the outside
-  // clip restricts the paint to the area surrounding the ship. This is
-  // the documented degrade for region-centroid effects (heat/workers)
-  // in the outside scope — they centre on the canvas, not on a void
-  // around the ship.
+  // Keep the outside backdrop anchored to the canvas across all its polygons.
   function getOutsideRegionMetrics() {
     return getFullCanvasMetrics();
   }

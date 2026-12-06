@@ -21,6 +21,7 @@
     "@techstark/opencv-js": "4.12.0-release.1",
     "mediasoup": "^3.14.0",
     "mediasoup-client": "^3.20.0",
+    "polygon-clipping": "0.15.7",
     "puppeteer": "^23.0.0",
     "puppeteer-stream": "^3.0.22",
     "ssh2": "1.17.0"

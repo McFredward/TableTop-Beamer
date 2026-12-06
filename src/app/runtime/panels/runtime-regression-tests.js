@@ -451,43 +451,20 @@
   }
 
   function runShipClipRegression() {
-    const {
-      state, canvasCtx, clipToInsideShip, clipToOutsideShip,
-      getPlayAreas, setPlayAreas, getSelectedPlayAreaId, logRender,
-    } = ctx;
+    const { state, canvasCtx, clipToInsideShip, clipToOutsideShip, getPlayAreaClipPolygons, logRender } = ctx;
     const boardId = state.boardId;
-    const previousPlayAreas = getPlayAreas(boardId).map((area) => ({ ...area, polygon: [...area.polygon] }));
-    const previousSelectedPlayAreaId = getSelectedPlayAreaId(boardId);
     const issues = [];
 
-    try {
+    for (const [kind, clip] of [["inside", clipToInsideShip], ["outside", clipToOutsideShip]]) {
       canvasCtx.save();
-      const insideValid = clipToInsideShip(boardId);
-      canvasCtx.restore();
-      if (!insideValid) {
-        issues.push("inside clip rejected valid ship polygon");
+      try {
+        const expected = getPlayAreaClipPolygons(boardId, kind).length > 0;
+        if (clip(boardId) !== expected) issues.push(`${kind} clip did not match its coverage`);
+      } catch {
+        issues.push(`${kind} clip threw unexpectedly`);
+      } finally {
+        canvasCtx.restore();
       }
-
-      canvasCtx.save();
-      const outsideValid = clipToOutsideShip(boardId);
-      canvasCtx.restore();
-      if (!outsideValid) {
-        issues.push("outside clip rejected valid ship polygon");
-      }
-
-      // Phase 21-1: the old "invalid polygon must be rejected" subtest
-      // no longer matches system behavior. `extractRenderablePlayAreaPolygons`
-      // intentionally falls back to SHIP_POLYGON_DEFAULT when every
-      // play area is too-few-points / NaN / otherwise unrenderable — the
-      // fallback keeps the render sane rather than going blank on a
-      // mid-edit corrupt polygon. clipToInsideShip/Outside accept that
-      // fallback and return true, which tripped this subtest on every
-      // boot. Drop the subtest; the "valid polygon accepted" gates above
-      // still prove the main property.
-    } catch {
-      issues.push("ship clip regression threw unexpectedly");
-    } finally {
-      setPlayAreas(boardId, previousPlayAreas, { selectedPlayAreaId: previousSelectedPlayAreaId });
     }
 
     if (issues.length > 0) {

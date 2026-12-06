@@ -233,9 +233,7 @@
 
   function syncShipPolygonEditorPanel() {
     const state = ctx.state;
-    const areaEditor = window.TT_BEAMER_PLAY_AREA_EDITOR;
-    const allAreas = ctx.getPlayAreas(state.boardId);
-    const playAreas = allAreas.filter(area => areaEditor?.isVisible(area) ?? true);
+    const playAreas = ctx.getPlayAreas(state.boardId);
     const selectedPlayAreaId = ctx.getSelectedPlayAreaId(state.boardId);
     const selectedArea = playAreas.find(area => area.id === selectedPlayAreaId);
     if (ctx.playAreaSelect) {
@@ -243,7 +241,7 @@
       for (const area of playAreas) {
         const option = document.createElement("option");
         option.value = area.id;
-        option.textContent = area.kind === "outside" ? `${area.name} (Outside)` : area.name;
+        option.textContent = area.name;
         ctx.playAreaSelect.append(option);
       }
       ctx.playAreaSelect.value = selectedPlayAreaId ?? "";
@@ -252,10 +250,6 @@
     if (ctx.playAreaNameInput) {
       ctx.playAreaNameInput.value = selectedArea?.name ?? "";
       ctx.playAreaNameInput.disabled = !selectedArea;
-    }
-    if (ctx.playAreaKindSelect) {
-      ctx.playAreaKindSelect.value = selectedArea?.kind ?? "inside";
-      ctx.playAreaKindSelect.disabled = !selectedArea;
     }
     if (ctx.playAreaDeleteButton) {
       ctx.playAreaDeleteButton.disabled = !selectedArea;

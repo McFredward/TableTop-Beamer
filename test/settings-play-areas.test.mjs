@@ -9,7 +9,7 @@ test("play area undo restores membership, animation coverage and selection", () 
   runInNewContext(source, { window });
   const undo = window.TT_BEAMER_RUNTIME_POLYGON_UNDO;
   const outline = [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]];
-  let areas = [{ id: "courtyard", name: "Courtyard", kind: "outside", polygon: outline }];
+  let areas = [{ id: "courtyard", name: "Courtyard", kind: "outside", polygon: outline, holes: [outline] }];
   let selected = "courtyard";
   const board = { rooms: [] };
   undo.init({
@@ -33,6 +33,7 @@ test("play area undo restores membership, animation coverage and selection", () 
   undo.undo();
   assert.equal(areas.length, 1);
   assert.equal(areas[0].kind, "outside");
+  assert.equal(areas[0].holes[0].length, 3);
   assert.equal(selected, "courtyard");
   undo.redo();
   assert.equal(areas.length, 2);
@@ -69,23 +70,46 @@ test("an explicitly empty play-area layout overrides stale live geometry", () =>
   assert.equal(result.selectedPlayAreaIdByBoard.board, null);
 });
 
+test("legacy Inside outlines become editable cutouts and saved Outside coverage is authoritative", () => {
+  const source = readFileSync(new URL("../src/app/runtime/core/polygon-contract.js", import.meta.url), "utf8");
+  const window = { TT_BEAMER_RUNTIME_UTILS: { clamp01: n => Math.max(0, Math.min(1, n)) } };
+  runInNewContext(source, { window });
+  const contract = window.TT_BEAMER_POLYGON_CONTRACT;
+  const hull = [[.1, .1], [.8, .1], [.8, .8], [.1, .8]];
+  const courtyard = { id: "yard", kind: "outside", polygon: [[.3, .3], [.6, .3], [.4, .5]] };
+  const areas = contract.migratePlayAreaLayout([{ id: "hull", polygon: hull }, courtyard]);
+  assert.equal(areas[0].id, "outside-surroundings");
+  assert.equal(areas[0].holes[0], hull);
+  assert.equal(areas[1], courtyard);
+  const version = contract.PLAY_AREA_LAYOUT_VERSION;
+  const result = contract.applySnapshotPolygonState({
+    state: { playAreasByBoard: { board: areas } },
+    snapshot: { boardProfiles: { board: { playAreas: [courtyard], playAreaLayoutVersion: version } }, playAreasByBoard: { board: areas } },
+  });
+  assert.equal(result.playAreasByBoard.board.length, 1);
+  assert.equal(result.playAreasByBoard.board[0].id, "yard");
+});
+
 test("Lockdown A joins adjacent outside regions and includes both outdoor power symbols", () => {
   const file = new URL("../config/boards/nemesis-lockdown-a.json", import.meta.url);
   const { board } = JSON.parse(readFileSync(file, "utf8"));
   const outside = board.playAreas.filter(area => area.kind === "outside");
-  const areasAt = (x, y) => outside.filter(({ polygon }) => {
+  const contains = (x, y, polygon) => {
     let contained = false;
     for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
       const [u, v] = polygon[j], [a, b] = polygon[i];
       if ((v > y) !== (b > y) && x < u + (y - v) * (a - u) / (b - v)) contained = !contained;
     }
     return contained;
-  });
+  };
+  const areasAt = (x, y) => outside.filter(area =>
+    contains(x, y, area.polygon) && !area.holes?.some(hole => contains(x, y, hole)));
 
-  for (const [x, y] of [[351, 571], [469, 327], [912, 703], [1280, 445], [1100, 453]]) {
+  assert.deepEqual(areasAt(15 / 1400, 15 / 933).map(area => area.name), ["Surroundings"]);
+  for (const [x, y] of [[351, 571], [469, 327], [912, 703], [1280, 445], [1100, 453], [838, 784], [603, 428]]) {
     assert.equal(areasAt(x / 1400, y / 933).length, 1, `Outside surface at ${x},${y}`);
   }
-  for (const [x, y] of [[600, 116], [838, 784], [131, 824], [603, 428]]) {
+  for (const [x, y] of [[600, 116], [131, 824]]) {
     assert.equal(areasAt(x / 1400, y / 933).length, 0, `Room or console at ${x},${y}`);
   }
   const [west] = areasAt(469 / 1400, 327 / 933);

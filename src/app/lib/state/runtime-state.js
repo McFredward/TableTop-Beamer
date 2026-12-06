@@ -129,6 +129,7 @@
         rotateMoved: false,
       },
       shipPolygonEditor: {
+        selectedOutlineIndex: 0,
         selectedVertexIndex: 0,
         selectedEdgeIndex: 0,
         dragVertexIndex: null,

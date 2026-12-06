@@ -102,7 +102,10 @@
         // state.roomGeometryByBoard is populated from defaults via
         // ensureBoardRoomStateMaps + createDefaultRoomGeometryMap, and
         // the on-disk field (always {} on every board file) is dropped.
-        playAreas,
+        playAreas: window.TT_BEAMER_POLYGON_CONTRACT.migratePlayAreaLayout(
+          window.TT_BEAMER_POLYGON_CONTRACT.normalizePlayAreasCollection(playAreas, legacyPolygon),
+          profile.playAreaLayoutVersion,
+        ),
         selectedPlayAreaId: profile.selectedPlayAreaId ?? playAreas[0]?.id ?? null,
         roomFx: {
           animations:

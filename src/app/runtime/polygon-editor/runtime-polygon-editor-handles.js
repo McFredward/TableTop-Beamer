@@ -45,40 +45,60 @@
     }
     const areaEditor = window.TT_BEAMER_PLAY_AREA_EDITOR;
     const selectedPlayAreaId = ctx.getSelectedPlayAreaId(state.boardId);
-    const allAreas = ctx.getPlayAreas(state.boardId).filter(area => areaEditor?.isVisible(area) ?? true);
-    const selectedArea = allAreas.find((entry) => entry.id === selectedPlayAreaId);
-    const points = ctx.normalizeShipPolygon(selectedArea?.polygon).map(([x, y]) => [x * 1000, y * 1000]);
-    if (points.length < 3) {
-      return;
-    }
+    const allAreas = ctx.getPlayAreas(state.boardId);
+    if (!allAreas.length) return;
+    const selectedArea = allAreas.find(area => area.id === selectedPlayAreaId);
+    const outlineIndex = state.shipPolygonEditor.selectedOutlineIndex ?? 0;
+    const points = ctx.getShipPolygonPoints(state.boardId).map(([x, y]) => [x * 1000, y * 1000]);
     const zoomScale = ctx.getBoardZoom(state.boardId).scale;
+    const handleScale = ctx.getCurrentPolygonHandleScale();
     const {
       edgeHitRadius,
       edgeHandleRadius,
       vertexHitRadius,
       vertexHandleRadius,
       vertexLabelSize,
-    } = ctx.getPolygonEditorHandleMetrics(zoomScale, ctx.getCurrentPolygonHandleScale());
+    } = ctx.getPolygonEditorHandleMetrics(zoomScale, handleScale);
+    const svg = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag);
+    const svgPoints = ring => ring.map(([x, y]) => `${(x * 1000).toFixed(1)},${(y * 1000).toFixed(1)}`).join(" ");
 
-    for (const area of selectedArea ? [...allAreas.filter(entry => entry !== selectedArea), selectedArea] : allAreas) {
-      const areaPoints = ctx.normalizeShipPolygon(area?.polygon).map(([x, y]) => [x * 1000, y * 1000]);
-      if (areaPoints.length < 3) {
-        continue;
+    for (const area of allAreas) {
+      const holes = area.holes ?? [];
+      const maskId = `outside-area-mask-${area.id}`;
+      if (holes.length) {
+        const mask = svg("mask");
+        mask.id = maskId;
+        mask.setAttribute("maskUnits", "userSpaceOnUse");
+        const background = svg("rect");
+        for (const element of [mask, background]) {
+          element.setAttribute("x", "-4");
+          element.setAttribute("y", "-4");
+          element.setAttribute("width", "1008");
+          element.setAttribute("height", "1008");
+        }
+        background.setAttribute("fill", "white");
+        mask.append(background);
+        holes.forEach((ring, index) => {
+          const hole = svg("polygon");
+          hole.dataset.playAreaCutoutId = `${area.id}:${index + 1}`;
+          hole.setAttribute("points", svgPoints(ring));
+          hole.setAttribute("fill", "black");
+          mask.append(hole);
+        });
+        ctx.roomOverlay.append(mask);
       }
-      const maskPolygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-      maskPolygon.classList.add("ship-zone-mask");
-      maskPolygon.classList.toggle("is-outside", area.kind === "outside");
-      maskPolygon.dataset.playAreaId = area.id;
-      // Scale Play Area stroke linearly with the handle-size slider —
-      // matches the room-zone path so both polygon types shrink in
-      // proportion with their vertex dots.
-      const paHandleScale = ctx.getCurrentPolygonHandleScale();
-      maskPolygon.style.strokeWidth = `${Math.max(0.25, 2 * paHandleScale).toFixed(2)}px`;
-      if (area.id === selectedPlayAreaId) {
-        maskPolygon.classList.add("is-active");
-      }
-      maskPolygon.setAttribute("points", areaPoints.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
-      ctx.roomOverlay.append(maskPolygon);
+      [area.polygon, ...holes].forEach((ring, index) => {
+        const polygon = svg("polygon");
+        polygon.classList.add("ship-zone-mask", "is-outside");
+        polygon.classList.toggle("play-area-cutout", index > 0);
+        polygon.classList.toggle("is-active", area === selectedArea && index === outlineIndex);
+        polygon.dataset.playAreaId = area.id;
+        polygon.dataset.playAreaOutline = String(index);
+        if (!index && holes.length) polygon.setAttribute("mask", `url(#${maskId})`);
+        polygon.style.strokeWidth = `${Math.max(0.25, 2 * handleScale).toFixed(2)}px`;
+        polygon.setAttribute("points", svgPoints(ring));
+        ctx.roomOverlay.append(polygon);
+      });
     }
     if (!selectedArea || state.polygonEditor.playAreaVerticesVisible === false || (areaEditor && !areaEditor.showsHandles())) return;
 
