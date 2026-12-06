@@ -159,7 +159,7 @@ test("Lockdown B has a printed-board image and shields rooms and corridors from 
   for (const room of board.roomCatalog) {
     if (room.meta?.projectionObject || lights.includes(room)) continue;
     const surface = [room.polygon];
-    if (["P02", "TC"].includes(room.name)) {
+    if (["P02", "TC"].includes(room.name) || /^Mine light \d+$/.test(room.name)) {
       assert.deepEqual(polygonClipping.difference(surface, outside), [], `${room.name} should be entirely outside`);
     } else {
       const overlap = polygonClipping.intersection(surface, outside).reduce((total, [boundary, ...holes]) =>
@@ -167,6 +167,23 @@ test("Lockdown B has a printed-board image and shields rooms and corridors from 
           - holes.reduce((sum, hole) => sum + layout.getNormalizedPolygonArea(hole), 0), 0);
       assert.ok(overlap < layout.getNormalizedPolygonArea(room.polygon) * .007,
         `${room.name} should remain inside`);
+    }
+  }
+});
+
+test("Lockdown defaults illuminate the corresponding printed alert rooms and the three Mars mine lights", () => {
+  for (const [side, roomNumber] of [["a", "012"], ["b", "017"]]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/nemesis-lockdown-${side}.json`, import.meta.url), "utf8"));
+    const room = board.roomCatalog.find(entry => entry.name === roomNumber);
+    const consoles = board.roomFx.animations.find(effect => effect.id === "alert-room-consoles");
+    assert.deepEqual(consoles.defaultRoomIds, [room.id]);
+    assert.equal(consoles.assetRef, "console-lighting");
+    assert.ok(consoles.consoleLights.some(light => light.pattern === "screen"));
+    const mines = board.roomFx.animations.find(effect => effect.id === "mine-lamps");
+    if (side === "a") assert.equal(mines, undefined);
+    else {
+      assert.equal(mines.defaultRoomIds.length, 3);
+      assert.ok(mines.defaultRoomIds.every(id => board.roomCatalog.find(room => room.id === id)?.name.startsWith("Mine light")));
     }
   }
 });

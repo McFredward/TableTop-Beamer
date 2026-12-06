@@ -263,7 +263,8 @@
     const summary = document.createElement("summary");
     summary.className = "anim-editor-card-summary";
     const hasSirens = scope === "inside" && def.assetType === "coded" && def.assetRef === "warning-beacons";
-    summary.textContent = hasSirens ? "Sirens and event" : "Camera event";
+    const hasIntruderLights = scope === "inside" && def.assetType === "coded" && def.assetRef === "intruder-alert";
+    summary.textContent = hasSirens ? "Sirens and event" : hasIntruderLights ? "Intruder lights and event" : "Camera event";
     card.append(summary);
     const rules = document.createElement("div");
     const rooms = ctx.getBoard(boardId)?.rooms ?? [];
@@ -338,7 +339,14 @@
 
     function drawRules() {
       rules.replaceChildren();
-      if (hasSirens) {
+      if (hasIntruderLights) {
+        const sources = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetRef === "ship-breakup");
+        choose(rules, "Pulse areas from", [["", "Whole board in sync"], ...sources.map(source => [source.id, source.name])],
+          sequence.flashGroupsFrom, flashGroupsFrom => {
+            sequence.flashGroupsFrom = flashGroupsFrom;
+            patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
+          });
+      } else if (hasSirens) {
         const group = document.createElement("fieldset");
         group.className = "anim-editor-event-condition";
         const legend = document.createElement("legend");
@@ -395,6 +403,9 @@
         toggle("powerFlicker", "Lights", "Flicker", "Steady");
         if (def.assetRef === "ship-breakup") {
           number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
+          const sirens = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetRef === "warning-beacons");
+          choose(group, "Rotating lights during self-destruct", [["", "Off"], ...sirens.map(source => [source.id, source.name])],
+            sequence.warningBeaconAnimationId, value => update("warningBeaconAnimationId", value));
           const abort = sequence.jumpAbort ?? {};
           const jumps = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetType === "coded" &&
             animation.assetRef === "hyperspace-jump");
@@ -500,6 +511,10 @@
             value => update("sparkBurstCount", value));
           number(group, "Spark brightness", sequence.sparkIntensity ?? .8, 0, 1, .01,
             value => update("sparkIntensity", value));
+          number(group, "Seconds between sparks after the last blast (0 for off)", (sequence.afterSparkIntervalMs ?? 0) / 1000,
+            0, 30, .1, value => update("afterSparkIntervalMs", value ? Math.round(value * 1000) : 0));
+          number(group, "Spark brightness after the last blast", sequence.afterSparkIntensity ?? .63, 0, 1, .01,
+            value => update("afterSparkIntensity", value));
           roomChoices(group, "Rooms burning after the last wave", sequence.aftermathRoomIds ?? [],
             value => update("aftermathRoomIds", value));
           number(group, "Ignition window for remaining rooms (ms)", sequence.fireSpreadMs ?? 3000, 500, 8000, 50,
@@ -1294,7 +1309,74 @@
       set: (key, value) => patchAnimation(scope, boardId, def.id, { [key]: value }),
     });
     for (const row of rows) card.append(row);
+    if (scope === "room" && coded === "console-lighting") card.append(buildConsoleLightsEditor(def, boardId));
     return card;
+  }
+
+  function buildConsoleLightsEditor(def, boardId) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Light positions";
+    const list = document.createElement("div");
+    details.append(summary, list);
+    let lights = def.consoleLights ?? [{ x: .5, y: .5, radiusX: .43, radiusY: .43, angle: 0, level: .9, pattern: "pulse" }];
+    const save = next => {
+      lights = next;
+      patchAnimation("room", boardId, def.id, { consoleLights: lights });
+    };
+    function render() {
+      list.replaceChildren();
+      lights.forEach((light, index) => {
+        const group = document.createElement("fieldset");
+        const heading = document.createElement("legend");
+        heading.textContent = `Light ${index + 1}`;
+        group.append(heading);
+        const change = patch => save(lights.map((item, pos) => pos === index ? { ...item, ...patch } : item));
+        function field(label, input) {
+          const row = document.createElement("label");
+          row.className = "anim-editor-field-label";
+          row.append(label, input);
+          group.append(row);
+        }
+        for (const [key, label, factor, min, max] of [
+          ["x", "X (%)", 100, 0, 100], ["y", "Y (%)", 100, 0, 100],
+          ["radiusX", "Horizontal radius (%)", 100, 1, 100], ["radiusY", "Vertical radius (%)", 100, 1, 100],
+          ["angle", "Angle (°)", 1, -180, 180], ["level", "Brightness (%)", 100, 0, 100],
+        ]) {
+          const input = document.createElement("input");
+          Object.assign(input, { type: "number", min, max, step: "any", value: Number(((light[key] ?? 0) * factor).toFixed(2)) });
+          input.addEventListener("change", () => {
+            if (input.value !== "" && input.reportValidity()) change({ [key]: input.valueAsNumber / factor });
+          });
+          field(label, input);
+        }
+        const color = document.createElement("input");
+        Object.assign(color, { type: "color", value: light.color || def.colorHex || "#ff982e" });
+        color.addEventListener("change", () => change({ color: color.value }));
+        field("Tint", color);
+        const pattern = document.createElement("select");
+        for (const [key, name] of [["steady", "Steady"], ["pulse", "Slow pulse"], ["screen", "Screen flicker"]]) pattern.add(new Option(name, key));
+        pattern.value = light.pattern;
+        pattern.addEventListener("change", () => change({ pattern: pattern.value }));
+        field("Motion", pattern);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove light";
+        remove.addEventListener("click", () => { save(lights.filter((_, pos) => pos !== index)); render(); });
+        group.append(remove);
+        list.append(group);
+      });
+      const add = document.createElement("button");
+      add.type = "button";
+      add.textContent = "Add light";
+      add.addEventListener("click", () => {
+        save([...lights, { x: .5, y: .5, radiusX: .12, radiusY: .12, angle: 0, level: .65, pattern: "pulse" }]);
+        render();
+      });
+      list.append(add);
+    }
+    render();
+    return details;
   }
 
   // -------- Source + Sound cards ----------------------------------

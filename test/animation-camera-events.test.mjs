@@ -7,7 +7,7 @@ import {
   cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
   makeEffectSequence, makeJumpAbortTransition,
   outsideBoost, powerFadeEnd, powerLevel,
-  presentationFor, presentationPowerLevel, retainsAnimation, sequenceAudio, shipFireStart,
+  presentationFor, presentationPowerLevel, retainsAnimation, sequenceAudio, shipAfterSparks, shipFireStart,
 } from "../src/app/lib/domain/effect-sequence.js";
 
 const zone = (id, x) => ({ id, polygon: [
@@ -646,6 +646,7 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     assert.equal(alert.soundAssetRef, originalJump.soundAssetRef);
     assert.equal(selfDestruct.soundAssetRef, originalDestruct.soundAssetRef);
     assert.equal(selfDestruct.cameraEvent.enabled, false);
+    assert.equal(board.insideFx.animations.find(item => item.id === "intruder-alert").sequence.flashGroupsFrom, selfDestruct.id);
     const sequence = makeEffectSequence(alert.sequence, alert.assetRef);
     assert.deepEqual(sequence.beaconRoomIds, board.roomCatalog.filter(room => /^R\d+$/.test(room.name)).map(room => room.id));
     assert.equal(sequence.beaconBeamWidth, 72);
@@ -659,6 +660,7 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     assert.equal(announcement.soundPhaseEndsAtEpochMs, undefined);
     const destruction = makeEffectSequence(selfDestruct.sequence, selfDestruct.assetRef);
     assert.equal(destruction.flashGroups.length, boardId.endsWith("a") ? 3 : 5);
+    assert.equal(destruction.warningBeaconAnimationId, alert.id);
     const flashes = destruction.flashGroups.flatMap(group => group.roomIds);
     assert.equal(new Set(flashes).size, flashes.length);
     assert.ok(destruction.detonations.every(detonation => Number.isInteger(detonation.wave)));
@@ -666,5 +668,25 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     const [destructAlarm, systemFailure] = sequenceAudio({ ...selfDestruct, startedAtEpochMs: 20000, effectSequence: destruction });
     assert.equal(destructAlarm.soundAssetRef, originalDestruct.soundAssetRef);
     assert.equal(systemFailure.soundAssetRef, "/resources/sounds/lockdown-facility-failure-de.mp3");
+  }
+});
+
+test("afterburn sparks keep appearing at irregular times on OG and Lockdown", () => {
+  for (const boardId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url)));
+    for (const destruction of board.insideFx.animations.filter(effect => effect.assetRef === "ship-breakup")) {
+      const sequence = makeEffectSequence(destruction.sequence, destruction.assetRef, () => .48);
+      const start = sequence.durationMs / 1000;
+      assert.deepEqual(shipAfterSparks(sequence, start - 1), []);
+      const events = new Map();
+      for (let age = start; age < start + 75; age += .05) {
+        for (const spark of shipAfterSparks(sequence, age)) events.set(spark.time, spark);
+      }
+      assert.ok(events.size >= 12);
+      assert.ok(new Set([...events.values()].map(spark => spark.roomId)).size >= 5);
+      assert.ok(Math.max(...events.keys()) > start + 65);
+      const times = [...events.keys()].sort((a, b) => a - b);
+      assert.ok(new Set(times.slice(1).map((time, index) => Math.round((time - times[index]) * 10))).size >= 5);
+    }
   }
 });

@@ -517,6 +517,10 @@
         roomAnimationType: animation.type,
         slimeInstanceId: animation.id,
         colorHex: animation.colorHex,
+        ...(effectType === "console-lighting" && {
+          consoleLights: ctx.state.roomFxByBoard?.[animation.boardId ?? ctx.state.boardId]?.animations
+            ?.find(definition => definition.id === animation.type)?.consoleLights,
+        }),
         // Phase 58-w3.8g: heat source-visibility option (default ON
         // when the instance predates the field).
         heatShowSource: animation.heatShowSource !== false,
@@ -796,6 +800,8 @@
     };
   }
 
+  const linkedBeaconSequences = new WeakMap();
+
   function drawInsideGlobalVisual(animation, age, fadeMul = 1) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
@@ -1056,6 +1062,9 @@
 
     // Region-anchored effects use the same mapped play area as the clip.
     const insideRegionMetrics = ctx.getInsideRegionMetrics(boardId);
+    const storedEffects = state.insideFxByBoard?.[boardId]?.animations ?? profile.animations;
+    const groupSourceId = codedEffectType === "intruder-alert" ? definition?.sequence?.flashGroupsFrom : null;
+    const groupSource = groupSourceId && storedEffects.find(item => item.id === groupSourceId && item.assetRef === "ship-breakup");
     ctx.drawEffectVisual(
       codedEffectType,
       timeline,
@@ -1067,8 +1076,24 @@
         abortFade: fadeMul,
         shipBoardId: boardId,
         effectSequence: animation.effectSequence,
+        intruderFlashGroups: groupSource?.sequence?.flashGroups,
       },
     );
+    const beaconId = animation.effectSequence?.warningBeaconAnimationId;
+    const beacons = beaconId && storedEffects.find(item => item.id === beaconId && item.assetRef === "warning-beacons");
+    if (beacons?.sequence && elapsed >= 0) {
+      let sequence = linkedBeaconSequences.get(beacons.sequence);
+      if (!sequence) {
+        sequence = window.TT_BEAMER_EFFECT_SEQUENCE.makeEffectSequence(beacons.sequence, "warning-beacons");
+        linkedBeaconSequences.set(beacons.sequence, sequence);
+      }
+      ctx.drawEffectVisual("warning-beacons", elapsed * ctx.clampOutsideSpeed(beacons.speed ?? 1),
+        ctx.clampOutsideIntensity(beacons.intensity ?? 1), null, insideRegionMetrics, {
+          ...buildScopedCodedEffectOptions(beacons, null, { fadeMul }),
+          shipBoardId: boardId,
+          effectSequence: sequence,
+        });
+    }
   }
 
   // Phase 58 Wave 3.7s (2026-06-06): not-started-yet paint gate. The

@@ -10455,7 +10455,7 @@
           "soundAssetRef": "none",
           "icon": "play",
           "backgroundSoundAssetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
-          "backgroundSoundVolume": 0.095
+          "backgroundSoundVolume": 0.04
         }
       ],
       "intensity": 0.9,
@@ -10556,7 +10556,10 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
-          "icon": null
+          "icon": null,
+          "sequence": {
+            "flashGroupsFrom": "facility-self-destruct"
+          }
         },
         {
           "id": "power-outage",
@@ -10939,7 +10942,10 @@
             "breakupVoice": "/resources/sounds/lockdown-facility-failure-de.mp3",
             "breakupVoiceWindowMs": 14500,
             "breakupMixMs": 6800,
-            "voiceVolume": 0.97
+            "voiceVolume": 0.97,
+            "afterSparkIntervalMs": 4800,
+            "afterSparkIntensity": 0.68,
+            "warningBeaconAnimationId": "alert-procedure"
           }
         }
       ],
@@ -11355,6 +11361,134 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "soundLoop": false
+        },
+        {
+          "id": "alert-room-consoles",
+          "name": "Alert Room · Consoles",
+          "assetType": "coded",
+          "assetRef": "console-lighting",
+          "defaultRoomIds": [
+            "room-25"
+          ],
+          "colorHex": "#ff9b2b",
+          "intensity": 0.9,
+          "opacity": 0.84,
+          "speed": 0.72,
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "consoleLights": [
+            {
+              "x": 0.511,
+              "y": 0.499,
+              "radiusX": 0.124,
+              "radiusY": 0.121,
+              "angle": 0,
+              "level": 0.98,
+              "color": "#ffb426",
+              "pattern": "pulse"
+            },
+            {
+              "x": 0.407,
+              "y": 0.569,
+              "radiusX": 0.114,
+              "radiusY": 0.044,
+              "angle": 25,
+              "level": 0.89,
+              "color": "#ff461c",
+              "pattern": "screen"
+            },
+            {
+              "x": 0.431,
+              "y": 0.627,
+              "radiusX": 0.058,
+              "radiusY": 0.04,
+              "angle": -60,
+              "level": 0.69,
+              "color": "#ff461c",
+              "pattern": "screen"
+            },
+            {
+              "x": 0.42,
+              "y": 0.287,
+              "radiusX": 0.034,
+              "radiusY": 0.014,
+              "angle": 73,
+              "level": 0.63,
+              "color": "#ffd5a1",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.602,
+              "y": 0.287,
+              "radiusX": 0.034,
+              "radiusY": 0.014,
+              "angle": -73,
+              "level": 0.63,
+              "color": "#ffd5a1",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.217,
+              "y": 0.463,
+              "radiusX": 0.036,
+              "radiusY": 0.009,
+              "angle": 1,
+              "level": 0.57,
+              "color": "#ffd5a1",
+              "pattern": "pulse"
+            },
+            {
+              "x": 0.8,
+              "y": 0.463,
+              "radiusX": 0.035,
+              "radiusY": 0.009,
+              "angle": 0,
+              "level": 0.55,
+              "color": "#ffd5a1",
+              "pattern": "pulse"
+            },
+            {
+              "x": 0.422,
+              "y": 0.719,
+              "radiusX": 0.035,
+              "radiusY": 0.014,
+              "angle": -72,
+              "level": 0.58,
+              "color": "#ffd5a1",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.602,
+              "y": 0.719,
+              "radiusX": 0.035,
+              "radiusY": 0.014,
+              "angle": 72,
+              "level": 0.58,
+              "color": "#ffd5a1",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.142,
+              "y": 0.314,
+              "radiusX": 0.087,
+              "radiusY": 0.038,
+              "angle": -27,
+              "level": 0.33,
+              "color": "#ff321d",
+              "pattern": "pulse"
+            },
+            {
+              "x": 0.868,
+              "y": 0.311,
+              "radiusX": 0.09,
+              "radiusY": 0.042,
+              "angle": 41,
+              "level": 0.37,
+              "color": "#ff321d",
+              "pattern": "pulse"
+            }
+          ]
         }
       ]
     },
@@ -11714,10 +11848,6 @@
         {
           "assetRef": "/resources/sounds/ambience/lockdown-ventilation-ducts.ogg",
           "volume": 0.205
-        },
-        {
-          "assetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
-          "volume": 0.038
         }
       ],
       "maxVolume": 0.63,

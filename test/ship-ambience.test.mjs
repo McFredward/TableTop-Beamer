@@ -44,14 +44,15 @@ test("Lockdown has its own indoor ambience and raises the wind when the sandstor
   for (const boardId of ["nemesis-lockdown-a", "nemesis-lockdown-b"]) {
     const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
     const config = boardShipAmbience(board);
-    assert.equal(config.layers.length, 3);
+    assert.equal(config.layers.length, 2);
     assert.ok(config.layers.every(layer => layer.assetRef.includes("/lockdown-")));
     const at = 10000;
     const layers = (...animations) => new Map(shipAmbienceScene(config, boardId, animations, at, null).mix.layers);
     const running = { boardId, type: "outside-sandstorm", outsideEffect: true, scope: "global", hold: true, startedAtEpochMs: at };
-    assert.ok(layers(running).get(storm) > layers().get(storm));
+    assert.equal(layers().has(storm), false);
+    assert.ok(layers(running).get(storm) > 0);
     assert.ok(layers(running).get(storm) < layers(running).get("/resources/sounds/ambience/lockdown-ventilation-ducts.ogg"));
-    assert.equal(layers({ ...running, fadeOutStartedAtEpochMs: at }).get(storm), layers().get(storm));
+    assert.equal(layers({ ...running, fadeOutStartedAtEpochMs: at }).has(storm), false);
   }
 });
 

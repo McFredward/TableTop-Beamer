@@ -1678,6 +1678,25 @@
     drawLightPool(c, x, y, width * .68, height * .67, color, brightness * (idle * locked + .4 * settle));
   }
 
+  const defaultConsoleLights = [{ x: .5, y: .5, radiusX: .43, radiusY: .43, pattern: "pulse", level: .9 }];
+
+  function drawConsoleLighting(c, age, left, top, width, height, color, brightness, lights = defaultConsoleLights) {
+    c.save();
+    c.translate(left, top);
+    c.scale(width, height);
+    lights.forEach((light, index) => {
+      const time = age + index * .91;
+      const pulse = light.pattern === "screen" ? .64 + .19 * Math.sin(time * 10.1) ** 4 + .16 * Math.sin(time * 3.9) ** 6
+        : light.pattern === "steady" ? 1 : .73 + .24 * Math.cos(time * 2.4);
+      c.save();
+      c.translate(light.x, light.y);
+      c.rotate((light.angle ?? 0) * Math.PI / 180);
+      drawLightPool(c, 0, 0, light.radiusX, light.radiusY, light.color || color, brightness * light.level * pulse);
+      c.restore();
+    });
+    c.restore();
+  }
+
   const beaconSprites = new Map();
 
   function warningBeaconSprite(color, beamWidth) {
@@ -1967,21 +1986,52 @@
     const groups = [];
     for (const { roomIds } of settings) {
       const path = new Path2D();
-      const group = { path, startsAt: Infinity };
+      const group = { path, startsAt: cues ? Infinity : 0 };
       for (const id of roomIds) {
         const room = byId.get(id);
         if (!room || byRoom.has(id)) continue;
         byRoom.set(id, group);
         ctx.appendPolygonPath(room.polygon, true, path);
-        group.startsAt = Math.min(group.startsAt, roomBurns.get(id)?.fireAt ?? Infinity);
+        group.startsAt = Math.min(group.startsAt, roomBurns?.get(id)?.fireAt ?? Infinity);
       }
       groups.push(group);
     }
-    for (const cue of cues) {
+    for (const cue of cues ?? []) {
       const group = byRoom.get(cue.room?.id);
       if (group) group.startsAt = Math.min(group.startsAt, cue.time);
     }
     return { byRoom, groups };
+  }
+
+  function drawIntruderAlertGroups(c, groups, age, brightness) {
+    c.save();
+    c.fillStyle = "#ff2d2d";
+    groups.forEach((group, index) => {
+      if (age < group.startsAt) return;
+      const onset = smoothRange(age, group.startsAt, group.startsAt + .35);
+      c.globalAlpha = brightness * onset * intruderPulse(age + index * .267);
+      c.fill(group.path);
+    });
+    c.restore();
+  }
+
+  let standaloneIntruderGroups;
+
+  function getStandaloneIntruderGroups(boardId, settings, canvas) {
+    const tick = Math.floor(performance.now() / 250);
+    if (standaloneIntruderGroups?.boardId === boardId && standaloneIntruderGroups.settings === settings &&
+        standaloneIntruderGroups.tick === tick && standaloneIntruderGroups.width === canvas.width &&
+        standaloneIntruderGroups.height === canvas.height) return standaloneIntruderGroups.groups;
+    const ids = new Set(settings.flatMap(group => group?.roomIds ?? []));
+    const byId = new Map();
+    for (const room of ctx.getBoard(boardId)?.rooms ?? []) {
+      if (!ids.has(room.id)) continue;
+      const metrics = ctx.getRoomRenderMetrics(room, boardId);
+      if (metrics.polygon.length >= 3) byId.set(room.id, metrics);
+    }
+    const { groups } = getShipFlashGroups(settings.filter(group => Array.isArray(group?.roomIds)), byId);
+    standaloneIntruderGroups = { boardId, settings, tick, width: canvas.width, height: canvas.height, groups };
+    return groups;
   }
 
   function getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height) {
@@ -1992,7 +2042,7 @@
     const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
     const aftermathIds = sequence?.aftermathRoomIds ?? [];
     const sparkBursts = sequence?.sparkBursts ?? [];
-    const sparkIds = new Set(sparkBursts.map(burst => burst.roomId));
+    const sparkIds = new Set([...sparkBursts.map(burst => burst.roomId), ...(sequence?.afterSparkRoomIds ?? [])]);
     const flashGroups = boardId && sequence?.flashGroups?.length ? sequence.flashGroups : null;
     const flashRooms = new Set(flashGroups?.flatMap(group => group.roomIds));
     const isTarget = room => sequence ? sequence.explosionRoomIds.includes(room.id) : /^\d{3}$/.test(room.name);
@@ -2011,7 +2061,7 @@
         roomBurns.set(room.id, { room, fireAt: fx.shipFireStart(sequence, room.id) });
       }
     }
-    shipScene = { sequence, tick, boardId, x, y, width, height, cues, roomBurns,
+    shipScene = { sequence, tick, boardId, x, y, width, height, cues, roomBurns, byId,
       flash: flashGroups && getShipFlashGroups(flashGroups, byId, cues, roomBurns),
       sparks: sparkBursts.map(burst => ({ ...burst, room: byId.get(burst.roomId) })),
       aftermath: aftermathIds.map(id => roomBurns.get(id)).filter(Boolean) };
@@ -2056,13 +2106,7 @@
     if (age < Math.min(detonations[0].time, sequence?.sparkBursts?.[0]?.time ?? Infinity)) return;
     const scene = getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height);
     if (scene.flash && sequence?.intruderAlertIntensity > 0) {
-      const pulse = baseAlpha * sequence.intruderAlertIntensity * intruderPulse(age);
-      c.fillStyle = "#ff2d2d";
-      for (const group of scene.flash.groups) {
-        if (age < group.startsAt) continue;
-        c.globalAlpha = pulse * smoothRange(age, group.startsAt, group.startsAt + .35);
-        c.fill(group.path);
-      }
+      drawIntruderAlertGroups(c, scene.flash.groups, age, baseAlpha * sequence.intruderAlertIntensity);
     }
     const afterLastWave = sequence && age >= sequence.durationMs / 1000 && scene.aftermath.length;
     const visibleFires = afterLastWave ? scene.aftermath : scene.roomBurns.values();
@@ -2089,6 +2133,10 @@
       if (scene.flash) c.restore();
     }
     if (sequence?.sparkIntensity > 0) drawLocalSparks(c, scene.sparks, age, baseAlpha, density, sequence.sparkIntensity);
+    if (sequence?.afterSparkIntensity > 0) {
+      const afterSparks = fx.shipAfterSparks(sequence, age).map(burst => ({ ...burst, room: scene.byId.get(burst.roomId) }));
+      drawLocalSparks(c, afterSparks, age, baseAlpha, density, sequence.afterSparkIntensity);
+    }
   }
 
   const hyperspaceSurfaces = new WeakMap();
@@ -2405,6 +2453,12 @@
     const roomMinX = roomMetrics?.minX ?? roomX - roomWidth / 2;
     const roomMinY = roomMetrics?.minY ?? roomY - roomHeight / 2;
     const visualCaps = ctx.getRuntimeVisualCaps();
+    if (type === "console-lighting") {
+      const color = /^#[0-9a-f]{6}$/i.test(options.colorHex) ? options.colorHex : "#ff982e";
+      drawConsoleLighting(c, age, roomMinX, roomMinY, roomWidth, roomHeight, color,
+        saturate(intensity * (options.opacity ?? 1)), options.consoleLights);
+      return;
+    }
     if (type === "mechanical-docking" || type === "warning-beacons") {
       const brightness = saturate(intensity * (options.opacity ?? 1));
       if (!brightness || roomWidth <= 0 || roomHeight <= 0) return;
@@ -2524,6 +2578,11 @@
     }
 
     if (type === "intruder-alert") {
+      if (options.shipBoardId && options.intruderFlashGroups?.length) {
+        const groups = getStandaloneIntruderGroups(options.shipBoardId, options.intruderFlashGroups, canvas);
+        drawIntruderAlertGroups(c, groups, age, c.globalAlpha * intensity * (options.opacity ?? 1));
+        return;
+      }
       c.fillStyle = `rgba(255, 45, 45, ${intruderPulse(age) * intensity * (options.opacity ?? 1)})`;
       c.fillRect(0, 0, w, h);
       return;

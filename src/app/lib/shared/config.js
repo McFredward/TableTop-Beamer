@@ -141,6 +141,7 @@
     "outside-space",
     "rotating-siren",
     "mechanical-docking",
+    "console-lighting",
     "warning-beacons",
     "ship-breakup",
     "hyperspace-jump",

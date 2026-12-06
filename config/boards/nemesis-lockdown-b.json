@@ -4333,6 +4333,183 @@
           "spawnShape": "custom",
           "templateSource": null
         }
+      },
+      {
+        "id": "mine-light-1",
+        "name": "Mine light 1",
+        "polygon": [
+          [
+            0.30958,
+            0.345554889
+          ],
+          [
+            0.308883332,
+            0.349454109
+          ],
+          [
+            0.30698,
+            0.352308536
+          ],
+          [
+            0.30438,
+            0.353353329
+          ],
+          [
+            0.30178,
+            0.352308536
+          ],
+          [
+            0.299876668,
+            0.349454109
+          ],
+          [
+            0.29918,
+            0.345554889
+          ],
+          [
+            0.299876668,
+            0.341655669
+          ],
+          [
+            0.30178,
+            0.338801242
+          ],
+          [
+            0.30438,
+            0.337756449
+          ],
+          [
+            0.30698,
+            0.338801242
+          ],
+          [
+            0.308883332,
+            0.341655669
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "mine-light-2",
+        "name": "Mine light 2",
+        "polygon": [
+          [
+            0.380872,
+            0.258680264
+          ],
+          [
+            0.380175332,
+            0.262579484
+          ],
+          [
+            0.378272,
+            0.265433911
+          ],
+          [
+            0.375672,
+            0.266478704
+          ],
+          [
+            0.373072,
+            0.265433911
+          ],
+          [
+            0.371168668,
+            0.262579484
+          ],
+          [
+            0.370472,
+            0.258680264
+          ],
+          [
+            0.371168668,
+            0.254781044
+          ],
+          [
+            0.373072,
+            0.251926617
+          ],
+          [
+            0.375672,
+            0.250881824
+          ],
+          [
+            0.378272,
+            0.251926617
+          ],
+          [
+            0.380175332,
+            0.254781044
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "mine-light-3",
+        "name": "Mine light 3",
+        "polygon": [
+          [
+            0.494276,
+            0.228680264
+          ],
+          [
+            0.493579332,
+            0.232579484
+          ],
+          [
+            0.491676,
+            0.235433911
+          ],
+          [
+            0.489076,
+            0.236478704
+          ],
+          [
+            0.486476,
+            0.235433911
+          ],
+          [
+            0.484572668,
+            0.232579484
+          ],
+          [
+            0.483876,
+            0.228680264
+          ],
+          [
+            0.484572668,
+            0.224781044
+          ],
+          [
+            0.486476,
+            0.221926617
+          ],
+          [
+            0.489076,
+            0.220881824
+          ],
+          [
+            0.491676,
+            0.221926617
+          ],
+          [
+            0.493579332,
+            0.224781044
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
       }
     ],
     "roomClusters": [
@@ -7509,7 +7686,7 @@
           "soundAssetRef": "none",
           "icon": null,
           "backgroundSoundAssetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
-          "backgroundSoundVolume": 0.095
+          "backgroundSoundVolume": 0.04
         }
       ],
       "intensity": 0.9,
@@ -7610,7 +7787,10 @@
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
-          "icon": null
+          "icon": null,
+          "sequence": {
+            "flashGroupsFrom": "facility-self-destruct"
+          }
         },
         {
           "id": "power-outage",
@@ -7998,7 +8178,10 @@
             "breakupVoice": "/resources/sounds/lockdown-facility-failure-de.mp3",
             "breakupVoiceWindowMs": 14500,
             "breakupMixMs": 6800,
-            "voiceVolume": 0.97
+            "voiceVolume": 0.97,
+            "afterSparkIntervalMs": 4800,
+            "afterSparkIntensity": 0.68,
+            "warningBeaconAnimationId": "alert-procedure"
           }
         }
       ],
@@ -8414,6 +8597,152 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "soundLoop": false
+        },
+        {
+          "id": "alert-room-consoles",
+          "name": "Alert Room · Consoles",
+          "assetType": "coded",
+          "assetRef": "console-lighting",
+          "defaultRoomIds": [
+            "room-21"
+          ],
+          "colorHex": "#ff9b2b",
+          "intensity": 0.9,
+          "opacity": 0.84,
+          "speed": 0.72,
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "consoleLights": [
+            {
+              "x": 0.505,
+              "y": 0.504,
+              "radiusX": 0.12,
+              "radiusY": 0.127,
+              "angle": 0,
+              "level": 0.98,
+              "color": "#ffb426",
+              "pattern": "pulse"
+            },
+            {
+              "x": 0.57,
+              "y": 0.399,
+              "radiusX": 0.1,
+              "radiusY": 0.047,
+              "angle": 65,
+              "level": 0.89,
+              "color": "#ff461c",
+              "pattern": "screen"
+            },
+            {
+              "x": 0.62,
+              "y": 0.431,
+              "radiusX": 0.073,
+              "radiusY": 0.031,
+              "angle": -50,
+              "level": 0.71,
+              "color": "#ff461c",
+              "pattern": "screen"
+            },
+            {
+              "x": 0.32,
+              "y": 0.421,
+              "radiusX": 0.058,
+              "radiusY": 0.014,
+              "angle": 15,
+              "level": 0.58,
+              "color": "#ffd5a1",
+              "pattern": "pulse"
+            },
+            {
+              "x": 0.322,
+              "y": 0.594,
+              "radiusX": 0.057,
+              "radiusY": 0.014,
+              "angle": -17,
+              "level": 0.58,
+              "color": "#ffd5a1",
+              "pattern": "pulse"
+            },
+            {
+              "x": 0.725,
+              "y": 0.418,
+              "radiusX": 0.041,
+              "radiusY": 0.013,
+              "angle": -14,
+              "level": 0.64,
+              "color": "#ffd5a1",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.725,
+              "y": 0.595,
+              "radiusX": 0.041,
+              "radiusY": 0.013,
+              "angle": 16,
+              "level": 0.59,
+              "color": "#ffd5a1",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.465,
+              "y": 0.198,
+              "radiusX": 0.029,
+              "radiusY": 0.012,
+              "angle": 88,
+              "level": 0.58,
+              "color": "#ffd5a1",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.552,
+              "y": 0.811,
+              "radiusX": 0.029,
+              "radiusY": 0.012,
+              "angle": 89,
+              "level": 0.54,
+              "color": "#ffd5a1",
+              "pattern": "steady"
+            },
+            {
+              "x": 0.161,
+              "y": 0.426,
+              "radiusX": 0.046,
+              "radiusY": 0.128,
+              "angle": 3,
+              "level": 0.4,
+              "color": "#ff321d",
+              "pattern": "pulse"
+            },
+            {
+              "x": 0.831,
+              "y": 0.3,
+              "radiusX": 0.043,
+              "radiusY": 0.144,
+              "angle": -30,
+              "level": 0.39,
+              "color": "#ff321d",
+              "pattern": "pulse"
+            }
+          ]
+        },
+        {
+          "id": "mine-lamps",
+          "name": "Mars · Mine Lights",
+          "assetType": "coded",
+          "assetRef": "console-lighting",
+          "defaultRoomIds": [
+            "mine-light-1",
+            "mine-light-2",
+            "mine-light-3"
+          ],
+          "colorHex": "#ff9b2b",
+          "intensity": 0.9,
+          "opacity": 0.84,
+          "speed": 0.72,
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650
         }
       ]
     },
@@ -8745,10 +9074,6 @@
         {
           "assetRef": "/resources/sounds/ambience/lockdown-ventilation-ducts.ogg",
           "volume": 0.205
-        },
-        {
-          "assetRef": "/resources/sounds/ambience/lockdown-mars-dust.ogg",
-          "volume": 0.038
         }
       ],
       "maxVolume": 0.63,

@@ -8038,7 +8038,9 @@
             ],
             "crackSound": "/resources/sounds/nemesis-explosion-crack.mp3",
             "crackCount": 6,
-            "crackVolume": 0.87
+            "crackVolume": 0.87,
+            "afterSparkIntervalMs": 5300,
+            "afterSparkIntensity": 0.68
           },
           "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
           "backgroundSoundVolume": 0.17
@@ -8224,7 +8226,9 @@
               "voice": "/resources/sounds/nemesis-jump-abort-voice-de.mp3",
               "voiceWindowMs": 13500,
               "continueWithBreakupVoice": false
-            }
+            },
+            "afterSparkIntervalMs": 5300,
+            "afterSparkIntensity": 0.68
           },
           "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
           "backgroundSoundVolume": 0.17

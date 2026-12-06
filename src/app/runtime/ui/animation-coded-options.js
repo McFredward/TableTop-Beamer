@@ -134,7 +134,7 @@
     return {
       coded,
       isSolidColor: coded === "solid-color",
-      isColoredLight: coded === "mechanical-docking" || coded === "warning-beacons",
+      isColoredLight: ["mechanical-docking", "warning-beacons", "console-lighting"].includes(coded),
       isHeat: coded === "heat",
       // resolveRoomCodedEffectType maps the legacy "city-workers-lit"
       // alias to "city-workers", but un-normalized callers can still
@@ -167,7 +167,7 @@
     }
 
     if (isSolidColor || isColoredLight || isHeat || isCityWorkers) {
-      const defaultLightColor = coded === "mechanical-docking" ? "#79caff" : "#ff382d";
+      const defaultLightColor = coded === "mechanical-docking" ? "#79caff" : coded === "console-lighting" ? "#ff982e" : "#ff382d";
       rows.push(makeColorRow(io, {
         key: "colorHex",
         // city-workers: explicit German label (tints the carried

@@ -116,7 +116,8 @@
   }
   function normalizeCodedEffectFields(definition, rawAssetRef = "") {
     const ref = String(rawAssetRef || "").trim().toLowerCase();
-    const defaultColor = ref === "mechanical-docking" ? "#79caff" : ref === "warning-beacons" ? "#ff382d" : "#ff0000";
+    const defaultColor = ref === "mechanical-docking" ? "#79caff" : ref === "warning-beacons" ? "#ff382d"
+      : ref === "console-lighting" ? "#ff982e" : "#ff0000";
     return {
       colorHex: typeof definition?.colorHex === "string" && /^#[0-9a-f]{6}$/i.test(definition.colorHex)
         ? definition.colorHex
@@ -680,6 +681,15 @@
       ...cameraEventFields(definition),
       ...(Array.isArray(definition?.defaultRoomIds) && {
         defaultRoomIds: [...new Set(definition.defaultRoomIds.filter(id => typeof id === "string"))].slice(0, 64),
+      }),
+      ...(assetRef === "console-lighting" && Array.isArray(definition?.consoleLights) && {
+        consoleLights: definition.consoleLights.filter(light => light && typeof light === "object").map(light => ({
+          x: clamp(light.x, 0, 1, .5), y: clamp(light.y, 0, 1, .5),
+          radiusX: clamp(light.radiusX, .01, 1, .12), radiusY: clamp(light.radiusY, .01, 1, .12),
+          angle: clamp(light.angle, -180, 180, 0), level: clamp(light.level, 0, 1, .65),
+          color: /^#[0-9a-f]{6}$/i.test(light.color) ? light.color : "",
+          pattern: ["steady", "pulse", "screen"].includes(light.pattern) ? light.pattern : "pulse",
+        })),
       }),
       // Per-definition sound selector. Default = none.
       soundAssetRef: normalizeSoundAssetRef(definition?.soundAssetRef),

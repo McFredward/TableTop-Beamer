@@ -296,6 +296,7 @@
         effectSequence: sequence,
         ...(isBeaconSequence && { shipBoardId: getEditorBoardId() }),
         colorHex: current.colorHex,
+        consoleLights: current.consoleLights,
         outsideMode: current.mode,
         outsideDirection: current.direction,
         outsideSpeed: speed,

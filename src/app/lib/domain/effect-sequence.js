@@ -124,6 +124,23 @@ function sparkBursts(settings, seed, durationMs) {
   });
 }
 
+export function shipAfterSparks(sequence, age) {
+  const { afterSparkRoomIds, afterSparkIntervalMs, seed } = sequence;
+  const end = sequence.durationMs / 1000;
+  if (!afterSparkRoomIds?.length || !afterSparkIntervalMs || age < end) return [];
+  const interval = afterSparkIntervalMs / 1000;
+  const current = Math.floor((age - end) / interval);
+  return [current - 1, current].flatMap(index => {
+    if (index < 0) return [];
+    const time = end + interval * (index + .18 + .67 * hashUnit(seed, `after-spark-time/${index}`));
+    const duration = .27 + .34 * hashUnit(seed, `after-spark-duration/${index}`);
+    if (age < time || age >= time + duration) return [];
+    const room = hashUnit(seed, `after-spark-room/${index}`);
+    return [{ time, duration, roomId: afterSparkRoomIds[Math.floor(room * afterSparkRoomIds.length)],
+      seed: hashUnit(seed, `after-spark-draw/${index}`) * 1000 }];
+  });
+}
+
 export function makeEffectSequence(settings, asset, random = Math.random) {
   if (!settings || typeof settings !== "object") return null;
   const presentation = presentationSettings(settings, Math.floor(random() * 4294967296));
@@ -200,12 +217,17 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
     }
 
     const breakupVoiceWindowMs = bounded(settings.breakupVoiceWindowMs, 800, 20000, 6400);
+    const afterSparkIntervalMs = settings.afterSparkIntervalMs > 0 ? bounded(settings.afterSparkIntervalMs, 800, 30000, 0) : 0;
+    const sparkLocations = [...new Set([...ids(settings.sparkRoomIds), ...ids(settings.sparkCorridorIds)])];
     return {
       kind: asset, durationMs, detonations,
       ...presentation,
       sparkBursts: sparkBursts(settings, presentation.seed, durationMs),
       sparkIntensity: gain(settings.sparkIntensity, .8),
+      ...(afterSparkIntervalMs && { afterSparkIntervalMs, afterSparkIntensity: gain(settings.afterSparkIntensity, .63),
+        afterSparkRoomIds: sparkLocations.length ? sparkLocations : ids(settings.aftermathRoomIds) }),
       ...(flashGroups.length && { flashGroups, intruderAlertIntensity: gain(settings.intruderAlertIntensity, 0) }),
+      warningBeaconAnimationId: ids([settings.warningBeaconAnimationId])[0],
       crackSound,
       crackVolume: gain(settings.crackVolume, .8),
       explosionRoomIds: ids(settings.explosionRoomIds),
@@ -492,4 +514,5 @@ export function sequenceAudio(animation) {
 if (typeof window !== "undefined") window.TT_BEAMER_EFFECT_SEQUENCE = {
   makeEffectSequence, presentationFor, powerLevel, powerFadeEnd, retainsAnimation, cruisePulses, outsideBoost,
   detonationStyles, hyperspaceLightLevel, shipFireStart, jumpAbortFrame, jumpVisualFade, presentationPowerLevel,
+  shipAfterSparks,
 };
