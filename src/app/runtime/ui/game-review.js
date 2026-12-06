@@ -5,10 +5,13 @@ import { createAnimationCameraBindings } from "../vision/animation-camera-bindin
 import { checkCameraReading, createCameraTrackReader, filterCameraObjects, readBoardObjects,
   registerCameraBoard } from "../vision/camera-board-readings.js";
 import { createGameDetectionOverlay } from "./game-detection-overlay.js";
+import { createProjectionObjectFinder } from "../vision/projection-object-vision.js";
+import { projectionObjectBounds } from "../../lib/domain/projection-objects.js";
 
 const classLabels = {
   alien: "Aliens", character: "Player figures", corpse: "Corpse miniatures", dice: "Dice", door: "Doors", fire: "Fire",
   hand: "Hands", malfunction: "Malfunction", noise: "Noise", round: "Round counter",
+  "movable-object": "Movable objects",
   "self-destruct": "Self-destruct counter", "track-marker": "Track markers",
   "xeno-corpse": "Xeno corpse tokens",
 };
@@ -109,6 +112,7 @@ export function createGameReview() {
 
   function reset(visible) {
     panel.hidden = !visible;
+    setup?.artworkFinder?.delete();
     setup = null;
     tracks.textContent = "";
     effects.textContent = "";
@@ -135,6 +139,7 @@ export function createGameReview() {
     const board = catalog.boards.find(candidate => candidate.boardId === id);
     const { cv, geometry, registration, reference, width, height } = await registerCameraBoard(board, frame, signal);
     const layout = makeGameLayout(board, registration, frame.width, frame.height);
+    setup?.artworkFinder?.delete();
     setup = {
       cv, geometry, registration, width, height, id, generation,
       beads: createCameraTrackReader(board, layout, cv, registration, reference, frame),
@@ -142,6 +147,7 @@ export function createGameReview() {
       fire: createFireTracker(), fireEffect: layout.effects.fire,
       bindings: createAnimationCameraBindings(board, registration, frame.width, frame.height),
       objectBindings: board.roomCatalog.flatMap(room => room.meta?.projectionObject?.camera ?? []),
+      artworkRooms: board.roomCatalog.filter(room => room.meta?.projectionObject?.camera?.artwork),
       overlays: new Map(),
       knownClasses: new Set(),
       checkedModels: new Map(),
@@ -190,6 +196,7 @@ export function createGameReview() {
       setup.knownClasses.add("self-destruct");
     }
     if (setup.fireEffect && setup.geometry) setup.knownClasses.add("fire");
+    if (setup.artworkRooms.length) setup.knownClasses.add("movable-object");
     updateRows(boxTypes, [...setup.knownClasses].sort(), kind => {
       const input = document.createElement("input");
       input.type = "checkbox";
@@ -204,7 +211,7 @@ export function createGameReview() {
 
   async function readModels(generation, signal) {
     const current = setup;
-    const ids = new Set([...current.bindings.modelIds, ...current.objectBindings.map(binding => binding.modelId)]);
+    const ids = new Set([...current.bindings.modelIds, ...current.objectBindings.flatMap(binding => binding.modelId || [])]);
     const modelIds = ids.size ? [...ids] : [undefined];
     return Promise.all(modelIds.map(async modelId => {
       if (!current.overlays.has(modelId)) current.overlays.set(modelId, createGameDetectionOverlay());
@@ -221,13 +228,42 @@ export function createGameReview() {
     }));
   }
 
+  async function readArtwork(frame, id, signal) {
+    const current = setup;
+    if (!current.artworkRooms.length) return [];
+    const response = await fetch("/api/camera/projection-objects?" + new URLSearchParams({ frameId: id }), {
+      cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(1300)]),
+    }).catch(() => null);
+    if (response?.ok && response.status === 200) return response.json();
+    signal.throwIfAborted();
+    if (!current.artworkFinder) {
+      const finder = await createProjectionObjectFinder(current.cv, current.artworkRooms, signal);
+      if (setup !== current || signal.aborted) {
+        finder.delete();
+        return [];
+      }
+      current.artworkFinder = finder;
+    }
+    const now = performance.now();
+    current.artworkDetections ??= new Map();
+    if (now - (current.artworkScanAt ?? -Infinity) >= 600) {
+      for (const { roomId, cameraCorners } of current.artworkFinder.read(frame)) {
+        current.artworkDetections.set(roomId, { roomId, corners: cameraCorners, time: now });
+      }
+      current.artworkScanAt = now;
+    }
+    return [...current.artworkDetections.values()].filter(item => now - item.time < 1800)
+      .map(item => ({ ...item, held: now - item.time > 600 }));
+  }
+
   async function observe(bitmap, id, signal) {
     const frame = readBitmap(bitmap, true);
     const [, generation] = id.split("-");
     const boardId = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.getCurrentBoardId();
     if (!setup || generation !== setup.generation || frame.width !== setup.width || frame.height !== setup.height ||
         (boardId && boardId !== setup.id)) await register(frame, generation, signal);
-    const readings = await readModels(generation, signal);
+    const [readings, artwork] = await Promise.all([readModels(generation, signal),
+      readArtwork(frame, id, signal).catch(() => [])]);
     signal.throwIfAborted();
     const view = {
       objects: readings.flatMap(reading => reading.overlay.objects),
@@ -270,7 +306,14 @@ export function createGameReview() {
       .filter(item => item.kind !== "track-marker" || !setup.beads.slots.length)
       .map(({ kind, confidence, box, contours }) => ({ kind, box, label: `${kind} ${Math.round(confidence * 100)}%`,
         color: "#7be4b5", contours }));
-    const boxes = [...markerBoxes, ...fireBoxes, ...modelBoxes];
+    const objectBoxes = artwork.flatMap(({ roomId, corners, held }) => {
+      const room = setup.artworkRooms.find(item => item.id === roomId);
+      if (!room || !corners?.length) return [];
+      const { left, top, right, bottom } = projectionObjectBounds(corners);
+      return [{ kind: "movable-object", label: room.name, color: "#b2a1ff", held,
+        box: [left, top, right - left, bottom - top] }];
+    });
+    const boxes = [...markerBoxes, ...fireBoxes, ...modelBoxes, ...objectBoxes];
     return boxes.filter(box => !hiddenKinds.has(box.kind));
   }
 

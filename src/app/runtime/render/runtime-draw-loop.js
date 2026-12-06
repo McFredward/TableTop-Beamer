@@ -1130,10 +1130,23 @@
     if (objectCanvas.width !== width) objectCanvas.width = width;
     if (objectCanvas.height !== height) objectCanvas.height = height;
     paintedObjects = true;
-    const objects = window.TT_BEAMER_PROJECTION_OBJECTS;
-    const polygon = (output ? objects?.getPolygon(boardId, room) : objects?.getDashboardPolygon(boardId, room)) ?? room.polygon;
-    const pixels = polygon.map(([u, v]) => [x + u * boardWidth, y + v * boardHeight]);
-    return { context: objectCanvas.getContext("2d"), metrics: ctx.getRoomRenderMetrics(room, boardId, pixels), pixels };
+    const shape = window.TT_BEAMER_PROJECTION_OBJECTS?.getGeometry(boardId, room, output);
+    const toPixels = ([u, v]) => [x + u * boardWidth, y + v * boardHeight];
+    const pixels = (shape?.polygon ?? room.polygon).map(toPixels);
+    const context = objectCanvas.getContext("2d");
+    if (!shape?.corners) return { context, metrics: ctx.getRoomRenderMetrics(room, boardId, pixels), pixels };
+    const corners = shape.corners.map(toPixels);
+    const [topLeft, topRight, bottomRight, bottomLeft] = corners;
+    const direction = axis => (topRight[axis] - topLeft[axis]) + (bottomRight[axis] - bottomLeft[axis]);
+    const angle = Math.atan2(direction(1), direction(0));
+    const [cx, cy] = [0, 1].map(axis => corners.reduce((sum, point) => sum + point[axis], 0) / 4);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const local = pixels.map(([u, v]) => {
+      const dx = u - cx, dy = v - cy;
+      return [cx + dx * cos + dy * sin, cy - dx * sin + dy * cos];
+    });
+    return { context, metrics: ctx.getRoomRenderMetrics(room, boardId, local), pixels,
+      orient() { context.translate(cx, cy); context.rotate(angle); context.translate(-cx, -cy); } };
   }
 
   function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0) {
@@ -1176,6 +1189,7 @@
           if (!clipped) {
             continue;
           }
+          target.orient?.();
           const memberConcurrencyKey = `${animation.boardId ?? ""}::${room.id ?? ""}`;
           const memberConcurrency = state.runtimePerf.roomConcurrencyByKey?.get(memberConcurrencyKey) ?? 0;
           // Phase 57 v1.1.7 (2026-06-02): also lift when an inside-
@@ -1224,6 +1238,7 @@
         if (!clipped) {
           return;
         }
+        target.orient?.();
         // Order-invariant layering: when this room has ≥ 2 concurrent
         // running animations, draw with additive composite so no effect can
         // occlude another regardless of trigger order. Type-independent:

@@ -70,9 +70,9 @@ function match(cv, reference, scene) {
     });
     if (width < 18 || height < 18 || width > scene.width * 0.8 || height > scene.height * 0.8 ||
         !sides.every(side => side > width * height * 0.08)) return null;
-    const { x, y } = at(0.5, 0.5);
-    if (!(x > 0 && x < scene.width && y > 0 && y < scene.height)) return null;
-    return [x / scene.width, y / scene.height];
+    if (!corners.every(({ x, y }) => x >= 0 && x <= scene.width && y >= 0 && y <= scene.height)) return null;
+    const normalize = ({ x, y }) => [x / scene.width, y / scene.height];
+    return { cameraCenter: normalize(at(0.5, 0.5)), cameraCorners: corners.map(normalize) };
   } finally {
     matcher.delete();
     pairs.delete();
@@ -106,7 +106,7 @@ export async function createProjectionObjectFinder(cv, rooms, signal) {
       if (!templates.size) return [];
       const scene = describe(cv, frame);
       try {
-        return [...templates].map(([roomId, template]) => ({ roomId, cameraCenter: match(cv, template, scene) }))
+        return [...templates].map(([roomId, template]) => ({ roomId, ...match(cv, template, scene) }))
           .filter(result => result.cameraCenter);
       } finally { scene.delete(); }
     },

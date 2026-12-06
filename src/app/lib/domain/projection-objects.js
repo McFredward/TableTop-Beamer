@@ -4,6 +4,21 @@ export function isProjectionObjectPoint(point, space) {
     point.every(value => Number.isFinite(value) && value >= min && value <= max);
 }
 
+export function validProjectionObjectCorners(corners, space) {
+  return Array.isArray(corners) && corners.length === 4 && corners.every(point => isProjectionObjectPoint(point, space)) &&
+    corners.every(([x, y], i) => {
+      const [a, b] = corners[(i + 1) % 4];
+      const [c, d] = corners[(i + 2) % 4];
+      return (a - x) * (d - b) - (b - y) * (c - a) > 1e-8;
+    });
+}
+
+export function projectionObjectRotation(degrees, aspect) {
+  if (!Number.isFinite(degrees) || !Number.isFinite(aspect) || aspect < 0.2 || aspect > 5) return {};
+  const rotationDeg = ((degrees % 360 + 540) % 360) - 180;
+  return { rotationDeg, aspect };
+}
+
 export function normalizeProjectionObject(value) {
   if (!value || typeof value !== "object") return null;
   const space = value.space === "board" ? "board" : "projector";
@@ -20,7 +35,9 @@ export function normalizeProjectionObject(value) {
     const radius = Array.isArray(dock.radius) && dock.radius.length === 2 &&
       dock.radius.every(distance => Number.isFinite(distance) && distance >= 0.005 && distance <= 0.25)
       ? dock.radius : [0.04, 0.055];
-    return [{ id: dock.id, label: String(dock.label || dock.id).slice(0, 48), at: dock.at, radius }];
+    const alignEdge = ["top", "bottom", "left", "right"].includes(dock.alignEdge) ? dock.alignEdge : null;
+    return [{ id: dock.id, label: String(dock.label || dock.id).slice(0, 48), at: dock.at, radius,
+      ...(alignEdge && { alignEdge }) }];
   });
   const image = value.imageSrc;
   const imageSrc = typeof image === "string" && image.length <= 350_000 &&
@@ -30,6 +47,8 @@ export function normalizeProjectionObject(value) {
   const placement = isProjectionObjectPoint(value.placement?.center, space) ? {
     center: value.placement.center,
     dockId: ids.has(value.placement.dockId) ? value.placement.dockId : null,
+    ...projectionObjectRotation(value.placement.rotationDeg, value.placement.aspect),
+    ...(validProjectionObjectCorners(value.placement.corners, space) && { corners: value.placement.corners }),
   } : null;
   return { ...(space === "board" && { space }), ...(imageSrc && { imageSrc }),
     ...(value.snapEnabled === false && { snapEnabled: false }),
@@ -62,14 +81,68 @@ export function placeProjectionObject(polygon, center, space) {
   return polygon.map(([px, py]) => [px + x - bounds.center[0], py + y - bounds.center[1]]);
 }
 
+export function projectionObjectCorners(polygon, pose, space) {
+  if (pose?.corners) return pose.corners;
+  const { left, top, right, bottom, center: [x, y] } = projectionObjectBounds(polygon);
+  const angle = (pose?.rotationDeg ?? 0) * Math.PI / 180;
+  const aspect = pose?.aspect ?? 1;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const corners = [[left, top], [right, top], [right, bottom], [left, bottom]].map(([u, v]) => [
+    x + (u - x) * cos - (v - y) * sin / aspect,
+    y + (u - x) * sin * aspect + (v - y) * cos,
+  ]);
+  if (!pose?.center) return corners;
+  const [cx, cy] = clampProjectionObjectCenter(corners, pose.center, space);
+  return corners.map(([u, v]) => [u + cx - x, v + cy - y]);
+}
+
+export function placeProjectionObjectPose(polygon, pose, space) {
+  if (!pose?.corners && !pose?.rotationDeg) return placeProjectionObject(polygon, pose?.center, space);
+  const { left, top, right, bottom } = projectionObjectBounds(polygon);
+  if (!(right > left && bottom > top)) return polygon;
+  const corners = projectionObjectCorners(polygon, pose, space);
+  return polygon.map(([x, y]) => {
+    const u = (x - left) / (right - left), v = (y - top) / (bottom - top);
+    const weights = [(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v];
+    return [0, 1].map(axis => corners.reduce((sum, point, i) => sum + weights[i] * point[axis], 0));
+  });
+}
+
+// Use a configured contact edge to absorb small registration errors at a dock.
+// The measured position along that edge is kept.
+export function alignProjectionObjectToDock(room, pose) {
+  if (!pose.corners) return pose;
+  const object = room.meta.projectionObject;
+  const upright = projectionObjectBounds(room.polygon);
+  const edges = { top: [0, 1], bottom: [3, 2], left: [0, 3], right: [1, 2] };
+  const candidates = (object.docks ?? []).flatMap(dock => {
+    if (!dock.alignEdge) return [];
+    const axis = ["left", "right"].includes(dock.alignEdge) ? 0 : 1;
+    const tangent = 1 - axis;
+    const [a, b] = edges[dock.alignEdge].map(index => pose.corners[index]);
+    const span = b[tangent] - a[tangent];
+    if (span <= 0 || Math.abs(b[axis] - a[axis]) > span * 0.08) return [];
+    const along = Math.abs(pose.center[tangent] - dock.at[tangent]) / dock.radius[tangent];
+    const boundary = upright[dock.alignEdge] + dock.at[axis] - upright.center[axis];
+    const offset = Math.max(Math.abs(boundary - a[axis]), Math.abs(boundary - b[axis])) / dock.radius[axis];
+    if (along > 1 || offset > 0.32) return [];
+    const slope = (b[axis] - a[axis]) / span;
+    return [{ distance: along + offset, align: point => point.map((value, i) => i === axis
+      ? value + boundary - a[axis] - slope * (point[tangent] - a[tangent]) : value) }];
+  });
+  const contact = candidates.sort((a, b) => a.distance - b.distance)[0];
+  if (!contact) return pose;
+  return { ...pose, center: contact.align(pose.center), corners: pose.corners.map(contact.align) };
+}
+
 export function projectionObjectDock(room, id) {
   return room.meta?.projectionObject?.docks?.find(dock => dock.id === id);
 }
 
-export function snapProjectionObject(room, center) {
+export function snapProjectionObject(room, center, rotation = {}, snap = true) {
   const { space, docks = [], snapEnabled } = room.meta.projectionObject;
   let position = clampProjectionObjectCenter(room.polygon, center, space);
-  if (snapEnabled === false) return { center: position, dockId: null };
+  if (!snap || snapEnabled === false) return { center: position, dockId: null, ...rotation };
   let dockId = null;
   let distance = 1;
   for (const dock of docks) {
@@ -80,7 +153,7 @@ export function snapProjectionObject(room, center) {
     }
   }
   if (dockId) position = clampProjectionObjectCenter(room.polygon, projectionObjectDock(room, dockId).at, space);
-  return { center: position, dockId };
+  return { center: position, dockId, ...rotation };
 }
 
 // Manually placed, projector-space objects and camera poses need an inverse

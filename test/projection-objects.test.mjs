@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import { createProjectionObjects } from "../src/server/projection-objects.mjs";
-import { boardPointAtProjection, cameraPointOnProjector, normalizeProjectionObject } from "../src/app/lib/domain/projection-objects.js";
+import { alignProjectionObjectToDock, boardPointAtProjection, cameraPointOnProjector, normalizeProjectionObject,
+  placeProjectionObjectPose, projectionObjectBounds, projectionObjectCorners } from "../src/app/lib/domain/projection-objects.js";
 
 const surface = [
   [[0.10, 0.10, 0, 0], [0.90, 0.10, 1, 0], [0.90, 0.90, 1, 1]],
@@ -181,4 +182,45 @@ test("artwork tracking follows a movable room without a model or fixed dock", as
   objects.disableCamera();
   assert.deepEqual(objects.frame("fixture").automations, []);
   assert.deepEqual(objects.frame("fixture").boardPlacements.tile.center, [0.69, 1.09]);
+});
+
+test("manual and camera rotations preserve the object's orientation across round-trips", async t => {
+  const { args, file, time } = await setup(t);
+  const room = {
+    id: "tile", polygon: [[0.10, 1], [0.24, 1], [0.24, 1.14], [0.10, 1.14]],
+    meta: { projectionObject: normalizeProjectionObject({ space: "board", camera: { artwork: true },
+      imageSrc: "/resources/projection-objects/tile.png", docks: [{ id: "first", at: [0.17, 1.07], alignEdge: "top" }] }) },
+  };
+  const objects = createProjectionObjects({ ...args, getRooms: () => [room] });
+  const rotation = { center: [0.4, 1.14], rotationDeg: 90, aspect: 1.5 };
+  for (const phase of ["start", "end"]) objects.drag("viewer", "fixture", {
+    ...rotation, boardId: "fixture", roomId: "tile", phase, rotate: true,
+  });
+  const recorded = { ...rotation, dockId: null };
+  assert.deepEqual(objects.frame("fixture").boardPlacements.tile, recorded);
+  await persisted(file, data => data.fixture.boardPlacements.tile.rotationDeg === 90);
+  const copy = objects.exportRoom("fixture", room);
+  assert.deepEqual(normalizeProjectionObject(copy.meta.projectionObject).placement, recorded);
+  const bounds = projectionObjectBounds(placeProjectionObjectPose(copy.polygon, recorded, "board"));
+  assert.ok(Math.abs(bounds.bottom - bounds.top - 0.21) < 1e-8);
+  assert.ok(Math.abs(bounds.right - bounds.left - 0.14 / 1.5) < 1e-8);
+
+  objects.syncCamera("fixture");
+  function read(first, angle) {
+    const corners = projectionObjectCorners(room.polygon, { ...rotation, rotationDeg: angle }, "board");
+    for (const offset of [first, first + 100]) objects.observeArtwork("fixture", `${time + offset}-1-1`,
+      [{ roomId: "tile", boardCenter: rotation.center, boardCorners: corners }]);
+    return corners;
+  }
+  read(-400, 0);
+  const turned = read(-200, 90);
+  assert.deepEqual(objects.frame("fixture").poses.tile.corners, turned);
+
+  const nearby = { center: [0.179, 1.082],
+    corners: [[0.109, 1.012], [0.249, 1.012], [0.249, 1.152], [0.109, 1.152]] };
+  const aligned = alignProjectionObjectToDock(room, nearby);
+  assert.equal(aligned.center[0], nearby.center[0]);
+  assert.ok(Math.abs(aligned.corners[0][1] - 1) < 1e-8);
+  const free = { ...nearby, center: rotation.center, corners: turned };
+  assert.equal(alignProjectionObjectToDock(room, free), free);
 });

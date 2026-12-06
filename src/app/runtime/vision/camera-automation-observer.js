@@ -47,14 +47,17 @@ export async function runCameraAutomation() {
         ? await registerCameraBoard(selection.board, frame, signal).catch(() => null) : null;
       artwork = { key, registered, finder: await createProjectionObjectFinder(cv, rooms, signal) };
     }
-    const found = new Map(artwork.finder.read(frame).map(reading => [reading.roomId, reading.cameraCenter]));
+    const found = new Map(artwork.finder.read(frame).map(reading => [reading.roomId, reading]));
     const positions = rooms.map(room => {
-      const cameraCenter = found.get(room.id);
-      if (!cameraCenter) return { roomId: room.id };
-      const [x, y] = cameraCenter;
+      const position = found.get(room.id);
+      if (!position) return { roomId: room.id };
       const registered = artwork.registered;
-      const boardAt = registered?.registration.referenceAt({ x: x * registered.width, y: y * registered.height });
-      return { roomId: room.id, cameraCenter, ...(boardAt && { boardCenter: [boardAt.x, boardAt.y] }) };
+      if (!registered) return position;
+      const boardAt = ([x, y]) => {
+        const point = registered.registration.referenceAt({ x: x * registered.width, y: y * registered.height });
+        return [point.x, point.y];
+      };
+      return { ...position, boardCenter: boardAt(position.cameraCenter), boardCorners: position.cameraCorners.map(boardAt) };
     });
     const response = await post("/api/camera/projection-objects", {
       token: lease.token, boardId: lease.boardId, frameId: lease.frameId, positions,

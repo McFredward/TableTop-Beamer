@@ -1,5 +1,6 @@
-import { boardPointAtProjection, clampProjectionObjectCenter, normalizeProjectionObject, placeProjectionObject,
-  projectionObjectBounds, projectionObjectDock, snapProjectionObject } from "../../lib/domain/projection-objects.js";
+import { alignProjectionObjectToDock, boardPointAtProjection, clampProjectionObjectCenter, normalizeProjectionObject,
+  placeProjectionObject, placeProjectionObjectPose, projectionObjectBounds, projectionObjectCorners,
+  projectionObjectDock, projectionObjectRotation, snapProjectionObject } from "../../lib/domain/projection-objects.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const frames = new Map();
@@ -25,13 +26,23 @@ function savedPlacement(boardId, room) {
   const frame = frames.get(boardId);
   const object = room.meta.projectionObject;
   const center = frame?.centers && Object.hasOwn(frame.centers, room.id) ? frame.centers[room.id] : null;
-  if (object.space !== "board") return { center: center ?? projectionObjectBounds(room.polygon).center };
-  if (frame?.boardCenters && Object.hasOwn(frame.boardCenters, room.id)) return { center: frame.boardCenters[room.id] };
-  if (center && frame.tracked.includes(room.id)) return { center: unproject(center) };
+  const pose = frame?.poses && Object.hasOwn(frame.poses, room.id) ? frame.poses[room.id] : null;
+  if (pose) {
+    if (object.space !== "board") return pose;
+    const boardPose = pose.space === "board" ? pose
+      : { center: unproject(pose.center), corners: pose.corners.map(unproject) };
+    return alignProjectionObjectToDock(room, boardPose);
+  }
   const saved = frame?.boardPlacements && Object.hasOwn(frame.boardPlacements, room.id)
     ? frame.boardPlacements[room.id] : object.placement;
+  if (object.space !== "board") {
+    if (center && frame.tracked.includes(room.id)) return { ...saved, center, corners: undefined };
+    return saved ?? { center: center ?? projectionObjectBounds(room.polygon).center };
+  }
+  if (frame?.boardCenters && Object.hasOwn(frame.boardCenters, room.id)) return { center: frame.boardCenters[room.id] };
+  if (center && frame.tracked.includes(room.id)) return { center: unproject(center) };
   const dock = projectionObjectDock(room, saved ? saved.dockId : object.defaultDock);
-  return dock ? { center: dock.at, dockId: dock.id } : saved ?? { center: projectionObjectBounds(room.polygon).center };
+  return dock ? { ...saved, center: dock.at, dockId: dock.id } : saved ?? { center: projectionObjectBounds(room.polygon).center };
 }
 
 function getPlacement(boardId, room) {
@@ -39,16 +50,17 @@ function getPlacement(boardId, room) {
   return drag?.roomId === room.id ? drag : savedPlacement(boardId, room);
 }
 
-function getPolygon(boardId, room) {
+function getGeometry(boardId, room, output) {
   const { space } = room.meta.projectionObject;
-  const polygon = placeProjectionObject(room.polygon, getPlacement(boardId, room).center, space);
-  return space === "board" ? polygon.map(project) : polygon;
+  const pose = output ? getPlacement(boardId, room) : dashboardPlacement(boardId, room);
+  const map = output ? (space === "board" ? project : null) : (space === "board" ? null : unproject);
+  const polygon = placeProjectionObjectPose(room.polygon, pose, space);
+  const corners = projectionObjectCorners(room.polygon, pose, space);
+  return map ? { polygon: polygon.map(map), corners: corners.map(map) } : { polygon, corners };
 }
 
-function getDashboardPolygon(boardId, room) {
-  const { space } = room.meta.projectionObject;
-  const polygon = placeProjectionObject(room.polygon, dashboardPlacement(boardId, room).center, space);
-  return space === "board" ? polygon : polygon.map(unproject);
+function getPolygon(boardId, room) {
+  return getGeometry(boardId, room, true).polygon;
 }
 
 function showOutputOutline(board) {
@@ -96,10 +108,12 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
   const dockLabel = byId("projection-object-dock-label");
   const dockAt = [byId("projection-object-dock-x"), byId("projection-object-dock-y")];
   const dockRadius = [byId("projection-object-dock-rx"), byId("projection-object-dock-ry")];
+  const dockContact = byId("projection-object-dock-contact");
   const cameraSwitch = byId("camera-automation-switch");
+  const cameraLocked = () => cameraSwitch.getAttribute("aria-checked") === "true";
 
   let drag;
-  dashboardPlacement = (boardId, room) => drag?.boardId === boardId && drag.room.id === room.id
+  dashboardPlacement = (boardId, room) => drag?.started && drag.boardId === boardId && drag.room.id === room.id
     ? drag.placement : getPlacement(boardId, room);
   let keepDrag;
   let pendingMove;
@@ -150,6 +164,8 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
       input.max = draft?.space === "board" ? 150 : 100;
     }
     dockLabel.disabled = !dock;
+    dockContact.disabled = !dock;
+    dockContact.value = dock?.alignEdge ?? "";
     moveDock.disabled = !dock;
     byId("projection-object-remove-dock").disabled = !dock;
   }
@@ -170,6 +186,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
     dock.label = dockLabel.value.trim() || dock.id;
     dock.at = dockAt.map(input => input.valueAsNumber / 100);
     dock.radius = dockRadius.map(input => input.valueAsNumber / 100);
+    dock.alignEdge = dockContact.value || undefined;
     return true;
   }
 
@@ -193,7 +210,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
 
   function renderTile(room, placement, selected) {
     const object = room.meta.projectionObject;
-    const shape = placeProjectionObject(room.polygon, placement.center, object.space);
+    const shape = placeProjectionObjectPose(room.polygon, placement, object.space);
     const polygon = object.space === "board" ? shape : shape.map(unproject);
     const path = points(polygon);
     const dock = projectionObjectDock(room, placement.dockId);
@@ -204,38 +221,53 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
       const group = svgElement("g", { class: "projection-object-tile", "data-room-id": room.id, role: "button", tabindex: 0 });
       const title = svgElement("title");
       const outline = svgElement("polygon");
+      const handle = svgElement("g", { class: "projection-object-rotate", "aria-label": "Rotate object" });
+      handle.append(svgElement("ellipse"), svgElement("text"));
+      handle.lastElementChild.textContent = "↻";
+      const tip = svgElement("title");
+      tip.textContent = "Drag to rotate";
+      handle.append(tip);
       group.append(title);
-      tile = { group, title, outline, imageSrc: object.imageSrc };
+      tile = { group, title, outline, handle, imageSrc: object.imageSrc };
       if (object.imageSrc) {
         const clipId = `projection-object-clip-${++tileNumber}`;
         const clip = svgElement("clipPath", { id: clipId });
         tile.mask = svgElement("polygon");
         clip.append(tile.mask);
-        tile.image = svgElement("image", {
-          href: object.imageSrc, "clip-path": `url(#${clipId})`, preserveAspectRatio: "none",
-        });
+        const art = svgElement("g", { "clip-path": `url(#${clipId})` });
+        tile.image = svgElement("image", { href: object.imageSrc, width: 1000, height: 1000, preserveAspectRatio: "none" });
+        art.append(tile.image);
         group.classList.add("has-artwork");
-        group.append(clip, tile.image, outline);
+        group.append(clip, art, outline);
       } else {
         tile.label = svgElement("text");
         group.append(outline, tile.label);
       }
+      group.append(handle);
       shapes.append(group);
       tiles.set(room.id, tile);
     }
     tile.group.classList.toggle("selected", selected);
-    tile.group.classList.toggle("snapping", Boolean(drag?.room.id === room.id && dock));
+    tile.group.classList.toggle("snapping", Boolean(drag?.started && drag.room.id === room.id && dock));
     tile.group.dataset.dockId = dock?.id ?? "";
     tile.group.setAttribute("aria-label", name);
     tile.title.textContent = name;
     tile.outline.setAttribute("points", path);
+    const bounds = projectionObjectBounds(polygon);
+    const showHandle = selected && !cameraLocked() && (!drag?.started || drag.rotate);
+    tile.handle.toggleAttribute("hidden", !showHandle);
+    if (showHandle) {
+      const rect = svg.getBoundingClientRect();
+      const rx = 10000 / Math.max(1, rect.width), ry = 10000 / Math.max(1, rect.height);
+      tile.handle.setAttribute("transform", `translate(${bounds.right * 1000 + rx * 1.3} ${bounds.top * 1000 + ry})`);
+      tile.handle.firstElementChild.setAttribute("rx", rx);
+      tile.handle.firstElementChild.setAttribute("ry", ry);
+    }
     if (tile.image) {
-      const bounds = projectionObjectBounds(polygon);
       tile.mask.setAttribute("points", path);
-      tile.image.setAttribute("x", bounds.left * 1000);
-      tile.image.setAttribute("y", bounds.top * 1000);
-      tile.image.setAttribute("width", (bounds.right - bounds.left) * 1000);
-      tile.image.setAttribute("height", (bounds.bottom - bounds.top) * 1000);
+      const corners = projectionObjectCorners(room.polygon, placement, object.space);
+      const [[x, y], [a, b], , [c, d]] = object.space === "board" ? corners : corners.map(unproject);
+      tile.image.setAttribute("transform", `matrix(${a - x} ${b - y} ${c - x} ${d - y} ${x * 1000} ${y * 1000})`);
     } else {
       const [x, y] = projectionObjectBounds(polygon).center;
       tile.label.setAttribute("x", x * 1000);
@@ -269,7 +301,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
   function render() {
     const current = board();
     const rooms = active() ? objectRooms(current) : [];
-    if (drag && (!rooms.length || drag.boardId !== current.id)) {
+    if (drag && (!rooms.length || drag.boardId !== current.id || (drag.started && cameraLocked()))) {
       finish("cancel");
       return;
     }
@@ -289,13 +321,14 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
     }
     if (!visible) feedback.hidden = true;
     const placements = rooms.map(room => dashboardPlacement(current.id, room));
-    const guideRoom = drag?.room ?? (settings.open ? selected : null);
+    const guideRoom = drag?.started && !drag.rotate ? drag.room : null;
     const guideObject = guideRoom?.meta.projectionObject;
-    const guides = drag ? (guideObject.snapEnabled === false ? [] : guideObject.docks ?? [])
-      : guideRoom ? draft.docks : [];
-    const highlightedDock = drag ? drag.placement.dockId : dockSelect.value;
+    const guides = guideObject && guideObject.snapEnabled !== false ? guideObject.docks ?? [] : [];
+    const highlightedDock = drag?.placement.dockId;
+    const locked = cameraLocked();
+    svg.classList.toggle("is-camera-locked", locked);
     const key = JSON.stringify([current?.id, selected?.id, placements,
-      drag?.room.id, guides, highlightedDock, project([0, 0]), project([1, 1])]);
+      drag?.started ? drag.room.id : null, guides, highlightedDock, locked, project([0, 0]), project([1, 1])]);
     const nextDefinitions = rooms.flatMap(room => [room.id, room.name, room.polygon, room.meta.projectionObject]);
     if (signature === key && definitions.length === nextDefinitions.length &&
         definitions.every((value, i) => value === nextDefinitions[i])) return;
@@ -323,13 +356,15 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
   }
 
   function tellServer(phase) {
-    return send({ type: "projection-object-drag", phase, boardId: drag.boardId, roomId: drag.room.id, center: drag.raw });
+    const { rotationDeg, aspect } = drag.placement;
+    return send({ type: "projection-object-drag", phase, boardId: drag.boardId, roomId: drag.room.id,
+      center: drag.raw, rotate: drag.rotate, rotationDeg, aspect });
   }
 
   function finish(phase) {
     if (!drag) return;
     const { room, placement } = drag;
-    const sent = tellServer(phase);
+    const sent = drag.started && tellServer(phase);
     clearInterval(keepDrag);
     clearTimeout(pendingMove);
     pendingMove = undefined;
@@ -350,11 +385,24 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
     const p = pointer(event);
     const boardCenter = p.map((value, i) => drag.origin[i] + value - drag.pointer[i]);
     const space = drag.room.meta.projectionObject.space;
-    drag.raw = clampProjectionObjectCenter(drag.room.polygon, space === "board" ? boardCenter : project(boardCenter), space);
-    drag.placement = snapProjectionObject(drag.room, drag.raw);
+    if (drag.rotate) {
+      const angle = pointerAngle(p, drag);
+      const rotation = projectionObjectRotation(drag.initialRotation + angle - drag.initialPointerAngle, drag.aspect);
+      drag.placement = snapProjectionObject(drag.room, drag.raw, rotation, false);
+    } else {
+      drag.raw = clampProjectionObjectCenter(drag.room.polygon, space === "board" ? boardCenter : project(boardCenter), space);
+      const rotation = projectionObjectRotation(drag.placement.rotationDeg, drag.placement.aspect);
+      drag.placement = snapProjectionObject(drag.room, drag.raw, rotation);
+    }
     const dock = projectionObjectDock(drag.room, drag.placement.dockId);
-    showFeedback(dock ? `Release to dock at ${dock.label}` : "Release to place");
+    showFeedback(drag.rotate ? `${Math.round(drag.placement.rotationDeg ?? 0)}°`
+      : dock ? `Release to dock at ${dock.label}` : "Release to place");
     render();
+  }
+
+  function pointerAngle(point, action) {
+    const [x, y] = action.room.meta.projectionObject.space === "board" ? point : project(point);
+    return Math.atan2(y - action.raw[1], (x - action.raw[0]) * action.aspect) * 180 / Math.PI;
   }
 
   settings.addEventListener("toggle", async () => {
@@ -400,7 +448,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
     render();
   });
   defaultDock.addEventListener("change", () => { draft.defaultDock = defaultDock.value; });
-  for (const input of [dockLabel, ...dockAt, ...dockRadius]) input.addEventListener("change", () => {
+  for (const input of [dockLabel, ...dockAt, ...dockRadius, dockContact]) input.addEventListener("change", () => {
     if (!saveDockFields()) return;
     showDocks();
     render();
@@ -460,29 +508,45 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
     const current = board();
     const room = objectRooms(current).find(item => item.id === tile.dataset.roomId);
     if (!room) return;
-    const center = getPlacement(current.id, room).center;
+    const placement = getPlacement(current.id, room);
+    const { center, corners } = placement;
+    const rect = svg.getBoundingClientRect();
+    const aspect = rect.width / rect.height;
+    const initialRotation = corners ? Math.atan2(corners[1][1] - corners[0][1],
+      (corners[1][0] - corners[0][0]) * aspect) * 180 / Math.PI : placement.rotationDeg ?? 0;
+    const rotate = event.shiftKey || Boolean(event.target.closest(".projection-object-rotate"));
     drag = { id: event.pointerId, boardId: current.id, room, raw: center,
-      placement: snapProjectionObject(room, center), pointer: pointer(event), lastSent: 0,
+      placement: { ...placement, ...projectionObjectRotation(initialRotation, aspect) },
+      pointer: pointer(event), lastSent: 0, rotate, aspect, initialRotation,
       origin: room.meta.projectionObject.space === "board" ? center : unproject(center),
       client: [event.clientX, event.clientY], moved: false };
+    drag.initialPointerAngle = pointerAngle(drag.pointer, drag);
     selectTarget(room.id);
-    if (!tellServer("start")) {
-      drag = null;
-      showFeedback("Waiting for the projector connection.", true);
-      render();
-      return;
-    }
     event.preventDefault();
     event.stopPropagation();
     svg.setPointerCapture(event.pointerId);
+    render();
+  });
+
+  function startPlacement() {
+    if (drag.started) return true;
+    if (!drag.moved || cameraLocked()) return false;
+    drag.started = true;
+    if (!tellServer("start")) {
+      finish("cancel");
+      showFeedback("Waiting for the projector connection.", true);
+      return false;
+    }
     svg.classList.add("is-dragging");
     keepDrag = setInterval(() => tellServer("move"), 750);
-    move(event);
-  });
+    return true;
+  }
+
   svg.addEventListener("pointermove", event => {
     if (event.pointerId !== drag?.id) return;
     event.stopPropagation();
     drag.moved ||= Math.hypot(event.clientX - drag.client[0], event.clientY - drag.client[1]) >= 5;
+    if (!startPlacement()) return;
     move(event);
     if (pendingMove === undefined) {
       pendingMove = setTimeout(() => {
@@ -495,10 +559,15 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, qu
   svg.addEventListener("pointerup", event => {
     if (event.pointerId !== drag?.id) return;
     event.stopPropagation();
-    if (!drag.moved && Math.hypot(event.clientX - drag.client[0], event.clientY - drag.client[1]) < 5) {
-      const id = drag.room.id;
+    drag.moved ||= Math.hypot(event.clientX - drag.client[0], event.clientY - drag.client[1]) >= 5;
+    if (!drag.moved) {
+      const { room, rotate } = drag;
       finish("cancel");
-      quickToggle(id);
+      if (!rotate) quickToggle(room.id);
+      return;
+    }
+    if (!startPlacement()) {
+      if (drag) finish("cancel");
       return;
     }
     move(event);
@@ -533,5 +602,5 @@ window.TT_BEAMER_PROJECTION_OBJECTS = {
   },
   update: () => controls?.(),
   getPolygon,
-  getDashboardPolygon,
+  getGeometry,
 };

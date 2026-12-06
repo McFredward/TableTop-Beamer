@@ -405,6 +405,18 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   stroke-width: 3px;
 }
 #projection-object-layout.is-dragging .projection-object-tile > polygon { cursor: grabbing; }
+#projection-object-layout.is-camera-locked .projection-object-tile > polygon { cursor: pointer; }
+.projection-object-rotate[hidden] { display: none; }
+.projection-object-rotate ellipse {
+  fill: #162d2c;
+  stroke: #b6fbe5;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+  cursor: grab;
+}
+#projection-object-layout.is-dragging .projection-object-rotate ellipse { cursor: grabbing; }
+.projection-object-rotate > text { pointer-events: none; }
 .projection-object-tile text,
 .projection-dock text {
   text-anchor: middle;

@@ -1935,6 +1935,7 @@ function applyLiveMutation({
     cameraAnimationReadings.clear();
     const runtime = readRuntimeSnapshot();
     if (payload.enabled) {
+      projectionObjects.cancelPlacement();
       projectionObjects.syncCamera(liveSessionState.snapshot.selectedBoard);
       nextSnapshotPatch = { runtime };
     } else {
@@ -2634,15 +2635,7 @@ function attachLiveWebSocket(server) {
       try {
         const parsed = JSON.parse(frame.text || "{}");
         if (projectionControls && parsed?.type === "projection-object-drag") {
-          projectionObjects.drag(clientId, liveSessionState.snapshot.selectedBoard, parsed);
-          return true;
-        }
-        if (projectionControls && parsed?.type === "projection-object-camera") {
-          const { boardId, roomId, enabled } = parsed;
-          if (boardId === liveSessionState.snapshot.selectedBoard && typeof roomId === "string" &&
-              typeof enabled === "boolean" && (!enabled || cameraAutomation.status().enabled)) {
-            projectionObjects.follow(boardId, roomId, enabled);
-          }
+          if (!cameraAutomation.status().enabled) projectionObjects.drag(clientId, liveSessionState.snapshot.selectedBoard, parsed);
           return true;
         }
         if (parsed?.type === "live-receive-ack") {
@@ -5333,6 +5326,17 @@ const server = createServer(async (req, res) => {
       sendJson(res, 200, { ...lease, paused, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
         projectionObjectRevision: projectionObjects.bindingRevision,
         frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, startedAnimations: [...startedAnimations] });
+      return;
+    }
+
+    if (routePath === "/api/camera/projection-objects" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      if (!isLocalCameraRequest(req)) { res.writeHead(403).end(); return; }
+      const frameId = new URL(req.url, "http://localhost").searchParams.get("frameId");
+      const result = frameId && cameraAutomation.status().enabled && !cameraAutomationPaused()
+        ? projectionObjects.artworkObservations(liveSessionState.snapshot.selectedBoard, frameId) : null;
+      if (result) sendJson(res, 200, result);
+      else res.writeHead(204).end();
       return;
     }
 

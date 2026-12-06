@@ -85,11 +85,15 @@ function showModelProgress(models) {
 function show(state) {
   enabled = state.enabled;
   if (local && enabled && !worker) {
-    worker = new Worker(new URL("../vision/camera-automation-worker.js", import.meta.url));
-    worker.addEventListener("error", () => {
-      worker?.terminate();
+    const instance = new Worker(new URL("../vision/camera-automation-worker.js", import.meta.url));
+    worker = instance;
+    const retry = () => {
+      if (worker !== instance) return;
+      instance.terminate();
       worker = undefined;
-    }, { once: true });
+    };
+    instance.addEventListener("error", retry, { once: true });
+    instance.addEventListener("message", ({ data }) => { if (data?.type === "startup-failed") retry(); });
   } else if (!enabled && worker) {
     worker.terminate();
     worker = undefined;
