@@ -148,6 +148,7 @@ test("Lockdown B has a printed-board image and shields rooms and corridors from 
   assert.equal(image.readUInt32BE(16), 2500);
   assert.equal(image.readUInt32BE(20), 1667);
   assert.equal(board.playAreaLayoutVersion, layout.PLAY_AREA_LAYOUT_VERSION);
+  assert.deepEqual(board.playAreas.map(area => area.id), ["outside-surroundings", "outside-central-power"]);
   const outside = polygonClipping.union(board.playAreas.map(area => [area.polygon, ...(area.holes ?? [])]));
   const lights = board.roomCatalog.filter(room => /^R\d+$/.test(room.name));
   assert.equal(lights.length, 12);
@@ -158,7 +159,7 @@ test("Lockdown B has a printed-board image and shields rooms and corridors from 
   for (const room of board.roomCatalog) {
     if (room.meta?.projectionObject || lights.includes(room)) continue;
     const surface = [room.polygon];
-    if (["P01", "P02", "P03", "TC"].includes(room.name)) {
+    if (["P02", "TC"].includes(room.name)) {
       assert.deepEqual(polygonClipping.difference(surface, outside), [], `${room.name} should be entirely outside`);
     } else {
       const overlap = polygonClipping.intersection(surface, outside).reduce((total, [boundary, ...holes]) =>
