@@ -455,8 +455,7 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   pointer-events: none;
   z-index: 7;
 }
-#projection-object-effects,
-#projection-object-output-outline {
+#projection-object-effects {
   position: fixed;
   inset: 0;
   width: 100vw;
@@ -464,18 +463,16 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   pointer-events: none;
   z-index: 20;
 }
-#projection-object-output-outline {
-  z-index: 21;
+#projection-object-layout.show-align-outlines .projection-object-tile > :not(polygon) {
+  display: none;
+}
+#projection-object-layout.show-align-outlines .projection-object-tile > polygon {
+  fill: none;
+  stroke: #b6f4e3;
+  pointer-events: none;
 }
 .projection-area > #projection-object-effects {
   position: absolute;
   width: 100%;
   height: 100%;
-}
-#projection-object-output-outline polygon {
-  fill: none;
-  stroke: white;
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  vector-effect: non-scaling-stroke;
 }

@@ -108,7 +108,7 @@ function textureOffset(samples, { x, y }, radius) {
 
 // Table objects can make stronger gradients than the board edge. Keep
 // several peaks per strip and find the continuous edge across clear strips.
-function edgeScans(read, span, search) {
+function edgeScans(read, span, search, narrow) {
   const scans = [];
   for (let index = 1; index < 30; index++) {
     const t = index / 30;
@@ -116,12 +116,12 @@ function edgeScans(read, span, search) {
     const values = [];
     for (let offset = -search; offset <= search; offset++) {
       let contrast = 0;
-      for (let across = 2; across <= 7; across++) {
+      for (let across = narrow ? 1 : 2; across <= (narrow ? 3 : 7); across++) {
         for (let along = -5; along <= 5; along += 2) {
           contrast += read(at + along, offset - across) - read(at + along, offset + across);
         }
       }
-      values.push(contrast / 36);
+      values.push(contrast / (narrow ? 18 : 36));
     }
     const peaks = [];
     for (let i = 2; i < values.length - 2; i++) {
@@ -149,8 +149,8 @@ function edgeCandidates(scans, targets) {
   return [...selected].flatMap(scan => scan.peaks);
 }
 
-function findEdge(read, span, search) {
-  const scans = edgeScans(read, span, search);
+export function findEdge(read, span, search, { narrow = false } = {}) {
+  const scans = edgeScans(read, span, search, narrow);
   const start = edgeCandidates(scans, [0.07, 0.13, 0.20, 0.27]);
   const middle = edgeCandidates(scans, [0.36, 0.43, 0.50, 0.57, 0.64]);
   const end = edgeCandidates(scans, [0.73, 0.80, 0.87, 0.93]);

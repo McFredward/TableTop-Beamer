@@ -1,4 +1,5 @@
 import { distance, gridPoint, normalizeGrid, percentile, updateGrid } from "./calibration-math.js";
+import { findEdge } from "./printed-board-detail.js";
 
 const MAX_GRID_LINES = 16;
 const CORNERS = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
@@ -7,7 +8,7 @@ function pointOn(a, b, t) {
   return { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) };
 }
 
-function sample(frame, { x, y }) {
+export function sample(frame, { x, y }) {
   const col = Math.floor(x);
   const row = Math.floor(y);
   if (col < 0 || row < 0 || col + 1 >= frame.width || row + 1 >= frame.height) return NaN;
@@ -123,19 +124,43 @@ function perimeterPath({ srcXs, srcYs }) {
   ];
 }
 
-function perimeterAnchors(board) {
+function perimeterAnchors(board, dark) {
   return CORNERS.map((start, side) => {
     const end = CORNERS[(side + 1) % CORNERS.length];
-    return Array.from({ length: 24 }, (_, index) => {
-      const t = (index + 1) / 25;
+    const span = distance(board.at(start), board.at(end));
+    const anchorAt = t => {
       const source = pointOn(start, end, t);
       const a = board.at(pointOn(start, end, t - 0.015));
       const b = board.at(pointOn(start, end, t + 0.015));
       const length = distance(a, b);
       const tangent = { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
-      return { t, source, origin: board.at(source), tangent, normal: { x: -tangent.y, y: tangent.x }, offset: 0 };
+      return { t, source, origin: board.at(source), tangent, normal: { x: -tangent.y, y: tangent.x }, perimeter: true };
+    };
+    // Work in the camera's native image. The coarse artwork fit and the
+    // rectified image can put the edge a few pixels inside the actual cut.
+    const strips = new Map();
+    const edge = findEdge((along, across) => {
+      if (!strips.has(along)) strips.set(along, anchorAt(along / span));
+      const { origin, normal, tangent } = strips.get(along);
+      return sample(dark, shifted(origin, normal, across, tangent));
+    }, span, 7, { narrow: true });
+    return Array.from({ length: 24 }, (_, index) => {
+      const t = (index + 1) / 25;
+      return { ...anchorAt(t), offset: edge?.(t) ?? 0 };
     });
   });
+}
+
+function lineCenter(profile, peak) {
+  const baseline = percentile(profile, 0.25);
+  const threshold = baseline + Math.max(14, Math.min(32, (profile[peak] - baseline) * 0.21));
+  let left = peak, right = peak;
+  while (left > 0 && profile[left] > threshold) left--;
+  while (right < profile.length - 1 && profile[right] > threshold) right++;
+  if (left === 0 || right === profile.length - 1 || right - left < 2) return peak + peakOffset(profile, peak);
+  const a = left + (threshold - profile[left]) / (profile[left + 1] - profile[left]);
+  const b = right - (threshold - profile[right]) / (profile[right - 1] - profile[right]);
+  return (a + b) / 2;
 }
 
 function observeOutline(frame, dark, anchor, grid, projector) {
@@ -147,7 +172,7 @@ function observeOutline(frame, dark, anchor, grid, projector) {
   }, index - reach));
   const peak = profile.indexOf(Math.max(...profile));
   if (peak < 1 || peak >= reach * 2 || profile[peak] - percentile(profile, 0.50) < 18) return null;
-  const observedOffset = peak - reach + peakOffset(profile, peak);
+  const observedOffset = (anchor.perimeter ? lineCenter(profile, peak) : peak + peakOffset(profile, peak)) - reach;
   const error = Math.abs(offset - observedOffset);
   if (error > 10) return null;
   const at = gridPoint(grid, source.x, source.y);
@@ -214,7 +239,7 @@ export async function refineRoomOutlines({ measured, board, projector, reference
   includePerimeter = false, size, capture, captureIndicators }) {
   const polygons = roomPolygons(rooms, board, reference, dark, includePerimeter);
   const anchors = polygons.flatMap((polygon, room) => polygon.anchors.map(anchor => ({ ...anchor, room })));
-  const sides = includePerimeter && board.edges === 4 ? perimeterAnchors(board) : [];
+  const sides = includePerimeter && board.edges === 4 ? perimeterAnchors(board, dark) : [];
   async function measure(grid, pass) {
     const project = ({ x, y }) => {
       const point = gridPoint(grid, x, y);

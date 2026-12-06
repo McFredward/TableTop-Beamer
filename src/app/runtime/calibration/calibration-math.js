@@ -39,7 +39,7 @@ function span(points) {
   return { x: Math.max(...xs) - Math.min(...xs), y: Math.max(...ys) - Math.min(...ys) };
 }
 
-function fitMap(cv, pairs, tolerance, minimum, radius) {
+export function fitMap(cv, pairs, tolerance, minimum, radius) {
   if (pairs.length < minimum) throw new Error("Too few matching points were visible.");
   const points = side => cv.matFromArray(pairs.length, 1, cv.CV_32FC2, pairs.flatMap(pair => [pair[side].x, pair[side].y]));
   const src = points("src");
@@ -197,7 +197,7 @@ function patchMean(frame, point) {
   return sum / count;
 }
 
-export function detectDots(cv, dark, lit, contains) {
+export function detectDots(cv, dark, lit, contains, { threshold = DOT_THRESHOLD, unweighted = false } = {}) {
   if (dark.width !== lit.width || dark.height !== lit.height) throw new Error("Camera size changed during calibration.");
   const mask = new cv.Mat(lit.height, lit.width, cv.CV_8UC1);
   const labels = new cv.Mat();
@@ -206,7 +206,7 @@ export function detectDots(cv, dark, lit, contains) {
   try {
     const data = mask.data;
     for (let i = 0; i < data.length; i++) {
-      data[i] = Math.min(lit.pixels[i], lit.pixels[i] - dark.pixels[i]) > DOT_THRESHOLD ? 255 : 0;
+      data[i] = Math.min(lit.pixels[i], lit.pixels[i] - dark.pixels[i]) > threshold ? 255 : 0;
     }
     const components = cv.connectedComponentsWithStats(mask, labels, stats, centers, 8, cv.CV_32S);
     const result = [];
@@ -221,7 +221,7 @@ export function detectDots(cv, dark, lit, contains) {
         for (let col = left; col < left + w; col++) {
           const pixel = row * lit.width + col;
           if (componentsByPixel[pixel] !== i) continue;
-          const value = Math.min(lit.pixels[pixel], lit.pixels[pixel] - dark.pixels[pixel]) - DOT_THRESHOLD;
+          const value = unweighted ? 1 : Math.min(lit.pixels[pixel], lit.pixels[pixel] - dark.pixels[pixel]) - threshold;
           x += col * value;
           y += row * value;
           weight += value;
@@ -231,7 +231,7 @@ export function detectDots(cv, dark, lit, contains) {
       if (contains && !contains(point)) continue;
       const off = patchMean(dark, point);
       const contrast = patchMean(lit, point) - off;
-      if (contrast >= DOT_THRESHOLD) result.push({ ...point, off, contrast });
+      if (contrast >= threshold) result.push({ ...point, off, contrast });
     }
     return result;
   } finally {

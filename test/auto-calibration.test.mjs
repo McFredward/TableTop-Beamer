@@ -7,6 +7,7 @@ import {
 } from "../src/app/runtime/calibration/calibration-math.js";
 import { refinePrintedBoard } from "../src/app/runtime/calibration/printed-board-detail.js";
 import { refineRoomOutlines } from "../src/app/runtime/calibration/calibration-room-outlines.js";
+import { measureObjectOutline, measureObjectProjection } from "../src/app/runtime/calibration/calibration-object-outlines.js";
 import { edgeContacts, printedIndicators } from "../src/app/runtime/calibration/calibration-targets.js";
 
 test("a pattern requires a matching projector acknowledgement and fresh frames from the same camera", () => {
@@ -62,6 +63,44 @@ test("cell centres use the same triangle diagonal as the projection renderer", (
     points: [[{ x: 0, y: 0 }, { x: 12, y: 0 }], [{ x: 0, y: 8 }, { x: 10, y: 10 }]],
   };
   assert.deepEqual(gridPoint(grid, 0.5, 0.5), { x: 5, y: 5 });
+});
+
+test("the cut edge restores the full size of a loose tile with a smaller artwork match", async () => {
+  const { cv } = await new Promise(resolve => {
+    if (cvModule.Mat) resolve({ cv: cvModule });
+    else cvModule.onRuntimeInitialized = () => resolve({ cv: cvModule });
+  });
+  const width = 576, height = 432;
+  const pixels = new Uint8Array(width * height).fill(170);
+  for (let y = 247; y < 361; y++) pixels.fill(37, y * width + 142, y * width + 331);
+  const normalize = ([x, y]) => [x / width, y / height];
+  const artwork = [[151, 255], [320, 255], [320, 352], [151, 352]].map(normalize);
+  const tile = [[142, 247], [331, 247], [331, 361], [142, 361]];
+  const result = measureObjectOutline(cv, { width, height, pixels }, [[0, 0], [1, 0], [1, 1], [0, 1]], artwork);
+  for (const [[x, y], [a, b]] of result.map((point, i) => [point, tile[i]])) {
+    assert.ok(Math.hypot(x * width - a, y * height - b) < 2, JSON.stringify(result));
+  }
+});
+
+test("dedicated dots correct the projector mapping outside the board and verify the result", async () => {
+  const { cv } = await new Promise(resolve => {
+    if (cvModule.Mat) resolve({ cv: cvModule });
+    else cvModule.onRuntimeInitialized = () => resolve({ cv: cvModule });
+  });
+  const size = { width: 640, height: 480 };
+  const center = { x: 220, y: 391 };
+  const contour = [[170, 348], [273, 355], [268, 440], [162, 434]].map(([x, y]) => ({ x, y }));
+  const passes = [];
+  const project = await measureObjectProjection(cv, {
+    size, contour, toProjector: point => point,
+    captureDots(points, pass) {
+      passes.push(pass);
+      return [...points.map(({ x, y }) => ({ x: x * size.width + 7, y: y * size.height - 5 })), { x: 33, y: 29 }];
+    },
+  });
+  assert.deepEqual(passes, [1, 2, 3]);
+  const mapped = project(center);
+  assert.ok(Math.hypot(mapped.x - 213, mapped.y - 396) < 0.05);
 });
 
 test("printed detail and physical edges correct different parts of a coarse board fit", async () => {
@@ -250,6 +289,23 @@ test("the room-outline pass verifies a mesh correction and preserves its outside
     assert.ok(Math.hypot(after.x - printed.x, after.y - printed.y) <
       Math.hypot(before.x - printed.x, before.y - printed.y) * 0.6);
   }
+
+  // Both artwork limits were four pixels too low even though the room
+  // contours and the projected guides looked consistent with that fit.
+  const cut = new Uint8Array(size.width * size.height).fill(150);
+  for (let y = 36; y < 356; y++) cut.fill(35, y * size.width + 40, y * size.width + 441);
+  const physical = await refineRoomOutlines({
+    measured: { grid }, board: { ...board, edges: 4 }, projector, reference,
+    dark: { ...size, pixels: cut }, rooms: [], size, includePerimeter: true,
+    capture(paths) {
+      const overlaid = render(size.width, size.height,
+        paths.map(path => path.map(({ x, y }) => ({ x: x * size.width, y: y * size.height }))), 100);
+      return { ...size, pixels: Uint8Array.from(overlaid, (value, i) => value + cut[i]) };
+    },
+  });
+  assert.equal(physical.perimeter.sides, 4);
+  assert.ok(Math.abs(gridPoint(physical.grid, 0.5, 0).y - 36) < 1.5);
+  assert.ok(Math.abs(gridPoint(physical.grid, 0.5, 1).y - 356) < 1.5);
 });
 
 test("small coloured indicators can anchor a local mesh correction independently of room outlines", async () => {

@@ -116,6 +116,23 @@ body[data-output-role="final-output"] #room-overlay {
   pointer-events: none;
 }
 
+#projection-object-output-outline {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 21;
+}
+
+#projection-object-output-outline polygon {
+  fill: none;
+  stroke: white;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
 body[data-output-role="final-output"].align-mode-active #room-overlay {
   display: block !important;
   visibility: visible;

@@ -2371,6 +2371,7 @@ window.TT_BEAMER_PROJECTION_OBJECTS?.init({
   output: outputRole === OUTPUT_ROLE_FINAL,
   board: () => getBoard(state.boardId),
   active: () => state.uiView === "dashboard" && !state.alignMode,
+  aligning: () => outputRole === OUTPUT_ROLE_CONTROL && state.alignMode,
   selectedId: () => state.roomDraft.targetType === "room" ? state.roomDraft.targetId : null,
   remap: projectionRemapPoint,
   send(message) {

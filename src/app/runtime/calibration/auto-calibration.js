@@ -4,6 +4,7 @@ import {
   gridPoint,
 } from "./calibration-math.js";
 import { refineRoomOutlines } from "./calibration-room-outlines.js";
+import { measureObjectOutline, measureObjectProjection, refineObjectProjection } from "./calibration-object-outlines.js";
 import { edgeContacts, printedIndicators } from "./calibration-targets.js";
 
 import { loadOpenCV, readImage } from "./calibration-images.js";
@@ -52,39 +53,60 @@ async function calibrateProjectionObjects(cv, rooms, unlit, grid, projector, boa
   progress("Locating movable objects in the camera image…");
   const finder = await createProjectionObjectFinder(cv, rooms, signal);
   try {
-    const normalize = point => ({ x: point.x / unlit.size.width, y: point.y / unlit.size.height });
+    const { gray, size } = unlit;
+    const normalize = point => ({ x: point.x / size.width, y: point.y / size.height });
+    const inCameraPixels = ([x, y]) => ({ x: x * gray.width, y: y * gray.height });
     const project = (x, y) => normalize(gridPoint(grid, x, y));
-    const projectCamera = point => {
-      const measured = projector.surface && cameraPointOnProjector(projector.surface, point);
-      if (measured) return measured;
-      const approximate = normalize(projector.cameraToProjector({
-        x: point[0] * unlit.gray.width, y: point[1] * unlit.gray.height,
-      }));
-      return [approximate.x, approximate.y];
+    const projectCamera = ({ x, y }) => {
+      const measured = projector.surface && cameraPointOnProjector(projector.surface, [x / gray.width, y / gray.height]);
+      return measured ? { x: measured[0] * size.width, y: measured[1] * size.height }
+        : projector.cameraToProjector({ x, y });
     };
-    const candidates = finder.read(unlit.gray).map(({ roomId, cameraCenter, cameraCorners }) => {
+    const candidates = [];
+    for (const { roomId, cameraCenter, cameraCorners } of finder.read(gray)) {
       const room = rooms.find(room => room.id === roomId);
       const { space } = room.meta.projectionObject;
-      const fromCamera = point => {
-        const projected = projectCamera(point);
-        return space === "board" ? boardPointAtProjection(project, projected) : projected;
+      const outlineCorners = measureObjectOutline(cv, gray, room.polygon, cameraCorners);
+      const cameraContour = placeProjectionObjectPose(room.polygon, { corners: outlineCorners });
+      const contour = cameraContour.map(inCameraPixels);
+      const target = inCameraPixels(cameraCenter);
+      const measurement = await measureObjectProjection(cv, {
+        toProjector: projectCamera, size, contour,
+        async captureDots(points, pass) {
+          progress(`Measuring movable object edges · ${room.name || roomId} · pass ${pass}`);
+          const photo = await capture(id, { points }, signal);
+          return detectDots(cv, gray, photo.gray, undefined, { threshold: 15, unweighted: true });
+        },
+      });
+      const projection = await refineObjectProjection(cv, {
+        contour, center: target, size, dark: gray, project: measurement,
+        async captureOutline(path, pass) {
+          progress(`Checking movable object outline · ${room.name || roomId} · pass ${pass}`);
+          return (await capture(id, { paths: [path] }, signal)).gray;
+        },
+      });
+      if (!projection) continue;
+      const fromCamera = (point, map = projection) => {
+        const { x, y } = normalize(map(inCameraPixels(point)));
+        return space === "board" ? boardPointAtProjection(project, [x, y]) : [x, y];
       };
       const center = fromCamera(cameraCenter);
-      const corners = cameraCorners.map(fromCamera);
-      if (!isProjectionObjectPoint(center, space) || !validProjectionObjectCorners(corners, space)) return null;
-      const pose = space === "board" ? alignProjectionObjectToDock(room, { center, corners }) : { center, corners };
-      const polygon = placeProjectionObjectPose(room.polygon, pose, space);
-      const path = polygon.map(([x, y]) => space === "board" ? project(x, y) : { x, y });
-      if (path.some(({ x, y }) => !isProjectionObjectPoint([x, y]))) return null;
-      const aspect = space === "board" ? boardAspect : unlit.size.width / unlit.size.height;
-      return { roomId, pose, cameraCorners, path, aspect };
-    }).filter(Boolean);
+      const corners = outlineCorners.map(point => fromCamera(point));
+      const trackingCorners = cameraCorners.map(point => fromCamera(point, projectCamera));
+      if (!isProjectionObjectPoint(center, space) || !validProjectionObjectCorners(corners, space)) continue;
+      const aspect = space === "board" ? boardAspect : size.width / size.height;
+      const pose = space === "board" && outlineCorners === cameraCorners
+        ? alignProjectionObjectToDock(room, { center, corners, aspect }) : { center, corners };
+      const outline = pose.corners === corners ? cameraContour.map(point => fromCamera(point)) : null;
+      candidates.push({ roomId, ...pose, aspect, cameraCorners, trackingCorners, ...(outline && { outline }) });
+    }
     if (!candidates.length) return [];
-    progress("Checking the projected outlines of movable objects…");
-    const verified = finder.read((await capture(id, { paths: candidates.map(item => item.path) }, signal)).gray);
-    return candidates.filter(item => verified.some(other => other.roomId === item.roomId &&
+    // At the cut edge the bright outline may hide artwork features. Compare
+    // against another dark frame before accepting anything that could move.
+    const readings = finder.read((await capture(id, { points: [] }, signal)).gray);
+    return candidates.filter(item => readings.some(other => other.roomId === item.roomId &&
       item.cameraCorners.every(([x, y], i) => Math.hypot(x - other.cameraCorners[i][0], y - other.cameraCorners[i][1]) < 0.012)))
-      .map(({ roomId, pose, aspect }) => ({ roomId, ...pose, aspect }));
+      .map(({ cameraCorners, ...item }) => item);
   } finally { finder.delete(); }
 }
 

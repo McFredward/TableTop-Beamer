@@ -81,10 +81,12 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     // local grid is replaced).
     alignGridSnapshot: new Set(),
     calibrationPattern: new Set(),
+    projectionObjects: new Set(),
   };
   let alignMode = false;
   let profileId = null;
   let selectedBoardId = null;
+  const projectionObjectsByBoard = new Map();
   let speechLanguage = "de";
   let shipAmbience = null;
   let alienAmbienceReading = null;
@@ -481,6 +483,14 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       emit("calibrationPattern", envelope.pattern);
       return;
     }
+    if (envelope.type === "projection-objects" || envelope.type === "live-hello") {
+      const objects = envelope.objects ?? envelope.projectionObjects;
+      if (objects?.boardId) {
+        projectionObjectsByBoard.set(objects.boardId, objects);
+        emit("projectionObjects", objects);
+      }
+      if (envelope.type === "projection-objects") return;
+    }
     if (envelope.type === "live-hello") {
       if (enableCalibration && typeof envelope.outputRevision === "string") {
         if (outputRevision && outputRevision !== envelope.outputRevision) {
@@ -776,6 +786,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     onDisconnect: on("disconnect"),
     onAlignGridSnapshot: on("alignGridSnapshot"),
     onCalibrationPattern: on("calibrationPattern"),
+    onProjectionObjects: on("projectionObjects"),
+    getProjectionObjects: boardId => projectionObjectsByBoard.get(boardId),
     getAlignMode: () => alignMode,
     getActiveProjectionProfileId: () => profileId,
     getSelectedBoardId: () => selectedBoardId,

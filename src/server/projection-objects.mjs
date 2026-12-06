@@ -90,11 +90,15 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   function profileCalibration(boardId, raw) {
     const rooms = getRooms(boardId);
     const objects = (Array.isArray(raw?.objects) ? raw.objects.slice(0, 32) : []).flatMap(item => {
-      const { roomId, center, corners, aspect } = item ?? {};
+      const { roomId, center, corners, outline, trackingCorners, aspect } = item ?? {};
       const room = rooms.find(room => room.id === roomId);
       const object = room?.meta.projectionObject;
       if (!object?.camera?.artwork || !isProjectionObjectPoint(center, object.space)) return [];
-      const shape = validAspect(aspect) && validProjectionObjectCorners(corners, object.space) ? { corners, aspect } : {};
+      const shape = validAspect(aspect) && validProjectionObjectCorners(corners, object.space) ? {
+        corners, aspect, ...(validProjectionObjectCorners(trackingCorners, object.space) && { trackingCorners }),
+        ...(Array.isArray(outline) && outline.length === room.polygon.length && outline.length <= 256 &&
+          outline.every(point => isProjectionObjectPoint(point, object.space)) && { outline }),
+      } : {};
       return [{ roomId, center, ...shape }];
     });
     return { surface: validProjectionSurface(raw?.surface) ? raw.surface : null, objects };
@@ -355,7 +359,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         if (validProjectionObjectCorners(corners, space)) {
           const aspect = space === "board" && validAspect(reading.boardAspect) ? reading.boardAspect : DEFAULT_PROJECTOR_ASPECT;
           const shape = shapeFor(boardId, state.room, aspect);
-          candidate = fitProjectionObjectPose(shape.localCorners, corners, shape.aspect);
+          candidate = fitProjectionObjectPose(shape.localTrackingCorners ?? shape.localCorners, corners, shape.aspect);
           if (space === "board") candidate = alignRigidProjectionObjectToDock(state.room, candidate, shape.localCorners, state.contactDock);
         }
         changed = recordPosition(state, isProjectionObjectPoint(candidate?.center, space) ? candidate : null, space, frameId) || changed;

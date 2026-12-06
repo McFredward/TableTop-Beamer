@@ -1,0 +1,184 @@
+import { distance, fitMap, percentile } from "./calibration-math.js";
+import { sample } from "./calibration-room-outlines.js";
+import { findEdge } from "./printed-board-detail.js";
+import { placeProjectionObjectPose, validProjectionObjectCorners } from "../../lib/domain/projection-objects.js";
+
+const between = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+
+function fitEdgeOffsets(cv, constraints, origin, scale) {
+  // Edge evidence constrains only the movement perpendicular to that edge.
+  // A corner can move along the top edge when the left edge grows outward.
+  const rows = constraints.map(({ at, normal }) => {
+    const x = (at.x - origin.x) / scale, y = (at.y - origin.y) / scale;
+    return [normal.x * x, normal.x * y, normal.x, normal.y * x, normal.y * y, normal.y];
+  });
+  const prior = Array.from({ length: 6 }, (_, index) => Array.from({ length: 6 }, (_, col) => col === index ? 0.12 : 0));
+  const system = cv.matFromArray(rows.length + 6, 6, cv.CV_64F, [...rows, ...prior].flat());
+  const values = cv.matFromArray(rows.length + 6, 1, cv.CV_64F, [...constraints.map(item => item.offset), ...Array(6).fill(0)]);
+  const coefficients = new cv.Mat();
+  try {
+    if (!cv.solve(system, values, coefficients, cv.DECOMP_SVD)) return null;
+    const [a, b, c, d, e, f] = coefficients.data64F;
+    return ({ x, y }) => ({
+      x: x + a * (x - origin.x) / scale + b * (y - origin.y) / scale + c,
+      y: y + d * (x - origin.x) / scale + e * (y - origin.y) / scale + f,
+    });
+  } finally {
+    system.delete();
+    values.delete();
+    coefficients.delete();
+  }
+}
+
+// Artwork establishes identity and orientation. The visible cut edges can
+// extend past the print or differ from the reference artwork's crop.
+export function measureObjectOutline(cv, frame, polygon, cameraCorners) {
+  const toPixel = ([x, y]) => ({ x: x * frame.width, y: y * frame.height });
+  const toCamera = ({ x, y }) => [x / frame.width, y / frame.height];
+  const corners = cameraCorners.map(toPixel);
+  const contour = placeProjectionObjectPose(polygon, { corners: cameraCorners }).map(toPixel);
+  const shortSide = Math.min(distance(corners[0], corners[1]), distance(corners[1], corners[2]));
+  const search = Math.min(28, Math.max(8, Math.round(shortSide * 0.19)));
+  const sides = contour.flatMap((start, index) => {
+    const end = contour[(index + 1) % contour.length];
+    const span = distance(start, end);
+    if (span < 31) return [];
+    const normal = { x: (end.y - start.y) / span, y: (start.x - end.x) / span };
+    const position = (t, offset) => {
+      const { x, y } = between(start, end, t);
+      return { x: x + normal.x * offset, y: y + normal.y * offset };
+    };
+    const edge = findEdge((along, across) => sample(frame, position(along / span, across)), span, search, { narrow: true });
+    if (!edge) return [];
+    return [[0.15, 0.38, 0.62, 0.85].map(t => ({ at: position(t, 0), normal, offset: edge(t) }))];
+  });
+  if (sides.length < 3) return cameraCorners;
+  try {
+    const fit = fitEdgeOffsets(cv, sides.flat(), between(corners[0], corners[2], 0.5), shortSide);
+    if (!fit || sides.some(side => side.filter(({ at, normal, offset }) => {
+      const { x, y } = fit(at);
+      return Math.abs((x - at.x) * normal.x + (y - at.y) * normal.y - offset) <= 3.5;
+    }).length < 2)) return cameraCorners;
+    const fitted = corners.map(fit);
+    const result = fitted.map(toCamera);
+    if (!validProjectionObjectCorners(result) || fitted.some((point, i) => distance(point, corners[i]) > 1.4 * search)) {
+      return cameraCorners;
+    }
+    return result;
+  } catch {
+    return cameraCorners;
+  }
+}
+
+function dotTargets(contour) {
+  const xs = contour.map(point => point.x), ys = contour.map(point => point.y);
+  const left = Math.min(...xs), top = Math.min(...ys);
+  const width = Math.max(...xs) - left, height = Math.max(...ys) - top;
+  const padding = Math.max(12, Math.min(width, height) * 0.08);
+  const ysAt = [-padding, height / 3, 2 * height / 3, height + padding];
+  const xsAt = [-padding, width / 3, 2 * width / 3, width + padding];
+  return ysAt.flatMap((y, row) => xsAt.map((x, col) => ({ x: left + x, y: top + y, row, col })));
+}
+
+function matchDots(probes, dots) {
+  const matches = [];
+  const remaining = new Set(probes);
+  const available = new Set(dots);
+  const pairs = probes.flatMap(probe => dots.map(dot => ({ probe, dot, error: distance(probe.target, dot) })))
+    .filter(({ error }) => error < 44).sort((a, b) => a.error - b.error);
+  for (const pair of pairs) {
+    if (remaining.has(pair.probe) && available.has(pair.dot)) {
+      matches.push(pair);
+      remaining.delete(pair.probe);
+      available.delete(pair.dot);
+    }
+  }
+  return matches;
+}
+
+export async function measureObjectProjection(cv, { toProjector, contour, size, captureDots }) {
+  const targets = dotTargets(contour);
+  async function measure(targets, project, pass) {
+    const probes = targets.map(target => ({ target, output: project(target) }))
+      .filter(({ output }) => output.x >= 0 && output.y >= 0 && output.x <= size.width && output.y <= size.height);
+    if (probes.length < 3) return [];
+    const detections = await captureDots(probes.map(({ output }) => ({ x: output.x / size.width, y: output.y / size.height })), pass);
+    return matchDots(probes, detections);
+  }
+  // Alternate a sparse checkerboard so close spots and tile edges do not
+  // merge into a single component. Fit the local surface from real centroids.
+  const first = await measure(targets.filter(({ row, col }) => (row + col) % 2 === 0), toProjector, 1);
+  const second = await measure(targets.filter(({ row, col }) => (row + col) % 2 === 1), toProjector, 2);
+  const matches = [...first, ...second];
+  let fit;
+  try {
+    const pairs = matches.map(({ probe, dot }) => ({ src: dot, dst: probe.output, target: probe.target }));
+    const spread = distance(targets[0], targets.at(-1));
+    fit = fitMap(cv, pairs, 3.5, 6, spread / 3);
+  } catch {
+    return toProjector;
+  }
+  const quadrants = new Set(fit.inliers.map(({ target }) => Math.floor(target.row / 2) * 2 + Math.floor(target.col / 2)));
+  if (quadrants.size < 4) return toProjector;
+  const anchors = targets.filter(({ row, col }) => [0, 3].includes(row) && [0, 3].includes(col));
+  anchors.push(between(targets[0], targets.at(-1), 0.5));
+  const verified = await measure(anchors, fit.at, 3);
+  if (verified.length < 3 || percentile(verified.map(match => match.error), 0.9) > 5) return toProjector;
+  return fit.at;
+}
+
+function outlineReadings(frame, dark, contour) {
+  const search = 12;
+  return contour.flatMap((start, index) => {
+    const end = contour[(index + 1) % contour.length];
+    const span = distance(start, end);
+    if (span < 15) return [];
+    const tangent = { x: (end.x - start.x) / span, y: (end.y - start.y) / span };
+    const normal = { x: tangent.y, y: -tangent.x };
+    const readings = [];
+    for (const t of [0.19, 0.39, 0.61, 0.81]) {
+      const at = between(start, end, t);
+      const brightness = Array.from({ length: 2 * search + 1 }, (_, index) => {
+        const offset = index - search;
+        return [-2, 0, 2].reduce((sum, along) => {
+          const point = { x: at.x + offset * normal.x + along * tangent.x, y: at.y + offset * normal.y + along * tangent.y };
+          return sum + sample(frame, point) - sample(dark, point);
+        }, 0) / 3;
+      });
+      const index = brightness.indexOf(Math.max(...brightness));
+      if (index <= 0 || index >= 2 * search || brightness[index] < 21) continue;
+      const left = brightness[index - 1], mid = brightness[index], right = brightness[index + 1];
+      const curve = left - 2 * mid + right;
+      const peak = curve < -0.01 ? (left - right) / (2 * curve) : 0;
+      readings.push({ id: `${at.x},${at.y}`, at, normal, offset: search - index - peak });
+    }
+    return readings.length >= 2 ? [readings] : [];
+  });
+}
+
+export async function refineObjectProjection(cv, { contour, center, size, dark, project, captureOutline }) {
+  const path = map => contour.map(point => {
+    const { x, y } = map(point);
+    return { x: x / size.width, y: y / size.height };
+  });
+  const available = points => points.every(({ x, y }) => x >= 0 && x <= 1 && y >= 0 && y <= 1);
+  const firstPath = path(project);
+  if (!available(firstPath)) return null;
+  const firstFrame = await captureOutline(firstPath, 1);
+  const first = outlineReadings(firstFrame, dark, contour);
+  const readings = first.flat();
+  if (first.length < 3 || percentile(readings.map(item => Math.abs(item.offset)), 0.9) < 1.15) return project;
+  const scale = Math.max(...contour.map(point => distance(point, center)));
+  const correction = fitEdgeOffsets(cv, readings, center, scale);
+  if (!correction || contour.some(point => distance(point, correction(point)) > 12)) return project;
+  const candidate = point => project(correction(point));
+  const candidatePath = path(candidate);
+  if (!available(candidatePath)) return project;
+  const frame = await captureOutline(candidatePath, 2);
+  const before = new Map(readings.map(item => [item.id, Math.abs(item.offset)]));
+  const after = outlineReadings(frame, dark, contour).flat().filter(item => before.has(item.id));
+  if (after.length < 0.85 * readings.length) return project;
+  const previous = percentile(after.map(item => before.get(item.id)), 0.9);
+  const next = percentile(after.map(item => Math.abs(item.offset)), 0.9);
+  return next < previous - 0.2 ? candidate : project;
+}

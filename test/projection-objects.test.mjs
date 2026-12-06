@@ -140,6 +140,35 @@ test("dashboard coordinates invert an angled projector mapping beyond the board"
   assert.ok(recovered.every((value, i) => Math.abs(value - actual[i]) < 1e-6));
 });
 
+test("the rotation of an outside dock is applied on preview, drop and export", async t => {
+  const { file, args, published } = await setup(t);
+  const at = [0.51, 1.07];
+  const docked = {
+    id: "platform",
+    polygon: [[0.10, 1], [0.24, 1], [0.24, 1.14], [0.10, 1.14]],
+    meta: { projectionObject: normalizeProjectionObject({ space: "board",
+      docks: [{ id: "dock", at, rotationDeg: -35 }] }) },
+  };
+  const objects = createProjectionObjects({ ...args, getRooms: () => [docked] });
+  const drag = (phase, center) => objects.drag("owner", "fixture", {
+    boardId: "fixture", roomId: docked.id, phase, center, rotationDeg: 61, aspect: 1.5,
+  });
+  const near = [0.52, 1.08];
+  drag("start", near);
+  assert.deepEqual(published.at(-1).drag.center, at);
+  assert.equal(published.at(-1).drag.rotationDeg, -35);
+  drag("move", [0.63, 1.1]);
+  assert.equal(published.at(-1).drag.rotationDeg, 61);
+  drag("end", near);
+  const placement = { center: at, dockId: "dock", rotationDeg: -35, aspect: 1.5 };
+  await persisted(file, data => data.fixture.boardPlacements.platform.rotationDeg === -35);
+  const reloaded = createProjectionObjects(args);
+  assert.deepEqual(reloaded.frame("fixture").boardPlacements.platform, placement);
+  const exported = normalizeProjectionObject(objects.exportRoom("fixture", docked).meta.projectionObject);
+  assert.deepEqual(exported.placement, placement);
+  assert.equal(exported.docks[0].rotationDeg, -35);
+});
+
 test("artwork tracking follows a movable room without a model or fixed dock", async t => {
   const { args, file, time } = await setup(t);
   const room = {
@@ -233,7 +262,7 @@ test("manual and camera rotations preserve the object's orientation across round
 });
 
 test("profile geometry stays fixed through noisy detections and returns when the profile is reloaded", async t => {
-  const { args, time } = await setup(t);
+  const { args, file, time } = await setup(t);
   const room = {
     id: "tile", polygon: [[0.10, 1], [0.24, 1], [0.24, 1.14], [0.10, 1.14]],
     meta: { projectionObject: normalizeProjectionObject({ space: "board", camera: { artwork: true },
@@ -242,16 +271,22 @@ test("profile geometry stays fixed through noisy detections and returns when the
   const objects = createProjectionObjects({ ...args, getRooms: () => [room] });
   const center = [0.4, 1.14], aspect = 1.5;
   const measured = [[0.322, 1.073], [0.482, 1.076], [0.468, 1.211], [0.328, 1.219]];
+  const outline = [[0.326, 1.072], [0.481, 1.077], [0.465, 1.213], [0.324, 1.223]];
+  const trackingCorners = [[0.343, 1.084], [0.470, 1.082], [0.458, 1.195], [0.341, 1.200]];
   const id = "fixture";
-  const profile = objects.profileCalibration(id, { objects: [{ roomId: room.id, center, corners: measured, aspect }] });
+  const profile = objects.profileCalibration(id, {
+    objects: [{ roomId: room.id, center, corners: measured, outline, trackingCorners, aspect }],
+  });
   const alternate = objects.profileCalibration(id, { objects: [{ roomId: room.id, center, corners:
     [[0.33, 1.07], [0.47, 1.07], [0.47, 1.21], [0.33, 1.21]], aspect }] });
   objects.activateProfile(id, "measured", null, profile, { applyPlacement: true });
   const staticShape = objects.frame(id).shapes.tile;
+  const placed = placeProjectionObjectPose(room.polygon, { ...staticShape, center }, "board");
+  assert.ok(placed.every(([x, y], i) => Math.hypot(x - outline[i][0], y - outline[i][1]) < 1e-8));
   objects.syncCamera(id);
   let timestamp = time - 2000;
   function observe(pose, jitter = 0, scale = 1) {
-    const corners = projectionObjectCorners(room.polygon, { ...pose, localCorners: staticShape.localCorners }, "board");
+    const corners = projectionObjectCorners(room.polygon, { ...pose, localCorners: staticShape.localTrackingCorners }, "board");
     const warped = corners.map(([x, y]) => [pose.center[0] + (x - pose.center[0]) * scale + jitter,
       pose.center[1] + (y - pose.center[1]) * scale - jitter]);
     objects.observeArtwork(id, `${timestamp += 100}-1-1`, [{
@@ -262,6 +297,7 @@ test("profile geometry stays fixed through noisy detections and returns when the
   observe(upright);
   observe(upright);
   const stable = objects.frame(id).poses.tile;
+  assert.ok(Math.hypot(...stable.center.map((value, i) => value - center[i])) < 1e-8);
   for (const jitter of [-0.001, 0.0007, 0.0015, -0.0013, 0.0011]) observe({ ...upright, rotationDeg: jitter * 400 }, jitter, 1.03);
   assert.deepEqual(objects.frame(id).poses.tile, stable);
 
@@ -278,4 +314,6 @@ test("profile geometry stays fixed through noisy detections and returns when the
   objects.activateProfile(id, "measured", null, profile);
   assert.deepEqual(objects.frame(id).shapes.tile, staticShape);
   assert.deepEqual(JSON.parse(JSON.stringify(profile)).objects[0].corners, measured);
+  assert.deepEqual(profile.objects[0].trackingCorners, trackingCorners);
+  await persisted(file, data => data.fixture.boardPlacements.tile.center[0] === center[0]);
 });

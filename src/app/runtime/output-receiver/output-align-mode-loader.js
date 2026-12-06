@@ -470,6 +470,8 @@ export function bootAlignModeLoader({
       await loadBundleOnce();
       if (!runtimeBoards.length) await refreshBoardCatalog();
       if (!activeBoardId) await refreshSelectedBoard();
+      await import("../ui/projection-objects.js");
+      if (stopped || liveSync.getAlignMode?.() === false) return;
 
       // If the live-sync snapshot didn't carry a selectedBoard (e.g.
       // fresh server with no operator session yet), default to the
@@ -518,6 +520,11 @@ export function bootAlignModeLoader({
       const persistence = _buildPersistenceStub(liveSync);
       const sync = _buildSyncStubs();
       const dashboard = _buildDashboardStubs();
+
+      const objects = window.TT_BEAMER_PROJECTION_OBJECTS;
+      objects.init({ output: true, board: boardAccess.getBoard, remap: normalizers.remapGridPoint,
+        aligning: () => document.body.classList.contains("align-mode-active"), showDrag: false });
+      objects.apply(liveSync.getProjectionObjects?.(activeBoardId));
 
       // Find the <video> element (passed-in or inferred from DOM)
       const v = videoEl
@@ -803,6 +810,7 @@ export function bootAlignModeLoader({
 
   function deactivate() {
     document.body.classList.remove("align-mode-active");
+    window.TT_BEAMER_PROJECTION_OBJECTS?.update();
     if (_currentBootHandle) {
       try { _currentBootHandle.stop?.(); } catch (e) { logger?.warn?.("[align-loader] stop threw:", e?.message); }
       _currentBootHandle = null;
@@ -876,6 +884,7 @@ export function bootAlignModeLoader({
   }
 
   // Subscribe to align-mode toggles
+  const unsubscribeObjects = liveSync.onProjectionObjects?.(objects => window.TT_BEAMER_PROJECTION_OBJECTS?.apply(objects));
   liveSync.onAlignModeChange((active) => {
     if (active) activate();
     else deactivate();
@@ -957,6 +966,7 @@ export function bootAlignModeLoader({
   return {
     stop() {
       stopped = true;
+      unsubscribeObjects?.();
       deactivate();
     },
   };
