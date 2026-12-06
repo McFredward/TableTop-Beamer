@@ -53,8 +53,9 @@ async function runCalibration(signal, progress) {
     const [{ cv }, catalog] = await Promise.all([loadOpenCV(), jsonRequest("/api/boards", null, signal)]);
     signal.throwIfAborted();
     const board = catalog.boards.find(board => board.boardId === session.boardId);
-    if (!board?.metadata?.imageSrc) throw new Error("The selected board needs a reference image.");
-    const url = new URL(board.metadata.imageSrc, location.origin);
+    const referenceSrc = board?.metadata?.calibrationImageSrc ?? board?.metadata?.imageSrc;
+    if (!referenceSrc) throw new Error("The selected board needs a reference image.");
+    const url = new URL(referenceSrc, location.origin);
     if (url.origin !== location.origin) throw new Error("Import the board reference image into TT-Beamer first.");
     const image = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) });
     if (!image.ok) throw new Error("The selected board's reference image is unavailable.");

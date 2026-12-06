@@ -50,8 +50,9 @@ export function filterCameraObjects(model, { registration, width, height }) {
 }
 
 export async function registerCameraBoard(board, frame, signal) {
-  if (!board?.metadata?.imageSrc) throw new Error("Select a board with a reference image first.");
-  const url = new URL(board.metadata.imageSrc, location.origin);
+  const referenceSrc = board?.metadata?.calibrationImageSrc ?? board?.metadata?.imageSrc;
+  if (!referenceSrc) throw new Error("Select a board with a reference image first.");
+  const url = new URL(referenceSrc, location.origin);
   if (url.origin !== location.origin) throw new Error("The board artwork must be stored in TT-Beamer.");
   const [{ cv }, response] = await Promise.all([loadOpenCV(), fetch(url, {
     cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),

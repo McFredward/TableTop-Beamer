@@ -154,6 +154,10 @@ const BOARD_CATALOG_SCHEMA = "tt-beamer.board-catalog.v1";
 const BOARD_DEFINITION_SCHEMA = "tt-beamer.board.v2";
 const BOARD_IMPORT_SCHEMA = "tt-beamer.board-import.v1";
 const BOARD_PACKAGE_SCHEMA = "tt-beamer.board-package.v4";
+const BOARD_PACKAGE_IMAGE_FIELDS = {
+  boardImagePath: "imageSrc",
+  calibrationImagePath: "calibrationImageSrc",
+};
 // Phase 16: no more builtin board IDs — all boards are catalog entries.
 const BUILTIN_BOARD_IDS = new Set();
 
@@ -3373,6 +3377,7 @@ function normalizeBoardDefinition(inputBoard, { source = "catalog", allowEmptyRo
   const boardId = String(inputBoard?.boardId || inputBoard?.id || "").trim();
   const name = String(inputBoard?.metadata?.name || inputBoard?.label || "").trim();
   const imageSrc = String(inputBoard?.metadata?.imageSrc || inputBoard?.src || "").trim();
+  const calibrationImageSrc = String(inputBoard?.metadata?.calibrationImageSrc || "").trim();
   const roomCatalogRaw = Array.isArray(inputBoard?.roomCatalog)
     ? inputBoard.roomCatalog
     : Array.isArray(inputBoard?.rooms)
@@ -3456,6 +3461,7 @@ function normalizeBoardDefinition(inputBoard, { source = "catalog", allowEmptyRo
       metadata: {
         name,
         imageSrc,
+        ...(calibrationImageSrc && { calibrationImageSrc }),
         source,
       },
       roomCatalog,
@@ -4471,18 +4477,23 @@ async function handleBoardDelete(req, res) {
   // Read the board to find its image asset (if any) so we can clean
   // up the orphan image file too. Best-effort — proceeds even if
   // metadata is missing or malformed.
-  let imageAssetPath = null;
+  const imageAssetPaths = new Set();
   try {
     const raw = await readFile(targetPath, "utf8");
     const parsedBoard = JSON.parse(raw);
-    const imageSrc = String(parsedBoard?.board?.metadata?.imageSrc || "").trim();
+    const metadata = parsedBoard?.board?.metadata;
+    const imageSrc = String(metadata?.imageSrc || "").trim();
     if (imageSrc.startsWith("/config/boards/assets/")) {
-      const rel = imageSrc.replace(/^\/+/, "");
-      imageAssetPath = path.join(ROOT_DIR, rel);
+      imageAssetPaths.add(path.join(ROOT_DIR, imageSrc.slice(1)));
+    }
+    const calibrationSrc = String(metadata?.calibrationImageSrc || "").trim();
+    if (calibrationSrc.startsWith(`/config/boards/assets/${safeFileName}-calibration-`)) {
+      const calibrationPath = path.join(ROOT_DIR, calibrationSrc.slice(1));
+      if (path.dirname(calibrationPath) === BOARD_ASSETS_DIR) imageAssetPaths.add(calibrationPath);
     }
   } catch { /* best-effort */ }
   await unlink(targetPath);
-  if (imageAssetPath) {
+  for (const imageAssetPath of imageAssetPaths) {
     try { await unlink(imageAssetPath); } catch { /* asset already gone — fine */ }
   }
 
@@ -5662,19 +5673,18 @@ const server = createServer(async (req, res) => {
       const allProjection = await loadProjectionProfilesRaw();
       const projectionProfiles = allProjection[boardId] ?? {};
 
-      // Grab the board image from disk so we can embed it in the zip.
-      let boardImagePath = null;
-      let boardImageData = null;
-      const imageSrc = String(board?.metadata?.imageSrc || "");
-      if (imageSrc) {
+      const imagePaths = { boardImagePath: null };
+      const imageEntries = new Map();
+      for (const [packageField, metadataField] of Object.entries(BOARD_PACKAGE_IMAGE_FIELDS)) {
+        const relPath = String(board?.metadata?.[metadataField] || "").replace(/^\/+/, "");
+        if (!relPath) continue;
         try {
-          const relPath = imageSrc.replace(/^\/+/, "");
-          const resolvedPath = path.join(ROOT_DIR, relPath);
-          if (resolvedPath.startsWith(ROOT_DIR)) {
-            boardImageData = await readFile(resolvedPath);
-            boardImagePath = relPath;
-          }
-        } catch { /* missing — exported package just won't include it */ }
+          const resolvedPath = path.resolve(ROOT_DIR, relPath);
+          if (!resolvedPath.startsWith(ROOT_DIR + path.sep)) continue;
+          const data = await readFile(resolvedPath);
+          imageEntries.set(relPath, { path: relPath, data });
+          imagePaths[packageField] = relPath;
+        } catch { /* the image may come from an external URL */ }
       }
 
       // Collect every /resources/... path referenced anywhere in
@@ -5721,16 +5731,16 @@ const server = createServer(async (req, res) => {
         // before the v4 package is built.
         board: filterBoardToLiveFields(board),
         projectionProfiles,
-        boardImagePath: boardImagePath ?? null,
+        ...imagePaths,
         resourcePaths: resourceEntries.map((e) => e.path),
       };
       const zipEntries = [
         { path: "package.json", data: Buffer.from(JSON.stringify(manifest, null, 2), "utf8") },
+        ...imageEntries.values(),
       ];
-      if (boardImageData && boardImagePath) {
-        zipEntries.push({ path: boardImagePath, data: boardImageData });
+      for (const entry of resourceEntries) {
+        if (!imageEntries.has(entry.path)) zipEntries.push(entry);
       }
-      for (const entry of resourceEntries) zipEntries.push(entry);
 
       const zipBuffer = buildZipArchive(zipEntries);
       const downloadName = `tt-beamer-board-${safeFileName}-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.zip`;
@@ -5874,30 +5884,25 @@ const server = createServer(async (req, res) => {
         } catch { resourcesSkipped++; }
       }
 
-      // Board image: if bundled at boardImagePath, write a uniquely-named
-      // copy into config/boards/assets/ and rewrite imageSrc. If the zip
-      // didn't carry an image, keep whatever imageSrc was in the manifest —
-      // the destination may already have that file locally.
-      let rewrittenImageSrc = null;
-      const imagePathInZip = String(manifest?.boardImagePath || "").replace(/^\/+/, "");
-      if (imagePathInZip) {
+      // Import board images under distinct filenames and keep existing
+      // references for packages that rely on locally available images.
+      for (const [packageField, metadataField] of Object.entries(BOARD_PACKAGE_IMAGE_FIELDS)) {
+        const imagePathInZip = String(manifest?.[packageField] || "").replace(/^\/+/, "");
         const imgBuf = fileMap.get(imagePathInZip);
-        if (imgBuf && imgBuf.length > 0 && imgBuf.length <= IMAGE_IMPORT_MAX_BYTES) {
-          // Prefer the destination copy if the same imagePathInZip already
-          // exists — avoids redundant duplicates in config/boards/assets/.
-          if (imagePathInZip.startsWith("resources/")) {
-            // image is in resources/, handled by the resource loop already.
-            rewrittenImageSrc = `/${imagePathInZip}`;
-          } else {
-            const ext = path.extname(imagePathInZip).slice(1).toLowerCase() || "png";
-            const validExt = ["jpg", "jpeg", "png", "webp"].includes(ext) ? ext : "png";
-            const fileName = `${safeBoardId}-${Date.now().toString(36)}.${validExt}`;
-            try {
-              await writeFile(path.join(BOARD_ASSETS_DIR, fileName), imgBuf);
-              rewrittenImageSrc = `/config/boards/assets/${fileName}`;
-            } catch { /* keep original imageSrc */ }
-          }
+        if (!imagePathInZip || !imgBuf?.length || imgBuf.length > IMAGE_IMPORT_MAX_BYTES) continue;
+        if (imagePathInZip.startsWith("resources/")) {
+          // The resource loop already wrote the file.
+          board.metadata[metadataField] = `/${imagePathInZip}`;
+          continue;
         }
+        const ext = path.extname(imagePathInZip).slice(1).toLowerCase();
+        const validExt = ["jpg", "jpeg", "png", "webp"].includes(ext) ? ext : "png";
+        const prefix = metadataField === "imageSrc" ? safeBoardId : `${safeBoardId}-calibration`;
+        const fileName = `${prefix}-${Date.now().toString(36)}.${validExt}`;
+        try {
+          await writeFile(path.join(BOARD_ASSETS_DIR, fileName), imgBuf);
+          board.metadata[metadataField] = `/config/boards/assets/${fileName}`;
+        } catch { /* keep the original reference */ }
       }
 
       // Phase 26: write the unified board JSON. The normalized
@@ -5906,9 +5911,6 @@ const server = createServer(async (req, res) => {
       // pulled directly from manifest.board.
       await mkdir(BOARD_STORAGE_DIR, { recursive: true });
       const targetPath = path.join(BOARD_STORAGE_DIR, `${safeBoardId}.json`);
-      if (rewrittenImageSrc) {
-        board.metadata = { ...(board.metadata ?? {}), imageSrc: rewrittenImageSrc };
-      }
       const boardPayload = {
         schema: BOARD_IMPORT_SCHEMA,
         importedAt: new Date().toISOString(),

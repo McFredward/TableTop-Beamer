@@ -6,7 +6,8 @@
     "boardId": "nemesis-lockdown-a",
     "metadata": {
       "name": "Nemesis Lockdown A",
-      "imageSrc": "/config/boards/assets/nemesis-lockdown-a-print.jpg",
+      "imageSrc": "/config/boards/assets/nemesis-lockdown-a-hd.png",
+      "calibrationImageSrc": "/config/boards/assets/nemesis-lockdown-a-print.jpg",
       "source": "package-import"
     },
     "roomCatalog": [
