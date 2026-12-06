@@ -116,7 +116,7 @@
   }
   function normalizeCodedEffectFields(definition, rawAssetRef = "") {
     const ref = String(rawAssetRef || "").trim().toLowerCase();
-    const defaultColor = ref === "mechanical-docking" ? "#79caff" : ref === "warning-beacons" ? "#ff8536" : "#ff0000";
+    const defaultColor = ref === "mechanical-docking" ? "#79caff" : ref === "warning-beacons" ? "#ff382d" : "#ff0000";
     return {
       colorHex: typeof definition?.colorHex === "string" && /^#[0-9a-f]{6}$/i.test(definition.colorHex)
         ? definition.colorHex

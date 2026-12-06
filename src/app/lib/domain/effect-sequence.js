@@ -127,6 +127,17 @@ function sparkBursts(settings, seed, durationMs) {
 export function makeEffectSequence(settings, asset, random = Math.random) {
   if (!settings || typeof settings !== "object") return null;
   const presentation = presentationSettings(settings, Math.floor(random() * 4294967296));
+  if (asset === "warning-beacons") {
+    return {
+      kind: asset, ...presentation,
+      beaconRoomIds: ids(settings.beaconRoomIds),
+      beaconRadius: numeric(settings.beaconRadius, .03, .3, .11),
+      alarmVolume: gain(settings.alarmVolume, .45),
+      introVoice: soundPath(settings.introVoice),
+      announcementDelayMs: bounded(settings.announcementDelayMs, 0, 10000, 950),
+      voiceVolume: gain(settings.voiceVolume, .95),
+    };
+  }
   if (asset === "ship-breakup") {
     const durationMs = bounded(settings.durationMs, 4000, 60000, 18000);
     const count = bounded(settings.detonationCount, 1, 36, 16);
@@ -382,7 +393,8 @@ export function sequenceAudio(animation) {
   if (animation.effectSoundsEnabled === false) return [];
   const base = animation.startedAtEpochMs;
   const audioOffsetMs = sequence.audioOffsetMs ?? 0;
-  const phaseEnd = base + sequence.durationMs + audioOffsetMs;
+  const end = base + (sequence.durationMs ?? animation.durationMs ?? Infinity);
+  const phaseEnd = end + audioOffsetMs;
   const fadingAfterJump = sequence.kind === "hyperspace-jump" && animation.fadeOutStartedAtEpochMs >= phaseEnd;
   if (animation.fadeOutStartedAtEpochMs && !fadingAfterJump) return [];
   const source = { sequenceSourceId: animation.id, sequenceCrossfade: sequence.kind === "hyperspace-jump" };
@@ -400,8 +412,12 @@ export function sequenceAudio(animation) {
   });
   const voice = (...args) => ({ ...sound(...args), sequenceVoice: true });
   const result = [];
-  if (sequence.kind === "ship-breakup") {
-    const end = base + sequence.durationMs;
+  if (sequence.kind === "warning-beacons") {
+    result.push(mainAlarm(end));
+    if (sequence.introVoice && sequence.voiceVolume > 0) {
+      result.push(voice("announcement", sequence.introVoice, sequence.voiceVolume, sequence.announcementDelayMs));
+    }
+  } else if (sequence.kind === "ship-breakup") {
     const abort = sequence.abortedJump;
     const abortVoice = abort ? sequence.jumpAbort.voice : null;
     const fadeInMs = abort ? sequence.jumpAbort.audioFadeMs ?? 900 : 0;

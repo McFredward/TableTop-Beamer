@@ -806,12 +806,13 @@
     // The finale draws its own masks so the jump light can fade across the hull.
     const masksHull = definition?.assetType !== "gif" && definition?.assetType !== "mp4" &&
       (codedEffectType === "hyperspace-jump" || codedEffectType === "ship-breakup");
-    if (!masksHull && !ctx.clipToInsideShip(boardId)) return;
+    const usesBoardAnchors = codedEffectType === "warning-beacons" && animation.effectSequence?.beaconRoomIds?.length;
+    if (!masksHull && !usesBoardAnchors && !ctx.clipToInsideShip(boardId)) return;
     const intensity = ctx.clampOutsideIntensity(definition?.intensity ?? animation.intensity ?? 1);
     const speed = ctx.clampOutsideSpeed(definition?.speed ?? 1);
     const elapsed = (performance.now() - animation.startedAt) / 1000;
     const timeline = animation.effectSequence?.abortedJump ? elapsed
-      : animation.effectSequence ? Math.max(0, elapsed) : age * speed;
+      : animation.effectSequence && codedEffectType !== "warning-beacons" ? Math.max(0, elapsed) : age * speed;
     // Phase 58 Wave 3.8n: inside transform draw rect (mp4/gif). With the
     // defaults (stretch=true, rotation 0) this is the full canvas, so the
     // paint is identical to the legacy fullscreen draw. Coded inside

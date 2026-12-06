@@ -262,7 +262,8 @@
     card.className = "anim-editor-card anim-editor-card-collapsible";
     const summary = document.createElement("summary");
     summary.className = "anim-editor-card-summary";
-    summary.textContent = "Camera event";
+    const hasSirens = scope === "inside" && def.assetType === "coded" && def.assetRef === "warning-beacons";
+    summary.textContent = hasSirens ? "Sirens and event" : "Camera event";
     card.append(summary);
     const rules = document.createElement("div");
     const rooms = ctx.getBoard(boardId)?.rooms ?? [];
@@ -337,7 +338,28 @@
 
     function drawRules() {
       rules.replaceChildren();
-      if (scope === "inside" && def.assetType === "coded" && ["ship-breakup", "hyperspace-jump"].includes(def.assetRef)) {
+      if (hasSirens) {
+        const group = document.createElement("fieldset");
+        group.className = "anim-editor-event-condition";
+        const legend = document.createElement("legend");
+        legend.textContent = "Rotating sirens";
+        group.append(legend);
+        const update = (key, value) => {
+          sequence[key] = value;
+          patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
+        };
+        roomChoices(group, "Siren positions", sequence.beaconRoomIds ?? [], value => update("beaconRoomIds", value));
+        number(group, "Beam reach (% of short board edge)", (sequence.beaconRadius ?? .11) * 100, 3, 30, 1,
+          value => update("beaconRadius", value === null ? null : value / 100));
+        const voices = [...new Set([...sounds, ...(sequence.introVoice ? [sequence.introVoice] : [])])];
+        choose(group, "Announcement", [["", "No announcement"], ...voices.map(path => [path, path.split("/").pop()])],
+          sequence.introVoice, path => update("introVoice", path));
+        number(group, "Announcement delay (ms)", sequence.announcementDelayMs ?? 950, 0, 10000, 50,
+          value => update("announcementDelayMs", value));
+        number(group, "Voice volume", sequence.voiceVolume ?? .95, 0, 1, .01, value => update("voiceVolume", value));
+        number(group, "Alarm volume", sequence.alarmVolume ?? .45, 0, 1, .01, value => update("alarmVolume", value));
+        rules.append(group);
+      } else if (scope === "inside" && def.assetType === "coded" && ["ship-breakup", "hyperspace-jump"].includes(def.assetRef)) {
         const group = document.createElement("fieldset");
         group.className = "anim-editor-event-condition";
         const legend = document.createElement("legend");
@@ -1276,7 +1298,7 @@
       }
       select.addEventListener("change", () => {
         const patch = { assetRef: select.value };
-        if (scope === "inside" && !def.sequence && ["ship-breakup", "hyperspace-jump"].includes(select.value)) {
+        if (scope === "inside" && !def.sequence && ["ship-breakup", "hyperspace-jump", "warning-beacons"].includes(select.value)) {
           patch.sequence = {};
         }
         // heat (Phase 58-w3.7w, renamed from "generator-heat" in

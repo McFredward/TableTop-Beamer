@@ -167,7 +167,7 @@
     }
 
     if (isSolidColor || isColoredLight || isHeat || isCityWorkers) {
-      const defaultLightColor = coded === "mechanical-docking" ? "#79caff" : "#ff8536";
+      const defaultLightColor = coded === "mechanical-docking" ? "#79caff" : "#ff382d";
       rows.push(makeColorRow(io, {
         key: "colorHex",
         // city-workers: explicit German label (tints the carried

@@ -15,7 +15,6 @@ test("the saved animation mix counts active instances and switches to the config
   const getBoard = async key => JSON.parse(await readFile(new URL(`../config/boards/${key}.json`, import.meta.url))).board;
   const ambient = boardShipAmbience(await getBoard(boardId));
   assert(boardShipAmbience(await getBoard("nemesis-board-b")));
-  assert.equal(boardShipAmbience(await getBoard("nemesis-lockdown-a")), null);
   const effect = (options = {}) => ({ boardId, scope: "room", type: "feuer", startedAtEpochMs: now - 100, ...options });
   const scene = (effects, winner) => shipAmbienceScene(ambient, boardId, effects, now, winner);
   const layers = (...effects) => new Map(scene(effects).mix.layers);
@@ -38,6 +37,21 @@ test("the saved animation mix counts active instances and switches to the config
   const held = effect({ hold: true, durationMs: 400, fadeOutStartedAtEpochMs: now + 500 });
   assert.equal(scene([held]).nextChange, now + 500);
   assert.deepEqual(scene([effect({ id: "unrelated" })], { id: "winner" }), idle);
+});
+
+test("Lockdown has its own indoor ambience and raises the wind when the sandstorm is active", async () => {
+  const storm = "/resources/sounds/ambience/lockdown-mars-dust.ogg";
+  for (const boardId of ["nemesis-lockdown-a", "nemesis-lockdown-b"]) {
+    const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+    const config = boardShipAmbience(board);
+    assert.equal(config.layers.length, 3);
+    assert.ok(config.layers.every(layer => layer.assetRef.includes("/lockdown-")));
+    const at = 10000;
+    const layers = (...animations) => new Map(shipAmbienceScene(config, boardId, animations, at, null).mix.layers);
+    const running = { boardId, type: "outside-sandstorm", outsideEffect: true, scope: "global", hold: true, startedAtEpochMs: at };
+    assert.ok(layers(running).get(storm) > layers().get(storm));
+    assert.equal(layers({ ...running, fadeOutStartedAtEpochMs: at }).get(storm), layers().get(storm));
+  }
 });
 
 test("the Nemesis finales transition from jump ambience to local fire and then ship-wide fire", async () => {

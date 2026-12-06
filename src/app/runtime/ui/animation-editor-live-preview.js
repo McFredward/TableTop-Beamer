@@ -287,11 +287,14 @@
       const globalSpeed = Number(ctx?.state?.animationSpeed);
       const globalSpeedSafe = Number.isFinite(globalSpeed) && globalSpeed > 0 ? globalSpeed : 1;
       const age = (performance.now() - startTime) / 1000;
-      const scaledAge = sequence ? age % (sequence.durationMs / 1000 + 3) : age * speed * globalSpeedSafe;
+      const isBeaconSequence = sequence?.kind === "warning-beacons";
+      const scaledAge = sequence && !isBeaconSequence
+        ? age % (sequence.durationMs / 1000 + 3) : age * speed * globalSpeedSafe;
       const intensity = Number.isFinite(Number(current.intensity)) ? Number(current.intensity) : 1;
       const options = {
         opacity: Number.isFinite(Number(current.opacity)) ? Number(current.opacity) : 1,
         effectSequence: sequence,
+        ...(isBeaconSequence && { shipBoardId: getEditorBoardId() }),
         colorHex: current.colorHex,
         outsideMode: current.mode,
         outsideDirection: current.direction,

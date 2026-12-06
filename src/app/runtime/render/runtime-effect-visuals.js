@@ -1320,7 +1320,7 @@
   // (NO per-frame allocation); only the room bbox is cleared/read each
   // use. Cost: CPU stroke of the (already cheap) segments + one
   // getImageData/putImageData over the room bbox per worker room/frame.
-  function makeWorkerOffscreen(width, height) {
+  function createOffscreenCanvas(width, height) {
     if (typeof OffscreenCanvas !== "undefined") {
       return new OffscreenCanvas(width, height);
     }
@@ -1338,7 +1338,7 @@
     const needW = Math.max(1, Math.ceil(minW));
     const needH = Math.max(1, Math.ceil(minH));
     if (!_workerTrailBuf) {
-      _workerTrailBuf = makeWorkerOffscreen(needW, needH);
+      _workerTrailBuf = createOffscreenCanvas(needW, needH);
       if (!_workerTrailBuf) return null;
       _workerTrailCtx = _workerTrailBuf.getContext("2d", { willReadFrequently: true });
       if (!_workerTrailCtx) { _workerTrailBuf = null; return null; }
@@ -1677,23 +1677,65 @@
     drawLightPool(c, x, y, width * .68, height * .67, color, brightness * (idle * locked + .4 * settle));
   }
 
-  function drawWarningBeacons(c, age, x, y, width, height, color, brightness) {
-    const phase = age / .81;
-    const pulse = Math.sin(Math.PI * (phase % 1)) ** 4;
-    const litPair = Math.floor(phase) % 2 === 0 ? 1 : -1;
-    const attack = smoothRange(age, 0, .28);
-    c.save();
-    c.fillStyle = color;
-    c.globalAlpha *= brightness * attack * (.035 + .11 * pulse);
-    c.fillRect(x - width / 2, y - height / 2, width, height);
-    c.restore();
-    for (const side of [-1, 1]) {
-      for (const end of [-1, 1]) {
-        const lamp = .12 + (side * end === litPair ? .82 : .23) * pulse;
-        drawLightPool(c, x + width * side * .34, y + height * end * .32,
-          width * .46, height * .55, color, brightness * attack * lamp);
+  const beaconSprites = new Map();
+
+  function warningBeaconSprite(color) {
+    if (beaconSprites.has(color)) return beaconSprites.get(color);
+    const radius = 128;
+    const canvas = createOffscreenCanvas(radius * 2, radius * 2);
+    const c = canvas.getContext("2d");
+    c.translate(radius, radius);
+    drawLightPool(c, 0, 0, radius * .22, radius * .22, color, .58);
+    const glow = c.createRadialGradient(0, 0, 0, 0, 0, radius);
+    glow.addColorStop(0, `${color}ff`);
+    glow.addColorStop(.21, `${color}dc`);
+    glow.addColorStop(.57, `${color}86`);
+    glow.addColorStop(1, `${color}00`);
+    c.fillStyle = glow;
+    for (const direction of [0, Math.PI]) {
+      for (const spread of [.36, .3, .24, .18, .12]) {
+        c.globalAlpha = .25;
+        c.beginPath();
+        c.moveTo(0, 0);
+        c.arc(0, 0, radius, direction - spread, direction + spread);
+        c.closePath();
+        c.fill();
       }
     }
+    c.globalAlpha = 1;
+    drawLightPool(c, 0, 0, radius * .073, radius * .073, "#fff0e3", .86);
+    if (beaconSprites.size >= 8) beaconSprites.delete(beaconSprites.keys().next().value);
+    beaconSprites.set(color, canvas);
+    return canvas;
+  }
+
+  function drawWarningBeacons(c, age, x, y, width, height, color, brightness, { shipBoardId, effectSequence }) {
+    const { width: canvasWidth, height: canvasHeight } = c.canvas;
+    const rooms = shipBoardId && ctx.getBoard(shipBoardId)?.rooms;
+    const roomIds = effectSequence?.beaconRoomIds ?? [];
+    const anchored = rooms && roomIds.length > 0;
+    const points = anchored
+      ? rooms.filter(room => roomIds.includes(room.id)).map(room => {
+        const center = ctx.getRoomLabelPosition(room, shipBoardId);
+        return [center.x * canvasWidth, center.y * canvasHeight];
+      })
+      : [[x - width * .27, y - height * .26], [x + width * .27, y - height * .26],
+        [x - width * .27, y + height * .26], [x + width * .27, y + height * .26]];
+    if (!points.length) return;
+    const diameter = anchored ? Math.min(canvasWidth, canvasHeight) : Math.min(width, height);
+    const radius = diameter * (effectSequence?.beaconRadius ?? .11);
+    const sprite = warningBeaconSprite(color);
+    points.forEach(([px, py], index) => {
+      const start = index % 4 * .08;
+      const attack = smoothRange(age, start, start + .27);
+      if (attack <= 0) return;
+      c.save();
+      c.translate(px, py);
+      c.rotate(age * (index % 2 ? -3.72 : 3.72) + index * 1.77);
+      c.globalAlpha *= brightness * attack;
+      c.drawImage(sprite, -radius, -radius, radius * 2, radius * 2);
+      c.restore();
+    });
   }
 
   // Legacy board exports without sequence settings keep their original cue.
@@ -2304,10 +2346,10 @@
       const brightness = saturate(intensity * (options.opacity ?? 1));
       if (!brightness || roomWidth <= 0 || roomHeight <= 0) return;
       const docking = type === "mechanical-docking";
-      const fallbackColor = docking ? "#79caff" : "#ff8536";
+      const fallbackColor = docking ? "#79caff" : "#ff382d";
       const color = /^#[0-9a-f]{6}$/i.test(options.colorHex) ? options.colorHex : fallbackColor;
       const draw = docking ? drawMechanicalDocking : drawWarningBeacons;
-      draw(c, age, roomX, roomY, roomWidth, roomHeight, color, brightness);
+      draw(c, age, roomX, roomY, roomWidth, roomHeight, color, brightness, options);
       return;
     }
     if (type === "rotating-siren" || type === "ship-breakup" || type === "hyperspace-jump") {
