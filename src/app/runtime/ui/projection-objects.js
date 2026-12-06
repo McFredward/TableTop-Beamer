@@ -5,6 +5,7 @@ import { createProjectionObjectAlignEditor } from "./projection-object-align-edi
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const frames = new Map();
+let calibrationPreview;
 const points = polygon => polygon.map(([x, y]) => `${1000 * x},${1000 * y}`).join(" ");
 const objectRooms = board => board?.rooms?.filter(room => room.meta?.projectionObject && room.polygon?.length >= 3) ?? [];
 const hasAlignmentEdits = boardId => frames.get(boardId)?.alignmentDirty === true;
@@ -30,8 +31,7 @@ function profileShape(frame, room) {
   return frame?.shapes && Object.hasOwn(frame.shapes, room.id) ? frame.shapes[room.id] : undefined;
 }
 
-function savedPlacement(boardId, room) {
-  const frame = frames.get(boardId);
+function savedPlacement(boardId, room, frame = frames.get(boardId)) {
   const object = room.meta.projectionObject;
   const alignment = frame?.alignmentPlacements && Object.hasOwn(frame.alignmentPlacements, room.id)
     ? frame.alignmentPlacements[room.id] : null;
@@ -71,9 +71,9 @@ function withProfileShape(frame, room, pose) {
 }
 
 function getPlacement(boardId, room) {
-  const frame = frames.get(boardId);
+  const frame = calibrationPreview?.boardId === boardId ? calibrationPreview : frames.get(boardId);
   const drag = frame?.drag;
-  return drag?.roomId === room.id && !drag.previewOnly ? withProfileShape(frame, room, drag) : savedPlacement(boardId, room);
+  return drag?.roomId === room.id && !drag.previewOnly ? withProfileShape(frame, room, drag) : savedPlacement(boardId, room, frame);
 }
 
 function getGeometry(boardId, room, output, placement) {
@@ -875,6 +875,7 @@ function init({ output, board, active, editing = () => false, aligning = () => f
 
 window.TT_BEAMER_PROJECTION_OBJECTS = {
   init,
+  setCalibrationPreview(frame) { calibrationPreview = frame; },
   apply(frame) {
     if (frame?.boardId) {
       const dirtyChanged = frames.get(frame.boardId)?.alignmentDirty !== frame.alignmentDirty;

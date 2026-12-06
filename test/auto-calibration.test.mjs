@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import cvModule from "@techstark/opencv-js";
 import { createCalibrationSession } from "../src/server/calibration-session.mjs";
 import {
@@ -34,20 +36,57 @@ test("a pattern requires a matching projector acknowledgement and fresh frames f
   assert.equal(state.frame(id, step, { sequence: 204, generation: 4 }), false);
 });
 
-test("a verified calibration stops projecting patterns while waiting for accept or abort", () => {
+test("the verified preview is available until the calibration is accepted or aborted", () => {
   const state = createCalibrationSession();
   const output = { id: "pi", socket: { destroyed: false } };
   const { id } = state.start({ boardId: "board", generation: 1, output });
   const { step } = state.pattern(id, []);
   assert.equal(state.review(id, { sequence: 4, generation: 1 }), null);
   assert.equal(state.shown(id, step, "pi", 1920, 1080, { sequence: 4, generation: 1 }), true);
-  assert.equal(state.review(id, { sequence: 6, generation: 1 }), output);
-  assert.equal(state.isActive(), false);
+  const preview = { id, boardId: "board", grid: { srcXs: [0, 1], srcYs: [0, 1] } };
+  assert.equal(state.review(id, { sequence: 6, generation: 1 }, preview), output);
+  assert.equal(state.preview(), preview);
+  assert.equal(state.isActive(), true);
   assert.equal(state.current(id).reviewing, true);
   assert.equal(state.pattern(id, []), null);
-  assert.equal(state.stop(id), null);
+  assert.equal(state.stop(id), output);
+  assert.equal(state.preview(), null);
   assert.equal(state.current(id), null);
   assert.ok(state.start({ boardId: "board", generation: 1, output }));
+});
+
+test("the projection renderer uses the review grid without changing the saved grid", () => {
+  const before = { srcXs: [0, 1], srcYs: [0, 1], points: [
+    [{ x: 0, y: 0 }, { x: 1, y: 0 }], [{ x: 0, y: 1 }, { x: 1, y: 1 }],
+  ] };
+  let renderer;
+  const window = {
+    TT_BEAMER_RUNTIME_PROJECTION_GRID_STATE: {
+      grid: structuredClone(before), init() {}, hasGridDisplacements: () => false,
+      getPoint(row, col) { return window.TT_BEAMER_RUNTIME_PROJECTION_GRID_STATE.grid.points[row][col]; },
+    },
+    TT_BEAMER_RUNTIME_PROJECTION_GL_RENDERER: { init(ctx) { renderer = ctx; } },
+    TT_BEAMER_RUNTIME_PROJECTION_2D_FALLBACK_RENDERER: { init() {} },
+    TT_BEAMER_RUNTIME_PROJECTION_HANDLE_UI: { init() {} },
+    TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE: { init() {} },
+  };
+  runInNewContext(readFileSync(new URL("../src/app/runtime/viewport/runtime-projection-mapping.js", import.meta.url), "utf8"), { window });
+  const mapping = window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING;
+  mapping.init({ getBoardId: () => "board" });
+  const preview = { srcXs: [0, .5, 1], srcYs: [0, 1], points: [] };
+  for (const [row, y] of preview.srcYs.entries()) {
+    for (const [col, x] of preview.srcXs.entries()) {
+      preview.points.push({ row, col, x: .1 + .6 * x, y: .1 + .6 * y });
+    }
+  }
+  assert.equal(mapping.setCalibrationPreview({ boardId: "board", grid: preview }), true);
+  assert.equal(renderer.grid.srcXs.length, 3);
+  assert.equal(renderer.getPoint(0, 1).x, .4);
+  assert.ok(Math.abs(mapping.remapPoint(.5, .5).y - .4) < 1e-10);
+  assert.deepEqual(window.TT_BEAMER_RUNTIME_PROJECTION_GRID_STATE.grid, before);
+  mapping.setCalibrationPreview(null);
+  assert.equal(renderer.grid.srcXs.length, 2);
+  assert.equal(mapping.remapPoint(.5, .5).y, .5);
 });
 
 test("feedback passes through coarse, intermediate and fine grids", async () => {

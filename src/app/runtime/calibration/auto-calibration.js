@@ -244,7 +244,11 @@ export function bindAutoCalibration() {
       const result = await runCalibration(run.session, signal, message => {
         status.textContent = message;
       });
-      await jsonRequest("/api/calibration", { action: "review", id: run.session.id }, signal);
+      status.textContent = "Showing the calibration preview on Output…";
+      await jsonRequest("/api/calibration", {
+        action: "review", id: run.session.id, grid: result.grid, surface: result.surface,
+        objectPlacements: result.objectPlacements,
+      }, signal);
       signal.throwIfAborted();
       const dots = `${result.verified} points checked · ${result.error.toFixed(1)} px at P90`;
       const outlines = result.outline ? ` · ${result.outline.count} outline samples · ${result.outline.error.toFixed(1)} px at P90` : "";
@@ -253,7 +257,7 @@ export function bindAutoCalibration() {
       const objects = result.objects ? ` · ${result.objects} movable objects verified` : "";
       const fallback = result.defaults.length
         ? ` Standard placement will be used for ${result.defaults.join(", ")}. Adjust it in Manual Align.` : "";
-      status.textContent = `Ready to apply · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}${objects}.${fallback}`;
+      status.textContent = `Preview on Output · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}${objects}.${fallback}`;
       run.result = result;
       accept.hidden = false;
       accept.focus();
@@ -273,7 +277,7 @@ export function bindAutoCalibration() {
   accept.addEventListener("click", async () => {
     const run = operation;
     if (!run?.result || run.applying) return;
-    const { grid, surface, objectPlacements } = run.result;
+    const { grid } = run.result;
     run.applying = true;
     cancel.disabled = true;
     accept.disabled = true;
@@ -281,7 +285,7 @@ export function bindAutoCalibration() {
     status.textContent = "Applying the verified calibration…";
     try {
       const { profileId } = await jsonRequest("/api/calibration", {
-        action: "apply", id: run.session.id, grid, surface, objectPlacements,
+        action: "apply", id: run.session.id,
       });
       const profiles = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
       if (profiles?.getCurrentBoardId() === run.session.boardId) {

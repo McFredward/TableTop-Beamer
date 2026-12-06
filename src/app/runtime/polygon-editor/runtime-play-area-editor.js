@@ -51,7 +51,7 @@
       ? `${draft.points.length} vertices. Click along the ${draft.areaId ? "cutout" : "outline"}. Enter finishes, Esc cancels, Backspace removes the last point.`
       : !fields.select.options.length ? "No areas in this mode. Draw an area to add coverage."
         : moveMode ? "Click an area to select it or drag to transform it. Shift rotates and Alt resizes."
-          : "Click an area to select it. Drag a vertex to change its outline.";
+          : "Click an area or cutout to select its outline. Drag a vertex to adjust it.";
   }
 
   function paintPreview() {
@@ -146,13 +146,43 @@
     return inside;
   }
 
-  function areaAt(point, target) {
+  function distanceToOutline([x, y], ring, width, height) {
+    let best = Infinity;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [ax, ay] = ring[j], [bx, by] = ring[i];
+      const dx = (bx - ax) * width, dy = (by - ay) * height;
+      const rx = (x - ax) * width, ry = (y - ay) * height;
+      const t = Math.max(0, Math.min(1, (rx * dx + ry * dy) / (dx * dx + dy * dy || 1)));
+      best = Math.min(best, Math.hypot(rx - dx * t, ry - dy * t));
+    }
+    return best;
+  }
+
+  function outlineAt(point, target) {
     const hit = target.closest("[data-play-area-id]")?.dataset;
     const areas = ctx.getPlayAreas(ctx.state.boardId);
-    if (Number(hit?.playAreaOutline) > 0) return areas.find(area => area.id === hit.playAreaId);
-    return areas.filter(area => !area.holes?.some(hole => contains(point, hole)) &&
+    const hitArea = areas.find(area => area.id === hit?.playAreaId);
+    const hitOutline = Number(hit?.playAreaOutline);
+    if (hitArea?.holes?.[hitOutline - 1]) return { area: hitArea, index: hitOutline };
+    const filledArea = areas.filter(area => !area.holes?.some(hole => contains(point, hole)) &&
       (area.id === hit?.playAreaId || contains(point, area.polygon)))
       .sort((a, b) => ctx.polygonArea(a.polygon) - ctx.polygonArea(b.polygon))[0];
+    if (filledArea && !filledArea.holes?.length) return { area: filledArea, index: 0 };
+    const { width, height } = ctx.overlay.getBoundingClientRect();
+    const distance = ring => distanceToOutline(point, ring, width || 1, height || 1);
+    if (filledArea && distance(filledArea.polygon) <= 6) return { area: filledArea, index: 0 };
+    let nearest;
+    let best = Infinity;
+    for (const area of filledArea ? [filledArea] : areas) {
+      (area.holes ?? []).forEach((hole, index) => {
+        if (!filledArea && (!contains(point, area.polygon) || !contains(point, hole))) return;
+        const score = distance(hole);
+        if (score >= best) return;
+        nearest = { area, index: index + 1 };
+        best = score;
+      });
+    }
+    return nearest ?? (filledArea && { area: filledArea, index: 0 });
   }
 
   function clearDrag() {
@@ -190,9 +220,10 @@
   function startMove(event) {
     if (!editing() || !moveMode || drag || event.button !== 0 || ctx.isPanArbitrating()) return;
     const start = pointer(event);
-    const area = areaAt(start, event.target);
-    if (!area) return;
-    select(area);
+    const outline = outlineAt(start, event.target);
+    if (!outline) return;
+    const { area, index } = outline;
+    select(area, index);
     const points = [area.polygon, ...(area.holes ?? [])];
     const bounds = [0, 1].map(axis => {
       const values = points.flat().map(point => point[axis]);
@@ -311,8 +342,8 @@
         paintPreview();
         refreshTools();
       } else {
-        const hit = event.target.closest("[data-play-area-outline]");
-        select(areaAt(p, event.target), Number(hit?.dataset.playAreaOutline) || 0);
+        const outline = outlineAt(p, event.target);
+        if (outline) select(outline.area, outline.index);
       }
     });
     ctx.overlay.addEventListener("pointerdown", startMove, { capture: true });

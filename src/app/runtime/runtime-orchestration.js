@@ -733,7 +733,7 @@ window.TT_BEAMER_RUNTIME_LIVE_SYNC_CORE.init({
   renderRoomOverlay: () => renderRoomOverlay(),
   rememberAppliedMutationId: (id) => rememberAppliedMutationId(id),
   sendLiveMutationApplyAck: (envelope) => sendLiveMutationApplyAck(envelope),
-  resolveLiveWebSocketUrl: () => resolveLiveWebSocketUrl(),
+  resolveLiveWebSocketUrl: () => resolveLiveWebSocketUrl({ projectionRenderer: document.body.dataset.ssrTab === "true" }),
   refreshApplyDiscardButtonsUi: () => refreshApplyDiscardButtonsUi(),
   fetchGlobalDefaultsPayload: () => fetchGlobalDefaultsPayload(),
   applyGlobalDefaultsPayloadToState: (payload, runtimeExtras) => applyGlobalDefaultsPayloadToState(payload, runtimeExtras),

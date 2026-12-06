@@ -1133,6 +1133,7 @@
     const liveSync = ctx.liveSync;
     try {
       const socket = new WebSocket(ctx.resolveLiveWebSocketUrl());
+      let renderedPreview;
       const socketGeneration = liveSync.socketGeneration + 1;
       liveSync.socketGeneration = socketGeneration;
       liveSync.socket = socket;
@@ -1148,6 +1149,21 @@
         }
         try {
           const payload = JSON.parse(event.data);
+          if (payload?.type === "calibration-preview" && document.body.dataset.ssrTab === "true") {
+            const mapping = window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING;
+            if (!mapping?.setCalibrationPreview(payload.preview)) return;
+            window.TT_BEAMER_PROJECTION_OBJECTS?.setCalibrationPreview(payload.preview?.objects);
+            renderedPreview = payload.preview?.id;
+            if (renderedPreview) {
+              const id = renderedPreview;
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (renderedPreview === id && socket.readyState === WebSocket.OPEN) {
+                  socket.send(JSON.stringify({ type: "calibration-preview-shown", id }));
+                }
+              }));
+            }
+            return;
+          }
           if (payload?.type === "projection-objects") {
             window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.objects);
             return;
@@ -1742,6 +1758,11 @@
       socket.addEventListener("close", () => {
         if (liveSync.socket !== socket || liveSync.socketGeneration !== socketGeneration) {
           return;
+        }
+        if (renderedPreview) {
+          renderedPreview = null;
+          window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING?.setCalibrationPreview(null);
+          window.TT_BEAMER_PROJECTION_OBJECTS?.setCalibrationPreview(null);
         }
         liveSync.wsConnected = false;
         window.setTimeout(connectLiveSyncSocket, 1200);

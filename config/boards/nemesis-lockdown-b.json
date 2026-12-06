@@ -3625,6 +3625,714 @@
             "defaultDock": "s-01"
           }
         }
+      },
+      {
+        "id": "room-65",
+        "name": "R1",
+        "polygon": [
+          [
+            0.072998,
+            0.489556089
+          ],
+          [
+            0.072590717,
+            0.491835633
+          ],
+          [
+            0.071478,
+            0.493504375
+          ],
+          [
+            0.069958,
+            0.494115177
+          ],
+          [
+            0.068438,
+            0.493504375
+          ],
+          [
+            0.067325283,
+            0.491835633
+          ],
+          [
+            0.066918,
+            0.489556089
+          ],
+          [
+            0.067325283,
+            0.487276545
+          ],
+          [
+            0.068438,
+            0.485607803
+          ],
+          [
+            0.069958,
+            0.484997001
+          ],
+          [
+            0.071478,
+            0.485607803
+          ],
+          [
+            0.072590717,
+            0.487276545
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-66",
+        "name": "R2",
+        "polygon": [
+          [
+            0.130614,
+            0.78565087
+          ],
+          [
+            0.130206717,
+            0.787930414
+          ],
+          [
+            0.129094,
+            0.789599156
+          ],
+          [
+            0.127574,
+            0.790209958
+          ],
+          [
+            0.126054,
+            0.789599156
+          ],
+          [
+            0.124941283,
+            0.787930414
+          ],
+          [
+            0.124534,
+            0.78565087
+          ],
+          [
+            0.124941283,
+            0.783371326
+          ],
+          [
+            0.126054,
+            0.781702584
+          ],
+          [
+            0.127574,
+            0.781091782
+          ],
+          [
+            0.129094,
+            0.781702584
+          ],
+          [
+            0.130206717,
+            0.783371326
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-67",
+        "name": "R3",
+        "polygon": [
+          [
+            0.293736,
+            0.842366527
+          ],
+          [
+            0.293328717,
+            0.844646071
+          ],
+          [
+            0.292216,
+            0.846314813
+          ],
+          [
+            0.290696,
+            0.846925615
+          ],
+          [
+            0.289176,
+            0.846314813
+          ],
+          [
+            0.288063283,
+            0.844646071
+          ],
+          [
+            0.287656,
+            0.842366527
+          ],
+          [
+            0.288063283,
+            0.840086983
+          ],
+          [
+            0.289176,
+            0.838418241
+          ],
+          [
+            0.290696,
+            0.837807439
+          ],
+          [
+            0.292216,
+            0.838418241
+          ],
+          [
+            0.293328717,
+            0.840086983
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-68",
+        "name": "R4",
+        "polygon": [
+          [
+            0.340862,
+            0.870764847
+          ],
+          [
+            0.340454717,
+            0.873044391
+          ],
+          [
+            0.339342,
+            0.874713133
+          ],
+          [
+            0.337822,
+            0.875323935
+          ],
+          [
+            0.336302,
+            0.874713133
+          ],
+          [
+            0.335189283,
+            0.873044391
+          ],
+          [
+            0.334782,
+            0.870764847
+          ],
+          [
+            0.335189283,
+            0.868485303
+          ],
+          [
+            0.336302,
+            0.866816561
+          ],
+          [
+            0.337822,
+            0.866205759
+          ],
+          [
+            0.339342,
+            0.866816561
+          ],
+          [
+            0.340454717,
+            0.868485303
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-69",
+        "name": "R5",
+        "polygon": [
+          [
+            0.396974,
+            0.56975105
+          ],
+          [
+            0.396566717,
+            0.572030594
+          ],
+          [
+            0.395454,
+            0.573699336
+          ],
+          [
+            0.393934,
+            0.574310138
+          ],
+          [
+            0.392414,
+            0.573699336
+          ],
+          [
+            0.391301283,
+            0.572030594
+          ],
+          [
+            0.390894,
+            0.56975105
+          ],
+          [
+            0.391301283,
+            0.567471506
+          ],
+          [
+            0.392414,
+            0.565802764
+          ],
+          [
+            0.393934,
+            0.565191962
+          ],
+          [
+            0.395454,
+            0.565802764
+          ],
+          [
+            0.396566717,
+            0.567471506
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-70",
+        "name": "R6",
+        "polygon": [
+          [
+            0.419432,
+            0.728470306
+          ],
+          [
+            0.419024717,
+            0.73074985
+          ],
+          [
+            0.417912,
+            0.732418592
+          ],
+          [
+            0.416392,
+            0.733029394
+          ],
+          [
+            0.414872,
+            0.732418592
+          ],
+          [
+            0.413759283,
+            0.73074985
+          ],
+          [
+            0.413352,
+            0.728470306
+          ],
+          [
+            0.413759283,
+            0.726190762
+          ],
+          [
+            0.414872,
+            0.72452202
+          ],
+          [
+            0.416392,
+            0.723911218
+          ],
+          [
+            0.417912,
+            0.72452202
+          ],
+          [
+            0.419024717,
+            0.726190762
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-71",
+        "name": "R7",
+        "polygon": [
+          [
+            0.678806,
+            0.871529694
+          ],
+          [
+            0.678398717,
+            0.873809238
+          ],
+          [
+            0.677286,
+            0.87547798
+          ],
+          [
+            0.675766,
+            0.876088782
+          ],
+          [
+            0.674246,
+            0.87547798
+          ],
+          [
+            0.673133283,
+            0.873809238
+          ],
+          [
+            0.672726,
+            0.871529694
+          ],
+          [
+            0.673133283,
+            0.86925015
+          ],
+          [
+            0.674246,
+            0.867581408
+          ],
+          [
+            0.675766,
+            0.866970606
+          ],
+          [
+            0.677286,
+            0.867581408
+          ],
+          [
+            0.678398717,
+            0.86925015
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-72",
+        "name": "R8",
+        "polygon": [
+          [
+            0.696354,
+            0.559883023
+          ],
+          [
+            0.695946717,
+            0.562162567
+          ],
+          [
+            0.694834,
+            0.56383131
+          ],
+          [
+            0.693314,
+            0.564442112
+          ],
+          [
+            0.691794,
+            0.56383131
+          ],
+          [
+            0.690681283,
+            0.562162567
+          ],
+          [
+            0.690274,
+            0.559883023
+          ],
+          [
+            0.690681283,
+            0.557603479
+          ],
+          [
+            0.691794,
+            0.555934737
+          ],
+          [
+            0.693314,
+            0.555323935
+          ],
+          [
+            0.694834,
+            0.555934737
+          ],
+          [
+            0.695946717,
+            0.557603479
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-73",
+        "name": "R9",
+        "polygon": [
+          [
+            0.794068,
+            0.305776845
+          ],
+          [
+            0.793660717,
+            0.308056389
+          ],
+          [
+            0.792548,
+            0.309725131
+          ],
+          [
+            0.791028,
+            0.310335933
+          ],
+          [
+            0.789508,
+            0.309725131
+          ],
+          [
+            0.788395283,
+            0.308056389
+          ],
+          [
+            0.787988,
+            0.305776845
+          ],
+          [
+            0.788395283,
+            0.303497301
+          ],
+          [
+            0.789508,
+            0.301828558
+          ],
+          [
+            0.791028,
+            0.301217756
+          ],
+          [
+            0.792548,
+            0.301828558
+          ],
+          [
+            0.793660717,
+            0.303497301
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-74",
+        "name": "R10",
+        "polygon": [
+          [
+            0.794738,
+            0.734877025
+          ],
+          [
+            0.794330717,
+            0.737156569
+          ],
+          [
+            0.793218,
+            0.738825311
+          ],
+          [
+            0.791698,
+            0.739436113
+          ],
+          [
+            0.790178,
+            0.738825311
+          ],
+          [
+            0.789065283,
+            0.737156569
+          ],
+          [
+            0.788658,
+            0.734877025
+          ],
+          [
+            0.789065283,
+            0.732597481
+          ],
+          [
+            0.790178,
+            0.730928738
+          ],
+          [
+            0.791698,
+            0.730317936
+          ],
+          [
+            0.793218,
+            0.730928738
+          ],
+          [
+            0.794330717,
+            0.732597481
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-75",
+        "name": "R11",
+        "polygon": [
+          [
+            0.885632,
+            0.675119976
+          ],
+          [
+            0.885224717,
+            0.67739952
+          ],
+          [
+            0.884112,
+            0.679068262
+          ],
+          [
+            0.882592,
+            0.679679064
+          ],
+          [
+            0.881072,
+            0.679068262
+          ],
+          [
+            0.879959283,
+            0.67739952
+          ],
+          [
+            0.879552,
+            0.675119976
+          ],
+          [
+            0.879959283,
+            0.672840432
+          ],
+          [
+            0.881072,
+            0.67117169
+          ],
+          [
+            0.882592,
+            0.670560888
+          ],
+          [
+            0.884112,
+            0.67117169
+          ],
+          [
+            0.885224717,
+            0.672840432
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
+      },
+      {
+        "id": "room-76",
+        "name": "R12",
+        "polygon": [
+          [
+            0.887822,
+            0.254883023
+          ],
+          [
+            0.887414717,
+            0.257162567
+          ],
+          [
+            0.886302,
+            0.25883131
+          ],
+          [
+            0.884782,
+            0.259442112
+          ],
+          [
+            0.883262,
+            0.25883131
+          ],
+          [
+            0.882149283,
+            0.257162567
+          ],
+          [
+            0.881742,
+            0.254883023
+          ],
+          [
+            0.882149283,
+            0.252603479
+          ],
+          [
+            0.883262,
+            0.250934737
+          ],
+          [
+            0.884782,
+            0.250323935
+          ],
+          [
+            0.886302,
+            0.250934737
+          ],
+          [
+            0.887414717,
+            0.252603479
+          ]
+        ],
+        "meta": {
+          "schema": "tt-beamer.room.v2",
+          "spawnShape": "custom",
+          "templateSource": null
+        }
       }
     ],
     "roomClusters": [
@@ -8492,6 +9200,306 @@
         "intensity": 0.9,
         "speed": 1,
         "soundVolume": 1,
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-65",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-66",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-67",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-68",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-69",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-70",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-71",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-72",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-73",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-74",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-75",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
+        "fadeEnabled": true,
+        "fadeDurationMs": 800
+      },
+      {
+        "type": "room-moj3thu0-1",
+        "animationName": "Color (Light)",
+        "scope": "room",
+        "roomId": "room-76",
+        "boardId": "nemesis-lockdown-b",
+        "clusterId": null,
+        "clusterName": null,
+        "roomAssetType": "coded",
+        "roomAssetRef": "solid-color",
+        "soundAssetRef": "none",
+        "opacity": 0.9,
+        "intensity": 0.8,
+        "speed": 1,
+        "soundVolume": 1,
+        "rotationDeg": 0,
+        "stretchToPolygon": true,
+        "widthScale": 1,
+        "heightScale": 1,
+        "offsetXScale": 0,
+        "offsetYScale": 0,
+        "colorHex": "#ff0000",
         "fadeEnabled": true,
         "fadeDurationMs": 800
       }

@@ -2369,6 +2369,20 @@ function sendLiveSocketMessage(socket, payload) {
   socket.write(encoded);
 }
 
+function publishCalibrationPreview(preview) {
+  for (const { socket, projectionRenderer } of liveClients.values()) {
+    if (projectionRenderer) sendLiveSocketMessage(socket, { type: "calibration-preview", preview });
+  }
+}
+
+function endCalibration(id) {
+  const output = calibration.stop(id);
+  if (!output) return;
+  cameraAutomation.reset();
+  publishCalibrationPreview(null);
+  sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: null });
+}
+
 function buildLiveSessionEnvelope(type, extra = {}) {
   return {
     type,
@@ -2595,7 +2609,9 @@ function attachLiveWebSocket(server) {
     const projectionControls = role === "control" && sameOrigin;
     const clientId = `live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const calibrationOutput = role === "final-output" && requestUrl.searchParams.get("calibration") === "1";
-    liveClients.set(clientId, { socket, role, calibrationOutput, connectedAt: new Date().toISOString() });
+    const projectionRenderer = role === "final-output" && sameOrigin && isLocalCameraRequest(req) &&
+      requestUrl.searchParams.get("projectionRenderer") === "1";
+    liveClients.set(clientId, { socket, role, calibrationOutput, projectionRenderer, connectedAt: new Date().toISOString() });
     lastBroadcastVersionByClient.set(clientId, Number(liveSessionState.version || 0));
     upsertClientTelemetry(clientId, role);
     if (role === "final-output") {
@@ -2621,6 +2637,10 @@ function attachLiveWebSocket(server) {
         baseVersion: liveSessionState.version,
       },
     }));
+    const preview = projectionRenderer && calibration.preview();
+    if (preview?.boardId === liveSessionState.snapshot.selectedBoard) {
+      sendLiveSocketMessage(socket, { type: "calibration-preview", preview });
+    }
     logSessionEvent("join-snapshot", {
       clientId,
       role,
@@ -2643,6 +2663,10 @@ function attachLiveWebSocket(server) {
       }
       try {
         const parsed = JSON.parse(frame.text || "{}");
+        if (projectionRenderer && parsed?.type === "calibration-preview-shown") {
+          calibration.current(parsed.id)?.resolvePreview?.(true);
+          return true;
+        }
         if (projectionControls && parsed?.type === "projection-object-drag") {
           const preview = parsed.previewOnly === true;
           if (preview ? !calibration.isActive() && !liveSessionState.snapshot.alignMode : !cameraAutomation.status().enabled) {
@@ -2758,6 +2782,7 @@ function attachLiveWebSocket(server) {
     });
 
     socket.on("close", () => {
+      if (calibrationOutput) endCalibration(calibration.forOutput(clientId)?.id);
       projectionObjects.cancelDrag(clientId);
       liveClients.delete(clientId);
       lastBroadcastVersionByClient.delete(clientId);
@@ -5111,6 +5136,7 @@ const server = createServer(async (req, res) => {
         if (!started) sendJson(res, 409, { error: "A calibration is already running." });
         else {
           console.info(`[auto-calibration] started for ${boardId}`);
+          publishCalibrationPreview(null);
           sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: { id: started.id, starting: true } });
           sendJson(res, 200, started);
         }
@@ -5128,26 +5154,57 @@ const server = createServer(async (req, res) => {
       }
       if (action === "review") {
         const run = calibration.current(id);
-        const output = run?.boardId === liveSessionState.snapshot.selectedBoard &&
-          calibration.review(id, outputCamera.latestFrame());
-        if (!output) sendJson(res, 409, { error: "The calibration measurements are no longer available." });
-        else {
-          cameraAutomation.reset();
-          sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: null });
-          res.writeHead(204).end();
-        }
-        return;
-      }
-      if (action === "apply") {
-        const run = calibration.current(id);
-        if (!run?.step || run.applying ||
-            (!run.reviewing && !calibration.frame(id, run.step.number, outputCamera.latestFrame()))) {
-          sendJson(res, 409, { error: "The calibration run or its camera measurements are no longer available." });
+        if (!run || run.boardId !== liveSessionState.snapshot.selectedBoard ||
+            run.gridAt !== (liveSessionState.snapshot.runtime?.lastAlignGridSnapshot?.at ?? null)) {
+          sendJson(res, 409, { error: "The board or grid changed during calibration. Run it again." });
           return;
         }
         const { srcXs, srcYs, points } = request.grid ?? {};
         const grid = { srcXs, srcYs, points };
+        if (!validateAlignGridSnapshotPayload({ ...grid, profileId: AUTO_CALIBRATED_PROFILE })) {
+          sendJson(res, 400, { error: "Invalid calibration grid." });
+          return;
+        }
         const objectCalibration = projectionObjects.profileCalibration(run.boardId, {
+          surface: request.surface, objects: request.objectPlacements,
+        });
+        const preview = { id, boardId: run.boardId, grid,
+          objects: projectionObjects.calibrationPreview(run.boardId, objectCalibration) };
+        const output = calibration.review(id, outputCamera.latestFrame(), preview);
+        if (!output) {
+          sendJson(res, 409, { error: "The calibration measurements are no longer available." });
+          return;
+        }
+        run.objectCalibration = objectCalibration;
+        const { promise, resolve } = Promise.withResolvers();
+        run.resolvePreview = resolve;
+        run.previewExpiry = setTimeout(() => endCalibration(id), Math.max(0, run.deadline - performance.now()));
+        run.previewExpiry.unref();
+        const timeout = setTimeout(() => resolve(false), 3500);
+        publishCalibrationPreview(preview);
+        const shown = await promise;
+        clearTimeout(timeout);
+        run.resolvePreview = null;
+        if (!shown || calibration.current(id) !== run) {
+          endCalibration(id);
+          sendJson(res, 409, { error: "The projection renderer did not show the preview. Check Output and try again." });
+          return;
+        }
+        run.previewShown = true;
+        sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: null });
+        res.writeHead(204).end();
+        return;
+      }
+      if (action === "apply") {
+        const run = calibration.current(id);
+        if (!run?.step || run.applying || (run.reviewing && !run.previewShown) ||
+            (!run.reviewing && !calibration.frame(id, run.step.number, outputCamera.latestFrame()))) {
+          sendJson(res, 409, { error: "The calibration run or its camera measurements are no longer available." });
+          return;
+        }
+        const { srcXs, srcYs, points } = run.preview?.grid ?? request.grid ?? {};
+        const grid = { srcXs, srcYs, points };
+        const objectCalibration = run.objectCalibration ?? projectionObjects.profileCalibration(run.boardId, {
           surface: request.surface, objects: request.objectPlacements,
         });
         const payload = {
@@ -5185,15 +5242,12 @@ const server = createServer(async (req, res) => {
           } else sendJson(res, 409, { error: "The board or grid changed during calibration. Run it again." });
         } finally {
           run.applying = false;
+          endCalibration(id);
         }
         return;
       }
       if (action === "stop") {
-        const output = calibration.stop(id);
-        if (output) {
-          cameraAutomation.reset();
-          sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: null });
-        }
+        endCalibration(id);
         res.writeHead(204).end();
         return;
       }

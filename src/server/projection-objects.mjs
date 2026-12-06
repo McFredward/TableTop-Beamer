@@ -137,6 +137,16 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     if (room.meta.projectionObject.space !== "board") target.centers.set(room.id, pose.center);
   }
 
+  function calibratedPlacement(pose, shape) {
+    return { center: pose.center, dockId: null,
+      ...(shape && { rotationDeg: shape.rotationDeg, aspect: shape.aspect }) };
+  }
+
+  function defaultDockPlacement(room) {
+    const dock = projectionObjectDock(room, room.meta.projectionObject.defaultDock);
+    return dock && { center: dock.at, dockId: dock.id };
+  }
+
   function clearDrag() {
     if (!activeDrag) return;
     const { boardId, timer } = activeDrag;
@@ -183,6 +193,35 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   return {
     frame,
     profileCalibration,
+    calibrationPreview(boardId, calibration) {
+      const current = frame(boardId);
+      const measured = new Map(calibration.objects.map(pose => [pose.roomId, pose]));
+      current.shapes = Object.create(null);
+      current.drag = null;
+      current.alignmentPlacements = Object.create(null);
+      current.alignmentDirty = false;
+      current.legacyCalibration = false;
+      current.calibrated = Boolean(calibration.surface);
+      for (const room of getRooms(boardId)) {
+        const { id, polygon, meta: { projectionObject: object } } = room;
+        const pose = measured.get(id);
+        delete current.boardCenters[id];
+        delete current.poses[id];
+        if (pose) {
+          const shape = pose.corners ? calibrateProjectionObjectShape(polygon, pose, pose.aspect) : null;
+          if (shape) current.shapes[id] = shape;
+          current.boardPlacements[id] = calibratedPlacement(pose, shape);
+          if (object.space !== "board") current.centers[id] = pose.center;
+        } else if (object.camera?.artwork) {
+          const placement = defaultDockPlacement(room);
+          delete current.centers[id];
+          if (placement) current.boardPlacements[id] = placement;
+          else delete current.boardPlacements[id];
+        }
+      }
+      current.tracked = [];
+      return current;
+    },
     editAlignment(boardId, edit) {
       const room = getRooms(boardId).find(item => item.id === edit?.roomId);
       if (!room || typeof edit.rotationDeg !== "number") return false;
@@ -223,11 +262,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         for (const pose of objects) {
           const room = rooms.find(item => item.id === pose.roomId);
           if (pose.corners) shapes.set(pose.roomId, calibrateProjectionObjectShape(room.polygon, pose, pose.aspect));
-          if (applyPlacement) {
-            const shape = shapes.get(pose.roomId);
-            rememberPlacement(boardId, room, { center: pose.center, dockId: null,
-              ...(shape && { rotationDeg: shape.rotationDeg, aspect: shape.aspect }) });
-          }
+          if (applyPlacement) rememberPlacement(boardId, room, calibratedPlacement(pose, shapes.get(pose.roomId)));
         }
         profiles.set(boardId, { name, surface: legacy ? saved.get(boardId)?.surface : surface, shapes, legacy });
         for (const state of tracking.values()) if (state.boardId === boardId) {
@@ -244,8 +279,8 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
             const target = savedBoard(boardId);
             target.centers.delete(room.id);
             target.legacyGeometry?.delete(room.id);
-            const dock = projectionObjectDock(room, object.defaultDock);
-            if (dock) target.boardPlacements.set(room.id, { center: dock.at, dockId: dock.id });
+            const placement = defaultDockPlacement(room);
+            if (placement) target.boardPlacements.set(room.id, placement);
             else target.boardPlacements.delete(room.id);
           }
           save();

@@ -41,6 +41,29 @@
     buildDefaultPoints,
   } = gridState;
 
+  let preview;
+  const activePreview = () => preview && preview.boardId === ctx.getBoardId?.() ? preview.grid : null;
+  const renderGrid = {
+    get srcXs() { return (activePreview() ?? grid).srcXs; },
+    get srcYs() { return (activePreview() ?? grid).srcYs; },
+  };
+  const getRenderPoint = (row, col) => activePreview()?.points[row][col] ?? getPoint(row, col);
+  const renderHasDisplacements = () => Boolean(activePreview()) || hasGridDisplacements();
+
+  function setCalibrationPreview(candidate) {
+    if (!candidate) {
+      preview = null;
+      return true;
+    }
+    const { boardId, grid: { srcXs, srcYs, points } } = candidate;
+    if (boardId !== ctx.getBoardId?.()) return false;
+    const rows = srcYs.map(() => Array(srcXs.length).fill(null));
+    for (const point of points) rows[point.row][point.col] = point;
+    if (!rows.every(row => row.every(Boolean))) return false;
+    preview = { boardId, grid: { srcXs, srcYs, points: rows } };
+    return true;
+  }
+
   // GL renderer (W3.2-C2). Aliased to _postDrawMeshWarpGL so the
   // postDrawMeshWarp body still calls it as a bare identifier.
   const glRenderer = window.TT_BEAMER_RUNTIME_PROJECTION_GL_RENDERER;
@@ -63,12 +86,12 @@
   let clipVertices = [];
 
   function syncOutputClip(canvas) {
-    const lastRow = grid.srcYs.length - 1;
-    const lastCol = grid.srcXs.length - 1;
+    const lastRow = renderGrid.srcYs.length - 1;
+    const lastCol = renderGrid.srcXs.length - 1;
     let changed = clipVertices.length !== 4 * (lastRow + lastCol);
     let index = 0;
     function visit(row, col) {
-      const { x, y } = getPoint(row, col);
+      const { x, y } = getRenderPoint(row, col);
       if (clipVertices[index] !== x || clipVertices[index + 1] !== y) changed = true;
       clipVertices[index++] = x;
       clipVertices[index++] = y;
@@ -117,7 +140,8 @@
    * animations stay perfectly aligned. Returns { x, y } in 0-1 range.
    */
   function remapPoint(nx, ny) {
-    if (!hasGridDisplacements()) return { x: nx, y: ny };
+    if (!renderHasDisplacements()) return { x: nx, y: ny };
+    const grid = renderGrid;
     let ci = 0, ri = 0;
     for (let i = 0; i < grid.srcXs.length - 1; i++) {
       if (nx <= grid.srcXs[i + 1] || i === grid.srcXs.length - 2) { ci = i; break; }
@@ -129,10 +153,10 @@
     const sy = grid.srcYs[ri + 1] - grid.srcYs[ri];
     const tx = sx > 1e-10 ? (nx - grid.srcXs[ci]) / sx : 0;
     const ty = sy > 1e-10 ? (ny - grid.srcYs[ri]) / sy : 0;
-    const tl = getPoint(ri, ci);
-    const tr = getPoint(ri, ci + 1);
-    const bl = getPoint(ri + 1, ci);
-    const br = getPoint(ri + 1, ci + 1);
+    const tl = getRenderPoint(ri, ci);
+    const tr = getRenderPoint(ri, ci + 1);
+    const bl = getRenderPoint(ri + 1, ci);
+    const br = getRenderPoint(ri + 1, ci + 1);
     // Split cell by TL-BR diagonal:
     //  tx >= ty → upper-right triangle (TL, TR, BR)
     //  tx <  ty → lower-left  triangle (TL, BR, BL)
@@ -293,7 +317,7 @@
     const isOutput = ctx.outputRole === ctx.OUTPUT_ROLE_FINAL;
     const glCanvasEl = isOutput ? document.getElementById("fx-gl-canvas") : null;
 
-    if (!hasGridDisplacements()) {
+    if (!renderHasDisplacements()) {
       // No active warp — fx-canvas content is shown directly. Hide
       // the GL overlay so it can't display a stale frame.
       if (glCanvasEl && glCanvasEl.style.display !== "none") {
@@ -372,13 +396,13 @@
     // moved bodies can resolve `grid.srcXs` / `getPoint(...)` via
     // IIFE-local refs.
     glRenderer.init(Object.assign({}, dependencies, {
-      grid,
-      getPoint,
+      grid: renderGrid,
+      getPoint: getRenderPoint,
     }));
     // 2D-fallback renderer (W3.2-C3): same grid/getPoint injection.
     fallback.init(Object.assign({}, dependencies, {
-      grid,
-      getPoint,
+      grid: renderGrid,
+      getPoint: getRenderPoint,
     }));
     // Handle UI (W3.2-C4): grid-state refs + applyTransform (shim) +
     // profile flow callbacks (now from profile-persistence per
@@ -437,6 +461,7 @@
     getCornersForPersistence,
     postDrawMeshWarp,
     remapPoint,
+    setCalibrationPreview,
     hasGridDisplacements,
     getCorners,
     getGrid: () => ({ srcXs: grid.srcXs.slice(), srcYs: grid.srcYs.slice(), points: grid.points }),

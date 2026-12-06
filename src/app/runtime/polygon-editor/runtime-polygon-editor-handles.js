@@ -134,14 +134,15 @@
         const lastTap = state.shipPolygonEditor._lastEdgeTap;
         const isDoubleTap = lastTap
           && lastTap.edgeIndex === index
+          && lastTap.areaId === selectedPlayAreaId && lastTap.outlineIndex === outlineIndex
           && (now - lastTap.time) < 400;
-        state.shipPolygonEditor._lastEdgeTap = { edgeIndex: index, time: now };
+        state.shipPolygonEditor._lastEdgeTap = { areaId: selectedPlayAreaId, outlineIndex, edgeIndex: index, time: now };
         if (isDoubleTap) {
           state.shipPolygonEditor._lastEdgeTap = null;
           // Work in normalized 0-1 space, NOT the *1000 SVG-display array.
           // Otherwise setShipPolygonPoints would store huge values that
           // normalizeShipPolygon then resets to the default rectangle.
-          const rawPoints = ctx.normalizeShipPolygon(selectedArea?.polygon);
+          const rawPoints = ctx.getShipPolygonPoints(state.boardId);
           if (Array.isArray(rawPoints) && rawPoints.length >= 3) {
             if (typeof ctx.pushUndoState === "function") ctx.pushUndoState("Insert Play Area vertex (double-click)");
             const nextIndex = (index + 1) % rawPoints.length;
@@ -231,7 +232,7 @@
         state.lastPolygonFocus = "ship";
         state.polygonEditor.vertexSelectionActive = false;
         ctx.syncShipPolygonVertexSelect();
-        areaEditor?.syncVertexInputs(ctx.normalizeShipPolygon(selectedArea.polygon)[index]);
+        areaEditor?.syncVertexInputs(ctx.getShipPolygonPoints(state.boardId)[index]);
       });
       marker.append(hitTarget, handle);
       if (indexLabel) marker.append(indexLabel);

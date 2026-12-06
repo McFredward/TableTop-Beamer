@@ -213,8 +213,14 @@ test("auto calibration keeps a board and restores the default of an unobserved a
   const measured = roomId => ({ roomId, center, corners, aspect, rotationDeg });
   objects.activateProfile("fixture", "previous", null, { surface, objects: [measured(lift.id)] }, { applyPlacement: true });
   assert.deepEqual(objects.frame("fixture").boardPlacements[lift.id].center, center);
-  objects.activateProfile("fixture", "autocalibrated", null, { surface, objects: [measured(other.id)] }, { applyPlacement: true });
+  const calibration = objects.profileCalibration("fixture", { surface, objects: [measured(other.id)] });
+  const before = objects.frame("fixture");
+  const preview = objects.calibrationPreview("fixture", calibration);
+  assert.deepEqual(objects.frame("fixture"), before);
+  objects.activateProfile("fixture", "autocalibrated", null, calibration, { applyPlacement: true });
   const frame = objects.frame("fixture");
+  assert.deepEqual(preview.boardPlacements, frame.boardPlacements);
+  assert.deepEqual({ ...preview.shapes }, frame.shapes);
   assert.equal(frame.calibrated, true);
   assert.equal(frame.shapes[lift.id], undefined);
   assert.deepEqual(frame.boardPlacements[lift.id], { dockId: dock.id, center: dock.at });

@@ -12,7 +12,9 @@ export function createCalibrationSession() {
 
   return {
     current,
-    isActive: () => Boolean(run && !run.reviewing && !run.output.socket.destroyed && performance.now() < run.deadline),
+    isActive: () => Boolean(run && !run.output.socket.destroyed && performance.now() < run.deadline),
+    forOutput: clientId => run?.output.id === clientId ? run : null,
+    preview: () => run && current(run.id)?.preview,
     start({ boardId, generation, gridAt, output }) {
       if (run && performance.now() < run.deadline) return null;
       run = { id: randomUUID(), deadline: performance.now() + MAX_RUN_MS, boardId, generation, gridAt, output, step: null, size: null };
@@ -50,11 +52,12 @@ export function createCalibrationSession() {
         ? { ...frame, headers: { "X-Projector-Width": session.size.width, "X-Projector-Height": session.size.height } }
         : null;
     },
-    review(id, frame) {
+    review(id, frame, preview) {
       const session = current(id);
-      if (!session?.step || session.reviewing || session.applying ||
+      if (!session?.step || session.reviewing || session.applying || session.output.socket.destroyed ||
           !this.frame(id, session.step.number, frame)) return null;
       session.reviewing = true;
+      session.preview = preview;
       session.deadline = performance.now() + MAX_REVIEW_MS;
       return session.output;
     },
@@ -62,7 +65,9 @@ export function createCalibrationSession() {
       if (!run || run.id !== id || run.applying) return null;
       const ended = run;
       run = null;
-      return ended.reviewing ? null : ended.output;
+      clearTimeout(ended.previewExpiry);
+      ended.resolvePreview?.(false);
+      return ended.output;
     },
   };
 }
