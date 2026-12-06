@@ -82,7 +82,9 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
   const classSelect = byId("projection-object-class");
   const size = [byId("projection-object-width"), byId("projection-object-height")];
   const imageInput = byId("projection-object-image");
+  const snapEnabled = byId("projection-object-snap-enabled");
   const dockSelect = byId("projection-object-dock");
+  const moveDock = byId("projection-object-move-dock");
   const defaultDock = byId("projection-object-default-dock");
   const dockLabel = byId("projection-object-dock-label");
   const dockAt = [byId("projection-object-dock-x"), byId("projection-object-dock-y")];
@@ -138,6 +140,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
       input.max = draft?.space === "board" ? 150 : 100;
     }
     dockLabel.disabled = !dock;
+    moveDock.disabled = !dock;
     byId("projection-object-remove-dock").disabled = !dock;
   }
 
@@ -168,6 +171,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     if (!room) return;
     const object = room.meta.projectionObject;
     draft = { ...structuredClone(object), docks: structuredClone(object.docks ?? []) };
+    snapEnabled.checked = object.snapEnabled !== false;
     const { left, right, top, bottom } = projectionObjectBounds(room.polygon);
     size[0].value = Number(((right - left) * 100).toFixed(3));
     size[1].value = Number(((bottom - top) * 100).toFixed(3));
@@ -270,8 +274,13 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     camera.checked = frame?.automations.includes(selected?.id) ?? false;
     if (!visible) feedback.hidden = true;
     const placements = rooms.map(room => drag?.room.id === room.id ? drag.placement : getPlacement(current.id, room));
+    const guideRoom = drag?.room ?? (settings.open ? selected : null);
+    const guideObject = guideRoom?.meta.projectionObject;
+    const guides = drag ? (guideObject.snapEnabled === false ? [] : guideObject.docks ?? [])
+      : guideRoom ? draft.docks : [];
+    const highlightedDock = drag ? drag.placement.dockId : dockSelect.value;
     const key = JSON.stringify([current?.id, selected?.id, placements,
-      drag?.room.id, project([0, 0]), project([1, 1])]);
+      drag?.room.id, guides, highlightedDock, project([0, 0]), project([1, 1])]);
     const nextDefinitions = rooms.flatMap(room => [room.id, room.name, room.polygon, room.meta.projectionObject]);
     if (signature === key && definitions.length === nextDefinitions.length &&
         definitions.every((value, i) => value === nextDefinitions[i])) return;
@@ -285,9 +294,9 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
       tiles.delete(id);
     }
     rooms.forEach((room, i) => renderTile(room, placements[i], selected === room));
-    docksLayer.replaceChildren(...(drag?.room.meta.projectionObject.docks ?? []).map(dock => {
-      const [x, y] = drag.room.meta.projectionObject.space === "board" ? dock.at : unproject(dock.at);
-      const ready = drag.placement.dockId === dock.id;
+    docksLayer.replaceChildren(...guides.map(dock => {
+      const [x, y] = guideObject.space === "board" ? dock.at : unproject(dock.at);
+      const ready = highlightedDock === dock.id;
       const anchor = svgElement("g", { class: ready ? "projection-dock ready" : "projection-dock", "data-dock-id": dock.id });
       const [rx, ry] = dock.radius;
       anchor.append(svgElement("ellipse", { cx: x * 1000, cy: y * 1000, rx: rx * 1000, ry: ry * 1000 }));
@@ -334,6 +343,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
   }
 
   settings.addEventListener("toggle", async () => {
+    render();
     if (!settings.open || models) return;
     try {
       const response = await fetch("/api/camera/models", { cache: "no-store" });
@@ -374,10 +384,15 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     imageInput.value = "";
     status.textContent = "Artwork will be cleared when you apply changes.";
   });
-  dockSelect.addEventListener("change", showDockFields);
+  dockSelect.addEventListener("change", () => {
+    showDockFields();
+    render();
+  });
   defaultDock.addEventListener("change", () => { draft.defaultDock = defaultDock.value; });
   for (const input of [dockLabel, ...dockAt, ...dockRadius]) input.addEventListener("change", () => {
-    if (saveDockFields()) showDocks();
+    if (!saveDockFields()) return;
+    showDocks();
+    render();
   });
   byId("projection-object-add-dock").addEventListener("click", () => {
     if (!draft || draft.docks.length >= 32 || !saveDockFields()) return;
@@ -388,12 +403,22 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
     const id = `point-${index}`;
     draft.docks.push({ id, label: `Point ${index}`, at: getPlacement(board().id, room).center, radius: [0.04, 0.055] });
     showDocks(id);
+    render();
+  });
+  moveDock.addEventListener("click", () => {
+    const room = selectedRoom();
+    const dock = draft?.docks.find(point => point.id === dockSelect.value);
+    if (!room || !dock || !saveDockFields()) return;
+    dock.at = getPlacement(board().id, room).center;
+    showDockFields();
+    render();
   });
   byId("projection-object-remove-dock").addEventListener("click", () => {
     const id = dockSelect.value;
     draft.docks = draft.docks.filter(point => point.id !== id);
     if (draft.defaultDock === id) delete draft.defaultDock;
     showDocks();
+    render();
   });
   byId("projection-object-save").addEventListener("click", () => {
     const room = selectedRoom();
@@ -405,7 +430,7 @@ function init({ output, board, active, selectedId, remap, send, selectTarget, sa
       ((x - bounds.left) / (bounds.right - bounds.left) - 0.5) * w + 0.5,
       ((y - bounds.top) / (bounds.bottom - bounds.top) - 0.5) * h + 0.5,
     ]);
-    const binding = normalizeProjectionObject({ ...draft, camera: {
+    const binding = normalizeProjectionObject({ ...draft, snapEnabled: snapEnabled.checked, camera: {
       modelId: modelSelect.value, className: classSelect.value, minConfidence: draft.camera?.minConfidence,
     } });
     send({ type: "projection-object-camera", boardId: board().id, roomId: room.id, enabled: false });

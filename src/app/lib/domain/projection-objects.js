@@ -31,6 +31,7 @@ export function normalizeProjectionObject(value) {
     dockId: ids.has(value.placement.dockId) ? value.placement.dockId : null,
   } : null;
   return { ...(space === "board" && { space }), ...(imageSrc && { imageSrc }),
+    ...(value.snapEnabled === false && { snapEnabled: false }),
     ...(docks.length && { docks }), ...(ids.has(value.defaultDock) && { defaultDock: value.defaultDock }),
     ...(placement && { placement }), ...(camera && { camera }) };
 }
@@ -65,10 +66,11 @@ export function projectionObjectDock(room, id) {
 }
 
 export function snapProjectionObject(room, center) {
-  const { space, docks = [] } = room.meta.projectionObject;
+  const { space, docks = [], snapEnabled } = room.meta.projectionObject;
+  let position = clampProjectionObjectCenter(room.polygon, center, space);
+  if (snapEnabled === false) return { center: position, dockId: null };
   let dockId = null;
   let distance = 1;
-  let position = clampProjectionObjectCenter(room.polygon, center, space);
   for (const dock of docks) {
     const candidate = Math.hypot((position[0] - dock.at[0]) / dock.radius[0], (position[1] - dock.at[1]) / dock.radius[1]);
     if (candidate < distance) {

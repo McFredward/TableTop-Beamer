@@ -357,7 +357,7 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   margin-block: .65rem;
 }
 .projection-object-tools label:not([hidden]),
-.projection-object-dock-controls > label {
+.projection-object-dock-controls > label:not(.inline-checkbox) {
   display: grid;
   gap: .25rem;
   font-size: .82rem;

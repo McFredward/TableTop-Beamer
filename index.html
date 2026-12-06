@@ -103,8 +103,8 @@
         <svg id="room-overlay" class="room-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
         <svg id="projection-object-layout" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden>
           <title>Movable projection objects</title>
-          <g class="projection-object-docks"></g>
           <g class="projection-object-shapes"></g>
+          <g class="projection-object-docks"></g>
         </svg>
       </div>
       <p id="projection-object-feedback" class="projection-object-feedback" role="status" hidden></p>
@@ -321,7 +321,7 @@
 
         <button id="start-room-animation" type="button">Start room animation</button>
         <details id="projection-object-settings" hidden>
-          <summary>Projection object settings</summary>
+          <summary>Object placement</summary>
           <div class="projection-object-tools">
             <label>Width (%) <input id="projection-object-width" type="number" min="1" max="100" step="any" /></label>
             <label>Height (%) <input id="projection-object-height" type="number" min="1" max="100" step="any" /></label>
@@ -335,15 +335,19 @@
           </div>
           <fieldset class="projection-object-dock-controls">
             <legend>Snap points</legend>
+            <label class="inline-checkbox">
+              <input id="projection-object-snap-enabled" type="checkbox" checked /> Snap while dragging
+            </label>
             <label>Point <select id="projection-object-dock"></select></label>
             <button id="projection-object-add-dock" class="rd-btn rd-btn-ghost" type="button">Add at object position</button>
+            <button id="projection-object-move-dock" class="rd-btn rd-btn-ghost" type="button">Move point to object</button>
             <button id="projection-object-remove-dock" class="rd-btn rd-btn-ghost" type="button">Remove point</button>
             <div class="projection-object-tools">
               <label>Label <input id="projection-object-dock-label" maxlength="48" type="text" /></label>
-              <label>X (%) <input id="projection-object-dock-x" min="-50" max="150" step="any" type="number" /></label>
-              <label>Y (%) <input id="projection-object-dock-y" min="-50" max="150" step="any" type="number" /></label>
-              <label>Radius X (%) <input id="projection-object-dock-rx" min="0.5" max="25" step="any" type="number" /></label>
-              <label>Radius Y (%) <input id="projection-object-dock-ry" min="0.5" max="25" step="any" type="number" /></label>
+              <label>Center X (%) <input id="projection-object-dock-x" min="-50" max="150" step="any" type="number" /></label>
+              <label>Center Y (%) <input id="projection-object-dock-y" min="-50" max="150" step="any" type="number" /></label>
+              <label>Snap radius X (%) <input id="projection-object-dock-rx" min="0.5" max="25" step="any" type="number" /></label>
+              <label>Snap radius Y (%) <input id="projection-object-dock-ry" min="0.5" max="25" step="any" type="number" /></label>
               <label>Start at <select id="projection-object-default-dock"></select></label>
             </div>
           </fieldset>

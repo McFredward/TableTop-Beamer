@@ -116,6 +116,19 @@ test("board-relative objects snap outside the board and export placement separat
   drag("end", [0.63, 1.10]);
   await persisted(file, data => data.fixture.boardPlacements.platform.dockId === null);
   assert.deepEqual(published.at(-1).boardPlacements.platform.center, [0.63, 1.10]);
+
+  docked.meta.projectionObject = normalizeProjectionObject({ ...docked.meta.projectionObject, snapEnabled: false });
+  const nearDock = [0.52, 1.095];
+  drag("start", at);
+  drag("move", nearDock);
+  assert.deepEqual(published.at(-1).drag.center, nearDock);
+  assert.equal(published.at(-1).drag.dockId, null);
+  drag("end", nearDock);
+  await persisted(file, data => data.fixture.boardPlacements.platform.center[0] === nearDock[0]);
+  const unsnapped = objects.exportRoom("fixture", docked).meta.projectionObject;
+  assert.deepEqual(unsnapped.placement, { center: nearDock, dockId: null });
+  assert.equal(unsnapped.snapEnabled, false);
+  assert.equal(unsnapped.docks.length, 2);
 });
 
 test("dashboard coordinates invert an angled projector mapping beyond the board", () => {
