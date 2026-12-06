@@ -41,6 +41,32 @@ test("play area undo restores membership, animation coverage and selection", () 
   areas = areas.map(area => area.id === selected ? { ...area, kind: "outside" } : area);
   undo.undo();
   assert.equal(areas.find(area => area.id === selected).kind, undefined);
+  undo.undo();
+  undo.pushUndoState("Delete last area");
+  areas = [];
+  selected = null;
+  undo.undo();
+  assert.equal(areas.length, 1);
+  assert.equal(selected, "courtyard");
+  undo.redo();
+  assert.equal(areas.length, 0);
+  assert.equal(selected, null);
+});
+
+test("an explicitly empty play-area layout overrides stale live geometry", () => {
+  const source = readFileSync(new URL("../src/app/runtime/core/polygon-contract.js", import.meta.url), "utf8");
+  const window = { TT_BEAMER_RUNTIME_UTILS: { clamp01: n => Math.max(0, Math.min(1, n)) } };
+  runInNewContext(source, { window });
+  const contract = window.TT_BEAMER_POLYGON_CONTRACT;
+  const oldAreas = [{ id: "courtyard", polygon: [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]] }];
+  const defaults = contract.normalizePlayAreasCollection(undefined);
+  assert.equal(defaults.length, 1);
+  const result = contract.applySnapshotPolygonState({
+    state: { playAreasByBoard: { board: oldAreas } },
+    snapshot: { boardProfiles: { board: { playAreas: [] } }, playAreasByBoard: { board: oldAreas } },
+  });
+  assert.equal(result.playAreasByBoard.board.length, 0);
+  assert.equal(result.selectedPlayAreaIdByBoard.board, null);
 });
 
 test("Lockdown A joins adjacent outside regions and includes both outdoor power symbols", () => {

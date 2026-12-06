@@ -179,14 +179,14 @@
         const profile = profiles?.[board.id] ?? {};
         const areas = state.playAreasByBoard[board.id] ?? ctx.normalizePlayAreasCollection(null, ctx.SHIP_POLYGON_DEFAULT);
         const preferred = String(profile.selectedPlayAreaId || "").trim();
-        const selected = areas.some((area) => area.id === preferred) ? preferred : areas[0]?.id ?? "play-area-1";
+        const selected = areas.some((area) => area.id === preferred) ? preferred : areas[0]?.id ?? null;
         return [board.id, selected];
       }),
     );
     state.shipPolygonsByBoard = Object.fromEntries(
       BOARDS.map((board) => {
         const selected = ctx.getSelectedPlayArea(board.id);
-        return [board.id, ctx.normalizeShipPolygon(selected?.polygon ?? ctx.SHIP_POLYGON_DEFAULT)];
+        return [board.id, selected ? ctx.normalizeShipPolygon(selected.polygon) : []];
       }),
     );
     state.outsideFxByBoard = Object.fromEntries(

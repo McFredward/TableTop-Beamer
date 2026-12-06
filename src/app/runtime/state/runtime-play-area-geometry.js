@@ -92,7 +92,7 @@
       const primary = primaryProfiles?.[boardId] ?? {};
       const fallback = fallbackProfiles?.[boardId] ?? {};
       const mergedPlayAreas = normalizePlayAreasCollection(
-        Array.isArray(primary.playAreas) && primary.playAreas.length > 0
+        Array.isArray(primary.playAreas)
           ? primary.playAreas
           : Array.isArray(fallback.playAreas)
             ? fallback.playAreas
@@ -104,7 +104,7 @@
       const preferredSelectedPlayAreaId = String(primary.selectedPlayAreaId || fallback.selectedPlayAreaId || "").trim();
       const selectedPlayAreaId = mergedPlayAreas.some((area) => area.id === preferredSelectedPlayAreaId)
         ? preferredSelectedPlayAreaId
-        : mergedPlayAreas[0].id;
+        : mergedPlayAreas[0]?.id ?? null;
       const roomCatalog = Array.isArray(primary.roomCatalog)
         ? primary.roomCatalog
         : Array.isArray(fallback.roomCatalog)
@@ -131,11 +131,7 @@
   function resolveProfilePolygonContract(profile = {}, fallbackProfile = {}) {
     const profilePlayAreas = Array.isArray(profile.playAreas) ? profile.playAreas : null;
     const fallbackPlayAreas = Array.isArray(fallbackProfile.playAreas) ? fallbackProfile.playAreas : null;
-    const candidatePlayAreas = Array.isArray(profilePlayAreas) && profilePlayAreas.length > 0
-      ? profilePlayAreas
-      : Array.isArray(fallbackPlayAreas) && fallbackPlayAreas.length > 0
-        ? fallbackPlayAreas
-        : null;
+    const candidatePlayAreas = profilePlayAreas ?? fallbackPlayAreas;
     const candidateFallbackPolygon =
       profile.shipPolygon
       ?? profile.shipMask
@@ -154,7 +150,7 @@
     const preferredSelectedId = String(profile.selectedPlayAreaId || fallbackProfile.selectedPlayAreaId || "").trim();
     const selectedPlayAreaId = playAreas.some((entry) => entry.id === preferredSelectedId)
       ? preferredSelectedId
-      : playAreas[0]?.id ?? "play-area-1";
+      : playAreas[0]?.id ?? null;
     return {
       playAreas,
       selectedPlayAreaId,
@@ -280,6 +276,7 @@
   }
 
   function normalizePlayAreasCollection(playAreas, fallbackPolygon = ctx.SHIP_POLYGON_DEFAULT) {
+    if (Array.isArray(playAreas) && playAreas.length === 0) return [];
     const source = Array.isArray(playAreas) ? playAreas : [];
     const normalized = [];
     const seenIds = new Set();
@@ -344,7 +341,7 @@
     if (areas.some((area) => area.id === preferred)) {
       return preferred;
     }
-    const fallback = areas[0]?.id ?? "play-area-1";
+    const fallback = areas[0]?.id ?? null;
     state.selectedPlayAreaIdByBoard[boardId] = fallback;
     return fallback;
   }
@@ -353,10 +350,7 @@
     const state = ctx.state;
     const areas = getPlayAreas(boardId);
     const preferred = String(playAreaId || "").trim();
-    const next = areas.some((area) => area.id === preferred) ? preferred : areas[0]?.id;
-    if (next) {
-      state.selectedPlayAreaIdByBoard[boardId] = next;
-    }
+    state.selectedPlayAreaIdByBoard[boardId] = areas.some((area) => area.id === preferred) ? preferred : areas[0]?.id ?? null;
   }
 
   function setPlayAreas(boardId, playAreas, { selectedPlayAreaId = null } = {}) {
@@ -364,11 +358,9 @@
     const normalized = normalizePlayAreasCollection(playAreas, ctx.SHIP_POLYGON_DEFAULT);
     state.playAreasByBoard[boardId] = normalized;
     const preferred = String(selectedPlayAreaId || state.selectedPlayAreaIdByBoard?.[boardId] || "").trim();
-    const selected = normalized.some((area) => area.id === preferred) ? preferred : normalized[0].id;
-    state.selectedPlayAreaIdByBoard[boardId] = selected;
-    state.shipPolygonsByBoard[boardId] = normalizeShipPolygon(
-      normalized.find((area) => area.id === selected)?.polygon ?? normalized[0].polygon,
-    );
+    const selected = normalized.find((area) => area.id === preferred) ?? normalized[0];
+    state.selectedPlayAreaIdByBoard[boardId] = selected?.id ?? null;
+    state.shipPolygonsByBoard[boardId] = selected ? normalizeShipPolygon(selected.polygon) : [];
   }
 
   function getSelectedPlayArea(boardId = ctx.state.boardId) {
@@ -378,7 +370,8 @@
   }
 
   function getShipPolygonPoints(boardId = ctx.state.boardId) {
-    return normalizeShipPolygon(getSelectedPlayArea(boardId)?.polygon ?? ctx.SHIP_POLYGON_DEFAULT);
+    const selected = getSelectedPlayArea(boardId);
+    return selected ? normalizeShipPolygon(selected.polygon) : [];
   }
 
   function setShipPolygonPoints(boardId, points) {

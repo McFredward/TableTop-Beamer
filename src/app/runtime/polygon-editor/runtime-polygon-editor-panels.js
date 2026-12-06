@@ -246,7 +246,7 @@
         option.textContent = area.kind === "outside" ? `${area.name} (Outside)` : area.name;
         ctx.playAreaSelect.append(option);
       }
-      ctx.playAreaSelect.value = selectedPlayAreaId;
+      ctx.playAreaSelect.value = selectedPlayAreaId ?? "";
       ctx.playAreaSelect.disabled = playAreas.length === 0;
     }
     if (ctx.playAreaNameInput) {
@@ -258,7 +258,10 @@
       ctx.playAreaKindSelect.disabled = !selectedArea;
     }
     if (ctx.playAreaDeleteButton) {
-      ctx.playAreaDeleteButton.disabled = !selectedArea || allAreas.length <= 1;
+      ctx.playAreaDeleteButton.disabled = !selectedArea;
+    }
+    if (ctx.shipPolygonResetButton) {
+      ctx.shipPolygonResetButton.disabled = !selectedArea || state.polygonEditor.playAreaVerticesVisible === false;
     }
     if (ctx.playAreaCreateButton) {
       ctx.playAreaCreateButton.disabled = false;

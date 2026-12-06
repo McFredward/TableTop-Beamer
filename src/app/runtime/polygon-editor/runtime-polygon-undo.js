@@ -40,7 +40,7 @@
     const board = ctx.getBoard();
     // Support both old format (array) and new format (object with roomStates + playAreaStates)
     const roomStates = Array.isArray(snapshot) ? snapshot : (snapshot.roomStates || []);
-    const playAreaStates = Array.isArray(snapshot) ? [] : (snapshot.playAreaStates || []);
+    const playAreaStates = Array.isArray(snapshot) ? null : snapshot.playAreaStates;
 
     // --- Restore rooms ---
     const currentRoomMap = new Map(board.rooms.map((r) => [r.id, r]));
@@ -77,7 +77,7 @@
     // the room-catalog mutation IS the undo. (29-04 / 29-AUDIT.md §3.)
 
     // --- Restore Play Area polygons ---
-    if (playAreaStates.length && ctx.setPlayAreas) {
+    if (Array.isArray(playAreaStates) && ctx.setPlayAreas) {
       ctx.setPlayAreas(state.boardId, playAreaStates, { selectedPlayAreaId: snapshot.selectedArea });
       const selected = playAreaStates.find(area => area.id === snapshot.selectedArea);
       if (selected) window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind(selected.kind ?? "inside");

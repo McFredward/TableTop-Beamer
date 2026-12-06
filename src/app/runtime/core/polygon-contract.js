@@ -98,6 +98,7 @@
   }
 
   function normalizePlayAreasCollection(playAreas, fallbackPolygon) {
+    if (Array.isArray(playAreas) && playAreas.length === 0) return [];
     const source = Array.isArray(playAreas) ? playAreas : [];
     const normalized = [];
     const seenIds = new Set();
@@ -156,12 +157,16 @@
   }
 
   function mergeSnapshotAndCanonicalPlayAreas(snapshotPlayAreas, canonicalPlayAreas, fallbackPolygon) {
+    // A saved empty layout overrides geometry reported by an older live snapshot.
+    if (canonicalPlayAreas.length === 0) {
+      return { playAreas: [], strictSubsetFromSnapshot: false, preferCanonicalSelection: true };
+    }
     const snapshotValid = collectValidPlayAreasWithoutImplicitFallback(snapshotPlayAreas);
     const canonicalValid = collectValidPlayAreasWithoutImplicitFallback(canonicalPlayAreas);
 
     if (snapshotValid.length === 0 && canonicalValid.length === 0) {
       return {
-        playAreas: normalizePlayAreasCollection([], fallbackPolygon),
+        playAreas: normalizePlayAreasCollection(null, fallbackPolygon),
         strictSubsetFromSnapshot: false,
         preferCanonicalSelection: false,
       };
@@ -253,11 +258,7 @@
   function resolveProfilePolygonContract(profile = {}, fallbackProfile = {}, shipPolygonDefault = []) {
     const profilePlayAreas = Array.isArray(profile.playAreas) ? profile.playAreas : null;
     const fallbackPlayAreas = Array.isArray(fallbackProfile.playAreas) ? fallbackProfile.playAreas : null;
-    const candidatePlayAreas = Array.isArray(profilePlayAreas) && profilePlayAreas.length > 0
-      ? profilePlayAreas
-      : Array.isArray(fallbackPlayAreas) && fallbackPlayAreas.length > 0
-        ? fallbackPlayAreas
-        : null;
+    const candidatePlayAreas = profilePlayAreas ?? fallbackPlayAreas;
     const candidateFallbackPolygon =
       profile.shipPolygon
       ?? profile.shipMask
@@ -276,7 +277,7 @@
     const preferredSelectedId = String(profile.selectedPlayAreaId || fallbackProfile.selectedPlayAreaId || "").trim();
     const selectedPlayAreaId = playAreas.some((entry) => entry.id === preferredSelectedId)
       ? preferredSelectedId
-      : playAreas[0]?.id ?? "play-area-1";
+      : playAreas[0]?.id ?? null;
     return {
       playAreas,
       selectedPlayAreaId,
@@ -375,7 +376,7 @@
         : snapshotSelected || contractedSelected || stateSelectedId;
       const selectedPlayAreaId = normalizedPlayAreas.some((entry) => entry.id === preferredSelected)
         ? preferredSelected
-        : normalizedPlayAreas[0]?.id ?? "play-area-1";
+        : normalizedPlayAreas[0]?.id ?? null;
 
       nextPlayAreasByBoard[boardId] = normalizedPlayAreas;
       nextSelectedPlayAreaIdByBoard[boardId] = selectedPlayAreaId;

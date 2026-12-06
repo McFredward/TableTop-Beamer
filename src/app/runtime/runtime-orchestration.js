@@ -1637,6 +1637,7 @@ window.TT_BEAMER_RUNTIME_POLYGON_EDITOR_PANELS.init({
   shipPolygonEdgeSelect,
   shipPolygonDeleteVertexButton,
   shipPolygonInsertVertexButton,
+  shipPolygonResetButton,
   playAreaSelect,
   playAreaNameInput,
   playAreaKindSelect,

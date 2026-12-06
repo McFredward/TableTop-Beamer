@@ -146,13 +146,10 @@
     }
     if (cached[kind]) return cached[kind];
     const sourceAreas = areas.filter(area => (area?.kind === "outside" ? "outside" : "inside") === kind);
-    if (!sourceAreas.length && (areas.length || kind === "outside")) return (cached[kind] = []);
+    if (!sourceAreas.length) return (cached[kind] = []);
     const polygonContract = ctx.polygonContract;
     const normalizedPolygons = polygonContract?.extractRenderablePlayAreaPolygons
-      ? polygonContract.extractRenderablePlayAreaPolygons(sourceAreas, {
-        fallbackPolygon: ctx.SHIP_POLYGON_DEFAULT,
-        allowDefaultFallbackWhenEmpty: true,
-      })
+      ? polygonContract.extractRenderablePlayAreaPolygons(sourceAreas)
       : sourceAreas
         .map((area) => (Array.isArray(area?.polygon) ? area.polygon.map((point) => ctx.normalizePolygonPoint(point)) : []))
         .filter((polygon) => ctx.isRenderableNormalizedPolygon(polygon));

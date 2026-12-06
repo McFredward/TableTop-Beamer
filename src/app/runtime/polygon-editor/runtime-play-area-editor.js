@@ -47,8 +47,9 @@
     ctx.overlay.classList.toggle("is-moving-area", moveMode);
     fields.hint.textContent = draft
       ? `${draft.points.length} vertices. Click along the outline. Enter finishes, Esc cancels, Backspace removes the last point.`
-      : moveMode ? "Click an area to select it or drag to transform it. Shift rotates and Alt resizes."
-        : "Click an area to select it. Drag a vertex to change its outline.";
+      : !fields.select.options.length ? "No areas in this mode. Draw an area to add coverage."
+        : moveMode ? "Click an area to select it or drag to transform it. Shift rotates and Alt resizes."
+          : "Click an area to select it. Drag a vertex to change its outline.";
   }
 
   function paintPreview() {

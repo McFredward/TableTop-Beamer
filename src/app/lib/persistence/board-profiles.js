@@ -83,7 +83,7 @@
         profile.inside?.polygon ??
         profile.outside?.polygon ??
         SHIP_POLYGON_DEFAULT;
-      const playAreas = Array.isArray(profile.playAreas) && profile.playAreas.length > 0
+      const playAreas = Array.isArray(profile.playAreas)
         ? profile.playAreas
         : [
           {
@@ -103,7 +103,7 @@
         // ensureBoardRoomStateMaps + createDefaultRoomGeometryMap, and
         // the on-disk field (always {} on every board file) is dropped.
         playAreas,
-        selectedPlayAreaId: profile.selectedPlayAreaId ?? playAreas[0]?.id ?? "play-area-1",
+        selectedPlayAreaId: profile.selectedPlayAreaId ?? playAreas[0]?.id ?? null,
         roomFx: {
           animations:
             profile.roomFx?.animations

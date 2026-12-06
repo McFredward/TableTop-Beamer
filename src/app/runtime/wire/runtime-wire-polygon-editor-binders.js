@@ -525,6 +525,7 @@
     const {
       state,
       playAreaDeleteButton,
+      playAreaSelect,
       triggerFeedback,
       getPlayAreas,
       getSelectedPlayArea,
@@ -534,31 +535,34 @@
       renderRoomOverlay,
     } = ctx;
 
-    playAreaDeleteButton?.addEventListener("click", () => {
-      const currentAreas = getPlayAreas(state.boardId);
-      if (currentAreas.length <= 1) {
-        triggerFeedback.textContent = "Status: At least one Play Area is required";
-        return;
-      }
-      const selectedArea = getSelectedPlayArea(state.boardId);
-      if (!selectedArea) {
-        return;
-      }
-      const confirmed = window.confirm(`Delete ${selectedArea.name}? This removes its polygon.`);
-      if (!confirmed) {
-        return;
-      }
+    playAreaDeleteButton?.addEventListener("click", async () => {
+      const { boardId } = state;
+      const selectedArea = getSelectedPlayArea(boardId);
+      if (!selectedArea || window.TT_BEAMER_PLAY_AREA_EDITOR?.isVisible(selectedArea) === false) return;
+      const coverage = selectedArea.kind === "outside" ? "Outside" : "Inside";
+      const confirmation = {
+        title: `Delete “${selectedArea.name}”?`,
+        body: `This removes the entire ${coverage} area. You can restore it with Undo.`,
+        confirmLabel: "Delete area",
+        danger: true,
+      };
+      const modal = window.TT_BEAMER_RUNTIME_MODAL;
+      const confirmed = modal?.showConfirm ? await modal.showConfirm(confirmation)
+        : window.confirm(`${confirmation.title} ${confirmation.body}`);
+      if (!confirmed || state.boardId !== boardId) return;
+      const currentAreas = getPlayAreas(boardId);
+      if (!currentAreas.some(area => area.id === selectedArea.id)) return;
       const remaining = currentAreas.filter((area) => area.id !== selectedArea.id);
       const next = remaining.find(area => window.TT_BEAMER_PLAY_AREA_EDITOR?.isVisible(area) ?? true) ?? remaining[0];
       ctx.pushUndoState?.("Delete Play Area");
-      window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind(next.kind ?? "inside");
-      const fallbackSelectedId = next.id;
-      setPlayAreas(state.boardId, remaining, { selectedPlayAreaId: fallbackSelectedId });
+      setPlayAreas(boardId, remaining, { selectedPlayAreaId: next?.id ?? null });
       state.shipPolygonEditor.selectedVertexIndex = 0;
       state.shipPolygonEditor.selectedEdgeIndex = 0;
       const persisted = persistBoardProfiles();
       syncShipPolygonEditorPanel();
       renderRoomOverlay();
+      if (playAreaSelect?.value) playAreaSelect.focus();
+      else document.getElementById("play-area-draw")?.focus();
       triggerFeedback.textContent = persisted
         ? `Status: Deleted ${selectedArea.name}`
         : `Status: Deleted ${selectedArea.name} (persistence failed)`;
