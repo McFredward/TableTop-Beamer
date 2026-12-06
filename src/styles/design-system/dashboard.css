@@ -454,6 +454,7 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   vector-effect: non-scaling-stroke;
   pointer-events: all;
   cursor: grab;
+  opacity: var(--tt-vertex-handle-opacity, 1);
 }
 .projection-dock-handle:is(:hover, :focus-visible) { fill: #478b75; }
 .projection-dock-handle[data-dock-handle="x"] { cursor: ew-resize; }

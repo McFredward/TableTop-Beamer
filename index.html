@@ -202,6 +202,17 @@
           <button id="settings-subtab-projection" type="button" data-settings-subtab="projection">Projection</button>
           <button id="settings-subtab-system" type="button" data-settings-subtab="system">System</button>
         </nav>
+        <div class="settings-handle-controls settings-fields settings-only view-hidden" data-view="settings"
+          data-settings-tab="board rooms areas objects" role="group" aria-label="Editing handles" hidden>
+          <label>
+            Handle size <span id="polygon-handle-size-value">100%</span>
+            <input id="polygon-handle-size" type="range" min="10" max="100" step="1" value="100" />
+          </label>
+          <label>
+            Handle opacity <span id="polygon-handle-opacity-value">100%</span>
+            <input id="polygon-handle-opacity" type="range" min="0" max="100" step="1" value="100" />
+          </label>
+        </div>
       </section>
 
       <section class="dashboard-tools" aria-label="Camera, projection and audio">
@@ -656,7 +667,7 @@
       <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="areas" hidden>
         <h2>Play areas</h2>
         <div class="settings-fields settings-area-selection">
-          <label>Show
+          <label>Edit areas
             <select id="play-area-filter">
               <option value="all">All areas</option>
               <option value="inside">Inside</option>
@@ -731,14 +742,6 @@
       <section class="panel settings-only view-hidden settings-canvas" data-view="settings" data-settings-tab="board rooms areas objects" hidden>
         <details>
           <summary>Canvas controls</summary>
-          <label>
-            Polygon handle size <span id="polygon-handle-size-value">100%</span>
-            <input id="polygon-handle-size" type="range" min="10" max="100" step="1" value="100" />
-          </label>
-          <label>
-            Vertex transparency <span id="polygon-handle-opacity-value">100%</span>
-            <input id="polygon-handle-opacity" type="range" min="0" max="100" step="1" value="100" />
-          </label>
           <div class="button-grid button-grid-2">
             <button id="board-zoom-fit" type="button">Fit selection</button>
             <button id="board-zoom-reset" type="button">Reset zoom</button>

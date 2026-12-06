@@ -123,7 +123,8 @@ function showOutputOutline(board, aligning, showDrag, commit) {
   })));
 }
 
-function init({ output, board, active, editing = () => false, aligning = () => false, showDrag = true, selectedId, remap, send,
+function init({ output, board, active, editing = () => false, aligning = () => false, showDrag = true,
+  handleScale = () => 1, selectedId, remap, send,
   selectTarget, quickToggle, saveRoom }) {
   mapToProjector = remap;
   getBoardAspect = () => {
@@ -439,9 +440,10 @@ function init({ output, board, active, editing = () => false, aligning = () => f
     const locked = cameraLocked();
     svg.classList.toggle("is-camera-locked", locked);
     const frameRect = editDocks && svg.getBoundingClientRect();
+    const handleRadius = editDocks ? 8500 * handleScale() : 0;
     const key = JSON.stringify([current?.id, selected?.id, showOutline, placements,
       drag?.started ? drag.room.id : null, guides, highlightedDock, frameRect && [frameRect.width, frameRect.height],
-      locked, project([0, 0]), project([1, 1])]);
+      handleRadius, locked, project([0, 0]), project([1, 1])]);
     const nextDefinitions = rooms.flatMap(room => [room.id, room.name, room.polygon, room.meta.projectionObject]);
     if (signature === key && definitions.length === nextDefinitions.length &&
         definitions.every((value, i) => value === nextDefinitions[i])) return;
@@ -490,7 +492,8 @@ function init({ output, board, active, editing = () => false, aligning = () => f
           const [u, v] = guideObject.space === "board" ? at : unproject(at);
           const element = svgElement("ellipse", { class: "projection-dock-handle", "data-dock-id": dock.id,
             "data-dock-handle": name, "aria-label": `${title} ${dock.label}`, tabindex: "0",
-            cx: u * 1000, cy: v * 1000, rx: 8500 / Math.max(1, frameRect.width), ry: 8500 / Math.max(1, frameRect.height) });
+            cx: u * 1000, cy: v * 1000, rx: handleRadius / Math.max(1, frameRect.width),
+            ry: handleRadius / Math.max(1, frameRect.height) });
           const tooltip = svgElement("title");
           tooltip.textContent = `${title} ${dock.label}`;
           element.append(tooltip);

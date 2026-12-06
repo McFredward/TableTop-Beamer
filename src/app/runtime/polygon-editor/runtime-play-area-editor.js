@@ -47,7 +47,7 @@
     ctx.overlay.classList.toggle("is-moving-area", moveMode);
     fields.hint.textContent = draft
       ? `${draft.points.length} vertices. Click along the outline. Enter finishes, Esc cancels, Backspace removes the last point.`
-      : moveMode ? "Drag inside the selected outline. Shift rotates and Alt resizes."
+      : moveMode ? "Click an area to select it or drag to transform it. Shift rotates and Alt resizes."
         : "Click an area to select it. Drag a vertex to change its outline.";
   }
 
@@ -123,9 +123,10 @@
     return inside;
   }
 
-  function areaAt(point) {
+  function areaAt(point, target) {
+    const hitId = target.closest("[data-play-area-id]")?.dataset.playAreaId;
     return ctx.getPlayAreas(ctx.state.boardId).filter(area => isVisible(area) &&
-      contains(point, area.polygon))
+      (area.id === hitId || contains(point, area.polygon)))
       .sort((a, b) => ctx.polygonArea(a.polygon) - ctx.polygonArea(b.polygon))[0];
   }
 
@@ -161,10 +162,11 @@
   }
 
   function startMove(event) {
-    if (!editing() || !moveMode || event.button !== 0 || ctx.isPanArbitrating()) return;
-    const area = ctx.getSelectedPlayArea(ctx.state.boardId);
+    if (!editing() || !moveMode || drag || event.button !== 0 || ctx.isPanArbitrating()) return;
     const start = pointer(event);
-    if (!area || !isVisible(area) || !contains(start, area.polygon)) return;
+    const area = areaAt(start, event.target);
+    if (!area) return;
+    select(area.id);
     const points = area.polygon;
     const bounds = [0, 1].map(axis => {
       const values = points.map(point => point[axis]);
@@ -264,7 +266,7 @@
         paintPreview();
         refreshTools();
       } else {
-        select(areaAt(p)?.id);
+        select(areaAt(p, event.target)?.id);
       }
     });
     ctx.overlay.addEventListener("pointerdown", startMove, { capture: true });

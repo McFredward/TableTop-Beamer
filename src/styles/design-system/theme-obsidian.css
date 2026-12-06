@@ -206,6 +206,15 @@ body:not([data-settings-section="projection"]):not(.align-mode-active)
 .dir-obsidian .settings-area-fields { grid-template-columns: minmax(0, 1.35fr) minmax(0, .65fr); }
 .dir-obsidian .settings-fields :is(input, select) { width: 100%; }
 .dir-obsidian .settings-fields label { min-width: 0; }
+.dir-obsidian .settings-handle-controls {
+  margin-top: 5px;
+  padding: 8px 8px 1px;
+  border-top: 1px solid var(--c-border);
+}
+.dir-obsidian .settings-handle-controls[hidden],
+.dir-obsidian .settings-handle-controls.settings-subtab-hidden { display: none; }
+.dir-obsidian .settings-handle-controls label { display: block; font-size: 12px; }
+.dir-obsidian .settings-handle-controls label span { float: right; color: var(--c-text-2); }
 .dir-obsidian #projection-object-settings-empty[hidden] { display: none; }
 .dir-obsidian #projection-object-settings-empty {
   display: grid;
@@ -250,6 +259,8 @@ body:not([data-settings-section="projection"]):not(.align-mode-active)
 }
 .dir-obsidian #room-overlay.is-drawing-area { cursor: crosshair; }
 .dir-obsidian #room-overlay.is-moving-area { cursor: move; }
+.dir-obsidian #room-overlay .ship-zone-mask[data-play-area-id] { pointer-events: visiblePainted; cursor: pointer; }
+.dir-obsidian #room-overlay:is(.is-drawing-area, .is-moving-area) .ship-zone-mask[data-play-area-id] { cursor: inherit; }
 .play-area-edit-preview {
   fill: #32d3a32b;
   stroke: #8af3d5;
