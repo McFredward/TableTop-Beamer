@@ -29,9 +29,10 @@
     const playAreaStates = playAreas.map((area) => ({
       id: area.id,
       name: area.name ?? area.id,
+      ...(area.kind === "outside" && { kind: "outside" }),
       polygon: (area.polygon || []).map((p) => [p[0], p[1]]),
     }));
-    return { roomStates, playAreaStates };
+    return { roomStates, playAreaStates, selectedArea: ctx.getSelectedPlayAreaId?.(state.boardId) };
   }
 
   function restoreState(snapshot) {
@@ -76,15 +77,10 @@
     // the room-catalog mutation IS the undo. (29-04 / 29-AUDIT.md §3.)
 
     // --- Restore Play Area polygons ---
-    if (playAreaStates.length > 0 && typeof ctx.getPlayAreas === "function" && typeof ctx.setPlayAreaPolygon === "function") {
-      const currentAreas = ctx.getPlayAreas(state.boardId);
-      for (const snap of playAreaStates) {
-        const area = currentAreas.find((a) => a.id === snap.id);
-        if (area) {
-          area.polygon = snap.polygon.map((p) => [...p]);
-          ctx.setPlayAreaPolygon(state.boardId, snap.id, snap.polygon.map((p) => [...p]));
-        }
-      }
+    if (playAreaStates.length && ctx.setPlayAreas) {
+      ctx.setPlayAreas(state.boardId, playAreaStates, { selectedPlayAreaId: snapshot.selectedArea });
+      const selected = playAreaStates.find(area => area.id === snapshot.selectedArea);
+      if (selected) window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind(selected.kind ?? "inside");
     }
 
     ctx.persistBoardProfiles();

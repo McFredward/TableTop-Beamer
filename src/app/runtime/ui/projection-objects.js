@@ -161,6 +161,7 @@ function init({ output, board, active, editing = () => false, aligning = () => f
   const feedback = byId("projection-object-feedback");
   const settings = byId("projection-object-settings");
   const settingsHost = byId("projection-object-settings-host");
+  const settingsEmpty = byId("projection-object-settings-empty");
   const settingsTarget = byId("projection-object-settings-target");
   const settingsAnchor = document.createComment("Dashboard object placement");
   settings.before(settingsAnchor);
@@ -402,6 +403,7 @@ function init({ output, board, active, editing = () => false, aligning = () => f
     if (editObjects && settings.parentElement !== settingsHost) settingsHost.append(settings);
     if (!editObjects && settings.parentElement === settingsHost) settingsAnchor.after(settings);
     settingsHost.hidden = !editObjects || !visible;
+    settingsEmpty.hidden = !editObjects || visible;
     const selected = visible && !showOutline ? selectedRoom() : null;
     if (editObjects) {
       if (settingsTarget.length !== rooms.length ||

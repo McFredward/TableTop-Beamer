@@ -132,10 +132,7 @@
 
   function normalizeSettingsSubtab(value) {
     const normalized = String(value || "").trim().toLowerCase();
-    if (normalized === "animations" || normalized === "system") {
-      return normalized;
-    }
-    return "board";
+    return Object.hasOwn(ctx.SETTINGS_SUBTAB_LABELS, normalized) ? normalized : "board";
   }
 
   function persistSettingsSubtab(nextSubtab) {
@@ -150,6 +147,7 @@
   function syncSettingsSubtabVisibility() {
     const state = ctx.state;
     const activeSubtab = normalizeSettingsSubtab(state.settingsSubtab);
+    document.body.dataset.settingsSection = activeSubtab;
     for (const button of ctx.settingsSubtabButtons) {
       const tabId = normalizeSettingsSubtab(button.dataset.settingsSubtab);
       const isActive = tabId === activeSubtab;
@@ -157,12 +155,12 @@
       button.setAttribute("aria-pressed", isActive ? "true" : "false");
     }
     for (const section of ctx.settingsTabbedSections) {
-      const tabId = normalizeSettingsSubtab(section.dataset.settingsTab);
-      const isActive = tabId === activeSubtab;
+      const isActive = section.dataset.settingsTab.split(/\s+/).includes(activeSubtab);
+      const visible = isActive && state.uiView === "settings";
       section.classList.toggle("settings-subtab-hidden", !isActive);
-      section.setAttribute("aria-hidden", isActive ? "false" : "true");
+      section.setAttribute("aria-hidden", String(!visible));
       if ("inert" in section) {
-        section.inert = !isActive;
+        section.inert = !visible;
       }
     }
     if (ctx.settingsSubtabStatus) {
@@ -172,9 +170,12 @@
 
   function setSettingsSubtab(nextSubtab, { persist = true } = {}) {
     const state = ctx.state;
+    if (nextSubtab === "animations" && state.settingsSubtab !== "animations") {
+      state.settingsReturnSubtab = normalizeSettingsSubtab(state.settingsSubtab);
+    }
     state.settingsSubtab = normalizeSettingsSubtab(nextSubtab);
     syncSettingsSubtabVisibility();
-    window.TT_BEAMER_PROJECTION_OBJECTS?.update();
+    if (state.uiView === "settings") ctx.renderRoomOverlay();
     if (persist) {
       persistSettingsSubtab(state.settingsSubtab);
     }

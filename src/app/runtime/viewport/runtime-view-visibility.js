@@ -23,7 +23,8 @@
   }
 
   function isViewGroupVisible(entry) {
-    return !entry.hidden && !entry.classList.contains("view-hidden") && entry.getAttribute("aria-hidden") !== "true";
+    return !entry.hidden && !entry.classList.contains("view-hidden") &&
+      !entry.classList.contains("settings-subtab-hidden") && entry.getAttribute("aria-hidden") !== "true";
   }
 
   function validateSettingsControlOwnership({ silent = false, context = "runtime" } = {}) {
@@ -79,7 +80,9 @@
     }
 
     for (const entry of ctx.settingsViewGroups) {
-      if (isViewGroupVisible(entry) !== expectSettings) {
+      const belongsToSection = !entry.dataset.settingsTab ||
+        entry.dataset.settingsTab.split(/\s+/).includes(ctx.state.settingsSubtab ?? "board");
+      if (isViewGroupVisible(entry) !== (expectSettings && belongsToSection)) {
         leaks.push(`settings leak: ${entry.tagName.toLowerCase()}`);
         break;
       }

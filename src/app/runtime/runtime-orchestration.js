@@ -271,7 +271,11 @@ const outsideAnimationsPanel = outsideApplyChangesButton?.closest("section") ?? 
 const SETTINGS_SUBTAB_STORAGE_KEY = "tt-beamer.settings-subtab.v1";
 const SETTINGS_SUBTAB_LABELS = {
   board: "Board",
+  rooms: "Rooms",
+  areas: "Play areas",
+  objects: "Objects",
   animations: "Animations",
+  projection: "Projection",
   system: "System",
 };
 
@@ -1433,6 +1437,7 @@ window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS.init({
   OUTPUT_ROLE_CONTROL,
   SETTINGS_SUBTAB_STORAGE_KEY,
   SETTINGS_SUBTAB_LABELS,
+  renderRoomOverlay: () => renderRoomOverlay(),
   getOutputRole: () => outputRole,
   getBoards: () => BOARDS,
   stopAnimationSound: (animationId) => stopAnimationSound(animationId),
@@ -1969,14 +1974,6 @@ window.TT_BEAMER_RUNTIME_POLYGON_EDITOR.init(_wrapCtxForTrace({
   remapGridPoint: (nx, ny) => projectionRemapPoint(nx, ny),
   hasGridDisplacements: () => projectionHasGridDisplacements(),
   getPlayAreas: (boardId) => getPlayAreas(boardId),
-  setPlayAreaPolygon: (boardId, areaId, polygon) => {
-    const areas = getPlayAreas(boardId);
-    const area = areas.find((a) => a.id === areaId);
-    if (area) {
-      area.polygon = polygon;
-      setShipPolygonPoints(boardId, getSelectedPlayArea(boardId)?.polygon || polygon);
-    }
-  },
 }, "polygon.ctx"));
 const {
   getNormalizedOverlayPoint,
@@ -2247,14 +2244,8 @@ window.TT_BEAMER_RUNTIME_POLYGON_UNDO.init({
   syncRoomPanelFromSelection: (opts) => syncRoomPanelFromSelection(opts),
   renderRoomOverlay: () => renderRoomOverlay(),
   getPlayAreas: (boardId) => getPlayAreas(boardId),
-  setPlayAreaPolygon: (boardId, areaId, polygon) => {
-    const areas = getPlayAreas(boardId);
-    const area = areas.find((a) => a.id === areaId);
-    if (area) {
-      area.polygon = polygon;
-      setShipPolygonPoints(boardId, getSelectedPlayArea(boardId)?.polygon || polygon);
-    }
-  },
+  getSelectedPlayAreaId: (boardId) => getSelectedPlayAreaId(boardId),
+  setPlayAreas: (boardId, areas, opts) => setPlayAreas(boardId, areas, opts),
 });
 const {
   pushUndoState,
@@ -2267,6 +2258,24 @@ const {
 // Wire undo/redo button clicks
 polygonUndoButton?.addEventListener("click", () => polygonUndo());
 polygonRedoButton?.addEventListener("click", () => polygonRedo());
+
+window.TT_BEAMER_PLAY_AREA_EDITOR.init({
+  state,
+  overlay: roomOverlay,
+  getPlayAreas,
+  getSelectedPlayArea,
+  getShipPolygonPoints,
+  setPlayAreas,
+  setShipPolygonPoints,
+  mapClientPointToNormalized,
+  isPanArbitrating: () => isPanArbitrating(),
+  polygonArea: polygonContract.getNormalizedPolygonArea,
+  isRenderableNormalizedPolygon: polygonContract.isRenderableNormalizedPolygon,
+  pushUndoState,
+  persistBoardProfiles: () => persistBoardProfiles(),
+  syncPanel: syncShipPolygonEditorPanel,
+  renderRoomOverlay,
+});
 
 window.TT_BEAMER_RUNTIME_ROOM_DRAFT.init({
   state,
@@ -2372,7 +2381,7 @@ window.TT_BEAMER_PROJECTION_OBJECTS?.init({
   output: outputRole === OUTPUT_ROLE_FINAL,
   board: () => getBoard(state.boardId),
   active: () => state.uiView === "dashboard" && !state.alignMode,
-  editing: () => state.uiView === "settings" && state.settingsSubtab === "board" && !state.alignMode,
+  editing: () => state.uiView === "settings" && state.settingsSubtab === "objects" && !state.alignMode,
   aligning: () => outputRole === OUTPUT_ROLE_CONTROL && state.alignMode,
   selectedId: () => state.roomDraft.targetType === "room" ? state.roomDraft.targetId : null,
   remap: projectionRemapPoint,
@@ -2396,6 +2405,13 @@ window.TT_BEAMER_PROJECTION_OBJECTS?.init({
     room.points = polygon.map(point => [...point]);
     persistBoardProfiles();
   },
+});
+
+document.getElementById("projection-object-create")?.addEventListener("click", () => {
+  setSettingsSubtab("rooms");
+  document.getElementById("settings-create-room").open = true;
+  roomCreateShapeSelect.value = "projection-object";
+  roomNameInput.focus();
 });
 
 window.TT_BEAMER_RUNTIME_ANIMATION_LIFECYCLE.init({
@@ -2921,7 +2937,7 @@ window.TT_BEAMER_RUNTIME_WIRE_POLYGON_EDITOR_BINDERS.wirePolygonEditorBinders({
   syncShipPolygonEdgeSelect: () => syncShipPolygonEdgeSelect(),
   renderRoomOverlay: () => renderRoomOverlay(),
   endPanMode: (e, o) => endPanMode(e, o),
-  fitZoomToActiveSpecialRoom: () => fitZoomToActiveSpecialRoom(),
+  fitZoomToActiveSpecialRoom: (selection) => fitZoomToActiveSpecialRoom(selection),
   setPanCursorState: () => setPanCursorState(),
   updateCurrentBoardZoom: (zoom, reason) => updateCurrentBoardZoom(zoom, reason),
   getBoardZoom: (boardId) => getBoardZoom(boardId),

@@ -40,15 +40,13 @@
 
   function renderShipPolygonEditorHandles() {
     const state = ctx.state;
-    if (state.uiView !== "settings") {
+    if (state.uiView !== "settings" || state.settingsSubtab !== "areas" || state.alignMode) {
       return;
     }
-    if (state.polygonEditor.playAreaVerticesVisible === false) {
-      return;
-    }
+    const areaEditor = window.TT_BEAMER_PLAY_AREA_EDITOR;
     const selectedPlayAreaId = ctx.getSelectedPlayAreaId(state.boardId);
-    const allAreas = ctx.getPlayAreas(state.boardId);
-    const selectedArea = allAreas.find((entry) => entry.id === selectedPlayAreaId) ?? allAreas[0];
+    const allAreas = ctx.getPlayAreas(state.boardId).filter(area => areaEditor?.isVisible(area) ?? true);
+    const selectedArea = allAreas.find((entry) => entry.id === selectedPlayAreaId);
     const points = ctx.normalizeShipPolygon(selectedArea?.polygon).map(([x, y]) => [x * 1000, y * 1000]);
     if (points.length < 3) {
       return;
@@ -62,7 +60,7 @@
       vertexLabelSize,
     } = ctx.getPolygonEditorHandleMetrics(zoomScale, ctx.getCurrentPolygonHandleScale());
 
-    for (const area of allAreas) {
+    for (const area of selectedArea ? [...allAreas.filter(entry => entry !== selectedArea), selectedArea] : allAreas) {
       const areaPoints = ctx.normalizeShipPolygon(area?.polygon).map(([x, y]) => [x * 1000, y * 1000]);
       if (areaPoints.length < 3) {
         continue;
@@ -70,6 +68,7 @@
       const maskPolygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
       maskPolygon.classList.add("ship-zone-mask");
       maskPolygon.classList.toggle("is-outside", area.kind === "outside");
+      maskPolygon.dataset.playAreaId = area.id;
       // Scale Play Area stroke linearly with the handle-size slider —
       // matches the room-zone path so both polygon types shrink in
       // proportion with their vertex dots.
@@ -81,6 +80,7 @@
       maskPolygon.setAttribute("points", areaPoints.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
       ctx.roomOverlay.append(maskPolygon);
     }
+    if (!selectedArea || state.polygonEditor.playAreaVerticesVisible === false || (areaEditor && !areaEditor.showsHandles())) return;
 
     for (let index = 0; index < points.length; index += 1) {
       const [aX, aY] = points[index];
@@ -211,6 +211,7 @@
         state.lastPolygonFocus = "ship";
         state.polygonEditor.vertexSelectionActive = false;
         ctx.syncShipPolygonVertexSelect();
+        areaEditor?.syncVertexInputs(ctx.normalizeShipPolygon(selectedArea.polygon)[index]);
       });
       marker.append(hitTarget, handle);
       if (indexLabel) marker.append(indexLabel);

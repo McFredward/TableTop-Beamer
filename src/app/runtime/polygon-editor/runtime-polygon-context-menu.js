@@ -79,7 +79,7 @@
     const state = ctx.state;
     // Only in Settings view with Board subtab active
     if (state.uiView !== "settings") return false;
-    if (state.settingsSubtab !== "board") return false;
+    if (state.settingsSubtab !== "rooms") return false;
     // Not during any drag operation
     if (state.polygonEditor.dragVertexIndex !== null) return false;
     if (state.polygonEditor.dragAreaPointerId !== null) return false;

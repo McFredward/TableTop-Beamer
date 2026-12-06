@@ -365,7 +365,8 @@
     const overlayHandleScale = ctx.getCurrentPolygonHandleScale();
     const overlayStrokeWidth = Math.max(0.25, 2 * overlayHandleScale);
 
-    for (const room of board.rooms) {
+    const showRooms = state.uiView !== "settings" || state.settingsSubtab === "rooms" || state.alignMode;
+    for (const room of showRooms ? board.rooms : []) {
       if (room.meta?.projectionObject) continue;
       const polygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
       polygon.classList.add("room-zone");
@@ -504,8 +505,9 @@
       }
     }
 
-    renderPolygonEditorHandles();
+    if (showRooms) renderPolygonEditorHandles();
     renderShipPolygonEditorHandles();
+    window.TT_BEAMER_PLAY_AREA_EDITOR?.render();
     // Render Play Area boundaries (mask only, no handles) during
     // align mode on /output so the operator can see projection boundaries.
     renderAlignModePlayAreaOverlay();

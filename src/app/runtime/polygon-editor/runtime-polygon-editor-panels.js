@@ -13,11 +13,11 @@
   }
 
   function areRoomVerticesEditable() {
-    return ctx.state.polygonEditor.roomVerticesVisible !== false;
+    return ctx.state.settingsSubtab === "rooms" && ctx.state.polygonEditor.roomVerticesVisible !== false;
   }
 
   function arePlayAreaVerticesEditable() {
-    return ctx.state.polygonEditor.playAreaVerticesVisible !== false;
+    return ctx.state.settingsSubtab === "areas" && ctx.state.polygonEditor.playAreaVerticesVisible !== false;
   }
 
   function syncPolygonEditorStatus() {
@@ -233,8 +233,11 @@
 
   function syncShipPolygonEditorPanel() {
     const state = ctx.state;
-    const playAreas = ctx.getPlayAreas(state.boardId);
+    const areaEditor = window.TT_BEAMER_PLAY_AREA_EDITOR;
+    const allAreas = ctx.getPlayAreas(state.boardId);
+    const playAreas = allAreas.filter(area => areaEditor?.isVisible(area) ?? true);
     const selectedPlayAreaId = ctx.getSelectedPlayAreaId(state.boardId);
+    const selectedArea = playAreas.find(area => area.id === selectedPlayAreaId);
     if (ctx.playAreaSelect) {
       ctx.playAreaSelect.replaceChildren();
       for (const area of playAreas) {
@@ -247,16 +250,15 @@
       ctx.playAreaSelect.disabled = playAreas.length === 0;
     }
     if (ctx.playAreaNameInput) {
-      const selectedArea = ctx.getSelectedPlayArea(state.boardId);
       ctx.playAreaNameInput.value = selectedArea?.name ?? "";
-      ctx.playAreaNameInput.disabled = playAreas.length === 0;
+      ctx.playAreaNameInput.disabled = !selectedArea;
     }
     if (ctx.playAreaKindSelect) {
-      ctx.playAreaKindSelect.value = ctx.getSelectedPlayArea(state.boardId)?.kind ?? "inside";
-      ctx.playAreaKindSelect.disabled = playAreas.length === 0;
+      ctx.playAreaKindSelect.value = selectedArea?.kind ?? "inside";
+      ctx.playAreaKindSelect.disabled = !selectedArea;
     }
     if (ctx.playAreaDeleteButton) {
-      ctx.playAreaDeleteButton.disabled = playAreas.length <= 1;
+      ctx.playAreaDeleteButton.disabled = !selectedArea || allAreas.length <= 1;
     }
     if (ctx.playAreaCreateButton) {
       ctx.playAreaCreateButton.disabled = false;
@@ -271,6 +273,12 @@
     ctx.shipPolygonDeleteVertexButton.disabled = !playAreaVerticesVisible;
     syncShipPolygonVertexSelect();
     syncShipPolygonEdgeSelect();
+    if (!selectedArea) {
+      ctx.shipPolygonVertexSelect.disabled = true;
+      ctx.shipPolygonEdgeSelect.disabled = true;
+      ctx.shipPolygonInsertVertexButton.disabled = true;
+      ctx.shipPolygonDeleteVertexButton.disabled = true;
+    }
     syncShipPolygonEditorStatus();
   }
 

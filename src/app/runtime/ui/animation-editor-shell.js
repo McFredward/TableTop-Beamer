@@ -437,10 +437,8 @@
     if (typeof ctx.syncDashboardFxPanels === "function") {
       try { ctx.syncDashboardFxPanels(); } catch { /* defensive */ }
     }
-    // Return to Settings → Board subtab so the user lands somewhere
-    // meaningful (Animations subtab would just re-open the editor).
     if (typeof ctx.setSettingsSubtab === "function") {
-      ctx.setSettingsSubtab("board");
+      ctx.setSettingsSubtab(ctx.state.settingsReturnSubtab ?? "board");
     }
   }
 

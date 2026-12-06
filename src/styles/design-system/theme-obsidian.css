@@ -132,42 +132,132 @@ body[data-output-role="final-output"].dir-obsidian {
   box-shadow: none;
 }
 
-/* Settings subtab switcher — horizontal segmented look
- * matching the animation-editor scope tabs. Overrides the default
- * vertical grid layout of .view-switch. */
-.dir-obsidian .settings-subtab-switch {
-  display: inline-flex;
-  gap: 0;
-  padding: 4px;
-  background: var(--c-surface);
-  border: 1px solid var(--c-border);
-  border-radius: var(--rd-r-pill, 999px);
-  width: auto;
-  align-self: flex-start;
-}
-
-.dir-obsidian .settings-subtab-switch button {
-  flex: 0 0 auto;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 16px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--c-text-3);
-  font-weight: 500;
-  font-size: 13px;
-}
-
-.dir-obsidian .settings-subtab-switch button:hover {
-  color: var(--c-text);
-}
-
-.dir-obsidian .settings-subtab-switch button.active {
+/* Settings workspace */
+.dir-obsidian .settings-navigation {
+  padding: 6px;
   background: var(--c-bg-raised);
-  border-color: var(--c-border);
+  border: 1px solid var(--c-border);
+  border-radius: var(--rd-r-lg);
+}
+.dir-obsidian .settings-subtab-switch {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+.dir-obsidian .settings-subtab-switch button {
+  grid-column: span 2;
+  min-height: 38px;
+  border-radius: var(--rd-r-md);
+  padding: 6px 4px;
+  font-size: 13px;
+  line-height: 1.15;
+  white-space: normal;
+  color: var(--c-text-2);
+  background: transparent;
+  border: 1px solid transparent;
+}
+.dir-obsidian .settings-subtab-switch button:first-child {
+  grid-column: 1 / -1;
+}
+.dir-obsidian .settings-subtab-switch button:hover {
+  background: var(--c-surface-2);
   color: var(--c-text);
 }
+.dir-obsidian .settings-subtab-switch button.active {
+  background: var(--c-accent-bg);
+  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
+  color: var(--c-text);
+  font-weight: 650;
+}
+body:not([data-settings-section="projection"]):not(.align-mode-active)
+  #control-panel[data-active-view="settings"] > .dashboard-tools {
+  display: none;
+}
+.dir-obsidian #control-panel[data-active-view="settings"] .dashboard-tool-buttons {
+  display: none;
+}
+.dir-obsidian #settings-audio-tools-host .dashboard-audio-tools {
+  margin: 0;
+  padding: 8px;
+}
+.dir-obsidian #settings-audio-tools-host button[hidden] { display: none; }
+.dir-obsidian #control-panel[data-active-view="settings"] > .settings-only.panel {
+  display: grid;
+  gap: 10px;
+}
+.dir-obsidian #control-panel[data-active-view="settings"] > .settings-only.panel[hidden],
+.dir-obsidian #control-panel[data-active-view="settings"] > .settings-only.panel.settings-subtab-hidden {
+  display: none;
+}
+.dir-obsidian .settings-only.panel > h2 {
+  margin-bottom: 0;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--c-border);
+}
+.dir-obsidian .settings-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.dir-obsidian :is(.settings-fields, #play-area-transform-tools)[hidden] { display: none; }
+.dir-obsidian .settings-area-selection {
+  grid-template-columns: minmax(0, .65fr) minmax(0, 1.35fr);
+}
+.dir-obsidian .settings-area-fields { grid-template-columns: minmax(0, 1.35fr) minmax(0, .65fr); }
+.dir-obsidian .settings-fields :is(input, select) { width: 100%; }
+.dir-obsidian .settings-fields label { min-width: 0; }
+.dir-obsidian #projection-object-settings-empty[hidden] { display: none; }
+.dir-obsidian #projection-object-settings-empty {
+  display: grid;
+  gap: 8px;
+}
+@media (min-width: 761px) {
+  .dir-obsidian #control-panel:not(:has(.apply-config-bar.is-dirty)) .settings-navigation {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+}
+.dir-obsidian .settings-disclosure {
+  padding: 0 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--rd-r-md);
+  background: var(--c-surface);
+}
+.dir-obsidian .settings-disclosure > summary,
+.dir-obsidian .settings-canvas summary {
+  padding: 9px 0;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--c-text);
+}
+.dir-obsidian .settings-disclosure[open] { padding-bottom: 10px; }
+.dir-obsidian .settings-hint {
+  margin: 0;
+  color: var(--c-text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.dir-obsidian #play-area-transform[aria-pressed="true"] {
+  background: var(--c-accent-bg);
+  border-color: var(--c-accent);
+}
+.dir-obsidian #play-area-draw:not(:disabled) {
+  color: var(--c-text);
+  background: var(--c-accent-bg);
+  border-color: color-mix(in srgb, var(--c-accent) 50%, transparent);
+}
+.dir-obsidian #room-overlay.is-drawing-area { cursor: crosshair; }
+.dir-obsidian #room-overlay.is-moving-area { cursor: move; }
+.play-area-edit-preview {
+  fill: #32d3a32b;
+  stroke: #8af3d5;
+  stroke-width: 2;
+  pointer-events: none;
+}
+.play-area-edit-preview > * { vector-effect: non-scaling-stroke; }
+.play-area-edit-preview > circle { fill: #e2fff7; }
 
 /* ----- bundle share / import panel polish ----------- */
 

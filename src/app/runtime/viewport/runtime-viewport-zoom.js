@@ -315,17 +315,12 @@
     });
   }
 
-  function fitZoomToActiveSpecialRoom() {
+  function fitZoomToActiveSpecialRoom(selection) {
     const state = ctx.state;
     const roomId = ctx.getActivePolygonRoomId(state.boardId);
     const room = ctx.getBoard(state.boardId).rooms.find((entry) => entry.id === roomId);
-    if (!room) {
-      updateCurrentBoardZoom(ctx.BOARD_ZOOM_DEFAULT, "Zoom reset to default");
-      return;
-    }
-
-    const points = ctx.getRoomPoints(room, state.boardId).map(([x, y]) => [x / 1000, y / 1000]);
-    if (!points.length) {
+    const points = selection?.polygon ?? (room && ctx.getRoomPoints(room, state.boardId).map(([x, y]) => [x / 1000, y / 1000]));
+    if (!points?.length) {
       updateCurrentBoardZoom(ctx.BOARD_ZOOM_DEFAULT, "Zoom reset to default");
       return;
     }
@@ -335,9 +330,11 @@
     const boxSize = Math.max(0.05, maxX - minX, maxY - minY);
     const targetCoverage = 0.45;
     const scale = clampBoardZoomScale(targetCoverage / boxSize);
-    const center = getRoomCenterForZoom(state.boardId, room.id);
+    const center = selection ? { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }
+      : getRoomCenterForZoom(state.boardId, room.id);
     const viewport = computePanForZoomFocus(scale, center);
-    updateCurrentBoardZoom(viewport, `${room.name ?? room.label} zoomed (${Math.round(scale * 100)}%)`);
+    const name = selection?.name ?? room?.name ?? room?.label;
+    updateCurrentBoardZoom(viewport, `${name} zoomed (${Math.round(scale * 100)}%)`);
   }
 
   function canStartPanModeFromEvent(event) {

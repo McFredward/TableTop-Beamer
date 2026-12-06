@@ -356,6 +356,7 @@
     } = ctx;
 
     roomOverlay.addEventListener("click", (event) => {
+      if (state.uiView === "settings" && state.settingsSubtab !== "rooms") return;
       if (performance.now() < (state.polygonEditor.suppressRoomClickUntil || 0)) {
         return;
       }
@@ -417,17 +418,18 @@
           }
           return;
         }
-        if (!typingTarget && !playAreaContext && modifierPressed && !event.altKey && !event.shiftKey && key === "c") {
+        if (state.settingsSubtab === "rooms" && !typingTarget && !playAreaContext && modifierPressed && !event.altKey && !event.shiftKey && key === "c") {
           event.preventDefault();
           copySelectedRoomToClipboard();
           return;
         }
-        if (!typingTarget && !playAreaContext && modifierPressed && !event.altKey && !event.shiftKey && key === "v") {
+        if (state.settingsSubtab === "rooms" && !typingTarget && !playAreaContext && modifierPressed && !event.altKey && !event.shiftKey && key === "v") {
           event.preventDefault();
           pasteRoomFromClipboard();
           return;
         }
         if (
+          (state.settingsSubtab === "rooms" || state.settingsSubtab === "areas") &&
           !typingTarget &&
           !modifierPressed &&
           !event.altKey &&
@@ -442,7 +444,7 @@
           const playAreaVisible = state.polygonEditor.playAreaVerticesVisible !== false;
           const shipIndex = state.shipPolygonEditor?.selectedVertexIndex;
           const canDeleteShipVertex =
-            playAreaVisible
+            state.settingsSubtab === "areas" && playAreaVisible
             && Number.isInteger(shipIndex)
             && Array.isArray(shipPts)
             && shipPts.length > 3;

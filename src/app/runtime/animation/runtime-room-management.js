@@ -466,7 +466,7 @@
   }
 
   function isPlayAreaShortcutContext(target) {
-    if (ctx.state.shipPolygonEditor.dragVertexIndex !== null) {
+    if (ctx.state.settingsSubtab === "areas" || ctx.state.shipPolygonEditor.dragVertexIndex !== null) {
       return true;
     }
     if (!target || !(target instanceof Element)) {

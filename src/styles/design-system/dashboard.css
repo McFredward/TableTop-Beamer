@@ -440,7 +440,6 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   stroke-width: 2.5px;
   stroke-dasharray: none;
 }
-.panel:has(> #projection-object-settings-host[hidden]) { display: none; }
 .projection-dock-object-outline {
   fill: rgba(130, 246, 198, .12);
   stroke: #82f6c6;

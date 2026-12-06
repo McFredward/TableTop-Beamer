@@ -192,6 +192,18 @@
         <button id="open-settings-view" type="button">Settings</button>
       </nav>
 
+      <section class="settings-navigation settings-only view-hidden" data-view="settings" hidden>
+        <nav class="settings-subtab-switch" aria-label="Settings">
+          <button id="settings-subtab-board" type="button" data-settings-subtab="board" class="active">Board</button>
+          <button id="settings-subtab-rooms" type="button" data-settings-subtab="rooms">Rooms</button>
+          <button id="settings-subtab-areas" type="button" data-settings-subtab="areas">Play areas</button>
+          <button id="settings-subtab-objects" type="button" data-settings-subtab="objects">Objects</button>
+          <button id="settings-subtab-animations" type="button" data-settings-subtab="animations">Animations</button>
+          <button id="settings-subtab-projection" type="button" data-settings-subtab="projection">Projection</button>
+          <button id="settings-subtab-system" type="button" data-settings-subtab="system">System</button>
+        </nav>
+      </section>
+
       <section class="dashboard-tools" aria-label="Camera, projection and audio">
         <div class="dashboard-camera-row">
           <button id="camera-preview-open" class="dashboard-camera-button" type="button" aria-haspopup="dialog" hidden>
@@ -298,13 +310,7 @@
         </label>
       </section>
 
-      <section class="panel settings-only view-hidden" data-view="settings" hidden>
-        <nav class="view-switch settings-subtab-switch" aria-label="Settings groups">
-          <button id="settings-subtab-board" type="button" data-settings-subtab="board" class="active">Board</button>
-          <button id="settings-subtab-animations" type="button" data-settings-subtab="animations">Animations</button>
-          <button id="settings-subtab-system" type="button" data-settings-subtab="system">System</button>
-        </nav>
-      </section>
+
 
       <section class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
         <h2>Room animation</h2>
@@ -438,7 +444,7 @@
       <!-- Phase 18-2: merged "Board catalog + output" and "Board zoom" into one panel -->
       <section id="global-animation-panel" class="panel settings-only view-hidden" data-view="settings"
         data-settings-tab="board" hidden>
-        <h2>Board Setup</h2>
+        <h2>Active board</h2>
         <label>
           Board
           <select id="board-select"></select>
@@ -470,50 +476,22 @@
             <option value="vp9">VP9 (sharper, needs a capable encoder)</option>
           </select>
         </label>
-        <!-- Phase 49 gap-closure-31 (2026-05-18): visibility toggles grouped
-             at the top of Board Setup per operator UAT. Moved from
-             "Room Editor" + "Play Area" panels. IDs preserved so existing
-             wire binders + state mirrors keep working unchanged. -->
-        <label class="inline-checkbox">
-          <input id="show-play-area-vertices" type="checkbox" checked />
-          Show Play Area Vertices
-        </label>
-        <label class="inline-checkbox">
-          <input id="show-room-vertices" type="checkbox" checked />
-          Show Room Vertices
-        </label>
-        <label class="inline-checkbox">
-          <input id="show-room-names" type="checkbox" checked />
-          Show Room Names
-        </label>
-        <label>
-          Polygon handle size <span id="polygon-handle-size-value">100%</span>
-          <input id="polygon-handle-size" type="range" min="10" max="100" step="1" value="100" />
-        </label>
-        <label>
-          Vertex transparency <span id="polygon-handle-opacity-value">100%</span>
-          <input id="polygon-handle-opacity" type="range" min="0" max="100" step="1" value="100" />
-        </label>
-        <div class="button-grid button-grid-2">
-          <button id="board-zoom-fit" type="button">Fit to selected room</button>
-          <button id="board-zoom-reset" type="button">Reset zoom</button>
-        </div>
-        <p id="board-zoom-status" class="status-line" aria-live="polite">Zoom: 100%</p>
-        <details id="ship-ambience-settings">
-          <summary>Ship ambience</summary>
-          <div id="ship-ambience-settings-fields"></div>
-        </details>
+
       </section>
 
       <!-- Phase 21-2: tabbed import UX (package | image) with two-step flow. -->
-      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="board" hidden>
+      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="objects" hidden>
+        <h2>Movable objects</h2>
         <div id="projection-object-settings-host" hidden>
-          <h2>Movable objects</h2>
           <label>Object <select id="projection-object-settings-target"></select></label>
+        </div>
+        <div id="projection-object-settings-empty" hidden>
+          <p class="settings-hint">This board has no movable objects.</p>
+          <button id="projection-object-create" type="button">Create a movable object</button>
         </div>
       </section>
       <section class="panel settings-only view-hidden bundle-share-panel" data-view="settings" data-settings-tab="board" hidden>
-        <h2>Share a Board</h2>
+        <h2>Board packages</h2>
 
         <div class="bundle-export-row">
           <div class="bundle-export-copy">
@@ -594,9 +572,18 @@
       </section>
 
       <!-- Phase 18-2: merged "Room management" and "Room polygon editor" into one panel -->
-      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="board" hidden>
-        <h2>Room Editor</h2>
-        <div class="room-create-accent">
+      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="rooms" hidden>
+        <h2>Room editor</h2>
+        <label class="inline-checkbox">
+          <input id="show-room-vertices" type="checkbox" checked />
+          Show Room Vertices
+        </label>
+        <label class="inline-checkbox">
+          <input id="show-room-names" type="checkbox" checked />
+          Show Room Names
+        </label>
+        <details class="settings-disclosure" id="settings-create-room">
+          <summary>Add a room or movable object</summary>
           <label>
             New room name
             <input id="room-name-input" type="text" maxlength="64" placeholder="e.g. Brood Chamber" />
@@ -610,11 +597,8 @@
               <option value="template-play-area">Create room from existing polygon: Play Area</option>
             </select>
           </label>
-          <div class="button-grid button-grid-2">
-            <button id="room-create" type="button">Create room</button>
-            <button id="room-delete" type="button">Delete room</button>
-          </div>
-        </div>
+          <button id="room-create" type="button">Create room</button>
+        </details>
         <!-- Phase 49 gap-closure-31: Show Room Vertices / Show Room Names /
              Vertex transparency moved up to Board Setup. IDs unchanged. -->
         <label>
@@ -645,13 +629,10 @@
           <input id="room-frozen-checkbox" type="checkbox" />
           Freeze room (not selectable in Dashboard)
         </label>
-        <div class="button-grid button-grid-2">
-          <button id="polygon-undo" type="button" disabled>Undo</button>
-          <button id="polygon-redo" type="button" disabled>Redo</button>
-        </div>
+        <button id="room-delete" type="button" class="danger">Delete selected room</button>
       </section>
 
-      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="board" hidden>
+      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="rooms" hidden>
         <h2>Cluster management</h2>
         <label>
           Cluster
@@ -672,43 +653,101 @@
         </div>
       </section>
 
-      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="board" hidden>
-        <h2>Play Area</h2>
-        <div class="play-area-create-accent">
-          <label>
-            Active Play Area
+      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="areas" hidden>
+        <h2>Play areas</h2>
+        <div class="settings-fields settings-area-selection">
+          <label>Show
+            <select id="play-area-filter">
+              <option value="all">All areas</option>
+              <option value="inside">Inside</option>
+              <option value="outside">Outside</option>
+            </select>
+          </label>
+          <label>Active area
             <select id="play-area-select"></select>
           </label>
-          <button id="play-area-create" type="button">+ Add Play Area</button>
-          <label>
-            Animation coverage
+        </div>
+        <div class="settings-fields settings-area-fields">
+          <label>Name <input id="play-area-name" type="text" maxlength="64" /></label>
+          <label>Animation coverage
             <select id="play-area-kind">
               <option value="inside">Inside</option>
               <option value="outside">Outside</option>
             </select>
           </label>
-          <label>
-            Rename selected
-            <input id="play-area-name" type="text" maxlength="64" placeholder="Rename the active Play Area" />
+        </div>
+        <div class="button-grid button-grid-2">
+          <button id="play-area-draw" type="button" class="rd-btn rd-btn-primary">Draw area</button>
+          <button id="play-area-transform" type="button" aria-pressed="false">Transform area</button>
+        </div>
+        <label id="play-area-transform-tools" hidden>Transform
+          <select id="play-area-transform-mode">
+            <option value="move">Move</option>
+            <option value="rotate">Rotate</option>
+            <option value="scale">Resize</option>
+          </select>
+        </label>
+        <div id="play-area-draw-tools" class="settings-fields" hidden>
+          <label>New area type
+            <select id="play-area-draw-kind">
+              <option value="outside">Outside</option>
+              <option value="inside">Inside</option>
+            </select>
           </label>
-          <button id="play-area-delete" type="button">Delete selected</button>
+          <div class="button-grid button-grid-2">
+            <button id="play-area-draw-finish" type="button">Finish</button>
+            <button id="play-area-draw-cancel" type="button">Cancel</button>
+          </div>
         </div>
-        <!-- Phase 49 gap-closure-31: Show Play Area Vertices moved up to
-             Board Setup. ID unchanged. -->
-        <label>
-          Active vertex
-          <select id="ship-polygon-vertex-select"></select>
+        <p id="play-area-edit-hint" class="settings-hint" role="status">Click an area to select it. Drag a vertex to change its outline.</p>
+        <label class="inline-checkbox">
+          <input id="show-play-area-vertices" type="checkbox" checked />
+          Show vertices
         </label>
-        <label>
-          Active edge
-          <select id="ship-polygon-edge-select"></select>
-        </label>
+        <details class="settings-disclosure">
+          <summary>Vertices and coordinates</summary>
+          <div class="settings-fields">
+            <label>Vertex <select id="ship-polygon-vertex-select"></select></label>
+            <label>Edge <select id="ship-polygon-edge-select"></select></label>
+            <label>X (%) <input id="play-area-vertex-x" type="number" min="0" max="100" step="any" /></label>
+            <label>Y (%) <input id="play-area-vertex-y" type="number" min="0" max="100" step="any" /></label>
+          </div>
+          <div class="button-grid button-grid-2">
+            <button id="ship-polygon-insert-vertex" type="button">Insert vertex</button>
+            <button id="ship-polygon-delete-vertex" type="button">Delete vertex</button>
+          </div>
+        </details>
+        <details class="settings-disclosure">
+          <summary>Area actions</summary>
+          <div class="button-grid button-grid-2">
+            <button id="play-area-create" type="button">Add from template</button>
+            <button id="play-area-duplicate" type="button">Duplicate area</button>
+            <button id="ship-polygon-reset" type="button">Reset to template</button>
+            <button id="play-area-delete" class="danger" type="button">Delete area</button>
+          </div>
+        </details>
+      </section>
+
+      <section class="panel settings-only view-hidden settings-canvas" data-view="settings" data-settings-tab="board rooms areas objects" hidden>
+        <details>
+          <summary>Canvas controls</summary>
+          <label>
+            Polygon handle size <span id="polygon-handle-size-value">100%</span>
+            <input id="polygon-handle-size" type="range" min="10" max="100" step="1" value="100" />
+          </label>
+          <label>
+            Vertex transparency <span id="polygon-handle-opacity-value">100%</span>
+            <input id="polygon-handle-opacity" type="range" min="0" max="100" step="1" value="100" />
+          </label>
+          <div class="button-grid button-grid-2">
+            <button id="board-zoom-fit" type="button">Fit selection</button>
+            <button id="board-zoom-reset" type="button">Reset zoom</button>
+          </div>
+          <p id="board-zoom-status" class="status-line" aria-live="polite">Zoom: 100%</p>
+        </details>
         <div class="button-grid button-grid-2">
-          <button id="ship-polygon-insert-vertex" type="button">Insert vertex</button>
-          <button id="ship-polygon-delete-vertex" type="button">Delete vertex</button>
-        </div>
-        <div class="button-grid button-grid-2">
-          <button id="ship-polygon-reset" type="button">Reset Play Area polygon to default</button>
+          <button id="polygon-undo" type="button" disabled>Undo</button>
+          <button id="polygon-redo" type="button" disabled>Redo</button>
         </div>
       </section>
 
@@ -904,6 +943,11 @@
           <input id="audio-volume" type="range" min="0" max="100" step="1" value="70" />
         </label>
         <p id="audio-status" class="status-line" aria-live="polite">Audio: ON (70%)</p>
+        <div id="settings-audio-tools-host"></div>
+        <details id="ship-ambience-settings">
+          <summary>Ship ambience</summary>
+          <div id="ship-ambience-settings-fields"></div>
+        </details>
       </section>
 
       <!-- Phase 15-9: "Sound mapping per animation" panel dissolved.
@@ -921,8 +965,8 @@
 
       <!-- Server-side Rendering controls. Bound to
            config/global-defaults.json#serverRendering via existing live-sync. -->
-      <section id="settings-server-rendering" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="system" hidden>
-        <h2>Server-side Rendering</h2>
+      <section id="settings-server-rendering" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="projection" hidden>
+        <h2>Projection stream</h2>
         <p class="status-line">Controls how the server encodes the projection stream. Defaults adapt to the hardware detected at server boot. Changes apply within a few seconds; the projector briefly shows a "Reconnecting" banner.</p>
 
         <label for="ssr-encoder-select">
@@ -937,82 +981,85 @@
         </label>
         <p id="ssr-detected-encoders-badge" class="ssr-detected-encoders-badge" aria-live="polite">Detected: (auto-detection in progress…)</p>
 
-        <!-- Phase 50 (2026-05-24, follow-up): slider replaced with a
-             3-option preset radio. Operator UAT: "der Slider macht in
-             der neuen Situation wenig Sinn" — H.264 rate-control on
-             board content uses far less than the cap regardless of
-             slider value, so the 2-50 numeric scale was misleading.
-             The radio still drives `streamBitrateMbps` under the hood
-             (3 / 10 / 30 Mbit/s) so the rest of the pipeline doesn't
-             change. -->
-        <fieldset class="ssr-radio-group">
-          <legend>
-            Max bitrate cap
+        <details class="settings-disclosure">
+          <summary>Advanced stream options</summary>
+          <!-- Phase 50 (2026-05-24, follow-up): slider replaced with a
+               3-option preset radio. Operator UAT: "der Slider macht in
+               der neuen Situation wenig Sinn" — H.264 rate-control on
+               board content uses far less than the cap regardless of
+               slider value, so the 2-50 numeric scale was misleading.
+               The radio still drives `streamBitrateMbps` under the hood
+               (3 / 10 / 30 Mbit/s) so the rest of the pipeline doesn't
+               change. -->
+          <fieldset class="ssr-radio-group">
+            <legend>
+              Max bitrate cap
+              <span class="ssr-info-icon" tabindex="0" role="img"
+                    aria-label="Info"
+                    title="This is a CEILING, not a target. H.264 rate control fills only as much as motion demands — typical board content uses 100-500 kbps regardless of the cap. The cap matters mostly for high-motion content (sandstorm, fire FX) where it prevents runaway bitrate.">ⓘ</span>
+            </legend>
+            <label><input type="radio" name="ssr-bitrate-preset" value="3" /> Low (3 Mbit/s)</label>
+            <label><input type="radio" name="ssr-bitrate-preset" value="10" checked /> Standard (10 Mbit/s)</label>
+            <label><input type="radio" name="ssr-bitrate-preset" value="30" /> Maximum (30 Mbit/s)</label>
+          </fieldset>
+
+          <!-- Phase 50 (2026-05-24, follow-up): codec + content-hint
+               operator levers. Help text moved to ⓘ info icons (operator
+               UAT: "wall of text gefällt mir nicht"). Each dropdown
+               change restarts the SSR Chromium tab (brief /output/
+               "Reconnecting" banner). -->
+          <label for="ssr-codec-select">
+            Video codec
             <span class="ssr-info-icon" tabindex="0" role="img"
                   aria-label="Info"
-                  title="This is a CEILING, not a target. H.264 rate control fills only as much as motion demands — typical board content uses 100-500 kbps regardless of the cap. The cap matters mostly for high-motion content (sandstorm, fire FX) where it prevents runaway bitrate.">ⓘ</span>
-          </legend>
-          <label><input type="radio" name="ssr-bitrate-preset" value="3" /> Low (3 Mbit/s)</label>
-          <label><input type="radio" name="ssr-bitrate-preset" value="10" checked /> Standard (10 Mbit/s)</label>
-          <label><input type="radio" name="ssr-bitrate-preset" value="30" /> Maximum (30 Mbit/s)</label>
-        </fieldset>
+                  title="Board-specific (default): each board uses its own codec, set under Settings → Board. Force H.264 / Force VP9: override every board with one codec. H.264 is the safest (Chromium-bundled OpenH264); VP9 is sharper at the same bitrate (~30-50% more efficient) but costs more CPU on software-only setups (~24 fps vs ~30 fps) — a hardware encoder removes the gap. Changing this restarts the render server (brief /output reconnect).">ⓘ</span>
+            <select id="ssr-codec-select">
+              <option value="board">Board-specific (default)</option>
+              <option value="h264">Force H.264 (all boards)</option>
+              <option value="vp9">Force VP9 (all boards)</option>
+            </select>
+          </label>
 
-        <!-- Phase 50 (2026-05-24, follow-up): codec + content-hint
-             operator levers. Help text moved to ⓘ info icons (operator
-             UAT: "wall of text gefällt mir nicht"). Each dropdown
-             change restarts the SSR Chromium tab (brief /output/
-             "Reconnecting" banner). -->
-        <label for="ssr-codec-select">
-          Video codec
-          <span class="ssr-info-icon" tabindex="0" role="img"
-                aria-label="Info"
-                title="Board-specific (default): each board uses its own codec, set under Settings → Board. Force H.264 / Force VP9: override every board with one codec. H.264 is the safest (Chromium-bundled OpenH264); VP9 is sharper at the same bitrate (~30-50% more efficient) but costs more CPU on software-only setups (~24 fps vs ~30 fps) — a hardware encoder removes the gap. Changing this restarts the render server (brief /output reconnect).">ⓘ</span>
-          <select id="ssr-codec-select">
-            <option value="board">Board-specific (default)</option>
-            <option value="h264">Force H.264 (all boards)</option>
-            <option value="vp9">Force VP9 (all boards)</option>
-          </select>
-        </label>
+          <label for="ssr-content-hint-select">
+            Content optimization
+            <span class="ssr-info-icon" tabindex="0" role="img"
+                  aria-label="Info"
+                  title="Tells the encoder how to bias rate-control. Detail/Text favor spatial sharpness per frame — bytes/sec stay low on static content but each frame uses lower quantization. Motion fills more of the bitrate budget (byte rate goes up ~6× on the same content) and prioritizes frame-to-frame smoothness over per-frame sharpness. Default lets the encoder pick.">ⓘ</span>
+            <select id="ssr-content-hint-select">
+              <option value="detail">Detail (recommended for board content)</option>
+              <option value="text">Text (legibility first)</option>
+              <option value="motion">Motion (smooth video, fills the bitrate budget)</option>
+              <option value="default">Default (auto)</option>
+            </select>
+          </label>
 
-        <label for="ssr-content-hint-select">
-          Content optimization
-          <span class="ssr-info-icon" tabindex="0" role="img"
-                aria-label="Info"
-                title="Tells the encoder how to bias rate-control. Detail/Text favor spatial sharpness per frame — bytes/sec stay low on static content but each frame uses lower quantization. Motion fills more of the bitrate budget (byte rate goes up ~6× on the same content) and prioritizes frame-to-frame smoothness over per-frame sharpness. Default lets the encoder pick.">ⓘ</span>
-          <select id="ssr-content-hint-select">
-            <option value="detail">Detail (recommended for board content)</option>
-            <option value="text">Text (legibility first)</option>
-            <option value="motion">Motion (smooth video, fills the bitrate budget)</option>
-            <option value="default">Default (auto)</option>
-          </select>
-        </label>
+          <fieldset class="ssr-radio-group">
+            <legend>Resolution preference</legend>
+            <label><input type="radio" name="ssr-resolution-preference" value="auto" /> Auto (adaptive 1080p / 720p)</label>
+            <label><input type="radio" name="ssr-resolution-preference" value="1080p" /> 1080p (fixed)</label>
+            <label><input type="radio" name="ssr-resolution-preference" value="720p" /> 720p (fixed)</label>
+          </fieldset>
 
-        <fieldset class="ssr-radio-group">
-          <legend>Resolution preference</legend>
-          <label><input type="radio" name="ssr-resolution-preference" value="auto" /> Auto (adaptive 1080p / 720p)</label>
-          <label><input type="radio" name="ssr-resolution-preference" value="1080p" /> 1080p (fixed)</label>
-          <label><input type="radio" name="ssr-resolution-preference" value="720p" /> 720p (fixed)</label>
-        </fieldset>
+          <fieldset class="ssr-radio-group">
+            <legend>Stream FPS target</legend>
+            <label><input type="radio" name="ssr-fps-target" value="30" /> 30 fps</label>
+            <label><input type="radio" name="ssr-fps-target" value="24" /> 24 fps</label>
+            <label><input type="radio" name="ssr-fps-target" value="15" /> 15 fps</label>
+          </fieldset>
 
-        <fieldset class="ssr-radio-group">
-          <legend>Stream FPS target</legend>
-          <label><input type="radio" name="ssr-fps-target" value="30" /> 30 fps</label>
-          <label><input type="radio" name="ssr-fps-target" value="24" /> 24 fps</label>
-          <label><input type="radio" name="ssr-fps-target" value="15" /> 15 fps</label>
-        </fieldset>
+          <!-- Phase 32 D-A3: operator-configurable stream FPS cap. Distinct
+               from the legacy Stream FPS target (which is the encoder-side
+               rate). 60 = match the publisher constraint ceiling; 0 = no
+               cap (hardware-bounded native). Default = 60. -->
+          <fieldset class="ssr-radio-group">
+            <legend>Stream FPS cap</legend>
+            <label><input type="radio" name="ssr-stream-fps-cap" value="30" /> 30 fps</label>
+            <label><input type="radio" name="ssr-stream-fps-cap" value="45" /> 45 fps</label>
+            <label><input type="radio" name="ssr-stream-fps-cap" value="60" /> 60 fps</label>
+            <label><input type="radio" name="ssr-stream-fps-cap" value="0" /> Native (no cap)</label>
+          </fieldset>
 
-        <!-- Phase 32 D-A3: operator-configurable stream FPS cap. Distinct
-             from the legacy Stream FPS target (which is the encoder-side
-             rate). 60 = match the publisher constraint ceiling; 0 = no
-             cap (hardware-bounded native). Default = 60. -->
-        <fieldset class="ssr-radio-group">
-          <legend>Stream FPS cap</legend>
-          <label><input type="radio" name="ssr-stream-fps-cap" value="30" /> 30 fps</label>
-          <label><input type="radio" name="ssr-stream-fps-cap" value="45" /> 45 fps</label>
-          <label><input type="radio" name="ssr-stream-fps-cap" value="60" /> 60 fps</label>
-          <label><input type="radio" name="ssr-stream-fps-cap" value="0" /> Native (no cap)</label>
-        </fieldset>
-
+        </details>
         <p id="ssr-server-rendering-status" class="status-line" aria-live="polite">Server-side rendering: loading…</p>
       </section>
 
@@ -1408,6 +1455,7 @@
   <script src="/src/app/runtime/live-sync/runtime-live-sync-core.js" defer></script>
   <script src="/src/app/runtime/live-sync/runtime-zone-loader.js" defer></script>
   <script src="/src/app/runtime/polygon-editor/runtime-polygon-editor-handles.js" defer></script>
+  <script src="/src/app/runtime/polygon-editor/runtime-play-area-editor.js" defer></script>
   <script src="/src/app/runtime/polygon-editor/runtime-polygon-editor.js" defer></script>
   <script src="/src/app/runtime/state/runtime-asset-refs.js" defer></script>
   <script src="/src/app/runtime/polygon-editor/runtime-polygon-editor-panels.js" defer></script>

@@ -38,11 +38,11 @@
   }
 
   function _wireBoardZoomFit(ctx) {
-    const { boardZoomFitButton, endPanMode, fitZoomToActiveSpecialRoom, setPanCursorState } = ctx;
+    const { state, boardZoomFitButton, endPanMode, fitZoomToActiveSpecialRoom, getSelectedPlayArea, setPanCursorState } = ctx;
 
     boardZoomFitButton.addEventListener("click", () => {
       endPanMode(null, { canceled: true });
-      fitZoomToActiveSpecialRoom();
+      fitZoomToActiveSpecialRoom(state.settingsSubtab === "areas" ? getSelectedPlayArea(state.boardId) : undefined);
       setPanCursorState();
     });
   }
@@ -433,6 +433,8 @@
       const areas = getPlayAreas(state.boardId);
       const selectedId = getSelectedPlayAreaId(state.boardId);
       const nextName = String(playAreaNameInput.value || "").trim();
+      if (!nextName || areas.find(area => area.id === selectedId)?.name === nextName) return;
+      ctx.pushUndoState?.("Rename Play Area");
       const updated = areas.map((area) => (
         area.id === selectedId
           ? {
@@ -452,8 +454,10 @@
     playAreaKindSelect?.addEventListener("change", () => {
       const selectedPlayAreaId = getSelectedPlayAreaId(state.boardId);
       const kind = playAreaKindSelect.value;
+      ctx.pushUndoState?.("Change Play Area coverage");
       const areas = getPlayAreas(state.boardId).map(area => area.id === selectedPlayAreaId ? { ...area, kind } : area);
       setPlayAreas(state.boardId, areas, { selectedPlayAreaId });
+      window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind(kind);
       persistBoardProfiles();
       syncShipPolygonEditorPanel();
       renderRoomOverlay();
@@ -503,6 +507,8 @@
         name: `Play Area ${nextIndex}`,
         polygon: normalizeShipPolygon(defaultPolygon),
       };
+      ctx.pushUndoState?.("Add Play Area template");
+      window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind("inside");
       setPlayAreas(state.boardId, [...currentAreas, nextArea], { selectedPlayAreaId: nextId });
       state.shipPolygonEditor.selectedVertexIndex = 0;
       state.shipPolygonEditor.selectedEdgeIndex = 0;
@@ -543,7 +549,10 @@
         return;
       }
       const remaining = currentAreas.filter((area) => area.id !== selectedArea.id);
-      const fallbackSelectedId = remaining[0]?.id ?? "play-area-1";
+      const next = remaining.find(area => window.TT_BEAMER_PLAY_AREA_EDITOR?.isVisible(area) ?? true) ?? remaining[0];
+      ctx.pushUndoState?.("Delete Play Area");
+      window.TT_BEAMER_PLAY_AREA_EDITOR?.revealKind(next.kind ?? "inside");
+      const fallbackSelectedId = next.id;
       setPlayAreas(state.boardId, remaining, { selectedPlayAreaId: fallbackSelectedId });
       state.shipPolygonEditor.selectedVertexIndex = 0;
       state.shipPolygonEditor.selectedEdgeIndex = 0;
@@ -626,6 +635,7 @@
       const a = points[index];
       const b = points[nextIndex];
       const midpoint = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      ctx.pushUndoState?.("Insert Play Area vertex");
       points.splice(nextIndex, 0, normalizePolygonPoint(midpoint));
       setShipPolygonPoints(state.boardId, points);
       const persisted = persistBoardProfiles();
@@ -668,6 +678,7 @@
         return;
       }
       const index = Math.max(0, Math.min(points.length - 1, state.shipPolygonEditor.selectedVertexIndex));
+      ctx.pushUndoState?.("Delete Play Area vertex");
       points.splice(index, 1);
       setShipPolygonPoints(state.boardId, points);
       const persisted = persistBoardProfiles();
@@ -710,6 +721,7 @@
       const defaultPolygon = typeof getDefaultShipPolygonForBoard === "function"
         ? getDefaultShipPolygonForBoard(state.boardId)
         : SHIP_POLYGON_DEFAULT;
+      ctx.pushUndoState?.("Reset Play Area outline");
       setShipPolygonPoints(state.boardId, defaultPolygon);
       const persisted = persistBoardProfiles();
       state.shipPolygonEditor.selectedVertexIndex = 0;
