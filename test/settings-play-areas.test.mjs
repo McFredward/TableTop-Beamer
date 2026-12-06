@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import polygonClipping from "polygon-clipping";
+import layout from "../src/app/lib/domain/play-area-layout.cjs";
 
 test("play area undo restores membership, animation coverage and selection", () => {
   const source = readFileSync(new URL("../src/app/runtime/polygon-editor/runtime-polygon-undo.js", import.meta.url), "utf8");
@@ -56,7 +58,7 @@ test("play area undo restores membership, animation coverage and selection", () 
 
 test("an explicitly empty play-area layout overrides stale live geometry", () => {
   const source = readFileSync(new URL("../src/app/runtime/core/polygon-contract.js", import.meta.url), "utf8");
-  const window = { TT_BEAMER_RUNTIME_UTILS: { clamp01: n => Math.max(0, Math.min(1, n)) } };
+  const window = { TT_BEAMER_PLAY_AREA_LAYOUT: layout };
   runInNewContext(source, { window });
   const contract = window.TT_BEAMER_POLYGON_CONTRACT;
   const oldAreas = [{ id: "courtyard", polygon: [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]] }];
@@ -72,7 +74,7 @@ test("an explicitly empty play-area layout overrides stale live geometry", () =>
 
 test("legacy Inside outlines become editable cutouts and saved Outside coverage is authoritative", () => {
   const source = readFileSync(new URL("../src/app/runtime/core/polygon-contract.js", import.meta.url), "utf8");
-  const window = { TT_BEAMER_RUNTIME_UTILS: { clamp01: n => Math.max(0, Math.min(1, n)) } };
+  const window = { TT_BEAMER_PLAY_AREA_LAYOUT: layout };
   runInNewContext(source, { window });
   const contract = window.TT_BEAMER_POLYGON_CONTRACT;
   const hull = [[.1, .1], [.8, .1], [.8, .8], [.1, .8]];
@@ -88,6 +90,24 @@ test("legacy Inside outlines become editable cutouts and saved Outside coverage 
   });
   assert.equal(result.playAreasByBoard.board.length, 1);
   assert.equal(result.playAreasByBoard.board[0].id, "yard");
+});
+
+test("legacy packages retain Outside IDs, convert single hulls and preserve empty layouts", () => {
+  const hull = [[.1, .1], [.8, .1], [.8, .8], [.1, .8]];
+  const yard = { id: "roof-yard", name: "Roof yard", kind: "outside", polygon: [[.3, .3], [.6, .3], [.4, .5]] };
+  const migrated = layout.migratePlayAreaProfile({
+    playAreas: [{ id: "hull", points: hull }, yard],
+    selectedPlayAreaId: yard.id,
+  });
+  assert.deepEqual(migrated.playAreas[0].holes, [hull]);
+  assert.deepEqual(migrated.playAreas[1], yard);
+  assert.equal(migrated.selectedPlayAreaId, yard.id);
+  assert.deepEqual(layout.migratePlayAreaProfile(migrated), migrated);
+  assert.deepEqual(layout.migratePlayAreaProfile({ shipPolygon: hull }).playAreas[0].holes, [hull]);
+  assert.deepEqual(layout.migratePlayAreaProfile({}).playAreas[0].holes, [layout.DEFAULT_SHIP_POLYGON]);
+  assert.deepEqual(layout.migratePlayAreaProfile({ playAreas: [] }), {
+    playAreaLayoutVersion: layout.PLAY_AREA_LAYOUT_VERSION, playAreas: [], selectedPlayAreaId: null,
+  });
 });
 
 test("Lockdown A joins adjacent outside regions and includes both outdoor power symbols", () => {
@@ -119,5 +139,27 @@ test("Lockdown A joins adjacent outside regions and includes both outdoor power 
   for (const [powerId, area] of [["P02", west], ["P03", east]]) {
     const power = board.roomCatalog.find(room => room.name === powerId);
     for (const [x, y] of power.polygon) assert.deepEqual(areasAt(x, y), [area], `Entire power symbol ${powerId} is outside`);
+  }
+});
+
+test("Lockdown B has a printed-board image and shields rooms and corridors from Outside effects", () => {
+  const { board } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"));
+  const image = readFileSync(new URL(`..${board.metadata.imageSrc}`, import.meta.url));
+  assert.equal(image.readUInt32BE(16), 2500);
+  assert.equal(image.readUInt32BE(20), 1667);
+  assert.equal(board.playAreaLayoutVersion, layout.PLAY_AREA_LAYOUT_VERSION);
+  const outside = polygonClipping.union(board.playAreas.map(area => [area.polygon, ...(area.holes ?? [])]));
+  for (const room of board.roomCatalog) {
+    if (room.meta?.projectionObject) continue;
+    const surface = [room.polygon];
+    if (["P01", "P02", "P03", "TC"].includes(room.name)) {
+      assert.deepEqual(polygonClipping.difference(surface, outside), [], `${room.name} should be entirely outside`);
+    } else {
+      const overlap = polygonClipping.intersection(surface, outside).reduce((total, [boundary, ...holes]) =>
+        total + layout.getNormalizedPolygonArea(boundary)
+          - holes.reduce((sum, hole) => sum + layout.getNormalizedPolygonArea(hole), 0), 0);
+      assert.ok(overlap < layout.getNormalizedPolygonArea(room.polygon) * .007,
+        `${room.name} should remain inside`);
+    }
   }
 });

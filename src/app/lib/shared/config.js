@@ -191,14 +191,7 @@
 
   const BOARD_ZOOM_DEFAULT = { scale: 1, panX: 0, panY: 0 };
 
-  const SHIP_POLYGON_DEFAULT = [
-    [0.06, 0.08],
-    [0.94, 0.08],
-    [0.97, 0.5],
-    [0.94, 0.92],
-    [0.06, 0.92],
-    [0.03, 0.5],
-  ];
+  const SHIP_POLYGON_DEFAULT = window.TT_BEAMER_PLAY_AREA_LAYOUT.DEFAULT_SHIP_POLYGON;
 
   const OUTSIDE_ANIMATION_ASSET_TYPES = ["coded", "gif", "mp4"];
 

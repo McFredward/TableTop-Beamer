@@ -234,7 +234,6 @@
       candidate,
       createDefaultBoardProfiles,
       HITAREA_CALIBRATION_DEFAULT: ctx.HITAREA_CALIBRATION_DEFAULT,
-      SHIP_POLYGON_DEFAULT: ctx.SHIP_POLYGON_DEFAULT,
       createDefaultRoomAnimationDefinitions: ctx.createDefaultRoomAnimationDefinitions,
       createDefaultInsideAnimationDefinitions: ctx.createDefaultInsideAnimationDefinitions,
       OUTSIDE_FX_DEFAULT: ctx.OUTSIDE_FX_DEFAULT,

@@ -9,6 +9,7 @@ import { animationEventKey, animationGateOpen, cameraAnimationEvents, eventCondi
 import { effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition } from "./src/app/lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
 import { boardShipAmbience, hasAlienAmbienceSounds, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
+import playAreaLayout from "./src/app/lib/domain/play-area-layout.cjs";
 import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
@@ -67,6 +68,7 @@ const OUTPUT_RECEIVER_DIR = "src/app/runtime/output-receiver";
 const outputRevisionHash = createHash("sha256");
 for (const file of [
   "output.html", "src/styles.css", "src/app/lib/shared/runtime-env.js", "src/app/lib/domain/ship-ambience.js",
+  "src/app/lib/domain/play-area-layout.cjs", "src/app/runtime/core/polygon-contract.js",
   ...readdirSync(path.join(ROOT_DIR, OUTPUT_RECEIVER_DIR)).filter(name => name.endsWith(".js")).sort()
     .map(name => `${OUTPUT_RECEIVER_DIR}/${name}`),
 ]) {
@@ -2788,6 +2790,7 @@ function attachLiveWebSocket(server) {
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
+  ".cjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".jpg": "image/jpeg",
@@ -6026,6 +6029,9 @@ const server = createServer(async (req, res) => {
       }
       const board = normalized.board;
       const boardId = board.boardId;
+      if (!(Number(incomingBoard.playAreaLayoutVersion) >= playAreaLayout.PLAY_AREA_LAYOUT_VERSION)) {
+        Object.assign(board, playAreaLayout.migratePlayAreaProfile(incomingBoard));
+      }
       const safeBoardId = sanitizeBoardFileName(boardId);
       if (!safeBoardId) {
         sendJson(res, 400, { ok: false, error: "invalid boardId" });

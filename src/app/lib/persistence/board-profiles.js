@@ -64,7 +64,6 @@
     candidate,
     createDefaultBoardProfiles,
     HITAREA_CALIBRATION_DEFAULT,
-    SHIP_POLYGON_DEFAULT,
     createDefaultRoomAnimationDefinitions,
     createDefaultInsideAnimationDefinitions,
     OUTSIDE_FX_DEFAULT,
@@ -74,24 +73,6 @@
     for (const boardId of boardIdSet) {
       const board = boards.find((entry) => entry.id === boardId) ?? { id: boardId };
       const profile = candidate?.[boardId] ?? {};
-      const legacyPolygon =
-        profile.playArea ??
-        profile.shipPolygon ??
-        profile.shipMask ??
-        profile.insidePolygon ??
-        profile.outsidePolygon ??
-        profile.inside?.polygon ??
-        profile.outside?.polygon ??
-        SHIP_POLYGON_DEFAULT;
-      const playAreas = Array.isArray(profile.playAreas)
-        ? profile.playAreas
-        : [
-          {
-            id: "play-area-1",
-            name: "Play Area 1",
-            polygon: legacyPolygon,
-          },
-        ];
       migrated[boardId] = {
         roomCatalog: profile.roomCatalog ?? profile.rooms ?? profile.roomModel ?? null,
         roomClusters: profile.roomClusters ?? profile.clusters ?? null,
@@ -102,11 +83,7 @@
         // state.roomGeometryByBoard is populated from defaults via
         // ensureBoardRoomStateMaps + createDefaultRoomGeometryMap, and
         // the on-disk field (always {} on every board file) is dropped.
-        playAreas: window.TT_BEAMER_POLYGON_CONTRACT.migratePlayAreaLayout(
-          window.TT_BEAMER_POLYGON_CONTRACT.normalizePlayAreasCollection(playAreas, legacyPolygon),
-          profile.playAreaLayoutVersion,
-        ),
-        selectedPlayAreaId: profile.selectedPlayAreaId ?? playAreas[0]?.id ?? null,
+        ...window.TT_BEAMER_PLAY_AREA_LAYOUT.migratePlayAreaProfile(profile),
         roomFx: {
           animations:
             profile.roomFx?.animations

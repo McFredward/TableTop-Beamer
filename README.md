@@ -109,10 +109,10 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
   </div>
 - 📦 **Pre-shipped boards.** `Nemesis` (both base-game boards) and `Nemesis
   Lockdown` (both boards) & `Frostpunk the board game` are included with hand-crafted polygons and a starter
-  animation library. Lockdown A's high-resolution view uses the printed artwork,
-  with uncovered room artwork from the component overview. Auto Calibrate uses
-  that same empty-board reference.
-  [Awaken Realms' German rulebook, pp. 4 and 7](https://awakenrealms.com/images/download/Nemesis_Lockdown/DE/DE_Nemesis_LD_Rulebook_280x280mm_bleed3mm-32-pages.pdf#page=4)
+  animation library. Both Lockdown sides have high-resolution artwork aligned
+  to the printed boards, with editable Outside areas for the exposed terrain.
+  [Lockdown A board reference](https://awakenrealms.com/images/download/Nemesis_Lockdown/DE/DE_Nemesis_LD_Rulebook_280x280mm_bleed3mm-32-pages.pdf#page=4)
+  [Lockdown B board reference](https://www.nemesisgames.eu/documents/lockdown/Rulebook.pdf#page=31)
 - 🎯 **In-browser projection mapping.** A WebGL-accelerated mesh-warp grid you
   drag, rotate, and scale until the projection sits perfectly on the physical
   board. Profiles are saved per-board on the server. Corner scale handles stay
@@ -257,7 +257,6 @@ Full walkthrough, manual setup, and troubleshooting: [**docs/INSTALL.md**](docs/
 - Mediasoup ships **no prebuilt worker for ARM64 Windows** — the click-and-run
   launcher bails fast on ARM64 Windows with a clear message. AMD64
   (Intel/AMD 64-bit) is fully supported.
-- The board of `Nemesis Lockdown B` is too big - you can compress the too large margins in the align mode to fit the board.
 
 ---
 

@@ -48,6 +48,7 @@
 // IS an ES module and is loaded via dynamic `import()`.
 
 const ALIGN_MODE_BUNDLE = [
+  "/src/app/lib/domain/play-area-layout.cjs",
   "/src/app/runtime/core/polygon-contract.js",
   "/src/app/runtime/state/runtime-polygon-normalizers.js",
   "/src/app/runtime/state/runtime-room-geometry.js",
