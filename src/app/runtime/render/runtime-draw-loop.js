@@ -451,6 +451,11 @@
 
     const effectType = ctx.resolveRoomCodedEffectType(assetRef || animation.type);
     const playbackSpeed = ctx.clampRoomSpeed(animation.speed ?? animation.playbackSpeed ?? 1);
+    const isPowerEffect = effectType === "power-light" || effectType === "generator-status";
+    const fadeAgeMs = isPowerEffect && animation.fadeOutStartedAtEpochMs > 0
+      ? Math.max(0, Date.now() - animation.fadeOutStartedAtEpochMs) : 0;
+    const fadeDurationMs = fadeAgeMs > 0
+      ? window.TT_BEAMER_RUNTIME_ANIMATION_FADE.clampFadeDurationMs(animation.fadeDurationMs) : 1;
     // The caller has already applied speed. Workers and Slime Seep use
     // that timeline as-is to match the editor preview. Legacy effects
     // retain their speed curve so their gating and visuals stay in sync.
@@ -515,6 +520,8 @@
         gifTimelineAgeSec: age,
         gifPlaybackSpeed: playbackSpeed,
         roomAnimationType: animation.type,
+        ...(fadeAgeMs > 0 && { shutdownProgress: fadeAgeMs / fadeDurationMs,
+          shutdownElapsedSec: fadeAgeMs * ctx.state.animationSpeed * playbackSpeed ** 2 / 1000 }),
         slimeInstanceId: animation.id,
         colorHex: animation.colorHex,
         ...(effectType === "console-lighting" && {
@@ -1092,6 +1099,7 @@
           ...buildScopedCodedEffectOptions(beacons, null, { fadeMul }),
           shipBoardId: boardId,
           effectSequence: sequence,
+          beaconIntensityByRoom: animation.effectSequence.warningBeaconIntensityByRoom,
         });
     }
   }
@@ -1704,8 +1712,10 @@
           const roomId = typeof entry.roomId === "string" ? entry.roomId : "";
           if (!roomId) continue;
           const key = `${boardId}::${roomId}`;
-          if (entry.replacesAnimationId && !shouldSkipNotYetStartedAnimation(entry, now)) {
-            const replaced = `${key}::${entry.replacesAnimationId}`;
+          const definition = state.roomFxByBoard?.[boardId]?.animations?.find(def => def.id === entry.type);
+          const replacementId = entry.replacesAnimationId ?? definition?.replacesAnimationId;
+          if (replacementId && !shouldSkipNotYetStartedAnimation(entry, now)) {
+            const replaced = `${key}::${replacementId}`;
             const amount = window.TT_BEAMER_RUNTIME_ANIMATION_FADE.computeFadeMultiplier(entry, now);
             roomAnimationReplacements.set(replaced, Math.max(amount, roomAnimationReplacements.get(replaced) ?? 0));
           }

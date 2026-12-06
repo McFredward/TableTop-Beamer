@@ -10946,8 +10946,11 @@
             "warningBeaconAnimationId": "alert-procedure",
             "powerLightAnimationIds": [
               "facility-power-light",
-              "alert-room-consoles"
-            ]
+              "alert-room-consoles",
+              "facility-generator-online"
+            ],
+            "powerLossSound": "/resources/sounds/lockdown-power-drop.mp3",
+            "powerLossVolume": 0.56
           }
         }
       ],
@@ -11418,7 +11421,7 @@
               "angle": 73,
               "level": 0.9,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.602,
@@ -11428,27 +11431,27 @@
               "angle": -73,
               "level": 0.9,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
-              "x": 0.217,
+              "x": 0.211,
               "y": 0.463,
               "radiusX": 0.036,
               "radiusY": 0.009,
               "angle": 1,
               "level": 0.84,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
-              "x": 0.8,
+              "x": 0.818,
               "y": 0.463,
               "radiusX": 0.035,
               "radiusY": 0.009,
               "angle": 0,
               "level": 0.82,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.422,
@@ -11458,7 +11461,7 @@
               "angle": -72,
               "level": 0.85,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.602,
@@ -11468,7 +11471,7 @@
               "angle": 72,
               "level": 0.85,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.142,
@@ -11489,6 +11492,106 @@
               "level": 0.37,
               "color": "#ff321d",
               "pattern": "pulse"
+            },
+            {
+              "x": 0.457,
+              "y": 0.172,
+              "radiusX": 0.032,
+              "radiusY": 0.011,
+              "angle": 90,
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.457,
+              "y": 0.847,
+              "radiusX": 0.032,
+              "radiusY": 0.011,
+              "angle": 90,
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.572,
+              "y": 0.172,
+              "radiusX": 0.032,
+              "radiusY": 0.011,
+              "angle": 90,
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.572,
+              "y": 0.847,
+              "radiusX": 0.032,
+              "radiusY": 0.011,
+              "angle": 90,
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.211,
+              "y": 0.554,
+              "radiusX": 0.036,
+              "radiusY": 0.01,
+              "angle": 0,
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.818,
+              "y": 0.554,
+              "radiusX": 0.036,
+              "radiusY": 0.01,
+              "angle": 0,
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.077,
+              "y": 0.432,
+              "radiusX": 0.017,
+              "radiusY": 0.008,
+              "angle": 0,
+              "level": 0.54,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.077,
+              "y": 0.585,
+              "radiusX": 0.017,
+              "radiusY": 0.008,
+              "angle": 0,
+              "level": 0.54,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.95,
+              "y": 0.432,
+              "radiusX": 0.017,
+              "radiusY": 0.008,
+              "angle": 0,
+              "level": 0.54,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.95,
+              "y": 0.585,
+              "radiusX": 0.017,
+              "radiusY": 0.008,
+              "angle": 0,
+              "level": 0.54,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
             }
           ]
         },
@@ -11497,7 +11600,7 @@
           "name": "Power / Light",
           "assetType": "coded",
           "assetRef": "power-light",
-          "soundAssetRef": "none",
+          "soundAssetRef": "/resources/sounds/lockdown-power-engage.mp3",
           "stretchToPolygon": true,
           "opacity": 1,
           "intensity": 1,
@@ -11505,7 +11608,47 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "fadeEnabled": true,
-          "fadeDurationMs": 600
+          "fadeDurationMs": 1050,
+          "shutdownSoundAssetRef": "/resources/sounds/lockdown-power-drop.mp3",
+          "soundVolume": 0.5,
+          "soundLoop": false
+        },
+        {
+          "id": "facility-generator-online",
+          "name": "Generator · Online",
+          "assetType": "coded",
+          "assetRef": "generator-status",
+          "colorHex": "#7edcff",
+          "opacity": 0.88,
+          "intensity": 0.94,
+          "speed": 1,
+          "soundAssetRef": "/resources/sounds/lockdown-power-engage.mp3",
+          "soundLoop": false,
+          "shutdownSoundAssetRef": "/resources/sounds/lockdown-power-drop.mp3",
+          "soundVolume": 0.59,
+          "fadeEnabled": true,
+          "fadeDurationMs": 1350,
+          "playbackMode": "loop",
+          "onRetrigger": "instant-disappear",
+          "replacesAnimationId": "facility-generator-standby"
+        },
+        {
+          "id": "facility-generator-standby",
+          "name": "Generator · Standby",
+          "assetType": "coded",
+          "assetRef": "generator-standby",
+          "colorHex": "#ff8240",
+          "opacity": 0.79,
+          "intensity": 0.8,
+          "speed": 0.78,
+          "soundAssetRef": "none",
+          "defaultRoomIds": [
+            "room-18"
+          ],
+          "fadeEnabled": true,
+          "fadeDurationMs": 900,
+          "playbackMode": "loop",
+          "onRetrigger": "instant-disappear"
         }
       ]
     },

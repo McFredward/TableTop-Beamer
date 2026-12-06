@@ -2,12 +2,15 @@
 const bounded = (value, min, max, fallback) => Number.isInteger(value)
   ? Math.max(min, Math.min(max, value)) : fallback;
 const gain = (value, fallback) => Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
-const soundPath = value => typeof value === "string" && /^\/resources\/sounds\/[^/]+\.(mp3|wav|ogg|m4a)$/i.test(value)
+const soundPath = value => typeof value === "string" && !value.split("/").includes("..")
+  && /^\/resources\/sounds\/(?:[^/?#\\]+\/)*[^/?#\\]+\.(mp3|wav|ogg|m4a)$/i.test(value)
   ? value : null;
 const firePath = value => typeof value === "string" && !value.split("/").includes("..")
   && /^\/resources\/animations\/(?:[^/]+\/)*[^/]+\.gif$/i.test(value) ? value : undefined;
 const ids = value => Array.isArray(value)
   ? [...new Set(value.filter(id => typeof id === "string" && id.length <= 80))].slice(0, 64) : [];
+const lightLevels = (value, roomIds = ids(Object.keys(value ?? {}))) =>
+  Object.fromEntries(roomIds.filter(id => Number.isFinite(value?.[id])).map(id => [id, gain(value[id], 1)]));
 const clamp01 = value => Math.max(0, Math.min(1, value));
 const smooth01 = value => {
   const t = clamp01(value);
@@ -35,6 +38,7 @@ function presentationSettings(settings, seed) {
     seed,
     keepOutside: settings.keepOutside === true,
     retainAnimationIds: ids(settings.retainAnimationIds),
+    retainRoomAnimationIds: ids(settings.retainRoomAnimationIds),
     audioLeadMs: bounded(settings.audioLeadMs, 0, 3000, 1100),
     audioOffsetMs: bounded(settings.audioOffsetMs, -450, 450, 0),
     fadeWindowMs: bounded(settings.fadeWindowMs, 0, 15000, 0),
@@ -153,6 +157,8 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
     return {
       kind: asset, ...presentation,
       beaconRoomIds, beaconColorsByRoom,
+      beaconBeamOnlyRoomIds: ids(settings.beaconBeamOnlyRoomIds).filter(id => beaconRoomIds.includes(id)),
+      beaconIntensityByRoom: lightLevels(settings.beaconIntensityByRoom, beaconRoomIds),
       beaconRadius: numeric(settings.beaconRadius, .03, .3, .11),
       beaconBeamWidth: numeric(settings.beaconBeamWidth, 10, 100, 41),
       alarmVolume: gain(settings.alarmVolume, .45),
@@ -234,6 +240,9 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
       ...(flashGroups.length && { flashGroups, intruderAlertIntensity: gain(settings.intruderAlertIntensity, 0) }),
       ...(Array.isArray(settings.powerLightAnimationIds) && { powerLightAnimationIds: ids(settings.powerLightAnimationIds) }),
       warningBeaconAnimationId: ids([settings.warningBeaconAnimationId])[0],
+      warningBeaconIntensityByRoom: lightLevels(settings.warningBeaconIntensityByRoom),
+      powerLossSound: soundPath(settings.powerLossSound),
+      powerLossVolume: gain(settings.powerLossVolume, .45),
       crackSound,
       crackVolume: gain(settings.crackVolume, .8),
       explosionRoomIds: ids(settings.explosionRoomIds),
@@ -334,8 +343,11 @@ export function powerFadeEnd(sequence) {
 }
 
 export function retainsAnimation(presentation, animation) {
-  return animation?.scope === "global" && animation.boardId === presentation?.boardId
-    && presentation.effectSequence?.retainAnimationIds?.includes(animation.type);
+  if (!presentation || !animation || animation.boardId !== presentation.boardId) return false;
+  const sequence = presentation.effectSequence;
+  return animation.scope === "global" ? Boolean(sequence?.retainAnimationIds?.includes(animation.type))
+    : (animation.scope === "room" || animation.scope === "cluster") &&
+      Boolean(sequence?.retainRoomAnimationIds?.includes(animation.type));
 }
 
 export function presentationPowerLevel(presentation, animation, ageMs, roomId) {
@@ -349,8 +361,7 @@ export function presentationPowerLevel(presentation, animation, ageMs, roomId) {
   if (!jump) return level;
   const handoff = jumpAbortHandoff(sequence, ageMs);
   if (!(jump.wasSuppressing ?? jump.wasRunning)) return 1 + (level - 1) * handoff;
-  const wasRetained = animation.scope === "global" && animation.boardId === presentation.boardId &&
-    jump.warp.retainAnimationIds.includes(animation.type);
+  const wasRetained = retainsAnimation({ boardId: presentation.boardId, effectSequence: jump.warp }, animation);
   const previous = wasRetained ? 1 : powerLevel(jump.warp, jump.elapsed, roomId);
   const target = retained ? 1 : Math.min(previous, level);
   return previous + (target - previous) * handoff;
@@ -395,7 +406,8 @@ export function effectStartTime(sequence, now, requestedAt, soundEnabled) {
 
 export function effectSoundPaths(definition) {
   const sequence = definition?.sequence ?? definition?.effectSequence;
-  return [definition?.soundAssetRef, sequence?.introVoice, sequence?.countdownVoice, sequence?.jumpVoice,
+  return [definition?.soundAssetRef, definition?.shutdownSoundAssetRef, sequence?.powerLossSound,
+    sequence?.introVoice, sequence?.countdownVoice, sequence?.jumpVoice,
     sequence?.impactSound, sequence?.alternateImpactSound, sequence?.crackSound, sequence?.hullSound, sequence?.breakupVoice,
     sequence?.jumpAbort?.voice,
     ...detonationStyles.filter(style => style.soundKey)
@@ -510,6 +522,10 @@ export function sequenceAudio(animation) {
     if (breakupVoice) {
       result.push(voice("breakup-voice", breakupVoice, sequence.voiceVolume, voiceAt + abortVoiceWindowMs, 0,
         sequence.breakupVoiceWindowMs / 1000, end));
+    }
+    if (sequence.powerLossSound && sequence.litRoomIds?.length) {
+      const firstOutage = Math.min(...sequence.litRoomIds.map(id => hashUnit(sequence.seed, id))) * sequence.fadeWindowMs;
+      result.push(sound("power-loss", sequence.powerLossSound, sequence.powerLossVolume, firstOutage));
     }
     let standardBlast = Math.round(hashUnit(sequence.seed, "impact-alternate"));
     sequence.detonations.forEach((blast, index) => {

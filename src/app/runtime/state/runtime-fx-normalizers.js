@@ -6,6 +6,8 @@
 // via ctx.
 (() => {
   let ctx = null;
+  const codedColorDefaults = { "mechanical-docking": "#79caff", "warning-beacons": "#ff382d",
+    "console-lighting": "#ff982e", "generator-status": "#7edcff", "generator-standby": "#ff8240" };
 
   function init(dependencies) {
     ctx = dependencies;
@@ -116,8 +118,7 @@
   }
   function normalizeCodedEffectFields(definition, rawAssetRef = "") {
     const ref = String(rawAssetRef || "").trim().toLowerCase();
-    const defaultColor = ref === "mechanical-docking" ? "#79caff" : ref === "warning-beacons" ? "#ff382d"
-      : ref === "console-lighting" ? "#ff982e" : "#ff0000";
+    const defaultColor = codedColorDefaults[ref] ?? "#ff0000";
     return {
       colorHex: typeof definition?.colorHex === "string" && /^#[0-9a-f]{6}$/i.test(definition.colorHex)
         ? definition.colorHex
@@ -688,11 +689,15 @@
           radiusX: clamp(light.radiusX, .01, 1, .12), radiusY: clamp(light.radiusY, .01, 1, .12),
           angle: clamp(light.angle, -180, 180, 0), level: clamp(light.level, 0, 1, .65),
           color: /^#[0-9a-f]{6}$/i.test(light.color) ? light.color : "",
-          pattern: ["steady", "pulse", "screen", "chase", "flash"].includes(light.pattern) ? light.pattern : "pulse",
+          pattern: ["steady", "pulse", "screen", "chase", "chase-inward", "flash"].includes(light.pattern) ? light.pattern : "pulse",
         })),
       }),
       // Per-definition sound selector. Default = none.
       soundAssetRef: normalizeSoundAssetRef(definition?.soundAssetRef),
+      ...(definition?.shutdownSoundAssetRef && { shutdownSoundAssetRef: normalizeSoundAssetRef(definition.shutdownSoundAssetRef) }),
+      ...(typeof definition?.replacesAnimationId === "string" && definition.replacesAnimationId &&
+        definition.replacesAnimationId !== id &&
+        { replacesAnimationId: definition.replacesAnimationId }),
       ...backgroundSoundFields(definition),
       soundLoop: definition?.soundLoop !== false,
       ...(Number.isInteger(definition?.trackSoundValue) && definition.trackSoundValue >= 0 &&

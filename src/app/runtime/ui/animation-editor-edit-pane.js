@@ -136,6 +136,11 @@
     soundCard.append(buildToggleRow(sel.scope, { ...def, soundLoop: def.soundLoop !== false }, boardId, {
       key: "soundLoop", label: "Loop sound",
     }));
+    if (sel.scope === "room") {
+      soundCard.append(buildSoundPickerRow(sel.scope, def, boardId, {
+        key: "shutdownSoundAssetRef", title: "Sound when switched off",
+      }));
+    }
     soundCard.append(buildSoundPickerRow(sel.scope, def, boardId, {
       key: "backgroundSoundAssetRef", title: "Background sound",
     }));
@@ -334,6 +339,10 @@
     if (scope === "room") {
       roomChoices(card, "Start by default in rooms", def.defaultRoomIds ?? [], ids =>
         patchAnimation(scope, boardId, def.id, { defaultRoomIds: ids }));
+      const definitions = ctx.getRoomFxProfile(boardId)?.animations ?? [];
+      choose(card, "Replaces this animation in the same room", [["", "None"],
+        ...definitions.filter(animation => animation.id !== def.id).map(animation => [animation.id, animation.name])],
+      def.replacesAnimationId, replacesAnimationId => patchAnimation(scope, boardId, def.id, { replacesAnimationId }));
     }
     card.append(rules);
 
@@ -362,6 +371,8 @@
         });
         const beaconRooms = rooms.filter(room => sequence.beaconRoomIds?.includes(room.id));
         if (beaconRooms.length) {
+          roomChoices(group, "Siren beams without a separate lamp", sequence.beaconBeamOnlyRoomIds ?? [],
+            value => update("beaconBeamOnlyRoomIds", value), beaconRooms);
           const colors = document.createElement("div");
           const colorRow = document.createElement("div");
           const color = document.createElement("input");
@@ -381,6 +392,7 @@
             const tint = sequence.beaconColorsByRoom?.[id];
             color.value = tint ?? def.colorHex ?? "#ff382d";
             resetColor.disabled = !tint;
+            strength.value = Math.round((sequence.beaconIntensityByRoom?.[id] ?? 1) * 100);
             colorRow.hidden = !id;
           };
           choose(colors, "Color by siren position", [["", "Choose a position"],
@@ -395,6 +407,8 @@
           });
           field(colorRow, "Tint", color);
           colorRow.append(resetColor);
+          const strength = number(colorRow, "Brightness (%)", 100, 0, 100, 1, value =>
+            update("beaconIntensityByRoom", { ...sequence.beaconIntensityByRoom, [selectedRoomId]: (value ?? 100) / 100 }));
           selectRoom("");
           colors.append(colorRow);
           group.append(colors);
@@ -434,6 +448,9 @@
         roomChoices(group, "Keep inside effects visible", sequence.retainAnimationIds ?? [],
           value => update("retainAnimationIds", value),
           (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.id !== def.id));
+        const roomAnimations = ctx.getRoomFxProfile(boardId)?.animations ?? [];
+        roomChoices(group, "Keep room effects visible", sequence.retainRoomAnimationIds ?? [],
+          value => update("retainRoomAnimationIds", value), roomAnimations);
         number(group, "Audio preparation time (ms)", sequence.audioLeadMs ?? 1100, 0, 3000, 50,
           value => update("audioLeadMs", value));
         number(group, "Audio offset (ms)", sequence.audioOffsetMs ?? 0, -450, 450, 10,
@@ -444,24 +461,47 @@
           value => update("roomFadeMs", value));
         toggle("powerFlicker", "Lights", "Flicker", "Steady");
         if (def.assetRef === "ship-breakup") {
-          const roomAnimations = ctx.getRoomFxProfile(boardId)?.animations ?? [];
           const usesActiveLights = Array.isArray(sequence.powerLightAnimationIds);
           choose(group, "Lighting before the outage",
             [["active", "Use active room lights"], ["all", "Light all affected rooms"]],
             usesActiveLights ? "active" : "all", value => {
               update("powerLightAnimationIds", value === "active"
-                ? roomAnimations.filter(animation => animation.assetRef === "power-light").map(animation => animation.id)
+                ? roomAnimations.filter(animation => ["power-light", "generator-status"].includes(animation.assetRef))
+                  .map(animation => animation.id)
                 : null);
               drawRules();
             });
           if (usesActiveLights) {
             roomChoices(group, "Room animations that supply power lighting", sequence.powerLightAnimationIds,
               value => update("powerLightAnimationIds", value), roomAnimations);
+            sound("powerLossSound", "Power loss sound");
+            number(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01,
+              value => update("powerLossVolume", value));
           }
           number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
           const sirens = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetRef === "warning-beacons");
           choose(group, "Rotating lights during self-destruct", [["", "Off"], ...sirens.map(source => [source.id, source.name])],
-            sequence.warningBeaconAnimationId, value => update("warningBeaconAnimationId", value));
+            sequence.warningBeaconAnimationId, value => {
+              update("warningBeaconAnimationId", value);
+              drawRules();
+            });
+          const siren = sirens.find(source => source.id === sequence.warningBeaconAnimationId);
+          const beaconRooms = rooms.filter(room => siren?.sequence?.beaconRoomIds?.includes(room.id));
+          if (beaconRooms.length) {
+            let selectedRoomId;
+            const strength = number(group, "Brightness during self-destruct (%)", 100, 0, 100, 1, value =>
+              update("warningBeaconIntensityByRoom", {
+                ...sequence.warningBeaconIntensityByRoom, [selectedRoomId]: (value ?? 100) / 100,
+              }));
+            const select = choose(group, "Adjust self-destruct siren brightness", [["", "Choose a position"],
+              ...beaconRooms.map(room => [room.id, room.name])], "", id => {
+              selectedRoomId = id;
+              strength.value = Math.round((sequence.warningBeaconIntensityByRoom?.[id] ?? 1) * 100);
+              strength.disabled = !id;
+            });
+            strength.disabled = true;
+            group.insertBefore(select.parentElement, strength.parentElement);
+          }
           const abort = sequence.jumpAbort ?? {};
           const jumps = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetType === "coded" &&
             animation.assetRef === "hyperspace-jump");
@@ -1411,7 +1451,9 @@
         field("Tint", color);
         const pattern = document.createElement("select");
         for (const [key, name] of [["steady", "Steady"], ["pulse", "Slow pulse"], ["screen", "Screen flicker"],
-          ["chase", "Synchronized sweep"], ["flash", "Soft flash"]]) pattern.add(new Option(name, key));
+          ["chase", "Synchronized sweep"], ["chase-inward", "Sweep toward center"], ["flash", "Soft flash"]]) {
+          pattern.add(new Option(name, key));
+        }
         pattern.value = light.pattern;
         pattern.addEventListener("change", () => change({ pattern: pattern.value }));
         field("Motion", pattern);

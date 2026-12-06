@@ -1682,6 +1682,7 @@
 
   function drawConsoleLighting(c, age, left, top, width, height, color, brightness, lights = defaultConsoleLights) {
     c.save();
+    c.globalCompositeOperation = "lighter";
     c.translate(left, top);
     c.scale(width, height);
     const chase = (age % 1.65) / 1.65;
@@ -1689,21 +1690,27 @@
       const time = age + index * .91;
       const { radiusX, radiusY, level, pattern } = light;
       const tint = light.color || color;
+      const inward = pattern === "chase-inward";
+      const sweeps = inward || pattern === "chase";
       let pulse;
       switch (pattern) {
         case "screen": pulse = .64 + .19 * Math.sin(time * 10.1) ** 4 + .16 * Math.sin(time * 3.9) ** 6; break;
         case "steady": pulse = 1; break;
-        case "chase": pulse = .39; break;
+        case "chase":
+        case "chase-inward": pulse = .39; break;
         case "flash": pulse = .43 + .57 * (.5 + .5 * Math.cos(time * 3.5)) ** 6; break;
         default: pulse = .73 + .24 * Math.cos(time * 2.4);
       }
       c.save();
       c.translate(light.x, light.y);
-      c.rotate((light.angle ?? 0) * Math.PI / 180);
+      const angle = (light.angle ?? 0) * Math.PI / 180;
+      c.rotate(angle);
       drawLightPool(c, 0, 0, radiusX, radiusY, tint, brightness * level * pulse);
-      if (pattern === "chase") {
+      if (sweeps) {
         const envelope = smoothRange(chase, 0, .13) * (1 - smoothRange(chase, .83, 1));
-        drawLightPool(c, (chase * 1.56 - .78) * radiusX, 0, radiusX * .54, radiusY * .91, tint,
+        const towardCenter = (.5 - light.x) * Math.cos(angle) + (.5 - light.y) * Math.sin(angle);
+        const direction = inward && towardCenter < 0 ? -1 : 1;
+        drawLightPool(c, direction * (chase * 1.56 - .78) * radiusX, 0, radiusX * .54, radiusY * .91, tint,
           brightness * level * envelope);
       }
       c.restore();
@@ -1713,16 +1720,17 @@
 
   const beaconSprites = new Map();
 
-  function warningBeaconSprite(color, beamWidth) {
-    const key = `${color}:${beamWidth}`;
+  function warningBeaconSprite(color, beamWidth, beamOnly) {
+    const key = `${color}:${beamWidth}:${beamOnly}`;
     if (beaconSprites.has(key)) return beaconSprites.get(key);
     const radius = 128;
     const canvas = createOffscreenCanvas(radius * 2, radius * 2);
     const c = canvas.getContext("2d");
     c.translate(radius, radius);
-    drawLightPool(c, 0, 0, radius * .22, radius * .22, color, .58);
+    if (!beamOnly) drawLightPool(c, 0, 0, radius * .22, radius * .22, color, .58);
     const glow = c.createRadialGradient(0, 0, 0, 0, 0, radius);
-    glow.addColorStop(0, `${color}ff`);
+    glow.addColorStop(0, `${color}${beamOnly ? "00" : "ff"}`);
+    if (beamOnly) glow.addColorStop(.13, `${color}00`);
     glow.addColorStop(.21, `${color}dc`);
     glow.addColorStop(.57, `${color}86`);
     glow.addColorStop(1, `${color}00`);
@@ -1740,13 +1748,14 @@
       }
     }
     c.globalAlpha = 1;
-    drawLightPool(c, 0, 0, radius * .073, radius * .073, "#fff0e3", .86);
+    if (!beamOnly) drawLightPool(c, 0, 0, radius * .073, radius * .073, "#fff0e3", .86);
     if (beaconSprites.size >= 8) beaconSprites.delete(beaconSprites.keys().next().value);
     beaconSprites.set(key, canvas);
     return canvas;
   }
 
-  function drawWarningBeacons(c, age, x, y, width, height, color, brightness, { shipBoardId, effectSequence }) {
+  function drawWarningBeacons(c, age, x, y, width, height, color, brightness,
+    { shipBoardId, effectSequence, beaconIntensityByRoom }) {
     const { width: canvasWidth, height: canvasHeight } = c.canvas;
     const rooms = shipBoardId && ctx.getBoard(shipBoardId)?.rooms;
     const roomIds = effectSequence?.beaconRoomIds ?? [];
@@ -1765,12 +1774,14 @@
     points.forEach(([px, py, roomId], index) => {
       const start = index % 4 * .08;
       const attack = smoothRange(age, start, start + .27);
-      if (attack <= 0) return;
-      const sprite = warningBeaconSprite(effectSequence?.beaconColorsByRoom?.[roomId] ?? color, beamWidth);
+      const level = (effectSequence?.beaconIntensityByRoom?.[roomId] ?? 1) * (beaconIntensityByRoom?.[roomId] ?? 1);
+      if (attack <= 0 || level <= 0) return;
+      const beamOnly = effectSequence?.beaconBeamOnlyRoomIds?.includes(roomId) === true;
+      const sprite = warningBeaconSprite(effectSequence?.beaconColorsByRoom?.[roomId] ?? color, beamWidth, beamOnly);
       c.save();
       c.translate(px, py);
       c.rotate(age * (index % 2 ? -3.72 : 3.72) + index * 1.77);
-      c.globalAlpha *= brightness * attack;
+      c.globalAlpha *= brightness * attack * level;
       c.drawImage(sprite, -radius, -radius, radius * 2, radius * 2);
       c.restore();
     });
@@ -1979,6 +1990,41 @@
     c.globalCompositeOperation = "lighter";
     c.globalAlpha *= brightness * .82;
     c.drawImage(getPowerLampSprite(), x - margin, y - margin, width + 2 * margin, height + 2 * margin);
+    c.restore();
+  }
+
+  function drawGenerator(c, age, x, y, width, height, color, brightness, standby, shutdownProgress, shutdownAge) {
+    const radius = Math.min(width, height);
+    c.save();
+    c.globalCompositeOperation = "lighter";
+    if (standby) {
+      const status = .21 + .31 * (.5 + .5 * Math.cos(age * 2.4)) ** 4;
+      drawLightPool(c, x, y, radius * .14, radius * .094, color, brightness * status);
+      for (const side of [-1, 1]) {
+        drawLightPool(c, x + side * radius * .20, y, radius * .047, radius * .043, color, brightness * .29);
+      }
+      c.restore();
+      return;
+    }
+
+    const charge = smoothRange(age, .06, 1.58);
+    const speed = 1 - .92 * shutdownProgress;
+    const rotation = (age - .46 * shutdownAge * shutdownProgress) * (1.4 + charge * 1.7);
+    const core = brightness * (.47 + charge * .53) * (.9 + Math.cos(age * 4.2) * .1);
+    drawLightPool(c, x, y, radius * .38, radius * .31, color, core * .44);
+    drawLightPool(c, x, y, radius * .114, radius * .093, "#d4f5ff", core * .75);
+    for (let index = 0; index < 3; index++) {
+      const phase = rotation + Math.PI * 2 * index / 3;
+      for (let tail = 0; tail < 5; tail++) {
+        const theta = phase - tail * .13 * speed;
+        drawLightPool(c, x + Math.cos(theta) * radius * .235, y + Math.sin(theta) * radius * .30,
+          radius * .071, radius * .065, color, core * (.79 - tail * .14));
+      }
+    }
+    for (const side of [-1, 1]) {
+      const feed = (.5 + .5 * Math.cos(age * 4.2 - side * .76)) ** 4;
+      drawLightPool(c, x + radius * .36 * side, y, radius * .14, radius * .045, color, core * (.18 + .6 * feed));
+    }
     c.restore();
   }
 
@@ -2498,8 +2544,21 @@
     const roomMinX = roomMetrics?.minX ?? roomX - roomWidth / 2;
     const roomMinY = roomMetrics?.minY ?? roomY - roomHeight / 2;
     const visualCaps = ctx.getRuntimeVisualCaps();
+    const shutdown = saturate(options.shutdownProgress ?? 0);
     if (type === "power-light") {
-      drawPowerLight(c, roomMinX, roomMinY, roomWidth, roomHeight, saturate(intensity * (options.opacity ?? 1)));
+      const warmup = .65 + .35 * smoothRange(age, .02, .38);
+      const dip = smoothRange(shutdown, .10, .19) * (1 - smoothRange(shutdown, .27, .38));
+      const lastDip = smoothRange(shutdown, .56, .64) * (1 - smoothRange(shutdown, .70, .81));
+      const power = warmup * (1 - .34 * dip - .49 * lastDip);
+      drawPowerLight(c, roomMinX, roomMinY, roomWidth, roomHeight, power * saturate(intensity * (options.opacity ?? 1)));
+      return;
+    }
+    if (type === "generator-status" || type === "generator-standby") {
+      const standby = type === "generator-standby";
+      const defaultColor = standby ? "#ff8240" : "#7edcff";
+      const tint = /^#[0-9a-f]{6}$/i.test(options.colorHex) ? options.colorHex : defaultColor;
+      drawGenerator(c, age, roomX, roomY, roomWidth, roomHeight, tint,
+        saturate(intensity * (options.opacity ?? 1)), standby, shutdown, options.shutdownElapsedSec ?? 0);
       return;
     }
     if (type === "console-lighting") {

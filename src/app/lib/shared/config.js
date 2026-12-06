@@ -143,6 +143,8 @@
     "mechanical-docking",
     "console-lighting",
     "power-light",
+    "generator-status",
+    "generator-standby",
     "warning-beacons",
     "ship-breakup",
     "hyperspace-jump",

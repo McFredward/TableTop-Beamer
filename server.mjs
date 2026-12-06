@@ -686,11 +686,12 @@ function removeCameraAnimation(boardId, scope, animation) {
   return { ...patch, runtime: rememberCameraStops(patch.runtime, [animation.id]) };
 }
 
-function beginCameraFadeOut(boardId, scope, animation) {
+function beginCameraFadeOut(boardId, scope, animation, runtime) {
   if (animation.fadeOutStartedAtEpochMs > 0) return;
   const duration = Math.max(100, Math.min(5000, Number(animation.fadeDurationMs) || 800));
   const fadeStartedAt = Date.now();
   animation.fadeOutStartedAtEpochMs = fadeStartedAt;
+  if (runtime) queueRoomShutdownSound(runtime, animation, fadeStartedAt);
   const payload = { action: "finish-fade", boardId, scope, animationId: animation.id, fadeStartedAt };
   cameraAnimationCommands.add(payload);
   setTimeout(() => {
@@ -738,7 +739,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     for (const item of trackInstances) {
       if (heldEvent && item.fadeEnabled === true &&
           item.startedAtEpochMs - (item.effectSequence?.abortedJump?.leadMs ?? 0) <= Date.now()) {
-        beginCameraFadeOut(boardId, scope, item);
+        beginCameraFadeOut(boardId, scope, item, runtime);
       } else {
         stopped.add(item.id);
       }
@@ -758,7 +759,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
   if (action === "stop") {
     if (!existing || existing.cameraTriggerObservedAt > observedAt) return { runtime };
     if (existing.fadeEnabled !== true) return removeCameraAnimation(boardId, scope, existing);
-    beginCameraFadeOut(boardId, scope, existing);
+    beginCameraFadeOut(boardId, scope, existing, runtime);
     return { runtime };
   }
   if (rule.mode === "while" && existing) {
@@ -903,7 +904,7 @@ function applyCameraAnimationPatch({ boardId, modelId, frameId, scope, roomId, a
     if (soundOnTrackValue && value > definition.trackSoundValue) cameraTrackAnnouncements.delete(trackSoundKey);
     if (!existing || existing.cameraTriggerObservedAt > observedAt) return null;
     if (existing.fadeEnabled !== true) return removeCameraAnimation(boardId, scope, existing);
-    beginCameraFadeOut(boardId, scope, existing);
+    beginCameraFadeOut(boardId, scope, existing, runtime);
     return { runtime };
   }
 
@@ -1010,8 +1011,27 @@ function applyOutsideUpdatePatch(payload) {
   };
 }
 
+function queueRoomShutdownSound(runtime, animation, at = Date.now()) {
+  if (animation?.scope !== "room" || !Number.isFinite(animation.startedAtEpochMs) ||
+      animation.startedAtEpochMs > at || animation.soundVolume === 0) return;
+  const definitions = readConfiguredBoard(animation.boardId)?.roomFx?.animations;
+  const definition = Array.isArray(definitions) && definitions.find(item => item?.id === animation.type);
+  const soundAssetRef = definition?.shutdownSoundAssetRef;
+  if (typeof soundAssetRef !== "string" || soundAssetRef.split("/").includes("..") ||
+      !/^\/resources\/sounds\/(?:[^/?#\\]+\/)*[^/?#\\]+\.(mp3|wav|ogg|m4a|flac)$/i.test(soundAssetRef)) return;
+  const sounds = (Array.isArray(runtime.roomSounds) ? runtime.roomSounds : [])
+    .filter(sound => sound.startedAtEpochMs > at - 10000);
+  if (sounds.some(sound => sound.boardId === animation.boardId && sound.soundAssetRef === soundAssetRef &&
+      at - sound.startedAtEpochMs < 120)) return;
+  runtime.roomSounds = [...sounds.slice(-7), {
+    id: `${animation.id}:shutdown:${at}`, boardId: animation.boardId, soundAssetRef,
+    soundLoop: false, soundVolume: animation.soundVolume ?? 1, startedAtEpochMs: at,
+  }];
+}
+
 function applyRoomMutationPatch(mutationType, payload) {
   const nextRuntime = readRuntimeSnapshot();
+  const serverNowEpochMs = Date.now();
   const runningAnimations = Array.isArray(nextRuntime.runningAnimations) ? cloneJson(nextRuntime.runningAnimations) : [];
   const globalStopRevisions = isPlainObject(nextRuntime.globalStopRevisions)
     ? { ...nextRuntime.globalStopRevisions }
@@ -1056,10 +1076,14 @@ function applyRoomMutationPatch(mutationType, payload) {
   ) {
     const existingIndex = runningAnimations.findIndex((entry) => entry?.id === payload.animation.id);
     if (existingIndex >= 0) {
+      const previous = runningAnimations[existingIndex];
       runningAnimations[existingIndex] = {
-        ...runningAnimations[existingIndex],
+        ...previous,
         ...cloneJson(payload.animation),
       };
+      if (!previous.fadeOutStartedAtEpochMs && runningAnimations[existingIndex].fadeOutStartedAtEpochMs > 0) {
+        queueRoomShutdownSound(nextRuntime, previous, serverNowEpochMs);
+      }
     } else {
       runningAnimations.push(cloneJson(payload.animation));
     }
@@ -1097,6 +1121,9 @@ function applyRoomMutationPatch(mutationType, payload) {
         ))
         : [];
     const resolvedStopEntry = stoppedEntry ?? fallbackRoomEntries[0] ?? null;
+    if (resolvedStopEntry && !resolvedStopEntry.fadeOutStartedAtEpochMs) {
+      queueRoomShutdownSound(nextRuntime, resolvedStopEntry, serverNowEpochMs);
+    }
     if (typeof console?.warn === "function") {
       console.warn("[58] server-stop", JSON.stringify({
         animationId: stopAnimationId ?? null,
@@ -1180,6 +1207,7 @@ function applyRoomMutationPatch(mutationType, payload) {
       }
     }
   } else if (mutationType === "clear-all") {
+    nextRuntime.roomSounds = [];
     const clearDefaults = payload?.clearDefaults === true;
     const isDefault = (entry) => String(entry?.id || "").startsWith("default-");
     const shouldStop = (entry) => clearDefaults || !isDefault(entry);

@@ -652,6 +652,7 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     const mineLights = board.roomCatalog.filter(room => /^Mine light \d+$/.test(room.name)).map(room => room.id);
     assert.deepEqual(sequence.beaconRoomIds, [...printedSirens, ...mineLights]);
     assert.deepEqual(sequence.beaconColorsByRoom, Object.fromEntries(mineLights.map(id => [id, "#ffa12b"])));
+    assert.deepEqual(sequence.beaconBeamOnlyRoomIds, mineLights);
     assert.equal(sequence.beaconBeamWidth, 72);
     assert.ok(alert.speed < 1);
     const [alarm, announcement] = sequenceAudio({ ...alert, startedAtEpochMs: 20000, durationMs: alert.manualDurationMs, effectSequence: sequence });
@@ -664,7 +665,13 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     const destruction = makeEffectSequence(selfDestruct.sequence, selfDestruct.assetRef);
     assert.equal(destruction.flashGroups.length, boardId.endsWith("a") ? 3 : 5);
     assert.equal(destruction.warningBeaconAnimationId, alert.id);
-    assert.deepEqual(destruction.powerLightAnimationIds, [board.roomFx.selectedAnimationId, "alert-room-consoles"]);
+    assert.deepEqual(destruction.powerLightAnimationIds,
+      [board.roomFx.selectedAnimationId, "alert-room-consoles", "facility-generator-online"]);
+    assert.deepEqual(destruction.warningBeaconIntensityByRoom, Object.fromEntries(mineLights.map(id => [id, .32])));
+    const presentation = { boardId, effectSequence: destruction };
+    const lamp = { id: "fixture-mine", boardId, type: "mine-lamps", scope: "room" };
+    assert.equal(retainsAnimation(presentation, lamp), mineLights.length > 0);
+    if (mineLights.length) assert.equal(presentationPowerLevel(presentation, lamp, 30000, mineLights[0]), 1);
     const flashes = destruction.flashGroups.flatMap(group => group.roomIds);
     assert.equal(new Set(flashes).size, flashes.length);
     assert.ok(destruction.detonations.every(detonation => Number.isInteger(detonation.wave)));
@@ -698,6 +705,14 @@ test("the power outage snapshots only visibly active power lights on this board"
   assert.equal(presentationPowerLevel(presentation, lit, 3500, "lit"), 0);
   assert.equal(presentationPowerLevel(presentation, room("new"), 0, "new"), 0);
   assert.deepEqual(capturePowerLights(sequence, "facility", [], now).litRoomIds, []);
+  const powerLossSound = "/resources/sounds/lockdown-power-drop.mp3";
+  const pending = { id: "finale", boardId: "facility", startedAtEpochMs: now,
+    effectSequence: { ...snapshot, powerLossSound, powerLossVolume: .56 } };
+  const powerCue = sequenceAudio(pending).filter(sound => sound.soundAssetRef === powerLossSound);
+  assert.equal(powerCue.length, 1);
+  assert.ok(powerCue[0].soundStartAtEpochMs > now && powerCue[0].soundStartAtEpochMs < now + sequence.fadeWindowMs);
+  assert(!sequenceAudio({ ...pending, effectSequence: { ...pending.effectSequence, litRoomIds: [] } })
+    .some(sound => sound.soundAssetRef === powerLossSound));
 });
 
 test("afterburn sparks keep appearing at irregular times on OG and Lockdown", () => {

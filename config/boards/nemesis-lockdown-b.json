@@ -7879,7 +7879,12 @@
               "mine-light-1": "#ffa12b",
               "mine-light-2": "#ffa12b",
               "mine-light-3": "#ffa12b"
-            }
+            },
+            "beaconBeamOnlyRoomIds": [
+              "mine-light-1",
+              "mine-light-2",
+              "mine-light-3"
+            ]
           }
         },
         {
@@ -8190,8 +8195,19 @@
             "warningBeaconAnimationId": "alert-procedure",
             "powerLightAnimationIds": [
               "facility-power-light",
-              "alert-room-consoles"
-            ]
+              "alert-room-consoles",
+              "facility-generator-online"
+            ],
+            "powerLossSound": "/resources/sounds/lockdown-power-drop.mp3",
+            "powerLossVolume": 0.56,
+            "retainRoomAnimationIds": [
+              "mine-lamps"
+            ],
+            "warningBeaconIntensityByRoom": {
+              "mine-light-1": 0.32,
+              "mine-light-2": 0.32,
+              "mine-light-3": 0.32
+            }
           }
         }
       ],
@@ -8662,7 +8678,7 @@
               "angle": 15,
               "level": 0.85,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.322,
@@ -8672,7 +8688,7 @@
               "angle": -17,
               "level": 0.85,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.725,
@@ -8682,7 +8698,7 @@
               "angle": -14,
               "level": 0.91,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.725,
@@ -8692,27 +8708,27 @@
               "angle": 16,
               "level": 0.86,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.465,
-              "y": 0.198,
+              "y": 0.2,
               "radiusX": 0.029,
               "radiusY": 0.012,
               "angle": 88,
               "level": 0.85,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.552,
-              "y": 0.811,
+              "y": 0.816,
               "radiusX": 0.029,
               "radiusY": 0.012,
               "angle": 89,
               "level": 0.81,
               "color": "#fff4e3",
-              "pattern": "chase"
+              "pattern": "chase-inward"
             },
             {
               "x": 0.161,
@@ -8733,6 +8749,66 @@
               "level": 0.39,
               "color": "#ff321d",
               "pattern": "pulse"
+            },
+            {
+              "x": 0.555,
+              "y": 0.2,
+              "radiusX": 0.029,
+              "radiusY": 0.011,
+              "angle": 90,
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.464,
+              "y": 0.816,
+              "radiusX": 0.029,
+              "radiusY": 0.011,
+              "angle": 90,
+              "level": 0.86,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.432,
+              "y": 0.065,
+              "radiusX": 0.016,
+              "radiusY": 0.009,
+              "angle": 90,
+              "level": 0.54,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.432,
+              "y": 0.949,
+              "radiusX": 0.016,
+              "radiusY": 0.009,
+              "angle": 90,
+              "level": 0.54,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.589,
+              "y": 0.065,
+              "radiusX": 0.016,
+              "radiusY": 0.009,
+              "angle": 90,
+              "level": 0.54,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
+            },
+            {
+              "x": 0.589,
+              "y": 0.949,
+              "radiusX": 0.016,
+              "radiusY": 0.009,
+              "angle": 90,
+              "level": 0.54,
+              "color": "#fff4e3",
+              "pattern": "chase-inward"
             }
           ]
         },
@@ -8759,7 +8835,7 @@
               "y": 0.5,
               "radiusX": 0.49,
               "radiusY": 0.49,
-              "level": 0.74,
+              "level": 0.43,
               "color": "#ff861d",
               "pattern": "steady"
             },
@@ -8779,7 +8855,7 @@
           "name": "Power / Light",
           "assetType": "coded",
           "assetRef": "power-light",
-          "soundAssetRef": "none",
+          "soundAssetRef": "/resources/sounds/lockdown-power-engage.mp3",
           "stretchToPolygon": true,
           "opacity": 1,
           "intensity": 1,
@@ -8787,7 +8863,47 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "fadeEnabled": true,
-          "fadeDurationMs": 600
+          "fadeDurationMs": 1050,
+          "shutdownSoundAssetRef": "/resources/sounds/lockdown-power-drop.mp3",
+          "soundVolume": 0.5,
+          "soundLoop": false
+        },
+        {
+          "id": "facility-generator-online",
+          "name": "Generator · Online",
+          "assetType": "coded",
+          "assetRef": "generator-status",
+          "colorHex": "#7edcff",
+          "opacity": 0.88,
+          "intensity": 0.94,
+          "speed": 1,
+          "soundAssetRef": "/resources/sounds/lockdown-power-engage.mp3",
+          "soundLoop": false,
+          "shutdownSoundAssetRef": "/resources/sounds/lockdown-power-drop.mp3",
+          "soundVolume": 0.59,
+          "fadeEnabled": true,
+          "fadeDurationMs": 1350,
+          "playbackMode": "loop",
+          "onRetrigger": "instant-disappear",
+          "replacesAnimationId": "facility-generator-standby"
+        },
+        {
+          "id": "facility-generator-standby",
+          "name": "Generator · Standby",
+          "assetType": "coded",
+          "assetRef": "generator-standby",
+          "colorHex": "#ff8240",
+          "opacity": 0.79,
+          "intensity": 0.8,
+          "speed": 0.78,
+          "soundAssetRef": "none",
+          "defaultRoomIds": [
+            "room-11"
+          ],
+          "fadeEnabled": true,
+          "fadeDurationMs": 900,
+          "playbackMode": "loop",
+          "onRetrigger": "instant-disappear"
         }
       ]
     },

@@ -179,10 +179,17 @@ test("Lockdown defaults illuminate the corresponding printed alert rooms and the
     assert.deepEqual(consoles.defaultRoomIds, [room.id]);
     assert.equal(consoles.assetRef, "console-lighting");
     assert.ok(consoles.consoleLights.some(light => light.pattern === "screen"));
-    assert.ok(consoles.consoleLights.filter(light => light.pattern === "chase").length >= 6);
+    const strips = consoles.consoleLights.filter(light => light.pattern === "chase-inward");
+    assert.ok(strips.filter(light => light.y < .22).length >= 2);
+    assert.ok(strips.filter(light => light.y > .80).length >= 2);
     const power = board.roomFx.animations.find(effect => effect.id === board.roomFx.selectedAnimationId);
     assert.equal(power.assetRef, "power-light");
     assert.equal(power.defaultRoomIds, undefined);
+    assert.ok(power.shutdownSoundAssetRef.endsWith("lockdown-power-drop.mp3"));
+    const generator = board.roomFx.animations.find(effect => effect.assetRef === "generator-status");
+    const standby = board.roomFx.animations.find(effect => effect.assetRef === "generator-standby");
+    assert.equal(generator.replacesAnimationId, standby.id);
+    assert.deepEqual(standby.defaultRoomIds, [board.roomCatalog.find(entry => entry.name === "018").id]);
     const mines = board.roomFx.animations.find(effect => effect.id === "mine-lamps");
     if (side === "a") assert.equal(mines, undefined);
     else {

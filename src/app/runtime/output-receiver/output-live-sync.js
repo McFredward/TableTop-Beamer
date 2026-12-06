@@ -213,7 +213,10 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       ? snap.runningAnimations
       : null;
     const now = serverNow();
-    const sounds = (Array.isArray(snap.runtime?.cameraSounds) ? snap.runtime.cameraSounds : []).filter(sound =>
+    const cameraSounds = Array.isArray(snap.runtime?.cameraSounds) ? snap.runtime.cameraSounds : [];
+    const roomSounds = Array.isArray(snap.runtime?.roomSounds) ? snap.runtime.roomSounds.filter(sound =>
+      knownAnimationsById.has(sound.id) || now - sound.startedAtEpochMs < 900) : [];
+    const sounds = [...cameraSounds, ...roomSounds].filter(sound =>
       sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
     const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
     const winner = presentationFor(running, selectedBoardId, now);
