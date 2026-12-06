@@ -100,7 +100,7 @@ export function boardRegion(at) {
   };
 }
 
-export function registerBoard(cv, reference, camera, contacts) {
+export function registerBoard(cv, reference, camera, contacts, options) {
   const a = cv.matFromArray(reference.height, reference.width, cv.CV_8UC1, reference.pixels);
   const b = cv.matFromArray(camera.height, camera.width, cv.CV_8UC1, camera.pixels);
   const orb = new cv.ORB(8000, 1.2, 8, 31, 0, 2, cv.ORB_HARRIS_SCORE, 31, 10);
@@ -135,7 +135,7 @@ export function registerBoard(cv, reference, camera, contacts) {
     if (spread.x < reference.width * 0.35 || spread.y < reference.height * 0.35 || occupied.size < 5) {
       throw new Error("Too little of the printed board could be matched.");
     }
-    const detail = refinePrintedBoard(cv, a, b, fit.inverse, contacts);
+    const detail = refinePrintedBoard(cv, a, b, fit.inverse, contacts, options);
     const at = point => {
       const pixel = { x: point.x * (reference.width - 1), y: point.y * (reference.height - 1) };
       return detail.count || detail.edges ? projectPoint(fit.matrix, detail.at(pixel)) : fit.at(pixel);
@@ -353,16 +353,17 @@ export function measureGrid(probes, detected, projector) {
   return { matches, error: percentile(matches.map(match => match.error), 0.90) };
 }
 
-export function updateGrid(grid, measured, { lockEdges = false } = {}) {
+export function updateGrid(grid, measured, { lockEdges = false, edgeMatches = [] } = {}) {
   const { srcXs, srcYs } = grid;
   const radius = 1 / (Math.max(srcXs.length, srcYs.length) - 1);
   const points = srcYs.map(y => srcXs.map(x => {
     const point = gridPoint(grid, x, y);
-    if (lockEdges && (x === 0 || x === 1 || y === 0 || y === 1)) return point;
+    const edge = lockEdges && (x === 0 || x === 1 || y === 0 || y === 1);
+    const matches = edge ? edgeMatches : measured.matches;
     let weight = 0;
     let dx = 0;
     let dy = 0;
-    for (const match of measured.matches) {
+    for (const match of matches) {
       const ratio = distance({ x, y }, match.source) / (match.radius ?? radius);
       if (ratio > 1.5) continue;
       const w = Math.exp(-4 * ratio ** 2) * (match.weight ?? 1);

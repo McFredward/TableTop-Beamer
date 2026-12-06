@@ -64,7 +64,7 @@ async function runCalibration(signal, progress) {
 
     progress("Finding the printed board in the camera image…");
     const unlit = await capture(session.id, { points: [] }, signal, true);
-    const registeredBoard = registerBoard(cv, reference, unlit.gray, edgeContacts(rooms));
+    const registeredBoard = registerBoard(cv, reference, unlit.gray, edgeContacts(rooms), { fitPerimeter: true });
     const nearBoard = point => registeredBoard.contains(point, 6);
     const indicators = printedIndicators(rooms, registeredBoard, reference, unlit.gray);
     const dark = localContrast(cv, unlit.gray);
@@ -94,10 +94,10 @@ async function runCalibration(signal, progress) {
     });
     const refined = await refineRoomOutlines({
       measured, board: registeredBoard, projector: registeredProjector, reference, dark: unlit.gray,
-      rooms, indicators, size: unlit.size,
+      rooms, indicators, includePerimeter: true, size: unlit.size,
       async capture(paths, pass) {
-        progress(pass === 1 ? "Checking projected room outlines against the printed board…"
-          : "Verifying the room outline correction…");
+        progress(pass === 1 ? "Checking projected room outlines and board edges…"
+          : "Verifying the room and board edge correction…");
         return (await capture(session.id, { paths }, signal)).gray;
       },
       async captureIndicators(points) {
@@ -115,7 +115,7 @@ async function runCalibration(signal, progress) {
       profiles.applyAndCaptureSnapshot(grid, profileId, { broadcast: false, remember: true });
     }
     return { profileId, grid, error: measured.error, verified: measured.matches.length,
-      outline: refined.outline, indicators: refined.indicators };
+      outline: refined.outline, indicators: refined.indicators, perimeter: refined.perimeter };
   } finally {
     await jsonRequest("/api/calibration", { action: "stop", id: session.id }).catch(() => {});
   }
@@ -146,8 +146,9 @@ export function bindAutoCalibration() {
       });
       const dots = `${result.verified} points checked · ${result.error.toFixed(1)} px at P90`;
       const outlines = result.outline ? ` · ${result.outline.count} outline samples · ${result.outline.error.toFixed(1)} px at P90` : "";
+      const edges = result.perimeter ? ` · ${result.perimeter.sides}/4 board edges checked · ${result.perimeter.error.toFixed(1)} px at P90` : "";
       const marks = result.indicators ? ` · ${result.indicators.count} printed indicators · ${result.indicators.error.toFixed(1)} px at P90` : "";
-      status.textContent = `${result.profileId} active · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${marks}.`;
+      status.textContent = `${result.profileId} active · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}.`;
     } catch (error) {
       status.textContent = operation.signal.aborted ? "Calibration cancelled." : error.message;
     } finally {

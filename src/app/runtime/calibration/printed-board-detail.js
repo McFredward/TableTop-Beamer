@@ -203,7 +203,7 @@ function findEdge(read, span, search) {
   };
 }
 
-export function refinePrintedBoard(cv, reference, camera, inverse, contacts = {}) {
+export function refinePrintedBoard(cv, reference, camera, inverse, contacts = {}, { fitPerimeter = false } = {}) {
   const width = reference.cols - 1;
   const height = reference.rows - 1;
   const shorter = Math.min(width, height);
@@ -243,6 +243,7 @@ export function refinePrintedBoard(cv, reference, camera, inverse, contacts = {}
       return candidates.some(offset => Math.abs(offset) > search * 0.85) ? edgeSearch : search;
     }
     const samples = patchOffsets(cv, referenceFeatures, cameraFeatures, radius, search, margin, searchNearEdge);
+    const edges = [top, right, bottom, left].filter(Boolean).length;
     const edgeFade = shorter * 0.048;
     // Projector focus and video filtering spread bright pixels at the last
     // row of the picture. Effects authored to touch the edge use a smaller
@@ -250,6 +251,7 @@ export function refinePrintedBoard(cv, reference, camera, inverse, contacts = {}
     const edgeInset = shorter * 0.012;
     const contactInset = shorter * 0.002;
     function inset(side, t) {
+      if (fitPerimeter && edges === 4) return contactInset;
       let contact = 0;
       for (const [lo, hi] of contacts[side] ?? []) {
         const distance = Math.max(lo - t, t - hi, 0);
@@ -266,7 +268,7 @@ export function refinePrintedBoard(cv, reference, camera, inverse, contacts = {}
     }
     return {
       count: samples.length,
-      edges: [top, right, bottom, left].filter(Boolean).length,
+      edges,
       at(point) {
         const { x, y } = point;
         const adjusted = textureOffset(samples, point, radius * 1.8);

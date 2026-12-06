@@ -115,6 +115,14 @@ test("printed detail and physical edges correct different parts of a coarse boar
     const engine = refinePrintedBoard(cv, reference, camera, [1, 0, -border, 0, 1, -border, 0, 0, 1], contacts);
     assert.ok(engine.at({ x: width - 1, y: 215 }).x > right.x + 4);
     assert.deepEqual(engine.at({ x: width - 1, y: 65 }), detail.at({ x: width - 1, y: 65 }));
+    const perimeter = refinePrintedBoard(cv, reference, camera, [1, 0, -border, 0, 1, -border, 0, 0, 1],
+      contacts, { fitPerimeter: true });
+    for (const [x, y] of [[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]]) {
+      const before = detail.at({ x, y });
+      const after = perimeter.at({ x, y });
+      assert.ok((after.x - before.x) * (x === 0 ? -1 : 1) > 4);
+      assert.ok((after.y - before.y) * (y === 0 ? -1 : 1) > 4);
+    }
 
     // A bright object obscures part of the left edge, while a second object
     // alongside the top casts a competing straight edge on the table.
@@ -218,6 +226,30 @@ test("the room-outline pass verifies a mesh correction and preserves its outside
   assert.equal(rejected.grid, grid);
   assert.deepEqual(improved.grid.points[0], grid.points[0]);
   assert.deepEqual(improved.grid.points.at(-1), grid.points.at(-1));
+
+  const biased = { ...grid, points: grid.points.map((row, y) => row.map((point, x) => ({
+    x: point.x + (x === 0 ? 4 : x === row.length - 1 ? -5 : 0),
+    y: point.y + (y === 0 ? 4 : y === grid.points.length - 1 ? -5 : 0),
+  }))) };
+  const withPerimeter = await refineRoomOutlines({
+    measured: { grid: biased }, board: { ...board, edges: 4 }, projector, reference, dark, rooms, size,
+    includePerimeter: true,
+    capture(paths) {
+      assert.equal(paths.length, rooms.length + 1);
+      const overlaid = render(size.width, size.height,
+        paths.map(path => path.map(({ x, y }) => ({ x: x * size.width, y: y * size.height }))), 130);
+      return { ...size, pixels: Uint8Array.from(overlaid, (value, i) => Math.min(255, value + dark.pixels[i])) };
+    },
+  });
+  assert.equal(withPerimeter.perimeter.sides, 4);
+  assert.ok(withPerimeter.perimeter.error < 2);
+  for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+    const printed = board.at({ x, y });
+    const before = gridPoint(biased, x, y);
+    const after = gridPoint(withPerimeter.grid, x, y);
+    assert.ok(Math.hypot(after.x - printed.x, after.y - printed.y) <
+      Math.hypot(before.x - printed.x, before.y - printed.y) * 0.6);
+  }
 });
 
 test("small coloured indicators can anchor a local mesh correction independently of room outlines", async () => {

@@ -1,5 +1,8 @@
 import { distance, gridPoint, normalizeGrid, percentile, updateGrid } from "./calibration-math.js";
 
+const MAX_GRID_LINES = 16;
+const CORNERS = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
+
 function pointOn(a, b, t) {
   return { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) };
 }
@@ -82,9 +85,9 @@ function printedTarget(board, reference, dark, source, start, end) {
   return { source, origin, tangent, normal, offset };
 }
 
-function roomPolygons(rooms, board, reference, dark) {
-  let remaining = 4000;
-  return rooms.slice(0, 100).flatMap(room => {
+function roomPolygons(rooms, board, reference, dark, includePerimeter) {
+  let remaining = 4000 - (includePerimeter ? 4 * (MAX_GRID_LINES - 1) : 0);
+  return rooms.slice(0, includePerimeter ? 99 : 100).flatMap(room => {
     if (!Array.isArray(room.polygon) || room.polygon.length < 3 || room.polygon.some(point => !Array.isArray(point) ||
       !point.slice(0, 2).every(value => Number.isFinite(value) && value >= 0 && value <= 1) || point.length < 2)) return [];
     const polygon = room.polygon.map(([x, y]) => ({ x, y }));
@@ -106,6 +109,32 @@ function roomPolygons(rooms, board, reference, dark) {
     if (anchors.length < 3 || path.length > remaining) return [];
     remaining -= path.length;
     return [{ path, anchors }];
+  });
+}
+
+function perimeterPath({ srcXs, srcYs }) {
+  // Follow the actual mesh vertices so the line shows the rendered edge,
+  // including any non-uniform lines inserted near printed indicators.
+  return [
+    ...srcXs.slice(0, -1).map(x => ({ x, y: 0 })),
+    ...srcYs.slice(0, -1).map(y => ({ x: 1, y })),
+    ...srcXs.slice(1).reverse().map(x => ({ x, y: 1 })),
+    ...srcYs.slice(1).reverse().map(y => ({ x: 0, y })),
+  ];
+}
+
+function perimeterAnchors(board) {
+  return CORNERS.map((start, side) => {
+    const end = CORNERS[(side + 1) % CORNERS.length];
+    return Array.from({ length: 24 }, (_, index) => {
+      const t = (index + 1) / 25;
+      const source = pointOn(start, end, t);
+      const a = board.at(pointOn(start, end, t - 0.015));
+      const b = board.at(pointOn(start, end, t + 0.015));
+      const length = distance(a, b);
+      const tangent = { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
+      return { t, source, origin: board.at(source), tangent, normal: { x: -tangent.y, y: tangent.x }, offset: 0 };
+    });
   });
 }
 
@@ -135,7 +164,7 @@ function addIndicatorLines(grid, matches) {
   for (const { source, error } of matches.toSorted((a, b) => b.error - a.error)) {
     if (error < 0.8) break;
     for (const [coordinate, lines] of [[source.x, srcXs], [source.y, srcYs]]) {
-      if (lines.length < 16 && lines.every(line => Math.abs(line - coordinate) >= 0.016)) {
+      if (lines.length < MAX_GRID_LINES && lines.every(line => Math.abs(line - coordinate) >= 0.016)) {
         lines.push(coordinate);
       }
     }
@@ -182,9 +211,10 @@ function summary(matches) {
 }
 
 export async function refineRoomOutlines({ measured, board, projector, reference, dark, rooms, indicators = [],
-  size, capture, captureIndicators }) {
-  const polygons = roomPolygons(rooms, board, reference, dark);
+  includePerimeter = false, size, capture, captureIndicators }) {
+  const polygons = roomPolygons(rooms, board, reference, dark, includePerimeter);
   const anchors = polygons.flatMap((polygon, room) => polygon.anchors.map(anchor => ({ ...anchor, room })));
+  const sides = includePerimeter && board.edges === 4 ? perimeterAnchors(board) : [];
   async function measure(grid, pass) {
     const project = ({ x, y }) => {
       const point = gridPoint(grid, x, y);
@@ -192,27 +222,37 @@ export async function refineRoomOutlines({ measured, board, projector, reference
     };
     let outlines = [];
     let markers = [];
-    if (polygons.length) {
+    let edges = [];
+    if (polygons.length || includePerimeter) {
       const paths = polygons.map(({ path }) => path.map(project));
+      if (includePerimeter) paths.push(perimeterPath(grid).map(project));
       const frame = await capture(paths, pass);
       outlines = anchors.map(anchor => observeOutline(frame, dark, anchor, grid, projector)).filter(Boolean);
       if (outlines.length < 12 || new Set(outlines.map(({ anchor }) => anchor.room)).size < 3) outlines = [];
+      edges = sides.map(side => {
+        const samples = side.map(anchor => observeOutline(frame, dark, anchor, grid, projector)).filter(Boolean);
+        // A reflection or a piece next to the board can hide part of a side.
+        // Require samples near both ends before trusting that side's correction.
+        return samples.length >= 8 && samples[0].anchor.t <= 0.24 && samples.at(-1).anchor.t >= 0.76 ? samples : [];
+      });
     }
     if (indicators.length && captureIndicators) {
       const dots = await captureIndicators(indicators.map(({ source }) => project(source)));
       markers = observeIndicators(grid, indicators, dots, projector);
     }
-    return { grid, outlines, markers };
+    return { grid, outlines, markers, edges };
   }
 
   let best = await measure(measured.grid, 1);
-  for (let pass = 2; pass <= 3; pass++) {
-    const { outlines, markers } = best;
+  for (let pass = 2; pass <= (sides.length ? 4 : 3); pass++) {
+    const { outlines, markers, edges } = best;
+    const edgeMatches = edges.flat();
     const upper = outlines.filter(match => match.source.y <= 0.25);
-    if ((summary(outlines)?.error ?? 0) < 0.9 && (summary(markers)?.error ?? 0) < 0.7) break;
+    if ((summary(outlines)?.error ?? 0) < 0.9 && (summary(markers)?.error ?? 0) < 0.7 &&
+        (summary(edgeMatches)?.error ?? 0) < 0.9) break;
     const sculpted = addIndicatorLines(best.grid, markers);
     const weighted = outlines.map(match => ({ ...match, weight: match.source.y <= 0.25 ? 1.75 : 1 }));
-    const candidate = updateGrid(sculpted, { matches: [...weighted, ...markers] }, { lockEdges: true });
+    const candidate = updateGrid(sculpted, { matches: [...weighted, ...markers] }, { lockEdges: true, edgeMatches });
     try {
       normalizeGrid(candidate, size);
     } catch {
@@ -222,11 +262,17 @@ export async function refineRoomOutlines({ measured, board, projector, reference
     const overall = compare(outlines, next.outlines, 12);
     const top = compare(upper, next.outlines, 8);
     const lights = compare(markers, next.markers, 1);
+    const border = compare(edgeMatches, next.edges.flat(), 12);
+    const edgeChecks = edges.map((side, index) => compare(side, next.edges[index], 8));
     if (!overall || !top || !lights || overall.p90 < -0.20 || top.p90 < -0.22 ||
-        lights.gain < -0.12 || lights.worst < -0.85) break;
+        lights.gain < -0.12 || lights.worst < -0.85 || !border ||
+        edgeChecks.some(side => !side || side.p90 < -0.5 || side.worst < -2)) break;
     if (!(overall.p90 >= 0.15 && overall.gain >= 0.06) &&
-        !(top.p90 >= 0.20 && top.gain >= 0.06) && !(lights.gain >= 0.25)) break;
+        !(top.p90 >= 0.20 && top.gain >= 0.06) && !(lights.gain >= 0.25) &&
+        !(border.p90 >= 0.18 && border.gain >= 0.10)) break;
     best = next;
   }
-  return { ...measured, grid: best.grid, outline: summary(best.outlines), indicators: summary(best.markers) };
+  const perimeter = summary(best.edges.flat());
+  if (perimeter) perimeter.sides = best.edges.filter(side => side.length).length;
+  return { ...measured, grid: best.grid, outline: summary(best.outlines), indicators: summary(best.markers), perimeter };
 }
