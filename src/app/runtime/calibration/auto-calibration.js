@@ -111,158 +111,221 @@ async function calibrateProjectionObjects(cv, rooms, unlit, native, grid, projec
   } finally { finder.delete(); }
 }
 
-async function runCalibration(signal, progress) {
-  progress("Checking the projector and camera…");
+async function runCalibration(session, signal, progress) {
   signal.throwIfAborted();
-  const session = await jsonRequest("/api/calibration", { action: "start" });
-  try {
-    signal.throwIfAborted();
-    progress("Loading the board and calibration tools…");
-    const [{ cv }, catalog] = await Promise.all([loadOpenCV(), jsonRequest("/api/boards", null, signal)]);
-    signal.throwIfAborted();
-    const board = catalog.boards.find(board => board.boardId === session.boardId);
-    const referenceSrc = board?.metadata?.calibrationImageSrc ?? board?.metadata?.imageSrc;
-    if (!referenceSrc) throw new Error("The selected board needs a reference image.");
-    const url = new URL(referenceSrc, location.origin);
-    if (url.origin !== location.origin) throw new Error("Import the board reference image into TT-Beamer first.");
-    const image = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) });
-    if (!image.ok) throw new Error("The selected board's reference image is unavailable.");
-    const reference = await readImage(await image.blob(), true);
-    const catalogRooms = board.roomCatalog ?? [];
-    const rooms = catalogRooms.filter(room => !room.meta?.projectionObject);
-    const measureSurface = catalogRooms.some(room => room.meta?.projectionObject);
+  progress("Loading the board and calibration tools…");
+  const [{ cv }, catalog] = await Promise.all([loadOpenCV(), jsonRequest("/api/boards", null, signal)]);
+  signal.throwIfAborted();
+  const board = catalog.boards.find(board => board.boardId === session.boardId);
+  const referenceSrc = board?.metadata?.calibrationImageSrc ?? board?.metadata?.imageSrc;
+  if (!referenceSrc) throw new Error("The selected board needs a reference image.");
+  const url = new URL(referenceSrc, location.origin);
+  if (url.origin !== location.origin) throw new Error("Import the board reference image into TT-Beamer first.");
+  const image = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) });
+  if (!image.ok) throw new Error("The selected board's reference image is unavailable.");
+  const reference = await readImage(await image.blob(), true);
+  const catalogRooms = board.roomCatalog ?? [];
+  const rooms = catalogRooms.filter(room => !room.meta?.projectionObject);
+  const measureSurface = catalogRooms.some(room => room.meta?.projectionObject);
 
-    progress("Finding the printed board in the camera image…");
-    const unlit = await capture(session.id, { points: [] }, signal, true);
-    const registeredBoard = registerBoard(cv, reference, unlit.gray, edgeContacts(rooms), { fitPerimeter: true });
-    const nearBoard = point => registeredBoard.contains(point, 6);
-    const indicators = printedIndicators(rooms, registeredBoard, reference, unlit.gray);
-    const dark = localContrast(cv, unlit.gray);
-    const lit = localContrast(cv, (await capture(session.id, { points: projectorDots }, signal)).gray);
-    const bits = [];
-    for (let bit = 0; bit < DOT_BITS; bit++) {
-      progress(`Measuring the projector · pattern ${bit + 1} of ${DOT_BITS}`);
-      const pattern = projectorDots.filter(dot => dot.id & (1 << bit));
-      bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal)).gray));
-    }
-
-    const registeredProjector = registerProjector(cv, registeredBoard, dark, lit, bits, unlit.size, { measureSurface });
-    const measured = await refineProjectionGrid({
-      board: registeredBoard,
-      projector: registeredProjector,
-      size: unlit.size,
-      rooms,
-      async verify(probes, { level, pass, index, groups }) {
-        progress(`Refining the ${level} × ${level} grid · pass ${pass} · pattern ${index + 1} of ${groups}`);
-        const points = probes.map(({ projector }) => ({
-          x: projector.x / unlit.size.width, y: projector.y / unlit.size.height,
-        }));
-        const photo = await capture(session.id, { points }, signal);
-        const dots = detectDots(cv, dark, localContrast(cv, photo.gray), nearBoard);
-        return measureGrid(probes, dots, registeredProjector);
-      },
-    });
-    const refined = await refineRoomOutlines({
-      measured, board: registeredBoard, projector: registeredProjector, reference, dark: unlit.gray,
-      rooms, indicators, includePerimeter: true, size: unlit.size,
-      async capture(paths, pass) {
-        progress(pass === 1 ? "Checking projected room outlines and board edges…"
-          : "Verifying the room and board edge correction…");
-        return (await capture(session.id, { paths }, signal)).gray;
-      },
-      async captureIndicators(points) {
-        progress("Measuring the small printed indicators…");
-        const photo = await capture(session.id, { points }, signal);
-        return detectDots(cv, dark, localContrast(cv, photo.gray), nearBoard);
-      },
-    });
-    let rim = refined;
-    let native;
-    if (registeredBoard.edges === 4 || measureSurface) {
-      progress("Reading the physical board edges and corners…");
-      native = (await capture(session.id, { points: [] }, signal, false, 4096)).gray;
-    }
-    if (registeredBoard.edges === 4) {
-      rim = await refineBoardPerimeter({
-        grid: refined.grid, board: registeredBoard, projector: registeredProjector, size: unlit.size,
-        dark: native, scale: native.width / unlit.gray.width,
-        async capture(path, pass) {
-          progress(`Fine alignment of the board edges and corners · pass ${pass}`);
-          return (await capture(session.id, { paths: [path] }, signal, false, 4096)).gray;
-        },
-      });
-    }
-    signal.throwIfAborted();
-    const objectPlacements = await calibrateProjectionObjects(cv, catalogRooms, unlit, native, rim.grid,
-      registeredProjector, reference.width / reference.height, session.id, progress, signal);
-    progress("Applying the verified calibration…");
-    const grid = normalizeGrid(rim.grid, unlit.size);
-    const { profileId } = await jsonRequest("/api/calibration", { action: "apply", id: session.id, grid,
-      surface: registeredProjector.surface, objectPlacements });
-    const profiles = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
-    if (profiles?.getCurrentBoardId() === session.boardId) {
-      profiles.applyAndCaptureSnapshot(grid, profileId, { broadcast: false, remember: true });
-    }
-    return { profileId, grid, error: measured.error, verified: measured.matches.length,
-      outline: refined.outline, indicators: refined.indicators, perimeter: rim.perimeter ?? refined.perimeter,
-      objects: objectPlacements.length };
-  } finally {
-    await jsonRequest("/api/calibration", { action: "stop", id: session.id }).catch(() => {});
+  progress("Finding the printed board in the camera image…");
+  const unlit = await capture(session.id, { points: [] }, signal, true);
+  const registeredBoard = registerBoard(cv, reference, unlit.gray, edgeContacts(rooms), { fitPerimeter: true });
+  const nearBoard = point => registeredBoard.contains(point, 6);
+  const indicators = printedIndicators(rooms, registeredBoard, reference, unlit.gray);
+  const dark = localContrast(cv, unlit.gray);
+  const lit = localContrast(cv, (await capture(session.id, { points: projectorDots }, signal)).gray);
+  const bits = [];
+  for (let bit = 0; bit < DOT_BITS; bit++) {
+    progress(`Measuring the projector · pattern ${bit + 1} of ${DOT_BITS}`);
+    const pattern = projectorDots.filter(dot => dot.id & (1 << bit));
+    bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal)).gray));
   }
+
+  const registeredProjector = registerProjector(cv, registeredBoard, dark, lit, bits, unlit.size, { measureSurface });
+  const measured = await refineProjectionGrid({
+    board: registeredBoard,
+    projector: registeredProjector,
+    size: unlit.size,
+    rooms,
+    async verify(probes, { level, pass, index, groups }) {
+      progress(`Refining the ${level} × ${level} grid · pass ${pass} · pattern ${index + 1} of ${groups}`);
+      const points = probes.map(({ projector }) => ({
+        x: projector.x / unlit.size.width, y: projector.y / unlit.size.height,
+      }));
+      const photo = await capture(session.id, { points }, signal);
+      const dots = detectDots(cv, dark, localContrast(cv, photo.gray), nearBoard);
+      return measureGrid(probes, dots, registeredProjector);
+    },
+  });
+  const refined = await refineRoomOutlines({
+    measured, board: registeredBoard, projector: registeredProjector, reference, dark: unlit.gray,
+    rooms, indicators, includePerimeter: true, size: unlit.size,
+    async capture(paths, pass) {
+      progress(pass === 1 ? "Checking projected room outlines and board edges…"
+        : "Verifying the room and board edge correction…");
+      return (await capture(session.id, { paths }, signal)).gray;
+    },
+    async captureIndicators(points) {
+      progress("Measuring the small printed indicators…");
+      const photo = await capture(session.id, { points }, signal);
+      return detectDots(cv, dark, localContrast(cv, photo.gray), nearBoard);
+    },
+  });
+  let rim = refined;
+  let native;
+  if (registeredBoard.edges === 4 || measureSurface) {
+    progress("Reading the physical board edges and corners…");
+    native = (await capture(session.id, { points: [] }, signal, false, 4096)).gray;
+  }
+  if (registeredBoard.edges === 4) {
+    rim = await refineBoardPerimeter({
+      grid: refined.grid, board: registeredBoard, projector: registeredProjector, size: unlit.size,
+      dark: native, scale: native.width / unlit.gray.width,
+      async capture(path, pass) {
+        progress(`Fine alignment of the board edges and corners · pass ${pass}`);
+        return (await capture(session.id, { paths: [path] }, signal, false, 4096)).gray;
+      },
+    });
+  }
+  signal.throwIfAborted();
+  const movable = catalogRooms.filter(room => room.meta?.projectionObject?.camera?.artwork);
+  let objectPlacements = [];
+  if (movable.length) {
+    try {
+      objectPlacements = await calibrateProjectionObjects(cv, movable, unlit, native, rim.grid,
+        registeredProjector, reference.width / reference.height, session.id, progress, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      console.warn("[auto-calibration] Could not verify movable objects:", error);
+      await capture(session.id, { points: [] }, signal);
+    }
+  }
+  const grid = normalizeGrid(rim.grid, unlit.size);
+  const measuredIds = new Set(objectPlacements.map(item => item.roomId));
+  const defaults = movable.filter(room => !measuredIds.has(room.id)).map(room => room.name || room.id);
+  return { grid, surface: registeredProjector.surface, objectPlacements, defaults,
+    error: measured.error, verified: measured.matches.length,
+    outline: refined.outline, indicators: refined.indicators, perimeter: rim.perimeter ?? refined.perimeter,
+    objects: objectPlacements.length };
 }
 
 export function bindAutoCalibration() {
   const dialog = document.getElementById("auto-calibration-dialog");
   const start = document.getElementById("auto-calibration-start");
   const cancel = document.getElementById("auto-calibration-cancel");
-  const close = document.getElementById("auto-calibration-close");
+  const accept = document.getElementById("auto-calibration-accept");
   const progress = document.getElementById("auto-calibration-progress");
   const status = document.getElementById("auto-calibration-status");
-  let controller;
+  let operation;
+
+  async function stop(run) {
+    if (run.session) await jsonRequest("/api/calibration", { action: "stop", id: run.session.id }).catch(() => {});
+    operation = null;
+    start.disabled = false;
+  }
 
   start.addEventListener("click", async () => {
-    if (controller) return;
-    const operation = new AbortController();
-    controller = operation;
+    if (operation) return;
+    const run = { controller: new AbortController() };
+    const { signal } = run.controller;
+    operation = run;
     start.disabled = true;
-    close.hidden = true;
+    accept.hidden = true;
+    accept.disabled = false;
     progress.hidden = false;
     cancel.disabled = false;
-    cancel.hidden = false;
+    cancel.textContent = "Abort";
+    status.textContent = "Checking the projector and camera…";
     dialog.showModal();
     try {
-      const result = await runCalibration(operation.signal, message => {
+      run.session = await jsonRequest("/api/calibration", { action: "start" });
+      signal.throwIfAborted();
+      const result = await runCalibration(run.session, signal, message => {
         status.textContent = message;
       });
+      await jsonRequest("/api/calibration", { action: "review", id: run.session.id }, signal);
+      signal.throwIfAborted();
       const dots = `${result.verified} points checked · ${result.error.toFixed(1)} px at P90`;
       const outlines = result.outline ? ` · ${result.outline.count} outline samples · ${result.outline.error.toFixed(1)} px at P90` : "";
       const edges = result.perimeter ? ` · ${result.perimeter.sides}/4 board edges checked · ${result.perimeter.error.toFixed(1)} px at P90` : "";
       const marks = result.indicators ? ` · ${result.indicators.count} printed indicators · ${result.indicators.error.toFixed(1)} px at P90` : "";
       const objects = result.objects ? ` · ${result.objects} movable objects verified` : "";
-      status.textContent = `${result.profileId} active · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}${objects}.`;
+      const fallback = result.defaults.length
+        ? ` Standard placement will be used for ${result.defaults.join(", ")}. Adjust it in Manual Align.` : "";
+      status.textContent = `Ready to apply · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}${objects}.${fallback}`;
+      run.result = result;
+      accept.hidden = false;
+      accept.focus();
     } catch (error) {
-      status.textContent = operation.signal.aborted ? "Calibration cancelled." : error.message;
+      await stop(run);
+      if (signal.aborted) dialog.close();
+      else {
+        status.textContent = error.message;
+        cancel.textContent = "Close";
+        cancel.focus();
+      }
     } finally {
-      start.disabled = false;
-      cancel.hidden = true;
       progress.hidden = true;
-      close.hidden = false;
-      controller = null;
-      if (dialog.open) close.querySelector("button").focus();
     }
   });
-  function requestCancel() {
-    if (!controller || controller.signal.aborted) return;
+
+  accept.addEventListener("click", async () => {
+    const run = operation;
+    if (!run?.result || run.applying) return;
+    const { grid, surface, objectPlacements } = run.result;
+    run.applying = true;
     cancel.disabled = true;
-    status.textContent = "Cancelling calibration…";
-    controller.abort();
+    accept.disabled = true;
+    progress.hidden = false;
+    status.textContent = "Applying the verified calibration…";
+    try {
+      const { profileId } = await jsonRequest("/api/calibration", {
+        action: "apply", id: run.session.id, grid, surface, objectPlacements,
+      });
+      const profiles = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
+      if (profiles?.getCurrentBoardId() === run.session.boardId) {
+        profiles.applyAndCaptureSnapshot(grid, profileId, { broadcast: false, remember: true });
+      }
+      await stop(run);
+      dialog.close();
+    } catch (error) {
+      await stop(run);
+      status.textContent = error.message;
+      cancel.textContent = "Close";
+      cancel.disabled = false;
+      accept.hidden = true;
+      cancel.focus();
+    } finally {
+      progress.hidden = true;
+    }
+  });
+
+  async function requestCancel() {
+    const run = operation;
+    if (!run) return dialog.close();
+    if (run.applying || run.controller.signal.aborted) return;
+    cancel.disabled = true;
+    accept.disabled = true;
+    status.textContent = "Aborting calibration…";
+    run.controller.abort();
+    if (run.result) {
+      await stop(run);
+      dialog.close();
+    }
   }
   cancel.addEventListener("click", requestCancel);
   dialog.addEventListener("cancel", event => {
-    if (!controller) return;
+    if (!operation) return;
     event.preventDefault();
     requestCancel();
   });
-  dialog.addEventListener("close", () => controller?.abort());
+  window.addEventListener("pagehide", () => {
+    if (!operation?.session || operation.applying) return;
+    operation.controller.abort();
+    navigator.sendBeacon("/api/calibration", new Blob([
+      JSON.stringify({ action: "stop", id: operation.session.id }),
+    ], { type: "application/json" }));
+  });
   start.hidden = false;
 }

@@ -1,6 +1,6 @@
 import { boardPointAtProjection, calibrateProjectionObjectShape, clampProjectionObjectCenter, normalizeProjectionObject,
   placeProjectionObject, placeProjectionObjectPose, projectionObjectBounds, projectionObjectCorners,
-  projectionObjectDock, projectionObjectRotation, snapProjectionObject } from "../../lib/domain/projection-objects.js";
+  projectionObjectDock, projectionObjectRotation, resolveProjectionObjectDock, snapProjectionObject } from "../../lib/domain/projection-objects.js";
 import { createProjectionObjectAlignEditor } from "./projection-object-align-editor.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -26,17 +26,26 @@ function svgElement(name, attributes = {}) {
   return node;
 }
 
+function profileShape(frame, room) {
+  return frame?.shapes && Object.hasOwn(frame.shapes, room.id) ? frame.shapes[room.id] : undefined;
+}
+
 function savedPlacement(boardId, room) {
   const frame = frames.get(boardId);
   const object = room.meta.projectionObject;
+  const alignment = frame?.alignmentPlacements && Object.hasOwn(frame.alignmentPlacements, room.id)
+    ? frame.alignmentPlacements[room.id] : null;
+  if (alignment) return withProfileShape(frame, room, alignment);
   const center = frame?.centers && Object.hasOwn(frame.centers, room.id) ? frame.centers[room.id] : null;
   const pose = frame?.poses && Object.hasOwn(frame.poses, room.id) ? frame.poses[room.id] : null;
   const saved = frame?.boardPlacements && Object.hasOwn(frame.boardPlacements, room.id)
     ? frame.boardPlacements[room.id] : object.placement;
-  const dock = projectionObjectDock(room, saved ? saved.dockId : object.defaultDock);
-  const aspect = object.space === "board" ? getBoardAspect() : window.innerWidth / window.innerHeight;
+  const shape = profileShape(frame, room);
+  const aspect = shape?.aspect ?? saved?.aspect ??
+    (object.space === "board" ? getBoardAspect() : window.innerWidth / window.innerHeight);
+  const dock = resolveProjectionObjectDock(room, projectionObjectDock(room, saved ? saved.dockId : object.defaultDock), shape, aspect);
   const placed = dock ? { ...saved, center: dock.at, dockId: dock.id, corners: undefined,
-    ...projectionObjectRotation(dock.rotationDeg ?? 0, saved?.aspect ?? aspect) }
+    ...projectionObjectRotation(dock.rotationDeg ?? 0, aspect) }
     : saved ?? { center: object.space !== "board" && center ? center : projectionObjectBounds(room.polygon).center };
   if (pose) {
     const position = object.space === "board" && pose.space !== "board" ? unproject(pose.center) : pose.center;
@@ -53,7 +62,7 @@ function savedPlacement(boardId, room) {
 }
 
 function withProfileShape(frame, room, pose) {
-  const shape = frame?.shapes && Object.hasOwn(frame.shapes, room.id) ? frame.shapes[room.id] : null;
+  const shape = profileShape(frame, room);
   if (shape) return { ...pose, corners: undefined, localCorners: shape.localCorners, aspect: shape.aspect,
     localOutline: shape.localOutline,
     localTrackingCorners: shape.localTrackingCorners,
@@ -340,10 +349,15 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
     const margins = { left: 0, top: 0, right: 0, bottom: 0 };
     for (const room of rooms) {
       const { space, placement, docks = [] } = room.meta.projectionObject;
+      const shape = profileShape(frames.get(board()?.id), room);
       // Fitting the board to a live pose resizes the animation canvas on drop.
-      const centers = [placement?.center, ...docks.map(dock => dock.at)];
-      const boardPolygons = centers.map(center => {
-        const polygon = placeProjectionObject(room.polygon, center, space);
+      const dockPoses = docks.map(authored => {
+        const dock = resolveProjectionObjectDock(room, authored, shape);
+        return { ...shape, center: dock.at, rotationDeg: dock.rotationDeg ?? 0,
+          aspect: shape?.aspect ?? (space === "board" ? getBoardAspect() : window.innerWidth / window.innerHeight) };
+      });
+      const boardPolygons = [placement, ...dockPoses].map(pose => {
+        const polygon = placeProjectionObjectPose(room.polygon, pose, space);
         return space === "board" ? polygon : polygon.map(unproject);
       });
       for (const polygon of boardPolygons) {
@@ -389,7 +403,8 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
     alignEditor.render(current, showOutline ? rooms : []);
     const guideRoom = drag?.started && !drag.rotate ? drag.room : null;
     const guideObject = guideRoom?.meta.projectionObject;
-    const guides = guideObject && guideObject.snapEnabled !== false ? guideObject.docks ?? [] : [];
+    const guides = guideObject && guideObject.snapEnabled !== false
+      ? (guideObject.docks ?? []).map(dock => resolveProjectionObjectDock(guideRoom, dock, drag.shape, drag.aspect)) : [];
     const highlightedDock = drag?.placement.dockId;
     const locked = cameraLocked();
     svg.classList.toggle("is-camera-locked", locked);
@@ -409,12 +424,22 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
     }
     rooms.forEach((room, i) => renderTile(room, placements[i], selected === room, showOutline));
     docksLayer.replaceChildren(...guides.map(dock => {
-      const [x, y] = guideObject.space === "board" ? dock.at : unproject(dock.at);
+      const boardSpace = guideObject.space === "board";
+      const [x, y] = boardSpace ? dock.at : unproject(dock.at);
       const ready = highlightedDock === dock.id;
       const anchor = svgElement("g", { class: ready ? "projection-dock ready" : "projection-dock", "data-dock-id": dock.id });
       const [rx, ry] = dock.radius;
-      anchor.append(svgElement("ellipse", { cx: x * 1000, cy: y * 1000, rx: rx * 1000, ry: ry * 1000 }));
-      const label = svgElement("text", { x: x * 1000, y: (y - ry) * 1000 - 12 });
+      if (x < 0 || x > 1 || y < 0 || y > 1) anchor.setAttribute("clip-path", "url(#projection-dock-board-exterior)");
+      if (boardSpace) {
+        anchor.append(svgElement("ellipse", { cx: x * 1000, cy: y * 1000, rx: rx * 1000, ry: ry * 1000 }));
+      } else {
+        const boundary = Array.from({ length: 32 }, (_, i) => {
+          const angle = i * Math.PI / 16;
+          return unproject([dock.at[0] + rx * Math.cos(angle), dock.at[1] + ry * Math.sin(angle)]);
+        });
+        anchor.append(svgElement("polygon", { points: points(boundary) }));
+      }
+      const label = svgElement("text", { x: x * 1000, y: y * 1000 });
       label.textContent = dock.label;
       anchor.append(label);
       return anchor;
@@ -457,7 +482,7 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
       drag.placement = { ...snapProjectionObject(drag.room, drag.raw, drag.rotation, false), ...drag.shape };
     } else {
       drag.raw = clampProjectionObjectCenter(drag.room.polygon, space === "board" ? boardCenter : project(boardCenter), space);
-      drag.placement = { ...snapProjectionObject(drag.room, drag.raw, drag.rotation), ...drag.shape };
+      drag.placement = { ...drag.shape, ...snapProjectionObject(drag.room, drag.raw, drag.rotation, true, drag.shape) };
     }
     const dock = projectionObjectDock(drag.room, drag.placement.dockId);
     showFeedback(drag.rotate ? `${Math.round(drag.placement.rotationDeg ?? 0)}°`
@@ -534,9 +559,11 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
     const room = selectedRoom();
     const dock = draft?.docks.find(point => point.id === dockSelect.value);
     if (!room || !dock || !saveDockFields()) return;
-    const { center, rotationDeg } = getPlacement(board().id, room);
-    dock.at = center;
+    const { center, rotationDeg, aspect } = getPlacement(board().id, room);
     dock.rotationDeg = rotationDeg;
+    const shape = profileShape(frames.get(board().id), room);
+    const trial = resolveProjectionObjectDock(room, { ...dock, at: center }, shape, aspect);
+    dock.at = center.map((value, i) => 2 * value - trial.at[i]);
     showDockFields();
     render();
   });
@@ -588,7 +615,7 @@ function init({ output, board, active, aligning = () => false, showDrag = true, 
       placement: { ...placement, ...projectionObjectRotation(initialRotation, aspect) },
       rotation: projectionObjectRotation(initialRotation, aspect),
       pointer: pointer(event), lastSent: 0, rotate, aspect, initialRotation,
-      shape: { localCorners: fixedShape.localCorners, localOutline: fixedShape.localOutline },
+      shape: { localCorners: fixedShape.localCorners, localOutline: fixedShape.localOutline, aspect },
       origin: room.meta.projectionObject.space === "board" ? center : unproject(center),
       client: [event.clientX, event.clientY], moved: false };
     drag.initialPointerAngle = pointerAngle(drag.pointer, drag);

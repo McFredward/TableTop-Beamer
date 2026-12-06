@@ -5116,9 +5116,22 @@ const server = createServer(async (req, res) => {
         }
         return;
       }
+      if (action === "review") {
+        const run = calibration.current(id);
+        const output = run?.boardId === liveSessionState.snapshot.selectedBoard &&
+          calibration.review(id, outputCamera.latestFrame());
+        if (!output) sendJson(res, 409, { error: "The calibration measurements are no longer available." });
+        else {
+          cameraAutomation.reset();
+          sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: null });
+          res.writeHead(204).end();
+        }
+        return;
+      }
       if (action === "apply") {
         const run = calibration.current(id);
-        if (!run || !run.step || !calibration.frame(id, run.step.number, outputCamera.latestFrame()) || run.applying) {
+        if (!run?.step || run.applying ||
+            (!run.reviewing && !calibration.frame(id, run.step.number, outputCamera.latestFrame()))) {
           sendJson(res, 409, { error: "The calibration run or its camera measurements are no longer available." });
           return;
         }
@@ -5136,28 +5149,33 @@ const server = createServer(async (req, res) => {
           return;
         }
         run.applying = true;
-        const applied = await editProjectionProfiles(async all => {
-          if (run.boardId !== liveSessionState.snapshot.selectedBoard ||
-              run.gridAt !== (liveSessionState.snapshot.runtime?.lastAlignGridSnapshot?.at ?? null)) return false;
-          const profiles = all[run.boardId] ??= {};
-          const previous = profiles[AUTO_CALIBRATED_PROFILE];
-          profiles[AUTO_CALIBRATED_PROFILE] = { ...grid, objectCalibration };
-          await saveProjectionProfilesRaw(all);
-          const ack = await acceptCommandMutation({ mutationType: "align-grid-snapshot", payload });
-          if (ack.applied) return true;
-          if (previous) profiles[AUTO_CALIBRATED_PROFILE] = previous;
-          else delete profiles[AUTO_CALIBRATED_PROFILE];
-          if (!Object.keys(profiles).length) delete all[run.boardId];
-          await saveProjectionProfilesRaw(all);
-          return false;
-        });
-        if (applied) {
-          await persistBoardProfileToBoardFile(run.boardId, { lastUsedProfileName: AUTO_CALIBRATED_PROFILE })
-            .catch(error => console.warn("[auto-calibration] could not remember profile:", error.message));
-          projectionObjects.activateProfile(run.boardId, AUTO_CALIBRATED_PROFILE, grid, objectCalibration, { applyPlacement: true });
-          if (cameraAutomation.status().enabled) projectionObjects.syncCamera(run.boardId);
-          sendJson(res, 200, { profileId: AUTO_CALIBRATED_PROFILE });
-        } else sendJson(res, 409, { error: "The board or grid changed during calibration. Run it again." });
+        let applied;
+        try {
+          applied = await editProjectionProfiles(async all => {
+            if (run.boardId !== liveSessionState.snapshot.selectedBoard ||
+                run.gridAt !== (liveSessionState.snapshot.runtime?.lastAlignGridSnapshot?.at ?? null)) return false;
+            const profiles = all[run.boardId] ??= {};
+            const previous = profiles[AUTO_CALIBRATED_PROFILE];
+            profiles[AUTO_CALIBRATED_PROFILE] = { ...grid, objectCalibration };
+            await saveProjectionProfilesRaw(all);
+            const ack = await acceptCommandMutation({ mutationType: "align-grid-snapshot", payload });
+            if (ack.applied) return true;
+            if (previous) profiles[AUTO_CALIBRATED_PROFILE] = previous;
+            else delete profiles[AUTO_CALIBRATED_PROFILE];
+            if (!Object.keys(profiles).length) delete all[run.boardId];
+            await saveProjectionProfilesRaw(all);
+            return false;
+          });
+          if (applied) {
+            await persistBoardProfileToBoardFile(run.boardId, { lastUsedProfileName: AUTO_CALIBRATED_PROFILE })
+              .catch(error => console.warn("[auto-calibration] could not remember profile:", error.message));
+            projectionObjects.activateProfile(run.boardId, AUTO_CALIBRATED_PROFILE, grid, objectCalibration, { applyPlacement: true });
+            if (cameraAutomation.status().enabled) projectionObjects.syncCamera(run.boardId);
+            sendJson(res, 200, { profileId: AUTO_CALIBRATED_PROFILE });
+          } else sendJson(res, 409, { error: "The board or grid changed during calibration. Run it again." });
+        } finally {
+          run.applying = false;
+        }
         return;
       }
       if (action === "stop") {
@@ -6218,6 +6236,7 @@ const server = createServer(async (req, res) => {
             ? { ...data, objectCalibration: previous } : data;
         }
         await saveProjectionProfilesRaw(all);
+        projectionObjects.rememberAlignment(boardId, draft);
         return true;
       });
       if (saved) sendJson(res, 200, { ok: true, boardId, name });

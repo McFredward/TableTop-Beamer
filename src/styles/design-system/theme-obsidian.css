@@ -1873,6 +1873,7 @@ body[data-output-role="final-output"] .cluster-pads {
 .pi-output-dialog { width: min(540px, calc(100vw - 24px)); }
 .auto-calibration-dialog { width: min(480px, calc(100vw - 24px)); }
 .auto-calibration-dialog progress { width: 100%; margin: 12px 0; accent-color: var(--c-accent, #32d3a3); }
+.auto-calibration-dialog button[hidden] { display: none; }
 .camera-preview-header,
 .camera-preview-controls {
   display: flex;

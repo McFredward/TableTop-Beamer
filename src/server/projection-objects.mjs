@@ -82,8 +82,10 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     const align = alignEdits.get(boardId);
     const shapes = new Map(profile?.shapes ?? []);
     for (const [roomId, edit] of align ?? []) shapes.set(roomId, edit.shape);
+    const alignmentPlacements = Object.fromEntries([...(align ?? [])].map(([roomId, { pose }]) => [roomId,
+      { center: pose.center, rotationDeg: pose.rotationDeg, aspect: pose.aspect, dockId: null }]));
     return { boardId, centers, boardCenters, boardPlacements, poses, drag, automations, tracked,
-      shapes: Object.fromEntries(shapes), alignmentDirty: Boolean(align?.size),
+      shapes: Object.fromEntries(shapes), alignmentPlacements, alignmentDirty: Boolean(align?.size),
       legacyCalibration: !profile || profile.legacy,
       calibrated: Boolean(surfaceFor(boardId)) };
   }
@@ -127,6 +129,12 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
   }
 
   const update = boardId => publish(frame(boardId));
+
+  function rememberPlacement(boardId, room, pose) {
+    const target = savedBoard(boardId);
+    target.boardPlacements.set(room.id, pose);
+    if (room.meta.projectionObject.space !== "board") target.centers.set(room.id, pose.center);
+  }
 
   function clearDrag() {
     if (!activeDrag) return;
@@ -188,6 +196,16 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     alignmentDraft(boardId) {
       return [...(alignEdits.get(boardId)?.values() ?? [])].map(edit => edit.pose);
     },
+    rememberAlignment(boardId, drafts) {
+      if (!drafts.length) return;
+      const rooms = getRooms(boardId);
+      for (const { roomId, center, rotationDeg, aspect } of drafts) {
+        const room = rooms.find(item => item.id === roomId);
+        if (room?.meta.projectionObject) rememberPlacement(boardId, room, { center, rotationDeg, aspect, dockId: null });
+      }
+      save();
+      update(boardId);
+    },
     discardAlignment(boardId) {
       if (alignEdits.delete(boardId)) update(boardId);
     },
@@ -205,11 +223,9 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
           const room = rooms.find(item => item.id === pose.roomId);
           if (pose.corners) shapes.set(pose.roomId, calibrateProjectionObjectShape(room.polygon, pose, pose.aspect));
           if (applyPlacement) {
-            const target = savedBoard(boardId);
             const shape = shapes.get(pose.roomId);
-            target.boardPlacements.set(pose.roomId, { center: pose.center, dockId: null,
+            rememberPlacement(boardId, room, { center: pose.center, dockId: null,
               ...(shape && { rotationDeg: shape.rotationDeg, aspect: shape.aspect }) });
-            if (room.meta.projectionObject.space !== "board") target.centers.set(pose.roomId, pose.center);
           }
         }
         profiles.set(boardId, { name, surface: legacy ? saved.get(boardId)?.surface : surface, shapes, legacy });
@@ -219,7 +235,20 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
           state.contactDock = undefined;
           state.pending = null;
         }
-        if (applyPlacement && objects.length) save();
+        if (applyPlacement) {
+          const measured = new Set(objects.map(pose => pose.roomId));
+          for (const room of rooms) {
+            const object = room.meta.projectionObject;
+            if (!object?.camera?.artwork || measured.has(room.id)) continue;
+            const target = savedBoard(boardId);
+            target.centers.delete(room.id);
+            target.legacyGeometry?.delete(room.id);
+            const dock = projectionObjectDock(room, object.defaultDock);
+            if (dock) target.boardPlacements.set(room.id, { center: dock.at, dockId: dock.id });
+            else target.boardPlacements.delete(room.id);
+          }
+          save();
+        }
         bindingRevision++;
         update(boardId);
       }
@@ -291,8 +320,9 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         if (!room || !isProjectionObjectPoint(center, room.meta.projectionObject.space)) return;
         const rotation = projectionObjectRotation(rotationDeg, aspect);
         if (rotation.aspect && profiles.get(boardId)?.legacy) shapeFor(boardId, room, rotation.aspect);
-        activeDrag = { boardId, room, owner, rotate: rotate === true,
-          placement: snapProjectionObject(room, center, rotation, rotate !== true) };
+        const shape = alignEdits.get(boardId)?.get(roomId)?.shape ?? profiles.get(boardId)?.shapes.get(roomId);
+        activeDrag = { boardId, room, owner, rotate: rotate === true, shape,
+          placement: snapProjectionObject(room, center, rotation, rotate !== true, shape) };
       } else {
         if (activeDrag?.owner !== owner || activeDrag.room.id !== roomId) return;
         if (phase === "cancel") return clearDrag();
@@ -300,7 +330,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         const { space } = room.meta.projectionObject;
         if (!["move", "end"].includes(phase) || !isProjectionObjectPoint(center, space)) return;
         const rotation = projectionObjectRotation(rotationDeg, aspect);
-        activeDrag.placement = snapProjectionObject(room, center, rotation, !activeDrag.rotate);
+        activeDrag.placement = snapProjectionObject(room, center, rotation, !activeDrag.rotate, activeDrag.shape);
         if (phase === "end") {
           const tracked = tracking.get(roomId);
           if (tracked?.key) {
@@ -309,9 +339,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
           } else {
             tracking.delete(roomId);
           }
-          const target = savedBoard(boardId);
-          target.boardPlacements.set(roomId, activeDrag.placement);
-          if (space !== "board") target.centers.set(roomId, activeDrag.placement.center);
+          rememberPlacement(boardId, room, activeDrag.placement);
           save();
           return clearDrag();
         }

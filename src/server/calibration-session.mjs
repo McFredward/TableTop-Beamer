@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 const MAX_RUN_MS = 120_000;
+const MAX_REVIEW_MS = 300_000;
 
 export function createCalibrationSession() {
   let run;
@@ -11,7 +12,7 @@ export function createCalibrationSession() {
 
   return {
     current,
-    isActive: () => Boolean(run && !run.output.socket.destroyed && performance.now() < run.deadline),
+    isActive: () => Boolean(run && !run.reviewing && !run.output.socket.destroyed && performance.now() < run.deadline),
     start({ boardId, generation, gridAt, output }) {
       if (run && performance.now() < run.deadline) return null;
       run = { id: randomUUID(), deadline: performance.now() + MAX_RUN_MS, boardId, generation, gridAt, output, step: null, size: null };
@@ -21,7 +22,7 @@ export function createCalibrationSession() {
       const session = current(id);
       const validPoint = point => point && Number.isFinite(point.x) && Number.isFinite(point.y) &&
         point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1;
-      if (!session || session.output.socket.destroyed) return null;
+      if (!session || session.reviewing || session.output.socket.destroyed) return null;
       if (paths !== undefined) {
         if (points !== undefined || !Array.isArray(paths) || paths.length === 0 || paths.length > 100 ||
             paths.some(path => !Array.isArray(path) || path.length < 3 || path.some(point => !validPoint(point))) ||
@@ -49,11 +50,19 @@ export function createCalibrationSession() {
         ? { ...frame, headers: { "X-Projector-Width": session.size.width, "X-Projector-Height": session.size.height } }
         : null;
     },
+    review(id, frame) {
+      const session = current(id);
+      if (!session?.step || session.reviewing || session.applying ||
+          !this.frame(id, session.step.number, frame)) return null;
+      session.reviewing = true;
+      session.deadline = performance.now() + MAX_REVIEW_MS;
+      return session.output;
+    },
     stop(id) {
-      if (run?.id !== id) return null;
+      if (!run || run.id !== id || run.applying) return null;
       const ended = run;
       run = null;
-      return ended.output;
+      return ended.reviewing ? null : ended.output;
     },
   };
 }

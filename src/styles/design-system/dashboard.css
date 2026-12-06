@@ -427,14 +427,14 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   stroke-width: 3px;
   paint-order: stroke;
 }
-.projection-dock ellipse {
+.projection-dock :is(ellipse, polygon) {
   fill: rgba(117, 204, 184, .14);
   stroke: #99c5bb;
   stroke-width: 1.5px;
   vector-effect: non-scaling-stroke;
   stroke-dasharray: 4 3;
 }
-.projection-dock.ready ellipse {
+.projection-dock.ready :is(ellipse, polygon) {
   fill: rgba(110, 229, 186, .35);
   stroke: #b6fbe5;
   stroke-width: 2.5px;

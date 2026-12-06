@@ -103,6 +103,9 @@
         <svg id="room-overlay" class="room-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
         <svg id="projection-object-layout" viewBox="0 0 1000 1000" preserveAspectRatio="none" hidden>
           <title>Movable projection objects</title>
+          <defs><clipPath id="projection-dock-board-exterior">
+            <path clip-rule="evenodd" d="M-2000,-2000H3000V3000H-2000Z M0,0H1000V1000H0Z"></path>
+          </clipPath></defs>
           <g class="projection-object-shapes"></g>
           <g class="projection-object-docks"></g>
         </svg>
@@ -1200,8 +1203,8 @@
     <p id="auto-calibration-status" class="camera-preview-status" role="status"></p>
     <progress id="auto-calibration-progress" aria-label="Calibration in progress"></progress>
     <div class="camera-preview-controls">
-      <button id="auto-calibration-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel calibration</button>
-      <form method="dialog" id="auto-calibration-close" hidden><button class="rd-btn rd-btn-primary" type="submit">Close</button></form>
+      <button id="auto-calibration-cancel" class="rd-btn rd-btn-ghost" type="button">Abort</button>
+      <button id="auto-calibration-accept" class="rd-btn rd-btn-primary" type="button" hidden>Accept</button>
     </div>
   </dialog>
   <script type="module" src="/src/app/runtime/ui/camera-preview.js"></script>

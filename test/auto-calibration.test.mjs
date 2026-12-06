@@ -34,6 +34,22 @@ test("a pattern requires a matching projector acknowledgement and fresh frames f
   assert.equal(state.frame(id, step, { sequence: 204, generation: 4 }), false);
 });
 
+test("a verified calibration stops projecting patterns while waiting for accept or abort", () => {
+  const state = createCalibrationSession();
+  const output = { id: "pi", socket: { destroyed: false } };
+  const { id } = state.start({ boardId: "board", generation: 1, output });
+  const { step } = state.pattern(id, []);
+  assert.equal(state.review(id, { sequence: 4, generation: 1 }), null);
+  assert.equal(state.shown(id, step, "pi", 1920, 1080, { sequence: 4, generation: 1 }), true);
+  assert.equal(state.review(id, { sequence: 6, generation: 1 }), output);
+  assert.equal(state.isActive(), false);
+  assert.equal(state.current(id).reviewing, true);
+  assert.equal(state.pattern(id, []), null);
+  assert.equal(state.stop(id), null);
+  assert.equal(state.current(id), null);
+  assert.ok(state.start({ boardId: "board", generation: 1, output }));
+});
+
 test("feedback passes through coarse, intermediate and fine grids", async () => {
   const size = { width: 1920, height: 1080 };
   const board = { at: ({x,y}) => ({ x: 400 + 950*x, y: 210 + 690*y }) };

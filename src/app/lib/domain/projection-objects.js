@@ -234,25 +234,48 @@ export function projectionObjectDock(room, id) {
   return room.meta?.projectionObject?.docks?.find(dock => dock.id === id);
 }
 
-export function snapProjectionObject(room, center, rotation = {}, snap = true) {
+export function resolveProjectionObjectDock(room, dock, shape, aspect = 1) {
+  if (!dock?.alignEdge || !shape?.localCorners) return dock;
+  const { polygon, meta: { projectionObject: { space } } } = room;
+  const { left, right, top, bottom, center } = projectionObjectBounds(polygon);
+  if (left === right || top === bottom) return dock;
+  const authored = polygon.map(point => point.map((value, i) => value - center[i]));
+  const measured = shape.localOutline?.length === polygon.length ? shape.localOutline
+    : polygon.map(([x, y]) => pointInProjectionObjectQuad(shape.localCorners, (x - left) / (right - left), (y - top) / (bottom - top)));
+  const axis = dock.alignEdge === "left" || dock.alignEdge === "right" ? 0 : 1;
+  const tangent = 1 - axis;
+  const extent = dock.alignEdge === "top" || dock.alignEdge === "left" ? Math.min : Math.max;
+  const boundary = extent(...authored.map(point => point[axis]));
+  const edge = authored.flatMap((point, i) => Math.abs(point[axis] - boundary) < 1e-6 ? [i] : []);
+  const offset = [0, 0];
+  // Keep the entire calibrated contour on its side of the authored contact plane.
+  offset[axis] = boundary - extent(...measured.map(point => point[axis]));
+  offset[tangent] = edge.reduce((sum, i) => sum + authored[i][tangent] - measured[i][tangent], 0) / edge.length;
+  const at = rotationOf(dock.rotationDeg ?? 0, shape.aspect ?? aspect)(offset).map((value, i) => value + dock.at[i]);
+  return isProjectionObjectPoint(at, space) ? { ...dock, at } : dock;
+}
+
+export function snapProjectionObject(room, center, rotation = {}, snap = true, shape) {
   const { space, docks = [], snapEnabled } = room.meta.projectionObject;
   let position = clampProjectionObjectCenter(room.polygon, center, space);
   if (!snap || snapEnabled === false) return { center: position, dockId: null, ...rotation };
-  let dockId = null;
+  let closest;
   let distance = 1;
-  for (const dock of docks) {
+  for (const authored of docks) {
+    const dock = resolveProjectionObjectDock(room, authored, shape, rotation.aspect);
     const candidate = Math.hypot((position[0] - dock.at[0]) / dock.radius[0], (position[1] - dock.at[1]) / dock.radius[1]);
     if (candidate < distance) {
       distance = candidate;
-      dockId = dock.id;
+      closest = dock;
     }
   }
-  if (dockId) {
-    const dock = projectionObjectDock(room, dockId);
-    position = clampProjectionObjectCenter(room.polygon, dock.at, space);
-    if (rotation.aspect || dock.rotationDeg) rotation = projectionObjectRotation(dock.rotationDeg ?? 0, rotation.aspect ?? 1);
+  if (closest) {
+    position = clampProjectionObjectCenter(room.polygon, closest.at, space);
+    if (rotation.aspect || closest.rotationDeg || shape?.aspect) {
+      rotation = projectionObjectRotation(closest.rotationDeg ?? 0, shape?.aspect ?? rotation.aspect ?? 1);
+    }
   }
-  return { center: position, dockId, ...rotation };
+  return { center: position, dockId: closest?.id ?? null, ...rotation };
 }
 
 // Manually placed, projector-space objects and camera poses need an inverse

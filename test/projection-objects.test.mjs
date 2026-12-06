@@ -6,7 +6,8 @@ import { setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import { createProjectionObjects } from "../src/server/projection-objects.mjs";
 import { alignProjectionObjectToDock, boardPointAtProjection, cameraPointOnProjector, normalizeProjectionObject,
-  placeProjectionObjectPose, projectionObjectBounds, projectionObjectCorners } from "../src/app/lib/domain/projection-objects.js";
+  placeProjectionObjectPose, projectionObjectBounds, projectionObjectCorners,
+  resolveProjectionObjectDock } from "../src/app/lib/domain/projection-objects.js";
 
 const surface = [
   [[0.10, 0.10, 0, 0], [0.90, 0.10, 1, 0], [0.90, 0.90, 1, 1]],
@@ -140,8 +141,77 @@ test("dashboard coordinates invert an angled projector mapping beyond the board"
   assert.ok(recovered.every((value, i) => Math.abs(value - actual[i]) < 1e-6));
 });
 
+test("the calibrated outline meets the dock edge on preview and drop as profiles change", async t => {
+  const { args, file, published } = await setup(t);
+  const dock = { id: "lower", at: [0.51, 1.07], radius: [0.04, 0.02], alignEdge: "top" };
+  const tile = {
+    id: "platform",
+    polygon: [[0.10, 1], [0.24, 1], [0.24, 1.14], [0.10, 1.14]],
+    meta: { projectionObject: { space: "board", docks: [dock] } },
+  };
+  const objects = createProjectionObjects({ ...args, getRooms: () => [tile] });
+  const boardId = "fixture";
+  const center = [0.51, 1.19];
+  const aspect = 1.5;
+  for (const [name, top] of [["wide", 1.09], ["narrow", 1.11]]) {
+    const corners = [[0.455, top], [0.595, top], [0.595, 1.27], [0.455, 1.27]];
+    const outline = [[0.46, top + 0.005], [0.59, top + 0.01], [0.595, 1.27], [0.455, 1.27]];
+    const object = { roomId: tile.id, center, corners, outline, aspect, rotationDeg: 0 };
+    objects.activateProfile(boardId, name, null, { objects: [object] });
+    const shape = objects.frame(boardId).shapes[tile.id];
+    const resolved = resolveProjectionObjectDock(tile, dock, shape);
+    assert.ok(Math.abs(resolved.at[0] - 0.495) < 1e-8);
+    assert.ok(Math.abs(resolved.at[1] - (1 + center[1] - top - 0.005)) < 1e-8);
+    const event = { boardId, roomId: tile.id, center: resolved.at, rotationDeg: 16, aspect };
+    objects.drag("owner", boardId, { ...event, phase: "start" });
+    const preview = published.at(-1).drag;
+    assert.deepEqual(preview.center, resolved.at);
+    assert.equal(preview.dockId, dock.id);
+    const pose = { ...shape, ...preview };
+    const bounds = projectionObjectBounds(placeProjectionObjectPose(tile.polygon, pose, "board"));
+    assert.ok(Math.abs(bounds.top - 1) < 1e-8, JSON.stringify(bounds));
+    objects.drag("owner", boardId, { ...event, phase: "end" });
+    const placement = published.at(-1).boardPlacements[tile.id];
+    assert.deepEqual(placement.center, preview.center);
+    await persisted(file, data => data.fixture.boardPlacements[tile.id].center[1] === placement.center[1]);
+  }
+});
+
+test("dock correction follows the configured edge and angle for any movable object", () => {
+  const tile = { ...room, meta: { projectionObject: { space: "board" } } };
+  const dock = { at: [0.6, 0.6], alignEdge: "left", rotationDeg: 90 };
+  const shape = { aspect: 1.5, localCorners: [[-0.09, -0.05], [0.07, -0.05], [0.07, 0.05], [-0.09, 0.05]] };
+  const resolved = resolveProjectionObjectDock(tile, dock, shape);
+  const bounds = projectionObjectBounds(placeProjectionObjectPose(tile.polygon,
+    { ...shape, center: resolved.at, rotationDeg: resolved.rotationDeg }, "board"));
+  assert.ok(Math.abs(resolved.at[0] - dock.at[0]) < 1e-8);
+  assert.ok(Math.abs(bounds.top - 0.525) < 1e-8);
+});
+
+test("auto calibration keeps a board and restores the default of an unobserved artwork object", async t => {
+  const { args, file } = await setup(t);
+  const dock = { id: "default", at: [0.17, 1.07] };
+  const lift = { ...room, meta: { projectionObject: { space: "board", camera: { artwork: true },
+    defaultDock: dock.id, docks: [dock] } } };
+  const other = { ...lift, id: "other" };
+  const getRooms = () => [lift, other];
+  const objects = createProjectionObjects({ ...args, getRooms });
+  const center = [0.8, 1.15], aspect = 1.5, rotationDeg = 0;
+  const corners = [[0.75, 1.1], [0.85, 1.1], [0.85, 1.2], [0.75, 1.2]];
+  const measured = roomId => ({ roomId, center, corners, aspect, rotationDeg });
+  objects.activateProfile("fixture", "previous", null, { surface, objects: [measured(lift.id)] }, { applyPlacement: true });
+  assert.deepEqual(objects.frame("fixture").boardPlacements[lift.id].center, center);
+  objects.activateProfile("fixture", "autocalibrated", null, { surface, objects: [measured(other.id)] }, { applyPlacement: true });
+  const frame = objects.frame("fixture");
+  assert.equal(frame.calibrated, true);
+  assert.equal(frame.shapes[lift.id], undefined);
+  assert.deepEqual(frame.boardPlacements[lift.id], { dockId: dock.id, center: dock.at });
+  assert.deepEqual(frame.boardPlacements[other.id].center, center);
+  await persisted(file, data => data.fixture.boardPlacements[lift.id].dockId === dock.id);
+});
+
 test("a manual window edits one object's contour independently and reloads with its profile", async t => {
-  const { args, published } = await setup(t);
+  const { args, file, published } = await setup(t);
   const tile = { ...room, meta: { projectionObject: { space: "board" } } };
   const objects = createProjectionObjects({ ...args, getRooms: () => [tile] });
   const boardId = "fixture";
@@ -153,18 +223,21 @@ test("a manual window edits one object's contour independently and reloads with 
   assert.equal(objects.editAlignment(boardId, { ...edit, outline: [outline[0], outline[2], outline[1], outline[3]] }), false);
   assert.equal(objects.editAlignment(boardId, edit), true);
   assert.equal(published.at(-1).alignmentDirty, true);
+  assert.deepEqual(published.at(-1).alignmentPlacements[tile.id], { center, rotationDeg, aspect, dockId: null });
   const draft = objects.alignmentDraft(boardId);
   assert.deepEqual(draft, [edit]);
   objects.discardAlignment(boardId);
   assert.deepEqual(objects.alignmentDraft(boardId), []);
   assert.equal(published.at(-1).shapes[tile.id], undefined);
   const saved = objects.profileCalibration(boardId, { surface, objects: draft });
+  objects.rememberAlignment(boardId, draft);
   objects.activateProfile(boardId, "edited", null, saved);
   const fixed = objects.frame(boardId).shapes[tile.id];
   assert.equal(objects.frame(boardId).alignmentDirty, false);
   const restored = placeProjectionObjectPose(tile.polygon, { ...fixed, center, rotationDeg }, "board");
   assert.ok(restored.every(([x, y], i) => Math.hypot(x - outline[i][0], y - outline[i][1]) < 1e-8));
   assert.ok(objects.frame(boardId).calibrated);
+  await persisted(file, data => data.fixture.boardPlacements[tile.id].center[0] === center[0]);
 });
 
 test("the rotation of an outside dock is applied on preview, drop and export", async t => {
