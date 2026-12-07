@@ -313,6 +313,8 @@
     reusable.addEventListener("ended", onEnded);
     reusable.pause();
     reusable.currentTime = 0;
+    reusable.playbackRate = animation.soundPlaybackRate ?? 1;
+    reusable.preservesPitch = reusable.playbackRate === 1;
     const soundVolume = ctx.clampRoomSoundVolume(animation.soundVolume ?? 1);
     reusable.volume = state.audio.volume * soundVolume;
     activeAnimationAudioById.set(animation.id, {

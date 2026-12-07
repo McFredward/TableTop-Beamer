@@ -42,6 +42,7 @@
     startDelayMs = 0,
     soundAssetRef = "",
     soundLoop = true,
+    soundPlaybackRate = 1,
     rotationDeg = 0,
     stretchToPolygon = true,
     widthScale = 1,
@@ -128,6 +129,7 @@
       // the sole source of audio post-Phase-29.
       soundAssetRef: String(soundAssetRef || "").trim() || undefined,
       soundLoop: soundLoop !== false,
+      ...(soundPlaybackRate !== 1 && { soundPlaybackRate }),
       rotationDeg: Number(rotationDeg) || 0,
       stretchToPolygon: stretchToPolygon !== false,
       widthScale: Number(widthScale) || 1,

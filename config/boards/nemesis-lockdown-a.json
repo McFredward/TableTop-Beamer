@@ -10617,10 +10617,10 @@
               "facility-generator-online"
             ],
             "powerLossSound": "/resources/sounds/lockdown-power-drop.mp3",
-            "powerLossVolume": 0.26,
+            "powerLossVolume": 0.105,
             "audioLeadMs": 370,
             "audioOffsetMs": -40,
-            "powerLossMinSpacingMs": 1950
+            "powerLossMinSpacingMs": 3300
           }
         },
         {
@@ -10969,9 +10969,9 @@
               "facility-generator-online"
             ],
             "powerLossSound": "/resources/sounds/lockdown-power-drop.mp3",
-            "powerLossVolume": 0.22,
+            "powerLossVolume": 0.078,
             "staggerPowerByRoom": true,
-            "powerLossMinSpacingMs": 1950
+            "powerLossMinSpacingMs": 3300
           }
         }
       ],
@@ -11387,8 +11387,9 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "soundLoop": false,
-          "soundVolume": 0.45,
-          "clusterSoundMode": "once"
+          "soundVolume": 0.34,
+          "clusterSoundMode": "once",
+          "soundRateVariation": 0.09
         },
         {
           "id": "alert-room-consoles",
@@ -11633,7 +11634,7 @@
           "fadeEnabled": true,
           "fadeDurationMs": 1850,
           "shutdownSoundAssetRef": "/resources/sounds/lockdown-power-drop.mp3",
-          "soundVolume": 0.26,
+          "soundVolume": 0.14,
           "soundLoop": false,
           "clusterStartWindowMs": 3650,
           "clusterShutdownWindowMs": 3650,
@@ -11641,7 +11642,8 @@
           "powerWarmupMaxMs": 2130,
           "clusterSoundMode": "once",
           "clusterSoundAssetRef": "/resources/sounds/lockdown-cluster-power-engage.mp3",
-          "clusterShutdownSoundAssetRef": "/resources/sounds/lockdown-cluster-power-drop.mp3"
+          "clusterShutdownSoundAssetRef": "/resources/sounds/lockdown-cluster-power-drop.mp3",
+          "soundRateVariation": 0.12
         },
         {
           "id": "facility-generator-online",
@@ -11655,15 +11657,16 @@
           "soundAssetRef": "/resources/sounds/lockdown-generator-start.mp3",
           "soundLoop": false,
           "shutdownSoundAssetRef": "/resources/sounds/lockdown-generator-stop.mp3",
-          "soundVolume": 0.38,
+          "soundVolume": 0.29,
           "fadeEnabled": true,
           "fadeDurationMs": 2950,
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "replacesAnimationId": "facility-generator-standby",
           "backgroundSoundAssetRef": "/resources/sounds/ambience/lockdown-generator-idle.ogg",
-          "backgroundSoundVolume": 0.055,
-          "clusterSoundMode": "once"
+          "backgroundSoundVolume": 0.041,
+          "clusterSoundMode": "once",
+          "soundRateVariation": 0.07
         },
         {
           "id": "facility-generator-standby",

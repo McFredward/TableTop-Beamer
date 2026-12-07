@@ -140,6 +140,10 @@
       soundCard.append(buildSoundPickerRow(sel.scope, def, boardId, {
         key: "shutdownSoundAssetRef", title: "Sound when switched off",
       }));
+      soundCard.append(buildSliderRow(sel.scope, { soundRateVariation: 0, ...def }, boardId, {
+        key: "soundRateVariation", label: "One-shot pitch variation", min: 0, max: .20, step: .01,
+        format: value => `±${Math.round(value * 100)}%`,
+      }));
       const clusterAudio = document.createElement("details");
       const heading = document.createElement("summary");
       heading.textContent = "Cluster sound";

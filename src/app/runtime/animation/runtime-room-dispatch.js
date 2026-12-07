@@ -101,6 +101,8 @@
         // the dispatched animation entry.
         soundAssetRef: selectedDefinition.soundAssetRef ?? "none",
         soundLoop: selectedDefinition.soundLoop !== false,
+        soundPlaybackRate: selectedDefinition.soundLoop === false
+          ? window.TT_BEAMER_EFFECT_SEQUENCE?.varySoundPlaybackRate?.(selectedDefinition.soundRateVariation) ?? 1 : 1,
         rotationDeg: state.roomDraft.rotationDeg ?? 0,
         stretchToPolygon: state.roomDraft.stretchToPolygon !== false,
         widthScale: state.roomDraft.widthScale ?? 1,
@@ -463,6 +465,7 @@
                     opacity: draftPayload.opacity,
                     playbackSpeed: draftPayload.speed,
                     soundVolume: draftPayload.soundVolume,
+                    soundPlaybackRate: draftPayload.soundPlaybackRate,
                     colorHex: draftPayload.colorHex,
                     // Phase 50 (2026-05-25) — pass transform fields through
                     // so the running animation carries the operator's edits.
@@ -613,6 +616,7 @@
           opacity: draftPayload.opacity,
           playbackSpeed: draftPayload.speed,
           soundVolume: draftPayload.soundVolume,
+          soundPlaybackRate: draftPayload.soundPlaybackRate,
           colorHex: draftPayload.colorHex,
           // Phase 50 (2026-05-25): see comment at the cluster-member
           // call site above — same factory-default-mask bug.
@@ -674,6 +678,7 @@
             opacity: draftPayload.opacity,
             playbackSpeed: draftPayload.speed,
             soundVolume: draftPayload.soundVolume,
+            soundPlaybackRate: draftPayload.soundPlaybackRate,
             colorHex: draftPayload.colorHex,
             rotationDeg: draftPayload.rotationDeg,
             stretchToPolygon: draftPayload.stretchToPolygon,
@@ -824,6 +829,7 @@
                   opacity: draftPayload.opacity,
                   playbackSpeed: draftPayload.speed,
                   soundVolume: draftPayload.soundVolume,
+                  soundPlaybackRate: draftPayload.soundPlaybackRate,
                   colorHex: draftPayload.colorHex,
                   rotationDeg: draftPayload.rotationDeg,
                   stretchToPolygon: draftPayload.stretchToPolygon,
@@ -969,6 +975,8 @@
         animationName: draftPayload.animationName,
         roomAssetType: draftPayload.roomAssetType,
         roomAssetRef: draftPayload.roomAssetRef,
+        soundAssetRef: draftPayload.soundAssetRef,
+        soundLoop: draftPayload.soundLoop,
         scope: "room",
         roomId,
         intensity: draftPayload.intensity,
@@ -976,6 +984,7 @@
         opacity: draftPayload.opacity,
         playbackSpeed: draftPayload.speed,
         soundVolume: draftPayload.soundVolume,
+        soundPlaybackRate: draftPayload.soundPlaybackRate,
         colorHex: draftPayload.colorHex,
         rotationDeg: draftPayload.rotationDeg,
         stretchToPolygon: draftPayload.stretchToPolygon,
@@ -1038,6 +1047,7 @@
           opacity: draftPayload.opacity,
           playbackSpeed: draftPayload.speed,
           soundVolume: draftPayload.soundVolume,
+          soundPlaybackRate: draftPayload.soundPlaybackRate,
           colorHex: draftPayload.colorHex,
           rotationDeg: draftPayload.rotationDeg,
           stretchToPolygon: draftPayload.stretchToPolygon,

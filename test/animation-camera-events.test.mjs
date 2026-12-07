@@ -8,6 +8,7 @@ import {
   makeEffectSequence, makeJumpAbortTransition,
   outsideBoost, powerFadeEnd, powerLevel,
   presentationFor, presentationPowerLevel, retainsAnimation, roomOutageLevel, sequenceAudio, shipAfterSparks, shipFireStart,
+  varySoundPlaybackRate,
 } from "../src/app/lib/domain/effect-sequence.js";
 
 const zone = (id, x) => ({ id, polygon: [
@@ -777,6 +778,14 @@ test("dense outages leave a minimum gap between electrical shutdown sounds", () 
     assert.ok(cues.length > 1 && cues.length < lights.length);
     assert.ok(cues.slice(1).every((cue, i) => cue.soundStartAtEpochMs - cues[i].soundStartAtEpochMs >= 1550));
   }
+});
+
+test("one-shot pitch variation stays within its configured range", () => {
+  assert.equal(varySoundPlaybackRate(undefined, () => 0), 1);
+  assert.equal(varySoundPlaybackRate(.12, () => 0), .88);
+  assert.equal(varySoundPlaybackRate(.12, () => .5), 1);
+  assert.equal(varySoundPlaybackRate(.12, () => 1), 1.12);
+  assert.equal(varySoundPlaybackRate(.9, () => 1), 1.2);
 });
 
 test("afterburn sparks keep appearing at irregular times on OG and Lockdown", () => {

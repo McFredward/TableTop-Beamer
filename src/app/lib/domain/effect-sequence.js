@@ -19,6 +19,11 @@ const smooth01 = value => {
 const numeric = (value, min, max, fallback) => Number.isFinite(value)
   ? Math.max(min, Math.min(max, value)) : fallback;
 
+export function varySoundPlaybackRate(variation, random = Math.random) {
+  const amount = numeric(variation, 0, .20, 0);
+  return amount > 0 ? 1 + (random() * 2 - 1) * amount : 1;
+}
+
 const detonationStyles = [
   { id: "shockwave", name: "Pressure wave" },
   { id: "rupture", name: "Hull rupture", soundKey: "ruptureSound" },
@@ -636,5 +641,5 @@ export function audioStopTransition(animation, release, now) {
 if (typeof window !== "undefined") window.TT_BEAMER_EFFECT_SEQUENCE = {
   makeEffectSequence, presentationFor, powerLevel, powerFadeEnd, retainsAnimation, cruisePulses, outsideBoost,
   detonationStyles, hyperspaceLightLevel, shipFireStart, jumpAbortFrame, jumpVisualFade, presentationPowerLevel,
-  shipAfterSparks, roomOutageLevel,
+  shipAfterSparks, roomOutageLevel, varySoundPlaybackRate,
 };

@@ -1867,22 +1867,46 @@
   }
 
   function drawEmberSpray(c, progress, radius, strength, count, seed, fan, color, size) {
-    c.fillStyle = color;
-    c.globalAlpha = saturate(strength);
-    c.beginPath();
+    const glow = new Path2D();
+    const trails = new Path2D();
+    const cores = new Path2D();
     for (let i = 0; i < count; i++) {
       const grain = seed + i * 87.37;
       const age = (progress - .15 * heatHash01(grain)) / (.27 + .73 * heatHash01(grain + 21));
       if (age <= 0 || age >= 1) continue;
       const angle = (heatHash01(grain + 1) - .5) * fan * 2 * Math.PI;
-      const travel = radius * (.26 + .85 * heatHash01(grain + 2)) * (1 - (1 - age) ** 2);
-      const x = Math.cos(angle) * travel;
-      const y = Math.sin(angle) * travel + radius * age ** 2 * .18;
-      const ember = size * (.55 + .8 * heatHash01(grain + 3)) * (1 - age * .78);
-      c.moveTo(x + ember, y);
-      c.arc(x, y, ember, 0, 2 * Math.PI);
+      const speed = radius * (.26 + .85 * heatHash01(grain + 2));
+      const travel = age * (2 - age);
+      const earlier = Math.max(0, age - (.045 + .23 * heatHash01(grain + 4)) * (1 - age * .68));
+      const tailTravel = earlier * (2 - earlier);
+      const dx = Math.cos(angle) * speed;
+      const dy = Math.sin(angle) * speed;
+      const gravity = radius * (.12 + .16 * heatHash01(grain + 6));
+      const x = dx * travel;
+      const y = dy * travel + gravity * age ** 2;
+      const tailX = dx * tailTravel;
+      const tailY = dy * tailTravel + gravity * earlier ** 2;
+      const length = Math.hypot(x - tailX, y - tailY) || 1;
+      const width = size * (.52 + .65 * heatHash01(grain + 3)) * (1 - age * .84);
+      const nx = (tailY - y) / length * width;
+      const ny = (x - tailX) / length * width;
+      glow.moveTo(tailX, tailY);
+      glow.quadraticCurveTo(x + nx * 2.8, y + ny * 2.8, x, y);
+      glow.quadraticCurveTo(x - nx * 2.8, y - ny * 2.8, tailX, tailY);
+      trails.moveTo(tailX, tailY);
+      trails.quadraticCurveTo(x + nx, y + ny, x, y);
+      trails.quadraticCurveTo(x - nx, y - ny, tailX, tailY);
+      const core = width * .56;
+      cores.moveTo(x + core, y);
+      cores.arc(x, y, core, 0, 2 * Math.PI);
     }
-    c.fill();
+    c.fillStyle = color;
+    c.globalAlpha = saturate(strength * .31);
+    c.fill(glow);
+    c.globalAlpha = saturate(strength * .93);
+    c.fill(trails);
+    c.fillStyle = "#fff8eb";
+    c.fill(cores);
   }
 
   function drawDetonation(c, cue, elapsed, diameter, alpha, density, profile) {
@@ -1921,7 +1945,7 @@
     }
 
     drawEmberSpray(c, progress, radius * 1.32, strength * (1 - progress),
-      Math.round(profile.sparks * density), seed, profile.fan, profile.debris, diameter * .0032);
+      Math.round(profile.sparks * density), seed, profile.fan, profile.debris, Math.max(.75, diameter * .00185));
     c.restore();
   }
 
@@ -1944,9 +1968,9 @@
         const strength = brightness * intensity * (1 - progress);
         drawBlastBloom(c, 0, 0, length * .22, blastProfiles.shockwave, strength * Math.exp(-progress * 16));
         drawEmberSpray(c, progress, length, strength, Math.round(14 * density),
-          seed, .30, "#ffcb81", Math.max(1.4, length * .049));
+          seed, .30, "#ffba69", Math.max(.65, length * .026));
         drawEmberSpray(c, progress, length * .77, strength, Math.round(6 * density),
-          seed + 500, .22, "#fff3d5", Math.max(1.1, length * .031));
+          seed + 500, .22, "#ffdfad", Math.max(.55, length * .019));
       }
       c.restore();
     }

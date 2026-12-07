@@ -6,7 +6,8 @@ import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } f
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
 import { animationEventKey, animationGateOpen, cameraAnimationEvents, eventConditionClasses,
   isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
-import { capturePowerLights, effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition } from "./src/app/lib/domain/effect-sequence.js";
+import { capturePowerLights, effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition,
+  varySoundPlaybackRate } from "./src/app/lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
 import { boardShipAmbience, hasAlienAmbienceSounds, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
 import playAreaLayout from "./src/app/lib/domain/play-area-layout.cjs";
@@ -1030,6 +1031,7 @@ function queueRoomShutdownSound(runtime, animation, at = Date.now()) {
   runtime.roomSounds = [...sounds.slice(-127), {
     id: `${animation.id}:shutdown:${at}`, boardId: animation.boardId, soundAssetRef,
     soundLoop: false, soundVolume: animation.soundVolume ?? 1, startedAtEpochMs: at, soundStartAtEpochMs: at,
+    soundPlaybackRate: varySoundPlaybackRate(definition?.soundRateVariation),
   }];
 }
 
@@ -1078,6 +1080,9 @@ function applyRoomMutationPatch(mutationType, payload) {
     const existingIndex = runningAnimations.findIndex((entry) => entry?.id === payload.animation.id);
     if (existingIndex === -1) {
       const animation = cloneJson(payload.animation);
+      if (animation.cameraTriggerOwner && animation.soundLoop === false && animation.soundRateVariation > 0) {
+        animation.soundPlaybackRate = varySoundPlaybackRate(animation.soundRateVariation);
+      }
       if (animation.scope === "room" && animation.parentClusterRunId) {
         const cluster = runningAnimations.find(entry => entry.id === animation.parentClusterRunId);
         if (cluster?.fadeOutStartedAtEpochMs > 0 && isPlainObject(cluster.memberShutdownDelays)) {

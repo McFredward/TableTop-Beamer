@@ -695,6 +695,9 @@
       // Per-definition sound selector. Default = none.
       soundAssetRef: normalizeSoundAssetRef(definition?.soundAssetRef),
       ...(definition?.shutdownSoundAssetRef && { shutdownSoundAssetRef: normalizeSoundAssetRef(definition.shutdownSoundAssetRef) }),
+      ...(Number(definition?.soundRateVariation) > 0 && {
+        soundRateVariation: clamp(definition.soundRateVariation, 0, .20, 0),
+      }),
       ...(definition?.clusterSoundAssetRef && { clusterSoundAssetRef: normalizeSoundAssetRef(definition.clusterSoundAssetRef) }),
       ...(definition?.clusterShutdownSoundAssetRef && {
         clusterShutdownSoundAssetRef: normalizeSoundAssetRef(definition.clusterShutdownSoundAssetRef),
