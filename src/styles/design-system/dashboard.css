@@ -491,3 +491,26 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   width: 100%;
   height: 100%;
 }
+
+.app-update-dialog {
+  width: min(94vw, 29rem);
+}
+
+.app-update-dialog progress {
+  display: block;
+  width: 100%;
+  margin: 0.75rem 0 1rem;
+  accent-color: var(--c-accent, #32d3a3);
+}
+
+.app-update-dialog [hidden] {
+  display: none;
+}
+
+.app-update-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}

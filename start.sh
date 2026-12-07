@@ -35,9 +35,11 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 cd "$SCRIPT_DIR"
 
 DRY_RUN=0
+AFTER_UPDATE=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run|-n) DRY_RUN=1 ;;
+    --after-update) AFTER_UPDATE=1 ;;
     --help|-h)
       sed -nE '/^# Usage:/,/^$/ s/^# ?//p' "$0"
       exit 0
@@ -298,6 +300,7 @@ echo "[start]    Starting Node server (port ${PORT}) …"
   unset DISPLAY
   export PORT
   export TT_BEAMER_VISION_AUTOSTART="${TT_BEAMER_VISION_AUTOSTART:-1}"
+  export TT_BEAMER_UPDATE_LAUNCHER=1
   cd "$SCRIPT_DIR"
   exec "${NODE_PORTABLE_BIN}/node" server.mjs >> "$LOG_FILE" 2>&1
 ) &
@@ -347,7 +350,9 @@ fi
 # -----------------------------------------------------------------------------
 echo "[start] (6/6) Opening dashboard …"
 
-if command -v xdg-open >/dev/null 2>&1; then
+if [ "$AFTER_UPDATE" = "1" ]; then
+  echo "[start]    The open dashboard will reconnect."
+elif command -v xdg-open >/dev/null 2>&1; then
   (xdg-open "$DASHBOARD_URL_LOCAL" >/dev/null 2>&1 || true) &
 elif command -v gnome-open >/dev/null 2>&1; then
   (gnome-open "$DASHBOARD_URL_LOCAL" >/dev/null 2>&1 || true) &
@@ -376,6 +381,16 @@ TAIL_PID=$!
 # Wait on the server PID; when it exits (or Ctrl+C triggers the trap), we
 # tear everything down via stop_children.
 SERVER_PID=$(cat "$PID_FILE")
-wait "$SERVER_PID" 2>/dev/null || true
+server_status=0
+wait "$SERVER_PID" 2>/dev/null || server_status=$?
 
 kill "$TAIL_PID" 2>/dev/null || true
+
+if [ "$server_status" = "75" ]; then
+  stop_children
+  if ! "${NODE_PORTABLE_BIN}/node" "$SCRIPT_DIR/scripts/apply-update.mjs"; then
+    echo "[start]    Update failed. Restarting TT-Beamer."
+  fi
+  export PORT
+  exec bash "$SCRIPT_DIR/start.sh" --after-update
+fi

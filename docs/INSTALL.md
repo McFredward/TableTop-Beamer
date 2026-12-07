@@ -37,6 +37,18 @@ When you run `start.sh` or `start.bat`, the script:
 
 Press **Ctrl+C** in the terminal/console window to stop the server cleanly.
 
+### Release updates
+
+TT-Beamer checks GitHub for a newer stable release at startup. When an update
+is available, open the dashboard on the server computer and choose **Update
+and restart** or **Later**. The dashboard shows the download progress and
+reconnects after the launcher restarts the server. Offline startup works
+as usual.
+
+Automatic installation supports unpacked releases and Git checkouts that can
+fast-forward to the release tag. The updater keeps local board edits and uploaded media.
+Release tags such as `v2.1.0` must match the version in `package.json`.
+
 ### Board camera for Nemesis A and B
 
 The launcher downloads and checks the published EdgeCrafter model and prepares

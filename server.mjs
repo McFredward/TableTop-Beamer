@@ -16,7 +16,9 @@ import { createCameraPairing, readPairedCameraAddress } from "./src/server/camer
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
 import { createCalibrationSession } from "./src/server/calibration-session.mjs";
 import { createProjectionObjects } from "./src/server/projection-objects.mjs";
+import { createReleaseUpdater, isLocalUpdateRequest, UPDATE_EXIT_CODE } from "./src/server/release-update.mjs";
 import { normalizeProjectionObject } from "./src/app/lib/domain/projection-objects.js";
+import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
 import { isIPv4 } from "node:net";
@@ -65,6 +67,10 @@ let signalingState = null;
 const HOST = process.env.HOST ?? "0.0.0.0";
 const PORT = Number(process.env.PORT ?? 4173);
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const releaseUpdater = createReleaseUpdater({ root: ROOT_DIR, currentVersion: appInfo.version,
+  managed: process.env.TT_BEAMER_UPDATE_LAUNCHER === "1",
+  restart: () => void shutdownServer(UPDATE_EXIT_CODE),
+});
 const OUTPUT_RECEIVER_DIR = "src/app/runtime/output-receiver";
 const outputRevisionHash = createHash("sha256");
 for (const file of [
@@ -4958,6 +4964,19 @@ const server = createServer(async (req, res) => {
   try {
     const routePath = normalizeRoutePath(req.url || "/");
 
+    if (routePath === "/api/update") {
+      res.setHeader("Cache-Control", "no-store");
+      const local = isLocalUpdateRequest(req);
+      if (req.method === "GET") return sendJson(res, 200, releaseUpdater.status(local));
+      if (req.method === "POST") {
+        if (!local || req.headers.origin !== `http://${req.headers.host}` || req.headers["x-ttb-update"] !== "install") {
+          return sendJson(res, 403, { error: "Install updates from the dashboard on the TT-Beamer server." });
+        }
+        if (!releaseUpdater.start()) return sendJson(res, 409, { error: "No update is ready to download." });
+        return sendJson(res, 202, releaseUpdater.status(local));
+      }
+    }
+
     // Phase 32 D-B5: producer-readiness gate endpoint.
     // Pi receiver polls this before opening a WebRTC session to avoid the
     // cold-boot race where consume() is attempted before the SSR tab's
@@ -6815,31 +6834,22 @@ attachLiveWebSocket(server);
       process.exit(1);
     }
   })();
-  process.on("SIGINT", async () => {
-    await cameraReceiver.stop();
-    console.log("[server] SIGINT — shutting down SSR render host…");
-    // Phase 31 Plan 04 (D-X7): flush pending debounced active-animations
-    // write BEFORE tearing down the SSR host so we never lose state.
-    try { await flushRunningAnimations(); } catch (err) { console.error(err); }
-    // h41: flush the active-grid pending write so the operator's
-    // last calibration survives an immediate shutdown.
-    try { await flushActiveGrid(); } catch (err) { console.error(err); }
-    try { await shutdownSsrRenderHost(); } catch (err) { console.error(err); }
-    try { await shutdownMediasoupRouter(); } catch (err) { console.error(err); }
-    process.exit(0);
-  });
-  process.on("SIGTERM", async () => {
-    await cameraReceiver.stop();
-    console.log("[server] SIGTERM — shutting down SSR render host…");
-    try { await flushRunningAnimations(); } catch (err) { console.error(err); }
-    // h41: flush the active-grid pending write so the operator's
-    // last calibration survives an immediate shutdown.
-    try { await flushActiveGrid(); } catch (err) { console.error(err); }
-    try { await shutdownSsrRenderHost(); } catch (err) { console.error(err); }
-    try { await shutdownMediasoupRouter(); } catch (err) { console.error(err); }
-    process.exit(0);
-  });
 }
+
+let shuttingDown = false;
+async function shutdownServer(exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log("[server] Shutting down SSR render host…");
+  try { await cameraReceiver.stop(); } catch (err) { console.error(err); }
+  try { await flushRunningAnimations(); } catch (err) { console.error(err); }
+  try { await flushActiveGrid(); } catch (err) { console.error(err); }
+  try { await shutdownSsrRenderHost(); } catch (err) { console.error(err); }
+  try { await shutdownMediasoupRouter(); } catch (err) { console.error(err); }
+  process.exit(exitCode);
+}
+process.on("SIGINT", () => void shutdownServer());
+process.on("SIGTERM", () => void shutdownServer());
 
 function readConfiguredBoard(boardId) {
   try {
@@ -6988,6 +6998,7 @@ server.on("close", () => {
   void cameraReceiver.stop();
 });
 server.listen(PORT, HOST, () => {
+  void releaseUpdater.check();
   if (!outputCamera.enabled) cameraReceiver.start();
   managedVision.start(server.address().port, {
     hasCamera: () => Boolean(cameraInput().latestFrame()),

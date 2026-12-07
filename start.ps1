@@ -19,7 +19,8 @@
 
 [CmdletBinding()]
 param(
-  [switch]$DryRun
+  [switch]$DryRun,
+  [switch]$AfterUpdate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -582,6 +583,7 @@ if (-not (Test-PortBindable -ProbePort $Port)) {
 "" | Set-Content -LiteralPath $LogFile
 
 $env:PORT = $Port
+$env:TT_BEAMER_UPDATE_LAUNCHER = '1'
 $nodeExe = Join-Path $script:NodePortableBin 'node.exe'
 
 Write-Host "[start]    Starting Node server (port $Port) ..."
@@ -635,6 +637,7 @@ public static class TtbJob {
   [DllImport("kernel32.dll")] public static extern IntPtr CreateJobObject(IntPtr a, string name);
   [DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr j, int infoClass, IntPtr info, uint length);
   [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
   [StructLayout(LayoutKind.Sequential)]
   public struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
     public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit;
@@ -787,8 +790,12 @@ if (-not (Probe-Health -TimeoutSec 90)) {
   exit 1
 }
 
-Write-Host "[start]    Opening dashboard ..."
-Start-Process $DashboardUrlLocal
+if ($AfterUpdate) {
+  Write-Host "[start]    The open dashboard will reconnect."
+} else {
+  Write-Host "[start]    Opening dashboard ..."
+  Start-Process $DashboardUrlLocal
+}
 
 Write-Host ""
 Write-Host "  -----------------------------------------------------"
@@ -825,12 +832,31 @@ if ($script:InvocationContext -eq 'fresh-cmd') {
   }
 }
 
-# Block the foreground console; tail the log so the user sees server output.
-# -Encoding UTF8 (gap-closure-13): Node writes UTF-8 bytes; PS 5.1's
-# default Get-Content encoding is Win-1252 which renders em-dash /
-# arrows / ellipsis as "â€"" / "â†'" / "â€¦".
+# Tail UTF-8 until Node exits. The updater uses a distinct exit code so it
+# can replace the staged files only after the server and its readers stop.
+$serverExitCode = 0
+$reader = $null
 try {
-  Get-Content -LiteralPath $LogFile -Wait -Tail 0 -Encoding UTF8
+  $logStream = [System.IO.File]::Open($LogFile, 'Open', 'Read', 'ReadWrite')
+  [void]$logStream.Seek(0, 'End')
+  $reader = [System.IO.StreamReader]::new($logStream, [System.Text.Encoding]::UTF8)
+  do {
+    while (($line = $reader.ReadLine()) -ne $null) { Write-Host $line }
+  } while (-not $proc.WaitForExit(250))
+  while (($line = $reader.ReadLine()) -ne $null) { Write-Host $line }
+  $serverExitCode = $proc.ExitCode
 } finally {
+  if ($reader) { $reader.Dispose() }
   & $cleanup
+}
+
+if ($serverExitCode -eq 75) {
+  if ($script:JobHandle) { [void][TtbJob]::CloseHandle($script:JobHandle) }
+  if ($script:CtrlHandlerDelegate) {
+    [void][TtbJob]::SetConsoleCtrlHandler($script:CtrlHandlerDelegate, $false)
+  }
+  & $nodeExe (Join-Path $ScriptDir 'scripts/apply-update.mjs')
+  if ($LASTEXITCODE -ne 0) { Write-Host "[start]    Update failed. Restarting TT-Beamer." }
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir 'start.ps1') -AfterUpdate
+  exit $LASTEXITCODE
 }

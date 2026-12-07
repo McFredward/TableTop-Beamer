@@ -1151,6 +1151,19 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive" aria-atomic="false"></div>
 
+  <dialog id="app-update-dialog" class="camera-preview app-update-dialog" aria-labelledby="app-update-title">
+    <header class="camera-preview-header">
+      <h2 id="app-update-title">TT-Beamer update</h2>
+    </header>
+    <p id="app-update-status" class="camera-preview-status" role="status"></p>
+    <progress id="app-update-progress" max="100" aria-label="Update download" hidden></progress>
+    <div class="app-update-actions">
+      <a id="app-update-release" class="rd-btn rd-btn-ghost" target="_blank" rel="noopener" hidden>Release notes</a>
+      <button id="app-update-later" class="rd-btn rd-btn-ghost" type="button">Later</button>
+      <button id="app-update-install" class="rd-btn rd-btn-primary" type="button" hidden>Update and restart</button>
+    </div>
+  </dialog>
+
   <dialog id="pi-output-dialog" class="camera-preview pi-output-dialog" aria-labelledby="pi-output-title">
     <header class="camera-preview-header">
       <h2 id="pi-output-title">Raspberry Pi output</h2>
@@ -1262,6 +1275,7 @@
   <script type="module" src="/src/app/runtime/ui/projection-objects.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-automation.js"></script>
   <script type="module" src="/src/app/runtime/ui/pi-output.js"></script>
+  <script type="module" src="/src/app/runtime/ui/release-update.js"></script>
   <script type="module" src="/src/app/runtime/ui/speech-language.js"></script>
   <script type="module" src="/src/app/runtime/ui/ship-ambience-controls.js"></script>
   <script type="module" src="/src/app/runtime/ui/dashboard-tools.js"></script>

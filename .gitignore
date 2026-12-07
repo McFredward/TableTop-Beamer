@@ -22,6 +22,7 @@ node_modules/
 .node-portable/
 .node-portable.dl/
 /.vision/
+/.ttb-update/
 ffmpeg-portable/
 ffmpeg-portable.dl/
 .server.pid
