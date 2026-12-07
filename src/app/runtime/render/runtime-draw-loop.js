@@ -452,6 +452,9 @@
     const effectType = ctx.resolveRoomCodedEffectType(assetRef || animation.type);
     const playbackSpeed = ctx.clampRoomSpeed(animation.speed ?? animation.playbackSpeed ?? 1);
     const isPowerEffect = effectType === "power-light" || effectType === "generator-status";
+    const lightDefinition = effectType === "power-light" || effectType === "console-lighting"
+      ? ctx.state.roomFxByBoard?.[animation.boardId ?? ctx.state.boardId]?.animations
+        ?.find(definition => definition.id === animation.type) : undefined;
     const fadeAgeMs = isPowerEffect && animation.fadeOutStartedAtEpochMs > 0
       ? Math.max(0, Date.now() - animation.fadeOutStartedAtEpochMs) : 0;
     const fadeDurationMs = fadeAgeMs > 0
@@ -524,9 +527,10 @@
           shutdownElapsedSec: fadeAgeMs * ctx.state.animationSpeed * playbackSpeed ** 2 / 1000 }),
         slimeInstanceId: animation.id,
         colorHex: animation.colorHex,
-        ...(effectType === "console-lighting" && {
-          consoleLights: ctx.state.roomFxByBoard?.[animation.boardId ?? ctx.state.boardId]?.animations
-            ?.find(definition => definition.id === animation.type)?.consoleLights,
+        ...(lightDefinition && {
+          consoleLights: lightDefinition.consoleLights,
+          powerWarmupMinMs: lightDefinition.powerWarmupMinMs,
+          powerWarmupMaxMs: lightDefinition.powerWarmupMaxMs,
         }),
         // Phase 58-w3.8g: heat source-visibility option (default ON
         // when the instance predates the field).
@@ -1123,6 +1127,8 @@
   // = first frame = frozen-first image) — frame-perfect continuity, no
   // gap. Genuine future starts (stagger) keep the skip.
   function shouldSkipNotYetStartedAnimation(animation, now) {
+    if (animation?.scope === "room" && animation.fadeOutStartedAtEpochMs > 0 &&
+      animation.fadeOutStartedAtEpochMs <= animation.startedAtEpochMs) return true;
     if (!Number.isFinite(animation?.startedAt) ||
         now >= animation.startedAt - (animation.effectSequence?.abortedJump?.leadMs ?? 0)) {
       return false;

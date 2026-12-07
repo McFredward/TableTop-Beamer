@@ -58,17 +58,33 @@
   // skips this gate and runs the hardened stop. The fade is purely a
   // presentation deferral; the removal path is unchanged + never bypassed.
   function beginFadeOutThenStop(target) {
-    const { state, emitLiveMutation, buildAnimationSnapshotForLiveSync } = ctx;
+    const { state, emitLiveMutation, buildAnimationSnapshotForLiveSync, buildClusterDispatchPlan } = ctx;
     const api = fadeApi();
     const durationMs = api ? api.clampFadeDurationMs(target.fadeDurationMs) : 800;
     const idsToFade = collectAnimationStopIds(target, { mutateClusterMembership: false });
     const epoch = Date.now();
     const perf = performance.now();
-    for (const id of idsToFade) {
-      const anim = state.runningAnimations.find((entry) => entry?.id === id);
-      if (!anim) continue;
-      anim.fadeOutStartedAt = perf;
-      anim.fadeOutStartedAtEpochMs = epoch;
+    const members = state.runningAnimations.filter(animation => idsToFade.has(animation?.id));
+    const windowMs = target.scope === "cluster" ? target.clusterShutdownWindowMs ?? 0 : 0;
+    const roomStarts = new Map((target.memberRoomIds ?? []).map(roomId => [roomId,
+      target.startedAtEpochMs + (target.memberStartDelays?.[roomId] ?? 0)]));
+    for (const anim of members) {
+      if (anim.scope === "room") roomStarts.set(anim.roomId, anim.startedAtEpochMs);
+    }
+    const activeRoomIds = [...roomStarts].filter(([, startAt]) => startAt <= epoch).map(([roomId]) => roomId);
+    const plan = windowMs > 0 ? buildClusterDispatchPlan(activeRoomIds, { startWindowMs: windowMs }) : [];
+    const delaysByRoom = new Map(plan.map(({ roomId, startDelayMs }) => [roomId, startDelayMs]));
+    if (windowMs > 0) target.memberShutdownDelays = Object.fromEntries(delaysByRoom);
+    let cleanupAfter = durationMs + (plan.at(-1)?.startDelayMs ?? 0);
+    for (const anim of members) {
+      const delay = delaysByRoom.get(anim.roomId) ?? 0;
+      if (windowMs > 0) anim.fadeEnabled = true;
+      anim.fadeOutStartedAt = perf + delay;
+      anim.fadeOutStartedAtEpochMs = epoch + delay;
+      cleanupAfter = Math.max(cleanupAfter, delay + (api?.clampFadeDurationMs(anim.fadeDurationMs) ?? durationMs));
+      // The server applies the controller's schedule to every linked room,
+      // including members still arriving after an interrupted start.
+      if (windowMs > 0 && anim !== target) continue;
       void emitLiveMutation("edit-room", {
         animationId: anim.id,
         animation: buildAnimationSnapshotForLiveSync(anim),
@@ -86,7 +102,7 @@
       // Cancelled (revived) mid-fade — fadeOutStartedAtEpochMs cleared to null.
       if (!(Number(still.fadeOutStartedAtEpochMs) > 0)) return;
       stopAnimation(target.id);
-    }, durationMs);
+    }, cleanupAfter);
     fadeOutTimers.set(target.id, timerId);
   }
 
@@ -105,20 +121,25 @@
     for (const id of idsToRevive) {
       const anim = state.runningAnimations.find((entry) => entry?.id === id);
       if (!anim) continue;
+      const inProgress = anim.fadeOutStartedAtEpochMs > 0 &&
+        anim.fadeOutStartedAtEpochMs <= epochNow && anim.startedAtEpochMs <= epochNow;
       const durationMs = api ? api.clampFadeDurationMs(anim.fadeDurationMs) : 800;
       // Sample the current (mid-fade) multiplier so fade-in resumes from it.
       const v = api ? api.computeFadeMultiplier(anim, perfNow) : 1;
       anim.fadeOutStartedAt = null;
       anim.fadeOutStartedAtEpochMs = null;
+      if (anim.memberShutdownDelays) anim.memberShutdownDelays = null;
       const tIn = api ? api.inverseSmoothstep01(v) : 1;
-      anim.startedAt = perfNow - tIn * durationMs;
-      anim.startedAtEpochMs = epochNow - tIn * durationMs;
+      if (inProgress) {
+        anim.startedAt = perfNow - tIn * durationMs;
+        anim.startedAtEpochMs = epochNow - tIn * durationMs;
+      }
       // Phase 58 Wave 3.9j: fade-in now ramps from a client-local render
       // anchor (runtime-animation-fade.js), not startedAt. Seed the anchor
       // so the resumed fade-in continues from the CURRENT (mid-fade) opacity
       // `v` instead of snapping — perfNow - tIn*durationMs gives
       // smoothstep(tIn) === v at the next sample.
-      if (api && typeof api.seedFadeInAnchor === "function") {
+      if (inProgress && api && typeof api.seedFadeInAnchor === "function") {
         api.seedFadeInAnchor(anim.id, perfNow - tIn * durationMs);
       }
       clearFadeOutTimer(id);
@@ -318,7 +339,7 @@
     // receives the fade-out stamp via the broadcast and ramps too; it is
     // removed only when the real stop lands. (OUTPUT role removes directly.)
     if (getOutputRole() === OUTPUT_ROLE_CONTROL
-      && target.fadeEnabled === true
+      && (target.fadeEnabled === true || (target.scope === "cluster" && target.clusterShutdownWindowMs > 0))
       && !(Number(target.fadeOutStartedAtEpochMs) > 0)) {
       beginFadeOutThenStop(target);
       return;

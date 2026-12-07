@@ -695,6 +695,21 @@
       // Per-definition sound selector. Default = none.
       soundAssetRef: normalizeSoundAssetRef(definition?.soundAssetRef),
       ...(definition?.shutdownSoundAssetRef && { shutdownSoundAssetRef: normalizeSoundAssetRef(definition.shutdownSoundAssetRef) }),
+      ...(definition?.clusterSoundAssetRef && { clusterSoundAssetRef: normalizeSoundAssetRef(definition.clusterSoundAssetRef) }),
+      ...(definition?.clusterShutdownSoundAssetRef && {
+        clusterShutdownSoundAssetRef: normalizeSoundAssetRef(definition.clusterShutdownSoundAssetRef),
+      }),
+      ...(definition?.clusterSoundMode === "once" && { clusterSoundMode: "once" }),
+      ...(Number(definition?.clusterStartWindowMs) > 0 && {
+        clusterStartWindowMs: Math.round(clamp(definition.clusterStartWindowMs, 0, 10000, 0)),
+      }),
+      ...(Number(definition?.clusterShutdownWindowMs) > 0 && {
+        clusterShutdownWindowMs: Math.round(clamp(definition.clusterShutdownWindowMs, 0, 10000, 0)),
+      }),
+      ...(assetRef === "power-light" && {
+        powerWarmupMinMs: Math.round(clamp(definition?.powerWarmupMinMs, 200, 6000, 650)),
+        powerWarmupMaxMs: Math.round(clamp(definition?.powerWarmupMaxMs, 200, 6000, 1150)),
+      }),
       ...(typeof definition?.replacesAnimationId === "string" && definition.replacesAnimationId &&
         definition.replacesAnimationId !== id &&
         { replacesAnimationId: definition.replacesAnimationId }),

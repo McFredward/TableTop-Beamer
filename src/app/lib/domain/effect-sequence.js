@@ -53,6 +53,7 @@ function shutdownSettings(settings) {
     ...(settings.staggerPowerByRoom === true && { staggerPowerByRoom: true }),
     powerLossSound: soundPath(settings.powerLossSound),
     powerLossVolume: gain(settings.powerLossVolume, .45),
+    powerLossMinSpacingMs: bounded(settings.powerLossMinSpacingMs, 0, 4000, 0),
   };
 }
 
@@ -438,7 +439,8 @@ export function effectStartTime(sequence, now, requestedAt, soundEnabled) {
 
 export function effectSoundPaths(definition) {
   const sequence = definition?.sequence ?? definition?.effectSequence;
-  return [definition?.soundAssetRef, definition?.shutdownSoundAssetRef, sequence?.powerLossSound,
+  return [definition?.soundAssetRef, definition?.shutdownSoundAssetRef, definition?.clusterSoundAssetRef,
+    definition?.clusterShutdownSoundAssetRef, sequence?.powerLossSound,
     sequence?.introVoice, sequence?.countdownVoice, sequence?.jumpVoice,
     sequence?.impactSound, sequence?.alternateImpactSound, sequence?.crackSound, sequence?.hullSound, sequence?.breakupVoice,
     sequence?.jumpAbort?.voice,
@@ -533,11 +535,16 @@ export function sequenceAudio(animation) {
         Math.min(...rooms.map(id => powerRoomDelay(sequence, id)))));
       return;
     }
-    const volume = sequence.powerLossVolume * Math.min(1, Math.sqrt(5 / rooms.length));
-    rooms.forEach((id, index) => result.push({
-      ...sound(`power-loss-${index}`, sequence.powerLossSound, volume, powerRoomDelay(sequence, id)),
-      soundPlaybackRate: .88 + hashUnit(sequence.seed, `power-audio/${id}`) * .27,
-    }));
+    const times = rooms.map((id, index) => ({ id, index, at: powerRoomDelay(sequence, id) })).sort((a, b) => a.at - b.at);
+    const spacing = sequence.powerLossMinSpacingMs ?? 0;
+    const volume = sequence.powerLossVolume * (spacing > 0 ? 1 : Math.min(1, Math.sqrt(5 / rooms.length)));
+    let last = -Infinity;
+    for (const { id, index, at } of times) {
+      if (at - last < spacing) continue;
+      last = at;
+      result.push({ ...sound(`power-loss-${index}`, sequence.powerLossSound, volume, at),
+        soundPlaybackRate: .88 + hashUnit(sequence.seed, `power-audio/${id}`) * .27 });
+    }
   };
   if (sequence.kind === "warning-beacons") {
     result.push(mainAlarm(end));

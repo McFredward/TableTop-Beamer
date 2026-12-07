@@ -1993,64 +1993,106 @@
     c.restore();
   }
 
-  function drawGenerator(c, age, x, y, width, height, color, brightness, standby, shutdownProgress, shutdownAge) {
+  function powerWarmup(age, seed, minMs, maxMs) {
+    const from = Math.min(minMs, maxMs) / 1000;
+    const to = Math.max(minMs, maxMs) / 1000;
+    const ignite = from + (to - from) * heatHash01(seed + 12);
+    if (age >= ignite + .15) return 1;
+    let glow = .042 + .958 * smoothRange(age, ignite - .055, ignite + .15);
+    const attempts = 2 + Math.floor(heatHash01(seed + 91) * 5);
+    const spacing = ignite / (attempts + 1);
+    for (let index = 0; index < attempts; index++) {
+      const event = seed + index * 31.7;
+      const onset = spacing * (index + .53 + heatHash01(event) * .69);
+      const span = Math.min(spacing * .86, .062 + .13 * heatHash01(event + 7));
+      const flicker = smoothRange(age, onset, onset + span * .20) * (1 - smoothRange(age, onset + span * .52, onset + span));
+      glow = Math.max(glow, (.37 + .56 * heatHash01(event + 14)) * flicker);
+    }
+    return glow;
+  }
+
+  function drawGeneratorArc(c, seed, radius, length, color, strength) {
+    const arc = new Path2D();
+    arc.moveTo(-length, 0);
+    for (let n = 1; n <= 8; n++) {
+      const progress = n / 8;
+      const px = (progress * 2 - 1) * length;
+      const py = (heatHash01(seed + n * 2.19) - .5) * radius * .21 * Math.sin(Math.PI * progress);
+      arc.lineTo(px, py);
+      if (n === 3 || n === 5 && heatHash01(seed + 5.3) > .40) {
+        const side = heatHash01(seed + n) > .5 ? 1 : -1;
+        const branch = radius * (.045 + .06 * heatHash01(seed + n * 2.7));
+        arc.lineTo(px + branch * .55, py + side * branch);
+        arc.lineTo(px + branch, py + side * branch * .82);
+        arc.lineTo(px, py);
+      }
+    }
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    c.strokeStyle = color;
+    c.lineWidth = Math.max(2, radius * .047);
+    c.globalAlpha = strength * .26;
+    c.stroke(arc);
+    c.lineWidth = Math.max(1.25, radius * .018);
+    c.globalAlpha = strength * .68;
+    c.stroke(arc);
+    c.strokeStyle = "#ebf9ff";
+    c.lineWidth = Math.max(.85, radius * .008);
+    c.globalAlpha = strength * .94;
+    c.stroke(arc);
+  }
+
+  const generatorContacts = [
+    { x: 0, y: 0, length: .30, angle: .13 },
+    { x: -.23, y: -.22, length: .19, angle: -.73 },
+    { x: .23, y: -.18, length: .18, angle: .82 },
+    { x: -.24, y: .20, length: .17, angle: .69 },
+    { x: .21, y: .23, length: .18, angle: -.76 },
+  ];
+
+  function drawGenerator(c, age, x, y, width, height, color, brightness, standby, shutdownProgress, shutdownAge, roomSeed) {
     const radius = Math.min(width, height);
     c.save();
     c.globalCompositeOperation = "lighter";
     if (standby) {
-      const status = .21 + .31 * (.5 + .5 * Math.cos(age * 2.4)) ** 4;
-      drawLightPool(c, x, y, radius * .14, radius * .094, color, brightness * status);
+      const status = .54 + .46 * (.5 + .5 * Math.cos(age * 2.4));
+      drawLightPool(c, x, y, radius * .44, radius * .31, color, brightness * .33);
+      drawLightPool(c, x, y, radius * .19, radius * .095, "#ffb464", brightness * status * .88);
       for (const side of [-1, 1]) {
-        drawLightPool(c, x + side * radius * .20, y, radius * .047, radius * .043, color, brightness * .29);
+        const railX = x + side * radius * .24;
+        drawLightPool(c, railX, y, radius * .10, radius * .22, color, brightness * .48);
+        for (const end of [-1, 1]) {
+          drawLightPool(c, railX, y + end * radius * .125, radius * .065, radius * .042, "#ffb96a",
+            brightness * (.47 + status * .24));
+        }
       }
       c.restore();
       return;
     }
 
     const charge = smoothRange(age, .32, 3.1);
-    const strength = brightness * (.12 + charge * .88);
+    const strength = brightness * (.24 + charge * .76);
     const time = age - .42 * shutdownAge * shutdownProgress;
-    const event = Math.floor(time * (7.5 + charge * 6));
-    const seed = event * 29.3 + x * .31 + y * .67;
-    const flicker = heatHash01(seed);
-    const gap = radius * .27;
-    drawLightPool(c, x, y, radius * .32, radius * .22, color, strength * (.17 + flicker * .16));
-    for (const side of [-1, 1]) {
-      drawLightPool(c, x + side * gap, y, radius * .095, radius * .14, color, strength * .43);
-    }
-
-    if (flicker > .79 - charge * .36 && shutdownProgress < .88) {
-      const arc = new Path2D();
-      const phase = heatHash01(seed + 1);
-      const arcY = y + (phase - .5) * radius * .23;
-      arc.moveTo(x - gap, arcY - radius * .034);
-      for (let n = 1; n <= 7; n++) {
-        const progress = n / 7;
-        const px = x - gap + progress * gap * 2;
-        const wobble = (heatHash01(seed + n * 2.19) - .5) * radius * .18 * Math.sin(Math.PI * progress);
-        const py = arcY + wobble + progress * radius * .075;
-        arc.lineTo(px, py);
-        if (n === 3 || n === 5 && phase > .64) {
-          const direction = phase > .5 ? 1 : -1;
-          arc.lineTo(px + radius * .048, py + direction * radius * .043);
-          arc.lineTo(px + radius * .077, py + direction * radius * .037);
-          arc.lineTo(px, py);
-        }
-      }
-      c.lineCap = "round";
-      c.lineJoin = "round";
-      c.strokeStyle = color;
-      c.lineWidth = Math.max(2, radius * .047);
-      c.globalAlpha = strength * .20;
-      c.stroke(arc);
-      c.lineWidth = Math.max(1, radius * .016);
-      c.globalAlpha = strength * .61;
-      c.stroke(arc);
-      c.strokeStyle = "#ebf9ff";
-      c.lineWidth = Math.max(.6, radius * .007);
-      c.globalAlpha = strength * .89;
-      c.stroke(arc);
-    }
+    drawLightPool(c, x, y, radius * .37, radius * .31, color, strength * .22);
+    generatorContacts.forEach((contact, index) => {
+      const ticks = time * (8.4 + index * .78) + index * .31;
+      const event = Math.floor(ticks);
+      const seed = event * 29.3 + index * 318.91 + roomSeed;
+      const flicker = heatHash01(seed);
+      const threshold = (index === 0 ? .62 : .78) - charge * .24 + shutdownProgress * .18;
+      if (flicker <= threshold || shutdownProgress >= .94) return;
+      const phase = ticks - event;
+      const burst = smoothRange(phase, 0, .13) * (1 - smoothRange(phase, .56 + flicker * .22, 1));
+      const amplitude = strength * burst * (.62 + flicker * .38);
+      const arcX = x + radius * contact.x;
+      const arcY = y + radius * contact.y;
+      drawLightPool(c, arcX, arcY, radius * .21, radius * .16, color, amplitude * .38);
+      c.save();
+      c.translate(arcX, arcY);
+      c.rotate(contact.angle + (heatHash01(seed + 1) - .5) * .32);
+      drawGeneratorArc(c, seed, radius, radius * contact.length, color, amplitude);
+      c.restore();
+    });
     c.restore();
   }
 
@@ -2586,10 +2628,12 @@
     const visualCaps = ctx.getRuntimeVisualCaps();
     const shutdown = saturate(options.shutdownProgress ?? 0);
     if (type === "power-light") {
-      const strike = (from, to) => smoothRange(age, from, from + .026) * (1 - smoothRange(age, to - .038, to));
-      const warmup = .21 + .79 * smoothRange(age, .48, .91) + .59 * strike(.08, .20) + .50 * strike(.29, .41);
-      const dip = smoothRange(shutdown, .10, .19) * (1 - smoothRange(shutdown, .27, .38));
-      const lastDip = smoothRange(shutdown, .56, .64) * (1 - smoothRange(shutdown, .70, .81));
+      const seed = roomEffectSeed(`${room?.id ?? ""}/${options.slimeInstanceId ?? ""}`);
+      const warmup = powerWarmup(age, seed, options.powerWarmupMinMs ?? 650, options.powerWarmupMaxMs ?? 1150);
+      const spark = .07 + heatHash01(seed + 61) * .17;
+      const dip = smoothRange(shutdown, spark, spark + .06) * (1 - smoothRange(shutdown, spark + .12, spark + .22));
+      const endSpark = .49 + heatHash01(seed + 77) * .19;
+      const lastDip = smoothRange(shutdown, endSpark, endSpark + .055) * (1 - smoothRange(shutdown, endSpark + .10, endSpark + .21));
       const power = warmup * (1 - .34 * dip - .49 * lastDip);
       drawPowerLight(c, roomMinX, roomMinY, roomWidth, roomHeight, power * saturate(intensity * (options.opacity ?? 1)));
       return;
@@ -2599,7 +2643,8 @@
       const defaultColor = standby ? "#ff8240" : "#7edcff";
       const tint = /^#[0-9a-f]{6}$/i.test(options.colorHex) ? options.colorHex : defaultColor;
       drawGenerator(c, age, roomX, roomY, roomWidth, roomHeight, tint,
-        saturate(intensity * (options.opacity ?? 1)), standby, shutdown, options.shutdownElapsedSec ?? 0);
+        saturate(intensity * (options.opacity ?? 1)), standby, shutdown, options.shutdownElapsedSec ?? 0,
+        roomEffectSeed(`${room?.id ?? ""}/${options.slimeInstanceId ?? ""}`));
       return;
     }
     if (type === "console-lighting") {

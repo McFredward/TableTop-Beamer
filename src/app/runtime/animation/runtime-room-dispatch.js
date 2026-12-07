@@ -78,6 +78,19 @@
 
       const selectedAssetType = normalizeRoomAssetType(selectedDefinition.assetType);
       const selectedAssetRef = normalizeRoomAssetRefForType(selectedAssetType, selectedDefinition.assetRef);
+      const staggerStart = Boolean(state.roomDraft.staggerStart);
+      const staggerOffsetMs = clampClusterStaggerOffsetMs(state.roomDraft.staggerOffsetMs);
+      const startWindowMs = selectedDefinition.clusterStartWindowMs ?? 0;
+      const clusterStartOptions = { staggerStart, staggerOffsetMs, startWindowMs };
+      const clusterStartMode = staggerStart || startWindowMs > 0 ? "staggered" : "synchronous";
+      const clusterSoundRef = selectedDefinition.clusterSoundAssetRef;
+      const clusterAudio = selectedDefinition.clusterSoundMode === "once" ? {
+        clusterSoundMode: "once",
+        soundAssetRef: clusterSoundRef && clusterSoundRef !== "none"
+          ? clusterSoundRef : selectedDefinition.soundAssetRef ?? "none",
+        soundLoop: selectedDefinition.soundLoop !== false,
+      } : { clusterSoundMode: null };
+      const clusterShutdownWindowMs = selectedDefinition.clusterShutdownWindowMs ?? 0;
 
       const draftPayload = {
         type: state.roomDraft.animationId,
@@ -394,13 +407,8 @@
               (item) => item.id === state.roomDraft.editTargetId && item.scope === "cluster",
             );
             if (existingCluster) {
-              const shouldStaggerClusterStart = Boolean(state.roomDraft.staggerStart);
-              const staggerOffsetMs = clampClusterStaggerOffsetMs(state.roomDraft.staggerOffsetMs);
               const cluster = getClusterTargetById(state.roomDraft.targetId, state.boardId);
-              const dispatchPlan = buildClusterDispatchPlan(targetRoomIds, {
-                staggerStart: shouldStaggerClusterStart,
-                staggerOffsetMs,
-              });
+              const dispatchPlan = buildClusterDispatchPlan(targetRoomIds, clusterStartOptions);
               const reusableMembersByRoomId = new Map();
               for (const member of state.runningAnimations) {
                 if (member?.scope !== "room" || member?.parentClusterRunId !== existingCluster.id) {
@@ -536,7 +544,9 @@
                 boardId: state.boardId,
                 clusterId: cluster?.clusterId ?? state.roomDraft.targetId,
                 clusterName: cluster?.name ?? existingCluster.clusterName ?? "Cluster",
-                clusterStartMode: shouldStaggerClusterStart ? "staggered" : "synchronous",
+                ...clusterAudio,
+                clusterStartMode,
+                clusterShutdownWindowMs,
                 clusterStartOffsetMs: staggerOffsetMs,
                 memberAnimationIds: nextMemberAnimationIds,
                 memberRoomIds: nextMemberRoomIds,
@@ -585,13 +595,8 @@
           clearRoomDraftEditTarget();
         }
 
-        const shouldStaggerClusterStart = state.roomDraft.targetType === "cluster" && Boolean(state.roomDraft.staggerStart);
-        const staggerOffsetMs = clampClusterStaggerOffsetMs(state.roomDraft.staggerOffsetMs);
         const dispatchPlan = state.roomDraft.targetType === "cluster"
-          ? buildClusterDispatchPlan(targetRoomIds, {
-            staggerStart: shouldStaggerClusterStart,
-            staggerOffsetMs,
-          })
+          ? buildClusterDispatchPlan(targetRoomIds, clusterStartOptions)
           : targetRoomIds.map((roomId) => ({ roomId, startDelayMs: 0 }));
         const createdAnimations = dispatchPlan.map(({ roomId, startDelayMs }) => createAnimation({
           type: draftPayload.type,
@@ -713,7 +718,9 @@
           });
           clusterRunAnimation.clusterId = cluster?.clusterId ?? state.roomDraft.targetId;
           clusterRunAnimation.clusterName = cluster?.name ?? "Cluster";
-          clusterRunAnimation.clusterStartMode = shouldStaggerClusterStart ? "staggered" : "synchronous";
+          Object.assign(clusterRunAnimation, clusterAudio);
+          clusterRunAnimation.clusterStartMode = clusterStartMode;
+          clusterRunAnimation.clusterShutdownWindowMs = clusterShutdownWindowMs;
           clusterRunAnimation.clusterStartOffsetMs = staggerOffsetMs;
           clusterRunAnimation.memberRoomIds = dispatchPlan.map((entry) => entry.roomId);
           clusterRunAnimation.memberAnimationIds = createdAnimations.map((entry) => entry.id);
@@ -754,13 +761,8 @@
           );
           if (clusterEditIndex >= 0) {
             const existingCluster = state.runningAnimations[clusterEditIndex];
-            const shouldStaggerClusterStart = Boolean(state.roomDraft.staggerStart);
-            const staggerOffsetMs = clampClusterStaggerOffsetMs(state.roomDraft.staggerOffsetMs);
             const cluster = getClusterTargetById(state.roomDraft.targetId, state.boardId);
-            const dispatchPlan = buildClusterDispatchPlan(targetRoomIds, {
-              staggerStart: shouldStaggerClusterStart,
-              staggerOffsetMs,
-            });
+            const dispatchPlan = buildClusterDispatchPlan(targetRoomIds, clusterStartOptions);
             const reusableMembersByRoomId = new Map();
             for (const member of state.runningAnimations) {
               if (member?.scope !== "room" || member?.parentClusterRunId !== existingCluster.id) {
@@ -796,7 +798,8 @@
                 const memberIndex = state.runningAnimations.findIndex((entry) => entry.id === reusableMember.id);
                 if (memberIndex >= 0) {
                   state.runningAnimations[memberIndex] = updatedMember;
-                  playSoundForAnimation(updatedMember);
+                  if (clusterAudio.clusterSoundMode === "once") stopAnimationSound(updatedMember.id);
+                  else playSoundForAnimation(updatedMember);
                   emitLiveMutation("edit-room", {
                     animationId: updatedMember.id,
                     animation: buildAnimationSnapshotForLiveSync(updatedMember),
@@ -811,6 +814,8 @@
                   animationName: draftPayload.animationName,
                   roomAssetType: draftPayload.roomAssetType,
                   roomAssetRef: draftPayload.roomAssetRef,
+                  soundAssetRef: draftPayload.soundAssetRef,
+                  soundLoop: draftPayload.soundLoop,
                   scope: "room",
                   roomId,
                   boardId: state.boardId,
@@ -864,7 +869,7 @@
                 });
                 createdMember.parentClusterRunId = existingCluster.id;
                 state.runningAnimations.push(createdMember);
-                playSoundForAnimation(createdMember);
+                if (clusterAudio.clusterSoundMode !== "once") playSoundForAnimation(createdMember);
                 emitLiveMutation("trigger-room", {
                   animationId: createdMember.id,
                   animation: buildAnimationSnapshotForLiveSync(createdMember),
@@ -898,7 +903,9 @@
               boardId: state.boardId,
               clusterId: cluster?.clusterId ?? state.roomDraft.targetId,
               clusterName: cluster?.name ?? existingCluster.clusterName ?? "Cluster",
-              clusterStartMode: shouldStaggerClusterStart ? "staggered" : "synchronous",
+              ...clusterAudio,
+              clusterStartMode,
+              clusterShutdownWindowMs,
               clusterStartOffsetMs: staggerOffsetMs,
               memberAnimationIds: nextMemberAnimationIds,
               memberRoomIds: nextMemberRoomIds,
@@ -909,6 +916,8 @@
               startedAtEpochMs: Date.now(),
             };
             state.runningAnimations[clusterEditIndex] = updatedCluster;
+            if (clusterAudio.clusterSoundMode === "once") playSoundForAnimation(updatedCluster);
+            else stopAnimationSound(updatedCluster.id);
             emitLiveMutation("edit-room", {
               animationId: updatedCluster.id,
               animation: buildAnimationSnapshotForLiveSync(updatedCluster),
@@ -952,13 +961,8 @@
         clearRoomDraftEditTarget();
       }
 
-      const shouldStaggerClusterStart = state.roomDraft.targetType === "cluster" && Boolean(state.roomDraft.staggerStart);
-      const staggerOffsetMs = clampClusterStaggerOffsetMs(state.roomDraft.staggerOffsetMs);
       const dispatchPlan = state.roomDraft.targetType === "cluster"
-        ? buildClusterDispatchPlan(targetRoomIds, {
-          staggerStart: shouldStaggerClusterStart,
-          staggerOffsetMs,
-        })
+        ? buildClusterDispatchPlan(targetRoomIds, clusterStartOptions)
         : targetRoomIds.map((roomId) => ({ roomId, startDelayMs: 0 }));
       const createdAnimations = dispatchPlan.map(({ roomId, startDelayMs }) => createAnimation({
         type: draftPayload.type,
@@ -1079,7 +1083,9 @@
         });
         clusterRunAnimation.clusterId = cluster?.clusterId ?? state.roomDraft.targetId;
         clusterRunAnimation.clusterName = cluster?.name ?? "Cluster";
-        clusterRunAnimation.clusterStartMode = shouldStaggerClusterStart ? "staggered" : "synchronous";
+        Object.assign(clusterRunAnimation, clusterAudio);
+        clusterRunAnimation.clusterStartMode = clusterStartMode;
+        clusterRunAnimation.clusterShutdownWindowMs = clusterShutdownWindowMs;
         clusterRunAnimation.clusterStartOffsetMs = staggerOffsetMs;
         clusterRunAnimation.memberRoomIds = dispatchPlan.map((entry) => entry.roomId);
         clusterRunAnimation.memberAnimationIds = createdAnimations.map((entry) => entry.id);
@@ -1090,6 +1096,7 @@
 
       if (clusterRunAnimation) {
         state.runningAnimations.push(clusterRunAnimation);
+        if (clusterAudio.clusterSoundMode === "once") playSoundForAnimation(clusterRunAnimation);
         emitLiveMutation("trigger-room", {
           animationId: clusterRunAnimation.id,
           animation: buildAnimationSnapshotForLiveSync(clusterRunAnimation),
@@ -1101,7 +1108,7 @@
           animation.parentClusterRunId = clusterRunAnimation.id;
         }
         state.runningAnimations.push(animation);
-        playSoundForAnimation(animation);
+        if (!clusterRunAnimation || clusterAudio.clusterSoundMode !== "once") playSoundForAnimation(animation);
         emitLiveMutation("trigger-room", {
           animationId: animation.id,
           animation: buildAnimationSnapshotForLiveSync(animation),
@@ -1113,7 +1120,7 @@
       const targetLabel = isClusterTarget
         ? getBoardRoomClusters(state.boardId).find((cluster) => cluster.clusterId === state.roomDraft.targetId)?.name || "cluster"
         : targetRoom?.name ?? targetRoom?.label ?? targetRoomIds[0];
-      const clusterStartModeLabel = shouldStaggerClusterStart ? "staggered start" : "synchronous start";
+      const clusterStartModeLabel = `${clusterStartMode} start`;
       triggerFeedback.textContent = isClusterTarget
         ? `Status: ${getRoomAnimationLabelById(draftPayload.type, state.boardId)} started for cluster ${targetLabel} (${createdAnimations.length} rooms, ${clusterStartModeLabel})`
         : `Status: ${getRoomAnimationLabelById(draftPayload.type, state.boardId)} started for ${targetLabel}`;

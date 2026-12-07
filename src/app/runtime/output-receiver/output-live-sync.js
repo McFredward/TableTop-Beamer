@@ -219,6 +219,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     const sounds = [...cameraSounds, ...roomSounds].filter(sound =>
       sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
     const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
+    const clusterAudioOwners = new Set(running.filter(item => item?.scope === "cluster" &&
+      item.clusterSoundMode === "once").map(item => item.id));
     const winner = presentationFor(running, selectedBoardId, now);
     const alien = alienAmbienceReading?.boardId === selectedBoardId && alienAmbienceReading.expiresAt > now
       ? alienAmbienceReading : null;
@@ -249,8 +251,11 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     if (effectStartTimer) clearTimeout(effectStartTimer);
     const pending = running.filter(item => item?.effectSequence && item.boardId === selectedBoardId &&
       item.startedAtEpochMs > now && !item.fadeOutStartedAtEpochMs);
+    const pendingRoomFades = running.filter(item => item?.scope === "room" && item.boardId === selectedBoardId &&
+      !clusterAudioOwners.has(item.parentClusterRunId) &&
+      item.fadeOutStartedAtEpochMs > now && item.fadeOutStartedAtEpochMs > item.startedAtEpochMs);
     const nextStart = Math.min(ambience?.nextChange ?? Infinity, ambience && alien ? alien.expiresAt : Infinity,
-      ...pending.map(item => item.startedAtEpochMs));
+      ...pending.map(item => item.startedAtEpochMs), ...pendingRoomFades.map(item => item.fadeOutStartedAtEpochMs));
     if (nextStart < Infinity) effectStartTimer = setTimeout(() => reconcileSnapshot(snap, false), Math.max(1, nextStart - now));
     const outsideId = (snap.runtime?.outsideFxByBoard ?? snap.outsideFxByBoard)?.[selectedBoardId]?.selectedAnimationId;
     const all = [...running, ...sounds];
@@ -258,7 +263,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     for (const id of suppressedOneShots) if (!currentIds.has(id)) suppressedOneShots.delete(id);
     const liveAnims = [];
     for (const item of all) {
-      if (!item) continue;
+      if (!item || clusterAudioOwners.has(item.parentClusterRunId)) continue;
       const keepOutside = winner?.effectSequence?.keepOutside &&
         (item.outsideEffect === true || item.scope === "global" && item.type === outsideId);
       const startsNext = pending.includes(item) && (!winner || (item.cameraEventPriority ?? 0) > (winner.cameraEventPriority ?? 0));
@@ -266,7 +271,11 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
         if (item.soundLoop === false) suppressedOneShots.add(item.id);
         continue;
       }
-      if (!suppressedOneShots.has(item.id)) liveAnims.push(...sequenceAudio(item));
+      if (!suppressedOneShots.has(item.id)) {
+        if (item.scope === "room" && item.fadeOutStartedAtEpochMs > now &&
+          item.fadeOutStartedAtEpochMs > item.startedAtEpochMs) liveAnims.push(item);
+        else liveAnims.push(...sequenceAudio(item));
+      }
     }
     // Aggressive diag — only logs when snapshot actually changed shape vs prev
     // call. Logs snapshot top-level keys + runtime keys + animation count so

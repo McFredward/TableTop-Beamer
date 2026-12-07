@@ -186,6 +186,12 @@ test("Lockdown defaults illuminate the corresponding printed alert rooms and the
     assert.equal(power.assetRef, "power-light");
     assert.equal(power.defaultRoomIds, undefined);
     assert.ok(power.shutdownSoundAssetRef.endsWith("lockdown-power-drop.mp3"));
+    assert.equal(power.clusterSoundMode, "once");
+    assert.equal(power.soundLoop, false);
+    assert.ok(power.clusterSoundAssetRef.endsWith("lockdown-cluster-power-engage.mp3"));
+    assert.ok(power.clusterShutdownSoundAssetRef.endsWith("lockdown-cluster-power-drop.mp3"));
+    assert.ok(power.clusterStartWindowMs > 3000 && power.clusterStartWindowMs + power.powerWarmupMaxMs <= 6000);
+    assert.ok(power.clusterShutdownWindowMs > 3000 && power.clusterShutdownWindowMs + power.fadeDurationMs <= 6000);
     const generator = board.roomFx.animations.find(effect => effect.assetRef === "generator-status");
     const standby = board.roomFx.animations.find(effect => effect.assetRef === "generator-standby");
     assert.equal(generator.replacesAnimationId, standby.id);

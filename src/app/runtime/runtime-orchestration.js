@@ -2414,6 +2414,7 @@ document.getElementById("projection-object-create")?.addEventListener("click", (
 });
 
 window.TT_BEAMER_RUNTIME_ANIMATION_LIFECYCLE.init({
+  buildClusterDispatchPlan: (roomIds, options) => buildClusterDispatchPlan(roomIds, options),
   state,
   liveSync,
   triggerFeedback,

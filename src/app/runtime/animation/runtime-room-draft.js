@@ -48,10 +48,22 @@
   function buildClusterDispatchPlan(roomIds, {
     staggerStart = false,
     staggerOffsetMs = ctx.CLUSTER_STAGGER_OFFSET_DEFAULT_MS,
+    startWindowMs = 0,
   } = {}) {
     const normalizedRoomIds = Array.from(new Set((Array.isArray(roomIds) ? roomIds : [])
       .map((roomId) => String(roomId || "").trim())
       .filter(Boolean)));
+    if (!staggerStart && startWindowMs > 0 && normalizedRoomIds.length > 1) {
+      for (let index = normalizedRoomIds.length - 1; index > 0; index--) {
+        const other = Math.floor(Math.random() * (index + 1));
+        [normalizedRoomIds[index], normalizedRoomIds[other]] = [normalizedRoomIds[other], normalizedRoomIds[index]];
+      }
+      const last = normalizedRoomIds.length - 1;
+      return normalizedRoomIds.map((roomId, index) => {
+        const jitter = index > 0 && index < last ? (Math.random() - .5) * .68 : 0;
+        return { roomId, startDelayMs: Math.round(startWindowMs * (index + jitter) / last) };
+      });
+    }
     const effectiveOffsetMs = ctx.clampClusterStaggerOffsetMs(staggerOffsetMs);
     return normalizedRoomIds.map((roomId, index) => ({
       roomId,
@@ -132,7 +144,7 @@
     const orderedRoomIds = memberRoomIds.length > 0
       ? memberRoomIds
       : Array.from(memberByRoomId.keys());
-    return orderedRoomIds.map((roomId) => {
+    return orderedRoomIds.map((roomId, index) => {
       const linkedMember = memberByRoomId.get(roomId) ?? null;
       if (linkedMember) {
         return {
@@ -147,14 +159,19 @@
         ? Number(clusterAnimation.startedAtEpochMs)
         : Date.now();
       const fallbackDelayMs = resolveClusterMemberFallbackDelayMs(clusterAnimation, roomId);
+      const shutdownDelay = clusterAnimation.memberShutdownDelays?.[roomId] ?? 0;
       return {
         roomId,
         animation: {
           ...clusterAnimation,
+          id: clusterAnimation.memberAnimationIds?.[index] ?? `${clusterAnimation.id}:${roomId}`,
           scope: "room",
           roomId,
           startedAt: baseStartedAt + fallbackDelayMs,
           startedAtEpochMs: baseStartedAtEpochMs + fallbackDelayMs,
+          ...(clusterAnimation.fadeOutStartedAtEpochMs > 0 && {
+            fadeOutStartedAtEpochMs: clusterAnimation.fadeOutStartedAtEpochMs + shutdownDelay,
+          }),
         },
       };
     });

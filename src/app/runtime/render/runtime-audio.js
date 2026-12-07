@@ -208,10 +208,13 @@
       stopAnimationSound(animation.id);
       return;
     }
-    if (animation.scope === "cluster") {
+    const state = ctx.state;
+    if ((animation.scope === "cluster" && animation.clusterSoundMode !== "once")
+      || (animation.parentClusterRunId && state.runningAnimations.some(item =>
+        item.id === animation.parentClusterRunId && item.clusterSoundMode === "once"))) {
+      stopAnimationSound(animation.id);
       return;
     }
-    const state = ctx.state;
     const lifecycleKey = getAnimationAudioLifecycleKey(animation);
     const triggerKey = animation.scope === "global" ? ctx.getGlobalTriggerKey(animation) : null;
     const triggerRevision = animation.scope === "global" ? ctx.getGlobalTriggerRevision(animation) : null;

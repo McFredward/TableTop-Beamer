@@ -209,7 +209,8 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     const loop = animation.soundLoop !== false;
     const volume = Number.isFinite(animation.soundVolume) ? Math.min(1, Math.max(0, animation.soundVolume)) : 1;
     const rate = animation.soundPlaybackRate ?? 1;
-    const playAt = animation.soundStartAtEpochMs ?? (animation.cameraEventInstance ? animation.startedAtEpochMs : undefined);
+    const playAt = animation.soundStartAtEpochMs ??
+      (animation.cameraEventInstance || animation.parentClusterRunId ? animation.startedAtEpochMs : undefined);
     const delay = () => Number.isFinite(playAt) ? (playAt - serverNow()) / 1000 : 0;
     const cueAge = () => animation.sequenceCue
       ? Math.max(0, -delay()) : 0;

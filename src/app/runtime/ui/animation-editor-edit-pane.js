@@ -140,6 +140,19 @@
       soundCard.append(buildSoundPickerRow(sel.scope, def, boardId, {
         key: "shutdownSoundAssetRef", title: "Sound when switched off",
       }));
+      const clusterAudio = document.createElement("details");
+      const heading = document.createElement("summary");
+      heading.textContent = "Cluster sound";
+      clusterAudio.append(heading, buildSelectRow(sel.scope, def, boardId, {
+        key: "clusterSoundMode", label: "Playback",
+        options: [{ value: "", label: "Per room" }, { value: "once", label: "Once for the cluster" }],
+      }));
+      clusterAudio.append(buildSoundPickerRow(sel.scope, def, boardId, {
+        key: "clusterSoundAssetRef", title: "Cluster start sound",
+      }), buildSoundPickerRow(sel.scope, def, boardId, {
+        key: "clusterShutdownSoundAssetRef", title: "Cluster shutdown sound",
+      }));
+      soundCard.append(clusterAudio);
     }
     soundCard.append(buildSoundPickerRow(sel.scope, def, boardId, {
       key: "backgroundSoundAssetRef", title: "Background sound",
@@ -394,6 +407,8 @@
           choose(group, "Power loss sound", [["", "No sound"], ...paths.map(path => [path, path.split("/").pop()])],
             sequence.powerLossSound, value => update("powerLossSound", value));
           number(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01, value => update("powerLossVolume", value));
+          number(group, "Minimum gap between room sounds (ms)", sequence.powerLossMinSpacingMs ?? 0, 0, 4000, 50,
+            value => update("powerLossMinSpacingMs", value));
         }
         rules.append(group);
       } else if (hasSirens) {
@@ -519,6 +534,8 @@
             sound("powerLossSound", "Power loss sound");
             number(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01,
               value => update("powerLossVolume", value));
+            number(group, "Minimum gap between room sounds (ms)", sequence.powerLossMinSpacingMs ?? 0, 0, 4000, 50,
+              value => update("powerLossMinSpacingMs", value));
           }
           number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
           const sirens = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetRef === "warning-beacons");
@@ -1189,6 +1206,19 @@
         min: 0, max: 1, step: 0.01,
         format: (v) => `${Math.round(v * 100)}%`,
       });
+      for (const [key, label] of [["clusterStartWindowMs", "Randomized cluster start"],
+        ["clusterShutdownWindowMs", "Randomized cluster shutdown"]]) {
+        fields.push({ kind: "slider", key, label, min: 0, max: 10000, step: 50, defaultValue: 0,
+          format: value => `${(value / 1000).toFixed(2)} s` });
+      }
+      if (codedType === "power-light") {
+        fields.push(
+          { kind: "slider", key: "powerWarmupMinMs", label: "Shortest lamp warmup", min: 200, max: 6000, step: 50,
+            defaultValue: 650, format: value => `${(value / 1000).toFixed(2)} s` },
+          { kind: "slider", key: "powerWarmupMaxMs", label: "Longest lamp warmup", min: 200, max: 6000, step: 50,
+            defaultValue: 1150, format: value => `${(value / 1000).toFixed(2)} s` },
+        );
+      }
     } else {
       fields.push({
         kind: "slider", key: "intensity", label: "Intensity",

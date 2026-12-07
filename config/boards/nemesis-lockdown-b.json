@@ -7848,9 +7848,10 @@
               "facility-generator-online"
             ],
             "powerLossSound": "/resources/sounds/lockdown-power-drop.mp3",
-            "powerLossVolume": 0.59,
+            "powerLossVolume": 0.26,
             "audioLeadMs": 370,
-            "audioOffsetMs": -40
+            "audioOffsetMs": -40,
+            "powerLossMinSpacingMs": 1950
           }
         },
         {
@@ -7888,10 +7889,10 @@
             ],
             "beaconRadius": 0.13,
             "audioLeadMs": 650,
-            "alarmVolume": 0.63,
+            "alarmVolume": 0.38,
             "introVoice": "/resources/sounds/lockdown-alert-procedure-de.mp3",
             "announcementDelayMs": 950,
-            "voiceVolume": 0.96,
+            "voiceVolume": 0.9,
             "beaconBeamWidth": 72,
             "beaconColorsByRoom": {
               "mine-light-1": "#ffa12b",
@@ -8030,7 +8031,7 @@
               "room-59",
               "room-60"
             ],
-            "alarmVolume": 0.4,
+            "alarmVolume": 0.25,
             "keepAlarm": false,
             "keepOutside": true,
             "fireGif": "/resources/animations/fire.gif",
@@ -8041,7 +8042,7 @@
             "ruptureSound": "/resources/sounds/nemesis-explosion-rupture.mp3",
             "electricalSound": "/resources/sounds/nemesis-explosion-electrical.mp3",
             "cascadeSound": "/resources/sounds/nemesis-explosion-cascade.mp3",
-            "impactVolume": 0.91,
+            "impactVolume": 0.53,
             "detonationStyles": [
               "shockwave",
               "rupture",
@@ -8117,7 +8118,7 @@
             ],
             "crackSound": "/resources/sounds/nemesis-explosion-crack.mp3",
             "crackCount": 5,
-            "crackVolume": 0.81,
+            "crackVolume": 0.4,
             "powerFlicker": true,
             "fadeWindowMs": 9400,
             "roomFadeMs": 1520,
@@ -8212,7 +8213,7 @@
             "breakupVoice": "/resources/sounds/lockdown-facility-failure-de.mp3",
             "breakupVoiceWindowMs": 14500,
             "breakupMixMs": 6800,
-            "voiceVolume": 0.97,
+            "voiceVolume": 0.91,
             "afterSparkIntervalMs": 4800,
             "afterSparkIntensity": 0.68,
             "warningBeaconAnimationId": "alert-procedure",
@@ -8222,11 +8223,12 @@
               "facility-generator-online"
             ],
             "powerLossSound": "/resources/sounds/lockdown-power-drop.mp3",
-            "powerLossVolume": 0.49,
+            "powerLossVolume": 0.22,
             "retainRoomAnimationIds": [
               "mine-lamps"
             ],
-            "staggerPowerByRoom": true
+            "staggerPowerByRoom": true,
+            "powerLossMinSpacingMs": 1950
           }
         }
       ],
@@ -8469,9 +8471,9 @@
           "playbackDirection": "forward",
           "icon": null,
           "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-cabin-fire.ogg",
-          "backgroundSoundVolume": 0.065,
+          "backgroundSoundVolume": 0.048,
           "escalationSoundAssetRef": "/resources/sounds/ambience/nemesis-ship-fire.ogg",
-          "escalationSoundVolume": 0.21,
+          "escalationSoundVolume": 0.15,
           "escalationSoundCount": 4
         },
         {
@@ -8641,7 +8643,9 @@
           "fadeDurationMs": 450,
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
-          "soundLoop": false
+          "soundLoop": false,
+          "soundVolume": 0.45,
+          "clusterSoundMode": "once"
         },
         {
           "id": "alert-room-consoles",
@@ -8884,8 +8888,15 @@
           "fadeEnabled": true,
           "fadeDurationMs": 1850,
           "shutdownSoundAssetRef": "/resources/sounds/lockdown-power-drop.mp3",
-          "soundVolume": 0.56,
-          "soundLoop": false
+          "soundVolume": 0.26,
+          "soundLoop": false,
+          "clusterStartWindowMs": 3650,
+          "clusterShutdownWindowMs": 3650,
+          "powerWarmupMinMs": 820,
+          "powerWarmupMaxMs": 2130,
+          "clusterSoundMode": "once",
+          "clusterSoundAssetRef": "/resources/sounds/lockdown-cluster-power-engage.mp3",
+          "clusterShutdownSoundAssetRef": "/resources/sounds/lockdown-cluster-power-drop.mp3"
         },
         {
           "id": "facility-generator-online",
@@ -8899,14 +8910,15 @@
           "soundAssetRef": "/resources/sounds/lockdown-generator-start.mp3",
           "soundLoop": false,
           "shutdownSoundAssetRef": "/resources/sounds/lockdown-generator-stop.mp3",
-          "soundVolume": 0.69,
+          "soundVolume": 0.38,
           "fadeEnabled": true,
           "fadeDurationMs": 2950,
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "replacesAnimationId": "facility-generator-standby",
           "backgroundSoundAssetRef": "/resources/sounds/ambience/lockdown-generator-idle.ogg",
-          "backgroundSoundVolume": 0.095
+          "backgroundSoundVolume": 0.055,
+          "clusterSoundMode": "once"
         },
         {
           "id": "facility-generator-standby",
@@ -8914,8 +8926,8 @@
           "assetType": "coded",
           "assetRef": "generator-standby",
           "colorHex": "#ff8240",
-          "opacity": 0.79,
-          "intensity": 0.8,
+          "opacity": 0.92,
+          "intensity": 0.95,
           "speed": 0.78,
           "soundAssetRef": "none",
           "defaultRoomIds": [

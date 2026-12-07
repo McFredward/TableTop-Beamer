@@ -147,7 +147,8 @@
     return (Array.isArray(runningAnimations) ? runningAnimations : []).map((animation) => {
       const startedAtEpochMs = ctx.getAnimationStartedAtEpochMs(animation);
       const currentAge = Date.now() - startedAtEpochMs;
-      const ageMs = animation.cameraEventInstance || animation.effectSequence ? currentAge : Math.max(0, currentAge);
+      const hasScheduledStart = animation.cameraEventInstance || animation.effectSequence || animation.parentClusterRunId;
+      const ageMs = hasScheduledStart ? currentAge : Math.max(0, currentAge);
       const normalizedClusterMemberRoomIds = animation?.scope === "cluster"
         ? (() => {
           const directRoomIds = Array.isArray(animation.memberRoomIds)

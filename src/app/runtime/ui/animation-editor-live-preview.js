@@ -289,8 +289,10 @@
       const age = (performance.now() - startTime) / 1000;
       const isBeaconSequence = sequence?.kind === "warning-beacons";
       const previewDurationMs = sequence?.durationMs ?? window.TT_BEAMER_EFFECT_SEQUENCE?.powerFadeEnd(sequence);
+      const roomAge = age * speed * globalSpeedSafe;
       const scaledAge = sequence && !isBeaconSequence
-        ? age % (previewDurationMs / 1000 + 3) : age * speed * globalSpeedSafe;
+        ? age % (previewDurationMs / 1000 + 3)
+        : current.assetRef === "power-light" ? roomAge % ((current.powerWarmupMaxMs ?? 1150) / 1000 + 2.4) : roomAge;
       const intensity = Number.isFinite(Number(current.intensity)) ? Number(current.intensity) : 1;
       const options = {
         opacity: Number.isFinite(Number(current.opacity)) ? Number(current.opacity) : 1,
@@ -298,6 +300,8 @@
         ...(isBeaconSequence && { shipBoardId: getEditorBoardId() }),
         colorHex: current.colorHex,
         consoleLights: current.consoleLights,
+        powerWarmupMinMs: current.powerWarmupMinMs,
+        powerWarmupMaxMs: current.powerWarmupMaxMs,
         outsideMode: current.mode,
         outsideDirection: current.direction,
         outsideSpeed: speed,

@@ -762,6 +762,23 @@ test("the power outage snapshots only visibly active power lights on this board"
     .some(sound => sound.soundAssetRef === powerLossSound));
 });
 
+test("dense outages leave a minimum gap between electrical shutdown sounds", () => {
+  const powerLossSound = "/resources/sounds/drop.mp3";
+  const settings = { powerLightAnimationIds: ["lamp"], staggerPowerByRoom: true, fadeWindowMs: 3700,
+    powerLossSound, powerLossMinSpacingMs: 1550 };
+  const lights = Array.from({ length: 16 }, (_, i) => ({ id: `light-${i}`, roomId: `room-${i}`,
+    boardId: "facility", scope: "room", type: "lamp", startedAtEpochMs: 800, hold: true }));
+  const now = 1000;
+  for (const kind of ["power-outage", "ship-breakup"]) {
+    const sequence = capturePowerLights(makeEffectSequence(settings, kind, () => .35), "facility", lights, now);
+    const cues = sequenceAudio({ id: "blackout", boardId: "facility", startedAtEpochMs: now, effectSequence: sequence })
+      .filter(cue => cue.soundAssetRef === powerLossSound);
+    assert.equal(Object.keys(sequence.powerRoomOffsetsMs).length, lights.length);
+    assert.ok(cues.length > 1 && cues.length < lights.length);
+    assert.ok(cues.slice(1).every((cue, i) => cue.soundStartAtEpochMs - cues[i].soundStartAtEpochMs >= 1550));
+  }
+});
+
 test("afterburn sparks keep appearing at irregular times on OG and Lockdown", () => {
   for (const boardId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
     const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url)));

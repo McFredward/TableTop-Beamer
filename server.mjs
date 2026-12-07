@@ -1012,21 +1012,31 @@ function applyOutsideUpdatePatch(payload) {
 }
 
 function queueRoomShutdownSound(runtime, animation, at = Date.now()) {
-  if (animation?.scope !== "room" || !Number.isFinite(animation.startedAtEpochMs) ||
+  const isClusterCue = animation?.scope === "cluster" && animation.clusterSoundMode === "once";
+  if ((!isClusterCue && animation?.scope !== "room") || !Number.isFinite(animation.startedAtEpochMs) ||
       animation.startedAtEpochMs > at || animation.soundVolume === 0) return;
+  if (animation.parentClusterRunId && runtime.runningAnimations?.some(item =>
+    item.id === animation.parentClusterRunId && item.clusterSoundMode === "once")) return;
   const definitions = readConfiguredBoard(animation.boardId)?.roomFx?.animations;
   const definition = Array.isArray(definitions) && definitions.find(item => item?.id === animation.type);
-  const soundAssetRef = definition?.shutdownSoundAssetRef;
+  const clusterRef = definition?.clusterShutdownSoundAssetRef;
+  const soundAssetRef = isClusterCue && clusterRef && clusterRef !== "none" ? clusterRef : definition?.shutdownSoundAssetRef;
   if (typeof soundAssetRef !== "string" || soundAssetRef.split("/").includes("..") ||
       !/^\/resources\/sounds\/(?:[^/?#\\]+\/)*[^/?#\\]+\.(mp3|wav|ogg|m4a|flac)$/i.test(soundAssetRef)) return;
   const sounds = (Array.isArray(runtime.roomSounds) ? runtime.roomSounds : [])
     .filter(sound => sound.startedAtEpochMs > at - 10000);
   if (sounds.some(sound => sound.boardId === animation.boardId && sound.soundAssetRef === soundAssetRef &&
-      at - sound.startedAtEpochMs < 120)) return;
-  runtime.roomSounds = [...sounds.slice(-7), {
+      Math.abs(at - sound.startedAtEpochMs) < 120)) return;
+  runtime.roomSounds = [...sounds.slice(-127), {
     id: `${animation.id}:shutdown:${at}`, boardId: animation.boardId, soundAssetRef,
-    soundLoop: false, soundVolume: animation.soundVolume ?? 1, startedAtEpochMs: at,
+    soundLoop: false, soundVolume: animation.soundVolume ?? 1, startedAtEpochMs: at, soundStartAtEpochMs: at,
   }];
+}
+
+function scheduleClusterRoomShutdown(cluster, room) {
+  const delay = Math.min(10000, Math.max(0, Number(cluster.memberShutdownDelays[room.roomId]) || 0));
+  room.fadeOutStartedAtEpochMs = cluster.fadeOutStartedAtEpochMs + delay;
+  room.fadeEnabled = true;
 }
 
 function applyRoomMutationPatch(mutationType, payload) {
@@ -1067,7 +1077,14 @@ function applyRoomMutationPatch(mutationType, payload) {
   if (mutationType === "trigger-room" && isPlainObject(payload?.animation) && typeof payload.animation.id === "string") {
     const existingIndex = runningAnimations.findIndex((entry) => entry?.id === payload.animation.id);
     if (existingIndex === -1) {
-      runningAnimations.push(cloneJson(payload.animation));
+      const animation = cloneJson(payload.animation);
+      if (animation.scope === "room" && animation.parentClusterRunId) {
+        const cluster = runningAnimations.find(entry => entry.id === animation.parentClusterRunId);
+        if (cluster?.fadeOutStartedAtEpochMs > 0 && isPlainObject(cluster.memberShutdownDelays)) {
+          scheduleClusterRoomShutdown(cluster, animation);
+        }
+      }
+      runningAnimations.push(animation);
     }
   } else if (
     mutationType === "edit-room" &&
@@ -1081,8 +1098,20 @@ function applyRoomMutationPatch(mutationType, payload) {
         ...previous,
         ...cloneJson(payload.animation),
       };
-      if (!previous.fadeOutStartedAtEpochMs && runningAnimations[existingIndex].fadeOutStartedAtEpochMs > 0) {
-        queueRoomShutdownSound(nextRuntime, previous, serverNowEpochMs);
+      const fadeAt = runningAnimations[existingIndex].fadeOutStartedAtEpochMs;
+      if (!previous.fadeOutStartedAtEpochMs && fadeAt > 0) {
+        queueRoomShutdownSound(nextRuntime, previous, Math.max(serverNowEpochMs, fadeAt));
+        const cluster = runningAnimations[existingIndex];
+        if (cluster.scope === "cluster" && isPlainObject(cluster.memberShutdownDelays)) {
+          for (const room of runningAnimations) {
+            if (room.scope !== "room" || room.parentClusterRunId !== cluster.id || room.fadeOutStartedAtEpochMs > 0) continue;
+            scheduleClusterRoomShutdown(cluster, room);
+            queueRoomShutdownSound(nextRuntime, room, Math.max(serverNowEpochMs, room.fadeOutStartedAtEpochMs));
+          }
+        }
+      } else if (previous.fadeOutStartedAtEpochMs > serverNowEpochMs && !fadeAt && nextRuntime.roomSounds) {
+        nextRuntime.roomSounds = nextRuntime.roomSounds.filter(sound =>
+          !sound.id.startsWith(`${previous.id}:shutdown:`) || sound.startedAtEpochMs <= serverNowEpochMs);
       }
     } else {
       runningAnimations.push(cloneJson(payload.animation));
