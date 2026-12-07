@@ -10,6 +10,28 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.1.0] — 2026-12-07
+
+### Added
+
+- **Verified GitHub release updates from the dashboard.** TT-Beamer checks official GitHub releases asynchronously on startup (`GET /api/update`), prompts locally with **Update and restart** / **Later**, stages verified Git fast-forwards or source tarballs while preserving local boards, calibration profiles, and custom assets, rolls back on archive errors, and restarts cleanly on the same port through `start.sh` / `start.ps1`.
+- **Movable projection objects and camera elevator tracking.** Boards can define movable rooms with configurable snap docks, manual drag-and-rotate placement with live outline previews, independent per-object manual alignment, and optional camera artwork tracking (used by the Nemesis Lockdown elevator across `S-01`, `S-02`, and `S-03`).
+- **Nemesis Lockdown A & B lighting, audio, and print alignment.** Print-edition HD artwork and hand-aligned rooms, corridors, power panels (`P01`–`P03`), and multi-region Outside play areas on both sides. New coded effects cover staggered room-by-room power/light transitions, staged blackouts, sector-separated self-destruct sequences, generator online/standby cues, alert room consoles, Mars mine lights (Board B), Mars dust ambience, rotating Lockdown sirens, and elevator docking light & sound.
+- **Full Play Area editor.** Reorganized settings expose overlapping multi-region Outside areas, derived Inside coverage with editable cutouts, direct handle/area selection and deletion, and automatic migration of legacy board packages on import.
+
+### Changed
+
+- **Auto-calibration preview and physical edge refinement.** Automatic calibration now previews the verified alignment on the projector for explicit acceptance or discard, completes cleanly even when movable objects such as the elevator are absent, refines board perimeters and loose-tile cut edges at native resolution, and locks calibrated movable-object geometry per profile.
+- **Slime Seep replaces legacy `slime.gif` on Nemesis boards.** Removed the old `slime.gif` animation from Nemesis OG (A & B) and Nemesis Lockdown (A & B), leaving the coded **Slime Seep** effect.
+- **Shared visual & audio polish.** Tapered electrical sparks with bright cores and softened effect audio across Nemesis OG and Lockdown, plus smooth fade-out on interrupted announcements.
+- **On-demand board vision.** The local vision worker now runs only while Camera effects or Game observations are active.
+
+### Fixed
+
+- Pinned `tar` to `7.5.24` (direct dependency and `mediasoup` override) for CVE-2026-59873 compatibility under Node 22.
+
+---
+
 ## [2.0.0] — 2026-12-02
 
 ### Added
