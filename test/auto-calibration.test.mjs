@@ -8,7 +8,7 @@ import {
   boardRegion, detectDots, gridPoint, initialGrid, localContrast, measureGrid, normalizeGrid, refineProjectionGrid,
 } from "../src/app/runtime/calibration/calibration-math.js";
 import { refinePrintedBoard } from "../src/app/runtime/calibration/printed-board-detail.js";
-import { refineRoomOutlines } from "../src/app/runtime/calibration/calibration-room-outlines.js";
+import { refineRoomOutlines, perimeterAnchors } from "../src/app/runtime/calibration/calibration-room-outlines.js";
 import { measureObjectOutline, measureObjectProjection, refineObjectProjection } from "../src/app/runtime/calibration/calibration-object-outlines.js";
 import { refineBoardPerimeter } from "../src/app/runtime/calibration/calibration-board-perimeter.js";
 import { edgeContacts, printedIndicators } from "../src/app/runtime/calibration/calibration-targets.js";
@@ -476,4 +476,104 @@ test("small coloured indicators can anchor a local mesh correction independently
   assert.ok(result.indicators.error < 0.9);
   assert.deepEqual(result.grid.points[0][0], grid.points[0][0]);
   assert.deepEqual(result.grid.points.at(-1).at(-1), grid.points.at(-1).at(-1));
+});
+
+test("saturated bright tables do not push perimeter calibration outside the physical board", async () => {
+  const { cv } = await new Promise(resolve => {
+    if (cvModule.Mat) resolve({ cv: cvModule });
+    else cvModule.onRuntimeInitialized = () => resolve({ cv: cvModule });
+  });
+  const size = { width: 480, height: 400 };
+  const scale = 2, width = size.width * scale, height = size.height * scale;
+  const board = { at: ({ x, y }) => ({ x: 40 + 400 * x, y: 40 + 320 * y }) };
+  const projector = {
+    cameraToProjector: point => point,
+    correction: (_, target, observed) => ({ x: target.x - observed.x, y: target.y - observed.y }),
+  };
+  // Start with a grid that severely overshoots outward onto a near-255 bright white table.
+  const grid = initialGrid(board, projector);
+  grid.points[0] = grid.points[0].map(p => ({ ...p, y: p.y - 5 }));
+  grid.points[4] = grid.points[4].map(p => ({ ...p, y: p.y + 6 }));
+  for (const row of grid.points) {
+    row[0] = { ...row[0], x: row[0].x - 6 };
+    row[4] = { ...row[4], x: row[4].x + 5 };
+  }
+  const pixels = new Uint8Array(width * height).fill(246);
+  for (let y = 80; y < 720; y++) pixels.fill(52, y * width + 80, y * width + 880);
+  const result = await refineBoardPerimeter({
+    grid, board, projector, size, dark: { width, height, pixels }, scale,
+    capture(path) {
+      const light = new cv.Mat(height, width, cv.CV_8UC1, new cv.Scalar(0));
+      const paths = new cv.MatVector();
+      const points = cv.matFromArray(path.length, 1, cv.CV_32SC2,
+        path.flatMap(({ x, y }) => [Math.round(x * width), Math.round(y * height)]));
+      try {
+        paths.push_back(points);
+        cv.polylines(light, paths, true, new cv.Scalar(210), 7, cv.LINE_AA);
+        // Simulate real camera saturation: bright table clips at 255 while dark board has full headroom.
+        return { width, height, pixels: Uint8Array.from(light.data, (value, i) => {
+          if (!value) return pixels[i];
+          const albedo = Math.max(0.28, pixels[i] / 220);
+          return Math.min(255, pixels[i] + Math.round(value * albedo));
+        }) };
+      } finally { light.delete(); paths.delete(); points.delete(); }
+    },
+  });
+  assert.equal(result.perimeter.sides, 4);
+  assert.ok(result.perimeter.error < 1.2, JSON.stringify(result.perimeter));
+  // Every boundary sample must sit safely inside (never spilling outward onto the bright table).
+  assert.ok(gridPoint(result.grid, 0.5, 0).y >= 40, `top spilled: ${gridPoint(result.grid, 0.5, 0).y}`);
+  assert.ok(gridPoint(result.grid, 0.5, 1).y <= 360, `bottom spilled: ${gridPoint(result.grid, 0.5, 1).y}`);
+  assert.ok(gridPoint(result.grid, 0, 0.5).x >= 40, `left spilled: ${gridPoint(result.grid, 0, 0.5).x}`);
+  assert.ok(gridPoint(result.grid, 1, 0.5).x <= 440, `right spilled: ${gridPoint(result.grid, 1, 0.5).x}`);
+  for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+    const target = board.at({ x, y });
+    const actual = gridPoint(result.grid, x, y);
+    assert.ok(Math.hypot(actual.x - target.x, actual.y - target.y) < 1.8, JSON.stringify(actual));
+  }
+});
+
+test("colour contrast detects board edges even when coloured artwork matches a shaded table in grayscale", async () => {
+  const { cv } = await new Promise(resolve => {
+    if (cvModule.Mat) resolve({ cv: cvModule });
+    else cvModule.onRuntimeInitialized = () => resolve({ cv: cvModule });
+  });
+  const width = 400, height = 300, border = 40;
+  const fullW = width + 2 * border, fullH = height + 2 * border;
+  // Cool shaded table (136, 142, 158) and warm Mars orange board (197, 122, 90) both have gray ≈ 141!
+  const rgba = new Uint8ClampedArray(fullW * fullH * 4);
+  const gray = new Uint8Array(fullW * fullH);
+  for (let y = 0; y < fullH; y++) {
+    for (let x = 0; x < fullW; x++) {
+      const inside = x >= border + 5 && x < border + width - 3 && y >= border + 4 && y < border + height - 6;
+      const [r, g, b] = inside ? [197, 122, 90] : [136, 142, 158];
+      const p = 4 * (y * fullW + x);
+      rgba[p] = r; rgba[p + 1] = g; rgba[p + 2] = b; rgba[p + 3] = 255;
+      gray[y * fullW + x] = (77 * r + 150 * g + 29 * b) >> 8;
+    }
+  }
+  const reference = new cv.Mat(height, width, cv.CV_8UC1, new cv.Scalar(141));
+  const cameraMat = cv.matFromArray(fullH, fullW, cv.CV_8UC1, gray);
+  try {
+    const grayOnly = refinePrintedBoard(cv, reference, cameraMat, [1, 0, -border, 0, 1, -border, 0, 0, 1], {}, {
+      fitPerimeter: true,
+    });
+    assert.equal(grayOnly.edges, 0);
+    const detail = refinePrintedBoard(cv, reference, cameraMat, [1, 0, -border, 0, 1, -border, 0, 0, 1], {}, {
+      fitPerimeter: true,
+      cameraRgba: { width: fullW, height: fullH, rgba },
+    });
+    assert.equal(detail.edges, 4);
+    assert.ok(Math.abs(detail.at({ x: 0, y: 150 }).x - 5) < 1.8);
+    assert.ok(Math.abs(detail.at({ x: width - 1, y: 150 }).x - (width - 4)) < 1.8);
+    assert.ok(Math.abs(detail.at({ x: 200, y: 0 }).y - 4) < 1.8);
+    assert.ok(Math.abs(detail.at({ x: 200, y: height - 1 }).y - (height - 7)) < 1.8);
+  } finally { reference.delete(); cameraMat.delete(); }
+
+  const board = { at: ({ x, y }) => ({ x: border + width * x, y: border + height * y }) };
+  const anchors = perimeterAnchors(board, { width: fullW, height: fullH, pixels: gray, rgba }, { scale: 1, fine: true });
+  assert.ok(Math.abs(anchors[0][12].offset - 4) < 1.2, `top offset=${anchors[0][12].offset}`);
+  assert.ok(Math.abs(anchors[1][12].offset - 3) < 1.2, `right offset=${anchors[1][12].offset}`);
+  assert.ok(Math.abs(anchors[2][12].offset - 6) < 1.2, `bottom offset=${anchors[2][12].offset}`);
+  assert.ok(Math.abs(anchors[3][12].offset - 5) < 1.2, `left offset=${anchors[3][12].offset}`);
 });

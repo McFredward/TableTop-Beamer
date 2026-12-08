@@ -1,17 +1,27 @@
-import { gridPoint, normalizeGrid, percentile } from "./calibration-math.js";
-import { perimeterAnchors, perimeterPath, projectedOutlineOffset } from "./calibration-room-outlines.js";
+import { distance, gridPoint, normalizeGrid, percentile } from "./calibration-math.js";
+import { perimeterAnchors, projectedOutlineOffset } from "./calibration-room-outlines.js";
 
-const SAMPLES = [0.009, 0.017, 0.028, ...Array.from({ length: 47 }, (_, i) => (i + 2) / 50),
-  0.972, 0.983, 0.991];
+const SAMPLES = [0.025, 0.036, ...Array.from({ length: 47 }, (_, i) => (i + 2) / 50), 0.964, 0.975];
 
-export function edgeDisplacement(side, t, scale, radius = 0.085) {
+function insetPerimeterPath({ srcXs, srcYs }, uInset, vInset) {
+  const xs = [uInset, ...srcXs.filter(x => x > uInset + 1e-4 && x < 1 - uInset - 1e-4), 1 - uInset];
+  const ys = [vInset, ...srcYs.filter(y => y > vInset + 1e-4 && y < 1 - vInset - 1e-4), 1 - vInset];
+  return [
+    ...xs.slice(0, -1).map(x => ({ x, y: vInset })),
+    ...ys.slice(0, -1).map(y => ({ x: 1 - uInset, y })),
+    ...xs.slice(1).reverse().map(x => ({ x, y: 1 - vInset })),
+    ...ys.slice(1).reverse().map(y => ({ x: uInset, y })),
+  ];
+}
+
+export function edgeDisplacement(side, t, scale, radius = 0.16) {
   const near = side.flatMap(({ anchor, delta }) => {
     const dx = (anchor.t - t) / radius;
-    return Math.abs(dx) <= 1.25 ? [{ anchor, delta, dx, weight: Math.exp(-3 * dx ** 2) }] : [];
+    return Math.abs(dx) <= 1.35 ? [{ anchor, delta, dx, weight: Math.exp(-2.6 * dx ** 2) }] : [];
   });
-  if (near.length < 3 || !near.some(sample => Math.abs(sample.dx) < 0.6)) return null;
+  if (near.length < 3 || !near.some(sample => Math.abs(sample.dx) < 0.75)) return null;
   const median = percentile(near.map(sample => sample.delta), 0.5);
-  const clean = near.filter(sample => Math.abs(sample.delta - median) < 2.8 * scale);
+  const clean = near.filter(sample => Math.abs(sample.delta - median) < 2.6 * scale);
   if (clean.length < 3) return null;
   const closest = clean.reduce((a, b) => Math.abs(a.dx) < Math.abs(b.dx) ? a : b);
   const weight = clean.reduce((sum, item) => sum + item.weight, 0);
@@ -19,7 +29,7 @@ export function edgeDisplacement(side, t, scale, radius = 0.085) {
   const y = clean.reduce((sum, item) => sum + item.delta * item.weight, 0) / weight;
   const covariance = clean.reduce((sum, item) => sum + item.weight * (item.dx - x) * (item.delta - y), 0);
   const variance = clean.reduce((sum, item) => sum + item.weight * (item.dx - x) ** 2, 0);
-  const delta = y - x * covariance / (variance + 0.035);
+  const delta = y - x * covariance / (variance + 0.08);
   return { ...closest.anchor.normal, delta };
 }
 
@@ -35,22 +45,28 @@ export function combineEdgeDisplacements(a, b) {
   return { x: a.x * a.delta, y: a.y * a.delta };
 }
 
-function moveBoundary(grid, sides, board, projector, scale) {
+function moveBoundary(grid, sides, board, projector, scale, { uInset = 0, vInset = 0 } = {}) {
   const { srcXs, srcYs } = grid;
   const bottom = srcYs.length - 1, right = srcXs.length - 1;
+  // Moving a boundary vertex shifts an inset guide at `inset` by (1 - inset / cellStep).
+  const gainTop = Math.max(0.65, 1 - vInset / (srcYs[1] - srcYs[0]));
+  const gainBottom = Math.max(0.65, 1 - vInset / (srcYs[bottom] - srcYs[bottom - 1]));
+  const gainLeft = Math.max(0.65, 1 - uInset / (srcXs[1] - srcXs[0]));
+  const gainRight = Math.max(0.65, 1 - uInset / (srcXs[right] - srcXs[right - 1]));
+  const scaled = (disp, gain) => disp && { ...disp, delta: disp.delta / gain };
   const points = grid.points.map((row, r) => row.map((position, c) => {
     const x = srcXs[c], y = srcYs[r];
     const edges = [];
-    if (r === 0) edges.push(edgeDisplacement(sides[0], x, scale));
-    if (c === right) edges.push(edgeDisplacement(sides[1], y, scale));
-    if (r === bottom) edges.push(edgeDisplacement(sides[2], 1 - x, scale));
-    if (c === 0) edges.push(edgeDisplacement(sides[3], 1 - y, scale));
+    if (r === 0) edges.push(scaled(edgeDisplacement(sides[0], x, scale), gainTop));
+    if (c === right) edges.push(scaled(edgeDisplacement(sides[1], y, scale), gainRight));
+    if (r === bottom) edges.push(scaled(edgeDisplacement(sides[2], 1 - x, scale), gainBottom));
+    if (c === 0) edges.push(scaled(edgeDisplacement(sides[3], 1 - y, scale), gainLeft));
     if (!edges.some(Boolean)) return position;
     const { x: dx, y: dy } = combineEdgeDisplacements(...edges);
     const observed = board.at({ x, y });
     const target = { x: observed.x + dx / scale, y: observed.y + dy / scale };
     const shift = projector.correction(position, target, observed);
-    const limit = Math.max(1, Math.hypot(shift.x, shift.y) / 5);
+    const limit = Math.max(1, Math.hypot(shift.x, shift.y) / 6);
     return { x: position.x + shift.x / limit, y: position.y + shift.y / limit };
   }));
   return { srcXs, srcYs, points };
@@ -59,7 +75,7 @@ function moveBoundary(grid, sides, board, projector, scale) {
 function accuracy(sides) {
   const readings = sides.flat();
   const errors = readings.map(({ delta }) => Math.abs(delta));
-  const cornerErrors = readings.filter(({ anchor }) => anchor.t < 0.058 || anchor.t > 0.942)
+  const cornerErrors = readings.filter(({ anchor }) => anchor.t < 0.085 || anchor.t > 0.915)
     .map(({ delta }) => Math.abs(delta));
   return errors.length ? {
     count: errors.length,
@@ -75,9 +91,36 @@ export async function refineBoardPerimeter({ grid, board, projector, size, dark,
     const point = board.at(source);
     return { x: point.x * scale, y: point.y * scale };
   } };
-  const anchors = perimeterAnchors(camera, dark, { samples: SAMPLES, scale, fine: true });
+  const tl = camera.at({ x: 0, y: 0 }), tr = camera.at({ x: 1, y: 0 });
+  const br = camera.at({ x: 1, y: 1 }), bl = camera.at({ x: 0, y: 1 });
+  const widthSpan = (distance(tl, tr) + distance(bl, br)) / 2;
+  const heightSpan = (distance(tl, bl) + distance(tr, br)) / 2;
+  // Project the measurement guide slightly inside the flat top of the board so
+  // bright/saturated white tables and 2.5mm cardboard thickness cannot bias it.
+  const guidePx = 4.5 * scale;
+  const uInset = Math.min(0.025, guidePx / Math.max(100, widthSpan));
+  const vInset = Math.min(0.025, guidePx / Math.max(100, heightSpan));
+  // Keep the projected outer border a hair inside the cut so projector blur and
+  // video chroma filtering do not bleed onto a bright table.
+  const edgeInset = Math.min(1.4 * scale, Math.min(widthSpan, heightSpan) * 0.0018);
+
+  const rawAnchors = perimeterAnchors(camera, dark, { samples: SAMPLES, scale, fine: true });
+  const anchors = rawAnchors.map((side, index) => {
+    const minT = Math.max(0.024, (index % 2 === 0 ? uInset : vInset) + 0.014);
+    return side.filter(anchor => anchor.t >= minT && anchor.t <= 1 - minT).map(anchor => {
+      const inwardSource = index === 0 ? { x: anchor.source.x, y: vInset }
+        : index === 1 ? { x: 1 - uInset, y: anchor.source.y }
+        : index === 2 ? { x: anchor.source.x, y: 1 - vInset }
+        : { x: uInset, y: anchor.source.y };
+      const inwardPoint = camera.at(inwardSource);
+      const guideShift = (inwardPoint.x - anchor.origin.x) * anchor.normal.x +
+        (inwardPoint.y - anchor.origin.y) * anchor.normal.y;
+      return { ...anchor, targetOffset: anchor.offset + edgeInset + guideShift };
+    });
+  });
+
   async function measure(candidate, pass) {
-    const path = perimeterPath(candidate).map(({ x, y }) => {
+    const path = insetPerimeterPath(candidate, uInset, vInset).map(({ x, y }) => {
       const point = gridPoint(candidate, x, y);
       return { x: point.x / size.width, y: point.y / size.height };
     });
@@ -85,16 +128,18 @@ export async function refineBoardPerimeter({ grid, board, projector, size, dark,
     if (frame.width !== dark.width || frame.height !== dark.height) throw new Error("Camera size changed during calibration.");
     return anchors.map(side => {
       const readings = side.flatMap(anchor => {
-        const observed = projectedOutlineOffset(frame, dark, anchor, { reach: Math.round(10 * scale), normalizeLight: true });
-        return observed === null ? [] : [{ anchor, delta: anchor.offset - observed }];
+        const observed = projectedOutlineOffset(frame, dark, anchor, {
+          reach: Math.round(12 * scale), center: anchor.targetOffset, normalizeLight: true,
+        });
+        return observed === null ? [] : [{ anchor, delta: anchor.targetOffset - observed }];
       });
-      return readings.length >= 15 && readings[0].anchor.t < 0.19 && readings.at(-1).anchor.t > 0.81 ? readings : [];
+      return readings.length >= 15 && readings[0].anchor.t < 0.21 && readings.at(-1).anchor.t > 0.79 ? readings : [];
     });
   }
   let best = await measure(grid, 1);
   let summary = accuracy(best);
-  for (let pass = 2; pass <= 4 && (summary?.error > 0.55 * scale || summary?.corners > 0.70 * scale); pass++) {
-    const candidate = moveBoundary(grid, best, board, projector, scale);
+  for (let pass = 2; pass <= 5 && (summary?.error > 0.55 * scale || summary?.corners > 0.70 * scale); pass++) {
+    const candidate = moveBoundary(grid, best, board, projector, scale, { uInset, vInset });
     try {
       normalizeGrid(candidate, size);
     } catch {

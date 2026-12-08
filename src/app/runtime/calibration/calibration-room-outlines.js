@@ -1,5 +1,5 @@
 import { distance, gridPoint, normalizeGrid, percentile, updateGrid } from "./calibration-math.js";
-import { findEdge } from "./printed-board-detail.js";
+import { findEdge, tableEdgeSignal } from "./printed-board-detail.js";
 
 const MAX_GRID_LINES = 16;
 const CORNERS = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
@@ -18,6 +18,23 @@ export function sample(frame, { x, y }) {
   const { pixels, width } = frame;
   return (1 - v) * (pixels[index] * (1 - u) + pixels[index + 1] * u) +
     v * (pixels[index + width] * (1 - u) + pixels[index + width + 1] * u);
+}
+
+function sampleRgb(frame, { x, y }) {
+  if (!frame.rgba) return null;
+  const col = Math.floor(x);
+  const row = Math.floor(y);
+  if (col < 0 || row < 0 || col + 1 >= frame.width || row + 1 >= frame.height) return null;
+  const u = x - col;
+  const v = y - row;
+  const i00 = 4 * (row * frame.width + col);
+  const i10 = i00 + 4;
+  const i01 = i00 + 4 * frame.width;
+  const i11 = i01 + 4;
+  const rgba = frame.rgba;
+  return [0, 1, 2].map(c =>
+    (1 - v) * (rgba[i00 + c] * (1 - u) + rgba[i10 + c] * u) +
+    v * (rgba[i01 + c] * (1 - u) + rgba[i11 + c] * u));
 }
 
 function shifted(point, normal, amount, tangent, along = 0) {
@@ -141,27 +158,58 @@ export function perimeterAnchors(board, dark, { samples = perimeterSamples, scal
     // Work in the camera's native image. The coarse artwork fit and the
     // rectified image can put the edge a few pixels inside the actual cut.
     const strips = new Map();
-    const edge = findEdge((along, across) => {
+    const stripAt = along => {
       if (!strips.has(along)) strips.set(along, anchorAt(along / span));
-      const { origin, normal, tangent } = strips.get(along);
+      return strips.get(along);
+    };
+    const search = Math.round(9 * scale);
+    const readGray = (along, across) => {
+      const { origin, normal, tangent } = stripAt(along);
       return sample(dark, shifted(origin, normal, across, tangent));
-    }, span, Math.round(7 * scale), { narrow: true });
-    return samples.map(t => {
+    };
+    const rgbSignal = dark.rgba ? tableEdgeSignal((along, across) => {
+      const { origin, normal, tangent } = stripAt(along);
+      return sampleRgb(dark, shifted(origin, normal, across, tangent));
+    }, span, search, scale) : null;
+    const rgbEdge = rgbSignal && findEdge(rgbSignal, span, search, { narrow: true, sign: 1 });
+    const edge = rgbEdge ?? findEdge(readGray, span, search, { narrow: true });
+    const useRgb = Boolean(rgbEdge);
+    let sideSign = 1;
+    if (fine && edge && !useRgb) {
+      const diffs = samples.map(t => {
+        const anchor = anchorAt(t);
+        const o = edge(t);
+        const read = across => stripe((amount, along) =>
+          sample(dark, shifted(anchor.origin, anchor.normal, amount, anchor.tangent, along)), across);
+        return read(o - 3 * scale) - read(o + 3 * scale);
+      }).filter(Number.isFinite);
+      sideSign = diffs.length ? Math.sign(percentile(diffs, 0.5)) || 1 : 1;
+    }
+    const raw = samples.map(t => {
       const anchor = anchorAt(t);
       const offset = edge?.(t) ?? 0;
       if (!fine || !edge) return { ...anchor, offset };
-      const read = across => stripe((amount, along) =>
-        sample(dark, shifted(anchor.origin, anchor.normal, amount, anchor.tangent, along)), across);
-      const sign = Math.sign(read(offset - 3 * scale) - read(offset + 3 * scale));
+      const atAlong = Math.round(t * span);
+      const read = across => useRgb
+        ? (rgbSignal(atAlong - 3, across) + rgbSignal(atAlong, across) + rgbSignal(atAlong + 3, across)) / 3
+        : stripe((amount, along) =>
+          sample(dark, shifted(anchor.origin, anchor.normal, amount, anchor.tangent, along)), across);
       const reach = Math.ceil(2 * scale);
       const gradients = Array.from({ length: 2 * reach + 1 }, (_, index) => {
         const across = offset + index - reach;
-        return sign * (read(across - 1) - read(across + 1)) - 1.8 * Math.abs(index - reach);
+        return sideSign * (read(across - 1) - read(across + 1)) - 1.8 * Math.abs(index - reach);
       });
       const peak = gradients.indexOf(Math.max(...gradients));
-      const measured = peak > 0 && peak < gradients.length - 1 && gradients[peak] > 13
+      const snap = peak > 0 && peak < gradients.length - 1 && gradients[peak] > 13
         ? offset + peak - reach + peakOffset(gradients, peak) : offset;
+      const limit = 1.25 * scale;
+      const measured = Math.max(offset - limit, Math.min(offset + limit, snap));
       return { ...anchor, offset: measured };
+    });
+    if (!fine || raw.length < 3) return raw;
+    return raw.map((item, i) => {
+      if (i === 0 || i === raw.length - 1) return item;
+      return { ...item, offset: percentile([raw[i - 1].offset, item.offset, raw[i + 1].offset], 0.5) };
     });
   });
 }
@@ -180,24 +228,29 @@ function lineCenter(profile, peak, normalizeLight) {
 }
 
 export function projectedOutlineOffset(frame, dark, { origin, normal, tangent, perimeter },
-  { reach = 10, normalizeLight = false } = {}) {
+  { reach = 10, center = 0, normalizeLight = false } = {}) {
   const profile = Array.from({ length: reach * 2 + 1 }, (_, index) => stripe((across, along) => {
     const position = shifted(origin, normal, across, tangent, along);
     const unlit = sample(dark, position);
-    const difference = sample(frame, position) - unlit;
+    const lit = sample(frame, position);
+    const difference = lit - unlit;
     // At a physical rim the unlit table may already be much brighter than
-    // the board. Compare the fraction of available brightness to avoid
-    // shifting the measured line into the darker material.
-    return normalizeLight ? difference * 255 / Math.max(35, 255 - unlit) : difference;
-  }, index - reach));
+    // the board (or even near 255 in bright room light). Compare the fraction
+    // of available brightness and treat sensor-clipped table pixels as hits so
+    // the measured line is never pulled inward and pushed off the board.
+    if (!normalizeLight) return difference;
+    const headroom = 255 - unlit;
+    if (unlit >= 215 && lit >= 247 && difference >= Math.max(3, headroom * 0.5)) return 220;
+    return difference * 255 / Math.max(35, headroom);
+  }, center + index - reach));
   const peak = profile.indexOf(Math.max(...profile));
   if (peak < 1 || peak >= reach * 2 || profile[peak] - percentile(profile, 0.50) < 18) return null;
-  return (perimeter ? lineCenter(profile, peak, normalizeLight) : peak + peakOffset(profile, peak)) - reach;
+  return (perimeter ? lineCenter(profile, peak, normalizeLight) : peak + peakOffset(profile, peak)) - reach + center;
 }
 
 function observeOutline(frame, dark, anchor, grid, projector) {
-  const { origin, normal, tangent, offset, source } = anchor;
-  const observedOffset = projectedOutlineOffset(frame, dark, anchor);
+  const { origin, normal, tangent, offset, source, perimeter } = anchor;
+  const observedOffset = projectedOutlineOffset(frame, dark, anchor, { normalizeLight: Boolean(perimeter) });
   if (observedOffset === null) return null;
   const error = Math.abs(offset - observedOffset);
   if (error > 10) return null;

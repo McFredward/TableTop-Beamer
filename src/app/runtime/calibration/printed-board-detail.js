@@ -149,13 +149,14 @@ function edgeCandidates(scans, targets) {
   return [...selected].flatMap(scan => scan.peaks);
 }
 
-export function findEdge(read, span, search, { narrow = false } = {}) {
+export function findEdge(read, span, search, { narrow = false, sign = 0 } = {}) {
   const scans = edgeScans(read, span, search, narrow);
   const start = edgeCandidates(scans, [0.07, 0.13, 0.20, 0.27]);
   const middle = edgeCandidates(scans, [0.36, 0.43, 0.50, 0.57, 0.64]);
   const end = edgeCandidates(scans, [0.73, 0.80, 0.87, 0.93]);
   let best;
   for (const a of start) {
+    if (sign && a.sign !== sign) continue;
     for (const b of middle) {
       if (b.sign !== a.sign || b.t - a.t < 0.19) continue;
       const slope = (b.offset - a.offset) / (b.t - a.t);
@@ -203,35 +204,107 @@ export function findEdge(read, span, search, { narrow = false } = {}) {
   };
 }
 
-export function refinePrintedBoard(cv, reference, camera, inverse, contacts = {}, { fitPerimeter = false } = {}) {
+const INV_SQRT3 = 1 / Math.sqrt(3);
+
+function medianValue(values) {
+  const sorted = values.toSorted((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+function medianRgb(samples) {
+  return [0, 1, 2].map(channel => medianValue(samples.map(rgb => rgb[channel])));
+}
+
+function rgbDistance(a, b) {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * INV_SQRT3;
+}
+
+// Measure how far pixels depart from the surrounding table colour along a side.
+// This stays strong even when coloured board artwork matches a shaded table in grayscale.
+export function tableEdgeSignal(readRgb, span, search, scale = 1) {
+  const strips = 29;
+  const outerOffsets = [2, 5, 8].map(step => -(search + Math.round(step * scale)));
+  const raw = Array.from({ length: strips }, (_, index) => {
+    const at = Math.round(((index + 1) / (strips + 1)) * span);
+    const probes = outerOffsets.map(across => readRgb(at, across)).filter(Boolean);
+    return probes.length ? medianRgb(probes) : null;
+  });
+  const valid = raw.filter(Boolean);
+  if (valid.length < 8) return null;
+  const sideMedian = medianRgb(valid);
+  const tableRgb = raw.map((sample, index) => {
+    const neighbors = [];
+    for (let j = Math.max(0, index - 4); j <= Math.min(strips - 1, index + 4); j++) {
+      if (j !== index && raw[j]) neighbors.push(raw[j]);
+    }
+    const localMedian = neighbors.length >= 3 ? medianRgb(neighbors) : sideMedian;
+    const reference = rgbDistance(localMedian, sideMedian) <= 65 ? localMedian : sideMedian;
+    return sample && rgbDistance(sample, reference) <= 35 ? sample : reference;
+  });
+  return (along, across) => {
+    const rgb = readRgb(along, across);
+    if (!rgb) return 0;
+    const index = Math.max(0, Math.min(strips - 1, Math.round((along / span) * (strips + 1)) - 1));
+    return -rgbDistance(rgb, tableRgb[index]);
+  };
+}
+
+export function refinePrintedBoard(cv, reference, camera, inverse, contacts = {},
+  { fitPerimeter = false, cameraRgba = null } = {}) {
   const width = reference.cols - 1;
   const height = reference.rows - 1;
   const shorter = Math.min(width, height);
   const radius = Math.max(14, Math.round(shorter * 0.028));
   const search = Math.max(16, Math.round(shorter * 0.035));
   const edgeSearch = Math.max(search, Math.round(shorter * 0.065));
-  const margin = edgeSearch + 10;
+  const margin = edgeSearch + 12;
   const transform = cv.matFromArray(3, 3, cv.CV_64F, [
     ...inverse.slice(0, 3).map((value, i) => value + margin * inverse[i + 6]),
     ...inverse.slice(3, 6).map((value, i) => value + margin * inverse[i + 6]),
     ...inverse.slice(6),
   ]);
   const rectified = new cv.Mat();
+  let colorInput;
+  let rectifiedColor;
   let referenceFeatures;
   let cameraFeatures;
   try {
-    cv.warpPerspective(camera, rectified, transform, new cv.Size(width + 1 + margin * 2, height + 1 + margin * 2));
+    const rectSize = new cv.Size(width + 1 + margin * 2, height + 1 + margin * 2);
+    cv.warpPerspective(camera, rectified, transform, rectSize);
+    if (cameraRgba?.rgba && cameraRgba.width === camera.cols && cameraRgba.height === camera.rows) {
+      colorInput = cv.matFromArray(camera.rows, camera.cols, cv.CV_8UC4, cameraRgba.rgba);
+      rectifiedColor = new cv.Mat();
+      cv.warpPerspective(colorInput, rectifiedColor, transform, rectSize);
+    }
     referenceFeatures = edgeFeatures(cv, reference);
     cameraFeatures = edgeFeatures(cv, rectified);
     const pixels = rectified.data;
     const read = (x, y) => pixels[(y + margin) * rectified.cols + x + margin];
+    const rgbaPixels = rectifiedColor?.data;
+    const readRgb = rgbaPixels ? (x, y) => {
+      const col = x + margin;
+      const row = y + margin;
+      if (col < 0 || row < 0 || col >= rectified.cols || row >= rectified.rows) return null;
+      const idx = 4 * (row * rectified.cols + col);
+      return [rgbaPixels[idx], rgbaPixels[idx + 1], rgbaPixels[idx + 2]];
+    } : null;
     // Prefer the side near the artwork fit. A cropped reference image or
     // strong perspective can put the physical edge beyond that first search.
-    const side = (readSide, span) => findEdge(readSide, span, search) ?? findEdge(readSide, span, edgeSearch);
-    const left = side((along, inward) => read(inward, along), height);
-    const right = side((along, inward) => read(width - inward, along), height);
-    const top = side((along, inward) => read(along, inward), width);
-    const bottom = side((along, inward) => read(along, height - inward), width);
+    const side = (readSide, readRgbSide, span) => {
+      if (readRgbSide) {
+        const nearSignal = tableEdgeSignal(readRgbSide, span, search);
+        const near = nearSignal && findEdge(nearSignal, span, search, { sign: 1 });
+        if (near) return near;
+        const wideSignal = tableEdgeSignal(readRgbSide, span, edgeSearch);
+        const wide = wideSignal && findEdge(wideSignal, span, edgeSearch, { sign: 1 });
+        if (wide) return wide;
+      }
+      return findEdge(readSide, span, search) ?? findEdge(readSide, span, edgeSearch);
+    };
+    const left = side((along, inward) => read(inward, along), readRgb && ((along, inward) => readRgb(inward, along)), height);
+    const right = side((along, inward) => read(width - inward, along), readRgb && ((along, inward) => readRgb(width - inward, along)), height);
+    const top = side((along, inward) => read(along, inward), readRgb && ((along, inward) => readRgb(along, inward)), width);
+    const bottom = side((along, inward) => read(along, height - inward), readRgb && ((along, inward) => readRgb(along, height - inward)), width);
     const detailBand = shorter * 0.16;
     function searchNearEdge({ x, y }) {
       const candidates = [
@@ -281,6 +354,6 @@ export function refinePrintedBoard(cv, reference, camera, inverse, contacts = {}
       },
     };
   } finally {
-    for (const mat of [transform, rectified, referenceFeatures, cameraFeatures]) mat?.delete();
+    for (const mat of [transform, rectified, colorInput, rectifiedColor, referenceFeatures, cameraFeatures]) mat?.delete();
   }
 }

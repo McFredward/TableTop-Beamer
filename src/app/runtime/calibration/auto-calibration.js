@@ -176,7 +176,7 @@ async function runCalibration(session, signal, progress) {
   let native;
   if (registeredBoard.edges === 4 || measureSurface) {
     progress("Reading the physical board edges and corners…");
-    native = (await capture(session.id, { points: [] }, signal, false, 4096)).gray;
+    native = (await capture(session.id, { points: [] }, signal, true, 4096)).gray;
   }
   if (registeredBoard.edges === 4) {
     rim = await refineBoardPerimeter({

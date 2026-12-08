@@ -135,7 +135,7 @@ export function registerBoard(cv, reference, camera, contacts, options) {
     if (spread.x < reference.width * 0.35 || spread.y < reference.height * 0.35 || occupied.size < 5) {
       throw new Error("Too little of the printed board could be matched.");
     }
-    const detail = refinePrintedBoard(cv, a, b, fit.inverse, contacts, options);
+    const detail = refinePrintedBoard(cv, a, b, fit.inverse, contacts, { ...options, cameraRgba: camera.rgba ? camera : null });
     const at = point => {
       const pixel = { x: point.x * (reference.width - 1), y: point.y * (reference.height - 1) };
       return detail.count || detail.edges ? projectPoint(fit.matrix, detail.at(pixel)) : fit.at(pixel);
