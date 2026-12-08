@@ -10,6 +10,7 @@ import {
 import { refinePrintedBoard } from "../src/app/runtime/calibration/printed-board-detail.js";
 import { refineRoomOutlines, perimeterAnchors } from "../src/app/runtime/calibration/calibration-room-outlines.js";
 import { measureObjectOutline, measureObjectProjection, refineObjectProjection } from "../src/app/runtime/calibration/calibration-object-outlines.js";
+import { matchProjectionObject } from "../src/app/runtime/vision/projection-object-vision.js";
 import { refineBoardPerimeter } from "../src/app/runtime/calibration/calibration-board-perimeter.js";
 import { edgeContacts, printedIndicators } from "../src/app/runtime/calibration/calibration-targets.js";
 
@@ -576,4 +577,82 @@ test("colour contrast detects board edges even when coloured artwork matches a s
   assert.ok(Math.abs(anchors[1][12].offset - 3) < 1.2, `right offset=${anchors[1][12].offset}`);
   assert.ok(Math.abs(anchors[2][12].offset - 6) < 1.2, `bottom offset=${anchors[2][12].offset}`);
   assert.ok(Math.abs(anchors[3][12].offset - 5) < 1.2, `left offset=${anchors[3][12].offset}`);
+});
+
+test("movable objects keep sharp edges on bright tables and stay detectable when half-covered by a token", async () => {
+  const { cv } = await new Promise(resolve => {
+    if (cvModule.Mat) resolve({ cv: cvModule });
+    else cvModule.onRuntimeInitialized = () => resolve({ cv: cvModule });
+  });
+  // 1. Saturated bright table (246) + 8-vertex chamfered Elevator polygon with biased projection
+  const size = { width: 400, height: 320 };
+  const scale = 2, width = size.width * scale, height = size.height * scale;
+  const tile = [
+    [220, 300], [420, 300], [460, 420], [460, 520],
+    [445, 535], [195, 535], [180, 520], [180, 420],
+  ].map(([x, y]) => ({ x, y }));
+  function render(vertices, value, filled) {
+    const image = new cv.Mat(height, width, cv.CV_8UC1, new cv.Scalar(0));
+    const vector = new cv.MatVector();
+    const points = cv.matFromArray(vertices.length, 1, cv.CV_32SC2,
+      vertices.flatMap(({ x, y }) => [Math.round(x), Math.round(y)]));
+    try {
+      vector.push_back(points);
+      if (filled) cv.fillPoly(image, vector, new cv.Scalar(value));
+      else cv.polylines(image, vector, true, new cv.Scalar(value), 7, cv.LINE_AA);
+      return Uint8Array.from(image.data);
+    } finally { points.delete(); vector.delete(); image.delete(); }
+  }
+  const pixels = Uint8Array.from(render(tile, 196, true), value => 246 - value);
+  const result = await refineObjectProjection({
+    size, contour: tile, dark: { width, height, pixels }, scale,
+    project: ({ x, y }) => ({ x: x / scale + 4, y: y / scale + 4 }),
+    captureOutline(path) {
+      const light = render(path.map(({ x, y }) => ({ x: x * width, y: y * height })), 210, false);
+      return { width, height, pixels: Uint8Array.from(light, (value, i) => {
+        if (!value) return pixels[i];
+        const albedo = Math.max(0.28, pixels[i] / 220);
+        return Math.min(255, pixels[i] + Math.round(value * albedo));
+      }) };
+    },
+  });
+  assert.equal(result?.length, 8);
+  const ys = result.map(p => p.y * height);
+  const xs = result.map(p => p.x * width);
+  // Final outline must stay cleanly inside the physical tile (no bright-table outward spill)
+  // and keep the two bottom chamfer vertices aligned (no vertical skew on short chamfers).
+  assert.ok(Math.min(...ys) >= 299 && Math.min(...ys) <= 305, `top=${Math.min(...ys)}`);
+  assert.ok(Math.max(...ys) <= 536 && Math.max(...ys) >= 529, `bottom=${Math.max(...ys)}`);
+  assert.ok(Math.min(...xs) >= 179 && Math.min(...xs) <= 185, `left=${Math.min(...xs)}`);
+  assert.ok(Math.max(...xs) <= 461 && Math.max(...xs) >= 455, `right=${Math.max(...xs)}`);
+  assert.ok(Math.abs(result[5].y - result[4].y) * height < 3, "bottom vertices stay level");
+  assert.ok(Math.abs((result[6].y - result[5].y) * height - (-15)) < 4, "short bottom-left chamfer preserves shape");
+
+  // 2. Half-occluded artwork (simulating a power token covering the right half of the Elevator)
+  const refW = 220, refH = 160;
+  const refMat = new cv.Mat(refH, refW, cv.CV_8UC1, new cv.Scalar(40));
+  const sceneMat = new cv.Mat(480, 640, cv.CV_8UC1, new cv.Scalar(235));
+  try {
+    let seed = 4242;
+    const next = n => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
+    for (let i = 0; i < 240; i++) {
+      cv.circle(refMat, new cv.Point(10 + next(refW - 20), 10 + next(refH - 20)),
+        2 + next(5), new cv.Scalar(80 + next(160)), -1);
+    }
+    const roi = sceneMat.roi(new cv.Rect(190, 260, refW, refH));
+    refMat.copyTo(roi);
+    roi.delete();
+    // Cover the entire right half of the tile in the scene with a solid token block.
+    cv.rectangle(sceneMat, new cv.Point(190 + 105, 260 + 8), new cv.Point(190 + refW - 6, 260 + refH - 8),
+      new cv.Scalar(115), -1);
+    const matched = matchProjectionObject(
+      cv,
+      { width: refW, height: refH, pixels: Uint8Array.from(refMat.data) },
+      { width: 640, height: 480, pixels: Uint8Array.from(sceneMat.data) },
+    );
+    assert.ok(matched, "expected half-covered movable tile to be detected");
+    const [cx, cy] = matched.cameraCenter;
+    assert.ok(Math.hypot(cx * 640 - (190 + refW / 2), cy * 480 - (260 + refH / 2)) < 6,
+      `bad center: ${(cx * 640).toFixed(1)}, ${(cy * 480).toFixed(1)}`);
+  } finally { refMat.delete(); sceneMat.delete(); }
 });

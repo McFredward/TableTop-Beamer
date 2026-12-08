@@ -20,7 +20,7 @@ export function sample(frame, { x, y }) {
     v * (pixels[index + width] * (1 - u) + pixels[index + width + 1] * u);
 }
 
-function sampleRgb(frame, { x, y }) {
+export function sampleRgb(frame, { x, y }) {
   if (!frame.rgba) return null;
   const col = Math.floor(x);
   const row = Math.floor(y);

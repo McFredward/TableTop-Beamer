@@ -41,6 +41,11 @@ export function combineEdgeDisplacements(a, b) {
       return { x: (a.delta * b.y - b.delta * a.y) / determinant,
         y: (b.delta * a.x - a.delta * b.x) / determinant };
     }
+    const dot = a.x * b.x + a.y * b.y;
+    if (dot > 0.5) {
+      const avg = (a.delta + b.delta) / (2 * (1 + dot));
+      return { x: (a.x + b.x) * avg, y: (a.y + b.y) * avg };
+    }
   }
   return { x: a.x * a.delta, y: a.y * a.delta };
 }
