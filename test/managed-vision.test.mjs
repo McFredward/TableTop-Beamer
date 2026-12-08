@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { createManagedVision, localVisionOptions } from "../src/server/managed-vision.mjs";
-import { amdArchitecture, preferredBackends } from "../scripts/install-vision.mjs";
+import { amdArchitecture, download, formatDownloadProgress, preferredBackends } from "../scripts/install-vision.mjs";
 
 test("the configured detector starts for its board and recovers from a process exit", () => {
   let time = 0;
@@ -160,4 +162,80 @@ test("KFD target versions select only compatible AMD kernel packages", () => {
   assert.equal(amdArchitecture("gfx_target_version 0\n"), null);
   assert.equal(amdArchitecture("gfx_target_version 80003\n"), null);
   assert.equal(amdArchitecture(""), null);
+});
+
+test("model download renders a live console progress bar in TTY mode and milestones in non-TTY mode", async t => {
+  const root = mkdtempSync(join(tmpdir(), "ttb-dl-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const sampleLine = formatDownloadProgress({
+    name: "nemesis-edgecrafter-23-cumulative.onnx",
+    received: 5 * 1024 * 1024,
+    total: 10 * 1024 * 1024,
+    elapsedMs: 2000,
+    barWidth: 20,
+  });
+  assert.match(sampleLine, /\[##########----------\]\s+50%/);
+  assert.match(sampleLine, /5\.0 MB \/ 10\.0 MB/);
+  assert.match(sampleLine, /2\.5 MB\/s/);
+  assert.match(sampleLine, /ETA 2s/);
+
+  const unknownLine = formatDownloadProgress({
+    name: "model.onnx",
+    received: 2048,
+    total: 0,
+    elapsedMs: 1000,
+  });
+  assert.match(unknownLine, /model\.onnx 2\.0 KB \(2\.0 KB\/s\)/);
+
+  const chunks = Array.from({ length: 10 }, (_, i) => Buffer.alloc(1024, 65 + i));
+  const payload = Buffer.concat(chunks);
+  const sha = createHash("sha256").update(payload).digest("hex");
+
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ "content-length": String(payload.length) }),
+    body: Readable.from(chunks),
+  });
+
+  // 1. TTY mode: inline \r updates + final 100% line with trailing \n
+  let clock = 1000;
+  const ttyWrites = [];
+  const ttyPath = join(root, "tty-model.onnx");
+  await download("https://example.test/tty-model.onnx", ttyPath, sha, {
+    fetchImpl: fakeFetch,
+    output: { isTTY: true, columns: 120, write(text) { ttyWrites.push(text); } },
+    now: () => { clock += 150; return clock; },
+    intervalMs: 100,
+  });
+  assert.deepEqual(readFileSync(ttyPath), payload);
+  assert.ok(ttyWrites.some(line => line.startsWith("\r") && line.includes("[#")), "expected inline progress bar updates");
+  assert.ok(ttyWrites.at(-1).includes("100%") && ttyWrites.at(-1).endsWith("\n"), "expected final 100% newline");
+
+  // 2. Non-TTY mode: newline-delimited milestones without \r control chars
+  const logWrites = [];
+  const logPath = join(root, "log-model.onnx");
+  await download("https://example.test/log-model.onnx", logPath, sha, {
+    fetchImpl: fakeFetch,
+    output: { isTTY: false, write(text) { logWrites.push(text); } },
+    now: () => { clock += 150; return clock; },
+  });
+  assert.deepEqual(readFileSync(logPath), payload);
+  assert.ok(logWrites.every(line => !line.includes("\r") && line.endsWith("\n")));
+  assert.ok(logWrites.some(line => line.includes("50%")));
+  assert.ok(logWrites.at(-1).includes("100%"));
+
+  // 3. Checksum mismatch: cleans up temporary file and does not write destination
+  const badPath = join(root, "bad-model.onnx");
+  const errWrites = [];
+  await assert.rejects(
+    download("https://example.test/bad-model.onnx", badPath, "0".repeat(64), {
+      fetchImpl: fakeFetch,
+      output: { isTTY: true, columns: 80, write(text) { errWrites.push(text); } },
+      now: () => { clock += 150; return clock; },
+    }),
+    /Checksum mismatch/,
+  );
+  assert.equal(existsSync(badPath), false);
 });

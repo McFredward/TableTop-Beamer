@@ -3,6 +3,7 @@ import { accessSync, constants, createReadStream, createWriteStream, existsSync,
   readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -120,16 +121,115 @@ async function digest(file) {
   return hash.digest("hex");
 }
 
-async function download(url, path, sha256) {
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatEta(seconds) {
+  const rounded = Math.max(0, Math.ceil(seconds));
+  if (rounded < 60) return `${rounded}s`;
+  const minutes = Math.floor(rounded / 60);
+  const rest = rounded % 60;
+  return `${minutes}m ${String(rest).padStart(2, "0")}s`;
+}
+
+export function formatDownloadProgress({ name, received, total = 0, elapsedMs = 0, barWidth = 24, compact = false }) {
+  const speed = elapsedMs >= 50 && received > 0 ? received / (elapsedMs / 1000) : 0;
+  const speedText = speed > 0 ? `${formatBytes(speed)}/s` : "";
+  const prefix = compact ? "[vision]" : `[vision] Downloading ${name}`;
+  if (total > 0) {
+    const ratio = Math.max(0, Math.min(1, received / total));
+    const percent = Math.round(ratio * 100);
+    const filled = Math.round(ratio * barWidth);
+    const bar = "#".repeat(filled) + "-".repeat(barWidth - filled);
+    const etaText = speed > 0 && received < total ? `ETA ${formatEta((total - received) / speed)}` : "";
+    const meta = [speedText, etaText].filter(Boolean).join("  ");
+    if (compact) {
+      return `${prefix} [${bar}] ${String(percent).padStart(3)}%  ${formatBytes(received)} / ${formatBytes(total)}${meta ? `  ${meta}` : ""}`;
+    }
+    return `${prefix} [${bar}] ${String(percent).padStart(3)}% (${formatBytes(received)} / ${formatBytes(total)}${meta ? `, ${meta.replace("  ", ", ")}` : ""})`;
+  }
+  return `${prefix} ${formatBytes(received)}${speedText ? ` (${speedText})` : ""}`;
+}
+
+export async function download(url, path, sha256, {
+  fetchImpl = fetch, output = process.stdout, now = Date.now, intervalMs = 100,
+} = {}) {
   if ((await digest(path)) === sha256) return;
-  console.log(`[vision] Downloading ${basename(path)} …`);
+  const name = basename(path);
+  const isTTY = Boolean(output?.isTTY);
   const temporary = `${path}.download-${process.pid}`;
+  let wroteInline = false;
+  let maxLineWidth = 0;
+
+  const renderLine = (line, done = false) => {
+    if (isTTY) {
+      const limit = Number.isInteger(output.columns) && output.columns > 20 ? output.columns - 1 : 0;
+      const clipped = limit && line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+      const padded = clipped.length < maxLineWidth ? `${clipped}${" ".repeat(maxLineWidth - clipped.length)}` : clipped;
+      maxLineWidth = Math.max(maxLineWidth, clipped.length);
+      output.write(`\r${padded}${done ? "\n" : ""}`);
+      wroteInline = !done;
+    } else {
+      output.write(`${line}\n`);
+    }
+  };
+
+  output.write(`[vision] Downloading ${name} …\n`);
+
   try {
-    const result = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-    if (!result.ok || !result.body) throw new Error(`Download of ${basename(path)} returned HTTP ${result.status}`);
-    await pipeline(result.body, createWriteStream(temporary));
-    if ((await digest(temporary)) !== sha256) throw new Error(`Checksum mismatch for ${basename(path)}`);
+    const result = await fetchImpl(url, { signal: AbortSignal.timeout(300_000) });
+    if (!result.ok || !result.body) throw new Error(`Download of ${name} returned HTTP ${result.status}`);
+    const contentLength = Number(result.headers?.get?.("content-length") ?? 0);
+    const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
+    const startedAt = now();
+    let received = 0;
+    let lastReportAt = 0;
+    let lastMilestone = 0;
+    const hash = createHash("sha256");
+
+    const tracker = new Transform({
+      transform(chunk, _encoding, callback) {
+        hash.update(chunk);
+        received += chunk.length;
+        const current = now();
+        if (isTTY) {
+          if (current - lastReportAt >= intervalMs) {
+            lastReportAt = current;
+            renderLine(formatDownloadProgress({ name, received, total, elapsedMs: current - startedAt, compact: true }));
+          }
+        } else if (total > 0) {
+          const milestone = Math.floor((received / total) * 10);
+          if (milestone > lastMilestone && milestone < 10) {
+            lastMilestone = milestone;
+            renderLine(formatDownloadProgress({ name, received, total, elapsedMs: current - startedAt }));
+          }
+        } else {
+          const milestone = Math.floor(received / (5 * 1024 * 1024));
+          if (milestone > lastMilestone) {
+            lastMilestone = milestone;
+            renderLine(formatDownloadProgress({ name, received, total, elapsedMs: current - startedAt }));
+          }
+        }
+        callback(null, chunk);
+      },
+    });
+
+    await pipeline(result.body, tracker, createWriteStream(temporary));
+    renderLine(formatDownloadProgress({
+      name,
+      received,
+      total: total || received,
+      elapsedMs: now() - startedAt,
+      compact: isTTY,
+    }), true);
+    if (hash.digest("hex") !== sha256) throw new Error(`Checksum mismatch for ${name}`);
     renameSync(temporary, path);
+  } catch (error) {
+    if (wroteInline) output.write("\n");
+    throw error;
   } finally {
     rmSync(temporary, { force: true });
   }
