@@ -226,7 +226,34 @@ test("model download renders a live console progress bar in TTY mode and milesto
   assert.ok(logWrites.some(line => line.includes("50%")));
   assert.ok(logWrites.at(-1).includes("100%"));
 
-  // 3. Checksum mismatch: cleans up temporary file and does not write destination
+  // 3. Already-cached file with matching SHA-256 skips fetch completely
+  let fetchCalls = 0;
+  await download("https://example.test/tty-model.onnx", ttyPath, sha, {
+    fetchImpl: async () => { fetchCalls++; return fakeFetch(); },
+    output: { isTTY: true, columns: 120, write() {} },
+  });
+  assert.equal(fetchCalls, 0);
+
+  // 4. Slow steady download outlives stallTimeoutMs because each chunk resets the inactivity timer
+  const slowPath = join(root, "slow-model.onnx");
+  await download("https://example.test/slow-model.onnx", slowPath, sha, {
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-length": String(payload.length) }),
+      body: Readable.from((async function* () {
+        for (const chunk of chunks) {
+          await new Promise(resolve => setTimeout(resolve, 15));
+          yield chunk;
+        }
+      })()),
+    }),
+    output: { isTTY: false, write() {} },
+    stallTimeoutMs: 60,
+  });
+  assert.deepEqual(readFileSync(slowPath), payload);
+
+  // 5. Checksum mismatch: cleans up temporary file and does not write destination
   const badPath = join(root, "bad-model.onnx");
   const errWrites = [];
   await assert.rejects(

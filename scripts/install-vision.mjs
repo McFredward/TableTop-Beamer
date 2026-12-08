@@ -155,7 +155,7 @@ export function formatDownloadProgress({ name, received, total = 0, elapsedMs = 
 }
 
 export async function download(url, path, sha256, {
-  fetchImpl = fetch, output = process.stdout, now = Date.now, intervalMs = 100,
+  fetchImpl = fetch, output = process.stdout, now = Date.now, intervalMs = 100, stallTimeoutMs = 60_000,
 } = {}) {
   if ((await digest(path)) === sha256) return;
   const name = basename(path);
@@ -179,8 +179,19 @@ export async function download(url, path, sha256, {
 
   output.write(`[vision] Downloading ${name} …\n`);
 
+  const controller = new AbortController();
+  let stallTimer;
+  const resetStallTimer = () => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      controller.abort(new Error(`Download of ${name} stalled for ${Math.round(stallTimeoutMs / 1000)}s`));
+    }, stallTimeoutMs);
+    stallTimer.unref?.();
+  };
+
   try {
-    const result = await fetchImpl(url, { signal: AbortSignal.timeout(300_000) });
+    resetStallTimer();
+    const result = await fetchImpl(url, { signal: controller.signal });
     if (!result.ok || !result.body) throw new Error(`Download of ${name} returned HTTP ${result.status}`);
     const contentLength = Number(result.headers?.get?.("content-length") ?? 0);
     const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
@@ -192,6 +203,7 @@ export async function download(url, path, sha256, {
 
     const tracker = new Transform({
       transform(chunk, _encoding, callback) {
+        resetStallTimer();
         hash.update(chunk);
         received += chunk.length;
         const current = now();
@@ -218,6 +230,7 @@ export async function download(url, path, sha256, {
     });
 
     await pipeline(result.body, tracker, createWriteStream(temporary));
+    clearTimeout(stallTimer);
     renderLine(formatDownloadProgress({
       name,
       received,
@@ -229,8 +242,9 @@ export async function download(url, path, sha256, {
     renameSync(temporary, path);
   } catch (error) {
     if (wroteInline) output.write("\n");
-    throw error;
+    throw controller.signal.aborted && controller.signal.reason instanceof Error ? controller.signal.reason : error;
   } finally {
+    clearTimeout(stallTimer);
     rmSync(temporary, { force: true });
   }
 }
