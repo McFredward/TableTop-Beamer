@@ -4,8 +4,26 @@
       "id": "nemesis",
       "name": "Nemesis",
       "effectAliases": { "alien": ["larva"] },
-      "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status", "power-on", "power-off", "autodestruction-yellow", "autodestruction-red"],
+      "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status", "power-on", "power-off", "autodestruction-yellow", "autodestruction-red", "alert-marker"],
       "checkpoints": [
+        {
+          "name": "Nemesis (EdgeCrafter ECDet-M, 23 classes)",
+          "variant": "ecdet-m",
+          "backend": "onnx",
+          "fileName": "nemesis-edgecrafter-23-cumulative.onnx",
+          "releaseTag": "nemesis-edgecrafter-v4-dev2",
+          "inputSize": 704,
+          "tileSize": 800,
+          "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status", "power-on", "power-off", "autodestruction-yellow", "autodestruction-red", "alert-marker"],
+          "pieceReview": {
+            "fileName": "camera-model-adapters/nemesis-piece-review.onnx",
+            "classes": ["corpse", "xeno-corpse", "decompression-token", "other"],
+            "verifyClass": "decompression-token",
+            "verificationConfidence": 0.55,
+            "relabelConfidence": 0.82
+          },
+          "checkpointSha256": "5c641d76cdd439f3ef5cf72be31f27c17bec4831f8673204ed65d41c3bc9e4c7"
+        },
         {
           "name": "Nemesis (EdgeCrafter ECDet-M, 22 classes)",
           "variant": "ecdet-m",

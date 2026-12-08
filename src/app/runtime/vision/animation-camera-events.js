@@ -23,6 +23,49 @@ export function animationGateOpen(rule, startedAnimations) {
   return startedAnimations.has(animationEventKey(scope, animationId)) === (timing === "after-start");
 }
 
+const LOCKDOWN_TIME_TRACKS = new Map([
+  ["nemesis-lockdown-b", {
+    axis: "x",
+    crossCenter: 0.044,
+    crossBand: 0.098,
+    maxAxisDelta: 0.017,
+    // Calibrated 15..0 slot centers on nemesis-lockdown-b-hd.png (u-axis).
+    slots: [
+      [15, 0.449], [14, 0.480], [13, 0.511], [12, 0.542], [11, 0.574], [10, 0.605], [9, 0.636],
+      [8, 0.673], [7, 0.704], [6, 0.736], [5, 0.767], [4, 0.799], [3, 0.830], [2, 0.861], [1, 0.892], [0, 0.923],
+    ],
+  }],
+  ["nemesis-lockdown-a", {
+    axis: "y",
+    crossCenter: 0.030,
+    crossBand: 0.082,
+    maxAxisDelta: 0.025,
+    // Calibrated 15..0 slot centers on nemesis-lockdown-a-hd.png (v-axis).
+    slots: [
+      [15, 0.826], [14, 0.780], [13, 0.733], [12, 0.687], [11, 0.640], [10, 0.594], [9, 0.547],
+      [8, 0.491], [7, 0.445], [6, 0.398], [5, 0.351], [4, 0.305], [3, 0.258], [2, 0.212], [1, 0.165], [0, 0.119],
+    ],
+  }],
+]);
+
+export function lockdownTrackSlotFor(boardId, point) {
+  const track = LOCKDOWN_TIME_TRACKS.get(boardId);
+  if (!track || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+  const along = track.axis === "x" ? point.x : point.y;
+  const cross = track.axis === "x" ? point.y : point.x;
+  if (Math.abs(cross - track.crossCenter) > track.crossBand) return null;
+  let bestSlot = null;
+  let bestDist = Infinity;
+  for (const [value, center] of track.slots) {
+    const dist = Math.abs(along - center);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestSlot = value;
+    }
+  }
+  return bestDist <= track.maxAxisDelta ? bestSlot : null;
+}
+
 export function normalizeCameraEvent(input, scope) {
   if (!input || input.enabled === false || !Array.isArray(input.conditions) ||
       input.conditions.length < 1 || input.conditions.length > 8) return null;
@@ -42,6 +85,13 @@ export function normalizeCameraEvent(input, scope) {
         ? { kind: entry.kind, ...model, addedClass: entry.addedClass, removedClass: entry.removedClass }
         : null;
     }
+    if (entry.kind === "track-meet") {
+      const targetClasses = Array.isArray(entry.targetClasses)
+        ? [...new Set(entry.targetClasses.filter(identifier))]
+        : (identifier(entry.targetClass) ? [entry.targetClass] : []);
+      if (!identifier(entry.className) || !targetClasses.length || targetClasses.includes(entry.className)) return null;
+      return { kind: "track-meet", ...model, className: entry.className, targetClasses };
+    }
     if (!identifier(entry.className)) return null;
     if (entry.kind === "count") {
       return { kind: entry.kind, ...model, className: entry.className,
@@ -59,7 +109,7 @@ export function normalizeCameraEvent(input, scope) {
   if (mode !== "while" && scope === "room" && !roomIds.length) return null;
   if (mode === "once" && conditions.some(entry => entry.kind === "presence")) return null;
   if (trackEvent && conditions.some(entry => entry.kind !== "track")) return null;
-  if (mode === "hold" && conditions.some(entry => entry.kind !== "count")) return null;
+  if (mode === "hold" && conditions.some(entry => entry.kind !== "count" && entry.kind !== "track-meet")) return null;
   const supportsPriority = oneShot || isHeldEvent(mode);
   const gate = mode === "while" ? input.animationGate : null;
   if (gate != null && (!scopes.includes(gate.scope) || !identifier(gate.animationId) ||
@@ -93,6 +143,7 @@ export function cameraAnimationEvents(board) {
 
 export function eventConditionClasses(condition) {
   if (condition.kind === "track") return [];
+  if (condition.kind === "track-meet") return [condition.className, ...condition.targetClasses];
   return condition.kind === "replacement" ? [condition.addedClass, condition.removedClass] : [condition.className];
 }
 
@@ -205,8 +256,80 @@ function followReplacement(condition, rule, zones) {
   };
 }
 
-function followCondition(condition, rule, zones) {
+function followTrackMeet(condition, rule, boardId, boardAt) {
+  const stable = confirm(rule);
+  const targetSeenCount = new Map();
+  const targetMissCount = new Map();
+  const confirmedTargets = new Set();
+
+  const slotOf = item => {
+    if (!boardAt || !LOCKDOWN_TIME_TRACKS.has(boardId)) return null;
+    const pt = boardAt(item.anchor);
+    return lockdownTrackSlotFor(boardId, pt);
+  };
+
+  const boxesClose = (a, b) => {
+    if (overlap(a, b) > 0) return true;
+    const ax = a[0] + a[2] / 2, ay = a[1] + a[3] / 2;
+    const bx = b[0] + b[2] / 2, by = b[1] + b[3] / 2;
+    const size = Math.max(a[2], a[3], b[2], b[3], 0.01);
+    return Math.hypot(ax - bx, ay - by) <= size * 1.45;
+  };
+
+  return (frame, time) => {
+    const runners = pickObjects(frame, condition.className, condition.minConfidence);
+    const targets = condition.targetClasses.flatMap(kind => pickObjects(frame, kind, condition.minConfidence));
+
+    const hasTrackLayout = Boolean(boardAt && LOCKDOWN_TIME_TRACKS.has(boardId));
+    let met = false;
+
+    if (hasTrackLayout) {
+      const runnerSlots = new Set(runners.map(slotOf).filter(Number.isInteger));
+      const targetSlots = new Set(targets.map(slotOf).filter(Number.isInteger));
+
+      // 1. Direct co-location on the same Time Track slot (e.g. placed underneath, beside, or partially stacked!).
+      for (const slot of runnerSlots) {
+        if (targetSlots.has(slot)) {
+          met = true;
+          break;
+        }
+      }
+
+      // 2. Track stably confirmed target slots so a full vertical cover (runner placed squarely atop target) still triggers!
+      for (const slot of targetSlots) {
+        targetMissCount.set(slot, 0);
+        if (!runnerSlots.has(slot)) {
+          const seen = (targetSeenCount.get(slot) ?? 0) + 1;
+          targetSeenCount.set(slot, seen);
+          if (seen >= 3) confirmedTargets.add(slot);
+        }
+      }
+      for (const slot of [...confirmedTargets]) {
+        if (targetSlots.has(slot)) continue;
+        if (runnerSlots.has(slot)) {
+          // Runner is sitting directly on a previously confirmed target slot (and target isn't seen elsewhere).
+          if (targetSlots.size === 0) met = true;
+        } else {
+          // Target is absent AND runner is not covering it -> forget after 4 clear frames so removals never false-trigger!
+          const miss = (targetMissCount.get(slot) ?? 0) + 1;
+          targetMissCount.set(slot, miss);
+          if (miss >= 4) {
+            confirmedTargets.delete(slot);
+            targetSeenCount.delete(slot);
+          }
+        }
+      }
+    } else {
+      met = runners.some(runner => targets.some(target => boxesClose(runner.box, target.box)));
+    }
+
+    return stable(met, time) ? met : null;
+  };
+}
+
+function followCondition(condition, rule, zones, { boardId = null, boardAt = null } = {}) {
   if (condition.kind === "replacement") return followReplacement(condition, rule, zones);
+  if (condition.kind === "track-meet") return followTrackMeet(condition, rule, boardId, boardAt);
   if (condition.kind === "count") {
     const stable = confirm(rule);
     return (frame, time) => {
@@ -239,7 +362,8 @@ function followCondition(condition, rule, zones) {
   return null;
 }
 
-export function createCameraEventBindings(board, zones, existingTargets = []) {
+export function createCameraEventBindings(board, zones, existingTargets = [], options = {}) {
+  const context = { boardId: board?.boardId ?? null, boardAt: options?.boardAt ?? null };
   let startedAnimations = new Set();
   const entries = cameraAnimationEvents(board).map(entry => ({
     ...entry, fired: false, pending: new Set(), misses: new Map(),
@@ -249,7 +373,7 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
     active: new Set(existingTargets.filter(target => target.animationId === entry.definition.id && target.scope === entry.scope)
       .map(target => target.roomId)),
     states: entry.rule.conditions.map(condition => ({
-      condition, observe: followCondition(condition, entry.rule, zones), value: null, time: -Infinity,
+      condition, observe: followCondition(condition, entry.rule, zones, context), value: null, time: -Infinity,
     })),
   }));
   function actionsFor(entry, time) {
@@ -324,7 +448,7 @@ export function createCameraEventBindings(board, zones, existingTargets = []) {
         let updated = false;
         for (const state of entry.states) {
           if (state.condition.modelId !== modelId || !eventConditionClasses(state.condition).every(kind => frame.classes.includes(kind))) continue;
-          if (time - state.time > freshMs) state.observe = followCondition(state.condition, entry.rule, zones);
+          if (time - state.time > freshMs) state.observe = followCondition(state.condition, entry.rule, zones, context);
           state.value = state.observe(frame, time);
           state.time = time;
           updated = true;

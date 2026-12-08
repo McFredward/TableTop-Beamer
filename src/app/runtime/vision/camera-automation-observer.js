@@ -242,7 +242,10 @@ export async function runCameraAutomation() {
       const { cv, registration, geometry, reference, width, height } = await registerCameraBoard(selection.board, frame, signal);
       const bindings = createAnimationCameraBindings(selection.board, registration, width, height);
       const zones = registeredAnimationZones(selection.board, registration, width, height);
-      const events = createCameraEventBindings(selection.board, zones.rooms, lease.activeEventTargets);
+      const boardAt = registration?.referenceAt
+        ? ([x, y]) => registration.referenceAt({ x: x * width, y: y * height })
+        : null;
+      const events = createCameraEventBindings(selection.board, zones.rooms, lease.activeEventTargets, { boardAt });
       setup = { key, cv, geometry, registration, width, height, bindings, events, modelIds: selection.modelIds, last: new Map(), checkedModels: new Map(),
         trackBindings: selection.trackBindings, jumpAbortingIds: selection.jumpAbortingIds, trackTargets: new Map(), trackSounds: new Set() };
       if (selection.alien?.modelId && selection.alien.className) setup.alien = { ...selection.alien,

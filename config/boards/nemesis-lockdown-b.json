@@ -7989,6 +7989,24 @@
               "mine-light-2": 0.32,
               "mine-light-3": 0.32
             }
+          },
+          "cameraEvent": {
+            "mode": "once",
+            "frames": 3,
+            "stableMs": 1200,
+            "durationMs": 9000,
+            "priority": 2,
+            "conditions": [
+              {
+                "kind": "track-meet",
+                "modelId": "nemesis",
+                "className": "track-marker",
+                "targetClasses": [
+                  "alert-marker"
+                ],
+                "minConfidence": 0.55
+              }
+            ]
           }
         },
         {
@@ -8004,17 +8022,23 @@
           "soundLoop": true,
           "soundAssetRef": "/resources/sounds/nemesis-finales-warning-alarm.mp3",
           "cameraEvent": {
-            "enabled": false,
-            "mode": "track-hold",
+            "mode": "hold",
+            "frames": 3,
+            "stableMs": 1200,
+            "suppressOthers": true,
+            "priority": 3,
             "conditions": [
               {
-                "kind": "track",
-                "track": "self-destruct",
-                "value": 0
+                "kind": "track-meet",
+                "modelId": "nemesis",
+                "className": "track-marker",
+                "targetClasses": [
+                  "autodestruction-yellow",
+                  "autodestruction-red"
+                ],
+                "minConfidence": 0.55
               }
-            ],
-            "suppressOthers": true,
-            "priority": 3
+            ]
           },
           "sequence": {
             "durationMs": 22000,

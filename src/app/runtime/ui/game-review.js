@@ -9,7 +9,7 @@ import { createProjectionObjectFinder } from "../vision/projection-object-vision
 import { projectionObjectBounds } from "../../lib/domain/projection-objects.js";
 
 const classLabels = {
-  alien: "Aliens", "autodestruction-red": "Autodestruction (red)", "autodestruction-yellow": "Autodestruction (yellow)",
+  "alert-marker": "Alert markers", alien: "Aliens", "autodestruction-red": "Autodestruction (red)", "autodestruction-yellow": "Autodestruction (yellow)",
   character: "Player figures", "coordinate-marker": "Coordinate markers", corpse: "Corpse miniatures",
   "decompression-token": "Decompression tokens", dice: "Dice", door: "Doors",
   "escape-pod": "Escape pods", "exploration-token": "Exploration tokens", fire: "Fire",

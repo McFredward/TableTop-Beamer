@@ -620,8 +620,9 @@ test("manual play-once coded cues use their configured event durations", () => {
     cue.cameraEvent.durationMs = durationMs;
   }
   const { board: lockdown } = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-a.json", import.meta.url)));
-  const manualCue = lockdown.insideFx.animations.find(item => item.id === "alert-procedure");
-  assert.equal(manualCue.cameraEvent, undefined);
+  const manualCue = { ...lockdown.insideFx.animations.find(item => item.id === "alert-procedure") };
+  assert.equal(manualCue.manualDurationMs, 9000);
+  delete manualCue.cameraEvent;
   board.insideFx.animations.push(manualCue);
   const controls = window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS;
   const commands = [];
@@ -659,7 +660,8 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     const selfDestruct = board.insideFx.animations.find(item => item.id === "facility-self-destruct");
     assert.equal(alert.soundAssetRef, originalJump.soundAssetRef);
     assert.equal(selfDestruct.soundAssetRef, originalDestruct.soundAssetRef);
-    assert.equal(selfDestruct.cameraEvent.enabled, false);
+    assert.equal(alert.cameraEvent.conditions[0].kind, "track-meet");
+    assert.equal(selfDestruct.cameraEvent.conditions[0].kind, "track-meet");
     assert.equal(board.insideFx.animations.find(item => item.id === "intruder-alert").sequence.flashGroupsFrom, selfDestruct.id);
     const sequence = makeEffectSequence(alert.sequence, alert.assetRef);
     const printedSirens = board.roomCatalog.filter(room => /^R\d+$/.test(room.name)).map(room => room.id);
@@ -896,8 +898,96 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
     assert.deepEqual(step([], 4900), [
       { scope: "inside", animationId: "intruder-alert", roomId: null, action: "stop", event: true },
     ]);
-    // Manual cues remain untouched.
-    assert.equal(inside.get("alert-procedure").cameraEvent, undefined);
-    assert.equal(inside.get("facility-self-destruct").cameraEvent.enabled, false);
+    // Lockdown track-meet events fire when track-marker reaches alert-marker or autodestruction on the same slot!
+    assert.deepEqual(inside.get("alert-procedure").cameraEvent, {
+      mode: "once",
+      frames: 3,
+      stableMs: 1200,
+      durationMs: 9000,
+      priority: 2,
+      conditions: [{
+        kind: "track-meet",
+        modelId: "nemesis",
+        className: "track-marker",
+        targetClasses: ["alert-marker"],
+        minConfidence: 0.55,
+      }],
+    });
+    assert.deepEqual(inside.get("facility-self-destruct").cameraEvent, {
+      mode: "hold",
+      frames: 3,
+      stableMs: 1200,
+      suppressOthers: true,
+      priority: 3,
+      conditions: [{
+        kind: "track-meet",
+        modelId: "nemesis",
+        className: "track-marker",
+        targetClasses: ["autodestruction-yellow", "autodestruction-red"],
+        minConfidence: 0.55,
+      }],
+    });
+  }
+});
+
+test("Lockdown track-meet triggers on same-slot underneath/overlapping/covered tokens without adjacent false triggers", () => {
+  const load = boardId => JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+  const identityBoardAt = ([x, y]) => ({ x, y });
+  const classes = ["track-marker", "alert-marker", "autodestruction-yellow", "autodestruction-red"];
+  const mkObj = (kind, u, v) => ({ kind, confidence: 0.88, box: [u - 0.012, v - 0.018, 0.024, 0.036], anchor: [u, v] });
+
+  // 1. Board B (horizontal top track): markers placed underneath each other ("untereinander") on slot 10 trigger alert-procedure,
+  //    while markers on adjacent slots (11 vs 10) NEVER trigger!
+  {
+    const boardB = load("nemesis-lockdown-b");
+    const bindings = createCameraEventBindings(boardB, [], [], { boardAt: identityBoardAt });
+    let seq = 0;
+    const step = (objects, timeMs) => {
+      const actions = bindings.observeModel("nemesis", {
+        frameId: `${1795750000000 + timeMs}-1-${++seq}`, classes, coverage: [0, 0, 1, 1], objects,
+      });
+      for (const action of actions) bindings.acknowledge(action, true);
+      return actions;
+    };
+    // Adjacent slots: track-marker on 11 (u=0.574) vs alert-marker on 10 (u=0.605) -> must NOT trigger!
+    for (const t of [0, 600, 1300, 2000]) {
+      assert.deepEqual(step([mkObj("track-marker", 0.574, 0.044), mkObj("alert-marker", 0.605, 0.044)], t), []);
+    }
+    // Same slot 10, placed directly underneath each other (v=0.044 and v=0.088) -> triggers alert-procedure after 3 frames / 1.2s!
+    const underPair = [mkObj("track-marker", 0.605, 0.044), mkObj("alert-marker", 0.606, 0.088)];
+    assert.deepEqual(step(underPair, 2600), []);
+    assert.deepEqual(step(underPair, 3200), []);
+    assert.deepEqual(step(underPair, 3900), [
+      { scope: "inside", animationId: "alert-procedure", roomId: null, action: "start", event: true },
+    ]);
+    // Full vertical stacking fallback: autodestruction-yellow stably confirmed on slot 6 (u=0.736),
+    // then completely hidden underneath track-marker arriving on slot 6 -> triggers facility-self-destruct!
+    for (const t of [4500, 5100, 5700]) {
+      const actions = step([mkObj("track-marker", 0.673, 0.044), mkObj("autodestruction-yellow", 0.736, 0.044)], t);
+      assert.ok(!actions.some(a => a.animationId === "facility-self-destruct"));
+    }
+    assert.ok(!step([mkObj("track-marker", 0.736, 0.044)], 6300).some(a => a.animationId === "facility-self-destruct"));
+    assert.ok(!step([mkObj("track-marker", 0.736, 0.044)], 6900).some(a => a.animationId === "facility-self-destruct"));
+    const sdStart = step([mkObj("track-marker", 0.736, 0.044)], 7600);
+    assert.ok(sdStart.some(a => a.animationId === "facility-self-destruct" && a.action === "start"));
+  }
+
+  // 2. Board A (vertical left track): markers placed side-by-side/underneath on slot 04 (v=0.305, u=0.030 & u=0.064) trigger!
+  {
+    const boardA = load("nemesis-lockdown-a");
+    const bindings = createCameraEventBindings(boardA, [], [], { boardAt: identityBoardAt });
+    let seq = 0;
+    const step = (objects, timeMs) => {
+      const actions = bindings.observeModel("nemesis", {
+        frameId: `${1795760000000 + timeMs}-1-${++seq}`, classes, coverage: [0, 0, 1, 1], objects,
+      });
+      for (const action of actions) bindings.acknowledge(action, true);
+      return actions;
+    };
+    const sidePair = [mkObj("track-marker", 0.030, 0.305), mkObj("autodestruction-red", 0.064, 0.307)];
+    assert.ok(!step(sidePair, 0).some(a => a.animationId === "facility-self-destruct"));
+    assert.ok(!step(sidePair, 600).some(a => a.animationId === "facility-self-destruct"));
+    const out = step(sidePair, 1300);
+    assert.ok(out.some(a => a.animationId === "facility-self-destruct" && a.action === "start"));
   }
 });

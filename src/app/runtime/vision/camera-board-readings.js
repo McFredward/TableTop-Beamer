@@ -7,7 +7,7 @@ import { followTrackBeads, prepareTrackBeads } from "./track-beads.js";
 
 const pieces = new Set(["alien", "character", "corpse", "dice", "door", "fire", "malfunction", "noise",
   "track-marker", "xeno-corpse", "decompression-token", "escape-pod", "sentry-gun", "sentry-status",
-  "power-on", "power-off", "autodestruction-yellow", "autodestruction-red"]);
+  "power-on", "power-off", "autodestruction-yellow", "autodestruction-red", "alert-marker"]);
 const elevatorMarginPieces = new Set(["power-on", "power-off"]);
 
 export async function readCameraBitmap(id, signal) {
