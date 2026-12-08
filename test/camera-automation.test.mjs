@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { createCameraAutomation, removeCameraAnimations } from "../src/server/camera-automation.mjs";
+import {
+  createCameraAutomation, createCameraClusterAnimations, removeCameraAnimations, resolveCameraSlotCluster,
+} from "../src/server/camera-automation.mjs";
 
 test("switching off invalidates pending camera commands and reenabling requires a fresh reading", () => {
   let now = 1000;
@@ -54,4 +57,63 @@ test("model progress follows the selected board and the current observer lease",
   assert.deepEqual(automation.modelIds("a"), ["nemesis"]);
   now += 15_001;
   assert.deepEqual(automation.modelIds("a"), []);
+});
+
+test("Lockdown power slot triggers expand into staggered S01-S03 clusters and clean up members on disable", () => {
+  for (const boardId of ["nemesis-lockdown-a", "nemesis-lockdown-b"]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url), "utf8"));
+    const powerDef = board.roomFx.animations.find(item => item.id === "facility-power-light");
+    const nonSlot = board.roomCatalog.find(room => room.name === "018");
+    assert.equal(resolveCameraSlotCluster(board, powerDef, nonSlot.id), null);
+
+    for (const [slotName, clusterName] of [["P01", "S01"], ["P02", "S02"], ["P03", "S03"]]) {
+      const slot = board.roomCatalog.find(room => room.name === slotName);
+      const resolved = resolveCameraSlotCluster(board, powerDef, slot.id);
+      assert.ok(resolved);
+      assert.equal(resolved.cluster.name, clusterName);
+      assert.ok(resolved.roomIds.length >= 10);
+
+      let nextId = 0;
+      const owner = JSON.stringify(["room", powerDef.id, slot.id]);
+      const { clusterAnimation, memberAnimations } = createCameraClusterAnimations({
+        boardId,
+        definition: powerDef,
+        cluster: resolved.cluster,
+        roomIds: resolved.roomIds,
+        owner,
+        observedAt: 10_000,
+        now: 20_000,
+        idFactory: () => `cam-${++nextId}`,
+        random: () => 0.5,
+      });
+      assert.equal(clusterAnimation.scope, "cluster");
+      assert.equal(clusterAnimation.clusterName, clusterName);
+      assert.equal(clusterAnimation.cameraTriggerOwner, owner);
+      assert.equal(clusterAnimation.clusterSoundMode, "once");
+      assert.equal(clusterAnimation.soundAssetRef, powerDef.clusterSoundAssetRef);
+      assert.equal(clusterAnimation.clusterStartMode, "staggered");
+      assert.equal(memberAnimations.length, resolved.roomIds.length);
+      assert.deepEqual(clusterAnimation.memberAnimationIds, memberAnimations.map(item => item.id));
+      assert.ok(memberAnimations.every(item => item.scope === "room" && item.parentClusterRunId === clusterAnimation.id &&
+        item.soundAssetRef === "none" && item.cameraTriggerOwner === undefined));
+      const delays = Object.values(clusterAnimation.memberStartDelays);
+      assert.equal(Math.min(...delays), 0);
+      assert.equal(Math.max(...delays), powerDef.clusterStartWindowMs);
+
+      const manual = { boardId, id: "manual-room", scope: "room", type: "alert-room-consoles" };
+      const immediate = removeCameraAnimations({
+        boardId,
+        runningAnimations: [clusterAnimation, ...memberAnimations, manual],
+      }, {});
+      assert.deepEqual(immediate.runtime.runningAnimations, [manual]);
+      assert.equal(immediate.runtime.stoppedCameraAnimationIds.length, 1 + memberAnimations.length);
+
+      const fadingIds = new Set([clusterAnimation.id, ...clusterAnimation.memberAnimationIds]);
+      const fading = removeCameraAnimations({
+        boardId,
+        runningAnimations: [clusterAnimation, ...memberAnimations, manual],
+      }, {}, fadingIds);
+      assert.equal(fading.runtime.runningAnimations.length, 2 + memberAnimations.length);
+    }
+  }
 });

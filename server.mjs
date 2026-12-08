@@ -2,7 +2,10 @@ import { createServer } from "node:http";
 import { createCameraReceiver } from "./src/server/camera-receiver.mjs";
 import { createOutputCameraUpload } from "./src/server/output-camera-upload.mjs";
 import { cameraFrameId, createCameraVision, isLocalCameraRequest, sendCameraFrame } from "./src/server/camera-vision.mjs";
-import { createCameraAutomation, rememberCameraStops, removeCameraAnimations } from "./src/server/camera-automation.mjs";
+import {
+  buildClusterStaggerSchedule, createCameraAutomation, createCameraClusterAnimations,
+  rememberCameraStops, removeCameraAnimations, resolveCameraSlotCluster,
+} from "./src/server/camera-automation.mjs";
 import { trackActivation, trackAnimationBindings } from "./src/app/runtime/vision/game-observer.js";
 import { animationEventKey, animationGateOpen, cameraAnimationEvents, eventConditionClasses,
   isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
@@ -690,20 +693,45 @@ function removeCameraAnimation(boardId, scope, animation) {
     ? applyRoomMutationPatch("stop-animation", { boardId, animationId: animation.id })
     : applyGlobalMutationPatch({ boardId, animationType: animation.type, action: "stop",
       animationId: animation.id, outsideHint: scope === "outside" });
-  return { ...patch, runtime: rememberCameraStops(patch.runtime, [animation.id]) };
+  const stoppedIds = animation.scope === "cluster" && Array.isArray(animation.memberAnimationIds)
+    ? [animation.id, ...animation.memberAnimationIds] : [animation.id];
+  return { ...patch, runtime: rememberCameraStops(patch.runtime, stoppedIds) };
 }
 
-function beginCameraFadeOut(boardId, scope, animation, runtime) {
+function beginCameraFadeOut(boardId, scope, animation, runtime, { playShutdownSound = true } = {}) {
   if (animation.fadeOutStartedAtEpochMs > 0) return;
   const duration = Math.max(100, Math.min(5000, Number(animation.fadeDurationMs) || 800));
   const fadeStartedAt = Date.now();
   animation.fadeOutStartedAtEpochMs = fadeStartedAt;
-  if (runtime) queueRoomShutdownSound(runtime, animation, fadeStartedAt);
+  let cleanupAfter = duration;
+  if (animation.scope === "cluster" && runtime) {
+    const windowMs = Math.max(0, Math.min(10000, Number(animation.clusterShutdownWindowMs) || 0));
+    const members = (runtime.runningAnimations ?? []).filter(item =>
+      item?.scope === "room" && item.parentClusterRunId === animation.id);
+    const activeRoomIds = members
+      .filter(room => !Number.isFinite(room.startedAtEpochMs) || room.startedAtEpochMs <= fadeStartedAt)
+      .map(room => room.roomId);
+    const schedule = windowMs > 0 ? buildClusterStaggerSchedule(activeRoomIds, windowMs) : [];
+    const delaysByRoom = Object.fromEntries(schedule.map(({ roomId, delayMs }) => [roomId, delayMs]));
+    if (windowMs > 0) animation.memberShutdownDelays = delaysByRoom;
+    for (const room of members) {
+      if (windowMs > 0) {
+        scheduleClusterRoomShutdown(animation, room);
+      } else {
+        room.fadeOutStartedAtEpochMs = fadeStartedAt;
+        room.fadeEnabled = true;
+      }
+      const delay = windowMs > 0 ? (delaysByRoom[room.roomId] ?? 0) : 0;
+      const roomFade = Math.max(100, Math.min(5000, Number(room.fadeDurationMs) || duration));
+      cleanupAfter = Math.max(cleanupAfter, delay + roomFade);
+    }
+  }
+  if (runtime && playShutdownSound) queueRoomShutdownSound(runtime, animation, fadeStartedAt);
   const payload = { action: "finish-fade", boardId, scope, animationId: animation.id, fadeStartedAt };
   cameraAnimationCommands.add(payload);
   setTimeout(() => {
     void acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
-  }, duration).unref();
+  }, cleanupAfter).unref();
 }
 
 function eventEvidence(rule, frameId, modelId) {
@@ -803,6 +831,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
     cameraEventGroup: rule.exclusiveGroup, cameraEventPriority: rule.priority,
     suppressOthers: rule.suppressOthers,
     ...(soundOnce && { soundAssetRef: "none" }),
+    ...(heldEvent && { playbackMode: "loop" }),
     ...(rule.replacesAnimationId && { replacesAnimationId: rule.replacesAnimationId }),
   }));
   const superseded = new Set(trackInstances.map(item => item.id));
@@ -856,7 +885,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
   return patch;
 }
 
-function applyCameraAnimationPatch({ boardId, modelId, frameId, scope, roomId, action, definition, rule, token, track, value,
+function applyCameraAnimationPatch({ boardId, slotCluster, modelId, frameId, scope, roomId, action, definition, rule, token, track, value,
   animationId, fadeStartedAt, abortJump }) {
   if (action === "expire-event") {
     const runtime = readRuntimeSnapshot();
@@ -910,7 +939,9 @@ function applyCameraAnimationPatch({ boardId, modelId, frameId, scope, roomId, a
   if (action === "stop") {
     if (soundOnTrackValue && value > definition.trackSoundValue) cameraTrackAnnouncements.delete(trackSoundKey);
     if (!existing || existing.cameraTriggerObservedAt > observedAt) return null;
-    if (existing.fadeEnabled !== true) return removeCameraAnimation(boardId, scope, existing);
+    const shouldFade = existing.fadeEnabled === true ||
+      (existing.scope === "cluster" && Number(existing.clusterShutdownWindowMs) > 0);
+    if (!shouldFade) return removeCameraAnimation(boardId, scope, existing);
     beginCameraFadeOut(boardId, scope, existing, runtime);
     return { runtime };
   }
@@ -927,12 +958,45 @@ function applyCameraAnimationPatch({ boardId, modelId, frameId, scope, roomId, a
   }
 
   if (action === "start" && existing?.fadeOutStartedAtEpochMs > 0) {
+    const now = Date.now();
     existing.fadeOutStartedAtEpochMs = null;
+    if (existing.memberShutdownDelays) existing.memberShutdownDelays = null;
     existing.cameraTriggerObservedAt = observedAt;
+    if (existing.scope === "cluster") {
+      for (const member of animations) {
+        if (member?.scope === "room" && member.parentClusterRunId === existing.id) {
+          member.fadeOutStartedAtEpochMs = null;
+        }
+      }
+    }
+    if (Array.isArray(runtime.roomSounds)) {
+      runtime.roomSounds = runtime.roomSounds.filter(sound =>
+        !sound.id.startsWith(`${existing.id}:shutdown:`) || sound.startedAtEpochMs <= now);
+    }
     return { runtime };
   }
-  if (action !== "start" || existing || animations.some(item => item.boardId === boardId &&
-      item.scope === runtimeScope && item.type === definition.id && (scope !== "room" || item.roomId === roomId))) return null;
+  const resolvedCluster = scope === "room"
+    ? (slotCluster ?? resolveCameraSlotCluster(readConfiguredBoard(boardId), definition, roomId)) : null;
+  if (action !== "start" || existing || animations.some(item => item.boardId === boardId && (resolvedCluster
+      ? item.scope === "cluster" && item.type === definition.id && item.clusterId === resolvedCluster.cluster.clusterId
+      : item.scope === runtimeScope && item.type === definition.id && (scope !== "room" || item.roomId === roomId)))) return null;
+
+  if (resolvedCluster) {
+    const soundPlaybackRate = definition.soundLoop === false && definition.soundRateVariation > 0
+      ? varySoundPlaybackRate(definition.soundRateVariation) : undefined;
+    const { clusterAnimation, memberAnimations } = createCameraClusterAnimations({
+      boardId, definition, cluster: resolvedCluster.cluster, roomIds: resolvedCluster.roomIds,
+      owner, observedAt, soundPlaybackRate,
+    });
+    return {
+      runtime: {
+        ...runtime,
+        selectedBoard: boardId,
+        boardId,
+        runningAnimations: [...animations, clusterAnimation, ...memberAnimations],
+      },
+    };
+  }
 
   const separateSound = soundOnCountIncrease || soundOnTrackValue;
   const animation = { ...definition, ...(separateSound && { soundAssetRef: "none" }),
@@ -2024,11 +2088,16 @@ function applyLiveMutation({
       projectionObjects.disableCamera();
       const fading = new Set();
       for (const animation of runtime.runningAnimations ?? []) {
-        if (animation.fadeEnabled !== true || !animation.cameraTriggerOwner || animation.cameraEventLatched) continue;
-        const scope = animation.scope === "room" ? "room"
+        const shouldFade = animation.fadeEnabled === true ||
+          (animation.scope === "cluster" && Number(animation.clusterShutdownWindowMs) > 0);
+        if (!shouldFade || !animation.cameraTriggerOwner || animation.cameraEventLatched) continue;
+        const scope = animation.scope === "room" || animation.scope === "cluster" ? "room"
           : animation.cameraTriggerOwner.startsWith('["outside",') ? "outside" : "inside";
-        beginCameraFadeOut(animation.boardId, scope, animation);
+        beginCameraFadeOut(animation.boardId, scope, animation, runtime, { playShutdownSound: false });
         fading.add(animation.id);
+        if (animation.scope === "cluster") {
+          for (const memberId of animation.memberAnimationIds ?? []) fading.add(memberId);
+        }
       }
       nextSnapshotPatch = removeCameraAnimations(runtime, readOutsideFxByBoard(), fading);
     }
@@ -5640,7 +5709,8 @@ const server = createServer(async (req, res) => {
         res.writeHead(409).end();
         return;
       }
-      const payload = { boardId, modelId, frameId, scope, roomId, action, definition, token, track, value };
+      const slotCluster = scope === "room" ? resolveCameraSlotCluster(board, definition, roomId) : null;
+      const payload = { boardId, slotCluster, modelId, frameId, scope, roomId, action, definition, token, track, value };
       cameraAnimationCommands.add(payload);
       const ack = await acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
       if (ack?.applied) { res.writeHead(204).end(); return; }

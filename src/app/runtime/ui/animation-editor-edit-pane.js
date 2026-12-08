@@ -258,6 +258,8 @@
         modelId, className, minConfidence: confidence.valueAsNumber || 0.62,
         verificationOpacity: opacity?.value ? opacity.valueAsNumber : null,
         ...(soundRule.value === "count-increase" && { soundRule: soundRule.value }),
+        ...(binding?.clearClassName && { clearClassName: binding.clearClassName }),
+        ...(binding?.slotClusters && { slotClusters: binding.slotClusters }),
       } : null });
     }
 

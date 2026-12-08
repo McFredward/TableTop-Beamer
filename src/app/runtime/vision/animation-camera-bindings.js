@@ -7,6 +7,7 @@ function overlapArea([x, y, w, h], [a, b, c, d]) {
 
 const COUNT_OCCLUDERS = new Set(["alien", "character", "larva", "dice", "hand", "door", "corpse"]);
 const COUNT_CLEAR_CONFIRMATION = { frames: 4, duration: 1600 };
+const FLIP_CLEAR_CONFIRMATION = { frames: 4, duration: 1800 };
 
 function countBoxMatches(a, b) {
   const covered = overlapArea(a, b);
@@ -114,17 +115,25 @@ export function createAnimationCameraBindings(board, registration, width, height
   const feeds = new Map();
   for (const scope of ["room", "inside", "outside"]) {
     for (const { id, name, cameraTrigger, soundAssetRef } of board[scope + "Fx"]?.animations ?? []) {
-      const { modelId, className, minConfidence, verificationOpacity, soundRule } = cameraTrigger ?? {};
+      const { modelId, className, minConfidence, verificationOpacity, soundRule, clearClassName, slotClusters } = cameraTrigger ?? {};
       if (typeof modelId !== "string" || !modelId || typeof className !== "string" || !className) continue;
       const confidence = Number.isFinite(minConfidence) ? Math.max(0.25, Math.min(1, minConfidence)) : 0.62;
       const countIncrease = soundRule === "count-increase" && soundAssetRef && soundAssetRef !== "none"
         ? followDetectedCount(className, confidence) : null;
+      const slotMap = scope === "room" && slotClusters && typeof slotClusters === "object" && !Array.isArray(slotClusters)
+        ? slotClusters : null;
+      const bindingZones = scope === "room"
+        ? (slotMap ? rooms.filter(room => Object.hasOwn(slotMap, room.name)) : rooms)
+        : [boardZone];
+      const opposite = typeof clearClassName === "string" && clearClassName && clearClassName !== className
+        ? clearClassName : undefined;
       const state = createGameObserver({
-        zones: scope === "room" ? rooms : [boardZone],
+        zones: bindingZones,
         effects: { [className]: { id, name } }, slots: [],
       }, { kinds: [className], minConfidence: confidence,
         checkVisibility: scope === "room" && Number.isFinite(verificationOpacity), allZones: true, startOnStrongReading: true,
-        clearConfirmation: countIncrease ? COUNT_CLEAR_CONFIRMATION : undefined });
+        clearClassName: opposite,
+        clearConfirmation: countIncrease ? COUNT_CLEAR_CONFIRMATION : opposite ? FLIP_CLEAR_CONFIRMATION : undefined });
       const feed = feeds.get(modelId) ?? [];
       feed.push({ id, scope, className, verificationOpacity, state, countIncrease, targeted: new Set(), lastCheck: new Map() });
       feeds.set(modelId, feed);

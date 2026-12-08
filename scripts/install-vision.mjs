@@ -200,7 +200,14 @@ async function provision(root) {
     UV_PYTHON_INSTALL_DIR: resolve(directory, "python") };
   let options = localVisionOptions({ root });
   if (!options.checkpointConfigured && (!options.modelId || options.modelId === "nemesis")) {
-    for (const [name, sha] of files) await download(`${release}/${name}`, resolve(directory, name), sha);
+    const installedIndex = edgeCheckpoints.findIndex(item => item.fileName === basename(options.checkpoint));
+    const releaseIndex = edgeCheckpoints.indexOf(edge);
+    const installed = installedIndex >= 0 && installedIndex <= releaseIndex ? edgeCheckpoints[installedIndex] : null;
+    const hasVerifiedLocal = Boolean(installed && (await digest(resolve(root, options.checkpoint))) === installed.checkpointSha256);
+    for (const [name, sha] of files) {
+      if (hasVerifiedLocal && name === edge.fileName) continue;
+      await download(`${release}/${name}`, resolve(directory, name), sha);
+    }
     options = localVisionOptions({ root });
   }
   if (!existsSync(resolve(root, options.checkpoint)) || options.pythonConfigured) return;

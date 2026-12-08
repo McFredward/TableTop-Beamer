@@ -807,3 +807,80 @@ test("afterburn sparks keep appearing at irregular times on OG and Lockdown", ()
     }
   }
 });
+
+test("Lockdown A and B wire power clusters, generator hold, autodestruction holds, room triggers, and alien ambience", () => {
+  for (const [boardId, generatorRoomId, flickerId, fireId] of [
+    ["nemesis-lockdown-a", "room-18", "lichtflackern", "feuer"],
+    ["nemesis-lockdown-b", "room-11", "flicker", "fire"],
+  ]) {
+    const { board } = JSON.parse(readFileSync(new URL(`../config/boards/${boardId}.json`, import.meta.url)));
+    const byId = list => new Map(list.map(entry => [entry.id, entry]));
+    const rooms = byId(board.roomFx.animations);
+    const inside = byId(board.insideFx.animations);
+
+    assert.deepEqual(rooms.get(flickerId).cameraTrigger, { modelId: "nemesis", className: "noise", minConfidence: 0.62 });
+    assert.deepEqual(rooms.get("alarm").cameraTrigger, {
+      modelId: "nemesis", className: "alien", minConfidence: 0.62, soundRule: "count-increase",
+    });
+    assert.deepEqual(rooms.get("kaputt").cameraTrigger, {
+      modelId: "nemesis", className: "malfunction", minConfidence: 0.62, verificationOpacity: 0.12,
+    });
+    assert.deepEqual(rooms.get(fireId).cameraTrigger, {
+      modelId: "nemesis", className: "fire", minConfidence: 0.62, verificationOpacity: 0.42,
+    });
+    assert.deepEqual(rooms.get("facility-power-light").cameraTrigger, {
+      modelId: "nemesis",
+      className: "power-on",
+      minConfidence: 0.58,
+      clearClassName: "power-off",
+      slotClusters: { P01: "S01", P02: "S02", P03: "S03" },
+    });
+    assert.equal(board.shipAmbience.alienSounds?.modelId, "nemesis");
+    assert.equal(board.shipAmbience.alienSounds?.className, "alien");
+
+    const bindings = createCameraEventBindings(board, []);
+    let seq = 0;
+    const step = (objects, timeMs) => {
+      const actions = bindings.observeModel("nemesis", {
+        frameId: `${1795740000000 + timeMs}-1-${++seq}`,
+        classes: ["power-on", "power-off", "autodestruction-yellow", "autodestruction-red"],
+        coverage: [0, 0, 1, 1],
+        objects,
+      });
+      for (const action of actions) bindings.acknowledge(action, true);
+      return actions;
+    };
+    const powerOn = { kind: "power-on", confidence: 0.9, box: [0.1, 0.85, 0.03, 0.04], anchor: [0.115, 0.87] };
+    const yellow = { kind: "autodestruction-yellow", confidence: 0.9, box: [0.4, 0.9, 0.03, 0.04], anchor: [0.415, 0.92] };
+    const red = { kind: "autodestruction-red", confidence: 0.9, box: [0.4, 0.9, 0.03, 0.04], anchor: [0.415, 0.92] };
+
+    assert.equal(rooms.get("facility-generator-online").cameraEvent.roomIds[0], generatorRoomId);
+    assert.deepEqual(step([powerOn], 0), []);
+    assert.deepEqual(step([powerOn], 500), []);
+    assert.deepEqual(step([powerOn], 1000), [
+      { scope: "room", animationId: "facility-generator-online", roomId: null, action: "start", event: true },
+    ]);
+    // Yellow autodestruction arms hull-flicker; flipping to red stops hull-flicker and starts intruder-alert.
+    assert.deepEqual(step([powerOn, yellow], 1500), []);
+    assert.deepEqual(step([powerOn, yellow], 2100), []);
+    assert.deepEqual(step([powerOn, yellow], 2800), [
+      { scope: "inside", animationId: "hull-flicker", roomId: null, action: "start", event: true },
+    ]);
+    assert.deepEqual(step([powerOn, red], 3300), []);
+    assert.deepEqual(step([powerOn, red], 3900), []);
+    assert.deepEqual(step([powerOn, red], 4600), [
+      { scope: "inside", animationId: "hull-flicker", roomId: null, action: "stop", event: true },
+      { scope: "inside", animationId: "intruder-alert", roomId: null, action: "start", event: true },
+    ]);
+    // Clearing all tokens stops both generator online and intruder alert.
+    assert.deepEqual(step([], 5100), []);
+    assert.deepEqual(step([], 5700), []);
+    assert.deepEqual(step([], 6400), [
+      { scope: "room", animationId: "facility-generator-online", roomId: null, action: "stop", event: true },
+      { scope: "inside", animationId: "intruder-alert", roomId: null, action: "stop", event: true },
+    ]);
+    // Manual cues remain untouched.
+    assert.equal(inside.get("alert-procedure").cameraEvent, undefined);
+    assert.equal(inside.get("facility-self-destruct").cameraEvent.enabled, false);
+  }
+});

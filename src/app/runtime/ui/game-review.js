@@ -9,11 +9,15 @@ import { createProjectionObjectFinder } from "../vision/projection-object-vision
 import { projectionObjectBounds } from "../../lib/domain/projection-objects.js";
 
 const classLabels = {
-  alien: "Aliens", character: "Player figures", corpse: "Corpse miniatures", dice: "Dice", door: "Doors", fire: "Fire",
-  hand: "Hands", malfunction: "Malfunction", noise: "Noise", round: "Round counter",
-  "movable-object": "Movable objects",
+  alien: "Aliens", "autodestruction-red": "Autodestruction (red)", "autodestruction-yellow": "Autodestruction (yellow)",
+  character: "Player figures", "coordinate-marker": "Coordinate markers", corpse: "Corpse miniatures",
+  "decompression-token": "Decompression tokens", dice: "Dice", door: "Doors",
+  "escape-pod": "Escape pods", "exploration-token": "Exploration tokens", fire: "Fire",
+  hand: "Hands", larva: "Larvae", malfunction: "Malfunction", noise: "Noise",
+  "power-off": "Power off", "power-on": "Power on", round: "Round counter",
+  "movable-object": "Movable objects", "sentry-gun": "Sentry guns", "sentry-status": "Sentry status",
   "self-destruct": "Self-destruct counter", "track-marker": "Track markers",
-  "xeno-corpse": "Xeno corpse tokens",
+  "xeno-corpse": "Xeno corpse tokens", "xeno-egg": "Xeno eggs",
 };
 
 function textNode(tag, text, className) {

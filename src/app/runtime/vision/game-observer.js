@@ -174,7 +174,7 @@ export function makeGameLayout(definition, cameraBoard, width, height) {
 
 export function createGameObserver(layout, {
   kinds = ["noise", "fire", "malfunction", "alien"], minConfidence = 0.62, checkVisibility = false, allZones = false,
-  startOnStrongReading = false, clearConfirmation,
+  startOnStrongReading = false, clearConfirmation, clearClassName,
 } = {}) {
   const current = new Map();
   const tracks = new Map();
@@ -203,7 +203,7 @@ export function createGameObserver(layout, {
     if (lastId && generation === lastGeneration && sequence <= lastSequence) return view();
     if (lastId && (timestamp - lastTime > MAX_CONFIRMATION_GAP_MS || generation !== lastGeneration)) {
       for (const state of current.values()) {
-        state.pending = state.clear = 0;
+        state.pending = state.clear = state.clearOpposite = 0;
         if (!state.active) state.fireSightings = [];
       }
       for (const track of tracks.values()) {
@@ -248,7 +248,8 @@ export function createGameObserver(layout, {
       if (item.kind === "alien" && item.confidence >= strongConfidence) entry.verifiedAlienBoxes.push(item.box);
       if (startOnStrongReading && item.kind !== "malfunction" && !entry.strong &&
           item.confidence >= strongConfidence && !current.get(key)?.active &&
-          !possibleOccluders.some(other => other.kind !== item.kind && occluders.has(other.kind) &&
+          !possibleOccluders.some(other => other.kind !== item.kind &&
+            (occluders.has(other.kind) || other.kind === clearClassName) &&
             other.confidence >= detectionThreshold && samePosition(item.box, other.box)) &&
           (item.kind !== "fire" || item.markerVerified === true || frame.confirmFire?.(item.box)) &&
           ((item.kind !== "fire" && !checkVisibility) || !frame.fireOverexposed?.(item.box))) {
@@ -267,6 +268,7 @@ export function createGameObserver(layout, {
       state.count = hit.boxes.length;
       state.pending++;
       state.clear = 0;
+      state.clearOpposite = 0;
       let confirmed = state.pending >= 2;
       if (state.kind === "fire") {
         confirmed = recordFireSighting(state, hit.boxes, figureBoxes, frameNumber);
@@ -307,9 +309,14 @@ export function createGameObserver(layout, {
       state.clear = blocked || weakFireReading ? 0 : state.clear + 1;
       const corrected = startOnStrongReading && !blocked && state.boxes.every(box => possibleOccluders.some(item =>
         item.confidence >= strongConfidence && reclassifies(state, box, item)));
-      const cleared = clearConfirmation
+      const oppositeSeen = Boolean(clearClassName && !blocked && frame.classes.includes(clearClassName) &&
+        objects.some(item => item.kind === clearClassName && item.confidence >= detectionThreshold &&
+          (pieceZone(layout.zones, item, allZones)?.id === state.zone.id ||
+            state.boxes.some(box => samePosition(box, item.box)))));
+      state.clearOpposite = oppositeSeen ? (state.clearOpposite ?? 0) + 1 : 0;
+      const cleared = state.clearOpposite >= 2 || (clearConfirmation
         ? state.clear >= clearConfirmation.frames && timestamp - state.clearSince >= clearConfirmation.duration
-        : state.clear >= 2 || corrected;
+        : state.clear >= 2 || corrected);
       if (cleared) {
         if (state.active) confirmedRemovals.push({ zoneId: state.zone.id, boxes: state.boxes });
         state.active = false;

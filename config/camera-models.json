@@ -4,8 +4,25 @@
       "id": "nemesis",
       "name": "Nemesis",
       "effectAliases": { "alien": ["larva"] },
-      "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod"],
+      "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status", "power-on", "power-off", "autodestruction-yellow", "autodestruction-red"],
       "checkpoints": [
+        {
+          "name": "Nemesis (EdgeCrafter ECDet-M, 22 classes)",
+          "variant": "ecdet-m",
+          "backend": "onnx",
+          "fileName": "nemesis-edgecrafter-22-cumulative.onnx",
+          "inputSize": 704,
+          "tileSize": 800,
+          "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status", "power-on", "power-off", "autodestruction-yellow", "autodestruction-red"],
+          "pieceReview": {
+            "fileName": "camera-model-adapters/nemesis-piece-review.onnx",
+            "classes": ["corpse", "xeno-corpse", "decompression-token", "other"],
+            "verifyClass": "decompression-token",
+            "verificationConfidence": 0.55,
+            "relabelConfidence": 0.82
+          },
+          "checkpointSha256": "4c25cb0dc0643babf14fffe85bbaf7140f6b994539b10e75161a4627f79f3217"
+        },
         {
           "name": "Nemesis (EdgeCrafter ECDet-M, cumulative training)",
           "variant": "ecdet-m",
@@ -42,11 +59,13 @@
           "fileName": "nemesis-edgecrafter.onnx",
           "inputSize": 704,
           "tileSize": 800,
+          "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod"],
           "checkpointSha256": "1bd2670beb78ad125a536c6830a6cdccc7029e0792be3541136f8f3c17132c8d"
         },
         {
           "name": "Nemesis (RF-DETR)",
           "variant": "large",
+          "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod"],
           "checkpointSha256": "3e3337105f3b59720ec4f760f8834b39daab836e12821c4958cff157a324e2ed",
           "smallObjectClasses": ["alien", "character", "malfunction"],
           "detailAdapter": "camera-model-adapters/nemesis-detail.json",

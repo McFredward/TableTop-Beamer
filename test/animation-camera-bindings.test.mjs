@@ -272,3 +272,98 @@ test("a blue projection pulse requests a dimmed malfunction check before clearin
   assert.equal((await analyze(4, before)).effects[0].active, true);
   assert.equal((await analyze(5, before)).actions[0].action, "stop");
 });
+
+test("Lockdown power slots scope power-on triggers to P01-P03, hold through glare, and clear quickly on power-off", () => {
+  const board = {
+    roomCatalog: [
+      { id: "room-65", name: "P01", polygon: [[0.07, 0.85], [0.12, 0.85], [0.12, 0.92], [0.07, 0.92]] },
+      { id: "room-66", name: "P02", polygon: [[0.36, 0.80], [0.41, 0.80], [0.41, 0.87], [0.36, 0.87]] },
+      { id: "room-18", name: "018", polygon: [[0.50, 0.20], [0.65, 0.20], [0.65, 0.35], [0.50, 0.35]] },
+    ],
+    roomFx: {
+      animations: [{
+        id: "facility-power-light",
+        name: "Power / Light",
+        cameraTrigger: {
+          modelId: "nemesis",
+          className: "power-on",
+          minConfidence: 0.58,
+          clearClassName: "power-off",
+          slotClusters: { P01: "S01", P02: "S02", P03: "S03" },
+        },
+      }],
+    },
+    insideFx: { animations: [] },
+    outsideFx: { animations: [] },
+  };
+  const controller = createAnimationCameraBindings(board, { at: point => point }, 1, 1);
+  let sequence = 0;
+  const read = (objects, stepMs = 700) => controller.observe("nemesis", {
+    frameId: `${1795740000000 + sequence * stepMs}-1-${++sequence}`,
+    classes: ["power-on", "power-off", "hand"],
+    coverage: [0, 0, 1, 1],
+    objects,
+  });
+  const onP01 = { kind: "power-on", confidence: 0.93, box: [0.08, 0.86, 0.03, 0.04], anchor: [0.095, 0.88] };
+  const offP01 = { kind: "power-off", confidence: 0.88, box: [0.082, 0.862, 0.03, 0.04], anchor: [0.097, 0.882] };
+  const strayOn018 = { kind: "power-on", confidence: 0.95, box: [0.55, 0.25, 0.03, 0.04], anchor: [0.565, 0.27] };
+  const handOverP01 = { kind: "hand", confidence: 0.9, box: [0.06, 0.84, 0.07, 0.09], anchor: [0.095, 0.885] };
+
+  // A stray power-on token in an ordinary room never triggers a section.
+  assert.deepEqual(read([strayOn018]).actions, []);
+  assert.deepEqual(read([strayOn018]).actions, []);
+
+  // Strong reading in P01 starts immediately.
+  assert.deepEqual(read([onP01]).actions, [
+    { action: "start", scope: "room", animationId: "facility-power-light", roomId: "room-65" },
+  ]);
+
+  // Brief glare/vanish (2 empty frames) keeps the section lit.
+  assert.deepEqual(read([]).actions, []);
+  assert.deepEqual(read([]).actions, []);
+  assert.equal(read([onP01]).effects[0].active, true);
+
+  // Hand occlusion holds active even if power-off were somehow falsely read beneath it.
+  assert.deepEqual(read([handOverP01, offP01]).actions, []);
+  assert.deepEqual(read([handOverP01, offP01]).actions, []);
+
+  // Flipping the token cleanly to power-off stops the section after 2 frames.
+  assert.deepEqual(read([offP01]).actions, []);
+  assert.deepEqual(read([offP01]).actions, [
+    { action: "stop", scope: "room", animationId: "facility-power-light", roomId: "room-65" },
+  ]);
+
+  // Removing power-on to an empty slot (no power-off) clears only after FLIP_CLEAR_CONFIRMATION (4 frames & 1800ms).
+  assert.deepEqual(read([onP01]).actions, [
+    { action: "start", scope: "room", animationId: "facility-power-light", roomId: "room-65" },
+  ]);
+  assert.deepEqual(read([]).actions, []);
+  assert.deepEqual(read([]).actions, []);
+  assert.deepEqual(read([]).actions, []);
+  assert.deepEqual(read([]).actions, [
+    { action: "stop", scope: "room", animationId: "facility-power-light", roomId: "room-65" },
+  ]);
+});
+
+test("filterCameraObjects keeps power tokens docked on the Lockdown elevator below the board edge", () => {
+  const at = ({ x, y }) => ({ x: 0.1 + 0.8 * x, y: 0.08 + 0.72 * y });
+  const referenceAt = ({ x, y }) => ({ x: (x - 0.1) / 0.8, y: (y - 0.08) / 0.72 });
+  const registration = { contains: boardRegion(at), referenceAt };
+  const camPoint = (rx, ry) => {
+    const p = at({ x: rx, y: ry });
+    return [p.x, p.y];
+  };
+  const makeObj = (kind, rx, ry) => {
+    const [cx, cy] = camPoint(rx, ry);
+    return { kind, confidence: 0.9, box: [cx - 0.015, cy - 0.015, 0.03, 0.03], anchor: [cx, cy] };
+  };
+  const elevatorPowerOn = makeObj("power-on", 0.51, 1.08);
+  const elevatorPowerOff = makeObj("power-off", 0.18, 1.12);
+  const offTablePower = makeObj("power-on", 0.50, 1.32);
+  const offBoardFire = makeObj("fire", 0.51, 1.08);
+  const filtered = filterCameraObjects(
+    { objects: [elevatorPowerOn, elevatorPowerOff, offTablePower, offBoardFire] },
+    { width: 1, height: 1, registration },
+  );
+  assert.deepEqual(filtered.objects, [elevatorPowerOn, elevatorPowerOff]);
+});

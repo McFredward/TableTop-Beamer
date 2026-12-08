@@ -6,7 +6,9 @@ import { isClassicNemesisBoard, makeGameLayout } from "./game-observer.js";
 import { followTrackBeads, prepareTrackBeads } from "./track-beads.js";
 
 const pieces = new Set(["alien", "character", "corpse", "dice", "door", "fire", "malfunction", "noise",
-  "track-marker", "xeno-corpse", "decompression-token", "escape-pod", "sentry-gun", "sentry-status"]);
+  "track-marker", "xeno-corpse", "decompression-token", "escape-pod", "sentry-gun", "sentry-status",
+  "power-on", "power-off", "autodestruction-yellow", "autodestruction-red"]);
+const elevatorMarginPieces = new Set(["power-on", "power-off"]);
 
 export async function readCameraBitmap(id, signal) {
   const response = await fetch("/api/camera/latest.jpg?" + new URLSearchParams({ frameId: id }), {
@@ -27,7 +29,13 @@ export async function readBoardObjects(signal, modelId, { preview = false } = {}
 
 export function filterCameraObjects(model, { registration, width, height }) {
   if (!registration) return model;
-  const inside = ([x, y]) => registration.contains({ x: x * width, y: y * height });
+  const inside = ([x, y], kind) => {
+    const point = { x: x * width, y: y * height };
+    if (registration.contains(point)) return true;
+    if (!elevatorMarginPieces.has(kind) || !registration.referenceAt) return false;
+    const reference = registration.referenceAt(point);
+    return reference.x >= -0.04 && reference.x <= 1.04 && reference.y >= -0.04 && reference.y <= 1.22;
+  };
   function plausible({ kind, box: [x, y, w, h] }) {
     if (!pieces.has(kind) || !registration.referenceAt) return true;
     const corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]
@@ -38,11 +46,11 @@ export function filterCameraObjects(model, { registration, width, height }) {
     const [maxWidth, maxHeight] = kind === "alien" ? [0.26, 0.32] : [0.16, 0.20];
     return Math.max(...xs) - Math.min(...xs) <= maxWidth && Math.max(...ys) - Math.min(...ys) <= maxHeight;
   }
-  const objects = model.objects.filter(item => inside(item.anchor) && plausible(item)).map(item => {
+  const objects = model.objects.filter(item => inside(item.anchor, item.kind) && plausible(item)).map(item => {
     if (!item.reclassifiedFrom) return item;
     const { kind, box: [x, y, w, h] } = item.reclassifiedFrom;
     const anchor = [x + w / 2, y + h * (kind === "alien" || kind === "character" ? 0.92 : 0.5)];
-    if (inside(anchor) && plausible(item.reclassifiedFrom)) return item;
+    if (inside(anchor, kind) && plausible(item.reclassifiedFrom)) return item;
     const { reclassifiedFrom, ...filtered } = item;
     return filtered;
   });

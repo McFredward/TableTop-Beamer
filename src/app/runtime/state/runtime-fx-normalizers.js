@@ -206,8 +206,19 @@
     const minConfidence = Number.isFinite(binding.minConfidence) ? Math.max(0.25, Math.min(1, binding.minConfidence)) : 0.62;
     const verificationOpacity = Number.isFinite(binding.verificationOpacity)
       ? Math.max(0.1, Math.min(1, binding.verificationOpacity)) : null;
+    const rawClear = typeof binding.clearClassName === "string" ? binding.clearClassName.trim() : "";
+    const clearClassName = rawClear && rawClear !== className && rawClear.length <= 80 ? rawClear : null;
+    const slotEntries = binding.slotClusters && typeof binding.slotClusters === "object" && !Array.isArray(binding.slotClusters)
+      ? Object.entries(binding.slotClusters)
+        .map(([slot, cluster]) => [String(slot || "").trim(), String(cluster || "").trim()])
+        .filter(([slot, cluster]) => slot && cluster && slot.length <= 80 && cluster.length <= 80)
+        .slice(0, 32)
+      : [];
+    const slotClusters = slotEntries.length ? Object.fromEntries(slotEntries) : null;
     return { modelId, className, minConfidence, verificationOpacity,
-      ...(binding.soundRule === "count-increase" && { soundRule: binding.soundRule }) };
+      ...(binding.soundRule === "count-increase" && { soundRule: binding.soundRule }),
+      ...(clearClassName && { clearClassName }),
+      ...(slotClusters && { slotClusters }) };
   }
 
   function cameraEventFields(definition) {

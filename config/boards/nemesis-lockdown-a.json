@@ -10469,6 +10469,20 @@
         {
           "id": "hull-flicker",
           "name": "Hull Flicker",
+          "cameraEvent": {
+            "mode": "hold",
+            "frames": 3,
+            "stableMs": 1200,
+            "conditions": [
+              {
+                "kind": "count",
+                "modelId": "nemesis",
+                "className": "autodestruction-yellow",
+                "minConfidence": 0.58,
+                "minCount": 1
+              }
+            ]
+          },
           "assetType": "coded",
           "assetRef": "hull-flicker",
           "intensity": 1,
@@ -10517,6 +10531,20 @@
         {
           "id": "intruder-alert",
           "name": "Intruder Alert",
+          "cameraEvent": {
+            "mode": "hold",
+            "frames": 3,
+            "stableMs": 1200,
+            "conditions": [
+              {
+                "kind": "count",
+                "modelId": "nemesis",
+                "className": "autodestruction-red",
+                "minConfidence": 0.58,
+                "minCount": 1
+              }
+            ]
+          },
           "assetType": "coded",
           "assetRef": "intruder-alert",
           "intensity": 1,
@@ -10987,6 +11015,11 @@
         {
           "id": "lichtflackern",
           "name": "Light Flicker",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "noise",
+            "minConfidence": 0.62
+          },
           "assetType": "coded",
           "assetRef": "hull-flicker",
           "soundAssetRef": "none",
@@ -11079,6 +11112,12 @@
         {
           "id": "alarm",
           "name": "Alarm",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "alien",
+            "minConfidence": 0.62,
+            "soundRule": "count-increase"
+          },
           "assetType": "coded",
           "assetRef": "intruder-alert",
           "soundAssetRef": "none",
@@ -11125,6 +11164,12 @@
         {
           "id": "kaputt",
           "name": "Malfunction",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "malfunction",
+            "minConfidence": 0.62,
+            "verificationOpacity": 0.12
+          },
           "assetType": "gif",
           "assetRef": "/resources/animations/malfunction.gif",
           "soundAssetRef": "none",
@@ -11171,6 +11216,12 @@
         {
           "id": "feuer",
           "name": "Fire",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "fire",
+            "minConfidence": 0.62,
+            "verificationOpacity": 0.42
+          },
           "assetType": "gif",
           "assetRef": "/resources/animations/fire.gif",
           "soundAssetRef": "none",
@@ -11576,6 +11627,17 @@
         {
           "id": "facility-power-light",
           "name": "Power / Light",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "power-on",
+            "minConfidence": 0.58,
+            "clearClassName": "power-off",
+            "slotClusters": {
+              "P01": "S01",
+              "P02": "S02",
+              "P03": "S03"
+            }
+          },
           "assetType": "coded",
           "assetRef": "power-light",
           "soundAssetRef": "/resources/sounds/lockdown-power-engage.mp3",
@@ -11602,6 +11664,24 @@
         {
           "id": "facility-generator-online",
           "name": "Generator · Online",
+          "cameraEvent": {
+            "mode": "hold",
+            "frames": 3,
+            "stableMs": 900,
+            "roomIds": [
+              "room-18"
+            ],
+            "replacesAnimationId": "facility-generator-standby",
+            "conditions": [
+              {
+                "kind": "count",
+                "modelId": "nemesis",
+                "className": "power-on",
+                "minConfidence": 0.58,
+                "minCount": 1
+              }
+            ]
+          },
           "assetType": "coded",
           "assetRef": "generator-status",
           "colorHex": "#7edcff",
@@ -12006,7 +12086,28 @@
       ],
       "maxVolume": 0.63,
       "fadeMs": 1800,
-      "loopCrossfadeMs": 350
+      "loopCrossfadeMs": 350,
+      "alienSounds": {
+        "modelId": "nemesis",
+        "className": "alien",
+        "minConfidence": 0.62,
+        "volume": 0.24,
+        "assets": [
+          "/resources/sounds/ambience/nemesis-alien-distant-throat.ogg",
+          "/resources/sounds/ambience/nemesis-alien-duct-hiss.ogg",
+          "/resources/sounds/ambience/nemesis-alien-vent-crawl.ogg"
+        ],
+        "sparseMin": 42,
+        "sparseMax": 78,
+        "denseMin": 16,
+        "denseMax": 33,
+        "denseCount": 4,
+        "rareAssets": [
+          "/resources/sounds/ambience/nemesis-alien-distant-screech.ogg",
+          "/resources/sounds/ambience/nemesis-alien-low-growl.ogg"
+        ],
+        "rareChance": 0.16
+      }
     }
   }
 }
