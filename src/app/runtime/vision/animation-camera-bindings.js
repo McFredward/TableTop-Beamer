@@ -98,6 +98,13 @@ export function followDetectedCount(className, confidence) {
   return follow;
 }
 
+function expandZonePolygon(polygon, factor = 1.08) {
+  if (!Array.isArray(polygon) || polygon.length < 3 || factor === 1) return polygon;
+  const cx = polygon.reduce((sum, point) => sum + point.x, 0) / polygon.length;
+  const cy = polygon.reduce((sum, point) => sum + point.y, 0) / polygon.length;
+  return polygon.map(({ x, y }) => ({ x: cx + (x - cx) * factor, y: cy + (y - cy) * factor }));
+}
+
 export function registeredAnimationZones(board, registration, width, height) {
   const at = ([x, y]) => {
     const point = registration.at({ x, y });
@@ -107,23 +114,30 @@ export function registeredAnimationZones(board, registration, width, height) {
     id: room.id, name: room.name, polygon: room.polygon.map(at),
     corridor: /^(?:\d{3}-\d{3}(?:-\d+)?|TC(?:-\d+)?)$/.test(room.name),
   }));
-  return { rooms, boardZone: { id: null, name: "Board", polygon: [[0, 0], [1, 0], [1, 1], [0, 1]].map(at) } };
+  const projectionObjects = board.roomCatalog.filter(room => room.polygon?.length >= 3 && room.meta?.projectionObject).map(room => ({
+    id: room.id, name: room.name, polygon: expandZonePolygon(room.polygon.map(at)), corridor: false, projectionObject: true,
+  }));
+  return { rooms, projectionObjects, boardZone: { id: null, name: "Board", polygon: [[0, 0], [1, 0], [1, 1], [0, 1]].map(at) } };
 }
 
 export function createAnimationCameraBindings(board, registration, width, height) {
-  const { rooms, boardZone } = registeredAnimationZones(board, registration, width, height);
+  const { rooms, projectionObjects, boardZone } = registeredAnimationZones(board, registration, width, height);
+  const allRooms = [...rooms, ...projectionObjects];
+  const dynamicZones = new Map(projectionObjects.map(zone => [zone.id, zone]));
   const feeds = new Map();
   for (const scope of ["room", "inside", "outside"]) {
     for (const { id, name, cameraTrigger, soundAssetRef } of board[scope + "Fx"]?.animations ?? []) {
-      const { modelId, className, minConfidence, verificationOpacity, soundRule, clearClassName, slotClusters } = cameraTrigger ?? {};
+      const { modelId, className, minConfidence, verificationOpacity, soundRule, clearClassName, slotClusters, roomIds } = cameraTrigger ?? {};
       if (typeof modelId !== "string" || !modelId || typeof className !== "string" || !className) continue;
       const confidence = Number.isFinite(minConfidence) ? Math.max(0.25, Math.min(1, minConfidence)) : 0.62;
       const countIncrease = soundRule === "count-increase" && soundAssetRef && soundAssetRef !== "none"
         ? followDetectedCount(className, confidence) : null;
       const slotMap = scope === "room" && slotClusters && typeof slotClusters === "object" && !Array.isArray(slotClusters)
         ? slotClusters : null;
+      const explicitRoomIds = scope === "room" && Array.isArray(roomIds) && roomIds.length ? new Set(roomIds) : null;
       const bindingZones = scope === "room"
-        ? (slotMap ? rooms.filter(room => Object.hasOwn(slotMap, room.name)) : rooms)
+        ? (slotMap ? rooms.filter(room => Object.hasOwn(slotMap, room.name))
+          : explicitRoomIds ? allRooms.filter(room => explicitRoomIds.has(room.id)) : rooms)
         : [boardZone];
       const opposite = typeof clearClassName === "string" && clearClassName && clearClassName !== className
         ? clearClassName : undefined;
@@ -185,5 +199,20 @@ export function createAnimationCameraBindings(board, registration, width, height
     if (action === "stop") binding.targeted.add(roomId);
     if (action === "verify") binding.lastCheck.delete(roomId);
   }
-  return { modelIds: [...feeds.keys()], needsVisibility, observe, snapshots, retry };
+  function setZonePolygon(roomId, points) {
+    const zone = dynamicZones.get(roomId);
+    if (!zone || !Array.isArray(points) || points.length < 3) return;
+    const normalized = points.map(point => Array.isArray(point) ? { x: point[0], y: point[1] } : point)
+      .filter(point => Number.isFinite(point?.x) && Number.isFinite(point?.y));
+    if (normalized.length < 3) return;
+    zone.polygon = expandZonePolygon(normalized);
+  }
+  function setBoardZonePolygon(roomId, boardPoints) {
+    if (!dynamicZones.has(roomId) || !Array.isArray(boardPoints) || boardPoints.length < 3) return;
+    setZonePolygon(roomId, boardPoints.map(([x, y]) => {
+      const point = registration.at({ x, y });
+      return { x: point.x / width, y: point.y / height };
+    }));
+  }
+  return { modelIds: [...feeds.keys()], needsVisibility, observe, snapshots, retry, setZonePolygon, setBoardZonePolygon };
 }

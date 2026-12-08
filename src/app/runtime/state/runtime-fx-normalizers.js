@@ -215,10 +215,14 @@
         .slice(0, 32)
       : [];
     const slotClusters = slotEntries.length ? Object.fromEntries(slotEntries) : null;
+    const roomIds = Array.isArray(binding.roomIds)
+      ? [...new Set(binding.roomIds.map(id => String(id || "").trim()).filter(id => id && id.length <= 80))].slice(0, 64)
+      : [];
     return { modelId, className, minConfidence, verificationOpacity,
       ...(binding.soundRule === "count-increase" && { soundRule: binding.soundRule }),
       ...(clearClassName && { clearClassName }),
-      ...(slotClusters && { slotClusters }) };
+      ...(slotClusters && { slotClusters }),
+      ...(roomIds.length && { roomIds }) };
   }
 
   function cameraEventFields(definition) {

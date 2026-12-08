@@ -952,7 +952,7 @@ function applyCameraAnimationPatch({ boardId, slotCluster, modelId, frameId, sco
     if (scope !== "room" || !existing || !Number.isFinite(opacity) || opacity < 0.1 || opacity > 1 ||
         existing.cameraVisibilityCheck?.until > now + 5500) return null;
     const from = existing.cameraVisibilityCheck?.until > now ? existing.cameraVisibilityCheck.from : now;
-    const duration = definition.cameraTrigger.className === "malfunction" ? 4500 : 11_000;
+    const duration = ["malfunction", "power-on", "power-off"].includes(definition.cameraTrigger.className) ? 4500 : 11_000;
     existing.cameraVisibilityCheck = { opacity, from, until: now + duration };
     return { runtime };
   }
@@ -5602,6 +5602,7 @@ const server = createServer(async (req, res) => {
         activeEventTargets.push({ scope, animationId, roomId: null, ...(abortedJump && { abortedJump }) });
       }
       sendJson(res, 200, { ...lease, paused, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
+        projectionObjectZones: projectionObjects.boardPolygons(boardId),
         projectionObjectRevision: projectionObjects.bindingRevision,
         frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, startedAnimations: [...startedAnimations] });
       return;

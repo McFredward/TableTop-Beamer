@@ -8699,6 +8699,58 @@
             0.6549626517055188,
             0.17241959375641747
           ]
+        ],
+        "holes": [
+          [
+            [
+              0.739038,
+              0.859987
+            ],
+            [
+              0.734578,
+              0.860353
+            ],
+            [
+              0.731779,
+              0.856498
+            ],
+            [
+              0.725253,
+              0.866467
+            ],
+            [
+              0.69841,
+              0.866105
+            ],
+            [
+              0.689164,
+              0.852851
+            ],
+            [
+              0.689154,
+              0.806163
+            ],
+            [
+              0.698222,
+              0.792407
+            ],
+            [
+              0.725638,
+              0.792484
+            ],
+            [
+              0.731893,
+              0.801843
+            ],
+            [
+              0.73471,
+              0.797824
+            ],
+            [
+              0.738976,
+              0.797688
+            ]
+          ]
         ]
       },
       {
@@ -9956,6 +10008,58 @@
           [
             0.35917196101207055,
             0.22678351722643744
+          ]
+        ],
+        "holes": [
+          [
+            [
+              0.408808,
+              0.867843
+            ],
+            [
+              0.404349,
+              0.868209
+            ],
+            [
+              0.401549,
+              0.864354
+            ],
+            [
+              0.395024,
+              0.874323
+            ],
+            [
+              0.36818,
+              0.873961
+            ],
+            [
+              0.358934,
+              0.860707
+            ],
+            [
+              0.358924,
+              0.814019
+            ],
+            [
+              0.367992,
+              0.800263
+            ],
+            [
+              0.395408,
+              0.80034
+            ],
+            [
+              0.401663,
+              0.809699
+            ],
+            [
+              0.40448,
+              0.80568
+            ],
+            [
+              0.408746,
+              0.805544
+            ]
           ]
         ]
       },
@@ -11379,6 +11483,16 @@
         {
           "id": "elevator-light",
           "name": "Elevator · Docked",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "power-on",
+            "minConfidence": 0.58,
+            "clearClassName": "power-off",
+            "verificationOpacity": 0.15,
+            "roomIds": [
+              "elevator"
+            ]
+          },
           "assetType": "coded",
           "assetRef": "mechanical-docking",
           "soundAssetRef": "/resources/sounds/lockdown-elevator-docking.mp3",
@@ -11664,22 +11778,16 @@
         {
           "id": "facility-generator-online",
           "name": "Generator · Online",
-          "cameraEvent": {
-            "mode": "hold",
-            "frames": 3,
-            "stableMs": 900,
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "power-on",
+            "minConfidence": 0.58,
+            "clearClassName": "power-off",
+            "verificationOpacity": 0.15,
             "roomIds": [
-              "room-18"
-            ],
-            "replacesAnimationId": "facility-generator-standby",
-            "conditions": [
-              {
-                "kind": "count",
-                "modelId": "nemesis",
-                "className": "power-on",
-                "minConfidence": 0.58,
-                "minCount": 1
-              }
+              "room-65",
+              "room-66",
+              "room-67"
             ]
           },
           "assetType": "coded",
@@ -11705,6 +11813,18 @@
         {
           "id": "facility-generator-standby",
           "name": "Generator · Standby",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "power-off",
+            "minConfidence": 0.58,
+            "clearClassName": "power-on",
+            "verificationOpacity": 0.15,
+            "roomIds": [
+              "room-65",
+              "room-66",
+              "room-67"
+            ]
+          },
           "assetType": "coded",
           "assetRef": "generator-standby",
           "colorHex": "#ff8240",
@@ -11712,9 +11832,6 @@
           "intensity": 0.95,
           "speed": 0.78,
           "soundAssetRef": "none",
-          "defaultRoomIds": [
-            "room-18"
-          ],
           "fadeEnabled": true,
           "fadeDurationMs": 900,
           "playbackMode": "loop",

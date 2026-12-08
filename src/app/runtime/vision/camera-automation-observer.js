@@ -45,9 +45,13 @@ export async function runCameraAutomation() {
       const { cv } = await loadOpenCV();
       const registered = rooms.some(room => room.meta.projectionObject.space === "board")
         ? await registerCameraBoard(selection.board, frame, signal).catch(() => null) : null;
-      artwork = { key, registered, finder: await createProjectionObjectFinder(cv, rooms, signal) };
+      artwork = { key, registered, liveCorners: new Map(), finder: await createProjectionObjectFinder(cv, rooms, signal) };
     }
     const found = new Map(artwork.finder.read(frame).map(reading => [reading.roomId, reading]));
+    const observedAt = performance.now();
+    for (const [roomId, reading] of found) {
+      if (reading.cameraCorners?.length >= 3) artwork.liveCorners.set(roomId, { corners: reading.cameraCorners, at: observedAt });
+    }
     const positions = rooms.map(room => {
       const position = found.get(room.id);
       if (!position) return { roomId: room.id };
@@ -252,6 +256,17 @@ export async function runCameraAutomation() {
 
     setup.events.syncStartedAnimations(lease.startedAnimations ?? []);
     if (Array.isArray(lease.activeEventTargets)) setup.events.syncTrackTargets(lease.activeEventTargets);
+    const nowPerf = performance.now();
+    for (const [roomId, boardPolygon] of Object.entries(lease.projectionObjectZones ?? {})) {
+      const live = artwork?.liveCorners?.get(roomId);
+      if (live && nowPerf - live.at < 3000) setup.bindings.setZonePolygon(roomId, live.corners);
+      else setup.bindings.setBoardZonePolygon(roomId, boardPolygon);
+    }
+    for (const [roomId, live] of artwork?.liveCorners ?? []) {
+      if (nowPerf - live.at < 3000 && !Object.hasOwn(lease.projectionObjectZones ?? {}, roomId)) {
+        setup.bindings.setZonePolygon(roomId, live.corners);
+      }
+    }
     observeModels(setup, lease, signal, generation);
     await observeTracks(lease, signal, frame);
     const hasRecentModel = performance.now() - (setup.lastModelResultAt ?? -Infinity) < MODEL_RESPONSE_GRACE_MS;

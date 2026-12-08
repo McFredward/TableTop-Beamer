@@ -110,7 +110,7 @@ test("legacy packages retain Outside IDs, convert single hulls and preserve empt
   });
 });
 
-test("Lockdown A joins adjacent outside regions and includes both outdoor power symbols", () => {
+test("Lockdown A joins adjacent outside regions and cuts sandstorm holes around outdoor power symbols", () => {
   const file = new URL("../config/boards/nemesis-lockdown-a.json", import.meta.url);
   const { board } = JSON.parse(readFileSync(file, "utf8"));
   const outside = board.playAreas.filter(area => area.kind === "outside");
@@ -138,7 +138,11 @@ test("Lockdown A joins adjacent outside regions and includes both outdoor power 
   assert.deepEqual(areasAt(972 / 1400, 200 / 933), [east], "north and south ravine form one area");
   for (const [powerId, area] of [["P02", west], ["P03", east]]) {
     const power = board.roomCatalog.find(room => room.name === powerId);
-    for (const [x, y] of power.polygon) assert.deepEqual(areasAt(x, y), [area], `Entire power symbol ${powerId} is outside`);
+    assert.equal(area.holes?.length, 1, `${area.id} cuts a hole around ${powerId}`);
+    const cx = power.polygon.reduce((sum, [x]) => sum + x, 0) / power.polygon.length;
+    const cy = power.polygon.reduce((sum, [, y]) => sum + y, 0) / power.polygon.length;
+    assert.deepEqual(areasAt(cx, cy), [], `Power symbol ${powerId} center is shielded from outside effects`);
+    for (const [x, y] of power.polygon) assert.deepEqual(areasAt(x, y), [], `Entire power symbol ${powerId} is shielded from outside effects`);
   }
 });
 
@@ -156,10 +160,12 @@ test("Lockdown B has a printed-board image and shields rooms and corridors from 
     assert.ok(board.defaultAnimations.some(animation =>
       animation.roomId === light.id && animation.roomAssetRef === "solid-color" && animation.colorHex === "#ff0000"));
   }
+  const centralPower = board.playAreas.find(area => area.id === "outside-central-power");
+  assert.equal(centralPower.holes?.length, 1, "outside-central-power cuts a hole around P02");
   for (const room of board.roomCatalog) {
     if (room.meta?.projectionObject || lights.includes(room)) continue;
     const surface = [room.polygon];
-    if (["P02", "TC"].includes(room.name) || /^Mine light \d+$/.test(room.name)) {
+    if (room.name === "TC" || /^Mine light \d+$/.test(room.name)) {
       assert.deepEqual(polygonClipping.difference(surface, outside), [], `${room.name} should be entirely outside`);
     } else {
       const overlap = polygonClipping.intersection(surface, outside).reduce((total, [boundary, ...holes]) =>
@@ -194,8 +200,13 @@ test("Lockdown defaults illuminate the corresponding printed alert rooms and the
     assert.ok(power.clusterShutdownWindowMs > 3000 && power.clusterShutdownWindowMs + power.fadeDurationMs <= 6000);
     const generator = board.roomFx.animations.find(effect => effect.assetRef === "generator-status");
     const standby = board.roomFx.animations.find(effect => effect.assetRef === "generator-standby");
+    const elevatorLight = board.roomFx.animations.find(effect => effect.id === "elevator-light");
+    const powerSlotIds = ["P01", "P02", "P03"].map(name => board.roomCatalog.find(entry => entry.name === name).id);
     assert.equal(generator.replacesAnimationId, standby.id);
-    assert.deepEqual(standby.defaultRoomIds, [board.roomCatalog.find(entry => entry.name === "018").id]);
+    assert.equal(standby.defaultRoomIds, undefined);
+    assert.deepEqual(generator.cameraTrigger.roomIds, powerSlotIds);
+    assert.deepEqual(standby.cameraTrigger.roomIds, powerSlotIds);
+    assert.deepEqual(elevatorLight.cameraTrigger.roomIds, ["elevator"]);
     const mines = board.roomFx.animations.find(effect => effect.id === "mine-lamps");
     if (side === "a") assert.equal(mines, undefined);
     else {

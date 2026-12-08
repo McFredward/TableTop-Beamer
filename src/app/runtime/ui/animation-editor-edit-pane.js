@@ -260,6 +260,7 @@
         ...(soundRule.value === "count-increase" && { soundRule: soundRule.value }),
         ...(binding?.clearClassName && { clearClassName: binding.clearClassName }),
         ...(binding?.slotClusters && { slotClusters: binding.slotClusters }),
+        ...(Array.isArray(binding?.roomIds) && binding.roomIds.length && { roomIds: binding.roomIds }),
       } : null });
     }
 

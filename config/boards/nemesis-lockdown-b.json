@@ -964,11 +964,11 @@
           ],
           [
             0.890501262,
-            1.0
+            1
           ],
           [
             0.897432236,
-            1.0
+            1
           ],
           [
             0.897420474,
@@ -984,11 +984,11 @@
           ],
           [
             0.806743983,
-            1.0
+            1
           ],
           [
             0.815571572,
-            1.0
+            1
           ]
         ],
         "meta": {
@@ -7637,6 +7637,58 @@
             0.5028887525640942,
             0.4318849037218684
           ]
+        ],
+        "holes": [
+          [
+            [
+              0.543997,
+              0.508165
+            ],
+            [
+              0.53757,
+              0.517807
+            ],
+            [
+              0.54018,
+              0.522371
+            ],
+            [
+              0.539776,
+              0.527828
+            ],
+            [
+              0.498209,
+              0.527828
+            ],
+            [
+              0.498,
+              0.52162
+            ],
+            [
+              0.500632,
+              0.517461
+            ],
+            [
+              0.494534,
+              0.509227
+            ],
+            [
+              0.494044,
+              0.467496
+            ],
+            [
+              0.503491,
+              0.453343
+            ],
+            [
+              0.534798,
+              0.453641
+            ],
+            [
+              0.54416,
+              0.467639
+            ]
+          ]
         ]
       }
     ],
@@ -8636,6 +8688,16 @@
         {
           "id": "elevator-light",
           "name": "Elevator · Docked",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "power-on",
+            "minConfidence": 0.58,
+            "clearClassName": "power-off",
+            "verificationOpacity": 0.15,
+            "roomIds": [
+              "elevator"
+            ]
+          },
           "assetType": "coded",
           "assetRef": "mechanical-docking",
           "soundAssetRef": "/resources/sounds/lockdown-elevator-docking.mp3",
@@ -8919,22 +8981,16 @@
         {
           "id": "facility-generator-online",
           "name": "Generator · Online",
-          "cameraEvent": {
-            "mode": "hold",
-            "frames": 3,
-            "stableMs": 900,
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "power-on",
+            "minConfidence": 0.58,
+            "clearClassName": "power-off",
+            "verificationOpacity": 0.15,
             "roomIds": [
-              "room-11"
-            ],
-            "replacesAnimationId": "facility-generator-standby",
-            "conditions": [
-              {
-                "kind": "count",
-                "modelId": "nemesis",
-                "className": "power-on",
-                "minConfidence": 0.58,
-                "minCount": 1
-              }
+              "room-61",
+              "room-62",
+              "room-63"
             ]
           },
           "assetType": "coded",
@@ -8960,6 +9016,18 @@
         {
           "id": "facility-generator-standby",
           "name": "Generator · Standby",
+          "cameraTrigger": {
+            "modelId": "nemesis",
+            "className": "power-off",
+            "minConfidence": 0.58,
+            "clearClassName": "power-on",
+            "verificationOpacity": 0.15,
+            "roomIds": [
+              "room-61",
+              "room-62",
+              "room-63"
+            ]
+          },
           "assetType": "coded",
           "assetRef": "generator-standby",
           "colorHex": "#ff8240",
@@ -8967,9 +9035,6 @@
           "intensity": 0.95,
           "speed": 0.78,
           "soundAssetRef": "none",
-          "defaultRoomIds": [
-            "room-11"
-          ],
           "fadeEnabled": true,
           "fadeDurationMs": 900,
           "playbackMode": "loop",

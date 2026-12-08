@@ -367,3 +367,89 @@ test("filterCameraObjects keeps power tokens docked on the Lockdown elevator bel
   );
   assert.deepEqual(filtered.objects, [elevatorPowerOn, elevatorPowerOff]);
 });
+
+test("Lockdown generator animations target P01-P03 tokens and elevator-light follows the live moving Elevator", () => {
+  const board = {
+    roomCatalog: [
+      { id: "room-61", name: "P01", polygon: [[0.10, 0.43], [0.15, 0.43], [0.15, 0.50], [0.10, 0.50]] },
+      { id: "room-11", name: "018", polygon: [[0.45, 0.20], [0.55, 0.20], [0.55, 0.30], [0.45, 0.30]] },
+      {
+        id: "elevator",
+        name: "Elevator",
+        polygon: [[0.10, 1.00], [0.24, 1.00], [0.24, 1.14], [0.10, 1.14]],
+        meta: { projectionObject: { space: "board", camera: { artwork: true } } },
+      },
+    ],
+    roomFx: {
+      animations: [
+        {
+          id: "facility-generator-online",
+          name: "Generator · Online",
+          cameraTrigger: {
+            modelId: "nemesis", className: "power-on", minConfidence: 0.58,
+            clearClassName: "power-off", roomIds: ["room-61"],
+          },
+        },
+        {
+          id: "facility-generator-standby",
+          name: "Generator · Standby",
+          cameraTrigger: {
+            modelId: "nemesis", className: "power-off", minConfidence: 0.58,
+            clearClassName: "power-on", roomIds: ["room-61"],
+          },
+        },
+        {
+          id: "elevator-light",
+          name: "Elevator · Docked",
+          cameraTrigger: {
+            modelId: "nemesis", className: "power-on", minConfidence: 0.58,
+            clearClassName: "power-off", roomIds: ["elevator"],
+          },
+        },
+      ],
+    },
+    insideFx: { animations: [] },
+    outsideFx: { animations: [] },
+  };
+  const controller = createAnimationCameraBindings(board, { at: point => point }, 1, 1);
+  let seq = 0;
+  const read = objects => controller.observe("nemesis", {
+    frameId: `${1795740000000 + seq * 700}-1-${++seq}`,
+    classes: ["power-on", "power-off"],
+    coverage: [0, 0, 1, 1.25],
+    objects,
+  }).actions;
+
+  const onRoom018 = { kind: "power-on", confidence: 0.94, box: [0.48, 0.23, 0.03, 0.04], anchor: [0.495, 0.25] };
+  const onP01 = { kind: "power-on", confidence: 0.94, box: [0.11, 0.45, 0.03, 0.04], anchor: [0.125, 0.47] };
+  const offP01 = { kind: "power-off", confidence: 0.93, box: [0.11, 0.45, 0.03, 0.04], anchor: [0.125, 0.47] };
+  const onElevDock1 = { kind: "power-on", confidence: 0.94, box: [0.17, 1.05, 0.03, 0.04], anchor: [0.185, 1.07] };
+  const onElevDock2 = { kind: "power-on", confidence: 0.94, box: [0.50, 1.05, 0.03, 0.04], anchor: [0.515, 1.07] };
+  const offElevDock2 = { kind: "power-off", confidence: 0.93, box: [0.50, 1.05, 0.03, 0.04], anchor: [0.515, 1.07] };
+
+  // Generator room 018 never triggers generator animations.
+  assert.deepEqual(read([onRoom018]), []);
+
+  // Power-on on P01 starts generator-online on P01; flipping to power-off swaps to generator-standby.
+  assert.deepEqual(read([onP01]), [
+    { scope: "room", animationId: "facility-generator-online", roomId: "room-61", action: "start" },
+  ]);
+  assert.deepEqual(read([offP01]), [
+    { scope: "room", animationId: "facility-generator-standby", roomId: "room-61", action: "start" },
+  ]);
+  assert.deepEqual(read([offP01]), [
+    { scope: "room", animationId: "facility-generator-online", roomId: "room-61", action: "stop" },
+  ]);
+
+  // Move Elevator dynamically to dock s-02; token at old dock s-01 is ignored, token at live dock s-02 starts elevator-light.
+  controller.setZonePolygon("elevator", [[0.43, 1.00], [0.57, 1.00], [0.57, 1.14], [0.43, 1.14]]);
+  assert.deepEqual(read([offP01, onElevDock1]), []);
+  assert.deepEqual(read([offP01, onElevDock2]), [
+    { scope: "room", animationId: "elevator-light", roomId: "elevator", action: "start" },
+  ]);
+  // Flipping token in Elevator to power-off stops elevator-light after 2 frames.
+  assert.deepEqual(read([offP01, offElevDock2]), []);
+  assert.deepEqual(read([offP01, offElevDock2]), [
+    { scope: "room", animationId: "elevator-light", roomId: "elevator", action: "stop" },
+  ]);
+});

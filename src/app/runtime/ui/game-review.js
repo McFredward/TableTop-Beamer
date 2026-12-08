@@ -280,6 +280,9 @@ export function createGameReview() {
     const fallback = hits ? setup.fire.observe(frame, hits, id, Number(id.split("-")[0]))
       .filter(item => item.active || item.state === "removed") : [];
     const native = setup.native.observe({ frameId: id, ...beads, classes: ["track-marker"], coverage: [0, 0, 1, 1] });
+    for (const { roomId, corners } of artwork) {
+      if (corners?.length >= 3) setup.bindings.setZonePolygon(roomId, corners);
+    }
     const checked = await Promise.all(readings.map(async ({ modelId, model }) => {
       if (!model) return null;
       const reading = await checkCameraReading(model, setup, signal, frame, id);

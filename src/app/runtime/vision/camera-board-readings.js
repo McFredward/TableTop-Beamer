@@ -34,7 +34,7 @@ export function filterCameraObjects(model, { registration, width, height }) {
     if (registration.contains(point)) return true;
     if (!elevatorMarginPieces.has(kind) || !registration.referenceAt) return false;
     const reference = registration.referenceAt(point);
-    return reference.x >= -0.04 && reference.x <= 1.04 && reference.y >= -0.04 && reference.y <= 1.22;
+    return reference.x >= -0.08 && reference.x <= 1.08 && reference.y >= -0.04 && reference.y <= 1.25;
   };
   function plausible({ kind, box: [x, y, w, h] }) {
     if (!pieces.has(kind) || !registration.referenceAt) return true;

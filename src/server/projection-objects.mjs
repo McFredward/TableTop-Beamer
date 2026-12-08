@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { alignRigidProjectionObjectToDock, boardPointAtProjection, calibrateProjectionObjectShape,
   cameraPointOnProjector, clampProjectionObjectCenter, fitProjectionObjectPose, isProjectionObjectPoint,
-  placeProjectionObject, projectionObjectBounds, projectionObjectCorners, projectionObjectDock,
-  projectionObjectRotation, snapProjectionObject, validProjectionObjectCorners,
+  placeProjectionObject, placeProjectionObjectPose, projectionObjectBounds, projectionObjectCorners, projectionObjectDock,
+  projectionObjectRotation, resolveProjectionObjectDock, snapProjectionObject, validProjectionObjectCorners,
   validProjectionObjectOutline } from "../app/lib/domain/projection-objects.js";
 import { gridPoint } from "../app/runtime/calibration/calibration-math.js";
 
@@ -303,6 +303,32 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
       return [...tracking.values()].filter(state => state.boardId === boardId).map(state => ({
         roomId: state.room.id, ...state.room.meta.projectionObject.camera,
       }));
+    },
+    boardPolygons(boardId) {
+      const current = frame(boardId);
+      const zones = Object.create(null);
+      for (const room of getRooms(boardId)) {
+        const object = room?.meta?.projectionObject;
+        if (!object || object.space !== "board" || !Array.isArray(room.polygon) || room.polygon.length < 3) continue;
+        const shape = current.shapes && Object.hasOwn(current.shapes, room.id) ? current.shapes[room.id] : undefined;
+        const trackedPose = current.poses && Object.hasOwn(current.poses, room.id) && current.poses[room.id]?.space === "board"
+          ? current.poses[room.id] : null;
+        const trackedCenter = current.boardCenters && Object.hasOwn(current.boardCenters, room.id)
+          ? current.boardCenters[room.id] : null;
+        const placed = current.boardPlacements && Object.hasOwn(current.boardPlacements, room.id)
+          ? current.boardPlacements[room.id] : object.placement;
+        const dock = resolveProjectionObjectDock(room,
+          projectionObjectDock(room, placed ? placed.dockId : object.defaultDock), shape, shape?.aspect ?? placed?.aspect ?? 1);
+        let pose = trackedPose ?? (trackedCenter ? { center: trackedCenter } : dock
+          ? { center: dock.at, ...projectionObjectRotation(dock.rotationDeg ?? 0, shape?.aspect ?? placed?.aspect ?? 1) }
+          : placed ?? { center: projectionObjectBounds(room.polygon).center });
+        if (shape) {
+          pose = { ...pose, corners: undefined, localCorners: shape.localCorners, aspect: shape.aspect,
+            localOutline: shape.localOutline, rotationDeg: pose.rotationDeg ?? shape.rotationDeg ?? 0 };
+        }
+        zones[room.id] = placeProjectionObjectPose(room.polygon, pose, "board");
+      }
+      return zones;
     },
     syncCamera(boardId) {
       if (!boardId) return;
