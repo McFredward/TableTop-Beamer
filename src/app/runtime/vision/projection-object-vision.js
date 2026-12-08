@@ -90,8 +90,15 @@ function fitSimilarity(from, to, tolerance = 4) {
   if (den < 1e-6) return null;
   const a = numA / den, b = numB / den;
   const tx = nx - (a * mx - b * my), ty = ny - (b * mx + a * my);
+  let err2 = 0;
+  for (const k of best) {
+    const ex = (a * from[k].x - b * from[k].y + tx) - to[k].x;
+    const ey = (b * from[k].x + a * from[k].y + ty) - to[k].y;
+    err2 += ex * ex + ey * ey;
+  }
   return {
     inliers: best.map(k => from[k]),
+    rms: Math.sqrt(err2 / best.length),
     at: (x, y) => ({ x: a * x - b * y + tx, y: b * x + a * y + ty }),
   };
 }
@@ -116,7 +123,7 @@ function match(cv, reference, scene) {
       } finally { nearest.delete(); }
     }
     const matches = [...matchesByTarget.values()];
-    if (matches.length < 10) return null;
+    if (matches.length < 8) return null;
     const from = matches.map(item => reference.keys.get(item.queryIdx).pt);
     const to = matches.map(item => scene.keys.get(item.trainIdx).pt);
     const range = (points, axis) => Math.max(...points.map(p => p[axis])) - Math.min(...points.map(p => p[axis]));
@@ -140,7 +147,7 @@ function match(cv, reference, scene) {
     }
 
     const similarity = fitSimilarity(from, to, 4);
-    if (!similarity || similarity.inliers.length < Math.max(10, matches.length * 0.40)) return null;
+    if (!similarity || similarity.inliers.length < Math.max(8, matches.length * 0.25) || similarity.rms > 2.5) return null;
     if (range(similarity.inliers, "x") < reference.width * 0.18 && range(similarity.inliers, "y") < reference.height * 0.18) {
       return null;
     }

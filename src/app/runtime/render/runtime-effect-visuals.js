@@ -2080,14 +2080,15 @@
     c.globalCompositeOperation = "lighter";
     if (standby) {
       const status = .54 + .46 * (.5 + .5 * Math.cos(age * 2.4));
-      drawLightPool(c, x, y, radius * .44, radius * .31, color, brightness * .33);
-      drawLightPool(c, x, y, radius * .19, radius * .095, "#ffb464", brightness * status * .88);
+      // Keep the warm standby glow along the outer generator frame so the red
+      // power-off token stays visually crisp and never mimics bright power-on bolts.
+      drawLightPool(c, x, y, radius * .46, radius * .33, color, brightness * (.24 + status * .10));
       for (const side of [-1, 1]) {
-        const railX = x + side * radius * .24;
-        drawLightPool(c, railX, y, radius * .10, radius * .22, color, brightness * .48);
+        const railX = x + side * radius * .37;
+        drawLightPool(c, railX, y, radius * .085, radius * .24, color, brightness * (.38 + status * .14));
         for (const end of [-1, 1]) {
-          drawLightPool(c, railX, y + end * radius * .125, radius * .065, radius * .042, "#ffb96a",
-            brightness * (.47 + status * .24));
+          drawLightPool(c, railX, y + end * radius * .17, radius * .055, radius * .038, "#ff9046",
+            brightness * (.32 + status * .16));
         }
       }
       c.restore();

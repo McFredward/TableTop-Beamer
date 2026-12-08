@@ -22,6 +22,7 @@ from board_vision import (
     SMALL_OBJECT_CROP_SIZE, SMALL_PROPOSAL_THRESHOLD, add_tile_option, parse_roi,
     predict_tiled, refine_small_objects, resize_detections,
 )
+from lockdown_token_review import review_lockdown_tokens
 
 
 def identify_checkpoint(checkpoint, model_id=None):
@@ -160,6 +161,48 @@ def get_frame(url, last_frame, *, inference=True):
         if error.code == 503:
             return None
         raise
+
+
+def get_projection_objects(url, frame_id):
+    """Fetch camera corners of tracked movable projection objects for this frame."""
+    try:
+        with urlopen(url + "/api/camera/projection-objects?" + urlencode({"frameId": frame_id}), timeout=0.4) as response:
+            if response.status != 200:
+                return None
+            payload = json.loads(response.read().decode("utf-8"))
+            return payload if isinstance(payload, list) else None
+    except (OSError, HTTPException, ValueError):
+        return None
+
+
+def expand_roi_for_objects(roi, objects, image_size):
+    """Expand a configured ROI so tracked movable objects outside it remain visible."""
+    if not roi or not objects:
+        return roi
+    img_w, img_h = image_size
+    x, y, width, height = roi
+    left, top, right, bottom = x, y, x + width, y + height
+    for item in objects:
+        corners = item.get("corners") if isinstance(item, dict) else None
+        if not isinstance(corners, list) or len(corners) < 3:
+            continue
+        xs = []
+        ys = []
+        for point in corners:
+            if (isinstance(point, (list, tuple)) and len(point) == 2
+                    and isinstance(point[0], (int, float)) and isinstance(point[1], (int, float))):
+                xs.append(float(point[0]) * img_w)
+                ys.append(float(point[1]) * img_h)
+        if len(xs) < 3:
+            continue
+        ox0, ox1 = min(xs), max(xs)
+        oy0, oy1 = min(ys), max(ys)
+        margin = max(24, int(round(0.20 * max(ox1 - ox0, oy1 - oy0))))
+        left = min(left, max(0, int(ox0) - margin))
+        top = min(top, max(0, int(oy0) - margin))
+        right = max(right, min(img_w, int(ox1 + 0.999) + margin))
+        bottom = max(bottom, min(img_h, int(oy1 + 0.999) + margin))
+    return left, top, right - left, bottom - top
 
 
 def collect_projection_samples(url, samples):
@@ -545,6 +588,8 @@ def run_detector(args, url, model_identity, preset, progress):
     review_number = 0
     shown_connection_error = False
     published = False
+    cached_projection_objects = None
+    logged_expanded_roi = None
     detection_threshold = min(args.threshold, 0.25) if args.game else args.threshold
     refinement_budget = 5.2 if "malfunction" in small_objects else 4.4
     overview_limit = 1600 if not args.tile_size else None
@@ -568,10 +613,27 @@ def run_detector(args, url, model_identity, preset, progress):
             except OSError:
                 continue
             original_size = image.size
-            if args.roi:
-                x, y, width, height = args.roi
+            active_roi = args.roi
+            if active_roi:
+                x, y, width, height = active_roi
                 if x + width > image.width or y + height > image.height:
                     raise WorkerFailure("frame-size", "The ROI must fit inside the live camera image")
+                generation = last_frame.split("-")[1] if "-" in last_frame else ""
+                now_mono = time.monotonic()
+                tracked_objects = get_projection_objects(url, last_frame)
+                if tracked_objects:
+                    cached_projection_objects = (generation, now_mono, tracked_objects)
+                elif (cached_projection_objects and cached_projection_objects[0] == generation
+                      and now_mono - cached_projection_objects[1] <= 20.0):
+                    tracked_objects = cached_projection_objects[2]
+                else:
+                    cached_projection_objects = None
+                if tracked_objects:
+                    active_roi = expand_roi_for_objects(active_roi, tracked_objects, original_size)
+                    if active_roi != args.roi and active_roi != logged_expanded_roi:
+                        logged_expanded_roi = active_roi
+                        print(f"[vision] Expanded ROI {args.roi} -> {active_roi} to include tracked objects.", flush=True)
+                x, y, width, height = active_roi
                 image = image.crop((x, y, x + width, y + height))
             refine = small_objects and (args.tile_size or max(image.size)) > SMALL_OBJECT_CROP_SIZE
             previous_frames = projection_samples.copy() if refine else ()
@@ -598,7 +660,7 @@ def run_detector(args, url, model_identity, preset, progress):
                 if current_key != refinement_key:
                     refinement_key, recent_small_objects = current_key, []
                     review_number = 0
-                reduced = reduce_projection(image, last_frame, previous_frames, original_size, args.roi, np)
+                reduced = reduce_projection(image, last_frame, previous_frames, original_size, active_roi, np)
                 if context_review:
                     proposals = detections
                     detections, recent_small_objects = refine_board_context(
@@ -617,11 +679,12 @@ def run_detector(args, url, model_identity, preset, progress):
                 analysis = image
             if piece_review:
                 detections = piece_review.apply(analysis, detections)
+            detections = review_lockdown_tokens(analysis, detections, names, np)
             elapsed = (time.monotonic() - inference_start) * 1000
             preview_classes = classes if args.game else set(detections.data.get("class_name", [])) & classes
             if preview_classes or not args.game:
                 payload = board_objects(last_frame, preview_classes, detections, analysis.size, original_size,
-                                        args.roi, np, include_contours=True)
+                                        active_roi, np, include_contours=True)
                 payload.update(model_identity, previewOnly=not args.game, preview={
                     "variant": model_name, "weights": "checkpoint" if args.checkpoint else "pretrained",
                     "device": device, "elapsed": round(elapsed, 1),
@@ -646,7 +709,7 @@ def run_detector(args, url, model_identity, preset, progress):
                 annotated = resize_detections(annotated, prediction_size, analysis.size)
                 result = annotate(analysis, annotated, annotations, np)
                 original_width, original_height = original_size
-                x, y, width, height = args.roi or (0, 0, original_width, original_height)
+                x, y, width, height = active_roi or (0, 0, original_width, original_height)
                 coverage = [x / original_width, y / original_height, width / original_width, height / original_height]
                 request = Request(url + "/api/camera/vision.jpg", method="POST", data=result, headers={
                     "Content-Type": "image/jpeg",
