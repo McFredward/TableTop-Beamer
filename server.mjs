@@ -117,6 +117,9 @@ const projectionObjects = createProjectionObjects({
       if (role === "control" || role === "final-output") sendLiveSocketMessage(socket, { type: "projection-objects", objects });
     }
   },
+  onMove(event) {
+    triggerProjectionObjectMoveAnimations(event);
+  },
 });
 const GLOBAL_DEFAULTS_PATH = path.join(ROOT_DIR, "config", "global-defaults.json");
 const SPEECH_LANGUAGE_PATH = path.join(ROOT_DIR, "config", "runtime-speech-language.json");
@@ -887,6 +890,36 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
   return patch;
 }
 
+function triggerProjectionObjectMoveAnimations(event) {
+  if (!event?.boardId || !event?.roomId) return;
+  if (event.boardId !== liveSessionState.snapshot.selectedBoard || !cameraAutomation.status().enabled || cameraAutomationPaused()) {
+    return;
+  }
+  const board = readConfiguredBoard(event.boardId);
+  const definitions = board?.roomFx?.animations ?? [];
+  for (const definition of definitions) {
+    const trigger = definition?.cameraTrigger;
+    if (trigger?.kind !== "projection-object-move") continue;
+    if (Array.isArray(trigger.roomIds) && trigger.roomIds.length && !trigger.roomIds.includes(event.roomId)) continue;
+    const minMoveDistance = Number.isFinite(trigger.minMoveDistance) ? trigger.minMoveDistance : 0.08;
+    const matched = trigger.dockChangeOnly === true
+      ? Boolean(event.dockChanged)
+      : Boolean(event.dockChanged || (Number.isFinite(event.distance) && event.distance >= minMoveDistance));
+    if (!matched) continue;
+    const payload = {
+      boardId: event.boardId,
+      frameId: event.frameId,
+      scope: "room",
+      roomId: event.roomId,
+      action: "object-move",
+      definition,
+    };
+    cameraAnimationCommands.add(payload);
+    void acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload })
+      .catch(error => console.warn("[camera-animation] projection-object-move failed:", error?.message || error));
+  }
+}
+
 function applyCameraAnimationPatch({ boardId, slotCluster, modelId, frameId, scope, roomId, action, definition, rule, token, track, value,
   animationId, fadeStartedAt, abortJump }) {
   if (action === "expire-event") {
@@ -903,6 +936,44 @@ function applyCameraAnimationPatch({ boardId, slotCluster, modelId, frameId, sco
       item.id === animationId && item.boardId === boardId && item.cameraTriggerOwner &&
       item.fadeOutStartedAtEpochMs === fadeStartedAt);
     return instance ? removeCameraAnimation(boardId, scope, instance) : null;
+  }
+  if (action === "object-move") {
+    if (!definition || scope !== "room" || !roomId || cameraAutomationPaused() || !cameraAutomation.status().enabled) return null;
+    const observedAt = Number(String(frameId || "").split("-")[0]) || Date.now();
+    const startedAtEpochMs = Date.now();
+    const runtime = readRuntimeSnapshot();
+    const running = Array.isArray(runtime.runningAnimations) ? runtime.runningAnimations : [];
+    const owner = cameraAnimationOwner("room", definition.id, roomId);
+    const superseded = running.filter(item =>
+      item.boardId === boardId && item.scope === "room" && item.type === definition.id && item.roomId === roomId);
+    const supersededIds = new Set(superseded.map(item => item.id));
+    const oneShot = definition.playbackMode === "play-once-disappear";
+    const durationMs = oneShot
+      ? Math.max(500, Math.min(60000, Number(definition.manualDurationMs) || 3200))
+      : null;
+    const instance = {
+      ...definition,
+      id: `camera-${randomUUID()}`,
+      boardId,
+      roomId,
+      scope: "room",
+      type: definition.id,
+      animationName: definition.name,
+      startedAtEpochMs,
+      hold: durationMs === null,
+      durationMs,
+      roomAssetType: definition.assetType,
+      roomAssetRef: definition.assetRef,
+      cameraTriggerOwner: owner,
+      cameraTriggerObservedAt: observedAt,
+      cameraEventInstance: durationMs !== null,
+    };
+    const nextRuntime = rememberCameraStops({
+      ...runtime,
+      runningAnimations: [...running.filter(item => !supersededIds.has(item.id)), instance],
+    }, [...supersededIds]);
+    if (durationMs !== null) scheduleCameraEventExpiry(instance, "room");
+    return { runtime: nextRuntime };
   }
   const [observedAt, generation, sequence] = frameId.split("-").map(Number);
   if (!definition || cameraAutomationPaused() || !cameraAutomation.accepts(token, observedAt)) return null;

@@ -293,3 +293,86 @@ test("drawRoomComposition checks cluster membership without allocating buildClus
     { effectType: "hull-flicker", flickerColorHex: "#ff2a1f" },
   ]);
 });
+
+test("hull-flicker smoothly transitions from red to white after a room's staggered power light starts", () => {
+  let nowMs = 1000;
+  const drawCalls = [];
+  const defs = {
+    "facility-power-light": { id: "facility-power-light", assetType: "coded", assetRef: "power-light", speed: 1, intensity: 1 },
+    "lichtflackern": {
+      id: "lichtflackern",
+      assetType: "coded",
+      assetRef: "hull-flicker",
+      inactiveColorAnimationId: "facility-power-light",
+      inactiveColorHex: "#ff2620",
+      inactiveColorTransitionMs: 1000,
+      speed: 1,
+      intensity: 1,
+    },
+  };
+  const runningAnimations = [
+    {
+      id: "cluster-s01",
+      boardId: "nemesis-lockdown-a",
+      scope: "cluster",
+      type: "facility-power-light",
+      memberRoomIds: ["room-1"],
+      startedAt: 1000,
+    },
+    {
+      id: "member-room-1",
+      parentClusterRunId: "cluster-s01",
+      boardId: "nemesis-lockdown-a",
+      scope: "room",
+      roomId: "room-1",
+      type: "facility-power-light",
+      startedAt: 2500, // Staggered start 1.5s in the future!
+    },
+  ];
+  const sandbox = {
+    window: { TT_BEAMER_RUNTIME_DRAW_LOOP_CLUSTER_PADS: { init() {} } },
+    performance: { now: () => nowMs },
+    Math, Number, Array, String, Object, Set, Map, Date, RegExp, isFinite,
+  };
+  const source = readFileSync(new URL("../src/app/runtime/render/runtime-draw-loop.js", import.meta.url), "utf8");
+  vm.runInNewContext(source, sandbox, { filename: "runtime-draw-loop.js" });
+  sandbox.window.TT_BEAMER_RUNTIME_DRAW_LOOP.init({
+    state: { runningAnimations, animationSpeed: 1 },
+    canvasCtx: { save() {}, restore() {}, clip() {} },
+    ROOM_GIF_ANIMATION_ASSETS: {},
+    getRuntimeQualityScale: () => 1,
+    normalizeRoomAssetRefForType: (_type, ref) => ref || "",
+    clampRoomOpacity: (v) => (Number.isFinite(v) ? v : 1),
+    buildClusterMemberRuntimeViews: () => [],
+    getRoomAnimationDefinitionById: (id) => defs[id] ?? null,
+    normalizeRoomAssetType: (t) => t || "coded",
+    resolveRoomCodedEffectType: (ref) => defs[ref]?.assetRef ?? ref,
+    clampRoomSpeed: (s) => s,
+    isHullFlickerLampOff: () => false,
+    isPowerOutageLampOff: () => false,
+    drawEffectVisual: (_effectType, _age, _intensity, _room, _metrics, opts) => {
+      drawCalls.push({ hex: opts?.flickerColorHex ?? null, blend: opts?.flickerColorBlend ?? 0 });
+    },
+  });
+  const metrics = { minX: 0, minY: 0, maxX: 10, maxY: 10, width: 10, height: 10, centerX: 5, centerY: 5 };
+  const anim = { id: "flicker-1", boardId: "nemesis-lockdown-a", type: "lichtflackern", roomAssetType: "coded", roomAssetRef: "hull-flicker", intensity: 1 };
+  const drawAt = (t) => {
+    nowMs = t;
+    sandbox.window.TT_BEAMER_RUNTIME_DRAW_LOOP.drawRoomComposition(anim, 0.5, { id: "room-1" }, metrics);
+    return drawCalls.at(-1);
+  };
+
+  // Before staggered start (t=1000, 2000): stays full red (blend=1) despite parent cluster having startedAt=1000.
+  assert.deepEqual(drawAt(1000), { hex: "#ff2620", blend: 1 });
+  assert.deepEqual(drawAt(2000), { hex: "#ff2620", blend: 1 });
+
+  // Staggered power light reaches room-1 at t=2500 -> smoothly ramps down over 1000ms (stepped in <=250ms ticks).
+  let mid;
+  for (let t = 2600; t <= 3000; t += 100) mid = drawAt(t);
+  assert.equal(mid.hex, "#ff2620");
+  assert.ok(mid.blend > 0.2 && mid.blend < 0.8, `expected smooth mid blend, got ${mid.blend}`);
+
+  let end;
+  for (let t = 3100; t <= 3600; t += 100) end = drawAt(t);
+  assert.deepEqual(end, { hex: null, blend: 0 });
+});

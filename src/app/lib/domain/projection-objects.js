@@ -41,10 +41,16 @@ const wrapAngle = degrees => ((degrees % 360 + 540) % 360) - 180;
 export function normalizeProjectionObject(value) {
   if (!value || typeof value !== "object") return null;
   const space = value.space === "board" ? "board" : "projector";
-  const { modelId, className, minConfidence } = value.camera ?? {};
+  const { modelId, className, minConfidence, snapToDocks, positionDeadband, rotationDeadbandDeg } = value.camera ?? {};
+  const cameraStability = {
+    ...(snapToDocks === true && { snapToDocks: true }),
+    ...(Number.isFinite(positionDeadband) && { positionDeadband: Math.min(0.1, Math.max(0.002, positionDeadband)) }),
+    ...(Number.isFinite(rotationDeadbandDeg) && { rotationDeadbandDeg: Math.min(25, Math.max(0.5, rotationDeadbandDeg)) }),
+  };
   const modelCamera = typeof modelId === "string" && /^[a-zA-Z0-9][\w.-]{0,79}$/.test(modelId) &&
     typeof className === "string" && className.trim() === className && className.length > 0 && className.length <= 80
-    ? { modelId, className, minConfidence: Number.isFinite(minConfidence) ? Math.min(1, Math.max(0.25, minConfidence)) : 0.65 }
+    ? { modelId, className, minConfidence: Number.isFinite(minConfidence) ? Math.min(1, Math.max(0.25, minConfidence)) : 0.65,
+      ...cameraStability }
     : null;
   const ids = new Set();
   const docks = (Array.isArray(value.docks) ? value.docks.slice(0, 32) : []).flatMap(dock => {
@@ -63,7 +69,7 @@ export function normalizeProjectionObject(value) {
   const imageSrc = typeof image === "string" && image.length <= 350_000 &&
     (/^\/resources\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(image) ||
       /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(image)) ? image : null;
-  const camera = value.camera?.artwork === true && imageSrc ? { artwork: true } : modelCamera;
+  const camera = value.camera?.artwork === true && imageSrc ? { artwork: true, ...cameraStability } : modelCamera;
   const placement = isProjectionObjectPoint(value.placement?.center, space) ? {
     center: value.placement.center,
     dockId: ids.has(value.placement.dockId) ? value.placement.dockId : null,

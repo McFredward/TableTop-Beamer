@@ -6427,7 +6427,10 @@
           "templateSource": null,
           "projectionObject": {
             "camera": {
-              "artwork": true
+              "artwork": true,
+              "snapToDocks": true,
+              "positionDeadband": 0.015,
+              "rotationDeadbandDeg": 4.5
             },
             "space": "board",
             "imageSrc": "/resources/projection-objects/nemesis-lockdown-elevator.jpg",
@@ -6440,8 +6443,8 @@
                   1.07275
                 ],
                 "radius": [
-                  0.048,
-                  0.052
+                  0.072,
+                  0.072
                 ],
                 "alignEdge": "top"
               },
@@ -6453,8 +6456,8 @@
                   1.07275
                 ],
                 "radius": [
-                  0.048,
-                  0.052
+                  0.072,
+                  0.072
                 ],
                 "alignEdge": "top"
               },
@@ -6466,8 +6469,8 @@
                   1.07275
                 ],
                 "radius": [
-                  0.048,
-                  0.052
+                  0.072,
+                  0.072
                 ],
                 "alignEdge": "top"
               }
@@ -10815,7 +10818,7 @@
           "intensity": 0.9,
           "speed": 1,
           "colorHex": "#ff2d2d",
-          "manualDurationMs": 17500,
+          "manualDurationMs": 18000,
           "fadeEnabled": true,
           "fadeDurationMs": 700,
           "playbackMode": "play-once-disappear",
@@ -10828,7 +10831,7 @@
             "logic": "all",
             "frames": 3,
             "stableMs": 1200,
-            "durationMs": 17500,
+            "durationMs": 18000,
             "priority": 2,
             "conditions": [
               {
@@ -11219,7 +11222,8 @@
           "playbackDirection": "forward",
           "icon": null,
           "inactiveColorAnimationId": "facility-power-light",
-          "inactiveColorHex": "#ff2620"
+          "inactiveColorHex": "#ff2620",
+          "inactiveColorTransitionMs": 1600
         },
         {
           "id": "room-mohqlf08-7",
@@ -11538,14 +11542,11 @@
           "id": "elevator-light",
           "name": "Elevator · Docked",
           "cameraTrigger": {
-            "modelId": "nemesis",
-            "className": "power-on",
-            "minConfidence": 0.58,
-            "clearClassName": "power-off",
-            "verificationOpacity": 0.15,
+            "kind": "projection-object-move",
             "roomIds": [
               "elevator"
-            ]
+            ],
+            "minMoveDistance": 0.08
           },
           "assetType": "coded",
           "assetRef": "mechanical-docking",
@@ -11557,12 +11558,13 @@
           "colorHex": "#79caff",
           "fadeEnabled": true,
           "fadeDurationMs": 450,
-          "playbackMode": "loop",
-          "onRetrigger": "instant-disappear",
+          "playbackMode": "play-once-disappear",
+          "onRetrigger": "restart",
           "soundLoop": false,
           "soundVolume": 0.34,
           "clusterSoundMode": "once",
-          "soundRateVariation": 0.09
+          "soundRateVariation": 0.09,
+          "manualDurationMs": 3200
         },
         {
           "id": "alert-room-consoles",

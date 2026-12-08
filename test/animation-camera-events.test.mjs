@@ -874,13 +874,17 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
       roomIds: powerSlotIds,
     });
     assert.deepEqual(rooms.get("elevator-light").cameraTrigger, {
-      modelId: "nemesis",
-      className: "power-on",
-      minConfidence: 0.58,
-      clearClassName: "power-off",
-      verificationOpacity: 0.15,
+      kind: "projection-object-move",
       roomIds: ["elevator"],
+      minMoveDistance: 0.08,
     });
+    assert.equal(rooms.get("elevator-light").playbackMode, "play-once-disappear");
+    const elevatorRoom = board.roomCatalog.find(room => room.id === "elevator");
+    assert.equal(elevatorRoom.meta.projectionObject.camera.snapToDocks, true);
+    assert.equal(elevatorRoom.meta.projectionObject.camera.positionDeadband, 0.015);
+    assert.equal(elevatorRoom.meta.projectionObject.camera.rotationDeadbandDeg, 4.5);
+    const flicker = board.roomFx.animations.find(anim => anim.assetRef === "hull-flicker" && anim.inactiveColorAnimationId);
+    assert.equal(flicker.inactiveColorTransitionMs, 1600);
     assert.equal(board.shipAmbience.alienSounds?.modelId, "nemesis");
     assert.equal(board.shipAmbience.alienSounds?.className, "alien");
 
@@ -962,7 +966,7 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
       logic: "all",
       frames: 3,
       stableMs: 1200,
-      durationMs: 17500,
+      durationMs: 18000,
       priority: 2,
       conditions: [{
         kind: "count",

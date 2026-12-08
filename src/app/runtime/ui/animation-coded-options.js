@@ -379,11 +379,20 @@
         label: "Fallback color",
         fallbackHex: "#ff2620",
       });
+      const transitionRow = makeSliderRow(io, {
+        key: "inactiveColorTransitionMs",
+        label: "Color transition",
+        min: 0,
+        max: 5000,
+        step: 100,
+        format: (v) => (v <= 0 ? "Instant" : `${(v / 1000).toFixed(1)} s`),
+      });
       const linkRow = makeSelectRow({
         get: key => io.get(key) ?? "",
         set: (key, value) => {
           io.set(key, value || null);
           fallbackColorRow.hidden = !value;
+          transitionRow.hidden = !value;
         },
       }, {
         key: "inactiveColorAnimationId",
@@ -391,7 +400,8 @@
         options: choices,
       });
       fallbackColorRow.hidden = !currentLink;
-      rows.push(linkRow, fallbackColorRow);
+      transitionRow.hidden = !currentLink;
+      rows.push(linkRow, fallbackColorRow, transitionRow);
     }
     if (isPowerOutage) {
       rows.push(makeToggleRow(io, {
@@ -440,6 +450,7 @@
     "colorHex",
     "inactiveColorAnimationId",
     "inactiveColorHex",
+    "inactiveColorTransitionMs",
     "heatShowSource",
     "heatSyncNearestSource",
     "heatIrregularPulse",

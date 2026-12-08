@@ -130,6 +130,7 @@
       inactiveColorHex: typeof definition?.inactiveColorHex === "string" && /^#[0-9a-f]{6}$/i.test(definition.inactiveColorHex)
         ? definition.inactiveColorHex
         : "#ff2620",
+      inactiveColorTransitionMs: Math.round(clampNumber(definition?.inactiveColorTransitionMs, 0, 10000, 0)),
       breaksSolidColor: Boolean(definition?.breaksSolidColor),
       heatShowSource: definition?.heatShowSource !== false,
       heatSyncNearestSource: Boolean(definition?.heatSyncNearestSource),
@@ -207,6 +208,20 @@
   }
 
   function normalizeCameraTrigger(binding) {
+    if (binding?.kind === "projection-object-move") {
+      const roomIds = Array.isArray(binding.roomIds)
+        ? [...new Set(binding.roomIds.map(id => String(id || "").trim()).filter(id => id && id.length <= 80))].slice(0, 64)
+        : [];
+      const minMoveDistance = Number.isFinite(binding.minMoveDistance)
+        ? Math.max(0.005, Math.min(1, binding.minMoveDistance))
+        : 0.08;
+      return {
+        kind: "projection-object-move",
+        minMoveDistance,
+        ...(roomIds.length && { roomIds }),
+        ...(binding.dockChangeOnly === true && { dockChangeOnly: true }),
+      };
+    }
     const modelId = typeof binding?.modelId === "string" ? binding.modelId.trim() : "";
     const className = typeof binding?.className === "string" ? binding.className.trim() : "";
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(modelId) || !className || className.length > 80) return null;

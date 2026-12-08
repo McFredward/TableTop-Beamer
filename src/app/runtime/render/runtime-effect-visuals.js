@@ -2793,10 +2793,13 @@
 
       const tintHex = typeof options.flickerColorHex === "string" && /^#[0-9a-f]{6}$/i.test(options.flickerColorHex)
         ? options.flickerColorHex : null;
-      const tubeColor = tintHex
-        ? `${parseInt(tintHex.slice(1, 3), 16)}, ${parseInt(tintHex.slice(3, 5), 16)}, ${parseInt(tintHex.slice(5, 7), 16)}`
+      const blend = tintHex
+        ? Math.max(0, Math.min(1, Number.isFinite(options.flickerColorBlend) ? options.flickerColorBlend : 1))
+        : 0;
+      const tubeColor = blend > 0.002
+        ? `${Math.round(240 + (parseInt(tintHex.slice(1, 3), 16) - 240) * blend)}, ${Math.round(235 + (parseInt(tintHex.slice(3, 5), 16) - 235) * blend)}, ${Math.round(190 + (parseInt(tintHex.slice(5, 7), 16) - 190) * blend)}`
         : "240, 235, 190";
-      const overlayAlpha = (tintHex ? Math.min(0.55, flickerIntensity * 1.25) : Math.min(0.4, flickerIntensity)) * opacity;
+      const overlayAlpha = Math.min(0.4 + 0.15 * blend, flickerIntensity * (1 + 0.25 * blend)) * opacity;
       if (overlayAlpha > 0.015 && isOnPeriod) {
         c.fillStyle = `rgba(${tubeColor}, ${overlayAlpha})`;
         c.fillRect(0, 0, w, h);

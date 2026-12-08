@@ -20,7 +20,7 @@ export function validProjectionSurface(surface) {
         point.every(value => Number.isFinite(value) && value >= 0 && value <= 1)));
 }
 
-export function createProjectionObjects({ file, getRooms, publish, now = Date.now }) {
+export function createProjectionObjects({ file, getRooms, publish, onMove, now = Date.now }) {
   const saved = new Map();
   try {
     for (const [boardId, data] of Object.entries(JSON.parse(readFileSync(file, "utf8")))) {
@@ -173,20 +173,52 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
     if (rotating !== (pending.rotationDeg !== undefined)) return false;
     const angleDelta = rotating ? turn(pending.rotationDeg, candidate.rotationDeg) : 0;
     if (Math.abs(angleDelta) >= 10) return false;
-    const center = candidate.center.map((value, i) => (value + pending.center[i]) / 2);
-    const rawAngle = rotating ? pending.rotationDeg + angleDelta / 2 : undefined;
+    const snappedDock = candidate.dockId && candidate.dockId === pending.dockId ? candidate.dockId : null;
+    const center = snappedDock ? candidate.center : candidate.center.map((value, i) => (value + pending.center[i]) / 2);
+    const rawAngle = snappedDock ? candidate.rotationDeg : (rotating ? pending.rotationDeg + angleDelta / 2 : undefined);
     const rotationDeg = rotating ? projectionObjectRotation(rawAngle, candidate.aspect).rotationDeg : undefined;
+    const camCfg = state.room.meta?.projectionObject?.camera ?? {};
+    const posDeadband = Number.isFinite(camCfg.positionDeadband) ? camCfg.positionDeadband : 0.0035;
+    const rotDeadband = Number.isFinite(camCfg.rotationDeadbandDeg) ? camCfg.rotationDeadbandDeg : 1.5;
     const sameSpace = state.centerSpace === space && state.center;
-    const steadyPosition = sameSpace && delta(center, state.center) < 0.0035;
-    const steadyAngle = sameSpace && (rotating
-      ? state.rotationDeg !== undefined && Math.abs(turn(state.rotationDeg, rotationDeg)) < 1.5
-      : state.rotationDeg === undefined);
+    const sameSnappedDock = Boolean(sameSpace && snappedDock && state.dockId === snappedDock);
+    const dockSwitched = Boolean(sameSpace && (snappedDock !== (state.dockId ?? null)));
+    const steadyPosition = sameSnappedDock || (sameSpace && !dockSwitched && delta(center, state.center) < posDeadband);
+    const steadyAngle = sameSnappedDock || (sameSpace && !dockSwitched && (rotating
+      ? state.rotationDeg !== undefined && Math.abs(turn(state.rotationDeg, rotationDeg)) < rotDeadband
+      : state.rotationDeg === undefined));
     state.contactDock = candidate.contactDock;
     if (steadyPosition && steadyAngle) return false;
+    const savedBoardState = saved.get(state.boardId);
+    const savedPlacement = space === "board"
+      ? (savedBoardState?.boardPlacements?.get(state.room.id) ?? defaultDockPlacement(state.room))
+      : null;
+    const prevCenter = state.center ?? (space === "board" ? savedPlacement?.center : savedBoardState?.centers?.get(state.room.id)) ?? null;
+    const prevDockId = state.dockId ?? savedPlacement?.dockId ?? null;
+    const hadTracked = Boolean(state.center);
     if (!steadyPosition) state.center = center;
     if (!steadyAngle) state.rotationDeg = rotationDeg;
+    state.dockId = snappedDock;
     state.centerSpace = space;
     state.aspect = candidate.aspect;
+    const moveDistance = prevCenter ? delta(center, prevCenter) : 0;
+    const dockChanged = Boolean(
+      (snappedDock && prevDockId && snappedDock !== prevDockId) ||
+      (hadTracked && snappedDock && snappedDock !== prevDockId),
+    );
+    if (onMove && (moveDistance > 0 || dockChanged)) {
+      onMove({
+        boardId: state.boardId,
+        roomId: state.room.id,
+        fromCenter: prevCenter,
+        toCenter: center,
+        distance: moveDistance,
+        fromDockId: prevDockId,
+        toDockId: snappedDock,
+        dockChanged,
+        frameId,
+      });
+    }
     return true;
   }
 
@@ -269,6 +301,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
           state.center = null;
           state.rotationDeg = undefined;
           state.contactDock = undefined;
+          state.dockId = null;
           state.pending = null;
         }
         if (applyPlacement) {
@@ -429,6 +462,7 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
         state.center = null;
         state.rotationDeg = undefined;
         state.contactDock = undefined;
+        state.dockId = null;
         state.pending = null;
       }
       const rooms = getRooms(boardId);
@@ -479,6 +513,25 @@ export function createProjectionObjects({ file, getRooms, publish, now = Date.no
           candidate = fitProjectionObjectPose(shape.localTrackingCorners ?? shape.localCorners, corners, shape.aspect);
           if (space === "board" && !shape.localOutline) {
             candidate = alignRigidProjectionObjectToDock(state.room, candidate, shape.localCorners, state.contactDock);
+          }
+          if (object.camera?.snapToDocks === true && candidate?.center) {
+            const snapped = snapProjectionObject(
+              state.room,
+              candidate.center,
+              { rotationDeg: candidate.rotationDeg, aspect: candidate.aspect },
+              true,
+              shape,
+            );
+            if (snapped?.dockId) {
+              candidate = {
+                ...candidate,
+                center: snapped.center,
+                rotationDeg: snapped.rotationDeg ?? 0,
+                aspect: snapped.aspect ?? candidate.aspect,
+                dockId: snapped.dockId,
+                contactDock: snapped.dockId,
+              };
+            }
           }
         }
         changed = recordPosition(state, isProjectionObjectPoint(candidate?.center, space) ? candidate : null, space, frameId) || changed;

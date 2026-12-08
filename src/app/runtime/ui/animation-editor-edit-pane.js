@@ -211,7 +211,9 @@
       return field(label, input);
     }
 
-    const model = field("Trained model", document.createElement("select"));
+    const OBJECT_MOVE_TRIGGER = "__projection-object-move__";
+    const isObjectMove = binding?.kind === "projection-object-move";
+    const model = field("Camera source / model", document.createElement("select"));
     const kind = field("Detected class", document.createElement("select"));
     const clearKind = field("Clear on opposite class (optional)", document.createElement("select"));
     model.name = "modelId";
@@ -220,6 +222,15 @@
     const confidence = numberField("Minimum confidence", binding?.minConfidence ?? 0.62, { min: 0.25, max: 1, step: 0.01 });
     const opacity = scope === "room" ? numberField("Verification opacity (optional)", binding?.verificationOpacity,
       { min: 0.1, max: 1, step: 0.01, placeholder: "Keep animation opacity" }) : null;
+    const minMoveDist = scope === "room" ? numberField("Minimum move distance (%)",
+      Number.isFinite(binding?.minMoveDistance) ? Number((binding.minMoveDistance * 100).toFixed(1)) : 8,
+      { min: 0.5, max: 100, step: 0.5 }) : null;
+    const dockChangeOnly = scope === "room" ? (() => {
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = binding?.dockChangeOnly === true;
+      return field("Only when dock changes", input);
+    })() : null;
     const boardRooms = scope === "room" ? (ctx.getBoard(boardId)?.rooms ?? []) : [];
     const targetRooms = scope === "room" ? (() => {
       const select = document.createElement("select");
@@ -257,32 +268,63 @@
     }
     let available = new Map();
 
+    function syncTriggerFieldVisibility() {
+      const moveMode = model.value === OBJECT_MOVE_TRIGGER;
+      for (const el of [kind, clearKind, confidence, opacity, slotClusterInput, soundRule].filter(Boolean)) {
+        el.closest("label").hidden = moveMode;
+      }
+      for (const el of [minMoveDist, dockChangeOnly].filter(Boolean)) {
+        el.closest("label").hidden = !moveMode;
+      }
+    }
+
     function updateClasses(selectedClass = "", selectedClear = "") {
-      const classes = available.get(model.value)?.classes ?? [];
+      const moveMode = model.value === OBJECT_MOVE_TRIGGER;
+      const classes = moveMode ? [] : (available.get(model.value)?.classes ?? []);
       kind.replaceChildren(new Option("Select a class", ""), ...classes.map(name => new Option(name, name)));
       if (selectedClass && !classes.includes(selectedClass)) kind.add(new Option(`${selectedClass} (saved)`, selectedClass));
       kind.value = selectedClass;
-      kind.disabled = !model.value;
+      kind.disabled = !model.value || moveMode;
 
       clearKind.replaceChildren(new Option("None", ""), ...classes.map(name => new Option(name, name)));
       if (selectedClear && !classes.includes(selectedClear)) clearKind.add(new Option(`${selectedClear} (saved)`, selectedClear));
       clearKind.value = selectedClear;
-      clearKind.disabled = !model.value;
+      clearKind.disabled = !model.value || moveMode;
+      syncTriggerFieldVisibility();
     }
 
     function showModels(models, selectedModel, selectedClass, selectedClear) {
       available = new Map(models.map(detector => [detector.id, detector]));
-      model.replaceChildren(new Option("None", ""), ...models.map(detector => new Option(detector.name, detector.id)));
-      if (selectedModel && !available.has(selectedModel)) model.add(new Option(`${selectedModel} (saved)`, selectedModel));
+      const options = [new Option("None", "")];
+      if (scope === "room") options.push(new Option("Movable object moved", OBJECT_MOVE_TRIGGER));
+      options.push(...models.map(detector => new Option(detector.name, detector.id)));
+      model.replaceChildren(...options);
+      if (selectedModel && selectedModel !== OBJECT_MOVE_TRIGGER && !available.has(selectedModel)) {
+        model.add(new Option(`${selectedModel} (saved)`, selectedModel));
+      }
       model.value = selectedModel;
       updateClasses(selectedClass, selectedClear);
     }
 
     function save() {
       const modelId = model.value;
+      const selectedRoomIds = targetRooms ? Array.from(targetRooms.selectedOptions, option => option.value) : [];
+      if (modelId === OBJECT_MOVE_TRIGGER) {
+        if (minMoveDist && !minMoveDist.reportValidity()) return;
+        const distPct = minMoveDist && Number.isFinite(minMoveDist.valueAsNumber) ? minMoveDist.valueAsNumber : 8;
+        patchAnimation(scope, boardId, def.id, {
+          cameraEvent: null,
+          cameraTrigger: {
+            kind: "projection-object-move",
+            minMoveDistance: Math.max(0.005, Math.min(1, distPct / 100)),
+            ...(selectedRoomIds.length && { roomIds: selectedRoomIds }),
+            ...(dockChangeOnly?.checked && { dockChangeOnly: true }),
+          },
+        });
+        return;
+      }
       const className = kind.value;
       const clearClassName = clearKind.value && clearKind.value !== className ? clearKind.value : "";
-      const selectedRoomIds = targetRooms ? Array.from(targetRooms.selectedOptions, option => option.value) : [];
       const parsedSlots = slotClusterInput
         ? Object.fromEntries(slotClusterInput.value.split(",")
           .map(pair => pair.split("=").map(part => part.trim()))
@@ -300,12 +342,12 @@
       } : null });
     }
 
-    showModels([], binding?.modelId ?? "", binding?.className ?? "", binding?.clearClassName ?? "");
+    showModels([], isObjectMove ? OBJECT_MOVE_TRIGGER : (binding?.modelId ?? ""), binding?.className ?? "", binding?.clearClassName ?? "");
     model.addEventListener("change", () => {
       updateClasses();
       save();
     });
-    for (const input of [kind, clearKind, confidence, opacity, targetRooms, slotClusterInput, soundRule].filter(Boolean)) input.addEventListener("change", save);
+    for (const input of [kind, clearKind, confidence, opacity, minMoveDist, dockChangeOnly, targetRooms, slotClusterInput, soundRule].filter(Boolean)) input.addEventListener("change", save);
     card.addEventListener("toggle", async () => {
       if (!card.open) return;
       try {

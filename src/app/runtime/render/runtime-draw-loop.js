@@ -23,6 +23,7 @@
   let pausedPresentationId;
   let outsideClock;
   let hyperspaceWarmup;
+  const flickerColorBlendByKey = new Map();
 
   function init(dependencies) {
     ctx = dependencies;
@@ -499,12 +500,51 @@
       ? animation.inactiveColorAnimationId
       : roomDef?.inactiveColorAnimationId;
     const inactiveColorHex = animation.inactiveColorHex ?? roomDef?.inactiveColorHex;
-    const flickerColorHex = effectType === "hull-flicker"
-      && typeof inactiveColorAnimationId === "string" && inactiveColorAnimationId
-      && /^#[0-9a-f]{6}$/i.test(inactiveColorHex)
-      && !roomHasActiveAnimationType(animation.boardId, room?.id, inactiveColorAnimationId)
-      ? inactiveColorHex
-      : null;
+    const inactiveColorTransitionMs = Math.max(
+      0,
+      Math.min(
+        10000,
+        Number(
+          animation.inactiveColorTransitionMs !== undefined
+            ? animation.inactiveColorTransitionMs
+            : roomDef?.inactiveColorTransitionMs,
+        ) || 0,
+      ),
+    );
+    let flickerColorHex = null;
+    let flickerColorBlend = 0;
+    if (effectType === "hull-flicker"
+        && typeof inactiveColorAnimationId === "string" && inactiveColorAnimationId
+        && /^#[0-9a-f]{6}$/i.test(inactiveColorHex)) {
+      const nowPerf = performance.now();
+      const targetMix = roomHasActiveAnimationType(animation.boardId, room?.id, inactiveColorAnimationId, nowPerf) ? 0 : 1;
+      const blendKey = `${animation.id ?? animation.type}:${room?.id ?? ""}`;
+      let blendState = flickerColorBlendByKey.get(blendKey);
+      if (!blendState) {
+        blendState = { mix: targetMix, lastNow: nowPerf };
+        if (flickerColorBlendByKey.size > 256) {
+          flickerColorBlendByKey.delete(flickerColorBlendByKey.keys().next().value);
+        }
+        flickerColorBlendByKey.set(blendKey, blendState);
+      } else {
+        const dt = Math.max(0, Math.min(250, nowPerf - blendState.lastNow));
+        blendState.lastNow = nowPerf;
+        if (inactiveColorTransitionMs <= 0) {
+          blendState.mix = targetMix;
+        } else if (blendState.mix !== targetMix) {
+          const step = dt / inactiveColorTransitionMs;
+          blendState.mix = targetMix > blendState.mix
+            ? Math.min(targetMix, blendState.mix + step)
+            : Math.max(targetMix, blendState.mix - step);
+        }
+      }
+      const m = blendState.mix;
+      const eased = m * m * (3 - 2 * m);
+      if (eased > 0.002) {
+        flickerColorHex = inactiveColorHex;
+        flickerColorBlend = eased;
+      }
+    }
     // Phase 58-w3.8g: hidden-source heat rooms can phase-lock their
     // pulse to the nearest visible heat source. The synced room's age
     // is REPLACED by the source instance's age (computed from the
@@ -537,7 +577,7 @@
           shutdownElapsedSec: fadeAgeMs * ctx.state.animationSpeed * playbackSpeed ** 2 / 1000 }),
         slimeInstanceId: animation.id,
         colorHex: animation.colorHex,
-        ...(flickerColorHex && { flickerColorHex }),
+        ...(flickerColorHex && { flickerColorHex, flickerColorBlend }),
         ...(lightDefinition && {
           consoleLights: lightDefinition.consoleLights,
           powerWarmupMinMs: lightDefinition.powerWarmupMinMs,
@@ -776,18 +816,35 @@
     return false;
   }
 
-  function roomHasActiveAnimationType(boardId, roomId, animationType) {
+  function roomHasActiveAnimationType(boardId, roomId, animationType, now = performance.now()) {
     if (!boardId || !roomId || !animationType) return false;
     const state = ctx.state;
     const running = Array.isArray(state?.runningAnimations) ? state.runningAnimations : [];
-    for (const entry of running) {
-      if (!entry || entry.boardId !== boardId || entry.fadeOutStartedAtEpochMs) continue;
-      if (entry.scope === "room" && entry.roomId === roomId && entry.type === animationType) {
-        return true;
+    for (let i = 0; i < running.length; i += 1) {
+      const entry = running[i];
+      if (!entry || entry.boardId !== boardId || entry.scope !== "room") continue;
+      if (entry.roomId !== roomId || entry.type !== animationType) continue;
+      if (entry.fadeOutStartedAtEpochMs) continue;
+      if (Number.isFinite(entry.startedAt) && now < entry.startedAt) continue;
+      return true;
+    }
+    for (let i = 0; i < running.length; i += 1) {
+      const entry = running[i];
+      if (!entry || entry.boardId !== boardId || entry.scope !== "cluster") continue;
+      if (entry.fadeOutStartedAtEpochMs || entry.type !== animationType) continue;
+      if (!clusterIncludesRoom(entry, roomId)) continue;
+      let hasLinkedMember = false;
+      for (let j = 0; j < running.length; j += 1) {
+        const candidate = running[j];
+        if (candidate?.scope === "room" && candidate.parentClusterRunId === entry.id && candidate.roomId === roomId) {
+          hasLinkedMember = true;
+          break;
+        }
       }
-      if (entry.scope === "cluster" && entry.type === animationType && clusterIncludesRoom(entry, roomId)) {
-        return true;
-      }
+      if (hasLinkedMember) continue;
+      const delayMs = Number(entry.memberStartDelays?.[roomId]) || 0;
+      if (Number.isFinite(entry.startedAt) && now < entry.startedAt + delayMs) continue;
+      return true;
     }
     return false;
   }

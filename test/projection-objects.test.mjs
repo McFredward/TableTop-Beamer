@@ -435,3 +435,79 @@ test("profile geometry stays fixed through noisy detections and returns when the
   assert.deepEqual(profile.objects[0].trackingCorners, trackingCorners);
   await persisted(file, data => data.fixture.boardPlacements.tile.center[0] === center[0]);
 });
+
+test("camera dock snap and deadbands prevent jitter and fire onMove only on real dock/position changes", async t => {
+  const { args, time } = await setup(t);
+  const moves = [];
+  const room = {
+    id: "elevator",
+    polygon: [[0.115, 1], [0.256, 1], [0.256, 1.1455], [0.115, 1.1455]],
+    meta: {
+      projectionObject: normalizeProjectionObject({
+        space: "board",
+        imageSrc: "/resources/projection-objects/elevator.jpg",
+        camera: { artwork: true, snapToDocks: true, positionDeadband: 0.015, rotationDeadbandDeg: 4.5 },
+        docks: [
+          { id: "s-01", label: "S-01", at: [0.1855, 1.07275], radius: [0.072, 0.072], alignEdge: "top" },
+          { id: "s-02", label: "S-02", at: [0.512, 1.07275], radius: [0.072, 0.072], alignEdge: "top" },
+          { id: "s-03", label: "S-03", at: [0.83, 1.07275], radius: [0.072, 0.072], alignEdge: "top" },
+        ],
+        defaultDock: "s-01",
+      }),
+    },
+  };
+  const objects = createProjectionObjects({ ...args, getRooms: () => [room], onMove: event => moves.push(event) });
+  objects.syncCamera("fixture");
+  let ts = time - 3000;
+  function send(center, rotationDeg = 0) {
+    const corners = projectionObjectCorners(room.polygon, { center, rotationDeg, aspect: 1.5 }, "board");
+    objects.observeArtwork("fixture", `${ts += 150}-1-1`, [
+      { roomId: "elevator", boardCenter: center, boardCorners: corners, boardAspect: 1.5 },
+    ]);
+  }
+
+  // Initial detection at S-01 (same as defaultDock) -> snaps flush to S-01, no spurious move trigger.
+  send([0.194, 1.084], 2.8);
+  send([0.192, 1.081], -2.2);
+  const s01Pose = objects.frame("fixture").poses.elevator;
+  assert.deepEqual(s01Pose.center, [0.1855, 1.07275]);
+  assert.equal(s01Pose.rotationDeg, 0);
+  assert.equal(moves.length, 0);
+
+  // Jitter while resting at S-01 -> stays locked on S-01 with zero pose updates and zero moves.
+  for (const [dx, dy, deg] of [[0.018, 0.014, 3.8], [-0.014, -0.01, -3.5], [0.011, 0.009, 2.4]]) {
+    send([0.1855 + dx, 1.07275 + dy], deg);
+  }
+  assert.deepEqual(objects.frame("fixture").poses.elevator, s01Pose);
+  assert.equal(moves.length, 0);
+
+  // Move to S-02 -> snaps flush to S-02 and emits one real move event.
+  send([0.525, 1.088], 3.1);
+  send([0.521, 1.084], 1.9);
+  const s02Pose = objects.frame("fixture").poses.elevator;
+  assert.deepEqual(s02Pose.center, [0.512, 1.07275]);
+  assert.equal(s02Pose.rotationDeg, 0);
+  assert.equal(moves.length, 1);
+  assert.equal(moves[0].roomId, "elevator");
+  assert.equal(moves[0].fromDockId, "s-01");
+  assert.equal(moves[0].toDockId, "s-02");
+  assert.equal(moves[0].dockChanged, true);
+  assert.ok(moves[0].distance > 0.3);
+
+  // Move to S-03 -> snaps flush to S-03 and emits a second move event.
+  send([0.818, 1.081], -2.5);
+  send([0.822, 1.079], -1.8);
+  assert.deepEqual(objects.frame("fixture").poses.elevator.center, [0.83, 1.07275]);
+  assert.equal(moves.length, 2);
+  assert.equal(moves[1].toDockId, "s-03");
+
+  // Free-floating away from all docks -> respects positionDeadband & rotationDeadbandDeg.
+  send([0.35, 1.30], 15);
+  send([0.352, 1.301], 16);
+  const freePose = objects.frame("fixture").poses.elevator;
+  assert.equal(moves.length, 3);
+  send([freePose.center[0] + 0.008, freePose.center[1] - 0.006], freePose.rotationDeg + 3.0);
+  send([freePose.center[0] + 0.009, freePose.center[1] - 0.005], freePose.rotationDeg + 3.1);
+  assert.deepEqual(objects.frame("fixture").poses.elevator, freePose);
+  assert.equal(moves.length, 3);
+});

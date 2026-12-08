@@ -170,6 +170,9 @@ function init({ output, board, active, editing = () => false, aligning = () => f
   const status = byId("projection-object-status");
   const modelSelect = byId("projection-object-model");
   const classSelect = byId("projection-object-class");
+  const cameraSnap = byId("projection-object-camera-snap");
+  const positionDeadband = byId("projection-object-position-deadband");
+  const rotationDeadband = byId("projection-object-rotation-deadband");
   const size = [byId("projection-object-width"), byId("projection-object-height")];
   const imageInput = byId("projection-object-image");
   const snapEnabled = byId("projection-object-snap-enabled");
@@ -285,6 +288,15 @@ function init({ output, board, active, editing = () => false, aligning = () => f
     size[1].value = Number(((bottom - top) * 100).toFixed(3));
     imageInput.value = "";
     showModels(object.camera);
+    if (cameraSnap) cameraSnap.checked = object.camera?.snapToDocks === true;
+    if (positionDeadband) {
+      positionDeadband.value = Number.isFinite(object.camera?.positionDeadband)
+        ? Number((object.camera.positionDeadband * 100).toFixed(2)) : "";
+    }
+    if (rotationDeadband) {
+      rotationDeadband.value = Number.isFinite(object.camera?.rotationDeadbandDeg)
+        ? Number(object.camera.rotationDeadbandDeg.toFixed(2)) : "";
+    }
     showDocks();
     status.textContent = "";
   }
@@ -703,8 +715,17 @@ function init({ output, board, active, editing = () => false, aligning = () => f
       status.textContent = "Choose artwork for camera tracking.";
       return;
     }
-    const camera = modelSelect.value === "artwork:" ? { artwork: true } : {
-      modelId: modelSelect.value, className: classSelect.value, minConfidence: draft.camera?.minConfidence,
+    const stability = {
+      ...(cameraSnap?.checked && { snapToDocks: true }),
+      ...(positionDeadband?.value !== "" && Number.isFinite(positionDeadband?.valueAsNumber) && {
+        positionDeadband: positionDeadband.valueAsNumber / 100,
+      }),
+      ...(rotationDeadband?.value !== "" && Number.isFinite(rotationDeadband?.valueAsNumber) && {
+        rotationDeadbandDeg: rotationDeadband.valueAsNumber,
+      }),
+    };
+    const camera = modelSelect.value === "artwork:" ? { artwork: true, ...stability } : {
+      modelId: modelSelect.value, className: classSelect.value, minConfidence: draft.camera?.minConfidence, ...stability,
     };
     const binding = normalizeProjectionObject({ ...draft, snapEnabled: snapEnabled.checked, camera });
     saveRoom(room, placeProjectionObject(polygon, bounds.center, binding.space), binding);

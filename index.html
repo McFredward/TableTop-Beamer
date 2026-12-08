@@ -351,6 +351,11 @@
             <button id="projection-object-clear-image" class="rd-btn rd-btn-ghost" type="button">Clear artwork</button>
             <label>Camera tracking <select id="projection-object-model"></select></label>
             <label>Object class <select id="projection-object-class"></select></label>
+            <label class="inline-checkbox">
+              <input id="projection-object-camera-snap" type="checkbox" /> Snap camera to docks
+            </label>
+            <label>Position deadband (%) <input id="projection-object-position-deadband" type="number" min="0.2" max="10" step="0.1" placeholder="0.35" /></label>
+            <label>Rotation deadband (°) <input id="projection-object-rotation-deadband" type="number" min="0.5" max="25" step="0.5" placeholder="1.5" /></label>
             <p id="projection-object-camera-status" class="status-line" hidden></p>
           </div>
           <fieldset class="projection-object-dock-controls">
