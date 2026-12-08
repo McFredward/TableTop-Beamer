@@ -35,11 +35,25 @@ export function loadOpenCV() {
   return cvReady;
 }
 
+let scratchCanvas;
+let scratchContext;
+
+function getReadBitmapContext(width, height) {
+  if (!scratchCanvas || (typeof OffscreenCanvas === "function" && !(scratchCanvas instanceof OffscreenCanvas))) {
+    scratchCanvas = new OffscreenCanvas(width, height);
+    scratchContext = scratchCanvas.getContext("2d", { willReadFrequently: true });
+  } else if (scratchCanvas.width !== width || scratchCanvas.height !== height) {
+    scratchCanvas.width = width;
+    scratchCanvas.height = height;
+  }
+  return scratchContext;
+}
+
 export function readBitmap(bitmap, keepColor = false, maxWidth = 1920) {
   const width = Math.min(maxWidth, bitmap.width);
   const height = Math.round(bitmap.height * width / bitmap.width);
-  const canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext("2d", { willReadFrequently: true });
+  const context = getReadBitmapContext(width, height);
+  context.clearRect(0, 0, width, height);
   context.drawImage(bitmap, 0, 0, width, height);
   const rgba = context.getImageData(0, 0, width, height).data;
   const pixels = new Uint8Array(width * height);

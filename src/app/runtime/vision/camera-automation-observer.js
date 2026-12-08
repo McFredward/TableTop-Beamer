@@ -9,6 +9,31 @@ import { createGameObserver, makeGameLayout, trackActivation, trackAnimationBind
 import { createProjectionObjectFinder, projectionObjectSearchRegion } from "./projection-object-vision.js";
 
 const MODEL_RESPONSE_GRACE_MS = 9_000;
+const ARTWORK_STEADY_INTERVAL_MS = 750;
+const ARTWORK_STEADY_DELTA = 0.008;
+
+export function isSteadyArtworkReading(previousCenters, found, roomIds, maxDelta = ARTWORK_STEADY_DELTA) {
+  if (!Array.isArray(roomIds) || !roomIds.length || !previousCenters || !found) return false;
+  if (found.size < roomIds.length) return false;
+  for (const roomId of roomIds) {
+    const prev = previousCenters.get(roomId);
+    const curr = found.get(roomId)?.cameraCenter;
+    if (!Array.isArray(prev) || prev.length < 2 || !Array.isArray(curr) || curr.length < 2) return false;
+    if (Math.hypot(curr[0] - prev[0], curr[1] - prev[1]) >= maxDelta) return false;
+  }
+  return true;
+}
+
+export function shouldThrottleArtworkObservation(artwork, key, frameId, nowMs, intervalMs = ARTWORK_STEADY_INTERVAL_MS) {
+  if (!artwork || artwork.key !== key) return false;
+  if (artwork.frameId === frameId) return true;
+  return Boolean(
+    artwork.steady
+    && Number.isFinite(artwork.lastObservedAt)
+    && Number.isFinite(nowMs)
+    && nowMs - artwork.lastObservedAt < intervalMs,
+  );
+}
 
 function post(path, payload) {
   return fetch(path, {
@@ -34,7 +59,7 @@ export async function runCameraAutomation() {
   async function observeArtwork(lease, key, signal) {
     const rooms = selection.artworkRooms;
     if (!rooms.length || !lease.frameId) return false;
-    if (artwork?.key === key && artwork.frameId === lease.frameId) return true;
+    if (shouldThrottleArtworkObservation(artwork, key, lease.frameId, performance.now())) return true;
     const bitmap = await readCameraBitmap(lease.frameId, signal);
     if (!bitmap) return false;
     let frame;
@@ -45,7 +70,15 @@ export async function runCameraAutomation() {
       const { cv } = await loadOpenCV();
       const registered = rooms.some(room => room.meta.projectionObject.space === "board")
         ? await registerCameraBoard(selection.board, frame, signal).catch(() => null) : null;
-      artwork = { key, registered, liveCorners: new Map(), finder: await createProjectionObjectFinder(cv, rooms, signal) };
+      artwork = {
+        key,
+        registered,
+        liveCorners: new Map(),
+        lastCenters: new Map(),
+        steady: false,
+        lastObservedAt: -Infinity,
+        finder: await createProjectionObjectFinder(cv, rooms, signal),
+      };
     }
     const searchRegions = new Map();
     const registration = artwork.registered?.registration;
@@ -58,8 +91,13 @@ export async function runCameraAutomation() {
     }
     const found = new Map(artwork.finder.read(frame, { searchRegions }).map(reading => [reading.roomId, reading]));
     const observedAt = performance.now();
+    const steady = isSteadyArtworkReading(artwork.lastCenters, found, rooms.map(room => room.id));
+    artwork.lastCenters.clear();
     for (const [roomId, reading] of found) {
       if (reading.cameraCorners?.length >= 3) artwork.liveCorners.set(roomId, { corners: reading.cameraCorners, at: observedAt });
+      if (Array.isArray(reading.cameraCenter) && reading.cameraCenter.length >= 2) {
+        artwork.lastCenters.set(roomId, reading.cameraCenter);
+      }
     }
     const positions = rooms.map(room => {
       const position = found.get(room.id);
@@ -77,6 +115,8 @@ export async function runCameraAutomation() {
       token: lease.token, boardId: lease.boardId, frameId: lease.frameId, positions,
     });
     artwork.frameId = lease.frameId;
+    artwork.lastObservedAt = observedAt;
+    artwork.steady = Boolean(response.ok && steady);
     return response.ok;
   }
 

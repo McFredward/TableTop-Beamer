@@ -145,6 +145,13 @@ class LockdownTokenReviewTest(unittest.TestCase):
         inside = [{"roomId": "elevator", "corners": [[0.40, 0.40], [0.50, 0.40], [0.50, 0.50], [0.40, 0.50]]}]
         self.assertEqual(expand_roi_for_objects(roi, inside, (3840, 2160)), roi)
 
+        # Small 1-2px corner jitter on tracked elevator produces identical quantized ROI (no log/tile churn).
+        jittered = [{
+            "roomId": "elevator",
+            "corners": [[0.43, 0.80], [0.51, 0.80], [0.51, 0.9205], [0.43, 0.9205]],
+        }]
+        self.assertEqual(expand_roi_for_objects(roi, jittered, (3840, 2160)), expanded)
+
 
 if __name__ == "__main__":
     unittest.main()

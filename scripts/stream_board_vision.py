@@ -181,7 +181,8 @@ def expand_roi_for_objects(roi, objects, image_size):
         return roi
     img_w, img_h = image_size
     x, y, width, height = roi
-    left, top, right, bottom = x, y, x + width, y + height
+    orig_left, orig_top, orig_right, orig_bottom = x, y, x + width, y + height
+    left, top, right, bottom = orig_left, orig_top, orig_right, orig_bottom
     for item in objects:
         corners = item.get("corners") if isinstance(item, dict) else None
         if not isinstance(corners, list) or len(corners) < 3:
@@ -202,6 +203,14 @@ def expand_roi_for_objects(roi, objects, image_size):
         top = min(top, max(0, int(oy0) - margin))
         right = max(right, min(img_w, int(ox1 + 0.999) + margin))
         bottom = max(bottom, min(img_h, int(oy1 + 0.999) + margin))
+    if left < orig_left:
+        left = (left // 32) * 32
+    if top < orig_top:
+        top = (top // 32) * 32
+    if right > orig_right:
+        right = min(img_w, ((right + 31) // 32) * 32)
+    if bottom > orig_bottom:
+        bottom = min(img_h, ((bottom + 31) // 32) * 32)
     return left, top, right - left, bottom - top
 
 
@@ -630,7 +639,10 @@ def run_detector(args, url, model_identity, preset, progress):
                     cached_projection_objects = None
                 if tracked_objects:
                     active_roi = expand_roi_for_objects(active_roi, tracked_objects, original_size)
-                    if active_roi != args.roi and active_roi != logged_expanded_roi:
+                    if active_roi != args.roi and (
+                        logged_expanded_roi is None
+                        or max(abs(a - b) for a, b in zip(active_roi, logged_expanded_roi)) >= 64
+                    ):
                         logged_expanded_roi = active_roi
                         print(f"[vision] Expanded ROI {args.roi} -> {active_roi} to include tracked objects.", flush=True)
                 x, y, width, height = active_roi

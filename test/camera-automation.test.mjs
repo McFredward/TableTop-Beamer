@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
 import {
   createCameraAutomation, createCameraClusterAnimations, removeCameraAnimations, resolveCameraSlotCluster,
 } from "../src/server/camera-automation.mjs";
+import { readBitmap } from "../src/app/runtime/calibration/calibration-images.js";
+import {
+  isSteadyArtworkReading, shouldThrottleArtworkObservation,
+} from "../src/app/runtime/vision/camera-automation-observer.js";
 
 test("switching off invalidates pending camera commands and reenabling requires a fresh reading", () => {
   let now = 1000;
@@ -116,4 +121,175 @@ test("Lockdown power slot triggers expand into staggered S01-S03 clusters and cl
       assert.equal(fading.runtime.runningAnimations.length, 2 + memberAnimations.length);
     }
   }
+});
+
+test("readBitmap reuses one OffscreenCanvas across calls, resizes it, and clears stale pixels", () => {
+  const originalOffscreenCanvas = globalThis.OffscreenCanvas;
+  const created = [];
+  class FakeOffscreenCanvas {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+      this.clears = 0;
+      this.draws = 0;
+      this.lastColor = 0;
+      created.push(this);
+    }
+    getContext() {
+      return {
+        clearRect: () => {
+          this.clears += 1;
+          this.lastColor = 0;
+        },
+        drawImage: (bitmap) => {
+          this.draws += 1;
+          this.lastColor = bitmap.fill;
+        },
+        getImageData: (_x, _y, w, h) => {
+          const data = new Uint8ClampedArray(w * h * 4);
+          for (let i = 0; i < data.length; i += 4) {
+            data[i] = this.lastColor;
+            data[i + 1] = this.lastColor;
+            data[i + 2] = this.lastColor;
+            data[i + 3] = 255;
+          }
+          return { data };
+        },
+      };
+    }
+  }
+  globalThis.OffscreenCanvas = FakeOffscreenCanvas;
+  try {
+    const first = readBitmap({ width: 4, height: 2, fill: 100 });
+    const second = readBitmap({ width: 4, height: 2, fill: 200 });
+    const third = readBitmap({ width: 6, height: 3, fill: 50 }, true);
+    assert.equal(created.length, 1);
+    assert.equal(created[0].clears, 3);
+    assert.equal(created[0].draws, 3);
+    assert.equal(created[0].width, 6);
+    assert.equal(created[0].height, 3);
+    assert.equal(first.pixels[0], 100);
+    assert.equal(second.pixels[0], 200);
+    assert.equal(third.rgba.length, 6 * 3 * 4);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreenCanvas;
+  }
+});
+
+test("artwork tracking throttles only when all rooms are steadily locked and resumes immediately on movement or miss", () => {
+  const roomIds = ["elevator"];
+  const prev = new Map();
+  const firstFound = new Map([["elevator", { cameraCenter: [0.47, 0.85] }]]);
+  // First reading has no previous center -> stay unthrottled so 2-frame server lock completes at full speed.
+  assert.equal(isSteadyArtworkReading(prev, firstFound, roomIds), false);
+
+  prev.set("elevator", [0.47, 0.85]);
+  const steadyFound = new Map([["elevator", { cameraCenter: [0.471, 0.851] }]]);
+  assert.equal(isSteadyArtworkReading(prev, steadyFound, roomIds), true);
+
+  const movedFound = new Map([["elevator", { cameraCenter: [0.50, 0.85] }]]);
+  assert.equal(isSteadyArtworkReading(prev, movedFound, roomIds), false);
+
+  const missedFound = new Map();
+  assert.equal(isSteadyArtworkReading(prev, missedFound, roomIds), false);
+
+  const artwork = { key: "lockdown:2", frameId: "1000-2-1", steady: true, lastObservedAt: 5000 };
+  assert.equal(shouldThrottleArtworkObservation(artwork, "lockdown:2", "1000-2-1", 6000), true);
+  assert.equal(shouldThrottleArtworkObservation(artwork, "lockdown:2", "1500-2-2", 5500), true);
+  assert.equal(shouldThrottleArtworkObservation(artwork, "lockdown:2", "2000-2-3", 5800), false);
+  assert.equal(shouldThrottleArtworkObservation({ ...artwork, steady: false }, "lockdown:2", "1500-2-2", 5200), false);
+  assert.equal(shouldThrottleArtworkObservation(artwork, "lockdown:3", "1500-3-1", 5200), false);
+});
+
+test("drawRoomComposition checks cluster membership without allocating buildClusterMemberRuntimeViews", () => {
+  let clusterViewBuilds = 0;
+  const drawCalls = [];
+  const defs = {
+    "facility-power-light": { id: "facility-power-light", assetType: "coded", assetRef: "solid-color", speed: 1, intensity: 1 },
+    "noise-flicker": {
+      id: "noise-flicker",
+      assetType: "coded",
+      assetRef: "hull-flicker",
+      breaksSolidColor: true,
+      inactiveColorAnimationId: "facility-power-light",
+      inactiveColorHex: "#ff2a1f",
+      speed: 1,
+      intensity: 1,
+    },
+  };
+  const runningAnimations = [
+    {
+      id: "cluster-s01",
+      boardId: "nemesis-lockdown-a",
+      scope: "cluster",
+      type: "facility-power-light",
+      memberRoomIds: ["room-1", "room-2"],
+      startedAt: 1000,
+    },
+  ];
+  const sandbox = {
+    window: { TT_BEAMER_RUNTIME_DRAW_LOOP_CLUSTER_PADS: { init() {} } },
+    performance: { now: () => 2000 },
+    Math,
+    Number,
+    Array,
+    String,
+    Object,
+    Set,
+    Map,
+    Date,
+    RegExp,
+    isFinite,
+  };
+  const source = readFileSync(new URL("../src/app/runtime/render/runtime-draw-loop.js", import.meta.url), "utf8");
+  vm.runInNewContext(source, sandbox, { filename: "runtime-draw-loop.js" });
+  sandbox.window.TT_BEAMER_RUNTIME_DRAW_LOOP.init({
+    state: { runningAnimations, animationSpeed: 1 },
+    canvasCtx: { save() {}, restore() {}, clip() {} },
+    ROOM_GIF_ANIMATION_ASSETS: {},
+    getRuntimeQualityScale: () => 1,
+    normalizeRoomAssetRefForType: (_type, ref) => ref || "",
+    clampRoomOpacity: (v) => (Number.isFinite(v) ? v : 1),
+    buildClusterMemberRuntimeViews() {
+      clusterViewBuilds += 1;
+      return [];
+    },
+    getRoomAnimationDefinitionById: (id) => defs[id] ?? null,
+    normalizeRoomAssetType: (t) => t || "coded",
+    resolveRoomCodedEffectType: (ref) => defs[ref]?.assetRef ?? ref,
+    clampRoomSpeed: (s) => s,
+    isHullFlickerLampOff: () => false,
+    isPowerOutageLampOff: () => false,
+    drawEffectVisual: (effectType, _age, _intensity, _room, _metrics, opts) => {
+      drawCalls.push({ effectType, flickerColorHex: opts?.flickerColorHex ?? null });
+    },
+  });
+
+  const metrics = { minX: 0, minY: 0, maxX: 10, maxY: 10, width: 10, height: 10, centerX: 5, centerY: 5 };
+  // Solid-color room inside lit cluster -> checks breaking gates with zero buildClusterMemberRuntimeViews calls.
+  sandbox.window.TT_BEAMER_RUNTIME_DRAW_LOOP.drawRoomComposition(
+    { boardId: "nemesis-lockdown-a", type: "facility-power-light", roomAssetType: "coded", roomAssetRef: "solid-color", intensity: 1 },
+    0.5,
+    { id: "room-1" },
+    metrics,
+  );
+  // Noise flicker in unlit room-3 -> draws red emergency flicker; in lit room-1 -> suppressed by solid-color sibling.
+  sandbox.window.TT_BEAMER_RUNTIME_DRAW_LOOP.drawRoomComposition(
+    { boardId: "nemesis-lockdown-a", type: "noise-flicker", roomAssetType: "coded", roomAssetRef: "hull-flicker", intensity: 1 },
+    0.5,
+    { id: "room-3" },
+    metrics,
+  );
+  sandbox.window.TT_BEAMER_RUNTIME_DRAW_LOOP.drawRoomComposition(
+    { boardId: "nemesis-lockdown-a", type: "noise-flicker", roomAssetType: "coded", roomAssetRef: "hull-flicker", intensity: 1 },
+    0.5,
+    { id: "room-1" },
+    metrics,
+  );
+
+  assert.equal(clusterViewBuilds, 0);
+  assert.deepEqual(drawCalls, [
+    { effectType: "solid-color", flickerColorHex: null },
+    { effectType: "hull-flicker", flickerColorHex: "#ff2a1f" },
+  ]);
 });

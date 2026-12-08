@@ -693,6 +693,16 @@
   // computed in the same units the effect's render branch uses
   // (seconds since start × state.animationSpeed × per-animation
   // speed) so the gate function sees identical timeline math.
+  function clusterIncludesRoom(entry, roomId) {
+    if (!entry || entry.scope !== "cluster" || !roomId) return false;
+    const memberRoomIds = entry.memberRoomIds;
+    if (!Array.isArray(memberRoomIds)) return false;
+    for (let i = 0; i < memberRoomIds.length; i += 1) {
+      if (String(memberRoomIds[i] || "").trim() === roomId) return true;
+    }
+    return false;
+  }
+
   function findActiveBreakingGate(boardId, roomId, codedEffectType) {
     if (!boardId || !roomId || !codedEffectType) return null;
     const state = ctx.state;
@@ -711,6 +721,11 @@
         return { age, speed, intensity: Number(def.intensity) || 1 };
       }
       if (entry.scope === "cluster") {
+        if (!clusterIncludesRoom(entry, roomId)) continue;
+        const clusterDef = ctx.getRoomAnimationDefinitionById(entry.type, boardId);
+        if (!clusterDef || clusterDef.breaksSolidColor !== true) continue;
+        const clusterResolved = ctx.resolveRoomCodedEffectType(clusterDef.assetRef || entry.type);
+        if (clusterResolved !== codedEffectType) continue;
         const memberViews = ctx.buildClusterMemberRuntimeViews(entry);
         for (const memberView of memberViews) {
           if (memberView?.roomId !== roomId) continue;
@@ -750,18 +765,12 @@
         const resolved = ctx.resolveRoomCodedEffectType(def?.assetRef || entry.type);
         if (resolved === "solid-color") return true;
       }
-      if (entry.scope === "cluster") {
-        const memberViews = ctx.buildClusterMemberRuntimeViews(entry);
-        for (const memberView of memberViews) {
-          if (memberView?.roomId !== roomId) continue;
-          const memberAnimation = memberView.animation;
-          if (!memberAnimation) continue;
-          const def = ctx.getRoomAnimationDefinitionById(memberAnimation.type, boardId);
-          const assetType = ctx.normalizeRoomAssetType(def?.assetType);
-          if (assetType !== "coded") continue;
-          const resolved = ctx.resolveRoomCodedEffectType(def?.assetRef || memberAnimation.type);
-          if (resolved === "solid-color") return true;
-        }
+      if (entry.scope === "cluster" && clusterIncludesRoom(entry, roomId)) {
+        const def = ctx.getRoomAnimationDefinitionById(entry.type, boardId);
+        const assetType = ctx.normalizeRoomAssetType(def?.assetType);
+        if (assetType !== "coded") continue;
+        const resolved = ctx.resolveRoomCodedEffectType(def?.assetRef || entry.type);
+        if (resolved === "solid-color") return true;
       }
     }
     return false;
@@ -776,13 +785,8 @@
       if (entry.scope === "room" && entry.roomId === roomId && entry.type === animationType) {
         return true;
       }
-      if (entry.scope === "cluster") {
-        const memberViews = ctx.buildClusterMemberRuntimeViews(entry);
-        for (const memberView of memberViews) {
-          if (memberView?.roomId === roomId && memberView.animation?.type === animationType) {
-            return true;
-          }
-        }
+      if (entry.scope === "cluster" && entry.type === animationType && clusterIncludesRoom(entry, roomId)) {
+        return true;
       }
     }
     return false;
