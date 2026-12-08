@@ -10573,20 +10573,6 @@
         {
           "id": "hull-flicker",
           "name": "Hull Flicker",
-          "cameraEvent": {
-            "mode": "hold",
-            "frames": 3,
-            "stableMs": 1200,
-            "conditions": [
-              {
-                "kind": "count",
-                "modelId": "nemesis",
-                "className": "autodestruction-yellow",
-                "minConfidence": 0.58,
-                "minCount": 1
-              }
-            ]
-          },
           "assetType": "coded",
           "assetRef": "hull-flicker",
           "intensity": 1,
@@ -10637,9 +10623,17 @@
           "name": "Intruder Alert",
           "cameraEvent": {
             "mode": "hold",
+            "logic": "any",
             "frames": 3,
             "stableMs": 1200,
             "conditions": [
+              {
+                "kind": "count",
+                "modelId": "nemesis",
+                "className": "alert-marker",
+                "minConfidence": 0.55,
+                "minCount": 1
+              },
               {
                 "kind": "count",
                 "modelId": "nemesis",
@@ -10685,7 +10679,7 @@
           "snowFlakeSize": 50,
           "fadeEnabled": true,
           "fadeDurationMs": 800,
-          "playbackMode": "play-once-disappear",
+          "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
           "soundAssetRef": "none",
@@ -10795,20 +10789,54 @@
             "beaconBeamWidth": 72
           },
           "cameraEvent": {
-            "mode": "once",
+            "mode": "entry",
+            "logic": "all",
             "frames": 3,
             "stableMs": 1200,
             "durationMs": 9000,
             "priority": 2,
             "conditions": [
               {
-                "kind": "track-meet",
+                "kind": "count",
                 "modelId": "nemesis",
-                "className": "track-marker",
-                "targetClasses": [
-                  "alert-marker"
-                ],
-                "minConfidence": 0.55
+                "className": "alert-marker",
+                "minConfidence": 0.55,
+                "minCount": 1
+              }
+            ]
+          }
+        },
+        {
+          "id": "self-destruct-warning",
+          "name": "Self-Destruct · Activated",
+          "assetType": "coded",
+          "assetRef": "intruder-alert",
+          "opacity": 0.85,
+          "intensity": 0.9,
+          "speed": 1,
+          "colorHex": "#ff2d2d",
+          "manualDurationMs": 17500,
+          "fadeEnabled": true,
+          "fadeDurationMs": 700,
+          "playbackMode": "play-once-disappear",
+          "onRetrigger": "instant-disappear",
+          "soundAssetRef": "/resources/sounds/lockdown-self-destruct-activated-de.mp3",
+          "soundLoop": false,
+          "soundVolume": 0.92,
+          "cameraEvent": {
+            "mode": "entry",
+            "logic": "all",
+            "frames": 3,
+            "stableMs": 1200,
+            "durationMs": 17500,
+            "priority": 2,
+            "conditions": [
+              {
+                "kind": "count",
+                "modelId": "nemesis",
+                "className": "autodestruction-red",
+                "minConfidence": 0.58,
+                "minCount": 1
               }
             ]
           }
@@ -11189,7 +11217,9 @@
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear",
           "playbackDirection": "forward",
-          "icon": null
+          "icon": null,
+          "inactiveColorAnimationId": "facility-power-light",
+          "inactiveColorHex": "#ff2620"
         },
         {
           "id": "room-mohqlf08-7",
@@ -11774,7 +11804,10 @@
               "P01": "S01",
               "P02": "S02",
               "P03": "S03"
-            }
+            },
+            "roomIds": [
+              "elevator"
+            ]
           },
           "assetType": "coded",
           "assetRef": "power-light",
@@ -11817,9 +11850,9 @@
           "assetType": "coded",
           "assetRef": "generator-status",
           "colorHex": "#7edcff",
-          "opacity": 0.88,
-          "intensity": 0.94,
-          "speed": 1,
+          "opacity": 0.68,
+          "intensity": 0.72,
+          "speed": 0.82,
           "soundAssetRef": "/resources/sounds/lockdown-generator-start.mp3",
           "soundLoop": false,
           "shutdownSoundAssetRef": "/resources/sounds/lockdown-generator-stop.mp3",
@@ -11860,6 +11893,43 @@
           "fadeDurationMs": 900,
           "playbackMode": "loop",
           "onRetrigger": "instant-disappear"
+        },
+        {
+          "id": "decompression-siren",
+          "name": "Emergency Depressurisation",
+          "assetType": "coded",
+          "assetRef": "rotating-siren",
+          "opacity": 0.72,
+          "intensity": 0.88,
+          "speed": 1,
+          "soundAssetRef": "none",
+          "soundLoop": false,
+          "soundVolume": 1,
+          "playbackMode": "loop",
+          "fadeEnabled": true,
+          "fadeDurationMs": 650,
+          "cameraEvent": {
+            "mode": "while",
+            "logic": "any",
+            "frames": 3,
+            "stableMs": 950,
+            "windowMs": 8000,
+            "durationMs": null,
+            "conditions": [
+              {
+                "kind": "presence",
+                "modelId": "nemesis",
+                "className": "decompression-token",
+                "minConfidence": 0.37
+              },
+              {
+                "kind": "presence",
+                "modelId": "nemesis",
+                "className": "sentry-gun",
+                "minConfidence": 0.55
+              }
+            ]
+          }
         }
       ]
     },

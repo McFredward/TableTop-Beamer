@@ -9,7 +9,7 @@ import { measureObjectOutline, measureObjectProjection, refineObjectProjection }
 import { edgeContacts, printedIndicators } from "./calibration-targets.js";
 
 import { loadOpenCV, readImage } from "./calibration-images.js";
-import { createProjectionObjectFinder } from "../vision/projection-object-vision.js";
+import { createProjectionObjectFinder, projectionObjectSearchRegion } from "../vision/projection-object-vision.js";
 import { boardPointAtProjection, cameraPointOnProjector, isProjectionObjectPoint,
   placeProjectionObjectPose, validProjectionObjectCorners } from "../../lib/domain/projection-objects.js";
 
@@ -49,12 +49,17 @@ async function capture(id, pattern, signal, keepColor = false, maxWidth) {
   throw new Error("The projector did not confirm a fresh camera image. Keep its Output window in the foreground.");
 }
 
-async function calibrateProjectionObjects(cv, rooms, unlit, native, grid, projector, boardAspect, id, progress, signal) {
+async function calibrateProjectionObjects(cv, rooms, unlit, native, grid, projector, boardAspect, id, progress, signal, boardRegistration = null) {
   if (!rooms.some(room => room.meta?.projectionObject?.camera?.artwork)) return [];
   progress("Locating movable objects in the camera image…");
   const finder = await createProjectionObjectFinder(cv, rooms, signal);
   try {
     const { gray, size } = unlit;
+    const searchRegions = new Map();
+    for (const room of rooms) {
+      const region = projectionObjectSearchRegion(room, boardRegistration, gray.width, gray.height);
+      if (region) searchRegions.set(room.id, region);
+    }
     const normalize = point => ({ x: point.x / size.width, y: point.y / size.height });
     const inCameraPixels = ([x, y]) => ({ x: x * gray.width, y: y * gray.height });
     const project = (x, y) => normalize(gridPoint(grid, x, y));
@@ -64,7 +69,7 @@ async function calibrateProjectionObjects(cv, rooms, unlit, native, grid, projec
         : projector.cameraToProjector({ x, y });
     };
     const candidates = [];
-    for (const { roomId, cameraCenter, cameraCorners } of finder.read(gray)) {
+    for (const { roomId, cameraCenter, cameraCorners } of finder.read(gray, { searchRegions })) {
       const room = rooms.find(room => room.id === roomId);
       const { space } = room.meta.projectionObject;
       const outlineCorners = measureObjectOutline(cv, gray, room.polygon, cameraCorners);
@@ -104,7 +109,7 @@ async function calibrateProjectionObjects(cv, rooms, unlit, native, grid, projec
     if (!candidates.length) return [];
     // At the cut edge the bright outline may hide artwork features. Compare
     // against another dark frame before accepting anything that could move.
-    const readings = finder.read((await capture(id, { points: [] }, signal)).gray);
+    const readings = finder.read((await capture(id, { points: [] }, signal)).gray, { searchRegions });
     return candidates.filter(item => readings.some(other => other.roomId === item.roomId &&
       item.cameraCorners.every(([x, y], i) => Math.hypot(x - other.cameraCorners[i][0], y - other.cameraCorners[i][1]) < 0.012)))
       .map(({ cameraCorners, ...item }) => item);
@@ -194,7 +199,7 @@ async function runCalibration(session, signal, progress) {
   if (movable.length) {
     try {
       objectPlacements = await calibrateProjectionObjects(cv, movable, unlit, native, rim.grid,
-        registeredProjector, reference.width / reference.height, session.id, progress, signal);
+        registeredProjector, reference.width / reference.height, session.id, progress, signal, registeredBoard);
     } catch (error) {
       signal.throwIfAborted();
       console.warn("[auto-calibration] Could not verify movable objects:", error);

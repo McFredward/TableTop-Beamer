@@ -660,7 +660,9 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     const selfDestruct = board.insideFx.animations.find(item => item.id === "facility-self-destruct");
     assert.equal(alert.soundAssetRef, originalJump.soundAssetRef);
     assert.equal(selfDestruct.soundAssetRef, originalDestruct.soundAssetRef);
-    assert.equal(alert.cameraEvent.conditions[0].kind, "track-meet");
+    assert.equal(alert.cameraEvent.mode, "entry");
+    assert.equal(alert.cameraEvent.conditions[0].kind, "count");
+    assert.equal(alert.cameraEvent.conditions[0].className, "alert-marker");
     assert.equal(selfDestruct.cameraEvent.conditions[0].kind, "track-meet");
     assert.equal(board.insideFx.animations.find(item => item.id === "intruder-alert").sequence.flashGroupsFrom, selfDestruct.id);
     const sequence = makeEffectSequence(alert.sequence, alert.assetRef);
@@ -821,6 +823,8 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
     const inside = byId(board.insideFx.animations);
 
     assert.deepEqual(rooms.get(flickerId).cameraTrigger, { modelId: "nemesis", className: "noise", minConfidence: 0.62 });
+    assert.equal(rooms.get(flickerId).inactiveColorAnimationId, "facility-power-light");
+    assert.equal(rooms.get(flickerId).inactiveColorHex, "#ff2620");
     assert.deepEqual(rooms.get("alarm").cameraTrigger, {
       modelId: "nemesis", className: "alien", minConfidence: 0.62, soundRule: "count-increase",
     });
@@ -830,13 +834,27 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
     assert.deepEqual(rooms.get(fireId).cameraTrigger, {
       modelId: "nemesis", className: "fire", minConfidence: 0.62, verificationOpacity: 0.42,
     });
+    assert.deepEqual(rooms.get("decompression-siren").cameraEvent, {
+      mode: "while",
+      logic: "any",
+      frames: 3,
+      stableMs: 950,
+      windowMs: 8000,
+      durationMs: null,
+      conditions: [
+        { kind: "presence", modelId: "nemesis", className: "decompression-token", minConfidence: 0.37 },
+        { kind: "presence", modelId: "nemesis", className: "sentry-gun", minConfidence: 0.55 },
+      ],
+    });
     assert.deepEqual(rooms.get("facility-power-light").cameraTrigger, {
       modelId: "nemesis",
       className: "power-on",
       minConfidence: 0.58,
       clearClassName: "power-off",
       slotClusters: { P01: "S01", P02: "S02", P03: "S03" },
+      roomIds: ["elevator"],
     });
+    assert.equal(inside.get("hull-flicker").cameraEvent, undefined);
     assert.equal(rooms.get("facility-generator-online").cameraEvent, undefined);
     assert.deepEqual(rooms.get("facility-generator-online").cameraTrigger, {
       modelId: "nemesis",
@@ -871,7 +889,7 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
     const step = (objects, timeMs) => {
       const actions = bindings.observeModel("nemesis", {
         frameId: `${1795740000000 + timeMs}-1-${++seq}`,
-        classes: ["power-on", "power-off", "autodestruction-yellow", "autodestruction-red"],
+        classes: ["power-on", "power-off", "alert-marker", "autodestruction-yellow", "autodestruction-red"],
         coverage: [0, 0, 1, 1],
         objects,
       });
@@ -880,39 +898,81 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
     };
     const yellow = { kind: "autodestruction-yellow", confidence: 0.9, box: [0.4, 0.9, 0.03, 0.04], anchor: [0.415, 0.92] };
     const red = { kind: "autodestruction-red", confidence: 0.9, box: [0.4, 0.9, 0.03, 0.04], anchor: [0.415, 0.92] };
+    const alertTok = { kind: "alert-marker", confidence: 0.85, box: [0.5, 0.04, 0.03, 0.04], anchor: [0.515, 0.06] };
 
-    // Yellow autodestruction arms hull-flicker; flipping to red stops hull-flicker and starts intruder-alert.
-    assert.deepEqual(step([yellow], 0), []);
-    assert.deepEqual(step([yellow], 600), []);
-    assert.deepEqual(step([yellow], 1300), [
-      { scope: "inside", animationId: "hull-flicker", roomId: null, action: "start", event: true },
-    ]);
-    assert.deepEqual(step([red], 1800), []);
-    assert.deepEqual(step([red], 2400), []);
-    assert.deepEqual(step([red], 3100), [
-      { scope: "inside", animationId: "hull-flicker", roomId: null, action: "stop", event: true },
+    // Yellow autodestruction no longer triggers Hull Flicker.
+    for (const t of [0, 600, 1300]) assert.deepEqual(step([yellow], t), []);
+
+    // Alert marker triggers BOTH alert-procedure (entry) and intruder-alert (hold);
+    // removing alert-marker confirms removal and re-arms alert-procedure so it fires again later!
+    assert.deepEqual(step([alertTok], 1800), []);
+    assert.deepEqual(step([alertTok], 2400), []);
+    assert.deepEqual(step([alertTok], 3100), [
       { scope: "inside", animationId: "intruder-alert", roomId: null, action: "start", event: true },
+      { scope: "inside", animationId: "alert-procedure", roomId: null, action: "start", event: true },
     ]);
-    assert.deepEqual(step([], 3600), []);
-    assert.deepEqual(step([], 4200), []);
-    assert.deepEqual(step([], 4900), [
+    // Stays quiet while alert-marker remains on the board.
+    assert.deepEqual(step([alertTok], 3800), []);
+    // Confirmed removal stops intruder-alert and re-arms alert-procedure.
+    assert.deepEqual(step([], 4400), []);
+    assert.deepEqual(step([], 5000), []);
+    assert.deepEqual(step([], 5700), [
       { scope: "inside", animationId: "intruder-alert", roomId: null, action: "stop", event: true },
+      { scope: "inside", animationId: "alert-procedure", roomId: null, action: "stop", event: true },
     ]);
-    // Lockdown track-meet events fire when track-marker reaches alert-marker or autodestruction on the same slot!
+    // Re-appearing alert-marker fires alert-procedure a second time!
+    assert.deepEqual(step([alertTok], 6300), []);
+    assert.deepEqual(step([alertTok], 6900), []);
+    assert.deepEqual(step([alertTok], 7600), [
+      { scope: "inside", animationId: "intruder-alert", roomId: null, action: "start", event: true },
+      { scope: "inside", animationId: "alert-procedure", roomId: null, action: "start", event: true },
+    ]);
+    // Adding red autodestruction triggers self-destruct-warning while keeping intruder-alert held even if alert-marker leaves!
+    assert.deepEqual(step([red], 8200), []);
+    assert.deepEqual(step([red], 8800), []);
+    assert.deepEqual(step([red], 9500), [
+      { scope: "inside", animationId: "alert-procedure", roomId: null, action: "stop", event: true },
+      { scope: "inside", animationId: "self-destruct-warning", roomId: null, action: "start", event: true },
+    ]);
+    // Clearing red autodestruction finally stops intruder-alert and re-arms self-destruct-warning.
+    assert.deepEqual(step([], 10100), []);
+    assert.deepEqual(step([], 10700), []);
+    assert.deepEqual(step([], 11400), [
+      { scope: "inside", animationId: "intruder-alert", roomId: null, action: "stop", event: true },
+      { scope: "inside", animationId: "self-destruct-warning", roomId: null, action: "stop", event: true },
+    ]);
+
     assert.deepEqual(inside.get("alert-procedure").cameraEvent, {
-      mode: "once",
+      mode: "entry",
+      logic: "all",
       frames: 3,
       stableMs: 1200,
       durationMs: 9000,
       priority: 2,
       conditions: [{
-        kind: "track-meet",
+        kind: "count",
         modelId: "nemesis",
-        className: "track-marker",
-        targetClasses: ["alert-marker"],
+        className: "alert-marker",
         minConfidence: 0.55,
+        minCount: 1,
       }],
     });
+    assert.deepEqual(inside.get("self-destruct-warning").cameraEvent, {
+      mode: "entry",
+      logic: "all",
+      frames: 3,
+      stableMs: 1200,
+      durationMs: 17500,
+      priority: 2,
+      conditions: [{
+        kind: "count",
+        modelId: "nemesis",
+        className: "autodestruction-red",
+        minConfidence: 0.58,
+        minCount: 1,
+      }],
+    });
+    assert.equal(inside.get("self-destruct-warning").soundAssetRef, "/resources/sounds/lockdown-self-destruct-activated-de.mp3");
     assert.deepEqual(inside.get("facility-self-destruct").cameraEvent, {
       mode: "hold",
       frames: 3,
@@ -936,8 +996,8 @@ test("Lockdown track-meet triggers on same-slot underneath/overlapping/covered t
   const classes = ["track-marker", "alert-marker", "autodestruction-yellow", "autodestruction-red"];
   const mkObj = (kind, u, v) => ({ kind, confidence: 0.88, box: [u - 0.012, v - 0.018, 0.024, 0.036], anchor: [u, v] });
 
-  // 1. Board B (horizontal top track): markers placed underneath each other ("untereinander") on slot 10 trigger alert-procedure,
-  //    while markers on adjacent slots (11 vs 10) NEVER trigger!
+  // 1. Board B (horizontal top track): markers on adjacent slots (11 vs 10) NEVER trigger facility-self-destruct,
+  //    while same-slot underneath/stacked autodestruction tokens DO trigger facility-self-destruct!
   {
     const boardB = load("nemesis-lockdown-b");
     const bindings = createCameraEventBindings(boardB, [], [], { boardAt: identityBoardAt });
@@ -949,26 +1009,26 @@ test("Lockdown track-meet triggers on same-slot underneath/overlapping/covered t
       for (const action of actions) bindings.acknowledge(action, true);
       return actions;
     };
-    // Adjacent slots: track-marker on 11 (u=0.574) vs alert-marker on 10 (u=0.605) -> must NOT trigger!
+    // Adjacent slots: track-marker on 11 (u=0.574) vs autodestruction-yellow on 10 (u=0.605) -> must NOT trigger!
     for (const t of [0, 600, 1300, 2000]) {
-      assert.deepEqual(step([mkObj("track-marker", 0.574, 0.044), mkObj("alert-marker", 0.605, 0.044)], t), []);
+      assert.deepEqual(step([mkObj("track-marker", 0.574, 0.044), mkObj("autodestruction-yellow", 0.605, 0.044)], t), []);
     }
-    // Same slot 10, placed directly underneath each other (v=0.044 and v=0.088) -> triggers alert-procedure after 3 frames / 1.2s!
-    const underPair = [mkObj("track-marker", 0.605, 0.044), mkObj("alert-marker", 0.606, 0.088)];
+    // Same slot 10, placed directly underneath each other (v=0.044 and v=0.088) -> triggers facility-self-destruct after 3 frames / 1.2s!
+    const underPair = [mkObj("track-marker", 0.605, 0.044), mkObj("autodestruction-yellow", 0.606, 0.088)];
     assert.deepEqual(step(underPair, 2600), []);
     assert.deepEqual(step(underPair, 3200), []);
     assert.deepEqual(step(underPair, 3900), [
-      { scope: "inside", animationId: "alert-procedure", roomId: null, action: "start", event: true },
+      { scope: "inside", animationId: "facility-self-destruct", roomId: null, action: "start", event: true },
     ]);
+    // Clear hold before testing vertical cover on slot 6.
+    for (const t of [4500, 5100, 5800]) {
+      step([mkObj("track-marker", 0.673, 0.044), mkObj("autodestruction-yellow", 0.736, 0.044)], t);
+    }
     // Full vertical stacking fallback: autodestruction-yellow stably confirmed on slot 6 (u=0.736),
     // then completely hidden underneath track-marker arriving on slot 6 -> triggers facility-self-destruct!
-    for (const t of [4500, 5100, 5700]) {
-      const actions = step([mkObj("track-marker", 0.673, 0.044), mkObj("autodestruction-yellow", 0.736, 0.044)], t);
-      assert.ok(!actions.some(a => a.animationId === "facility-self-destruct"));
-    }
-    assert.ok(!step([mkObj("track-marker", 0.736, 0.044)], 6300).some(a => a.animationId === "facility-self-destruct"));
-    assert.ok(!step([mkObj("track-marker", 0.736, 0.044)], 6900).some(a => a.animationId === "facility-self-destruct"));
-    const sdStart = step([mkObj("track-marker", 0.736, 0.044)], 7600);
+    assert.ok(!step([mkObj("track-marker", 0.736, 0.044)], 6400).some(a => a.animationId === "facility-self-destruct"));
+    assert.ok(!step([mkObj("track-marker", 0.736, 0.044)], 7000).some(a => a.animationId === "facility-self-destruct"));
+    const sdStart = step([mkObj("track-marker", 0.736, 0.044)], 7700);
     assert.ok(sdStart.some(a => a.animationId === "facility-self-destruct" && a.action === "start"));
   }
 

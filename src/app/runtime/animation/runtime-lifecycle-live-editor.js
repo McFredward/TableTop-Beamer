@@ -439,9 +439,14 @@
     // static live-editor color picker — skip to avoid a duplicate row.
     if (!codedType || codedType === "solid-color") return;
     if (!codedOptions.hasCodedOptions(codedType, scope)) return;
+    const boardId = animation.boardId ?? ctx.state?.boardId;
+    const roomAnimations = scope === "room" && boardId
+      ? (ctx.getRoomFxProfile?.(boardId)?.animations ?? []).filter(item => item.id !== animation.type)
+      : [];
     const rows = codedOptions.buildCodedOptionRows({
       scope,
       codedType,
+      roomAnimations,
       // Read the running instance first (seeded at trigger time); fall
       // back to the definition for legacy snapshots that predate a field.
       get: (key) => (animation[key] !== undefined ? animation[key] : def?.[key]),

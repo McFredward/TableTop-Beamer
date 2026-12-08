@@ -136,8 +136,11 @@ export function createAnimationCameraBindings(board, registration, width, height
         ? slotClusters : null;
       const explicitRoomIds = scope === "room" && Array.isArray(roomIds) && roomIds.length ? new Set(roomIds) : null;
       const bindingZones = scope === "room"
-        ? (slotMap ? rooms.filter(room => Object.hasOwn(slotMap, room.name))
-          : explicitRoomIds ? allRooms.filter(room => explicitRoomIds.has(room.id)) : rooms)
+        ? (slotMap || explicitRoomIds
+          ? allRooms.filter(room =>
+            (slotMap && !room.projectionObject && Object.hasOwn(slotMap, room.name)) ||
+            (explicitRoomIds && explicitRoomIds.has(room.id)))
+          : rooms)
         : [boardZone];
       const opposite = typeof clearClassName === "string" && clearClassName && clearClassName !== className
         ? clearClassName : undefined;

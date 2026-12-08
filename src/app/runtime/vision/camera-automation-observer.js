@@ -6,7 +6,7 @@ import { jumpAbortSettings } from "../../lib/domain/effect-sequence.js";
 import { checkCameraReading, createCameraTrackReader, readBoardObjects, readCameraBitmap,
   registerCameraBoard } from "./camera-board-readings.js";
 import { createGameObserver, makeGameLayout, trackActivation, trackAnimationBindings } from "./game-observer.js";
-import { createProjectionObjectFinder } from "./projection-object-vision.js";
+import { createProjectionObjectFinder, projectionObjectSearchRegion } from "./projection-object-vision.js";
 
 const MODEL_RESPONSE_GRACE_MS = 9_000;
 
@@ -47,7 +47,16 @@ export async function runCameraAutomation() {
         ? await registerCameraBoard(selection.board, frame, signal).catch(() => null) : null;
       artwork = { key, registered, liveCorners: new Map(), finder: await createProjectionObjectFinder(cv, rooms, signal) };
     }
-    const found = new Map(artwork.finder.read(frame).map(reading => [reading.roomId, reading]));
+    const searchRegions = new Map();
+    const registration = artwork.registered?.registration;
+    for (const room of rooms) {
+      const live = artwork.liveCorners.get(room.id);
+      const region = projectionObjectSearchRegion(room, registration, frame.width, frame.height, {
+        liveCorners: live && performance.now() - live.at < 15000 ? live.corners : null,
+      });
+      if (region) searchRegions.set(room.id, region);
+    }
+    const found = new Map(artwork.finder.read(frame, { searchRegions }).map(reading => [reading.roomId, reading]));
     const observedAt = performance.now();
     for (const [roomId, reading] of found) {
       if (reading.cameraCorners?.length >= 3) artwork.liveCorners.set(roomId, { corners: reading.cameraCorners, at: observedAt });

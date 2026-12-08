@@ -10,7 +10,7 @@ import {
 import { refinePrintedBoard } from "../src/app/runtime/calibration/printed-board-detail.js";
 import { refineRoomOutlines, perimeterAnchors } from "../src/app/runtime/calibration/calibration-room-outlines.js";
 import { measureObjectOutline, measureObjectProjection, refineObjectProjection } from "../src/app/runtime/calibration/calibration-object-outlines.js";
-import { matchProjectionObject } from "../src/app/runtime/vision/projection-object-vision.js";
+import { matchProjectionObject, projectionObjectSearchRegion } from "../src/app/runtime/vision/projection-object-vision.js";
 import { refineBoardPerimeter } from "../src/app/runtime/calibration/calibration-board-perimeter.js";
 import { edgeContacts, printedIndicators } from "../src/app/runtime/calibration/calibration-targets.js";
 
@@ -654,5 +654,24 @@ test("movable objects keep sharp edges on bright tables and stay detectable when
     const [cx, cy] = matched.cameraCenter;
     assert.ok(Math.hypot(cx * 640 - (190 + refW / 2), cy * 480 - (260 + refH / 2)) < 6,
       `bad center: ${(cx * 640).toFixed(1)}, ${(cy * 480).toFixed(1)}`);
+
+    // 3. Dock searchRegion isolates the movable object band from clutter and maps coordinates back to full frame.
+    const room = {
+      id: "elevator",
+      polygon: [[0.2, 1.0], [0.4, 1.0], [0.4, 1.2], [0.2, 1.2]],
+      meta: { projectionObject: { space: "board", docks: [{ id: "d1", at: [0.47, 1.1] }] } },
+    };
+    const registration = { at: ({ x, y }) => ({ x: x * 640, y: 10 + y * 300 }) };
+    const searchRegion = projectionObjectSearchRegion(room, registration, 640, 480);
+    assert.ok(searchRegion && searchRegion.width < 640 && searchRegion.height < 480, "expected focused dock search region");
+    const focused = matchProjectionObject(
+      cv,
+      { width: refW, height: refH, pixels: Uint8Array.from(refMat.data) },
+      { width: 640, height: 480, pixels: Uint8Array.from(sceneMat.data) },
+      { searchRegion },
+    );
+    assert.ok(focused, "expected focused searchRegion match to succeed");
+    assert.ok(Math.hypot(focused.cameraCenter[0] * 640 - (190 + refW / 2),
+      focused.cameraCenter[1] * 480 - (260 + refH / 2)) < 6);
   } finally { refMat.delete(); sceneMat.delete(); }
 });

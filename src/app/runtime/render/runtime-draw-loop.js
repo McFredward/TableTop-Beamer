@@ -488,13 +488,23 @@
     // overlay would double up on top of the lamp. Suppress the
     // effect visual in that case. In rooms without a solid-color
     // sibling, the effect draws normally (unchanged).
+    const roomDef = ctx.getRoomAnimationDefinitionById(animation.type, animation.boardId);
     if (effectType === "hull-flicker" || effectType === "power-outage") {
-      const def = ctx.getRoomAnimationDefinitionById(animation.type, animation.boardId);
-      if (def?.breaksSolidColor === true
+      if (roomDef?.breaksSolidColor === true
           && roomHasSolidColorSibling(animation.boardId, room?.id)) {
         return;
       }
     }
+    const inactiveColorAnimationId = animation.inactiveColorAnimationId !== undefined
+      ? animation.inactiveColorAnimationId
+      : roomDef?.inactiveColorAnimationId;
+    const inactiveColorHex = animation.inactiveColorHex ?? roomDef?.inactiveColorHex;
+    const flickerColorHex = effectType === "hull-flicker"
+      && typeof inactiveColorAnimationId === "string" && inactiveColorAnimationId
+      && /^#[0-9a-f]{6}$/i.test(inactiveColorHex)
+      && !roomHasActiveAnimationType(animation.boardId, room?.id, inactiveColorAnimationId)
+      ? inactiveColorHex
+      : null;
     // Phase 58-w3.8g: hidden-source heat rooms can phase-lock their
     // pulse to the nearest visible heat source. The synced room's age
     // is REPLACED by the source instance's age (computed from the
@@ -527,6 +537,7 @@
           shutdownElapsedSec: fadeAgeMs * ctx.state.animationSpeed * playbackSpeed ** 2 / 1000 }),
         slimeInstanceId: animation.id,
         colorHex: animation.colorHex,
+        ...(flickerColorHex && { flickerColorHex }),
         ...(lightDefinition && {
           consoleLights: lightDefinition.consoleLights,
           powerWarmupMinMs: lightDefinition.powerWarmupMinMs,
@@ -750,6 +761,27 @@
           if (assetType !== "coded") continue;
           const resolved = ctx.resolveRoomCodedEffectType(def?.assetRef || memberAnimation.type);
           if (resolved === "solid-color") return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function roomHasActiveAnimationType(boardId, roomId, animationType) {
+    if (!boardId || !roomId || !animationType) return false;
+    const state = ctx.state;
+    const running = Array.isArray(state?.runningAnimations) ? state.runningAnimations : [];
+    for (const entry of running) {
+      if (!entry || entry.boardId !== boardId || entry.fadeOutStartedAtEpochMs) continue;
+      if (entry.scope === "room" && entry.roomId === roomId && entry.type === animationType) {
+        return true;
+      }
+      if (entry.scope === "cluster") {
+        const memberViews = ctx.buildClusterMemberRuntimeViews(entry);
+        for (const memberView of memberViews) {
+          if (memberView?.roomId === roomId && memberView.animation?.type === animationType) {
+            return true;
+          }
         }
       }
     }

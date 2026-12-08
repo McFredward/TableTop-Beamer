@@ -453,3 +453,49 @@ test("Lockdown generator animations target P01-P03 tokens and elevator-light fol
     { scope: "room", animationId: "elevator-light", roomId: "elevator", action: "stop" },
   ]);
 });
+
+test("cameraTrigger combines slotClusters and explicit roomIds so power-light also illuminates the Elevator", () => {
+  const board = {
+    roomCatalog: [
+      { id: "room-61", name: "P01", polygon: [[0.08, 0.42], [0.18, 0.42], [0.18, 0.52], [0.08, 0.52]] },
+      { id: "room-01", name: "001", polygon: [[0.20, 0.20], [0.35, 0.20], [0.35, 0.35], [0.20, 0.35]] },
+      {
+        id: "elevator", name: "Elevator",
+        polygon: [[0.11, 1.00], [0.25, 1.00], [0.25, 1.14], [0.11, 1.14]],
+        meta: { projectionObject: { space: "board", camera: { artwork: true } } },
+      },
+    ],
+    roomFx: {
+      animations: [{
+        id: "facility-power-light", name: "Power / Light",
+        cameraTrigger: {
+          modelId: "nemesis", className: "power-on", clearClassName: "power-off", minConfidence: 0.58,
+          slotClusters: { P01: "S01" }, roomIds: ["elevator"],
+        },
+      }],
+    },
+    insideFx: { animations: [] },
+    outsideFx: { animations: [] },
+  };
+  const controller = createAnimationCameraBindings(board, { at: point => point }, 1, 1);
+  let seq = 0;
+  const read = objects => controller.observe("nemesis", {
+    frameId: `${1795741000000 + seq * 700}-1-${++seq}`,
+    classes: ["power-on", "power-off"],
+    coverage: [0, 0, 1, 1.25],
+    objects,
+  }).actions;
+
+  const onP01 = { kind: "power-on", confidence: 0.94, box: [0.11, 0.45, 0.03, 0.04], anchor: [0.125, 0.47] };
+  const onElev = { kind: "power-on", confidence: 0.94, box: [0.17, 1.05, 0.03, 0.04], anchor: [0.185, 1.07] };
+  const offElev = { kind: "power-off", confidence: 0.93, box: [0.17, 1.05, 0.03, 0.04], anchor: [0.185, 1.07] };
+
+  assert.deepEqual(read([onP01, onElev]), [
+    { scope: "room", animationId: "facility-power-light", roomId: "room-61", action: "start" },
+    { scope: "room", animationId: "facility-power-light", roomId: "elevator", action: "start" },
+  ]);
+  assert.deepEqual(read([onP01, offElev]), []);
+  assert.deepEqual(read([onP01, offElev]), [
+    { scope: "room", animationId: "facility-power-light", roomId: "elevator", action: "stop" },
+  ]);
+});

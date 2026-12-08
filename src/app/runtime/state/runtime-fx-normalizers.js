@@ -123,6 +123,13 @@
       colorHex: typeof definition?.colorHex === "string" && /^#[0-9a-f]{6}$/i.test(definition.colorHex)
         ? definition.colorHex
         : defaultColor,
+      inactiveColorAnimationId: typeof definition?.inactiveColorAnimationId === "string" &&
+        definition.inactiveColorAnimationId.trim().length > 0 && definition.inactiveColorAnimationId.trim().length <= 80
+        ? definition.inactiveColorAnimationId.trim()
+        : null,
+      inactiveColorHex: typeof definition?.inactiveColorHex === "string" && /^#[0-9a-f]{6}$/i.test(definition.inactiveColorHex)
+        ? definition.inactiveColorHex
+        : "#ff2620",
       breaksSolidColor: Boolean(definition?.breaksSolidColor),
       heatShowSource: definition?.heatShowSource !== false,
       heatSyncNearestSource: Boolean(definition?.heatSyncNearestSource),

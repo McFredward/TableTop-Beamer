@@ -762,14 +762,16 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
   const eventKey = animationEventKey(scope, definition.id);
   const occurrences = cameraEventOccurrences.get(boardId) ?? new Map();
   const trackEvent = isTrackEvent(rule.mode);
+  const entryEvent = rule.mode === "entry";
+  const repeatableEntry = rule.mode === "track-entry" || entryEvent;
   const heldEvent = isHeldEvent(rule.mode);
-  const oneShot = rule.mode === "once" || rule.mode === "track-entry";
-  const trackInstances = trackEvent || heldEvent ? running.filter(item => item.boardId === boardId &&
+  const oneShot = rule.mode === "once" || repeatableEntry;
+  const trackInstances = trackEvent || heldEvent || entryEvent ? running.filter(item => item.boardId === boardId &&
     item.cameraEventKey === eventKey && item.cameraEventMode === rule.mode) : [];
-  if ((trackEvent || heldEvent) && action === "stop") {
+  if ((trackEvent || heldEvent || entryEvent) && action === "stop") {
     if (occurrences.get(eventKey)?.observedAt > observedAt ||
         trackInstances.some(item => item.cameraTriggerObservedAt > observedAt)) return { runtime };
-    if (rule.mode === "track-entry") occurrences.delete(eventKey);
+    if (repeatableEntry) occurrences.delete(eventKey);
     const stopped = new Set();
     for (const item of trackInstances) {
       if (heldEvent && item.fadeEnabled === true &&
@@ -813,7 +815,7 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
   if (blocked && rule.mode === "once") return { runtime };
   if (oneShot) {
     occurrences.set(eventKey, { exclusiveGroup: blocked ? undefined : rule.exclusiveGroup,
-      priority: rule.priority, repeatable: trackEvent, observedAt });
+      priority: rule.priority, repeatable: repeatableEntry, observedAt });
     cameraEventOccurrences.set(boardId, occurrences);
   }
   if (blocked) return { runtime };
@@ -5680,7 +5682,7 @@ const server = createServer(async (req, res) => {
         const binding = board && cameraAnimationEvents(board).find(entry => entry.scope === scope && entry.definition.id === animationId);
         const validRoom = id => board?.roomCatalog.some(room => room.id === id);
         const trackEvent = isTrackEvent(binding?.rule.mode);
-        const modelHold = binding?.rule.mode === "hold";
+        const modelHold = binding?.rule.mode === "hold" || binding?.rule.mode === "entry";
         if (boardId !== liveSessionState.snapshot.selectedBoard || !binding ||
             (binding.rule.mode === "while" ? !validRoom(roomId) ||
               (action === "start" && binding.rule.roomIds.length && !binding.rule.roomIds.includes(roomId)) :

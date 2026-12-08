@@ -165,14 +165,86 @@ function match(cv, reference, scene) {
   }
 }
 
-export function matchProjectionObject(cv, reference, scene) {
+export function projectionObjectSearchRegion(room, registration, width, height, { liveCorners } = {}) {
+  if (!room || !Number.isFinite(width) || !Number.isFinite(height) || width < 64 || height < 64) return null;
+  const object = room.meta?.projectionObject;
+  const points = [];
+  if (object?.space === "board" && registration?.at && Array.isArray(object.docks) && object.docks.length) {
+    const xs = (room.polygon ?? []).map(([x]) => x);
+    const ys = (room.polygon ?? []).map(([, y]) => y);
+    const halfW = Math.max(0.11, xs.length ? (Math.max(...xs) - Math.min(...xs)) * 0.95 : 0.14);
+    const halfH = Math.max(0.11, ys.length ? (Math.max(...ys) - Math.min(...ys)) * 0.95 : 0.14);
+    for (const dock of object.docks) {
+      if (!Array.isArray(dock?.at) || dock.at.length !== 2) continue;
+      const [u, v] = dock.at;
+      for (const du of [-halfW, halfW]) {
+        for (const dv of [-halfH, halfH]) {
+          const pt = registration.at({ x: u + du, y: v + dv });
+          if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) points.push(pt);
+        }
+      }
+    }
+  }
+  if (Array.isArray(liveCorners) && liveCorners.length >= 3) {
+    const lxs = liveCorners.map(([x]) => x * width);
+    const lys = liveCorners.map(([, y]) => y * height);
+    const padX = Math.max(24, (Math.max(...lxs) - Math.min(...lxs)) * 0.45);
+    const padY = Math.max(24, (Math.max(...lys) - Math.min(...lys)) * 0.45);
+    points.push(
+      { x: Math.min(...lxs) - padX, y: Math.min(...lys) - padY },
+      { x: Math.max(...lxs) + padX, y: Math.max(...lys) + padY },
+    );
+  }
+  if (points.length < 2) return null;
+  const x0 = Math.max(0, Math.floor(Math.min(...points.map(p => p.x))));
+  const y0 = Math.max(0, Math.floor(Math.min(...points.map(p => p.y))));
+  const x1 = Math.min(width, Math.ceil(Math.max(...points.map(p => p.x))));
+  const y1 = Math.min(height, Math.ceil(Math.max(...points.map(p => p.y))));
+  const rw = x1 - x0, rh = y1 - y0;
+  if (rw < 64 || rh < 64 || rw * rh >= width * height * 0.72) return null;
+  return { x: x0, y: y0, width: rw, height: rh };
+}
+
+function cropGrayFrame(scene, region) {
+  const { x, y, width, height } = region;
+  const pixels = new Uint8Array(width * height);
+  for (let row = 0; row < height; row++) {
+    const offset = (y + row) * scene.width + x;
+    pixels.set(scene.pixels.subarray(offset, offset + width), row * width);
+  }
+  return { pixels, width, height };
+}
+
+function remapRegionMatch(result, region, fullWidth, fullHeight) {
+  if (!result) return null;
+  const mapPoint = ([u, v]) => [
+    (region.x + u * region.width) / fullWidth,
+    (region.y + v * region.height) / fullHeight,
+  ];
+  return {
+    cameraCenter: mapPoint(result.cameraCenter),
+    cameraCorners: result.cameraCorners.map(mapPoint),
+  };
+}
+
+export function matchProjectionObject(cv, reference, scene, { searchRegion } = {}) {
   const ref = describe(cv, reference, true);
-  const frame = describe(cv, scene, false);
   try {
-    return match(cv, ref, frame);
+    if (searchRegion) {
+      const sub = describe(cv, cropGrayFrame(scene, searchRegion), false);
+      try {
+        const hit = remapRegionMatch(match(cv, ref, sub), searchRegion, scene.width, scene.height);
+        if (hit) return hit;
+      } finally { sub.delete(); }
+    }
+    const frame = describe(cv, scene, false);
+    try {
+      return match(cv, ref, frame);
+    } finally {
+      frame.delete();
+    }
   } finally {
     ref.delete();
-    frame.delete();
   }
 }
 
@@ -195,13 +267,36 @@ export async function createProjectionObjectFinder(cv, rooms, signal) {
     }
   }
   return {
-    read(frame) {
+    read(frame, { searchRegions } = {}) {
       if (!templates.size) return [];
-      const scene = describe(cv, frame);
-      try {
-        return [...templates].map(([roomId, template]) => ({ roomId, ...match(cv, template, scene) }))
-          .filter(result => result.cameraCenter);
-      } finally { scene.delete(); }
+      const results = [];
+      const missed = [];
+      // Focused region pass: keeps board clutter out of ORB keypoints and Lowe ratio matching.
+      for (const [roomId, template] of templates) {
+        const region = searchRegions?.get?.(roomId) ?? searchRegions?.[roomId] ?? null;
+        if (region) {
+          const sub = describe(cv, cropGrayFrame(frame, region), false);
+          let hit = null;
+          try {
+            hit = remapRegionMatch(match(cv, template, sub), region, frame.width, frame.height);
+          } finally { sub.delete(); }
+          if (hit) {
+            results.push({ roomId, ...hit });
+            continue;
+          }
+        }
+        missed.push([roomId, template]);
+      }
+      if (missed.length) {
+        const scene = describe(cv, frame);
+        try {
+          for (const [roomId, template] of missed) {
+            const hit = match(cv, template, scene);
+            if (hit?.cameraCenter) results.push({ roomId, ...hit });
+          }
+        } finally { scene.delete(); }
+      }
+      return results;
     },
     delete() {
       for (const template of templates.values()) template.delete();

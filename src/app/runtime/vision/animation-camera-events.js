@@ -100,14 +100,14 @@ export function normalizeCameraEvent(input, scope) {
     return entry.kind === "presence" ? { kind: entry.kind, ...model, className: entry.className } : null;
   });
   if (conditions.some(entry => !entry)) return null;
-  const mode = ["while", "track-entry", "track-hold", "hold"].includes(input.mode) ? input.mode : "once";
+  const mode = ["while", "entry", "track-entry", "track-hold", "hold"].includes(input.mode) ? input.mode : "once";
   const trackEvent = isTrackEvent(mode);
-  const oneShot = mode === "once" || mode === "track-entry";
+  const oneShot = mode === "once" || mode === "entry" || mode === "track-entry";
   const roomIds = scope === "room" && Array.isArray(input.roomIds)
     ? [...new Set(input.roomIds.filter(identifier))].slice(0, 64) : [];
   if (mode === "while" && (conditions.some(entry => entry.kind !== "presence") || scope !== "room")) return null;
   if (mode !== "while" && scope === "room" && !roomIds.length) return null;
-  if (mode === "once" && conditions.some(entry => entry.kind === "presence")) return null;
+  if ((mode === "once" || mode === "entry") && conditions.some(entry => entry.kind === "presence")) return null;
   if (trackEvent && conditions.some(entry => entry.kind !== "track")) return null;
   if (mode === "hold" && conditions.some(entry => entry.kind !== "count" && entry.kind !== "track-meet")) return null;
   const supportsPriority = oneShot || isHeldEvent(mode);
@@ -117,11 +117,11 @@ export function normalizeCameraEvent(input, scope) {
   return {
     conditions, mode, roomIds,
     ...(gate && { animationGate: { scope: gate.scope, animationId: gate.animationId, timing: gate.timing } }),
-    logic: (mode === "once" || mode === "hold" || mode === "while") && input.logic === "any" ? "any" : "all",
+    logic: (mode === "once" || mode === "entry" || mode === "hold" || mode === "while") && input.logic === "any" ? "any" : "all",
     frames: bounded(input.frames, 2, 20, 4),
     stableMs: bounded(input.stableMs, 0, 10000, 1400),
     windowMs: bounded(input.windowMs, 1000, 30000, 7000),
-    durationMs: mode === "track-entry" || (mode === "once" && Number.isInteger(input.durationMs))
+    durationMs: mode === "track-entry" || mode === "entry" || (mode === "once" && Number.isInteger(input.durationMs))
       ? bounded(input.durationMs, 1000, 60000, 6000) : null,
     delayMs: mode !== "while" && scope === "room" ? bounded(input.delayMs, 0, 60000, 0) : 0,
     ...(scope === "room" && identifier(input.replacesAnimationId) && { replacesAnimationId: input.replacesAnimationId }),
@@ -412,7 +412,7 @@ export function createCameraEventBindings(board, zones, existingTargets = [], op
       ];
     }
     const matches = state => state.value === true && time - state.time <= freshMs;
-    if (isHeldEvent(entry.rule.mode) && entry.active.has(null)) {
+    if ((isHeldEvent(entry.rule.mode) || entry.rule.mode === "entry") && entry.active.has(null)) {
       const misses = state => state.value === false && time - state.time <= freshMs;
       const off = entry.rule.logic === "all" ? entry.states.some(misses) : entry.states.every(misses);
       return off ? [output("stop", null)] : [];
@@ -434,7 +434,7 @@ export function createCameraEventBindings(board, zones, existingTargets = [], op
     },
     syncTrackTargets(targets) {
       for (const entry of entries) {
-        if (!isTrackEvent(entry.rule.mode) || entry.pending.has(null)) continue;
+        if ((!isTrackEvent(entry.rule.mode) && entry.rule.mode !== "entry") || entry.pending.has(null)) continue;
         const active = targets.find(target => target.scope === entry.scope &&
           target.animationId === entry.definition.id && target.roomId === null);
         if (active) entry.active.add(null);

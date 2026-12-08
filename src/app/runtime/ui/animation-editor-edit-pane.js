@@ -213,11 +213,34 @@
 
     const model = field("Trained model", document.createElement("select"));
     const kind = field("Detected class", document.createElement("select"));
+    const clearKind = field("Clear on opposite class (optional)", document.createElement("select"));
     model.name = "modelId";
     kind.name = "className";
+    clearKind.name = "clearClassName";
     const confidence = numberField("Minimum confidence", binding?.minConfidence ?? 0.62, { min: 0.25, max: 1, step: 0.01 });
     const opacity = scope === "room" ? numberField("Verification opacity (optional)", binding?.verificationOpacity,
       { min: 0.1, max: 1, step: 0.01, placeholder: "Keep animation opacity" }) : null;
+    const boardRooms = scope === "room" ? (ctx.getBoard(boardId)?.rooms ?? []) : [];
+    const targetRooms = scope === "room" ? (() => {
+      const select = document.createElement("select");
+      select.multiple = true;
+      select.size = 5;
+      select.className = "anim-editor-room-choices";
+      const chosen = Array.isArray(binding?.roomIds) ? binding.roomIds : [];
+      for (const room of boardRooms) {
+        select.add(new Option(room.name || room.id, room.id, false, chosen.includes(room.id)));
+      }
+      return field("Target rooms (optional)", select);
+    })() : null;
+    const slotClusterInput = scope === "room" ? (() => {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.placeholder = "e.g. P01=S01, P02=S02, P03=S03";
+      input.value = binding?.slotClusters
+        ? Object.entries(binding.slotClusters).map(([slot, cluster]) => `${slot}=${cluster}`).join(", ")
+        : "";
+      return field("Slot to cluster mapping (optional)", input);
+    })() : null;
     const soundRule = field("Play sound when", document.createElement("select"));
     soundRule.add(new Option("The animation starts", "start"));
     soundRule.add(new Option("The count increases on the board", "count-increase"));
@@ -234,49 +257,62 @@
     }
     let available = new Map();
 
-    function updateClasses(selectedClass = "") {
+    function updateClasses(selectedClass = "", selectedClear = "") {
       const classes = available.get(model.value)?.classes ?? [];
       kind.replaceChildren(new Option("Select a class", ""), ...classes.map(name => new Option(name, name)));
       if (selectedClass && !classes.includes(selectedClass)) kind.add(new Option(`${selectedClass} (saved)`, selectedClass));
       kind.value = selectedClass;
       kind.disabled = !model.value;
+
+      clearKind.replaceChildren(new Option("None", ""), ...classes.map(name => new Option(name, name)));
+      if (selectedClear && !classes.includes(selectedClear)) clearKind.add(new Option(`${selectedClear} (saved)`, selectedClear));
+      clearKind.value = selectedClear;
+      clearKind.disabled = !model.value;
     }
 
-    function showModels(models, selectedModel, selectedClass) {
+    function showModels(models, selectedModel, selectedClass, selectedClear) {
       available = new Map(models.map(detector => [detector.id, detector]));
       model.replaceChildren(new Option("None", ""), ...models.map(detector => new Option(detector.name, detector.id)));
       if (selectedModel && !available.has(selectedModel)) model.add(new Option(`${selectedModel} (saved)`, selectedModel));
       model.value = selectedModel;
-      updateClasses(selectedClass);
+      updateClasses(selectedClass, selectedClear);
     }
 
     function save() {
       const modelId = model.value;
       const className = kind.value;
+      const clearClassName = clearKind.value && clearKind.value !== className ? clearKind.value : "";
+      const selectedRoomIds = targetRooms ? Array.from(targetRooms.selectedOptions, option => option.value) : [];
+      const parsedSlots = slotClusterInput
+        ? Object.fromEntries(slotClusterInput.value.split(",")
+          .map(pair => pair.split("=").map(part => part.trim()))
+          .filter(([slot, cluster]) => slot && cluster))
+        : (binding?.slotClusters ?? {});
+      const hasSlots = Object.keys(parsedSlots).length > 0;
       if (!confidence.reportValidity() || (opacity && !opacity.reportValidity())) return;
       patchAnimation(scope, boardId, def.id, { ...(modelId && className && { cameraEvent: null }), cameraTrigger: modelId && className ? {
         modelId, className, minConfidence: confidence.valueAsNumber || 0.62,
         verificationOpacity: opacity?.value ? opacity.valueAsNumber : null,
         ...(soundRule.value === "count-increase" && { soundRule: soundRule.value }),
-        ...(binding?.clearClassName && { clearClassName: binding.clearClassName }),
-        ...(binding?.slotClusters && { slotClusters: binding.slotClusters }),
-        ...(Array.isArray(binding?.roomIds) && binding.roomIds.length && { roomIds: binding.roomIds }),
+        ...(clearClassName && { clearClassName }),
+        ...(hasSlots && { slotClusters: parsedSlots }),
+        ...(selectedRoomIds.length && { roomIds: selectedRoomIds }),
       } : null });
     }
 
-    showModels([], binding?.modelId ?? "", binding?.className ?? "");
+    showModels([], binding?.modelId ?? "", binding?.className ?? "", binding?.clearClassName ?? "");
     model.addEventListener("change", () => {
       updateClasses();
       save();
     });
-    for (const input of [kind, confidence, opacity, soundRule].filter(Boolean)) input.addEventListener("change", save);
+    for (const input of [kind, clearKind, confidence, opacity, targetRooms, slotClusterInput, soundRule].filter(Boolean)) input.addEventListener("change", save);
     card.addEventListener("toggle", async () => {
       if (!card.open) return;
       try {
         const response = await fetch("/api/camera/models", { cache: "no-store", signal: AbortSignal.timeout(2000) });
         if (!response.ok) return;
         const { models } = await response.json();
-        if (card.isConnected) showModels(models, model.value, kind.value);
+        if (card.isConnected) showModels(models, model.value, kind.value, clearKind.value);
       } catch { /* Keep the saved selection if the catalog is temporarily unavailable. */ }
     });
     return card;
@@ -344,14 +380,15 @@
         ...(rule && { cameraTrigger: null }) });
     }
 
-    const modes = [["", "Off"], ["once", "Once per game"], ["track-entry", "Each time a track reaches a value"],
+    const modes = [["", "Off"], ["once", "Once per game"], ["entry", "Each time the conditions match"],
+      ["track-entry", "Each time a track reaches a value"],
       ["track-hold", "While the track conditions match"], ["hold", "While the object counts match"]];
     if (scope === "room") modes.push(["while", "While an object is in the room"]);
-    const conditionFor = mode => mode === "while" || mode === "hold"
-      ? { kind: mode === "hold" ? "count" : "presence", modelId: "", className: "", minConfidence: .8 }
+    const conditionFor = mode => mode === "while" || mode === "hold" || mode === "entry"
+      ? { kind: mode === "while" ? "presence" : "count", modelId: "", className: "", minConfidence: .8, ...(mode !== "while" && { minCount: 1 }) }
       : { kind: "track", track: "round", value: 0 };
     choose(card, "Trigger", modes, rule?.mode, mode => {
-      const durationMs = mode === "once" || mode === "track-entry" ? 6000 : null;
+      const durationMs = mode === "once" || mode === "entry" || mode === "track-entry" ? 6000 : null;
       rule = mode ? { mode, conditions: [conditionFor(mode)], logic: "all", roomIds: [], durationMs,
         frames: 4, stableMs: 1400, windowMs: 7000 } : null;
       save();
@@ -734,10 +771,10 @@
       }
       if (!rule) return;
       const settings = update => { Object.assign(rule, update); save(); };
-      const oneShot = rule.mode === "once" || rule.mode === "track-entry";
+      const oneShot = rule.mode === "once" || rule.mode === "entry" || rule.mode === "track-entry";
       choose(rules, "Camera automation", [["true", "Enabled"], ["false", "Paused"]],
         rule.enabled !== false, value => settings({ enabled: value === "true" }));
-      if (rule.mode === "once" || rule.mode === "hold" || rule.mode === "while") {
+      if (rule.mode === "once" || rule.mode === "entry" || rule.mode === "hold" || rule.mode === "while") {
         choose(rules, "Match", [["all", "All conditions"], ["any", "Any condition"]], rule.logic,
           logic => settings({ logic }));
       }
@@ -810,14 +847,19 @@
         wrapper.className = "anim-editor-event-condition";
         const update = patch => { Object.assign(condition, patch); save(); };
         rules.append(wrapper);
-        if (rule.mode === "once") {
-          choose(wrapper, "Condition", [
-            ["replacement", "An object appears and another disappears in its room"],
-            ["count", "Minimum visible object count"],
-            ["track", "Track reaches a value"],
-          ], condition.kind, kind => {
+        if (rule.mode === "once" || rule.mode === "entry" || rule.mode === "hold") {
+          const kindOptions = rule.mode === "hold"
+            ? [["count", "Minimum visible object count"], ["track-meet", "Track marker meets target class"]]
+            : [
+              ["replacement", "An object appears and another disappears in its room"],
+              ["count", "Minimum visible object count"],
+              ["track-meet", "Track marker meets target class"],
+              ["track", "Track reaches a value"],
+            ];
+          choose(wrapper, "Condition", kindOptions, condition.kind, kind => {
             rule.conditions[index] = kind === "track" ? { kind, track: "round", value: 0 }
-              : { kind, modelId: condition.modelId || "", className: "", minConfidence: .8 };
+              : kind === "track-meet" ? { kind, modelId: condition.modelId || "", className: "track-marker", targetClasses: [], minConfidence: .55 }
+              : { kind, modelId: condition.modelId || "", className: "", minConfidence: .8, ...(kind === "count" && { minCount: 1 }) };
             save();
             drawRules();
           });
@@ -854,6 +896,21 @@
           if (condition.kind === "replacement") {
             classField("Object added", "addedClass");
             classField("Object removed", "removedClass");
+          } else if (condition.kind === "track-meet") {
+            classField("Runner class", "className");
+            const currentTargets = Array.isArray(condition.targetClasses) ? condition.targetClasses : [];
+            const targetChoices = [...new Set([...classes, ...currentTargets])];
+            const select = document.createElement("select");
+            select.multiple = true;
+            select.size = 4;
+            select.className = "anim-editor-room-choices";
+            for (const name of targetChoices) {
+              select.add(new Option(name, name, false, currentTargets.includes(name)));
+            }
+            select.addEventListener("change", () => update({
+              targetClasses: Array.from(select.selectedOptions, option => option.value),
+            }));
+            field(wrapper, "Target classes", select);
           } else {
             classField("Detected class", "className");
           }
@@ -1476,9 +1533,13 @@
     eyebrow.textContent = "Coded effect";
     card.append(eyebrow);
 
+    const roomAnimations = scope === "room"
+      ? (ctx.getRoomFxProfile(boardId)?.animations ?? []).filter(anim => anim.id !== def.id)
+      : [];
     const rows = codedOptions.buildCodedOptionRows({
       scope,
       codedType: coded,
+      roomAnimations,
       get: (key) => def[key],
       set: (key, value) => patchAnimation(scope, boardId, def.id, { [key]: value }),
     });

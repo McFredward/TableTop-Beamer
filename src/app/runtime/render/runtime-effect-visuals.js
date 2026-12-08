@@ -2096,26 +2096,26 @@
     }
 
     const charge = smoothRange(age, .32, 3.1);
-    const strength = brightness * (.24 + charge * .76);
+    const strength = brightness * (.20 + charge * .58);
     const time = age - .42 * shutdownAge * shutdownProgress;
-    drawLightPool(c, x, y, radius * .37, radius * .31, color, strength * .22);
+    drawLightPool(c, x, y, radius * .35, radius * .29, color, strength * .15);
     generatorContacts.forEach((contact, index) => {
-      const ticks = time * (8.4 + index * .78) + index * .31;
+      const ticks = time * (5.6 + index * .55) + index * .31;
       const event = Math.floor(ticks);
       const seed = event * 29.3 + index * 318.91 + roomSeed;
       const flicker = heatHash01(seed);
-      const threshold = (index === 0 ? .62 : .78) - charge * .24 + shutdownProgress * .18;
+      const threshold = (index === 0 ? .72 : .84) - charge * .18 + shutdownProgress * .16;
       if (flicker <= threshold || shutdownProgress >= .94) return;
       const phase = ticks - event;
-      const burst = smoothRange(phase, 0, .13) * (1 - smoothRange(phase, .56 + flicker * .22, 1));
-      const amplitude = strength * burst * (.62 + flicker * .38);
+      const burst = smoothRange(phase, 0, .14) * (1 - smoothRange(phase, .54 + flicker * .22, 1));
+      const amplitude = strength * burst * (.52 + flicker * .32);
       const arcX = x + radius * contact.x;
       const arcY = y + radius * contact.y;
-      drawLightPool(c, arcX, arcY, radius * .21, radius * .16, color, amplitude * .38);
+      drawLightPool(c, arcX, y + radius * contact.y, radius * .18, radius * .14, color, amplitude * .24);
       c.save();
       c.translate(arcX, arcY);
-      c.rotate(contact.angle + (heatHash01(seed + 1) - .5) * .32);
-      drawGeneratorArc(c, seed, radius, radius * contact.length, color, amplitude);
+      c.rotate(contact.angle + (heatHash01(seed + 1) - .5) * .28);
+      drawGeneratorArc(c, seed, radius, radius * contact.length * .88, color, amplitude * .78);
       c.restore();
     });
     c.restore();
@@ -2791,8 +2791,12 @@
       c.fillStyle = `rgba(0, 0, 0, ${Math.min(0.3, dipAlpha) * opacity})`;
       c.fillRect(0, 0, w, h);
 
-      const tubeColor = "240, 235, 190";
-      const overlayAlpha = Math.min(0.4, flickerIntensity) * opacity;
+      const tintHex = typeof options.flickerColorHex === "string" && /^#[0-9a-f]{6}$/i.test(options.flickerColorHex)
+        ? options.flickerColorHex : null;
+      const tubeColor = tintHex
+        ? `${parseInt(tintHex.slice(1, 3), 16)}, ${parseInt(tintHex.slice(3, 5), 16)}, ${parseInt(tintHex.slice(5, 7), 16)}`
+        : "240, 235, 190";
+      const overlayAlpha = (tintHex ? Math.min(0.55, flickerIntensity * 1.25) : Math.min(0.4, flickerIntensity)) * opacity;
       if (overlayAlpha > 0.015 && isOnPeriod) {
         c.fillStyle = `rgba(${tubeColor}, ${overlayAlpha})`;
         c.fillRect(0, 0, w, h);

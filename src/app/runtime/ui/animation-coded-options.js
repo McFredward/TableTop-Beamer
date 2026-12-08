@@ -156,7 +156,7 @@
 
   // Build the ordered list of coded option rows for a resolved effect.
   // Returns [] when the effect has no options (caller renders nothing).
-  function buildCodedOptionRows({ scope, codedType, get, set }) {
+  function buildCodedOptionRows({ scope, codedType, get, set, roomAnimations = [] }) {
     const io = { get, set };
     const rows = [];
     const {
@@ -366,6 +366,32 @@
         label: "Break solid color",
         sub: "Cuts any solid-color animation in the same room during the flicker’s off-gate.",
       }));
+      const currentLink = String(io.get("inactiveColorAnimationId") ?? "");
+      const choices = [{ value: "", label: "Off (always default white)" }];
+      for (const anim of roomAnimations) {
+        if (anim?.id) choices.push({ value: anim.id, label: anim.name || anim.id });
+      }
+      if (currentLink && !choices.some(opt => opt.value === currentLink)) {
+        choices.push({ value: currentLink, label: `${currentLink} (saved)` });
+      }
+      const fallbackColorRow = makeColorRow(io, {
+        key: "inactiveColorHex",
+        label: "Fallback color",
+        fallbackHex: "#ff2620",
+      });
+      const linkRow = makeSelectRow({
+        get: key => io.get(key) ?? "",
+        set: (key, value) => {
+          io.set(key, value || null);
+          fallbackColorRow.hidden = !value;
+        },
+      }, {
+        key: "inactiveColorAnimationId",
+        label: "Fallback color when room animation is off",
+        options: choices,
+      });
+      fallbackColorRow.hidden = !currentLink;
+      rows.push(linkRow, fallbackColorRow);
     }
     if (isPowerOutage) {
       rows.push(makeToggleRow(io, {
@@ -412,6 +438,8 @@
   // list in two places.
   const CODED_OPTION_KEYS = [
     "colorHex",
+    "inactiveColorAnimationId",
+    "inactiveColorHex",
     "heatShowSource",
     "heatSyncNearestSource",
     "heatIrregularPulse",
