@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
+import { buildInPagePublisherScript } from "../src/server/ssr-stream-publisher.mjs";
 
 function loadLiveSyncCore() {
   const src = readFileSync(new URL("../src/app/runtime/live-sync/runtime-live-sync-core.js", import.meta.url), "utf8");
@@ -610,4 +611,245 @@ test("server.mjs sends activeTriggerTargets on lease, serverBootId on live-hello
   assert.match(serverSrc, /serverBootId: SERVER_BOOT_ID,/);
   assert.match(serverSrc, /activeEventTargets, activeTriggerTargets, startedAnimations/);
   assert.match(serverSrc, /else if \(!native && action === "stop"\) \{\s*const owner = cameraAnimationOwner\(scope, animationId, roomId\);[\s\S]*?if \(stillRunning\) res\.setHeader\("X-Camera-Reading-Expired", "1"\);/);
+});
+
+test("ssr-stream-publisher keeps VP9 getDisplayMedia in realtime video mode for detail while preserving maintain-resolution", () => {
+  const vp9Detail = buildInPagePublisherScript({
+    encoderConfig: { codecPreference: "vp9", contentHint: "detail" },
+  });
+  assert.match(vp9Detail, /videoTrack\.contentHint = "motion";/, "VP9 detail on getDisplayMedia must use motion to exit libvpx kScreensharing frame-dropper");
+  assert.match(vp9Detail, /const desiredPref = "maintain-resolution";/, "VP9 detail must keep maintain-resolution");
+
+  const h264Detail = buildInPagePublisherScript({
+    encoderConfig: { codecPreference: "h264", contentHint: "detail" },
+  });
+  assert.match(h264Detail, /videoTrack\.contentHint = "detail";/);
+  assert.match(h264Detail, /const desiredPref = "maintain-resolution";/);
+
+  const vp9Text = buildInPagePublisherScript({
+    encoderConfig: { codecPreference: "vp9", contentHint: "text" },
+  });
+  assert.match(vp9Text, /videoTrack\.contentHint = "text";/);
+  assert.match(vp9Text, /const desiredPref = "maintain-resolution";/);
+
+  const vp9Motion = buildInPagePublisherScript({
+    encoderConfig: { codecPreference: "vp9", contentHint: "motion" },
+  });
+  assert.match(vp9Motion, /videoTrack\.contentHint = "motion";/);
+  assert.match(vp9Motion, /const desiredPref = "maintain-framerate";/);
+
+  const vp9Default = buildInPagePublisherScript({
+    encoderConfig: { codecPreference: "vp9", contentHint: "default" },
+  });
+  assert.match(vp9Default, /videoTrack\.contentHint = "";/);
+  assert.match(vp9Default, /const desiredPref = "balanced";/);
+});
+
+test("runtime-gif-playback warms 128px anti-aliased compact frames from baked bitmaps and prefers them when compact=true", () => {
+  const gifSrc = readFileSync(new URL("../src/app/runtime/render/runtime-gif-playback.js", import.meta.url), "utf8");
+  const createdCanvases = [];
+  const idleQueue = [];
+  const windowObj = {
+    requestIdleCallback(fn) { idleQueue.push(fn); },
+  };
+  const sandbox = {
+    window: windowObj,
+    document: {
+      createElement(tag) {
+        assert.equal(tag, "canvas");
+        const drawCalls = [];
+        const ctx2d = {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          drawImage(...args) { drawCalls.push(args); },
+        };
+        const canvas = { width: 0, height: 0, drawCalls, ctx2d, getContext: () => ctx2d };
+        createdCanvases.push(canvas);
+        return canvas;
+      },
+    },
+    setTimeout: (fn) => { idleQueue.push(fn); return 1; },
+    clearTimeout: () => {},
+    setInterval: undefined,
+    Map,
+    Math,
+    Number,
+    String,
+    Object,
+    Array,
+    Date,
+    Error,
+    Promise,
+    performance: { now: () => 1000 },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(gifSrc, sandbox);
+  const mod = sandbox.window.TT_BEAMER_RUNTIME_GIF_PLAYBACK;
+  mod.init({
+    ROOM_GIF_ANIMATION_ASSETS: { fire: "/resources/animations/fire.gif" },
+    clampGifPlaybackSpeed: (v) => v,
+    clampRoomOpacity: (v) => v,
+  });
+
+  const path = "/resources/animations/fire.gif";
+  const entry = mod.getGifPlaybackCacheEntry(path);
+  const bitmaps = Array.from({ length: 6 }, (_, idx) => ({ id: idx, width: 498, height: 498 }));
+  entry.status = "ready";
+  entry.frameWidth = 498;
+  entry.frameHeight = 498;
+  entry.totalDurationMs = 240;
+  entry.frames = bitmaps.map((bitmap) => ({ bitmap, durationMs: 40 }));
+
+  // Before warming, compact=true falls back safely to bitmap.
+  assert.strictEqual(mod.getGifPlaybackFrame(path, 0, "loop", "forward", "", true), bitmaps[0]);
+
+  mod.warmCompactGifFrames(path);
+  let guard = 0;
+  while (idleQueue.length && guard++ < 10) {
+    idleQueue.shift()();
+  }
+  assert.equal(createdCanvases.length, 6, "all 6 frames must be warmed across idle chunks");
+  assert.equal(createdCanvases[0].width, 128);
+  assert.equal(createdCanvases[0].height, 128);
+  assert.equal(createdCanvases[0].ctx2d.imageSmoothingEnabled, true);
+  assert.equal(createdCanvases[0].ctx2d.imageSmoothingQuality, "high");
+  assert.strictEqual(createdCanvases[0].drawCalls[0][0], bitmaps[0]);
+
+  // compact=true MUST return the 128x128 smooth canvas; compact=false MUST still return the full bitmap.
+  assert.strictEqual(mod.getGifPlaybackFrame(path, 0, "loop", "forward", "", true), createdCanvases[0]);
+  assert.strictEqual(mod.getGifPlaybackFrame(path, 0.08, "loop", "forward", "", true), createdCanvases[2]);
+  assert.strictEqual(mod.getGifPlaybackFrame(path, 0, "loop", "forward", "", false), bitmaps[0]);
+
+  // Cache invalidation MUST drop stale compact frames.
+  assert.equal(mod.invalidateGifCacheForPath(path), true);
+  assert.equal(entry.compactFrames, null);
+  assert.equal(entry._compactWarming, false);
+});
+
+test("drawShipFire steps multi-room breakup fire GIFs on a 15 Hz beat while preserving smooth fade-in", () => {
+  const visualsSrc = readFileSync(new URL("../src/app/runtime/render/runtime-effect-visuals.js", import.meta.url), "utf8");
+  const seqSrc = readFileSync(new URL("../src/app/lib/domain/effect-sequence.js", import.meta.url), "utf8");
+  const board = JSON.parse(
+    readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
+  ).board;
+
+  class StubPath2D { moveTo() {} lineTo() {} closePath() {} quadraticCurveTo() {} arc() {} }
+  const drawEvents = [];
+  const makeCtx = () => {
+    const alphaStack = [];
+    const c = {
+      canvas: { width: 1920, height: 1080 },
+      globalAlpha: 1,
+      globalCompositeOperation: "source-over",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      save() { alphaStack.push(c.globalAlpha); },
+      restore() { if (alphaStack.length) c.globalAlpha = alphaStack.pop(); },
+      translate() {},
+      rotate() {},
+      scale() {},
+      clip() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      closePath() {},
+      quadraticCurveTo() {},
+      arc() {},
+      fill() {},
+      stroke() {},
+      fillRect() {},
+      drawImage(img) {
+        if (img && img.tag === "fire-frame") drawEvents.push({ alpha: c.globalAlpha, age: img.age });
+      },
+      createRadialGradient() { return { addColorStop() {} }; },
+    };
+    return c;
+  };
+  const windowObj = {};
+  const sandbox = {
+    window: windowObj,
+    Path2D: StubPath2D,
+    Float32Array,
+    performance: { now: () => 5000 },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: () => makeCtx() }) },
+    Math, Number, Array, Object, Map, Set, WeakMap, Infinity,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(seqSrc.replace(/\bexport\s+/g, ""), sandbox);
+  vm.runInContext(visualsSrc, sandbox);
+
+  const rooms = board.roomCatalog;
+  const breakupDef = board.insideFx.animations.find((a) => a.id === "facility-self-destruct");
+  const testSeqConfig = {
+    ...breakupDef.sequence,
+    explosionRoomIds: [rooms[0].id],
+    aftermathRoomIds: [rooms[0].id],
+    fireSpreadMs: 0,
+  };
+  const seq = sandbox.window.TT_BEAMER_EFFECT_SEQUENCE.makeEffectSequence(testSeqConfig, "ship-breakup", () => 0.42);
+  const fakeC = makeCtx();
+  const gifRequests = [];
+  const visuals = sandbox.window.TT_BEAMER_RUNTIME_EFFECT_VISUALS;
+  visuals.init({
+    canvas: { width: 1920, height: 1080 },
+    canvasCtx: fakeC,
+    state: { alignMode: false, boardId: "nemesis-lockdown-b" },
+    getBoard: () => ({ id: "nemesis-lockdown-b", rooms }),
+    getRuntimeVisualCaps: () => ({ nonCriticalDensityScale: 1 }),
+    getRoomRenderMetrics: (room) => {
+      const poly = (room.polygon ?? [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]]).map(([x, y]) => [x * 1920, y * 1080]);
+      return { polygon: poly, centerX: poly[0][0], centerY: poly[0][1], minX: 0, minY: 0, width: 100, height: 100 };
+    },
+    clipToInsideShip: () => true,
+    clipToPolygon: () => true,
+    appendPolygonPath: () => {},
+    resolveRoomGifRenderConfig: (type, age, _intensity, opts) => {
+      if (type === "fire") gifRequests.push({ age, compactFrame: opts.compactFrame });
+      return { frame: { tag: "fire-frame", age } };
+    },
+    warmCompactGifFrames: () => {},
+  });
+
+  const fullMetrics = { centerX: 960, centerY: 540, minX: 0, minY: 0, width: 1920, height: 1080, radius: 540 };
+  const drawOpts = { shipBoardId: "nemesis-lockdown-b", effectSequence: seq, opacity: 1, abortFade: 1 };
+  // Pick two consecutive 30fps frames (33.3ms apart) within the same 15 Hz bucket during the 0.65s fade-in.
+  const firstFireAt = sandbox.window.TT_BEAMER_EFFECT_SEQUENCE.shipFireStart(seq, rooms[0].id, seq.detonations[0].time);
+  const bucketBase = Math.ceil((firstFireAt + 0.08) * 15) / 15;
+  const frameA = bucketBase + 0.005;
+  const frameB = bucketBase + 0.038;
+  const frameC = bucketBase + (1 / 15) + 0.005;
+
+  gifRequests.length = 0;
+  drawEvents.length = 0;
+  visuals.drawEffectVisual("ship-breakup", frameA, 1, null, fullMetrics, drawOpts);
+  const reqsA = gifRequests.slice();
+  const drawsA = drawEvents.slice();
+
+  gifRequests.length = 0;
+  drawEvents.length = 0;
+  visuals.drawEffectVisual("ship-breakup", frameB, 1, null, fullMetrics, drawOpts);
+  const reqsB = gifRequests.slice();
+  const drawsB = drawEvents.slice();
+
+  gifRequests.length = 0;
+  drawEvents.length = 0;
+  visuals.drawEffectVisual("ship-breakup", frameC, 1, null, fullMetrics, drawOpts);
+  const reqsC = gifRequests.slice();
+
+  assert.ok(reqsA.length > 0, "expected active room fires in frameA");
+  assert.ok(reqsA.every((r) => r.compactFrame === true), "drawShipFire must request compactFrame: true");
+  assert.deepEqual(
+    reqsA.map((r) => r.age),
+    reqsB.slice(0, reqsA.length).map((r) => r.age),
+    "consecutive 30fps frames in the same 15 Hz bucket must sample identical fire GIF timestamps",
+  );
+  assert.ok(
+    drawsA.some((d, i) => drawsB[i] && drawsB[i].alpha > d.alpha),
+    "fire fade-in alpha must still advance smoothly between 30fps frames",
+  );
+  assert.ok(
+    reqsC[0].age > reqsA[0].age,
+    "next 15 Hz bucket must advance the fire GIF timestamp",
+  );
 });

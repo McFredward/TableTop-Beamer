@@ -99,13 +99,14 @@ export function createCameraTrackReader(board, layout, cv, registration, referen
   });
 }
 
-export async function checkCameraReading(model, setup, signal, currentFrame, currentId) {
+export async function checkCameraReading(model, setup, signal, currentFrame, currentId, options = {}) {
+  const skipVisibility = options?.skipVisibility === true;
   const modelId = model.modelId ?? "default";
   const cached = setup.checkedModels.get(modelId);
   if (cached?.frameId === model.frameId) return cached;
   model = filterCameraObjects(model, setup);
   const checksFire = setup.geometry && model.classes.includes("fire");
-  const checksVisibility = setup.bindings.needsVisibility(modelId);
+  const checksVisibility = !skipVisibility && setup.bindings.needsVisibility(modelId);
   if (!checksFire && !checksVisibility) return model;
 
   let frame = currentFrame;

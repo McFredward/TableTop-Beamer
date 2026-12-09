@@ -83,7 +83,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
         const peak = Math.abs(sample);
         return peak < .76 ? sample : Math.sign(sample) * (.76 + .2 * (1 - Math.exp(-5 * (peak - .76))));
       });
-      limiter.oversample = "2x";
+      limiter.oversample = "none";
       headroom.connect(limiter);
       limiter.connect(output.destination);
       finaleBus = headroom;

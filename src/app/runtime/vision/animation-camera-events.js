@@ -261,6 +261,7 @@ function followTrackMeet(condition, rule, boardId, boardAt) {
   const targetSeenCount = new Map();
   const targetMissCount = new Map();
   const confirmedTargets = new Set();
+  const coveredSlots = new Set();
 
   const slotOf = item => {
     if (!boardAt || !LOCKDOWN_TIME_TRACKS.has(boardId)) return null;
@@ -285,37 +286,71 @@ function followTrackMeet(condition, rule, boardId, boardAt) {
 
     if (hasTrackLayout) {
       const runnerSlots = new Set(runners.map(slotOf).filter(Number.isInteger));
+      const weakRunnerSlots = new Set(
+        pickObjects(frame, condition.className, Math.min(condition.minConfidence, 0.25))
+          .map(slotOf)
+          .filter(Number.isInteger),
+      );
       const targetSlots = new Set(targets.map(slotOf).filter(Number.isInteger));
+      const directSlots = new Set();
 
       // 1. Direct co-location on the same Time Track slot (e.g. placed underneath, beside, or partially stacked!).
       for (const slot of runnerSlots) {
         if (targetSlots.has(slot)) {
           met = true;
-          break;
+          directSlots.add(slot);
         }
+      }
+
+      // If runner and target are both directly visible on the same slot, runner is NOT hiding target there.
+      // Clear vertical-cover memory on that slot so removing the target while leaving runner stops the event!
+      for (const slot of directSlots) {
+        confirmedTargets.delete(slot);
+        coveredSlots.delete(slot);
+        targetSeenCount.delete(slot);
+        targetMissCount.delete(slot);
       }
 
       // 2. Track stably confirmed target slots so a full vertical cover (runner placed squarely atop target) still triggers!
       for (const slot of targetSlots) {
+        if (directSlots.has(slot)) continue;
         targetMissCount.set(slot, 0);
-        if (!runnerSlots.has(slot)) {
-          const seen = (targetSeenCount.get(slot) ?? 0) + 1;
-          targetSeenCount.set(slot, seen);
-          if (seen >= 3) confirmedTargets.add(slot);
-        }
+        coveredSlots.delete(slot);
+        const seen = (targetSeenCount.get(slot) ?? 0) + 1;
+        targetSeenCount.set(slot, seen);
+        if (seen >= 3) confirmedTargets.add(slot);
       }
       for (const slot of [...confirmedTargets]) {
         if (targetSlots.has(slot)) continue;
         if (runnerSlots.has(slot)) {
           // Runner is sitting directly on a previously confirmed target slot (and target isn't seen elsewhere).
-          if (targetSlots.size === 0) met = true;
+          if (targetSlots.size === 0) {
+            coveredSlots.add(slot);
+            targetMissCount.set(slot, 0);
+            met = true;
+          } else {
+            confirmedTargets.delete(slot);
+            coveredSlots.delete(slot);
+            targetSeenCount.delete(slot);
+            targetMissCount.delete(slot);
+          }
+        } else if (coveredSlots.has(slot)) {
+          // Once vertical cover engaged, lifting the runner off this slot (no runner even at weak confidence,
+          // e.g. hand removing the hidden token underneath) clears the cover so empty-slot re-placement stops cleanly.
+          if (!weakRunnerSlots.has(slot)) {
+            confirmedTargets.delete(slot);
+            coveredSlots.delete(slot);
+            targetSeenCount.delete(slot);
+            targetMissCount.delete(slot);
+          }
         } else {
-          // Target is absent AND runner is not covering it -> forget after 4 clear frames so removals never false-trigger!
+          // Target is absent AND runner is not covering it -> forget after 2 clear frames so removals never false-trigger!
           const miss = (targetMissCount.get(slot) ?? 0) + 1;
           targetMissCount.set(slot, miss);
-          if (miss >= 4) {
+          if (miss >= 2) {
             confirmedTargets.delete(slot);
             targetSeenCount.delete(slot);
+            targetMissCount.delete(slot);
           }
         }
       }

@@ -464,13 +464,14 @@
     const frameIdx = _resolveFrameIndex(entry, elapsedSeconds, playbackMode, playbackDirection, playbackPhase);
     const frame = entry.frames[frameIdx];
     if (!frame) return null;
-    // ImageDecoder fast-path (dashboard only) stores `bitmap` —
-    // ImageBitmap or HTMLCanvasElement, both directly drawable.
+    // ImageDecoder fast-path (dashboard) or baked ImageBitmap (SSR) stores `bitmap`.
+    // When `compact` is requested (multi-room breakup fires), prefer a pre-warmed
+    // anti-aliased compact canvas so downscaling large GIFs into small rooms stays smooth.
+    if (compact && entry.compactFrames?.has(frameIdx)) return entry.compactFrames.get(frameIdx);
     if (frame.bitmap) return frame.bitmap;
     // Parser path (always on /output/, fallback elsewhere) stores
     // ImageData. Lazily blit into the shared playback canvas.
     if (frame.imageData) {
-      if (compact && entry.compactFrames?.has(frameIdx)) return entry.compactFrames.get(frameIdx);
       const canvas = _ensurePlaybackCanvas(entry);
       if (!canvas) return null;
       if (entry._playbackCanvasFrameIndex !== frameIdx) {
@@ -621,7 +622,7 @@
     const entry = ensureGifPlaybackReady(path);
     if (!entry || entry._compactWarming) return;
     const startWarm = () => {
-      if (entry.status !== "ready" || !entry.frames.length || entry.frames[0]?.bitmap || !entry.frames[0]?.imageData) return;
+      if (entry.status !== "ready" || !entry.frames.length || (!entry.frames[0]?.bitmap && !entry.frames[0]?.imageData)) return;
       const frames = entry.compactFrames ??= new Map();
       if (frames.size >= entry.frames.length) return;
       entry._compactWarming = true;
@@ -631,31 +632,44 @@
           entry._compactWarming = false;
           return;
         }
-        const canvas = _ensurePlaybackCanvas(entry);
-        if (!canvas) {
+        const firstBmp = entry.frames[0]?.bitmap;
+        const canvas = firstBmp ? null : _ensurePlaybackCanvas(entry);
+        const srcW = firstBmp ? (firstBmp.width || entry.frameWidth || 0) : (canvas?.width || 0);
+        const srcH = firstBmp ? (firstBmp.height || entry.frameHeight || 0) : (canvas?.height || 0);
+        if (srcW <= 0 || srcH <= 0) {
           entry._compactWarming = false;
           return;
         }
-        const scale = Math.min(1, 160 / Math.max(canvas.width, canvas.height));
-        const sw = Math.max(1, Math.round(canvas.width * scale));
-        const sh = Math.max(1, Math.round(canvas.height * scale));
+        const scale = Math.min(1, 128 / Math.max(srcW, srcH));
+        if (scale >= 1 && firstBmp) {
+          entry._compactWarming = false;
+          return;
+        }
+        const sw = Math.max(1, Math.round(srcW * scale));
+        const sh = Math.max(1, Math.round(srcH * scale));
         let built = 0;
-        while (idx < entry.frames.length && built < 3) {
+        while (idx < entry.frames.length && built < 4) {
           const i = idx++;
           if (frames.has(i)) continue;
           const f = entry.frames[i];
-          if (!f?.imageData) continue;
+          if (!f?.bitmap && !f?.imageData) continue;
           try {
-            if (entry._playbackCanvasFrameIndex !== i) {
-              entry._playbackCanvasCtx.putImageData(f.imageData, 0, 0);
-              entry._playbackCanvasFrameIndex = i;
+            let source = f.bitmap;
+            if (!source) {
+              if (entry._playbackCanvasFrameIndex !== i) {
+                entry._playbackCanvasCtx.putImageData(f.imageData, 0, 0);
+                entry._playbackCanvasFrameIndex = i;
+              }
+              source = canvas;
             }
             const sampled = document.createElement("canvas");
             sampled.width = sw;
             sampled.height = sh;
             const sctx = sampled.getContext("2d");
             if (sctx) {
-              sctx.drawImage(canvas, 0, 0, sw, sh);
+              sctx.imageSmoothingEnabled = true;
+              sctx.imageSmoothingQuality = "high";
+              sctx.drawImage(source, 0, 0, sw, sh);
               frames.set(i, sampled);
               built += 1;
             }
@@ -833,6 +847,9 @@
     entry._playbackCanvas = null;
     entry._playbackCanvasCtx = null;
     entry._playbackCanvasFrameIndex = -1;
+    entry.compactFrames?.clear?.();
+    entry.compactFrames = null;
+    entry._compactWarming = false;
     entry.frameWidth = 0;
     entry.frameHeight = 0;
     return true;

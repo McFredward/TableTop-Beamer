@@ -1089,3 +1089,82 @@ test("Lockdown track-meet triggers on same-slot underneath/overlapping/covered t
     assert.ok(out.some(a => a.animationId === "facility-self-destruct" && a.action === "start"));
   }
 });
+
+test("Lockdown track-meet stops facility-self-destruct when autodestruction token is removed while track-marker remains on slot", () => {
+  const boardB = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url))).board;
+  const identityBoardAt = ([x, y]) => ({ x, y });
+  const classes = ["track-marker", "alert-marker", "autodestruction-yellow", "autodestruction-red"];
+  const mkObj = (kind, u, v, confidence = 0.88) => ({
+    kind, confidence, box: [u - 0.012, v - 0.018, 0.024, 0.036], anchor: [u, v],
+  });
+
+  // Case A: autodestruction-red confirmed on slot 03 (u=0.831), then track-marker placed beside it on slot 03,
+  // then autodestruction-red lifted off the board while track-marker stays on slot 03 -> MUST stop!
+  {
+    const bindings = createCameraEventBindings(boardB, [], [], { boardAt: identityBoardAt });
+    let seq = 0;
+    const step = (objects, timeMs) => {
+      const actions = bindings.observeModel("nemesis", {
+        frameId: `${1795770000000 + timeMs}-1-${++seq}`, classes, coverage: [0, 0, 1, 1], objects,
+      }, { suppressingPresentationOnly: true });
+      for (const action of actions) bindings.acknowledge(action, true);
+      return actions;
+    };
+    const autoOn03 = mkObj("autodestruction-red", 0.831, 0.044);
+    const trackOn04 = mkObj("track-marker", 0.800, 0.044);
+    const trackOn03 = mkObj("track-marker", 0.831, 0.075);
+
+    // 1. Confirm autodestruction-red on slot 03 while track-marker is on slot 04.
+    for (const t of [0, 700, 1400, 2100]) {
+      assert.deepEqual(step([trackOn04, autoOn03], t), []);
+    }
+    // 2. Place track-marker beside autodestruction-red on slot 03 -> starts facility-self-destruct.
+    assert.deepEqual(step([trackOn03, autoOn03], 2800), []);
+    assert.deepEqual(step([trackOn03, autoOn03], 3500), []);
+    assert.deepEqual(step([trackOn03, autoOn03], 4200), [
+      { scope: "inside", animationId: "facility-self-destruct", roomId: null, action: "start", event: true },
+    ]);
+    // 3. Remove autodestruction-red off the board, leaving track-marker on slot 03 -> MUST stop after 3 frames / 1.2s!
+    assert.deepEqual(step([trackOn03], 4900), []);
+    assert.deepEqual(step([trackOn03], 5600), []);
+    assert.deepEqual(step([trackOn03], 6300), [
+      { scope: "inside", animationId: "facility-self-destruct", roomId: null, action: "stop", event: true },
+    ]);
+  }
+
+  // Case B: autodestruction-yellow vertically covered by track-marker on slot 06 (u=0.736),
+  // then hand lifts track-marker for 1 frame to remove autodestruction-yellow and sets track-marker back on empty slot 06 -> MUST stop!
+  {
+    const bindings = createCameraEventBindings(boardB, [], [], { boardAt: identityBoardAt });
+    let seq = 0;
+    const step = (objects, timeMs) => {
+      const actions = bindings.observeModel("nemesis", {
+        frameId: `${1795780000000 + timeMs}-1-${++seq}`, classes, coverage: [0, 0, 1, 1], objects,
+      }, { suppressingPresentationOnly: true });
+      for (const action of actions) bindings.acknowledge(action, true);
+      return actions;
+    };
+    const autoOn06 = mkObj("autodestruction-yellow", 0.736, 0.044);
+    const trackOn07 = mkObj("track-marker", 0.705, 0.044);
+    const trackOn06 = mkObj("track-marker", 0.736, 0.044);
+    const weakTrackOn06 = mkObj("track-marker", 0.736, 0.044, 0.40);
+
+    // 1. Confirm autodestruction-yellow on slot 06.
+    for (const t of [0, 700, 1400]) assert.deepEqual(step([trackOn07, autoOn06], t), []);
+    // 2. Cover squarely with track-marker -> starts facility-self-destruct.
+    assert.deepEqual(step([trackOn06], 2100), []);
+    assert.deepEqual(step([trackOn06], 2800), []);
+    assert.deepEqual(step([trackOn06], 3500), [
+      { scope: "inside", animationId: "facility-self-destruct", roomId: null, action: "start", event: true },
+    ]);
+    // A single weak-confidence flicker on track-marker while still stacked must NOT clear cover.
+    assert.deepEqual(step([weakTrackOn06], 4200), []);
+    assert.deepEqual(step([trackOn06], 4900), []);
+    // 3. Hand lifts track-marker (1 frame empty) to pick up hidden autodestruction-yellow, then sets track-marker back on empty slot 06.
+    assert.deepEqual(step([], 5600), []);
+    assert.deepEqual(step([trackOn06], 6300), []);
+    assert.deepEqual(step([trackOn06], 7000), [
+      { scope: "inside", animationId: "facility-self-destruct", roomId: null, action: "stop", event: true },
+    ]);
+  }
+});

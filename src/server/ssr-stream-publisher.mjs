@@ -162,6 +162,18 @@ export function buildInPagePublisherScript({ encoderConfig = null, effectiveStre
   const contentHintValue = ["default", "detail", "motion", "text"].includes(encoderConfig?.contentHint)
     ? encoderConfig.contentHint
     : "detail";
+  // For VP9 (libvpx) on a getDisplayMedia tab-capture track, Chromium treats
+  // both "" and "detail" as VideoCodecMode::kScreensharing, which enables
+  // libvpx's aggressive overshoot frame-dropper (visible freezes / dropped
+  // frames during full-board explosion & fire bursts) and floors static QP at
+  // 32. Setting track.contentHint="motion" is the only value that switches
+  // getDisplayMedia VP9 into VideoCodecMode::kRealtimeVideo (4x sharper static
+  // QP ~8, zero overshoot drops), while degradationPreference="maintain-resolution"
+  // below keeps full 1080p sharpness.
+  const effectiveTrackContentHint =
+    contentHintValue === "default"
+      ? ""
+      : (codecPreference === "vp9" && contentHintValue === "detail" ? "motion" : contentHintValue);
   const codecMimeMatch = codecPreference === "vp9" ? "video/vp9" : "video/h264";
   return `
 (async () => {
@@ -312,7 +324,7 @@ export function buildInPagePublisherScript({ encoderConfig = null, effectiveStre
     // motion smoothness, even on screen-capture tracks (which Chromium
     // otherwise defaults to "motion" for).
     try {
-      videoTrack.contentHint = ${JSON.stringify(contentHintValue === "default" ? "" : contentHintValue)};
+      videoTrack.contentHint = ${JSON.stringify(effectiveTrackContentHint)};
       console.log("[ssr-publisher] track.contentHint set to '" + videoTrack.contentHint + "'");
     } catch (e) {
       console.warn("[ssr-publisher] contentHint assignment failed:", e?.message);

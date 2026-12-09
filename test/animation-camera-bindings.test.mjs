@@ -604,3 +604,24 @@ test("syncActiveTargets verifies and stops orphaned server room animations after
   }).actions;
   assert.deepEqual(f5, []);
 });
+
+test("checkCameraReading with skipVisibility skips camera bitmap fetch during suppressing presentation", async () => {
+  const board = makeBoard();
+  board.roomFx.animations[0].cameraTrigger = {
+    ...cameraTrigger, className: "malfunction", verificationOpacity: 0.38,
+  };
+  const bindings = createAnimationCameraBindings(board, { at: point => point }, 1, 1);
+  const setup = { width: 16, height: 16, bindings, checkedModels: new Map() };
+  const model = { modelId: "custom", frameId: "1795740000000-1-1", objects: [item], classes: ["malfunction"], coverage: [0, 0, 1, 1] };
+  const origFetch = globalThis.fetch;
+  let fetched = 0;
+  globalThis.fetch = async () => { fetched += 1; throw new Error("should not fetch bitmap"); };
+  try {
+    const reading = await checkCameraReading(model, setup, new AbortController().signal, undefined, undefined, { skipVisibility: true });
+    assert.equal(fetched, 0);
+    assert.equal(reading.objects.length, 1);
+    assert.equal(reading.malfunctionOverexposed, undefined);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

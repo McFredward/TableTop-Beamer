@@ -187,11 +187,13 @@ export async function runCameraAutomation() {
       if (setup !== current || modelGeneration !== generation || Number(time) < lease.since ||
           current.last.get(modelId) === model.frameId) return;
 
-      const reading = await checkCameraReading(model, current, signal);
+      const presentationActive = Boolean(lease.presentationActive);
+      const reading = await checkCameraReading(model, current, signal, undefined, undefined, {
+        skipVisibility: presentationActive,
+      });
       if (setup !== current) return;
       current.last.set(modelId, model.frameId);
       current.lastModelResultAt = performance.now();
-      const presentationActive = Boolean(lease.presentationActive);
       const { actions } = presentationActive ? { actions: [] } : current.bindings.observe(modelId, reading);
       if (!presentationActive && current.alien?.modelId === modelId && reading.classes.includes(current.alien.className)) {
         current.alien.follow(reading);

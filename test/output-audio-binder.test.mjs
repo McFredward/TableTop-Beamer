@@ -178,6 +178,7 @@ test("projector audio starts at the beginning after HDMI wake, loops, and respec
 
 test("finale audio crossfades on interruption and finishes the current sample at the end", async (t) => {
   const sources = [];
+  const waveShapers = [];
   let audioTime = 0;
   let wallTime = 10_000;
   const node = () => ({
@@ -204,7 +205,11 @@ test("finale audio crossfades on interruption and finishes the current sample at
         cancelAndHoldAtTime: (...args) => automation.push(["hold", ...args]),
       } };
     }
-    createWaveShaper() { return node(); }
+    createWaveShaper() {
+      const shaper = node();
+      waveShapers.push(shaper);
+      return shaper;
+    }
     createBufferSource() {
       return {
         ...node(),
@@ -228,6 +233,8 @@ test("finale audio crossfades on interruption and finishes the current sample at
   await flush();
   const [, playing, queued] = sources;
   assert.ok(playing.startArgs[0] < queued.startArgs[0]);
+  assert.equal(waveShapers.length, 1);
+  assert.equal(waveShapers[0].oversample, "none", "finale WaveShaper limiter must avoid 2x oversampling CPU overhead");
   audioTime = 1.25;
   wallTime += 250;
   const release = { at: wallTime, durationMs: 900 };
