@@ -31,8 +31,12 @@ import {
   normalizeXenoAiConfig,
   XENO_AI_HUD_BOUNDS,
   DEFAULT_XENO_AI_HUD_LAYOUT,
+  computeDefaultXenoHudLayoutForMapping,
   computeMovedXenoHudLayout,
+  computeProjectorBoardBounds,
   computeResizedXenoHudLayout,
+  computeXenoHudBoardCorners,
+  projectXenoHudCorners,
 } from "../src/app/lib/domain/xeno-ai.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -270,11 +274,11 @@ test("Xeno HUD drag & 8-handle resize stay strictly within bounds and anchor opp
   assert.ok(Math.abs(rMin.layout.x - base.x) < 1e-6);
   assert.ok(Math.abs(rMin.layout.y - base.y) < 1e-6);
 
-  // Scale up SE past maxWidth/maxHeight -> clamped cleanly
+  // Scale up SE past maxWidth/maxHeight -> clamped cleanly to projector edge
   const rMax = computeResizedXenoHudLayout(base, "se", 900, 900, 1000, 1000);
   assert.equal(rMax.hitLimit, true);
-  assert.equal(rMax.layout.width, XENO_AI_HUD_BOUNDS.maxWidth);
-  assert.equal(rMax.layout.height, Math.min(XENO_AI_HUD_BOUNDS.maxHeight, 1 - base.y));
+  assert.ok(Math.abs(rMax.layout.width - Math.min(XENO_AI_HUD_BOUNDS.maxWidth, 1 - base.x)) < 1e-6);
+  assert.ok(Math.abs(rMax.layout.height - Math.min(XENO_AI_HUD_BOUNDS.maxHeight, 1 - base.y)) < 1e-6);
 
   // Drag NW corner past left/top screen border -> right/bottom edge stays anchored at (0.5, 0.6)
   const rNW = computeResizedXenoHudLayout(base, "nw", -400, -400, 1000, 1000);
@@ -289,4 +293,38 @@ test("Xeno HUD drag & 8-handle resize stay strictly within bounds and anchor opp
   const rRot = computeResizedXenoHudLayout(rot90, "e", 0, 100, 1000, 1000);
   assert.ok(rRot.layout.width > rot90.width);
   assert.ok(rRot.layout.width <= XENO_AI_HUD_BOUNDS.maxWidth);
+});
+
+test("Board-relative Xeno HUD maps 1:1 through projection warp into table margins outside [0..1]", () => {
+  // Realistic table mapping (board occupies projector [0.20..0.72] x [0.18..0.83])
+  const remap = (u, v) => ({ x: 0.20 + u * 0.52, y: 0.18 + v * 0.65 });
+
+  const bounds = computeProjectorBoardBounds(remap);
+  assert.ok(bounds.margins.left > 0.35 && bounds.margins.left < 0.42);
+  assert.ok(bounds.margins.right > 0.50 && bounds.margins.right < 0.58);
+  assert.ok(bounds.margins.top > 0.24 && bounds.margins.top < 0.31);
+  assert.ok(bounds.margins.bottom > 0.22 && bounds.margins.bottom < 0.30);
+
+  // Default layout for this mapping lands cleanly beside the left edge of the board!
+  const resetLayout = computeDefaultXenoHudLayoutForMapping(remap, 1.5);
+  assert.equal(resetLayout.space, "board");
+  assert.ok(resetLayout.x < 0 && resetLayout.x + resetLayout.width <= 0.01);
+
+  // Dragging outside the left edge of the board stays inside the projector beam [0..1]
+  const base = { ...DEFAULT_XENO_AI_HUD_LAYOUT, x: 0.05, y: 0.15, width: 0.24, height: 0.60, rotationDeg: 0 };
+  const leftMove = computeMovedXenoHudLayout(base, -0.35, 0, { remapPoint: remap, boardAspect: 1.5 });
+  assert.equal(leftMove.clamped, false);
+  assert.ok(Math.abs(leftMove.layout.x - (-0.30)) < 1e-4);
+
+  // Dragging past the physical projector left beam (u < -0.3846) clamps right at projector x = 0!
+  const tooFarLeft = computeMovedXenoHudLayout(base, -0.80, 0, { remapPoint: remap, boardAspect: 1.5 });
+  assert.equal(tooFarLeft.clamped, true);
+  const projCorners = projectXenoHudCorners(computeXenoHudBoardCorners(tooFarLeft.layout, 1.5), remap);
+  const minProjX = Math.min(...projCorners.map(p => p[0]));
+  assert.ok(minProjX >= -0.002 && minProjX <= 0.01, `expected clamped projector left near 0, got ${minProjX}`);
+
+  // Dragging outside the right edge of the board (u = 1.05) stays inside projector [0..1]
+  const rightMove = computeMovedXenoHudLayout(base, 1.0, 0, { remapPoint: remap, boardAspect: 1.5 });
+  assert.equal(rightMove.clamped, false);
+  assert.ok(rightMove.layout.x > 1.0);
 });

@@ -393,6 +393,13 @@ function init({ output, board, active, editing = () => false, aligning = () => f
         margins.bottom = Math.max(margins.bottom, bounds.bottom - 1);
       }
     }
+    const xenoMargins = window.TT_BEAMER_XENO_HUD?.getTableMarginRequirement?.(board()?.id);
+    if (xenoMargins) {
+      margins.left = Math.max(margins.left, Number(xenoMargins.left) || 0);
+      margins.top = Math.max(margins.top, Number(xenoMargins.top) || 0);
+      margins.right = Math.max(margins.right, Number(xenoMargins.right) || 0);
+      margins.bottom = Math.max(margins.bottom, Number(xenoMargins.bottom) || 0);
+    }
     stage.classList.toggle("has-projection-margin", Object.values(margins).some(value => value > 0.001));
     for (const [side, value] of Object.entries(margins)) stage.style.setProperty(`--projection-margin-${side}`, value.toFixed(5));
   }
@@ -453,9 +460,10 @@ function init({ output, board, active, editing = () => false, aligning = () => f
     svg.classList.toggle("is-camera-locked", locked);
     const frameRect = editDocks && svg.getBoundingClientRect();
     const handleRadius = editDocks ? 8500 * handleScale() : 0;
+    const xenoMargins = window.TT_BEAMER_XENO_HUD?.getTableMarginRequirement?.(current?.id) ?? null;
     const key = JSON.stringify([current?.id, selected?.id, showOutline, placements,
       drag?.started ? drag.room.id : null, guides, highlightedDock, frameRect && [frameRect.width, frameRect.height],
-      handleRadius, locked, project([0, 0]), project([1, 1])]);
+      handleRadius, locked, project([0, 0]), project([1, 1]), xenoMargins]);
     const nextDefinitions = rooms.flatMap(room => [room.id, room.name, room.polygon, room.meta.projectionObject]);
     if (signature === key && definitions.length === nextDefinitions.length &&
         definitions.every((value, i) => value === nextDefinitions[i])) return;

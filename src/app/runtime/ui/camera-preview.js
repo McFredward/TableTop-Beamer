@@ -102,7 +102,13 @@ function bootCameraPreview() {
             return;
           }
           if (response.status !== 503) throw new Error(`Camera preview returned HTTP ${response.status}`);
-          setStatus("Waiting for the board camera. Check camera access in /output/ on the Pi.");
+          const camStatus = await fetch("/api/camera/status", {
+            cache: "no-store",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+          }).then(r => r.ok ? r.json() : null).catch(() => null);
+          setStatus(camStatus?.detail
+            ? `Waiting for the board camera — ${camStatus.detail}`
+            : "Waiting for the board camera. Check camera access in /output/ on the Pi.");
           delay = 750;
         }
       } catch {

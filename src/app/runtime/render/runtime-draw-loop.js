@@ -1961,6 +1961,7 @@
           targetContext: octx,
           targetWidth: ow,
           targetHeight: oh,
+          board: ctx.getBoard(state.boardId),
         })) {
           paintedObjects = true;
           objectCanvasDirty = true;
@@ -1978,6 +1979,7 @@
           output: false,
           uiView: state.uiView,
           alignMode: state.alignMode,
+          board: ctx.getBoard(state.boardId),
         });
       }
 

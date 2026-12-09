@@ -32,6 +32,7 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
   let ipv4;
   let addressRevision = 0;
   let frame = null;
+  let detail = null;
   let framesReceived = 0;
   let generation = 0;
   let pending = false;
@@ -47,6 +48,7 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
     ipv4 = valid;
     addressRevision++;
     frame = null;
+    detail = null;
     rate = null;
   }
   setAddress(address);
@@ -96,6 +98,7 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
         intervalBytes += jpeg.length;
       }
       frame = { jpeg, ...dimensions, arrival, generation, sequence: ++framesReceived, receivedAt: new Date().toISOString() };
+      detail = null;
       const elapsed = arrival - intervalStart;
       if (elapsed >= 1000) {
         rate = {
@@ -115,6 +118,23 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
     }
   }
 
+  async function reportStatus(req, readRawBody) {
+    const origin = req.headers.origin;
+    const host = req.headers.host;
+    if (!isAllowed(req) || !host || (origin !== "http://" + host && origin !== "https://" + host)) {
+      return { code: 403, error: "Camera status update is not allowed for this client" };
+    }
+    try {
+      const raw = await readRawBody(req, { maxBytes: 1024 });
+      const parsed = JSON.parse(raw.toString("utf8"));
+      const msg = typeof parsed?.detail === "string" ? parsed.detail.trim().slice(0, 240) : "";
+      detail = msg || null;
+      return { code: 204 };
+    } catch {
+      return { code: 400, error: "Invalid camera status payload" };
+    }
+  }
+
   return {
     get enabled() { return ipv4 !== null; },
     setAddress,
@@ -122,13 +142,14 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
       return isAllowed(req) ? { enabled: true, fps: FRAMES_PER_SECOND } : { enabled: false };
     },
     upload,
+    reportStatus,
     latestFrame,
     snapshot() {
       const fresh = latestFrame();
       return {
         source: "output-browser",
         status: fresh ? "streaming" : frame ? "stale" : "waiting",
-        detail: null,
+        detail: fresh ? null : detail,
         framesReceived,
         frame: fresh && {
           sequence: fresh.sequence, width: fresh.width, height: fresh.height,

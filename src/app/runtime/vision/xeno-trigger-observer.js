@@ -7,6 +7,7 @@
 //    room-labeled board snapshots / card-scanner crops for maximum AI vision accuracy.
 
 import { boardPointAtProjection, projectorPointOnCamera } from "../../lib/domain/projection-objects.js";
+import { computeXenoHudBoardCorners, projectXenoHudCorners } from "../../lib/domain/xeno-ai.js";
 import { normalizeRoomNumber } from "../../lib/domain/xeno-ai-topology.js";
 
 // Pure ROI patch comparison & debounce detector (fully unit-testable in Node without DOM/Canvas).
@@ -109,29 +110,12 @@ export function createTriggerPadDetector({
   };
 }
 
-// Compute the 4 projector-space corners [0..1] of a sub-rectangle inside the rotated HUD layout.
-export function hudSubRectCorners(hudLayout, subRect, aspect = 16 / 9) {
-  const cx = hudLayout.x + hudLayout.width / 2;
-  const cy = hudLayout.y + hudLayout.height / 2;
-  const rad = ((hudLayout.rotationDeg || 0) * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-
-  const localCorners = [
-    [subRect.x, subRect.y],
-    [subRect.x + subRect.width, subRect.y],
-    [subRect.x + subRect.width, subRect.y + subRect.height],
-    [subRect.x, subRect.y + subRect.height],
-  ];
-
-  return localCorners.map(([lx, ly]) => {
-    const px = hudLayout.x + lx * hudLayout.width - cx;
-    const py = hudLayout.y + ly * hudLayout.height - cy;
-    // Aspect-compensated rotation matching projection-objects.js
-    const rx = px * cos - (py * sin) / aspect;
-    const ry = px * sin * aspect + py * cos;
-    return [cx + rx, cy + ry];
-  });
+// Compute the 4 projector-space corners [0..1] of a sub-rectangle inside the board-relative HUD layout.
+// When `remapPoint` is supplied (the active board->projector mesh mapping), board-normalized corners
+// are mapped 1:1 into projector space; otherwise falls back to identity mapping.
+export function hudSubRectCorners(hudLayout, subRect, aspect = 16 / 9, remapPoint = null) {
+  const boardCorners = computeXenoHudBoardCorners(hudLayout, aspect, subRect);
+  return typeof remapPoint === "function" ? projectXenoHudCorners(boardCorners, remapPoint) : boardCorners;
 }
 
 // Map projector-space corners [0..1] into normalized camera coordinates [0..1].

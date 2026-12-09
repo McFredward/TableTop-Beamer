@@ -3,6 +3,7 @@
 // adapted to be playable from Round 1 with configurable Event Phase & Card Choice modes.
 // Pure ES module shared by server.mjs, runtime UI, and automated unit tests.
 
+import { boardPointAtProjection } from "./projection-objects.js";
 import {
   INTRUDER_ACTION_CARDS,
   INTRUDER_ACTION_CARD_BACK,
@@ -41,18 +42,19 @@ export const DIFFICULTY_MODES = Object.freeze([
 ]);
 
 export const XENO_AI_HUD_BOUNDS = Object.freeze({
-  minWidth: 0.14,
-  maxWidth: 0.72,
-  minHeight: 0.18,
-  maxHeight: 0.90,
-  minX: 0,
-  maxX: 1,
-  minY: 0,
-  maxY: 1,
+  minWidth: 0.12,
+  maxWidth: 0.85,
+  minHeight: 0.16,
+  maxHeight: 0.95,
+  minX: -0.9,
+  maxX: 1.9,
+  minY: -0.8,
+  maxY: 1.8,
 });
 
 export const DEFAULT_XENO_AI_HUD_LAYOUT = Object.freeze({
-  x: 0.018,
+  space: "board",
+  x: 0.02,
   y: 0.12,
   width: 0.25,
   height: 0.74,
@@ -69,13 +71,14 @@ const clamp = (value, min, max, fallback) =>
   Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 
 const wrapAngle = deg => (((Number(deg) || 0) % 360) + 540) % 360 - 180;
+const identityRemap = (u, v) => ({ x: u, y: v });
 
 export function normalizeXenoAiHudLayout(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const width = clamp(Number(src.width), XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, DEFAULT_XENO_AI_HUD_LAYOUT.width);
   const height = clamp(Number(src.height), XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, DEFAULT_XENO_AI_HUD_LAYOUT.height);
-  const x = clamp(Number(src.x), XENO_AI_HUD_BOUNDS.minX, Math.max(0, XENO_AI_HUD_BOUNDS.maxX - width), DEFAULT_XENO_AI_HUD_LAYOUT.x);
-  const y = clamp(Number(src.y), XENO_AI_HUD_BOUNDS.minY, Math.max(0, XENO_AI_HUD_BOUNDS.maxY - height), DEFAULT_XENO_AI_HUD_LAYOUT.y);
+  const x = clamp(Number(src.x), XENO_AI_HUD_BOUNDS.minX, XENO_AI_HUD_BOUNDS.maxX - width, DEFAULT_XENO_AI_HUD_LAYOUT.x);
+  const y = clamp(Number(src.y), XENO_AI_HUD_BOUNDS.minY, XENO_AI_HUD_BOUNDS.maxY - height, DEFAULT_XENO_AI_HUD_LAYOUT.y);
   const rotationDeg = Math.round(wrapAngle(src.rotationDeg ?? 0) * 10) / 10;
   const rawPad = src.triggerPad && typeof src.triggerPad === "object" ? src.triggerPad : {};
   const padW = clamp(Number(rawPad.width), 0.15, 0.65, DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.width);
@@ -83,6 +86,7 @@ export function normalizeXenoAiHudLayout(raw) {
   const padX = clamp(Number(rawPad.x), 0.02, Math.max(0.02, 0.98 - padW), DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.x);
   const padY = clamp(Number(rawPad.y), 0.02, Math.max(0.02, 0.98 - padH), DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.y);
   return {
+    space: "board",
     x,
     y,
     width,
@@ -92,27 +96,183 @@ export function normalizeXenoAiHudLayout(raw) {
   };
 }
 
-// Compute a bounded drag translation of the Xeno HUD inside normalized [0..1] projector space.
-export function computeMovedXenoHudLayout(baseLayout, dxNorm, dyNorm) {
-  const base = normalizeXenoAiHudLayout(baseLayout);
-  const rawX = base.x + (Number(dxNorm) || 0);
-  const rawY = base.y + (Number(dyNorm) || 0);
-  const maxX = Math.max(0, XENO_AI_HUD_BOUNDS.maxX - base.width);
-  const maxY = Math.max(0, XENO_AI_HUD_BOUNDS.maxY - base.height);
-  const x = clamp(rawX, XENO_AI_HUD_BOUNDS.minX, maxX, base.x);
-  const y = clamp(rawY, XENO_AI_HUD_BOUNDS.minY, maxY, base.y);
+// Compute the 4 corners [TL, TR, BR, BL] of a board-normalized HUD rectangle (or sub-rectangle)
+// in board-normalized coordinates (u, v), applying aspect-correct rotation around the HUD center.
+export function computeXenoHudBoardCorners(layout, boardAspect = 1, subRect = null) {
+  const aspect = Number.isFinite(boardAspect) && boardAspect > 0.1 ? boardAspect : 1;
+  const cx = layout.x + layout.width / 2;
+  const cy = layout.y + layout.height / 2;
+  const rad = ((layout.rotationDeg || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const sx = subRect ? subRect.x : 0;
+  const sy = subRect ? subRect.y : 0;
+  const sw = subRect ? subRect.width : 1;
+  const sh = subRect ? subRect.height : 1;
+
+  const locals = [
+    [sx, sy],
+    [sx + sw, sy],
+    [sx + sw, sy + sh],
+    [sx, sy + sh],
+  ];
+  return locals.map(([lx, ly]) => {
+    const dx = (layout.x + lx * layout.width - cx) * aspect;
+    const dy = layout.y + ly * layout.height - cy;
+    const rx = dx * cos - dy * sin;
+    const ry = dx * sin + dy * cos;
+    return [cx + rx / aspect, cy + ry];
+  });
+}
+
+export function projectXenoHudCorners(boardCorners, remapPoint = identityRemap) {
+  const fn = typeof remapPoint === "function" ? remapPoint : identityRemap;
+  return boardCorners.map(([u, v]) => {
+    const p = fn(u, v);
+    return [p?.x ?? u, p?.y ?? v];
+  });
+}
+
+export function computeXenoHudProjectorOverflow(layout, remapPoint = identityRemap, boardAspect = 1) {
+  const proj = projectXenoHudCorners(computeXenoHudBoardCorners(layout, boardAspect), remapPoint);
+  let maxOver = 0;
+  for (const [px, py] of proj) {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return Infinity;
+    if (px < 0) maxOver = Math.max(maxOver, -px);
+    if (px > 1) maxOver = Math.max(maxOver, px - 1);
+    if (py < 0) maxOver = Math.max(maxOver, -py);
+    if (py > 1) maxOver = Math.max(maxOver, py - 1);
+  }
+  return maxOver;
+}
+
+// Compute the projector screen's physical throw area expressed in board-normalized coordinates
+// by inverting the active projection mapping at the 4 projector corners + edge midpoints.
+export function computeProjectorBoardBounds(remapPoint) {
+  if (typeof remapPoint !== "function") {
+    return {
+      polygon: [[0, 0], [1, 0], [1, 1], [0, 1]],
+      margins: { left: 0, right: 0, top: 0, bottom: 0 },
+    };
+  }
+  const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(pt => boardPointAtProjection(remapPoint, pt));
+  const samples = [
+    ...corners,
+    boardPointAtProjection(remapPoint, [0.5, 0]),
+    boardPointAtProjection(remapPoint, [1, 0.5]),
+    boardPointAtProjection(remapPoint, [0.5, 1]),
+    boardPointAtProjection(remapPoint, [0, 0.5]),
+  ].filter(pt => Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1]));
+  if (samples.length < 4) {
+    return {
+      polygon: [[0, 0], [1, 0], [1, 1], [0, 1]],
+      margins: { left: 0, right: 0, top: 0, bottom: 0 },
+    };
+  }
+  const xs = samples.map(p => p[0]);
+  const ys = samples.map(p => p[1]);
   return {
-    layout: { ...base, x, y },
-    clamped: rawX < XENO_AI_HUD_BOUNDS.minX || rawX > maxX || rawY < XENO_AI_HUD_BOUNDS.minY || rawY > maxY,
+    polygon: corners,
+    margins: {
+      left: clamp(-Math.min(...xs), 0, 0.75, 0),
+      right: clamp(Math.max(...xs) - 1, 0, 0.75, 0),
+      top: clamp(-Math.min(...ys), 0, 0.65, 0),
+      bottom: clamp(Math.max(...ys) - 1, 0, 0.65, 0),
+    },
   };
 }
 
-// Compute a bounded 8-direction resize ("nw","n","ne","e","se","s","sw","w") in viewport pixel space,
-// anchoring the opposite edge/corner cleanly even when the HUD is rotated (0/90/180/270 deg).
-export function computeResizedXenoHudLayout(baseLayout, handle, dxPx, dyPx, areaWidth, areaHeight) {
+// Choose a clean reset placement: beside the left or right edge of the board if the active
+// projection mapping gives table margin there, otherwise neatly inside the board.
+export function computeDefaultXenoHudLayoutForMapping(remapPoint = identityRemap, boardAspect = 1) {
+  const base = normalizeXenoAiHudLayout(DEFAULT_XENO_AI_HUD_LAYOUT);
+  if (typeof remapPoint !== "function") return base;
+  const { margins } = computeProjectorBoardBounds(remapPoint);
+  const candidates = [];
+  if (margins.left >= 0.20) {
+    const w = clamp(margins.left - 0.03, XENO_AI_HUD_BOUNDS.minWidth, 0.30, base.width);
+    candidates.push({ ...base, x: -w - 0.015, y: 0.12, width: w, height: 0.74 });
+  }
+  if (margins.right >= 0.20) {
+    const w = clamp(margins.right - 0.03, XENO_AI_HUD_BOUNDS.minWidth, 0.30, base.width);
+    candidates.push({ ...base, x: 1.015, y: 0.12, width: w, height: 0.74 });
+  }
+  for (const cand of candidates) {
+    if (computeXenoHudProjectorOverflow(cand, remapPoint, boardAspect) <= 0.005) {
+      return normalizeXenoAiHudLayout(cand);
+    }
+  }
+  return base;
+}
+
+// Compute a bounded drag translation of the Xeno HUD in board-normalized space, staying
+// strictly within the active projector throw area (mapped via remapPoint; defaults to [0..1]).
+export function computeMovedXenoHudLayout(baseLayout, dxNorm, dyNorm, {
+  remapPoint = identityRemap,
+  boardAspect = 1,
+} = {}) {
   const base = normalizeXenoAiHudLayout(baseLayout);
-  const aw = Math.max(1, Number(areaWidth) || 1);
-  const ah = Math.max(1, Number(areaHeight) || 1);
+  const fn = typeof remapPoint === "function" ? remapPoint : identityRemap;
+  const dx = Number(dxNorm) || 0;
+  const dy = Number(dyNorm) || 0;
+  const baseOver = computeXenoHudProjectorOverflow(base, fn, boardAspect);
+  const tolerance = 1e-9;
+
+  const tryPos = (rx, ry) => {
+    const clampedX = clamp(rx, XENO_AI_HUD_BOUNDS.minX, XENO_AI_HUD_BOUNDS.maxX - base.width, base.x);
+    const clampedY = clamp(ry, XENO_AI_HUD_BOUNDS.minY, XENO_AI_HUD_BOUNDS.maxY - base.height, base.y);
+    const cand = { ...base, x: clampedX, y: clampedY };
+    const over = computeXenoHudProjectorOverflow(cand, fn, boardAspect);
+    const hitHard = clampedX !== rx || clampedY !== ry;
+    const ok = over <= tolerance || (baseOver > tolerance && over < baseOver);
+    return { cand, ok, hitHard, over };
+  };
+
+  const full = tryPos(base.x + dx, base.y + dy);
+  if (full.ok) {
+    return { layout: full.cand, clamped: full.hitHard };
+  }
+
+  // Binary-search along (dx, dy) and allow sliding cleanly along slanted projector edges!
+  const searchRay = (sx, sy, rayDx, rayDy) => {
+    let lo = 0;
+    let hi = 1;
+    let best = { ...base, x: sx, y: sy };
+    for (let i = 0; i < 26; i++) {
+      const mid = (lo + hi) / 2;
+      const probe = tryPos(sx + rayDx * mid, sy + rayDy * mid);
+      if (probe.ok) {
+        best = probe.cand;
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return best;
+  };
+
+  const afterX = searchRay(base.x, base.y, dx, 0);
+  const slideXY = searchRay(afterX.x, afterX.y, 0, dy);
+  const afterY = searchRay(base.x, base.y, 0, dy);
+  const slideYX = searchRay(afterY.x, afterY.y, dx, 0);
+  const distXY = Math.hypot(slideXY.x - base.x, slideXY.y - base.y);
+  const distYX = Math.hypot(slideYX.x - base.x, slideYX.y - base.y);
+  const best = distXY >= distYX ? slideXY : slideYX;
+  const snapZero = v => Math.abs(v) < 1e-6 ? 0 : v;
+  return { layout: { ...best, x: snapZero(best.x), y: snapZero(best.y) }, clamped: true };
+}
+
+// Compute a bounded 8-direction resize ("nw","n","ne","e","se","s","sw","w") in board pixel space,
+// anchoring the opposite edge/corner cleanly even when rotated, and clamping to the active projector throw area.
+export function computeResizedXenoHudLayout(baseLayout, handle, dxPx, dyPx, boardWidthPx, boardHeightPx, {
+  remapPoint = identityRemap,
+  boardAspect = null,
+} = {}) {
+  const base = normalizeXenoAiHudLayout(baseLayout);
+  const fn = typeof remapPoint === "function" ? remapPoint : identityRemap;
+  const aw = Math.max(1, Number(boardWidthPx) || 1);
+  const ah = Math.max(1, Number(boardHeightPx) || 1);
+  const aspect = Number.isFinite(boardAspect) && boardAspect > 0.1 ? boardAspect : aw / ah;
   const dir = String(handle || "se").toLowerCase();
   const hasE = dir.includes("e");
   const hasW = dir.includes("w");
@@ -124,84 +284,94 @@ export function computeResizedXenoHudLayout(baseLayout, handle, dxPx, dyPx, area
   const sin = Math.sin(rad);
   const dx = Number(dxPx) || 0;
   const dy = Number(dyPx) || 0;
+  const baseOver = computeXenoHudProjectorOverflow(base, fn, aspect);
+  const tolerance = 1e-9;
 
-  // Project pointer delta onto box-local axes (rotate by -rad)
-  const localDx = dx * cos + dy * sin;
-  const localDy = -dx * sin + dy * cos;
+  const evalCandidate = (scaleDx, scaleDy) => {
+    const localDx = scaleDx * cos + scaleDy * sin;
+    const localDy = -scaleDx * sin + scaleDy * cos;
+    const origWpx = base.width * aw;
+    const origHpx = base.height * ah;
+    const rawWpx = origWpx + (hasE ? localDx : hasW ? -localDx : 0);
+    const rawHpx = origHpx + (hasS ? localDy : hasN ? -localDy : 0);
+    const rawW = rawWpx / aw;
+    const rawH = rawHpx / ah;
+    const width = clamp(rawW, XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, base.width);
+    const height = clamp(rawH, XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, base.height);
 
-  const origWpx = base.width * aw;
-  const origHpx = base.height * ah;
-  const rawWpx = origWpx + (hasE ? localDx : hasW ? -localDx : 0);
-  const rawHpx = origHpx + (hasS ? localDy : hasN ? -localDy : 0);
+    const appliedDwPx = width * aw - origWpx;
+    const appliedDhPx = height * ah - origHpx;
+    const shiftLocalX = hasE ? appliedDwPx / 2 : hasW ? -appliedDwPx / 2 : 0;
+    const shiftLocalY = hasS ? appliedDhPx / 2 : hasN ? -appliedDhPx / 2 : 0;
+    const shiftWorldX = shiftLocalX * cos - shiftLocalY * sin;
+    const shiftWorldY = shiftLocalX * sin + shiftLocalY * cos;
 
-  const rawW = rawWpx / aw;
-  const rawH = rawHpx / ah;
-  let width = clamp(rawW, XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, base.width);
-  let height = clamp(rawH, XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, base.height);
+    const origCx = base.x + base.width / 2;
+    const origCy = base.y + base.height / 2;
+    const rawX = origCx + shiftWorldX / aw - width / 2;
+    const rawY = origCy + shiftWorldY / ah - height / 2;
 
-  // When axis-aligned (0/180 deg), prevent growing past the screen edge so the anchored opposite edge never slides.
-  let hitEdge = false;
-  if (Math.abs(sin) < 0.001) {
-    const flipped = cos < 0;
-    const growLeft = flipped ? hasE : hasW;
-    const growRight = flipped ? hasW : hasE;
-    const growTop = flipped ? hasS : hasN;
-    const growBottom = flipped ? hasN : hasS;
-    const origLeft = base.x;
-    const origRight = base.x + base.width;
-    const origTop = base.y;
-    const origBottom = base.y + base.height;
+    const maxX = XENO_AI_HUD_BOUNDS.maxX - width;
+    const maxY = XENO_AI_HUD_BOUNDS.maxY - height;
+    const x = clamp(rawX, XENO_AI_HUD_BOUNDS.minX, maxX, base.x);
+    const y = clamp(rawY, XENO_AI_HUD_BOUNDS.minY, maxY, base.y);
+    const cand = { ...base, x, y, width, height };
+    const over = computeXenoHudProjectorOverflow(cand, fn, aspect);
+    const hitHard =
+      rawW < XENO_AI_HUD_BOUNDS.minWidth ||
+      rawW > XENO_AI_HUD_BOUNDS.maxWidth ||
+      rawH < XENO_AI_HUD_BOUNDS.minHeight ||
+      rawH > XENO_AI_HUD_BOUNDS.maxHeight ||
+      x !== rawX ||
+      y !== rawY;
+    const ok = over <= tolerance || (baseOver > tolerance && over < baseOver);
+    return { cand, ok, hitHard, over };
+  };
 
-    if (growLeft && origRight - width < XENO_AI_HUD_BOUNDS.minX) {
-      width = clamp(origRight - XENO_AI_HUD_BOUNDS.minX, XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, base.width);
-      hitEdge = true;
-    }
-    if (growRight && origLeft + width > XENO_AI_HUD_BOUNDS.maxX) {
-      width = clamp(XENO_AI_HUD_BOUNDS.maxX - origLeft, XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, base.width);
-      hitEdge = true;
-    }
-    if (growTop && origBottom - height < XENO_AI_HUD_BOUNDS.minY) {
-      height = clamp(origBottom - XENO_AI_HUD_BOUNDS.minY, XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, base.height);
-      hitEdge = true;
-    }
-    if (growBottom && origTop + height > XENO_AI_HUD_BOUNDS.maxY) {
-      height = clamp(XENO_AI_HUD_BOUNDS.maxY - origTop, XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, base.height);
-      hitEdge = true;
-    }
+  const full = evalCandidate(dx, dy);
+  if (full.ok) {
+    return { layout: full.cand, hitLimit: full.hitHard };
   }
 
-  const appliedDwPx = width * aw - origWpx;
-  const appliedDhPx = height * ah - origHpx;
-  const shiftLocalX = hasE ? appliedDwPx / 2 : hasW ? -appliedDwPx / 2 : 0;
-  const shiftLocalY = hasS ? appliedDhPx / 2 : hasN ? -appliedDhPx / 2 : 0;
-  const shiftWorldX = shiftLocalX * cos - shiftLocalY * sin;
-  const shiftWorldY = shiftLocalX * sin + shiftLocalY * cos;
-
-  const origCx = base.x + base.width / 2;
-  const origCy = base.y + base.height / 2;
-  const rawX = origCx + shiftWorldX / aw - width / 2;
-  const rawY = origCy + shiftWorldY / ah - height / 2;
-
-  const maxX = Math.max(0, XENO_AI_HUD_BOUNDS.maxX - width);
-  const maxY = Math.max(0, XENO_AI_HUD_BOUNDS.maxY - height);
-  const x = clamp(rawX, XENO_AI_HUD_BOUNDS.minX, maxX, base.x);
-  const y = clamp(rawY, XENO_AI_HUD_BOUNDS.minY, maxY, base.y);
-
-  const hitLimit =
-    hitEdge ||
-    rawW < XENO_AI_HUD_BOUNDS.minWidth ||
-    rawW > XENO_AI_HUD_BOUNDS.maxWidth ||
-    rawH < XENO_AI_HUD_BOUNDS.minHeight ||
-    rawH > XENO_AI_HUD_BOUNDS.maxHeight ||
-    rawX < XENO_AI_HUD_BOUNDS.minX ||
-    rawX > maxX ||
-    rawY < XENO_AI_HUD_BOUNDS.minY ||
-    rawY > maxY;
-
-  return {
-    layout: { ...base, x, y, width, height },
-    hitLimit,
+  // Clamp along X and Y independently so dragging a corner past one edge still lets the other axis grow cleanly!
+  const findMax = (targetX, targetY) => {
+    let lo = 0;
+    let hi = 1;
+    let bestT = 0;
+    for (let i = 0; i < 26; i++) {
+      const mid = (lo + hi) / 2;
+      if (evalCandidate(targetX * mid, targetY * mid).ok) {
+        bestT = mid;
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return bestT;
   };
+
+  // Search X component first, then Y component with X fixed, and compare against Y-first
+  const tx1 = findMax(dx, 0);
+  let loY = 0, hiY = 1, ty1 = 0;
+  for (let i = 0; i < 26; i++) {
+    const mid = (loY + hiY) / 2;
+    if (evalCandidate(dx * tx1, dy * mid).ok) { ty1 = mid; loY = mid; } else { hiY = mid; }
+  }
+  const res1 = evalCandidate(dx * tx1, dy * ty1);
+
+  const ty2 = findMax(0, dy);
+  let loX = 0, hiX = 1, tx2 = 0;
+  for (let i = 0; i < 26; i++) {
+    const mid = (loX + hiX) / 2;
+    if (evalCandidate(dx * mid, dy * ty2).ok) { tx2 = mid; loX = mid; } else { hiX = mid; }
+  }
+  const res2 = evalCandidate(dx * tx2, dy * ty2);
+
+  const score1 = Math.abs(res1.cand.width - base.width) + Math.abs(res1.cand.height - base.height);
+  const score2 = Math.abs(res2.cand.width - base.width) + Math.abs(res2.cand.height - base.height);
+  const best = (res1.ok && (!res2.ok || score1 >= score2)) ? res1.cand : (res2.ok ? res2.cand : base);
+  const snapZero = v => Math.abs(v) < 1e-6 ? 0 : v;
+  return { layout: { ...best, x: snapZero(best.x), y: snapZero(best.y) }, hitLimit: true };
 }
 
 export function normalizeXenoAiConfig(raw, boardId = null) {

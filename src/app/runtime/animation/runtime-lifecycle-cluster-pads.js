@@ -43,6 +43,39 @@
     };
   }
 
+  function _resolveRailPlacement(rect, scale, rail) {
+    const { railTop, railHeight } = _computeClippedRail(rect, scale);
+    const railVisualBottom = railTop + railHeight * scale;
+    const railWidth = Math.max(80, rail?.offsetWidth || 130) * scale;
+    let side = "left";
+
+    // Automatically snap cluster rail to the opposite side of the board when the
+    // Xeno Hive Window is moved onto the cluster rail's side so they never overlap.
+    const hudRect = window.TT_BEAMER_XENO_HUD?.getDashboardScreenRect?.();
+    if (hudRect && hudRect.width > 0 && hudRect.height > 0) {
+      const vertOverlap = hudRect.bottom > railTop - 12 && hudRect.top < railVisualBottom + 12;
+      if (vertOverlap) {
+        const touchesLeft = hudRect.left < rect.left + 2;
+        const touchesRight = hudRect.right > rect.right - 2;
+        if (touchesLeft && !touchesRight) {
+          side = "right";
+        } else if (touchesRight && !touchesLeft) {
+          side = "left";
+        } else if (touchesLeft && touchesRight) {
+          side = hudRect.centerX < (rect.left + rect.right) / 2 ? "right" : "left";
+        }
+      }
+    }
+
+    const projArea = document.querySelector(".projection-area");
+    const paRect = projArea?.getBoundingClientRect?.();
+    let railAnchorX = side === "right" ? rect.right : rect.left;
+    if (paRect && side === "right") {
+      railAnchorX = Math.min(rect.right, paRect.right - railWidth);
+    }
+    return { side, railAnchorX, railTop, railHeight };
+  }
+
   function init(dependencies) {
     ctx = dependencies?.ctx ?? dependencies;
     stopAnimation = dependencies?.stopAnimation ?? null;
@@ -77,11 +110,12 @@
           // so visual_top = rail-top, visual_bottom = rail-top + rail-height * rail-scale.
           // To clip to [paRect.top, paRect.bottom], new rail-height =
           // clippedVisualHeight / rail-scale.
-          const { railTop, railHeight } = _computeClippedRail(rect, scale);
-          const key = `${rect.left.toFixed(1)}|${railTop.toFixed(1)}|${railHeight.toFixed(1)}|${scale.toFixed(4)}`;
+          const { side, railAnchorX, railTop, railHeight } = _resolveRailPlacement(rect, scale, rail);
+          const key = `${side}|${railAnchorX.toFixed(1)}|${railTop.toFixed(1)}|${railHeight.toFixed(1)}|${scale.toFixed(4)}`;
           if (key !== lastRailKey) {
             lastRailKey = key;
-            rail.style.setProperty("--rail-left", `${rect.left}px`);
+            rail.dataset.railSide = side;
+            rail.style.setProperty("--rail-left", `${railAnchorX}px`);
             rail.style.setProperty("--rail-top", `${railTop}px`);
             rail.style.setProperty("--rail-height", `${railHeight}px`);
             rail.style.setProperty("--rail-scale", String(scale));
@@ -98,7 +132,7 @@
   // The position:fixed cluster rail is synced to the stage's current screen
   // rect on every tick + on resize — the rail sits outside #stage (avoiding
   // the dashboard's overflow:hidden chain) but visually attaches to the
-  // stage's left edge.
+  // stage's left edge (or auto-snaps to the right edge if Xeno HUD is on the left).
   function syncClusterPadsRect() {
     const container = document.getElementById("cluster-pads");
     if (!container) return;
@@ -113,8 +147,9 @@
     // gap-closure-35: rail-top + rail-height clipped to projection-area.
     const layoutWidth = stage.clientWidth || rect.width;
     const scale = rect.width / Math.max(1, layoutWidth);
-    const { railTop, railHeight } = _computeClippedRail(rect, scale);
-    container.style.setProperty("--rail-left", `${rect.left}px`);
+    const { side, railAnchorX, railTop, railHeight } = _resolveRailPlacement(rect, scale, container);
+    container.dataset.railSide = side;
+    container.style.setProperty("--rail-left", `${railAnchorX}px`);
     container.style.setProperty("--rail-top", `${railTop}px`);
     container.style.setProperty("--rail-height", `${railHeight}px`);
     container.style.setProperty("--rail-scale", String(scale));

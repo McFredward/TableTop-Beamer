@@ -54,3 +54,15 @@ test("only complete, fresh camera frames become available to consumers", async (
   assert.equal(camera.latestFrame(), null);
   assert.equal(camera.snapshot().status, "stale");
 });
+
+test("output-camera diagnostic status is stored for the paired client and cleared on frame arrival", async () => {
+  const camera = createOutputCameraUpload({ address, staleMs: 200 });
+  const payload = Buffer.from(JSON.stringify({ detail: "Board camera device busy on the Pi (retrying automatically…)." }));
+  assert.equal((await camera.reportStatus(request("192.0.2.21"), async () => payload)).code, 403);
+  assert.equal((await camera.reportStatus(request(address, { "content-type": "application/json" }), async () => payload)).code, 204);
+  assert.equal(camera.snapshot().detail, "Board camera device busy on the Pi (retrying automatically…).");
+
+  assert.equal((await camera.upload(request(), async () => jpeg)).code, 204);
+  assert.equal(camera.snapshot().status, "streaming");
+  assert.equal(camera.snapshot().detail, null);
+});

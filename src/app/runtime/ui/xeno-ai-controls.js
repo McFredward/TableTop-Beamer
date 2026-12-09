@@ -4,6 +4,7 @@
 import xenoHud, { getCardScannerSubRect } from "../render/runtime-xeno-hud.js";
 import {
   DEFAULT_XENO_AI_HUD_LAYOUT,
+  computeDefaultXenoHudLayoutForMapping,
   computeMovedXenoHudLayout,
   computeResizedXenoHudLayout,
 } from "../../lib/domain/xeno-ai.js";
@@ -438,26 +439,54 @@ if (!isFinalOutput) {
     hudInteractState.box.classList.toggle("is-editing", positioningActive);
     xenoHud.setPositionEditMode(positioningActive);
     if (!hudInteractState.dragging) {
+      xenoHud.setLocalLayoutOverride(null);
       hudInteractState.layout = { ...xenoHud.getActiveHudLayout() };
-      applyHudBoxGeometry(hudInteractState, false);
+      applyHudBoxGeometry(hudInteractState, false, { writeOverride: false });
     }
   }
 
-  function applyHudBoxGeometry(st, clamped = false) {
+  function getActiveRemapPoint() {
+    const mapping = window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING;
+    return typeof mapping?.remapPoint === "function" ? mapping.remapPoint : null;
+  }
+
+  function applyHudBoxGeometry(st, clamped = false, { writeOverride = st.dragging } = {}) {
     const l = st.layout;
-    st.box.style.left = `${l.x * 100}%`;
-    st.box.style.top = `${l.y * 100}%`;
-    st.box.style.width = `${l.width * 100}%`;
-    st.box.style.height = `${l.height * 100}%`;
+    const m = xenoHud.getDashboardBoardRect?.();
+    if (m) {
+      const leftPx = m.boardX + l.x * m.boardW;
+      const topPx = m.boardY + l.y * m.boardH;
+      const widthPx = l.width * m.boardW;
+      const heightPx = l.height * m.boardH;
+      st.box.style.left = `${leftPx}px`;
+      st.box.style.top = `${topPx}px`;
+      st.box.style.width = `${widthPx}px`;
+      st.box.style.height = `${heightPx}px`;
+      st.box.classList.toggle("is-near-top", topPx < 44);
+    } else {
+      st.box.style.left = `${l.x * 100}%`;
+      st.box.style.top = `${l.y * 100}%`;
+      st.box.style.width = `${l.width * 100}%`;
+      st.box.style.height = `${l.height * 100}%`;
+      st.box.classList.toggle("is-near-top", l.y < 0.06);
+    }
     st.box.style.transform = l.rotationDeg ? `rotate(${l.rotationDeg}deg)` : "";
     st.box.classList.toggle("is-clamped", Boolean(clamped));
-    st.box.classList.toggle("is-near-top", l.y < 0.06);
     const wPct = Math.round(l.width * 100);
     const hPct = Math.round(l.height * 100);
     const rotTag = l.rotationDeg ? ` · ${Math.round(l.rotationDeg)}°` : "";
     st.label.textContent = `${wPct}% × ${hPct}%${rotTag}${clamped ? " (LIMIT)" : ""}`;
-    xenoHud.setLocalLayoutOverride(l);
+    if (writeOverride) {
+      xenoHud.setLocalLayoutOverride(l);
+    }
+    window.TT_BEAMER_RUNTIME_LIFECYCLE_CLUSTER_PADS?.updateClusterPadsRect?.();
   }
+
+  xenoHud.onDashboardBoardMetrics?.(() => {
+    if (hudInteractState && !hudInteractState.dragging) {
+      applyHudBoxGeometry(hudInteractState, false, { writeOverride: false });
+    }
+  });
 
   function mountInteractiveHudOverlay() {
     const area = document.querySelector(".projection-area");
@@ -564,13 +593,14 @@ if (!isFinalOutput) {
     rotBtn.addEventListener("click", e => {
       e.stopPropagation();
       st.layout = { ...st.layout, rotationDeg: ((st.layout.rotationDeg || 0) + 90) % 360 };
-      applyHudBoxGeometry(st, false);
+      applyHudBoxGeometry(st, false, { writeOverride: true });
       void persistLayout();
     });
     resetBtn.addEventListener("click", e => {
       e.stopPropagation();
-      st.layout = { ...DEFAULT_XENO_AI_HUD_LAYOUT, triggerPad: { ...DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad } };
-      applyHudBoxGeometry(st, false);
+      const m = xenoHud.getDashboardBoardRect?.();
+      st.layout = computeDefaultXenoHudLayoutForMapping(getActiveRemapPoint(), m?.boardAspect || 1);
+      applyHudBoxGeometry(st, false, { writeOverride: true });
       void persistLayout();
     });
 
@@ -579,15 +609,20 @@ if (!isFinalOutput) {
       const handleEl = e.target.closest(".xeno-hud-handle");
       e.preventDefault();
       e.stopPropagation();
-      const rect = overlay.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
+      const m = xenoHud.getDashboardBoardRect?.();
+      const boardW = m?.boardW || overlay.getBoundingClientRect().width;
+      const boardH = m?.boardH || overlay.getBoundingClientRect().height;
+      const boardAspect = m?.boardAspect || (boardW / Math.max(1, boardH));
+      if (!boardW || !boardH) return;
 
       const startX = e.clientX;
       const startY = e.clientY;
       const origLayout = { ...st.layout };
       const handleDir = handleEl?.dataset?.handle || null;
+      const remapPoint = getActiveRemapPoint();
 
       st.dragging = true;
+      xenoHud.setDragging?.(true);
       box.classList.add("is-dragging");
       const captureTarget = handleEl || box;
       try { captureTarget.setPointerCapture(e.pointerId); } catch {}
@@ -596,11 +631,17 @@ if (!isFinalOutput) {
         const dxPx = ev.clientX - startX;
         const dyPx = ev.clientY - startY;
         if (handleDir) {
-          const res = computeResizedXenoHudLayout(origLayout, handleDir, dxPx, dyPx, rect.width, rect.height);
+          const res = computeResizedXenoHudLayout(origLayout, handleDir, dxPx, dyPx, boardW, boardH, {
+            remapPoint,
+            boardAspect,
+          });
           st.layout = res.layout;
           applyHudBoxGeometry(st, res.hitLimit);
         } else {
-          const res = computeMovedXenoHudLayout(origLayout, dxPx / rect.width, dyPx / rect.height);
+          const res = computeMovedXenoHudLayout(origLayout, dxPx / boardW, dyPx / boardH, {
+            remapPoint,
+            boardAspect,
+          });
           st.layout = res.layout;
           applyHudBoxGeometry(st, res.clamped);
         }
@@ -612,6 +653,7 @@ if (!isFinalOutput) {
         captureTarget.removeEventListener("pointerup", onEnd);
         captureTarget.removeEventListener("pointercancel", onEnd);
         st.dragging = false;
+        xenoHud.setDragging?.(false);
         box.classList.remove("is-dragging", "is-clamped");
         applyHudBoxGeometry(st, false);
         void persistLayout();
@@ -1502,14 +1544,28 @@ if (!isFinalOutput) {
 
   // ── 4. Camera Board Capture + Trigger Pad Auto-Observer Loop ──
 
+  async function readLatestCameraFrame(signal) {
+    const res = await fetch("/api/camera/latest.jpg", {
+      cache: "no-store",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(2200)]),
+    }).catch(() => null);
+    if (!res?.ok) return null;
+    const frameId = res.headers.get("X-Camera-Frame-Id") || null;
+    const bitmap = await createImageBitmap(await res.blob()).catch(() => null);
+    return bitmap ? { bitmap, frameId } : null;
+  }
+
   async function captureCameraTurnContext(boardId, { forScanner = false, slotCount = 3 } = {}) {
     const status = await fetch("/api/camera/status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
-    if (!status?.connected || !status.frameId) return {};
-    const bitmap = await readCameraBitmap(status.frameId, AbortSignal.timeout(2500)).catch(() => null);
+    const streaming = status?.status === "streaming" || status?.connected === true;
+    const frameKey = status?.frame?.sequence ?? status?.frameId ?? null;
+    if (!streaming || !frameKey) return {};
+    const fetched = await readLatestCameraFrame(AbortSignal.timeout(2500));
+    const bitmap = fetched?.bitmap ?? (status?.frameId ? await readCameraBitmap(status.frameId, AbortSignal.timeout(2500)).catch(() => null) : null);
     if (!bitmap) return {};
     try {
       const boards = await apiJson("/api/boards").catch(() => null);
-      const board = boards?.boards?.find(b => b.boardId === boardId);
+      const board = boards?.boards?.find(b => b.boardId === boardId || b.id === boardId);
       if (board && (!cachedRegistration || cachedRegistration.boardId !== boardId || cachedRegistration.width !== bitmap.width)) {
         try {
           const reg = await registerCameraBoard(board, bitmap, AbortSignal.timeout(6000));
@@ -1519,9 +1575,14 @@ if (!isFinalOutput) {
 
       if (forScanner) {
         const layout = xenoHud.getActiveHudLayout();
-        const scanCorners = hudSubRectCorners(layout, getCardScannerSubRect());
+        const boardAspect = (board?.imageWidth > 0 && board?.imageHeight > 0)
+          ? board.imageWidth / board.imageHeight
+          : (xenoHud.getDashboardBoardRect?.()?.boardAspect || 16 / 9);
+        const remapPoint = getActiveRemapPoint();
+        const scanCorners = hudSubRectCorners(layout, getCardScannerSubRect(), boardAspect, remapPoint);
         const camCorners = mapProjectorRectToCamera(scanCorners, {
           surface: cachedSurface,
+          gridRemap: remapPoint,
           registration: cachedRegistration?.registration,
           camWidth: bitmap.width,
           camHeight: bitmap.height,
@@ -1546,28 +1607,39 @@ if (!isFinalOutput) {
     const snap = latestSnapshot;
     if (!snap?.enabled || !snap.config?.triggerZone?.cameraEnabled || !snap.match || busyAction) return;
     const status = await fetch("/api/camera/status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
-    if (!status?.connected || !status.frameId || status.frameId === lastTriggerFrameId) return;
-    lastTriggerFrameId = status.frameId;
+    const streaming = status?.status === "streaming" || status?.connected === true;
+    const frameKey = status?.frame?.sequence ?? status?.frameId ?? null;
+    if (!streaming || !frameKey || frameKey === lastTriggerFrameId) return;
+    lastTriggerFrameId = frameKey;
 
     // Fetch latest calibrated projector surface if we don't have it for this board yet
     if (!cachedSurface || cachedSurfaceBoardId !== snap.match.boardId) {
       cachedSurface = null;
       cachedSurfaceBoardId = snap.match.boardId;
-      const prof = await fetch("/api/projection-profiles", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
-      const boardProfiles = prof?.profiles?.[snap.match.boardId];
-      if (boardProfiles) {
-        const firstWithSurface = Object.values(boardProfiles).find(p => Array.isArray(p?.objectCalibration?.surface));
-        if (firstWithSurface) cachedSurface = firstWithSurface.objectCalibration.surface;
+      const boardId = snap.match.boardId;
+      const list = await fetch(`/api/projection-profiles?boardId=${encodeURIComponent(boardId)}`, { cache: "no-store" })
+        .then(r => r.ok ? r.json() : null).catch(() => null);
+      for (const name of list?.names ?? []) {
+        const loaded = await fetch(`/api/projection-profiles/load?boardId=${encodeURIComponent(boardId)}&name=${encodeURIComponent(name)}`, { cache: "no-store" })
+          .then(r => r.ok ? r.json() : null).catch(() => null);
+        if (Array.isArray(loaded?.data?.objectCalibration?.surface)) {
+          cachedSurface = loaded.data.objectCalibration.surface;
+          break;
+        }
       }
     }
 
-    const bitmap = await readCameraBitmap(status.frameId, AbortSignal.timeout(2000)).catch(() => null);
+    const fetched = await readLatestCameraFrame(AbortSignal.timeout(2000));
+    const bitmap = fetched?.bitmap ?? null;
     if (!bitmap) return;
     try {
       const layout = xenoHud.getActiveHudLayout();
-      const padCorners = hudSubRectCorners(layout, layout.triggerPad);
+      const boardAspect = xenoHud.getDashboardBoardRect?.()?.boardAspect || 16 / 9;
+      const remapPoint = getActiveRemapPoint();
+      const padCorners = hudSubRectCorners(layout, layout.triggerPad, boardAspect, remapPoint);
       const camCorners = mapProjectorRectToCamera(padCorners, {
         surface: cachedSurface,
+        gridRemap: remapPoint,
         registration: cachedRegistration?.registration,
         camWidth: bitmap.width,
         camHeight: bitmap.height,

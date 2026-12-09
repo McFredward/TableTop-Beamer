@@ -5699,6 +5699,18 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && routePath === "/api/camera/output-status") {
+      const { code, error } = await outputCamera.reportStatus(req, readRawBody);
+      if (res.destroyed) return;
+      if (error) {
+        req.resume();
+        sendJson(res, code, { error });
+      } else {
+        res.writeHead(204).end();
+      }
+      return;
+    }
+
     if (req.method === "POST" && routePath === "/api/camera/frame") {
       const { code, error } = await outputCamera.upload(req, readRawBody);
       if (res.destroyed) return;

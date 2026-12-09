@@ -214,6 +214,10 @@
     // when the user pans the board past the projection-area's edges.
     if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => {
+        if (window.TT_BEAMER_RUNTIME_LIFECYCLE_CLUSTER_PADS?.updateClusterPadsRect) {
+          window.TT_BEAMER_RUNTIME_LIFECYCLE_CLUSTER_PADS.updateClusterPadsRect();
+          return;
+        }
         const rail = document.getElementById("cluster-pads");
         if (!rail) return;
         const rect = ctx.stage.getBoundingClientRect();

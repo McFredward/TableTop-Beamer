@@ -5,7 +5,13 @@ import {
   getActionCardSectionBounds,
   INTRUDER_ACTION_CARD_BACK,
 } from "../../lib/domain/xeno-ai-cards.js";
-import { DEFAULT_XENO_AI_HUD_LAYOUT, normalizeXenoAiHudLayout } from "../../lib/domain/xeno-ai.js";
+import {
+  computeProjectorBoardBounds,
+  computeXenoHudBoardCorners,
+  DEFAULT_XENO_AI_HUD_LAYOUT,
+  normalizeXenoAiHudLayout,
+  projectXenoHudCorners,
+} from "../../lib/domain/xeno-ai.js";
 
 const imageCache = new Map();
 
@@ -98,8 +104,98 @@ function createXenoHudController() {
   let lastPlayedTimestamp = 0;
   let lastSoundTurn = -1;
   let positionEditMode = false;
+  let draggingLayout = false;
   let localLayoutOverride = null;
+  let lastBoardMetricsKey = "";
   const listeners = new Set();
+  const boardMetricsListeners = new Set();
+
+  function getActiveProjectionMapping() {
+    return window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING ?? null;
+  }
+
+  function getDashboardBoardRect() {
+    const stage = document.getElementById("stage");
+    const area = stage?.closest(".projection-area") || document.querySelector(".projection-area");
+    if (!stage || !area) return null;
+    const areaRect = area.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    if (!(stageRect.width > 0 && stageRect.height > 0 && areaRect.width > 0 && areaRect.height > 0)) return null;
+    return {
+      area,
+      stage,
+      areaRect,
+      stageRect,
+      boardX: stageRect.left - areaRect.left,
+      boardY: stageRect.top - areaRect.top,
+      boardW: stageRect.width,
+      boardH: stageRect.height,
+      boardAspect: stageRect.width / stageRect.height,
+    };
+  }
+
+  function getBoardAspect(board, fallbackW = 16, fallbackH = 9) {
+    if (board?.imageWidth > 0 && board?.imageHeight > 0) {
+      return board.imageWidth / board.imageHeight;
+    }
+    const m = getDashboardBoardRect();
+    if (m?.boardAspect > 0.1) return m.boardAspect;
+    return fallbackW > 0 && fallbackH > 0 ? fallbackW / fallbackH : 16 / 9;
+  }
+
+  function getDashboardScreenRect() {
+    if (!isHudActive()) return null;
+    const m = getDashboardBoardRect();
+    if (!m) return null;
+    const layout = getActiveHudLayout();
+    const boardCorners = computeXenoHudBoardCorners(layout, m.boardAspect);
+    const screenCorners = boardCorners.map(([u, v]) => [
+      m.stageRect.left + u * m.stageRect.width,
+      m.stageRect.top + v * m.stageRect.height,
+    ]);
+    const xs = screenCorners.map(p => p[0]);
+    const ys = screenCorners.map(p => p[1]);
+    const left = Math.min(...xs);
+    const right = Math.max(...xs);
+    const top = Math.min(...ys);
+    const bottom = Math.max(...ys);
+    return {
+      left,
+      right,
+      top,
+      bottom,
+      width: right - left,
+      height: bottom - top,
+      centerX: (left + right) / 2,
+      centerY: (top + bottom) / 2,
+      corners: screenCorners,
+    };
+  }
+
+  function getTableMarginRequirement(boardId = null) {
+    const zero = { left: 0, right: 0, top: 0, bottom: 0 };
+    if (!isHudActive()) return zero;
+    if (boardId && snapshot?.match?.boardId && snapshot.match.boardId !== boardId) return zero;
+    const margins = { left: 0, right: 0, top: 0, bottom: 0 };
+    const mapping = getActiveProjectionMapping();
+    if (mapping?.hasGridDisplacements?.() && typeof mapping.remapPoint === "function") {
+      const proj = computeProjectorBoardBounds(mapping.remapPoint).margins;
+      margins.left = Math.max(margins.left, Math.min(0.72, proj.left));
+      margins.right = Math.max(margins.right, Math.min(0.72, proj.right));
+      margins.top = Math.max(margins.top, Math.min(0.55, proj.top));
+      margins.bottom = Math.max(margins.bottom, Math.min(0.55, proj.bottom));
+    }
+    // Also ensure the committed HUD layout itself always fits comfortably inside .projection-area
+    const committed = normalizeXenoAiHudLayout(snapshot?.config?.hudLayout ?? DEFAULT_XENO_AI_HUD_LAYOUT);
+    const corners = computeXenoHudBoardCorners(committed, getBoardAspect(null));
+    const xs = corners.map(p => p[0]);
+    const ys = corners.map(p => p[1]);
+    margins.left = Math.max(margins.left, Math.min(0.75, Math.max(0, -Math.min(...xs) + 0.02)));
+    margins.right = Math.max(margins.right, Math.min(0.75, Math.max(0, Math.max(...xs) - 1 + 0.02)));
+    margins.top = Math.max(margins.top, Math.min(0.60, Math.max(0, -Math.min(...ys) + 0.02)));
+    margins.bottom = Math.max(margins.bottom, Math.min(0.60, Math.max(0, Math.max(...ys) - 1 + 0.02)));
+    return margins;
+  }
 
   function playCue(kind) {
     if (!snapshot?.config?.boardHighlights?.soundEffects) return;
@@ -117,6 +213,8 @@ function createXenoHudController() {
   function applySnapshot(next) {
     const prevTurn = snapshot?.match?.turnNumber ?? -1;
     const prevPhase = snapshot?.match?.phase ?? null;
+    const prevEnabled = Boolean(snapshot?.enabled);
+    const prevLayoutJson = JSON.stringify(snapshot?.config?.hudLayout ?? null);
     snapshot = next && typeof next === "object" ? next : null;
     const curTurn = snapshot?.match?.turnNumber ?? -1;
     const curPhase = snapshot?.match?.phase ?? null;
@@ -127,6 +225,12 @@ function createXenoHudController() {
         playCue(snapshot?.match?.activePlay?.mode === "attack" ? "attack" : "card");
       }
     }
+    const nextEnabled = Boolean(snapshot?.enabled);
+    const nextLayoutJson = JSON.stringify(snapshot?.config?.hudLayout ?? null);
+    if (nextEnabled !== prevEnabled || (!draggingLayout && nextLayoutJson !== prevLayoutJson)) {
+      window.TT_BEAMER_PROJECTION_OBJECTS?.update?.();
+    }
+    window.TT_BEAMER_RUNTIME_LIFECYCLE_CLUSTER_PADS?.updateClusterPadsRect?.();
     for (const fn of listeners) {
       try { fn(snapshot); } catch {}
     }
@@ -150,8 +254,17 @@ function createXenoHudController() {
     positionEditMode = Boolean(enabled);
   }
 
+  function setDragging(active) {
+    draggingLayout = Boolean(active);
+  }
+
   function setLocalLayoutOverride(layout) {
     localLayoutOverride = layout ? normalizeXenoAiHudLayout(layout) : null;
+  }
+
+  function onDashboardBoardMetrics(fn) {
+    boardMetricsListeners.add(fn);
+    return () => boardMetricsListeners.delete(fn);
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -805,7 +918,7 @@ function createXenoHudController() {
     c.strokeRect(x, y, w, h);
 
     const pad = 8;
-    const fLabel = Math.max(9, Math.min(12, Math.round(w * 0.06)));
+    const fLabel = Math.max(8, Math.min(12, Math.round(w * 0.058)));
     const backImg = getCachedImage(match.cardBackRef || INTRUDER_ACTION_CARD_BACK);
 
     // Left half: Hand Card Backs + Deck count
@@ -814,7 +927,7 @@ function createXenoHudController() {
     c.font = `bold ${fLabel}px monospace`;
     c.textAlign = "left";
     c.textBaseline = "top";
-    c.fillText(`HAND ${match.handCount}/${match.handLimit}`, x + pad, y + 6);
+    c.fillText(`HAND ${match.handCount}/${match.handLimit}`, x + pad, y + 6, Math.max(24, leftW - pad - 4));
 
     const cardH = Math.max(28, Math.min(h - fLabel - 26, 78));
     const cardW = cardH * (450 / 628);
@@ -840,12 +953,13 @@ function createXenoHudController() {
 
     // Right half: Public Face-Up Discard Pile!
     const rx = x + leftW + 4;
-    const rw = w - leftW - 8;
+    const rw = Math.max(24, w - leftW - 8);
     c.fillStyle = "#ff8599";
     c.font = `bold ${fLabel}px monospace`;
     c.textAlign = "left";
     c.textBaseline = "top";
-    c.fillText(`DISCARD (${match.discardCount})`, rx, y + 6);
+    const discLabel = rw < 62 ? `DISC(${match.discardCount})` : `DISCARD (${match.discardCount})`;
+    c.fillText(discLabel, rx, y + 6, rw - 2);
 
     const disc = match.discardCards ?? [];
     if (disc.length) {
@@ -893,6 +1007,8 @@ function createXenoHudController() {
     targetContext = null,
     targetWidth = 0,
     targetHeight = 0,
+    board = null,
+    remapPoint = null,
   } = {}) {
     if (!snapshot?.enabled || !snapshot?.match) {
       if (!targetContext) hideHudCanvas();
@@ -920,20 +1036,75 @@ function createXenoHudController() {
 
     const match = snapshot.match;
     const layout = getActiveHudLayout();
-    const px = layout.x * width;
-    const py = layout.y * height;
-    const pw = layout.width * width;
-    const ph = layout.height * height;
-    const cx = px + pw / 2;
-    const cy = py + ph / 2;
+    const mapping = getActiveProjectionMapping();
+    const activeRemap = typeof remapPoint === "function" ? remapPoint : mapping?.remapPoint;
+
+    let pixelCorners;
+    if (output) {
+      // Output / SSR: map board-normalized HUD corners 1:1 through the active projection warp!
+      const boardAspect = getBoardAspect(board, width, height);
+      const boardCorners = computeXenoHudBoardCorners(layout, boardAspect);
+      const projCorners = projectXenoHudCorners(boardCorners, activeRemap);
+      pixelCorners = projCorners.map(([px, py]) => [px * width, py * height]);
+    } else {
+      // Dashboard: render in exact 1:1 board-relative pixels anchored to #stage!
+      const m = getDashboardBoardRect();
+      if (!m) return false;
+      const key = `${m.boardX.toFixed(1)}|${m.boardY.toFixed(1)}|${m.boardW.toFixed(1)}|${m.boardH.toFixed(1)}`;
+      if (key !== lastBoardMetricsKey) {
+        lastBoardMetricsKey = key;
+        for (const fn of boardMetricsListeners) {
+          try { fn(m); } catch {}
+        }
+      }
+      // Show subtle projector throw boundary while dragging or editing position when a mapping is active
+      if ((positionEditMode || draggingLayout) && mapping?.hasGridDisplacements?.() && typeof activeRemap === "function") {
+        const projPoly = computeProjectorBoardBounds(activeRemap).polygon;
+        if (projPoly.length === 4) {
+          const pts = projPoly.map(([u, v]) => [m.boardX + u * m.boardW, m.boardY + v * m.boardH]);
+          c.save();
+          c.strokeStyle = "rgba(56, 232, 255, 0.42)";
+          c.lineWidth = 1.5;
+          c.setLineDash([7, 5]);
+          c.beginPath();
+          c.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+          c.closePath();
+          c.stroke();
+          c.setLineDash([]);
+          const labelX = Math.max(8, Math.min(width - 120, Math.min(...pts.map(p => p[0])) + 8));
+          const labelY = Math.max(16, Math.min(height - 10, Math.min(...pts.map(p => p[1])) + 14));
+          c.fillStyle = "rgba(56, 232, 255, 0.78)";
+          c.font = "bold 10px monospace";
+          c.textAlign = "left";
+          c.textBaseline = "top";
+          c.fillText("PROJECTOR AREA", labelX, labelY);
+          c.restore();
+        }
+      }
+      const boardCorners = computeXenoHudBoardCorners(layout, m.boardAspect);
+      pixelCorners = boardCorners.map(([u, v]) => [m.boardX + u * m.boardW, m.boardY + v * m.boardH]);
+    }
+
+    const [pTL, pTR, pBR, pBL] = pixelCorners;
+    const vx = ((pTR[0] - pTL[0]) + (pBR[0] - pBL[0])) / 2;
+    const vy = ((pTR[1] - pTL[1]) + (pBR[1] - pBL[1])) / 2;
+    const ux = ((pBL[0] - pTL[0]) + (pBR[0] - pTR[0])) / 2;
+    const uy = ((pBL[1] - pTL[1]) + (pBR[1] - pTR[1])) / 2;
+    const pw = Math.max(80, Math.hypot(vx, vy));
+    const ph = Math.max(80, Math.hypot(ux, uy));
+    if (!Number.isFinite(pw) || !Number.isFinite(ph) || pw < 20 || ph < 20) return false;
+    const pcx = (pTL[0] + pTR[0] + pBR[0] + pBL[0]) / 4;
+    const pcy = (pTL[1] + pTR[1] + pBR[1] + pBL[1]) / 4;
+    const ox = pcx - (vx + ux) / 2;
+    const oy = pcy - (vy + uy) / 2;
+
     const palette = phasePalette(match.phase);
     const pulse = 0.5 + 0.5 * Math.sin(now * 0.0045);
 
     c.save();
     try {
-      c.translate(cx, cy);
-      if (layout.rotationDeg) c.rotate((layout.rotationDeg * Math.PI) / 180);
-      c.translate(-pw / 2, -ph / 2);
+      c.transform(vx / pw, vy / pw, ux / ph, uy / ph, ox, oy);
 
       // Outer bio-metallic frame
       drawChamferedRect(c, 0, 0, pw, ph, 16);
@@ -1034,7 +1205,12 @@ function createXenoHudController() {
     getSnapshot,
     isHudActive,
     getActiveHudLayout,
+    getDashboardBoardRect,
+    getDashboardScreenRect,
+    getTableMarginRequirement,
+    onDashboardBoardMetrics,
     setPositionEditMode,
+    setDragging,
     setLocalLayoutOverride,
     drawBoardHighlights,
     drawProjectorHud,

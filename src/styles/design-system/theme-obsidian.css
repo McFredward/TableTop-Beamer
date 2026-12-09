@@ -1787,6 +1787,13 @@ body:not([data-settings-section="projection"]):not(.align-mode-active)
   transform-origin: 100% 0;
 }
 
+.cluster-pads[data-rail-side="right"] {
+  padding-right: 0;
+  padding-left: 12px;
+  transform: translateX(0) scale(var(--rail-scale, 1));
+  transform-origin: 0 0;
+}
+
 /* "Cluster" heading at the top of the rail. Sticks above the
  * scrollable list so the user always sees what the tiles below
  * represent. Uppercase + tracked spacing matches the dashboard's
@@ -1959,6 +1966,10 @@ body[data-output-role="final-output"] .cluster-pads {
     width: 110px;
     padding-right: 8px;
   }
+  .cluster-pads[data-rail-side="right"] {
+    padding-right: 0;
+    padding-left: 8px;
+  }
 }
 /* on small screens we keep the rail visible so the
  * user can still trigger clusters with touch. The rail narrows
@@ -1968,6 +1979,10 @@ body[data-output-role="final-output"] .cluster-pads {
     width: 92px;
     padding-right: 6px;
     gap: 6px;
+  }
+  .cluster-pads[data-rail-side="right"] {
+    padding-right: 0;
+    padding-left: 6px;
   }
   .cluster-pads-header {
     font-size: 9px;
