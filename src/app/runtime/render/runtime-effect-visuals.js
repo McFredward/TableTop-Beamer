@@ -1876,10 +1876,14 @@
     c.drawImage(blastSprites.get(color), x - radius, y - radius, radius * 2, radius * 2);
   }
 
+  let emberBuf = new Float32Array(64 * 7);
+
   function drawEmberSpray(c, progress, radius, strength, count, seed, fan, color, size) {
-    const glow = new Path2D();
-    const trails = new Path2D();
-    const cores = new Path2D();
+    if (count <= 0) return;
+    if (count * 7 > emberBuf.length) {
+      emberBuf = new Float32Array(count * 7);
+    }
+    let active = 0;
     for (let i = 0; i < count; i++) {
       const grain = seed + i * 87.37;
       const age = (progress - .15 * heatHash01(grain)) / (.27 + .73 * heatHash01(grain + 21));
@@ -1900,23 +1904,51 @@
       const width = size * (.52 + .65 * heatHash01(grain + 3)) * (1 - age * .84);
       const nx = (tailY - y) / length * width;
       const ny = (x - tailX) / length * width;
-      glow.moveTo(tailX, tailY);
-      glow.quadraticCurveTo(x + nx * 2.8, y + ny * 2.8, x, y);
-      glow.quadraticCurveTo(x - nx * 2.8, y - ny * 2.8, tailX, tailY);
-      trails.moveTo(tailX, tailY);
-      trails.quadraticCurveTo(x + nx, y + ny, x, y);
-      trails.quadraticCurveTo(x - nx, y - ny, tailX, tailY);
-      const core = width * .56;
-      cores.moveTo(x + core, y);
-      cores.arc(x, y, core, 0, 2 * Math.PI);
+      const base = active * 7;
+      emberBuf[base] = x;
+      emberBuf[base + 1] = y;
+      emberBuf[base + 2] = tailX;
+      emberBuf[base + 3] = tailY;
+      emberBuf[base + 4] = nx;
+      emberBuf[base + 5] = ny;
+      emberBuf[base + 6] = width * .56;
+      active += 1;
     }
+    if (active === 0) return;
     c.fillStyle = color;
     c.globalAlpha = saturate(strength * .31);
-    c.fill(glow);
+    c.beginPath();
+    for (let i = 0; i < active; i++) {
+      const base = i * 7;
+      const x = emberBuf[base], y = emberBuf[base + 1];
+      const tailX = emberBuf[base + 2], tailY = emberBuf[base + 3];
+      const nx = emberBuf[base + 4], ny = emberBuf[base + 5];
+      c.moveTo(tailX, tailY);
+      c.quadraticCurveTo(x + nx * 2.8, y + ny * 2.8, x, y);
+      c.quadraticCurveTo(x - nx * 2.8, y - ny * 2.8, tailX, tailY);
+    }
+    c.fill();
     c.globalAlpha = saturate(strength * .93);
-    c.fill(trails);
+    c.beginPath();
+    for (let i = 0; i < active; i++) {
+      const base = i * 7;
+      const x = emberBuf[base], y = emberBuf[base + 1];
+      const tailX = emberBuf[base + 2], tailY = emberBuf[base + 3];
+      const nx = emberBuf[base + 4], ny = emberBuf[base + 5];
+      c.moveTo(tailX, tailY);
+      c.quadraticCurveTo(x + nx, y + ny, x, y);
+      c.quadraticCurveTo(x - nx, y - ny, tailX, tailY);
+    }
+    c.fill();
     c.fillStyle = "#fff8eb";
-    c.fill(cores);
+    c.beginPath();
+    for (let i = 0; i < active; i++) {
+      const base = i * 7;
+      const x = emberBuf[base], y = emberBuf[base + 1], core = emberBuf[base + 6];
+      c.moveTo(x + core, y);
+      c.arc(x, y, core, 0, 2 * Math.PI);
+    }
+    c.fill();
   }
 
   function drawDetonation(c, cue, elapsed, diameter, alpha, density, profile) {
@@ -2005,12 +2037,14 @@
   }
 
   function drawShipLights(c, brightness, rooms, boardId, levels) {
+    const roomMetricsById = getShipRoomMetricsMap(boardId, rooms, c.canvas);
     for (const room of rooms) {
       const level = levels(room.id);
       if (level <= 0) continue;
-      const bounds = ctx.getRoomRenderMetrics(room, boardId);
+      const bounds = roomMetricsById.get(room.id) ?? ctx.getRoomRenderMetrics(room, boardId);
       c.save();
-      if (ctx.clipToPolygon(bounds.polygon)) {
+      const clipped = bounds.path2d ? (c.clip(bounds.path2d), true) : ctx.clipToPolygon(bounds.polygon);
+      if (clipped) {
         c.globalAlpha = 1;
         drawPowerLight(c, bounds.minX, bounds.minY, bounds.width, bounds.height, brightness * level);
       }
@@ -2239,7 +2273,33 @@
     return path;
   }
 
-  function getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height) {
+  let shipRoomMetricsCache;
+
+  function getShipRoomMetricsMap(boardId, rooms, canvas = ctx.canvas) {
+    const width = canvas?.width ?? 0;
+    const height = canvas?.height ?? 0;
+    if (ctx.state?.alignMode) {
+      shipRoomMetricsCache = null;
+    } else if (shipRoomMetricsCache
+        && shipRoomMetricsCache.boardId === boardId
+        && shipRoomMetricsCache.rooms === rooms
+        && shipRoomMetricsCache.width === width
+        && shipRoomMetricsCache.height === height) {
+      return shipRoomMetricsCache.byId;
+    }
+    const byId = new Map();
+    for (const room of rooms) {
+      const m = ctx.getRoomRenderMetrics(room, boardId);
+      if (!m || !Array.isArray(m.polygon) || m.polygon.length < 3) continue;
+      byId.set(room.id, { ...m, id: room.id, path2d: buildPolygonPath2D(m.polygon) });
+    }
+    if (!ctx.state?.alignMode) {
+      shipRoomMetricsCache = { boardId, rooms, width, height, byId };
+    }
+    return byId;
+  }
+
+  function getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height, canvas = ctx.canvas) {
     // Only refresh periodically while editing alignment; during live playback keep
     // the scene cached across snapshots using stable structural keys so we never
     // rebuild 60 room metrics + Path2Ds 4x/sec or on every live-sync snapshot.
@@ -2258,12 +2318,15 @@
     const flashGroups = boardId && sequence?.flashGroups?.length ? sequence.flashGroups : null;
     const flashRooms = new Set(flashGroups?.flatMap(group => group.roomIds));
     const isTarget = room => sequence ? sequence.explosionRoomIds.includes(room.id) : /^\d{3}$/.test(room.name);
-    const metrics = rooms.filter(room => isTarget(room) || aftermathIds.includes(room.id) || sparkIds.has(room.id) || flashRooms.has(room.id))
-      .map(room => {
-        const m = ctx.getRoomRenderMetrics(room, boardId);
-        return { ...m, id: room.id, target: isTarget(room), path2d: buildPolygonPath2D(m.polygon) };
-      })
-      .filter(room => room.polygon.length >= 3);
+    const roomMetricsById = getShipRoomMetricsMap(boardId, rooms, canvas);
+    const metrics = [];
+    for (const room of rooms) {
+      const target = isTarget(room);
+      if (!target && !aftermathIds.includes(room.id) && !sparkIds.has(room.id) && !flashRooms.has(room.id)) continue;
+      const cached = roomMetricsById.get(room.id);
+      if (!cached) continue;
+      metrics.push({ ...cached, target });
+    }
     const byId = new Map(metrics.map(room => [room.id, room]));
     const cues = planShipDetonations(detonations, x, y, width, height, metrics.filter(room => room.target), flashGroups);
     const roomBurns = new Map();
@@ -2320,7 +2383,7 @@
     }
     const detonations = sequence?.detonations ?? shipDetonations;
     if (age < Math.min(detonations[0].time, sequence?.sparkBursts?.[0]?.time ?? Infinity)) return;
-    const scene = getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height);
+    const scene = getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height, c.canvas);
     if (scene.flash && sequence?.intruderAlertIntensity > 0) {
       drawIntruderAlertGroups(c, scene.flash.groups, age, baseAlpha * sequence.intruderAlertIntensity);
     }
@@ -2493,6 +2556,10 @@
         drawBlastBloom(sc, 0, 0, 1, p, 0, true);
         drawBlastBloom(sc, 0, 0, 1, p, 0, false);
       }
+    }
+    const rooms = boardId ? ctx.getBoard(boardId)?.rooms : null;
+    if (Array.isArray(rooms) && rooms.length && ctx.canvas?.width && ctx.canvas?.height) {
+      getShipRoomMetricsMap(boardId, rooms, ctx.canvas);
     }
     const animations = profile?.animations ?? [];
     for (const def of animations) {

@@ -10,7 +10,7 @@ import { trackActivation, trackAnimationBindings } from "./src/app/runtime/visio
 import { animationEventKey, animationGateOpen, cameraAnimationEvents, eventConditionClasses,
   isHeldEvent, isTrackEvent } from "./src/app/runtime/vision/animation-camera-events.js";
 import { capturePowerLights, effectStartTime, jumpAbortSettings, makeEffectSequence, makeJumpAbortTransition,
-  varySoundPlaybackRate } from "./src/app/lib/domain/effect-sequence.js";
+  presentationFor, varySoundPlaybackRate } from "./src/app/lib/domain/effect-sequence.js";
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
 import { boardShipAmbience, hasAlienAmbienceSounds, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
 import playAreaLayout from "./src/app/lib/domain/play-area-layout.cjs";
@@ -320,6 +320,7 @@ function filterBoardToLiveFields(board) {
 }
 
 const LIVE_STATE_SCHEMA = "tt-beamer.live-state.v1";
+let liveConfigRevision = 1;
 
 const liveSessionState = {
   version: 0,
@@ -327,6 +328,7 @@ const liveSessionState = {
   lastMutation: null,
   snapshot: {
     schema: LIVE_STATE_SCHEMA,
+    configRevision: liveConfigRevision,
     alignMode: false,
     // Phase 27 (B5/D-06): true while /output/ has unsaved align-mode geometry.
     // Cleared on /output/ save/discard, OR by the 10s grace timer if /output/
@@ -374,6 +376,17 @@ const LIVE_MUTATION_TYPES = new Set([
   "align-grid-snapshot",
   // Phase 31 Plan 04 (publishability): live-sync write to
   // config/global-defaults.json#serverRendering (5 enum settings).
+  "serverRendering-update",
+]);
+const RUNTIME_ONLY_MUTATIONS = new Set([
+  "trigger-room",
+  "edit-room",
+  "trigger-global",
+  "camera-animation",
+  "stop-animation",
+  "ship-ambience",
+  "align-corner-drag",
+  "align-grid-snapshot",
   "serverRendering-update",
 ]);
 const CONTROL_CRITICAL_MUTATIONS = new Set(["stop-animation", "clear-all"]);
@@ -909,9 +922,23 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
   return patch;
 }
 
+function activeSuppressingPresentation(animations, boardId, now = Date.now()) {
+  if (!boardId || !Array.isArray(animations) || !animations.length) return null;
+  return presentationFor(animations, boardId, now) ??
+    animations.find(animation =>
+      animation?.suppressOthers === true
+      && animation.boardId === boardId
+      && !animation.fadeOutStartedAtEpochMs
+      && Number.isFinite(animation.startedAtEpochMs)
+      && animation.startedAtEpochMs > now) ?? null;
+}
+
 function triggerProjectionObjectMoveAnimations(event) {
   if (!event?.boardId || !event?.roomId) return;
   if (event.boardId !== liveSessionState.snapshot.selectedBoard || !cameraAutomation.status().enabled || cameraAutomationPaused()) {
+    return;
+  }
+  if (activeSuppressingPresentation(liveSessionState.snapshot.runtime?.runningAnimations, event.boardId)) {
     return;
   }
   const board = readConfiguredBoard(event.boardId);
@@ -1045,7 +1072,8 @@ function applyCameraAnimationPatch({ boardId, slotCluster, modelId, frameId, sco
     const opacity = definition.cameraTrigger.verificationOpacity;
     const now = Date.now();
     if (scope !== "room" || !existing || !Number.isFinite(opacity) || opacity < 0.1 || opacity > 1 ||
-        existing.cameraVisibilityCheck?.until > now + 5500) return null;
+        existing.cameraVisibilityCheck?.until > now + 5500 ||
+        activeSuppressingPresentation(animations, boardId, now)) return null;
     const from = existing.cameraVisibilityCheck?.until > now ? existing.cameraVisibilityCheck.from : now;
     const duration = ["malfunction", "power-on", "power-off"].includes(definition.cameraTrigger.className) ? 4500 : 11_000;
     existing.cameraVisibilityCheck = { opacity, from, until: now + duration };
@@ -1909,7 +1937,7 @@ function applyContextUpdatePatch(payload) {
 
 function sanitizeLiveSnapshotForBoardContext(snapshot) {
   const baseSnapshot = isPlainObject(snapshot) ? cloneJson(snapshot) : {};
-  const runtime = isPlainObject(baseSnapshot.runtime) ? cloneJson(baseSnapshot.runtime) : {};
+  const runtime = isPlainObject(baseSnapshot.runtime) ? baseSnapshot.runtime : {};
   const runningAnimations = reconcileSnapshotRunningAnimations(runtime.runningAnimations, Date.now());
   const inferredBoardFromRunning = runningAnimations.reduce((first, entry) => {
     if (first) {
@@ -2627,15 +2655,16 @@ function endCalibration(id) {
 }
 
 function buildLiveSessionEnvelope(type, extra = {}) {
+  const session = {
+    version: liveSessionState.version,
+    updatedAt: liveSessionState.updatedAt,
+    lastMutation: liveSessionState.lastMutation,
+    ...(type !== "state-dirty" ? { snapshot: liveSessionState.snapshot } : {}),
+  };
   return {
     type,
     speechLanguage,
-    session: {
-      version: liveSessionState.version,
-      updatedAt: liveSessionState.updatedAt,
-      lastMutation: liveSessionState.lastMutation,
-      snapshot: liveSessionState.snapshot,
-    },
+    session,
     ...extra,
   };
 }
@@ -2672,6 +2701,10 @@ function buildLiveTelemetrySnapshot() {
 }
 
 function broadcastLiveSession(type, extra = {}, { finalFirst = false } = {}) {
+  if (type === "global-config-update") {
+    liveConfigRevision += 1;
+    liveSessionState.snapshot.configRevision = liveConfigRevision;
+  }
   const payload = buildLiveSessionEnvelope(type, extra);
   const clients = [...liveClients.entries()];
   const orderedClients = finalFirst
@@ -2681,6 +2714,7 @@ function broadcastLiveSession(type, extra = {}, { finalFirst = false } = {}) {
       return leftFinal - rightFinal;
     })
     : clients;
+  let encoded = null;
   for (const [clientId, client] of orderedClients) {
     if (!client?.socket || client.socket.destroyed) {
       liveClients.delete(clientId);
@@ -2696,7 +2730,10 @@ function broadcastLiveSession(type, extra = {}, { finalFirst = false } = {}) {
         lastBroadcastVersionByClient.set(clientId, nextVersion);
       }
     }
-    sendLiveSocketMessage(client.socket, payload);
+    if (!encoded) {
+      encoded = encodeWebSocketTextFrame(JSON.stringify(payload));
+    }
+    client.socket.write(encoded);
   }
 }
 
@@ -3537,12 +3574,23 @@ function mutateLiveSession({ mutation, nextSnapshotPatch }) {
   liveSessionState.version += 1;
   liveSessionState.updatedAt = new Date().toISOString();
   liveSessionState.lastMutation = mutation;
+  const isRuntimeOnlyMutation = RUNTIME_ONLY_MUTATIONS.has(mutation?.type)
+    && !nextSnapshotPatch?.outsideFxByBoard
+    && !nextSnapshotPatch?.insideFxByBoard
+    && !nextSnapshotPatch?.roomFxByBoard
+    && !nextSnapshotPatch?.playAreasByBoard
+    && !nextSnapshotPatch?.selectedPlayAreaIdByBoard
+    && !nextSnapshotPatch?.shipPolygonsByBoard;
   const mergedSnapshot = {
     ...liveSessionState.snapshot,
     ...nextSnapshotPatch,
     schema: LIVE_STATE_SCHEMA,
   };
   liveSessionState.snapshot = sanitizeLiveSnapshotForBoardContext(mergedSnapshot);
+  if (!isRuntimeOnlyMutation || liveSessionState.snapshot.selectedBoard !== previousBoard) {
+    liveConfigRevision += 1;
+  }
+  liveSessionState.snapshot.configRevision = liveConfigRevision;
   if (liveSessionState.snapshot.selectedBoard !== previousBoard) {
     liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
   }
@@ -5706,7 +5754,9 @@ const server = createServer(async (req, res) => {
         const [scope, animationId] = JSON.parse(key);
         activeEventTargets.push({ scope, animationId, roomId: null, ...(abortedJump && { abortedJump }) });
       }
-      sendJson(res, 200, { ...lease, paused, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
+      const presentationActive = Boolean(activeSuppressingPresentation(
+        liveSessionState.snapshot.runtime?.runningAnimations, boardId, Date.now()));
+      sendJson(res, 200, { ...lease, paused, presentationActive, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
         projectionObjectZones: projectionObjects.boardPolygons(boardId),
         projectionObjectRevision: projectionObjects.bindingRevision,
         frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, startedAnimations: [...startedAnimations] });

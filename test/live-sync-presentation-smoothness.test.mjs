@@ -1,0 +1,426 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
+
+function loadLiveSyncCore() {
+  const src = readFileSync(new URL("../src/app/runtime/live-sync/runtime-live-sync-core.js", import.meta.url), "utf8");
+  const sockets = [];
+  class FakeWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.listeners = new Map();
+      this.sent = [];
+      sockets.push(this);
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    send(data) {
+      this.sent.push(data);
+    }
+    close() {
+      this.readyState = 3;
+    }
+    emit(type, event) {
+      for (const fn of this.listeners.get(type) ?? []) fn(event);
+    }
+  }
+  const sandbox = {
+    window: { location: { protocol: "http:", host: "127.0.0.1:4173" } },
+    performance: { now: () => 10_000 },
+    Date,
+    WebSocket: FakeWebSocket,
+    URL,
+    console: { warn() {}, log() {} },
+    structuredClone: (v) => JSON.parse(JSON.stringify(v)),
+    setTimeout,
+    clearTimeout,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox);
+  return { core: sandbox.window.TT_BEAMER_RUNTIME_LIVE_SYNC_CORE, sockets };
+}
+
+function makeLiveSyncCtx() {
+  const counts = {
+    polygonApply: 0,
+    outsideNormalize: 0,
+    insideNormalize: 0,
+    roomNormalize: 0,
+    pollSchedules: [],
+  };
+  const state = {
+    boardId: "nemesis-lockdown-b",
+    selectedBoard: "nemesis-lockdown-b",
+    selectedLayout: "nemesis-lockdown-b",
+    selectedRoomId: null,
+    selectedRoomByBoard: {},
+    runningAnimations: [],
+    outsideFxByBoard: {},
+    insideFxByBoard: {},
+    roomFxByBoard: {},
+    playAreasByBoard: {},
+    selectedPlayAreaIdByBoard: {},
+    shipPolygonsByBoard: {},
+    audio: { enabled: false, volume: 1 },
+    animationSpeed: 1,
+    alignMode: false,
+    roomDraft: {},
+  };
+  const liveSync = {
+    lastAppliedVersion: 0,
+    appliedMutationIds: new Set(),
+    applyRejectCounters: { staleVersion: 0, duplicateMutation: 0 },
+    terminalOneShotRevisionByKey: new Map(),
+    terminalOneShotFingerprints: new Map(),
+    activeSeenOneShotRunByTriggerRevision: new Map(),
+    lastObservedGlobalClearRevision: 0,
+    pendingMutations: new Map(),
+    clientId: "ssr-client",
+    wsConnected: false,
+    socket: null,
+    dirtyHintUntil: 0,
+    socketGeneration: 0,
+    reconnectTimerId: null,
+    reconnectAttempts: 0,
+  };
+  const boards = [{ id: "nemesis-lockdown-b" }, { id: "nemesis-lockdown-a" }];
+  const ctx = {
+    state,
+    liveSync,
+    OUTPUT_ROLE_CONTROL: "control",
+    OUTPUT_ROLE_FINAL: "final",
+    getOutputRole: () => "final",
+    shouldApplyMutationEnvelope: () => true,
+    syncAlignModePanel: () => {},
+    polygonContract: {
+      applySnapshotPolygonState: ({ boardIds }) => {
+        counts.polygonApply += 1;
+        return {
+          playAreasByBoard: Object.fromEntries(boardIds.map((id) => [id, [{ id: "out", kind: "outside", polygon: [[0, 0], [1, 0], [1, 1]] }]])),
+          selectedPlayAreaIdByBoard: Object.fromEntries(boardIds.map((id) => [id, "out"])),
+          issues: [],
+        };
+      },
+      migratePlayAreaLayout: (areas) => areas,
+    },
+    getBoards: () => boards,
+    SHIP_POLYGON_DEFAULT: { points: [] },
+    normalizeShipPolygon: (p) => p,
+    getSelectedPlayArea: () => ({ polygon: [[0, 0], [1, 0], [1, 1]] }),
+    reportCanonicalPolygonIssues: () => {},
+    normalizeOutsideFxProfile: (p) => { counts.outsideNormalize += 1; return { ...(p ?? {}), _norm: true }; },
+    normalizeInsideFxProfile: (p) => { counts.insideNormalize += 1; return { ...(p ?? {}), _norm: true }; },
+    normalizeRoomFxProfile: (p) => { counts.roomNormalize += 1; return { ...(p ?? {}), _norm: true }; },
+    observeGlobalStopRevisions: () => {},
+    observeGlobalClearRevision: () => {},
+    getAnimationStartedAtEpochMs: (a) => Number(a?.startedAtEpochMs) || 0,
+    filterRunningAnimationsForBoard: (anims, boardId) =>
+      (Array.isArray(anims) ? anims : []).filter((a) => a && a.boardId === boardId),
+    primeGlobalTriggerRuntimeTimestamps: (anims) => anims,
+    reconcileHydratedAnimations: (anims) => anims,
+    retainActiveSeenOneShotRuns: (anims) => anims,
+    hydrateRunningAnimationStartTimestamps: (anims) =>
+      (Array.isArray(anims) ? anims : []).map((a) => ({ ...a })),
+    syncOutsideRuntimeMirror: () => {},
+    warmGifAssetPath: () => {},
+    warmBoardGifDefinitions: () => {},
+    reconcileStopPendingFromSnapshot: () => {},
+    clampAnimationSpeed: (v) => v,
+    clampAudioVolumePercent: (v) => v,
+    enforceAudioLifecycleGuard: () => {},
+    hardStopRuntimeEffects: () => {},
+    isControlCriticalMutationEnvelope: () => false,
+    playSoundForAnimation: () => {},
+    recordMutationTrace: () => {},
+    refreshGlobalButtons: () => {},
+    rememberAppliedMutationId: () => {},
+    renderRoomOverlay: () => {},
+    renderRunningAnimationsList: () => {},
+    sendLiveMutationApplyAck: () => {},
+    stopSoundsForInactiveAnimations: () => {},
+    syncRuntimePanelsFromState: () => {},
+    scheduleNextLiveSnapshotPoll: (delayMs) => { counts.pollSchedules.push(delayMs); },
+    getLiveApiCandidates: () => ["http://127.0.0.1:4173"],
+    resolveLiveWebSocketUrl: () => "ws://127.0.0.1:4173/api/live/ws",
+    buildLiveSyncWsUrl: () => "ws://127.0.0.1:4173/api/live/ws",
+    updateLiveSyncBadge: () => {},
+    sendLiveHelloMessage: () => {},
+    setServerLiveMutationAvailability: () => {},
+  };
+  return { ctx, counts };
+}
+
+test("observeModel with suppressingPresentationOnly pauses non-finale events while still stopping self-destruct on undo", () => {
+  const board = JSON.parse(
+    readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
+  ).board;
+  const zones = [{
+    id: "room-01",
+    polygon: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.1 }, { x: 0.4, y: 0.4 }, { x: 0.1, y: 0.4 }],
+  }];
+  const classes = ["track-marker", "autodestruction-red", "autodestruction-yellow", "alert-marker", "decompression-token", "sentry-gun"];
+  const events = createCameraEventBindings(board, zones, [
+    { scope: "inside", animationId: "facility-self-destruct", roomId: null },
+  ]);
+
+  let time = 10_000;
+  let seq = 0;
+  const feed = (objects, opts) => events.observeModel("nemesis", {
+    frameId: `${time += 500}-1-${++seq}`,
+    classes,
+    coverage: [0, 0, 1, 1],
+    objects,
+  }, opts);
+
+  // While facility-self-destruct is running (suppressingPresentationOnly=true),
+  // explosion glare causing alert-marker / decompression-token / autodestruction-red
+  // detections must NOT fire suppressed events, while moving track-marker away from
+  // autodestruction-red MUST still emit stop for facility-self-destruct!
+  const separatedObjects = [
+    { kind: "track-marker", confidence: 0.9, anchor: [0.15, 0.9], box: [0.13, 0.88, 0.04, 0.04] },
+    { kind: "autodestruction-red", confidence: 0.9, anchor: [0.65, 0.9], box: [0.63, 0.88, 0.04, 0.04] },
+    { kind: "alert-marker", confidence: 0.9, anchor: [0.5, 0.5], box: [0.48, 0.48, 0.04, 0.04] },
+    { kind: "decompression-token", confidence: 0.9, anchor: [0.25, 0.25], box: [0.23, 0.23, 0.04, 0.04] },
+  ];
+
+  const collected = [];
+  for (let i = 0; i < 5; i += 1) {
+    collected.push(...feed(separatedObjects, { suppressingPresentationOnly: true }));
+  }
+
+  assert.deepEqual(collected, [{
+    scope: "inside",
+    animationId: "facility-self-destruct",
+    roomId: null,
+    action: "stop",
+    event: true,
+  }]);
+});
+
+test("runtime-live-sync-core skips 5-board polygon/FX re-normalization when configRevision is unchanged and re-hydrates on bump", () => {
+  const { core } = loadLiveSyncCore();
+  const { ctx, counts } = makeLiveSyncCtx();
+  core.init(ctx);
+
+  const makeSnap = (configRevision, boardId = "nemesis-lockdown-b") => ({
+    configRevision,
+    selectedBoard: boardId,
+    selectedLayout: boardId,
+    outsideFxByBoard: { "nemesis-lockdown-b": { enabled: false }, "nemesis-lockdown-a": { enabled: false } },
+    insideFxByBoard: { "nemesis-lockdown-b": { animations: [] }, "nemesis-lockdown-a": { animations: [] } },
+    roomFxByBoard: { "nemesis-lockdown-b": { animations: [] }, "nemesis-lockdown-a": { animations: [] } },
+    runtime: {
+      selectedBoard: boardId,
+      boardId,
+      runningAnimations: [],
+    },
+  });
+
+  core.applyLiveRuntimeSnapshot(makeSnap(1), { version: 1, mutationType: "context-update" });
+  assert.equal(counts.polygonApply, 1);
+  assert.equal(counts.outsideNormalize, 2);
+  assert.equal(counts.insideNormalize, 2);
+  assert.equal(counts.roomNormalize, 2);
+
+  const stableInsideRef = ctx.state.insideFxByBoard["nemesis-lockdown-b"];
+
+  // Burst of 5 runtime-only snapshots with the same configRevision=1 must skip all re-normalization
+  // AND preserve exact insideFxByBoard references (keeps WeakMap caches hot).
+  for (let v = 2; v <= 6; v += 1) {
+    core.applyLiveRuntimeSnapshot(makeSnap(1), { version: v, mutationType: "camera-animation" });
+  }
+  assert.equal(counts.polygonApply, 1);
+  assert.equal(counts.outsideNormalize, 2);
+  assert.equal(counts.insideNormalize, 2);
+  assert.equal(counts.roomNormalize, 2);
+  assert.equal(ctx.state.insideFxByBoard["nemesis-lockdown-b"], stableInsideRef);
+
+  // Config revision bump (e.g. outside-update or board config save) MUST re-hydrate.
+  core.applyLiveRuntimeSnapshot(makeSnap(2), { version: 7, mutationType: "outside-update" });
+  assert.equal(counts.polygonApply, 2);
+  assert.equal(counts.outsideNormalize, 4);
+  assert.equal(counts.insideNormalize, 4);
+  assert.equal(counts.roomNormalize, 4);
+});
+
+test("WS live-session-update + state-dirty for already-applied version do not trigger redundant HTTP snapshot polls", () => {
+  const { core, sockets } = loadLiveSyncCore();
+  const { ctx, counts } = makeLiveSyncCtx();
+  core.init(ctx);
+  core.connectLiveSyncSocket();
+  assert.equal(sockets.length, 1);
+  const ws = sockets[0];
+
+  const snapshot = {
+    configRevision: 1,
+    selectedBoard: "nemesis-lockdown-b",
+    selectedLayout: "nemesis-lockdown-b",
+    runtime: { selectedBoard: "nemesis-lockdown-b", boardId: "nemesis-lockdown-b", runningAnimations: [] },
+  };
+
+  // 1. live-session-update for v=10 applies immediately -> zero redundant polls!
+  ws.emit("message", {
+    data: JSON.stringify({
+      type: "live-session-update",
+      mutationType: "camera-animation",
+      version: 10,
+      session: { version: 10, snapshot },
+    }),
+  });
+  assert.equal(ctx.liveSync.lastAppliedVersion, 10);
+  assert.deepEqual(counts.pollSchedules, []);
+
+  // 2. Immediately-following state-dirty for v=10 (no snapshot) -> skipped!
+  ws.emit("message", {
+    data: JSON.stringify({
+      type: "state-dirty",
+      mutationType: "camera-animation",
+      version: 10,
+      wake: true,
+      session: { version: 10 },
+    }),
+  });
+  assert.equal(ctx.liveSync.dirtyHintUntil, 0);
+  assert.deepEqual(counts.pollSchedules, []);
+
+  // 3. state-dirty for a NEWER missed version v=11 -> MUST wake & schedule catch-up poll!
+  ws.emit("message", {
+    data: JSON.stringify({
+      type: "state-dirty",
+      mutationType: "camera-animation",
+      version: 11,
+      wake: true,
+      session: { version: 11 },
+    }),
+  });
+  assert.ok(ctx.liveSync.dirtyHintUntil > 0);
+  assert.deepEqual(counts.pollSchedules, [0]);
+});
+
+test("warmShipBreakup caches room Path2Ds and drawEmberSpray allocates zero Path2D objects per frame", () => {
+  const visualsSrc = readFileSync(new URL("../src/app/runtime/render/runtime-effect-visuals.js", import.meta.url), "utf8");
+  const seqSrc = readFileSync(new URL("../src/app/lib/domain/effect-sequence.js", import.meta.url), "utf8");
+  const board = JSON.parse(
+    readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url), "utf8"),
+  ).board;
+
+  let path2DConstructs = 0;
+  class TrackingPath2D {
+    constructor() { path2DConstructs += 1; }
+    moveTo() {}
+    lineTo() {}
+    closePath() {}
+    quadraticCurveTo() {}
+    arc() {}
+  }
+
+  const noopCtx = () => ({
+    canvas: { width: 1920, height: 1080 },
+    globalAlpha: 1,
+    globalCompositeOperation: "source-over",
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    clip() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    quadraticCurveTo() {},
+    arc() {},
+    fill() {},
+    stroke() {},
+    fillRect() {},
+    drawImage() {},
+    createRadialGradient() { return { addColorStop() {} }; },
+  });
+
+  const windowObj = {};
+  const sandbox = {
+    window: windowObj,
+    Path2D: TrackingPath2D,
+    Float32Array,
+    performance: { now: () => 5000 },
+    document: {
+      createElement: () => ({ width: 0, height: 0, getContext: () => noopCtx() }),
+    },
+    Math,
+    Number,
+    Array,
+    Object,
+    Map,
+    Set,
+    WeakMap,
+    Infinity,
+  };
+  vm.createContext(sandbox);
+  // Load effect-sequence helper functions onto window.TT_BEAMER_EFFECT_SEQUENCE via ESM-stripped eval
+  vm.runInContext(seqSrc.replace(/\bexport\s+/g, ""), sandbox);
+  vm.runInContext(visualsSrc, sandbox);
+
+  let metricCalls = 0;
+  const rooms = board.roomCatalog.slice(0, 20);
+  const breakupDef = board.insideFx.animations.find((a) => a.id === "facility-self-destruct");
+  const seq = sandbox.window.TT_BEAMER_EFFECT_SEQUENCE.makeEffectSequence(breakupDef.sequence, "ship-breakup", () => 0.42);
+  const fakeCanvas = { width: 1920, height: 1080 };
+  const fakeC = noopCtx();
+
+  const visuals = sandbox.window.TT_BEAMER_RUNTIME_EFFECT_VISUALS;
+  visuals.init({
+    canvas: fakeCanvas,
+    canvasCtx: fakeC,
+    state: { alignMode: false, boardId: "nemesis-lockdown-b" },
+    getBoard: () => ({ id: "nemesis-lockdown-b", rooms }),
+    getRuntimeVisualCaps: () => ({ nonCriticalDensityScale: 1 }),
+    getRoomRenderMetrics: (room) => {
+      metricCalls += 1;
+      const poly = (room.polygon ?? [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]]).map(([x, y]) => [x * 1920, y * 1080]);
+      return { polygon: poly, centerX: poly[0][0], centerY: poly[0][1], minX: 0, minY: 0, width: 100, height: 100 };
+    },
+    clipToInsideShip: () => true,
+    clipToPolygon: () => true,
+    appendPolygonPath: () => {},
+    resolveRoomGifRenderConfig: () => ({ frame: null }),
+    warmCompactGifFrames: () => {},
+  });
+
+  visuals.warmShipBreakup("nemesis-lockdown-b", board.insideFx);
+  assert.equal(metricCalls, rooms.length, "warmShipBreakup must pre-compute room metrics once");
+
+  const fullMetrics = { centerX: 960, centerY: 540, minX: 0, minY: 0, width: 1920, height: 1080, radius: 540 };
+  const drawOpts = { shipBoardId: "nemesis-lockdown-b", effectSequence: seq, opacity: 1, abortFade: 1 };
+
+  metricCalls = 0;
+  // First frame at first detonation builds the scene flash groups once, reusing pre-warmed room metrics!
+  visuals.drawEffectVisual("ship-breakup", seq.detonations[0].time + 0.1, 1, null, fullMetrics, drawOpts);
+  assert.equal(metricCalls, 0, "drawShipBreakup must reuse pre-warmed room metrics on first blast frame");
+
+  // Subsequent frames across active detonations & sparks must construct ZERO Path2D objects!
+  path2DConstructs = 0;
+  for (let t = seq.detonations[0].time + 0.15; t < seq.durationMs / 1000; t += 0.25) {
+    visuals.drawEffectVisual("ship-breakup", t, 1, null, fullMetrics, drawOpts);
+  }
+  assert.equal(path2DConstructs, 0, "steady-state drawShipBreakup + drawEmberSpray must allocate zero Path2D objects");
+  assert.equal(metricCalls, 0);
+});
+
+test("server.mjs omits snapshot from state-dirty, encodes WS broadcasts once, and guards active presentations", () => {
+  const serverSrc = readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
+  assert.match(serverSrc, /type !== "state-dirty" \? \{ snapshot: liveSessionState\.snapshot \} : \{\}/);
+  assert.match(serverSrc, /if \(!encoded\) \{\s*encoded = encodeWebSocketTextFrame\(JSON\.stringify\(payload\)\);\s*\}\s*client\.socket\.write\(encoded\);/);
+  assert.match(serverSrc, /function activeSuppressingPresentation\(/);
+  assert.match(serverSrc, /presentationActive,/);
+  assert.match(serverSrc, /RUNTIME_ONLY_MUTATIONS = new Set\(/);
+});

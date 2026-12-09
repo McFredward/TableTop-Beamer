@@ -59,6 +59,7 @@ export async function runCameraAutomation() {
   async function observeArtwork(lease, key, signal) {
     const rooms = selection.artworkRooms;
     if (!rooms.length || !lease.frameId) return false;
+    if (lease.presentationActive) return Boolean(artwork);
     if (shouldThrottleArtworkObservation(artwork, key, lease.frameId, performance.now())) return true;
     const bitmap = await readCameraBitmap(lease.frameId, signal);
     if (!bitmap) return false;
@@ -190,13 +191,16 @@ export async function runCameraAutomation() {
       if (setup !== current) return;
       current.last.set(modelId, model.frameId);
       current.lastModelResultAt = performance.now();
-      const { actions } = current.bindings.observe(modelId, reading);
-      if (current.alien?.modelId === modelId && reading.classes.includes(current.alien.className)) {
+      const presentationActive = Boolean(lease.presentationActive);
+      const { actions } = presentationActive ? { actions: [] } : current.bindings.observe(modelId, reading);
+      if (!presentationActive && current.alien?.modelId === modelId && reading.classes.includes(current.alien.className)) {
         current.alien.follow(reading);
         const count = current.alien.follow.count();
         if (count !== undefined) current.alienReading = { count, frameId: reading.frameId, modelId, token: lease.token };
       }
-      const detectedEvents = current.events.observeModel(modelId, reading);
+      const detectedEvents = current.events.observeModel(modelId, reading, {
+        suppressingPresentationOnly: presentationActive,
+      });
       await Promise.all([sendEvents(current.events, detectedEvents, lease, model.frameId, modelId), ...actions.map(async action => {
         try {
           const result = await post("/api/camera/animation", { ...action, boardId: lease.boardId, token: lease.token,

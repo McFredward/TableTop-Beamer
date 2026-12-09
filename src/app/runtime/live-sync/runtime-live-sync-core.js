@@ -439,6 +439,7 @@
     // Phase 58 Wave 3.7h (2026-06-05): board switch invalidates the
     // absence-grace bookkeeping — previous-board animations are removed
     // by the board-bound filter below, not by sustained absence.
+    const previousBoardId = state.boardId;
     if (selectedBoard !== state.boardId) {
       absentSinceMsById.clear();
     }
@@ -455,91 +456,116 @@
         : state.selectedRoomByBoard;
     const polygonContract = ctx.polygonContract;
     const BOARDS = ctx.getBoards();
-    if (polygonContract?.applySnapshotPolygonState) {
-      const polygonHydration = polygonContract.applySnapshotPolygonState({
-        state,
-        snapshot,
-        runtime,
-        boardIds: BOARDS.map((board) => board.id),
-        shipPolygonDefault: ctx.SHIP_POLYGON_DEFAULT,
-      });
-      if (polygonHydration && typeof polygonHydration === "object") {
-        const areasByBoard = polygonHydration.playAreasByBoard ?? state.playAreasByBoard;
-        const prevPlayAreasByBoard = state.playAreasByBoard ?? {};
-        const prevPlayAreaSigByBoard = state._playAreaSignatureByBoard ??= {};
-        state.playAreasByBoard = Object.fromEntries(Object.entries(areasByBoard).map(([id, areas]) => {
-          const resolved = areas.every(area => area.kind === "outside")
-            ? areas
-            : (prevPlayAreasByBoard[id] ?? polygonContract.migratePlayAreaLayout(areas));
-          if (prevPlayAreasByBoard[id] === resolved) return [id, resolved];
-          const sig = JSON.stringify(resolved);
-          if (prevPlayAreasByBoard[id] && prevPlayAreaSigByBoard[id] === sig) {
-            return [id, prevPlayAreasByBoard[id]];
-          }
-          prevPlayAreaSigByBoard[id] = sig;
-          return [id, resolved];
-        }));
-        state.selectedPlayAreaIdByBoard = polygonHydration.selectedPlayAreaIdByBoard ?? state.selectedPlayAreaIdByBoard;
-        ctx.reportCanonicalPolygonIssues(polygonHydration.issues, {
-          sourceLabel: "live-snapshot",
+    const incomingConfigRevision = Number(snapshot?.configRevision);
+    const boardIdsSignature = BOARDS.map((board) => board.id).join("\0");
+    const canSkipConfigRehydrate =
+      Number.isFinite(incomingConfigRevision)
+      && state._appliedConfigRevision === incomingConfigRevision
+      && state._appliedConfigBoardsSig === boardIdsSignature
+      && selectedBoard === previousBoardId
+      && (!sharedOutsideFxByBoard || state._appliedHasOutsideFx === true)
+      && (!sharedInsideFxByBoard || state._appliedHasInsideFx === true)
+      && (!sharedRoomFxByBoard || state._appliedHasRoomFx === true);
+    if (!canSkipConfigRehydrate) {
+      if (polygonContract?.applySnapshotPolygonState) {
+        const polygonHydration = polygonContract.applySnapshotPolygonState({
+          state,
+          snapshot,
+          runtime,
+          boardIds: BOARDS.map((board) => board.id),
+          shipPolygonDefault: ctx.SHIP_POLYGON_DEFAULT,
         });
-        state.shipPolygonsByBoard = Object.fromEntries(
-          BOARDS.map((board) => [board.id, ctx.getSelectedPlayArea(board.id)?.polygon ?? []]),
-        );
+        if (polygonHydration && typeof polygonHydration === "object") {
+          const areasByBoard = polygonHydration.playAreasByBoard ?? state.playAreasByBoard;
+          const prevPlayAreasByBoard = state.playAreasByBoard ?? {};
+          const prevPlayAreaSigByBoard = state._playAreaSignatureByBoard ??= {};
+          state.playAreasByBoard = Object.fromEntries(Object.entries(areasByBoard).map(([id, areas]) => {
+            const resolved = areas.every(area => area.kind === "outside")
+              ? areas
+              : (prevPlayAreasByBoard[id] ?? polygonContract.migratePlayAreaLayout(areas));
+            if (prevPlayAreasByBoard[id] === resolved) return [id, resolved];
+            const sig = JSON.stringify(resolved);
+            if (prevPlayAreasByBoard[id] && prevPlayAreaSigByBoard[id] === sig) {
+              return [id, prevPlayAreasByBoard[id]];
+            }
+            prevPlayAreaSigByBoard[id] = sig;
+            return [id, resolved];
+          }));
+          state.selectedPlayAreaIdByBoard = polygonHydration.selectedPlayAreaIdByBoard ?? state.selectedPlayAreaIdByBoard;
+          ctx.reportCanonicalPolygonIssues(polygonHydration.issues, {
+            sourceLabel: "live-snapshot",
+          });
+          state.shipPolygonsByBoard = Object.fromEntries(
+            BOARDS.map((board) => [board.id, ctx.getSelectedPlayArea(board.id)?.polygon ?? []]),
+          );
+        }
       }
-    }
-    if (sharedOutsideFxByBoard) {
-      // The server's snapshot patch for an outside-related
-      // mutation sometimes only carries a partial profile (e.g., just
-      // { enabled, selectedAnimationId }). If we normalized that as-is,
-      // normalizeOutsideFxProfile would repopulate the `animations` array
-      // from the hard-coded defaults — silently discarding any edits
-      // the user made (speed/intensity/direction/etc). Preserve the
-      // local `animations` when the incoming profile is missing them.
-      state.outsideFxByBoard = {
-        ...state.outsideFxByBoard,
-        ...Object.fromEntries(
-          BOARDS.map((board) => {
-            const incoming = sharedOutsideFxByBoard[board.id];
-            const local = state.outsideFxByBoard[board.id];
-            const hasIncomingAnimations = incoming
-              && Array.isArray(incoming.animations)
-              && incoming.animations.length > 0;
-            const hasLocalAnimations = local
-              && Array.isArray(local.animations)
-              && local.animations.length > 0;
-            const effective =
-              incoming
-                ? (hasIncomingAnimations || !hasLocalAnimations
-                  ? incoming
-                  : { ...incoming, animations: local.animations })
-                : local;
-            return [board.id, ctx.normalizeOutsideFxProfile(effective)];
-          }),
-        ),
-      };
-    }
-    if (sharedInsideFxByBoard) {
-      state.insideFxByBoard = {
-        ...state.insideFxByBoard,
-        ...Object.fromEntries(
-          BOARDS.map((board) => [
-            board.id,
-            ctx.normalizeInsideFxProfile(sharedInsideFxByBoard[board.id] ?? state.insideFxByBoard[board.id]),
-          ]),
-        ),
-      };
-    }
-    if (sharedRoomFxByBoard) {
-      state.roomFxByBoard = {
-        ...state.roomFxByBoard,
-        ...Object.fromEntries(
-          BOARDS.map((board) => [
-            board.id,
-            ctx.normalizeRoomFxProfile(sharedRoomFxByBoard[board.id] ?? state.roomFxByBoard?.[board.id]),
-          ]),
-        ),
-      };
+      if (sharedOutsideFxByBoard) {
+        // The server's snapshot patch for an outside-related
+        // mutation sometimes only carries a partial profile (e.g., just
+        // { enabled, selectedAnimationId }). If we normalized that as-is,
+        // normalizeOutsideFxProfile would repopulate the `animations` array
+        // from the hard-coded defaults — silently discarding any edits
+        // the user made (speed/intensity/direction/etc). Preserve the
+        // local `animations` when the incoming profile is missing them.
+        state.outsideFxByBoard = {
+          ...state.outsideFxByBoard,
+          ...Object.fromEntries(
+            BOARDS.map((board) => {
+              const incoming = sharedOutsideFxByBoard[board.id];
+              const local = state.outsideFxByBoard[board.id];
+              const hasIncomingAnimations = incoming
+                && Array.isArray(incoming.animations)
+                && incoming.animations.length > 0;
+              const hasLocalAnimations = local
+                && Array.isArray(local.animations)
+                && local.animations.length > 0;
+              const effective =
+                incoming
+                  ? (hasIncomingAnimations || !hasLocalAnimations
+                    ? incoming
+                    : { ...incoming, animations: local.animations })
+                  : local;
+              return [board.id, ctx.normalizeOutsideFxProfile(effective)];
+            }),
+          ),
+        };
+      }
+      if (sharedInsideFxByBoard) {
+        state.insideFxByBoard = {
+          ...state.insideFxByBoard,
+          ...Object.fromEntries(
+            BOARDS.map((board) => [
+              board.id,
+              ctx.normalizeInsideFxProfile(sharedInsideFxByBoard[board.id] ?? state.insideFxByBoard[board.id]),
+            ]),
+          ),
+        };
+      }
+      if (sharedRoomFxByBoard) {
+        state.roomFxByBoard = {
+          ...state.roomFxByBoard,
+          ...Object.fromEntries(
+            BOARDS.map((board) => [
+              board.id,
+              ctx.normalizeRoomFxProfile(sharedRoomFxByBoard[board.id] ?? state.roomFxByBoard?.[board.id]),
+            ]),
+          ),
+        };
+      }
+      if (Number.isFinite(incomingConfigRevision)) {
+        state._appliedConfigRevision = incomingConfigRevision;
+        state._appliedConfigBoardsSig = boardIdsSignature;
+        state._appliedHasOutsideFx = Boolean(sharedOutsideFxByBoard);
+        state._appliedHasInsideFx = Boolean(sharedInsideFxByBoard);
+        state._appliedHasRoomFx = Boolean(sharedRoomFxByBoard);
+      } else {
+        state._appliedConfigRevision = null;
+        state._appliedConfigBoardsSig = null;
+        state._appliedHasOutsideFx = false;
+        state._appliedHasInsideFx = false;
+        state._appliedHasRoomFx = false;
+      }
     }
     ctx.observeGlobalStopRevisions(runtime);
     ctx.observeGlobalClearRevision(runtime);
@@ -1373,17 +1399,18 @@
               // #room-overlay polygons stay visible in the stream
               // even after the user toggled align-mode off.
               || mutationType === "context-update";
+            let appliedImmediateSnapshot = false;
             if (
               shouldApplyImmediateStopSnapshot
               && Number.isFinite(sessionVersion)
               && shouldApplySnapshotVersion(sessionVersion)
               && payload?.session?.snapshot
             ) {
-              applyLiveRuntimeSnapshot(payload.session.snapshot, {
+              appliedImmediateSnapshot = Boolean(applyLiveRuntimeSnapshot(payload.session.snapshot, {
                 version: sessionVersion,
                 mutationEnvelope: payload?.mutationEnvelope ?? null,
                 mutationType,
-              });
+              }));
               // Mark that the first server-driven snapshot has been applied
               ctx.liveSync.firstServerSnapshotApplied = true;
             }
@@ -1391,7 +1418,12 @@
             // non-FINAL roles. Re-polling on every align-corner-drag
             // would just re-trigger the heavy apply through the polling
             // path — same CPU hit, slightly delayed.
-            if (!isAlignMutation || isFinalRole) {
+            // Also skip the immediate follow-up HTTP poll when this WS
+            // update already applied the exact sessionVersion.
+            const versionAlreadyApplied =
+              appliedImmediateSnapshot
+              || (Number.isFinite(sessionVersion) && sessionVersion <= Number(liveSync.lastAppliedVersion || 0));
+            if ((!isAlignMutation || isFinalRole) && !versionAlreadyApplied) {
               ctx.scheduleNextLiveSnapshotPoll(0);
             }
           }
@@ -1614,7 +1646,11 @@
               dirtyMutationType === "align-corner-drag"
               || dirtyMutationType === "align-grid-snapshot";
             const dirtyIsFinalRole = ctx.getOutputRole?.() === ctx.OUTPUT_ROLE_FINAL;
-            if (!dirtyIsAlignMutation || dirtyIsFinalRole) {
+            const dirtyVersion = Number(payload?.version ?? payload?.session?.version);
+            const dirtyAlreadyApplied =
+              Number.isFinite(dirtyVersion)
+              && dirtyVersion <= Number(liveSync.lastAppliedVersion || 0);
+            if ((!dirtyIsAlignMutation || dirtyIsFinalRole) && !dirtyAlreadyApplied) {
               liveSync.dirtyHintUntil = Date.now() + 1500;
               ctx.scheduleNextLiveSnapshotPoll(0);
             }

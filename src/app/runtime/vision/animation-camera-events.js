@@ -442,9 +442,10 @@ export function createCameraEventBindings(board, zones, existingTargets = [], op
         entry.abortedJump = active?.abortedJump === true;
       }
     },
-    observeModel(modelId, frame) {
+    observeModel(modelId, frame, { suppressingPresentationOnly = false } = {}) {
       const time = Number(frame.frameId.split("-")[0]);
       return entries.flatMap(entry => {
+        if (suppressingPresentationOnly && entry.rule.suppressOthers !== true) return [];
         let updated = false;
         for (const state of entry.states) {
           if (state.condition.modelId !== modelId || !eventConditionClasses(state.condition).every(kind => frame.classes.includes(kind))) continue;
