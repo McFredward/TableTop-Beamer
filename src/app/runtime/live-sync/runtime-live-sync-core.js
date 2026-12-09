@@ -386,6 +386,11 @@
     // idempotent (its `_lastAlignModeState` gate fires onAlignModeChanged
     // only on real transitions), so a no-op call when state already
     // matched is harmless.
+    const previousAlignMode = Boolean(state.alignMode);
+    const previousSelectedRoomId = state.selectedRoomId;
+    const previousAnimationSpeed = state.animationSpeed;
+    const previousAudioEnabled = Boolean(state.audio?.enabled);
+    const previousAudioVolume = state.audio?.volume;
     try {
       let nextAlign = null;
       if (typeof snapshot?.alignMode === "boolean") {
@@ -1139,14 +1144,29 @@
       ctx.playSoundForAnimation(animation);
     }
 
-    ctx.syncAlignModePanel();
+    const alignModeChanged = Boolean(state.alignMode) !== previousAlignMode;
+    const uiConfigChanged =
+      !canSkipConfigRehydrate
+      || alignModeChanged
+      || state.selectedRoomId !== previousSelectedRoomId
+      || state.animationSpeed !== previousAnimationSpeed
+      || Boolean(state.audio?.enabled) !== previousAudioEnabled
+      || state.audio?.volume !== previousAudioVolume;
+
+    if (alignModeChanged || !canSkipConfigRehydrate) {
+      ctx.syncAlignModePanel();
+    }
 
     if (!isFastFinalApply && ctx.getOutputRole() !== ctx.OUTPUT_ROLE_FINAL) {
-      ctx.syncRuntimePanelsFromState();
+      if (uiConfigChanged) {
+        ctx.syncRuntimePanelsFromState();
+      }
       ctx.renderRunningAnimationsList();
       ctx.refreshGlobalButtons();
     }
-    ctx.renderRoomOverlay();
+    if (uiConfigChanged || (ctx.getOutputRole() !== ctx.OUTPUT_ROLE_FINAL && mutationType === "context-update")) {
+      ctx.renderRoomOverlay();
+    }
     if (numericVersion !== null) {
       liveSync.lastSessionVersion = Math.max(liveSync.lastSessionVersion, numericVersion);
     }

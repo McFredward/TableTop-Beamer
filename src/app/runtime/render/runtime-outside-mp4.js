@@ -629,7 +629,7 @@
     // "previous instance frozen at EOS" from "fresh trigger" — the
     // latter must reset currentTime so the new playthrough starts at
     // the beginning instead of immediately hitting our freeze guard.
-    if (instanceId && video._tt58InstanceId !== instanceId) {
+    if (instanceId && playbackMode !== "loop" && video._tt58InstanceId !== instanceId) {
       video._tt58InstanceId = instanceId;
       // Reset to start so video.ended falls back to false; the play()
       // call below kicks off the new instance's playback cleanly.

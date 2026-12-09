@@ -424,3 +424,119 @@ test("server.mjs omits snapshot from state-dirty, encodes WS broadcasts once, an
   assert.match(serverSrc, /presentationActive,/);
   assert.match(serverSrc, /RUNTIME_ONLY_MUTATIONS = new Set\(/);
 });
+
+test("dashboard skips syncRuntimePanelsFromState and renderRoomOverlay on steady-state camera-animation snapshots", () => {
+  const { core } = loadLiveSyncCore();
+  const { ctx } = makeLiveSyncCtx();
+  ctx.getOutputRole = () => "control";
+  const calls = { panels: 0, overlay: 0, list: 0, buttons: 0, align: 0 };
+  ctx.syncRuntimePanelsFromState = () => { calls.panels += 1; };
+  ctx.renderRoomOverlay = () => { calls.overlay += 1; };
+  ctx.renderRunningAnimationsList = () => { calls.list += 1; };
+  ctx.refreshGlobalButtons = () => { calls.buttons += 1; };
+  ctx.syncAlignModePanel = () => { calls.align += 1; };
+  core.init(ctx);
+
+  const makeSnap = (configRevision, alignMode = false) => ({
+    configRevision,
+    alignMode,
+    selectedBoard: "nemesis-lockdown-b",
+    selectedLayout: "nemesis-lockdown-b",
+    outsideFxByBoard: { "nemesis-lockdown-b": { enabled: true } },
+    runtime: {
+      selectedBoard: "nemesis-lockdown-b",
+      boardId: "nemesis-lockdown-b",
+      alignMode,
+      runningAnimations: [],
+    },
+  });
+
+  // Initial snapshot runs full panel & overlay sync.
+  core.applyLiveRuntimeSnapshot(makeSnap(1, false), { version: 1, mutationType: "context-update" });
+  assert.equal(calls.panels, 1);
+  assert.equal(calls.overlay, 1);
+  assert.equal(calls.list, 1);
+  assert.equal(calls.buttons, 1);
+
+  // Burst of steady-state camera-animation updates must NOT rebuild panels/overlay (prevents canvas clearRect flash).
+  for (let v = 2; v <= 6; v += 1) {
+    core.applyLiveRuntimeSnapshot(makeSnap(1, false), { version: v, mutationType: "camera-animation" });
+  }
+  assert.equal(calls.panels, 1, "camera-animation burst must not re-run syncRuntimePanelsFromState / switchBoard");
+  assert.equal(calls.overlay, 1, "camera-animation burst must not rebuild 76 SVG room polygons");
+  assert.equal(calls.list, 6, "running animations list still updates on every snapshot");
+  assert.equal(calls.buttons, 6, "global buttons still refresh on every snapshot");
+
+  // Align-mode toggle or configRevision bump still runs full panel & overlay sync.
+  core.applyLiveRuntimeSnapshot(makeSnap(1, true), { version: 7, mutationType: "context-update" });
+  assert.equal(calls.panels, 2);
+  assert.equal(calls.overlay, 2);
+  core.applyLiveRuntimeSnapshot(makeSnap(2, true), { version: 8, mutationType: "outside-update" });
+  assert.equal(calls.panels, 3);
+  assert.equal(calls.overlay, 3);
+});
+
+test("ensureOutsideMp4Playback does not rewind looping outside MP4 when instanceId changes", () => {
+  const mp4Src = readFileSync(new URL("../src/app/runtime/render/runtime-outside-mp4.js", import.meta.url), "utf8");
+  const sandbox = {
+    window: { location: { href: "http://127.0.0.1:4173/", origin: "http://127.0.0.1:4173" } },
+    performance: { now: () => 5000 },
+    URL,
+    console: { warn() {}, log() {} },
+    Map,
+    Number,
+    Math,
+    String,
+    Array,
+    Boolean,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(mp4Src, sandbox);
+  const mod = sandbox.window.TT_BEAMER_RUNTIME_OUTSIDE_MP4;
+  mod.init({ state: { boardId: "nemesis-lockdown-b" } });
+
+  const video = {
+    src: "http://127.0.0.1:4173/resources/animations/sandstorm.mp4",
+    duration: 15,
+    currentTime: 7.4,
+    paused: false,
+    ended: false,
+    loop: true,
+    muted: true,
+    playsInline: true,
+    defaultPlaybackRate: 1,
+    playbackRate: 1,
+    addEventListener() {},
+    play: () => Promise.resolve(),
+    pause() {},
+  };
+
+  // First call establishes playback state at currentTime ~0.05 (lifecycle start); advance to 7.4s.
+  mod.ensureOutsideMp4Playback(video, {
+    boardId: "nemesis-lockdown-b",
+    lifecycleKey: "nemesis-lockdown-b|outside-sandstorm|mp4|/resources/animations/sandstorm.mp4|standard|forward",
+    assetRef: "/resources/animations/sandstorm.mp4",
+    playbackMode: "loop",
+    instanceId: "outside-mirror:nemesis-lockdown-b:outside-sandstorm",
+  });
+  video.currentTime = 7.4;
+
+  // Switching to server default instanceId in loop mode MUST keep currentTime at 7.4s!
+  mod.ensureOutsideMp4Playback(video, {
+    boardId: "nemesis-lockdown-b",
+    lifecycleKey: "nemesis-lockdown-b|outside-sandstorm|mp4|/resources/animations/sandstorm.mp4|standard|forward",
+    assetRef: "/resources/animations/sandstorm.mp4",
+    playbackMode: "loop",
+    instanceId: "default-nemesis-lockdown-b-outside-sandstorm-1234",
+  });
+  assert.equal(video.currentTime, 7.4, "looping outside MP4 must not rewind to 0 on instanceId reconciliation");
+});
+
+test("runtime-board-switch avoids redundant clearRect/src reload on same-board refresh and Win32 SSR forces 1x DPR", () => {
+  const switchSrc = readFileSync(new URL("../src/app/runtime/core/runtime-board-switch.js", import.meta.url), "utf8");
+  assert.match(switchSrc, /if \(isActualSwitch \|\| ctx\.boardImage\.getAttribute\("src"\) !== board\.src\)/);
+  assert.match(switchSrc, /if \(isActualSwitch\) \{\s*ctx\.canvasCtx\.clearRect\(0, 0, ctx\.canvas\.width, ctx\.canvas\.height\);/);
+
+  const hostSrc = readFileSync(new URL("../src/server/ssr-render-host.mjs", import.meta.url), "utf8");
+  assert.match(hostSrc, /"--auto-accept-this-tab-capture",\s*"--force-device-scale-factor=1"/);
+});

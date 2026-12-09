@@ -927,6 +927,7 @@ export function bootSsrRenderHost({
       ? [
           ...chromiumArgsBase,
           "--auto-accept-this-tab-capture",
+          "--force-device-scale-factor=1",
           ...(wantsChromeDiag ? ["--enable-logging=stderr", "--v=0"] : []),
           ...(winNetLogPath ? [`--log-net-log=${winNetLogPath}`, "--net-log-capture-mode=Default"] : []),
         ]

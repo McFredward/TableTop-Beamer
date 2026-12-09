@@ -291,7 +291,9 @@
     try {
       window.localStorage?.setItem("tt-beamer.last-board-id.v1", board.id);
     } catch { /* private mode / quota — ignore */ }
-    ctx.boardImage.src = board.src;
+    if (isActualSwitch || ctx.boardImage.getAttribute("src") !== board.src) {
+      ctx.boardImage.src = board.src;
+    }
     // Phase 50 (2026-05-21): apply the new board image's natural
     // aspect ratio to the stage so square / portrait / wide imports
     // display without `object-fit: cover` cropping the visible
@@ -354,7 +356,9 @@
     ctx.syncOutsideRuntimeMirror(board.id);
     ctx.syncBoardZoomPanel();
     ctx.setPanCursorState();
-    ctx.canvasCtx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    if (isActualSwitch) {
+      ctx.canvasCtx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    }
     ctx.renderRoomOverlay();
     ctx.refreshGlobalButtons();
     // Phase 28 B1 (D-03): fire-and-forget the silent auto-load of the

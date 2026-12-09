@@ -51,6 +51,14 @@
   let _glUVs = null;
   let _glIndices = null;
   let _glIndexCount = 0;
+  let _glTexW = 0;
+  let _glTexH = 0;
+  let _glGeomBufW = 0;
+  let _glGeomBufH = 0;
+  let _glGeomPoints = null;
+  let _glGeomSrcXs = null;
+  let _glGeomSrcYs = null;
+  let _glGeomUploaded = false;
   // Phase 39.1 G2b: per-triangle vertex dilation magnitude. Each vertex
   // is shifted outward by this many framebuffer-pixels along the
   // centroid-to-vertex unit vector. Adjacent triangles' dilated regions
@@ -245,6 +253,9 @@
         _glAttrPos = -1;
         _glAttrUV = -1;
         _glUniTex = null;
+        _glTexW = 0;
+        _glTexH = 0;
+        _glGeomUploaded = false;
         // Phase 39 Plan 39-4 D-03 sub-path B: reset uTexSize uniform location
         // alongside _glUniTex so the next _initMeshWarpGL re-fetches it on
         // the freshly-restored context.
@@ -358,6 +369,9 @@
       _gl.texImage2D(
         _gl.TEXTURE_2D, 0, _gl.RGBA, 1, 1, 0, _gl.RGBA, _gl.UNSIGNED_BYTE, _bootPixel,
       );
+      _glTexW = 1;
+      _glTexH = 1;
+      _glGeomUploaded = false;
       _glPosBuf = _gl.createBuffer();
       _glUVBuf = _gl.createBuffer();
       _glIdxBuf = _gl.createBuffer();
@@ -422,7 +436,13 @@
       // cost an extra full-canvas memcpy on the CPU side every frame
       // (~5 ms on a 1080p Pi 4). texImage2D accepts HTMLCanvasElement
       // per the WebGL spec, so the temp hop is pure overhead.
-      _gl.texImage2D(_gl.TEXTURE_2D, 0, _gl.RGBA, _gl.RGBA, _gl.UNSIGNED_BYTE, canvas);
+      if (_glTexW === w && _glTexH === h) {
+        _gl.texSubImage2D(_gl.TEXTURE_2D, 0, 0, 0, _gl.RGBA, _gl.UNSIGNED_BYTE, canvas);
+      } else {
+        _gl.texImage2D(_gl.TEXTURE_2D, 0, _gl.RGBA, _gl.RGBA, _gl.UNSIGNED_BYTE, canvas);
+        _glTexW = w;
+        _glTexH = h;
+      }
     } catch (error) {
       console.error("mesh-warp texImage2D failed:", error);
       return false;
@@ -441,6 +461,14 @@
     // Per-frame they're reused, so we don't trigger fresh GC churn
     // on the RPi.
     const floatsTotal = triCount * 3 * 2;
+    let geomDirty = !_glGeomUploaded
+      || _glCachedRows !== rows
+      || _glCachedCols !== cols
+      || _glGeomBufW !== bufW
+      || _glGeomBufH !== bufH
+      || !_glPositions
+      || !_glUVs
+      || _glPositions.length !== floatsTotal;
     if (_glCachedRows !== rows || _glCachedCols !== cols
         || !_glPositions || !_glUVs || _glPositions.length !== floatsTotal) {
       _glPositions = new Float32Array(floatsTotal);
@@ -449,104 +477,109 @@
       _glIndexCount = 0;
       _glCachedRows = rows;
       _glCachedCols = cols;
+      _glGeomPoints = new Float64Array(rows * cols * 2);
+      _glGeomSrcXs = new Float64Array(cols);
+      _glGeomSrcYs = new Float64Array(rows);
+      geomDirty = true;
     }
-
-    // Positions + UVs are recomputed each frame so handle drags +
-    // grid-line drags reflect immediately. Both arrays are tiny
-    // (~50 floats for a 4×4 grid) so the cost is microscopic next
-    // to the texImage2D upload.
-    //
-    // Phase 30 B1 Task 4 (GL ESCALATION): pixel-snap each destination
-    // vertex to an integer pixel coordinate before mapping to NDC.
-    // Phase-26-h9 closed the texture-sampling seams (highp UV +
-    // NEAREST). What remained on /output/ at projector viewing
-    // distance was rasterizer-side: Phase-27-W4 trapezoid corners +
-    // 80% squish bars produce shared-edge vertices at fractional
-    // pixel coordinates (e.g. dst.x = 0.10 * 1920 = 192.0 vs.
-    // 0.10000001 * 1920 = 192.0...02 after grid math). Two adjacent
-    // triangles sharing such a vertex still pass the NDC
-    // floating-point equality test, but the rasterizer's diamond-
-    // exit rule evaluates coverage from each triangle's own
-    // direction → a 1-pixel column at the shared edge can be
-    // covered by both triangles or neither, and on /output/ the
-    // opaque-black clearColor (line 267) bleeds through any gaps.
-    // Snapping vertex positions to whole pixels makes shared edges
-    // land on exact pixel boundaries, where coverage is unambiguous
-    // for both triangles. Source UVs stay fractional (NEAREST
-    // sampling already discretizes them at the texel level —
-    // Phase-26-h9). This preserves trapezoid + squish geometry to
-    // within 0.5 px on a 1080p projector — visually indistinguishable
-    // — while eliminating shared-edge seams.
-    // Phase 39.1 G2b: per-triangle dilated vertex stream.
-    // For each cell, two triangles share the TL-BR diagonal. For each
-    // triangle, compute its centroid and shift each vertex outward by
-    // DILATE_PX framebuffer-pixels along the centroid->vertex unit vector.
-    // UVs stay at the cell-corner values: UV continuity at shared edges
-    // means the overdrawn boundary pixel samples the same source color
-    // from both triangles -> invisible overdraw, no visible seam.
-    //
-    // Phase 30 pixel-snap (Math.round) is preserved as the INPUT to
-    // dilation — snapping ensures stable centroid math under grid drag.
-    // Phase 39-4 UV-inset shader is preserved and orthogonal — clamps
-    // extrapolated UVs at the texture's outer boundary (which can occur
-    // at the outermost grid cell where dilation pushes UV slightly past
-    // 1.0 in extrapolation).
-    let vi = 0;
-    const pushDilatedVertex = (pxX, pxY, cx, cy, u, v) => {
-      const dx = pxX - cx;
-      const dy = pxY - cy;
-      const len = Math.hypot(dx, dy) || 1;
-      const sx = pxX + (dx / len) * DILATE_PX;
-      const sy = pxY + (dy / len) * DILATE_PX;
-      _glPositions[vi]     = (sx / bufW) * 2 - 1;
-      _glPositions[vi + 1] = 1 - (sy / bufH) * 2;
-      _glUVs[vi]     = u;
-      _glUVs[vi + 1] = v;
-      vi += 2;
-    };
-    for (let row = 0; row < rows - 1; row++) {
-      for (let col = 0; col < cols - 1; col++) {
-        const tl_pt = getPoint(row,     col);
-        const tr_pt = getPoint(row,     col + 1);
-        const bl_pt = getPoint(row + 1, col);
-        const br_pt = getPoint(row + 1, col + 1);
-        const tl_px = Math.round(tl_pt.x * bufW), tl_py = Math.round(tl_pt.y * bufH);
-        const tr_px = Math.round(tr_pt.x * bufW), tr_py = Math.round(tr_pt.y * bufH);
-        const bl_px = Math.round(bl_pt.x * bufW), bl_py = Math.round(bl_pt.y * bufH);
-        const br_px = Math.round(br_pt.x * bufW), br_py = Math.round(br_pt.y * bufH);
-        const u_l = grid.srcXs[col];
-        const u_r = grid.srcXs[col + 1];
-        // With UNPACK_FLIP_Y_WEBGL = true the texture's V axis is
-        // flipped, so use (1 - grid.srcYs[row]) to keep source Y
-        // aligned with destination Y.
-        const v_t = 1 - grid.srcYs[row];
-        const v_b = 1 - grid.srcYs[row + 1];
-        // Triangle 1: TL, TR, BR
-        {
-          const cx = (tl_px + tr_px + br_px) / 3;
-          const cy = (tl_py + tr_py + br_py) / 3;
-          pushDilatedVertex(tl_px, tl_py, cx, cy, u_l, v_t);
-          pushDilatedVertex(tr_px, tr_py, cx, cy, u_r, v_t);
-          pushDilatedVertex(br_px, br_py, cx, cy, u_r, v_b);
-        }
-        // Triangle 2: TL, BR, BL
-        {
-          const cx = (tl_px + br_px + bl_px) / 3;
-          const cy = (tl_py + br_py + bl_py) / 3;
-          pushDilatedVertex(tl_px, tl_py, cx, cy, u_l, v_t);
-          pushDilatedVertex(br_px, br_py, cx, cy, u_r, v_b);
-          pushDilatedVertex(bl_px, bl_py, cx, cy, u_l, v_b);
+    if (!geomDirty) {
+      for (let col = 0; col < cols; col++) {
+        if (_glGeomSrcXs[col] !== grid.srcXs[col]) { geomDirty = true; break; }
+      }
+    }
+    if (!geomDirty) {
+      for (let row = 0; row < rows; row++) {
+        if (_glGeomSrcYs[row] !== grid.srcYs[row]) { geomDirty = true; break; }
+      }
+    }
+    if (!geomDirty) {
+      let pi = 0;
+      outer: for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) {
+          const pt = getPoint(row, col);
+          if (_glGeomPoints[pi] !== pt.x || _glGeomPoints[pi + 1] !== pt.y) {
+            geomDirty = true;
+            break outer;
+          }
+          pi += 2;
         }
       }
     }
 
+    if (geomDirty) {
+      for (let col = 0; col < cols; col++) _glGeomSrcXs[col] = grid.srcXs[col];
+      for (let row = 0; row < rows; row++) _glGeomSrcYs[row] = grid.srcYs[row];
+      let pi = 0;
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) {
+          const pt = getPoint(row, col);
+          _glGeomPoints[pi] = pt.x;
+          _glGeomPoints[pi + 1] = pt.y;
+          pi += 2;
+        }
+      }
+      let vi = 0;
+      const pushDilatedVertex = (pxX, pxY, cx, cy, u, v) => {
+        const dx = pxX - cx;
+        const dy = pxY - cy;
+        const len = Math.hypot(dx, dy) || 1;
+        const sx = pxX + (dx / len) * DILATE_PX;
+        const sy = pxY + (dy / len) * DILATE_PX;
+        _glPositions[vi]     = (sx / bufW) * 2 - 1;
+        _glPositions[vi + 1] = 1 - (sy / bufH) * 2;
+        _glUVs[vi]     = u;
+        _glUVs[vi + 1] = v;
+        vi += 2;
+      };
+      for (let row = 0; row < rows - 1; row++) {
+        for (let col = 0; col < cols - 1; col++) {
+          const tl_pt = getPoint(row,     col);
+          const tr_pt = getPoint(row,     col + 1);
+          const bl_pt = getPoint(row + 1, col);
+          const br_pt = getPoint(row + 1, col + 1);
+          const tl_px = Math.round(tl_pt.x * bufW), tl_py = Math.round(tl_pt.y * bufH);
+          const tr_px = Math.round(tr_pt.x * bufW), tr_py = Math.round(tr_pt.y * bufH);
+          const bl_px = Math.round(bl_pt.x * bufW), bl_py = Math.round(bl_pt.y * bufH);
+          const br_px = Math.round(br_pt.x * bufW), br_py = Math.round(br_pt.y * bufH);
+          const u_l = grid.srcXs[col];
+          const u_r = grid.srcXs[col + 1];
+          // With UNPACK_FLIP_Y_WEBGL = true the texture's V axis is
+          // flipped, so use (1 - grid.srcYs[row]) to keep source Y
+          // aligned with destination Y.
+          const v_t = 1 - grid.srcYs[row];
+          const v_b = 1 - grid.srcYs[row + 1];
+          // Triangle 1: TL, TR, BR
+          {
+            const cx = (tl_px + tr_px + br_px) / 3;
+            const cy = (tl_py + tr_py + br_py) / 3;
+            pushDilatedVertex(tl_px, tl_py, cx, cy, u_l, v_t);
+            pushDilatedVertex(tr_px, tr_py, cx, cy, u_r, v_t);
+            pushDilatedVertex(br_px, br_py, cx, cy, u_r, v_b);
+          }
+          // Triangle 2: TL, BR, BL
+          {
+            const cx = (tl_px + br_px + bl_px) / 3;
+            const cy = (tl_py + br_py + bl_py) / 3;
+            pushDilatedVertex(tl_px, tl_py, cx, cy, u_l, v_t);
+            pushDilatedVertex(br_px, br_py, cx, cy, u_r, v_b);
+            pushDilatedVertex(bl_px, bl_py, cx, cy, u_l, v_b);
+          }
+        }
+      }
+      _gl.bindBuffer(_gl.ARRAY_BUFFER, _glPosBuf);
+      _gl.bufferData(_gl.ARRAY_BUFFER, _glPositions, _gl.DYNAMIC_DRAW);
+      _gl.bindBuffer(_gl.ARRAY_BUFFER, _glUVBuf);
+      _gl.bufferData(_gl.ARRAY_BUFFER, _glUVs, _gl.DYNAMIC_DRAW);
+      _glGeomBufW = bufW;
+      _glGeomBufH = bufH;
+      _glGeomUploaded = true;
+    }
+
     _gl.bindBuffer(_gl.ARRAY_BUFFER, _glPosBuf);
-    _gl.bufferData(_gl.ARRAY_BUFFER, _glPositions, _gl.DYNAMIC_DRAW);
     _gl.enableVertexAttribArray(_glAttrPos);
     _gl.vertexAttribPointer(_glAttrPos, 2, _gl.FLOAT, false, 0, 0);
 
     _gl.bindBuffer(_gl.ARRAY_BUFFER, _glUVBuf);
-    _gl.bufferData(_gl.ARRAY_BUFFER, _glUVs, _gl.DYNAMIC_DRAW);
     _gl.enableVertexAttribArray(_glAttrUV);
     _gl.vertexAttribPointer(_glAttrUV, 2, _gl.FLOAT, false, 0, 0);
 
@@ -655,6 +688,10 @@
     _glUVs = null;
     _glIndices = null;
     _glIndexCount = 0;
+    _glGeomPoints = null;
+    _glGeomSrcXs = null;
+    _glGeomSrcYs = null;
+    _glGeomUploaded = false;
   }
 
   window.TT_BEAMER_RUNTIME_PROJECTION_GL_RENDERER = {
