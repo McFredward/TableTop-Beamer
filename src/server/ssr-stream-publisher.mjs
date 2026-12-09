@@ -49,7 +49,7 @@ const ROOT_DIR = path.resolve(__dirname, "..", "..");
  * @param {{ effectiveStreamFpsCap?: number }} [opts]
  * @returns {{ low: number, mid: number, high: number, total: number }}
  */
-function deriveSimulcastBitrates({ effectiveStreamFpsCap = 60, configuredBitrate = null } = {}) {
+function deriveSimulcastBitrates({ effectiveStreamFpsCap = 60, configuredBitrate = null, vp9CapBitrate = null } = {}) {
   let total;
   const envOverride = Number(process.env.SSR_INITIAL_BITRATE);
   if (Number.isFinite(envOverride) && envOverride > 0) {
@@ -66,6 +66,10 @@ function deriveSimulcastBitrates({ effectiveStreamFpsCap = 60, configuredBitrate
     total = 12_000_000; // 45fps → 12 Mbit/s
   } else {
     total = 8_000_000;  // 30fps → 8 Mbit/s baseline
+  }
+  if (!(Number.isFinite(envOverride) && envOverride > 0)
+      && Number.isFinite(vp9CapBitrate) && vp9CapBitrate > 0) {
+    total = Math.min(total, vp9CapBitrate);
   }
   // Roughly: low=15%, mid=35%, high=100% of total per spatial layer.
   // The browser's congestion control will downscale layers as needed.
@@ -102,8 +106,13 @@ export function buildInPagePublisherScript({ encoderConfig = null, effectiveStre
   // Phase 50: encoderConfig.bitrate is the operator's slider value in
   // bits/s. Pass through to deriveSimulcastBitrates as the explicit
   // override; fps-derived fallback kicks in only when bitrate is unset.
+  const codecPreference = encoderConfig?.codecPreference === "vp9" ? "vp9" : "h264";
+  const vp9CapMbps = Number(encoderConfig?.vp9MaxBitrateMbps);
+  const vp9CapBitrate = (codecPreference === "vp9" && Number.isFinite(vp9CapMbps) && vp9CapMbps > 0)
+    ? Math.round(vp9CapMbps) * 1_000_000
+    : null;
   const configuredBitrate = Number(encoderConfig?.bitrate);
-  const bitrates = deriveSimulcastBitrates({ effectiveStreamFpsCap, configuredBitrate });
+  const bitrates = deriveSimulcastBitrates({ effectiveStreamFpsCap, configuredBitrate, vp9CapBitrate });
   const targetWidth = Math.max(1, Math.round(viewport?.width || 1920));
   const targetHeight = Math.max(1, Math.round(viewport?.height || 1080));
   // h18: pick simulcast vs single-layer based on encoder. x264-software
@@ -158,7 +167,6 @@ export function buildInPagePublisherScript({ encoderConfig = null, effectiveStre
   //   Bench result: contentHint="motion" makes encoder use ~370 kbps
   //   on static content; contentHint="detail" pushes the encoder to
   //   use more of the bitrate budget for sharper individual frames.
-  const codecPreference = encoderConfig?.codecPreference === "vp9" ? "vp9" : "h264";
   const contentHintValue = ["default", "detail", "motion", "text"].includes(encoderConfig?.contentHint)
     ? encoderConfig.contentHint
     : "detail";

@@ -137,6 +137,40 @@
       if (typeof serverRendering.contentHint === "string" && refs.ssrContentHintSelect) {
         refs.ssrContentHintSelect.value = serverRendering.contentHint;
       }
+      if (refs.ssrVp9BitrateCapSelect) {
+        const rawCap = Number(serverRendering.vp9MaxBitrateMbps);
+        const capVal = Number.isInteger(rawCap) && (rawCap === 0 || (rawCap >= 2 && rawCap <= 50))
+          ? rawCap
+          : 8;
+        const optVals = Array.from(refs.ssrVp9BitrateCapSelect.options || [])
+          .map((o) => Number(o.value))
+          .filter((n) => Number.isFinite(n));
+        if (optVals.includes(capVal)) {
+          refs.ssrVp9BitrateCapSelect.value = String(capVal);
+        } else if (optVals.length > 0) {
+          const finiteCaps = optVals.filter((n) => n > 0);
+          const pool = capVal === 0 ? optVals : (finiteCaps.length > 0 ? finiteCaps : optVals);
+          const nearest = pool.reduce((best, n) =>
+            Math.abs(n - capVal) < Math.abs(best - capVal) ? n : best, pool[0]);
+          refs.ssrVp9BitrateCapSelect.value = String(nearest);
+        }
+      }
+      if (refs.ssrJitterBufferSelect) {
+        const rawJb = Number(serverRendering.receiverJitterBufferMs);
+        const jbVal = Number.isInteger(rawJb) && rawJb >= 0 && rawJb <= 250
+          ? rawJb
+          : 60;
+        const optVals = Array.from(refs.ssrJitterBufferSelect.options || [])
+          .map((o) => Number(o.value))
+          .filter((n) => Number.isFinite(n));
+        if (optVals.includes(jbVal)) {
+          refs.ssrJitterBufferSelect.value = String(jbVal);
+        } else if (optVals.length > 0) {
+          const nearest = optVals.reduce((best, n) =>
+            Math.abs(n - jbVal) < Math.abs(best - jbVal) ? n : best, optVals[0]);
+          refs.ssrJitterBufferSelect.value = String(nearest);
+        }
+      }
       if (refs.ssrDetectedEncodersBadge) {
         // Phase 50 (2026-05-24, follow-up): distinguish three states so
         // the badge isn't permanently stuck at "(auto-detection in
@@ -226,6 +260,25 @@
         sendPatch(
           { contentHint: e.target.value },
           "Restarting render server (content hint change)…",
+        );
+      });
+    }
+    if (refs.ssrVp9BitrateCapSelect) {
+      refs.ssrVp9BitrateCapSelect.addEventListener("change", (e) => {
+        const v = Math.round(Number(e.target.value));
+        if (!Number.isFinite(v)) return;
+        sendPatch(
+          { vp9MaxBitrateMbps: v },
+          "Restarting render server (VP9 burst cap change)…",
+        );
+      });
+    }
+    if (refs.ssrJitterBufferSelect) {
+      refs.ssrJitterBufferSelect.addEventListener("change", (e) => {
+        const v = Math.max(0, Math.min(250, Math.round(Number(e.target.value) || 0)));
+        sendPatch(
+          { receiverJitterBufferMs: v },
+          "Server-side rendering: receiver smoothing buffer updated",
         );
       });
     }

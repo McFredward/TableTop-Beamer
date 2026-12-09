@@ -223,6 +223,7 @@ const {
   ssrBitrateSlider, ssrBitrateValue, ssrBitrateWarning,
   ssrResolutionPreferenceRadios, ssrFpsTargetRadios, ssrStreamFpsCapRadios,
   ssrCodecSelect, ssrContentHintSelect,           // Phase 50 (2026-05-24)
+  ssrVp9BitrateCapSelect, ssrJitterBufferSelect,
   ssrServerRenderingStatus,
   polygonRoomSelect, showRoomVerticesInput, showRoomNamesInput, polygonHandleOpacityInput, polygonHandleOpacityValue, polygonVertexSelect, polygonEdgeSelect,
   polygonInsertVertexButton, polygonDeleteVertexButton, polygonResetRoomButton,
@@ -3234,6 +3235,8 @@ window.TT_BEAMER_RUNTIME_WIRE_ROOM_AUDIO_BINDERS.wireRoomAudioBinders({
   // Phase 50 (2026-05-24): codec + content-hint operator levers.
   ssrCodecSelect,
   ssrContentHintSelect,
+  ssrVp9BitrateCapSelect,
+  ssrJitterBufferSelect,
   ssrServerRenderingStatus,
   // Phase 31 Plan 05: live-sync emit so the SSR settings panel can send
   // serverRendering-update mutations directly through the existing

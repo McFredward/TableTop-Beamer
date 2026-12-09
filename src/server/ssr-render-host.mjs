@@ -294,7 +294,15 @@ import {
   ENCODER_PRIORITY,
 } from "./server-encoder-detect.mjs";
 import { injectInPagePublisher } from "./ssr-stream-publisher.mjs";
-import { resolveEffectiveCodec } from "./ssr-server-rendering-config.mjs";
+import {
+  resolveEffectiveCodec,
+  VP9_MAX_BITRATE_MIN_MBPS,
+  VP9_MAX_BITRATE_MAX_MBPS,
+  VP9_MAX_BITRATE_DEFAULT_MBPS,
+  RECEIVER_JITTER_BUFFER_MIN_MS,
+  RECEIVER_JITTER_BUFFER_MAX_MS,
+  RECEIVER_JITTER_BUFFER_DEFAULT_MS,
+} from "./ssr-server-rendering-config.mjs";
 
 // ---------------------------------------------------------------------
 // Stream-quality preset → concrete bitrate / fps / keyframe-interval map.
@@ -337,6 +345,8 @@ export async function resolveEncoderConfig({ rootDir = process.cwd(), logger = c
   const configPath = path.join(rootDir, "config", "global-defaults.json");
   let userChoice = "auto";
   let userBitrateMbps = null;
+  let userVp9MaxBitrateMbps = VP9_MAX_BITRATE_DEFAULT_MBPS;
+  let userReceiverJitterBufferMs = RECEIVER_JITTER_BUFFER_DEFAULT_MS;
   let userResolution = "auto";
   let userFps = null;
   let userStreamFpsCap = 60;
@@ -351,6 +361,17 @@ export async function resolveEncoderConfig({ rootDir = process.cwd(), logger = c
     if (typeof sr.encoder === "string") userChoice = sr.encoder;
     // Phase 50: numeric bitrate slider replaces qualityPreset enum.
     if (Number.isFinite(sr.streamBitrateMbps)) userBitrateMbps = sr.streamBitrateMbps;
+    if (Number.isInteger(sr.vp9MaxBitrateMbps)
+        && (sr.vp9MaxBitrateMbps === 0
+            || (sr.vp9MaxBitrateMbps >= VP9_MAX_BITRATE_MIN_MBPS
+                && sr.vp9MaxBitrateMbps <= VP9_MAX_BITRATE_MAX_MBPS))) {
+      userVp9MaxBitrateMbps = sr.vp9MaxBitrateMbps;
+    }
+    if (Number.isInteger(sr.receiverJitterBufferMs)
+        && sr.receiverJitterBufferMs >= RECEIVER_JITTER_BUFFER_MIN_MS
+        && sr.receiverJitterBufferMs <= RECEIVER_JITTER_BUFFER_MAX_MS) {
+      userReceiverJitterBufferMs = sr.receiverJitterBufferMs;
+    }
     if (typeof sr.resolutionPreference === "string") userResolution = sr.resolutionPreference;
     if (Number.isFinite(sr.fpsTarget)) userFps = sr.fpsTarget;
     if (typeof sr.streamFpsCap === "number" && Number.isFinite(sr.streamFpsCap)) {
@@ -419,15 +440,18 @@ export async function resolveEncoderConfig({ rootDir = process.cwd(), logger = c
   const bitrateMbps = (userBitrateMbps != null && userBitrateMbps >= 2 && userBitrateMbps <= 50)
     ? Math.round(userBitrateMbps)
     : DEFAULT_BITRATE_MBPS;
-  const bitrate = bitrateMbps * 1_000_000;
+  const effectiveBitrateMbps = (userCodecPreference === "vp9" && userVp9MaxBitrateMbps > 0)
+    ? Math.min(bitrateMbps, userVp9MaxBitrateMbps)
+    : bitrateMbps;
+  const bitrate = effectiveBitrateMbps * 1_000_000;
   const fpsTarget = (userFps != null) ? userFps : 30;
 
   logger.info(`[ssr-host] encoder=${chosen} source=${source}`);
   logger.info(
-    `[ssr-host] streamBitrateMbps=${bitrateMbps} bitrate=${bitrate} fpsTarget=${fpsTarget} keyframeIntervalSec=${KEYFRAME_INTERVAL_SEC}`,
+    `[ssr-host] streamBitrateMbps=${bitrateMbps} vp9MaxBitrateMbps=${userVp9MaxBitrateMbps} effectiveBitrateMbps=${effectiveBitrateMbps} bitrate=${bitrate} fpsTarget=${fpsTarget} keyframeIntervalSec=${KEYFRAME_INTERVAL_SEC}`,
   );
   logger.info(
-    `[ssr-host] streamFpsCap=${userStreamFpsCap} effectiveStreamFpsCap=${effectiveStreamFpsCap}`,
+    `[ssr-host] streamFpsCap=${userStreamFpsCap} effectiveStreamFpsCap=${effectiveStreamFpsCap} receiverJitterBufferMs=${userReceiverJitterBufferMs}`,
   );
   logger.info(
     `[ssr-host] codecPreference=${userCodecPreference} contentHint=${userContentHint}`,
@@ -438,6 +462,9 @@ export async function resolveEncoderConfig({ rootDir = process.cwd(), logger = c
     source,
     available,
     streamBitrateMbps: bitrateMbps,
+    vp9MaxBitrateMbps: userVp9MaxBitrateMbps,
+    effectiveBitrateMbps,
+    receiverJitterBufferMs: userReceiverJitterBufferMs,
     bitrate,
     fpsTarget,
     keyframeIntervalSec: KEYFRAME_INTERVAL_SEC,

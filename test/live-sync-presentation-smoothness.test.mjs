@@ -853,3 +853,189 @@ test("drawShipFire steps multi-room breakup fire GIFs on a 15 Hz beat while pres
     "next 15 Hz bucket must advance the fire GIF timestamp",
   );
 });
+
+test("runtime-effect-dither pattern cache eliminates OffscreenCanvas churn across fading solid-color alphas", async () => {
+  if (typeof globalThis.ImageData !== "function") {
+    globalThis.ImageData = class ImageData {
+      constructor(w, h) {
+        this.width = w;
+        this.height = h;
+        this.data = new Uint8ClampedArray(w * h * 4);
+      }
+    };
+  }
+  const origOffscreen = globalThis.OffscreenCanvas;
+  let createdTiles = 0;
+  let putImageCalls = 0;
+  globalThis.OffscreenCanvas = class FakeOffscreenCanvas {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+      createdTiles += 1;
+    }
+    getContext() {
+      return {
+        putImageData(img) {
+          putImageCalls += 1;
+          this._lastImg = img;
+        },
+      };
+    }
+  };
+  try {
+    const dither = await import("../src/app/runtime/render/runtime-effect-dither.js");
+    let createPatternCalls = 0;
+    const fakeCtx = {
+      createPattern(tile, repetition) {
+        createPatternCalls += 1;
+        return { tile, repetition, tag: `pat-${createPatternCalls}` };
+      },
+    };
+    const first = dither.getDitheredSolidColorPattern(fakeCtx, "#12a4d9");
+    assert.ok(first, "expected pattern for hex");
+    assert.equal(first.repetition, "repeat");
+    assert.equal(first.tile.width, 16);
+    assert.equal(first.tile.height, 16);
+    assert.equal(createdTiles, 1);
+    assert.equal(putImageCalls, 1);
+    assert.equal(createPatternCalls, 1);
+
+    // Simulating 100 fading alpha ticks across 12 rooms of the same hex MUST
+    // hit the cached pattern with ZERO new tile allocations or putImageData calls.
+    for (let i = 0; i < 100; i += 1) {
+      const pat = dither.getDitheredSolidColorPattern(fakeCtx, "#12a4d9");
+      assert.strictEqual(pat, first);
+    }
+    assert.equal(createdTiles, 1, "fading solid-color rooms must not allocate extra dither tiles");
+    assert.equal(putImageCalls, 1, "fading solid-color rooms must not re-run putImageData");
+    assert.equal(createPatternCalls, 1, "fading solid-color rooms must reuse cached CanvasPattern");
+
+    // Different hex gets its own cached tile & pattern.
+    const second = dither.getDitheredSolidColorPattern(fakeCtx, "#ff4020");
+    assert.notStrictEqual(second, first);
+    assert.equal(createdTiles, 2);
+  } finally {
+    if (origOffscreen === undefined) delete globalThis.OffscreenCanvas;
+    else globalThis.OffscreenCanvas = origOffscreen;
+  }
+});
+
+test("vp9MaxBitrateMbps and receiverJitterBufferMs config validation, defaults, and encoder/publisher wiring", async () => {
+  const { mkdtempSync, rmSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const cfgMod = await import("../src/server/ssr-server-rendering-config.mjs");
+  const hostMod = await import("../src/server/ssr-render-host.mjs");
+
+  // Defaults
+  const d = cfgMod.SERVER_RENDERING_DEFAULTS();
+  assert.equal(d.vp9MaxBitrateMbps, 8);
+  assert.equal(d.receiverJitterBufferMs, 60);
+
+  // Validation
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ vp9MaxBitrateMbps: 0 }), { valid: true });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ vp9MaxBitrateMbps: 8 }), { valid: true });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ vp9MaxBitrateMbps: 1 }), { valid: false, reason: "vp9MaxBitrateMbps-out-of-range" });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ vp9MaxBitrateMbps: 8.5 }), { valid: false, reason: "vp9MaxBitrateMbps-not-integer" });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ vp9MaxBitrateMbps: "8" }), { valid: false, reason: "vp9MaxBitrateMbps-wrong-type" });
+
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ receiverJitterBufferMs: 0 }), { valid: true });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ receiverJitterBufferMs: 60 }), { valid: true });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ receiverJitterBufferMs: 250 }), { valid: true });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ receiverJitterBufferMs: -1 }), { valid: false, reason: "receiverJitterBufferMs-out-of-range" });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ receiverJitterBufferMs: 300 }), { valid: false, reason: "receiverJitterBufferMs-out-of-range" });
+  assert.deepEqual(cfgMod.validateServerRenderingPatch({ receiverJitterBufferMs: 60.5 }), { valid: false, reason: "receiverJitterBufferMs-not-integer" });
+
+  // Publisher capping: VP9 caps 16M -> 8M; VP9 uncapped (0) keeps 16M; H264 ignores VP9 cap.
+  const vp9Capped = buildInPagePublisherScript({
+    encoderConfig: { codecPreference: "vp9", bitrate: 16_000_000, vp9MaxBitrateMbps: 8 },
+  });
+  assert.match(vp9Capped, /maxBitrate:\s*8000000/);
+  assert.match(vp9Capped, /videoGoogleStartBitrate:\s*8000/);
+
+  const vp9Uncapped = buildInPagePublisherScript({
+    encoderConfig: { codecPreference: "vp9", bitrate: 16_000_000, vp9MaxBitrateMbps: 0 },
+  });
+  assert.match(vp9Uncapped, /maxBitrate:\s*16000000/);
+
+  const h264Unaffected = buildInPagePublisherScript({
+    encoderConfig: { codecPreference: "h264", bitrate: 16_000_000, vp9MaxBitrateMbps: 8 },
+  });
+  assert.match(h264Unaffected, /maxBitrate:\s*16000000/);
+
+  // resolveEncoderConfig caps legacy 16M VP9 config to default 8M and surfaces receiverJitterBufferMs=60.
+  const tmp = mkdtempSync(path.join(tmpdir(), "ttb-vp9cap-"));
+  try {
+    mkdirSync(path.join(tmp, "config"), { recursive: true });
+    writeFileSync(path.join(tmp, "config", "active-board.json"), JSON.stringify({ boardId: "nemesis-lockdown-b" }));
+    writeFileSync(path.join(tmp, "config", "global-defaults.json"), JSON.stringify({
+      serverRendering: { encoder: "x264-software", streamBitrateMbps: 16, streamFpsCap: 60, codecMode: "vp9" },
+    }));
+    const silent = { info() {}, warn() {}, error() {} };
+    const resolved = await hostMod.resolveEncoderConfig({ rootDir: tmp, logger: silent });
+    assert.equal(resolved.codecPreference, "vp9");
+    assert.equal(resolved.streamBitrateMbps, 16);
+    assert.equal(resolved.vp9MaxBitrateMbps, 8);
+    assert.equal(resolved.effectiveBitrateMbps, 8);
+    assert.equal(resolved.bitrate, 8_000_000);
+    assert.equal(resolved.receiverJitterBufferMs, 60);
+
+    // With vp9MaxBitrateMbps: 0 (uncapped) + receiverJitterBufferMs: 100
+    writeFileSync(path.join(tmp, "config", "global-defaults.json"), JSON.stringify({
+      serverRendering: { encoder: "x264-software", streamBitrateMbps: 16, vp9MaxBitrateMbps: 0, receiverJitterBufferMs: 100, codecMode: "vp9" },
+    }));
+    const uncapped = await hostMod.resolveEncoderConfig({ rootDir: tmp, logger: silent });
+    assert.equal(uncapped.bitrate, 16_000_000);
+    assert.equal(uncapped.receiverJitterBufferMs, 100);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("receiver-webrtc-client applies default and live heartbeat jitterBufferTarget / playoutDelayHint", () => {
+  const clientSrc = readFileSync(new URL("../src/app/runtime/output-receiver/receiver-webrtc-client.js", import.meta.url), "utf8");
+  assert.match(clientSrc, /let targetJitterBufferMs = 60;/);
+  assert.match(clientSrc, /rtpReceiver\.jitterBufferTarget = clampedMs > 0 \? clampedMs : null;/);
+  assert.match(clientSrc, /rtpReceiver\.playoutDelayHint = clampedMs > 0 \? clampedMs \/ 1000 : null;/);
+  assert.match(clientSrc, /applyJitterBufferTarget\(m\.serverInfo\.receiverJitterBufferMs\)/);
+  assert.match(clientSrc, /applyJitterBufferTarget\(targetJitterBufferMs,\s*\{\s*force:\s*true\s*\}\)/);
+});
+
+test("server-rendering-panel reflects and emits vp9MaxBitrateMbps and receiverJitterBufferMs", () => {
+  const panelSrc = readFileSync(new URL("../src/app/lib/ui/settings/server-rendering-panel.js", import.meta.url), "utf8");
+  const listeners = new Map();
+  const makeSelect = (opts) => ({
+    value: String(opts[0]),
+    options: opts.map((v) => ({ value: String(v) })),
+    addEventListener(ev, fn) { listeners.set(this, { ...(listeners.get(this) || {}), [ev]: fn }); },
+  });
+  const ssrEncoderSelect = makeSelect(["auto", "nvenc"]);
+  const ssrVp9BitrateCapSelect = makeSelect([6, 8, 10, 12, 0]);
+  const ssrJitterBufferSelect = makeSelect([0, 30, 60, 100, 150]);
+  const emitted = [];
+  const sandbox = { window: {}, console, Promise, Math, Number, String, Array, Object };
+  vm.createContext(sandbox);
+  vm.runInContext(panelSrc, sandbox);
+  let onSnapCb = null;
+  sandbox.window.TT_BEAMER_SETTINGS_SERVER_RENDERING_PANEL.initServerRenderingPanel({
+    refs: {
+      ssrEncoderSelect,
+      ssrVp9BitrateCapSelect,
+      ssrJitterBufferSelect,
+      ssrServerRenderingStatus: { textContent: "" },
+    },
+    emitLiveMutation: (type, payload) => emitted.push({ type, payload }),
+    fetchGlobalDefaults: () => Promise.resolve({ serverRendering: { encoder: "auto", vp9MaxBitrateMbps: 10, receiverJitterBufferMs: 100 } }),
+    onSnapshot: (cb) => { onSnapCb = cb; },
+  });
+  onSnapCb({ serverRendering: { encoder: "auto", vp9MaxBitrateMbps: 10, receiverJitterBufferMs: 100 } });
+  assert.equal(ssrVp9BitrateCapSelect.value, "10");
+  assert.equal(ssrJitterBufferSelect.value, "100");
+
+  listeners.get(ssrVp9BitrateCapSelect).change({ target: { value: "6" } });
+  listeners.get(ssrJitterBufferSelect).change({ target: { value: "150" } });
+  assert.deepEqual(JSON.parse(JSON.stringify(emitted)), [
+    { type: "serverRendering-update", payload: { vp9MaxBitrateMbps: 6 } },
+    { type: "serverRendering-update", payload: { receiverJitterBufferMs: 150 } },
+  ]);
+});

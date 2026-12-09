@@ -2367,10 +2367,28 @@ function applyLiveMutation({
         // the new key at SSR launch; without it in restartKeys, slider
         // changes persisted to global-defaults.json but the running SSR
         // tab kept the old bitrate.
-        const restartKeys = ["encoder", "streamBitrateMbps", "fpsTarget", "resolutionPreference", "streamFpsCap", "codecPreference", "codecMode", "contentHint"];
+        const restartKeys = ["encoder", "streamBitrateMbps", "vp9MaxBitrateMbps", "fpsTarget", "resolutionPreference", "streamFpsCap", "codecPreference", "codecMode", "contentHint"];
         const needsRestart =
           payload && typeof payload === "object"
           && restartKeys.some((k) => Object.prototype.hasOwnProperty.call(payload, k));
+        if (!needsRestart && payload && typeof payload === "object" && Object.prototype.hasOwnProperty.call(payload, "receiverJitterBufferMs")) {
+          // Receiver smoothing buffer applies live on /output/ via heartbeat
+          // serverInfo — no SSR Chromium restart needed.
+          const jbMs = Number(next?.serverRendering?.receiverJitterBufferMs);
+          if (Number.isFinite(jbMs) && signalingState?.setServerInfo) {
+            const currentInfo = (signalingState.serverInfo && typeof signalingState.serverInfo === "object")
+              ? signalingState.serverInfo
+              : {};
+            signalingState.setServerInfo({
+              ...currentInfo,
+              receiverJitterBufferMs: jbMs,
+            });
+            const activeStatus = getActiveSsrRenderHost()?.getStatus?.();
+            if (activeStatus?.encoderConfig) {
+              activeStatus.encoderConfig.receiverJitterBufferMs = jbMs;
+            }
+          }
+        }
         if (needsRestart) {
           const changedKeys = restartKeys.filter((k) =>
             Object.prototype.hasOwnProperty.call(payload, k),
@@ -7054,6 +7072,8 @@ attachLiveWebSocket(server);
                   // detail" without leaving /output/.
                   codecPreference: String(enc.codecPreference || "h264"),
                   contentHint: String(enc.contentHint || "default"),
+                  vp9MaxBitrateMbps: Number.isFinite(enc.vp9MaxBitrateMbps) ? enc.vp9MaxBitrateMbps : 8,
+                  receiverJitterBufferMs: Number.isFinite(enc.receiverJitterBufferMs) ? enc.receiverJitterBufferMs : 60,
                 });
                 console.log(
                   `[server] serverInfo published — encoder=${enc.encoder} preset=${enc.preset} bitrate=${enc.bitrate} fpsTarget=${enc.fpsTarget}`,

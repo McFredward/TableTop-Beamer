@@ -1052,6 +1052,34 @@
             </select>
           </label>
 
+          <label for="ssr-vp9-bitrate-cap-select">
+            VP9 peak bitrate cap
+            <span class="ssr-info-icon" tabindex="0" role="img"
+                  aria-label="Info"
+                  title="Limits VP9 burst peaks during full-board explosions and fire sequences. Raspberry Pi decodes VP9 in software (libvpx); 8 Mbit/s keeps static board quality razor-sharp (QP ~8) while preventing >120 KB flash frames from overflowing Pi UDP receive buffers or stalling decode. Set to Uncapped for desktop/hardware-VP9 receivers. Changing this restarts the render server.">ⓘ</span>
+            <select id="ssr-vp9-bitrate-cap-select">
+              <option value="6">6 Mbit/s (Pi 4 / Wi-Fi safe)</option>
+              <option value="8" selected>8 Mbit/s (recommended for Pi)</option>
+              <option value="10">10 Mbit/s (higher peak detail)</option>
+              <option value="12">12 Mbit/s (LAN / Pi 5)</option>
+              <option value="0">Uncapped (use global bitrate cap)</option>
+            </select>
+          </label>
+
+          <label for="ssr-jitter-buffer-select">
+            Receiver smoothing buffer
+            <span class="ssr-info-icon" tabindex="0" role="img"
+                  aria-label="Info"
+                  title="Target WebRTC playout buffer on /output/ (Raspberry Pi). Default LAN buffering (~9 ms) leaves no cushion for a single lost UDP packet or software decode spike during intense finales. 60 ms (~2 frames) absorbs transient hiccups smoothly without restarting the stream.">ⓘ</span>
+            <select id="ssr-jitter-buffer-select">
+              <option value="0">Off (0 ms — lowest latency)</option>
+              <option value="30">Low (30 ms)</option>
+              <option value="60" selected>Smooth (60 ms — recommended)</option>
+              <option value="100">High (100 ms — anti-stutter)</option>
+              <option value="150">Maximum (150 ms — Wi-Fi / heavy FX)</option>
+            </select>
+          </label>
+
           <fieldset class="ssr-radio-group">
             <legend>Resolution preference</legend>
             <label><input type="radio" name="ssr-resolution-preference" value="auto" /> Auto (adaptive 1080p / 720p)</label>

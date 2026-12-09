@@ -79,8 +79,35 @@ export async function createWebRtcReceiver({
   let recvTransport = null;
   let videoConsumer = null;
   let stopped = false;
+  let targetJitterBufferMs = 60;
+  let appliedJitterBufferMs = null;
   const pending = new Map();
   let reqIdSeq = 0;
+
+  // Apply a bounded WebRTC playout smoothing buffer on the active video
+  // RTCRtpReceiver. Chromium's default LAN jitter buffer (~9 ms) leaves no
+  // margin for Raspberry Pi software VP9 decode spikes or single-packet LAN
+  // NACK retransmits during heavy explosion bursts. Setting jitterBufferTarget
+  // (Chromium >= 119, milliseconds) with playoutDelayHint (seconds) fallback
+  // absorbs transient hiccups smoothly without freezing the projected video.
+  function applyJitterBufferTarget(ms, { force = false } = {}) {
+    const clampedMs = Math.max(0, Math.min(250, Math.round(Number(ms))));
+    if (!Number.isFinite(clampedMs)) return;
+    targetJitterBufferMs = clampedMs;
+    const rtpReceiver = videoConsumer?.rtpReceiver;
+    if (!rtpReceiver) return;
+    if (!force && appliedJitterBufferMs === clampedMs) return;
+    try {
+      if ("jitterBufferTarget" in rtpReceiver) {
+        rtpReceiver.jitterBufferTarget = clampedMs > 0 ? clampedMs : null;
+      } else if ("playoutDelayHint" in rtpReceiver) {
+        rtpReceiver.playoutDelayHint = clampedMs > 0 ? clampedMs / 1000 : null;
+      }
+      appliedJitterBufferMs = clampedMs;
+    } catch (e) {
+      logger.warn("[webrtc-receiver] jitterBufferTarget apply failed:", e?.message ?? e);
+    }
+  }
 
   // Per-action RPC timeout. Server's `consume` action holds for up to 8s
   // when waiting for the producer (Phase-31 h19) — a 10s ceiling left only
@@ -163,7 +190,13 @@ export async function createWebRtcReceiver({
         if (m.ssrStats && typeof m.ssrStats === "object") emit("ssrStats", m.ssrStats);
         // h17: server-info (encoder, preset, bitrate, …) — sent on every
         // heartbeat for resilience (consumer can join late and still get it).
-        if (m.serverInfo && typeof m.serverInfo === "object") emit("serverInfo", m.serverInfo);
+        if (m.serverInfo && typeof m.serverInfo === "object") {
+          if (typeof m.serverInfo.receiverJitterBufferMs === "number"
+              && Number.isFinite(m.serverInfo.receiverJitterBufferMs)) {
+            applyJitterBufferTarget(m.serverInfo.receiverJitterBufferMs);
+          }
+          emit("serverInfo", m.serverInfo);
+        }
         emit("heartbeat");
         return;
       }
@@ -232,6 +265,8 @@ export async function createWebRtcReceiver({
       kind: videoMsg.kind,
       rtpParameters: videoMsg.rtpParameters,
     });
+    appliedJitterBufferMs = null;
+    applyJitterBufferTarget(targetJitterBufferMs, { force: true });
     await rpc("resume-consumer", { consumerId: videoMsg.id });
 
     videoEl.srcObject = new MediaStream([videoConsumer.track]);
@@ -302,6 +337,8 @@ export async function createWebRtcReceiver({
     onSsrFps: (cb) => subscribers.ssrFps.push(cb), // h8: SSR-tab internal render fps
     onSsrStats: (cb) => subscribers.ssrStats.push(cb), // h17: rich SSR stats blob
     onServerInfo: (cb) => subscribers.serverInfo.push(cb), // h17: encoder/preset/bitrate
+    getJitterBufferMs: () => targetJitterBufferMs,
+    setJitterBufferMs: (ms) => applyJitterBufferTarget(ms),
     // h17: getStats access for the diagnostic overlay's consumer-side
     // RTC stats (codec, RTT, jitter, packet loss, frames decoded/dropped).
     // Returns the underlying RTCPeerConnection used by mediasoup-client's

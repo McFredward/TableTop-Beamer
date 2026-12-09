@@ -3096,30 +3096,46 @@
         const dither = window.TT_BEAMER_RUNTIME_EFFECT_DITHER;
         const ditherWidth = Math.max(1, Math.round(roomWidth));
         const ditherHeight = Math.max(1, Math.round(roomHeight));
-        const ditherCanvas = (dither && typeof dither.getDitheredSolidColorCanvas === "function")
-          ? dither.getDitheredSolidColorCanvas({ hex, alpha, width: ditherWidth, height: ditherHeight })
+        const ditherPattern = (dither && typeof dither.getDitheredSolidColorPattern === "function")
+          ? dither.getDitheredSolidColorPattern(c, hex)
           : null;
-        if (ditherCanvas) {
-          c.drawImage(
-            ditherCanvas,
+        if (ditherPattern) {
+          c.save();
+          c.globalAlpha *= alpha;
+          c.fillStyle = ditherPattern;
+          c.fillRect(
             Math.round(roomMinX),
             Math.round(roomMinY),
             ditherWidth,
             ditherHeight,
           );
+          c.restore();
         } else {
-          // Defensive fallback to the pre-Phase-35 fillRect path so a
-          // missing dither module never blanks the room. Logged once
-          // so misconfiguration surfaces in the console without
-          // spamming the render loop.
-          if (!window.__ttbDitherWarned) {
-            window.__ttbDitherWarned = true;
-            console.warn(
-              "[runtime-effect-visuals] Bayer dither canvas helper unavailable — falling back to fillRect (banding may return)",
+          const ditherCanvas = (dither && typeof dither.getDitheredSolidColorCanvas === "function")
+            ? dither.getDitheredSolidColorCanvas({ hex, alpha, width: ditherWidth, height: ditherHeight })
+            : null;
+          if (ditherCanvas) {
+            c.drawImage(
+              ditherCanvas,
+              Math.round(roomMinX),
+              Math.round(roomMinY),
+              ditherWidth,
+              ditherHeight,
             );
+          } else {
+            // Defensive fallback to the pre-Phase-35 fillRect path so a
+            // missing dither module never blanks the room. Logged once
+            // so misconfiguration surfaces in the console without
+            // spamming the render loop.
+            if (!window.__ttbDitherWarned) {
+              window.__ttbDitherWarned = true;
+              console.warn(
+                "[runtime-effect-visuals] Bayer dither canvas helper unavailable — falling back to fillRect (banding may return)",
+              );
+            }
+            c.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+            c.fillRect(roomMinX, roomMinY, roomWidth, roomHeight);
           }
-          c.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
-          c.fillRect(roomMinX, roomMinY, roomWidth, roomHeight);
         }
       }
       return;

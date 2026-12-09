@@ -164,6 +164,70 @@ export function getDitheredSolidColorCanvas({ hex, alpha, width, height }) {
   return canvas;
 }
 
+// Fast tile-pattern cache for animated/fading solid-color overlays.
+// Bayer 4×4 RGB perturbations depend ONLY on `hex` (not on `alpha` or room
+// dimensions). Keying a tiny 16×16 opaque tile strictly by `hex` and applying
+// `alpha` via `ctx.globalAlpha` eliminates hundreds of full-room OffscreenCanvas
+// allocations and putImageData loops when rooms flicker/fade during finale
+// presentations (e.g. facility-self-destruct power shutdown).
+const DITHER_TILE_SIZE = 16;
+const DITHER_TILE_CACHE_MAX = 64;
+const _ditherTileCache = new Map();
+const _ditherPatternCache = new WeakMap();
+
+export function getDitheredSolidColorTileCanvas({ hex }) {
+  const cached = _ditherTileCache.get(hex);
+  if (cached) return cached;
+
+  const tile = makeOffscreenCanvas(DITHER_TILE_SIZE, DITHER_TILE_SIZE);
+  if (!tile) return null;
+  const ctx = tile.getContext("2d");
+  if (!ctx) return null;
+
+  const img = getDitheredSolidColorImageData({
+    hex,
+    alpha: 1,
+    width: DITHER_TILE_SIZE,
+    height: DITHER_TILE_SIZE,
+  });
+  ctx.putImageData(img, 0, 0);
+
+  _ditherTileCache.set(hex, tile);
+  if (_ditherTileCache.size > DITHER_TILE_CACHE_MAX) {
+    const firstKey = _ditherTileCache.keys().next().value;
+    _ditherTileCache.delete(firstKey);
+  }
+  return tile;
+}
+
+export function getDitheredSolidColorPattern(ctx, hex) {
+  if (!ctx || typeof ctx.createPattern !== "function") return null;
+  let byHex = _ditherPatternCache.get(ctx);
+  if (!byHex) {
+    byHex = new Map();
+    _ditherPatternCache.set(ctx, byHex);
+  }
+  const cached = byHex.get(hex);
+  if (cached) return cached;
+
+  const tile = getDitheredSolidColorTileCanvas({ hex });
+  if (!tile) return null;
+  let pattern = null;
+  try {
+    pattern = ctx.createPattern(tile, "repeat");
+  } catch {
+    return null;
+  }
+  if (!pattern) return null;
+
+  byHex.set(hex, pattern);
+  if (byHex.size > DITHER_TILE_CACHE_MAX) {
+    const firstKey = byHex.keys().next().value;
+    byHex.delete(firstKey);
+  }
+  return pattern;
+}
+
 // Side-effect: register on window for IIFE consumers (runtime-effect-visuals.js
 // is a `<script defer>` IIFE on index.html and cannot use ES `import`. It looks
 // up `window.TT_BEAMER_RUNTIME_EFFECT_DITHER.getDitheredSolidColorImageData(...)`
@@ -173,6 +237,8 @@ if (typeof globalThis !== "undefined" && typeof globalThis.window !== "undefined
   globalThis.window.TT_BEAMER_RUNTIME_EFFECT_DITHER = {
     getDitheredSolidColorImageData,
     getDitheredSolidColorCanvas,
+    getDitheredSolidColorTileCanvas,
+    getDitheredSolidColorPattern,
     BAYER_4X4,
   };
 }

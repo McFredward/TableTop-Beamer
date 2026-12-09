@@ -23,6 +23,23 @@ export const STREAM_BITRATE_MAX_MBPS = 50;
 export const STREAM_BITRATE_SOFT_WARN_MBPS = 20;
 export const STREAM_BITRATE_DEFAULT_MBPS = 16;
 
+// Software-decoded VP9 peak burst cap (0 = follow global streamBitrateMbps,
+// or integer 2–50 Mbit/s). Raspberry Pi /output/ decodes VP9 in software
+// (libvpx) with a ~212 KB default kernel UDP receive buffer; capping VP9
+// bursts at 8 Mbit/s keeps static board quality at QP 8 while preventing
+// >120 KB explosion-flash frames from overflowing the Pi decoder/UDP buffer.
+export const VP9_MAX_BITRATE_MIN_MBPS = 2;
+export const VP9_MAX_BITRATE_MAX_MBPS = 50;
+export const VP9_MAX_BITRATE_DEFAULT_MBPS = 8;
+
+// Pi/consumer WebRTC playout smoothing buffer target (ms). Default Chromium
+// LAN jitter buffer (~9 ms) has no cushion for software VP9 decode spikes or
+// single-packet LAN NACK retransmits; 60 ms absorbs both cleanly with no
+// perceptible lag. 0 restores browser default behavior.
+export const RECEIVER_JITTER_BUFFER_MIN_MS = 0;
+export const RECEIVER_JITTER_BUFFER_MAX_MS = 250;
+export const RECEIVER_JITTER_BUFFER_DEFAULT_MS = 60;
+
 // Phase 32 D-A3: Stream FPS cap. 0 = native (no cap, hardware-bounded).
 // Drives the publisher's getDisplayMedia frameRate constraint AND encoder
 // bitrate scaling.
@@ -73,6 +90,8 @@ export const CONTENT_HINT_DEFAULT = "detail"; // board content has fine detail
 const KNOWN_KEYS = new Set([
   "encoder",
   "streamBitrateMbps",
+  "vp9MaxBitrateMbps",
+  "receiverJitterBufferMs",
   "resolutionPreference",
   "fpsTarget",
   "streamFpsCap",
@@ -102,6 +121,8 @@ export function SERVER_RENDERING_DEFAULTS({ available = [] } = {}) {
   return {
     encoder: "auto",
     streamBitrateMbps: STREAM_BITRATE_DEFAULT_MBPS,
+    vp9MaxBitrateMbps: VP9_MAX_BITRATE_DEFAULT_MBPS,
+    receiverJitterBufferMs: RECEIVER_JITTER_BUFFER_DEFAULT_MS,
     resolutionPreference: "1080p",
     fpsTarget: 30,
     streamFpsCap: STREAM_FPS_CAP_DEFAULT,
@@ -138,6 +159,31 @@ export function validateServerRenderingPatch(patch) {
     }
     if (!Number.isInteger(patch.streamBitrateMbps)) {
       return { valid: false, reason: "streamBitrateMbps-not-integer" };
+    }
+  }
+  if ("vp9MaxBitrateMbps" in patch) {
+    if (typeof patch.vp9MaxBitrateMbps !== "number" || !Number.isFinite(patch.vp9MaxBitrateMbps)) {
+      return { valid: false, reason: "vp9MaxBitrateMbps-wrong-type" };
+    }
+    if (!Number.isInteger(patch.vp9MaxBitrateMbps)) {
+      return { valid: false, reason: "vp9MaxBitrateMbps-not-integer" };
+    }
+    if (patch.vp9MaxBitrateMbps !== 0
+        && (patch.vp9MaxBitrateMbps < VP9_MAX_BITRATE_MIN_MBPS
+            || patch.vp9MaxBitrateMbps > VP9_MAX_BITRATE_MAX_MBPS)) {
+      return { valid: false, reason: "vp9MaxBitrateMbps-out-of-range" };
+    }
+  }
+  if ("receiverJitterBufferMs" in patch) {
+    if (typeof patch.receiverJitterBufferMs !== "number" || !Number.isFinite(patch.receiverJitterBufferMs)) {
+      return { valid: false, reason: "receiverJitterBufferMs-wrong-type" };
+    }
+    if (!Number.isInteger(patch.receiverJitterBufferMs)) {
+      return { valid: false, reason: "receiverJitterBufferMs-not-integer" };
+    }
+    if (patch.receiverJitterBufferMs < RECEIVER_JITTER_BUFFER_MIN_MS
+        || patch.receiverJitterBufferMs > RECEIVER_JITTER_BUFFER_MAX_MS) {
+      return { valid: false, reason: "receiverJitterBufferMs-out-of-range" };
     }
   }
   if ("resolutionPreference" in patch) {
@@ -229,9 +275,20 @@ export async function readServerRenderingConfig({ rootDir, available = [] }) {
       && Number.isInteger(sr.streamBitrateMbps)
       && sr.streamBitrateMbps >= STREAM_BITRATE_MIN_MBPS
       && sr.streamBitrateMbps <= STREAM_BITRATE_MAX_MBPS;
+    const validVp9Cap = Number.isFinite(sr.vp9MaxBitrateMbps)
+      && Number.isInteger(sr.vp9MaxBitrateMbps)
+      && (sr.vp9MaxBitrateMbps === 0
+          || (sr.vp9MaxBitrateMbps >= VP9_MAX_BITRATE_MIN_MBPS
+              && sr.vp9MaxBitrateMbps <= VP9_MAX_BITRATE_MAX_MBPS));
+    const validJitterBuffer = Number.isFinite(sr.receiverJitterBufferMs)
+      && Number.isInteger(sr.receiverJitterBufferMs)
+      && sr.receiverJitterBufferMs >= RECEIVER_JITTER_BUFFER_MIN_MS
+      && sr.receiverJitterBufferMs <= RECEIVER_JITTER_BUFFER_MAX_MS;
     return {
       encoder: typeof sr.encoder === "string" && ENCODER_VALUES.includes(sr.encoder) ? sr.encoder : defaults.encoder,
       streamBitrateMbps: validBitrate ? sr.streamBitrateMbps : defaults.streamBitrateMbps,
+      vp9MaxBitrateMbps: validVp9Cap ? sr.vp9MaxBitrateMbps : defaults.vp9MaxBitrateMbps,
+      receiverJitterBufferMs: validJitterBuffer ? sr.receiverJitterBufferMs : defaults.receiverJitterBufferMs,
       resolutionPreference: typeof sr.resolutionPreference === "string" && RESOLUTION_VALUES.includes(sr.resolutionPreference) ? sr.resolutionPreference : defaults.resolutionPreference,
       fpsTarget: typeof sr.fpsTarget === "number" && FPS_VALUES.includes(sr.fpsTarget) ? sr.fpsTarget : defaults.fpsTarget,
       streamFpsCap: typeof sr.streamFpsCap === "number" && STREAM_FPS_CAP_VALUES.includes(sr.streamFpsCap) ? sr.streamFpsCap : defaults.streamFpsCap,

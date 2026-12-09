@@ -221,6 +221,8 @@
       // Phase 58 hotfix (2026-06-28): per-board video codec select (Board Setup).
       boardCodecSelect: document.querySelector("#board-codec-select"),
       ssrContentHintSelect: document.querySelector("#ssr-content-hint-select"),
+      ssrVp9BitrateCapSelect: document.querySelector("#ssr-vp9-bitrate-cap-select"),
+      ssrJitterBufferSelect: document.querySelector("#ssr-jitter-buffer-select"),
       ssrServerRenderingStatus: document.querySelector("#ssr-server-rendering-status"),
       toastStack: document.querySelector("#toast-stack"),
       polygonRoomSelect: document.querySelector("#polygon-room-select"),
