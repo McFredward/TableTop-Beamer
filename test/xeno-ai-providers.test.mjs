@@ -6,6 +6,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { createXenoCredentialsStore, maskApiKey } from "../src/server/xeno-ai-credentials.mjs";
 import {
+  buildOfficialInstallCommand,
   createXenoAiProviders,
   extractJsonFromText,
   normalizeParsedDecision,
@@ -128,13 +129,14 @@ test("Subscription CLI bridges (codex, claude, agy) build official commands and 
       proc.stderr = new EventEmitter();
       proc.stdin = { write() {}, end() {} };
       setImmediate(async () => {
-        if (bin === "codex") {
+        const base = path.basename(bin);
+        if (base === "codex") {
           const outIdx = args.indexOf("-o");
           if (outIdx !== -1) await writeFile(args[outIdx + 1], JSON.stringify(fakeDecision), "utf8");
           proc.stdout.emit("data", Buffer.from(JSON.stringify({ thread_id: "codex-thread-99" }) + "\n"));
-        } else if (bin === "claude") {
+        } else if (base === "claude") {
           proc.stdout.emit("data", Buffer.from(JSON.stringify({ session_id: "claude-sess-7", structured_output: fakeDecision })));
-        } else if (bin === "agy") {
+        } else if (base === "agy") {
           proc.stdout.emit("data", Buffer.from(JSON.stringify({ conversation_id: "agy-conv-42", structured_output: fakeDecision })));
         }
         proc.emit("close", 0);
@@ -236,6 +238,82 @@ test("First-entry API key verification rejects bad keys, persists fingerprint on
     // Changing the key automatically invalidates old verification
     await store.setApiKey("anthropic-api", "sk-ant-different-000000");
     assert.equal(store.getVerification("anthropic-api"), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Subscription CLI setup auto-installs missing CLI, starts login with URL/code, and auto-detects completion", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-wizard-cli-"));
+  try {
+    // Official install command builders for Linux & Windows
+    assert.ok(buildOfficialInstallCommand("antigravity-cli", "linux").args.join(" ").includes("antigravity.google/cli/install.sh"));
+    assert.ok(buildOfficialInstallCommand("antigravity-cli", "win32").args.join(" ").includes("antigravity.google/cli/install.ps1"));
+    assert.ok(buildOfficialInstallCommand("claude-code-cli", "linux").args.join(" ").includes("claude.ai/install.sh"));
+    assert.ok(buildOfficialInstallCommand("claude-code-cli", "win32").args.join(" ").includes("claude.ai/install.ps1"));
+    assert.deepEqual(buildOfficialInstallCommand("codex-cli").args, ["install", "-g", "@openai/codex"]);
+
+    const store = createXenoCredentialsStore({ filePath: path.join(dir, "creds.json"), env: {} });
+    let installed = false;
+    let loggedIn = false;
+    const spawnedCalls = [];
+
+    const fakeResolveBinary = async bin => (installed ? `/fake/bin/${bin}` : null);
+    const fakeExec = async (_bin, args) => {
+      if (args[0] === "login" && args[1] === "status") {
+        return { stdout: loggedIn ? "Logged in using ChatGPT" : "Not logged in", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    };
+    const fakeSpawn = (bin, args) => {
+      spawnedCalls.push({ bin, args });
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.stdin = { written: "", write(s) { this.written += s; }, end() {} };
+      proc.kill = () => { proc.killed = true; };
+      if (args.includes("@openai/codex")) {
+        // Simulated npm install succeeding quickly
+        setTimeout(() => {
+          installed = true;
+          proc.stdout.emit("data", Buffer.from("added 1 package\n"));
+          proc.emit("close", 0);
+        }, 25);
+      } else if (args.includes("--device-auth")) {
+        // Simulated codex login emitting URL + device code
+        setTimeout(() => {
+          proc.stdout.emit("data", Buffer.from("Open https://auth.openai.com/codex/device and enter code WXYZ-7890\n"));
+        }, 20);
+      }
+      return proc;
+    };
+
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      execFn: fakeExec,
+      spawnFn: fakeSpawn,
+      resolveBinaryFn: fakeResolveBinary,
+      disableCliAutoDetect: false,
+    });
+
+    // Requesting codex-cli when NOT installed automatically starts installation!
+    const step1 = await providers.startSubscriptionSetup("codex-cli");
+    assert.equal(step1.phase, "installing");
+    assert.equal(spawnedCalls.length, 1);
+    assert.ok(spawnedCalls[0].args.includes("@openai/codex"));
+
+    // Wait for install -> automatic chained login to emit URL & device code
+    await new Promise(r => setTimeout(r, 1600));
+    const step2 = await providers.getSetupStatus("codex-cli");
+    assert.equal(step2.phase, "awaiting_login");
+    assert.equal(step2.url, "https://auth.openai.com/codex/device");
+    assert.equal(step2.code, "WXYZ-7890");
+
+    // Once user completes login in browser, getSetupStatus detects it automatically!
+    loggedIn = true;
+    const step3 = await providers.getSetupStatus("codex-cli");
+    assert.equal(step3.phase, "authenticated");
+    assert.equal(step3.authenticated, true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

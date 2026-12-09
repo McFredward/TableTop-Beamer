@@ -629,8 +629,201 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   min-width: 0;
 }
 
+.xeno-ai-setup-dialog {
+  width: min(94vw, 31rem);
+}
+
+.xeno-ai-setup-dialog-text {
+  margin: 0.5rem 0 0.45rem;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--c-text-1);
+}
+
+.xeno-ai-setup-dialog-sub {
+  margin: 0 0 0.75rem;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--c-text-2);
+}
+
 .xeno-ai-setup-banner[hidden] {
   display: none !important;
+}
+
+.xeno-wizard {
+  gap: 12px;
+}
+
+.xeno-wizard-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.xeno-wizard-step {
+  text-align: center;
+  padding: 6px 8px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.xeno-wizard-step.is-current {
+  border-color: color-mix(in srgb, var(--c-accent, #32d3a3) 65%, var(--c-border));
+  background: color-mix(in srgb, var(--c-accent, #32d3a3) 14%, var(--c-surface-2));
+  color: var(--c-text-1);
+}
+
+.xeno-wizard-step.is-done {
+  border-color: color-mix(in srgb, #25e08a 45%, var(--c-border));
+  color: #6df2b4;
+}
+
+.xeno-wizard-step.is-clickable {
+  cursor: pointer;
+}
+
+.xeno-wizard-group {
+  display: grid;
+  gap: 6px;
+}
+
+.xeno-wizard-group-title {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--c-text-1);
+}
+
+.xeno-provider-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.xeno-provider-card {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  color: var(--c-text-1);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease;
+}
+
+.xeno-provider-card:hover {
+  border-color: color-mix(in srgb, var(--c-accent, #32d3a3) 65%, var(--c-border));
+  background: color-mix(in srgb, var(--c-accent, #32d3a3) 8%, var(--c-surface-2));
+}
+
+.xeno-provider-card.is-verified {
+  border-color: color-mix(in srgb, #25e08a 55%, var(--c-border));
+}
+
+.xeno-provider-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.xeno-provider-card-desc {
+  font-size: 11.5px;
+  color: var(--c-text-2);
+  line-height: 1.35;
+}
+
+.xeno-provider-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-1, rgba(0, 0, 0, 0.25));
+  color: var(--c-text-2);
+  white-space: nowrap;
+}
+
+.xeno-provider-badge.is-ok {
+  border-color: color-mix(in srgb, #25e08a 60%, var(--c-border));
+  color: #6df2b4;
+}
+
+.xeno-provider-badge.is-ready {
+  border-color: color-mix(in srgb, #38e8ff 55%, var(--c-border));
+  color: #7eeeff;
+}
+
+.xeno-wizard-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+}
+
+.xeno-wizard-card.is-ready {
+  border-color: color-mix(in srgb, #25e08a 50%, var(--c-border));
+}
+
+.xeno-wizard-card-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+}
+
+.xeno-wizard-helper-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.xeno-wizard-progress {
+  display: grid;
+  gap: 10px;
+}
+
+.xeno-device-code-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px dashed color-mix(in srgb, var(--c-accent, #32d3a3) 60%, var(--c-border));
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.xeno-device-code-box code {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--c-text-1);
+}
+
+.xeno-wizard-activate-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.xeno-auth-row input[type="text"] {
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 .xeno-ai-setup-banner {

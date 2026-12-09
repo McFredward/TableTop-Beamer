@@ -6,6 +6,7 @@
 // All auth operations use strictly official documented commands/endpoints.
 
 import { execFile, spawn } from "node:child_process";
+import { accessSync, constants as fsConstants } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +14,83 @@ import { promisify } from "node:util";
 import { fingerprintApiKey, PROVIDER_CATALOG } from "./xeno-ai-credentials.mjs";
 
 const execFileAsync = promisify(execFile);
+
+function extraCliBinDirs() {
+  const home = os.homedir();
+  const nodeDir = path.dirname(process.execPath);
+  if (process.platform === "win32") {
+    return [
+      path.join(home, ".local", "bin"),
+      process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : "",
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Programs") : "",
+      nodeDir,
+    ].filter(Boolean);
+  }
+  return [
+    path.join(home, ".local", "bin"),
+    path.join(home, ".npm-global", "bin"),
+    nodeDir,
+    "/usr/local/bin",
+  ].filter(Boolean);
+}
+
+function buildEnhancedEnv(extra = {}) {
+  const sep = process.platform === "win32" ? ";" : ":";
+  const existing = (process.env.PATH || "").split(sep).filter(Boolean);
+  const merged = [...new Set([...extraCliBinDirs(), ...existing])];
+  return { ...process.env, PATH: merged.join(sep), ...extra };
+}
+
+function isExecutableFile(filePath) {
+  try {
+    accessSync(filePath, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveCliBinary(bin, execFn = execFileAsync) {
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
+  for (const dir of extraCliBinDirs()) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${bin}${ext}`);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  const cmd = process.platform === "win32" ? "where" : "which";
+  try {
+    const { stdout } = await execFn(cmd, [bin], { timeout: 3000, env: buildEnhancedEnv() });
+    const first = String(stdout || "").split(/\r?\n/).map(s => s.trim()).find(Boolean);
+    return first || null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveNpmBinary() {
+  const nodeDir = path.dirname(process.execPath);
+  const bundled = path.join(nodeDir, process.platform === "win32" ? "npm.cmd" : "npm");
+  if (isExecutableFile(bundled)) return bundled;
+  return process.platform === "win32" ? "npm.cmd" : "npm";
+}
+
+export function buildOfficialInstallCommand(providerId, platform = process.platform) {
+  if (providerId === "antigravity-cli") {
+    return platform === "win32"
+      ? { bin: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"] }
+      : { bin: "bash", args: ["-lc", "curl -fsSL https://antigravity.google/cli/install.sh | bash"] };
+  }
+  if (providerId === "claude-code-cli") {
+    return platform === "win32"
+      ? { bin: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"] }
+      : { bin: "bash", args: ["-lc", "curl -fsSL https://claude.ai/install.sh | bash"] };
+  }
+  if (providerId === "codex-cli") {
+    return { bin: resolveNpmBinary(), args: ["install", "-g", "@openai/codex"] };
+  }
+  throw new Error(`Provider "${providerId}" benötigt keine CLI-Installation.`);
+}
 
 export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
   type: "object",
@@ -184,33 +262,41 @@ export function normalizeParsedDecision(raw) {
   return raw;
 }
 
-async function binaryExists(bin, execFn = execFileAsync) {
-  const cmd = process.platform === "win32" ? "where" : "which";
-  try {
-    const { stdout } = await execFn(cmd, [bin], { timeout: 3000 });
-    return Boolean(stdout.trim());
-  } catch {
-    return false;
-  }
-}
-
 export function createXenoAiProviders({
   credentialsStore,
   fetchFn = globalThis.fetch,
   execFn = execFileAsync,
   spawnFn = spawn,
+  resolveBinaryFn = resolveCliBinary,
   disableCliAutoDetect = process.env.TT_BEAMER_XENO_DISABLE_CLI_PROBE === "1",
 } = {}) {
-  const activeLogins = new Map(); // providerId -> { status, url, code, output, startedAt, proc }
+  const activeLogins = new Map(); // providerId -> { status, url, code, needsCodeInput, output, startedAt, proc, error }
+  const activeInstalls = new Map(); // providerId -> { status, message, output, error, startedAt, finishedAt, promise }
   let readinessCache = null; // { value, expiresAt }
 
   function invalidateReadinessCache() {
     readinessCache = null;
   }
 
+  function stopLoginProcess(providerId) {
+    const existing = activeLogins.get(providerId);
+    if (existing?.proc && !existing.proc.killed) {
+      try { existing.proc.kill("SIGTERM"); } catch {}
+      existing.proc = null;
+    }
+  }
+
+  async function findBinary(bin) {
+    if (!bin || disableCliAutoDetect) return null;
+    return resolveBinaryFn(bin, execFn);
+  }
+
   async function getCliStatus(providerId) {
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
     const bin = entry?.cliBinary;
+    const installRec = activeInstalls.get(providerId);
+    const login = activeLogins.get(providerId);
+
     if (disableCliAutoDetect) {
       return {
         providerId,
@@ -221,13 +307,14 @@ export function createXenoAiProviders({
         verification: null,
         accountLabel: null,
         models: entry?.suggestedModels ?? [],
-        loginInProgress: false,
-        detail: `${bin} CLI probe disabled.`,
+        installState: installRec ? { status: installRec.status, message: installRec.message, error: installRec.error } : null,
+        loginInProgress: login?.status === "pending",
+        detail: "Noch nicht eingerichtet — wird bei Auswahl automatisch installiert.",
       };
     }
-    const installed = bin ? await binaryExists(bin, execFn) : false;
-    const login = activeLogins.get(providerId);
-    if (!installed) {
+
+    const binPath = await findBinary(bin);
+    if (!binPath) {
       return {
         providerId,
         kind: "subscription",
@@ -235,39 +322,44 @@ export function createXenoAiProviders({
         authenticated: false,
         accountLabel: null,
         models: entry?.suggestedModels ?? [],
+        installState: installRec ? { status: installRec.status, message: installRec.message, error: installRec.error } : null,
         loginInProgress: false,
-        detail: `${bin} CLI not found on PATH.`,
+        detail: installRec?.status === "installing"
+          ? `Wird gerade automatisch installiert (${entry?.label})…`
+          : "Noch nicht installiert — wird bei Auswahl automatisch eingerichtet.",
       };
     }
 
+    const enhancedEnv = buildEnhancedEnv();
+
     if (providerId === "claude-code-cli") {
       try {
-        const { stdout } = await execFn("claude", ["auth", "status"], { timeout: 6000 });
+        const { stdout } = await execFn(binPath, ["auth", "status"], { timeout: 6000, env: enhancedEnv });
         const parsed = JSON.parse(stdout);
         return {
           providerId,
           kind: "subscription",
           installed: true,
           authenticated: parsed.loggedIn === true,
-          accountLabel: parsed.email || parsed.authMethod || (parsed.loggedIn ? "Claude Subscription" : null),
+          accountLabel: parsed.email || parsed.authMethod || (parsed.loggedIn ? "Claude Abo" : null),
           models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
-          loginPrompt: login ? { url: login.url, code: login.code, status: login.status } : null,
-          detail: parsed.loggedIn ? `Signed in (${parsed.authMethod})` : "Not signed in. Run Claude Code login.",
+          loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
+          detail: parsed.loggedIn ? `Angemeldet (${parsed.email || parsed.authMethod})` : "Bereit zur Anmeldung mit deinem Claude-Abo.",
         };
       } catch (err) {
         return {
           providerId, kind: "subscription", installed: true, authenticated: false,
           accountLabel: null, models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
-          detail: err.message,
+          detail: "Bereit zur Anmeldung mit deinem Claude-Abo.",
         };
       }
     }
 
     if (providerId === "codex-cli") {
       try {
-        const { stdout, stderr } = await execFn("codex", ["login", "status"], { timeout: 6000 });
+        const { stdout, stderr } = await execFn(binPath, ["login", "status"], { timeout: 6000, env: enhancedEnv });
         const text = `${stdout}\n${stderr}`.trim();
         const loggedIn = /logged in/i.test(text) && !/not logged in/i.test(text);
         return {
@@ -278,16 +370,16 @@ export function createXenoAiProviders({
           accountLabel: loggedIn ? text.split("\n")[0] : null,
           models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
-          loginPrompt: login ? { url: login.url, code: login.code, status: login.status } : null,
-          detail: text || (loggedIn ? "Logged in" : "Not logged in."),
+          loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
+          detail: loggedIn ? (text.split("\n")[0] || "Angemeldet") : "Bereit zur Anmeldung mit deinem ChatGPT/Codex-Abo.",
         };
-      } catch (err) {
+      } catch {
         return {
           providerId, kind: "subscription", installed: true, authenticated: false,
           accountLabel: null, models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
-          loginPrompt: login ? { url: login.url, code: login.code, status: login.status } : null,
-          detail: String(err.stderr || err.stdout || err.message).trim(),
+          loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
+          detail: "Bereit zur Anmeldung mit deinem ChatGPT/Codex-Abo.",
         };
       }
     }
@@ -295,8 +387,8 @@ export function createXenoAiProviders({
     if (providerId === "antigravity-cli") {
       try {
         const [usageRes, modelsRes] = await Promise.all([
-          execFn("agy", ["usage"], { timeout: 8000 }),
-          execFn("agy", ["models"], { timeout: 8000 }).catch(() => ({ stdout: "" })),
+          execFn(binPath, ["usage"], { timeout: 8000, env: enhancedEnv }),
+          execFn(binPath, ["models"], { timeout: 8000, env: enhancedEnv }).catch(() => ({ stdout: "" })),
         ]);
         const stdout = usageRes.stdout || "";
         const lines = stdout.trim().split("\n").filter(Boolean);
@@ -306,22 +398,25 @@ export function createXenoAiProviders({
           .map(l => l.trim().split(/\s+/)[0])
           .filter(id => id && !id.startsWith("Fetching") && /^[a-z0-9][a-z0-9._-]+$/i.test(id));
         if (parsedModels.length) models = parsedModels;
+        const authed = lines.length > 0 && !/authentication required|not logged in/i.test(stdout);
         return {
           providerId,
           kind: "subscription",
           installed: true,
-          authenticated: lines.length > 0 && !/authentication required|not logged in/i.test(stdout),
-          accountLabel: "Antigravity Subscription",
+          authenticated: authed,
+          accountLabel: authed ? "Google Antigravity Abo" : null,
           models,
           loginInProgress: login?.status === "pending",
-          detail: lines.slice(0, 2).join(" · ") || "Authenticated",
+          loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
+          detail: authed ? (lines.slice(0, 2).join(" · ") || "Angemeldet") : "Bereit zur Anmeldung mit deinem Google Antigravity Account.",
         };
-      } catch (err) {
+      } catch {
         return {
           providerId, kind: "subscription", installed: true, authenticated: false,
           accountLabel: null, models: entry.suggestedModels,
-          loginInProgress: false,
-          detail: "Not authenticated. Run `agy` once in a terminal on this server to sign in.",
+          loginInProgress: login?.status === "pending",
+          loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
+          detail: "Bereit zur Anmeldung mit deinem Google Antigravity Account.",
         };
       }
     }
@@ -392,81 +487,351 @@ export function createXenoAiProviders({
     return all.readiness;
   }
 
-  async function startSubscriptionLogin(providerId) {
-    if (!["claude-code-cli", "codex-cli", "antigravity-cli"].includes(providerId)) {
-      throw new Error(`Provider "${providerId}" does not support CLI subscription login.`);
+  function installCli(providerId, { autoStartLogin = false } = {}) {
+    const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
+    if (!entry || entry.kind !== "subscription") {
+      throw new Error(`Provider "${providerId}" unterstützt keine automatische CLI-Installation.`);
     }
-    const existing = activeLogins.get(providerId);
-    if (existing?.proc && !existing.proc.killed) {
-      try { existing.proc.kill(); } catch {}
+    const existing = activeInstalls.get(providerId);
+    if (existing?.status === "installing") {
+      return existing;
+    }
+    const cmd = buildOfficialInstallCommand(providerId);
+    const record = {
+      providerId,
+      status: "installing",
+      message: `Installiere ${entry.label} automatisch…`,
+      output: "",
+      error: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+      promise: null,
+    };
+    activeInstalls.set(providerId, record);
+
+    record.promise = new Promise(resolve => {
+      let proc;
+      try {
+        proc = spawnFn(cmd.bin, cmd.args, {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: buildEnhancedEnv(),
+          shell: process.platform === "win32" && cmd.bin.endsWith(".cmd"),
+        });
+      } catch (spawnErr) {
+        record.status = "failed";
+        record.error = spawnErr.message || String(spawnErr);
+        record.message = `Installation von ${entry.label} fehlgeschlagen.`;
+        record.finishedAt = Date.now();
+        resolve(record);
+        return;
+      }
+
+      const appendOut = chunk => {
+        record.output = (record.output + chunk.toString("utf8")).slice(-6000);
+      };
+      proc.stdout?.on("data", appendOut);
+      proc.stderr?.on("data", appendOut);
+
+      const timer = setTimeout(() => {
+        try { proc.kill("SIGTERM"); } catch {}
+      }, 240_000);
+
+      proc.on("error", err => {
+        clearTimeout(timer);
+        record.status = "failed";
+        record.error = err.message || String(err);
+        record.message = `Installation von ${entry.label} fehlgeschlagen.`;
+        record.finishedAt = Date.now();
+        resolve(record);
+      });
+
+      proc.on("close", async code => {
+        clearTimeout(timer);
+        record.finishedAt = Date.now();
+        if (code !== 0) {
+          record.status = "failed";
+          record.error = record.output.trim().split("\n").slice(-3).join(" · ") || `Exit-Code ${code}`;
+          record.message = `Installation von ${entry.label} fehlgeschlagen.`;
+          resolve(record);
+          return;
+        }
+        invalidateReadinessCache();
+        record.status = "installed";
+        record.message = `${entry.label} erfolgreich installiert.`;
+        if (autoStartLogin) {
+          try {
+            await startSubscriptionLogin(providerId);
+          } catch {}
+        }
+        resolve(record);
+      });
+    });
+
+    return record;
+  }
+
+  async function startSubscriptionLogin(providerId) {
+    const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
+    if (!entry || entry.kind !== "subscription") {
+      throw new Error(`Provider "${providerId}" unterstützt keinen Abo-Login.`);
     }
 
-    if (providerId === "antigravity-cli") {
-      // agy login is interactive TUI; verify status and report clean instructions if needed.
-      const st = await getCliStatus("antigravity-cli");
+    const binPath = await findBinary(entry.cliBinary);
+    if (!binPath) {
+      const rec = installCli(providerId, { autoStartLogin: true });
       return {
         providerId,
-        status: st.authenticated ? "authenticated" : "manual_required",
-        message: st.authenticated
-          ? "Antigravity CLI is already authenticated."
-          : "Run `agy` once in a terminal on the TT-Beamer host to complete Google Antigravity sign-in, then click Refresh.",
+        phase: "installing",
+        status: rec.status,
+        message: rec.message,
       };
     }
 
+    const curStatus = await getCliStatus(providerId);
+    if (curStatus.authenticated) {
+      stopLoginProcess(providerId);
+      return {
+        providerId,
+        phase: "authenticated",
+        status: "authenticated",
+        message: `${entry.label} ist bereits angemeldet.`,
+      };
+    }
+
+    stopLoginProcess(providerId);
+
     const args = providerId === "claude-code-cli"
       ? ["auth", "login"]
-      : ["login", "--device-auth"];
-    const bin = providerId === "claude-code-cli" ? "claude" : "codex";
+      : providerId === "codex-cli"
+        ? ["login", "--device-auth"]
+        : []; // Google Antigravity (`agy`) opens Google Sign-In automatically when launched unauthenticated
 
-    const proc = spawnFn(bin, args, {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, BROWSER: "echo" },
+    const proc = spawnFn(binPath, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: buildEnhancedEnv(providerId === "codex-cli" ? { BROWSER: "echo" } : {}),
     });
     const record = {
       status: "pending",
       url: null,
       code: null,
+      needsCodeInput: false,
       output: "",
+      error: null,
       startedAt: Date.now(),
       proc,
     };
     activeLogins.set(providerId, record);
 
     const parseChunk = chunk => {
-      const text = chunk.toString("utf8");
-      record.output = (record.output + text).slice(-4000);
-      const urlMatch = /https:\/\/[^\s"'<>]+/i.exec(record.output);
+      // Strip ANSI escape codes for clean URL / device-code extraction
+      const text = chunk.toString("utf8").replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
+      record.output = (record.output + text).slice(-6000);
+      const urlMatch = /https:\/\/[^\s"'<>)\]]+/i.exec(record.output);
       if (urlMatch) record.url = urlMatch[0];
       const codeMatch = /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,5})\b/.exec(record.output);
       if (codeMatch) record.code = codeMatch[1];
+      if (/paste.*code|enter.*code|authorization code/i.test(record.output)) {
+        record.needsCodeInput = true;
+      }
     };
     proc.stdout?.on("data", parseChunk);
     proc.stderr?.on("data", parseChunk);
-    proc.on("exit", code => {
-      record.status = code === 0 ? "completed" : "failed";
+    proc.on("error", err => {
+      record.status = "failed";
+      record.error = err.message || String(err);
       record.proc = null;
     });
+    proc.on("exit", code => {
+      if (record.status === "pending") {
+        record.status = code === 0 ? "completed" : "failed";
+        if (code !== 0) {
+          record.error = record.output.trim().split("\n").slice(-2).join(" · ") || `Anmeldung abgebrochen (Code ${code})`;
+        }
+      }
+      record.proc = null;
+      invalidateReadinessCache();
+    });
 
-    // Wait briefly so URL / device code appears in output before responding to UI.
+    // Wait briefly so OAuth URL / device code appears before responding to the Wizard
     await new Promise(resolve => setTimeout(resolve, 1400));
     return {
       providerId,
+      phase: record.status === "failed" ? "failed" : "awaiting_login",
       status: record.status,
       url: record.url,
       code: record.code,
-      output: record.output.trim().slice(-600),
+      needsCodeInput: record.needsCodeInput,
+      error: record.error,
+      message: record.url
+        ? "Bitte melde dich über den Button im Browser an — TT-Beamer erkennt den Abschluss automatisch."
+        : `Anmeldung bei ${entry.label} wurde gestartet. Bitte im geöffneten Browser-Fenster anmelden — TT-Beamer erkennt den Abschluss automatisch.`,
+    };
+  }
+
+  async function startSubscriptionSetup(providerId) {
+    const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
+    if (!entry || entry.kind !== "subscription") {
+      throw new Error(`Provider "${providerId}" ist kein Abo-Anbieter.`);
+    }
+    const binPath = await findBinary(entry.cliBinary);
+    if (!binPath) {
+      const rec = installCli(providerId, { autoStartLogin: true });
+      return {
+        providerId,
+        phase: rec.status === "failed" ? "failed" : "installing",
+        installed: false,
+        authenticated: false,
+        verified: false,
+        message: rec.message,
+        error: rec.error,
+      };
+    }
+    const st = await getCliStatus(providerId);
+    if (st.authenticated) {
+      return {
+        providerId,
+        phase: "authenticated",
+        installed: true,
+        authenticated: true,
+        verified: Boolean(credentialsStore.getVerification?.(providerId)?.ok),
+        accountLabel: st.accountLabel,
+        message: `${entry.label} ist bereits angemeldet.`,
+      };
+    }
+    const loginRes = await startSubscriptionLogin(providerId);
+    return {
+      ...loginRes,
+      installed: true,
+      authenticated: loginRes.phase === "authenticated",
+      verified: false,
+    };
+  }
+
+  async function submitLoginInput(providerId, code) {
+    const rec = activeLogins.get(providerId);
+    if (!rec?.proc || !rec.proc.stdin) {
+      throw new Error("Keine aktive Anmeldung wartet auf eine Code-Eingabe.");
+    }
+    const cleaned = String(code ?? "").trim();
+    if (!cleaned) throw new Error("Bitte den angezeigten Code einfügen.");
+    rec.proc.stdin.write(`${cleaned}\n`);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    return getSetupStatus(providerId);
+  }
+
+  async function getSetupStatus(providerId) {
+    const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
+    if (!entry) throw new Error(`Unbekannter Anbieter "${providerId}".`);
+
+    if (entry.kind === "api-key") {
+      const keyInfo = credentialsStore.resolveApiKey(providerId);
+      const ver = credentialsStore.getVerification?.(providerId) ?? null;
+      return {
+        providerId,
+        kind: "api-key",
+        phase: keyInfo.key ? (ver?.ok ? "verified" : "authenticated") : "needs_key",
+        installed: true,
+        authenticated: Boolean(keyInfo.key),
+        verified: Boolean(keyInfo.key && ver?.ok),
+      };
+    }
+
+    const installRec = activeInstalls.get(providerId);
+    if (installRec?.status === "installing") {
+      return {
+        providerId,
+        kind: "subscription",
+        phase: "installing",
+        installed: false,
+        authenticated: false,
+        verified: false,
+        message: installRec.message,
+      };
+    }
+    if (installRec?.status === "failed") {
+      return {
+        providerId,
+        kind: "subscription",
+        phase: "failed",
+        installed: false,
+        authenticated: false,
+        verified: false,
+        message: installRec.message,
+        error: installRec.error,
+      };
+    }
+
+    const st = await getCliStatus(providerId);
+    if (st.authenticated) {
+      stopLoginProcess(providerId);
+      activeLogins.delete(providerId);
+      const ver = credentialsStore.getVerification?.(providerId) ?? null;
+      return {
+        providerId,
+        kind: "subscription",
+        phase: ver?.ok ? "verified" : "authenticated",
+        installed: true,
+        authenticated: true,
+        verified: Boolean(ver?.ok),
+        accountLabel: st.accountLabel,
+        message: `${entry.label} erfolgreich angemeldet.`,
+      };
+    }
+
+    const loginRec = activeLogins.get(providerId);
+    if (loginRec) {
+      if (loginRec.status === "failed") {
+        return {
+          providerId,
+          kind: "subscription",
+          phase: "failed",
+          installed: st.installed,
+          authenticated: false,
+          verified: false,
+          error: loginRec.error || "Anmeldung wurde abgebrochen.",
+        };
+      }
+      return {
+        providerId,
+        kind: "subscription",
+        phase: "awaiting_login",
+        installed: st.installed,
+        authenticated: false,
+        verified: false,
+        url: loginRec.url,
+        code: loginRec.code,
+        needsCodeInput: loginRec.needsCodeInput,
+        message: loginRec.url
+          ? "Bitte melde dich über den Link im Browser an — TT-Beamer erkennt den Abschluss automatisch."
+          : `Warte auf Abschluss der Anmeldung bei ${entry.label}…`,
+      };
+    }
+
+    return {
+      providerId,
+      kind: "subscription",
+      phase: st.installed ? "needs_login" : "needs_install",
+      installed: st.installed,
+      authenticated: false,
+      verified: false,
+      message: st.detail,
     };
   }
 
   async function logoutSubscription(providerId) {
-    if (providerId === "claude-code-cli") {
-      await execFn("claude", ["auth", "logout"], { timeout: 6000 });
-    } else if (providerId === "codex-cli") {
-      await execFn("codex", ["logout"], { timeout: 6000 });
-    } else if (providerId === "antigravity-cli") {
-      return { ok: false, message: "Use `/logout` inside `agy` to disconnect your Antigravity account." };
-    }
+    stopLoginProcess(providerId);
     activeLogins.delete(providerId);
+    const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
+    const binPath = entry?.cliBinary ? await findBinary(entry.cliBinary) : null;
+    if (binPath && providerId === "claude-code-cli") {
+      await execFn(binPath, ["auth", "logout"], { timeout: 6000, env: buildEnhancedEnv() });
+    } else if (binPath && providerId === "codex-cli") {
+      await execFn(binPath, ["logout"], { timeout: 6000, env: buildEnhancedEnv() });
+    } else if (providerId === "antigravity-cli") {
+      await credentialsStore.clearVerification?.(providerId);
+      invalidateReadinessCache();
+      return { ok: true, message: "Verifizierung zurückgesetzt. Für vollständiges Abmelden bitte in der Google Antigravity App abmelden." };
+    }
     await credentialsStore.clearVerification?.(providerId);
     invalidateReadinessCache();
     return { ok: true };
@@ -600,8 +965,9 @@ export function createXenoAiProviders({
   // ── Official Subscription CLI Bridges ──
 
   async function runCliProcess(bin, args, { stdinText = null, timeoutMs = 120_000, cwd = os.tmpdir(), signal } = {}) {
+    const resolvedBin = (await findBinary(bin)) || bin;
     return new Promise((resolve, reject) => {
-      const proc = spawnFn(bin, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+      const proc = spawnFn(resolvedBin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: buildEnhancedEnv() });
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => {
@@ -848,7 +1214,11 @@ export function createXenoAiProviders({
     getAccessReadiness,
     invalidateReadinessCache,
     getCliStatus,
+    installCli,
+    startSubscriptionSetup,
     startSubscriptionLogin,
+    submitLoginInput,
+    getSetupStatus,
     logoutSubscription,
     invokeStructured,
     testConnection,

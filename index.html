@@ -978,8 +978,8 @@
            own Sound dropdown so users can set sound per-definition. -->
 
       <section id="xeno-ai-settings-section" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="ai" hidden>
-        <h2>AI Xeno Player (Nemesis &amp; Lockdown)</h2>
-        <p class="settings-hint">Optional AI module for Nemesis (Boards A &amp; B) and Nemesis: Lockdown (Boards A &amp; B) when playing with normal Intruders/Xenos. Use either a direct API key or your Claude Code, Codex, or Antigravity subscription.</p>
+        <h2>AI Xeno Player — Einrichtung</h2>
+        <p class="settings-hint">Optionales KI-Modul für Nemesis &amp; Nemesis: Lockdown (Boards A &amp; B) mit normalen Intrudern. Wähle einfach dein bestehendes KI-Abo oder einen API-Key — TT-Beamer übernimmt Installation, Anmeldung und Prüfung automatisch.</p>
         <div id="xeno-ai-setup-banner" class="xeno-ai-setup-banner" hidden></div>
         <div id="xeno-ai-settings-host"></div>
       </section>
@@ -1242,6 +1242,22 @@
   </div>
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive" aria-atomic="false"></div>
+
+  <dialog id="xeno-ai-setup-dialog" class="camera-preview xeno-ai-setup-dialog" aria-labelledby="xeno-ai-setup-dialog-title">
+    <header class="camera-preview-header">
+      <h2 id="xeno-ai-setup-dialog-title">AI Xeno Player noch nicht eingerichtet</h2>
+    </header>
+    <p class="xeno-ai-setup-dialog-text">
+      Der <strong>AI Xeno Player</strong> steuert die Eindringlinge in Nemesis über ein KI-Modell, das deine Kamera auswertet und taktische Züge plant.
+    </p>
+    <p class="xeno-ai-setup-dialog-sub">
+      Dafür benötigt TT-Beamer einmalig Zugang über dein bestehendes KI-Abo (Google Antigravity, Claude Code oder OpenAI Codex) oder einen eigenen API-Key. Der Einrichtungs-Assistent führt dich Schritt für Schritt durch.
+    </p>
+    <div class="app-update-actions">
+      <button id="xeno-ai-setup-close" class="rd-btn rd-btn-ghost" type="button">Schließen</button>
+      <button id="xeno-ai-setup-goto" class="rd-btn rd-btn-primary" type="button">Zu den AI-Einstellungen →</button>
+    </div>
+  </dialog>
 
   <dialog id="app-update-dialog" class="camera-preview app-update-dialog" aria-labelledby="app-update-title">
     <header class="camera-preview-header">

@@ -187,3 +187,44 @@ test("Xeno AI routes enforce activation credential gate (412), auto-verify API k
   assert.equal(replies.at(-1).code, 200);
   assert.equal(persistedConfigCalls, 1);
 });
+
+test("Wizard setup/install/login-input routes work locally and block remote LAN access", async () => {
+  const replies = [];
+  let nextBody = {};
+  const handler = createXenoAiRouteHandler({
+    engine: { getPublicSnapshot: () => ({ supported: true, enabled: false }) },
+    providers: {
+      installCli: (id) => ({ providerId: id, status: "installing", message: "Installiere…", error: null }),
+      startSubscriptionSetup: async (id) => ({ providerId: id, phase: "installing", message: "Installiere…" }),
+      getSetupStatus: async (id) => ({ providerId: id, phase: "awaiting_login", url: "https://example.test/login", code: "ABCD-1234" }),
+      submitLoginInput: async (id) => ({ providerId: id, phase: "authenticated", authenticated: true }),
+      invalidateReadinessCache: () => {},
+    },
+    credentialsStore: { getActiveProvider: () => "codex-cli", getModel: () => "gpt-5.4" },
+    getActiveBoardId: () => "nemesis-board-a",
+    updateBoardXenoConfig: async () => {},
+    parseJsonBody: async () => nextBody,
+    sendJson: (_res, code, body) => replies.push({ code, body }),
+  });
+
+  const remotePost = { method: "POST", headers: { host: "192.168.0.16:4173", origin: "http://192.168.0.16:4173" }, socket: { remoteAddress: "192.168.0.88" } };
+  const localPost = { method: "POST", headers: { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173" }, socket: { remoteAddress: "127.0.0.1" } };
+  const localGet = { method: "GET", headers: { host: "127.0.0.1:4173" }, socket: { remoteAddress: "127.0.0.1" } };
+
+  nextBody = { providerId: "codex-cli" };
+  await handler(remotePost, {}, "/api/xeno-ai/providers/setup", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 403);
+
+  await handler(localPost, {}, "/api/xeno-ai/providers/setup", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.phase, "installing");
+
+  await handler(localGet, {}, "/api/xeno-ai/providers/setup-status", new URLSearchParams("providerId=codex-cli"));
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.code, "ABCD-1234");
+
+  nextBody = { providerId: "codex-cli", code: "123456" };
+  await handler(localPost, {}, "/api/xeno-ai/providers/login-input", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.authenticated, true);
+});

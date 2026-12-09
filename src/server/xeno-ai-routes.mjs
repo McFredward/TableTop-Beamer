@@ -305,6 +305,45 @@ export function createXenoAiRouteHandler({
         return true;
       }
 
+      if (routePath === "/api/xeno-ai/providers/install" && req.method === "POST") {
+        if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 });
+        const rec = providers.installCli(body?.providerId, { autoStartLogin: body?.autoStartLogin === true });
+        sendJson(res, 200, {
+          providerId: rec.providerId,
+          phase: rec.status === "failed" ? "failed" : rec.status === "installed" ? "installed" : "installing",
+          status: rec.status,
+          message: rec.message,
+          error: rec.error,
+        });
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/providers/setup" && req.method === "POST") {
+        if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 });
+        const result = await providers.startSubscriptionSetup(body?.providerId);
+        providers.invalidateReadinessCache?.();
+        sendJson(res, 200, result);
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/providers/setup-status" && req.method === "GET") {
+        if (!requireLocal(req, res)) return true;
+        const providerId = searchParams.get("providerId") || credentialsStore.getActiveProvider();
+        const status = await providers.getSetupStatus(providerId);
+        sendJson(res, 200, status);
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/providers/login-input" && req.method === "POST") {
+        if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 });
+        const status = await providers.submitLoginInput(body?.providerId, body?.code);
+        sendJson(res, 200, status);
+        return true;
+      }
+
       if (routePath === "/api/xeno-ai/providers/login" && req.method === "POST") {
         if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 });
