@@ -29,6 +29,6 @@ The breakup warning leads directly into the failed attempt to restore power. The
 
 The jump abort announcements use the corresponding German and English ship voice references. They report overheating engines, jump drive failure and critical hull integrity. The attempt to restore emergency power breaks up through original digital distortion, repeated speech fragments and static.
 
-Lockdown’s German and English facility failure announcements use the corresponding Nemesis voice references. The failed reroute and loss of life support are reported through repeated speech packets, dropouts, and interference.
+Lockdown’s German and English facility failure announcements use the corresponding Nemesis voice references. The failed reroute and loss of life support are delivered through clean digital dropouts, repeated syllable packets, stepped codec glitches, and power-down pitch warps without static noise bursts.
 
 The dashboard's **Voice** selector applies to the next announcement. To provide a second language for an uploaded sound, give the two files the same basename and extension with `-de` and `-en` before the extension. Board ZIPs include both files when a sound references either version.
