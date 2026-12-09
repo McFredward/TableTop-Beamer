@@ -9481,7 +9481,7 @@
         "modelId": "nemesis",
         "className": "alien",
         "minConfidence": 0.62,
-        "volume": 0.24,
+        "volume": 0.26,
         "assets": [
           "/resources/sounds/ambience/nemesis-alien-distant-throat.ogg",
           "/resources/sounds/ambience/nemesis-alien-duct-hiss.ogg",
@@ -9494,9 +9494,13 @@
         "denseCount": 4,
         "rareAssets": [
           "/resources/sounds/ambience/nemesis-alien-distant-screech.ogg",
+          "/resources/sounds/ambience/nemesis-alien-corridor-shriek.ogg",
+          "/resources/sounds/ambience/nemesis-alien-shaft-shriek.ogg",
+          "/resources/sounds/ambience/nemesis-alien-far-call.ogg",
+          "/resources/sounds/ambience/nemesis-alien-vent-shriek.ogg",
           "/resources/sounds/ambience/nemesis-alien-low-growl.ogg"
         ],
-        "rareChance": 0.16
+        "rareChance": 0.28
       }
     }
   }

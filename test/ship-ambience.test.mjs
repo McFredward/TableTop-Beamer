@@ -138,6 +138,23 @@ test("alien calls occasionally replace movement sounds and never follow another 
   assert(!hasAlienAmbienceSounds({ ...profile, assets: [], rareChance: 0 }));
 });
 
+test("all Nemesis boards configure distant alien shrieks whose assets exist on disk", async () => {
+  for (const boardId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
+    const board = JSON.parse(await readFile(new URL(`../config/boards/${boardId}.json`, import.meta.url))).board;
+    const alien = boardShipAmbience(board)?.alienSounds;
+    assert.ok(alien, `${boardId} should configure alienSounds`);
+    assert.ok(alien.rareAssets.length >= 5, `${boardId} should include multiple distant shriek variations`);
+    assert.ok(alien.rareAssets.includes("/resources/sounds/ambience/nemesis-alien-corridor-shriek.ogg"));
+    assert.ok(alien.rareAssets.includes("/resources/sounds/ambience/nemesis-alien-shaft-shriek.ogg"));
+    assert.ok(alien.rareAssets.includes("/resources/sounds/ambience/nemesis-alien-far-call.ogg"));
+    assert.ok(alien.rareAssets.includes("/resources/sounds/ambience/nemesis-alien-vent-shriek.ogg"));
+    for (const assetRef of [...alien.assets, ...alien.rareAssets]) {
+      const bytes = await readFile(new URL(`..${assetRef}`, import.meta.url));
+      assert.ok(bytes.length > 0, `${boardId} asset ${assetRef} should be non-empty`);
+    }
+  }
+});
+
 test("projector ambience holds its gain through foreground audio and fades between layers", async () => {
   const sources = [];
   const gains = [];
