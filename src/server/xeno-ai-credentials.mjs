@@ -22,7 +22,7 @@ export const DEFAULT_MODELS = Object.freeze({
   "google-api": "gemini-2.5-pro",
   "claude-code-cli": "sonnet",
   "codex-cli": "gpt-5.4",
-  "antigravity-cli": "gemini-4-neon-medium",
+  "antigravity-cli": "",
 });
 
 export const PROVIDER_CATALOG = Object.freeze([
@@ -32,7 +32,7 @@ export const PROVIDER_CATALOG = Object.freeze([
     shortDesc: "Use Gemini & Claude models with your Google Antigravity subscription",
     kind: "subscription",
     cliBinary: "agy",
-    suggestedModels: ["gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-carbon-medium", "claude-sonnet-5-5-medium"],
+    suggestedModels: [],
   },
   {
     id: "claude-code-cli",
@@ -118,8 +118,11 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
       if (VALID_PROVIDERS.includes(raw.provider)) data.provider = raw.provider;
       if (raw.models && typeof raw.models === "object") {
         for (const id of VALID_PROVIDERS) {
-          if (typeof raw.models[id] === "string" && raw.models[id].trim()) {
-            data.models[id] = raw.models[id].trim().slice(0, 120);
+          if (typeof raw.models[id] === "string") {
+            const trimmed = raw.models[id].trim().slice(0, 120);
+            if (trimmed || DEFAULT_MODELS[id] === "") {
+              data.models[id] = trimmed;
+            }
           }
         }
       }
@@ -240,12 +243,25 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
       }
       if (model !== undefined) {
         const cleaned = String(model).trim().slice(0, 120);
-        if (cleaned) data.models[data.provider] = cleaned;
+        if (cleaned || DEFAULT_MODELS[data.provider] === "") {
+          data.models[data.provider] = cleaned;
+        }
       }
       if (effort !== undefined && ["low", "medium", "high"].includes(effort)) {
         data.effort = effort;
       }
       await persist();
+      return this.getPublicSummary();
+    },
+    async setModel(providerId, model) {
+      if (!VALID_PROVIDERS.includes(providerId)) {
+        throw new Error(`Unsupported provider "${providerId}".`);
+      }
+      const cleaned = String(model ?? "").trim().slice(0, 120);
+      if (cleaned || DEFAULT_MODELS[providerId] === "") {
+        data.models[providerId] = cleaned;
+        await persist();
+      }
       return this.getPublicSummary();
     },
     async setApiKey(providerId, apiKey) {

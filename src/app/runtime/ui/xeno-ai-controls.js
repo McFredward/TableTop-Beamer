@@ -636,7 +636,7 @@ if (!isFinalOutput) {
       verifyFeedback = {
         providerId,
         tone: "ok",
-        message: `Connection verified (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
+        message: `Connection verified (${v?.model || res.activeModel || "Account default"}, ${v?.elapsedMs ?? "?"} ms)`,
       };
       if (advanceToStep3) {
         stopWizardPolling();
@@ -1192,7 +1192,7 @@ if (!isFinalOutput) {
     } else if (activeStatus?.verified) {
       statusP.className = "xeno-verify-status is-ok";
       const ms = activeStatus.verification?.elapsedMs ? ` · ${activeStatus.verification.elapsedMs} ms` : "";
-      statusP.textContent = `✓ ${item?.label || activeId} connected & verified (${activeStatus.accountLabel || providerData.activeModel}${ms})`;
+      statusP.textContent = `✓ ${item?.label || activeId} connected & verified (${activeStatus.accountLabel || providerData.activeModel || "Account default"}${ms})`;
     } else {
       statusP.className = "xeno-verify-status is-ok";
       statusP.textContent = `✓ ${item?.label || activeId} connected (${activeStatus?.accountLabel || activeStatus?.detail || ""})`;
@@ -1216,7 +1216,10 @@ if (!isFinalOutput) {
     modelLabel.textContent = "Model";
     const modelSelect = document.createElement("select");
     const models = activeStatus?.models ?? [];
-    const curModel = providerData.activeModel;
+    const curModel = providerData.activeModel || "";
+    if (activeId === "antigravity-cli") {
+      modelSelect.add(new Option("Account default (auto)", "", !curModel, !curModel));
+    }
     if (curModel && !models.includes(curModel)) modelSelect.add(new Option(curModel, curModel, true, true));
     for (const m of models) modelSelect.add(new Option(m, m, false, m === curModel));
     modelSelect.addEventListener("change", async () => {

@@ -10,6 +10,7 @@ import {
   createXenoAiProviders,
   extractJsonFromText,
   normalizeParsedDecision,
+  parseAgyModelsOutput,
   toGeminiSchema,
   XENO_TURN_DECISION_SCHEMA,
 } from "../src/server/xeno-ai-providers.mjs";
@@ -123,11 +124,12 @@ test("Subscription CLI bridges (codex, claude, agy) build official commands and 
     };
 
     const fakeSpawn = (bin, args) => {
-      spawned.push({ bin, args });
+      const rec = { bin, args, stdinWritten: "", promptFileContent: null };
+      spawned.push(rec);
       const proc = new EventEmitter();
       proc.stdout = new EventEmitter();
       proc.stderr = new EventEmitter();
-      proc.stdin = { write() {}, end() {} };
+      proc.stdin = { write(s) { rec.stdinWritten += String(s); }, end() {} };
       setImmediate(async () => {
         const base = path.basename(bin);
         if (base === "codex") {
@@ -137,6 +139,10 @@ test("Subscription CLI bridges (codex, claude, agy) build official commands and 
         } else if (base === "claude") {
           proc.stdout.emit("data", Buffer.from(JSON.stringify({ session_id: "claude-sess-7", structured_output: fakeDecision })));
         } else if (base === "agy") {
+          const addDirIdx = args.indexOf("--add-dir");
+          if (addDirIdx !== -1) {
+            try { rec.promptFileContent = await readFile(path.join(args[addDirIdx + 1], "prompt.txt"), "utf8"); } catch {}
+          }
           proc.stdout.emit("data", Buffer.from(JSON.stringify({ conversation_id: "agy-conv-42", structured_output: fakeDecision })));
         }
         proc.emit("close", 0);
@@ -151,14 +157,86 @@ test("Subscription CLI bridges (codex, claude, agy) build official commands and 
     assert.equal(rCodex.sessionId, "codex-thread-99");
     assert.ok(spawned[0].args.includes("--image"));
     assert.ok(spawned[0].args.includes("--output-schema"));
+    assert.equal(spawned[0].args.at(-1), "-");
+
+    // Codex resume keeps --skip-git-repo-check and places sessionId + "-" at the end
+    await providers.invokeStructured({ providerId: "codex-cli", sessionId: "codex-thread-99", systemPrompt: "S", userPrompt: "U2", images: [] });
+    assert.equal(spawned[1].args[1], "resume");
+    assert.ok(spawned[1].args.includes("--skip-git-repo-check"));
+    assert.deepEqual(spawned[1].args.slice(-2), ["codex-thread-99", "-"]);
 
     const rClaude = await providers.invokeStructured({ providerId: "claude-code-cli", systemPrompt: "S", userPrompt: "U", images: img });
     assert.equal(rClaude.sessionId, "claude-sess-7");
-    assert.ok(spawned[1].args.includes("--json-schema"));
+    assert.ok(spawned[2].args.includes("--json-schema"));
+    assert.ok(spawned[2].stdinWritten.includes("U"));
 
+    // Antigravity: `-p=<prompt>` MUST attach the prompt to `-p` AFTER `--output-format json` (never bare `-p --output-format`)
     const rAgy = await providers.invokeStructured({ providerId: "antigravity-cli", systemPrompt: "S", userPrompt: "U", images: img });
     assert.equal(rAgy.sessionId, "agy-conv-42");
-    assert.ok(spawned[2].args.includes("--json-schema"));
+    assert.ok(spawned[3].args.includes("--json-schema"));
+    assert.ok(!spawned[3].args.includes("-p"), "agy must never receive bare '-p' separate from prompt value");
+    assert.equal(spawned[3].args.indexOf("--output-format"), 0);
+    assert.ok(spawned[3].args.at(-1).startsWith("-p="), "agy prompt must be attached as '-p=<prompt>'");
+    assert.ok(spawned[3].args.at(-1).includes("U"));
+    assert.equal(spawned[3].stdinWritten, "");
+
+    // Antigravity oversized prompt (> 12KB) spills to tmpDir/prompt.txt for Windows CreateProcessW safety
+    const hugePrompt = "X".repeat(15_000);
+    await providers.invokeStructured({ providerId: "antigravity-cli", systemPrompt: "S", userPrompt: hugePrompt, images: [] });
+    assert.ok(spawned[4].args.at(-1).startsWith("-p=Read and follow all instructions in "));
+    assert.ok(spawned[4].args.at(-1).length < 400);
+    assert.ok(spawned[4].promptFileContent?.includes(hugePrompt));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity models parser strips ANSI/CR spinners and verifyProvider heals unavailable saved models", async () => {
+  const parsed = parseAgyModelsOutput(
+    "\r\x1b[2K⠋ Fetching available models...\r\x1b[2Kgemini-3-pro\tGemini 3 Pro\r\nclaude-sonnet-4-6\tClaude Sonnet 4.6\n",
+  );
+  assert.deepEqual(parsed, ["gemini-3-pro", "claude-sonnet-4-6"]);
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-agy-heal-"));
+  try {
+    const store = createXenoCredentialsStore({ filePath: path.join(dir, "creds.json"), env: {} });
+    // Simulate a stale model saved from an older build that does not exist on this user's Antigravity account
+    await store.setModel("antigravity-cli", "gemini-4-neon-medium");
+    assert.equal(store.getModel("antigravity-cli"), "gemini-4-neon-medium");
+
+    const spawnedArgs = [];
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      resolveBinaryFn: async () => "/fake/bin/agy",
+      disableCliAutoDetect: false,
+      execFn: async (_bin, args) => {
+        if (args[0] === "usage") return { stdout: "Gemini Models\tWeekly Limit Remaining\t99%\n", stderr: "" };
+        if (args[0] === "models") return { stdout: "Fetching available models...\ngemini-3-pro\tGemini 3 Pro\n", stderr: "" };
+        return { stdout: "", stderr: "" };
+      },
+      spawnFn: (_bin, args) => {
+        spawnedArgs.push(args);
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.stdin = { write() {}, end() {} };
+        setImmediate(() => {
+          proc.stdout.emit("data", Buffer.from(JSON.stringify({
+            conversation_id: "agy-verify-1",
+            structured_output: { ok: true, reply: "Hive Mind online" },
+          })));
+          proc.emit("close", 0);
+        });
+        return proc;
+      },
+    });
+
+    const ver = await providers.verifyProvider("antigravity-cli");
+    assert.equal(ver.ok, true);
+    assert.equal(ver.verified, true);
+    assert.ok(!spawnedArgs[0].includes("--model"), "unavailable saved model must be omitted to use account default");
+    assert.ok(spawnedArgs[0].at(-1).startsWith("-p="));
+    assert.equal(store.getModel("antigravity-cli"), "");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -267,6 +267,31 @@ export function extractJsonFromText(text) {
   throw new Error("Could not parse JSON decision from AI output.");
 }
 
+export function parseCliJsonEnvelope(stdout) {
+  const raw = String(stdout ?? "").trim();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return extractJsonFromText(raw);
+  }
+}
+
+export function parseAgyModelsOutput(stdout) {
+  const clean = String(stdout ?? "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  const seen = new Set();
+  const models = [];
+  for (const rawLine of clean.split(/[\r\n]+/)) {
+    const line = rawLine.trim();
+    if (!line || /fetching/i.test(line)) continue;
+    const token = line.split(/\s+/)[0];
+    if (token && /^[a-z0-9][a-z0-9._-]+$/i.test(token) && !seen.has(token)) {
+      seen.add(token);
+      models.push(token);
+    }
+  }
+  return models;
+}
+
 // Convert array-form revealedRooms [{room, tileName}] from strict schema back to map { "006": "Nest" }
 export function normalizeParsedDecision(raw) {
   if (!raw || typeof raw !== "object") return raw;
@@ -292,6 +317,16 @@ export function createXenoAiProviders({
   const activeLogins = new Map(); // providerId -> { status, url, code, needsCodeInput, output, startedAt, proc, error }
   const activeInstalls = new Map(); // providerId -> { status, message, output, error, startedAt, finishedAt, promise }
   let readinessCache = null; // { value, expiresAt }
+  let cachedAgyModels = null; // string[] | null
+
+  function resolveEffectiveAgyModel(requestedModel, availableModels = cachedAgyModels) {
+    const cleaned = String(requestedModel ?? "").trim();
+    if (!cleaned) return "";
+    if (Array.isArray(availableModels) && availableModels.length > 0 && !availableModels.includes(cleaned)) {
+      return "";
+    }
+    return cleaned;
+  }
 
   function invalidateReadinessCache() {
     readinessCache = null;
@@ -422,13 +457,13 @@ export function createXenoAiProviders({
           execFn(binPath, ["models"], { timeout: 8000, env: enhancedEnv }).catch(() => ({ stdout: "" })),
         ]);
         const stdout = usageRes.stdout || "";
-        const lines = stdout.trim().split("\n").filter(Boolean);
+        const lines = stdout.trim().split(/[\r\n]+/).filter(Boolean);
         let models = entry.suggestedModels;
-        const parsedModels = (modelsRes.stdout || "")
-          .split("\n")
-          .map(l => l.trim().split(/\s+/)[0])
-          .filter(id => id && !id.startsWith("Fetching") && /^[a-z0-9][a-z0-9._-]+$/i.test(id));
-        if (parsedModels.length) models = parsedModels;
+        const parsedModels = parseAgyModelsOutput(modelsRes.stdout || "");
+        if (parsedModels.length) {
+          models = parsedModels;
+          cachedAgyModels = parsedModels;
+        }
         const authed = lines.length > 0 && !/authentication required|not logged in/i.test(stdout);
         return {
           providerId,
@@ -1182,13 +1217,15 @@ export function createXenoAiProviders({
         const outPath = path.join(tmpDir, "out.json");
         const args = ["exec"];
         if (sessionId) {
-          args.push("resume", sessionId);
+          args.push("resume", "--skip-git-repo-check");
         } else {
           args.push("--sandbox", "read-only", "--skip-git-repo-check", "-C", tmpDir);
         }
         if (model) args.push("-m", model);
         for (const p of imagePaths) args.push("--image", p);
         args.push("--output-schema", schemaPath, "-o", outPath, "--json");
+        if (sessionId) args.push(sessionId);
+        args.push("-");
         const combinedPrompt = `${systemPrompt}\n\n${userPrompt}`;
         const { stdout } = await runCliProcess("codex", args, { stdinText: combinedPrompt, cwd: tmpDir, signal });
         let threadId = sessionId || null;
@@ -1224,7 +1261,7 @@ export function createXenoAiProviders({
         if (effort) args.push("--effort", effort);
         if (sessionId) args.push("--resume", sessionId);
         const { stdout } = await runCliProcess("claude", args, { stdinText: fullPrompt, cwd: tmpDir, signal });
-        const envelope = JSON.parse(stdout);
+        const envelope = parseCliJsonEnvelope(stdout);
         const structured = envelope.structured_output ?? extractJsonFromText(envelope.result || envelope.response || stdout);
         return {
           decision: normalizeParsedDecision(structured),
@@ -1234,19 +1271,31 @@ export function createXenoAiProviders({
       }
 
       if (providerId === "antigravity-cli") {
+        const effectiveModel = resolveEffectiveAgyModel(model);
         const args = [
-          "-p",
           "--output-format", "json",
           "--json-schema", schemaPath,
           "--add-dir", tmpDir,
           "--disable-slash-commands",
           "--dangerously-skip-permissions",
         ];
-        if (model) args.push("--model", model);
+        if (effectiveModel) args.push("--model", effectiveModel);
         if (effort) args.push("--effort", effort);
         if (sessionId) args.push("-r", sessionId);
-        const { stdout } = await runCliProcess("agy", args, { stdinText: fullPrompt, cwd: tmpDir, signal });
-        const envelope = JSON.parse(stdout);
+
+        // `agy`'s `-p` / `--print` flag takes the prompt string as its value (unlike `claude -p`).
+        // Pass `-p=<prompt>` after all other flags so prompts starting with `-` are never parsed as flags,
+        // and spill oversized prompts to a temp file to stay safely under Windows' 32KB command-line limit.
+        let promptArg = fullPrompt;
+        if (fullPrompt.length > 12_000) {
+          const promptPath = path.join(tmpDir, "prompt.txt");
+          await writeFile(promptPath, fullPrompt, "utf8");
+          promptArg = `Read and follow all instructions in ${promptPath} strictly, then return ONLY the required JSON matching the schema.`;
+        }
+        args.push(`-p=${promptArg}`);
+
+        const { stdout } = await runCliProcess("agy", args, { stdinText: null, cwd: tmpDir, signal });
+        const envelope = parseCliJsonEnvelope(stdout);
         const structured = envelope.structured_output ?? extractJsonFromText(envelope.response || stdout);
         return {
           decision: normalizeParsedDecision(structured),
@@ -1294,6 +1343,7 @@ export function createXenoAiProviders({
   async function testConnection(providerId = credentialsStore.getActiveProvider(), {
     apiKeyOverride = null,
     modelOverride = null,
+    effortOverride = "low",
   } = {}) {
     const pingSchema = {
       type: "object",
@@ -1304,11 +1354,14 @@ export function createXenoAiProviders({
         reply: { type: "string" },
       },
     };
-    const model = modelOverride || credentialsStore.getModel(providerId);
+    const model = modelOverride !== null && modelOverride !== undefined
+      ? modelOverride
+      : credentialsStore.getModel(providerId);
     const started = Date.now();
     const res = await invokeStructured({
       providerId,
       model,
+      effort: effortOverride,
       apiKeyOverride,
       systemPrompt: "Respond strictly with JSON.",
       userPrompt: 'Return {"ok": true, "reply": "Hive Mind online"}',
@@ -1359,7 +1412,21 @@ export function createXenoAiProviders({
     if (!cliSt.authenticated) {
       throw new Error(cliSt.detail || `${entry.label} is not signed in yet.`);
     }
-    const res = await testConnection(providerId, { modelOverride });
+    let effectiveModelOverride = modelOverride;
+    if (providerId === "antigravity-cli") {
+      const requested = modelOverride !== null && modelOverride !== undefined
+        ? modelOverride
+        : credentialsStore.getModel(providerId);
+      const resolved = resolveEffectiveAgyModel(requested, cliSt.models);
+      if (requested && !resolved) {
+        await credentialsStore.setModel?.(providerId, "").catch(() => {});
+      }
+      effectiveModelOverride = resolved;
+    }
+    const res = await testConnection(providerId, {
+      modelOverride: effectiveModelOverride,
+      effortOverride: providerId === "antigravity-cli" ? null : "low",
+    });
     if (!res.ok) {
       throw new Error(`${entry.label} did not return a valid model response.`);
     }
