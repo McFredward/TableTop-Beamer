@@ -286,6 +286,7 @@ if [[ ${1:-} == --paired && $# -eq 1 ]]; then
     tt-beamer-output-refresh) set -- --refresh "$remote_origin" "$remote_token" ;;
     tt-beamer-output-repair-audio|tt-beamer-output-reset-hdmi) set -- --repair-audio "$remote_origin" "$remote_token" ;;
     tt-beamer-output-recover-audio) set -- --recover-audio "$remote_origin" "$remote_token" ;;
+    tt-beamer-output-restart) set -- --restart "$remote_origin" "$remote_token" ;;
     *) fail "Invalid paired launch request." ;;
   esac
 fi
@@ -297,6 +298,9 @@ if [[ ${1:-} == --start && $# -eq 1 ]]; then
   [[ -r $saved_origin_file ]] || fail "Set up this Pi from Pi output in the TT-Beamer dashboard first."
   origin=$(<"$saved_origin_file")
   mode=kiosk
+elif [[ ${1:-} == --restart && ( $# -eq 2 || $# -eq 3 ) ]]; then
+  origin=${2%/}
+  mode=restart
 elif [[ ( ${1:-} == --remote || ${1:-} == --refresh || ${1:-} == --repair-audio || ${1:-} == --recover-audio ) && ( $# -eq 2 || $# -eq 3 ) ]]; then
   case $1 in
     --refresh) refresh=true ;;
@@ -317,6 +321,22 @@ else
 fi
 
 [[ $origin =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "Use the TT-Beamer server address from the dashboard."
+if [[ $mode == restart ]]; then
+  [[ -r /proc/device-tree/model && $(tr -d '\000' </proc/device-tree/model) == Raspberry\ Pi* ]] ||
+    fail "This SSH connection does not point to a Raspberry Pi."
+  printf 'Host: %s\n' "$(hostname -s)"
+  if sudo -n true 2>/dev/null; then
+    nohup sh -c 'sleep 3; sync; sudo -n systemctl reboot || sudo -n reboot' </dev/null >/dev/null 2>&1 &
+    printf 'Restart: scheduled\n'
+    exit 0
+  elif command -v systemctl >/dev/null; then
+    nohup sh -c 'sleep 3; sync; systemctl reboot' </dev/null >/dev/null 2>&1 &
+    printf 'Restart: scheduled\n'
+    exit 0
+  else
+    fail "The Pi user does not have permission to reboot automatically."
+  fi
+fi
 if [[ $mode == remote ]]; then
   [[ -r /proc/device-tree/model && $(tr -d '\000' </proc/device-tree/model) == Raspberry\ Pi* ]] ||
     fail "This SSH connection does not point to a Raspberry Pi."

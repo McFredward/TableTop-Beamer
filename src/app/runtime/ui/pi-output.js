@@ -62,6 +62,7 @@ function bindPiOutput(dialog, trigger) {
   const password = document.getElementById("pi-output-password");
   const submit = document.getElementById("pi-output-submit");
   const refresh = document.getElementById("pi-output-refresh");
+  const restart = document.getElementById("pi-output-restart");
   const repairAudio = document.getElementById("pi-output-repair-audio");
   const status = document.getElementById("pi-output-status");
   let selected;
@@ -81,7 +82,7 @@ function bindPiOutput(dialog, trigger) {
   async function act(callback) {
     if (busy) return;
     busy = true;
-    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit, refresh, repairAudio];
+    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit, refresh, restart, repairAudio].filter(Boolean);
     for (const control of controls) control.disabled = true;
     try { await callback(); }
     catch (error) {
@@ -95,6 +96,7 @@ function bindPiOutput(dialog, trigger) {
   function clearIdentity() {
     login.hidden = true;
     refresh.hidden = true;
+    if (restart) restart.hidden = true;
     repairAudio.hidden = true;
     password.value = "";
     selected = undefined;
@@ -106,7 +108,9 @@ function bindPiOutput(dialog, trigger) {
     loginAction = action;
     username.value = result.username ?? "";
     identity.textContent = result.trusted ? `Raspberry Pi at ${value}` : `First connection to ${value} · ${result.fingerprint}`;
-    submit.textContent = action === "repair-audio" ? "Repair audio" : action === "refresh" ? "Refresh browser"
+    submit.textContent = action === "repair-audio" ? "Repair audio"
+      : action === "refresh" ? "Refresh browser"
+      : action === "restart" ? "Restart Pi"
       : result.trusted ? "Start fullscreen" : "Trust device and start fullscreen";
     options.open = false;
     login.hidden = false;
@@ -116,15 +120,22 @@ function bindPiOutput(dialog, trigger) {
 
   async function launch(action, fields) {
     const repairing = action === "repair-audio";
+    const restarting = action === "restart";
     status.textContent = repairing ? "Reopening HDMI audio on the Pi. This can take two minutes."
+      : restarting ? "Restarting the Raspberry Pi…"
       : action === "refresh" ? "Refreshing the browser on the Pi…" : "Starting fullscreen output on the Pi…";
     const response = await request({ action, ...fields }, repairing ? 165000 : 30000);
     selected = { address: response.address, fingerprint: fields.fingerprint, trusted: true,
       username: fields.username ?? selected?.username, autoStart: response.autoStart };
     login.hidden = true;
     refresh.hidden = false;
+    if (restart) restart.hidden = false;
     repairAudio.hidden = false;
     const name = response.hostname ? `${response.hostname} · ` : "";
+    if (restarting) {
+      status.textContent = `${name}Raspberry Pi is restarting (${response.address}). Wait ~30–60 seconds for it to boot back up.`;
+      return;
+    }
     const output = repairing
       ? response.repair === "ready" && response.audio?.status === "ready"
         ? "HDMI audio restarted and browser reopened" : "Browser reopened. HDMI audio could not be fully reset."
@@ -171,6 +182,7 @@ function bindPiOutput(dialog, trigger) {
   }
 
   refresh.addEventListener("click", () => runForSelected("refresh"));
+  restart?.addEventListener("click", () => runForSelected("restart"));
   repairAudio.addEventListener("click", () => runForSelected("repair-audio"));
 
   let choices = [];

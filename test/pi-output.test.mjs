@@ -52,6 +52,9 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
     inspect: address => Promise.resolve(hosts[address]?.fingerprint),
     start: async request => {
       requests.push(request);
+      if (request.action === "restart") {
+        return { hostname: hosts[request.address].hostname, restarted: true, launchKey: "fixture-key" };
+      }
       return { hostname: hosts[request.address].hostname, display: "HDMI-1", launchKey: "fixture-key",
         audio: { status: "ready", sink: "alsa_output.hdmi-stereo" },
         ...(request.action === "repair-audio" && { repair: "ready" }) };
@@ -98,6 +101,13 @@ test("named Pis are selectable and a paired Pi can start at its new address", as
   assert.equal(repair.repair, "ready");
   assert.equal(requests[3].privateKey, "fixture-key");
   assert.equal(requests[3].action, "repair-audio");
+  const restarted = await send({ action: "restart", address: moved, fingerprint });
+  assert.equal(restarted.restarted, true);
+  assert.equal(requests[4].privateKey, "fixture-key");
+  assert.equal(requests[4].action, "restart");
+  const deniedRestart = await pi({ action: "restart", address: moved, fingerprint: hosts["192.168.3.40"].fingerprint },
+    "192.168.2.80", 4173);
+  assert.equal(deniedRestart.code, 400);
 });
 
 test("startup HDMI recovery only runs once for the configured, remembered Pi", async t => {

@@ -2043,6 +2043,8 @@ body[data-output-role="final-output"] .cluster-pads {
 .camera-setup summary { width: fit-content; cursor: pointer; }
 .camera-setup p { margin: 8px 0; }
 .pi-output-controls { margin: 8px 0; }
+.pi-output-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pi-output-actions:has(button:not([hidden])) { margin-bottom: 10px; }
 #pi-output-discovered:not([hidden]) { display: grid; gap: 8px; margin-bottom: 12px; }
 #pi-output-list { min-width: 0; width: 100%; }
 #pi-output-device:not([hidden]), .pi-output-fields {

@@ -13,6 +13,7 @@ const USERNAME = /^[a-z0-9_][a-z0-9_.-]{0,31}$/i;
 const PI_ACTIONS = new Map([
   ["start", ["tt-beamer-output", "--remote"]],
   ["refresh", ["tt-beamer-output-refresh", "--refresh"]],
+  ["restart", ["tt-beamer-output-restart", "--restart"]],
   ["repair-audio", ["tt-beamer-output-reset-hdmi", "--repair-audio"]],
 ]);
 const fingerprintOf = (key) => "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=+$/, "");
@@ -123,7 +124,7 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
       const source = socket.localAddress?.replace(/^::ffff:/i, "");
       if (!isIPv4(source)) return finish(new PiError(502, "Could not choose the PC’s address for the Pi."));
       const origin = `http://${source}:${port}`;
-      const token = issueToken?.(address);
+      const token = action === "restart" ? null : issueToken?.(address);
       const [pairedCommand, mode] = PI_ACTIONS.get(action);
       const command = recovering ? "tt-beamer-output-recover-audio"
         : privateKey ? pairedCommand : `bash -s -- ${mode}`;
@@ -135,6 +136,31 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
         channel.stderr.on("data", data => { stderr = (stderr + data).slice(-4096); });
         channel.on("error", () => finish(new PiError(502, "The Pi launcher was interrupted.")));
         channel.once("close", async code => {
+          const hostname = /^Host: ([a-z0-9-]+)$/im.exec(stdout)?.[1];
+          if (action === "restart") {
+            const restarted = /^Restart: scheduled$/m.test(stdout);
+            if (privateKey && ((code === 0 && !restarted) || stderr.includes("Invalid paired launch request."))) {
+              finish(new PiError(409, "The Pi launcher needs an update."));
+              return;
+            }
+            if (!restarted) {
+              const message = /^TT-Beamer: (.+)$/m.exec(stderr)?.[1] ??
+                (stderr.trim().split("\n").at(-1) || "Could not restart the Raspberry Pi.");
+              finish(new PiError(502, message));
+              return;
+            }
+            let launchKey = privateKey;
+            if (password && hostname) {
+              try {
+                const pair = utils.generateKeyPairSync("ed25519", { comment: "tt-beamer-output" });
+                if (await installLaunchKey(client, script, pair.public.trim())) launchKey = pair.private;
+              } catch {
+                // Keep password flow if installing the updated launch key fails.
+              }
+            }
+            finish(null, { restarted: true, hostname, launchKey });
+            return;
+          }
           const display = /^Display: (HDMI[-A0-9]+|none)$/m.exec(stdout)?.[1];
           const audio = /^Audio: (ready|no-display|unavailable)(?: ([a-z0-9_.:-]+))?$/im.exec(stdout);
           const repair = /^Repair: (ready|unavailable)$/m.exec(stdout)?.[1];
@@ -148,7 +174,6 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
             finish(new PiError(502, message));
             return;
           }
-          const hostname = /^Host: ([a-z0-9-]+)$/im.exec(stdout)?.[1];
           let launchKey = privateKey;
           if (password && hostname) {
             try {
