@@ -8,7 +8,7 @@ import { resolveSpeechAsset, speechAssetForLanguage } from "../../lib/domain/spe
 const OUTPUT_WAKE_SECONDS = 0.55;
 const SOUND_START_LEAD_SECONDS = 0.025;
 const KEEP_ALIVE_AMPLITUDE = 1 / 65536;
-const MAX_CACHED_SOUNDS = 24;
+const MAX_CACHED_SOUNDS = 64;
 const AUDIO_RECONNECT_RESET_MS = 3000;
 
 function resolveSoundPath(animation) {
@@ -156,7 +156,15 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
           const path = resolveSoundPath(animation);
           if (path) paths.add(path);
           for (const cue of effectSoundPaths(animation)) paths.add(cue);
+          for (const key of ["backgroundSoundAssetRef", "escalationSoundAssetRef"]) {
+            const bg = resolveSoundPath({ soundAssetRef: animation?.[key] });
+            if (bg) paths.add(bg);
+          }
         }
+      }
+      for (const layer of board.shipAmbience?.layers ?? []) {
+        const bg = resolveSoundPath({ soundAssetRef: layer?.assetRef });
+        if (bg) paths.add(bg);
       }
       const localized = await Promise.all([...paths].slice(0, MAX_CACHED_SOUNDS)
         .map(path => localizedSoundPath(path, language)));

@@ -492,7 +492,8 @@
         if (sampledCtx) {
           sampledCtx.drawImage(canvas, 0, 0, sampled.width, sampled.height);
           const frames = entry.compactFrames ??= new Map();
-          if (frames.size >= 64) frames.delete(frames.keys().next().value);
+          const cap = Math.max(128, entry.frames.length);
+          if (frames.size >= cap) frames.delete(frames.keys().next().value);
           frames.set(frameIdx, sampled);
           return sampled;
         }
@@ -613,6 +614,69 @@
         }
       })
       .catch(() => undefined);
+  }
+
+  function warmCompactGifFrames(path) {
+    if (!path) return;
+    const entry = ensureGifPlaybackReady(path);
+    if (!entry || entry._compactWarming) return;
+    const startWarm = () => {
+      if (entry.status !== "ready" || !entry.frames.length || entry.frames[0]?.bitmap || !entry.frames[0]?.imageData) return;
+      const frames = entry.compactFrames ??= new Map();
+      if (frames.size >= entry.frames.length) return;
+      entry._compactWarming = true;
+      let idx = 0;
+      const step = () => {
+        if (entry.status !== "ready") {
+          entry._compactWarming = false;
+          return;
+        }
+        const canvas = _ensurePlaybackCanvas(entry);
+        if (!canvas) {
+          entry._compactWarming = false;
+          return;
+        }
+        const scale = Math.min(1, 160 / Math.max(canvas.width, canvas.height));
+        const sw = Math.max(1, Math.round(canvas.width * scale));
+        const sh = Math.max(1, Math.round(canvas.height * scale));
+        let built = 0;
+        while (idx < entry.frames.length && built < 3) {
+          const i = idx++;
+          if (frames.has(i)) continue;
+          const f = entry.frames[i];
+          if (!f?.imageData) continue;
+          try {
+            if (entry._playbackCanvasFrameIndex !== i) {
+              entry._playbackCanvasCtx.putImageData(f.imageData, 0, 0);
+              entry._playbackCanvasFrameIndex = i;
+            }
+            const sampled = document.createElement("canvas");
+            sampled.width = sw;
+            sampled.height = sh;
+            const sctx = sampled.getContext("2d");
+            if (sctx) {
+              sctx.drawImage(canvas, 0, 0, sw, sh);
+              frames.set(i, sampled);
+              built += 1;
+            }
+          } catch (_) {
+            break;
+          }
+        }
+        if (idx < entry.frames.length) {
+          if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(step, { timeout: 250 });
+          else setTimeout(step, 16);
+        } else {
+          entry._compactWarming = false;
+        }
+      };
+      if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(step, { timeout: 250 });
+      else setTimeout(step, 16);
+    };
+    if (entry.status === "ready") startWarm();
+    else if (entry.promise && typeof entry.promise.then === "function") {
+      void entry.promise.then(startWarm).catch(() => {});
+    }
   }
 
   function warmGifAssetPath(path, { reason = "runtime" } = {}) {
@@ -782,6 +846,7 @@
     getGifPlaybackTotalDurationSec,
     resolveRoomGifRenderConfig,
     warmGifAssetPath,
+    warmCompactGifFrames,
     warmRoomGifAssets,
     warmBoardGifDefinitions,
     invalidateGifCacheForPath,

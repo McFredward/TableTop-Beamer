@@ -15,6 +15,7 @@
 (() => {
   let ctx = null;
   let objectCanvas;
+  let objectCanvasDirty = false;
   let paintedObjects = false;
   let objectViewport;
   let lastListRenderAt = 0;
@@ -23,6 +24,7 @@
   let pausedPresentationId;
   let outsideClock;
   let hyperspaceWarmup;
+  let shipBreakupWarmup;
   const flickerColorBlendByKey = new Map();
 
   function init(dependencies) {
@@ -49,6 +51,24 @@
       if (hyperspaceWarmup !== request || ctx.state.boardId !== boardId ||
           canvas.width !== width || canvas.height !== height) return;
       ctx.warmHyperspace(boardId, ctx.getInsideRegionMetrics(boardId));
+    };
+    if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(warm, { timeout: 1500 });
+    else window.setTimeout(warm, 0);
+  }
+
+  function queueShipBreakupWarmup(boardId, canvas) {
+    const profile = ctx.state.insideFxByBoard?.[boardId];
+    if (!profile || !ctx.warmShipBreakup || !canvas.width || !canvas.height) return;
+    const previous = shipBreakupWarmup;
+    if (previous?.boardId === boardId && (previous.hasBreakup || previous.profile === profile)) return;
+    const hasBreakup = profile.animations?.some(definition => definition.assetType === "coded" &&
+      definition.assetRef === "ship-breakup");
+    const request = { profile, boardId, hasBreakup };
+    shipBreakupWarmup = request;
+    if (!hasBreakup) return;
+    const warm = () => {
+      if (shipBreakupWarmup !== request || ctx.state.boardId !== boardId) return;
+      ctx.warmShipBreakup(boardId, profile);
     };
     if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(warm, { timeout: 1500 });
     else window.setTimeout(warm, 0);
@@ -1263,6 +1283,7 @@
     if (objectCanvas.width !== width) objectCanvas.width = width;
     if (objectCanvas.height !== height) objectCanvas.height = height;
     paintedObjects = true;
+    objectCanvasDirty = true;
     const shape = window.TT_BEAMER_PROJECTION_OBJECTS?.getGeometry(boardId, room, output);
     const toPixels = ([u, v]) => [x + u * boardWidth, y + v * boardHeight];
     const pixels = (shape?.polygon ?? room.polygon).map(toPixels);
@@ -1282,13 +1303,17 @@
       orient() { context.translate(cx, cy); context.rotate(angle); context.translate(-cx, -cy); } };
   }
 
-  function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0, outage = null, nowEpochMs = Date.now()) {
+  function drawAnimation(animation, now, presentation = null, presentationAgeMs = 0, outage = null, nowEpochMs = Date.now(), releasing = null) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
     const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
     const outageBlend = outage ? window.TT_BEAMER_RUNTIME_ANIMATION_FADE.computeFadeMultiplier(outage, now) : 0;
     const level = roomId => {
-      const current = presentation ? fx.presentationPowerLevel(presentation, animation, presentationAgeMs, roomId) : 1;
+      const current = presentation
+        ? fx.presentationPowerLevel(presentation, animation, presentationAgeMs, roomId)
+        : releasing
+          ? fx.presentationReleaseLevel(releasing, animation, nowEpochMs, roomId)
+          : 1;
       return outage && roomId ? current * fx.roomOutageLevel(outage, animation, nowEpochMs - outage.startedAtEpochMs, roomId,
         outageBlend) : current;
     };
@@ -1446,9 +1471,9 @@
     }
   }
 
-  function drawAnimationSafely(animation, now, presentation, presentationAgeMs, outage, nowEpochMs) {
+  function drawAnimationSafely(animation, now, presentation, presentationAgeMs, outage, nowEpochMs, releasing = null) {
     try {
-      drawAnimation(animation, now, presentation, presentationAgeMs, outage, nowEpochMs);
+      drawAnimation(animation, now, presentation, presentationAgeMs, outage, nowEpochMs, releasing);
       return true;
     } catch (error) {
       ctx.logRender.error("animation_render_failed", {
@@ -1461,7 +1486,7 @@
     }
   }
 
-  function drawOutsideFxLayer(now, presentation = null, nowEpochMs = Date.now()) {
+  function drawOutsideFxLayer(now, presentation = null, nowEpochMs = Date.now(), releasing = null) {
     const state = ctx.state;
     const c = ctx.canvasCtx;
     const outside = ctx.getOutsideFxProfile(state.boardId);
@@ -1515,9 +1540,14 @@
     const timeline = ctx.resolveOutsideTimeline(elapsedSeconds + outsideClock.extra, effectiveSpeed);
     const effectiveDirection = effectiveDirectionRaw === "reverse" ? "reverse" : "forward";
     // Phase 58-w3.9h: global fade multiplier for the outside layer (null
-    // running instance ⇒ 1, i.e. no fade).
+    // running instance ⇒ 1, i.e. no fade). Also crossfade smoothly back in
+    // when a suppressing finale with keepOutside=false is fading out.
+    const releaseOutsideMul = releasing && !releasing.effectSequence?.keepOutside
+      ? (window.TT_BEAMER_EFFECT_SEQUENCE?.presentationReleaseLevel?.(
+        releasing, runningInstance ?? { id: "__outside__", scope: "global", outsideEffect: true }, nowEpochMs) ?? 1)
+      : 1;
     const outsideFadeMul = window.TT_BEAMER_RUNTIME_ANIMATION_FADE
-      .computeFadeMultiplier(runningInstance, now);
+      .computeFadeMultiplier(runningInstance, now) * releaseOutsideMul;
 
     c.save();
     try {
@@ -1771,7 +1801,10 @@
       c.clearRect(0, 0, canvas.width, canvas.height);
       paintedObjects = false;
       objectViewport = null;
-      if (objectCanvas) objectCanvas.getContext("2d").clearRect(0, 0, objectCanvas.width, objectCanvas.height);
+      if (objectCanvas && objectCanvasDirty) {
+        objectCanvas.getContext("2d").clearRect(0, 0, objectCanvas.width, objectCanvas.height);
+        objectCanvasDirty = false;
+      }
       pruneFinishedAnimations(now);
       // Pause the render pipeline while a touch gesture or polygon drag is
       // active. Recovers 20–40 ms / frame on mobile and removes drag lag.
@@ -1781,9 +1814,13 @@
         return;
       }
       queueHyperspaceWarmup(state.boardId, canvas);
+      queueShipBreakupWarmup(state.boardId, canvas);
       const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
       const nowEpochMs = Date.now();
       const presentation = fx?.presentationFor(state.runningAnimations, state.boardId, nowEpochMs);
+      const releasing = !presentation
+        ? fx?.releasingPresentationFor?.(state.runningAnimations, state.boardId, nowEpochMs)
+        : null;
       const outage = state.runningAnimations.find(item => item.boardId === state.boardId &&
         item.effectSequence?.kind === "power-outage" && item.startedAtEpochMs <= nowEpochMs &&
         (item.hold || !Number.isFinite(item.durationMs) || nowEpochMs < item.startedAtEpochMs + item.durationMs));
@@ -1797,15 +1834,20 @@
       } else if (!presentation) {
         pausedPresentationId = undefined;
       }
-      const retained = presentation
-        ? state.runningAnimations.filter(item => item !== presentation && fx.retainsAnimation(presentation, item)) : [];
+      const activeFinale = presentation ?? releasing;
+      const retained = activeFinale
+        ? state.runningAnimations.filter(item => item !== activeFinale && fx.retainsAnimation(activeFinale, item)) : [];
       const visibleAnimations = presentation
         ? [...(fading ? state.runningAnimations.filter(item => item !== presentation && !retained.includes(item)) : []),
-          presentation, ...retained] : state.runningAnimations;
+          presentation, ...retained]
+        : releasing
+          ? [...state.runningAnimations.filter(item => item !== releasing && !retained.includes(item)),
+            releasing, ...retained]
+          : state.runningAnimations;
       if (!presentation || keepOutside) {
         const outsidePresentation = presentation ?? fx?.presentationFor(state.runningAnimations, state.boardId, nowEpochMs,
           animation => animation.effectSequence?.kind === "hyperspace-jump" && animation.effectSequence.keepOutside);
-        drawOutsideFxLayer(now, outsidePresentation, nowEpochMs);
+        drawOutsideFxLayer(now, outsidePresentation, nowEpochMs, releasing);
       }
 
       // Order-invariant room layering:
@@ -1868,7 +1910,7 @@
         if (!ctx.isRenderCriticalAnimation(anim) && renderedCount >= maxRenderAnimationsPerFrame) {
           continue;
         }
-        const ok = drawAnimationSafely(anim, now, presentation, presentationAgeMs, outage, nowEpochMs);
+        const ok = drawAnimationSafely(anim, now, presentation, presentationAgeMs, outage, nowEpochMs, releasing);
         renderedCount += 1;
         if (!ok) {
           failedAnimationIds.push(anim.id);
@@ -1906,10 +1948,6 @@
       }
       ctx.recordRuntimeFrameCost(performance.now() - frameStart);
     } finally {
-      if (objectCanvas && !paintedObjects) {
-        objectCanvas.remove();
-        objectCanvas = null;
-      }
       requestAnimationFrame(draw);
     }
   }

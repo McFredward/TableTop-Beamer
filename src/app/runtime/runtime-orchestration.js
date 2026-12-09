@@ -1297,6 +1297,7 @@ const {
   getGifPlaybackTotalDurationSec,
   resolveRoomGifRenderConfig,
   warmGifAssetPath,
+  warmCompactGifFrames,
   warmRoomGifAssets,
   warmBoardGifDefinitions,
 } = window.TT_BEAMER_RUNTIME_GIF_PLAYBACK;
@@ -2621,6 +2622,7 @@ window.TT_BEAMER_RUNTIME_EFFECT_VISUALS.init({
   clipToPolygon: (polygon) => clipToPolygon(polygon),
   appendPolygonPath,
   resolveRoomGifRenderConfig: (type, age, intensity, options) => resolveRoomGifRenderConfig(type, age, intensity, options),
+  warmCompactGifFrames: (path) => warmCompactGifFrames(path),
   getRuntimeVisualCaps: () => getRuntimeVisualCaps(),
   clampOutsideSpeed: (value) => clampOutsideSpeed(value),
   flickerNoise: (seed) => flickerNoise(seed),
@@ -2724,6 +2726,7 @@ window.TT_BEAMER_RUNTIME_DRAW_LOOP.init({
   isRunningListInteractionActive: () => isRunningListInteractionActive(),
   drawEffectVisual: (type, age, intensity, room, roomMetrics, options) => drawEffectVisual(type, age, intensity, room, roomMetrics, options),
   warmHyperspace: (boardId, region) => window.TT_BEAMER_RUNTIME_EFFECT_VISUALS.warmHyperspace(boardId, region),
+  warmShipBreakup: (boardId, profile) => window.TT_BEAMER_RUNTIME_EFFECT_VISUALS.warmShipBreakup(boardId, profile),
   isHullFlickerLampOff: (age, speed, intensity) => isHullFlickerLampOff(age, speed, intensity),
   isPowerOutageLampOff: (age, speed, intensity) => isPowerOutageLampOff(age, speed, intensity),
   clearRoomDraftEditTarget: () => clearRoomDraftEditTarget(),

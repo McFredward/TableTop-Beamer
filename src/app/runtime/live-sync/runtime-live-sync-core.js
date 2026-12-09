@@ -465,9 +465,19 @@
       });
       if (polygonHydration && typeof polygonHydration === "object") {
         const areasByBoard = polygonHydration.playAreasByBoard ?? state.playAreasByBoard;
+        const prevPlayAreasByBoard = state.playAreasByBoard ?? {};
+        const prevPlayAreaSigByBoard = state._playAreaSignatureByBoard ??= {};
         state.playAreasByBoard = Object.fromEntries(Object.entries(areasByBoard).map(([id, areas]) => {
-          if (areas.every(area => area.kind === "outside")) return [id, areas];
-          return [id, state.playAreasByBoard?.[id] ?? polygonContract.migratePlayAreaLayout(areas)];
+          const resolved = areas.every(area => area.kind === "outside")
+            ? areas
+            : (prevPlayAreasByBoard[id] ?? polygonContract.migratePlayAreaLayout(areas));
+          if (prevPlayAreasByBoard[id] === resolved) return [id, resolved];
+          const sig = JSON.stringify(resolved);
+          if (prevPlayAreasByBoard[id] && prevPlayAreaSigByBoard[id] === sig) {
+            return [id, prevPlayAreasByBoard[id]];
+          }
+          prevPlayAreaSigByBoard[id] = sig;
+          return [id, resolved];
         }));
         state.selectedPlayAreaIdByBoard = polygonHydration.selectedPlayAreaIdByBoard ?? state.selectedPlayAreaIdByBoard;
         ctx.reportCanonicalPolygonIssues(polygonHydration.issues, {

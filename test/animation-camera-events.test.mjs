@@ -7,7 +7,8 @@ import {
   audioStopTransition, capturePowerLights, cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
   makeEffectSequence, makeJumpAbortTransition,
   outsideBoost, powerFadeEnd, powerLevel,
-  presentationFor, presentationPowerLevel, retainsAnimation, roomOutageLevel, sequenceAudio, shipAfterSparks, shipFireStart,
+  presentationFor, presentationPowerLevel, presentationReleaseLevel, releasingPresentationFor,
+  retainsAnimation, roomOutageLevel, sequenceAudio, shipAfterSparks, shipFireStart,
   varySoundPlaybackRate,
 } from "../src/app/lib/domain/effect-sequence.js";
 
@@ -386,13 +387,41 @@ test("finales use one scheduled start, preserve selected overlays and cue altern
   assert.equal(sequenceAudio({ ...animation, effectSequence: jump }).at(-1).soundStartAtEpochMs, 21310);
 });
 
-test("an exclusive held finale wins by priority and releases while fading", () => {
-  const room = { id: "room", boardId: "nemesis", startedAtEpochMs: 1000 };
-  const jump = { ...room, id: "jump", hold: true, suppressOthers: true, cameraEventPriority: 1 };
-  const blast = { ...jump, id: "blast", cameraEventPriority: 3 };
+test("an exclusive held finale wins by priority and releases smoothly while fading", () => {
+  const room = { id: "room", boardId: "nemesis", scope: "room", type: "power", startedAtEpochMs: 1000 };
+  const mine = { id: "mine", boardId: "nemesis", scope: "room", type: "mine-lamps", startedAtEpochMs: 1000 };
+  const jump = { ...room, id: "jump", scope: "global", hold: true, suppressOthers: true, cameraEventPriority: 1 };
+  const seq = makeEffectSequence({ durationMs: 22000, fadeWindowMs: 2000, roomFadeMs: 1000,
+    retainRoomAnimationIds: ["mine-lamps"] }, "ship-breakup", () => .5);
+  const blast = { ...jump, id: "blast", cameraEventPriority: 3, fadeEnabled: true, fadeDurationMs: 1000, effectSequence: seq };
   assert.equal(presentationFor([room, jump, blast], "nemesis", 30000), blast);
   assert.equal(presentationFor([room, jump, { ...blast, fadeOutStartedAtEpochMs: 30000 }], "nemesis", 30000), jump);
   assert.equal(presentationFor([room, { ...jump, startedAtEpochMs: 31000 }], "nemesis", 30000), undefined);
+
+  const fadingBlast = { ...blast, fadeOutStartedAtEpochMs: 30000 };
+  assert.equal(releasingPresentationFor([room, mine, fadingBlast], "nemesis", 30000), fadingBlast);
+  assert.equal(releasingPresentationFor([room, mine, fadingBlast], "nemesis", 30500), fadingBlast);
+  assert.equal(releasingPresentationFor([room, mine, fadingBlast], "nemesis", 31000), undefined);
+  assert.equal(presentationReleaseLevel(fadingBlast, fadingBlast, 30000, "r1"), 1);
+  assert.equal(presentationReleaseLevel(fadingBlast, mine, 30000, "r1"), 1);
+  assert.equal(presentationReleaseLevel(fadingBlast, room, 30000, "r1"), 0);
+  const mid = presentationReleaseLevel(fadingBlast, room, 30500, "r1");
+  assert.ok(mid > 0.45 && mid < 0.55, `expected smooth midpoint crossfade, got ${mid}`);
+  assert.equal(presentationReleaseLevel(fadingBlast, room, 31000, "r1"), 1);
+});
+
+test("ship-breakup detonation waves keep bounded spacing across random seeds to avoid silent gaps", () => {
+  for (let s = 1; s <= 40; s++) {
+    let state = s * 7919;
+    const rng = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const seq = makeEffectSequence({ durationMs: 22000, detonationCount: 28, maxParallel: 3,
+      flashGroups: [{ roomIds: ["r1", "r2"] }] }, "ship-breakup", rng);
+    const waveTimes = [...new Set(seq.detonations.map(d => d.wave))]
+      .map(w => Math.min(...seq.detonations.filter(d => d.wave === w).map(d => d.time)))
+      .sort((a, b) => a - b);
+    const maxGap = Math.max(...waveTimes.slice(1).map((t, i) => t - waveTimes[i]));
+    assert.ok(maxGap <= 1.95, `seed ${s} had excessive inter-wave gap ${maxGap.toFixed(2)}s`);
+  }
 });
 
 test("the introduction precedes the full countdown and speech replaces the zero cue", () => {
@@ -700,8 +729,13 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     assert.equal(new Set(flashes).size, flashes.length);
     assert.ok(destruction.detonations.every(detonation => Number.isInteger(detonation.wave)));
     assert.ok(destruction.intruderAlertIntensity > 0);
-    const [destructAlarm, systemFailure] = sequenceAudio({ ...selfDestruct, startedAtEpochMs: 20000, effectSequence: destruction });
+    assert.ok(destruction.alarmVolume >= 0.6, `${boardId} self-destruct alarm should be clearly audible`);
+    assert.equal(destruction.hullSound, originalDestruct.sequence.hullSound);
+    assert.equal(destruction.detonations.length, 28);
+    assert.ok(selfDestruct.fadeDurationMs >= 1000, `${boardId} self-destruct undo crossfade should be smooth`);
+    const [destructAlarm, hullBed, systemFailure] = sequenceAudio({ ...selfDestruct, startedAtEpochMs: 20000, effectSequence: destruction });
     assert.equal(destructAlarm.soundAssetRef, originalDestruct.soundAssetRef);
+    assert.equal(hullBed.soundAssetRef, originalDestruct.sequence.hullSound);
     assert.equal(systemFailure.soundAssetRef, "/resources/sounds/lockdown-facility-failure-de.mp3");
   }
 });

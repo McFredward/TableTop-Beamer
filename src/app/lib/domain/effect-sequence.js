@@ -202,13 +202,16 @@ export function makeEffectSequence(settings, asset, random = Math.random) {
     const detonations = [];
     let styleBag = [];
     let previousStyle;
+    let previousWaveAt = null;
     for (let wave = 0; wave < waves; wave++) {
       const remaining = count - detonations.length;
       const minimum = Math.max(1, remaining - (waves - wave - 1) * parallel);
       const maximum = Math.min(parallel, remaining - (waves - wave - 1));
       const size = minimum + Math.floor(random() * (maximum - minimum + 1));
       const span = (durationMs - 2000) / waves;
-      const at = 750 + (wave + random() * .52) * span;
+      const rawAt = 750 + (wave + random() * .36) * span;
+      const at = previousWaveAt === null ? rawAt : Math.min(rawAt, previousWaveAt + span * 1.15);
+      previousWaveAt = at;
       for (let i = 0; i < size; i++) {
         const cue = {
           time: (at + random() * Math.min(210, span * .32)) / 1000,
@@ -336,6 +339,31 @@ export function presentationFor(animations, boardId, now = Date.now(), matches =
     if (!winner || (animation.cameraEventPriority ?? 0) > (winner.cameraEventPriority ?? 0)) winner = animation;
   }
   return winner;
+}
+
+export function releasingPresentationFor(animations, boardId, now = Date.now(), matches = animation => animation.suppressOthers) {
+  let winner;
+  for (const animation of animations) {
+    if (!animation || !matches(animation) || animation.boardId !== boardId || !animation.fadeEnabled) continue;
+    const fadeStart = Number(animation.fadeOutStartedAtEpochMs);
+    if (!Number.isFinite(fadeStart) || fadeStart <= 0 || fadeStart > now) continue;
+    const fadeDuration = numeric(animation.fadeDurationMs, 100, 5000, 800);
+    if (now >= fadeStart + fadeDuration) continue;
+    if (!winner || (animation.cameraEventPriority ?? 0) > (winner.cameraEventPriority ?? 0)) winner = animation;
+  }
+  return winner;
+}
+
+export function presentationReleaseLevel(releasing, animation, now, roomId) {
+  if (!releasing || !animation || animation.id === releasing.id) return 1;
+  const fadeStart = Number(releasing.fadeOutStartedAtEpochMs);
+  if (!Number.isFinite(fadeStart) || fadeStart <= 0) return 1;
+  const fadeDuration = numeric(releasing.fadeDurationMs, 100, 5000, 800);
+  const progress = smooth01((now - fadeStart) / fadeDuration);
+  if (progress >= 1) return 1;
+  const startAgeMs = fadeStart - (releasing.startedAtEpochMs ?? fadeStart);
+  const startLevel = presentationPowerLevel(releasing, animation, startAgeMs, roomId);
+  return startLevel + (1 - startLevel) * progress;
 }
 
 // All members of a room use the same power state on every renderer.
@@ -639,7 +667,8 @@ export function audioStopTransition(animation, release, now) {
 }
 
 if (typeof window !== "undefined") window.TT_BEAMER_EFFECT_SEQUENCE = {
-  makeEffectSequence, presentationFor, powerLevel, powerFadeEnd, retainsAnimation, cruisePulses, outsideBoost,
+  makeEffectSequence, presentationFor, releasingPresentationFor, presentationReleaseLevel, powerLevel, powerFadeEnd,
+  retainsAnimation, cruisePulses, outsideBoost,
   detonationStyles, hyperspaceLightLevel, shipFireStart, jumpAbortFrame, jumpVisualFade, presentationPowerLevel,
   shipAfterSparks, roomOutageLevel, varySoundPlaybackRate,
 };

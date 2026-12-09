@@ -1719,6 +1719,7 @@
   }
 
   const beaconSprites = new Map();
+  let warningBeaconAnchorsCache;
 
   function warningBeaconSprite(color, beamWidth, beamOnly) {
     const key = `${color}:${beamWidth}:${beamOnly}`;
@@ -1760,13 +1761,22 @@
     const rooms = shipBoardId && ctx.getBoard(shipBoardId)?.rooms;
     const roomIds = effectSequence?.beaconRoomIds ?? [];
     const anchored = rooms && roomIds.length > 0;
-    const points = anchored
-      ? rooms.filter(room => roomIds.includes(room.id)).map(room => {
-        const center = ctx.getRoomLabelPosition(room, shipBoardId);
-        return [center.x * canvasWidth, center.y * canvasHeight, room.id];
-      })
-      : [[x - width * .27, y - height * .26], [x + width * .27, y - height * .26],
+    let points;
+    if (anchored) {
+      const cacheKey = `${shipBoardId}:${canvasWidth}x${canvasHeight}:${roomIds.join(",")}`;
+      if (!ctx.state?.alignMode && warningBeaconAnchorsCache?.key === cacheKey && warningBeaconAnchorsCache.rooms === rooms) {
+        points = warningBeaconAnchorsCache.points;
+      } else {
+        points = rooms.filter(room => roomIds.includes(room.id)).map(room => {
+          const center = ctx.getRoomLabelPosition(room, shipBoardId);
+          return [center.x * canvasWidth, center.y * canvasHeight, room.id];
+        });
+        warningBeaconAnchorsCache = { key: cacheKey, rooms, points };
+      }
+    } else {
+      points = [[x - width * .27, y - height * .26], [x + width * .27, y - height * .26],
         [x - width * .27, y + height * .26], [x + width * .27, y + height * .26]];
+    }
     if (!points.length) return;
     const diameter = anchored ? Math.min(canvasWidth, canvasHeight) : Math.min(width, height);
     const radius = diameter * (effectSequence?.beaconRadius ?? .11);
@@ -1960,7 +1970,8 @@
         ? (room.height > room.width ? Math.PI / 2 : 0) + (bearing > .5 ? Math.PI : 0) + (bearing - .5) * .8
         : bearing * 2 * Math.PI;
       c.save();
-      if (ctx.clipToPolygon(room.polygon)) {
+      const clipped = room.path2d ? (c.clip(room.path2d), true) : ctx.clipToPolygon(room.polygon);
+      if (clipped) {
         c.translate(room.centerX - Math.cos(heading) * length * .35,
           room.centerY - Math.sin(heading) * length * .35);
         c.rotate(heading);
@@ -2131,7 +2142,8 @@
       const spanX = room?.width ?? diameter * strength * .21;
       const spanY = room?.height ?? diameter * strength * .23;
       c.save();
-      if (!room || ctx.clipToPolygon(room.polygon)) {
+      const clipped = !room || (room.path2d ? (c.clip(room.path2d), true) : ctx.clipToPolygon(room.polygon));
+      if (clipped) {
         c.globalAlpha = brightness * saturate(elapsed / .65) * .85;
         c.drawImage(fire, room?.minX ?? px - spanX / 2, room?.minY ?? py - spanY / 2, spanX, spanY);
       }
@@ -2216,11 +2228,29 @@
     return groups;
   }
 
+  function buildPolygonPath2D(polygon) {
+    if (!Array.isArray(polygon) || polygon.length < 3) return null;
+    const path = new Path2D();
+    path.moveTo(polygon[0][0], polygon[0][1]);
+    for (let i = 1; i < polygon.length; i += 1) {
+      path.lineTo(polygon[i][0], polygon[i][1]);
+    }
+    path.closePath();
+    return path;
+  }
+
   function getShipScene(sequence, detonations, age, rooms, boardId, x, y, width, height) {
-    // Replan after edits to the mapped board without rebuilding the assignment on every frame.
-    const tick = Math.floor(age * 4);
-    if (shipScene && shipScene.sequence === sequence && shipScene.tick === tick && shipScene.boardId === boardId &&
-        shipScene.x === x && shipScene.y === y && shipScene.width === width && shipScene.height === height) return shipScene;
+    // Only refresh periodically while editing alignment; during live playback keep
+    // the scene cached across snapshots using stable structural keys so we never
+    // rebuild 60 room metrics + Path2Ds 4x/sec or on every live-sync snapshot.
+    const tick = ctx.state?.alignMode ? Math.floor(age * 4) : 0;
+    const litCount = sequence?.litRoomIds?.length ?? -1;
+    const seqKey = sequence
+      ? `${sequence.seed ?? 0}:${sequence.durationMs ?? 0}:${detonations.length}:${litCount}:${sequence.explosionRoomIds?.length ?? 0}:${sequence.aftermathRoomIds?.length ?? 0}`
+      : `default:${detonations.length}`;
+    if (shipScene && shipScene.seqKey === seqKey && shipScene.tick === tick && shipScene.boardId === boardId &&
+        shipScene.rooms === rooms && shipScene.x === x && shipScene.y === y &&
+        shipScene.width === width && shipScene.height === height) return shipScene;
     const fx = window.TT_BEAMER_EFFECT_SEQUENCE;
     const aftermathIds = sequence?.aftermathRoomIds ?? [];
     const sparkBursts = sequence?.sparkBursts ?? [];
@@ -2229,7 +2259,10 @@
     const flashRooms = new Set(flashGroups?.flatMap(group => group.roomIds));
     const isTarget = room => sequence ? sequence.explosionRoomIds.includes(room.id) : /^\d{3}$/.test(room.name);
     const metrics = rooms.filter(room => isTarget(room) || aftermathIds.includes(room.id) || sparkIds.has(room.id) || flashRooms.has(room.id))
-      .map(room => ({ ...ctx.getRoomRenderMetrics(room, boardId), id: room.id, target: isTarget(room) }))
+      .map(room => {
+        const m = ctx.getRoomRenderMetrics(room, boardId);
+        return { ...m, id: room.id, target: isTarget(room), path2d: buildPolygonPath2D(m.polygon) };
+      })
       .filter(room => room.polygon.length >= 3);
     const byId = new Map(metrics.map(room => [room.id, room]));
     const cues = planShipDetonations(detonations, x, y, width, height, metrics.filter(room => room.target), flashGroups);
@@ -2243,7 +2276,7 @@
         roomBurns.set(room.id, { room, fireAt: fx.shipFireStart(sequence, room.id) });
       }
     }
-    shipScene = { sequence, tick, boardId, x, y, width, height, cues, roomBurns, byId,
+    shipScene = { seqKey, sequence, tick, boardId, rooms, x, y, width, height, cues, roomBurns, byId,
       flash: flashGroups && getShipFlashGroups(flashGroups, byId, cues, roomBurns,
         sequence.powerLightAnimationIds ? new Set(sequence.litRoomIds) : null),
       sparks: sparkBursts.map(burst => ({ ...burst, room: byId.get(burst.roomId) })),
@@ -2310,7 +2343,8 @@
           c.fill(group.poweredPath);
         }
         c.save();
-        if (cue.room) ctx.clipToPolygon(cue.room.polygon);
+        if (cue.room?.path2d) c.clip(cue.room.path2d);
+        else if (cue.room) ctx.clipToPolygon(cue.room.polygon);
         drawDetonation(c, cue, elapsed, diameter, baseAlpha, density, profile);
         c.restore();
         continue;
@@ -2319,6 +2353,7 @@
         if (!cue.room) continue;
         c.save();
         if (group) c.clip(group.path);
+        else if (cue.room.path2d) c.clip(cue.room.path2d);
         else ctx.clipToPolygon(cue.room.polygon);
       }
       c.globalCompositeOperation = "screen";
@@ -2445,6 +2480,35 @@
     getHyperspaceParticleSprites();
     getPowerLampSprite();
     getHyperspaceSurface(ctx.canvas, { left: minX, top: minY, width, height }, boardId);
+  }
+
+  function warmShipBreakup(boardId, profile) {
+    getPowerLampSprite();
+    // Pre-build blast bloom sprites so first explosion wave creates zero canvases on the draw tick.
+    const scratch = document.createElement("canvas");
+    scratch.width = scratch.height = 1;
+    const sc = scratch.getContext("2d");
+    if (sc) {
+      for (const p of Object.values(blastProfiles)) {
+        drawBlastBloom(sc, 0, 0, 1, p, 0, true);
+        drawBlastBloom(sc, 0, 0, 1, p, 0, false);
+      }
+    }
+    const animations = profile?.animations ?? [];
+    for (const def of animations) {
+      if (def?.assetRef === "warning-beacons" && def.sequence) {
+        const bw = def.sequence.beaconBeamWidth ?? 41;
+        const baseColor = def.colorHex || "#ff2d2d";
+        warningBeaconSprite(baseColor, bw, false);
+        const beamOnlyIds = new Set(def.sequence.beaconBeamOnlyRoomIds ?? []);
+        for (const [roomId, col] of Object.entries(def.sequence.beaconColorsByRoom ?? {})) {
+          warningBeaconSprite(col || baseColor, bw, beamOnlyIds.has(roomId));
+        }
+      }
+      if (def?.assetRef === "ship-breakup" && typeof def.sequence?.fireGif === "string") {
+        ctx.warmCompactGifFrames?.(def.sequence.fireGif);
+      }
+    }
   }
 
   function drawHyperspaceParticles(c, age, buildup, charge, cruiseSpeed, start, span, top, height, density, energy, trailScale,
@@ -4197,6 +4261,7 @@
     init,
     drawEffectVisual,
     warmHyperspace,
+    warmShipBreakup,
     computeHullFlickerGate,
     isHullFlickerLampOff,
     computePowerOutageGate,
