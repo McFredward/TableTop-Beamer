@@ -213,11 +213,22 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       ? snap.runningAnimations
       : null;
     const now = serverNow();
-    const cameraSounds = Array.isArray(snap.runtime?.cameraSounds) ? snap.runtime.cameraSounds : [];
+    const soundRetentionMs = sound => {
+      const durationMs = Number(sound?.durationMs);
+      return Number.isFinite(durationMs) && durationMs > 0
+        ? Math.max(10_000, Math.min(120_000, durationMs + 5_000))
+        : 30_000;
+    };
+    const cameraSounds = (Array.isArray(snap.runtime?.cameraSounds) ? snap.runtime.cameraSounds : []).filter(sound =>
+      knownAnimationsById.has(sound.id)
+        ? now - sound.startedAtEpochMs < soundRetentionMs(sound)
+        : now - sound.startedAtEpochMs < 10_000);
     const roomSounds = Array.isArray(snap.runtime?.roomSounds) ? snap.runtime.roomSounds.filter(sound =>
-      knownAnimationsById.has(sound.id) || now - sound.startedAtEpochMs < 900) : [];
+      knownAnimationsById.has(sound.id)
+        ? now - sound.startedAtEpochMs < soundRetentionMs(sound)
+        : now - sound.startedAtEpochMs < 900) : [];
     const sounds = [...cameraSounds, ...roomSounds].filter(sound =>
-      sound.boardId === selectedBoardId && now - sound.startedAtEpochMs < 10000);
+      sound.boardId === selectedBoardId);
     const running = liveAnimsRuntime ?? liveAnimsTop ?? [];
     const clusterAudioOwners = new Set(running.filter(item => item?.scope === "cluster" &&
       item.clusterSoundMode === "once").map(item => item.id));

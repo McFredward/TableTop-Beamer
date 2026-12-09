@@ -966,7 +966,7 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
       logic: "all",
       frames: 3,
       stableMs: 1200,
-      durationMs: 18000,
+      durationMs: 15000,
       priority: 2,
       conditions: [{
         kind: "count",

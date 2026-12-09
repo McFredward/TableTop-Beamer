@@ -201,3 +201,60 @@ test("ship ambience expires when snapshots go silent and stops immediately on so
   assert.equal(live.getShipAmbience(), null);
   assert.equal(received.at(-1), null);
 });
+
+test("long one-shot cameraSounds are not cut off at 10s while playing and finish cleanly after durationMs", async (t) => {
+  installBrowserGlobals();
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  let fakeNow = 1_000_000;
+  t.mock.method(Date, "now", () => fakeNow);
+
+  let socket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor() { super(); socket = this; }
+    close() {}
+  };
+  const { bootOutputLiveSync } = await import("../src/app/runtime/output-receiver/output-live-sync.js");
+  const live = bootOutputLiveSync({ logger: {} });
+  t.after(live.stop);
+
+  const started = [];
+  const stopped = [];
+  live.onAnimationStart(anim => started.push(anim.id));
+  live.onAnimationStop((id, transition) => stopped.push({ id, transition }));
+
+  const boardId = "nemesis-lockdown-a";
+  const sound = {
+    id: "camera-event-sound-long",
+    boardId,
+    startedAtEpochMs: fakeNow,
+    cameraEventInstance: true,
+    soundAssetRef: "/resources/sounds/lockdown-self-destruct-activated-de.mp3",
+    soundLoop: false,
+    soundVolume: 0.92,
+    durationMs: 18_000,
+    fadeDurationMs: 700,
+  };
+
+  function sendSnapshot(cameraSounds) {
+    socket.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({
+        type: "live-hello",
+        session: { snapshot: { selectedBoard: boardId, runtime: { runningAnimations: [], cameraSounds } } },
+      }),
+    }));
+  }
+
+  sendSnapshot([sound]);
+  assert.deepEqual(started, [sound.id]);
+  assert.deepEqual(stopped, []);
+
+  // Previously this 10s+ snapshot dropped the sound and faded it out mid-sentence.
+  fakeNow += 12_500;
+  sendSnapshot([sound]);
+  assert.deepEqual(stopped, [], "must stay alive past 10s while within durationMs");
+
+  // Once past durationMs + retention grace, stop uses { finish: true } so one-shot audio is never truncated.
+  fakeNow += 11_000; // 23.5s elapsed (> 18s + 5s)
+  sendSnapshot([sound]);
+  assert.deepEqual(stopped, [{ id: sound.id, transition: { finish: true } }]);
+});

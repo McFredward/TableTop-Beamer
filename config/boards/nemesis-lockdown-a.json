@@ -10818,7 +10818,7 @@
           "intensity": 0.9,
           "speed": 1,
           "colorHex": "#ff2d2d",
-          "manualDurationMs": 18000,
+          "manualDurationMs": 15000,
           "fadeEnabled": true,
           "fadeDurationMs": 700,
           "playbackMode": "play-once-disappear",
@@ -10831,7 +10831,7 @@
             "logic": "all",
             "frames": 3,
             "stableMs": 1200,
-            "durationMs": 18000,
+            "durationMs": 15000,
             "priority": 2,
             "conditions": [
               {

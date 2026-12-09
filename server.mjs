@@ -746,6 +746,18 @@ function eventEvidence(rule, frameId, modelId) {
     eventConditionClasses(condition).every(kind => reading.classes.includes(kind)));
 }
 
+function cameraSoundRetentionMs(sound) {
+  const durationMs = Number(sound?.durationMs);
+  return Number.isFinite(durationMs) && durationMs > 0
+    ? Math.max(10_000, Math.min(120_000, durationMs + 5_000))
+    : 30_000;
+}
+
+function isCameraSoundRetained(sound, now = Date.now()) {
+  return Number.isFinite(sound?.startedAtEpochMs)
+    && sound.startedAtEpochMs + cameraSoundRetentionMs(sound) > now;
+}
+
 function scheduleCameraEventExpiry(instance, scope) {
   if (!instance.durationMs) return;
   const payload = { action: "expire-event", boardId: instance.boardId, scope, animationId: instance.id };
@@ -878,10 +890,17 @@ function applyCameraEventPatch({ boardId, modelId, frameId, scope, roomId, actio
       sound.cameraEventGroup !== rule.exclusiveGroup || sound.cameraEventPriority >= rule.priority);
   }
   if (soundOnce) {
-    const sounds = (patch.runtime.cameraSounds ?? []).filter(sound => sound.startedAtEpochMs > Date.now() - 10000);
+    const now = Date.now();
+    const soundDurationMs = Number.isFinite(rule.durationMs) && rule.durationMs > 0
+      ? rule.durationMs
+      : (Number.isFinite(definition.manualDurationMs) && definition.manualDurationMs > 0
+        ? definition.manualDurationMs : undefined);
+    const sounds = (patch.runtime.cameraSounds ?? []).filter(sound => isCameraSoundRetained(sound, now));
     patch.runtime.cameraSounds = [...sounds.slice(-7), {
       id: `camera-event-sound-${randomUUID()}`, boardId, startedAtEpochMs, cameraEventInstance: true,
       soundAssetRef: definition.soundAssetRef, soundLoop: false, soundVolume: definition.soundVolume ?? 1,
+      ...(soundDurationMs !== undefined && { durationMs: soundDurationMs }),
+      ...(Number.isFinite(definition.fadeDurationMs) && { fadeDurationMs: definition.fadeDurationMs }),
       cameraEventKey: eventKey,
       cameraEventGroup: rule.exclusiveGroup, cameraEventPriority: rule.priority,
     }];
@@ -990,11 +1009,14 @@ function applyCameraAnimationPatch({ boardId, slotCluster, modelId, frameId, sco
     if (!configured || !/^\/resources\/sounds\/[^/]+\.(mp3|wav|ogg|m4a)$/i.test(definition.soundAssetRef ?? "")) return null;
     const createdAt = Date.now();
     const id = `camera-sound-${boardId}-${definition.id}-${frameId}`;
-    const sounds = (runtime.cameraSounds ?? []).filter(sound => sound.startedAtEpochMs > createdAt - 10000);
+    const sounds = (runtime.cameraSounds ?? []).filter(sound => isCameraSoundRetained(sound, createdAt));
     if (sounds.some(sound => sound.id === id) || (track && cameraTrackAnnouncements.has(trackSoundKey))) return null;
     if (track) cameraTrackAnnouncements.add(trackSoundKey);
+    const soundDurationMs = Number.isFinite(definition.manualDurationMs) && definition.manualDurationMs > 0
+      ? definition.manualDurationMs : undefined;
     return { runtime: { ...runtime, cameraSounds: [...sounds.slice(-7), {
       id, boardId, soundAssetRef: definition.soundAssetRef, soundLoop: false, startedAtEpochMs: createdAt,
+      ...(soundDurationMs !== undefined && { durationMs: soundDurationMs }),
     }] } };
   }
   const animations = runtime.runningAnimations ?? [];
