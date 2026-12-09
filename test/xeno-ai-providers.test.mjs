@@ -211,7 +211,7 @@ test("First-entry API key verification rejects bad keys, persists fingerprint on
     // Malformed key rejected immediately
     await assert.rejects(
       () => providers.verifyProvider("anthropic-api", { apiKeyOverride: "bad key" }),
-      /Ungültiges API-Key-Format/,
+      /Invalid API key format/,
     );
 
     // 401 invalid key rejected by live check
@@ -296,9 +296,11 @@ test("Subscription CLI setup auto-installs missing CLI, starts login with URL/co
       disableCliAutoDetect: false,
     });
 
-    // Requesting codex-cli when NOT installed automatically starts installation!
+    // Requesting codex-cli when NOT installed automatically starts installation with live progress!
     const step1 = await providers.startSubscriptionSetup("codex-cli");
     assert.equal(step1.phase, "installing");
+    assert.ok(step1.progress >= 10 && step1.progress <= 92);
+    assert.ok(typeof step1.stage === "string" && step1.stage.length > 0);
     assert.equal(spawnedCalls.length, 1);
     assert.ok(spawnedCalls[0].args.includes("@openai/codex"));
 
@@ -314,6 +316,29 @@ test("Subscription CLI setup auto-installs missing CLI, starts login with URL/co
     const step3 = await providers.getSetupStatus("codex-cli");
     assert.equal(step3.phase, "authenticated");
     assert.equal(step3.authenticated, true);
+
+    // Defensive check: if installer exits 0 but binary still cannot be found, NEVER infinite-loop!
+    let installCount = 0;
+    const missingProviders = createXenoAiProviders({
+      credentialsStore: store,
+      resolveBinaryFn: async () => null,
+      disableCliAutoDetect: false,
+      spawnFn: () => {
+        installCount++;
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = () => {};
+        setTimeout(() => proc.emit("close", 0), 15);
+        return proc;
+      },
+    });
+    const rec = missingProviders.installCli("antigravity-cli", { autoStartLogin: true });
+    await rec.promise;
+    assert.equal(installCount, 1);
+    const failedSt = await missingProviders.getSetupStatus("antigravity-cli");
+    assert.equal(failedSt.phase, "failed");
+    assert.ok(/not found/i.test(failedSt.error));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

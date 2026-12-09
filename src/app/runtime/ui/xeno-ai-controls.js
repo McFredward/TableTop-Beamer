@@ -52,6 +52,9 @@ if (!isFinalOutput) {
   const dashScanBox = document.getElementById("xeno-ai-card-scan-box");
   const dashDebugPre = document.getElementById("xeno-ai-debug-output");
   const dashDebugDetails = document.getElementById("xeno-ai-debug-details");
+  const aiSettingsPage = document.getElementById("ai-settings-page");
+  const aiPageBackBtn = document.getElementById("ai-page-back");
+  const aiPageTopbarStatus = document.getElementById("ai-page-topbar-status");
   const settingsHost = document.getElementById("xeno-ai-settings-host");
   const setupBanner = document.getElementById("xeno-ai-setup-banner");
   const setupDialog = document.getElementById("xeno-ai-setup-dialog");
@@ -68,6 +71,8 @@ if (!isFinalOutput) {
   let verifyFeedback = null; // { providerId, tone: "ok"|"checking"|"error", message }
   let pendingActivation = false;
   let pendingActivationBoardId = null;
+  let aiPageOpen = false;
+  let returnToDashboardOnClose = false;
   let draftApiKeyByProvider = Object.create(null);
   let wizard = {
     step: 1, // 1 = choose provider, 2 = connect/install/login/verify, 3 = ready summary
@@ -84,6 +89,7 @@ if (!isFinalOutput) {
   let cachedSurfaceBoardId = null;
 
   function isDashboardViewActive() {
+    if (aiPageOpen) return false;
     const cp = document.getElementById("control-panel");
     const activeView = cp?.dataset?.activeView;
     if (activeView && activeView !== "dashboard") return false;
@@ -96,6 +102,72 @@ if (!isFinalOutput) {
     if (wizard.pollTimer) {
       clearInterval(wizard.pollTimer);
       wizard.pollTimer = null;
+    }
+  }
+
+  function openAiPage({ fromDashboard = false, startStep = null } = {}) {
+    aiPageOpen = true;
+    if (fromDashboard) returnToDashboardOnClose = true;
+    if (startStep !== null) {
+      stopWizardPolling();
+      wizard.step = startStep;
+      wizard.userChoseStep = true;
+      wizard.setupState = null;
+      verifyFeedback = null;
+    }
+    if (aiSettingsPage) aiSettingsPage.hidden = false;
+    document.body.setAttribute("data-ai-settings-open", "true");
+    syncInteractiveHudOverlay();
+    renderSetupBanner();
+    renderTopbarStatus();
+    void refreshProviderData();
+  }
+
+  function closeAiPage({ skipReturn = false } = {}) {
+    if (!aiPageOpen && !document.body.hasAttribute("data-ai-settings-open")) return;
+    aiPageOpen = false;
+    stopWizardPolling();
+    if (aiSettingsPage) aiSettingsPage.hidden = true;
+    document.body.removeAttribute("data-ai-settings-open");
+    if (!skipReturn) {
+      if (returnToDashboardOnClose) {
+        returnToDashboardOnClose = false;
+        document.getElementById("open-dashboard-view")?.click();
+      } else {
+        document.getElementById("settings-subtab-board")?.click();
+      }
+    } else {
+      returnToDashboardOnClose = false;
+    }
+    syncInteractiveHudOverlay();
+  }
+
+  window.TT_BEAMER_AI_SETTINGS_VIEW = {
+    isOpen: () => aiPageOpen,
+    open: (opts) => openAiPage(opts),
+    close: (opts) => closeAiPage(opts),
+  };
+
+  function renderTopbarStatus() {
+    if (!aiPageTopbarStatus) return;
+    aiPageTopbarStatus.replaceChildren();
+    const ready = Boolean(providerData?.readiness?.ready);
+    const activeId = providerData?.activeProvider;
+    const item = providerData?.summary?.catalog?.find(c => c.id === activeId);
+    const pill = document.createElement("span");
+    pill.className = `ai-topbar-pill ${ready ? "is-ok" : "is-idle"}`;
+    pill.textContent = ready
+      ? `Connected · ${item?.label || activeId}`
+      : "Not configured";
+    aiPageTopbarStatus.append(pill);
+
+    if (ready && latestSnapshot?.supported && (!latestSnapshot.enabled || pendingActivation)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "rd-btn rd-btn-primary ai-topbar-activate";
+      btn.textContent = "Activate & Dashboard";
+      btn.addEventListener("click", returnToDashboardAndActivate);
+      aiPageTopbarStatus.append(btn);
     }
   }
 
@@ -118,6 +190,7 @@ if (!isFinalOutput) {
     if (fromActivation) {
       pendingActivation = true;
       pendingActivationBoardId = boardId || latestSnapshot?.match?.boardId || null;
+      returnToDashboardOnClose = true;
     }
     stopWizardPolling();
     wizard.step = startStep;
@@ -128,8 +201,7 @@ if (!isFinalOutput) {
     const aiSubtabBtn = document.getElementById("settings-subtab-ai");
     openSettingsBtn?.click();
     aiSubtabBtn?.click();
-    renderSetupBanner();
-    void refreshProviderData();
+    if (!aiPageOpen) openAiPage({ fromDashboard: fromActivation, startStep });
   }
 
   function returnToDashboardAndActivate() {
@@ -137,6 +209,7 @@ if (!isFinalOutput) {
     const targetBoard = pendingActivationBoardId;
     pendingActivation = false;
     pendingActivationBoardId = null;
+    returnToDashboardOnClose = false;
     renderSetupBanner();
     void runAction(async () => {
       const snap = await apiJson("/api/xeno-ai/enable", {
@@ -144,6 +217,7 @@ if (!isFinalOutput) {
         enabled: true,
       });
       xenoHud.applySnapshot(snap);
+      closeAiPage({ skipReturn: true });
       document.getElementById("open-dashboard-view")?.click();
     });
   }
@@ -164,19 +238,19 @@ if (!isFinalOutput) {
     if (ready) {
       const activeId = providerData?.activeProvider;
       const st = providerData?.statuses?.[activeId];
-      msg.textContent = `✓ KI-Zugang bereit (${st?.accountLabel || activeId}).`;
+      msg.textContent = `AI access is ready (${st?.accountLabel || activeId}).`;
       const row = document.createElement("div");
       row.className = "xeno-auth-row";
       const activateBtn = document.createElement("button");
       activateBtn.type = "button";
       activateBtn.className = "rd-btn rd-btn-primary";
       activateBtn.dataset.xenoSetupActivate = "1";
-      activateBtn.textContent = "AI Xeno Player aktivieren & zum Dashboard";
+      activateBtn.textContent = "Activate AI Xeno Player & Open Dashboard";
       activateBtn.addEventListener("click", returnToDashboardAndActivate);
       row.append(activateBtn);
       setupBanner.append(msg, row);
     } else {
-      msg.textContent = "Wähle unten deinen bevorzugten KI-Anbieter — nach erfolgreicher Verbindung kannst du den AI Xeno Player mit einem Klick starten.";
+      msg.textContent = "Choose your preferred AI provider below — once connected and verified, you can enable the AI Xeno Player in one click.";
       setupBanner.append(msg);
     }
   }
@@ -524,7 +598,7 @@ if (!isFinalOutput) {
     });
   }
 
-  // ── 3. Guided 3-Step AI Setup Wizard (Settings -> AI Tab) ──
+  // ── 3. Guided 3-Step AI Setup Wizard (Full-Page AI Workspace) ──
 
   async function refreshProviderData() {
     try {
@@ -541,6 +615,7 @@ if (!isFinalOutput) {
       providerData = { remoteBlocked: true, error: err.message };
     }
     renderSetupBanner();
+    renderTopbarStatus();
     renderSettingsPanel();
   }
 
@@ -551,7 +626,7 @@ if (!isFinalOutput) {
     verifyFeedback = {
       providerId,
       tone: "checking",
-      message: "⟳ Prüfe Verbindung & Modellzugriff…",
+      message: "Verifying connection & model access…",
     };
     renderSettingsPanel();
     try {
@@ -561,7 +636,7 @@ if (!isFinalOutput) {
       verifyFeedback = {
         providerId,
         tone: "ok",
-        message: `✓ Verbindung erfolgreich geprüft (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
+        message: `Connection verified (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
       };
       if (advanceToStep3) {
         stopWizardPolling();
@@ -575,13 +650,14 @@ if (!isFinalOutput) {
       verifyFeedback = {
         providerId,
         tone: "error",
-        message: `✕ Prüfung fehlgeschlagen: ${err.message}`,
+        message: `Verification failed: ${err.message}`,
       };
       return false;
     } finally {
       verifyBusy = false;
       wizard.autoVerifying = false;
       renderSetupBanner();
+      renderTopbarStatus();
       renderSettingsPanel();
     }
   }
@@ -599,6 +675,7 @@ if (!isFinalOutput) {
           wizard.providerId = providerId;
           wizard.step = 3;
           renderSetupBanner();
+          renderTopbarStatus();
           renderSettingsPanel();
         } else if (st.phase === "authenticated") {
           stopWizardPolling();
@@ -610,7 +687,7 @@ if (!isFinalOutput) {
           renderSettingsPanel();
         }
       } catch {}
-    }, 1600);
+    }, 1200);
   }
 
   async function beginSubscriptionWizard(providerId) {
@@ -622,7 +699,9 @@ if (!isFinalOutput) {
     wizard.setupState = {
       providerId,
       phase: "starting",
-      message: "Bereite automatische Einrichtung vor…",
+      progress: 8,
+      stage: "Checking installation status…",
+      message: "Preparing automatic setup…",
     };
     renderSetupBanner();
     renderSettingsPanel();
@@ -635,6 +714,7 @@ if (!isFinalOutput) {
           await refreshProviderData();
           wizard.step = 3;
           renderSetupBanner();
+          renderTopbarStatus();
           renderSettingsPanel();
         } else {
           await verifyProviderNow(providerId, { activate: true, advanceToStep3: true });
@@ -655,13 +735,25 @@ if (!isFinalOutput) {
     }
   }
 
+  async function cancelActiveSetup(providerId) {
+    stopWizardPolling();
+    try {
+      await apiJson("/api/xeno-ai/providers/cancel-setup", { providerId });
+    } catch {}
+    wizard.step = 1;
+    wizard.setupState = null;
+    verifyFeedback = null;
+    renderSetupBanner();
+    renderSettingsPanel();
+  }
+
   function renderWizardStepper() {
     const nav = document.createElement("ol");
     nav.className = "xeno-wizard-steps";
     const steps = [
-      [1, "1. Anbieter"],
-      [2, "2. Verbinden"],
-      [3, "3. Bereit"],
+      [1, "1. Choose Provider"],
+      [2, "2. Connect"],
+      [3, "3. Ready"],
     ];
     for (const [num, label] of steps) {
       const li = document.createElement("li");
@@ -719,14 +811,14 @@ if (!isFinalOutput) {
         badge.className = "xeno-provider-badge";
         if (st?.verified) {
           badge.classList.add("is-ok");
-          badge.textContent = "✓ Bereit";
+          badge.textContent = "✓ Ready";
         } else if (st?.authenticated) {
           badge.classList.add("is-ready");
-          badge.textContent = "Angemeldet";
+          badge.textContent = "Signed In";
         } else if (item.kind === "subscription") {
-          badge.textContent = st?.installed ? "Anmelden" : "Auto-Setup";
+          badge.textContent = st?.installed ? "Sign In" : "Auto-Setup";
         } else {
-          badge.textContent = "API-Key";
+          badge.textContent = "API Key";
         }
         top.append(name, badge);
 
@@ -762,13 +854,13 @@ if (!isFinalOutput) {
     };
 
     makeGroup(
-      "Mit bestehendem KI-Abo",
-      "Keine separaten API-Kosten — TT-Beamer installiert fehlende Module und startet die Anmeldung automatisch.",
+      "Use an Existing AI Subscription",
+      "No separate API billing — TT-Beamer installs missing modules and launches browser sign-in automatically.",
       catalog.filter(c => c.kind === "subscription"),
     );
     makeGroup(
-      "Mit eigenem API-Key",
-      "Direkter Zugriff per Key (Anthropic, OpenAI oder Google Gemini) mit sofortiger Funktionsprüfung.",
+      "Use Your Own API Key",
+      "Direct API key access (Anthropic, OpenAI, or Google Gemini) with automatic live verification.",
       catalog.filter(c => c.kind === "api-key"),
     );
   }
@@ -790,10 +882,14 @@ if (!isFinalOutput) {
     header.className = "xeno-wizard-card-header";
     const backBtn = document.createElement("button");
     backBtn.type = "button";
-    backBtn.className = "rd-btn rd-btn-ghost";
+    backBtn.className = "rd-btn rd-btn-ghost xeno-wizard-back-btn";
     backBtn.disabled = verifyBusy;
-    backBtn.textContent = "← Zurück";
+    backBtn.textContent = "← Providers";
     backBtn.addEventListener("click", () => {
+      if (wizard.setupState?.phase === "installing") {
+        void cancelActiveSetup(providerId);
+        return;
+      }
       stopWizardPolling();
       wizard.step = 1;
       wizard.setupState = null;
@@ -802,7 +898,7 @@ if (!isFinalOutput) {
       renderSettingsPanel();
     });
     const title = document.createElement("strong");
-    title.textContent = `${item.label} verbinden`;
+    title.textContent = `Connect ${item.label}`;
     header.append(backBtn, title);
     card.append(header);
 
@@ -820,13 +916,13 @@ if (!isFinalOutput) {
         hintRow.className = "xeno-wizard-helper-row";
         const hintText = document.createElement("span");
         hintText.className = "settings-hint";
-        hintText.textContent = "Noch keinen API-Key? Erstelle ihn direkt beim Anbieter:";
+        hintText.textContent = "Need an API key? Create one directly with your provider:";
         const link = document.createElement("a");
         link.href = item.consoleUrl;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        link.className = "rd-btn rd-btn-ghost";
-        link.textContent = `${item.label}-Keys öffnen ↗`;
+        link.className = "rd-btn rd-btn-ghost xeno-inline-btn";
+        link.textContent = `Open ${item.label} Keys ↗`;
         hintRow.append(hintText, link);
         card.append(hintRow);
       }
@@ -839,8 +935,8 @@ if (!isFinalOutput) {
       keyInput.value = draftApiKeyByProvider[providerId] ?? "";
       keyInput.disabled = verifyBusy;
       keyInput.placeholder = st?.authenticated
-        ? `Bereits gespeichert (${st.accountLabel}) — neuen Key eingeben zum Ersetzen`
-        : "API-Key hier einfügen (wird automatisch geprüft)";
+        ? `Saved (${st.accountLabel}) — enter a new key to replace`
+        : "Paste API key here (verified automatically)";
       keyInput.addEventListener("input", () => {
         draftApiKeyByProvider[providerId] = keyInput.value;
       });
@@ -852,7 +948,7 @@ if (!isFinalOutput) {
         verifyFeedback = {
           providerId,
           tone: "checking",
-          message: "⟳ Prüfe API-Key & Modellzugriff…",
+          message: "Verifying API key & model access…",
         };
         renderSettingsPanel();
         try {
@@ -868,7 +964,7 @@ if (!isFinalOutput) {
           verifyFeedback = {
             providerId,
             tone: "ok",
-            message: `✓ API-Key gültig & verbunden (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
+            message: `API key verified & connected (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
           };
           wizard.providerId = providerId;
           wizard.step = 3;
@@ -877,11 +973,12 @@ if (!isFinalOutput) {
           verifyFeedback = {
             providerId,
             tone: "error",
-            message: `✕ Ungültiger API-Key / Prüfung fehlgeschlagen: ${err.message}`,
+            message: `Invalid API key / check failed: ${err.message}`,
           };
         } finally {
           verifyBusy = false;
           renderSetupBanner();
+          renderTopbarStatus();
           renderSettingsPanel();
           if (verifyFeedback?.tone === "error") {
             settingsHost?.querySelector("input[type='password']")?.focus?.();
@@ -898,10 +995,10 @@ if (!isFinalOutput) {
 
       const saveBtn = document.createElement("button");
       saveBtn.type = "button";
-      saveBtn.className = "rd-btn rd-btn-primary";
+      saveBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
       saveBtn.dataset.xenoAuthPrimary = "1";
       saveBtn.disabled = verifyBusy;
-      saveBtn.textContent = verifyBusy ? "Prüfe…" : "Prüfen & Verbinden";
+      saveBtn.textContent = verifyBusy ? "Verifying…" : "Verify & Connect";
       saveBtn.addEventListener("click", () => void saveAndVerify());
 
       authRow.append(keyInput, saveBtn);
@@ -912,30 +1009,61 @@ if (!isFinalOutput) {
         existingRow.className = "xeno-auth-row";
         const useExistingBtn = document.createElement("button");
         useExistingBtn.type = "button";
-        useExistingBtn.className = "rd-btn rd-btn-ghost";
+        useExistingBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
         useExistingBtn.disabled = verifyBusy;
-        useExistingBtn.textContent = "Gespeicherten Key prüfen & verwenden";
+        useExistingBtn.textContent = "Verify & Use Saved Key";
         useExistingBtn.addEventListener("click", () => void verifyProviderNow(providerId, { activate: true, advanceToStep3: true }));
         existingRow.append(useExistingBtn);
         card.append(existingRow);
       }
     } else {
-      // Subscription Wizard Step 2: Fully automated install -> login -> auto-verify
+      // Subscription Wizard Step 2: Automated install with live progress -> sign-in -> auto-verify
       const s = wizard.setupState || {};
       const progress = document.createElement("div");
       progress.className = "xeno-wizard-progress";
 
       if (s.phase === "starting" || s.phase === "installing") {
-        const msg = document.createElement("p");
-        msg.className = "xeno-verify-status is-checking";
-        msg.textContent = s.phase === "installing"
-          ? `⟳ Installiere ${item.label} automatisch im Hintergrund… Bitte kurz warten.`
-          : `⟳ Prüfe ${item.label}…`;
-        progress.append(msg);
+        const pct = Number.isFinite(s.progress) ? Math.max(5, Math.min(100, s.progress)) : 12;
+        const elapsed = Number.isFinite(s.elapsedSec) ? ` (${s.elapsedSec}s)` : "";
+        const box = document.createElement("div");
+        box.className = "xeno-verify-status is-checking";
+
+        const head = document.createElement("div");
+        head.className = "xeno-install-progress-head";
+        const stageSpan = document.createElement("span");
+        stageSpan.textContent = `${s.stage || `Installing ${item.label}…`}${elapsed}`;
+        const pctSpan = document.createElement("strong");
+        pctSpan.textContent = `${pct}%`;
+        head.append(stageSpan, pctSpan);
+
+        const bar = document.createElement("progress");
+        bar.className = "xeno-install-progress-bar";
+        bar.max = 100;
+        bar.value = pct;
+
+        box.append(head, bar);
+        if (s.lastLogLine) {
+          const logLine = document.createElement("div");
+          logLine.className = "xeno-install-log-line";
+          logLine.textContent = s.lastLogLine;
+          box.append(logLine);
+        }
+        progress.append(box);
+
+        const cancelRow = document.createElement("div");
+        cancelRow.className = "xeno-auth-row";
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
+        cancelBtn.textContent = "Cancel Installation";
+        cancelBtn.addEventListener("click", () => void cancelActiveSetup(providerId));
+        cancelRow.append(cancelBtn);
+        progress.append(cancelRow);
       } else if (s.phase === "awaiting_login") {
+        const elapsed = Number.isFinite(s.elapsedSec) && s.elapsedSec > 0 ? ` (${s.elapsedSec}s)` : "";
         const msg = document.createElement("p");
         msg.className = "xeno-verify-status is-checking";
-        msg.textContent = s.message || `Anmeldung bei ${item.label} gestartet — TT-Beamer erkennt den Abschluss automatisch.`;
+        msg.textContent = `${s.message || `Waiting for ${item.label} sign-in to finish…`}${elapsed}`;
         progress.append(msg);
 
         if (s.code) {
@@ -943,16 +1071,16 @@ if (!isFinalOutput) {
           codeBox.className = "xeno-device-code-box";
           const codeLabel = document.createElement("span");
           codeLabel.className = "settings-hint";
-          codeLabel.textContent = "Einmal-Code:";
+          codeLabel.textContent = "One-time code:";
           const codeVal = document.createElement("code");
           codeVal.textContent = s.code;
           const copyBtn = document.createElement("button");
           copyBtn.type = "button";
-          copyBtn.className = "rd-btn rd-btn-ghost";
-          copyBtn.textContent = "Kopieren";
+          copyBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
+          copyBtn.textContent = "Copy Code";
           copyBtn.addEventListener("click", () => {
             void navigator.clipboard?.writeText?.(s.code).catch(() => {});
-            copyBtn.textContent = "✓ Kopiert";
+            copyBtn.textContent = "✓ Copied";
           });
           codeBox.append(codeLabel, codeVal, copyBtn);
           progress.append(codeBox);
@@ -965,15 +1093,15 @@ if (!isFinalOutput) {
           openLink.href = s.url;
           openLink.target = "_blank";
           openLink.rel = "noopener noreferrer";
-          openLink.className = "rd-btn rd-btn-primary";
+          openLink.className = "rd-btn rd-btn-primary xeno-inline-btn";
           openLink.dataset.xenoAuthPrimary = "1";
-          openLink.textContent = `Bei ${item.label} anmelden ↗`;
+          openLink.textContent = `Sign In to ${item.label} ↗`;
           btnRow.append(openLink);
         }
         const retryLoginBtn = document.createElement("button");
         retryLoginBtn.type = "button";
-        retryLoginBtn.className = "rd-btn rd-btn-ghost";
-        retryLoginBtn.textContent = "Anmeldung neu starten";
+        retryLoginBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
+        retryLoginBtn.textContent = "Restart Sign-In";
         retryLoginBtn.addEventListener("click", () => void beginSubscriptionWizard(providerId));
         btnRow.append(retryLoginBtn);
         progress.append(btnRow);
@@ -983,11 +1111,11 @@ if (!isFinalOutput) {
           codeInputRow.className = "xeno-auth-row";
           const codeInput = document.createElement("input");
           codeInput.type = "text";
-          codeInput.placeholder = "Bestätigungscode aus dem Browser hier einfügen";
+          codeInput.placeholder = "Paste the authorization code from your browser";
           const sendBtn = document.createElement("button");
           sendBtn.type = "button";
-          sendBtn.className = "rd-btn rd-btn-primary";
-          sendBtn.textContent = "Code bestätigen";
+          sendBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
+          sendBtn.textContent = "Submit Code";
           sendBtn.addEventListener("click", async () => {
             if (!codeInput.value.trim()) return;
             sendBtn.disabled = true;
@@ -999,7 +1127,7 @@ if (!isFinalOutput) {
               wizard.setupState = res;
               renderSettingsPanel();
             } catch (err) {
-              verifyFeedback = { providerId, tone: "error", message: `✕ ${err.message}` };
+              verifyFeedback = { providerId, tone: "error", message: `Code submission failed: ${err.message}` };
               renderSettingsPanel();
             }
           });
@@ -1009,22 +1137,22 @@ if (!isFinalOutput) {
       } else if (s.phase === "failed") {
         const errP = document.createElement("p");
         errP.className = "xeno-verify-status is-error";
-        errP.textContent = `✕ Einrichtung fehlgeschlagen: ${s.error || "Unbekannter Fehler"}`;
+        errP.textContent = `Setup failed: ${s.error || "Unknown error"}`;
         const retryRow = document.createElement("div");
         retryRow.className = "xeno-auth-row";
         const retryBtn = document.createElement("button");
         retryBtn.type = "button";
-        retryBtn.className = "rd-btn rd-btn-primary";
-        retryBtn.textContent = "Erneut versuchen";
+        retryBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
+        retryBtn.textContent = "Retry Setup";
         retryBtn.addEventListener("click", () => void beginSubscriptionWizard(providerId));
         retryRow.append(retryBtn);
         progress.append(errP, retryRow);
       } else if (!verifyBusy && !fb) {
         const startBtn = document.createElement("button");
         startBtn.type = "button";
-        startBtn.className = "rd-btn rd-btn-primary";
+        startBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
         startBtn.dataset.xenoAuthPrimary = "1";
-        startBtn.textContent = `${item.label} automatisch einrichten & anmelden`;
+        startBtn.textContent = `Install & Sign In to ${item.label}`;
         startBtn.addEventListener("click", () => void beginSubscriptionWizard(providerId));
         progress.append(startBtn);
       }
@@ -1034,9 +1162,9 @@ if (!isFinalOutput) {
         retryRow.className = "xeno-auth-row";
         const retryVerifyBtn = document.createElement("button");
         retryVerifyBtn.type = "button";
-        retryVerifyBtn.className = "rd-btn rd-btn-primary";
+        retryVerifyBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
         retryVerifyBtn.disabled = verifyBusy;
-        retryVerifyBtn.textContent = "Prüfung wiederholen";
+        retryVerifyBtn.textContent = "Retry Verification";
         retryVerifyBtn.addEventListener("click", () => void verifyProviderNow(providerId, { activate: true, advanceToStep3: true }));
         retryRow.append(retryVerifyBtn);
         progress.append(retryRow);
@@ -1064,27 +1192,28 @@ if (!isFinalOutput) {
     } else if (activeStatus?.verified) {
       statusP.className = "xeno-verify-status is-ok";
       const ms = activeStatus.verification?.elapsedMs ? ` · ${activeStatus.verification.elapsedMs} ms` : "";
-      statusP.textContent = `✓ ${item?.label || activeId} verbunden & geprüft (${activeStatus.accountLabel || providerData.activeModel}${ms})`;
+      statusP.textContent = `✓ ${item?.label || activeId} connected & verified (${activeStatus.accountLabel || providerData.activeModel}${ms})`;
     } else {
       statusP.className = "xeno-verify-status is-ok";
-      statusP.textContent = `● ${item?.label || activeId} verbunden (${activeStatus?.accountLabel || activeStatus?.detail || ""})`;
+      statusP.textContent = `✓ ${item?.label || activeId} connected (${activeStatus?.accountLabel || activeStatus?.detail || ""})`;
     }
     card.append(statusP);
 
-    // Primary CTA to activate AI Xeno Player & jump back to Dashboard
     if (latestSnapshot?.supported && (!latestSnapshot.enabled || pendingActivation)) {
       const ctaBtn = document.createElement("button");
       ctaBtn.type = "button";
       ctaBtn.className = "rd-btn rd-btn-primary xeno-wizard-activate-btn";
       ctaBtn.dataset.xenoSetupActivate = "1";
-      ctaBtn.textContent = "AI Xeno Player aktivieren & zum Dashboard";
+      ctaBtn.textContent = "Activate AI Xeno Player & Open Dashboard";
       ctaBtn.addEventListener("click", returnToDashboardAndActivate);
       card.append(ctaBtn);
     }
 
-    // Model & Effort selectors
+    const fieldsGrid = document.createElement("div");
+    fieldsGrid.className = "xeno-wizard-fields-grid";
+
     const modelLabel = document.createElement("label");
-    modelLabel.textContent = "Modell";
+    modelLabel.textContent = "Model";
     const modelSelect = document.createElement("select");
     const models = activeStatus?.models ?? [];
     const curModel = providerData.activeModel;
@@ -1092,13 +1221,13 @@ if (!isFinalOutput) {
     for (const m of models) modelSelect.add(new Option(m, m, false, m === curModel));
     modelSelect.addEventListener("change", async () => {
       providerData = await apiJson("/api/xeno-ai/providers/settings", { model: modelSelect.value });
+      renderTopbarStatus();
       renderSettingsPanel();
     });
     modelLabel.append(modelSelect);
-    card.append(modelLabel);
 
     const effortLabel = document.createElement("label");
-    effortLabel.textContent = "Denktiefe (Reasoning Effort)";
+    effortLabel.textContent = "Reasoning Effort";
     const effortSelect = document.createElement("select");
     for (const e of ["low", "medium", "high"]) {
       effortSelect.add(new Option(e, e, false, e === providerData.effort));
@@ -1108,17 +1237,18 @@ if (!isFinalOutput) {
       renderSettingsPanel();
     });
     effortLabel.append(effortSelect);
-    card.append(effortLabel);
 
-    // Actions row: Change provider, Test connection, Sign out / Clear key
+    fieldsGrid.append(modelLabel, effortLabel);
+    card.append(fieldsGrid);
+
     const actionsRow = document.createElement("div");
     actionsRow.className = "xeno-auth-row";
 
     const changeBtn = document.createElement("button");
     changeBtn.type = "button";
-    changeBtn.className = "rd-btn rd-btn-ghost";
+    changeBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
     changeBtn.disabled = verifyBusy;
-    changeBtn.textContent = "Anbieter wechseln";
+    changeBtn.textContent = "Switch Provider";
     changeBtn.addEventListener("click", () => {
       stopWizardPolling();
       wizard.step = 1;
@@ -1131,16 +1261,16 @@ if (!isFinalOutput) {
 
     const testBtn = document.createElement("button");
     testBtn.type = "button";
-    testBtn.className = "rd-btn rd-btn-ghost";
+    testBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
     testBtn.disabled = verifyBusy;
-    testBtn.textContent = verifyBusy ? "Prüfe…" : "Verbindung prüfen";
+    testBtn.textContent = verifyBusy ? "Verifying…" : "Test Connection";
     testBtn.addEventListener("click", () => void verifyProviderNow(activeId, { activate: true, advanceToStep3: true }));
 
     const disconnectBtn = document.createElement("button");
     disconnectBtn.type = "button";
-    disconnectBtn.className = "rd-btn rd-btn-ghost";
+    disconnectBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
     disconnectBtn.disabled = verifyBusy;
-    disconnectBtn.textContent = activeStatus?.kind === "api-key" ? "Key entfernen" : "Abmelden";
+    disconnectBtn.textContent = activeStatus?.kind === "api-key" ? "Remove Key" : "Sign Out";
     disconnectBtn.addEventListener("click", async () => {
       verifyFeedback = null;
       if (activeStatus?.kind === "api-key") {
@@ -1152,6 +1282,7 @@ if (!isFinalOutput) {
       wizard.step = 1;
       wizard.userChoseStep = true;
       renderSetupBanner();
+      renderTopbarStatus();
       renderSettingsPanel();
     });
 
@@ -1164,13 +1295,18 @@ if (!isFinalOutput) {
     if (!settingsHost) return;
     settingsHost.replaceChildren();
 
-    const provBox = document.createElement("div");
-    provBox.className = "xeno-settings-group xeno-wizard";
+    const provBox = document.createElement("section");
+    provBox.className = "ai-page-panel xeno-wizard";
+
+    const provHeading = document.createElement("h2");
+    provHeading.className = "ai-page-panel-title";
+    provHeading.textContent = "AI Model Access";
+    provBox.append(provHeading);
 
     if (providerData?.remoteBlocked) {
       const p = document.createElement("p");
       p.className = "settings-hint";
-      p.textContent = "KI-Zugangsdaten und Abo-Anmeldungen können aus Sicherheitsgründen nur direkt am TT-Beamer-Host (localhost) eingerichtet werden.";
+      p.textContent = "For security, AI provider credentials and subscription sign-in can only be managed directly on the TT-Beamer host (localhost).";
       provBox.append(p);
     } else if (providerData?.statuses) {
       provBox.append(renderWizardStepper());
@@ -1180,17 +1316,22 @@ if (!isFinalOutput) {
     } else {
       const p = document.createElement("p");
       p.className = "settings-hint";
-      p.textContent = "Lade KI-Anbieterstatus…";
+      p.textContent = "Loading AI provider status…";
       provBox.append(p);
     }
     settingsHost.append(provBox);
 
-    // B) Board-specific Nemesis Rules & Vision Settings (when on classic Nemesis board)
+    // B) Board-specific Nemesis & Lockdown Rules & Vision Settings (side column on full page)
     const cfg = latestSnapshot?.config;
-    if (latestSnapshot?.supported && cfg) {
-      const rulesBox = document.createElement("div");
-      rulesBox.className = "xeno-settings-group";
+    const rulesBox = document.createElement("section");
+    rulesBox.className = "ai-page-panel ai-page-rules-panel";
 
+    const rulesHeading = document.createElement("h2");
+    rulesHeading.className = "ai-page-panel-title";
+    rulesHeading.textContent = "Nemesis & Lockdown Rules";
+    rulesBox.append(rulesHeading);
+
+    if (latestSnapshot?.supported && cfg) {
       const patchConfig = async patch => {
         const snap = await apiJson("/api/xeno-ai/config", {
           boardId: latestSnapshot.match?.boardId,
@@ -1247,16 +1388,21 @@ if (!isFinalOutput) {
 
       const rebaseBtn = document.createElement("button");
       rebaseBtn.type = "button";
-      rebaseBtn.className = "rd-btn rd-btn-ghost";
+      rebaseBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
       rebaseBtn.textContent = "Re-calibrate Empty Trigger Pad";
       rebaseBtn.addEventListener("click", () => {
         detector.resetBaseline();
         if (dashStatus) dashStatus.textContent = "Trigger Pad baseline reset (ensure pad is empty).";
       });
       rulesBox.append(rebaseBtn);
-
-      settingsHost.append(rulesBox);
+    } else {
+      const note = document.createElement("p");
+      note.className = "settings-hint";
+      note.textContent = "Select a Nemesis (Board A/B) or Nemesis: Lockdown (Board A/B) board to customize Xeno Player game rules and camera highlights.";
+      rulesBox.append(note);
     }
+
+    settingsHost.append(rulesBox);
   }
 
   // ── 4. Camera Board Capture + Trigger Pad Auto-Observer Loop ──
@@ -1361,9 +1507,14 @@ if (!isFinalOutput) {
 
   // ── 5. Wire Event Listeners ──
 
+  aiPageBackBtn?.addEventListener("click", () => {
+    closeAiPage();
+  });
+
   setupDialogCloseBtn?.addEventListener("click", () => {
     pendingActivation = false;
     pendingActivationBoardId = null;
+    returnToDashboardOnClose = false;
     if (setupDialog?.open) setupDialog.close();
   });
 

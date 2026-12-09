@@ -977,13 +977,6 @@
            Each room/inside/outside animation editor block now has its
            own Sound dropdown so users can set sound per-definition. -->
 
-      <section id="xeno-ai-settings-section" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="ai" hidden>
-        <h2>AI Xeno Player — Einrichtung</h2>
-        <p class="settings-hint">Optionales KI-Modul für Nemesis &amp; Nemesis: Lockdown (Boards A &amp; B) mit normalen Intrudern. Wähle einfach dein bestehendes KI-Abo oder einen API-Key — TT-Beamer übernimmt Installation, Anmeldung und Prüfung automatisch.</p>
-        <div id="xeno-ai-setup-banner" class="xeno-ai-setup-banner" hidden></div>
-        <div id="xeno-ai-settings-host"></div>
-      </section>
-
       <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="system" hidden>
         <h2>Diagnostics</h2>
         <label class="inline-checkbox">
@@ -1241,21 +1234,49 @@
     </aside>
   </div>
 
+  <!-- Full-page AI & Xeno Player setup workspace (mirrors #animation-editor-page).
+       Sits outside .app-shell and overlays everything when body[data-ai-settings-open="true"]
+       (entry: Settings → AI subtab or Dashboard setup dialog; exit: Back button). -->
+  <div id="ai-settings-page" class="ai-settings-page" hidden>
+    <header class="ai-page-topbar">
+      <button id="ai-page-back" type="button" class="rd-btn rd-btn-ghost ai-page-back"
+        title="Close AI setup" aria-label="Close AI setup">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 12H5M12 5l-7 7 7 7" />
+        </svg>
+        <span>Back</span>
+      </button>
+      <div class="ai-page-topbar-title">
+        <p class="rd-eyebrow">Setup</p>
+        <h1 class="rd-h1">AI &amp; Xeno Player</h1>
+      </div>
+      <div id="ai-page-topbar-status" class="ai-page-topbar-status"></div>
+    </header>
+    <main class="ai-page-body">
+      <p class="ai-page-intro">
+        Optional AI module for <strong>Nemesis</strong> and <strong>Nemesis: Lockdown</strong> (Boards A &amp; B) when playing with normal Intruders. Pick an existing AI subscription or enter an API key — TT-Beamer handles installation, sign-in, and verification automatically.
+      </p>
+      <div id="xeno-ai-setup-banner" class="xeno-ai-setup-banner" hidden></div>
+      <div id="xeno-ai-settings-host" class="ai-page-grid"></div>
+    </main>
+  </div>
+
   <div id="toast-stack" class="toast-stack" aria-live="assertive" aria-atomic="false"></div>
 
   <dialog id="xeno-ai-setup-dialog" class="camera-preview xeno-ai-setup-dialog" aria-labelledby="xeno-ai-setup-dialog-title">
     <header class="camera-preview-header">
-      <h2 id="xeno-ai-setup-dialog-title">AI Xeno Player noch nicht eingerichtet</h2>
+      <h2 id="xeno-ai-setup-dialog-title">AI Xeno Player Not Set Up Yet</h2>
     </header>
     <p class="xeno-ai-setup-dialog-text">
-      Der <strong>AI Xeno Player</strong> steuert die Eindringlinge in Nemesis über ein KI-Modell, das deine Kamera auswertet und taktische Züge plant.
+      The <strong>AI Xeno Player</strong> controls the Intruders in Nemesis &amp; Lockdown using an AI model that reads your board camera and plans tactical moves.
     </p>
     <p class="xeno-ai-setup-dialog-sub">
-      Dafür benötigt TT-Beamer einmalig Zugang über dein bestehendes KI-Abo (Google Antigravity, Claude Code oder OpenAI Codex) oder einen eigenen API-Key. Der Einrichtungs-Assistent führt dich Schritt für Schritt durch.
+      To turn it on, TT-Beamer needs one-time access via your existing AI subscription (Google Antigravity, Claude Code, or OpenAI Codex) or your own API key. The setup wizard handles everything step by step.
     </p>
     <div class="app-update-actions">
-      <button id="xeno-ai-setup-close" class="rd-btn rd-btn-ghost" type="button">Schließen</button>
-      <button id="xeno-ai-setup-goto" class="rd-btn rd-btn-primary" type="button">Zu den AI-Einstellungen →</button>
+      <button id="xeno-ai-setup-close" class="rd-btn rd-btn-ghost" type="button">Close</button>
+      <button id="xeno-ai-setup-goto" class="rd-btn rd-btn-primary" type="button">Open AI Setup →</button>
     </div>
   </dialog>
 

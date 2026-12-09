@@ -80,7 +80,7 @@ export function createXenoAiRouteHandler({
               ok: false,
               needsSetup: true,
               readiness,
-              error: "Kein KI-API-Key oder angemeldeter Abo-Account hinterlegt. Bitte zuerst in Einstellungen → AI konfigurieren.",
+              error: "No AI API key or signed-in subscription account configured yet. Open Settings → AI to set one up.",
             });
             return true;
           }
@@ -333,6 +333,14 @@ export function createXenoAiRouteHandler({
         const providerId = searchParams.get("providerId") || credentialsStore.getActiveProvider();
         const status = await providers.getSetupStatus(providerId);
         sendJson(res, 200, status);
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/providers/cancel-setup" && req.method === "POST") {
+        if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
+        const result = providers.cancelSetup?.(body?.providerId) ?? { ok: true };
+        sendJson(res, 200, result);
         return true;
       }
 

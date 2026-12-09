@@ -29,7 +29,7 @@ export const PROVIDER_CATALOG = Object.freeze([
   {
     id: "antigravity-cli",
     label: "Google Antigravity",
-    shortDesc: "Gemini & Claude über dein Google Antigravity Abo",
+    shortDesc: "Use Gemini & Claude models with your Google Antigravity subscription",
     kind: "subscription",
     cliBinary: "agy",
     suggestedModels: ["gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-carbon-medium", "claude-sonnet-5-5-medium"],
@@ -37,7 +37,7 @@ export const PROVIDER_CATALOG = Object.freeze([
   {
     id: "claude-code-cli",
     label: "Claude Code",
-    shortDesc: "Claude über dein bestehendes Anthropic Claude-Abo",
+    shortDesc: "Use Claude models with your existing Anthropic Claude subscription",
     kind: "subscription",
     cliBinary: "claude",
     suggestedModels: ["sonnet", "opus", "haiku"],
@@ -45,7 +45,7 @@ export const PROVIDER_CATALOG = Object.freeze([
   {
     id: "codex-cli",
     label: "OpenAI Codex",
-    shortDesc: "GPT über dein ChatGPT Plus / Pro Abo",
+    shortDesc: "Use GPT models with your ChatGPT Plus or Pro subscription",
     kind: "subscription",
     cliBinary: "codex",
     suggestedModels: ["gpt-5.4", "gpt-5.3-codex", "o4-mini"],
@@ -53,7 +53,7 @@ export const PROVIDER_CATALOG = Object.freeze([
   {
     id: "anthropic-api",
     label: "Anthropic API",
-    shortDesc: "Direkter Claude API-Key (Pay-per-Use)",
+    shortDesc: "Direct Claude API key (pay-as-you-go)",
     kind: "api-key",
     envVar: "ANTHROPIC_API_KEY",
     consoleUrl: "https://console.anthropic.com/settings/keys",
@@ -62,7 +62,7 @@ export const PROVIDER_CATALOG = Object.freeze([
   {
     id: "openai-api",
     label: "OpenAI API",
-    shortDesc: "Direkter OpenAI API-Key (Pay-per-Use)",
+    shortDesc: "Direct OpenAI API key (pay-as-you-go)",
     kind: "api-key",
     envVar: "OPENAI_API_KEY",
     consoleUrl: "https://platform.openai.com/api-keys",
@@ -71,7 +71,7 @@ export const PROVIDER_CATALOG = Object.freeze([
   {
     id: "google-api",
     label: "Google Gemini API",
-    shortDesc: "Direkter Gemini API-Key über Google AI Studio",
+    shortDesc: "Direct Gemini API key via Google AI Studio",
     kind: "api-key",
     envVar: "GEMINI_API_KEY",
     consoleUrl: "https://aistudio.google.com/apikey",

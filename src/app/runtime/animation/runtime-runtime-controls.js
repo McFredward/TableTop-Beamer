@@ -170,7 +170,8 @@
 
   function setSettingsSubtab(nextSubtab, { persist = true } = {}) {
     const state = ctx.state;
-    if (nextSubtab === "animations" && state.settingsSubtab !== "animations") {
+    const fullPageSubtabs = new Set(["animations", "ai"]);
+    if (fullPageSubtabs.has(nextSubtab) && !fullPageSubtabs.has(state.settingsSubtab)) {
       state.settingsReturnSubtab = normalizeSettingsSubtab(state.settingsSubtab);
     }
     state.settingsSubtab = normalizeSettingsSubtab(nextSubtab);
@@ -179,19 +180,24 @@
     if (persist) {
       persistSettingsSubtab(state.settingsSubtab);
     }
-    // Animations subtab auto-opens the full-page editor
-    // (per the redesign — the three sidebar panels it replaces are
-    // queued for removal in W3b-5). Other subtabs close the editor.
+    // Animations subtab auto-opens the full-page editor. Other subtabs close it.
     const editor = window.TT_BEAMER_ANIMATION_EDITOR_VIEW;
     if (editor && state.uiView === "settings") {
       if (state.settingsSubtab === "animations") {
         if (!editor.isOpen()) editor.open();
       } else if (editor.isOpen()) {
-        // Already on a different subtab — close without re-navigating
-        // (the close() hook would push back to "board" otherwise).
         document.body.removeAttribute("data-animation-editor-open");
         const page = document.querySelector("#animation-editor-page");
         if (page) page.hidden = true;
+      }
+    }
+    // AI subtab auto-opens the dedicated full-page AI & Xeno Player workspace.
+    const aiView = window.TT_BEAMER_AI_SETTINGS_VIEW;
+    if (aiView && state.uiView === "settings") {
+      if (state.settingsSubtab === "ai") {
+        if (!aiView.isOpen()) aiView.open();
+      } else if (aiView.isOpen()) {
+        aiView.close({ skipReturn: true });
       }
     }
   }
@@ -204,12 +210,12 @@
     } catch {
       stored = "";
     }
-    // "animations" must never be the restored default.
-    // The full-page editor is a deliberate destination, not a landing
-    // screen; a stale "animations" preference used to leave the sidebar
-    // blank on reload (legacy panels removed, editor didn't auto-open).
-    if (stored === "animations") stored = "";
-    setSettingsSubtab(stored || (state.settingsSubtab !== "animations" ? state.settingsSubtab : "") || "board", { persist: false });
+    // Full-page destinations ("animations", "ai") must never be restored as a landing screen on reload.
+    if (stored === "animations" || stored === "ai") stored = "";
+    const currentFallback = (state.settingsSubtab !== "animations" && state.settingsSubtab !== "ai")
+      ? state.settingsSubtab
+      : "";
+    setSettingsSubtab(stored || currentFallback || "board", { persist: false });
   }
 
   // Phase 58 Wave 3.4: detect re-trigger of a frozen reversible-freeze

@@ -135,6 +135,9 @@
     if (nextView !== "settings") {
       state.panMode.spacePressed = false;
       ctx.endPanMode(null, { canceled: true });
+      if (!skipGuard && window.TT_BEAMER_AI_SETTINGS_VIEW?.isOpen?.()) {
+        window.TT_BEAMER_AI_SETTINGS_VIEW.close({ skipReturn: true });
+      }
     }
     // Entering Settings should default to "nothing selected" so the
     // selected-room highlight doesn't stick to whatever the user was

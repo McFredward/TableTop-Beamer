@@ -20,7 +20,10 @@ function extraCliBinDirs() {
   const nodeDir = path.dirname(process.execPath);
   if (process.platform === "win32") {
     return [
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "agy", "bin") : "",
       path.join(home, ".local", "bin"),
+      path.join(home, ".claude", "bin"),
+      path.join(home, ".claude", "local"),
       process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : "",
       process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Programs") : "",
       nodeDir,
@@ -89,7 +92,23 @@ export function buildOfficialInstallCommand(providerId, platform = process.platf
   if (providerId === "codex-cli") {
     return { bin: resolveNpmBinary(), args: ["install", "-g", "@openai/codex"] };
   }
-  throw new Error(`Provider "${providerId}" benötigt keine CLI-Installation.`);
+  throw new Error(`Provider "${providerId}" does not require CLI installation.`);
+}
+
+function estimateInstallProgress(record) {
+  if (!record) return { progress: 0, elapsedSec: 0, stage: "" };
+  const elapsedSec = Math.max(0, Math.floor(((record.finishedAt || Date.now()) - record.startedAt) / 1000));
+  if (record.status === "installed") return { progress: 100, elapsedSec, stage: "Installation complete" };
+  if (record.status === "failed") return { progress: record.progress || 0, elapsedSec, stage: "Installation failed" };
+  // Smooth live progression while the official download/installer process is running
+  const timeCurve = Math.round(12 + 74 * (1 - Math.exp(-elapsedSec / 22)));
+  const progress = Math.min(92, Math.max(record.progress || 10, timeCurve));
+  const stage = record.stage || (
+    elapsedSec < 4 ? "Starting official installer…"
+      : elapsedSec < 18 ? "Downloading CLI binary…"
+        : "Installing & configuring module…"
+  );
+  return { progress, elapsedSec, stage };
 }
 
 export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
@@ -286,6 +305,18 @@ export function createXenoAiProviders({
     }
   }
 
+  function stopInstallProcess(providerId) {
+    const existing = activeInstalls.get(providerId);
+    if (existing?.proc && !existing.proc.killed) {
+      try { existing.proc.kill("SIGTERM"); } catch {}
+      existing.proc = null;
+    }
+    if (existing?.status === "installing") {
+      existing.status = "cancelled";
+      existing.finishedAt = Date.now();
+    }
+  }
+
   async function findBinary(bin) {
     if (!bin || disableCliAutoDetect) return null;
     return resolveBinaryFn(bin, execFn);
@@ -309,7 +340,7 @@ export function createXenoAiProviders({
         models: entry?.suggestedModels ?? [],
         installState: installRec ? { status: installRec.status, message: installRec.message, error: installRec.error } : null,
         loginInProgress: login?.status === "pending",
-        detail: "Noch nicht eingerichtet — wird bei Auswahl automatisch installiert.",
+        detail: "Not installed yet — TT-Beamer installs it automatically on selection.",
       };
     }
 
@@ -325,8 +356,8 @@ export function createXenoAiProviders({
         installState: installRec ? { status: installRec.status, message: installRec.message, error: installRec.error } : null,
         loginInProgress: false,
         detail: installRec?.status === "installing"
-          ? `Wird gerade automatisch installiert (${entry?.label})…`
-          : "Noch nicht installiert — wird bei Auswahl automatisch eingerichtet.",
+          ? `Installing ${entry?.label} automatically…`
+          : "Not installed yet — TT-Beamer installs it automatically on selection.",
       };
     }
 
@@ -341,18 +372,18 @@ export function createXenoAiProviders({
           kind: "subscription",
           installed: true,
           authenticated: parsed.loggedIn === true,
-          accountLabel: parsed.email || parsed.authMethod || (parsed.loggedIn ? "Claude Abo" : null),
+          accountLabel: parsed.email || parsed.authMethod || (parsed.loggedIn ? "Claude Subscription" : null),
           models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
           loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
-          detail: parsed.loggedIn ? `Angemeldet (${parsed.email || parsed.authMethod})` : "Bereit zur Anmeldung mit deinem Claude-Abo.",
+          detail: parsed.loggedIn ? `Signed in (${parsed.email || parsed.authMethod})` : "Ready to sign in with your Claude subscription.",
         };
-      } catch (err) {
+      } catch {
         return {
           providerId, kind: "subscription", installed: true, authenticated: false,
           accountLabel: null, models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
-          detail: "Bereit zur Anmeldung mit deinem Claude-Abo.",
+          detail: "Ready to sign in with your Claude subscription.",
         };
       }
     }
@@ -371,7 +402,7 @@ export function createXenoAiProviders({
           models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
           loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
-          detail: loggedIn ? (text.split("\n")[0] || "Angemeldet") : "Bereit zur Anmeldung mit deinem ChatGPT/Codex-Abo.",
+          detail: loggedIn ? (text.split("\n")[0] || "Signed in") : "Ready to sign in with your ChatGPT / Codex subscription.",
         };
       } catch {
         return {
@@ -379,7 +410,7 @@ export function createXenoAiProviders({
           accountLabel: null, models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
           loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
-          detail: "Bereit zur Anmeldung mit deinem ChatGPT/Codex-Abo.",
+          detail: "Ready to sign in with your ChatGPT / Codex subscription.",
         };
       }
     }
@@ -404,11 +435,11 @@ export function createXenoAiProviders({
           kind: "subscription",
           installed: true,
           authenticated: authed,
-          accountLabel: authed ? "Google Antigravity Abo" : null,
+          accountLabel: authed ? "Google Antigravity Subscription" : null,
           models,
           loginInProgress: login?.status === "pending",
           loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
-          detail: authed ? (lines.slice(0, 2).join(" · ") || "Angemeldet") : "Bereit zur Anmeldung mit deinem Google Antigravity Account.",
+          detail: authed ? (lines.slice(0, 2).join(" · ") || "Signed in") : "Ready to sign in with your Google Antigravity account.",
         };
       } catch {
         return {
@@ -416,7 +447,7 @@ export function createXenoAiProviders({
           accountLabel: null, models: entry.suggestedModels,
           loginInProgress: login?.status === "pending",
           loginPrompt: login ? { url: login.url, code: login.code, needsCodeInput: login.needsCodeInput, status: login.status } : null,
-          detail: "Bereit zur Anmeldung mit deinem Google Antigravity Account.",
+          detail: "Ready to sign in with your Google Antigravity account.",
         };
       }
     }
@@ -490,7 +521,7 @@ export function createXenoAiProviders({
   function installCli(providerId, { autoStartLogin = false } = {}) {
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
     if (!entry || entry.kind !== "subscription") {
-      throw new Error(`Provider "${providerId}" unterstützt keine automatische CLI-Installation.`);
+      throw new Error(`Provider "${providerId}" does not support automatic CLI installation.`);
     }
     const existing = activeInstalls.get(providerId);
     if (existing?.status === "installing") {
@@ -500,9 +531,13 @@ export function createXenoAiProviders({
     const record = {
       providerId,
       status: "installing",
-      message: `Installiere ${entry.label} automatisch…`,
+      progress: 10,
+      stage: "Starting official installer…",
+      message: `Installing ${entry.label} automatically…`,
+      lastLogLine: "",
       output: "",
       error: null,
+      proc: null,
       startedAt: Date.now(),
       finishedAt: null,
       promise: null,
@@ -517,51 +552,103 @@ export function createXenoAiProviders({
           env: buildEnhancedEnv(),
           shell: process.platform === "win32" && cmd.bin.endsWith(".cmd"),
         });
+        record.proc = proc;
       } catch (spawnErr) {
         record.status = "failed";
         record.error = spawnErr.message || String(spawnErr);
-        record.message = `Installation von ${entry.label} fehlgeschlagen.`;
+        record.message = `Failed to install ${entry.label}.`;
         record.finishedAt = Date.now();
         resolve(record);
         return;
       }
 
       const appendOut = chunk => {
-        record.output = (record.output + chunk.toString("utf8")).slice(-6000);
+        const clean = chunk.toString("utf8").replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
+        record.output = (record.output + clean).slice(-6000);
+        const lines = clean.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        if (lines.length) {
+          record.lastLogLine = lines[lines.length - 1].slice(0, 140);
+        }
+        const lower = clean.toLowerCase();
+        if (/manifest|fetching|resolving|latest/.test(lower)) {
+          record.progress = Math.max(record.progress, 25);
+          record.stage = "Fetching release manifest…";
+        }
+        if (/download|receiving|tar|extract/.test(lower)) {
+          record.progress = Math.max(record.progress, 48);
+          record.stage = "Downloading CLI package…";
+        }
+        if (/verif|checksum|hash/.test(lower)) {
+          record.progress = Math.max(record.progress, 72);
+          record.stage = "Verifying package checksum…";
+        }
+        if (/setting up|install|added \d+ package|already installed/.test(lower)) {
+          record.progress = Math.max(record.progress, 88);
+          record.stage = "Finalizing installation…";
+        }
       };
       proc.stdout?.on("data", appendOut);
       proc.stderr?.on("data", appendOut);
 
       const timer = setTimeout(() => {
         try { proc.kill("SIGTERM"); } catch {}
-      }, 240_000);
+        if (record.status === "installing") {
+          record.status = "failed";
+          record.error = "Installer timed out after 3 minutes. Please check your internet connection and retry.";
+          record.message = `${entry.label} installation timed out.`;
+          record.finishedAt = Date.now();
+        }
+      }, 180_000);
 
       proc.on("error", err => {
         clearTimeout(timer);
+        record.proc = null;
+        if (record.status === "cancelled") { resolve(record); return; }
         record.status = "failed";
         record.error = err.message || String(err);
-        record.message = `Installation von ${entry.label} fehlgeschlagen.`;
+        record.message = `Failed to install ${entry.label}.`;
         record.finishedAt = Date.now();
         resolve(record);
       });
 
       proc.on("close", async code => {
         clearTimeout(timer);
-        record.finishedAt = Date.now();
-        if (code !== 0) {
-          record.status = "failed";
-          record.error = record.output.trim().split("\n").slice(-3).join(" · ") || `Exit-Code ${code}`;
-          record.message = `Installation von ${entry.label} fehlgeschlagen.`;
+        record.proc = null;
+        if (record.status === "cancelled" || record.status === "failed") {
           resolve(record);
           return;
         }
+        record.finishedAt = Date.now();
+        if (code !== 0) {
+          record.status = "failed";
+          record.error = record.output.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(" · ") || `Installer exited with code ${code}`;
+          record.message = `Failed to install ${entry.label}.`;
+          resolve(record);
+          return;
+        }
+
+        // Verify the binary is actually discoverable right now — NEVER loop recursively!
         invalidateReadinessCache();
+        const located = await findBinary(entry.cliBinary);
+        if (!located) {
+          record.status = "failed";
+          record.error = `Installer completed, but "${entry.cliBinary}" was not found in standard install directories. Please restart TT-Beamer or retry.`;
+          record.message = `${entry.label} executable not found after install.`;
+          resolve(record);
+          return;
+        }
+
         record.status = "installed";
-        record.message = `${entry.label} erfolgreich installiert.`;
+        record.progress = 100;
+        record.stage = "Installation complete";
+        record.message = `${entry.label} installed successfully.`;
         if (autoStartLogin) {
           try {
-            await startSubscriptionLogin(providerId);
-          } catch {}
+            await startSubscriptionLogin(providerId, { allowAutoInstall: false });
+          } catch (loginErr) {
+            record.status = "failed";
+            record.error = loginErr.message || String(loginErr);
+          }
         }
         resolve(record);
       });
@@ -570,19 +657,27 @@ export function createXenoAiProviders({
     return record;
   }
 
-  async function startSubscriptionLogin(providerId) {
+  async function startSubscriptionLogin(providerId, { allowAutoInstall = true } = {}) {
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
     if (!entry || entry.kind !== "subscription") {
-      throw new Error(`Provider "${providerId}" unterstützt keinen Abo-Login.`);
+      throw new Error(`Provider "${providerId}" does not support subscription sign-in.`);
     }
 
     const binPath = await findBinary(entry.cliBinary);
     if (!binPath) {
+      if (!allowAutoInstall) {
+        throw new Error(`${entry.label} executable ("${entry.cliBinary}") was not found.`);
+      }
       const rec = installCli(providerId, { autoStartLogin: true });
+      const prog = estimateInstallProgress(rec);
       return {
         providerId,
         phase: "installing",
         status: rec.status,
+        progress: prog.progress,
+        stage: prog.stage,
+        elapsedSec: prog.elapsedSec,
+        lastLogLine: rec.lastLogLine,
         message: rec.message,
       };
     }
@@ -594,21 +689,60 @@ export function createXenoAiProviders({
         providerId,
         phase: "authenticated",
         status: "authenticated",
-        message: `${entry.label} ist bereits angemeldet.`,
+        message: `${entry.label} is already signed in.`,
       };
     }
 
     stopLoginProcess(providerId);
 
+    // On Windows, Google Antigravity (`agy`) uses an interactive sign-in selector on first launch.
+    // Launching it in a desktop sign-in window opens the official Google OAuth browser flow cleanly.
+    if (providerId === "antigravity-cli" && process.platform === "win32") {
+      const proc = spawnFn("cmd.exe", ["/c", "start", "Google Antigravity Sign-In", binPath], {
+        stdio: "ignore",
+        env: buildEnhancedEnv(),
+      });
+      const record = {
+        status: "pending",
+        url: null,
+        code: null,
+        needsCodeInput: false,
+        output: "",
+        error: null,
+        startedAt: Date.now(),
+        proc: null,
+      };
+      activeLogins.set(providerId, record);
+      proc.on("error", err => {
+        record.status = "failed";
+        record.error = err.message || String(err);
+      });
+      return {
+        providerId,
+        phase: "awaiting_login",
+        status: "pending",
+        url: null,
+        code: null,
+        needsCodeInput: false,
+        message: "A Google Antigravity sign-in window opened on your desktop. Complete Google Sign-In in your browser — TT-Beamer detects completion automatically.",
+      };
+    }
+
     const args = providerId === "claude-code-cli"
       ? ["auth", "login"]
       : providerId === "codex-cli"
         ? ["login", "--device-auth"]
-        : []; // Google Antigravity (`agy`) opens Google Sign-In automatically when launched unauthenticated
+        : [];
+
+    const extraEnv = providerId === "codex-cli"
+      ? { BROWSER: "echo" }
+      : providerId === "antigravity-cli"
+        ? { SSH_CONNECTION: "127.0.0.1 1 127.0.0.1 22" } // triggers official URL + auth-code flow on Unix headless hosts
+        : {};
 
     const proc = spawnFn(binPath, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: buildEnhancedEnv(providerId === "codex-cli" ? { BROWSER: "echo" } : {}),
+      env: buildEnhancedEnv(extraEnv),
     });
     const record = {
       status: "pending",
@@ -623,7 +757,6 @@ export function createXenoAiProviders({
     activeLogins.set(providerId, record);
 
     const parseChunk = chunk => {
-      // Strip ANSI escape codes for clean URL / device-code extraction
       const text = chunk.toString("utf8").replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
       record.output = (record.output + text).slice(-6000);
       const urlMatch = /https:\/\/[^\s"'<>)\]]+/i.exec(record.output);
@@ -645,14 +778,13 @@ export function createXenoAiProviders({
       if (record.status === "pending") {
         record.status = code === 0 ? "completed" : "failed";
         if (code !== 0) {
-          record.error = record.output.trim().split("\n").slice(-2).join(" · ") || `Anmeldung abgebrochen (Code ${code})`;
+          record.error = record.output.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(" · ") || `Sign-in exited with code ${code}`;
         }
       }
       record.proc = null;
       invalidateReadinessCache();
     });
 
-    // Wait briefly so OAuth URL / device code appears before responding to the Wizard
     await new Promise(resolve => setTimeout(resolve, 1400));
     return {
       providerId,
@@ -663,25 +795,36 @@ export function createXenoAiProviders({
       needsCodeInput: record.needsCodeInput,
       error: record.error,
       message: record.url
-        ? "Bitte melde dich über den Button im Browser an — TT-Beamer erkennt den Abschluss automatisch."
-        : `Anmeldung bei ${entry.label} wurde gestartet. Bitte im geöffneten Browser-Fenster anmelden — TT-Beamer erkennt den Abschluss automatisch.`,
+        ? "Click the sign-in button below to authenticate in your browser — TT-Beamer detects completion automatically."
+        : `Sign-in for ${entry.label} started. Complete authentication in your browser — TT-Beamer detects completion automatically.`,
     };
   }
 
   async function startSubscriptionSetup(providerId) {
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
     if (!entry || entry.kind !== "subscription") {
-      throw new Error(`Provider "${providerId}" ist kein Abo-Anbieter.`);
+      throw new Error(`Provider "${providerId}" is not a subscription provider.`);
     }
+    // Clear any previous failed/cancelled install record so retries start fresh
+    const prevInstall = activeInstalls.get(providerId);
+    if (prevInstall && prevInstall.status !== "installing") {
+      activeInstalls.delete(providerId);
+    }
+
     const binPath = await findBinary(entry.cliBinary);
     if (!binPath) {
       const rec = installCli(providerId, { autoStartLogin: true });
+      const prog = estimateInstallProgress(rec);
       return {
         providerId,
         phase: rec.status === "failed" ? "failed" : "installing",
         installed: false,
         authenticated: false,
         verified: false,
+        progress: prog.progress,
+        stage: prog.stage,
+        elapsedSec: prog.elapsedSec,
+        lastLogLine: rec.lastLogLine,
         message: rec.message,
         error: rec.error,
       };
@@ -695,10 +838,10 @@ export function createXenoAiProviders({
         authenticated: true,
         verified: Boolean(credentialsStore.getVerification?.(providerId)?.ok),
         accountLabel: st.accountLabel,
-        message: `${entry.label} ist bereits angemeldet.`,
+        message: `${entry.label} is already signed in.`,
       };
     }
-    const loginRes = await startSubscriptionLogin(providerId);
+    const loginRes = await startSubscriptionLogin(providerId, { allowAutoInstall: false });
     return {
       ...loginRes,
       installed: true,
@@ -707,13 +850,21 @@ export function createXenoAiProviders({
     };
   }
 
+  function cancelSetup(providerId) {
+    stopInstallProcess(providerId);
+    stopLoginProcess(providerId);
+    activeInstalls.delete(providerId);
+    activeLogins.delete(providerId);
+    return { ok: true, providerId, phase: "cancelled" };
+  }
+
   async function submitLoginInput(providerId, code) {
     const rec = activeLogins.get(providerId);
     if (!rec?.proc || !rec.proc.stdin) {
-      throw new Error("Keine aktive Anmeldung wartet auf eine Code-Eingabe.");
+      throw new Error("No active sign-in session is waiting for an authorization code.");
     }
     const cleaned = String(code ?? "").trim();
-    if (!cleaned) throw new Error("Bitte den angezeigten Code einfügen.");
+    if (!cleaned) throw new Error("Please paste the authorization code shown in your browser.");
     rec.proc.stdin.write(`${cleaned}\n`);
     await new Promise(resolve => setTimeout(resolve, 600));
     return getSetupStatus(providerId);
@@ -721,7 +872,7 @@ export function createXenoAiProviders({
 
   async function getSetupStatus(providerId) {
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
-    if (!entry) throw new Error(`Unbekannter Anbieter "${providerId}".`);
+    if (!entry) throw new Error(`Unknown provider "${providerId}".`);
 
     if (entry.kind === "api-key") {
       const keyInfo = credentialsStore.resolveApiKey(providerId);
@@ -738,6 +889,7 @@ export function createXenoAiProviders({
 
     const installRec = activeInstalls.get(providerId);
     if (installRec?.status === "installing") {
+      const prog = estimateInstallProgress(installRec);
       return {
         providerId,
         kind: "subscription",
@@ -745,6 +897,10 @@ export function createXenoAiProviders({
         installed: false,
         authenticated: false,
         verified: false,
+        progress: prog.progress,
+        stage: prog.stage,
+        elapsedSec: prog.elapsedSec,
+        lastLogLine: installRec.lastLogLine,
         message: installRec.message,
       };
     }
@@ -756,6 +912,8 @@ export function createXenoAiProviders({
         installed: false,
         authenticated: false,
         verified: false,
+        progress: installRec.progress || 0,
+        stage: "Installation failed",
         message: installRec.message,
         error: installRec.error,
       };
@@ -773,8 +931,9 @@ export function createXenoAiProviders({
         installed: true,
         authenticated: true,
         verified: Boolean(ver?.ok),
+        progress: 100,
         accountLabel: st.accountLabel,
-        message: `${entry.label} erfolgreich angemeldet.`,
+        message: `${entry.label} signed in successfully.`,
       };
     }
 
@@ -788,9 +947,10 @@ export function createXenoAiProviders({
           installed: st.installed,
           authenticated: false,
           verified: false,
-          error: loginRec.error || "Anmeldung wurde abgebrochen.",
+          error: loginRec.error || "Sign-in was cancelled or failed.",
         };
       }
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - loginRec.startedAt) / 1000));
       return {
         providerId,
         kind: "subscription",
@@ -798,12 +958,13 @@ export function createXenoAiProviders({
         installed: st.installed,
         authenticated: false,
         verified: false,
+        elapsedSec,
         url: loginRec.url,
         code: loginRec.code,
         needsCodeInput: loginRec.needsCodeInput,
         message: loginRec.url
-          ? "Bitte melde dich über den Link im Browser an — TT-Beamer erkennt den Abschluss automatisch."
-          : `Warte auf Abschluss der Anmeldung bei ${entry.label}…`,
+          ? "Click the sign-in button below to authenticate in your browser — TT-Beamer detects completion automatically."
+          : `Waiting for ${entry.label} browser sign-in to complete…`,
       };
     }
 
@@ -830,7 +991,7 @@ export function createXenoAiProviders({
     } else if (providerId === "antigravity-cli") {
       await credentialsStore.clearVerification?.(providerId);
       invalidateReadinessCache();
-      return { ok: true, message: "Verifizierung zurückgesetzt. Für vollständiges Abmelden bitte in der Google Antigravity App abmelden." };
+      return { ok: true, message: "Verification cleared. To fully sign out, sign out from the Google Antigravity app." };
     }
     await credentialsStore.clearVerification?.(providerId);
     invalidateReadinessCache();
@@ -1175,14 +1336,14 @@ export function createXenoAiProviders({
         ? String(apiKeyOverride).trim()
         : credentialsStore.resolveApiKey(providerId).key;
       if (!candidateKey) {
-        throw new Error(`Kein API-Key für ${entry.label} eingegeben.`);
+        throw new Error(`No API key entered for ${entry.label}.`);
       }
       if (/\s/.test(candidateKey) || candidateKey.length < 10) {
-        throw new Error(`Ungültiges API-Key-Format für ${entry.label} (zu kurz oder enthält Leerzeichen).`);
+        throw new Error(`Invalid API key format for ${entry.label} (too short or contains spaces).`);
       }
       const res = await testConnection(providerId, { apiKeyOverride: candidateKey, modelOverride });
       if (!res.ok) {
-        throw new Error(`${entry.label} hat die Verbindungsprüfung nicht bestätigt.`);
+        throw new Error(`${entry.label} did not confirm the connection check.`);
       }
       return {
         ...res,
@@ -1193,14 +1354,14 @@ export function createXenoAiProviders({
 
     const cliSt = await getCliStatus(providerId);
     if (!cliSt.installed) {
-      throw new Error(cliSt.detail || `${entry.cliBinary} CLI nicht gefunden.`);
+      throw new Error(cliSt.detail || `${entry.label} module is not installed.`);
     }
     if (!cliSt.authenticated) {
-      throw new Error(cliSt.detail || `${entry.label} ist nicht angemeldet.`);
+      throw new Error(cliSt.detail || `${entry.label} is not signed in yet.`);
     }
     const res = await testConnection(providerId, { modelOverride });
     if (!res.ok) {
-      throw new Error(`${entry.label} konnte keine gültige Modellantwort liefern.`);
+      throw new Error(`${entry.label} did not return a valid model response.`);
     }
     return {
       ...res,
@@ -1217,6 +1378,7 @@ export function createXenoAiProviders({
     installCli,
     startSubscriptionSetup,
     startSubscriptionLogin,
+    cancelSetup,
     submitLoginInput,
     getSetupStatus,
     logoutSubscription,

@@ -136,7 +136,12 @@
     // "navigation-visibility-violation" errors on every SSR-tab boot.
     if (typeof document !== "undefined") {
       const ds = document.body?.dataset;
-      if (ds?.outputRole === "final-output" || ds?.ssrTab === "true") {
+      if (
+        ds?.outputRole === "final-output" ||
+        ds?.ssrTab === "true" ||
+        ds?.animationEditorOpen === "true" ||
+        ds?.aiSettingsOpen === "true"
+      ) {
         return true;
       }
     }
@@ -191,6 +196,12 @@
 
   function runMobileProjectionVisibilityGuard({ silent = false, context = "runtime" } = {}) {
     const state = ctx.state;
+    if (
+      typeof document !== "undefined" &&
+      (document.body?.dataset?.animationEditorOpen === "true" || document.body?.dataset?.aiSettingsOpen === "true")
+    ) {
+      return true;
+    }
     if (!isMobileViewport() || !ctx.projectionArea) {
       return true;
     }
