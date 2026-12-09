@@ -849,6 +849,31 @@
 
   function setRoomFxProfile(boardId, profile) {
     ctx.state.roomFxByBoard[boardId] = normalizeRoomFxProfile(profile);
+    roomLookupCache = null;
+  }
+
+  // The draw loop resolves room definitions many times per frame (per room,
+  // per breaking-gate check, per cluster). Normalizing the whole profile on
+  // every lookup dominated the render thread, so lookups share one normalized
+  // profile for the current task only. The cache is dropped in a microtask,
+  // i.e. right after the frame (or event handler) finishes, and whenever the
+  // stored profile object is replaced, so it never serves stale definitions.
+  let roomLookupCache = null;
+  function cachedRoomDefinitions(boardId) {
+    const raw = ctx.state.roomFxByBoard?.[boardId];
+    if (!roomLookupCache) {
+      roomLookupCache = new Map();
+      queueMicrotask(() => { roomLookupCache = null; });
+    }
+    let entry = roomLookupCache.get(boardId);
+    if (!entry || entry.raw !== raw) {
+      const profile = normalizeRoomFxProfile(raw);
+      const byId = new Map();
+      for (const def of profile.animations) if (!byId.has(def.id)) byId.set(def.id, def);
+      entry = { raw, profile, byId };
+      roomLookupCache.set(boardId, entry);
+    }
+    return entry;
   }
 
   function getSelectedRoomAnimationDefinition(boardId = ctx.state.boardId) {
@@ -858,9 +883,9 @@
   }
 
   function getRoomAnimationDefinitionById(animationId, boardId = ctx.state.boardId) {
-    const profile = getRoomFxProfile(boardId);
+    const { profile, byId } = cachedRoomDefinitions(boardId);
     const normalizedId = normalizeRoomAnimationId(animationId, profile.animations[0]?.id ?? "kaputt");
-    return profile.animations.find((entry) => entry.id === normalizedId) ?? null;
+    return byId.get(normalizedId) ?? null;
   }
 
   function createRoomAnimationDefinition(name, existingDefinitions = [], initialValues = null) {

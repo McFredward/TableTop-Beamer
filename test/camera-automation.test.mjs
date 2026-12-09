@@ -294,6 +294,44 @@ test("drawRoomComposition checks cluster membership without allocating buildClus
   ]);
 });
 
+test("room definition lookups normalize the profile once per task and never serve a replaced profile", async () => {
+  let normalizations = 0;
+  const sandbox = { window: {}, queueMicrotask, structuredClone, Math, Number, Array, String, Object, Set, Map, JSON, RegExp, isFinite };
+  vm.runInNewContext(readFileSync(new URL("../src/app/runtime/state/runtime-fx-normalizers.js", import.meta.url), "utf8"),
+    sandbox, { filename: "runtime-fx-normalizers.js" });
+  const normalizers = sandbox.window.TT_BEAMER_RUNTIME_FX_NORMALIZERS;
+  const state = { boardId: "b", roomFxByBoard: { b: { animations: [
+    { id: "power", name: "Power", assetType: "coded", assetRef: "power-light" },
+    { id: "flicker", name: "Flicker", assetType: "coded", assetRef: "hull-flicker", inactiveColorTransitionMs: 1600 },
+  ] } } };
+  normalizers.init({
+    state,
+    OUTSIDE_ANIMATION_ASSET_TYPES: ["coded", "gif", "mp4"],
+    ALL_SOUND_ASSET_PATHS: [],
+    SOUND_MAPPING_NONE: "none",
+    createDefaultRoomAnimationDefinitions: () => { normalizations += 1; return [{ id: "kaputt", name: "Kaputt", assetType: "coded", assetRef: "intruder-alert" }]; },
+    normalizeRoomAssetRefForType: (_type, ref, fallback) => ref || fallback,
+    toRootAssetPath: value => value,
+  });
+  for (let i = 0; i < 200; i += 1) {
+    assert.equal(normalizers.getRoomAnimationDefinitionById("flicker", "b").inactiveColorTransitionMs, 1600);
+    assert.equal(normalizers.getRoomAnimationDefinitionById("power", "b").assetRef, "power-light");
+  }
+  const perTask = normalizations;
+  assert.ok(perTask > 0 && perTask <= 4, `expected one profile normalization in this task, saw ${perTask} default builds`);
+
+  state.roomFxByBoard.b = { animations: [{ id: "flicker", name: "Flicker", assetType: "coded", assetRef: "hull-flicker", inactiveColorTransitionMs: 400 }] };
+  assert.equal(normalizers.getRoomAnimationDefinitionById("flicker", "b").inactiveColorTransitionMs, 400);
+  await Promise.resolve();
+  normalizations = 0;
+  normalizers.getRoomAnimationDefinitionById("flicker", "b");
+  const afterTask = normalizations;
+  normalizers.getRoomAnimationDefinitionById("flicker", "b");
+  assert.ok(afterTask > 0, "the cache must be dropped after the task");
+  assert.equal(normalizations, afterTask);
+  assert.equal(normalizers.getRoomAnimationDefinitionById("power", "b"), null);
+});
+
 test("hull-flicker smoothly transitions from red to white after a room's staggered power light starts", () => {
   let nowMs = 1000;
   const drawCalls = [];
