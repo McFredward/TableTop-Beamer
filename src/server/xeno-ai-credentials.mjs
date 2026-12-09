@@ -2,6 +2,7 @@
 // Stored in gitignored `config/ai-credentials.local.json` with 0600 permissions.
 // NEVER exported into board JSON bundles and NEVER returns plaintext API keys over HTTP.
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -76,10 +77,22 @@ export function maskApiKey(key) {
   return `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}`;
 }
 
+export function fingerprintApiKey(key) {
+  const trimmed = String(key ?? "").trim();
+  if (!trimmed) return "";
+  return createHash("sha256").update(trimmed).digest("hex").slice(0, 16);
+}
+
 export function createXenoCredentialsStore({ filePath, env = process.env } = {}) {
+  const defaultEnvProvider =
+    env.ANTHROPIC_API_KEY?.trim() ? "anthropic-api"
+      : env.OPENAI_API_KEY?.trim() ? "openai-api"
+        : (env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim()) ? "google-api"
+          : "antigravity-cli";
+
   let data = {
     schema: "tt-beamer.ai-credentials.v1",
-    provider: "antigravity-cli",
+    provider: defaultEnvProvider,
     models: { ...DEFAULT_MODELS },
     effort: "medium",
     apiKeys: {
@@ -87,6 +100,7 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
       "openai-api": "",
       "google-api": "",
     },
+    verified: {},
   };
 
   try {
@@ -105,6 +119,21 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
         for (const id of ["anthropic-api", "openai-api", "google-api"]) {
           if (typeof raw.apiKeys[id] === "string") {
             data.apiKeys[id] = raw.apiKeys[id].trim();
+          }
+        }
+      }
+      if (raw.verified && typeof raw.verified === "object") {
+        for (const id of VALID_PROVIDERS) {
+          const rec = raw.verified[id];
+          if (rec && typeof rec === "object" && rec.ok === true) {
+            data.verified[id] = {
+              ok: true,
+              verifiedAt: typeof rec.verifiedAt === "string" ? rec.verifiedAt : null,
+              model: typeof rec.model === "string" ? rec.model : "",
+              elapsedMs: Number.isFinite(rec.elapsedMs) ? rec.elapsedMs : null,
+              fingerprint: typeof rec.fingerprint === "string" ? rec.fingerprint : "",
+              accountLabel: typeof rec.accountLabel === "string" ? rec.accountLabel : null,
+            };
           }
         }
       }
@@ -143,6 +172,18 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
     return { key: "", source: "none" };
   }
 
+  function getVerification(providerId) {
+    const rec = data.verified[providerId];
+    if (!rec || rec.ok !== true) return null;
+    if (["anthropic-api", "openai-api", "google-api"].includes(providerId)) {
+      const { key } = resolveApiKey(providerId);
+      if (!key) return null;
+      const fp = fingerprintApiKey(key);
+      if (rec.fingerprint && rec.fingerprint !== fp) return null;
+    }
+    return { ...rec };
+  }
+
   return {
     getActiveProvider() {
       return data.provider;
@@ -154,7 +195,13 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
       return data.effort;
     },
     resolveApiKey,
+    getVerification,
     getPublicSummary() {
+      const verified = {};
+      for (const id of VALID_PROVIDERS) {
+        const v = getVerification(id);
+        if (v) verified[id] = v;
+      }
       return {
         provider: data.provider,
         effort: data.effort,
@@ -162,17 +209,18 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
         apiKeys: {
           "anthropic-api": (() => {
             const r = resolveApiKey("anthropic-api");
-            return { configured: Boolean(r.key), source: r.source, preview: maskApiKey(r.key) };
+            return { configured: Boolean(r.key), source: r.source, preview: maskApiKey(r.key), verified: Boolean(verified["anthropic-api"]) };
           })(),
           "openai-api": (() => {
             const r = resolveApiKey("openai-api");
-            return { configured: Boolean(r.key), source: r.source, preview: maskApiKey(r.key) };
+            return { configured: Boolean(r.key), source: r.source, preview: maskApiKey(r.key), verified: Boolean(verified["openai-api"]) };
           })(),
           "google-api": (() => {
             const r = resolveApiKey("google-api");
-            return { configured: Boolean(r.key), source: r.source, preview: maskApiKey(r.key) };
+            return { configured: Boolean(r.key), source: r.source, preview: maskApiKey(r.key), verified: Boolean(verified["google-api"]) };
           })(),
         },
+        verified,
         catalog: PROVIDER_CATALOG,
       };
     },
@@ -195,12 +243,39 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
       if (!["anthropic-api", "openai-api", "google-api"].includes(providerId)) {
         throw new Error(`Provider "${providerId}" does not accept an API key.`);
       }
-      data.apiKeys[providerId] = String(apiKey ?? "").trim();
+      const next = String(apiKey ?? "").trim();
+      const prev = data.apiKeys[providerId];
+      data.apiKeys[providerId] = next;
+      if (!next || next !== prev) {
+        delete data.verified[providerId];
+      }
       await persist();
       return this.getPublicSummary();
     },
     async clearApiKey(providerId) {
       return this.setApiKey(providerId, "");
+    },
+    async setVerification(providerId, info = {}) {
+      if (!VALID_PROVIDERS.includes(providerId)) {
+        throw new Error(`Unsupported provider "${providerId}".`);
+      }
+      data.verified[providerId] = {
+        ok: true,
+        verifiedAt: new Date().toISOString(),
+        model: String(info.model || this.getModel(providerId) || "").slice(0, 120),
+        elapsedMs: Number.isFinite(info.elapsedMs) ? Math.round(info.elapsedMs) : null,
+        fingerprint: String(info.fingerprint || (["anthropic-api", "openai-api", "google-api"].includes(providerId) ? fingerprintApiKey(resolveApiKey(providerId).key) : "")),
+        accountLabel: info.accountLabel ? String(info.accountLabel).slice(0, 120) : null,
+      };
+      await persist();
+      return this.getPublicSummary();
+    },
+    async clearVerification(providerId) {
+      if (data.verified[providerId]) {
+        delete data.verified[providerId];
+        await persist();
+      }
+      return this.getPublicSummary();
     },
   };
 }

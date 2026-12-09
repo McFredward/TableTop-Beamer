@@ -29,6 +29,10 @@ import {
   completeActivePlay,
   getPublicXenoState,
   normalizeXenoAiConfig,
+  XENO_AI_HUD_BOUNDS,
+  DEFAULT_XENO_AI_HUD_LAYOUT,
+  computeMovedXenoHudLayout,
+  computeResizedXenoHudLayout,
 } from "../src/app/lib/domain/xeno-ai.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -235,4 +239,54 @@ test("Xeno Player match lifecycle obeys Page 27 hand limits, reshuffle, pass, ca
   assert.equal(normalizeXenoAiConfig({ enabled: true }, "nemesis-board-a").enabled, true);
   assert.equal(normalizeXenoAiConfig({ enabled: true }, "nemesis-lockdown-a").enabled, true);
   assert.equal(normalizeXenoAiConfig({ enabled: false }, "nemesis-lockdown-b").enabled, false);
+});
+
+test("Xeno HUD drag & 8-handle resize stay strictly within bounds and anchor opposite edges", () => {
+  const base = { ...DEFAULT_XENO_AI_HUD_LAYOUT, x: 0.2, y: 0.2, width: 0.3, height: 0.4, rotationDeg: 0 };
+
+  // Move inside bounds
+  const m1 = computeMovedXenoHudLayout(base, 0.1, 0.05);
+  assert.equal(m1.clamped, false);
+  assert.ok(Math.abs(m1.layout.x - 0.3) < 1e-6);
+  assert.ok(Math.abs(m1.layout.y - 0.25) < 1e-6);
+
+  // Move past right/bottom edges -> clamped cleanly
+  const m2 = computeMovedXenoHudLayout(base, 0.9, 0.9);
+  assert.equal(m2.clamped, true);
+  assert.ok(Math.abs(m2.layout.x - (1 - base.width)) < 1e-6);
+  assert.ok(Math.abs(m2.layout.y - (1 - base.height)) < 1e-6);
+
+  // Move past left/top edges -> clamped to 0
+  const m3 = computeMovedXenoHudLayout(base, -0.5, -0.5);
+  assert.equal(m3.clamped, true);
+  assert.equal(m3.layout.x, 0);
+  assert.equal(m3.layout.y, 0);
+
+  // Scale down SE below minWidth/minHeight -> clamped to XENO_AI_HUD_BOUNDS
+  const rMin = computeResizedXenoHudLayout(base, "se", -500, -500, 1000, 1000);
+  assert.equal(rMin.hitLimit, true);
+  assert.equal(rMin.layout.width, XENO_AI_HUD_BOUNDS.minWidth);
+  assert.equal(rMin.layout.height, XENO_AI_HUD_BOUNDS.minHeight);
+  assert.ok(Math.abs(rMin.layout.x - base.x) < 1e-6);
+  assert.ok(Math.abs(rMin.layout.y - base.y) < 1e-6);
+
+  // Scale up SE past maxWidth/maxHeight -> clamped cleanly
+  const rMax = computeResizedXenoHudLayout(base, "se", 900, 900, 1000, 1000);
+  assert.equal(rMax.hitLimit, true);
+  assert.equal(rMax.layout.width, XENO_AI_HUD_BOUNDS.maxWidth);
+  assert.equal(rMax.layout.height, Math.min(XENO_AI_HUD_BOUNDS.maxHeight, 1 - base.y));
+
+  // Drag NW corner past left/top screen border -> right/bottom edge stays anchored at (0.5, 0.6)
+  const rNW = computeResizedXenoHudLayout(base, "nw", -400, -400, 1000, 1000);
+  assert.equal(rNW.hitLimit, true);
+  assert.equal(rNW.layout.x, 0);
+  assert.equal(rNW.layout.y, 0);
+  assert.ok(Math.abs((rNW.layout.x + rNW.layout.width) - (base.x + base.width)) < 1e-6);
+  assert.ok(Math.abs((rNW.layout.y + rNW.layout.height) - (base.y + base.height)) < 1e-6);
+
+  // Rotated 90 deg: dragging East handle downward grows local width cleanly
+  const rot90 = { ...base, rotationDeg: 90 };
+  const rRot = computeResizedXenoHudLayout(rot90, "e", 0, 100, 1000, 1000);
+  assert.ok(rRot.layout.width > rot90.width);
+  assert.ok(rRot.layout.width <= XENO_AI_HUD_BOUNDS.maxWidth);
 });

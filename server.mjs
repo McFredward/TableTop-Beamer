@@ -127,7 +127,7 @@ const projectionObjects = createProjectionObjects({
   },
 });
 const xenoAiCredentials = createXenoCredentialsStore({
-  filePath: path.join(ROOT_DIR, "config", "ai-credentials.local.json"),
+  filePath: process.env.TT_BEAMER_AI_CREDENTIALS_PATH ?? path.join(ROOT_DIR, "config", "ai-credentials.local.json"),
 });
 const xenoAiProviders = createXenoAiProviders({
   credentialsStore: xenoAiCredentials,

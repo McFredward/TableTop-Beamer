@@ -17,6 +17,7 @@ import {
   createInitialXenoMatch,
   getPublicXenoState,
   normalizeXenoAiConfig,
+  normalizeXenoAiHudLayout,
   validateXenoDecision,
 } from "../app/lib/domain/xeno-ai.js";
 import { getAttackCard, getEventCard } from "../app/lib/domain/xeno-ai-cards.js";
@@ -45,6 +46,7 @@ export function createXenoAiEngine({
   random = Math.random,
 } = {}) {
   let enabledByBoard = Object.create(null);
+  let transientHudLayoutByBoard = Object.create(null);
   let match = null;
   let lastBoardObservation = null;
   let previousBoardObservation = null;
@@ -104,7 +106,27 @@ export function createXenoAiEngine({
     const runtimeEnabled = Object.hasOwn(enabledByBoard, boardId)
       ? Boolean(enabledByBoard[boardId])
       : normalized.enabled;
-    return { ...normalized, enabled: runtimeEnabled };
+    const transientLayout = transientHudLayoutByBoard[boardId];
+    return {
+      ...normalized,
+      enabled: runtimeEnabled,
+      ...(transientLayout && { hudLayout: transientLayout }),
+    };
+  }
+
+  function setTransientHudLayout(boardId, hudLayout) {
+    const target = boardId || getActiveBoardId?.();
+    if (!isXenoAiSupportedBoard(target)) return null;
+    transientHudLayoutByBoard[target] = normalizeXenoAiHudLayout(hudLayout);
+    broadcast("xeno-ai-hud-preview");
+    return getPublicSnapshot(target);
+  }
+
+  function clearTransientHudLayout(boardId) {
+    const target = boardId || getActiveBoardId?.();
+    if (target && Object.hasOwn(transientHudLayoutByBoard, target)) {
+      delete transientHudLayoutByBoard[target];
+    }
   }
 
   function isEnabledFor(boardId = getActiveBoardId?.()) {
@@ -535,6 +557,8 @@ export function createXenoAiEngine({
     nextRound,
     syncTimeTrack,
     handleTriggerPadObservation,
+    setTransientHudLayout,
+    clearTransientHudLayout,
     onBoardChanged() {
       broadcast("xeno-ai-board-change");
     },

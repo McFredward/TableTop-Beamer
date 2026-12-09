@@ -201,6 +201,7 @@
           <button id="settings-subtab-animations" type="button" data-settings-subtab="animations">Animations</button>
           <button id="settings-subtab-projection" type="button" data-settings-subtab="projection">Projection</button>
           <button id="settings-subtab-system" type="button" data-settings-subtab="system">System</button>
+          <button id="settings-subtab-ai" type="button" data-settings-subtab="ai">AI</button>
         </nav>
         <div class="settings-handle-controls settings-fields settings-only view-hidden" data-view="settings"
           data-settings-tab="board rooms areas objects" role="group" aria-label="Editing handles" hidden>
@@ -976,9 +977,10 @@
            Each room/inside/outside animation editor block now has its
            own Sound dropdown so users can set sound per-definition. -->
 
-      <section id="xeno-ai-settings-section" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="system" hidden>
+      <section id="xeno-ai-settings-section" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="ai" hidden>
         <h2>AI Xeno Player (Nemesis &amp; Lockdown)</h2>
         <p class="settings-hint">Optional AI module for Nemesis (Boards A &amp; B) and Nemesis: Lockdown (Boards A &amp; B) when playing with normal Intruders/Xenos. Use either a direct API key or your Claude Code, Codex, or Antigravity subscription.</p>
+        <div id="xeno-ai-setup-banner" class="xeno-ai-setup-banner" hidden></div>
         <div id="xeno-ai-settings-host"></div>
       </section>
 

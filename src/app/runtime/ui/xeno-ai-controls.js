@@ -3,6 +3,11 @@
 
 import xenoHud, { getCardScannerSubRect } from "../render/runtime-xeno-hud.js";
 import {
+  DEFAULT_XENO_AI_HUD_LAYOUT,
+  computeMovedXenoHudLayout,
+  computeResizedXenoHudLayout,
+} from "../../lib/domain/xeno-ai.js";
+import {
   buildAnnotatedBoardJpeg,
   buildCardScannerCropJpeg,
   createTriggerPadDetector,
@@ -23,7 +28,12 @@ async function apiJson(url, body = undefined) {
     }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -43,19 +53,100 @@ if (!isFinalOutput) {
   const dashDebugPre = document.getElementById("xeno-ai-debug-output");
   const dashDebugDetails = document.getElementById("xeno-ai-debug-details");
   const settingsHost = document.getElementById("xeno-ai-settings-host");
-  const settingsSection = document.getElementById("xeno-ai-settings-section");
+  const setupBanner = document.getElementById("xeno-ai-setup-banner");
 
   let latestSnapshot = null;
   let providerData = null;
   let cardCatalog = null;
   let positioningActive = false;
-  let positionOverlay = null;
+  let hudInteractState = null; // { overlay, box, label, layout, dragging, clamped, lastPreviewAt, previewTimer }
   let busyAction = false;
+  let verifyBusy = false;
+  let verifyFeedback = null; // { providerId, tone: "ok"|"checking"|"error", message }
+  let pendingActivation = false;
+  let pendingActivationBoardId = null;
+  let setupRedirectReason = null;
+  let draftApiKeyByProvider = Object.create(null);
   let detector = createTriggerPadDetector();
   let lastTriggerFrameId = null;
   let cachedRegistration = null; // { boardId, board, registration, width, height }
   let cachedSurface = null;
   let cachedSurfaceBoardId = null;
+
+  function isDashboardViewActive() {
+    const cp = document.getElementById("control-panel");
+    const activeView = cp?.dataset?.activeView;
+    if (activeView && activeView !== "dashboard") return false;
+    const alignBtn = document.getElementById("align-mode-button");
+    if (alignBtn?.getAttribute("aria-pressed") === "true") return false;
+    return true;
+  }
+
+  function openAiSettingsTab({ fromActivation = false, boardId = null, reason = null } = {}) {
+    if (fromActivation) {
+      pendingActivation = true;
+      pendingActivationBoardId = boardId || latestSnapshot?.match?.boardId || null;
+      setupRedirectReason = reason || "Zum Aktivieren des AI Xeno Players wird ein geprüfter API-Key oder ein angemeldeter Abo-Account (Claude Code, Codex oder Antigravity) benötigt.";
+    }
+    const openSettingsBtn = document.getElementById("open-settings-view");
+    const aiSubtabBtn = document.getElementById("settings-subtab-ai");
+    openSettingsBtn?.click();
+    aiSubtabBtn?.click();
+    renderSetupBanner();
+    void refreshProviderData().then(() => {
+      const focusTarget = settingsHost?.querySelector("input[type='password'], button[data-xeno-auth-primary]");
+      focusTarget?.focus?.();
+    });
+  }
+
+  function returnToDashboardAndActivate() {
+    const targetBoard = pendingActivationBoardId;
+    pendingActivation = false;
+    pendingActivationBoardId = null;
+    setupRedirectReason = null;
+    renderSetupBanner();
+    void runAction(async () => {
+      const snap = await apiJson("/api/xeno-ai/enable", {
+        ...(targetBoard && { boardId: targetBoard }),
+        enabled: true,
+      });
+      xenoHud.applySnapshot(snap);
+      document.getElementById("open-dashboard-view")?.click();
+    });
+  }
+
+  function renderSetupBanner() {
+    if (!setupBanner) return;
+    const ready = Boolean(providerData?.readiness?.ready);
+    if (!pendingActivation && !setupRedirectReason) {
+      setupBanner.hidden = true;
+      setupBanner.replaceChildren();
+      return;
+    }
+    setupBanner.hidden = false;
+    setupBanner.classList.toggle("is-ready", ready);
+    setupBanner.replaceChildren();
+
+    const msg = document.createElement("div");
+    if (ready) {
+      const activeId = providerData?.activeProvider;
+      const st = providerData?.statuses?.[activeId];
+      msg.textContent = `✓ KI-Zugang bereit (${st?.accountLabel || activeId}). Du kannst den AI Xeno Player jetzt direkt aktivieren.`;
+      const row = document.createElement("div");
+      row.className = "xeno-auth-row";
+      const activateBtn = document.createElement("button");
+      activateBtn.type = "button";
+      activateBtn.className = "rd-btn rd-btn-primary";
+      activateBtn.dataset.xenoSetupActivate = "1";
+      activateBtn.textContent = "AI Xeno Player aktivieren & zum Dashboard";
+      activateBtn.addEventListener("click", returnToDashboardAndActivate);
+      row.append(activateBtn);
+      setupBanner.append(msg, row);
+    } else {
+      msg.textContent = setupRedirectReason || "Bitte hinterlege zuerst einen API-Key oder melde dich mit deinem Claude Code, Codex oder Antigravity Abo an.";
+      setupBanner.append(msg);
+    }
+  }
 
   // ── 1. Dashboard Rendering ──
 
@@ -79,6 +170,7 @@ if (!isFinalOutput) {
       stopPositioningOverlay();
       return;
     }
+    syncInteractiveHudOverlay();
 
     const m = snap.match;
     if (m && dashStats) {
@@ -181,57 +273,150 @@ if (!isFinalOutput) {
     }
   }
 
-  // ── 2. Interactive Beamed HUD Positioning Overlay ──
+  // ── 2. Direct Interactive Freely Scalable & Draggable Beamed HUD Overlay ──
+  // Always mounted over the Xeno HUD rectangle on Dashboard (pointer-events: none on the
+  // outer wrapper so board room clicks remain unaffected). Syncs live to /output & /ssr!
 
   function stopPositioningOverlay() {
     positioningActive = false;
     xenoHud.setPositionEditMode(false);
     xenoHud.setLocalLayoutOverride(null);
-    positionOverlay?.remove();
-    positionOverlay = null;
+    if (hudInteractState?.previewTimer) clearTimeout(hudInteractState.previewTimer);
+    hudInteractState?.overlay?.remove();
+    hudInteractState = null;
   }
 
-  function startPositioningOverlay() {
+  function syncInteractiveHudOverlay() {
+    const shouldShow = Boolean(latestSnapshot?.enabled && latestSnapshot?.match && isDashboardViewActive());
+    if (!shouldShow) {
+      if (hudInteractState) {
+        if (hudInteractState.previewTimer) clearTimeout(hudInteractState.previewTimer);
+        hudInteractState.overlay.remove();
+        hudInteractState = null;
+        xenoHud.setLocalLayoutOverride(null);
+      }
+      return;
+    }
+
+    if (!hudInteractState) {
+      mountInteractiveHudOverlay();
+    }
+    if (!hudInteractState) return;
+
+    hudInteractState.box.classList.toggle("is-editing", positioningActive);
+    xenoHud.setPositionEditMode(positioningActive);
+    if (!hudInteractState.dragging) {
+      hudInteractState.layout = { ...xenoHud.getActiveHudLayout() };
+      applyHudBoxGeometry(hudInteractState, false);
+    }
+  }
+
+  function applyHudBoxGeometry(st, clamped = false) {
+    const l = st.layout;
+    st.box.style.left = `${l.x * 100}%`;
+    st.box.style.top = `${l.y * 100}%`;
+    st.box.style.width = `${l.width * 100}%`;
+    st.box.style.height = `${l.height * 100}%`;
+    st.box.style.transform = l.rotationDeg ? `rotate(${l.rotationDeg}deg)` : "";
+    st.box.classList.toggle("is-clamped", Boolean(clamped));
+    st.box.classList.toggle("is-near-top", l.y < 0.06);
+    const wPct = Math.round(l.width * 100);
+    const hPct = Math.round(l.height * 100);
+    const rotTag = l.rotationDeg ? ` · ${Math.round(l.rotationDeg)}°` : "";
+    st.label.textContent = `${wPct}% × ${hPct}%${rotTag}${clamped ? " (LIMIT)" : ""}`;
+    xenoHud.setLocalLayoutOverride(l);
+  }
+
+  function mountInteractiveHudOverlay() {
     const area = document.querySelector(".projection-area");
     if (!area) return;
-    stopPositioningOverlay();
-    positioningActive = true;
-    xenoHud.setPositionEditMode(true);
 
-    let layout = { ...xenoHud.getActiveHudLayout() };
     const overlay = document.createElement("div");
     overlay.className = "xeno-hud-position-overlay";
     const box = document.createElement("div");
     box.className = "xeno-hud-position-box";
+    box.title = "Drag to move · Drag corners or edges to scale";
+
+    const toolbar = document.createElement("div");
+    toolbar.className = "xeno-hud-toolbar";
     const label = document.createElement("span");
     label.className = "xeno-hud-position-label";
-    label.textContent = "Drag Xeno HUD · Corner to resize";
+    const actions = document.createElement("div");
+    actions.className = "xeno-hud-toolbar-actions";
+
     const rotBtn = document.createElement("button");
     rotBtn.type = "button";
     rotBtn.className = "xeno-hud-rot-btn";
+    rotBtn.title = "Rotate HUD 90°";
     rotBtn.textContent = "↻ 90°";
-    const resizeHandle = document.createElement("div");
-    resizeHandle.className = "xeno-hud-resize-handle";
-    box.append(label, rotBtn, resizeHandle);
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "xeno-hud-rot-btn";
+    resetBtn.title = "Reset HUD position & size";
+    resetBtn.textContent = "Reset";
+
+    actions.append(rotBtn, resetBtn);
+    toolbar.append(label, actions);
+    box.append(toolbar);
+
+    const handles = [
+      ["nw", "corner"], ["n", "edge"], ["ne", "corner"],
+      ["e", "edge"], ["se", "corner"], ["s", "edge"],
+      ["sw", "corner"], ["w", "edge"],
+    ];
+    for (const [dir, kind] of handles) {
+      const h = document.createElement("div");
+      h.className = `xeno-hud-handle xeno-hud-handle-${kind}`;
+      h.dataset.handle = dir;
+      box.append(h);
+    }
+
     overlay.append(box);
     area.append(overlay);
-    positionOverlay = overlay;
 
-    const syncBox = () => {
-      box.style.left = `${layout.x * 100}%`;
-      box.style.top = `${layout.y * 100}%`;
-      box.style.width = `${layout.width * 100}%`;
-      box.style.height = `${layout.height * 100}%`;
-      box.style.transform = layout.rotationDeg ? `rotate(${layout.rotationDeg}deg)` : "";
-      xenoHud.setLocalLayoutOverride(layout);
+    const st = {
+      overlay,
+      box,
+      label,
+      layout: { ...xenoHud.getActiveHudLayout() },
+      dragging: false,
+      lastPreviewAt: 0,
+      previewTimer: null,
     };
-    syncBox();
+    hudInteractState = st;
+    applyHudBoxGeometry(st, false);
 
-    const saveLayout = async () => {
+    const pushTransientPreview = () => {
+      const boardId = latestSnapshot?.match?.boardId;
+      if (!boardId) return;
+      const now = Date.now();
+      const send = () => {
+        st.lastPreviewAt = Date.now();
+        void apiJson("/api/xeno-ai/config", {
+          boardId,
+          hudLayout: st.layout,
+          transient: true,
+        }).catch(() => {});
+      };
+      if (now - st.lastPreviewAt >= 100) {
+        if (st.previewTimer) { clearTimeout(st.previewTimer); st.previewTimer = null; }
+        send();
+      } else if (!st.previewTimer) {
+        st.previewTimer = setTimeout(() => {
+          st.previewTimer = null;
+          if (st.dragging) send();
+        }, 100 - (now - st.lastPreviewAt));
+      }
+    };
+
+    const persistLayout = async () => {
+      if (st.previewTimer) { clearTimeout(st.previewTimer); st.previewTimer = null; }
       try {
         const snap = await apiJson("/api/xeno-ai/config", {
           boardId: latestSnapshot?.match?.boardId,
-          hudLayout: layout,
+          hudLayout: st.layout,
+          transient: false,
         });
         xenoHud.setLocalLayoutOverride(null);
         xenoHud.applySnapshot(snap);
@@ -241,66 +426,72 @@ if (!isFinalOutput) {
       }
     };
 
-    rotBtn.addEventListener("pointerdown", e => e.stopPropagation());
+    for (const btn of [rotBtn, resetBtn]) {
+      btn.addEventListener("pointerdown", e => e.stopPropagation());
+    }
     rotBtn.addEventListener("click", e => {
       e.stopPropagation();
-      layout = { ...layout, rotationDeg: ((layout.rotationDeg || 0) + 90) % 360 };
-      syncBox();
-      void saveLayout();
+      st.layout = { ...st.layout, rotationDeg: ((st.layout.rotationDeg || 0) + 90) % 360 };
+      applyHudBoxGeometry(st, false);
+      void persistLayout();
+    });
+    resetBtn.addEventListener("click", e => {
+      e.stopPropagation();
+      st.layout = { ...DEFAULT_XENO_AI_HUD_LAYOUT, triggerPad: { ...DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad } };
+      applyHudBoxGeometry(st, false);
+      void persistLayout();
     });
 
     box.addEventListener("pointerdown", e => {
-      if (e.target === resizeHandle || e.target === rotBtn) return;
-      e.preventDefault();
-      const rect = overlay.getBoundingClientRect();
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origX = layout.x;
-      const origY = layout.y;
-      box.setPointerCapture(e.pointerId);
-      const onMove = ev => {
-        layout = {
-          ...layout,
-          x: Math.max(0, Math.min(1 - layout.width, origX + (ev.clientX - startX) / rect.width)),
-          y: Math.max(0, Math.min(1 - layout.height, origY + (ev.clientY - startY) / rect.height)),
-        };
-        syncBox();
-      };
-      const onUp = () => {
-        box.removeEventListener("pointermove", onMove);
-        box.removeEventListener("pointerup", onUp);
-        void saveLayout();
-      };
-      box.addEventListener("pointermove", onMove);
-      box.addEventListener("pointerup", onUp);
-    });
-
-    resizeHandle.addEventListener("pointerdown", e => {
+      if (e.target.closest(".xeno-hud-rot-btn")) return;
+      const handleEl = e.target.closest(".xeno-hud-handle");
       e.preventDefault();
       e.stopPropagation();
       const rect = overlay.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+
       const startX = e.clientX;
       const startY = e.clientY;
-      const origW = layout.width;
-      const origH = layout.height;
-      resizeHandle.setPointerCapture(e.pointerId);
+      const origLayout = { ...st.layout };
+      const handleDir = handleEl?.dataset?.handle || null;
+
+      st.dragging = true;
+      box.classList.add("is-dragging");
+      const captureTarget = handleEl || box;
+      try { captureTarget.setPointerCapture(e.pointerId); } catch {}
+
       const onMove = ev => {
-        const w = Math.max(0.14, Math.min(1 - layout.x, origW + (ev.clientX - startX) / rect.width));
-        const h = Math.max(0.18, Math.min(1 - layout.y, origH + (ev.clientY - startY) / rect.height));
-        layout = { ...layout, width: w, height: h };
-        syncBox();
+        const dxPx = ev.clientX - startX;
+        const dyPx = ev.clientY - startY;
+        if (handleDir) {
+          const res = computeResizedXenoHudLayout(origLayout, handleDir, dxPx, dyPx, rect.width, rect.height);
+          st.layout = res.layout;
+          applyHudBoxGeometry(st, res.hitLimit);
+        } else {
+          const res = computeMovedXenoHudLayout(origLayout, dxPx / rect.width, dyPx / rect.height);
+          st.layout = res.layout;
+          applyHudBoxGeometry(st, res.clamped);
+        }
+        pushTransientPreview();
       };
-      const onUp = () => {
-        resizeHandle.removeEventListener("pointermove", onMove);
-        resizeHandle.removeEventListener("pointerup", onUp);
-        void saveLayout();
+
+      const onEnd = () => {
+        captureTarget.removeEventListener("pointermove", onMove);
+        captureTarget.removeEventListener("pointerup", onEnd);
+        captureTarget.removeEventListener("pointercancel", onEnd);
+        st.dragging = false;
+        box.classList.remove("is-dragging", "is-clamped");
+        applyHudBoxGeometry(st, false);
+        void persistLayout();
       };
-      resizeHandle.addEventListener("pointermove", onMove);
-      resizeHandle.addEventListener("pointerup", onUp);
+
+      captureTarget.addEventListener("pointermove", onMove);
+      captureTarget.addEventListener("pointerup", onEnd);
+      captureTarget.addEventListener("pointercancel", onEnd);
     });
   }
 
-  // ── 3. Settings UI (Providers, Subscriptions, API Keys, Rules) ──
+  // ── 3. Settings UI (Dedicated AI Tab: Providers, Subscriptions, Auto-Verify, Rules) ──
 
   async function refreshProviderData() {
     try {
@@ -308,14 +499,44 @@ if (!isFinalOutput) {
     } catch (err) {
       providerData = { remoteBlocked: true, error: err.message };
     }
+    renderSetupBanner();
     renderSettingsPanel();
+  }
+
+  async function verifyProviderNow(providerId, { activate = true } = {}) {
+    if (verifyBusy) return;
+    verifyBusy = true;
+    verifyFeedback = {
+      providerId,
+      tone: "checking",
+      message: "⟳ Prüfe Account & Modellzugriff…",
+    };
+    renderSettingsPanel();
+    try {
+      const res = await apiJson("/api/xeno-ai/providers/verify", { providerId, activate });
+      providerData = res;
+      const v = res.verification;
+      verifyFeedback = {
+        providerId,
+        tone: "ok",
+        message: `✓ Verbindung erfolgreich geprüft (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
+      };
+    } catch (err) {
+      if (err.data?.statuses) providerData = err.data;
+      verifyFeedback = {
+        providerId,
+        tone: "error",
+        message: `✕ Prüfung fehlgeschlagen: ${err.message}`,
+      };
+    } finally {
+      verifyBusy = false;
+      renderSetupBanner();
+      renderSettingsPanel();
+    }
   }
 
   function renderSettingsPanel() {
     if (!settingsHost) return;
-    if (settingsSection) {
-      settingsSection.hidden = false; // Settings provider config stays visible in System tab
-    }
     settingsHost.replaceChildren();
 
     // A) AI Provider & Auth section
@@ -340,22 +561,44 @@ if (!isFinalOutput) {
       apiGroup.label = "Direct API Keys";
       for (const item of providerData.summary.catalog) {
         const st = providerData.statuses[item.id];
-        const mark = st?.authenticated ? "✓ " : "";
+        const mark = st?.verified ? "✓ " : st?.authenticated ? "• " : "";
         const opt = new Option(`${mark}${item.label}`, item.id, false, item.id === activeId);
         (item.kind === "subscription" ? subGroup : apiGroup).append(opt);
       }
       provSelect.append(subGroup, apiGroup);
+      provSelect.disabled = verifyBusy;
       provSelect.addEventListener("change", async () => {
-        providerData = await apiJson("/api/xeno-ai/providers/settings", { provider: provSelect.value });
+        const chosen = provSelect.value;
+        verifyFeedback = null;
+        providerData = await apiJson("/api/xeno-ai/providers/settings", { provider: chosen });
+        renderSetupBanner();
         renderSettingsPanel();
+        // First-time selection of an authenticated but unverified provider -> verify automatically!
+        const nextSt = providerData?.statuses?.[chosen];
+        if (nextSt?.authenticated && !nextSt?.verified) {
+          void verifyProviderNow(chosen, { activate: true });
+        }
       });
       provLabel.append(provSelect);
       provBox.append(provLabel);
 
-      // Status pill & detail
+      // Verification / connection status banner
       const statusP = document.createElement("p");
-      statusP.className = "status-line";
-      statusP.textContent = `${activeStatus?.authenticated ? "● Connected" : "○ Not connected"} · ${activeStatus?.detail || ""}`;
+      const fb = verifyFeedback && verifyFeedback.providerId === activeId ? verifyFeedback : null;
+      if (fb) {
+        statusP.className = `xeno-verify-status is-${fb.tone}`;
+        statusP.textContent = fb.message;
+      } else if (activeStatus?.verified) {
+        statusP.className = "xeno-verify-status is-ok";
+        const ms = activeStatus.verification?.elapsedMs ? ` (${activeStatus.verification.elapsedMs} ms)` : "";
+        statusP.textContent = `✓ Geprüft & verbunden · ${activeStatus.accountLabel || activeStatus.detail || ""}${ms}`;
+      } else if (activeStatus?.authenticated) {
+        statusP.className = "xeno-verify-status";
+        statusP.textContent = `● Hinterlegt (noch nicht geprüft) · ${activeStatus.detail || ""}`;
+      } else {
+        statusP.className = "xeno-verify-status";
+        statusP.textContent = `○ Nicht verbunden · ${activeStatus?.detail || ""}`;
+      }
       provBox.append(statusP);
 
       // Auth controls for chosen provider
@@ -364,30 +607,85 @@ if (!isFinalOutput) {
       if (activeStatus?.kind === "api-key") {
         const keyInput = document.createElement("input");
         keyInput.type = "password";
+        keyInput.autocomplete = "off";
+        keyInput.value = draftApiKeyByProvider[activeId] ?? "";
+        keyInput.disabled = verifyBusy;
         keyInput.placeholder = activeStatus.authenticated
-          ? `Saved (${activeStatus.accountLabel}) — enter new key to replace`
-          : "Paste API key (stored locally only, never exported)";
+          ? `Gespeichert (${activeStatus.accountLabel}) — neuen Key zum Ersetzen eingeben`
+          : "API-Key einfügen (wird beim Speichern automatisch geprüft)";
+        keyInput.addEventListener("input", () => {
+          draftApiKeyByProvider[activeId] = keyInput.value;
+        });
+
+        const saveAndVerify = async () => {
+          const candidate = keyInput.value.trim();
+          if (!candidate || verifyBusy) return;
+          verifyBusy = true;
+          verifyFeedback = {
+            providerId: activeId,
+            tone: "checking",
+            message: "⟳ Prüfe API-Key & Modellzugriff…",
+          };
+          renderSettingsPanel();
+          try {
+            const res = await apiJson("/api/xeno-ai/providers/api-key", {
+              providerId: activeId,
+              apiKey: candidate,
+              verify: true,
+              activate: true,
+            });
+            providerData = res;
+            delete draftApiKeyByProvider[activeId];
+            const v = res.verification;
+            verifyFeedback = {
+              providerId: activeId,
+              tone: "ok",
+              message: `✓ API-Key gültig & gespeichert (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
+            };
+          } catch (err) {
+            verifyFeedback = {
+              providerId: activeId,
+              tone: "error",
+              message: `✕ Ungültiger API-Key / Prüfung fehlgeschlagen: ${err.message}`,
+            };
+          } finally {
+            verifyBusy = false;
+            renderSetupBanner();
+            renderSettingsPanel();
+            if (verifyFeedback?.tone === "error") {
+              settingsHost?.querySelector("input[type='password']")?.focus?.();
+            }
+          }
+        };
+
+        keyInput.addEventListener("keydown", e => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void saveAndVerify();
+          }
+        });
+
         const saveBtn = document.createElement("button");
         saveBtn.type = "button";
         saveBtn.className = "rd-btn rd-btn-primary";
-        saveBtn.textContent = "Save Key";
-        saveBtn.addEventListener("click", async () => {
-          if (!keyInput.value.trim()) return;
-          providerData = await apiJson("/api/xeno-ai/providers/api-key", {
-            providerId: activeId,
-            apiKey: keyInput.value.trim(),
-          });
-          renderSettingsPanel();
-        });
+        saveBtn.dataset.xenoAuthPrimary = "1";
+        saveBtn.disabled = verifyBusy;
+        saveBtn.textContent = verifyBusy ? "Prüfe…" : "Prüfen & Speichern";
+        saveBtn.addEventListener("click", () => void saveAndVerify());
+
         const clearBtn = document.createElement("button");
         clearBtn.type = "button";
         clearBtn.className = "rd-btn rd-btn-ghost";
+        clearBtn.disabled = verifyBusy;
         clearBtn.textContent = "Clear";
         clearBtn.addEventListener("click", async () => {
+          delete draftApiKeyByProvider[activeId];
+          verifyFeedback = null;
           providerData = await apiJson("/api/xeno-ai/providers/api-key", {
             providerId: activeId,
             clear: true,
           });
+          renderSetupBanner();
           renderSettingsPanel();
         });
         authRow.append(keyInput, saveBtn, clearBtn);
@@ -395,12 +693,14 @@ if (!isFinalOutput) {
         const loginBtn = document.createElement("button");
         loginBtn.type = "button";
         loginBtn.className = "rd-btn rd-btn-primary";
+        loginBtn.dataset.xenoAuthPrimary = "1";
+        loginBtn.disabled = verifyBusy;
         loginBtn.textContent = activeStatus?.authenticated ? "Re-authenticate" : "Sign In";
         const loginOut = document.createElement("p");
         loginOut.className = "settings-hint";
         loginBtn.addEventListener("click", async () => {
           loginBtn.disabled = true;
-          loginOut.textContent = "Starting official CLI login…";
+          loginOut.textContent = "Starte offiziellen CLI-Login…";
           try {
             const res = await apiJson("/api/xeno-ai/providers/login", { providerId: activeId });
             loginOut.replaceChildren();
@@ -413,7 +713,10 @@ if (!isFinalOutput) {
               loginOut.append(a);
               if (res.code) loginOut.append(` · Code: ${res.code}`);
             } else {
-              loginOut.textContent = res.message || res.output || "Login started — complete in terminal/browser, then click Refresh.";
+              loginOut.textContent = res.message || res.output || "Login gestartet — im Browser/Terminal abschließen, danach auf 'Prüfen & Aktualisieren' klicken.";
+            }
+            if (res.status === "authenticated") {
+              void verifyProviderNow(activeId, { activate: true });
             }
           } catch (err) {
             loginOut.textContent = `Login error: ${err.message}`;
@@ -424,13 +727,29 @@ if (!isFinalOutput) {
         const refreshBtn = document.createElement("button");
         refreshBtn.type = "button";
         refreshBtn.className = "rd-btn rd-btn-ghost";
-        refreshBtn.textContent = "Refresh";
-        refreshBtn.addEventListener("click", () => void refreshProviderData());
+        refreshBtn.disabled = verifyBusy;
+        refreshBtn.textContent = "Prüfen & Aktualisieren";
+        refreshBtn.addEventListener("click", async () => {
+          await refreshProviderData();
+          const st = providerData?.statuses?.[activeId];
+          if (st?.authenticated) {
+            await verifyProviderNow(activeId, { activate: true });
+          } else {
+            verifyFeedback = {
+              providerId: activeId,
+              tone: "error",
+              message: `✕ Noch nicht angemeldet: ${st?.detail || "Bitte zuerst anmelden."}`,
+            };
+            renderSettingsPanel();
+          }
+        });
         const logoutBtn = document.createElement("button");
         logoutBtn.type = "button";
         logoutBtn.className = "rd-btn rd-btn-ghost";
+        logoutBtn.disabled = verifyBusy;
         logoutBtn.textContent = "Sign Out";
         logoutBtn.addEventListener("click", async () => {
+          verifyFeedback = null;
           await apiJson("/api/xeno-ai/providers/logout", { providerId: activeId });
           await refreshProviderData();
         });
@@ -472,6 +791,7 @@ if (!isFinalOutput) {
       const testBtn = document.createElement("button");
       testBtn.type = "button";
       testBtn.className = "rd-btn rd-btn-ghost";
+      testBtn.disabled = verifyBusy;
       testBtn.textContent = "Test AI Connection";
       const testStatus = document.createElement("span");
       testStatus.className = "settings-hint";
@@ -480,7 +800,15 @@ if (!isFinalOutput) {
         testStatus.textContent = "Pinging Hive Mind…";
         try {
           const r = await apiJson("/api/xeno-ai/providers/test", { providerId: activeId });
+          if (r?.statuses) providerData = r;
           testStatus.textContent = `✓ ${r.reply} (${r.elapsedMs} ms)`;
+          verifyFeedback = {
+            providerId: activeId,
+            tone: "ok",
+            message: `✓ Verbindung erfolgreich geprüft (${r.model || activeId}, ${r.elapsedMs} ms)`,
+          };
+          renderSetupBanner();
+          renderSettingsPanel();
         } catch (err) {
           testStatus.textContent = `✗ ${err.message}`;
         } finally {
@@ -671,8 +999,24 @@ if (!isFinalOutput) {
   toggleBtn?.addEventListener("click", () => {
     void runAction(async () => {
       const next = !latestSnapshot?.enabled;
-      const snap = await apiJson("/api/xeno-ai/enable", { enabled: next });
-      xenoHud.applySnapshot(snap);
+      try {
+        const snap = await apiJson("/api/xeno-ai/enable", { enabled: next });
+        pendingActivation = false;
+        pendingActivationBoardId = null;
+        setupRedirectReason = null;
+        renderSetupBanner();
+        xenoHud.applySnapshot(snap);
+      } catch (err) {
+        if (next && (err.status === 412 || err.data?.needsSetup)) {
+          openAiSettingsTab({
+            fromActivation: true,
+            boardId: latestSnapshot?.match?.boardId,
+            reason: err.data?.error || err.message,
+          });
+          return;
+        }
+        throw err;
+      }
     });
   });
 
@@ -681,8 +1025,8 @@ if (!isFinalOutput) {
     if (!btn) return;
     const action = btn.dataset.xenoAction;
     if (action === "position-hud") {
-      if (positioningActive) stopPositioningOverlay();
-      else startPositioningOverlay();
+      positioningActive = !positioningActive;
+      syncInteractiveHudOverlay();
       renderDashboard();
       return;
     }
@@ -754,6 +1098,13 @@ if (!isFinalOutput) {
         .catch(() => {});
     }
   });
+
+  // Keep Dashboard interactive HUD overlay cleanly synchronized with View & Align mode changes
+  const viewObserver = new MutationObserver(() => syncInteractiveHudOverlay());
+  const cpEl = document.getElementById("control-panel");
+  if (cpEl) viewObserver.observe(cpEl, { attributes: true, attributeFilter: ["data-active-view"] });
+  const alignBtnEl = document.getElementById("align-mode-button");
+  if (alignBtnEl) viewObserver.observe(alignBtnEl, { attributes: true, attributeFilter: ["aria-pressed"] });
 
   // Initial fetch & camera trigger poll loop (550ms interval, no-ops immediately when disabled)
   void apiJson("/api/xeno-ai/state").then(snap => xenoHud.applySnapshot(snap)).catch(() => {});

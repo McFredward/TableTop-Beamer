@@ -278,6 +278,7 @@ const SETTINGS_SUBTAB_LABELS = {
   animations: "Animations",
   projection: "Projection",
   system: "System",
+  ai: "AI",
 };
 
 // Control IDs whose ownership belongs exclusively to the Settings view.

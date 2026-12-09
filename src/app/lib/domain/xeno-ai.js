@@ -40,6 +40,17 @@ export const DIFFICULTY_MODES = Object.freeze([
   "cinematic",
 ]);
 
+export const XENO_AI_HUD_BOUNDS = Object.freeze({
+  minWidth: 0.14,
+  maxWidth: 0.72,
+  minHeight: 0.18,
+  maxHeight: 0.90,
+  minX: 0,
+  maxX: 1,
+  minY: 0,
+  maxY: 1,
+});
+
 export const DEFAULT_XENO_AI_HUD_LAYOUT = Object.freeze({
   x: 0.018,
   y: 0.12,
@@ -61,10 +72,10 @@ const wrapAngle = deg => (((Number(deg) || 0) % 360) + 540) % 360 - 180;
 
 export function normalizeXenoAiHudLayout(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
-  const width = clamp(Number(src.width), 0.14, 0.75, DEFAULT_XENO_AI_HUD_LAYOUT.width);
-  const height = clamp(Number(src.height), 0.18, 0.92, DEFAULT_XENO_AI_HUD_LAYOUT.height);
-  const x = clamp(Number(src.x), 0, Math.max(0, 1 - width), DEFAULT_XENO_AI_HUD_LAYOUT.x);
-  const y = clamp(Number(src.y), 0, Math.max(0, 1 - height), DEFAULT_XENO_AI_HUD_LAYOUT.y);
+  const width = clamp(Number(src.width), XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, DEFAULT_XENO_AI_HUD_LAYOUT.width);
+  const height = clamp(Number(src.height), XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, DEFAULT_XENO_AI_HUD_LAYOUT.height);
+  const x = clamp(Number(src.x), XENO_AI_HUD_BOUNDS.minX, Math.max(0, XENO_AI_HUD_BOUNDS.maxX - width), DEFAULT_XENO_AI_HUD_LAYOUT.x);
+  const y = clamp(Number(src.y), XENO_AI_HUD_BOUNDS.minY, Math.max(0, XENO_AI_HUD_BOUNDS.maxY - height), DEFAULT_XENO_AI_HUD_LAYOUT.y);
   const rotationDeg = Math.round(wrapAngle(src.rotationDeg ?? 0) * 10) / 10;
   const rawPad = src.triggerPad && typeof src.triggerPad === "object" ? src.triggerPad : {};
   const padW = clamp(Number(rawPad.width), 0.15, 0.65, DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.width);
@@ -78,6 +89,118 @@ export function normalizeXenoAiHudLayout(raw) {
     height,
     rotationDeg,
     triggerPad: { x: padX, y: padY, width: padW, height: padH },
+  };
+}
+
+// Compute a bounded drag translation of the Xeno HUD inside normalized [0..1] projector space.
+export function computeMovedXenoHudLayout(baseLayout, dxNorm, dyNorm) {
+  const base = normalizeXenoAiHudLayout(baseLayout);
+  const rawX = base.x + (Number(dxNorm) || 0);
+  const rawY = base.y + (Number(dyNorm) || 0);
+  const maxX = Math.max(0, XENO_AI_HUD_BOUNDS.maxX - base.width);
+  const maxY = Math.max(0, XENO_AI_HUD_BOUNDS.maxY - base.height);
+  const x = clamp(rawX, XENO_AI_HUD_BOUNDS.minX, maxX, base.x);
+  const y = clamp(rawY, XENO_AI_HUD_BOUNDS.minY, maxY, base.y);
+  return {
+    layout: { ...base, x, y },
+    clamped: rawX < XENO_AI_HUD_BOUNDS.minX || rawX > maxX || rawY < XENO_AI_HUD_BOUNDS.minY || rawY > maxY,
+  };
+}
+
+// Compute a bounded 8-direction resize ("nw","n","ne","e","se","s","sw","w") in viewport pixel space,
+// anchoring the opposite edge/corner cleanly even when the HUD is rotated (0/90/180/270 deg).
+export function computeResizedXenoHudLayout(baseLayout, handle, dxPx, dyPx, areaWidth, areaHeight) {
+  const base = normalizeXenoAiHudLayout(baseLayout);
+  const aw = Math.max(1, Number(areaWidth) || 1);
+  const ah = Math.max(1, Number(areaHeight) || 1);
+  const dir = String(handle || "se").toLowerCase();
+  const hasE = dir.includes("e");
+  const hasW = dir.includes("w");
+  const hasS = dir.includes("s");
+  const hasN = dir.includes("n");
+
+  const rad = ((base.rotationDeg || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = Number(dxPx) || 0;
+  const dy = Number(dyPx) || 0;
+
+  // Project pointer delta onto box-local axes (rotate by -rad)
+  const localDx = dx * cos + dy * sin;
+  const localDy = -dx * sin + dy * cos;
+
+  const origWpx = base.width * aw;
+  const origHpx = base.height * ah;
+  const rawWpx = origWpx + (hasE ? localDx : hasW ? -localDx : 0);
+  const rawHpx = origHpx + (hasS ? localDy : hasN ? -localDy : 0);
+
+  const rawW = rawWpx / aw;
+  const rawH = rawHpx / ah;
+  let width = clamp(rawW, XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, base.width);
+  let height = clamp(rawH, XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, base.height);
+
+  // When axis-aligned (0/180 deg), prevent growing past the screen edge so the anchored opposite edge never slides.
+  let hitEdge = false;
+  if (Math.abs(sin) < 0.001) {
+    const flipped = cos < 0;
+    const growLeft = flipped ? hasE : hasW;
+    const growRight = flipped ? hasW : hasE;
+    const growTop = flipped ? hasS : hasN;
+    const growBottom = flipped ? hasN : hasS;
+    const origLeft = base.x;
+    const origRight = base.x + base.width;
+    const origTop = base.y;
+    const origBottom = base.y + base.height;
+
+    if (growLeft && origRight - width < XENO_AI_HUD_BOUNDS.minX) {
+      width = clamp(origRight - XENO_AI_HUD_BOUNDS.minX, XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, base.width);
+      hitEdge = true;
+    }
+    if (growRight && origLeft + width > XENO_AI_HUD_BOUNDS.maxX) {
+      width = clamp(XENO_AI_HUD_BOUNDS.maxX - origLeft, XENO_AI_HUD_BOUNDS.minWidth, XENO_AI_HUD_BOUNDS.maxWidth, base.width);
+      hitEdge = true;
+    }
+    if (growTop && origBottom - height < XENO_AI_HUD_BOUNDS.minY) {
+      height = clamp(origBottom - XENO_AI_HUD_BOUNDS.minY, XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, base.height);
+      hitEdge = true;
+    }
+    if (growBottom && origTop + height > XENO_AI_HUD_BOUNDS.maxY) {
+      height = clamp(XENO_AI_HUD_BOUNDS.maxY - origTop, XENO_AI_HUD_BOUNDS.minHeight, XENO_AI_HUD_BOUNDS.maxHeight, base.height);
+      hitEdge = true;
+    }
+  }
+
+  const appliedDwPx = width * aw - origWpx;
+  const appliedDhPx = height * ah - origHpx;
+  const shiftLocalX = hasE ? appliedDwPx / 2 : hasW ? -appliedDwPx / 2 : 0;
+  const shiftLocalY = hasS ? appliedDhPx / 2 : hasN ? -appliedDhPx / 2 : 0;
+  const shiftWorldX = shiftLocalX * cos - shiftLocalY * sin;
+  const shiftWorldY = shiftLocalX * sin + shiftLocalY * cos;
+
+  const origCx = base.x + base.width / 2;
+  const origCy = base.y + base.height / 2;
+  const rawX = origCx + shiftWorldX / aw - width / 2;
+  const rawY = origCy + shiftWorldY / ah - height / 2;
+
+  const maxX = Math.max(0, XENO_AI_HUD_BOUNDS.maxX - width);
+  const maxY = Math.max(0, XENO_AI_HUD_BOUNDS.maxY - height);
+  const x = clamp(rawX, XENO_AI_HUD_BOUNDS.minX, maxX, base.x);
+  const y = clamp(rawY, XENO_AI_HUD_BOUNDS.minY, maxY, base.y);
+
+  const hitLimit =
+    hitEdge ||
+    rawW < XENO_AI_HUD_BOUNDS.minWidth ||
+    rawW > XENO_AI_HUD_BOUNDS.maxWidth ||
+    rawH < XENO_AI_HUD_BOUNDS.minHeight ||
+    rawH > XENO_AI_HUD_BOUNDS.maxHeight ||
+    rawX < XENO_AI_HUD_BOUNDS.minX ||
+    rawX > maxX ||
+    rawY < XENO_AI_HUD_BOUNDS.minY ||
+    rawY > maxY;
+
+  return {
+    layout: { ...base, x, y, width, height },
+    hitLimit,
   };
 }
 

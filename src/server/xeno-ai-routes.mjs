@@ -41,9 +41,11 @@ export function createXenoAiRouteHandler({
         const boardId = searchParams.get("boardId") || getActiveBoardId();
         const wantDebug = searchParams.get("debug") === "1" && isLocalCameraRequest(req);
         const snap = wantDebug ? engine.getDebugSnapshot(boardId) : engine.getPublicSnapshot(boardId);
+        const readiness = await providers.getAccessReadiness?.().catch(() => null);
         sendJson(res, 200, {
           ...snap,
           localHost: isLocalCameraRequest(req),
+          readiness,
           providerSummary: {
             activeProvider: credentialsStore.getActiveProvider(),
             activeModel: credentialsStore.getModel(),
@@ -70,7 +72,20 @@ export function createXenoAiRouteHandler({
           sendJson(res, 400, { error: "AI Xeno Player is only available on Nemesis & Nemesis: Lockdown boards (A & B)." });
           return true;
         }
-        const snapshot = await engine.setEnabled(boardId, Boolean(body?.enabled));
+        const wantEnable = Boolean(body?.enabled);
+        if (wantEnable && providers.getAccessReadiness) {
+          const readiness = await providers.getAccessReadiness({ force: true });
+          if (!readiness?.ready) {
+            sendJson(res, 412, {
+              ok: false,
+              needsSetup: true,
+              readiness,
+              error: "Kein KI-API-Key oder angemeldeter Abo-Account hinterlegt. Bitte zuerst in Einstellungen → AI konfigurieren.",
+            });
+            return true;
+          }
+        }
+        const snapshot = await engine.setEnabled(boardId, wantEnable);
         sendJson(res, 200, snapshot);
         return true;
       }
@@ -85,6 +100,13 @@ export function createXenoAiRouteHandler({
           return true;
         }
         const current = engine.getPublicSnapshot(boardId)?.config ?? normalizeXenoAiConfig({}, boardId);
+        // Transient HUD preview during live drag/resize: broadcasts immediately to /output & /ssr without disk I/O
+        if (body?.transient === true && body?.hudLayout) {
+          const previewLayout = normalizeXenoAiHudLayout({ ...current.hudLayout, ...body.hudLayout });
+          const snap = engine.setTransientHudLayout?.(boardId, previewLayout) ?? engine.getPublicSnapshot(boardId);
+          sendJson(res, 200, snap);
+          return true;
+        }
         const nextPatch = {
           ...current,
           ...(body?.eventPhaseMode !== undefined && { eventPhaseMode: body.eventPhaseMode }),
@@ -96,6 +118,7 @@ export function createXenoAiRouteHandler({
           ...(body?.hudLayout && { hudLayout: normalizeXenoAiHudLayout({ ...current.hudLayout, ...body.hudLayout }) }),
         };
         const normalized = normalizeXenoAiConfig(nextPatch, boardId);
+        engine.clearTransientHudLayout?.(boardId);
         await updateBoardXenoConfig(boardId, normalized);
         engine.onBoardChanged();
         sendJson(res, 200, engine.getPublicSnapshot(boardId));
@@ -206,6 +229,7 @@ export function createXenoAiRouteHandler({
           model: body?.model,
           effort: body?.effort,
         });
+        providers.invalidateReadinessCache?.();
         sendJson(res, 200, await providers.getAllStatuses());
         return true;
       }
@@ -215,10 +239,69 @@ export function createXenoAiRouteHandler({
         const body = await parseJsonBody(req, { maxBytes: 4096 });
         if (body?.clear === true) {
           await credentialsStore.clearApiKey(body.providerId);
-        } else {
-          await credentialsStore.setApiKey(body?.providerId, body?.apiKey);
+          providers.invalidateReadinessCache?.();
+          sendJson(res, 200, await providers.getAllStatuses());
+          return true;
         }
-        sendJson(res, 200, await providers.getAllStatuses());
+        const providerId = body?.providerId;
+        const candidateKey = String(body?.apiKey ?? "").trim();
+        let verification = null;
+        if (providers.verifyProvider && body?.verify !== false) {
+          try {
+            verification = await providers.verifyProvider(providerId, { apiKeyOverride: candidateKey });
+          } catch (verifyErr) {
+            sendJson(res, 422, {
+              ok: false,
+              verified: false,
+              error: verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+            });
+            return true;
+          }
+        }
+        await credentialsStore.setApiKey(providerId, candidateKey);
+        if (body?.activate !== false) {
+          await credentialsStore.updateSettings({ provider: providerId });
+        }
+        if (verification) {
+          await credentialsStore.setVerification?.(providerId, verification);
+        }
+        providers.invalidateReadinessCache?.();
+        sendJson(res, 200, {
+          ok: true,
+          verified: Boolean(verification?.ok),
+          verification,
+          ...(await providers.getAllStatuses()),
+        });
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/providers/verify" && req.method === "POST") {
+        if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
+        const providerId = body?.providerId || credentialsStore.getActiveProvider();
+        try {
+          const verification = await providers.verifyProvider(providerId);
+          if (body?.activate !== false) {
+            await credentialsStore.updateSettings({ provider: providerId });
+          }
+          await credentialsStore.setVerification?.(providerId, verification);
+          providers.invalidateReadinessCache?.();
+          sendJson(res, 200, {
+            ok: true,
+            verified: true,
+            verification,
+            ...(await providers.getAllStatuses()),
+          });
+        } catch (verifyErr) {
+          await credentialsStore.clearVerification?.(providerId);
+          providers.invalidateReadinessCache?.();
+          sendJson(res, 422, {
+            ok: false,
+            verified: false,
+            error: verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+            ...(await providers.getAllStatuses()),
+          });
+        }
         return true;
       }
 
@@ -226,6 +309,7 @@ export function createXenoAiRouteHandler({
         if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 });
         const result = await providers.startSubscriptionLogin(body?.providerId);
+        providers.invalidateReadinessCache?.();
         sendJson(res, 200, result);
         return true;
       }
@@ -234,6 +318,7 @@ export function createXenoAiRouteHandler({
         if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 });
         const result = await providers.logoutSubscription(body?.providerId);
+        providers.invalidateReadinessCache?.();
         sendJson(res, 200, { ...result, ...(await providers.getAllStatuses()) });
         return true;
       }
@@ -241,8 +326,13 @@ export function createXenoAiRouteHandler({
       if (routePath === "/api/xeno-ai/providers/test" && req.method === "POST") {
         if (!requireLocal(req, res) || !requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
-        const result = await providers.testConnection(body?.providerId || credentialsStore.getActiveProvider());
-        sendJson(res, 200, result);
+        const providerId = body?.providerId || credentialsStore.getActiveProvider();
+        const result = await providers.testConnection(providerId);
+        if (result?.ok) {
+          await credentialsStore.setVerification?.(providerId, result);
+          providers.invalidateReadinessCache?.();
+        }
+        sendJson(res, 200, { ...result, ...(await providers.getAllStatuses()) });
         return true;
       }
 

@@ -104,3 +104,86 @@ test("Xeno AI routes block remote LAN clients from accessing provider credential
   assert.equal(replies[1].code, 200);
   assert.equal(replies[1].body.activeProvider, "codex-cli");
 });
+
+test("Xeno AI routes enforce activation credential gate (412), auto-verify API keys on first entry (422 vs 200), and support transient HUD preview", async () => {
+  const replies = [];
+  let savedKey = "";
+  let verifiedMap = {};
+  let activeProvider = "anthropic-api";
+  let persistedConfigCalls = 0;
+  let transientLayout = null;
+  let enabledState = false;
+
+  let nextBody = {};
+  const handler = createXenoAiRouteHandler({
+    engine: {
+      getPublicSnapshot: () => ({ supported: true, enabled: enabledState, config: { hudLayout: transientLayout || { x: 0.02, y: 0.12, width: 0.25, height: 0.74, rotationDeg: 0 } } }),
+      setEnabled: async (_b, on) => { enabledState = on; return { supported: true, enabled: on }; },
+      setTransientHudLayout: (_b, l) => { transientLayout = l; return { supported: true, enabled: enabledState, config: { hudLayout: l } }; },
+      clearTransientHudLayout: () => { transientLayout = null; },
+      onBoardChanged: () => {},
+    },
+    providers: {
+      getAccessReadiness: async () => ({ ready: Boolean(savedKey), activeProvider, reason: savedKey ? "ok" : "no_credentials" }),
+      verifyProvider: async (prov, { apiKeyOverride } = {}) => {
+        if (apiKeyOverride !== "sk-ant-good-key-123456") throw new Error("Anthropic API 401: invalid key");
+        return { ok: true, verified: true, providerId: prov, model: "claude-sonnet-4-5", elapsedMs: 42, fingerprint: "abc123" };
+      },
+      getAllStatuses: async () => ({ activeProvider, readiness: { ready: Boolean(savedKey) }, statuses: { [activeProvider]: { authenticated: Boolean(savedKey), verified: Boolean(verifiedMap[activeProvider]) } } }),
+      invalidateReadinessCache: () => {},
+    },
+    credentialsStore: {
+      getActiveProvider: () => activeProvider,
+      getModel: () => "claude-sonnet-4-5",
+      setApiKey: async (_p, k) => { savedKey = k; },
+      clearApiKey: async () => { savedKey = ""; verifiedMap = {}; },
+      updateSettings: async ({ provider } = {}) => { if (provider) activeProvider = provider; },
+      setVerification: async (p, v) => { verifiedMap[p] = v; },
+      clearVerification: async (p) => { delete verifiedMap[p]; },
+    },
+    getActiveBoardId: () => "nemesis-board-a",
+    updateBoardXenoConfig: async () => { persistedConfigCalls++; },
+    parseJsonBody: async () => nextBody,
+    sendJson: (_res, code, body) => replies.push({ code, body }),
+  });
+
+  const postLocal = () => ({ method: "POST", headers: { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173" }, socket: { remoteAddress: "127.0.0.1" } });
+
+  // 1. Activating without credentials -> 412 needsSetup: true
+  nextBody = { boardId: "nemesis-board-a", enabled: true };
+  await handler(postLocal(), {}, "/api/xeno-ai/enable", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 412);
+  assert.equal(replies.at(-1).body.needsSetup, true);
+  assert.equal(enabledState, false);
+
+  // 2. Entering an invalid API key -> 422 rejected, NOT saved!
+  nextBody = { providerId: "anthropic-api", apiKey: "sk-ant-bad-key-000000" };
+  await handler(postLocal(), {}, "/api/xeno-ai/providers/api-key", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 422);
+  assert.equal(savedKey, "");
+
+  // 3. Entering a valid API key -> auto-verified & saved (200)
+  nextBody = { providerId: "anthropic-api", apiKey: "sk-ant-good-key-123456" };
+  await handler(postLocal(), {}, "/api/xeno-ai/providers/api-key", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.verified, true);
+  assert.equal(savedKey, "sk-ant-good-key-123456");
+
+  // 4. Now activating succeeds (200)!
+  nextBody = { boardId: "nemesis-board-a", enabled: true };
+  await handler(postLocal(), {}, "/api/xeno-ai/enable", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(enabledState, true);
+
+  // 5. Transient HUD drag preview broadcasts live WITHOUT disk write; final save persists
+  nextBody = { boardId: "nemesis-board-a", transient: true, hudLayout: { x: 0.4, y: 0.1, width: 0.3, height: 0.5 } };
+  await handler(postLocal(), {}, "/api/xeno-ai/config", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(persistedConfigCalls, 0);
+  assert.ok(Math.abs(transientLayout.x - 0.4) < 1e-6);
+
+  nextBody = { boardId: "nemesis-board-a", transient: false, hudLayout: { x: 0.4, y: 0.1, width: 0.3, height: 0.5 } };
+  await handler(postLocal(), {}, "/api/xeno-ai/config", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(persistedConfigCalls, 1);
+});

@@ -36,6 +36,9 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
       TT_BEAMER_SSR_AUTOSTART: "0",
       TT_BEAMER_LIVE_LOG_PATH: path.join(tmpDir, "live.jsonl"),
       TT_BEAMER_XENO_STATE_PATH: path.join(tmpDir, "runtime-xeno-ai.json"),
+      TT_BEAMER_AI_CREDENTIALS_PATH: path.join(tmpDir, "ai-credentials.local.json"),
+      TT_BEAMER_XENO_DISABLE_CLI_PROBE: "1",
+      ANTHROPIC_API_KEY: "sk-ant-e2e-configured-test-key",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -124,6 +127,22 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
     assert.ok(prov.statuses["anthropic-api"]);
     assert.ok(prov.statuses["openai-api"]);
     assert.ok(prov.statuses["google-api"]);
+    assert.equal(prov.readiness.ready, true);
+
+    // 7. Switching to unconfigured provider blocks enabling with 412 needsSetup: true
+    await fetch(`${base}/api/xeno-ai/providers/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "openai-api" }),
+    });
+    const blockedRes = await fetch(`${base}/api/xeno-ai/enable`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "nemesis-lockdown-b", enabled: true }),
+    });
+    assert.equal(blockedRes.status, 412);
+    const blockedBody = await blockedRes.json();
+    assert.equal(blockedBody.needsSetup, true);
   } finally {
     server.kill("SIGTERM");
     await new Promise(r => setTimeout(r, 300));

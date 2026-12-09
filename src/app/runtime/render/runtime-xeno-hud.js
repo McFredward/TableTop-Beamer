@@ -898,7 +898,7 @@ function createXenoHudController() {
       if (!targetContext) hideHudCanvas();
       return false;
     }
-    if (!output && alignMode) {
+    if (!output && (alignMode || uiView !== "dashboard")) {
       if (!targetContext) hideHudCanvas();
       return false;
     }

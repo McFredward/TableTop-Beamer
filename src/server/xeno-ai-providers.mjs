@@ -10,7 +10,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { PROVIDER_CATALOG } from "./xeno-ai-credentials.mjs";
+import { fingerprintApiKey, PROVIDER_CATALOG } from "./xeno-ai-credentials.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -199,12 +199,32 @@ export function createXenoAiProviders({
   fetchFn = globalThis.fetch,
   execFn = execFileAsync,
   spawnFn = spawn,
+  disableCliAutoDetect = process.env.TT_BEAMER_XENO_DISABLE_CLI_PROBE === "1",
 } = {}) {
   const activeLogins = new Map(); // providerId -> { status, url, code, output, startedAt, proc }
+  let readinessCache = null; // { value, expiresAt }
+
+  function invalidateReadinessCache() {
+    readinessCache = null;
+  }
 
   async function getCliStatus(providerId) {
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
     const bin = entry?.cliBinary;
+    if (disableCliAutoDetect) {
+      return {
+        providerId,
+        kind: "subscription",
+        installed: false,
+        authenticated: false,
+        verified: false,
+        verification: null,
+        accountLabel: null,
+        models: entry?.suggestedModels ?? [],
+        loginInProgress: false,
+        detail: `${bin} CLI probe disabled.`,
+      };
+    }
     const installed = bin ? await binaryExists(bin, execFn) : false;
     const login = activeLogins.get(providerId);
     if (!installed) {
@@ -315,26 +335,61 @@ export function createXenoAiProviders({
     const entries = await Promise.all(PROVIDER_CATALOG.map(async item => {
       if (item.kind === "api-key") {
         const keyInfo = summary.apiKeys[item.id];
+        const ver = credentialsStore.getVerification?.(item.id) ?? null;
         return [item.id, {
           providerId: item.id,
           kind: "api-key",
           installed: true,
           authenticated: keyInfo.configured,
+          verified: Boolean(keyInfo.configured && ver?.ok),
+          verification: keyInfo.configured ? ver : null,
           accountLabel: keyInfo.configured ? `${keyInfo.source === "env" ? "Env" : "Saved"} key (${keyInfo.preview})` : null,
           models: item.suggestedModels,
-          detail: keyInfo.configured ? `API key ready (${keyInfo.preview})` : `Enter ${item.envVar} or save API key.`,
+          detail: keyInfo.configured
+            ? (ver?.ok ? `API key verified (${keyInfo.preview})` : `API key saved (${keyInfo.preview}) — not yet verified`)
+            : `Enter ${item.envVar} or save API key.`,
         }];
       }
-      return [item.id, await getCliStatus(item.id)];
+      const cliSt = await getCliStatus(item.id);
+      const ver = cliSt.authenticated ? (credentialsStore.getVerification?.(item.id) ?? null) : null;
+      return [item.id, {
+        ...cliSt,
+        verified: Boolean(cliSt.authenticated && ver?.ok),
+        verification: ver,
+      }];
     }));
     const statuses = Object.fromEntries(entries);
+    const activeSt = statuses[active] ?? null;
+    const authenticatedProviders = Object.values(statuses).filter(s => s.authenticated).map(s => s.providerId);
+    const verifiedProviders = Object.values(statuses).filter(s => s.verified).map(s => s.providerId);
+    const readiness = {
+      ready: Boolean(activeSt?.authenticated),
+      activeProvider: active,
+      activeAuthenticated: Boolean(activeSt?.authenticated),
+      activeVerified: Boolean(activeSt?.verified),
+      authenticatedProviders,
+      verifiedProviders,
+      reason: activeSt?.authenticated
+        ? "ok"
+        : (authenticatedProviders.length > 0 ? "active_provider_not_configured" : "no_credentials"),
+    };
+    readinessCache = { value: readiness, expiresAt: Date.now() + 8000 };
     return {
       activeProvider: active,
       activeModel: credentialsStore.getModel(active),
       effort: credentialsStore.getEffort(),
+      readiness,
       summary,
       statuses,
     };
+  }
+
+  async function getAccessReadiness({ force = false } = {}) {
+    if (!force && readinessCache && Date.now() < readinessCache.expiresAt) {
+      return readinessCache.value;
+    }
+    const all = await getAllStatuses();
+    return all.readiness;
   }
 
   async function startSubscriptionLogin(providerId) {
@@ -412,6 +467,8 @@ export function createXenoAiProviders({
       return { ok: false, message: "Use `/logout` inside `agy` to disconnect your Antigravity account." };
     }
     activeLogins.delete(providerId);
+    await credentialsStore.clearVerification?.(providerId);
+    invalidateReadinessCache();
     return { ok: true };
   }
 
@@ -681,6 +738,7 @@ export function createXenoAiProviders({
     providerId = credentialsStore.getActiveProvider(),
     model = credentialsStore.getModel(providerId),
     effort = credentialsStore.getEffort(),
+    apiKeyOverride = null,
     sessionId = null,
     systemPrompt,
     userPrompt,
@@ -689,7 +747,9 @@ export function createXenoAiProviders({
     signal,
   }) {
     if (["anthropic-api", "openai-api", "google-api"].includes(providerId)) {
-      const { key } = credentialsStore.resolveApiKey(providerId);
+      const key = apiKeyOverride !== null
+        ? String(apiKeyOverride).trim()
+        : credentialsStore.resolveApiKey(providerId).key;
       if (!key) throw new Error(`No API key configured for ${providerId}.`);
       if (providerId === "anthropic-api") {
         return callAnthropicApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
@@ -704,7 +764,10 @@ export function createXenoAiProviders({
     });
   }
 
-  async function testConnection(providerId = credentialsStore.getActiveProvider()) {
+  async function testConnection(providerId = credentialsStore.getActiveProvider(), {
+    apiKeyOverride = null,
+    modelOverride = null,
+  } = {}) {
     const pingSchema = {
       type: "object",
       additionalProperties: false,
@@ -714,9 +777,12 @@ export function createXenoAiProviders({
         reply: { type: "string" },
       },
     };
+    const model = modelOverride || credentialsStore.getModel(providerId);
     const started = Date.now();
     const res = await invokeStructured({
       providerId,
+      model,
+      apiKeyOverride,
       systemPrompt: "Respond strictly with JSON.",
       userPrompt: 'Return {"ok": true, "reply": "Hive Mind online"}',
       images: [],
@@ -727,16 +793,65 @@ export function createXenoAiProviders({
       reply: res?.decision?.reply || "OK",
       elapsedMs: Date.now() - started,
       providerId,
-      model: credentialsStore.getModel(providerId),
+      model,
+    };
+  }
+
+  async function verifyProvider(providerId = credentialsStore.getActiveProvider(), {
+    apiKeyOverride = null,
+    modelOverride = null,
+  } = {}) {
+    const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
+    if (!entry) throw new Error(`Unsupported provider "${providerId}".`);
+
+    if (entry.kind === "api-key") {
+      const candidateKey = apiKeyOverride !== null
+        ? String(apiKeyOverride).trim()
+        : credentialsStore.resolveApiKey(providerId).key;
+      if (!candidateKey) {
+        throw new Error(`Kein API-Key für ${entry.label} eingegeben.`);
+      }
+      if (/\s/.test(candidateKey) || candidateKey.length < 10) {
+        throw new Error(`Ungültiges API-Key-Format für ${entry.label} (zu kurz oder enthält Leerzeichen).`);
+      }
+      const res = await testConnection(providerId, { apiKeyOverride: candidateKey, modelOverride });
+      if (!res.ok) {
+        throw new Error(`${entry.label} hat die Verbindungsprüfung nicht bestätigt.`);
+      }
+      return {
+        ...res,
+        verified: true,
+        fingerprint: fingerprintApiKey(candidateKey),
+      };
+    }
+
+    const cliSt = await getCliStatus(providerId);
+    if (!cliSt.installed) {
+      throw new Error(cliSt.detail || `${entry.cliBinary} CLI nicht gefunden.`);
+    }
+    if (!cliSt.authenticated) {
+      throw new Error(cliSt.detail || `${entry.label} ist nicht angemeldet.`);
+    }
+    const res = await testConnection(providerId, { modelOverride });
+    if (!res.ok) {
+      throw new Error(`${entry.label} konnte keine gültige Modellantwort liefern.`);
+    }
+    return {
+      ...res,
+      verified: true,
+      accountLabel: cliSt.accountLabel,
     };
   }
 
   return {
     getAllStatuses,
+    getAccessReadiness,
+    invalidateReadinessCache,
     getCliStatus,
     startSubscriptionLogin,
     logoutSubscription,
     invokeStructured,
     testConnection,
+    verifyProvider,
   };
 }

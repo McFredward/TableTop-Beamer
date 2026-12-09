@@ -171,3 +171,72 @@ test("JSON extraction and Gemini schema conversion handle markdown fences and nu
   const norm = normalizeParsedDecision({ tacticalMemory: { revealedRooms: [{ room: "001", tileName: "Cockpit" }] } });
   assert.equal(norm.tacticalMemory.revealedRooms["001"], "Cockpit");
 });
+
+test("First-entry API key verification rejects bad keys, persists fingerprint on success, and invalidates on key change", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-verify-test-"));
+  try {
+    const filePath = path.join(dir, "creds.json");
+    const store = createXenoCredentialsStore({ filePath, env: {} });
+
+    const fakeFetch = async (url, init) => {
+      const apiKey = init.headers?.["x-api-key"] || "";
+      if (apiKey === "sk-ant-valid-1234567890") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ content: [{ type: "tool_use", input: { ok: true, reply: "Hive Mind online" } }] }),
+        };
+      }
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ error: { message: "invalid x-api-key" } }),
+        text: async () => "invalid x-api-key",
+      };
+    };
+
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      fetchFn: fakeFetch,
+      disableCliAutoDetect: true,
+    });
+
+    // Initially unconfigured -> readiness.ready is false
+    const r0 = await providers.getAccessReadiness({ force: true });
+    assert.equal(r0.ready, false);
+    assert.equal(r0.reason, "no_credentials");
+
+    // Malformed key rejected immediately
+    await assert.rejects(
+      () => providers.verifyProvider("anthropic-api", { apiKeyOverride: "bad key" }),
+      /Ungültiges API-Key-Format/,
+    );
+
+    // 401 invalid key rejected by live check
+    await assert.rejects(
+      () => providers.verifyProvider("anthropic-api", { apiKeyOverride: "sk-ant-wrong-9999999" }),
+      /invalid x-api-key/,
+    );
+
+    // Valid key passes live verification and returns fingerprint
+    const v = await providers.verifyProvider("anthropic-api", { apiKeyOverride: "sk-ant-valid-1234567890" });
+    assert.equal(v.ok, true);
+    assert.equal(v.verified, true);
+    assert.ok(v.fingerprint.length >= 12);
+
+    await store.setApiKey("anthropic-api", "sk-ant-valid-1234567890");
+    await store.updateSettings({ provider: "anthropic-api" });
+    await store.setVerification("anthropic-api", v);
+    providers.invalidateReadinessCache();
+
+    const r1 = await providers.getAccessReadiness({ force: true });
+    assert.equal(r1.ready, true);
+    assert.equal(r1.activeVerified, true);
+
+    // Changing the key automatically invalidates old verification
+    await store.setApiKey("anthropic-api", "sk-ant-different-000000");
+    assert.equal(store.getVerification("anthropic-api"), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
