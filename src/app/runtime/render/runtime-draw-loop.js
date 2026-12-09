@@ -1720,12 +1720,21 @@
     }
   }
 
+  // The operator dashboard renders a monitoring preview; /ssr and /output
+  // keep their own cap (setFrameRateCap from the stream publisher).
+  function effectiveFrameIntervalMs() {
+    if (ctx.getOutputRole?.() === ctx.OUTPUT_ROLE_FINAL || ctx.state?.alignMode) return frameIntervalMs;
+    const previewFps = Number(ctx.state?.dashboardPreview?.maxFps) || 0;
+    return previewFps > 0 ? Math.max(frameIntervalMs, 1000 / previewFps) : frameIntervalMs;
+  }
+
   function draw(now) {
     if (now + 1 < nextRenderAt) {
       requestAnimationFrame(draw);
       return;
     }
-    nextRenderAt = Math.max(nextRenderAt + frameIntervalMs, now + frameIntervalMs / 2);
+    const intervalMs = effectiveFrameIntervalMs();
+    nextRenderAt = Math.max(nextRenderAt + intervalMs, now + intervalMs / 2);
 
     const state = ctx.state;
     const c = ctx.canvasCtx;

@@ -211,7 +211,10 @@
     const rawHeight = stage?.clientHeight || ctx.projectionArea?.clientHeight || window.innerHeight || 1;
     const cssWidth = Math.max(1, Math.round(rawWidth));
     const cssHeight = Math.max(1, Math.round(rawHeight));
-    const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
+    const nativeDpr = Math.max(1, Number(window.devicePixelRatio) || 1);
+    const previewCap = ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL
+      ? Number(ctx.state?.dashboardPreview?.maxPixelRatio) || 0 : 0;
+    const dpr = previewCap > 0 ? Math.max(1, Math.min(nativeDpr, previewCap)) : nativeDpr;
     const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
     const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
     return {

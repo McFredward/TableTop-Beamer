@@ -4935,6 +4935,15 @@ async function handleGlobalDefaultsSave(req, res) {
   const incomingDiagnosticOverlay = typeof parsed.diagnosticOverlay === "boolean" ? parsed.diagnosticOverlay : null;
   const existingDiagnosticOverlay = typeof existing?.diagnosticOverlay === "boolean" ? existing.diagnosticOverlay : null;
   const diagnosticOverlay = incomingDiagnosticOverlay ?? existingDiagnosticOverlay ?? false;
+  const DASHBOARD_PREVIEW_FPS = [0, 15, 20, 24, 30, 45, 60];
+  const DASHBOARD_PREVIEW_PIXEL_RATIOS = [0, 1, 1.5, 2];
+  const previewSource = parsed.dashboardPreview && typeof parsed.dashboardPreview === "object"
+    ? parsed.dashboardPreview : existing?.dashboardPreview;
+  const dashboardPreview = previewSource && typeof previewSource === "object" ? {
+    maxFps: DASHBOARD_PREVIEW_FPS.includes(Number(previewSource.maxFps)) ? Number(previewSource.maxFps) : 30,
+    maxPixelRatio: DASHBOARD_PREVIEW_PIXEL_RATIOS.includes(Number(previewSource.maxPixelRatio))
+      ? Number(previewSource.maxPixelRatio) : 1,
+  } : null;
 
   const next = {
     schema: "tt-beamer.global-defaults.v1",
@@ -4943,6 +4952,7 @@ async function handleGlobalDefaultsSave(req, res) {
     audio: parsed.audio ?? { enabled: true, volume: 0.7 },
     animationSpeed: parsed.animationSpeed ?? 1,
     diagnosticOverlay,
+    ...(dashboardPreview && { dashboardPreview }),
     // Phase 19-2: projection mapping corners persist across saves
     ...(parsed.projectionMapping || existing?.projectionMapping
       ? { projectionMapping: parsed.projectionMapping ?? existing?.projectionMapping }

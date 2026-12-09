@@ -999,6 +999,7 @@ const {
 // loadAndApplyGlobalDefaults come from ctx arrows so downstream
 // destructures can resolve later.
 window.TT_BEAMER_RUNTIME_GLOBAL_DEFAULTS.init({
+  applyDashboardPreviewSettings: () => applyDashboardPreviewSettings(),
   state,
   globalDefaultsStatus,
   apiDiagnoseStatus,
@@ -1163,7 +1164,37 @@ function syncDiagnosticOverlayPanel() {
     diagnosticOverlayStatus.textContent = enabled ? "Diagnostic overlay: visible" : "Diagnostic overlay: hidden";
   }
   document.body.dataset.diagnosticOverlay = enabled ? "true" : "false";
+  applyDashboardPreviewSettings();
 }
+
+// Dashboard preview budget (Settings -> System). Server-persisted in
+// global-defaults.json#dashboardPreview; only the control dashboard applies it.
+function applyDashboardPreviewSettings() {
+  const dashboardPreviewFpsSelect = document.getElementById("dashboard-preview-fps");
+  const dashboardPreviewPixelRatioSelect = document.getElementById("dashboard-preview-pixel-ratio");
+  state.dashboardPreview = window.TT_BEAMER_STATE.normalizeDashboardPreview(state.dashboardPreview);
+  const { maxFps, maxPixelRatio } = state.dashboardPreview;
+  if (dashboardPreviewFpsSelect && dashboardPreviewFpsSelect.value !== String(maxFps)) {
+    dashboardPreviewFpsSelect.value = String(maxFps);
+  }
+  if (dashboardPreviewPixelRatioSelect && dashboardPreviewPixelRatioSelect.value !== String(maxPixelRatio)) {
+    dashboardPreviewPixelRatioSelect.value = String(maxPixelRatio);
+  }
+  if (outputRole !== OUTPUT_ROLE_FINAL && typeof applyStageViewportRecompute === "function") {
+    applyStageViewportRecompute("dashboard-preview");
+  }
+}
+function setDashboardPreview(patch) {
+  state.dashboardPreview = window.TT_BEAMER_STATE.normalizeDashboardPreview({ ...state.dashboardPreview, ...patch });
+  applyDashboardPreviewSettings();
+  saveGlobalDefaultsToServer().catch((error) => {
+    console.warn("[dashboard-preview] save failed:", error?.message || error);
+  });
+}
+document.getElementById("dashboard-preview-fps")?.addEventListener("change", (event) =>
+  setDashboardPreview({ maxFps: Number(event.target.value) }));
+document.getElementById("dashboard-preview-pixel-ratio")?.addEventListener("change", (event) =>
+  setDashboardPreview({ maxPixelRatio: Number(event.target.value) }));
 function setDiagnosticOverlay(nextEnabled) {
   state.diagnosticOverlay = Boolean(nextEnabled);
   syncDiagnosticOverlayPanel();

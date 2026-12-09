@@ -53,6 +53,10 @@
       // client. Server-persisted so a dashboard toggle propagates
       // to /output/ via the global-config-update broadcast.
       diagnosticOverlay: false,
+      // Dashboard preview budget (does not affect /ssr or /output). The
+      // operator preview does not need monitor refresh rate or HiDPI
+      // resolution; both are configurable in Settings -> System.
+      dashboardPreview: normalizeDashboardPreview(null),
       uiView: "dashboard",
       settingsSubtab: "board",
       dashboardZone: "trigger",
@@ -210,7 +214,20 @@
     };
   }
 
+  const DASHBOARD_PREVIEW_FPS = [0, 15, 20, 24, 30, 45, 60];
+  const DASHBOARD_PREVIEW_PIXEL_RATIOS = [0, 1, 1.5, 2];
+  // maxFps 0 = monitor refresh rate; maxPixelRatio 0 = native devicePixelRatio.
+  function normalizeDashboardPreview(value) {
+    const maxFps = Number(value?.maxFps);
+    const maxPixelRatio = Number(value?.maxPixelRatio);
+    return {
+      maxFps: DASHBOARD_PREVIEW_FPS.includes(maxFps) ? maxFps : 30,
+      maxPixelRatio: DASHBOARD_PREVIEW_PIXEL_RATIOS.includes(maxPixelRatio) ? maxPixelRatio : 1,
+    };
+  }
+
   window.TT_BEAMER_STATE = {
+    normalizeDashboardPreview,
     createInitialState,
     createStateSelectors,
   };

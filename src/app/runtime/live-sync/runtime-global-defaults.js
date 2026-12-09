@@ -424,6 +424,11 @@
       state.diagnosticOverlay = Boolean(payload.diagnosticOverlay);
     }
 
+    if (payload?.dashboardPreview && typeof payload.dashboardPreview === "object") {
+      state.dashboardPreview = window.TT_BEAMER_STATE.normalizeDashboardPreview(payload.dashboardPreview);
+      ctx.applyDashboardPreviewSettings?.();
+    }
+
     // Phase 27 (B5/D-05/D-06): runtime session field — not stored in global-defaults.json.
     // Comes from liveSessionState.snapshot.alignModeDirtyOnOutput on the server.
     if (runtimeSessionExtras && Object.prototype.hasOwnProperty.call(runtimeSessionExtras, "alignModeDirtyOnOutput")) {

@@ -958,6 +958,30 @@
         <p id="diagnostic-overlay-status" class="status-line" aria-live="polite">Diagnostic overlay: hidden</p>
       </section>
 
+      <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="system" hidden>
+        <h2>Dashboard preview</h2>
+        <p class="settings-hint">Limits only the preview in this dashboard. The projector stream (/ssr, /output) is unaffected.</p>
+        <label>Preview frame rate
+          <select id="dashboard-preview-fps">
+            <option value="15">15 FPS</option>
+            <option value="20">20 FPS</option>
+            <option value="24">24 FPS</option>
+            <option value="30">30 FPS</option>
+            <option value="45">45 FPS</option>
+            <option value="60">60 FPS</option>
+            <option value="0">Monitor refresh rate</option>
+          </select>
+        </label>
+        <label>Preview resolution
+          <select id="dashboard-preview-pixel-ratio">
+            <option value="1">Standard (1×)</option>
+            <option value="1.5">Sharp (1.5×)</option>
+            <option value="2">HiDPI (2×)</option>
+            <option value="0">Native display scaling</option>
+          </select>
+        </label>
+      </section>
+
       <!-- Server-side Rendering controls. Bound to
            config/global-defaults.json#serverRendering via existing live-sync. -->
       <section id="settings-server-rendering" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="projection" hidden>

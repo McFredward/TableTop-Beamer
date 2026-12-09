@@ -95,6 +95,7 @@
       },
       animationSpeed: ctx.clampAnimationSpeed(state.animationSpeed),
       diagnosticOverlay: Boolean(state.diagnosticOverlay),
+      dashboardPreview: window.TT_BEAMER_STATE.normalizeDashboardPreview(state.dashboardPreview),
       ...(window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING
         ? { projectionMapping: { corners: window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING.getCornersForPersistence() } }
         : {}),
@@ -130,6 +131,10 @@
 
     if (Object.prototype.hasOwnProperty.call(payload, "diagnosticOverlay")) {
       state.diagnosticOverlay = Boolean(payload.diagnosticOverlay);
+    }
+
+    if (payload.dashboardPreview && typeof payload.dashboardPreview === "object") {
+      state.dashboardPreview = window.TT_BEAMER_STATE.normalizeDashboardPreview(payload.dashboardPreview);
     }
   }
 

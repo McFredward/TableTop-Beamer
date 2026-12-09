@@ -332,6 +332,31 @@ test("room definition lookups normalize the profile once per task and never serv
   assert.equal(normalizers.getRoomAnimationDefinitionById("power", "b"), null);
 });
 
+test("the dashboard preview frame cap applies only to the control dashboard, never to /ssr or /output", () => {
+  function framesRendered(role, dashboardPreview, alignMode = false) {
+    const state = { runtimePerf: {}, dashboardPreview, alignMode };
+    const sandbox = {
+      window: { TT_BEAMER_RUNTIME_DRAW_LOOP_CLUSTER_PADS: { init() {} } },
+      requestAnimationFrame: () => 0,
+      performance: { now: () => 0 },
+      Math, Number, Array, String, Object, Set, Map, Date, RegExp, isFinite,
+    };
+    vm.runInNewContext(readFileSync(new URL("../src/app/runtime/render/runtime-draw-loop.js", import.meta.url), "utf8"),
+      sandbox, { filename: "runtime-draw-loop.js" });
+    const loop = sandbox.window.TT_BEAMER_RUNTIME_DRAW_LOOP;
+    loop.init({ state, getOutputRole: () => role, OUTPUT_ROLE_FINAL: "final-output" });
+    for (let t = 0; t <= 1000; t += 1000 / 60) {
+      try { loop.draw(t); } catch { /* the rest of the frame needs a full runtime; only the gate matters here */ }
+    }
+    return state.runtimePerf.frameIndex;
+  }
+  const dashboard30 = framesRendered("control", { maxFps: 30, maxPixelRatio: 1 });
+  assert.ok(dashboard30 >= 29 && dashboard30 <= 32, `dashboard at 30 FPS rendered ${dashboard30} frames`);
+  assert.ok(framesRendered("control", { maxFps: 0, maxPixelRatio: 0 }) >= 60);
+  assert.ok(framesRendered("control", { maxFps: 15, maxPixelRatio: 1 }, true) >= 60, "align mode keeps full rate");
+  assert.ok(framesRendered("final-output", { maxFps: 15, maxPixelRatio: 1 }) >= 60, "/ssr and /output ignore the preview cap");
+});
+
 test("hull-flicker smoothly transitions from red to white after a room's staggered power light starts", () => {
   let nowMs = 1000;
   const drawCalls = [];
