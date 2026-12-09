@@ -37,6 +37,31 @@ async function apiJson(url, body = undefined) {
   return data;
 }
 
+const PLAYSTYLE_DETAILS = Object.freeze([
+  {
+    value: "ruthless",
+    label: "Ruthless (Maximize crew elimination)",
+    name: "Ruthless",
+    description: "Plays strictly to win and stop every player from surviving or escaping. Hunts isolated or wounded crew, locks down escape & objective rooms, chains lethal attacks, and saves Metamorphosis for maximum kills.",
+  },
+  {
+    value: "tactical",
+    label: "Tactical (Disciplined pressure)",
+    name: "Tactical",
+    description: "Uses smart, opportunistic Intruder tactics to contest objectives and punish exposed positioning. Maintains steady board pressure while giving careful crews fair counterplay.",
+  },
+  {
+    value: "cinematic",
+    label: "Cinematic Horror",
+    name: "Cinematic Horror",
+    description: "Focuses on tense sci-fi horror pacing — stalking through corridors, building suspense with Noise rolls and dramatic ambushes, and creating memorable close calls while still actively trying to defeat the crew.",
+  },
+]);
+
+function getPlaystyleInfo(value) {
+  return PLAYSTYLE_DETAILS.find(p => p.value === value) || PLAYSTYLE_DETAILS[0];
+}
+
 const isFinalOutput =
   window.TT_BEAMER_RUNTIME_ENV?.resolveOutputRoleFromLocation?.() === "final-output" ||
   /^\/(output|ssr)(\/|$)/.test(location.pathname);
@@ -1365,11 +1390,78 @@ if (!isFinalOutput) {
         ["virtual-deck", "Virtual Deck Fallback"],
       ], cfg.cardChoiceMode, v => patchConfig({ cardChoiceMode: v }));
 
-      makeSelect("AI Playstyle", [
-        ["ruthless", "Ruthless (Maximize crew elimination)"],
-        ["tactical", "Tactical (Disciplined pressure)"],
-        ["cinematic", "Cinematic Horror"],
-      ], cfg.difficulty, v => patchConfig({ difficulty: v }));
+      // AI Playstyle selector with rich mouseover / focus explanation popover
+      const playstyleWrap = document.createElement("div");
+      playstyleWrap.className = "xeno-field-with-tip";
+
+      const playstyleLbl = document.createElement("label");
+      const playstyleCaptionRow = document.createElement("span");
+      playstyleCaptionRow.className = "xeno-label-with-tip";
+      playstyleCaptionRow.append(document.createTextNode("AI Playstyle"));
+
+      const helpBadge = document.createElement("span");
+      helpBadge.className = "xeno-help-badge";
+      helpBadge.textContent = "?";
+      helpBadge.tabIndex = 0;
+      helpBadge.setAttribute("role", "button");
+      helpBadge.setAttribute("aria-label", "Explain AI Playstyles");
+      helpBadge.setAttribute("aria-describedby", "xeno-playstyle-tooltip");
+      playstyleCaptionRow.append(helpBadge);
+
+      const playstyleSel = document.createElement("select");
+      playstyleSel.dataset.xenoPlaystyleSelect = "1";
+      const activePlaystyle = getPlaystyleInfo(cfg.difficulty);
+      playstyleSel.title = `${activePlaystyle.name}: ${activePlaystyle.description}`;
+      for (const p of PLAYSTYLE_DETAILS) {
+        const opt = new Option(p.label, p.value, false, p.value === cfg.difficulty);
+        opt.title = p.description;
+        playstyleSel.add(opt);
+      }
+
+      const tooltip = document.createElement("div");
+      tooltip.id = "xeno-playstyle-tooltip";
+      tooltip.className = "xeno-hover-tooltip";
+      tooltip.setAttribute("role", "tooltip");
+
+      const renderPlaystyleTooltip = selectedVal => {
+        tooltip.replaceChildren();
+        const heading = document.createElement("div");
+        heading.className = "xeno-hover-tooltip-title";
+        heading.textContent = "AI Playstyles";
+        tooltip.append(heading);
+        for (const p of PLAYSTYLE_DETAILS) {
+          const row = document.createElement("div");
+          row.className = "xeno-hover-tooltip-item";
+          if (p.value === selectedVal) row.classList.add("is-active");
+          const itemHead = document.createElement("div");
+          itemHead.className = "xeno-hover-tooltip-item-head";
+          const strong = document.createElement("strong");
+          strong.textContent = p.name;
+          itemHead.append(strong);
+          if (p.value === selectedVal) {
+            const tag = document.createElement("span");
+            tag.className = "xeno-hover-tooltip-active-tag";
+            tag.textContent = "Selected";
+            itemHead.append(tag);
+          }
+          const desc = document.createElement("p");
+          desc.textContent = p.description;
+          row.append(itemHead, desc);
+          tooltip.append(row);
+        }
+      };
+      renderPlaystyleTooltip(cfg.difficulty);
+
+      playstyleSel.addEventListener("change", () => {
+        const nextInfo = getPlaystyleInfo(playstyleSel.value);
+        playstyleSel.title = `${nextInfo.name}: ${nextInfo.description}`;
+        renderPlaystyleTooltip(playstyleSel.value);
+        void patchConfig({ difficulty: playstyleSel.value });
+      });
+
+      playstyleLbl.append(playstyleCaptionRow, playstyleSel);
+      playstyleWrap.append(playstyleLbl, tooltip);
+      rulesBox.append(playstyleWrap);
 
       const makeCheck = (caption, checked, onChange) => {
         const lbl = document.createElement("label");
