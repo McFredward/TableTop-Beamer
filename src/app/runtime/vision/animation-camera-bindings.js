@@ -202,6 +202,23 @@ export function createAnimationCameraBindings(board, registration, width, height
     if (action === "stop") binding.targeted.add(roomId);
     if (action === "verify") binding.lastCheck.delete(roomId);
   }
+  function syncActiveTargets(targets, { pendingStops = new Set() } = {}) {
+    if (!Array.isArray(targets)) return;
+    for (const target of targets) {
+      if (!target || typeof target.scope !== "string" || typeof target.animationId !== "string") continue;
+      const roomId = target.roomId ?? null;
+      if (pendingStops.has(JSON.stringify([target.scope, target.animationId, roomId]))) continue;
+      for (const bindings of feeds.values()) {
+        for (const binding of bindings) {
+          if (binding.scope !== target.scope || binding.id !== target.animationId) continue;
+          if (binding.targeted.has(roomId)) continue;
+          if (binding.state.seedActive(binding.className, roomId)) {
+            binding.targeted.add(roomId);
+          }
+        }
+      }
+    }
+  }
   function setZonePolygon(roomId, points) {
     const zone = dynamicZones.get(roomId);
     if (!zone || !Array.isArray(points) || points.length < 3) return;
@@ -217,5 +234,5 @@ export function createAnimationCameraBindings(board, registration, width, height
       return { x: point.x / width, y: point.y / height };
     }));
   }
-  return { modelIds: [...feeds.keys()], needsVisibility, observe, snapshots, retry, setZonePolygon, setBoardZonePolygon };
+  return { modelIds: [...feeds.keys()], needsVisibility, observe, snapshots, retry, syncActiveTargets, setZonePolygon, setBoardZonePolygon };
 }

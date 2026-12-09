@@ -202,6 +202,9 @@ export async function runCameraAutomation() {
         suppressingPresentationOnly: presentationActive,
       });
       await Promise.all([sendEvents(current.events, detectedEvents, lease, model.frameId, modelId), ...actions.map(async action => {
+        const stopKey = action.action === "stop"
+          ? JSON.stringify([action.scope, action.animationId, action.roomId ?? null]) : null;
+        if (stopKey) current.pendingStops.add(stopKey);
         try {
           const result = await post("/api/camera/animation", { ...action, boardId: lease.boardId, token: lease.token,
             frameId: model.frameId, modelId });
@@ -210,6 +213,8 @@ export async function runCameraAutomation() {
         } catch (error) {
           current.bindings.retry(modelId, action);
           throw error;
+        } finally {
+          if (stopKey) current.pendingStops.delete(stopKey);
         }
       })]);
     })).then(reports => {
@@ -235,7 +240,7 @@ export async function runCameraAutomation() {
     if (!lease.boardId) { selection = undefined; phase = "board"; return; }
 
     const boardKey = `${lease.token}:${lease.boardId}:${lease.projectionObjectRevision ?? 0}`;
-    const signal = AbortSignal.timeout(18_000);
+    const signal = AbortSignal.timeout(12_000);
     if (selection?.key !== boardKey) {
       const catalog = await fetch("/api/boards", { cache: "no-store", signal });
       if (!catalog.ok) throw new Error("The board catalog is unavailable");
@@ -300,7 +305,7 @@ export async function runCameraAutomation() {
         : null;
       const events = createCameraEventBindings(selection.board, zones.rooms, lease.activeEventTargets, { boardAt });
       setup = { key, cv, geometry, registration, width, height, bindings, events, modelIds: selection.modelIds, last: new Map(), checkedModels: new Map(),
-        trackBindings: selection.trackBindings, jumpAbortingIds: selection.jumpAbortingIds, trackTargets: new Map(), trackSounds: new Set() };
+        pendingStops: new Set(), trackBindings: selection.trackBindings, jumpAbortingIds: selection.jumpAbortingIds, trackTargets: new Map(), trackSounds: new Set() };
       if (selection.alien?.modelId && selection.alien.className) setup.alien = { ...selection.alien,
         follow: followDetectedCount(selection.alien.className, selection.alien.minConfidence) };
       if (setup.trackBindings.length || selection.readsEventTracks) {
@@ -322,6 +327,9 @@ export async function runCameraAutomation() {
       if (nowPerf - live.at < 3000 && !Object.hasOwn(lease.projectionObjectZones ?? {}, roomId)) {
         setup.bindings.setZonePolygon(roomId, live.corners);
       }
+    }
+    if (Array.isArray(lease.activeTriggerTargets)) {
+      setup.bindings.syncActiveTargets(lease.activeTriggerTargets, { pendingStops: setup.pendingStops });
     }
     observeModels(setup, lease, signal, generation);
     await observeTracks(lease, signal, frame);

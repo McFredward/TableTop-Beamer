@@ -499,3 +499,108 @@ test("cameraTrigger combines slotClusters and explicit roomIds so power-light al
     { scope: "room", animationId: "facility-power-light", roomId: "elevator", action: "stop" },
   ]);
 });
+
+test("syncActiveTargets verifies and stops orphaned server room animations after a lease/setup reset without flickering real tokens", () => {
+  const board = {
+    roomCatalog: [
+      { id: "room-11", name: "018", polygon: [[0.50, 0.48], [0.60, 0.48], [0.60, 0.58], [0.50, 0.58]] },
+      { id: "room-16", name: "025", polygon: [[0.85, 0.65], [0.98, 0.65], [0.98, 0.78], [0.85, 0.78]] },
+      { id: "room-13", name: "026", polygon: [[0.68, 0.72], [0.78, 0.72], [0.78, 0.82], [0.68, 0.82]] },
+    ],
+    roomFx: {
+      animations: [
+        { id: "kaputt", name: "Malfunction", cameraTrigger: { modelId: "nemesis", className: "malfunction", minConfidence: 0.62, verificationOpacity: 0.12 } },
+        { id: "fire", name: "Fire", cameraTrigger: { modelId: "nemesis", className: "fire", minConfidence: 0.62, verificationOpacity: 0.42 } },
+      ],
+    },
+    insideFx: { animations: [] },
+    outsideFx: { animations: [] },
+  };
+  const controller = createAnimationCameraBindings(board, { at: point => point }, 1, 1);
+
+  // Simulate a fresh worker after lease handover: server still runs kaputt in empty room-11,
+  // fire in empty room-16 (at edge of ROI, with a character miniature inside), and fire in room-13
+  // (where a real fire token is temporarily hidden by bright fire projection until verify dims it).
+  controller.syncActiveTargets([
+    { scope: "room", animationId: "kaputt", roomId: "room-11" },
+    { scope: "room", animationId: "fire", roomId: "room-16" },
+    { scope: "room", animationId: "fire", roomId: "room-13" },
+  ]);
+
+  let seq = 0;
+  let now = 1796832000000;
+  const charIn16 = { kind: "character", confidence: 0.95, box: [0.90, 0.69, 0.03, 0.05], anchor: [0.915, 0.73] };
+  const realFireIn13 = { kind: "fire", confidence: 0.93, box: [0.72, 0.76, 0.02, 0.025], anchor: [0.73, 0.772] };
+
+  // Frame 1: bright projection hides room-13 fire and overexposes room-16; room-11 is empty.
+  // All three seeded rooms immediately request verify (dimming) and none stops prematurely.
+  const f1 = controller.observe("nemesis", {
+    frameId: `${now}-2-${++seq}`,
+    classes: ["malfunction", "fire", "character"],
+    coverage: [0.20, 0.11, 0.75, 0.85], // room-16 outer right edge (0.98) exceeds 0.95, center (0.915) is inside
+    objects: [charIn16],
+    fireOverexposed: box => box[0] > 0.8,
+    malfunctionOverexposed: () => false,
+  }).actions;
+  assert.deepEqual(f1, [
+    { scope: "room", animationId: "kaputt", roomId: "room-11", action: "verify" },
+    { scope: "room", animationId: "fire", roomId: "room-16", action: "verify" },
+    { scope: "room", animationId: "fire", roomId: "room-13", action: "verify" },
+  ]);
+
+  // Frame 2 (t + 800ms, dimmed): room-13 real fire token becomes visible again -> stays ON with zero stop/start!
+  // room-11 and room-16 are now dimmed & empty (not overexposed), counting toward clear confirmation.
+  now += 800;
+  const f2 = controller.observe("nemesis", {
+    frameId: `${now}-2-${++seq}`,
+    classes: ["malfunction", "fire", "character"],
+    coverage: [0.20, 0.11, 0.75, 0.85],
+    objects: [charIn16, realFireIn13],
+    fireOverexposed: () => false,
+    malfunctionOverexposed: () => false,
+  }).actions;
+  assert.deepEqual(f2, []);
+
+  // Frame 3 (t + 1600ms, dimmed): room-11 has 3 frames + 1600ms >= 1500ms -> stops!
+  now += 800;
+  const f3 = controller.observe("nemesis", {
+    frameId: `${now}-2-${++seq}`,
+    classes: ["malfunction", "fire", "character"],
+    coverage: [0.20, 0.11, 0.75, 0.85],
+    objects: [charIn16, realFireIn13],
+    fireOverexposed: () => false,
+    malfunctionOverexposed: () => false,
+  }).actions;
+  assert.deepEqual(f3, [
+    { scope: "room", animationId: "kaputt", roomId: "room-11", action: "stop" },
+  ]);
+
+  // Frame 4 (t + 2400ms, dimmed): room-16 (which started clearing on frame 2 after dimming) now has 3 frames + 1600ms -> stops!
+  // room-13 real fire stays untouched.
+  now += 800;
+  const f4 = controller.observe("nemesis", {
+    frameId: `${now}-2-${++seq}`,
+    classes: ["malfunction", "fire", "character"],
+    coverage: [0.20, 0.11, 0.75, 0.85],
+    objects: [charIn16, realFireIn13],
+    fireOverexposed: () => false,
+    malfunctionOverexposed: () => false,
+  }).actions;
+  assert.deepEqual(f4, [
+    { scope: "room", animationId: "fire", roomId: "room-16", action: "stop" },
+  ]);
+
+  // pendingStops prevents re-seeding while a stop POST is in flight.
+  const pendingStops = new Set([JSON.stringify(["room", "fire", "room-16"])]);
+  controller.syncActiveTargets([{ scope: "room", animationId: "fire", roomId: "room-16" }], { pendingStops });
+  now += 800;
+  const f5 = controller.observe("nemesis", {
+    frameId: `${now}-2-${++seq}`,
+    classes: ["malfunction", "fire", "character"],
+    coverage: [0.20, 0.11, 0.75, 0.85],
+    objects: [charIn16, realFireIn13],
+    fireOverexposed: () => false,
+    malfunctionOverexposed: () => false,
+  }).actions;
+  assert.deepEqual(f5, []);
+});

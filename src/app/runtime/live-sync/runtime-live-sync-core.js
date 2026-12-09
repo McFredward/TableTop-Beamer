@@ -1345,6 +1345,25 @@
             }
             if (Number.isFinite(payload?.session?.version)) {
               const helloVersion = Number(payload.session.version);
+              const incomingBootId = typeof payload?.serverBootId === "string" ? payload.serverBootId : null;
+              const serverRestarted =
+                (Boolean(incomingBootId) && Boolean(liveSync.serverBootId) && incomingBootId !== liveSync.serverBootId)
+                || helloVersion < Number(liveSync.lastAppliedVersion || 0);
+              if (incomingBootId) {
+                liveSync.serverBootId = incomingBootId;
+              }
+              if (serverRestarted) {
+                liveSync.lastAppliedVersion = Math.min(0, helloVersion - 1);
+                liveSync.lastSessionVersion = 0;
+                liveSync.lastCommandAcceptedVersion = 0;
+                liveSync.appliedMutationIds?.clear?.();
+                absentSinceMsById.clear();
+                if (ctx.state) {
+                  ctx.state.runningAnimations = [];
+                  ctx.state._appliedConfigRevision = null;
+                  ctx.state._appliedConfigBoardsSig = null;
+                }
+              }
               liveSync.lastSessionVersion = Math.max(liveSync.lastSessionVersion, helloVersion);
               const helloSnapshot = payload?.session?.snapshot;
               if (helloSnapshot && shouldApplySnapshotVersion(helloVersion)) {

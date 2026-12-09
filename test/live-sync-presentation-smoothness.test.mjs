@@ -540,3 +540,74 @@ test("runtime-board-switch avoids redundant clearRect/src reload on same-board r
   const hostSrc = readFileSync(new URL("../src/server/ssr-render-host.mjs", import.meta.url), "utf8");
   assert.match(hostSrc, /"--auto-accept-this-tab-capture",\s*"--force-device-scale-factor=1"/);
 });
+
+test("live-hello resets lastAppliedVersion after server restart so open tabs never freeze on stale versions", () => {
+  const { core, sockets } = loadLiveSyncCore();
+  const { ctx } = makeLiveSyncCtx();
+  const { state, liveSync } = ctx;
+  ctx.getOutputRole = () => "control";
+  ctx.resolveLiveWebSocketUrl = () => "ws://127.0.0.1:4173/api/live/ws?role=control";
+  ctx.syncAlignModeDirtyDashboardState = () => {};
+
+  core.init(ctx);
+  core.connectLiveSyncSocket();
+  const ws = sockets[0];
+  assert.ok(ws);
+
+  const makeSnap = (animIds) => ({
+    configRevision: 2,
+    alignMode: false,
+    selectedBoard: "nemesis-lockdown-b",
+    selectedLayout: "nemesis-lockdown-b",
+    runtime: {
+      selectedBoard: "nemesis-lockdown-b",
+      boardId: "nemesis-lockdown-b",
+      alignMode: false,
+      runningAnimations: animIds.map(id => ({ id, boardId: "nemesis-lockdown-b", scope: "room", roomId: "room-5", type: "fire" })),
+    },
+  });
+
+  // Previous server session reached version 836.
+  ws.emit("message", {
+    data: JSON.stringify({
+      type: "live-hello",
+      clientId: "c1",
+      serverBootId: "boot-old",
+      session: { version: 836, snapshot: makeSnap(["old-fire"]) },
+    }),
+  });
+  assert.equal(liveSync.lastAppliedVersion, 836);
+  assert.deepEqual(Array.from(state.runningAnimations, a => a.id), ["old-fire"]);
+
+  // Server restarts with a fresh bootId and version=2: client MUST reset and apply immediately.
+  ws.emit("message", {
+    data: JSON.stringify({
+      type: "live-hello",
+      clientId: "c2",
+      serverBootId: "boot-new",
+      session: { version: 2, snapshot: makeSnap(["fresh-kaputt"]) },
+    }),
+  });
+  assert.equal(liveSync.lastAppliedVersion, 2);
+  assert.deepEqual(Array.from(state.runningAnimations, a => a.id), ["fresh-kaputt"]);
+
+  // Subsequent camera-animation update v=3 applies cleanly (not dropped as stale <= 836).
+  ws.emit("message", {
+    data: JSON.stringify({
+      type: "live-session-update",
+      mutationType: "camera-animation",
+      version: 3,
+      session: { version: 3, snapshot: makeSnap(["fresh-kaputt", "fresh-fire"]) },
+    }),
+  });
+  assert.equal(liveSync.lastAppliedVersion, 3);
+  assert.deepEqual(Array.from(state.runningAnimations, a => a.id), ["fresh-kaputt", "fresh-fire"]);
+});
+
+test("server.mjs sends activeTriggerTargets on lease, serverBootId on live-hello, and retry header on rejected model stop", () => {
+  const serverSrc = readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
+  assert.match(serverSrc, /const SERVER_BOOT_ID = randomUUID\(\);/);
+  assert.match(serverSrc, /serverBootId: SERVER_BOOT_ID,/);
+  assert.match(serverSrc, /activeEventTargets, activeTriggerTargets, startedAnimations/);
+  assert.match(serverSrc, /else if \(!native && action === "stop"\) \{\s*const owner = cameraAnimationOwner\(scope, animationId, roomId\);[\s\S]*?if \(stillRunning\) res\.setHeader\("X-Camera-Reading-Expired", "1"\);/);
+});

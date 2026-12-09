@@ -320,6 +320,7 @@ function filterBoardToLiveFields(board) {
 }
 
 const LIVE_STATE_SCHEMA = "tt-beamer.live-state.v1";
+const SERVER_BOOT_ID = randomUUID();
 let liveConfigRevision = 1;
 
 const liveSessionState = {
@@ -2910,6 +2911,7 @@ function attachLiveWebSocket(server) {
     sendLiveSocketMessage(socket, buildLiveSessionEnvelope("live-hello", {
       clientId,
       role,
+      serverBootId: SERVER_BOOT_ID,
       projectionObjects: projectionObjects.frame(liveSessionState.snapshot.selectedBoard),
       ...(role === "final-output" && { outputRevision: OUTPUT_REVISION }),
       replay: {
@@ -5754,12 +5756,26 @@ const server = createServer(async (req, res) => {
         const [scope, animationId] = JSON.parse(key);
         activeEventTargets.push({ scope, animationId, roomId: null, ...(abortedJump && { abortedJump }) });
       }
+      const activeTriggerTargets = [];
+      const seenTriggerOwners = new Set();
+      for (const item of liveSessionState.snapshot.runtime?.runningAnimations ?? []) {
+        if (item?.boardId !== boardId || !item.cameraTriggerOwner || item.cameraEventInstance || item.fadeOutStartedAtEpochMs) continue;
+        if (seenTriggerOwners.has(item.cameraTriggerOwner)) continue;
+        seenTriggerOwners.add(item.cameraTriggerOwner);
+        try {
+          const parsed = JSON.parse(item.cameraTriggerOwner);
+          if (Array.isArray(parsed) && parsed.length === 3 &&
+              ["room", "inside", "outside"].includes(parsed[0]) && typeof parsed[1] === "string") {
+            activeTriggerTargets.push({ scope: parsed[0], animationId: parsed[1], roomId: parsed[2] ?? null });
+          }
+        } catch {}
+      }
       const presentationActive = Boolean(activeSuppressingPresentation(
         liveSessionState.snapshot.runtime?.runningAnimations, boardId, Date.now()));
       sendJson(res, 200, { ...lease, paused, presentationActive, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
         projectionObjectZones: projectionObjects.boardPolygons(boardId),
         projectionObjectRevision: projectionObjects.bindingRevision,
-        frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, startedAnimations: [...startedAnimations] });
+        frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, activeTriggerTargets, startedAnimations: [...startedAnimations] });
       return;
     }
 
@@ -5872,6 +5888,11 @@ const server = createServer(async (req, res) => {
       if (ack?.applied) { res.writeHead(204).end(); return; }
       if (!(native ? cameraVision.sourceFor(frameId) : cameraVision.objectsFor(frameId, modelId))) {
         res.setHeader("X-Camera-Reading-Expired", "1");
+      } else if (!native && action === "stop") {
+        const owner = cameraAnimationOwner(scope, animationId, roomId);
+        const stillRunning = liveSessionState.snapshot.runtime?.runningAnimations?.some(animation =>
+          animation.boardId === boardId && animation.cameraTriggerOwner === owner && !animation.fadeOutStartedAtEpochMs) ?? false;
+        if (stillRunning) res.setHeader("X-Camera-Reading-Expired", "1");
       } else if (native && action === "announce" && cameraTrackAnnouncements.has(JSON.stringify([boardId, track, definition.id, value]))) {
         res.writeHead(204).end();
         return;

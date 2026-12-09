@@ -60,6 +60,27 @@ function rectCovers(rect, [x, y, w, h]) {
   return rectContains(rect, { x, y }) && rectContains(rect, { x: x + w, y: y + h });
 }
 
+function zoneProbeBox(polygon) {
+  if (!Array.isArray(polygon) || !polygon.length) return [0.25, 0.25, 0.5, 0.5];
+  const xs = polygon.map(point => point.x);
+  const ys = polygon.map(point => point.y);
+  const minX = Math.max(0, Math.min(...xs));
+  const maxX = Math.min(1, Math.max(...xs));
+  const minY = Math.max(0, Math.min(...ys));
+  const maxY = Math.min(1, Math.max(...ys));
+  const cx = polygon.reduce((sum, point) => sum + point.x, 0) / polygon.length;
+  const cy = polygon.reduce((sum, point) => sum + point.y, 0) / polygon.length;
+  const width = Math.max(0.01, (maxX - minX) * 0.5);
+  const height = Math.max(0.01, (maxY - minY) * 0.5);
+  const left = Math.max(0, Math.min(1 - width, cx - width / 2));
+  const top = Math.max(0, Math.min(1 - height, cy - height / 2));
+  return [left, top, width, height];
+}
+
+function boxCenter([x, y, w, h]) {
+  return { x: x + w / 2, y: y + h / 2 };
+}
+
 function polygonContains(polygon, point) {
   let inside = false;
   for (const [i, a] of polygon.entries()) {
@@ -85,6 +106,7 @@ const occluders = new Set([...miniatureKinds, "hand", "dice"]);
 const uncertainThreshold = 0.25;
 const MAX_CONFIRMATION_GAP_MS = 8000;
 const COUNTER_READING_GAP_MS = 2500;
+const SEEDED_CLEAR_CONFIRMATION = { frames: 3, duration: 1500 };
 
 function recordFireSighting(state, boxes, figures, frameNumber) {
   // A projected flash can weaken a reading for one frame. For a gap,
@@ -261,6 +283,7 @@ export function createGameObserver(layout, {
     for (const [key, hit] of hits) {
       const state = stateFor(key, { kind: hit.kind, zone: hit.zone });
       state.boxes = hit.boxes;
+      state.seeded = false;
       if (hit.kind === "alien") {
         state.verifiedAlienBoxes = state.boxes.filter(box => hit.verifiedAlienBoxes.includes(box) ||
           state.verifiedAlienBoxes?.some(previous => samePosition(box, previous)));
@@ -287,11 +310,16 @@ export function createGameObserver(layout, {
     for (const [key, state] of current) {
       if (hits.has(key) || !activity.has(state.kind) || state.status === "removed") continue;
       const missingCoverage = !frame.classes.includes(state.kind)
-        || !state.boxes.every(box => rectCovers(frame.coverage, box));
+        || (state.seeded
+          ? (state.zone.id !== null && !rectContains(frame.coverage, boxCenter(state.boxes[0])))
+          : !state.boxes.every(box => rectCovers(frame.coverage, box)));
       const weakFireReading = state.kind === "fire" && possibleOccluders.some(item =>
         item.kind === "fire" && item.confidence < detectionThreshold &&
         state.boxes.some(box => samePosition(box, item.box)));
       const covered = state.boxes.some(box => {
+        if (state.seeded) {
+          return possibleOccluders.some(item => item.kind === "hand" && coversPosition(state, box, item));
+        }
         const player = state.kind === "alien" &&
           !state.verifiedAlienBoxes?.some(previous => samePosition(box, previous)) &&
           possibleOccluders.some(item => isPlayerAt(box, item));
@@ -312,14 +340,21 @@ export function createGameObserver(layout, {
       const oppositeSeen = Boolean(clearClassName && !blocked && frame.classes.includes(clearClassName) &&
         objects.some(item => item.kind === clearClassName && item.confidence >= detectionThreshold &&
           (pieceZone(layout.zones, item, allZones)?.id === state.zone.id ||
-            state.boxes.some(box => samePosition(box, item.box)))));
+            (!state.seeded && state.boxes.some(box => samePosition(box, item.box))))));
       state.clearOpposite = oppositeSeen ? (state.clearOpposite ?? 0) + 1 : 0;
-      const cleared = state.clearOpposite >= 2 || (clearConfirmation
-        ? state.clear >= clearConfirmation.frames && timestamp - state.clearSince >= clearConfirmation.duration
+      const effectiveClear = state.seeded && (checkVisibility || state.kind === "fire")
+        ? {
+            frames: Math.max(clearConfirmation?.frames ?? 0, SEEDED_CLEAR_CONFIRMATION.frames),
+            duration: Math.max(clearConfirmation?.duration ?? 0, SEEDED_CLEAR_CONFIRMATION.duration),
+          }
+        : clearConfirmation;
+      const cleared = state.clearOpposite >= 2 || (effectiveClear
+        ? state.clear >= effectiveClear.frames && timestamp - state.clearSince >= effectiveClear.duration
         : state.clear >= 2 || corrected);
       if (cleared) {
         if (state.active) confirmedRemovals.push({ zoneId: state.zone.id, boxes: state.boxes });
         state.active = false;
+        state.seeded = false;
       }
       state.status = overexposed ? "overexposed" : blocked ? "occluded"
         : state.active || weakFireReading ? "checking" : "removed";
@@ -381,5 +416,30 @@ export function createGameObserver(layout, {
     }
     return { ...result, confirmedRemovals, positions };
   }
-  return { observe, snapshot: view };
+  function seedActive(kind, zoneId = null) {
+    if (!activity.has(kind) || !layout.effects[kind]) return false;
+    const zone = layout.zones.find(candidate => candidate.id === zoneId);
+    if (!zone) return false;
+    const key = kind + ":" + zone.id;
+    const existing = current.get(key);
+    if (existing?.active) return true;
+    const boxes = existing?.boxes?.length && !existing.seeded ? existing.boxes : [zoneProbeBox(zone.polygon)];
+    current.set(key, {
+      ...(existing ?? {}),
+      kind,
+      zone,
+      boxes,
+      seeded: !existing?.boxes?.length || existing.seeded === true,
+      pending: 0,
+      clear: 0,
+      clearSince: undefined,
+      clearOpposite: 0,
+      active: true,
+      confirmed: true,
+      status: "checking",
+      count: existing?.count || 1,
+    });
+    return true;
+  }
+  return { observe, snapshot: view, seedActive };
 }
