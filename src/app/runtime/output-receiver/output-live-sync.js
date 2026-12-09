@@ -502,7 +502,14 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
         projectionObjectsByBoard.set(objects.boardId, objects);
         emit("projectionObjects", objects);
       }
+      if (envelope.xenoAi !== undefined) {
+        window.TT_BEAMER_XENO_AI?.applySnapshot(envelope.xenoAi);
+      }
       if (envelope.type === "projection-objects") return;
+    }
+    if (envelope.type === "xeno-ai") {
+      window.TT_BEAMER_XENO_AI?.applySnapshot(envelope.xenoAi);
+      return;
     }
     if (envelope.type === "live-hello") {
       if (enableCalibration && typeof envelope.outputRevision === "string") {

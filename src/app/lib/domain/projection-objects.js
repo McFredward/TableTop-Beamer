@@ -322,3 +322,20 @@ export function cameraPointOnProjector(triangles, [x, y]) {
   }
   return null;
 }
+
+// Forward-invert calibrated triangles from projector space [px, py] into camera space [cx, cy].
+export function projectorPointOnCamera(triangles, [px, py]) {
+  if (!Array.isArray(triangles)) return null;
+  for (const [a, b, c] of triangles) {
+    const bx = b[2] - a[2], by = b[3] - a[3];
+    const cx = c[2] - a[2], cy = c[3] - a[3];
+    const determinant = bx * cy - by * cx;
+    if (Math.abs(determinant) < 1e-8) continue;
+    const u = ((px - a[2]) * cy - (py - a[3]) * cx) / determinant;
+    const v = (bx * (py - a[3]) - by * (px - a[2])) / determinant;
+    if (u >= -1e-7 && v >= -1e-7 && u + v <= 1 + 1e-7) {
+      return [0, 1].map(i => (1 - u - v) * a[i] + u * b[i] + v * c[i]);
+    }
+  }
+  return null;
+}

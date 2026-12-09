@@ -279,6 +279,33 @@
           <span>Align active</span>
         </div>
         <p id="align-mode-dirty-hint" class="hint" aria-live="polite" hidden></p>
+
+        <div id="xeno-ai-dashboard-panel" class="xeno-ai-dashboard-panel" hidden>
+          <button id="xeno-ai-switch" class="dashboard-switch" type="button" role="switch" aria-checked="false">
+            <span class="dashboard-switch-label">AI Xeno Player <span id="xeno-ai-indicator" aria-hidden="true">Off</span></span>
+            <span class="dashboard-switch-track" aria-hidden="true"></span>
+          </button>
+          <div id="xeno-ai-dashboard-body" class="xeno-ai-dashboard-body" hidden>
+            <p id="xeno-ai-stats" class="xeno-ai-stats"></p>
+            <p id="xeno-ai-status-line" class="status-line" aria-live="polite"></p>
+            <p id="xeno-ai-directive" class="xeno-ai-directive" hidden></p>
+            <div id="xeno-ai-card-scan-box" class="xeno-ai-card-scan-box" hidden>
+              <button type="button" class="rd-btn rd-btn-primary" data-xeno-action="scan-cards">Scan Cards</button>
+              <div class="xeno-manual-scan-picker"></div>
+            </div>
+            <div class="xeno-ai-actions">
+              <button type="button" class="rd-btn rd-btn-primary" data-xeno-action="trigger-turn">Trigger Turn</button>
+              <button type="button" class="rd-btn rd-btn-ghost" data-xeno-action="mark-executed">Executed</button>
+              <button type="button" class="rd-btn rd-btn-ghost" data-xeno-action="next-round">Next Round</button>
+              <button type="button" class="rd-btn rd-btn-ghost" data-xeno-action="position-hud">Position HUD</button>
+              <button type="button" class="rd-btn rd-btn-ghost" data-xeno-action="new-match">New Match</button>
+            </div>
+            <details id="xeno-ai-debug-details" class="xeno-ai-debug-details">
+              <summary>GM Debug (Hidden Hand &amp; AI Plans)</summary>
+              <pre id="xeno-ai-debug-output" class="xeno-ai-debug-output"></pre>
+            </details>
+          </div>
+        </div>
       </section>
 
       <div class="dashboard-sticky-shell dashboard-only" data-view="dashboard">
@@ -949,6 +976,12 @@
            Each room/inside/outside animation editor block now has its
            own Sound dropdown so users can set sound per-definition. -->
 
+      <section id="xeno-ai-settings-section" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="system" hidden>
+        <h2>AI Xeno Player (Nemesis)</h2>
+        <p class="settings-hint">Optional AI module for classic Nemesis boards (A &amp; B) when playing with normal Intruders/Xenos. Use either a direct API key or your Claude Code, Codex, or Antigravity subscription.</p>
+        <div id="xeno-ai-settings-host"></div>
+      </section>
+
       <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="system" hidden>
         <h2>Diagnostics</h2>
         <label class="inline-checkbox">
@@ -1335,6 +1368,8 @@
   <script type="module" src="/src/app/runtime/ui/release-update.js"></script>
   <script type="module" src="/src/app/runtime/ui/speech-language.js"></script>
   <script type="module" src="/src/app/runtime/ui/ship-ambience-controls.js"></script>
+  <script type="module" src="/src/app/runtime/render/runtime-xeno-hud.js"></script>
+  <script type="module" src="/src/app/runtime/ui/xeno-ai-controls.js"></script>
   <script type="module" src="/src/app/runtime/ui/dashboard-tools.js"></script>
 
   <!-- Phase 24 W3.1-C4.5: pure self-contained utility IIFE; hoisted to top of

@@ -1,0 +1,120 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+
+async function waitForServer(port, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/xeno-ai/catalog`);
+      if (res.ok) return;
+    } catch {}
+    await new Promise(r => setTimeout(r, 200));
+  }
+  throw new Error(`Server on port ${port} did not become ready within ${timeoutMs}ms`);
+}
+
+test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and local provider status", async () => {
+  const port = 14800 + Math.floor(Math.random() * 500);
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-e2e-"));
+  const runtimeStatePath = path.join(ROOT, "config", "runtime-xeno-ai.json");
+  const boardAPath = path.join(ROOT, "config", "boards", "nemesis-board-a.json");
+  const origBoardA = await readFile(boardAPath, "utf8");
+  let origRuntime = null;
+  try { origRuntime = await readFile(runtimeStatePath, "utf8"); } catch {}
+
+  const server = spawn(process.execPath, ["server.mjs"], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      TT_BEAMER_SSR_AUTOSTART: "0",
+      TT_BEAMER_LIVE_LOG_PATH: path.join(tmpDir, "live.jsonl"),
+      TT_BEAMER_XENO_STATE_PATH: path.join(tmpDir, "runtime-xeno-ai.json"),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    await waitForServer(port);
+    const base = `http://127.0.0.1:${port}`;
+
+    // 1. Optional scoping: supported on classic Nemesis A/B, NOT on Lockdown or Frostpunk
+    const stA = await (await fetch(`${base}/api/xeno-ai/state?boardId=nemesis-board-a`)).json();
+    assert.equal(stA.supported, true);
+    assert.equal(stA.enabled, false);
+
+    const stLock = await (await fetch(`${base}/api/xeno-ai/state?boardId=nemesis-lockdown-a`)).json();
+    assert.equal(stLock.supported, false);
+
+    const stFrost = await (await fetch(`${base}/api/xeno-ai/state?boardId=frostpunk`)).json();
+    assert.equal(stFrost.supported, false);
+
+    // 2. Enable on Nemesis A -> initializes Round 1 match (3 in hand, 7 in deck, 0 discard, no leaks)
+    const enabled = await (await fetch(`${base}/api/xeno-ai/enable`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "nemesis-board-a", enabled: true }),
+    })).json();
+    assert.equal(enabled.enabled, true);
+    assert.equal(enabled.match.round, 1);
+    assert.equal(enabled.match.handCount, 3);
+    assert.equal(enabled.match.deckCount, 7);
+    assert.equal(enabled.match.discardCount, 0);
+    assert.equal("hand" in enabled.match, false);
+
+    // 3. Config update: toggle Event Phase mode & HUD layout
+    const cfgRes = await (await fetch(`${base}/api/xeno-ai/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        boardId: "nemesis-board-a",
+        eventPhaseMode: "bag-until-first-encounter",
+        hudLayout: { x: 0.72, y: 0.1, width: 0.25, height: 0.78, rotationDeg: 90 },
+      }),
+    })).json();
+    assert.equal(cfgRes.config.eventPhaseMode, "bag-until-first-encounter");
+    assert.equal(cfgRes.config.hudLayout.rotationDeg, 90);
+
+    // 4. Static TTS card images served with 200 OK JPEG
+    for (const rel of [
+      "/resources/xeno-ai/cards/en/action/action-01.jpg",
+      "/resources/xeno-ai/cards/en/action/back.jpg",
+      "/resources/xeno-ai/cards/en/attack/attack-19.jpg",
+      "/resources/xeno-ai/cards/en/event/event-06.jpg",
+    ]) {
+      const r = await fetch(`${base}${rel}`);
+      assert.equal(r.status, 200, `${rel} should return 200`);
+      const buf = Buffer.from(await r.arrayBuffer());
+      assert.equal(buf[0], 0xff);
+      assert.equal(buf[1], 0xd8);
+    }
+
+    // 5. Card catalog endpoint returns all 20 Attack & 20 Event cards
+    const cat = await (await fetch(`${base}/api/xeno-ai/catalog`)).json();
+    assert.equal(cat.attackCards.length, 20);
+    assert.equal(cat.eventCards.length, 20);
+
+    // 6. Local provider status endpoint works & exposes all 6 providers without leaking keys
+    const prov = await (await fetch(`${base}/api/xeno-ai/providers`)).json();
+    assert.equal(Object.keys(prov.statuses).length, 6);
+    assert.ok(prov.statuses["antigravity-cli"]);
+    assert.ok(prov.statuses["claude-code-cli"]);
+    assert.ok(prov.statuses["codex-cli"]);
+    assert.ok(prov.statuses["anthropic-api"]);
+    assert.ok(prov.statuses["openai-api"]);
+    assert.ok(prov.statuses["google-api"]);
+  } finally {
+    server.kill("SIGTERM");
+    await new Promise(r => setTimeout(r, 300));
+    await writeFile(boardAPath, origBoardA, "utf8");
+    if (origRuntime !== null) await writeFile(runtimeStatePath, origRuntime, "utf8");
+    else await rm(runtimeStatePath, { force: true });
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});

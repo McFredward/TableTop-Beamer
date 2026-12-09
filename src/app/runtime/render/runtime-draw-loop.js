@@ -1936,10 +1936,50 @@
           "Status: faulty animation isolated, render timer continues";
       }
 
+      window.TT_BEAMER_XENO_HUD?.drawBoardHighlights?.(c, ctx.getBoard(state.boardId), {
+        width: canvas.width,
+        height: canvas.height,
+        now,
+      });
+
+      const isFinalOutput = ctx.getOutputRole() === ctx.OUTPUT_ROLE_FINAL;
+      if (isFinalOutput && window.TT_BEAMER_XENO_HUD?.isHudActive?.()) {
+        // Composite Xeno HUD into the single off-DOM overlay canvas on /ssr
+        // so Windows DirectComposition / TabCapture sees only one output canvas.
+        const ow = window.innerWidth;
+        const oh = window.innerHeight;
+        if (!objectCanvas) objectCanvas = document.createElement("canvas");
+        if (objectCanvas.width !== ow) objectCanvas.width = ow;
+        if (objectCanvas.height !== oh) objectCanvas.height = oh;
+        const octx = objectCanvas.getContext("2d");
+        if (!paintedObjects && octx) octx.clearRect(0, 0, ow, oh);
+        if (octx && window.TT_BEAMER_XENO_HUD.drawProjectorHud({
+          now,
+          output: true,
+          uiView: state.uiView,
+          alignMode: state.alignMode,
+          targetContext: octx,
+          targetWidth: ow,
+          targetHeight: oh,
+        })) {
+          paintedObjects = true;
+          objectCanvasDirty = true;
+        }
+      }
+
       const outputOverlayCanvas = (ctx.getOutputRole() === ctx.OUTPUT_ROLE_FINAL && paintedObjects && objectCanvas)
         ? objectCanvas
         : null;
       ctx.postDrawMeshWarp?.(canvas, c, outputOverlayCanvas);
+
+      if (!isFinalOutput) {
+        window.TT_BEAMER_XENO_HUD?.drawProjectorHud?.({
+          now,
+          output: false,
+          uiView: state.uiView,
+          alignMode: state.alignMode,
+        });
+      }
 
       // Blit each cluster animation's first member
       // room region into its pad canvas. Pads are off-stage DOM

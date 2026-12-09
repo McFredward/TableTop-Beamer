@@ -1224,8 +1224,13 @@
             window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.objects);
             return;
           }
+          if (payload?.type === "xeno-ai") {
+            window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);
+            return;
+          }
           if (payload?.type === "live-hello") {
             window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.projectionObjects);
+            if (payload.xenoAi !== undefined) window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);
           }
           if (payload?.type === "speech-language-update" || payload?.type === "live-hello") {
             window.TT_BEAMER_SPEECH_LANGUAGE?.apply(payload.speechLanguage);

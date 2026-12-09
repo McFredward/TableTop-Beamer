@@ -53,6 +53,8 @@ config/runtime-output-camera.json*
 config/runtime-output-pi.json
 config/runtime-projection-objects.json*
 config/runtime-speech-language.json*
+config/runtime-xeno-ai.json*
+config/ai-credentials.local.json*
 config/active-board.json
 
 # Phase 46 iter9 (2026-05-17): top-level `debug/` was moved into

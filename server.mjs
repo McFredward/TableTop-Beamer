@@ -21,6 +21,11 @@ import { createCalibrationSession } from "./src/server/calibration-session.mjs";
 import { createProjectionObjects } from "./src/server/projection-objects.mjs";
 import { createReleaseUpdater, isLocalUpdateRequest, UPDATE_EXIT_CODE } from "./src/server/release-update.mjs";
 import { normalizeProjectionObject } from "./src/app/lib/domain/projection-objects.js";
+import { normalizeXenoAiConfig } from "./src/app/lib/domain/xeno-ai.js";
+import { createXenoCredentialsStore } from "./src/server/xeno-ai-credentials.mjs";
+import { createXenoAiProviders } from "./src/server/xeno-ai-providers.mjs";
+import { createXenoAiEngine } from "./src/server/xeno-ai-engine.mjs";
+import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
 import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
@@ -121,6 +126,38 @@ const projectionObjects = createProjectionObjects({
     triggerProjectionObjectMoveAnimations(event);
   },
 });
+const xenoAiCredentials = createXenoCredentialsStore({
+  filePath: path.join(ROOT_DIR, "config", "ai-credentials.local.json"),
+});
+const xenoAiProviders = createXenoAiProviders({
+  credentialsStore: xenoAiCredentials,
+});
+const xenoAiEngine = createXenoAiEngine({
+  stateFilePath: process.env.TT_BEAMER_XENO_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-xeno-ai.json"),
+  providers: xenoAiProviders,
+  getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
+  getBoardConfig: (boardId) => readConfiguredBoard(boardId)?.xenoAi ?? null,
+  getLatestCameraJpeg: () => cameraInput()?.latestFrame?.() ?? null,
+  getLatestBoardObjects: () => cameraVision.objectsFor(undefined, "nemesis"),
+  publishUpdate(xenoAi) {
+    for (const { role, socket } of liveClients.values()) {
+      if (role === "control" || role === "final-output") {
+        sendLiveSocketMessage(socket, { type: "xeno-ai", xenoAi });
+      }
+    }
+  },
+});
+const handleXenoAiRoute = createXenoAiRouteHandler({
+  engine: xenoAiEngine,
+  providers: xenoAiProviders,
+  credentialsStore: xenoAiCredentials,
+  getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
+  updateBoardXenoConfig: async (boardId, normalized) => {
+    await persistBoardProfileToBoardFile(boardId, { xenoAi: normalized });
+  },
+  parseJsonBody,
+  sendJson,
+});
 const GLOBAL_DEFAULTS_PATH = path.join(ROOT_DIR, "config", "global-defaults.json");
 const SPEECH_LANGUAGE_PATH = path.join(ROOT_DIR, "config", "runtime-speech-language.json");
 let speechLanguage = "de";
@@ -218,6 +255,7 @@ const BOARD_PROFILE_FIELDS = Object.freeze([
   // global codec MODE is "board" (see resolveEffectiveCodec).
   "videoCodec",
   "shipAmbience",
+  "xenoAi",
 ]);
 
 // ── Per-board video codec (Phase 58 hotfix, 2026-06-28) ──
@@ -2931,6 +2969,7 @@ function attachLiveWebSocket(server) {
       role,
       serverBootId: SERVER_BOOT_ID,
       projectionObjects: projectionObjects.frame(liveSessionState.snapshot.selectedBoard),
+      xenoAi: xenoAiEngine.getPublicSnapshot(liveSessionState.snapshot.selectedBoard),
       ...(role === "final-output" && { outputRevision: OUTPUT_REVISION }),
       replay: {
         mode: "snapshot-base-version",
@@ -3613,6 +3652,7 @@ function mutateLiveSession({ mutation, nextSnapshotPatch }) {
   liveSessionState.snapshot.configRevision = liveConfigRevision;
   if (liveSessionState.snapshot.selectedBoard !== previousBoard) {
     liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
+    xenoAiEngine.onBoardChanged();
   }
   if (liveSessionState.snapshot.selectedBoard !== previousBoard || mutation?.type === "clear-all") {
     startedAnimations.clear();
@@ -3863,7 +3903,11 @@ function normalizeBoardDefinition(inputBoard, { source = "catalog", allowEmptyRo
   const profileExtras = {};
   for (const field of BOARD_PROFILE_FIELDS) {
     if (inputBoard?.[field] !== undefined) {
-      profileExtras[field] = field === "shipAmbience" ? normalizeShipAmbience(inputBoard[field]) : inputBoard[field];
+      profileExtras[field] = field === "shipAmbience"
+        ? normalizeShipAmbience(inputBoard[field])
+        : field === "xenoAi"
+          ? normalizeXenoAiConfig(inputBoard[field], boardId)
+          : inputBoard[field];
     }
   }
   // Phase 58 hotfix (2026-06-28): the per-board video codec is a first-class
@@ -4131,7 +4175,11 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
     if (Array.isArray(profile.roomClusters)) inner.roomClusters = profile.roomClusters;
     for (const field of BOARD_PROFILE_FIELDS) {
       if (profile[field] !== undefined) {
-        inner[field] = field === "shipAmbience" ? normalizeShipAmbience(profile[field]) : profile[field];
+        inner[field] = field === "shipAmbience"
+          ? normalizeShipAmbience(profile[field])
+          : field === "xenoAi"
+            ? normalizeXenoAiConfig(profile[field], boardId)
+            : profile[field];
       }
     }
   }
@@ -5900,6 +5948,9 @@ const server = createServer(async (req, res) => {
         return;
       }
       const slotCluster = scope === "room" ? resolveCameraSlotCluster(board, definition, roomId) : null;
+      if (native && track === "round" && Number.isInteger(value)) {
+        void xenoAiEngine.syncTimeTrack({ boardId, value }).catch(() => {});
+      }
       const payload = { boardId, slotCluster, modelId, frameId, scope, roomId, action, definition, token, track, value };
       cameraAnimationCommands.add(payload);
       const ack = await acceptCommandMutation({ mutationType: "camera-animation", role: "camera-observer", payload });
@@ -6101,6 +6152,11 @@ const server = createServer(async (req, res) => {
         },
       });
       return;
+    }
+
+    if (routePath.startsWith("/api/xeno-ai")) {
+      const searchParams = new URL(req.url || "/", "http://localhost").searchParams;
+      if (await handleXenoAiRoute(req, res, routePath, searchParams)) return;
     }
 
     if (routePath === "/api/speech-language") {
