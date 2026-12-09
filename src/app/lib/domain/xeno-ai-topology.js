@@ -1,19 +1,31 @@
-// Canonical room and corridor topologies for classic Nemesis boards A & B.
+// Canonical room and corridor topologies for Nemesis (Boards A & B) and
+// Nemesis: Lockdown (Boards A & B) when playing with normal Intruders/Xenos.
 // Verified pixel-by-pixel against the official printed board artwork and bound
-// to the exact room/corridor polygon names/IDs in nemesis-board-a.json & nemesis-board-b.json.
+// to the exact room/corridor polygon names/IDs in config/boards/nemesis-*.json.
 //
-// Nemesis invariant: every room (001..021) assigns each corridor digit {1, 2, 3, 4}
-// to either an adjacent room corridor or a Technical Corridor entrance (TC / TC-1 / TC-2).
+// Invariant: every room assigns each corridor digit {1, 2, 3, 4} to either an
+// adjacent room corridor, a Technical Corridor entrance (TC / TC-1 / TC-2), or
+// (on Lockdown Side B Mars Surface buildings) a numbered orange Surface Area
+// that acts as a Technical Corridor (Intruder leaves the board -> Intruder Bag).
 
-export const XENO_AI_SUPPORTED_BOARDS = Object.freeze(["nemesis-board-a", "nemesis-board-b"]);
+export const XENO_AI_SUPPORTED_BOARDS = Object.freeze([
+  "nemesis-board-a",
+  "nemesis-board-b",
+  "nemesis-lockdown-a",
+  "nemesis-lockdown-b",
+]);
 
 export function isXenoAiSupportedBoard(boardId) {
   return XENO_AI_SUPPORTED_BOARDS.includes(boardId);
 }
 
-function buildTopology({ boardId, specialRooms, tcNetworks, edges, tcExits }) {
+export function isLockdownBoard(boardId) {
+  return boardId === "nemesis-lockdown-a" || boardId === "nemesis-lockdown-b";
+}
+
+function buildTopology({ boardId, roomCount = 21, specialRooms, tcNetworks, edges, tcExits }) {
   const rooms = Object.create(null);
-  for (let i = 1; i <= 21; i++) {
+  for (let i = 1; i <= roomCount; i++) {
     const num = String(i).padStart(3, "0");
     rooms[num] = {
       room: num,
@@ -58,6 +70,7 @@ function buildTopology({ boardId, specialRooms, tcNetworks, edges, tcExits }) {
   }
   return Object.freeze({
     boardId,
+    roomCount,
     tcNetworks: Object.freeze(tcNetworks),
     specialRooms: Object.freeze(specialRooms),
     rooms: Object.freeze(rooms),
@@ -182,25 +195,189 @@ const BOARD_B_TOPOLOGY = buildTopology({
   ],
 });
 
+const LOCKDOWN_A_TOPOLOGY = buildTopology({
+  boardId: "nemesis-lockdown-a",
+  roomCount: 27,
+  tcNetworks: ["TC"],
+  specialRooms: {
+    "001": "Elevator Dock S-01 (Section 1)",
+    "002": "Section 1 Surface Airlock",
+    "004": "Fixed Facility Room / CSS Hatch (Section 1)",
+    "005": "Stairs (Section 1 <-> Section 2)",
+    "006": "Stairs (Section 1 <-> Section 2)",
+    "010": "Elevator Dock S-02 (Section 2)",
+    "012": "Isolation Room (Section 2)",
+    "016": "Stairs (Section 2 <-> Section 3)",
+    "017": "Stairs (Section 2 <-> Section 3)",
+    "018": "Fixed Facility Room / Hatch (Section 3)",
+    "022": "Elevator Dock S-03 (Section 3)",
+    "025": "Fixed Facility Room / CSS Hatch (Section 3)",
+  },
+  edges: [
+    { a: "001", b: "002", numbers: [1], corridorName: "001-002" },
+    { a: "001", b: "003", numbers: [2], corridorName: "001-003" },
+    { a: "001", b: "006", numbers: [3, 4], corridorName: "001-006" },
+    { a: "002", b: "004", numbers: [2], corridorName: "002-004" },
+    { a: "003", b: "004", numbers: [3, 4], corridorName: "003-004" },
+    { a: "005", b: "004", numbers: [1], corridorName: "005-004" },
+    { a: "005", b: "009", numbers: [4], corridorName: "005-009" },
+    { a: "006", b: "010", numbers: [1, 2], corridorName: "006-010" },
+    { a: "007", b: "008", numbers: [1], corridorName: "007-008" },
+    { a: "007", b: "011", numbers: [4], corridorName: "007-011" },
+    { a: "007", b: "012", numbers: [2], corridorName: "007-012" },
+    { a: "008", b: "009", numbers: [2, 3], corridorName: "008-009" },
+    { a: "008", b: "012", numbers: [4], corridorName: "008-012" },
+    { a: "009", b: "013", numbers: [1], corridorName: "009-013" },
+    { a: "010", b: "011", numbers: [3], corridorName: "010-011" },
+    { a: "010", b: "016", numbers: [4], corridorName: "010-016" },
+    { a: "011", b: "014", numbers: [1, 2], corridorName: "011-014" },
+    { a: "012", b: "014", numbers: [3], corridorName: "012-014" },
+    { a: "012", b: "015", numbers: [1], corridorName: "012-015" },
+    { a: "013", b: "015", numbers: [2], corridorName: "013-015" },
+    { a: "013", b: "017", numbers: [3, 4], corridorName: "013-017" },
+    { a: "016", b: "022", numbers: [1], corridorName: "016-022" },
+    { a: "017", b: "021", numbers: [1, 2], corridorName: "017-021" },
+    { a: "018", b: "019", numbers: [1, 2], corridorName: "018-019" },
+    { a: "018", b: "022", numbers: [3, 4], corridorName: "018-022" },
+    { a: "019", b: "020", numbers: [4], corridorName: "019-020" },
+    { a: "020", b: "024", numbers: [1], corridorName: "020-024" },
+    { a: "020", b: "025", numbers: [3], corridorName: "020-025" },
+    { a: "021", b: "025", numbers: [4], corridorName: "021-025" },
+    { a: "022", b: "023", numbers: [2], corridorName: "022-023" },
+    { a: "023", b: "024", numbers: [3, 4], corridorName: "023-024" },
+    { a: "024", b: "026", numbers: [2], corridorName: "024-026" },
+    { a: "025", b: "026", numbers: [1], corridorName: "025-026" },
+    { a: "025", b: "027", numbers: [2], corridorName: "025-027" },
+    { a: "026", b: "027", numbers: [3, 4], corridorName: "026-027" },
+  ],
+  tcExits: [
+    { room: "002", numbers: [3, 4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "003", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "005", numbers: [2, 3], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "007", numbers: [3], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "014", numbers: [4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "015", numbers: [3, 4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "016", numbers: [2, 3], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "019", numbers: [3], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "020", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "021", numbers: [3], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "023", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "027", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+  ],
+});
+
+const LOCKDOWN_B_TOPOLOGY = buildTopology({
+  boardId: "nemesis-lockdown-b",
+  roomCount: 27,
+  tcNetworks: ["TC"],
+  specialRooms: {
+    "001": "Mars Surface Building 1 (Area #2)",
+    "002": "Mars Surface Building 1 (Area #2)",
+    "003": "Mars Surface Building 1 Central (Area #2)",
+    "004": "Mars Surface Building 1 Airlock (Area #2)",
+    "005": "Mars Surface Building 2 (Area #4)",
+    "006": "Mars Surface Building 2 Fixed Room (Area #4)",
+    "007": "Mars Surface Building 2 (Area #4)",
+    "008": "Mars Surface Building 2 (Area #4)",
+    "009": "Section 1 Surface Airlock",
+    "012": "Fixed Facility Room (Section 1)",
+    "014": "Elevator Dock S-01 (Section 1)",
+    "015": "Stairs (Section 1 <-> Section 2)",
+    "016": "Section 2 Surface Airlock (Area #1)",
+    "017": "Isolation Room (Section 2, Area #1)",
+    "018": "Fixed Facility Room (Section 2)",
+    "021": "Elevator Dock S-02 (Section 2)",
+    "022": "Stairs (Section 2 <-> Section 3)",
+    "023": "Section 3 Surface Airlock",
+    "024": "Fixed Facility Room (Section 3)",
+    "027": "Elevator Dock S-03 (Section 3)",
+  },
+  edges: [
+    { a: "001", b: "002", numbers: [4], corridorName: "001-002" },
+    { a: "001", b: "003", numbers: [1], corridorName: "001-003" },
+    { a: "001", b: "004", numbers: [3], corridorName: "001-004" },
+    { a: "002", b: "003", numbers: [3], corridorName: "002-003" },
+    { a: "002", b: "004", numbers: [1], corridorName: "002-004" },
+    { a: "004", b: "003", numbers: [4], corridorName: "004-003" },
+    { a: "005", b: "006", numbers: [1, 2], corridorName: "005-006" },
+    { a: "005", b: "008", numbers: [3], corridorName: "005-008" },
+    { a: "006", b: "007", numbers: [3], corridorName: "006-007" },
+    { a: "007", b: "008", numbers: [2], corridorName: "007-008" },
+    { a: "009", b: "010", numbers: [2, 3], corridorName: "009-010" },
+    { a: "009", b: "012", numbers: [1], corridorName: "009-012" },
+    { a: "009", b: "013", numbers: [4], corridorName: "009-013" },
+    { a: "010", b: "011", numbers: [4], corridorName: "010-011" },
+    { a: "011", b: "014", numbers: [3], corridorName: "011-014" },
+    { a: "012", b: "013", numbers: [2, 3], corridorName: "012-013" },
+    { a: "012", b: "014", numbers: [4], corridorName: "012-014" },
+    { a: "014", b: "015", numbers: [1, 2], corridorName: "014-015" },
+    { a: "015", b: "021", numbers: [4], corridorName: "015-021" },
+    { a: "016", b: "017", numbers: [3, 4], corridorName: "016-017" },
+    { a: "016", b: "019", numbers: [2], corridorName: "016-019" },
+    { a: "017", b: "018", numbers: [2], corridorName: "017-018" },
+    { a: "018", b: "019", numbers: [3], corridorName: "018-019" },
+    { a: "018", b: "020", numbers: [4], corridorName: "018-020" },
+    { a: "019", b: "020", numbers: [1], corridorName: "019-020" },
+    { a: "020", b: "021", numbers: [2, 3], corridorName: "020-021" },
+    { a: "021", b: "022", numbers: [1], corridorName: "021-022" },
+    { a: "022", b: "027", numbers: [3, 4], corridorName: "022-027" },
+    { a: "023", b: "024", numbers: [1, 2], corridorName: "023-024" },
+    { a: "023", b: "026", numbers: [3, 4], corridorName: "023-026" },
+    { a: "024", b: "025", numbers: [3, 4], corridorName: "024-025" },
+    { a: "025", b: "027", numbers: [2], corridorName: "025-027" },
+    { a: "026", b: "027", numbers: [1], corridorName: "026-027" },
+  ],
+  tcExits: [
+    // Mars Surface Building 1 -> Orange Surface Area #2 (acts as Technical Corridor -> Bag)
+    { room: "001", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-2" },
+    { room: "002", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-2" },
+    { room: "003", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-2" },
+    { room: "004", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-2" },
+    // Mars Surface Building 2 -> Orange Surface Area #4 (acts as Technical Corridor -> Bag)
+    { room: "005", numbers: [4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-4" },
+    { room: "006", numbers: [4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-4" },
+    { room: "007", numbers: [4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-4" },
+    { room: "008", numbers: [4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-4" },
+    // Section 2 Surface Building -> Orange Surface Area #1 (acts as Technical Corridor -> Bag)
+    { room: "016", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-1" },
+    { room: "017", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-1" },
+    // Indoor Technical Corridor exits
+    { room: "007", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "008", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "010", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "011", numbers: [1, 2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "013", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "015", numbers: [3], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "018", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "019", numbers: [4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "022", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "025", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    { room: "026", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+  ],
+});
+
 const TOPOLOGIES = new Map([
   ["nemesis-board-a", BOARD_A_TOPOLOGY],
   ["nemesis-board-b", BOARD_B_TOPOLOGY],
+  ["nemesis-lockdown-a", LOCKDOWN_A_TOPOLOGY],
+  ["nemesis-lockdown-b", LOCKDOWN_B_TOPOLOGY],
 ]);
 
 export function getBoardTopology(boardId) {
   return TOPOLOGIES.get(boardId) ?? null;
 }
 
-export function normalizeRoomNumber(value) {
-  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 21) {
+export function normalizeRoomNumber(value, maxRoom = 27) {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= maxRoom) {
     return String(value).padStart(3, "0");
   }
   const str = String(value ?? "").trim().toUpperCase();
   if (str === "TC" || str === "TC-1" || str === "TC-2") return str;
+  if (/^(?:AREA[\s_-]*[1-4]|SURFACE(?:[\s_-]*AREA)?(?:[\s_-]*[1-4])?)$/.test(str)) return "TC";
   const match = /^(?:ROOM[\s_-]*)?0*(\d{1,2})$/i.exec(str);
   if (!match) return null;
   const n = Number(match[1]);
-  return n >= 1 && n <= 21 ? String(n).padStart(3, "0") : null;
+  return n >= 1 && n <= maxRoom ? String(n).padStart(3, "0") : null;
 }
 
 export function getLegalMovesFromRoom(boardId, fromRoom, moveDirection) {
@@ -288,12 +465,17 @@ export function shortestPathRooms(boardId, fromRoom, toRoom) {
 export function formatTopologyForPrompt(boardId) {
   const topology = getBoardTopology(boardId);
   if (!topology) return "";
-  const lines = [`Board: ${boardId}`];
-  for (let i = 1; i <= 21; i++) {
+  const lines = [`Board: ${boardId} (Rooms 001..${String(topology.roomCount).padStart(3, "0")})`];
+  for (let i = 1; i <= topology.roomCount; i++) {
     const num = String(i).padStart(3, "0");
     const r = topology.rooms[num];
     const tag = r.special ? ` (${r.special})` : "";
-    const exits = r.exits.map(e => `#${e.numbers.join("/")}->${e.to}${e.isTechnicalCorridor ? "[TC]" : ""}`).join(", ");
+    const exits = r.exits.map(e => {
+      const tcTag = e.isTechnicalCorridor
+        ? (e.tcNetwork?.startsWith("surface-area-") ? "[SURFACE-AREA->BAG]" : "[TC]")
+        : "";
+      return `#${e.numbers.join("/")}->${e.to}${tcTag}`;
+    }).join(", ");
     lines.push(`Room ${num}${tag}: ${exits}`);
   }
   return lines.join("\n");
@@ -304,7 +486,7 @@ export function validateBoardTopology(boardId) {
   const topology = getBoardTopology(boardId);
   if (!topology) return [`Unknown board ${boardId}`];
   const errors = [];
-  for (let i = 1; i <= 21; i++) {
+  for (let i = 1; i <= topology.roomCount; i++) {
     const num = String(i).padStart(3, "0");
     const room = topology.rooms[num];
     const seen = new Map();

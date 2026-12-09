@@ -244,7 +244,12 @@ export function buildBoardHighlightsForDecision(boardId, card, decision) {
     if (to && !exit?.isTechnicalCorridor) {
       highlights.rooms.push({ room: to, role: "destination", label: decision.move?.breakDoor ? "DOOR BREACH" : "TARGET" });
     } else if (exit?.isTechnicalCorridor) {
-      highlights.rooms.push({ room: exit.to, role: "destination", label: "RETURN TO BAG" });
+      const surfaceArea = exit.tcNetwork?.startsWith("surface-area-");
+      highlights.rooms.push({
+        room: exit.to,
+        role: "destination",
+        label: surfaceArea ? "MARS SURFACE -> BAG" : "RETURN TO BAG",
+      });
     }
   } else if (mode === "attack") {
     const room = normalizeRoomNumber(decision.attack?.room);
@@ -338,11 +343,12 @@ export function validateXenoDecision(state, decision) {
   }
 
   const topology = getBoardTopology(state.boardId);
+  const maxRoomLabel = `001..${String(topology?.roomCount ?? 21).padStart(3, "0")}`;
   if (decision.mode === "move") {
     const from = normalizeRoomNumber(decision.move?.fromRoom);
     const to = normalizeRoomNumber(decision.move?.toRoom);
     if (!from || !topology?.rooms[from]) {
-      errors.push(`Move requires a valid fromRoom (001..021), got "${decision.move?.fromRoom}".`);
+      errors.push(`Move requires a valid fromRoom (${maxRoomLabel}), got "${decision.move?.fromRoom}".`);
     } else {
       const legal = getLegalMovesFromRoom(state.boardId, from, card.moveDirection);
       const match = legal.find(m => m.to === to);
@@ -356,18 +362,18 @@ export function validateXenoDecision(state, decision) {
   } else if (decision.mode === "attack") {
     const room = normalizeRoomNumber(decision.attack?.room);
     if (!room || !topology?.rooms[room]) {
-      errors.push(`Attack requires a valid room (001..021), got "${decision.attack?.room}".`);
+      errors.push(`Attack requires a valid room (${maxRoomLabel}), got "${decision.attack?.room}".`);
     }
   } else if (decision.mode === "effect") {
     if (card.specialEffectId === "pursuit") {
       const room = normalizeRoomNumber(decision.effect?.targetRoom);
       if (!room || !topology?.rooms[room]) {
-        errors.push(`PURSUIT requires a valid targetRoom (001..021) with a Character, got "${decision.effect?.targetRoom}".`);
+        errors.push(`PURSUIT requires a valid targetRoom (${maxRoomLabel}) with a Character, got "${decision.effect?.targetRoom}".`);
       }
     } else if (card.specialEffectId === "self_healing") {
       const room = normalizeRoomNumber(decision.effect?.targetRoom);
       if (!room || !topology?.rooms[room]) {
-        errors.push(`SELF-HEALING requires a valid targetRoom (001..021) with a wounded Intruder, got "${decision.effect?.targetRoom}".`);
+        errors.push(`SELF-HEALING requires a valid targetRoom (${maxRoomLabel}) with a wounded Intruder, got "${decision.effect?.targetRoom}".`);
       }
     } else if (card.specialEffectId === "coordinated_hunt") {
       const moves = decision.effect?.coordinatedMoves;

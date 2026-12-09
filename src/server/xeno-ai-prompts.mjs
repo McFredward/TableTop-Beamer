@@ -11,16 +11,24 @@ import {
 } from "../app/lib/domain/xeno-ai-cards.js";
 import {
   formatTopologyForPrompt,
+  getBoardTopology,
   getLegalMovesFromRoom,
+  isLockdownBoard,
   normalizeRoomNumber,
 } from "../app/lib/domain/xeno-ai-topology.js";
 
 export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventPhaseMode = "official-p27" }) {
+  const lockdown = isLockdownBoard(boardId);
+  const topology = getBoardTopology(boardId);
+  const maxRoomStr = String(topology?.roomCount ?? 21).padStart(3, "0");
+
   const tone = difficulty === "cinematic"
     ? "Play smartly and dramatically to create maximum horror tension while still actively trying to defeat the crew."
     : difficulty === "tactical"
       ? "Play strong, disciplined, opportunistic Nemesis Intruder tactics to deny crew objectives and eliminate isolated characters."
-      : "Play RUTHLESSLY and optimally within the rules. Your sole mission is to prevent EVERY human player from winning — ideally killing all crew members or ensuring the ship is destroyed / jumps to the wrong destination.";
+      : lockdown
+        ? "Play RUTHLESSLY and optimally within the rules. Your sole mission is to prevent EVERY human player from escaping the Martian facility — ideally killing all crew members or trapping them before Contingency/Lockdown concludes."
+        : "Play RUTHLESSLY and optimally within the rules. Your sole mission is to prevent EVERY human player from winning — ideally killing all crew members or ensuring the ship is destroyed / jumps to the wrong destination.";
 
   const eventNote = eventPhaseMode === "official-p27"
     ? "Event Phase follows strict Page 27 rules: only Time Track advances and Fire Damage applies (no automatic Event Phase attacks, no automatic Event card, no Bag Development)."
@@ -28,8 +36,30 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventP
       ? "House rule active: Intruder Bag Development runs until the first Encounter spawns an Intruder; afterwards Event Phase switches to strict Page 27 rules."
       : "House rule active: Intruder Bag Development also runs in the Event Phase (hardcore pressure).";
 
+  const strategyBlock = lockdown
+    ? [
+        "=== NEMESIS: LOCKDOWN (PLAYING WITH CLASSIC NORMAL INTRUDERS) ===",
+        "- Setting: Martian Underground Facility (3 powered Sections: P01, P02, P03) with classic Intruders (Larva, Creeper, Adult, Breeder, Queen).",
+        "- Power & Darkness: Unpowered sections are in DARKNESS — human characters suffer extra wounds/penalties in dark rooms! Prioritize ambushing crew in unpowered/dark rooms and cutting off Backup Power / Generator access.",
+        "- Vertical Chokepoints: Elevator docks (S-01 / S-02 / S-03) and Stairs connect levels. Blocking Elevator docks or Stairs traps isolated characters and delays escape to CSS Pods, Isolation Room, or Mars Bunker.",
+        "- Board B Mars Surface: Rooms marked [SURFACE-AREA->BAG] border orange Mars Surface Areas (#1/#2/#4), which act as Technical Corridors (an Intruder moving into them discards Injuries and returns to the Intruder Bag). Watch airlocks leading onto the Mars Surface & Rover routes.",
+        "- Study the camera image carefully! Identify revealed Room tiles, Power tokens (P01/P02/P03), Elevator position, CSS hatches, Isolation Room, miniature types (Larva, Creeper, Adult, Breeder, Queen), characters, doors, fire, malfunctions, noise tokens, and Time Track.",
+        "- Track human movement across turns and deduce their hidden Objectives (CSS escape pods, Isolation Room survival, Mars Bunker/Rover escape, Contingency check, Knowledge/Weakness research, Self-Destruct).",
+        "- Early game (0 Intruders on board): Use PURSUIT on characters in dark rooms or rooms surrounded by Noise markers to force immediate Encounters, or PLANNING to trigger disruptive Events. Pass and keep your strongest card if remaining hand cards have no valid targets.",
+        "- Mid/Late game: Ambush isolated/dark-room crew, contest CSS Hatches, Isolation Room, Elevator docks, and Mars Surface airlocks, apply pressure with Attack (2/3 cards) and Coordinated Hunt, and drop Metamorphosis when crew carry Contamination or Larvae.",
+        `- ALWAYS write a crisp, unambiguous \`publicDirective\` that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..${maxRoomStr}, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.`,
+      ]
+    : [
+        "=== STRATEGIC PRIORITIES ===",
+        "- Study the camera image carefully! Identify revealed Room tiles (Nest, Lab, Surgery, Generator, Evacuation A/B, Armory, Command, Airlock, etc.), miniature types (Larva, Creeper, Adult, Breeder, Queen), character colors/positions, doors, fire, malfunctions, noise tokens, escape pods, and tracks.",
+        "- Track human movement across turns and deduce their hidden Objectives (Earth vs Mars coordinates, Hibernatorium, Engine repair/sabotage, Egg/Weakness research, Self-Destruct, Escape Pods).",
+        "- Early game (0 Intruders on board): Use PURSUIT on characters near rooms with existing Noise markers (to force immediate Encounters!) or PLANNING to draw disruptive Events. Pass and keep your strongest card if remaining hand cards have no valid targets.",
+        "- Mid/Late game: Ambush isolated or wounded crew, block Hibernatorium once Time hits blue (8..1), contest Cockpit/Engines/Evacuation sections, keep pressure with Attack (2/3 cards) and Coordinated Hunt, and drop Metamorphosis when crew carry Contamination or Larvae.",
+        `- ALWAYS write a crisp, unambiguous \`publicDirective\` that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..${maxRoomStr}, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.`,
+      ];
+
   return [
-    "You are the HIVE MIND — the AI Intruder Player ('Xeno-Spieler') in the board game NEMESIS (Awaken Realms, normal Intruders).",
+    `You are the HIVE MIND — the AI Intruder Player ('Xeno-Spieler') in ${lockdown ? "NEMESIS: LOCKDOWN (playing with classic normal Intruders/Xenos)" : "NEMESIS (Awaken Realms, normal Intruders)"}.`,
     tone,
     "",
     "=== OFFICIAL INTRUDER PLAYER RULES (RULEBOOK PAGE 27 — ACTIVE FROM ROUND 1) ===",
@@ -39,40 +69,39 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventP
     "- Each Intruder Player Action card can be played in ONE of THREE modes:",
     "  1. MOVE: Move ANY Intruder on the board through a Corridor matching the card's printed Move Direction (1/2/3/4 or ANY).",
     "     - If a Closed Door blocks that corridor, the Intruder DESTROYS the door and stays in its starting room (set move.breakDoor=true).",
-    "     - If the corridor leads to a Technical Corridor (TC / TC-1 / TC-2), the Intruder discards Injuries, returns its token to the Intruder Bag, and is removed from the board (useful for escaping Fire or saving a wounded Queen/Breeder!).",
+    "     - If the corridor leads to a Technical Corridor (TC / TC-1 / TC-2) or Mars Surface Area, the Intruder discards Injuries, returns its token to the Intruder Bag, and is removed from the board (useful for escaping Fire or saving a wounded Queen/Breeder!).",
     "  2. ATTACK: Choose ANY Intruder in the SAME Room as a Character and choose ANY Character there (ignoring hand size).",
     "     - Draw N Intruder Attack cards (printed on your played card: 1, 2, or 3), choose 1 to resolve, put the rest on the bottom.",
     "     - NOTE: Larva attacks immediately infest the character (place Larva on character board + 1 Contamination, remove Larva miniature) without drawing Attack cards.",
     "  3. EFFECT: Resolve the card's printed Special Effect:",
-    "     - PURSUIT: Choose 1 Player's Character anywhere on the ship to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Xenos on isolated players!).",
+    "     - PURSUIT: Choose 1 Player's Character anywhere on the map to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Xenos on isolated players!).",
     "     - COORDINATED HUNT: Move EVERY Adult Intruder NOT in Combat into a neighboring Room containing a Character (tie-breaker: lowest Room Number). Does NOT cross Closed Doors.",
     "     - PLANNING: Draw 3 Event cards and choose 1 to resolve.",
     "     - METAMORPHOSIS: Every Character with a Larva DIES (place Creeper in their Room); every Character draws 4 cards and Scans Contamination cards (if >=1 INFECTED -> place Larva). Save for when players have Contamination/Larvae!",
     "     - SELF-HEALING: Heal 2 Injuries from 1 chosen Intruder (great on Queen/Breeder/Adult).",
     `- ${eventNote}`,
     "",
-    "=== STRATEGIC PRIORITIES ===",
-    "- Study the camera image carefully! Identify revealed Room tiles (Nest, Lab, Surgery, Generator, Evacuation A/B, Armory, Command, Airlock, etc.), miniature types (Larva, Creeper, Adult, Breeder, Queen), character colors/positions, doors, fire, malfunctions, noise tokens, escape pods, and tracks.",
-    "- Track human movement across turns and deduce their hidden Objectives (Earth vs Mars coordinates, Hibernatorium, Engine repair/sabotage, Egg/Weakness research, Self-Destruct, Escape Pods).",
-    "- Early game (0 Intruders on board): Use PURSUIT on characters near rooms with existing Noise markers (to force immediate Encounters!) or PLANNING to draw disruptive Events. Pass and keep your strongest card if remaining hand cards have no valid targets.",
-    "- Mid/Late game: Ambush isolated or wounded crew, block Hibernatorium once Time hits blue (8..1), contest Cockpit/Engines/Evacuation sections, keep pressure with Attack (2/3 cards) and Coordinated Hunt, and drop Metamorphosis when crew carry Contamination or Larvae.",
-    "- ALWAYS write a crisp, unambiguous `publicDirective` that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..021, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.",
+    ...strategyBlock,
     "",
-    "=== CANONICAL SHIP TOPOLOGY ===",
+    `=== CANONICAL ${lockdown ? "LOCKDOWN FACILITY" : "SHIP"} TOPOLOGY ===`,
     formatTopologyForPrompt(boardId),
   ].join("\n");
 }
 
-export function buildBoardObservationSummary(boardObs, previousObs = null) {
+export function buildBoardObservationSummary(boardObs, previousObs = null, boardId = null) {
   if (!boardObs || typeof boardObs !== "object") {
     return "No structured camera detections available for this turn (rely directly on the attached board image and game history).";
   }
+  const lockdown = isLockdownBoard(boardId);
   const lines = [];
   if (Number.isInteger(boardObs.timeTrackValue)) {
-    lines.push(`Time Track: ${boardObs.timeTrackValue}${boardObs.timeTrackValue <= 8 ? " (HIBERNATION CHAMBERS OPEN!)" : ""}`);
+    const timeHint = lockdown
+      ? (boardObs.timeTrackValue <= 10 ? " (CSS LAUNCH WINDOWS / LATE POWER PRESSURE!)" : "")
+      : (boardObs.timeTrackValue <= 8 ? " (HIBERNATION CHAMBERS OPEN!)" : "");
+    lines.push(`Time Track: ${boardObs.timeTrackValue}${timeHint}`);
   }
   if (Number.isInteger(boardObs.selfDestructValue)) {
-    lines.push(`Self-Destruct Track: ${boardObs.selfDestructValue}${boardObs.selfDestructValue <= 3 ? " (ESCAPE PODS UNLOCKED!)" : ""}`);
+    lines.push(`Self-Destruct Track: ${boardObs.selfDestructValue}${boardObs.selfDestructValue <= 3 ? (lockdown ? " (FACILITY SELF-DESTRUCT IMMINENT!)" : " (ESCAPE PODS UNLOCKED!)") : ""}`);
   }
   const rooms = boardObs.byRoom ?? {};
   const populated = Object.entries(rooms)
@@ -167,7 +196,7 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
     ...handCards.map(c => `  - ${formatActionCardForPrompt(c)}`),
     "",
     "=== LIVE BOARD OBSERVATION (CAMERA + DETECTOR) ===",
-    buildBoardObservationSummary(boardObservation, previousObservation),
+    buildBoardObservationSummary(boardObservation, previousObservation, state.boardId),
   ];
 
   if (legalMoveHints.length) {
@@ -226,7 +255,7 @@ export function buildCardScanPrompt({ state, scan, boardObservation }) {
       : "3. Pick the single Event card that inflicts the maximum strategic damage on the surviving crew right now (also consider its Intruder Movement arrow/symbols if Event movement applies!).",
     "",
     "=== BOARD CONTEXT ===",
-    buildBoardObservationSummary(boardObservation),
+    buildBoardObservationSummary(boardObservation, null, state.boardId),
     "",
     `=== OFFICIAL ${isAttack ? "20 INTRUDER ATTACK" : "20 EVENT"} CARDS CATALOG ===`,
     catalogText,

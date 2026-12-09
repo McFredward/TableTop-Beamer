@@ -3,7 +3,7 @@
 //    into camera image coordinates using the calibrated projector surface (or board homography fallback).
 // 2. Runs a pure, debounced Trigger Pad occupancy detector with hand-motion rejection so placing a
 //    physical marker/miniature starts the AI turn and removing it marks execution complete.
-// 3. Maps EdgeCrafter 23-class detections onto Nemesis rooms 001..021 & corridors and builds
+// 3. Maps EdgeCrafter detections onto Nemesis/Lockdown rooms (001..027) & corridors and builds
 //    room-labeled board snapshots / card-scanner crops for maximum AI vision accuracy.
 
 import { boardPointAtProjection, projectorPointOnCamera } from "../../lib/domain/projection-objects.js";
@@ -154,7 +154,7 @@ export function mapProjectorRectToCamera(projectorCorners, { surface = null, gri
   return mapped;
 }
 
-// Assign EdgeCrafter detections to Nemesis rooms 001..021 and corridors.
+// Assign EdgeCrafter detections to Nemesis/Lockdown rooms (001..027) and corridors.
 export function summarizeBoardDetections(board, detections, registration, frameWidth, frameHeight) {
   const byRoom = Object.create(null);
   const byCorridor = Object.create(null);
@@ -237,7 +237,7 @@ export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 24)
   return out;
 }
 
-// Render an annotated board snapshot (JPEG base64) with crisp room numbers 001..021 overlaid
+// Render an annotated board snapshot (JPEG base64) with crisp room numbers (001..027) overlaid
 // so multimodal LLMs identify every room & piece with near-100% accuracy.
 export async function buildAnnotatedBoardJpeg(bitmap, board, registration, { maxWidth = 1400 } = {}) {
   if (!bitmap) return null;

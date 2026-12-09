@@ -17,7 +17,9 @@ import {
   shortestPathRooms,
   validateBoardTopology,
   isXenoAiSupportedBoard,
+  isLockdownBoard,
 } from "../src/app/lib/domain/xeno-ai-topology.js";
+import { buildXenoSystemPrompt } from "../src/server/xeno-ai-prompts.mjs";
 import {
   createInitialXenoMatch,
   advanceXenoRound,
@@ -53,17 +55,25 @@ test("card catalogs contain exact official Nemesis base counts and valid assets"
   });
 });
 
-test("Board A and Board B topologies satisfy Nemesis {1,2,3,4} invariant and match board JSON roomCatalog", () => {
-  for (const boardId of ["nemesis-board-a", "nemesis-board-b"]) {
+test("All 4 Nemesis & Lockdown topologies satisfy {1,2,3,4} invariant and match board JSON roomCatalog", () => {
+  const boards = [
+    ["nemesis-board-a", 21, false],
+    ["nemesis-board-b", 21, false],
+    ["nemesis-lockdown-a", 27, true],
+    ["nemesis-lockdown-b", 27, true],
+  ];
+  for (const [boardId, expectedRooms, expectedLockdown] of boards) {
     assert.equal(isXenoAiSupportedBoard(boardId), true);
+    assert.equal(isLockdownBoard(boardId), expectedLockdown);
     assert.deepEqual(validateBoardTopology(boardId), []);
 
     const boardJson = JSON.parse(readFileSync(path.join(ROOT, "config/boards", `${boardId}.json`), "utf8")).board;
     const roomNames = new Set(boardJson.roomCatalog.map(r => r.name));
     const roomIds = new Set(boardJson.roomCatalog.map(r => r.id));
     const topo = getBoardTopology(boardId);
+    assert.equal(topo.roomCount, expectedRooms);
 
-    for (let i = 1; i <= 21; i++) {
+    for (let i = 1; i <= expectedRooms; i++) {
       const name = String(i).padStart(3, "0");
       assert.ok(roomNames.has(name), `${boardId} missing room ${name} in board JSON`);
     }
@@ -73,23 +83,67 @@ test("Board A and Board B topologies satisfy Nemesis {1,2,3,4} invariant and mat
         assert.ok(roomIds.has(edge.corridorRoomId), `${boardId} missing corridorRoomId ${edge.corridorRoomId}`);
       }
     }
+    for (const tcName of topo.tcNetworks) {
+      assert.ok(roomNames.has(tcName), `${boardId} missing TC polygon ${tcName}`);
+    }
+    // Optional by default on all supported board files
+    assert.equal(boardJson.xenoAi?.supported, true);
+    assert.equal(boardJson.xenoAi?.enabled, false);
   }
-  assert.equal(isXenoAiSupportedBoard("nemesis-lockdown-a"), false);
   assert.equal(isXenoAiSupportedBoard("frostpunk"), false);
 });
 
-test("Board A and B movement rules handle numbered corridors, double corridors, and Technical Corridors", () => {
+test("Nemesis & Lockdown movement rules handle numbered corridors, double corridors, Technical Corridors, and Mars Surface Areas", () => {
   // Board A: Room 001 (Cockpit) -> #3 goes to 002, #1/#2 goes to 003, #4 goes to 004
   assert.equal(getLegalMovesFromRoom("nemesis-board-a", "001", 3)[0].to, "002");
   assert.equal(getLegalMovesFromRoom("nemesis-board-a", "001", 1)[0].to, "003");
   assert.equal(getLegalMovesFromRoom("nemesis-board-a", "002", 1)[0].isTechnicalCorridor, true);
   assert.equal(getLegalMovesFromRoom("nemesis-board-a", "011", "ANY").length, 4);
+  // Classic Board A still rejects Lockdown rooms 022..027
+  assert.deepEqual(getLegalMovesFromRoom("nemesis-board-a", "025", "ANY"), []);
 
   // Board B: Double corridor 005 <-> 008 maps #1 to room-29 and #2 to room-31
   const upper = findCorridorBetween("nemesis-board-b", "005", "008", 1);
   const lower = findCorridorBetween("nemesis-board-b", "005", "008", 2);
   assert.equal(upper.corridorRoomId, "room-29");
   assert.equal(lower.corridorRoomId, "room-31");
+
+  // Lockdown A: 27 rooms including Elevator Docks & Stairs
+  assert.equal(getLegalMovesFromRoom("nemesis-lockdown-a", "001", 3)[0].to, "006");
+  assert.equal(getLegalMovesFromRoom("nemesis-lockdown-a", "016", 1)[0].to, "022");
+  assert.equal(getLegalMovesFromRoom("nemesis-lockdown-a", "027", 1)[0].isTechnicalCorridor, true);
+  const pathLA = shortestPathRooms("nemesis-lockdown-a", "001", "027");
+  assert.ok(pathLA && pathLA[0] === "001" && pathLA.at(-1) === "027");
+
+  // Lockdown B: 27 rooms + Mars Surface Areas (#2 on 001..004, #4 on 005..008, #1 on 016..017)
+  const surfExit2 = getLegalMovesFromRoom("nemesis-lockdown-b", "001", 2)[0];
+  assert.equal(surfExit2.isTechnicalCorridor, true);
+  assert.equal(surfExit2.tcNetwork, "surface-area-2");
+  assert.equal(getLegalMovesFromRoom("nemesis-lockdown-b", "005", 4)[0].tcNetwork, "surface-area-4");
+  assert.equal(getLegalMovesFromRoom("nemesis-lockdown-b", "017", 1)[0].tcNetwork, "surface-area-1");
+  assert.equal(getLegalMovesFromRoom("nemesis-lockdown-b", "022", 3)[0].to, "027");
+
+  // Lockdown B validation accepts ROOM 027 and Mars Surface Area aliases ("AREA-2" -> TC)
+  let lockState = createInitialXenoMatch({ boardId: "nemesis-lockdown-b", random: () => 0.1, now: 1000 });
+  lockState = { ...lockState, hand: ["action-03", "action-01"] }; // action-03 moveDirection=2
+  assert.equal(validateXenoDecision(lockState, {
+    action: "play",
+    cardId: "action-03",
+    mode: "move",
+    move: { fromRoom: "001", toRoom: "AREA-2", corridorNumber: 2, intruderType: "Adult" },
+  }).valid, true);
+  assert.equal(validateXenoDecision(lockState, {
+    action: "play",
+    cardId: "action-01",
+    mode: "attack",
+    attack: { room: "027", intruderType: "Queen", targetCharacter: "Survivor" },
+  }).valid, true);
+
+  // Lockdown prompt includes Darkness/Power/CSS/Isolation strategy & 001..027 topology
+  const lockPrompt = buildXenoSystemPrompt({ boardId: "nemesis-lockdown-b" });
+  assert.ok(lockPrompt.includes("NEMESIS: LOCKDOWN"));
+  assert.ok(lockPrompt.includes("Room 027"));
+  assert.ok(lockPrompt.includes("[SURFACE-AREA->BAG]"));
 
   const pathA = shortestPathRooms("nemesis-board-a", "001", "020");
   assert.ok(pathA && pathA[0] === "001" && pathA.at(-1) === "020");
@@ -176,7 +230,9 @@ test("Xeno Player match lifecycle obeys Page 27 hand limits, reshuffle, pass, ca
   assert.equal(state.hand.length, 4);
   assert.equal(state.passedThisRound, false);
 
-  // Config normalization rejects non-classic Nemesis boards
+  // Config normalization rejects non-Nemesis boards and accepts Nemesis & Lockdown
   assert.equal(normalizeXenoAiConfig({ enabled: true }, "frostpunk"), null);
   assert.equal(normalizeXenoAiConfig({ enabled: true }, "nemesis-board-a").enabled, true);
+  assert.equal(normalizeXenoAiConfig({ enabled: true }, "nemesis-lockdown-a").enabled, true);
+  assert.equal(normalizeXenoAiConfig({ enabled: false }, "nemesis-lockdown-b").enabled, false);
 });

@@ -44,16 +44,31 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
     await waitForServer(port);
     const base = `http://127.0.0.1:${port}`;
 
-    // 1. Optional scoping: supported on classic Nemesis A/B, NOT on Lockdown or Frostpunk
-    const stA = await (await fetch(`${base}/api/xeno-ai/state?boardId=nemesis-board-a`)).json();
-    assert.equal(stA.supported, true);
-    assert.equal(stA.enabled, false);
-
-    const stLock = await (await fetch(`${base}/api/xeno-ai/state?boardId=nemesis-lockdown-a`)).json();
-    assert.equal(stLock.supported, false);
+    // 1. Optional scoping: supported (and OFF by default) on Nemesis A/B & Lockdown A/B, NOT on Frostpunk
+    for (const boardId of ["nemesis-board-a", "nemesis-board-b", "nemesis-lockdown-a", "nemesis-lockdown-b"]) {
+      const st = await (await fetch(`${base}/api/xeno-ai/state?boardId=${boardId}`)).json();
+      assert.equal(st.supported, true, `${boardId} should support AI Xeno Player`);
+      assert.equal(st.enabled, false, `${boardId} should default to disabled`);
+    }
 
     const stFrost = await (await fetch(`${base}/api/xeno-ai/state?boardId=frostpunk`)).json();
     assert.equal(stFrost.supported, false);
+
+    // Enabling on Lockdown A works cleanly too
+    const enabledLock = await (await fetch(`${base}/api/xeno-ai/enable`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "nemesis-lockdown-a", enabled: true }),
+    })).json();
+    assert.equal(enabledLock.enabled, true);
+    assert.equal(enabledLock.match.boardId, "nemesis-lockdown-a");
+    assert.equal(enabledLock.match.handCount, 3);
+    // Turn back off so Lockdown stays optional
+    await fetch(`${base}/api/xeno-ai/enable`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "nemesis-lockdown-a", enabled: false }),
+    });
 
     // 2. Enable on Nemesis A -> initializes Round 1 match (3 in hand, 7 in deck, 0 discard, no leaks)
     const enabled = await (await fetch(`${base}/api/xeno-ai/enable`, {

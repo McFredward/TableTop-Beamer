@@ -9502,6 +9502,37 @@
         ],
         "rareChance": 0.28
       }
+    },
+    "xenoAi": {
+      "supported": true,
+      "enabled": false,
+      "language": "en",
+      "eventPhaseMode": "official-p27",
+      "cardChoiceMode": "camera-scan",
+      "difficulty": "ruthless",
+      "hudLayout": {
+        "x": 0.018,
+        "y": 0.12,
+        "width": 0.25,
+        "height": 0.74,
+        "rotationDeg": 0,
+        "triggerPad": {
+          "x": 0.58,
+          "y": 0.73,
+          "width": 0.37,
+          "height": 0.23
+        }
+      },
+      "boardHighlights": {
+        "enabled": true,
+        "soundEffects": true
+      },
+      "triggerZone": {
+        "cameraEnabled": true,
+        "occupyStableMs": 1200,
+        "clearStableMs": 1000,
+        "sensitivity": 0.45
+      }
     }
   }
 }

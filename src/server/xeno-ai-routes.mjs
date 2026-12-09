@@ -67,7 +67,7 @@ export function createXenoAiRouteHandler({
         const body = await parseJsonBody(req, { maxBytes: 4096 });
         const boardId = body?.boardId || getActiveBoardId();
         if (!isXenoAiSupportedBoard(boardId)) {
-          sendJson(res, 400, { error: "AI Xeno Player is only available on classic Nemesis boards (A & B)." });
+          sendJson(res, 400, { error: "AI Xeno Player is only available on Nemesis & Nemesis: Lockdown boards (A & B)." });
           return true;
         }
         const snapshot = await engine.setEnabled(boardId, Boolean(body?.enabled));
@@ -81,7 +81,7 @@ export function createXenoAiRouteHandler({
         const body = await parseJsonBody(req, { maxBytes: 16 * 1024 });
         const boardId = body?.boardId || getActiveBoardId();
         if (!isXenoAiSupportedBoard(boardId)) {
-          sendJson(res, 400, { error: "AI Xeno Player config is only supported on classic Nemesis boards." });
+          sendJson(res, 400, { error: "AI Xeno Player config is only supported on Nemesis & Nemesis: Lockdown boards (A & B)." });
           return true;
         }
         const current = engine.getPublicSnapshot(boardId)?.config ?? normalizeXenoAiConfig({}, boardId);

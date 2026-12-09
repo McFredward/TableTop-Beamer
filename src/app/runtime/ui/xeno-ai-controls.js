@@ -55,6 +55,7 @@ if (!isFinalOutput) {
   let lastTriggerFrameId = null;
   let cachedRegistration = null; // { boardId, board, registration, width, height }
   let cachedSurface = null;
+  let cachedSurfaceBoardId = null;
 
   // ── 1. Dashboard Rendering ──
 
@@ -595,7 +596,8 @@ if (!isFinalOutput) {
         return { imageBase64: crop || await buildAnnotatedBoardJpeg(bitmap, board, cachedRegistration?.registration) };
       }
 
-      const detections = await readBoardObjects(AbortSignal.timeout(1500), "nemesis").catch(() => null);
+      const detections = await readBoardObjects(AbortSignal.timeout(1500), "nemesis").catch(() => null)
+        ?? await readBoardObjects(AbortSignal.timeout(1500)).catch(() => null);
       const boardObservation = cachedRegistration
         ? summarizeBoardDetections(board, detections, cachedRegistration.registration, bitmap.width, bitmap.height)
         : null;
@@ -613,8 +615,10 @@ if (!isFinalOutput) {
     if (!status?.connected || !status.frameId || status.frameId === lastTriggerFrameId) return;
     lastTriggerFrameId = status.frameId;
 
-    // Fetch latest calibrated projector surface if we don't have it yet
-    if (!cachedSurface) {
+    // Fetch latest calibrated projector surface if we don't have it for this board yet
+    if (!cachedSurface || cachedSurfaceBoardId !== snap.match.boardId) {
+      cachedSurface = null;
+      cachedSurfaceBoardId = snap.match.boardId;
       const prof = await fetch("/api/projection-profiles", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
       const boardProfiles = prof?.profiles?.[snap.match.boardId];
       if (boardProfiles) {

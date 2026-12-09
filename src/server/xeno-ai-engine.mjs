@@ -201,7 +201,7 @@ export function createXenoAiEngine({
   async function setEnabled(boardId, enabled) {
     const target = boardId || getActiveBoardId?.();
     if (!isXenoAiSupportedBoard(target)) {
-      throw new Error(`AI Xeno Player is only supported on classic Nemesis boards (A & B).`);
+      throw new Error(`AI Xeno Player is only supported on Nemesis & Nemesis: Lockdown boards (A & B).`);
     }
     enabledByBoard[target] = Boolean(enabled);
     if (enabledByBoard[target]) {
