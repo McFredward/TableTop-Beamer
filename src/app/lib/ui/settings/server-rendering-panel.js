@@ -141,7 +141,7 @@
         const rawCap = Number(serverRendering.vp9MaxBitrateMbps);
         const capVal = Number.isInteger(rawCap) && (rawCap === 0 || (rawCap >= 2 && rawCap <= 50))
           ? rawCap
-          : 8;
+          : 0;
         const optVals = Array.from(refs.ssrVp9BitrateCapSelect.options || [])
           .map((o) => Number(o.value))
           .filter((n) => Number.isFinite(n));
@@ -159,7 +159,7 @@
         const rawJb = Number(serverRendering.receiverJitterBufferMs);
         const jbVal = Number.isInteger(rawJb) && rawJb >= 0 && rawJb <= 250
           ? rawJb
-          : 60;
+          : 0;
         const optVals = Array.from(refs.ssrJitterBufferSelect.options || [])
           .map((o) => Number(o.value))
           .filter((n) => Number.isFinite(n));

@@ -23,22 +23,20 @@ export const STREAM_BITRATE_MAX_MBPS = 50;
 export const STREAM_BITRATE_SOFT_WARN_MBPS = 20;
 export const STREAM_BITRATE_DEFAULT_MBPS = 16;
 
-// Software-decoded VP9 peak burst cap (0 = follow global streamBitrateMbps,
-// or integer 2–50 Mbit/s). Raspberry Pi /output/ decodes VP9 in software
-// (libvpx) with a ~212 KB default kernel UDP receive buffer; capping VP9
-// bursts at 8 Mbit/s keeps static board quality at QP 8 while preventing
-// >120 KB explosion-flash frames from overflowing the Pi decoder/UDP buffer.
+// Optional VP9 peak burst cap (0 = follow global streamBitrateMbps, or
+// integer 2–50 Mbit/s). Defaults to 0 (uncapped beyond streamBitrateMbps) so
+// busy scenes with fires & sandstorm keep full crispness; operators on slow
+// Wi-Fi or weak Pi receivers can dial in a tighter ceiling (e.g. 8 Mbit/s).
 export const VP9_MAX_BITRATE_MIN_MBPS = 2;
 export const VP9_MAX_BITRATE_MAX_MBPS = 50;
-export const VP9_MAX_BITRATE_DEFAULT_MBPS = 8;
+export const VP9_MAX_BITRATE_DEFAULT_MBPS = 0;
 
-// Pi/consumer WebRTC playout smoothing buffer target (ms). Default Chromium
-// LAN jitter buffer (~9 ms) has no cushion for software VP9 decode spikes or
-// single-packet LAN NACK retransmits; 60 ms absorbs both cleanly with no
-// perceptible lag. 0 restores browser default behavior.
+// Pi/consumer WebRTC playout smoothing buffer target (ms). 0 keeps browser
+// default lowest-latency playout; operators on jittery Wi-Fi can raise it up
+// to 250 ms without restarting the stream.
 export const RECEIVER_JITTER_BUFFER_MIN_MS = 0;
 export const RECEIVER_JITTER_BUFFER_MAX_MS = 250;
-export const RECEIVER_JITTER_BUFFER_DEFAULT_MS = 60;
+export const RECEIVER_JITTER_BUFFER_DEFAULT_MS = 0;
 
 // Phase 32 D-A3: Stream FPS cap. 0 = native (no cap, hardware-bounded).
 // Drives the publisher's getDisplayMedia frameRate constraint AND encoder

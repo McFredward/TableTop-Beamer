@@ -102,7 +102,7 @@
   // live at the tail of `postDrawMeshWarp` (after the GL fallback
   // branch) — extracted verbatim as the fallback module's entry
   // point. Source-text byte-identical pre/post move.
-  function postDrawMeshWarp2D(canvas, canvasCtx) {
+  function postDrawMeshWarp2D(canvas, canvasCtx, overlayCanvas = null) {
     const w = canvas.width;
     const h = canvas.height;
 
@@ -229,6 +229,15 @@
     }
 
     canvasCtx.restore();
+    if (overlayCanvas && overlayCanvas.width > 0 && overlayCanvas.height > 0) {
+      canvasCtx.save();
+      canvasCtx.setTransform(1, 0, 0, 1, 0, 0);
+      canvasCtx.globalCompositeOperation = "source-over";
+      canvasCtx.globalAlpha = 1;
+      canvasCtx.filter = "none";
+      canvasCtx.drawImage(overlayCanvas, 0, 0, w, h);
+      canvasCtx.restore();
+    }
   }
 
   function init(dependencies) {

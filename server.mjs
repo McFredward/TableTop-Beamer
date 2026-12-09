@@ -7072,8 +7072,8 @@ attachLiveWebSocket(server);
                   // detail" without leaving /output/.
                   codecPreference: String(enc.codecPreference || "h264"),
                   contentHint: String(enc.contentHint || "default"),
-                  vp9MaxBitrateMbps: Number.isFinite(enc.vp9MaxBitrateMbps) ? enc.vp9MaxBitrateMbps : 8,
-                  receiverJitterBufferMs: Number.isFinite(enc.receiverJitterBufferMs) ? enc.receiverJitterBufferMs : 60,
+                  vp9MaxBitrateMbps: Number.isFinite(enc.vp9MaxBitrateMbps) ? enc.vp9MaxBitrateMbps : 0,
+                  receiverJitterBufferMs: Number.isFinite(enc.receiverJitterBufferMs) ? enc.receiverJitterBufferMs : 0,
                 });
                 console.log(
                   `[server] serverInfo published — encoder=${enc.encoder} preset=${enc.preset} bitrate=${enc.bitrate} fpsTarget=${enc.fpsTarget}`,

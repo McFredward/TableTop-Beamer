@@ -726,7 +726,7 @@ test("runtime-gif-playback warms 128px anti-aliased compact frames from baked bi
   assert.equal(entry._compactWarming, false);
 });
 
-test("drawShipFire steps multi-room breakup fire GIFs on a 15 Hz beat while preserving smooth fade-in", () => {
+test("drawShipFire plays multi-room breakup fire GIFs at smooth native frame rate with compactFrame and fade-in", () => {
   const visualsSrc = readFileSync(new URL("../src/app/runtime/render/runtime-effect-visuals.js", import.meta.url), "utf8");
   const seqSrc = readFileSync(new URL("../src/app/lib/domain/effect-sequence.js", import.meta.url), "utf8");
   const board = JSON.parse(
@@ -813,12 +813,9 @@ test("drawShipFire steps multi-room breakup fire GIFs on a 15 Hz beat while pres
 
   const fullMetrics = { centerX: 960, centerY: 540, minX: 0, minY: 0, width: 1920, height: 1080, radius: 540 };
   const drawOpts = { shipBoardId: "nemesis-lockdown-b", effectSequence: seq, opacity: 1, abortFade: 1 };
-  // Pick two consecutive 30fps frames (33.3ms apart) within the same 15 Hz bucket during the 0.65s fade-in.
   const firstFireAt = sandbox.window.TT_BEAMER_EFFECT_SEQUENCE.shipFireStart(seq, rooms[0].id, seq.detonations[0].time);
-  const bucketBase = Math.ceil((firstFireAt + 0.08) * 15) / 15;
-  const frameA = bucketBase + 0.005;
-  const frameB = bucketBase + 0.038;
-  const frameC = bucketBase + (1 / 15) + 0.005;
+  const frameA = firstFireAt + 0.100;
+  const frameB = firstFireAt + 0.133;
 
   gifRequests.length = 0;
   drawEvents.length = 0;
@@ -832,25 +829,15 @@ test("drawShipFire steps multi-room breakup fire GIFs on a 15 Hz beat while pres
   const reqsB = gifRequests.slice();
   const drawsB = drawEvents.slice();
 
-  gifRequests.length = 0;
-  drawEvents.length = 0;
-  visuals.drawEffectVisual("ship-breakup", frameC, 1, null, fullMetrics, drawOpts);
-  const reqsC = gifRequests.slice();
-
   assert.ok(reqsA.length > 0, "expected active room fires in frameA");
   assert.ok(reqsA.every((r) => r.compactFrame === true), "drawShipFire must request compactFrame: true");
-  assert.deepEqual(
-    reqsA.map((r) => r.age),
-    reqsB.slice(0, reqsA.length).map((r) => r.age),
-    "consecutive 30fps frames in the same 15 Hz bucket must sample identical fire GIF timestamps",
+  assert.ok(
+    Math.abs((reqsB[0].age - reqsA[0].age) - 0.033) < 0.001,
+    "consecutive 30fps frames must advance fire GIF elapsed time smoothly (no 15 Hz quantization)",
   );
   assert.ok(
     drawsA.some((d, i) => drawsB[i] && drawsB[i].alpha > d.alpha),
-    "fire fade-in alpha must still advance smoothly between 30fps frames",
-  );
-  assert.ok(
-    reqsC[0].age > reqsA[0].age,
-    "next 15 Hz bucket must advance the fire GIF timestamp",
+    "fire fade-in alpha must advance smoothly between frames",
   );
 });
 
@@ -927,10 +914,10 @@ test("vp9MaxBitrateMbps and receiverJitterBufferMs config validation, defaults, 
   const cfgMod = await import("../src/server/ssr-server-rendering-config.mjs");
   const hostMod = await import("../src/server/ssr-render-host.mjs");
 
-  // Defaults
+  // Defaults (uncapped VP9 beyond streamBitrateMbps, lowest-latency 0 ms smoothing buffer)
   const d = cfgMod.SERVER_RENDERING_DEFAULTS();
-  assert.equal(d.vp9MaxBitrateMbps, 8);
-  assert.equal(d.receiverJitterBufferMs, 60);
+  assert.equal(d.vp9MaxBitrateMbps, 0);
+  assert.equal(d.receiverJitterBufferMs, 0);
 
   // Validation
   assert.deepEqual(cfgMod.validateServerRenderingPatch({ vp9MaxBitrateMbps: 0 }), { valid: true });
@@ -963,7 +950,8 @@ test("vp9MaxBitrateMbps and receiverJitterBufferMs config validation, defaults, 
   });
   assert.match(h264Unaffected, /maxBitrate:\s*16000000/);
 
-  // resolveEncoderConfig caps legacy 16M VP9 config to default 8M and surfaces receiverJitterBufferMs=60.
+  // resolveEncoderConfig defaults to uncapped VP9 (16M) + 0ms jitter buffer,
+  // and applies explicit vp9MaxBitrateMbps / receiverJitterBufferMs when set.
   const tmp = mkdtempSync(path.join(tmpdir(), "ttb-vp9cap-"));
   try {
     mkdirSync(path.join(tmp, "config"), { recursive: true });
@@ -975,18 +963,19 @@ test("vp9MaxBitrateMbps and receiverJitterBufferMs config validation, defaults, 
     const resolved = await hostMod.resolveEncoderConfig({ rootDir: tmp, logger: silent });
     assert.equal(resolved.codecPreference, "vp9");
     assert.equal(resolved.streamBitrateMbps, 16);
-    assert.equal(resolved.vp9MaxBitrateMbps, 8);
-    assert.equal(resolved.effectiveBitrateMbps, 8);
-    assert.equal(resolved.bitrate, 8_000_000);
-    assert.equal(resolved.receiverJitterBufferMs, 60);
+    assert.equal(resolved.vp9MaxBitrateMbps, 0);
+    assert.equal(resolved.effectiveBitrateMbps, 16);
+    assert.equal(resolved.bitrate, 16_000_000);
+    assert.equal(resolved.receiverJitterBufferMs, 0);
 
-    // With vp9MaxBitrateMbps: 0 (uncapped) + receiverJitterBufferMs: 100
+    // With explicit vp9MaxBitrateMbps: 8 + receiverJitterBufferMs: 100
     writeFileSync(path.join(tmp, "config", "global-defaults.json"), JSON.stringify({
-      serverRendering: { encoder: "x264-software", streamBitrateMbps: 16, vp9MaxBitrateMbps: 0, receiverJitterBufferMs: 100, codecMode: "vp9" },
+      serverRendering: { encoder: "x264-software", streamBitrateMbps: 16, vp9MaxBitrateMbps: 8, receiverJitterBufferMs: 100, codecMode: "vp9" },
     }));
-    const uncapped = await hostMod.resolveEncoderConfig({ rootDir: tmp, logger: silent });
-    assert.equal(uncapped.bitrate, 16_000_000);
-    assert.equal(uncapped.receiverJitterBufferMs, 100);
+    const capped = await hostMod.resolveEncoderConfig({ rootDir: tmp, logger: silent });
+    assert.equal(capped.effectiveBitrateMbps, 8);
+    assert.equal(capped.bitrate, 8_000_000);
+    assert.equal(capped.receiverJitterBufferMs, 100);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -994,7 +983,7 @@ test("vp9MaxBitrateMbps and receiverJitterBufferMs config validation, defaults, 
 
 test("receiver-webrtc-client applies default and live heartbeat jitterBufferTarget / playoutDelayHint", () => {
   const clientSrc = readFileSync(new URL("../src/app/runtime/output-receiver/receiver-webrtc-client.js", import.meta.url), "utf8");
-  assert.match(clientSrc, /let targetJitterBufferMs = 60;/);
+  assert.match(clientSrc, /let targetJitterBufferMs = 0;/);
   assert.match(clientSrc, /rtpReceiver\.jitterBufferTarget = clampedMs > 0 \? clampedMs : null;/);
   assert.match(clientSrc, /rtpReceiver\.playoutDelayHint = clampedMs > 0 \? clampedMs \/ 1000 : null;/);
   assert.match(clientSrc, /applyJitterBufferTarget\(m\.serverInfo\.receiverJitterBufferMs\)/);
@@ -1038,4 +1027,163 @@ test("server-rendering-panel reflects and emits vp9MaxBitrateMbps and receiverJi
     { type: "serverRendering-update", payload: { vp9MaxBitrateMbps: 6 } },
     { type: "serverRendering-update", payload: { receiverJitterBufferMs: 150 } },
   ]);
+});
+
+test("runtime-draw-loop keeps projection-object canvas off-DOM on /ssr and composites into single output canvas", () => {
+  const drawLoopSrc = readFileSync(new URL("../src/app/runtime/render/runtime-draw-loop.js", import.meta.url), "utf8");
+  // Must keep objectCanvas off-DOM on OUTPUT_ROLE_FINAL (/ssr) so Windows Chrome never
+  // promotes/demotes a second 1080p overlay <canvas> layer (root cause of 250-300 ms
+  // TabCapture stalls on suppressOthers start/stop and elevator animation toggles).
+  assert.match(drawLoopSrc, /if \(!objectCanvas\) \{\s*objectCanvas = document\.createElement\("canvas"\);\s*if \(!output\) \{/);
+  assert.match(drawLoopSrc, /const outputOverlayCanvas = \(ctx\.getOutputRole\(\) === ctx\.OUTPUT_ROLE_FINAL && paintedObjects && objectCanvas\)/);
+  assert.match(drawLoopSrc, /ctx\.postDrawMeshWarp\?\.\(canvas, c, outputOverlayCanvas\);/);
+
+  const orchSrc = readFileSync(new URL("../src/app/runtime/runtime-orchestration.js", import.meta.url), "utf8");
+  assert.match(orchSrc, /postDrawMeshWarp:\s*\(canvas, canvasCtx, overlayCanvas = null\)\s*=>\s*projectionPostDrawMeshWarp\(canvas, canvasCtx, overlayCanvas\)/);
+});
+
+test("WebGL mesh-warp renderer stencil-clips board mesh and composites off-DOM overlayCanvas into single #fx-gl-canvas", () => {
+  const glSrc = readFileSync(new URL("../src/app/runtime/viewport/runtime-projection-gl-renderer.js", import.meta.url), "utf8");
+  const calls = [];
+  let ctxRequestedOpts = null;
+  const fakeGl = {
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    COMPILE_STATUS: 3,
+    LINK_STATUS: 4,
+    TEXTURE_2D: 5,
+    TEXTURE0: 6,
+    LINEAR: 7,
+    CLAMP_TO_EDGE: 8,
+    TEXTURE_MIN_FILTER: 9,
+    TEXTURE_MAG_FILTER: 10,
+    TEXTURE_WRAP_S: 11,
+    TEXTURE_WRAP_T: 12,
+    RGBA: 13,
+    UNSIGNED_BYTE: 14,
+    ARRAY_BUFFER: 15,
+    STATIC_DRAW: 16,
+    DYNAMIC_DRAW: 17,
+    FLOAT: 18,
+    TRIANGLES: 19,
+    COLOR_BUFFER_BIT: 0x4000,
+    STENCIL_BUFFER_BIT: 0x0400,
+    STENCIL_TEST: 20,
+    ALWAYS: 21,
+    EQUAL: 22,
+    KEEP: 23,
+    REPLACE: 24,
+    BLEND: 25,
+    ONE: 26,
+    ONE_MINUS_SRC_ALPHA: 27,
+    UNPACK_FLIP_Y_WEBGL: 28,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 29,
+    getContextAttributes: () => ({ stencil: true, antialias: true }),
+    createShader: () => ({}),
+    shaderSource() {},
+    compileShader() {},
+    getShaderParameter: () => true,
+    createProgram: () => ({}),
+    attachShader() {},
+    linkProgram() {},
+    getProgramParameter: () => true,
+    useProgram() {},
+    getAttribLocation: (_p, name) => (name === "aPos" ? 0 : 1),
+    getUniformLocation: (_p, name) => name,
+    createTexture: () => ({ id: calls.length + 1 }),
+    bindTexture(_t, tex) { calls.push(["bindTexture", tex]); },
+    texParameteri() {},
+    texImage2D(_t, _l, _if, _w, _h, _b, _f, _ty, src) { calls.push(["texImage2D", src]); },
+    texSubImage2D(_t, _l, _x, _y, _f, _ty, src) { calls.push(["texSubImage2D", src]); },
+    createBuffer: () => ({ id: calls.length + 1 }),
+    bindBuffer() {},
+    bufferData() {},
+    viewport() {},
+    pixelStorei(p, v) { calls.push(["pixelStorei", p, v]); },
+    enableVertexAttribArray() {},
+    vertexAttribPointer() {},
+    activeTexture() {},
+    uniform1i() {},
+    uniform2f(loc, x, y) { calls.push(["uniform2f", loc, x, y]); },
+    clearColor() {},
+    clearStencil(s) { calls.push(["clearStencil", s]); },
+    stencilMask(m) { calls.push(["stencilMask", m]); },
+    clear(bits) { calls.push(["clear", bits]); },
+    enable(cap) { calls.push(["enable", cap]); },
+    disable(cap) { calls.push(["disable", cap]); },
+    stencilFunc(fn, ref) { calls.push(["stencilFunc", fn, ref]); },
+    stencilOp() {},
+    colorMask(r, g, b, a) { calls.push(["colorMask", r, g, b, a]); },
+    blendFuncSeparate(a, b, c, d) { calls.push(["blendFuncSeparate", a, b, c, d]); },
+    drawArrays(mode, first, count) { calls.push(["drawArrays", mode, first, count]); },
+  };
+  const glCanvas = {
+    width: 0,
+    height: 0,
+    style: { clipPath: "polygon(0% 0%, 100% 0%, 100% 100%)" },
+    getBoundingClientRect: () => ({ width: 1920, height: 1080 }),
+    getContext(_type, opts) { ctxRequestedOpts = opts; return fakeGl; },
+    addEventListener() {},
+  };
+  const sandbox = {
+    window: { devicePixelRatio: 1 },
+    document: { getElementById: (id) => (id === "fx-gl-canvas" ? glCanvas : null), createElement: () => glCanvas },
+    Float32Array,
+    Float64Array,
+    Uint8Array,
+    Math,
+    Number,
+    Boolean,
+    console,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(glSrc, sandbox);
+
+  const renderer = sandbox.window.TT_BEAMER_RUNTIME_PROJECTION_GL_RENDERER;
+  renderer.init({
+    outputRole: "final-output",
+    OUTPUT_ROLE_FINAL: "final-output",
+    grid: { srcXs: [0, 1], srcYs: [0, 1] },
+    getPoint: (r, c) => ({ x: c ? 0.9 : 0.1, y: r ? 0.9 : 0.1 }),
+  });
+
+  const srcCanvas = { width: 1920, height: 1080 };
+  const srcCtx = { save() {}, setTransform() {}, clearRect() {}, restore() {} };
+  const overlayCanvas = { width: 1920, height: 1080, tag: "off-dom-overlay" };
+
+  // Frame 1: WITHOUT overlay (e.g. during facility-self-destruct) -> stencil mask + board mesh only (2 drawArrays).
+  calls.length = 0;
+  assert.equal(renderer.postDrawMeshWarpGL(srcCanvas, srcCtx, null), true);
+  assert.equal(ctxRequestedOpts.stencil, true, "WebGL context must request stencil buffer");
+  assert.equal(renderer.hasStencilClip(), true);
+  const drawsNoOverlay = calls.filter((c) => c[0] === "drawArrays");
+  assert.equal(drawsNoOverlay.length, 2, "expected stencil-mask pass + dilated mesh pass with zero overlay draw");
+  assert.ok(calls.some((c) => c[0] === "enable" && c[1] === fakeGl.STENCIL_TEST));
+  assert.ok(!calls.some((c) => c[0] === "enable" && c[1] === fakeGl.BLEND), "blend must stay off when no overlay is active");
+
+  // Frame 2: WITH off-DOM overlayCanvas -> stencil-clipped board mesh + premultiplied blended overlay quad (3 drawArrays).
+  calls.length = 0;
+  assert.equal(renderer.postDrawMeshWarpGL(srcCanvas, srcCtx, overlayCanvas), true);
+  const drawsWithOverlay = calls.filter((c) => c[0] === "drawArrays");
+  assert.equal(drawsWithOverlay.length, 3, "expected stencil pass + board mesh pass + full-screen overlay quad");
+  assert.equal(drawsWithOverlay[2][3], 6, "overlay quad must draw 6 vertices (2 triangles)");
+  assert.ok(calls.some((c) => c[0] === "enable" && c[1] === fakeGl.BLEND));
+  assert.ok(calls.some((c) => c[0] === "blendFuncSeparate" && c[1] === fakeGl.ONE && c[2] === fakeGl.ONE_MINUS_SRC_ALPHA));
+  assert.ok(calls.some((c) => c[0] === "disable" && c[1] === fakeGl.BLEND), "blend must be disabled cleanly after overlay pass");
+  assert.ok(
+    calls.some((c) => c[0] === "pixelStorei" && c[1] === fakeGl.UNPACK_PREMULTIPLY_ALPHA_WEBGL && c[2] === true),
+    "overlay upload must use premultiplied alpha",
+  );
+  const lastPremul = calls.filter((c) => c[0] === "pixelStorei" && c[1] === fakeGl.UNPACK_PREMULTIPLY_ALPHA_WEBGL).pop();
+  assert.equal(lastPremul[2], false, "UNPACK_PREMULTIPLY_ALPHA_WEBGL must be reset to false after overlay pass");
+});
+
+test("runtime-projection-mapping clears CSS clipPath under GL stencil clip and composites overlay in no-warp/2D paths", () => {
+  const mapSrc = readFileSync(new URL("../src/app/runtime/viewport/runtime-projection-mapping.js", import.meta.url), "utf8");
+  const fbSrc = readFileSync(new URL("../src/app/runtime/viewport/runtime-projection-2d-fallback-renderer.js", import.meta.url), "utf8");
+  assert.match(mapSrc, /if \(glRenderer\.hasStencilClip\?\.\(\)\) \{[\s\S]*glCanvasEl\.style\.clipPath = "";/);
+  assert.match(mapSrc, /compositeOverlay2D\(canvas, canvasCtx, overlayCanvas\);/);
+  assert.match(mapSrc, /postDrawMeshWarp2D\(canvas, canvasCtx, overlayCanvas\);/);
+  assert.match(fbSrc, /function postDrawMeshWarp2D\(canvas, canvasCtx, overlayCanvas = null\)/);
+  assert.match(fbSrc, /canvasCtx\.drawImage\(overlayCanvas, 0, 0, w, h\);/);
 });

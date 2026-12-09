@@ -393,6 +393,7 @@ export function buildInPagePublisherScript({ encoderConfig = null, effectiveStre
     }
 
     window.__ssrProducerIds = { video: videoProducer.id };
+    window.__ssrVideoProducer = videoProducer;
     console.log("[ssr-publisher] producer up:", window.__ssrProducerIds);
 
     // Phase 50 (2026-05-24): read back the RTCRtpSender parameters to

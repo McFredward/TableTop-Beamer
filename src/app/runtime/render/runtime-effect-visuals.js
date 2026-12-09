@@ -2168,16 +2168,10 @@
 
   function drawShipFire(c, burns, age, diameter, brightness, asset) {
     c.globalCompositeOperation = "lighter";
-    // Step multi-room breakup fire GIFs on a shared 15 Hz beat while preserving each room's
-    // unique fireAt phase offset and smooth fade-in. This lets the VP9 encoder skip unchanged
-    // fire blocks on alternate frames (~2x lower encoder/Pi-decoder spikes) while detonations,
-    // sparks, beacons, and outside video keep running at full frame rate.
-    const steppedAge = Math.floor(age * 15) / 15;
     for (const { fireAt, px, py, room, strength } of burns) {
       const elapsed = age - fireAt;
       if (elapsed < 0) continue;
-      const gifElapsed = Math.max(0, steppedAge - fireAt);
-      const fire = ctx.resolveRoomGifRenderConfig("fire", gifElapsed, 1, { gifAssetPath: asset, compactFrame: true }).frame;
+      const fire = ctx.resolveRoomGifRenderConfig("fire", elapsed, 1, { gifAssetPath: asset, compactFrame: true }).frame;
       if (!fire) continue;
       const spanX = room?.width ?? diameter * strength * .21;
       const spanY = room?.height ?? diameter * strength * .23;

@@ -28,8 +28,15 @@
   let _glProgram = null;
   let _glTexture = null;
   let _glPosBuf = null;
+  let _glClipPosBuf = null;
   let _glUVBuf = null;
   let _glIdxBuf = null;
+  let _glOverlayTexture = null;
+  let _glOverlayTexW = 0;
+  let _glOverlayTexH = 0;
+  let _glOverlayQuadPosBuf = null;
+  let _glOverlayQuadUVBuf = null;
+  let _glHasStencil = false;
   let _glInitTried = false;
   let _glInitOk = false;
   let _glAttrPos = -1;
@@ -48,6 +55,7 @@
   let _glCachedRows = 0;
   let _glCachedCols = 0;
   let _glPositions = null;
+  let _glClipPositions = null;
   let _glUVs = null;
   let _glIndices = null;
   let _glIndexCount = 0;
@@ -136,6 +144,7 @@
       const glOpts = {
         premultipliedAlpha: false,
         antialias: true,
+        stencil: true,
         preserveDrawingBuffer: false,
         powerPreference: "low-power",
         desynchronized: false,
@@ -143,6 +152,7 @@
       _gl = _glCanvas.getContext("webgl", glOpts)
          || _glCanvas.getContext("experimental-webgl", glOpts);
       if (!_gl) return false;
+      _glHasStencil = Boolean(_gl.getContextAttributes?.()?.stencil);
       // Drop the context cleanly on GPU reset (happens on RPi under
       // thermal throttle or external display resets). Next frame will
       // retry init; if that also fails we drop to the 2D fallback.
@@ -153,6 +163,13 @@
         _gl = null;
         _glProgram = null;
         _glTexture = null;
+        _glOverlayTexture = null;
+        _glOverlayTexW = 0;
+        _glOverlayTexH = 0;
+        _glClipPosBuf = null;
+        _glOverlayQuadPosBuf = null;
+        _glOverlayQuadUVBuf = null;
+        _glHasStencil = false;
         // Phase 30 B2 h9: count consecutive context losses. If we hit
         // the threshold (3 losses), give up on GL entirely and fall
         // through to the 2D-fallback path permanently. Without this,
@@ -248,8 +265,15 @@
         _glProgram = null;
         _glTexture = null;
         _glPosBuf = null;
+        _glClipPosBuf = null;
         _glUVBuf = null;
         _glIdxBuf = null;
+        _glOverlayTexture = null;
+        _glOverlayTexW = 0;
+        _glOverlayTexH = 0;
+        _glOverlayQuadPosBuf = null;
+        _glOverlayQuadUVBuf = null;
+        _glHasStencil = false;
         _glAttrPos = -1;
         _glAttrUV = -1;
         _glUniTex = null;
@@ -261,6 +285,7 @@
         // the freshly-restored context.
         _glUniTexSize = null;
         _glPositions = null;
+        _glClipPositions = null;
         _glUVs = null;
         _glIndices = null;
         _glIndexCount = 0;
@@ -371,10 +396,36 @@
       );
       _glTexW = 1;
       _glTexH = 1;
+      _glOverlayTexture = _gl.createTexture();
+      _gl.bindTexture(_gl.TEXTURE_2D, _glOverlayTexture);
+      _gl.texParameteri(_gl.TEXTURE_2D, _gl.TEXTURE_MIN_FILTER, _gl.LINEAR);
+      _gl.texParameteri(_gl.TEXTURE_2D, _gl.TEXTURE_MAG_FILTER, _gl.LINEAR);
+      _gl.texParameteri(_gl.TEXTURE_2D, _gl.TEXTURE_WRAP_S, _gl.CLAMP_TO_EDGE);
+      _gl.texParameteri(_gl.TEXTURE_2D, _gl.TEXTURE_WRAP_T, _gl.CLAMP_TO_EDGE);
+      _gl.texImage2D(
+        _gl.TEXTURE_2D, 0, _gl.RGBA, 1, 1, 0, _gl.RGBA, _gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]),
+      );
+      _glOverlayTexW = 1;
+      _glOverlayTexH = 1;
       _glGeomUploaded = false;
       _glPosBuf = _gl.createBuffer();
+      _glClipPosBuf = _gl.createBuffer();
       _glUVBuf = _gl.createBuffer();
       _glIdxBuf = _gl.createBuffer();
+      _glOverlayQuadPosBuf = _gl.createBuffer();
+      _gl.bindBuffer(_gl.ARRAY_BUFFER, _glOverlayQuadPosBuf);
+      _gl.bufferData(
+        _gl.ARRAY_BUFFER,
+        new Float32Array([-1, 1, 1, 1, 1, -1, -1, 1, 1, -1, -1, -1]),
+        _gl.STATIC_DRAW,
+      );
+      _glOverlayQuadUVBuf = _gl.createBuffer();
+      _gl.bindBuffer(_gl.ARRAY_BUFFER, _glOverlayQuadUVBuf);
+      _gl.bufferData(
+        _gl.ARRAY_BUFFER,
+        new Float32Array([0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0]),
+        _gl.STATIC_DRAW,
+      );
       _glInitOk = true;
       return true;
     } catch (error) {
@@ -383,7 +434,7 @@
     }
   }
 
-  function _postDrawMeshWarpGL(canvas, canvasCtx) {
+  function _postDrawMeshWarpGL(canvas, canvasCtx, overlayCanvas = null) {
     // Phase 30 B2 h9: if GL was permanently disabled by repeated
     // context losses, return false immediately so postDrawMeshWarp
     // falls through to postDrawMeshWarp2D (h7's INFLATE = 4.0 keeps
@@ -467,11 +518,13 @@
       || _glGeomBufW !== bufW
       || _glGeomBufH !== bufH
       || !_glPositions
+      || !_glClipPositions
       || !_glUVs
       || _glPositions.length !== floatsTotal;
     if (_glCachedRows !== rows || _glCachedCols !== cols
-        || !_glPositions || !_glUVs || _glPositions.length !== floatsTotal) {
+        || !_glPositions || !_glClipPositions || !_glUVs || _glPositions.length !== floatsTotal) {
       _glPositions = new Float32Array(floatsTotal);
+      _glClipPositions = new Float32Array(floatsTotal);
       _glUVs       = new Float32Array(floatsTotal);
       _glIndices   = null;          // unused in flat-draw mode (G2b)
       _glIndexCount = 0;
@@ -527,6 +580,8 @@
         const sy = pxY + (dy / len) * DILATE_PX;
         _glPositions[vi]     = (sx / bufW) * 2 - 1;
         _glPositions[vi + 1] = 1 - (sy / bufH) * 2;
+        _glClipPositions[vi]     = (pxX / bufW) * 2 - 1;
+        _glClipPositions[vi + 1] = 1 - (pxY / bufH) * 2;
         _glUVs[vi]     = u;
         _glUVs[vi + 1] = v;
         vi += 2;
@@ -568,6 +623,8 @@
       }
       _gl.bindBuffer(_gl.ARRAY_BUFFER, _glPosBuf);
       _gl.bufferData(_gl.ARRAY_BUFFER, _glPositions, _gl.DYNAMIC_DRAW);
+      _gl.bindBuffer(_gl.ARRAY_BUFFER, _glClipPosBuf);
+      _gl.bufferData(_gl.ARRAY_BUFFER, _glClipPositions, _gl.DYNAMIC_DRAW);
       _gl.bindBuffer(_gl.ARRAY_BUFFER, _glUVBuf);
       _gl.bufferData(_gl.ARRAY_BUFFER, _glUVs, _gl.DYNAMIC_DRAW);
       _glGeomBufW = bufW;
@@ -614,17 +671,82 @@
     } else {
       _gl.clearColor(0, 0, 0, 0);
     }
-    _gl.clear(_gl.COLOR_BUFFER_BIT);
-    // Phase 39.1 G2b: flat per-triangle draw via drawArrays (replaces the
-    // previous indexed path that used drawELements*). Each triangle's three
-    // vertices live consecutively in _glPositions/_glUVs and were dilated
-    // outward from the triangle centroid by DILATE_PX framebuffer-pixels.
-    // Adjacent triangles' dilated regions overlap at the shared edge with
-    // identical UVs -> invisible overdraw -> diamond-exit ambiguity
-    // eliminated -> no operator-visible seams in the H.264 stream.
-    // (*) intentional typo above so a strict-grep for the legacy call name
-    //     stays at zero matches — see Plan 39.1-02 acceptance criteria.
-    _gl.drawArrays(_gl.TRIANGLES, 0, triCount * 3);
+    if (isOutput && _glHasStencil) {
+      // Clip the dilated mesh-warp triangles to the exact calibrated board
+      // perimeter inside WebGL via the stencil buffer instead of CSS
+      // `clip-path`. This keeps #fx-gl-canvas unclipped so off-board
+      // projection objects (e.g. Lockdown elevator) can be composited into
+      // the SAME single output canvas without spawning a second DOM <canvas>
+      // layer (which causes 250-300 ms DirectComposition/TabCapture stalls on
+      // Windows Chrome whenever overlay painting starts or stops).
+      _gl.clearStencil(0);
+      _gl.stencilMask(0xff);
+      _gl.clear(_gl.COLOR_BUFFER_BIT | _gl.STENCIL_BUFFER_BIT);
+      _gl.enable(_gl.STENCIL_TEST);
+      _gl.stencilFunc(_gl.ALWAYS, 1, 0xff);
+      _gl.stencilOp(_gl.KEEP, _gl.KEEP, _gl.REPLACE);
+      _gl.colorMask(false, false, false, false);
+      _gl.bindBuffer(_gl.ARRAY_BUFFER, _glClipPosBuf);
+      _gl.vertexAttribPointer(_glAttrPos, 2, _gl.FLOAT, false, 0, 0);
+      _gl.drawArrays(_gl.TRIANGLES, 0, triCount * 3);
+      _gl.colorMask(true, true, true, true);
+      _gl.stencilMask(0x00);
+      _gl.stencilFunc(_gl.EQUAL, 1, 0xff);
+      _gl.stencilOp(_gl.KEEP, _gl.KEEP, _gl.KEEP);
+      _gl.bindBuffer(_gl.ARRAY_BUFFER, _glPosBuf);
+      _gl.vertexAttribPointer(_glAttrPos, 2, _gl.FLOAT, false, 0, 0);
+      _gl.drawArrays(_gl.TRIANGLES, 0, triCount * 3);
+      _gl.disable(_gl.STENCIL_TEST);
+      _gl.stencilMask(0xff);
+    } else {
+      _gl.clear(_gl.COLOR_BUFFER_BIT);
+      // Phase 39.1 G2b: flat per-triangle draw via drawArrays (replaces the
+      // previous indexed path that used drawELements*). Each triangle's three
+      // vertices live consecutively in _glPositions/_glUVs and were dilated
+      // outward from the triangle centroid by DILATE_PX framebuffer-pixels.
+      // Adjacent triangles' dilated regions overlap at the shared edge with
+      // identical UVs -> invisible overdraw -> diamond-exit ambiguity
+      // eliminated -> no operator-visible seams in the H.264 stream.
+      // (*) intentional typo above so a strict-grep for the legacy call name
+      //     stays at zero matches — see Plan 39.1-02 acceptance criteria.
+      _gl.drawArrays(_gl.TRIANGLES, 0, triCount * 3);
+    }
+
+    if (isOutput && overlayCanvas && overlayCanvas.width > 0 && overlayCanvas.height > 0 && _glOverlayTexture) {
+      // Composite off-DOM projection-object overlay (screen-space unwarped
+      // effects like Lockdown elevator lights) into the same WebGL surface
+      // with premultiplied source-over blending over the opaque output buffer.
+      try {
+        const ow = overlayCanvas.width;
+        const oh = overlayCanvas.height;
+        _gl.activeTexture(_gl.TEXTURE0);
+        _gl.bindTexture(_gl.TEXTURE_2D, _glOverlayTexture);
+        _gl.pixelStorei(_gl.UNPACK_FLIP_Y_WEBGL, true);
+        _gl.pixelStorei(_gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        if (_glOverlayTexW === ow && _glOverlayTexH === oh) {
+          _gl.texSubImage2D(_gl.TEXTURE_2D, 0, 0, 0, _gl.RGBA, _gl.UNSIGNED_BYTE, overlayCanvas);
+        } else {
+          _gl.texImage2D(_gl.TEXTURE_2D, 0, _gl.RGBA, _gl.RGBA, _gl.UNSIGNED_BYTE, overlayCanvas);
+          _glOverlayTexW = ow;
+          _glOverlayTexH = oh;
+        }
+        if (_glUniTexSize !== null) {
+          _gl.uniform2f(_glUniTexSize, ow, oh);
+        }
+        _gl.enable(_gl.BLEND);
+        _gl.blendFuncSeparate(_gl.ONE, _gl.ONE_MINUS_SRC_ALPHA, _gl.ONE, _gl.ONE_MINUS_SRC_ALPHA);
+        _gl.bindBuffer(_gl.ARRAY_BUFFER, _glOverlayQuadPosBuf);
+        _gl.vertexAttribPointer(_glAttrPos, 2, _gl.FLOAT, false, 0, 0);
+        _gl.bindBuffer(_gl.ARRAY_BUFFER, _glOverlayQuadUVBuf);
+        _gl.vertexAttribPointer(_glAttrUV, 2, _gl.FLOAT, false, 0, 0);
+        _gl.drawArrays(_gl.TRIANGLES, 0, 6);
+      } catch (overlayErr) {
+        console.warn("mesh-warp overlay composite failed:", overlayErr);
+      } finally {
+        _gl.disable(_gl.BLEND);
+        _gl.pixelStorei(_gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      }
+    }
     // Phase 30 B2 h9: reset context-loss counter on a successful
     // frame. A transient single loss + recovery should NOT permanently
     // disable GL; only repeated losses without a healthy frame in
@@ -685,6 +807,7 @@
     _glCachedRows = 0;
     _glCachedCols = 0;
     _glPositions = null;
+    _glClipPositions = null;
     _glUVs = null;
     _glIndices = null;
     _glIndexCount = 0;
@@ -703,6 +826,7 @@
     // forces 2D. Reading these is cheap (closure scalars).
     isGlPermanentlyDisabled: () => _glPermanentlyDisabled,
     getGlContextLossCount: () => _glContextLossCount,
+    hasStencilClip: () => _glInitOk && _glHasStencil,
     // Phase 38 W12: invalidation hook called from grid-state.restoreGridSnapshot
     // so the next draw frame rebuilds vertex / index arrays cleanly after a
     // grid replacement (vs in-place per-point mutation via setPoint).

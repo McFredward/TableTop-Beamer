@@ -79,7 +79,7 @@ export async function createWebRtcReceiver({
   let recvTransport = null;
   let videoConsumer = null;
   let stopped = false;
-  let targetJitterBufferMs = 60;
+  let targetJitterBufferMs = 0;
   let appliedJitterBufferMs = null;
   const pending = new Map();
   let reqIdSeq = 0;

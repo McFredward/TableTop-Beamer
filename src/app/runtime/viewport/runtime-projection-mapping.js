@@ -288,7 +288,18 @@
   // postDrawMeshWarp moved to runtime-projection-2d-fallback-renderer.js
   // (W3.2-C3) — see postDrawMeshWarp2D below.
 
-  function postDrawMeshWarp(canvas, canvasCtx) {
+  function compositeOverlay2D(canvas, canvasCtx, overlayCanvas) {
+    if (!overlayCanvas || overlayCanvas.width <= 0 || overlayCanvas.height <= 0) return;
+    canvasCtx.save();
+    canvasCtx.setTransform(1, 0, 0, 1, 0, 0);
+    canvasCtx.globalCompositeOperation = "source-over";
+    canvasCtx.globalAlpha = 1;
+    canvasCtx.filter = "none";
+    canvasCtx.drawImage(overlayCanvas, 0, 0, canvas.width, canvas.height);
+    canvasCtx.restore();
+  }
+
+  function postDrawMeshWarp(canvas, canvasCtx, overlayCanvas = null) {
     if (!ctx || ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL) return;
     // Phase 30 B1 diagnostic: ?nowarp=1 URL query param bypasses
     // postDrawMeshWarp entirely. Use this to confirm whether the user-
@@ -308,6 +319,7 @@
         if (glCanvasElNoWarp && glCanvasElNoWarp.style.display !== "none") {
           glCanvasElNoWarp.style.display = "none";
         }
+        compositeOverlay2D(canvas, canvasCtx, overlayCanvas);
         return;
       }
     } catch (_) { /* ignore */ }
@@ -327,6 +339,7 @@
       if (canvas && canvas.style && canvas.style.visibility === "hidden") {
         canvas.style.visibility = "";
       }
+      compositeOverlay2D(canvas, canvasCtx, overlayCanvas);
       return;
     }
 
@@ -335,8 +348,17 @@
     // fails (no WebGL context on this Chromium build — common on
     // Mesa-blocklisted hardware until the operator picks a working backend
     // via Settings → System).
-    if (_postDrawMeshWarpGL(canvas, canvasCtx)) {
-      if (glCanvasEl) syncOutputClip(glCanvasEl);
+    if (_postDrawMeshWarpGL(canvas, canvasCtx, overlayCanvas)) {
+      if (glCanvasEl) {
+        if (glRenderer.hasStencilClip?.()) {
+          // Board perimeter is clipped inside WebGL via stencil buffer so
+          // off-board projection-object overlays stay visible in the same
+          // single output canvas.
+          if (glCanvasEl.style.clipPath) glCanvasEl.style.clipPath = "";
+        } else {
+          syncOutputClip(glCanvasEl);
+        }
+      }
       if (glCanvasEl && glCanvasEl.style.display !== "block") {
         glCanvasEl.style.display = "block";
       }
@@ -360,7 +382,7 @@
     if (canvas && canvas.style && canvas.style.visibility === "hidden") {
       canvas.style.visibility = "";
     }
-    postDrawMeshWarp2D(canvas, canvasCtx);
+    postDrawMeshWarp2D(canvas, canvasCtx, overlayCanvas);
   }
 
   // ── Legacy compat ──────────────────────────────────────────────────────────

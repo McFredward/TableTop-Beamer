@@ -2731,7 +2731,7 @@ window.TT_BEAMER_RUNTIME_DRAW_LOOP.init({
   isHullFlickerLampOff: (age, speed, intensity) => isHullFlickerLampOff(age, speed, intensity),
   isPowerOutageLampOff: (age, speed, intensity) => isPowerOutageLampOff(age, speed, intensity),
   clearRoomDraftEditTarget: () => clearRoomDraftEditTarget(),
-  postDrawMeshWarp: (canvas, canvasCtx) => projectionPostDrawMeshWarp(canvas, canvasCtx),
+  postDrawMeshWarp: (canvas, canvasCtx, overlayCanvas = null) => projectionPostDrawMeshWarp(canvas, canvasCtx, overlayCanvas),
   getRoomPolygonPixels: (room, w, h, boardId) => getRoomPolygonPixels(room, w, h, boardId),
 });
 const {

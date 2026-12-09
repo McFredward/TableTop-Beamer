@@ -1276,9 +1276,18 @@
     const { parent, width, height, x, y, boardWidth, boardHeight } = objectViewport;
     if (!objectCanvas) {
       objectCanvas = document.createElement("canvas");
-      objectCanvas.id = "projection-object-effects";
-      objectCanvas.setAttribute("aria-hidden", "true");
-      (parent ?? document.body).append(objectCanvas);
+      if (!output) {
+        // Dashboard preview layers #projection-object-effects over the scaled
+        // .projection-area container. On /ssr (OUTPUT_ROLE_FINAL), keep
+        // objectCanvas strictly off-DOM and composite it directly inside the
+        // single visible output canvas (#fx-gl-canvas / #fx-canvas) in
+        // postDrawMeshWarp — avoids Windows Chrome DirectComposition /
+        // TabCapture 250-300 ms stalls whenever an overlay <canvas> layer
+        // transitions between active and idle (e.g. suppressOthers start/stop).
+        objectCanvas.id = "projection-object-effects";
+        objectCanvas.setAttribute("aria-hidden", "true");
+        (parent ?? document.body).append(objectCanvas);
+      }
     }
     if (objectCanvas.width !== width) objectCanvas.width = width;
     if (objectCanvas.height !== height) objectCanvas.height = height;
@@ -1927,7 +1936,10 @@
           "Status: faulty animation isolated, render timer continues";
       }
 
-      ctx.postDrawMeshWarp?.(canvas, c);
+      const outputOverlayCanvas = (ctx.getOutputRole() === ctx.OUTPUT_ROLE_FINAL && paintedObjects && objectCanvas)
+        ? objectCanvas
+        : null;
+      ctx.postDrawMeshWarp?.(canvas, c, outputOverlayCanvas);
 
       // Blit each cluster animation's first member
       // room region into its pad canvas. Pads are off-stage DOM
