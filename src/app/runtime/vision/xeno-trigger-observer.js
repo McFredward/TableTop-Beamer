@@ -79,14 +79,24 @@ export function createTriggerPadDetector({
     let compSum = 0;
     let fgCount = 0;
     const fgThreshold = 26 / 255; // ~10% per-channel contrast after removing ambient lighting drift
+    // Ignore the outermost 3-pixel border ring so slight projector bezel bleed or homography offset
+    // along the edges of the cube pad can NEVER keep the pad stuck in "occupied" after removing the cube!
+    const borderMargin = Math.max(2, Math.round(side * 0.07));
+    const innerMax = side - borderMargin;
 
     for (let i = 0, p = 0; i < nPixels; i++, p += 3) {
+      const x = i % side;
+      const y = (i - x) / side;
+      const inInterior = x >= borderMargin && x < innerMax && y >= borderMargin && y < innerMax;
+
       const drRaw = Math.abs(curr[p] - base[p]) / 255;
       const dgRaw = Math.abs(curr[p + 1] - base[p + 1]) / 255;
       const dbRaw = Math.abs(curr[p + 2] - base[p + 2]) / 255;
       const rawMax = Math.max(drRaw, dgRaw, dbRaw);
-      rawSum += (drRaw + dgRaw + dbRaw) / 3;
-      if (rawMax > 0.24) rawStrong++;
+      if (inInterior) {
+        rawSum += (drRaw + dgRaw + dbRaw) / 3;
+        if (rawMax > 0.24) rawStrong++;
+      }
 
       const dr = Math.abs((curr[p] - base[p]) - medR) / 255;
       const dg = Math.abs((curr[p + 1] - base[p + 1]) - medG) / 255;
@@ -94,11 +104,13 @@ export function createTriggerPadDetector({
       const dMax = Math.max(dr, dg, db);
       const dMean = (dr + dg + db) / 3;
       const dScore = dMax * 0.65 + dMean * 0.35;
-      mag[i] = dScore;
-      compSum += dScore;
-      if (dMax >= fgThreshold || dScore >= fgThreshold * 0.9) {
-        mask[i] = 1;
-        fgCount++;
+      mag[i] = inInterior ? dScore : 0;
+      if (inInterior) {
+        compSum += dScore;
+        if (dMax >= fgThreshold || dScore >= fgThreshold * 0.9) {
+          mask[i] = 1;
+          fgCount++;
+        }
       }
     }
 
@@ -154,10 +166,12 @@ export function createTriggerPadDetector({
       blobScore = Math.min(1, areaFactor * 0.42 + Math.min(1, maxBlobContrast * 1.45) * 0.58);
     }
 
-    // Large dark/colored object covering >50% of pad (where median shifts onto the object itself!):
+    // Large dark/colored object covering >50% of pad interior (where median shifts onto the object itself!):
     // Only trust raw full-pad diff when raw delta is substantial (>0.30) so modest room light drift never false-triggers.
-    const rawMean = rawSum / nPixels;
-    const rawCoverage = rawStrong / nPixels;
+    const innerSide = Math.max(1, innerMax - borderMargin);
+    const innerPixels = innerSide * innerSide;
+    const rawMean = rawSum / innerPixels;
+    const rawCoverage = rawStrong / innerPixels;
     const rawLargeObjectScore = rawMean > 0.28 && rawCoverage > 0.45
       ? Math.min(1, rawMean * 0.6 + rawCoverage * 0.4)
       : 0;
@@ -166,7 +180,7 @@ export function createTriggerPadDetector({
       score: Math.max(blobScore, rawLargeObjectScore),
       blobPixels: maxBlobSize,
       blobContrast: maxBlobContrast,
-      compMean: compSum / nPixels,
+      compMean: compSum / innerPixels,
       fgCount,
     };
   }
@@ -532,8 +546,8 @@ export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 48)
     ? new OffscreenCanvas(sampleSize, sampleSize)
     : Object.assign(document.createElement("canvas"), { width: sampleSize, height: sampleSize });
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  // Negative margin (-0.14) shrinks 14% inward on all sides to exclude the animated Trigger Pad border
-  const ok = drawOrientedCameraQuad(ctx, bitmap, camCorners, 0, 0, sampleSize, sampleSize, { margin: -0.14 });
+  // Negative margin (-0.22) shrinks 22% inward on all sides to exclude the outer corner ticks & labels completely
+  const ok = drawOrientedCameraQuad(ctx, bitmap, camCorners, 0, 0, sampleSize, sampleSize, { margin: -0.22 });
   if (!ok) return null;
   const { data } = ctx.getImageData(0, 0, sampleSize, sampleSize);
   const out = new Uint8Array(sampleSize * sampleSize * 3);

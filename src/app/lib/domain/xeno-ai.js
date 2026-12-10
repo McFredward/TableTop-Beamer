@@ -60,12 +60,20 @@ export const DEFAULT_XENO_AI_HUD_LAYOUT = Object.freeze({
   height: 0.78,
   rotationDeg: 0,
   triggerPad: Object.freeze({
-    x: 0.56,
-    y: 0.75,
-    width: 0.39,
-    height: 0.21,
+    x: 0.73,
+    y: 0.77,
+    width: 0.24,
+    height: 0.20,
   }),
 });
+
+export function getXenoScanPadSubRect(layout) {
+  const tp = layout?.triggerPad ?? DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad;
+  const w = tp.width;
+  const h = tp.height;
+  const x = Math.max(0.42, tp.x - w - 0.045);
+  return { x, y: tp.y, width: w, height: h };
+}
 
 const clamp = (value, min, max, fallback) =>
   Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
@@ -81,10 +89,14 @@ export function normalizeXenoAiHudLayout(raw) {
   const y = clamp(Number(src.y), XENO_AI_HUD_BOUNDS.minY, XENO_AI_HUD_BOUNDS.maxY - height, DEFAULT_XENO_AI_HUD_LAYOUT.y);
   const rotationDeg = Math.round(wrapAngle(src.rotationDeg ?? 0) * 10) / 10;
   const rawPad = src.triggerPad && typeof src.triggerPad === "object" ? src.triggerPad : {};
-  const padW = clamp(Number(rawPad.width), 0.15, 0.65, DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.width);
-  const padH = clamp(Number(rawPad.height), 0.14, 0.55, DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.height);
-  const padX = clamp(Number(rawPad.x), 0.02, Math.max(0.02, 0.98 - padW), DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.x);
-  const padY = clamp(Number(rawPad.y), 0.02, Math.max(0.02, 0.98 - padH), DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.y);
+  // Automatically migrate legacy oversized triggerPad defaults (0.37..0.39 wide) to compact red-cube pad
+  const isLegacyPad = (Math.abs(Number(rawPad.x) - 0.58) < 0.03 && Math.abs(Number(rawPad.width) - 0.37) < 0.03)
+    || (Math.abs(Number(rawPad.x) - 0.56) < 0.03 && Math.abs(Number(rawPad.width) - 0.39) < 0.03);
+  const padSource = isLegacyPad ? DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad : rawPad;
+  const padW = clamp(Number(padSource.width), 0.14, 0.55, DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.width);
+  const padH = clamp(Number(padSource.height), 0.13, 0.45, DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.height);
+  const padX = clamp(Number(padSource.x), 0.02, Math.max(0.02, 0.98 - padW), DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.x);
+  const padY = clamp(Number(padSource.y), 0.02, Math.max(0.02, 0.98 - padH), DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad.y);
   return {
     space: "board",
     x,
@@ -909,7 +921,7 @@ export function buildDefaultDirective(card, decision) {
 
 // Strictly strips all hidden information (hand card IDs, draw pile order, private tacticalMemory)
 // so projected HUDs and player-visible WebSocket snapshots never leak secrets.
-export function getPublicXenoState(state, { triggerPad = null, providerStatus = null } = {}) {
+export function getPublicXenoState(state, { triggerPad = null, providerStatus = null, canUndoLastTurn = false } = {}) {
   if (!state) return null;
   const discardCards = state.discard.map(id => {
     const c = getActionCard(id);
@@ -968,6 +980,9 @@ export function getPublicXenoState(state, { triggerPad = null, providerStatus = 
       mode: h.mode ?? null,
       publicSummary: h.publicSummary,
     })),
+    chatMessages: Array.isArray(state.chatMessages) ? state.chatMessages.slice(-24) : [],
+    hasUnreadQuestion: Boolean(state.hasUnreadQuestion),
+    canUndoLastTurn: Boolean(canUndoLastTurn),
     ...(triggerPad && { triggerPad }),
     ...(providerStatus && { providerStatus }),
     updatedAt: state.updatedAt,

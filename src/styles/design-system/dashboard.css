@@ -879,6 +879,188 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   word-break: break-word;
 }
 
+.xeno-chat-details {
+  border-top: 1px solid var(--c-border);
+  padding-top: 6px;
+}
+
+.xeno-chat-summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--c-text);
+  list-style: none;
+}
+
+.xeno-chat-summary::-webkit-details-marker {
+  display: none;
+}
+
+.xeno-chat-summary::before {
+  content: "▸";
+  color: var(--c-text-2);
+}
+
+.xeno-chat-details[open] > .xeno-chat-summary::before {
+  content: "▾";
+}
+
+.xeno-chat-badge {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #111827;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.xeno-chat-messages {
+  display: grid;
+  gap: 6px;
+  max-height: 168px;
+  overflow-y: auto;
+  margin-top: 8px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--c-border);
+  background: color-mix(in srgb, var(--c-bg) 60%, var(--c-surface));
+}
+
+.xeno-chat-empty {
+  font-size: 11px;
+  color: var(--c-text-2);
+  text-align: center;
+  padding: 6px 4px;
+}
+
+.xeno-chat-bubble {
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1.38;
+  word-break: break-word;
+}
+
+.xeno-chat-bubble.is-player {
+  background: color-mix(in srgb, var(--c-accent, #10b981) 16%, var(--c-surface));
+  border: 1px solid color-mix(in srgb, var(--c-accent, #10b981) 35%, var(--c-border));
+  color: var(--c-text);
+  margin-left: 14px;
+}
+
+.xeno-chat-bubble.is-xeno {
+  background: color-mix(in srgb, #e11d48 12%, var(--c-surface));
+  border: 1px solid color-mix(in srgb, #e11d48 32%, var(--c-border));
+  color: var(--c-text);
+  margin-right: 14px;
+}
+
+.xeno-chat-bubble.is-question {
+  background: color-mix(in srgb, #f59e0b 16%, var(--c-surface));
+  border: 1px solid color-mix(in srgb, #f59e0b 55%, var(--c-border));
+}
+
+.xeno-chat-role {
+  font-size: 9.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--c-text-2);
+  margin-bottom: 2px;
+}
+
+.xeno-chat-form {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.xeno-chat-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-size: 11.5px;
+}
+
+.xeno-chat-send {
+  flex: 0 0 auto;
+  padding: 6px 10px !important;
+  min-height: 0 !important;
+  font-size: 11.5px !important;
+  border-radius: 7px !important;
+}
+
+.xeno-undo-btn {
+  margin-top: 6px;
+}
+
+.xeno-session-dialog {
+  width: min(460px, calc(100vw - 24px));
+}
+
+.xeno-session-list {
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 10px 0 14px;
+}
+
+.xeno-session-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: color-mix(in srgb, var(--c-bg) 55%, var(--c-surface));
+}
+
+.xeno-session-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.xeno-session-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--c-text);
+}
+
+.xeno-session-meta {
+  font-size: 11px;
+  color: var(--c-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xeno-session-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.xeno-session-del {
+  min-width: 28px !important;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+}
+
 .xeno-settings-group {
   display: grid;
   gap: 10px;

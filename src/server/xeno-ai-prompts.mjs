@@ -81,6 +81,18 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventP
     "     - SELF-HEALING: Heal 2 Injuries from 1 chosen Intruder (great on Queen/Breeder/Adult).",
     `- ${eventNote}`,
     "",
+    "=== VISUAL PIECE IDENTIFICATION (OVERHEAD CAMERA + REFERENCE CHART) ===",
+    "- When TWO images are attached, Image 1 is the LIVE overhead board photo and Image 2 is the OFFICIAL OVERHEAD PIECE REFERENCE CHART (showing Larva 15mm, Creeper 25mm, Adult 40mm, Breeder 55mm, Queen 75mm, Living Character 3D upright mini on colored base ring, and Corpse Token flat red disc).",
+    "- ALWAYS compare ambiguous alien silhouettes against Image 2 (scale + crown crest for Queen, bulky wide claws for Breeder, curved tail for Adult, crouched small body for Creeper, tiny curled worm for Larva).",
+    "- CRITICAL CORPSE RULE: When a Character dies in Nemesis, players remove their 3D upright miniature and place a FLAT RED CIRCULAR CORPSE TOKEN (`corpse`) in that room! From directly overhead, a flat red Corpse token can resemble a red character base ring under an Intruder's shadow!",
+    "  * If the detector reports `corpse` in a room and NO `character` there (especially after a wounded Character was fighting an Intruder in that room!), that Character is DEAD — NEVER attack or target a Corpse token!",
+    "  * Only treat a Character as ALIVE if you clearly see a standing 3D upright human miniature (casting a vertical 3D silhouette/shadow above its colored ring).",
+    "",
+    "=== EMERGENCY CLARIFICATION CHAT (USE SPARINGLY!) ===",
+    "- You have an optional `clarificationQuestion` field in your turn decision JSON.",
+    "- AVOID asking questions in normal play — ALWAYS set `clarificationQuestion: null` whenever you can reasonably deduce the board state from the photo, reference chart, and telemetry.",
+    "- ONLY populate `clarificationQuestion` in a genuine emergency where critical ambiguity prevents a legal move (e.g. you truly cannot tell if a piece is a Queen vs Adult or a Living Character vs Corpse). Keep any emergency question to 1 short sentence.",
+    "",
     ...strategyBlock,
     "",
     `=== CANONICAL ${lockdown ? "LOCKDOWN FACILITY" : "SHIP"} TOPOLOGY ===`,
@@ -112,7 +124,7 @@ export function buildBoardObservationSummary(boardObs, previousObs = null, board
     for (const [room, counts] of populated) {
       const desc = Object.entries(counts)
         .filter(([, n]) => n > 0)
-        .map(([k, n]) => `${n}x ${k}`)
+        .map(([k, n]) => (k === "corpse" ? `${n}x CORPSE (DEAD CHARACTER TOKEN — NOT A LIVING TARGET!)` : `${n}x ${k}`))
         .join(", ");
       lines.push(`  - Room ${room}: ${desc}`);
     }
@@ -129,7 +141,7 @@ export function buildBoardObservationSummary(boardObs, previousObs = null, board
     for (const [corr, counts] of activeCorridors) {
       const desc = Object.entries(counts)
         .filter(([, n]) => n > 0)
-        .map(([k, n]) => `${n}x ${k}`)
+        .map(([k, n]) => (k === "corpse" ? `${n}x CORPSE (DEAD CHARACTER TOKEN — NOT A LIVING TARGET!)` : `${n}x ${k}`))
         .join(", ");
       lines.push(`  - Corridor ${corr}: ${desc}`);
     }
@@ -226,12 +238,66 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
     );
   }
 
+  const recentChat = (state.chatMessages ?? []).slice(-6)
+    .map(m => `  [${m.role === "player" ? "PLAYERS" : "XENO"}]: ${m.text}`)
+    .join("\n");
+  if (recentChat) {
+    sections.push("", "=== DIRECT CHAT / PLAYER CORRECTIONS (TRUST PLAYER FACT CORRECTIONS!) ===", recentChat);
+  }
+
   sections.push(
     "",
-    "Analyze the attached board photo carefully alongside the telemetry, record your private step-by-step tactical reasoning in `thoughtProcess` (what you see on the board, suspected player plans, which cards in hand you weighed, and why you chose this exact play), update your `tacticalMemory` (deducing player objectives and recording newly revealed room tiles), and return your legal JSON decision matching the required schema.",
+    "Analyze the attached board photo carefully alongside the overhead miniature reference chart (Image 2, if attached) and telemetry. Record your private step-by-step tactical reasoning in `thoughtProcess`, update `tacticalMemory` (recording dead characters/corpses, newly revealed tiles, and exact Intruder types), keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
   );
 
   return sections.join("\n");
+}
+
+export function buildXenoChatPrompt({ state, message, boardObservation, canUndoLastTurn = false }) {
+  const handCards = state.hand.map(id => getActionCard(id)).filter(Boolean);
+  const recentLog = (state.history ?? []).slice(-5)
+    .map(h => `  R${h.round} T${h.turn}: ${h.publicSummary}`)
+    .join("\n");
+  const recentChat = (state.chatMessages ?? []).slice(-8)
+    .map(m => `  [${m.role === "player" ? "PLAYERS" : "XENO"}]: ${m.text}`)
+    .join("\n");
+  const mem = state.tacticalMemory ?? {};
+
+  return [
+    `=== DIRECT TABLE CHAT WITH PLAYERS (ROUND ${state.round}, TURN ${state.turnNumber}) ===`,
+    "The players sent you a message via the TT-Beamer Xeno Chat (for example: correcting a misidentified Alien, telling you a Character is dead/a Corpse, asking a question, or requesting that you redo your last turn).",
+    "",
+    "STRICT RULES FOR CHAT:",
+    "- NEVER reveal your hidden hand cards, exact draw pile order, or secret long-term strategy! Keep hidden information secret like a real Nemesis Intruder Player.",
+    "- If the players report a factual board error (e.g. 'the red character in 016 is dead / a corpse', 'that alien in 011 is a Creeper not an Adult', 'please redo your turn'):",
+    "  1. Immediately update `tacticalMemory` with the corrected ground truth.",
+    canUndoLastTurn
+      ? "  2. If your last move was invalid or based on that misread (or they asked to redo it), set `action: \"replay_last_turn\"` — the engine will automatically return your last played card to your hand and re-run that turn with the corrected memory!"
+      : "  2. Set `action: \"update_memory\"` (no undo snapshot available for replay right now).",
+    "- If they only ask a question or clarify something that does not require undoing the last move, set `action: \"update_memory\"` or `\"reply_only\"`.",
+    "- Respond in the SAME language the player wrote in (German or English), concisely (1-3 sentences).",
+    "",
+    `Active phase: ${state.phase} | Can undo & replay last turn: ${canUndoLastTurn ? "YES" : "NO"}`,
+    state.activePlay?.publicDirective ? `Active Play on table: ${state.activePlay.publicDirective}` : "Active Play: none",
+    `Your private hand (DO NOT REVEAL TO PLAYERS): ${handCards.map(c => c.id).join(", ") || "empty"}`,
+    "",
+    "=== LIVE BOARD OBSERVATION ===",
+    buildBoardObservationSummary(boardObservation, null, state.boardId),
+    "",
+    "=== RECENT TURNS ===",
+    recentLog || "  (none yet)",
+    "",
+    "=== CURRENT TACTICAL MEMORY ===",
+    `Revealed Rooms: ${JSON.stringify(mem.revealedRooms ?? {})}`,
+    `Suspected Player Plans: ${JSON.stringify(mem.suspectedPlayerPlans ?? [])}`,
+    `Intruder Tracking: ${JSON.stringify(mem.intruderTracking ?? [])}`,
+    `Strategy Notes: ${mem.strategyNotes || "(none)"}`,
+    "",
+    recentChat ? `=== RECENT CHAT ===\n${recentChat}\n` : "",
+    `NEW MESSAGE FROM PLAYERS:\n"${String(message || "").trim()}"`,
+    "",
+    "Return JSON matching XENO_CHAT_SCHEMA (`reply`, `action`, `thoughtProcess`, `tacticalMemory`).",
+  ].join("\n");
 }
 
 export function buildCardScanPrompt({ state, scan, boardObservation }) {

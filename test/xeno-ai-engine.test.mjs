@@ -187,3 +187,135 @@ test("Xeno AI engine handles marker trigger, retries illegal AI moves, runs card
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("Xeno AI engine starts disabled by default on restart, lists/resumes saved sessions, suppresses board overlays, attaches overhead reference sheet, and handles chat undo/replay + emergency question", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-chat-"));
+  try {
+    const stateFilePath = path.join(dir, "runtime-xeno-ai.json");
+    const refPath = path.join(process.cwd(), "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg");
+    let turnImagesCount = 0;
+    let turnNum = 0;
+    let nowClock = 100_000;
+
+    const fakeProviders = {
+      async invokeStructured({ userPrompt, images, schema }) {
+        // Chat call
+        if (schema.required?.includes("reply")) {
+          assert.ok(userPrompt.includes("corpse"));
+          return {
+            sessionId: "sess-chat",
+            providerId: "antigravity-cli",
+            model: "gemini-3-pro",
+            decision: {
+              reply: "Got it — the red character in 016 is dead. Redoing my turn now!",
+              action: "replay_last_turn",
+              thoughtProcess: "Player corrected that Room 016 only has a corpse; I must replay and target Room 023 instead.",
+              tacticalMemory: {
+                revealedRooms: { "016": "Dead red character (corpse)" },
+                suspectedPlayerPlans: ["Only grey character remains in 023"],
+                intruderTracking: ["Queen in 016"],
+                strategyNotes: "Red character is DEAD. Pivot to Room 023.",
+              },
+            },
+          };
+        }
+        // Turn call
+        turnNum++;
+        turnImagesCount = images.length;
+        const matchCard = /-\s+(action-\d+):/.exec(userPrompt);
+        const cardId = matchCard[1];
+        return {
+          sessionId: "sess-chat",
+          providerId: "antigravity-cli",
+          model: "gemini-3-pro",
+          decision: {
+            action: "play",
+            cardId,
+            mode: "effect",
+            keepCardId: null,
+            move: null,
+            attack: null,
+            effect: { targetRoom: "023", targetCharacter: "Grey", intruderType: null, coordinatedMoves: [], affectedRooms: ["023"] },
+            publicDirective: turnNum === 1 ? "Initial move" : "Corrected move targeting Room 023",
+            thoughtProcess: turnNum === 1 ? "First attempt" : "Replayed after chat correction!",
+            clarificationQuestion: turnNum === 1 ? "Is the red disc in 016 a Corpse?" : null,
+            tacticalMemory: {
+              revealedRooms: {},
+              suspectedPlayerPlans: [],
+              intruderTracking: [],
+              strategyNotes: turnNum === 1 ? "Unsure about 016" : "Confirmed 016 dead",
+            },
+          },
+        };
+      },
+    };
+
+    const engine = createXenoAiEngine({
+      stateFilePath,
+      referenceImagePath: refPath,
+      providers: fakeProviders,
+      getActiveBoardId: () => "nemesis-lockdown-b",
+      getBoardConfig: () => ({ supported: true, enabled: true, cardChoiceMode: "manual" }),
+      getLatestCameraJpeg: () => ({ jpeg: Buffer.from("fake-live-camera-jpeg-".repeat(6)) }),
+      getLatestBoardObjects: () => null,
+      now: () => nowClock,
+      random: () => 0.5,
+    });
+
+    // ALWAYS starts disabled by default even if board config says enabled: true!
+    assert.equal(engine.isEnabledFor("nemesis-lockdown-b"), false);
+    assert.equal(engine.isBoardOverlayActive("nemesis-lockdown-b"), false);
+
+    await engine.setEnabled("nemesis-lockdown-b", true, { startNew: true });
+    const turn1 = await engine.triggerTurn({ boardId: "nemesis-lockdown-b" });
+    assert.equal(turn1.ok, true);
+    // Overhead miniature reference sheet was attached alongside the live camera photo!
+    assert.equal(turnImagesCount, 2);
+    // Overlay is active during active_play (suppresses spurious camera triggers!)
+    assert.equal(engine.isBoardOverlayActive("nemesis-lockdown-b"), true);
+    // Emergency question surfaced in chat with unread badge
+    assert.equal(turn1.snapshot.match.hasUnreadQuestion, true);
+    assert.equal(turn1.snapshot.match.chatMessages.length, 1);
+    assert.equal(turn1.snapshot.match.canUndoLastTurn, true);
+
+    const handCountAfterTurn1 = turn1.snapshot.match.handCount;
+
+    // Player sends chat message correcting the corpse -> AI triggers replay_last_turn!
+    const chatRes = await engine.handleChatMessage({
+      boardId: "nemesis-lockdown-b",
+      message: "Room 016 only has a corpse, the red character is dead! Please redo.",
+    });
+    assert.equal(chatRes.ok, true);
+    assert.equal(chatRes.replayed, true);
+    assert.equal(chatRes.snapshot.match.activePlay.publicDirective, "Corrected move targeting Room 023");
+    // Card from turn 1 was restored to hand before replaying -> hand count stays identical (not double-spent!)
+    assert.equal(chatRes.snapshot.match.handCount, handCountAfterTurn1);
+
+    // Mark executed -> overlay enters cooldown and clears cleanly after 2 seconds
+    await engine.markExecuted({ boardId: "nemesis-lockdown-b" });
+    assert.equal(engine.isBoardOverlayActive("nemesis-lockdown-b"), true);
+    nowClock += 2500;
+    assert.equal(engine.isBoardOverlayActive("nemesis-lockdown-b"), false);
+
+    const savedMatchId = chatRes.snapshot.match.matchId;
+
+    // Simulate server restart -> MUST start disabled by default AND expose saved session for resume!
+    const restarted = createXenoAiEngine({
+      stateFilePath,
+      providers: fakeProviders,
+      getActiveBoardId: () => "nemesis-lockdown-b",
+      getBoardConfig: () => ({ supported: true, enabled: true }),
+    });
+    assert.equal(restarted.isEnabledFor("nemesis-lockdown-b"), false);
+    const sessions = restarted.listSavedSessions("nemesis-lockdown-b");
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].matchId, savedMatchId);
+
+    const resumed = await restarted.setEnabled("nemesis-lockdown-b", true, { sessionId: savedMatchId });
+    assert.equal(resumed.enabled, true);
+    assert.equal(resumed.match.matchId, savedMatchId);
+    assert.equal(resumed.match.turnNumber, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

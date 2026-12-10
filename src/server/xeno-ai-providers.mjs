@@ -170,6 +170,7 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
     },
     publicDirective: { type: "string" },
     thoughtProcess: { type: "string" },
+    clarificationQuestion: { type: ["string", "null"] },
     tacticalMemory: {
       type: "object",
       additionalProperties: false,
@@ -225,6 +226,45 @@ export const XENO_CARD_SCAN_SCHEMA = Object.freeze({
     detectedCardText: { type: "string" },
     reasoningPublic: { type: "string" },
     thoughtProcess: { type: "string" },
+  },
+});
+
+export const XENO_CHAT_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["reply", "action", "thoughtProcess", "tacticalMemory"],
+  properties: {
+    reply: { type: "string" },
+    action: { type: "string", enum: ["reply_only", "update_memory", "replay_last_turn"] },
+    thoughtProcess: { type: "string" },
+    tacticalMemory: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        revealedRooms: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              room: { type: "string" },
+              tileName: { type: "string" },
+            },
+            required: ["room", "tileName"],
+          },
+        },
+        suspectedPlayerPlans: {
+          type: "array",
+          items: { type: "string" },
+        },
+        intruderTracking: {
+          type: "array",
+          items: { type: "string" },
+        },
+        strategyNotes: { type: "string" },
+      },
+      required: ["revealedRooms", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
+    },
   },
 });
 

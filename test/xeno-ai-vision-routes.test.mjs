@@ -129,6 +129,19 @@ test("TriggerPadDetector detects small Noise tokens and red dice on a bright whi
   const clr = det.observe(emptyWhite, 4600);
   assert.equal(clr.changed, true);
   assert.equal(clr.state, "empty");
+
+  // Projected red bezel color bleed strictly along outer 2px rim must NOT keep pad stuck occupied!
+  const withBezelBleed = Uint8Array.from(emptyWhite);
+  for (let x = 0; x < side; x++) {
+    for (const y of [0, 1, side - 2, side - 1]) {
+      const p = (y * side + x) * 3;
+      withBezelBleed[p] = 255; withBezelBleed[p + 1] = 25; withBezelBleed[p + 2] = 45;
+    }
+  }
+  det.observe(withBezelBleed, 5000);
+  const bleedRes = det.observe(withBezelBleed, 6200);
+  assert.equal(bleedRes.state, "empty");
+  assert.equal(bleedRes.blobPixels, 0);
 });
 
 test("TriggerPadDetector rejects moving hands, debounces marker placement, and clears on marker removal", () => {

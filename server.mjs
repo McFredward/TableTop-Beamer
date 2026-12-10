@@ -136,6 +136,7 @@ const xenoAiEngine = createXenoAiEngine({
   stateFilePath: process.env.TT_BEAMER_XENO_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-xeno-ai.json"),
   thoughtLogPath: process.env.TT_BEAMER_XENO_THOUGHT_LOG_PATH ?? path.join(ROOT_DIR, "logs", "xeno-ai-thoughts.jsonl"),
   lastScanImagePath: process.env.TT_BEAMER_XENO_LAST_SCAN_PATH ?? path.join(ROOT_DIR, "logs", "xeno-ai-last-scan.jpg"),
+  referenceImagePath: path.join(ROOT_DIR, "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg"),
   providers: xenoAiProviders,
   getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
   getBoardConfig: (boardId) => readConfiguredBoard(boardId)?.xenoAi ?? null,
@@ -731,7 +732,12 @@ function readRuntimeSnapshot() {
 }
 
 function cameraAutomationPaused() {
-  return Boolean(liveSessionState.snapshot.alignMode || liveSessionState.snapshot.runtime?.alignMode || calibration.isActive());
+  return Boolean(
+    liveSessionState.snapshot.alignMode
+    || liveSessionState.snapshot.runtime?.alignMode
+    || calibration.isActive()
+    || xenoAiEngine.isBoardOverlayActive?.(liveSessionState.snapshot.selectedBoard),
+  );
 }
 
 function currentAlienAmbienceReading() {
@@ -5851,8 +5857,10 @@ const server = createServer(async (req, res) => {
           }
         } catch {}
       }
-      const presentationActive = Boolean(activeSuppressingPresentation(
-        liveSessionState.snapshot.runtime?.runningAnimations, boardId, Date.now()));
+      const presentationActive = Boolean(
+        activeSuppressingPresentation(liveSessionState.snapshot.runtime?.runningAnimations, boardId, Date.now())
+        || xenoAiEngine.isBoardOverlayActive?.(boardId),
+      );
       sendJson(res, 200, { ...lease, paused, presentationActive, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
         projectionObjectZones: projectionObjects.boardPolygons(boardId),
         projectionObjectRevision: projectionObjects.bindingRevision,

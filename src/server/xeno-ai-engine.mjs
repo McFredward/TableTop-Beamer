@@ -24,20 +24,53 @@ import { getAttackCard, getEventCard } from "../app/lib/domain/xeno-ai-cards.js"
 import { isXenoAiSupportedBoard } from "../app/lib/domain/xeno-ai-topology.js";
 import {
   XENO_CARD_SCAN_SCHEMA,
+  XENO_CHAT_SCHEMA,
   XENO_TURN_DECISION_SCHEMA,
 } from "./xeno-ai-providers.mjs";
 import {
   buildCardScanPrompt,
+  buildXenoChatPrompt,
   buildXenoSystemPrompt,
   buildXenoTurnPrompt,
 } from "./xeno-ai-prompts.mjs";
 
 const MAX_VALIDATION_RETRIES = 2;
+const MAX_SAVED_SESSIONS = 12;
+const OVERLAY_COOLDOWN_MS = 1800;
+
+function cloneObj(value) {
+  return value == null ? value : JSON.parse(JSON.stringify(value));
+}
+
+function isSubstantiveMatch(m) {
+  return Boolean(m && isXenoAiSupportedBoard(m.boardId) && (
+    (m.turnNumber ?? 0) > 0
+    || (m.discard?.length ?? 0) > 0
+    || Boolean(m.activePlay)
+    || (m.chatMessages?.length ?? 0) > 0
+  ));
+}
+
+function summarizeSession(m) {
+  const lastLog = Array.isArray(m.history) && m.history.length ? m.history[m.history.length - 1] : null;
+  return {
+    matchId: m.matchId,
+    boardId: m.boardId,
+    round: m.round ?? 1,
+    turnNumber: m.turnNumber ?? 0,
+    handCount: m.hand?.length ?? 0,
+    discardCount: m.discard?.length ?? 0,
+    phase: m.phase ?? "standby",
+    updatedAt: m.updatedAt ?? Date.now(),
+    lastSummary: lastLog?.publicSummary ?? "",
+  };
+}
 
 export function createXenoAiEngine({
   stateFilePath,
   thoughtLogPath = null,
   lastScanImagePath = null,
+  referenceImagePath = null,
   providers,
   getBoardConfig,
   getActiveBoardId,
@@ -47,9 +80,13 @@ export function createXenoAiEngine({
   now = Date.now,
   random = Math.random,
 } = {}) {
-  let enabledByBoard = Object.create(null);
+  // Always start disabled by default on server launch; users explicitly enable (and pick/start a session).
+  const enabledByBoard = Object.create(null);
   let transientHudLayoutByBoard = Object.create(null);
   let match = null;
+  let savedSessions = [];
+  let lastTurnUndoSnapshot = null;
+  let lastOverlayEndedAt = 0;
   let lastBoardObservation = null;
   let previousBoardObservation = null;
   let triggerPadStatus = {
@@ -64,19 +101,42 @@ export function createXenoAiEngine({
   let writeQueue = Promise.resolve();
   let logWriteQueue = Promise.resolve();
 
-  // Restore saved runtime state if present
+  // Load overhead miniature & corpse reference chart once if available
+  let referenceImageBase64 = null;
+  if (referenceImagePath) {
+    try {
+      referenceImageBase64 = readFileSync(referenceImagePath).toString("base64");
+    } catch {}
+  }
+
+  function upsertSavedSession(m) {
+    if (!isSubstantiveMatch(m)) return;
+    const clean = cloneObj(m);
+    if (clean.phase === "scanning" || clean.phase === "thinking") {
+      clean.phase = clean.passedThisRound ? "passed" : "standby";
+    }
+    const idx = savedSessions.findIndex(s => s.matchId === clean.matchId);
+    if (idx >= 0) savedSessions[idx] = clean;
+    else savedSessions.unshift(clean);
+    savedSessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    if (savedSessions.length > MAX_SAVED_SESSIONS) {
+      savedSessions = savedSessions.slice(0, MAX_SAVED_SESSIONS);
+    }
+  }
+
+  // Restore saved sessions from disk (while keeping enabledByBoard OFF by default!)
   try {
     const saved = JSON.parse(readFileSync(stateFilePath, "utf8"));
     if (saved && typeof saved === "object") {
-      if (saved.enabledByBoard && typeof saved.enabledByBoard === "object") {
-        enabledByBoard = { ...saved.enabledByBoard };
+      if (Array.isArray(saved.savedSessions)) {
+        for (const s of saved.savedSessions) upsertSavedSession(s);
       }
       if (saved.match && isXenoAiSupportedBoard(saved.match.boardId)) {
-        match = saved.match;
-        // Recover cleanly from interrupted mid-inference crash
-        if (match.phase === "scanning" || match.phase === "thinking") {
-          match.phase = match.passedThisRound ? "passed" : "standby";
+        const recovered = cloneObj(saved.match);
+        if (recovered.phase === "scanning" || recovered.phase === "thinking") {
+          recovered.phase = recovered.passedThisRound ? "passed" : "standby";
         }
+        upsertSavedSession(recovered);
       }
       if (saved.lastBoardObservation) lastBoardObservation = saved.lastBoardObservation;
     }
@@ -85,12 +145,13 @@ export function createXenoAiEngine({
   }
 
   function persist() {
+    if (match) upsertSavedSession(match);
     if (!stateFilePath) return Promise.resolve();
     const payload = JSON.stringify({
-      schema: "tt-beamer.xeno-ai-runtime.v1",
+      schema: "tt-beamer.xeno-ai-runtime.v2",
       savedAt: now(),
-      enabledByBoard,
       match,
+      savedSessions,
       lastBoardObservation,
     }, null, 2) + "\n";
     writeQueue = writeQueue.then(async () => {
@@ -152,15 +213,38 @@ export function createXenoAiEngine({
     const raw = getBoardConfig?.(boardId);
     const normalized = normalizeXenoAiConfig(raw, boardId);
     if (!normalized) return null;
-    const runtimeEnabled = Object.hasOwn(enabledByBoard, boardId)
-      ? Boolean(enabledByBoard[boardId])
-      : normalized.enabled;
+    // Always off by default until explicitly enabled in this runtime session!
+    const runtimeEnabled = Boolean(enabledByBoard[boardId]);
     const transientLayout = transientHudLayoutByBoard[boardId];
     return {
       ...normalized,
       enabled: runtimeEnabled,
       ...(transientLayout && { hudLayout: transientLayout }),
     };
+  }
+
+  function isBoardOverlayActive(boardId = getActiveBoardId?.()) {
+    if (!isEnabledFor(boardId) || !match || match.boardId !== boardId) return false;
+    if (["scanning", "thinking", "card_scan"].includes(match.phase)) return true;
+    if ((match.phase === "active_play" || match.phase === "passed") && Boolean(match.activePlay)) return true;
+    if (lastOverlayEndedAt > 0 && now() - lastOverlayEndedAt < OVERLAY_COOLDOWN_MS) return true;
+    return false;
+  }
+
+  function listSavedSessions(boardId = null) {
+    const filtered = boardId
+      ? savedSessions.filter(s => s.boardId === boardId)
+      : savedSessions;
+    return filtered.map(summarizeSession);
+  }
+
+  async function deleteSavedSession(matchId) {
+    const before = savedSessions.length;
+    savedSessions = savedSessions.filter(s => s.matchId !== matchId);
+    if (savedSessions.length !== before) {
+      await persist();
+    }
+    return listSavedSessions();
   }
 
   function setTransientHudLayout(boardId, hudLayout) {
@@ -203,15 +287,19 @@ export function createXenoAiEngine({
   function getPublicSnapshot(boardId = getActiveBoardId?.()) {
     const cfg = boardConfigFor(boardId);
     if (!cfg) {
-      return { supported: false, enabled: false, config: null, match: null };
+      return { supported: false, enabled: false, config: null, match: null, savedSessions: [] };
     }
     const activeMatch = cfg.enabled ? ensureMatchFor(boardId) : (match?.boardId === boardId ? match : null);
+    const canUndoLastTurn = Boolean(activeMatch && lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === activeMatch.matchId);
     return {
       supported: true,
       enabled: cfg.enabled,
       busy,
       config: cfg,
-      match: activeMatch ? getPublicXenoState(activeMatch, { triggerPad: triggerPadStatus }) : null,
+      savedSessions: listSavedSessions(boardId),
+      match: activeMatch
+        ? getPublicXenoState(activeMatch, { triggerPad: triggerPadStatus, canUndoLastTurn })
+        : null,
     };
   }
 
@@ -255,27 +343,62 @@ export function createXenoAiEngine({
     };
   }
 
-  function collectImages(customImageBase64 = null) {
+  function collectImages(customImageBase64 = null, { includeReference = false } = {}) {
     const images = [];
     if (typeof customImageBase64 === "string" && customImageBase64.length > 64) {
       const cleaned = customImageBase64.replace(/^data:image\/\w+;base64,/, "");
       images.push({ base64: cleaned, mimeType: "image/jpeg" });
-      return images;
+    } else {
+      const latest = getLatestCameraJpeg?.();
+      if (latest?.jpeg && Buffer.isBuffer(latest.jpeg)) {
+        images.push({ base64: latest.jpeg.toString("base64"), mimeType: "image/jpeg" });
+      }
     }
-    const latest = getLatestCameraJpeg?.();
-    if (latest?.jpeg && Buffer.isBuffer(latest.jpeg)) {
-      images.push({ base64: latest.jpeg.toString("base64"), mimeType: "image/jpeg" });
+    if (includeReference && referenceImageBase64 && images.length > 0) {
+      images.push({ base64: referenceImageBase64, mimeType: "image/jpeg" });
     }
     return images;
   }
 
-  async function setEnabled(boardId, enabled) {
+  async function setEnabled(boardId, enabled, { sessionId = null, startNew = false } = {}) {
     const target = boardId || getActiveBoardId?.();
     if (!isXenoAiSupportedBoard(target)) {
       throw new Error(`AI Xeno Player is only supported on Nemesis & Nemesis: Lockdown boards (A & B).`);
     }
-    enabledByBoard[target] = Boolean(enabled);
-    if (enabledByBoard[target]) {
+    const wantEnable = Boolean(enabled);
+    if (!wantEnable) {
+      if (match) upsertSavedSession(match);
+      if (isBoardOverlayActive(target)) lastOverlayEndedAt = now();
+      enabledByBoard[target] = false;
+      await persist();
+      broadcast("xeno-ai-toggle");
+      return getPublicSnapshot(target);
+    }
+
+    const cfg = boardConfigFor(target);
+    enabledByBoard[target] = true;
+    if (sessionId) {
+      const found = savedSessions.find(s => s.matchId === sessionId && s.boardId === target);
+      if (!found) {
+        throw new Error(`Saved session "${sessionId}" not found for board "${target}".`);
+      }
+      match = {
+        ...cloneObj(found),
+        rules: {
+          eventPhaseMode: cfg.eventPhaseMode,
+          cardChoiceMode: cfg.cardChoiceMode,
+          difficulty: cfg.difficulty,
+        },
+        updatedAt: now(),
+      };
+      lastTurnUndoSnapshot = null;
+    } else if (startNew) {
+      if (match) upsertSavedSession(match);
+      match = createInitialXenoMatch({ boardId: target, config: cfg, random, now: now() });
+      lastTurnUndoSnapshot = null;
+      lastBoardObservation = null;
+      previousBoardObservation = null;
+    } else {
       ensureMatchFor(target);
     }
     await persist();
@@ -290,8 +413,10 @@ export function createXenoAiEngine({
       activeAbort.abort();
       activeAbort = null;
     }
+    if (match) upsertSavedSession(match);
     busy = false;
     match = createInitialXenoMatch({ boardId, config: cfg, random, now: now() });
+    lastTurnUndoSnapshot = null;
     lastBoardObservation = null;
     previousBoardObservation = null;
     await persist();
@@ -313,6 +438,9 @@ export function createXenoAiEngine({
       return { skipped: true, reason: "already-thinking", snapshot: getPublicSnapshot(boardId) };
     }
     ensureMatchFor(boardId);
+
+    // Save clean undo snapshot BEFORE advancing/executing so players can ask Xeno to undo & replay a mistaken turn!
+    const preTurnUndoCandidate = cloneObj(match);
 
     // If AI already passed this round and players trigger again, cleanly start the next round!
     if (match.passedThisRound && autoAdvanceIfPassed) {
@@ -348,7 +476,7 @@ export function createXenoAiEngine({
         }
       }
 
-      const images = collectImages(imageBase64);
+      const images = collectImages(imageBase64, { includeReference: true });
 
       match = { ...match, phase: "thinking", updatedAt: now() };
       broadcast("xeno-ai-thinking");
@@ -423,8 +551,28 @@ export function createXenoAiEngine({
         throw new Error(`AI could not produce a valid Nemesis move after ${MAX_VALIDATION_RETRIES + 1} attempts: ${(validationErrors || []).join(" ")}`);
       }
 
+      lastTurnUndoSnapshot = preTurnUndoCandidate;
+      const existingChat = Array.isArray(match.chatMessages) ? [...match.chatMessages] : [];
+      const qText = typeof decision.clarificationQuestion === "string" ? decision.clarificationQuestion.trim() : "";
+      let nextHasUnread = Boolean(match.hasUnreadQuestion);
+      if (qText) {
+        existingChat.push({
+          id: `msg-${now().toString(36)}-q`,
+          role: "xeno",
+          kind: "question",
+          text: qText,
+          at: now(),
+        });
+        nextHasUnread = true;
+      }
+
       match = applyXenoDecision(
-        { ...match, providerSessionId: nextSessionId },
+        {
+          ...match,
+          providerSessionId: nextSessionId,
+          chatMessages: existingChat.slice(-40),
+          hasUnreadQuestion: nextHasUnread,
+        },
         decision,
         { now: now(), boardSummary: currentObs ? `Time:${currentObs.timeTrackValue ?? "?"}` : "" },
       );
@@ -591,9 +739,197 @@ export function createXenoAiEngine({
       lastBoardObservation = postObs;
     }
     match = completeActivePlay(match, { now: now() });
+    lastOverlayEndedAt = now();
     await persist();
     broadcast("xeno-ai-executed");
     return getPublicSnapshot(boardId);
+  }
+
+  function markChatRead(boardId = getActiveBoardId?.()) {
+    if (!match || match.boardId !== boardId) return getPublicSnapshot(boardId);
+    if (match.hasUnreadQuestion) {
+      match = { ...match, hasUnreadQuestion: false };
+      void persist();
+      broadcast("xeno-ai-chat-read");
+    }
+    return getPublicSnapshot(boardId);
+  }
+
+  function restoreLastTurnState({ updatedMemory = null, chatMessages = null } = {}) {
+    if (!lastTurnUndoSnapshot || !match || lastTurnUndoSnapshot.matchId !== match.matchId) {
+      return false;
+    }
+    const restored = cloneObj(lastTurnUndoSnapshot);
+    if (updatedMemory && typeof updatedMemory === "object") {
+      restored.tacticalMemory = updatedMemory;
+    }
+    if (Array.isArray(chatMessages)) {
+      restored.chatMessages = chatMessages.slice(-40);
+    } else if (Array.isArray(match.chatMessages)) {
+      restored.chatMessages = [...match.chatMessages].slice(-40);
+    }
+    restored.providerSessionId = match.providerSessionId;
+    restored.hasUnreadQuestion = false;
+    restored.updatedAt = now();
+    match = restored;
+    lastTurnUndoSnapshot = null;
+    return true;
+  }
+
+  async function undoAndReplayTurn({
+    boardId = getActiveBoardId?.(),
+    correctionNote = "",
+    boardObservation = null,
+    imageBase64 = null,
+  } = {}) {
+    const cfg = boardConfigFor(boardId);
+    if (!cfg?.enabled || !match || match.boardId !== boardId) {
+      throw new Error("AI Xeno Player is not active on this board.");
+    }
+    if (busy) {
+      return { skipped: true, reason: "busy", snapshot: getPublicSnapshot(boardId) };
+    }
+    if (!lastTurnUndoSnapshot || lastTurnUndoSnapshot.matchId !== match.matchId) {
+      throw new Error("No previous turn available to undo and replay.");
+    }
+    const chat = Array.isArray(match.chatMessages) ? [...match.chatMessages] : [];
+    const cleanNote = String(correctionNote || "").trim();
+    if (cleanNote) {
+      chat.push({
+        id: `msg-${now().toString(36)}-p`,
+        role: "player",
+        kind: "correction",
+        text: cleanNote,
+        at: now(),
+      });
+    }
+    chat.push({
+      id: `msg-${now().toString(36)}-sys`,
+      role: "xeno",
+      kind: "system",
+      text: "Undoing last turn and re-evaluating with your correction…",
+      at: now(),
+    });
+    restoreLastTurnState({ chatMessages: chat });
+    await persist();
+    broadcast("xeno-ai-undo-replay");
+    return triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
+  }
+
+  async function handleChatMessage({
+    boardId = getActiveBoardId?.(),
+    message,
+    boardObservation = null,
+    imageBase64 = null,
+  } = {}) {
+    const cfg = boardConfigFor(boardId);
+    if (!cfg?.enabled) {
+      throw new Error("AI Xeno Player is disabled on the current board.");
+    }
+    const text = String(message || "").trim();
+    if (!text) {
+      throw new Error("Message cannot be empty.");
+    }
+    if (busy) {
+      return { skipped: true, reason: "busy", snapshot: getPublicSnapshot(boardId) };
+    }
+    ensureMatchFor(boardId);
+
+    const chat = Array.isArray(match.chatMessages) ? [...match.chatMessages] : [];
+    chat.push({
+      id: `msg-${now().toString(36)}-p`,
+      role: "player",
+      kind: "message",
+      text,
+      at: now(),
+    });
+    match = { ...match, chatMessages: chat.slice(-40), hasUnreadQuestion: false, updatedAt: now() };
+    broadcast("xeno-ai-chat-user");
+
+    busy = true;
+    activeAbort = new AbortController();
+    const signal = activeAbort.signal;
+    const startedAt = now();
+    let shouldReplay = false;
+    let updatedMemory = null;
+    let replyText = "";
+
+    try {
+      const obs = buildBoardObservationFromDetections(boardObservation) ?? lastBoardObservation;
+      const images = collectImages(imageBase64, { includeReference: true });
+      const canUndo = Boolean(lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === match.matchId);
+      const systemPrompt = buildXenoSystemPrompt({
+        boardId,
+        difficulty: cfg.difficulty,
+        eventPhaseMode: cfg.eventPhaseMode,
+      });
+      const userPrompt = buildXenoChatPrompt({
+        state: match,
+        message: text,
+        boardObservation: obs,
+        canUndoLastTurn: canUndo,
+      });
+      const response = await providers.invokeStructured({
+        sessionId: match.providerSessionId,
+        systemPrompt,
+        userPrompt,
+        images,
+        schema: XENO_CHAT_SCHEMA,
+        signal,
+      });
+      const out = response.decision ?? {};
+      replyText = String(out.reply || "Understood.").trim();
+      updatedMemory = out.tacticalMemory && typeof out.tacticalMemory === "object"
+        ? out.tacticalMemory
+        : match.tacticalMemory;
+      shouldReplay = out.action === "replay_last_turn" && canUndo;
+
+      void appendThoughtLog({
+        eventType: "chat",
+        matchId: match.matchId,
+        boardId,
+        round: match.round,
+        turnNumber: match.turnNumber,
+        provider: response.providerId ?? null,
+        model: response.model ?? null,
+        elapsedMs: Math.max(0, now() - startedAt),
+        playerMessage: text,
+        chatAction: out.action || "reply_only",
+        reply: replyText,
+        thoughtProcess: out.thoughtProcess || null,
+        tacticalMemory: updatedMemory,
+      });
+
+      const nextChat = [...(match.chatMessages ?? []), {
+        id: `msg-${now().toString(36)}-x`,
+        role: "xeno",
+        kind: shouldReplay ? "replay" : "reply",
+        text: replyText,
+        at: now(),
+      }].slice(-40);
+
+      match = {
+        ...match,
+        ...(response.sessionId && { providerSessionId: response.sessionId }),
+        tacticalMemory: updatedMemory,
+        chatMessages: nextChat,
+        updatedAt: now(),
+      };
+      if (shouldReplay) {
+        restoreLastTurnState({ updatedMemory, chatMessages: nextChat });
+      }
+      await persist();
+      broadcast("xeno-ai-chat-reply");
+    } finally {
+      busy = false;
+      activeAbort = null;
+    }
+
+    if (shouldReplay) {
+      const turnRes = await triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
+      return { ok: true, replayed: true, reply: replyText, snapshot: turnRes.snapshot };
+    }
+    return { ok: true, replayed: false, reply: replyText, snapshot: getPublicSnapshot(boardId) };
   }
 
   async function nextRound({ boardId = getActiveBoardId?.(), timeTrackValue = null } = {}) {
@@ -625,6 +961,7 @@ export function createXenoAiEngine({
 
   async function handleTriggerPadObservation({
     boardId = getActiveBoardId?.(),
+    pad = "turn",
     state,
     score = 0,
     cameraConnected = true,
@@ -663,9 +1000,19 @@ export function createXenoAiEngine({
 
     ensureMatchFor(boardId);
 
+    // Dedicated slide-to-scan pad during card_scan phase!
+    if (pad === "scan" && state === "occupied") {
+      if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {
+        const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
+        return { action: "scanned_cards", ...result };
+      }
+      broadcast("xeno-ai-trigger-status");
+      return { action: "noop", snapshot: getPublicSnapshot(boardId) };
+    }
+
     if (state === "occupied" && prevPadState !== "occupied") {
       if (match.phase === "standby" || match.phase === "error" || match.phase === "passed") {
-        // Marker placed in Trigger Pad -> AI takes its turn!
+        // Red cube placed in Turn Pad -> AI takes its turn (automatically advancing round if previously passed)!
         const result = await triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
         return { action: "triggered_turn", ...result };
       }
@@ -673,9 +1020,9 @@ export function createXenoAiEngine({
         const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
         return { action: "scanned_cards", ...result };
       }
-    } else if (state === "cleared" && prevPadState === "occupied") {
+    } else if (state === "cleared") {
       if (match.phase === "active_play" || (match.phase === "passed" && match.activePlay)) {
-        // Players finished executing the AI's play and removed the marker!
+        // Players finished executing the AI's play and removed the cube from the pad(s)!
         const snapshot = await markExecuted({ boardId, boardObservation });
         return { action: "marked_executed", snapshot };
       }
@@ -690,6 +1037,9 @@ export function createXenoAiEngine({
 
   return {
     isEnabledFor,
+    isBoardOverlayActive,
+    listSavedSessions,
+    deleteSavedSession,
     getPublicSnapshot,
     getDebugSnapshot,
     getThoughtLogs,
@@ -699,6 +1049,9 @@ export function createXenoAiEngine({
     resolveCardScan,
     selectCardScanManually,
     markExecuted,
+    markChatRead,
+    handleChatMessage,
+    undoAndReplayTurn,
     nextRound,
     syncTimeTrack,
     handleTriggerPadObservation,

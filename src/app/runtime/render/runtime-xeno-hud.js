@@ -9,6 +9,7 @@ import {
   computeProjectorBoardBounds,
   computeXenoHudBoardCorners,
   DEFAULT_XENO_AI_HUD_LAYOUT,
+  getXenoScanPadSubRect,
   normalizeXenoAiHudLayout,
   projectXenoHudCorners,
 } from "../../lib/domain/xeno-ai.js";
@@ -296,6 +297,10 @@ function createXenoHudController() {
 
   let spotlightMaskCanvas = null;
   let spotlightMaskCtx = null;
+  let spotlightAlpha = 0;
+  let lastSpotlightHighlights = null;
+  let scanSweepAlpha = 0;
+  let lastBoardFrameNow = 0;
 
   function ensureSpotlightMask(width, height) {
     if (!spotlightMaskCanvas) {
@@ -307,16 +312,17 @@ function createXenoHudController() {
     return spotlightMaskCtx;
   }
 
-  function drawFullBoardScanningSweep(c, width, height, now) {
+  function drawFullBoardScanningSweep(c, width, height, now, alpha = 1) {
     const t = now * 0.001;
-    // Continuous crimson scanner sweep from left to right across the ENTIRE board
+    // Continuous crimson scanner sweep across the ENTIRE board
     const progress = ((t * 0.42) % 1.28) - 0.14;
     const beamX = progress * width;
     const trailW = Math.max(90, width * 0.20);
 
     c.save();
+    c.globalAlpha = Math.max(0, Math.min(1, alpha));
     try {
-      // Subtle dark red veil so the crimson beam pops dramatically over running animations
+      // Subtle dark veil so the crimson beam pops dramatically over running animations
       c.fillStyle = "rgba(0, 0, 0, 0.34)";
       c.fillRect(0, 0, width, height);
 
@@ -366,19 +372,45 @@ function createXenoHudController() {
   }
 
   function drawBoardHighlights(c, board, { width, height, now = performance.now() } = {}) {
-    if (!snapshot?.enabled || !snapshot?.config?.boardHighlights?.enabled) return;
-    const match = snapshot.match;
-    if (!match || !board || match.boardId !== board.id) return;
+    const dt = lastBoardFrameNow > 0 ? Math.min(80, Math.max(4, now - lastBoardFrameNow)) : 16;
+    lastBoardFrameNow = now;
 
-    // 1. Full-board left-to-right crimson laser scan sweep during scanning / thinking!
-    if (match.phase === "scanning" || match.phase === "thinking") {
-      drawFullBoardScanningSweep(c, width, height, now);
-      return;
+    const active = Boolean(
+      snapshot?.enabled
+      && snapshot?.config?.boardHighlights?.enabled
+      && snapshot.match
+      && board
+      && snapshot.match.boardId === board.id,
+    );
+    const match = active ? snapshot.match : null;
+    const wantScan = Boolean(match && (match.phase === "scanning" || match.phase === "thinking"));
+    const liveHighlights = match?.activePlay?.highlights;
+    const hasLiveHighlights = Boolean(
+      !wantScan && liveHighlights && (liveHighlights.rooms?.length || liveHighlights.corridors?.length),
+    );
+
+    // Smooth ease-in / ease-out blend between normal board animations and Xeno Scan/Spotlight modes!
+    scanSweepAlpha = wantScan
+      ? Math.min(1, scanSweepAlpha + dt / 420)
+      : Math.max(0, scanSweepAlpha - dt / 450);
+
+    if (hasLiveHighlights) {
+      lastSpotlightHighlights = liveHighlights;
+      spotlightAlpha = Math.min(1, spotlightAlpha + dt / 520);
+    } else {
+      spotlightAlpha = Math.max(0, spotlightAlpha - dt / 680);
+      if (spotlightAlpha <= 0.004) lastSpotlightHighlights = null;
     }
 
-    const highlights = match.activePlay?.highlights;
-    if (!highlights || (!highlights.rooms?.length && !highlights.corridors?.length)) return;
+    if (scanSweepAlpha > 0.005) {
+      const scanEase = scanSweepAlpha * scanSweepAlpha * (3 - 2 * scanSweepAlpha);
+      drawFullBoardScanningSweep(c, width, height, now, scanEase);
+    }
 
+    const highlights = hasLiveHighlights ? liveHighlights : lastSpotlightHighlights;
+    if (!board || !highlights || spotlightAlpha <= 0.004) return;
+
+    const spotEase = spotlightAlpha * spotlightAlpha * (3 - 2 * spotlightAlpha);
     const rooms = board.rooms ?? [];
     const findRoomByName = (name, preferredId = null) =>
       (preferredId && rooms.find(r => r.id === preferredId))
@@ -388,6 +420,7 @@ function createXenoHudController() {
     const pulse = 0.5 + 0.5 * Math.sin(t * 5.2);
 
     c.save();
+    c.globalAlpha = spotEase;
     try {
       // 2. SPOTLIGHT DIMMING VEIL:
       // Dim ALL other running animations AND the outside background across the entire board (~84% dark),
@@ -702,29 +735,90 @@ function createXenoHudController() {
     }
   }
 
-  function drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse) {
-    // CRITICAL FOR BEAMER + CAMERA VISION ON WHITE TABLES:
-    // Pure #000000 interior emits ZERO projector light so the physical table stays completely unlit
-    // and any small placed token (Noise token, red die/cube, miniature) has maximum contrast!
-    const borderThick = Math.max(3, Math.min(padW, padH) * 0.04);
+  function drawRedCubeIcon(c, cx, cy, size) {
+    const r = Math.max(4, size * 0.5);
+    const dx = r * 0.86;
+    const dy = r * 0.48;
+    c.save();
+    // Top face (bright crimson)
+    c.beginPath();
+    c.moveTo(cx, cy - r);
+    c.lineTo(cx + dx, cy - r + dy);
+    c.lineTo(cx, cy - r + dy * 2);
+    c.lineTo(cx - dx, cy - r + dy);
+    c.closePath();
+    c.fillStyle = "#ff4d5e";
+    c.fill();
+    // Left face (medium red)
+    c.beginPath();
+    c.moveTo(cx - dx, cy - r + dy);
+    c.lineTo(cx, cy - r + dy * 2);
+    c.lineTo(cx, cy + r);
+    c.lineTo(cx - dx, cy + r - dy);
+    c.closePath();
+    c.fillStyle = "#d91e36";
+    c.fill();
+    // Right face (deep red)
+    c.beginPath();
+    c.moveTo(cx + dx, cy - r + dy);
+    c.lineTo(cx, cy - r + dy * 2);
+    c.lineTo(cx, cy + r);
+    c.lineTo(cx + dx, cy + r - dy);
+    c.closePath();
+    c.fillStyle = "#961224";
+    c.fill();
+    // Crisp white edge outline
+    c.strokeStyle = "rgba(255, 235, 238, 0.85)";
+    c.lineWidth = Math.max(0.8, size * 0.07);
+    c.beginPath();
+    c.moveTo(cx, cy - r);
+    c.lineTo(cx + dx, cy - r + dy);
+    c.lineTo(cx + dx, cy + r - dy);
+    c.lineTo(cx, cy + r);
+    c.lineTo(cx - dx, cy + r - dy);
+    c.lineTo(cx - dx, cy - r + dy);
+    c.closePath();
+    c.stroke();
+    c.restore();
+  }
+
+  function drawCubePadBox(c, padX, padY, padW, padH, { topLabel, subLabel, accentColor, showCubeIcon = true, pulse = 0 } = {}) {
+    // CRITICAL FOR CAMERA VISION ON WHITE TABLES:
+    // 1. Inner drop square is STRICTLY #000000 (zero projected light) with STATIC neutral white corner ticks
+    //    that NEVER change color across phases -> removing the red cube always drops score back to ~0.00!
+    // 2. All colored text labels & the 3D red cube icon sit STRICTLY in the top/bottom strips OUTSIDE
+    //    the center -0.22 CV ROI!
     c.fillStyle = "#000000";
     c.fillRect(padX, padY, padW, padH);
 
-    // Animated outer bezel & corner brackets ONLY (strictly outside the 14%-inset CV sampling ROI!)
-    const occupied = match.triggerPad?.state === "occupied";
-    const isActivePlay = match.phase === "active_play" || (match.phase === "passed" && match.activePlay);
-    const frameColor = isActivePlay
-      ? "#ff2a4a"
-      : match.phase === "card_scan"
-        ? "#ff9a2e"
-        : occupied
-          ? "#f5b82e"
-          : palette.accent;
+    const f1 = Math.max(6, Math.min(11, Math.round(padW * 0.115)));
+    const topH = Math.max(12, Math.min(20, padH * 0.19));
+    const botH = Math.max(10, Math.min(16, padH * 0.14));
 
-    c.strokeStyle = frameColor;
-    c.lineWidth = borderThick;
-    c.globalAlpha = 0.72 + 0.28 * pulse;
-    const corner = Math.min(padW, padH) * 0.24;
+    // Top header strip with 3D red cube icon + phase prompt (outside inner CV ROI)
+    const iconSz = showCubeIcon ? Math.max(8, Math.min(14, topH * 0.72)) : 0;
+    c.font = `bold ${f1}px monospace`;
+    c.fillStyle = accentColor || "#ff4455";
+    c.textBaseline = "middle";
+    if (showCubeIcon) {
+      const tw = Math.min(padW - iconSz - 8, c.measureText(topLabel).width);
+      const startX = padX + (padW - (iconSz + 4 + tw)) / 2;
+      drawRedCubeIcon(c, startX + iconSz * 0.5, padY + topH * 0.52, iconSz);
+      c.textAlign = "left";
+      c.fillText(topLabel, startX + iconSz + 4, padY + topH * 0.54, Math.max(16, padW - iconSz - 8));
+    } else {
+      c.textAlign = "center";
+      c.fillText(topLabel, padX + padW / 2, padY + topH * 0.54, Math.max(18, padW - 6));
+    }
+
+    // Static neutral corner brackets framing the pure-#000000 drop interior
+    const ix = padX + 3;
+    const iy = padY + topH + 1;
+    const iw = Math.max(12, padW - 6);
+    const ih = Math.max(12, padH - topH - botH - 2);
+    const corner = Math.min(iw, ih) * 0.24;
+    c.strokeStyle = "rgba(215, 228, 240, 0.78)";
+    c.lineWidth = Math.max(1.8, Math.min(iw, ih) * 0.032);
     const drawCorner = (x0, y0, sx, sy) => {
       c.beginPath();
       c.moveTo(x0, y0 + sy * corner);
@@ -732,39 +826,83 @@ function createXenoHudController() {
       c.lineTo(x0 + sx * corner, y0);
       c.stroke();
     };
-    drawCorner(padX, padY, 1, 1);
-    drawCorner(padX + padW, padY, -1, 1);
-    drawCorner(padX + padW, padY + padH, -1, -1);
-    drawCorner(padX, padY + padH, 1, -1);
+    drawCorner(ix, iy, 1, 1);
+    drawCorner(ix + iw, iy, -1, 1);
+    drawCorner(ix + iw, iy + ih, -1, -1);
+    drawCorner(ix, iy + ih, 1, -1);
+
+    // Subtle colored outer pulse line ONLY along the very bottom strip (outside CV ROI)
+    c.fillStyle = accentColor || "#ff4455";
+    c.globalAlpha = 0.55 + 0.45 * pulse;
+    c.fillRect(padX + 2, padY + padH - 2, padW - 4, 2);
     c.globalAlpha = 1;
 
-    // Label strip strictly at outer top/bottom bezel edges (outside inner CV ROI)
-    const promptText = isActivePlay
-      ? "REMOVE MARKER"
-      : match.phase === "card_scan"
-        ? "PLACE MARKER"
-        : (match.phase === "scanning" || match.phase === "thinking")
-          ? "SCANNING..."
-          : "DROP MARKER";
-    const subText = isActivePlay
+    c.font = `600 ${Math.max(5.5, f1 - 1.5)}px monospace`;
+    c.fillStyle = "rgba(235, 242, 248, 0.86)";
+    c.textAlign = "center";
+    c.textBaseline = "bottom";
+    c.fillText(subLabel, padX + padW / 2, padY + padH - 3, Math.max(18, padW - 6));
+  }
+
+  function drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse) {
+    const occupied = match.triggerPad?.state === "occupied";
+    const isActivePlay = match.phase === "active_play" || (match.phase === "passed" && match.activePlay);
+    const isCardScan = match.phase === "card_scan";
+    const isBusy = match.phase === "scanning" || match.phase === "thinking";
+    const accentColor = isActivePlay
+      ? "#ff3355"
+      : isCardScan
+        ? "#ff9a2e"
+        : occupied
+          ? "#f5b82e"
+          : palette.accent;
+
+    const topLabel = isActivePlay
+      ? "REMOVE CUBE"
+      : isCardScan
+        ? "SLIDE LEFT ◀"
+        : isBusy
+          ? "THINKING..."
+          : "DROP CUBE";
+    const subLabel = isActivePlay
       ? "WHEN EXECUTED"
-      : match.phase === "card_scan"
+      : isCardScan
         ? "TO SCAN CARDS"
         : match.phase === "passed"
           ? "NEXT ROUND"
           : "XENO TURN";
 
-    const f1 = Math.max(6, Math.min(13, Math.round(padW * 0.086)));
-    c.font = `bold ${f1}px monospace`;
-    c.fillStyle = frameColor;
-    c.textAlign = "center";
-    c.textBaseline = "top";
-    c.fillText(promptText, padX + padW / 2, padY + Math.max(2, padH * 0.025), Math.max(20, padW - 6));
+    drawCubePadBox(c, padX, padY, padW, padH, {
+      topLabel,
+      subLabel,
+      accentColor,
+      showCubeIcon: !isCardScan,
+      pulse,
+    });
+  }
 
-    c.font = `600 ${Math.max(5.5, f1 - 2)}px monospace`;
-    c.fillStyle = "rgba(255, 255, 255, 0.84)";
-    c.textBaseline = "bottom";
-    c.fillText(subText, padX + padW / 2, padY + padH - Math.max(2, padH * 0.025), Math.max(20, padW - 6));
+  function drawScanPad(c, scanX, scanY, scanW, scanH, turnPadX, pulse) {
+    drawCubePadBox(c, scanX, scanY, scanW, scanH, {
+      topLabel: "SCAN CUBE",
+      subLabel: "SLIDE HERE",
+      accentColor: "#ff9a2e",
+      showCubeIcon: true,
+      pulse,
+    });
+    // Glowing animated left-arrow between TURN PAD -> SCAN PAD
+    const gapX = scanX + scanW;
+    const gapW = turnPadX - gapX;
+    if (gapW >= 8) {
+      const cy = scanY + scanH * 0.52;
+      const shift = Math.sin(pulse * Math.PI) * Math.min(3, gapW * 0.16);
+      c.save();
+      c.fillStyle = `rgba(255, 165, 55, ${0.65 + 0.35 * pulse})`;
+      c.font = `bold ${Math.max(10, Math.min(18, Math.round(gapW * 0.72)))}px monospace`;
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillText("◀", gapX + gapW / 2 - shift, cy);
+      c.restore();
+    }
   }
 
   function drawPlayedCardStage(c, sx, sy, sw, sh, match, now, palette, pulse) {
@@ -1015,7 +1153,7 @@ function createXenoHudController() {
     c.textAlign = "center";
     c.textBaseline = "bottom";
     c.fillText(
-      scan.status === "scanning" ? "SCANNING CARDS VIA 4K CAMERA..." : "LAY FACE-UP · DROP MARKER TO SCAN",
+      scan.status === "scanning" ? "IDENTIFYING CARDS VIA 4K CAMERA..." : "LAY FACE-UP · SLIDE RED CUBE LEFT TO SCAN",
       sx + sw / 2,
       sy + sh - 4,
       sw - 12,
@@ -1048,7 +1186,7 @@ function createXenoHudController() {
 
     // Top context strip
     const topLabel = isBusyScan
-      ? (match.phase === "thinking" ? "HIVE MIND ANALYZING BOARD..." : "SCANNING BOARD...")
+      ? (match.phase === "thinking" ? "HIVE MIND THINKING..." : "OBSERVING BOARD...")
       : isError
         ? "AI ERROR"
         : lastUsed
@@ -1080,12 +1218,12 @@ function createXenoHudController() {
     const caption = isError
       ? (match.lastError || "AI error — retry or check provider")
       : isBusyScan
-        ? "SCANNING BOARD LEFT → RIGHT..."
+        ? (match.phase === "thinking" ? "ANALYZING BOARD & PLANNING MOVE..." : "OBSERVING BOARD TELEMETRY...")
         : match.phase === "passed"
-          ? "PASSED THIS ROUND · AWAITING NEXT ROUND"
+          ? "PASSED · DROP CUBE TO START NEXT ROUND"
           : lastUsed
             ? `${lastUsed.specialEffectName} · MOVE #${lastUsed.moveDirection} · ATK ${lastUsed.attackDrawCount}`
-            : "PLACE MARKER ON DROP PAD FOR XENO TURN";
+            : "DROP RED CUBE ON PAD FOR XENO TURN";
 
     c.fillStyle = isError ? "#ff7755" : "#f1f5f9";
     c.font = `600 ${Math.max(7, Math.min(13, Math.round(sw * 0.038)))}px system-ui, -apple-system, sans-serif`;
@@ -1104,41 +1242,47 @@ function createXenoHudController() {
     c.fillRect(x, y, w, h);
     c.strokeRect(x, y, w, h);
 
-    const pad = Math.max(4, Math.min(8, Math.round(w * 0.04)));
-    const fLabel = Math.max(6, Math.min(12, Math.round(w * 0.056)));
+    const pad = Math.max(4, Math.min(8, Math.round(w * 0.032)));
+    const fLabel = Math.max(6.5, Math.min(13, Math.round(w * 0.05)));
     const backImg = getCachedImage(match.cardBackRef || INTRUDER_ACTION_CARD_BACK);
 
-    // Left half: Hand Card Backs + Deck count
-    const leftW = w * 0.48;
+    // Left half: Larger Hand Card Backs + Deck count
+    const leftW = w * 0.49;
     c.fillStyle = "#8fd4b8";
     c.font = `bold ${fLabel}px monospace`;
     c.textAlign = "left";
     c.textBaseline = "top";
     c.fillText(`HAND ${match.handCount}/${match.handLimit}`, x + pad, y + 4, Math.max(18, leftW - pad - 4));
 
-    const cardH = Math.max(18, Math.min(h - fLabel - 20, 78));
+    const footerReserve = Math.max(12, fLabel + 4);
+    const cardH = Math.max(22, Math.min(h - fLabel - footerReserve - 6, 128));
     const cardW = cardH * (450 / 628);
     const fanStartX = x + pad;
-    const fanY = y + fLabel + 8;
+    const fanY = y + fLabel + 6;
+    c.save();
+    c.imageSmoothingEnabled = true;
+    c.imageSmoothingQuality = "high";
     for (let i = 0; i < (match.handCount ?? 0); i++) {
-      const ox = fanStartX + i * Math.min(cardW * 0.55, (leftW - cardW - pad) / Math.max(1, match.handLimit));
+      const step = Math.min(cardW * 0.62, Math.max(6, (leftW - cardW - pad * 1.4) / Math.max(1, (match.handCount || 1) - 1)));
+      const ox = fanStartX + i * step;
       if (backImg) {
         c.drawImage(backImg, ox, fanY, cardW, cardH);
       } else {
         c.fillStyle = "#164436";
         c.fillRect(ox, fanY, cardW, cardH);
       }
-      c.strokeStyle = "rgba(55, 240, 160, 0.55)";
-      c.lineWidth = 1;
+      c.strokeStyle = "rgba(55, 240, 160, 0.65)";
+      c.lineWidth = 1.2;
       c.strokeRect(ox, fanY, cardW, cardH);
     }
+    c.restore();
 
-    c.fillStyle = "rgba(180, 210, 225, 0.76)";
-    c.font = `600 ${Math.max(5.5, fLabel - 1)}px monospace`;
+    c.fillStyle = "rgba(180, 210, 225, 0.82)";
+    c.font = `600 ${Math.max(6, fLabel - 1)}px monospace`;
     c.textBaseline = "bottom";
-    c.fillText(`DECK: ${match.deckCount}/10`, x + pad, y + h - 4, Math.max(18, leftW - pad - 2));
+    c.fillText(`DECK: ${match.deckCount}/10`, x + pad, y + h - 3, Math.max(18, leftW - pad - 2));
 
-    // Right half: Public Face-Up Discard Pile!
+    // Right half: Much Larger Public Face-Up Discard Pile!
     const rx = x + leftW + 4;
     const rw = Math.max(20, w - leftW - 6);
     c.fillStyle = "#ff8599";
@@ -1152,31 +1296,37 @@ function createXenoHudController() {
     if (disc.length) {
       const top = disc[disc.length - 1];
       const topImg = getCachedImage(top.imageRef);
-      const thumbH = Math.min(cardH, h - fLabel - 20);
-      const thumbW = thumbH * (450 / 628);
+      const thumbH = Math.max(22, Math.min(h - fLabel - 10, 134));
+      const thumbW = Math.min(rw * 0.68, thumbH * (450 / 628));
+      const drawH = thumbW / (450 / 628);
       if (topImg) {
-        c.drawImage(topImg, rx, fanY, thumbW, thumbH);
-        c.strokeStyle = "rgba(255, 90, 115, 0.65)";
-        c.strokeRect(rx, fanY, thumbW, thumbH);
+        c.save();
+        c.imageSmoothingEnabled = true;
+        c.imageSmoothingQuality = "high";
+        c.drawImage(topImg, rx, fanY, thumbW, drawH);
+        c.restore();
+        c.strokeStyle = "rgba(255, 90, 115, 0.78)";
+        c.lineWidth = 1.3;
+        c.strokeRect(rx, fanY, thumbW, drawH);
       }
       // Compact public list of all discarded cards clipped cleanly inside Discard box
       const listX = rx + thumbW + 5;
-      const listW = Math.max(16, (x + w - 4) - listX);
+      const listW = Math.max(12, (x + w - 4) - listX);
       if (listW >= 24) {
         c.save();
         c.beginPath();
-        c.rect(listX, fanY, listW, thumbH);
+        c.rect(listX, fanY, listW, drawH);
         c.clip();
         c.font = `600 ${Math.max(7, fLabel - 2)}px monospace`;
-        c.fillStyle = "rgba(235, 220, 225, 0.86)";
-        const maxRows = Math.max(2, Math.floor(thumbH / 12));
+        c.fillStyle = "rgba(235, 220, 225, 0.88)";
+        const maxRows = Math.max(2, Math.floor(drawH / 12));
         disc.slice(-maxRows).reverse().forEach((card, idx) => {
           c.fillText(shortCardTag(card), listX, fanY + idx * 12, listW - 2);
         });
         c.restore();
       }
     } else {
-      c.fillStyle = "rgba(160, 175, 190, 0.5)";
+      c.fillStyle = "rgba(160, 175, 190, 0.55)";
       c.font = `600 ${Math.max(8, fLabel - 1)}px monospace`;
       c.fillText("Empty", rx, fanY + 8);
     }
@@ -1353,13 +1503,25 @@ function createXenoHudController() {
         drawStandbyCardStage(c, pad, stageY, stageW, stageH, match, palette);
       }
 
-      // Bottom row: Left = Public Hand/Deck/Discard info, Right = Physical Marker Trigger Pad
+      // Bottom row: Left = Larger Public Hand/Deck/Discard info,
+      // Middle-Right (ONLY during card_scan) = Slide-to-Scan Cube Pad, Right = Red Cube Turn Pad
       const infoX = pad;
       const infoY = padY;
-      const infoW = Math.max(60, padX - pad * 1.5);
-      const infoH = padH;
-      drawPublicHandAndDiscard(c, infoX, infoY, infoW, infoH, match);
-      drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse);
+      if (match.phase === "card_scan") {
+        const sp = getXenoScanPadSubRect(layout);
+        const scanX = sp.x * pw;
+        const scanY = sp.y * ph;
+        const scanW = sp.width * pw;
+        const scanH = sp.height * ph;
+        const compactInfoW = Math.max(54, scanX - pad * 1.5);
+        drawPublicHandAndDiscard(c, infoX, infoY, compactInfoW, padH, match);
+        drawScanPad(c, scanX, scanY, scanW, scanH, padX, pulse);
+        drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse);
+      } else {
+        const infoW = Math.max(60, padX - pad * 1.5);
+        drawPublicHandAndDiscard(c, infoX, infoY, infoW, padH, match);
+        drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse);
+      }
 
       // Position-edit overlay indicator on dashboard
       if (positionEditMode && !output) {

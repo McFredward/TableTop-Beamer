@@ -318,11 +318,22 @@
             </div>
 
             <div class="xeno-ai-utility-grid">
-              <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="position-hud">Position HUD</button>
-              <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="next-round">Next Round</button>
               <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="open-ai-settings">AI Settings</button>
               <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn is-danger" data-xeno-action="new-match">New Match</button>
             </div>
+
+            <details id="xeno-ai-chat-details" class="xeno-chat-details">
+              <summary class="xeno-chat-summary">
+                <span>Chat with Xeno</span>
+                <span id="xeno-ai-chat-badge" class="xeno-chat-badge" hidden>Question</span>
+              </summary>
+              <div id="xeno-ai-chat-messages" class="xeno-chat-messages" aria-live="polite"></div>
+              <form id="xeno-ai-chat-form" class="xeno-chat-form">
+                <input id="xeno-ai-chat-input" type="text" placeholder="Correct an alien, report a death, or ask…" autocomplete="off" />
+                <button id="xeno-ai-chat-send" type="submit" class="rd-btn rd-btn-primary xeno-chat-send">Send</button>
+              </form>
+              <button id="xeno-ai-undo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn xeno-undo-btn" data-xeno-action="undo-turn" hidden>↩ Undo &amp; Redo Last Turn</button>
+            </details>
 
             <details id="xeno-ai-debug-details" class="xeno-ai-debug-details">
               <summary>GM Debug &amp; AI Thought Log</summary>
@@ -1301,6 +1312,20 @@
     <div class="app-update-actions">
       <button id="xeno-ai-setup-close" class="rd-btn rd-btn-ghost" type="button">Close</button>
       <button id="xeno-ai-setup-goto" class="rd-btn rd-btn-primary" type="button">Open AI Setup →</button>
+    </div>
+  </dialog>
+
+  <dialog id="xeno-ai-session-dialog" class="camera-preview xeno-setup-dialog xeno-session-dialog" aria-labelledby="xeno-ai-session-dialog-title">
+    <header class="camera-preview-header">
+      <h2 id="xeno-ai-session-dialog-title">Resume Saved Xeno Session?</h2>
+    </header>
+    <p class="xeno-ai-setup-dialog-text">
+      Saved AI Xeno Player sessions were found for this board. Pick a session to continue where you left off, or start a fresh match.
+    </p>
+    <div id="xeno-ai-session-list" class="xeno-session-list"></div>
+    <div class="app-update-actions">
+      <button id="xeno-ai-session-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
+      <button id="xeno-ai-session-new" class="rd-btn rd-btn-primary" type="button">Start New Session</button>
     </div>
   </dialog>
 

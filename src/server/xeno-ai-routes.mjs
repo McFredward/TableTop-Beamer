@@ -91,6 +91,26 @@ export function createXenoAiRouteHandler({
         return true;
       }
 
+      // GET /api/xeno-ai/sessions (saved sessions available to resume on enable)
+      if (routePath === "/api/xeno-ai/sessions" && req.method === "GET") {
+        const boardId = searchParams.get("boardId") || getActiveBoardId();
+        const sessions = typeof engine.listSavedSessions === "function"
+          ? engine.listSavedSessions(boardId)
+          : [];
+        sendJson(res, 200, { ok: true, boardId, sessions });
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/sessions/delete" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 });
+        const sessions = typeof engine.deleteSavedSession === "function"
+          ? await engine.deleteSavedSession(body?.matchId)
+          : [];
+        sendJson(res, 200, { ok: true, sessions });
+        return true;
+      }
+
       // POST /api/xeno-ai/enable
       if (routePath === "/api/xeno-ai/enable" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
@@ -102,7 +122,10 @@ export function createXenoAiRouteHandler({
         }
         const wantEnable = Boolean(body?.enabled);
         if (wantEnable && providers.getAccessReadiness) {
-          const readiness = await providers.getAccessReadiness({ force: true });
+          let readiness = await providers.getAccessReadiness({ force: false });
+          if (!readiness?.ready) {
+            readiness = await providers.getAccessReadiness({ force: true });
+          }
           if (!readiness?.ready) {
             sendJson(res, 412, {
               ok: false,
@@ -113,7 +136,10 @@ export function createXenoAiRouteHandler({
             return true;
           }
         }
-        const snapshot = await engine.setEnabled(boardId, wantEnable);
+        const snapshot = await engine.setEnabled(boardId, wantEnable, {
+          sessionId: body?.sessionId ?? null,
+          startNew: body?.startNew === true,
+        });
         sendJson(res, 200, snapshot);
         return true;
       }
@@ -227,12 +253,50 @@ export function createXenoAiRouteHandler({
         return true;
       }
 
+      if (routePath === "/api/xeno-ai/match/chat" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 8 * 1024 * 1024 });
+        const boardId = body?.boardId || getActiveBoardId();
+        const result = await engine.handleChatMessage({
+          boardId,
+          message: body?.message,
+          boardObservation: body?.boardObservation ?? null,
+          imageBase64: body?.imageBase64 ?? null,
+        });
+        sendJson(res, 200, result);
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/match/chat-read" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
+        const boardId = body?.boardId || getActiveBoardId();
+        const snapshot = engine.markChatRead?.(boardId) ?? engine.getPublicSnapshot(boardId);
+        sendJson(res, 200, snapshot);
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/match/undo-turn" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 8 * 1024 * 1024 }).catch(() => ({}));
+        const boardId = body?.boardId || getActiveBoardId();
+        const result = await engine.undoAndReplayTurn({
+          boardId,
+          correctionNote: body?.correctionNote ?? "",
+          boardObservation: body?.boardObservation ?? null,
+          imageBase64: body?.imageBase64 ?? null,
+        });
+        sendJson(res, 200, result);
+        return true;
+      }
+
       if (routePath === "/api/xeno-ai/trigger-pad" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 8 * 1024 * 1024 });
         const boardId = body?.boardId || getActiveBoardId();
         const result = await engine.handleTriggerPadObservation({
           boardId,
+          pad: body?.pad === "scan" ? "scan" : "turn",
           state: body?.state,
           score: body?.score,
           cameraConnected: body?.cameraConnected !== false,
