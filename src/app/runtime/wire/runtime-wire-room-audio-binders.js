@@ -598,7 +598,7 @@
         const enabled = perfApi?.isAdaptiveVideoQualityEnabled?.() !== false;
         toggle.checked = enabled;
         if (statusLine) {
-          statusLine.textContent = `Adaptive Video-Qualität: ${enabled ? "an (480p bei Framedrops)" : "aus (immer volle Auflösung)"}`;
+          statusLine.textContent = `Adaptive video quality: ${enabled ? "on (480p on frame drops)" : "off (always full resolution)"}`;
         }
       };
       reflect();

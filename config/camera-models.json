@@ -109,13 +109,6 @@
           "markerAppearance": "camera-model-adapters/nemesis-marker-appearance.npz"
         }
       ]
-    },
-    {
-      "id": "nemesis-fire-pilot",
-      "name": "Nemesis (Fire pilot)",
-      "variant": "large",
-      "checkpointSha256": "658f8f9a07a1f11a87965202d22f826f567b36ded5959abec9b18bce5126e8d4",
-      "classes": ["fire"]
     }
   ]
 }

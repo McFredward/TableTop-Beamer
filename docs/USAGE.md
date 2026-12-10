@@ -547,8 +547,8 @@ monitors frame rate and automatically switches active videos to a
 server-encoded 480p proxy variant when sustained distress is detected,
 then recovers to full resolution when load drops.
 
-- **Toggle:** **Settings → System → Adaptive Video-Qualität (auto 480p
-  bei Framedrops)** — enabled by default. The setting is per rendering
+- **Toggle:** **Settings → System → Adaptive video quality (auto 480p
+  on frame drops)** — enabled by default. The setting is per rendering
   client (dashboard, `/output/`, and the SSR tab each have their own
   stored preference).
 - **Switching is seamless:** playback position is preserved when switching

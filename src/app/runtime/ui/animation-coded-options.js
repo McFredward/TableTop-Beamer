@@ -173,21 +173,19 @@
       }[coded] ?? "#ff382d";
       rows.push(makeColorRow(io, {
         key: "colorHex",
-        // city-workers: explicit German label (tints the carried
-        // lanterns). heat: "Heat tint". solid-color: legacy "Color".
-        label: isHeat ? "Heat tint" : isCityWorkers ? "Laternen-Farbe" : "Color",
+        label: isHeat ? "Heat tint" : isCityWorkers ? "Lantern color" : "Color",
         fallbackHex: isHeat ? "#ff7a1a" : isCityWorkers ? "#c98a4b" : isColoredLight ? defaultLightColor : "#ff0000",
       }));
     }
 
     if (isHeat) {
       // The sync toggle only matters while the source is hidden, so it
-      // greys out (.is-disabled) while "Hitzequelle anzeigen" is ON
+      // greys out (.is-disabled) while "Show heat source" is ON
       // without losing its stored value.
       const syncRow = makeToggleRow(io, {
         key: "heatSyncNearestSource",
-        label: "Mit nächster Hitzequelle synchronisieren",
-        sub: "Pulsiert im Takt der nächstgelegenen laufenden Hitze-Animation mit sichtbarer Quelle (nur ohne sichtbare Quelle wirksam).",
+        label: "Sync with nearest heat source",
+        sub: "Pulses in sync with the nearest running Heat animation with a visible source (only applies when source is hidden).",
       });
       const applyHeatSourceGate = (showSource) => {
         syncRow.classList.toggle("is-disabled", showSource);
@@ -196,23 +194,19 @@
       };
       rows.push(makeToggleRow(io, {
         key: "heatShowSource",
-        label: "Hitzequelle anzeigen",
-        sub: "AN: heller atmender Kern. AUS: nur rotes Pulsieren ohne sichtbaren Hotspot.",
+        label: "Show heat source",
+        sub: "On: bright breathing core. Off: red pulsing glow without a visible hotspot.",
       }, { onChange: (next) => applyHeatSourceGate(next) }));
       rows.push(syncRow);
       applyHeatSourceGate(io.get("heatShowSource") !== false);
       rows.push(makeToggleRow(io, {
         key: "heatIrregularPulse",
-        label: "Unregelmäßiger Puls",
-        sub: "AN: unregelmäßig langer Atem (zufällig wirkende, aber deterministische Periode). AUS: gleichmäßiges Pulsieren.",
+        label: "Irregular pulse",
+        sub: "On: varied breathing cadence (organic, deterministic period). Off: steady pulsing.",
       }));
     }
 
     if (isCityWorkers) {
-      // Boolean toggle (operator 2026-06-28): replaces the old Dashboard/
-      // Beamer dropdown. ON = brighter, lit workers (the old "Beamer" look,
-      // reads better on the projector); OFF = dark silhouettes (the old
-      // "Dashboard" look). Maps to the existing workerStyle "lit"/"dark".
       rows.push(makeToggleRow(io, {
         key: "workerStyle",
         label: "Stronger lighting",
@@ -222,51 +216,47 @@
       }));
       rows.push(makeSliderRow(io, {
         key: "workerCount",
-        label: "Anzahl Bewohner",
+        label: "Worker count",
         min: 1, max: 24, step: 1,
         format: (v) => `${Math.round(v)}`,
       }));
       rows.push(makeSliderRow(io, {
         key: "workerSize",
-        label: "Größe der Bewohner",
+        label: "Worker size",
         min: 0.5, max: 2, step: 0.1,
         format: (v) => `${Math.round(v * 100)}%`,
       }));
-      // Phase 58-w3.9l: "Gehbewegung" — one knob scaling the whole walk
-      // swing (lateral meander + body bob + heading wobble). 0 % ≈ straight
-      // walk, 100 % = the original amplitude, 150 % = a bit more. Default 55
-      // (calmer) — the operator found the prior walk "schwingt zu viel".
       rows.push(makeSliderRow(io, {
         key: "workerSwayAmount",
-        label: "Gehbewegung",
+        label: "Walk sway",
         min: 0, max: 150, step: 5,
         format: (v) => `${Math.round(v)}%`,
       }));
       rows.push(makeSelectRow(io, {
         key: "workerGroups",
-        label: "Gruppen",
+        label: "Groups",
         options: [
-          { value: "off", label: "aus" },
-          { value: "rare", label: "selten" },
-          { value: "normal", label: "normal" },
-          { value: "frequent", label: "häufig" },
+          { value: "off", label: "Off" },
+          { value: "rare", label: "Rare" },
+          { value: "normal", label: "Normal" },
+          { value: "frequent", label: "Frequent" },
         ],
       }));
       rows.push(makeSliderRow(io, {
         key: "workerLanternShare",
-        label: "Laternen-Anteil",
+        label: "Lantern share",
         min: 0, max: 100, step: 5,
         format: (v) => `${Math.round(v)}%`,
       }));
       rows.push(makeSliderRow(io, {
         key: "workerClothingBrightness",
-        label: "Helligkeit der Kleidung",
+        label: "Clothing brightness",
         min: 0.3, max: 2, step: 0.05,
         format: (v) => `${Math.round(v * 100)}%`,
       }));
       const trailIntensityRow = makeSliderRow(io, {
         key: "workerTrailIntensity",
-        label: "Spuren-Intensität",
+        label: "Trail intensity",
         min: 0, max: 300, step: 5,
         format: (v) => `${Math.round(v)}%`,
       });
@@ -277,33 +267,33 @@
       };
       rows.push(makeToggleRow(io, {
         key: "workerTrails",
-        label: "Spuren im Schnee",
-        sub: "Bewohner hinterlassen langsam verblassende Pfade im Schnee.",
+        label: "Snow trails",
+        sub: "Workers leave slowly fading footprints in the snow.",
       }, { onChange: (next) => applyTrailGate(next) }));
       rows.push(trailIntensityRow);
       applyTrailGate(io.get("workerTrails") !== false);
       const exclusionRadiusRow = makeSliderRow(io, {
         key: "workerCenterExclusionRadius",
-        label: "Aussparungs-Radius",
+        label: "Exclusion radius",
         min: 0, max: 60, step: 5,
         format: (v) => `${Math.round(v)}%`,
       });
       const exclusionOffsetXRow = makeSliderRow(io, {
         key: "workerExclusionOffsetX",
-        label: "Aussparung X",
+        label: "Exclusion X offset",
         min: -50, max: 50, step: 5,
         format: (v) => `${Math.round(v)}%`,
       });
       const exclusionOffsetYRow = makeSliderRow(io, {
         key: "workerExclusionOffsetY",
-        label: "Aussparung Y",
+        label: "Exclusion Y offset",
         min: -50, max: 50, step: 5,
         format: (v) => `${Math.round(v)}%`,
       });
       const exclusionRingRow = makeToggleRow(io, {
         key: "workerExclusionRingVisible",
-        label: "Ring anzeigen",
-        sub: "Zeigt den sichtbaren, festgetretenen Ring um die Aussparung. Aus = kein Ring, Bewohner meiden die Zone trotzdem.",
+        label: "Show exclusion ring",
+        sub: "Draws a visible worn snow ring around the exclusion zone. Off: hides the ring while workers still avoid the zone.",
       });
       const gatedExclusionRows = [
         exclusionRadiusRow,
@@ -320,43 +310,36 @@
       };
       rows.push(makeToggleRow(io, {
         key: "workerCenterExclusion",
-        label: "Mitte aussparen",
-        sub: "Bewohner und Spuren meiden einen kreisförmigen Bereich um die Mitte (z. B. den Generator).",
+        label: "Exclude center",
+        sub: "Workers and trails avoid a circular area around the center (e.g. the generator).",
       }, { onChange: (next) => applyExclusionGate(next) }));
       rows.push(exclusionRadiusRow, exclusionOffsetXRow, exclusionOffsetYRow, exclusionRingRow);
       applyExclusionGate(io.get("workerCenterExclusion") === true);
     }
 
     if (isSnow) {
-      // Phase 58-w3.9m: coded snow (decode-free snow.mp4 replacement).
-      // "Dichte" = flake count, "Geschwindigkeit" = fall speed, both as
-      // dedicated 0–100 % knobs (the generic intensity/speed sliders are
-      // left untouched so the operator's two requested controls map 1:1).
-      // "Sturm" = wind-driven, denser, faster, diagonal streaks.
       rows.push(makeSliderRow(io, {
         key: "snowDensity",
-        label: "Dichte",
+        label: "Density",
         min: 0, max: 100, step: 5,
         format: (v) => `${Math.round(v)}%`,
       }));
       rows.push(makeSliderRow(io, {
         key: "snowSpeed",
-        label: "Geschwindigkeit",
+        label: "Speed",
         min: 0, max: 100, step: 5,
         format: (v) => `${Math.round(v)}%`,
       }));
-      // Phase 58-w3.9s: mean flake size. The per-flake size variance scales
-      // with it, so this grows/shrinks the whole field around its mean.
       rows.push(makeSliderRow(io, {
         key: "snowFlakeSize",
-        label: "Mittlere Größe",
+        label: "Mean flake size",
         min: 0, max: 100, step: 5,
         format: (v) => `${Math.round(v)}%`,
       }));
       rows.push(makeToggleRow(io, {
         key: "snowStorm",
-        label: "Sturm",
-        sub: "AN: windgepeitschter, dichterer und schnellerer Schnee mit diagonalen Schlieren. AUS: ruhiges Schneerieseln.",
+        label: "Storm",
+        sub: "On: wind-driven, denser, faster snow with diagonal streaks. Off: calm snowfall.",
       }));
     }
 
@@ -425,7 +408,7 @@
     const rows = [];
     const durationRow = makeSliderRow(io, {
       key: "fadeDurationMs",
-      label: "Fade-Dauer",
+      label: "Fade duration",
       min: 100, max: 5000, step: 50,
       format: (v) => `${(Math.round(v) / 1000).toFixed(2)} s`,
     });
@@ -434,8 +417,8 @@
     };
     rows.push(makeToggleRow(io, {
       key: "fadeEnabled",
-      label: "Ein-/Ausblenden",
-      sub: "Sanftes Ein- und Ausblenden beim Starten und Stoppen statt eines abrupten Schnitts.",
+      label: "Fade in / out",
+      sub: "Smoothly fade in and out when starting and stopping instead of an abrupt cut.",
     }, { onChange: (next) => applyFadeGate(next) }));
     rows.push(durationRow);
     applyFadeGate(io.get("fadeEnabled") === true);

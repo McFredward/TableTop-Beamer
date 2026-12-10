@@ -277,7 +277,7 @@ Full walkthrough, manual setup, and troubleshooting: [**docs/INSTALL.md**](docs/
 - **Adaptive video quality** — when multiple play-then-freeze MP4 rooms are
   active simultaneously, the runtime automatically downswitches to 480p proxy
   variants under frame-drop pressure. The toggle is in Settings → System
-  ("Adaptive Video-Qualität (auto 480p bei Framedrops)") and is on by default. You can disable it if you
+  ("Adaptive video quality (auto 480p on frame drops)") and is on by default. You can disable it if you
   prefer consistent full resolution regardless of load.
 - **Dashboard preview budget** — in **Settings → System → Dashboard preview**,
   cap the operator dashboard preview frame rate and resolution to reduce CPU/GPU

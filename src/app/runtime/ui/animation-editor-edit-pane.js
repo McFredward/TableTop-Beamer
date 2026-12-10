@@ -46,6 +46,188 @@
   let buildSoundPickerRow = null;
 
   let currentPaneKey = null;
+  let cachedCameraModels = null;
+  let cameraModelsRequest = null;
+
+  async function loadCameraModels({ force = false } = {}) {
+    if (!force && Array.isArray(cachedCameraModels)) return cachedCameraModels;
+    if (!force && cameraModelsRequest) return cameraModelsRequest;
+    cameraModelsRequest = fetch("/api/camera/models", { cache: "no-store", signal: AbortSignal.timeout(2500) })
+      .then(response => (response.ok ? response.json() : null))
+      .then(payload => {
+        if (Array.isArray(payload?.models)) cachedCameraModels = payload.models;
+        return cachedCameraModels ?? [];
+      })
+      .catch(() => cachedCameraModels ?? [])
+      .finally(() => { cameraModelsRequest = null; });
+    return cameraModelsRequest;
+  }
+
+  function cameraEventTitleFor(scope, def) {
+    const hasSirens = scope === "inside" && def.assetType === "coded" && def.assetRef === "warning-beacons";
+    const hasGroupedLights = scope === "inside" && def.assetType === "coded" && ["intruder-alert", "hull-flicker"].includes(def.assetRef);
+    const hasOutage = scope === "inside" && def.assetType === "coded" && def.assetRef === "power-outage";
+    return hasSirens ? "Sirens and event" : hasGroupedLights || hasOutage ? "Lighting and event" : "Camera event";
+  }
+
+  function summarizeCameraEvent(rule) {
+    if (!rule || !Array.isArray(rule.conditions) || !rule.conditions.length) return "";
+    const parts = [];
+    for (const cond of rule.conditions) {
+      if (cond.kind === "track") {
+        const cmp = cond.comparison === "not-equal" ? "≠" : "=";
+        parts.push(`${cond.track} ${cmp} ${cond.value === null ? "inactive" : cond.value}`);
+      } else if (cond.kind === "replacement") {
+        if (cond.removedClass && cond.addedClass) parts.push(`${cond.removedClass} → ${cond.addedClass}`);
+      } else if (cond.kind === "track-meet") {
+        const targets = Array.isArray(cond.targetClasses) && cond.targetClasses.length ? cond.targetClasses.join(" / ") : "target";
+        parts.push(`${cond.className || "runner"} meets ${targets}`);
+      } else if (cond.className) {
+        const suffix = cond.kind === "count" && (cond.minCount ?? 1) > 1 ? ` (≥${cond.minCount})` : "";
+        parts.push(`${cond.className}${suffix}`);
+      }
+    }
+    return parts.length ? parts.join(", ") : (rule.mode || "configured");
+  }
+
+  function describeBuiltinTrackRule(scope, def, boardId) {
+    if (boardId !== "nemesis-board-a" && boardId !== "nemesis-board-b") return null;
+    if (scope === "room" && def.assetType === "coded" && def.assetRef === "special-scanning") {
+      return "Round track 8–1 (Cryochamber)";
+    }
+    if (scope === "inside" && def.assetType === "coded" && def.assetRef === "intruder-alert") {
+      return "Self-destruct track 3–1";
+    }
+    return null;
+  }
+
+  function buildMultiChecklist(parent, labelText, chosenIds, onChange, entries = [], { searchThreshold = 9 } = {}) {
+    const selected = new Set(Array.isArray(chosenIds) ? chosenIds : []);
+    const normalizedEntries = [];
+    const seenIds = new Set();
+    for (const entry of entries ?? []) {
+      const id = typeof entry === "string" ? entry : entry?.id;
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const name = typeof entry === "string" ? entry : (entry?.name || entry?.label || id);
+      normalizedEntries.push({ id, name });
+    }
+    for (const id of selected) {
+      if (id && !seenIds.has(id)) {
+        seenIds.add(id);
+        normalizedEntries.push({ id, name: `${id} (saved)` });
+      }
+    }
+
+    const box = document.createElement("div");
+    box.className = "anim-editor-checklist-field";
+
+    const head = document.createElement("div");
+    head.className = "anim-editor-checklist-head";
+    const caption = document.createElement("span");
+    caption.className = "anim-editor-checklist-label";
+    caption.textContent = labelText;
+    const meta = document.createElement("div");
+    meta.className = "anim-editor-checklist-meta";
+    const countBadge = document.createElement("span");
+    countBadge.className = "anim-editor-checklist-count";
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "anim-editor-checklist-clear";
+    clearBtn.textContent = "Clear";
+    meta.append(countBadge, clearBtn);
+    head.append(caption, meta);
+    box.append(head);
+
+    let filterInput = null;
+    if (normalizedEntries.length >= searchThreshold) {
+      filterInput = document.createElement("input");
+      filterInput.type = "search";
+      filterInput.className = "anim-editor-checklist-search";
+      filterInput.placeholder = `Filter ${normalizedEntries.length} items…`;
+      box.append(filterInput);
+    }
+
+    const list = document.createElement("div");
+    list.className = "anim-editor-checklist";
+    list.setAttribute("role", "group");
+    list.setAttribute("aria-label", labelText);
+
+    const rows = [];
+    const syncBadge = () => {
+      const n = selected.size;
+      countBadge.textContent = n === 0 ? "None" : `${n} selected`;
+      countBadge.classList.toggle("is-active", n > 0);
+      clearBtn.hidden = n === 0;
+    };
+    const emit = () => {
+      syncBadge();
+      onChange(normalizedEntries.filter(e => selected.has(e.id)).map(e => e.id));
+    };
+
+    if (normalizedEntries.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "anim-editor-checklist-empty";
+      empty.textContent = "No items available";
+      list.append(empty);
+    } else {
+      for (const entry of normalizedEntries) {
+        const row = document.createElement("label");
+        row.className = "anim-editor-checklist-item";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.value = entry.id;
+        cb.checked = selected.has(entry.id);
+        row.classList.toggle("is-checked", cb.checked);
+        const text = document.createElement("span");
+        text.textContent = entry.name;
+        cb.addEventListener("change", () => {
+          if (cb.checked) selected.add(entry.id);
+          else selected.delete(entry.id);
+          row.classList.toggle("is-checked", cb.checked);
+          emit();
+        });
+        row.append(cb, text);
+        list.append(row);
+        rows.push({ row, cb, haystack: `${entry.name} ${entry.id}`.toLowerCase() });
+      }
+    }
+
+    clearBtn.addEventListener("click", () => {
+      selected.clear();
+      for (const item of rows) {
+        item.cb.checked = false;
+        item.row.classList.remove("is-checked");
+      }
+      emit();
+    });
+
+    if (filterInput) {
+      filterInput.addEventListener("input", () => {
+        const q = filterInput.value.trim().toLowerCase();
+        for (const item of rows) {
+          item.row.hidden = Boolean(q && !item.haystack.includes(q));
+        }
+      });
+    }
+
+    syncBadge();
+    box.append(list);
+    parent.append(box);
+    return {
+      element: box,
+      getValues: () => normalizedEntries.filter(e => selected.has(e.id)).map(e => e.id),
+      setValues: nextIds => {
+        selected.clear();
+        for (const id of nextIds ?? []) selected.add(id);
+        for (const item of rows) {
+          item.cb.checked = selected.has(item.cb.value);
+          item.row.classList.toggle("is-checked", item.cb.checked);
+        }
+        syncBadge();
+      },
+    };
+  }
 
   function init(deps) {
     ctx = deps;
@@ -122,8 +304,19 @@
     const colorCard = buildColorCard(sel.scope, def, boardId);
     if (colorCard) pane.append(colorCard);
     pane.append(buildDefaultsCard(sel.scope, def, boardId));
-    pane.append(buildCameraTriggerCard(sel.scope, def, boardId));
-    pane.append(buildCameraEventCard(sel.scope, def, boardId));
+    const cameraBridge = {
+      triggerCard: null,
+      eventCard: null,
+      sync() {
+        const latest = findDefinition(sel.scope, def.id, boardId) ?? def;
+        this.triggerCard?._syncCameraState?.(latest);
+        this.eventCard?._syncCameraState?.(latest);
+      },
+    };
+    cameraBridge.triggerCard = buildCameraTriggerCard(sel.scope, def, boardId, cameraBridge);
+    cameraBridge.eventCard = buildCameraEventCard(sel.scope, def, boardId, cameraBridge);
+    pane.append(cameraBridge.triggerCard, cameraBridge.eventCard);
+    cameraBridge.sync();
     // Phase 50 (2026-05-22): collapsible Transform card per animation
     // (rotation / stretch / scale / offset). Mirrors the live-editor's
     // transform sliders, but persists to the definition directly so
@@ -184,21 +377,32 @@
     pane.append(soundCard);
   }
 
-  function buildCameraTriggerCard(scope, def, boardId) {
+  function buildCameraTriggerCard(scope, def, boardId, bridge = null) {
     const card = document.createElement("details");
     card.className = "anim-editor-card anim-editor-card-collapsible";
     const summary = document.createElement("summary");
     summary.className = "anim-editor-card-summary";
-    summary.textContent = "Camera trigger";
+    const summaryTitle = document.createElement("span");
+    summaryTitle.textContent = "Camera trigger";
+    const summaryPill = document.createElement("span");
+    summaryPill.className = "anim-editor-card-pill is-off";
+    summary.append(summaryTitle, summaryPill);
     card.append(summary);
+
+    const notice = document.createElement("div");
+    notice.className = "anim-editor-trigger-notice";
+    notice.hidden = true;
+    card.append(notice);
+
     const binding = def.cameraTrigger;
 
-    function field(label, control) {
+    function field(label, control, { inlineCheckbox = false } = {}) {
       const row = document.createElement("label");
-      row.className = "anim-editor-field-label";
+      row.className = inlineCheckbox ? "anim-editor-field-label anim-editor-field-label-checkbox" : "anim-editor-field-label";
       const caption = document.createElement("span");
       caption.textContent = label;
-      row.append(caption, control);
+      if (inlineCheckbox) row.append(control, caption);
+      else row.append(caption, control);
       card.append(row);
       return control;
     }
@@ -229,20 +433,13 @@
       const input = document.createElement("input");
       input.type = "checkbox";
       input.checked = binding?.dockChangeOnly === true;
-      return field("Only when dock changes", input);
+      return field("Only when dock changes", input, { inlineCheckbox: true });
     })() : null;
     const boardRooms = scope === "room" ? (ctx.getBoard(boardId)?.rooms ?? []) : [];
-    const targetRooms = scope === "room" ? (() => {
-      const select = document.createElement("select");
-      select.multiple = true;
-      select.size = 5;
-      select.className = "anim-editor-room-choices";
-      const chosen = Array.isArray(binding?.roomIds) ? binding.roomIds : [];
-      for (const room of boardRooms) {
-        select.add(new Option(room.name || room.id, room.id, false, chosen.includes(room.id)));
-      }
-      return field("Target rooms (optional)", select);
-    })() : null;
+    const targetRooms = scope === "room"
+      ? buildMultiChecklist(card, "Target rooms (optional)", Array.isArray(binding?.roomIds) ? binding.roomIds : [],
+        () => save(), boardRooms)
+      : null;
     const slotClusterInput = scope === "room" ? (() => {
       const input = document.createElement("input");
       input.type = "text";
@@ -306,9 +503,61 @@
       updateClasses(selectedClass, selectedClear);
     }
 
+    function updateCameraStatus(latestDef) {
+      const activeTrigger = latestDef?.cameraTrigger ?? null;
+      const activeEvent = latestDef?.cameraEvent?.conditions?.length ? latestDef.cameraEvent : null;
+      const eventTitle = cameraEventTitleFor(scope, latestDef ?? def);
+      const builtinTrack = !activeTrigger && !activeEvent ? describeBuiltinTrackRule(scope, latestDef ?? def, boardId) : null;
+
+      // Keep form controls in sync if Camera event replaced Camera trigger.
+      if (!activeTrigger && model.value) {
+        model.value = "";
+        updateClasses("", "");
+      }
+
+      notice.replaceChildren();
+      if (activeTrigger) {
+        notice.hidden = true;
+        const modelLabel = activeTrigger.kind === "projection-object-move"
+          ? "Object moved"
+          : `${available.get(activeTrigger.modelId)?.name || activeTrigger.modelId} · ${activeTrigger.className}`;
+        summaryPill.textContent = `Active · ${modelLabel}`;
+        summaryPill.className = "anim-editor-card-pill is-active";
+      } else if (activeEvent) {
+        const desc = summarizeCameraEvent(activeEvent);
+        summaryPill.textContent = `Via ${eventTitle}`;
+        summaryPill.className = "anim-editor-card-pill is-delegated";
+        const text = document.createElement("p");
+        text.textContent = `This animation is currently triggered by "${eventTitle}" below (${desc}). Choosing a simple Camera trigger here replaces that event rule.`;
+        const jumpBtn = document.createElement("button");
+        jumpBtn.type = "button";
+        jumpBtn.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
+        jumpBtn.textContent = `Open ${eventTitle} ↓`;
+        jumpBtn.addEventListener("click", () => {
+          const target = bridge?.eventCard;
+          if (!target) return;
+          target.open = true;
+          target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+        notice.append(text, jumpBtn);
+        notice.hidden = false;
+      } else if (builtinTrack) {
+        summaryPill.textContent = "Built-in track rule";
+        summaryPill.className = "anim-editor-card-pill is-delegated";
+        const text = document.createElement("p");
+        text.textContent = `Triggered automatically by Classic Nemesis built-in rule: ${builtinTrack}. Choosing a Camera trigger or Camera event overrides it.`;
+        notice.append(text);
+        notice.hidden = false;
+      } else {
+        summaryPill.textContent = "Off";
+        summaryPill.className = "anim-editor-card-pill is-off";
+        notice.hidden = true;
+      }
+    }
+
     function save() {
       const modelId = model.value;
-      const selectedRoomIds = targetRooms ? Array.from(targetRooms.selectedOptions, option => option.value) : [];
+      const selectedRoomIds = targetRooms ? targetRooms.getValues() : [];
       if (modelId === OBJECT_MOVE_TRIGGER) {
         if (minMoveDist && !minMoveDist.reportValidity()) return;
         const distPct = minMoveDist && Number.isFinite(minMoveDist.valueAsNumber) ? minMoveDist.valueAsNumber : 8;
@@ -321,6 +570,7 @@
             ...(dockChangeOnly?.checked && { dockChangeOnly: true }),
           },
         });
+        bridge?.sync?.();
         return;
       }
       const className = kind.value;
@@ -340,27 +590,36 @@
         ...(hasSlots && { slotClusters: parsedSlots }),
         ...(selectedRoomIds.length && { roomIds: selectedRoomIds }),
       } : null });
+      bridge?.sync?.();
     }
 
-    showModels([], isObjectMove ? OBJECT_MOVE_TRIGGER : (binding?.modelId ?? ""), binding?.className ?? "", binding?.clearClassName ?? "");
+    showModels(cachedCameraModels ?? [], isObjectMove ? OBJECT_MOVE_TRIGGER : (binding?.modelId ?? ""), binding?.className ?? "", binding?.clearClassName ?? "");
+    void loadCameraModels().then(models => {
+      if (!card.isConnected || !models.length) return;
+      showModels(models, model.value, kind.value, clearKind.value);
+      updateCameraStatus(findDefinition(scope, def.id, boardId) ?? def);
+    });
     model.addEventListener("change", () => {
-      updateClasses();
+      const classes = available.get(model.value)?.classes ?? [];
+      const keepClass = classes.includes(kind.value) ? kind.value : "";
+      const keepClear = classes.includes(clearKind.value) ? clearKind.value : "";
+      updateClasses(keepClass, keepClear);
       save();
     });
-    for (const input of [kind, clearKind, confidence, opacity, minMoveDist, dockChangeOnly, targetRooms, slotClusterInput, soundRule].filter(Boolean)) input.addEventListener("change", save);
+    for (const input of [kind, clearKind, confidence, opacity, minMoveDist, dockChangeOnly, slotClusterInput, soundRule].filter(Boolean)) input.addEventListener("change", save);
     card.addEventListener("toggle", async () => {
       if (!card.open) return;
-      try {
-        const response = await fetch("/api/camera/models", { cache: "no-store", signal: AbortSignal.timeout(2000) });
-        if (!response.ok) return;
-        const { models } = await response.json();
-        if (card.isConnected) showModels(models, model.value, kind.value, clearKind.value);
-      } catch { /* Keep the saved selection if the catalog is temporarily unavailable. */ }
+      const models = await loadCameraModels({ force: true });
+      if (card.isConnected && models.length) {
+        showModels(models, model.value, kind.value, clearKind.value);
+        updateCameraStatus(findDefinition(scope, def.id, boardId) ?? def);
+      }
     });
+    card._syncCameraState = updateCameraStatus;
     return card;
   }
 
-  function buildCameraEventCard(scope, def, boardId) {
+  function buildCameraEventCard(scope, def, boardId, bridge = null) {
     const card = document.createElement("details");
     card.className = "anim-editor-card anim-editor-card-collapsible";
     const summary = document.createElement("summary");
@@ -368,12 +627,23 @@
     const hasSirens = scope === "inside" && def.assetType === "coded" && def.assetRef === "warning-beacons";
     const hasGroupedLights = scope === "inside" && def.assetType === "coded" && ["intruder-alert", "hull-flicker"].includes(def.assetRef);
     const hasOutage = scope === "inside" && def.assetType === "coded" && def.assetRef === "power-outage";
-    summary.textContent = hasSirens ? "Sirens and event" : hasGroupedLights || hasOutage ? "Lighting and event" : "Camera event";
+    const cardTitleText = cameraEventTitleFor(scope, def);
+    const summaryTitle = document.createElement("span");
+    summaryTitle.textContent = cardTitleText;
+    const summaryPill = document.createElement("span");
+    summaryPill.className = "anim-editor-card-pill is-off";
+    summary.append(summaryTitle, summaryPill);
     card.append(summary);
+
+    const triggerHint = document.createElement("div");
+    triggerHint.className = "anim-editor-trigger-notice";
+    triggerHint.hidden = true;
+    card.append(triggerHint);
+
     const rules = document.createElement("div");
     const rooms = ctx.getBoard(boardId)?.rooms ?? [];
     let rule = def.cameraEvent ? structuredClone(def.cameraEvent) : null;
-    let models = [];
+    let models = cachedCameraModels ?? [];
     let sounds = [];
     let gifs = [];
     const sequence = { ...def.sequence };
@@ -406,20 +676,13 @@
     }
 
     function roomChoices(parent, label, chosen, change, entries = rooms) {
-      const select = document.createElement("select");
-      select.multiple = true;
-      select.size = 5;
-      select.className = "anim-editor-room-choices";
-      for (const { id, name } of entries) {
-        select.add(new Option(name, id, false, chosen.includes(id)));
-      }
-      select.addEventListener("change", () => change(Array.from(select.selectedOptions, option => option.value)));
-      return field(parent, label, select);
+      return buildMultiChecklist(parent, label, chosen, change, entries);
     }
 
     function save() {
       patchAnimation(scope, boardId, def.id, { cameraEvent: rule ? structuredClone(rule) : null,
         ...(rule && { cameraTrigger: null }) });
+      bridge?.sync?.();
     }
 
     const modes = [["", "Off"], ["once", "Once per game"], ["entry", "Each time the conditions match"],
@@ -427,9 +690,9 @@
       ["track-hold", "While the track conditions match"], ["hold", "While the object counts match"]];
     if (scope === "room") modes.push(["while", "While an object is in the room"]);
     const conditionFor = mode => mode === "while" || mode === "hold" || mode === "entry"
-      ? { kind: mode === "while" ? "presence" : "count", modelId: "", className: "", minConfidence: .8, ...(mode !== "while" && { minCount: 1 }) }
+      ? { kind: mode === "while" ? "presence" : "count", modelId: models.length === 1 ? models[0].id : "", className: "", minConfidence: .8, ...(mode !== "while" && { minCount: 1 }) }
       : { kind: "track", track: "round", value: 0 };
-    choose(card, "Trigger", modes, rule?.mode, mode => {
+    const modeSelect = choose(card, "Trigger", modes, rule?.mode, mode => {
       const durationMs = mode === "once" || mode === "entry" || mode === "track-entry" ? 6000 : null;
       rule = mode ? { mode, conditions: [conditionFor(mode)], logic: "all", roomIds: [], durationMs,
         frames: 4, stableMs: 1400, windowMs: 7000 } : null;
@@ -445,6 +708,42 @@
       def.replacesAnimationId, replacesAnimationId => patchAnimation(scope, boardId, def.id, { replacesAnimationId }));
     }
     card.append(rules);
+
+    function updateEventStatus(latestDef) {
+      const activeEvent = latestDef?.cameraEvent?.conditions?.length ? latestDef.cameraEvent : null;
+      const activeTrigger = latestDef?.cameraTrigger ?? null;
+      if (!activeEvent && rule) {
+        rule = null;
+        modeSelect.value = "";
+        drawRules();
+      }
+      triggerHint.replaceChildren();
+      if (activeEvent) {
+        triggerHint.hidden = true;
+        const summaryText = summarizeCameraEvent(activeEvent);
+        if (activeEvent.enabled === false) {
+          summaryPill.textContent = `Paused · ${summaryText}`;
+          summaryPill.className = "anim-editor-card-pill is-delegated";
+        } else {
+          summaryPill.textContent = `Active · ${summaryText}`;
+          summaryPill.className = "anim-editor-card-pill is-active";
+        }
+      } else if (activeTrigger) {
+        const triggerDesc = activeTrigger.kind === "projection-object-move"
+          ? "Movable object moved"
+          : `${activeTrigger.modelId} · ${activeTrigger.className}`;
+        summaryPill.textContent = "Via Camera trigger";
+        summaryPill.className = "anim-editor-card-pill is-delegated";
+        const p = document.createElement("p");
+        p.textContent = `Currently using simple Camera trigger above (${triggerDesc}). Choosing an event Trigger below replaces it.`;
+        triggerHint.append(p);
+        triggerHint.hidden = false;
+      } else {
+        summaryPill.textContent = "Off";
+        summaryPill.className = "anim-editor-card-pill is-off";
+        triggerHint.hidden = true;
+      }
+    }
 
     function drawRules() {
       rules.replaceChildren();
@@ -521,6 +820,7 @@
           color.type = "color";
           const resetColor = document.createElement("button");
           resetColor.type = "button";
+          resetColor.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
           resetColor.textContent = "Use common color";
           let selectedRoomId;
           const updateColor = value => {
@@ -725,6 +1025,7 @@
               roomChoices(details, "Rooms and corridors", entry.roomIds ?? [], roomIds => edit({ roomIds }));
               const remove = document.createElement("button");
               remove.type = "button";
+              remove.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
               remove.textContent = "Remove flash area";
               remove.addEventListener("click", () => {
                 update("flashGroups", sequence.flashGroups.filter((_, pos) => pos !== index));
@@ -735,6 +1036,7 @@
             });
             const add = document.createElement("button");
             add.type = "button";
+            add.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
             add.textContent = "Add flash area";
             add.addEventListener("click", () => {
               update("flashGroups", [...(sequence.flashGroups ?? []), { name: `Area ${groups.length + 1}`, roomIds: [] }]);
@@ -942,17 +1244,9 @@
             classField("Runner class", "className");
             const currentTargets = Array.isArray(condition.targetClasses) ? condition.targetClasses : [];
             const targetChoices = [...new Set([...classes, ...currentTargets])];
-            const select = document.createElement("select");
-            select.multiple = true;
-            select.size = 4;
-            select.className = "anim-editor-room-choices";
-            for (const name of targetChoices) {
-              select.add(new Option(name, name, false, currentTargets.includes(name)));
-            }
-            select.addEventListener("change", () => update({
-              targetClasses: Array.from(select.selectedOptions, option => option.value),
-            }));
-            field(wrapper, "Target classes", select);
+            buildMultiChecklist(wrapper, "Target classes", currentTargets,
+              targetClasses => update({ targetClasses }),
+              targetChoices.map(name => ({ id: name, name })));
           } else {
             classField("Detected class", "className");
           }
@@ -994,6 +1288,7 @@
         if (rule.conditions.length > 1) {
           const remove = document.createElement("button");
           remove.type = "button";
+          remove.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
           remove.textContent = "Remove condition";
           remove.addEventListener("click", () => {
             rule.conditions.splice(index, 1);
@@ -1006,6 +1301,7 @@
       if (rule.conditions.length < 8) {
         const add = document.createElement("button");
         add.type = "button";
+        add.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
         add.textContent = "Add condition";
         add.addEventListener("click", () => {
           rule.conditions.push(conditionFor(rule.mode));
@@ -1016,21 +1312,27 @@
       }
     }
 
+    void loadCameraModels().then(loaded => {
+      if (!card.isConnected || !loaded.length) return;
+      models = loaded;
+      drawRules();
+    });
     card.addEventListener("toggle", async () => {
       if (!card.open) return;
       try {
         const assets = window.TT_BEAMER_RUNTIME_ANIMATION_EDITOR_EDIT_PANE_ASSET_PICKER;
-        const [response, paths, firePaths] = await Promise.all([
-          fetch("/api/camera/models", { cache: "no-store", signal: AbortSignal.timeout(2000) }),
+        const [loadedModels, paths, firePaths] = await Promise.all([
+          loadCameraModels({ force: true }),
           assets.fetchSoundResources(["mp3", "wav", "ogg", "m4a"]),
           assets.fetchAnimationResources("gif"),
         ]);
-        if (response.ok) models = (await response.json()).models;
+        if (loadedModels.length) models = loadedModels;
         sounds = paths;
         gifs = firePaths;
         if (card.isConnected) drawRules();
       } catch { /* Saved conditions remain editable while the catalog is unavailable. */ }
     });
+    card._syncCameraState = updateEventStatus;
     drawRules();
     return card;
   }
