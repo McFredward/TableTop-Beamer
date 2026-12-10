@@ -444,3 +444,133 @@ test("Xeno AI thought logs route is loopback-only and calibration-surface route 
   assert.equal(replies.at(-1).code, 200);
   assert.equal(replies.at(-1).body.surface.length, 1);
 });
+
+test("TriggerPadDetector holds occupied state when hand covers marker and scanDetector ignores non-red shadows", () => {
+  const side = 48;
+  const makeRgb = (r, g, b) => {
+    const arr = new Uint8Array(side * side * 3);
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i] = r; arr[i + 1] = g; arr[i + 2] = b;
+    }
+    return arr;
+  };
+  const pasteSquare = (base, x0, y0, size, r, g, b) => {
+    const copy = Uint8Array.from(base);
+    for (let y = y0; y < y0 + size; y++) {
+      for (let x = x0; x < x0 + size; x++) {
+        const p = (y * side + x) * 3;
+        copy[p] = r; copy[p + 1] = g; copy[p + 2] = b;
+      }
+    }
+    return copy;
+  };
+
+  const emptyWhite = makeRgb(242, 246, 250);
+  const redCube = pasteSquare(emptyWhite, 20, 20, 8, 210, 28, 34);
+  const handSkinCoveringPad = makeRgb(198, 152, 128); // stationary hand covering entire pad!
+  const darkSleeveCoveringPad = makeRgb(48, 52, 58);  // stationary dark sleeve covering pad!
+  const cardCorner = pasteSquare(emptyWhite, 14, 14, 14, 52, 62, 74); // grey/dark card edge, NOT red!
+
+  // 1. Main Turn Pad: covering placed red cube with hand for 3000ms MUST hold occupied (never false-clear or re-trigger!)
+  const det = createTriggerPadDetector({ threshold: 0.24, occupyStableMs: 700, clearStableMs: 600 });
+  det.observe(emptyWhite, 0);
+  det.observe(redCube, 500);
+  assert.equal(det.observe(redCube, 1400).state, "occupied");
+
+  // Stationary hand covers red cube for 3000ms (5x clearStableMs!)
+  for (const t of [2000, 2800, 3600, 5000]) {
+    const h = det.observe(handSkinCoveringPad, t);
+    assert.equal(h.state, "occupied", `Hand occlusion at t=${t} must NOT clear occupied pad`);
+    assert.equal(h.changed, false);
+    assert.equal(h.occluded, true);
+  }
+  // Dark sleeve covers pad too -> still holds occupied!
+  assert.equal(det.observe(darkSleeveCoveringPad, 6200).state, "occupied");
+  assert.equal(det.observe(darkSleeveCoveringPad, 7200).state, "occupied");
+
+  // Hand moves away revealing the SAME red cube -> MUST NOT emit changed=true (no new turn triggered!)
+  const back1 = det.observe(redCube, 7600);
+  const back2 = det.observe(redCube, 8800);
+  assert.equal(back1.state, "occupied");
+  assert.equal(back1.changed, false);
+  assert.equal(back2.state, "occupied");
+  assert.equal(back2.changed, false);
+
+  // Removing the red cube cleanly back to empty table DOES clear!
+  det.observe(emptyWhite, 9200);
+  assert.equal(det.observe(emptyWhite, 9600).pending, "empty");
+  const clr = det.observe(emptyWhite, 10400);
+  assert.equal(clr.changed, true);
+  assert.equal(clr.state, "empty");
+
+  // Stationary hand resting on an EMPTY pad must NEVER false-trigger occupied!
+  for (const t of [11000, 12000, 13500]) {
+    const r = det.observe(handSkinCoveringPad, t);
+    assert.equal(r.state, "empty");
+    assert.equal(r.changed, false);
+  }
+
+  // 2. Slide-to-Scan Pad (requireRedMarker=true): dark card corner / hand shadow NEVER triggers scan, red cube DOES!
+  const scanDet = createTriggerPadDetector({ threshold: 0.24, occupyStableMs: 700, clearStableMs: 600, requireRedMarker: true });
+  scanDet.observe(emptyWhite, 0);
+  assert.equal(scanDet.observe(cardCorner, 500).state, "empty");
+  assert.equal(scanDet.observe(cardCorner, 1800).state, "empty");
+  assert.equal(scanDet.observe(handSkinCoveringPad, 2500).state, "empty");
+  assert.equal(scanDet.observe(handSkinCoveringPad, 4000).state, "empty");
+  scanDet.observe(redCube, 4500);
+  const scanOcc = scanDet.observe(redCube, 5600);
+  assert.equal(scanOcc.changed, true);
+  assert.equal(scanOcc.state, "occupied");
+});
+
+test("Xeno AI routes require a connected camera to enable the AI option or activate Xeno Player", async () => {
+  const replies = [];
+  let camConnected = false;
+  let visible = false;
+  let enabled = false;
+  let nextBody = {};
+  const handler = createXenoAiRouteHandler({
+    engine: {
+      getPublicSnapshot: () => ({ supported: true, enabled, showInDashboard: visible, cameraConnected: camConnected }),
+      setShowInDashboard: async (v) => { visible = v; return { supported: true, enabled, showInDashboard: visible, cameraConnected: camConnected }; },
+      setEnabled: async (_b, v) => { enabled = v; return { supported: true, enabled, showInDashboard: visible, cameraConnected: camConnected }; },
+    },
+    providers: { getAccessReadiness: async () => ({ ready: true }) },
+    credentialsStore: { getActiveProvider: () => "openai-api", getModel: () => "gpt-5.4" },
+    getActiveBoardId: () => "nemesis-lockdown-b",
+    isCameraConnected: () => camConnected,
+    updateBoardXenoConfig: async () => {},
+    parseJsonBody: async () => nextBody,
+    sendJson: (_res, code, body) => replies.push({ code, body }),
+  });
+
+  const post = { method: "POST", headers: { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173" }, socket: { remoteAddress: "127.0.0.1" } };
+
+  // Without camera: enabling visibility OR enabling Xeno returns 412 needsCamera=true!
+  nextBody = { showInDashboard: true };
+  await handler(post, {}, "/api/xeno-ai/ui-visibility", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 412);
+  assert.equal(replies.at(-1).body.needsCamera, true);
+
+  nextBody = { enabled: true };
+  await handler(post, {}, "/api/xeno-ai/enable", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 412);
+  assert.equal(replies.at(-1).body.needsCamera, true);
+
+  // Turning OFF still works without camera
+  nextBody = { showInDashboard: false };
+  await handler(post, {}, "/api/xeno-ai/ui-visibility", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+
+  // Once camera connects: both succeed with 200!
+  camConnected = true;
+  nextBody = { showInDashboard: true };
+  await handler(post, {}, "/api/xeno-ai/ui-visibility", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.showInDashboard, true);
+
+  nextBody = { enabled: true };
+  await handler(post, {}, "/api/xeno-ai/enable", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.enabled, true);
+});

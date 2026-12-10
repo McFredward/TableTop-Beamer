@@ -319,3 +319,132 @@ test("Xeno AI engine starts disabled by default on restart, lists/resumes saved 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("Empty card scan stays in card_scan without repeating speech, ignores Turn-Pad bounce, and Undo/Redo stack restores steps", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "xeno-scan-undo-"));
+  try {
+    const stateFilePath = path.join(dir, "runtime-xeno-ai.json");
+    let scanAttempt = 0;
+    const providers = {
+      async invokeStructured({ userPrompt, schema }) {
+        if (schema?.properties?.chosenSlotIndex) {
+          scanAttempt++;
+          if (scanAttempt === 1) {
+            // Simulates premature scan while table is still empty (chosenSlotIndex = -1, identifiedSlots = [])
+            return {
+              sessionId: "sess-scan",
+              providerId: "antigravity-cli",
+              model: "gemini-3-pro",
+              decision: {
+                identifiedSlots: [],
+                chosenSlotIndex: -1,
+                chosenCardId: "",
+                reasoningPublic: "No cards visible in the scanner slots yet. Place all 3 cards and scan again.",
+              },
+            };
+          }
+          return {
+            sessionId: "sess-scan",
+            providerId: "antigravity-cli",
+            model: "gemini-3-pro",
+            decision: {
+              identifiedSlots: [{ slotIndex: 0, cardId: "attack-09", confidence: 0.95 }],
+              chosenSlotIndex: 0,
+              chosenCardId: "attack-09",
+              reasoningPublic: "Bite deals a Serious Wound.",
+            },
+          };
+        }
+        // Pick an attack card with draw >= 2 so engine enters card_scan!
+        const m = /-\s+(action-0[1-4]):/.exec(userPrompt);
+        const cardId = m ? m[1] : /-\s+(action-\d+):/.exec(userPrompt)[1];
+        return {
+          sessionId: "sess-scan",
+          providerId: "antigravity-cli",
+          model: "gemini-3-pro",
+          decision: {
+            action: "play",
+            cardId,
+            mode: "attack",
+            keepCardId: null,
+            move: null,
+            attack: { intruderType: "Adult", room: "016", targetCharacter: "Red" },
+            effect: null,
+            publicDirective: "Adult attacks in Room 016! Draw cards to scan.",
+            thoughtProcess: "Testing card scan retry.",
+          },
+        };
+      },
+    };
+
+    const engine = createXenoAiEngine({
+      stateFilePath,
+      providers,
+      getActiveBoardId: () => "nemesis-lockdown-b",
+      getBoardConfig: () => ({ supported: true, enabled: true, cardChoiceMode: "camera-scan" }),
+      getLatestCameraJpeg: () => null,
+      getLatestBoardObjects: () => null,
+      random: () => 0.0, // guarantees action-01 (Attack draw 3) is in initial hand!
+    });
+
+    await engine.setEnabled("nemesis-lockdown-b", true, { startNew: true });
+    const t1 = await engine.triggerTurn({ boardId: "nemesis-lockdown-b" });
+    assert.equal(t1.snapshot.match.phase, "card_scan");
+    assert.equal(t1.snapshot.match.canUndo, true);
+    assert.equal(t1.snapshot.match.canRedo, false);
+
+    // 1. Hand bounce on Turn Pad during card_scan MUST be a noop (never triggers scan!)
+    const bounce = await engine.handleTriggerPadObservation({
+      boardId: "nemesis-lockdown-b",
+      pad: "turn",
+      state: "occupied",
+      score: 0.8,
+    });
+    assert.equal(bounce.action, "noop");
+    assert.equal(bounce.snapshot.match.phase, "card_scan");
+    assert.equal(scanAttempt, 0);
+
+    // 2. Empty scan on Scan Pad MUST keep phase === "card_scan" with warning + stop_scan (never drops out to active_play!)
+    const emptyScan = await engine.handleTriggerPadObservation({
+      boardId: "nemesis-lockdown-b",
+      pad: "scan",
+      state: "occupied",
+      score: 0.85,
+    });
+    assert.equal(emptyScan.ok, false);
+    assert.equal(emptyScan.retryNeeded, true);
+    assert.equal(emptyScan.snapshot.match.phase, "card_scan");
+    assert.equal(emptyScan.snapshot.match.activePlay.cardScan.status, "awaiting_cards");
+    assert.match(emptyScan.snapshot.match.activePlay.cardScan.lastWarning, /No cards visible/i);
+    assert.equal(emptyScan.snapshot.match.audioCue.kind, "stop_scan");
+
+    // 3. Real scan with visible cards succeeds -> transitions to active_play
+    const goodScan = await engine.resolveCardScan({ boardId: "nemesis-lockdown-b" });
+    assert.equal(goodScan.ok, true);
+    assert.equal(goodScan.snapshot.match.phase, "active_play");
+    assert.equal(goodScan.snapshot.match.activePlay.cardScan.chosenCardId, "attack-09");
+
+    // 4. Direct Undo reverts back to card_scan, second Undo reverts back to Turn 0 standby, Redo walks forward cleanly!
+    const u1 = await engine.undoMatchStep({ boardId: "nemesis-lockdown-b" });
+    assert.equal(u1.ok, true);
+    assert.equal(u1.snapshot.match.phase, "card_scan");
+    assert.equal(u1.snapshot.match.canRedo, true);
+
+    const u2 = await engine.undoMatchStep({ boardId: "nemesis-lockdown-b" });
+    assert.equal(u2.ok, true);
+    assert.equal(u2.snapshot.match.phase, "standby");
+    assert.equal(u2.snapshot.match.turnNumber, 0);
+
+    const r1 = await engine.redoMatchStep({ boardId: "nemesis-lockdown-b" });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.snapshot.match.phase, "card_scan");
+    assert.equal(r1.snapshot.match.turnNumber, 1);
+
+    const r2 = await engine.redoMatchStep({ boardId: "nemesis-lockdown-b" });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.snapshot.match.phase, "active_play");
+    assert.equal(r2.snapshot.match.canRedo, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

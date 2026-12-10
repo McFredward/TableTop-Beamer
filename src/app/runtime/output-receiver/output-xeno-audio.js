@@ -3,6 +3,7 @@
 // `playProcessedXenoVoice` so AI Settings "Test Voice" can audition with the exact same chain).
 
 const XENO_SFX_ASSETS = Object.freeze({
+  boardScan: "/resources/sounds/xeno/xeno-board-scan.mp3",
   crawl: "/resources/sounds/ambience/nemesis-alien-vent-crawl.ogg",
   corridorShriek: "/resources/sounds/ambience/nemesis-alien-corridor-shriek.ogg",
   shaftShriek: "/resources/sounds/ambience/nemesis-alien-shaft-shriek.ogg",
@@ -231,6 +232,7 @@ export function createOutputXenoAudio({
   let lastTestCueId = null;
   let preloaded = false;
   let scannerNode = null;
+  let scannerSessionId = 0;
   let activeVoiceHandle = null;
   const activeSfxHandles = new Set();
   const activeTimers = new Set();
@@ -269,6 +271,7 @@ export function createOutputXenoAudio({
   }
 
   function stopScannerLoop() {
+    scannerSessionId += 1;
     if (!scannerNode) return;
     const node = scannerNode;
     scannerNode = null;
@@ -278,51 +281,24 @@ export function createOutputXenoAudio({
 
   async function startScannerLoop(volume = 0.9) {
     if (scannerNode) return;
+    const session = ++scannerSessionId;
     try {
       const ctx = getOutput();
-      await wakeOutput(ctx);
-      if (ctx.state === "closed" || scannerNode) return;
+      const [buffer] = await Promise.all([readSound(XENO_SFX_ASSETS.boardScan, ctx), wakeOutput(ctx)]);
+      if (ctx.state === "closed" || session !== scannerSessionId || scannerNode) return;
 
       const now = Math.max(ctx.currentTime + 0.02, getReadyAt?.() ?? 0);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.0001, now);
-      master.gain.linearRampToValueAtTime(0.18 * volume, now + 0.45);
+      master.gain.linearRampToValueAtTime(0.46 * volume, now + 0.35);
+
+      src.connect(master);
       master.connect(ctx.destination);
-
-      // Deep dark bio-scanner sub-drone + slow sweeping resonant filter
-      const subOsc = ctx.createOscillator();
-      subOsc.type = "sine";
-      subOsc.frequency.setValueAtTime(52, now);
-      const subGain = ctx.createGain();
-      subGain.gain.setValueAtTime(0.45, now);
-
-      const sweepOsc = ctx.createOscillator();
-      sweepOsc.type = "triangle";
-      sweepOsc.frequency.setValueAtTime(104, now);
-      const sweepFilter = ctx.createBiquadFilter();
-      sweepFilter.type = "bandpass";
-      sweepFilter.frequency.setValueAtTime(280, now);
-      sweepFilter.Q.setValueAtTime(3.2, now);
-      const sweepGain = ctx.createGain();
-      sweepGain.gain.setValueAtTime(0.28, now);
-
-      const lfo = ctx.createOscillator();
-      lfo.type = "sine";
-      lfo.frequency.setValueAtTime(0.46, now); // ~2.2s bio-scan sweep cycle
-      const lfoDepth = ctx.createGain();
-      lfoDepth.gain.setValueAtTime(160, now);
-      lfo.connect(lfoDepth);
-      lfoDepth.connect(sweepFilter.frequency);
-
-      subOsc.connect(subGain);
-      subGain.connect(master);
-      sweepOsc.connect(sweepFilter);
-      sweepFilter.connect(sweepGain);
-      sweepGain.connect(master);
-
-      subOsc.start(now);
-      sweepOsc.start(now);
-      lfo.start(now);
+      src.start(now);
 
       scannerNode = {
         stop() {
@@ -330,14 +306,11 @@ export function createOutputXenoAudio({
           try {
             master.gain.cancelScheduledValues(t);
             master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), t);
-            master.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
-            const endAt = t + 0.46;
-            subOsc.stop(endAt);
-            sweepOsc.stop(endAt);
-            lfo.stop(endAt);
-            setTimeout(() => { try { master.disconnect(); } catch {} }, 520);
+            master.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+            src.stop(t + 0.42);
+            setTimeout(() => { try { src.disconnect(); master.disconnect(); } catch {} }, 480);
           } catch {
-            try { master.disconnect(); } catch {}
+            try { src.disconnect(); master.disconnect(); } catch {}
           }
         },
       };

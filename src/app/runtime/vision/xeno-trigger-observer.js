@@ -21,6 +21,7 @@ export function createTriggerPadDetector({
   clearStableMs = 1000,
   baselineAlpha = 0.03,
   calibrationFrames = 1,
+  requireRedMarker = false,
 } = {}) {
   let baseline = null;
   let baselineAccum = null;
@@ -142,6 +143,7 @@ export function createTriggerPadDetector({
     const redMag = new Float32Array(nPixels);
     let rawSum = 0;
     let rawStrong = 0;
+    let rawStrong14 = 0;
     let compSum = 0;
     let fgCount = 0;
     const fgThreshold = Math.max(30 / 255, noiseFloor * 1.65);
@@ -160,6 +162,7 @@ export function createTriggerPadDetector({
       const dbRaw = Math.abs(cb - bb) / 255;
       const rawMax = Math.max(drRaw, dgRaw, dbRaw);
       rawSum += (drRaw + dgRaw + dbRaw) / 3;
+      if (rawMax > 0.14) rawStrong14++;
       if (rawMax > 0.24) rawStrong++;
 
       const dr = Math.abs((cr - br) - medR) / 255;
@@ -211,20 +214,36 @@ export function createTriggerPadDetector({
       blobScore = Math.min(1, areaFactor * 0.42 + Math.min(1, genBlob.contrast * 1.4) * 0.58);
     }
 
-    // Large dark/colored object covering >50% of pad interior (where median shifts onto the object itself)
+    // Large dark/colored object covering >45% of pad interior (e.g. a hand/arm/sleeve/card blocking the pad).
+    // Detect hand/sleeve occlusion separately from small tokens so covering a placed red cube NEVER clears it
+    // and hovering a hand over an empty pad NEVER false-triggers a turn or card scan!
     const rawMean = rawSum / innerPixels;
-    const rawCoverage = rawStrong / innerPixels;
-    const rawLargeObjectScore = rawMean > 0.30 && rawCoverage > 0.48
-      ? Math.min(1, rawMean * 0.6 + rawCoverage * 0.4)
-      : 0;
+    const rawCoverage14 = rawStrong14 / innerPixels;
+    const rawCoverage24 = rawStrong / innerPixels;
+    const chromaShift = Math.max(
+      Math.abs(medR - medG),
+      Math.abs(medR - medB),
+      Math.abs(medG - medB),
+    );
+    const largeHandOcclusion = (
+      (chromaShift >= 16 && rawCoverage14 > 0.35)
+      || (rawMean > 0.19 && rawCoverage14 > 0.45)
+      || (rawMean > 0.28 && rawCoverage24 > 0.42)
+      || (genBlob.size >= innerPixels * 0.48 && redBlob.size < minRedPixels)
+    );
+    const effectiveScore = requireRedMarker
+      ? redScore
+      : (largeHandOcclusion && redBlob.size < minRedPixels ? 0 : Math.max(redScore, blobScore));
 
     return {
-      score: Math.max(redScore, blobScore, rawLargeObjectScore),
+      score: effectiveScore,
+      redScore,
       blobPixels: Math.max(redBlob.size, genBlob.size),
       redPixels: redBlob.size,
       blobContrast: Math.max(redBlob.contrast, genBlob.contrast),
       compMean: compSum / innerPixels,
       fgCount,
+      occluded: largeHandOcclusion && redBlob.size < minRedPixels,
     };
   }
 
@@ -339,18 +358,26 @@ export function createTriggerPadDetector({
       const side = rgbSideLength(patch.length);
       const analysis = side
         ? analyzeRgbPatch(patch, baseline, side)
-        : { score: simplePatchDiff(patch, baseline), blobPixels: 0, redPixels: 0 };
+        : { score: simplePatchDiff(patch, baseline), redScore: 0, blobPixels: 0, redPixels: 0, occluded: false };
 
       // Moving hand crossing over the pad -> hold state steady until still!
       if (motion > motionCeiling) {
         candidateState = null;
         candidateSince = 0;
-        return { state: stableState, calibrating: false, changed: false, score: analysis.score, motion, moving: true, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
+        return { state: stableState, calibrating: false, changed: false, score: analysis.score, motion, moving: true, occluded: false, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
+      }
+
+      // Stationary hand/arm/sleeve/card covering the pad -> HOLD current state (never clear an occupied red cube,
+      // and never trigger an empty pad while a hand is resting over it)!
+      if (analysis.occluded && !onnxOccupied) {
+        candidateState = null;
+        candidateSince = 0;
+        return { state: stableState, calibrating: false, changed: false, score: analysis.score, motion, moving: false, occluded: true, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
       const score = onnxOccupied ? Math.max(analysis.score, threshold + 0.18) : analysis.score;
       const isOccupied = score >= threshold;
-      const isClear = score <= threshold * 0.65 && !onnxOccupied;
+      const isClear = score <= threshold * 0.65 && !onnxOccupied && analysis.redPixels < 4;
 
       // Slowly adapt baseline ONLY while confirmed empty AND no localized blob is present
       if (stableState === "empty" && isClear && analysis.blobPixels < 6 && analysis.redPixels < 4) {

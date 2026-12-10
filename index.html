@@ -329,12 +329,18 @@
 
             <div id="xeno-ai-card-scan-box" class="xeno-ai-card-scan-box" hidden>
               <div class="xeno-scan-head">Physical Card Scanner</div>
+              <div id="xeno-ai-scan-warning" class="xeno-scan-warning" hidden></div>
               <button type="button" class="rd-btn rd-btn-primary xeno-primary-cta" data-xeno-action="scan-cards">Scan Cards</button>
               <div class="xeno-manual-scan-picker"></div>
             </div>
 
             <div class="xeno-primary-action-row">
               <button id="xeno-ai-primary-btn" type="button" class="rd-btn rd-btn-primary xeno-primary-cta" data-xeno-action="trigger-turn">Trigger Xeno Turn</button>
+            </div>
+
+            <div class="xeno-ai-undo-row" role="group" aria-label="Turn history">
+              <button id="xeno-ai-undo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="undo-step" disabled title="Undo last Xeno step">↩ Undo</button>
+              <button id="xeno-ai-redo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="redo-step" disabled title="Redo undone Xeno step">↪ Redo</button>
             </div>
 
             <div class="xeno-ai-utility-grid">
@@ -349,10 +355,13 @@
               </summary>
               <div id="xeno-ai-chat-messages" class="xeno-chat-messages" aria-live="polite"></div>
               <form id="xeno-ai-chat-form" class="xeno-chat-form">
-                <input id="xeno-ai-chat-input" type="text" placeholder="Correct an alien, report a death, or ask…" autocomplete="off" />
-                <button id="xeno-ai-chat-send" type="submit" class="rd-btn rd-btn-primary xeno-chat-send">Send</button>
+                <textarea id="xeno-ai-chat-input" class="xeno-chat-textarea" rows="3"
+                  placeholder="Correct an alien, report a character death, or write a longer note with line breaks…"></textarea>
+                <div class="xeno-chat-composer-bar">
+                  <span class="xeno-chat-hint">Enter = new line · Ctrl+Enter to send</span>
+                  <button id="xeno-ai-chat-send" type="submit" class="rd-btn rd-btn-primary xeno-chat-send">Send</button>
+                </div>
               </form>
-              <button id="xeno-ai-undo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn xeno-undo-btn" data-xeno-action="undo-turn" hidden>↩ Undo &amp; Redo Last Turn</button>
             </details>
 
             <details id="xeno-ai-debug-details" class="xeno-ai-debug-details">

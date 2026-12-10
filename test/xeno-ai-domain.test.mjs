@@ -267,6 +267,8 @@ test("Lockdown Event deck includes all Core + Intruder cards with local assets a
 });
 
 test("Xeno HUD drag & 8-handle resize stay strictly within bounds and anchor opposite edges", () => {
+  // Default HUD sits cleanly to the LEFT beside the board (matching Windows layout)
+  assert.ok(DEFAULT_XENO_AI_HUD_LAYOUT.x < 0 && DEFAULT_XENO_AI_HUD_LAYOUT.x + DEFAULT_XENO_AI_HUD_LAYOUT.width < 0);
   const base = { ...DEFAULT_XENO_AI_HUD_LAYOUT, x: 0.2, y: 0.2, width: 0.3, height: 0.5, rotationDeg: 0 };
   assert.ok(XENO_AI_HUD_BOUNDS.minWidth >= 0.24);
   assert.ok(XENO_AI_HUD_BOUNDS.minHeight >= 0.42);

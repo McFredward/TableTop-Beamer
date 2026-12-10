@@ -150,6 +150,10 @@ const xenoAiEngine = createXenoAiEngine({
   getBoardConfig: (boardId) => readConfiguredBoard(boardId)?.xenoAi ?? null,
   getLatestCameraJpeg: () => cameraInput()?.latestFrame?.() ?? null,
   getLatestBoardObjects: () => cameraVision.objectsFor(undefined, "nemesis") ?? cameraVision.objectsFor(undefined),
+  isCameraConnected: () => {
+    const st = cameraInput()?.snapshot?.();
+    return Boolean(st?.status === "streaming" || st?.connected === true || Boolean(cameraInput()?.latestFrame?.()));
+  },
   publishUpdate(xenoAi) {
     for (const { role, socket } of liveClients.values()) {
       if (role === "control" || role === "final-output") {
@@ -166,6 +170,10 @@ const handleXenoAiRoute = createXenoAiRouteHandler({
   getSpeechLanguage: () => speechLanguage,
   getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
   getCalibrationSurface: (boardId) => projectionObjects.surfaceFor(boardId) ?? null,
+  isCameraConnected: () => {
+    const st = cameraInput()?.snapshot?.();
+    return Boolean(st?.status === "streaming" || st?.connected === true || Boolean(cameraInput()?.latestFrame?.()));
+  },
   updateBoardXenoConfig: async (boardId, normalized) => {
     await persistBoardProfileToBoardFile(boardId, { xenoAi: normalized });
   },

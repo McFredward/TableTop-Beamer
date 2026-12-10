@@ -14,6 +14,7 @@ export function createXenoAiRouteHandler({
   getSpeechLanguage = () => "de",
   getActiveBoardId,
   getCalibrationSurface = null,
+  isCameraConnected = null,
   updateBoardXenoConfig,
   parseJsonBody,
   sendJson,
@@ -123,6 +124,14 @@ export function createXenoAiRouteHandler({
           return true;
         }
         const wantEnable = Boolean(body?.enabled);
+        if (wantEnable && typeof isCameraConnected === "function" && !isCameraConnected()) {
+          sendJson(res, 412, {
+            ok: false,
+            needsCamera: true,
+            error: "A connected board camera is required to enable the AI Xeno Player.",
+          });
+          return true;
+        }
         if (wantEnable && providers.getAccessReadiness) {
           let readiness = await providers.getAccessReadiness({ force: false });
           if (!readiness?.ready) {
@@ -151,7 +160,16 @@ export function createXenoAiRouteHandler({
         if (!requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
         const boardId = body?.boardId || getActiveBoardId();
-        const snapshot = await engine.setShowInDashboard?.(Boolean(body?.showInDashboard), boardId)
+        const wantVisible = Boolean(body?.showInDashboard);
+        if (wantVisible && typeof isCameraConnected === "function" && !isCameraConnected()) {
+          sendJson(res, 412, {
+            ok: false,
+            needsCamera: true,
+            error: "Connect a board camera first to enable the AI Xeno Player option.",
+          });
+          return true;
+        }
+        const snapshot = await engine.setShowInDashboard?.(wantVisible, boardId)
           ?? engine.getPublicSnapshot(boardId);
         sendJson(res, 200, snapshot);
         return true;
@@ -387,6 +405,24 @@ export function createXenoAiRouteHandler({
         const boardId = body?.boardId || getActiveBoardId();
         const snapshot = engine.markChatRead?.(boardId) ?? engine.getPublicSnapshot(boardId);
         sendJson(res, 200, snapshot);
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/match/undo" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
+        const boardId = body?.boardId || getActiveBoardId();
+        const result = await engine.undoMatchStep?.({ boardId }) ?? { ok: false, snapshot: engine.getPublicSnapshot(boardId) };
+        sendJson(res, 200, result);
+        return true;
+      }
+
+      if (routePath === "/api/xeno-ai/match/redo" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
+        const boardId = body?.boardId || getActiveBoardId();
+        const result = await engine.redoMatchStep?.({ boardId }) ?? { ok: false, snapshot: engine.getPublicSnapshot(boardId) };
+        sendJson(res, 200, result);
         return true;
       }
 

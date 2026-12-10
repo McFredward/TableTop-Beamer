@@ -38,6 +38,7 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
       TT_BEAMER_XENO_STATE_PATH: path.join(tmpDir, "runtime-xeno-ai.json"),
       TT_BEAMER_AI_CREDENTIALS_PATH: path.join(tmpDir, "ai-credentials.local.json"),
       TT_BEAMER_XENO_DISABLE_CLI_PROBE: "1",
+      TT_BEAMER_OUTPUT_CAMERA_IP: "127.0.0.1",
       ANTHROPIC_API_KEY: "sk-ant-e2e-configured-test-key",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -57,7 +58,40 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
     const stFrost = await (await fetch(`${base}/api/xeno-ai/state?boardId=frostpunk`)).json();
     assert.equal(stFrost.supported, false);
 
-    // Enabling on Lockdown A works cleanly too
+    // 1b. Camera-required gate: without a live camera frame, enabling and showing on Dashboard MUST be blocked (412 needsCamera: true)
+    const noCamEnable = await fetch(`${base}/api/xeno-ai/enable`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "nemesis-lockdown-a", enabled: true }),
+    });
+    assert.equal(noCamEnable.status, 412);
+    assert.equal((await noCamEnable.json()).needsCamera, true);
+
+    const noCamVis = await fetch(`${base}/api/xeno-ai/ui-visibility`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ showInDashboard: true }),
+    });
+    assert.equal(noCamVis.status, 412);
+    assert.equal((await noCamVis.json()).needsCamera, true);
+
+    // Helper to push a live camera JPEG frame through the real /api/camera/frame endpoint
+    const sampleJpeg = await readFile(path.join(ROOT, "resources/xeno-ai/cards/en/action/action-01.jpg"));
+    async function pushLiveCameraFrame() {
+      const up = await fetch(`${base}/api/camera/frame`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "image/jpeg",
+          "Content-Length": String(sampleJpeg.length),
+          Origin: base,
+        },
+        body: sampleJpeg,
+      });
+      assert.equal(up.status, 204, "camera frame upload should succeed");
+    }
+    await pushLiveCameraFrame();
+
+    // Enabling on Lockdown A works cleanly once a camera is streaming
     const enabledLock = await (await fetch(`${base}/api/xeno-ai/enable`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -136,6 +170,7 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
     assert.equal(prov.readiness.ready, true);
 
     // 7. Switching to unconfigured provider blocks enabling with 412 needsSetup: true
+    await pushLiveCameraFrame();
     await fetch(`${base}/api/xeno-ai/providers/settings`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

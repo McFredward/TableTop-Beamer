@@ -548,23 +548,23 @@ function createXenoHudController() {
               c.restore();
             }
 
-            // Midpoint corridor badge (#1..#4 or DOOR BREACH)
-            const mx = (pFrom[0] + pTo[0]) / 2;
-            const my = (pFrom[1] + pTo[1]) / 2;
-            const badgeText = corr.breakDoor ? "BREAK DOOR" : `#${corr.corridorNumber}`;
-            const fontSize = Math.max(13, Math.round(width * 0.016));
-            c.font = `bold ${fontSize}px monospace`;
-            const tw = c.measureText(badgeText).width + 18;
-            const th = fontSize + 10;
-            c.fillStyle = corr.breakDoor ? "rgba(180, 35, 15, 0.96)" : "rgba(0, 0, 0, 0.94)";
-            c.strokeStyle = corr.breakDoor ? "#ffdd44" : "#35f29c";
-            c.lineWidth = 2.5;
-            c.fillRect(mx - tw / 2, my - th / 2, tw, th);
-            c.strokeRect(mx - tw / 2, my - th / 2, tw, th);
-            c.fillStyle = "#ffffff";
-            c.textAlign = "center";
-            c.textBaseline = "middle";
-            c.fillText(badgeText, mx, my + 1);
+            // Purely visual door-breach diamond pulse on corridor midpoint (never draw text onto the board!)
+            if (corr.breakDoor) {
+              const mx = (pFrom[0] + pTo[0]) / 2;
+              const my = (pFrom[1] + pTo[1]) / 2;
+              const r = Math.max(12, width * 0.015) * (0.9 + 0.22 * pulse);
+              c.save();
+              c.translate(mx, my);
+              c.rotate(Math.PI / 4);
+              c.fillStyle = `rgba(255, 85, 25, ${0.42 + 0.28 * pulse})`;
+              c.strokeStyle = "#ffe04a";
+              c.lineWidth = Math.max(2.5, width * 0.003);
+              c.shadowColor = "#ff6a22";
+              c.shadowBlur = 14;
+              c.fillRect(-r, -r, r * 2, r * 2);
+              c.strokeRect(-r, -r, r * 2, r * 2);
+              c.restore();
+            }
             c.restore();
           }
         }
@@ -662,24 +662,6 @@ function createXenoHudController() {
             c.beginPath();
             c.arc(cx, cy, rBase * (0.4 + 1.0 * wave), 0, Math.PI * 2);
             c.stroke();
-          }
-
-          if (item.label) {
-            const fontSize = Math.max(12, Math.round(width * 0.0135));
-            c.font = `bold ${fontSize}px monospace`;
-            const text = String(item.label).slice(0, 28);
-            const tw = c.measureText(text).width + 16;
-            const th = fontSize + 10;
-            const ly = cy + rBase * 0.74;
-            c.fillStyle = "rgba(0, 0, 0, 0.94)";
-            c.strokeStyle = "#ffffff";
-            c.lineWidth = 2;
-            c.fillRect(cx - tw / 2, ly - th / 2, tw, th);
-            c.strokeRect(cx - tw / 2, ly - th / 2, tw, th);
-            c.fillStyle = "#ffffff";
-            c.textAlign = "center";
-            c.textBaseline = "middle";
-            c.fillText(text, cx, ly + 0.5);
           }
         }
       }
@@ -1148,16 +1130,17 @@ function createXenoHudController() {
       c.strokeRect(x, slotY, slotW, slotH);
     }
 
-    c.fillStyle = "rgba(255, 225, 190, 0.9)";
+    c.fillStyle = scan.lastWarning ? "#ffbd59" : "rgba(255, 225, 190, 0.9)";
     c.font = `600 ${Math.max(7, fTitle - 2)}px monospace`;
     c.textAlign = "center";
     c.textBaseline = "bottom";
-    c.fillText(
-      scan.status === "scanning" ? "IDENTIFYING CARDS VIA 4K CAMERA..." : "LAY FACE-UP · SLIDE RED CUBE LEFT TO SCAN",
-      sx + sw / 2,
-      sy + sh - 4,
-      sw - 12,
-    );
+    const markerPadEnabled = snapshot?.config?.triggerZone?.cameraEnabled !== false;
+    const scanPrompt = scan.status === "scanning"
+      ? "IDENTIFYING CARDS VIA 4K CAMERA..."
+      : scan.lastWarning
+        ? (markerPadEnabled ? "NO CARDS SEEN · PLACE CARDS & SLIDE CUBE TO SCAN" : "NO CARDS SEEN · PLACE CARDS & CLICK SCAN CARDS")
+        : (markerPadEnabled ? "LAY FACE-UP · SLIDE RED CUBE LEFT TO SCAN" : "LAY FACE-UP · CLICK SCAN CARDS IN DASHBOARD");
+    c.fillText(scanPrompt, sx + sw / 2, sy + sh - 4, sw - 12);
   }
 
   function drawStandbyCardStage(c, sx, sy, sw, sh, match, palette) {
@@ -1215,15 +1198,16 @@ function createXenoHudController() {
     c.restore();
 
     // Compact bottom status caption
+    const markerPadEnabled = snapshot?.config?.triggerZone?.cameraEnabled !== false;
     const caption = isError
       ? (match.lastError || "AI error — retry or check provider")
       : isBusyScan
         ? (match.phase === "thinking" ? "ANALYZING BOARD & PLANNING MOVE..." : "OBSERVING BOARD TELEMETRY...")
         : match.phase === "passed"
-          ? "PASSED · DROP CUBE TO START NEXT ROUND"
+          ? (markerPadEnabled ? "PASSED · DROP CUBE TO START NEXT ROUND" : "PASSED · TRIGGER NEXT ROUND IN DASHBOARD")
           : lastUsed
             ? `${lastUsed.specialEffectName} · MOVE #${lastUsed.moveDirection} · ATK ${lastUsed.attackDrawCount}`
-            : "DROP RED CUBE ON PAD FOR XENO TURN";
+            : (markerPadEnabled ? "DROP RED CUBE ON PAD FOR XENO TURN" : "READY · TRIGGER XENO TURN IN DASHBOARD");
 
     c.fillStyle = isError ? "#ff7755" : "#f1f5f9";
     c.font = `600 ${Math.max(7, Math.min(13, Math.round(sw * 0.038)))}px system-ui, -apple-system, sans-serif`;
@@ -1503,11 +1487,15 @@ function createXenoHudController() {
         drawStandbyCardStage(c, pad, stageY, stageW, stageH, match, palette);
       }
 
-      // Bottom row: Left = Larger Public Hand/Deck/Discard info,
-      // Middle-Right (ONLY during card_scan) = Slide-to-Scan Cube Pad, Right = Red Cube Turn Pad
+      // Bottom row: Left = Larger Public Hand/Deck/Discard info.
+      // When Marker Trigger Pad is enabled (default), draw the compact Red Cube Turn Pad (and Slide-to-Scan Pad during card_scan);
+      // when disabled, omit the Marker Pad area completely and give Hand/Discard 100% of the HUD width!
+      const markerPadEnabled = snapshot?.config?.triggerZone?.cameraEnabled !== false;
       const infoX = pad;
       const infoY = padY;
-      if (match.phase === "card_scan") {
+      if (!markerPadEnabled) {
+        drawPublicHandAndDiscard(c, infoX, infoY, pw - pad * 2, padH, match);
+      } else if (match.phase === "card_scan") {
         const sp = getXenoScanPadSubRect(layout);
         const scanX = sp.x * pw;
         const scanY = sp.y * ph;

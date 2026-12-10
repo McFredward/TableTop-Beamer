@@ -88,6 +88,7 @@ if (!isFinalOutput) {
   const dashPadLabel = document.getElementById("xeno-ai-pad-label");
   const dashPrimaryBtn = document.getElementById("xeno-ai-primary-btn");
   const dashScanBox = document.getElementById("xeno-ai-card-scan-box");
+  const dashScanWarning = document.getElementById("xeno-ai-scan-warning");
   const dashChatDetails = document.getElementById("xeno-ai-chat-details");
   const dashChatBadge = document.getElementById("xeno-ai-chat-badge");
   const dashChatMessages = document.getElementById("xeno-ai-chat-messages");
@@ -95,6 +96,7 @@ if (!isFinalOutput) {
   const dashChatInput = document.getElementById("xeno-ai-chat-input");
   const dashChatSend = document.getElementById("xeno-ai-chat-send");
   const dashUndoBtn = document.getElementById("xeno-ai-undo-btn");
+  const dashRedoBtn = document.getElementById("xeno-ai-redo-btn");
   const dashThoughtFeed = document.getElementById("xeno-ai-thought-feed");
   const dashDebugPre = document.getElementById("xeno-ai-debug-output");
   const dashDebugDetails = document.getElementById("xeno-ai-debug-details");
@@ -130,6 +132,7 @@ if (!isFinalOutput) {
   const xenoVoiceProfileSelect = document.getElementById("xeno-voice-profile-select");
 
   let latestSnapshot = null;
+  let liveCameraConnected = null;
   let localAuditionCtx = null;
   let activeAuditionHandle = null;
   let testingAudioBusy = false;
@@ -157,7 +160,7 @@ if (!isFinalOutput) {
     userChoseStep: false,
   };
   let detector = createTriggerPadDetector({ calibrationFrames: 4, threshold: 0.24 });
-  let scanDetector = createTriggerPadDetector({ calibrationFrames: 3, threshold: 0.24, occupyStableMs: 900, clearStableMs: 800 });
+  let scanDetector = createTriggerPadDetector({ calibrationFrames: 3, threshold: 0.24, occupyStableMs: 950, clearStableMs: 850, requireRedMarker: true });
   let prevAnyPadOccupied = false;
   let activeCubePad = "turn"; // "turn" | "scan" — tracks which pad holds the cube so scanDetector never watches Discard!
   let prevPhaseForScanPad = null;
@@ -235,6 +238,7 @@ if (!isFinalOutput) {
     renderTopbarStatus();
     void refreshProviderData();
     void refreshVoiceStatus();
+    void refreshCameraStatus();
   }
 
   function closeAiPage({ skipReturn = false } = {}) {
@@ -280,6 +284,9 @@ if (!isFinalOutput) {
       btn.type = "button";
       btn.className = "rd-btn rd-btn-primary ai-topbar-activate";
       btn.textContent = "Activate & Dashboard";
+      const camOk = isCameraReady();
+      btn.disabled = !camOk;
+      if (!camOk) btn.title = "Connect a board camera first to activate the AI Xeno Player.";
       btn.addEventListener("click", returnToDashboardAndActivate);
       aiPageTopbarStatus.append(btn);
     }
@@ -373,6 +380,29 @@ if (!isFinalOutput) {
   }
 
   // ── 1. Dashboard Rendering ──
+
+  function isCameraReady(snap = latestSnapshot) {
+    if (liveCameraConnected !== null) return liveCameraConnected;
+    if (snap && typeof snap.cameraConnected === "boolean") return snap.cameraConnected;
+    return false;
+  }
+
+  async function refreshCameraStatus() {
+    try {
+      const st = await fetch("/api/camera/status", { cache: "no-store" })
+        .then(r => (r.ok ? r.json() : null))
+        .catch(() => null);
+      const next = Boolean(st?.status === "streaming" || st?.connected === true || st?.frame?.sequence || st?.frameId);
+      const prev = liveCameraConnected;
+      liveCameraConnected = next;
+      if (latestSnapshot) latestSnapshot.cameraConnected = next;
+      if (prev !== next) {
+        renderDashboard();
+        renderTopbarStatus();
+        if (aiPageOpen && !voiceInstallDialog?.open) renderSettingsPanel();
+      }
+    } catch {}
+  }
 
   function isSelectedVoiceModelInstalled(snap = latestSnapshot) {
     const modelId = snap?.config?.audio?.voiceModel || "";
@@ -526,11 +556,15 @@ if (!isFinalOutput) {
       return;
     }
     const enabled = Boolean(snap.enabled);
-    toggleBtn.disabled = busyAction;
+    const camReady = isCameraReady(snap);
+    toggleBtn.disabled = busyAction || (!enabled && !camReady);
+    toggleBtn.title = !enabled && !camReady
+      ? "Connect a board camera first to enable the AI Xeno Player."
+      : "";
     toggleBtn.setAttribute("aria-checked", String(enabled));
     toggleBtn.classList.toggle("rd-btn-primary", enabled);
     toggleBtn.classList.toggle("rd-btn-ghost", !enabled);
-    if (toggleIndicator) toggleIndicator.textContent = enabled ? "On" : "Off";
+    if (toggleIndicator) toggleIndicator.textContent = enabled ? "On" : (!camReady ? "No camera" : "Off");
     if (dashBody) dashBody.hidden = !enabled;
     if (!enabled) {
       stopPositioningOverlay();
@@ -539,6 +573,7 @@ if (!isFinalOutput) {
     syncInteractiveHudOverlay();
 
     const m = snap.match;
+    const markerPadEnabled = snap.config?.triggerZone?.cameraEnabled !== false;
     if (m && dashPhasePill) {
       const badgeText = {
         standby: "Standby",
@@ -562,7 +597,10 @@ if (!isFinalOutput) {
       setKpi("deck", `${m.deckCount}/10`);
       setKpi("discard", String(m.discardCount));
     }
-    if (m && dashPadBar && dashPadLabel) {
+    if (dashPadBar) {
+      dashPadBar.hidden = !markerPadEnabled;
+    }
+    if (m && markerPadEnabled && dashPadBar && dashPadLabel) {
       if (detector.isCalibrating?.()) {
         dashPadBar.dataset.padState = "calibrating";
         dashPadLabel.textContent = "Learning empty pad surface…";
@@ -580,11 +618,11 @@ if (!isFinalOutput) {
     }
     if (m && dashStatus) {
       const phaseHint = {
-        standby: "Drop marker on pad or trigger below",
+        standby: markerPadEnabled ? "Drop marker on pad or trigger below" : "Click Trigger Xeno Turn below",
         scanning: "Laser sweeping board…",
         thinking: "Hive Mind deciding…",
-        card_scan: "Place physical cards in scanner slots",
-        active_play: "Execute on board, then clear pad",
+        card_scan: markerPadEnabled ? "Place physical cards in scanner slots, then slide cube left" : "Place physical cards in scanner slots, then click Scan Cards",
+        active_play: markerPadEnabled ? "Execute on board, then clear pad" : "Execute on board, then mark executed below",
         passed: "Passed · ready for next round",
         error: m.lastError || "AI request failed",
       }[m.phase] || m.phase;
@@ -651,14 +689,18 @@ if (!isFinalOutput) {
       }
     }
 
-    // Collapsible Xeno Chat Box + Unread Question Badge + Undo/Redo button
+    // Direct Undo / Redo buttons (always visible in Dashboard panel)
+    if (dashUndoBtn) {
+      dashUndoBtn.disabled = busyAction || !m?.canUndo;
+    }
+    if (dashRedoBtn) {
+      dashRedoBtn.disabled = busyAction || !m?.canRedo;
+    }
+
+    // Collapsible Xeno Chat Box + Unread Question Badge
     if (m && dashChatMessages) {
       if (dashChatBadge) {
         dashChatBadge.hidden = !m.hasUnreadQuestion;
-      }
-      if (dashUndoBtn) {
-        dashUndoBtn.hidden = !m.canUndoLastTurn;
-        dashUndoBtn.disabled = busyAction;
       }
       if (dashChatSend) dashChatSend.disabled = busyAction;
       const msgs = Array.isArray(m.chatMessages) ? m.chatMessages : [];
@@ -693,6 +735,15 @@ if (!isFinalOutput) {
       const scan = m?.activePlay?.cardScan;
       if (m?.phase === "card_scan" && scan) {
         dashScanBox.hidden = false;
+        if (dashScanWarning) {
+          if (scan.lastWarning) {
+            dashScanWarning.hidden = false;
+            dashScanWarning.textContent = scan.lastWarning;
+          } else {
+            dashScanWarning.hidden = true;
+            dashScanWarning.textContent = "";
+          }
+        }
         const scanBtn = dashScanBox.querySelector("[data-xeno-action='scan-cards']");
         if (scanBtn) {
           scanBtn.disabled = busyAction || scan.status === "scanning";
@@ -1624,7 +1675,12 @@ if (!isFinalOutput) {
       ctaBtn.type = "button";
       ctaBtn.className = "rd-btn rd-btn-primary xeno-wizard-activate-btn";
       ctaBtn.dataset.xenoSetupActivate = "1";
-      ctaBtn.textContent = "Activate AI Xeno Player & Open Dashboard";
+      const camOk = isCameraReady();
+      ctaBtn.disabled = !camOk;
+      ctaBtn.textContent = camOk
+        ? "Activate AI Xeno Player & Open Dashboard"
+        : "Connect a Board Camera to Activate AI Xeno Player";
+      if (!camOk) ctaBtn.title = "Connect a board camera in Dashboard → Camera first.";
       ctaBtn.addEventListener("click", returnToDashboardAndActivate);
       card.append(ctaBtn);
     }
@@ -1770,16 +1826,23 @@ if (!isFinalOutput) {
     if (!settingsHost) return;
     settingsHost.replaceChildren();
 
-    // Top toggle bar: AI Play option is hidden on the Dashboard by default; users opt in here.
+    // Top toggle bar: AI Play option is hidden on the Dashboard by default; requires a connected camera to enable.
+    const camReady = isCameraReady();
+    const isDashShown = Boolean(latestSnapshot?.showInDashboard === true || latestSnapshot?.enabled === true);
+    const lockedNoCam = !camReady && !isDashShown;
+
     const visBar = document.createElement("section");
     visBar.className = "ai-page-panel xeno-visibility-bar";
     const visLabel = document.createElement("label");
-    visLabel.className = "inline-checkbox xeno-visibility-toggle";
+    visLabel.className = `inline-checkbox xeno-visibility-toggle${lockedNoCam ? " is-disabled" : ""}`;
+    if (lockedNoCam) visLabel.title = "Connect a board camera first to enable the AI Xeno Player option.";
     const visCheck = document.createElement("input");
     visCheck.type = "checkbox";
     visCheck.dataset.xenoShowDashboardToggle = "1";
-    visCheck.checked = Boolean(latestSnapshot?.showInDashboard === true || latestSnapshot?.enabled === true);
+    visCheck.checked = isDashShown;
+    visCheck.disabled = lockedNoCam;
     visCheck.addEventListener("change", async () => {
+      if (visCheck.disabled) return;
       const next = visCheck.checked;
       visCheck.disabled = true;
       try {
@@ -1791,7 +1854,7 @@ if (!isFinalOutput) {
       } catch {
         visCheck.checked = !next;
       } finally {
-        visCheck.disabled = false;
+        visCheck.disabled = !isCameraReady() && !visCheck.checked;
       }
     });
     const visText = document.createElement("span");
@@ -1799,7 +1862,9 @@ if (!isFinalOutput) {
     const visStrong = document.createElement("strong");
     visStrong.textContent = "Show AI Xeno Player option on Dashboard";
     const visSmall = document.createElement("small");
-    visSmall.textContent = "Hidden by default to keep the Dashboard clean. Turn this on to show the AI Xeno Player controls and Xeno audio options on Nemesis & Nemesis: Lockdown boards.";
+    visSmall.textContent = lockedNoCam
+      ? "A connected board camera is required to enable the AI Xeno Player option. Connect your camera in Dashboard → Camera first."
+      : "Hidden by default to keep the Dashboard clean. Turn this on to show the AI Xeno Player controls and Xeno audio options on Nemesis & Nemesis: Lockdown boards.";
     visText.append(visStrong, visSmall);
     visLabel.append(visCheck, visText);
     visBar.append(visLabel);
@@ -1966,18 +2031,37 @@ if (!isFinalOutput) {
 
       makeCheck("Highlight alien moves, attacks & effects on board", cfg.boardHighlights.enabled,
         enabled => patchConfig({ boardHighlights: { enabled } }));
-      makeCheck("Camera Trigger Pad auto-detection", cfg.triggerZone.cameraEnabled,
-        cameraEnabled => patchConfig({ triggerZone: { cameraEnabled } }));
 
-      const rebaseBtn = document.createElement("button");
-      rebaseBtn.type = "button";
-      rebaseBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
-      rebaseBtn.textContent = "Re-calibrate Empty Trigger Pad";
-      rebaseBtn.addEventListener("click", () => {
-        schedulePadCalibration({ delayMs: 250, clearServerPad: true });
-        if (dashStatus) dashStatus.textContent = "Learning empty Trigger Pad surface…";
+      const markerPadLabel = document.createElement("label");
+      markerPadLabel.className = "inline-checkbox xeno-audio-check";
+      const markerPadCheck = document.createElement("input");
+      markerPadCheck.type = "checkbox";
+      markerPadCheck.dataset.xenoMarkerPadToggle = "1";
+      markerPadCheck.checked = cfg.triggerZone.cameraEnabled !== false;
+      markerPadCheck.addEventListener("change", () => {
+        void patchConfig({ triggerZone: { cameraEnabled: markerPadCheck.checked } });
       });
-      rulesBox.append(rebaseBtn);
+      const markerPadText = document.createElement("span");
+      markerPadText.className = "xeno-audio-check-text";
+      const markerPadStrong = document.createElement("strong");
+      markerPadStrong.textContent = "Marker Trigger Pad on HUD (optional)";
+      const markerPadSmall = document.createElement("small");
+      markerPadSmall.textContent = "Projects the red-cube drop pad on the table for hands-free turns. Turn off to hide the marker pad completely and control turns using Dashboard buttons only.";
+      markerPadText.append(markerPadStrong, markerPadSmall);
+      markerPadLabel.append(markerPadCheck, markerPadText);
+      rulesBox.append(markerPadLabel);
+
+      if (cfg.triggerZone.cameraEnabled !== false) {
+        const rebaseBtn = document.createElement("button");
+        rebaseBtn.type = "button";
+        rebaseBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
+        rebaseBtn.textContent = "Re-calibrate Empty Trigger Pad";
+        rebaseBtn.addEventListener("click", () => {
+          schedulePadCalibration({ delayMs: 250, clearServerPad: true });
+          if (dashStatus) dashStatus.textContent = "Learning empty Trigger Pad surface…";
+        });
+        rulesBox.append(rebaseBtn);
+      }
 
       // ── Xeno Audio & Deep Voice Card (synced with Dashboard/Settings → Audio) ──
       const audioBox = document.createElement("div");
@@ -2537,7 +2621,16 @@ if (!isFinalOutput) {
 
       const detectedKindFor = o => (o?.redPixels >= 6 ? "red cube" : o?.state === "occupied" ? "marker" : null);
 
-      if (isCardScanPhase && !scanObs.calibrating && scanObs.changed && scanObs.state === "occupied") {
+      // While a hand/arm/sleeve covers the pad, hold state steady — NEVER false-clear or false-trigger!
+      if (obs.occluded) {
+        if (dashPadBar && dashPadLabel) {
+          dashPadBar.dataset.padState = "calibrating";
+          dashPadLabel.textContent = "Hand over pad — holding marker state…";
+        }
+        return;
+      }
+
+      if (isCardScanPhase && !scanObs.calibrating && !scanObs.occluded && scanObs.changed && scanObs.state === "occupied") {
         // Player slid the red cube left into SCAN PAD -> run 4K Card Scan!
         activeCubePad = "scan";
         const extra = await captureCameraTurnContext(boardId, {
@@ -2902,7 +2995,16 @@ if (!isFinalOutput) {
       renderSetupBanner();
       xenoHud.applySnapshot(snap);
     } catch (err) {
-      if (err.status === 412 || err.data?.needsSetup) {
+      if (err.data?.needsCamera) {
+        liveCameraConnected = false;
+        if (latestSnapshot) latestSnapshot.cameraConnected = false;
+        renderDashboard();
+        renderTopbarStatus();
+        if (aiPageOpen) renderSettingsPanel();
+        if (dashStatus) dashStatus.textContent = err.message || "Connect a board camera first.";
+        return;
+      }
+      if (err.data?.needsSetup || err.status === 412) {
         showSetupRequiredPopup(boardId);
         return;
       }
@@ -3031,6 +3133,18 @@ if (!isFinalOutput) {
         const snap = await apiJson("/api/xeno-ai/match/executed", { boardId });
         xenoHud.applySnapshot(snap);
       });
+    } else if (action === "undo-step") {
+      void runAction(async () => {
+        const boardId = latestSnapshot?.match?.boardId;
+        const res = await apiJson("/api/xeno-ai/match/undo", { boardId });
+        if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+      });
+    } else if (action === "redo-step") {
+      void runAction(async () => {
+        const boardId = latestSnapshot?.match?.boardId;
+        const res = await apiJson("/api/xeno-ai/match/redo", { boardId });
+        if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+      });
     } else if (action === "undo-turn") {
       void runAction(async () => {
         const boardId = latestSnapshot?.match?.boardId;
@@ -3067,11 +3181,28 @@ if (!isFinalOutput) {
     }
   });
 
+  const autoResizeChatInput = () => {
+    if (!dashChatInput || dashChatInput.tagName !== "TEXTAREA") return;
+    dashChatInput.style.height = "auto";
+    dashChatInput.style.height = `${Math.max(78, Math.min(240, dashChatInput.scrollHeight))}px`;
+  };
+
+  dashChatInput?.addEventListener("input", autoResizeChatInput);
+  dashChatInput?.addEventListener("keydown", e => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      dashChatForm?.requestSubmit?.();
+    }
+  });
+
   dashChatForm?.addEventListener("submit", e => {
     e.preventDefault();
     const message = String(dashChatInput?.value || "").trim();
     if (!message || busyAction) return;
-    if (dashChatInput) dashChatInput.value = "";
+    if (dashChatInput) {
+      dashChatInput.value = "";
+      autoResizeChatInput();
+    }
     void runAction(async () => {
       const boardId = latestSnapshot?.match?.boardId;
       const ctx = await captureCameraTurnContext(boardId);
@@ -3141,9 +3272,10 @@ if (!isFinalOutput) {
       });
       scanDetector = createTriggerPadDetector({
         threshold: th,
-        occupyStableMs: Math.max(600, Math.min(1000, tz.occupyStableMs)),
+        occupyStableMs: Math.max(700, Math.min(1100, tz.occupyStableMs)),
         clearStableMs: tz.clearStableMs,
         calibrationFrames: 3,
+        requireRedMarker: true,
       });
       detector.resetBaseline({ settleDelayMs: 1100 });
       scanDetector.resetBaseline({ settleDelayMs: 1100 });
@@ -3202,5 +3334,9 @@ if (!isFinalOutput) {
   // Initial fetch & camera trigger poll loop (550ms interval, no-ops immediately when disabled)
   void apiJson("/api/xeno-ai/state").then(snap => xenoHud.applySnapshot(snap)).catch(() => {});
   void refreshProviderData();
+  void refreshCameraStatus();
   setInterval(() => { void pollTriggerPadOnce(); }, 550);
+  setInterval(() => {
+    if (aiPageOpen || latestSnapshot?.supported) void refreshCameraStatus();
+  }, 3500);
 }

@@ -182,10 +182,10 @@ export const XENO_AI_HUD_BOUNDS = Object.freeze({
 
 export const DEFAULT_XENO_AI_HUD_LAYOUT = Object.freeze({
   space: "board",
-  x: 0.02,
-  y: 0.10,
-  width: 0.30,
-  height: 0.78,
+  x: -0.336,
+  y: 0.09,
+  width: 0.318,
+  height: 0.79,
   rotationDeg: 0,
   triggerPad: Object.freeze({
     x: 0.73,
@@ -330,12 +330,12 @@ export function computeDefaultXenoHudLayoutForMapping(remapPoint = identityRemap
   const { margins } = computeProjectorBoardBounds(remapPoint);
   const candidates = [];
   if (margins.left >= 0.26) {
-    const w = clamp(margins.left - 0.025, XENO_AI_HUD_BOUNDS.minWidth, 0.36, base.width);
-    candidates.push({ ...base, x: -w - 0.015, y: 0.08, width: w, height: 0.84 });
+    const w = clamp(margins.left - 0.022, XENO_AI_HUD_BOUNDS.minWidth, 0.34, base.width);
+    candidates.push({ ...base, x: -w - 0.018, y: 0.09, width: w, height: 0.79 });
   }
   if (margins.right >= 0.26) {
-    const w = clamp(margins.right - 0.025, XENO_AI_HUD_BOUNDS.minWidth, 0.36, base.width);
-    candidates.push({ ...base, x: 1.015, y: 0.08, width: w, height: 0.84 });
+    const w = clamp(margins.right - 0.022, XENO_AI_HUD_BOUNDS.minWidth, 0.34, base.width);
+    candidates.push({ ...base, x: 1.018, y: 0.09, width: w, height: 0.79 });
   }
   for (const cand of candidates) {
     if (computeXenoHudProjectorOverflow(cand, remapPoint, boardAspect) <= 0.005) {
@@ -1065,7 +1065,13 @@ export function buildDefaultDirective(card, decision) {
 
 // Strictly strips all hidden information (hand card IDs, draw pile order, private tacticalMemory)
 // so projected HUDs and player-visible WebSocket snapshots never leak secrets.
-export function getPublicXenoState(state, { triggerPad = null, providerStatus = null, canUndoLastTurn = false } = {}) {
+export function getPublicXenoState(state, {
+  triggerPad = null,
+  providerStatus = null,
+  canUndoLastTurn = false,
+  canUndo = false,
+  canRedo = false,
+} = {}) {
   if (!state) return null;
   const discardCards = state.discard.map(id => {
     const c = getActionCard(id);
@@ -1127,6 +1133,8 @@ export function getPublicXenoState(state, { triggerPad = null, providerStatus = 
     chatMessages: Array.isArray(state.chatMessages) ? state.chatMessages.slice(-24) : [],
     hasUnreadQuestion: Boolean(state.hasUnreadQuestion),
     canUndoLastTurn: Boolean(canUndoLastTurn),
+    canUndo: Boolean(canUndo),
+    canRedo: Boolean(canRedo),
     audioCue: state.audioCue ?? null,
     ...(triggerPad && { triggerPad }),
     ...(providerStatus && { providerStatus }),

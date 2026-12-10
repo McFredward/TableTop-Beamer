@@ -334,8 +334,33 @@ function shortenEffectText(text, maxLen = 190) {
  * Build clear, explanatory, atmospheric tabletop narration for a Xeno AI cue so players
  * immediately know what happened and exactly what to execute on the board.
  */
-export function buildXenoSpokenNarration(event, { language = "de" } = {}) {
+export function buildXenoSpokenNarration(event, { language = "de", markerPadEnabled = true } = {}) {
   const lang = normalizeLanguage(language);
+  const adaptForButtonMode = text => {
+    if (markerPadEnabled) return text;
+    if (lang === "de") {
+      return text
+        .replace(/und schiebe den roten Würfel nach links zum Scannen\./g, "und starte dann den Scan im Dashboard.")
+        .replace(/und schiebe den roten Würfel nach links, damit der Xeno-Spieler eine Karte auswählt\./g, "und starte dann den Scan im Dashboard.")
+        .replace(/und entferne danach den roten Würfel\./g, "und bestätige danach im Dashboard.")
+        .replace(/und nimm danach den roten Würfel herunter\./g, "und bestätige danach im Dashboard.")
+        .replace(/Entferne den roten Würfel, sobald du bereit bist\./g, "Bestätige im Dashboard, sobald du bereit bist.")
+        .replace(/Lege den roten Würfel erst zu Beginn der nächsten Runde wieder auf das Feld\./g, "Starte die nächste Runde im Dashboard, sobald ihr bereit seid.");
+    }
+    return text
+      .replace(/and slide the red cube left to scan\./g, "then click Scan Cards in the Dashboard.")
+      .replace(/and slide the red cube left so the Xeno Player can choose one\./g, "then click Scan Cards in the Dashboard.")
+      .replace(/, then remove the red cube\./g, ", then confirm in the Dashboard.")
+      .replace(/, and remove the red cube\./g, ", then confirm in the Dashboard.")
+      .replace(/, then clear the red cube\./g, ", then confirm in the Dashboard.")
+      .replace(/Remove the red cube when ready\./g, "Confirm in the Dashboard when ready.")
+      .replace(/Drop the red cube back on the pad when the next round begins\./g, "Start the next round in the Dashboard when ready.");
+  };
+  const baseLine = buildXenoSpokenNarrationCore(event, lang);
+  return adaptForButtonMode(baseLine);
+}
+
+function buildXenoSpokenNarrationCore(event, lang) {
   const kind = String(event?.kind || "").toLowerCase();
   const intruder = formatIntruderName(event?.intruderType, lang);
   const fromRoom = cleanRoomNumber(event?.sourceRoomId);

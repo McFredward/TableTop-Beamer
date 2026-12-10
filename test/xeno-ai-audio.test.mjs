@@ -123,6 +123,21 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
 
   const passEn = buildXenoSpokenNarration({ kind: "pass", keptCount: 1 }, { language: "en" });
   assert.match(passEn, /Xeno Player passes.*keeps one card in hand/);
+
+  // Button-only mode (markerPadEnabled: false) omits red cube wording cleanly
+  const moveBtnDe = buildXenoSpokenNarration({
+    kind: "move",
+    intruderType: "Queen",
+    sourceRoomId: "011",
+    targetRoomId: "016",
+    corridorNumber: 2,
+  }, { language: "de", markerPadEnabled: false });
+  assert.doesNotMatch(moveBtnDe, /roten Würfel/);
+  assert.match(moveBtnDe, /Dashboard/);
+
+  // Real downloaded CC0 board-scanning audio asset exists on disk
+  const scanSfxPath = path.join(process.cwd(), "resources/sounds/xeno/xeno-board-scan.mp3");
+  assert.ok(fs.existsSync(scanSfxPath) && fs.statSync(scanSfxPath).size > 20_000, "xeno-board-scan.mp3 must exist");
 });
 
 test("wrapPcm16MonoToWav produces valid RIFF/WAVE header and resolvePiperArchiveSpec covers major platforms", () => {
