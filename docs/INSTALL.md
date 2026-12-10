@@ -61,11 +61,12 @@ Use **Camera** to inspect the view and **Camera effects** to enable automation.
 
 ### Optional AI Xeno Player (Nemesis & Lockdown)
 
-The AI Xeno Player is completely optional and hidden/disabled by default. You do
-not need to install any AI CLIs or TTS runtimes manually: once a board camera is
-connected, open **Settings → AI** in the dashboard to enable the option and let
-the built-in 3-step setup wizard handle provider sign-in (or API key setup) and
-optional voice model installation automatically. See
+The AI Xeno Player is completely optional and starts off by default (and can
+be hidden completely under **Settings → AI**). You do not need to install any
+AI CLIs or TTS runtimes manually: once a board camera is connected, open
+**Settings → AI** in the dashboard and let the built-in 3-step setup wizard
+handle provider sign-in (or API key setup) and optional voice model
+installation automatically. See
 [USAGE.md — AI Xeno Player](USAGE.md#ai-xeno-player-optional) for details.
 
 ---

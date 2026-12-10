@@ -169,15 +169,19 @@ TT-Beamer includes an optional AI module for **Nemesis** and **Nemesis: Lockdown
 *Xeno Player* variant (Rulebook p. 27) autonomously using your board camera and
 an AI model.
 
-> The feature is **100% optional, hidden, and disabled by default**. It requires
-> a connected board camera before it can be turned on.
+> The AI Xeno Player option is shown on Nemesis / Lockdown boards by default
+> (and can be hidden under **Settings → AI**), while the AI itself stays **off
+> by default** and requires a connected board camera before it can be turned on.
+> Viewing the AI's internal thoughts in the Dashboard is **disabled by default**
+> and can optionally be unlocked under **Settings → AI** (kept off by default
+> for greater unpredictability).
 
 ### 1. Enable & run the setup wizard
 
-1. Open **Settings → AI** to open the full-page **AI & Xeno Player** workspace.
-2. Enable **Show AI Xeno Player option on Dashboard** (the dashboard switch stays
-   hidden until you opt in).
-3. Complete the 3-step setup wizard:
+1. Open **Settings → AI** to open the full-page **AI & Xeno Player** workspace
+   (you can also toggle Dashboard visibility or optionally unlock the scrollable
+   **AI Thoughts** viewer here).
+2. Complete the 3-step setup wizard:
    - **Use an existing AI subscription** (**Google Antigravity**, **Claude Code**,
      or **OpenAI Codex**): TT-Beamer automatically installs the selected CLI with
      live progress and guides you through browser sign-in.

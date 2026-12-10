@@ -87,10 +87,28 @@ export function createXenoAiRouteHandler({
       if (routePath === "/api/xeno-ai/logs" && req.method === "GET") {
         if (!requireLocal(req, res)) return true;
         const limit = Number(searchParams.get("limit")) || 40;
+        const matchId = searchParams.get("matchId") || null;
         const data = typeof engine.getThoughtLogs === "function"
-          ? await engine.getThoughtLogs({ limit })
+          ? await engine.getThoughtLogs({ limit, matchId })
           : { logPath: null, entries: [] };
         sendJson(res, 200, { ok: true, ...data });
+        return true;
+      }
+
+      // GET /api/xeno-ai/thoughts (Dashboard-safe scrollable AI thought feed, requires opt-in in Settings -> AI)
+      if (routePath === "/api/xeno-ai/thoughts" && req.method === "GET") {
+        if (typeof engine.isThoughtViewerAllowed === "function" && !engine.isThoughtViewerAllowed()) {
+          sendJson(res, 200, { ok: true, allowed: false, entries: [] });
+          return true;
+        }
+        const limit = Number(searchParams.get("limit")) || 120;
+        const matchId = searchParams.get("matchId") || null;
+        const data = typeof engine.getThoughts === "function"
+          ? await engine.getThoughts({ limit, matchId })
+          : typeof engine.getThoughtLogs === "function"
+            ? { entries: (await engine.getThoughtLogs({ limit, matchId }))?.entries ?? [] }
+            : { entries: [] };
+        sendJson(res, 200, { ok: true, allowed: true, entries: data.entries ?? [] });
         return true;
       }
 
@@ -155,22 +173,27 @@ export function createXenoAiRouteHandler({
         return true;
       }
 
-      // POST /api/xeno-ai/ui-visibility (toggles whether the optional AI Xeno Player panel is shown on the Dashboard)
+      // POST /api/xeno-ai/ui-visibility (toggles Dashboard AI Xeno Player visibility and/or AI Thoughts opt-in)
       if (routePath === "/api/xeno-ai/ui-visibility" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
         const boardId = body?.boardId || getActiveBoardId();
-        const wantVisible = Boolean(body?.showInDashboard);
-        if (wantVisible && typeof isCameraConnected === "function" && !isCameraConnected()) {
-          sendJson(res, 412, {
-            ok: false,
-            needsCamera: true,
-            error: "Connect a board camera first to enable the AI Xeno Player option.",
-          });
-          return true;
+        let snapshot = engine.getPublicSnapshot(boardId);
+        if (body?.showInDashboard !== undefined) {
+          const wantVisible = Boolean(body.showInDashboard);
+          if (wantVisible && typeof isCameraConnected === "function" && !isCameraConnected()) {
+            sendJson(res, 412, {
+              ok: false,
+              needsCamera: true,
+              error: "Connect a board camera first to enable the AI Xeno Player option.",
+            });
+            return true;
+          }
+          snapshot = await engine.setShowInDashboard?.(wantVisible, boardId) ?? snapshot;
         }
-        const snapshot = await engine.setShowInDashboard?.(wantVisible, boardId)
-          ?? engine.getPublicSnapshot(boardId);
+        if (body?.allowThoughtViewer !== undefined) {
+          snapshot = await engine.setAllowThoughtViewer?.(Boolean(body.allowThoughtViewer), boardId) ?? snapshot;
+        }
         sendJson(res, 200, snapshot);
         return true;
       }

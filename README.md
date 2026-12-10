@@ -170,7 +170,7 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 ## AI Xeno Player *(optional)*
 
 > [!NOTE]
-> **100% optional and off by default.** Prefer classic tabletop Nemesis? Leave it off — the dashboard toggle stays completely hidden until you enable it under **Settings → AI** (requires a connected board camera).
+> **100% optional and off by default.** Prefer classic tabletop Nemesis? Leave the **AI Xeno Player** switch off — or hide the option completely under **Settings → AI** (activating the AI requires a connected board camera).
 
 For **Nemesis** and **Nemesis: Lockdown** (Boards A & B, when playing with normal Intruders), TT-Beamer includes an optional AI module that plays the official *Xeno Player* variant (Rulebook p. 27) right on your table:
 

@@ -348,6 +348,22 @@
               <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn is-danger" data-xeno-action="new-match">New Match</button>
             </div>
 
+            <button id="xeno-ai-thoughts-toggle" type="button" class="rd-btn rd-btn-ghost xeno-thoughts-toggle-btn"
+              aria-pressed="false" aria-controls="xeno-ai-thoughts-panel">
+              <span id="xeno-ai-thoughts-toggle-label">Show AI Thoughts</span>
+              <span id="xeno-ai-thoughts-count" class="xeno-thoughts-count" hidden>0</span>
+            </button>
+            <section id="xeno-ai-thoughts-panel" class="xeno-thoughts-panel" aria-label="AI Xeno thoughts" hidden>
+              <div class="xeno-thoughts-toolbar">
+                <div class="xeno-thoughts-scope" role="group" aria-label="Thought log scope">
+                  <button id="xeno-ai-thoughts-scope-match" type="button" class="xeno-thoughts-chip is-active" data-thoughts-scope="match">This Match</button>
+                  <button id="xeno-ai-thoughts-scope-all" type="button" class="xeno-thoughts-chip" data-thoughts-scope="all">All Logs</button>
+                </div>
+                <button id="xeno-ai-thoughts-refresh" type="button" class="xeno-thoughts-refresh-btn" title="Refresh thoughts">Refresh</button>
+              </div>
+              <div id="xeno-ai-thoughts-list" class="xeno-thoughts-list" aria-live="polite"></div>
+            </section>
+
             <details id="xeno-ai-chat-details" class="xeno-chat-details">
               <summary class="xeno-chat-summary">
                 <span>Chat with Xeno</span>
@@ -365,7 +381,7 @@
             </details>
 
             <details id="xeno-ai-debug-details" class="xeno-ai-debug-details">
-              <summary>GM Debug &amp; AI Thought Log</summary>
+              <summary>GM Debug</summary>
               <div id="xeno-ai-thought-feed" class="xeno-thought-feed"></div>
               <pre id="xeno-ai-debug-output" class="xeno-ai-debug-output"></pre>
             </details>

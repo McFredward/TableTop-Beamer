@@ -97,6 +97,14 @@ if (!isFinalOutput) {
   const dashChatSend = document.getElementById("xeno-ai-chat-send");
   const dashUndoBtn = document.getElementById("xeno-ai-undo-btn");
   const dashRedoBtn = document.getElementById("xeno-ai-redo-btn");
+  const dashThoughtsToggle = document.getElementById("xeno-ai-thoughts-toggle");
+  const dashThoughtsToggleLabel = document.getElementById("xeno-ai-thoughts-toggle-label");
+  const dashThoughtsCount = document.getElementById("xeno-ai-thoughts-count");
+  const dashThoughtsPanel = document.getElementById("xeno-ai-thoughts-panel");
+  const dashThoughtsList = document.getElementById("xeno-ai-thoughts-list");
+  const dashThoughtsScopeMatch = document.getElementById("xeno-ai-thoughts-scope-match");
+  const dashThoughtsScopeAll = document.getElementById("xeno-ai-thoughts-scope-all");
+  const dashThoughtsRefresh = document.getElementById("xeno-ai-thoughts-refresh");
   const dashThoughtFeed = document.getElementById("xeno-ai-thought-feed");
   const dashDebugPre = document.getElementById("xeno-ai-debug-output");
   const dashDebugDetails = document.getElementById("xeno-ai-debug-details");
@@ -159,12 +167,18 @@ if (!isFinalOutput) {
     autoVerifying: false,
     userChoseStep: false,
   };
-  let detector = createTriggerPadDetector({ calibrationFrames: 4, threshold: 0.24 });
+  let detector = createTriggerPadDetector({ calibrationFrames: 4, threshold: 0.24, clearStableMs: 1500, minClearFrames: 3 });
   let prevPadOccupied = false;
   let prevTriggerZoneKey = null;
   let prevHudLayoutKey = null;
   let prevMatchBoardId = null;
   let lastTriggerFrameId = null;
+  let holdClearUntilMs = 0;
+  let lastObservedMatchPhase = null;
+  let thoughtsPanelOpen = false;
+  let thoughtsScope = "match"; // "match" | "all"
+  let lastThoughtsRenderKey = "";
+  let thoughtsFetchInFlight = false;
 
   function schedulePadCalibration({ delayMs = 1100, clearServerPad = true } = {}) {
     const nowMs = Date.now();
@@ -705,6 +719,28 @@ if (!isFinalOutput) {
     }
     if (dashRedoBtn) {
       dashRedoBtn.disabled = busyAction || !m?.canRedo;
+    }
+
+    // Opt-in AI Thoughts toggle button + scrollable thought viewer (enabled in Settings -> AI)
+    const thoughtsAllowed = snap?.allowThoughtViewer === true;
+    if (!thoughtsAllowed) {
+      thoughtsPanelOpen = false;
+    }
+    if (dashThoughtsToggle) {
+      dashThoughtsToggle.hidden = !thoughtsAllowed;
+      dashThoughtsToggle.setAttribute("aria-pressed", String(thoughtsAllowed && thoughtsPanelOpen));
+    }
+    if (dashThoughtsToggleLabel) {
+      dashThoughtsToggleLabel.textContent = thoughtsPanelOpen ? "Hide AI Thoughts" : "Show AI Thoughts";
+    }
+    if (dashThoughtsPanel) {
+      dashThoughtsPanel.hidden = !(thoughtsAllowed && thoughtsPanelOpen);
+    }
+    if (dashThoughtsScopeMatch) {
+      dashThoughtsScopeMatch.classList.toggle("is-active", thoughtsScope === "match");
+    }
+    if (dashThoughtsScopeAll) {
+      dashThoughtsScopeAll.classList.toggle("is-active", thoughtsScope === "all");
     }
 
     // Collapsible Xeno Chat Box + Unread Question Badge
@@ -1941,7 +1977,8 @@ if (!isFinalOutput) {
     if (!settingsHost) return;
     settingsHost.replaceChildren();
 
-    // Top toggle bar: AI Play option is hidden on the Dashboard by default; requires a connected camera to enable.
+    // Top toggle bar: AI Xeno Player option is enabled on the Dashboard by default (requires camera to turn On);
+    // AI Thought Viewer in Dashboard is opt-in & disabled by default for maximum unpredictability.
     const camReady = isCameraReady();
     const isDashShown = Boolean(latestSnapshot?.showInDashboard === true || latestSnapshot?.enabled === true);
     const lockedNoCam = !camReady && !isDashShown;
@@ -1978,11 +2015,43 @@ if (!isFinalOutput) {
     visStrong.textContent = "Show AI Xeno Player option on Dashboard";
     const visSmall = document.createElement("small");
     visSmall.textContent = lockedNoCam
-      ? "A connected board camera is required to enable the AI Xeno Player option. Connect your camera in Dashboard → Camera first."
-      : "Hidden by default to keep the Dashboard clean. Turn this on to show the AI Xeno Player controls and Xeno audio options on Nemesis & Nemesis: Lockdown boards.";
+      ? "A connected board camera is required to show the AI Xeno Player option. Connect your camera in Dashboard → Camera first."
+      : "Shown by default on Nemesis & Nemesis: Lockdown boards (the AI itself still starts Off until you enable it). Turn this off to hide the panel from the Dashboard.";
     visText.append(visStrong, visSmall);
     visLabel.append(visCheck, visText);
     visBar.append(visLabel);
+
+    const thoughtOptAllowed = latestSnapshot?.allowThoughtViewer === true;
+    const thoughtLabel = document.createElement("label");
+    thoughtLabel.className = "inline-checkbox xeno-visibility-toggle xeno-visibility-divider";
+    const thoughtCheck = document.createElement("input");
+    thoughtCheck.type = "checkbox";
+    thoughtCheck.dataset.xenoAllowThoughtsToggle = "1";
+    thoughtCheck.checked = thoughtOptAllowed;
+    thoughtCheck.addEventListener("change", async () => {
+      const next = thoughtCheck.checked;
+      thoughtCheck.disabled = true;
+      try {
+        const snap = await apiJson("/api/xeno-ai/ui-visibility", {
+          boardId: getSelectedBoardId(),
+          allowThoughtViewer: next,
+        });
+        xenoHud.applySnapshot(snap);
+      } catch {
+        thoughtCheck.checked = !next;
+      } finally {
+        thoughtCheck.disabled = false;
+      }
+    });
+    const thoughtText = document.createElement("span");
+    thoughtText.className = "xeno-audio-check-text";
+    const thoughtStrong = document.createElement("strong");
+    thoughtStrong.textContent = "Allow viewing AI thoughts in Dashboard";
+    const thoughtSmall = document.createElement("small");
+    thoughtSmall.textContent = "Disabled by default. Adds a toggle in the Dashboard AI Xeno Player panel to inspect and scroll through the AI's reasoning. Note: reading the AI's thoughts makes the game easier — it is recommended to keep this off for more unpredictability.";
+    thoughtText.append(thoughtStrong, thoughtSmall);
+    thoughtLabel.append(thoughtCheck, thoughtText);
+    visBar.append(thoughtLabel);
     settingsHost.append(visBar);
 
     const provBox = document.createElement("section");
@@ -2704,8 +2773,19 @@ if (!isFinalOutput) {
         const serverBusy = Boolean(latestSnap.busy) || phase === "scanning" || phase === "thinking"
           || (isCardScanPhase && latestSnap.match?.activePlay?.cardScan?.status === "scanning");
 
+        // Hold clear transitions during active scanning/thinking and for 1800ms after entering
+        // active_play/card_scan so projector brightness & camera auto-exposure settle cleanly.
+        if (serverBusy) {
+          holdClearUntilMs = Math.max(holdClearUntilMs, nowMs + 1800);
+        } else if (phase && phase !== lastObservedMatchPhase && (phase === "active_play" || phase === "card_scan")) {
+          holdClearUntilMs = Math.max(holdClearUntilMs, nowMs + 1800);
+        }
+        lastObservedMatchPhase = phase || null;
+
         // Single calibrated Trigger Pad detector handles ALL phases (Turn, Card Scan, and Executed)!
-        const obs = detector.observe(patch, nowMs);
+        const obs = detector.observe(patch, nowMs, {
+          holdOccupied: serverBusy || nowMs < holdClearUntilMs,
+        });
 
         // While learning the empty table/board surface after enable or HUD move, show calibrating status & never trigger!
         if (obs.calibrating) {
@@ -2719,7 +2799,9 @@ if (!isFinalOutput) {
         const isOccupiedNow = obs.state === "occupied";
         const placedNow = isOccupiedNow && (!prevPadOccupied || obs.changed);
         const clearedNow = !isOccupiedNow && (prevPadOccupied || (obs.changed && obs.state === "empty"));
-        prevPadOccupied = isOccupiedNow;
+        if (!serverBusy || isOccupiedNow) {
+          prevPadOccupied = isOccupiedNow;
+        }
 
         const detectedKindFor = o => (o?.redPixels >= 6 ? "red cube" : o?.state === "occupied" ? "marker" : null);
 
@@ -2732,14 +2814,13 @@ if (!isFinalOutput) {
           return;
         }
 
-        // While the server is actively thinking/scanning, only sync pad occupancy via heartbeat so state stays accurate
-        // without queuing duplicate triggers or racing with an in-flight turn.
+        // While the server is actively thinking/scanning, keep pad occupancy locked without racing or false-clearing.
         if (serverBusy) {
-          if (obs.changed || nowMs - lastPadHeartbeatAt > 8000) {
+          if (nowMs - lastPadHeartbeatAt > 8000) {
             const res = await apiJson("/api/xeno-ai/trigger-pad", {
               boardId,
               pad: "turn",
-              state: isOccupiedNow ? "occupied" : "empty",
+              state: prevPadOccupied || isOccupiedNow ? "occupied" : "empty",
               score: obs.score,
               cameraConnected: true,
               detectedKind: detectedKindFor(obs),
@@ -3361,30 +3442,172 @@ if (!isFinalOutput) {
     });
   });
 
+  function formatThoughtEntryTag(entry) {
+    const r = Number.isFinite(entry?.round) ? `R${entry.round}` : "";
+    const t = Number.isFinite(entry?.turnNumber) ? `T${entry.turnNumber}` : "";
+    const prefix = [r, t].filter(Boolean).join(" · ");
+    let kind = "";
+    if (entry.eventType === "card_scan") {
+      kind = `CARD SCAN → ${entry.chosenCardName || entry.chosenCardId || "Card"}`;
+    } else if (entry.eventType === "card_scan_empty") {
+      kind = "CARD SCAN · No cards seen";
+    } else if (entry.eventType === "chat") {
+      kind = "CHAT REPLY";
+    } else if (entry.eventType === "turn_validation_retry") {
+      kind = `RETRY #${entry.attempt || 1}`;
+    } else if (entry.eventType === "turn_error" || entry.eventType === "card_scan_error") {
+      kind = "ERROR";
+    } else {
+      const act = String(entry.action || entry.decision?.action || entry.eventType || "TURN").replace(/_/g, " ").toUpperCase();
+      kind = entry.mode ? `${act} (${entry.mode})` : act;
+    }
+    return prefix ? `${prefix} · ${kind}` : kind;
+  }
+
+  function formatThoughtTime(iso, elapsedMs) {
+    const parts = [];
+    if (iso) {
+      try {
+        const d = new Date(iso);
+        if (!Number.isNaN(d.getTime())) {
+          parts.push(d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+        }
+      } catch {}
+    }
+    if (Number.isFinite(elapsedMs) && elapsedMs > 0) {
+      parts.push(`${(elapsedMs / 1000).toFixed(1)}s`);
+    }
+    return parts.join(" · ");
+  }
+
+  async function refreshThoughtsViewer({ force = false } = {}) {
+    if (!dashThoughtsList || !latestSnapshot?.allowThoughtViewer) return;
+    if (!thoughtsPanelOpen && !force) return;
+    if (thoughtsFetchInFlight) return;
+    thoughtsFetchInFlight = true;
+    try {
+      const matchId = thoughtsScope === "match" ? (latestSnapshot?.match?.matchId || "") : "";
+      const qs = new URLSearchParams({ limit: "200" });
+      if (matchId) qs.set("matchId", matchId);
+      const data = await apiJson(`/api/xeno-ai/thoughts?${qs.toString()}`).catch(() => null);
+      const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
+      const visibleEntries = rawEntries.filter(e => Boolean(e?.thoughtProcess || e?.tacticalMemory || e?.error));
+
+      if (dashThoughtsCount) {
+        dashThoughtsCount.textContent = String(visibleEntries.length);
+        dashThoughtsCount.hidden = visibleEntries.length === 0;
+      }
+
+      const renderKey = `${thoughtsScope}|${matchId}|${visibleEntries.length}|${visibleEntries.at(-1)?.timestamp || ""}`;
+      if (!force && renderKey === lastThoughtsRenderKey) return;
+      lastThoughtsRenderKey = renderKey;
+
+      const wasNearBottom = dashThoughtsList.scrollHeight - dashThoughtsList.scrollTop - dashThoughtsList.clientHeight < 36;
+      const prevScrollTop = dashThoughtsList.scrollTop;
+
+      dashThoughtsList.replaceChildren();
+      if (!visibleEntries.length) {
+        const empty = document.createElement("div");
+        empty.className = "xeno-thoughts-empty";
+        empty.textContent = thoughtsScope === "match"
+          ? "No AI thoughts recorded for this match yet. Trigger a Xeno turn to see its reasoning here."
+          : "No AI thought logs recorded yet.";
+        dashThoughtsList.append(empty);
+        return;
+      }
+
+      for (const entry of visibleEntries) {
+        const card = document.createElement("article");
+        const isErr = entry.eventType === "turn_error" || entry.eventType === "card_scan_error" || Boolean(entry.error);
+        card.className = `xeno-thought-card${isErr ? " is-error" : ""}`;
+
+        const head = document.createElement("div");
+        head.className = "xeno-thought-card-head";
+        const tag = document.createElement("span");
+        tag.className = "xeno-thought-card-tag";
+        tag.textContent = formatThoughtEntryTag(entry);
+        const time = document.createElement("span");
+        time.className = "xeno-thought-card-time";
+        time.textContent = formatThoughtTime(entry.timestamp, entry.elapsedMs);
+        head.append(tag, time);
+        card.append(head);
+
+        const body = document.createElement("div");
+        body.className = "xeno-thought-card-body";
+        body.textContent = entry.thoughtProcess || entry.error || "(No reasoning text)";
+        card.append(body);
+
+        if (entry.tacticalMemory) {
+          const mem = document.createElement("div");
+          mem.className = "xeno-thought-card-memory";
+          mem.textContent = `Memory: ${entry.tacticalMemory}`;
+          card.append(mem);
+        }
+        dashThoughtsList.append(card);
+      }
+
+      if (wasNearBottom || prevScrollTop === 0) {
+        dashThoughtsList.scrollTop = dashThoughtsList.scrollHeight;
+      } else {
+        dashThoughtsList.scrollTop = prevScrollTop;
+      }
+    } finally {
+      thoughtsFetchInFlight = false;
+    }
+  }
+
+  dashThoughtsToggle?.addEventListener("click", () => {
+    if (!latestSnapshot?.allowThoughtViewer) return;
+    thoughtsPanelOpen = !thoughtsPanelOpen;
+    renderDashboard();
+    if (thoughtsPanelOpen) {
+      void refreshThoughtsViewer({ force: true });
+    }
+  });
+
+  dashThoughtsScopeMatch?.addEventListener("click", () => {
+    thoughtsScope = "match";
+    lastThoughtsRenderKey = "";
+    renderDashboard();
+    void refreshThoughtsViewer({ force: true });
+  });
+
+  dashThoughtsScopeAll?.addEventListener("click", () => {
+    thoughtsScope = "all";
+    lastThoughtsRenderKey = "";
+    renderDashboard();
+    void refreshThoughtsViewer({ force: true });
+  });
+
+  dashThoughtsRefresh?.addEventListener("click", () => {
+    lastThoughtsRenderKey = "";
+    void refreshThoughtsViewer({ force: true });
+  });
+
   async function refreshDebugOutput() {
     if (!dashDebugDetails?.open || !dashDebugPre) return;
     try {
       const [dbg, logs] = await Promise.all([
         apiJson("/api/xeno-ai/state?debug=1"),
-        apiJson("/api/xeno-ai/logs?limit=12").catch(() => null),
+        latestSnapshot?.allowThoughtViewer ? apiJson("/api/xeno-ai/logs?limit=12").catch(() => null) : Promise.resolve(null),
       ]);
       if (dashThoughtFeed) {
         dashThoughtFeed.replaceChildren();
-        const recent = (logs?.entries ?? []).slice(-5).reverse();
-        for (const entry of recent) {
-          if (!entry?.thoughtProcess) continue;
-          const card = document.createElement("div");
-          card.className = "xeno-thought-item";
-          const meta = document.createElement("div");
-          meta.className = "xeno-thought-meta";
-          const tag = entry.eventType === "card_scan"
-            ? `R${entry.round} T${entry.turnNumber} · CARD SCAN -> ${entry.chosenCardName || entry.chosenCardId || "?"}`
-            : `R${entry.round} T${entry.turnNumber} · ${(entry.decision?.action || entry.eventType).toUpperCase()}${entry.decision?.mode ? ` (${entry.decision.mode})` : ""}`;
-          meta.textContent = tag;
-          const body = document.createElement("div");
-          body.textContent = entry.thoughtProcess;
-          card.append(meta, body);
-          dashThoughtFeed.append(card);
+        dashThoughtFeed.hidden = !latestSnapshot?.allowThoughtViewer;
+        if (latestSnapshot?.allowThoughtViewer) {
+          const recent = (logs?.entries ?? []).slice(-5).reverse();
+          for (const entry of recent) {
+            if (!entry?.thoughtProcess) continue;
+            const card = document.createElement("div");
+            card.className = "xeno-thought-item";
+            const meta = document.createElement("div");
+            meta.className = "xeno-thought-meta";
+            meta.textContent = formatThoughtEntryTag(entry);
+            const body = document.createElement("div");
+            body.textContent = entry.thoughtProcess;
+            card.append(meta, body);
+            dashThoughtFeed.append(card);
+          }
         }
       }
       const combined = {
@@ -3405,6 +3628,7 @@ if (!isFinalOutput) {
     const prevCfgKey = JSON.stringify(latestSnapshot?.config ?? null);
     const prevVoiceKey = JSON.stringify(latestSnapshot?.voiceStatus ?? null);
     const prevVis = Boolean(latestSnapshot?.showInDashboard);
+    const prevThoughtAllowed = Boolean(latestSnapshot?.allowThoughtViewer);
     latestSnapshot = snap;
 
     // Only recreate the Trigger Pad detector when sensitivity/timing config actually changes —
@@ -3417,7 +3641,8 @@ if (!isFinalOutput) {
       detector = createTriggerPadDetector({
         threshold: th,
         occupyStableMs: tz.occupyStableMs,
-        clearStableMs: tz.clearStableMs,
+        clearStableMs: Math.max(1500, tz.clearStableMs || 1500),
+        minClearFrames: 3,
         calibrationFrames: 4,
       });
       detector.resetBaseline({ settleDelayMs: 1100 });
@@ -3447,8 +3672,12 @@ if (!isFinalOutput) {
       JSON.stringify(snap?.config ?? null) !== prevCfgKey
       || JSON.stringify(snap?.voiceStatus ?? null) !== prevVoiceKey
       || Boolean(snap?.showInDashboard) !== prevVis
+      || Boolean(snap?.allowThoughtViewer) !== prevThoughtAllowed
     ) {
       if (!voiceInstallDialog?.open) renderSettingsPanel();
+    }
+    if (snap?.allowThoughtViewer === true && thoughtsPanelOpen) {
+      void refreshThoughtsViewer();
     }
     if (dashDebugDetails?.open) {
       void refreshDebugOutput();

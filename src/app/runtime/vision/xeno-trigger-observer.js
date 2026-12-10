@@ -19,12 +19,16 @@ export function createTriggerPadDetector({
   motionCeiling = 0.14,
   occupyStableMs = 1200,
   clearStableMs = 1000,
+  minClearFrames = 1,
   baselineAlpha = 0.03,
+  occupiedAlpha = 0.025,
   calibrationFrames = 1,
   requireRedMarker = false,
 } = {}) {
   let baseline = null;
   let baselineAccum = null;
+  let occupiedSnapshot = null;
+  let occupiedVisual = false;
   let calibCount = 0;
   let maxCalibNoise = 0;
   let noiseFloor = 0;
@@ -33,6 +37,7 @@ export function createTriggerPadDetector({
   let stableState = "empty"; // empty | occupied
   let candidateState = null;
   let candidateSince = 0;
+  let clearStreak = 0;
 
   function rgbSideLength(len) {
     if (len < 12 * 12 * 3 || len % 3 !== 0) return 0;
@@ -125,13 +130,14 @@ export function createTriggerPadDetector({
   }
 
   // Lighting-compensated empty-surface baseline + red-marker chroma-delta detector.
-  // Compares each interior pixel against the learned empty table/board surface so placing
-  // a red cube (or any physical token) on ANY table surface triggers cleanly with zero false positives.
-  function analyzeRgbPatch(curr, base, side) {
+  // Compares each interior pixel against the learned empty table/board surface (or against the
+  // captured occupied-cube snapshot when `symmetricChroma` is true) so placing a red cube triggers
+  // reliably and an unchanged cube stays locked through projector brightness / auto-exposure shifts.
+  function analyzeRgbPatch(curr, base, side, { symmetricChroma = false } = {}) {
     const nPixels = side * side;
-    // Ignore outermost ~10% border ring (5px on 48x48) so projected corner brackets / bezel glow
-    // can NEVER trigger false occupancy or keep the pad stuck occupied after removing the cube.
-    const borderMargin = Math.max(2, Math.round(side * 0.10));
+    // Ignore outermost ~6% border ring (3px on 48x48) — strictly excludes outer bezel bleed while
+    // keeping ~88% of the drop well active so slightly off-center cubes never fall out of the ROI.
+    const borderMargin = Math.max(2, Math.round(side * 0.06));
     const innerMax = side - borderMargin;
     const medR = medianChannelShift(curr, base, 0, side, borderMargin);
     const medG = medianChannelShift(curr, base, 1, side, borderMargin);
@@ -139,8 +145,10 @@ export function createTriggerPadDetector({
 
     const mask = new Uint8Array(nPixels);
     const redMask = new Uint8Array(nPixels);
+    const holdRedMask = new Uint8Array(nPixels);
     const mag = new Float32Array(nPixels);
     const redMag = new Float32Array(nPixels);
+    const holdRedMag = new Float32Array(nPixels);
     let rawSum = 0;
     let rawStrong = 0;
     let rawStrong14 = 0;
@@ -175,16 +183,26 @@ export function createTriggerPadDetector({
       compSum += dScore;
 
       // Red-cube chroma delta relative to the learned empty surface (immune to global light shift & wood tint!)
-      const currRedExcess = cr - Math.max(cg, cb);
+      const maxGb = Math.max(cg, cb);
+      const currRedExcess = cr - maxGb;
       const baseRedExcess = br - Math.max(bg, bb);
       const redGain = (currRedExcess - baseRedExcess) / 255;
-      const isRedObjectPixel = redGain >= 0.11 && currRedExcess >= 26 && cr >= 70 && dMax >= 0.085;
+      const redRatio = cr / Math.max(1, maxGb);
+      const isRedObjectPixel = redGain >= 0.095 && currRedExcess >= 22 && cr >= 52 && redRatio >= 1.32 && dMax >= 0.075;
+      const isHoldRedPixel = redGain >= 0.055 && currRedExcess >= 14 && cr >= 36 && redRatio >= 1.22 && dMax >= 0.05;
+      const isSymmetricChromaChange = symmetricChroma
+        && Math.abs(currRedExcess - baseRedExcess) / 255 >= 0.075
+        && dMax >= 0.06;
       if (isRedObjectPixel) {
         redMask[i] = 1;
         redMag[i] = Math.min(1, redGain * 1.85 + dScore * 0.45);
       }
+      if (isHoldRedPixel) {
+        holdRedMask[i] = 1;
+        holdRedMag[i] = Math.min(1, redGain * 1.85 + dScore * 0.45);
+      }
 
-      if (dMax >= fgThreshold || dScore >= fgThreshold * 0.92 || isRedObjectPixel) {
+      if (dMax >= fgThreshold || dScore >= fgThreshold * 0.92 || isRedObjectPixel || isSymmetricChromaChange) {
         mask[i] = 1;
         fgCount++;
       }
@@ -192,22 +210,23 @@ export function createTriggerPadDetector({
 
     const genBlob = largestBlobStats(mask, mag, side);
     const redBlob = largestBlobStats(redMask, redMag, side);
+    const holdRedBlob = largestBlobStats(holdRedMask, holdRedMag, side);
 
     const innerSide = Math.max(1, innerMax - borderMargin);
     const innerPixels = innerSide * innerSide;
 
-    // Red cube/marker relative to empty surface: crisp localized red blob (>= 8 px on 48x48)
-    const minRedPixels = Math.max(6, Math.round(innerPixels * 0.005));
-    const fullRedPixels = Math.max(20, Math.round(innerPixels * 0.024));
+    // Red cube/marker relative to empty surface: crisp localized red blob (>= 6 px on 48x48)
+    const minRedPixels = Math.max(6, Math.round(innerPixels * 0.004));
+    const fullRedPixels = Math.max(20, Math.round(innerPixels * 0.022));
     let redScore = 0;
     if (redBlob.size >= minRedPixels) {
       const areaFactor = Math.min(1, redBlob.size / fullRedPixels);
       redScore = Math.min(1, areaFactor * 0.45 + Math.min(1, redBlob.contrast * 1.15) * 0.55);
     }
 
-    // General physical token blob (noise token / miniature): requires slightly larger contiguous blob (>= 12 px)
-    const minBlobPixels = Math.max(10, Math.round(innerPixels * 0.0075));
-    const fullTokenPixels = Math.max(28, Math.round(innerPixels * 0.030));
+    // General physical token blob (noise token / miniature): requires slightly larger contiguous blob (>= 10 px)
+    const minBlobPixels = Math.max(10, Math.round(innerPixels * 0.0065));
+    const fullTokenPixels = Math.max(28, Math.round(innerPixels * 0.028));
     let blobScore = 0;
     if (genBlob.size >= minBlobPixels) {
       const areaFactor = Math.min(1, genBlob.size / fullTokenPixels);
@@ -240,6 +259,7 @@ export function createTriggerPadDetector({
       redScore,
       blobPixels: Math.max(redBlob.size, genBlob.size),
       redPixels: redBlob.size,
+      holdRedPixels: holdRedBlob.size,
       blobContrast: Math.max(redBlob.contrast, genBlob.contrast),
       compMean: compSum / innerPixels,
       fgCount,
@@ -287,6 +307,8 @@ export function createTriggerPadDetector({
       const nowMs = Number.isFinite(opts?.nowMs) ? opts.nowMs : Date.now();
       baseline = patch ? Float32Array.from(patch) : null;
       baselineAccum = null;
+      occupiedSnapshot = null;
+      occupiedVisual = false;
       calibCount = 0;
       maxCalibNoise = 0;
       noiseFloor = 0;
@@ -295,6 +317,7 @@ export function createTriggerPadDetector({
       stableState = "empty";
       candidateState = null;
       candidateSince = 0;
+      clearStreak = 0;
     },
 
     getState() {
@@ -305,7 +328,7 @@ export function createTriggerPadDetector({
       return !baseline || nowMs < settleUntilMs;
     },
 
-    observe(patch, nowMs = Date.now(), { onnxOccupied = false } = {}) {
+    observe(patch, nowMs = Date.now(), { onnxOccupied = false, holdOccupied = false } = {}) {
       if (!patch || !patch.length) {
         return { state: stableState, calibrating: !baseline, changed: false, score: 0, motion: 0, blobPixels: 0, redPixels: 0 };
       }
@@ -358,12 +381,13 @@ export function createTriggerPadDetector({
       const side = rgbSideLength(patch.length);
       const analysis = side
         ? analyzeRgbPatch(patch, baseline, side)
-        : { score: simplePatchDiff(patch, baseline), redScore: 0, blobPixels: 0, redPixels: 0, occluded: false };
+        : { score: simplePatchDiff(patch, baseline), redScore: 0, blobPixels: 0, redPixels: 0, holdRedPixels: 0, compMean: 0, occluded: false };
 
       // Moving hand crossing over the pad -> hold state steady until still!
       if (motion > motionCeiling) {
         candidateState = null;
         candidateSince = 0;
+        clearStreak = 0;
         return { state: stableState, calibrating: false, changed: false, score: analysis.score, motion, moving: true, occluded: false, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
@@ -372,17 +396,71 @@ export function createTriggerPadDetector({
       if (analysis.occluded && !onnxOccupied) {
         candidateState = null;
         candidateSince = 0;
+        clearStreak = 0;
         return { state: stableState, calibrating: false, changed: false, score: analysis.score, motion, moving: false, occluded: true, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
+      }
+
+      // During active scanning/thinking or immediate post-phase auto-exposure settling, hold occupied state
+      // so projector lighting transitions can never trigger a false cube removal!
+      if (holdOccupied && stableState === "occupied") {
+        candidateState = null;
+        candidateSince = 0;
+        clearStreak = 0;
+        return { state: stableState, calibrating: false, changed: false, score: Math.max(analysis.score, threshold), motion, moving: false, holding: true, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
+      }
+
+      // Two-prototype lock while occupied: compare against BOTH the empty baseline AND the confirmed
+      // occupied-cube snapshot. An unchanged cube matches `occupiedSnapshot` even under strong dimming /
+      // projector spill, whereas actually removing the cube creates a large localized delta vs `occupiedSnapshot`
+      // AND drops back to `baseline`.
+      let stillMatchesOccupied = false;
+      let occDiffScore = 1;
+      if (stableState === "occupied" && occupiedVisual && occupiedSnapshot && occupiedSnapshot.length === patch.length) {
+        if (side) {
+          const occAnalysis = analyzeRgbPatch(patch, occupiedSnapshot, side, { symmetricChroma: true });
+          occDiffScore = occAnalysis.score;
+          const nothingChangedFromOccupied = occAnalysis.score < Math.max(0.14, threshold * 0.62)
+            && occAnalysis.blobPixels < 8
+            && occAnalysis.redPixels < 4;
+          const closerToOccupiedThanEmpty = occAnalysis.compMean < analysis.compMean * 0.90
+            && occAnalysis.score + 0.05 < analysis.score;
+          stillMatchesOccupied = nothingChangedFromOccupied || closerToOccupiedThanEmpty;
+        } else {
+          occDiffScore = simplePatchDiff(patch, occupiedSnapshot);
+          stillMatchesOccupied = occDiffScore < Math.max(0.10, threshold * 0.55) && occDiffScore < analysis.score;
+        }
       }
 
       const score = onnxOccupied ? Math.max(analysis.score, threshold + 0.18) : analysis.score;
       const isOccupied = score >= threshold;
-      const isClear = score <= threshold * 0.72 && !onnxOccupied && analysis.redPixels < 4;
+      const clearThreshold = threshold * 0.58;
+      const isClear = !onnxOccupied
+        && !stillMatchesOccupied
+        && score <= clearThreshold
+        && analysis.redPixels < 4
+        && (analysis.holdRedPixels ?? 0) < 4;
 
-      // Slowly adapt baseline ONLY while confirmed empty AND no localized blob is present
+      // Slowly adapt empty baseline ONLY while confirmed empty AND no localized blob is present
       if (stableState === "empty" && isClear && analysis.blobPixels < 6 && analysis.redPixels < 4) {
         for (let i = 0; i < baseline.length; i++) {
           baseline[i] = baseline[i] * (1 - baselineAlpha) + patch[i] * baselineAlpha;
+        }
+      }
+
+      // Slowly adapt occupied prototype ONLY while confirmed occupied & clearly still showing the cube
+      // (so slow camera AE / lighting drift over a long turn keeps the prototype tightly locked!)
+      if (
+        stableState === "occupied"
+        && occupiedVisual
+        && occupiedSnapshot
+        && occupiedSnapshot.length === patch.length
+        && !isClear
+        && motion <= motionCeiling * 0.5
+        && occDiffScore < 0.16
+        && (score >= threshold * 0.78 || analysis.redPixels >= 5 || (analysis.holdRedPixels ?? 0) >= 6)
+      ) {
+        for (let i = 0; i < occupiedSnapshot.length; i++) {
+          occupiedSnapshot[i] = occupiedSnapshot[i] * (1 - occupiedAlpha) + patch[i] * occupiedAlpha;
         }
       }
 
@@ -393,20 +471,34 @@ export function createTriggerPadDetector({
       if (desired === stableState) {
         candidateState = null;
         candidateSince = 0;
+        clearStreak = 0;
         return { state: stableState, calibrating: false, changed: false, score, motion, moving: false, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
       if (candidateState !== desired) {
         candidateState = desired;
         candidateSince = nowMs;
+        clearStreak = desired === "empty" ? 1 : 0;
         return { state: stableState, calibrating: false, changed: false, score, motion, moving: false, pending: desired, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
+      if (desired === "empty") clearStreak += 1;
+
       const requiredMs = desired === "occupied" ? occupyStableMs : clearStableMs;
-      if (nowMs - candidateSince >= requiredMs) {
+      const requiredClearFrames = Math.max(1, Math.round(Number(minClearFrames) || 1));
+      const framesSatisfied = desired !== "empty" || clearStreak >= requiredClearFrames;
+      if (nowMs - candidateSince >= requiredMs && framesSatisfied) {
         stableState = desired;
         candidateState = null;
         candidateSince = 0;
+        clearStreak = 0;
+        if (desired === "occupied") {
+          occupiedSnapshot = Float32Array.from(patch);
+          occupiedVisual = analysis.score >= threshold * 0.65 || analysis.redPixels >= 4 || analysis.blobPixels >= 8;
+        } else {
+          occupiedSnapshot = null;
+          occupiedVisual = false;
+        }
         return { state: stableState, calibrating: false, changed: true, score, motion, moving: false, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
@@ -699,7 +791,9 @@ function drawOrientedCameraQuad(ctx, bitmap, camCorners, dstX, dstY, dstW, dstH,
 }
 
 // Browser-side runtime helper to sample a 48x48 RGB patch strictly inside the oriented Trigger Pad interior.
-export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 48) {
+// `camCorners` already represents `getXenoTriggerWellSubRect` (inner #000000 drop well), so a gentle -0.06
+// margin trims only sub-pixel homography bleed from the static corner ticks without cutting off off-center cubes.
+export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 48, { margin = -0.06 } = {}) {
   if (!bitmap || !camCorners || camCorners.length < 4) return null;
   const pts = camCorners.map(([nx, ny]) => [nx * bitmap.width, ny * bitmap.height]);
   const w = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
@@ -709,8 +803,7 @@ export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 48)
     ? new OffscreenCanvas(sampleSize, sampleSize)
     : Object.assign(document.createElement("canvas"), { width: sampleSize, height: sampleSize });
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  // Negative margin (-0.22) shrinks 22% inward on all sides to exclude the outer corner ticks & labels completely
-  const ok = drawOrientedCameraQuad(ctx, bitmap, camCorners, 0, 0, sampleSize, sampleSize, { margin: -0.22 });
+  const ok = drawOrientedCameraQuad(ctx, bitmap, camCorners, 0, 0, sampleSize, sampleSize, { margin });
   if (!ok) return null;
   const { data } = ctx.getImageData(0, 0, sampleSize, sampleSize);
   const out = new Uint8Array(sampleSize * sampleSize * 3);

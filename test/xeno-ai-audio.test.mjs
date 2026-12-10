@@ -582,17 +582,9 @@ test("Multi-model voice service tracks per-model installation, switches warm eng
   assert.equal(sfxTest.statusCode, 200);
   assert.equal(sfxTest.payload.ok, true);
 
-  // Dashboard AI Play option is hidden by default and toggled cleanly via /api/xeno-ai/ui-visibility
-  assert.equal(engine.getPublicSnapshot("nemesis-board-a").showInDashboard, false);
-  const visOn = {};
-  await routeHandler(
-    { method: "POST", headers: {}, _body: { boardId: "nemesis-board-a", showInDashboard: true } },
-    visOn,
-    "/api/xeno-ai/ui-visibility",
-    new URLSearchParams(),
-  );
-  assert.equal(visOn.statusCode, 200);
-  assert.equal(visOn.payload.showInDashboard, true);
+  // Dashboard AI Xeno Player option is visible by default (still Off until enabled), while AI Thoughts viewer is disabled by default
+  assert.equal(engine.getPublicSnapshot("nemesis-board-a").showInDashboard, true);
+  assert.equal(engine.getPublicSnapshot("nemesis-board-a").allowThoughtViewer, false);
   const visOff = {};
   await routeHandler(
     { method: "POST", headers: {}, _body: { boardId: "nemesis-board-a", showInDashboard: false } },
@@ -602,6 +594,16 @@ test("Multi-model voice service tracks per-model installation, switches warm eng
   );
   assert.equal(visOff.statusCode, 200);
   assert.equal(visOff.payload.showInDashboard, false);
+  const visOn = {};
+  await routeHandler(
+    { method: "POST", headers: {}, _body: { boardId: "nemesis-board-a", showInDashboard: true, allowThoughtViewer: true } },
+    visOn,
+    "/api/xeno-ai/ui-visibility",
+    new URLSearchParams(),
+  );
+  assert.equal(visOn.statusCode, 200);
+  assert.equal(visOn.payload.showInDashboard, true);
+  assert.equal(visOn.payload.allowThoughtViewer, true);
 
   // 3. Multi-engine warm GPU worker switching (qwen3-0.6b -> chatterbox)
   if (fs.existsSync(realPy)) {

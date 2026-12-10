@@ -574,3 +574,138 @@ test("Xeno AI routes require a connected camera to enable the AI option or activ
   assert.equal(replies.at(-1).code, 200);
   assert.equal(replies.at(-1).body.enabled, true);
 });
+
+test("TriggerPadDetector holds an unchanged red cube through severe auto-exposure dimming, projector tint shifts, off-center placement, holdOccupied, and glitch frames, then clears cleanly when removed", () => {
+  const side = 48;
+  const makeRgb = (r, g, b) => {
+    const arr = new Uint8Array(side * side * 3);
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i] = r; arr[i + 1] = g; arr[i + 2] = b;
+    }
+    return arr;
+  };
+  const pasteCube = (base, x0, y0, size, r, g, b) => {
+    const copy = Uint8Array.from(base);
+    for (let y = y0; y < y0 + size; y++) {
+      for (let x = x0; x < x0 + size; x++) {
+        const p = (y * side + x) * 3;
+        copy[p] = r; copy[p + 1] = g; copy[p + 2] = b;
+      }
+    }
+    return copy;
+  };
+
+  // Dark tabletop surface with an off-center small 6x6 red cube near the edge (x=4, y=20)
+  const emptyDark = makeRgb(34, 36, 42);
+  const dimCubePlaced = pasteCube(emptyDark, 4, 20, 6, 92, 22, 24);
+  // Severe -40% camera auto-exposure dimming when bright card renders next to pad (cube R drops to 54, below old 70 cutoff!)
+  const severeAeDimEmpty = makeRgb(20, 21, 25);
+  const severeAeDimCube = pasteCube(severeAeDimEmpty, 4, 20, 6, 54, 15, 16);
+  // Warm projector spill across pad while cube stays put
+  const warmSpillCube = pasteCube(makeRgb(50, 42, 40), 4, 20, 6, 102, 28, 26);
+
+  const det = createTriggerPadDetector({
+    threshold: 0.24,
+    occupyStableMs: 700,
+    clearStableMs: 1200,
+    minClearFrames: 3,
+  });
+
+  // Learn empty baseline
+  det.observe(emptyDark, 0);
+  assert.equal(det.getState(), "empty");
+
+  // Off-center red cube (x=4) triggers occupied reliably thanks to expanded inner ROI
+  det.observe(dimCubePlaced, 500);
+  const occ = det.observe(dimCubePlaced, 1300);
+  assert.equal(occ.changed, true);
+  assert.equal(occ.state, "occupied");
+
+  // Severe -40% AE dimming while cube is UNCHANGED for 4 seconds must NEVER false-clear!
+  for (const t of [1900, 2500, 3100, 3800, 4600, 5400]) {
+    const res = det.observe(severeAeDimCube, t);
+    assert.equal(res.state, "occupied", `Unchanged cube falsely cleared under AE dimming at t=${t}`);
+    assert.equal(res.changed, false);
+  }
+
+  // Warm projector spill while cube is UNCHANGED must NEVER false-clear!
+  for (const t of [6000, 6600, 7400]) {
+    const res = det.observe(warmSpillCube, t);
+    assert.equal(res.state, "occupied", `Unchanged cube falsely cleared under projector spill at t=${t}`);
+    assert.equal(res.changed, false);
+  }
+
+  // holdOccupied=true during active scanning/thinking holds even if a single frame looks blank
+  assert.equal(det.observe(emptyDark, 8000, { holdOccupied: true }).state, "occupied");
+  assert.equal(det.observe(emptyDark, 9600, { holdOccupied: true }).state, "occupied");
+
+  // Single/double glitch frames (< minClearFrames) must NOT clear
+  assert.equal(det.observe(emptyDark, 10200).state, "occupied");
+  assert.equal(det.observe(emptyDark, 11500).state, "occupied"); // only 2 frames < minClearFrames=3
+  // Back to cube resets clear streak
+  assert.equal(det.observe(dimCubePlaced, 12000).state, "occupied");
+
+  // Actually removing the cube for >= clearStableMs AND >= 3 frames DOES clear cleanly!
+  assert.equal(det.observe(emptyDark, 12600).state, "occupied");
+  assert.equal(det.observe(emptyDark, 13200).state, "occupied");
+  const cleared = det.observe(emptyDark, 14000);
+  assert.equal(cleared.changed, true);
+  assert.equal(cleared.state, "empty");
+});
+
+test("GET /api/xeno-ai/thoughts gates on allowThoughtViewer opt-in and serves sanitized thoughts when enabled", async () => {
+  const replies = [];
+  let allowThoughts = false;
+  const sampleEntries = [
+    {
+      timestamp: "2026-12-10T19:30:00.000Z",
+      eventType: "turn_decision",
+      matchId: "m1",
+      round: 1,
+      turnNumber: 1,
+      action: "play_card",
+      mode: "attack",
+      thoughtProcess: "Ambushes isolated Scout in room 014.",
+      tacticalMemory: "Scout is wounded in 014.",
+    },
+  ];
+  const handler = createXenoAiRouteHandler({
+    engine: {
+      getPublicSnapshot: () => ({ supported: true, enabled: true, showInDashboard: true, allowThoughtViewer: allowThoughts }),
+      isThoughtViewerAllowed: () => allowThoughts,
+      setAllowThoughtViewer: async (v) => {
+        allowThoughts = Boolean(v);
+        return { supported: true, enabled: true, showInDashboard: true, allowThoughtViewer: allowThoughts };
+      },
+      getThoughts: async ({ matchId }) => ({
+        entries: matchId ? sampleEntries.filter(e => e.matchId === matchId) : sampleEntries,
+      }),
+    },
+    providers: {},
+    credentialsStore: { getActiveProvider: () => "codex-cli", getModel: () => "gpt-5.4" },
+    getActiveBoardId: () => "nemesis-lockdown-a",
+    updateBoardXenoConfig: async () => {},
+    parseJsonBody: async () => ({ boardId: "nemesis-lockdown-a", allowThoughtViewer: true }),
+    sendJson: (_res, code, body) => replies.push({ code, body }),
+  });
+
+  const remoteGet = { method: "GET", headers: { host: "192.168.0.16:4173" }, socket: { remoteAddress: "192.168.0.50" } };
+  // Disabled by default -> returns allowed: false and empty entries
+  await handler(remoteGet, {}, "/api/xeno-ai/thoughts", new URLSearchParams("matchId=m1"));
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.allowed, false);
+  assert.deepEqual(replies.at(-1).body.entries, []);
+
+  // Enable allowThoughtViewer via POST /api/xeno-ai/ui-visibility (even without camera check firing)
+  const postReq = { method: "POST", headers: { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173" }, socket: { remoteAddress: "127.0.0.1" } };
+  await handler(postReq, {}, "/api/xeno-ai/ui-visibility", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.allowThoughtViewer, true);
+
+  // Now GET /api/xeno-ai/thoughts works even from LAN Dashboard tablet!
+  await handler(remoteGet, {}, "/api/xeno-ai/thoughts", new URLSearchParams("matchId=m1"));
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.allowed, true);
+  assert.equal(replies.at(-1).body.entries.length, 1);
+  assert.equal(replies.at(-1).body.entries[0].thoughtProcess, "Ambushes isolated Scout in room 014.");
+});

@@ -85,9 +85,11 @@ export function createXenoAiEngine({
   random = Math.random,
 } = {}) {
   // Always start disabled by default on server launch; users explicitly enable (and pick/start a session).
-  // The Dashboard AI Play option is also hidden by default until opted in via Settings -> AI.
+  // The Dashboard AI Xeno Player option is visible by default on supported boards (and can be hidden in Settings -> AI).
+  // Viewing the AI's internal thoughts in the Dashboard is disabled by default for maximum unpredictability.
   const enabledByBoard = Object.create(null);
-  let showInDashboard = false;
+  let showInDashboard = true;
+  let allowThoughtViewer = false;
   let transientHudLayoutByBoard = Object.create(null);
   let match = null;
   let savedSessions = [];
@@ -151,6 +153,7 @@ export function createXenoAiEngine({
       }
       if (saved.lastBoardObservation) lastBoardObservation = saved.lastBoardObservation;
       if (typeof saved.showInDashboard === "boolean") showInDashboard = saved.showInDashboard;
+      if (typeof saved.allowThoughtViewer === "boolean") allowThoughtViewer = saved.allowThoughtViewer;
     }
   } catch (err) {
     if (err.code !== "ENOENT") console.warn("[xeno-ai-engine] Could not restore state:", err.message);
@@ -163,6 +166,7 @@ export function createXenoAiEngine({
       schema: "tt-beamer.xeno-ai-runtime.v2",
       savedAt: now(),
       showInDashboard,
+      allowThoughtViewer,
       match,
       savedSessions,
       lastBoardObservation,
@@ -176,12 +180,18 @@ export function createXenoAiEngine({
     return writeQueue;
   }
 
+  const memoryThoughtLogs = [];
+
   function appendThoughtLog(entry) {
-    if (!thoughtLogPath) return Promise.resolve();
     const record = {
       timestamp: new Date(now()).toISOString(),
       ...entry,
     };
+    memoryThoughtLogs.push(record);
+    if (memoryThoughtLogs.length > 250) {
+      memoryThoughtLogs.splice(0, memoryThoughtLogs.length - 250);
+    }
+    if (!thoughtLogPath) return Promise.resolve();
     const line = `${JSON.stringify(record)}\n`;
     logWriteQueue = logWriteQueue.then(async () => {
       await mkdir(path.dirname(thoughtLogPath), { recursive: true });
@@ -200,25 +210,56 @@ export function createXenoAiEngine({
     return logWriteQueue;
   }
 
-  async function getThoughtLogs({ limit = 40 } = {}) {
+  async function getThoughtLogs({ limit = 40, matchId = null } = {}) {
     await logWriteQueue;
-    if (!thoughtLogPath) return { logPath: null, entries: [] };
+    const cap = Math.max(1, Math.min(200, Number(limit) || 40));
+    const filterByMatch = list => (matchId ? list.filter(item => item?.matchId === matchId) : list);
+    if (!thoughtLogPath) {
+      return { logPath: null, entries: filterByMatch(memoryThoughtLogs).slice(-cap) };
+    }
     try {
       const raw = await readFile(thoughtLogPath, "utf8");
       const lines = raw.split(/\r?\n/).filter(Boolean);
-      const cap = Math.max(1, Math.min(200, Number(limit) || 40));
-      const slice = lines.slice(-cap);
-      const entries = [];
-      for (const line of slice) {
+      const parsed = [];
+      for (const line of lines) {
         try {
-          entries.push(JSON.parse(line));
+          parsed.push(JSON.parse(line));
         } catch {}
       }
-      return { logPath: thoughtLogPath, entries };
+      return { logPath: thoughtLogPath, entries: filterByMatch(parsed).slice(-cap) };
     } catch (err) {
-      if (err.code === "ENOENT") return { logPath: thoughtLogPath, entries: [] };
+      if (err.code === "ENOENT") {
+        return { logPath: thoughtLogPath, entries: filterByMatch(memoryThoughtLogs).slice(-cap) };
+      }
       throw err;
     }
+  }
+
+  async function getThoughts({ limit = 120, matchId = null } = {}) {
+    const { entries } = await getThoughtLogs({ limit, matchId });
+    return {
+      entries: entries.map(entry => ({
+        timestamp: entry.timestamp ?? null,
+        eventType: entry.eventType ?? "turn_decision",
+        matchId: entry.matchId ?? null,
+        boardId: entry.boardId ?? null,
+        round: entry.round ?? null,
+        turnNumber: entry.turnNumber ?? null,
+        attempt: entry.attempt ?? null,
+        model: entry.model ?? null,
+        elapsedMs: Number.isFinite(entry.elapsedMs) ? entry.elapsedMs : null,
+        action: entry.decision?.action ?? entry.chatAction ?? null,
+        mode: entry.decision?.mode ?? null,
+        chosenCardName: entry.chosenCardName ?? null,
+        chosenCardId: entry.chosenCardId ?? null,
+        publicDirective: entry.decision?.publicDirective ?? null,
+        thoughtProcess: entry.thoughtProcess ?? null,
+        tacticalMemory: entry.tacticalMemory ?? null,
+        playerMessage: entry.playerMessage ?? null,
+        reply: entry.reply ?? null,
+        error: entry.error ?? null,
+      })),
+    };
   }
 
   function boardConfigFor(boardId = getActiveBoardId?.()) {
@@ -331,7 +372,7 @@ export function createXenoAiEngine({
     const cfg = boardConfigFor(boardId);
     const cameraConnected = getCameraConnected();
     if (!cfg) {
-      return { supported: false, enabled: false, showInDashboard, cameraConnected, config: null, match: null, savedSessions: [] };
+      return { supported: false, enabled: false, showInDashboard, allowThoughtViewer, cameraConnected, config: null, match: null, savedSessions: [] };
     }
     const activeMatch = cfg.enabled ? ensureMatchFor(boardId) : (match?.boardId === boardId ? match : null);
     const canUndoLastTurn = Boolean(activeMatch && lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === activeMatch.matchId);
@@ -341,6 +382,7 @@ export function createXenoAiEngine({
       supported: true,
       enabled: cfg.enabled,
       showInDashboard,
+      allowThoughtViewer,
       cameraConnected,
       busy,
       config: cfg,
@@ -724,6 +766,17 @@ export function createXenoAiEngine({
     await persist();
     broadcast("xeno-ai-visibility");
     return getPublicSnapshot(boardId);
+  }
+
+  async function setAllowThoughtViewer(allowed, boardId = getActiveBoardId?.()) {
+    allowThoughtViewer = Boolean(allowed);
+    await persist();
+    broadcast("xeno-ai-thought-visibility");
+    return getPublicSnapshot(boardId);
+  }
+
+  function isThoughtViewerAllowed() {
+    return allowThoughtViewer;
   }
 
   async function startNewMatch(boardId = getActiveBoardId?.()) {
@@ -1574,8 +1627,11 @@ export function createXenoAiEngine({
     getPublicSnapshot,
     getDebugSnapshot,
     getThoughtLogs,
+    getThoughts,
+    isThoughtViewerAllowed,
     setEnabled,
     setShowInDashboard,
+    setAllowThoughtViewer,
     startNewMatch,
     triggerTurn,
     resolveCardScan,
