@@ -42,12 +42,12 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventP
         "- Setting: Martian Underground Facility (3 powered Sections: P01, P02, P03) with classic Intruders (Larva, Creeper, Adult, Breeder, Queen).",
         "- Power & Darkness: Unpowered sections are in DARKNESS — human characters suffer extra wounds/penalties in dark rooms! Prioritize ambushing crew in unpowered/dark rooms and cutting off Backup Power / Generator access.",
         "- Vertical Chokepoints: Elevator docks (S-01 / S-02 / S-03) and Stairs connect levels. Blocking Elevator docks or Stairs traps isolated characters and delays escape to CSS Pods, Isolation Room, or Mars Bunker.",
-        "- Board B Mars Surface: Rooms marked [SURFACE-AREA->BAG] border orange Mars Surface Areas (#1/#2/#4), which act as Technical Corridors (an Intruder moving into them discards Injuries and returns to the Intruder Bag). Watch airlocks leading onto the Mars Surface & Rover routes.",
+        "- Board B Mars Surface Crossroads & Exit Rooms: Exit Rooms (004, 009, 016, 005, 023) and Mars Bunker (BUNKER) connect via numberless exterior Mars Surface Paths to the 3 Crossroads (CR-1 West, CR-2 Central, CR-3 East). Both Characters and Intruders can move OUT of Exit Rooms onto Crossroads (using Move=ANY or Coordinated Hunt) and travel along CR-1 <-> CR-2 <-> CR-3 to ambush surface crew! Numbered exits marked [SURFACE-AREA->BAG] still send Intruders back to the Intruder Bag.",
         "- Study the camera image carefully! Identify revealed Room tiles, Power tokens (P01/P02/P03), Elevator position, CSS hatches, Isolation Room, miniature types (Larva, Creeper, Adult, Breeder, Queen), characters, doors, fire, malfunctions, noise tokens, and Time Track.",
         "- Track human movement across turns and deduce their hidden Objectives (CSS escape pods, Isolation Room survival, Mars Bunker/Rover escape, Contingency check, Knowledge/Weakness research, Self-Destruct).",
         "- Early game (0 Intruders on board): Use PURSUIT on characters in dark rooms or rooms surrounded by Noise markers to force immediate Encounters, or PLANNING to trigger disruptive Events. Pass and keep your strongest card if remaining hand cards have no valid targets.",
         "- Mid/Late game: Ambush isolated/dark-room crew, contest CSS Hatches, Isolation Room, Elevator docks, and Mars Surface airlocks, apply pressure with Attack (2/3 cards) and Coordinated Hunt, and drop Metamorphosis when crew carry Contamination or Larvae.",
-        `- ALWAYS write a crisp, unambiguous \`publicDirective\` that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..${maxRoomStr}, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.`,
+        `- ALWAYS write a crisp, COMPLETE, concise \`publicDirective\` (1–2 short sentences, <= 170 chars) that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..${maxRoomStr}, Crossroads CR-1/CR-2/CR-3/BUNKER if on Mars Surface, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.`,
       ]
     : [
         "=== STRATEGIC PRIORITIES ===",
@@ -55,7 +55,7 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventP
         "- Track human movement across turns and deduce their hidden Objectives (Earth vs Mars coordinates, Hibernatorium, Engine repair/sabotage, Egg/Weakness research, Self-Destruct, Escape Pods).",
         "- Early game (0 Intruders on board): Use PURSUIT on characters near rooms with existing Noise markers (to force immediate Encounters!) or PLANNING to draw disruptive Events. Pass and keep your strongest card if remaining hand cards have no valid targets.",
         "- Mid/Late game: Ambush isolated or wounded crew, block Hibernatorium once Time hits blue (8..1), contest Cockpit/Engines/Evacuation sections, keep pressure with Attack (2/3 cards) and Coordinated Hunt, and drop Metamorphosis when crew carry Contamination or Larvae.",
-        `- ALWAYS write a crisp, unambiguous \`publicDirective\` that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..${maxRoomStr}, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.`,
+        `- ALWAYS write a crisp, COMPLETE, concise \`publicDirective\` (1–2 short sentences, <= 170 chars) that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..${maxRoomStr}, Crossroads CR-1/CR-2/CR-3/BUNKER if on Mars Surface, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.`,
       ];
 
   return [

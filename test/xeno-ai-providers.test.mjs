@@ -180,12 +180,24 @@ test("Subscription CLI bridges (codex, claude, agy) build official commands and 
     assert.ok(spawned[3].args.at(-1).includes("U"));
     assert.equal(spawned[3].stdinWritten, "");
 
-    // Antigravity oversized prompt (> 12KB) spills to tmpDir/prompt.txt for Windows CreateProcessW safety
-    const hugePrompt = "X".repeat(15_000);
+    // Antigravity oversized prompt (> 24KB) spills to tmpDir/prompt.txt for Windows CreateProcessW safety
+    const hugePrompt = "X".repeat(25_000);
     await providers.invokeStructured({ providerId: "antigravity-cli", systemPrompt: "S", userPrompt: hugePrompt, images: [] });
     assert.ok(spawned[4].args.at(-1).startsWith("-p=Read and follow all instructions in "));
     assert.ok(spawned[4].args.at(-1).length < 400);
     assert.ok(spawned[4].promptFileContent?.includes(hugePrompt));
+
+    // Resumed Antigravity session omits repeated heavy systemPrompt to keep Turn 2+ fast & inline
+    await providers.invokeStructured({
+      providerId: "antigravity-cli",
+      sessionId: "agy-conv-42",
+      systemPrompt: "UNIQUE_HEAVY_SYSTEM_RULES_BLOCK",
+      userPrompt: "TURN_2_PROMPT",
+      images: [],
+    });
+    assert.ok(spawned[5].args.includes("-r"));
+    assert.ok(!spawned[5].args.at(-1).includes("UNIQUE_HEAVY_SYSTEM_RULES_BLOCK"));
+    assert.ok(spawned[5].args.at(-1).includes("TURN_2_PROMPT"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

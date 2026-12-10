@@ -9,10 +9,10 @@ import {
   computeProjectorBoardBounds,
   computeXenoHudBoardCorners,
   DEFAULT_XENO_AI_HUD_LAYOUT,
-  getXenoScanPadSubRect,
   normalizeXenoAiHudLayout,
   projectXenoHudCorners,
 } from "../../lib/domain/xeno-ai.js";
+import { getVirtualSurfaceNode } from "../../lib/domain/xeno-ai-topology.js";
 
 const imageCache = new Map();
 
@@ -50,8 +50,9 @@ function drawChamferedRect(c, x, y, w, h, cut = 12) {
   c.closePath();
 }
 
-function wrapTextLines(c, text, maxWidth, maxLines = 4) {
+function wrapAllTextLines(c, text, maxWidth) {
   const words = String(text || "").split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
   const lines = [];
   let line = "";
   for (const w of words) {
@@ -61,11 +62,35 @@ function wrapTextLines(c, text, maxWidth, maxLines = 4) {
     } else {
       if (line) lines.push(line);
       line = w;
-      if (lines.length >= maxLines - 1) break;
     }
   }
-  if (line && lines.length < maxLines) lines.push(line);
+  if (line) lines.push(line);
   return lines;
+}
+
+function fitWrappedText(c, text, maxWidth, maxHeight, {
+  maxFont = 14,
+  minFont = 6.5,
+  weight = "500",
+  family = "system-ui, -apple-system, sans-serif",
+  lineFactor = 1.25,
+} = {}) {
+  const clean = String(text || "").trim();
+  if (!clean) return { fontSize: maxFont, lineHeight: maxFont * lineFactor, lines: [] };
+  const safeW = Math.max(24, maxWidth);
+  const safeH = Math.max(12, maxHeight);
+  let chosen = null;
+  for (let fs = maxFont; fs >= minFont; fs -= 0.5) {
+    c.font = `${weight} ${fs}px ${family}`;
+    const lines = wrapAllTextLines(c, clean, safeW);
+    const lh = Math.max(fs + 2, fs * lineFactor);
+    if (lines.length * lh <= safeH) {
+      chosen = { fontSize: fs, lineHeight: lh, lines };
+      break;
+    }
+    chosen = { fontSize: fs, lineHeight: lh, lines };
+  }
+  return chosen;
 }
 
 function shortCardTag(card) {
@@ -412,9 +437,26 @@ function createXenoHudController() {
 
     const spotEase = spotlightAlpha * spotlightAlpha * (3 - 2 * spotlightAlpha);
     const rooms = board.rooms ?? [];
-    const findRoomByName = (name, preferredId = null) =>
-      (preferredId && rooms.find(r => r.id === preferredId))
-      || rooms.find(r => r.name === name);
+    const aspectRatio = height > 0 ? width / height : 1.5;
+    const activeBoardId = snapshot?.match?.boardId || board?.id || board?.boardId || null;
+    const makeVirtualCircleRoom = node => {
+      const [cx, cy] = node.center;
+      const rx = node.radius;
+      const ry = node.radius * aspectRatio;
+      const polygon = [];
+      for (let i = 0; i < 20; i++) {
+        const a = (i / 20) * Math.PI * 2;
+        polygon.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]);
+      }
+      return { id: node.id, name: node.id, polygon, isVirtualSurfaceNode: true };
+    };
+    const findRoomByName = (name, preferredId = null) => {
+      const found = (preferredId && rooms.find(r => r.id === preferredId))
+        || rooms.find(r => r.name === name);
+      if (found) return found;
+      const vNode = getVirtualSurfaceNode(activeBoardId, name);
+      return vNode ? makeVirtualCircleRoom(vNode) : null;
+    };
 
     const t = now * 0.001;
     const pulse = 0.5 + 0.5 * Math.sin(t * 5.2);
@@ -830,7 +872,9 @@ function createXenoHudController() {
     const occupied = match.triggerPad?.state === "occupied";
     const isActivePlay = match.phase === "active_play" || (match.phase === "passed" && match.activePlay);
     const isCardScan = match.phase === "card_scan";
-    const isBusy = match.phase === "scanning" || match.phase === "thinking";
+    const scanGate = match.activePlay?.cardScan?.padGate || (occupied ? "awaiting_clear" : "ready_to_scan");
+    const isBusy = match.phase === "scanning" || match.phase === "thinking"
+      || (isCardScan && match.activePlay?.cardScan?.status === "scanning");
     const accentColor = isActivePlay
       ? "#ff3355"
       : isCardScan
@@ -839,26 +883,28 @@ function createXenoHudController() {
           ? "#f5b82e"
           : palette.accent;
 
-    const topLabel = isActivePlay
-      ? "REMOVE CUBE"
-      : isCardScan
-        ? "SLIDE LEFT ◀"
-        : isBusy
-          ? "THINKING..."
+    const topLabel = isBusy
+      ? "THINKING..."
+      : isActivePlay
+        ? "REMOVE CUBE"
+        : isCardScan
+          ? (scanGate === "awaiting_clear" ? "LIFT CUBE" : "DROP CUBE")
           : "DROP CUBE";
-    const subLabel = isActivePlay
-      ? "WHEN EXECUTED"
-      : isCardScan
-        ? "TO SCAN CARDS"
-        : match.phase === "passed"
-          ? "NEXT ROUND"
-          : "XENO TURN";
+    const subLabel = isBusy
+      ? "PLEASE WAIT"
+      : isActivePlay
+        ? "WHEN EXECUTED"
+        : isCardScan
+          ? (scanGate === "awaiting_clear" ? "THEN PLACE CARDS" : "TO SCAN CARDS")
+          : match.phase === "passed"
+            ? "NEXT ROUND"
+            : "XENO TURN";
 
     drawCubePadBox(c, padX, padY, padW, padH, {
       topLabel,
       subLabel,
       accentColor,
-      showCubeIcon: !isCardScan,
+      showCubeIcon: true,
       pulse,
     });
   }
@@ -933,9 +979,35 @@ function createXenoHudController() {
     const showBack = flipProgress < 0.2;
 
     const hasScanOverlay = Boolean(play.cardScan?.status === "chosen" && (play.cardScan?.chosenCardImageRef || play.cardScan?.chosenCardName));
-    // Maximize card artwork height on 1080p beamers while keeping crisp vector rules cleanly readable below
-    const directiveH = Math.max(38, Math.min(sh * (hasScanOverlay ? 0.27 : 0.24), hasScanOverlay ? 156 : 132));
     const badgeStripH = hasScanOverlay ? Math.max(13, Math.min(22, Math.round(sw * 0.056))) : 0;
+
+    // Pre-compute the directive/rules text BEFORE sizing the card artwork above it so we NEVER cut off text mid-sentence!
+    const printedSuffix = hasScanOverlay && play.cardScan.chosenCardPrintedTitle
+      && play.cardScan.chosenCardPrintedTitle.toUpperCase() !== String(play.cardScan.chosenCardName || "").toUpperCase()
+      ? ` (${play.cardScan.chosenCardPrintedTitle})`
+      : "";
+    const headerTitle = hasScanOverlay
+      ? `${play.cardScan.chosenCardName || "CHOSEN CARD"}${printedSuffix}${play.cardScan.chosenCardMeta ? ` · ${play.cardScan.chosenCardMeta}` : ""}`
+      : play.mode === "move"
+        ? `▶ MOVE · CORRIDOR #${card?.moveDirection ?? "?"}`
+        : play.mode === "attack"
+          ? `▶ ATTACK · DRAW ${card?.attackDrawCount ?? 1}`
+          : `▶ EFFECT · ${card?.specialEffectName || "ACTION"}`;
+    const bodyText = hasScanOverlay
+      ? (play.cardScan.chosenCardText || play.cardScan.reasoningPublic || play.publicDirective || "")
+      : (play.publicDirective || card?.specialEffectText || "");
+
+    const titleFont = Math.max(8, Math.min(15, Math.round(sw * 0.044)));
+    const idealBodyFont = Math.max(8, Math.min(13.5, Math.round(sw * 0.037)));
+    const textInnerW = Math.max(36, sw - 14);
+    c.font = `500 ${idealBodyFont}px system-ui, -apple-system, sans-serif`;
+    const idealLines = wrapAllTextLines(c, bodyText, textInnerW);
+    const idealLh = Math.max(idealBodyFont + 2.5, idealBodyFont * 1.24);
+    const neededBoxH = Math.ceil(14 + titleFont + 4 + idealLines.length * idealLh + 4);
+    const minDirectiveH = Math.max(40, Math.round(sh * 0.22));
+    const maxDirectiveH = Math.max(minDirectiveH, Math.round(sh * 0.44));
+    const directiveH = Math.max(minDirectiveH, Math.min(maxDirectiveH, neededBoxH));
+
     const availH = Math.max(60, sh - directiveH - badgeStripH - 6);
     const cardRatio = 450 / 628;
     const maxCardW = sw * 0.98;
@@ -1032,32 +1104,15 @@ function createXenoHudController() {
     }
     c.restore();
 
-    // Bottom high-contrast native-vector card title + rules/directive box (pure #000000 fill = razor-sharp on 1080p!)
+    // Bottom high-contrast native-vector card title + full auto-fitted rules/directive box (NEVER truncated!)
     const dy = sy + badgeStripH + availH + 5;
-    const dBoxH = Math.max(34, sy + sh - dy);
+    const dBoxH = Math.max(38, sy + sh - dy);
     c.fillStyle = "#000000";
     c.strokeStyle = hasScanOverlay ? "#ff9a2e" : palette.accent;
     c.lineWidth = 2;
     c.fillRect(sx, dy, sw, dBoxH);
     c.strokeRect(sx, dy, sw, dBoxH);
 
-    const printedSuffix = hasScanOverlay && play.cardScan.chosenCardPrintedTitle
-      && play.cardScan.chosenCardPrintedTitle.toUpperCase() !== String(play.cardScan.chosenCardName || "").toUpperCase()
-      ? ` (${play.cardScan.chosenCardPrintedTitle})`
-      : "";
-    const headerTitle = hasScanOverlay
-      ? `${play.cardScan.chosenCardName || "CHOSEN CARD"}${printedSuffix}${play.cardScan.chosenCardMeta ? ` · ${play.cardScan.chosenCardMeta}` : ""}`
-      : play.mode === "move"
-        ? `▶ MOVE · CORRIDOR #${card?.moveDirection ?? "?"}`
-        : play.mode === "attack"
-          ? `▶ ATTACK · DRAW ${card?.attackDrawCount ?? 1}`
-          : `▶ EFFECT · ${card?.specialEffectName || "ACTION"}`;
-    const bodyText = hasScanOverlay
-      ? (play.cardScan.chosenCardText || play.cardScan.reasoningPublic || play.publicDirective || "")
-      : (play.publicDirective || card?.specialEffectText || "");
-
-    const titleFont = Math.max(8, Math.min(16, Math.round(sw * 0.048)));
-    const bodyFont = Math.max(7, Math.min(14, Math.round(sw * 0.040)));
     c.save();
     c.beginPath();
     c.rect(sx + 3, dy + 3, sw - 6, dBoxH - 6);
@@ -1066,16 +1121,20 @@ function createXenoHudController() {
     c.font = `700 ${titleFont}px system-ui, -apple-system, sans-serif`;
     c.textAlign = "left";
     c.textBaseline = "top";
-    c.fillText(headerTitle, sx + 7, dy + 5, sw - 14);
+    c.fillText(headerTitle, sx + 7, dy + 5, textInnerW);
 
     const textStartY = dy + 7 + titleFont + 2;
-    const lineHeight = Math.max(9, bodyFont + 3.5);
-    const maxBodyLines = Math.max(1, Math.floor((dy + dBoxH - 5 - textStartY) / lineHeight));
-    c.font = `500 ${bodyFont}px system-ui, -apple-system, sans-serif`;
+    const availTextH = Math.max(14, dy + dBoxH - 5 - textStartY);
+    const fitted = fitWrappedText(c, bodyText, textInnerW, availTextH, {
+      maxFont: idealBodyFont,
+      minFont: 6.5,
+      weight: "500",
+      lineFactor: 1.22,
+    });
+    c.font = `500 ${fitted.fontSize}px system-ui, -apple-system, sans-serif`;
     c.fillStyle = "#f8fafc";
-    const lines = wrapTextLines(c, bodyText, sw - 14, maxBodyLines);
-    lines.forEach((line, idx) => {
-      c.fillText(line, sx + 7, textStartY + idx * lineHeight);
+    fitted.lines.forEach((line, idx) => {
+      c.fillText(line, sx + 7, textStartY + idx * fitted.lineHeight, textInnerW);
     });
     c.restore();
   }
@@ -1135,11 +1194,16 @@ function createXenoHudController() {
     c.textAlign = "center";
     c.textBaseline = "bottom";
     const markerPadEnabled = snapshot?.config?.triggerZone?.cameraEnabled !== false;
+    const scanGate = scan.padGate || (match.triggerPad?.state === "occupied" ? "awaiting_clear" : "ready_to_scan");
     const scanPrompt = scan.status === "scanning"
       ? "IDENTIFYING CARDS VIA 4K CAMERA..."
       : scan.lastWarning
-        ? (markerPadEnabled ? "NO CARDS SEEN · PLACE CARDS & SLIDE CUBE TO SCAN" : "NO CARDS SEEN · PLACE CARDS & CLICK SCAN CARDS")
-        : (markerPadEnabled ? "LAY FACE-UP · SLIDE RED CUBE LEFT TO SCAN" : "LAY FACE-UP · CLICK SCAN CARDS IN DASHBOARD");
+        ? (markerPadEnabled
+            ? (scanGate === "awaiting_clear" ? "NO CARDS SEEN · LIFT CUBE, PLACE CARDS & RE-DROP" : "NO CARDS SEEN · PLACE CARDS & DROP CUBE TO SCAN")
+            : "NO CARDS SEEN · PLACE CARDS & CLICK SCAN CARDS")
+        : (markerPadEnabled
+            ? (scanGate === "awaiting_clear" ? "LIFT CUBE · LAY CARDS FACE-UP · DROP CUBE TO SCAN" : "LAY CARDS FACE-UP · DROP RED CUBE ON PAD TO SCAN")
+            : "LAY FACE-UP · CLICK SCAN CARDS IN DASHBOARD");
     c.fillText(scanPrompt, sx + sw / 2, sy + sh - 4, sw - 12);
   }
 
@@ -1213,7 +1277,7 @@ function createXenoHudController() {
     c.font = `600 ${Math.max(7, Math.min(13, Math.round(sw * 0.038)))}px system-ui, -apple-system, sans-serif`;
     c.textAlign = "center";
     c.textBaseline = "bottom";
-    c.fillText(caption.slice(0, 48), sx + sw / 2, sy + sh - 4, sw - 8);
+    c.fillText(caption, sx + sw / 2, sy + sh - 4, sw - 8);
   }
 
   function drawPublicHandAndDiscard(c, x, y, w, h, match) {
@@ -1488,23 +1552,14 @@ function createXenoHudController() {
       }
 
       // Bottom row: Left = Larger Public Hand/Deck/Discard info.
-      // When Marker Trigger Pad is enabled (default), draw the compact Red Cube Turn Pad (and Slide-to-Scan Pad during card_scan);
+      // When Marker Trigger Pad is enabled (default), ALWAYS draw the SINGLE calibrated Red Cube Pad
+      // (no fragile second slide-to-scan pad — same pad handles Turn, Card Scan, and Executed!);
       // when disabled, omit the Marker Pad area completely and give Hand/Discard 100% of the HUD width!
       const markerPadEnabled = snapshot?.config?.triggerZone?.cameraEnabled !== false;
       const infoX = pad;
       const infoY = padY;
       if (!markerPadEnabled) {
         drawPublicHandAndDiscard(c, infoX, infoY, pw - pad * 2, padH, match);
-      } else if (match.phase === "card_scan") {
-        const sp = getXenoScanPadSubRect(layout);
-        const scanX = sp.x * pw;
-        const scanY = sp.y * ph;
-        const scanW = sp.width * pw;
-        const scanH = sp.height * ph;
-        const compactInfoW = Math.max(54, scanX - pad * 1.5);
-        drawPublicHandAndDiscard(c, infoX, infoY, compactInfoW, padH, match);
-        drawScanPad(c, scanX, scanY, scanW, scanH, padX, pulse);
-        drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse);
       } else {
         const infoW = Math.max(60, padX - pad * 1.5);
         drawPublicHandAndDiscard(c, infoX, infoY, infoW, padH, match);

@@ -195,6 +195,18 @@ export const DEFAULT_XENO_AI_HUD_LAYOUT = Object.freeze({
   }),
 });
 
+export function getXenoTriggerWellSubRect(layout) {
+  const tp = layout?.triggerPad ?? DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad;
+  // Strictly inside the unlit #000000 inner drop well — excludes the top 22% text/cube icon
+  // and bottom 18% status text/pulse bar so phase label/color changes NEVER contaminate CV!
+  return {
+    x: tp.x + tp.width * 0.08,
+    y: tp.y + tp.height * 0.23,
+    width: tp.width * 0.84,
+    height: tp.height * 0.59,
+  };
+}
+
 export function getXenoScanPadSubRect(layout) {
   const tp = layout?.triggerPad ?? DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad;
   const w = tp.width;
@@ -685,8 +697,9 @@ export function buildBoardHighlightsForDecision(boardId, card, decision) {
         corridorRoomId: exit.corridorRoomId,
         from,
         to,
-        corridorNumber: Number(corridorNum) || exit.numbers[0],
+        corridorNumber: Number(corridorNum) || exit.numbers[0] || null,
         isTechnicalCorridor: exit.isTechnicalCorridor,
+        isSurfacePath: Boolean(exit.isSurfacePath),
         breakDoor: decision.move?.breakDoor === true,
       });
     }
@@ -733,8 +746,9 @@ export function buildBoardHighlightsForDecision(boardId, card, decision) {
             corridorRoomId: exit.corridorRoomId,
             from,
             to,
-            corridorNumber: exit.numbers[0],
+            corridorNumber: exit.numbers[0] || null,
             isTechnicalCorridor: false,
+            isSurfacePath: Boolean(exit.isSurfacePath),
             breakDoor: false,
           });
         }

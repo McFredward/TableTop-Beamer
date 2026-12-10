@@ -8,7 +8,7 @@
 
 import { boardPointAtProjection, projectorPointOnCamera } from "../../lib/domain/projection-objects.js";
 import { computeXenoHudBoardCorners, projectXenoHudCorners } from "../../lib/domain/xeno-ai.js";
-import { normalizeRoomNumber } from "../../lib/domain/xeno-ai-topology.js";
+import { getVirtualSurfaceNodes, normalizeRoomNumber } from "../../lib/domain/xeno-ai-topology.js";
 
 // Pure ROI patch comparison & debounce detector (fully unit-testable in Node without DOM/Canvas).
 // Supports BOTH high-res 2D RGB patches (e.g. 48x48x3 with lighting-compensated connected-blob
@@ -129,9 +129,9 @@ export function createTriggerPadDetector({
   // a red cube (or any physical token) on ANY table surface triggers cleanly with zero false positives.
   function analyzeRgbPatch(curr, base, side) {
     const nPixels = side * side;
-    // Ignore outermost ~8% border ring (4px on 48x48) so projected corner brackets / labels / bezel glow
+    // Ignore outermost ~10% border ring (5px on 48x48) so projected corner brackets / bezel glow
     // can NEVER trigger false occupancy or keep the pad stuck occupied after removing the cube.
-    const borderMargin = Math.max(2, Math.round(side * 0.08));
+    const borderMargin = Math.max(2, Math.round(side * 0.10));
     const innerMax = side - borderMargin;
     const medR = medianChannelShift(curr, base, 0, side, borderMargin);
     const medG = medianChannelShift(curr, base, 1, side, borderMargin);
@@ -377,7 +377,7 @@ export function createTriggerPadDetector({
 
       const score = onnxOccupied ? Math.max(analysis.score, threshold + 0.18) : analysis.score;
       const isOccupied = score >= threshold;
-      const isClear = score <= threshold * 0.65 && !onnxOccupied && analysis.redPixels < 4;
+      const isClear = score <= threshold * 0.72 && !onnxOccupied && analysis.redPixels < 4;
 
       // Slowly adapt baseline ONLY while confirmed empty AND no localized blob is present
       if (stableState === "empty" && isClear && analysis.blobPixels < 6 && analysis.redPixels < 4) {
@@ -607,18 +607,48 @@ export function summarizeBoardDetections(board, detections, registration, frameW
     return inside;
   };
 
+  const boardId = board?.boardId || board?.id || null;
+  const virtualNodes = getVirtualSurfaceNodes(boardId);
+  const virtualZones = virtualNodes
+    ? Object.values(virtualNodes).map(node => {
+        const p = registration.at({ x: node.center[0], y: node.center[1] });
+        const edge = registration.at({ x: node.center[0] + node.radius * 1.45, y: node.center[1] });
+        const cx = p.x / frameWidth;
+        const cy = p.y / frameHeight;
+        const rNorm = Math.max(0.028, Math.hypot((edge.x - p.x) / frameWidth, (edge.y - p.y) / frameHeight));
+        return { id: node.id, cx, cy, rNorm };
+      })
+    : [];
+
   for (const item of detections.objects) {
     if ((item.confidence ?? 0) < 0.45) continue;
     const pt = { x: item.anchor[0], y: item.anchor[1] };
     const hit = zones.find(z => (item.kind === "noise" || item.kind === "door" ? z.corridor : !z.corridor) && contains(z.polygon, pt))
       ?? zones.find(z => contains(z.polygon, pt));
-    if (!hit) continue;
-    if (hit.roomNum) {
-      byRoom[hit.roomNum] ??= {};
-      byRoom[hit.roomNum][item.kind] = (byRoom[hit.roomNum][item.kind] ?? 0) + 1;
-    } else if (hit.corridor) {
-      byCorridor[hit.name] ??= {};
-      byCorridor[hit.name][item.kind] = (byCorridor[hit.name][item.kind] ?? 0) + 1;
+    if (hit) {
+      if (hit.roomNum) {
+        byRoom[hit.roomNum] ??= {};
+        byRoom[hit.roomNum][item.kind] = (byRoom[hit.roomNum][item.kind] ?? 0) + 1;
+      } else if (hit.corridor) {
+        byCorridor[hit.name] ??= {};
+        byCorridor[hit.name][item.kind] = (byCorridor[hit.name][item.kind] ?? 0) + 1;
+      }
+      continue;
+    }
+    if (virtualZones.length && item.kind !== "noise" && item.kind !== "door") {
+      let bestV = null;
+      let bestDist = Infinity;
+      for (const vz of virtualZones) {
+        const d = Math.hypot(pt.x - vz.cx, pt.y - vz.cy);
+        if (d <= vz.rNorm && d < bestDist) {
+          bestDist = d;
+          bestV = vz;
+        }
+      }
+      if (bestV) {
+        byRoom[bestV.id] ??= {};
+        byRoom[bestV.id][item.kind] = (byRoom[bestV.id][item.kind] ?? 0) + 1;
+      }
     }
   }
   return { byRoom, byCorridor };
@@ -698,7 +728,7 @@ export async function buildAnnotatedBoardJpeg(
   bitmap,
   board,
   registration,
-  { maxWidth = 1600, regWidth = null, regHeight = null } = {},
+  { maxWidth = 1280, regWidth = null, regHeight = null } = {},
 ) {
   if (!bitmap) return null;
   const scale = Math.min(1, maxWidth / bitmap.width);
@@ -734,8 +764,27 @@ export async function buildAnnotatedBoardJpeg(
       ctx.fillStyle = "#5ef2ff";
       ctx.fillText(roomNum, cx, cy + 0.5);
     }
+    // Also label Mars Surface Crossroads & Bunker on Lockdown Side B in the AI camera snapshot ONLY
+    const vNodes = getVirtualSurfaceNodes(board?.boardId || board?.id);
+    if (vNodes) {
+      for (const node of Object.values(vNodes)) {
+        const p = registration.at({ x: node.center[0], y: node.center[1] });
+        const cx = p.x * regScaleX;
+        const cy = p.y * regScaleY;
+        const tag = node.shortTag || node.id;
+        const bw = 38;
+        const bh = 16;
+        ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
+        ctx.fillRect(cx - bw / 2, cy - bh / 2, bw, bh);
+        ctx.strokeStyle = "rgba(255, 175, 65, 0.9)";
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
+        ctx.fillStyle = "#ffc966";
+        ctx.fillText(tag, cx, cy + 0.5);
+      }
+    }
   }
-  return canvas.toDataURL("image/jpeg", 0.88);
+  return canvas.toDataURL("image/jpeg", 0.82);
 }
 
 // Crop the beamed Card Scanner area upright directly from full 4K camera resolution

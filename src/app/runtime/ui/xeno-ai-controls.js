@@ -10,7 +10,7 @@ import {
   computeDefaultXenoHudLayoutForMapping,
   computeMovedXenoHudLayout,
   computeResizedXenoHudLayout,
-  getXenoScanPadSubRect,
+  getXenoTriggerWellSubRect,
 } from "../../lib/domain/xeno-ai.js";
 import {
   buildAnnotatedBoardJpeg,
@@ -160,21 +160,16 @@ if (!isFinalOutput) {
     userChoseStep: false,
   };
   let detector = createTriggerPadDetector({ calibrationFrames: 4, threshold: 0.24 });
-  let scanDetector = createTriggerPadDetector({ calibrationFrames: 3, threshold: 0.24, occupyStableMs: 950, clearStableMs: 850, requireRedMarker: true });
-  let prevAnyPadOccupied = false;
-  let activeCubePad = "turn"; // "turn" | "scan" — tracks which pad holds the cube so scanDetector never watches Discard!
-  let prevPhaseForScanPad = null;
+  let prevPadOccupied = false;
   let prevTriggerZoneKey = null;
   let prevHudLayoutKey = null;
   let prevMatchBoardId = null;
   let lastTriggerFrameId = null;
 
-  function schedulePadCalibration({ turn = true, scan = true, delayMs = 1100, clearServerPad = true } = {}) {
+  function schedulePadCalibration({ delayMs = 1100, clearServerPad = true } = {}) {
     const nowMs = Date.now();
-    if (turn) detector.resetBaseline({ settleDelayMs: delayMs, nowMs });
-    if (scan) scanDetector.resetBaseline({ settleDelayMs: delayMs, nowMs });
-    prevAnyPadOccupied = false;
-    if (turn) activeCubePad = "turn";
+    detector.resetBaseline({ settleDelayMs: delayMs, nowMs });
+    prevPadOccupied = false;
     lastTriggerFrameId = null;
     if (dashPadBar && dashPadLabel && latestSnapshot?.enabled) {
       dashPadBar.dataset.padState = "calibrating";
@@ -621,7 +616,11 @@ if (!isFinalOutput) {
         standby: markerPadEnabled ? "Drop marker on pad or trigger below" : "Click Trigger Xeno Turn below",
         scanning: "Laser sweeping board…",
         thinking: "Hive Mind deciding…",
-        card_scan: markerPadEnabled ? "Place physical cards in scanner slots, then slide cube left" : "Place physical cards in scanner slots, then click Scan Cards",
+        card_scan: markerPadEnabled
+          ? (m.activePlay?.cardScan?.padGate === "awaiting_clear"
+              ? "Lift red cube, place cards in scanner slots, then drop cube back on pad"
+              : "Place physical cards in scanner slots, then drop red cube on pad to scan")
+          : "Place physical cards in scanner slots, then click Scan Cards",
         active_play: markerPadEnabled ? "Execute on board, then clear pad" : "Execute on board, then mark executed below",
         passed: "Passed · ready for next round",
         error: m.lastError || "AI request failed",
@@ -2560,7 +2559,10 @@ if (!isFinalOutput) {
       const layout = xenoHud.getActiveHudLayout();
       const boardAspect = xenoHud.getDashboardBoardRect?.()?.boardAspect || 16 / 9;
       const remapPoint = getActiveRemapPoint();
-      const padCorners = hudSubRectCorners(layout, layout.triggerPad, boardAspect, remapPoint);
+      // Sample STRICTLY the inner unlit #000000 drop well (excluding top/bottom phase labels & pulse bar)
+      // so phase changes ("DROP CUBE" -> "REMOVE CUBE") NEVER contaminate CV or block removal detection!
+      const wellSubRect = getXenoTriggerWellSubRect(layout);
+      const padCorners = hudSubRectCorners(layout, wellSubRect, boardAspect, remapPoint);
       const camCorners = mapProjectorRectToCamera(padCorners, {
         surface,
         gridRemap: remapPoint,
@@ -2578,29 +2580,8 @@ if (!isFinalOutput) {
       const isCardScanPhase = phase === "card_scan";
       const isActivePlayPhase = phase === "active_play" || (phase === "passed" && Boolean(snap.match.activePlay));
 
-      // Compare live camera patch strictly against our learned empty-surface baseline inside the Turn Pad!
-      // (Never feed uncalibrated EdgeCrafter detections over the projected HUD into this tiny cube pad.)
+      // Single calibrated Trigger Pad detector handles ALL phases (Turn, Card Scan, and Executed)!
       const obs = detector.observe(patch, nowMs);
-
-      // ONLY observe the sibling Slide-to-Scan pad when it is actually projected (during card_scan, or during
-      // active_play after the player slid the cube into it) — NEVER while the Discard card occupies that spot!
-      const watchScanPad = isCardScanPhase || (isActivePlayPhase && activeCubePad === "scan");
-      let scanObs = { state: "empty", calibrating: false, changed: false, score: 0, redPixels: 0 };
-      if (watchScanPad) {
-        const scanSubRect = getXenoScanPadSubRect(layout);
-        const scanPadCorners = hudSubRectCorners(layout, scanSubRect, boardAspect, remapPoint);
-        const scanCamCorners = mapProjectorRectToCamera(scanPadCorners, {
-          surface,
-          gridRemap: remapPoint,
-          registration: cachedRegistration?.registration,
-          camWidth: cachedRegistration?.width || bitmap.width,
-          camHeight: cachedRegistration?.height || bitmap.height,
-        });
-        const scanPatch = scanCamCorners ? sampleCameraPatchFromBitmap(bitmap, scanCamCorners, 48) : null;
-        if (scanPatch) {
-          scanObs = scanDetector.observe(scanPatch, nowMs);
-        }
-      }
 
       // While learning the empty table/board surface after enable or HUD move, show calibrating status & never trigger!
       if (obs.calibrating) {
@@ -2611,13 +2592,9 @@ if (!isFinalOutput) {
         return;
       }
 
-      const anyOccupied = obs.state === "occupied" || (watchScanPad && scanObs.state === "occupied");
-      const bothClearedNow = !anyOccupied && (
-        prevAnyPadOccupied
-        || (obs.changed && obs.state === "empty")
-        || (watchScanPad && scanObs.changed && scanObs.state === "empty")
-      );
-      prevAnyPadOccupied = anyOccupied;
+      const isOccupiedNow = obs.state === "occupied";
+      const clearedNow = !isOccupiedNow && (prevPadOccupied || (obs.changed && obs.state === "empty"));
+      prevPadOccupied = isOccupiedNow;
 
       const detectedKindFor = o => (o?.redPixels >= 6 ? "red cube" : o?.state === "occupied" ? "marker" : null);
 
@@ -2630,28 +2607,42 @@ if (!isFinalOutput) {
         return;
       }
 
-      if (isCardScanPhase && !scanObs.calibrating && !scanObs.occluded && scanObs.changed && scanObs.state === "occupied") {
-        // Player slid the red cube left into SCAN PAD -> run 4K Card Scan!
-        activeCubePad = "scan";
-        const extra = await captureCameraTurnContext(boardId, {
-          forScanner: true,
-          slotCount: snap.match.activePlay?.cardScan?.slotCount ?? 3,
-        });
+      if (isCardScanPhase && clearedNow) {
+        // Player lifted the red cube during card_scan -> arm the single pad for drop-to-scan!
         const res = await apiJson("/api/xeno-ai/trigger-pad", {
           boardId,
-          pad: "scan",
-          state: "occupied",
-          score: scanObs.score,
+          pad: "turn",
+          state: "cleared",
+          score: obs.score,
           cameraConnected: true,
-          detectedKind: detectedKindFor(scanObs),
-          ...extra,
+          detectedKind: null,
         });
         padCameraAnnouncedBoardId = boardId;
         lastPadHeartbeatAt = nowMs;
         if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+      } else if (isCardScanPhase && obs.changed && obs.state === "occupied") {
+        // Player dropped the red cube back on the single pad after placing the cards -> run 4K Card Scan!
+        const scanGate = snap.match.activePlay?.cardScan?.padGate;
+        if (scanGate === "ready_to_scan") {
+          const extra = await captureCameraTurnContext(boardId, {
+            forScanner: true,
+            slotCount: snap.match.activePlay?.cardScan?.slotCount ?? 3,
+          });
+          const res = await apiJson("/api/xeno-ai/trigger-pad", {
+            boardId,
+            pad: "turn",
+            state: "occupied",
+            score: obs.score,
+            cameraConnected: true,
+            detectedKind: detectedKindFor(obs),
+            ...extra,
+          });
+          padCameraAnnouncedBoardId = boardId;
+          lastPadHeartbeatAt = nowMs;
+          if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+        }
       } else if (!isCardScanPhase && obs.changed && obs.state === "occupied") {
-        // Player dropped the red cube in TURN PAD -> start Xeno Turn (or Next Round after Pass)!
-        activeCubePad = "turn";
+        // Player dropped the red cube in Trigger Pad -> start Xeno Turn (or Next Round after Pass)!
         const extra = await captureCameraTurnContext(boardId, { forScanner: false });
         const res = await apiJson("/api/xeno-ai/trigger-pad", {
           boardId,
@@ -2665,30 +2656,28 @@ if (!isFinalOutput) {
         padCameraAnnouncedBoardId = boardId;
         lastPadHeartbeatAt = nowMs;
         if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
-      } else if (isActivePlayPhase && bothClearedNow) {
+      } else if (isActivePlayPhase && clearedNow) {
         // Player removed the red cube after executing -> mark action executed!
-        activeCubePad = "turn";
         const res = await apiJson("/api/xeno-ai/trigger-pad", {
           boardId,
           pad: "turn",
           state: "cleared",
-          score: Math.max(obs.score, scanObs.score),
+          score: obs.score,
           cameraConnected: true,
           detectedKind: null,
         });
         padCameraAnnouncedBoardId = boardId;
         lastPadHeartbeatAt = nowMs;
         if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
-      } else if (padCameraAnnouncedBoardId !== boardId || nowMs - lastPadHeartbeatAt > 8000 || obs.changed || scanObs.changed) {
+      } else if (padCameraAnnouncedBoardId !== boardId || nowMs - lastPadHeartbeatAt > 8000 || obs.changed) {
         // Announce live camera connection so HUD & Dashboard show real-time pad occupancy & score
-        const activeObs = (watchScanPad && scanObs.state === "occupied") ? scanObs : obs;
         const res = await apiJson("/api/xeno-ai/trigger-pad", {
           boardId,
           pad: "turn",
-          state: anyOccupied ? "occupied" : "empty",
-          score: anyOccupied ? Math.max(obs.score, watchScanPad ? scanObs.score : 0) : obs.score,
+          state: isOccupiedNow ? "occupied" : "empty",
+          score: obs.score,
           cameraConnected: true,
-          detectedKind: detectedKindFor(activeObs),
+          detectedKind: detectedKindFor(obs),
           heartbeat: true,
         }).catch(() => null);
         padCameraAnnouncedBoardId = boardId;
@@ -3270,19 +3259,10 @@ if (!isFinalOutput) {
         clearStableMs: tz.clearStableMs,
         calibrationFrames: 4,
       });
-      scanDetector = createTriggerPadDetector({
-        threshold: th,
-        occupyStableMs: Math.max(700, Math.min(1100, tz.occupyStableMs)),
-        clearStableMs: tz.clearStableMs,
-        calibrationFrames: 3,
-        requireRedMarker: true,
-      });
       detector.resetBaseline({ settleDelayMs: 1100 });
-      scanDetector.resetBaseline({ settleDelayMs: 1100 });
     }
 
     const nextBoardId = snap?.match?.boardId ?? null;
-    const nextPhase = snap?.match?.phase ?? null;
     const nextLayoutKey = snap?.config?.hudLayout
       ? JSON.stringify([
           snap.config.hudLayout.x,
@@ -3299,13 +3279,6 @@ if (!isFinalOutput) {
     } else if (nextLayoutKey && prevHudLayoutKey && nextLayoutKey !== prevHudLayoutKey && !hudInteractState?.dragging) {
       schedulePadCalibration({ delayMs: 1100, clearServerPad: true });
     }
-    if (nextPhase === "card_scan" && prevPhaseForScanPad !== "card_scan") {
-      // Wait 950ms for projector to render the empty black SCAN CUBE pad, then learn its empty surface!
-      scanDetector.resetBaseline({ settleDelayMs: 950 });
-    } else if (nextPhase === "standby" || nextPhase === "passed") {
-      activeCubePad = "turn";
-    }
-    prevPhaseForScanPad = nextPhase;
     prevHudLayoutKey = nextLayoutKey;
 
     renderDashboard();

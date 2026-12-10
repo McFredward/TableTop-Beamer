@@ -288,29 +288,105 @@ export function createOutputXenoAudio({
       if (ctx.state === "closed" || session !== scannerSessionId || scannerNode) return;
 
       const now = Math.max(ctx.currentTime + 0.02, getReadyAt?.() ?? 0);
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-      src.loop = true;
-
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.0001, now);
-      master.gain.linearRampToValueAtTime(0.46 * volume, now + 0.35);
+      // Subtle, non-intrusive atmospheric scanner level with smooth fade-in
+      master.gain.linearRampToValueAtTime(0.16 * volume, now + 0.45);
 
-      src.connect(master);
+      let outputBus = master;
+      let softener = null;
+      if (typeof ctx.createBiquadFilter === "function") {
+        softener = ctx.createBiquadFilter();
+        softener.type = "lowpass";
+        softener.frequency.setValueAtTime(920, now);
+        softener.Q.setValueAtTime(0.65, now);
+        softener.connect(master);
+        outputBus = softener;
+      }
       master.connect(ctx.destination);
-      src.start(now);
+
+      // True overlapping crossfade loop over the interior of the MP3 buffer (skipping MP3
+      // encoder padding at 0.0s and end) -> mathematically zero periodic loop click/pop!
+      const dur = Number.isFinite(buffer?.duration) ? buffer.duration : 0;
+      const trimStart = dur > 1.8 ? 0.24 : 0;
+      const trimEnd = dur > 1.8 ? Math.max(trimStart + 1.0, dur - 0.28) : dur;
+      const segDur = Math.max(0.5, trimEnd - trimStart);
+      const xfade = Math.min(0.75, segDur * 0.28);
+      const stride = Math.max(0.4, segDur - xfade);
+
+      const liveSources = new Set();
+      let stopped = false;
+      let loopTimer = null;
+
+      const spawnSegment = (startAt, first = false) => {
+        if (stopped || ctx.state === "closed") return;
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        const segGain = ctx.createGain();
+        if (first) {
+          segGain.gain.setValueAtTime(1.0, startAt);
+        } else {
+          segGain.gain.setValueAtTime(0.0001, startAt);
+          segGain.gain.linearRampToValueAtTime(1.0, startAt + xfade);
+        }
+        const fadeOutAt = startAt + segDur - xfade;
+        segGain.gain.setValueAtTime(1.0, Math.max(startAt + (first ? 0.02 : xfade), fadeOutAt));
+        segGain.gain.linearRampToValueAtTime(0.0001, startAt + segDur);
+
+        src.connect(segGain);
+        segGain.connect(outputBus);
+        const entry = { src, segGain };
+        liveSources.add(entry);
+        src.addEventListener?.("ended", () => {
+          liveSources.delete(entry);
+          try { src.disconnect(); segGain.disconnect(); } catch {}
+        }, { once: true });
+
+        if (dur > 1.8) {
+          src.start(startAt, trimStart, segDur + 0.04);
+        } else {
+          src.loop = true;
+          src.start(startAt);
+        }
+
+        if (dur > 1.8) {
+          const nextStart = startAt + stride;
+          const waitMs = Math.max(120, Math.round((nextStart - ctx.currentTime - 0.25) * 1000));
+          loopTimer = setTimeout(() => {
+            loopTimer = null;
+            spawnSegment(Math.max(ctx.currentTime + 0.03, nextStart), false);
+          }, waitMs);
+        }
+      };
+
+      spawnSegment(now, true);
 
       scannerNode = {
         stop() {
+          if (stopped) return;
+          stopped = true;
+          if (loopTimer) { clearTimeout(loopTimer); loopTimer = null; }
           const t = ctx.currentTime;
           try {
             master.gain.cancelScheduledValues(t);
             master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), t);
             master.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
-            src.stop(t + 0.42);
-            setTimeout(() => { try { src.disconnect(); master.disconnect(); } catch {} }, 480);
+            for (const entry of liveSources) {
+              try { entry.src.stop(t + 0.42); } catch {}
+            }
+            setTimeout(() => {
+              for (const entry of liveSources) {
+                try { entry.src.disconnect(); entry.segGain.disconnect(); } catch {}
+              }
+              liveSources.clear();
+              try { softener?.disconnect(); master.disconnect(); } catch {}
+            }, 480);
           } catch {
-            try { src.disconnect(); master.disconnect(); } catch {}
+            for (const entry of liveSources) {
+              try { entry.src.disconnect(); entry.segGain.disconnect(); } catch {}
+            }
+            liveSources.clear();
+            try { softener?.disconnect(); master.disconnect(); } catch {}
           }
         },
       };

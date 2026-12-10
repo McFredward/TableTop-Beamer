@@ -20,6 +20,9 @@ import {
   validateBoardTopology,
   isXenoAiSupportedBoard,
   isLockdownBoard,
+  getVirtualSurfaceNode,
+  getNeighborRooms,
+  normalizeRoomNumber,
 } from "../src/app/lib/domain/xeno-ai-topology.js";
 import { buildXenoSystemPrompt } from "../src/server/xeno-ai-prompts.mjs";
 import {
@@ -39,6 +42,7 @@ import {
   computeResizedXenoHudLayout,
   computeXenoHudBoardCorners,
   projectXenoHudCorners,
+  getXenoTriggerWellSubRect,
 } from "../src/app/lib/domain/xeno-ai.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -352,4 +356,42 @@ test("Board-relative Xeno HUD maps 1:1 through projection warp into table margin
   const rightMove = computeMovedXenoHudLayout(base, 1.0, 0, { remapPoint: remap, boardAspect: 1.5 });
   assert.equal(rightMove.clamped, false);
   assert.ok(rightMove.layout.x > 1.0);
+});
+
+test("Lockdown Side B Mars Surface Crossroads allow moving out of Exit Rooms & Trigger Well sub-rect excludes labels", () => {
+  assert.equal(normalizeRoomNumber("Crossroads 2"), "CR-2");
+  assert.equal(normalizeRoomNumber("Kreuzung 1"), "CR-1");
+  assert.equal(normalizeRoomNumber("Mars Bunker"), "BUNKER");
+
+  const cr2 = getVirtualSurfaceNode("nemesis-lockdown-b", "CR-2");
+  assert.ok(cr2 && cr2.center.length === 2);
+
+  // Room 016 -> CR-2 is a legal Move=ANY exterior surface path exit, and CR-2 connects to CR-1, CR-3, BUNKER, 016
+  const moves016 = getLegalMovesFromRoom("nemesis-lockdown-b", "016", "ANY");
+  assert.ok(moves016.some(m => m.to === "CR-2"), "Room 016 should reach Central Crossroads CR-2 via Mars Path");
+  const cr2Neighbors = getNeighborRooms("nemesis-lockdown-b", "CR-2");
+  assert.deepEqual(cr2Neighbors, ["016", "BUNKER", "CR-1", "CR-3"]);
+
+  // Decision moving an Adult from Exit Room 016 OUT onto CR-2 validates & generates Mars Surface highlights!
+  let state = createInitialXenoMatch({ boardId: "nemesis-lockdown-b", random: () => 0.0 });
+  state = { ...state, hand: ["action-01", "action-02", "action-03"] };
+  const decision = {
+    action: "play",
+    cardId: "action-01",
+    mode: "move",
+    move: { intruderType: "Adult", fromRoom: "016", toRoom: "CR-2", breakDoor: false },
+    publicDirective: "Adult exits Room 016 onto Central Crossroads (CR-2).",
+  };
+  const v = validateXenoDecision(state, decision);
+  assert.equal(v.valid, true, `Expected valid Crossroads move, got: ${v.errors.join("; ")}`);
+  const next = applyXenoDecision(state, decision);
+  assert.ok(next.activePlay.highlights.rooms.some(r => r.room === "CR-2" && r.role === "destination"));
+  assert.ok(next.activePlay.highlights.corridors.some(c => c.from === "016" && c.to === "CR-2" && c.isSurfacePath));
+
+  // Trigger well sub-rect strictly stays inside the unlit #000000 drop interior (y in 23%..82% of pad height)
+  const tp = DEFAULT_XENO_AI_HUD_LAYOUT.triggerPad;
+  const well = getXenoTriggerWellSubRect(DEFAULT_XENO_AI_HUD_LAYOUT);
+  assert.ok(well.y >= tp.y + tp.height * 0.22);
+  assert.ok(well.y + well.height <= tp.y + tp.height * 0.83);
+  assert.ok(well.x > tp.x && well.x + well.width < tp.x + tp.width);
 });

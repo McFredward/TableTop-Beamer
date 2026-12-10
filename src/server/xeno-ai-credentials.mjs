@@ -103,7 +103,7 @@ export function createXenoCredentialsStore({ filePath, env = process.env } = {})
     schema: "tt-beamer.ai-credentials.v1",
     provider: defaultEnvProvider,
     models: { ...DEFAULT_MODELS },
-    effort: "medium",
+    effort: "low",
     apiKeys: {
       "anthropic-api": "",
       "openai-api": "",

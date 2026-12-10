@@ -786,7 +786,55 @@ export function createXenoAiEngine({
         }
       }
 
-      const images = collectImages(imageBase64, { includeReference: true });
+      // Fast-path instant PASS (< 10ms!) when the Xeno Player has 0 cards remaining in hand:
+      // per official Page 27 rules, PASS (keepCardId: null) is the ONLY legal move — no need to wait 20-30s for an LLM!
+      if (!match.hand.length) {
+        const autoPassDecision = {
+          action: "pass",
+          cardId: null,
+          mode: null,
+          keepCardId: null,
+          move: null,
+          attack: null,
+          effect: null,
+          publicDirective: `The Hive Mind has 0 cards left and PASSES for Round ${match.round}. Proceed to the Event Phase once all players pass.`,
+          thoughtProcess: "Fast-path auto-pass: 0 cards remaining in hand, so PASS is the only legal move.",
+        };
+        void appendThoughtLog({
+          eventType: "turn_decision",
+          matchId: match.matchId,
+          boardId,
+          round: match.round,
+          turnNumber: match.turnNumber + 1,
+          attempt: 1,
+          provider: "auto-rules",
+          model: "instant-pass",
+          elapsedMs: Math.max(0, now() - turnStartedAt),
+          hasCameraImage: false,
+          hand: [],
+          deckCount: match.deck.length,
+          discardCount: match.discard.length,
+          boardObservation: currentObs,
+          thoughtProcess: autoPassDecision.thoughtProcess,
+          decision: autoPassDecision,
+          validationErrors: [],
+        });
+        lastTurnUndoSnapshot = preTurnUndoCandidate;
+        pushUndoState(preTurnUndoCandidate);
+        match = applyXenoDecision(match, autoPassDecision, {
+          now: now(),
+          boardSummary: currentObs ? `Time:${currentObs.timeTrackValue ?? "?"}` : "",
+        });
+        const passAudioCue = await buildAudioCueForMatch(match, cfg);
+        if (passAudioCue) match = { ...match, audioCue: passAudioCue };
+        await persist();
+        broadcast("xeno-ai-turn-ready");
+        return { ok: true, snapshot: getPublicSnapshot(boardId) };
+      }
+
+      // On resumed CLI sessions (providerSessionId already established), the overhead miniature reference chart
+      // is already in conversation history — skip re-sending it on Turn 2+ to cut latency dramatically!
+      const images = collectImages(imageBase64, { includeReference: !match.providerSessionId });
 
       match = { ...match, phase: "thinking", updatedAt: now() };
       broadcast("xeno-ai-thinking");
@@ -887,6 +935,20 @@ export function createXenoAiEngine({
         decision,
         { now: now(), boardSummary: currentObs ? `Time:${currentObs.timeTrackValue ?? "?"}` : "" },
       );
+      if (match.phase === "card_scan" && match.activePlay?.cardScan) {
+        match = {
+          ...match,
+          activePlay: {
+            ...match.activePlay,
+            cardScan: {
+              ...match.activePlay.cardScan,
+              // Single-pad flow: if the cube is currently sitting on the Trigger Pad, require lifting it first
+              // while laying down the cards, then dropping it back onto the SAME calibrated pad to scan!
+              padGate: triggerPadStatus.state === "occupied" ? "awaiting_clear" : "ready_to_scan",
+            },
+          },
+        };
+      }
       const turnAudioCue = await buildAudioCueForMatch(match, cfg);
       if (turnAudioCue) match = { ...match, audioCue: turnAudioCue };
       await persist();
@@ -952,6 +1014,7 @@ export function createXenoAiEngine({
 
       const response = await providers.invokeStructured({
         sessionId: match.providerSessionId,
+        effort: "low",
         systemPrompt,
         userPrompt,
         images,
@@ -1009,6 +1072,7 @@ export function createXenoAiEngine({
             cardScan: {
               ...match.activePlay.cardScan,
               status: "awaiting_cards",
+              padGate: triggerPadStatus.state === "occupied" ? "awaiting_clear" : "ready_to_scan",
               lastWarning: warning,
             },
           },
@@ -1235,7 +1299,7 @@ export function createXenoAiEngine({
 
     try {
       const obs = buildBoardObservationFromDetections(boardObservation) ?? lastBoardObservation;
-      const images = collectImages(imageBase64, { includeReference: true });
+      const images = collectImages(imageBase64, { includeReference: !match.providerSessionId });
       const canUndo = Boolean(lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === match.matchId);
       const systemPrompt = buildXenoSystemPrompt({
         boardId,
@@ -1428,7 +1492,7 @@ export function createXenoAiEngine({
 
     ensureMatchFor(boardId);
 
-    // Dedicated slide-to-scan pad during card_scan phase!
+    // Legacy `pad === "scan"` alias still supported cleanly
     if (pad === "scan" && state === "occupied") {
       if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {
         const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
@@ -1440,17 +1504,41 @@ export function createXenoAiEngine({
 
     if (state === "occupied" && prevPadState !== "occupied") {
       if (match.phase === "standby" || match.phase === "error" || match.phase === "passed") {
-        // Red cube placed in Turn Pad -> AI takes its turn (automatically advancing round if previously passed)!
+        // Red cube placed in Trigger Pad -> AI takes its turn (automatically advancing round if previously passed)!
         const result = await triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
         return { action: "triggered_turn", ...result };
       }
-      // During card_scan, NEVER let a Turn Pad hand-occlusion bounce trigger resolveCardScan!
-      // Only the dedicated Slide-to-Scan pad (pad === "scan") or Dashboard Scan Cards button scans cards.
+      if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {
+        // Single-pad Card Scan: ONLY trigger scan after the player lifted the cube first (padGate === "ready_to_scan"),
+        // laid out the physical cards, and deliberately dropped the red cube back on the single calibrated pad!
+        if (match.activePlay.cardScan.padGate === "ready_to_scan") {
+          const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
+          return { action: "scanned_cards", ...result };
+        }
+      }
       broadcast("xeno-ai-trigger-status");
       return { action: "noop", snapshot: getPublicSnapshot(boardId) };
-    } else if (state === "cleared") {
-      if (match.phase === "active_play" || (match.phase === "passed" && match.activePlay)) {
-        // Players finished executing the AI's play and removed the cube from the pad(s)!
+    } else if (state === "cleared" || (state === "empty" && prevPadState === "occupied")) {
+      if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {
+        // Player lifted the cube from the single pad -> arm it so dropping the cube back scans the laid-out cards!
+        if (match.activePlay.cardScan.padGate !== "ready_to_scan") {
+          match = {
+            ...match,
+            activePlay: {
+              ...match.activePlay,
+              cardScan: {
+                ...match.activePlay.cardScan,
+                padGate: "ready_to_scan",
+              },
+            },
+            updatedAt: now(),
+          };
+          await persist();
+          broadcast("xeno-ai-card-scan-armed");
+          return { action: "card_scan_armed", snapshot: getPublicSnapshot(boardId) };
+        }
+      } else if (match.phase === "active_play" || (match.phase === "passed" && match.activePlay)) {
+        // Players finished executing the AI's play and removed the cube from the pad!
         const snapshot = await markExecuted({ boardId, boardObservation });
         return { action: "marked_executed", snapshot };
       }

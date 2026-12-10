@@ -388,12 +388,20 @@ test("Empty card scan stays in card_scan without repeating speech, ignores Turn-
     });
 
     await engine.setEnabled("nemesis-lockdown-b", true, { startNew: true });
-    const t1 = await engine.triggerTurn({ boardId: "nemesis-lockdown-b" });
+    // Trigger Turn 1 via dropping the red cube on the SINGLE Trigger Pad -> enters card_scan with padGate="awaiting_clear"
+    const t1 = await engine.handleTriggerPadObservation({
+      boardId: "nemesis-lockdown-b",
+      pad: "turn",
+      state: "occupied",
+      score: 0.85,
+    });
+    assert.equal(t1.action, "triggered_turn");
     assert.equal(t1.snapshot.match.phase, "card_scan");
+    assert.equal(t1.snapshot.match.activePlay.cardScan.padGate, "awaiting_clear");
     assert.equal(t1.snapshot.match.canUndo, true);
     assert.equal(t1.snapshot.match.canRedo, false);
 
-    // 1. Hand bounce on Turn Pad during card_scan MUST be a noop (never triggers scan!)
+    // 1. Hand bounce / duplicate occupied while padGate === "awaiting_clear" MUST be a noop (never triggers premature scan!)
     const bounce = await engine.handleTriggerPadObservation({
       boardId: "nemesis-lockdown-b",
       pad: "turn",
@@ -404,10 +412,20 @@ test("Empty card scan stays in card_scan without repeating speech, ignores Turn-
     assert.equal(bounce.snapshot.match.phase, "card_scan");
     assert.equal(scanAttempt, 0);
 
-    // 2. Empty scan on Scan Pad MUST keep phase === "card_scan" with warning + stop_scan (never drops out to active_play!)
+    // 2. Lifting the cube from the single pad arms it ("ready_to_scan"), then dropping the cube scans!
+    const armed = await engine.handleTriggerPadObservation({
+      boardId: "nemesis-lockdown-b",
+      pad: "turn",
+      state: "cleared",
+      score: 0.02,
+    });
+    assert.equal(armed.action, "card_scan_armed");
+    assert.equal(armed.snapshot.match.activePlay.cardScan.padGate, "ready_to_scan");
+
+    // 3. Empty scan MUST keep phase === "card_scan" with warning + stop_scan (never drops out to active_play!)
     const emptyScan = await engine.handleTriggerPadObservation({
       boardId: "nemesis-lockdown-b",
-      pad: "scan",
+      pad: "turn",
       state: "occupied",
       score: 0.85,
     });
@@ -415,16 +433,17 @@ test("Empty card scan stays in card_scan without repeating speech, ignores Turn-
     assert.equal(emptyScan.retryNeeded, true);
     assert.equal(emptyScan.snapshot.match.phase, "card_scan");
     assert.equal(emptyScan.snapshot.match.activePlay.cardScan.status, "awaiting_cards");
+    assert.equal(emptyScan.snapshot.match.activePlay.cardScan.padGate, "awaiting_clear");
     assert.match(emptyScan.snapshot.match.activePlay.cardScan.lastWarning, /No cards visible/i);
     assert.equal(emptyScan.snapshot.match.audioCue.kind, "stop_scan");
 
-    // 3. Real scan with visible cards succeeds -> transitions to active_play
+    // 4. Real scan with visible cards succeeds -> transitions to active_play, and lifting cube marks executed!
     const goodScan = await engine.resolveCardScan({ boardId: "nemesis-lockdown-b" });
     assert.equal(goodScan.ok, true);
     assert.equal(goodScan.snapshot.match.phase, "active_play");
     assert.equal(goodScan.snapshot.match.activePlay.cardScan.chosenCardId, "attack-09");
 
-    // 4. Direct Undo reverts back to card_scan, second Undo reverts back to Turn 0 standby, Redo walks forward cleanly!
+    // 5. Direct Undo reverts back to card_scan, second Undo reverts back to Turn 0 standby, Redo walks forward cleanly!
     const u1 = await engine.undoMatchStep({ boardId: "nemesis-lockdown-b" });
     assert.equal(u1.ok, true);
     assert.equal(u1.snapshot.match.phase, "card_scan");
@@ -444,6 +463,59 @@ test("Empty card scan stays in card_scan without repeating speech, ignores Turn-
     assert.equal(r2.ok, true);
     assert.equal(r2.snapshot.match.phase, "active_play");
     assert.equal(r2.snapshot.match.canRedo, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Empty hand auto-passes instantly (<50ms) without invoking LLM", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "xeno-autopass-"));
+  try {
+    let llmCalls = 0;
+    const providers = {
+      async invokeStructured({ userPrompt }) {
+        llmCalls++;
+        const cardId = /-\s+(action-\d+):/.exec(userPrompt)[1];
+        return {
+          sessionId: "sess-fast",
+          providerId: "antigravity-cli",
+          model: "",
+          decision: {
+            action: "play",
+            cardId,
+            mode: "effect",
+            keepCardId: null,
+            move: null,
+            attack: null,
+            effect: { targetRoom: "016", targetCharacter: "Red", intruderType: null, coordinatedMoves: [], affectedRooms: ["016"] },
+            publicDirective: "Play action.",
+            thoughtProcess: "Fast test.",
+          },
+        };
+      },
+    };
+    const engine = createXenoAiEngine({
+      stateFilePath: path.join(dir, "runtime-xeno-ai.json"),
+      providers,
+      getActiveBoardId: () => "nemesis-lockdown-b",
+      getBoardConfig: () => ({ supported: true, enabled: true, cardChoiceMode: "manual" }),
+      getLatestCameraJpeg: () => null,
+      getLatestBoardObjects: () => null,
+      random: () => 0.4,
+    });
+    await engine.setEnabled("nemesis-lockdown-b", true, { startNew: true });
+    // Play all 3 initial hand cards
+    for (let i = 0; i < 3; i++) {
+      await engine.triggerTurn({ boardId: "nemesis-lockdown-b" });
+      await engine.markExecuted({ boardId: "nemesis-lockdown-b" });
+    }
+    assert.equal(llmCalls, 3);
+    // 4th turn has 0 cards in hand -> instant auto-pass with ZERO LLM calls!
+    const passRes = await engine.triggerTurn({ boardId: "nemesis-lockdown-b" });
+    assert.equal(passRes.ok, true);
+    assert.equal(passRes.snapshot.match.phase, "passed");
+    assert.equal(passRes.snapshot.match.passedThisRound, true);
+    assert.equal(llmCalls, 3, "empty hand must auto-pass without calling LLM");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

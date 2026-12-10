@@ -340,6 +340,8 @@ export function buildXenoSpokenNarration(event, { language = "de", markerPadEnab
     if (markerPadEnabled) return text;
     if (lang === "de") {
       return text
+        .replace(/Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel zum Scannen wieder auf das Feld\./g, "Lege sie offen in das dunkle Scanfeld und starte dann den Scan im Dashboard.")
+        .replace(/Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel wieder auf das Feld, damit der Xeno-Spieler eine Karte auswählt\./g, "Lege sie offen in das dunkle Scanfeld und starte dann den Scan im Dashboard.")
         .replace(/und schiebe den roten Würfel nach links zum Scannen\./g, "und starte dann den Scan im Dashboard.")
         .replace(/und schiebe den roten Würfel nach links, damit der Xeno-Spieler eine Karte auswählt\./g, "und starte dann den Scan im Dashboard.")
         .replace(/und entferne danach den roten Würfel\./g, "und bestätige danach im Dashboard.")
@@ -348,6 +350,8 @@ export function buildXenoSpokenNarration(event, { language = "de", markerPadEnab
         .replace(/Lege den roten Würfel erst zu Beginn der nächsten Runde wieder auf das Feld\./g, "Starte die nächste Runde im Dashboard, sobald ihr bereit seid.");
     }
     return text
+      .replace(/Lift the red cube, place them face up in the dark scanner area, then drop the red cube back on the pad to scan\./g, "Place them face up in the dark scanner area, then click Scan Cards in the Dashboard.")
+      .replace(/Lift the red cube, place them face up in the dark scanner zone, then drop the red cube back on the pad so the Xeno Player can choose one\./g, "Place them face up in the dark scanner zone, then click Scan Cards in the Dashboard.")
       .replace(/and slide the red cube left to scan\./g, "then click Scan Cards in the Dashboard.")
       .replace(/and slide the red cube left so the Xeno Player can choose one\./g, "then click Scan Cards in the Dashboard.")
       .replace(/, then remove the red cube\./g, ", then confirm in the Dashboard.")
@@ -372,8 +376,8 @@ function buildXenoSpokenNarrationCore(event, lang) {
 
   if (kind === "test") {
     return lang === "de"
-      ? "Angriff in Raum 16. Die Königin schlägt zu. Ziehe zwei Angriffskarten und schiebe den roten Würfel nach links."
-      : "Attack in Room 16. The Queen stalks from the dark and strikes. Draw two Attack cards and slide the red cube left.";
+      ? "Angriff in Raum 16. Die Königin schlägt zu. Ziehe zwei Angriffskarten und lege den roten Würfel zum Scannen auf das Feld."
+      : "Attack in Room 16. The Queen stalks from the dark and strikes. Draw two Attack cards and drop the red cube on the pad to scan.";
   }
 
   if (kind === "pass") {
@@ -427,10 +431,10 @@ function buildXenoSpokenNarrationCore(event, lang) {
     const targetEn = targetChar ? ` against ${targetChar}` : "";
     if (lang === "de") {
       const cardsWord = count === 1 ? "eine Angriffskarte" : `${count} Angriffskarten`;
-      return cleanSpokenText(`Angriff${roomDe}. ${intruder} greift${targetDe} an. Ziehe jetzt ${cardsWord}, lege sie offen in das dunkle Scanfeld unter dem Display und schiebe den roten Würfel nach links zum Scannen.`);
+      return cleanSpokenText(`Angriff${roomDe}. ${intruder} greift${targetDe} an. Ziehe jetzt ${cardsWord}. Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel zum Scannen wieder auf das Feld.`);
     }
     const cardsWord = count === 1 ? "one Intruder Attack card" : `${count} Intruder Attack cards`;
-    return cleanSpokenText(`Attack${roomEn}. ${intruder} strikes${targetEn}. Draw ${cardsWord}, place them face up in the dark scanner area below the display, and slide the red cube left to scan.`);
+    return cleanSpokenText(`Attack${roomEn}. ${intruder} strikes${targetEn}. Draw ${cardsWord}. Lift the red cube, place them face up in the dark scanner area, then drop the red cube back on the pad to scan.`);
   }
 
   if (kind === "attack") {
@@ -458,8 +462,8 @@ function buildXenoSpokenNarrationCore(event, lang) {
   if (kind === "event_scan") {
     const count = Math.max(1, Number(event?.requiredCount) || 2);
     return lang === "de"
-      ? cleanSpokenText(`Ereignisphase. Ziehe ${count} Ereigniskarten, lege sie offen in das dunkle Scanfeld unter dem Display und schiebe den roten Würfel nach links, damit der Xeno-Spieler eine Karte auswählt.`)
-      : cleanSpokenText(`Event phase. Draw ${count} Event cards, place them face up inside the dark scanner zone, and slide the red cube left so the Xeno Player can choose one.`);
+      ? cleanSpokenText(`Ereignisphase. Ziehe ${count} Ereigniskarten. Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel wieder auf das Feld, damit der Xeno-Spieler eine Karte auswählt.`)
+      : cleanSpokenText(`Event phase. Draw ${count} Event cards. Lift the red cube, place them face up in the dark scanner zone, then drop the red cube back on the pad so the Xeno Player can choose one.`);
   }
 
   if (kind === "event_chosen") {

@@ -23,7 +23,7 @@ export function isLockdownBoard(boardId) {
   return boardId === "nemesis-lockdown-a" || boardId === "nemesis-lockdown-b";
 }
 
-function buildTopology({ boardId, roomCount = 21, specialRooms, tcNetworks, edges, tcExits }) {
+function buildTopology({ boardId, roomCount = 21, specialRooms, tcNetworks, edges, tcExits, virtualNodes = null, surfacePaths = [] }) {
   const rooms = Object.create(null);
   for (let i = 1; i <= roomCount; i++) {
     const num = String(i).padStart(3, "0");
@@ -32,6 +32,18 @@ function buildTopology({ boardId, roomCount = 21, specialRooms, tcNetworks, edge
       special: specialRooms[num] ?? null,
       exits: [],
     };
+  }
+  if (virtualNodes) {
+    for (const node of Object.values(virtualNodes)) {
+      rooms[node.id] = {
+        room: node.id,
+        special: node.label,
+        isVirtualSurfaceNode: true,
+        center: node.center,
+        radius: node.radius,
+        exits: [],
+      };
+    }
   }
   for (const edge of edges) {
     const [a, b] = [edge.a, edge.b];
@@ -43,6 +55,7 @@ function buildTopology({ boardId, roomCount = 21, specialRooms, tcNetworks, edge
       corridorRoomId: edge.corridorRoomId ?? null,
       numbers: Object.freeze([...numsA]),
       isTechnicalCorridor: false,
+      isSurfacePath: false,
       tcNetwork: null,
     }));
     rooms[b].exits.push(Object.freeze({
@@ -51,6 +64,29 @@ function buildTopology({ boardId, roomCount = 21, specialRooms, tcNetworks, edge
       corridorRoomId: edge.corridorRoomId ?? null,
       numbers: Object.freeze([...numsB]),
       isTechnicalCorridor: false,
+      isSurfacePath: false,
+      tcNetwork: null,
+    }));
+  }
+  for (const sp of surfacePaths) {
+    const [a, b] = [sp.a, sp.b];
+    const pathName = sp.corridorName || `${a}-${b}`;
+    rooms[a].exits.push(Object.freeze({
+      to: b,
+      corridorName: pathName,
+      corridorRoomId: null,
+      numbers: Object.freeze([]),
+      isTechnicalCorridor: false,
+      isSurfacePath: true,
+      tcNetwork: null,
+    }));
+    rooms[b].exits.push(Object.freeze({
+      to: a,
+      corridorName: pathName,
+      corridorRoomId: null,
+      numbers: Object.freeze([]),
+      isTechnicalCorridor: false,
+      isSurfacePath: true,
       tcNetwork: null,
     }));
   }
@@ -61,6 +97,7 @@ function buildTopology({ boardId, roomCount = 21, specialRooms, tcNetworks, edge
       corridorRoomId: tc.tcRoomId ?? null,
       numbers: Object.freeze([...tc.numbers]),
       isTechnicalCorridor: true,
+      isSurfacePath: false,
       tcNetwork: tc.tcNetwork,
     }));
   }
@@ -73,8 +110,10 @@ function buildTopology({ boardId, roomCount = 21, specialRooms, tcNetworks, edge
     roomCount,
     tcNetworks: Object.freeze(tcNetworks),
     specialRooms: Object.freeze(specialRooms),
+    virtualNodes: virtualNodes ? Object.freeze({ ...virtualNodes }) : null,
     rooms: Object.freeze(rooms),
     edges: Object.freeze(edges.map(e => Object.freeze({ ...e }))),
+    surfacePaths: Object.freeze(surfacePaths.map(p => Object.freeze({ ...p }))),
   });
 }
 
@@ -266,10 +305,55 @@ const LOCKDOWN_A_TOPOLOGY = buildTopology({
   ],
 });
 
+// Exact normalized board coordinates for Nemesis: Lockdown Side B exterior Mars Surface
+// Crossroads (Kreuzungen) & Bunker (not in board roomCatalog polygons, verified against HD board artwork).
+export const LOCKDOWN_B_SURFACE_NODES = Object.freeze({
+  "CR-1": Object.freeze({
+    id: "CR-1",
+    shortTag: "CR-1",
+    label: "West Crossroads (Mars Surface)",
+    center: Object.freeze([0.3044, 0.3456]),
+    radius: 0.036,
+  }),
+  "CR-2": Object.freeze({
+    id: "CR-2",
+    shortTag: "CR-2",
+    label: "Central Crossroads (Mars Surface)",
+    center: Object.freeze([0.3757, 0.2587]),
+    radius: 0.036,
+  }),
+  "CR-3": Object.freeze({
+    id: "CR-3",
+    shortTag: "CR-3",
+    label: "East Crossroads (Mars Surface)",
+    center: Object.freeze([0.4891, 0.2287]),
+    radius: 0.036,
+  }),
+  BUNKER: Object.freeze({
+    id: "BUNKER",
+    shortTag: "BNK",
+    label: "Mars Bunker (Surface)",
+    center: Object.freeze([0.365, 0.068]),
+    radius: 0.048,
+  }),
+});
+
 const LOCKDOWN_B_TOPOLOGY = buildTopology({
   boardId: "nemesis-lockdown-b",
   roomCount: 27,
   tcNetworks: ["TC"],
+  virtualNodes: LOCKDOWN_B_SURFACE_NODES,
+  surfacePaths: [
+    // Exterior numberless Mars Surface Paths connecting Exit Rooms, Crossroads, and Bunker
+    { a: "004", b: "CR-1", corridorName: "004-CR-1" },
+    { a: "009", b: "CR-1", corridorName: "009-CR-1" },
+    { a: "CR-1", b: "CR-2", corridorName: "CR-1-CR-2" },
+    { a: "BUNKER", b: "CR-2", corridorName: "BUNKER-CR-2" },
+    { a: "016", b: "CR-2", corridorName: "016-CR-2" },
+    { a: "CR-2", b: "CR-3", corridorName: "CR-2-CR-3" },
+    { a: "005", b: "CR-3", corridorName: "005-CR-3" },
+    { a: "023", b: "CR-3", corridorName: "023-CR-3" },
+  ],
   specialRooms: {
     "001": "Mars Surface Building 1 (Area #2)",
     "002": "Mars Surface Building 1 (Area #2)",
@@ -353,6 +437,10 @@ const LOCKDOWN_B_TOPOLOGY = buildTopology({
     { room: "022", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
     { room: "025", numbers: [1], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
     { room: "026", numbers: [2], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "default" },
+    // All 3 Mars Surface Crossroads connect to Surface Areas #1..#4 (numbered movement -> Bag)
+    { room: "CR-1", numbers: [1, 2, 3, 4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-all" },
+    { room: "CR-2", numbers: [1, 2, 3, 4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-all" },
+    { room: "CR-3", numbers: [1, 2, 3, 4], tcRoomName: "TC", tcRoomId: "room-64", tcNetwork: "surface-area-all" },
   ],
 });
 
@@ -367,12 +455,29 @@ export function getBoardTopology(boardId) {
   return TOPOLOGIES.get(boardId) ?? null;
 }
 
+export function getVirtualSurfaceNodes(boardId) {
+  return TOPOLOGIES.get(boardId)?.virtualNodes ?? null;
+}
+
+export function getVirtualSurfaceNode(boardId, nodeId) {
+  const nodes = getVirtualSurfaceNodes(boardId);
+  if (!nodes) return null;
+  const key = normalizeRoomNumber(nodeId);
+  return key ? (nodes[key] ?? null) : null;
+}
+
 export function normalizeRoomNumber(value, maxRoom = 27) {
   if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= maxRoom) {
     return String(value).padStart(3, "0");
   }
   const str = String(value ?? "").trim().toUpperCase();
   if (str === "TC" || str === "TC-1" || str === "TC-2") return str;
+  const crMatch = /^(?:CR|CROSSROADS?|KREUZUNG)[\s_-]*([1-3])$/.exec(str);
+  if (crMatch) return `CR-${crMatch[1]}`;
+  if (str === "WEST CROSSROADS" || str === "CROSSROADS WEST") return "CR-1";
+  if (str === "CENTRAL CROSSROADS" || str === "CENTER CROSSROADS" || str === "MIDDLE CROSSROADS") return "CR-2";
+  if (str === "EAST CROSSROADS" || str === "CROSSROADS EAST") return "CR-3";
+  if (/^(?:MARS[\s_-]*)?(?:BUNKER|BNK)$/.test(str)) return "BUNKER";
   if (/^(?:AREA[\s_-]*[1-4]|SURFACE(?:[\s_-]*AREA)?(?:[\s_-]*[1-4])?)$/.test(str)) return "TC";
   const match = /^(?:ROOM[\s_-]*)?0*(\d{1,2})$/i.exec(str);
   if (!match) return null;
@@ -471,12 +576,21 @@ export function formatTopologyForPrompt(boardId) {
     const r = topology.rooms[num];
     const tag = r.special ? ` (${r.special})` : "";
     const exits = r.exits.map(e => {
+      if (e.isSurfacePath) return `PATH->${e.to}[SURFACE-PATH]`;
       const tcTag = e.isTechnicalCorridor
         ? (e.tcNetwork?.startsWith("surface-area-") ? "[SURFACE-AREA->BAG]" : "[TC]")
         : "";
       return `#${e.numbers.join("/")}->${e.to}${tcTag}`;
     }).join(", ");
     lines.push(`Room ${num}${tag}: ${exits}`);
+  }
+  if (topology.virtualNodes) {
+    lines.push("Mars Surface Exterior Nodes (connected via numberless Paths — Move=ANY / Coordinated Hunt / Character Surface movement):");
+    for (const node of Object.values(topology.virtualNodes)) {
+      const r = topology.rooms[node.id];
+      const exits = r.exits.map(e => (e.isSurfacePath ? `PATH->${e.to}` : `#${e.numbers.join("/")}->${e.to}[SURFACE-AREA->BAG]`)).join(", ");
+      lines.push(`${node.id} (${node.label}): ${exits}`);
+    }
   }
   return lines.join("\n");
 }

@@ -1288,9 +1288,14 @@ export function createXenoAiProviders({
       }
 
       const imageNote = imagePaths.length
-        ? `\n\nIMPORTANT: First inspect the board camera image(s) using your file-reading tool:\n${imagePaths.map(p => `- ${p}`).join("\n")}\nDo NOT guess board positions without viewing the image(s).`
+        ? `\n\nIMPORTANT: First inspect the image(s) using your file-reading tool:\n${imagePaths.map(p => `- ${p}`).join("\n")}\nSPEED RULE: Read each listed image ONCE (in parallel if multiple), do NOT run shell/python scripts or crop images, and return ONLY the required JSON immediately.`
         : "";
-      const fullPrompt = `${systemPrompt}\n\n${userPrompt}${imageNote}`;
+      // On resumed CLI sessions, rules + board topology + reference chart are already in session context;
+      // omitting the repeated ~9KB system prompt cuts input tokens and eliminates extra prompt.txt tool hops!
+      const promptPrefix = sessionId
+        ? "Continue the active Nemesis Hive Mind match using the official rules, board topology, and miniature reference chart already established in this session."
+        : systemPrompt;
+      const fullPrompt = `${promptPrefix}\n\n${userPrompt}${imageNote}`;
 
       if (providerId === "claude-code-cli") {
         const args = [
@@ -1331,7 +1336,7 @@ export function createXenoAiProviders({
         // Pass `-p=<prompt>` after all other flags so prompts starting with `-` are never parsed as flags,
         // and spill oversized prompts to a temp file to stay safely under Windows' 32KB command-line limit.
         let promptArg = fullPrompt;
-        if (fullPrompt.length > 12_000) {
+        if (fullPrompt.length > 24_000) {
           const promptPath = path.join(tmpDir, "prompt.txt");
           await writeFile(promptPath, fullPrompt, "utf8");
           promptArg = `Read and follow all instructions in ${promptPath} strictly, then return ONLY the required JSON matching the schema.`;

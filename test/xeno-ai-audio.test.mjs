@@ -101,7 +101,7 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
     requiredCount: 2,
   }, { language: "de" });
   assert.match(atkScanDe, /Angriff in Raum 14\. Der Brüter greift an\. Ziehe jetzt 2 Angriffskarten/);
-  assert.match(atkScanDe, /schiebe den roten Würfel nach links/);
+  assert.match(atkScanDe, /Nimm den roten Würfel herunter.*lege den Würfel zum Scannen wieder auf das Feld/);
 
   const atkChosenEn = buildXenoSpokenNarration({
     kind: "attack",
