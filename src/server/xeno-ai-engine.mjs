@@ -302,7 +302,7 @@ export function createXenoAiEngine({
       enabled: cfg.enabled,
       busy,
       config: cfg,
-      voiceStatus: voiceService?.getStatus?.(getSpeechLanguage?.() || "de", cfg?.audio?.voiceProfile) ?? null,
+      voiceStatus: voiceService?.getStatus?.(getSpeechLanguage?.() || "de", cfg?.audio?.voiceProfile, cfg?.audio?.voiceModel) ?? null,
       testAudioCue,
       savedSessions: listSavedSessions(boardId),
       match: activeMatch
@@ -339,7 +339,12 @@ export function createXenoAiEngine({
     if (!m && !kindOverride) return null;
     const lang = getSpeechLanguage?.() || "de";
     const voiceProfile = cfg?.audio?.voiceProfile || "abyss";
-    const voiceWanted = Boolean(cfg?.audio?.voiceEnabled && voiceService);
+    const voiceModel = cfg?.audio?.voiceModel || "";
+    const status = voiceService?.getStatus?.(lang, voiceProfile, voiceModel);
+    // If voiceService exposes per-model status (`selectedModelReady`), require an installed selected model;
+    // mocks in lightweight tests that omit `selectedModelReady` continue working seamlessly.
+    const modelReady = status?.selectedModelReady !== undefined ? Boolean(status.selectedModelReady) : true;
+    const voiceWanted = Boolean(cfg?.audio?.voiceEnabled && voiceService && modelReady);
     const ap = m?.activePlay ?? null;
     const dec = ap?.decision ?? null;
     const card = ap?.card ?? null;
@@ -412,6 +417,7 @@ export function createXenoAiEngine({
         const expectedPhase = m?.phase ?? null;
         const synthPromise = voiceService.synthesize(spokenText, {
           language: lang,
+          ...(voiceModel ? { voiceModel } : {}),
           voiceProfile,
           allowInstallWait,
         });
@@ -486,11 +492,13 @@ export function createXenoAiEngine({
     boardId = getActiveBoardId?.(),
     testMode = "voice",
     kind = "test",
+    voiceModel = null,
     voiceProfile = null,
   } = {}) {
     const lang = getSpeechLanguage?.() || "de";
     const cfg = boardConfigFor(boardId);
     const activeProfile = voiceProfile || cfg?.audio?.voiceProfile || "abyss";
+    const activeModel = voiceModel !== null && voiceModel !== undefined ? voiceModel : (cfg?.audio?.voiceModel || "");
     const wantVoice = testMode === "voice" || testMode === "both";
     let voiceClipUrl = null;
     let voiceProvider = null;
@@ -498,11 +506,20 @@ export function createXenoAiEngine({
     let fallback = null;
 
     if (wantVoice && voiceService) {
+      const st = voiceService.getStatus?.(lang, activeProfile, activeModel);
+      if (st?.selectedModelReady === false) {
+        return {
+          ok: false,
+          error: "Select and install a Voice Model before testing voice narration.",
+          voiceStatus: st,
+        };
+      }
       spokenText = buildXenoSpokenNarration({ kind: "test" }, { language: lang });
       const synth = await voiceService.synthesize(spokenText, {
         language: lang,
+        ...(activeModel ? { voiceModel: activeModel } : {}),
         voiceProfile: activeProfile,
-        allowInstallWait: true,
+        allowInstallWait: false,
       });
       if (synth) {
         voiceClipUrl = synth.clipUrl ?? null;
@@ -528,13 +545,13 @@ export function createXenoAiEngine({
     return {
       ok: true,
       cue: testAudioCue,
-      voiceStatus: voiceService?.getStatus?.(lang, activeProfile) ?? null,
+      voiceStatus: voiceService?.getStatus?.(lang, activeProfile, activeModel) ?? null,
     };
   }
 
   function getVoiceStatus(boardId = getActiveBoardId?.()) {
     const cfg = boardConfigFor(boardId);
-    return voiceService?.getStatus?.(getSpeechLanguage?.() || "de", cfg?.audio?.voiceProfile) ?? null;
+    return voiceService?.getStatus?.(getSpeechLanguage?.() || "de", cfg?.audio?.voiceProfile, cfg?.audio?.voiceModel) ?? null;
   }
 
   function getDebugSnapshot(boardId = getActiveBoardId?.()) {
@@ -612,8 +629,8 @@ export function createXenoAiEngine({
 
     const cfg = boardConfigFor(target);
     enabledByBoard[target] = true;
-    if (cfg?.audio?.voiceEnabled === true) {
-      voiceService?.warmupGpuVoice?.();
+    if (cfg?.audio?.voiceEnabled === true && cfg?.audio?.voiceModel) {
+      voiceService?.warmupModel?.(cfg.audio.voiceModel);
     }
     if (sessionId) {
       const found = savedSessions.find(s => s.matchId === sessionId && s.boardId === target);

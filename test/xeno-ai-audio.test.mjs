@@ -4,7 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { normalizeXenoAiConfig } from "../src/app/lib/domain/xeno-ai.js";
+import {
+  XENO_VOICE_MODELS,
+  normalizeXenoAiConfig,
+  normalizeXenoVoiceModel,
+} from "../src/app/lib/domain/xeno-ai.js";
 import {
   buildXenoSpokenNarration,
   createXenoVoiceService,
@@ -46,6 +50,17 @@ test("normalizeXenoAiConfig manages audio.soundEffects, voiceEnabled (default of
   assert.equal(legacy.audio.soundEffects, false);
   assert.equal(legacy.boardHighlights.soundEffects, false);
   assert.equal(legacy.audio.voiceEnabled, false);
+  assert.equal(legacy.audio.voiceModel, "");
+
+  // Voice model normalization & catalog coverage
+  assert.ok(XENO_VOICE_MODELS.length >= 7);
+  for (const m of XENO_VOICE_MODELS) {
+    assert.ok(m.id && m.label && m.shortTag && m.description && m.installSummary && m.downloadSize && m.vramHint && m.languages);
+    assert.equal(normalizeXenoVoiceModel(m.id), m.id);
+  }
+  assert.equal(normalizeXenoVoiceModel("unknown-tts"), "");
+  assert.equal(normalizeXenoAiConfig({ audio: { voiceModel: "chatterbox" } }, "nemesis-board-a").audio.voiceModel, "chatterbox");
+  assert.equal(normalizeXenoAiConfig({ audio: { voiceModel: "invalid-model" } }, "nemesis-board-a").audio.voiceModel, "");
 });
 
 test("buildXenoSpokenNarration generates explanatory German and English instructions with card effects", () => {
@@ -426,6 +441,147 @@ test("Xeno engine broadcasts visual + SFX immediately and streams voice_only fol
   assert.equal(lastCue?.kind, "voice_only");
   assert.equal(lastCue?.voiceClipUrl, "/api/xeno-ai/voice/xv_0000000000000099");
   assert.equal(lastCue?.voiceProvider, "qwen3-tts-gpu");
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("Multi-model voice service tracks per-model installation, switches warm engines, and blocks unselected voice tests", async () => {
+  const dir = makeTempDir("ttb-multimodel-voice-");
+  const binSub = process.platform === "win32" ? "Scripts" : "bin";
+  const pyName = process.platform === "win32" ? "python.exe" : "python";
+  const realPy = "/usr/bin/python3";
+
+  // 1. CPU-only host with OpenAI key: GPU models report canInstall=false, Kokoro/Piper canInstall=true, openai-tts installed=true
+  const cpuSvc = createXenoVoiceService({
+    runtimeDir: dir,
+    gpuHardware: { supported: false, backend: "none", gpuName: null, vramMb: null },
+    credentialsStore: { resolveApiKey: id => (id === "openai-api" ? { key: "sk-live-test" } : null) },
+  });
+  const stUnselected = cpuSvc.getStatus("de", "abyss", "");
+  assert.equal(stUnselected.selectedModel, "");
+  assert.equal(stUnselected.selectedModelReady, false);
+  assert.equal(stUnselected.models["qwen3-0.6b"].installed, false);
+  assert.equal(stUnselected.models["qwen3-0.6b"].canInstall, false);
+  assert.equal(stUnselected.models.chatterbox.canInstall, false);
+  assert.equal(stUnselected.models.kokoro.canInstall, true);
+  assert.equal(stUnselected.models.piper.canInstall, true);
+  assert.equal(stUnselected.models["openai-tts"].installed, true);
+  assert.equal(stUnselected.models["openai-tts"].canInstall, false);
+  assert.equal(stUnselected.models["gemini-tts"].installed, false);
+
+  const stOpenAi = cpuSvc.getStatus("de", "abyss", "openai-tts");
+  assert.equal(stOpenAi.selectedModel, "openai-tts");
+  assert.equal(stOpenAi.selectedModelReady, true);
+
+  // Strict explicit voiceModel for an uninstalled model refuses silent fallback
+  await assert.rejects(
+    () => cpuSvc.synthesize("Test line.", { language: "en", voiceModel: "chatterbox", voiceProfile: "abyss" }),
+    /not installed yet/i,
+  );
+
+  // 2. Engine + route gating: voice test returns 400 when no installed voiceModel is selected, while sfx still returns 200
+  const statePath = path.join(dir, "xeno-state.json");
+  let boardCfg = normalizeXenoAiConfig({ audio: { soundEffects: true, voiceEnabled: false, voiceModel: "" } }, "nemesis-board-a");
+  const engine = createXenoAiEngine({
+    stateFilePath: statePath,
+    voiceService: cpuSvc,
+    getSpeechLanguage: () => "en",
+    providers: { getAccessReadiness: async () => ({ ready: true }) },
+    getBoardConfig: () => boardCfg,
+    getActiveBoardId: () => "nemesis-board-a",
+    getLatestCameraJpeg: () => null,
+    getLatestBoardObjects: () => null,
+    publishUpdate: () => {},
+  });
+  const routeHandler = createXenoAiRouteHandler({
+    engine,
+    providers: { getAccessReadiness: async () => ({ ready: true }) },
+    credentialsStore: { getSanitizedState: () => ({ provider: "mock", models: {} }) },
+    voiceService: cpuSvc,
+    getSpeechLanguage: () => "en",
+    getActiveBoardId: () => "nemesis-board-a",
+    updateBoardXenoConfig: async (_b, norm) => { boardCfg = norm; },
+    parseJsonBody: async req => req._body,
+    sendJson: (res, code, payload) => { res.statusCode = code; res.payload = payload; },
+  });
+
+  const blockedVoiceTest = {};
+  await routeHandler(
+    { method: "POST", headers: {}, _body: { boardId: "nemesis-board-a", mode: "voice" } },
+    blockedVoiceTest,
+    "/api/xeno-ai/audio/test",
+    new URLSearchParams(),
+  );
+  assert.equal(blockedVoiceTest.statusCode, 400);
+  assert.equal(blockedVoiceTest.payload.ok, false);
+  assert.match(blockedVoiceTest.payload.error, /install a Voice Model/i);
+
+  const sfxTest = {};
+  await routeHandler(
+    { method: "POST", headers: {}, _body: { boardId: "nemesis-board-a", mode: "sfx", kind: "attack" } },
+    sfxTest,
+    "/api/xeno-ai/audio/test",
+    new URLSearchParams(),
+  );
+  assert.equal(sfxTest.statusCode, 200);
+  assert.equal(sfxTest.payload.ok, true);
+
+  // 3. Multi-engine warm GPU worker switching (qwen3-0.6b -> chatterbox)
+  if (fs.existsSync(realPy)) {
+    const gpuPyDir = path.join(dir, "venv-gpu", binSub);
+    const cbPyDir = path.join(dir, "venv-chatterbox", binSub);
+    fs.mkdirSync(gpuPyDir, { recursive: true });
+    fs.mkdirSync(cbPyDir, { recursive: true });
+    fs.symlinkSync(realPy, path.join(gpuPyDir, pyName));
+    fs.symlinkSync(realPy, path.join(cbPyDir, pyName));
+    fs.writeFileSync(path.join(dir, "qwen3-0.6b-ready.json"), JSON.stringify({ engine: "qwen3-0.6b" }));
+    fs.writeFileSync(path.join(dir, "chatterbox-ready.json"), JSON.stringify({ engine: "chatterbox" }));
+
+    const mockWorker = path.join(dir, "multi_worker.py");
+    fs.writeFileSync(mockWorker, [
+      "import argparse, base64, json, struct, sys",
+      "ap = argparse.ArgumentParser()",
+      "ap.add_argument('--engine', default='qwen3-1.7b')",
+      "ap.add_argument('--preload-only', action='store_true')",
+      "args = ap.parse_args()",
+      "sys.stdout.write(json.dumps({'event':'ready','engine':args.engine,'device':'cuda:0','gpuName':'Mock RTX 4090','attnImpl':'sdpa','loadMs':20}) + '\\n')",
+      "sys.stdout.flush()",
+      "for line in sys.stdin:",
+      "  req = json.loads(line)",
+      "  if req.get('cmd') == 'shutdown':",
+      "    sys.stdout.write(json.dumps({'id': req.get('id'), 'ok': True}) + '\\n')",
+      "    sys.stdout.flush()",
+      "    break",
+      "  pcm = b'\\x00\\x00' * 320",
+      "  hdr = b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 24000, 48000, 2, 16) + b'data' + struct.pack('<I', len(pcm))",
+      "  sys.stdout.write(json.dumps({'id': req['id'], 'ok': True, 'engine': args.engine, 'wavBase64': base64.b64encode(hdr + pcm).decode('ascii'), 'sampleRate': 24000, 'elapsedMs': 640, 'device': 'cuda:0', 'gpuName': 'Mock RTX 4090'}) + '\\n')",
+      "  sys.stdout.flush()",
+    ].join("\n"));
+
+    const gpuSvc = createXenoVoiceService({
+      runtimeDir: dir,
+      workerScriptPath: mockWorker,
+      gpuHardware: { supported: true, backend: "cuda", gpuName: "Mock RTX 4090", vramMb: 24564 },
+    });
+
+    const st6 = gpuSvc.getStatus("de", "abyss", "qwen3-0.6b");
+    assert.equal(st6.selectedModelReady, true);
+    assert.equal(st6.models["qwen3-0.6b"].installed, true);
+    assert.equal(st6.models["qwen3-1.7b"].installed, false);
+    assert.equal(st6.models.chatterbox.installed, true);
+
+    const c1 = await gpuSvc.synthesize("Der Adult bewegt sich.", { language: "de", voiceModel: "qwen3-0.6b", voiceProfile: "abyss" });
+    assert.equal(c1.provider, "qwen3-0.6b");
+    assert.equal(gpuSvc.getStatus("de", "abyss", "qwen3-0.6b").models["qwen3-0.6b"].warm, true);
+
+    const c2 = await gpuSvc.synthesize("Der Adult bewegt sich.", { language: "de", voiceModel: "chatterbox", voiceProfile: "abyss" });
+    assert.equal(c2.provider, "chatterbox");
+    const stCb = gpuSvc.getStatus("de", "abyss", "chatterbox");
+    assert.equal(stCb.models.chatterbox.warm, true);
+    assert.equal(stCb.models["qwen3-0.6b"].warm, false);
+
+    gpuSvc.shutdown();
+  }
 
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -185,21 +185,24 @@ export function createXenoAiRouteHandler({
         const normalized = normalizeXenoAiConfig(nextPatch, boardId);
         engine.clearTransientHudLayout?.(boardId);
         await updateBoardXenoConfig(boardId, normalized);
-        // Warm up GPU Qwen3-TTS worker in background when voice is enabled (or release VRAM when disabled)
+        // Warm up selected local neural model when voice is enabled (or release VRAM when disabled / switched)
         if (voiceService) {
           const lang = getSpeechLanguage?.() || "de";
           const profile = normalized.audio?.voiceProfile;
-          if (normalized.audio?.voiceEnabled === true) {
-            const st = voiceService.getStatus?.(lang, profile);
-            if (st?.gpuInstalled) {
-              voiceService.warmupGpuVoice?.();
-            } else if (st?.gpuSupported && st.autoInstallGpu && !st.hasCloudTts && !st.installing) {
-              void voiceService.installGpuRuntime?.().then(() => engine.onBoardChanged()).catch(() => engine.onBoardChanged());
-            } else if (st && !st.gpuSupported && !st.hasCloudTts && !st.ready && st.piperSupported && !st.installing) {
-              void voiceService.ensurePiperInstalled?.(lang, profile).catch(() => {});
+          const modelId = normalized.audio?.voiceModel;
+          if (normalized.audio?.voiceEnabled === true && modelId) {
+            const st = voiceService.getStatus?.(lang, profile, modelId);
+            if (st?.selectedModelReady) {
+              voiceService.warmupModel?.(modelId);
             }
-          } else if (body?.audio?.voiceEnabled === false) {
+          } else if (body?.audio?.voiceEnabled === false || body?.audio?.voiceModel === "") {
             voiceService.shutdown?.();
+          } else if (body?.audio?.voiceModel && normalized.audio?.voiceModel) {
+            // Pre-warm newly selected installed model so Test Selected Voice responds fast!
+            const st = voiceService.getStatus?.(lang, profile, normalized.audio.voiceModel);
+            if (st?.selectedModelReady) {
+              voiceService.warmupModel?.(normalized.audio.voiceModel);
+            }
           }
         }
         engine.onBoardChanged();
@@ -228,38 +231,36 @@ export function createXenoAiRouteHandler({
       if (routePath === "/api/xeno-ai/audio/status" && req.method === "GET") {
         const lang = searchParams.get("language") || getSpeechLanguage?.() || "de";
         const boardId = searchParams.get("boardId") || getActiveBoardId();
-        const profile = searchParams.get("voiceProfile") || engine.getPublicSnapshot(boardId)?.config?.audio?.voiceProfile;
+        const cfg = engine.getPublicSnapshot(boardId)?.config;
+        const profile = searchParams.get("voiceProfile") || cfg?.audio?.voiceProfile;
+        const model = searchParams.get("voiceModel") ?? cfg?.audio?.voiceModel ?? "";
         sendJson(res, 200, {
           ok: true,
-          voiceStatus: voiceService?.getStatus?.(lang, profile) ?? null,
+          voiceStatus: voiceService?.getStatus?.(lang, profile, model) ?? null,
         });
         return true;
       }
 
-      // POST /api/xeno-ai/audio/install-voice (starts background SOTA GPU Qwen3-TTS or CPU fallback install)
+      // POST /api/xeno-ai/audio/install-voice (starts background install for a specific Voice Model)
       if (routePath === "/api/xeno-ai/audio/install-voice" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
         const lang = body?.language || getSpeechLanguage?.() || "de";
         const boardId = body?.boardId || getActiveBoardId();
-        const profile = body?.voiceProfile || engine.getPublicSnapshot(boardId)?.config?.audio?.voiceProfile;
-        const target = body?.target === "piper" ? "piper" : "gpu";
-        if (!voiceService) {
+        const cfg = engine.getPublicSnapshot(boardId)?.config;
+        const profile = body?.voiceProfile || cfg?.audio?.voiceProfile;
+        const modelId = body?.modelId || (body?.target === "piper" ? "piper" : "qwen3-1.7b");
+        if (!voiceService?.installModel) {
           sendJson(res, 501, { error: "Voice service is unavailable." });
           return true;
         }
-        if (target === "gpu" && voiceService.installGpuRuntime) {
-          // Run asynchronously so UI can poll live installation progress via /api/xeno-ai/audio/status
-          void voiceService.installGpuRuntime().then(() => engine.onBoardChanged()).catch(() => engine.onBoardChanged());
-          sendJson(res, 202, { ok: true, voiceStatus: voiceService.getStatus?.(lang, profile) ?? null });
-          return true;
-        }
-        if (voiceService.ensurePiperInstalled) {
-          void voiceService.ensurePiperInstalled(lang, profile).then(() => engine.onBoardChanged()).catch(() => engine.onBoardChanged());
-          sendJson(res, 202, { ok: true, voiceStatus: voiceService.getStatus?.(lang, profile) ?? null });
-          return true;
-        }
-        sendJson(res, 501, { error: "Voice installation is unavailable." });
+        void voiceService.installModel(modelId, { language: lang, voiceProfile: profile })
+          .then(() => engine.onBoardChanged())
+          .catch(() => engine.onBoardChanged());
+        sendJson(res, 202, {
+          ok: true,
+          voiceStatus: voiceService.getStatus?.(lang, profile, modelId) ?? null,
+        });
         return true;
       }
 
@@ -270,8 +271,13 @@ export function createXenoAiRouteHandler({
         const boardId = body?.boardId || getActiveBoardId();
         const testMode = body?.mode === "sfx" ? "sfx" : body?.mode === "both" ? "both" : "voice";
         const kind = typeof body?.kind === "string" ? body.kind : "attack";
+        const voiceModel = typeof body?.voiceModel === "string" ? body.voiceModel : null;
         const voiceProfile = typeof body?.voiceProfile === "string" ? body.voiceProfile : null;
-        const result = await engine.triggerAudioTest?.({ boardId, testMode, kind, voiceProfile });
+        const result = await engine.triggerAudioTest?.({ boardId, testMode, kind, voiceModel, voiceProfile });
+        if (result && result.ok === false) {
+          sendJson(res, 400, result);
+          return true;
+        }
         sendJson(res, 200, result ?? { ok: false, error: "Audio test unavailable." });
         return true;
       }

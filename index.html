@@ -1349,6 +1349,29 @@
     </div>
   </dialog>
 
+  <dialog id="xeno-voice-install-dialog" class="camera-preview xeno-setup-dialog xeno-voice-install-dialog" aria-labelledby="xeno-voice-install-title">
+    <header class="camera-preview-header">
+      <h2 id="xeno-voice-install-title">Install Voice Model</h2>
+    </header>
+    <p id="xeno-voice-install-desc" class="xeno-ai-setup-dialog-text"></p>
+    <p id="xeno-voice-install-summary" class="xeno-ai-setup-dialog-sub"></p>
+    <div id="xeno-voice-install-specs" class="xeno-voice-install-specs"></div>
+    <div id="xeno-voice-install-progress-box" class="xeno-voice-install-progress-box" hidden>
+      <div class="xeno-install-progress-head">
+        <span id="xeno-voice-install-stage">Preparing installation…</span>
+        <strong id="xeno-voice-install-pct">0%</strong>
+      </div>
+      <div class="xeno-voice-progress">
+        <div id="xeno-voice-install-fill" class="xeno-voice-progress-fill" style="width: 0%"></div>
+      </div>
+    </div>
+    <p id="xeno-voice-install-error" class="xeno-verify-status is-error" hidden></p>
+    <div class="app-update-actions">
+      <button id="xeno-voice-install-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
+      <button id="xeno-voice-install-confirm" class="rd-btn rd-btn-primary" type="button">Install Model</button>
+    </div>
+  </dialog>
+
   <dialog id="app-update-dialog" class="camera-preview app-update-dialog" aria-labelledby="app-update-title">
     <header class="camera-preview-header">
       <h2 id="app-update-title">TT-Beamer update</h2>

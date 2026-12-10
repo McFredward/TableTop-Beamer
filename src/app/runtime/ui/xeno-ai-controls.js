@@ -5,6 +5,7 @@ import xenoHud, { getCardScannerSubRect } from "../render/runtime-xeno-hud.js";
 import {
   DEFAULT_XENO_AI_HUD_LAYOUT,
   DEFAULT_XENO_VOICE_PROFILE,
+  XENO_VOICE_MODELS,
   XENO_VOICE_PROFILES,
   computeDefaultXenoHudLayoutForMapping,
   computeMovedXenoHudLayout,
@@ -109,6 +110,18 @@ if (!isFinalOutput) {
   const sessionListEl = document.getElementById("xeno-ai-session-list");
   const sessionCancelBtn = document.getElementById("xeno-ai-session-cancel");
   const sessionNewBtn = document.getElementById("xeno-ai-session-new");
+  const voiceInstallDialog = document.getElementById("xeno-voice-install-dialog");
+  const voiceInstallTitle = document.getElementById("xeno-voice-install-title");
+  const voiceInstallDesc = document.getElementById("xeno-voice-install-desc");
+  const voiceInstallSummary = document.getElementById("xeno-voice-install-summary");
+  const voiceInstallSpecs = document.getElementById("xeno-voice-install-specs");
+  const voiceInstallProgressBox = document.getElementById("xeno-voice-install-progress-box");
+  const voiceInstallStage = document.getElementById("xeno-voice-install-stage");
+  const voiceInstallPct = document.getElementById("xeno-voice-install-pct");
+  const voiceInstallFill = document.getElementById("xeno-voice-install-fill");
+  const voiceInstallError = document.getElementById("xeno-voice-install-error");
+  const voiceInstallCancelBtn = document.getElementById("xeno-voice-install-cancel");
+  const voiceInstallConfirmBtn = document.getElementById("xeno-voice-install-confirm");
   const xenoSfxSwitch = document.getElementById("xeno-sfx-switch");
   const xenoSfxIndicator = document.getElementById("xeno-sfx-indicator");
   const xenoVoiceSwitch = document.getElementById("xeno-voice-switch");
@@ -121,6 +134,7 @@ if (!isFinalOutput) {
   let activeAuditionHandle = null;
   let testingAudioBusy = false;
   let voiceInstallPollTimer = null;
+  let voiceInstallCtx = null; // { modelId, previousModelId, selectEl, mode, installing }
   let providerData = null;
   let cardCatalog = null;
   let cardCatalogBoardId = null;
@@ -220,6 +234,7 @@ if (!isFinalOutput) {
     renderSetupBanner();
     renderTopbarStatus();
     void refreshProviderData();
+    void refreshVoiceStatus();
   }
 
   function closeAiPage({ skipReturn = false } = {}) {
@@ -359,13 +374,45 @@ if (!isFinalOutput) {
 
   // ── 1. Dashboard Rendering ──
 
+  function isSelectedVoiceModelInstalled(snap = latestSnapshot) {
+    const modelId = snap?.config?.audio?.voiceModel || "";
+    if (!modelId) return false;
+    const vs = snap?.voiceStatus;
+    if (!vs) return false;
+    if (vs.models && Object.prototype.hasOwnProperty.call(vs.models, modelId)) {
+      return Boolean(vs.models[modelId]?.installed);
+    }
+    return Boolean(vs.selectedModelReady && vs.selectedModel === modelId);
+  }
+
+  function stopVoiceInstallPoll() {
+    if (voiceInstallPollTimer) {
+      clearInterval(voiceInstallPollTimer);
+      voiceInstallPollTimer = null;
+    }
+  }
+
+  async function refreshVoiceStatus() {
+    try {
+      const boardId = getSelectedBoardId() || "";
+      const qs = boardId ? `?boardId=${encodeURIComponent(boardId)}` : "";
+      const res = await apiJson(`/api/xeno-ai/audio/status${qs}`);
+      if (res?.voiceStatus && latestSnapshot) {
+        latestSnapshot.voiceStatus = res.voiceStatus;
+        syncAudioPanelSwitches();
+        if (aiPageOpen) renderSettingsPanel();
+      }
+    } catch {}
+  }
+
   function syncAudioPanelSwitches() {
     const supported = Boolean(latestSnapshot?.supported);
     const audioCfg = latestSnapshot?.config?.audio ?? {};
     const sfxOn = audioCfg.soundEffects !== undefined
       ? audioCfg.soundEffects !== false
       : latestSnapshot?.config?.boardHighlights?.soundEffects !== false;
-    const voiceOn = audioCfg.voiceEnabled === true;
+    const modelReady = isSelectedVoiceModelInstalled();
+    const voiceOn = modelReady && audioCfg.voiceEnabled === true;
     const voiceProfile = audioCfg.voiceProfile || DEFAULT_XENO_VOICE_PROFILE;
 
     if (xenoSfxSwitch) {
@@ -378,17 +425,21 @@ if (!isFinalOutput) {
     }
     if (xenoVoiceSwitch) {
       xenoVoiceSwitch.hidden = !supported;
-      xenoVoiceSwitch.disabled = busyAction;
+      xenoVoiceSwitch.disabled = busyAction || !modelReady;
+      xenoVoiceSwitch.classList.toggle("is-disabled-no-model", !modelReady);
+      xenoVoiceSwitch.title = modelReady
+        ? "Toggle on-the-fly Xeno voice narration"
+        : "Select and install a Voice Model in Settings → AI first";
       xenoVoiceSwitch.setAttribute("aria-checked", String(voiceOn));
       xenoVoiceSwitch.classList.toggle("rd-btn-primary", voiceOn);
       xenoVoiceSwitch.classList.toggle("rd-btn-ghost", !voiceOn);
-      if (xenoVoiceIndicator) xenoVoiceIndicator.textContent = voiceOn ? "On" : "Off";
+      if (xenoVoiceIndicator) xenoVoiceIndicator.textContent = !modelReady ? "No model" : (voiceOn ? "On" : "Off");
     }
     if (xenoVoiceProfileRow) {
       xenoVoiceProfileRow.hidden = !supported || !voiceOn;
     }
     if (xenoVoiceProfileSelect) {
-      xenoVoiceProfileSelect.disabled = busyAction;
+      xenoVoiceProfileSelect.disabled = busyAction || !modelReady;
       if (xenoVoiceProfileSelect.value !== voiceProfile) {
         xenoVoiceProfileSelect.value = voiceProfile;
       }
@@ -447,6 +498,7 @@ if (!isFinalOutput) {
   });
 
   xenoVoiceSwitch?.addEventListener("click", () => {
+    if (!isSelectedVoiceModelInstalled()) return;
     void runAction(async () => {
       const audioCfg = latestSnapshot?.config?.audio ?? {};
       const cur = audioCfg.voiceEnabled === true;
@@ -1334,6 +1386,7 @@ if (!isFinalOutput) {
           wizard.providerId = providerId;
           wizard.step = 3;
           wizard.userChoseStep = true;
+          void refreshVoiceStatus();
         } catch (err) {
           verifyFeedback = {
             providerId,
@@ -1652,6 +1705,7 @@ if (!isFinalOutput) {
       renderSetupBanner();
       renderTopbarStatus();
       renderSettingsPanel();
+      void refreshVoiceStatus();
     });
 
     actionsRow.append(changeBtn, testBtn, disconnectBtn);
@@ -1839,16 +1893,30 @@ if (!isFinalOutput) {
       const audioCfg = cfg.audio ?? {
         soundEffects: cfg.boardHighlights.soundEffects,
         voiceEnabled: false,
+        voiceModel: "",
         voiceProfile: DEFAULT_XENO_VOICE_PROFILE,
       };
+      const voiceStatus = latestSnapshot?.voiceStatus ?? null;
+      const modelsMap = voiceStatus?.models ?? {};
+      const selectedVoiceModel = audioCfg.voiceModel || "";
+      const selectedModelReady = isSelectedVoiceModelInstalled();
       const selectedVoiceProfile = audioCfg.voiceProfile || DEFAULT_XENO_VOICE_PROFILE;
-      const makeAudioCheck = (title, desc, checked, onChange) => {
+
+      const makeAudioCheck = (title, desc, checked, onChange, { disabled = false, disabledTitle = "" } = {}) => {
         const lbl = document.createElement("label");
         lbl.className = "inline-checkbox xeno-audio-check";
+        if (disabled) {
+          lbl.classList.add("is-disabled");
+          if (disabledTitle) lbl.title = disabledTitle;
+        }
         const inp = document.createElement("input");
         inp.type = "checkbox";
-        inp.checked = checked;
-        inp.addEventListener("change", () => void onChange(inp.checked));
+        inp.checked = disabled ? false : checked;
+        inp.disabled = disabled;
+        inp.addEventListener("change", () => {
+          if (inp.disabled) return;
+          void onChange(inp.checked);
+        });
         const textWrap = document.createElement("span");
         textWrap.className = "xeno-audio-check-text";
         const strong = document.createElement("strong");
@@ -1858,6 +1926,7 @@ if (!isFinalOutput) {
         textWrap.append(strong, small);
         lbl.append(inp, textWrap);
         audioBox.append(lbl);
+        return inp;
       };
 
       makeAudioCheck(
@@ -1866,12 +1935,140 @@ if (!isFinalOutput) {
         audioCfg.soundEffects !== false,
         soundEffects => patchConfig({ audio: { soundEffects } }),
       );
-      makeAudioCheck(
+
+      // Voice Model selector with AI-Playstyle-style mouseover / focus guide + install popup on uninstalled models
+      const modelWrap = document.createElement("div");
+      modelWrap.className = "xeno-field-with-tip";
+
+      const modelLbl = document.createElement("label");
+      modelLbl.className = "xeno-voice-picker-label";
+      const modelCaptionRow = document.createElement("span");
+      modelCaptionRow.className = "xeno-label-with-tip";
+      modelCaptionRow.append(document.createTextNode("Voice Model"));
+
+      const modelHelpBadge = document.createElement("span");
+      modelHelpBadge.className = "xeno-help-badge";
+      modelHelpBadge.textContent = "?";
+      modelHelpBadge.tabIndex = 0;
+      modelHelpBadge.setAttribute("role", "button");
+      modelHelpBadge.setAttribute("aria-label", "Explain Voice Models");
+      modelHelpBadge.setAttribute("aria-describedby", "xeno-voice-model-tooltip");
+      modelCaptionRow.append(modelHelpBadge);
+
+      const modelSel = document.createElement("select");
+      modelSel.dataset.xenoVoiceModelSelect = "1";
+      const placeholderOpt = new Option("— Select a Voice Model —", "", !selectedVoiceModel, !selectedVoiceModel);
+      modelSel.add(placeholderOpt);
+      for (const m of XENO_VOICE_MODELS) {
+        const st = modelsMap[m.id];
+        const statusLabel = st?.installed
+          ? (m.kind === "cloud-api" ? "✓ Ready" : "✓ Installed")
+          : m.requiresApiKey
+            ? "API key required"
+            : (st && st.canInstall === false)
+              ? "GPU required"
+              : "Not installed";
+        const opt = new Option(`${m.label} — ${m.shortTag} [${statusLabel}]`, m.id, false, m.id === selectedVoiceModel);
+        opt.title = `${m.shortTag} · ${m.downloadSize} · ${m.languages} — ${m.description}`;
+        modelSel.add(opt);
+      }
+
+      const activeModelDef = XENO_VOICE_MODELS.find(m => m.id === selectedVoiceModel) || null;
+      modelSel.title = activeModelDef
+        ? `${activeModelDef.label}: ${activeModelDef.description}`
+        : "Choose a fast local GPU neural voice or cloud voice model to enable Xeno voice narration.";
+
+      const modelTooltip = document.createElement("div");
+      modelTooltip.id = "xeno-voice-model-tooltip";
+      modelTooltip.className = "xeno-hover-tooltip xeno-voice-models-tooltip";
+      modelTooltip.setAttribute("role", "tooltip");
+
+      const renderModelTooltip = activeId => {
+        modelTooltip.replaceChildren();
+        const heading = document.createElement("div");
+        heading.className = "xeno-hover-tooltip-title";
+        heading.textContent = "Xeno Voice Models";
+        modelTooltip.append(heading);
+        for (const m of XENO_VOICE_MODELS) {
+          const st = modelsMap[m.id];
+          const isInstalled = Boolean(st?.installed);
+          const isSelected = Boolean(activeId && m.id === activeId);
+          const row = document.createElement("div");
+          row.className = "xeno-hover-tooltip-item";
+          if (isSelected) row.classList.add("is-active");
+          const itemHead = document.createElement("div");
+          itemHead.className = "xeno-hover-tooltip-item-head";
+          const strong = document.createElement("strong");
+          strong.textContent = m.label;
+          const badge = document.createElement("span");
+          if (isSelected && isInstalled) {
+            badge.className = "xeno-hover-tooltip-active-tag";
+            badge.textContent = "Selected";
+          } else {
+            badge.className = `xeno-hover-tooltip-status-tag${isInstalled ? " is-installed" : ""}`;
+            badge.textContent = isInstalled
+              ? (m.kind === "cloud-api" ? "Ready" : "Installed")
+              : m.requiresApiKey
+                ? "API Key"
+                : (st && st.canInstall === false)
+                  ? "GPU Only"
+                  : "Not Installed";
+          }
+          itemHead.append(strong, badge);
+
+          const meta = document.createElement("div");
+          meta.className = "xeno-hover-tooltip-meta";
+          meta.textContent = `${m.shortTag} · ${m.downloadSize} · ${m.vramHint} · ${m.languages}`;
+
+          const desc = document.createElement("p");
+          desc.textContent = m.description;
+          row.append(itemHead, meta, desc);
+          modelTooltip.append(row);
+        }
+      };
+      renderModelTooltip(selectedVoiceModel);
+
+      modelSel.addEventListener("change", () => {
+        const chosenId = modelSel.value;
+        if (!chosenId) {
+          if (voiceInstallCtx?.modalHidden) voiceInstallCtx = null;
+          renderModelTooltip("");
+          void patchConfig({ audio: { voiceModel: "", voiceEnabled: false } });
+          return;
+        }
+        const st = latestSnapshot?.voiceStatus?.models?.[chosenId];
+        if (st?.installed) {
+          if (voiceInstallCtx?.modalHidden) voiceInstallCtx = null;
+          renderModelTooltip(chosenId);
+          void patchConfig({ audio: { voiceModel: chosenId } });
+          return;
+        }
+        openVoiceInstallDialog(chosenId, selectedVoiceModel, modelSel);
+      });
+
+      const modelHintEl = document.createElement("small");
+      modelHintEl.className = "xeno-voice-profile-desc";
+      modelHintEl.textContent = activeModelDef
+        ? `${activeModelDef.shortTag} · ${activeModelDef.languages} — ${activeModelDef.description}`
+        : "Pick a voice model above. Uninstalled models open an install popup with download details before downloading anything.";
+
+      modelLbl.append(modelCaptionRow, modelSel, modelHintEl);
+      modelWrap.append(modelLbl, modelTooltip);
+      audioBox.append(modelWrap);
+
+      const voiceNarrationCheck = makeAudioCheck(
         "Xeno voice narration",
-        "Explains each Xeno action, card effect, and next board step aloud on-the-fly using Audio → Voice language (off by default; also in Audio menu).",
+        selectedModelReady
+          ? "Explains each Xeno action, card effect, and next board step aloud on-the-fly using Audio → Voice language (off by default; also in Audio menu)."
+          : "Select and install a Voice Model above to enable Xeno voice narration.",
         audioCfg.voiceEnabled === true,
         voiceEnabled => patchConfig({ audio: { voiceEnabled } }),
+        {
+          disabled: !selectedModelReady,
+          disabledTitle: "Select and install a Voice Model above first.",
+        },
       );
+      voiceNarrationCheck.dataset.xenoVoiceNarrationCheck = "1";
 
       // Selectable Xeno Voice Profile picker
       const voiceSelLbl = document.createElement("label");
@@ -1890,41 +2087,22 @@ if (!isFinalOutput) {
       voiceDescEl.className = "xeno-voice-profile-desc";
       voiceDescEl.textContent = activeProfileInfo.description;
       voiceSel.addEventListener("change", () => {
-        const chosen = XENO_VOICE_PROFILES.find(v => v.id === voiceSel.value) ?? XENO_VOICE_PROFILES[0];
+        const nextProfile = voiceSel.value;
+        const chosen = XENO_VOICE_PROFILES.find(v => v.id === nextProfile) ?? XENO_VOICE_PROFILES[0];
         voiceDescEl.textContent = chosen.description;
-        void patchConfig({ audio: { voiceProfile: voiceSel.value } });
+        void patchConfig({ audio: { voiceProfile: nextProfile } });
       });
       voiceSelLbl.append(voiceSelTitle, voiceSel, voiceDescEl);
       audioBox.append(voiceSelLbl);
 
-      const stopVoiceInstallPoll = () => {
-        if (voiceInstallPollTimer) {
-          clearInterval(voiceInstallPollTimer);
-          voiceInstallPollTimer = null;
-        }
-      };
-      const startVoiceInstallPoll = () => {
-        if (voiceInstallPollTimer) return;
-        voiceInstallPollTimer = setInterval(async () => {
-          try {
-            const res = await apiJson(`/api/xeno-ai/audio/status?boardId=${encodeURIComponent(getSelectedBoardId() || "")}&voiceProfile=${encodeURIComponent(selectedVoiceProfile)}`);
-            if (res?.voiceStatus && latestSnapshot) {
-              latestSnapshot.voiceStatus = res.voiceStatus;
-              if (!res.voiceStatus.installing) stopVoiceInstallPoll();
-              renderSettingsPanel();
-            }
-          } catch {}
-        }, 1200);
-      };
-
-      const voiceStatus = latestSnapshot?.voiceStatus ?? null;
       const statusEl = document.createElement("div");
       statusEl.className = "xeno-voice-status-line";
       if (voiceStatus?.installing) {
-        startVoiceInstallPoll();
+        startVoiceInstallPoll(voiceStatus.installTarget || selectedVoiceModel);
         const pct = Math.max(0, Math.min(100, Number(voiceStatus.progress) || 0));
+        const targetDef = XENO_VOICE_MODELS.find(m => m.id === voiceStatus.installTarget);
         const txt = document.createElement("div");
-        txt.textContent = `${voiceStatus.stage || "Installing SOTA GPU Voice…"} (${pct}%)`;
+        txt.textContent = `${voiceStatus.stage || `Installing ${targetDef?.label || "Voice Model"}…`} (${pct}%)`;
         const bar = document.createElement("div");
         bar.className = "xeno-voice-progress";
         const fill = document.createElement("div");
@@ -1933,25 +2111,24 @@ if (!isFinalOutput) {
         bar.append(fill);
         statusEl.append(txt, bar);
       } else {
-        stopVoiceInstallPoll();
-        if (voiceStatus?.gpuInstalled) {
-          const warmTag = voiceStatus.gpuWarm ? "Warm in VRAM" : "Auto-warms on enable";
-          const speedTag = Number.isFinite(voiceStatus.gpuLastElapsedMs) && voiceStatus.gpuLastElapsedMs > 0
-            ? ` · last ${(voiceStatus.gpuLastElapsedMs / 1000).toFixed(1)}s`
+        if (!voiceInstallCtx?.installing) stopVoiceInstallPoll();
+        if (selectedModelReady && activeModelDef) {
+          const st = modelsMap[selectedVoiceModel];
+          const warmTag = activeModelDef.kind === "local-gpu"
+            ? (st?.warm ? "Warm in VRAM" : "Auto-warms on use")
+            : (activeModelDef.kind === "cloud-api" ? "Cloud API Ready" : "Ready Offline");
+          const speedTag = Number.isFinite(st?.lastElapsedMs) && st.lastElapsedMs > 0
+            ? ` · last ${(st.lastElapsedMs / 1000).toFixed(1)}s`
             : "";
-          statusEl.textContent = `SOTA GPU Voice ready: Qwen3-TTS 1.7B (${voiceStatus.gpuName || "GPU"}) · ${warmTag}${speedTag}`;
-        } else if (voiceStatus?.gpuSupported) {
+          const hwTag = activeModelDef.kind === "local-gpu" && voiceStatus?.gpuName
+            ? ` (${voiceStatus.gpuName})`
+            : "";
+          statusEl.textContent = `Active Voice Model: ${activeModelDef.label}${hwTag} · ${warmTag}${speedTag}`;
+        } else if (voiceStatus?.gpuSupported && voiceStatus?.gpuName) {
           const vramGb = voiceStatus.gpuVramMb ? ` (${Math.round(voiceStatus.gpuVramMb / 1024)} GB VRAM)` : "";
-          statusEl.textContent = `GPU detected: ${voiceStatus.gpuName}${vramGb} — install Qwen3-TTS 1.7B VoiceDesign for studio-quality German & English horror voices (~1–2s on GPU).`;
-        } else if (voiceStatus?.hasCloudTts) {
-          const label = voiceStatus.cloudProvider === "openai-tts"
-            ? `OpenAI Neural (${voiceStatus.cloudVoiceName || "onyx"})`
-            : `Google Gemini Neural (${voiceStatus.cloudVoiceName || "Charon"})`;
-          statusEl.textContent = `Voice engine: ${label} · Ready`;
-        } else if (voiceStatus?.ready) {
-          statusEl.textContent = `Voice engine: Local CPU fallback (${voiceStatus.voiceModelId}) · Ready`;
+          statusEl.textContent = `GPU detected: ${voiceStatus.gpuName}${vramGb} — select a fast model above (e.g. Qwen3-TTS 0.6B Fast or Chatterbox Multilingual) to unlock voice narration.`;
         } else {
-          statusEl.textContent = "Voice engine: CPU / Cloud fallback (configure OpenAI or Google API key, or run on a CUDA/Apple GPU host for Qwen3-TTS 1.7B).";
+          statusEl.textContent = "No voice model selected — pick a model in Voice Model above to install or unlock voice narration.";
         }
         if (voiceStatus?.error) {
           const errLine = document.createElement("div");
@@ -1965,52 +2142,27 @@ if (!isFinalOutput) {
       const testRow = document.createElement("div");
       testRow.className = "xeno-audio-test-row";
 
-      if (voiceStatus?.gpuSupported && !voiceStatus?.gpuInstalled) {
-        const installGpuBtn = document.createElement("button");
-        installGpuBtn.type = "button";
-        installGpuBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
-        installGpuBtn.textContent = voiceStatus.installing
-          ? "Installing Qwen3-TTS 1.7B…"
-          : "Install SOTA GPU Voice (Qwen3-TTS 1.7B)";
-        installGpuBtn.disabled = Boolean(voiceStatus.installing);
-        installGpuBtn.addEventListener("click", async () => {
-          installGpuBtn.disabled = true;
-          installGpuBtn.textContent = "Starting GPU Voice Install…";
-          try {
-            const res = await apiJson("/api/xeno-ai/audio/install-voice", {
-              boardId: getSelectedBoardId(),
-              target: "gpu",
-              voiceProfile: voiceSel.value,
-            });
-            if (res?.voiceStatus && latestSnapshot) {
-              latestSnapshot.voiceStatus = res.voiceStatus;
-            }
-            startVoiceInstallPoll();
-            renderSettingsPanel();
-          } catch (err) {
-            statusEl.textContent = `GPU install failed: ${err.message}`;
-            installGpuBtn.disabled = false;
-          }
-        });
-        testRow.append(installGpuBtn);
-      }
-
       const testVoiceBtn = document.createElement("button");
       testVoiceBtn.type = "button";
-      testVoiceBtn.className = voiceStatus?.gpuSupported && !voiceStatus?.gpuInstalled
-        ? "rd-btn rd-btn-ghost xeno-inline-btn"
-        : "rd-btn rd-btn-primary xeno-inline-btn";
+      testVoiceBtn.dataset.xenoTestVoiceBtn = "1";
+      testVoiceBtn.className = selectedModelReady
+        ? "rd-btn rd-btn-primary xeno-inline-btn"
+        : "rd-btn rd-btn-ghost xeno-inline-btn";
       testVoiceBtn.textContent = testingAudioBusy ? "Generating Voice…" : "Test Selected Voice";
-      testVoiceBtn.disabled = testingAudioBusy || Boolean(voiceStatus?.installing);
+      testVoiceBtn.disabled = !selectedModelReady || testingAudioBusy || Boolean(voiceStatus?.installing);
+      if (!selectedModelReady) {
+        testVoiceBtn.title = "Select and install a Voice Model above first.";
+      }
       testVoiceBtn.addEventListener("click", async () => {
-        if (testingAudioBusy) return;
+        if (testingAudioBusy || !isSelectedVoiceModelInstalled()) return;
         testingAudioBusy = true;
         testVoiceBtn.disabled = true;
-        testVoiceBtn.textContent = voiceStatus?.gpuInstalled ? "Generating on GPU…" : "Generating Voice…";
+        testVoiceBtn.textContent = activeModelDef?.kind === "local-gpu" ? "Generating on GPU…" : "Generating Voice…";
         try {
           const res = await apiJson("/api/xeno-ai/audio/test", {
             boardId: getSelectedBoardId(),
             mode: "voice",
+            voiceModel: selectedVoiceModel,
             voiceProfile: voiceSel.value,
           });
           if (res?.voiceStatus && latestSnapshot) {
@@ -2382,6 +2534,244 @@ if (!isFinalOutput) {
     pendingActivationBoardId = null;
   });
 
+  function revertVoiceModelDropdown() {
+    if (!voiceInstallCtx) return;
+    const prevVal = voiceInstallCtx.previousModelId || "";
+    const activeSel = settingsHost?.querySelector("[data-xeno-voice-model-select='1']") || voiceInstallCtx.selectEl;
+    if (activeSel) activeSel.value = prevVal;
+  }
+
+  function closeVoiceInstallDialog({ revert = true } = {}) {
+    if (revert) revertVoiceModelDropdown();
+    if (!voiceInstallCtx?.installing) {
+      voiceInstallCtx = null;
+    } else {
+      voiceInstallCtx = { ...voiceInstallCtx, modalHidden: true };
+    }
+    if (voiceInstallDialog?.open) voiceInstallDialog.close();
+  }
+
+  function updateVoiceInstallModalProgress(vs) {
+    if (!vs || !voiceInstallDialog?.open) return;
+    const pct = Math.max(0, Math.min(100, Number(vs.progress) || 0));
+    if (voiceInstallStage) voiceInstallStage.textContent = vs.stage || "Installing voice model…";
+    if (voiceInstallPct) voiceInstallPct.textContent = `${pct}%`;
+    if (voiceInstallFill) voiceInstallFill.style.width = `${pct}%`;
+  }
+
+  function startVoiceInstallPoll(targetModelId) {
+    if (voiceInstallPollTimer) return;
+    voiceInstallPollTimer = setInterval(async () => {
+      try {
+        const boardId = getSelectedBoardId() || "";
+        const qs = new URLSearchParams();
+        if (boardId) qs.set("boardId", boardId);
+        if (targetModelId) qs.set("voiceModel", targetModelId);
+        const res = await apiJson(`/api/xeno-ai/audio/status?${qs.toString()}`);
+        const vs = res?.voiceStatus;
+        if (!vs) return;
+        if (latestSnapshot) latestSnapshot.voiceStatus = vs;
+        updateVoiceInstallModalProgress(vs);
+
+        const activeTarget = voiceInstallCtx?.modelId || targetModelId;
+        const targetInstalled = Boolean(activeTarget && vs.models?.[activeTarget]?.installed);
+        if (!vs.installing) {
+          stopVoiceInstallPoll();
+          if (targetInstalled && voiceInstallCtx?.modelId === activeTarget && voiceInstallCtx?.installing) {
+            voiceInstallCtx = null;
+            if (voiceInstallDialog?.open) voiceInstallDialog.close();
+            await patchXenoAudio({ voiceModel: activeTarget });
+            syncAudioPanelSwitches();
+            if (aiPageOpen) renderSettingsPanel();
+            return;
+          }
+          if (voiceInstallCtx?.installing) {
+            voiceInstallCtx.installing = false;
+            if (voiceInstallDialog?.open) {
+              if (voiceInstallError) {
+                voiceInstallError.hidden = false;
+                voiceInstallError.textContent = `Installation failed: ${vs.error || "Unknown error"}`;
+              }
+              if (voiceInstallConfirmBtn) {
+                voiceInstallConfirmBtn.disabled = false;
+                voiceInstallConfirmBtn.textContent = "Retry Install";
+              }
+              if (voiceInstallCancelBtn) {
+                voiceInstallCancelBtn.textContent = "Cancel";
+              }
+            }
+          }
+        }
+        syncAudioPanelSwitches();
+        if (aiPageOpen && !voiceInstallDialog?.open) renderSettingsPanel();
+      } catch {}
+    }, 950);
+  }
+
+  function openVoiceInstallDialog(modelId, previousModelId, selectEl) {
+    const modelDef = XENO_VOICE_MODELS.find(m => m.id === modelId);
+    if (!modelDef || !voiceInstallDialog) {
+      if (selectEl) selectEl.value = previousModelId || "";
+      return;
+    }
+    const st = latestSnapshot?.voiceStatus?.models?.[modelId] ?? null;
+    const isApiKeyModel = Boolean(modelDef.requiresApiKey);
+    const isUnsupported = !isApiKeyModel && st && st.canInstall === false;
+    const mode = isApiKeyModel ? "api-key" : (isUnsupported ? "unsupported" : "install");
+
+    voiceInstallCtx = {
+      modelId,
+      previousModelId: previousModelId || "",
+      selectEl,
+      mode,
+      installing: false,
+      modalHidden: false,
+    };
+
+    if (voiceInstallTitle) {
+      voiceInstallTitle.textContent = mode === "api-key"
+        ? `${modelDef.label} — API Key Required`
+        : mode === "unsupported"
+          ? `${modelDef.label} — GPU Required`
+          : `Install ${modelDef.label}?`;
+    }
+    if (voiceInstallDesc) voiceInstallDesc.textContent = modelDef.description;
+    if (voiceInstallSummary) {
+      voiceInstallSummary.textContent = mode === "unsupported"
+        ? (st?.reason || modelDef.installSummary)
+        : modelDef.installSummary;
+    }
+    if (voiceInstallSpecs) {
+      voiceInstallSpecs.replaceChildren();
+      const chips = [modelDef.shortTag, `Download: ${modelDef.downloadSize}`, modelDef.vramHint, modelDef.languages];
+      for (const text of chips) {
+        const span = document.createElement("span");
+        span.className = "xeno-voice-install-chip";
+        span.textContent = text;
+        voiceInstallSpecs.append(span);
+      }
+    }
+    if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = true;
+    if (voiceInstallFill) voiceInstallFill.style.width = "0%";
+    if (voiceInstallPct) voiceInstallPct.textContent = "0%";
+    if (voiceInstallError) {
+      voiceInstallError.hidden = true;
+      voiceInstallError.textContent = "";
+    }
+    const alreadyInstallingThis = Boolean(
+      mode === "install"
+      && latestSnapshot?.voiceStatus?.installing
+      && latestSnapshot.voiceStatus.installTarget === modelId,
+    );
+    if (alreadyInstallingThis) {
+      voiceInstallCtx.installing = true;
+      if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = false;
+      updateVoiceInstallModalProgress(latestSnapshot.voiceStatus);
+      startVoiceInstallPoll(modelId);
+    }
+    if (voiceInstallCancelBtn) {
+      voiceInstallCancelBtn.disabled = false;
+      voiceInstallCancelBtn.textContent = alreadyInstallingThis
+        ? "Close (Keep Installing)"
+        : mode === "unsupported" ? "Close" : "Cancel";
+    }
+    if (voiceInstallConfirmBtn) {
+      if (mode === "unsupported") {
+        voiceInstallConfirmBtn.hidden = true;
+      } else if (mode === "api-key") {
+        voiceInstallConfirmBtn.hidden = false;
+        voiceInstallConfirmBtn.disabled = false;
+        voiceInstallConfirmBtn.textContent = "Configure API Key →";
+      } else {
+        voiceInstallConfirmBtn.hidden = false;
+        voiceInstallConfirmBtn.disabled = alreadyInstallingThis;
+        voiceInstallConfirmBtn.textContent = alreadyInstallingThis ? "Installing…" : "Install Model";
+      }
+    }
+
+    if (typeof voiceInstallDialog.showModal === "function" && !voiceInstallDialog.open) {
+      voiceInstallDialog.showModal();
+    } else {
+      voiceInstallDialog.setAttribute("open", "");
+    }
+  }
+
+  voiceInstallCancelBtn?.addEventListener("click", () => {
+    closeVoiceInstallDialog({ revert: true });
+  });
+
+  voiceInstallDialog?.addEventListener("cancel", () => {
+    closeVoiceInstallDialog({ revert: true });
+  });
+
+  voiceInstallConfirmBtn?.addEventListener("click", async () => {
+    if (!voiceInstallCtx) return;
+    const { modelId, mode } = voiceInstallCtx;
+    const modelDef = XENO_VOICE_MODELS.find(m => m.id === modelId);
+    if (!modelDef) return;
+
+    if (mode === "api-key") {
+      closeVoiceInstallDialog({ revert: true });
+      if (modelDef.requiresApiKey) {
+        stopWizardPolling();
+        wizard.providerId = modelDef.requiresApiKey;
+        wizard.step = 2;
+        wizard.userChoseStep = true;
+        wizard.setupState = null;
+        verifyFeedback = null;
+        renderSetupBanner();
+        renderSettingsPanel();
+        settingsHost?.querySelector("input[type='password']")?.focus?.();
+      }
+      return;
+    }
+
+    if (mode !== "install" || voiceInstallCtx.installing) return;
+    voiceInstallCtx.installing = true;
+    if (voiceInstallConfirmBtn) {
+      voiceInstallConfirmBtn.disabled = true;
+      voiceInstallConfirmBtn.textContent = "Installing…";
+    }
+    if (voiceInstallCancelBtn) {
+      voiceInstallCancelBtn.textContent = "Close (Keep Installing)";
+    }
+    if (voiceInstallError) {
+      voiceInstallError.hidden = true;
+      voiceInstallError.textContent = "";
+    }
+    if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = false;
+    if (voiceInstallStage) voiceInstallStage.textContent = `Starting ${modelDef.label} installation…`;
+    if (voiceInstallPct) voiceInstallPct.textContent = "5%";
+    if (voiceInstallFill) voiceInstallFill.style.width = "5%";
+
+    try {
+      const profile = latestSnapshot?.config?.audio?.voiceProfile || DEFAULT_XENO_VOICE_PROFILE;
+      const res = await apiJson("/api/xeno-ai/audio/install-voice", {
+        boardId: getSelectedBoardId(),
+        modelId,
+        voiceProfile: profile,
+      });
+      if (res?.voiceStatus && latestSnapshot) {
+        latestSnapshot.voiceStatus = res.voiceStatus;
+        updateVoiceInstallModalProgress(res.voiceStatus);
+      }
+      startVoiceInstallPoll(modelId);
+    } catch (err) {
+      voiceInstallCtx.installing = false;
+      if (voiceInstallError) {
+        voiceInstallError.hidden = false;
+        voiceInstallError.textContent = `Install failed: ${err.message}`;
+      }
+      if (voiceInstallConfirmBtn) {
+        voiceInstallConfirmBtn.disabled = false;
+        voiceInstallConfirmBtn.textContent = "Retry Install";
+      }
+      if (voiceInstallCancelBtn) {
+        voiceInstallCancelBtn.textContent = "Cancel";
+      }
+    }
+  });
+
   function formatRelativeTime(ts) {
     const ms = typeof ts === "number" ? ts : Date.parse(String(ts ?? ""));
     if (!Number.isFinite(ms) || ms <= 0) return "saved";
@@ -2632,6 +3022,7 @@ if (!isFinalOutput) {
 
   xenoHud.subscribe(snap => {
     const prevCfgKey = JSON.stringify(latestSnapshot?.config ?? null);
+    const prevVoiceKey = JSON.stringify(latestSnapshot?.voiceStatus ?? null);
     latestSnapshot = snap;
 
     // Only recreate the Trigger Pad detector when sensitivity/timing config actually changes —
@@ -2685,8 +3076,11 @@ if (!isFinalOutput) {
     prevHudLayoutKey = nextLayoutKey;
 
     renderDashboard();
-    if (JSON.stringify(snap?.config ?? null) !== prevCfgKey) {
-      renderSettingsPanel();
+    if (
+      JSON.stringify(snap?.config ?? null) !== prevCfgKey
+      || JSON.stringify(snap?.voiceStatus ?? null) !== prevVoiceKey
+    ) {
+      if (!voiceInstallDialog?.open) renderSettingsPanel();
     }
     if (dashDebugDetails?.open) {
       void refreshDebugOutput();

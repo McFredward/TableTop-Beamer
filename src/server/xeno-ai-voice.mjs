@@ -1,15 +1,14 @@
-// State-of-the-Art GPU + Cloud + CPU Text-to-Speech & explanatory narration service
+// Multi-Model GPU + Cloud + CPU Text-to-Speech & explanatory narration service
 // for the Nemesis AI Xeno Player.
 //
-// Synthesis Priority:
-//   Tier 1 (Best — Local GPU SOTA): `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` (Apache 2.0)
-//           running in a warm persistent Python/PyTorch CUDA (or Apple MPS) worker
-//           (`scripts/xeno_tts_worker.py`). Lifelike studio German & English acting
-//           at 24 kHz with natural-language voice design (~1-2s on RTX 4090).
-//   Tier 2 (Cloud Neural): Official OpenAI TTS (`gpt-4o-mini-tts`) or Google Gemini TTS
-//           (`gemini-2.5-flash-preview-tts`) when an API key is configured.
-//   Tier 3 (CPU Fallback): Lightweight Piper neural / Windows SAPI / browser speech for
-//           hosts without a GPU or TTS API key.
+// Selectable Voice Models (user picks from dropdown; uninstalled models prompt a confirmation popup):
+//   - qwen3-0.6b  : Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice (Fast GPU, ~1.5-2.5s, native DE/EN)
+//   - chatterbox  : ResembleAI/chatterbox Multilingual (Fast expressive GPU, ~1-2s, native DE/EN)
+//   - kokoro      : hexgrad/Kokoro-82M (Ultra-fast <0.2s GPU/CPU, studio EN)
+//   - qwen3-1.7b  : Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign (Peak GPU horror acting, native DE/EN)
+//   - openai-tts  : Official OpenAI gpt-4o-mini-tts / tts-1 (Cloud, ~0.8s, requires OpenAI key)
+//   - gemini-tts  : Official Google Gemini 2.5 Flash TTS (Cloud, ~1.0s, requires Google key)
+//   - piper       : Piper standalone offline CPU fallback (~60 MB, ~0.3s, works without GPU)
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -19,12 +18,16 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_XENO_VOICE_PROFILE, normalizeXenoVoiceProfile } from "../app/lib/domain/xeno-ai.js";
+import {
+  DEFAULT_XENO_VOICE_PROFILE,
+  XENO_VOICE_MODELS,
+  normalizeXenoVoiceModel,
+  normalizeXenoVoiceProfile,
+} from "../app/lib/domain/xeno-ai.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const DEFAULT_WORKER_SCRIPT = path.join(REPO_ROOT, "scripts", "xeno_tts_worker.py");
-const QWEN_TTS_MODEL_ID = process.env.TT_BEAMER_QWEN_TTS_MODEL || "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign";
 const GPU_WORKER_IDLE_MS = 20 * 60 * 1000;
 
 const UV_VERSION = "0.9.28";
@@ -40,6 +43,45 @@ const UV_ARCHIVES = Object.freeze({
 const PIPER_RELEASE_TAG = "2023.11.14-2";
 const PIPER_RELEASE_BASE = `https://github.com/rhasspy/piper/releases/download/${PIPER_RELEASE_TAG}`;
 const PIPER_VOICE_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0";
+
+const LOCAL_WORKER_SPECS = Object.freeze({
+  "qwen3-1.7b": Object.freeze({
+    venvName: "venv-gpu",
+    markerName: "qwen3-1.7b-ready.json",
+    legacyMarkerName: "qwen3-tts-ready.json",
+    hfModelId: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+    cudaIndex: "https://download.pytorch.org/whl/cu128",
+    torchPkgs: ["torch", "torchaudio"],
+    extraPkgs: ["qwen-tts", "soundfile"],
+  }),
+  "qwen3-0.6b": Object.freeze({
+    venvName: "venv-gpu",
+    markerName: "qwen3-0.6b-ready.json",
+    legacyMarkerName: null,
+    hfModelId: "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+    cudaIndex: "https://download.pytorch.org/whl/cu128",
+    torchPkgs: ["torch", "torchaudio"],
+    extraPkgs: ["qwen-tts", "soundfile"],
+  }),
+  chatterbox: Object.freeze({
+    venvName: "venv-chatterbox",
+    markerName: "chatterbox-ready.json",
+    legacyMarkerName: null,
+    hfModelId: "ResembleAI/chatterbox",
+    cudaIndex: "https://download.pytorch.org/whl/cu124",
+    torchPkgs: ["torch==2.6.0", "torchaudio==2.6.0"],
+    extraPkgs: ["chatterbox-tts", "soundfile"],
+  }),
+  kokoro: Object.freeze({
+    venvName: "venv-kokoro",
+    markerName: "kokoro-ready.json",
+    legacyMarkerName: null,
+    hfModelId: "hexgrad/Kokoro-82M",
+    cudaIndex: "https://download.pytorch.org/whl/cu128",
+    torchPkgs: ["torch"],
+    extraPkgs: ["kokoro>=0.9.4", "soundfile"],
+  }),
+});
 
 export const VOICE_PROFILE_MODELS = Object.freeze({
   abyss: Object.freeze({
@@ -296,8 +338,8 @@ export function buildXenoSpokenNarration(event, { language = "de" } = {}) {
 
   if (kind === "test") {
     return lang === "de"
-      ? "Angriff in Raum 16. Die Königin bewegt sich über Korridor 2 und greift den Wissenschaftler an. Ziehe zwei Angriffskarten, lege sie in das dunkle Scanfeld und schiebe den roten Würfel nach links."
-      : "Attack in Room 16. The Queen stalks through Corridor 2 and strikes the Scientist. Draw two Intruder Attack cards, place them in the dark scanner zone, and slide the red cube left.";
+      ? "Angriff in Raum 16. Die Königin schlägt zu. Ziehe zwei Angriffskarten und schiebe den roten Würfel nach links."
+      : "Attack in Room 16. The Queen stalks from the dark and strikes. Draw two Attack cards and slide the red cube left.";
   }
 
   if (kind === "pass") {
@@ -505,7 +547,7 @@ export function detectGpuHardware({ platform = process.platform, arch = process.
         const vramMb = Number.parseInt(rawVram, 10) || 0;
         if (rawName) {
           return {
-            supported: vramMb === 0 || vramMb >= 5500,
+            supported: vramMb === 0 || vramMb >= 3500,
             backend: "cuda",
             gpuName: rawName,
             vramMb,
@@ -616,7 +658,6 @@ export function createXenoVoiceService({
   credentialsStore = null,
   fetchImpl = globalThis.fetch,
   autoDownloadPiper = false,
-  autoInstallGpu = false,
   gpuHardware = null,
   maxCachedClips = 36,
   platform = process.platform,
@@ -628,15 +669,16 @@ export function createXenoVoiceService({
 
   const installState = {
     installing: false,
-    target: null, // "gpu" | "piper"
+    target: null, // model ID being installed
     progress: 0,
     stage: "",
     error: null,
     promise: null,
   };
 
-  // Persistent warm GPU worker state
-  const gpuWorker = {
+  // Single active warm Python worker (swaps cleanly when user switches local GPU model)
+  const localWorker = {
+    engineId: null,
     proc: null,
     ready: false,
     starting: false,
@@ -645,33 +687,30 @@ export function createXenoVoiceService({
     gpuName: hw.gpuName,
     attnImpl: null,
     loadMs: null,
-    lastElapsedMs: null,
+    lastElapsedMsByModel: Object.create(null),
     reqSeq: 0,
     queue: Promise.resolve(),
     pending: new Map(),
     idleTimer: null,
   };
 
-  function getGpuVenvDir() {
-    return runtimeDir ? path.join(runtimeDir, "venv-gpu") : null;
-  }
-
-  function getGpuPythonPath() {
-    const venv = getGpuVenvDir();
-    if (!venv) return null;
+  function getVenvPythonPath(venvName) {
+    if (!runtimeDir || !venvName) return null;
+    const venvDir = path.join(runtimeDir, venvName);
     return platform === "win32"
-      ? path.join(venv, "Scripts", "python.exe")
-      : path.join(venv, "bin", "python");
+      ? path.join(venvDir, "Scripts", "python.exe")
+      : path.join(venvDir, "bin", "python");
   }
 
-  function getGpuMarkerPath() {
-    return runtimeDir ? path.join(runtimeDir, "qwen3-tts-ready.json") : null;
-  }
-
-  function isGpuRuntimeInstalled() {
-    const py = getGpuPythonPath();
-    const marker = getGpuMarkerPath();
-    return Boolean(py && marker && existsSync(py) && existsSync(marker));
+  function isLocalWorkerModelInstalled(modelId) {
+    const spec = LOCAL_WORKER_SPECS[modelId];
+    if (!spec || !runtimeDir) return false;
+    const py = getVenvPythonPath(spec.venvName);
+    if (!py || !existsSync(py)) return false;
+    const primaryMarker = path.join(runtimeDir, spec.markerName);
+    if (existsSync(primaryMarker)) return true;
+    if (spec.legacyMarkerName && existsSync(path.join(runtimeDir, spec.legacyMarkerName))) return true;
+    return false;
   }
 
   function getPiperBinaryPath() {
@@ -695,61 +734,101 @@ export function createXenoVoiceService({
     };
   }
 
-  function resolveCloudTtsProvider() {
-    if (!credentialsStore?.resolveApiKey) return null;
-    const openai = credentialsStore.resolveApiKey("openai-api");
-    if (openai?.key) return { provider: "openai-tts", apiKey: openai.key };
-    const google = credentialsStore.resolveApiKey("google-api");
-    if (google?.key) return { provider: "gemini-tts", apiKey: google.key };
-    return null;
+  function isPiperInstalled(language, voiceProfile) {
+    const binPath = getPiperBinaryPath();
+    if (!binPath || !existsSync(binPath)) return false;
+    const { onnxFile, jsonFile } = getVoicePaths(language, voiceProfile);
+    return Boolean(onnxFile && jsonFile && existsSync(onnxFile) && existsSync(jsonFile));
   }
 
-  function getStatus(language = "de", voiceProfile = DEFAULT_XENO_VOICE_PROFILE) {
+  function hasApiKey(providerId) {
+    return Boolean(credentialsStore?.resolveApiKey?.(providerId)?.key);
+  }
+
+  function getModelsStatusMap(language = "de", voiceProfile = DEFAULT_XENO_VOICE_PROFILE) {
+    const map = {};
+    for (const def of XENO_VOICE_MODELS) {
+      let installed = false;
+      let canInstall = true;
+      let reason = "";
+      if (LOCAL_WORKER_SPECS[def.id]) {
+        installed = isLocalWorkerModelInstalled(def.id);
+        if (def.requiresGpu && !hw.supported) {
+          canInstall = false;
+          reason = "Requires an NVIDIA CUDA GPU or Apple Silicon GPU";
+        }
+      } else if (def.id === "openai-tts") {
+        installed = hasApiKey("openai-api");
+        canInstall = false;
+        if (!installed) reason = "Add an OpenAI API key in AI Model Access";
+      } else if (def.id === "gemini-tts") {
+        installed = hasApiKey("google-api");
+        canInstall = false;
+        if (!installed) reason = "Add a Google Gemini API key in AI Model Access";
+      } else if (def.id === "piper") {
+        installed = isPiperInstalled(language, voiceProfile);
+        canInstall = Boolean(resolvePiperArchiveSpec(platform, arch));
+      }
+      map[def.id] = {
+        id: def.id,
+        label: def.label,
+        shortTag: def.shortTag,
+        kind: def.kind,
+        installed,
+        canInstall,
+        reason,
+        warm: Boolean(localWorker.ready && localWorker.proc && localWorker.engineId === def.id),
+        lastElapsedMs: localWorker.lastElapsedMsByModel[def.id] ?? null,
+      };
+    }
+    return map;
+  }
+
+  function getStatus(language = "de", voiceProfile = DEFAULT_XENO_VOICE_PROFILE, selectedModel = "") {
     const lang = normalizeLanguage(language);
     const profileId = normalizeXenoVoiceProfile(voiceProfile);
-    const cloud = resolveCloudTtsProvider();
-    const gpuInstalled = isGpuRuntimeInstalled();
-    const binPath = getPiperBinaryPath();
-    const { profileSpec, onnxFile, jsonFile, meta } = getVoicePaths(lang, profileId);
-    const piperInstalled = Boolean(binPath && existsSync(binPath));
-    const voiceInstalled = Boolean(onnxFile && jsonFile && existsSync(onnxFile) && existsSync(jsonFile));
-    const localPiperReady = piperInstalled && voiceInstalled;
+    const modelId = normalizeXenoVoiceModel(selectedModel);
+    const models = getModelsStatusMap(lang, profileId);
+    const selectedInfo = modelId ? models[modelId] ?? null : null;
+    const selectedModelReady = Boolean(selectedInfo?.installed);
+    const { profileSpec, meta } = getVoicePaths(lang, profileId);
 
-    const engine = gpuInstalled
-      ? "qwen3-tts-gpu"
-      : cloud
-        ? cloud.provider
-        : localPiperReady
-          ? "piper-local"
-          : platform === "win32"
-            ? "windows-speech"
-            : "browser-speech";
+    // Backwards-compatible summary fields
+    const anyGpuInstalled = Boolean(models["qwen3-0.6b"]?.installed || models["qwen3-1.7b"]?.installed || models.chatterbox?.installed || models.kokoro?.installed);
+    const engine = selectedModelReady
+      ? (modelId === "qwen3-1.7b" ? "qwen3-tts-gpu" : modelId)
+      : anyGpuInstalled
+        ? "qwen3-tts-gpu"
+        : models["openai-tts"]?.installed
+          ? "openai-tts"
+          : models["gemini-tts"]?.installed
+            ? "gemini-tts"
+            : models.piper?.installed
+              ? "piper-local"
+              : "none";
 
     return {
       engine,
-      ready: Boolean(gpuInstalled || cloud || localPiperReady),
+      ready: selectedModelReady,
+      selectedModel: modelId,
+      selectedModelReady,
+      models,
       gpuSupported: Boolean(hw.supported),
-      autoInstallGpu: Boolean(autoInstallGpu),
       gpuBackend: hw.backend,
-      gpuName: gpuWorker.gpuName || hw.gpuName,
+      gpuName: localWorker.gpuName || hw.gpuName,
       gpuVramMb: hw.vramMb,
-      gpuInstalled,
-      gpuWarm: Boolean(gpuWorker.ready && gpuWorker.proc),
-      gpuStarting: Boolean(gpuWorker.starting),
-      gpuModelId: QWEN_TTS_MODEL_ID,
-      gpuLastElapsedMs: gpuWorker.lastElapsedMs,
-      hasCloudTts: Boolean(cloud),
-      cloudProvider: cloud?.provider ?? null,
-      cloudVoiceName: cloud?.provider === "openai-tts"
-        ? profileSpec.openaiVoice
-        : cloud?.provider === "gemini-tts"
-          ? profileSpec.geminiVoice
-          : null,
+      gpuInstalled: anyGpuInstalled,
+      gpuWarm: Boolean(localWorker.ready && localWorker.proc && (!modelId || localWorker.engineId === modelId)),
+      gpuStarting: Boolean(localWorker.starting),
+      gpuLastElapsedMs: (modelId && localWorker.lastElapsedMsByModel[modelId]) || null,
+      hasCloudTts: Boolean(models["openai-tts"]?.installed || models["gemini-tts"]?.installed),
+      cloudProvider: models["openai-tts"]?.installed ? "openai-tts" : models["gemini-tts"]?.installed ? "gemini-tts" : null,
+      cloudVoiceName: modelId === "openai-tts" ? profileSpec.openaiVoice : modelId === "gemini-tts" ? profileSpec.geminiVoice : null,
       piperSupported: Boolean(resolvePiperArchiveSpec(platform, arch)),
-      piperInstalled,
-      voiceInstalled,
+      piperInstalled: Boolean(getPiperBinaryPath() && existsSync(getPiperBinaryPath())),
+      voiceInstalled: Boolean(models.piper?.installed),
       voiceProfile: profileId,
-      voiceModelId: gpuInstalled ? QWEN_TTS_MODEL_ID.split("/").pop() : meta.id,
+      voiceModelId: modelId || meta.id,
       language: lang,
       installing: installState.installing,
       installTarget: installState.target,
@@ -759,7 +838,7 @@ export function createXenoVoiceService({
     };
   }
 
-  function storeClip({ buffer, contentType, provider, voiceProfile, language, spokenText, hashKey, elapsedMs = null }) {
+  function storeClip({ buffer, contentType, provider, voiceModel, voiceProfile, language, spokenText, hashKey, elapsedMs = null }) {
     const clipId = `xv_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const record = {
       clipId,
@@ -767,6 +846,7 @@ export function createXenoVoiceService({
       buffer,
       contentType,
       provider,
+      voiceModel,
       voiceProfile,
       language,
       spokenText,
@@ -826,37 +906,36 @@ export function createXenoVoiceService({
     return target;
   }
 
-  /**
-   * Automatically install isolated Python 3.12 + PyTorch CUDA (or MPS) + qwen-tts +
-   * Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign weights into `config/xeno-voice-runtime/venv-gpu`.
-   */
-  async function installGpuRuntime() {
-    if (!runtimeDir) {
-      throw new Error("Voice runtimeDir is not configured.");
+  async function installLocalWorkerModel(modelId) {
+    const spec = LOCAL_WORKER_SPECS[modelId];
+    const meta = XENO_VOICE_MODELS.find(m => m.id === modelId);
+    if (!spec || !meta) throw new Error(`Unsupported local model: ${modelId}`);
+    if (!runtimeDir) throw new Error("Voice runtimeDir is not configured.");
+    if (meta.requiresGpu && !hw.supported) {
+      throw new Error(`${meta.label} requires an NVIDIA CUDA GPU or Apple Silicon GPU.`);
     }
-    if (!hw.supported) {
-      throw new Error("No supported NVIDIA CUDA GPU (6+ GB VRAM) or Apple Silicon GPU detected on this host.");
-    }
-    if (isGpuRuntimeInstalled()) {
-      return getStatus();
+    if (isLocalWorkerModelInstalled(modelId)) {
+      return getStatus("de", DEFAULT_XENO_VOICE_PROFILE, modelId);
     }
     if (installState.installing && installState.promise) {
       await installState.promise;
-      return getStatus();
+      if (isLocalWorkerModelInstalled(modelId)) {
+        return getStatus("de", DEFAULT_XENO_VOICE_PROFILE, modelId);
+      }
     }
 
     installState.installing = true;
-    installState.target = "gpu";
-    installState.progress = 4;
+    installState.target = modelId;
+    installState.progress = 5;
     installState.error = null;
-    installState.stage = `Preparing SOTA GPU Voice (${hw.gpuName})…`;
+    installState.stage = `Preparing ${meta.label}…`;
 
     installState.promise = (async () => {
       try {
         await mkdir(runtimeDir, { recursive: true });
         const uvBin = await ensureUvBinary();
-        const venvDir = getGpuVenvDir();
-        const pyBin = getGpuPythonPath();
+        const venvDir = path.join(runtimeDir, spec.venvName);
+        const pyBin = getVenvPythonPath(spec.venvName);
         const uvCacheDir = existsSync(path.join(visionDir, "uv-cache"))
           ? path.join(visionDir, "uv-cache")
           : path.join(runtimeDir, "uv-cache");
@@ -866,67 +945,75 @@ export function createXenoVoiceService({
           UV_LINK_MODE: "copy",
         };
 
-        if (!existsSync(pyBin)) {
+        const venvExists = existsSync(pyBin);
+        if (!venvExists) {
           installState.progress = 12;
-          installState.stage = "Creating isolated Python 3.12 GPU voice environment…";
+          installState.stage = `Creating isolated Python 3.12 environment (${spec.venvName})…`;
           await runSubprocess(uvBin, ["venv", "--python", "3.12", venvDir], {
             timeoutMs: 180_000,
             env: uvEnv,
           });
         }
 
-        if (hw.backend === "cuda") {
-          installState.progress = 26;
-          installState.stage = `Installing PyTorch CUDA 12.8 for ${hw.gpuName}…`;
-          await runSubprocess(uvBin, [
-            "pip", "install",
-            "--python", pyBin,
-            "torch", "torchaudio",
-            "--index-url", "https://download.pytorch.org/whl/cu128",
-          ], { timeoutMs: 420_000, env: uvEnv });
+        // Only install PyTorch/packages if venv is fresh or this model's core import isn't present yet
+        const needDeps = !venvExists || spawnSync(pyBin, ["-c",
+          modelId === "chatterbox" ? "import chatterbox"
+            : modelId === "kokoro" ? "import kokoro"
+              : "import qwen_tts",
+        ], { windowsHide: true, stdio: "ignore", timeout: 15_000 }).status !== 0;
 
-          installState.progress = 55;
-          installState.stage = "Installing Qwen3-TTS & audio libraries…";
-          await runSubprocess(uvBin, [
-            "pip", "install",
-            "--python", pyBin,
-            "--extra-index-url", "https://download.pytorch.org/whl/cu128",
-            "--index-strategy", "unsafe-best-match",
-            "qwen-tts", "soundfile",
-          ], { timeoutMs: 360_000, env: uvEnv });
-        } else {
-          installState.progress = 32;
-          installState.stage = "Installing PyTorch & Qwen3-TTS for Apple Silicon…";
-          await runSubprocess(uvBin, [
-            "pip", "install",
-            "--python", pyBin,
-            "torch", "torchaudio", "qwen-tts", "soundfile",
-          ], { timeoutMs: 420_000, env: uvEnv });
+        if (needDeps) {
+          if (hw.backend === "cuda") {
+            installState.progress = 26;
+            installState.stage = `Installing PyTorch CUDA for ${hw.gpuName}…`;
+            await runSubprocess(uvBin, [
+              "pip", "install", "--python", pyBin,
+              ...spec.torchPkgs,
+              "--index-url", spec.cudaIndex,
+            ], { timeoutMs: 420_000, env: uvEnv });
+
+            installState.progress = 54;
+            installState.stage = `Installing ${meta.label} runtime packages…`;
+            await runSubprocess(uvBin, [
+              "pip", "install", "--python", pyBin,
+              "--extra-index-url", spec.cudaIndex,
+              "--index-strategy", "unsafe-best-match",
+              ...spec.extraPkgs,
+            ], { timeoutMs: 360_000, env: uvEnv });
+          } else {
+            installState.progress = 32;
+            installState.stage = `Installing PyTorch & ${meta.label} packages…`;
+            await runSubprocess(uvBin, [
+              "pip", "install", "--python", pyBin,
+              ...spec.torchPkgs, ...spec.extraPkgs,
+            ], { timeoutMs: 420_000, env: uvEnv });
+          }
         }
 
         installState.progress = 72;
-        installState.stage = "Downloading Qwen3-TTS 1.7B VoiceDesign weights (~3.5 GB) & warming GPU…";
-        await runSubprocess(pyBin, [workerScriptPath, "--model", QWEN_TTS_MODEL_ID, "--preload-only"], {
+        installState.stage = `Downloading ${meta.label} weights (${meta.downloadSize}) & warming up…`;
+        await runSubprocess(pyBin, [workerScriptPath, "--engine", modelId, "--preload-only"], {
           timeoutMs: 600_000,
           onStderrLine: line => {
             if (/downloading|fetching/i.test(line)) {
-              installState.stage = `Downloading Qwen3-TTS 1.7B model… ${line.slice(0, 60)}`;
+              installState.stage = `Downloading ${meta.label}… ${line.slice(0, 60)}`;
             }
           },
         });
 
-        await writeFile(getGpuMarkerPath(), JSON.stringify({
-          modelId: QWEN_TTS_MODEL_ID,
+        await writeFile(path.join(runtimeDir, spec.markerName), JSON.stringify({
+          modelId,
+          hfModelId: spec.hfModelId,
           gpuName: hw.gpuName,
           backend: hw.backend,
           installedAt: new Date().toISOString(),
         }, null, 2) + "\n", "utf8");
 
         installState.progress = 100;
-        installState.stage = `Qwen3-TTS 1.7B ready on ${hw.gpuName}`;
+        installState.stage = `${meta.label} ready`;
       } catch (err) {
         installState.error = err.message || String(err);
-        installState.stage = "GPU voice installation failed";
+        installState.stage = `${meta.label} installation failed`;
         throw err;
       } finally {
         installState.installing = false;
@@ -934,66 +1021,86 @@ export function createXenoVoiceService({
     })();
 
     await installState.promise;
-    // Immediately spin up the warm worker so the first voice test is blazing fast!
-    void ensureGpuWorker().catch(() => {});
-    return getStatus();
+    void ensureLocalWorker(modelId).catch(() => {});
+    return getStatus("de", DEFAULT_XENO_VOICE_PROFILE, modelId);
   }
 
-  function resetGpuIdleTimer() {
-    if (gpuWorker.idleTimer) clearTimeout(gpuWorker.idleTimer);
-    gpuWorker.idleTimer = setTimeout(() => {
-      stopGpuWorker();
+  async function installModel(modelId, { language = "de", voiceProfile = DEFAULT_XENO_VOICE_PROFILE } = {}) {
+    const id = normalizeXenoVoiceModel(modelId);
+    if (!id) throw new Error(`Unknown voice model "${modelId}".`);
+    if (LOCAL_WORKER_SPECS[id]) {
+      return installLocalWorkerModel(id);
+    }
+    if (id === "piper") {
+      await ensurePiperInstalled(language, voiceProfile);
+      return getStatus(language, voiceProfile, "piper");
+    }
+    throw new Error(`Model "${id}" is a cloud API model and does not require local installation.`);
+  }
+
+  function resetWorkerIdleTimer() {
+    if (localWorker.idleTimer) clearTimeout(localWorker.idleTimer);
+    localWorker.idleTimer = setTimeout(() => {
+      stopLocalWorker();
     }, GPU_WORKER_IDLE_MS);
-    gpuWorker.idleTimer.unref?.();
+    localWorker.idleTimer.unref?.();
   }
 
-  function stopGpuWorker() {
-    if (gpuWorker.idleTimer) {
-      clearTimeout(gpuWorker.idleTimer);
-      gpuWorker.idleTimer = null;
+  function stopLocalWorker() {
+    if (localWorker.idleTimer) {
+      clearTimeout(localWorker.idleTimer);
+      localWorker.idleTimer = null;
     }
-    const proc = gpuWorker.proc;
-    gpuWorker.proc = null;
-    gpuWorker.ready = false;
-    gpuWorker.starting = false;
-    gpuWorker.startPromise = null;
-    for (const [, p] of gpuWorker.pending) {
-      p.reject(new Error("GPU TTS worker stopped"));
+    const proc = localWorker.proc;
+    localWorker.proc = null;
+    localWorker.engineId = null;
+    localWorker.ready = false;
+    localWorker.starting = false;
+    localWorker.startPromise = null;
+    for (const [, p] of localWorker.pending) {
+      p.reject(new Error("Local TTS worker stopped"));
     }
-    gpuWorker.pending.clear();
+    localWorker.pending.clear();
     if (proc) {
       try { proc.stdin.write(JSON.stringify({ id: "shutdown", cmd: "shutdown" }) + "\n"); } catch {}
       setTimeout(() => { try { proc.kill("SIGTERM"); } catch {} }, 400).unref?.();
     }
   }
 
-  async function ensureGpuWorker() {
-    if (!isGpuRuntimeInstalled()) return false;
-    if (gpuWorker.ready && gpuWorker.proc) {
-      resetGpuIdleTimer();
+  async function ensureLocalWorker(modelId) {
+    const spec = LOCAL_WORKER_SPECS[modelId];
+    if (!spec || !isLocalWorkerModelInstalled(modelId)) return false;
+
+    if (localWorker.ready && localWorker.proc && localWorker.engineId === modelId) {
+      resetWorkerIdleTimer();
       return true;
     }
-    if (gpuWorker.starting && gpuWorker.startPromise) {
-      return gpuWorker.startPromise;
+    // Switching local model -> cleanly unload previous worker to free VRAM first!
+    if (localWorker.proc && localWorker.engineId !== modelId) {
+      stopLocalWorker();
+    }
+    if (localWorker.starting && localWorker.startPromise && localWorker.engineId === modelId) {
+      return localWorker.startPromise;
     }
 
-    gpuWorker.starting = true;
-    gpuWorker.startPromise = new Promise((resolve, reject) => {
-      const pyBin = getGpuPythonPath();
-      const proc = spawn(pyBin, [workerScriptPath, "--model", QWEN_TTS_MODEL_ID], {
+    localWorker.engineId = modelId;
+    localWorker.starting = true;
+    localWorker.startPromise = new Promise((resolve, reject) => {
+      const pyBin = getVenvPythonPath(spec.venvName);
+      const proc = spawn(pyBin, [workerScriptPath, "--engine", modelId], {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         env: { ...process.env, PYTHONIOENCODING: "utf-8" },
       });
-      gpuWorker.proc = proc;
+      localWorker.proc = proc;
       let settled = false;
       let lastStderr = "";
 
       const startTimer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          stopGpuWorker();
-          reject(new Error("GPU TTS worker failed to load within 90s"));
+          if (localWorker.proc === proc) stopLocalWorker();
+          reject(new Error(`${modelId} worker failed to load within 90s`));
         }
       }, 90_000);
 
@@ -1003,24 +1110,25 @@ export function createXenoVoiceService({
 
       const rl = readline.createInterface({ input: proc.stdout });
       rl.on("line", line => {
+        if (localWorker.proc !== proc) return;
         const trimmed = line.trim();
         if (!trimmed) return;
         let msg;
         try { msg = JSON.parse(trimmed); } catch { return; }
 
         if (msg.event === "status") {
-          if (msg.gpuName) gpuWorker.gpuName = msg.gpuName;
+          if (msg.gpuName) localWorker.gpuName = msg.gpuName;
           return;
         }
         if (msg.event === "ready") {
           clearTimeout(startTimer);
-          gpuWorker.ready = true;
-          gpuWorker.starting = false;
-          gpuWorker.device = msg.device || "cuda:0";
-          gpuWorker.gpuName = msg.gpuName || hw.gpuName;
-          gpuWorker.attnImpl = msg.attnImpl || "sdpa";
-          gpuWorker.loadMs = msg.loadMs ?? null;
-          resetGpuIdleTimer();
+          localWorker.ready = true;
+          localWorker.starting = false;
+          localWorker.device = msg.device || "cuda:0";
+          localWorker.gpuName = msg.gpuName || hw.gpuName;
+          localWorker.attnImpl = msg.attnImpl || "sdpa";
+          localWorker.loadMs = msg.loadMs ?? null;
+          resetWorkerIdleTimer();
           if (!settled) {
             settled = true;
             resolve(true);
@@ -1029,24 +1137,24 @@ export function createXenoVoiceService({
         }
         if (msg.event === "fatal") {
           clearTimeout(startTimer);
-          const err = new Error(msg.error || "GPU TTS worker fatal error");
-          stopGpuWorker();
+          const err = new Error(msg.error || `${modelId} worker fatal error`);
+          if (localWorker.proc === proc) stopLocalWorker();
           if (!settled) {
             settled = true;
             reject(err);
           }
           return;
         }
-        if (msg.id && gpuWorker.pending.has(msg.id)) {
-          const entry = gpuWorker.pending.get(msg.id);
-          gpuWorker.pending.delete(msg.id);
+        if (msg.id && localWorker.pending.has(msg.id)) {
+          const entry = localWorker.pending.get(msg.id);
+          localWorker.pending.delete(msg.id);
           entry.resolve(msg);
         }
       });
 
       proc.on("error", err => {
         clearTimeout(startTimer);
-        stopGpuWorker();
+        if (localWorker.proc === proc) stopLocalWorker();
         if (!settled) {
           settled = true;
           reject(err);
@@ -1055,71 +1163,76 @@ export function createXenoVoiceService({
 
       proc.on("close", code => {
         clearTimeout(startTimer);
-        const wasReady = gpuWorker.ready;
-        stopGpuWorker();
+        const isActiveProc = localWorker.proc === proc;
+        const wasReady = isActiveProc && localWorker.ready;
+        if (isActiveProc) stopLocalWorker();
         if (!settled) {
           settled = true;
-          reject(new Error(`GPU TTS worker exited (${code}): ${lastStderr.slice(-260)}`));
+          reject(new Error(`${modelId} worker exited (${code}): ${lastStderr.slice(-260)}`));
         } else if (wasReady) {
-          console.warn(`[xeno-ai-voice] GPU TTS worker closed unexpectedly (code ${code})`);
+          console.warn(`[xeno-ai-voice] Local TTS worker (${modelId}) closed unexpectedly (code ${code})`);
         }
       });
     });
 
     try {
-      return await gpuWorker.startPromise;
+      return await localWorker.startPromise;
     } finally {
-      gpuWorker.starting = false;
+      localWorker.starting = false;
     }
   }
 
-  async function synthesizeQwenGpu(text, language, profileSpec) {
-    if (!isGpuRuntimeInstalled()) return null;
-    await ensureGpuWorker();
-    if (!gpuWorker.ready || !gpuWorker.proc) return null;
+  async function synthesizeLocalWorker(modelId, text, language, profileSpec) {
+    if (!isLocalWorkerModelInstalled(modelId)) return null;
+    await ensureLocalWorker(modelId);
+    if (!localWorker.ready || !localWorker.proc || localWorker.engineId !== modelId) return null;
 
     const task = async () => {
-      resetGpuIdleTimer();
-      const reqId = `q_${++gpuWorker.reqSeq}`;
+      resetWorkerIdleTimer();
+      const reqId = `w_${++localWorker.reqSeq}`;
       const payload = {
         id: reqId,
         cmd: "synthesize",
         text,
         language,
+        voiceProfile: profileSpec.id,
         instruct: profileSpec.qwenInstruct,
         seed: profileSpec.qwenSeed,
       };
       const resp = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
-          gpuWorker.pending.delete(reqId);
-          reject(new Error("Qwen3-TTS GPU synthesis timed out after 35s"));
-        }, 35_000);
-        gpuWorker.pending.set(reqId, {
+          localWorker.pending.delete(reqId);
+          reject(new Error(`${modelId} synthesis timed out after 40s`));
+        }, 40_000);
+        localWorker.pending.set(reqId, {
           resolve: msg => { clearTimeout(timer); resolve(msg); },
           reject: err => { clearTimeout(timer); reject(err); },
         });
         try {
-          gpuWorker.proc.stdin.write(JSON.stringify(payload) + "\n");
+          localWorker.proc.stdin.write(JSON.stringify(payload) + "\n");
         } catch (err) {
           clearTimeout(timer);
-          gpuWorker.pending.delete(reqId);
+          localWorker.pending.delete(reqId);
           reject(err);
         }
       });
       if (!resp?.ok || !resp.wavBase64) {
-        throw new Error(resp?.error || "Qwen3-TTS GPU returned empty audio");
+        throw new Error(resp?.error || `${modelId} returned empty audio`);
       }
-      gpuWorker.lastElapsedMs = resp.elapsedMs ?? null;
+      if (Number.isFinite(resp.elapsedMs)) {
+        localWorker.lastElapsedMsByModel[modelId] = resp.elapsedMs;
+      }
+      const providerTag = modelId === "qwen3-1.7b" ? "qwen3-tts-gpu" : modelId;
       return {
         buffer: Buffer.from(resp.wavBase64, "base64"),
         contentType: "audio/wav",
-        provider: "qwen3-tts-gpu",
+        provider: providerTag,
         elapsedMs: resp.elapsedMs ?? null,
       };
     };
 
-    const run = gpuWorker.queue.then(task, task);
-    gpuWorker.queue = run.catch(() => {});
+    const run = localWorker.queue.then(task, task);
+    localWorker.queue = run.catch(() => {});
     return run;
   }
 
@@ -1128,19 +1241,19 @@ export function createXenoVoiceService({
     const profileId = normalizeXenoVoiceProfile(voiceProfile);
     const spec = resolvePiperArchiveSpec(platform, arch);
     if (!runtimeDir || !spec) {
-      throw new Error(`Local Piper fallback voice is not supported on ${platform}/${arch}.`);
+      throw new Error(`Piper offline voice is not supported on ${platform}/${arch}.`);
     }
     const binPath = getPiperBinaryPath();
     const { meta, onnxFile, jsonFile } = getVoicePaths(lang, profileId);
     const needBin = !existsSync(binPath);
     const needVoice = !existsSync(onnxFile) || !existsSync(jsonFile);
     if (!needBin && !needVoice) {
-      return getStatus(lang, profileId);
+      return getStatus(lang, profileId, "piper");
     }
     if (installState.installing && installState.promise) {
       await installState.promise;
       if (existsSync(binPath) && existsSync(onnxFile) && existsSync(jsonFile)) {
-        return getStatus(lang, profileId);
+        return getStatus(lang, profileId, "piper");
       }
     }
 
@@ -1149,8 +1262,8 @@ export function createXenoVoiceService({
     installState.progress = 5;
     installState.error = null;
     installState.stage = needBin
-      ? "Downloading CPU fallback voice runtime…"
-      : `Downloading ${meta.id} fallback voice…`;
+      ? "Downloading Piper offline CPU runtime…"
+      : `Downloading ${meta.id} voice…`;
 
     installState.promise = (async () => {
       try {
@@ -1184,10 +1297,10 @@ export function createXenoVoiceService({
           });
         }
         installState.progress = 100;
-        installState.stage = "Fallback voice ready";
+        installState.stage = "Piper CPU voice ready";
       } catch (err) {
         installState.error = err.message || String(err);
-        installState.stage = "Voice installation failed";
+        installState.stage = "Piper installation failed";
         throw err;
       } finally {
         installState.installing = false;
@@ -1195,7 +1308,7 @@ export function createXenoVoiceService({
     })();
 
     await installState.promise;
-    return getStatus(lang, profileId);
+    return getStatus(lang, profileId, "piper");
   }
 
   async function synthesizeOpenAi(text, apiKey, profileSpec) {
@@ -1237,7 +1350,9 @@ export function createXenoVoiceService({
       if (res.ok) {
         const buf = Buffer.from(await res.arrayBuffer());
         if (buf.length > 256) {
-          return { buffer: buf, contentType: "audio/mpeg", provider: `openai-${attempt.model}`, elapsedMs: Date.now() - t0 };
+          const elapsedMs = Date.now() - t0;
+          localWorker.lastElapsedMsByModel["openai-tts"] = elapsedMs;
+          return { buffer: buf, contentType: "audio/mpeg", provider: `openai-${attempt.model}`, elapsedMs };
         }
       }
       const errTxt = await res.text().catch(() => "");
@@ -1281,8 +1396,10 @@ export function createXenoVoiceService({
     }
     const rawBuf = Buffer.from(inline.data, "base64");
     const mime = String(inline.mimeType || "").toLowerCase();
+    const elapsedMs = Date.now() - t0;
+    localWorker.lastElapsedMsByModel["gemini-tts"] = elapsedMs;
     if (mime.includes("wav") || mime.includes("mpeg") || mime.includes("mp3") || mime.includes("ogg")) {
-      return { buffer: rawBuf, contentType: mime.split(";")[0], provider: "gemini-tts", elapsedMs: Date.now() - t0 };
+      return { buffer: rawBuf, contentType: mime.split(";")[0], provider: "gemini-tts", elapsedMs };
     }
     const rateMatch = mime.match(/rate=(\d+)/);
     const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
@@ -1290,7 +1407,7 @@ export function createXenoVoiceService({
       buffer: wrapPcm16MonoToWav(rawBuf, Number.isFinite(sampleRate) ? sampleRate : 24000),
       contentType: "audio/wav",
       provider: "gemini-tts",
-      elapsedMs: Date.now() - t0,
+      elapsedMs,
     };
   }
 
@@ -1322,11 +1439,13 @@ export function createXenoVoiceService({
     if (!stdout || stdout.length < 320) {
       throw new Error("Piper produced empty PCM output");
     }
+    const elapsedMs = Date.now() - t0;
+    localWorker.lastElapsedMsByModel.piper = elapsedMs;
     return {
       buffer: wrapPcm16MonoToWav(stdout, sampleRate),
       contentType: "audio/wav",
       provider: "piper-local",
-      elapsedMs: Date.now() - t0,
+      elapsedMs,
     };
   }
 
@@ -1363,6 +1482,7 @@ export function createXenoVoiceService({
 
   async function synthesize(text, {
     language = "de",
+    voiceModel = null,
     voiceProfile = DEFAULT_XENO_VOICE_PROFILE,
     allowInstallWait = false,
   } = {}) {
@@ -1372,119 +1492,128 @@ export function createXenoVoiceService({
     const profileSpec = resolveProfileSpec(profileId);
     if (!spokenText) return null;
 
-    const status = getStatus(lang, profileId);
-    const hashKey = createHash("sha1").update(`${status.engine}|${profileId}|${lang}|${spokenText}`).digest("hex");
-    const cachedId = clipIdByHash.get(hashKey);
-    if (cachedId && clipsById.has(cachedId)) {
-      const hit = clipsById.get(cachedId);
-      return {
-        clipId: hit.clipId,
-        clipUrl: hit.clipUrl,
-        provider: hit.provider,
-        voiceProfile: profileId,
-        language: hit.language,
-        spokenText: hit.spokenText,
-        elapsedMs: 0,
-        fallback: null,
-      };
-    }
-
-    // Tier 1: Local SOTA GPU Qwen3-TTS 1.7B VoiceDesign (warm in VRAM -> studio human quality in ~1-2s!)
-    if (isGpuRuntimeInstalled()) {
-      try {
-        const gpuRes = await synthesizeQwenGpu(spokenText, lang, profileSpec);
-        if (gpuRes) {
-          const rec = storeClip({ ...gpuRes, voiceProfile: profileId, language: lang, spokenText, hashKey });
-          return {
-            clipId: rec.clipId,
-            clipUrl: rec.clipUrl,
-            provider: rec.provider,
-            voiceProfile: profileId,
-            language: lang,
-            spokenText,
-            elapsedMs: rec.elapsedMs,
-            fallback: null,
-          };
-        }
-      } catch (err) {
-        console.warn("[xeno-ai-voice] Qwen3-TTS GPU synthesis failed, trying fallback:", err.message);
+    // Explicit model mode: strictly run ONLY the user-selected installed model (never silently downgrade!)
+    const explicitModel = voiceModel !== null && voiceModel !== undefined ? normalizeXenoVoiceModel(voiceModel) : null;
+    if (explicitModel !== null) {
+      if (!explicitModel) return null;
+      const hashKey = createHash("sha1").update(`${explicitModel}|${profileId}|${lang}|${spokenText}`).digest("hex");
+      const cachedId = clipIdByHash.get(hashKey);
+      if (cachedId && clipsById.has(cachedId)) {
+        const hit = clipsById.get(cachedId);
+        return {
+          clipId: hit.clipId,
+          clipUrl: hit.clipUrl,
+          provider: hit.provider,
+          voiceModel: explicitModel,
+          voiceProfile: profileId,
+          language: hit.language,
+          spokenText: hit.spokenText,
+          elapsedMs: 0,
+          fallback: null,
+        };
       }
-    }
 
-    // Tier 2: Official Cloud Neural TTS (OpenAI gpt-4o-mini-tts / Google Gemini TTS)
-    const cloud = resolveCloudTtsProvider();
-    if (cloud) {
-      try {
-        const res = cloud.provider === "openai-tts"
-          ? await synthesizeOpenAi(spokenText, cloud.apiKey, profileSpec)
-          : await synthesizeGemini(spokenText, cloud.apiKey, profileSpec);
-        const rec = storeClip({ ...res, voiceProfile: profileId, language: lang, spokenText, hashKey });
+      if (LOCAL_WORKER_SPECS[explicitModel]) {
+        const res = await synthesizeLocalWorker(explicitModel, spokenText, lang, profileSpec);
+        if (!res) throw new Error(`${explicitModel} is not installed yet.`);
+        const rec = storeClip({ ...res, voiceModel: explicitModel, voiceProfile: profileId, language: lang, spokenText, hashKey });
         return {
           clipId: rec.clipId,
           clipUrl: rec.clipUrl,
           provider: rec.provider,
+          voiceModel: explicitModel,
           voiceProfile: profileId,
           language: lang,
           spokenText,
           elapsedMs: rec.elapsedMs,
           fallback: null,
         };
-      } catch (err) {
-        console.warn("[xeno-ai-voice] Cloud TTS failed, falling back to local engine:", err.message);
+      }
+      if (explicitModel === "openai-tts") {
+        const key = credentialsStore?.resolveApiKey?.("openai-api")?.key;
+        if (!key) throw new Error("OpenAI API key is not configured.");
+        const res = await synthesizeOpenAi(spokenText, key, profileSpec);
+        const rec = storeClip({ ...res, voiceModel: explicitModel, voiceProfile: profileId, language: lang, spokenText, hashKey });
+        return { clipId: rec.clipId, clipUrl: rec.clipUrl, provider: rec.provider, voiceModel: explicitModel, voiceProfile: profileId, language: lang, spokenText, elapsedMs: rec.elapsedMs, fallback: null };
+      }
+      if (explicitModel === "gemini-tts") {
+        const key = credentialsStore?.resolveApiKey?.("google-api")?.key;
+        if (!key) throw new Error("Google Gemini API key is not configured.");
+        const res = await synthesizeGemini(spokenText, key, profileSpec);
+        const rec = storeClip({ ...res, voiceModel: explicitModel, voiceProfile: profileId, language: lang, spokenText, hashKey });
+        return { clipId: rec.clipId, clipUrl: rec.clipUrl, provider: rec.provider, voiceModel: explicitModel, voiceProfile: profileId, language: lang, spokenText, elapsedMs: rec.elapsedMs, fallback: null };
+      }
+      if (explicitModel === "piper") {
+        if (!isPiperInstalled(lang, profileId) && allowInstallWait) {
+          await ensurePiperInstalled(lang, profileId);
+        }
+        const res = await synthesizePiper(spokenText, lang, profileId);
+        if (!res) throw new Error("Piper voice is not installed yet.");
+        const rec = storeClip({ ...res, voiceModel: explicitModel, voiceProfile: profileId, language: lang, spokenText, hashKey });
+        return { clipId: rec.clipId, clipUrl: rec.clipUrl, provider: rec.provider, voiceModel: explicitModel, voiceProfile: profileId, language: lang, spokenText, elapsedMs: rec.elapsedMs, fallback: null };
+      }
+      return null;
+    }
+
+    // Auto / legacy tier mode (when caller didn't specify a modelId)
+    const status = getStatus(lang, profileId);
+    const hashKey = createHash("sha1").update(`${status.engine}|${profileId}|${lang}|${spokenText}`).digest("hex");
+    const cachedId = clipIdByHash.get(hashKey);
+    if (cachedId && clipsById.has(cachedId)) {
+      const hit = clipsById.get(cachedId);
+      return { clipId: hit.clipId, clipUrl: hit.clipUrl, provider: hit.provider, voiceProfile: profileId, language: hit.language, spokenText: hit.spokenText, elapsedMs: 0, fallback: null };
+    }
+
+    for (const gpuId of ["qwen3-0.6b", "chatterbox", "qwen3-1.7b", "kokoro"]) {
+      if (isLocalWorkerModelInstalled(gpuId)) {
+        try {
+          const gpuRes = await synthesizeLocalWorker(gpuId, spokenText, lang, profileSpec);
+          if (gpuRes) {
+            const rec = storeClip({ ...gpuRes, voiceModel: gpuId, voiceProfile: profileId, language: lang, spokenText, hashKey });
+            return { clipId: rec.clipId, clipUrl: rec.clipUrl, provider: rec.provider, voiceModel: gpuId, voiceProfile: profileId, language: lang, spokenText, elapsedMs: rec.elapsedMs, fallback: null };
+          }
+        } catch {}
       }
     }
 
-    // Tier 3: Lightweight CPU Fallback (Piper -> Windows SAPI -> Browser Speech)
+    const openaiKey = credentialsStore?.resolveApiKey?.("openai-api")?.key;
+    if (openaiKey) {
+      try {
+        const res = await synthesizeOpenAi(spokenText, openaiKey, profileSpec);
+        const rec = storeClip({ ...res, voiceModel: "openai-tts", voiceProfile: profileId, language: lang, spokenText, hashKey });
+        return { clipId: rec.clipId, clipUrl: rec.clipUrl, provider: rec.provider, voiceModel: "openai-tts", voiceProfile: profileId, language: lang, spokenText, elapsedMs: rec.elapsedMs, fallback: null };
+      } catch {}
+    }
+
+    const googleKey = credentialsStore?.resolveApiKey?.("google-api")?.key;
+    if (googleKey) {
+      try {
+        const res = await synthesizeGemini(spokenText, googleKey, profileSpec);
+        const rec = storeClip({ ...res, voiceModel: "gemini-tts", voiceProfile: profileId, language: lang, spokenText, hashKey });
+        return { clipId: rec.clipId, clipUrl: rec.clipUrl, provider: rec.provider, voiceModel: "gemini-tts", voiceProfile: profileId, language: lang, spokenText, elapsedMs: rec.elapsedMs, fallback: null };
+      } catch {}
+    }
+
     if (runtimeDir && resolvePiperArchiveSpec(platform, arch)) {
-      const binPath = getPiperBinaryPath();
-      const { onnxFile, jsonFile } = getVoicePaths(lang, profileId);
-      const ready = Boolean(existsSync(binPath) && existsSync(onnxFile) && existsSync(jsonFile));
-      // Only auto-download Piper on CPU-only hosts without a GPU (GPU hosts install SOTA Qwen3-TTS instead!)
-      if (!ready && autoDownloadPiper && !hw.supported) {
-        if (allowInstallWait) {
-          try { await ensurePiperInstalled(lang, profileId); } catch {}
-        } else if (!installState.installing) {
-          void ensurePiperInstalled(lang, profileId).catch(() => {});
-        }
+      if (!isPiperInstalled(lang, profileId) && autoDownloadPiper && !hw.supported) {
+        if (allowInstallWait) { try { await ensurePiperInstalled(lang, profileId); } catch {} }
       }
       try {
         const piperRes = await synthesizePiper(spokenText, lang, profileId);
         if (piperRes) {
-          const rec = storeClip({ ...piperRes, voiceProfile: profileId, language: lang, spokenText, hashKey });
-          return {
-            clipId: rec.clipId,
-            clipUrl: rec.clipUrl,
-            provider: rec.provider,
-            voiceProfile: profileId,
-            language: lang,
-            spokenText,
-            elapsedMs: rec.elapsedMs,
-            fallback: null,
-          };
+          const rec = storeClip({ ...piperRes, voiceModel: "piper", voiceProfile: profileId, language: lang, spokenText, hashKey });
+          return { clipId: rec.clipId, clipUrl: rec.clipUrl, provider: rec.provider, voiceModel: "piper", voiceProfile: profileId, language: lang, spokenText, elapsedMs: rec.elapsedMs, fallback: null };
         }
-      } catch (err) {
-        console.warn("[xeno-ai-voice] Piper synthesis failed:", err.message);
-      }
+      } catch {}
     }
 
     try {
       const sapiRes = await synthesizeWindowsSapi(spokenText, lang, profileSpec);
       if (sapiRes) {
-        const rec = storeClip({ ...sapiRes, voiceProfile: profileId, language: lang, spokenText, hashKey });
-        return {
-          clipId: rec.clipId,
-          clipUrl: rec.clipUrl,
-          provider: rec.provider,
-          voiceProfile: profileId,
-          language: lang,
-          spokenText,
-          elapsedMs: null,
-          fallback: null,
-        };
+        const rec = storeClip({ ...sapiRes, voiceModel: "windows-speech", voiceProfile: profileId, language: lang, spokenText, hashKey });
+        return { clipId: rec.clipId, clipUrl: rec.clipUrl, provider: rec.provider, voiceProfile: profileId, language: lang, spokenText, elapsedMs: null, fallback: null };
       }
-    } catch (err) {
-      console.warn("[xeno-ai-voice] Windows SAPI fallback failed:", err.message);
-    }
+    } catch {}
 
     return {
       clipId: null,
@@ -1498,26 +1627,29 @@ export function createXenoVoiceService({
     };
   }
 
-  function warmupGpuVoice() {
-    if (isGpuRuntimeInstalled()) {
-      void ensureGpuWorker().catch(err => {
-        console.warn("[xeno-ai-voice] GPU worker warmup warning:", err.message);
+  function warmupModel(modelId) {
+    const id = normalizeXenoVoiceModel(modelId);
+    if (id && LOCAL_WORKER_SPECS[id] && isLocalWorkerModelInstalled(id)) {
+      void ensureLocalWorker(id).catch(err => {
+        console.warn(`[xeno-ai-voice] Worker warmup (${id}) warning:`, err.message);
       });
     }
   }
 
   function shutdown() {
-    stopGpuWorker();
+    stopLocalWorker();
   }
 
-  process.once("exit", () => stopGpuWorker());
+  process.once("exit", () => stopLocalWorker());
 
   return {
     getStatus,
     getClip,
-    installGpuRuntime,
+    installModel,
+    installGpuRuntime: () => installLocalWorkerModel("qwen3-1.7b"),
     ensurePiperInstalled,
-    warmupGpuVoice,
+    warmupModel,
+    warmupGpuVoice: modelId => warmupModel(modelId || "qwen3-1.7b"),
     shutdown,
     synthesize,
   };

@@ -106,7 +106,7 @@ export function playProcessedXenoVoice(ctx, audioBuffer, destination, {
   onEnded = null,
 } = {}) {
   const startAt = Math.max(ctx.currentTime + 0.02, ctx.currentTime + Math.max(0, delaySec));
-  const isStudioNeural = /^qwen3|^openai|^gemini/i.test(String(provider || ""));
+  const isStudioNeural = /^qwen3|^chatterbox|^kokoro|^openai|^gemini/i.test(String(provider || ""));
   const preset = VOICE_DSP_PRESETS[String(voiceProfile || "abyss").toLowerCase()] ?? VOICE_DSP_PRESETS.abyss;
   const playbackRate = isStudioNeural ? preset.studioRate : preset.localRate;
 
