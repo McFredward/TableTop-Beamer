@@ -209,7 +209,7 @@ function confirm(rule) {
 function followReplacement(condition, rule, zones) {
   const { removedClass, addedClass, minConfidence } = condition;
   const confirmCounts = confirm(rule);
-  const occluders = new Set(["hand", "alien", "larva", "character", "door", "dice", removedClass]);
+  const occluders = new Set(["hand", "alien", "larva", "character", "door", "dice", "damage-cube", removedClass]);
   let accepted, loss, gain, candidateAdditions = [];
   return (frame, time) => {
     const coverage = frame.coverage ?? [0, 0, 1, 1];

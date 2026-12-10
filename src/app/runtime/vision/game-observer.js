@@ -102,7 +102,7 @@ function samePosition(a, b) {
 }
 
 const miniatureKinds = new Set(["alien", "character", "larva"]);
-const occluders = new Set([...miniatureKinds, "hand", "dice"]);
+const occluders = new Set([...miniatureKinds, "hand", "dice", "damage-cube"]);
 const uncertainThreshold = 0.25;
 const MAX_CONFIRMATION_GAP_MS = 8000;
 const COUNTER_READING_GAP_MS = 2500;
@@ -252,13 +252,15 @@ export function createGameObserver(layout, {
     const possibleOccluders = objects.filter(item => item.confidence >= uncertainThreshold);
     const figures = possibleOccluders.filter(item => miniatureKinds.has(item.kind));
     const figureBoxes = figures.map(item => item.box);
-    const dice = frame.classes.includes("dice") ? frame.objects.filter(item =>
-      item.kind === "dice" && item.confidence >= detectionThreshold) : [];
+    const fireBlockers = frame.objects.filter(item =>
+      ((item.kind === "dice" && frame.classes.includes("dice"))
+        || (item.kind === "damage-cube" && frame.classes.includes("damage-cube")))
+      && item.confidence >= detectionThreshold);
     for (const item of objects) {
       if (!activity.has(item.kind) || !frame.classes.includes(item.kind) || item.confidence < detectionThreshold ||
           !layout.effects[item.kind]) continue;
-      if (item.kind === "fire" && dice.some(die =>
-        overlap(item.box, die.box) >= 2 / 3 && overlap(die.box, item.box) >= 2 / 3)) continue;
+      if (item.kind === "fire" && fireBlockers.some(blocker =>
+        overlap(item.box, blocker.box) >= 2 / 3 && overlap(blocker.box, item.box) >= 2 / 3)) continue;
       if (item.kind === "alien" && possibleOccluders.some(other =>
         isPlayerAt(item.box, other, Math.max(0.80, item.confidence - 0.06)))) continue;
       const zone = pieceZone(layout.zones, item, allZones);

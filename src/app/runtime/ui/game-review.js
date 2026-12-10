@@ -11,7 +11,7 @@ import { projectionObjectBounds } from "../../lib/domain/projection-objects.js";
 const classLabels = {
   "alert-marker": "Alert markers", alien: "Aliens", "autodestruction-red": "Autodestruction (red)", "autodestruction-yellow": "Autodestruction (yellow)",
   character: "Player figures", "coordinate-marker": "Coordinate markers", corpse: "Corpse miniatures",
-  "decompression-token": "Decompression tokens", dice: "Dice", door: "Doors",
+  "damage-cube": "Damage cubes", "decompression-token": "Decompression tokens", dice: "Dice", door: "Doors",
   "escape-pod": "Escape pods", "exploration-token": "Exploration tokens", fire: "Fire",
   hand: "Hands", larva: "Larvae", malfunction: "Malfunction", noise: "Noise",
   "power-off": "Power off", "power-on": "Power on", round: "Round counter",

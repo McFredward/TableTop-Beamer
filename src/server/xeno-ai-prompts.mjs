@@ -85,6 +85,7 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventP
     "- When TWO images are attached, Image 1 is the LIVE overhead board photo and Image 2 is the OFFICIAL OVERHEAD PIECE REFERENCE CHART (showing Larva 15mm, Creeper 25mm, Adult 40mm, Breeder 55mm, Queen 75mm, Living Character 3D upright mini on colored base ring, and Corpse Token flat red disc).",
     "- ALWAYS compare ambiguous alien silhouettes against Image 2 (scale + crown crest for Queen, bulky wide claws for Breeder, curved tail for Adult, crouched small body for Creeper, tiny curled worm for Larva).",
     "- CRITICAL CORPSE RULE: When a Character dies in Nemesis, players remove their 3D upright miniature and place a FLAT RED CIRCULAR CORPSE TOKEN (`corpse`) in that room! From directly overhead, a flat red Corpse token can resemble a red character base ring under an Intruder's shadow!",
+    "- INJURY CUBES (`damage-cube`): Small translucent red cubes next to an Intruder mark its accumulated Injuries (wounds). Use this count to prioritize SELF-HEALING or retreating a heavily wounded Queen/Breeder into a Technical Corridor / Surface Area -> Bag before it dies!",
     "  * If the detector reports `corpse` in a room and NO `character` there (especially after a wounded Character was fighting an Intruder in that room!), that Character is DEAD — NEVER attack or target a Corpse token!",
     "  * Only treat a Character as ALIVE if you clearly see a standing 3D upright human miniature (casting a vertical 3D silhouette/shadow above its colored ring).",
     "",

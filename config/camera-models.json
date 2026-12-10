@@ -4,8 +4,26 @@
       "id": "nemesis",
       "name": "Nemesis",
       "effectAliases": { "alien": ["larva"] },
-      "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status", "power-on", "power-off", "autodestruction-yellow", "autodestruction-red", "alert-marker"],
+      "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status", "power-on", "power-off", "autodestruction-yellow", "autodestruction-red", "alert-marker", "damage-cube"],
       "checkpoints": [
+        {
+          "name": "Nemesis (EdgeCrafter ECDet-M, 24 classes)",
+          "variant": "ecdet-m",
+          "backend": "onnx",
+          "fileName": "nemesis-edgecrafter-24-cumulative.onnx",
+          "releaseTag": "nemesis-edgecrafter-v4-dev4",
+          "inputSize": 704,
+          "tileSize": 800,
+          "classes": ["alien", "character", "dice", "fire", "malfunction", "noise", "track-marker", "larva", "corpse", "door", "coordinate-marker", "exploration-token", "xeno-egg", "xeno-corpse", "escape-pod", "decompression-token", "sentry-gun", "sentry-status", "power-on", "power-off", "autodestruction-yellow", "autodestruction-red", "alert-marker", "damage-cube"],
+          "pieceReview": {
+            "fileName": "camera-model-adapters/nemesis-piece-review.onnx",
+            "classes": ["corpse", "xeno-corpse", "decompression-token", "other"],
+            "verifyClass": "decompression-token",
+            "verificationConfidence": 0.55,
+            "relabelConfidence": 0.82
+          },
+          "checkpointSha256": "1d159b7f9a4c852208a6206104f2ec7db00831db2edc6578891d0039e7457cfc"
+        },
         {
           "name": "Nemesis (EdgeCrafter ECDet-M, 23 classes)",
           "variant": "ecdet-m",

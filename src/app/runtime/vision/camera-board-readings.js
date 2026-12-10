@@ -5,7 +5,7 @@ import { checkTrainedFireShapes, detectFireTokens, firePositionIsOverexposed, ma
 import { isClassicNemesisBoard, makeGameLayout } from "./game-observer.js";
 import { followTrackBeads, prepareTrackBeads } from "./track-beads.js";
 
-const pieces = new Set(["alien", "character", "corpse", "dice", "door", "fire", "malfunction", "noise",
+const pieces = new Set(["alien", "character", "corpse", "damage-cube", "dice", "door", "fire", "malfunction", "noise",
   "track-marker", "xeno-corpse", "decompression-token", "escape-pod", "sentry-gun", "sentry-status",
   "power-on", "power-off", "autodestruction-yellow", "autodestruction-red", "alert-marker"]);
 const elevatorMarginPieces = new Set(["power-on", "power-off"]);

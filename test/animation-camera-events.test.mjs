@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { animationEventKey, cameraAnimationEvents, createCameraEventBindings } from "../src/app/runtime/vision/animation-camera-events.js";
+import { createGameObserver, makeGameLayout } from "../src/app/runtime/vision/game-observer.js";
 import {
   audioStopTransition, capturePowerLights, cruisePulses, effectSoundPaths, effectStartTime, hyperspaceLightLevel, jumpAbortFrame, jumpVisualFade,
   makeEffectSequence, makeJumpAbortTransition,
@@ -1179,4 +1180,40 @@ test("Lockdown track-meet stops facility-self-destruct when autodestruction toke
       { scope: "inside", animationId: "facility-self-destruct", roomId: null, action: "stop", event: true },
     ]);
   }
+});
+
+test("damage-cube suppresses overlapping false fire readings and triggers no room effect on its own", () => {
+  const boardB = JSON.parse(readFileSync(new URL("../config/boards/nemesis-lockdown-b.json", import.meta.url))).board;
+  const room024 = boardB.roomCatalog.find(r => r.name === "024");
+  assert.ok(room024, "Expected Room 024 in Lockdown B");
+  const cx = room024.polygon.reduce((sum, [x]) => sum + x, 0) / room024.polygon.length;
+  const cy = room024.polygon.reduce((sum, [, y]) => sum + y, 0) / room024.polygon.length;
+
+  const layout = makeGameLayout(boardB, { at: ({ x, y }) => ({ x, y }) }, 1, 1);
+  const observer = createGameObserver(layout, { kinds: ["fire", "alien"], minConfidence: 0.62 });
+  const classes = ["alien", "fire", "dice", "damage-cube"];
+  let seq = 0;
+  const step = (objects, timeMs) => observer.observe({
+    frameId: `${1795800000000 + timeMs}-1-${++seq}`, classes, coverage: [0, 0, 1, 1], objects,
+  });
+
+  // 1. Two red damage-cubes alone trigger zero active effects.
+  const cubeA = { kind: "damage-cube", confidence: 0.86, box: [cx - 0.008, cy - 0.008, 0.016, 0.016], anchor: [cx, cy] };
+  const cubeB = { kind: "damage-cube", confidence: 0.82, box: [cx + 0.014, cy - 0.008, 0.016, 0.016], anchor: [cx + 0.022, cy] };
+  for (const t of [0, 700, 1400]) {
+    assert.deepEqual(step([cubeA, cubeB], t).effects.filter(e => e.active), []);
+  }
+
+  // 2. A false fire reading overlapping cubeA is suppressed by the confident damage-cube blocker!
+  const falseFire = { kind: "fire", confidence: 0.78, box: [cx - 0.007, cy - 0.007, 0.015, 0.015], anchor: [cx, cy] };
+  for (const t of [2100, 2800, 3500]) {
+    assert.deepEqual(step([cubeA, falseFire], t).effects.filter(e => e.active), []);
+  }
+
+  // 3. A genuine non-overlapping fire marker elsewhere in Room 024 still confirms and activates.
+  const realFire = { kind: "fire", confidence: 0.88, box: [cx - 0.032, cy + 0.018, 0.018, 0.018], anchor: [cx - 0.023, cy + 0.027] };
+  assert.deepEqual(step([cubeA, realFire], 4200).effects.filter(e => e.active), []);
+  const started = step([cubeA, realFire], 4900).effects.filter(e => e.active);
+  assert.ok(started.some(e => e.kind === "fire" && e.roomId === room024.id && e.active),
+    `Expected active fire in Room 024, got ${JSON.stringify(started)}`);
 });
