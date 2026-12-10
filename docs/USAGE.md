@@ -13,6 +13,9 @@ for the high-level overview see the [README](../README.md).
   - [Right-click menu](#right-click-menu)
   - [Keyboard](#keyboard)
 - [Dashboard vs. Settings](#dashboard-vs-settings)
+  - [Camera events & detection areas](#camera-events--detection-areas)
+  - [Link camera effects to another animation](#link-camera-effects-to-another-animation)
+- [AI Xeno Player (optional)](#ai-xeno-player-optional)
 - [Quick-Mode Tap Action](#quick-mode-tap-action)
 - [Cluster pads](#cluster-pads)
 - [Settings panel](#settings-panel)
@@ -122,8 +125,28 @@ Use the **Dashboard** and **Settings** tabs to switch between play and setup.
 
 **Camera** opens the live feed and observations on the server PC. The adjacent
 **Camera effects** switch controls automatic triggers. **Projection** holds
-manual alignment, auto calibration, and Pi output. **Audio** holds voice language
-and the ship ambience switch on supported boards.
+manual alignment, auto calibration, and **Pi output** (pair, Start fullscreen,
+**Refresh browser**, and **Restart Pi**). **Audio** holds voice language,
+the **Ambience** switch on supported boards (including camera-driven distant
+alien shrieks on Nemesis boards), and — when the AI Xeno Player is enabled —
+quick toggles for Xeno sound effects and voice narration.
+
+### Camera events & detection areas
+
+In **Animation Editor → Camera event**, every `Minimum visible object count`
+condition exposes a **Detection area** dropdown so board-edge or track tokens
+never misfire when misclassified elsewhere on the table:
+
+| Detection area | Behavior |
+|---|---|
+| **Anywhere on board** *(default)* | Counts matching detections anywhere inside the board boundary. |
+| **Time Track only** *(or board track label)* | Counts detections only inside the board's configured `cameraTracks.timeTrack` strip (preconfigured on Nemesis A/B and Nemesis: Lockdown A/B, and used for Lockdown alert and self-destruct triggers). |
+| **Selected rooms / zones only** | Counts detections only inside the rooms, corridors, or custom polygons you pick under **Detection rooms / zones** — works on any board without hardcoding. |
+
+On Nemesis: Lockdown, `track-meet` conditions watch the Time Track runner
+(`track-marker`) meeting a yellow or red self-destruct marker, and Lockdown
+self-destruct fire effects stay confined to rooms while corridors spark and
+flicker with independent per-room timing seeds.
 
 ### Link camera effects to another animation
 
@@ -136,6 +159,99 @@ On Nemesis A and B, detected escape pods start red. Start **Emergency Protocol �
 First Casualty** from the inside animation controls to switch them to green.
 The green state lasts after the announcement, including for pods placed later.
 **Clear all** resets the link for a new game.
+
+---
+
+## AI Xeno Player *(optional)*
+
+TT-Beamer includes an optional AI module for **Nemesis** and **Nemesis: Lockdown**
+(Boards A & B, when playing with normal Intruders) that plays the official
+*Xeno Player* variant (Rulebook p. 27) autonomously using your board camera and
+an AI model.
+
+> The feature is **100% optional, hidden, and disabled by default**. It requires
+> a connected board camera before it can be turned on.
+
+### 1. Enable & run the setup wizard
+
+1. Open **Settings → AI** to open the full-page **AI & Xeno Player** workspace.
+2. Enable **Show AI Xeno Player option on Dashboard** (the dashboard switch stays
+   hidden until you opt in).
+3. Complete the 3-step setup wizard:
+   - **Use an existing AI subscription** (**Google Antigravity**, **Claude Code**,
+     or **OpenAI Codex**): TT-Beamer automatically installs the selected CLI with
+     live progress and guides you through browser sign-in.
+   - **Or enter an API key** (**Anthropic**, **OpenAI**, or **Google Gemini**):
+     keys are verified automatically on first entry and stored locally with
+     loopback-only access (`config/xeno-ai-credentials.json`).
+
+If you toggle **AI Xeno Player** on from the dashboard before credentials are
+configured, TT-Beamer opens a quick dialog linking straight to **Settings → AI**.
+
+### 2. Position the beamed Xeno Hive HUD
+
+When active, the **Xeno Hive HUD** renders 1:1 relative to the calibrated board
+(defaulting to the table margin to the left of the board) so it follows your
+projection mapping cleanly:
+
+- **Drag** the HUD directly on the dashboard to reposition it; **drag any edge
+  or corner handle** to scale it within readable 1080p bounds.
+- The **Cluster** rail automatically snaps to the opposite side if you place the
+  HUD over it so the two never overlap.
+- The HUD uses a pure-black projector background with public hand/discard counts,
+  the active Intruder card, and clear action instructions.
+
+### 3. Playing a match
+
+- **Starting / resuming:** Turning **AI Xeno Player** on checks for saved
+  sessions on the current board and lets you resume a match or start fresh.
+- **Physical Trigger Pad *(optional, on by default)*:** Toggle **Marker Trigger
+  Pad on HUD** in **Settings → AI** to enable or disable the physical pad.
+  When enabled, TT-Beamer learns the empty table surface inside the pad (click
+  **Zero Pad** on the dashboard or **Re-calibrate Empty Trigger Pad** in
+  settings whenever lighting or HUD placement changes):
+  1. **Drop a red cube** onto the Trigger Pad to start the Xeno turn. A full-board
+     scanning sweep runs while the AI analyzes the live camera photo, piece
+     detections, and overhead miniature reference sheet.
+  2. Other board animations smoothly dim while the chosen card is projected on
+     the HUD and movement/attack/effect targets glow directly on the board
+     (including Mars Surface Crossroads on Lockdown B).
+  3. **Execute the move and lift the cube** to finish the step (or drop the cube
+     again on the next turn/round after a Pass).
+  4. **Real-card scanning:** When an Intruder card tells you to draw Event or
+     Attack cards, lay the physical cards face-up on the projected HUD slots and
+     lift the cube (or click **Scan Cards**); TT-Beamer reads them via a 4K
+     homography crop and projects the matched card.
+  - Disable the Trigger Pad if you prefer driving every step purely via the
+    dashboard buttons (**Trigger Xeno Turn**, **Mark Executed**, **Pass**).
+- **Playstyles:** Choose **Ruthless** (maximize crew elimination), **Tactical**
+  (disciplined pressure), or **Cinematic Horror** (suspenseful pacing) in
+  **Settings → AI** — hover or focus the selector for detailed descriptions.
+- **Undo / Redo & Chat with Xeno:** Dedicated **Undo** and **Redo** buttons on
+  the dashboard let you step backward or forward at any point. Expand **Chat
+  with Xeno** to correct a misclassified piece, clarify board state, or ask the
+  AI to replay its turn. Expand **GM Debug & AI Thought Log** (loopback-only)
+  to review the AI's reasoning log after the game.
+
+### 4. Xeno Audio & optional Voice Narration
+
+Configure audio in **Settings → AI → Xeno Audio & Voice Narration** (synced with
+the dashboard **Audio** menu):
+
+- **Xeno Sound Effects:** Bio-scanner hum while thinking, alien shrieks,
+  footsteps, door breaches, and action cues.
+- **Voice Narration *(off by default)*:** Explains each Xeno action and next
+  board step aloud on-the-fly using **Audio → Voice language**. Pick a model
+  from the **Voice Model** dropdown — selecting an uninstalled model opens an
+  install confirmation dialog that sets up the runtime automatically:
+  - **Local GPU:** `Qwen3-TTS 0.6B Fast`, `Chatterbox Multilingual`,
+    `Qwen3-TTS 1.7B VoiceDesign` (warm persistent worker with zero-wait turn
+    streaming)
+  - **Local GPU / CPU:** `Kokoro-82M` (ultra-fast English), `Piper` (lightweight
+    offline CPU fallback)
+  - **Cloud:** `OpenAI TTS`, `Gemini 2.5 Flash TTS` (uses your configured API key)
+  - Use **Test Selected Voice** once a model is installed to preview voice
+    profiles before starting a game.
 
 ---
 
@@ -196,13 +312,14 @@ The pads are dashboard-only and not visible in `/output`.
 
 ## Settings panel
 
-Settings has three subtabs:
+Settings has four subtabs:
 
 | Subtab | Owns |
 |---|---|
 | **Board** | Rooms, polygons, play areas, clusters, board catalog, zoom, per-board export / import |
 | **Animations** | The full-page animation editor |
-| **System** | Global animation-speed multiplier, audio enable + master volume, performance settings (incl. adaptive video quality), and **Server Side Rendering** stream tuning — **Video codec** mode (Board-specific / Force H.264 / Force VP9), content-hint (detail / motion / auto), and bitrate cap. In **Board-specific** mode each board uses its own codec (set under Settings → Board); use **Force H.264** if your server has no hardware VP9 encoder (software VP9 only sustains ~15 fps at 1080p and stutters fast effects on `/output/`). |
+| **AI** | Full-page **AI & Xeno Player** workspace — Dashboard visibility toggle, 3-step AI Setup Wizard (subscriptions & API keys), Playstyle, Trigger Pad toggle & calibration, and Xeno Audio / Voice Narration models |
+| **System** | Global animation-speed multiplier, audio enable + master volume, **Ambience** configuration, **Dashboard preview** FPS/resolution budget, performance settings (incl. adaptive video quality), and **Server Side Rendering** stream tuning — **Video codec** mode (Board-specific / Force H.264 / Force VP9), content-hint (detail / motion / auto), and bitrate cap. In **Board-specific** mode each board uses its own codec (set under Settings → Board); use **Force H.264** if your server has no hardware VP9 encoder (software VP9 only sustains ~15 fps at 1080p and stutters fast effects on `/output/`). |
 
 ---
 
@@ -494,24 +611,28 @@ Each board's full state lives in **one file**:
 ```
 config/
 ├── boards/
-│   ├── <board-id>.json             # one file = one board (everything per-board)
+│   ├── <board-id>.json             # one file = one board (rooms, fx, ambience, cameraTracks, xenoAi)
 │   └── assets/                     # board images
-├── global-defaults.json            # truly-global state (audio, animation speed)
-└── projection-profiles.json        # saved alignment grids, keyed by board (local-only)
+├── global-defaults.json            # truly-global state (audio, animation speed, dashboard preview)
+├── projection-profiles.json        # saved alignment grids, keyed by board (local-only)
+├── xeno-ai-credentials.json        # AI provider API keys / verified fingerprints (local-only, 0600)
+├── xeno-ai-sessions/               # saved AI Xeno Player matches & thought logs (local-only)
+└── xeno-voice-runtime/             # installed local TTS models & venvs (local-only, optional)
 
 resources/
 ├── animations/                     # shared GIFs + MP4s
 ├── .reverse-cache/                 # server-encoded reversed MP4 variants (auto-generated)
 ├── .proxy-cache/                   # server-encoded downscaled proxy MP4 variants (auto-generated)
-└── sounds/                         # shared audio files
+└── sounds/                         # shared audio files (incl. sounds/xeno/ cues)
 ```
 
 Deleting a board removes only its entry under `config/boards/`. Shared
 media in `/resources/` is left alone.
 
-> `config/projection-profiles.json` is **local-only** (in `.gitignore`) —
-> calibration is per-install. Saving a profile in align mode writes to
-> this file on your server.
+> `config/projection-profiles.json`, `config/xeno-ai-credentials.json`,
+> `config/xeno-ai-sessions/`, and `config/xeno-voice-runtime/` are **local-only**
+> (in `.gitignore`) — calibration, AI credentials, match sessions, and optional
+> TTS runtimes stay on your server.
 
 ---
 

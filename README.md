@@ -14,15 +14,16 @@
 
 A short-throw ceiling projector beams animations onto your board — alarms, lights,
 intruders, space backdrops — and you trigger them from your phone, room by
-room, in real time. In Nemesis, a board camera can also align the projection and
-trigger effects from the state of the physical game.
+room, in real time. In Nemesis and Nemesis: Lockdown, a board camera can also
+align the projection, trigger effects from the state of the physical game, and
+optionally power an AI-controlled Xeno Player.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENCE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20RPi-orange.svg)](#requirements)
 [![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Version](https://img.shields.io/badge/version-2.1.0-7c3aed.svg)](CHANGELOG.md)
 
-[Board camera](#board-camera) · [Quick start](#quick-start) · [Training and contributions](docs/BOARD-VISION.md)
+[Board camera](#board-camera) · [AI Xeno Player](#ai-xeno-player-optional) · [Quick start](#quick-start) · [Training and contributions](docs/BOARD-VISION.md)
 
 <br>
 
@@ -89,7 +90,7 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 > [How to contribute your own camera images](docs/BOARD-VISION.md#submit-labeled-camera-scenes)
 
 - **Auto calibrate.** The camera watches a series of projected patterns while TT-Beamer aligns the projection to the board. The result is saved as `autocalibrated` and activated immediately. Clear the board before calibrating.
-- **Camera effects on Nemesis A and B.** The camera reads native tokens, miniatures, and the round and self-destruct tracks. Fire and malfunction effects can follow physical markers, and the tracks can trigger ship-wide sequences. Choose which detections and events drive each effect in the animation editor.
+- **Camera effects on Nemesis & Nemesis: Lockdown (Boards A & B).** The 24-class local EdgeCrafter detector reads miniatures, tokens, damage cubes, Lockdown power slots, the moving Elevator, and the round / time / self-destruct tracks. Fire, malfunction, power, alert, and ship-wide finale sequences can all respond automatically. In the animation editor, each count condition can be scoped to **Anywhere on board**, the board's **Time Track only** (configured via `cameraTracks`), or **Selected rooms / zones only**.
 - **Game observations.** On the TT-Beamer PC, open the dashboard via `localhost` to switch between the live image and labeled detections. Zoom in, filter the bounding boxes by class, and inspect the track readings and observed effects.
 
 ![Game observations showing miniatures and tokens on a real Nemesis table and the round counter at 9, 1, and 0](readme-assets/camera-recognition.gif)
@@ -98,12 +99,35 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 
 ---
 
+## AI Xeno Player *(optional)*
+
+> [!NOTE]
+> **100% optional and off by default.** Prefer classic tabletop Nemesis? Leave it off — the dashboard toggle stays completely hidden until you enable it under **Settings → AI** (requires a connected board camera).
+
+For **Nemesis** and **Nemesis: Lockdown** (Boards A & B, when playing with normal Intruders), TT-Beamer includes an optional AI module that plays the official *Xeno Player* variant (Rulebook p. 27) right on your table:
+
+<div align="center">
+  <img src="readme-assets/ai-xeno-player.gif" width="576" alt="Live tabletop demo of the AI Xeno Player: dropping a red cube triggers a projected board scan, the AI highlights Intruder movement and special-effect targets directly on the Nemesis Lockdown board, and scans physical Event cards laid on the table" />
+</div>
+
+*Live tabletop play on Nemesis: Lockdown — dropping a red cube triggers a full-board camera scan, the AI projects its chosen card and highlights Intruder moves/targets directly on the board, and reads physical Event cards laid onto the projected scanner slots.*
+
+- **Live board awareness & authentic card decks.** Combines overhead camera photos with live piece detections and the full Intruder/Event decks to plan legal moves, attacks, and ambushes across three playstyles (*Ruthless*, *Tactical*, *Cinematic Horror*).
+- **Beamed Xeno Hive HUD & board highlights.** Drag and scale the HUD directly on the dashboard; it projects 1:1 alongside your physical board with public hand/discard counts, active card display, dimmed spotlight focus, and glowing room/corridor highlights (including Mars Surface Crossroads on Lockdown B).
+- **Physical cube Trigger Pad & real-card scanner.** Drop a red cube onto the calibrated pad to start the AI turn (or disable the pad to run purely via dashboard buttons). When a card calls for Event/Attack choices, lay the physical cards on the projected slots so the camera scans and matches them automatically.
+- **Bring your own AI subscription or API key.** A built-in 3-step setup wizard in **Settings → AI** automatically installs and signs into **Google Antigravity**, **Claude Code**, or **OpenAI Codex** — or connects via an **Anthropic**, **OpenAI**, or **Google** API key with first-entry verification.
+- **Audio, optional neural voice narration & table controls.** Includes sci-fi scanning/action SFX, optional on-the-fly voice narration (local GPU/CPU models like Qwen3-TTS, Chatterbox, Kokoro, Piper, or OpenAI/Gemini TTS — off by default), **Undo / Redo**, a collapsible **Chat with Xeno** panel for mid-game corrections, and saved session resume.
+
+Full setup and gameplay guide: [**docs/USAGE.md — AI Xeno Player**](docs/USAGE.md#ai-xeno-player-optional).
+
+---
+
 ## Highlights
 
 - 📐 **Automatic projection calibration.** TT-Beamer uses the board camera and
   projected test patterns to align the projection to the board. It fine-tunes
   the fit against the printed room outlines, then saves and applies the new
-  calibration profile. Tested on the original Nemesis board game and Lockdown A.
+  calibration profile. Tested on Nemesis (A & B) and Nemesis: Lockdown (A & B).
   <div align="center">
   <img src="readme-assets/auto-calibration.gif" width="320" alt="Nemesis auto-calibration recording cutting from projected measurement points to the illuminated room outlines" />
   </div>
@@ -149,11 +173,20 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
   <div align="center">
   <img src="./readme-assets/edit_polygons.gif" width="75%" />
   </div>
-- 🔊 **Per-animation sounds** with loop and volume controls, a global master volume,
-  and configurable ship ambience. Nemesis announcements are available in German and English.
+- 🔊 **Per-animation sounds & dynamic Ambience** with loop and volume controls,
+  a global master volume, and configurable **Ambience** (including camera-driven
+  distant alien shrieks on Nemesis boards). Nemesis announcements are available
+  in German and English.
+- 🛗 **Movable projection objects.** Drag pieces like the Lockdown Elevator on
+  the dashboard or let the board camera follow them live on the table.
 - 💾 **Self-contained board packages.** Export everything as a single `.zip`;
   re-import on another machine, nothing else required.
-- 🥧 **Server-Side-Rendering.** The output path is built and optimised for a "weak" thin client like a Raspberry Pi. Adaptive video quality (default on) automatically downswitches playing MP4 instances to a 480p proxy under sustained frame-drop pressure, with position-preserving mid-play swaps, and recovers to full resolution once load drops.
+- 🥧 **Raspberry Pi management & Server-Side Rendering.** Pair and launch `/output/`
+  fullscreen over SSH from **Projection → Pi output** (including **Refresh browser**
+  and **Restart Pi**), with verified one-click GitHub release updates. Adaptive
+  video quality (default on) automatically downswitches playing MP4 instances to
+  a 480p proxy under sustained frame-drop pressure, with position-preserving
+  mid-play swaps, and recovers to full resolution once load drops.
 
 ---
 
@@ -217,7 +250,7 @@ Full walkthrough, manual setup, and troubleshooting: [**docs/INSTALL.md**](docs/
 | | |
 |---|---|
 | 📘 [**INSTALL.md**](docs/INSTALL.md) | Click-and-run launcher, manual / dev setup, troubleshooting |
-| 📗 [**USAGE.md**](docs/USAGE.md) | Aligning the projection, dashboard + settings reference, animation editor, boards, export/import, data layout |
+| 📗 [**USAGE.md**](docs/USAGE.md) | Aligning the projection, dashboard + settings reference, animation editor, camera event regions, AI Xeno Player, boards, export/import, data layout |
 | 🛠️ [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts — hardware-level `xrandr` cropping, seamless video looping |
 | 📷 [**BOARD-VISION.md**](docs/BOARD-VISION.md) | Optional EdgeCrafter fine-tuning and how to submit labeled camera scenes as a pull request |
 
@@ -246,6 +279,9 @@ Full walkthrough, manual setup, and troubleshooting: [**docs/INSTALL.md**](docs/
   variants under frame-drop pressure. The toggle is in Settings → System
   ("Adaptive Video-Qualität (auto 480p bei Framedrops)") and is on by default. You can disable it if you
   prefer consistent full resolution regardless of load.
+- **Dashboard preview budget** — in **Settings → System → Dashboard preview**,
+  cap the operator dashboard preview frame rate and resolution to reduce CPU/GPU
+  load on the controller without affecting the projector output.
 
 ---
 

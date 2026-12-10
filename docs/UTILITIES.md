@@ -106,8 +106,9 @@ projection profile.
 With **Camera Effects** enabled, run **Auto calibrate** with the surrounding
 table visible and choose **Follow camera** for an object with a model binding.
 It moves after two consistent detections within the measured projection area.
-A manual drop turns off following for that object. The currently published
-Nemesis checkpoint still needs elevator training examples.
+A manual drop turns off following for that object. On Nemesis: Lockdown, the
+Elevator tracks automatically under camera observation and keeps its docking and
+power lighting aligned to its live board position.
 
 ## Board camera
 
@@ -120,7 +121,9 @@ Nemesis checkpoint still needs elevator training examples.
 For later sessions, use the same button. After a successful first start,
 TT-Beamer saves a dedicated SSH key restricted to launching the output on that
 Pi. It uses the key for subsequent starts, even if the Pi's address changes.
-If discovery needs help, open **Find again or enter address**. If the Pi was
+The **Pi output** dialog also offers **Refresh browser** (reloads `/output/`
+on the Pi) and **Restart Pi** (reboots the paired Raspberry Pi cleanly over
+SSH). If discovery needs help, open **Find again or enter address**. If the Pi was
 started before the projector, turn on the projector and run the button again to
 enable HDMI.
 
@@ -437,10 +440,14 @@ automatically reconnects to TT-Beamer after a server restart.
 `start.bat` on Windows and `start.sh` on Linux download the EdgeCrafter model,
 verify its checksum and prepare a local Python environment on the first run.
 The model, its license and the runtime live in `.vision/`. This model runs
-under the `nemesis` ID for both Nemesis boards. Game observation shows its
-18 classes, including Larva. The existing Alien alarm and arrival sound also
-count larvae. EdgeCrafter uses 800-pixel tiles by default. Set `tileSize` to
-800 in local settings if you previously saved a larger size for RF-DETR.
+under the `nemesis` ID for both classic Nemesis (A & B) and Nemesis: Lockdown
+(A & B). Game observation shows its **24 classes**, including Larva, Lockdown
+power (`power-on` / `power-off`), `alert-marker`, `autodestruction-yellow` /
+`autodestruction-red`, and red `damage-cube` tokens (preventing Alien damage
+cubes from triggering false fire effects). The existing Alien alarm and arrival
+sound also count larvae. EdgeCrafter uses 800-pixel tiles by default. Set
+`tileSize` to 800 in local settings if you previously saved a larger size for
+RF-DETR.
 
 With automatic device selection, Linux x86-64 tries CUDA for a supported NVIDIA
 GPU, then ROCm/MIGraphX for a supported AMD GPU, then CPU. One GPU runs the
@@ -450,7 +457,7 @@ system supplies the GPU driver. AMD acceleration requires a
 [ROCm-supported GPU](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/inference/onnxruntime.html)
 and access to `/dev/kfd` and the GPU's render device.
 
-The first start downloads the 18-class model and runtime. After an update,
+The first start downloads the 24-class model and runtime. After an update,
 the launcher fetches the new checkpoint if its SHA-256 differs or the file
 is missing. The ROCm setup also installs kernels for the detected AMD
 architecture. The worker checks GPU inference and compiles the model for ROCm
@@ -461,7 +468,8 @@ log and Camera Effects status show setup errors and the active detector.
 EdgeCrafter's [model license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md)
 permits noncommercial use and redistribution under its terms. Keep the bundle's
 license and attribution with the model. The launchers fetch these files from
-the separate [model release](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v3).
+the configured checkpoint release listed in `config/camera-models.json`
+(currently [nemesis-edgecrafter-v4-dev4](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v4-dev4) on `development`).
 
 An existing Python environment and a different checkpoint can be used through
 these overrides.

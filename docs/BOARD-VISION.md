@@ -4,10 +4,14 @@ This guide is optional. The TT-Beamer launcher prepares the published runtime mo
 
 ## Submit labeled camera scenes
 
-You'll need either side of the original Nemesis board, a camera that can see the
+You'll need either side of the original Nemesis or Nemesis: Lockdown board, a camera that can see the
 whole board from your usual play angle, a labeling tool that exports COCO, and a
 Hugging Face account to submit the files. A few distinct layouts from a different
 table or camera angle can already help.
+
+Check [TT-Beamer checkpoint metadata](../config/camera-models.json) for the current
+24-class list (covering original Nemesis pieces, Lockdown power/alert/self-destruct
+markers, and red `damage-cube` tokens).
 
 1. **Capture a few layouts.** Try a mix of bright and dim light, with and without
    projected effects. Move small pieces into different rooms and backgrounds.
@@ -80,7 +84,7 @@ for split in train valid test holdout; do
 done
 ```
 
-COCO categories in this snapshot run from 1 through 18. EdgeCrafter reads custom category IDs directly when its COCO remapping is disabled. Write zero-based copies of the annotation files for the trainer.
+COCO categories in this pinned base snapshot run from 1 through 18 (newer development checkpoints extend this to 24 classes — see `config/camera-models.json` for the latest class list). EdgeCrafter reads custom category IDs directly when its COCO remapping is disabled. Write zero-based copies of the annotation files for the trainer.
 
 ```bash
 python - <<'PY'

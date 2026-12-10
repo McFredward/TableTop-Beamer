@@ -49,7 +49,7 @@ Automatic installation supports unpacked releases and Git checkouts that can
 fast-forward to the release tag. The updater keeps local board edits and uploaded media.
 Release tags such as `v2.1.0` must match the version in `package.json`.
 
-### Board camera for Nemesis A and B
+### Board camera for Nemesis & Nemesis: Lockdown
 
 The launcher downloads and checks the published EdgeCrafter model and prepares
 its local runtime. Allow extra time for the first run. Start TT-Beamer on the PC,
@@ -58,6 +58,15 @@ PC dashboard. Select and pair the Pi, or copy **Manual setup command** into the
 Pi desktop terminal. Clear the game board for **Projection → Auto calibrate**.
 Use **Camera** to inspect the view and **Camera effects** to enable automation.
 [Camera setup and manual options](UTILITIES.md#board-camera)
+
+### Optional AI Xeno Player (Nemesis & Lockdown)
+
+The AI Xeno Player is completely optional and hidden/disabled by default. You do
+not need to install any AI CLIs or TTS runtimes manually: once a board camera is
+connected, open **Settings → AI** in the dashboard to enable the option and let
+the built-in 3-step setup wizard handle provider sign-in (or API key setup) and
+optional voice model installation automatically. See
+[USAGE.md — AI Xeno Player](USAGE.md#ai-xeno-player-optional) for details.
 
 ---
 

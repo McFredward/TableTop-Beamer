@@ -681,23 +681,31 @@ section "`<script>` load-order verification".
 
 ## Build / test infrastructure
 
-- **No bundler.** Browser loads `<script>` tags directly. Server is
-  `node server.mjs` (vanilla static + WebSocket relay).
-- **No automated test framework.** Manual regression checklist in the
-  Phase 24 ROADMAP (`Test plan` section, ~10–15 minutes) is the
-  acceptance gate after every wave.
-- **`node --check` is the per-commit primary gate.** Combined with
-  byte-identical body diff (`git diff -w`) for refactor commits and
-  namespace-existence + `<script>` order checks for any commit that
-  touches module structure.
-- **Module-graph analysis** is grep-based (`grep -rn
-  "window\.TT_BEAMER_<NAME>" src/`) — `madge` cannot run because the
-  codebase has zero ES module `import` statements. The Phase 24 Wave
-  5 INVENTORY documents the Tarjan-over-grep methodology used for SCC
-  detection.
-- **In-app regression fixtures** live in
-  `runtime/panels/runtime-regression-tests.js` for layout / scroll
-  smoke tests; manually invoked from the dashboard.
+- **No bundler.** Browser loads `<script>` tags directly (with newer vision,
+  output, and AI subsystems loaded as native ES modules). Server is
+  `node server.mjs` (HTTP + WebSocket relay + SSR host + managed vision/AI routes).
+- **Automated unit & E2E tests (`npm test`).** Uses Node's built-in test runner
+  (`node --test "test/**/*.test.mjs"`) covering camera vision, camera events,
+  Lockdown automation, persistence, and the optional AI Xeno Player engine,
+  providers, routes, audio/TTS, and UI geometry.
+- **`node --check` is the per-commit syntax gate**, alongside targeted and full
+  `node --test` suites.
+
+---
+
+## v2.1+ Subsystems (Board Vision, Lockdown & Optional AI Xeno Player)
+
+Alongside the core Phase-24/58 runtime, newer subsystems are organized as native
+ES modules across `src/server/`, `src/app/lib/domain/`, and `src/app/runtime/`:
+
+- **Board camera & managed vision:**
+  - `src/server/camera-receiver.mjs`, `camera-pairing.mjs`, `output-camera-upload.mjs`, `pi-discovery.mjs`, `pi-output.mjs` — Pi pairing, fullscreen output launch, browser refresh, Pi restart, and 4K JPEG frame ingestion.
+  - `src/server/managed-vision.mjs`, `camera-vision.mjs`, `camera-automation.mjs` — managed 24-class EdgeCrafter ONNX worker (`config/camera-models.json`) and background automation leasing.
+  - `src/app/runtime/vision/animation-camera-events.js`, `animation-camera-bindings.js`, `camera-automation-observer.js`, `game-observer.js`, `projection-object-vision.js` — room triggers, movable object tracking (e.g. Lockdown Elevator), `track-meet` events, and configurable `count` detection regions (`board.cameraTracks` or selected `roomIds`).
+- **Optional AI Xeno Player (Nemesis & Nemesis: Lockdown):**
+  - `src/app/lib/domain/xeno-ai.js`, `xeno-ai-cards.js`, `xeno-ai-topology.js` — Page 27 match state machine, Intruder/Event/Lockdown card catalogs, HUD geometry, and board topologies (incl. Mars Surface Crossroads).
+  - `src/server/xeno-ai-engine.mjs`, `xeno-ai-prompts.mjs`, `xeno-ai-providers.mjs`, `xeno-ai-credentials.mjs`, `xeno-ai-routes.mjs`, `xeno-ai-voice.mjs` — turn orchestration, multimodal prompts, API + subscription CLI providers (Antigravity / Claude Code / Codex) with wizard auto-install, loopback-gated credentials/thought logs, and multi-model GPU/CPU/Cloud TTS service (`scripts/xeno_tts_worker.py`).
+  - `src/app/runtime/ui/xeno-ai-controls.js`, `src/app/runtime/vision/xeno-trigger-observer.js`, `src/app/runtime/render/runtime-xeno-hud.js`, `src/app/runtime/output-receiver/output-xeno-audio.js` — full-page AI setup workspace, surface-aware Trigger Pad & 4K card scanner, 1:1 board-relative projected Xeno Hive HUD + board spotlight highlights, and output audio/voice playback.
 
 ---
 
