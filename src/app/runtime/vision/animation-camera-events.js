@@ -29,6 +29,7 @@ const LOCKDOWN_TIME_TRACKS = new Map([
     crossCenter: 0.044,
     crossBand: 0.098,
     maxAxisDelta: 0.017,
+    endMargin: 0.042,
     // Calibrated 15..0 slot centers on nemesis-lockdown-b-hd.png (u-axis).
     slots: [
       [15, 0.449], [14, 0.480], [13, 0.511], [12, 0.542], [11, 0.574], [10, 0.605], [9, 0.636],
@@ -40,6 +41,7 @@ const LOCKDOWN_TIME_TRACKS = new Map([
     crossCenter: 0.030,
     crossBand: 0.082,
     maxAxisDelta: 0.025,
+    endMargin: 0.055,
     // Calibrated 15..0 slot centers on nemesis-lockdown-a-hd.png (v-axis).
     slots: [
       [15, 0.826], [14, 0.780], [13, 0.733], [12, 0.687], [11, 0.640], [10, 0.594], [9, 0.547],
@@ -47,6 +49,49 @@ const LOCKDOWN_TIME_TRACKS = new Map([
     ],
   }],
 ]);
+
+const CLASSIC_TRACK_BOUNDS = new Map([
+  ["nemesis-board-a", { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1.00 }],
+  ["nemesis-board-b", { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1.00 }],
+]);
+
+// Track-only marker classes must ONLY trigger events when detected on the board's printed
+// Time / Self-Destruct / Alert track strip — never from stray misclassifications on rooms,
+// corridors, Mars surface, or off-board table clutter.
+export const TRACK_ONLY_CLASSES = new Set([
+  "track-marker",
+  "alert-marker",
+  "autodestruction-yellow",
+  "autodestruction-red",
+]);
+
+export function hasTrackRegionForBoard(boardId) {
+  return LOCKDOWN_TIME_TRACKS.has(boardId) || CLASSIC_TRACK_BOUNDS.has(boardId);
+}
+
+export function isOnTrackRegion(boardId, point) {
+  if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
+  const ld = LOCKDOWN_TIME_TRACKS.get(boardId);
+  if (ld) {
+    const along = ld.axis === "x" ? point.x : point.y;
+    const cross = ld.axis === "x" ? point.y : point.x;
+    if (cross < -0.02 || Math.abs(cross - ld.crossCenter) > ld.crossBand) return false;
+    let minAlong = Infinity;
+    let maxAlong = -Infinity;
+    for (const [, center] of ld.slots) {
+      if (center < minAlong) minAlong = center;
+      if (center > maxAlong) maxAlong = center;
+    }
+    const margin = ld.endMargin ?? 0.04;
+    return along >= minAlong - margin && along <= maxAlong + margin;
+  }
+  const classic = CLASSIC_TRACK_BOUNDS.get(boardId);
+  if (classic) {
+    return point.x >= classic.minX && point.x <= classic.maxX
+      && point.y >= classic.minY && point.y <= classic.maxY;
+  }
+  return false;
+}
 
 export function lockdownTrackSlotFor(boardId, point) {
   const track = LOCKDOWN_TIME_TRACKS.get(boardId);
@@ -367,8 +412,17 @@ function followCondition(condition, rule, zones, { boardId = null, boardAt = nul
   if (condition.kind === "track-meet") return followTrackMeet(condition, rule, boardId, boardAt);
   if (condition.kind === "count") {
     const stable = confirm(rule);
+    const restrictToTrack = Boolean(
+      boardAt
+      && TRACK_ONLY_CLASSES.has(condition.className)
+      && hasTrackRegionForBoard(boardId),
+    );
     return (frame, time) => {
-      const reached = pickObjects(frame, condition.className, condition.minConfidence).length >= condition.minCount;
+      let items = pickObjects(frame, condition.className, condition.minConfidence);
+      if (restrictToTrack) {
+        items = items.filter(item => isOnTrackRegion(boardId, boardAt(item.anchor)));
+      }
+      const reached = items.length >= condition.minCount;
       return stable(reached, time) ? reached : null;
     };
   }

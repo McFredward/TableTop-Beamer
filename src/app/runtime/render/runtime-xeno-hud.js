@@ -872,10 +872,15 @@ function createXenoHudController() {
     const occupied = match.triggerPad?.state === "occupied";
     const isActivePlay = match.phase === "active_play" || (match.phase === "passed" && match.activePlay);
     const isCardScan = match.phase === "card_scan";
-    const scanGate = match.activePlay?.cardScan?.padGate || (occupied ? "awaiting_clear" : "ready_to_scan");
+    const scanGate = match.activePlay?.cardScan?.padGate || (occupied ? "remove_to_scan" : "ready_to_scan");
+    const isRemoveToScan = scanGate === "remove_to_scan" || scanGate === "awaiting_clear";
     const isBusy = match.phase === "scanning" || match.phase === "thinking"
       || (isCardScan && match.activePlay?.cardScan?.status === "scanning");
-    const accentColor = isActivePlay
+    // Only show REMOVE CUBE when a cube is actually sitting in the pad; if the pad is already empty
+    // (e.g. after a card scan where the cube was removed to trigger scanning), keep the chosen card
+    // visible and prompt DROP CUBE for the next Xeno turn / next round.
+    const needsRemoveCube = isActivePlay && occupied;
+    const accentColor = needsRemoveCube
       ? "#ff3355"
       : isCardScan
         ? "#ff9a2e"
@@ -885,20 +890,22 @@ function createXenoHudController() {
 
     const topLabel = isBusy
       ? "THINKING..."
-      : isActivePlay
+      : needsRemoveCube
         ? "REMOVE CUBE"
         : isCardScan
-          ? (scanGate === "awaiting_clear" ? "LIFT CUBE" : "DROP CUBE")
+          ? (isRemoveToScan ? "REMOVE CUBE" : "DROP CUBE")
           : "DROP CUBE";
     const subLabel = isBusy
       ? "PLEASE WAIT"
-      : isActivePlay
+      : needsRemoveCube
         ? "WHEN EXECUTED"
         : isCardScan
-          ? (scanGate === "awaiting_clear" ? "THEN PLACE CARDS" : "TO SCAN CARDS")
+          ? "TO SCAN CARDS"
           : match.phase === "passed"
             ? "NEXT ROUND"
-            : "XENO TURN";
+            : isActivePlay
+              ? "NEXT TURN"
+              : "XENO TURN";
 
     drawCubePadBox(c, padX, padY, padW, padH, {
       topLabel,
@@ -1194,15 +1201,16 @@ function createXenoHudController() {
     c.textAlign = "center";
     c.textBaseline = "bottom";
     const markerPadEnabled = snapshot?.config?.triggerZone?.cameraEnabled !== false;
-    const scanGate = scan.padGate || (match.triggerPad?.state === "occupied" ? "awaiting_clear" : "ready_to_scan");
+    const scanGate = scan.padGate || (match.triggerPad?.state === "occupied" ? "remove_to_scan" : "ready_to_scan");
+    const isRemoveToScan = scanGate === "remove_to_scan" || scanGate === "awaiting_clear";
     const scanPrompt = scan.status === "scanning"
       ? "IDENTIFYING CARDS VIA 4K CAMERA..."
       : scan.lastWarning
         ? (markerPadEnabled
-            ? (scanGate === "awaiting_clear" ? "NO CARDS SEEN · LIFT CUBE, PLACE CARDS & RE-DROP" : "NO CARDS SEEN · PLACE CARDS & DROP CUBE TO SCAN")
+            ? (isRemoveToScan ? "NO CARDS SEEN · LAY CARDS & REMOVE CUBE TO SCAN" : "NO CARDS SEEN · LAY CARDS & DROP CUBE TO SCAN")
             : "NO CARDS SEEN · PLACE CARDS & CLICK SCAN CARDS")
         : (markerPadEnabled
-            ? (scanGate === "awaiting_clear" ? "LIFT CUBE · LAY CARDS FACE-UP · DROP CUBE TO SCAN" : "LAY CARDS FACE-UP · DROP RED CUBE ON PAD TO SCAN")
+            ? (isRemoveToScan ? "LAY CARDS FACE-UP · REMOVE RED CUBE TO SCAN" : "LAY CARDS FACE-UP · DROP RED CUBE ON PAD TO SCAN")
             : "LAY FACE-UP · CLICK SCAN CARDS IN DASHBOARD");
     c.fillText(scanPrompt, sx + sw / 2, sy + sh - 4, sw - 12);
   }

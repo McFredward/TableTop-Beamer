@@ -1566,29 +1566,57 @@
     return { px: last[0], py: last[1], heading: 0, fade, walking: false, workPulse: 0 };
   }
 
+  // Deterministic per-room / per-instance phase offset & noise salt so multiple
+  // corridors/rooms starting at the exact same millisecond (e.g. when camera
+  // animations are switched on) flicker completely independently while staying
+  // 100% synchronized between Dashboard, /output and solid-color gate coupling.
+  function resolveFlickerSeedOffset(seed) {
+    if (seed === undefined || seed === null || seed === "" || seed === 0) {
+      return { timeOffset: 0, speedMul: 1, noiseSalt: 0 };
+    }
+    const text = String(seed);
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i += 1) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const u1 = ((h >>> 0) % 10007) / 10007;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    const u2 = ((h >>> 0) % 10007) / 10007;
+    h = Math.imul(h ^ (h >>> 16), 2246822519);
+    const u3 = ((h >>> 0) % 10007) / 10007;
+    return {
+      timeOffset: u1 * 97.3,
+      speedMul: 0.84 + u2 * 0.36, // 0.84x .. 1.20x so corridors never drift back into lockstep
+      noiseSalt: u3 * 173.7,
+    };
+  }
+
   // Shared gate function for the hull-flicker coded effect.
-  // Deterministic in (age, speed, intensity); matches the exact timeline
+  // Deterministic in (age, speed, intensity, seed); matches the exact timeline
   // math that used to live inline in the hull-flicker draw branch.
   // Consumers read `isOnPeriod` to know whether the lamp is currently lit.
-  function computeHullFlickerGate(age, speed = 1, intensity = 1) {
-    const effectiveAge = Number.isFinite(age) ? age * (Number.isFinite(speed) && speed > 0 ? speed : 1) : 0;
+  function computeHullFlickerGate(age, speed = 1, intensity = 1, seed = "") {
+    const rawAge = Number.isFinite(age) ? age * (Number.isFinite(speed) && speed > 0 ? speed : 1) : 0;
+    const { timeOffset, speedMul, noiseSalt } = resolveFlickerSeedOffset(seed);
+    const effectiveAge = rawAge * speedMul + timeOffset;
     const safeIntensity = Number.isFinite(intensity) ? intensity : 1;
     const timeline = effectiveAge * (1.6 + safeIntensity * 0.5);
     const step = Math.floor(timeline * 6);
-    const gate = ctx.flickerNoise(step * 0.08 + 3.9);
+    const gate = ctx.flickerNoise(step * 0.08 + 3.9 + noiseSalt);
     const isOnPeriod = gate > 0.72;
     let flickerIntensity = 0;
     if (isOnPeriod) {
-      const baseFlicker = (ctx.flickerNoise(step * 0.22 + 7.4) * 0.55 +
-        ctx.flickerNoise(step * 0.55 + 15.2) * 0.35 +
-        ctx.flickerNoise(step * 1.1 + 28.6) * 0.1);
+      const baseFlicker = (ctx.flickerNoise(step * 0.22 + 7.4 + noiseSalt * 1.37) * 0.55 +
+        ctx.flickerNoise(step * 0.55 + 15.2 + noiseSalt * 2.11) * 0.35 +
+        ctx.flickerNoise(step * 1.1 + 28.6 + noiseSalt * 3.07) * 0.1);
       flickerIntensity = (0.4 + baseFlicker * 0.6) * safeIntensity;
     }
     return { isOnPeriod, flickerIntensity, step, gate };
   }
 
-  function isHullFlickerLampOff(age, speed = 1, intensity = 1) {
-    return !computeHullFlickerGate(age, speed, intensity).isOnPeriod;
+  function isHullFlickerLampOff(age, speed = 1, intensity = 1, seed = "") {
+    return !computeHullFlickerGate(age, speed, intensity, seed).isOnPeriod;
   }
 
   // Shared gate for the power-outage coded effect. Mirrors the
@@ -1599,15 +1627,17 @@
   // and is gated dark the rest of the time, so a solid-color room
   // visibly behaves like the power is mostly out with intermittent
   // recoveries.
-  function computePowerOutageGate(age, speed = 1, intensity = 1) {
-    const effectiveAge = Number.isFinite(age) ? age * (Number.isFinite(speed) && speed > 0 ? speed : 1) : 0;
-    const flashNoise = Math.abs(Math.sin(effectiveAge * 53.7) * Math.sin(effectiveAge * 71.3));
+  function computePowerOutageGate(age, speed = 1, intensity = 1, seed = "") {
+    const rawAge = Number.isFinite(age) ? age * (Number.isFinite(speed) && speed > 0 ? speed : 1) : 0;
+    const { timeOffset, speedMul, noiseSalt } = resolveFlickerSeedOffset(seed);
+    const effectiveAge = rawAge * speedMul + timeOffset;
+    const flashNoise = Math.abs(Math.sin(effectiveAge * 53.7 + noiseSalt) * Math.sin(effectiveAge * 71.3 + noiseSalt * 1.7));
     const isOnPeriod = flashNoise > 0.78;
     return { isOnPeriod, flashNoise };
   }
 
-  function isPowerOutageLampOff(age, speed = 1, intensity = 1) {
-    return !computePowerOutageGate(age, speed, intensity).isOnPeriod;
+  function isPowerOutageLampOff(age, speed = 1, intensity = 1, seed = "") {
+    return !computePowerOutageGate(age, speed, intensity, seed).isOnPeriod;
   }
 
   function drawSiren(c, age, x, y, radius, brightness) {
@@ -2235,7 +2265,7 @@
     const alpha = c.globalAlpha * opacity;
     groups.forEach((group, index) => {
       const phase = age * (1 + index * .038) + .43 * index;
-      const { flickerIntensity } = computeHullFlickerGate(phase, 1, intensity);
+      const { flickerIntensity } = computeHullFlickerGate(phase, 1, intensity, `hull-group-${index}`);
       if (flickerIntensity <= .015) return;
       c.globalAlpha = alpha * Math.min(.4, flickerIntensity);
       c.fill(group.path);
@@ -2915,7 +2945,8 @@
           age, intensity, options.opacity ?? 1);
         return;
       }
-      const { isOnPeriod, flickerIntensity } = computeHullFlickerGate(age, 1, intensity);
+      const flickerSeed = options.flickerSeed ?? room?.id ?? options.slimeInstanceId ?? "";
+      const { isOnPeriod, flickerIntensity } = computeHullFlickerGate(age, 1, intensity, flickerSeed);
       const opacity = options.opacity ?? 1;
 
       const dipAlpha = isOnPeriod && flickerIntensity < 0.35 ? (0.35 - flickerIntensity) * 0.5 * intensity : 0;
@@ -2960,7 +2991,9 @@
         }
         return;
       }
-      const pulse = (Math.sin(age * 20) + 1) / 2;
+      const flickerSeed = options.flickerSeed ?? room?.id ?? options.slimeInstanceId ?? "";
+      const { timeOffset, speedMul } = resolveFlickerSeedOffset(flickerSeed);
+      const pulse = (Math.sin((age * speedMul + timeOffset) * 20) + 1) / 2;
       const opacity = options.opacity ?? 1;
       const alpha = (0.76 + pulse * 0.2) * opacity;
       c.fillStyle = `rgba(0, 0, 0, ${alpha})`;
@@ -2973,8 +3006,8 @@
       // multiplied to mimic randomness. Because `age` is already scaled
       // by the animation's speed (see drawInsideGlobalVisual /
       // drawRoomCodedVisual), the flash cadence now scales with speed.
-      const flashNoise = Math.abs(Math.sin(age * 53.7) * Math.sin(age * 71.3));
-      if (flashNoise > 0.78) {
+      const { isOnPeriod } = computePowerOutageGate(age, 1, intensity, flickerSeed);
+      if (isOnPeriod) {
         c.fillStyle = `rgba(122, 182, 255, ${0.15 * intensity * opacity})`;
         c.fillRect(0, 0, w, h);
       }

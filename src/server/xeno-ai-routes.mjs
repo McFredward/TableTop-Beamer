@@ -448,6 +448,7 @@ export function createXenoAiRouteHandler({
           boardId,
           pad: body?.pad === "scan" ? "scan" : "turn",
           state: body?.state,
+          transition: body?.transition === "placed" || body?.transition === "cleared" ? body.transition : null,
           score: body?.score,
           cameraConnected: body?.cameraConnected !== false,
           detectedKind: body?.detectedKind ?? null,

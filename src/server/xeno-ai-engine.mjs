@@ -239,7 +239,15 @@ export function createXenoAiEngine({
   function isBoardOverlayActive(boardId = getActiveBoardId?.()) {
     if (!isEnabledFor(boardId) || !match || match.boardId !== boardId) return false;
     if (["scanning", "thinking", "card_scan"].includes(match.phase)) return true;
-    if ((match.phase === "active_play" || match.phase === "passed") && Boolean(match.activePlay)) return true;
+    if ((match.phase === "active_play" || match.phase === "passed") && Boolean(match.activePlay)) {
+      const hasHighlights = Boolean(
+        match.activePlay.highlights?.rooms?.length || match.activePlay.highlights?.corridors?.length,
+      );
+      // Suppress camera triggers while a board spotlight is active OR while the cube is still on the pad
+      // awaiting execution; if an Event card (no board highlights) remains displayed on the side HUD
+      // with an empty pad until the next Xeno turn, let normal board camera triggers keep running!
+      if (hasHighlights || triggerPadStatus.state === "occupied") return true;
+    }
     if (lastOverlayEndedAt > 0 && now() - lastOverlayEndedAt < OVERLAY_COOLDOWN_MS) return true;
     return false;
   }
@@ -444,7 +452,11 @@ export function createXenoAiEngine({
         chosenCardText,
         keptCount,
         fallbackSummary: ap?.publicDirective ?? "",
-      }, { language: lang, markerPadEnabled: cfg?.triggerZone?.cameraEnabled !== false });
+      }, {
+        language: lang,
+        markerPadEnabled: cfg?.triggerZone?.cameraEnabled !== false,
+        padOccupied: triggerPadStatus.state === "occupied",
+      });
       if (spokenText) {
         const expectedMatchId = m?.matchId ?? null;
         const expectedTurn = m?.turnNumber ?? null;
@@ -942,9 +954,10 @@ export function createXenoAiEngine({
             ...match.activePlay,
             cardScan: {
               ...match.activePlay.cardScan,
-              // Single-pad flow: if the cube is currently sitting on the Trigger Pad, require lifting it first
-              // while laying down the cards, then dropping it back onto the SAME calibrated pad to scan!
-              padGate: triggerPadStatus.state === "occupied" ? "awaiting_clear" : "ready_to_scan",
+              // Single-pad flow: if the cube is currently sitting on the Trigger Pad, players lay the physical
+              // cards into the dark scanner slots and remove the cube to start scanning immediately!
+              // If the pad is already empty (e.g. triggered from Dashboard), dropping the cube scans.
+              padGate: triggerPadStatus.state === "occupied" ? "remove_to_scan" : "ready_to_scan",
             },
           },
         };
@@ -1072,7 +1085,7 @@ export function createXenoAiEngine({
             cardScan: {
               ...match.activePlay.cardScan,
               status: "awaiting_cards",
-              padGate: triggerPadStatus.state === "occupied" ? "awaiting_clear" : "ready_to_scan",
+              padGate: triggerPadStatus.state === "occupied" ? "remove_to_scan" : "ready_to_scan",
               lastWarning: warning,
             },
           },
@@ -1455,6 +1468,7 @@ export function createXenoAiEngine({
     boardId = getActiveBoardId?.(),
     pad = "turn",
     state,
+    transition = null,
     score = 0,
     cameraConnected = true,
     detectedKind = null,
@@ -1502,15 +1516,26 @@ export function createXenoAiEngine({
       return { action: "noop", snapshot: getPublicSnapshot(boardId) };
     }
 
-    if (state === "occupied" && prevPadState !== "occupied") {
-      if (match.phase === "standby" || match.phase === "error" || match.phase === "passed") {
-        // Red cube placed in Trigger Pad -> AI takes its turn (automatically advancing round if previously passed)!
+    const isFreshPlacement = state === "occupied" && (prevPadState !== "occupied" || transition === "placed");
+    const isFreshRemoval = state === "cleared"
+      || (state === "empty" && (prevPadState === "occupied" || transition === "cleared"));
+
+    if (isFreshPlacement) {
+      if (
+        match.phase === "standby"
+        || match.phase === "error"
+        || match.phase === "passed"
+        || match.phase === "active_play"
+      ) {
+        // Red cube placed in Trigger Pad:
+        // - standby / error -> start Xeno turn
+        // - passed -> automatically advance to next round and start Xeno turn
+        // - active_play (e.g. post-scan card left visible on HUD with empty pad) -> finalize executed card & start next turn!
         const result = await triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
         return { action: "triggered_turn", ...result };
       }
       if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {
-        // Single-pad Card Scan: ONLY trigger scan after the player lifted the cube first (padGate === "ready_to_scan"),
-        // laid out the physical cards, and deliberately dropped the red cube back on the single calibrated pad!
+        // When the pad was empty during card_scan (`ready_to_scan`), dropping the cube triggers the 4K Card Scan!
         if (match.activePlay.cardScan.padGate === "ready_to_scan") {
           const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
           return { action: "scanned_cards", ...result };
@@ -1518,24 +1543,14 @@ export function createXenoAiEngine({
       }
       broadcast("xeno-ai-trigger-status");
       return { action: "noop", snapshot: getPublicSnapshot(boardId) };
-    } else if (state === "cleared" || (state === "empty" && prevPadState === "occupied")) {
+    } else if (isFreshRemoval) {
       if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {
-        // Player lifted the cube from the single pad -> arm it so dropping the cube back scans the laid-out cards!
-        if (match.activePlay.cardScan.padGate !== "ready_to_scan") {
-          match = {
-            ...match,
-            activePlay: {
-              ...match.activePlay,
-              cardScan: {
-                ...match.activePlay.cardScan,
-                padGate: "ready_to_scan",
-              },
-            },
-            updatedAt: now(),
-          };
-          await persist();
-          broadcast("xeno-ai-card-scan-armed");
-          return { action: "card_scan_armed", snapshot: getPublicSnapshot(boardId) };
+        const gate = match.activePlay.cardScan.padGate;
+        // Player laid the physical cards into the dark scanner slots and removed the cube -> scan immediately!
+        // (If slots happen to be empty because player lifted early, resolveCardScan catches it cleanly and arms `ready_to_scan`.)
+        if (gate === "remove_to_scan" || gate === "awaiting_clear") {
+          const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
+          return { action: "scanned_cards", ...result };
         }
       } else if (match.phase === "active_play" || (match.phase === "passed" && match.activePlay)) {
         // Players finished executing the AI's play and removed the cube from the pad!

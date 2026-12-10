@@ -101,7 +101,16 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
     requiredCount: 2,
   }, { language: "de" });
   assert.match(atkScanDe, /Angriff in Raum 14\. Der Brüter greift an\. Ziehe jetzt 2 Angriffskarten/);
-  assert.match(atkScanDe, /Nimm den roten Würfel herunter.*lege den Würfel zum Scannen wieder auf das Feld/);
+  assert.match(atkScanDe, /Lege sie offen in das dunkle Scanfeld und entferne danach den roten Würfel zum Scannen/);
+
+  // When pad is already empty after a scan (padOccupied: false), narration prompts dropping cube for next turn instead of removing it!
+  const postScanEmptyEn = buildXenoSpokenNarration({
+    kind: "event_chosen",
+    chosenCardName: "Elevator Shutdown",
+    chosenCardText: "Place a Malfunction marker in each Elevator Room.",
+  }, { language: "en", markerPadEnabled: true, padOccupied: false });
+  assert.match(postScanEmptyEn, /Drop the red cube back on the pad when it is the Xeno Player's turn again/);
+  assert.doesNotMatch(postScanEmptyEn, /remove the red cube/i);
 
   const atkChosenEn = buildXenoSpokenNarration({
     kind: "attack",

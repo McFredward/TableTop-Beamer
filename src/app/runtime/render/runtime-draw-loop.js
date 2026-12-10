@@ -494,11 +494,11 @@
     // just rendering on top of a lit surface.
     if (effectType === "solid-color") {
       const flickerGate = findActiveBreakingGate(animation.boardId, room?.id, "hull-flicker");
-      if (flickerGate && ctx.isHullFlickerLampOff(flickerGate.age, flickerGate.speed, flickerGate.intensity)) {
+      if (flickerGate && ctx.isHullFlickerLampOff(flickerGate.age, flickerGate.speed, flickerGate.intensity, flickerGate.seed)) {
         return;
       }
       const outageGate = findActiveBreakingGate(animation.boardId, room?.id, "power-outage");
-      if (outageGate && ctx.isPowerOutageLampOff(outageGate.age, outageGate.speed, outageGate.intensity)) {
+      if (outageGate && ctx.isPowerOutageLampOff(outageGate.age, outageGate.speed, outageGate.intensity, outageGate.seed)) {
         return;
       }
     }
@@ -596,6 +596,7 @@
         ...(fadeAgeMs > 0 && { shutdownProgress: fadeAgeMs / fadeDurationMs,
           shutdownElapsedSec: fadeAgeMs * ctx.state.animationSpeed * playbackSpeed ** 2 / 1000 }),
         slimeInstanceId: animation.id,
+        flickerSeed: room?.id ? `${room.id}:${animation.id ?? ""}` : (animation.id ?? ""),
         colorHex: animation.colorHex,
         ...(flickerColorHex && { flickerColorHex, flickerColorBlend }),
         ...(lightDefinition && {
@@ -778,7 +779,7 @@
         if (resolved !== codedEffectType) continue;
         const speed = ctx.clampRoomSpeed(entry.speed ?? def.speed ?? 1);
         const age = ((now - entry.startedAt) / 1000) * (Number(state.animationSpeed) || 1) * speed;
-        return { age, speed, intensity: Number(def.intensity) || 1 };
+        return { age, speed, intensity: Number(def.intensity) || 1, seed: `${roomId}:${entry.id ?? ""}` };
       }
       if (entry.scope === "cluster") {
         if (!clusterIncludesRoom(entry, roomId)) continue;
@@ -801,7 +802,7 @@
           if (!Number.isFinite(memberStart) || now < memberStart) continue;
           const speed = ctx.clampRoomSpeed(memberAnimation.speed ?? entry.speed ?? def.speed ?? 1);
           const age = ((now - memberStart) / 1000) * (Number(state.animationSpeed) || 1) * speed;
-          return { age, speed, intensity: Number(def.intensity) || 1 };
+          return { age, speed, intensity: Number(def.intensity) || 1, seed: `${roomId}:${memberAnimation.id ?? entry.id ?? ""}` };
         }
       }
     }

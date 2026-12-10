@@ -1217,3 +1217,98 @@ test("damage-cube suppresses overlapping false fire readings and triggers no roo
   assert.ok(started.some(e => e.kind === "fire" && e.roomId === room024.id && e.active),
     `Expected active fire in Room 024, got ${JSON.stringify(started)}`);
 });
+
+test("track-only markers (alert-marker, autodestruction-red) only trigger on the board Time Track, never in rooms or off-board", () => {
+  const load = name => JSON.parse(readFileSync(new URL(`../config/boards/${name}.json`, import.meta.url))).board;
+  const identityBoardAt = ([x, y]) => ({ x, y });
+  const classes = ["track-marker", "alert-marker", "autodestruction-yellow", "autodestruction-red"];
+  const mkObj = (kind, u, v, confidence = 0.9) => ({
+    kind, confidence, box: [u - 0.012, v - 0.016, 0.024, 0.032], anchor: [u, v],
+  });
+
+  // 1. Lockdown B (top horizontal Time Track u=0.449..0.923, v~0.044):
+  {
+    const boardB = load("nemesis-lockdown-b");
+    const bindings = createCameraEventBindings(boardB, [], [], { boardAt: identityBoardAt });
+    let seq = 0;
+    const step = (objects, timeMs) => {
+      const actions = bindings.observeModel("nemesis", {
+        frameId: `${1795810000000 + timeMs}-1-${++seq}`, classes, coverage: [0, 0, 1, 1], objects,
+      });
+      for (const action of actions) bindings.acknowledge(action, true);
+      return actions;
+    };
+    // Stray misclassified alert-marker & autodestruction-red in rooms/Mars/off-board MUST NOT trigger!
+    const strayAlertInRoom = mkObj("alert-marker", 0.55, 0.52);
+    const strayRedInRoom = mkObj("autodestruction-red", 0.72, 0.48);
+    const strayAlertOnTable = mkObj("alert-marker", 1.06, 0.25);
+    for (const t of [0, 700, 1400, 2100]) {
+      assert.deepEqual(step([strayAlertInRoom, strayRedInRoom, strayAlertOnTable], t), []);
+    }
+    // Genuine alert-marker ON the Lockdown B Time Track (slot 05, u=0.767, v=0.044) triggers cleanly!
+    const trackAlert = mkObj("alert-marker", 0.767, 0.044);
+    assert.deepEqual(step([trackAlert], 2800), []);
+    assert.deepEqual(step([trackAlert], 3500), []);
+    const triggered = step([trackAlert], 4200);
+    assert.ok(triggered.some(a => a.animationId === "alert-procedure" && a.action === "start"));
+    assert.ok(triggered.some(a => a.animationId === "intruder-alert" && a.action === "start"));
+  }
+
+  // 2. Lockdown A (left vertical Time Track u~0.030, v=0.119..0.826):
+  {
+    const boardA = load("nemesis-lockdown-a");
+    const bindings = createCameraEventBindings(boardA, [], [], { boardAt: identityBoardAt });
+    let seq = 0;
+    const step = (objects, timeMs) => {
+      const actions = bindings.observeModel("nemesis", {
+        frameId: `${1795820000000 + timeMs}-1-${++seq}`, classes, coverage: [0, 0, 1, 1], objects,
+      });
+      for (const action of actions) bindings.acknowledge(action, true);
+      return actions;
+    };
+    const strayInRoom = mkObj("autodestruction-red", 0.48, 0.50);
+    for (const t of [0, 700, 1400, 2100]) {
+      assert.deepEqual(step([strayInRoom], t), []);
+    }
+    const trackRed = mkObj("autodestruction-red", 0.030, 0.305);
+    assert.deepEqual(step([trackRed], 2800), []);
+    assert.deepEqual(step([trackRed], 3500), []);
+    const triggered = step([trackRed], 4200);
+    assert.ok(triggered.some(a => a.animationId === "self-destruct-warning" && a.action === "start"));
+    assert.ok(triggered.some(a => a.animationId === "intruder-alert" && a.action === "start"));
+  }
+});
+
+test("simultaneous corridor hull-flicker and power-outage instances use distinct deterministic seeds per room", () => {
+  const visualsSrc = readFileSync(new URL("../src/app/runtime/render/runtime-effect-visuals.js", import.meta.url), "utf8");
+  const factorySrc = readFileSync(new URL("../src/app/runtime/core/runtime-animation-factory.js", import.meta.url), "utf8");
+  const sandbox = { window: {}, performance: { now: () => 0 }, Math };
+  runInNewContext(factorySrc, sandbox);
+  const { flickerNoise } = sandbox.window.TT_BEAMER_RUNTIME_ANIMATION_FACTORY;
+  runInNewContext(visualsSrc, sandbox);
+  const visuals = sandbox.window.TT_BEAMER_RUNTIME_EFFECT_VISUALS;
+  visuals.init({ flickerNoise });
+
+  // Sample 120 time steps (0..12s) for 4 corridors started at the exact same millisecond (identical age!)
+  const seeds = ["corridor-001-002:a1", "corridor-003-004:a2", "corridor-005-006:a3", "corridor-007-008:a4"];
+  const timelines = seeds.map(seed => {
+    const bits = [];
+    for (let i = 0; i < 120; i += 1) {
+      const age = i * 0.1;
+      const g = visuals.computeHullFlickerGate(age, 1, 1, seed);
+      // isHullFlickerLampOff MUST stay in exact lockstep with computeHullFlickerGate for the same seed!
+      assert.equal(visuals.isHullFlickerLampOff(age, 1, 1, seed), !g.isOnPeriod);
+      bits.push(g.isOnPeriod ? 1 : 0);
+    }
+    return bits;
+  });
+
+  // Every pair of corridors must differ meaningfully (never blinking in unison!)
+  for (let i = 0; i < timelines.length; i += 1) {
+    assert.ok(timelines[i].some(b => b === 1) && timelines[i].some(b => b === 0), `Seed ${seeds[i]} must blink on and off`);
+    for (let j = i + 1; j < timelines.length; j += 1) {
+      const diffs = timelines[i].filter((b, idx) => b !== timelines[j][idx]).length;
+      assert.ok(diffs >= 15, `Corridors ${seeds[i]} and ${seeds[j]} blinked too similarly (${diffs}/120 differing samples)`);
+    }
+  }
+});

@@ -334,34 +334,53 @@ function shortenEffectText(text, maxLen = 190) {
  * Build clear, explanatory, atmospheric tabletop narration for a Xeno AI cue so players
  * immediately know what happened and exactly what to execute on the board.
  */
-export function buildXenoSpokenNarration(event, { language = "de", markerPadEnabled = true } = {}) {
+export function buildXenoSpokenNarration(event, { language = "de", markerPadEnabled = true, padOccupied = true } = {}) {
   const lang = normalizeLanguage(language);
-  const adaptForButtonMode = text => {
-    if (markerPadEnabled) return text;
-    if (lang === "de") {
+  const adaptForPadMode = text => {
+    if (!markerPadEnabled) {
+      if (lang === "de") {
+        return text
+          .replace(/Lege sie offen in das dunkle Scanfeld und entferne danach den roten Würfel zum Scannen\./g, "Lege sie offen in das dunkle Scanfeld und starte dann den Scan im Dashboard.")
+          .replace(/Lege sie offen in das dunkle Scanfeld und entferne danach den roten Würfel, damit der Xeno-Spieler eine Karte auswählt\./g, "Lege sie offen in das dunkle Scanfeld und starte dann den Scan im Dashboard.")
+          .replace(/Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel zum Scannen wieder auf das Feld\./g, "Lege sie offen in das dunkle Scanfeld und starte dann den Scan im Dashboard.")
+          .replace(/Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel wieder auf das Feld, damit der Xeno-Spieler eine Karte auswählt\./g, "Lege sie offen in das dunkle Scanfeld und starte dann den Scan im Dashboard.")
+          .replace(/und schiebe den roten Würfel nach links zum Scannen\./g, "und starte dann den Scan im Dashboard.")
+          .replace(/und schiebe den roten Würfel nach links, damit der Xeno-Spieler eine Karte auswählt\./g, "und starte dann den Scan im Dashboard.")
+          .replace(/und entferne danach den roten Würfel\./g, "und bestätige danach im Dashboard.")
+          .replace(/und nimm danach den roten Würfel herunter\./g, "und bestätige danach im Dashboard.")
+          .replace(/Entferne den roten Würfel, sobald du bereit bist\./g, "Bestätige im Dashboard, sobald du bereit bist.")
+          .replace(/Lege den roten Würfel erst zu Beginn der nächsten Runde wieder auf das Feld\./g, "Starte die nächste Runde im Dashboard, sobald ihr bereit seid.");
+      }
       return text
-        .replace(/Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel zum Scannen wieder auf das Feld\./g, "Lege sie offen in das dunkle Scanfeld und starte dann den Scan im Dashboard.")
-        .replace(/Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel wieder auf das Feld, damit der Xeno-Spieler eine Karte auswählt\./g, "Lege sie offen in das dunkle Scanfeld und starte dann den Scan im Dashboard.")
-        .replace(/und schiebe den roten Würfel nach links zum Scannen\./g, "und starte dann den Scan im Dashboard.")
-        .replace(/und schiebe den roten Würfel nach links, damit der Xeno-Spieler eine Karte auswählt\./g, "und starte dann den Scan im Dashboard.")
-        .replace(/und entferne danach den roten Würfel\./g, "und bestätige danach im Dashboard.")
-        .replace(/und nimm danach den roten Würfel herunter\./g, "und bestätige danach im Dashboard.")
-        .replace(/Entferne den roten Würfel, sobald du bereit bist\./g, "Bestätige im Dashboard, sobald du bereit bist.")
-        .replace(/Lege den roten Würfel erst zu Beginn der nächsten Runde wieder auf das Feld\./g, "Starte die nächste Runde im Dashboard, sobald ihr bereit seid.");
+        .replace(/Place them face up in the dark scanner area, then remove the red cube to scan\./g, "Place them face up in the dark scanner area, then click Scan Cards in the Dashboard.")
+        .replace(/Place them face up in the dark scanner zone, then remove the red cube so the Xeno Player can choose one\./g, "Place them face up in the dark scanner zone, then click Scan Cards in the Dashboard.")
+        .replace(/Lift the red cube, place them face up in the dark scanner area, then drop the red cube back on the pad to scan\./g, "Place them face up in the dark scanner area, then click Scan Cards in the Dashboard.")
+        .replace(/Lift the red cube, place them face up in the dark scanner zone, then drop the red cube back on the pad so the Xeno Player can choose one\./g, "Place them face up in the dark scanner zone, then click Scan Cards in the Dashboard.")
+        .replace(/and slide the red cube left to scan\./g, "then click Scan Cards in the Dashboard.")
+        .replace(/and slide the red cube left so the Xeno Player can choose one\./g, "then click Scan Cards in the Dashboard.")
+        .replace(/, then remove the red cube\./g, ", then confirm in the Dashboard.")
+        .replace(/, and remove the red cube\./g, ", then confirm in the Dashboard.")
+        .replace(/, then clear the red cube\./g, ", then confirm in the Dashboard.")
+        .replace(/Remove the red cube when ready\./g, "Confirm in the Dashboard when ready.")
+        .replace(/Drop the red cube back on the pad when the next round begins\./g, "Start the next round in the Dashboard when ready.");
     }
-    return text
-      .replace(/Lift the red cube, place them face up in the dark scanner area, then drop the red cube back on the pad to scan\./g, "Place them face up in the dark scanner area, then click Scan Cards in the Dashboard.")
-      .replace(/Lift the red cube, place them face up in the dark scanner zone, then drop the red cube back on the pad so the Xeno Player can choose one\./g, "Place them face up in the dark scanner zone, then click Scan Cards in the Dashboard.")
-      .replace(/and slide the red cube left to scan\./g, "then click Scan Cards in the Dashboard.")
-      .replace(/and slide the red cube left so the Xeno Player can choose one\./g, "then click Scan Cards in the Dashboard.")
-      .replace(/, then remove the red cube\./g, ", then confirm in the Dashboard.")
-      .replace(/, and remove the red cube\./g, ", then confirm in the Dashboard.")
-      .replace(/, then clear the red cube\./g, ", then confirm in the Dashboard.")
-      .replace(/Remove the red cube when ready\./g, "Confirm in the Dashboard when ready.")
-      .replace(/Drop the red cube back on the pad when the next round begins\./g, "Start the next round in the Dashboard when ready.");
+    if (!padOccupied) {
+      if (lang === "de") {
+        return text
+          .replace(/und entferne danach den roten Würfel\./g, ". Lege den roten Würfel wieder auf das Feld, sobald der Xeno-Spieler erneut am Zug ist.")
+          .replace(/und nimm danach den roten Würfel herunter\./g, ". Lege den roten Würfel wieder auf das Feld, sobald der Xeno-Spieler erneut am Zug ist.")
+          .replace(/Entferne den roten Würfel, sobald du bereit bist\./g, "Lege den roten Würfel wieder auf das Feld, sobald der Xeno-Spieler erneut am Zug ist.");
+      }
+      return text
+        .replace(/, then remove the red cube\./g, ". Drop the red cube back on the pad when it is the Xeno Player's turn again.")
+        .replace(/, and remove the red cube\./g, ". Drop the red cube back on the pad when it is the Xeno Player's turn again.")
+        .replace(/, then clear the red cube\./g, ". Drop the red cube back on the pad when it is the Xeno Player's turn again.")
+        .replace(/Remove the red cube when ready\./g, "Drop the red cube back on the pad when it is the Xeno Player's turn again.");
+    }
+    return text;
   };
   const baseLine = buildXenoSpokenNarrationCore(event, lang);
-  return adaptForButtonMode(baseLine);
+  return adaptForPadMode(baseLine);
 }
 
 function buildXenoSpokenNarrationCore(event, lang) {
@@ -431,10 +450,10 @@ function buildXenoSpokenNarrationCore(event, lang) {
     const targetEn = targetChar ? ` against ${targetChar}` : "";
     if (lang === "de") {
       const cardsWord = count === 1 ? "eine Angriffskarte" : `${count} Angriffskarten`;
-      return cleanSpokenText(`Angriff${roomDe}. ${intruder} greift${targetDe} an. Ziehe jetzt ${cardsWord}. Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel zum Scannen wieder auf das Feld.`);
+      return cleanSpokenText(`Angriff${roomDe}. ${intruder} greift${targetDe} an. Ziehe jetzt ${cardsWord}. Lege sie offen in das dunkle Scanfeld und entferne danach den roten Würfel zum Scannen.`);
     }
     const cardsWord = count === 1 ? "one Intruder Attack card" : `${count} Intruder Attack cards`;
-    return cleanSpokenText(`Attack${roomEn}. ${intruder} strikes${targetEn}. Draw ${cardsWord}. Lift the red cube, place them face up in the dark scanner area, then drop the red cube back on the pad to scan.`);
+    return cleanSpokenText(`Attack${roomEn}. ${intruder} strikes${targetEn}. Draw ${cardsWord}. Place them face up in the dark scanner area, then remove the red cube to scan.`);
   }
 
   if (kind === "attack") {
@@ -462,8 +481,8 @@ function buildXenoSpokenNarrationCore(event, lang) {
   if (kind === "event_scan") {
     const count = Math.max(1, Number(event?.requiredCount) || 2);
     return lang === "de"
-      ? cleanSpokenText(`Ereignisphase. Ziehe ${count} Ereigniskarten. Nimm den roten Würfel herunter, lege sie offen in das dunkle Scanfeld und lege den Würfel wieder auf das Feld, damit der Xeno-Spieler eine Karte auswählt.`)
-      : cleanSpokenText(`Event phase. Draw ${count} Event cards. Lift the red cube, place them face up in the dark scanner zone, then drop the red cube back on the pad so the Xeno Player can choose one.`);
+      ? cleanSpokenText(`Ereignisphase. Ziehe ${count} Ereigniskarten. Lege sie offen in das dunkle Scanfeld und entferne danach den roten Würfel, damit der Xeno-Spieler eine Karte auswählt.`)
+      : cleanSpokenText(`Event phase. Draw ${count} Event cards. Place them face up in the dark scanner zone, then remove the red cube so the Xeno Player can choose one.`);
   }
 
   if (kind === "event_chosen") {
