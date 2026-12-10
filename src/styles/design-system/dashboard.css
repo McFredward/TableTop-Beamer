@@ -1148,6 +1148,28 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   border-radius: 7px;
   background: color-mix(in srgb, var(--c-bg) 75%, transparent);
   border: 1px solid color-mix(in srgb, var(--c-border) 75%, transparent);
+  display: grid;
+  gap: 6px;
+}
+
+.xeno-voice-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-border) 80%, transparent);
+  overflow: hidden;
+}
+
+.xeno-voice-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--c-accent, #14b8a6);
+  transition: width 0.35s ease;
+}
+
+.xeno-voice-error {
+  color: #f43f5e;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .xeno-audio-test-row {

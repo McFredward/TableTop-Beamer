@@ -137,6 +137,7 @@ const xenoAiVoice = createXenoVoiceService({
   runtimeDir: process.env.TT_BEAMER_XENO_VOICE_DIR ?? path.join(ROOT_DIR, "config", "xeno-voice-runtime"),
   credentialsStore: xenoAiCredentials,
   autoDownloadPiper: process.env.TT_BEAMER_DISABLE_PIPER_AUTODOWNLOAD !== "1",
+  autoInstallGpu: process.env.TT_BEAMER_DISABLE_GPU_TTS_AUTOINSTALL !== "1",
 });
 const xenoAiEngine = createXenoAiEngine({
   stateFilePath: process.env.TT_BEAMER_XENO_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-xeno-ai.json"),

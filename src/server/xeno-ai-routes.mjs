@@ -185,13 +185,21 @@ export function createXenoAiRouteHandler({
         const normalized = normalizeXenoAiConfig(nextPatch, boardId);
         engine.clearTransientHudLayout?.(boardId);
         await updateBoardXenoConfig(boardId, normalized);
-        // Warm up local neural Piper voice in background if voice is enabled & profile changed or toggled on
-        if (normalized.audio?.voiceEnabled === true && (body?.audio?.voiceEnabled === true || body?.audio?.voiceProfile !== undefined) && voiceService) {
+        // Warm up GPU Qwen3-TTS worker in background when voice is enabled (or release VRAM when disabled)
+        if (voiceService) {
           const lang = getSpeechLanguage?.() || "de";
-          const profile = normalized.audio.voiceProfile;
-          const st = voiceService.getStatus?.(lang, profile);
-          if (st && !st.hasCloudTts && !st.ready && st.piperSupported && !st.installing) {
-            void voiceService.ensurePiperInstalled?.(lang, profile).catch(() => {});
+          const profile = normalized.audio?.voiceProfile;
+          if (normalized.audio?.voiceEnabled === true) {
+            const st = voiceService.getStatus?.(lang, profile);
+            if (st?.gpuInstalled) {
+              voiceService.warmupGpuVoice?.();
+            } else if (st?.gpuSupported && st.autoInstallGpu && !st.hasCloudTts && !st.installing) {
+              void voiceService.installGpuRuntime?.().then(() => engine.onBoardChanged()).catch(() => engine.onBoardChanged());
+            } else if (st && !st.gpuSupported && !st.hasCloudTts && !st.ready && st.piperSupported && !st.installing) {
+              void voiceService.ensurePiperInstalled?.(lang, profile).catch(() => {});
+            }
+          } else if (body?.audio?.voiceEnabled === false) {
+            voiceService.shutdown?.();
           }
         }
         engine.onBoardChanged();
@@ -228,19 +236,30 @@ export function createXenoAiRouteHandler({
         return true;
       }
 
-      // POST /api/xeno-ai/audio/install-voice
+      // POST /api/xeno-ai/audio/install-voice (starts background SOTA GPU Qwen3-TTS or CPU fallback install)
       if (routePath === "/api/xeno-ai/audio/install-voice" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
         const lang = body?.language || getSpeechLanguage?.() || "de";
         const boardId = body?.boardId || getActiveBoardId();
         const profile = body?.voiceProfile || engine.getPublicSnapshot(boardId)?.config?.audio?.voiceProfile;
-        if (!voiceService?.ensurePiperInstalled) {
+        const target = body?.target === "piper" ? "piper" : "gpu";
+        if (!voiceService) {
           sendJson(res, 501, { error: "Voice service is unavailable." });
           return true;
         }
-        const voiceStatus = await voiceService.ensurePiperInstalled(lang, profile);
-        sendJson(res, 200, { ok: true, voiceStatus });
+        if (target === "gpu" && voiceService.installGpuRuntime) {
+          // Run asynchronously so UI can poll live installation progress via /api/xeno-ai/audio/status
+          void voiceService.installGpuRuntime().then(() => engine.onBoardChanged()).catch(() => engine.onBoardChanged());
+          sendJson(res, 202, { ok: true, voiceStatus: voiceService.getStatus?.(lang, profile) ?? null });
+          return true;
+        }
+        if (voiceService.ensurePiperInstalled) {
+          void voiceService.ensurePiperInstalled(lang, profile).then(() => engine.onBoardChanged()).catch(() => engine.onBoardChanged());
+          sendJson(res, 202, { ok: true, voiceStatus: voiceService.getStatus?.(lang, profile) ?? null });
+          return true;
+        }
+        sendJson(res, 501, { error: "Voice installation is unavailable." });
         return true;
       }
 

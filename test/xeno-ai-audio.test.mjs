@@ -300,3 +300,132 @@ test("Xeno engine and HTTP routes emit audioCues, serve voice clips, respect voi
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("Warm persistent GPU worker JSON-lines protocol synthesizes via Qwen3-TTS VoiceDesign and shuts down cleanly", async () => {
+  const dir = makeTempDir("ttb-gpu-rpc-");
+  const pyDir = path.join(dir, "venv-gpu", process.platform === "win32" ? "Scripts" : "bin");
+  fs.mkdirSync(pyDir, { recursive: true });
+  // Symlink / wrapper to python3 or node? Use a tiny node script or python3! Let's use python3 symlink on Linux.
+  const pythonExec = process.platform === "win32" ? "python.exe" : "python";
+  const realPy = "/usr/bin/python3";
+  if (fs.existsSync(realPy)) {
+    fs.symlinkSync(realPy, path.join(pyDir, pythonExec));
+    fs.writeFileSync(path.join(dir, "qwen3-tts-ready.json"), JSON.stringify({ modelId: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign" }));
+
+    const mockWorker = path.join(dir, "mock_worker.py");
+    fs.writeFileSync(mockWorker, [
+      "import base64, json, struct, sys",
+      "sys.stdout.write(json.dumps({'event':'ready','device':'cuda:0','gpuName':'Mock RTX 4090','attnImpl':'sdpa','loadMs':42}) + '\\n')",
+      "sys.stdout.flush()",
+      "for line in sys.stdin:",
+      "  req = json.loads(line)",
+      "  if req.get('cmd') == 'shutdown':",
+      "    sys.stdout.write(json.dumps({'id': req.get('id'), 'ok': True}) + '\\n')",
+      "    sys.stdout.flush()",
+      "    break",
+      "  pcm = b'\\x00\\x00' * 400",
+      "  hdr = b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 24000, 48000, 2, 16) + b'data' + struct.pack('<I', len(pcm))",
+      "  sys.stdout.write(json.dumps({'id': req['id'], 'ok': True, 'wavBase64': base64.b64encode(hdr + pcm).decode('ascii'), 'sampleRate': 24000, 'elapsedMs': 1180, 'device': 'cuda:0', 'gpuName': 'Mock RTX 4090'}) + '\\n')",
+      "  sys.stdout.flush()",
+    ].join("\n"));
+
+    const svc = createXenoVoiceService({
+      runtimeDir: dir,
+      workerScriptPath: mockWorker,
+      gpuHardware: { supported: true, backend: "cuda", gpuName: "Mock RTX 4090", vramMb: 24564 },
+    });
+
+    const st0 = svc.getStatus("de", "whisper");
+    assert.equal(st0.engine, "qwen3-tts-gpu");
+    assert.equal(st0.gpuInstalled, true);
+
+    const clip = await svc.synthesize("Die Königin greift in Raum 16 an.", { language: "de", voiceProfile: "whisper" });
+    assert.equal(clip.provider, "qwen3-tts-gpu");
+    assert.equal(clip.elapsedMs, 1180);
+    const raw = svc.getClip(clip.clipId);
+    assert.equal(raw.contentType, "audio/wav");
+    assert.equal(raw.buffer.subarray(0, 4).toString("ascii"), "RIFF");
+    assert.equal(raw.buffer.readUInt32LE(24), 24000);
+    assert.equal(svc.getStatus("de", "whisper").gpuWarm, true);
+
+    svc.shutdown();
+    assert.equal(svc.getStatus("de", "whisper").gpuWarm, false);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("Xeno engine broadcasts visual + SFX immediately and streams voice_only follow-up for async GPU synthesis", async () => {
+  const dir = makeTempDir("ttb-async-voice-");
+  const statePath = path.join(dir, "xeno-state.json");
+  const boardCfg = normalizeXenoAiConfig({ audio: { soundEffects: true, voiceEnabled: true, voiceProfile: "abyss" } }, "nemesis-board-a");
+  const fakeWav = wrapPcm16MonoToWav(Buffer.alloc(1024, 0x08), 24000);
+
+  const mockSlowGpuVoice = {
+    getStatus: () => ({ engine: "qwen3-tts-gpu", ready: true, gpuInstalled: true, gpuWarm: true }),
+    getClip: () => ({ buffer: fakeWav, contentType: "audio/wav" }),
+    async synthesize(text) {
+      await new Promise(r => setTimeout(r, 320)); // > 180ms inline grace window
+      return {
+        clipId: "xv_0000000000000099",
+        clipUrl: "/api/xeno-ai/voice/xv_0000000000000099",
+        provider: "qwen3-tts-gpu",
+        voiceProfile: "abyss",
+        language: "de",
+        spokenText: text,
+        elapsedMs: 320,
+        fallback: null,
+      };
+    },
+  };
+
+  const reasons = [];
+  let lastCue = null;
+  const engine = createXenoAiEngine({
+    stateFilePath: statePath,
+    voiceService: mockSlowGpuVoice,
+    getSpeechLanguage: () => "de",
+    providers: {
+      getAccessReadiness: async () => ({ ready: true }),
+      invokeStructured: async ({ userPrompt }) => {
+        const m = userPrompt.match(/action-\d+/);
+        return {
+          providerId: "mock",
+          model: "mock",
+          decision: {
+            action: "pass",
+            keepCardId: m ? m[0] : "action-01",
+            publicDirective: "Pass.",
+            thoughtProcess: "Async voice test.",
+            clarificationQuestion: null,
+          },
+        };
+      },
+    },
+    getBoardConfig: () => boardCfg,
+    getActiveBoardId: () => "nemesis-board-a",
+    getLatestCameraJpeg: () => null,
+    getLatestBoardObjects: () => null,
+    publishUpdate: (snap, reason) => {
+      reasons.push(reason);
+      if (snap?.match?.audioCue) lastCue = snap.match.audioCue;
+    },
+  });
+
+  await engine.setEnabled("nemesis-board-a", true, { startNew: true });
+  const t0 = Date.now();
+  const res = await engine.triggerTurn({ boardId: "nemesis-board-a" });
+  const turnElapsed = Date.now() - t0;
+  // Returned promptly without waiting the full 320ms GPU synthesis time
+  assert.equal(res.snapshot.match.audioCue.kind, "pass");
+  assert.equal(res.snapshot.match.audioCue.voiceClipUrl, null);
+  assert.ok(turnElapsed < 300, `Expected immediate visual return, took ${turnElapsed}ms`);
+
+  // Wait for background GPU voice follow-up cue
+  await new Promise(r => setTimeout(r, 250));
+  assert.ok(reasons.includes("xeno-ai-voice-ready"));
+  assert.equal(lastCue?.kind, "voice_only");
+  assert.equal(lastCue?.voiceClipUrl, "/api/xeno-ai/voice/xv_0000000000000099");
+  assert.equal(lastCue?.voiceProvider, "qwen3-tts-gpu");
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});

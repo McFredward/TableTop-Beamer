@@ -57,95 +57,99 @@ function getCorridorImpulse(ctx) {
 
 const VOICE_DSP_PRESETS = Object.freeze({
   abyss: Object.freeze({
-    localRate: 0.89, cloudRate: 0.96,
-    lowFreq: 135, lowGainLocal: 4.6, lowGainCloud: 3.2,
-    presFreq: 2350, presGain: 2.2, highFreq: 5200, highGain: -3.5,
-    dry: 0.95, wet: 0.22, shadow: 0.16, shadowDelay: 0.017, shadowLp: 620,
+    localRate: 0.90, studioRate: 1.00,
+    lowFreq: 130, lowGainLocal: 4.2, lowGainStudio: 1.4,
+    presFreq: 2400, presGainLocal: 2.0, presGainStudio: 0.8,
+    highFreq: 5500, highGainLocal: -3.0, highGainStudio: -0.6,
+    dry: 0.96, wetLocal: 0.22, wetStudio: 0.14, shadowLocal: 0.14, shadowDelay: 0.017, shadowLp: 620,
   }),
   whisper: Object.freeze({
-    localRate: 0.93, cloudRate: 0.97,
-    lowFreq: 150, lowGainLocal: 1.8, lowGainCloud: 1.4,
-    presFreq: 2950, presGain: 3.1, highFreq: 5800, highGain: -1.8,
-    dry: 0.90, wet: 0.30, shadow: 0.20, shadowDelay: 0.022, shadowLp: 950,
+    localRate: 0.94, studioRate: 1.00,
+    lowFreq: 150, lowGainLocal: 1.5, lowGainStudio: 0.6,
+    presFreq: 2950, presGainLocal: 2.8, presGainStudio: 1.2,
+    highFreq: 6000, highGainLocal: -1.5, highGainStudio: -0.4,
+    dry: 0.94, wetLocal: 0.28, wetStudio: 0.18, shadowLocal: 0.16, shadowDelay: 0.021, shadowLp: 920,
   }),
   apex: Object.freeze({
-    localRate: 0.91, cloudRate: 0.97,
-    lowFreq: 210, lowGainLocal: 3.8, lowGainCloud: 2.6,
-    presFreq: 2150, presGain: 2.8, highFreq: 5000, highGain: -2.4,
-    dry: 1.00, wet: 0.16, shadow: 0.12, shadowDelay: 0.014, shadowLp: 540,
+    localRate: 0.92, studioRate: 1.00,
+    lowFreq: 200, lowGainLocal: 3.4, lowGainStudio: 1.2,
+    presFreq: 2200, presGainLocal: 2.5, presGainStudio: 1.0,
+    highFreq: 5200, highGainLocal: -2.0, highGainStudio: -0.4,
+    dry: 1.00, wetLocal: 0.16, wetStudio: 0.10, shadowLocal: 0.10, shadowDelay: 0.014, shadowLp: 540,
   }),
   mother: Object.freeze({
-    localRate: 0.94, cloudRate: 0.98,
-    lowFreq: 160, lowGainLocal: 1.2, lowGainCloud: 0.8,
-    presFreq: 3150, presGain: 2.6, highFreq: 6200, highGain: -1.5,
-    dry: 0.93, wet: 0.26, shadow: 0.14, shadowDelay: 0.019, shadowLp: 820,
+    localRate: 0.95, studioRate: 1.00,
+    lowFreq: 160, lowGainLocal: 1.0, lowGainStudio: 0.4,
+    presFreq: 3100, presGainLocal: 2.4, presGainStudio: 1.0,
+    highFreq: 6400, highGainLocal: -1.2, highGainStudio: -0.3,
+    dry: 0.95, wetLocal: 0.24, wetStudio: 0.16, shadowLocal: 0.10, shadowDelay: 0.018, shadowLp: 800,
   }),
   clinical: Object.freeze({
-    localRate: 0.99, cloudRate: 1.00,
-    lowFreq: 140, lowGainLocal: 0.5, lowGainCloud: 0.3,
-    presFreq: 2600, presGain: 2.0, highFreq: 6800, highGain: -1.0,
-    dry: 1.00, wet: 0.08, shadow: 0.0, shadowDelay: 0.012, shadowLp: 600,
+    localRate: 0.99, studioRate: 1.00,
+    lowFreq: 140, lowGainLocal: 0.4, lowGainStudio: 0.0,
+    presFreq: 2600, presGainLocal: 1.8, presGainStudio: 0.6,
+    highFreq: 7000, highGainLocal: -0.8, highGainStudio: 0.0,
+    dry: 1.00, wetLocal: 0.08, wetStudio: 0.04, shadowLocal: 0.0, shadowDelay: 0.012, shadowLp: 600,
   }),
 });
 
 /**
- * Play a decoded TTS AudioBuffer through the serious dark sci-fi horror mastering chain
- * tailored to the selected `voiceProfile` (abyss | whisper | apex | mother | clinical).
- * Returns a handle `{ stop() }`.
+ * Play a decoded TTS AudioBuffer through transparent studio mastering (for SOTA Qwen3-TTS /
+ * OpenAI / Gemini models at pure 1.0x native rate — ZERO metallic pitch distortion!) or light
+ * horror weight shaping for legacy CPU fallback voices.
  */
 export function playProcessedXenoVoice(ctx, audioBuffer, destination, {
-  provider = "piper-local",
+  provider = "qwen3-tts-gpu",
   voiceProfile = "abyss",
   volume = 0.92,
   delaySec = 0,
   onEnded = null,
 } = {}) {
   const startAt = Math.max(ctx.currentTime + 0.02, ctx.currentTime + Math.max(0, delaySec));
-  const isCloudDeep = /^openai|^gemini/i.test(String(provider || ""));
+  const isStudioNeural = /^qwen3|^openai|^gemini/i.test(String(provider || ""));
   const preset = VOICE_DSP_PRESETS[String(voiceProfile || "abyss").toLowerCase()] ?? VOICE_DSP_PRESETS.abyss;
-  const playbackRate = isCloudDeep ? preset.cloudRate : preset.localRate;
+  const playbackRate = isStudioNeural ? preset.studioRate : preset.localRate;
 
   const source = ctx.createBufferSource();
   source.buffer = audioBuffer;
   source.playbackRate.setValueAtTime(playbackRate, startAt);
 
-  // Clean EQ chain: remove rumble, shape chest/air tone, preserve consonant intelligibility
   const highpass = ctx.createBiquadFilter();
   highpass.type = "highpass";
-  highpass.frequency.setValueAtTime(55, startAt);
+  highpass.frequency.setValueAtTime(isStudioNeural ? 45 : 55, startAt);
 
   const lowShelf = ctx.createBiquadFilter();
   lowShelf.type = "lowshelf";
   lowShelf.frequency.setValueAtTime(preset.lowFreq, startAt);
-  lowShelf.gain.setValueAtTime(isCloudDeep ? preset.lowGainCloud : preset.lowGainLocal, startAt);
+  lowShelf.gain.setValueAtTime(isStudioNeural ? preset.lowGainStudio : preset.lowGainLocal, startAt);
 
   const presence = ctx.createBiquadFilter();
   presence.type = "peaking";
   presence.frequency.setValueAtTime(preset.presFreq, startAt);
   presence.Q.setValueAtTime(1.1, startAt);
-  presence.gain.setValueAtTime(preset.presGain, startAt);
+  presence.gain.setValueAtTime(isStudioNeural ? preset.presGainStudio : preset.presGainLocal, startAt);
 
   const highShelf = ctx.createBiquadFilter();
   highShelf.type = "highshelf";
   highShelf.frequency.setValueAtTime(preset.highFreq, startAt);
-  highShelf.gain.setValueAtTime(preset.highGain, startAt);
+  highShelf.gain.setValueAtTime(isStudioNeural ? preset.highGainStudio : preset.highGainLocal, startAt);
 
-  // Dry + dark hull corridor reverb + optional barely-conscious predatory low-passed shadow
   const dryGain = ctx.createGain();
   dryGain.gain.setValueAtTime(preset.dry, startAt);
 
   const reverb = ctx.createConvolver();
   reverb.buffer = getCorridorImpulse(ctx);
   const wetGain = ctx.createGain();
-  wetGain.gain.setValueAtTime(preset.wet, startAt);
+  wetGain.gain.setValueAtTime(isStudioNeural ? preset.wetStudio : preset.wetLocal, startAt);
 
+  // Never add phasing shadow layer onto SOTA studio neural voices (Qwen3-TTS / OpenAI / Gemini)
   const shadowDelay = ctx.createDelay(0.08);
   shadowDelay.delayTime.setValueAtTime(preset.shadowDelay, startAt);
   const shadowLp = ctx.createBiquadFilter();
   shadowLp.type = "lowpass";
   shadowLp.frequency.setValueAtTime(preset.shadowLp, startAt);
   const shadowGain = ctx.createGain();
-  shadowGain.gain.setValueAtTime(preset.shadow, startAt);
+  shadowGain.gain.setValueAtTime(isStudioNeural ? 0.0 : preset.shadowLocal, startAt);
 
   const compressor = ctx.createDynamicsCompressor();
   compressor.threshold.setValueAtTime(-16, startAt);
@@ -620,12 +624,13 @@ export function createOutputXenoAudio({
     if (ageMs > CUE_STALE_MS) return;
 
     let voiceLeadMs = 0;
-    const playSfxNow = isTest ? (cue.testMode === "sfx" || cue.testMode === "both") : allowSfx;
+    const isVoiceOnlyFollowup = cue.kind === "voice_only";
+    const playSfxNow = !isVoiceOnlyFollowup && (isTest ? (cue.testMode === "sfx" || cue.testMode === "both") : allowSfx);
     const playVoiceNow = isTest ? (cue.testMode === "voice" || cue.testMode === "both") : allowVoice;
 
     if (playSfxNow) {
       voiceLeadMs = playCueEffects(cue, { volume });
-    } else if (cue.kind !== "scanning") {
+    } else if (cue.kind !== "scanning" && !isVoiceOnlyFollowup) {
       stopScannerLoop();
     }
 

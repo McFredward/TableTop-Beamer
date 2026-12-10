@@ -407,19 +407,61 @@ export function createXenoAiEngine({
         fallbackSummary: ap?.publicDirective ?? "",
       }, { language: lang });
       if (spokenText) {
+        const expectedMatchId = m?.matchId ?? null;
+        const expectedTurn = m?.turnNumber ?? null;
+        const expectedPhase = m?.phase ?? null;
+        const synthPromise = voiceService.synthesize(spokenText, {
+          language: lang,
+          voiceProfile,
+          allowInstallWait,
+        });
+
+        // Fast inline wait (180ms) for cached clips or instant mocks; for live GPU/cloud synthesis (~1-2s),
+        // return the visual + SFX cue IMMEDIATELY so players never wait, then stream a `voice_only` follow-up
+        // the instant the studio WAV finishes!
+        const raceSentinel = Symbol("pending");
+        let inlineResult = raceSentinel;
         try {
-          const synth = await voiceService.synthesize(spokenText, {
-            language: lang,
-            voiceProfile,
-            allowInstallWait,
-          });
-          if (synth) {
-            voiceClipUrl = synth.clipUrl ?? null;
-            voiceProvider = synth.provider ?? null;
-            fallback = synth.fallback ?? null;
-          }
+          inlineResult = await Promise.race([
+            synthPromise,
+            new Promise(resolve => setTimeout(() => resolve(raceSentinel), 180)),
+          ]);
         } catch (err) {
           console.warn("[xeno-ai-engine] Voice synthesis error:", err.message);
+          inlineResult = null;
+        }
+
+        if (inlineResult === raceSentinel) {
+          void synthPromise.then(synth => {
+            if (!synth || (!synth.clipUrl && synth.fallback !== "browser-speech")) return;
+            if (!match || match.matchId !== expectedMatchId || match.turnNumber !== expectedTurn || match.phase !== expectedPhase) {
+              return;
+            }
+            match = {
+              ...match,
+              audioCue: nextCueMeta("voice_only", {
+                mode,
+                intruderType,
+                specialEffectId,
+                breakDoor,
+                sourceRoomId,
+                targetRoomId,
+                voiceClipUrl: synth.clipUrl ?? null,
+                voiceProvider: synth.provider ?? null,
+                voiceProfile,
+                spokenText,
+                language: lang,
+                fallback: synth.fallback ?? null,
+              }),
+            };
+            broadcast("xeno-ai-voice-ready");
+          }).catch(err => {
+            console.warn("[xeno-ai-engine] Background voice synthesis failed:", err.message);
+          });
+        } else if (inlineResult) {
+          voiceClipUrl = inlineResult.clipUrl ?? null;
+          voiceProvider = inlineResult.provider ?? null;
+          fallback = inlineResult.fallback ?? null;
         }
       }
     }
@@ -562,6 +604,7 @@ export function createXenoAiEngine({
       if (match) upsertSavedSession(match);
       if (isBoardOverlayActive(target)) lastOverlayEndedAt = now();
       enabledByBoard[target] = false;
+      voiceService?.shutdown?.();
       await persist();
       broadcast("xeno-ai-toggle");
       return getPublicSnapshot(target);
@@ -569,6 +612,9 @@ export function createXenoAiEngine({
 
     const cfg = boardConfigFor(target);
     enabledByBoard[target] = true;
+    if (cfg?.audio?.voiceEnabled === true) {
+      voiceService?.warmupGpuVoice?.();
+    }
     if (sessionId) {
       const found = savedSessions.find(s => s.matchId === sessionId && s.boardId === target);
       if (!found) {

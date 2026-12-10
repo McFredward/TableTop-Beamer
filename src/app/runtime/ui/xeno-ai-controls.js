@@ -120,6 +120,7 @@ if (!isFinalOutput) {
   let localAuditionCtx = null;
   let activeAuditionHandle = null;
   let testingAudioBusy = false;
+  let voiceInstallPollTimer = null;
   let providerData = null;
   let cardCatalog = null;
   let cardCatalogBoardId = null;
@@ -1896,38 +1897,116 @@ if (!isFinalOutput) {
       voiceSelLbl.append(voiceSelTitle, voiceSel, voiceDescEl);
       audioBox.append(voiceSelLbl);
 
+      const stopVoiceInstallPoll = () => {
+        if (voiceInstallPollTimer) {
+          clearInterval(voiceInstallPollTimer);
+          voiceInstallPollTimer = null;
+        }
+      };
+      const startVoiceInstallPoll = () => {
+        if (voiceInstallPollTimer) return;
+        voiceInstallPollTimer = setInterval(async () => {
+          try {
+            const res = await apiJson(`/api/xeno-ai/audio/status?boardId=${encodeURIComponent(getSelectedBoardId() || "")}&voiceProfile=${encodeURIComponent(selectedVoiceProfile)}`);
+            if (res?.voiceStatus && latestSnapshot) {
+              latestSnapshot.voiceStatus = res.voiceStatus;
+              if (!res.voiceStatus.installing) stopVoiceInstallPoll();
+              renderSettingsPanel();
+            }
+          } catch {}
+        }, 1200);
+      };
+
       const voiceStatus = latestSnapshot?.voiceStatus ?? null;
       const statusEl = document.createElement("div");
       statusEl.className = "xeno-voice-status-line";
       if (voiceStatus?.installing) {
-        statusEl.textContent = `${voiceStatus.stage || "Installing local neural voice…"} (${voiceStatus.progress || 0}%)`;
-      } else if (voiceStatus?.hasCloudTts) {
-        const label = voiceStatus.cloudProvider === "openai-tts"
-          ? `OpenAI Neural (${voiceStatus.cloudVoiceName || "onyx"})`
-          : `Google Gemini Neural (${voiceStatus.cloudVoiceName || "Charon"})`;
-        statusEl.textContent = `Voice engine: ${label} · Ready`;
-      } else if (voiceStatus?.ready) {
-        statusEl.textContent = `Voice engine: Local offline neural voice (${voiceStatus.voiceModelId}) · Ready`;
-      } else if (voiceStatus?.piperSupported) {
-        statusEl.textContent = `Voice engine: Local offline neural voice (${voiceStatus.voiceModelId}) · downloads automatically on first voice test or turn.`;
+        startVoiceInstallPoll();
+        const pct = Math.max(0, Math.min(100, Number(voiceStatus.progress) || 0));
+        const txt = document.createElement("div");
+        txt.textContent = `${voiceStatus.stage || "Installing SOTA GPU Voice…"} (${pct}%)`;
+        const bar = document.createElement("div");
+        bar.className = "xeno-voice-progress";
+        const fill = document.createElement("div");
+        fill.className = "xeno-voice-progress-fill";
+        fill.style.width = `${pct}%`;
+        bar.append(fill);
+        statusEl.append(txt, bar);
       } else {
-        statusEl.textContent = "Voice engine: System / browser fallback voice.";
+        stopVoiceInstallPoll();
+        if (voiceStatus?.gpuInstalled) {
+          const warmTag = voiceStatus.gpuWarm ? "Warm in VRAM" : "Auto-warms on enable";
+          const speedTag = Number.isFinite(voiceStatus.gpuLastElapsedMs) && voiceStatus.gpuLastElapsedMs > 0
+            ? ` · last ${(voiceStatus.gpuLastElapsedMs / 1000).toFixed(1)}s`
+            : "";
+          statusEl.textContent = `SOTA GPU Voice ready: Qwen3-TTS 1.7B (${voiceStatus.gpuName || "GPU"}) · ${warmTag}${speedTag}`;
+        } else if (voiceStatus?.gpuSupported) {
+          const vramGb = voiceStatus.gpuVramMb ? ` (${Math.round(voiceStatus.gpuVramMb / 1024)} GB VRAM)` : "";
+          statusEl.textContent = `GPU detected: ${voiceStatus.gpuName}${vramGb} — install Qwen3-TTS 1.7B VoiceDesign for studio-quality German & English horror voices (~1–2s on GPU).`;
+        } else if (voiceStatus?.hasCloudTts) {
+          const label = voiceStatus.cloudProvider === "openai-tts"
+            ? `OpenAI Neural (${voiceStatus.cloudVoiceName || "onyx"})`
+            : `Google Gemini Neural (${voiceStatus.cloudVoiceName || "Charon"})`;
+          statusEl.textContent = `Voice engine: ${label} · Ready`;
+        } else if (voiceStatus?.ready) {
+          statusEl.textContent = `Voice engine: Local CPU fallback (${voiceStatus.voiceModelId}) · Ready`;
+        } else {
+          statusEl.textContent = "Voice engine: CPU / Cloud fallback (configure OpenAI or Google API key, or run on a CUDA/Apple GPU host for Qwen3-TTS 1.7B).";
+        }
+        if (voiceStatus?.error) {
+          const errLine = document.createElement("div");
+          errLine.className = "xeno-voice-error";
+          errLine.textContent = `Install error: ${voiceStatus.error}`;
+          statusEl.append(errLine);
+        }
       }
       audioBox.append(statusEl);
 
       const testRow = document.createElement("div");
       testRow.className = "xeno-audio-test-row";
 
+      if (voiceStatus?.gpuSupported && !voiceStatus?.gpuInstalled) {
+        const installGpuBtn = document.createElement("button");
+        installGpuBtn.type = "button";
+        installGpuBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
+        installGpuBtn.textContent = voiceStatus.installing
+          ? "Installing Qwen3-TTS 1.7B…"
+          : "Install SOTA GPU Voice (Qwen3-TTS 1.7B)";
+        installGpuBtn.disabled = Boolean(voiceStatus.installing);
+        installGpuBtn.addEventListener("click", async () => {
+          installGpuBtn.disabled = true;
+          installGpuBtn.textContent = "Starting GPU Voice Install…";
+          try {
+            const res = await apiJson("/api/xeno-ai/audio/install-voice", {
+              boardId: getSelectedBoardId(),
+              target: "gpu",
+              voiceProfile: voiceSel.value,
+            });
+            if (res?.voiceStatus && latestSnapshot) {
+              latestSnapshot.voiceStatus = res.voiceStatus;
+            }
+            startVoiceInstallPoll();
+            renderSettingsPanel();
+          } catch (err) {
+            statusEl.textContent = `GPU install failed: ${err.message}`;
+            installGpuBtn.disabled = false;
+          }
+        });
+        testRow.append(installGpuBtn);
+      }
+
       const testVoiceBtn = document.createElement("button");
       testVoiceBtn.type = "button";
-      testVoiceBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
+      testVoiceBtn.className = voiceStatus?.gpuSupported && !voiceStatus?.gpuInstalled
+        ? "rd-btn rd-btn-ghost xeno-inline-btn"
+        : "rd-btn rd-btn-primary xeno-inline-btn";
       testVoiceBtn.textContent = testingAudioBusy ? "Generating Voice…" : "Test Selected Voice";
-      testVoiceBtn.disabled = testingAudioBusy;
+      testVoiceBtn.disabled = testingAudioBusy || Boolean(voiceStatus?.installing);
       testVoiceBtn.addEventListener("click", async () => {
         if (testingAudioBusy) return;
         testingAudioBusy = true;
         testVoiceBtn.disabled = true;
-        testVoiceBtn.textContent = "Preparing Neural Voice…";
+        testVoiceBtn.textContent = voiceStatus?.gpuInstalled ? "Generating on GPU…" : "Generating Voice…";
         try {
           const res = await apiJson("/api/xeno-ai/audio/test", {
             boardId: getSelectedBoardId(),
