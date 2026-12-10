@@ -732,6 +732,18 @@ test("Lockdown uses the respective OG alarm for each event and separates self-de
     assert.ok(destruction.alarmVolume >= 0.6, `${boardId} self-destruct alarm should be clearly audible`);
     assert.equal(destruction.hullSound, originalDestruct.sequence.hullSound);
     assert.equal(destruction.detonations.length, 28);
+    // Lockdown self-destruct fire must ONLY ignite rooms (never corridors), while corridors still spark & flash!
+    const nameById = new Map(board.roomCatalog.map(room => [room.id, room.name]));
+    const roomOnlyIds = board.roomCatalog.filter(room => /^\d{3}$/.test(room.name)).map(room => room.id);
+    const corridorIds = board.roomCatalog.filter(room => /^\d{3}-\d{3}$/.test(room.name)).map(room => room.id);
+    assert.deepEqual(destruction.explosionRoomIds, roomOnlyIds);
+    assert.deepEqual(destruction.aftermathRoomIds, roomOnlyIds);
+    assert.ok(destruction.aftermathRoomIds.every(id => /^\d{3}$/.test(nameById.get(id))),
+      `${boardId} self-destruct aftermathRoomIds must only burn rooms, never corridors`);
+    assert.ok(corridorIds.length >= 30 && corridorIds.every(id => selfDestruct.sequence.sparkCorridorIds.includes(id)),
+      `${boardId} corridors must keep electrical sparks during self-destruct`);
+    assert.ok(corridorIds.every(id => destruction.afterSparkRoomIds.includes(id)),
+      `${boardId} corridors must keep electrical after-sparks after self-destruct`);
     assert.ok(selfDestruct.fadeDurationMs >= 1000, `${boardId} self-destruct undo crossfade should be smooth`);
     const [destructAlarm, hullBed, systemFailure] = sequenceAudio({ ...selfDestruct, startedAtEpochMs: 20000, effectSequence: destruction });
     assert.equal(destructAlarm.soundAssetRef, originalDestruct.soundAssetRef);

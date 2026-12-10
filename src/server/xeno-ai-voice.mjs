@@ -53,6 +53,8 @@ const LOCAL_WORKER_SPECS = Object.freeze({
     cudaIndex: "https://download.pytorch.org/whl/cu128",
     torchPkgs: ["torch", "torchaudio"],
     extraPkgs: ["qwen-tts", "soundfile"],
+    verifyImport: "import torch, torchaudio, soundfile, qwen_tts",
+    requiresCudaTorch: true,
   }),
   "qwen3-0.6b": Object.freeze({
     venvName: "venv-gpu",
@@ -62,6 +64,8 @@ const LOCAL_WORKER_SPECS = Object.freeze({
     cudaIndex: "https://download.pytorch.org/whl/cu128",
     torchPkgs: ["torch", "torchaudio"],
     extraPkgs: ["qwen-tts", "soundfile"],
+    verifyImport: "import torch, torchaudio, soundfile, qwen_tts",
+    requiresCudaTorch: true,
   }),
   chatterbox: Object.freeze({
     venvName: "venv-chatterbox",
@@ -71,6 +75,8 @@ const LOCAL_WORKER_SPECS = Object.freeze({
     cudaIndex: "https://download.pytorch.org/whl/cu124",
     torchPkgs: ["torch==2.6.0", "torchaudio==2.6.0"],
     extraPkgs: ["chatterbox-tts", "soundfile"],
+    verifyImport: "import torch, torchaudio, soundfile, chatterbox",
+    requiresCudaTorch: true,
   }),
   kokoro: Object.freeze({
     venvName: "venv-kokoro",
@@ -80,6 +86,9 @@ const LOCAL_WORKER_SPECS = Object.freeze({
     cudaIndex: "https://download.pytorch.org/whl/cu128",
     torchPkgs: ["torch"],
     extraPkgs: ["kokoro>=0.9.4", "soundfile"],
+    spacyModels: ["en_core_web_sm"],
+    verifyImport: "import torch, soundfile, kokoro",
+    requiresCudaTorch: false,
   }),
 });
 
@@ -533,6 +542,80 @@ export function resolvePiperArchiveSpec(platform = process.platform, arch = proc
   return null;
 }
 
+export function resolveTorchWheelIndexes(modelId, hw = {}) {
+  const backend = hw?.backend || "cpu";
+  if (backend !== "cuda") return [null];
+  const cudaVer = Number(hw?.cudaVersion) || 0;
+  if (modelId === "chatterbox") {
+    // chatterbox-tts pins torch==2.6.0, which publishes cu124, cu126, and cu121 wheels
+    if (cudaVer > 0 && cudaVer < 12.4) {
+      return ["https://download.pytorch.org/whl/cu121", "https://download.pytorch.org/whl/cu118"];
+    }
+    return [
+      "https://download.pytorch.org/whl/cu124",
+      "https://download.pytorch.org/whl/cu126",
+      "https://download.pytorch.org/whl/cu121",
+    ];
+  }
+  const list = [];
+  if (cudaVer === 0 || cudaVer >= 12.8) {
+    list.push(
+      "https://download.pytorch.org/whl/cu128",
+      "https://download.pytorch.org/whl/cu126",
+      "https://download.pytorch.org/whl/cu124",
+    );
+  } else if (cudaVer >= 12.6) {
+    list.push(
+      "https://download.pytorch.org/whl/cu126",
+      "https://download.pytorch.org/whl/cu124",
+      "https://download.pytorch.org/whl/cu121",
+    );
+  } else if (cudaVer >= 12.4) {
+    list.push(
+      "https://download.pytorch.org/whl/cu124",
+      "https://download.pytorch.org/whl/cu121",
+    );
+  } else {
+    list.push(
+      "https://download.pytorch.org/whl/cu121",
+      "https://download.pytorch.org/whl/cu118",
+    );
+  }
+  // Kokoro runs cleanly on CPU as well if CUDA PyTorch wheels ever fail on an exotic driver/OS
+  if (modelId === "kokoro") list.push(null);
+  return list;
+}
+
+export function buildVenvEnv({
+  venvDir,
+  pyBin,
+  uvBin = null,
+  uvCacheDir = null,
+  baseEnv = process.env,
+  platform = process.platform,
+} = {}) {
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const delim = platform === "win32" ? ";" : ":";
+  const env = { ...baseEnv };
+  const pathKey = Object.keys(env).find(k => k.toLowerCase() === "path") || "PATH";
+  const prefixDirs = [];
+  if (pyBin) prefixDirs.push(pathApi.dirname(pyBin));
+  if (uvBin && pathApi.isAbsolute(uvBin)) prefixDirs.push(pathApi.dirname(uvBin));
+  const existingPath = env[pathKey] || "";
+  const combinedPath = [...new Set([...prefixDirs, ...(existingPath ? [existingPath] : [])])].join(delim);
+  env[pathKey] = combinedPath;
+  if (pathKey !== "PATH") env.PATH = combinedPath;
+  if (venvDir) env.VIRTUAL_ENV = venvDir;
+  if (pyBin) env.UV_PYTHON = pyBin;
+  if (uvCacheDir) env.UV_CACHE_DIR = uvCacheDir;
+  env.UV_LINK_MODE = "copy";
+  env.UV_PYTHON_DOWNLOADS = "automatic";
+  env.PYTHONIOENCODING = "utf-8";
+  env.HF_HUB_DISABLE_SYMLINKS_WARNING = "1";
+  env.TOKENIZERS_PARALLELISM = "false";
+  return env;
+}
+
 export function detectGpuHardware({ platform = process.platform, arch = process.arch } = {}) {
   if (platform === "win32" || platform === "linux") {
     try {
@@ -545,12 +628,19 @@ export function detectGpuHardware({ platform = process.platform, arch = process.
         const firstLine = res.stdout.trim().split(/\r?\n/)[0];
         const [rawName, rawVram] = firstLine.split(",").map(s => s.trim());
         const vramMb = Number.parseInt(rawVram, 10) || 0;
+        let cudaVersion = null;
+        try {
+          const full = spawnSync("nvidia-smi", [], { encoding: "utf8", timeout: 3000, windowsHide: true });
+          const m = String(full.stdout || "").match(/CUDA Version:\s*(\d+\.\d+)/i);
+          if (m) cudaVersion = Number.parseFloat(m[1]);
+        } catch {}
         if (rawName) {
           return {
             supported: vramMb === 0 || vramMb >= 3500,
             backend: "cuda",
             gpuName: rawName,
             vramMb,
+            cudaVersion,
           };
         }
       }
@@ -562,9 +652,10 @@ export function detectGpuHardware({ platform = process.platform, arch = process.
       backend: "mps",
       gpuName: "Apple Silicon (MPS)",
       vramMb: Math.round(os.totalmem() / (1024 * 1024)),
+      cudaVersion: null,
     };
   }
-  return { supported: false, backend: "cpu", gpuName: null, vramMb: 0 };
+  return { supported: false, backend: "cpu", gpuName: null, vramMb: 0, cudaVersion: null };
 }
 
 function runSubprocess(cmd, args, { timeoutMs = 120_000, stdinBuffer = null, cwd = undefined, env = undefined, onStderrLine = null } = {}) {
@@ -871,15 +962,30 @@ export function createXenoVoiceService({
     return clipsById.get(clipId) ?? null;
   }
 
-  async function ensureUvBinary() {
+  function findExistingUvBinary() {
     const uvExe = platform === "win32" ? "uv.exe" : "uv";
     const candidates = [
       path.join(visionDir, uvExe),
-      path.join(runtimeDir, uvExe),
+      runtimeDir ? path.join(runtimeDir, uvExe) : null,
     ];
     for (const c of candidates) {
       if (c && existsSync(c)) return c;
     }
+    try {
+      const locator = platform === "win32" ? "where" : "which";
+      const res = spawnSync(locator, [uvExe], { encoding: "utf8", timeout: 3000, windowsHide: true });
+      if (res.status === 0 && res.stdout?.trim()) {
+        const found = res.stdout.trim().split(/\r?\n/)[0].trim();
+        if (found && existsSync(found)) return found;
+      }
+    } catch {}
+    return null;
+  }
+
+  async function ensureUvBinary() {
+    const existing = findExistingUvBinary();
+    if (existing) return existing;
+    const uvExe = platform === "win32" ? "uv.exe" : "uv";
     const archiveName = UV_ARCHIVES[`${platform}-${arch}`];
     if (!archiveName) {
       throw new Error(`Automatic uv download unsupported on ${platform}-${arch}`);
@@ -904,6 +1010,45 @@ export function createXenoVoiceService({
       throw new Error(`uv binary not found after extraction at ${target}`);
     }
     return target;
+  }
+
+  async function ensureSpacyModels(uvBin, pyBin, spacyModels, venvEnv, metaLabel) {
+    if (!Array.isArray(spacyModels) || !spacyModels.length) return;
+    for (const modelName of spacyModels) {
+      const hasModel = spawnSync(pyBin, ["-c", `import ${modelName}`], {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: 15_000,
+        env: venvEnv,
+      }).status === 0;
+      if (hasModel) continue;
+
+      installState.progress = 64;
+      installState.stage = `Installing ${metaLabel} language model (${modelName})…`;
+
+      // Resolve installed spaCy major.minor so we install the exact matching wheel directly via uv
+      const verRes = spawnSync(pyBin, [
+        "-c",
+        "import spacy; p = spacy.__version__.split('.'); print(f'{p[0]}.{p[1]}.0')",
+      ], { encoding: "utf8", windowsHide: true, timeout: 15_000, env: venvEnv });
+      const mmVer = (verRes.status === 0 && verRes.stdout?.trim().match(/^\d+\.\d+\.\d+$/))
+        ? verRes.stdout.trim()
+        : "3.8.0";
+      const wheelUrl = `https://github.com/explosion/spacy-models/releases/download/${modelName}-${mmVer}/${modelName}-${mmVer}-py3-none-any.whl`;
+
+      try {
+        await runSubprocess(uvBin, ["pip", "install", "--python", pyBin, wheelUrl], {
+          timeoutMs: 240_000,
+          env: venvEnv,
+        });
+      } catch {
+        // Fallback: let spaCy CLI resolve and install the best compatible model inside the activated venv
+        await runSubprocess(pyBin, ["-m", "spacy", "download", modelName], {
+          timeoutMs: 240_000,
+          env: venvEnv,
+        });
+      }
+    }
   }
 
   async function installLocalWorkerModel(modelId) {
@@ -939,61 +1084,109 @@ export function createXenoVoiceService({
         const uvCacheDir = existsSync(path.join(visionDir, "uv-cache"))
           ? path.join(visionDir, "uv-cache")
           : path.join(runtimeDir, "uv-cache");
-        const uvEnv = {
-          ...process.env,
-          UV_CACHE_DIR: uvCacheDir,
-          UV_LINK_MODE: "copy",
-        };
+        const venvEnv = buildVenvEnv({ venvDir, pyBin, uvBin, uvCacheDir, platform });
 
-        const venvExists = existsSync(pyBin);
-        if (!venvExists) {
+        // 1. Create or self-heal isolated Python 3.12 venv (seeded with pip/setuptools/wheel)
+        let venvHealthy = existsSync(pyBin) && spawnSync(pyBin, ["-c", "import sys"], {
+          windowsHide: true,
+          stdio: "ignore",
+          timeout: 15_000,
+          env: venvEnv,
+        }).status === 0;
+
+        if (!venvHealthy) {
+          if (existsSync(venvDir)) {
+            installState.stage = `Repairing broken Python environment (${spec.venvName})…`;
+            await rm(venvDir, { recursive: true, force: true }).catch(() => {});
+          }
           installState.progress = 12;
           installState.stage = `Creating isolated Python 3.12 environment (${spec.venvName})…`;
-          await runSubprocess(uvBin, ["venv", "--python", "3.12", venvDir], {
+          await runSubprocess(uvBin, ["venv", "--seed", "--python", "3.12", venvDir], {
             timeoutMs: 180_000,
-            env: uvEnv,
+            env: venvEnv,
           });
-        }
-
-        // Only install PyTorch/packages if venv is fresh or this model's core import isn't present yet
-        const needDeps = !venvExists || spawnSync(pyBin, ["-c",
-          modelId === "chatterbox" ? "import chatterbox"
-            : modelId === "kokoro" ? "import kokoro"
-              : "import qwen_tts",
-        ], { windowsHide: true, stdio: "ignore", timeout: 15_000 }).status !== 0;
-
-        if (needDeps) {
-          if (hw.backend === "cuda") {
-            installState.progress = 26;
-            installState.stage = `Installing PyTorch CUDA for ${hw.gpuName}…`;
-            await runSubprocess(uvBin, [
-              "pip", "install", "--python", pyBin,
-              ...spec.torchPkgs,
-              "--index-url", spec.cudaIndex,
-            ], { timeoutMs: 420_000, env: uvEnv });
-
-            installState.progress = 54;
-            installState.stage = `Installing ${meta.label} runtime packages…`;
-            await runSubprocess(uvBin, [
-              "pip", "install", "--python", pyBin,
-              "--extra-index-url", spec.cudaIndex,
-              "--index-strategy", "unsafe-best-match",
-              ...spec.extraPkgs,
-            ], { timeoutMs: 360_000, env: uvEnv });
-          } else {
-            installState.progress = 32;
-            installState.stage = `Installing PyTorch & ${meta.label} packages…`;
-            await runSubprocess(uvBin, [
-              "pip", "install", "--python", pyBin,
-              ...spec.torchPkgs, ...spec.extraPkgs,
-            ], { timeoutMs: 420_000, env: uvEnv });
+          venvHealthy = true;
+        } else {
+          // Self-heal pre-existing unseeded venvs (e.g. from earlier install attempts) that lack pip
+          const hasPip = spawnSync(pyBin, ["-m", "pip", "--version"], {
+            windowsHide: true,
+            stdio: "ignore",
+            timeout: 15_000,
+            env: venvEnv,
+          }).status === 0;
+          if (!hasPip) {
+            installState.progress = 14;
+            installState.stage = `Bootstrapping pip inside ${spec.venvName}…`;
+            await runSubprocess(uvBin, ["pip", "install", "--python", pyBin, "pip", "setuptools", "wheel"], {
+              timeoutMs: 120_000,
+              env: venvEnv,
+            });
           }
         }
 
+        // 2. Verify all required imports + CUDA torch availability; install with automatic index fallback
+        const checkCmd = hw.backend === "cuda" && spec.requiresCudaTorch
+          ? `${spec.verifyImport}; assert torch.cuda.is_available()`
+          : spec.verifyImport;
+        const depsReady = spawnSync(pyBin, ["-c", checkCmd], {
+          windowsHide: true,
+          stdio: "ignore",
+          timeout: 20_000,
+          env: venvEnv,
+        }).status === 0;
+
+        if (!depsReady) {
+          const wheelIndexes = resolveTorchWheelIndexes(modelId, hw);
+          let lastInstallErr = null;
+          let installedOk = false;
+          for (const idxUrl of wheelIndexes) {
+            try {
+              const cudaTag = idxUrl ? idxUrl.split("/").pop() : "CPU/PyPI";
+              if (idxUrl) {
+                installState.progress = 26;
+                installState.stage = `Installing PyTorch (${cudaTag}) for ${hw.gpuName || "GPU"}…`;
+                await runSubprocess(uvBin, [
+                  "pip", "install", "--python", pyBin,
+                  ...spec.torchPkgs,
+                  "--index-url", idxUrl,
+                ], { timeoutMs: 420_000, env: venvEnv });
+
+                installState.progress = 52;
+                installState.stage = `Installing ${meta.label} runtime packages…`;
+                await runSubprocess(uvBin, [
+                  "pip", "install", "--python", pyBin,
+                  "--extra-index-url", idxUrl,
+                  "--index-strategy", "unsafe-best-match",
+                  ...spec.extraPkgs,
+                ], { timeoutMs: 360_000, env: venvEnv });
+              } else {
+                installState.progress = 32;
+                installState.stage = `Installing PyTorch (${cudaTag}) & ${meta.label} packages…`;
+                await runSubprocess(uvBin, [
+                  "pip", "install", "--python", pyBin,
+                  ...spec.torchPkgs, ...spec.extraPkgs,
+                ], { timeoutMs: 420_000, env: venvEnv });
+              }
+              installedOk = true;
+              break;
+            } catch (err) {
+              lastInstallErr = err;
+            }
+          }
+          if (!installedOk && lastInstallErr) {
+            throw lastInstallErr;
+          }
+        }
+
+        // 3. Pre-install any required spaCy / auxiliary language models (e.g. en_core_web_sm for Kokoro)
+        await ensureSpacyModels(uvBin, pyBin, spec.spacyModels, venvEnv, meta.label);
+
+        // 4. Download model weights & verify end-to-end warmup inside activated venvEnv
         installState.progress = 72;
         installState.stage = `Downloading ${meta.label} weights (${meta.downloadSize}) & warming up…`;
         await runSubprocess(pyBin, [workerScriptPath, "--engine", modelId, "--preload-only"], {
           timeoutMs: 600_000,
+          env: venvEnv,
           onStderrLine: line => {
             if (/downloading|fetching/i.test(line)) {
               installState.stage = `Downloading ${meta.label}… ${line.slice(0, 60)}`;
@@ -1006,6 +1199,7 @@ export function createXenoVoiceService({
           hfModelId: spec.hfModelId,
           gpuName: hw.gpuName,
           backend: hw.backend,
+          cudaVersion: hw.cudaVersion ?? null,
           installedAt: new Date().toISOString(),
         }, null, 2) + "\n", "utf8");
 
@@ -1086,11 +1280,13 @@ export function createXenoVoiceService({
     localWorker.engineId = modelId;
     localWorker.starting = true;
     localWorker.startPromise = new Promise((resolve, reject) => {
+      const venvDir = path.join(runtimeDir, spec.venvName);
       const pyBin = getVenvPythonPath(spec.venvName);
+      const uvBin = findExistingUvBinary();
       const proc = spawn(pyBin, [workerScriptPath, "--engine", modelId], {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+        env: buildVenvEnv({ venvDir, pyBin, uvBin, platform }),
       });
       localWorker.proc = proc;
       let settled = false;

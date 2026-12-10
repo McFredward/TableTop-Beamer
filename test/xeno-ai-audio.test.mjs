@@ -10,9 +10,11 @@ import {
   normalizeXenoVoiceModel,
 } from "../src/app/lib/domain/xeno-ai.js";
 import {
+  buildVenvEnv,
   buildXenoSpokenNarration,
   createXenoVoiceService,
   resolvePiperArchiveSpec,
+  resolveTorchWheelIndexes,
   wrapPcm16MonoToWav,
 } from "../src/server/xeno-ai-voice.mjs";
 import { createXenoAiEngine } from "../src/server/xeno-ai-engine.mjs";
@@ -135,6 +137,36 @@ test("wrapPcm16MonoToWav produces valid RIFF/WAVE header and resolvePiperArchive
   assert.equal(resolvePiperArchiveSpec("win32", "x64").archiveName, "piper_windows_amd64.zip");
   assert.equal(resolvePiperArchiveSpec("linux", "x64").archiveName, "piper_linux_x86_64.tar.gz");
   assert.equal(resolvePiperArchiveSpec("linux", "arm64").archiveName, "piper_linux_aarch64.tar.gz");
+
+  // Smart environment-aware PyTorch wheel index resolution & venv env activation
+  assert.deepEqual(resolveTorchWheelIndexes("qwen3-0.6b", { backend: "cuda", cudaVersion: 12.8 }), [
+    "https://download.pytorch.org/whl/cu128",
+    "https://download.pytorch.org/whl/cu126",
+    "https://download.pytorch.org/whl/cu124",
+  ]);
+  assert.deepEqual(resolveTorchWheelIndexes("qwen3-0.6b", { backend: "cuda", cudaVersion: 12.4 }), [
+    "https://download.pytorch.org/whl/cu124",
+    "https://download.pytorch.org/whl/cu121",
+  ]);
+  assert.equal(resolveTorchWheelIndexes("chatterbox", { backend: "cuda", cudaVersion: 12.8 })[0],
+    "https://download.pytorch.org/whl/cu124");
+  assert.equal(resolveTorchWheelIndexes("kokoro", { backend: "cuda", cudaVersion: 12.8 }).at(-1), null);
+  assert.deepEqual(resolveTorchWheelIndexes("kokoro", { backend: "cpu" }), [null]);
+
+  const winEnv = buildVenvEnv({
+    venvDir: "D:\\proj\\venv-kokoro",
+    pyBin: "D:\\proj\\venv-kokoro\\Scripts\\python.exe",
+    uvBin: "D:\\proj\\.vision\\uv.exe",
+    uvCacheDir: "D:\\proj\\uv-cache",
+    baseEnv: { Path: "C:\\Windows\\System32" },
+    platform: "win32",
+  });
+  assert.equal(winEnv.VIRTUAL_ENV, "D:\\proj\\venv-kokoro");
+  assert.equal(winEnv.UV_PYTHON, "D:\\proj\\venv-kokoro\\Scripts\\python.exe");
+  assert.equal(winEnv.UV_PYTHON_DOWNLOADS, "automatic");
+  assert.equal(winEnv.HF_HUB_DISABLE_SYMLINKS_WARNING, "1");
+  assert.ok(winEnv.Path.startsWith("D:\\proj\\venv-kokoro\\Scripts;D:\\proj\\.vision;"));
+  assert.equal(winEnv.PATH, winEnv.Path);
 });
 
 test("createXenoVoiceService synthesizes via OpenAI Onyx, Gemini Charon, caches deduplicated clips, and falls back offline", async () => {
@@ -525,6 +557,27 @@ test("Multi-model voice service tracks per-model installation, switches warm eng
   );
   assert.equal(sfxTest.statusCode, 200);
   assert.equal(sfxTest.payload.ok, true);
+
+  // Dashboard AI Play option is hidden by default and toggled cleanly via /api/xeno-ai/ui-visibility
+  assert.equal(engine.getPublicSnapshot("nemesis-board-a").showInDashboard, false);
+  const visOn = {};
+  await routeHandler(
+    { method: "POST", headers: {}, _body: { boardId: "nemesis-board-a", showInDashboard: true } },
+    visOn,
+    "/api/xeno-ai/ui-visibility",
+    new URLSearchParams(),
+  );
+  assert.equal(visOn.statusCode, 200);
+  assert.equal(visOn.payload.showInDashboard, true);
+  const visOff = {};
+  await routeHandler(
+    { method: "POST", headers: {}, _body: { boardId: "nemesis-board-a", showInDashboard: false } },
+    visOff,
+    "/api/xeno-ai/ui-visibility",
+    new URLSearchParams(),
+  );
+  assert.equal(visOff.statusCode, 200);
+  assert.equal(visOff.payload.showInDashboard, false);
 
   // 3. Multi-engine warm GPU worker switching (qwen3-0.6b -> chatterbox)
   if (fs.existsSync(realPy)) {

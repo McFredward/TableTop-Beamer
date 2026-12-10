@@ -84,7 +84,9 @@ export function createXenoAiEngine({
   random = Math.random,
 } = {}) {
   // Always start disabled by default on server launch; users explicitly enable (and pick/start a session).
+  // The Dashboard AI Play option is also hidden by default until opted in via Settings -> AI.
   const enabledByBoard = Object.create(null);
+  let showInDashboard = false;
   let transientHudLayoutByBoard = Object.create(null);
   let match = null;
   let savedSessions = [];
@@ -145,6 +147,7 @@ export function createXenoAiEngine({
         upsertSavedSession(recovered);
       }
       if (saved.lastBoardObservation) lastBoardObservation = saved.lastBoardObservation;
+      if (typeof saved.showInDashboard === "boolean") showInDashboard = saved.showInDashboard;
     }
   } catch (err) {
     if (err.code !== "ENOENT") console.warn("[xeno-ai-engine] Could not restore state:", err.message);
@@ -156,6 +159,7 @@ export function createXenoAiEngine({
     const payload = JSON.stringify({
       schema: "tt-beamer.xeno-ai-runtime.v2",
       savedAt: now(),
+      showInDashboard,
       match,
       savedSessions,
       lastBoardObservation,
@@ -293,13 +297,14 @@ export function createXenoAiEngine({
   function getPublicSnapshot(boardId = getActiveBoardId?.()) {
     const cfg = boardConfigFor(boardId);
     if (!cfg) {
-      return { supported: false, enabled: false, config: null, match: null, savedSessions: [] };
+      return { supported: false, enabled: false, showInDashboard, config: null, match: null, savedSessions: [] };
     }
     const activeMatch = cfg.enabled ? ensureMatchFor(boardId) : (match?.boardId === boardId ? match : null);
     const canUndoLastTurn = Boolean(activeMatch && lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === activeMatch.matchId);
     return {
       supported: true,
       enabled: cfg.enabled,
+      showInDashboard,
       busy,
       config: cfg,
       voiceStatus: voiceService?.getStatus?.(getSpeechLanguage?.() || "de", cfg?.audio?.voiceProfile, cfg?.audio?.voiceModel) ?? null,
@@ -628,6 +633,7 @@ export function createXenoAiEngine({
     }
 
     const cfg = boardConfigFor(target);
+    showInDashboard = true;
     enabledByBoard[target] = true;
     if (cfg?.audio?.voiceEnabled === true && cfg?.audio?.voiceModel) {
       voiceService?.warmupModel?.(cfg.audio.voiceModel);
@@ -659,6 +665,24 @@ export function createXenoAiEngine({
     await persist();
     broadcast("xeno-ai-toggle");
     return getPublicSnapshot(target);
+  }
+
+  async function setShowInDashboard(visible, boardId = getActiveBoardId?.()) {
+    const next = Boolean(visible);
+    showInDashboard = next;
+    if (!next) {
+      if (match) upsertSavedSession(match);
+      for (const b of Object.keys(enabledByBoard)) {
+        if (enabledByBoard[b]) {
+          if (isBoardOverlayActive(b)) lastOverlayEndedAt = now();
+          enabledByBoard[b] = false;
+        }
+      }
+      voiceService?.shutdown?.();
+    }
+    await persist();
+    broadcast("xeno-ai-visibility");
+    return getPublicSnapshot(boardId);
   }
 
   async function startNewMatch(boardId = getActiveBoardId?.()) {
@@ -1308,6 +1332,7 @@ export function createXenoAiEngine({
     getDebugSnapshot,
     getThoughtLogs,
     setEnabled,
+    setShowInDashboard,
     startNewMatch,
     triggerTurn,
     resolveCardScan,

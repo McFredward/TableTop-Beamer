@@ -52,7 +52,7 @@ function boardSettings(id, value, save) {
   checked.type = "checkbox";
   checked.checked = settings.enabled;
   checked.addEventListener("change", () => patch({ enabled: checked.checked }));
-  field("Enable ship ambience on this board", checked);
+  field("Enable ambience on this board", checked);
   const volume = document.createElement("input");
   Object.assign(volume, { type: "range", min: 0, max: 100, step: 1, value: Math.round(settings.volume * 100) });
   const volumeValue = document.createElement("span");
@@ -166,7 +166,7 @@ if (button) {
         enabled = next;
       }
     } catch {
-      status.textContent = "Could not change ship ambience.";
+      status.textContent = "Could not change ambience.";
     } finally {
       changing = false;
       render();

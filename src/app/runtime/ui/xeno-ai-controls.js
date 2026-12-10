@@ -407,6 +407,7 @@ if (!isFinalOutput) {
 
   function syncAudioPanelSwitches() {
     const supported = Boolean(latestSnapshot?.supported);
+    const visible = supported && (latestSnapshot?.showInDashboard === true || latestSnapshot?.enabled === true);
     const audioCfg = latestSnapshot?.config?.audio ?? {};
     const sfxOn = audioCfg.soundEffects !== undefined
       ? audioCfg.soundEffects !== false
@@ -416,7 +417,7 @@ if (!isFinalOutput) {
     const voiceProfile = audioCfg.voiceProfile || DEFAULT_XENO_VOICE_PROFILE;
 
     if (xenoSfxSwitch) {
-      xenoSfxSwitch.hidden = !supported;
+      xenoSfxSwitch.hidden = !visible;
       xenoSfxSwitch.disabled = busyAction;
       xenoSfxSwitch.setAttribute("aria-checked", String(sfxOn));
       xenoSfxSwitch.classList.toggle("rd-btn-primary", sfxOn);
@@ -424,7 +425,7 @@ if (!isFinalOutput) {
       if (xenoSfxIndicator) xenoSfxIndicator.textContent = sfxOn ? "On" : "Off";
     }
     if (xenoVoiceSwitch) {
-      xenoVoiceSwitch.hidden = !supported;
+      xenoVoiceSwitch.hidden = !visible;
       xenoVoiceSwitch.disabled = busyAction || !modelReady;
       xenoVoiceSwitch.classList.toggle("is-disabled-no-model", !modelReady);
       xenoVoiceSwitch.title = modelReady
@@ -436,7 +437,7 @@ if (!isFinalOutput) {
       if (xenoVoiceIndicator) xenoVoiceIndicator.textContent = !modelReady ? "No model" : (voiceOn ? "On" : "Off");
     }
     if (xenoVoiceProfileRow) {
-      xenoVoiceProfileRow.hidden = !supported || !voiceOn;
+      xenoVoiceProfileRow.hidden = !visible || !voiceOn;
     }
     if (xenoVoiceProfileSelect) {
       xenoVoiceProfileSelect.disabled = busyAction || !modelReady;
@@ -518,8 +519,9 @@ if (!isFinalOutput) {
     if (!dashSection || !toggleBtn) return;
     const snap = latestSnapshot;
     const supported = Boolean(snap?.supported);
-    dashSection.hidden = !supported;
-    if (!supported) {
+    const visibleInDash = supported && (snap?.showInDashboard === true || snap?.enabled === true);
+    dashSection.hidden = !visibleInDash;
+    if (!visibleInDash) {
       stopPositioningOverlay();
       return;
     }
@@ -1713,9 +1715,95 @@ if (!isFinalOutput) {
     host.append(card);
   }
 
+  function positionHoverTooltip(wrapEl, tipEl) {
+    if (!wrapEl || !tipEl || !wrapEl.isConnected) return;
+    const fieldRect = wrapEl.getBoundingClientRect();
+    const topbar = aiSettingsPage?.querySelector(".ai-page-topbar");
+    const topSafe = Math.max(12, Math.round((topbar?.getBoundingClientRect().bottom || 0) + 10));
+    const bottomSafe = window.innerHeight - 12;
+    const availH = Math.max(180, bottomSafe - topSafe);
+    tipEl.style.maxHeight = `${availH}px`;
+
+    const tipW = tipEl.offsetWidth || (tipEl.classList.contains("xeno-voice-models-tooltip") ? 500 : 372);
+    const tipH = Math.min(tipEl.scrollHeight || tipEl.offsetHeight || 260, availH);
+    const narrow = window.innerWidth <= 920 || fieldRect.left - tipW - 24 < 12;
+
+    if (!narrow) {
+      const left = Math.max(12, Math.round(fieldRect.left - tipW - 14));
+      const idealTop = Math.round(fieldRect.top + fieldRect.height / 2 - tipH / 2);
+      const top = Math.max(topSafe, Math.min(bottomSafe - tipH, idealTop));
+      const arrowY = Math.max(22, Math.min(tipH - 22, Math.round(fieldRect.top + fieldRect.height / 2 - top)));
+      tipEl.dataset.tipSide = "left";
+      tipEl.style.left = `${left}px`;
+      tipEl.style.top = `${top}px`;
+      tipEl.style.setProperty("--tip-arrow-y", `${arrowY}px`);
+    } else {
+      const spaceBelow = bottomSafe - (fieldRect.bottom + 8);
+      const spaceAbove = (fieldRect.top - 8) - topSafe;
+      const placeAbove = spaceBelow < Math.min(tipH, 240) && spaceAbove > spaceBelow;
+      const left = Math.max(12, Math.min(window.innerWidth - tipW - 12, Math.round(fieldRect.left)));
+      let top;
+      if (placeAbove) {
+        tipEl.dataset.tipSide = "above";
+        tipEl.style.maxHeight = `${Math.max(160, Math.round(spaceAbove))}px`;
+        const clampedH = Math.min(tipH, Math.max(160, Math.round(spaceAbove)));
+        top = Math.max(topSafe, Math.round(fieldRect.top - 8 - clampedH));
+      } else {
+        tipEl.dataset.tipSide = "below";
+        tipEl.style.maxHeight = `${Math.max(160, Math.round(spaceBelow))}px`;
+        top = Math.min(bottomSafe - 160, Math.round(fieldRect.bottom + 8));
+      }
+      tipEl.style.left = `${left}px`;
+      tipEl.style.top = `${top}px`;
+    }
+  }
+
+  function repositionAllVisibleHoverTooltips() {
+    if (!aiPageOpen || !settingsHost) return;
+    for (const wrap of settingsHost.querySelectorAll(".xeno-field-with-tip")) {
+      const tip = wrap.querySelector(":scope > .xeno-hover-tooltip");
+      if (tip) positionHoverTooltip(wrap, tip);
+    }
+  }
+
   function renderSettingsPanel() {
     if (!settingsHost) return;
     settingsHost.replaceChildren();
+
+    // Top toggle bar: AI Play option is hidden on the Dashboard by default; users opt in here.
+    const visBar = document.createElement("section");
+    visBar.className = "ai-page-panel xeno-visibility-bar";
+    const visLabel = document.createElement("label");
+    visLabel.className = "inline-checkbox xeno-visibility-toggle";
+    const visCheck = document.createElement("input");
+    visCheck.type = "checkbox";
+    visCheck.dataset.xenoShowDashboardToggle = "1";
+    visCheck.checked = Boolean(latestSnapshot?.showInDashboard === true || latestSnapshot?.enabled === true);
+    visCheck.addEventListener("change", async () => {
+      const next = visCheck.checked;
+      visCheck.disabled = true;
+      try {
+        const snap = await apiJson("/api/xeno-ai/ui-visibility", {
+          boardId: getSelectedBoardId(),
+          showInDashboard: next,
+        });
+        xenoHud.applySnapshot(snap);
+      } catch {
+        visCheck.checked = !next;
+      } finally {
+        visCheck.disabled = false;
+      }
+    });
+    const visText = document.createElement("span");
+    visText.className = "xeno-audio-check-text";
+    const visStrong = document.createElement("strong");
+    visStrong.textContent = "Show AI Xeno Player option on Dashboard";
+    const visSmall = document.createElement("small");
+    visSmall.textContent = "Hidden by default to keep the Dashboard clean. Turn this on to show the AI Xeno Player controls and Xeno audio options on Nemesis & Nemesis: Lockdown boards.";
+    visText.append(visStrong, visSmall);
+    visLabel.append(visCheck, visText);
+    visBar.append(visLabel);
+    settingsHost.append(visBar);
 
     const provBox = document.createElement("section");
     provBox.className = "ai-page-panel xeno-wizard";
@@ -1783,6 +1871,13 @@ if (!isFinalOutput) {
         ["player-priority", "Fast Priority Rule (No scanning)"],
         ["virtual-deck", "Virtual Deck Fallback"],
       ], cfg.cardChoiceMode, v => patchConfig({ cardChoiceMode: v }));
+
+      const bindHoverTooltipPosition = (wrapEl, tipEl) => {
+        const update = () => positionHoverTooltip(wrapEl, tipEl);
+        wrapEl.addEventListener("mouseenter", update);
+        wrapEl.addEventListener("focusin", update);
+        requestAnimationFrame(update);
+      };
 
       // AI Playstyle selector with rich mouseover / focus explanation popover
       const playstyleWrap = document.createElement("div");
@@ -1856,6 +1951,7 @@ if (!isFinalOutput) {
       playstyleLbl.append(playstyleCaptionRow, playstyleSel);
       playstyleWrap.append(playstyleLbl, tooltip);
       rulesBox.append(playstyleWrap);
+      bindHoverTooltipPosition(playstyleWrap, tooltip);
 
       const makeCheck = (caption, checked, onChange) => {
         const lbl = document.createElement("label");
@@ -2055,6 +2151,7 @@ if (!isFinalOutput) {
       modelLbl.append(modelCaptionRow, modelSel, modelHintEl);
       modelWrap.append(modelLbl, modelTooltip);
       audioBox.append(modelWrap);
+      bindHoverTooltipPosition(modelWrap, modelTooltip);
 
       const voiceNarrationCheck = makeAudioCheck(
         "Xeno voice narration",
@@ -2515,6 +2612,9 @@ if (!isFinalOutput) {
   aiPageBackBtn?.addEventListener("click", () => {
     closeAiPage();
   });
+
+  aiSettingsPage?.querySelector(".ai-page-body")?.addEventListener("scroll", repositionAllVisibleHoverTooltips, { passive: true });
+  window.addEventListener("resize", repositionAllVisibleHoverTooltips, { passive: true });
 
   setupDialogCloseBtn?.addEventListener("click", () => {
     pendingActivation = false;
@@ -3023,6 +3123,7 @@ if (!isFinalOutput) {
   xenoHud.subscribe(snap => {
     const prevCfgKey = JSON.stringify(latestSnapshot?.config ?? null);
     const prevVoiceKey = JSON.stringify(latestSnapshot?.voiceStatus ?? null);
+    const prevVis = Boolean(latestSnapshot?.showInDashboard);
     latestSnapshot = snap;
 
     // Only recreate the Trigger Pad detector when sensitivity/timing config actually changes —
@@ -3079,6 +3180,7 @@ if (!isFinalOutput) {
     if (
       JSON.stringify(snap?.config ?? null) !== prevCfgKey
       || JSON.stringify(snap?.voiceStatus ?? null) !== prevVoiceKey
+      || Boolean(snap?.showInDashboard) !== prevVis
     ) {
       if (!voiceInstallDialog?.open) renderSettingsPanel();
     }

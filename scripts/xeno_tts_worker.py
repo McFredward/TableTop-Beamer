@@ -22,6 +22,8 @@ import warnings
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 warnings.filterwarnings("ignore", message=".*sox.*", category=UserWarning)
+warnings.filterwarnings("ignore", message=".*weight_norm.*", category=FutureWarning)
+warnings.filterwarnings("ignore", message=".*weight_norm.*", category=UserWarning)
 
 QWEN_MODELS = {
     "qwen3-1.7b": os.environ.get("TT_BEAMER_QWEN_TTS_17B_MODEL", "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"),
@@ -260,21 +262,31 @@ def load_kokoro():
     from kokoro import KPipeline
 
     device, _dtype, gpu_name = resolve_device_and_dtype()
+    dev_short = "cuda" if str(device).startswith("cuda") else ("mps" if device == "mps" else "cpu")
     send_json({
         "event": "status",
         "stage": f"Loading Kokoro-82M onto {gpu_name}…",
-        "device": device,
+        "device": dev_short,
         "gpuName": gpu_name,
     })
     t0 = time.perf_counter()
-    pipelines = {
-        "a": KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M"),
-        "b": KPipeline(lang_code="b", repo_id="hexgrad/Kokoro-82M"),
-    }
+    try:
+        pipe_a = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M", device=dev_short)
+    except TypeError:
+        pipe_a = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M")
+    try:
+        pipe_b = KPipeline(lang_code="b", repo_id="hexgrad/Kokoro-82M", model=pipe_a.model)
+    except TypeError:
+        pipe_b = KPipeline(lang_code="b", repo_id="hexgrad/Kokoro-82M")
+    pipelines = {"a": pipe_a, "b": pipe_b}
+
     # Tiny warmup
     try:
-        for _, _, _audio in pipelines["a"]("Ready.", voice="am_onyx", speed=0.92):
-            break
+        with torch.inference_mode():
+            for _, _, _audio in pipelines["a"]("Ready.", voice="am_onyx", speed=0.92):
+                break
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
     except Exception as err:
         print(f"[xeno_tts_worker] kokoro warmup warning: {err}", file=sys.stderr)
     load_ms = int((time.perf_counter() - t0) * 1000)
@@ -287,12 +299,16 @@ def load_kokoro():
         with torch.inference_mode():
             for _gs, _ps, audio in pipe(text, voice=voice_name, speed=speed):
                 if audio is not None:
+                    if hasattr(audio, "detach"):
+                        audio = audio.detach().cpu().float().numpy()
                     chunks.append(np.asarray(audio, dtype=np.float32).reshape(-1))
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
         if not chunks:
             raise RuntimeError("Kokoro produced empty audio")
         return np.concatenate(chunks), 24000
 
-    return synth, "hexgrad/Kokoro-82M", device, gpu_name, "native", load_ms
+    return synth, "hexgrad/Kokoro-82M", dev_short, gpu_name, "native", load_ms
 
 
 def main():

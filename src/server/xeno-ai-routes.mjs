@@ -146,6 +146,17 @@ export function createXenoAiRouteHandler({
         return true;
       }
 
+      // POST /api/xeno-ai/ui-visibility (toggles whether the optional AI Xeno Player panel is shown on the Dashboard)
+      if (routePath === "/api/xeno-ai/ui-visibility" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
+        const boardId = body?.boardId || getActiveBoardId();
+        const snapshot = await engine.setShowInDashboard?.(Boolean(body?.showInDashboard), boardId)
+          ?? engine.getPublicSnapshot(boardId);
+        sendJson(res, 200, snapshot);
+        return true;
+      }
+
       // POST /api/xeno-ai/config (updates rules, highlights, triggerZone, or hudLayout in board config)
       if (routePath === "/api/xeno-ai/config" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
