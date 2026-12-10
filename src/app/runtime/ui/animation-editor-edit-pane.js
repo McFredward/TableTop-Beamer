@@ -63,13 +63,6 @@
     return cameraModelsRequest;
   }
 
-  function cameraEventTitleFor(scope, def) {
-    const hasSirens = scope === "inside" && def.assetType === "coded" && def.assetRef === "warning-beacons";
-    const hasGroupedLights = scope === "inside" && def.assetType === "coded" && ["intruder-alert", "hull-flicker"].includes(def.assetRef);
-    const hasOutage = scope === "inside" && def.assetType === "coded" && def.assetRef === "power-outage";
-    return hasSirens ? "Sirens and event" : hasGroupedLights || hasOutage ? "Lighting and event" : "Camera event";
-  }
-
   function summarizeCameraEvent(rule) {
     if (!rule || !Array.isArray(rule.conditions) || !rule.conditions.length) return "";
     const parts = [];
@@ -303,20 +296,10 @@
     pane.append(buildSourceCard(sel.scope, def, boardId));
     const colorCard = buildColorCard(sel.scope, def, boardId);
     if (colorCard) pane.append(colorCard);
+    const effectSettingsCard = buildEffectSettingsCard(sel.scope, def, boardId);
+    if (effectSettingsCard) pane.append(effectSettingsCard);
     pane.append(buildDefaultsCard(sel.scope, def, boardId));
-    const cameraBridge = {
-      triggerCard: null,
-      eventCard: null,
-      sync() {
-        const latest = findDefinition(sel.scope, def.id, boardId) ?? def;
-        this.triggerCard?._syncCameraState?.(latest);
-        this.eventCard?._syncCameraState?.(latest);
-      },
-    };
-    cameraBridge.triggerCard = buildCameraTriggerCard(sel.scope, def, boardId, cameraBridge);
-    cameraBridge.eventCard = buildCameraEventCard(sel.scope, def, boardId, cameraBridge);
-    pane.append(cameraBridge.triggerCard, cameraBridge.eventCard);
-    cameraBridge.sync();
+    pane.append(buildCameraAutomationCard(sel.scope, def, boardId));
     // Phase 50 (2026-05-22): collapsible Transform card per animation
     // (rotation / stretch / scale / offset). Mirrors the live-editor's
     // transform sliders, but persists to the definition directly so
@@ -373,400 +356,115 @@
       key: "escalationSoundVolume", label: "Escalation volume", min: 0, max: 1, step: .01,
       format: value => `${Math.round(value * 100)}%`,
     }));
+    if (def.assetRef === "special-scanning") {
+      const row = document.createElement("label");
+      row.className = "anim-editor-field-label";
+      const cap = document.createElement("span");
+      cap.textContent = "Sound at exact round";
+      const trackSound = document.createElement("input");
+      Object.assign(trackSound, { type: "number", min: 0, max: 15, step: 1, placeholder: "When the animation starts", value: def.trackSoundValue ?? "" });
+      trackSound.addEventListener("change", () => {
+        if (!trackSound.reportValidity()) return;
+        patchAnimation(sel.scope, boardId, def.id, {
+          trackSoundValue: trackSound.value === "" ? null : trackSound.valueAsNumber,
+        });
+      });
+      row.append(cap, trackSound);
+      soundCard.append(row);
+    }
     soundCard.append(escalation);
     pane.append(soundCard);
   }
 
-  function buildCameraTriggerCard(scope, def, boardId, bridge = null) {
-    const card = document.createElement("details");
-    card.className = "anim-editor-card anim-editor-card-collapsible";
-    const summary = document.createElement("summary");
-    summary.className = "anim-editor-card-summary";
-    const summaryTitle = document.createElement("span");
-    summaryTitle.textContent = "Camera trigger";
-    const summaryPill = document.createElement("span");
-    summaryPill.className = "anim-editor-card-pill is-off";
-    summary.append(summaryTitle, summaryPill);
-    card.append(summary);
-
-    const notice = document.createElement("div");
-    notice.className = "anim-editor-trigger-notice";
-    notice.hidden = true;
-    card.append(notice);
-
-    const binding = def.cameraTrigger;
-
-    function field(label, control, { inlineCheckbox = false } = {}) {
-      const row = document.createElement("label");
-      row.className = inlineCheckbox ? "anim-editor-field-label anim-editor-field-label-checkbox" : "anim-editor-field-label";
-      const caption = document.createElement("span");
-      caption.textContent = label;
-      if (inlineCheckbox) row.append(control, caption);
-      else row.append(caption, control);
-      card.append(row);
-      return control;
-    }
-
-    function numberField(label, value, attributes) {
-      const input = document.createElement("input");
-      input.type = "number";
-      input.value = value ?? "";
-      for (const [name, val] of Object.entries(attributes)) input.setAttribute(name, val);
-      return field(label, input);
-    }
-
-    const OBJECT_MOVE_TRIGGER = "__projection-object-move__";
-    const isObjectMove = binding?.kind === "projection-object-move";
-    const model = field("Camera source / model", document.createElement("select"));
-    const kind = field("Detected class", document.createElement("select"));
-    const clearKind = field("Clear on opposite class (optional)", document.createElement("select"));
-    model.name = "modelId";
-    kind.name = "className";
-    clearKind.name = "clearClassName";
-    const confidence = numberField("Minimum confidence", binding?.minConfidence ?? 0.62, { min: 0.25, max: 1, step: 0.01 });
-    const opacity = scope === "room" ? numberField("Verification opacity (optional)", binding?.verificationOpacity,
-      { min: 0.1, max: 1, step: 0.01, placeholder: "Keep animation opacity" }) : null;
-    const minMoveDist = scope === "room" ? numberField("Minimum move distance (%)",
-      Number.isFinite(binding?.minMoveDistance) ? Number((binding.minMoveDistance * 100).toFixed(1)) : 8,
-      { min: 0.5, max: 100, step: 0.5 }) : null;
-    const dockChangeOnly = scope === "room" ? (() => {
-      const input = document.createElement("input");
-      input.type = "checkbox";
-      input.checked = binding?.dockChangeOnly === true;
-      return field("Only when dock changes", input, { inlineCheckbox: true });
-    })() : null;
-    const boardRooms = scope === "room" ? (ctx.getBoard(boardId)?.rooms ?? []) : [];
-    const targetRooms = scope === "room"
-      ? buildMultiChecklist(card, "Target rooms (optional)", Array.isArray(binding?.roomIds) ? binding.roomIds : [],
-        () => save(), boardRooms)
-      : null;
-    const slotClusterInput = scope === "room" ? (() => {
-      const input = document.createElement("input");
-      input.type = "text";
-      input.placeholder = "e.g. P01=S01, P02=S02, P03=S03";
-      input.value = binding?.slotClusters
-        ? Object.entries(binding.slotClusters).map(([slot, cluster]) => `${slot}=${cluster}`).join(", ")
-        : "";
-      return field("Slot to cluster mapping (optional)", input);
-    })() : null;
-    const soundRule = field("Play sound when", document.createElement("select"));
-    soundRule.add(new Option("The animation starts", "start"));
-    soundRule.add(new Option("The count increases on the board", "count-increase"));
-    soundRule.value = binding?.soundRule ?? "start";
-    if (def.assetRef === "special-scanning") {
-      const trackSound = numberField("Sound at exact round", def.trackSoundValue,
-        { min: 0, max: 15, step: 1, placeholder: "When the animation starts" });
-      trackSound.addEventListener("change", () => {
-        if (!trackSound.reportValidity()) return;
-        patchAnimation(scope, boardId, def.id, {
-          trackSoundValue: trackSound.value === "" ? null : trackSound.valueAsNumber,
-        });
-      });
-    }
-    let available = new Map();
-
-    function syncTriggerFieldVisibility() {
-      const moveMode = model.value === OBJECT_MOVE_TRIGGER;
-      for (const el of [kind, clearKind, confidence, opacity, slotClusterInput, soundRule].filter(Boolean)) {
-        el.closest("label").hidden = moveMode;
-      }
-      for (const el of [minMoveDist, dockChangeOnly].filter(Boolean)) {
-        el.closest("label").hidden = !moveMode;
-      }
-    }
-
-    function updateClasses(selectedClass = "", selectedClear = "") {
-      const moveMode = model.value === OBJECT_MOVE_TRIGGER;
-      const classes = moveMode ? [] : (available.get(model.value)?.classes ?? []);
-      kind.replaceChildren(new Option("Select a class", ""), ...classes.map(name => new Option(name, name)));
-      if (selectedClass && !classes.includes(selectedClass)) kind.add(new Option(`${selectedClass} (saved)`, selectedClass));
-      kind.value = selectedClass;
-      kind.disabled = !model.value || moveMode;
-
-      clearKind.replaceChildren(new Option("None", ""), ...classes.map(name => new Option(name, name)));
-      if (selectedClear && !classes.includes(selectedClear)) clearKind.add(new Option(`${selectedClear} (saved)`, selectedClear));
-      clearKind.value = selectedClear;
-      clearKind.disabled = !model.value || moveMode;
-      syncTriggerFieldVisibility();
-    }
-
-    function showModels(models, selectedModel, selectedClass, selectedClear) {
-      available = new Map(models.map(detector => [detector.id, detector]));
-      const options = [new Option("None", "")];
-      if (scope === "room") options.push(new Option("Movable object moved", OBJECT_MOVE_TRIGGER));
-      options.push(...models.map(detector => new Option(detector.name, detector.id)));
-      model.replaceChildren(...options);
-      if (selectedModel && selectedModel !== OBJECT_MOVE_TRIGGER && !available.has(selectedModel)) {
-        model.add(new Option(`${selectedModel} (saved)`, selectedModel));
-      }
-      model.value = selectedModel;
-      updateClasses(selectedClass, selectedClear);
-    }
-
-    function updateCameraStatus(latestDef) {
-      const activeTrigger = latestDef?.cameraTrigger ?? null;
-      const activeEvent = latestDef?.cameraEvent?.conditions?.length ? latestDef.cameraEvent : null;
-      const eventTitle = cameraEventTitleFor(scope, latestDef ?? def);
-      const builtinTrack = !activeTrigger && !activeEvent ? describeBuiltinTrackRule(scope, latestDef ?? def, boardId) : null;
-
-      // Keep form controls in sync if Camera event replaced Camera trigger.
-      if (!activeTrigger && model.value) {
-        model.value = "";
-        updateClasses("", "");
-      }
-
-      notice.replaceChildren();
-      if (activeTrigger) {
-        notice.hidden = true;
-        const modelLabel = activeTrigger.kind === "projection-object-move"
-          ? "Object moved"
-          : `${available.get(activeTrigger.modelId)?.name || activeTrigger.modelId} · ${activeTrigger.className}`;
-        summaryPill.textContent = `Active · ${modelLabel}`;
-        summaryPill.className = "anim-editor-card-pill is-active";
-      } else if (activeEvent) {
-        const desc = summarizeCameraEvent(activeEvent);
-        summaryPill.textContent = `Via ${eventTitle}`;
-        summaryPill.className = "anim-editor-card-pill is-delegated";
-        const text = document.createElement("p");
-        text.textContent = `This animation is currently triggered by "${eventTitle}" below (${desc}). Choosing a simple Camera trigger here replaces that event rule.`;
-        const jumpBtn = document.createElement("button");
-        jumpBtn.type = "button";
-        jumpBtn.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
-        jumpBtn.textContent = `Open ${eventTitle} ↓`;
-        jumpBtn.addEventListener("click", () => {
-          const target = bridge?.eventCard;
-          if (!target) return;
-          target.open = true;
-          target.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        });
-        notice.append(text, jumpBtn);
-        notice.hidden = false;
-      } else if (builtinTrack) {
-        summaryPill.textContent = "Built-in track rule";
-        summaryPill.className = "anim-editor-card-pill is-delegated";
-        const text = document.createElement("p");
-        text.textContent = `Triggered automatically by Classic Nemesis built-in rule: ${builtinTrack}. Choosing a Camera trigger or Camera event overrides it.`;
-        notice.append(text);
-        notice.hidden = false;
-      } else {
-        summaryPill.textContent = "Off";
-        summaryPill.className = "anim-editor-card-pill is-off";
-        notice.hidden = true;
-      }
-    }
-
-    function save() {
-      const modelId = model.value;
-      const selectedRoomIds = targetRooms ? targetRooms.getValues() : [];
-      if (modelId === OBJECT_MOVE_TRIGGER) {
-        if (minMoveDist && !minMoveDist.reportValidity()) return;
-        const distPct = minMoveDist && Number.isFinite(minMoveDist.valueAsNumber) ? minMoveDist.valueAsNumber : 8;
-        patchAnimation(scope, boardId, def.id, {
-          cameraEvent: null,
-          cameraTrigger: {
-            kind: "projection-object-move",
-            minMoveDistance: Math.max(0.005, Math.min(1, distPct / 100)),
-            ...(selectedRoomIds.length && { roomIds: selectedRoomIds }),
-            ...(dockChangeOnly?.checked && { dockChangeOnly: true }),
-          },
-        });
-        bridge?.sync?.();
-        return;
-      }
-      const className = kind.value;
-      const clearClassName = clearKind.value && clearKind.value !== className ? clearKind.value : "";
-      const parsedSlots = slotClusterInput
-        ? Object.fromEntries(slotClusterInput.value.split(",")
-          .map(pair => pair.split("=").map(part => part.trim()))
-          .filter(([slot, cluster]) => slot && cluster))
-        : (binding?.slotClusters ?? {});
-      const hasSlots = Object.keys(parsedSlots).length > 0;
-      if (!confidence.reportValidity() || (opacity && !opacity.reportValidity())) return;
-      patchAnimation(scope, boardId, def.id, { ...(modelId && className && { cameraEvent: null }), cameraTrigger: modelId && className ? {
-        modelId, className, minConfidence: confidence.valueAsNumber || 0.62,
-        verificationOpacity: opacity?.value ? opacity.valueAsNumber : null,
-        ...(soundRule.value === "count-increase" && { soundRule: soundRule.value }),
-        ...(clearClassName && { clearClassName }),
-        ...(hasSlots && { slotClusters: parsedSlots }),
-        ...(selectedRoomIds.length && { roomIds: selectedRoomIds }),
-      } : null });
-      bridge?.sync?.();
-    }
-
-    showModels(cachedCameraModels ?? [], isObjectMove ? OBJECT_MOVE_TRIGGER : (binding?.modelId ?? ""), binding?.className ?? "", binding?.clearClassName ?? "");
-    void loadCameraModels().then(models => {
-      if (!card.isConnected || !models.length) return;
-      showModels(models, model.value, kind.value, clearKind.value);
-      updateCameraStatus(findDefinition(scope, def.id, boardId) ?? def);
-    });
-    model.addEventListener("change", () => {
-      const classes = available.get(model.value)?.classes ?? [];
-      const keepClass = classes.includes(kind.value) ? kind.value : "";
-      const keepClear = classes.includes(clearKind.value) ? clearKind.value : "";
-      updateClasses(keepClass, keepClear);
-      save();
-    });
-    for (const input of [kind, clearKind, confidence, opacity, minMoveDist, dockChangeOnly, slotClusterInput, soundRule].filter(Boolean)) input.addEventListener("change", save);
-    card.addEventListener("toggle", async () => {
-      if (!card.open) return;
-      const models = await loadCameraModels({ force: true });
-      if (card.isConnected && models.length) {
-        showModels(models, model.value, kind.value, clearKind.value);
-        updateCameraStatus(findDefinition(scope, def.id, boardId) ?? def);
-      }
-    });
-    card._syncCameraState = updateCameraStatus;
-    return card;
+  // Shared labeled control builders used by Effect settings & Camera automation cards.
+  function makeEditorField(parent, label, input, { inlineCheckbox = false } = {}) {
+    const row = document.createElement("label");
+    row.className = inlineCheckbox ? "anim-editor-field-label anim-editor-field-label-checkbox" : "anim-editor-field-label";
+    const caption = document.createElement("span");
+    caption.textContent = label;
+    if (inlineCheckbox) row.append(input, caption);
+    else row.append(caption, input);
+    parent.append(row);
+    return input;
   }
 
-  function buildCameraEventCard(scope, def, boardId, bridge = null) {
+  function makeEditorSelect(parent, label, choices, value, change) {
+    const select = document.createElement("select");
+    for (const [key, name] of choices) select.add(new Option(name, key));
+    const str = String(value ?? "");
+    select.value = choices.some(([key]) => String(key) === str)
+      ? str
+      : String(choices[0]?.[0] ?? "");
+    select.addEventListener("change", () => change(select.value));
+    return makeEditorField(parent, label, select);
+  }
+
+  function makeEditorNumber(parent, label, value, min, max, step, change, placeholder = "") {
+    const input = document.createElement("input");
+    Object.assign(input, { type: "number", value: value ?? "", min, max, step, placeholder });
+    input.addEventListener("change", () => {
+      if (input.reportValidity()) change(input.value === "" ? null : input.valueAsNumber);
+    });
+    return makeEditorField(parent, label, input);
+  }
+
+  // Collapsible Effect settings card — cleanly holds coded-effect-specific
+  // visual/sequence parameters (sirens, grouped lighting, power outage
+  // shutdown, ship breakup / hyperspace jump timelines), completely decoupled
+  // from how the animation is triggered by the camera.
+  function buildEffectSettingsCard(scope, def, boardId) {
+    if (scope !== "inside" || def.assetType !== "coded") return null;
+    const hasSirens = def.assetRef === "warning-beacons";
+    const hasGroupedLights = ["intruder-alert", "hull-flicker"].includes(def.assetRef);
+    const hasOutage = def.assetRef === "power-outage";
+    const hasSequence = ["ship-breakup", "hyperspace-jump"].includes(def.assetRef);
+    if (!hasSirens && !hasGroupedLights && !hasOutage && !hasSequence) return null;
+
     const card = document.createElement("details");
     card.className = "anim-editor-card anim-editor-card-collapsible";
     const summary = document.createElement("summary");
     summary.className = "anim-editor-card-summary";
-    const hasSirens = scope === "inside" && def.assetType === "coded" && def.assetRef === "warning-beacons";
-    const hasGroupedLights = scope === "inside" && def.assetType === "coded" && ["intruder-alert", "hull-flicker"].includes(def.assetRef);
-    const hasOutage = scope === "inside" && def.assetType === "coded" && def.assetRef === "power-outage";
-    const cardTitleText = cameraEventTitleFor(scope, def);
     const summaryTitle = document.createElement("span");
-    summaryTitle.textContent = cardTitleText;
+    summaryTitle.textContent = "Effect settings";
     const summaryPill = document.createElement("span");
     summaryPill.className = "anim-editor-card-pill is-off";
+    summaryPill.textContent = formatCodedEffectLabel(def.assetRef);
     summary.append(summaryTitle, summaryPill);
     card.append(summary);
 
-    const triggerHint = document.createElement("div");
-    triggerHint.className = "anim-editor-trigger-notice";
-    triggerHint.hidden = true;
-    card.append(triggerHint);
+    const body = document.createElement("div");
+    body.className = "anim-editor-card-body";
+    card.append(body);
 
-    const rules = document.createElement("div");
     const rooms = ctx.getBoard(boardId)?.rooms ?? [];
-    let rule = def.cameraEvent ? structuredClone(def.cameraEvent) : null;
-    let models = cachedCameraModels ?? [];
+    const sequence = { ...def.sequence };
     let sounds = [];
     let gifs = [];
-    const sequence = { ...def.sequence };
 
-    function field(parent, label, input) {
-      const row = document.createElement("label");
-      row.className = "anim-editor-field-label";
-      const caption = document.createElement("span");
-      caption.textContent = label;
-      row.append(caption, input);
-      parent.append(row);
-      return input;
-    }
+    const roomChoices = (parent, label, chosen, change, entries = rooms) =>
+      buildMultiChecklist(parent, label, chosen, change, entries);
+    const update = (key, value) => {
+      sequence[key] = value;
+      patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
+    };
 
-    function choose(parent, label, choices, value, change) {
-      const select = document.createElement("select");
-      for (const [key, name] of choices) select.add(new Option(name, key));
-      select.value = String(value ?? "");
-      select.addEventListener("change", () => change(select.value));
-      return field(parent, label, select);
-    }
-
-    function number(parent, label, value, min, max, step, change, placeholder = "") {
-      const input = document.createElement("input");
-      Object.assign(input, { type: "number", value: value ?? "", min, max, step, placeholder });
-      input.addEventListener("change", () => {
-        if (input.reportValidity()) change(input.value === "" ? null : input.valueAsNumber);
-      });
-      return field(parent, label, input);
-    }
-
-    function roomChoices(parent, label, chosen, change, entries = rooms) {
-      return buildMultiChecklist(parent, label, chosen, change, entries);
-    }
-
-    function save() {
-      patchAnimation(scope, boardId, def.id, { cameraEvent: rule ? structuredClone(rule) : null,
-        ...(rule && { cameraTrigger: null }) });
-      bridge?.sync?.();
-    }
-
-    const modes = [["", "Off"], ["once", "Once per game"], ["entry", "Each time the conditions match"],
-      ["track-entry", "Each time a track reaches a value"],
-      ["track-hold", "While the track conditions match"], ["hold", "While the object counts match"]];
-    if (scope === "room") modes.push(["while", "While an object is in the room"]);
-    const conditionFor = mode => mode === "while" || mode === "hold" || mode === "entry"
-      ? { kind: mode === "while" ? "presence" : "count", modelId: models.length === 1 ? models[0].id : "", className: "", minConfidence: .8, ...(mode !== "while" && { minCount: 1 }) }
-      : { kind: "track", track: "round", value: 0 };
-    const modeSelect = choose(card, "Trigger", modes, rule?.mode, mode => {
-      const durationMs = mode === "once" || mode === "entry" || mode === "track-entry" ? 6000 : null;
-      rule = mode ? { mode, conditions: [conditionFor(mode)], logic: "all", roomIds: [], durationMs,
-        frames: 4, stableMs: 1400, windowMs: 7000 } : null;
-      save();
-      drawRules();
-    });
-    if (scope === "room") {
-      roomChoices(card, "Start by default in rooms", def.defaultRoomIds ?? [], ids =>
-        patchAnimation(scope, boardId, def.id, { defaultRoomIds: ids }));
-      const definitions = ctx.getRoomFxProfile(boardId)?.animations ?? [];
-      choose(card, "Replaces this animation in the same room", [["", "None"],
-        ...definitions.filter(animation => animation.id !== def.id).map(animation => [animation.id, animation.name])],
-      def.replacesAnimationId, replacesAnimationId => patchAnimation(scope, boardId, def.id, { replacesAnimationId }));
-    }
-    card.append(rules);
-
-    function updateEventStatus(latestDef) {
-      const activeEvent = latestDef?.cameraEvent?.conditions?.length ? latestDef.cameraEvent : null;
-      const activeTrigger = latestDef?.cameraTrigger ?? null;
-      if (!activeEvent && rule) {
-        rule = null;
-        modeSelect.value = "";
-        drawRules();
-      }
-      triggerHint.replaceChildren();
-      if (activeEvent) {
-        triggerHint.hidden = true;
-        const summaryText = summarizeCameraEvent(activeEvent);
-        if (activeEvent.enabled === false) {
-          summaryPill.textContent = `Paused · ${summaryText}`;
-          summaryPill.className = "anim-editor-card-pill is-delegated";
-        } else {
-          summaryPill.textContent = `Active · ${summaryText}`;
-          summaryPill.className = "anim-editor-card-pill is-active";
-        }
-      } else if (activeTrigger) {
-        const triggerDesc = activeTrigger.kind === "projection-object-move"
-          ? "Movable object moved"
-          : `${activeTrigger.modelId} · ${activeTrigger.className}`;
-        summaryPill.textContent = "Via Camera trigger";
-        summaryPill.className = "anim-editor-card-pill is-delegated";
-        const p = document.createElement("p");
-        p.textContent = `Currently using simple Camera trigger above (${triggerDesc}). Choosing an event Trigger below replaces it.`;
-        triggerHint.append(p);
-        triggerHint.hidden = false;
-      } else {
-        summaryPill.textContent = "Off";
-        summaryPill.className = "anim-editor-card-pill is-off";
-        triggerHint.hidden = true;
-      }
-    }
-
-    function drawRules() {
-      rules.replaceChildren();
+    function drawEffectSettings() {
+      body.replaceChildren();
       if (hasGroupedLights) {
         const sources = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetRef === "ship-breakup");
-        choose(rules, "Pulse areas from", [["", "Whole board in sync"], ...sources.map(source => [source.id, source.name])],
-          sequence.flashGroupsFrom, flashGroupsFrom => {
-            sequence.flashGroupsFrom = flashGroupsFrom;
-            patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
-          });
-      } else if (hasOutage) {
+        makeEditorSelect(body, "Pulse areas from", [["", "Whole board in sync"], ...sources.map(source => [source.id, source.name])],
+          sequence.flashGroupsFrom, flashGroupsFrom => update("flashGroupsFrom", flashGroupsFrom));
+        return;
+      }
+      if (hasOutage) {
         const group = document.createElement("fieldset");
         group.className = "anim-editor-event-condition";
         const legend = document.createElement("legend");
         legend.textContent = "Power outage";
         group.append(legend);
         const roomAnimations = ctx.getRoomFxProfile(boardId)?.animations ?? [];
-        const update = (key, value) => {
-          sequence[key] = value;
-          patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
-        };
         const usesActiveLights = Array.isArray(sequence.powerLightAnimationIds);
-        choose(group, "Shutdown mode", [["", "Board overlay"], ["active", "Shut off active room lights"]],
+        makeEditorSelect(group, "Shutdown mode", [["", "Board overlay"], ["active", "Shut off active room lights"]],
           usesActiveLights ? "active" : "", value => {
             if (value) {
               const defaults = { fadeWindowMs: 8500, roomFadeMs: 1400, powerFlicker: true, staggerPowerByRoom: true };
@@ -775,47 +473,47 @@
             update("powerLightAnimationIds", value
               ? roomAnimations.filter(animation => ["power-light", "generator-status"].includes(animation.assetRef))
                 .map(animation => animation.id) : null);
-            drawRules();
+            drawEffectSettings();
           });
         if (usesActiveLights) {
           roomChoices(group, "Room animations that supply power lighting", sequence.powerLightAnimationIds,
             value => update("powerLightAnimationIds", value), roomAnimations);
-          number(group, "Staggered shutdown window (ms)", sequence.fadeWindowMs ?? 8500, 0, 15000, 100,
+          makeEditorNumber(group, "Staggered shutdown window (ms)", sequence.fadeWindowMs ?? 8500, 0, 15000, 100,
             value => update("fadeWindowMs", value));
-          number(group, "Fade per room (ms)", sequence.roomFadeMs ?? 1400, 0, 3000, 50,
+          makeEditorNumber(group, "Fade per room (ms)", sequence.roomFadeMs ?? 1400, 0, 3000, 50,
             value => update("roomFadeMs", value));
-          choose(group, "Lights", [["true", "Flicker"], ["false", "Steady"]], String(sequence.powerFlicker === true),
+          makeEditorSelect(group, "Lights", [["true", "Flicker"], ["false", "Steady"]], String(sequence.powerFlicker === true),
             value => update("powerFlicker", value === "true"));
-          choose(group, "Shutdown timing and sound", [["true", "Stagger rooms and play each cue"], ["false", "Independent timing and one cue"]],
+          makeEditorSelect(group, "Shutdown timing and sound", [["true", "Stagger rooms and play each cue"], ["false", "Independent timing and one cue"]],
             String(sequence.staggerPowerByRoom === true), value => update("staggerPowerByRoom", value === "true"));
           const paths = [...new Set([...sounds, ...(sequence.powerLossSound ? [sequence.powerLossSound] : [])])];
-          choose(group, "Power loss sound", [["", "No sound"], ...paths.map(path => [path, path.split("/").pop()])],
+          makeEditorSelect(group, "Power loss sound", [["", "No sound"], ...paths.map(path => [path, path.split("/").pop()])],
             sequence.powerLossSound, value => update("powerLossSound", value));
-          number(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01, value => update("powerLossVolume", value));
-          number(group, "Minimum gap between room sounds (ms)", sequence.powerLossMinSpacingMs ?? 0, 0, 4000, 50,
+          makeEditorNumber(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01, value => update("powerLossVolume", value));
+          makeEditorNumber(group, "Minimum gap between room sounds (ms)", sequence.powerLossMinSpacingMs ?? 0, 0, 4000, 50,
             value => update("powerLossMinSpacingMs", value));
         }
-        rules.append(group);
-      } else if (hasSirens) {
+        body.append(group);
+        return;
+      }
+      if (hasSirens) {
         const group = document.createElement("fieldset");
         group.className = "anim-editor-event-condition";
         const legend = document.createElement("legend");
         legend.textContent = "Rotating sirens";
         group.append(legend);
-        const update = (key, value) => {
-          sequence[key] = value;
-          patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
-        };
         roomChoices(group, "Siren positions", sequence.beaconRoomIds ?? [], value => {
           update("beaconRoomIds", value);
-          drawRules();
+          drawEffectSettings();
         });
         const beaconRooms = rooms.filter(room => sequence.beaconRoomIds?.includes(room.id));
         if (beaconRooms.length) {
           roomChoices(group, "Siren beams without a separate lamp", sequence.beaconBeamOnlyRoomIds ?? [],
             value => update("beaconBeamOnlyRoomIds", value), beaconRooms);
           const colors = document.createElement("div");
+          colors.className = "anim-editor-card-body";
           const colorRow = document.createElement("div");
+          colorRow.className = "anim-editor-card-body";
           const color = document.createElement("input");
           color.type = "color";
           const resetColor = document.createElement("button");
@@ -837,7 +535,7 @@
             strength.value = Math.round((sequence.beaconIntensityByRoom?.[id] ?? 1) * 100);
             colorRow.hidden = !id;
           };
-          choose(colors, "Color by siren position", [["", "Choose a position"],
+          makeEditorSelect(colors, "Color by siren position", [["", "Choose a position"],
             ...beaconRooms.map(room => [room.id, room.name])], "", selectRoom);
           color.addEventListener("change", () => {
             updateColor(color.value);
@@ -847,43 +545,41 @@
             updateColor(null);
             selectRoom(selectedRoomId);
           });
-          field(colorRow, "Tint", color);
+          makeEditorField(colorRow, "Tint", color);
           colorRow.append(resetColor);
-          const strength = number(colorRow, "Brightness (%)", 100, 0, 100, 1, value =>
+          const strength = makeEditorNumber(colorRow, "Brightness (%)", 100, 0, 100, 1, value =>
             update("beaconIntensityByRoom", { ...sequence.beaconIntensityByRoom, [selectedRoomId]: (value ?? 100) / 100 }));
           selectRoom("");
           colors.append(colorRow);
           group.append(colors);
         }
-        number(group, "Beam reach (% of short board edge)", (sequence.beaconRadius ?? .11) * 100, 3, 30, 1,
+        makeEditorNumber(group, "Beam reach (% of short board edge)", (sequence.beaconRadius ?? .11) * 100, 3, 30, 1,
           value => update("beaconRadius", value === null ? null : value / 100));
-        number(group, "Beam width (°)", sequence.beaconBeamWidth ?? 41, 10, 100, 1,
+        makeEditorNumber(group, "Beam width (°)", sequence.beaconBeamWidth ?? 41, 10, 100, 1,
           value => update("beaconBeamWidth", value));
         const voices = [...new Set([...sounds, ...(sequence.introVoice ? [sequence.introVoice] : [])])];
-        choose(group, "Announcement", [["", "No announcement"], ...voices.map(path => [path, path.split("/").pop()])],
+        makeEditorSelect(group, "Announcement", [["", "No announcement"], ...voices.map(path => [path, path.split("/").pop()])],
           sequence.introVoice, path => update("introVoice", path));
-        number(group, "Announcement delay (ms)", sequence.announcementDelayMs ?? 950, 0, 10000, 50,
+        makeEditorNumber(group, "Announcement delay (ms)", sequence.announcementDelayMs ?? 950, 0, 10000, 50,
           value => update("announcementDelayMs", value));
-        number(group, "Voice volume", sequence.voiceVolume ?? .95, 0, 1, .01, value => update("voiceVolume", value));
-        number(group, "Alarm volume", sequence.alarmVolume ?? .45, 0, 1, .01, value => update("alarmVolume", value));
-        rules.append(group);
-      } else if (scope === "inside" && def.assetType === "coded" && ["ship-breakup", "hyperspace-jump"].includes(def.assetRef)) {
+        makeEditorNumber(group, "Voice volume", sequence.voiceVolume ?? .95, 0, 1, .01, value => update("voiceVolume", value));
+        makeEditorNumber(group, "Alarm volume", sequence.alarmVolume ?? .45, 0, 1, .01, value => update("alarmVolume", value));
+        body.append(group);
+        return;
+      }
+      if (hasSequence) {
         const group = document.createElement("fieldset");
         group.className = "anim-editor-event-condition";
         const legend = document.createElement("legend");
         legend.textContent = "Effect sequence";
         group.append(legend);
-        const update = (key, value) => {
-          sequence[key] = value;
-          patchAnimation(scope, boardId, def.id, { sequence: { ...sequence } });
-        };
         const sound = (key, label, emptyLabel = "No sound") => {
           const options = [...new Set([...sounds, ...(sequence[key] ? [sequence[key]] : [])])];
-          choose(group, label, [["", emptyLabel], ...options.map(path => [path, path.split("/").pop()])],
+          makeEditorSelect(group, label, [["", emptyLabel], ...options.map(path => [path, path.split("/").pop()])],
             sequence[key], value => update(key, value));
         };
         const toggle = (key, label, enabled, disabled) => {
-          choose(group, label, [["true", enabled], ["false", disabled]],
+          makeEditorSelect(group, label, [["true", enabled], ["false", disabled]],
             String(sequence[key] === true), value => update(key, value === "true"));
         };
         toggle("keepOutside", "Outside animation", "Keep playing", "Pause with other effects");
@@ -893,52 +589,52 @@
         const roomAnimations = ctx.getRoomFxProfile(boardId)?.animations ?? [];
         roomChoices(group, "Keep room effects visible", sequence.retainRoomAnimationIds ?? [],
           value => update("retainRoomAnimationIds", value), roomAnimations);
-        number(group, "Audio preparation time (ms)", sequence.audioLeadMs ?? 1100, 0, 3000, 50,
+        makeEditorNumber(group, "Audio preparation time (ms)", sequence.audioLeadMs ?? 1100, 0, 3000, 50,
           value => update("audioLeadMs", value));
-        number(group, "Audio offset (ms)", sequence.audioOffsetMs ?? 0, -450, 450, 10,
+        makeEditorNumber(group, "Audio offset (ms)", sequence.audioOffsetMs ?? 0, -450, 450, 10,
           value => update("audioOffsetMs", value));
-        number(group, "Staggered shutdown window (ms)", sequence.fadeWindowMs ?? 0, 0, 15000, 100,
+        makeEditorNumber(group, "Staggered shutdown window (ms)", sequence.fadeWindowMs ?? 0, 0, 15000, 100,
           value => update("fadeWindowMs", value));
-        number(group, "Fade per room (ms)", sequence.roomFadeMs ?? 0, 0, 3000, 50,
+        makeEditorNumber(group, "Fade per room (ms)", sequence.roomFadeMs ?? 0, 0, 3000, 50,
           value => update("roomFadeMs", value));
         toggle("powerFlicker", "Lights", "Flicker", "Steady");
         if (def.assetRef === "ship-breakup") {
           const usesActiveLights = Array.isArray(sequence.powerLightAnimationIds);
-          choose(group, "Lighting before the outage",
+          makeEditorSelect(group, "Lighting before the outage",
             [["active", "Use active room lights"], ["all", "Light all affected rooms"]],
             usesActiveLights ? "active" : "all", value => {
               update("powerLightAnimationIds", value === "active"
                 ? roomAnimations.filter(animation => ["power-light", "generator-status"].includes(animation.assetRef))
                   .map(animation => animation.id)
                 : null);
-              drawRules();
+              drawEffectSettings();
             });
           if (usesActiveLights) {
             roomChoices(group, "Room animations that supply power lighting", sequence.powerLightAnimationIds,
               value => update("powerLightAnimationIds", value), roomAnimations);
             toggle("staggerPowerByRoom", "Shutdown timing and sound", "Stagger rooms and play each cue", "Independent timing and one cue");
             sound("powerLossSound", "Power loss sound");
-            number(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01,
+            makeEditorNumber(group, "Power loss volume", sequence.powerLossVolume ?? .45, 0, 1, .01,
               value => update("powerLossVolume", value));
-            number(group, "Minimum gap between room sounds (ms)", sequence.powerLossMinSpacingMs ?? 0, 0, 4000, 50,
+            makeEditorNumber(group, "Minimum gap between room sounds (ms)", sequence.powerLossMinSpacingMs ?? 0, 0, 4000, 50,
               value => update("powerLossMinSpacingMs", value));
           }
-          number(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
+          makeEditorNumber(group, "Detonation phase (ms)", sequence.durationMs ?? 18000, 4000, 60000, 100, value => update("durationMs", value));
           const sirens = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetRef === "warning-beacons");
-          choose(group, "Rotating lights during self-destruct", [["", "Off"], ...sirens.map(source => [source.id, source.name])],
+          makeEditorSelect(group, "Rotating lights during self-destruct", [["", "Off"], ...sirens.map(source => [source.id, source.name])],
             sequence.warningBeaconAnimationId, value => {
               update("warningBeaconAnimationId", value);
-              drawRules();
+              drawEffectSettings();
             });
           const siren = sirens.find(source => source.id === sequence.warningBeaconAnimationId);
           const beaconRooms = rooms.filter(room => siren?.sequence?.beaconRoomIds?.includes(room.id));
           if (beaconRooms.length) {
             let selectedRoomId;
-            const strength = number(group, "Brightness during self-destruct (%)", 100, 0, 100, 1, value =>
+            const strength = makeEditorNumber(group, "Brightness during self-destruct (%)", 100, 0, 100, 1, value =>
               update("warningBeaconIntensityByRoom", {
                 ...sequence.warningBeaconIntensityByRoom, [selectedRoomId]: (value ?? 100) / 100,
               }));
-            const select = choose(group, "Adjust self-destruct siren brightness", [["", "Choose a position"],
+            const select = makeEditorSelect(group, "Adjust self-destruct siren brightness", [["", "Choose a position"],
               ...beaconRooms.map(room => [room.id, room.name])], "", id => {
               selectedRoomId = id;
               strength.value = Math.round((sequence.warningBeaconIntensityByRoom?.[id] ?? 1) * 100);
@@ -951,56 +647,57 @@
           const jumps = (ctx.getInsideFxProfile(boardId)?.animations ?? []).filter(animation => animation.assetType === "coded" &&
             animation.assetRef === "hyperspace-jump");
           const updateAbort = (key, value) => update("jumpAbort", { ...sequence.jumpAbort, [key]: value });
-          choose(group, "Interrupt hyperspace jump", [["", "Off"], ...jumps.map(jump => [jump.id, jump.name])],
-            abort.jumpAnimationId, value => { updateAbort("jumpAnimationId", value); drawRules(); });
+          makeEditorSelect(group, "Interrupt hyperspace jump", [["", "Off"], ...jumps.map(jump => [jump.id, jump.name])],
+            abort.jumpAnimationId, value => { updateAbort("jumpAnimationId", value); drawEffectSettings(); });
           if (abort.jumpAnimationId) {
-            number(group, "Abort on simultaneous round value", abort.roundValue, 0, 15, 1,
+            makeEditorNumber(group, "Abort on simultaneous round value", abort.roundValue, 0, 15, 1,
               value => updateAbort("roundValue", value), "Only interrupt a running jump");
             const voices = [...new Set([...sounds, ...(abort.voice ? [abort.voice] : [])])];
-            choose(group, "Jump abort announcement", [["", "No announcement"], ...voices.map(path => [path, path.split("/").pop()])],
+            makeEditorSelect(group, "Jump abort announcement", [["", "No announcement"], ...voices.map(path => [path, path.split("/").pop()])],
               abort.voice, value => updateAbort("voice", value));
-            number(group, "Jump abort announcement window (ms)", abort.voiceWindowMs ?? 4800, 500, 20000, 50,
+            makeEditorNumber(group, "Jump abort announcement window (ms)", abort.voiceWindowMs ?? 4800, 500, 20000, 50,
               value => updateAbort("voiceWindowMs", value));
-            choose(group, "After the jump abort announcement",
+            makeEditorSelect(group, "After the jump abort announcement",
               [["true", "Play systems failure announcement"], ["false", "End announcement"]],
               String(abort.continueWithBreakupVoice !== false),
               value => updateAbort("continueWithBreakupVoice", value === "true"));
-            number(group, "Jump power loss (ms)", abort.collapseMs ?? 1750, 600, 60000, 50,
+            makeEditorNumber(group, "Jump power loss (ms)", abort.collapseMs ?? 1750, 600, 60000, 50,
               value => updateAbort("collapseMs", value));
-            number(group, "Jump audio crossfade (ms)", abort.audioFadeMs ?? 900, 100, 2500, 50,
+            makeEditorNumber(group, "Jump audio crossfade (ms)", abort.audioFadeMs ?? 900, 100, 2500, 50,
               value => updateAbort("audioFadeMs", value));
           }
           toggle("keepAlarm", "Alarm after the explosion phase", "Keep playing", "Finish current sample");
           const styles = window.TT_BEAMER_EFFECT_SEQUENCE.detonationStyles;
           roomChoices(group, "Explosion styles", sequence.detonationStyles ?? [],
             value => update("detonationStyles", value), styles);
-          number(group, "Detonation variation", sequence.detonationVariation ?? .8, 0, 1, .05,
+          makeEditorNumber(group, "Detonation variation", sequence.detonationVariation ?? .8, 0, 1, .05,
             value => update("detonationVariation", value));
           for (const style of styles.filter(style => style.soundKey)) {
             sound(style.soundKey, style.name + " sound", "Use default explosion sound");
           }
           sound("alternateImpactSound", "Alternate explosion sound");
           sound("crackSound", "Sharp explosion accent");
-          number(group, "Explosions with a sharp accent", sequence.crackCount ?? 0, 0, 12, 1,
+          makeEditorNumber(group, "Explosions with a sharp accent", sequence.crackCount ?? 0, 0, 12, 1,
             value => update("crackCount", value));
-          number(group, "Sharp accent volume", sequence.crackVolume ?? .8, 0, 1, .01,
+          makeEditorNumber(group, "Sharp accent volume", sequence.crackVolume ?? .8, 0, 1, .01,
             value => update("crackVolume", value));
           sound("hullSound", "Hull breakup sound");
-          number(group, "Hull volume", sequence.hullVolume ?? .34, 0, 1, .01, value => update("hullVolume", value));
+          makeEditorNumber(group, "Hull volume", sequence.hullVolume ?? .34, 0, 1, .01, value => update("hullVolume", value));
           sound("breakupVoice", "Systems failure announcement");
-          number(group, "Announcement window (ms)", sequence.breakupVoiceWindowMs ?? 6400, 800, 20000, 50,
+          makeEditorNumber(group, "Announcement window (ms)", sequence.breakupVoiceWindowMs ?? 6400, 800, 20000, 50,
             value => update("breakupVoiceWindowMs", value));
-          number(group, "Announcement mix window (ms)", sequence.breakupMixMs ?? sequence.breakupVoiceWindowMs ?? 6400,
+          makeEditorNumber(group, "Announcement mix window (ms)", sequence.breakupMixMs ?? sequence.breakupVoiceWindowMs ?? 6400,
             0, 20000, 50, value => update("breakupMixMs", value));
-          number(group, "Voice volume", sequence.voiceVolume ?? .9, 0, 1, .01, value => update("voiceVolume", value));
-          number(group, "Number of explosions", sequence.detonationCount ?? 16, 1, 36, 1, value => update("detonationCount", value));
-          number(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
+          makeEditorNumber(group, "Voice volume", sequence.voiceVolume ?? .9, 0, 1, .01, value => update("voiceVolume", value));
+          makeEditorNumber(group, "Number of explosions", sequence.detonationCount ?? 16, 1, 36, 1, value => update("detonationCount", value));
+          makeEditorNumber(group, "Explosions per wave (up to)", sequence.maxParallel ?? 3, 1, 4, 1, value => update("maxParallel", value));
           roomChoices(group, "Explosion locations", sequence.explosionRoomIds ?? [],
             value => update("explosionRoomIds", value));
           const sectors = document.createElement("details");
           const sectorTitle = document.createElement("summary");
           sectorTitle.textContent = "Flash and intruder alert areas";
           const sectorList = document.createElement("div");
+          sectorList.className = "anim-editor-card-body";
           sectors.append(sectorTitle, sectorList);
           const renderSectors = (opened = -1) => {
             const groups = Array.isArray(sequence.flashGroups) ? sequence.flashGroups : [];
@@ -1021,7 +718,7 @@
                 heading.textContent = name.value.trim() || `Area ${index + 1}`;
                 edit({ name: name.value.trim() });
               });
-              field(details, "Area name", name);
+              makeEditorField(details, "Area name", name);
               roomChoices(details, "Rooms and corridors", entry.roomIds ?? [], roomIds => edit({ roomIds }));
               const remove = document.createElement("button");
               remove.type = "button";
@@ -1045,91 +742,416 @@
             sectorList.append(add);
           };
           renderSectors();
-          number(sectors, "Intruder alert brightness", sequence.intruderAlertIntensity ?? 0, 0, 1, .01,
+          makeEditorNumber(sectors, "Intruder alert brightness", sequence.intruderAlertIntensity ?? 0, 0, 1, .01,
             value => update("intruderAlertIntensity", value));
           group.append(sectors);
           roomChoices(group, "Rooms with sparks", sequence.sparkRoomIds ?? [], value => update("sparkRoomIds", value));
           roomChoices(group, "Corridors with sparks", sequence.sparkCorridorIds ?? [], value => update("sparkCorridorIds", value));
-          number(group, "Spark bursts", sequence.sparkBurstCount ?? 0, 0, 40, 1,
+          makeEditorNumber(group, "Spark bursts", sequence.sparkBurstCount ?? 0, 0, 40, 1,
             value => update("sparkBurstCount", value));
-          number(group, "Spark brightness", sequence.sparkIntensity ?? .8, 0, 1, .01,
+          makeEditorNumber(group, "Spark brightness", sequence.sparkIntensity ?? .8, 0, 1, .01,
             value => update("sparkIntensity", value));
-          number(group, "Seconds between sparks after the last blast (0 for off)", (sequence.afterSparkIntervalMs ?? 0) / 1000,
+          makeEditorNumber(group, "Seconds between sparks after the last blast (0 for off)", (sequence.afterSparkIntervalMs ?? 0) / 1000,
             0, 30, .1, value => update("afterSparkIntervalMs", value ? Math.round(value * 1000) : 0));
-          number(group, "Spark brightness after the last blast", sequence.afterSparkIntensity ?? .63, 0, 1, .01,
+          makeEditorNumber(group, "Spark brightness after the last blast", sequence.afterSparkIntensity ?? .63, 0, 1, .01,
             value => update("afterSparkIntensity", value));
           roomChoices(group, "Rooms burning after the last wave", sequence.aftermathRoomIds ?? [],
             value => update("aftermathRoomIds", value));
-          number(group, "Ignition window for remaining rooms (ms)", sequence.fireSpreadMs ?? 3000, 500, 8000, 50,
+          makeEditorNumber(group, "Ignition window for remaining rooms (ms)", sequence.fireSpreadMs ?? 3000, 500, 8000, 50,
             value => update("fireSpreadMs", value));
           const fireGif = sequence.fireGif || "/resources/animations/fire.gif";
-          choose(group, "Fire GIF", [...new Set([fireGif, ...gifs])].map(path => [path, path.split("/").pop()]),
+          makeEditorSelect(group, "Fire GIF", [...new Set([fireGif, ...gifs])].map(path => [path, path.split("/").pop()]),
             fireGif, value => update("fireGif", value));
-          choose(group, "Fire background sound from room animation", [["", "Off"],
+          makeEditorSelect(group, "Fire background sound from room animation", [["", "Off"],
             ...roomAnimations.map(animation => [animation.id, animation.name])],
             sequence.fireAmbienceAnimationId ?? "", value => update("fireAmbienceAnimationId", value));
         } else {
-          number(group, "Countdown (seconds)", sequence.countdownSeconds ?? 10, 1, 10, 1, value => update("countdownSeconds", value));
-          choose(group, "Countdown on board", [["true", "Show"], ["false", "Hide"]],
+          makeEditorNumber(group, "Countdown (seconds)", sequence.countdownSeconds ?? 10, 1, 10, 1, value => update("countdownSeconds", value));
+          makeEditorSelect(group, "Countdown on board", [["true", "Show"], ["false", "Hide"]],
             String(sequence.showCountdown !== false), value => update("showCountdown", value === "true"));
           toggle("keepAlarm", "Alarm after the jump", "Keep playing", "Finish current sample");
-          number(group, "Travel speed after jump", sequence.cruiseSpeed ?? 2.2, .25, 6, .05,
+          makeEditorNumber(group, "Travel speed after jump", sequence.cruiseSpeed ?? 2.2, .25, 6, .05,
             value => update("cruiseSpeed", value));
-          choose(group, "Pulse direction", [["right-to-left", "Right to left"], ["left-to-right", "Left to right"]],
+          makeEditorSelect(group, "Pulse direction", [["right-to-left", "Right to left"], ["left-to-right", "Left to right"]],
             sequence.pulseDirection ?? "right-to-left", value => update("pulseDirection", value));
-          number(group, "First pulse interval (ms)", sequence.earlyPulseMs ?? 3000, 800, 7000, 10,
+          makeEditorNumber(group, "First pulse interval (ms)", sequence.earlyPulseMs ?? 3000, 800, 7000, 10,
             value => update("earlyPulseMs", value));
-          number(group, "Final countdown pulse interval (ms)", sequence.latePulseMs ?? 260, 160, 7000, 10,
+          makeEditorNumber(group, "Final countdown pulse interval (ms)", sequence.latePulseMs ?? 260, 160, 7000, 10,
             value => update("latePulseMs", value));
-          number(group, "First pulse travel time (ms)", sequence.earlyTravelMs ?? 950, 300, 1600, 10,
+          makeEditorNumber(group, "First pulse travel time (ms)", sequence.earlyTravelMs ?? 950, 300, 1600, 10,
             value => update("earlyTravelMs", value));
-          number(group, "Final pulse travel time (ms)", sequence.lateTravelMs ?? 280, 140, 1600, 10,
+          makeEditorNumber(group, "Final pulse travel time (ms)", sequence.lateTravelMs ?? 280, 140, 1600, 10,
             value => update("lateTravelMs", value));
-          number(group, "Cruise pulse interval (ms)", sequence.cruisePulseMs ?? 1000, 500, 10000, 10,
+          makeEditorNumber(group, "Cruise pulse interval (ms)", sequence.cruisePulseMs ?? 1000, 500, 10000, 10,
             value => update("cruisePulseMs", value));
-          number(group, "Outside speed multiplier", sequence.outsideSpeed ?? 1, 1, 4, .05,
+          makeEditorNumber(group, "Outside speed multiplier", sequence.outsideSpeed ?? 1, 1, 4, .05,
             value => update("outsideSpeed", value));
-          number(group, "Outside intensity multiplier", sequence.outsideIntensity ?? 1, 1, 2.5, .01,
+          makeEditorNumber(group, "Outside intensity multiplier", sequence.outsideIntensity ?? 1, 1, 2.5, .01,
             value => update("outsideIntensity", value));
           roomChoices(group, "Flickering rooms and corridors", sequence.lightRoomIds ?? [],
             value => update("lightRoomIds", value));
-          number(group, "Room and corridor flicker intensity", sequence.lightFlickerAmount ?? 0, 0, 1, .01,
+          makeEditorNumber(group, "Room and corridor flicker intensity", sequence.lightFlickerAmount ?? 0, 0, 1, .01,
             value => update("lightFlickerAmount", value));
-          number(group, "Hull pulse brightness", sequence.hullGlow ?? 0, 0, 1, .01,
+          makeEditorNumber(group, "Hull pulse brightness", sequence.hullGlow ?? 0, 0, 1, .01,
             value => update("hullGlow", value));
-          number(group, "Hull pulses per second", sequence.hullPulseHz ?? .50, .2, 3, .05,
+          makeEditorNumber(group, "Hull pulses per second", sequence.hullPulseHz ?? .50, .2, 3, .05,
             value => update("hullPulseHz", value));
           sound("introVoice", "Announcement before countdown");
-          number(group, "Announcement before countdown (ms)", sequence.introDurationMs ?? 3200, 500, 8000, 50,
+          makeEditorNumber(group, "Announcement before countdown (ms)", sequence.introDurationMs ?? 3200, 500, 8000, 50,
             value => update("introDurationMs", value));
           sound("countdownVoice", "Countdown voice (one second per digit, zero first)");
           sound("jumpVoice", "Jump announcement at zero", "Use countdown voice");
-          number(group, "Jump announcement window (ms)", sequence.jumpVoiceWindowMs ?? 2200, 500, 7000, 50,
+          makeEditorNumber(group, "Jump announcement window (ms)", sequence.jumpVoiceWindowMs ?? 2200, 500, 7000, 50,
             value => update("jumpVoiceWindowMs", value));
-          number(group, "Voice volume", sequence.voiceVolume ?? .75, 0, 1, .01, value => update("voiceVolume", value));
+          makeEditorNumber(group, "Voice volume", sequence.voiceVolume ?? .75, 0, 1, .01, value => update("voiceVolume", value));
         }
         sound("impactSound", def.assetRef === "ship-breakup" ? "Explosion sound" : "Jump sound");
-        number(group, "Impact volume", sequence.impactVolume ?? .5, 0, 1, .01, value => update("impactVolume", value));
-        number(group, "Alarm volume", sequence.alarmVolume ?? .4, 0, 1, .01, value => update("alarmVolume", value));
-        rules.append(group);
+        makeEditorNumber(group, "Impact volume", sequence.impactVolume ?? .5, 0, 1, .01, value => update("impactVolume", value));
+        makeEditorNumber(group, "Alarm volume", sequence.alarmVolume ?? .4, 0, 1, .01, value => update("alarmVolume", value));
+        body.append(group);
       }
-      if (!rule) return;
-      const settings = update => { Object.assign(rule, update); save(); };
-      const oneShot = rule.mode === "once" || rule.mode === "entry" || rule.mode === "track-entry";
-      choose(rules, "Camera automation", [["true", "Enabled"], ["false", "Paused"]],
-        rule.enabled !== false, value => settings({ enabled: value === "true" }));
-      if (rule.mode === "once" || rule.mode === "entry" || rule.mode === "hold" || rule.mode === "while") {
-        choose(rules, "Match", [["all", "All conditions"], ["any", "Any condition"]], rule.logic,
+    }
+
+    if (!hasGroupedLights) {
+      card.addEventListener("toggle", async () => {
+        if (!card.open) return;
+        try {
+          const assets = window.TT_BEAMER_RUNTIME_ANIMATION_EDITOR_EDIT_PANE_ASSET_PICKER;
+          const [paths, firePaths] = await Promise.all([
+            assets.fetchSoundResources(["mp3", "wav", "ogg", "m4a"]),
+            assets.fetchAnimationResources("gif"),
+          ]);
+          sounds = paths;
+          gifs = firePaths;
+          if (card.isConnected) drawEffectSettings();
+        } catch { /* Saved sequence settings remain editable while catalogs are unavailable. */ }
+      });
+    }
+    drawEffectSettings();
+    return card;
+  }
+
+  // Unified Camera automation card — identical structure, title, and full set of
+  // trigger options on EVERY animation (Room, Inside, Outside; Coded, GIF, MP4).
+  // Maps cleanly onto the existing `cameraTrigger` (simple object / object-move)
+  // and `cameraEvent` (multi-condition / track rules) persistence fields.
+  function buildCameraAutomationCard(scope, def, boardId) {
+    const card = document.createElement("details");
+    card.className = "anim-editor-card anim-editor-card-collapsible";
+    const summary = document.createElement("summary");
+    summary.className = "anim-editor-card-summary";
+    const summaryTitle = document.createElement("span");
+    summaryTitle.textContent = "Camera automation";
+    const summaryPill = document.createElement("span");
+    summaryPill.className = "anim-editor-card-pill is-off";
+    summary.append(summaryTitle, summaryPill);
+    card.append(summary);
+
+    const rooms = ctx.getBoard(boardId)?.rooms ?? [];
+    let models = cachedCameraModels ?? [];
+
+    // Resolve initial unified mode from saved `cameraTrigger` or `cameraEvent`.
+    let mode = "";
+    let triggerDraft = null;
+    let eventRule = null;
+    if (def.cameraTrigger?.kind === "projection-object-move") {
+      mode = "object-move";
+      triggerDraft = structuredClone(def.cameraTrigger);
+    } else if (def.cameraTrigger?.modelId && def.cameraTrigger?.className) {
+      mode = "object";
+      triggerDraft = structuredClone(def.cameraTrigger);
+    } else if (def.cameraEvent?.conditions?.length) {
+      mode = def.cameraEvent.mode || "once";
+      eventRule = structuredClone(def.cameraEvent);
+    }
+
+    const modeOptions = [
+      ["", "Off (manual only)"],
+      ["object", "Follow detected object"],
+      ...(scope === "room" ? [
+        ["object-move", "When movable object moves"],
+        ["while", "While an object is in the room (multi-condition)"],
+      ] : []),
+      ["hold", "While object counts / track-meet match"],
+      ["entry", "Each time conditions match"],
+      ["once", "Once per game"],
+      ["track-hold", "While track conditions match"],
+      ["track-entry", "Each time a track reaches a value"],
+    ];
+
+    const conditionFor = nextMode => nextMode === "while" || nextMode === "hold" || nextMode === "entry"
+      ? {
+        kind: nextMode === "while" ? "presence" : "count",
+        modelId: models.length === 1 ? models[0].id : "",
+        className: "",
+        minConfidence: .8,
+        ...(nextMode !== "while" && { minCount: 1 }),
+      }
+      : { kind: "track", track: "round", value: 0 };
+
+    const body = document.createElement("div");
+    body.className = "anim-editor-card-body";
+
+    function syncPill() {
+      if (mode === "object") {
+        if (triggerDraft?.modelId && triggerDraft?.className) {
+          const modelLabel = models.find(m => m.id === triggerDraft.modelId)?.name || triggerDraft.modelId;
+          summaryPill.textContent = `Active · ${modelLabel} · ${triggerDraft.className}`;
+          summaryPill.className = "anim-editor-card-pill is-active";
+        } else {
+          summaryPill.textContent = "Incomplete · select class";
+          summaryPill.className = "anim-editor-card-pill is-delegated";
+        }
+        return;
+      }
+      if (mode === "object-move") {
+        summaryPill.textContent = "Active · Movable object moved";
+        summaryPill.className = "anim-editor-card-pill is-active";
+        return;
+      }
+      if (eventRule) {
+        const desc = summarizeCameraEvent(eventRule);
+        if (eventRule.enabled === false) {
+          summaryPill.textContent = `Paused · ${desc}`;
+          summaryPill.className = "anim-editor-card-pill is-delegated";
+        } else {
+          summaryPill.textContent = `Active · ${desc}`;
+          summaryPill.className = "anim-editor-card-pill is-active";
+        }
+        return;
+      }
+      const builtinTrack = describeBuiltinTrackRule(scope, def, boardId);
+      if (builtinTrack) {
+        summaryPill.textContent = "Built-in track rule";
+        summaryPill.className = "anim-editor-card-pill is-delegated";
+      } else {
+        summaryPill.textContent = "Off";
+        summaryPill.className = "anim-editor-card-pill is-off";
+      }
+    }
+
+    function saveTrigger() {
+      if (mode === "object-move") {
+        const roomIds = Array.isArray(triggerDraft?.roomIds) ? triggerDraft.roomIds : [];
+        patchAnimation(scope, boardId, def.id, {
+          cameraEvent: null,
+          cameraTrigger: {
+            kind: "projection-object-move",
+            minMoveDistance: Math.max(0.005, Math.min(1, Number(triggerDraft?.minMoveDistance) || 0.08)),
+            ...(roomIds.length && { roomIds }),
+            ...(triggerDraft?.dockChangeOnly === true && { dockChangeOnly: true }),
+          },
+        });
+        syncPill();
+        return;
+      }
+      const modelId = String(triggerDraft?.modelId || "").trim();
+      const className = String(triggerDraft?.className || "").trim();
+      const clearClassName = triggerDraft?.clearClassName && triggerDraft.clearClassName !== className
+        ? triggerDraft.clearClassName : "";
+      const slotClusters = triggerDraft?.slotClusters && Object.keys(triggerDraft.slotClusters).length
+        ? triggerDraft.slotClusters : null;
+      const roomIds = Array.isArray(triggerDraft?.roomIds) ? triggerDraft.roomIds : [];
+      patchAnimation(scope, boardId, def.id, {
+        ...(modelId && className && { cameraEvent: null }),
+        cameraTrigger: modelId && className ? {
+          modelId,
+          className,
+          minConfidence: Number.isFinite(triggerDraft?.minConfidence) ? triggerDraft.minConfidence : 0.62,
+          verificationOpacity: Number.isFinite(triggerDraft?.verificationOpacity) ? triggerDraft.verificationOpacity : null,
+          ...(triggerDraft?.soundRule === "count-increase" && { soundRule: "count-increase" }),
+          ...(clearClassName && { clearClassName }),
+          ...(slotClusters && { slotClusters }),
+          ...(roomIds.length && { roomIds }),
+        } : null,
+      });
+      syncPill();
+    }
+
+    function saveEvent() {
+      patchAnimation(scope, boardId, def.id, {
+        cameraEvent: eventRule ? structuredClone(eventRule) : null,
+        ...(eventRule && { cameraTrigger: null }),
+      });
+      syncPill();
+    }
+
+    makeEditorSelect(card, "Trigger mode", modeOptions, mode, nextMode => {
+      mode = nextMode;
+      if (!mode) {
+        triggerDraft = null;
+        eventRule = null;
+        patchAnimation(scope, boardId, def.id, { cameraTrigger: null, cameraEvent: null });
+        syncPill();
+        drawBody();
+      } else if (mode === "object") {
+        eventRule = null;
+        triggerDraft = {
+          modelId: models.length === 1 ? models[0].id : "",
+          className: "",
+          minConfidence: 0.62,
+          verificationOpacity: null,
+          soundRule: "start",
+          clearClassName: "",
+          slotClusters: null,
+          roomIds: [],
+        };
+        saveTrigger();
+        drawBody();
+      } else if (mode === "object-move") {
+        eventRule = null;
+        triggerDraft = { kind: "projection-object-move", minMoveDistance: 0.08, roomIds: [], dockChangeOnly: false };
+        saveTrigger();
+        drawBody();
+      } else {
+        triggerDraft = null;
+        const durationMs = mode === "once" || mode === "entry" || mode === "track-entry" ? 6000 : null;
+        eventRule = {
+          mode,
+          conditions: [conditionFor(mode)],
+          logic: "all",
+          roomIds: [],
+          durationMs,
+          frames: 4,
+          stableMs: 1400,
+          windowMs: 7000,
+        };
+        saveEvent();
+        drawBody();
+      }
+    });
+    card.append(body);
+
+    function drawBody() {
+      body.replaceChildren();
+      syncPill();
+
+      if (!mode) {
+        const builtinTrack = describeBuiltinTrackRule(scope, def, boardId);
+        if (builtinTrack) {
+          const notice = document.createElement("div");
+          notice.className = "anim-editor-trigger-notice";
+          const p = document.createElement("p");
+          p.textContent = `Triggered automatically by Classic Nemesis built-in rule: ${builtinTrack}. Choose any Trigger mode above to customize or override it.`;
+          notice.append(p);
+          body.append(notice);
+        }
+        return;
+      }
+
+      if (mode === "object-move") {
+        const distPct = Number.isFinite(triggerDraft?.minMoveDistance)
+          ? Number((triggerDraft.minMoveDistance * 100).toFixed(1)) : 8;
+        makeEditorNumber(body, "Minimum move distance (%)", distPct, 0.5, 100, 0.5, value => {
+          triggerDraft.minMoveDistance = Math.max(0.005, Math.min(1, (value ?? 8) / 100));
+          saveTrigger();
+        });
+        const dockCb = document.createElement("input");
+        dockCb.type = "checkbox";
+        dockCb.checked = triggerDraft?.dockChangeOnly === true;
+        dockCb.addEventListener("change", () => {
+          triggerDraft.dockChangeOnly = dockCb.checked;
+          saveTrigger();
+        });
+        makeEditorField(body, "Only when dock changes", dockCb, { inlineCheckbox: true });
+        buildMultiChecklist(body, "Target rooms / objects (optional)", triggerDraft?.roomIds ?? [], roomIds => {
+          triggerDraft.roomIds = roomIds;
+          saveTrigger();
+        }, rooms);
+        return;
+      }
+
+      if (mode === "object") {
+        const modelOptions = models.map(m => [m.id, m.name]);
+        if (triggerDraft?.modelId && !models.some(m => m.id === triggerDraft.modelId)) {
+          modelOptions.push([triggerDraft.modelId, `${triggerDraft.modelId} (saved)`]);
+        }
+        const modelSelect = makeEditorSelect(body, "Trained model", [["", "Select a model"], ...modelOptions],
+          triggerDraft?.modelId ?? "", modelId => {
+            const nextClasses = models.find(m => m.id === modelId)?.classes ?? [];
+            triggerDraft.modelId = modelId;
+            if (!nextClasses.includes(triggerDraft.className)) triggerDraft.className = "";
+            if (!nextClasses.includes(triggerDraft.clearClassName)) triggerDraft.clearClassName = "";
+            saveTrigger();
+            drawBody();
+          });
+        modelSelect.name = "modelId";
+
+        const classes = models.find(m => m.id === triggerDraft?.modelId)?.classes ?? [];
+        const classChoices = [...new Set([...classes, ...(triggerDraft?.className ? [triggerDraft.className] : [])])];
+        const classSelect = makeEditorSelect(body, "Detected class", [["", "Select a class"], ...classChoices.map(c => [c, c])],
+          triggerDraft?.className ?? "", className => {
+            triggerDraft.className = className;
+            saveTrigger();
+          });
+        classSelect.name = "className";
+        classSelect.disabled = !triggerDraft?.modelId;
+
+        const clearChoices = [...new Set([...classes, ...(triggerDraft?.clearClassName ? [triggerDraft.clearClassName] : [])])];
+        const clearSelect = makeEditorSelect(body, "Clear on opposite class (optional)", [["", "None"], ...clearChoices.map(c => [c, c])],
+          triggerDraft?.clearClassName ?? "", clearClassName => {
+            triggerDraft.clearClassName = clearClassName;
+            saveTrigger();
+          });
+        clearSelect.name = "clearClassName";
+        clearSelect.disabled = !triggerDraft?.modelId;
+
+        makeEditorNumber(body, "Minimum confidence", triggerDraft?.minConfidence ?? 0.62, 0.25, 1, 0.01, value => {
+          triggerDraft.minConfidence = value ?? 0.62;
+          saveTrigger();
+        });
+        if (scope === "room") {
+          makeEditorNumber(body, "Verification opacity (optional)", triggerDraft?.verificationOpacity, 0.1, 1, 0.01, value => {
+            triggerDraft.verificationOpacity = value;
+            saveTrigger();
+          }, "Keep animation opacity");
+          buildMultiChecklist(body, "Target rooms (optional)", triggerDraft?.roomIds ?? [], roomIds => {
+            triggerDraft.roomIds = roomIds;
+            saveTrigger();
+          }, rooms);
+          const slotInput = document.createElement("input");
+          slotInput.type = "text";
+          slotInput.placeholder = "e.g. P01=S01, P02=S02, P03=S03";
+          slotInput.value = triggerDraft?.slotClusters
+            ? Object.entries(triggerDraft.slotClusters).map(([slot, cluster]) => `${slot}=${cluster}`).join(", ")
+            : "";
+          slotInput.addEventListener("change", () => {
+            const parsed = Object.fromEntries(slotInput.value.split(",")
+              .map(pair => pair.split("=").map(part => part.trim()))
+              .filter(([slot, cluster]) => slot && cluster));
+            triggerDraft.slotClusters = Object.keys(parsed).length ? parsed : null;
+            saveTrigger();
+          });
+          makeEditorField(body, "Slot to cluster mapping (optional)", slotInput);
+        }
+        makeEditorSelect(body, "Play sound when", [
+          ["start", "The animation starts"],
+          ["count-increase", "The count increases on the board"],
+        ], triggerDraft?.soundRule ?? "start", soundRule => {
+          triggerDraft.soundRule = soundRule;
+          saveTrigger();
+        });
+        return;
+      }
+
+      // Multi-condition / Track / Room-presence Camera Event modes
+      if (!eventRule) return;
+      const settings = patch => { Object.assign(eventRule, patch); saveEvent(); };
+      const oneShot = eventRule.mode === "once" || eventRule.mode === "entry" || eventRule.mode === "track-entry";
+      makeEditorSelect(body, "Automation status", [["true", "Enabled"], ["false", "Paused"]],
+        eventRule.enabled !== false, value => settings({ enabled: value === "true" }));
+      if (eventRule.mode === "once" || eventRule.mode === "entry" || eventRule.mode === "hold" || eventRule.mode === "while") {
+        makeEditorSelect(body, "Match", [["all", "All conditions"], ["any", "Any condition"]], eventRule.logic || "all",
           logic => settings({ logic }));
       }
       if (scope === "room") {
-        const label = rule.mode === "while" ? "Eligible rooms (empty allows any room)" : "Target rooms";
-        roomChoices(rules, label, rule.roomIds ?? [], roomIds => settings({ roomIds }));
-        if (rule.mode !== "while") {
-          number(rules, "Start delay (ms)", rule.delayMs ?? 0, 0, 60000, 100, delayMs => settings({ delayMs }));
+        const label = eventRule.mode === "while" ? "Eligible rooms (empty allows any room)" : "Target rooms";
+        buildMultiChecklist(body, label, eventRule.roomIds ?? [], roomIds => settings({ roomIds }), rooms);
+        if (eventRule.mode !== "while") {
+          makeEditorNumber(body, "Start delay (ms)", eventRule.delayMs ?? 0, 0, 60000, 100, delayMs => settings({ delayMs }));
         }
       }
-      if (rule.mode === "while") {
+      if (eventRule.mode === "while") {
         const profiles = [
           ["room", "Room", ctx.getRoomFxProfile(boardId)],
           ["inside", "Inside", ctx.getInsideFxProfile(boardId)],
@@ -1138,61 +1160,61 @@
         const choices = profiles.flatMap(([sourceScope, label, profile]) => (profile?.animations ?? [])
           .filter(animation => sourceScope !== scope || animation.id !== def.id)
           .map(animation => [JSON.stringify([sourceScope, animation.id]), `${label} · ${animation.name}`]));
-        const gate = rule.animationGate;
+        const gate = eventRule.animationGate;
         const selected = gate ? JSON.stringify([gate.scope, gate.animationId]) : "";
         if (selected && !choices.some(([key]) => key === selected)) choices.push([selected, "Missing animation"]);
-        choose(rules, "Linked animation", [["", "None"], ...choices], selected, value => {
+        makeEditorSelect(body, "Linked animation", [["", "None"], ...choices], selected, value => {
           const [sourceScope, animationId] = value ? JSON.parse(value) : [];
           settings({ animationGate: value ? { scope: sourceScope, animationId, timing: gate?.timing ?? "after-start" } : null });
-          drawRules();
+          drawBody();
         });
         if (gate) {
-          choose(rules, "Allow this effect", [["before-start", "Before the linked animation first starts"],
-            ["after-start", "After the linked animation first starts"]], gate.timing,
+          makeEditorSelect(body, "Allow this effect", [["before-start", "Before the linked animation first starts"],
+            ["after-start", "After the linked animation first starts"]], gate.timing || "after-start",
           timing => settings({ animationGate: { ...gate, timing } }));
         }
       }
       if (oneShot) {
-        number(rules, "Duration (ms)", rule.durationMs, 1000, 60000, 100, durationMs => settings({ durationMs }),
-          rule.mode === "once" ? "Until cleared" : "6000");
+        makeEditorNumber(body, "Duration (ms)", eventRule.durationMs, 1000, 60000, 100, durationMs => settings({ durationMs }),
+          eventRule.mode === "once" ? "Until cleared" : "6000");
         const group = document.createElement("input");
         group.type = "text";
         group.maxLength = 80;
         group.pattern = "[A-Za-z0-9._\\-]*";
-        group.value = rule.exclusiveGroup ?? "";
+        group.value = eventRule.exclusiveGroup ?? "";
         group.addEventListener("change", () => {
           if (group.reportValidity()) settings({ exclusiveGroup: group.value.trim() });
         });
-        field(rules, "Exclusive group (optional)", group);
+        makeEditorField(body, "Exclusive group (optional)", group);
       }
-      if (scope !== "room" && rule.mode !== "while") {
-        choose(rules, "Other animations", [["false", "Keep playing"], ["true", "Suspend while active"]],
-          rule.suppressOthers === true, value => settings({ suppressOthers: value === "true" }));
+      if (scope !== "room" && eventRule.mode !== "while") {
+        makeEditorSelect(body, "Other animations", [["false", "Keep playing"], ["true", "Suspend while active"]],
+          eventRule.suppressOthers === true, value => settings({ suppressOthers: value === "true" }));
       }
-      if (oneShot || (scope !== "room" && rule.mode !== "while")) {
-        number(rules, "Event priority", rule.priority ?? 0, 0, 99, 1, priority => settings({ priority }));
+      if (oneShot || (scope !== "room" && eventRule.mode !== "while")) {
+        makeEditorNumber(body, "Event priority", eventRule.priority ?? 0, 0, 99, 1, priority => settings({ priority }));
       }
       if (scope === "room") {
         const other = (ctx.getRoomFxProfile(boardId)?.animations ?? []).filter(animation => animation.id !== def.id);
-        choose(rules, "Hide this animation while active", [["", "None"], ...other.map(animation => [animation.id, animation.name])],
-          rule.replacesAnimationId, replacesAnimationId => settings({ replacesAnimationId }));
+        makeEditorSelect(body, "Hide this animation while active", [["", "None"], ...other.map(animation => [animation.id, animation.name])],
+          eventRule.replacesAnimationId, replacesAnimationId => settings({ replacesAnimationId }));
       }
-      if (rule.conditions.some(condition => condition.kind !== "track")) {
-        number(rules, "Confirmations in camera frames", rule.frames, 2, 20, 1, frames => settings({ frames }));
-        number(rules, "Minimum confirmation time (ms)", rule.stableMs, 0, 10000, 100, stableMs => settings({ stableMs }));
+      if (eventRule.conditions.some(condition => condition.kind !== "track")) {
+        makeEditorNumber(body, "Confirmations in camera frames", eventRule.frames, 2, 20, 1, frames => settings({ frames }));
+        makeEditorNumber(body, "Minimum confirmation time (ms)", eventRule.stableMs, 0, 10000, 100, stableMs => settings({ stableMs }));
       }
-      if (rule.conditions.some(condition => condition.kind === "replacement")) {
-        number(rules, "Maximum time between changes (ms)", rule.windowMs, 1000, 30000, 100,
+      if (eventRule.conditions.some(condition => condition.kind === "replacement")) {
+        makeEditorNumber(body, "Maximum time between changes (ms)", eventRule.windowMs, 1000, 30000, 100,
           windowMs => settings({ windowMs }));
       }
 
-      rule.conditions.forEach((condition, index) => {
+      eventRule.conditions.forEach((condition, index) => {
         const wrapper = document.createElement("fieldset");
         wrapper.className = "anim-editor-event-condition";
-        const update = patch => { Object.assign(condition, patch); save(); };
-        rules.append(wrapper);
-        if (rule.mode === "once" || rule.mode === "entry" || rule.mode === "hold") {
-          const kindOptions = rule.mode === "hold"
+        const update = patch => { Object.assign(condition, patch); saveEvent(); };
+        body.append(wrapper);
+        if (eventRule.mode === "once" || eventRule.mode === "entry" || eventRule.mode === "hold") {
+          const kindOptions = eventRule.mode === "hold"
             ? [["count", "Minimum visible object count"], ["track-meet", "Track marker meets target class"]]
             : [
               ["replacement", "An object appears and another disappears in its room"],
@@ -1200,41 +1222,41 @@
               ["track-meet", "Track marker meets target class"],
               ["track", "Track reaches a value"],
             ];
-          choose(wrapper, "Condition", kindOptions, condition.kind, kind => {
-            rule.conditions[index] = kind === "track" ? { kind, track: "round", value: 0 }
-              : kind === "track-meet" ? { kind, modelId: condition.modelId || "", className: "track-marker", targetClasses: [], minConfidence: .55 }
-              : { kind, modelId: condition.modelId || "", className: "", minConfidence: .8, ...(kind === "count" && { minCount: 1 }) };
-            save();
-            drawRules();
+          makeEditorSelect(wrapper, "Condition", kindOptions, condition.kind, kind => {
+            eventRule.conditions[index] = kind === "track" ? { kind, track: "round", value: 0 }
+              : kind === "track-meet" ? { kind, modelId: condition.modelId || (models.length === 1 ? models[0].id : ""), className: "track-marker", targetClasses: [], minConfidence: .55 }
+              : { kind, modelId: condition.modelId || (models.length === 1 ? models[0].id : ""), className: "", minConfidence: .8, ...(kind === "count" && { minCount: 1 }) };
+            saveEvent();
+            drawBody();
           });
         }
         if (condition.kind === "track") {
-          const label = rule.mode === "track-entry" ? index === 0 ? "Trigger and reset track" : "Required track" : "Track";
-          choose(wrapper, label, [["round", "Round"], ["self-destruct", "Self-destruct"]], condition.track, track => {
+          const label = eventRule.mode === "track-entry" ? index === 0 ? "Trigger and reset track" : "Required track" : "Track";
+          makeEditorSelect(wrapper, label, [["round", "Round"], ["self-destruct", "Self-destruct"]], condition.track, track => {
             update({ track, value: 0 });
-            drawRules();
+            drawBody();
           });
           const limit = condition.track === "round" ? 15 : 6;
           const values = Array.from({ length: limit + 1 }, (_, value) => [String(value), String(value)]);
           if (condition.track === "self-destruct") values.unshift(["inactive", "Inactive"]);
-          choose(wrapper, "Comparison", [["equal", "Equals"], ["not-equal", "Does not equal"]],
+          makeEditorSelect(wrapper, "Comparison", [["equal", "Equals"], ["not-equal", "Does not equal"]],
             condition.comparison ?? "equal", comparison => update({ comparison }));
-          choose(wrapper, "Value", values, condition.value === null ? "inactive" : condition.value,
+          makeEditorSelect(wrapper, "Value", values, condition.value === null ? "inactive" : (condition.value ?? 0),
             value => update({ value: value === "inactive" ? null : Number(value) }));
         } else {
           const modelOptions = models.map(model => [model.id, model.name]);
           if (condition.modelId && !models.some(model => model.id === condition.modelId)) {
             modelOptions.push([condition.modelId, condition.modelId]);
           }
-          choose(wrapper, "Trained model", [["", "Select a model"], ...modelOptions], condition.modelId, modelId => {
+          makeEditorSelect(wrapper, "Trained model", [["", "Select a model"], ...modelOptions], condition.modelId, modelId => {
             update({ modelId, className: "", addedClass: "", removedClass: "" });
-            drawRules();
+            drawBody();
           });
           const classes = models.find(model => model.id === condition.modelId)?.classes ?? [];
           const classField = (label, key) => {
             const current = condition[key];
             const choices = [...new Set([...classes, ...(current ? [current] : [])])];
-            choose(wrapper, label, [["", "Select a class"], ...choices.map(name => [name, name])],
+            makeEditorSelect(wrapper, label, [["", "Select a class"], ...choices.map(name => [name, name])],
               current, name => update({ [key]: name }));
           };
           if (condition.kind === "replacement") {
@@ -1250,10 +1272,10 @@
           } else {
             classField("Detected class", "className");
           }
-          number(wrapper, "Minimum confidence", condition.minConfidence ?? .8, .25, 1, .01,
+          makeEditorNumber(wrapper, "Minimum confidence", condition.minConfidence ?? .8, .25, 1, .01,
             minConfidence => update({ minConfidence }));
           if (condition.kind === "count") {
-            number(wrapper, "Minimum object count", condition.minCount ?? 1, 1, 200, 1,
+            makeEditorNumber(wrapper, "Minimum object count", condition.minCount ?? 1, 1, 200, 1,
               minCount => update({ minCount }));
             const boardTrack = ctx.getBoard(boardId)?.cameraTracks?.timeTrack;
             const regionChoices = [["", "Anywhere on board"]];
@@ -1261,7 +1283,7 @@
               regionChoices.push(["track", boardTrack?.label ? `${boardTrack.label} only` : "Board track strip only"]);
             }
             regionChoices.push(["rooms", "Selected rooms / zones only"]);
-            choose(wrapper, "Detection area", regionChoices, condition.region ?? "", region => {
+            makeEditorSelect(wrapper, "Detection area", regionChoices, condition.region ?? "", region => {
               if (region === "track") {
                 condition.region = "track";
                 delete condition.roomIds;
@@ -1272,68 +1294,60 @@
                 delete condition.region;
                 delete condition.roomIds;
               }
-              save();
-              drawRules();
+              saveEvent();
+              drawBody();
             });
             if (condition.region === "rooms") {
               const detectionZones = rooms.filter(room => !room?.meta?.projectionObject);
               const existingIds = new Set(detectionZones.map(room => room.id));
               const savedIds = Array.isArray(condition.roomIds) ? condition.roomIds : [];
               const missing = savedIds.filter(id => !existingIds.has(id)).map(id => ({ id, name: id }));
-              roomChoices(wrapper, "Detection rooms / zones", savedIds, roomIds => update({ roomIds }),
+              buildMultiChecklist(wrapper, "Detection rooms / zones", savedIds, roomIds => update({ roomIds }),
                 [...detectionZones, ...missing]);
             }
           }
         }
-        if (rule.conditions.length > 1) {
+        if (eventRule.conditions.length > 1) {
           const remove = document.createElement("button");
           remove.type = "button";
           remove.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
           remove.textContent = "Remove condition";
           remove.addEventListener("click", () => {
-            rule.conditions.splice(index, 1);
-            save();
-            drawRules();
+            eventRule.conditions.splice(index, 1);
+            saveEvent();
+            drawBody();
           });
           wrapper.append(remove);
         }
       });
-      if (rule.conditions.length < 8) {
+      if (eventRule.conditions.length < 8) {
         const add = document.createElement("button");
         add.type = "button";
         add.className = "rd-btn rd-btn-ghost anim-editor-inline-btn";
         add.textContent = "Add condition";
         add.addEventListener("click", () => {
-          rule.conditions.push(conditionFor(rule.mode));
-          save();
-          drawRules();
+          eventRule.conditions.push(conditionFor(eventRule.mode));
+          saveEvent();
+          drawBody();
         });
-        rules.append(add);
+        body.append(add);
       }
     }
 
     void loadCameraModels().then(loaded => {
       if (!card.isConnected || !loaded.length) return;
       models = loaded;
-      drawRules();
+      drawBody();
     });
     card.addEventListener("toggle", async () => {
       if (!card.open) return;
-      try {
-        const assets = window.TT_BEAMER_RUNTIME_ANIMATION_EDITOR_EDIT_PANE_ASSET_PICKER;
-        const [loadedModels, paths, firePaths] = await Promise.all([
-          loadCameraModels({ force: true }),
-          assets.fetchSoundResources(["mp3", "wav", "ogg", "m4a"]),
-          assets.fetchAnimationResources("gif"),
-        ]);
-        if (loadedModels.length) models = loadedModels;
-        sounds = paths;
-        gifs = firePaths;
-        if (card.isConnected) drawRules();
-      } catch { /* Saved conditions remain editable while the catalog is unavailable. */ }
+      const loaded = await loadCameraModels({ force: true });
+      if (card.isConnected && loaded.length) {
+        models = loaded;
+        drawBody();
+      }
     });
-    card._syncCameraState = updateEventStatus;
-    drawRules();
+    drawBody();
     return card;
   }
 
@@ -1589,6 +1603,15 @@
         set: (key, value) => patchAnimation(scope, boardId, def.id, { [key]: value }),
       });
       for (const row of fadeRows) card.append(row);
+    }
+    if (scope === "room") {
+      const rooms = ctx.getBoard(boardId)?.rooms ?? [];
+      buildMultiChecklist(card, "Start by default in rooms", def.defaultRoomIds ?? [], ids =>
+        patchAnimation(scope, boardId, def.id, { defaultRoomIds: ids }), rooms);
+      const definitions = ctx.getRoomFxProfile(boardId)?.animations ?? [];
+      makeEditorSelect(card, "Replaces this animation in the same room", [["", "None"],
+        ...definitions.filter(animation => animation.id !== def.id).map(animation => [animation.id, animation.name])],
+      def.replacesAnimationId, replacesAnimationId => patchAnimation(scope, boardId, def.id, { replacesAnimationId }));
     }
     return card;
   }

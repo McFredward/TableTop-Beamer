@@ -1282,15 +1282,30 @@ details.anim-editor-card-collapsible[open] .anim-editor-card-summary::after {
   font-size: 11px;
   opacity: 0.85;
 }
+.anim-editor-card-body {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
 .anim-editor-event-condition {
   display: grid;
   gap: 0.65rem;
-  margin: 0.75rem 0;
+  margin: 0.25rem 0;
   padding: 0.75rem;
   min-width: 0;
   border: 1px solid var(--c-border);
   border-radius: 10px;
   background: color-mix(in srgb, var(--c-surface) 45%, transparent);
+}
+.anim-editor-event-condition details[open] {
+  display: grid;
+  gap: 10px;
+}
+.anim-editor-event-condition details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--c-text-2);
+  padding: 4px 0;
 }
 .anim-editor-event-condition > legend {
   padding: 0 6px;

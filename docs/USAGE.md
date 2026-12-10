@@ -13,7 +13,7 @@ for the high-level overview see the [README](../README.md).
   - [Right-click menu](#right-click-menu)
   - [Keyboard](#keyboard)
 - [Dashboard vs. Settings](#dashboard-vs-settings)
-  - [Camera events & detection areas](#camera-events--detection-areas)
+  - [Camera automation & detection areas](#camera-automation--detection-areas)
   - [Link camera effects to another animation](#link-camera-effects-to-another-animation)
 - [AI Xeno Player (optional)](#ai-xeno-player-optional)
 - [Quick-Mode Tap Action](#quick-mode-tap-action)
@@ -131,9 +131,9 @@ the **Ambience** switch on supported boards (including camera-driven distant
 alien shrieks on Nemesis boards), and — when the AI Xeno Player is enabled —
 quick toggles for Xeno sound effects and voice narration.
 
-### Camera events & detection areas
+### Camera automation & detection areas
 
-In **Animation Editor → Camera event**, every `Minimum visible object count`
+In **Animation Editor → Camera automation**, every animation (Room, Inside, and Outside) shares the same unified **Trigger mode** selector (follow a detected object, movable object movement, multi-condition room presence, object count / track-meet rules, or track values). Every `Minimum visible object count`
 condition exposes a **Detection area** dropdown so board-edge or track tokens
 never misfire when misclassified elsewhere on the table:
 
@@ -150,7 +150,7 @@ flicker with independent per-room timing seeds.
 
 ### Link camera effects to another animation
 
-In **Animation Editor → Camera event**, choose **While an object is in the room**.
+In **Animation Editor → Camera automation**, choose **While an object is in the room (multi-condition)**.
 Select a **Linked animation** and choose whether the camera effect is allowed
 before or after that animation first starts. The object and eligible room
 conditions still apply. The link is saved with the board and included in its export.
