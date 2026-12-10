@@ -582,5 +582,6 @@ export function createProjectionObjects({ file, getRooms, publish, onMove, now =
       return { ...room, meta: { ...room.meta, projectionObject: object },
         polygon: placeProjectionObject(room.polygon, dock?.at ?? placement.center, space) };
     },
+    surfaceFor,
   };
 }

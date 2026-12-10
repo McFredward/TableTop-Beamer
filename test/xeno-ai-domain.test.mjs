@@ -247,12 +247,15 @@ test("Xeno Player match lifecycle obeys Page 27 hand limits, reshuffle, pass, ca
   assert.equal(normalizeXenoAiConfig({ enabled: false }, "nemesis-lockdown-b").enabled, false);
 });
 
-test("Lockdown Intruder Event deck has all 20 official cards with local assets and board-aware selection", () => {
-  assert.equal(LOCKDOWN_EVENT_CARDS.length, 20);
+test("Lockdown Event deck includes all Core + Intruder cards with local assets and board-aware selection", () => {
+  assert.equal(LOCKDOWN_EVENT_CARDS.length, 28);
   const lockdownList = getEventCardsForBoard("nemesis-lockdown-b");
   const baseList = getEventCardsForBoard("nemesis-board-a");
-  assert.equal(lockdownList.length, 20);
+  assert.equal(lockdownList.length, 28);
   assert.equal(lockdownList[0].id, "lockdown-event-01");
+  assert.ok(lockdownList.some(c => c.id === "lockdown-event-21" && c.name === "FIRE IN THE HOLE"));
+  assert.ok(lockdownList.some(c => c.id === "lockdown-event-22" && c.name === "ELEVATOR SHUTDOWN"));
+  assert.ok(lockdownList.some(c => c.id === "lockdown-event-26" && c.name === "SANITARY NETWORK FAILURE"));
   assert.equal(baseList.length, EVENT_CARDS.length);
   assert.equal(baseList[0].id, "event-01");
 

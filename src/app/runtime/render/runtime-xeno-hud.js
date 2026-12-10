@@ -32,7 +32,7 @@ function getCachedImage(src) {
 // Compute the board-relative Card Scanner sub-rect inside the HUD so the vision observer
 // can crop the exact physical slots where players lay 2-3 Attack or Event cards.
 export function getCardScannerSubRect() {
-  return { x: 0.03, y: 0.12, width: 0.94, height: 0.59 };
+  return { x: 0.025, y: 0.08, width: 0.95, height: 0.63 };
 }
 
 function drawChamferedRect(c, x, y, w, h, cut = 12) {
@@ -294,10 +294,88 @@ function createXenoHudController() {
     return true;
   }
 
+  let spotlightMaskCanvas = null;
+  let spotlightMaskCtx = null;
+
+  function ensureSpotlightMask(width, height) {
+    if (!spotlightMaskCanvas) {
+      spotlightMaskCanvas = document.createElement("canvas");
+      spotlightMaskCtx = spotlightMaskCanvas.getContext("2d");
+    }
+    if (spotlightMaskCanvas.width !== width) spotlightMaskCanvas.width = width;
+    if (spotlightMaskCanvas.height !== height) spotlightMaskCanvas.height = height;
+    return spotlightMaskCtx;
+  }
+
+  function drawFullBoardScanningSweep(c, width, height, now) {
+    const t = now * 0.001;
+    // Continuous crimson scanner sweep from left to right across the ENTIRE board
+    const progress = ((t * 0.42) % 1.28) - 0.14;
+    const beamX = progress * width;
+    const trailW = Math.max(90, width * 0.20);
+
+    c.save();
+    try {
+      // Subtle dark red veil so the crimson beam pops dramatically over running animations
+      c.fillStyle = "rgba(0, 0, 0, 0.34)";
+      c.fillRect(0, 0, width, height);
+
+      // Trailing crimson holographic wash behind the moving laser
+      const grad = c.createLinearGradient(beamX - trailW, 0, beamX + trailW * 0.18, 0);
+      grad.addColorStop(0, "rgba(255, 18, 48, 0)");
+      grad.addColorStop(0.55, "rgba(255, 22, 54, 0.18)");
+      grad.addColorStop(0.86, "rgba(255, 34, 68, 0.52)");
+      grad.addColorStop(0.95, "rgba(255, 190, 200, 0.85)");
+      grad.addColorStop(1, "rgba(255, 34, 68, 0)");
+      c.fillStyle = grad;
+      c.fillRect(beamX - trailW, 0, trailW * 1.18, height);
+
+      // Razor-sharp glowing laser core line
+      c.strokeStyle = "#ff2a4a";
+      c.lineWidth = Math.max(4, width * 0.0045);
+      c.shadowColor = "#ff1e42";
+      c.shadowBlur = 24;
+      c.beginPath();
+      c.moveTo(beamX, 0);
+      c.lineTo(beamX, height);
+      c.stroke();
+
+      c.strokeStyle = "#ffe5ea";
+      c.lineWidth = Math.max(1.5, width * 0.0015);
+      c.shadowBlur = 8;
+      c.beginPath();
+      c.moveTo(beamX, 0);
+      c.lineTo(beamX, height);
+      c.stroke();
+      c.shadowBlur = 0;
+
+      // Subtle telemetry scan ticks trailing inside the beam
+      const tickStep = Math.max(36, Math.round(height / 16));
+      c.strokeStyle = "rgba(255, 95, 120, 0.45)";
+      c.lineWidth = 1.5;
+      for (let y = tickStep * 0.5; y < height; y += tickStep) {
+        const len = 10 + 14 * (0.5 + 0.5 * Math.sin(t * 7 + y * 0.08));
+        c.beginPath();
+        c.moveTo(beamX - len, y);
+        c.lineTo(beamX - 2, y);
+        c.stroke();
+      }
+    } finally {
+      c.restore();
+    }
+  }
+
   function drawBoardHighlights(c, board, { width, height, now = performance.now() } = {}) {
     if (!snapshot?.enabled || !snapshot?.config?.boardHighlights?.enabled) return;
     const match = snapshot.match;
     if (!match || !board || match.boardId !== board.id) return;
+
+    // 1. Full-board left-to-right crimson laser scan sweep during scanning / thinking!
+    if (match.phase === "scanning" || match.phase === "thinking") {
+      drawFullBoardScanningSweep(c, width, height, now);
+      return;
+    }
+
     const highlights = match.activePlay?.highlights;
     if (!highlights || (!highlights.rooms?.length && !highlights.corridors?.length)) return;
 
@@ -311,6 +389,72 @@ function createXenoHudController() {
 
     c.save();
     try {
+      // 2. SPOTLIGHT DIMMING VEIL:
+      // Dim ALL other running animations AND the outside background across the entire board (~84% dark),
+      // punching crisp luminous cutouts ONLY over the highlighted Xeno rooms and movement corridors so
+      // the target location becomes the single unmistakably brightest spotlight on the table!
+      const mctx = ensureSpotlightMask(width, height);
+      if (mctx) {
+        mctx.save();
+        mctx.globalCompositeOperation = "source-over";
+        mctx.clearRect(0, 0, width, height);
+        mctx.fillStyle = "rgba(0, 0, 0, 0.84)";
+        mctx.fillRect(0, 0, width, height);
+
+        mctx.globalCompositeOperation = "destination-out";
+        // Cut out highlighted rooms with a soft feathered halo
+        for (const item of highlights.rooms ?? []) {
+          const room = findRoomByName(item.room);
+          if (!room) continue;
+          if (traceRoomPoly(mctx, room, width, height)) {
+            mctx.fillStyle = "#ffffff";
+            mctx.shadowColor = "#ffffff";
+            mctx.shadowBlur = Math.max(18, width * 0.018);
+            mctx.fill();
+            mctx.lineWidth = Math.max(12, width * 0.012);
+            mctx.strokeStyle = "#ffffff";
+            mctx.stroke();
+            mctx.shadowBlur = 0;
+          }
+          const ctr = roomCentroid(room, width, height);
+          if (ctr) {
+            const haloR = Math.max(46, width * 0.055);
+            const g = mctx.createRadialGradient(ctr[0], ctr[1], haloR * 0.35, ctr[0], ctr[1], haloR);
+            g.addColorStop(0, "rgba(255, 255, 255, 1)");
+            g.addColorStop(0.7, "rgba(255, 255, 255, 0.72)");
+            g.addColorStop(1, "rgba(255, 255, 255, 0)");
+            mctx.fillStyle = g;
+            mctx.beginPath();
+            mctx.arc(ctr[0], ctr[1], haloR, 0, Math.PI * 2);
+            mctx.fill();
+          }
+        }
+        // Cut out highlighted corridors and movement paths
+        for (const corr of highlights.corridors ?? []) {
+          const corrRoom = findRoomByName(corr.corridorName, corr.corridorRoomId);
+          if (corrRoom && traceRoomPoly(mctx, corrRoom, width, height)) {
+            mctx.fillStyle = "#ffffff";
+            mctx.fill();
+            mctx.lineWidth = Math.max(10, width * 0.01);
+            mctx.strokeStyle = "#ffffff";
+            mctx.stroke();
+          }
+          const pFrom = roomCentroid(findRoomByName(corr.from), width, height);
+          const pTo = roomCentroid(findRoomByName(corr.to), width, height);
+          if (pFrom && pTo) {
+            mctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+            mctx.lineWidth = Math.max(22, width * 0.024);
+            mctx.lineCap = "round";
+            mctx.beginPath();
+            mctx.moveTo(pFrom[0], pFrom[1]);
+            mctx.lineTo(pTo[0], pTo[1]);
+            mctx.stroke();
+          }
+        }
+        mctx.restore();
+        c.drawImage(spotlightMaskCanvas, 0, 0);
+      }
+
       // A) Draw Corridor movement paths first (under room badges)
       for (const corr of highlights.corridors ?? []) {
         const corrRoom = findRoomByName(corr.corridorName, corr.corridorRoomId);
@@ -321,11 +465,11 @@ function createXenoHudController() {
 
         if (corrRoom && traceRoomPoly(c, corrRoom, width, height)) {
           c.fillStyle = corr.breakDoor
-            ? `rgba(255, 65, 35, ${0.28 + 0.22 * pulse})`
-            : `rgba(255, 42, 74, ${0.22 + 0.20 * pulse})`;
+            ? `rgba(255, 95, 35, ${0.42 + 0.24 * pulse})`
+            : `rgba(255, 42, 74, ${0.34 + 0.24 * pulse})`;
           c.fill();
-          c.strokeStyle = corr.breakDoor ? "#ff9233" : "#ff3b5c";
-          c.lineWidth = Math.max(2.5, width * 0.003);
+          c.strokeStyle = corr.breakDoor ? "#ffd040" : "#ff4468";
+          c.lineWidth = Math.max(3.5, width * 0.004);
           c.stroke();
         }
 
@@ -337,8 +481,10 @@ function createXenoHudController() {
           if (dist > 8) {
             const angle = Math.atan2(dy, dx);
             c.save();
-            c.strokeStyle = `rgba(255, 70, 95, ${0.65 + 0.3 * pulse})`;
-            c.lineWidth = Math.max(3, width * 0.004);
+            c.strokeStyle = `rgba(255, 95, 115, ${0.78 + 0.22 * pulse})`;
+            c.lineWidth = Math.max(4, width * 0.005);
+            c.shadowColor = "#ff2a4a";
+            c.shadowBlur = 12;
             c.setLineDash([14, 10]);
             c.lineDashOffset = -t * 72;
             c.beginPath();
@@ -346,6 +492,7 @@ function createXenoHudController() {
             c.lineTo(pTo[0], pTo[1]);
             c.stroke();
             c.setLineDash([]);
+            c.shadowBlur = 0;
 
             // Flowing chevron arrows
             const chevronCount = Math.max(2, Math.min(5, Math.floor(dist / 65)));
@@ -354,12 +501,12 @@ function createXenoHudController() {
               if (frac < 0.14 || frac > 0.88) continue;
               const px = pFrom[0] + dx * frac;
               const py = pFrom[1] + dy * frac;
-              const sz = Math.max(9, width * 0.011);
+              const sz = Math.max(10, width * 0.012);
               c.save();
               c.translate(px, py);
               c.rotate(angle);
               c.strokeStyle = "#ffffff";
-              c.lineWidth = Math.max(2.5, width * 0.0028);
+              c.lineWidth = Math.max(3, width * 0.0032);
               c.beginPath();
               c.moveTo(-sz * 0.65, -sz * 0.65);
               c.lineTo(sz * 0.45, 0);
@@ -372,13 +519,13 @@ function createXenoHudController() {
             const mx = (pFrom[0] + pTo[0]) / 2;
             const my = (pFrom[1] + pTo[1]) / 2;
             const badgeText = corr.breakDoor ? "BREAK DOOR" : `#${corr.corridorNumber}`;
-            const fontSize = Math.max(12, Math.round(width * 0.015));
+            const fontSize = Math.max(13, Math.round(width * 0.016));
             c.font = `bold ${fontSize}px monospace`;
-            const tw = c.measureText(badgeText).width + 16;
+            const tw = c.measureText(badgeText).width + 18;
             const th = fontSize + 10;
-            c.fillStyle = corr.breakDoor ? "rgba(180, 35, 15, 0.94)" : "rgba(12, 16, 22, 0.92)";
-            c.strokeStyle = corr.breakDoor ? "#ffcc33" : "#35f29c";
-            c.lineWidth = 2;
+            c.fillStyle = corr.breakDoor ? "rgba(180, 35, 15, 0.96)" : "rgba(0, 0, 0, 0.94)";
+            c.strokeStyle = corr.breakDoor ? "#ffdd44" : "#35f29c";
+            c.lineWidth = 2.5;
             c.fillRect(mx - tw / 2, my - th / 2, tw, th);
             c.strokeRect(mx - tw / 2, my - th / 2, tw, th);
             c.fillStyle = "#ffffff";
@@ -390,49 +537,59 @@ function createXenoHudController() {
         }
       }
 
-      // B) Draw Room highlights (source, destination, attack, pursuit, heal, metamorphosis)
+      // B) Draw High-Intensity Spotlight Room Highlights
       for (const item of highlights.rooms ?? []) {
         const room = findRoomByName(item.room);
         if (!room) continue;
         const center = roomCentroid(room, width, height);
         const role = item.role;
 
-        let stroke = "#ff3355";
-        let fill = `rgba(255, 38, 68, ${0.22 + 0.18 * pulse})`;
+        let stroke = "#ff2d52";
+        let fill = `rgba(255, 48, 82, ${0.34 + 0.22 * pulse})`;
         if (role === "source") {
-          stroke = "#ffb833";
-          fill = `rgba(255, 184, 51, ${0.18 + 0.14 * pulse})`;
+          stroke = "#ffc233";
+          fill = `rgba(255, 194, 51, ${0.26 + 0.18 * pulse})`;
         } else if (role === "pursuit") {
           stroke = "#ffb833";
-          fill = `rgba(255, 165, 35, ${0.22 + 0.18 * pulse})`;
+          fill = `rgba(255, 180, 40, ${0.32 + 0.22 * pulse})`;
         } else if (role === "heal") {
           stroke = "#28f094";
-          fill = `rgba(40, 240, 148, ${0.22 + 0.16 * pulse})`;
+          fill = `rgba(40, 240, 148, ${0.32 + 0.20 * pulse})`;
         } else if (role === "metamorphosis") {
-          stroke = "#d638ff";
-          fill = `rgba(214, 56, 255, ${0.22 + 0.18 * pulse})`;
+          stroke = "#df4dff";
+          fill = `rgba(223, 77, 255, ${0.34 + 0.22 * pulse})`;
         }
 
         if (traceRoomPoly(c, room, width, height)) {
+          // Bright luminous white-tinted spotlight fill so the room glows cleanly on the physical board
           c.fillStyle = fill;
           c.fill();
+          c.fillStyle = `rgba(255, 255, 255, ${0.14 + 0.12 * pulse})`;
+          c.fill();
+
+          // Outer intense neon glow stroke
           c.strokeStyle = stroke;
-          c.lineWidth = Math.max(3, width * 0.004);
+          c.lineWidth = Math.max(5, width * 0.0075);
           c.shadowColor = stroke;
-          c.shadowBlur = 14 + 10 * pulse;
+          c.shadowBlur = 22 + 12 * pulse;
           c.stroke();
           c.shadowBlur = 0;
+
+          // Inner razor-sharp white spotlight rim
+          c.strokeStyle = `rgba(255, 255, 255, ${0.72 + 0.28 * pulse})`;
+          c.lineWidth = Math.max(2, width * 0.0024);
+          c.stroke();
         }
 
         if (center) {
           const [cx, cy] = center;
-          const rBase = Math.max(22, width * 0.028);
+          const rBase = Math.max(24, width * 0.030);
 
           // Attack reticle + animated crimson claw slashes
           if (role === "attack") {
-            const ringR = rBase * (0.85 + 0.35 * ((t * 1.1) % 1));
-            c.strokeStyle = `rgba(255, 45, 75, ${1 - ((t * 1.1) % 1)})`;
-            c.lineWidth = 3;
+            const ringR = rBase * (0.85 + 0.42 * ((t * 1.1) % 1));
+            c.strokeStyle = `rgba(255, 70, 95, ${1 - ((t * 1.1) % 1)})`;
+            c.lineWidth = 3.5;
             c.beginPath();
             c.arc(cx, cy, ringR, 0, Math.PI * 2);
             c.stroke();
@@ -441,22 +598,22 @@ function createXenoHudController() {
             c.save();
             c.translate(cx, cy);
             c.rotate(t * 0.9);
-            c.strokeStyle = "#ff4460";
-            c.lineWidth = 2.5;
+            c.strokeStyle = "#ffffff";
+            c.lineWidth = 3;
             for (let k = 0; k < 4; k++) {
               c.rotate(Math.PI / 2);
               c.beginPath();
-              c.moveTo(rBase * 0.45, 0);
-              c.lineTo(rBase * 0.95, 0);
+              c.moveTo(rBase * 0.42, 0);
+              c.lineTo(rBase * 0.98, 0);
               c.stroke();
             }
             c.restore();
 
             // Organic triple claw slash
             c.save();
-            c.strokeStyle = `rgba(255, 220, 225, ${0.55 + 0.45 * pulse})`;
-            c.lineWidth = 3;
-            for (const offset of [-10, 0, 10]) {
+            c.strokeStyle = `rgba(255, 240, 244, ${0.7 + 0.3 * pulse})`;
+            c.lineWidth = 3.5;
+            for (const offset of [-11, 0, 11]) {
               c.beginPath();
               c.moveTo(cx - rBase * 0.55 + offset, cy - rBase * 0.55 - offset * 0.35);
               c.lineTo(cx + rBase * 0.55 + offset, cy + rBase * 0.55 - offset * 0.35);
@@ -466,24 +623,24 @@ function createXenoHudController() {
           } else if (role === "pursuit" || role === "destination") {
             const wave = (t * 0.85) % 1;
             c.strokeStyle = role === "pursuit"
-              ? `rgba(255, 190, 50, ${1 - wave})`
-              : `rgba(255, 50, 80, ${1 - wave})`;
-            c.lineWidth = 3;
+              ? `rgba(255, 220, 90, ${1 - wave})`
+              : `rgba(255, 90, 115, ${1 - wave})`;
+            c.lineWidth = 3.5;
             c.beginPath();
-            c.arc(cx, cy, rBase * (0.4 + 0.95 * wave), 0, Math.PI * 2);
+            c.arc(cx, cy, rBase * (0.4 + 1.0 * wave), 0, Math.PI * 2);
             c.stroke();
           }
 
           if (item.label) {
-            const fontSize = Math.max(11, Math.round(width * 0.0125));
+            const fontSize = Math.max(12, Math.round(width * 0.0135));
             c.font = `bold ${fontSize}px monospace`;
             const text = String(item.label).slice(0, 28);
-            const tw = c.measureText(text).width + 14;
-            const th = fontSize + 8;
-            const ly = cy + rBase * 0.72;
-            c.fillStyle = "rgba(8, 10, 15, 0.88)";
-            c.strokeStyle = stroke;
-            c.lineWidth = 1.5;
+            const tw = c.measureText(text).width + 16;
+            const th = fontSize + 10;
+            const ly = cy + rBase * 0.74;
+            c.fillStyle = "rgba(0, 0, 0, 0.94)";
+            c.strokeStyle = "#ffffff";
+            c.lineWidth = 2;
             c.fillRect(cx - tw / 2, ly - th / 2, tw, th);
             c.strokeRect(cx - tw / 2, ly - th / 2, tw, th);
             c.fillStyle = "#ffffff";
@@ -546,27 +703,18 @@ function createXenoHudController() {
   }
 
   function drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse) {
-    // CRITICAL FOR CAMERA VISION: Keep interior strictly static matte dark gray so
-    // projector animation never perturbs camera occupancy baseline subtraction!
-    const borderThick = Math.max(3, Math.min(padW, padH) * 0.035);
-    c.fillStyle = "#11151b";
+    // CRITICAL FOR BEAMER + CAMERA VISION ON WHITE TABLES:
+    // Pure #000000 interior emits ZERO projector light so the physical table stays completely unlit
+    // and any small placed token (Noise token, red die/cube, miniature) has maximum contrast!
+    const borderThick = Math.max(3, Math.min(padW, padH) * 0.04);
+    c.fillStyle = "#000000";
     c.fillRect(padX, padY, padW, padH);
 
-    // Subtle static inner alignment crosshairs
-    c.strokeStyle = "rgba(180, 200, 220, 0.14)";
-    c.lineWidth = 1;
-    c.beginPath();
-    c.moveTo(padX + padW * 0.25, padY + padH * 0.5);
-    c.lineTo(padX + padW * 0.75, padY + padH * 0.5);
-    c.moveTo(padX + padW * 0.5, padY + padH * 0.25);
-    c.lineTo(padX + padW * 0.5, padY + padH * 0.75);
-    c.stroke();
-
-    // Animated outer bezel & corner brackets ONLY (outside the inner CV sampling ROI!)
+    // Animated outer bezel & corner brackets ONLY (strictly outside the 14%-inset CV sampling ROI!)
     const occupied = match.triggerPad?.state === "occupied";
     const isActivePlay = match.phase === "active_play" || (match.phase === "passed" && match.activePlay);
     const frameColor = isActivePlay
-      ? "#ff3355"
+      ? "#ff2a4a"
       : match.phase === "card_scan"
         ? "#ff9a2e"
         : occupied
@@ -575,8 +723,8 @@ function createXenoHudController() {
 
     c.strokeStyle = frameColor;
     c.lineWidth = borderThick;
-    c.globalAlpha = 0.65 + 0.35 * pulse;
-    const corner = Math.min(padW, padH) * 0.22;
+    c.globalAlpha = 0.72 + 0.28 * pulse;
+    const corner = Math.min(padW, padH) * 0.24;
     const drawCorner = (x0, y0, sx, sy) => {
       c.beginPath();
       c.moveTo(x0, y0 + sy * corner);
@@ -590,13 +738,13 @@ function createXenoHudController() {
     drawCorner(padX, padY + padH, 1, -1);
     c.globalAlpha = 1;
 
-    // Label strip above the static interior
+    // Label strip strictly at outer top/bottom bezel edges (outside inner CV ROI)
     const promptText = isActivePlay
       ? "REMOVE MARKER"
       : match.phase === "card_scan"
         ? "PLACE MARKER"
         : (match.phase === "scanning" || match.phase === "thinking")
-          ? "ANALYZING..."
+          ? "SCANNING..."
           : "DROP MARKER";
     const subText = isActivePlay
       ? "WHEN EXECUTED"
@@ -606,17 +754,17 @@ function createXenoHudController() {
           ? "NEXT ROUND"
           : "XENO TURN";
 
-    const f1 = Math.max(6, Math.min(14, Math.round(padW * 0.088)));
+    const f1 = Math.max(6, Math.min(13, Math.round(padW * 0.086)));
     c.font = `bold ${f1}px monospace`;
     c.fillStyle = frameColor;
     c.textAlign = "center";
     c.textBaseline = "top";
-    c.fillText(promptText, padX + padW / 2, padY + Math.max(3, padH * 0.04), Math.max(20, padW - 6));
+    c.fillText(promptText, padX + padW / 2, padY + Math.max(2, padH * 0.025), Math.max(20, padW - 6));
 
     c.font = `600 ${Math.max(5.5, f1 - 2)}px monospace`;
-    c.fillStyle = "rgba(215, 228, 240, 0.72)";
+    c.fillStyle = "rgba(255, 255, 255, 0.84)";
     c.textBaseline = "bottom";
-    c.fillText(subText, padX + padW / 2, padY + padH - Math.max(3, padH * 0.04), Math.max(20, padW - 6));
+    c.fillText(subText, padX + padW / 2, padY + padH - Math.max(2, padH * 0.025), Math.max(20, padW - 6));
   }
 
   function drawPlayedCardStage(c, sx, sy, sw, sh, match, now, palette, pulse) {
@@ -665,11 +813,12 @@ function createXenoHudController() {
     const showBack = flipProgress < 0.2;
 
     const hasScanOverlay = Boolean(play.cardScan?.status === "chosen" && (play.cardScan?.chosenCardImageRef || play.cardScan?.chosenCardName));
-    const directiveH = Math.max(40, Math.min(sh * (hasScanOverlay ? 0.34 : 0.29), hasScanOverlay ? 190 : 155));
-    const badgeStripH = hasScanOverlay ? Math.max(13, Math.min(24, Math.round(sw * 0.064))) : 0;
-    const availH = Math.max(52, sh - directiveH - badgeStripH - 8);
+    // Maximize card artwork height on 1080p beamers while keeping crisp vector rules cleanly readable below
+    const directiveH = Math.max(38, Math.min(sh * (hasScanOverlay ? 0.27 : 0.24), hasScanOverlay ? 156 : 132));
+    const badgeStripH = hasScanOverlay ? Math.max(13, Math.min(22, Math.round(sw * 0.056))) : 0;
+    const availH = Math.max(60, sh - directiveH - badgeStripH - 6);
     const cardRatio = 450 / 628;
-    const maxCardW = sw * 0.94;
+    const maxCardW = sw * 0.98;
     let cardH = availH;
     let cardW = cardH * cardRatio;
     if (cardW > maxCardW) {
@@ -763,17 +912,21 @@ function createXenoHudController() {
     }
     c.restore();
 
-    // Bottom high-contrast native-vector card title + rules/directive box (razor-sharp on 1080p!)
-    const dy = sy + badgeStripH + availH + 6;
-    const dBoxH = Math.max(36, sy + sh - dy);
-    c.fillStyle = hasScanOverlay ? "rgba(18, 14, 10, 0.96)" : "rgba(24, 9, 14, 0.95)";
+    // Bottom high-contrast native-vector card title + rules/directive box (pure #000000 fill = razor-sharp on 1080p!)
+    const dy = sy + badgeStripH + availH + 5;
+    const dBoxH = Math.max(34, sy + sh - dy);
+    c.fillStyle = "#000000";
     c.strokeStyle = hasScanOverlay ? "#ff9a2e" : palette.accent;
-    c.lineWidth = 1.8;
+    c.lineWidth = 2;
     c.fillRect(sx, dy, sw, dBoxH);
     c.strokeRect(sx, dy, sw, dBoxH);
 
+    const printedSuffix = hasScanOverlay && play.cardScan.chosenCardPrintedTitle
+      && play.cardScan.chosenCardPrintedTitle.toUpperCase() !== String(play.cardScan.chosenCardName || "").toUpperCase()
+      ? ` (${play.cardScan.chosenCardPrintedTitle})`
+      : "";
     const headerTitle = hasScanOverlay
-      ? `${play.cardScan.chosenCardName || "CHOSEN CARD"}${play.cardScan.chosenCardMeta ? ` · ${play.cardScan.chosenCardMeta}` : ""}`
+      ? `${play.cardScan.chosenCardName || "CHOSEN CARD"}${printedSuffix}${play.cardScan.chosenCardMeta ? ` · ${play.cardScan.chosenCardMeta}` : ""}`
       : play.mode === "move"
         ? `▶ MOVE · CORRIDOR #${card?.moveDirection ?? "?"}`
         : play.mode === "attack"
@@ -812,148 +965,142 @@ function createXenoHudController() {
     if (!scan) return;
     const isAttack = scan.kind === "attack";
     const title = isAttack
-      ? `DRAW ${scan.slotCount} ATTACK CARDS · PLACE IN SLOTS`
-      : "PLANNING · PLACE 3 EVENT CARDS IN SLOTS";
+      ? `DRAW ${scan.slotCount} ATTACK CARDS · PLACE BELOW`
+      : "PLANNING · PLACE 3 EVENT CARDS BELOW";
 
-    c.fillStyle = "rgba(25, 14, 8, 0.92)";
-    drawChamferedRect(c, sx, sy, sw, sh, 10);
-    c.fill();
-    c.strokeStyle = "#ff7a29";
+    // Pure #000000 background & slot interiors so ZERO projector glare washes out physical cards!
+    c.fillStyle = "#000000";
+    c.fillRect(sx, sy, sw, sh);
+    c.strokeStyle = "#ff8a2e";
     c.lineWidth = 2;
-    c.stroke();
+    c.strokeRect(sx, sy, sw, sh);
 
-    const fTitle = Math.max(10, Math.min(14, Math.round(sw * 0.038)));
+    const fTitle = Math.max(8, Math.min(13, Math.round(sw * 0.036)));
     c.font = `bold ${fTitle}px monospace`;
-    c.fillStyle = "#ffad5c";
+    c.fillStyle = "#ffbe6b";
     c.textAlign = "center";
     c.textBaseline = "top";
-    c.fillText(title, sx + sw / 2, sy + 8);
+    c.fillText(title, sx + sw / 2, sy + 6, sw - 12);
 
     const slotCount = scan.slotCount || 3;
-    const gap = Math.max(6, sw * 0.025);
-    const topPad = fTitle + 18;
+    const gap = Math.max(6, sw * 0.024);
+    const slotLabelH = Math.max(12, Math.min(18, Math.round(sw * 0.044)));
+    const topPad = fTitle + 12 + slotLabelH;
+    const footerH = fTitle + 10;
     const slotW = (sw - gap * (slotCount + 1)) / slotCount;
-    const slotH = Math.min(sh - topPad - 24, slotW * (628 / 450));
-    const slotY = sy + topPad + (sh - topPad - 20 - slotH) / 2;
+    const slotH = Math.min(sh - topPad - footerH, slotW * (628 / 450));
+    const slotY = sy + topPad + Math.max(0, (sh - topPad - footerH - slotH) / 2);
 
     for (let i = 0; i < slotCount; i++) {
       const x = sx + gap + i * (slotW + gap);
-      c.fillStyle = "#11151b";
+      // Label STRICTLY ABOVE each card slot — never projected across card artwork/title!
+      c.fillStyle = "#ffaa4c";
+      c.font = `bold ${Math.max(8, Math.min(13, Math.round(slotW * 0.14)))}px monospace`;
+      c.textAlign = "center";
+      c.textBaseline = "bottom";
+      c.fillText(`SLOT ${i}`, x + slotW / 2, slotY - 3, slotW);
+
+      // Strictly #000000 unlit slot interior for studio-clean 4K camera capture
+      c.fillStyle = "#000000";
       c.fillRect(x, slotY, slotW, slotH);
       c.strokeStyle = scan.status === "scanning"
-        ? `rgba(255, 180, 60, ${0.6 + 0.4 * pulse})`
-        : "rgba(255, 122, 41, 0.85)";
+        ? `rgba(255, 195, 70, ${0.65 + 0.35 * pulse})`
+        : "rgba(255, 132, 46, 0.92)";
       c.lineWidth = 2;
       c.strokeRect(x, slotY, slotW, slotH);
-
-      c.fillStyle = "#ff9a42";
-      c.font = `bold ${Math.max(9, Math.round(slotW * 0.14))}px monospace`;
-      c.textAlign = "center";
-      c.textBaseline = "middle";
-      c.fillText(`SLOT ${i}`, x + slotW / 2, slotY + slotH / 2);
-
-      // Sweeping scan laser while reading cards
-      if (scan.status === "scanning") {
-        const beamY = slotY + ((now * 0.16) % slotH);
-        c.strokeStyle = "#ff4455";
-        c.lineWidth = 3;
-        c.beginPath();
-        c.moveTo(x + 2, beamY);
-        c.lineTo(x + slotW - 2, beamY);
-        c.stroke();
-      }
     }
 
-    c.fillStyle = "rgba(255, 225, 200, 0.82)";
-    c.font = `600 ${Math.max(9, fTitle - 2)}px monospace`;
+    c.fillStyle = "rgba(255, 225, 190, 0.9)";
+    c.font = `600 ${Math.max(7, fTitle - 2)}px monospace`;
     c.textAlign = "center";
     c.textBaseline = "bottom";
     c.fillText(
-      scan.status === "scanning" ? "IDENTIFYING CARDS VIA TTS CATALOG..." : "LAY FACE-UP · THEN TRIGGER SCAN",
+      scan.status === "scanning" ? "SCANNING CARDS VIA 4K CAMERA..." : "LAY FACE-UP · DROP MARKER TO SCAN",
       sx + sw / 2,
-      sy + sh - 5,
+      sy + sh - 4,
+      sw - 12,
     );
   }
 
-  function drawStandbyRadarStage(c, sx, sy, sw, sh, match, now, palette) {
-    const cx = sx + sw / 2;
-    const cy = sy + sh * 0.46;
-    const rad = Math.min(sw, sh) * 0.32;
+  function drawStandbyCardStage(c, sx, sy, sw, sh, match, palette) {
+    // Replaces the old large radar/ECG animation with crisp, large cards (especially the last used card!)
+    // on a pure #000000 background for maximum 1080p projector clarity on both white & dark tables.
+    c.fillStyle = "#000000";
+    c.fillRect(sx, sy, sw, sh);
 
-    // Bio-radar circles
-    c.strokeStyle = "rgba(255, 255, 255, 0.08)";
-    c.lineWidth = 1;
-    for (const f of [0.35, 0.68, 1]) {
-      c.beginPath();
-      c.arc(cx, cy, rad * f, 0, Math.PI * 2);
-      c.stroke();
+    const disc = match.discardCards ?? [];
+    const lastUsed = disc.length ? disc[disc.length - 1] : null;
+    const isBusyScan = match.phase === "scanning" || match.phase === "thinking";
+    const isError = match.phase === "error";
+
+    const topStripH = Math.max(14, Math.min(24, Math.round(sw * 0.056)));
+    const footerH = Math.max(24, Math.min(48, Math.round(sh * 0.14)));
+    const availH = Math.max(48, sh - topStripH - footerH - 10);
+    const cardRatio = 450 / 628;
+    let cardH = availH;
+    let cardW = cardH * cardRatio;
+    if (cardW > sw * 0.96) {
+      cardW = sw * 0.96;
+      cardH = cardW / cardRatio;
     }
+    const cardX = sx + (sw - cardW) / 2;
+    const cardY = sy + topStripH + 4 + (availH - cardH) / 2;
 
-    // Rotating sweep wedge
-    const speed = match.phase === "thinking" ? 3.8 : match.phase === "scanning" ? 2.6 : 0.85;
-    const angle = (now * 0.001 * speed) % (Math.PI * 2);
+    // Top context strip
+    const topLabel = isBusyScan
+      ? (match.phase === "thinking" ? "HIVE MIND ANALYZING BOARD..." : "SCANNING BOARD...")
+      : isError
+        ? "AI ERROR"
+        : lastUsed
+          ? `LAST USED CARD · DISCARD (${disc.length})`
+          : `HIVE DECK READY · HAND ${match.handCount}/${match.handLimit}`;
+    c.fillStyle = isBusyScan ? "#ff4460" : isError ? "#ff7755" : "#ffd6a0";
+    c.font = `bold ${Math.max(8, Math.min(13, Math.round(sw * 0.04)))}px monospace`;
+    c.textAlign = "center";
+    c.textBaseline = "top";
+    c.fillText(topLabel, sx + sw / 2, sy + 4, sw - 8);
+
+    // Large centered card (Last Used Card from Discard, or Action Card Back before Turn 1)
     c.save();
-    c.translate(cx, cy);
-    c.rotate(angle);
-    const grad = c.createLinearGradient(0, 0, rad, 0);
-    grad.addColorStop(0, "rgba(0,0,0,0)");
-    grad.addColorStop(1, palette.glow);
-    c.fillStyle = grad;
-    c.beginPath();
-    c.moveTo(0, 0);
-    c.arc(0, 0, rad, -0.45, 0);
-    c.closePath();
-    c.fill();
-    c.strokeStyle = palette.accent;
-    c.lineWidth = 2;
-    c.beginPath();
-    c.moveTo(0, 0);
-    c.lineTo(rad, 0);
-    c.stroke();
+    c.imageSmoothingEnabled = true;
+    c.imageSmoothingQuality = "high";
+    const img = getCachedImage(lastUsed?.imageRef || match.cardBackRef || INTRUDER_ACTION_CARD_BACK);
+    if (img) {
+      c.drawImage(img, cardX, cardY, cardW, cardH);
+    } else {
+      c.fillStyle = "#080c12";
+      c.fillRect(cardX, cardY, cardW, cardH);
+    }
+    c.strokeStyle = isBusyScan ? "#ff2a4a" : lastUsed ? "#ff6b86" : palette.accent;
+    c.lineWidth = Math.max(2, cardW * 0.012);
+    c.strokeRect(cardX, cardY, cardW, cardH);
     c.restore();
 
-    // Alien ECG heartbeat line at bottom of stage
-    const wy = sy + sh * 0.86;
-    c.strokeStyle = palette.accent;
-    c.lineWidth = 1.6;
-    c.beginPath();
-    const steps = 48;
-    for (let i = 0; i <= steps; i++) {
-      const u = i / steps;
-      const x = sx + 8 + u * (sw - 16);
-      const phaseShift = (u * 4 - now * 0.0022) % 1;
-      const spike = Math.abs(phaseShift - 0.5) < 0.06
-        ? Math.sin((phaseShift - 0.44) / 0.12 * Math.PI * 2) * (match.phase === "thinking" ? 16 : 9)
-        : 0;
-      if (i === 0) c.moveTo(x, wy + spike);
-      else c.lineTo(x, wy + spike);
-    }
-    c.stroke();
-
-    // Error or status caption
-    const caption = match.phase === "error"
+    // Compact bottom status caption
+    const caption = isError
       ? (match.lastError || "AI error — retry or check provider")
-      : match.phase === "thinking"
-        ? "HIVE MIND ANALYZING CREW PLANS..."
-        : match.phase === "scanning"
-          ? "CAPTURING SHIP TELEMETRY..."
-          : match.phase === "passed"
-            ? "PASSED THIS ROUND · AWAITING NEXT ROUND"
-            : "AWAITING XENO TURN";
+      : isBusyScan
+        ? "SCANNING BOARD LEFT → RIGHT..."
+        : match.phase === "passed"
+          ? "PASSED THIS ROUND · AWAITING NEXT ROUND"
+          : lastUsed
+            ? `${lastUsed.specialEffectName} · MOVE #${lastUsed.moveDirection} · ATK ${lastUsed.attackDrawCount}`
+            : "PLACE MARKER ON DROP PAD FOR XENO TURN";
 
-    c.fillStyle = match.phase === "error" ? "#ff7755" : "rgba(220, 236, 245, 0.86)";
-    c.font = `bold ${Math.max(10, Math.min(13, Math.round(sw * 0.042)))}px monospace`;
+    c.fillStyle = isError ? "#ff7755" : "#f1f5f9";
+    c.font = `600 ${Math.max(7, Math.min(13, Math.round(sw * 0.038)))}px system-ui, -apple-system, sans-serif`;
     c.textAlign = "center";
     c.textBaseline = "bottom";
-    c.fillText(caption.slice(0, 44), sx + sw / 2, sy + sh - 4);
+    c.fillText(caption.slice(0, 48), sx + sw / 2, sy + sh - 4, sw - 8);
   }
 
   function drawPublicHandAndDiscard(c, x, y, w, h, match) {
     // Panel showing strictly PUBLIC Xeno Player info:
     // Hand count (fanned card backs), Deck count, and face-up Discard Pile!
-    c.fillStyle = "rgba(10, 15, 22, 0.78)";
-    c.strokeStyle = "rgba(120, 160, 185, 0.24)";
-    c.lineWidth = 1;
+    // Pure #000000 fill = zero grey/blue projector fog on white tables.
+    c.fillStyle = "#000000";
+    c.strokeStyle = "rgba(180, 210, 230, 0.42)";
+    c.lineWidth = 1.5;
     c.fillRect(x, y, w, h);
     c.strokeRect(x, y, w, h);
 
@@ -1146,61 +1293,56 @@ function createXenoHudController() {
     try {
       c.transform(vx / pw, vy / pw, ux / ph, uy / ph, ox, oy);
 
-      // Outer bio-metallic frame
-      drawChamferedRect(c, 0, 0, pw, ph, 16);
-      c.fillStyle = "rgba(6, 9, 14, 0.94)";
+      // Outer bio-metallic frame — pure #000000 interior so the beamer emits ZERO milky wash on white tables!
+      drawChamferedRect(c, 0, 0, pw, ph, 14);
+      c.fillStyle = "#000000";
       c.fill();
       c.strokeStyle = palette.accent;
-      c.lineWidth = positionEditMode ? 3 : 2;
-      c.shadowColor = palette.glow;
-      c.shadowBlur = 14 + 6 * pulse;
+      c.lineWidth = positionEditMode ? 3 : 2.2;
       c.stroke();
-      c.shadowBlur = 0;
 
-      // Subtle sci-fi scanlines (only outside trigger pad)
-      c.fillStyle = "rgba(255, 255, 255, 0.02)";
-      for (let sy = 8; sy < ph; sy += 6) {
-        c.fillRect(4, sy, pw - 8, 1);
-      }
-
-      // Header bar
-      const headerH = Math.max(18, Math.min(44, ph * 0.085));
-      c.fillStyle = "rgba(18, 24, 34, 0.92)";
-      c.fillRect(4, 4, pw - 8, headerH);
+      // Compact Header bar
+      const headerH = Math.max(16, Math.min(34, ph * 0.062));
+      c.fillStyle = "#000000";
+      c.fillRect(3, 3, pw - 6, headerH);
       c.fillStyle = palette.accent;
-      c.fillRect(4, 4 + headerH - 2, pw - 8, 2);
+      c.fillRect(3, 3 + headerH - 2, pw - 6, 2);
 
-      const fHead = Math.max(7, Math.min(16, Math.round(pw * 0.044)));
+      const fHead = Math.max(7, Math.min(15, Math.round(pw * 0.042)));
       // Phase badge on right (compact on tiny Dashboard previews)
       const fBadge = Math.max(6, fHead - 2);
       c.font = `bold ${fBadge}px monospace`;
       const badgeW = Math.min(pw * 0.44, c.measureText(palette.label).width + Math.max(6, fBadge));
-      const badgeH = headerH * 0.64;
+      const badgeH = headerH * 0.68;
       const bx = pw - badgeW - Math.max(5, pw * 0.025);
-      const by = 4 + (headerH - badgeH) / 2;
+      const by = 3 + (headerH - badgeH) / 2;
 
       c.font = `bold ${fHead}px monospace`;
-      c.fillStyle = "#e8f4f8";
+      c.fillStyle = "#ffffff";
       c.textAlign = "left";
       c.textBaseline = "middle";
-      const titleMaxW = Math.max(24, bx - 14);
-      c.fillText(`XENO HIVE · R${match.round}`, Math.max(6, pw * 0.03), 4 + headerH / 2, titleMaxW);
+      const titleMaxW = Math.max(24, bx - 12);
+      c.fillText(`XENO HIVE · R${match.round}`, Math.max(6, pw * 0.028), 3 + headerH / 2, titleMaxW);
 
       c.font = `bold ${fBadge}px monospace`;
       c.fillStyle = palette.glow;
       c.fillRect(bx, by, badgeW, badgeH);
       c.strokeStyle = palette.accent;
-      c.lineWidth = 1;
+      c.lineWidth = 1.2;
       c.strokeRect(bx, by, badgeW, badgeH);
       c.fillStyle = "#ffffff";
       c.textAlign = "center";
       c.fillText(palette.label, bx + badgeW / 2, by + badgeH / 2 + 0.5, badgeW - 4);
 
-      // Main Stage area (top/middle ~58% below header)
-      const pad = Math.max(8, pw * 0.03);
-      const stageY = headerH + 10;
-      const bottomH = ph * (layout.triggerPad.height + 0.04);
-      const stageH = Math.max(80, ph - stageY - bottomH - pad);
+      // Main Card Stage area (maximizes card legibility on 1080p!)
+      const pad = Math.max(5, pw * 0.022);
+      const stageY = headerH + 6;
+      const tp = layout.triggerPad;
+      const padX = tp.x * pw;
+      const padY = tp.y * ph;
+      const padW = tp.width * pw;
+      const padH = tp.height * ph;
+      const stageH = Math.max(76, padY - stageY - 6);
       const stageW = pw - pad * 2;
 
       if (match.phase === "card_scan") {
@@ -1208,19 +1350,13 @@ function createXenoHudController() {
       } else if (match.phase === "active_play" || (match.phase === "passed" && match.activePlay)) {
         drawPlayedCardStage(c, pad, stageY, stageW, stageH, match, now, palette, pulse);
       } else {
-        drawStandbyRadarStage(c, pad, stageY, stageW, stageH, match, now, palette);
+        drawStandbyCardStage(c, pad, stageY, stageW, stageH, match, palette);
       }
 
       // Bottom row: Left = Public Hand/Deck/Discard info, Right = Physical Marker Trigger Pad
-      const tp = layout.triggerPad;
-      const padX = tp.x * pw;
-      const padY = tp.y * ph;
-      const padW = tp.width * pw;
-      const padH = tp.height * ph;
-
       const infoX = pad;
       const infoY = padY;
-      const infoW = Math.max(60, padX - pad * 1.6);
+      const infoW = Math.max(60, padX - pad * 1.5);
       const infoH = padH;
       drawPublicHandAndDiscard(c, infoX, infoY, infoW, infoH, match);
       drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse);

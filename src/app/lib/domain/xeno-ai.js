@@ -808,6 +808,8 @@ export function applyCardScanChoice(state, {
   chosenSlotIndex,
   chosenCardId = null,
   candidatesBySlot = [],
+  detectedCardTitle = "",
+  detectedCardText = "",
   reasoningPublic = "",
 } = {}, { now = Date.now() } = {}) {
   if (!state.activePlay?.cardScan) {
@@ -824,14 +826,17 @@ export function applyCardScanChoice(state, {
         ? `HP ${catalogCard.hp ?? "?"} · ${(catalogCard.symbols ?? []).map(s => s.toUpperCase()).join("/")}`
         : `MOVE #${catalogCard.moveCorridor ?? "?"}${catalogCard.moveSymbols?.length ? ` · ${catalogCard.moveSymbols.map(s => s.toUpperCase()).join("/")}` : ""}`)
     : null;
+  const cleanTitle = String(detectedCardTitle || "").trim();
+  const cleanText = String(detectedCardText || "").trim();
   const updatedScan = {
     ...scan,
     status: "chosen",
     candidatesBySlot,
     chosenSlotIndex: slotIdx,
     chosenCardId: catalogCard?.id ?? chosenCardId,
-    chosenCardName: catalogCard?.name ?? null,
-    chosenCardText: catalogCard?.text ?? null,
+    chosenCardName: catalogCard?.name ?? (cleanTitle || null),
+    chosenCardPrintedTitle: cleanTitle || null,
+    chosenCardText: catalogCard?.text || cleanText || null,
     chosenCardMeta,
     chosenCardImageRef: catalogCard?.imageRef ?? null,
     reasoningPublic: reasoningPublic || null,

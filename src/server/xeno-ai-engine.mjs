@@ -528,6 +528,8 @@ export function createXenoAiEngine({
         chosenSlotIndex: slotIdx,
         chosenCardId: validCard?.id ?? out.chosenCardId ?? null,
         candidatesBySlot: Array.isArray(out.identifiedSlots) ? out.identifiedSlots : [],
+        detectedCardTitle: out.detectedCardTitle || "",
+        detectedCardText: out.detectedCardText || "",
         reasoningPublic: out.reasoningPublic || "",
       }, { now: now() });
       if (response.sessionId) match = { ...match, providerSessionId: response.sessionId };

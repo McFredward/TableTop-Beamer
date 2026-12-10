@@ -253,8 +253,8 @@ export function buildCardScanPrompt({ state, scan, boardObservation }) {
     `The players placed ${scan.slotCount} physical ${isAttack ? "Intruder Attack" : lockdown ? "Nemesis: Lockdown Event" : "Event"} cards face-up into the beamed scanner slots (Slot 0 = leftmost, Slot 1 = middle, ${scan.slotCount > 2 ? "Slot 2 = rightmost" : ""}).`,
     "",
     "IMPORTANT — IDENTIFY EACH CARD ACCURATELY USING THE ATTACHED CLOSE-UP CROP + OFFICIAL CATALOG:",
-    "1. Read each card's title banner, artwork colors/silhouette, top numbers/icons, and (on Lockdown Event cards) whether it has a lower Power Outage box.",
-    "2. Match EVERY visible slot strictly to its exact `cardId` in the official catalog below — NEVER guess cards that are not shown in the image.",
+    "1. Read each card's title banner (cards may be printed in English OR German!), artwork colors/silhouette, top corridor number(s)/icons (note some cards have TWO corridor numbers like 2 & 4 or 1 & 3), and whether it has a lower Power Outage box.",
+    "2. Match EVERY visible slot strictly to its exact `cardId` in the official catalog below (using artwork, corridor numbers, and English/German aliases) — NEVER guess cards that are not shown in the image.",
     isAttack
       ? "3. Remember Nemesis combat rules: an Intruder Attack card ONLY HITS if it displays the attacking Intruder's symbol (creeper / adult / breeder / queen)! If a card lacks the attacking Intruder's symbol, the attack MISSES! Pick the deadliest card that HITS the target (Kill > Frenzy/Tail/Bite Serious Wound > Transformation/Summoning > Claw 2 Light + Contamination > Scratch/Slime)."
       : "3. Pick the single Event card that inflicts the maximum strategic damage on the surviving crew right now (consider both standard and Power Outage effects on Lockdown!).",
@@ -262,9 +262,9 @@ export function buildCardScanPrompt({ state, scan, boardObservation }) {
     "=== BOARD CONTEXT ===",
     buildBoardObservationSummary(boardObservation, null, state.boardId),
     "",
-    `=== OFFICIAL ${isAttack ? "20 INTRUDER ATTACK" : lockdown ? "20 NEMESIS: LOCKDOWN EVENT" : "20 EVENT"} CARDS CATALOG ===`,
+    `=== OFFICIAL ${isAttack ? "INTRUDER ATTACK" : lockdown ? "NEMESIS: LOCKDOWN EVENT (CORE + INTRUDERS)" : "NEMESIS EVENT"} CARDS CATALOG ===`,
     catalogText,
     "",
-    `Return JSON identifying each slot (slotIndex 0..${scan.slotCount - 1} -> cardId), chosenSlotIndex, chosenCardId, detailed private thoughtProcess (explicitly describing what you see in each slot), and a brief tactical reasoningPublic.`,
+    `Return JSON identifying each slot (slotIndex 0..${scan.slotCount - 1} -> cardId), chosenSlotIndex, chosenCardId, detectedCardTitle (the exact printed title read from the chosen card, or empty string if identical to catalog), detectedCardText (exact printed rules text if the physical card is a localized/edition variant, or empty string if identical to catalog), detailed private thoughtProcess (explicitly describing what you read in each slot), and a brief tactical reasoningPublic.`,
   ].join("\n");
 }

@@ -287,22 +287,46 @@
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
           <div id="xeno-ai-dashboard-body" class="xeno-ai-dashboard-body" hidden>
-            <p id="xeno-ai-stats" class="xeno-ai-stats"></p>
-            <p id="xeno-ai-status-line" class="status-line" aria-live="polite"></p>
-            <p id="xeno-ai-directive" class="xeno-ai-directive" hidden></p>
+            <div class="xeno-dash-status-row">
+              <span id="xeno-ai-phase-pill" class="xeno-phase-pill" data-phase="standby">Standby</span>
+              <span id="xeno-ai-status-line" class="xeno-status-hint" aria-live="polite"></span>
+            </div>
+
+            <div id="xeno-ai-stats" class="xeno-kpi-grid" aria-label="Xeno deck telemetry">
+              <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Round</span><strong class="xeno-kpi-value" data-xeno-kpi="round">R1</strong></div>
+              <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Hand</span><strong class="xeno-kpi-value" data-xeno-kpi="hand">0/4</strong></div>
+              <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Deck</span><strong class="xeno-kpi-value" data-xeno-kpi="deck">10</strong></div>
+              <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Discard</span><strong class="xeno-kpi-value" data-xeno-kpi="discard">0</strong></div>
+            </div>
+
+            <div id="xeno-ai-pad-bar" class="xeno-pad-bar" data-pad-state="manual">
+              <span class="xeno-pad-dot" aria-hidden="true"></span>
+              <span id="xeno-ai-pad-label" class="xeno-pad-label">Trigger Pad · Manual</span>
+              <button type="button" class="xeno-pad-cal-btn" data-xeno-action="recalibrate-pad" title="Re-zero empty Trigger Pad camera baseline">Zero Pad</button>
+            </div>
+
+            <div id="xeno-ai-directive" class="xeno-ai-directive" hidden></div>
+
             <div id="xeno-ai-card-scan-box" class="xeno-ai-card-scan-box" hidden>
-              <button type="button" class="rd-btn rd-btn-primary" data-xeno-action="scan-cards">Scan Cards</button>
+              <div class="xeno-scan-head">Physical Card Scanner</div>
+              <button type="button" class="rd-btn rd-btn-primary xeno-primary-cta" data-xeno-action="scan-cards">Scan Cards</button>
               <div class="xeno-manual-scan-picker"></div>
             </div>
-            <div class="xeno-ai-actions">
-              <button type="button" class="rd-btn rd-btn-primary" data-xeno-action="trigger-turn">Trigger Turn</button>
-              <button type="button" class="rd-btn rd-btn-ghost" data-xeno-action="mark-executed">Executed</button>
-              <button type="button" class="rd-btn rd-btn-ghost" data-xeno-action="next-round">Next Round</button>
-              <button type="button" class="rd-btn rd-btn-ghost" data-xeno-action="position-hud">Position HUD</button>
-              <button type="button" class="rd-btn rd-btn-ghost" data-xeno-action="new-match">New Match</button>
+
+            <div class="xeno-primary-action-row">
+              <button id="xeno-ai-primary-btn" type="button" class="rd-btn rd-btn-primary xeno-primary-cta" data-xeno-action="trigger-turn">Trigger Xeno Turn</button>
             </div>
+
+            <div class="xeno-ai-utility-grid">
+              <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="position-hud">Position HUD</button>
+              <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="next-round">Next Round</button>
+              <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="open-ai-settings">AI Settings</button>
+              <button type="button" class="rd-btn rd-btn-ghost xeno-util-btn is-danger" data-xeno-action="new-match">New Match</button>
+            </div>
+
             <details id="xeno-ai-debug-details" class="xeno-ai-debug-details">
-              <summary>GM Debug (Hidden Hand &amp; AI Plans)</summary>
+              <summary>GM Debug &amp; AI Thought Log</summary>
+              <div id="xeno-ai-thought-feed" class="xeno-thought-feed"></div>
               <pre id="xeno-ai-debug-output" class="xeno-ai-debug-output"></pre>
             </details>
           </div>

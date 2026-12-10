@@ -113,10 +113,16 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
       assert.equal(buf[1], 0xd8);
     }
 
-    // 5. Card catalog endpoint returns all 20 Attack & 20 Event cards
-    const cat = await (await fetch(`${base}/api/xeno-ai/catalog`)).json();
-    assert.equal(cat.attackCards.length, 20);
-    assert.equal(cat.eventCards.length, 20);
+    // 5. Card catalog endpoint returns board-appropriate Event cards (Base=20, Lockdown=28) & calibration-surface returns 200
+    const catBase = await (await fetch(`${base}/api/xeno-ai/catalog?boardId=nemesis-board-a`)).json();
+    assert.equal(catBase.attackCards.length, 20);
+    assert.equal(catBase.eventCards.length, 20);
+    const catLockdown = await (await fetch(`${base}/api/xeno-ai/catalog?boardId=nemesis-lockdown-b`)).json();
+    assert.equal(catLockdown.eventCards.length, 28);
+    const surfRes = await fetch(`${base}/api/xeno-ai/calibration-surface?boardId=nemesis-lockdown-b`);
+    assert.equal(surfRes.status, 200);
+    const surfJson = await surfRes.json();
+    assert.equal(surfJson.ok, true);
 
     // 6. Local provider status endpoint works & exposes all 6 providers without leaking keys
     const prov = await (await fetch(`${base}/api/xeno-ai/providers`)).json();

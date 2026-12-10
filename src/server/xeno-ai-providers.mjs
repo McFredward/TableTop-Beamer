@@ -204,7 +204,7 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
 export const XENO_CARD_SCAN_SCHEMA = Object.freeze({
   type: "object",
   additionalProperties: false,
-  required: ["identifiedSlots", "chosenSlotIndex", "chosenCardId", "reasoningPublic", "thoughtProcess"],
+  required: ["identifiedSlots", "chosenSlotIndex", "chosenCardId", "detectedCardTitle", "detectedCardText", "reasoningPublic", "thoughtProcess"],
   properties: {
     identifiedSlots: {
       type: "array",
@@ -221,6 +221,8 @@ export const XENO_CARD_SCAN_SCHEMA = Object.freeze({
     },
     chosenSlotIndex: { type: "integer" },
     chosenCardId: { type: "string" },
+    detectedCardTitle: { type: "string" },
+    detectedCardText: { type: "string" },
     reasoningPublic: { type: "string" },
     thoughtProcess: { type: "string" },
   },

@@ -740,6 +740,95 @@ export const LOCKDOWN_EVENT_CARDS = Object.freeze([
     visualCue: "Top-down view of grey metal corridor grate with red blood trail & crawling aliens; NO lower Power Outage box; corridor '3'.",
     imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-20.jpg`,
   }),
+  // Additional official Nemesis: Lockdown Core Box Event cards (matching retail English & German printings!)
+  Object.freeze({
+    id: "lockdown-event-21",
+    name: "FIRE IN THE HOLE",
+    aliases: Object.freeze(["FEUER FREI", "OPEN FIRE"]),
+    moveSymbols: Object.freeze(["creeper", "adult"]),
+    moveCorridor: 1,
+    text: "Place a Fire marker in the Evacuation Section / CSS Rooms A, B, and C. Each Character there with no Action cards on hand suffers 1 Serious Wound.",
+    removeFromGame: false,
+    visualCue: "Fiery orange explosion blasting down a corridor with a yellow cart/crate in foreground; NO lower Power Outage box; corridor '1'; German title 'FEUER FREI'.",
+    imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-21.jpg`,
+  }),
+  Object.freeze({
+    id: "lockdown-event-22",
+    name: "ELEVATOR SHUTDOWN",
+    aliases: Object.freeze(["AUFZUGABSCHALTUNG", "KICKSTOPPER"]),
+    moveSymbols: Object.freeze(["creeper", "adult", "breeder"]),
+    moveCorridor: "2/4",
+    text: "Flip the Elevator Power token to its inactive side. Place a Malfunction marker in each Elevator Room. REMOVE this Event from the game and reshuffle the Events deck (including the discard pile).",
+    removeFromGame: true,
+    visualCue: "Bright yellow diagonal illuminated elevator shaft/corridor beam against dark olive walls; TWO corridor triangles '2' and '4'; German title 'AUFZUGABSCHALTUNG'.",
+    imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-22.jpg`,
+  }),
+  Object.freeze({
+    id: "lockdown-event-23",
+    name: "LEAVING THE SHELL",
+    aliases: Object.freeze(["AUS DER HÜLLE", "HÄUTUNG", "SCHLÜPFEN"]),
+    moveSymbols: Object.freeze(["adult", "breeder", "queen"]),
+    moveCorridor: 1,
+    text: "Each Character with a Larva on their Character board gets a Contamination card and Scans it. If it is INFECTED, they die (place a Creeper in their Room). Each other Character draws 4 cards and Scans all drawn Contamination cards; if at least 1 INFECTED, put a Larva on their board.",
+    removeFromGame: false,
+    visualCue: "Pale greenish-cyan alien emerging from a split husk/shell; corridor '1'.",
+    imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-23.jpg`,
+  }),
+  Object.freeze({
+    id: "lockdown-event-24",
+    name: "LEAVING THE SHELL",
+    aliases: Object.freeze(["AUS DER HÜLLE", "HÄUTUNG", "SCHLÜPFEN"]),
+    moveSymbols: Object.freeze(["adult", "breeder", "queen"]),
+    moveCorridor: 4,
+    text: "Each Character with a Larva on their Character board gets a Contamination card and Scans it. If it is INFECTED, they die (place a Creeper in their Room). Each other Character draws 4 cards and Scans all drawn Contamination cards; if at least 1 INFECTED, put a Larva on their board.",
+    removeFromGame: false,
+    visualCue: "Pale greenish-cyan alien emerging from a split husk/shell; corridor '4'.",
+    imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-24.jpg`,
+  }),
+  Object.freeze({
+    id: "lockdown-event-25",
+    name: "POWER SURGE",
+    aliases: Object.freeze(["ÜBERSPANNUNG", "STROMSTOSS"]),
+    moveSymbols: Object.freeze(["adult", "breeder"]),
+    moveCorridor: 3,
+    text: "Turn Power off in all Room colors (flip all Section Power tokens to their inactive side).",
+    removeFromGame: false,
+    visualCue: "Two crewmembers in red-lit corridor with flashlight/shovel; corridor '3'; Lockdown Core text turns Power off in all sections.",
+    imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-25.jpg`,
+  }),
+  Object.freeze({
+    id: "lockdown-event-26",
+    name: "SANITARY NETWORK FAILURE",
+    aliases: Object.freeze(["AUSFALL DER SANITÄRANLAGEN", "AUSFALL DER LEBENSERHALTUNG"]),
+    moveSymbols: Object.freeze(["creeper", "adult", "breeder"]),
+    moveCorridor: 2,
+    text: "Place a Malfunction marker in each explored Green Room. REMOVE this Event from the game and reshuffle the Events deck (including the discard pile).",
+    removeFromGame: true,
+    visualCue: "Dark brown industrial pipes and sewage grates; NO lower Power Outage box; corridor '2'; German title 'AUSFALL DER SANITÄRANLAGEN'.",
+    imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-26.jpg`,
+  }),
+  Object.freeze({
+    id: "lockdown-event-27",
+    name: "SCENT OF BLOOD",
+    aliases: Object.freeze(["BLUTGERUCH", "GERUCH VON BLUT"]),
+    moveSymbols: Object.freeze(["creeper", "adult"]),
+    moveCorridor: 4,
+    text: "Place a Noise marker in each Corridor without a Noise marker connected to a Room with a Character who has any Undressed Serious Wounds. [Power Outage]: Place an Adult Intruder in each Room with a Character who has any Undressed Serious Wounds and is not in Combat.",
+    removeFromGame: false,
+    visualCue: "Top-down metal corridor grate with red blood trail & crawling aliens; Power Outage lower box; corridor '4'.",
+    imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-27.jpg`,
+  }),
+  Object.freeze({
+    id: "lockdown-event-28",
+    name: "THAT'S HOT",
+    aliases: Object.freeze(["GANZ SCHÖN HEISS", "ÜBERHITZUNG"]),
+    moveSymbols: Object.freeze(["creeper", "adult", "breeder"]),
+    moveCorridor: "1/3",
+    text: "Place a Fire marker in the designated facility rooms (Isolation / Control / Hibernatorium). REMOVE this Event from the game and reshuffle the Events deck (including the discard pile).",
+    removeFromGame: true,
+    visualCue: "Bright roaring orange-yellow flames filling an industrial chamber; TWO corridor triangles '1' and '3'.",
+    imageRef: `${CARD_BASE_PATH}/en/event-lockdown/lockdown-event-28.jpg`,
+  }),
 ]);
 
 const ACTION_BY_ID = new Map(INTRUDER_ACTION_CARDS.map(c => [c.id, c]));
@@ -777,7 +866,8 @@ export function formatAttackCatalogForPrompt() {
 
 export function formatEventCatalogForPrompt(boardId = null) {
   const deck = getEventCardsForBoard(boardId);
-  return deck.map(c =>
-    `${c.id} | ${c.name} (Move:[${c.moveSymbols.join(",")}]->#${c.moveCorridor}${c.removeFromGame ? ", REMOVE+RESHUFFLE" : ""}) — ${c.text} [Art: ${c.visualCue}]`,
-  ).join("\n");
+  return deck.map(c => {
+    const aliasTag = c.aliases?.length ? ` / ${c.aliases.join(" / ")}` : "";
+    return `${c.id} | ${c.name}${aliasTag} (Move:[${c.moveSymbols.join(",")}]->#${c.moveCorridor}${c.removeFromGame ? ", REMOVE+RESHUFFLE" : ""}) — ${c.text} [Art: ${c.visualCue}]`;
+  }).join("\n");
 }

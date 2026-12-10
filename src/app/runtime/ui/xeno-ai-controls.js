@@ -75,10 +75,15 @@ if (!isFinalOutput) {
   const toggleBtn = document.getElementById("xeno-ai-switch");
   const toggleIndicator = document.getElementById("xeno-ai-indicator");
   const dashBody = document.getElementById("xeno-ai-dashboard-body");
+  const dashPhasePill = document.getElementById("xeno-ai-phase-pill");
   const dashStatus = document.getElementById("xeno-ai-status-line");
   const dashDirective = document.getElementById("xeno-ai-directive");
   const dashStats = document.getElementById("xeno-ai-stats");
+  const dashPadBar = document.getElementById("xeno-ai-pad-bar");
+  const dashPadLabel = document.getElementById("xeno-ai-pad-label");
+  const dashPrimaryBtn = document.getElementById("xeno-ai-primary-btn");
   const dashScanBox = document.getElementById("xeno-ai-card-scan-box");
+  const dashThoughtFeed = document.getElementById("xeno-ai-thought-feed");
   const dashDebugPre = document.getElementById("xeno-ai-debug-output");
   const dashDebugDetails = document.getElementById("xeno-ai-debug-details");
   const aiSettingsPage = document.getElementById("ai-settings-page");
@@ -318,38 +323,111 @@ if (!isFinalOutput) {
     syncInteractiveHudOverlay();
 
     const m = snap.match;
+    if (m && dashPhasePill) {
+      const badgeText = {
+        standby: "Standby",
+        scanning: "Scanning",
+        thinking: "Thinking",
+        card_scan: "Card Scan",
+        active_play: "Active Play",
+        passed: "Passed",
+        error: "Error",
+      }[m.phase] || m.phase;
+      dashPhasePill.dataset.phase = m.phase || "standby";
+      dashPhasePill.textContent = badgeText;
+    }
     if (m && dashStats) {
-      let padTag = "Pad: Manual";
+      const setKpi = (key, val) => {
+        const el = dashStats.querySelector(`[data-xeno-kpi='${key}']`);
+        if (el) el.textContent = val;
+      };
+      setKpi("round", `R${m.round}`);
+      setKpi("hand", `${m.handCount}/${m.handLimit}`);
+      setKpi("deck", `${m.deckCount}/10`);
+      setKpi("discard", String(m.discardCount));
+    }
+    if (m && dashPadBar && dashPadLabel) {
       if (m.triggerPad?.cameraConnected) {
-        if (m.triggerPad.state === "occupied") {
-          padTag = m.triggerPad.detectedKind
-            ? `Pad: Occupied (${m.triggerPad.detectedKind})`
-            : "Pad: Occupied";
-        } else {
-          padTag = "Pad: Ready (Camera)";
-        }
+        const occupied = m.triggerPad.state === "occupied";
+        dashPadBar.dataset.padState = occupied ? "occupied" : "ready";
+        const scorePct = Math.round(Math.min(1, Number(m.triggerPad.score) || 0) * 100);
+        dashPadLabel.textContent = occupied
+          ? `Marker Detected${m.triggerPad.detectedKind ? ` (${m.triggerPad.detectedKind})` : ""} · ${scorePct}%`
+          : `Trigger Pad Ready · Camera (${scorePct}%)`;
+      } else {
+        dashPadBar.dataset.padState = "manual";
+        dashPadLabel.textContent = "Trigger Pad · Manual Mode";
       }
-      dashStats.textContent = `Round ${m.round} · Hand ${m.handCount}/${m.handLimit} · Deck ${m.deckCount}/10 · Discard ${m.discardCount} · ${padTag}`;
     }
     if (m && dashStatus) {
-      const phaseLabel = {
-        standby: "Standby — place marker or click Trigger Turn",
-        scanning: "Scanning board image…",
-        thinking: "Hive Mind is deciding its move…",
-        card_scan: "Waiting for physical cards in scanner slots…",
-        active_play: "Action active — execute on board, then remove marker",
-        passed: "Passed this round",
-        error: `Error: ${m.lastError || "AI request failed"}`,
+      const phaseHint = {
+        standby: "Drop marker on pad or trigger below",
+        scanning: "Laser sweeping board…",
+        thinking: "Hive Mind deciding…",
+        card_scan: "Place physical cards in scanner slots",
+        active_play: "Execute on board, then clear pad",
+        passed: "Passed · ready for next round",
+        error: m.lastError || "AI request failed",
       }[m.phase] || m.phase;
-      dashStatus.textContent = phaseLabel;
+      dashStatus.textContent = phaseHint;
     }
     if (dashDirective) {
       if (m?.activePlay?.publicDirective) {
         dashDirective.hidden = false;
-        dashDirective.textContent = m.activePlay.publicDirective;
+        dashDirective.replaceChildren();
+        const thumbRef = m.activePlay.cardScan?.status === "chosen"
+          ? m.activePlay.cardScan.chosenCardImageRef
+          : m.activePlay.card?.imageRef;
+        if (thumbRef) {
+          const img = document.createElement("img");
+          img.className = "xeno-directive-thumb";
+          img.src = thumbRef;
+          img.alt = "";
+          dashDirective.append(img);
+        }
+        const copy = document.createElement("div");
+        copy.className = "xeno-directive-copy";
+        const title = document.createElement("div");
+        title.className = "xeno-directive-title";
+        title.textContent = m.activePlay.cardScan?.status === "chosen"
+          ? (m.activePlay.cardScan.chosenCardName || "Chosen Card")
+          : m.activePlay.action === "pass"
+            ? "Xeno Passes Round"
+            : `${(m.activePlay.mode || "action").toUpperCase()} · ${m.activePlay.card?.specialEffectName || ""}`;
+        const body = document.createElement("div");
+        body.className = "xeno-directive-text";
+        body.textContent = m.activePlay.cardScan?.status === "chosen" && m.activePlay.cardScan.chosenCardText
+          ? m.activePlay.cardScan.chosenCardText
+          : m.activePlay.publicDirective;
+        copy.append(title, body);
+        dashDirective.append(copy);
       } else {
         dashDirective.hidden = true;
-        dashDirective.textContent = "";
+        dashDirective.replaceChildren();
+      }
+    }
+
+    // Context-smart primary CTA button (always highlights the single next step!)
+    if (m && dashPrimaryBtn) {
+      const isActivePlay = m.phase === "active_play" || (m.phase === "passed" && m.activePlay);
+      const isCardScan = m.phase === "card_scan";
+      const isBusyPhase = m.phase === "scanning" || m.phase === "thinking" || busyAction;
+      dashPrimaryBtn.hidden = isCardScan;
+      dashPrimaryBtn.classList.remove("is-execute", "is-turn");
+      if (isActivePlay) {
+        dashPrimaryBtn.dataset.xenoAction = "mark-executed";
+        dashPrimaryBtn.textContent = "✓ Mark Action Executed";
+        dashPrimaryBtn.classList.add("is-execute");
+        dashPrimaryBtn.disabled = busyAction;
+      } else if (m.phase === "passed") {
+        dashPrimaryBtn.dataset.xenoAction = "next-round";
+        dashPrimaryBtn.textContent = "⏭ Start Next Round";
+        dashPrimaryBtn.disabled = busyAction;
+      } else {
+        dashPrimaryBtn.dataset.xenoAction = "trigger-turn";
+        dashPrimaryBtn.textContent = isBusyPhase ? "Hive Mind Thinking…" : "▶ Trigger Xeno Turn";
+        dashPrimaryBtn.classList.add("is-turn");
+        dashPrimaryBtn.disabled = isBusyPhase;
       }
     }
 
@@ -1746,7 +1824,7 @@ if (!isFinalOutput) {
       });
       if (!camCorners) return;
 
-      const patch = sampleCameraPatchFromBitmap(bitmap, camCorners, 24);
+      const patch = sampleCameraPatchFromBitmap(bitmap, camCorners, 48);
       if (!patch) return;
 
       // Combine TT-Beamer's EdgeCrafter ONNX piece detection ("wie beim Board") with calibrated pixel-diff!
@@ -1848,6 +1926,17 @@ if (!isFinalOutput) {
       renderDashboard();
       return;
     }
+    if (action === "recalibrate-pad") {
+      detector.resetBaseline();
+      padCameraAnnouncedBoardId = null;
+      lastTriggerFrameId = null;
+      if (dashStatus) dashStatus.textContent = "Trigger Pad baseline cleared — re-sampling empty pad…";
+      return;
+    }
+    if (action === "open-ai-settings") {
+      openAiSettingsWizard({ fromActivation: false, boardId: latestSnapshot?.match?.boardId, startStep: 1 });
+      return;
+    }
     if (action === "trigger-turn") {
       void runAction(async () => {
         const boardId = latestSnapshot?.match?.boardId;
@@ -1892,6 +1981,25 @@ if (!isFinalOutput) {
         apiJson("/api/xeno-ai/state?debug=1"),
         apiJson("/api/xeno-ai/logs?limit=12").catch(() => null),
       ]);
+      if (dashThoughtFeed) {
+        dashThoughtFeed.replaceChildren();
+        const recent = (logs?.entries ?? []).slice(-5).reverse();
+        for (const entry of recent) {
+          if (!entry?.thoughtProcess) continue;
+          const card = document.createElement("div");
+          card.className = "xeno-thought-item";
+          const meta = document.createElement("div");
+          meta.className = "xeno-thought-meta";
+          const tag = entry.eventType === "card_scan"
+            ? `R${entry.round} T${entry.turnNumber} · CARD SCAN -> ${entry.chosenCardName || entry.chosenCardId || "?"}`
+            : `R${entry.round} T${entry.turnNumber} · ${(entry.decision?.action || entry.eventType).toUpperCase()}${entry.decision?.mode ? ` (${entry.decision.mode})` : ""}`;
+          meta.textContent = tag;
+          const body = document.createElement("div");
+          body.textContent = entry.thoughtProcess;
+          card.append(meta, body);
+          dashThoughtFeed.append(card);
+        }
+      }
       const combined = {
         ...(dbg.debug ?? { note: "Debug only available on localhost." }),
         ...(logs?.ok ? { thoughtLogFile: logs.logPath, recentThoughts: logs.entries } : {}),

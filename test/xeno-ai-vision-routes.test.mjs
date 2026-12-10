@@ -82,6 +82,55 @@ test("detectObjectInCameraQuad and TriggerPadDetector trigger reliably when an O
   assert.equal(clr.state, "empty");
 });
 
+test("TriggerPadDetector detects small Noise tokens and red dice on a bright white table while ignoring global brightness drift", () => {
+  const side = 48;
+  const makeRgbPatch = (r, g, b) => {
+    const arr = new Uint8Array(side * side * 3);
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i] = r; arr[i + 1] = g; arr[i + 2] = b;
+    }
+    return arr;
+  };
+  const pasteSquare = (base, x0, y0, size, r, g, b) => {
+    const copy = Uint8Array.from(base);
+    for (let y = y0; y < y0 + size; y++) {
+      for (let x = x0; x < x0 + size; x++) {
+        const p = (y * side + x) * 3;
+        copy[p] = r; copy[p + 1] = g; copy[p + 2] = b;
+      }
+    }
+    return copy;
+  };
+
+  const emptyWhite = makeRgbPatch(242, 246, 250);
+  const dimmedWhite = makeRgbPatch(206, 210, 214); // -15% ambient exposure shift!
+  // Small 8x8 red die (~2.7% of pad area) placed on the white table
+  const withRedDie = pasteSquare(emptyWhite, 20, 20, 8, 185, 28, 32);
+
+  const det = createTriggerPadDetector({ threshold: 0.214, occupyStableMs: 800, clearStableMs: 600 });
+  det.observe(emptyWhite, 0);
+
+  // Global brightness drop must NOT false-trigger!
+  assert.equal(det.observe(dimmedWhite, 500).state, "empty");
+  assert.equal(det.observe(dimmedWhite, 1600).state, "empty");
+
+  // Small red die triggers occupied reliably!
+  det.observe(withRedDie, 2000);
+  assert.equal(det.observe(withRedDie, 2300).pending, "occupied");
+  const occ = det.observe(withRedDie, 3200);
+  assert.equal(occ.changed, true);
+  assert.equal(occ.state, "occupied");
+  assert.ok(occ.score > 0.45, `Expected strong small-token score, got ${occ.score}`);
+  assert.ok(occ.blobPixels >= 60);
+
+  // Removing the die clears the pad cleanly!
+  det.observe(emptyWhite, 3600);
+  assert.equal(det.observe(emptyWhite, 3900).pending, "empty");
+  const clr = det.observe(emptyWhite, 4600);
+  assert.equal(clr.changed, true);
+  assert.equal(clr.state, "empty");
+});
+
 test("TriggerPadDetector rejects moving hands, debounces marker placement, and clears on marker removal", () => {
   const det = createTriggerPadDetector({ threshold: 0.16, occupyStableMs: 1000, clearStableMs: 800 });
   const emptyPatch = new Uint8Array(64).fill(30);
