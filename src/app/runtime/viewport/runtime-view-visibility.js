@@ -143,6 +143,16 @@
     // selected-room highlight doesn't stick to whatever the user was
     // last editing. Clear selection state on the transition.
     if (nextView === "settings" && state.uiView !== "settings") {
+      // Never re-enter Settings stranded on an empty full-page overlay subtab ("ai" / "animations")
+      if (
+        (state.settingsSubtab === "ai" && !window.TT_BEAMER_AI_SETTINGS_VIEW?.isOpen?.())
+        || (state.settingsSubtab === "animations" && !window.TT_BEAMER_ANIMATION_EDITOR_VIEW?.isOpen?.())
+      ) {
+        const fallbackTab = state.settingsReturnSubtab && state.settingsReturnSubtab !== "ai" && state.settingsReturnSubtab !== "animations"
+          ? state.settingsReturnSubtab
+          : "board";
+        state.settingsSubtab = fallbackTab;
+      }
       state.selectedRoomId = null;
       if (state.selectedRoomByBoard) {
         state.selectedRoomByBoard[state.boardId] = null;

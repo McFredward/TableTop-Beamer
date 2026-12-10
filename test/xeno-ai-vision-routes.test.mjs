@@ -144,6 +144,70 @@ test("TriggerPadDetector detects small Noise tokens and red dice on a bright whi
   assert.equal(bleedRes.blobPixels, 0);
 });
 
+test("TriggerPadDetector learns multi-frame empty surface after settle delay and detects red cube on wood & dark tables", () => {
+  const side = 48;
+  const makeSurface = (r, g, b, jitter = 0) => {
+    const arr = new Uint8Array(side * side * 3);
+    for (let i = 0; i < arr.length; i += 3) {
+      const d = ((i * 7) % 5) - 2;
+      arr[i] = Math.max(0, Math.min(255, r + d * jitter));
+      arr[i + 1] = Math.max(0, Math.min(255, g + d * jitter));
+      arr[i + 2] = Math.max(0, Math.min(255, b + d * jitter));
+    }
+    return arr;
+  };
+  const pasteRedCube = (base, x0, y0, size) => {
+    const copy = Uint8Array.from(base);
+    for (let y = y0; y < y0 + size; y++) {
+      for (let x = x0; x < x0 + size; x++) {
+        const p = (y * side + x) * 3;
+        copy[p] = 212; copy[p + 1] = 30; copy[p + 2] = 34;
+      }
+    }
+    return copy;
+  };
+
+  // Reddish-brown wood table! Must NOT false-trigger when empty!
+  const woodEmptyA = makeSurface(156, 108, 82, 2);
+  const woodEmptyB = makeSurface(154, 107, 81, 2);
+  const woodWithRedCube = pasteRedCube(woodEmptyA, 20, 20, 8);
+
+  const det = createTriggerPadDetector({ threshold: 0.24, occupyStableMs: 700, clearStableMs: 500, calibrationFrames: 3 });
+  det.resetBaseline({ settleDelayMs: 1000, nowMs: 0 });
+  assert.equal(det.isCalibrating(500), true);
+  // Frames during projector settle window stay calibrating and never false-trigger
+  assert.equal(det.observe(woodWithRedCube, 500).calibrating, true);
+  // After settle window, learn 3 clean empty wood frames
+  assert.equal(det.observe(woodEmptyA, 1100).calibrating, true);
+  assert.equal(det.observe(woodEmptyB, 1300).calibrating, true);
+  const learned = det.observe(woodEmptyA, 1500);
+  assert.equal(learned.calibrating, false);
+  assert.equal(learned.state, "empty");
+
+  // Empty wood with noise stays empty
+  const stillEmpty = det.observe(woodEmptyB, 2500);
+  assert.equal(stillEmpty.state, "empty");
+  assert.equal(stillEmpty.redPixels, 0);
+
+  // Placing an 8x8 red cube on reddish wood triggers reliably via red-chroma delta!
+  det.observe(woodWithRedCube, 2700);
+  const pending = det.observe(woodWithRedCube, 2900);
+  assert.equal(pending.pending, "occupied");
+  assert.ok(pending.redPixels >= 40, `Expected red cube pixels >= 40, got ${pending.redPixels}`);
+  const occ = det.observe(woodWithRedCube, 3700);
+  assert.equal(occ.changed, true);
+  assert.equal(occ.state, "occupied");
+
+  // Moving HUD to a dark mat & calling resetBaseline cleanly re-learns the new surface without false positives!
+  const darkMat = makeSurface(34, 38, 44, 1);
+  det.resetBaseline({ settleDelayMs: 800, nowMs: 4000 });
+  assert.equal(det.observe(darkMat, 4500).calibrating, true);
+  assert.equal(det.observe(darkMat, 4900).calibrating, true);
+  assert.equal(det.observe(darkMat, 5100).calibrating, true);
+  assert.equal(det.observe(darkMat, 5300).calibrating, false);
+  assert.equal(det.observe(darkMat, 6200).state, "empty");
+});
+
 test("TriggerPadDetector rejects moving hands, debounces marker placement, and clears on marker removal", () => {
   const det = createTriggerPadDetector({ threshold: 0.16, occupyStableMs: 1000, clearStableMs: 800 });
   const emptyPatch = new Uint8Array(64).fill(30);

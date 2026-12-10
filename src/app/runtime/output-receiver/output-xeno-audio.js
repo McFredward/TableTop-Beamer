@@ -55,62 +55,97 @@ function getCorridorImpulse(ctx) {
   return buffer;
 }
 
+const VOICE_DSP_PRESETS = Object.freeze({
+  abyss: Object.freeze({
+    localRate: 0.89, cloudRate: 0.96,
+    lowFreq: 135, lowGainLocal: 4.6, lowGainCloud: 3.2,
+    presFreq: 2350, presGain: 2.2, highFreq: 5200, highGain: -3.5,
+    dry: 0.95, wet: 0.22, shadow: 0.16, shadowDelay: 0.017, shadowLp: 620,
+  }),
+  whisper: Object.freeze({
+    localRate: 0.93, cloudRate: 0.97,
+    lowFreq: 150, lowGainLocal: 1.8, lowGainCloud: 1.4,
+    presFreq: 2950, presGain: 3.1, highFreq: 5800, highGain: -1.8,
+    dry: 0.90, wet: 0.30, shadow: 0.20, shadowDelay: 0.022, shadowLp: 950,
+  }),
+  apex: Object.freeze({
+    localRate: 0.91, cloudRate: 0.97,
+    lowFreq: 210, lowGainLocal: 3.8, lowGainCloud: 2.6,
+    presFreq: 2150, presGain: 2.8, highFreq: 5000, highGain: -2.4,
+    dry: 1.00, wet: 0.16, shadow: 0.12, shadowDelay: 0.014, shadowLp: 540,
+  }),
+  mother: Object.freeze({
+    localRate: 0.94, cloudRate: 0.98,
+    lowFreq: 160, lowGainLocal: 1.2, lowGainCloud: 0.8,
+    presFreq: 3150, presGain: 2.6, highFreq: 6200, highGain: -1.5,
+    dry: 0.93, wet: 0.26, shadow: 0.14, shadowDelay: 0.019, shadowLp: 820,
+  }),
+  clinical: Object.freeze({
+    localRate: 0.99, cloudRate: 1.00,
+    lowFreq: 140, lowGainLocal: 0.5, lowGainCloud: 0.3,
+    presFreq: 2600, presGain: 2.0, highFreq: 6800, highGain: -1.0,
+    dry: 1.00, wet: 0.08, shadow: 0.0, shadowDelay: 0.012, shadowLp: 600,
+  }),
+});
+
 /**
- * Play a decoded TTS AudioBuffer through the serious dark sci-fi horror mastering chain:
- * subtle bass weight + presence clarity + dark roll-off + corridor reverb + ultra-subtle sub-shadow.
+ * Play a decoded TTS AudioBuffer through the serious dark sci-fi horror mastering chain
+ * tailored to the selected `voiceProfile` (abyss | whisper | apex | mother | clinical).
  * Returns a handle `{ stop() }`.
  */
 export function playProcessedXenoVoice(ctx, audioBuffer, destination, {
   provider = "piper-local",
+  voiceProfile = "abyss",
   volume = 0.92,
   delaySec = 0,
   onEnded = null,
 } = {}) {
   const startAt = Math.max(ctx.currentTime + 0.02, ctx.currentTime + Math.max(0, delaySec));
   const isCloudDeep = /^openai|^gemini/i.test(String(provider || ""));
-  const playbackRate = isCloudDeep ? 0.96 : 0.89;
+  const preset = VOICE_DSP_PRESETS[String(voiceProfile || "abyss").toLowerCase()] ?? VOICE_DSP_PRESETS.abyss;
+  const playbackRate = isCloudDeep ? preset.cloudRate : preset.localRate;
 
   const source = ctx.createBufferSource();
   source.buffer = audioBuffer;
   source.playbackRate.setValueAtTime(playbackRate, startAt);
 
-  // Clean EQ chain: remove rumble, add chest bass, preserve consonant intelligibility, darken harsh highs
+  // Clean EQ chain: remove rumble, shape chest/air tone, preserve consonant intelligibility
   const highpass = ctx.createBiquadFilter();
   highpass.type = "highpass";
   highpass.frequency.setValueAtTime(55, startAt);
 
   const lowShelf = ctx.createBiquadFilter();
   lowShelf.type = "lowshelf";
-  lowShelf.frequency.setValueAtTime(135, startAt);
-  lowShelf.gain.setValueAtTime(isCloudDeep ? 3.2 : 4.6, startAt);
+  lowShelf.frequency.setValueAtTime(preset.lowFreq, startAt);
+  lowShelf.gain.setValueAtTime(isCloudDeep ? preset.lowGainCloud : preset.lowGainLocal, startAt);
 
   const presence = ctx.createBiquadFilter();
   presence.type = "peaking";
-  presence.frequency.setValueAtTime(2350, startAt);
+  presence.frequency.setValueAtTime(preset.presFreq, startAt);
   presence.Q.setValueAtTime(1.1, startAt);
-  presence.gain.setValueAtTime(2.2, startAt);
+  presence.gain.setValueAtTime(preset.presGain, startAt);
 
   const highShelf = ctx.createBiquadFilter();
   highShelf.type = "highshelf";
-  highShelf.frequency.setValueAtTime(5200, startAt);
-  highShelf.gain.setValueAtTime(-3.5, startAt);
+  highShelf.frequency.setValueAtTime(preset.highFreq, startAt);
+  highShelf.gain.setValueAtTime(preset.highGain, startAt);
 
-  // Dry + dark hull corridor reverb + barely-conscious predatory low-passed shadow (-16 dB)
+  // Dry + dark hull corridor reverb + optional barely-conscious predatory low-passed shadow
   const dryGain = ctx.createGain();
-  dryGain.gain.setValueAtTime(0.95, startAt);
+  dryGain.gain.setValueAtTime(preset.dry, startAt);
 
   const reverb = ctx.createConvolver();
   reverb.buffer = getCorridorImpulse(ctx);
   const wetGain = ctx.createGain();
-  wetGain.gain.setValueAtTime(0.22, startAt);
+  wetGain.gain.setValueAtTime(preset.wet, startAt);
 
   const shadowDelay = ctx.createDelay(0.08);
-  shadowDelay.delayTime.setValueAtTime(0.017, startAt);
+  shadowDelay.delayTime.setValueAtTime(preset.shadowDelay, startAt);
   const shadowLp = ctx.createBiquadFilter();
   shadowLp.type = "lowpass";
-  shadowLp.frequency.setValueAtTime(620, startAt);
+  shadowLp.frequency.setValueAtTime(preset.shadowLp, startAt);
   const shadowGain = ctx.createGain();
-  shadowGain.gain.setValueAtTime(0.16, startAt);
+  shadowGain.gain.setValueAtTime(preset.shadow, startAt);
 
   const compressor = ctx.createDynamicsCompressor();
   compressor.threshold.setValueAtTime(-16, startAt);
@@ -285,27 +320,8 @@ export function createOutputXenoAudio({
       sweepOsc.start(now);
       lfo.start(now);
 
-      // Periodic subtle dark sonar ping every 1.45s
-      const pingInterval = setInterval(() => {
-        if (!scannerNode || ctx.state !== "running") return;
-        const t = ctx.currentTime + 0.01;
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(640, t);
-        osc.frequency.exponentialRampToValueAtTime(380, t + 0.28);
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(0.16, t + 0.018);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
-        osc.connect(g);
-        g.connect(master);
-        osc.start(t);
-        osc.stop(t + 0.36);
-      }, 1450);
-
       scannerNode = {
         stop() {
-          clearInterval(pingInterval);
           const t = ctx.currentTime;
           try {
             master.gain.cancelScheduledValues(t);
@@ -454,6 +470,7 @@ export function createOutputXenoAudio({
         }
         const handle = playProcessedXenoVoice(ctx, buffer, ctx.destination, {
           provider: cue.voiceProvider,
+          voiceProfile: cue.voiceProfile,
           volume,
           delaySec,
           onEnded() {
@@ -624,9 +641,7 @@ export function createOutputXenoAudio({
     const allowSfx = audioCfg.soundEffects !== undefined
       ? audioCfg.soundEffects !== false
       : cfg?.boardHighlights?.soundEffects !== false;
-    const allowVoice = audioCfg.voiceEnabled !== undefined
-      ? audioCfg.voiceEnabled === true
-      : true;
+    const allowVoice = audioCfg.voiceEnabled === true;
     const volume = Number.isFinite(Number(audioCfg.volume)) ? Math.min(1, Math.max(0.1, Number(audioCfg.volume))) : 0.9;
 
     if (snapshot.enabled && allowSfx) {

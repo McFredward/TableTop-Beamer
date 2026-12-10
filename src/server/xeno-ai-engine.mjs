@@ -302,7 +302,7 @@ export function createXenoAiEngine({
       enabled: cfg.enabled,
       busy,
       config: cfg,
-      voiceStatus: voiceService?.getStatus?.(getSpeechLanguage?.() || "de") ?? null,
+      voiceStatus: voiceService?.getStatus?.(getSpeechLanguage?.() || "de", cfg?.audio?.voiceProfile) ?? null,
       testAudioCue,
       savedSessions: listSavedSessions(boardId),
       match: activeMatch
@@ -325,6 +325,7 @@ export function createXenoAiEngine({
       targetRoomId: extra.targetRoomId ?? null,
       voiceClipUrl: extra.voiceClipUrl ?? null,
       voiceProvider: extra.voiceProvider ?? null,
+      voiceProfile: extra.voiceProfile ?? "abyss",
       spokenText: extra.spokenText ?? "",
       language: extra.language ?? (getSpeechLanguage?.() || "de"),
       fallback: extra.fallback ?? null,
@@ -337,6 +338,7 @@ export function createXenoAiEngine({
   async function buildAudioCueForMatch(m, cfg, { kindOverride = null, allowInstallWait = false } = {}) {
     if (!m && !kindOverride) return null;
     const lang = getSpeechLanguage?.() || "de";
+    const voiceProfile = cfg?.audio?.voiceProfile || "abyss";
     const voiceWanted = Boolean(cfg?.audio?.voiceEnabled && voiceService);
     const ap = m?.activePlay ?? null;
     const dec = ap?.decision ?? null;
@@ -348,12 +350,15 @@ export function createXenoAiEngine({
     let intruderType = dec?.move?.intruderType ?? dec?.attack?.intruderType ?? dec?.effect?.intruderType ?? null;
     let sourceRoomId = dec?.move?.fromRoom ?? dec?.effect?.fromRoom ?? null;
     let targetRoomId = dec?.move?.toRoom ?? dec?.attack?.room ?? dec?.effect?.targetRoom ?? dec?.effect?.toRoom ?? null;
+    let targetCharacter = dec?.attack?.targetCharacter ?? null;
     let corridorNumber = card?.moveDirection ?? null;
     let breakDoor = Boolean(dec?.move?.breakDoor);
     let specialEffectId = card?.specialEffectId ?? null;
     let specialEffectName = card?.specialEffectName ?? null;
     let requiredCount = scan?.slotCount ?? null;
     let chosenCardName = scan?.chosenCardName ?? null;
+    let chosenCardText = scan?.chosenCardText ?? null;
+    let keptCount = Number.isInteger(ap?.keptCount) ? ap.keptCount : null;
 
     if (!kind) {
       if (m.phase === "scanning" || m.phase === "thinking") {
@@ -389,6 +394,7 @@ export function createXenoAiEngine({
         intruderType,
         sourceRoomId,
         targetRoomId,
+        targetCharacter,
         corridorNumber,
         breakDoor,
         specialEffectId,
@@ -396,11 +402,17 @@ export function createXenoAiEngine({
         requiredCount,
         attackDrawCount: card?.attackDrawCount ?? null,
         chosenCardName,
+        chosenCardText,
+        keptCount,
         fallbackSummary: ap?.publicDirective ?? "",
       }, { language: lang });
       if (spokenText) {
         try {
-          const synth = await voiceService.synthesize(spokenText, { language: lang, allowInstallWait });
+          const synth = await voiceService.synthesize(spokenText, {
+            language: lang,
+            voiceProfile,
+            allowInstallWait,
+          });
           if (synth) {
             voiceClipUrl = synth.clipUrl ?? null;
             voiceProvider = synth.provider ?? null;
@@ -421,14 +433,22 @@ export function createXenoAiEngine({
       targetRoomId,
       voiceClipUrl,
       voiceProvider,
+      voiceProfile,
       spokenText,
       language: lang,
       fallback,
     });
   }
 
-  async function triggerAudioTest({ boardId = getActiveBoardId?.(), testMode = "voice", kind = "test" } = {}) {
+  async function triggerAudioTest({
+    boardId = getActiveBoardId?.(),
+    testMode = "voice",
+    kind = "test",
+    voiceProfile = null,
+  } = {}) {
     const lang = getSpeechLanguage?.() || "de";
+    const cfg = boardConfigFor(boardId);
+    const activeProfile = voiceProfile || cfg?.audio?.voiceProfile || "abyss";
     const wantVoice = testMode === "voice" || testMode === "both";
     let voiceClipUrl = null;
     let voiceProvider = null;
@@ -437,7 +457,11 @@ export function createXenoAiEngine({
 
     if (wantVoice && voiceService) {
       spokenText = buildXenoSpokenNarration({ kind: "test" }, { language: lang });
-      const synth = await voiceService.synthesize(spokenText, { language: lang, allowInstallWait: true });
+      const synth = await voiceService.synthesize(spokenText, {
+        language: lang,
+        voiceProfile: activeProfile,
+        allowInstallWait: true,
+      });
       if (synth) {
         voiceClipUrl = synth.clipUrl ?? null;
         voiceProvider = synth.provider ?? null;
@@ -451,6 +475,7 @@ export function createXenoAiEngine({
       targetRoomId: "016",
       voiceClipUrl,
       voiceProvider,
+      voiceProfile: activeProfile,
       spokenText,
       language: lang,
       fallback,
@@ -461,12 +486,13 @@ export function createXenoAiEngine({
     return {
       ok: true,
       cue: testAudioCue,
-      voiceStatus: voiceService?.getStatus?.(lang) ?? null,
+      voiceStatus: voiceService?.getStatus?.(lang, activeProfile) ?? null,
     };
   }
 
-  function getVoiceStatus() {
-    return voiceService?.getStatus?.(getSpeechLanguage?.() || "de") ?? null;
+  function getVoiceStatus(boardId = getActiveBoardId?.()) {
+    const cfg = boardConfigFor(boardId);
+    return voiceService?.getStatus?.(getSpeechLanguage?.() || "de", cfg?.audio?.voiceProfile) ?? null;
   }
 
   function getDebugSnapshot(boardId = getActiveBoardId?.()) {

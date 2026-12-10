@@ -18,29 +18,37 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test("normalizeXenoAiConfig manages audio.soundEffects and audio.voiceEnabled with boardHighlights sync", () => {
+test("normalizeXenoAiConfig manages audio.soundEffects, voiceEnabled (default off), and voiceProfile", () => {
   const def = normalizeXenoAiConfig({}, "nemesis-board-a");
   assert.equal(def.audio.soundEffects, true);
-  assert.equal(def.audio.voiceEnabled, true);
+  assert.equal(def.audio.voiceEnabled, false);
+  assert.equal(def.audio.voiceProfile, "abyss");
   assert.equal(def.audio.volume, 0.9);
   assert.equal(def.boardHighlights.soundEffects, true);
 
-  const sfxOff = normalizeXenoAiConfig({ audio: { soundEffects: false, voiceEnabled: true } }, "nemesis-board-a");
+  const sfxOff = normalizeXenoAiConfig({ audio: { soundEffects: false, voiceEnabled: true, voiceProfile: "whisper" } }, "nemesis-board-a");
   assert.equal(sfxOff.audio.soundEffects, false);
   assert.equal(sfxOff.boardHighlights.soundEffects, false);
   assert.equal(sfxOff.audio.voiceEnabled, true);
+  assert.equal(sfxOff.audio.voiceProfile, "whisper");
 
-  const voiceOff = normalizeXenoAiConfig({ audio: { soundEffects: true, voiceEnabled: false } }, "nemesis-lockdown-b");
-  assert.equal(voiceOff.audio.soundEffects, true);
-  assert.equal(voiceOff.audio.voiceEnabled, false);
+  const voiceMother = normalizeXenoAiConfig({ audio: { soundEffects: true, voiceEnabled: true, voiceProfile: "mother" } }, "nemesis-lockdown-b");
+  assert.equal(voiceMother.audio.soundEffects, true);
+  assert.equal(voiceMother.audio.voiceEnabled, true);
+  assert.equal(voiceMother.audio.voiceProfile, "mother");
+
+  // Unknown voiceProfile falls back cleanly to abyss
+  const badProfile = normalizeXenoAiConfig({ audio: { voiceProfile: "cartoon-chipmunk" } }, "nemesis-board-a");
+  assert.equal(badProfile.audio.voiceProfile, "abyss");
 
   // Legacy config with boardHighlights.soundEffects = false
   const legacy = normalizeXenoAiConfig({ boardHighlights: { soundEffects: false } }, "nemesis-board-a");
   assert.equal(legacy.audio.soundEffects, false);
   assert.equal(legacy.boardHighlights.soundEffects, false);
+  assert.equal(legacy.audio.voiceEnabled, false);
 });
 
-test("buildXenoSpokenNarration generates crisp German and English lines with clean room numbers", () => {
+test("buildXenoSpokenNarration generates explanatory German and English instructions with card effects", () => {
   const moveDe = buildXenoSpokenNarration({
     kind: "move",
     intruderType: "Queen",
@@ -49,11 +57,13 @@ test("buildXenoSpokenNarration generates crisp German and English lines with cle
     corridorNumber: 2,
     breakDoor: true,
   }, { language: "de" });
+  assert.match(moveDe, /Bewegungsaktion/);
   assert.match(moveDe, /Die Königin/);
   assert.match(moveDe, /Raum 11/);
   assert.match(moveDe, /Korridor 2/);
   assert.match(moveDe, /Raum 16/);
-  assert.match(moveDe, /bricht die Tür auf/);
+  assert.match(moveDe, /bricht dabei die geschlossene Tür auf/);
+  assert.match(moveDe, /entferne danach den roten Würfel/);
   assert.doesNotMatch(moveDe, /011|016/);
 
   const moveEn = buildXenoSpokenNarration({
@@ -64,7 +74,8 @@ test("buildXenoSpokenNarration generates crisp German and English lines with cle
     corridorNumber: 3,
     breakDoor: true,
   }, { language: "en" });
-  assert.match(moveEn, /The Adult moves from Room 4 through Corridor 3 into Room 7, breaking the door/);
+  assert.match(moveEn, /Movement action\. The Adult moves from Room 4 through Corridor 3 into Room 7, breaking the closed door/);
+  assert.match(moveEn, /remove the red cube/);
 
   const atkScanDe = buildXenoSpokenNarration({
     kind: "attack_scan",
@@ -72,15 +83,18 @@ test("buildXenoSpokenNarration generates crisp German and English lines with cle
     targetRoomId: "014",
     requiredCount: 2,
   }, { language: "de" });
-  assert.match(atkScanDe, /Der Brüter greift in Raum 14 an\. Ziehe 2 Angriffskarten/);
+  assert.match(atkScanDe, /Angriff in Raum 14\. Der Brüter greift an\. Ziehe jetzt 2 Angriffskarten/);
+  assert.match(atkScanDe, /schiebe den roten Würfel nach links/);
 
   const atkChosenEn = buildXenoSpokenNarration({
     kind: "attack",
     intruderType: "Queen",
     targetRoomId: "016",
+    targetCharacter: "Scientist",
     chosenCardName: "Bite",
+    chosenCardText: "The character suffers 1 Serious Wound.",
   }, { language: "en" });
-  assert.match(atkChosenEn, /The Queen strikes in Room 16\. Attack card chosen: Bite/);
+  assert.match(atkChosenEn, /The Queen resolves the attack in Room 16 against Scientist\. Chosen Attack card: Bite\. Effect: The character suffers 1 Serious Wound/);
 
   const effectDe = buildXenoSpokenNarration({
     kind: "effect",
@@ -88,10 +102,10 @@ test("buildXenoSpokenNarration generates crisp German and English lines with cle
     targetRoomId: "008",
     specialEffectId: "metamorphosis",
   }, { language: "de" });
-  assert.match(effectDe, /Metamorphose in Raum 8\. Der Kriecher entwickelt sich weiter/);
+  assert.match(effectDe, /Spezialeffekt Metamorphose in Raum 8\. Der Kriecher entwickelt sich weiter/);
 
-  const passEn = buildXenoSpokenNarration({ kind: "pass" }, { language: "en" });
-  assert.match(passEn, /Xeno Player passes/);
+  const passEn = buildXenoSpokenNarration({ kind: "pass", keptCount: 1 }, { language: "en" });
+  assert.match(passEn, /Xeno Player passes.*keeps one card in hand/);
 });
 
 test("wrapPcm16MonoToWav produces valid RIFF/WAVE header and resolvePiperArchiveSpec covers major platforms", () => {
@@ -109,23 +123,25 @@ test("wrapPcm16MonoToWav produces valid RIFF/WAVE header and resolvePiperArchive
 });
 
 test("createXenoVoiceService synthesizes via OpenAI Onyx, Gemini Charon, caches deduplicated clips, and falls back offline", async () => {
-  // 1. OpenAI Onyx TTS + cache deduplication
-  let openAiCalls = 0;
+  // 1. OpenAI TTS + selectable voice profile + cache deduplication
+  let openAiCalls = [];
   const fakeMp3 = Buffer.alloc(600, 0x49);
   const openaiSvc = createXenoVoiceService({
     credentialsStore: { resolveApiKey: id => (id === "openai-api" ? { key: "sk-fake" } : null) },
     fetchImpl: async (url, init) => {
-      openAiCalls += 1;
       assert.equal(url, "https://api.openai.com/v1/audio/speech");
       const parsed = JSON.parse(init.body);
-      assert.equal(parsed.voice, "onyx");
+      openAiCalls.push(parsed.voice);
       return { ok: true, status: 200, arrayBuffer: async () => fakeMp3 };
     },
   });
-  const clip1 = await openaiSvc.synthesize("The Queen strikes.", { language: "en" });
-  const clip2 = await openaiSvc.synthesize("The Queen strikes.", { language: "en" });
-  assert.equal(openAiCalls, 1);
+  const clip1 = await openaiSvc.synthesize("The Queen strikes.", { language: "en", voiceProfile: "abyss" });
+  const clip2 = await openaiSvc.synthesize("The Queen strikes.", { language: "en", voiceProfile: "abyss" });
+  const clip3 = await openaiSvc.synthesize("The Queen strikes.", { language: "en", voiceProfile: "mother" });
+  assert.deepEqual(openAiCalls, ["onyx", "sage"]);
   assert.equal(clip1.clipId, clip2.clipId);
+  assert.notEqual(clip1.clipId, clip3.clipId);
+  assert.equal(clip3.voiceProfile, "mother");
   assert.equal(openaiSvc.getClip(clip1.clipId).contentType, "audio/mpeg");
 
   // 2. Gemini Charon TTS -> wraps PCM in RIFF WAV

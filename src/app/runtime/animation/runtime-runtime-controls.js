@@ -178,7 +178,11 @@
     syncSettingsSubtabVisibility();
     if (state.uiView === "settings") ctx.renderRoomOverlay();
     if (persist) {
-      persistSettingsSubtab(state.settingsSubtab);
+      persistSettingsSubtab(
+        fullPageSubtabs.has(state.settingsSubtab)
+          ? normalizeSettingsSubtab(state.settingsReturnSubtab || "board")
+          : state.settingsSubtab
+      );
     }
     // Animations subtab auto-opens the full-page editor. Other subtabs close it.
     const editor = window.TT_BEAMER_ANIMATION_EDITOR_VIEW;

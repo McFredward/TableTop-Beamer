@@ -280,10 +280,20 @@
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
           <button id="xeno-voice-switch" class="dashboard-switch" type="button" role="switch"
-            aria-checked="true" hidden>
-            <span class="dashboard-switch-label">Xeno voice <span id="xeno-voice-indicator" aria-hidden="true">On</span></span>
+            aria-checked="false" hidden>
+            <span class="dashboard-switch-label">Xeno voice <span id="xeno-voice-indicator" aria-hidden="true">Off</span></span>
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
+          <label id="xeno-voice-profile-row" class="speech-language-control xeno-voice-profile-control" hidden>
+            Xeno voice style
+            <select id="xeno-voice-profile-select" aria-label="Xeno voice style">
+              <option value="abyss">Abyss (Deep Male)</option>
+              <option value="whisper">Hive Whisper</option>
+              <option value="apex">Apex (Hunter)</option>
+              <option value="mother">Brood Mother (Female)</option>
+              <option value="clinical">Ship Log (Clear)</option>
+            </select>
+          </label>
         </div>
         <div id="align-mode-indicator" class="align-mode-indicator" style="display:none" role="status" aria-label="Align mode active">
           <span class="align-mode-indicator-dot" aria-hidden="true"></span>

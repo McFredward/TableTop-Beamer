@@ -20,8 +20,14 @@ export function createTriggerPadDetector({
   occupyStableMs = 1200,
   clearStableMs = 1000,
   baselineAlpha = 0.03,
+  calibrationFrames = 1,
 } = {}) {
   let baseline = null;
+  let baselineAccum = null;
+  let calibCount = 0;
+  let maxCalibNoise = 0;
+  let noiseFloor = 0;
+  let settleUntilMs = 0;
   let previous = null;
   let stableState = "empty"; // empty | occupied
   let candidateState = null;
@@ -48,14 +54,21 @@ export function createTriggerPadDetector({
     return mean * 0.55 + coverage * 0.45;
   }
 
-  // O(N) median channel delta via 511-bin histogram over [-255..+255].
-  function medianChannelShift(curr, base, channelOffset, nPixels) {
+  // O(N) median channel delta via 511-bin histogram over [-255..+255], restricted to the interior ROI
+  // so outer bezel pixels never skew lighting-drift compensation.
+  function medianChannelShift(curr, base, channelOffset, side, borderMargin) {
     const hist = new Int32Array(511);
-    for (let i = 0, p = channelOffset; i < nPixels; i++, p += 3) {
-      const d = Math.max(-255, Math.min(255, Math.round(curr[p] - base[p])));
-      hist[d + 255]++;
+    const innerMax = side - borderMargin;
+    let count = 0;
+    for (let y = borderMargin; y < innerMax; y++) {
+      let p = (y * side + borderMargin) * 3 + channelOffset;
+      for (let x = borderMargin; x < innerMax; x++, p += 3) {
+        const d = Math.max(-255, Math.min(255, Math.round(curr[p] - base[p])));
+        hist[d + 255]++;
+        count++;
+      }
     }
-    const half = nPixels >> 1;
+    const half = count >> 1;
     let acc = 0;
     for (let k = 0; k < 511; k++) {
       acc += hist[k];
@@ -64,61 +77,12 @@ export function createTriggerPadDetector({
     return 0;
   }
 
-  // Lighting-compensated connected-blob detector for small & large physical tokens
-  // (Noise token, red cube/die, miniature, marker) on white OR dark tables.
-  function analyzeRgbPatch(curr, base, side) {
+  function largestBlobStats(mask, mag, side) {
     const nPixels = side * side;
-    const medR = medianChannelShift(curr, base, 0, nPixels);
-    const medG = medianChannelShift(curr, base, 1, nPixels);
-    const medB = medianChannelShift(curr, base, 2, nPixels);
-
-    const mask = new Uint8Array(nPixels);
-    const mag = new Float32Array(nPixels);
-    let rawSum = 0;
-    let rawStrong = 0;
-    let compSum = 0;
-    let fgCount = 0;
-    const fgThreshold = 26 / 255; // ~10% per-channel contrast after removing ambient lighting drift
-    // Ignore the outermost 3-pixel border ring so slight projector bezel bleed or homography offset
-    // along the edges of the cube pad can NEVER keep the pad stuck in "occupied" after removing the cube!
-    const borderMargin = Math.max(2, Math.round(side * 0.07));
-    const innerMax = side - borderMargin;
-
-    for (let i = 0, p = 0; i < nPixels; i++, p += 3) {
-      const x = i % side;
-      const y = (i - x) / side;
-      const inInterior = x >= borderMargin && x < innerMax && y >= borderMargin && y < innerMax;
-
-      const drRaw = Math.abs(curr[p] - base[p]) / 255;
-      const dgRaw = Math.abs(curr[p + 1] - base[p + 1]) / 255;
-      const dbRaw = Math.abs(curr[p + 2] - base[p + 2]) / 255;
-      const rawMax = Math.max(drRaw, dgRaw, dbRaw);
-      if (inInterior) {
-        rawSum += (drRaw + dgRaw + dbRaw) / 3;
-        if (rawMax > 0.24) rawStrong++;
-      }
-
-      const dr = Math.abs((curr[p] - base[p]) - medR) / 255;
-      const dg = Math.abs((curr[p + 1] - base[p + 1]) - medG) / 255;
-      const db = Math.abs((curr[p + 2] - base[p + 2]) - medB) / 255;
-      const dMax = Math.max(dr, dg, db);
-      const dMean = (dr + dg + db) / 3;
-      const dScore = dMax * 0.65 + dMean * 0.35;
-      mag[i] = inInterior ? dScore : 0;
-      if (inInterior) {
-        compSum += dScore;
-        if (dMax >= fgThreshold || dScore >= fgThreshold * 0.9) {
-          mask[i] = 1;
-          fgCount++;
-        }
-      }
-    }
-
-    // BFS to find the largest contiguous foreground object blob (rejects 1-3px camera noise!)
     const visited = new Uint8Array(nPixels);
     const queue = new Int32Array(nPixels);
-    let maxBlobSize = 0;
-    let maxBlobContrast = 0;
+    let maxSize = 0;
+    let maxContrast = 0;
 
     for (let i = 0; i < nPixels; i++) {
       if (!mask[i] || visited[i]) continue;
@@ -151,35 +115,114 @@ export function createTriggerPadDetector({
           if (mask[n] && !visited[n]) { visited[n] = 1; queue[tail++] = n; }
         }
       }
-      if (size > maxBlobSize) {
-        maxBlobSize = size;
-        maxBlobContrast = magSum / Math.max(1, size);
+      if (size > maxSize) {
+        maxSize = size;
+        maxContrast = magSum / Math.max(1, size);
+      }
+    }
+    return { size: maxSize, contrast: maxContrast };
+  }
+
+  // Lighting-compensated empty-surface baseline + red-marker chroma-delta detector.
+  // Compares each interior pixel against the learned empty table/board surface so placing
+  // a red cube (or any physical token) on ANY table surface triggers cleanly with zero false positives.
+  function analyzeRgbPatch(curr, base, side) {
+    const nPixels = side * side;
+    // Ignore outermost ~8% border ring (4px on 48x48) so projected corner brackets / labels / bezel glow
+    // can NEVER trigger false occupancy or keep the pad stuck occupied after removing the cube.
+    const borderMargin = Math.max(2, Math.round(side * 0.08));
+    const innerMax = side - borderMargin;
+    const medR = medianChannelShift(curr, base, 0, side, borderMargin);
+    const medG = medianChannelShift(curr, base, 1, side, borderMargin);
+    const medB = medianChannelShift(curr, base, 2, side, borderMargin);
+
+    const mask = new Uint8Array(nPixels);
+    const redMask = new Uint8Array(nPixels);
+    const mag = new Float32Array(nPixels);
+    const redMag = new Float32Array(nPixels);
+    let rawSum = 0;
+    let rawStrong = 0;
+    let compSum = 0;
+    let fgCount = 0;
+    const fgThreshold = Math.max(30 / 255, noiseFloor * 1.65);
+
+    for (let i = 0, p = 0; i < nPixels; i++, p += 3) {
+      const x = i % side;
+      const y = (i - x) / side;
+      const inInterior = x >= borderMargin && x < innerMax && y >= borderMargin && y < innerMax;
+      if (!inInterior) continue;
+
+      const cr = curr[p], cg = curr[p + 1], cb = curr[p + 2];
+      const br = base[p], bg = base[p + 1], bb = base[p + 2];
+
+      const drRaw = Math.abs(cr - br) / 255;
+      const dgRaw = Math.abs(cg - bg) / 255;
+      const dbRaw = Math.abs(cb - bb) / 255;
+      const rawMax = Math.max(drRaw, dgRaw, dbRaw);
+      rawSum += (drRaw + dgRaw + dbRaw) / 3;
+      if (rawMax > 0.24) rawStrong++;
+
+      const dr = Math.abs((cr - br) - medR) / 255;
+      const dg = Math.abs((cg - bg) - medG) / 255;
+      const db = Math.abs((cb - bb) - medB) / 255;
+      const dMax = Math.max(dr, dg, db);
+      const dMean = (dr + dg + db) / 3;
+      const dScore = dMax * 0.65 + dMean * 0.35;
+      mag[i] = dScore;
+      compSum += dScore;
+
+      // Red-cube chroma delta relative to the learned empty surface (immune to global light shift & wood tint!)
+      const currRedExcess = cr - Math.max(cg, cb);
+      const baseRedExcess = br - Math.max(bg, bb);
+      const redGain = (currRedExcess - baseRedExcess) / 255;
+      const isRedObjectPixel = redGain >= 0.11 && currRedExcess >= 26 && cr >= 70 && dMax >= 0.085;
+      if (isRedObjectPixel) {
+        redMask[i] = 1;
+        redMag[i] = Math.min(1, redGain * 1.85 + dScore * 0.45);
+      }
+
+      if (dMax >= fgThreshold || dScore >= fgThreshold * 0.92 || isRedObjectPixel) {
+        mask[i] = 1;
+        fgCount++;
       }
     }
 
-    // Minimum meaningful physical token blob (~0.45% of pad area, e.g. >= 10 px on 48x48 = ~10mm red cube / Noise token)
-    const minBlobPixels = Math.max(6, Math.round(nPixels * 0.0042));
-    const fullTokenPixels = Math.max(24, Math.round(nPixels * 0.022));
-    let blobScore = 0;
-    if (maxBlobSize >= minBlobPixels) {
-      const areaFactor = Math.min(1, maxBlobSize / fullTokenPixels);
-      blobScore = Math.min(1, areaFactor * 0.42 + Math.min(1, maxBlobContrast * 1.45) * 0.58);
-    }
+    const genBlob = largestBlobStats(mask, mag, side);
+    const redBlob = largestBlobStats(redMask, redMag, side);
 
-    // Large dark/colored object covering >50% of pad interior (where median shifts onto the object itself!):
-    // Only trust raw full-pad diff when raw delta is substantial (>0.30) so modest room light drift never false-triggers.
     const innerSide = Math.max(1, innerMax - borderMargin);
     const innerPixels = innerSide * innerSide;
+
+    // Red cube/marker relative to empty surface: crisp localized red blob (>= 8 px on 48x48)
+    const minRedPixels = Math.max(6, Math.round(innerPixels * 0.005));
+    const fullRedPixels = Math.max(20, Math.round(innerPixels * 0.024));
+    let redScore = 0;
+    if (redBlob.size >= minRedPixels) {
+      const areaFactor = Math.min(1, redBlob.size / fullRedPixels);
+      redScore = Math.min(1, areaFactor * 0.45 + Math.min(1, redBlob.contrast * 1.15) * 0.55);
+    }
+
+    // General physical token blob (noise token / miniature): requires slightly larger contiguous blob (>= 12 px)
+    const minBlobPixels = Math.max(10, Math.round(innerPixels * 0.0075));
+    const fullTokenPixels = Math.max(28, Math.round(innerPixels * 0.030));
+    let blobScore = 0;
+    if (genBlob.size >= minBlobPixels) {
+      const areaFactor = Math.min(1, genBlob.size / fullTokenPixels);
+      blobScore = Math.min(1, areaFactor * 0.42 + Math.min(1, genBlob.contrast * 1.4) * 0.58);
+    }
+
+    // Large dark/colored object covering >50% of pad interior (where median shifts onto the object itself)
     const rawMean = rawSum / innerPixels;
     const rawCoverage = rawStrong / innerPixels;
-    const rawLargeObjectScore = rawMean > 0.28 && rawCoverage > 0.45
+    const rawLargeObjectScore = rawMean > 0.30 && rawCoverage > 0.48
       ? Math.min(1, rawMean * 0.6 + rawCoverage * 0.4)
       : 0;
 
     return {
-      score: Math.max(blobScore, rawLargeObjectScore),
-      blobPixels: maxBlobSize,
-      blobContrast: maxBlobContrast,
+      score: Math.max(redScore, blobScore, rawLargeObjectScore),
+      blobPixels: Math.max(redBlob.size, genBlob.size),
+      redPixels: redBlob.size,
+      blobContrast: Math.max(redBlob.contrast, genBlob.contrast),
       compMean: compSum / innerPixels,
       fgCount,
     };
@@ -188,26 +231,47 @@ export function createTriggerPadDetector({
   function computeMotion(curr, prev) {
     const side = rgbSideLength(curr.length);
     if (!side) return simplePatchDiff(curr, prev);
-    const nPixels = side * side;
-    const medR = medianChannelShift(curr, prev, 0, nPixels);
-    const medG = medianChannelShift(curr, prev, 1, nPixels);
-    const medB = medianChannelShift(curr, prev, 2, nPixels);
+    const borderMargin = Math.max(2, Math.round(side * 0.08));
+    const innerMax = side - borderMargin;
+    const medR = medianChannelShift(curr, prev, 0, side, borderMargin);
+    const medG = medianChannelShift(curr, prev, 1, side, borderMargin);
+    const medB = medianChannelShift(curr, prev, 2, side, borderMargin);
     let sum = 0;
     let strong = 0;
-    for (let i = 0, p = 0; i < nPixels; i++, p += 3) {
-      const dr = Math.abs((curr[p] - prev[p]) - medR) / 255;
-      const dg = Math.abs((curr[p + 1] - prev[p + 1]) - medG) / 255;
-      const db = Math.abs((curr[p + 2] - prev[p + 2]) - medB) / 255;
-      const d = Math.max(dr, dg, db);
-      sum += d;
-      if (d > 0.14) strong++;
+    let count = 0;
+    for (let y = borderMargin; y < innerMax; y++) {
+      let p = (y * side + borderMargin) * 3;
+      for (let x = borderMargin; x < innerMax; x++, p += 3) {
+        const dr = Math.abs((curr[p] - prev[p]) - medR) / 255;
+        const dg = Math.abs((curr[p + 1] - prev[p + 1]) - medG) / 255;
+        const db = Math.abs((curr[p + 2] - prev[p + 2]) - medB) / 255;
+        const d = Math.max(dr, dg, db);
+        sum += d;
+        if (d > 0.14) strong++;
+        count++;
+      }
     }
-    return (sum / nPixels) * 0.55 + (strong / nPixels) * 0.45;
+    const denom = Math.max(1, count);
+    return (sum / denom) * 0.55 + (strong / denom) * 0.45;
   }
 
   return {
-    resetBaseline(patch = null) {
+    resetBaseline(patchOrOpts = null, maybeOpts = null) {
+      let patch = null;
+      let opts = maybeOpts;
+      if (patchOrOpts && typeof patchOrOpts === "object" && !ArrayBuffer.isView(patchOrOpts) && !Array.isArray(patchOrOpts)) {
+        opts = patchOrOpts;
+      } else {
+        patch = patchOrOpts;
+      }
+      const settleDelayMs = Math.max(0, Number(opts?.settleDelayMs) || 0);
+      const nowMs = Number.isFinite(opts?.nowMs) ? opts.nowMs : Date.now();
       baseline = patch ? Float32Array.from(patch) : null;
+      baselineAccum = null;
+      calibCount = 0;
+      maxCalibNoise = 0;
+      noiseFloor = 0;
+      settleUntilMs = !patch && settleDelayMs > 0 ? nowMs + settleDelayMs : 0;
       previous = patch ? Float32Array.from(patch) : null;
       stableState = "empty";
       candidateState = null;
@@ -218,12 +282,55 @@ export function createTriggerPadDetector({
       return stableState;
     },
 
+    isCalibrating(nowMs = Date.now()) {
+      return !baseline || nowMs < settleUntilMs;
+    },
+
     observe(patch, nowMs = Date.now(), { onnxOccupied = false } = {}) {
-      if (!patch || !patch.length) return { state: stableState, changed: false, score: 0, motion: 0, blobPixels: 0 };
-      if (!baseline || baseline.length !== patch.length) {
-        baseline = Float32Array.from(patch);
+      if (!patch || !patch.length) {
+        return { state: stableState, calibrating: !baseline, changed: false, score: 0, motion: 0, blobPixels: 0, redPixels: 0 };
+      }
+
+      // Wait for projector/camera settle window after enable, HUD drag/resize, or card_scan transition
+      if (!baseline && settleUntilMs > 0 && nowMs < settleUntilMs) {
         previous = Float32Array.from(patch);
-        return { state: stableState, changed: false, score: 0, motion: 0, blobPixels: 0 };
+        return { state: "empty", calibrating: true, changed: false, score: 0, motion: 0, blobPixels: 0, redPixels: 0 };
+      }
+
+      // Learn a clean multi-frame empty-surface baseline (ignoring moving hands!)
+      if (!baseline || baseline.length !== patch.length) {
+        const needed = Math.max(1, Math.round(Number(calibrationFrames) || 1));
+        if (needed <= 1) {
+          baseline = Float32Array.from(patch);
+          previous = Float32Array.from(patch);
+          noiseFloor = 0;
+          return { state: stableState, calibrating: false, changed: false, score: 0, motion: 0, blobPixels: 0, redPixels: 0 };
+        }
+        const motion = previous && previous.length === patch.length ? computeMotion(patch, previous) : 0;
+        previous = Float32Array.from(patch);
+        if (calibCount > 0 && motion > motionCeiling) {
+          // Hand or projector still moving -> restart clean empty-surface sample
+          baselineAccum = null;
+          calibCount = 0;
+          maxCalibNoise = 0;
+          return { state: "empty", calibrating: true, changed: false, score: 0, motion, moving: true, blobPixels: 0, redPixels: 0 };
+        }
+        if (!baselineAccum || baselineAccum.length !== patch.length) {
+          baselineAccum = new Float32Array(patch.length);
+          calibCount = 0;
+          maxCalibNoise = 0;
+        }
+        for (let i = 0; i < patch.length; i++) baselineAccum[i] += patch[i];
+        calibCount++;
+        if (calibCount > 1) maxCalibNoise = Math.max(maxCalibNoise, motion);
+        if (calibCount < needed) {
+          return { state: "empty", calibrating: true, changed: false, score: 0, motion, blobPixels: 0, redPixels: 0 };
+        }
+        baseline = new Float32Array(patch.length);
+        for (let i = 0; i < patch.length; i++) baseline[i] = baselineAccum[i] / calibCount;
+        noiseFloor = Math.min(0.14, maxCalibNoise * 1.45);
+        baselineAccum = null;
+        return { state: "empty", calibrating: false, changed: false, score: 0, motion, blobPixels: 0, redPixels: 0 };
       }
 
       const motion = computeMotion(patch, previous);
@@ -232,22 +339,21 @@ export function createTriggerPadDetector({
       const side = rgbSideLength(patch.length);
       const analysis = side
         ? analyzeRgbPatch(patch, baseline, side)
-        : { score: simplePatchDiff(patch, baseline), blobPixels: 0 };
+        : { score: simplePatchDiff(patch, baseline), blobPixels: 0, redPixels: 0 };
 
       // Moving hand crossing over the pad -> hold state steady until still!
       if (motion > motionCeiling) {
         candidateState = null;
         candidateSince = 0;
-        return { state: stableState, changed: false, score: analysis.score, motion, moving: true, blobPixels: analysis.blobPixels };
+        return { state: stableState, calibrating: false, changed: false, score: analysis.score, motion, moving: true, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
       const score = onnxOccupied ? Math.max(analysis.score, threshold + 0.18) : analysis.score;
       const isOccupied = score >= threshold;
       const isClear = score <= threshold * 0.65 && !onnxOccupied;
 
-      // Slowly adapt baseline ONLY while confirmed empty AND no localized object blob is present
-      // (so a small placed Noise token or red cube is NEVER absorbed into the empty baseline!)
-      if (stableState === "empty" && isClear && analysis.blobPixels < 6) {
+      // Slowly adapt baseline ONLY while confirmed empty AND no localized blob is present
+      if (stableState === "empty" && isClear && analysis.blobPixels < 6 && analysis.redPixels < 4) {
         for (let i = 0; i < baseline.length; i++) {
           baseline[i] = baseline[i] * (1 - baselineAlpha) + patch[i] * baselineAlpha;
         }
@@ -260,13 +366,13 @@ export function createTriggerPadDetector({
       if (desired === stableState) {
         candidateState = null;
         candidateSince = 0;
-        return { state: stableState, changed: false, score, motion, moving: false, blobPixels: analysis.blobPixels };
+        return { state: stableState, calibrating: false, changed: false, score, motion, moving: false, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
       if (candidateState !== desired) {
         candidateState = desired;
         candidateSince = nowMs;
-        return { state: stableState, changed: false, score, motion, moving: false, pending: desired, blobPixels: analysis.blobPixels };
+        return { state: stableState, calibrating: false, changed: false, score, motion, moving: false, pending: desired, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
       const requiredMs = desired === "occupied" ? occupyStableMs : clearStableMs;
@@ -274,10 +380,10 @@ export function createTriggerPadDetector({
         stableState = desired;
         candidateState = null;
         candidateSince = 0;
-        return { state: stableState, changed: true, score, motion, moving: false, blobPixels: analysis.blobPixels };
+        return { state: stableState, calibrating: false, changed: true, score, motion, moving: false, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
       }
 
-      return { state: stableState, changed: false, score, motion, moving: false, pending: desired, blobPixels: analysis.blobPixels };
+      return { state: stableState, calibrating: false, changed: false, score, motion, moving: false, pending: desired, blobPixels: analysis.blobPixels, redPixels: analysis.redPixels };
     },
   };
 }

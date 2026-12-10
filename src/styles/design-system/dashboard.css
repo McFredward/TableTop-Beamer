@@ -684,6 +684,11 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   box-shadow: 0 0 8px rgba(245, 158, 11, 0.75);
 }
 
+.xeno-pad-bar[data-pad-state="calibrating"] .xeno-pad-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.75);
+}
+
 .xeno-pad-label {
   flex: 1 1 auto;
   min-width: 0;
@@ -1102,6 +1107,37 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   font-size: 11px;
   line-height: 1.35;
   color: var(--c-text-2);
+}
+
+.xeno-voice-picker-label {
+  display: grid !important;
+  justify-items: start !important;
+  text-align: left !important;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--c-text);
+}
+
+.xeno-voice-picker-label > span {
+  justify-self: start !important;
+  margin-left: 0 !important;
+  text-align: left !important;
+}
+
+.xeno-voice-picker-label select {
+  width: 100%;
+}
+
+.xeno-voice-profile-desc {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--c-text-2);
+}
+
+.xeno-voice-profile-control[hidden] {
+  display: none !important;
 }
 
 .xeno-voice-status-line {

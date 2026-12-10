@@ -41,6 +41,41 @@ export const DIFFICULTY_MODES = Object.freeze([
   "cinematic",
 ]);
 
+export const DEFAULT_XENO_VOICE_PROFILE = "abyss";
+
+export const XENO_VOICE_PROFILES = Object.freeze([
+  Object.freeze({
+    id: "abyss",
+    label: "Abyss — Deep Cold Male",
+    description: "Low, cold, ominous sci-fi bass voice echoing through steel corridors.",
+  }),
+  Object.freeze({
+    id: "whisper",
+    label: "Hive Whisper — Dark Low Whisper",
+    description: "Unsettling, predatory low whisper from the ventilation shafts.",
+  }),
+  Object.freeze({
+    id: "apex",
+    label: "Apex — Harsh Hunter Male",
+    description: "Gritty, intense, authoritative hunter tone with tight bulkhead acoustics.",
+  }),
+  Object.freeze({
+    id: "mother",
+    label: "Brood Mother — Cold Female Hive AI",
+    description: "Chilling, clinical female hive intelligence.",
+  }),
+  Object.freeze({
+    id: "clinical",
+    label: "Ship Log — Clear Neutral Narrator",
+    description: "Crisp, minimal-effect ship intercom voice for maximum tabletop clarity.",
+  }),
+]);
+
+export function normalizeXenoVoiceProfile(id) {
+  const key = String(id || "").trim().toLowerCase();
+  return XENO_VOICE_PROFILES.some(v => v.id === key) ? key : DEFAULT_XENO_VOICE_PROFILE;
+}
+
 export const XENO_AI_HUD_BOUNDS = Object.freeze({
   minWidth: 0.24,
   maxWidth: 0.80,
@@ -403,9 +438,9 @@ export function normalizeXenoAiConfig(raw, boardId = null) {
   const soundEffects = rawAudio.soundEffects !== undefined
     ? rawAudio.soundEffects !== false
     : highlights.soundEffects !== false;
-  const voiceEnabled = rawAudio.voiceEnabled !== undefined
-    ? rawAudio.voiceEnabled === true
-    : true;
+  // Voice narration is disabled by default until explicitly turned on in Audio or AI Settings.
+  const voiceEnabled = rawAudio.voiceEnabled === true;
+  const voiceProfile = normalizeXenoVoiceProfile(rawAudio.voiceProfile);
   const audioVolume = clamp(Number(rawAudio.volume), 0.1, 1.0, 0.9);
   return {
     supported: true,
@@ -422,6 +457,7 @@ export function normalizeXenoAiConfig(raw, boardId = null) {
     audio: {
       soundEffects,
       voiceEnabled,
+      voiceProfile,
       volume: audioVolume,
     },
     triggerZone: {

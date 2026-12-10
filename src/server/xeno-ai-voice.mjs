@@ -1,11 +1,16 @@
-// On-the-fly deep neural TTS & localized action narration service for the AI Xeno Player.
-// Zero npm dependencies. Uses strictly documented, official TTS engines:
-//   Tier 1: Official OpenAI TTS (`gpt-4o-mini-tts` / `tts-1`, voice `onyx`) or
-//           Official Google Gemini TTS (`gemini-2.5-flash-preview-tts`, voice `Charon`)
-//           when an API key is configured.
-//   Tier 2: Official local offline Piper Neural TTS (`rhasspy/piper` +
-//           `de_DE-thorsten-medium` / `en_US-ryan-medium`), auto-downloaded on demand
-//           into gitignored `config/xeno-voice-runtime/` (~150ms local synthesis).
+// On-the-fly deep neural TTS & explanatory action narration service for the AI Xeno Player.
+// Zero npm dependencies. Uses strictly documented, official TTS engines with 5 distinct voices:
+//   - abyss    (Deep Cold Male)
+//   - whisper  (Hive Whisper — Dark Predatory Whisper)
+//   - apex     (Harsh Hunter Male)
+//   - mother   (Brood Mother — Cold Female Hive AI)
+//   - clinical (Ship Log — Clear Neutral Narrator)
+//
+// 3-tier synthesis pipeline:
+//   Tier 1: Official OpenAI TTS (`gpt-4o-mini-tts` / `tts-1`) or Official Google Gemini TTS
+//           (`gemini-2.5-flash-preview-tts`) when an API key is configured.
+//   Tier 2: Official local offline Piper Neural TTS (`rhasspy/piper` + v1.0.0 neural models),
+//           auto-downloaded on demand into gitignored `config/xeno-voice-runtime/`.
 //   Tier 3: Instant fallback — Windows `System.Speech` WAV synthesis, or client-side
 //           `browser-speech` metadata if offline before Piper download completes.
 
@@ -15,24 +20,153 @@ import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DEFAULT_XENO_VOICE_PROFILE, normalizeXenoVoiceProfile } from "../app/lib/domain/xeno-ai.js";
 
 const PIPER_RELEASE_TAG = "2023.11.14-2";
 const PIPER_RELEASE_BASE = `https://github.com/rhasspy/piper/releases/download/${PIPER_RELEASE_TAG}`;
 const PIPER_VOICE_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0";
 
+export const VOICE_PROFILE_MODELS = Object.freeze({
+  abyss: Object.freeze({
+    id: "abyss",
+    gender: "male",
+    openaiVoice: "onyx",
+    openaiSpeed: 0.93,
+    openaiInstructions: "Speak slowly in a low, cold, dark, serious sci-fi voice. Measured, ominous, and crystal clear — never goofy or cartoonish.",
+    geminiVoice: "Charon",
+    geminiStyle: "Speak slowly in a dark, low, cold, serious sci-fi voice (never goofy or cartoonish)",
+    piper: Object.freeze({
+      de: Object.freeze({
+        id: "de_DE-thorsten-high",
+        onnxPath: "de/de_DE/thorsten/high/de_DE-thorsten-high.onnx",
+        jsonPath: "de/de_DE/thorsten/high/de_DE-thorsten-high.onnx.json",
+        lengthScale: 1.12,
+        speakerId: null,
+        defaultSampleRate: 22050,
+      }),
+      en: Object.freeze({
+        id: "en_US-ryan-medium",
+        onnxPath: "en/en_US/ryan/medium/en_US-ryan-medium.onnx",
+        jsonPath: "en/en_US/ryan/medium/en_US-ryan-medium.onnx.json",
+        lengthScale: 1.12,
+        speakerId: null,
+        defaultSampleRate: 22050,
+      }),
+    }),
+  }),
+  whisper: Object.freeze({
+    id: "whisper",
+    gender: "male",
+    openaiVoice: "ash",
+    openaiSpeed: 0.90,
+    openaiInstructions: "Speak in a dark, unsettling, hushed low whisper as if lurking inside dark metal air vents. Serious sci-fi horror, crisp and intelligible, never cartoonish.",
+    geminiVoice: "Enceladus",
+    geminiStyle: "Speak in a low, eerie, hushed sci-fi horror whisper, measured and intelligible",
+    piper: Object.freeze({
+      de: Object.freeze({
+        id: "de_DE-thorsten_emotional-medium",
+        onnxPath: "de/de_DE/thorsten_emotional/medium/de_DE-thorsten_emotional-medium.onnx",
+        jsonPath: "de/de_DE/thorsten_emotional/medium/de_DE-thorsten_emotional-medium.onnx.json",
+        lengthScale: 1.14,
+        speakerId: 7, // native neural "whisper" speaker embedding
+        defaultSampleRate: 22050,
+      }),
+      en: Object.freeze({
+        id: "en_US-joe-medium",
+        onnxPath: "en/en_US/joe/medium/en_US-joe-medium.onnx",
+        jsonPath: "en/en_US/joe/medium/en_US-joe-medium.onnx.json",
+        lengthScale: 1.18,
+        speakerId: null,
+        defaultSampleRate: 22050,
+      }),
+    }),
+  }),
+  apex: Object.freeze({
+    id: "apex",
+    gender: "male",
+    openaiVoice: "echo",
+    openaiSpeed: 0.95,
+    openaiInstructions: "Speak with a harsh, intense, gravelly predator's command. Dark, serious, focused sci-fi threat — never silly or exaggerated.",
+    geminiVoice: "Fenrir",
+    geminiStyle: "Speak in an intense, gravelly, authoritative dark sci-fi voice",
+    piper: Object.freeze({
+      de: Object.freeze({
+        id: "de_DE-karlsson-low",
+        onnxPath: "de/de_DE/karlsson/low/de_DE-karlsson-low.onnx",
+        jsonPath: "de/de_DE/karlsson/low/de_DE-karlsson-low.onnx.json",
+        lengthScale: 1.06,
+        speakerId: null,
+        defaultSampleRate: 16000,
+      }),
+      en: Object.freeze({
+        id: "en_GB-northern_english_male-medium",
+        onnxPath: "en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium.onnx",
+        jsonPath: "en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium.onnx.json",
+        lengthScale: 1.08,
+        speakerId: null,
+        defaultSampleRate: 22050,
+      }),
+    }),
+  }),
+  mother: Object.freeze({
+    id: "mother",
+    gender: "female",
+    openaiVoice: "sage",
+    openaiSpeed: 0.94,
+    openaiInstructions: "Speak as a cold, chilling, clinical female alien hive intelligence merged with a dark spaceship AI. Calm, ominous, perfectly articulate.",
+    geminiVoice: "Kore",
+    geminiStyle: "Speak in a cold, calm, chilling clinical female sci-fi AI voice",
+    piper: Object.freeze({
+      de: Object.freeze({
+        id: "de_DE-ramona-low",
+        onnxPath: "de/de_DE/ramona/low/de_DE-ramona-low.onnx",
+        jsonPath: "de/de_DE/ramona/low/de_DE-ramona-low.onnx.json",
+        lengthScale: 1.08,
+        speakerId: null,
+        defaultSampleRate: 16000,
+      }),
+      en: Object.freeze({
+        id: "en_GB-alba-medium",
+        onnxPath: "en/en_GB/alba/medium/en_GB-alba-medium.onnx",
+        jsonPath: "en/en_GB/alba/medium/en_GB-alba-medium.onnx.json",
+        lengthScale: 1.08,
+        speakerId: null,
+        defaultSampleRate: 22050,
+      }),
+    }),
+  }),
+  clinical: Object.freeze({
+    id: "clinical",
+    gender: "male",
+    openaiVoice: "alloy",
+    openaiSpeed: 0.98,
+    openaiInstructions: "Speak clearly, calmly, and neutrally like a professional sci-fi shipboard tactical log narrator.",
+    geminiVoice: "Orus",
+    geminiStyle: "Speak clearly and calmly like a tactical sci-fi shipboard narrator",
+    piper: Object.freeze({
+      de: Object.freeze({
+        id: "de_DE-thorsten-medium",
+        onnxPath: "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx",
+        jsonPath: "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json",
+        lengthScale: 1.02,
+        speakerId: null,
+        defaultSampleRate: 22050,
+      }),
+      en: Object.freeze({
+        id: "en_GB-alan-medium",
+        onnxPath: "en/en_GB/alan/medium/en_GB-alan-medium.onnx",
+        jsonPath: "en/en_GB/alan/medium/en_GB-alan-medium.onnx.json",
+        lengthScale: 1.02,
+        speakerId: null,
+        defaultSampleRate: 22050,
+      }),
+    }),
+  }),
+});
+
 export const PIPER_VOICES = Object.freeze({
-  de: Object.freeze({
-    id: "de_DE-thorsten-medium",
-    onnxPath: "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx",
-    jsonPath: "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json",
-    defaultSampleRate: 22050,
-  }),
-  en: Object.freeze({
-    id: "en_US-ryan-medium",
-    onnxPath: "en/en_US/ryan/medium/en_US-ryan-medium.onnx",
-    jsonPath: "en/en_US/ryan/medium/en_US-ryan-medium.onnx.json",
-    defaultSampleRate: 22050,
-  }),
+  de: VOICE_PROFILE_MODELS.abyss.piper.de,
+  en: VOICE_PROFILE_MODELS.abyss.piper.en,
 });
 
 const INTRUDER_LABELS_DE = Object.freeze({
@@ -75,6 +209,11 @@ function normalizeLanguage(lang) {
   return String(lang || "de").toLowerCase().startsWith("en") ? "en" : "de";
 }
 
+function resolveProfileSpec(voiceProfile) {
+  const id = normalizeXenoVoiceProfile(voiceProfile);
+  return VOICE_PROFILE_MODELS[id] ?? VOICE_PROFILE_MODELS[DEFAULT_XENO_VOICE_PROFILE];
+}
+
 function cleanRoomNumber(roomId) {
   if (roomId == null) return "";
   const str = String(roomId).trim();
@@ -100,12 +239,24 @@ function cleanSpokenText(text) {
     .replace(/\s+/g, " ")
     .replace(/[•·|]+/g, ". ")
     .replace(/→|->/g, " ")
+    .replace(/\.\s*\./g, ".")
     .trim()
-    .slice(0, 320);
+    .slice(0, 520);
+}
+
+function shortenEffectText(text, maxLen = 190) {
+  const cleaned = cleanSpokenText(text);
+  if (!cleaned) return "";
+  if (cleaned.length <= maxLen) return cleaned;
+  const cut = cleaned.slice(0, maxLen);
+  const lastPeriod = Math.max(cut.lastIndexOf("."), cut.lastIndexOf("!"), cut.lastIndexOf(";"));
+  if (lastPeriod > 50) return cut.slice(0, lastPeriod + 1);
+  return cut.replace(/\s+\S*$/, "") + ".";
 }
 
 /**
- * Build concise, ominous, tabletop-accurate spoken narration for a Xeno AI cue.
+ * Build clear, explanatory, atmospheric tabletop narration for a Xeno AI cue so players
+ * immediately know what happened and exactly what to execute on the board.
  */
 export function buildXenoSpokenNarration(event, { language = "de" } = {}) {
   const lang = normalizeLanguage(language);
@@ -114,89 +265,114 @@ export function buildXenoSpokenNarration(event, { language = "de" } = {}) {
   const fromRoom = cleanRoomNumber(event?.sourceRoomId);
   const toRoom = cleanRoomNumber(event?.targetRoomId);
   const corridor = event?.corridorNumber != null ? String(event.corridorNumber).trim() : "";
+  const targetChar = String(event?.targetCharacter || "").trim();
+  const cardName = String(event?.chosenCardName || "").trim();
+  const cardText = shortenEffectText(event?.chosenCardText || "");
 
   if (kind === "test") {
     return lang === "de"
-      ? "Der Schwarm erwacht. Die Königin bewegt sich durch die dunklen Korridore in Raum 16."
-      : "The hive awakens. The Queen stalks through the dark corridors into Room 16.";
+      ? "Angriff in Raum 16. Die Königin bewegt sich über Korridor 2 und greift den Wissenschaftler an. Ziehe zwei Angriffskarten, lege sie in das dunkle Scanfeld und schiebe den roten Würfel nach links."
+      : "Attack in Room 16. The Queen stalks through Corridor 2 and strikes the Scientist. Draw two Intruder Attack cards, place them in the dark scanner zone, and slide the red cube left.";
   }
 
   if (kind === "pass") {
-    return lang === "de"
-      ? "Der Schwarm zieht sich in die Schatten zurück. Der Xeno-Spieler passt."
-      : "The hive withdraws into the shadows. The Xeno Player passes.";
+    const kept = Number.isInteger(event?.keptCount) ? event.keptCount : null;
+    if (lang === "de") {
+      const keptPhrase = kept === 1
+        ? "und behält eine Karte auf der Hand"
+        : kept === 0
+          ? "und legt alle restlichen Handkarten ab"
+          : "und zieht sich in die Schatten zurück";
+      return cleanSpokenText(`Der Xeno-Spieler passt für den Rest dieser Runde ${keptPhrase}. Lege den roten Würfel erst zu Beginn der nächsten Runde wieder auf das Feld.`);
+    }
+    const keptPhrase = kept === 1
+      ? "and keeps one card in hand"
+      : kept === 0
+        ? "and discards the rest of its hand"
+        : "and withdraws into the shadows";
+    return cleanSpokenText(`The Xeno Player passes for the rest of this round ${keptPhrase}. Drop the red cube back on the pad when the next round begins.`);
   }
 
   if (kind === "move") {
     if (lang === "de") {
       let line = fromRoom && toRoom
-        ? `${intruder} bewegt sich von Raum ${fromRoom}${corridor ? ` über Korridor ${corridor}` : ""} in Raum ${toRoom}.`
+        ? `Bewegungsaktion. ${intruder} bewegt sich von Raum ${fromRoom}${corridor ? ` über Korridor ${corridor}` : ""} in Raum ${toRoom}`
         : toRoom
-          ? `${intruder} bewegt sich in Raum ${toRoom}.`
-          : `${intruder} bewegt sich durch das Schiff.`;
+          ? `Bewegungsaktion. ${intruder} bewegt sich in Raum ${toRoom}`
+          : `Bewegungsaktion. ${intruder} bewegt sich durch die Korridore des Schiffs`;
       if (event?.breakDoor) {
-        line = line.replace(/\.$/, "") + " und bricht die Tür auf.";
+        line += " und bricht dabei die geschlossene Tür auf";
       }
+      line += ". Bewege die Figur auf dem Brett und entferne danach den roten Würfel.";
       return cleanSpokenText(line);
     }
     let line = fromRoom && toRoom
-      ? `${intruder} moves from Room ${fromRoom}${corridor ? ` through Corridor ${corridor}` : ""} into Room ${toRoom}.`
+      ? `Movement action. ${intruder} moves from Room ${fromRoom}${corridor ? ` through Corridor ${corridor}` : ""} into Room ${toRoom}`
       : toRoom
-        ? `${intruder} moves into Room ${toRoom}.`
-        : `${intruder} moves through the ship.`;
+        ? `Movement action. ${intruder} moves into Room ${toRoom}`
+        : `Movement action. ${intruder} stalks through the corridors`;
     if (event?.breakDoor) {
-      line = line.replace(/\.$/, "") + ", breaking the door.";
+      line += ", breaking the closed door along the way";
     }
+    line += ". Move the miniature on the board, then remove the red cube.";
     return cleanSpokenText(line);
   }
 
   if (kind === "attack_scan") {
-    const count = Math.max(1, Number(event?.requiredCount) || 1);
-    const roomPartDe = toRoom || fromRoom ? ` in Raum ${toRoom || fromRoom}` : "";
-    const roomPartEn = toRoom || fromRoom ? ` in Room ${toRoom || fromRoom}` : "";
+    const count = Math.max(1, Number(event?.requiredCount) || 2);
+    const roomDe = toRoom || fromRoom ? ` in Raum ${toRoom || fromRoom}` : "";
+    const roomEn = toRoom || fromRoom ? ` in Room ${toRoom || fromRoom}` : "";
+    const targetDe = targetChar ? ` gegen ${targetChar}` : "";
+    const targetEn = targetChar ? ` against ${targetChar}` : "";
     if (lang === "de") {
       const cardsWord = count === 1 ? "eine Angriffskarte" : `${count} Angriffskarten`;
-      return cleanSpokenText(`${intruder} greift${roomPartDe} an. Ziehe ${cardsWord} und schiebe den roten Würfel nach links.`);
+      return cleanSpokenText(`Angriff${roomDe}. ${intruder} greift${targetDe} an. Ziehe jetzt ${cardsWord}, lege sie offen in das dunkle Scanfeld unter dem Display und schiebe den roten Würfel nach links zum Scannen.`);
     }
-    const cardsWord = count === 1 ? "one attack card" : `${count} attack cards`;
-    return cleanSpokenText(`${intruder} attacks${roomPartEn}. Draw ${cardsWord} and slide the red cube left to scan.`);
+    const cardsWord = count === 1 ? "one Intruder Attack card" : `${count} Intruder Attack cards`;
+    return cleanSpokenText(`Attack${roomEn}. ${intruder} strikes${targetEn}. Draw ${cardsWord}, place them face up in the dark scanner area below the display, and slide the red cube left to scan.`);
   }
 
   if (kind === "attack") {
-    const roomPartDe = toRoom || fromRoom ? ` in Raum ${toRoom || fromRoom}` : "";
-    const roomPartEn = toRoom || fromRoom ? ` in Room ${toRoom || fromRoom}` : "";
-    const cardName = String(event?.chosenCardName || "").trim();
+    const roomDe = toRoom || fromRoom ? ` in Raum ${toRoom || fromRoom}` : "";
+    const roomEn = toRoom || fromRoom ? ` in Room ${toRoom || fromRoom}` : "";
+    const targetDe = targetChar ? ` gegen ${targetChar}` : "";
+    const targetEn = targetChar ? ` against ${targetChar}` : "";
     if (cardName) {
-      return lang === "de"
-        ? cleanSpokenText(`${intruder} schlägt${roomPartDe} zu. Angriffskarte gewählt: ${cardName}.`)
-        : cleanSpokenText(`${intruder} strikes${roomPartEn}. Attack card chosen: ${cardName}.`);
+      if (lang === "de") {
+        const eff = cardText ? ` Effekt: ${cardText}` : "";
+        return cleanSpokenText(`${intruder} führt den Angriff${roomDe}${targetDe} aus. Gewählte Angriffskarte: ${cardName}.${eff} Führe den Angriff aus und entferne danach den roten Würfel.`);
+      }
+      const eff = cardText ? ` Effect: ${cardText}` : "";
+      return cleanSpokenText(`${intruder} resolves the attack${roomEn}${targetEn}. Chosen Attack card: ${cardName}.${eff} Resolve the attack, then remove the red cube.`);
     }
-    const count = Number(event?.attackDrawCount) || 0;
-    if (count > 0) {
-      return lang === "de"
-        ? cleanSpokenText(`${intruder} greift${roomPartDe} an. Ziehe ${count === 1 ? "eine Angriffskarte" : `${count} Angriffskarten`}.`)
-        : cleanSpokenText(`${intruder} attacks${roomPartEn}. Draw ${count === 1 ? "one attack card" : `${count} attack cards`}.`);
+    const count = Number(event?.attackDrawCount) || 1;
+    if (lang === "de") {
+      const cardsWord = count === 1 ? "eine Angriffskarte" : `${count} Angriffskarten`;
+      return cleanSpokenText(`Angriff${roomDe}. ${intruder} greift${targetDe} an. Ziehe ${cardsWord}, führe den Angriff aus und entferne danach den roten Würfel.`);
     }
-    return lang === "de"
-      ? cleanSpokenText(`${intruder} greift${roomPartDe} an.`)
-      : cleanSpokenText(`${intruder} attacks${roomPartEn}.`);
+    const cardsWord = count === 1 ? "one Intruder Attack card" : `${count} Intruder Attack cards`;
+    return cleanSpokenText(`Attack${roomEn}. ${intruder} strikes${targetEn}. Draw ${cardsWord}, resolve the attack, and remove the red cube.`);
   }
 
   if (kind === "event_scan") {
     const count = Math.max(1, Number(event?.requiredCount) || 2);
     return lang === "de"
-      ? cleanSpokenText(`Ereignisphase. Ziehe ${count} Ereigniskarten und schiebe den roten Würfel nach links zum Scannen.`)
-      : cleanSpokenText(`Event phase. Draw ${count} event cards and slide the red cube left to scan.`);
+      ? cleanSpokenText(`Ereignisphase. Ziehe ${count} Ereigniskarten, lege sie offen in das dunkle Scanfeld unter dem Display und schiebe den roten Würfel nach links, damit der Xeno-Spieler eine Karte auswählt.`)
+      : cleanSpokenText(`Event phase. Draw ${count} Event cards, place them face up inside the dark scanner zone, and slide the red cube left so the Xeno Player can choose one.`);
   }
 
   if (kind === "event_chosen") {
-    const cardName = String(event?.chosenCardName || "").trim();
     if (cardName) {
-      return lang === "de"
-        ? cleanSpokenText(`Ereignis gewählt: ${cardName}.`)
-        : cleanSpokenText(`Event chosen: ${cardName}.`);
+      if (lang === "de") {
+        const eff = cardText ? ` Effekt: ${cardText}` : "";
+        return cleanSpokenText(`Ereigniskarte gewählt: ${cardName}.${eff} Führe das Ereignis auf dem Brett aus und entferne danach den roten Würfel.`);
+      }
+      const eff = cardText ? ` Effect: ${cardText}` : "";
+      return cleanSpokenText(`Event card chosen: ${cardName}.${eff} Resolve the event on the board, then remove the red cube.`);
     }
-    return lang === "de" ? "Das Ereignis tritt ein." : "The event takes effect.";
+    return lang === "de"
+      ? "Das gewählte Ereignis tritt ein. Führe es aus und entferne danach den roten Würfel."
+      : "The chosen event takes effect. Resolve it on the board, then remove the red cube.";
   }
 
   if (kind === "effect") {
@@ -206,33 +382,33 @@ export function buildXenoSpokenNarration(event, { language = "de" } = {}) {
     const room = toRoom || fromRoom;
     if (effId === "self_healing") {
       return lang === "de"
-        ? cleanSpokenText(`Selbstheilung${room ? ` in Raum ${room}` : ""}. ${intruder} heilt zwei Verletzungen.`)
-        : cleanSpokenText(`Self-Healing${room ? ` in Room ${room}` : ""}. ${intruder} heals two injuries.`);
+        ? cleanSpokenText(`Spezialeffekt Selbstheilung${room ? ` in Raum ${room}` : ""}. ${intruder} regeneriert und heilt bis zu zwei Verletzungen. Entferne zwei Schadensmarker von der Figur und nimm danach den roten Würfel herunter.`)
+        : cleanSpokenText(`Special effect: Self-Healing${room ? ` in Room ${room}` : ""}. ${intruder} regenerates and heals up to two injuries. Remove two injury markers from the miniature, then clear the red cube.`);
     }
     if (effId === "metamorphosis") {
       return lang === "de"
-        ? cleanSpokenText(`Metamorphose${room ? ` in Raum ${room}` : ""}. ${intruder} entwickelt sich weiter.`)
-        : cleanSpokenText(`Metamorphosis${room ? ` in Room ${room}` : ""}. ${intruder} evolves.`);
+        ? cleanSpokenText(`Spezialeffekt Metamorphose${room ? ` in Raum ${room}` : ""}. ${intruder} entwickelt sich weiter. Ersetze die Figur entsprechend den Regeln durch das nächste Stadium und entferne danach den roten Würfel.`)
+        : cleanSpokenText(`Special effect: Metamorphosis${room ? ` in Room ${room}` : ""}. ${intruder} evolves. Replace the miniature with the next life stage per the rules, then remove the red cube.`);
     }
     if (effId === "pursuit") {
       return lang === "de"
-        ? cleanSpokenText(`Verfolgung. ${intruder} folgt der Beute${room ? ` in Raum ${room}` : ""}.`)
-        : cleanSpokenText(`Pursuit. ${intruder} closes in${room ? ` on Room ${room}` : ""}.`);
+        ? cleanSpokenText(`Spezialeffekt Verfolgung. ${intruder} folgt der Beute direkt${room ? ` in Raum ${room}` : ""}. Bewege den Eindringling nach und entferne danach den roten Würfel.`)
+        : cleanSpokenText(`Special effect: Pursuit. ${intruder} closes in on its prey${room ? ` in Room ${room}` : ""}. Move the intruder accordingly, then remove the red cube.`);
     }
     if (effId === "coordinated_hunt") {
       return lang === "de"
-        ? cleanSpokenText(`Koordinierte Jagd${room ? ` auf Raum ${room}` : ""}. Der Schwarm rückt zusammen.`)
-        : cleanSpokenText(`Coordinated Hunt${room ? ` toward Room ${room}` : ""}. The hive converges.`);
+        ? cleanSpokenText(`Spezialeffekt Koordinierte Jagd${room ? ` auf Raum ${room}` : ""}. Der Schwarm rückt zusammen. Bewege die betroffenen Eindringlinge Richtung Zielraum und entferne danach den roten Würfel.`)
+        : cleanSpokenText(`Special effect: Coordinated Hunt${room ? ` toward Room ${room}` : ""}. The hive converges. Move the targeted intruders toward the room, then remove the red cube.`);
     }
     if (effId === "planning") {
       return lang === "de"
-        ? "Planung. Der Schwarm sammelt neue Kraft."
-        : "Planning. The hive gathers strength.";
+        ? "Spezialeffekt Planung. Der Xeno-Spieler verstärkt seine Hand und bereitet den nächsten Angriff vor. Entferne den roten Würfel, sobald du bereit bist."
+        : "Special effect: Planning. The Xeno Player reinforces its hand for the next strike. Remove the red cube when ready.";
     }
     if (effLabel) {
       return lang === "de"
-        ? cleanSpokenText(`${effLabel}${room ? ` in Raum ${room}` : ""}.`)
-        : cleanSpokenText(`${effLabel}${room ? ` in Room ${room}` : ""}.`);
+        ? cleanSpokenText(`Spezialeffekt ${effLabel}${room ? ` in Raum ${room}` : ""}. Führe den Effekt auf dem Brett aus und entferne danach den roten Würfel.`)
+        : cleanSpokenText(`Special effect: ${effLabel}${room ? ` in Room ${room}` : ""}. Resolve the effect on the board, then remove the red cube.`);
     }
   }
 
@@ -256,8 +432,8 @@ export function wrapPcm16MonoToWav(pcmBuffer, sampleRate = 22050) {
   header.writeUInt32LE(36 + pcm.length, 4);
   header.write("WAVE", 8, 4, "ascii");
   header.write("fmt ", 12, 4, "ascii");
-  header.writeUInt32LE(16, 16); // PCM subchunk size
-  header.writeUInt16LE(1, 20);  // AudioFormat = 1 (PCM)
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
   header.writeUInt16LE(channels, 22);
   header.writeUInt32LE(sampleRate, 24);
   header.writeUInt32LE(byteRate, 28);
@@ -390,12 +566,14 @@ export function createXenoVoiceService({
     return path.join(runtimeDir, spec.binRelPath);
   }
 
-  function getVoicePaths(language) {
+  function getVoicePaths(language, voiceProfile = DEFAULT_XENO_VOICE_PROFILE) {
     const lang = normalizeLanguage(language);
-    const meta = PIPER_VOICES[lang] ?? PIPER_VOICES.de;
-    if (!runtimeDir) return { meta, onnxFile: null, jsonFile: null };
+    const profileSpec = resolveProfileSpec(voiceProfile);
+    const meta = profileSpec.piper[lang] ?? profileSpec.piper.de;
+    if (!runtimeDir) return { profileSpec, meta, onnxFile: null, jsonFile: null };
     const voicesDir = path.join(runtimeDir, "voices");
     return {
+      profileSpec,
       meta,
       onnxFile: path.join(voicesDir, `${meta.id}.onnx`),
       jsonFile: path.join(voicesDir, `${meta.id}.onnx.json`),
@@ -411,11 +589,12 @@ export function createXenoVoiceService({
     return null;
   }
 
-  function getStatus(language = "de") {
+  function getStatus(language = "de", voiceProfile = DEFAULT_XENO_VOICE_PROFILE) {
     const lang = normalizeLanguage(language);
+    const profileId = normalizeXenoVoiceProfile(voiceProfile);
     const cloud = resolveCloudTtsProvider();
     const binPath = getPiperBinaryPath();
-    const { onnxFile, jsonFile, meta } = getVoicePaths(lang);
+    const { profileSpec, onnxFile, jsonFile, meta } = getVoicePaths(lang, profileId);
     const piperInstalled = Boolean(binPath && existsSync(binPath));
     const voiceInstalled = Boolean(onnxFile && jsonFile && existsSync(onnxFile) && existsSync(jsonFile));
     const localNeuralReady = piperInstalled && voiceInstalled;
@@ -431,9 +610,15 @@ export function createXenoVoiceService({
       ready: Boolean(cloud || localNeuralReady),
       hasCloudTts: Boolean(cloud),
       cloudProvider: cloud?.provider ?? null,
+      cloudVoiceName: cloud?.provider === "openai-tts"
+        ? profileSpec.openaiVoice
+        : cloud?.provider === "gemini-tts"
+          ? profileSpec.geminiVoice
+          : null,
       piperSupported: Boolean(resolvePiperArchiveSpec(platform, arch)),
       piperInstalled,
       voiceInstalled,
+      voiceProfile: profileId,
       voiceModelId: meta.id,
       language: lang,
       installing: installState.installing,
@@ -443,7 +628,7 @@ export function createXenoVoiceService({
     };
   }
 
-  function storeClip({ buffer, contentType, provider, language, spokenText, hashKey }) {
+  function storeClip({ buffer, contentType, provider, voiceProfile, language, spokenText, hashKey }) {
     const clipId = `xv_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const record = {
       clipId,
@@ -451,6 +636,7 @@ export function createXenoVoiceService({
       buffer,
       contentType,
       provider,
+      voiceProfile,
       language,
       spokenText,
       hashKey,
@@ -473,31 +659,33 @@ export function createXenoVoiceService({
     return clipsById.get(clipId) ?? null;
   }
 
-  async function ensurePiperInstalled(language = "de") {
+  async function ensurePiperInstalled(language = "de", voiceProfile = DEFAULT_XENO_VOICE_PROFILE) {
     const lang = normalizeLanguage(language);
+    const profileId = normalizeXenoVoiceProfile(voiceProfile);
     const spec = resolvePiperArchiveSpec(platform, arch);
     if (!runtimeDir || !spec) {
       throw new Error(`Local Piper neural voice is not supported on ${platform}/${arch}.`);
     }
     const binPath = getPiperBinaryPath();
-    const { meta, onnxFile, jsonFile } = getVoicePaths(lang);
+    const { meta, onnxFile, jsonFile } = getVoicePaths(lang, profileId);
     const needBin = !existsSync(binPath);
     const needVoice = !existsSync(onnxFile) || !existsSync(jsonFile);
     if (!needBin && !needVoice) {
-      return getStatus(lang);
+      return getStatus(lang, profileId);
     }
     if (installState.installing && installState.promise) {
       await installState.promise;
-      // After current download finishes, check if the requested language still needs downloading
       if (existsSync(binPath) && existsSync(onnxFile) && existsSync(jsonFile)) {
-        return getStatus(lang);
+        return getStatus(lang, profileId);
       }
     }
 
     installState.installing = true;
     installState.progress = 5;
     installState.error = null;
-    installState.stage = needBin ? "Downloading local neural voice engine…" : `Downloading ${lang.toUpperCase()} neural voice…`;
+    installState.stage = needBin
+      ? "Downloading local neural voice engine…"
+      : `Downloading ${meta.id} neural voice…`;
 
     installState.promise = (async () => {
       try {
@@ -532,7 +720,7 @@ export function createXenoVoiceService({
         }
 
         if (!existsSync(onnxFile)) {
-          installState.stage = `Downloading ${lang === "de" ? "German" : "English"} deep neural voice model…`;
+          installState.stage = `Downloading ${meta.id} neural voice model…`;
           installState.progress = 52;
           await downloadFileToPath(`${PIPER_VOICE_BASE}/${meta.onnxPath}`, onnxFile, {
             fetchImpl,
@@ -552,30 +740,30 @@ export function createXenoVoiceService({
     })();
 
     await installState.promise;
-    return getStatus(lang);
+    return getStatus(lang, profileId);
   }
 
-  async function synthesizeOpenAi(text, apiKey) {
+  async function synthesizeOpenAi(text, apiKey, profileSpec) {
     const models = [
       {
         model: "gpt-4o-mini-tts",
         body: {
           model: "gpt-4o-mini-tts",
-          voice: "onyx",
+          voice: profileSpec.openaiVoice,
           input: text,
           response_format: "mp3",
-          speed: 0.93,
-          instructions: "Speak slowly in a low, cold, dark, serious sci-fi voice. Measured, menacing, and clear — never goofy, exaggerated, or cartoonish.",
+          speed: profileSpec.openaiSpeed,
+          instructions: profileSpec.openaiInstructions,
         },
       },
       {
         model: "tts-1",
         body: {
           model: "tts-1",
-          voice: "onyx",
+          voice: profileSpec.openaiVoice,
           input: text,
           response_format: "mp3",
-          speed: 0.92,
+          speed: profileSpec.openaiSpeed,
         },
       },
     ];
@@ -603,7 +791,7 @@ export function createXenoVoiceService({
     throw lastErr;
   }
 
-  async function synthesizeGemini(text, apiKey) {
+  async function synthesizeGemini(text, apiKey, profileSpec) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await fetchImpl(url, {
       method: "POST",
@@ -611,14 +799,14 @@ export function createXenoVoiceService({
       body: JSON.stringify({
         contents: [{
           parts: [{
-            text: `Speak slowly in a dark, low, cold, serious sci-fi voice (never goofy or cartoonish): ${text}`,
+            text: `${profileSpec.geminiStyle}: ${text}`,
           }],
         }],
         generationConfig: {
           responseModalities: ["AUDIO"],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: "Charon" },
+              prebuiltVoiceConfig: { voiceName: profileSpec.geminiVoice },
             },
           },
         },
@@ -639,7 +827,6 @@ export function createXenoVoiceService({
     if (mime.includes("wav") || mime.includes("mpeg") || mime.includes("mp3") || mime.includes("ogg")) {
       return { buffer: rawBuf, contentType: mime.split(";")[0], provider: "gemini-tts" };
     }
-    // Gemini returns audio/L16;codec=pcm;rate=24000 by default
     const rateMatch = mime.match(/rate=(\d+)/);
     const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
     return {
@@ -649,9 +836,9 @@ export function createXenoVoiceService({
     };
   }
 
-  async function synthesizePiper(text, language) {
+  async function synthesizePiper(text, language, voiceProfile) {
     const binPath = getPiperBinaryPath();
-    const { meta, onnxFile, jsonFile } = getVoicePaths(language);
+    const { meta, onnxFile, jsonFile } = getVoicePaths(language, voiceProfile);
     if (!binPath || !existsSync(binPath) || !onnxFile || !existsSync(onnxFile)) {
       return null;
     }
@@ -660,13 +847,15 @@ export function createXenoVoiceService({
       const cfg = JSON.parse(readFileSync(jsonFile, "utf8"));
       if (Number.isFinite(cfg?.audio?.sample_rate)) sampleRate = cfg.audio.sample_rate;
     } catch {}
-    const { stdout } = await runSubprocess(binPath, [
+    const args = [
       "--model", onnxFile,
-      "--length_scale", "1.12",
+      "--length_scale", String(meta.lengthScale ?? 1.10),
       "--noise_scale", "0.52",
       "--noise_w", "0.65",
+      ...(Number.isInteger(meta.speakerId) ? ["--speaker", String(meta.speakerId)] : []),
       "--output_raw",
-    ], {
+    ];
+    const { stdout } = await runSubprocess(binPath, args, {
       timeoutMs: 15_000,
       stdinBuffer: Buffer.from(`${text}\n`, "utf8"),
       cwd: path.dirname(binPath),
@@ -681,12 +870,13 @@ export function createXenoVoiceService({
     };
   }
 
-  async function synthesizeWindowsSapi(text, language) {
+  async function synthesizeWindowsSapi(text, language, profileSpec) {
     if (platform !== "win32") return null;
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-tts-"));
     const wavPath = path.join(tmpDir, "speech.wav");
     try {
       const langPrefix = normalizeLanguage(language) === "de" ? "de" : "en";
+      const prefGender = profileSpec.gender === "female" ? "Female" : "Male";
       const textB64 = Buffer.from(text, "utf8").toString("base64");
       const psScript = [
         "Add-Type -AssemblyName System.Speech",
@@ -694,8 +884,8 @@ export function createXenoVoiceService({
         "$synth.Rate = -2",
         "$synth.Volume = 100",
         `$voices = $synth.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq '${langPrefix}' }`,
-        "$male = $voices | Where-Object { $_.VoiceInfo.Gender -eq 'Male' } | Select-Object -First 1",
-        "$pick = if ($male) { $male } else { $voices | Select-Object -First 1 }",
+        `$pref = $voices | Where-Object { $_.VoiceInfo.Gender -eq '${prefGender}' } | Select-Object -First 1`,
+        "$pick = if ($pref) { $pref } else { $voices | Select-Object -First 1 }",
         "if ($pick) { $synth.SelectVoice($pick.VoiceInfo.Name) }",
         `$synth.SetOutputToWaveFile('${wavPath.replace(/'/g, "''")}')`,
         `$txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${textB64}'))`,
@@ -711,17 +901,19 @@ export function createXenoVoiceService({
     }
   }
 
-  /**
-   * Synthesize spoken narration on-the-fly and cache it at `/api/xeno-ai/voice/:clipId`.
-   * Never throws fatal errors — falls back cleanly to Tier 3 (`windows-speech` or `browser-speech`).
-   */
-  async function synthesize(text, { language = "de", allowInstallWait = false } = {}) {
+  async function synthesize(text, {
+    language = "de",
+    voiceProfile = DEFAULT_XENO_VOICE_PROFILE,
+    allowInstallWait = false,
+  } = {}) {
     const spokenText = cleanSpokenText(text);
     const lang = normalizeLanguage(language);
+    const profileId = normalizeXenoVoiceProfile(voiceProfile);
+    const profileSpec = resolveProfileSpec(profileId);
     if (!spokenText) return null;
 
-    const status = getStatus(lang);
-    const hashKey = createHash("sha1").update(`${status.engine}|${lang}|${spokenText}`).digest("hex");
+    const status = getStatus(lang, profileId);
+    const hashKey = createHash("sha1").update(`${status.engine}|${profileId}|${lang}|${spokenText}`).digest("hex");
     const cachedId = clipIdByHash.get(hashKey);
     if (cachedId && clipsById.has(cachedId)) {
       const hit = clipsById.get(cachedId);
@@ -729,24 +921,26 @@ export function createXenoVoiceService({
         clipId: hit.clipId,
         clipUrl: hit.clipUrl,
         provider: hit.provider,
+        voiceProfile: profileId,
         language: hit.language,
         spokenText: hit.spokenText,
         fallback: null,
       };
     }
 
-    // Tier 1: Cloud Neural TTS if OpenAI or Google API key is available
+    // Tier 1: Cloud Neural TTS if OpenAI or Google API key is configured
     const cloud = resolveCloudTtsProvider();
     if (cloud) {
       try {
         const res = cloud.provider === "openai-tts"
-          ? await synthesizeOpenAi(spokenText, cloud.apiKey)
-          : await synthesizeGemini(spokenText, cloud.apiKey);
-        const rec = storeClip({ ...res, language: lang, spokenText, hashKey });
+          ? await synthesizeOpenAi(spokenText, cloud.apiKey, profileSpec)
+          : await synthesizeGemini(spokenText, cloud.apiKey, profileSpec);
+        const rec = storeClip({ ...res, voiceProfile: profileId, language: lang, spokenText, hashKey });
         return {
           clipId: rec.clipId,
           clipUrl: rec.clipUrl,
           provider: rec.provider,
+          voiceProfile: profileId,
           language: lang,
           spokenText,
           fallback: null,
@@ -759,27 +953,28 @@ export function createXenoVoiceService({
     // Tier 2: Official Local Offline Piper Neural TTS
     if (runtimeDir && resolvePiperArchiveSpec(platform, arch)) {
       const binPath = getPiperBinaryPath();
-      const { onnxFile, jsonFile } = getVoicePaths(lang);
+      const { onnxFile, jsonFile } = getVoicePaths(lang, profileId);
       const ready = Boolean(existsSync(binPath) && existsSync(onnxFile) && existsSync(jsonFile));
       if (!ready && autoDownloadPiper) {
         if (allowInstallWait) {
-          try { await ensurePiperInstalled(lang); } catch (err) {
+          try { await ensurePiperInstalled(lang, profileId); } catch (err) {
             console.warn("[xeno-ai-voice] Piper install wait failed:", err.message);
           }
         } else if (!installState.installing) {
-          void ensurePiperInstalled(lang).catch(err => {
+          void ensurePiperInstalled(lang, profileId).catch(err => {
             console.warn("[xeno-ai-voice] Background Piper download failed:", err.message);
           });
         }
       }
       try {
-        const piperRes = await synthesizePiper(spokenText, lang);
+        const piperRes = await synthesizePiper(spokenText, lang, profileId);
         if (piperRes) {
-          const rec = storeClip({ ...piperRes, language: lang, spokenText, hashKey });
+          const rec = storeClip({ ...piperRes, voiceProfile: profileId, language: lang, spokenText, hashKey });
           return {
             clipId: rec.clipId,
             clipUrl: rec.clipUrl,
             provider: rec.provider,
+            voiceProfile: profileId,
             language: lang,
             spokenText,
             fallback: null,
@@ -792,13 +987,14 @@ export function createXenoVoiceService({
 
     // Tier 3: Instant Windows SAPI fallback or client browser-speech fallback
     try {
-      const sapiRes = await synthesizeWindowsSapi(spokenText, lang);
+      const sapiRes = await synthesizeWindowsSapi(spokenText, lang, profileSpec);
       if (sapiRes) {
-        const rec = storeClip({ ...sapiRes, language: lang, spokenText, hashKey });
+        const rec = storeClip({ ...sapiRes, voiceProfile: profileId, language: lang, spokenText, hashKey });
         return {
           clipId: rec.clipId,
           clipUrl: rec.clipUrl,
           provider: rec.provider,
+          voiceProfile: profileId,
           language: lang,
           spokenText,
           fallback: null,
@@ -812,6 +1008,7 @@ export function createXenoVoiceService({
       clipId: null,
       clipUrl: null,
       provider: "browser-speech",
+      voiceProfile: profileId,
       language: lang,
       spokenText,
       fallback: "browser-speech",

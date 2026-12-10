@@ -185,12 +185,13 @@ export function createXenoAiRouteHandler({
         const normalized = normalizeXenoAiConfig(nextPatch, boardId);
         engine.clearTransientHudLayout?.(boardId);
         await updateBoardXenoConfig(boardId, normalized);
-        // Warm up local neural Piper voice in background if voice was toggled on & no cloud TTS key exists
-        if (body?.audio?.voiceEnabled === true && voiceService) {
+        // Warm up local neural Piper voice in background if voice is enabled & profile changed or toggled on
+        if (normalized.audio?.voiceEnabled === true && (body?.audio?.voiceEnabled === true || body?.audio?.voiceProfile !== undefined) && voiceService) {
           const lang = getSpeechLanguage?.() || "de";
-          const st = voiceService.getStatus?.(lang);
+          const profile = normalized.audio.voiceProfile;
+          const st = voiceService.getStatus?.(lang, profile);
           if (st && !st.hasCloudTts && !st.ready && st.piperSupported && !st.installing) {
-            void voiceService.ensurePiperInstalled?.(lang).catch(() => {});
+            void voiceService.ensurePiperInstalled?.(lang, profile).catch(() => {});
           }
         }
         engine.onBoardChanged();
@@ -218,9 +219,11 @@ export function createXenoAiRouteHandler({
       // GET /api/xeno-ai/audio/status
       if (routePath === "/api/xeno-ai/audio/status" && req.method === "GET") {
         const lang = searchParams.get("language") || getSpeechLanguage?.() || "de";
+        const boardId = searchParams.get("boardId") || getActiveBoardId();
+        const profile = searchParams.get("voiceProfile") || engine.getPublicSnapshot(boardId)?.config?.audio?.voiceProfile;
         sendJson(res, 200, {
           ok: true,
-          voiceStatus: voiceService?.getStatus?.(lang) ?? null,
+          voiceStatus: voiceService?.getStatus?.(lang, profile) ?? null,
         });
         return true;
       }
@@ -230,11 +233,13 @@ export function createXenoAiRouteHandler({
         if (!requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
         const lang = body?.language || getSpeechLanguage?.() || "de";
+        const boardId = body?.boardId || getActiveBoardId();
+        const profile = body?.voiceProfile || engine.getPublicSnapshot(boardId)?.config?.audio?.voiceProfile;
         if (!voiceService?.ensurePiperInstalled) {
           sendJson(res, 501, { error: "Voice service is unavailable." });
           return true;
         }
-        const voiceStatus = await voiceService.ensurePiperInstalled(lang);
+        const voiceStatus = await voiceService.ensurePiperInstalled(lang, profile);
         sendJson(res, 200, { ok: true, voiceStatus });
         return true;
       }
@@ -246,7 +251,8 @@ export function createXenoAiRouteHandler({
         const boardId = body?.boardId || getActiveBoardId();
         const testMode = body?.mode === "sfx" ? "sfx" : body?.mode === "both" ? "both" : "voice";
         const kind = typeof body?.kind === "string" ? body.kind : "attack";
-        const result = await engine.triggerAudioTest?.({ boardId, testMode, kind });
+        const voiceProfile = typeof body?.voiceProfile === "string" ? body.voiceProfile : null;
+        const result = await engine.triggerAudioTest?.({ boardId, testMode, kind, voiceProfile });
         sendJson(res, 200, result ?? { ok: false, error: "Audio test unavailable." });
         return true;
       }
