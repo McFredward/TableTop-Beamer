@@ -43,18 +43,18 @@ test("credentials store masks keys, persists with 0600, and supports env fallbac
   }
 });
 
-test("Anthropic, OpenAI, and Google API providers format multimodal requests and parse structured output", async () => {
+test("Anthropic, OpenAI, and Google API key providers run via stateful official CLIs (claude, codex, gemini) with scoped API keys and session resume", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-prov-test-"));
   try {
     const store = createXenoCredentialsStore({
       filePath: path.join(dir, "creds.json"),
       env: {
-        ANTHROPIC_API_KEY: "sk-ant-test",
-        OPENAI_API_KEY: "sk-openai-test",
-        GEMINI_API_KEY: "AIza-test",
+        ANTHROPIC_API_KEY: "sk-ant-test-key-0001",
+        OPENAI_API_KEY: "sk-openai-test-key-0002",
+        GEMINI_API_KEY: "AIza-test-key-0003",
       },
     });
-    const requests = [];
+    const spawned = [];
     const sampleDecision = {
       action: "play",
       cardId: "action-01",
@@ -71,36 +71,123 @@ test("Anthropic, OpenAI, and Google API providers format multimodal requests and
         strategyNotes: "Force early noise",
       },
     };
-    const fakeFetch = async (url, init) => {
-      requests.push({ url, body: JSON.parse(init.body) });
-      if (url.includes("anthropic.com")) {
-        return { ok: true, status: 200, json: async () => ({ content: [{ type: "tool_use", input: sampleDecision }], usage: { input_tokens: 100 } }) };
-      }
-      if (url.includes("openai.com")) {
-        return { ok: true, status: 200, json: async () => ({ id: "resp_1", output_text: JSON.stringify(sampleDecision) }) };
-      }
-      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(sampleDecision) }] } }] }) };
+    const fakeSpawn = (bin, args, opts) => {
+      const rec = { bin, args, cwd: opts?.cwd, env: opts?.env || {}, stdinWritten: "" };
+      spawned.push(rec);
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.stdin = { write(s) { rec.stdinWritten += String(s); }, end() {} };
+      setImmediate(async () => {
+        const base = path.basename(bin);
+        if (base === "claude") {
+          proc.stdout.emit("data", Buffer.from(JSON.stringify({ session_id: "claude-api-sess-1", structured_output: sampleDecision })));
+        } else if (base === "codex") {
+          const outIdx = args.indexOf("-o");
+          if (outIdx !== -1) await writeFile(args[outIdx + 1], JSON.stringify(sampleDecision), "utf8");
+          proc.stdout.emit("data", Buffer.from(JSON.stringify({ thread_id: "codex-api-thread-2" }) + "\n"));
+        } else if (base === "gemini") {
+          proc.stdout.emit("data", Buffer.from(JSON.stringify({ session_id: "gemini-api-sess-3", response: JSON.stringify(sampleDecision), stats: { total_tokens: 150 } })));
+        }
+        proc.emit("close", 0);
+      });
+      return proc;
     };
 
-    const providers = createXenoAiProviders({ credentialsStore: store, fetchFn: fakeFetch });
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      spawnFn: fakeSpawn,
+      resolveBinaryFn: async bin => `/fake/bin/${bin}`,
+      disableCliAutoDetect: false,
+    });
     const fakeImg = [{ base64: Buffer.from("fakejpg").toString("base64"), mimeType: "image/jpeg" }];
 
-    for (const providerId of ["anthropic-api", "openai-api", "google-api"]) {
-      const res = await providers.invokeStructured({
-        providerId,
-        systemPrompt: "You are the Nemesis Hive Mind.",
-        userPrompt: "Decide turn 1.",
-        images: fakeImg,
-        schema: XENO_TURN_DECISION_SCHEMA,
-      });
-      assert.equal(res.decision.action, "play");
-      assert.equal(res.decision.cardId, "action-01");
-      assert.equal(res.decision.tacticalMemory.revealedRooms["006"], "Laboratory");
-    }
-    assert.equal(requests.length, 3);
-    assert.equal(requests[0].body.messages[0].content[0].type, "image");
-    assert.equal(requests[1].body.input[0].content[1].type, "input_image");
-    assert.ok(requests[2].body.contents[0].parts[0].inline_data.data);
+    // 1. Anthropic API -> claude --bare with ANTHROPIC_API_KEY + session capture + Turn 2 --resume in SAME cwd
+    const a1 = await providers.invokeStructured({
+      providerId: "anthropic-api",
+      systemPrompt: "UNIQUE_SYS_PROMPT",
+      userPrompt: "Decide turn 1.",
+      images: fakeImg,
+      schema: XENO_TURN_DECISION_SCHEMA,
+    });
+    assert.equal(a1.decision.action, "play");
+    assert.equal(a1.decision.cardId, "action-01");
+    assert.equal(a1.decision.tacticalMemory.revealedRooms["006"], "Laboratory");
+    assert.equal(a1.sessionId, "claude-api-sess-1");
+    assert.equal(path.basename(spawned[0].bin), "claude");
+    assert.ok(spawned[0].args.includes("--bare"), "anthropic-api must pass --bare to ignore OAuth/subscription keychain");
+    assert.equal(spawned[0].env.ANTHROPIC_API_KEY, "sk-ant-test-key-0001");
+    assert.equal(spawned[0].env.CLAUDE_CODE_FORCE_SESSION_PERSISTENCE, "1");
+
+    await providers.invokeStructured({
+      providerId: "anthropic-api",
+      sessionId: a1.sessionId,
+      systemPrompt: "UNIQUE_SYS_PROMPT",
+      userPrompt: "Decide turn 2.",
+      images: [],
+      schema: XENO_TURN_DECISION_SCHEMA,
+    });
+    assert.ok(spawned[1].args.includes("--resume"));
+    assert.equal(spawned[1].args[spawned[1].args.indexOf("--resume") + 1], "claude-api-sess-1");
+    assert.equal(spawned[1].cwd, spawned[0].cwd, "resumed CLI turns must keep identical workspace cwd");
+    assert.ok(!spawned[1].stdinWritten.includes("UNIQUE_SYS_PROMPT"));
+
+    // 2. OpenAI API -> codex exec with CODEX_API_KEY + thread_id capture + Turn 2 resume
+    const o1 = await providers.invokeStructured({
+      providerId: "openai-api",
+      systemPrompt: "UNIQUE_SYS_PROMPT",
+      userPrompt: "Decide turn 1.",
+      images: fakeImg,
+      schema: XENO_TURN_DECISION_SCHEMA,
+    });
+    assert.equal(o1.sessionId, "codex-api-thread-2");
+    assert.equal(path.basename(spawned[2].bin), "codex");
+    assert.equal(spawned[2].env.CODEX_API_KEY, "sk-openai-test-key-0002");
+    assert.equal(spawned[2].env.OPENAI_API_KEY, "sk-openai-test-key-0002");
+    assert.ok(spawned[2].args.includes("--image"));
+
+    await providers.invokeStructured({
+      providerId: "openai-api",
+      sessionId: o1.sessionId,
+      systemPrompt: "UNIQUE_SYS_PROMPT",
+      userPrompt: "Decide turn 2.",
+      images: [],
+      schema: XENO_TURN_DECISION_SCHEMA,
+    });
+    assert.equal(spawned[3].args[1], "resume");
+    assert.deepEqual(spawned[3].args.slice(-2), ["codex-api-thread-2", "-"]);
+    assert.equal(spawned[3].cwd, spawned[2].cwd);
+
+    // 3. Google Gemini API -> gemini CLI with GEMINI_API_KEY + @image + session_id capture + Turn 2 --resume
+    const g1 = await providers.invokeStructured({
+      providerId: "google-api",
+      systemPrompt: "UNIQUE_SYS_PROMPT",
+      userPrompt: "Decide turn 1.",
+      images: fakeImg,
+      schema: XENO_TURN_DECISION_SCHEMA,
+    });
+    assert.equal(g1.sessionId, "gemini-api-sess-3");
+    assert.equal(path.basename(spawned[4].bin), "gemini");
+    assert.equal(spawned[4].env.GEMINI_API_KEY, "AIza-test-key-0003");
+    assert.equal(spawned[4].env.GOOGLE_GENAI_USE_VERTEXAI, "false");
+    assert.ok(spawned[4].args.includes("--output-format"));
+    assert.ok(spawned[4].args.includes("--include-directories"));
+    const pIdx = spawned[4].args.indexOf("-p");
+    assert.ok(pIdx !== -1 && spawned[4].args[pIdx + 1].includes("@"), "gemini CLI must inject image via @path");
+    assert.ok(spawned[4].stdinWritten.includes("REQUIRED JSON OUTPUT SCHEMA"));
+
+    await providers.invokeStructured({
+      providerId: "google-api",
+      sessionId: g1.sessionId,
+      systemPrompt: "UNIQUE_SYS_PROMPT",
+      userPrompt: "Decide turn 2.",
+      images: [],
+      schema: XENO_TURN_DECISION_SCHEMA,
+    });
+    assert.ok(spawned[5].args.includes("--resume"));
+    assert.equal(spawned[5].args[spawned[5].args.indexOf("--resume") + 1], "gemini-api-sess-3");
+    assert.equal(spawned[5].cwd, spawned[4].cwd);
+    assert.ok(!spawned[5].stdinWritten.includes("UNIQUE_SYS_PROMPT"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -341,7 +428,10 @@ test("Subscription CLI setup auto-installs missing CLI, starts login with URL/co
     assert.ok(buildOfficialInstallCommand("antigravity-cli", "win32").args.join(" ").includes("antigravity.google/cli/install.ps1"));
     assert.ok(buildOfficialInstallCommand("claude-code-cli", "linux").args.join(" ").includes("claude.ai/install.sh"));
     assert.ok(buildOfficialInstallCommand("claude-code-cli", "win32").args.join(" ").includes("claude.ai/install.ps1"));
+    assert.ok(buildOfficialInstallCommand("anthropic-api", "linux").args.join(" ").includes("claude.ai/install.sh"));
     assert.deepEqual(buildOfficialInstallCommand("codex-cli").args, ["install", "-g", "@openai/codex"]);
+    assert.deepEqual(buildOfficialInstallCommand("openai-api").args, ["install", "-g", "@openai/codex"]);
+    assert.deepEqual(buildOfficialInstallCommand("google-api").args, ["install", "-g", "@google/gemini-cli"]);
 
     const store = createXenoCredentialsStore({ filePath: path.join(dir, "creds.json"), env: {} });
     let installed = false;
@@ -429,6 +519,60 @@ test("Subscription CLI setup auto-installs missing CLI, starts login with URL/co
     const failedSt = await missingProviders.getSetupStatus("antigravity-cli");
     assert.equal(failedSt.phase, "failed");
     assert.ok(/not found/i.test(failedSt.error));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("API key verification auto-installs missing stateful CLI and transitions setup-status to verified", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-apikey-autoinstall-"));
+  try {
+    const store = createXenoCredentialsStore({ filePath: path.join(dir, "creds.json"), env: {} });
+    let installed = false;
+    const spawned = [];
+    const fakeFetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ ok: true, reply: "Hive Mind online" }) }] } }] }),
+    });
+    const fakeSpawn = (bin, args) => {
+      spawned.push({ bin, args });
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.kill = () => {};
+      setTimeout(() => {
+        installed = true;
+        proc.stdout.emit("data", Buffer.from("added 1 package\n"));
+        proc.emit("close", 0);
+      }, 40);
+      return proc;
+    };
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      fetchFn: fakeFetch,
+      spawnFn: fakeSpawn,
+      resolveBinaryFn: async bin => (installed ? `/fake/bin/${bin}` : null),
+      disableCliAutoDetect: false,
+    });
+
+    const ver = await providers.verifyProvider("google-api", { apiKeyOverride: "AIzaSyValidKeyForTest12345" });
+    assert.equal(ver.ok, true);
+    assert.equal(ver.verified, true);
+    assert.equal(ver.cliInstalling, true);
+    assert.equal(ver.cliBinary, "gemini");
+    assert.ok(spawned[0].args.includes("@google/gemini-cli"));
+
+    await store.setApiKey("google-api", "AIzaSyValidKeyForTest12345");
+    await store.setVerification("google-api", ver);
+
+    const mid = await providers.getSetupStatus("google-api");
+    assert.equal(mid.phase, "installing");
+
+    await new Promise(r => setTimeout(r, 120));
+    const done = await providers.getSetupStatus("google-api");
+    assert.equal(done.phase, "verified");
+    assert.equal(done.installed, true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

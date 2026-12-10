@@ -99,29 +99,6 @@ A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local proc
 
 ---
 
-## AI Xeno Player *(optional)*
-
-> [!NOTE]
-> **100% optional and off by default.** Prefer classic tabletop Nemesis? Leave it off — the dashboard toggle stays completely hidden until you enable it under **Settings → AI** (requires a connected board camera).
-
-For **Nemesis** and **Nemesis: Lockdown** (Boards A & B, when playing with normal Intruders), TT-Beamer includes an optional AI module that plays the official *Xeno Player* variant (Rulebook p. 27) right on your table:
-
-<div align="center">
-  <img src="readme-assets/ai-xeno-player.gif" width="576" alt="Live tabletop demo of the AI Xeno Player: dropping a red cube triggers a projected board scan, the AI highlights Intruder movement and special-effect targets directly on the Nemesis Lockdown board, and scans physical Event cards laid on the table" />
-</div>
-
-*Live tabletop play on Nemesis: Lockdown — dropping a red cube triggers a full-board camera scan, the AI projects its chosen card and highlights Intruder moves/targets directly on the board, and reads physical Event cards laid onto the projected scanner slots.*
-
-- **Live board awareness & authentic card decks.** Combines overhead camera photos with live piece detections and the full Intruder/Event decks to plan legal moves, attacks, and ambushes across three playstyles (*Ruthless*, *Tactical*, *Cinematic Horror*).
-- **Beamed Xeno Hive HUD & board highlights.** Drag and scale the HUD directly on the dashboard; it projects 1:1 alongside your physical board with public hand/discard counts, active card display, dimmed spotlight focus, and glowing room/corridor highlights (including Mars Surface Crossroads on Lockdown B).
-- **Physical cube Trigger Pad & real-card scanner.** Drop a red cube onto the calibrated pad to start the AI turn (or disable the pad to run purely via dashboard buttons). When a card calls for Event/Attack choices, lay the physical cards on the projected slots so the camera scans and matches them automatically.
-- **Bring your own AI subscription or API key.** A built-in 3-step setup wizard in **Settings → AI** automatically installs and signs into **Google Antigravity**, **Claude Code**, or **OpenAI Codex** — or connects via an **Anthropic**, **OpenAI**, or **Google** API key with first-entry verification.
-- **Audio, optional neural voice narration & table controls.** Includes sci-fi scanning/action SFX, optional on-the-fly voice narration (local GPU/CPU models like Qwen3-TTS, Chatterbox, Kokoro, Piper, or OpenAI/Gemini TTS — off by default), **Undo / Redo**, a collapsible **Chat with Xeno** panel for mid-game corrections, and saved session resume.
-
-Full setup and gameplay guide: [**docs/USAGE.md — AI Xeno Player**](docs/USAGE.md#ai-xeno-player-optional).
-
----
-
 ## Highlights
 
 - 📐 **Automatic projection calibration.** TT-Beamer uses the board camera and
@@ -187,6 +164,29 @@ Full setup and gameplay guide: [**docs/USAGE.md — AI Xeno Player**](docs/USAGE
   video quality (default on) automatically downswitches playing MP4 instances to
   a 480p proxy under sustained frame-drop pressure, with position-preserving
   mid-play swaps, and recovers to full resolution once load drops.
+
+---
+
+## AI Xeno Player *(optional)*
+
+> [!NOTE]
+> **100% optional and off by default.** Prefer classic tabletop Nemesis? Leave it off — the dashboard toggle stays completely hidden until you enable it under **Settings → AI** (requires a connected board camera).
+
+For **Nemesis** and **Nemesis: Lockdown** (Boards A & B, when playing with normal Intruders), TT-Beamer includes an optional AI module that plays the official *Xeno Player* variant (Rulebook p. 27) right on your table:
+
+<div align="center">
+  <img src="readme-assets/ai-xeno-player.gif" width="576" alt="Live tabletop demo of the AI Xeno Player: dropping a red cube triggers a projected board scan, the AI highlights Intruder movement and special-effect targets directly on the Nemesis Lockdown board, and scans physical Event cards laid on the table" />
+</div>
+
+*Live tabletop play on Nemesis: Lockdown — dropping a red cube triggers a full-board camera scan, the AI projects its chosen card and highlights Intruder moves/targets directly on the board, and reads physical Event cards laid onto the projected scanner slots.*
+
+- **Live board awareness & persistent match memory.** Combines overhead camera photos with live piece detections, authentic Intruder/Event card decks, and a continuous stateful CLI session across the entire game to plan legal moves, attacks, and ambushes across three playstyles (*Ruthless*, *Tactical*, *Cinematic Horror*).
+- **Beamed Xeno Hive HUD & board highlights.** Drag and scale the HUD directly on the dashboard; it projects 1:1 alongside your physical board with public hand/discard counts, active card display, dimmed spotlight focus, and glowing room/corridor highlights (including Mars Surface Crossroads on Lockdown B).
+- **Physical cube Trigger Pad & real-card scanner.** Drop a red cube onto the calibrated pad to start the AI turn (or disable the pad to run purely via dashboard buttons). When a card calls for Event/Attack choices, lay the physical cards on the projected slots so the camera scans and matches them automatically.
+- **Bring your own AI subscription or API key.** A built-in 3-step setup wizard in **Settings → AI** automatically installs and connects **Google Antigravity**, **Claude Code**, or **OpenAI Codex** subscriptions — or runs your **Anthropic**, **OpenAI**, or **Google Gemini** API key through its official stateful CLI (`claude`, `codex`, or `gemini`) so sessions always preserve full game history.
+- **Audio, optional neural voice narration & table controls.** Includes sci-fi scanning/action SFX, optional on-the-fly voice narration (local GPU/CPU models like Qwen3-TTS, Chatterbox, Kokoro, Piper, or OpenAI/Gemini TTS — off by default), **Undo / Redo**, a collapsible **Chat with Xeno** panel for mid-game corrections, and saved session resume.
+
+Full setup and gameplay guide: [**docs/USAGE.md — AI Xeno Player**](docs/USAGE.md#ai-xeno-player-optional).
 
 ---
 

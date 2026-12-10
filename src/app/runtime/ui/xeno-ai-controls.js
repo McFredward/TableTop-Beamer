@@ -1113,6 +1113,25 @@ if (!isFinalOutput) {
       const res = await apiJson("/api/xeno-ai/providers/verify", { providerId, activate });
       providerData = res;
       const v = res.verification;
+      if (res.cliInstalling) {
+        verifyFeedback = {
+          providerId,
+          tone: "checking",
+          message: `API key verified! Installing ${v?.cliLabel || "CLI"} for persistent match sessions…`,
+        };
+        wizard.providerId = providerId;
+        wizard.step = 2;
+        wizard.userChoseStep = true;
+        wizard.setupState = {
+          providerId,
+          phase: "installing",
+          progress: 12,
+          stage: `Installing ${v?.cliLabel || "CLI"}…`,
+          message: `Installing ${v?.cliLabel || "CLI"} automatically for stateful sessions…`,
+        };
+        startWizardPolling(providerId);
+        return true;
+      }
       verifyFeedback = {
         providerId,
         tone: "ok",
@@ -1340,7 +1359,7 @@ if (!isFinalOutput) {
     );
     makeGroup(
       "Use Your Own API Key",
-      "Direct API key access (Anthropic, OpenAI, or Google Gemini) with automatic live verification.",
+      "Pay-as-you-go API key via stateful official CLI (Claude Code, Codex, or Gemini CLI) — auto-installed & verified.",
       catalog.filter(c => c.kind === "api-key"),
     );
   }
@@ -1391,12 +1410,79 @@ if (!isFinalOutput) {
     }
 
     if (item.kind === "api-key") {
+      const s = wizard.setupState?.providerId === providerId ? wizard.setupState : null;
+      if (s && (s.phase === "installing" || s.phase === "failed")) {
+        const progress = document.createElement("div");
+        progress.className = "xeno-wizard-progress";
+        if (s.phase === "installing") {
+          const pct = Number.isFinite(s.progress) ? Math.max(5, Math.min(100, s.progress)) : 12;
+          const elapsed = Number.isFinite(s.elapsedSec) ? ` (${s.elapsedSec}s)` : "";
+          const box = document.createElement("div");
+          box.className = "xeno-verify-status is-checking";
+          const head = document.createElement("div");
+          head.className = "xeno-install-progress-head";
+          const stageSpan = document.createElement("span");
+          stageSpan.textContent = `${s.stage || `Installing ${item.cliLabel || "CLI"}…`}${elapsed}`;
+          const pctSpan = document.createElement("strong");
+          pctSpan.textContent = `${pct}%`;
+          head.append(stageSpan, pctSpan);
+          const bar = document.createElement("progress");
+          bar.className = "xeno-install-progress-bar";
+          bar.max = 100;
+          bar.value = pct;
+          box.append(head, bar);
+          if (s.lastLogLine) {
+            const logLine = document.createElement("div");
+            logLine.className = "xeno-install-log-line";
+            logLine.textContent = s.lastLogLine;
+            box.append(logLine);
+          }
+          progress.append(box);
+          const cancelRow = document.createElement("div");
+          cancelRow.className = "xeno-auth-row";
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
+          cancelBtn.textContent = "Cancel Installation";
+          cancelBtn.addEventListener("click", () => void cancelActiveSetup(providerId));
+          cancelRow.append(cancelBtn);
+          progress.append(cancelRow);
+        } else {
+          const errMsg = document.createElement("p");
+          errMsg.className = "xeno-verify-status is-error";
+          errMsg.textContent = s.error || `Could not install ${item.cliLabel || "CLI"}.`;
+          progress.append(errMsg);
+          const retryRow = document.createElement("div");
+          retryRow.className = "xeno-auth-row";
+          const retryBtn = document.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
+          retryBtn.textContent = `Retry ${item.cliLabel || "CLI"} Install`;
+          retryBtn.addEventListener("click", async () => {
+            try {
+              const r = await apiJson("/api/xeno-ai/providers/install", { providerId });
+              wizard.setupState = { ...r, phase: "installing", progress: 12 };
+              renderSettingsPanel();
+              startWizardPolling(providerId);
+            } catch (e) {
+              wizard.setupState = { providerId, phase: "failed", error: e.message };
+              renderSettingsPanel();
+            }
+          });
+          retryRow.append(retryBtn);
+          progress.append(retryRow);
+        }
+        card.append(progress);
+        host.append(card);
+        return;
+      }
+
       if (item.consoleUrl) {
         const hintRow = document.createElement("div");
         hintRow.className = "xeno-wizard-helper-row";
         const hintText = document.createElement("span");
         hintText.className = "settings-hint";
-        hintText.textContent = "Need an API key? Create one directly with your provider:";
+        hintText.textContent = `Runs via stateful ${item.cliLabel || "CLI"} so the AI remembers the full match. Need a key?`;
         const link = document.createElement("a");
         link.href = item.consoleUrl;
         link.target = "_blank";
@@ -1428,7 +1514,7 @@ if (!isFinalOutput) {
         verifyFeedback = {
           providerId,
           tone: "checking",
-          message: "Verifying API key & model access…",
+          message: "Verifying API key & stateful CLI setup…",
         };
         renderSettingsPanel();
         try {
@@ -1441,15 +1527,34 @@ if (!isFinalOutput) {
           providerData = res;
           delete draftApiKeyByProvider[providerId];
           const v = res.verification;
-          verifyFeedback = {
-            providerId,
-            tone: "ok",
-            message: `API key verified & connected (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
-          };
-          wizard.providerId = providerId;
-          wizard.step = 3;
-          wizard.userChoseStep = true;
-          void refreshVoiceStatus();
+          if (res.cliInstalling) {
+            verifyFeedback = {
+              providerId,
+              tone: "checking",
+              message: `API key verified! Installing ${v?.cliLabel || item.cliLabel || "CLI"} for persistent match sessions…`,
+            };
+            wizard.providerId = providerId;
+            wizard.step = 2;
+            wizard.userChoseStep = true;
+            wizard.setupState = {
+              providerId,
+              phase: "installing",
+              progress: 12,
+              stage: `Installing ${v?.cliLabel || item.cliLabel || "CLI"}…`,
+              message: `Installing ${v?.cliLabel || item.cliLabel || "CLI"} automatically…`,
+            };
+            startWizardPolling(providerId);
+          } else {
+            verifyFeedback = {
+              providerId,
+              tone: "ok",
+              message: `API key verified & connected via ${item.cliLabel || "CLI"} (${v?.model || res.activeModel}, ${v?.elapsedMs ?? "?"} ms)`,
+            };
+            wizard.providerId = providerId;
+            wizard.step = 3;
+            wizard.userChoseStep = true;
+            void refreshVoiceStatus();
+          }
         } catch (err) {
           verifyFeedback = {
             providerId,

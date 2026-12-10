@@ -182,8 +182,12 @@ an AI model.
      or **OpenAI Codex**): TT-Beamer automatically installs the selected CLI with
      live progress and guides you through browser sign-in.
    - **Or enter an API key** (**Anthropic**, **OpenAI**, or **Google Gemini**):
-     keys are verified automatically on first entry and stored locally with
-     loopback-only access (`config/xeno-ai-credentials.json`).
+     keys are verified automatically on first entry, stored locally with
+     loopback-only access (`config/ai-credentials.local.json`), and executed
+     through the corresponding official stateful CLI (`claude --bare`, `codex`,
+     or `gemini` — auto-installed by the wizard if missing) so API-key matches
+     keep the same persistent multi-turn conversation history as subscription
+     sessions.
 
 If you toggle **AI Xeno Player** on from the dashboard before credentials are
 configured, TT-Beamer opens a quick dialog linking straight to **Settings → AI**.
@@ -615,7 +619,7 @@ config/
 │   └── assets/                     # board images
 ├── global-defaults.json            # truly-global state (audio, animation speed, dashboard preview)
 ├── projection-profiles.json        # saved alignment grids, keyed by board (local-only)
-├── xeno-ai-credentials.json        # AI provider API keys / verified fingerprints (local-only, 0600)
+├── ai-credentials.local.json       # AI provider API keys / verified fingerprints (local-only, 0600)
 ├── xeno-ai-sessions/               # saved AI Xeno Player matches & thought logs (local-only)
 └── xeno-voice-runtime/             # installed local TTS models & venvs (local-only, optional)
 
@@ -629,7 +633,7 @@ resources/
 Deleting a board removes only its entry under `config/boards/`. Shared
 media in `/resources/` is left alone.
 
-> `config/projection-profiles.json`, `config/xeno-ai-credentials.json`,
+> `config/projection-profiles.json`, `config/ai-credentials.local.json`,
 > `config/xeno-ai-sessions/`, and `config/xeno-voice-runtime/` are **local-only**
 > (in `.gitignore`) — calibration, AI credentials, match sessions, and optional
 > TTS runtimes stay on your server.

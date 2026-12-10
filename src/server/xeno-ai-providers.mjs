@@ -1,13 +1,14 @@
 // Unified multimodal AI provider layer for the Nemesis AI Xeno Player.
-// Supports:
-//   - Direct REST API keys: Anthropic Messages API, OpenAI Responses API, Google Gemini API
+// Supports stateful multi-turn CLI sessions for ALL providers:
 //   - Official Subscription CLIs: Claude Code (`claude`), OpenAI Codex (`codex`), Antigravity (`agy`)
+//   - API-Key Stateful CLIs: Anthropic API via `claude --bare` (`ANTHROPIC_API_KEY`),
+//     OpenAI API via `codex exec` (`CODEX_API_KEY`), Google Gemini API via `gemini` (`GEMINI_API_KEY`)
 //
 // All auth operations use strictly official documented commands/endpoints.
 
 import { execFile, spawn } from "node:child_process";
 import { accessSync, constants as fsConstants } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -84,13 +85,16 @@ export function buildOfficialInstallCommand(providerId, platform = process.platf
       ? { bin: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"] }
       : { bin: "bash", args: ["-lc", "curl -fsSL https://antigravity.google/cli/install.sh | bash"] };
   }
-  if (providerId === "claude-code-cli") {
+  if (providerId === "claude-code-cli" || providerId === "anthropic-api") {
     return platform === "win32"
       ? { bin: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"] }
       : { bin: "bash", args: ["-lc", "curl -fsSL https://claude.ai/install.sh | bash"] };
   }
-  if (providerId === "codex-cli") {
+  if (providerId === "codex-cli" || providerId === "openai-api") {
     return { bin: resolveNpmBinary(), args: ["install", "-g", "@openai/codex"] };
+  }
+  if (providerId === "google-api") {
+    return { bin: resolveNpmBinary(), args: ["install", "-g", "@google/gemini-cli"] };
   }
   throw new Error(`Provider "${providerId}" does not require CLI installation.`);
 }
@@ -541,18 +545,29 @@ export function createXenoAiProviders({
       if (item.kind === "api-key") {
         const keyInfo = summary.apiKeys[item.id];
         const ver = credentialsStore.getVerification?.(item.id) ?? null;
+        const installRec = activeInstalls.get(item.id);
+        const cliBin = item.cliBinary ? await findBinary(item.cliBinary) : null;
+        const cliInstalled = disableCliAutoDetect ? true : Boolean(cliBin);
+        const cliTag = item.cliLabel || item.cliBinary || "CLI";
         return [item.id, {
           providerId: item.id,
           kind: "api-key",
-          installed: true,
+          installed: cliInstalled,
+          cliBinary: item.cliBinary || null,
+          cliLabel: item.cliLabel || null,
+          installing: installRec?.status === "installing",
           authenticated: keyInfo.configured,
           verified: Boolean(keyInfo.configured && ver?.ok),
           verification: keyInfo.configured ? ver : null,
           accountLabel: keyInfo.configured ? `${keyInfo.source === "env" ? "Env" : "Saved"} key (${keyInfo.preview})` : null,
           models: item.suggestedModels,
           detail: keyInfo.configured
-            ? (ver?.ok ? `API key verified (${keyInfo.preview})` : `API key saved (${keyInfo.preview}) — not yet verified`)
-            : `Enter ${item.envVar} or save API key.`,
+            ? (installRec?.status === "installing"
+              ? `Installing ${cliTag} for persistent sessions…`
+              : ver?.ok
+                ? `API key verified (${keyInfo.preview}) · ${cliInstalled ? `${cliTag} ready` : `${cliTag} auto-installs on first use`}`
+                : `API key saved (${keyInfo.preview}) — not yet verified`)
+            : `Enter ${item.envVar} or save API key (runs stateful ${cliTag}).`,
         }];
       }
       const cliSt = await getCliStatus(item.id);
@@ -599,20 +614,21 @@ export function createXenoAiProviders({
 
   function installCli(providerId, { autoStartLogin = false } = {}) {
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
-    if (!entry || entry.kind !== "subscription") {
+    if (!entry || !entry.cliBinary) {
       throw new Error(`Provider "${providerId}" does not support automatic CLI installation.`);
     }
     const existing = activeInstalls.get(providerId);
     if (existing?.status === "installing") {
       return existing;
     }
+    const displayName = entry.kind === "api-key" ? (entry.cliLabel || entry.label) : entry.label;
     const cmd = buildOfficialInstallCommand(providerId);
     const record = {
       providerId,
       status: "installing",
       progress: 10,
       stage: "Starting official installer…",
-      message: `Installing ${entry.label} automatically…`,
+      message: `Installing ${displayName} automatically…`,
       lastLogLine: "",
       output: "",
       error: null,
@@ -720,8 +736,8 @@ export function createXenoAiProviders({
         record.status = "installed";
         record.progress = 100;
         record.stage = "Installation complete";
-        record.message = `${entry.label} installed successfully.`;
-        if (autoStartLogin) {
+        record.message = `${displayName} installed successfully.`;
+        if (autoStartLogin && entry.kind === "subscription") {
           try {
             await startSubscriptionLogin(providerId, { allowAutoInstall: false });
           } catch (loginErr) {
@@ -956,13 +972,52 @@ export function createXenoAiProviders({
     if (entry.kind === "api-key") {
       const keyInfo = credentialsStore.resolveApiKey(providerId);
       const ver = credentialsStore.getVerification?.(providerId) ?? null;
+      const installRec = activeInstalls.get(providerId);
+      if (installRec?.status === "installing") {
+        const prog = estimateInstallProgress(installRec);
+        return {
+          providerId,
+          kind: "api-key",
+          phase: "installing",
+          installed: false,
+          authenticated: Boolean(keyInfo.key),
+          verified: false,
+          progress: prog.progress,
+          stage: prog.stage,
+          elapsedSec: prog.elapsedSec,
+          lastLogLine: installRec.lastLogLine,
+          message: installRec.message,
+        };
+      }
+      if (installRec?.status === "failed") {
+        return {
+          providerId,
+          kind: "api-key",
+          phase: "failed",
+          installed: false,
+          authenticated: Boolean(keyInfo.key),
+          verified: false,
+          progress: installRec.progress || 0,
+          stage: "Installation failed",
+          message: installRec.message,
+          error: installRec.error,
+        };
+      }
+      const cliBin = entry.cliBinary ? await findBinary(entry.cliBinary) : null;
+      const cliInstalled = disableCliAutoDetect ? true : Boolean(cliBin);
+      const phase = !keyInfo.key
+        ? "needs_key"
+        : !cliInstalled
+          ? "needs_install"
+          : (ver?.ok ? "verified" : "authenticated");
       return {
         providerId,
         kind: "api-key",
-        phase: keyInfo.key ? (ver?.ok ? "verified" : "authenticated") : "needs_key",
-        installed: true,
+        phase,
+        installed: cliInstalled,
         authenticated: Boolean(keyInfo.key),
-        verified: Boolean(keyInfo.key && ver?.ok),
+        verified: Boolean(keyInfo.key && cliInstalled && ver?.ok),
+        progress: cliInstalled ? 100 : 0,
       };
     }
 
@@ -1202,12 +1257,23 @@ export function createXenoAiProviders({
     };
   }
 
-  // ── Official Subscription CLI Bridges ──
+  // ── Official Stateful CLI Bridges (Subscription + API-Key) ──
 
-  async function runCliProcess(bin, args, { stdinText = null, timeoutMs = 120_000, cwd = os.tmpdir(), signal } = {}) {
+  // Persistent shared working directory outside the TT-Beamer repo so every CLI
+  // (`claude --resume`, `codex exec resume`, `gemini --resume`, `agy -r`) keeps a
+  // stable project/workspace CWD across turns and server restarts while never reading
+  // TT-Beamer's own repo files. Per-turn images/schemas live in a cleaned temp dir.
+  const cliWorkspaceDir = path.join(os.tmpdir(), "ttb-xeno-cli-workspace");
+
+  async function ensureCliWorkspace() {
+    await mkdir(cliWorkspaceDir, { recursive: true });
+    return cliWorkspaceDir;
+  }
+
+  async function runCliProcess(bin, args, { stdinText = null, timeoutMs = 120_000, cwd = cliWorkspaceDir, extraEnv = {}, signal } = {}) {
     const resolvedBin = (await findBinary(bin)) || bin;
     return new Promise((resolve, reject) => {
-      const proc = spawnFn(resolvedBin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: buildEnhancedEnv() });
+      const proc = spawnFn(resolvedBin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: buildEnhancedEnv(extraEnv) });
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => {
@@ -1242,9 +1308,10 @@ export function createXenoAiProviders({
     });
   }
 
-  async function callSubscriptionCli({
-    providerId, model, effort, sessionId, systemPrompt, userPrompt, images, schema, signal,
+  async function callCliProvider({
+    providerId, model, effort, apiKey = null, sessionId, systemPrompt, userPrompt, images, schema, signal,
   }) {
+    const workspaceDir = await ensureCliWorkspace();
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-"));
     try {
       const imagePaths = [];
@@ -1257,21 +1324,36 @@ export function createXenoAiProviders({
       const schemaPath = path.join(tmpDir, "schema.json");
       await writeFile(schemaPath, JSON.stringify(schema, null, 2), "utf8");
 
-      if (providerId === "codex-cli") {
+      // On resumed CLI sessions, rules + board topology + reference chart are already in session context;
+      // omitting the repeated ~9KB system prompt cuts input tokens and speeds up Turn 2+ across all CLIs!
+      const promptPrefix = sessionId
+        ? "Continue the active Nemesis Hive Mind match using the official rules, board topology, and miniature reference chart already established in this session."
+        : systemPrompt;
+
+      if (providerId === "codex-cli" || providerId === "openai-api") {
+        const isApiKey = providerId === "openai-api";
         const outPath = path.join(tmpDir, "out.json");
         const args = ["exec"];
         if (sessionId) {
           args.push("resume", "--skip-git-repo-check");
         } else {
-          args.push("--sandbox", "read-only", "--skip-git-repo-check", "-C", tmpDir);
+          args.push("--sandbox", "read-only", "--skip-git-repo-check", "-C", workspaceDir);
         }
         if (model) args.push("-m", model);
         for (const p of imagePaths) args.push("--image", p);
         args.push("--output-schema", schemaPath, "-o", outPath, "--json");
         if (sessionId) args.push(sessionId);
         args.push("-");
-        const combinedPrompt = `${systemPrompt}\n\n${userPrompt}`;
-        const { stdout } = await runCliProcess("codex", args, { stdinText: combinedPrompt, cwd: tmpDir, signal });
+        const combinedPrompt = `${promptPrefix}\n\n${userPrompt}`;
+        const extraEnv = isApiKey && apiKey
+          ? { CODEX_API_KEY: apiKey, OPENAI_API_KEY: apiKey }
+          : {};
+        const { stdout } = await runCliProcess("codex", args, {
+          stdinText: combinedPrompt,
+          cwd: workspaceDir,
+          extraEnv,
+          signal,
+        });
         let threadId = sessionId || null;
         for (const line of stdout.split("\n")) {
           try {
@@ -1287,29 +1369,73 @@ export function createXenoAiProviders({
         };
       }
 
+      if (providerId === "google-api") {
+        const args = ["--output-format", "json", "--approval-mode=yolo"];
+        if (imagePaths.length) args.push("--include-directories", tmpDir);
+        if (model) args.push("-m", model);
+        if (sessionId) args.push("--resume", sessionId);
+        const imageAtRefs = imagePaths.map(p => `@${p}`).join(" ");
+        const headlessPrompt = imageAtRefs
+          ? `Inspect ${imageAtRefs} and follow the turn instructions piped on stdin. Return ONLY a single valid JSON object matching the requested schema.`
+          : "Follow the turn instructions piped on stdin. Return ONLY a single valid JSON object matching the requested schema.";
+        args.push("-p", headlessPrompt);
+        const stdinPrompt = [
+          promptPrefix,
+          "",
+          userPrompt,
+          "",
+          "REQUIRED JSON OUTPUT SCHEMA (return ONLY raw JSON matching this schema — no markdown fences or commentary):",
+          JSON.stringify(schema),
+        ].join("\n");
+        const extraEnv = apiKey
+          ? { GEMINI_API_KEY: apiKey, GOOGLE_API_KEY: apiKey, GOOGLE_GENAI_USE_VERTEXAI: "false" }
+          : {};
+        const { stdout } = await runCliProcess("gemini", args, {
+          stdinText: stdinPrompt,
+          cwd: workspaceDir,
+          extraEnv,
+          signal,
+        });
+        const envelope = parseCliJsonEnvelope(stdout);
+        const structured = envelope.structured_output ?? extractJsonFromText(envelope.response || envelope.result || stdout);
+        return {
+          decision: normalizeParsedDecision(structured),
+          usage: envelope.stats ?? envelope.usage ?? null,
+          sessionId: envelope.session_id || sessionId || null,
+        };
+      }
+
       const imageNote = imagePaths.length
         ? `\n\nIMPORTANT: First inspect the image(s) using your file-reading tool:\n${imagePaths.map(p => `- ${p}`).join("\n")}\nSPEED RULE: Read each listed image ONCE (in parallel if multiple), do NOT run shell/python scripts or crop images, and return ONLY the required JSON immediately.`
         : "";
-      // On resumed CLI sessions, rules + board topology + reference chart are already in session context;
-      // omitting the repeated ~9KB system prompt cuts input tokens and eliminates extra prompt.txt tool hops!
-      const promptPrefix = sessionId
-        ? "Continue the active Nemesis Hive Mind match using the official rules, board topology, and miniature reference chart already established in this session."
-        : systemPrompt;
       const fullPrompt = `${promptPrefix}\n\n${userPrompt}${imageNote}`;
 
-      if (providerId === "claude-code-cli") {
-        const args = [
+      if (providerId === "claude-code-cli" || providerId === "anthropic-api") {
+        const isApiKey = providerId === "anthropic-api";
+        const args = [];
+        // `--bare` strictly authenticates via ANTHROPIC_API_KEY (never reading OAuth/keychain
+        // subscription tokens) while CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1 keeps --resume active.
+        if (isApiKey) args.push("--bare");
+        args.push(
           "-p",
           "--output-format", "json",
           "--json-schema", JSON.stringify(schema),
           "--allowedTools", "Read",
           "--add-dir", tmpDir,
           "--disable-slash-commands",
-        ];
+        );
         if (model) args.push("--model", model);
         if (effort) args.push("--effort", effort);
         if (sessionId) args.push("--resume", sessionId);
-        const { stdout } = await runCliProcess("claude", args, { stdinText: fullPrompt, cwd: tmpDir, signal });
+        const extraEnv = isApiKey && apiKey
+          ? { ANTHROPIC_API_KEY: apiKey, CLAUDE_CODE_FORCE_SESSION_PERSISTENCE: "1" }
+          : {};
+        const { stdout } = await runCliProcess("claude", args, {
+          stdinText: fullPrompt,
+          cwd: workspaceDir,
+          extraEnv,
+          signal,
+        });
         const envelope = parseCliJsonEnvelope(stdout);
         const structured = envelope.structured_output ?? extractJsonFromText(envelope.result || envelope.response || stdout);
         return {
@@ -1343,9 +1469,9 @@ export function createXenoAiProviders({
         }
         args.push(`-p=${promptArg}`);
 
-        const { stdout } = await runCliProcess("agy", args, { stdinText: null, cwd: tmpDir, signal });
+        const { stdout } = await runCliProcess("agy", args, { stdinText: null, cwd: workspaceDir, signal });
         const envelope = parseCliJsonEnvelope(stdout);
-        const structured = envelope.structured_output ?? extractJsonFromText(envelope.response || stdout);
+        const structured = envelope.structured_output ?? extractJsonFromText(envelope.response || envelope.result || stdout);
         return {
           decision: normalizeParsedDecision(structured),
           usage: envelope.usage ?? null,
@@ -1357,6 +1483,33 @@ export function createXenoAiProviders({
     } finally {
       await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
+  }
+
+  async function ensureApiKeyCliReady(providerId) {
+    const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
+    if (!entry?.cliBinary || disableCliAutoDetect) return;
+    const binPath = await findBinary(entry.cliBinary);
+    if (binPath) return;
+    const rec = installCli(providerId, { autoStartLogin: false });
+    await rec.promise;
+    if (rec.status !== "installed") {
+      throw new Error(rec.error || `Failed to install ${entry.cliLabel || entry.cliBinary} for stateful ${entry.label} sessions.`);
+    }
+  }
+
+  async function invokeRestApiPing({ providerId, apiKey, model, schema, signal }) {
+    const common = {
+      apiKey,
+      model,
+      systemPrompt: "Respond strictly with JSON.",
+      userPrompt: 'Return {"ok": true, "reply": "Hive Mind online"}',
+      images: [],
+      schema,
+      signal,
+    };
+    if (providerId === "anthropic-api") return callAnthropicApi(common);
+    if (providerId === "openai-api") return callOpenAiApi(common);
+    return callGoogleApi(common);
   }
 
   async function invokeStructured({
@@ -1371,24 +1524,18 @@ export function createXenoAiProviders({
     schema = XENO_TURN_DECISION_SCHEMA,
     signal,
   }) {
-    let result;
-    if (["anthropic-api", "openai-api", "google-api"].includes(providerId)) {
-      const key = apiKeyOverride !== null
+    const isApiKeyProvider = ["anthropic-api", "openai-api", "google-api"].includes(providerId);
+    let apiKey = null;
+    if (isApiKeyProvider) {
+      apiKey = apiKeyOverride !== null
         ? String(apiKeyOverride).trim()
         : credentialsStore.resolveApiKey(providerId).key;
-      if (!key) throw new Error(`No API key configured for ${providerId}.`);
-      if (providerId === "anthropic-api") {
-        result = await callAnthropicApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
-      } else if (providerId === "openai-api") {
-        result = await callOpenAiApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
-      } else {
-        result = await callGoogleApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
-      }
-    } else {
-      result = await callSubscriptionCli({
-        providerId, model, effort, sessionId, systemPrompt, userPrompt, images, schema, signal,
-      });
+      if (!apiKey) throw new Error(`No API key configured for ${providerId}.`);
+      await ensureApiKeyCliReady(providerId);
     }
+    const result = await callCliProvider({
+      providerId, model, effort, apiKey, sessionId, systemPrompt, userPrompt, images, schema, signal,
+    });
     return { ...result, providerId, model };
   }
 
@@ -1446,7 +1593,36 @@ export function createXenoAiProviders({
       if (/\s/.test(candidateKey) || candidateKey.length < 10) {
         throw new Error(`Invalid API key format for ${entry.label} (too short or contains spaces).`);
       }
-      const res = await testConnection(providerId, { apiKeyOverride: candidateKey, modelOverride });
+      const model = modelOverride !== null && modelOverride !== undefined
+        ? modelOverride
+        : credentialsStore.getModel(providerId);
+      const cliBin = entry.cliBinary ? await findBinary(entry.cliBinary) : null;
+      let res;
+      let cliInstalling = false;
+      if (cliBin) {
+        res = await testConnection(providerId, { apiKeyOverride: candidateKey, modelOverride: model });
+      } else {
+        // Fast REST key check before auto-installing the paired stateful CLI so bad keys fail immediately (<1s).
+        const pingSchema = {
+          type: "object",
+          additionalProperties: false,
+          required: ["ok", "reply"],
+          properties: { ok: { type: "boolean" }, reply: { type: "string" } },
+        };
+        const started = Date.now();
+        const ping = await invokeRestApiPing({ providerId, apiKey: candidateKey, model, schema: pingSchema });
+        res = {
+          ok: Boolean(ping?.decision?.ok),
+          reply: ping?.decision?.reply || "OK",
+          elapsedMs: Date.now() - started,
+          providerId,
+          model,
+        };
+        if (res.ok && !disableCliAutoDetect && entry.cliBinary) {
+          installCli(providerId, { autoStartLogin: false });
+          cliInstalling = true;
+        }
+      }
       if (!res.ok) {
         throw new Error(`${entry.label} did not confirm the connection check.`);
       }
@@ -1454,6 +1630,9 @@ export function createXenoAiProviders({
         ...res,
         verified: true,
         fingerprint: fingerprintApiKey(candidateKey),
+        cliInstalling,
+        cliBinary: entry.cliBinary || null,
+        cliLabel: entry.cliLabel || null,
       };
     }
 

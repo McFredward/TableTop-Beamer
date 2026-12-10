@@ -516,6 +516,7 @@ export function createXenoAiRouteHandler({
         sendJson(res, 200, {
           ok: true,
           verified: Boolean(verification?.ok),
+          cliInstalling: Boolean(verification?.cliInstalling),
           verification,
           ...(await providers.getAllStatuses()),
         });
@@ -536,6 +537,7 @@ export function createXenoAiRouteHandler({
           sendJson(res, 200, {
             ok: true,
             verified: true,
+            cliInstalling: Boolean(verification?.cliInstalling),
             verification,
             ...(await providers.getAllStatuses()),
           });
