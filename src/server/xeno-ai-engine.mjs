@@ -22,6 +22,7 @@ import {
 } from "../app/lib/domain/xeno-ai.js";
 import { getAttackCard, getEventCard } from "../app/lib/domain/xeno-ai-cards.js";
 import { isXenoAiSupportedBoard } from "../app/lib/domain/xeno-ai-topology.js";
+import { buildXenoSpokenNarration } from "./xeno-ai-voice.mjs";
 import {
   XENO_CARD_SCAN_SCHEMA,
   XENO_CHAT_SCHEMA,
@@ -72,6 +73,8 @@ export function createXenoAiEngine({
   lastScanImagePath = null,
   referenceImagePath = null,
   providers,
+  voiceService = null,
+  getSpeechLanguage = () => "de",
   getBoardConfig,
   getActiveBoardId,
   getLatestCameraJpeg,
@@ -87,6 +90,8 @@ export function createXenoAiEngine({
   let savedSessions = [];
   let lastTurnUndoSnapshot = null;
   let lastOverlayEndedAt = 0;
+  let audioCueSeq = 0;
+  let testAudioCue = null;
   let lastBoardObservation = null;
   let previousBoardObservation = null;
   let triggerPadStatus = {
@@ -115,6 +120,7 @@ export function createXenoAiEngine({
     if (clean.phase === "scanning" || clean.phase === "thinking") {
       clean.phase = clean.passedThisRound ? "passed" : "standby";
     }
+    clean.audioCue = null;
     const idx = savedSessions.findIndex(s => s.matchId === clean.matchId);
     if (idx >= 0) savedSessions[idx] = clean;
     else savedSessions.unshift(clean);
@@ -296,11 +302,171 @@ export function createXenoAiEngine({
       enabled: cfg.enabled,
       busy,
       config: cfg,
+      voiceStatus: voiceService?.getStatus?.(getSpeechLanguage?.() || "de") ?? null,
+      testAudioCue,
       savedSessions: listSavedSessions(boardId),
       match: activeMatch
         ? getPublicXenoState(activeMatch, { triggerPad: triggerPadStatus, canUndoLastTurn })
         : null,
     };
+  }
+
+  function nextCueMeta(kind, extra = {}) {
+    audioCueSeq += 1;
+    return {
+      id: `xcue_${now().toString(36)}_${audioCueSeq}`,
+      seq: audioCueSeq,
+      kind,
+      mode: extra.mode ?? null,
+      intruderType: extra.intruderType ?? null,
+      specialEffectId: extra.specialEffectId ?? null,
+      breakDoor: Boolean(extra.breakDoor),
+      sourceRoomId: extra.sourceRoomId ?? null,
+      targetRoomId: extra.targetRoomId ?? null,
+      voiceClipUrl: extra.voiceClipUrl ?? null,
+      voiceProvider: extra.voiceProvider ?? null,
+      spokenText: extra.spokenText ?? "",
+      language: extra.language ?? (getSpeechLanguage?.() || "de"),
+      fallback: extra.fallback ?? null,
+      isTest: Boolean(extra.isTest),
+      testMode: extra.testMode ?? null,
+      createdAt: now(),
+    };
+  }
+
+  async function buildAudioCueForMatch(m, cfg, { kindOverride = null, allowInstallWait = false } = {}) {
+    if (!m && !kindOverride) return null;
+    const lang = getSpeechLanguage?.() || "de";
+    const voiceWanted = Boolean(cfg?.audio?.voiceEnabled && voiceService);
+    const ap = m?.activePlay ?? null;
+    const dec = ap?.decision ?? null;
+    const card = ap?.card ?? null;
+    const scan = ap?.cardScan ?? null;
+
+    let kind = kindOverride;
+    let mode = ap?.mode ?? null;
+    let intruderType = dec?.move?.intruderType ?? dec?.attack?.intruderType ?? dec?.effect?.intruderType ?? null;
+    let sourceRoomId = dec?.move?.fromRoom ?? dec?.effect?.fromRoom ?? null;
+    let targetRoomId = dec?.move?.toRoom ?? dec?.attack?.room ?? dec?.effect?.targetRoom ?? dec?.effect?.toRoom ?? null;
+    let corridorNumber = card?.moveDirection ?? null;
+    let breakDoor = Boolean(dec?.move?.breakDoor);
+    let specialEffectId = card?.specialEffectId ?? null;
+    let specialEffectName = card?.specialEffectName ?? null;
+    let requiredCount = scan?.slotCount ?? null;
+    let chosenCardName = scan?.chosenCardName ?? null;
+
+    if (!kind) {
+      if (m.phase === "scanning" || m.phase === "thinking") {
+        kind = "scanning";
+      } else if (m.phase === "passed" || ap?.action === "pass") {
+        kind = "pass";
+      } else if (m.phase === "card_scan") {
+        kind = scan?.kind === "event" ? "event_scan" : "attack_scan";
+      } else if (m.phase === "active_play") {
+        if (scan?.status === "chosen" && scan?.kind === "event") {
+          kind = "event_chosen";
+        } else if (mode === "move") {
+          kind = "move";
+        } else if (mode === "attack") {
+          kind = "attack";
+        } else if (mode === "effect") {
+          kind = "effect";
+        }
+      }
+    }
+
+    if (!kind) return null;
+
+    const spokenKinds = new Set(["move", "attack", "attack_scan", "effect", "event_scan", "event_chosen", "pass", "test"]);
+    let voiceClipUrl = null;
+    let voiceProvider = null;
+    let spokenText = "";
+    let fallback = null;
+
+    if (voiceWanted && spokenKinds.has(kind)) {
+      spokenText = buildXenoSpokenNarration({
+        kind,
+        intruderType,
+        sourceRoomId,
+        targetRoomId,
+        corridorNumber,
+        breakDoor,
+        specialEffectId,
+        specialEffectName,
+        requiredCount,
+        attackDrawCount: card?.attackDrawCount ?? null,
+        chosenCardName,
+        fallbackSummary: ap?.publicDirective ?? "",
+      }, { language: lang });
+      if (spokenText) {
+        try {
+          const synth = await voiceService.synthesize(spokenText, { language: lang, allowInstallWait });
+          if (synth) {
+            voiceClipUrl = synth.clipUrl ?? null;
+            voiceProvider = synth.provider ?? null;
+            fallback = synth.fallback ?? null;
+          }
+        } catch (err) {
+          console.warn("[xeno-ai-engine] Voice synthesis error:", err.message);
+        }
+      }
+    }
+
+    return nextCueMeta(kind, {
+      mode,
+      intruderType,
+      specialEffectId,
+      breakDoor,
+      sourceRoomId,
+      targetRoomId,
+      voiceClipUrl,
+      voiceProvider,
+      spokenText,
+      language: lang,
+      fallback,
+    });
+  }
+
+  async function triggerAudioTest({ boardId = getActiveBoardId?.(), testMode = "voice", kind = "test" } = {}) {
+    const lang = getSpeechLanguage?.() || "de";
+    const wantVoice = testMode === "voice" || testMode === "both";
+    let voiceClipUrl = null;
+    let voiceProvider = null;
+    let spokenText = "";
+    let fallback = null;
+
+    if (wantVoice && voiceService) {
+      spokenText = buildXenoSpokenNarration({ kind: "test" }, { language: lang });
+      const synth = await voiceService.synthesize(spokenText, { language: lang, allowInstallWait: true });
+      if (synth) {
+        voiceClipUrl = synth.clipUrl ?? null;
+        voiceProvider = synth.provider ?? null;
+        fallback = synth.fallback ?? null;
+      }
+    }
+
+    testAudioCue = nextCueMeta(testMode === "sfx" ? (kind || "attack") : "test", {
+      mode: testMode === "sfx" ? (kind || "attack") : "attack",
+      intruderType: "Queen",
+      targetRoomId: "016",
+      voiceClipUrl,
+      voiceProvider,
+      spokenText,
+      language: lang,
+      fallback,
+      isTest: true,
+      testMode,
+    });
+    broadcast("xeno-ai-audio-test");
+    return {
+      ok: true,
+      cue: testAudioCue,
+      voiceStatus: voiceService?.getStatus?.(lang) ?? null,
+    };
+  }
+
+  function getVoiceStatus() {
+    return voiceService?.getStatus?.(getSpeechLanguage?.() || "de") ?? null;
   }
 
   function getDebugSnapshot(boardId = getActiveBoardId?.()) {
@@ -456,7 +622,7 @@ export function createXenoAiEngine({
     const turnStartedAt = now();
 
     try {
-      match = { ...match, phase: "scanning", lastError: null, updatedAt: now() };
+      match = { ...match, phase: "scanning", lastError: null, audioCue: nextCueMeta("scanning"), updatedAt: now() };
       broadcast("xeno-ai-scanning");
 
       const currentObs = buildBoardObservationFromDetections(boardObservation);
@@ -576,6 +742,8 @@ export function createXenoAiEngine({
         decision,
         { now: now(), boardSummary: currentObs ? `Time:${currentObs.timeTrackValue ?? "?"}` : "" },
       );
+      const turnAudioCue = await buildAudioCueForMatch(match, cfg);
+      if (turnAudioCue) match = { ...match, audioCue: turnAudioCue };
       await persist();
       broadcast("xeno-ai-turn-ready");
       return { ok: true, snapshot: getPublicSnapshot(boardId) };
@@ -593,6 +761,7 @@ export function createXenoAiEngine({
         ...match,
         phase: "error",
         lastError: err.message || String(err),
+        audioCue: nextCueMeta("stop_scan"),
         updatedAt: now(),
       };
       await persist();
@@ -624,6 +793,7 @@ export function createXenoAiEngine({
       const scan = match.activePlay.cardScan;
       match = {
         ...match,
+        audioCue: nextCueMeta("scanning"),
         activePlay: { ...match.activePlay, cardScan: { ...scan, status: "scanning" } },
         updatedAt: now(),
       };
@@ -681,6 +851,8 @@ export function createXenoAiEngine({
         reasoningPublic: out.reasoningPublic || "",
       }, { now: now() });
       if (response.sessionId) match = { ...match, providerSessionId: response.sessionId };
+      const scanChoiceCue = await buildAudioCueForMatch(match, boardConfigFor(boardId));
+      if (scanChoiceCue) match = { ...match, audioCue: scanChoiceCue };
       await persist();
       broadcast("xeno-ai-card-scan-chosen");
       return { ok: true, snapshot: getPublicSnapshot(boardId) };
@@ -698,6 +870,7 @@ export function createXenoAiEngine({
       match = {
         ...match,
         lastError: err.message || String(err),
+        audioCue: nextCueMeta("stop_scan"),
         activePlay: {
           ...match.activePlay,
           cardScan: { ...match.activePlay.cardScan, status: "awaiting_cards" },
@@ -726,6 +899,8 @@ export function createXenoAiEngine({
       chosenCardId: cardId,
       reasoningPublic: "Selected manually via Dashboard.",
     }, { now: now() });
+    const manualScanCue = await buildAudioCueForMatch(match, boardConfigFor(boardId));
+    if (manualScanCue) match = { ...match, audioCue: manualScanCue };
     await persist();
     broadcast("xeno-ai-card-scan-chosen");
     return getPublicSnapshot(boardId);
@@ -738,7 +913,7 @@ export function createXenoAiEngine({
       previousBoardObservation = lastBoardObservation;
       lastBoardObservation = postObs;
     }
-    match = completeActivePlay(match, { now: now() });
+    match = { ...completeActivePlay(match, { now: now() }), audioCue: nextCueMeta("executed") };
     lastOverlayEndedAt = now();
     await persist();
     broadcast("xeno-ai-executed");
@@ -1057,6 +1232,8 @@ export function createXenoAiEngine({
     handleTriggerPadObservation,
     setTransientHudLayout,
     clearTransientHudLayout,
+    triggerAudioTest,
+    getVoiceStatus,
     onBoardChanged() {
       broadcast("xeno-ai-board-change");
     },

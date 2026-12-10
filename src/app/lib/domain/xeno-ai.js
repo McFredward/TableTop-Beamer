@@ -399,6 +399,14 @@ export function normalizeXenoAiConfig(raw, boardId = null) {
     : "camera-scan";
   const difficulty = DIFFICULTY_MODES.includes(src.difficulty) ? src.difficulty : "ruthless";
   const highlights = src.boardHighlights && typeof src.boardHighlights === "object" ? src.boardHighlights : {};
+  const rawAudio = src.audio && typeof src.audio === "object" ? src.audio : {};
+  const soundEffects = rawAudio.soundEffects !== undefined
+    ? rawAudio.soundEffects !== false
+    : highlights.soundEffects !== false;
+  const voiceEnabled = rawAudio.voiceEnabled !== undefined
+    ? rawAudio.voiceEnabled === true
+    : true;
+  const audioVolume = clamp(Number(rawAudio.volume), 0.1, 1.0, 0.9);
   return {
     supported: true,
     enabled: src.enabled === true,
@@ -409,7 +417,12 @@ export function normalizeXenoAiConfig(raw, boardId = null) {
     hudLayout: normalizeXenoAiHudLayout(src.hudLayout),
     boardHighlights: {
       enabled: highlights.enabled !== false,
-      soundEffects: highlights.soundEffects !== false,
+      soundEffects,
+    },
+    audio: {
+      soundEffects,
+      voiceEnabled,
+      volume: audioVolume,
     },
     triggerZone: {
       cameraEnabled: src.triggerZone?.cameraEnabled !== false,
@@ -983,6 +996,7 @@ export function getPublicXenoState(state, { triggerPad = null, providerStatus = 
     chatMessages: Array.isArray(state.chatMessages) ? state.chatMessages.slice(-24) : [],
     hasUnreadQuestion: Boolean(state.hasUnreadQuestion),
     canUndoLastTurn: Boolean(canUndoLastTurn),
+    audioCue: state.audioCue ?? null,
     ...(triggerPad && { triggerPad }),
     ...(providerStatus && { providerStatus }),
     updatedAt: state.updatedAt,

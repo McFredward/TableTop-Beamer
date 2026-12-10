@@ -10,6 +10,8 @@ export function createXenoAiRouteHandler({
   engine,
   providers,
   credentialsStore,
+  voiceService = null,
+  getSpeechLanguage = () => "de",
   getActiveBoardId,
   getCalibrationSurface = null,
   updateBoardXenoConfig,
@@ -161,21 +163,91 @@ export function createXenoAiRouteHandler({
           sendJson(res, 200, snap);
           return true;
         }
+        const nextAudio = body?.audio && typeof body.audio === "object"
+          ? { ...(current.audio ?? {}), ...body.audio }
+          : current.audio;
+        const nextHighlights = {
+          ...(current.boardHighlights ?? {}),
+          ...(body?.boardHighlights && typeof body.boardHighlights === "object" ? body.boardHighlights : {}),
+          ...(body?.audio?.soundEffects !== undefined ? { soundEffects: Boolean(body.audio.soundEffects) } : {}),
+        };
         const nextPatch = {
           ...current,
           ...(body?.eventPhaseMode !== undefined && { eventPhaseMode: body.eventPhaseMode }),
           ...(body?.cardChoiceMode !== undefined && { cardChoiceMode: body.cardChoiceMode }),
           ...(body?.difficulty !== undefined && { difficulty: body.difficulty }),
           ...(body?.language !== undefined && { language: body.language }),
-          ...(body?.boardHighlights && { boardHighlights: { ...current.boardHighlights, ...body.boardHighlights } }),
+          boardHighlights: nextHighlights,
+          ...(nextAudio && { audio: nextAudio }),
           ...(body?.triggerZone && { triggerZone: { ...current.triggerZone, ...body.triggerZone } }),
           ...(body?.hudLayout && { hudLayout: normalizeXenoAiHudLayout({ ...current.hudLayout, ...body.hudLayout }) }),
         };
         const normalized = normalizeXenoAiConfig(nextPatch, boardId);
         engine.clearTransientHudLayout?.(boardId);
         await updateBoardXenoConfig(boardId, normalized);
+        // Warm up local neural Piper voice in background if voice was toggled on & no cloud TTS key exists
+        if (body?.audio?.voiceEnabled === true && voiceService) {
+          const lang = getSpeechLanguage?.() || "de";
+          const st = voiceService.getStatus?.(lang);
+          if (st && !st.hasCloudTts && !st.ready && st.piperSupported && !st.installing) {
+            void voiceService.ensurePiperInstalled?.(lang).catch(() => {});
+          }
+        }
         engine.onBoardChanged();
         sendJson(res, 200, engine.getPublicSnapshot(boardId));
+        return true;
+      }
+
+      // GET /api/xeno-ai/voice/:clipId (serves cached on-the-fly WAV/MP3 clips to /output/ and Dashboard)
+      const voiceClipMatch = req.method === "GET" && routePath.match(/^\/api\/xeno-ai\/voice\/(xv_[a-f0-9]{16})$/);
+      if (voiceClipMatch) {
+        const clip = voiceService?.getClip?.(voiceClipMatch[1]) ?? null;
+        if (!clip || !clip.buffer) {
+          sendJson(res, 404, { error: "Voice clip not found or expired." });
+          return true;
+        }
+        res.writeHead(200, {
+          "Content-Type": clip.contentType || "audio/wav",
+          "Content-Length": String(clip.buffer.length),
+          "Cache-Control": "private, max-age=300",
+        });
+        res.end(clip.buffer);
+        return true;
+      }
+
+      // GET /api/xeno-ai/audio/status
+      if (routePath === "/api/xeno-ai/audio/status" && req.method === "GET") {
+        const lang = searchParams.get("language") || getSpeechLanguage?.() || "de";
+        sendJson(res, 200, {
+          ok: true,
+          voiceStatus: voiceService?.getStatus?.(lang) ?? null,
+        });
+        return true;
+      }
+
+      // POST /api/xeno-ai/audio/install-voice
+      if (routePath === "/api/xeno-ai/audio/install-voice" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
+        const lang = body?.language || getSpeechLanguage?.() || "de";
+        if (!voiceService?.ensurePiperInstalled) {
+          sendJson(res, 501, { error: "Voice service is unavailable." });
+          return true;
+        }
+        const voiceStatus = await voiceService.ensurePiperInstalled(lang);
+        sendJson(res, 200, { ok: true, voiceStatus });
+        return true;
+      }
+
+      // POST /api/xeno-ai/audio/test
+      if (routePath === "/api/xeno-ai/audio/test" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 4096 }).catch(() => ({}));
+        const boardId = body?.boardId || getActiveBoardId();
+        const testMode = body?.mode === "sfx" ? "sfx" : body?.mode === "both" ? "both" : "voice";
+        const kind = typeof body?.kind === "string" ? body.kind : "attack";
+        const result = await engine.triggerAudioTest?.({ boardId, testMode, kind });
+        sendJson(res, 200, result ?? { ok: false, error: "Audio test unavailable." });
         return true;
       }
 

@@ -22,6 +22,7 @@ import {
 import { readBitmap } from "../calibration/calibration-images.js";
 import { isClassicNemesisBoard } from "../vision/game-observer.js";
 import { readBoardObjects, readCameraBitmap, registerCameraBoard } from "../vision/camera-board-readings.js";
+import { playProcessedXenoVoice } from "../output-receiver/output-xeno-audio.js";
 
 async function apiJson(url, body = undefined) {
   const res = await fetch(url, {
@@ -106,8 +107,15 @@ if (!isFinalOutput) {
   const sessionListEl = document.getElementById("xeno-ai-session-list");
   const sessionCancelBtn = document.getElementById("xeno-ai-session-cancel");
   const sessionNewBtn = document.getElementById("xeno-ai-session-new");
+  const xenoSfxSwitch = document.getElementById("xeno-sfx-switch");
+  const xenoSfxIndicator = document.getElementById("xeno-sfx-indicator");
+  const xenoVoiceSwitch = document.getElementById("xeno-voice-switch");
+  const xenoVoiceIndicator = document.getElementById("xeno-voice-indicator");
 
   let latestSnapshot = null;
+  let localAuditionCtx = null;
+  let activeAuditionHandle = null;
+  let testingAudioBusy = false;
   let providerData = null;
   let cardCatalog = null;
   let cardCatalogBoardId = null;
@@ -315,7 +323,94 @@ if (!isFinalOutput) {
 
   // ── 1. Dashboard Rendering ──
 
+  function syncAudioPanelSwitches() {
+    const supported = Boolean(latestSnapshot?.supported);
+    const audioCfg = latestSnapshot?.config?.audio ?? {};
+    const sfxOn = audioCfg.soundEffects !== undefined
+      ? audioCfg.soundEffects !== false
+      : latestSnapshot?.config?.boardHighlights?.soundEffects !== false;
+    const voiceOn = audioCfg.voiceEnabled !== undefined
+      ? audioCfg.voiceEnabled === true
+      : true;
+
+    if (xenoSfxSwitch) {
+      xenoSfxSwitch.hidden = !supported;
+      xenoSfxSwitch.disabled = busyAction;
+      xenoSfxSwitch.setAttribute("aria-checked", String(sfxOn));
+      xenoSfxSwitch.classList.toggle("rd-btn-primary", sfxOn);
+      xenoSfxSwitch.classList.toggle("rd-btn-ghost", !sfxOn);
+      if (xenoSfxIndicator) xenoSfxIndicator.textContent = sfxOn ? "On" : "Off";
+    }
+    if (xenoVoiceSwitch) {
+      xenoVoiceSwitch.hidden = !supported;
+      xenoVoiceSwitch.disabled = busyAction;
+      xenoVoiceSwitch.setAttribute("aria-checked", String(voiceOn));
+      xenoVoiceSwitch.classList.toggle("rd-btn-primary", voiceOn);
+      xenoVoiceSwitch.classList.toggle("rd-btn-ghost", !voiceOn);
+      if (xenoVoiceIndicator) xenoVoiceIndicator.textContent = voiceOn ? "On" : "Off";
+    }
+  }
+
+  async function patchXenoAudio(audioPatch) {
+    const boardId = getSelectedBoardId();
+    if (!boardId) return;
+    const snap = await apiJson("/api/xeno-ai/config", {
+      boardId,
+      audio: audioPatch,
+    });
+    xenoHud.applySnapshot(snap);
+  }
+
+  async function auditionVoiceClipLocally(cue) {
+    if (!cue) return;
+    if (activeAuditionHandle) {
+      try { activeAuditionHandle.stop(); } catch {}
+      activeAuditionHandle = null;
+    }
+    if (cue.voiceClipUrl) {
+      const AudioCtx = globalThis.AudioContext ?? globalThis.webkitAudioContext;
+      if (!AudioCtx) return;
+      localAuditionCtx ??= new AudioCtx();
+      if (localAuditionCtx.state !== "running") await localAuditionCtx.resume();
+      const res = await fetch(cue.voiceClipUrl, { cache: "no-store" });
+      if (!res.ok) return;
+      const buf = await localAuditionCtx.decodeAudioData(await res.arrayBuffer());
+      activeAuditionHandle = playProcessedXenoVoice(localAuditionCtx, buf, localAuditionCtx.destination, {
+        provider: cue.voiceProvider,
+        volume: 0.92,
+      });
+      return;
+    }
+    if (cue.fallback === "browser-speech" && cue.spokenText && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(cue.spokenText);
+      utter.lang = cue.language === "en" ? "en-US" : "de-DE";
+      utter.pitch = 0.62;
+      utter.rate = 0.86;
+      window.speechSynthesis.speak(utter);
+    }
+  }
+
+  xenoSfxSwitch?.addEventListener("click", () => {
+    void runAction(async () => {
+      const audioCfg = latestSnapshot?.config?.audio ?? {};
+      const cur = audioCfg.soundEffects !== undefined
+        ? audioCfg.soundEffects !== false
+        : latestSnapshot?.config?.boardHighlights?.soundEffects !== false;
+      await patchXenoAudio({ soundEffects: !cur });
+    });
+  });
+
+  xenoVoiceSwitch?.addEventListener("click", () => {
+    void runAction(async () => {
+      const audioCfg = latestSnapshot?.config?.audio ?? {};
+      const cur = audioCfg.voiceEnabled !== undefined ? audioCfg.voiceEnabled === true : true;
+      await patchXenoAudio({ voiceEnabled: !cur });
+    });
+  });
+
   function renderDashboard() {
+    syncAudioPanelSwitches();
     if (!dashSection || !toggleBtn) return;
     const snap = latestSnapshot;
     const supported = Boolean(snap?.supported);
@@ -1552,7 +1647,7 @@ if (!isFinalOutput) {
     if (latestSnapshot?.supported && cfg) {
       const patchConfig = async patch => {
         const snap = await apiJson("/api/xeno-ai/config", {
-          boardId: latestSnapshot.match?.boardId,
+          boardId: getSelectedBoardId(),
           ...patch,
         });
         xenoHud.applySnapshot(snap);
@@ -1666,8 +1761,6 @@ if (!isFinalOutput) {
 
       makeCheck("Highlight alien moves, attacks & effects on board", cfg.boardHighlights.enabled,
         enabled => patchConfig({ boardHighlights: { enabled } }));
-      makeCheck("Play alien audio cues on Xeno turn", cfg.boardHighlights.soundEffects,
-        soundEffects => patchConfig({ boardHighlights: { soundEffects } }));
       makeCheck("Camera Trigger Pad auto-detection", cfg.triggerZone.cameraEnabled,
         cameraEnabled => patchConfig({ triggerZone: { cameraEnabled } }));
 
@@ -1680,6 +1773,113 @@ if (!isFinalOutput) {
         if (dashStatus) dashStatus.textContent = "Trigger Pad baseline reset (ensure pad is empty).";
       });
       rulesBox.append(rebaseBtn);
+
+      // ── Xeno Audio & Deep Voice Card (synced with Dashboard/Settings → Audio) ──
+      const audioBox = document.createElement("div");
+      audioBox.className = "xeno-audio-card";
+      const audioHeading = document.createElement("h4");
+      audioHeading.textContent = "Xeno Audio & Deep Voice";
+      audioBox.append(audioHeading);
+
+      const audioCfg = cfg.audio ?? { soundEffects: cfg.boardHighlights.soundEffects, voiceEnabled: true };
+      const makeAudioCheck = (title, desc, checked, onChange) => {
+        const lbl = document.createElement("label");
+        lbl.className = "inline-checkbox xeno-audio-check";
+        const inp = document.createElement("input");
+        inp.type = "checkbox";
+        inp.checked = checked;
+        inp.addEventListener("change", () => void onChange(inp.checked));
+        const textWrap = document.createElement("span");
+        textWrap.className = "xeno-audio-check-text";
+        const strong = document.createElement("strong");
+        strong.textContent = title;
+        const small = document.createElement("small");
+        small.textContent = desc;
+        textWrap.append(strong, small);
+        lbl.append(inp, textWrap);
+        audioBox.append(lbl);
+      };
+
+      makeAudioCheck(
+        "Xeno sound effects",
+        "Bio-scanner sweep while thinking, alien shrieks, footsteps, door breach & card cues (also in Audio menu).",
+        audioCfg.soundEffects !== false,
+        soundEffects => patchConfig({ audio: { soundEffects } }),
+      );
+      makeAudioCheck(
+        "Xeno voice narration",
+        "Reads each Xeno action aloud on-the-fly in a dark, deep sci-fi voice using Audio → Voice language (also in Audio menu).",
+        audioCfg.voiceEnabled === true,
+        voiceEnabled => patchConfig({ audio: { voiceEnabled } }),
+      );
+
+      const voiceStatus = latestSnapshot?.voiceStatus ?? null;
+      const statusEl = document.createElement("div");
+      statusEl.className = "xeno-voice-status-line";
+      if (voiceStatus?.installing) {
+        statusEl.textContent = `${voiceStatus.stage || "Installing local neural voice…"} (${voiceStatus.progress || 0}%)`;
+      } else if (voiceStatus?.hasCloudTts) {
+        statusEl.textContent = `Voice engine: ${voiceStatus.cloudProvider === "openai-tts" ? "OpenAI Neural (Onyx)" : "Google Gemini Neural (Charon)"} · Ready`;
+      } else if (voiceStatus?.ready) {
+        statusEl.textContent = `Voice engine: Local offline neural voice (${voiceStatus.voiceModelId}) · Ready`;
+      } else if (voiceStatus?.piperSupported) {
+        statusEl.textContent = `Voice engine: Local offline neural voice (${voiceStatus.voiceModelId}) · downloads automatically (~60 MB) on first voice test or turn.`;
+      } else {
+        statusEl.textContent = "Voice engine: System / browser fallback voice.";
+      }
+      audioBox.append(statusEl);
+
+      const testRow = document.createElement("div");
+      testRow.className = "xeno-audio-test-row";
+
+      const testVoiceBtn = document.createElement("button");
+      testVoiceBtn.type = "button";
+      testVoiceBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
+      testVoiceBtn.textContent = testingAudioBusy ? "Generating Voice…" : "Test Deep Voice";
+      testVoiceBtn.disabled = testingAudioBusy;
+      testVoiceBtn.addEventListener("click", async () => {
+        if (testingAudioBusy) return;
+        testingAudioBusy = true;
+        testVoiceBtn.disabled = true;
+        testVoiceBtn.textContent = "Preparing Neural Voice…";
+        try {
+          const res = await apiJson("/api/xeno-ai/audio/test", {
+            boardId: getSelectedBoardId(),
+            mode: "voice",
+          });
+          if (res?.voiceStatus && latestSnapshot) {
+            latestSnapshot.voiceStatus = res.voiceStatus;
+          }
+          if (res?.cue) {
+            await auditionVoiceClipLocally(res.cue);
+          }
+        } catch (err) {
+          statusEl.textContent = `Voice test failed: ${err.message}`;
+        } finally {
+          testingAudioBusy = false;
+          renderSettingsPanel();
+        }
+      });
+
+      const testSfxBtn = document.createElement("button");
+      testSfxBtn.type = "button";
+      testSfxBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
+      testSfxBtn.textContent = "Test Alien SFX (Output)";
+      testSfxBtn.addEventListener("click", async () => {
+        testSfxBtn.disabled = true;
+        try {
+          await apiJson("/api/xeno-ai/audio/test", {
+            boardId: getSelectedBoardId(),
+            mode: "sfx",
+            kind: "attack",
+          });
+        } catch {}
+        setTimeout(() => { testSfxBtn.disabled = false; }, 600);
+      });
+
+      testRow.append(testVoiceBtn, testSfxBtn);
+      audioBox.append(testRow);
+      rulesBox.append(audioBox);
     } else {
       const note = document.createElement("p");
       note.className = "settings-hint";

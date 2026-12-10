@@ -2,6 +2,7 @@
 // Live sync owns animation lifetimes, including the stop for one-shot effects.
 import { bootOutputLiveSync } from "./output-live-sync.js";
 import { createOutputShipAmbience } from "./output-ship-ambience.js";
+import { createOutputXenoAudio } from "./output-xeno-audio.js";
 import { effectSoundPaths } from "../../lib/domain/effect-sequence.js";
 import { resolveSpeechAsset, speechAssetForLanguage } from "../../lib/domain/speech-language.js";
 
@@ -38,10 +39,21 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   const shipAmbience = createOutputShipAmbience({
     getOutput: getAudioOutput, readSound, wakeOutput, getReadyAt: () => readyAt, logger,
   });
+  const xenoAudio = createOutputXenoAudio({
+    getOutput: getAudioOutput,
+    readSound,
+    wakeOutput,
+    getReadyAt: () => readyAt,
+    onAudibleChange: () => syncShipAmbience(),
+    logger,
+  });
 
   function syncShipAmbience() {
     const mix = disconnectedAt === undefined ? ambienceMix : null;
-    const foreground = mix !== null && [...active.values(), ...releasing.values()].some(playback => playback.audible);
+    const foreground = mix !== null && (
+      xenoAudio.isAudible() ||
+      [...active.values(), ...releasing.values()].some(playback => playback.audible)
+    );
     shipAmbience.update(mix, foreground);
   }
 
@@ -196,6 +208,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
   function resetOutput() {
     clear();
     shipAmbience.stop();
+    xenoAudio.stop();
     buffers.clear();
     if (keepAlive) {
       keepAlive.stop();
@@ -423,8 +436,15 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     ambienceMix = gains;
     syncShipAmbience();
   });
+  const offXenoAi = sub.onXenoAiChange?.(snap => {
+    xenoAudio.updateSnapshot(snap);
+  });
+  if (sub.getXenoAi?.()) {
+    xenoAudio.updateSnapshot(sub.getXenoAi());
+  }
   const offDisconnect = sub.onDisconnect?.(() => {
     disconnectedAt ??= Date.now();
+    xenoAudio.stop();
     syncShipAmbience();
     buffers.clear();
   });
@@ -461,6 +481,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       offSpeechLanguage?.();
       offSoundAssets?.();
       offAmbience?.();
+      offXenoAi?.();
       offDisconnect?.();
       offConnect?.();
       wanted.clear();

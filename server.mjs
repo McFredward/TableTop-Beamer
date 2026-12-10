@@ -24,6 +24,7 @@ import { normalizeProjectionObject } from "./src/app/lib/domain/projection-objec
 import { normalizeXenoAiConfig } from "./src/app/lib/domain/xeno-ai.js";
 import { createXenoCredentialsStore } from "./src/server/xeno-ai-credentials.mjs";
 import { createXenoAiProviders } from "./src/server/xeno-ai-providers.mjs";
+import { createXenoVoiceService } from "./src/server/xeno-ai-voice.mjs";
 import { createXenoAiEngine } from "./src/server/xeno-ai-engine.mjs";
 import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
 import appInfo from "./package.json" with { type: "json" };
@@ -132,12 +133,19 @@ const xenoAiCredentials = createXenoCredentialsStore({
 const xenoAiProviders = createXenoAiProviders({
   credentialsStore: xenoAiCredentials,
 });
+const xenoAiVoice = createXenoVoiceService({
+  runtimeDir: process.env.TT_BEAMER_XENO_VOICE_DIR ?? path.join(ROOT_DIR, "config", "xeno-voice-runtime"),
+  credentialsStore: xenoAiCredentials,
+  autoDownloadPiper: process.env.TT_BEAMER_DISABLE_PIPER_AUTODOWNLOAD !== "1",
+});
 const xenoAiEngine = createXenoAiEngine({
   stateFilePath: process.env.TT_BEAMER_XENO_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-xeno-ai.json"),
   thoughtLogPath: process.env.TT_BEAMER_XENO_THOUGHT_LOG_PATH ?? path.join(ROOT_DIR, "logs", "xeno-ai-thoughts.jsonl"),
   lastScanImagePath: process.env.TT_BEAMER_XENO_LAST_SCAN_PATH ?? path.join(ROOT_DIR, "logs", "xeno-ai-last-scan.jpg"),
   referenceImagePath: path.join(ROOT_DIR, "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg"),
   providers: xenoAiProviders,
+  voiceService: xenoAiVoice,
+  getSpeechLanguage: () => speechLanguage,
   getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
   getBoardConfig: (boardId) => readConfiguredBoard(boardId)?.xenoAi ?? null,
   getLatestCameraJpeg: () => cameraInput()?.latestFrame?.() ?? null,
@@ -154,6 +162,8 @@ const handleXenoAiRoute = createXenoAiRouteHandler({
   engine: xenoAiEngine,
   providers: xenoAiProviders,
   credentialsStore: xenoAiCredentials,
+  voiceService: xenoAiVoice,
+  getSpeechLanguage: () => speechLanguage,
   getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
   getCalibrationSurface: (boardId) => projectionObjects.surfaceFor(boardId) ?? null,
   updateBoardXenoConfig: async (boardId, normalized) => {
@@ -184,6 +194,7 @@ function saveSpeechLanguage(language) {
     }
     speechLanguage = language;
     broadcastLiveSession("speech-language-update");
+    xenoAiEngine.onBoardChanged();
   });
   speechLanguageWrite = save.catch(() => {});
   return save;

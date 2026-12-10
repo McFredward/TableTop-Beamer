@@ -82,11 +82,13 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     alignGridSnapshot: new Set(),
     calibrationPattern: new Set(),
     projectionObjects: new Set(),
+    xenoAiChange: new Set(),
   };
   let alignMode = false;
   let profileId = null;
   let selectedBoardId = null;
   const projectionObjectsByBoard = new Map();
+  let xenoAiSnapshot = null;
   let speechLanguage = "de";
   let shipAmbience = null;
   let alienAmbienceReading = null;
@@ -503,12 +505,16 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
         emit("projectionObjects", objects);
       }
       if (envelope.xenoAi !== undefined) {
+        xenoAiSnapshot = envelope.xenoAi;
         window.TT_BEAMER_XENO_AI?.applySnapshot(envelope.xenoAi);
+        emit("xenoAiChange", envelope.xenoAi);
       }
       if (envelope.type === "projection-objects") return;
     }
     if (envelope.type === "xeno-ai") {
+      xenoAiSnapshot = envelope.xenoAi;
       window.TT_BEAMER_XENO_AI?.applySnapshot(envelope.xenoAi);
+      emit("xenoAiChange", envelope.xenoAi);
       return;
     }
     if (envelope.type === "live-hello") {
@@ -807,6 +813,8 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     onAlignGridSnapshot: on("alignGridSnapshot"),
     onCalibrationPattern: on("calibrationPattern"),
     onProjectionObjects: on("projectionObjects"),
+    onXenoAiChange: on("xenoAiChange"),
+    getXenoAi: () => xenoAiSnapshot,
     getProjectionObjects: boardId => projectionObjectsByBoard.get(boardId),
     sendProjectionObjectAlignment(message) {
       if (ws?.readyState !== WebSocket.OPEN) return false;

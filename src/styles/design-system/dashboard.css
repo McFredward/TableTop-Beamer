@@ -1061,6 +1061,69 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   font-size: 12px !important;
 }
 
+.xeno-audio-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: color-mix(in srgb, var(--c-bg) 55%, var(--c-surface));
+  display: grid;
+  gap: 10px;
+}
+
+.xeno-audio-card h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--c-text);
+}
+
+.xeno-audio-check {
+  align-items: flex-start !important;
+  gap: 10px !important;
+}
+
+.xeno-audio-check input[type="checkbox"] {
+  margin-top: 2px;
+}
+
+.xeno-audio-check-text {
+  display: grid;
+  gap: 2px;
+}
+
+.xeno-audio-check-text strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--c-text);
+}
+
+.xeno-audio-check-text small {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--c-text-2);
+}
+
+.xeno-voice-status-line {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--c-text-2);
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--c-bg) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-border) 75%, transparent);
+}
+
+.xeno-audio-test-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xeno-audio-test-row .xeno-inline-btn {
+  margin-top: 0;
+}
+
 .xeno-settings-group {
   display: grid;
   gap: 10px;
