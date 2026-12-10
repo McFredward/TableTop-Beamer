@@ -838,19 +838,22 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   font-size: 11.5px;
 }
 
-.xeno-thoughts-toggle-btn {
+#xeno-ai-thoughts-toggle.xeno-thoughts-toggle-btn {
   width: 100%;
+  min-height: 0;
+  height: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 11px;
-  font-size: 12px;
+  padding: 6px 10px;
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1.2;
   border-radius: 8px;
 }
 
-.xeno-thoughts-toggle-btn[aria-pressed="true"] {
+#xeno-ai-thoughts-toggle.xeno-thoughts-toggle-btn[aria-pressed="true"] {
   border-color: color-mix(in srgb, var(--c-accent, #10b981) 60%, var(--c-border));
   background: color-mix(in srgb, var(--c-accent, #10b981) 14%, var(--c-surface));
   color: var(--c-accent, #10b981);

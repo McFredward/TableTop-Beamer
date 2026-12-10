@@ -3480,6 +3480,35 @@ if (!isFinalOutput) {
     return parts.join(" · ");
   }
 
+  function formatTacticalMemory(memory) {
+    if (!memory) return "";
+    if (typeof memory === "string") return memory.trim();
+    if (typeof memory !== "object") return String(memory);
+    const lines = [];
+    const notes = typeof memory.strategyNotes === "string" ? memory.strategyNotes.trim() : "";
+    if (notes) lines.push(`Strategy: ${notes}`);
+    if (Array.isArray(memory.suspectedPlayerPlans) && memory.suspectedPlayerPlans.length) {
+      const items = memory.suspectedPlayerPlans.map(s => String(s || "").trim()).filter(Boolean);
+      if (items.length) lines.push(`Player plans: ${items.join("; ")}`);
+    }
+    if (Array.isArray(memory.intruderTracking) && memory.intruderTracking.length) {
+      const items = memory.intruderTracking.map(s => String(s || "").trim()).filter(Boolean);
+      if (items.length) lines.push(`Intruders: ${items.join("; ")}`);
+    }
+    if (Array.isArray(memory.revealedRooms) && memory.revealedRooms.length) {
+      const rooms = memory.revealedRooms
+        .map(r => (r && typeof r === "object" ? `${r.room || "?"} ${r.tileName || ""}`.trim() : String(r || "").trim()))
+        .filter(Boolean);
+      if (rooms.length) lines.push(`Rooms: ${rooms.join(", ")}`);
+    } else if (memory.revealedRooms && typeof memory.revealedRooms === "object") {
+      const rooms = Object.entries(memory.revealedRooms)
+        .filter(([k, v]) => k && v)
+        .map(([k, v]) => `${k} ${v}`);
+      if (rooms.length) lines.push(`Rooms: ${rooms.join(", ")}`);
+    }
+    return lines.join("\n");
+  }
+
   async function refreshThoughtsViewer({ force = false } = {}) {
     if (!dashThoughtsList || !latestSnapshot?.allowThoughtViewer) return;
     if (!thoughtsPanelOpen && !force) return;
@@ -3491,7 +3520,7 @@ if (!isFinalOutput) {
       if (matchId) qs.set("matchId", matchId);
       const data = await apiJson(`/api/xeno-ai/thoughts?${qs.toString()}`).catch(() => null);
       const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
-      const visibleEntries = rawEntries.filter(e => Boolean(e?.thoughtProcess || e?.tacticalMemory || e?.error));
+      const visibleEntries = rawEntries.filter(e => Boolean(e?.thoughtProcess || formatTacticalMemory(e?.tacticalMemory) || e?.error));
 
       if (dashThoughtsCount) {
         dashThoughtsCount.textContent = String(visibleEntries.length);
@@ -3537,10 +3566,11 @@ if (!isFinalOutput) {
         body.textContent = entry.thoughtProcess || entry.error || "(No reasoning text)";
         card.append(body);
 
-        if (entry.tacticalMemory) {
+        const formattedMem = formatTacticalMemory(entry.tacticalMemory);
+        if (formattedMem) {
           const mem = document.createElement("div");
           mem.className = "xeno-thought-card-memory";
-          mem.textContent = `Memory: ${entry.tacticalMemory}`;
+          mem.textContent = formattedMem;
           card.append(mem);
         }
         dashThoughtsList.append(card);
