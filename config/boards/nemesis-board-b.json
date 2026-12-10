@@ -9463,6 +9463,17 @@
         "clearStableMs": 1000,
         "sensitivity": 0.45
       }
+    },
+    "cameraTracks": {
+      "timeTrack": {
+        "label": "Time & Self-Destruct Track",
+        "bounds": {
+          "minX": 0.02,
+          "maxX": 0.99,
+          "minY": 0.89,
+          "maxY": 1
+        }
+      }
     }
   }
 }

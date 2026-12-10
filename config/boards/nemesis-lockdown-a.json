@@ -10635,14 +10635,16 @@
                 "modelId": "nemesis",
                 "className": "alert-marker",
                 "minConfidence": 0.55,
-                "minCount": 1
+                "minCount": 1,
+                "region": "track"
               },
               {
                 "kind": "count",
                 "modelId": "nemesis",
                 "className": "autodestruction-red",
                 "minConfidence": 0.58,
-                "minCount": 1
+                "minCount": 1,
+                "region": "track"
               }
             ]
           },
@@ -10804,7 +10806,8 @@
                 "modelId": "nemesis",
                 "className": "alert-marker",
                 "minConfidence": 0.55,
-                "minCount": 1
+                "minCount": 1,
+                "region": "track"
               }
             ]
           }
@@ -10839,7 +10842,8 @@
                 "modelId": "nemesis",
                 "className": "autodestruction-red",
                 "minConfidence": 0.58,
-                "minCount": 1
+                "minCount": 1,
+                "region": "track"
               }
             ]
           }
@@ -12323,6 +12327,82 @@
         "occupyStableMs": 1200,
         "clearStableMs": 1000,
         "sensitivity": 0.45
+      }
+    },
+    "cameraTracks": {
+      "timeTrack": {
+        "label": "Time Track",
+        "axis": "y",
+        "crossCenter": 0.03,
+        "crossBand": 0.082,
+        "maxAxisDelta": 0.025,
+        "endMargin": 0.055,
+        "slots": [
+          [
+            15,
+            0.826
+          ],
+          [
+            14,
+            0.78
+          ],
+          [
+            13,
+            0.733
+          ],
+          [
+            12,
+            0.687
+          ],
+          [
+            11,
+            0.64
+          ],
+          [
+            10,
+            0.594
+          ],
+          [
+            9,
+            0.547
+          ],
+          [
+            8,
+            0.491
+          ],
+          [
+            7,
+            0.445
+          ],
+          [
+            6,
+            0.398
+          ],
+          [
+            5,
+            0.351
+          ],
+          [
+            4,
+            0.305
+          ],
+          [
+            3,
+            0.258
+          ],
+          [
+            2,
+            0.212
+          ],
+          [
+            1,
+            0.165
+          ],
+          [
+            0,
+            0.119
+          ]
+        ]
       }
     }
   }

@@ -1006,6 +1006,7 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
         className: "alert-marker",
         minConfidence: 0.55,
         minCount: 1,
+        region: "track",
       }],
     });
     assert.deepEqual(inside.get("self-destruct-warning").cameraEvent, {
@@ -1021,6 +1022,7 @@ test("Lockdown A and B wire power clusters, power-slot generators, elevator ligh
         className: "autodestruction-red",
         minConfidence: 0.58,
         minCount: 1,
+        region: "track",
       }],
     });
     assert.equal(inside.get("self-destruct-warning").soundAssetRef, "/resources/sounds/lockdown-self-destruct-activated-de.mp3");
@@ -1218,7 +1220,7 @@ test("damage-cube suppresses overlapping false fire readings and triggers no roo
     `Expected active fire in Room 024, got ${JSON.stringify(started)}`);
 });
 
-test("track-only markers (alert-marker, autodestruction-red) only trigger on the board Time Track, never in rooms or off-board", () => {
+test("configurable count detection regions: board track strip, selected custom zones, and anywhere-on-board", () => {
   const load = name => JSON.parse(readFileSync(new URL(`../config/boards/${name}.json`, import.meta.url))).board;
   const identityBoardAt = ([x, y]) => ({ x, y });
   const classes = ["track-marker", "alert-marker", "autodestruction-yellow", "autodestruction-red"];
@@ -1226,9 +1228,10 @@ test("track-only markers (alert-marker, autodestruction-red) only trigger on the
     kind, confidence, box: [u - 0.012, v - 0.016, 0.024, 0.032], anchor: [u, v],
   });
 
-  // 1. Lockdown B (top horizontal Time Track u=0.449..0.923, v~0.044):
+  // 1. Lockdown B (config-driven cameraTracks.timeTrack + region: "track"):
   {
     const boardB = load("nemesis-lockdown-b");
+    assert.ok(boardB.cameraTracks?.timeTrack?.slots?.length === 16, "Lockdown B board JSON must define cameraTracks.timeTrack");
     const bindings = createCameraEventBindings(boardB, [], [], { boardAt: identityBoardAt });
     let seq = 0;
     const step = (objects, timeMs) => {
@@ -1254,9 +1257,10 @@ test("track-only markers (alert-marker, autodestruction-red) only trigger on the
     assert.ok(triggered.some(a => a.animationId === "intruder-alert" && a.action === "start"));
   }
 
-  // 2. Lockdown A (left vertical Time Track u~0.030, v=0.119..0.826):
+  // 2. Lockdown A (config-driven cameraTracks.timeTrack + region: "track"):
   {
     const boardA = load("nemesis-lockdown-a");
+    assert.ok(boardA.cameraTracks?.timeTrack?.slots?.length === 16, "Lockdown A board JSON must define cameraTracks.timeTrack");
     const bindings = createCameraEventBindings(boardA, [], [], { boardAt: identityBoardAt });
     let seq = 0;
     const step = (objects, timeMs) => {
@@ -1276,6 +1280,67 @@ test("track-only markers (alert-marker, autodestruction-red) only trigger on the
     const triggered = step([trackRed], 4200);
     assert.ok(triggered.some(a => a.animationId === "self-destruct-warning" && a.action === "start"));
     assert.ok(triggered.some(a => a.animationId === "intruder-alert" && a.action === "start"));
+  }
+
+  // 3. Custom board with its OWN board.cameraTracks.timeTrack + custom region:"rooms" + unrestricted default:
+  {
+    const customBoard = {
+      boardId: "custom-board-zero-hardcode",
+      cameraTracks: {
+        timeTrack: { label: "Custom Edge Track", bounds: { minX: 0.85, maxX: 0.98, minY: 0.1, maxY: 0.9 } },
+      },
+      insideFx: {
+        animations: [
+          {
+            id: "track-only-event",
+            cameraEvent: {
+              mode: "hold", frames: 2, stableMs: 0,
+              conditions: [{ kind: "count", modelId: "nemesis", className: "alert-marker", minConfidence: 0.5, minCount: 1, region: "track" }],
+            },
+          },
+          {
+            id: "zone-only-event",
+            cameraEvent: {
+              mode: "hold", frames: 2, stableMs: 0,
+              conditions: [{ kind: "count", modelId: "nemesis", className: "alert-marker", minConfidence: 0.5, minCount: 1, region: "rooms", roomIds: ["custom-zone-1"] }],
+            },
+          },
+          {
+            id: "anywhere-event",
+            cameraEvent: {
+              mode: "hold", frames: 2, stableMs: 0,
+              conditions: [{ kind: "count", modelId: "nemesis", className: "alert-marker", minConfidence: 0.5, minCount: 1 }],
+            },
+          },
+        ],
+      },
+    };
+    const customZones = [
+      { id: "custom-zone-1", name: "Alarm Strip", corridor: false, polygon: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.1 }, { x: 0.3, y: 0.25 }, { x: 0.1, y: 0.25 }] },
+    ];
+    const bindings = createCameraEventBindings(customBoard, customZones, [], { boardAt: identityBoardAt });
+    let seq = 0;
+    const step = (objects, timeMs) => {
+      const actions = bindings.observeModel("nemesis", {
+        frameId: `${1795830000000 + timeMs}-1-${++seq}`, classes, coverage: [0, 0, 1, 1], objects,
+      });
+      for (const action of actions) bindings.acknowledge(action, true);
+      return actions;
+    };
+    // Center of board: ONLY unrestricted "anywhere-event" fires (proves zero hardcoded class filtering!).
+    step([mkObj("alert-marker", 0.5, 0.5)], 0);
+    const centerActions = step([mkObj("alert-marker", 0.5, 0.5)], 500);
+    assert.deepEqual(centerActions.map(a => `${a.animationId}:${a.action}`), ["anywhere-event:start"]);
+
+    // Move marker into custom-zone-1 (0.2, 0.18): "zone-only-event" starts, "track-only-event" stays off.
+    step([mkObj("alert-marker", 0.2, 0.18)], 1000);
+    const zoneActions = step([mkObj("alert-marker", 0.2, 0.18)], 1500);
+    assert.deepEqual(zoneActions.map(a => `${a.animationId}:${a.action}`), ["zone-only-event:start"]);
+
+    // Move marker onto custom board.cameraTracks.timeTrack (0.91, 0.5): "zone-only-event" stops, "track-only-event" starts!
+    step([mkObj("alert-marker", 0.91, 0.5)], 2000);
+    const trackActions = step([mkObj("alert-marker", 0.91, 0.5)], 2500);
+    assert.deepEqual(trackActions.map(a => `${a.animationId}:${a.action}`).sort(), ["track-only-event:start", "zone-only-event:stop"]);
   }
 });
 

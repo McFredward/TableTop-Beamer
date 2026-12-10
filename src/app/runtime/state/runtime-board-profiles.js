@@ -41,6 +41,7 @@
           roomFx: ctx.normalizeRoomFxProfile({ animations: ctx.createDefaultRoomAnimationDefinitions() }),
           insideFx: ctx.normalizeInsideFxProfile({ animations: ctx.createDefaultInsideAnimationDefinitions() }),
           outsideFx: ctx.normalizeOutsideFxProfile(ctx.OUTSIDE_FX_DEFAULT),
+          ...(board.cameraTracks && { cameraTracks: board.cameraTracks }),
           videoCodec: window.TT_BEAMER_CONFIG?.defaultVideoCodecForBoard?.(board.id) ?? "vp9",
         },
       ]),
@@ -73,6 +74,7 @@
           defaultAnimations: state.defaultAnimationsByBoard[board.id] || [],
           frozenRooms: state.frozenRoomsByBoard[board.id] || {},
           ...(state.shipAmbienceByBoard?.[board.id] && { shipAmbience: state.shipAmbienceByBoard[board.id] }),
+          ...(board.cameraTracks && { cameraTracks: board.cameraTracks }),
           // Phase 58 hotfix (2026-06-28): per-board video codec.
           videoCodec: state.videoCodecByBoard?.[board.id]
             || (window.TT_BEAMER_CONFIG?.defaultVideoCodecForBoard?.(board.id) ?? "vp9"),
@@ -148,6 +150,9 @@
         : Array.isArray(nextBoard.roomClusters)
           ? nextBoard.roomClusters.map((cluster) => ({ ...cluster }))
           : [];
+      if (profiles?.[board.id]?.cameraTracks && typeof profiles[board.id].cameraTracks === "object") {
+        nextBoard.cameraTracks = structuredClone(profiles[board.id].cameraTracks);
+      }
       return nextBoard;
     });
     ctx.setBoards(nextBoards);

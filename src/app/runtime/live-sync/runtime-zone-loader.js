@@ -51,6 +51,7 @@
               src: entry?.metadata?.imageSrc,
               rooms: entry?.roomCatalog,
               roomClusters: entry?.roomClusters,
+              ...(entry?.cameraTracks && { cameraTracks: entry.cameraTracks }),
             }))
             : [];
         const normalizedBoards = runtimeBoards

@@ -961,6 +961,34 @@
           if (condition.kind === "count") {
             number(wrapper, "Minimum object count", condition.minCount ?? 1, 1, 200, 1,
               minCount => update({ minCount }));
+            const boardTrack = ctx.getBoard(boardId)?.cameraTracks?.timeTrack;
+            const regionChoices = [["", "Anywhere on board"]];
+            if (boardTrack || condition.region === "track") {
+              regionChoices.push(["track", boardTrack?.label ? `${boardTrack.label} only` : "Board track strip only"]);
+            }
+            regionChoices.push(["rooms", "Selected rooms / zones only"]);
+            choose(wrapper, "Detection area", regionChoices, condition.region ?? "", region => {
+              if (region === "track") {
+                condition.region = "track";
+                delete condition.roomIds;
+              } else if (region === "rooms") {
+                condition.region = "rooms";
+                condition.roomIds = Array.isArray(condition.roomIds) ? condition.roomIds : [];
+              } else {
+                delete condition.region;
+                delete condition.roomIds;
+              }
+              save();
+              drawRules();
+            });
+            if (condition.region === "rooms") {
+              const detectionZones = rooms.filter(room => !room?.meta?.projectionObject);
+              const existingIds = new Set(detectionZones.map(room => room.id));
+              const savedIds = Array.isArray(condition.roomIds) ? condition.roomIds : [];
+              const missing = savedIds.filter(id => !existingIds.has(id)).map(id => ({ id, name: id }));
+              roomChoices(wrapper, "Detection rooms / zones", savedIds, roomIds => update({ roomIds }),
+                [...detectionZones, ...missing]);
+            }
           }
         }
         if (rule.conditions.length > 1) {

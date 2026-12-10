@@ -23,8 +23,12 @@ export function animationGateOpen(rule, startedAnimations) {
   return startedAnimations.has(animationEventKey(scope, animationId)) === (timing === "after-start");
 }
 
-const LOCKDOWN_TIME_TRACKS = new Map([
+// Modular fallback track geometry for boards whose saved JSON predates an
+// explicit `board.cameraTracks` entry. Boards can override or declare their own
+// `cameraTracks.timeTrack` directly in `config/boards/<board>.json`.
+const DEFAULT_BOARD_TRACKS = new Map([
   ["nemesis-lockdown-b", {
+    label: "Time Track",
     axis: "x",
     crossCenter: 0.044,
     crossBand: 0.098,
@@ -37,6 +41,7 @@ const LOCKDOWN_TIME_TRACKS = new Map([
     ],
   }],
   ["nemesis-lockdown-a", {
+    label: "Time Track",
     axis: "y",
     crossCenter: 0.030,
     crossBand: 0.082,
@@ -48,54 +53,52 @@ const LOCKDOWN_TIME_TRACKS = new Map([
       [8, 0.491], [7, 0.445], [6, 0.398], [5, 0.351], [4, 0.305], [3, 0.258], [2, 0.212], [1, 0.165], [0, 0.119],
     ],
   }],
+  ["nemesis-board-a", { label: "Time & Self-Destruct Track", bounds: { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1.00 } }],
+  ["nemesis-board-b", { label: "Time & Self-Destruct Track", bounds: { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1.00 } }],
 ]);
 
-const CLASSIC_TRACK_BOUNDS = new Map([
-  ["nemesis-board-a", { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1.00 }],
-  ["nemesis-board-b", { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1.00 }],
-]);
-
-// Track-only marker classes must ONLY trigger events when detected on the board's printed
-// Time / Self-Destruct / Alert track strip — never from stray misclassifications on rooms,
-// corridors, Mars surface, or off-board table clutter.
-export const TRACK_ONLY_CLASSES = new Set([
-  "track-marker",
-  "alert-marker",
-  "autodestruction-yellow",
-  "autodestruction-red",
-]);
-
-export function hasTrackRegionForBoard(boardId) {
-  return LOCKDOWN_TIME_TRACKS.has(boardId) || CLASSIC_TRACK_BOUNDS.has(boardId);
+export function resolveBoardTrack(board, boardId = board?.boardId ?? board?.id ?? null) {
+  const configured = board?.cameraTracks?.timeTrack;
+  if (configured && typeof configured === "object") return configured;
+  return boardId ? (DEFAULT_BOARD_TRACKS.get(boardId) ?? null) : null;
 }
 
-export function isOnTrackRegion(boardId, point) {
+export function hasTrackRegionForBoard(board, boardId = typeof board === "string" ? board : (board?.boardId ?? board?.id ?? null)) {
+  const b = typeof board === "string" ? null : board;
+  return Boolean(resolveBoardTrack(b, boardId));
+}
+
+export function isOnTrackRegion(trackOrBoard, point, boardId = null) {
   if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
-  const ld = LOCKDOWN_TIME_TRACKS.get(boardId);
-  if (ld) {
-    const along = ld.axis === "x" ? point.x : point.y;
-    const cross = ld.axis === "x" ? point.y : point.x;
-    if (cross < -0.02 || Math.abs(cross - ld.crossCenter) > ld.crossBand) return false;
-    let minAlong = Infinity;
-    let maxAlong = -Infinity;
-    for (const [, center] of ld.slots) {
-      if (center < minAlong) minAlong = center;
-      if (center > maxAlong) maxAlong = center;
-    }
-    const margin = ld.endMargin ?? 0.04;
-    return along >= minAlong - margin && along <= maxAlong + margin;
+  const track = typeof trackOrBoard === "string"
+    ? resolveBoardTrack(null, trackOrBoard)
+    : (trackOrBoard && (Array.isArray(trackOrBoard.slots) || trackOrBoard.bounds)
+        ? trackOrBoard
+        : resolveBoardTrack(trackOrBoard, boardId));
+  if (!track) return false;
+  if (track.bounds && typeof track.bounds === "object") {
+    const { minX = 0, maxX = 1, minY = 0, maxY = 1 } = track.bounds;
+    return point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY;
   }
-  const classic = CLASSIC_TRACK_BOUNDS.get(boardId);
-  if (classic) {
-    return point.x >= classic.minX && point.x <= classic.maxX
-      && point.y >= classic.minY && point.y <= classic.maxY;
+  if (!Array.isArray(track.slots) || !track.slots.length) return false;
+  const along = track.axis === "x" ? point.x : point.y;
+  const cross = track.axis === "x" ? point.y : point.x;
+  if (cross < -0.02 || Math.abs(cross - track.crossCenter) > track.crossBand) return false;
+  let minAlong = Infinity;
+  let maxAlong = -Infinity;
+  for (const [, center] of track.slots) {
+    if (center < minAlong) minAlong = center;
+    if (center > maxAlong) maxAlong = center;
   }
-  return false;
+  const margin = track.endMargin ?? 0.04;
+  return along >= minAlong - margin && along <= maxAlong + margin;
 }
 
-export function lockdownTrackSlotFor(boardId, point) {
-  const track = LOCKDOWN_TIME_TRACKS.get(boardId);
-  if (!track || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+export function lockdownTrackSlotFor(boardOrId, point) {
+  const track = typeof boardOrId === "string"
+    ? resolveBoardTrack(null, boardOrId)
+    : (boardOrId && Array.isArray(boardOrId.slots) ? boardOrId : resolveBoardTrack(boardOrId));
+  if (!track || !Array.isArray(track.slots) || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
   const along = track.axis === "x" ? point.x : point.y;
   const cross = track.axis === "x" ? point.y : point.x;
   if (Math.abs(cross - track.crossCenter) > track.crossBand) return null;
@@ -139,8 +142,18 @@ export function normalizeCameraEvent(input, scope) {
     }
     if (!identifier(entry.className)) return null;
     if (entry.kind === "count") {
-      return { kind: entry.kind, ...model, className: entry.className,
-        minCount: bounded(entry.minCount, 1, 200, 1) };
+      const region = entry.region === "track" || entry.region === "rooms" ? entry.region : null;
+      const roomIds = region === "rooms" && Array.isArray(entry.roomIds)
+        ? [...new Set(entry.roomIds.filter(identifier))].slice(0, 64)
+        : [];
+      return {
+        kind: entry.kind,
+        ...model,
+        className: entry.className,
+        minCount: bounded(entry.minCount, 1, 200, 1),
+        ...(region && { region }),
+        ...(region === "rooms" && { roomIds }),
+      };
     }
     return entry.kind === "presence" ? { kind: entry.kind, ...model, className: entry.className } : null;
   });
@@ -301,17 +314,18 @@ function followReplacement(condition, rule, zones) {
   };
 }
 
-function followTrackMeet(condition, rule, boardId, boardAt) {
+function followTrackMeet(condition, rule, board, boardId, boardAt) {
   const stable = confirm(rule);
   const targetSeenCount = new Map();
   const targetMissCount = new Map();
   const confirmedTargets = new Set();
   const coveredSlots = new Set();
+  const trackDef = resolveBoardTrack(board, boardId);
 
   const slotOf = item => {
-    if (!boardAt || !LOCKDOWN_TIME_TRACKS.has(boardId)) return null;
+    if (!boardAt || !Array.isArray(trackDef?.slots)) return null;
     const pt = boardAt(item.anchor);
-    return lockdownTrackSlotFor(boardId, pt);
+    return lockdownTrackSlotFor(trackDef, pt);
   };
 
   const boxesClose = (a, b) => {
@@ -326,7 +340,7 @@ function followTrackMeet(condition, rule, boardId, boardAt) {
     const runners = pickObjects(frame, condition.className, condition.minConfidence);
     const targets = condition.targetClasses.flatMap(kind => pickObjects(frame, kind, condition.minConfidence));
 
-    const hasTrackLayout = Boolean(boardAt && LOCKDOWN_TIME_TRACKS.has(boardId));
+    const hasTrackLayout = Boolean(boardAt && Array.isArray(trackDef?.slots));
     let met = false;
 
     if (hasTrackLayout) {
@@ -407,20 +421,24 @@ function followTrackMeet(condition, rule, boardId, boardAt) {
   };
 }
 
-function followCondition(condition, rule, zones, { boardId = null, boardAt = null } = {}) {
+function followCondition(condition, rule, zones, { board = null, boardId = null, boardAt = null } = {}) {
   if (condition.kind === "replacement") return followReplacement(condition, rule, zones);
-  if (condition.kind === "track-meet") return followTrackMeet(condition, rule, boardId, boardAt);
+  if (condition.kind === "track-meet") return followTrackMeet(condition, rule, board, boardId, boardAt);
   if (condition.kind === "count") {
     const stable = confirm(rule);
-    const restrictToTrack = Boolean(
-      boardAt
-      && TRACK_ONLY_CLASSES.has(condition.className)
-      && hasTrackRegionForBoard(boardId),
-    );
+    const trackDef = condition.region === "track" ? resolveBoardTrack(board, boardId) : null;
+    const allowedRoomIds = condition.region === "rooms" ? new Set(condition.roomIds ?? []) : null;
+    const regionZones = allowedRoomIds
+      ? (zones ?? []).filter(zone => allowedRoomIds.has(zone.id) && Array.isArray(zone.polygon) && zone.polygon.length >= 3)
+      : null;
     return (frame, time) => {
       let items = pickObjects(frame, condition.className, condition.minConfidence);
-      if (restrictToTrack) {
-        items = items.filter(item => isOnTrackRegion(boardId, boardAt(item.anchor)));
+      if (condition.region === "track" && boardAt && trackDef) {
+        items = items.filter(item => isOnTrackRegion(trackDef, boardAt(item.anchor)));
+      } else if (condition.region === "rooms") {
+        items = regionZones?.length
+          ? items.filter(item => regionZones.some(zone => contains(zone.polygon, item.anchor)))
+          : [];
       }
       const reached = items.length >= condition.minCount;
       return stable(reached, time) ? reached : null;
@@ -452,7 +470,7 @@ function followCondition(condition, rule, zones, { boardId = null, boardAt = nul
 }
 
 export function createCameraEventBindings(board, zones, existingTargets = [], options = {}) {
-  const context = { boardId: board?.boardId ?? null, boardAt: options?.boardAt ?? null };
+  const context = { board: board ?? null, boardId: board?.boardId ?? board?.id ?? null, boardAt: options?.boardAt ?? null };
   let startedAnimations = new Set();
   const entries = cameraAnimationEvents(board).map(entry => ({
     ...entry, fired: false, pending: new Set(), misses: new Map(),

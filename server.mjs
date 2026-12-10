@@ -279,6 +279,7 @@ const BOARD_PROFILE_FIELDS = Object.freeze([
   "videoCodec",
   "shipAmbience",
   "xenoAi",
+  "cameraTracks",
 ]);
 
 // ── Per-board video codec (Phase 58 hotfix, 2026-06-28) ──
@@ -4088,6 +4089,7 @@ function toRuntimeBoard(boardDefinition, dimensions = null) {
       name: cluster.name,
       roomIds: [...cluster.roomIds],
     })),
+    ...(boardDefinition.cameraTracks && { cameraTracks: boardDefinition.cameraTracks }),
   };
   if (dimensions && dimensions.width > 0 && dimensions.height > 0) {
     base.imageWidth = dimensions.width;

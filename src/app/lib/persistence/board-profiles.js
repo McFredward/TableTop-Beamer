@@ -120,6 +120,7 @@
         defaultAnimations: Array.isArray(profile.defaultAnimations) ? profile.defaultAnimations : [],
         frozenRooms: profile.frozenRooms && typeof profile.frozenRooms === "object" ? profile.frozenRooms : {},
         ...(profile.shipAmbience && { shipAmbience: profile.shipAmbience }),
+        ...(profile.cameraTracks && { cameraTracks: profile.cameraTracks }),
       };
     }
     return migrated;
