@@ -12,11 +12,14 @@ import {
   buildAnnotatedBoardJpeg,
   buildCardScannerCropJpeg,
   createTriggerPadDetector,
+  detectObjectInCameraQuad,
   hudSubRectCorners,
   mapProjectorRectToCamera,
   sampleCameraPatchFromBitmap,
   summarizeBoardDetections,
 } from "../vision/xeno-trigger-observer.js";
+import { readBitmap } from "../calibration/calibration-images.js";
+import { isClassicNemesisBoard } from "../vision/game-observer.js";
 import { readBoardObjects, readCameraBitmap, registerCameraBoard } from "../vision/camera-board-readings.js";
 
 async function apiJson(url, body = undefined) {
@@ -90,6 +93,7 @@ if (!isFinalOutput) {
   let latestSnapshot = null;
   let providerData = null;
   let cardCatalog = null;
+  let cardCatalogBoardId = null;
   let positioningActive = false;
   let hudInteractState = null; // { overlay, box, label, layout, dragging, clamped, lastPreviewAt, previewTimer }
   let busyAction = false;
@@ -109,10 +113,18 @@ if (!isFinalOutput) {
     userChoseStep: false,
   };
   let detector = createTriggerPadDetector();
+  let prevTriggerZoneKey = null;
+  let prevHudLayoutKey = null;
+  let prevMatchBoardId = null;
   let lastTriggerFrameId = null;
+  let cachedBoardsList = null;
   let cachedRegistration = null; // { boardId, board, registration, width, height }
+  let lastRegistrationAttemptAt = 0;
   let cachedSurface = null;
   let cachedSurfaceBoardId = null;
+  let lastSurfaceAttemptAt = 0;
+  let padCameraAnnouncedBoardId = null;
+  let lastPadHeartbeatAt = 0;
 
   function isDashboardViewActive() {
     if (aiPageOpen) return false;
@@ -307,9 +319,16 @@ if (!isFinalOutput) {
 
     const m = snap.match;
     if (m && dashStats) {
-      const padTag = m.triggerPad?.cameraConnected
-        ? `Pad: ${m.triggerPad.state}`
-        : "Pad: Manual";
+      let padTag = "Pad: Manual";
+      if (m.triggerPad?.cameraConnected) {
+        if (m.triggerPad.state === "occupied") {
+          padTag = m.triggerPad.detectedKind
+            ? `Pad: Occupied (${m.triggerPad.detectedKind})`
+            : "Pad: Occupied";
+        } else {
+          padTag = "Pad: Ready (Camera)";
+        }
+      }
       dashStats.textContent = `Round ${m.round} · Hand ${m.handCount}/${m.handLimit} · Deck ${m.deckCount}/10 · Discard ${m.discardCount} · ${padTag}`;
     }
     if (m && dashStatus) {
@@ -362,12 +381,16 @@ if (!isFinalOutput) {
   async function renderManualCardPicker(scan) {
     const pickerHost = dashScanBox?.querySelector(".xeno-manual-scan-picker");
     if (!pickerHost) return;
-    if (!cardCatalog) {
-      cardCatalog = await apiJson("/api/xeno-ai/catalog").catch(() => null);
+    const boardId = latestSnapshot?.match?.boardId || "";
+    if (!cardCatalog || cardCatalogBoardId !== boardId) {
+      const qs = boardId ? `?boardId=${encodeURIComponent(boardId)}` : "";
+      cardCatalog = await apiJson(`/api/xeno-ai/catalog${qs}`).catch(() => null);
+      cardCatalogBoardId = boardId;
     }
     const list = scan.kind === "attack" ? (cardCatalog?.attackCards ?? []) : (cardCatalog?.eventCards ?? []);
-    if (pickerHost.dataset.kind === scan.kind && pickerHost.childElementCount > 0) return;
+    if (pickerHost.dataset.kind === scan.kind && pickerHost.dataset.boardId === boardId && pickerHost.childElementCount > 0) return;
     pickerHost.dataset.kind = scan.kind;
+    pickerHost.dataset.boardId = boardId;
     pickerHost.replaceChildren();
     const select = document.createElement("select");
     select.className = "xeno-select";
@@ -1544,6 +1567,74 @@ if (!isFinalOutput) {
 
   // ── 4. Camera Board Capture + Trigger Pad Auto-Observer Loop ──
 
+  async function ensureBoardsCatalog() {
+    if (cachedBoardsList) return cachedBoardsList;
+    const data = await apiJson("/api/boards").catch(() => null);
+    if (Array.isArray(data?.boards)) cachedBoardsList = data.boards;
+    return cachedBoardsList;
+  }
+
+  async function ensureCalibrationSurface(boardId) {
+    if (!boardId) return null;
+    if (cachedSurface && cachedSurfaceBoardId === boardId) return cachedSurface;
+    if (cachedSurfaceBoardId === boardId && Date.now() - lastSurfaceAttemptAt < 10_000) {
+      return cachedSurface;
+    }
+    cachedSurfaceBoardId = boardId;
+    lastSurfaceAttemptAt = Date.now();
+    cachedSurface = null;
+
+    // 1. Prefer the live active calibrated surface directly from TT-Beamer's projectionObjects state
+    const direct = await fetch(`/api/xeno-ai/calibration-surface?boardId=${encodeURIComponent(boardId)}`, { cache: "no-store" })
+      .then(r => r.ok ? r.json() : null).catch(() => null);
+    if (Array.isArray(direct?.surface) && direct.surface.length > 0) {
+      cachedSurface = direct.surface;
+      return cachedSurface;
+    }
+
+    // 2. Fallback: inspect saved projection profiles (autocalibrated first)
+    const list = await fetch(`/api/projection-profiles?boardId=${encodeURIComponent(boardId)}`, { cache: "no-store" })
+      .then(r => r.ok ? r.json() : null).catch(() => null);
+    const names = [...(list?.names ?? [])].sort((a, b) => (a === "autocalibrated" ? -1 : b === "autocalibrated" ? 1 : 0));
+    for (const name of names) {
+      const loaded = await fetch(`/api/projection-profiles/load?boardId=${encodeURIComponent(boardId)}&name=${encodeURIComponent(name)}`, { cache: "no-store" })
+        .then(r => r.ok ? r.json() : null).catch(() => null);
+      if (Array.isArray(loaded?.data?.objectCalibration?.surface) && loaded.data.objectCalibration.surface.length > 0) {
+        cachedSurface = loaded.data.objectCalibration.surface;
+        return cachedSurface;
+      }
+    }
+    return null;
+  }
+
+  async function ensureBoardRegistration(boardId, bitmap, { force = false } = {}) {
+    if (!boardId || !bitmap) return null;
+    if (cachedRegistration && cachedRegistration.boardId === boardId) {
+      return cachedRegistration;
+    }
+    if (!force && Date.now() - lastRegistrationAttemptAt < 12_000) {
+      return null;
+    }
+    lastRegistrationAttemptAt = Date.now();
+    const boards = await ensureBoardsCatalog();
+    const board = boards?.find(b => b.boardId === boardId || b.id === boardId);
+    if (!board) return null;
+    try {
+      const frame = readBitmap(bitmap, isClassicNemesisBoard(boardId));
+      const reg = await registerCameraBoard(board, frame, AbortSignal.timeout(7000));
+      cachedRegistration = {
+        boardId,
+        board,
+        registration: reg.registration,
+        width: reg.width,
+        height: reg.height,
+      };
+      return cachedRegistration;
+    } catch {
+      return null;
+    }
+  }
+
   async function readLatestCameraFrame(signal) {
     const res = await fetch("/api/camera/latest.jpg", {
       cache: "no-store",
@@ -1564,13 +1655,16 @@ if (!isFinalOutput) {
     const bitmap = fetched?.bitmap ?? (status?.frameId ? await readCameraBitmap(status.frameId, AbortSignal.timeout(2500)).catch(() => null) : null);
     if (!bitmap) return {};
     try {
-      const boards = await apiJson("/api/boards").catch(() => null);
-      const board = boards?.boards?.find(b => b.boardId === boardId || b.id === boardId);
-      if (board && (!cachedRegistration || cachedRegistration.boardId !== boardId || cachedRegistration.width !== bitmap.width)) {
-        try {
-          const reg = await registerCameraBoard(board, bitmap, AbortSignal.timeout(6000));
-          cachedRegistration = { boardId, board, registration: reg.registration, width: bitmap.width, height: bitmap.height };
-        } catch {}
+      const [surface, boards] = await Promise.all([
+        ensureCalibrationSurface(boardId),
+        ensureBoardsCatalog(),
+      ]);
+      const board = boards?.find(b => b.boardId === boardId || b.id === boardId);
+
+      // For Card Scanner: calibrated surface homography maps directly to 4K without waiting on OpenCV;
+      // only run OpenCV board registration if we need room labels or lack a calibrated surface.
+      if (!forScanner || !surface) {
+        await ensureBoardRegistration(boardId, bitmap, { force: true });
       }
 
       if (forScanner) {
@@ -1581,22 +1675,37 @@ if (!isFinalOutput) {
         const remapPoint = getActiveRemapPoint();
         const scanCorners = hudSubRectCorners(layout, getCardScannerSubRect(), boardAspect, remapPoint);
         const camCorners = mapProjectorRectToCamera(scanCorners, {
-          surface: cachedSurface,
+          surface,
           gridRemap: remapPoint,
           registration: cachedRegistration?.registration,
-          camWidth: bitmap.width,
-          camHeight: bitmap.height,
+          camWidth: cachedRegistration?.width || bitmap.width,
+          camHeight: cachedRegistration?.height || bitmap.height,
         });
         const crop = camCorners ? buildCardScannerCropJpeg(bitmap, camCorners, slotCount) : null;
-        return { imageBase64: crop || await buildAnnotatedBoardJpeg(bitmap, board, cachedRegistration?.registration) };
+        return {
+          imageBase64: crop || await buildAnnotatedBoardJpeg(bitmap, board, cachedRegistration?.registration, {
+            regWidth: cachedRegistration?.width,
+            regHeight: cachedRegistration?.height,
+          }),
+          scannerCropUsed: Boolean(crop),
+        };
       }
 
       const detections = await readBoardObjects(AbortSignal.timeout(1500), "nemesis").catch(() => null)
         ?? await readBoardObjects(AbortSignal.timeout(1500)).catch(() => null);
       const boardObservation = cachedRegistration
-        ? summarizeBoardDetections(board, detections, cachedRegistration.registration, bitmap.width, bitmap.height)
+        ? summarizeBoardDetections(
+            board,
+            detections,
+            cachedRegistration.registration,
+            cachedRegistration.width,
+            cachedRegistration.height,
+          )
         : null;
-      const imageBase64 = await buildAnnotatedBoardJpeg(bitmap, board, cachedRegistration?.registration);
+      const imageBase64 = await buildAnnotatedBoardJpeg(bitmap, board, cachedRegistration?.registration, {
+        regWidth: cachedRegistration?.width,
+        regHeight: cachedRegistration?.height,
+      });
       return { boardObservation, imageBase64 };
     } finally {
       bitmap.close();
@@ -1606,65 +1715,79 @@ if (!isFinalOutput) {
   async function pollTriggerPadOnce() {
     const snap = latestSnapshot;
     if (!snap?.enabled || !snap.config?.triggerZone?.cameraEnabled || !snap.match || busyAction) return;
+    if (hudInteractState?.dragging) return;
     const status = await fetch("/api/camera/status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
     const streaming = status?.status === "streaming" || status?.connected === true;
     const frameKey = status?.frame?.sequence ?? status?.frameId ?? null;
     if (!streaming || !frameKey || frameKey === lastTriggerFrameId) return;
     lastTriggerFrameId = frameKey;
 
-    // Fetch latest calibrated projector surface if we don't have it for this board yet
-    if (!cachedSurface || cachedSurfaceBoardId !== snap.match.boardId) {
-      cachedSurface = null;
-      cachedSurfaceBoardId = snap.match.boardId;
-      const boardId = snap.match.boardId;
-      const list = await fetch(`/api/projection-profiles?boardId=${encodeURIComponent(boardId)}`, { cache: "no-store" })
-        .then(r => r.ok ? r.json() : null).catch(() => null);
-      for (const name of list?.names ?? []) {
-        const loaded = await fetch(`/api/projection-profiles/load?boardId=${encodeURIComponent(boardId)}&name=${encodeURIComponent(name)}`, { cache: "no-store" })
-          .then(r => r.ok ? r.json() : null).catch(() => null);
-        if (Array.isArray(loaded?.data?.objectCalibration?.surface)) {
-          cachedSurface = loaded.data.objectCalibration.surface;
-          break;
-        }
-      }
-    }
+    const boardId = snap.match.boardId;
+    const surface = await ensureCalibrationSurface(boardId);
 
     const fetched = await readLatestCameraFrame(AbortSignal.timeout(2000));
     const bitmap = fetched?.bitmap ?? null;
     if (!bitmap) return;
     try {
+      if (!surface) {
+        await ensureBoardRegistration(boardId, bitmap);
+      }
+
       const layout = xenoHud.getActiveHudLayout();
       const boardAspect = xenoHud.getDashboardBoardRect?.()?.boardAspect || 16 / 9;
       const remapPoint = getActiveRemapPoint();
       const padCorners = hudSubRectCorners(layout, layout.triggerPad, boardAspect, remapPoint);
       const camCorners = mapProjectorRectToCamera(padCorners, {
-        surface: cachedSurface,
+        surface,
         gridRemap: remapPoint,
         registration: cachedRegistration?.registration,
-        camWidth: bitmap.width,
-        camHeight: bitmap.height,
+        camWidth: cachedRegistration?.width || bitmap.width,
+        camHeight: cachedRegistration?.height || bitmap.height,
       });
       if (!camCorners) return;
 
       const patch = sampleCameraPatchFromBitmap(bitmap, camCorners, 24);
       if (!patch) return;
-      const obs = detector.observe(patch, Date.now());
+
+      // Combine TT-Beamer's EdgeCrafter ONNX piece detection ("wie beim Board") with calibrated pixel-diff!
+      const detections = await readBoardObjects(AbortSignal.timeout(850), "nemesis").catch(() => null)
+        ?? await readBoardObjects(AbortSignal.timeout(850)).catch(() => null);
+      const onnxHit = detectObjectInCameraQuad(detections, camCorners, { minConfidence: 0.32 });
+
+      const nowMs = Date.now();
+      const obs = detector.observe(patch, nowMs, { onnxOccupied: onnxHit.occupied });
       if (obs.changed) {
         const stateName = obs.state === "occupied" ? "occupied" : "cleared";
         const isCardScan = stateName === "occupied" && snap.match.phase === "card_scan";
         const extra = stateName === "occupied"
-          ? await captureCameraTurnContext(snap.match.boardId, {
+          ? await captureCameraTurnContext(boardId, {
               forScanner: isCardScan,
               slotCount: snap.match.activePlay?.cardScan?.slotCount ?? 3,
             })
           : {};
         const res = await apiJson("/api/xeno-ai/trigger-pad", {
-          boardId: snap.match.boardId,
+          boardId,
           state: stateName,
           score: obs.score,
           cameraConnected: true,
+          detectedKind: onnxHit.hit?.kind ?? null,
           ...extra,
         });
+        padCameraAnnouncedBoardId = boardId;
+        lastPadHeartbeatAt = nowMs;
+        if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+      } else if (padCameraAnnouncedBoardId !== boardId || nowMs - lastPadHeartbeatAt > 8000) {
+        // Announce live camera connection so HUD & Dashboard show "Pad: Ready (Camera)" instead of "Manual"
+        const res = await apiJson("/api/xeno-ai/trigger-pad", {
+          boardId,
+          state: obs.state === "occupied" ? "occupied" : "empty",
+          score: obs.score,
+          cameraConnected: true,
+          detectedKind: onnxHit.hit?.kind ?? null,
+          heartbeat: true,
+        }).catch(() => null);
+        padCameraAnnouncedBoardId = boardId;
+        lastPadHeartbeatAt = nowMs;
         if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
       }
     } catch {} finally {
@@ -1762,35 +1885,69 @@ if (!isFinalOutput) {
     }
   });
 
-  dashDebugDetails?.addEventListener("toggle", async () => {
-    if (!dashDebugDetails.open || !dashDebugPre) return;
+  async function refreshDebugOutput() {
+    if (!dashDebugDetails?.open || !dashDebugPre) return;
     try {
-      const dbg = await apiJson("/api/xeno-ai/state?debug=1");
-      dashDebugPre.textContent = JSON.stringify(dbg.debug ?? { note: "Debug only available on localhost." }, null, 2);
+      const [dbg, logs] = await Promise.all([
+        apiJson("/api/xeno-ai/state?debug=1"),
+        apiJson("/api/xeno-ai/logs?limit=12").catch(() => null),
+      ]);
+      const combined = {
+        ...(dbg.debug ?? { note: "Debug only available on localhost." }),
+        ...(logs?.ok ? { thoughtLogFile: logs.logPath, recentThoughts: logs.entries } : {}),
+      };
+      dashDebugPre.textContent = JSON.stringify(combined, null, 2);
     } catch (err) {
       dashDebugPre.textContent = err.message;
     }
+  }
+
+  dashDebugDetails?.addEventListener("toggle", () => {
+    void refreshDebugOutput();
   });
 
   xenoHud.subscribe(snap => {
     const prevCfgKey = JSON.stringify(latestSnapshot?.config ?? null);
     latestSnapshot = snap;
-    if (snap?.config?.triggerZone) {
-      const tz = snap.config.triggerZone;
+
+    // Only recreate the Trigger Pad detector when sensitivity/timing config actually changes —
+    // never wipe the calibrated baseline on routine state or heartbeat snapshots!
+    const tz = snap?.config?.triggerZone;
+    const nextTzKey = tz ? JSON.stringify([tz.sensitivity, tz.occupyStableMs, tz.clearStableMs]) : null;
+    if (tz && nextTzKey !== prevTriggerZoneKey) {
+      prevTriggerZoneKey = nextTzKey;
       detector = createTriggerPadDetector({
         threshold: Math.max(0.08, 0.34 - tz.sensitivity * 0.28),
         occupyStableMs: tz.occupyStableMs,
         clearStableMs: tz.clearStableMs,
       });
     }
+
+    const nextBoardId = snap?.match?.boardId ?? null;
+    const nextLayoutKey = snap?.config?.hudLayout
+      ? JSON.stringify([
+          snap.config.hudLayout.x,
+          snap.config.hudLayout.y,
+          snap.config.hudLayout.width,
+          snap.config.hudLayout.height,
+          snap.config.hudLayout.rotationDeg,
+        ])
+      : null;
+    if (nextBoardId !== prevMatchBoardId) {
+      prevMatchBoardId = nextBoardId;
+      padCameraAnnouncedBoardId = null;
+      detector.resetBaseline();
+    } else if (nextLayoutKey && prevHudLayoutKey && nextLayoutKey !== prevHudLayoutKey && !hudInteractState?.dragging) {
+      detector.resetBaseline();
+    }
+    prevHudLayoutKey = nextLayoutKey;
+
     renderDashboard();
     if (JSON.stringify(snap?.config ?? null) !== prevCfgKey) {
       renderSettingsPanel();
     }
     if (dashDebugDetails?.open) {
-      apiJson("/api/xeno-ai/state?debug=1")
-        .then(dbg => { if (dashDebugPre) dashDebugPre.textContent = JSON.stringify(dbg.debug ?? {}, null, 2); })
-        .catch(() => {});
+      void refreshDebugOutput();
     }
   });
 

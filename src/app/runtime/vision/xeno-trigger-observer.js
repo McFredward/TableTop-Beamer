@@ -118,11 +118,98 @@ export function hudSubRectCorners(hudLayout, subRect, aspect = 16 / 9, remapPoin
   return typeof remapPoint === "function" ? projectXenoHudCorners(boardCorners, remapPoint) : boardCorners;
 }
 
+const surfaceHomographyCache = new WeakMap();
+
+function solveLinear8(A, b) {
+  const n = 8;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(M[r][col]) > Math.abs(M[pivot][col])) pivot = r;
+    }
+    if (Math.abs(M[pivot][col]) < 1e-12) return null;
+    if (pivot !== col) [M[col], M[pivot]] = [M[pivot], M[col]];
+    const diag = M[col][col];
+    for (let c = col; c <= n; c++) M[col][c] /= diag;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = M[r][col];
+      if (Math.abs(factor) < 1e-15) continue;
+      for (let c = col; c <= n; c++) M[r][c] -= factor * M[col][c];
+    }
+  }
+  return M.map(row => row[n]);
+}
+
+// Fit a global 2D projective homography (projX, projY) -> (camX, camY) from calibrated
+// surface triangles so projector regions beside the board (outside the measured dot mesh,
+// e.g. Xeno Hive HUD / Card Scanner / Trigger Pad) still map accurately to 4K camera space!
+export function fitSurfaceProjectorToCameraHomography(triangles) {
+  if (!Array.isArray(triangles) || !triangles.length) return null;
+  if (surfaceHomographyCache.has(triangles)) return surfaceHomographyCache.get(triangles);
+
+  const seen = new Set();
+  const pts = [];
+  for (const tri of triangles) {
+    if (!Array.isArray(tri)) continue;
+    for (const v of tri) {
+      if (!Array.isArray(v) || v.length < 4) continue;
+      const [cx, cy, px, py] = v;
+      if (![cx, cy, px, py].every(Number.isFinite)) continue;
+      const key = `${px.toFixed(5)},${py.toFixed(5)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pts.push({ px, py, cx, cy });
+    }
+  }
+  if (pts.length < 4) {
+    surfaceHomographyCache.set(triangles, null);
+    return null;
+  }
+
+  // Normal equations (A^T A) h = A^T b for 8-DOF homography
+  const ATA = Array.from({ length: 8 }, () => new Array(8).fill(0));
+  const ATb = new Array(8).fill(0);
+  const addEq = (row, rhs) => {
+    for (let i = 0; i < 8; i++) {
+      ATb[i] += row[i] * rhs;
+      for (let j = 0; j < 8; j++) ATA[i][j] += row[i] * row[j];
+    }
+  };
+  for (const { px, py, cx, cy } of pts) {
+    addEq([px, py, 1, 0, 0, 0, -px * cx, -py * cx], cx);
+    addEq([0, 0, 0, px, py, 1, -px * cy, -py * cy], cy);
+  }
+  const h = solveLinear8(ATA, ATb);
+  if (!h || !h.every(Number.isFinite)) {
+    surfaceHomographyCache.set(triangles, null);
+    return null;
+  }
+  const mapper = ([px, py]) => {
+    const denom = h[6] * px + h[7] * py + 1;
+    if (!Number.isFinite(denom) || Math.abs(denom) < 1e-8) return null;
+    const cx = (h[0] * px + h[1] * py + h[2]) / denom;
+    const cy = (h[3] * px + h[4] * py + h[5]) / denom;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+    if (cx < -0.15 || cx > 1.15 || cy < -0.15 || cy > 1.15) return null;
+    return [cx, cy];
+  };
+  surfaceHomographyCache.set(triangles, mapper);
+  return mapper;
+}
+
 // Map projector-space corners [0..1] into normalized camera coordinates [0..1].
+// Uses exact calibrated surface triangles inside the mesh, and smoothly extrapolates via
+// the surface's projective homography (or board registration) for table areas beside the board.
 export function mapProjectorRectToCamera(projectorCorners, { surface = null, gridRemap = null, registration = null, camWidth = 1, camHeight = 1 } = {}) {
+  const surfaceFallback = surface ? fitSurfaceProjectorToCameraHomography(surface) : null;
   const mapped = [];
   for (const pt of projectorCorners) {
     let cam = surface ? projectorPointOnCamera(surface, pt) : null;
+    if (!cam && surfaceFallback) {
+      cam = surfaceFallback(pt);
+    }
     if (!cam && gridRemap && registration?.at) {
       const boardPt = boardPointAtProjection(gridRemap, pt);
       if (boardPt) {
@@ -136,6 +223,47 @@ export function mapProjectorRectToCamera(projectorCorners, { surface = null, gri
     mapped.push(cam);
   }
   return mapped;
+}
+
+function pointInQuad(pt, quad) {
+  let inside = false;
+  for (let i = 0, j = quad.length - 1; i < quad.length; j = i++) {
+    const [xi, yi] = quad[i];
+    const [xj, yj] = quad[j];
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < xi + ((pt[1] - yi) * (xj - xi)) / (yj - yi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+// Detect whether any EdgeCrafter / ONNX physical game piece (miniature, token, die, marker)
+// sits inside the Trigger Pad's camera quad — matching TT-Beamer's board object detection.
+export function detectObjectInCameraQuad(detections, camCorners, { minConfidence = 0.32 } = {}) {
+  if (!detections?.objects?.length || !Array.isArray(camCorners) || camCorners.length < 4) {
+    return { occupied: false, hit: null };
+  }
+  const cx = camCorners.reduce((s, p) => s + p[0], 0) / camCorners.length;
+  const cy = camCorners.reduce((s, p) => s + p[1], 0) / camCorners.length;
+  const expanded = camCorners.map(([x, y]) => [cx + (x - cx) * 1.12, cy + (y - cy) * 1.12]);
+
+  let best = null;
+  for (const item of detections.objects) {
+    const conf = Number(item?.confidence ?? 0);
+    if (conf < minConfidence) continue;
+    const probes = [];
+    if (Array.isArray(item.anchor) && item.anchor.length >= 2) probes.push(item.anchor);
+    if (Array.isArray(item.box) && item.box.length >= 4) {
+      const [bx, by, bw, bh] = item.box;
+      probes.push([bx + bw / 2, by + bh / 2], [bx + bw / 2, by + bh * 0.85]);
+    }
+    if (probes.some(pt => pointInQuad(pt, expanded))) {
+      if (!best || conf > best.confidence) {
+        best = { kind: item.kind || "piece", confidence: conf };
+      }
+    }
+  }
+  return { occupied: Boolean(best), hit: best };
 }
 
 // Assign EdgeCrafter detections to Nemesis/Lockdown rooms (001..027) and corridors.
@@ -191,26 +319,64 @@ export function summarizeBoardDetections(board, detections, registration, frameW
   return { byRoom, byCorridor };
 }
 
-// Browser-side runtime helper to sample a 24x24 RGB patch from a camera ImageBitmap inside normalized camera corners.
+// Draw an upright affine-unwarped region from the 4K camera bitmap matching oriented quad [TL, TR, BR, BL].
+// Works even when the ceiling camera is rotated 90°/180° relative to the projector!
+function drawOrientedCameraQuad(ctx, bitmap, camCorners, dstX, dstY, dstW, dstH, { margin = 0 } = {}) {
+  const pts = camCorners.map(([nx, ny]) => [nx * bitmap.width, ny * bitmap.height]);
+  const [tl, tr, br, bl] = pts;
+  const cx = (tl[0] + tr[0] + br[0] + bl[0]) / 4;
+  const cy = (tl[1] + tr[1] + br[1] + bl[1]) / 4;
+  const expand = 1 + margin * 2;
+  const vx = (((tr[0] - tl[0]) + (br[0] - bl[0])) / 2) * expand;
+  const vy = (((tr[1] - tl[1]) + (br[1] - bl[1])) / 2) * expand;
+  const ux = (((bl[0] - tl[0]) + (br[0] - tr[0])) / 2) * expand;
+  const uy = (((bl[1] - tl[1]) + (br[1] - tr[1])) / 2) * expand;
+  const ox = cx - (vx + ux) / 2;
+  const oy = cy - (vy + uy) / 2;
+
+  // Forward affine maps destination [0..dstW] x [0..dstH] -> source bitmap pixels:
+  //   srcX = ox + (vx / dstW) * dx + (ux / dstH) * dy
+  //   srcY = oy + (vy / dstW) * dx + (uy / dstH) * dy
+  // Invert it so canvas draws source bitmap pixels straight into upright destination rect!
+  const a = vx / dstW;
+  const b = vy / dstW;
+  const c = ux / dstH;
+  const d = uy / dstH;
+  const det = a * d - b * c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-8) return false;
+  const ia = d / det;
+  const ib = -b / det;
+  const ic = -c / det;
+  const id = a / det;
+  const ie = dstX - (ia * ox + ic * oy);
+  const if_ = dstY - (ib * ox + id * oy);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(dstX, dstY, dstW, dstH);
+  ctx.clip();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.transform(ia, ib, ic, id, ie, if_);
+  ctx.drawImage(bitmap, 0, 0);
+  ctx.restore();
+  return true;
+}
+
+// Browser-side runtime helper to sample a 24x24 RGB patch strictly inside the oriented Trigger Pad interior.
 export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 24) {
-  if (!bitmap || !camCorners?.length) return null;
-  const xs = camCorners.map(p => p[0] * bitmap.width);
-  const ys = camCorners.map(p => p[1] * bitmap.height);
-  const minX = Math.max(0, Math.min(...xs));
-  const maxX = Math.min(bitmap.width, Math.max(...xs));
-  const minY = Math.max(0, Math.min(...ys));
-  const maxY = Math.min(bitmap.height, Math.max(...ys));
-  const w = maxX - minX;
-  const h = maxY - minY;
+  if (!bitmap || !camCorners || camCorners.length < 4) return null;
+  const pts = camCorners.map(([nx, ny]) => [nx * bitmap.width, ny * bitmap.height]);
+  const w = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+  const h = Math.hypot(pts[3][0] - pts[0][0], pts[3][1] - pts[0][1]);
   if (w < 8 || h < 8) return null;
-  // Shrink 12% inward to exclude animated Trigger Pad border
-  const padX = w * 0.12;
-  const padY = h * 0.12;
   const canvas = typeof OffscreenCanvas !== "undefined"
     ? new OffscreenCanvas(sampleSize, sampleSize)
     : Object.assign(document.createElement("canvas"), { width: sampleSize, height: sampleSize });
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(bitmap, minX + padX, minY + padY, Math.max(4, w - 2 * padX), Math.max(4, h - 2 * padY), 0, 0, sampleSize, sampleSize);
+  // Negative margin (-0.14) shrinks 14% inward on all sides to exclude the animated Trigger Pad border
+  const ok = drawOrientedCameraQuad(ctx, bitmap, camCorners, 0, 0, sampleSize, sampleSize, { margin: -0.14 });
+  if (!ok) return null;
   const { data } = ctx.getImageData(0, 0, sampleSize, sampleSize);
   const out = new Uint8Array(sampleSize * sampleSize * 3);
   for (let i = 0, j = 0; i < data.length; i += 4) {
@@ -223,7 +389,12 @@ export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 24)
 
 // Render an annotated board snapshot (JPEG base64) with crisp room numbers (001..027) overlaid
 // so multimodal LLMs identify every room & piece with near-100% accuracy.
-export async function buildAnnotatedBoardJpeg(bitmap, board, registration, { maxWidth = 1400 } = {}) {
+export async function buildAnnotatedBoardJpeg(
+  bitmap,
+  board,
+  registration,
+  { maxWidth = 1600, regWidth = null, regHeight = null } = {},
+) {
   if (!bitmap) return null;
   const scale = Math.min(1, maxWidth / bitmap.width);
   const width = Math.round(bitmap.width * scale);
@@ -232,9 +403,13 @@ export async function buildAnnotatedBoardJpeg(bitmap, board, registration, { max
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bitmap, 0, 0, width, height);
 
   if (board?.roomCatalog && registration?.at) {
+    const regScaleX = width / (regWidth || bitmap.width);
+    const regScaleY = height / (regHeight || bitmap.height);
     ctx.font = `bold ${Math.max(11, Math.round(width * 0.012))}px monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -242,8 +417,8 @@ export async function buildAnnotatedBoardJpeg(bitmap, board, registration, { max
       const roomNum = normalizeRoomNumber(room.name);
       if (!roomNum || !/^\d{3}$/.test(room.name) || !room.polygon?.length) continue;
       const pts = room.polygon.map(([x, y]) => registration.at({ x, y }));
-      const cx = (pts.reduce((s, p) => s + p.x, 0) / pts.length) * scale;
-      const cy = (pts.reduce((s, p) => s + p.y, 0) / pts.length) * scale;
+      const cx = (pts.reduce((s, p) => s + p.x, 0) / pts.length) * regScaleX;
+      const cy = (pts.reduce((s, p) => s + p.y, 0) / pts.length) * regScaleY;
       const bw = 32;
       const bh = 16;
       ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
@@ -255,22 +430,26 @@ export async function buildAnnotatedBoardJpeg(bitmap, board, registration, { max
       ctx.fillText(roomNum, cx, cy + 0.5);
     }
   }
-  return canvas.toDataURL("image/jpeg", 0.86);
+  return canvas.toDataURL("image/jpeg", 0.88);
 }
 
-// Crop the beamed Card Scanner area from the camera bitmap with SLOT 0/1/2 headers burned in.
+// Crop the beamed Card Scanner area upright directly from full 4K camera resolution
+// with SLOT 0/1/2 headers burned in so even rotated ceiling cameras yield crisp upright cards.
 export function buildCardScannerCropJpeg(bitmap, camCorners, slotCount = 3) {
-  if (!bitmap || !camCorners?.length) return null;
-  const xs = camCorners.map(p => p[0] * bitmap.width);
-  const ys = camCorners.map(p => p[1] * bitmap.height);
-  const minX = Math.max(0, Math.min(...xs) - 16);
-  const maxX = Math.min(bitmap.width, Math.max(...xs) + 16);
-  const minY = Math.max(0, Math.min(...ys) - 16);
-  const maxY = Math.min(bitmap.height, Math.max(...ys) + 16);
-  const srcW = Math.max(32, maxX - minX);
-  const srcH = Math.max(32, maxY - minY);
-  const outW = Math.min(1200, Math.max(480, Math.round(srcW)));
-  const outH = Math.round((outW / srcW) * srcH) + 34;
+  if (!bitmap || !camCorners || camCorners.length < 4) return null;
+  const pts = camCorners.map(([nx, ny]) => [nx * bitmap.width, ny * bitmap.height]);
+  const srcW = Math.max(32, (Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) + Math.hypot(pts[2][0] - pts[3][0], pts[2][1] - pts[3][1])) / 2);
+  const srcH = Math.max(32, (Math.hypot(pts[3][0] - pts[0][0], pts[3][1] - pts[0][1]) + Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1])) / 2);
+  if (!(srcW >= 32 && srcH >= 32)) return null;
+
+  const headerH = 38;
+  let bodyW = Math.max(840, Math.round(srcW * 1.25));
+  let bodyH = Math.round(bodyW * (srcH / srcW));
+  const scaleDown = Math.min(1, 1800 / bodyW, 1400 / Math.max(1, bodyH));
+  bodyW = Math.max(320, Math.round(bodyW * scaleDown));
+  bodyH = Math.max(240, Math.round(bodyH * scaleDown));
+  const outW = bodyW;
+  const outH = bodyH + headerH;
 
   const canvas = document.createElement("canvas");
   canvas.width = outW;
@@ -278,18 +457,21 @@ export function buildCardScannerCropJpeg(bitmap, camCorners, slotCount = 3) {
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = "#0b0e14";
   ctx.fillRect(0, 0, outW, outH);
-  ctx.drawImage(bitmap, minX, minY, srcW, srcH, 0, 34, outW, outH - 34);
+
+  // Add 6% outward margin so card edges/banners never clip even if placed slightly off-center
+  const ok = drawOrientedCameraQuad(ctx, bitmap, camCorners, 0, headerH, outW, outH - headerH, { margin: 0.06 });
+  if (!ok) return null;
 
   const slotW = outW / slotCount;
-  ctx.font = "bold 16px monospace";
+  ctx.font = "bold 18px monospace";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (let i = 0; i < slotCount; i++) {
-    ctx.strokeStyle = "rgba(255, 70, 90, 0.85)";
+    ctx.strokeStyle = "rgba(255, 85, 105, 0.85)";
     ctx.lineWidth = 2;
     ctx.strokeRect(i * slotW + 2, 2, slotW - 4, outH - 4);
-    ctx.fillStyle = "#ff6b7a";
-    ctx.fillText(`SLOT ${i}`, i * slotW + slotW / 2, 17);
+    ctx.fillStyle = "#ff8599";
+    ctx.fillText(`SLOT ${i}`, i * slotW + slotW / 2, headerH / 2);
   }
-  return canvas.toDataURL("image/jpeg", 0.9);
+  return canvas.toDataURL("image/jpeg", 0.94);
 }

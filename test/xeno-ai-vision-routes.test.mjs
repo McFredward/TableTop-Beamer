@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { projectorPointOnCamera, cameraPointOnProjector } from "../src/app/lib/domain/projection-objects.js";
 import {
   createTriggerPadDetector,
+  detectObjectInCameraQuad,
+  fitSurfaceProjectorToCameraHomography,
   hudSubRectCorners,
   mapProjectorRectToCamera,
   summarizeBoardDetections,
@@ -27,6 +29,57 @@ test("projectorPointOnCamera is the exact inverse of cameraPointOnProjector", ()
   const corners = hudSubRectCorners({ x: 0.05, y: 0.1, width: 0.25, height: 0.7, rotationDeg: 0 }, { x: 0.5, y: 0.7, width: 0.4, height: 0.25 });
   const mapped = mapProjectorRectToCamera(corners, { surface });
   assert.equal(mapped.length, 4);
+});
+
+test("mapProjectorRectToCamera extrapolates via fitted homography for HUDs positioned beside the measured board mesh", () => {
+  // Mesh only covers projX in [0.20..0.60], projY in [0.10..0.80] (linearly mapped to cam = 0.05 + 0.8 * proj)
+  const makeVert = (px, py) => [0.05 + 0.8 * px, 0.08 + 0.75 * py, px, py];
+  const surface = [
+    [makeVert(0.2, 0.1), makeVert(0.6, 0.1), makeVert(0.6, 0.8)],
+    [makeVert(0.2, 0.1), makeVert(0.6, 0.8), makeVert(0.2, 0.8)],
+  ];
+  // Projector point at x = 0.075 (left table margin outside mesh!) returns null from triangle lookup
+  assert.equal(projectorPointOnCamera(surface, [0.075, 0.4]), null);
+  const homography = fitSurfaceProjectorToCameraHomography(surface);
+  assert.ok(homography);
+  const extrap = homography([0.075, 0.4]);
+  assert.ok(extrap);
+  assert.ok(Math.abs(extrap[0] - (0.05 + 0.8 * 0.075)) < 1e-5);
+  assert.ok(Math.abs(extrap[1] - (0.08 + 0.75 * 0.4)) < 1e-5);
+
+  // Full 4-corner rect beside the board maps cleanly into camera coordinates!
+  const leftHudCorners = [[0.075, 0.25], [0.195, 0.25], [0.195, 0.63], [0.075, 0.63]];
+  const camCorners = mapProjectorRectToCamera(leftHudCorners, { surface });
+  assert.equal(camCorners?.length, 4);
+  assert.ok(Math.abs(camCorners[0][0] - (0.05 + 0.8 * 0.075)) < 1e-5);
+});
+
+test("detectObjectInCameraQuad and TriggerPadDetector trigger reliably when an ONNX game piece is placed on the Trigger Pad", () => {
+  const padQuad = [[0.10, 0.50], [0.20, 0.50], [0.20, 0.65], [0.10, 0.65]];
+  const detections = {
+    objects: [
+      { kind: "character", confidence: 0.88, anchor: [0.55, 0.40], box: [0.52, 0.35, 0.05, 0.06] },
+      { kind: "alien", confidence: 0.74, anchor: [0.15, 0.58], box: [0.13, 0.53, 0.04, 0.06] },
+    ],
+  };
+  const hit = detectObjectInCameraQuad(detections, padQuad);
+  assert.equal(hit.occupied, true);
+  assert.equal(hit.hit.kind, "alien");
+
+  const det = createTriggerPadDetector({ threshold: 0.22, occupyStableMs: 600, clearStableMs: 500 });
+  const staticPatch = new Uint8Array(64).fill(40);
+  // Baseline established while empty
+  assert.equal(det.observe(staticPatch, 0, { onnxOccupied: false }).changed, false);
+  // Even with low contrast pixel diff, EdgeCrafter ONNX detection marks the pad occupied after debounce!
+  assert.equal(det.observe(staticPatch, 200, { onnxOccupied: true }).pending, "occupied");
+  const occ = det.observe(staticPatch, 900, { onnxOccupied: true });
+  assert.equal(occ.changed, true);
+  assert.equal(occ.state, "occupied");
+  // Removing the piece clears the pad after clearStableMs
+  assert.equal(det.observe(staticPatch, 1100, { onnxOccupied: false }).pending, "empty");
+  const clr = det.observe(staticPatch, 1700, { onnxOccupied: false });
+  assert.equal(clr.changed, true);
+  assert.equal(clr.state, "empty");
 });
 
 test("TriggerPadDetector rejects moving hands, debounces marker placement, and clears on marker removal", () => {
@@ -227,4 +280,41 @@ test("Wizard setup/install/login-input routes work locally and block remote LAN 
   await handler(localPost, {}, "/api/xeno-ai/providers/login-input", new URLSearchParams());
   assert.equal(replies.at(-1).code, 200);
   assert.equal(replies.at(-1).body.authenticated, true);
+});
+
+test("Xeno AI thought logs route is loopback-only and calibration-surface route exposes active surface", async () => {
+  const replies = [];
+  const fakeSurface = [[[0.1, 0.1, 0.2, 0.2], [0.8, 0.1, 0.7, 0.2], [0.8, 0.8, 0.7, 0.7]]];
+  const handler = createXenoAiRouteHandler({
+    engine: {
+      getPublicSnapshot: () => ({ supported: true, enabled: true }),
+      getThoughtLogs: async ({ limit }) => ({
+        logPath: "/tmp/xeno-ai-thoughts.jsonl",
+        entries: [{ eventType: "turn_decision", thoughtProcess: "Ambush Soldier in 006", limit }],
+      }),
+    },
+    providers: {},
+    credentialsStore: { getActiveProvider: () => "antigravity-cli", getModel: () => "" },
+    getActiveBoardId: () => "nemesis-lockdown-b",
+    getCalibrationSurface: (boardId) => (boardId === "nemesis-lockdown-b" ? fakeSurface : null),
+    updateBoardXenoConfig: async () => {},
+    parseJsonBody: async () => ({}),
+    sendJson: (_res, code, body) => replies.push({ code, body }),
+  });
+
+  const remoteGet = { method: "GET", headers: { host: "192.168.0.16:4173" }, socket: { remoteAddress: "192.168.0.42" } };
+  const localGet = { method: "GET", headers: { host: "127.0.0.1:4173" }, socket: { remoteAddress: "127.0.0.1" } };
+
+  // Thought logs are strictly local-only
+  await handler(remoteGet, {}, "/api/xeno-ai/logs", new URLSearchParams("limit=10"));
+  assert.equal(replies.at(-1).code, 403);
+
+  await handler(localGet, {}, "/api/xeno-ai/logs", new URLSearchParams("limit=10"));
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.entries[0].thoughtProcess, "Ambush Soldier in 006");
+
+  // Calibration surface returns active triangles for Lockdown B
+  await handler(localGet, {}, "/api/xeno-ai/calibration-surface", new URLSearchParams("boardId=nemesis-lockdown-b"));
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(replies.at(-1).body.surface.length, 1);
 });

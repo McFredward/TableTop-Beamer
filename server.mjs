@@ -134,6 +134,8 @@ const xenoAiProviders = createXenoAiProviders({
 });
 const xenoAiEngine = createXenoAiEngine({
   stateFilePath: process.env.TT_BEAMER_XENO_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-xeno-ai.json"),
+  thoughtLogPath: process.env.TT_BEAMER_XENO_THOUGHT_LOG_PATH ?? path.join(ROOT_DIR, "logs", "xeno-ai-thoughts.jsonl"),
+  lastScanImagePath: process.env.TT_BEAMER_XENO_LAST_SCAN_PATH ?? path.join(ROOT_DIR, "logs", "xeno-ai-last-scan.jpg"),
   providers: xenoAiProviders,
   getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
   getBoardConfig: (boardId) => readConfiguredBoard(boardId)?.xenoAi ?? null,
@@ -152,6 +154,7 @@ const handleXenoAiRoute = createXenoAiRouteHandler({
   providers: xenoAiProviders,
   credentialsStore: xenoAiCredentials,
   getActiveBoardId: () => liveSessionState.snapshot.selectedBoard,
+  getCalibrationSurface: (boardId) => projectionObjects.surfaceFor(boardId) ?? null,
   updateBoardXenoConfig: async (boardId, normalized) => {
     await persistBoardProfileToBoardFile(boardId, { xenoAi: normalized });
   },

@@ -33,7 +33,7 @@
     if (!projArea) return { railTop, railHeight };
     const paRect = projArea.getBoundingClientRect();
     const origVisualTop = rect.top;
-    const origVisualBottom = rect.top + rect.height * scale;
+    const origVisualBottom = rect.top + rect.height;
     const effVisualTop = Math.max(origVisualTop, paRect.top);
     const effVisualBottom = Math.min(origVisualBottom, paRect.bottom);
     const effVisualHeight = Math.max(0, effVisualBottom - effVisualTop);
@@ -41,6 +41,13 @@
       railTop: effVisualTop,
       railHeight: effVisualHeight / scale,
     };
+  }
+
+  function _computeRailScale(rect) {
+    const projArea = document.querySelector(".projection-area");
+    const paRect = projArea?.getBoundingClientRect?.();
+    const refHeight = Math.max(580, paRect?.height ? paRect.height * 0.88 : 740);
+    return Math.max(0.42, Math.min(1.45, rect.height / refHeight));
   }
 
   function _resolveRailPlacement(rect, scale, rail) {
@@ -95,8 +102,7 @@
       if (stage && rail) {
         const rect = stage.getBoundingClientRect();
         if (rect.width > 0) {
-          const layoutWidth = stage.clientWidth || rect.width;
-          const scale = rect.width / Math.max(1, layoutWidth);
+          const scale = _computeRailScale(rect);
           // Phase 49 gap-closure-35 (2026-05-19): clip the rail's vertical
           // extent to the intersection with .projection-area's bounding
           // rect. The rail is position:fixed so it escapes the
@@ -142,11 +148,9 @@
     if (rect.width <= 0) return;
     // CSS variables — the rail's `transform: translateX(-100%) scale(s)`
     // pulls it leftward by its own width (so its right edge aligns
-    // with --rail-left, i.e. stage's left edge), and scales by the
-    // current stage scale so pan + zoom track together.
-    // gap-closure-35: rail-top + rail-height clipped to projection-area.
-    const layoutWidth = stage.clientWidth || rect.width;
-    const scale = rect.width / Math.max(1, layoutWidth);
+    // with --rail-left, i.e. stage's left edge), and scales proportionally
+    // with the board's displayed height so zoom + projection margins stay in scale.
+    const scale = _computeRailScale(rect);
     const { side, railAnchorX, railTop, railHeight } = _resolveRailPlacement(rect, scale, container);
     container.dataset.railSide = side;
     container.style.setProperty("--rail-left", `${railAnchorX}px`);

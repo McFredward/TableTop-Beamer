@@ -2,7 +2,7 @@
 // All credential / provider auth endpoints enforce loopback-only access via `isLocalCameraRequest`.
 
 import { normalizeXenoAiConfig, normalizeXenoAiHudLayout } from "../app/lib/domain/xeno-ai.js";
-import { EVENT_CARDS, INTRUDER_ATTACK_CARDS } from "../app/lib/domain/xeno-ai-cards.js";
+import { EVENT_CARDS, getEventCardsForBoard, INTRUDER_ATTACK_CARDS, LOCKDOWN_EVENT_CARDS } from "../app/lib/domain/xeno-ai-cards.js";
 import { isXenoAiSupportedBoard } from "../app/lib/domain/xeno-ai-topology.js";
 import { isLocalCameraRequest } from "./camera-vision.mjs";
 
@@ -11,6 +11,7 @@ export function createXenoAiRouteHandler({
   providers,
   credentialsStore,
   getActiveBoardId,
+  getCalibrationSurface = null,
   updateBoardXenoConfig,
   parseJsonBody,
   sendJson,
@@ -56,10 +57,37 @@ export function createXenoAiRouteHandler({
 
       // GET /api/xeno-ai/catalog (card metadata for manual picker / UI)
       if (routePath === "/api/xeno-ai/catalog" && req.method === "GET") {
+        const boardId = searchParams.get("boardId") || getActiveBoardId();
         sendJson(res, 200, {
+          boardId,
           attackCards: INTRUDER_ATTACK_CARDS,
-          eventCards: EVENT_CARDS,
+          eventCards: getEventCardsForBoard(boardId),
+          baseEventCards: EVENT_CARDS,
+          lockdownEventCards: LOCKDOWN_EVENT_CARDS,
         });
+        return true;
+      }
+
+      // GET /api/xeno-ai/calibration-surface (active calibrated projector<->camera surface for Trigger Pad & Card Scanner)
+      if (routePath === "/api/xeno-ai/calibration-surface" && req.method === "GET") {
+        const boardId = searchParams.get("boardId") || getActiveBoardId();
+        const surface = typeof getCalibrationSurface === "function" ? getCalibrationSurface(boardId) : null;
+        sendJson(res, 200, {
+          ok: true,
+          boardId,
+          surface: Array.isArray(surface) && surface.length > 0 ? surface : null,
+        });
+        return true;
+      }
+
+      // GET /api/xeno-ai/logs (loopback-only persistent AI agent thought log for post-match analysis)
+      if (routePath === "/api/xeno-ai/logs" && req.method === "GET") {
+        if (!requireLocal(req, res)) return true;
+        const limit = Number(searchParams.get("limit")) || 40;
+        const data = typeof engine.getThoughtLogs === "function"
+          ? await engine.getThoughtLogs({ limit })
+          : { logPath: null, entries: [] };
+        sendJson(res, 200, { ok: true, ...data });
         return true;
       }
 
@@ -156,6 +184,7 @@ export function createXenoAiRouteHandler({
           boardId,
           imageBase64: body?.imageBase64 ?? null,
           boardObservation: body?.boardObservation ?? null,
+          scannerCropUsed: typeof body?.scannerCropUsed === "boolean" ? body.scannerCropUsed : null,
         });
         sendJson(res, 200, result);
         return true;
@@ -207,8 +236,11 @@ export function createXenoAiRouteHandler({
           state: body?.state,
           score: body?.score,
           cameraConnected: body?.cameraConnected !== false,
+          detectedKind: body?.detectedKind ?? null,
+          heartbeat: body?.heartbeat === true,
           boardObservation: body?.boardObservation ?? null,
           imageBase64: body?.imageBase64 ?? null,
+          scannerCropUsed: typeof body?.scannerCropUsed === "boolean" ? body.scannerCropUsed : null,
         });
         sendJson(res, 200, result);
         return true;

@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   INTRUDER_ACTION_CARDS,
   INTRUDER_ATTACK_CARDS,
   EVENT_CARDS,
+  LOCKDOWN_EVENT_CARDS,
+  getEventCardsForBoard,
   getActionCard,
   getAttackCard,
   getEventCard,
@@ -245,8 +247,26 @@ test("Xeno Player match lifecycle obeys Page 27 hand limits, reshuffle, pass, ca
   assert.equal(normalizeXenoAiConfig({ enabled: false }, "nemesis-lockdown-b").enabled, false);
 });
 
+test("Lockdown Intruder Event deck has all 20 official cards with local assets and board-aware selection", () => {
+  assert.equal(LOCKDOWN_EVENT_CARDS.length, 20);
+  const lockdownList = getEventCardsForBoard("nemesis-lockdown-b");
+  const baseList = getEventCardsForBoard("nemesis-board-a");
+  assert.equal(lockdownList.length, 20);
+  assert.equal(lockdownList[0].id, "lockdown-event-01");
+  assert.equal(baseList.length, EVENT_CARDS.length);
+  assert.equal(baseList[0].id, "event-01");
+
+  for (const card of LOCKDOWN_EVENT_CARDS) {
+    assert.ok(card.imageRef.startsWith("/resources/xeno-ai/cards/en/event-lockdown/"));
+    const absPath = path.join(process.cwd(), card.imageRef.replace(/^\//, ""));
+    assert.ok(existsSync(absPath), `Missing Lockdown Event card asset: ${absPath}`);
+  }
+});
+
 test("Xeno HUD drag & 8-handle resize stay strictly within bounds and anchor opposite edges", () => {
-  const base = { ...DEFAULT_XENO_AI_HUD_LAYOUT, x: 0.2, y: 0.2, width: 0.3, height: 0.4, rotationDeg: 0 };
+  const base = { ...DEFAULT_XENO_AI_HUD_LAYOUT, x: 0.2, y: 0.2, width: 0.3, height: 0.5, rotationDeg: 0 };
+  assert.ok(XENO_AI_HUD_BOUNDS.minWidth >= 0.24);
+  assert.ok(XENO_AI_HUD_BOUNDS.minHeight >= 0.42);
 
   // Move inside bounds
   const m1 = computeMovedXenoHudLayout(base, 0.1, 0.05);

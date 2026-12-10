@@ -228,7 +228,7 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
 
   sections.push(
     "",
-    "Analyze the attached board photo carefully alongside the telemetry, update your tacticalMemory (deducing player objectives and recording newly revealed room tiles), and return your legal JSON decision matching the required schema.",
+    "Analyze the attached board photo carefully alongside the telemetry, record your private step-by-step tactical reasoning in `thoughtProcess` (what you see on the board, suspected player plans, which cards in hand you weighed, and why you chose this exact play), update your `tacticalMemory` (deducing player objectives and recording newly revealed room tiles), and return your legal JSON decision matching the required schema.",
   );
 
   return sections.join("\n");
@@ -236,30 +236,35 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
 
 export function buildCardScanPrompt({ state, scan, boardObservation }) {
   const isAttack = scan.kind === "attack";
-  const catalogText = isAttack ? formatAttackCatalogForPrompt() : formatEventCatalogForPrompt();
+  const lockdown = isLockdownBoard(state?.boardId);
+  const catalogText = isAttack ? formatAttackCatalogForPrompt() : formatEventCatalogForPrompt(state?.boardId);
+  const deckLabel = isAttack
+    ? "INTRUDER ATTACK CARDS"
+    : lockdown
+      ? "NEMESIS: LOCKDOWN EVENT CARDS (CLASSIC INTRUDERS)"
+      : "NEMESIS EVENT CARDS";
   const contextLine = isAttack
     ? `Active Attack: ${state.activePlay?.decision?.attack?.intruderType || "Intruder"} attacking ${state.activePlay?.decision?.attack?.targetCharacter || "Character"} in Room ${state.activePlay?.decision?.attack?.room || "?"}.`
-    : `Active Effect: PLANNING (Draw 3 Event cards, choose 1 to resolve immediately).`;
+    : `Active Effect: PLANNING (Draw 3 ${lockdown ? "Nemesis: Lockdown " : ""}Event cards, choose 1 to resolve immediately).`;
 
   return [
-    `=== HIVE MIND CARD SCANNER (${isAttack ? "INTRUDER ATTACK CARDS" : "EVENT CARDS"}) ===`,
+    `=== HIVE MIND CARD SCANNER (${deckLabel}) ===`,
     contextLine,
-    `The players placed ${scan.slotCount} physical ${isAttack ? "Intruder Attack" : "Event"} cards face-up into the beamed scanner slots (Slot 0 = leftmost, Slot 1 = middle, ${scan.slotCount > 2 ? "Slot 2 = rightmost" : ""}).`,
+    `The players placed ${scan.slotCount} physical ${isAttack ? "Intruder Attack" : lockdown ? "Nemesis: Lockdown Event" : "Event"} cards face-up into the beamed scanner slots (Slot 0 = leftmost, Slot 1 = middle, ${scan.slotCount > 2 ? "Slot 2 = rightmost" : ""}).`,
     "",
-    "IMPORTANT — USE VISUAL ARTWORK MATCHING + THE OFFICIAL CATALOG BELOW:",
-    "Camera resolution may make small text blurry. Do NOT guess text from blurry pixels! Instead:",
-    "1. Match each slot's artwork, color palette, icons, and top numbers against the official TTS card catalog below.",
-    "2. Read the EXACT card rules & Intruder symbols from the matched catalog entry.",
+    "IMPORTANT — IDENTIFY EACH CARD ACCURATELY USING THE ATTACHED CLOSE-UP CROP + OFFICIAL CATALOG:",
+    "1. Read each card's title banner, artwork colors/silhouette, top numbers/icons, and (on Lockdown Event cards) whether it has a lower Power Outage box.",
+    "2. Match EVERY visible slot strictly to its exact `cardId` in the official catalog below — NEVER guess cards that are not shown in the image.",
     isAttack
       ? "3. Remember Nemesis combat rules: an Intruder Attack card ONLY HITS if it displays the attacking Intruder's symbol (creeper / adult / breeder / queen)! If a card lacks the attacking Intruder's symbol, the attack MISSES! Pick the deadliest card that HITS the target (Kill > Frenzy/Tail/Bite Serious Wound > Transformation/Summoning > Claw 2 Light + Contamination > Scratch/Slime)."
-      : "3. Pick the single Event card that inflicts the maximum strategic damage on the surviving crew right now (also consider its Intruder Movement arrow/symbols if Event movement applies!).",
+      : "3. Pick the single Event card that inflicts the maximum strategic damage on the surviving crew right now (consider both standard and Power Outage effects on Lockdown!).",
     "",
     "=== BOARD CONTEXT ===",
     buildBoardObservationSummary(boardObservation, null, state.boardId),
     "",
-    `=== OFFICIAL ${isAttack ? "20 INTRUDER ATTACK" : "20 EVENT"} CARDS CATALOG ===`,
+    `=== OFFICIAL ${isAttack ? "20 INTRUDER ATTACK" : lockdown ? "20 NEMESIS: LOCKDOWN EVENT" : "20 EVENT"} CARDS CATALOG ===`,
     catalogText,
     "",
-    `Return JSON identifying each slot (slotIndex 0..${scan.slotCount - 1} -> cardId), chosenSlotIndex, chosenCardId, and a brief tactical reasoningPublic.`,
+    `Return JSON identifying each slot (slotIndex 0..${scan.slotCount - 1} -> cardId), chosenSlotIndex, chosenCardId, detailed private thoughtProcess (explicitly describing what you see in each slot), and a brief tactical reasoningPublic.`,
   ].join("\n");
 }

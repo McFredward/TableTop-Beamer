@@ -42,10 +42,10 @@ export const DIFFICULTY_MODES = Object.freeze([
 ]);
 
 export const XENO_AI_HUD_BOUNDS = Object.freeze({
-  minWidth: 0.12,
-  maxWidth: 0.85,
-  minHeight: 0.16,
-  maxHeight: 0.95,
+  minWidth: 0.24,
+  maxWidth: 0.80,
+  minHeight: 0.42,
+  maxHeight: 0.92,
   minX: -0.9,
   maxX: 1.9,
   minY: -0.8,
@@ -55,15 +55,15 @@ export const XENO_AI_HUD_BOUNDS = Object.freeze({
 export const DEFAULT_XENO_AI_HUD_LAYOUT = Object.freeze({
   space: "board",
   x: 0.02,
-  y: 0.12,
-  width: 0.25,
-  height: 0.74,
+  y: 0.10,
+  width: 0.30,
+  height: 0.78,
   rotationDeg: 0,
   triggerPad: Object.freeze({
-    x: 0.58,
-    y: 0.73,
-    width: 0.37,
-    height: 0.23,
+    x: 0.56,
+    y: 0.75,
+    width: 0.39,
+    height: 0.21,
   }),
 });
 
@@ -189,13 +189,13 @@ export function computeDefaultXenoHudLayoutForMapping(remapPoint = identityRemap
   if (typeof remapPoint !== "function") return base;
   const { margins } = computeProjectorBoardBounds(remapPoint);
   const candidates = [];
-  if (margins.left >= 0.20) {
-    const w = clamp(margins.left - 0.03, XENO_AI_HUD_BOUNDS.minWidth, 0.30, base.width);
-    candidates.push({ ...base, x: -w - 0.015, y: 0.12, width: w, height: 0.74 });
+  if (margins.left >= 0.26) {
+    const w = clamp(margins.left - 0.025, XENO_AI_HUD_BOUNDS.minWidth, 0.36, base.width);
+    candidates.push({ ...base, x: -w - 0.015, y: 0.08, width: w, height: 0.84 });
   }
-  if (margins.right >= 0.20) {
-    const w = clamp(margins.right - 0.03, XENO_AI_HUD_BOUNDS.minWidth, 0.30, base.width);
-    candidates.push({ ...base, x: 1.015, y: 0.12, width: w, height: 0.74 });
+  if (margins.right >= 0.26) {
+    const w = clamp(margins.right - 0.025, XENO_AI_HUD_BOUNDS.minWidth, 0.36, base.width);
+    candidates.push({ ...base, x: 1.015, y: 0.08, width: w, height: 0.84 });
   }
   for (const cand of candidates) {
     if (computeXenoHudProjectorOverflow(cand, remapPoint, boardAspect) <= 0.005) {
@@ -819,6 +819,11 @@ export function applyCardScanChoice(state, {
     throw new Error(`Invalid chosenSlotIndex ${chosenSlotIndex} for ${scan.slotCount} slots.`);
   }
   const catalogCard = scan.kind === "attack" ? getAttackCard(chosenCardId) : getEventCard(chosenCardId);
+  const chosenCardMeta = catalogCard
+    ? (scan.kind === "attack"
+        ? `HP ${catalogCard.hp ?? "?"} · ${(catalogCard.symbols ?? []).map(s => s.toUpperCase()).join("/")}`
+        : `MOVE #${catalogCard.moveCorridor ?? "?"}${catalogCard.moveSymbols?.length ? ` · ${catalogCard.moveSymbols.map(s => s.toUpperCase()).join("/")}` : ""}`)
+    : null;
   const updatedScan = {
     ...scan,
     status: "chosen",
@@ -827,6 +832,7 @@ export function applyCardScanChoice(state, {
     chosenCardId: catalogCard?.id ?? chosenCardId,
     chosenCardName: catalogCard?.name ?? null,
     chosenCardText: catalogCard?.text ?? null,
+    chosenCardMeta,
     chosenCardImageRef: catalogCard?.imageRef ?? null,
     reasoningPublic: reasoningPublic || null,
   };

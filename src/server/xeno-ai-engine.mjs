@@ -7,7 +7,7 @@
 //   - Card Scanner resolution (maps physical camera slot crops -> TTS card catalog -> AI pick)
 
 import { readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   advanceXenoRound,
@@ -36,6 +36,8 @@ const MAX_VALIDATION_RETRIES = 2;
 
 export function createXenoAiEngine({
   stateFilePath,
+  thoughtLogPath = null,
+  lastScanImagePath = null,
   providers,
   getBoardConfig,
   getActiveBoardId,
@@ -55,10 +57,12 @@ export function createXenoAiEngine({
     lastChangedAt: 0,
     cameraConnected: false,
     score: 0,
+    detectedKind: null,
   };
   let busy = false;
   let activeAbort = null;
   let writeQueue = Promise.resolve();
+  let logWriteQueue = Promise.resolve();
 
   // Restore saved runtime state if present
   try {
@@ -96,6 +100,51 @@ export function createXenoAiEngine({
       await rename(tmp, stateFilePath);
     }).catch(err => console.warn("[xeno-ai-engine] Persist failed:", err.message));
     return writeQueue;
+  }
+
+  function appendThoughtLog(entry) {
+    if (!thoughtLogPath) return Promise.resolve();
+    const record = {
+      timestamp: new Date(now()).toISOString(),
+      ...entry,
+    };
+    const line = `${JSON.stringify(record)}\n`;
+    logWriteQueue = logWriteQueue.then(async () => {
+      await mkdir(path.dirname(thoughtLogPath), { recursive: true });
+      await appendFile(thoughtLogPath, line, "utf8");
+    }).catch(err => console.warn("[xeno-ai-engine] Thought log write failed:", err.message));
+    return logWriteQueue;
+  }
+
+  function saveLastScanImage(images) {
+    if (!lastScanImagePath || !images?.length || !images[0]?.base64) return Promise.resolve();
+    const buf = Buffer.from(images[0].base64, "base64");
+    logWriteQueue = logWriteQueue.then(async () => {
+      await mkdir(path.dirname(lastScanImagePath), { recursive: true });
+      await writeFile(lastScanImagePath, buf);
+    }).catch(err => console.warn("[xeno-ai-engine] Last scan image write failed:", err.message));
+    return logWriteQueue;
+  }
+
+  async function getThoughtLogs({ limit = 40 } = {}) {
+    await logWriteQueue;
+    if (!thoughtLogPath) return { logPath: null, entries: [] };
+    try {
+      const raw = await readFile(thoughtLogPath, "utf8");
+      const lines = raw.split(/\r?\n/).filter(Boolean);
+      const cap = Math.max(1, Math.min(200, Number(limit) || 40));
+      const slice = lines.slice(-cap);
+      const entries = [];
+      for (const line of slice) {
+        try {
+          entries.push(JSON.parse(line));
+        } catch {}
+      }
+      return { logPath: thoughtLogPath, entries };
+    } catch (err) {
+      if (err.code === "ENOENT") return { logPath: thoughtLogPath, entries: [] };
+      throw err;
+    }
   }
 
   function boardConfigFor(boardId = getActiveBoardId?.()) {
@@ -276,6 +325,7 @@ export function createXenoAiEngine({
     busy = true;
     activeAbort = new AbortController();
     const signal = activeAbort.signal;
+    const turnStartedAt = now();
 
     try {
       match = { ...match, phase: "scanning", lastError: null, updatedAt: now() };
@@ -314,6 +364,7 @@ export function createXenoAiEngine({
       let nextSessionId = match.providerSessionId;
 
       for (let attempt = 0; attempt <= MAX_VALIDATION_RETRIES; attempt++) {
+        const attemptStart = now();
         const userPrompt = buildXenoTurnPrompt({
           state: match,
           boardObservation: currentObs,
@@ -330,6 +381,37 @@ export function createXenoAiEngine({
         });
         if (response.sessionId) nextSessionId = response.sessionId;
         const check = validateXenoDecision(match, response.decision);
+        void appendThoughtLog({
+          eventType: check.valid ? "turn_decision" : "turn_validation_retry",
+          matchId: match.matchId,
+          boardId,
+          round: match.round,
+          turnNumber: match.turnNumber + 1,
+          attempt: attempt + 1,
+          provider: response.providerId ?? null,
+          model: response.model ?? null,
+          elapsedMs: Math.max(0, now() - attemptStart),
+          hasCameraImage: images.length > 0,
+          hand: [...match.hand],
+          deckCount: match.deck.length,
+          discardCount: match.discard.length,
+          boardObservation: currentObs,
+          thoughtProcess: response.decision?.thoughtProcess || null,
+          tacticalMemory: response.decision?.tacticalMemory || null,
+          decision: response.decision
+            ? {
+                action: response.decision.action,
+                cardId: response.decision.cardId ?? null,
+                mode: response.decision.mode ?? null,
+                keepCardId: response.decision.keepCardId ?? null,
+                move: response.decision.move ?? null,
+                attack: response.decision.attack ?? null,
+                effect: response.decision.effect ?? null,
+                publicDirective: response.decision.publicDirective ?? "",
+              }
+            : null,
+          validationErrors: check.valid ? [] : check.errors,
+        });
         if (check.valid) {
           decision = response.decision;
           break;
@@ -350,6 +432,15 @@ export function createXenoAiEngine({
       broadcast("xeno-ai-turn-ready");
       return { ok: true, snapshot: getPublicSnapshot(boardId) };
     } catch (err) {
+      void appendThoughtLog({
+        eventType: "turn_error",
+        matchId: match?.matchId ?? null,
+        boardId,
+        round: match?.round ?? null,
+        turnNumber: match?.turnNumber ?? null,
+        elapsedMs: Math.max(0, now() - turnStartedAt),
+        error: err.message || String(err),
+      });
       match = {
         ...match,
         phase: "error",
@@ -369,6 +460,7 @@ export function createXenoAiEngine({
     boardId = getActiveBoardId?.(),
     imageBase64 = null,
     boardObservation = null,
+    scannerCropUsed = null,
   } = {}) {
     if (!match || match.boardId !== boardId || !match.activePlay?.cardScan) {
       throw new Error("No active card scan waiting for cards.");
@@ -379,6 +471,7 @@ export function createXenoAiEngine({
     busy = true;
     activeAbort = new AbortController();
     const signal = activeAbort.signal;
+    const scanStartedAt = now();
     try {
       const scan = match.activePlay.cardScan;
       match = {
@@ -389,6 +482,7 @@ export function createXenoAiEngine({
       broadcast("xeno-ai-card-scanning");
 
       const images = collectImages(imageBase64);
+      void saveLastScanImage(images);
       const obs = buildBoardObservationFromDetections(boardObservation) ?? lastBoardObservation;
       const systemPrompt = "You are the Nemesis Hive Mind card scanner. Match physical cards by artwork/icons to the official TTS card catalog and pick the single deadliest option for the Xenos.";
       const userPrompt = buildCardScanPrompt({ state: match, scan, boardObservation: obs });
@@ -408,6 +502,28 @@ export function createXenoAiEngine({
         ? getAttackCard(out.chosenCardId)
         : getEventCard(out.chosenCardId);
 
+      void appendThoughtLog({
+        eventType: "card_scan",
+        matchId: match.matchId,
+        boardId,
+        round: match.round,
+        turnNumber: match.turnNumber,
+        provider: response.providerId ?? null,
+        model: response.model ?? null,
+        elapsedMs: Math.max(0, now() - scanStartedAt),
+        scanKind: scan.kind,
+        slotCount: scan.slotCount,
+        scannerCropUsed,
+        hasCameraImage: images.length > 0,
+        boardObservation: obs,
+        thoughtProcess: out.thoughtProcess || null,
+        identifiedSlots: Array.isArray(out.identifiedSlots) ? out.identifiedSlots : [],
+        chosenSlotIndex: slotIdx,
+        chosenCardId: validCard?.id ?? out.chosenCardId ?? null,
+        chosenCardName: validCard?.name ?? null,
+        reasoningPublic: out.reasoningPublic || "",
+      });
+
       match = applyCardScanChoice(match, {
         chosenSlotIndex: slotIdx,
         chosenCardId: validCard?.id ?? out.chosenCardId ?? null,
@@ -419,6 +535,16 @@ export function createXenoAiEngine({
       broadcast("xeno-ai-card-scan-chosen");
       return { ok: true, snapshot: getPublicSnapshot(boardId) };
     } catch (err) {
+      void appendThoughtLog({
+        eventType: "card_scan_error",
+        matchId: match?.matchId ?? null,
+        boardId,
+        round: match?.round ?? null,
+        turnNumber: match?.turnNumber ?? null,
+        elapsedMs: Math.max(0, now() - scanStartedAt),
+        scannerCropUsed,
+        error: err.message || String(err),
+      });
       match = {
         ...match,
         lastError: err.message || String(err),
@@ -500,17 +626,33 @@ export function createXenoAiEngine({
     state,
     score = 0,
     cameraConnected = true,
+    detectedKind = null,
+    heartbeat = false,
     boardObservation = null,
     imageBase64 = null,
+    scannerCropUsed = null,
   } = {}) {
     const cfg = boardConfigFor(boardId);
     const prevPadState = triggerPadStatus.state;
+    const prevCameraConnected = triggerPadStatus.cameraConnected;
+    const prevDetectedKind = triggerPadStatus.detectedKind ?? null;
+    const normalizedState = state === "cleared" ? "empty" : (state || "unknown");
+    const nextDetectedKind = typeof detectedKind === "string" && detectedKind ? detectedKind : null;
     triggerPadStatus = {
-      state: state || "unknown",
-      lastChangedAt: state !== prevPadState ? now() : triggerPadStatus.lastChangedAt,
+      state: normalizedState,
+      lastChangedAt: normalizedState !== prevPadState ? now() : triggerPadStatus.lastChangedAt,
       cameraConnected: Boolean(cameraConnected),
       score: Number(score) || 0,
+      detectedKind: nextDetectedKind,
     };
+
+    if (heartbeat) {
+      const meaningfulChange = prevCameraConnected !== triggerPadStatus.cameraConnected
+        || prevPadState !== triggerPadStatus.state
+        || prevDetectedKind !== triggerPadStatus.detectedKind;
+      if (meaningfulChange) broadcast("xeno-ai-trigger-status");
+      return { action: "heartbeat", snapshot: getPublicSnapshot(boardId) };
+    }
 
     if (!cfg?.enabled || !cfg.triggerZone?.cameraEnabled) {
       broadcast("xeno-ai-trigger-status");
@@ -526,7 +668,7 @@ export function createXenoAiEngine({
         return { action: "triggered_turn", ...result };
       }
       if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {
-        const result = await resolveCardScan({ boardId, boardObservation, imageBase64 });
+        const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
         return { action: "scanned_cards", ...result };
       }
     } else if (state === "cleared" && prevPadState === "occupied") {
@@ -536,7 +678,7 @@ export function createXenoAiEngine({
         return { action: "marked_executed", snapshot };
       }
     } else if (state === "cards_ready" && match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {
-      const result = await resolveCardScan({ boardId, boardObservation, imageBase64 });
+      const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
       return { action: "scanned_cards", ...result };
     }
 
@@ -548,6 +690,7 @@ export function createXenoAiEngine({
     isEnabledFor,
     getPublicSnapshot,
     getDebugSnapshot,
+    getThoughtLogs,
     setEnabled,
     startNewMatch,
     triggerTurn,

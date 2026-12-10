@@ -114,7 +114,7 @@ function estimateInstallProgress(record) {
 export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
   type: "object",
   additionalProperties: false,
-  required: ["action", "publicDirective", "tacticalMemory"],
+  required: ["action", "publicDirective", "thoughtProcess", "tacticalMemory"],
   properties: {
     action: { type: "string", enum: ["play", "pass"] },
     cardId: { type: ["string", "null"] },
@@ -169,6 +169,7 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
       required: ["targetRoom", "targetCharacter", "intruderType", "coordinatedMoves", "affectedRooms"],
     },
     publicDirective: { type: "string" },
+    thoughtProcess: { type: "string" },
     tacticalMemory: {
       type: "object",
       additionalProperties: false,
@@ -203,7 +204,7 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
 export const XENO_CARD_SCAN_SCHEMA = Object.freeze({
   type: "object",
   additionalProperties: false,
-  required: ["identifiedSlots", "chosenSlotIndex", "chosenCardId", "reasoningPublic"],
+  required: ["identifiedSlots", "chosenSlotIndex", "chosenCardId", "reasoningPublic", "thoughtProcess"],
   properties: {
     identifiedSlots: {
       type: "array",
@@ -221,6 +222,7 @@ export const XENO_CARD_SCAN_SCHEMA = Object.freeze({
     chosenSlotIndex: { type: "integer" },
     chosenCardId: { type: "string" },
     reasoningPublic: { type: "string" },
+    thoughtProcess: { type: "string" },
   },
 });
 
@@ -1322,22 +1324,25 @@ export function createXenoAiProviders({
     schema = XENO_TURN_DECISION_SCHEMA,
     signal,
   }) {
+    let result;
     if (["anthropic-api", "openai-api", "google-api"].includes(providerId)) {
       const key = apiKeyOverride !== null
         ? String(apiKeyOverride).trim()
         : credentialsStore.resolveApiKey(providerId).key;
       if (!key) throw new Error(`No API key configured for ${providerId}.`);
       if (providerId === "anthropic-api") {
-        return callAnthropicApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
+        result = await callAnthropicApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
+      } else if (providerId === "openai-api") {
+        result = await callOpenAiApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
+      } else {
+        result = await callGoogleApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
       }
-      if (providerId === "openai-api") {
-        return callOpenAiApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
-      }
-      return callGoogleApi({ apiKey: key, model, systemPrompt, userPrompt, images, schema, signal });
+    } else {
+      result = await callSubscriptionCli({
+        providerId, model, effort, sessionId, systemPrompt, userPrompt, images, schema, signal,
+      });
     }
-    return callSubscriptionCli({
-      providerId, model, effort, sessionId, systemPrompt, userPrompt, images, schema, signal,
-    });
+    return { ...result, providerId, model };
   }
 
   async function testConnection(providerId = credentialsStore.getActiveProvider(), {
