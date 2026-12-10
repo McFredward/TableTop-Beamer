@@ -10,6 +10,32 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.2.0] — 2026-12-10
+
+### Added
+
+- **24-class EdgeCrafter v4 vision model (`nemesis-edgecrafter-v4`) & full Nemesis: Lockdown camera automation.** Upgrades the managed Nemesis detector from 18 to 24 classes (`power-on`, `power-off`, `autodestruction-yellow`, `autodestruction-red`, `alert-marker`, and `damage-cube`), enabling automatic Lockdown section power lights (`P01`–`P03` + Elevator dock power), Alert Procedure / Intruder Alert triggers, Time Track `track-meet` self-destruct sequences, and red wound-cube recognition without false `fire` or `dice` triggers on both Nemesis OG and Lockdown (A & B). Launchers display a live console progress bar with rolling stall timeouts when downloading checkpoints.
+- **Optional AI Xeno Player for Nemesis & Nemesis: Lockdown (A & B).** Plays the official *Intruder Player* variant (Rulebook p. 27) using live overhead board photos, piece detections, authentic Intruder/Event card decks, and persistent stateful multi-turn CLI sessions across three playstyles (*Ruthless*, *Tactical*, *Cinematic Horror*):
+  - **Dedicated `Settings → AI` setup wizard** supporting **Google Antigravity**, **Claude Code**, and **OpenAI Codex** subscriptions (automatic CLI installation + browser login) as well as **Anthropic**, **OpenAI**, and **Google Gemini** API keys routed through their official stateful CLIs with first-entry verification.
+  - **Beamed Xeno Hive HUD & board highlights.** Drag and scale the HUD 1:1 on the dashboard with automatic cluster-rail avoidance, public hand/discard counts, active card display, dimmed spotlight focus, room/corridor highlights (including Lockdown B Mars Surface Crossroads), and a physical red-cube Trigger Pad (optional, with surface-aware calibration, hand-occlusion hold, and two-prototype cube retention) plus 4K physical card scanning.
+  - **Audio, optional voice narration, chat, Undo/Redo & opt-in AI Thoughts viewer.** Includes sci-fi scanning/action SFX, optional neural TTS models (Qwen3-TTS, Chatterbox, Kokoro, Piper, OpenAI, Gemini — disabled by default), collapsible **Chat with Xeno**, **Undo / Redo**, saved session resume, and an opt-in scrollable **AI Thoughts** viewer (disabled by default in **Settings → AI** for maximum unpredictability).
+- **Configurable camera detection areas (`board.cameraTracks` & room/zone checklists).** Every `Minimum visible object count` condition in **Animation Editor → Camera automation** can scope detections to **Anywhere on board**, **Time Track only** (configured via `board.cameraTracks.timeTrack`), or **Selected rooms / zones only** so track/edge tokens never misfire elsewhere on the table.
+- **Restart Pi button & distant alien shrieks ambience.** Added a one-click **Restart Pi** action next to **Refresh browser** in **Projection → Pi output**, plus camera-driven distant xenomorph-style alien shrieks in Nemesis **Ambience** audio.
+- **Configurable Dashboard preview frame-rate & resolution budget.** Prevents the operator preview from unnecessarily rendering at monitor refresh rate and HiDPI scale.
+
+### Changed
+
+- **Unified Animation Editor (`Camera automation` & decoupled `Effect settings`).** Eliminated hardcoded mixed card headers (*Sirens and event*, *Lighting and event*) and merged *Camera trigger* + *Camera event* into a single consistent **Camera automation** card across every Room, Inside, and Outside animation, with visual/sequence parameters cleanly separated under **Effect settings**. Replaced squashed `<select multiple>` controls with searchable single-tap checklists, removed the obsolete `nemesis-fire-pilot` model, and standardized all menus to English.
+- **Lockdown self-destruct & voice polish.** Confined Lockdown self-destruct fires strictly to rooms (while corridors spark and flicker with independent per-room timing seeds), updated Lockdown evacuation/self-destruct voiceovers, and renamed *Ship ambience* to **Ambience**.
+- **Updated documentation & live demo GIF.** Refreshed `README.md` and `docs/{USAGE,INSTALL,UTILITIES,BOARD-VISION,ARCHITECTURE}.md` with an embedded tabletop AI Xeno Player demo GIF.
+
+### Fixed
+
+- **Zero-freeze SSR streaming & rendering performance.** Eliminated 250–300 ms stream hitches and VP9 self-destruct burst freezes by compositing projection-object overlays into a single SSR output canvas, adding VP9 burst caps and receiver smoothing buffers, caching normalized room definitions and dither patterns, removing dashboard canvas flash and HiDPI Win32 SSR overhead, and eliminating live-sync bursts.
+- **Camera automation & calibration reliability.** Reconciled active camera triggers across lease resets, stopped Lockdown `track-meet` triggers cleanly on target removal, fixed 10 s camera-sound cutoff, improved auto-calibration board-edge detection on bright tables and under token occlusion, and stabilized Elevator docking/move tracking.
+
+---
+
 ## [2.1.0] — 2026-12-07
 
 ### Added

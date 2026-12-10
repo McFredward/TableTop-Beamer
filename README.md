@@ -21,7 +21,7 @@ optionally power an AI-controlled Xeno Player.
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENCE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20RPi-orange.svg)](#requirements)
 [![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Version](https://img.shields.io/badge/version-2.1.0-7c3aed.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.2.0-7c3aed.svg)](CHANGELOG.md)
 
 [Board camera](#board-camera) · [AI Xeno Player](#ai-xeno-player-optional) · [Quick start](#quick-start) · [Training and contributions](docs/BOARD-VISION.md)
 

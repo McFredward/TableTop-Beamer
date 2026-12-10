@@ -131,6 +131,8 @@ test("the newest installed EdgeCrafter checkpoint is preferred and local overrid
   assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-22-cumulative.onnx");
   writeFileSync(join(root, ".vision", "nemesis-edgecrafter-23-cumulative.onnx"), "");
   assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-23-cumulative.onnx");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative.onnx"), "");
+  assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-24-cumulative.onnx");
   assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis-edgecrafter-18.onnx" }).checkpoint,
     ".vision/nemesis-edgecrafter-18.onnx");
   assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis.pth" }).checkpoint, ".vision/nemesis.pth");

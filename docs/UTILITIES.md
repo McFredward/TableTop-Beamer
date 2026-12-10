@@ -469,7 +469,7 @@ EdgeCrafter's [model license](https://github.com/Intellindust-AI-Lab/EdgeCrafter
 permits noncommercial use and redistribution under its terms. Keep the bundle's
 license and attribution with the model. The launchers fetch these files from
 the configured checkpoint release listed in `config/camera-models.json`
-(currently [nemesis-edgecrafter-v4-dev4](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v4-dev4) on `development`).
+(currently [nemesis-edgecrafter-v4](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v4)).
 
 An existing Python environment and a different checkpoint can be used through
 these overrides.
