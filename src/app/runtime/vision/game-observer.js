@@ -194,14 +194,27 @@ export function makeGameLayout(definition, cameraBoard, width, height) {
   return { zones, effects, slots, cryo: zones.find(zone => zone.id === "special-cryoschlaf") };
 }
 
+function slotBounds(polygon) {
+  const xs = polygon.map(point => point.x);
+  const ys = polygon.map(point => point.y);
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  return [left, top, Math.max(...xs) - left, Math.max(...ys) - top];
+}
+
 export function createGameObserver(layout, {
   kinds = ["noise", "fire", "malfunction", "alien"], minConfidence = 0.62, checkVisibility = false, allZones = false,
-  startOnStrongReading = false, clearConfirmation, clearClassName,
+  startOnStrongReading = false, clearConfirmation, clearClassName, trackConfirmation,
 } = {}) {
   const current = new Map();
   const tracks = new Map();
   const detectionThreshold = minConfidence;
   const strongConfidence = Math.max(0.90, minConfidence + 0.12);
+  const trackFrames = Math.max(1, trackConfirmation?.frames ?? 2);
+  const trackDuration = Math.max(0, trackConfirmation?.duration ?? 0);
+  const trackActivationFrames = Math.max(trackFrames, trackConfirmation?.activationFrames ?? trackFrames);
+  const trackActivationDuration = Math.max(trackDuration, trackConfirmation?.activationDuration ?? trackDuration);
+  const trackMaxGapFrames = trackConfirmation?.maxGapFrames ?? Infinity;
   let lastId, lastTime, lastGeneration, lastSequence;
   let frameNumber = 0;
   const activity = new Set(kinds);
@@ -230,6 +243,9 @@ export function createGameObserver(layout, {
       }
       for (const track of tracks.values()) {
         track.pending = 0;
+        track.gapFrames = 0;
+        track.candidate = undefined;
+        track.candidateSince = undefined;
         track.observedAt = undefined;
       }
     }
@@ -366,39 +382,61 @@ export function createGameObserver(layout, {
       }
     }
 
+    const hands = frame.objects.filter(item => item.kind === "hand" && item.confidence >= uncertainThreshold);
     for (const kind of ["round", "self-destruct"]) {
       const zone = kind === "round" ? layout.cryo : { id: null, name: "Ship interior" };
       const slots = layout.slots.filter(slot => slot.track === kind);
       if (!slots.length) continue;
+      const handOverTrack = hands.length > 0 && slots.some(slot => {
+        const bounds = slotBounds(slot.polygon);
+        return hands.some(hand => overlap(bounds, hand.box) > 0);
+      });
       const matching = [];
-      for (const object of frame.objects) {
-        if (object.kind !== "track-marker" || object.confidence < detectionThreshold || !frame.classes.includes(object.kind)) continue;
-        const point = { x: object.anchor[0], y: object.anchor[1] };
-        const slot = object.track === kind && Number.isInteger(object.value)
-          ? slots.find(slot => slot.value === object.value)
-          : slots.find(slot => polygonContains(slot.polygon, point));
-        if (slot) matching.push(slot);
+      if (!handOverTrack) {
+        for (const object of frame.objects) {
+          if (object.kind !== "track-marker" || object.confidence < detectionThreshold || !frame.classes.includes(object.kind)) continue;
+          const point = { x: object.anchor[0], y: object.anchor[1] };
+          const slot = object.track === kind && Number.isInteger(object.value)
+            ? slots.find(slot => slot.value === object.value)
+            : slots.find(slot => polygonContains(slot.polygon, point));
+          if (slot) matching.push(slot);
+        }
       }
-      const empty = kind === "self-destruct" && !matching.length && frame.emptyDestruction;
+      const empty = !handOverTrack && kind === "self-destruct" && !matching.length && frame.emptyDestruction;
       if (!tracks.has(kind) && !matching.length && !empty) continue;
-      const reading = tracks.get(kind) ?? { value: null, pending: 0, status: "checking", initialized: false };
+      const reading = tracks.get(kind) ?? { value: null, pending: 0, gapFrames: 0, status: "checking", initialized: false };
       tracks.set(kind, reading);
       if (matching.length !== 1 && !empty) {
-        if (matching.length === 0 && timestamp - reading.observedAt <= COUNTER_READING_GAP_MS) continue;
+        reading.gapFrames = (reading.gapFrames ?? 0) + 1;
+        if (!handOverTrack && matching.length === 0 && reading.gapFrames <= trackMaxGapFrames &&
+            timestamp - reading.observedAt <= COUNTER_READING_GAP_MS) continue;
         reading.pending = 0;
+        reading.gapFrames = 0;
+        reading.candidate = undefined;
+        reading.candidateSince = undefined;
         reading.status = "uncertain";
         if (current.has(kind)) current.get(kind).status = "uncertain";
         continue;
       }
+      reading.gapFrames = 0;
       const value = empty ? null : matching[0].value;
       const candidate = empty ? "empty" : value;
-      reading.pending = candidate === reading.candidate && timestamp - reading.observedAt <= COUNTER_READING_GAP_MS
-        ? reading.pending + 1 : 1;
+      const continuing = candidate === reading.candidate && timestamp - reading.observedAt <= COUNTER_READING_GAP_MS;
+      reading.pending = continuing ? reading.pending + 1 : 1;
+      if (!continuing) reading.candidateSince = timestamp;
       reading.candidate = candidate;
       reading.observedAt = timestamp;
       reading.status = "checking";
       if (current.has(kind)) current.get(kind).status = "checking";
-      if (reading.pending >= 2 || (reading.initialized && value === reading.value)) {
+      const criticalTransition = !empty && (
+        matching[0].value === 0 ||
+        (matching[0].enabled && !(reading.initialized && trackActivation(kind, reading.value)))
+      );
+      const requiredFrames = criticalTransition ? trackActivationFrames : trackFrames;
+      const requiredDuration = criticalTransition ? trackActivationDuration : trackDuration;
+      const sustained = reading.pending >= requiredFrames &&
+        timestamp - (reading.candidateSince ?? timestamp) >= requiredDuration;
+      if (sustained || (reading.initialized && value === reading.value)) {
         reading.value = value;
         reading.initialized = true;
         reading.status = empty ? "inactive" : "confirmed";

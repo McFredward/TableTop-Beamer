@@ -5878,11 +5878,12 @@ const server = createServer(async (req, res) => {
           }
         } catch {}
       }
+      const xenoOverlayActive = Boolean(xenoAiEngine.isBoardOverlayActive?.(boardId));
       const presentationActive = Boolean(
         activeSuppressingPresentation(liveSessionState.snapshot.runtime?.runningAnimations, boardId, Date.now())
-        || xenoAiEngine.isBoardOverlayActive?.(boardId),
+        || xenoOverlayActive,
       );
-      sendJson(res, 200, { ...lease, paused, presentationActive, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
+      sendJson(res, 200, { ...lease, paused, presentationActive, xenoOverlayActive, boardId, projectionObjectBindings: projectionObjects.bindings(boardId),
         projectionObjectZones: projectionObjects.boardPolygons(boardId),
         projectionObjectRevision: projectionObjects.bindingRevision,
         frameId: frame ? cameraFrameId(frame) : null, activeEventTargets, activeTriggerTargets, startedAnimations: [...startedAnimations] });

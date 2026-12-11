@@ -66,3 +66,48 @@ test("the clear rail confirms zero while the other rail is occluded", () => {
     assert.equal(reading.emptyDestruction, false);
   }
 });
+
+test("an empty self-destruct rail with slightly wider printed digit strokes still confirms empty without false alarms", () => {
+  const scene = renderRails({ light: 0.72, shift: 2, occupied: [] });
+  // Thicken the printed glyph stroke on self-destruct slot 5 (simulating digital-vs-print font mismatch).
+  const slot5 = layout.find(entry => entry.track === "self-destruct" && entry.value === 5);
+  for (let y = -5; y <= 5; y++) {
+    for (let x = -6; x <= 6; x++) {
+      if (Math.abs(x - slot5.value + 3) === 2 && Math.abs(y) <= 4) {
+        scene.pixels[(slot5.cy - 2 + y) * width + slot5.cx + 2 + x] = Math.round(168 * 0.72 + 2);
+      }
+    }
+  }
+  const reading = detectTrackBeads(scene, slots);
+  assert.deepEqual(reading.objects.filter(item => item.track === "self-destruct"), []);
+  assert.equal(reading.emptyDestruction, true);
+});
+
+test("a vertical scanner beam or partial hand covering self-destruct slots 1-3 never triggers an alarm or empty state", () => {
+  const sdSlots = layout.filter(entry => entry.track === "self-destruct");
+  // Case 1: vertical bright scanner beam crossing slot 1 and the board above the rail
+  const beamScene = renderRails({ light: 0.65, occupied: [] });
+  const slot1 = sdSlots.find(entry => entry.value === 1);
+  for (let y = slot1.cy - 30; y <= slot1.cy + 14; y++) {
+    for (let x = slot1.cx - 8; x <= slot1.cx + 8; x++) {
+      const idx = y * width + x;
+      const boost = Math.round(140 * Math.exp(-((x - slot1.cx) ** 2) / 18));
+      beamScene.pixels[idx] = Math.min(255, beamScene.pixels[idx] + boost);
+    }
+  }
+  const beamReading = detectTrackBeads(beamScene, slots);
+  assert.deepEqual(beamReading.objects.filter(item => item.track === "self-destruct"), []);
+  assert.equal(beamReading.emptyDestruction, false);
+
+  // Case 2: a hand partially covering slots 1-2 (leaving >50% of the rail uncovered)
+  const handScene = renderRails({ light: 0.65, occupied: [] });
+  const slot2 = sdSlots.find(entry => entry.value === 2);
+  for (let y = slot2.cy - 28; y <= slot2.cy + 14; y++) {
+    for (let x = slot2.cx - 12; x <= slot1.cx + 12; x++) {
+      handScene.pixels[y * width + x] = 138;
+    }
+  }
+  const handReading = detectTrackBeads(handScene, slots);
+  assert.deepEqual(handReading.objects.filter(item => item.track === "self-destruct"), []);
+  assert.equal(handReading.emptyDestruction, false);
+});

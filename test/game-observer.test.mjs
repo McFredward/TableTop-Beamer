@@ -408,3 +408,63 @@ test("counter automation uses the selected board's cryochamber and validates bot
   assert.deepEqual([4, 3, 1, 0, null, -1].map(value => trackActivation("self-destruct", value)),
     [false, true, true, true, false, undefined]);
 });
+
+test("trackConfirmation prevents transient glitches and hand occlusion from activating self-destruct", () => {
+  const observer = createGameObserver(layout, {
+    kinds: [],
+    trackConfirmation: { frames: 3, duration: 900, activationFrames: 4, activationDuration: 1600, maxGapFrames: 1 },
+  });
+  let seq = 0;
+  let time = 1795718200000;
+  const step = (objects, { emptyDestruction = false, dt = 400, classes = ["track-marker", "hand"] } = {}) => {
+    time += dt;
+    return observer.observe({
+      frameId: `${time}-1-${++seq}`,
+      classes,
+      coverage: [0, 0, 1, 1],
+      objects,
+      emptyDestruction,
+    });
+  };
+  const sdTrack = snap => snap.tracks.find(track => track.kind === "self-destruct");
+  const sdEffect = snap => snap.effects.find(effect => effect.kind === "self-destruct");
+  const slot2 = layout.slots.find(slot => slot.track === "self-destruct" && slot.value === 2);
+  const falseTwo = item("track-marker", slot2.x / 1600, 0.9514);
+  const handOverTrack = {
+    kind: "hand",
+    confidence: 0.88,
+    anchor: [slot2.x / 1600, 0.9514],
+    box: [slot2.x / 1600 - 0.03, 0.91, 0.06, 0.08],
+  };
+
+  // Start with empty self-destruct rail -> confirms inactive after sustained empty readings.
+  assert.equal(sdTrack(step([], { emptyDestruction: true })).status, "checking");
+  assert.equal(sdTrack(step([], { emptyDestruction: true })).status, "checking");
+  assert.equal(sdTrack(step([], { emptyDestruction: true })).status, "checking");
+  const idle = step([], { emptyDestruction: true });
+  assert.equal(sdTrack(idle).status, "inactive");
+  assert.equal(sdTrack(idle).value, null);
+  assert.equal(sdEffect(idle).active, false);
+
+  // Two isolated glitches separated by 2 blank frames must NEVER stitch together to activate the alarm.
+  step([falseTwo]);
+  step([]);
+  step([]);
+  step([falseTwo]);
+  assert.equal(sdEffect(step([falseTwo])).active, false);
+
+  // A hand overlapping the track resets any pending self-destruct streak and never fires the alarm.
+  const duringHand = step([falseTwo, handOverTrack]);
+  assert.equal(sdTrack(duringHand).status, "uncertain");
+  assert.equal(sdEffect(duringHand).active, false);
+
+  // Genuine sustained placement on slot 2 requires >= 4 frames and >= 1600ms dwell before alarming.
+  assert.equal(sdEffect(step([falseTwo])).active, false); // t=0 (1)
+  assert.equal(sdEffect(step([falseTwo])).active, false); // t=400 (2)
+  assert.equal(sdEffect(step([falseTwo])).active, false); // t=800 (3)
+  assert.equal(sdEffect(step([falseTwo])).active, false); // t=1200 (4, < 1600ms)
+  const confirmed = step([falseTwo]);                     // t=1600 (5, >= 1600ms)
+  assert.equal(sdTrack(confirmed).status, "confirmed");
+  assert.equal(sdTrack(confirmed).value, 2);
+  assert.equal(sdEffect(confirmed).active, true);
+});

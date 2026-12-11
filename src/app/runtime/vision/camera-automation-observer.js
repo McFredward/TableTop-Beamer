@@ -138,6 +138,7 @@ export async function runCameraAutomation() {
   async function observeTracks(lease, signal, frame) {
     const { frameId, boardId, token, since } = lease;
     if (!setup.tracks || Number(frameId.split("-")[0]) < since) return;
+    if (lease.xenoOverlayActive) return;
     if (setup.lastTrackFrame === frameId) return;
     if (!frame) {
       const bitmap = await readCameraBitmap(frameId, signal);
@@ -147,8 +148,15 @@ export async function runCameraAutomation() {
     }
     if (frame.width !== setup.width || frame.height !== setup.height) return;
     setup.lastTrackFrame = frameId;
-    const { tracks } = setup.tracks.observe({ ...setup.beads.read(frame, Number(frameId.split("-")[0])), frameId,
-      classes: ["track-marker"], coverage: [0, 0, 1, 1] });
+    const trackReading = setup.beads.read(frame, Number(frameId.split("-")[0]));
+    const recentHands = setup.lastHands && performance.now() - setup.lastHands.at <= 1500 ? setup.lastHands.hands : [];
+    const { tracks } = setup.tracks.observe({
+      ...trackReading,
+      objects: recentHands.length ? [...trackReading.objects, ...recentHands] : trackReading.objects,
+      frameId,
+      classes: recentHands.length ? ["track-marker", "hand"] : ["track-marker"],
+      coverage: [0, 0, 1, 1],
+    });
     const detectedEvents = setup.events.observeTracks(tracks, frameId);
     const dispatchTrackEvents = async () => {
       const starts = detectedEvents.filter(action => action.action === "start");
@@ -194,6 +202,12 @@ export async function runCameraAutomation() {
       if (setup !== current) return;
       current.last.set(modelId, model.frameId);
       current.lastModelResultAt = performance.now();
+      if (reading.classes.includes("hand")) {
+        current.lastHands = {
+          hands: reading.objects.filter(item => item.kind === "hand" && item.confidence >= 0.35),
+          at: current.lastModelResultAt,
+        };
+      }
       const { actions } = presentationActive ? { actions: [] } : current.bindings.observe(modelId, reading);
       if (!presentationActive && current.alien?.modelId === modelId && reading.classes.includes(current.alien.className)) {
         current.alien.follow(reading);
@@ -312,7 +326,10 @@ export async function runCameraAutomation() {
         follow: followDetectedCount(selection.alien.className, selection.alien.minConfidence) };
       if (setup.trackBindings.length || selection.readsEventTracks) {
         const layout = makeGameLayout(selection.board, registration, width, height);
-        setup.tracks = createGameObserver(layout, { kinds: [] });
+        setup.tracks = createGameObserver(layout, {
+          kinds: [],
+          trackConfirmation: { frames: 3, duration: 900, activationFrames: 4, activationDuration: 1600, maxGapFrames: 1 },
+        });
         setup.beads = createCameraTrackReader(selection.board, layout, cv, registration, reference, frame);
       }
     }
