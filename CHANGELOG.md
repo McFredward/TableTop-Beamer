@@ -10,6 +10,28 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.2.1] — 2026-12-11
+
+### Added
+
+- **Off-board Bio-Iris scan highlights & optional Live AI Scout (`Settings → AI`).** While the classic crimson scanning sweep runs across the game board, TT-Beamer now also locks onto interesting off-board tabletop zones (such as player character boards and wound changes) with a distinct Bio-Optical Iris / Motion-Tracker animation — zero extra setup and zero extra LLM latency by default, plus an optional non-blocking parallel **Live AI Scout Highlights** mode.
+- **Cancel active scan via Undo.** Pressing **Undo** (`↩ Cancel Scan`) while the AI Xeno Player is scanning or thinking (including during a physical Card Scan) immediately aborts the in-flight request/CLI process and cleanly restores the pre-scan state.
+
+### Changed
+
+- **Tactical is now the default AI Xeno Playstyle**, and all three playstyles (*Tactical*, *Ruthless*, *Cinematic Horror*) are deeply differentiated across turn strategy, pass/card economy, and Attack/Event Card Scanner selection.
+- **Smoother AI Xeno tabletop flow.** Kept the **Passed** HUD visible until the next cube drop (with automatic immediate pass when the last card in hand is resolved), cleared post-scan Attack board highlights on cube drop without accidentally starting the next turn, and sharpened full-table camera images sent to the AI so player boards, wounds, and Larvae remain clearly legible.
+- **Larva attacks follow official Nemesis infestation rules directly.** Larva attacks no longer trigger an Intruder Attack Card Scan — they display and narrate the direct Infestation directive immediately.
+- **Removed automatic corpse trigger from Nemesis `casualty-protocol`.** Prevents false corpse detections from firing the Evacuation / Casualty alarm automatically while preserving manual playback.
+
+### Fixed
+
+- **Hardened Nemesis Self-Destruct & Round track bead detection.** Eroded `darkCore` masks away from printed digit edges, added hand and vertical scan-beam occlusion rejection (`sampleOuterLevel`), required sustained confirmation (4 frames / 1.6 s) for critical self-destruct transitions, improved `emptyDestruction` recognition when removing beads from slots `6..0`, and paused track polling during active Xeno board overlays without interfering with Hyperspace Jump abort detection.
+- **Stopped `PASS` Trigger Pad occupancy from blocking board camera triggers.** `isBoardOverlayActive()` now suppresses board triggers only when Xeno AI is directly projecting onto the game board (scanning sweep or room/corridor highlights), so Malfunction/Fire/Noise tokens continue triggering normally while the cube rests on the side `PASS` pad.
+- **Normalized `outside-space` starfield speed on Dashboard.** Scaled star velocities and streaks relative to the 1920 px output reference so the Dashboard preview matches `/output/` speed 1:1.
+
+---
+
 ## [2.2.0] — 2026-12-10
 
 ### Added
