@@ -49,12 +49,12 @@ and trigger everything from your phone during play.
   <img
     src="readme-assets/example_board.gif"
     width="250"
-    alt="TableTop Beamer overview"
+    alt="Nemesis live tabletop scene with projected malfunction sparks, flickering noise corridors, Hibernatorium glow, and intruder lighting"
   />
   <img
     src="readme-assets/example_board_frostpunk.gif"
     width="250"
-    alt="TableTop Beamer overview"
+    alt="Frostpunk tabletop scene with projected snowstorm and glowing generator tower"
   />
 </p>
 
@@ -83,10 +83,11 @@ at once.
 A USB camera on the Raspberry Pi sends images to the TT-Beamer PC for local processing.
 
 > [!IMPORTANT]
-> **All current Nemesis training images come from my setup**, including my
-> table, camera angle, lighting, and projector. The recognition model may miss
-> or misclassify more pieces on other setups. Images from your table can help
-> improve recognition across different setups.
+> **All current real Nemesis training and test images still come from my setup**
+> (supplemented by synthetic renders), including my table, camera angle,
+> lighting, and projector. The recognition model may still miss or misclassify
+> more pieces on other setups. Real photos from your table can help improve
+> recognition across different setups.
 > [How to contribute your own camera images](docs/BOARD-VISION.md#submit-labeled-camera-scenes)
 
 - **Auto calibrate.** The camera watches a series of projected patterns while TT-Beamer aligns the projection to the board. The result is saved as `autocalibrated` and activated immediately. Clear the board before calibrating.
