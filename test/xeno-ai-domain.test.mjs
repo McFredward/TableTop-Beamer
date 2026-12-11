@@ -104,10 +104,12 @@ test("All 4 Nemesis & Lockdown topologies satisfy {1,2,3,4} invariant and match 
     for (const tcName of topo.tcNetworks) {
       assert.ok(roomNames.has(tcName), `${boardId} missing TC polygon ${tcName}`);
     }
-    // Optional by default on all supported board files
+    // Optional by default on all supported board files, with Tactical as default playstyle
     assert.equal(boardJson.xenoAi?.supported, true);
     assert.equal(boardJson.xenoAi?.enabled, false);
+    assert.equal(boardJson.xenoAi?.difficulty, "tactical");
   }
+  assert.equal(normalizeXenoAiConfig({}, "nemesis-board-b").difficulty, "tactical");
   assert.equal(isXenoAiSupportedBoard("frostpunk"), false);
 });
 

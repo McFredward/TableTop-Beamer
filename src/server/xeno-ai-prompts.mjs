@@ -69,16 +69,16 @@ export const PLAYSTYLE_PROFILES = Object.freeze({
   }),
 });
 
-export function getPlaystyleProfile(difficulty = "ruthless") {
-  const key = String(difficulty || "ruthless").trim().toLowerCase();
-  return PLAYSTYLE_PROFILES[key] ?? PLAYSTYLE_PROFILES.ruthless;
+export function getPlaystyleProfile(difficulty = "tactical") {
+  const key = String(difficulty || "tactical").trim().toLowerCase();
+  return PLAYSTYLE_PROFILES[key] ?? PLAYSTYLE_PROFILES.tactical;
 }
 
-export function buildCardScanSystemPrompt({ difficulty = "ruthless" } = {}) {
+export function buildCardScanSystemPrompt({ difficulty = "tactical" } = {}) {
   return getPlaystyleProfile(difficulty).cardScanSystem;
 }
 
-export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventPhaseMode = "official-p27" }) {
+export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventPhaseMode = "official-p27" }) {
   const lockdown = isLockdownBoard(boardId);
   const topology = getBoardTopology(boardId);
   const maxRoomStr = String(topology?.roomCount ?? 21).padStart(3, "0");

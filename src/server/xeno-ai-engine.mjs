@@ -117,6 +117,7 @@ export function createXenoAiEngine({
   };
   let busy = false;
   let activeAbort = null;
+  let activeRun = null; // { kind: "turn" | "card_scan", boardId, abort, restoreMatch, hadDirectOverlay, cancelled: false }
   let writeQueue = Promise.resolve();
   let logWriteQueue = Promise.resolve();
 
@@ -284,18 +285,19 @@ export function createXenoAiEngine({
     };
   }
 
+  function hasDirectBoardProjection(m) {
+    if (!m) return false;
+    if (m.phase === "scanning" || m.phase === "thinking") return true;
+    const hasHighlights = Boolean(
+      m.activePlay?.highlights?.rooms?.length || m.activePlay?.highlights?.corridors?.length,
+    );
+    if ((m.phase === "active_play" || m.phase === "card_scan") && hasHighlights) return true;
+    return false;
+  }
+
   function isBoardOverlayActive(boardId = getActiveBoardId?.()) {
     if (!isEnabledFor(boardId) || !match || match.boardId !== boardId) return false;
-    if (["scanning", "thinking", "card_scan"].includes(match.phase)) return true;
-    if ((match.phase === "active_play" || match.phase === "passed") && Boolean(match.activePlay)) {
-      const hasHighlights = Boolean(
-        match.activePlay.highlights?.rooms?.length || match.activePlay.highlights?.corridors?.length,
-      );
-      // Suppress camera triggers while a board spotlight is active OR while the cube is still on the pad
-      // awaiting execution; if an Event card (no board highlights) remains displayed on the side HUD
-      // with an empty pad until the next Xeno turn, let normal board camera triggers keep running!
-      if (hasHighlights || triggerPadStatus.state === "occupied") return true;
-    }
+    if (hasDirectBoardProjection(match)) return true;
     if (lastOverlayEndedAt > 0 && now() - lastOverlayEndedAt < OVERLAY_COOLDOWN_MS) return true;
     return false;
   }
@@ -359,6 +361,10 @@ export function createXenoAiEngine({
     if (copy.phase === "scanning" || copy.phase === "thinking") {
       copy.phase = copy.passedThisRound ? "passed" : "standby";
     }
+    if (copy.activePlay?.cardScan?.status === "scanning") {
+      copy.activePlay.cardScan.status = "awaiting_cards";
+    }
+    copy.scanFocus = null;
     copy.audioCue = null;
     return copy;
   }
@@ -382,9 +388,20 @@ export function createXenoAiEngine({
       return { supported: false, enabled: false, showInDashboard, allowThoughtViewer, cameraConnected, config: null, match: null, savedSessions: [] };
     }
     const activeMatch = cfg.enabled ? ensureMatchFor(boardId) : (match?.boardId === boardId ? match : null);
+    const isActiveScan = Boolean(
+      activeMatch && (
+        (activeRun && activeRun.boardId === boardId && (activeRun.kind === "turn" || activeRun.kind === "card_scan"))
+        || activeMatch.phase === "scanning"
+        || activeMatch.phase === "thinking"
+        || (activeMatch.phase === "card_scan" && activeMatch.activePlay?.cardScan?.status === "scanning")
+      )
+    );
     const canUndoLastTurn = Boolean(activeMatch && lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === activeMatch.matchId);
-    const canUndo = Boolean(activeMatch && undoStack.length > 0 && undoStack[undoStack.length - 1]?.matchId === activeMatch.matchId);
-    const canRedo = Boolean(activeMatch && redoStack.length > 0 && redoStack[redoStack.length - 1]?.matchId === activeMatch.matchId);
+    const canUndo = Boolean(
+      isActiveScan
+      || (activeMatch && undoStack.length > 0 && undoStack[undoStack.length - 1]?.matchId === activeMatch.matchId)
+    );
+    const canRedo = Boolean(!isActiveScan && activeMatch && redoStack.length > 0 && redoStack[redoStack.length - 1]?.matchId === activeMatch.matchId);
     return {
       supported: true,
       enabled: cfg.enabled,
@@ -715,6 +732,13 @@ export function createXenoAiEngine({
     }
     const wantEnable = Boolean(enabled);
     if (!wantEnable) {
+      if (activeRun && activeRun.boardId === target) {
+        activeRun.cancelled = true;
+        try { activeRun.abort.abort(); } catch {}
+        activeRun = null;
+        activeAbort = null;
+        busy = false;
+      }
       if (match) upsertSavedSession(match);
       if (isBoardOverlayActive(target)) lastOverlayEndedAt = now();
       enabledByBoard[target] = false;
@@ -791,6 +815,11 @@ export function createXenoAiEngine({
   async function startNewMatch(boardId = getActiveBoardId?.()) {
     const cfg = boardConfigFor(boardId);
     if (!cfg) throw new Error(`Board "${boardId}" does not support AI Xeno Player.`);
+    if (activeRun) {
+      activeRun.cancelled = true;
+      try { activeRun.abort.abort(); } catch {}
+      activeRun = null;
+    }
     if (activeAbort) {
       activeAbort.abort();
       activeAbort = null;
@@ -847,9 +876,19 @@ export function createXenoAiEngine({
       }
     }
 
+    const abort = new AbortController();
+    const signal = abort.signal;
+    const run = {
+      kind: "turn",
+      boardId,
+      abort,
+      restoreMatch: cloneObj(preTurnUndoCandidate),
+      hadDirectOverlay: true,
+      cancelled: false,
+    };
     busy = true;
-    activeAbort = new AbortController();
-    const signal = activeAbort.signal;
+    activeAbort = abort;
+    activeRun = run;
     const turnStartedAt = now();
     let scoutAbort = null;
     let scoutTimer = null;
@@ -1047,6 +1086,9 @@ export function createXenoAiEngine({
           schema: XENO_TURN_DECISION_SCHEMA,
           signal,
         });
+        if (run.cancelled || signal.aborted) {
+          return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+        }
         if (response.sessionId) nextSessionId = response.sessionId;
         const check = validateXenoDecision(match, response.decision);
         void appendThoughtLog({
@@ -1132,12 +1174,27 @@ export function createXenoAiEngine({
           },
         };
       }
+      if (run.cancelled || signal.aborted) {
+        return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+      }
       const turnAudioCue = await buildAudioCueForMatch(match, cfg);
+      if (run.cancelled || signal.aborted) {
+        return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+      }
       if (turnAudioCue) match = { ...match, audioCue: turnAudioCue };
+      // When the scanning laser finishes directly into PASS or a non-highlighted play on the side HUD,
+      // apply the brief fade-out cooldown so the fading crimson beam never false-triggers board cameras;
+      // after 1.8s normal board triggers resume even while the red cube stays on the side Trigger Pad!
+      if (match.phase === "passed" || (match.phase === "active_play" && !hasDirectBoardProjection(match))) {
+        lastOverlayEndedAt = now();
+      }
       await persist();
       broadcast("xeno-ai-turn-ready");
       return { ok: true, snapshot: getPublicSnapshot(boardId) };
     } catch (err) {
+      if (run.cancelled || signal.aborted) {
+        return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+      }
       void appendThoughtLog({
         eventType: "turn_error",
         matchId: match?.matchId ?? null,
@@ -1147,6 +1204,7 @@ export function createXenoAiEngine({
         elapsedMs: Math.max(0, now() - turnStartedAt),
         error: err.message || String(err),
       });
+      lastOverlayEndedAt = now();
       match = {
         ...match,
         phase: "error",
@@ -1167,8 +1225,11 @@ export function createXenoAiEngine({
         try { scoutAbort.abort(); } catch {}
         scoutAbort = null;
       }
-      busy = false;
-      activeAbort = null;
+      if (activeRun === run) {
+        busy = false;
+        activeAbort = null;
+        activeRun = null;
+      }
     }
   }
 
@@ -1184,9 +1245,20 @@ export function createXenoAiEngine({
     if (busy) {
       return { skipped: true, reason: "busy", snapshot: getPublicSnapshot(boardId) };
     }
+    const preScanSnapshot = cloneObj(match);
+    const abort = new AbortController();
+    const signal = abort.signal;
+    const run = {
+      kind: "card_scan",
+      boardId,
+      abort,
+      restoreMatch: preScanSnapshot,
+      hadDirectOverlay: hasDirectBoardProjection(match),
+      cancelled: false,
+    };
     busy = true;
-    activeAbort = new AbortController();
-    const signal = activeAbort.signal;
+    activeAbort = abort;
+    activeRun = run;
     const scanStartedAt = now();
     try {
       const scan = match.activePlay.cardScan;
@@ -1201,7 +1273,7 @@ export function createXenoAiEngine({
       const images = collectImages(imageBase64);
       void saveLastScanImage(images);
       const obs = buildBoardObservationFromDetections(boardObservation) ?? lastBoardObservation;
-      const activeDifficulty = boardConfigFor(boardId)?.difficulty ?? match.rules?.difficulty ?? "ruthless";
+      const activeDifficulty = boardConfigFor(boardId)?.difficulty ?? match.rules?.difficulty ?? "tactical";
       const systemPrompt = buildCardScanSystemPrompt({ difficulty: activeDifficulty });
       const userPrompt = buildCardScanPrompt({ state: match, scan, boardObservation: obs, difficulty: activeDifficulty });
 
@@ -1214,6 +1286,9 @@ export function createXenoAiEngine({
         schema: XENO_CARD_SCAN_SCHEMA,
         signal,
       });
+      if (run.cancelled || signal.aborted) {
+        return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+      }
 
       const out = response.decision ?? {};
       const identifiedSlots = Array.isArray(out.identifiedSlots)
@@ -1277,7 +1352,7 @@ export function createXenoAiEngine({
       }
 
       const slotIdx = Math.max(0, Math.min(scan.slotCount - 1, rawSlotIdx));
-      pushUndoState(match);
+      pushUndoState(preScanSnapshot);
 
       void appendThoughtLog({
         eventType: "card_scan",
@@ -1311,11 +1386,17 @@ export function createXenoAiEngine({
       }, { now: now() });
       if (response.sessionId) match = { ...match, providerSessionId: response.sessionId };
       const scanChoiceCue = await buildAudioCueForMatch(match, boardConfigFor(boardId));
+      if (run.cancelled || signal.aborted) {
+        return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+      }
       if (scanChoiceCue) match = { ...match, audioCue: scanChoiceCue };
       await persist();
       broadcast("xeno-ai-card-scan-chosen");
       return { ok: true, snapshot: getPublicSnapshot(boardId) };
     } catch (err) {
+      if (run.cancelled || signal.aborted) {
+        return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+      }
       void appendThoughtLog({
         eventType: "card_scan_error",
         matchId: match?.matchId ?? null,
@@ -1340,8 +1421,11 @@ export function createXenoAiEngine({
       broadcast("xeno-ai-error");
       throw err;
     } finally {
-      busy = false;
-      activeAbort = null;
+      if (activeRun === run) {
+        busy = false;
+        activeAbort = null;
+        activeRun = null;
+      }
     }
   }
 
@@ -1374,6 +1458,7 @@ export function createXenoAiEngine({
       previousBoardObservation = lastBoardObservation;
       lastBoardObservation = postObs;
     }
+    const hadBoardOverlay = hasDirectBoardProjection(match);
     const wasPassed = Boolean(match.passedThisRound);
     const completed = completeActivePlay(match, { now: now() });
     const autoPassed = !wasPassed && Boolean(completed.passedThisRound);
@@ -1383,7 +1468,7 @@ export function createXenoAiEngine({
       if (passCue) cue = passCue;
     }
     match = { ...completed, audioCue: cue };
-    lastOverlayEndedAt = now();
+    if (hadBoardOverlay) lastOverlayEndedAt = now();
     await persist();
     broadcast("xeno-ai-executed");
     return getPublicSnapshot(boardId);
@@ -1591,10 +1676,85 @@ export function createXenoAiEngine({
 
   async function undoMatchStep({ boardId = getActiveBoardId?.() } = {}) {
     if (!match || match.boardId !== boardId) return { ok: false, error: "No active match.", snapshot: getPublicSnapshot(boardId) };
-    if (busy) return { ok: false, error: "Wait for the current AI turn to finish first.", snapshot: getPublicSnapshot(boardId) };
+
+    // Pressing Undo during an active scan/think immediately cancels it and restores pre-scan state!
+    if (activeRun && activeRun.boardId === boardId && (activeRun.kind === "turn" || activeRun.kind === "card_scan")) {
+      const run = activeRun;
+      run.cancelled = true;
+      activeRun = null;
+      busy = false;
+      activeAbort = null;
+      try { run.abort.abort(); } catch {}
+      if (run.hadDirectOverlay || hasDirectBoardProjection(match)) {
+        lastOverlayEndedAt = now();
+      }
+      const restored = sanitizeSnapshotForStack(run.restoreMatch) || cloneObj(run.restoreMatch);
+      match = {
+        ...restored,
+        providerSessionId: match.providerSessionId,
+        chatMessages: Array.isArray(match.chatMessages) ? [...match.chatMessages] : (restored?.chatMessages ?? []),
+        scanFocus: null,
+        lastError: null,
+        audioCue: nextCueMeta("stop_scan"),
+        updatedAt: now(),
+      };
+      if (match.phase === "card_scan" && match.activePlay?.cardScan) {
+        match = {
+          ...match,
+          activePlay: {
+            ...match.activePlay,
+            cardScan: {
+              ...match.activePlay.cardScan,
+              status: "awaiting_cards",
+              padGate: triggerPadStatus.state === "occupied" ? "remove_to_scan" : "ready_to_scan",
+            },
+          },
+        };
+      }
+      await persist();
+      broadcast("xeno-ai-scan-cancelled");
+      return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+    }
+
+    // Handle stale scanning/thinking phase (e.g. recovered without an active handle)
+    if (match.phase === "scanning" || match.phase === "thinking") {
+      lastOverlayEndedAt = now();
+      match = {
+        ...match,
+        phase: match.passedThisRound ? "passed" : "standby",
+        scanFocus: null,
+        lastError: null,
+        audioCue: nextCueMeta("stop_scan"),
+        updatedAt: now(),
+      };
+      await persist();
+      broadcast("xeno-ai-scan-cancelled");
+      return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+    }
+    if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "scanning") {
+      match = {
+        ...match,
+        audioCue: nextCueMeta("stop_scan"),
+        activePlay: {
+          ...match.activePlay,
+          cardScan: {
+            ...match.activePlay.cardScan,
+            status: "awaiting_cards",
+            padGate: triggerPadStatus.state === "occupied" ? "remove_to_scan" : "ready_to_scan",
+          },
+        },
+        updatedAt: now(),
+      };
+      await persist();
+      broadcast("xeno-ai-scan-cancelled");
+      return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
+    }
+
+    if (busy) return { ok: false, error: "Wait for the current AI action to finish first.", snapshot: getPublicSnapshot(boardId) };
     if (!undoStack.length || undoStack[undoStack.length - 1]?.matchId !== match.matchId) {
       return { ok: false, error: "Nothing to undo.", snapshot: getPublicSnapshot(boardId) };
     }
+    const hadBoardOverlay = hasDirectBoardProjection(match);
     const prev = undoStack.pop();
     const curClean = sanitizeSnapshotForStack(match);
     if (curClean) {
@@ -1605,9 +1765,11 @@ export function createXenoAiEngine({
       ...cloneObj(prev),
       providerSessionId: match.providerSessionId,
       chatMessages: Array.isArray(match.chatMessages) ? [...match.chatMessages] : (prev.chatMessages ?? []),
+      scanFocus: null,
       audioCue: nextCueMeta("stop_scan"),
       updatedAt: now(),
     };
+    if (hadBoardOverlay) lastOverlayEndedAt = now();
     await persist();
     broadcast("xeno-ai-undo");
     return { ok: true, snapshot: getPublicSnapshot(boardId) };

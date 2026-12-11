@@ -51,16 +51,16 @@ async function apiJson(url, body = undefined) {
 
 const PLAYSTYLE_DETAILS = Object.freeze([
   {
-    value: "ruthless",
-    label: "Ruthless (Maximize crew elimination)",
-    name: "Ruthless",
-    description: "Unforgiving tournament play: focus-fires the most wounded or isolated character, hard-blocks escape & objective choke points, passes strictly to keep killer combos, retreats/heals wounded Aliens, and always picks the single deadliest Attack or Event card during card scans.",
-  },
-  {
     value: "tactical",
     label: "Tactical (Disciplined pressure)",
     name: "Tactical",
     description: "Competitive, fair-minded strategy: contests objectives and spreads multi-sector pressure across the map without single-player spawn tunneling, keeps balanced pass discipline, and favors high-pressure wounds/crises over early instant-Kill swings when scanning cards.",
+  },
+  {
+    value: "ruthless",
+    label: "Ruthless (Maximize crew elimination)",
+    name: "Ruthless",
+    description: "Unforgiving tournament play: focus-fires the most wounded or isolated character, hard-blocks escape & objective choke points, passes strictly to keep killer combos, retreats/heals wounded Aliens, and always picks the single deadliest Attack or Event card during card scans.",
   },
   {
     value: "cinematic",
@@ -155,6 +155,9 @@ if (!isFinalOutput) {
   let positioningActive = false;
   let hudInteractState = null; // { overlay, box, label, layout, dragging, clamped, lastPreviewAt, previewTimer }
   let busyAction = false;
+  let activeActionKind = null; // "turn" | "scan" | null
+  let activeActionCancelled = false;
+  let undoCancelInFlight = false;
   let verifyBusy = false;
   let verifyFeedback = null; // { providerId, tone: "ok"|"checking"|"error", message }
   let pendingActivation = false;
@@ -744,12 +747,27 @@ if (!isFinalOutput) {
       }
     }
 
-    // Direct Undo / Redo buttons (always visible in Dashboard panel)
+    // Direct Undo / Redo buttons (always visible in Dashboard panel).
+    // While scanning or thinking, Undo stays enabled so pressing it immediately cancels the active scan!
+    const isScanningOrThinking = Boolean(
+      (m && (
+        m.phase === "scanning"
+        || m.phase === "thinking"
+        || (m.phase === "card_scan" && m.activePlay?.cardScan?.status === "scanning")
+      ))
+      || (busyAction && (activeActionKind === "turn" || activeActionKind === "scan"))
+    );
     if (dashUndoBtn) {
-      dashUndoBtn.disabled = busyAction || !m?.canUndo;
+      dashUndoBtn.disabled = isScanningOrThinking
+        ? undoCancelInFlight
+        : (busyAction || !m?.canUndo);
+      dashUndoBtn.textContent = isScanningOrThinking ? "↩ Cancel Scan" : "↩ Undo";
+      dashUndoBtn.title = isScanningOrThinking
+        ? "Cancel the active Xeno scan / thinking"
+        : "Undo last Xeno step";
     }
     if (dashRedoBtn) {
-      dashRedoBtn.disabled = busyAction || !m?.canRedo;
+      dashRedoBtn.disabled = busyAction || isScanningOrThinking || !m?.canRedo;
     }
 
     // Opt-in AI Thoughts toggle button + scrollable thought viewer (enabled in Settings -> AI)
@@ -2179,10 +2197,11 @@ if (!isFinalOutput) {
 
       const playstyleSel = document.createElement("select");
       playstyleSel.dataset.xenoPlaystyleSelect = "1";
-      const activePlaystyle = getPlaystyleInfo(cfg.difficulty);
+      const currentDifficulty = cfg.difficulty || "tactical";
+      const activePlaystyle = getPlaystyleInfo(currentDifficulty);
       playstyleSel.title = `${activePlaystyle.name}: ${activePlaystyle.description}`;
       for (const p of PLAYSTYLE_DETAILS) {
-        const opt = new Option(p.label, p.value, false, p.value === cfg.difficulty);
+        const opt = new Option(p.label, p.value, false, p.value === currentDifficulty);
         opt.title = p.description;
         playstyleSel.add(opt);
       }
@@ -2219,7 +2238,7 @@ if (!isFinalOutput) {
           tooltip.append(row);
         }
       };
-      renderPlaystyleTooltip(cfg.difficulty);
+      renderPlaystyleTooltip(currentDifficulty);
 
       playstyleSel.addEventListener("change", () => {
         const nextInfo = getPlaystyleInfo(playstyleSel.value);
@@ -3465,10 +3484,18 @@ if (!isFinalOutput) {
     }
     if (action === "trigger-turn") {
       void runAction(async () => {
-        const boardId = latestSnapshot?.match?.boardId;
-        const ctx = await captureCameraTurnContext(boardId);
-        const res = await apiJson("/api/xeno-ai/match/turn", { boardId, ...ctx });
-        if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+        activeActionKind = "turn";
+        activeActionCancelled = false;
+        try {
+          const boardId = latestSnapshot?.match?.boardId;
+          const ctx = await captureCameraTurnContext(boardId);
+          if (activeActionCancelled) return;
+          const res = await apiJson("/api/xeno-ai/match/turn", { boardId, ...ctx });
+          if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+        } finally {
+          activeActionKind = null;
+          activeActionCancelled = false;
+        }
       });
     } else if (action === "mark-executed") {
       void runAction(async () => {
@@ -3477,11 +3504,39 @@ if (!isFinalOutput) {
         xenoHud.applySnapshot(snap);
       });
     } else if (action === "undo-step") {
-      void runAction(async () => {
-        const boardId = latestSnapshot?.match?.boardId;
-        const res = await apiJson("/api/xeno-ai/match/undo", { boardId });
-        if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
-      });
+      const m = latestSnapshot?.match;
+      const isScanningNow = Boolean(
+        (m && (
+          m.phase === "scanning"
+          || m.phase === "thinking"
+          || (m.phase === "card_scan" && m.activePlay?.cardScan?.status === "scanning")
+        ))
+        || (busyAction && (activeActionKind === "turn" || activeActionKind === "scan"))
+      );
+      if (isScanningNow) {
+        if (undoCancelInFlight) return;
+        undoCancelInFlight = true;
+        activeActionCancelled = true;
+        renderDashboard();
+        void (async () => {
+          try {
+            const boardId = latestSnapshot?.match?.boardId;
+            const res = await apiJson("/api/xeno-ai/match/undo", { boardId });
+            if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+          } catch (err) {
+            if (dashStatus) dashStatus.textContent = `Error: ${err.message}`;
+          } finally {
+            undoCancelInFlight = false;
+            renderDashboard();
+          }
+        })();
+      } else {
+        void runAction(async () => {
+          const boardId = latestSnapshot?.match?.boardId;
+          const res = await apiJson("/api/xeno-ai/match/undo", { boardId });
+          if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+        });
+      }
     } else if (action === "redo-step") {
       void runAction(async () => {
         const boardId = latestSnapshot?.match?.boardId;
@@ -3504,11 +3559,19 @@ if (!isFinalOutput) {
       });
     } else if (action === "scan-cards") {
       void runAction(async () => {
-        const boardId = latestSnapshot?.match?.boardId;
-        const slotCount = latestSnapshot?.match?.activePlay?.cardScan?.slotCount ?? 3;
-        const ctx = await captureCameraTurnContext(boardId, { forScanner: true, slotCount });
-        const res = await apiJson("/api/xeno-ai/match/scan-cards", { boardId, ...ctx });
-        if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+        activeActionKind = "scan";
+        activeActionCancelled = false;
+        try {
+          const boardId = latestSnapshot?.match?.boardId;
+          const slotCount = latestSnapshot?.match?.activePlay?.cardScan?.slotCount ?? 3;
+          const ctx = await captureCameraTurnContext(boardId, { forScanner: true, slotCount });
+          if (activeActionCancelled) return;
+          const res = await apiJson("/api/xeno-ai/match/scan-cards", { boardId, ...ctx });
+          if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+        } finally {
+          activeActionKind = null;
+          activeActionCancelled = false;
+        }
       });
     }
   });

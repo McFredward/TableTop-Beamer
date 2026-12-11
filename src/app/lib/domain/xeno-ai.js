@@ -36,8 +36,8 @@ export const CARD_CHOICE_MODES = Object.freeze([
 ]);
 
 export const DIFFICULTY_MODES = Object.freeze([
-  "ruthless",
   "tactical",
+  "ruthless",
   "cinematic",
 ]);
 
@@ -537,7 +537,7 @@ export function normalizeXenoAiConfig(raw, boardId = null) {
   const cardChoiceMode = CARD_CHOICE_MODES.includes(src.cardChoiceMode)
     ? src.cardChoiceMode
     : "camera-scan";
-  const difficulty = DIFFICULTY_MODES.includes(src.difficulty) ? src.difficulty : "ruthless";
+  const difficulty = DIFFICULTY_MODES.includes(src.difficulty) ? src.difficulty : "tactical";
   const highlights = src.boardHighlights && typeof src.boardHighlights === "object" ? src.boardHighlights : {};
   const rawAudio = src.audio && typeof src.audio === "object" ? src.audio : {};
   const soundEffects = rawAudio.soundEffects !== undefined

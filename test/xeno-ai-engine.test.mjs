@@ -1093,3 +1093,192 @@ test("Playing the last card in hand auto-passes on cube removal (no extra cube d
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("Undo during active turn scan or card scan aborts the in-flight request cleanly and PASS with cube occupied does not suppress board camera triggers", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-cancel-"));
+  let releaseBlockedCall = null;
+  try {
+    let nowClock = 500_000;
+    let mode = "block-turn";
+    let turnAborted = false;
+    let cardScanAborted = false;
+    let engine = null;
+
+    const fakeProviders = {
+      async invokeStructured({ userPrompt, signal }) {
+        if (userPrompt.includes("CARD SCANNER")) {
+          if (mode === "block-card-scan") {
+            return await new Promise((resolve, reject) => {
+              const onAbort = () => {
+                cardScanAborted = true;
+                reject(new Error("card scan aborted"));
+              };
+              signal?.addEventListener("abort", onAbort, { once: true });
+              releaseBlockedCall = () => {
+                signal?.removeEventListener("abort", onAbort);
+                resolve({ providerId: "mock", model: "mock-1", decision: {} });
+              };
+            });
+          }
+          return {
+            providerId: "mock",
+            model: "mock-1",
+            decision: {
+              identifiedSlots: [{ slotIndex: 0, cardId: "attack-09", confidence: 0.95 }],
+              chosenSlotIndex: 0,
+              chosenCardId: "attack-09",
+              detectedCardTitle: "Bite",
+              detectedCardText: "2 Serious Wounds.",
+              thoughtProcess: "Choose Bite.",
+              reasoningPublic: "Bite.",
+            },
+          };
+        }
+
+        if (mode === "block-turn") {
+          return await new Promise((resolve, reject) => {
+            const onAbort = () => {
+              turnAborted = true;
+              reject(new Error("turn aborted"));
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            releaseBlockedCall = () => {
+              signal?.removeEventListener("abort", onAbort);
+              resolve({ providerId: "mock", model: "mock-1", decision: {} });
+            };
+          });
+        }
+
+        const hand = engine.getDebugSnapshot("nemesis-board-b").debug.hand;
+        if (mode === "pass") {
+          return {
+            providerId: "mock",
+            model: "mock-1",
+            decision: {
+              action: "pass",
+              cardId: null,
+              mode: null,
+              keepCardId: hand[0] ?? null,
+              move: null,
+              attack: null,
+              effect: null,
+              publicDirective: "Hive Mind passes Round 1.",
+              thoughtProcess: "Pass to conserve hand.",
+              tacticalMemory: { revealedRooms: {}, suspectedPlayerPlans: [], intruderTracking: [], strategyNotes: "" },
+            },
+          };
+        }
+
+        // Play an Attack card with >=2 draw count to enter card_scan
+        const atkCard = hand.find(id => !["action-05", "action-06", "action-09"].includes(id)) || hand[0];
+        return {
+          providerId: "mock",
+          model: "mock-1",
+          decision: {
+            action: "play",
+            cardId: atkCard,
+            mode: "attack",
+            keepCardId: null,
+            move: null,
+            attack: { intruderType: "Adult", room: "006", targetCharacter: "Pilot" },
+            effect: null,
+            publicDirective: "Adult attacks Pilot in Room 006.",
+            thoughtProcess: "Attack Pilot.",
+            tacticalMemory: { revealedRooms: {}, suspectedPlayerPlans: [], intruderTracking: [], strategyNotes: "" },
+          },
+        };
+      },
+    };
+
+    engine = createXenoAiEngine({
+      stateFilePath: path.join(dir, "runtime-xeno-ai.json"),
+      providers: fakeProviders,
+      getActiveBoardId: () => "nemesis-board-b",
+      getBoardConfig: () => ({
+        supported: true,
+        enabled: true,
+        eventPhaseMode: "official-p27",
+        cardChoiceMode: "camera-scan",
+        boardHighlights: { enabled: true, soundEffects: false },
+        triggerZone: { cameraEnabled: true },
+      }),
+      now: () => nowClock,
+      random: () => 0.12,
+    });
+
+    await engine.setEnabled("nemesis-board-b", true, { startNew: true });
+    assert.equal(engine.getPublicSnapshot("nemesis-board-b").config.difficulty, "tactical");
+    const handBefore = [...engine.getDebugSnapshot("nemesis-board-b").debug.hand];
+
+    // 1. Start a turn scan (blocks inside provider) -> Undo immediately cancels it cleanly!
+    const pendingTurn = engine.triggerTurn({ boardId: "nemesis-board-b" });
+    await new Promise(r => setTimeout(r, 10));
+    const midScan = engine.getPublicSnapshot("nemesis-board-b");
+    assert.equal(midScan.busy, true);
+    assert.equal(midScan.match.phase, "thinking");
+    assert.equal(midScan.match.canUndo, true, "canUndo must be true while scanning/thinking even on Turn 1");
+    assert.equal(engine.isBoardOverlayActive("nemesis-board-b"), true);
+
+    const cancelTurn = await engine.undoMatchStep({ boardId: "nemesis-board-b" });
+    const turnResult = await pendingTurn;
+    assert.equal(turnAborted, true, "Provider AbortSignal must be aborted on Undo");
+    assert.equal(cancelTurn.ok, true);
+    assert.equal(cancelTurn.cancelled, true);
+    assert.equal(turnResult.cancelled, true);
+    assert.equal(cancelTurn.snapshot.busy, false);
+    assert.equal(cancelTurn.snapshot.match.phase, "standby");
+    assert.equal(cancelTurn.snapshot.match.lastError, null);
+    assert.equal(cancelTurn.snapshot.match.audioCue.kind, "stop_scan");
+    assert.deepEqual(engine.getDebugSnapshot("nemesis-board-b").debug.hand, handBefore);
+    // Cooldown protects the fading laser beam, then clears cleanly
+    assert.equal(engine.isBoardOverlayActive("nemesis-board-b"), true);
+    nowClock += 2500;
+    assert.equal(engine.isBoardOverlayActive("nemesis-board-b"), false);
+
+    // 2. Trigger an Attack that opens card_scan, start scanning cards, then press Undo mid-card-scan!
+    mode = "attack-scan";
+    const atkTurn = await engine.triggerTurn({ boardId: "nemesis-board-b" });
+    assert.equal(atkTurn.snapshot.match.phase, "card_scan");
+
+    mode = "block-card-scan";
+    const pendingCardScan = engine.resolveCardScan({ boardId: "nemesis-board-b" });
+    await new Promise(r => setTimeout(r, 10));
+    const midCardScan = engine.getPublicSnapshot("nemesis-board-b");
+    assert.equal(midCardScan.busy, true);
+    assert.equal(midCardScan.match.activePlay.cardScan.status, "scanning");
+    assert.equal(midCardScan.match.canUndo, true);
+
+    const cancelCardScan = await engine.undoMatchStep({ boardId: "nemesis-board-b" });
+    const scanResult = await pendingCardScan;
+    assert.equal(cardScanAborted, true, "Card scan AbortSignal must be aborted on Undo");
+    assert.equal(cancelCardScan.ok, true);
+    assert.equal(cancelCardScan.cancelled, true);
+    assert.equal(scanResult.cancelled, true);
+    assert.equal(cancelCardScan.snapshot.busy, false);
+    assert.equal(cancelCardScan.snapshot.match.phase, "card_scan");
+    assert.equal(cancelCardScan.snapshot.match.activePlay.cardScan.status, "awaiting_cards");
+    assert.equal(cancelCardScan.snapshot.match.lastError, null);
+
+    // 3. PASS with the red cube STILL sitting on the Trigger Pad must NOT suppress board camera triggers (e.g. Malfunction)!
+    await engine.markExecuted({ boardId: "nemesis-board-b" });
+    nowClock += 2500;
+    mode = "pass";
+    const passRes = await engine.handleTriggerPadObservation({
+      boardId: "nemesis-board-b",
+      state: "occupied",
+      transition: "placed",
+      score: 0.92,
+    });
+    assert.equal(passRes.action, "triggered_turn");
+    assert.equal(passRes.snapshot.match.phase, "passed");
+    assert.equal(passRes.snapshot.match.triggerPad.state, "occupied");
+    // Brief laser fade-out cooldown right after PASS...
+    assert.equal(engine.isBoardOverlayActive("nemesis-board-b"), true);
+    // ...then board camera automation resumes even while the cube rests on the side PASS pad!
+    nowClock += 2500;
+    assert.equal(engine.isBoardOverlayActive("nemesis-board-b"), false);
+  } finally {
+    if (releaseBlockedCall) releaseBlockedCall();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
