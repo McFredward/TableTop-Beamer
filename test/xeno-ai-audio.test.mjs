@@ -83,6 +83,26 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
   assert.match(moveDe, /entferne danach den roten Würfel/);
   assert.doesNotMatch(moveDe, /011|016/);
 
+  const larvaDe = buildXenoSpokenNarration({
+    kind: "attack",
+    intruderType: "Larva",
+    targetRoomId: "012",
+    targetCharacter: "Pilot",
+    attackDrawCount: 3,
+  }, { language: "de" });
+  assert.match(larvaDe, /Keine Angriffskarten ziehen/);
+  assert.match(larvaDe, /Kontaminationskarte/);
+
+  const larvaEn = buildXenoSpokenNarration({
+    kind: "attack",
+    intruderType: "Larva",
+    targetRoomId: "012",
+    targetCharacter: "Pilot",
+    attackDrawCount: 3,
+  }, { language: "en" });
+  assert.match(larvaEn, /Do not draw Intruder Attack cards/i);
+  assert.match(larvaEn, /Contamination card/i);
+
   const moveEn = buildXenoSpokenNarration({
     kind: "move",
     intruderType: "Adult",

@@ -1314,7 +1314,9 @@ function createXenoHudController() {
       c.fillStyle = "rgba(220, 235, 245, 0.9)";
       c.font = `600 ${Math.max(9.5, Math.min(16, Math.round(sw * 0.045)))}px monospace`;
       c.fillText(
-        `Round ${match.round} Done · Kept ${kept} · Discarded ${disc.length}`,
+        passInfo.autoPassedEmptyHand
+          ? `Round ${match.round} Done · 0 Cards Left (Auto-Pass)`
+          : `Round ${match.round} Done · Kept ${kept} · Discarded ${disc.length}`,
         sx + sw / 2,
         sy + sh * 0.36,
         sw - 16,
@@ -1373,7 +1375,7 @@ function createXenoHudController() {
       : play.mode === "move"
         ? `▶ MOVE · CORRIDOR #${card?.moveDirection ?? "?"}`
         : play.mode === "attack"
-          ? `▶ ATTACK · DRAW ${card?.attackDrawCount ?? 1}`
+          ? (play.isLarvaAttack ? "▶ INFESTATION · NO ATTACK CARDS" : `▶ ATTACK · DRAW ${card?.attackDrawCount ?? 1}`)
           : `▶ EFFECT · ${card?.specialEffectName || "ACTION"}`;
     const bodyText = hasScanOverlay
       ? (play.cardScan.chosenCardText || play.cardScan.reasoningPublic || play.publicDirective || "")

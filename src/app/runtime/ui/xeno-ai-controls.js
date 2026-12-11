@@ -656,9 +656,11 @@ if (!isFinalOutput) {
                 : "Execute on board · drop red cube when ready for next turn")
           : "Execute on board, then mark executed below",
         passed: markerPadEnabled
-          ? (m.activePlay && padOccupied
+          ? (padOccupied
               ? "Passed · remove red cube, then drop cube for next round"
-              : "Passed · drop red cube on pad to start next round")
+              : (m.lastPassSummary?.autoPassedEmptyHand
+                  ? "Passed (0 cards left) · drop red cube on pad to start next round"
+                  : "Passed · drop red cube on pad to start next round"))
           : "Passed · ready for next round",
         error: m.lastError || "AI request failed",
       }[m.phase] || m.phase;
@@ -686,7 +688,9 @@ if (!isFinalOutput) {
           ? (m.activePlay.cardScan.chosenCardName || "Chosen Card")
           : m.activePlay.action === "pass"
             ? "Xeno Passes Round"
-            : `${(m.activePlay.mode || "action").toUpperCase()} · ${m.activePlay.card?.specialEffectName || ""}`;
+            : m.activePlay.isLarvaAttack
+              ? "INFESTATION · Larva (No Attack Cards)"
+              : `${(m.activePlay.mode || "action").toUpperCase()} · ${m.activePlay.card?.specialEffectName || ""}`;
         const body = document.createElement("div");
         body.className = "xeno-directive-text";
         body.textContent = m.activePlay.cardScan?.status === "chosen" && m.activePlay.cardScan.chosenCardText

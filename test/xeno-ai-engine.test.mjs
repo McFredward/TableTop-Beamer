@@ -509,14 +509,19 @@ test("Empty hand auto-passes instantly (<50ms) without invoking LLM", async () =
       random: () => 0.4,
     });
     await engine.setEnabled("nemesis-lockdown-b", true, { startNew: true });
-    // Play all 3 initial hand cards
+    // Play all 3 initial hand cards; executing the 3rd (last) card immediately auto-passes Round 1!
+    let lastExecSnap = null;
     for (let i = 0; i < 3; i++) {
       await engine.triggerTurn({ boardId: "nemesis-lockdown-b" });
-      await engine.markExecuted({ boardId: "nemesis-lockdown-b" });
+      lastExecSnap = await engine.markExecuted({ boardId: "nemesis-lockdown-b" });
     }
     assert.equal(llmCalls, 3);
-    // 4th turn has 0 cards in hand -> instant auto-pass with ZERO LLM calls!
-    const passRes = await engine.triggerTurn({ boardId: "nemesis-lockdown-b" });
+    assert.equal(lastExecSnap.match.phase, "passed");
+    assert.equal(lastExecSnap.match.passedThisRound, true);
+    assert.equal(lastExecSnap.match.lastPassSummary.autoPassedEmptyHand, true);
+
+    // Calling triggerTurn with autoAdvanceIfPassed: false on 0 cards also fast-path passes with ZERO LLM calls!
+    const passRes = await engine.triggerTurn({ boardId: "nemesis-lockdown-b", autoAdvanceIfPassed: false });
     assert.equal(passRes.ok, true);
     assert.equal(passRes.snapshot.match.phase, "passed");
     assert.equal(passRes.snapshot.match.passedThisRound, true);
@@ -1003,6 +1008,87 @@ test("Full-table dynamic scan focus: Option A uses 0 extra calls + AI table memo
     releaseMainTurn();
     await turn3Promise;
     assert.equal(scoutAborted, true, "Pending scout must be aborted immediately once main AI completes");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Playing the last card in hand auto-passes on cube removal (no extra cube drop needed) and next cube drop starts Round + 1", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-autopass-"));
+  try {
+    let calls = 0;
+    let engine;
+    const fakeProviders = {
+      async invokeStructured() {
+        calls++;
+        const hand = engine.getDebugSnapshot("nemesis-board-b").debug.hand;
+        const cardId = hand[0];
+        // Play a Larva attack on every card until hand is empty (all skip card_scan!)
+        return {
+          providerId: "codex-cli",
+          model: "gpt-5.4",
+          sessionId: "sess-ap",
+          decision: {
+            action: "play",
+            cardId,
+            mode: "attack",
+            attack: { room: "012", intruderType: "Larva", targetCharacter: "Pilot" },
+            publicDirective: "",
+            thoughtProcess: "Infest Pilot with Larva.",
+            tacticalMemory: { revealedRooms: {}, suspectedPlayerPlans: [], intruderTracking: [], strategyNotes: "" },
+          },
+        };
+      },
+    };
+    engine = createXenoAiEngine({
+      stateFilePath: path.join(dir, "runtime-xeno-ai.json"),
+      providers: fakeProviders,
+      getActiveBoardId: () => "nemesis-board-b",
+      getBoardConfig: () => ({
+        supported: true,
+        enabled: true,
+        difficulty: "ruthless",
+        eventPhaseMode: "official-p27",
+        cardChoiceMode: "camera-scan",
+        boardHighlights: { enabled: true, soundEffects: false },
+        triggerZone: { cameraEnabled: true },
+      }),
+    });
+
+    await engine.setEnabled("nemesis-board-b", true);
+    // Round 1 starts with 3 cards in hand. Play & remove cube 3 times.
+    for (let i = 1; i <= 3; i++) {
+      const placed = await engine.handleTriggerPadObservation({
+        boardId: "nemesis-board-b", state: "occupied", transition: "placed", score: 0.9,
+      });
+      assert.equal(placed.action, "triggered_turn");
+      assert.equal(placed.snapshot.match.phase, "active_play", `Turn ${i}: Larva attack must skip card_scan`);
+      assert.equal(placed.snapshot.match.activePlay.isLarvaAttack, true);
+
+      const removed = await engine.handleTriggerPadObservation({
+        boardId: "nemesis-board-b", state: "cleared", transition: "cleared", score: 0.01,
+      });
+      assert.equal(removed.action, "marked_executed");
+      if (i < 3) {
+        assert.equal(removed.snapshot.match.phase, "standby");
+      } else {
+        // After executing the 3rd (last) card, hand is 0 -> MUST immediately show PASSED!
+        assert.equal(removed.snapshot.match.handCount, 0);
+        assert.equal(removed.snapshot.match.phase, "passed");
+        assert.equal(removed.snapshot.match.passedThisRound, true);
+        assert.equal(removed.snapshot.match.lastPassSummary.autoPassedEmptyHand, true);
+      }
+    }
+    assert.equal(calls, 3);
+
+    // Very next cube drop starts Round 2 directly (draws 3 new cards, plays Turn 4 — NO wasted pass turn!)
+    const r2 = await engine.handleTriggerPadObservation({
+      boardId: "nemesis-board-b", state: "occupied", transition: "placed", score: 0.91,
+    });
+    assert.equal(r2.action, "triggered_turn");
+    assert.equal(r2.snapshot.match.round, 2);
+    assert.equal(r2.snapshot.match.handCount, 2); // drew 3, played 1
+    assert.equal(calls, 4);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

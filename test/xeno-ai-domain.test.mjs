@@ -499,3 +499,55 @@ test("Dynamic full-table scan focus projects off-board player boards, rejects bo
   const pubStandby = getPublicXenoState({ ...match, phase: "standby" });
   assert.equal(pubStandby.scanFocus, null);
 });
+
+test("Larva attacks skip Intruder Attack card scanning (direct infestation) and completing the last card in hand auto-passes immediately", () => {
+  // Find an action card with attackDrawCount >= 2 (e.g. action-01 has Attack 2 or 3)
+  const highAtkCard = INTRUDER_ACTION_CARDS.find(c => c.attackDrawCount >= 2);
+  assert.ok(highAtkCard);
+
+  let state = createInitialXenoMatch({ boardId: "nemesis-board-b", random: () => 0.2 });
+  // Only 1 card left in hand!
+  state = { ...state, hand: [highAtkCard.id] };
+
+  // 1. Larva attack on a Draw-2/3 card MUST NOT enter card_scan!
+  const afterLarvaAtk = applyXenoDecision(state, {
+    action: "play",
+    cardId: highAtkCard.id,
+    mode: "attack",
+    attack: { room: "012", intruderType: "Larva", targetCharacter: "Scout" },
+    publicDirective: "",
+  });
+  assert.equal(afterLarvaAtk.phase, "active_play", "Larva attack must go straight to active_play (never card_scan)");
+  assert.equal(afterLarvaAtk.activePlay.cardScan, null);
+  assert.match(afterLarvaAtk.activePlay.publicDirective, /INFESTATION/i);
+  assert.match(afterLarvaAtk.activePlay.publicDirective, /no Attack cards/i);
+  assert.equal(afterLarvaAtk.hand.length, 0);
+
+  const pubDuringPlay = getPublicXenoState(afterLarvaAtk);
+  assert.equal(pubDuringPlay.activePlay.isLarvaAttack, true);
+
+  // 2. Completing that last card when 0 cards remain in hand MUST immediately auto-pass!
+  const afterExec = completeActivePlay(afterLarvaAtk, { now: 99999 });
+  assert.equal(afterExec.phase, "passed", "Executing the final card with 0 cards remaining must auto-pass immediately");
+  assert.equal(afterExec.passedThisRound, true);
+  assert.equal(afterExec.activePlay, null);
+  assert.equal(afterExec.lastPassSummary.keptCount, 0);
+  assert.equal(afterExec.lastPassSummary.autoPassedEmptyHand, true);
+
+  const pubPassed = getPublicXenoState(afterExec);
+  assert.equal(pubPassed.phase, "passed");
+  assert.equal(pubPassed.lastPassSummary.autoPassedEmptyHand, true);
+
+  // 3. Contrast: Adult attack on the SAME Draw-2/3 card STILL triggers card_scan!
+  const adultState = { ...createInitialXenoMatch({ boardId: "nemesis-board-b", random: () => 0.2 }), hand: [highAtkCard.id, "action-02"] };
+  const afterAdultAtk = applyXenoDecision(adultState, {
+    action: "play",
+    cardId: highAtkCard.id,
+    mode: "attack",
+    attack: { room: "012", intruderType: "Adult", targetCharacter: "Scout" },
+    publicDirective: "Adult attacks Scout in Room 012.",
+  });
+  assert.equal(afterAdultAtk.phase, "card_scan");
+  assert.equal(afterAdultAtk.activePlay.cardScan.kind, "attack");
+  assert.equal(afterAdultAtk.activePlay.cardScan.slotCount, highAtkCard.attackDrawCount);
+});

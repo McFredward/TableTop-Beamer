@@ -454,7 +454,9 @@ export function createXenoAiEngine({
     let requiredCount = scan?.slotCount ?? null;
     let chosenCardName = scan?.chosenCardName ?? null;
     let chosenCardText = scan?.chosenCardText ?? null;
-    let keptCount = Number.isInteger(ap?.keptCount) ? ap.keptCount : null;
+    let keptCount = Number.isInteger(ap?.keptCount)
+      ? ap.keptCount
+      : (Number.isInteger(m?.lastPassSummary?.keptCount) ? m.lastPassSummary.keptCount : null);
 
     if (!kind) {
       if (m.phase === "scanning" || m.phase === "thinking") {
@@ -831,7 +833,18 @@ export function createXenoAiEngine({
       match = advanceXenoRound(match, { random, now: now() });
     } else if (match.activePlay) {
       // Finalize any previously displayed play before taking a new turn
+      const wasPassed = Boolean(match.passedThisRound);
       match = completeActivePlay(match, { now: now() });
+      if (!wasPassed && match.passedThisRound) {
+        // Last played card left 0 cards in hand -> completeActivePlay auto-passed this round immediately!
+        lastTurnUndoSnapshot = preTurnUndoCandidate;
+        pushUndoState(preTurnUndoCandidate);
+        const passAudioCue = await buildAudioCueForMatch(match, cfg);
+        if (passAudioCue) match = { ...match, audioCue: passAudioCue };
+        await persist();
+        broadcast("xeno-ai-turn-ready");
+        return { ok: true, snapshot: getPublicSnapshot(boardId) };
+      }
     }
 
     busy = true;
@@ -1361,7 +1374,15 @@ export function createXenoAiEngine({
       previousBoardObservation = lastBoardObservation;
       lastBoardObservation = postObs;
     }
-    match = { ...completeActivePlay(match, { now: now() }), audioCue: nextCueMeta("executed") };
+    const wasPassed = Boolean(match.passedThisRound);
+    const completed = completeActivePlay(match, { now: now() });
+    const autoPassed = !wasPassed && Boolean(completed.passedThisRound);
+    let cue = nextCueMeta("executed");
+    if (autoPassed) {
+      const passCue = await buildAudioCueForMatch(completed, boardConfigFor(boardId));
+      if (passCue) cue = passCue;
+    }
+    match = { ...completed, audioCue: cue };
     lastOverlayEndedAt = now();
     await persist();
     broadcast("xeno-ai-executed");

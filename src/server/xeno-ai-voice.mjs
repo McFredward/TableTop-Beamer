@@ -469,6 +469,12 @@ function buildXenoSpokenNarrationCore(event, lang) {
       const eff = cardText ? ` Effect: ${cardText}` : "";
       return cleanSpokenText(`${intruder} resolves the attack${roomEn}${targetEn}. Chosen Attack card: ${cardName}.${eff} Resolve the attack, then remove the red cube.`);
     }
+    if (/^\s*larv(a|e)\b/i.test(String(event?.intruderType || ""))) {
+      if (lang === "de") {
+        return cleanSpokenText(`Infektion${roomDe}. Die Larve greift${targetDe} an. Keine Angriffskarten ziehen: Entferne die Larve vom Brett, lege sie auf das Charakter-Tableau und gib dem Spieler eine Kontaminationskarte. Entferne danach den roten Würfel.`);
+      }
+      return cleanSpokenText(`Infestation${roomEn}. The Larva strikes${targetEn}. Do not draw Intruder Attack cards: remove the Larva from the board, place it on the Character board, and give the player one Contamination card. Then remove the red cube.`);
+    }
     const count = Number(event?.attackDrawCount) || 1;
     if (lang === "de") {
       const cardsWord = count === 1 ? "eine Angriffskarte" : `${count} Angriffskarten`;

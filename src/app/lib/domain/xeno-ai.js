@@ -681,6 +681,10 @@ export function advanceXenoRound(state, { random = Math.random, now = Date.now()
   };
 }
 
+export function isLarvaIntruderType(intruderType) {
+  return /^\s*larv(a|e)\b/i.test(String(intruderType || ""));
+}
+
 export function buildBoardHighlightsForDecision(boardId, card, decision) {
   const highlights = {
     rooms: [],     // [{ room: "006", role: "source"|"destination"|"attack"|"pursuit"|"heal"|"metamorphosis", label }]
@@ -936,7 +940,10 @@ export function applyXenoDecision(state, decision, { now = Date.now(), boardSumm
   const card = getActionCard(decision.cardId);
   const nextHand = state.hand.filter(id => id !== card.id);
   const highlights = buildBoardHighlightsForDecision(state.boardId, card, decision);
-  const needsAttackScan = decision.mode === "attack" && card.attackDrawCount >= 2;
+  // Official Nemesis rules: Larva attacks immediately infest the character (place Larva on character
+  // board + 1 Contamination, remove Larva mini) and NEVER draw Intruder Attack cards!
+  const isLarvaAttack = decision.mode === "attack" && isLarvaIntruderType(decision.attack?.intruderType);
+  const needsAttackScan = decision.mode === "attack" && !isLarvaAttack && card.attackDrawCount >= 2;
   const needsEventScan = decision.mode === "effect" && card.specialEffectId === "planning";
   const usesScanner = state.rules?.cardChoiceMode === "camera-scan" && (needsAttackScan || needsEventScan);
   const cardScan = usesScanner
@@ -1046,20 +1053,52 @@ export function completeActivePlay(state, { now = Date.now() } = {}) {
   const nextDiscard = playedCardId && !state.discard.includes(playedCardId)
     ? [...state.discard, playedCardId]
     : state.discard;
+  // When the Xeno Player has 0 cards remaining after resolving its last played card, PASS is the ONLY
+  // legal option per Page 27 rules — auto-pass immediately instead of forcing an extra cube drop!
+  const autoPassEmptyHand = state.activePlay.action === "play"
+    && !state.passedThisRound
+    && Array.isArray(state.hand)
+    && state.hand.length === 0;
+  const nextPassedThisRound = state.passedThisRound || autoPassEmptyHand;
   const passSummary = state.activePlay.action === "pass"
     ? {
         round: state.round,
         keptCount: state.activePlay.keptCount ?? state.hand.length,
         discardedCardIds: [...(state.activePlay.discardedCardIds ?? [])],
+        autoPassedEmptyHand: false,
       }
-    : (state.passedThisRound ? (state.lastPassSummary ?? null) : null);
+    : autoPassEmptyHand
+      ? {
+          round: state.round,
+          keptCount: 0,
+          discardedCardIds: [],
+          autoPassedEmptyHand: true,
+        }
+      : (state.passedThisRound ? (state.lastPassSummary ?? null) : null);
+  const nextHistory = autoPassEmptyHand
+    ? [
+        ...(state.history ?? []).slice(-39),
+        {
+          turn: state.turnNumber,
+          round: state.round,
+          at: now,
+          action: "pass",
+          keptCount: 0,
+          discardedCardIds: [],
+          publicSummary: `Auto-passed Round ${state.round} (0 cards remaining in hand).`,
+          boardSummary: "",
+        },
+      ]
+    : state.history;
   return {
     ...state,
     updatedAt: now,
-    phase: state.passedThisRound ? "passed" : "standby",
+    phase: nextPassedThisRound ? "passed" : "standby",
+    passedThisRound: nextPassedThisRound,
     discard: nextDiscard,
     activePlay: null,
     lastPassSummary: passSummary,
+    history: nextHistory,
   };
 }
 
@@ -1078,6 +1117,9 @@ export function buildDefaultDirective(card, decision) {
     const room = normalizeRoomNumber(decision.attack?.room) ?? "?";
     const alien = decision.attack?.intruderType || "Intruder";
     const target = decision.attack?.targetCharacter || "Character";
+    if (isLarvaIntruderType(alien)) {
+      return `INFESTATION · Larva attacks ${target} in Room ${room} — remove Larva mini, place on Character board + 1 Contamination (no Attack cards)`;
+    }
     return `ATTACK · ${alien} attacks ${target} in Room ${room} (Draw ${card.attackDrawCount}, use 1)`;
   }
   if (decision.mode === "effect") {
@@ -1128,6 +1170,9 @@ export function getPublicXenoState(state, {
         ...(state.activePlay.action === "play" && {
           cardId: state.activePlay.cardId,
           mode: state.activePlay.mode,
+          isLarvaAttack: Boolean(
+            state.activePlay.mode === "attack" && isLarvaIntruderType(state.activePlay.decision?.attack?.intruderType),
+          ),
           card: getActionCard(state.activePlay.cardId),
           cardScan: state.activePlay.cardScan ?? null,
         }),
@@ -1162,6 +1207,7 @@ export function getPublicXenoState(state, {
       ? {
           round: state.lastPassSummary.round,
           keptCount: state.lastPassSummary.keptCount,
+          autoPassedEmptyHand: Boolean(state.lastPassSummary.autoPassedEmptyHand),
           discardedCards: (state.lastPassSummary.discardedCardIds ?? []).map(id => getActionCard(id)).filter(Boolean),
         }
       : null,
