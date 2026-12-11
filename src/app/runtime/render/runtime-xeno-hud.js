@@ -876,11 +876,16 @@ function createXenoHudController() {
     const isRemoveToScan = scanGate === "remove_to_scan" || scanGate === "awaiting_clear";
     const isBusy = match.phase === "scanning" || match.phase === "thinking"
       || (isCardScan && match.activePlay?.cardScan?.status === "scanning");
-    // Only show REMOVE CUBE when a cube is actually sitting in the pad; if the pad is already empty
-    // (e.g. after a card scan where the cube was removed to trigger scanning), keep the chosen card
-    // visible and prompt DROP CUBE for the next Xeno turn / next round.
+    const hasBoardHighlights = Boolean(
+      match.activePlay?.highlights?.rooms?.length || match.activePlay?.highlights?.corridors?.length,
+    );
+    // - If a cube is on the pad during active play/pass: REMOVE CUBE to mark executed / acknowledge.
+    // - If a post-scan Attack (with active board highlights!) has an empty pad: DROP CUBE to mark executed & clear board highlight.
+    // - If a cube is still sitting on the pad in standby right after clearing an Attack: REMOVE CUBE so pad is ready.
     const needsRemoveCube = isActivePlay && occupied;
-    const accentColor = needsRemoveCube
+    const needsDropToAcknowledge = match.phase === "active_play" && !occupied && hasBoardHighlights;
+    const needsRemoveInStandby = (match.phase === "standby" || match.phase === "error") && occupied;
+    const accentColor = needsRemoveCube || needsDropToAcknowledge
       ? "#ff3355"
       : isCardScan
         ? "#ff9a2e"
@@ -890,22 +895,28 @@ function createXenoHudController() {
 
     const topLabel = isBusy
       ? "THINKING..."
-      : needsRemoveCube
+      : needsRemoveCube || needsRemoveInStandby
         ? "REMOVE CUBE"
-        : isCardScan
-          ? (isRemoveToScan ? "REMOVE CUBE" : "DROP CUBE")
-          : "DROP CUBE";
+        : needsDropToAcknowledge
+          ? "DROP CUBE"
+          : isCardScan
+            ? (isRemoveToScan ? "REMOVE CUBE" : "DROP CUBE")
+            : "DROP CUBE";
     const subLabel = isBusy
       ? "PLEASE WAIT"
       : needsRemoveCube
-        ? "WHEN EXECUTED"
-        : isCardScan
-          ? "TO SCAN CARDS"
-          : match.phase === "passed"
-            ? "NEXT ROUND"
-            : isActivePlay
-              ? "NEXT TURN"
-              : "XENO TURN";
+        ? (match.phase === "passed" ? "WHEN READY" : "WHEN EXECUTED")
+        : needsDropToAcknowledge
+          ? "WHEN EXECUTED"
+          : needsRemoveInStandby
+            ? "READY"
+            : isCardScan
+              ? "TO SCAN CARDS"
+              : match.phase === "passed"
+                ? "NEXT ROUND"
+                : isActivePlay
+                  ? "NEXT TURN"
+                  : "XENO TURN";
 
     drawCubePadBox(c, padX, padY, padW, padH, {
       topLabel,
@@ -942,42 +953,71 @@ function createXenoHudController() {
 
   function drawPlayedCardStage(c, sx, sy, sw, sh, match, now, palette, pulse) {
     const play = match.activePlay;
-    if (!play) return;
+    if (match.phase === "passed" || play?.action === "pass") {
+      const passInfo = play?.action === "pass"
+        ? play
+        : (match.lastPassSummary ?? { keptCount: match.handCount ?? 0, discardedCards: [] });
+      const occupied = match.triggerPad?.state === "occupied";
+      const markerPadEnabled = snapshot?.config?.triggerZone?.cameraEnabled !== false;
 
-    if (play.action === "pass") {
-      c.fillStyle = "rgba(20, 32, 42, 0.86)";
+      // Pure #000000 interior so the beamer emits zero hazy grey box on light tables
+      c.fillStyle = "#000000";
       drawChamferedRect(c, sx, sy, sw, sh, 12);
       c.fill();
       c.strokeStyle = palette.accent;
-      c.lineWidth = 2;
+      c.lineWidth = 2.2;
       c.stroke();
 
       c.fillStyle = "#a8d8eb";
-      c.font = `bold ${Math.max(14, Math.round(sw * 0.075))}px monospace`;
+      c.font = `bold ${Math.max(14, Math.min(28, Math.round(sw * 0.08)))}px monospace`;
       c.textAlign = "center";
       c.textBaseline = "middle";
-      c.fillText("XENO PLAYER PASSES", sx + sw / 2, sy + sh * 0.28);
+      c.fillText("XENO PLAYER PASSES", sx + sw / 2, sy + sh * 0.22, sw - 16);
 
-      c.fillStyle = "rgba(220, 235, 245, 0.85)";
-      c.font = `600 ${Math.max(10, Math.round(sw * 0.044))}px monospace`;
-      c.fillText(`Kept ${play.keptCount} card · Discarded ${play.discardedCards?.length ?? 0}`, sx + sw / 2, sy + sh * 0.44);
+      const kept = passInfo.keptCount ?? match.handCount ?? 0;
+      const disc = passInfo.discardedCards ?? [];
+      c.fillStyle = "rgba(220, 235, 245, 0.9)";
+      c.font = `600 ${Math.max(9.5, Math.min(16, Math.round(sw * 0.045)))}px monospace`;
+      c.fillText(
+        `Round ${match.round} Done · Kept ${kept} · Discarded ${disc.length}`,
+        sx + sw / 2,
+        sy + sh * 0.36,
+        sw - 16,
+      );
 
-      // Show public cards discarded when passing
-      const disc = play.discardedCards ?? [];
+      // Show public cards discarded when passing (persists even after removing cube!)
       if (disc.length) {
-        const cardH = Math.min(sh * 0.36, 110);
+        const cardH = Math.min(sh * 0.38, 124);
         const cardW = cardH * (450 / 628);
         const gap = 8;
         const totalW = disc.length * cardW + (disc.length - 1) * gap;
         let cx = sx + (sw - totalW) / 2;
+        const cy = sy + sh * 0.45;
+        c.save();
+        c.imageSmoothingEnabled = true;
+        c.imageSmoothingQuality = "high";
         for (const card of disc) {
           const img = getCachedImage(card.imageRef);
-          if (img) c.drawImage(img, cx, sy + sh * 0.56, cardW, cardH);
+          if (img) c.drawImage(img, cx, cy, cardW, cardH);
+          c.strokeStyle = "rgba(168, 216, 235, 0.65)";
+          c.lineWidth = 1.4;
+          c.strokeRect(cx, cy, cardW, cardH);
           cx += cardW + gap;
         }
+        c.restore();
       }
+
+      const prompt = markerPadEnabled
+        ? (occupied ? "REMOVE RED CUBE WHEN READY" : "DROP RED CUBE TO START NEXT ROUND")
+        : "TRIGGER NEXT ROUND IN DASHBOARD";
+      c.fillStyle = occupied ? "#ffd27a" : "#7ee8ff";
+      c.font = `bold ${Math.max(8, Math.min(13, Math.round(sw * 0.04)))}px monospace`;
+      c.textAlign = "center";
+      c.textBaseline = "bottom";
+      c.fillText(prompt, sx + sw / 2, sy + sh - 8, sw - 14);
       return;
     }
+    if (!play) return;
 
     // Active card play with section highlight, 3D-style flip entrance, and crisp 1080p vector rules box
     const card = play.card;
@@ -1553,7 +1593,7 @@ function createXenoHudController() {
 
       if (match.phase === "card_scan") {
         drawCardScannerStage(c, pad, stageY, stageW, stageH, match, now, pulse);
-      } else if (match.phase === "active_play" || (match.phase === "passed" && match.activePlay)) {
+      } else if (match.phase === "active_play" || match.phase === "passed") {
         drawPlayedCardStage(c, pad, stageY, stageW, stageH, match, now, palette, pulse);
       } else {
         drawStandbyCardStage(c, pad, stageY, stageW, stageH, match, palette);

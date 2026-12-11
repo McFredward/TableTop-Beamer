@@ -815,13 +815,13 @@ export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 48,
   return out;
 }
 
-// Render an annotated board snapshot (JPEG base64) with crisp room numbers (001..027) overlaid
-// so multimodal LLMs identify every room & piece with near-100% accuracy.
+// Render an annotated full-table snapshot (JPEG base64, uncropped so visible player character boards
+// around the game board remain legible!) with crisp room numbers (001..027) overlaid on the board.
 export async function buildAnnotatedBoardJpeg(
   bitmap,
   board,
   registration,
-  { maxWidth = 1280, regWidth = null, regHeight = null } = {},
+  { maxWidth = 1600, regWidth = null, regHeight = null } = {},
 ) {
   if (!bitmap) return null;
   const scale = Math.min(1, maxWidth / bitmap.width);
@@ -877,7 +877,7 @@ export async function buildAnnotatedBoardJpeg(
       }
     }
   }
-  return canvas.toDataURL("image/jpeg", 0.82);
+  return canvas.toDataURL("image/jpeg", 0.85);
 }
 
 // Crop the beamed Card Scanner area upright directly from full 4K camera resolution

@@ -627,10 +627,17 @@ if (!isFinalOutput) {
     }
     if (m && dashStatus) {
       const padOccupied = m.triggerPad?.state === "occupied";
+      const hasBoardHighlights = Boolean(
+        m.activePlay?.highlights?.rooms?.length || m.activePlay?.highlights?.corridors?.length,
+      );
       const scanGate = m.activePlay?.cardScan?.padGate || (padOccupied ? "remove_to_scan" : "ready_to_scan");
       const removeToScan = scanGate === "remove_to_scan" || scanGate === "awaiting_clear";
       const phaseHint = {
-        standby: markerPadEnabled ? "Drop red cube on pad or trigger below" : "Click Trigger Xeno Turn below",
+        standby: markerPadEnabled
+          ? (padOccupied
+              ? "Action cleared · lift red cube so pad is ready for next turn"
+              : "Drop red cube on pad or trigger below")
+          : "Click Trigger Xeno Turn below",
         scanning: "Laser sweeping board…",
         thinking: "Hive Mind deciding…",
         card_scan: markerPadEnabled
@@ -641,7 +648,9 @@ if (!isFinalOutput) {
         active_play: markerPadEnabled
           ? (padOccupied
               ? "Execute on board, then remove red cube"
-              : "Execute on board · drop red cube when ready for next turn")
+              : hasBoardHighlights
+                ? "Execute on board, then drop red cube on pad to clear highlight"
+                : "Execute on board · drop red cube when ready for next turn")
           : "Execute on board, then mark executed below",
         passed: markerPadEnabled
           ? (m.activePlay && padOccupied
@@ -680,6 +689,21 @@ if (!isFinalOutput) {
         body.textContent = m.activePlay.cardScan?.status === "chosen" && m.activePlay.cardScan.chosenCardText
           ? m.activePlay.cardScan.chosenCardText
           : m.activePlay.publicDirective;
+        copy.append(title, body);
+        dashDirective.append(copy);
+      } else if (m?.phase === "passed") {
+        dashDirective.hidden = false;
+        dashDirective.replaceChildren();
+        const copy = document.createElement("div");
+        copy.className = "xeno-directive-copy";
+        const title = document.createElement("div");
+        title.className = "xeno-directive-title";
+        title.textContent = "Xeno Player Passed";
+        const body = document.createElement("div");
+        body.className = "xeno-directive-text";
+        const kept = m.lastPassSummary?.keptCount ?? m.handCount ?? 0;
+        const discLen = m.lastPassSummary?.discardedCards?.length ?? 0;
+        body.textContent = `Round ${m.round} complete (kept ${kept}, discarded ${discLen}). ${markerPadEnabled ? "Drop red cube on pad to start the next round." : "Start next round below."}`;
         copy.append(title, body);
         dashDirective.append(copy);
       } else {
@@ -2878,9 +2902,15 @@ if (!isFinalOutput) {
             if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
           }
         } else if (!isCardScanPhase && placedNow) {
-          // Player dropped the red cube in Trigger Pad -> start Xeno Turn (or Next Round after Pass,
-          // or Next Turn directly from post-scan active_play when the pad was already empty)!
-          const extra = await captureCameraTurnContext(boardId, { forScanner: false });
+          // Player dropped the red cube in Trigger Pad:
+          // - If a post-scan Attack/highlighted action is active on the board, skip heavy camera capture so
+          //   clearing the board highlight happens instantaneously!
+          // - Otherwise capture full-table board photo + detections and start Xeno Turn (or Next Round after Pass).
+          const hasBoardHighlights = phase === "active_play" && Boolean(
+            latestSnap.match?.activePlay?.highlights?.rooms?.length
+            || latestSnap.match?.activePlay?.highlights?.corridors?.length,
+          );
+          const extra = hasBoardHighlights ? {} : await captureCameraTurnContext(boardId, { forScanner: false });
           const res = await apiJson("/api/xeno-ai/trigger-pad", {
             boardId,
             pad: "turn",

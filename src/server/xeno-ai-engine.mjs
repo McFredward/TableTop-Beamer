@@ -1574,6 +1574,16 @@ export function createXenoAiEngine({
       || (state === "empty" && (prevPadState === "occupied" || transition === "cleared"));
 
     if (isFreshPlacement) {
+      const hasBoardHighlights = Boolean(
+        match.activePlay?.highlights?.rooms?.length || match.activePlay?.highlights?.corridors?.length,
+      );
+      if (match.phase === "active_play" && hasBoardHighlights) {
+        // Post-scan Attack (or other board-highlighted action) where the cube was already removed to scan:
+        // placing the red cube back on the pad confirms execution and turns off the board highlight
+        // WITHOUT immediately starting the next Xeno turn!
+        const snapshot = await markExecuted({ boardId, boardObservation });
+        return { action: "marked_executed", snapshot };
+      }
       if (
         match.phase === "standby"
         || match.phase === "error"
@@ -1583,7 +1593,7 @@ export function createXenoAiEngine({
         // Red cube placed in Trigger Pad:
         // - standby / error -> start Xeno turn
         // - passed -> automatically advance to next round and start Xeno turn
-        // - active_play (e.g. post-scan card left visible on HUD with empty pad) -> finalize executed card & start next turn!
+        // - active_play without board highlights (e.g. post-scan Planning Event card on side HUD) -> finalize & start next turn!
         const result = await triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
         return { action: "triggered_turn", ...result };
       }

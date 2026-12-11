@@ -637,6 +637,7 @@ export function createInitialXenoMatch({
     discard: drawn.discard,
     reshuffleCount: 0,
     activePlay: null, // { cardId, mode, decision, highlights, cardScan, playedAt }
+    lastPassSummary: null, // { round, keptCount, discardedCardIds }
     lastError: null,
     providerSessionId: null,
     turnNumber: 0,
@@ -671,6 +672,7 @@ export function advanceXenoRound(state, { random = Math.random, now = Date.now()
     discard: drawn.discard,
     reshuffleCount: base.reshuffleCount + (drawn.reshuffled ? 1 : 0),
     activePlay: null,
+    lastPassSummary: null,
     lastError: null,
   };
 }
@@ -1030,12 +1032,20 @@ export function completeActivePlay(state, { now = Date.now() } = {}) {
   const nextDiscard = playedCardId && !state.discard.includes(playedCardId)
     ? [...state.discard, playedCardId]
     : state.discard;
+  const passSummary = state.activePlay.action === "pass"
+    ? {
+        round: state.round,
+        keptCount: state.activePlay.keptCount ?? state.hand.length,
+        discardedCardIds: [...(state.activePlay.discardedCardIds ?? [])],
+      }
+    : (state.passedThisRound ? (state.lastPassSummary ?? null) : null);
   return {
     ...state,
     updatedAt: now,
     phase: state.passedThisRound ? "passed" : "standby",
     discard: nextDiscard,
     activePlay: null,
+    lastPassSummary: passSummary,
   };
 }
 
@@ -1134,6 +1144,13 @@ export function getPublicXenoState(state, {
     cardBackRef: INTRUDER_ACTION_CARD_BACK,
     reshuffleCount: state.reshuffleCount,
     activePlay,
+    lastPassSummary: state.lastPassSummary
+      ? {
+          round: state.lastPassSummary.round,
+          keptCount: state.lastPassSummary.keptCount,
+          discardedCards: (state.lastPassSummary.discardedCardIds ?? []).map(id => getActionCard(id)).filter(Boolean),
+        }
+      : null,
     rules: state.rules,
     lastError: state.lastError,
     recentPublicLog: state.history.slice(-8).map(h => ({
