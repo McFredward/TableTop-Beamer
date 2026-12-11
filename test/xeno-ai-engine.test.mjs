@@ -870,3 +870,140 @@ test("AI Playstyles (ruthless, tactical, cinematic) deeply differentiate turn di
   assert.notEqual(buildCardScanSystemPrompt({ difficulty: "ruthless" }), buildCardScanSystemPrompt({ difficulty: "cinematic" }));
   assert.notEqual(buildCardScanSystemPrompt({ difficulty: "tactical" }), buildCardScanSystemPrompt({ difficulty: "cinematic" }));
 });
+
+test("Full-table dynamic scan focus: Option A uses 0 extra calls + AI table memory, Option B runs non-blocking parallel AI scout", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-scout-"));
+  try {
+    const broadcasts = [];
+    let scoutCalls = 0;
+    let scoutAborted = false;
+    let releaseMainTurn = null;
+    let releaseScout = null;
+    let liveScoutEnabled = false;
+
+    const fakeProviders = {
+      async invokeStructured() {
+        await new Promise(resolve => { releaseMainTurn = resolve; });
+        return {
+          providerId: "claude-code-cli",
+          model: "sonnet",
+          sessionId: "sess-scout",
+          decision: {
+            action: "pass",
+            cardId: null,
+            mode: null,
+            keepCardId: null,
+            publicDirective: "The Hive Mind watches silently and passes.",
+            thoughtProcess: "Noticed wounded Scout on right player board.",
+            observedTableSpots: [{ cx: 0.88, cy: 0.48, cw: 0.14, ch: 0.20 }],
+            tacticalMemory: { revealedRooms: {}, suspectedPlayerPlans: [], intruderTracking: [], strategyNotes: "" },
+          },
+        };
+      },
+      async invokeFastScout({ signal }) {
+        scoutCalls++;
+        signal?.addEventListener("abort", () => { scoutAborted = true; }, { once: true });
+        await new Promise((resolve, reject) => {
+          releaseScout = resolve;
+          signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+        return {
+          providerId: "claude-code-cli",
+          model: "haiku",
+          decision: {
+            rooms: ["024", "CR-2"],
+            tableSpots: [{ cx: 0.90, cy: 0.30, cw: 0.14, ch: 0.18 }],
+          },
+        };
+      },
+    };
+
+    const camToProjH = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    const camToBoardH = [2, 0, -0.5, 0, 1 / 0.7, -0.15 / 0.7, 0, 0, 1];
+
+    const engine = createXenoAiEngine({
+      stateFilePath: path.join(dir, "runtime-xeno-ai.json"),
+      providers: fakeProviders,
+      getActiveBoardId: () => "nemesis-lockdown-b",
+      getBoardConfig: () => ({
+        supported: true,
+        enabled: true,
+        difficulty: "ruthless",
+        eventPhaseMode: "official-p27",
+        cardChoiceMode: "camera-scan",
+        boardHighlights: { enabled: true, soundEffects: false, liveScoutHighlights: liveScoutEnabled },
+        triggerZone: { cameraEnabled: true },
+      }),
+      publishUpdate: (snap, reason) => broadcasts.push({ reason, snap }),
+    });
+
+    await engine.setEnabled("nemesis-lockdown-b", true);
+
+    // --- 1. Option A (default, liveScoutHighlights: false): instant local scanFocus, ZERO scout calls ---
+    const turn1Promise = engine.triggerTurn({
+      boardId: "nemesis-lockdown-b",
+      imageBase64: "A".repeat(128),
+      boardObservation: { byRoom: { "016": { character: 1, alien: 1 } } },
+      localTableSpots: [{ cx: 0.86, cy: 0.52, cw: 0.14, ch: 0.18, weight: 0.9 }],
+      cameraProjection: { camToProjH, camToBoardH, boardAspect: 1.5 },
+    });
+
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(scoutCalls, 0, "Option B scout must NOT run when liveScoutHighlights is false");
+    const thinkingBroadcast1 = broadcasts.find(b => b.reason === "xeno-ai-thinking");
+    assert.ok(thinkingBroadcast1?.snap?.match?.scanFocus, "Expected immediate local scanFocus during thinking");
+    assert.equal(thinkingBroadcast1.snap.match.scanFocus.source, "local");
+    assert.equal(thinkingBroadcast1.snap.match.scanFocus.rooms[0].room, "016");
+    assert.equal(thinkingBroadcast1.snap.match.scanFocus.tableSpots.length, 1);
+
+    releaseMainTurn();
+    const res1 = await turn1Promise;
+    assert.equal(res1.snapshot.match.scanFocus, null, "scanFocus clears once turn completes");
+
+    // --- 2. Option B enabled (liveScoutHighlights: true): Turn 2 starts with AI-learned hybrid_memory,
+    //        then live AI Scout upgrades scanFocus mid-thinking WITHOUT delaying the main turn! ---
+    liveScoutEnabled = true;
+    broadcasts.length = 0;
+    const turn2Promise = engine.triggerTurn({
+      boardId: "nemesis-lockdown-b",
+      imageBase64: "B".repeat(128),
+      boardObservation: { byRoom: { "016": { character: 1 } } },
+      localTableSpots: [],
+      cameraProjection: { camToProjH, camToBoardH, boardAspect: 1.5 },
+    });
+
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(scoutCalls, 1, "Option B scout must launch in parallel when liveScoutHighlights is true");
+    const thinkingBroadcast2 = broadcasts.find(b => b.reason === "xeno-ai-thinking");
+    assert.equal(thinkingBroadcast2.snap.match.scanFocus.source, "hybrid_memory", "Turn 2 should immediately use AI-learned observedTableSpots from Turn 1!");
+    assert.equal(thinkingBroadcast2.snap.match.scanFocus.tableSpots.length, 1);
+
+    // Scout finishes BEFORE main AI -> broadcasts xeno-ai-scan-focus with source='ai_scout'!
+    releaseScout();
+    await new Promise(r => setTimeout(r, 15));
+    const scoutBroadcast = broadcasts.find(b => b.reason === "xeno-ai-scan-focus");
+    assert.ok(scoutBroadcast, "Expected live xeno-ai-scan-focus broadcast when parallel scout completes");
+    assert.equal(scoutBroadcast.snap.match.scanFocus.source, "ai_scout");
+    assert.deepEqual(scoutBroadcast.snap.match.scanFocus.rooms.map(r => r.room), ["024", "CR-2"]);
+    assert.equal(scoutBroadcast.snap.match.scanFocus.tableSpots.length, 1);
+
+    releaseMainTurn();
+    await turn2Promise;
+
+    // --- 3. If main AI finishes BEFORE scout, scout is cleanly aborted and never leaks! ---
+    scoutAborted = false;
+    const turn3Promise = engine.triggerTurn({
+      boardId: "nemesis-lockdown-b",
+      imageBase64: "C".repeat(128),
+      boardObservation: { byRoom: { "024": { alien: 1 } } },
+      cameraProjection: { camToProjH, camToBoardH, boardAspect: 1.5 },
+    });
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(scoutCalls, 2);
+    releaseMainTurn();
+    await turn3Promise;
+    assert.equal(scoutAborted, true, "Pending scout must be aborted immediately once main AI completes");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

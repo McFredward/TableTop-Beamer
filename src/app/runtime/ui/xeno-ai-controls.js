@@ -14,12 +14,15 @@ import {
 } from "../../lib/domain/xeno-ai.js";
 import {
   buildAnnotatedBoardJpeg,
+  buildCameraProjectionHomographies,
   buildCardScannerCropJpeg,
   createTriggerPadDetector,
   detectObjectInCameraQuad,
+  findOffBoardInterestRegions,
   hudSubRectCorners,
   mapProjectorRectToCamera,
   sampleCameraPatchFromBitmap,
+  sampleFullCameraRgbGrid,
   summarizeBoardDetections,
 } from "../vision/xeno-trigger-observer.js";
 import { readBitmap } from "../calibration/calibration-images.js";
@@ -2240,6 +2243,32 @@ if (!isFinalOutput) {
       makeCheck("Highlight alien moves, attacks & effects on board", cfg.boardHighlights.enabled,
         enabled => patchConfig({ boardHighlights: { enabled } }));
 
+      const scoutLabel = document.createElement("label");
+      scoutLabel.className = "inline-checkbox xeno-audio-check";
+      const scoutDisabled = cfg.boardHighlights.enabled === false;
+      if (scoutDisabled) {
+        scoutLabel.classList.add("is-disabled");
+        scoutLabel.title = "Enable board & table highlights above first.";
+      }
+      const scoutCheck = document.createElement("input");
+      scoutCheck.type = "checkbox";
+      scoutCheck.dataset.xenoLiveScoutToggle = "1";
+      scoutCheck.checked = !scoutDisabled && cfg.boardHighlights.liveScoutHighlights === true;
+      scoutCheck.disabled = scoutDisabled;
+      scoutCheck.addEventListener("change", () => {
+        if (scoutCheck.disabled) return;
+        void patchConfig({ boardHighlights: { liveScoutHighlights: scoutCheck.checked } });
+      });
+      const scoutText = document.createElement("span");
+      scoutText.className = "xeno-audio-check-text";
+      const scoutStrong = document.createElement("strong");
+      scoutStrong.textContent = "Live AI Scout Highlights (optional)";
+      const scoutSmall = document.createElement("small");
+      scoutSmall.textContent = "Runs a tiny fast vision scout in parallel while the Hive Mind thinks (~2–4s, +0s turn time) so AI-selected focus reticles appear live on the board and surrounding player boards during scanning. Uses one extra lightweight AI call per turn. When off, uses instant zero-call local scanning plus AI-learned table memory.";
+      scoutText.append(scoutStrong, scoutSmall);
+      scoutLabel.append(scoutCheck, scoutText);
+      rulesBox.append(scoutLabel);
+
       const markerPadLabel = document.createElement("label");
       markerPadLabel.className = "inline-checkbox xeno-audio-check";
       const markerPadCheck = document.createElement("input");
@@ -2678,6 +2707,9 @@ if (!isFinalOutput) {
     return bitmap ? { bitmap, frameId } : null;
   }
 
+  let prevFullTableRgb = null;
+  let prevFullTableKey = "";
+
   async function captureCameraTurnContext(boardId, { forScanner = false, slotCount = 3 } = {}) {
     const status = await fetch("/api/camera/status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
     const streaming = status?.status === "streaming" || status?.connected === true;
@@ -2699,19 +2731,22 @@ if (!isFinalOutput) {
         await ensureBoardRegistration(boardId, bitmap, { force: true });
       }
 
+      const layout = xenoHud.getActiveHudLayout();
+      const boardAspect = (board?.imageWidth > 0 && board?.imageHeight > 0)
+        ? board.imageWidth / board.imageHeight
+        : (xenoHud.getDashboardBoardRect?.()?.boardAspect || 16 / 9);
+      const remapPoint = getActiveRemapPoint();
+      const regWidth = cachedRegistration?.width || bitmap.width;
+      const regHeight = cachedRegistration?.height || bitmap.height;
+
       if (forScanner) {
-        const layout = xenoHud.getActiveHudLayout();
-        const boardAspect = (board?.imageWidth > 0 && board?.imageHeight > 0)
-          ? board.imageWidth / board.imageHeight
-          : (xenoHud.getDashboardBoardRect?.()?.boardAspect || 16 / 9);
-        const remapPoint = getActiveRemapPoint();
         const scanCorners = hudSubRectCorners(layout, getCardScannerSubRect(), boardAspect, remapPoint);
         const camCorners = mapProjectorRectToCamera(scanCorners, {
           surface,
           gridRemap: remapPoint,
           registration: cachedRegistration?.registration,
-          camWidth: cachedRegistration?.width || bitmap.width,
-          camHeight: cachedRegistration?.height || bitmap.height,
+          camWidth: regWidth,
+          camHeight: regHeight,
         });
         const crop = camCorners ? buildCardScannerCropJpeg(bitmap, camCorners, slotCount) : null;
         return {
@@ -2734,11 +2769,54 @@ if (!isFinalOutput) {
             cachedRegistration.height,
           )
         : null;
+
+      // Instant zero-latency off-board tabletop/player-board interest detection + camera->projector projection!
+      let cameraProjection = null;
+      let localTableSpots = [];
+      try {
+        const fullProj = buildCameraProjectionHomographies({
+          surface,
+          gridRemap: remapPoint,
+          registration: cachedRegistration?.registration,
+          camWidth: regWidth,
+          camHeight: regHeight,
+          boardAspect,
+        });
+        if (fullProj) {
+          cameraProjection = {
+            camToProjH: fullProj.camToProjH,
+            camToBoardH: fullProj.camToBoardH,
+            boardAspect: fullProj.boardAspect,
+          };
+        }
+        const hudProjCorners = hudSubRectCorners(layout, { x: 0, y: 0, width: 1, height: 1 }, boardAspect, remapPoint);
+        const hudCamQuad = mapProjectorRectToCamera(hudProjCorners, {
+          surface,
+          gridRemap: remapPoint,
+          registration: cachedRegistration?.registration,
+          camWidth: regWidth,
+          camHeight: regHeight,
+        });
+        const currGrid = sampleFullCameraRgbGrid(bitmap, 96, 54);
+        if (currGrid?.rgb) {
+          const tableKey = `${boardId}:${latestSnapshot?.match?.matchId || ""}`;
+          const prevRgb = tableKey === prevFullTableKey ? prevFullTableRgb : null;
+          localTableSpots = findOffBoardInterestRegions(currGrid.rgb, prevRgb, currGrid.width, currGrid.height, {
+            excludeQuads: [fullProj?.boardCamQuad, hudCamQuad].filter(Boolean),
+            maxSpots: 4,
+          });
+          prevFullTableRgb = currGrid.rgb;
+          prevFullTableKey = tableKey;
+        }
+      } catch {
+        // Non-critical visual enhancement — turn capture proceeds normally without off-board spots.
+      }
+
       const imageBase64 = await buildAnnotatedBoardJpeg(bitmap, board, cachedRegistration?.registration, {
         regWidth: cachedRegistration?.width,
         regHeight: cachedRegistration?.height,
       });
-      return { boardObservation, imageBase64 };
+      return { boardObservation, imageBase64, localTableSpots, cameraProjection };
     } finally {
       bitmap.close();
     }

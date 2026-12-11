@@ -2,13 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { projectorPointOnCamera, cameraPointOnProjector } from "../src/app/lib/domain/projection-objects.js";
 import {
+  buildCameraProjectionHomographies,
   createTriggerPadDetector,
   detectObjectInCameraQuad,
+  findOffBoardInterestRegions,
+  fitHomography2D,
   fitSurfaceProjectorToCameraHomography,
   hudSubRectCorners,
   mapProjectorRectToCamera,
   summarizeBoardDetections,
 } from "../src/app/runtime/vision/xeno-trigger-observer.js";
+import { applyHomography2D } from "../src/app/lib/domain/xeno-ai.js";
 import { createXenoAiRouteHandler } from "../src/server/xeno-ai-routes.mjs";
 
 test("projectorPointOnCamera is the exact inverse of cameraPointOnProjector", () => {
@@ -708,4 +712,93 @@ test("GET /api/xeno-ai/thoughts gates on allowThoughtViewer opt-in and serves sa
   assert.equal(replies.at(-1).body.allowed, true);
   assert.equal(replies.at(-1).body.entries.length, 1);
   assert.equal(replies.at(-1).body.entries[0].thoughtProcess, "Ambushes isolated Scout in room 014.");
+});
+
+test("buildCameraProjectionHomographies recovers rotated 180-deg ceiling camera -> projector & board mappings", () => {
+  // Simulate 180-degree rotated ceiling camera where:
+  // camX = 0.90 - 0.80 * px, camY = 0.88 - 0.76 * py
+  const makeVert = (px, py) => [0.90 - 0.80 * px, 0.88 - 0.76 * py, px, py];
+  const surface = [
+    [makeVert(0.1, 0.1), makeVert(0.9, 0.1), makeVert(0.9, 0.9)],
+    [makeVert(0.1, 0.1), makeVert(0.9, 0.9), makeVert(0.1, 0.9)],
+  ];
+  const gridRemap = (u, v) => ({ x: 0.25 + u * 0.55, y: 0.15 + v * 0.70 });
+  const proj = buildCameraProjectionHomographies({ surface, gridRemap, camWidth: 1920, camHeight: 1080, boardAspect: 1.5 });
+  assert.ok(proj && proj.camToProjH && proj.camToBoardH);
+
+  // Verify inverse maps rotated camera coordinate right back to projector [0.85, 0.40]
+  const testCamX = 0.90 - 0.80 * 0.85;
+  const testCamY = 0.88 - 0.76 * 0.40;
+  const outProj = applyHomography2D(proj.camToProjH, testCamX, testCamY);
+  assert.ok(Math.abs(outProj[0] - 0.85) < 1e-4);
+  assert.ok(Math.abs(outProj[1] - 0.40) < 1e-4);
+
+  // And maps cleanly to board space u = (0.85 - 0.25) / 0.55 > 1.0 (off-board right margin!)
+  const outBoard = applyHomography2D(proj.camToBoardH, testCamX, testCamY);
+  assert.ok(Math.abs(outBoard[0] - (0.85 - 0.25) / 0.55) < 1e-3);
+  assert.ok(outBoard[0] > 1.0);
+
+  // Standalone fitHomography2D sanity check
+  const H = fitHomography2D([
+    { srcX: 0, srcY: 0, dstX: 0.2, dstY: 0.1 },
+    { srcX: 1, srcY: 0, dstX: 0.8, dstY: 0.1 },
+    { srcX: 1, srcY: 1, dstX: 0.8, dstY: 0.9 },
+    { srcX: 0, srcY: 1, dstX: 0.2, dstY: 0.9 },
+  ]);
+  const pt = applyHomography2D(H, 0.5, 0.5);
+  assert.ok(Math.abs(pt[0] - 0.5) < 1e-5 && Math.abs(pt[1] - 0.5) < 1e-5);
+});
+
+test("findOffBoardInterestRegions ignores blank table, board & HUD interiors, and detects off-board player sheets & new wounds", () => {
+  const W = 96;
+  const H = 54;
+  const makeTable = (base = 175) => {
+    const buf = new Uint8Array(W * H * 3);
+    for (let i = 0; i < buf.length; i += 3) {
+      buf[i] = base;
+      buf[i + 1] = base - 4;
+      buf[i + 2] = base - 8;
+    }
+    return buf;
+  };
+  const boardQuad = [[0.24, 0.12], [0.76, 0.12], [0.76, 0.88], [0.24, 0.88]];
+  const hudQuad = [[0.03, 0.12], [0.22, 0.12], [0.22, 0.88], [0.03, 0.88]];
+
+  // 1. Uniform blank table produces zero off-board hotspots
+  const blank = makeTable(180);
+  assert.deepEqual(
+    findOffBoardInterestRegions(blank, null, W, H, { excludeQuads: [boardQuad, hudQuad] }),
+    [],
+  );
+
+  // 2. High-contrast printed artwork INSIDE board & HUD + one real player board on the RIGHT (x=0.81..0.95, y=0.32..0.68)
+  const frame1 = makeTable(180);
+  const paintChecker = (buf, x0, y0, x1, y1, colorA, colorB) => {
+    for (let y = Math.floor(y0 * H); y < Math.floor(y1 * H); y++) {
+      for (let x = Math.floor(x0 * W); x < Math.floor(x1 * W); x++) {
+        const col = ((x + y) & 1) ? colorA : colorB;
+        const p = (y * W + x) * 3;
+        buf[p] = col[0];
+        buf[p + 1] = col[1];
+        buf[p + 2] = col[2];
+      }
+    }
+  };
+  paintChecker(frame1, 0.30, 0.25, 0.70, 0.75, [20, 40, 80], [230, 210, 180]); // inside board -> MUST BE EXCLUDED
+  paintChecker(frame1, 0.06, 0.25, 0.19, 0.75, [10, 10, 15], [240, 60, 80]);   // inside HUD -> MUST BE EXCLUDED
+  paintChecker(frame1, 0.81, 0.32, 0.95, 0.68, [25, 35, 55], [225, 195, 120]); // player board on right -> DETECTED!
+
+  const spots1 = findOffBoardInterestRegions(frame1, null, W, H, { excludeQuads: [boardQuad, hudQuad] });
+  assert.equal(spots1.length, 1, `Expected 1 off-board player-board cluster, got ${JSON.stringify(spots1)}`);
+  assert.ok(spots1[0].cx > 0.78, `Expected cluster on right table margin, got cx=${spots1[0].cx}`);
+  assert.equal(spots1[0].changed, false);
+
+  // 3. Next turn: global exposure drops by -18 AND player places red wound markers on a second board at bottom-right (0.81..0.95, 0.72..0.92)
+  const frame2 = Uint8Array.from(frame1, v => Math.max(0, v - 18));
+  paintChecker(frame2, 0.81, 0.74, 0.95, 0.92, [220, 28, 32], [185, 35, 35]);
+
+  const spots2 = findOffBoardInterestRegions(frame2, frame1, W, H, { excludeQuads: [boardQuad, hudQuad] });
+  assert.ok(spots2.length >= 1);
+  assert.equal(spots2[0].changed, true, "Newly changed player-board region must rank #1 with changed=true");
+  assert.ok(spots2[0].cy > 0.62, `Expected changed spot in lower-right region, got cy=${spots2[0].cy}`);
 });

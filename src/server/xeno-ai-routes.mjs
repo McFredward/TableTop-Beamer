@@ -352,6 +352,8 @@ export function createXenoAiRouteHandler({
           boardId,
           boardObservation: body?.boardObservation ?? null,
           imageBase64: body?.imageBase64 ?? null,
+          localTableSpots: Array.isArray(body?.localTableSpots) ? body.localTableSpots : null,
+          cameraProjection: body?.cameraProjection && typeof body.cameraProjection === "object" ? body.cameraProjection : null,
         });
         sendJson(res, 200, result);
         return true;
@@ -479,6 +481,8 @@ export function createXenoAiRouteHandler({
           boardObservation: body?.boardObservation ?? null,
           imageBase64: body?.imageBase64 ?? null,
           scannerCropUsed: typeof body?.scannerCropUsed === "boolean" ? body.scannerCropUsed : null,
+          localTableSpots: Array.isArray(body?.localTableSpots) ? body.localTableSpots : null,
+          cameraProjection: body?.cameraProjection && typeof body.cameraProjection === "object" ? body.cameraProjection : null,
         });
         sendJson(res, 200, result);
         return true;

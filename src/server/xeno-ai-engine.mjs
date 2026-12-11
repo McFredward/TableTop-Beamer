@@ -13,9 +13,12 @@ import {
   advanceXenoRound,
   applyCardScanChoice,
   applyXenoDecision,
+  buildLocalScanFocus,
   completeActivePlay,
   createInitialXenoMatch,
   getPublicXenoState,
+  mergeAiScoutScanFocus,
+  mergeKnownTableSpots,
   normalizeXenoAiConfig,
   normalizeXenoAiHudLayout,
   validateXenoDecision,
@@ -31,6 +34,8 @@ import {
 import {
   buildCardScanPrompt,
   buildCardScanSystemPrompt,
+  buildFastScoutPrompt,
+  buildFastScoutSystemPrompt,
   buildXenoChatPrompt,
   buildXenoSystemPrompt,
   buildXenoTurnPrompt,
@@ -102,6 +107,7 @@ export function createXenoAiEngine({
   let testAudioCue = null;
   let lastBoardObservation = null;
   let previousBoardObservation = null;
+  let lastCameraProjection = null;
   let triggerPadStatus = {
     state: "unknown", // unknown | empty | occupied | occluded
     lastChangedAt: 0,
@@ -805,6 +811,8 @@ export function createXenoAiEngine({
     boardObservation = null,
     imageBase64 = null,
     autoAdvanceIfPassed = true,
+    localTableSpots = null,
+    cameraProjection = null,
   } = {}) {
     const cfg = boardConfigFor(boardId);
     if (!cfg?.enabled) {
@@ -830,11 +838,15 @@ export function createXenoAiEngine({
     activeAbort = new AbortController();
     const signal = activeAbort.signal;
     const turnStartedAt = now();
+    let scoutAbort = null;
+    let scoutTimer = null;
+
+    if (cameraProjection && typeof cameraProjection === "object" && (cameraProjection.camToProjH || cameraProjection.camToBoardH)) {
+      lastCameraProjection = { ...cameraProjection, boardId };
+    }
+    const effectiveProjection = lastCameraProjection?.boardId === boardId ? lastCameraProjection : null;
 
     try {
-      match = { ...match, phase: "scanning", lastError: null, audioCue: nextCueMeta("scanning"), updatedAt: now() };
-      broadcast("xeno-ai-scanning");
-
       const currentObs = buildBoardObservationFromDetections(boardObservation);
       const prevObs = lastBoardObservation;
       if (currentObs) {
@@ -851,6 +863,31 @@ export function createXenoAiEngine({
           match = { ...match, timeTrackValue: currentObs.timeTrackValue };
         }
       }
+
+      // Build instant zero-latency focus targets (on-board active rooms + off-board tabletop/player-board hotspots
+      // merged with AI-learned player-board locations from Turn 1+) BEFORE entering scanning!
+      const initialScanFocus = cfg.boardHighlights?.enabled !== false
+        ? buildLocalScanFocus({
+            boardId,
+            boardObservation: currentObs,
+            previousObservation: prevObs,
+            knownTableSpots: match.knownTableSpots ?? [],
+            localTableSpots: Array.isArray(localTableSpots) ? localTableSpots : [],
+            cameraProjection: effectiveProjection,
+            hudLayout: cfg.hudLayout,
+            now: now(),
+          })
+        : null;
+
+      match = {
+        ...match,
+        phase: "scanning",
+        scanFocus: initialScanFocus,
+        lastError: null,
+        audioCue: nextCueMeta("scanning"),
+        updatedAt: now(),
+      };
+      broadcast("xeno-ai-scanning");
 
       // Fast-path instant PASS (< 10ms!) when the Xeno Player has 0 cards remaining in hand:
       // per official Page 27 rules, PASS (keepCardId: null) is the ONLY legal move — no need to wait 20-30s for an LLM!
@@ -904,6 +941,59 @@ export function createXenoAiEngine({
 
       match = { ...match, phase: "thinking", updatedAt: now() };
       broadcast("xeno-ai-thinking");
+
+      // Optional Option B ("Live AI Scout Highlights"): non-blocking parallel fast vision scout
+      // that runs alongside the main AI turn (+0s total wait time!) and upgrades live on-board &
+      // off-board focus reticles ~2-4s into thinking. Aborted immediately when the main AI finishes.
+      if (
+        cfg.boardHighlights?.enabled !== false
+        && cfg.boardHighlights?.liveScoutHighlights === true
+        && images.length > 0
+        && typeof providers?.invokeFastScout === "function"
+      ) {
+        const expectedMatchId = match.matchId;
+        const expectedTurn = match.turnNumber;
+        scoutAbort = new AbortController();
+        const abortScout = () => {
+          try { scoutAbort?.abort(); } catch {}
+        };
+        signal.addEventListener("abort", abortScout, { once: true });
+        scoutTimer = setTimeout(abortScout, 15_000);
+        void providers.invokeFastScout({
+          systemPrompt: buildFastScoutSystemPrompt(),
+          userPrompt: buildFastScoutPrompt({ boardId, boardObservation: currentObs }),
+          images: [images[0]],
+          signal: scoutAbort.signal,
+        }).then(scoutRes => {
+          if (scoutAbort?.signal?.aborted) return;
+          if (!match || match.matchId !== expectedMatchId || match.turnNumber !== expectedTurn) return;
+          if (match.phase !== "scanning" && match.phase !== "thinking") return;
+          const scoutDecision = scoutRes?.decision;
+          if (!scoutDecision || typeof scoutDecision !== "object") return;
+          const nextFocus = mergeAiScoutScanFocus(match.scanFocus, scoutDecision, {
+            boardId,
+            cameraProjection: effectiveProjection,
+            hudLayout: cfg.hudLayout,
+            now: now(),
+          });
+          const nextKnown = mergeKnownTableSpots(
+            match.knownTableSpots,
+            Array.isArray(scoutDecision.tableSpots) ? scoutDecision.tableSpots : [],
+            { turn: expectedTurn },
+          );
+          if (nextFocus) {
+            match = {
+              ...match,
+              scanFocus: nextFocus,
+              knownTableSpots: nextKnown,
+              updatedAt: now(),
+            };
+            broadcast("xeno-ai-scan-focus");
+          }
+        }).catch(() => {
+          // Non-critical visual enhancement — silently ignore scout timeouts/aborts/errors.
+        });
+      }
 
       // Keep match rules synced with latest board config so mid-match playstyle switches take effect immediately
       if (match.rules?.difficulty !== cfg.difficulty || match.rules?.eventPhaseMode !== cfg.eventPhaseMode) {
@@ -1047,6 +1137,7 @@ export function createXenoAiEngine({
       match = {
         ...match,
         phase: "error",
+        scanFocus: null,
         lastError: err.message || String(err),
         audioCue: nextCueMeta("stop_scan"),
         updatedAt: now(),
@@ -1055,6 +1146,14 @@ export function createXenoAiEngine({
       broadcast("xeno-ai-error");
       throw err;
     } finally {
+      if (scoutTimer) {
+        clearTimeout(scoutTimer);
+        scoutTimer = null;
+      }
+      if (scoutAbort) {
+        try { scoutAbort.abort(); } catch {}
+        scoutAbort = null;
+      }
       busy = false;
       activeAbort = null;
     }
@@ -1557,6 +1656,8 @@ export function createXenoAiEngine({
     boardObservation = null,
     imageBase64 = null,
     scannerCropUsed = null,
+    localTableSpots = null,
+    cameraProjection = null,
   } = {}) {
     const cfg = boardConfigFor(boardId);
     const prevPadState = triggerPadStatus.state;
@@ -1622,7 +1723,14 @@ export function createXenoAiEngine({
         // - standby / error -> start Xeno turn
         // - passed -> automatically advance to next round and start Xeno turn
         // - active_play without board highlights (e.g. post-scan Planning Event card on side HUD) -> finalize & start next turn!
-        const result = await triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
+        const result = await triggerTurn({
+          boardId,
+          boardObservation,
+          imageBase64,
+          autoAdvanceIfPassed: true,
+          localTableSpots,
+          cameraProjection,
+        });
         return { action: "triggered_turn", ...result };
       }
       if (match.phase === "card_scan" && match.activePlay?.cardScan?.status === "awaiting_cards") {

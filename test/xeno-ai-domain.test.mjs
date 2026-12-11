@@ -38,6 +38,10 @@ import {
   DEFAULT_XENO_AI_HUD_LAYOUT,
   computeDefaultXenoHudLayoutForMapping,
   computeMovedXenoHudLayout,
+  applyHomography2D,
+  buildLocalScanFocus,
+  mergeAiScoutScanFocus,
+  projectCameraSpotToTableSpot,
   computeProjectorBoardBounds,
   computeResizedXenoHudLayout,
   computeXenoHudBoardCorners,
@@ -394,4 +398,104 @@ test("Lockdown Side B Mars Surface Crossroads allow moving out of Exit Rooms & T
   assert.ok(well.y >= tp.y + tp.height * 0.22);
   assert.ok(well.y + well.height <= tp.y + tp.height * 0.83);
   assert.ok(well.x > tp.x && well.x + well.width < tp.x + tp.width);
+});
+
+test("Dynamic full-table scan focus projects off-board player boards, rejects board/HUD overlaps, and exposes zero reasons publicly", () => {
+  const defCfg = normalizeXenoAiConfig({}, "nemesis-lockdown-b");
+  assert.equal(defCfg.boardHighlights.liveScoutHighlights, false, "Option B Live AI Scout must default to OFF");
+  const scoutCfg = normalizeXenoAiConfig({ boardHighlights: { liveScoutHighlights: true } }, "nemesis-lockdown-b");
+  assert.equal(scoutCfg.boardHighlights.liveScoutHighlights, true);
+
+  // Linear homographies:
+  // Camera [0..1]x[0..1] -> Projector px = cx, py = cy (identity)
+  // Camera [0.25..0.75]x[0.15..0.85] -> Board [0..1]x[0..1]
+  //   bx = (cx - 0.25) / 0.5 = 2*cx - 0.5
+  //   by = (cy - 0.15) / 0.7 = (1/0.7)*cy - (0.15/0.7)
+  const camToProjH = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const camToBoardH = [2, 0, -0.5, 0, 1 / 0.7, -0.15 / 0.7, 0, 0, 1];
+  const hudLayout = { ...DEFAULT_XENO_AI_HUD_LAYOUT, x: -0.35, y: 0.1, width: 0.30, height: 0.75 };
+
+  // Identity homography sanity
+  assert.deepEqual(applyHomography2D(camToProjH, 0.86, 0.45), [0.86, 0.45]);
+
+  // 1. Off-board player board on the right (cx=0.88, cy=0.50 -> bx=1.26, by=0.50) projects cleanly!
+  const rightBoard = projectCameraSpotToTableSpot(
+    { cx: 0.88, cy: 0.50, cw: 0.14, ch: 0.20, weight: 0.9 },
+    { camToProjH, camToBoardH, hudLayout },
+  );
+  assert.ok(rightBoard);
+  assert.ok(Math.abs(rightBoard.px - 0.88) < 1e-3);
+  assert.ok(rightBoard.bx > 1.0);
+  assert.equal(rightBoard.offProjector, false);
+
+  // 2. Spot inside the game board (cx=0.50, cy=0.50 -> bx=0.50, by=0.50) is rejected as off-board tableSpot
+  assert.equal(
+    projectCameraSpotToTableSpot({ cx: 0.50, cy: 0.50, cw: 0.12, ch: 0.12 }, { camToProjH, camToBoardH, hudLayout }),
+    null,
+  );
+
+  // 3. Spot overlapping the Xeno Hive HUD on the left (bx=-0.20 -> cx=0.15, by=0.45 -> cy=0.465) is strictly rejected!
+  assert.equal(
+    projectCameraSpotToTableSpot({ cx: 0.15, cy: 0.465, cw: 0.12, ch: 0.16 }, { camToProjH, camToBoardH, hudLayout }),
+    null,
+  );
+
+  // 4. Spot outside projector throw (camToProj shifted so px > 1.0) sets offProjector: true
+  const tightProjH = [1.4, 0, -0.2, 0, 1.4, -0.2, 0, 0, 1];
+  const farPlayer = projectCameraSpotToTableSpot(
+    { cx: 0.92, cy: 0.50, cw: 0.12, ch: 0.16 },
+    { camToProjH: tightProjH, camToBoardH, hudLayout },
+  );
+  assert.ok(farPlayer);
+  assert.equal(farPlayer.offProjector, true);
+
+  // 5. buildLocalScanFocus prioritizes contested + changed rooms & combines AI-learned knownTableSpots with local spots
+  const localFocus = buildLocalScanFocus({
+    boardId: "nemesis-lockdown-b",
+    boardObservation: {
+      byRoom: {
+        "016": { character: 1, alien: 1 },
+        "024": { character: 1, fire: 1 },
+        "004": { noise: 1 },
+      },
+    },
+    previousObservation: {
+      byRoom: {
+        "016": { character: 1 },
+      },
+    },
+    knownTableSpots: [{ cx: 0.88, cy: 0.50, cw: 0.14, ch: 0.20, weight: 0.8 }],
+    localTableSpots: [{ cx: 0.87, cy: 0.51, cw: 0.15, ch: 0.18, changed: true, weight: 0.95 }],
+    cameraProjection: { camToProjH, camToBoardH, boardAspect: 1.5 },
+    hudLayout,
+  });
+  assert.equal(localFocus.source, "hybrid_memory");
+  assert.equal(localFocus.rooms[0].room, "016", "Contested changed room 016 must rank #1");
+  assert.equal(localFocus.tableSpots.length, 1, "Overlapping memory + local spot should deduplicate cleanly");
+  assert.equal(localFocus.tableSpots[0].weight, 1, "Changed overlap should boost spot weight to 1.0");
+
+  // 6. mergeAiScoutScanFocus upgrades to source='ai_scout' and strips invalid room IDs
+  const scoutFocus = mergeAiScoutScanFocus(localFocus, {
+    rooms: ["024", "999", "CR-2"],
+    tableSpots: [{ cx: 0.90, cy: 0.25, cw: 0.12, ch: 0.16 }],
+  }, {
+    boardId: "nemesis-lockdown-b",
+    cameraProjection: { camToProjH, camToBoardH, boardAspect: 1.5 },
+    hudLayout,
+  });
+  assert.equal(scoutFocus.source, "ai_scout");
+  assert.deepEqual(scoutFocus.rooms.map(r => r.room), ["024", "CR-2"]);
+  assert.equal(scoutFocus.tableSpots.length, 1);
+
+  // 7. Public snapshot exposes scanFocus ONLY during scanning/thinking, never leaks knownTableSpots or reasons
+  let match = createInitialXenoMatch({ boardId: "nemesis-lockdown-b", random: () => 0.1 });
+  match = { ...match, phase: "thinking", scanFocus: scoutFocus, knownTableSpots: [{ cx: 0.88, cy: 0.5, cw: 0.14, ch: 0.2 }] };
+  const pubThinking = getPublicXenoState(match);
+  assert.ok(pubThinking.scanFocus);
+  assert.equal(pubThinking.scanFocus.source, "ai_scout");
+  assert.equal("knownTableSpots" in pubThinking, false);
+  assert.equal("reason" in pubThinking.scanFocus.tableSpots[0], false);
+
+  const pubStandby = getPublicXenoState({ ...match, phase: "standby" });
+  assert.equal(pubStandby.scanFocus, null);
 });

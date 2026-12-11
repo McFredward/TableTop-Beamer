@@ -559,6 +559,7 @@ export function normalizeXenoAiConfig(raw, boardId = null) {
     boardHighlights: {
       enabled: highlights.enabled !== false,
       soundEffects,
+      liveScoutHighlights: highlights.liveScoutHighlights === true,
     },
     audio: {
       soundEffects,
@@ -638,6 +639,8 @@ export function createInitialXenoMatch({
     reshuffleCount: 0,
     activePlay: null, // { cardId, mode, decision, highlights, cardScan, playedAt }
     lastPassSummary: null, // { round, keptCount, discardedCardIds }
+    scanFocus: null, // transient anonymous scanning/thinking attention targets (rooms + off-board tabletop spots)
+    knownTableSpots: [], // private AI-learned normalized camera coordinates of off-board player boards
     lastError: null,
     providerSessionId: null,
     turnNumber: 0,
@@ -673,6 +676,7 @@ export function advanceXenoRound(state, { random = Math.random, now = Date.now()
     reshuffleCount: base.reshuffleCount + (drawn.reshuffled ? 1 : 0),
     activePlay: null,
     lastPassSummary: null,
+    scanFocus: null,
     lastError: null,
   };
 }
@@ -884,6 +888,12 @@ export function applyXenoDecision(state, decision, { now = Date.now(), boardSumm
       }
     : state.tacticalMemory;
 
+  const nextKnownTableSpots = mergeKnownTableSpots(
+    state.knownTableSpots,
+    Array.isArray(decision.observedTableSpots) ? decision.observedTableSpots : [],
+    { turn: state.turnNumber + 1 },
+  );
+
   if (decision.action === "pass") {
     const keepId = decision.keepCardId ?? null;
     const kept = keepId && state.hand.includes(keepId) ? [keepId] : [];
@@ -914,6 +924,8 @@ export function applyXenoDecision(state, decision, { now = Date.now(), boardSumm
         highlights: { rooms: [], corridors: [] },
         playedAt: now,
       },
+      scanFocus: null,
+      knownTableSpots: nextKnownTableSpots,
       tacticalMemory: nextMemory,
       history: [...state.history.slice(-39), entry],
       lastError: null,
@@ -971,6 +983,8 @@ export function applyXenoDecision(state, decision, { now = Date.now(), boardSumm
       playedAt: now,
     },
     tacticalMemory: nextMemory,
+    scanFocus: null,
+    knownTableSpots: nextKnownTableSpots,
     history: [...state.history.slice(-39), entry],
     lastError: null,
   };
@@ -1151,6 +1165,9 @@ export function getPublicXenoState(state, {
           discardedCards: (state.lastPassSummary.discardedCardIds ?? []).map(id => getActionCard(id)).filter(Boolean),
         }
       : null,
+    scanFocus: (state.phase === "scanning" || state.phase === "thinking")
+      ? sanitizePublicScanFocus(state.scanFocus)
+      : null,
     rules: state.rules,
     lastError: state.lastError,
     recentPublicLog: state.history.slice(-8).map(h => ({
@@ -1171,4 +1188,390 @@ export function getPublicXenoState(state, {
     ...(providerStatus && { providerStatus }),
     updatedAt: state.updatedAt,
   };
+}
+
+// ── Dynamic Full-Table Scan Attention Highlights (On-Board + Off-Board) ──
+
+export function applyHomography2D(H, x, y) {
+  if (!Array.isArray(H) || H.length !== 9) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const w = H[6] * x + H[7] * y + H[8];
+  if (!Number.isFinite(w) || Math.abs(w) < 1e-8) return null;
+  const ox = (H[0] * x + H[1] * y + H[2]) / w;
+  const oy = (H[3] * x + H[4] * y + H[5]) / w;
+  if (!Number.isFinite(ox) || !Number.isFinite(oy)) return null;
+  return [ox, oy];
+}
+
+export function normalizeCameraSpot(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const cx = Number(raw.cx);
+  const cy = Number(raw.cy);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+  if (cx < 0.005 || cx > 0.995 || cy < 0.005 || cy > 0.995) return null;
+  const cw = clamp(Number(raw.cw), 0.04, 0.45, 0.15);
+  const ch = clamp(Number(raw.ch), 0.04, 0.45, 0.16);
+  const weight = clamp(Number(raw.weight), 0.15, 1.0, 0.75);
+  return {
+    cx: Math.round(cx * 10000) / 10000,
+    cy: Math.round(cy * 10000) / 10000,
+    cw: Math.round(cw * 10000) / 10000,
+    ch: Math.round(ch * 10000) / 10000,
+    weight: Math.round(weight * 1000) / 1000,
+    ...(typeof raw.changed === "boolean" && { changed: raw.changed }),
+  };
+}
+
+export function mergeKnownTableSpots(existing = [], incoming = [], { turn = 0, maxSpots = 6 } = {}) {
+  const merged = (Array.isArray(existing) ? existing : [])
+    .map(s => {
+      const n = normalizeCameraSpot(s);
+      return n ? { ...n, updatedTurn: Number.isFinite(s?.updatedTurn) ? s.updatedTurn : 0 } : null;
+    })
+    .filter(Boolean);
+
+  for (const raw of (Array.isArray(incoming) ? incoming : [])) {
+    const spot = normalizeCameraSpot(raw);
+    if (!spot) continue;
+    const matchIdx = merged.findIndex(item => Math.hypot(item.cx - spot.cx, item.cy - spot.cy) < 0.085);
+    if (matchIdx >= 0) {
+      const prev = merged[matchIdx];
+      merged[matchIdx] = {
+        cx: Math.round((prev.cx * 0.35 + spot.cx * 0.65) * 10000) / 10000,
+        cy: Math.round((prev.cy * 0.35 + spot.cy * 0.65) * 10000) / 10000,
+        cw: Math.round((prev.cw * 0.35 + spot.cw * 0.65) * 10000) / 10000,
+        ch: Math.round((prev.ch * 0.35 + spot.ch * 0.65) * 10000) / 10000,
+        weight: Math.max(prev.weight, spot.weight),
+        updatedTurn: turn,
+      };
+    } else {
+      merged.push({ ...spot, updatedTurn: turn });
+    }
+  }
+
+  return merged
+    .sort((a, b) => (b.updatedTurn - a.updatedTurn) || (b.weight - a.weight))
+    .slice(0, maxSpots);
+}
+
+function pointInsideQuad(px, py, quad) {
+  if (!Array.isArray(quad) || quad.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = quad.length - 1; i < quad.length; j = i++) {
+    const [xi, yi] = quad[i];
+    const [xj, yj] = quad[j];
+    if ((yi > py) !== (yj > py) && px < xi + ((py - yi) * (xj - xi)) / (yj - yi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function expandQuad(quad, padFactor = 0.06) {
+  if (!Array.isArray(quad) || quad.length < 3) return quad;
+  const cx = quad.reduce((s, p) => s + p[0], 0) / quad.length;
+  const cy = quad.reduce((s, p) => s + p[1], 0) / quad.length;
+  const scale = 1 + padFactor * 2;
+  return quad.map(([x, y]) => [cx + (x - cx) * scale, cy + (y - cy) * scale]);
+}
+
+function projectBoxViaHomography(H, cx, cy, cw, ch) {
+  const center = applyHomography2D(H, cx, cy);
+  if (!center) return null;
+  const hx = cw / 2;
+  const hy = ch / 2;
+  const corners = [
+    applyHomography2D(H, cx - hx, cy - hy),
+    applyHomography2D(H, cx + hx, cy - hy),
+    applyHomography2D(H, cx + hx, cy + hy),
+    applyHomography2D(H, cx - hx, cy + hy),
+  ].filter(Boolean);
+  if (corners.length < 3) return null;
+  const xs = corners.map(p => p[0]);
+  const ys = corners.map(p => p[1]);
+  const width = clamp(Math.max(...xs) - Math.min(...xs), 0.045, 0.42, 0.14);
+  const height = clamp(Math.max(...ys) - Math.min(...ys), 0.05, 0.42, 0.16);
+  return {
+    x: center[0],
+    y: center[1],
+    w: width,
+    h: height,
+  };
+}
+
+export function projectCameraSpotToTableSpot(rawSpot, {
+  camToProjH = null,
+  camToBoardH = null,
+  hudLayout = null,
+  boardAspect = 16 / 9,
+  id = "spot-0",
+} = {}) {
+  const spot = normalizeCameraSpot(rawSpot);
+  if (!spot) return null;
+  const hasProj = Array.isArray(camToProjH) && camToProjH.length === 9;
+  const hasBoard = Array.isArray(camToBoardH) && camToBoardH.length === 9;
+  if (!hasProj && !hasBoard) return null;
+
+  const projBox = hasProj ? projectBoxViaHomography(camToProjH, spot.cx, spot.cy, spot.cw, spot.ch) : null;
+  const boardBox = hasBoard ? projectBoxViaHomography(camToBoardH, spot.cx, spot.cy, spot.cw, spot.ch) : null;
+  if (!projBox && !boardBox) return null;
+
+  // Reject spots whose center lies clearly inside the printed game board (board rooms handle those cleanly).
+  if (boardBox && boardBox.x > 0.03 && boardBox.x < 0.97 && boardBox.y > 0.03 && boardBox.y < 0.97) {
+    return null;
+  }
+
+  // Reject spots that overlap the Xeno Hive HUD / Trigger Pad so highlights NEVER disturb the pad.
+  if (boardBox && hudLayout) {
+    const hudQuad = expandQuad(computeXenoHudBoardCorners(normalizeXenoAiHudLayout(hudLayout), boardAspect), 0.08);
+    if (pointInsideQuad(boardBox.x, boardBox.y, hudQuad)) {
+      return null;
+    }
+  }
+
+  const px = projBox ? clamp(projBox.x, -1.6, 2.6, null) : null;
+  const py = projBox ? clamp(projBox.y, -1.6, 2.6, null) : null;
+  if (projBox && (px === null || py === null)) return null;
+
+  // Drop wild homography blowups far outside the table
+  if (projBox && (Math.abs(projBox.x - 0.5) > 2.2 || Math.abs(projBox.y - 0.5) > 2.2)) {
+    return null;
+  }
+
+  const offProjector = projBox
+    ? (px < 0.02 || px > 0.98 || py < 0.02 || py > 0.98)
+    : false;
+
+  return {
+    id,
+    px: projBox ? Math.round(px * 10000) / 10000 : null,
+    py: projBox ? Math.round(py * 10000) / 10000 : null,
+    pw: projBox ? Math.round(projBox.w * 10000) / 10000 : null,
+    ph: projBox ? Math.round(projBox.h * 10000) / 10000 : null,
+    bx: boardBox ? Math.round(clamp(boardBox.x, -1.6, 2.6, 0.5) * 10000) / 10000 : null,
+    by: boardBox ? Math.round(clamp(boardBox.y, -1.6, 2.6, 0.5) * 10000) / 10000 : null,
+    bw: boardBox ? Math.round(boardBox.w * 10000) / 10000 : null,
+    bh: boardBox ? Math.round(boardBox.h * 10000) / 10000 : null,
+    offProjector,
+    weight: spot.weight,
+  };
+}
+
+export function sanitizePublicScanFocus(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const rooms = (Array.isArray(raw.rooms) ? raw.rooms : [])
+    .map(r => {
+      const room = typeof r === "string" ? normalizeRoomNumber(r) : normalizeRoomNumber(r?.room);
+      if (!room) return null;
+      return {
+        room,
+        weight: clamp(Number(typeof r === "object" ? r?.weight : 0.8), 0.2, 1.0, 0.8),
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 6);
+
+  const tableSpots = (Array.isArray(raw.tableSpots) ? raw.tableSpots : [])
+    .map((s, idx) => {
+      if (!s || typeof s !== "object") return null;
+      const hasProj = Number.isFinite(Number(s.px)) && Number.isFinite(Number(s.py));
+      const hasBoard = Number.isFinite(Number(s.bx)) && Number.isFinite(Number(s.by));
+      if (!hasProj && !hasBoard) return null;
+      return {
+        id: String(s.id || `spot-${idx}`),
+        px: hasProj ? Number(s.px) : null,
+        py: hasProj ? Number(s.py) : null,
+        pw: hasProj ? clamp(Number(s.pw), 0.045, 0.42, 0.14) : null,
+        ph: hasProj ? clamp(Number(s.ph), 0.05, 0.42, 0.16) : null,
+        bx: hasBoard ? Number(s.bx) : null,
+        by: hasBoard ? Number(s.by) : null,
+        bw: hasBoard ? clamp(Number(s.bw), 0.05, 0.55, 0.18) : null,
+        bh: hasBoard ? clamp(Number(s.bh), 0.05, 0.55, 0.20) : null,
+        offProjector: Boolean(s.offProjector),
+        weight: clamp(Number(s.weight), 0.2, 1.0, 0.75),
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 5);
+
+  if (!rooms.length && !tableSpots.length) return null;
+  const source = ["local", "hybrid_memory", "ai_scout"].includes(raw.source) ? raw.source : "local";
+  return {
+    source,
+    updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : Date.now(),
+    rooms,
+    tableSpots,
+  };
+}
+
+export function buildLocalScanFocus({
+  boardId = null,
+  boardObservation = null,
+  previousObservation = null,
+  knownTableSpots = [],
+  localTableSpots = [],
+  cameraProjection = null,
+  hudLayout = null,
+  boardAspect = 16 / 9,
+  now = Date.now(),
+} = {}) {
+  const topology = boardId ? getBoardTopology(boardId) : null;
+  const validRoomSet = topology ? new Set(Object.keys(topology.rooms ?? {})) : null;
+
+  // 1. Score interesting ON-BOARD rooms from live EdgeCrafter telemetry + turn-over-turn changes
+  const roomScores = new Map();
+  const byRoom = boardObservation?.byRoom ?? {};
+  const prevByRoom = previousObservation?.byRoom ?? {};
+  const allRooms = new Set([...Object.keys(byRoom), ...Object.keys(prevByRoom)]);
+
+  for (const rawRoom of allRooms) {
+    const room = normalizeRoomNumber(rawRoom);
+    if (!room) continue;
+    if (validRoomSet && !validRoomSet.has(room)) continue;
+    const cur = byRoom[rawRoom] ?? {};
+    const prev = prevByRoom[rawRoom] ?? {};
+    const aliens = (cur.alien ?? 0) + (cur.larva ?? 0);
+    const chars = cur.character ?? 0;
+    const hazards = (cur.fire ?? 0) + (cur.malfunction ?? 0) + (cur["damage-cube"] ?? 0) + (cur.corpse ?? 0) + (cur.noise ?? 0);
+
+    let changed = false;
+    for (const k of new Set([...Object.keys(cur), ...Object.keys(prev)])) {
+      if ((cur[k] ?? 0) !== (prev[k] ?? 0)) {
+        changed = true;
+        break;
+      }
+    }
+
+    let score = 0;
+    if (aliens > 0 && chars > 0) score += 10;
+    if (chars > 0) score += 4.5 + Math.min(2, chars);
+    if (aliens > 0) score += 4.0 + Math.min(2, aliens);
+    if (changed) score += 5.5;
+    if (hazards > 0) score += 1.8 + Math.min(2, hazards * 0.6);
+
+    if (score > 0.5) {
+      roomScores.set(room, Math.max(roomScores.get(room) ?? 0, score));
+    }
+  }
+
+  const maxRoomScore = Math.max(1, ...roomScores.values());
+  const rooms = [...roomScores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([room, sc]) => ({
+      room,
+      weight: Math.round(clamp(0.45 + 0.55 * (sc / maxRoomScore), 0.45, 1.0, 0.75) * 1000) / 1000,
+    }));
+
+  // 2. Combine AI-learned off-board table spots (from Turn 1+) with instant local off-board hotspots
+  const camCandidates = [];
+  const cleanLocal = (Array.isArray(localTableSpots) ? localTableSpots : [])
+    .map(normalizeCameraSpot)
+    .filter(Boolean);
+  const cleanKnown = (Array.isArray(knownTableSpots) ? knownTableSpots : [])
+    .map(normalizeCameraSpot)
+    .filter(Boolean);
+
+  for (const known of cleanKnown) {
+    const overlappingLocal = cleanLocal.find(loc => Math.hypot(loc.cx - known.cx, loc.cy - known.cy) < 0.11);
+    camCandidates.push({
+      ...known,
+      weight: Math.min(1.0, Math.max(known.weight, overlappingLocal ? (overlappingLocal.changed ? 1.0 : 0.92) : 0.84)),
+    });
+  }
+  for (const loc of cleanLocal) {
+    const dup = camCandidates.some(c => Math.hypot(c.cx - loc.cx, c.cy - loc.cy) < 0.09);
+    if (!dup) camCandidates.push(loc);
+  }
+
+  camCandidates.sort((a, b) => b.weight - a.weight);
+
+  const camToProjH = cameraProjection?.camToProjH ?? null;
+  const camToBoardH = cameraProjection?.camToBoardH ?? null;
+  const effectiveAspect = Number.isFinite(Number(cameraProjection?.boardAspect))
+    ? Number(cameraProjection.boardAspect)
+    : boardAspect;
+
+  const tableSpots = [];
+  for (const cand of camCandidates) {
+    if (tableSpots.length >= 4) break;
+    const projected = projectCameraSpotToTableSpot(cand, {
+      camToProjH,
+      camToBoardH,
+      hudLayout,
+      boardAspect: effectiveAspect,
+      id: `local-${tableSpots.length}`,
+    });
+    if (!projected) continue;
+    const dupProj = tableSpots.some(t =>
+      (projected.px !== null && t.px !== null && Math.hypot(projected.px - t.px, projected.py - t.py) < 0.08)
+      || (projected.bx !== null && t.bx !== null && Math.hypot(projected.bx - t.bx, projected.by - t.by) < 0.09),
+    );
+    if (!dupProj) tableSpots.push(projected);
+  }
+
+  return sanitizePublicScanFocus({
+    source: cleanKnown.length ? "hybrid_memory" : "local",
+    updatedAt: now,
+    rooms,
+    tableSpots,
+  });
+}
+
+export function mergeAiScoutScanFocus(baseFocus, scoutResult, {
+  boardId = null,
+  cameraProjection = null,
+  hudLayout = null,
+  boardAspect = 16 / 9,
+  now = Date.now(),
+} = {}) {
+  const topology = boardId ? getBoardTopology(boardId) : null;
+  const validRoomSet = topology ? new Set(Object.keys(topology.rooms ?? {})) : null;
+
+  const rawRooms = Array.isArray(scoutResult?.rooms) ? scoutResult.rooms : [];
+  const seenRooms = new Set();
+  const scoutRooms = [];
+  for (let i = 0; i < rawRooms.length && scoutRooms.length < 4; i++) {
+    const room = normalizeRoomNumber(rawRooms[i]);
+    if (!room || seenRooms.has(room)) continue;
+    if (validRoomSet && !validRoomSet.has(room)) continue;
+    seenRooms.add(room);
+    scoutRooms.push({
+      room,
+      weight: Math.round(Math.max(0.65, 1.0 - i * 0.1) * 1000) / 1000,
+    });
+  }
+
+  const camToProjH = cameraProjection?.camToProjH ?? null;
+  const camToBoardH = cameraProjection?.camToBoardH ?? null;
+  const effectiveAspect = Number.isFinite(Number(cameraProjection?.boardAspect))
+    ? Number(cameraProjection.boardAspect)
+    : boardAspect;
+
+  const rawSpots = Array.isArray(scoutResult?.tableSpots) ? scoutResult.tableSpots : [];
+  const scoutSpots = [];
+  for (let i = 0; i < rawSpots.length && scoutSpots.length < 4; i++) {
+    const projected = projectCameraSpotToTableSpot(
+      { ...rawSpots[i], weight: Math.max(0.7, 1.0 - i * 0.08) },
+      {
+        camToProjH,
+        camToBoardH,
+        hudLayout,
+        boardAspect: effectiveAspect,
+        id: `scout-${i}`,
+      },
+    );
+    if (!projected) continue;
+    const dupProj = scoutSpots.some(t =>
+      (projected.px !== null && t.px !== null && Math.hypot(projected.px - t.px, projected.py - t.py) < 0.08),
+    );
+    if (!dupProj) scoutSpots.push(projected);
+  }
+
+  return sanitizePublicScanFocus({
+    source: "ai_scout",
+    updatedAt: now,
+    rooms: scoutRooms.length ? scoutRooms : (baseFocus?.rooms ?? []),
+    tableSpots: scoutSpots.length ? scoutSpots : (baseFocus?.tableSpots ?? []),
+  });
 }

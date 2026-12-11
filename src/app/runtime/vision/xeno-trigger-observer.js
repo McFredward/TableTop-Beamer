@@ -596,6 +596,144 @@ export function fitSurfaceProjectorToCameraHomography(triangles) {
   return mapper;
 }
 
+// Fit a general 3x3 2D projective homography [h0..h7, 1] mapping (srcX, srcY) -> (dstX, dstY).
+export function fitHomography2D(pairs) {
+  if (!Array.isArray(pairs) || pairs.length < 4) return null;
+  const ATA = Array.from({ length: 8 }, () => new Array(8).fill(0));
+  const ATb = new Array(8).fill(0);
+  const addEq = (row, rhs) => {
+    for (let i = 0; i < 8; i++) {
+      ATb[i] += row[i] * rhs;
+      for (let j = 0; j < 8; j++) ATA[i][j] += row[i] * row[j];
+    }
+  };
+  let valid = 0;
+  for (const p of pairs) {
+    if (!p) continue;
+    const { srcX, srcY, dstX, dstY } = p;
+    if (![srcX, srcY, dstX, dstY].every(Number.isFinite)) continue;
+    addEq([srcX, srcY, 1, 0, 0, 0, -srcX * dstX, -srcY * dstX], dstX);
+    addEq([0, 0, 0, srcX, srcY, 1, -srcX * dstY, -srcY * dstY], dstY);
+    valid++;
+  }
+  if (valid < 4) return null;
+  const h = solveLinear8(ATA, ATb);
+  if (!h || !h.every(Number.isFinite)) return null;
+  return [...h, 1];
+}
+
+// Build compact 3x3 camera->projector and camera->board homographies from the active
+// calibration surface and/or OpenCV board registration so the server & /output/ can project
+// dynamic off-board camera coordinates (player boards, tabletop changes) with zero extra setup.
+export function buildCameraProjectionHomographies({
+  surface = null,
+  gridRemap = null,
+  registration = null,
+  camWidth = 1,
+  camHeight = 1,
+  boardAspect = 16 / 9,
+} = {}) {
+  let camToProjH = null;
+  let camToBoardH = null;
+  let boardCamQuad = null;
+
+  // 1. Camera -> Projector directly from calibrated surface mesh triangles (exact across the table!)
+  if (Array.isArray(surface) && surface.length) {
+    const seen = new Set();
+    const pairs = [];
+    for (const tri of surface) {
+      if (!Array.isArray(tri)) continue;
+      for (const v of tri) {
+        if (!Array.isArray(v) || v.length < 4) continue;
+        const [cx, cy, px, py] = v;
+        if (![cx, cy, px, py].every(Number.isFinite)) continue;
+        const key = `${cx.toFixed(5)},${cy.toFixed(5)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        pairs.push({ srcX: cx, srcY: cy, dstX: px, dstY: py });
+      }
+    }
+    camToProjH = fitHomography2D(pairs);
+  }
+
+  // 2. Camera -> Board directly from OpenCV board registration (9 samples across [0..1]^2)
+  if (registration?.at && camWidth > 0 && camHeight > 0) {
+    const boardPairs = [];
+    const projPairs = [];
+    const gridPts = [0, 0.5, 1];
+    for (const u of gridPts) {
+      for (const v of gridPts) {
+        const pt = registration.at({ x: u, y: v });
+        if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+        const cx = pt.x / camWidth;
+        const cy = pt.y / camHeight;
+        boardPairs.push({ srcX: cx, srcY: cy, dstX: u, dstY: v });
+        if (!camToProjH && typeof gridRemap === "function") {
+          const pp = gridRemap(u, v);
+          if (pp && Number.isFinite(pp.x) && Number.isFinite(pp.y)) {
+            projPairs.push({ srcX: cx, srcY: cy, dstX: pp.x, dstY: pp.y });
+          }
+        }
+      }
+    }
+    camToBoardH = fitHomography2D(boardPairs);
+    if (!camToProjH && projPairs.length >= 4) {
+      camToProjH = fitHomography2D(projPairs);
+    }
+    const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => {
+      const pt = registration.at({ x: u, y: v });
+      return pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) ? [pt.x / camWidth, pt.y / camHeight] : null;
+    });
+    if (corners.every(Boolean)) boardCamQuad = corners;
+  }
+
+  // 3. Fallback Camera -> Board via calibrated surface + inverse gridRemap
+  if (!camToBoardH && Array.isArray(surface) && surface.length && typeof gridRemap === "function") {
+    const seen = new Set();
+    const pairs = [];
+    for (const tri of surface) {
+      if (!Array.isArray(tri)) continue;
+      for (const v of tri) {
+        if (!Array.isArray(v) || v.length < 4) continue;
+        const [cx, cy, px, py] = v;
+        if (![cx, cy, px, py].every(Number.isFinite)) continue;
+        const key = `${cx.toFixed(5)},${cy.toFixed(5)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const bp = boardPointAtProjection(gridRemap, [px, py]);
+        if (bp && Number.isFinite(bp[0]) && Number.isFinite(bp[1])) {
+          pairs.push({ srcX: cx, srcY: cy, dstX: bp[0], dstY: bp[1] });
+        }
+      }
+    }
+    camToBoardH = fitHomography2D(pairs);
+  }
+
+  // 4. Fallback boardCamQuad from gridRemap + mapProjectorRectToCamera
+  if (!boardCamQuad && typeof gridRemap === "function") {
+    const projBoardCorners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => {
+      const p = gridRemap(u, v);
+      return [p.x, p.y];
+    });
+    const mapped = mapProjectorRectToCamera(projBoardCorners, {
+      surface,
+      gridRemap,
+      registration,
+      camWidth,
+      camHeight,
+    });
+    if (mapped && mapped.length === 4) boardCamQuad = mapped;
+  }
+
+  if (!camToProjH && !camToBoardH) return null;
+  return {
+    camToProjH,
+    camToBoardH,
+    boardCamQuad,
+    boardAspect: Number.isFinite(boardAspect) && boardAspect > 0.1 ? boardAspect : 16 / 9,
+  };
+}
+
 // Map projector-space corners [0..1] into normalized camera coordinates [0..1].
 // Uses exact calibrated surface triangles inside the mesh, and smoothly extrapolates via
 // the surface's projective homography (or board registration) for table areas beside the board.
@@ -921,4 +1059,278 @@ export function buildCardScannerCropJpeg(bitmap, camCorners, slotCount = 3) {
     ctx.fillText(`SLOT ${i}`, i * slotW + slotW / 2, headerH / 2);
   }
   return canvas.toDataURL("image/jpeg", 0.94);
+}
+
+// Fast browser helper: downsample the full-table camera frame to a small 96x54 RGB buffer (~2 ms)
+// for instant off-board player-board & tabletop-change detection at t = 0 ms.
+export function sampleFullCameraRgbGrid(bitmap, gridW = 96, gridH = 54) {
+  if (!bitmap || !(bitmap.width > 0 && bitmap.height > 0)) return null;
+  const canvas = typeof OffscreenCanvas !== "undefined"
+    ? new OffscreenCanvas(gridW, gridH)
+    : Object.assign(document.createElement("canvas"), { width: gridW, height: gridH });
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(bitmap, 0, 0, gridW, gridH);
+  const { data } = ctx.getImageData(0, 0, gridW, gridH);
+  const rgb = new Uint8Array(gridW * gridH * 3);
+  for (let i = 0, j = 0; i < data.length; i += 4) {
+    rgb[j++] = data[i];
+    rgb[j++] = data[i + 1];
+    rgb[j++] = data[i + 2];
+  }
+  return { rgb, width: gridW, height: gridH };
+}
+
+function expandCameraQuad(quad, pad = 0.04) {
+  if (!Array.isArray(quad) || quad.length < 3) return null;
+  const cx = quad.reduce((s, p) => s + p[0], 0) / quad.length;
+  const cy = quad.reduce((s, p) => s + p[1], 0) / quad.length;
+  const sc = 1 + pad * 2;
+  return quad.map(([x, y]) => [cx + (x - cx) * sc, cy + (y - cy) * sc]);
+}
+
+// Pure, Node-testable off-board tabletop interest detector (~5 ms).
+// Inspects the full-table camera grid OUTSIDE the game board and OUTSIDE the Xeno Hive HUD to find:
+//   1. Printed player character boards / card tableaus (high structured print gradient & color variety),
+//   2. Turn-over-turn physical changes on player boards (new wounds, Larva tokens, played items/cards).
+// Returns up to `maxSpots` normalized camera bounding boxes [{ cx, cy, cw, ch, weight, changed }].
+export function findOffBoardInterestRegions(currRgb, prevRgb, gridW, gridH, {
+  excludeQuads = [],
+  maxSpots = 4,
+  tilesX = 16,
+  tilesY = 9,
+} = {}) {
+  const expectedLen = gridW * gridH * 3;
+  if (!currRgb || currRgb.length !== expectedLen || gridW < 16 || gridH < 12) return [];
+  const hasPrev = Boolean(prevRgb && prevRgb.length === expectedLen);
+  const expandedExcludes = (Array.isArray(excludeQuads) ? excludeQuads : [])
+    .map(q => expandCameraQuad(q, 0.04))
+    .filter(Boolean);
+
+  const isExcluded = (nx, ny) => {
+    if (nx < 0.015 || nx > 0.985 || ny < 0.015 || ny > 0.985) return true;
+    for (const q of expandedExcludes) {
+      if (pointInQuad([nx, ny], q)) return true;
+    }
+    return false;
+  };
+
+  // Global exposure drift compensation (median luma shift across non-excluded off-board pixels)
+  let lumaShift = 0;
+  if (hasPrev) {
+    const hist = new Int32Array(511);
+    let count = 0;
+    for (let y = 1; y < gridH - 1; y += 2) {
+      const ny = (y + 0.5) / gridH;
+      for (let x = 1; x < gridW - 1; x += 2) {
+        const nx = (x + 0.5) / gridW;
+        if (isExcluded(nx, ny)) continue;
+        const p = (y * gridW + x) * 3;
+        const lCur = (currRgb[p] * 77 + currRgb[p + 1] * 150 + currRgb[p + 2] * 29) >> 8;
+        const lPrv = (prevRgb[p] * 77 + prevRgb[p + 1] * 150 + prevRgb[p + 2] * 29) >> 8;
+        const d = Math.max(-255, Math.min(255, lCur - lPrv));
+        hist[d + 255]++;
+        count++;
+      }
+    }
+    if (count > 16) {
+      const half = count >> 1;
+      let acc = 0;
+      for (let k = 0; k < 511; k++) {
+        acc += hist[k];
+        if (acc >= half) {
+          lumaShift = k - 255;
+          break;
+        }
+      }
+    }
+  }
+
+  const tileCount = tilesX * tilesY;
+  const tileValid = new Uint8Array(tileCount);
+  const tileStruct = new Float32Array(tileCount);
+  const tileChange = new Float32Array(tileCount);
+
+  for (let ty = 0; ty < tilesY; ty++) {
+    const y0 = Math.floor((ty * gridH) / tilesY);
+    const y1 = Math.max(y0 + 1, Math.floor(((ty + 1) * gridH) / tilesY));
+    for (let tx = 0; tx < tilesX; tx++) {
+      const x0 = Math.floor((tx * gridW) / tilesX);
+      const x1 = Math.max(x0 + 1, Math.floor(((tx + 1) * gridW) / tilesX));
+      const idx = ty * tilesX + tx;
+      let validPx = 0;
+      let totalPx = 0;
+      let gradSum = 0;
+      let chromaSum = 0;
+      let changeSum = 0;
+      let lumaSum = 0;
+      let lumaSqSum = 0;
+
+      for (let y = y0; y < y1; y++) {
+        const ny = (y + 0.5) / gridH;
+        const yn = Math.min(gridH - 1, y + 1);
+        for (let x = x0; x < x1; x++) {
+          totalPx++;
+          const nx = (x + 0.5) / gridW;
+          if (isExcluded(nx, ny)) continue;
+          validPx++;
+          const p = (y * gridW + x) * 3;
+          const r = currRgb[p];
+          const g = currRgb[p + 1];
+          const b = currRgb[p + 2];
+          const luma = (r * 77 + g * 150 + b * 29) / 256;
+          lumaSum += luma;
+          lumaSqSum += luma * luma;
+          chromaSum += Math.max(r, g, b) - Math.min(r, g, b);
+
+          const xr = Math.min(gridW - 1, x + 1);
+          const pr = (y * gridW + xr) * 3;
+          const pd = (yn * gridW + x) * 3;
+          const gx = (Math.abs(r - currRgb[pr]) + Math.abs(g - currRgb[pr + 1]) + Math.abs(b - currRgb[pr + 2])) / 3;
+          const gy = (Math.abs(r - currRgb[pd]) + Math.abs(g - currRgb[pd + 1]) + Math.abs(b - currRgb[pd + 2])) / 3;
+          gradSum += gx + gy;
+
+          if (hasPrev) {
+            const dr = Math.abs(r - prevRgb[p] - lumaShift);
+            const dg = Math.abs(g - prevRgb[p + 1] - lumaShift);
+            const db = Math.abs(b - prevRgb[p + 2] - lumaShift);
+            changeSum += (dr + dg + db) / 3;
+          }
+        }
+      }
+
+      if (validPx < Math.max(4, totalPx * 0.45)) continue;
+      tileValid[idx] = 1;
+      const meanGrad = gradSum / validPx;
+      const meanChroma = chromaSum / validPx;
+      const meanLuma = lumaSum / validPx;
+      const stdLuma = Math.sqrt(Math.max(0, lumaSqSum / validPx - meanLuma * meanLuma));
+      tileStruct[idx] = meanGrad * 0.58 + stdLuma * 0.28 + meanChroma * 0.14;
+      tileChange[idx] = hasPrev ? (changeSum / validPx) : 0;
+    }
+  }
+
+  // Estimate blank-tabletop baseline structure from lower quartile of valid off-board tiles
+  const validStructVals = [];
+  for (let i = 0; i < tileCount; i++) {
+    if (tileValid[i]) validStructVals.push(tileStruct[i]);
+  }
+  if (!validStructVals.length) return [];
+  validStructVals.sort((a, b) => a - b);
+  const baselineStruct = validStructVals[Math.floor(validStructVals.length * 0.35)] ?? 0;
+
+  const tileScore = new Float32Array(tileCount);
+  const activeMask = new Uint8Array(tileCount);
+  const changedMask = new Uint8Array(tileCount);
+  const structThreshold = Math.max(13.5, baselineStruct * 1.42 + 4.5);
+  const changeThreshold = 15.5;
+
+  for (let i = 0; i < tileCount; i++) {
+    if (!tileValid[i]) continue;
+    const s = tileStruct[i];
+    const ch = tileChange[i];
+    const isChanged = hasPrev && ch >= changeThreshold;
+    const isPrinted = s >= structThreshold;
+    if (!isChanged && !isPrinted) continue;
+    activeMask[i] = 1;
+    if (isChanged) changedMask[i] = 1;
+    tileScore[i] = (isPrinted ? (s - baselineStruct) : 0) + (isChanged ? ch * 2.1 : 0);
+  }
+
+  // 4-connected component clustering of active tiles -> crisp tabletop bounding boxes
+  const visited = new Uint8Array(tileCount);
+  const clusters = [];
+  const queue = new Int32Array(tileCount);
+
+  for (let i = 0; i < tileCount; i++) {
+    if (!activeMask[i] || visited[i]) continue;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = i;
+    visited[i] = 1;
+
+    let minTx = tilesX;
+    let maxTx = -1;
+    let minTy = tilesY;
+    let maxTy = -1;
+    let chMinTx = tilesX;
+    let chMaxTx = -1;
+    let chMinTy = tilesY;
+    let chMaxTy = -1;
+    let scoreSum = 0;
+    let peakScore = 0;
+    let size = 0;
+    let changedCount = 0;
+
+    while (head < tail) {
+      const cur = queue[head++];
+      const tx = cur % tilesX;
+      const ty = (cur - tx) / tilesX;
+      minTx = Math.min(minTx, tx);
+      maxTx = Math.max(maxTx, tx);
+      minTy = Math.min(minTy, ty);
+      maxTy = Math.max(maxTy, ty);
+      scoreSum += tileScore[cur];
+      if (tileScore[cur] > peakScore) peakScore = tileScore[cur];
+      if (changedMask[cur]) {
+        changedCount++;
+        chMinTx = Math.min(chMinTx, tx);
+        chMaxTx = Math.max(chMaxTx, tx);
+        chMinTy = Math.min(chMinTy, ty);
+        chMaxTy = Math.max(chMaxTy, ty);
+      }
+      size++;
+
+      const neighbors = [
+        tx > 0 ? cur - 1 : -1,
+        tx + 1 < tilesX ? cur + 1 : -1,
+        ty > 0 ? cur - tilesX : -1,
+        ty + 1 < tilesY ? cur + tilesX : -1,
+      ];
+      for (const n of neighbors) {
+        if (n >= 0 && activeMask[n] && !visited[n]) {
+          visited[n] = 1;
+          queue[tail++] = n;
+        }
+      }
+    }
+
+    const hasChange = changedCount > 0;
+    // Require at least 2 tiles for static tabletop structure (single-tile noise rejected unless clearly changed!)
+    if (size < 2 && !hasChange) continue;
+    // When a broad printed cluster has a localized fresh change (e.g. new wound/Larva on one board),
+    // tighten the reticle smoothly around the changed sub-area!
+    const useChangedBounds = hasChange && size >= 4 && changedCount < size;
+    const x0 = (useChangedBounds ? chMinTx : minTx) / tilesX;
+    const x1 = ((useChangedBounds ? chMaxTx : maxTx) + 1) / tilesX;
+    const y0 = (useChangedBounds ? chMinTy : minTy) / tilesY;
+    const y1 = ((useChangedBounds ? chMaxTy : maxTy) + 1) / tilesY;
+    const cw = Math.min(0.36, Math.max(0.08, x1 - x0));
+    const ch = Math.min(0.36, Math.max(0.09, y1 - y0));
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    if (isExcluded(cx, cy)) continue;
+
+    clusters.push({
+      cx: Math.round(cx * 10000) / 10000,
+      cy: Math.round(cy * 10000) / 10000,
+      cw: Math.round(cw * 10000) / 10000,
+      ch: Math.round(ch * 10000) / 10000,
+      rawScore: peakScore * 0.65 + (scoreSum / size) * 0.35 + (hasChange ? 25 : 0),
+      changed: hasChange,
+    });
+  }
+
+  if (!clusters.length) return [];
+  clusters.sort((a, b) => b.rawScore - a.rawScore);
+  const topScore = Math.max(1, clusters[0].rawScore);
+  return clusters.slice(0, maxSpots).map(c => ({
+    cx: c.cx,
+    cy: c.cy,
+    cw: c.cw,
+    ch: c.ch,
+    changed: c.changed,
+    weight: Math.round(Math.min(1, Math.max(0.45, 0.45 + 0.55 * (c.rawScore / topScore))) * 1000) / 1000,
+  }));
 }

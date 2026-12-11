@@ -305,10 +305,35 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
 
   sections.push(
     "",
-    "Analyze the attached board photo carefully alongside the overhead miniature reference chart (Image 2, if attached) and telemetry. Record your private step-by-step tactical reasoning in `thoughtProcess`, update `tacticalMemory` (recording dead characters/corpses, newly revealed tiles, and exact Intruder types), keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
+    "Analyze the attached full-table photo carefully alongside the overhead miniature reference chart (Image 2, if attached) and telemetry. Record your private step-by-step tactical reasoning in `thoughtProcess`, update `tacticalMemory` (recording dead characters/corpses, newly revealed tiles, and exact Intruder types), optionally include up to 4 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + width/height) of visible OFF-BOARD player character boards or tabletop areas around the board edges in `observedTableSpots` (omit or `[]` if none are visible; never include the game board itself or the projected Xeno Hive HUD), keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
   );
 
   return sections.join("\n");
+}
+
+export function buildFastScoutSystemPrompt() {
+  return [
+    "You are an ultra-fast visual attention scout for the Nemesis AI Hive Mind.",
+    "Given a single full-table overhead photo (game board with cyan room numbers 001..027 plus surrounding tabletop/player character boards), return ONLY compact JSON listing what immediately catches the Hive Mind's eye:",
+    "- `rooms`: 2 to 4 board room numbers (e.g. \"016\", \"024\", or \"CR-1\"/\"BUNKER\") currently holding threats, characters, intruders, or high tension.",
+    "- `tableSpots`: 0 to 4 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + size) strictly OUTSIDE the main game board (and excluding the dark projected Xeno Hive HUD panel) where player character boards, wound/larva sheets, or active tabletop card stacks are visible.",
+    "Respond immediately with ONLY raw valid JSON matching the schema — no prose, no explanations.",
+  ].join("\n");
+}
+
+export function buildFastScoutPrompt({ boardId, boardObservation = null } = {}) {
+  const activeRooms = Object.entries(boardObservation?.byRoom ?? {})
+    .filter(([, counts]) => Object.values(counts).some(v => v > 0))
+    .slice(0, 12)
+    .map(([room, counts]) => {
+      const items = Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${n}x${k}`).join(",");
+      return `${room}(${items})`;
+    });
+  return [
+    `Board: ${boardId || "nemesis"}.`,
+    activeRooms.length ? `Detected active rooms: ${activeRooms.join("; ")}.` : "Inspect the photo directly for active rooms.",
+    "Pick 2–4 compelling board rooms in `rooms` and 0–4 visible off-board player-board / tabletop areas in `tableSpots` (`cx,cy,cw,ch` in 0..1 of the full photo). Be instant.",
+  ].join("\n");
 }
 
 export function buildXenoChatPrompt({ state, message, boardObservation, canUndoLastTurn = false }) {

@@ -175,6 +175,20 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
     publicDirective: { type: "string" },
     thoughtProcess: { type: "string" },
     clarificationQuestion: { type: ["string", "null"] },
+    observedTableSpots: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          cx: { type: "number" },
+          cy: { type: "number" },
+          cw: { type: "number" },
+          ch: { type: "number" },
+        },
+        required: ["cx", "cy", "cw", "ch"],
+      },
+    },
     tacticalMemory: {
       type: "object",
       additionalProperties: false,
@@ -232,6 +246,41 @@ export const XENO_CARD_SCAN_SCHEMA = Object.freeze({
     thoughtProcess: { type: "string" },
   },
 });
+
+export const XENO_SCOUT_HIGHLIGHTS_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["rooms", "tableSpots"],
+  properties: {
+    rooms: {
+      type: "array",
+      items: { type: "string" },
+    },
+    tableSpots: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          cx: { type: "number" },
+          cy: { type: "number" },
+          cw: { type: "number" },
+          ch: { type: "number" },
+        },
+        required: ["cx", "cy", "cw", "ch"],
+      },
+    },
+  },
+});
+
+export function resolveFastScoutModel(providerId, configuredModel = "") {
+  if (providerId === "claude-code-cli") return "haiku";
+  if (providerId === "anthropic-api") return "claude-haiku-4-5";
+  if (providerId === "openai-api") return "gpt-4.1-mini";
+  if (providerId === "google-api") return "gemini-2.5-flash";
+  // Codex OAuth and Antigravity CLI use account-scoped model allowlists; stay on configured model with effort=low.
+  return configuredModel || "";
+}
 
 export const XENO_CHAT_SCHEMA = Object.freeze({
   type: "object",
@@ -1539,6 +1588,28 @@ export function createXenoAiProviders({
     return { ...result, providerId, model };
   }
 
+  async function invokeFastScout({
+    providerId = credentialsStore.getActiveProvider(),
+    systemPrompt,
+    userPrompt,
+    images = [],
+    signal,
+  } = {}) {
+    const configuredModel = credentialsStore.getModel(providerId);
+    const scoutModel = resolveFastScoutModel(providerId, configuredModel);
+    return invokeStructured({
+      providerId,
+      model: scoutModel,
+      effort: providerId === "antigravity-cli" ? null : "low",
+      sessionId: null, // strictly stateless so it NEVER collides with main match sessionId!
+      systemPrompt,
+      userPrompt,
+      images,
+      schema: XENO_SCOUT_HIGHLIGHTS_SCHEMA,
+      signal,
+    });
+  }
+
   async function testConnection(providerId = credentialsStore.getActiveProvider(), {
     apiKeyOverride = null,
     modelOverride = null,
@@ -1681,6 +1752,7 @@ export function createXenoAiProviders({
     getSetupStatus,
     logoutSubscription,
     invokeStructured,
+    invokeFastScout,
     testConnection,
     verifyProvider,
   };

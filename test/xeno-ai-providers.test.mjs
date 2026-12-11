@@ -11,7 +11,9 @@ import {
   extractJsonFromText,
   normalizeParsedDecision,
   parseAgyModelsOutput,
+  resolveFastScoutModel,
   toGeminiSchema,
+  XENO_SCOUT_HIGHLIGHTS_SCHEMA,
   XENO_TURN_DECISION_SCHEMA,
 } from "../src/server/xeno-ai-providers.mjs";
 
@@ -576,4 +578,23 @@ test("API key verification auto-installs missing stateful CLI and transitions se
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("Fast scout schema & model selector support Gemini schema conversion and safe per-provider fast models", () => {
+  const gemTurn = toGeminiSchema(XENO_TURN_DECISION_SCHEMA);
+  assert.equal(gemTurn.properties.observedTableSpots.type, "ARRAY");
+  assert.equal(gemTurn.properties.observedTableSpots.items.type, "OBJECT");
+
+  const gemScout = toGeminiSchema(XENO_SCOUT_HIGHLIGHTS_SCHEMA);
+  assert.equal(gemScout.type, "OBJECT");
+  assert.deepEqual(gemScout.required, ["rooms", "tableSpots"]);
+  assert.equal(gemScout.properties.rooms.type, "ARRAY");
+  assert.equal(gemScout.properties.tableSpots.items.properties.cx.type, "NUMBER");
+
+  assert.equal(resolveFastScoutModel("claude-code-cli", "opus"), "haiku");
+  assert.equal(resolveFastScoutModel("anthropic-api", "claude-opus-4-1"), "claude-haiku-4-5");
+  assert.equal(resolveFastScoutModel("openai-api", "gpt-4.1"), "gpt-4.1-mini");
+  assert.equal(resolveFastScoutModel("google-api", "gemini-2.5-pro"), "gemini-2.5-flash");
+  assert.equal(resolveFastScoutModel("codex-cli", "gpt-5.4"), "gpt-5.4");
+  assert.equal(resolveFastScoutModel("antigravity-cli", ""), "");
 });
