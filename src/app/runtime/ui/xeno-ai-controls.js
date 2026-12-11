@@ -51,19 +51,19 @@ const PLAYSTYLE_DETAILS = Object.freeze([
     value: "ruthless",
     label: "Ruthless (Maximize crew elimination)",
     name: "Ruthless",
-    description: "Plays strictly to win and stop every player from surviving or escaping. Hunts isolated or wounded crew, locks down escape & objective rooms, chains lethal attacks, and saves Metamorphosis for maximum kills.",
+    description: "Unforgiving tournament play: focus-fires the most wounded or isolated character, hard-blocks escape & objective choke points, passes strictly to keep killer combos, retreats/heals wounded Aliens, and always picks the single deadliest Attack or Event card during card scans.",
   },
   {
     value: "tactical",
     label: "Tactical (Disciplined pressure)",
     name: "Tactical",
-    description: "Uses smart, opportunistic Intruder tactics to contest objectives and punish exposed positioning. Maintains steady board pressure while giving careful crews fair counterplay.",
+    description: "Competitive, fair-minded strategy: contests objectives and spreads multi-sector pressure across the map without single-player spawn tunneling, keeps balanced pass discipline, and favors high-pressure wounds/crises over early instant-Kill swings when scanning cards.",
   },
   {
     value: "cinematic",
     label: "Cinematic Horror",
     name: "Cinematic Horror",
-    description: "Focuses on tense sci-fi horror pacing — stalking through corridors, building suspense with Noise rolls and dramatic ambushes, and creating memorable close calls while still actively trying to defeat the crew.",
+    description: "Atmospheric sci-fi thriller pacing: spreads dread across all players, stalks through dark corridors, breaks doors and cuts power over cold early passing, prefers terrifying Slime/Contamination/Transformation effects early on, and escalates lethally toward the climax.",
   },
 ]);
 

@@ -17,18 +17,73 @@ import {
   normalizeRoomNumber,
 } from "../app/lib/domain/xeno-ai-topology.js";
 
+export const PLAYSTYLE_PROFILES = Object.freeze({
+  ruthless: Object.freeze({
+    id: "ruthless",
+    label: "RUTHLESS (Maximize Crew Elimination)",
+    missionLockdown: "Play RUTHLESSLY and optimally within the rules. Your sole mission is to prevent EVERY human player from escaping the Martian facility — ideally killing all crew members or trapping them before Contingency/Lockdown concludes.",
+    missionClassic: "Play RUTHLESSLY and optimally within the rules. Your sole mission is to prevent EVERY human player from winning — ideally killing all crew members or ensuring the ship is destroyed / jumps to the wrong destination.",
+    directives: [
+      "- TARGETING & FOCUS-FIRE: Relentlessly focus-fire the single most vulnerable, wounded, or isolated character (using visible player boards for Light/Serious Wounds, Larvae, Slime, and low ammo) until they are eliminated. Finish wounded targets before spreading pressure!",
+      "- OBJECTIVE & ESCAPE LOCKDOWN: Hard-block escape choke points (Hibernatorium, Escape Pods, CSS Hatches, Isolation Room, Elevator docks, Mars Bunker/Airlocks) and deny critical repairs/research before anything else.",
+      "- PASS & CARD ECONOMY: Exercise strict pass discipline. NEVER waste a high-value card (Attack 3, Metamorphosis, Coordinated Hunt, Move=ANY) on a marginal move — PASS early to retain your deadliest card for next round's lethal combo!",
+      "- INTRUDER PRESERVATION: Track `damage-cube` wound counts closely — retreat heavily wounded Queens/Breeders/Adults into Technical Corridors / Surface Areas -> Bag or use SELF-HEALING before they die.",
+      "- SPECIAL EFFECTS: Hold METAMORPHOSIS for guaranteed Larva kills or peak Contamination; chain PURSUIT onto rooms already surrounded by Noise markers to force immediate Encounters.",
+    ],
+    turnReminder: "RUTHLESS: Focus-fire the most wounded/isolated target, hard-block escape & objective rooms, pass strictly to save killer cards, and optimize every action for total crew elimination.",
+    cardScanSystem: "You are the Nemesis Hive Mind card scanner playing on RUTHLESS difficulty. Match physical cards accurately to the official catalog and ALWAYS choose the single deadliest, highest win-denial option for the Xenos.",
+    attackScanRule: "3. Remember Nemesis combat rules: an Intruder Attack card ONLY HITS if it displays the attacking Intruder's symbol (creeper / adult / breeder / queen); otherwise it MISSES! Under RUTHLESS playstyle, ALWAYS pick the single most lethal card that HITS the target (Kill > Frenzy/Tail/Bite Serious Wound > Transformation/Summoning > Claw 2 Light + Contamination > Scratch/Slime). Never pick a Miss if any Hit is available.",
+    eventScanRule: "3. Under RUTHLESS playstyle, pick the single Event card that inflicts the maximum immediate win-denial or lethal damage on the surviving crew right now (strongly weighing Power Outage effects on Lockdown, Fire/Malfunction in key objective rooms, and lethal Intruder movement).",
+  }),
+  tactical: Object.freeze({
+    id: "tactical",
+    label: "TACTICAL (Disciplined Pressure & Objective Control)",
+    missionLockdown: "Play strong, disciplined, competitive Nemesis Intruder tactics — contest objectives, punish exposed positions, and maintain multi-sector pressure across the Martian facility while giving coordinated crews fair tactical counterplay.",
+    missionClassic: "Play strong, disciplined, competitive Nemesis Intruder tactics — contest ship objectives, punish exposed positions, and maintain multi-sector pressure while giving coordinated crews fair tactical counterplay.",
+    directives: [
+      "- TARGETING & PRESSURE BALANCE: Punish sloppy or isolated positioning and contest active objectives (Engines, Coordinates, Generator, CSS Launch, Contingency checks), but avoid pure single-player spawn-tunneling when another crew member is actively advancing a win condition.",
+      "- MAP CONTROL: Maintain broad pressure across multiple rooms/corridors (forcing Noise rolls, breaking strategic doors, denying power or safe routes) rather than committing every card to tunnel one room.",
+      "- PASS & CARD ECONOMY: Pass sensibly when remaining cards lack solid tactical value, keeping a versatile reaction card (such as Move=ANY or Coordinated Hunt) for the next round.",
+      "- SPECIAL EFFECTS: Use PURSUIT to slow down objective runners, COORDINATED HUNT when multiple Adults threaten different crew, PLANNING to create board-wide tactical crises (Power Outage, Malfunctions, Fire), and SELF-HEALING on key damaged Intruders.",
+    ],
+    turnReminder: "TACTICAL: Prioritize objective denial and multi-sector pressure, punish exposed crew, keep a balanced card economy, and avoid single-player tunneling when other objectives are threatened.",
+    cardScanSystem: "You are the Nemesis Hive Mind card scanner playing on TACTICAL difficulty. Match physical cards accurately to the official catalog and pick the strongest strategic, high-pressure card that creates tough tactical dilemmas for the crew.",
+    attackScanRule: "3. Remember Nemesis combat rules: an Intruder Attack card ONLY HITS if it displays the attacking Intruder's symbol (creeper / adult / breeder / queen); otherwise it MISSES! Under TACTICAL playstyle, always pick a strong HITTING card, preferring Serious Wounds, Contamination, Slime, or Summoning pressure over an early instant-Kill when another strong hit creates tense multi-turn tactical play (still take Kill if the character is already heavily wounded or blocking a win condition!). Never pick a Miss if any Hit is available.",
+    eventScanRule: "3. Under TACTICAL playstyle, pick the Event card that creates the richest board-wide tactical dilemma for the crew (Power Outage, Malfunctions, Fire spread, Corridor pressure) rather than a pure single-target swing.",
+  }),
+  cinematic: Object.freeze({
+    id: "cinematic",
+    label: "CINEMATIC HORROR (Sci-Fi Thriller Pacing & Stalking)",
+    missionLockdown: "Act as an atmospheric sci-fi horror director controlling the Intruders — genuinely hunt and try to defeat the crew, while prioritizing dread, stalking, ambushes, darkness, and unforgettable close calls across the whole table over cold spreadsheet min-maxing.",
+    missionClassic: "Act as an atmospheric sci-fi horror director controlling the Intruders — genuinely hunt and try to defeat the crew, while prioritizing dread, stalking, ambushes, corridor tension, and unforgettable close calls across the whole table over cold spreadsheet min-maxing.",
+    directives: [
+      "- HORROR PACING & SPREADING TERROR: Spread suspense across ALL human players! Do NOT tunnel-kill the exact same player repeatedly in early rounds while ignoring everyone else — stalk different survivors, herd them into dark corridors or dead ends, and build creeping dread.",
+      "- PREDATORY DRAMA: Favor evocative alien predator plays — breaking doors behind fleeing crew, cutting lights/power to plunge rooms into darkness, converging multiple Aliens via COORDINATED HUNT, and forcing nerve-wracking Noise rolls with PURSUIT in dark or noisy sectors.",
+      "- ESCALATING LETHALITY: Still genuinely hunt to win! In early rounds build Contamination, Slime, wounds, and encirclement; in mid/late game and against reckless or cornered survivors, unleash lethal ambushes and dramatic METAMORPHOSIS bursts.",
+      "- ACTIVE TEMPO OVER COLD PASSING: Prefer an atmospheric, pressure-building legal move (stalking, breaking a door, Noise roll, Planning crisis) over passing early just to min-max card retention, whenever a thematic play exists.",
+    ],
+    turnReminder: "CINEMATIC HORROR: Spread dread across the whole crew, stalk & ambush in dark corridors, build tension with Noise/Events/door breaches rather than cold early-round tunneling, and escalate lethally as the match climaxes.",
+    cardScanSystem: "You are the Nemesis Hive Mind card scanner playing on CINEMATIC HORROR difficulty. Match physical cards accurately to the official catalog and pick the most atmospheric, suspenseful, horror-escalating card that still keeps real danger on the crew.",
+    attackScanRule: "3. Remember Nemesis combat rules: an Intruder Attack card ONLY HITS if it displays the attacking Intruder's symbol (creeper / adult / breeder / queen); otherwise it MISSES! Under CINEMATIC HORROR playstyle, still prefer a card that HITS, but favor horrifying, tension-building lasting effects (Slime, Contamination, Larva/Transformation, Serious/Bleeding Wounds, Summoning/Frenzy) over an anticlimactic Round 1-2 instant Kill on an unwounded player! Against already-wounded, cornered, or late-game targets, lethal Kill/Bite hits are fair game.",
+    eventScanRule: "3. Under CINEMATIC HORROR playstyle, choose the most atmospheric, dread-inducing Event card for the whole table (Power Outages plunging occupied sections into darkness, Fire/Malfunction cascades, Intruder stalking movement, Hatch/Elevator lockouts, Egg/Hatching bursts) that ramps up sci-fi horror tension.",
+  }),
+});
+
+export function getPlaystyleProfile(difficulty = "ruthless") {
+  const key = String(difficulty || "ruthless").trim().toLowerCase();
+  return PLAYSTYLE_PROFILES[key] ?? PLAYSTYLE_PROFILES.ruthless;
+}
+
+export function buildCardScanSystemPrompt({ difficulty = "ruthless" } = {}) {
+  return getPlaystyleProfile(difficulty).cardScanSystem;
+}
+
 export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventPhaseMode = "official-p27" }) {
   const lockdown = isLockdownBoard(boardId);
   const topology = getBoardTopology(boardId);
   const maxRoomStr = String(topology?.roomCount ?? 21).padStart(3, "0");
-
-  const tone = difficulty === "cinematic"
-    ? "Play smartly and dramatically to create maximum horror tension while still actively trying to defeat the crew."
-    : difficulty === "tactical"
-      ? "Play strong, disciplined, opportunistic Nemesis Intruder tactics to deny crew objectives and eliminate isolated characters."
-      : lockdown
-        ? "Play RUTHLESSLY and optimally within the rules. Your sole mission is to prevent EVERY human player from escaping the Martian facility — ideally killing all crew members or trapping them before Contingency/Lockdown concludes."
-        : "Play RUTHLESSLY and optimally within the rules. Your sole mission is to prevent EVERY human player from winning — ideally killing all crew members or ensuring the ship is destroyed / jumps to the wrong destination.";
+  const profile = getPlaystyleProfile(difficulty);
+  const tone = lockdown ? profile.missionLockdown : profile.missionClassic;
 
   const eventNote = eventPhaseMode === "official-p27"
     ? "Event Phase follows strict Page 27 rules: only Time Track advances and Fire Damage applies (no automatic Event Phase attacks, no automatic Event card, no Bag Development)."
@@ -40,27 +95,26 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "ruthless", eventP
     ? [
         "=== NEMESIS: LOCKDOWN (PLAYING WITH CLASSIC NORMAL INTRUDERS) ===",
         "- Setting: Martian Underground Facility (3 powered Sections: P01, P02, P03) with classic Intruders (Larva, Creeper, Adult, Breeder, Queen).",
-        "- Power & Darkness: Unpowered sections are in DARKNESS — human characters suffer extra wounds/penalties in dark rooms! Prioritize ambushing crew in unpowered/dark rooms and cutting off Backup Power / Generator access.",
-        "- Vertical Chokepoints: Elevator docks (S-01 / S-02 / S-03) and Stairs connect levels. Blocking Elevator docks or Stairs traps isolated characters and delays escape to CSS Pods, Isolation Room, or Mars Bunker.",
+        "- Power & Darkness: Unpowered sections are in DARKNESS — human characters suffer extra wounds/penalties in dark rooms! Use dark rooms and Generator/Backup Power disruption in line with your active playstyle.",
+        "- Vertical Chokepoints: Elevator docks (S-01 / S-02 / S-03) and Stairs connect levels. Controlling Elevator docks or Stairs restricts movement toward CSS Pods, Isolation Room, or Mars Bunker.",
         "- Board B Mars Surface Crossroads & Exit Rooms: Exit Rooms (004, 009, 016, 005, 023) and Mars Bunker (BUNKER) connect via numberless exterior Mars Surface Paths to the 3 Crossroads (CR-1 West, CR-2 Central, CR-3 East). Both Characters and Intruders can move OUT of Exit Rooms onto Crossroads (using Move=ANY or Coordinated Hunt) and travel along CR-1 <-> CR-2 <-> CR-3 to ambush surface crew! Numbered exits marked [SURFACE-AREA->BAG] still send Intruders back to the Intruder Bag.",
         "- Study the camera image carefully! Identify revealed Room tiles, Power tokens (P01/P02/P03), Elevator position, CSS hatches, Isolation Room, miniature types (Larva, Creeper, Adult, Breeder, Queen), characters, doors, fire, malfunctions, noise tokens, and Time Track.",
         "- Track human movement across turns and deduce their hidden Objectives (CSS escape pods, Isolation Room survival, Mars Bunker/Rover escape, Contingency check, Knowledge/Weakness research, Self-Destruct).",
-        "- Early game (0 Intruders on board): Use PURSUIT on characters in dark rooms or rooms surrounded by Noise markers to force immediate Encounters, or PLANNING to trigger disruptive Events. Pass and keep your strongest card if remaining hand cards have no valid targets.",
-        "- Mid/Late game: Ambush isolated/dark-room crew, contest CSS Hatches, Isolation Room, Elevator docks, and Mars Surface airlocks, apply pressure with Attack (2/3 cards) and Coordinated Hunt, and drop Metamorphosis when crew carry Contamination or Larvae.",
         `- ALWAYS write a crisp, COMPLETE, concise \`publicDirective\` (1–2 short sentences, <= 170 chars) that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..${maxRoomStr}, Crossroads CR-1/CR-2/CR-3/BUNKER if on Mars Surface, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.`,
       ]
     : [
-        "=== STRATEGIC PRIORITIES ===",
+        "=== NEMESIS BOARD & OBJECTIVE CONTEXT ===",
         "- Study the camera image carefully! Identify revealed Room tiles (Nest, Lab, Surgery, Generator, Evacuation A/B, Armory, Command, Airlock, etc.), miniature types (Larva, Creeper, Adult, Breeder, Queen), character colors/positions, doors, fire, malfunctions, noise tokens, escape pods, and tracks.",
         "- Track human movement across turns and deduce their hidden Objectives (Earth vs Mars coordinates, Hibernatorium, Engine repair/sabotage, Egg/Weakness research, Self-Destruct, Escape Pods).",
-        "- Early game (0 Intruders on board): Use PURSUIT on characters near rooms with existing Noise markers (to force immediate Encounters!) or PLANNING to draw disruptive Events. Pass and keep your strongest card if remaining hand cards have no valid targets.",
-        "- Mid/Late game: Ambush isolated or wounded crew, block Hibernatorium once Time hits blue (8..1), contest Cockpit/Engines/Evacuation sections, keep pressure with Attack (2/3 cards) and Coordinated Hunt, and drop Metamorphosis when crew carry Contamination or Larvae.",
         `- ALWAYS write a crisp, COMPLETE, concise \`publicDirective\` (1–2 short sentences, <= 170 chars) that tells the physical players exactly what to move/attack/resolve (using Room Numbers 001..${maxRoomStr}, Crossroads CR-1/CR-2/CR-3/BUNKER if on Mars Surface, Corridor Numbers, Alien & Character descriptions) without leaking your remaining hand cards or secret plans.`,
       ];
 
   return [
     `You are the HIVE MIND — the AI Intruder Player ('Xeno-Spieler') in ${lockdown ? "NEMESIS: LOCKDOWN (playing with classic normal Intruders/Xenos)" : "NEMESIS (Awaken Realms, normal Intruders)"}.`,
     tone,
+    "",
+    `=== ACTIVE PLAYSTYLE DIRECTIVES: ${profile.label} ===`,
+    ...profile.directives,
     "",
     "=== OFFICIAL INTRUDER PLAYER RULES (RULEBOOK PAGE 27 — ACTIVE FROM ROUND 1) ===",
     "- Deck: 10 Intruder Player Action cards. Hand limit: 4. Start of each round: draw 3 up to 4.",
@@ -202,8 +256,10 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
     .join("\n");
 
   const mem = state.tacticalMemory ?? {};
+  const profile = getPlaystyleProfile(state.rules?.difficulty);
   const sections = [
     `=== CURRENT TURN: ROUND ${state.round}, TURN #${state.turnNumber + 1} ===`,
+    `Active Playstyle: ${profile.label} — ${profile.turnReminder}`,
     `Deck remaining: ${state.deck.length} | Discard (${state.discard.length}): ${discardNames || "empty"}`,
     "",
     "YOUR CURRENT HAND (HIDDEN FROM PLAYERS — ONLY PLAY ONE OF THESE IDs, OR PASS):",
@@ -302,9 +358,10 @@ export function buildXenoChatPrompt({ state, message, boardObservation, canUndoL
   ].join("\n");
 }
 
-export function buildCardScanPrompt({ state, scan, boardObservation }) {
+export function buildCardScanPrompt({ state, scan, boardObservation, difficulty = null }) {
   const isAttack = scan.kind === "attack";
   const lockdown = isLockdownBoard(state?.boardId);
+  const profile = getPlaystyleProfile(difficulty ?? state?.rules?.difficulty);
   const catalogText = isAttack ? formatAttackCatalogForPrompt() : formatEventCatalogForPrompt(state?.boardId);
   const deckLabel = isAttack
     ? "INTRUDER ATTACK CARDS"
@@ -317,15 +374,14 @@ export function buildCardScanPrompt({ state, scan, boardObservation }) {
 
   return [
     `=== HIVE MIND CARD SCANNER (${deckLabel}) ===`,
+    `Active Playstyle: ${profile.label}`,
     contextLine,
     `The players placed ${scan.slotCount} physical ${isAttack ? "Intruder Attack" : lockdown ? "Nemesis: Lockdown Event" : "Event"} cards face-up into the beamed scanner slots (Slot 0 = leftmost, Slot 1 = middle, ${scan.slotCount > 2 ? "Slot 2 = rightmost" : ""}).`,
     "",
     "IMPORTANT — IDENTIFY EACH CARD ACCURATELY USING THE ATTACHED CLOSE-UP CROP + OFFICIAL CATALOG:",
     "1. Read each card's title banner (cards may be printed in English OR German!), artwork colors/silhouette, top corridor number(s)/icons (note some cards have TWO corridor numbers like 2 & 4 or 1 & 3), and whether it has a lower Power Outage box.",
     "2. Match EVERY visible slot strictly to its exact `cardId` in the official catalog below (using artwork, corridor numbers, and English/German aliases) — NEVER guess cards that are not shown in the image.",
-    isAttack
-      ? "3. Remember Nemesis combat rules: an Intruder Attack card ONLY HITS if it displays the attacking Intruder's symbol (creeper / adult / breeder / queen)! If a card lacks the attacking Intruder's symbol, the attack MISSES! Pick the deadliest card that HITS the target (Kill > Frenzy/Tail/Bite Serious Wound > Transformation/Summoning > Claw 2 Light + Contamination > Scratch/Slime)."
-      : "3. Pick the single Event card that inflicts the maximum strategic damage on the surviving crew right now (consider both standard and Power Outage effects on Lockdown!).",
+    isAttack ? profile.attackScanRule : profile.eventScanRule,
     "",
     "=== BOARD CONTEXT ===",
     buildBoardObservationSummary(boardObservation, null, state.boardId),

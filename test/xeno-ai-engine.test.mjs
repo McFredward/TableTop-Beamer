@@ -4,6 +4,13 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createXenoAiEngine } from "../src/server/xeno-ai-engine.mjs";
+import {
+  PLAYSTYLE_PROFILES,
+  buildCardScanPrompt,
+  buildCardScanSystemPrompt,
+  buildXenoSystemPrompt,
+  buildXenoTurnPrompt,
+} from "../src/server/xeno-ai-prompts.mjs";
 
 test("Xeno AI engine handles marker trigger, retries illegal AI moves, runs card scanner, and completes on marker removal", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-engine-"));
@@ -823,4 +830,43 @@ test("Post-scan Attack clears board highlight on cube drop (without triggering n
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("AI Playstyles (ruthless, tactical, cinematic) deeply differentiate turn directives, turn reminders, and Attack/Event card-scanner policies", () => {
+  const baseState = {
+    boardId: "nemesis-lockdown-b",
+    round: 2,
+    turnNumber: 3,
+    deck: ["action-01", "action-02"],
+    hand: ["action-03", "action-04"],
+    discard: ["action-05"],
+    history: [],
+    tacticalMemory: { revealedRooms: {}, suspectedPlayerPlans: [], intruderTracking: [], strategyNotes: "" },
+    activePlay: { decision: { attack: { intruderType: "Adult", targetCharacter: "Scout", room: "024" } } },
+  };
+  const attackScan = { kind: "attack", slotCount: 2 };
+  const eventScan = { kind: "event", slotCount: 3 };
+
+  for (const style of ["ruthless", "tactical", "cinematic"]) {
+    assert.ok(PLAYSTYLE_PROFILES[style], `Missing profile ${style}`);
+    const sys = buildXenoSystemPrompt({ boardId: "nemesis-lockdown-b", difficulty: style });
+    const turn = buildXenoTurnPrompt({ state: { ...baseState, rules: { difficulty: style } } });
+    const scanSys = buildCardScanSystemPrompt({ difficulty: style });
+    const atkPrompt = buildCardScanPrompt({ state: { ...baseState, rules: { difficulty: style } }, scan: attackScan });
+    const evtPrompt = buildCardScanPrompt({ state: { ...baseState, rules: { difficulty: style } }, scan: eventScan });
+
+    assert.match(sys, new RegExp(`ACTIVE PLAYSTYLE DIRECTIVES: ${style.toUpperCase()}`, "i"));
+    assert.match(turn, new RegExp(`Active Playstyle: ${style.toUpperCase()}`, "i"));
+    assert.match(scanSys, new RegExp(style, "i"));
+    assert.match(atkPrompt, new RegExp(style, "i"));
+    assert.match(evtPrompt, new RegExp(style, "i"));
+  }
+
+  // Distinct behavioral directives between ruthless vs cinematic
+  const ruthlessSys = buildXenoSystemPrompt({ boardId: "nemesis-lockdown-b", difficulty: "ruthless" });
+  const cinematicSys = buildXenoSystemPrompt({ boardId: "nemesis-lockdown-b", difficulty: "cinematic" });
+  assert.match(ruthlessSys, /focus-fire/i);
+  assert.match(cinematicSys, /Spread suspense across ALL human players/i);
+  assert.notEqual(buildCardScanSystemPrompt({ difficulty: "ruthless" }), buildCardScanSystemPrompt({ difficulty: "cinematic" }));
+  assert.notEqual(buildCardScanSystemPrompt({ difficulty: "tactical" }), buildCardScanSystemPrompt({ difficulty: "cinematic" }));
 });

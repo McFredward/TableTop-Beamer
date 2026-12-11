@@ -30,6 +30,7 @@ import {
 } from "./xeno-ai-providers.mjs";
 import {
   buildCardScanPrompt,
+  buildCardScanSystemPrompt,
   buildXenoChatPrompt,
   buildXenoSystemPrompt,
   buildXenoTurnPrompt,
@@ -904,6 +905,19 @@ export function createXenoAiEngine({
       match = { ...match, phase: "thinking", updatedAt: now() };
       broadcast("xeno-ai-thinking");
 
+      // Keep match rules synced with latest board config so mid-match playstyle switches take effect immediately
+      if (match.rules?.difficulty !== cfg.difficulty || match.rules?.eventPhaseMode !== cfg.eventPhaseMode) {
+        match = {
+          ...match,
+          rules: {
+            ...(match.rules ?? {}),
+            difficulty: cfg.difficulty,
+            eventPhaseMode: cfg.eventPhaseMode,
+            cardChoiceMode: cfg.cardChoiceMode,
+          },
+        };
+      }
+
       const systemPrompt = buildXenoSystemPrompt({
         boardId,
         difficulty: cfg.difficulty,
@@ -1075,8 +1089,9 @@ export function createXenoAiEngine({
       const images = collectImages(imageBase64);
       void saveLastScanImage(images);
       const obs = buildBoardObservationFromDetections(boardObservation) ?? lastBoardObservation;
-      const systemPrompt = "You are the Nemesis Hive Mind card scanner. Match physical cards by artwork/icons to the official TTS card catalog and pick the single deadliest option for the Xenos.";
-      const userPrompt = buildCardScanPrompt({ state: match, scan, boardObservation: obs });
+      const activeDifficulty = boardConfigFor(boardId)?.difficulty ?? match.rules?.difficulty ?? "ruthless";
+      const systemPrompt = buildCardScanSystemPrompt({ difficulty: activeDifficulty });
+      const userPrompt = buildCardScanPrompt({ state: match, scan, boardObservation: obs, difficulty: activeDifficulty });
 
       const response = await providers.invokeStructured({
         sessionId: match.providerSessionId,
@@ -1367,6 +1382,19 @@ export function createXenoAiEngine({
       const obs = buildBoardObservationFromDetections(boardObservation) ?? lastBoardObservation;
       const images = collectImages(imageBase64, { includeReference: !match.providerSessionId });
       const canUndo = Boolean(lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === match.matchId);
+      // Keep match rules synced with latest board config so mid-match playstyle switches take effect immediately
+      if (match.rules?.difficulty !== cfg.difficulty || match.rules?.eventPhaseMode !== cfg.eventPhaseMode) {
+        match = {
+          ...match,
+          rules: {
+            ...(match.rules ?? {}),
+            difficulty: cfg.difficulty,
+            eventPhaseMode: cfg.eventPhaseMode,
+            cardChoiceMode: cfg.cardChoiceMode,
+          },
+        };
+      }
+
       const systemPrompt = buildXenoSystemPrompt({
         boardId,
         difficulty: cfg.difficulty,
