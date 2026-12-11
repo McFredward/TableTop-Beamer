@@ -2876,8 +2876,12 @@
       c.fillStyle = "#000";
       c.fillRect(0, 0, w, h);
 
+      // Normalize starfield velocities & dimensions to the 1920px /output/ reference width so
+      // Dashboard previews (smaller stage pixelWidth) match /output/ speed 1:1 while 1080p
+      // /output/ stays bit-for-bit identical (widthScale === 1).
+      const widthScale = w > 0 ? w / 1920 : 1;
       const parallaxLayers = immersive ? outsideSpaceLayers.immersive : outsideSpaceLayers.standard;
-      const wrapWidth = w + 8;
+      const wrapWidth = w + 8 * widthScale;
       const boostedIntensity = intensity * (options.outsideIntensityBoost ?? 1);
       const intensityAlpha = 0.8 + boostedIntensity * 0.7;
 
@@ -2890,10 +2894,10 @@
             Math.round(layer.density * boostedIntensity * visualCaps.nonCriticalDensityScale),
           ),
         );
-        const layerOffset = age * layer.speed * (0.8 + intensity * 0.75) * speedFactor * directionMultiplier;
+        const layerOffset = age * (layer.speed * widthScale) * (0.8 + intensity * 0.75) * speedFactor * directionMultiplier;
         const layerWave = h * layer.wave;
         const layerAlpha = layer.alpha * intensityAlpha;
-        const streakLength = (3.5 + layerIndex * 3.2 + speedInfluence * 4.2 + boostedIntensity * 2.8) * (immersive ? 1.25 : 1);
+        const streakLength = (3.5 + layerIndex * 3.2 + speedInfluence * 4.2 + boostedIntensity * 2.8) * (immersive ? 1.25 : 1) * widthScale;
         const streakOffset = directionMultiplier < 0 ? -streakLength : 0;
 
         for (let i = 0; i < starCount; i += 1) {
@@ -2904,8 +2908,8 @@
           const y = seedY * h + Math.sin(age * 0.35 + i * 0.07 + layerIndex) * layerWave;
           const twinkle = (Math.sin(age * (2 + layerIndex * 0.7) + i * 0.9) + 1) / 2;
           const alpha = Math.min(0.95, layerAlpha * (0.75 + twinkle * 0.45));
-          const size = layer.size * (0.8 + (((i * 19.9) % 100) / 100) * 0.7);
-          const streakWidth = Math.max(0.8, size * (0.65 + layerIndex * 0.08));
+          const size = Math.max(0.75, layer.size * (0.8 + (((i * 19.9) % 100) / 100) * 0.7) * widthScale);
+          const streakWidth = Math.max(0.65, size * (0.65 + layerIndex * 0.08));
 
           // A horizontal stroke with butt caps is a rectangle. Use the
           // Canvas 2D rect fast path and keep the color strings constant.
@@ -2923,14 +2927,14 @@
         4,
         Math.min(22, Math.round((immersive ? 14 : 9) * boostedIntensity * visualCaps.nonCriticalDensityScale)),
       );
-      const laneLength = 140 + speedInfluence * 55 + boostedIntensity * 70;
+      const laneLength = (140 + speedInfluence * 55 + boostedIntensity * 70) * widthScale;
       const laneOffset = directionMultiplier < 0 ? -laneLength : 0;
       c.fillStyle = "#e0e9ff";
       for (let i = 0; i < expressLanes; i += 1) {
         const laneY = (((i * 63.17) % 1000) / 1000) * h;
-        const pulse = ((age * (0.82 + i * 0.045)) % 1) * (w + 210);
+        const pulse = ((age * (0.82 + i * 0.045)) % 1) * (w + 210 * widthScale);
         const laneAlpha = (0.04 + ((Math.sin(age * 4.6 + i) + 1) / 2) * 0.15) * (immersive ? 1.2 : 0.92);
-        const laneWidth = 0.8 + ((i % 3) + 1) * 0.38;
+        const laneWidth = Math.max(0.6, (0.8 + ((i % 3) + 1) * 0.38) * widthScale);
         const laneHeadX = directionMultiplier > 0 ? w - pulse : pulse;
         c.globalAlpha = baseAlpha * laneAlpha;
         c.fillRect(laneHeadX + laneOffset, laneY - laneWidth / 2, laneLength, laneWidth);

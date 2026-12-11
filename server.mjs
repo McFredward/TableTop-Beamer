@@ -5963,6 +5963,7 @@ const server = createServer(async (req, res) => {
         const trackEvent = isTrackEvent(binding?.rule.mode);
         const modelHold = binding?.rule.mode === "hold" || binding?.rule.mode === "entry";
         if (boardId !== liveSessionState.snapshot.selectedBoard || !binding ||
+            (action === "start" && xenoAiEngine.isBoardOverlayActive?.(boardId)) ||
             (binding.rule.mode === "while" ? !validRoom(roomId) ||
               (action === "start" && binding.rule.roomIds.length && !binding.rule.roomIds.includes(roomId)) :
               roomId !== null || !binding.rule.roomIds.every(validRoom) ||
@@ -5987,6 +5988,7 @@ const server = createServer(async (req, res) => {
           binding.roomId === roomId && binding.definition.id === animationId)?.definition
         : board?.[scope + "Fx"]?.animations?.find(candidate => candidate.id === animationId && candidate.cameraTrigger?.modelId === modelId);
       if (boardId !== liveSessionState.snapshot.selectedBoard || !definition ||
+          (native && action !== "stop" && xenoAiEngine.isBoardOverlayActive?.(boardId)) ||
           (scope === "room" && (native || action !== "announce") && !board?.roomCatalog.some(room => room.id === roomId))) {
         res.writeHead(409).end();
         return;
