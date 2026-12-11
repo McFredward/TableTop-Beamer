@@ -7834,26 +7834,9 @@
           "soundLoop": false,
           "soundVolume": 1,
           "playbackMode": "play-once-disappear",
+          "manualDurationMs": 4500,
           "fadeEnabled": true,
           "fadeDurationMs": 450,
-          "cameraEvent": {
-            "enabled": false,
-            "mode": "once",
-            "logic": "all",
-            "frames": 4,
-            "stableMs": 1800,
-            "windowMs": 8000,
-            "durationMs": 4500,
-            "conditions": [
-              {
-                "kind": "replacement",
-                "modelId": "nemesis",
-                "addedClass": "corpse",
-                "removedClass": "character",
-                "minConfidence": 0.84
-              }
-            ]
-          },
           "backgroundSoundAssetRef": "/resources/sounds/ambience/nemesis-hull.ogg",
           "backgroundSoundVolume": 0.1
         },

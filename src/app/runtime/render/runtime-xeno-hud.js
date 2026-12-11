@@ -328,134 +328,170 @@ function createXenoHudController() {
   let tableScanAlpha = 0;
   let lastBoardFrameNow = 0;
   let lastHudFrameNow = 0;
-  let lastHudDrawNow = -1e9;
   let lastScanFocus = null;
 
-  // Compute interleaved, smoothly cross-fading cadence alpha [0..1] for each scan focus item
-  // so 1–2 targets (alternating between on-board rooms and off-board tabletop/player-board spots!)
-  // quietly lock on for ~2.7s each without spoiling the move or flooding the table.
-  function computeInterleavedFocusAlphas(scanFocus, now) {
-    const rooms = Array.isArray(scanFocus?.rooms) ? scanFocus.rooms : [];
-    const spots = Array.isArray(scanFocus?.tableSpots) ? scanFocus.tableSpots : [];
-    const seq = [];
-    const maxLen = Math.max(rooms.length, spots.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (i < spots.length) seq.push({ kind: "spot", item: spots[i] });
-      if (i < rooms.length) seq.push({ kind: "room", item: rooms[i] });
-    }
-    const roomAlphas = new Map();
+  // Compute smooth cycling lock-on alpha [0..1] for off-board tabletop spots (player character boards, etc.)
+  // so 1–2 spots quietly lock on for ~2.9s each with an organic cross-fade during scanning/thinking.
+  function computeOffBoardSpotAlphas(spots, now) {
     const spotAlphas = new Map();
-    if (!seq.length) return { roomAlphas, spotAlphas };
+    if (!Array.isArray(spots) || !spots.length) return spotAlphas;
+    if (spots.length === 1) {
+      // Single off-board target: breathe smoothly while locked on without empty gaps
+      const w = Number.isFinite(spots[0]?.weight) ? (0.78 + 0.22 * spots[0].weight) : 1;
+      spotAlphas.set(spots[0].id, w);
+      return spotAlphas;
+    }
 
     const t = now * 0.001;
-    const slotDuration = 2.65;
-    const activeWindow = seq.length >= 3 ? 1.42 : 1.18; // allow subtle overlap between consecutive locks
-    const totalCycle = Math.max(slotDuration, seq.length * slotDuration);
+    const slotDuration = 2.9;
+    const activeWindow = spots.length >= 3 ? 1.38 : 1.24;
+    const totalCycle = Math.max(slotDuration, spots.length * slotDuration);
 
-    for (let i = 0; i < seq.length; i++) {
+    for (let i = 0; i < spots.length; i++) {
       const centerT = (i + 0.5) * slotDuration;
-      let dist = Math.abs(((t % totalCycle) - centerT + totalCycle * 1.5) % totalCycle - totalCycle * 0.5);
+      const dist = Math.abs(((t % totalCycle) - centerT + totalCycle * 1.5) % totalCycle - totalCycle * 0.5);
       const halfSpan = (slotDuration * activeWindow) * 0.5;
       if (dist >= halfSpan) continue;
-      const norm = 1 - dist / halfSpan; // 0 at edges -> 1 at peak
-      // Smooth plateau envelope (quick crisp lock-in, steady hold, smooth release)
-      const env = Math.min(1, norm * 2.4);
+      const norm = 1 - dist / halfSpan;
+      const env = Math.min(1, norm * 2.3);
       const smooth = env * env * (3 - 2 * env);
-      const weight = Number.isFinite(seq[i].item?.weight) ? (0.72 + 0.28 * seq[i].item.weight) : 1;
-      const val = Math.max(0, Math.min(1, smooth * weight));
-      if (seq[i].kind === "room") {
-        roomAlphas.set(seq[i].item.room, Math.max(roomAlphas.get(seq[i].item.room) ?? 0, val));
-      } else {
-        spotAlphas.set(seq[i].item.id, Math.max(spotAlphas.get(seq[i].item.id) ?? 0, val));
-      }
+      const weight = Number.isFinite(spots[i]?.weight) ? (0.75 + 0.25 * spots[i].weight) : 1;
+      spotAlphas.set(spots[i].id, Math.max(0, Math.min(1, smooth * weight)));
     }
-    return { roomAlphas, spotAlphas };
+    return spotAlphas;
   }
 
-  // Draw crisp, silent sci-fi bio-scanner target brackets (strictly NO text / NO reason).
-  function drawBioTargetBracketRect(c, cx, cy, w, h, now, alpha) {
-    if (alpha <= 0.015 || !(w > 8 && h > 8)) return;
+  // Distinct Nemesis Bio-Optical Iris / Motion-Tracker Lock animation for interesting OFF-BOARD tabletop
+  // spots (e.g. player character boards) — organic dual counter-rotating optical iris rings, soft perimeter
+  // aura, sweeping radar shimmer, and expanding heartbeat bio-sonar ripple (strictly NO boxy UI frame & NO text!).
+  function drawOffBoardBioIrisLock(c, cx, cy, w, h, now, alpha) {
+    if (alpha <= 0.015 || !(w > 12 && h > 12)) return;
     const t = now * 0.001;
-    const pulse = 0.5 + 0.5 * Math.sin(t * 6.2 + cx * 0.01);
-    const lockPull = (1 - Math.min(1, alpha * 1.25)) * Math.min(22, Math.max(8, Math.min(w, h) * 0.14));
-    const rw = w + lockPull * 2;
-    const rh = h + lockPull * 2;
-    const x0 = cx - rw / 2;
-    const y0 = cy - rh / 2;
-    const x1 = cx + rw / 2;
-    const y1 = cy + rh / 2;
-    const corner = Math.max(10, Math.min(30, Math.min(rw, rh) * 0.26));
+    const lockScale = 1 + (1 - Math.min(1, alpha * 1.2)) * 0.24;
+    const rx = Math.max(38, w * 0.52) * lockScale;
+    const ry = Math.max(38, h * 0.52) * lockScale;
+    const rMean = (rx + ry) * 0.5;
+    const aspectY = ry / Math.max(1, rx);
+    const breath = 0.5 + 0.5 * Math.sin(t * 4.4 + cx * 0.012);
 
     c.save();
     c.globalAlpha = Math.max(0, Math.min(1, alpha));
+    c.translate(cx, cy);
     try {
-      // Subtle translucent crimson lock wash (zero milky grey — keeps physical player boards crisp)
-      c.fillStyle = `rgba(255, 26, 60, ${0.09 + 0.06 * pulse})`;
-      c.fillRect(x0, y0, rw, rh);
+      // Work in normalized circular space scaled smoothly to match the player board's proportions
+      c.scale(1, aspectY);
 
-      // Hairline perimeter frame
-      c.strokeStyle = `rgba(255, 58, 92, ${0.34 + 0.18 * pulse})`;
-      c.lineWidth = 1.2;
-      c.strokeRect(x0, y0, rw, rh);
+      // 1. Expanding heartbeat bio-sonar ripple (concentrated crimson-amber wave fading to #000000)
+      for (let p = 0; p < 2; p++) {
+        const phase = (t * 0.46 + p * 0.5 + cx * 0.001) % 1;
+        const rippleR = rx * (0.86 + phase * 0.52);
+        const rippleAlpha = Math.pow(1 - phase, 1.65) * 0.52;
+        if (rippleAlpha > 0.012) {
+          c.strokeStyle = p === 0
+            ? `rgba(255, 58, 86, ${rippleAlpha})`
+            : `rgba(255, 128, 62, ${rippleAlpha * 0.78})`;
+          c.lineWidth = Math.max(1.4, (1 - phase) * 2.8);
+          c.beginPath();
+          c.arc(0, 0, rippleR, 0, Math.PI * 2);
+          c.stroke();
+        }
+      }
 
-      // Gentle internal micro-scanline gliding top -> bottom inside the locked target
-      const scanFrac = (t * 0.72 + (cx + cy) * 0.0013) % 1;
-      const scanY = y0 + scanFrac * rh;
-      const scanGrad = c.createLinearGradient(0, scanY - 14, 0, scanY + 4);
-      scanGrad.addColorStop(0, "rgba(255, 42, 74, 0)");
-      scanGrad.addColorStop(0.75, "rgba(255, 64, 98, 0.32)");
-      scanGrad.addColorStop(1, "rgba(255, 190, 205, 0.65)");
-      c.fillStyle = scanGrad;
-      c.fillRect(x0 + 2, Math.max(y0, scanY - 14), rw - 4, Math.min(18, y1 - Math.max(y0, scanY - 14)));
+      // 2. Soft perimeter glow ring (hollow center so the physical character board stays 100% legible!)
+      const haloGrad = c.createRadialGradient(0, 0, rx * 0.58, 0, 0, rx * 1.14);
+      haloGrad.addColorStop(0, "rgba(255, 36, 68, 0)");
+      haloGrad.addColorStop(0.68, `rgba(255, 42, 74, ${0.14 + 0.08 * breath})`);
+      haloGrad.addColorStop(0.84, `rgba(255, 118, 56, ${0.16 + 0.08 * breath})`);
+      haloGrad.addColorStop(1, "rgba(255, 36, 68, 0)");
+      c.fillStyle = haloGrad;
+      c.beginPath();
+      c.arc(0, 0, rx * 1.14, 0, Math.PI * 2);
+      c.fill();
 
-      // Four glowing sci-fi L-corner brackets
-      const strokeCorners = (color, lineW, blur) => {
-        c.strokeStyle = color;
-        c.lineWidth = lineW;
-        c.lineCap = "square";
-        c.shadowColor = "#ff1e42";
-        c.shadowBlur = blur;
+      // 3. Delicate rotating bio-radar shimmer wedge grazing along the ring interior
+      const sweepAngle = t * 1.35 + cy * 0.01;
+      const wedgeSteps = 8;
+      const wedgeSpan = 0.88;
+      for (let s = 0; s < wedgeSteps; s++) {
+        const f0 = s / wedgeSteps;
+        const f1 = (s + 1) / wedgeSteps;
+        const a0 = sweepAngle - wedgeSpan * (1 - f0);
+        const a1 = sweepAngle - wedgeSpan * (1 - f1);
+        c.strokeStyle = `rgba(255, 120, 96, ${0.06 + 0.34 * f1 * f1})`;
+        c.lineWidth = Math.max(3, rMean * 0.075);
         c.beginPath();
-        // Top-left
-        c.moveTo(x0, y0 + corner);
-        c.lineTo(x0, y0);
-        c.lineTo(x0 + corner, y0);
-        // Top-right
-        c.moveTo(x1 - corner, y0);
-        c.lineTo(x1, y0);
-        c.lineTo(x1, y0 + corner);
-        // Bottom-right
-        c.moveTo(x1, y1 - corner);
-        c.lineTo(x1, y1);
-        c.lineTo(x1 - corner, y1);
-        // Bottom-left
-        c.moveTo(x0 + corner, y1);
-        c.lineTo(x0, y1);
-        c.lineTo(x0, y1 - corner);
+        c.arc(0, 0, rx * 0.89, a0, a1);
         c.stroke();
+      }
+
+      // 4. Outer segmented predator-iris arcs (3 curved arcs rotating slowly clockwise)
+      const outerRot = t * 0.42;
+      const outerSpan = (Math.PI * 2) / 3;
+      const arcLen = outerSpan * 0.56;
+      const drawIrisArcs = (stroke, lineW, blur, radius) => {
+        c.strokeStyle = stroke;
+        c.lineWidth = lineW;
+        c.lineCap = "round";
+        c.shadowColor = "#ff2448";
+        c.shadowBlur = blur;
+        for (let k = 0; k < 3; k++) {
+          const start = outerRot + k * outerSpan;
+          c.beginPath();
+          c.arc(0, 0, radius, start, start + arcLen);
+          c.stroke();
+        }
       };
-      strokeCorners("#ff2a4a", Math.max(3, Math.min(4.8, Math.min(rw, rh) * 0.032)), 16);
-      strokeCorners("#ffe6ec", 1.4, 4);
+      drawIrisArcs("#ff2e52", Math.max(2.6, rMean * 0.026), 16, rx);
+      drawIrisArcs("#ffd9e2", 1.2, 4, rx);
       c.shadowBlur = 0;
 
-      // Tiny centered calibration ticks on all 4 sides
-      const tick = Math.max(4, Math.min(9, Math.min(rw, rh) * 0.08));
-      c.strokeStyle = `rgba(255, 140, 162, ${0.55 + 0.3 * pulse})`;
-      c.lineWidth = 1.5;
+      // 5. Inner counter-rotating fine dashed bio-telemetry ring (warm amber-crimson)
+      const innerRot = -t * 0.62;
+      c.save();
+      c.rotate(innerRot);
+      c.strokeStyle = `rgba(255, 146, 86, ${0.55 + 0.25 * breath})`;
+      c.lineWidth = Math.max(1.3, rMean * 0.012);
+      const dashLen = Math.max(6, rx * 0.12);
+      c.setLineDash([dashLen, dashLen * 0.72]);
       c.beginPath();
-      c.moveTo(cx, y0 - 2); c.lineTo(cx, y0 + tick);
-      c.moveTo(cx, y1 + 2); c.lineTo(cx, y1 - tick);
-      c.moveTo(x0 - 2, cy); c.lineTo(x0 + tick, cy);
-      c.moveTo(x1 + 2, cy); c.lineTo(x1 - tick, cy);
+      c.arc(0, 0, rx * 0.82, 0, Math.PI * 2);
       c.stroke();
+      c.setLineDash([]);
+      c.restore();
+
+      // 6. Four fine orbital precision needles pointing inward from N/E/S/W + tiny glowing pinpoints
+      const needleOuter = rx * 1.11;
+      const needleInner = rx * 0.90;
+      c.strokeStyle = `rgba(255, 198, 210, ${0.72 + 0.24 * breath})`;
+      c.lineWidth = 1.6;
+      c.beginPath();
+      for (let q = 0; q < 4; q++) {
+        const ang = (q * Math.PI) / 2;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        c.moveTo(ca * needleOuter, sa * needleOuter);
+        c.lineTo(ca * needleInner, sa * needleInner);
+      }
+      c.stroke();
+
+      c.fillStyle = "#ffe8ee";
+      c.shadowColor = "#ff3b5c";
+      c.shadowBlur = 8;
+      for (let q = 0; q < 4; q++) {
+        const ang = (q * Math.PI) / 2;
+        c.beginPath();
+        c.arc(Math.cos(ang) * needleInner, Math.sin(ang) * needleInner, 2.2, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.shadowBlur = 0;
     } finally {
       c.restore();
     }
   }
 
-  // Directional crimson bio-radar lock on the nearest projector edge when an interesting player board
-  // sits just outside the physical projector throw!
-  function drawOffProjectorEdgeLock(c, width, height, targetX, targetY, now, alpha) {
+  // Matching directional bio-sonar pulse arc on the nearest projector edge when an interesting
+  // off-board player board sits just outside the physical projector throw!
+  function drawOffProjectorBioEdgePulse(c, width, height, targetX, targetY, now, alpha) {
     if (alpha <= 0.015) return;
     const cx = width * 0.5;
     const cy = height * 0.5;
@@ -474,94 +510,58 @@ function createXenoHudController() {
     const ey = cy + dy * scale;
     const angle = Math.atan2(dy, dx);
     const t = now * 0.001;
-    const pulse = 0.5 + 0.5 * Math.sin(t * 6.5);
+    const pulse = 0.5 + 0.5 * Math.sin(t * 5.2);
 
     c.save();
     c.globalAlpha = Math.max(0, Math.min(1, alpha));
     c.translate(ex, ey);
     c.rotate(angle);
     try {
-      const arcR = Math.max(24, Math.min(46, Math.min(width, height) * 0.042));
-      // Pulsing outward crimson sensor arc pointing past the projector edge
-      c.strokeStyle = "#ff2a4a";
-      c.lineWidth = 3.2;
-      c.shadowColor = "#ff1e42";
-      c.shadowBlur = 18;
-      c.beginPath();
-      c.arc(-arcR * 0.45, 0, arcR * (0.9 + 0.12 * pulse), -0.68, 0.68);
-      c.stroke();
+      const arcR = Math.max(26, Math.min(48, Math.min(width, height) * 0.044));
 
-      c.strokeStyle = "#ffe5ec";
-      c.lineWidth = 1.4;
-      c.shadowBlur = 6;
-      c.beginPath();
-      c.arc(-arcR * 0.45, 0, arcR * (0.9 + 0.12 * pulse), -0.58, 0.58);
-      c.stroke();
-
-      // Dual animated outward chevrons
-      const chevSize = Math.max(8, arcR * 0.3);
-      for (let i = 0; i < 2; i++) {
-        const shift = ((t * 1.4 + i * 0.5) % 1) * chevSize * 1.35;
-        const chevAlpha = Math.sin(((t * 1.4 + i * 0.5) % 1) * Math.PI);
-        c.strokeStyle = `rgba(255, 195, 208, ${0.9 * chevAlpha})`;
-        c.lineWidth = 2.2;
-        c.beginPath();
-        c.moveTo(-chevSize + shift, -chevSize * 0.72);
-        c.lineTo(shift, 0);
-        c.lineTo(-chevSize + shift, chevSize * 0.72);
-        c.stroke();
-      }
-      c.shadowBlur = 0;
-    } finally {
-      c.restore();
-    }
-  }
-
-  // Subtle expanding crimson bio-sonar rings radiating outward from the board edges onto the table margins.
-  function drawOutwardBioSonarWaves(c, boardPoly, width, height, now, alpha) {
-    if (alpha <= 0.015 || !Array.isArray(boardPoly) || boardPoly.length !== 4) return;
-    const bx = boardPoly.reduce((s, p) => s + p[0], 0) / 4;
-    const by = boardPoly.reduce((s, p) => s + p[1], 0) / 4;
-    const t = now * 0.001;
-
-    c.save();
-    try {
-      // Clip strictly OUTSIDE the game board polygon so sonar waves radiate across the surrounding table only!
-      c.beginPath();
-      c.rect(0, 0, width, height);
-      c.moveTo(boardPoly[0][0], boardPoly[0][1]);
-      for (let i = 1; i < 4; i++) c.lineTo(boardPoly[i][0], boardPoly[i][1]);
-      c.closePath();
-      c.clip("evenodd");
-
+      // Two soft outward-expanding bio-sonar arcs radiating past the projector edge
       for (let w = 0; w < 2; w++) {
-        const phase = (t * 0.28 + w * 0.5) % 1;
-        const scale = 1.01 + phase * 0.46;
-        const waveAlpha = alpha * Math.pow(1 - phase, 1.45) * 0.44;
-        if (waveAlpha <= 0.01) continue;
-        c.strokeStyle = `rgba(255, 38, 72, ${waveAlpha})`;
-        c.lineWidth = Math.max(1.8, (1 - phase) * 3.2);
-        c.shadowColor = "#ff1e42";
-        c.shadowBlur = 12;
+        const phase = (t * 0.68 + w * 0.5) % 1;
+        const r = arcR * (0.65 + phase * 0.85);
+        const a = Math.pow(1 - phase, 1.5) * 0.72;
+        c.strokeStyle = w === 0 ? `rgba(255, 48, 82, ${a})` : `rgba(255, 136, 68, ${a * 0.85})`;
+        c.lineWidth = Math.max(1.5, (1 - phase) * 3.2);
         c.beginPath();
-        for (let i = 0; i < 4; i++) {
-          const px = bx + (boardPoly[i][0] - bx) * scale;
-          const py = by + (boardPoly[i][1] - by) * scale;
-          if (i === 0) c.moveTo(px, py);
-          else c.lineTo(px, py);
-        }
-        c.closePath();
+        c.arc(-arcR * 0.55, 0, r, -0.78, 0.78);
         c.stroke();
       }
+
+      // Crisp inner glowing bio-iris edge arc
+      c.strokeStyle = "#ff2e52";
+      c.lineWidth = 3.0;
+      c.lineCap = "round";
+      c.shadowColor = "#ff1e42";
+      c.shadowBlur = 16;
+      c.beginPath();
+      c.arc(-arcR * 0.55, 0, arcR * (0.88 + 0.09 * pulse), -0.62, 0.62);
+      c.stroke();
+
+      c.strokeStyle = "#ffe8ee";
+      c.lineWidth = 1.3;
+      c.shadowBlur = 5;
+      c.beginPath();
+      c.arc(-arcR * 0.55, 0, arcR * (0.88 + 0.09 * pulse), -0.48, 0.48);
+      c.stroke();
+
+      // Subtle glowing pinpoint anchor dot
+      c.fillStyle = "#ff9a62";
+      c.beginPath();
+      c.arc(arcR * 0.14, 0, 2.8, 0, Math.PI * 2);
+      c.fill();
       c.shadowBlur = 0;
     } finally {
       c.restore();
     }
   }
 
-  // Full-table crimson scanner sweep + outward bio-sonar + dynamic off-board focus reticles
-  // rendered across the ENTIRE projector/dashboard canvas (strictly masking out the Xeno Hive HUD & Trigger Pad!).
-  function drawFullTableScanLayer(c, width, height, {
+  // Off-board dynamic tabletop focus layer ONLY (keeps the main game board untouched for its classic
+  // board-only scanning sweep, and strictly masks out both the game board and the Xeno Hive HUD / Trigger Pad!).
+  function drawOffBoardScanFocusLayer(c, width, height, {
     now,
     alpha,
     hudPixelCorners,
@@ -571,11 +571,14 @@ function createXenoHudController() {
     dashMetrics,
     remapPoint,
   }) {
-    if (alpha <= 0.005) return;
+    const spots = Array.isArray(scanFocus?.tableSpots) ? scanFocus.tableSpots : [];
+    if (alpha <= 0.005 || !spots.length) return;
     c.save();
     try {
-      // Strict even-odd exclusion clip around the Xeno Hive HUD (+10px margin) so neither laser light
-      // nor off-board reticles EVER illuminate the Trigger Pad or card display!
+      // Strict exclusion mask: keep both the Xeno Hive HUD (+10px) AND the main game board clear
+      // so off-board bio-iris animations NEVER bleed onto the board or Trigger Pad!
+      c.beginPath();
+      c.rect(0, 0, width, height);
       if (Array.isArray(hudPixelCorners) && hudPixelCorners.length === 4) {
         const hcx = hudPixelCorners.reduce((s, p) => s + p[0], 0) / 4;
         const hcy = hudPixelCorners.reduce((s, p) => s + p[1], 0) / 4;
@@ -586,69 +589,62 @@ function createXenoHudController() {
           const d = Math.max(1, Math.hypot(dx, dy));
           return [x + (dx / d) * padPx, y + (dy / d) * padPx];
         });
-        c.beginPath();
-        c.rect(0, 0, width, height);
         c.moveTo(expandedHud[0][0], expandedHud[0][1]);
         for (let i = 1; i < 4; i++) c.lineTo(expandedHud[i][0], expandedHud[i][1]);
         c.closePath();
-        c.clip("evenodd");
       }
+      if (Array.isArray(boardPoly) && boardPoly.length === 4) {
+        c.moveTo(boardPoly[0][0], boardPoly[0][1]);
+        for (let i = 1; i < 4; i++) c.lineTo(boardPoly[i][0], boardPoly[i][1]);
+        c.closePath();
+      }
+      c.clip("evenodd");
 
-      // 1. Continuous unbroken crimson laser beam across the ENTIRE projected tabletop (left margin -> board -> right margin!)
-      drawFullBoardScanningSweep(c, width, height, now, alpha, { includeDarkVeil: false });
+      const spotAlphas = computeOffBoardSpotAlphas(spots, now);
+      for (const spot of spots) {
+        const spotA = (spotAlphas.get(spot.id) ?? 0) * alpha;
+        if (spotA <= 0.015) continue;
 
-      // 2. Subtle outward bio-sonar rings radiating from board perimeter toward surrounding player seats
-      drawOutwardBioSonarWaves(c, boardPoly, width, height, now, alpha);
-
-      // 3. Dynamic off-board focus reticles (player boards / tabletop areas outside the main board)
-      const spots = Array.isArray(scanFocus?.tableSpots) ? scanFocus.tableSpots : [];
-      if (spots.length) {
-        const { spotAlphas } = computeInterleavedFocusAlphas(scanFocus, now);
-        for (const spot of spots) {
-          const spotA = (spotAlphas.get(spot.id) ?? 0) * alpha;
-          if (spotA <= 0.015) continue;
-
-          let tx = null;
-          let ty = null;
-          let tw = null;
-          let th = null;
-          if (output) {
-            if (Number.isFinite(spot.px) && Number.isFinite(spot.py)) {
-              tx = spot.px * width;
-              ty = spot.py * height;
-              tw = (spot.pw || 0.14) * width;
-              th = (spot.ph || 0.16) * height;
-            } else if (typeof remapPoint === "function" && Number.isFinite(spot.bx) && Number.isFinite(spot.by)) {
-              const mp = remapPoint(spot.bx, spot.by);
-              if (mp && Number.isFinite(mp.x) && Number.isFinite(mp.y)) {
-                tx = mp.x * width;
-                ty = mp.y * height;
-                tw = (spot.bw || 0.16) * width * 0.7;
-                th = (spot.bh || 0.18) * height * 0.7;
-              }
-            }
-          } else if (dashMetrics && Number.isFinite(spot.bx) && Number.isFinite(spot.by)) {
-            tx = dashMetrics.boardX + spot.bx * dashMetrics.boardW;
-            ty = dashMetrics.boardY + spot.by * dashMetrics.boardH;
-            tw = (spot.bw || 0.18) * dashMetrics.boardW;
-            th = (spot.bh || 0.20) * dashMetrics.boardH;
-          } else if (Number.isFinite(spot.px) && Number.isFinite(spot.py)) {
+        let tx = null;
+        let ty = null;
+        let tw = null;
+        let th = null;
+        if (output) {
+          if (Number.isFinite(spot.px) && Number.isFinite(spot.py)) {
             tx = spot.px * width;
             ty = spot.py * height;
             tw = (spot.pw || 0.14) * width;
             th = (spot.ph || 0.16) * height;
+          } else if (typeof remapPoint === "function" && Number.isFinite(spot.bx) && Number.isFinite(spot.by)) {
+            const mp = remapPoint(spot.bx, spot.by);
+            if (mp && Number.isFinite(mp.x) && Number.isFinite(mp.y)) {
+              tx = mp.x * width;
+              ty = mp.y * height;
+              tw = (spot.bw || 0.16) * width * 0.7;
+              th = (spot.bh || 0.18) * height * 0.7;
+            }
           }
+        } else if (dashMetrics && Number.isFinite(spot.bx) && Number.isFinite(spot.by)) {
+          tx = dashMetrics.boardX + spot.bx * dashMetrics.boardW;
+          ty = dashMetrics.boardY + spot.by * dashMetrics.boardH;
+          tw = (spot.bw || 0.18) * dashMetrics.boardW;
+          th = (spot.bh || 0.20) * dashMetrics.boardH;
+        } else if (Number.isFinite(spot.px) && Number.isFinite(spot.py)) {
+          tx = spot.px * width;
+          ty = spot.py * height;
+          tw = (spot.pw || 0.14) * width;
+          th = (spot.ph || 0.16) * height;
+        }
 
-          if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
-          const isOutsideCanvas = spot.offProjector
-            || tx < 16 || tx > width - 16
-            || ty < 16 || ty > height - 16;
+        if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+        const isOutsideCanvas = spot.offProjector
+          || tx < 16 || tx > width - 16
+          || ty < 16 || ty > height - 16;
 
-          if (isOutsideCanvas) {
-            drawOffProjectorEdgeLock(c, width, height, tx, ty, now, spotA);
-          } else {
-            drawBioTargetBracketRect(c, tx, ty, tw, th, now, spotA);
-          }
+        if (isOutsideCanvas) {
+          drawOffProjectorBioEdgePulse(c, width, height, tx, ty, now, spotA);
+        } else {
+          drawOffBoardBioIrisLock(c, tx, ty, tw, th, now, spotA);
         }
       }
     } finally {
@@ -788,51 +784,8 @@ function createXenoHudController() {
 
     if (scanSweepAlpha > 0.005) {
       const scanEase = scanSweepAlpha * scanSweepAlpha * (3 - 2 * scanSweepAlpha);
-      const hudHandlingFullBeam = (now - lastHudDrawNow) < 250;
-      if (hudHandlingFullBeam) {
-        // Subtle dark veil on the board while drawProjectorHud sweeps the unbroken full-table laser on top!
-        c.save();
-        c.globalAlpha = scanEase;
-        c.fillStyle = "rgba(0, 0, 0, 0.34)";
-        c.fillRect(0, 0, width, height);
-        c.restore();
-      } else {
-        drawFullBoardScanningSweep(c, width, height, now, scanEase);
-      }
-
-      // Dynamic silent ON-BOARD room focus reticles during scanning/thinking (zero text!)
-      const activeFocus = wantScan ? (match?.scanFocus ?? lastScanFocus) : lastScanFocus;
-      const focusRooms = Array.isArray(activeFocus?.rooms) ? activeFocus.rooms : [];
-      if (board && focusRooms.length) {
-        const { roomAlphas } = computeInterleavedFocusAlphas(activeFocus, now);
-        for (const item of focusRooms) {
-          const roomA = (roomAlphas.get(item.room) ?? 0) * scanEase;
-          if (roomA <= 0.015) continue;
-          const room = findRoomByName(item.room);
-          if (!room) continue;
-          const ctr = roomCentroid(room, width, height);
-          c.save();
-          c.globalAlpha = roomA;
-          try {
-            if (traceRoomPoly(c, room, width, height)) {
-              c.fillStyle = "rgba(255, 28, 62, 0.16)";
-              c.fill();
-              c.strokeStyle = "#ff3558";
-              c.lineWidth = Math.max(2.5, width * 0.0028);
-              c.shadowColor = "#ff1e42";
-              c.shadowBlur = 14;
-              c.stroke();
-              c.shadowBlur = 0;
-            }
-          } finally {
-            c.restore();
-          }
-          if (ctr) {
-            const boxSz = Math.max(46, Math.min(110, width * 0.068));
-            drawBioTargetBracketRect(c, ctr[0], ctr[1], boxSz, boxSz, now, roomA);
-          }
-        }
-      }
+      // Classic board-only crimson scanning sweep across the game board (unchanged!)
+      drawFullBoardScanningSweep(c, width, height, now, scanEase);
     }
 
     const highlights = hasLiveHighlights ? liveHighlights : lastSpotlightHighlights;
@@ -1921,10 +1874,9 @@ function createXenoHudController() {
       pixelCorners = boardCorners.map(([u, v]) => [m.boardX + u * m.boardW, m.boardY + v * m.boardH]);
     }
 
-    // Track full-table scanning fade & draw unbroken full-table laser + off-board focus reticles BEFORE the HUD!
+    // Track off-board focus fade & draw ONLY off-board bio-iris locks outside the game board & HUD!
     const hudDt = lastHudFrameNow > 0 ? Math.min(80, Math.max(4, now - lastHudFrameNow)) : 16;
     lastHudFrameNow = now;
-    lastHudDrawNow = now;
     const wantTableScan = Boolean(
       snapshot?.config?.boardHighlights?.enabled !== false
       && (match.phase === "scanning" || match.phase === "thinking"),
@@ -1937,7 +1889,7 @@ function createXenoHudController() {
     }
     if (tableScanAlpha > 0.005) {
       const scanEase = tableScanAlpha * tableScanAlpha * (3 - 2 * tableScanAlpha);
-      drawFullTableScanLayer(c, width, height, {
+      drawOffBoardScanFocusLayer(c, width, height, {
         now,
         alpha: scanEase,
         hudPixelCorners: pixelCorners,
