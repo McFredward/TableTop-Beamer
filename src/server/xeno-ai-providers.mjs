@@ -1210,7 +1210,7 @@ export function createXenoAiProviders({
         system: systemPrompt,
         tools: [{
           name: "submit_xeno_decision",
-          description: "Submit the structured Nemesis AI Xeno Player decision.",
+          description: "Submit the structured Nemesis AI Intruder Player decision.",
           input_schema: schema,
         }],
         tool_choice: { type: "tool", name: "submit_xeno_decision" },

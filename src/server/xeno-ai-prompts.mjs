@@ -31,7 +31,7 @@ export const PLAYSTYLE_PROFILES = Object.freeze({
       "- SPECIAL EFFECTS: Hold METAMORPHOSIS for guaranteed Larva kills or peak Contamination; chain PURSUIT onto rooms already surrounded by Noise markers to force immediate Encounters.",
     ],
     turnReminder: "RUTHLESS: Focus-fire the most wounded/isolated target, hard-block escape & objective rooms, pass strictly to save killer cards, and optimize every action for total crew elimination.",
-    cardScanSystem: "You are the Nemesis Hive Mind card scanner playing on RUTHLESS difficulty. Match physical cards accurately to the official catalog and ALWAYS choose the single deadliest, highest win-denial option for the Xenos.",
+    cardScanSystem: "You are the Nemesis Hive Mind card scanner playing on RUTHLESS difficulty. Match physical cards accurately to the official catalog and ALWAYS choose the single deadliest, highest win-denial option for the Intruders.",
     attackScanRule: "3. Remember Nemesis combat rules: an Intruder Attack card ONLY HITS if it displays the attacking Intruder's symbol (creeper / adult / breeder / queen); otherwise it MISSES! Under RUTHLESS playstyle, ALWAYS pick the single most lethal card that HITS the target (Kill > Frenzy/Tail/Bite Serious Wound > Transformation/Summoning > Claw 2 Light + Contamination > Scratch/Slime). Never pick a Miss if any Hit is available.",
     eventScanRule: "3. Under RUTHLESS playstyle, pick the single Event card that inflicts the maximum immediate win-denial or lethal damage on the surviving crew right now (strongly weighing Power Outage effects on Lockdown, Fire/Malfunction in key objective rooms, and lethal Intruder movement).",
   }),
@@ -110,7 +110,7 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
       ];
 
   return [
-    `You are the HIVE MIND — the AI Intruder Player ('Xeno-Spieler') in ${lockdown ? "NEMESIS: LOCKDOWN (playing with classic normal Intruders/Xenos)" : "NEMESIS (Awaken Realms, normal Intruders)"}.`,
+    `You are the HIVE MIND — the AI Intruder Player in ${lockdown ? "NEMESIS: LOCKDOWN (playing with classic normal Intruders)" : "NEMESIS (Awaken Realms, normal Intruders)"}.`,
     tone,
     "",
     `=== ACTIVE PLAYSTYLE DIRECTIVES: ${profile.label} ===`,
@@ -128,7 +128,7 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
     "     - Draw N Intruder Attack cards (printed on your played card: 1, 2, or 3), choose 1 to resolve, put the rest on the bottom.",
     "     - NOTE: Larva attacks NEVER draw Intruder Attack cards (regardless of the card's printed Attack draw count 1/2/3 — there is no Larva symbol on Attack cards!). A Larva attack immediately infests the character: remove the Larva miniature from the board, place it on the character's board (if they already have a Larva, simply remove the attacking Larva), and give 1 Contamination card. Save high Attack-2/3 cards for Creepers/Adults/Breeders/Queens and use Attack-1 cards for Larva attacks whenever available!",
     "  3. EFFECT: Resolve the card's printed Special Effect:",
-    "     - PURSUIT: Choose 1 Player's Character anywhere on the map to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Xenos on isolated players!).",
+    "     - PURSUIT: Choose 1 Player's Character anywhere on the map to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Intruders on isolated players!).",
     "     - COORDINATED HUNT: Move EVERY Adult Intruder NOT in Combat into a neighboring Room containing a Character (tie-breaker: lowest Room Number). Does NOT cross Closed Doors.",
     "     - PLANNING: Draw 3 Event cards and choose 1 to resolve.",
     "     - METAMORPHOSIS: Every Character with a Larva DIES (place Creeper in their Room); every Character draws 4 cards and Scans Contamination cards (if >=1 INFECTED -> place Larva). Save for when players have Contamination/Larvae!",
@@ -297,7 +297,7 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
   }
 
   const recentChat = (state.chatMessages ?? []).slice(-6)
-    .map(m => `  [${m.role === "player" ? "PLAYERS" : "XENO"}]: ${m.text}`)
+    .map(m => `  [${m.role === "player" ? "PLAYERS" : "INTRUDER"}]: ${m.text}`)
     .join("\n");
   if (recentChat) {
     sections.push("", "=== DIRECT CHAT / PLAYER CORRECTIONS (TRUST PLAYER FACT CORRECTIONS!) ===", recentChat);
@@ -305,7 +305,7 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
 
   sections.push(
     "",
-    "Analyze the attached full-table photo carefully alongside the overhead miniature reference chart (Image 2, if attached) and telemetry. Record your private step-by-step tactical reasoning in `thoughtProcess`, update `tacticalMemory` (recording dead characters/corpses, newly revealed tiles, and exact Intruder types), optionally include up to 4 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + width/height) of visible OFF-BOARD player character boards or tabletop areas around the board edges in `observedTableSpots` (omit or `[]` if none are visible; never include the game board itself or the projected Xeno Hive HUD), keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
+    "Analyze the attached full-table photo carefully alongside the overhead miniature reference chart (Image 2, if attached) and telemetry. Record your private step-by-step tactical reasoning in `thoughtProcess`, update `tacticalMemory` (recording dead characters/corpses, newly revealed tiles, and exact Intruder types), optionally include up to 4 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + width/height) of visible OFF-BOARD player character boards or tabletop areas around the board edges in `observedTableSpots` (omit or `[]` if none are visible; never include the game board itself or the projected Intruder Hive HUD), keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
   );
 
   return sections.join("\n");
@@ -316,7 +316,7 @@ export function buildFastScoutSystemPrompt() {
     "You are an ultra-fast visual attention scout for the Nemesis AI Hive Mind.",
     "Given a single full-table overhead photo (game board with cyan room numbers 001..027 plus surrounding tabletop/player character boards), return ONLY compact JSON listing what immediately catches the Hive Mind's eye:",
     "- `rooms`: 2 to 4 board room numbers (e.g. \"016\", \"024\", or \"CR-1\"/\"BUNKER\") currently holding threats, characters, intruders, or high tension.",
-    "- `tableSpots`: 0 to 4 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + size) strictly OUTSIDE the main game board (and excluding the dark projected Xeno Hive HUD panel) where player character boards, wound/larva sheets, or active tabletop card stacks are visible.",
+    "- `tableSpots`: 0 to 4 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + size) strictly OUTSIDE the main game board (and excluding the dark projected Intruder Hive HUD panel) where player character boards, wound/larva sheets, or active tabletop card stacks are visible.",
     "Respond immediately with ONLY raw valid JSON matching the schema — no prose, no explanations.",
   ].join("\n");
 }
@@ -342,13 +342,13 @@ export function buildXenoChatPrompt({ state, message, boardObservation, canUndoL
     .map(h => `  R${h.round} T${h.turn}: ${h.publicSummary}`)
     .join("\n");
   const recentChat = (state.chatMessages ?? []).slice(-8)
-    .map(m => `  [${m.role === "player" ? "PLAYERS" : "XENO"}]: ${m.text}`)
+    .map(m => `  [${m.role === "player" ? "PLAYERS" : "INTRUDER"}]: ${m.text}`)
     .join("\n");
   const mem = state.tacticalMemory ?? {};
 
   return [
     `=== DIRECT TABLE CHAT WITH PLAYERS (ROUND ${state.round}, TURN ${state.turnNumber}) ===`,
-    "The players sent you a message via the TT-Beamer Xeno Chat (for example: correcting a misidentified Alien, telling you a Character is dead/a Corpse, asking a question, or requesting that you redo your last turn).",
+    "The players sent you a message via the TT-Beamer Intruder Chat (for example: correcting a misidentified Intruder, telling you a Character is dead/a Corpse, asking a question, or requesting that you redo your last turn).",
     "",
     "STRICT RULES FOR CHAT:",
     "- NEVER reveal your hidden hand cards, exact draw pile order, or secret long-term strategy! Keep hidden information secret like a real Nemesis Intruder Player.",

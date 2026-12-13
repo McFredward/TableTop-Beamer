@@ -16,7 +16,7 @@ A ceiling-mounted short-throw projector beams animations onto your board —
 alarms, fires, lights, intruders, weather, or space backdrops — controlled live
 from your phone. Works with any board game; for Nemesis and Nemesis: Lockdown,
 an optional board camera adds automatic alignment, piece-reactive effects, and
-an optional AI Xeno Player.
+an optional AI Intruder Player.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENCE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20RPi-orange.svg)](#requirements)
@@ -70,7 +70,7 @@ Click any preview to watch the full demo video and write-up on Reddit:
       <br />
       <a href="https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/"><strong>Current v2.2 update &amp; how it's built</strong></a>
       <br />
-      <sub>Nemesis: Lockdown automation, synthetic 3D training data, dynamic ambience, and the optional AI Xeno Player</sub>
+      <sub>Nemesis: Lockdown automation, synthetic 3D training data, dynamic ambience, and the optional AI Intruder Player</sub>
     </td>
     <td align="center" width="50%">
       <a href="https://www.reddit.com/r/NemesisCrew/comments/1yavxyi/my_animated_nemesis_board_now_reacts_to_the/">
@@ -214,19 +214,19 @@ everything runs locally (no cloud needed).
 
 *Recorded sequences from a real Nemesis table with live detections under active projection and track readings in the sidebar.*
 
-### AI Xeno Player (Nemesis only, optional)
+### AI Intruder Player (Nemesis only, optional)
 
 > [!NOTE]
 > **100% optional, Nemesis-only, and turned off by default.** If you prefer
-> regular tabletop Nemesis, leave the **AI Xeno Player** switch off — or hide it
-> completely under **Settings → AI**. Requires a connected board camera.
+> regular tabletop Nemesis, leave the **AI Intruder Player** switch off — or
+> hide it completely under **Settings → AI**. Requires a connected board camera.
 
 For **Nemesis** and **Nemesis: Lockdown** (Boards A & B, standard Intruders),
-TT-Beamer includes an optional AI opponent that plays the official *Xeno Player*
-variant (Rulebook p. 27) directly on the table:
+TT-Beamer includes an optional AI opponent that plays the official *Intruder
+Player* variant (Rulebook p. 27) directly on the table:
 
 <div align="center">
-  <img src="readme-assets/ai-xeno-player.gif" width="576" alt="Live tabletop demo of the AI Xeno Player: dropping a red cube triggers a projected board scan, the AI highlights Intruder movement and special-effect targets directly on the Nemesis Lockdown board, and scans physical Event cards laid on the table" />
+  <img src="readme-assets/ai-xeno-player.gif" width="576" alt="Live tabletop demo of the AI Intruder Player: dropping a red cube triggers a projected board scan, the AI highlights Intruder movement and special-effect targets directly on the Nemesis Lockdown board, and scans physical Event cards laid on the table" />
 </div>
 
 *Live play on Nemesis: Lockdown: dropping a red cube scans the board, the AI projects its chosen card and highlights Intruder moves directly on the board, and scans physical Event cards placed in the projected slots.*
@@ -235,10 +235,10 @@ variant (Rulebook p. 27) directly on the table:
   detected pieces, and the Intruder/Event card decks across the full game to
   plan legal moves, attacks, and ambushes in three playstyles (*Ruthless*,
   *Tactical*, *Cinematic Horror*).
-- **Projected HUD and board highlights.** Position and scale the Xeno HUD from
-  the dashboard so it projects next to your board, showing hand/discard counts,
-  the active card, spotlight focus, and glowing target rooms or corridors
-  (including the Mars Surface Crossroads on Lockdown B).
+- **Projected HUD and board highlights.** Position and scale the Intruder HUD
+  from the dashboard so it projects next to your board, showing hand/discard
+  counts, the active card, spotlight focus, and glowing target rooms or
+  corridors (including the Mars Surface Crossroads on Lockdown B).
 - **Physical trigger pad and card scanner.** Drop a red cube onto the projected
   pad to start the AI's turn (or trigger turns from the dashboard). When an
   Event or Attack card choice is needed, lay the physical cards into the
@@ -250,9 +250,9 @@ variant (Rulebook p. 27) directly on the table:
 - **Audio, optional voice, and table controls.** Includes scan/action sound
   effects, optional spoken narration (local models like Qwen3-TTS, Chatterbox,
   Kokoro, Piper, or OpenAI/Gemini TTS — off by default), **Undo / Redo**, a
-  **Chat with Xeno** box for corrections, and session resume after restarts.
+  **Chat with Intruder** box for corrections, and session resume after restarts.
 
-Setup and gameplay guide: [**docs/USAGE.md — AI Xeno Player**](docs/USAGE.md#ai-xeno-player-nemesis-only-optional).
+Setup and gameplay guide: [**docs/USAGE.md — AI Intruder Player**](docs/USAGE.md#ai-intruder-player-nemesis-only-optional).
 
 ---
 
@@ -264,7 +264,7 @@ Setup and gameplay guide: [**docs/USAGE.md — AI Xeno Player**](docs/USAGE.md#a
 | **Output device** | Raspberry Pi 4/5 (or a Linux mini PC) connected to the projector |
 | **Server PC** | 64-bit Linux (Debian/Ubuntu) or Windows 10/11 PC (Intel or AMD) on the same home network. A dedicated GPU is recommended for camera effects. |
 | **Controller** | Phone, tablet, or computer with a modern browser |
-| **Board camera (optional)** | 4K (3840 × 2160) or higher USB camera on the Pi, positioned to see the entire board (for Nemesis auto-calibration, camera effects, and AI Xeno Player) |
+| **Board camera (optional)** | 4K (3840 × 2160) or higher USB camera on the Pi, positioned to see the entire board (for Nemesis auto-calibration, camera effects, and AI Intruder Player) |
 
 **My reference setup:** BenQ TH671ST projector, ONKRON ceiling mount,
 Raspberry Pi 5 (8 GB), and an SVPRO IMX678 4K USB camera
@@ -317,7 +317,7 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 | Guide | Contents |
 |---|---|
 | [**INSTALL.md**](docs/INSTALL.md) | One-click launcher, manual setup, troubleshooting |
-| [**USAGE.md**](docs/USAGE.md) | Projection alignment, dashboard & settings, animation editor, camera triggers, AI Xeno Player, export/import |
+| [**USAGE.md**](docs/USAGE.md) | Projection alignment, dashboard & settings, animation editor, camera triggers, AI Intruder Player, export/import |
 | [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts (`loop_video.sh`, `projection_mapper.py`), manual Pi/camera setup, vision overrides, and diagnostics |
 | [**BOARD-VISION.md**](docs/BOARD-VISION.md) | Training the camera recognition model and submitting labeled photos |
 

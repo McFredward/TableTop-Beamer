@@ -135,6 +135,8 @@ if (!isFinalOutput) {
   const voiceInstallError = document.getElementById("xeno-voice-install-error");
   const voiceInstallCancelBtn = document.getElementById("xeno-voice-install-cancel");
   const voiceInstallConfirmBtn = document.getElementById("xeno-voice-install-confirm");
+  const xenoAudioToolsGroup = document.getElementById("xeno-audio-tools-group");
+  const xenoAudioToolsState = document.getElementById("xeno-audio-tools-state");
   const xenoSfxSwitch = document.getElementById("xeno-sfx-switch");
   const xenoSfxIndicator = document.getElementById("xeno-sfx-indicator");
   const xenoVoiceSwitch = document.getElementById("xeno-voice-switch");
@@ -301,7 +303,7 @@ if (!isFinalOutput) {
       btn.textContent = "Activate & Dashboard";
       const camOk = isCameraReady();
       btn.disabled = !camOk;
-      if (!camOk) btn.title = "Connect a board camera first to activate the AI Xeno Player.";
+      if (!camOk) btn.title = "Connect a board camera first to activate the AI Intruder Player.";
       btn.addEventListener("click", returnToDashboardAndActivate);
       aiPageTopbarStatus.append(btn);
     }
@@ -384,12 +386,12 @@ if (!isFinalOutput) {
       activateBtn.type = "button";
       activateBtn.className = "rd-btn rd-btn-primary";
       activateBtn.dataset.xenoSetupActivate = "1";
-      activateBtn.textContent = "Activate AI Xeno Player & Open Dashboard";
+      activateBtn.textContent = "Activate AI Intruder Player & Open Dashboard";
       activateBtn.addEventListener("click", returnToDashboardAndActivate);
       row.append(activateBtn);
       setupBanner.append(msg, row);
     } else {
-      msg.textContent = "Choose your preferred AI provider below — once connected and verified, you can enable the AI Xeno Player in one click.";
+      msg.textContent = "Choose your preferred AI provider below — once connected and verified, you can enable the AI Intruder Player in one click.";
       setupBanner.append(msg);
     }
   }
@@ -452,7 +454,8 @@ if (!isFinalOutput) {
 
   function syncAudioPanelSwitches() {
     const supported = Boolean(latestSnapshot?.supported);
-    const visible = supported && (latestSnapshot?.showInDashboard === true || latestSnapshot?.enabled === true);
+    const enabled = Boolean(latestSnapshot?.enabled);
+    const visible = supported && (latestSnapshot?.showInDashboard === true || enabled);
     const audioCfg = latestSnapshot?.config?.audio ?? {};
     const sfxOn = audioCfg.soundEffects !== undefined
       ? audioCfg.soundEffects !== false
@@ -461,6 +464,13 @@ if (!isFinalOutput) {
     const voiceOn = modelReady && audioCfg.voiceEnabled === true;
     const voiceProfile = audioCfg.voiceProfile || DEFAULT_XENO_VOICE_PROFILE;
 
+    if (xenoAudioToolsGroup) {
+      xenoAudioToolsGroup.hidden = !visible;
+    }
+    if (xenoAudioToolsState) {
+      xenoAudioToolsState.textContent = enabled ? "Active" : "AI off";
+      xenoAudioToolsState.dataset.active = String(enabled);
+    }
     if (xenoSfxSwitch) {
       xenoSfxSwitch.hidden = !visible;
       xenoSfxSwitch.disabled = busyAction;
@@ -474,7 +484,7 @@ if (!isFinalOutput) {
       xenoVoiceSwitch.disabled = busyAction || !modelReady;
       xenoVoiceSwitch.classList.toggle("is-disabled-no-model", !modelReady);
       xenoVoiceSwitch.title = modelReady
-        ? "Toggle on-the-fly Xeno voice narration"
+        ? "Toggle on-the-fly AI Intruder Player voice narration"
         : "Select and install a Voice Model in Settings → AI first";
       xenoVoiceSwitch.setAttribute("aria-checked", String(voiceOn));
       xenoVoiceSwitch.classList.toggle("rd-btn-primary", voiceOn);
@@ -574,7 +584,7 @@ if (!isFinalOutput) {
     const camReady = isCameraReady(snap);
     toggleBtn.disabled = busyAction || (!enabled && !camReady);
     toggleBtn.title = !enabled && !camReady
-      ? "Connect a board camera first to enable the AI Xeno Player."
+      ? "Connect a board camera first to enable the AI Intruder Player."
       : "";
     toggleBtn.setAttribute("aria-checked", String(enabled));
     toggleBtn.classList.toggle("rd-btn-primary", enabled);
@@ -643,7 +653,7 @@ if (!isFinalOutput) {
           ? (padOccupied
               ? "Action cleared · lift red cube so pad is ready for next turn"
               : "Drop red cube on pad or trigger below")
-          : "Click Trigger Xeno Turn below",
+          : "Click Trigger Intruder Turn below",
         scanning: "Laser sweeping board…",
         thinking: "Hive Mind deciding…",
         card_scan: markerPadEnabled
@@ -690,7 +700,7 @@ if (!isFinalOutput) {
         title.textContent = m.activePlay.cardScan?.status === "chosen"
           ? (m.activePlay.cardScan.chosenCardName || "Chosen Card")
           : m.activePlay.action === "pass"
-            ? "Xeno Passes Round"
+            ? "Intruder Passes Round"
             : m.activePlay.isLarvaAttack
               ? "INFESTATION · Larva (No Attack Cards)"
               : `${(m.activePlay.mode || "action").toUpperCase()} · ${m.activePlay.card?.specialEffectName || ""}`;
@@ -708,7 +718,7 @@ if (!isFinalOutput) {
         copy.className = "xeno-directive-copy";
         const title = document.createElement("div");
         title.className = "xeno-directive-title";
-        title.textContent = "Xeno Player Passed";
+        title.textContent = "Intruder Player Passed";
         const body = document.createElement("div");
         body.className = "xeno-directive-text";
         const kept = m.lastPassSummary?.keptCount ?? m.handCount ?? 0;
@@ -741,7 +751,7 @@ if (!isFinalOutput) {
         dashPrimaryBtn.disabled = isBusyPhase;
       } else {
         dashPrimaryBtn.dataset.xenoAction = "trigger-turn";
-        dashPrimaryBtn.textContent = isBusyPhase ? "Hive Mind Thinking…" : "▶ Trigger Xeno Turn";
+        dashPrimaryBtn.textContent = isBusyPhase ? "Hive Mind Thinking…" : "▶ Trigger Intruder Turn";
         dashPrimaryBtn.classList.add("is-turn");
         dashPrimaryBtn.disabled = isBusyPhase;
       }
@@ -763,8 +773,8 @@ if (!isFinalOutput) {
         : (busyAction || !m?.canUndo);
       dashUndoBtn.textContent = isScanningOrThinking ? "↩ Cancel Scan" : "↩ Undo";
       dashUndoBtn.title = isScanningOrThinking
-        ? "Cancel the active Xeno scan / thinking"
-        : "Undo last Xeno step";
+        ? "Cancel the active Intruder scan / thinking"
+        : "Undo last Intruder step";
     }
     if (dashRedoBtn) {
       dashRedoBtn.disabled = busyAction || isScanningOrThinking || !m?.canRedo;
@@ -806,7 +816,7 @@ if (!isFinalOutput) {
         if (!msgs.length) {
           const empty = document.createElement("div");
           empty.className = "xeno-chat-empty";
-          empty.textContent = "Tell the Xeno if an alien was misread, a character died, or ask it to redo a turn.";
+          empty.textContent = "Tell the Intruder AI if a piece was misread, a character died, or ask it to redo a turn.";
           dashChatMessages.append(empty);
         } else {
           for (const msg of msgs) {
@@ -814,7 +824,7 @@ if (!isFinalOutput) {
             bubble.className = `xeno-chat-bubble ${msg.role === "player" ? "is-player" : "is-xeno"}${msg.kind === "question" ? " is-question" : ""}`;
             const role = document.createElement("div");
             role.className = "xeno-chat-role";
-            role.textContent = msg.role === "player" ? "Players" : (msg.kind === "question" ? "Xeno Question" : "Xeno Hive");
+            role.textContent = msg.role === "player" ? "Players" : (msg.kind === "question" ? "Intruder Question" : "Intruder Hive");
             const body = document.createElement("div");
             body.textContent = msg.text;
             bubble.append(role, body);
@@ -1878,8 +1888,8 @@ if (!isFinalOutput) {
       const camOk = isCameraReady();
       ctaBtn.disabled = !camOk;
       ctaBtn.textContent = camOk
-        ? "Activate AI Xeno Player & Open Dashboard"
-        : "Connect a Board Camera to Activate AI Xeno Player";
+        ? "Activate AI Intruder Player & Open Dashboard"
+        : "Connect a Board Camera to Activate AI Intruder Player";
       if (!camOk) ctaBtn.title = "Connect a board camera in Dashboard → Camera first.";
       ctaBtn.addEventListener("click", returnToDashboardAndActivate);
       card.append(ctaBtn);
@@ -2036,7 +2046,7 @@ if (!isFinalOutput) {
     visBar.className = "ai-page-panel xeno-visibility-bar";
     const visLabel = document.createElement("label");
     visLabel.className = `inline-checkbox xeno-visibility-toggle${lockedNoCam ? " is-disabled" : ""}`;
-    if (lockedNoCam) visLabel.title = "Connect a board camera first to enable the AI Xeno Player option.";
+    if (lockedNoCam) visLabel.title = "Connect a board camera first to enable the AI Intruder Player option.";
     const visCheck = document.createElement("input");
     visCheck.type = "checkbox";
     visCheck.dataset.xenoShowDashboardToggle = "1";
@@ -2061,10 +2071,10 @@ if (!isFinalOutput) {
     const visText = document.createElement("span");
     visText.className = "xeno-audio-check-text";
     const visStrong = document.createElement("strong");
-    visStrong.textContent = "Show AI Xeno Player option on Dashboard";
+    visStrong.textContent = "Show AI Intruder Player option on Dashboard";
     const visSmall = document.createElement("small");
     visSmall.textContent = lockedNoCam
-      ? "A connected board camera is required to show the AI Xeno Player option. Connect your camera in Dashboard → Camera first."
+      ? "A connected board camera is required to show the AI Intruder Player option. Connect your camera in Dashboard → Camera first."
       : "Shown by default on Nemesis & Nemesis: Lockdown boards (the AI itself still starts Off until you enable it). Turn this off to hide the panel from the Dashboard.";
     visText.append(visStrong, visSmall);
     visLabel.append(visCheck, visText);
@@ -2097,7 +2107,7 @@ if (!isFinalOutput) {
     const thoughtStrong = document.createElement("strong");
     thoughtStrong.textContent = "Allow viewing AI thoughts in Dashboard";
     const thoughtSmall = document.createElement("small");
-    thoughtSmall.textContent = "Disabled by default. Adds a toggle in the Dashboard AI Xeno Player panel to inspect and scroll through the AI's reasoning. Note: reading the AI's thoughts makes the game easier — it is recommended to keep this off for more unpredictability.";
+    thoughtSmall.textContent = "Disabled by default. Adds a toggle in the Dashboard AI Intruder Player panel to inspect and scroll through the AI's reasoning. Note: reading the AI's thoughts makes the game easier — it is recommended to keep this off for more unpredictability.";
     thoughtText.append(thoughtStrong, thoughtSmall);
     thoughtLabel.append(thoughtCheck, thoughtText);
     visBar.append(thoughtLabel);
@@ -2327,7 +2337,7 @@ if (!isFinalOutput) {
       const audioBox = document.createElement("div");
       audioBox.className = "xeno-audio-card";
       const audioHeading = document.createElement("h4");
-      audioHeading.textContent = "Xeno Audio & Voice Narration";
+      audioHeading.textContent = "Intruder AI Audio & Voice Narration";
       audioBox.append(audioHeading);
 
       const audioCfg = cfg.audio ?? {
@@ -2370,8 +2380,8 @@ if (!isFinalOutput) {
       };
 
       makeAudioCheck(
-        "Xeno sound effects",
-        "Bio-scanner hum while thinking, alien shrieks, footsteps, door breach & effect cues (also in Audio menu).",
+        "Intruder AI sound effects",
+        "Bio-scanner hum while thinking, Intruder shrieks, footsteps, door breach & effect cues (also in Audio menu).",
         audioCfg.soundEffects !== false,
         soundEffects => patchConfig({ audio: { soundEffects } }),
       );
@@ -2416,7 +2426,7 @@ if (!isFinalOutput) {
       const activeModelDef = XENO_VOICE_MODELS.find(m => m.id === selectedVoiceModel) || null;
       modelSel.title = activeModelDef
         ? `${activeModelDef.label}: ${activeModelDef.description}`
-        : "Choose a fast local GPU neural voice or cloud voice model to enable Xeno voice narration.";
+        : "Choose a fast local GPU neural voice or cloud voice model to enable Intruder AI voice narration.";
 
       const modelTooltip = document.createElement("div");
       modelTooltip.id = "xeno-voice-model-tooltip";
@@ -2427,7 +2437,7 @@ if (!isFinalOutput) {
         modelTooltip.replaceChildren();
         const heading = document.createElement("div");
         heading.className = "xeno-hover-tooltip-title";
-        heading.textContent = "Xeno Voice Models";
+        heading.textContent = "Intruder Voice Models";
         modelTooltip.append(heading);
         for (const m of XENO_VOICE_MODELS) {
           const st = modelsMap[m.id];
@@ -2498,10 +2508,10 @@ if (!isFinalOutput) {
       bindHoverTooltipPosition(modelWrap, modelTooltip);
 
       const voiceNarrationCheck = makeAudioCheck(
-        "Xeno voice narration",
+        "Intruder AI voice narration",
         selectedModelReady
-          ? "Explains each Xeno action, card effect, and next board step aloud on-the-fly using Audio → Voice language (off by default; also in Audio menu)."
-          : "Select and install a Voice Model above to enable Xeno voice narration.",
+          ? "Explains each Intruder action, card effect, and next board step aloud on-the-fly using Audio → Voice language (off by default; also in Audio menu)."
+          : "Select and install a Voice Model above to enable Intruder AI voice narration.",
         audioCfg.voiceEnabled === true,
         voiceEnabled => patchConfig({ audio: { voiceEnabled } }),
         {
@@ -2515,7 +2525,7 @@ if (!isFinalOutput) {
       const voiceSelLbl = document.createElement("label");
       voiceSelLbl.className = "xeno-voice-picker-label";
       const voiceSelTitle = document.createElement("span");
-      voiceSelTitle.textContent = "Xeno Voice Style";
+      voiceSelTitle.textContent = "Intruder Voice Style";
       const voiceSel = document.createElement("select");
       voiceSel.dataset.xenoVoiceProfileSelect = "1";
       for (const vp of XENO_VOICE_PROFILES) {
@@ -2623,7 +2633,7 @@ if (!isFinalOutput) {
       const testSfxBtn = document.createElement("button");
       testSfxBtn.type = "button";
       testSfxBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
-      testSfxBtn.textContent = "Test Alien SFX (Output)";
+      testSfxBtn.textContent = "Test Intruder SFX (Output)";
       testSfxBtn.addEventListener("click", async () => {
         testSfxBtn.disabled = true;
         try {
@@ -2642,7 +2652,7 @@ if (!isFinalOutput) {
     } else {
       const note = document.createElement("p");
       note.className = "settings-hint";
-      note.textContent = "Select a Nemesis (Board A/B) or Nemesis: Lockdown (Board A/B) board to customize Xeno Player game rules and camera highlights.";
+      note.textContent = "Select a Nemesis (Board A/B) or Nemesis: Lockdown (Board A/B) board to customize Intruder Player game rules and camera highlights.";
       rulesBox.append(note);
     }
 
@@ -3714,7 +3724,7 @@ if (!isFinalOutput) {
         const empty = document.createElement("div");
         empty.className = "xeno-thoughts-empty";
         empty.textContent = thoughtsScope === "match"
-          ? "No AI thoughts recorded for this match yet. Trigger a Xeno turn to see its reasoning here."
+          ? "No AI thoughts recorded for this match yet. Trigger an Intruder turn to see its reasoning here."
           : "No AI thought logs recorded yet.";
         dashThoughtsList.append(empty);
         return;

@@ -138,7 +138,7 @@ export function createXenoAiRouteHandler({
         const body = await parseJsonBody(req, { maxBytes: 4096 });
         const boardId = body?.boardId || getActiveBoardId();
         if (!isXenoAiSupportedBoard(boardId)) {
-          sendJson(res, 400, { error: "AI Xeno Player is only available on Nemesis & Nemesis: Lockdown boards (A & B)." });
+          sendJson(res, 400, { error: "AI Intruder Player is only available on Nemesis & Nemesis: Lockdown boards (A & B)." });
           return true;
         }
         const wantEnable = Boolean(body?.enabled);
@@ -146,7 +146,7 @@ export function createXenoAiRouteHandler({
           sendJson(res, 412, {
             ok: false,
             needsCamera: true,
-            error: "A connected board camera is required to enable the AI Xeno Player.",
+            error: "A connected board camera is required to enable the AI Intruder Player.",
           });
           return true;
         }
@@ -185,7 +185,7 @@ export function createXenoAiRouteHandler({
             sendJson(res, 412, {
               ok: false,
               needsCamera: true,
-              error: "Connect a board camera first to enable the AI Xeno Player option.",
+              error: "Connect a board camera first to enable the AI Intruder Player option.",
             });
             return true;
           }
@@ -204,7 +204,7 @@ export function createXenoAiRouteHandler({
         const body = await parseJsonBody(req, { maxBytes: 16 * 1024 });
         const boardId = body?.boardId || getActiveBoardId();
         if (!isXenoAiSupportedBoard(boardId)) {
-          sendJson(res, 400, { error: "AI Xeno Player config is only supported on Nemesis & Nemesis: Lockdown boards (A & B)." });
+          sendJson(res, 400, { error: "AI Intruder Player config is only supported on Nemesis & Nemesis: Lockdown boards (A & B)." });
           return true;
         }
         const current = engine.getPublicSnapshot(boardId)?.config ?? normalizeXenoAiConfig({}, boardId);
@@ -659,7 +659,7 @@ export function createXenoAiRouteHandler({
         return true;
       }
 
-      sendJson(res, 404, { error: "Unknown Xeno AI endpoint." });
+      sendJson(res, 404, { error: "Unknown AI Intruder Player endpoint." });
       return true;
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });

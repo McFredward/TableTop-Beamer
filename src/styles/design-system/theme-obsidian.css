@@ -180,7 +180,7 @@ body:not([data-settings-section="projection"]):not(.align-mode-active)
   margin: 0;
   padding: 8px;
 }
-.dir-obsidian #settings-audio-tools-host button[hidden] { display: none; }
+.dir-obsidian #settings-audio-tools-host [hidden] { display: none !important; }
 .dir-obsidian #control-panel[data-active-view="settings"] > .settings-only.panel {
   display: grid;
   gap: 10px;

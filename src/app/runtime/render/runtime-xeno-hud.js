@@ -114,7 +114,7 @@ function phasePalette(phase) {
     case "card_scan":
       return { accent: "#ff7a29", glow: "rgba(255, 122, 41, 0.42)", label: "CARD SCANNER" };
     case "active_play":
-      return { accent: "#ff2644", glow: "rgba(255, 38, 68, 0.50)", label: "XENO ACTION" };
+      return { accent: "#ff2644", glow: "rgba(255, 38, 68, 0.50)", label: "INTRUDER ACTION" };
     case "passed":
       return { accent: "#6495a8", glow: "rgba(100, 149, 168, 0.25)", label: "PASSED" };
     case "error":
@@ -1251,7 +1251,7 @@ function createXenoHudController() {
                 ? "NEXT ROUND"
                 : isActivePlay
                   ? "NEXT TURN"
-                  : "XENO TURN";
+                  : "INTRUDER TURN";
 
     drawCubePadBox(c, padX, padY, padW, padH, {
       topLabel,
@@ -1307,7 +1307,7 @@ function createXenoHudController() {
       c.font = `bold ${Math.max(14, Math.min(28, Math.round(sw * 0.08)))}px monospace`;
       c.textAlign = "center";
       c.textBaseline = "middle";
-      c.fillText("XENO PLAYER PASSES", sx + sw / 2, sy + sh * 0.22, sw - 16);
+      c.fillText("INTRUDER PLAYER PASSES", sx + sw / 2, sy + sh * 0.22, sw - 16);
 
       const kept = passInfo.keptCount ?? match.handCount ?? 0;
       const disc = passInfo.discardedCards ?? [];
@@ -1654,7 +1654,7 @@ function createXenoHudController() {
     const thinkingCaptions = [
       "SCANNING BOARD & CREW BOARDS...",
       "ANALYZING CREW & THREATS...",
-      "PLANNING XENO ACTION...",
+      "PLANNING INTRUDER ACTION...",
     ];
     const thinkingCaption = thinkingCaptions[Math.floor((now * 0.001) / 3.2) % thinkingCaptions.length];
     const caption = isError
@@ -1665,7 +1665,7 @@ function createXenoHudController() {
           ? (markerPadEnabled ? "PASSED · DROP CUBE TO START NEXT ROUND" : "PASSED · TRIGGER NEXT ROUND IN DASHBOARD")
           : lastUsed
             ? `${lastUsed.specialEffectName} · MOVE #${lastUsed.moveDirection} · ATK ${lastUsed.attackDrawCount}`
-            : (markerPadEnabled ? "DROP RED CUBE ON PAD FOR XENO TURN" : "READY · TRIGGER XENO TURN IN DASHBOARD");
+            : (markerPadEnabled ? "DROP RED CUBE ON PAD FOR INTRUDER TURN" : "READY · TRIGGER INTRUDER TURN IN DASHBOARD");
 
     c.fillStyle = isError ? "#ff7755" : "#f1f5f9";
     c.font = `600 ${Math.max(7, Math.min(13, Math.round(sw * 0.038)))}px system-ui, -apple-system, sans-serif`;
@@ -1952,7 +1952,7 @@ function createXenoHudController() {
       c.textAlign = "left";
       c.textBaseline = "middle";
       const titleMaxW = Math.max(24, bx - 12);
-      c.fillText(`XENO HIVE · R${match.round}`, Math.max(6, pw * 0.028), 3 + headerH / 2, titleMaxW);
+      c.fillText(`INTRUDER HIVE · R${match.round}`, Math.max(6, pw * 0.028), 3 + headerH / 2, titleMaxW);
 
       c.font = `bold ${fBadge}px monospace`;
       c.fillStyle = palette.glow;

@@ -28,7 +28,7 @@ overview see the [README](../README.md).
 - [Nemesis & Nemesis: Lockdown extras (optional)](#nemesis--nemesis-lockdown-extras-optional)
   - [Camera automation & detection areas](#camera-automation--detection-areas)
   - [Linking camera effects to another animation](#linking-camera-effects-to-another-animation)
-  - [AI Xeno Player (Nemesis only, optional)](#ai-xeno-player-nemesis-only-optional)
+  - [AI Intruder Player (Nemesis only, optional)](#ai-intruder-player-nemesis-only-optional)
 - [Where files live on disk](#where-files-live-on-disk)
 - [Troubleshooting](#troubleshooting)
 
@@ -51,8 +51,9 @@ Quick tools at the top of the **Dashboard**:
 - **Projection** — opens **Manual align**, **Auto calibrate**, and **Pi output**
   (pair your Pi, **Start fullscreen**, **Refresh browser**, **Restart Pi**).
 - **Audio** — voice announcement language, **Ambience** toggle on supported
-  boards (such as camera-driven alien shrieks on Nemesis), and quick toggles for
-  Xeno sound effects and voice narration when the AI Xeno Player is enabled.
+  boards (including camera-driven distant Intruder sounds on Nemesis — turning
+  Ambience off stops both), and a separate **AI Intruder Player** section for
+  AI turn sound effects and voice narration.
 
 TT-Beamer works the same on Linux and Windows: both launchers (`./start.sh` and
 `start.bat`) render the projector video silently in the background (no extra
@@ -191,7 +192,7 @@ Settings is divided into eight subtabs:
 | **Animations** | Full-page animation editor (Room / Inside / Outside) |
 | **Projection** | **Projection stream** settings — hardware/software encoder, max bitrate cap (3 / 10 / 30 Mbit/s), video codec (Board-specific / Force H.264 / Force VP9), content optimization, VP9 peak bitrate cap, smoothing buffer, resolution, and FPS |
 | **System** | Global animation speed, **Adaptive video quality (auto 480p on frame drops)**, **Audio Settings** (event sounds, master volume, **Ambience**), **Diagnostics** overlay toggle, and **Dashboard preview** FPS/resolution limit |
-| **AI** | Full-page **AI & Xeno Player** workspace (Nemesis & Nemesis: Lockdown only) |
+| **AI** | Full-page **AI Intruder Player** workspace (Nemesis & Nemesis: Lockdown only) |
 
 ---
 
@@ -403,20 +404,20 @@ For example, on Nemesis A and B, detected escape pods start red and switch to
 green once **Emergency Protocol · First Casualty** is triggered from the Inside
 animation controls. Clicking **Clear All** resets linked states for a new game.
 
-### AI Xeno Player (Nemesis only, optional)
+### AI Intruder Player (Nemesis only, optional)
 
 TT-Beamer includes an optional AI opponent for **Nemesis** and **Nemesis:
-Lockdown** (Boards A & B, standard Intruders) based on the official *Xeno
+Lockdown** (Boards A & B, standard Intruders) based on the official *Intruder
 Player* variant (Rulebook p. 27).
 
-> The AI Xeno Player starts **off by default** (and can be hidden completely
+> The AI Intruder Player starts **off by default** (and can be hidden completely
 > under **Settings → AI**) and requires a connected board camera. Showing the
 > AI's internal thoughts on the dashboard is also **off by default** so its
 > moves stay unpredictable (can be enabled in **Settings → AI**).
 
 #### 1. Setup wizard (`Settings → AI`)
 
-1. Open **Settings → AI** to access the **AI & Xeno Player** workspace.
+1. Open **Settings → AI** to access the **AI Intruder Player** workspace.
 2. Follow the 3-step setup wizard:
    - **Use an existing AI subscription** (**Google Antigravity**, **Claude Code**,
      or **OpenAI Codex**): TT-Beamer installs the required tool automatically
@@ -427,13 +428,13 @@ Player* variant (Rulebook p. 27).
      official CLI tool (`claude`, `codex`, or `gemini`) so the AI keeps full
      memory of the match across turns.
 
-Turning **AI Xeno Player** on from the dashboard before setup completes opens a
-shortcut straight to **Settings → AI**.
+Turning **AI Intruder Player** on from the dashboard before setup completes
+opens a shortcut straight to **Settings → AI**.
 
-#### 2. Position the projected Xeno Hive HUD
+#### 2. Position the projected Intruder Hive HUD
 
-When active, the **Xeno Hive HUD** projects next to your board (by default to
-the left) and moves with your alignment profile:
+When active, the **Intruder Hive HUD** projects next to your board (by default
+to the left) and moves with your alignment profile:
 
 - **Drag** the HUD on the dashboard to reposition it; drag any edge or corner
   handle to resize it.
@@ -444,14 +445,15 @@ the left) and moves with your alignment profile:
 
 #### 3. Playing a match
 
-- **Start or resume:** Turning **AI Xeno Player** on checks for saved sessions
-  on the current board so you can resume a paused match or start fresh.
+- **Start or resume:** Turning **AI Intruder Player** on checks for saved
+  sessions on the current board so you can resume a paused match or start fresh.
 - **Physical Trigger Pad *(optional, on by default)*:** Enable or disable
   **Marker Trigger Pad on HUD** in **Settings → AI**. Whenever lighting or HUD
   placement changes, click **Zero Pad** on the dashboard (or **Re-calibrate
   Empty Trigger Pad** in settings) so the camera learns the empty table surface:
-  1. **Drop a red cube** onto the Trigger Pad to start the Xeno turn. A board
-     scan runs while the AI inspects the live camera photo and detected pieces.
+  1. **Drop a red cube** onto the Trigger Pad to start the Intruder turn. A
+     board scan runs while the AI inspects the live camera photo and detected
+     pieces.
   2. Other animations dim while the chosen card appears on the HUD and target
      rooms or corridors light up directly on the board (including Mars Surface
      Crossroads on Lockdown B).
@@ -460,25 +462,26 @@ the left) and moves with your alignment profile:
      the physical cards face-up in the projected HUD slots and lift the cube (or
      click **Scan Cards**) so the camera reads and projects the matching card.
   - Prefer no cube? Disable the Trigger Pad and use the dashboard buttons
-    (**Trigger Xeno Turn**, **Mark Executed**, **Pass**) instead.
+    (**Trigger Intruder Turn**, **Mark Executed**, **Pass**) instead.
 - **Playstyles:** Pick **Ruthless** (aggressive elimination), **Tactical**
   (disciplined pressure), or **Cinematic Horror** (suspenseful pacing) in
   **Settings → AI**.
-- **Undo / Redo & Chat with Xeno:** Step backward or forward with **Undo** /
-  **Redo**, or expand **Chat with Xeno** to correct a misread piece or replay a
-  turn. After a game, **GM Debug & AI Thought Log** (accessible on the server PC
-  only) lets you review the AI's reasoning.
+- **Undo / Redo & Chat with Intruder:** Step backward or forward with **Undo** /
+  **Redo**, or expand **Chat with Intruder** to correct a misread piece or
+  replay a turn. After a game, **GM Debug & AI Thought Log** (accessible on the
+  server PC only) lets you review the AI's reasoning.
 
-#### 4. Xeno Audio & optional Voice Narration
+#### 4. Intruder AI Audio & optional Voice Narration
 
-Configure audio under **Settings → AI → Xeno Audio & Voice Narration** (synced
-with the dashboard **Audio** menu):
+Configure audio under **Settings → AI → Intruder AI Audio & Voice Narration**
+(synced with the **AI Intruder Player** section in the dashboard **Audio**
+menu):
 
-- **Xeno Sound Effects:** Scanner hum, alien shrieks, footsteps, door breaches,
-  and action cues.
-- **Voice Narration *(off by default)*:** Reads each Xeno action aloud in the
-  language set under **Audio → Voice language**. Picking an uninstalled model in
-  **Voice Model** offers to install it automatically:
+- **Intruder AI Sound Effects:** Scanner hum, Intruder shrieks, footsteps, door
+  breaches, and action cues during AI turns (independent of **Ambience**).
+- **Voice Narration *(off by default)*:** Reads each Intruder action aloud in
+  the language set under **Audio → Voice language**. Picking an uninstalled
+  model in **Voice Model** offers to install it automatically:
   - **Local GPU:** `Qwen3-TTS 0.6B Fast`, `Chatterbox Multilingual`,
     `Qwen3-TTS 1.7B VoiceDesign`
   - **Local GPU / CPU:** `Kokoro-82M` (fast English), `Piper` (lightweight
@@ -500,7 +503,7 @@ config/
 ├── global-defaults.json            # global settings (audio, speed, stream, preview)
 ├── projection-profiles.json        # saved alignment grids per board (local only)
 ├── ai-credentials.local.json       # saved AI keys (local only, private permissions)
-├── xeno-ai-sessions/               # saved AI Xeno matches & logs (local only)
+├── xeno-ai-sessions/               # saved AI Intruder matches & logs (local only)
 └── xeno-voice-runtime/             # optional local voice models (local only)
 
 resources/

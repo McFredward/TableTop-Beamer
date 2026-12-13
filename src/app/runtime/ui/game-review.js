@@ -17,7 +17,7 @@ const classLabels = {
   "power-off": "Power off", "power-on": "Power on", round: "Round counter",
   "movable-object": "Movable objects", "sentry-gun": "Sentry guns", "sentry-status": "Sentry status",
   "self-destruct": "Self-destruct counter", "track-marker": "Track markers",
-  "xeno-corpse": "Xeno corpse tokens", "xeno-egg": "Xeno eggs",
+  "xeno-corpse": "Intruder corpse tokens", "xeno-egg": "Intruder eggs",
 };
 
 function textNode(tag, text, className) {

@@ -353,11 +353,11 @@ export function buildXenoSpokenNarration(event, { language = "de", markerPadEnab
       }
       return text
         .replace(/Place them face up in the dark scanner area, then remove the red cube to scan\./g, "Place them face up in the dark scanner area, then click Scan Cards in the Dashboard.")
-        .replace(/Place them face up in the dark scanner zone, then remove the red cube so the Xeno Player can choose one\./g, "Place them face up in the dark scanner zone, then click Scan Cards in the Dashboard.")
+        .replace(/Place them face up in the dark scanner zone, then remove the red cube so the Intruder Player can choose one\./g, "Place them face up in the dark scanner zone, then click Scan Cards in the Dashboard.")
         .replace(/Lift the red cube, place them face up in the dark scanner area, then drop the red cube back on the pad to scan\./g, "Place them face up in the dark scanner area, then click Scan Cards in the Dashboard.")
-        .replace(/Lift the red cube, place them face up in the dark scanner zone, then drop the red cube back on the pad so the Xeno Player can choose one\./g, "Place them face up in the dark scanner zone, then click Scan Cards in the Dashboard.")
+        .replace(/Lift the red cube, place them face up in the dark scanner zone, then drop the red cube back on the pad so the Intruder Player can choose one\./g, "Place them face up in the dark scanner zone, then click Scan Cards in the Dashboard.")
         .replace(/and slide the red cube left to scan\./g, "then click Scan Cards in the Dashboard.")
-        .replace(/and slide the red cube left so the Xeno Player can choose one\./g, "then click Scan Cards in the Dashboard.")
+        .replace(/and slide the red cube left so the Intruder Player can choose one\./g, "then click Scan Cards in the Dashboard.")
         .replace(/, then remove the red cube\./g, ", then confirm in the Dashboard.")
         .replace(/, and remove the red cube\./g, ", then confirm in the Dashboard.")
         .replace(/, then clear the red cube\./g, ", then confirm in the Dashboard.")
@@ -372,10 +372,10 @@ export function buildXenoSpokenNarration(event, { language = "de", markerPadEnab
           .replace(/Entferne den roten Würfel, sobald du bereit bist\./g, "Lege den roten Würfel wieder auf das Feld, sobald der Xeno-Spieler erneut am Zug ist.");
       }
       return text
-        .replace(/, then remove the red cube\./g, ". Drop the red cube back on the pad when it is the Xeno Player's turn again.")
-        .replace(/, and remove the red cube\./g, ". Drop the red cube back on the pad when it is the Xeno Player's turn again.")
-        .replace(/, then clear the red cube\./g, ". Drop the red cube back on the pad when it is the Xeno Player's turn again.")
-        .replace(/Remove the red cube when ready\./g, "Drop the red cube back on the pad when it is the Xeno Player's turn again.");
+        .replace(/, then remove the red cube\./g, ". Drop the red cube back on the pad when it is the Intruder Player's turn again.")
+        .replace(/, and remove the red cube\./g, ". Drop the red cube back on the pad when it is the Intruder Player's turn again.")
+        .replace(/, then clear the red cube\./g, ". Drop the red cube back on the pad when it is the Intruder Player's turn again.")
+        .replace(/Remove the red cube when ready\./g, "Drop the red cube back on the pad when it is the Intruder Player's turn again.");
     }
     return text;
   };
@@ -414,7 +414,7 @@ function buildXenoSpokenNarrationCore(event, lang) {
       : kept === 0
         ? "and discards the rest of its hand"
         : "and withdraws into the shadows";
-    return cleanSpokenText(`The Xeno Player passes for the rest of this round ${keptPhrase}. Drop the red cube back on the pad when the next round begins.`);
+    return cleanSpokenText(`The Intruder Player passes for the rest of this round ${keptPhrase}. Drop the red cube back on the pad when the next round begins.`);
   }
 
   if (kind === "move") {
@@ -488,7 +488,7 @@ function buildXenoSpokenNarrationCore(event, lang) {
     const count = Math.max(1, Number(event?.requiredCount) || 2);
     return lang === "de"
       ? cleanSpokenText(`Ereignisphase. Ziehe ${count} Ereigniskarten. Lege sie offen in das dunkle Scanfeld und entferne danach den roten Würfel, damit der Xeno-Spieler eine Karte auswählt.`)
-      : cleanSpokenText(`Event phase. Draw ${count} Event cards. Place them face up in the dark scanner zone, then remove the red cube so the Xeno Player can choose one.`);
+      : cleanSpokenText(`Event phase. Draw ${count} Event cards. Place them face up in the dark scanner zone, then remove the red cube so the Intruder Player can choose one.`);
   }
 
   if (kind === "event_chosen") {
@@ -533,7 +533,7 @@ function buildXenoSpokenNarrationCore(event, lang) {
     if (effId === "planning") {
       return lang === "de"
         ? "Spezialeffekt Planung. Der Xeno-Spieler verstärkt seine Hand und bereitet den nächsten Angriff vor. Entferne den roten Würfel, sobald du bereit bist."
-        : "Special effect: Planning. The Xeno Player reinforces its hand for the next strike. Remove the red cube when ready.";
+        : "Special effect: Planning. The Intruder Player reinforces its hand for the next strike. Remove the red cube when ready.";
     }
     if (effLabel) {
       return lang === "de"

@@ -728,7 +728,7 @@ export function createXenoAiEngine({
   async function setEnabled(boardId, enabled, { sessionId = null, startNew = false } = {}) {
     const target = boardId || getActiveBoardId?.();
     if (!isXenoAiSupportedBoard(target)) {
-      throw new Error(`AI Xeno Player is only supported on Nemesis & Nemesis: Lockdown boards (A & B).`);
+      throw new Error(`AI Intruder Player is only supported on Nemesis & Nemesis: Lockdown boards (A & B).`);
     }
     const wantEnable = Boolean(enabled);
     if (!wantEnable) {
@@ -814,7 +814,7 @@ export function createXenoAiEngine({
 
   async function startNewMatch(boardId = getActiveBoardId?.()) {
     const cfg = boardConfigFor(boardId);
-    if (!cfg) throw new Error(`Board "${boardId}" does not support AI Xeno Player.`);
+    if (!cfg) throw new Error(`Board "${boardId}" does not support AI Intruder Player.`);
     if (activeRun) {
       activeRun.cancelled = true;
       try { activeRun.abort.abort(); } catch {}
@@ -847,7 +847,7 @@ export function createXenoAiEngine({
   } = {}) {
     const cfg = boardConfigFor(boardId);
     if (!cfg?.enabled) {
-      throw new Error("AI Xeno Player is disabled on the current board.");
+      throw new Error("AI Intruder Player is disabled on the current board.");
     }
     if (busy) {
       return { skipped: true, reason: "already-thinking", snapshot: getPublicSnapshot(boardId) };
@@ -1513,7 +1513,7 @@ export function createXenoAiEngine({
   } = {}) {
     const cfg = boardConfigFor(boardId);
     if (!cfg?.enabled || !match || match.boardId !== boardId) {
-      throw new Error("AI Xeno Player is not active on this board.");
+      throw new Error("AI Intruder Player is not active on this board.");
     }
     if (busy) {
       return { skipped: true, reason: "busy", snapshot: getPublicSnapshot(boardId) };
@@ -1553,7 +1553,7 @@ export function createXenoAiEngine({
   } = {}) {
     const cfg = boardConfigFor(boardId);
     if (!cfg?.enabled) {
-      throw new Error("AI Xeno Player is disabled on the current board.");
+      throw new Error("AI Intruder Player is disabled on the current board.");
     }
     const text = String(message || "").trim();
     if (!text) {
@@ -1801,7 +1801,7 @@ export function createXenoAiEngine({
 
   async function nextRound({ boardId = getActiveBoardId?.(), timeTrackValue = null } = {}) {
     const cfg = boardConfigFor(boardId);
-    if (!cfg) throw new Error(`Board "${boardId}" does not support AI Xeno Player.`);
+    if (!cfg) throw new Error(`Board "${boardId}" does not support AI Intruder Player.`);
     ensureMatchFor(boardId);
     pushUndoState(match);
     match = advanceXenoRound(match, { random, now: now(), timeTrackValue });

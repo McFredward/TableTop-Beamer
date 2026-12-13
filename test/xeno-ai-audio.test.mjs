@@ -129,7 +129,7 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
     chosenCardName: "Elevator Shutdown",
     chosenCardText: "Place a Malfunction marker in each Elevator Room.",
   }, { language: "en", markerPadEnabled: true, padOccupied: false });
-  assert.match(postScanEmptyEn, /Drop the red cube back on the pad when it is the Xeno Player's turn again/);
+  assert.match(postScanEmptyEn, /Drop the red cube back on the pad when it is the Intruder Player's turn again/);
   assert.doesNotMatch(postScanEmptyEn, /remove the red cube/i);
 
   const atkChosenEn = buildXenoSpokenNarration({
@@ -151,7 +151,7 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
   assert.match(effectDe, /Spezialeffekt Metamorphose in Raum 8\. Der Kriecher entwickelt sich weiter/);
 
   const passEn = buildXenoSpokenNarration({ kind: "pass", keptCount: 1 }, { language: "en" });
-  assert.match(passEn, /Xeno Player passes.*keeps one card in hand/);
+  assert.match(passEn, /Intruder Player passes.*keeps one card in hand/);
 
   // Button-only mode (markerPadEnabled: false) omits red cube wording cleanly
   const moveBtnDe = buildXenoSpokenNarration({

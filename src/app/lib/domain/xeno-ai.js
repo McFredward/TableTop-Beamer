@@ -616,7 +616,7 @@ export function createInitialXenoMatch({
   matchId = `xeno-${now.toString(36)}`,
 } = {}) {
   if (!isXenoAiSupportedBoard(boardId)) {
-    throw new Error(`Board "${boardId}" does not support the Nemesis AI Xeno Player module.`);
+    throw new Error(`Board "${boardId}" does not support the Nemesis AI Intruder Player module.`);
   }
   const normalized = normalizeXenoAiConfig(config, boardId);
   const allIds = INTRUDER_ACTION_CARDS.map(c => c.id);
@@ -699,7 +699,7 @@ export function buildBoardHighlightsForDecision(boardId, card, decision) {
     const corridorNum = decision.move?.corridorNumber ?? (card.moveDirection === "ANY" ? null : card.moveDirection);
     const exit = from && to ? findCorridorBetween(boardId, from, to, corridorNum) : null;
     if (from) {
-      highlights.rooms.push({ room: from, role: "source", label: decision.move?.intruderType || "Xeno" });
+      highlights.rooms.push({ room: from, role: "source", label: decision.move?.intruderType || "Intruder" });
     }
     if (exit) {
       highlights.corridors.push({
@@ -729,7 +729,7 @@ export function buildBoardHighlightsForDecision(boardId, card, decision) {
       highlights.rooms.push({
         room,
         role: "attack",
-        label: `${decision.attack?.intruderType || "Xeno"} -> ${decision.attack?.targetCharacter || "Crew"}`,
+        label: `${decision.attack?.intruderType || "Intruder"} -> ${decision.attack?.targetCharacter || "Crew"}`,
         attackDrawCount: card.attackDrawCount,
       });
     }
@@ -770,7 +770,7 @@ export function buildBoardHighlightsForDecision(boardId, card, decision) {
         highlights.rooms.push({
           room,
           role: "heal",
-          label: `HEAL 2 · ${decision.effect?.intruderType || "Xeno"}`,
+          label: `HEAL 2 · ${decision.effect?.intruderType || "Intruder"}`,
         });
       }
     } else if (eff === "metamorphosis") {
@@ -871,7 +871,7 @@ export function validateXenoDecision(state, decision) {
 export function applyXenoDecision(state, decision, { now = Date.now(), boardSummary = "" } = {}) {
   const check = validateXenoDecision(state, decision);
   if (!check.valid) {
-    throw new Error(`Invalid Xeno decision: ${check.errors.join(" ")}`);
+    throw new Error(`Invalid Intruder decision: ${check.errors.join(" ")}`);
   }
 
   const nextMemory = decision.tacticalMemory && typeof decision.tacticalMemory === "object"
@@ -909,7 +909,7 @@ export function applyXenoDecision(state, decision, { now = Date.now(), boardSumm
       action: "pass",
       keptCount: kept.length,
       discardedCardIds: discardedNow,
-      publicSummary: decision.publicDirective || "Xeno Player passes for this round.",
+      publicSummary: decision.publicDirective || "Intruder Player passes for this round.",
       boardSummary,
     };
     return {

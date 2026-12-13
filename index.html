@@ -274,26 +274,32 @@
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
           <span id="ship-ambience-status" class="sr-only" role="status"></span>
-          <button id="xeno-sfx-switch" class="dashboard-switch" type="button" role="switch"
-            aria-checked="true" hidden>
-            <span class="dashboard-switch-label">Xeno sound effects <span id="xeno-sfx-indicator" aria-hidden="true">On</span></span>
-            <span class="dashboard-switch-track" aria-hidden="true"></span>
-          </button>
-          <button id="xeno-voice-switch" class="dashboard-switch" type="button" role="switch"
-            aria-checked="false" hidden>
-            <span class="dashboard-switch-label">Xeno voice <span id="xeno-voice-indicator" aria-hidden="true">Off</span></span>
-            <span class="dashboard-switch-track" aria-hidden="true"></span>
-          </button>
-          <label id="xeno-voice-profile-row" class="speech-language-control xeno-voice-profile-control" hidden>
-            Xeno voice style
-            <select id="xeno-voice-profile-select" aria-label="Xeno voice style">
-              <option value="abyss">Abyss (Deep Male)</option>
-              <option value="whisper">Hive Whisper</option>
-              <option value="apex">Apex (Hunter)</option>
-              <option value="mother">Brood Mother (Female)</option>
-              <option value="clinical">Ship Log (Clear)</option>
-            </select>
-          </label>
+          <div id="xeno-audio-tools-group" class="dashboard-audio-subgroup" role="group" aria-labelledby="xeno-audio-tools-heading" hidden>
+            <div class="dashboard-audio-subgroup-head">
+              <span id="xeno-audio-tools-heading" class="dashboard-audio-subgroup-title">AI Intruder Player</span>
+              <span id="xeno-audio-tools-state" class="dashboard-audio-subgroup-state" data-active="false">AI off</span>
+            </div>
+            <button id="xeno-sfx-switch" class="dashboard-switch" type="button" role="switch"
+              aria-checked="true" title="AI Intruder Player turn sound effects (bio-scanner, shrieks, footsteps, door breach)" hidden>
+              <span class="dashboard-switch-label">Sound effects <span id="xeno-sfx-indicator" aria-hidden="true">On</span></span>
+              <span class="dashboard-switch-track" aria-hidden="true"></span>
+            </button>
+            <button id="xeno-voice-switch" class="dashboard-switch" type="button" role="switch"
+              aria-checked="false" hidden>
+              <span class="dashboard-switch-label">Voice <span id="xeno-voice-indicator" aria-hidden="true">Off</span></span>
+              <span class="dashboard-switch-track" aria-hidden="true"></span>
+            </button>
+            <label id="xeno-voice-profile-row" class="speech-language-control xeno-voice-profile-control" hidden>
+              Voice style
+              <select id="xeno-voice-profile-select" aria-label="AI Intruder Player voice style">
+                <option value="abyss">Abyss (Deep Male)</option>
+                <option value="whisper">Hive Whisper</option>
+                <option value="apex">Apex (Hunter)</option>
+                <option value="mother">Brood Mother (Female)</option>
+                <option value="clinical">Ship Log (Clear)</option>
+              </select>
+            </label>
+          </div>
         </div>
         <div id="align-mode-indicator" class="align-mode-indicator" style="display:none" role="status" aria-label="Align mode active">
           <span class="align-mode-indicator-dot" aria-hidden="true"></span>
@@ -303,7 +309,7 @@
 
         <div id="xeno-ai-dashboard-panel" class="xeno-ai-dashboard-panel" hidden>
           <button id="xeno-ai-switch" class="dashboard-switch" type="button" role="switch" aria-checked="false">
-            <span class="dashboard-switch-label">AI Xeno Player <span id="xeno-ai-indicator" aria-hidden="true">Off</span></span>
+            <span class="dashboard-switch-label">AI Intruder Player <span id="xeno-ai-indicator" aria-hidden="true">Off</span></span>
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
           <div id="xeno-ai-dashboard-body" class="xeno-ai-dashboard-body" hidden>
@@ -312,7 +318,7 @@
               <span id="xeno-ai-status-line" class="xeno-status-hint" aria-live="polite"></span>
             </div>
 
-            <div id="xeno-ai-stats" class="xeno-kpi-grid" aria-label="Xeno deck telemetry">
+            <div id="xeno-ai-stats" class="xeno-kpi-grid" aria-label="Intruder deck telemetry">
               <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Round</span><strong class="xeno-kpi-value" data-xeno-kpi="round">R1</strong></div>
               <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Hand</span><strong class="xeno-kpi-value" data-xeno-kpi="hand">0/4</strong></div>
               <div class="xeno-kpi-tile"><span class="xeno-kpi-label">Deck</span><strong class="xeno-kpi-value" data-xeno-kpi="deck">10</strong></div>
@@ -335,12 +341,12 @@
             </div>
 
             <div class="xeno-primary-action-row">
-              <button id="xeno-ai-primary-btn" type="button" class="rd-btn rd-btn-primary xeno-primary-cta" data-xeno-action="trigger-turn">Trigger Xeno Turn</button>
+              <button id="xeno-ai-primary-btn" type="button" class="rd-btn rd-btn-primary xeno-primary-cta" data-xeno-action="trigger-turn">Trigger Intruder Turn</button>
             </div>
 
             <div class="xeno-ai-undo-row" role="group" aria-label="Turn history">
-              <button id="xeno-ai-undo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="undo-step" disabled title="Undo last Xeno step">↩ Undo</button>
-              <button id="xeno-ai-redo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="redo-step" disabled title="Redo undone Xeno step">↪ Redo</button>
+              <button id="xeno-ai-undo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="undo-step" disabled title="Undo last Intruder step">↩ Undo</button>
+              <button id="xeno-ai-redo-btn" type="button" class="rd-btn rd-btn-ghost xeno-util-btn" data-xeno-action="redo-step" disabled title="Redo undone Intruder step">↪ Redo</button>
             </div>
 
             <div class="xeno-ai-utility-grid">
@@ -353,7 +359,7 @@
               <span id="xeno-ai-thoughts-toggle-label">Show AI Thoughts</span>
               <span id="xeno-ai-thoughts-count" class="xeno-thoughts-count" hidden>0</span>
             </button>
-            <section id="xeno-ai-thoughts-panel" class="xeno-thoughts-panel" aria-label="AI Xeno thoughts" hidden>
+            <section id="xeno-ai-thoughts-panel" class="xeno-thoughts-panel" aria-label="AI Intruder thoughts" hidden>
               <div class="xeno-thoughts-toolbar">
                 <div class="xeno-thoughts-scope" role="group" aria-label="Thought log scope">
                   <button id="xeno-ai-thoughts-scope-match" type="button" class="xeno-thoughts-chip is-active" data-thoughts-scope="match">This Match</button>
@@ -366,13 +372,13 @@
 
             <details id="xeno-ai-chat-details" class="xeno-chat-details">
               <summary class="xeno-chat-summary">
-                <span>Chat with Xeno</span>
+                <span>Chat with Intruder</span>
                 <span id="xeno-ai-chat-badge" class="xeno-chat-badge" hidden>Question</span>
               </summary>
               <div id="xeno-ai-chat-messages" class="xeno-chat-messages" aria-live="polite"></div>
               <form id="xeno-ai-chat-form" class="xeno-chat-form">
                 <textarea id="xeno-ai-chat-input" class="xeno-chat-textarea" rows="3"
-                  placeholder="Correct an alien, report a character death, or write a longer note with line breaks…"></textarea>
+                  placeholder="Correct an Intruder, report a character death, or write a longer note with line breaks…"></textarea>
                 <div class="xeno-chat-composer-bar">
                   <span class="xeno-chat-hint">Enter = new line · Ctrl+Enter to send</span>
                   <button id="xeno-ai-chat-send" type="submit" class="rd-btn rd-btn-primary xeno-chat-send">Send</button>
@@ -1314,7 +1320,7 @@
     </aside>
   </div>
 
-  <!-- Full-page AI & Xeno Player setup workspace (mirrors #animation-editor-page).
+  <!-- Full-page AI Intruder Player setup workspace (mirrors #animation-editor-page).
        Sits outside .app-shell and overlays everything when body[data-ai-settings-open="true"]
        (entry: Settings → AI subtab or Dashboard setup dialog; exit: Back button). -->
   <div id="ai-settings-page" class="ai-settings-page" hidden>
@@ -1329,7 +1335,7 @@
       </button>
       <div class="ai-page-topbar-title">
         <p class="rd-eyebrow">Setup</p>
-        <h1 class="rd-h1">AI &amp; Xeno Player</h1>
+        <h1 class="rd-h1">AI Intruder Player</h1>
       </div>
       <div id="ai-page-topbar-status" class="ai-page-topbar-status"></div>
     </header>
@@ -1346,10 +1352,10 @@
 
   <dialog id="xeno-ai-setup-dialog" class="camera-preview xeno-ai-setup-dialog" aria-labelledby="xeno-ai-setup-dialog-title">
     <header class="camera-preview-header">
-      <h2 id="xeno-ai-setup-dialog-title">AI Xeno Player Not Set Up Yet</h2>
+      <h2 id="xeno-ai-setup-dialog-title">AI Intruder Player Not Set Up Yet</h2>
     </header>
     <p class="xeno-ai-setup-dialog-text">
-      The <strong>AI Xeno Player</strong> controls the Intruders in Nemesis &amp; Lockdown using an AI model that reads your board camera and plans tactical moves.
+      The <strong>AI Intruder Player</strong> controls the Intruders in Nemesis &amp; Lockdown using an AI model that reads your board camera and plans tactical moves.
     </p>
     <p class="xeno-ai-setup-dialog-sub">
       To turn it on, TT-Beamer needs one-time access via your existing AI subscription (Google Antigravity, Claude Code, or OpenAI Codex) or your own API key. The setup wizard handles everything step by step.
@@ -1362,10 +1368,10 @@
 
   <dialog id="xeno-ai-session-dialog" class="camera-preview xeno-setup-dialog xeno-session-dialog" aria-labelledby="xeno-ai-session-dialog-title">
     <header class="camera-preview-header">
-      <h2 id="xeno-ai-session-dialog-title">Resume Saved Xeno Session?</h2>
+      <h2 id="xeno-ai-session-dialog-title">Resume Saved Intruder Session?</h2>
     </header>
     <p class="xeno-ai-setup-dialog-text">
-      Saved AI Xeno Player sessions were found for this board. Pick a session to continue where you left off, or start a fresh match.
+      Saved AI Intruder Player sessions were found for this board. Pick a session to continue where you left off, or start a fresh match.
     </p>
     <div id="xeno-ai-session-list" class="xeno-session-list"></div>
     <div class="app-update-actions">
