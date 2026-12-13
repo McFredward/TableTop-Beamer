@@ -152,13 +152,30 @@
   // the draw loop. Keeps the Map bounded to currently-running instances and
   // guarantees a finished/removed instance can never re-fade from a stale
   // anchor. Accepts the runningAnimations array (or any iterable of objects
-  // with an `id`).
+  // with an `id`). Also preserves synthetic per-room member IDs built by
+  // buildClusterMemberRuntimeViews (`${cluster.id}:${roomId}` and
+  // `cluster.memberAnimationIds`) for cluster animations without separate
+  // room entries in `runningAnimations` (such as default cluster animations).
   function pruneFadeInAnchors(runningAnimations) {
     if (fadeInAnchorPerfMsById.size === 0) return;
     const liveIds = new Set();
     if (Array.isArray(runningAnimations)) {
       for (const anim of runningAnimations) {
-        if (anim && typeof anim.id === "string") liveIds.add(anim.id);
+        if (!anim || typeof anim.id !== "string") continue;
+        liveIds.add(anim.id);
+        if (anim.scope === "cluster") {
+          if (Array.isArray(anim.memberAnimationIds)) {
+            for (const memberId of anim.memberAnimationIds) {
+              if (typeof memberId === "string" && memberId) liveIds.add(memberId);
+            }
+          }
+          if (Array.isArray(anim.memberRoomIds)) {
+            for (const roomId of anim.memberRoomIds) {
+              const normalized = String(roomId || "").trim();
+              if (normalized) liveIds.add(`${anim.id}:${normalized}`);
+            }
+          }
+        }
       }
     }
     for (const id of fadeInAnchorPerfMsById.keys()) {

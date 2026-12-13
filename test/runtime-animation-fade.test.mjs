@@ -15,6 +15,9 @@ function fadeClock() {
       wallTime = epoch + time;
       return window.TT_BEAMER_RUNTIME_ANIMATION_FADE.computeFadeMultiplier(animation, time);
     },
+    prune(running) {
+      return window.TT_BEAMER_RUNTIME_ANIMATION_FADE.pruneFadeInAnchors(running);
+    },
     epoch,
   };
 }
@@ -61,6 +64,34 @@ test("cluster delays use each room once and preserve an explicit stagger overrid
   assert.notDeepEqual(first.map(entry => entry.roomId), second.map(entry => entry.roomId));
   const manual = buildClusterDispatchPlan(rooms, { staggerStart: true, staggerOffsetMs: 120, startWindowMs: 3650 });
   assert.deepEqual(Array.from(manual, entry => entry.startDelayMs), [0, 120, 240, 360]);
+});
+
+test("pruneFadeInAnchors keeps synthetic cluster member anchors alive across frames", () => {
+  const { at, prune } = fadeClock();
+  const cluster = {
+    id: "default-nemesis-board-a-cluster-1",
+    scope: "cluster",
+    memberRoomIds: ["a-01", "room-22"],
+    fadeEnabled: true,
+    fadeDurationMs: 800,
+    hold: true,
+  };
+  const syntheticMember = {
+    ...cluster,
+    id: `${cluster.id}:a-01`,
+    scope: "room",
+    roomId: "a-01",
+  };
+
+  assert.equal(at(syntheticMember, 100), 0);
+  prune([cluster]);
+  assert.equal(at(syntheticMember, 500), 0.5);
+  prune([cluster]);
+  assert.equal(at(syntheticMember, 900), 1);
+
+  // Removing the cluster prunes its synthetic member anchors cleanly.
+  prune([]);
+  assert.equal(at(syntheticMember, 1200), 0);
 });
 
 test("live snapshots preserve future cluster member starts on the render clock", () => {

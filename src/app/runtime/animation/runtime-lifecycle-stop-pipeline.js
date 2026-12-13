@@ -141,6 +141,12 @@
       // smoothstep(tIn) === v at the next sample.
       if (inProgress && api && typeof api.seedFadeInAnchor === "function") {
         api.seedFadeInAnchor(anim.id, perfNow - tIn * durationMs);
+        if (anim.scope === "cluster" && Array.isArray(anim.memberRoomIds)) {
+          for (const roomId of anim.memberRoomIds) {
+            const normalized = String(roomId || "").trim();
+            if (normalized) api.seedFadeInAnchor(`${anim.id}:${normalized}`, perfNow - tIn * durationMs);
+          }
+        }
       }
       clearFadeOutTimer(id);
       void emitLiveMutation("edit-room", {
