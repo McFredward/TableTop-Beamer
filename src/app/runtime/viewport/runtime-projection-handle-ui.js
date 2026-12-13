@@ -1546,7 +1546,8 @@
 
   // A new line splits a cell at fraction t: it runs from edge a0→a1 to the
   // opposite edge b0→b1, meeting both at t. Returns every t whose line passes
-  // through p, with the position s of p along that line (0..1 inside the cell).
+  // through p, with the position s of p along that line (0..1 inside the cell)
+  // and the segment length len in normalized coordinates.
   function _cellLinesThroughPoint(p, a0, a1, b0, b1) {
     const ax = a1.x - a0.x, ay = a1.y - a0.y;
     const dx = b0.x - a0.x, dy = b0.y - a0.y;
@@ -1563,8 +1564,9 @@
     for (const t of [q / qa, qc / q]) {
       if (!Number.isFinite(t)) continue;
       const lx = dx + t * ex, ly = dy + t * ey;
-      const s = ((hx - t * ax) * lx + (hy - t * ay) * ly) / (lx * lx + ly * ly);
-      if (Number.isFinite(s)) hits.push({ t, s });
+      const len2 = lx * lx + ly * ly;
+      const s = ((hx - t * ax) * lx + (hy - t * ay) * ly) / len2;
+      if (Number.isFinite(s)) hits.push({ t, s, len: Math.sqrt(len2) });
     }
     return hits;
   }
@@ -1574,6 +1576,7 @@
   // pointer on keystoned and rotated grids too.
   function _findLineInsertion(normX, normY, vertical) {
     const p = { x: normX, y: normY };
+    const EPS = 1e-9;
     let best = null;
     for (let row = 0; row < grid.srcYs.length - 1; row++) {
       for (let col = 0; col < grid.srcXs.length - 1; col++) {
@@ -1584,10 +1587,10 @@
         const hits = vertical
           ? _cellLinesThroughPoint(p, tl, tr, bl, br)
           : _cellLinesThroughPoint(p, tl, bl, tr, br);
-        for (const { t, s } of hits) {
-          if (t < 0 || t > 1) continue;
+        for (const { t, s, len } of hits) {
+          if (t < -EPS || t > 1 + EPS) continue;
           // Beside the grid, extend the lines of the nearest cell.
-          const outside = Math.max(0, -s, s - 1);
+          const outside = Math.max(0, -s, s - 1) * len;
           if (!best || outside < best.outside) best = { index: vertical ? col : row, t, outside };
         }
       }

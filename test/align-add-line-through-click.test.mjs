@@ -181,3 +181,45 @@ test("axis-aligned grid keeps its line placement, also for clicks beside the gri
   openAlignMode(grid)({ x: 0.3, y: 0.05 }, "Add horizontal line here");
   assert.deepEqual(grid.srcYs, LINES);
 });
+
+test("barrel-distorted grid: clicking exact outer corners does not add a spurious line", () => {
+  const basePoints = [
+    [{ x: 0.35, y: 0.30 }, { x: 0.50, y: 0.27 }, { x: 0.65, y: 0.30 }],
+    [{ x: 0.32, y: 0.50 }, { x: 0.50, y: 0.50 }, { x: 0.68, y: 0.50 }],
+    [{ x: 0.35, y: 0.70 }, { x: 0.50, y: 0.73 }, { x: 0.65, y: 0.70 }],
+  ];
+  for (const deg of [0, 20, 45, 90, 135, 180, 270]) {
+    const a = deg * Math.PI / 180;
+    const rotated = basePoints.map(row => row.map(p => {
+      const dx = (p.x - 0.5) * WIDTH, dy = (p.y - 0.5) * HEIGHT;
+      return {
+        x: 0.5 + (dx * Math.cos(a) - dy * Math.sin(a)) / WIDTH,
+        y: 0.5 + (dx * Math.sin(a) + dy * Math.cos(a)) / HEIGHT,
+      };
+    }));
+    for (const [r, c] of [[0, 0], [0, 2], [2, 0], [2, 2]]) {
+      const grid = { srcXs: [...LINES], srcYs: [...LINES], points: rotated.map(row => row.map(p => ({ ...p }))) };
+      openAlignMode(grid)(grid.points[r][c], "Add line through this point");
+      assert.deepEqual(grid.srcXs, LINES, `deg=${deg} corner (${r},${c}) must not add column`);
+      assert.deepEqual(grid.srcYs, LINES, `deg=${deg} corner (${r},${c}) must not add row`);
+    }
+  }
+});
+
+test("clicks beside a non-uniform deformed grid extend the nearest cell by screen distance", () => {
+  // Narrow outer-left column [0.10, 0.15] tilted upward, wide right column [0.15, 0.90] flat.
+  const grid = {
+    srcXs: [0, 0.0625, 1],
+    srcYs: [...LINES],
+    points: [
+      [{ x: 0.10, y: 0.15 }, { x: 0.15, y: 0.10 }, { x: 0.90, y: 0.10 }],
+      [{ x: 0.10, y: 0.55 }, { x: 0.15, y: 0.50 }, { x: 0.90, y: 0.50 }],
+      [{ x: 0.10, y: 0.95 }, { x: 0.15, y: 0.90 }, { x: 0.90, y: 0.90 }],
+    ],
+  };
+  // x=0.05 is 0.05 left of col 0 (nearest) and 0.10 left of col 1.
+  // Extending col 0 left to x=0.05 maps row-0 band to y in [0.20, 0.60], so y=0.35 -> t=0.375 -> srcY=0.1875.
+  openAlignMode(grid)({ x: 0.05, y: 0.35 }, "Add horizontal line here");
+  assert.equal(grid.srcYs.length, 4);
+  assert.ok(Math.abs(grid.srcYs[1] - 0.1875) < 1e-9, `expected nearest col 0 (srcY=0.1875), got ${grid.srcYs[1]}`);
+});
