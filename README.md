@@ -59,12 +59,50 @@ into **clusters**, and trigger everything from your phone during play.
 
 ### Watch it in action
 
-Demo videos and write-ups on Reddit:
+Click any preview to watch the full demo video and write-up on Reddit:
 
-- [**Current v2.2 update & how it's built**](https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/) — Nemesis: Lockdown automation, synthetic 3D training data, dynamic ambience, and the optional AI Xeno Player
-- [**Camera-reactive Nemesis board**](https://www.reddit.com/r/NemesisCrew/comments/1yavxyi/my_animated_nemesis_board_now_reacts_to_the/) — projection reacting automatically to physical tokens, miniatures, and track markers
-- [**Frostpunk: The Board Game**](https://www.reddit.com/r/Frostpunk/comments/1uhzu33/i_turned_frostpunk_the_board_game_into_a_live/) — projected snowstorm and glowing generator tower
-- [**Original Nemesis showcase**](https://www.reddit.com/r/NemesisCrew/comments/1ti1x4c/i_turned_nemesis_into_a_live_animated_board_game/) — first live animated Nemesis table demo
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/">
+        <img src="readme-assets/video-thumb-v22-update.jpg" width="380" alt="Watch the v2.2 update video on Reddit" />
+      </a>
+      <br />
+      <a href="https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/"><strong>Current v2.2 update &amp; how it's built</strong></a>
+      <br />
+      <sub>Nemesis: Lockdown automation, synthetic 3D training data, dynamic ambience, and the optional AI Xeno Player</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="https://www.reddit.com/r/NemesisCrew/comments/1yavxyi/my_animated_nemesis_board_now_reacts_to_the/">
+        <img src="readme-assets/video-thumb-nemesis-camera.jpg" width="380" alt="Watch the camera-reactive Nemesis video on Reddit" />
+      </a>
+      <br />
+      <a href="https://www.reddit.com/r/NemesisCrew/comments/1yavxyi/my_animated_nemesis_board_now_reacts_to_the/"><strong>Camera-reactive Nemesis board</strong></a>
+      <br />
+      <sub>Projection reacting automatically to physical tokens, miniatures, and track markers</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="https://www.reddit.com/r/Frostpunk/comments/1uhzu33/i_turned_frostpunk_the_board_game_into_a_live/">
+        <img src="readme-assets/video-thumb-frostpunk.jpg" width="380" alt="Watch the Frostpunk board demo video on Reddit" />
+      </a>
+      <br />
+      <a href="https://www.reddit.com/r/Frostpunk/comments/1uhzu33/i_turned_frostpunk_the_board_game_into_a_live/"><strong>Frostpunk: The Board Game</strong></a>
+      <br />
+      <sub>Projected snowstorm and glowing generator tower on the physical board</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="https://www.reddit.com/r/NemesisCrew/comments/1ti1x4c/i_turned_nemesis_into_a_live_animated_board_game/">
+        <img src="readme-assets/video-thumb-nemesis-original.jpg" width="380" alt="Watch the original Nemesis demo video on Reddit" />
+      </a>
+      <br />
+      <a href="https://www.reddit.com/r/NemesisCrew/comments/1ti1x4c/i_turned_nemesis_into_a_live_animated_board_game/"><strong>Original Nemesis showcase</strong></a>
+      <br />
+      <sub>First live animated Nemesis table demo</sub>
+    </td>
+  </tr>
+</table>
 
 Everything runs in two browser views:
 
