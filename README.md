@@ -23,7 +23,7 @@ optionally power an AI-controlled Xeno Player.
 [![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Version](https://img.shields.io/badge/version-2.2.1-7c3aed.svg)](CHANGELOG.md)
 
-[Board camera](#board-camera) · [AI Xeno Player](#ai-xeno-player-optional) · [Quick start](#quick-start) · [Training and contributions](docs/BOARD-VISION.md)
+[Demo videos](#watch-it-in-action) · [Board camera](#board-camera) · [AI Xeno Player](#ai-xeno-player-optional) · [Quick start](#quick-start) · [Training and contributions](docs/BOARD-VISION.md)
 
 <br>
 
@@ -49,7 +49,7 @@ and trigger everything from your phone during play.
   <img
     src="readme-assets/example_board.gif"
     width="250"
-    alt="Nemesis live tabletop scene with projected malfunction sparks, flickering noise corridors, Hibernatorium glow, and intruder lighting"
+    alt="Nemesis live camera-reactive tabletop scene: moving a physical fire token from the Hibernatorium to an adjacent room extinguishes the projected fire and ignites it in the new room"
   />
   <img
     src="readme-assets/example_board_frostpunk.gif"
@@ -57,6 +57,15 @@ and trigger everything from your phone during play.
     alt="Frostpunk tabletop scene with projected snowstorm and glowing generator tower"
   />
 </p>
+
+### Watch it in action
+
+Full demo videos and build write-ups on Reddit:
+
+- 🎬 [**Latest update & how it's built (Nemesis: Lockdown, 3D synthetic vision training & AI Xeno Player)**](https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/) — overview of the current v2.2 release and behind-the-scenes explanation
+- 📷 [**Camera-reactive Nemesis board**](https://www.reddit.com/r/NemesisCrew/comments/1yavxyi/my_animated_nemesis_board_now_reacts_to_the/) — live projection reacting to physical tokens, miniatures, and track markers
+- ❄️ [**Frostpunk: The Board Game**](https://www.reddit.com/r/Frostpunk/comments/1uhzu33/i_turned_frostpunk_the_board_game_into_a_live/) — projected snowstorm and glowing generator on the physical board
+- 🚀 [**Original Nemesis showcase**](https://www.reddit.com/r/NemesisCrew/comments/1ti1x4c/i_turned_nemesis_into_a_live_animated_board_game/) — first live animated Nemesis tabletop demo
 
 Two browsers run side-by-side:
 
