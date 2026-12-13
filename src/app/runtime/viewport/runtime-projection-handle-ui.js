@@ -1418,8 +1418,8 @@
       items.push({
         label: "Add line through this point",
         action: () => {
-          addHorizontalLine(normY);
-          addVerticalLine(normX);
+          addHorizontalLine(normX, normY);
+          addVerticalLine(normX, normY);
           // Phase 36 M5 (Q3 LOCKED) — guarantee a broadcast after the menu
           // action runs, even when both adds were no-ops (e.g. the click
           // landed on an existing intersection). This keeps the test
@@ -1453,8 +1453,8 @@
       items.push({
         label: "Add line through this point",
         action: () => {
-          if (hit.axis === "h") addVerticalLine(normX);
-          else addHorizontalLine(normY);
+          if (hit.axis === "h") addVerticalLine(normX, normY);
+          else addHorizontalLine(normX, normY);
           // Phase 36 M5 (Q3 LOCKED) — guarantee broadcast even on no-op add.
           try {
             window.TT_BEAMER_RUNTIME_PROJECTION_GRID_STATE
@@ -1466,11 +1466,11 @@
       // Empty canvas: ONLY add options. NO delete options. (D-10)
       items.push({
         label: "Add horizontal line here",
-        action: () => addHorizontalLine(normY),
+        action: () => addHorizontalLine(normX, normY),
       });
       items.push({
         label: "Add vertical line here",
-        action: () => addVerticalLine(normX),
+        action: () => addVerticalLine(normX, normY),
       });
     }
 
@@ -1544,32 +1544,67 @@
 
   // ── Grid line add/remove ───────────────────────────────────────────────────
 
-  function addHorizontalLine(normY) {
+  // A new line splits a cell at fraction t: it runs from edge a0→a1 to the
+  // opposite edge b0→b1, meeting both at t. Returns every t whose line passes
+  // through p, with the position s of p along that line (0..1 inside the cell).
+  function _cellLinesThroughPoint(p, a0, a1, b0, b1) {
+    const ax = a1.x - a0.x, ay = a1.y - a0.y;
+    const dx = b0.x - a0.x, dy = b0.y - a0.y;
+    const ex = b1.x - b0.x - ax, ey = b1.y - b0.y - ay;
+    const hx = p.x - a0.x, hy = p.y - a0.y;
+    // p is on the line when (d + t·e) × (h − t·a) = 0.
+    const qa = ey * ax - ex * ay;
+    const qb = ex * hy - ey * hx - (dx * ay - dy * ax);
+    const qc = dx * hy - dy * hx;
+    const disc = qb * qb - 4 * qa * qc;
+    if (disc < 0) return [];
+    const q = -0.5 * (qb + (qb < 0 ? -1 : 1) * Math.sqrt(disc));
+    const hits = [];
+    for (const t of [q / qa, qc / q]) {
+      if (!Number.isFinite(t)) continue;
+      const lx = dx + t * ex, ly = dy + t * ey;
+      const s = ((hx - t * ax) * lx + (hy - t * ay) * ly) / (lx * lx + ly * ly);
+      if (Number.isFinite(s)) hits.push({ t, s });
+    }
+    return hits;
+  }
+
+  // Which cell a new line through the normalized screen point crosses, and at
+  // which fraction. Uses the cells as displayed, so the line lands under the
+  // pointer on keystoned and rotated grids too.
+  function _findLineInsertion(normX, normY, vertical) {
+    const p = { x: normX, y: normY };
+    let best = null;
+    for (let row = 0; row < grid.srcYs.length - 1; row++) {
+      for (let col = 0; col < grid.srcXs.length - 1; col++) {
+        const tl = grid.points[row][col];
+        const tr = grid.points[row][col + 1];
+        const bl = grid.points[row + 1][col];
+        const br = grid.points[row + 1][col + 1];
+        const hits = vertical
+          ? _cellLinesThroughPoint(p, tl, tr, bl, br)
+          : _cellLinesThroughPoint(p, tl, bl, tr, br);
+        for (const { t, s } of hits) {
+          if (t < 0 || t > 1) continue;
+          // Beside the grid, extend the lines of the nearest cell.
+          const outside = Math.max(0, -s, s - 1);
+          if (!best || outside < best.outside) best = { index: vertical ? col : row, t, outside };
+        }
+      }
+    }
+    return best;
+  }
+
+  function addHorizontalLine(normX, normY) {
     normY = Math.max(0.02, Math.min(0.98, normY));
-    const rows = grid.srcYs.length;
     const cols = grid.srcXs.length;
 
-    // Compute each row's average screen-space Y (reflects current deformation)
-    const avgYs = [];
-    for (let r = 0; r < rows; r++) {
-      let s = 0;
-      for (let c = 0; c < cols; c++) s += grid.points[r][c].y;
-      avgYs.push(s / cols);
-    }
-
-    // Find insertion index in screen space
-    let insertIdx = rows;
-    for (let i = 0; i < rows; i++) {
-      if (normY < avgYs[i]) { insertIdx = i; break; }
-    }
-    if (insertIdx === 0) insertIdx = 1;
-    if (insertIdx >= rows) insertIdx = rows - 1;
-    const above = insertIdx - 1;
-    const below = insertIdx;
-    const yA = avgYs[above];
-    const yB = avgYs[below];
-    if (Math.abs(yB - yA) < 1e-6) return;
-    const t = (normY - yA) / (yB - yA);
+    const insertion = _findLineInsertion(normX, normY, false);
+    if (!insertion) return;
+    const above = insertion.index;
+    const below = above + 1;
+    const insertIdx = below;
+    const t = insertion.t;
     if (t < 0.01 || t > 0.99) return; // too close to an existing line
 
     const newSrcY = grid.srcYs[above] + t * (grid.srcYs[below] - grid.srcYs[above]);
@@ -1604,30 +1639,16 @@
     } catch (_) { /* tolerated */ }
   }
 
-  function addVerticalLine(normX) {
+  function addVerticalLine(normX, normY) {
     normX = Math.max(0.02, Math.min(0.98, normX));
     const rows = grid.srcYs.length;
-    const cols = grid.srcXs.length;
 
-    const avgXs = [];
-    for (let c = 0; c < cols; c++) {
-      let s = 0;
-      for (let r = 0; r < rows; r++) s += grid.points[r][c].x;
-      avgXs.push(s / rows);
-    }
-
-    let insertIdx = cols;
-    for (let i = 0; i < cols; i++) {
-      if (normX < avgXs[i]) { insertIdx = i; break; }
-    }
-    if (insertIdx === 0) insertIdx = 1;
-    if (insertIdx >= cols) insertIdx = cols - 1;
-    const left = insertIdx - 1;
-    const right = insertIdx;
-    const xA = avgXs[left];
-    const xB = avgXs[right];
-    if (Math.abs(xB - xA) < 1e-6) return;
-    const t = (normX - xA) / (xB - xA);
+    const insertion = _findLineInsertion(normX, normY, true);
+    if (!insertion) return;
+    const left = insertion.index;
+    const right = left + 1;
+    const insertIdx = right;
+    const t = insertion.t;
     if (t < 0.01 || t > 0.99) return;
 
     const newSrcX = grid.srcXs[left] + t * (grid.srcXs[right] - grid.srcXs[left]);
