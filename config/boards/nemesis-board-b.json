@@ -7626,11 +7626,11 @@
     "selectedPlayAreaId": "play-area-1",
     "outsideFx": {
       "enabled": true,
-      "selectedAnimationId": "outside-sandstorm",
+      "selectedAnimationId": "outside-space",
       "animations": [
         {
-          "id": "outside-sandstorm",
-          "name": "Outside Sandstorm",
+          "id": "outside-space",
+          "name": "Outside Space",
           "assetType": "coded",
           "assetRef": "outside-space",
           "intensity": 1,

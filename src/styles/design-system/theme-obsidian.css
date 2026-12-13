@@ -220,13 +220,6 @@ body:not([data-settings-section="projection"]):not(.align-mode-active)
   display: grid;
   gap: 8px;
 }
-@media (min-width: 761px) {
-  .dir-obsidian #control-panel:not(:has(.apply-config-bar.is-dirty)) .settings-navigation {
-    position: sticky;
-    top: 0;
-    z-index: 20;
-  }
-}
 .dir-obsidian .settings-disclosure {
   padding: 0 10px;
   border: 1px solid var(--c-border);
