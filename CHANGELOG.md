@@ -10,6 +10,31 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.2.2] — 2026-12-14
+
+### Added
+
+- **Live Trigger Pad camera ROI preview in the Dashboard.** The AI Intruder Player pad bar now shows a live 48x48 camera crop with the active interior ROI border and live red-pixel count so alignment and marker detection are immediately visible.
+
+### Changed
+
+- **AI Intruder Player audio & English terminology polish.** Grouped **Intruder sound effects** directly under **Ambience** and **Intruder voice** under **AI Intruder Player**, standardized English *Xeno* UI and documentation labels to **Intruder** (matching the official English Nemesis rules), renamed the Nemesis OG outside layer to **Outside Space**, unpinned the Settings tab bar while scrolling, and stopped long global animation names from overflowing button pills.
+- **Stronger AI Intruder visual verification & tactical off-board focus.** Instructed the AI Intruder Player to survey the overhead photo independently and treat EdgeCrafter detections strictly as unverified hints rather than ground truth. Required explicit character identification (base ring color, class, or room position) via prompt and validation retry whenever 2+ living Characters occupy the same room. Focused off-board scan highlights on tactically relevant or freshly changed player boards (such as Larvae or new Wound cards) and expired stale tabletop spots instead of highlighting the same static areas every round.
+- **Clearer README and user documentation.** Rewrote `README.md` and `docs/{USAGE,INSTALL,UTILITIES,BOARD-VISION}.md` in plain, user-friendly language, clearly separated Nemesis-only features, added a camera-reactive Nemesis fire-token preview GIF, and added a visual 2x2 showcase of the Reddit build and demo videos.
+
+### Fixed
+
+- **Right-click grid line placement on keystoned and rotated grids.** Right-clicking in **Align** mode now adds new horizontal and vertical warp grid lines accurately through the clicked point on perspective-warped and rotated grids ([#3](https://github.com/McFredward/TableTop-Beamer/pull/3) by [@HEOJUNFO](https://github.com/HEOJUNFO)), with tightened corner boundary checks and screen-distance tie-breaking outside the quad.
+- **Hardened AI Intruder Trigger Pad recognition.** Switched the Trigger Pad to strict red-marker mode with 2-frame occupancy debounce, per-pixel calibration noise and static-red masking, thin edge-bezel strip rejection, cool-spectrum (zero-red) projected pad styling so projector light cannot trigger the red-cube detector, and a 2.2 s calibration settle window on **Zero Pad** / re-calibration.
+- **Hardened Nemesis track bead detection & board-edge margins.** Added flank residual checks and printed-border verification on endpoint slots (`0` / Skull), vetoed track slots overlapped by non-bead ONNX objects (such as Escape Pods, dice, miniatures, or hands), required ONNX `track-marker` corroboration on critical track transitions when covered by the detector ROI, and added a board-edge margin in `filterCameraObjects` for `escape-pod` and `track-marker`.
+- **Restored `Light Flicker` visibility inside powered room clusters.** Preserved synthetic cluster member fade-in anchors so default room lighting and `Light Flicker` render visibly again.
+
+### Contributors
+
+- [@HEOJUNFO](https://github.com/HEOJUNFO) made their first contribution in [#3](https://github.com/McFredward/TableTop-Beamer/pull/3).
+
+---
+
 ## [2.2.1] — 2026-12-11
 
 ### Added
