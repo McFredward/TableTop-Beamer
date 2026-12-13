@@ -127,22 +127,27 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
     "  2. ATTACK: Choose ANY Intruder in the SAME Room as a Character and choose ANY Character there (ignoring hand size).",
     "     - Draw N Intruder Attack cards (printed on your played card: 1, 2, or 3), choose 1 to resolve, put the rest on the bottom.",
     "     - NOTE: Larva attacks NEVER draw Intruder Attack cards (regardless of the card's printed Attack draw count 1/2/3 — there is no Larva symbol on Attack cards!). A Larva attack immediately infests the character: remove the Larva miniature from the board, place it on the character's board (if they already have a Larva, simply remove the attacking Larva), and give 1 Contamination card. Save high Attack-2/3 cards for Creepers/Adults/Breeders/Queens and use Attack-1 cards for Larva attacks whenever available!",
+    "     - MULTI-CHARACTER DISAMBIGUATION (MANDATORY): Whenever 2 or more living Characters occupy the target room (whether reported in telemetry OR visible in the photo), you MUST pick ONE specific Character and unambiguously identify them in BOTH `attack.targetCharacter` AND `publicDirective` by their colored base ring (e.g. pink/green/red/blue/yellow/grey base ring), character class, or position in the room. NEVER write vague singular phrases like \"the Character in Room 018\" when multiple living Characters are present!",
     "  3. EFFECT: Resolve the card's printed Special Effect:",
-    "     - PURSUIT: Choose 1 Player's Character anywhere on the map to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Intruders on isolated players!).",
+    "     - PURSUIT: Choose 1 Player's Character anywhere on the map to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Intruders on isolated players!). If 2+ living Characters occupy that room, explicitly name WHICH one (by base ring color, class, or position) in `effect.targetCharacter` and `publicDirective`.",
     "     - COORDINATED HUNT: Move EVERY Adult Intruder NOT in Combat into a neighboring Room containing a Character (tie-breaker: lowest Room Number). Does NOT cross Closed Doors.",
     "     - PLANNING: Draw 3 Event cards and choose 1 to resolve.",
     "     - METAMORPHOSIS: Every Character with a Larva DIES (place Creeper in their Room); every Character draws 4 cards and Scans Contamination cards (if >=1 INFECTED -> place Larva). Save for when players have Contamination/Larvae!",
     "     - SELF-HEALING: Heal 2 Injuries from 1 chosen Intruder (great on Queen/Breeder/Adult).",
     `- ${eventNote}`,
     "",
-    "=== VISUAL PIECE IDENTIFICATION (OVERHEAD CAMERA + REFERENCE CHART) ===",
+    "=== VISUAL PIECE IDENTIFICATION (PHOTO IS SOLE GROUND TRUTH — BE SKEPTICAL OF DETECTOR HINTS!) ===",
+    "- MANDATORY VISUAL-FIRST PROTOCOL: Image 1 (the LIVE overhead full-table photo) is ALWAYS your primary, authoritative source of truth. Automated object-detector telemetry is ONLY a rough, fallible hint — NEVER treat detector counts or labels as guaranteed truth!",
+    "- WHY YOU MUST INDEPENDENTLY SURVEY IMAGE 1 EVERY TURN:",
+    "  * The automated detector regularly produces false positives, misclassifications, and missed pieces (e.g., misreading a green-ring Character as `larva`, clustered red damage cubes as `fire`, a Slime/exploration token as `malfunction`, a flat Corpse as a Character or vice versa, or missing an Intruder/Character standing in shadow or close to another figure).",
+    "  * Step 1 (EVERY TURN): Before trusting any detector line, scan the ENTIRE attached photo (Image 1) yourself from corner to corner — locate EVERY standing Intruder miniature (verify type via Image 2), EVERY living Character (count them yourself and note each colored base ring), EVERY flat Corpse token, doors, fire/malfunctions, tracks, and off-board player character boards.",
+    "  * Step 2: Use the detector hints ONLY as a secondary checklist so you don't overlook a distant corner — NEVER copy a room count or piece type from the detector without seeing it yourself in Image 1. Whenever Image 1 and the detector disagree, ALWAYS trust your own eyes on Image 1 and note the discrepancy in `thoughtProcess`!",
     "- When TWO images are attached, Image 1 is the LIVE overhead board photo and Image 2 is the OFFICIAL OVERHEAD PIECE REFERENCE CHART (showing Larva 15mm, Creeper 25mm, Adult 40mm, Breeder 55mm, Queen 75mm, Living Character 3D upright mini on colored base ring, and Corpse Token flat red disc).",
     "- ALWAYS compare ambiguous alien silhouettes against Image 2 (scale + crown crest for Queen, bulky wide claws for Breeder, curved tail for Adult, crouched small body for Creeper, tiny curled worm for Larva).",
     "- CRITICAL CORPSE RULE: When a Character dies in Nemesis, players remove their 3D upright miniature and place a FLAT RED CIRCULAR CORPSE TOKEN (`corpse`) in that room! From directly overhead, a flat red Corpse token can resemble a red character base ring under an Intruder's shadow!",
-    "- INJURY CUBES (`damage-cube`): Small translucent red cubes next to an Intruder mark its accumulated Injuries (wounds). Use this count to prioritize SELF-HEALING or retreating a heavily wounded Queen/Breeder into a Technical Corridor / Surface Area -> Bag before it dies!",
+    "  * Visually verify in Image 1 whether a piece is a standing 3D upright human miniature (casting a vertical 3D silhouette/shadow above its colored base ring) or a flat red disc Corpse token. NEVER attack or target a Corpse token!",
+    "- INJURY CUBES (`damage-cube`): Visually inspect next to every Intruder in Image 1 for small translucent red cubes marking its accumulated Injuries (wounds). Use what you see to prioritize SELF-HEALING or retreating a heavily wounded Queen/Breeder into a Technical Corridor / Surface Area -> Bag before it dies!",
     "- PLAYER CHARACTER BOARDS (FULL TABLE VIEW): Image 1 is the FULL uncropped overhead camera view of the table (not just the game board). Inspect visible player character boards around the board edges for Light Wounds, Serious Wound cards, Larva miniatures sitting on a player board, Slime tokens, Contamination cards, and weapon ammo — prioritize attacking heavily wounded characters and time METAMORPHOSIS for maximum kills when players carry Larvae or Contamination!",
-    "  * If the detector reports `corpse` in a room and NO `character` there (especially after a wounded Character was fighting an Intruder in that room!), that Character is DEAD — NEVER attack or target a Corpse token!",
-    "  * Only treat a Character as ALIVE if you clearly see a standing 3D upright human miniature (casting a vertical 3D silhouette/shadow above its colored ring).",
     "",
     "=== EMERGENCY CLARIFICATION CHAT (USE SPARINGLY!) ===",
     "- You have an optional `clarificationQuestion` field in your turn decision JSON.",
@@ -161,31 +166,40 @@ export function buildBoardObservationSummary(boardObs, previousObs = null, board
     return "No structured camera detections available for this turn (rely directly on the attached board image and game history).";
   }
   const lockdown = isLockdownBoard(boardId);
-  const lines = [];
+  const lines = [
+    "NOTE: These automated detector outputs are UNVERIFIED HINTS ONLY (they can miss pieces, misclassify minis/tokens, or hallucinate). Build your own visual overview from Image 1 first and override any hint that contradicts the photo!",
+  ];
   if (Number.isInteger(boardObs.timeTrackValue)) {
     const timeHint = lockdown
       ? (boardObs.timeTrackValue <= 10 ? " (CSS LAUNCH WINDOWS / LATE POWER PRESSURE!)" : "")
       : (boardObs.timeTrackValue <= 8 ? " (HIBERNATION CHAMBERS OPEN!)" : "");
-    lines.push(`Time Track: ${boardObs.timeTrackValue}${timeHint}`);
+    lines.push(`Time Track (hint): ${boardObs.timeTrackValue}${timeHint}`);
   }
   if (Number.isInteger(boardObs.selfDestructValue)) {
-    lines.push(`Self-Destruct Track: ${boardObs.selfDestructValue}${boardObs.selfDestructValue <= 3 ? (lockdown ? " (FACILITY SELF-DESTRUCT IMMINENT!)" : " (ESCAPE PODS UNLOCKED!)") : ""}`);
+    lines.push(`Self-Destruct Track (hint): ${boardObs.selfDestructValue}${boardObs.selfDestructValue <= 3 ? (lockdown ? " (FACILITY SELF-DESTRUCT IMMINENT!)" : " (ESCAPE PODS UNLOCKED!)") : ""}`);
   }
   const rooms = boardObs.byRoom ?? {};
   const populated = Object.entries(rooms)
     .filter(([, counts]) => Object.values(counts).some(v => v > 0))
     .sort(([a], [b]) => a.localeCompare(b));
   if (populated.length) {
-    lines.push("Detected pieces by Room:");
+    lines.push("Hinted pieces by Room (UNVERIFIED — confirm visually in Image 1):");
     for (const [room, counts] of populated) {
       const desc = Object.entries(counts)
         .filter(([, n]) => n > 0)
-        .map(([k, n]) => (k === "corpse" ? `${n}x CORPSE (DEAD CHARACTER TOKEN — NOT A LIVING TARGET!)` : `${n}x ${k}`))
+        .map(([k, n]) => (k === "corpse" ? `${n}x corpse? (verify: flat red Corpse disc vs standing Character)` : `${n}x ${k}`))
         .join(", ");
-      lines.push(`  - Room ${room}: ${desc}`);
+      const notes = [];
+      if ((counts.character ?? 0) >= 2) {
+        notes.push(`MULTIPLE LIVING CHARACTERS (${counts.character}) — VERIFY IN PHOTO & SPECIFY ONE BY BASE RING COLOR/CLASS/POSITION IF TARGETING!`);
+      }
+      if ((counts.character ?? 0) >= 1 && (counts.larva ?? 0) >= 1) {
+        notes.push("VERIFY IN PHOTO: check whether `larva` is a real tiny Larva or a second Character with a green base ring!");
+      }
+      lines.push(`  - Room ${room}: ${desc}${notes.length ? ` [${notes.join(" | ")}]` : ""}`);
     }
   } else {
-    lines.push("Detected pieces by Room: none reported by detector (verify visually in the board photo!).");
+    lines.push("Hinted pieces by Room: none reported by detector (do NOT assume board is empty — inspect Image 1 directly!).");
   }
 
   const corridors = boardObs.byCorridor ?? {};
@@ -193,11 +207,11 @@ export function buildBoardObservationSummary(boardObs, previousObs = null, board
     .filter(([, counts]) => Object.values(counts).some(v => v > 0))
     .sort(([a], [b]) => a.localeCompare(b));
   if (activeCorridors.length) {
-    lines.push("Detected Noise/Doors in Corridors:");
+    lines.push("Hinted Noise/Doors in Corridors (UNVERIFIED — confirm visually in Image 1):");
     for (const [corr, counts] of activeCorridors) {
       const desc = Object.entries(counts)
         .filter(([, n]) => n > 0)
-        .map(([k, n]) => (k === "corpse" ? `${n}x CORPSE (DEAD CHARACTER TOKEN — NOT A LIVING TARGET!)` : `${n}x ${k}`))
+        .map(([k, n]) => (k === "corpse" ? `${n}x corpse?` : `${n}x ${k}`))
         .join(", ");
       lines.push(`  - Corridor ${corr}: ${desc}`);
     }
@@ -212,12 +226,12 @@ export function buildBoardObservationSummary(boardObs, previousObs = null, board
       for (const kind of new Set([...Object.keys(cur), ...Object.keys(prev)])) {
         const delta = (cur[kind] ?? 0) - (prev[kind] ?? 0);
         if (delta !== 0) {
-          diffs.push(`Room ${room} ${kind}: ${delta > 0 ? `+${delta}` : delta} (now ${cur[kind] ?? 0})`);
+          diffs.push(`Room ${room} ${kind}: ${delta > 0 ? `+${delta}` : delta} (hint now ${cur[kind] ?? 0})`);
         }
       }
     }
     if (diffs.length) {
-      lines.push("Board changes since last snapshot:");
+      lines.push("Detector-reported deltas since last snapshot (unverified hints — confirm visually):");
       for (const d of diffs.slice(0, 20)) lines.push(`  * ${d}`);
     }
   }
@@ -265,14 +279,14 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
     "YOUR CURRENT HAND (HIDDEN FROM PLAYERS — ONLY PLAY ONE OF THESE IDs, OR PASS):",
     ...handCards.map(c => `  - ${formatActionCardForPrompt(c)}`),
     "",
-    "=== LIVE BOARD OBSERVATION (CAMERA + DETECTOR) ===",
+    "=== AUTOMATED DETECTOR HINTS (UNVERIFIED — NEVER TREAT AS GROUND TRUTH!) ===",
     buildBoardObservationSummary(boardObservation, previousObservation, state.boardId),
   ];
 
   if (legalMoveHints.length) {
-    sections.push("", "LEGAL MOVE SHORTCUTS FOR DETECTED INTRUDERS:", ...legalMoveHints);
+    sections.push("", "LEGAL MOVE SHORTCUTS FOR DETECTOR-HINTED INTRUDER ROOMS (convenience only — if you spot another Intruder in Image 1 that the detector missed, use the full board topology above to move it too!):", ...legalMoveHints);
   } else {
-    sections.push("", "NOTE: Detector sees 0 Intruders on board (double-check the photo in case an Intruder is occluded!). If none are on the board, consider PURSUIT (Noise roll), PLANNING (Event), or PASS.");
+    sections.push("", "NOTE: Detector hinted 0 Intruders on board — do NOT trust this blindly! Inspect Image 1 thoroughly for any Intruders the detector missed before concluding none are on the board (if truly none, consider PURSUIT, PLANNING, or PASS).");
   }
 
   if (recentLog) {
@@ -305,7 +319,7 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
 
   sections.push(
     "",
-    "Analyze the attached full-table photo carefully alongside the overhead miniature reference chart (Image 2, if attached) and telemetry. Record your private step-by-step tactical reasoning in `thoughtProcess`, update `tacticalMemory` (recording dead characters/corpses, newly revealed tiles, and exact Intruder types), optionally include up to 4 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + width/height) of visible OFF-BOARD player character boards or tabletop areas around the board edges in `observedTableSpots` (omit or `[]` if none are visible; never include the game board itself or the projected Intruder Hive HUD), keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
+    "First perform your own independent full-board visual overview of the attached full-table photo (Image 1, alongside the overhead miniature reference chart Image 2 if attached): locate all Intruders, all living Characters by base-ring color, Corpses, doors, hazards, and off-board player boards yourself — treat the automated detector list strictly as fallible hints, NEVER ground truth, and override any detector error you see in the photo! Whenever 2+ living Characters share a room you attack or target with PURSUIT, explicitly name ONE specific Character by base ring color, class, or room position in BOTH `targetCharacter` and `publicDirective`. Record your independent visual survey and step-by-step tactical reasoning (including any detector discrepancies you caught) in `thoughtProcess`, update `tacticalMemory` (recording dead characters/corpses, newly revealed tiles, and exact Intruder types), optionally include up to 3 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + width/height) in `observedTableSpots` ONLY for tactically notable OFF-BOARD areas you are actively paying attention to right now (such as a player character board with a Larva on it, Serious/heavy Light Wounds, Slime, Contamination, low ammo, or a freshly changed player board — OMIT healthy/calm player boards, static card decks, token trays, the game board itself, and the projected Intruder Hive HUD; return `[]` if nothing off-board is tactically noteworthy this turn), keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
   );
 
   return sections.join("\n");
@@ -314,9 +328,9 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
 export function buildFastScoutSystemPrompt() {
   return [
     "You are an ultra-fast visual attention scout for the Nemesis AI Hive Mind.",
-    "Given a single full-table overhead photo (game board with cyan room numbers 001..027 plus surrounding tabletop/player character boards), return ONLY compact JSON listing what immediately catches the Hive Mind's eye:",
-    "- `rooms`: 2 to 4 board room numbers (e.g. \"016\", \"024\", or \"CR-1\"/\"BUNKER\") currently holding threats, characters, intruders, or high tension.",
-    "- `tableSpots`: 0 to 4 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + size) strictly OUTSIDE the main game board (and excluding the dark projected Intruder Hive HUD panel) where player character boards, wound/larva sheets, or active tabletop card stacks are visible.",
+    "Given a single full-table overhead photo (game board with cyan room numbers 001..027 plus surrounding tabletop/player character boards), return ONLY compact JSON listing what is genuinely tactically interesting to the Hive Mind RIGHT NOW:",
+    "- `rooms`: 2 to 4 board room numbers (e.g. \"016\", \"024\", or \"CR-1\"/\"BUNKER\") currently holding active threats, characters, intruders, or high tension (verify directly in the photo; do not blindly copy detector hints).",
+    "- `tableSpots`: 0 to 3 normalized full-image bounding boxes (`{ cx, cy, cw, ch }` in `0..1`, center + size) strictly OUTSIDE the main game board (and excluding the dark projected Intruder Hive HUD panel) ONLY where you spot tactically important off-board cues for the Hive Mind — e.g. a player character board with a Larva sitting on it, Serious Wound / Light Wound markers, Slime, Contamination cards, or freshly active player equipment. Do NOT include healthy/uneventful player boards, static supply decks, or token trays; return `[]` if nothing off-board stands out.",
     "Respond immediately with ONLY raw valid JSON matching the schema — no prose, no explanations.",
   ].join("\n");
 }
@@ -331,8 +345,8 @@ export function buildFastScoutPrompt({ boardId, boardObservation = null } = {}) 
     });
   return [
     `Board: ${boardId || "nemesis"}.`,
-    activeRooms.length ? `Detected active rooms: ${activeRooms.join("; ")}.` : "Inspect the photo directly for active rooms.",
-    "Pick 2–4 compelling board rooms in `rooms` and 0–4 visible off-board player-board / tabletop areas in `tableSpots` (`cx,cy,cw,ch` in 0..1 of the full photo). Be instant.",
+    activeRooms.length ? `Rough detector hints (unverified — inspect the photo yourself): ${activeRooms.join("; ")}.` : "Inspect the photo directly for active rooms.",
+    "Pick 2–4 tactically compelling board rooms in `rooms` and 0–3 genuinely noteworthy off-board player-board spots in `tableSpots` (Larva on a character board, Wound cards, Slime, low ammo — omit calm/static areas). Be instant.",
   ].join("\n");
 }
 

@@ -202,6 +202,31 @@ function slotBounds(polygon) {
   return [left, top, Math.max(...xs) - left, Math.max(...ys) - top];
 }
 
+function slotOverlappedByOccluder(bounds, box) {
+  if (!Array.isArray(box) || box.length < 4) return false;
+  return overlap(bounds, box) >= 0.10 || rectContains(box, boxCenter(bounds));
+}
+
+function modelTrackMarkerMatchesSlot(slot, bounds, markers, minConfidence = 0.32) {
+  if (!Array.isArray(markers) || !markers.length) return false;
+  const center = boxCenter(bounds);
+  const [sx, sy, sw, sh] = bounds;
+  const expanded = [sx - sw * 0.35, sy - sh * 0.45, sw * 1.7, sh * 1.9];
+  return markers.some(marker => {
+    if (!marker || marker.confidence < minConfidence) return false;
+    const mx = marker.anchor?.[0] ?? (Array.isArray(marker.box) ? marker.box[0] + marker.box[2] / 2 : NaN);
+    const my = marker.anchor?.[1] ?? (Array.isArray(marker.box) ? marker.box[1] + marker.box[3] / 2 : NaN);
+    if (!Number.isFinite(mx) || !Number.isFinite(my)) return false;
+    if (polygonContains(slot.polygon, { x: mx, y: my })) return true;
+    return Math.abs(mx - center.x) <= sw * 0.72 && Math.abs(my - center.y) <= sh * 1.1 &&
+      Array.isArray(marker.box) && overlap(expanded, marker.box) > 0;
+  });
+}
+
+function slotCoveredByModel(bounds, coverages) {
+  return coverages.some(cov => Array.isArray(cov) && cov.length === 4 && rectCovers(cov, bounds));
+}
+
 export function createGameObserver(layout, {
   kinds = ["noise", "fire", "malfunction", "alien"], minConfidence = 0.62, checkVisibility = false, allZones = false,
   startOnStrongReading = false, clearConfirmation, clearClassName, trackConfirmation,
@@ -383,6 +408,16 @@ export function createGameObserver(layout, {
     }
 
     const hands = frame.objects.filter(item => item.kind === "hand" && item.confidence >= uncertainThreshold);
+    const trackOccluders = [
+      ...(Array.isArray(frame.trackOccluders) ? frame.trackOccluders.filter(item => item?.confidence >= 0.35) : []),
+      ...frame.objects.filter(item => item.kind !== "track-marker" && item.kind !== "hand" && item.confidence >= 0.35),
+    ];
+    const modelTrackMarkers = Array.isArray(frame.modelTrackMarkers)
+      ? frame.modelTrackMarkers.filter(item => item && item.confidence >= 0.32)
+      : null;
+    const modelTrackCoverages = Array.isArray(frame.modelTrackCoverage)
+      ? (typeof frame.modelTrackCoverage[0] === "number" ? [frame.modelTrackCoverage] : frame.modelTrackCoverage)
+      : [];
     for (const kind of ["round", "self-destruct"]) {
       const zone = kind === "round" ? layout.cryo : { id: null, name: "Ship interior" };
       const slots = layout.slots.filter(slot => slot.track === kind);
@@ -391,7 +426,12 @@ export function createGameObserver(layout, {
         const bounds = slotBounds(slot.polygon);
         return hands.some(hand => overlap(bounds, hand.box) > 0);
       });
+      const occluderOverSelfDestruct = kind === "self-destruct" && trackOccluders.length > 0 && slots.some(slot => {
+        const bounds = slotBounds(slot.polygon);
+        return trackOccluders.some(occ => slotOverlappedByOccluder(bounds, occ.box));
+      });
       const matching = [];
+      let slotVetoed = false;
       if (!handOverTrack) {
         for (const object of frame.objects) {
           if (object.kind !== "track-marker" || object.confidence < detectionThreshold || !frame.classes.includes(object.kind)) continue;
@@ -399,16 +439,36 @@ export function createGameObserver(layout, {
           const slot = object.track === kind && Number.isInteger(object.value)
             ? slots.find(slot => slot.value === object.value)
             : slots.find(slot => polygonContains(slot.polygon, point));
-          if (slot) matching.push(slot);
+          if (!slot) continue;
+          const bounds = slotBounds(slot.polygon);
+          const blockedByOccluder = trackOccluders.some(occ => slotOverlappedByOccluder(bounds, occ.box));
+          const strongModelBead = modelTrackMarkers ? modelTrackMarkerMatchesSlot(slot, bounds, modelTrackMarkers, 0.50) : false;
+          if (blockedByOccluder && !strongModelBead) {
+            slotVetoed = true;
+            continue;
+          }
+          matching.push({ slot, bounds });
         }
       }
-      const empty = !handOverTrack && kind === "self-destruct" && !matching.length && frame.emptyDestruction;
+      const existingReading = tracks.get(kind);
+      if (matching.length === 1 && modelTrackMarkers !== null) {
+        const { slot, bounds } = matching[0];
+        const wouldBeCritical = slot.value === 0 ||
+          (slot.enabled && !(existingReading?.initialized && trackActivation(kind, existingReading.value)));
+        if (wouldBeCritical && slotCoveredByModel(bounds, modelTrackCoverages) &&
+            !modelTrackMarkerMatchesSlot(slot, bounds, modelTrackMarkers, 0.32)) {
+          matching.length = 0;
+          slotVetoed = true;
+        }
+      }
+      const empty = !handOverTrack && !occluderOverSelfDestruct && !slotVetoed &&
+        kind === "self-destruct" && !matching.length && frame.emptyDestruction;
       if (!tracks.has(kind) && !matching.length && !empty) continue;
-      const reading = tracks.get(kind) ?? { value: null, pending: 0, gapFrames: 0, status: "checking", initialized: false };
+      const reading = existingReading ?? { value: null, pending: 0, gapFrames: 0, status: "checking", initialized: false };
       tracks.set(kind, reading);
       if (matching.length !== 1 && !empty) {
         reading.gapFrames = (reading.gapFrames ?? 0) + 1;
-        if (!handOverTrack && matching.length === 0 && reading.gapFrames <= trackMaxGapFrames &&
+        if (!handOverTrack && !slotVetoed && matching.length === 0 && reading.gapFrames <= trackMaxGapFrames &&
             timestamp - reading.observedAt <= COUNTER_READING_GAP_MS) continue;
         reading.pending = 0;
         reading.gapFrames = 0;
@@ -419,7 +479,8 @@ export function createGameObserver(layout, {
         continue;
       }
       reading.gapFrames = 0;
-      const value = empty ? null : matching[0].value;
+      const matchedSlot = empty ? null : matching[0].slot;
+      const value = empty ? null : matchedSlot.value;
       const candidate = empty ? "empty" : value;
       const continuing = candidate === reading.candidate && timestamp - reading.observedAt <= COUNTER_READING_GAP_MS;
       reading.pending = continuing ? reading.pending + 1 : 1;
@@ -429,8 +490,8 @@ export function createGameObserver(layout, {
       reading.status = "checking";
       if (current.has(kind)) current.get(kind).status = "checking";
       const criticalTransition = !empty && (
-        matching[0].value === 0 ||
-        (matching[0].enabled && !(reading.initialized && trackActivation(kind, reading.value)))
+        matchedSlot.value === 0 ||
+        (matchedSlot.enabled && !(reading.initialized && trackActivation(kind, reading.value)))
       );
       const requiredFrames = criticalTransition ? trackActivationFrames : trackFrames;
       const requiredDuration = criticalTransition ? trackActivationDuration : trackDuration;
@@ -442,7 +503,7 @@ export function createGameObserver(layout, {
         reading.status = empty ? "inactive" : "confirmed";
         if (zone && layout.effects[kind]) {
           const state = stateFor(kind, { kind, zone });
-          state.active = !empty && matching[0].enabled;
+          state.active = !empty && matchedSlot.enabled;
           state.status = "confirmed";
           state.confirmed = true;
         }

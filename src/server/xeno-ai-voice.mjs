@@ -521,6 +521,11 @@ function buildXenoSpokenNarrationCore(event, lang) {
         : cleanSpokenText(`Special effect: Metamorphosis${room ? ` in Room ${room}` : ""}. ${intruder} evolves. Replace the miniature with the next life stage per the rules, then remove the red cube.`);
     }
     if (effId === "pursuit") {
+      if (targetChar) {
+        return lang === "de"
+          ? cleanSpokenText(`Spezialeffekt Verfolgung${room ? ` in Raum ${room}` : ""}. ${targetChar} muss sofort einen Geräuschwurf durchführen. Führe den Wurf aus und entferne danach den roten Würfel.`)
+          : cleanSpokenText(`Special effect: Pursuit${room ? ` in Room ${room}` : ""}. ${targetChar} must immediately perform a Noise roll. Resolve the roll, then remove the red cube.`);
+      }
       return lang === "de"
         ? cleanSpokenText(`Spezialeffekt Verfolgung. ${intruder} folgt der Beute direkt${room ? ` in Raum ${room}` : ""}. Bewege den Eindringling nach und entferne danach den roten Würfel.`)
         : cleanSpokenText(`Special effect: Pursuit. ${intruder} closes in on its prey${room ? ` in Room ${room}` : ""}. Move the intruder accordingly, then remove the red cube.`);

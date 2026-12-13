@@ -9,6 +9,7 @@ const pieces = new Set(["alien", "character", "corpse", "damage-cube", "dice", "
   "track-marker", "xeno-corpse", "decompression-token", "escape-pod", "sentry-gun", "sentry-status",
   "power-on", "power-off", "autodestruction-yellow", "autodestruction-red", "alert-marker"]);
 const elevatorMarginPieces = new Set(["power-on", "power-off"]);
+const edgeMarginPieces = new Set(["escape-pod", "track-marker"]);
 
 export async function readCameraBitmap(id, signal) {
   const response = await fetch("/api/camera/latest.jpg?" + new URLSearchParams({ frameId: id }), {
@@ -32,9 +33,16 @@ export function filterCameraObjects(model, { registration, width, height }) {
   const inside = ([x, y], kind) => {
     const point = { x: x * width, y: y * height };
     if (registration.contains(point)) return true;
-    if (!elevatorMarginPieces.has(kind) || !registration.referenceAt) return false;
-    const reference = registration.referenceAt(point);
-    return reference.x >= -0.08 && reference.x <= 1.08 && reference.y >= -0.04 && reference.y <= 1.25;
+    if (!registration.referenceAt) return false;
+    if (elevatorMarginPieces.has(kind)) {
+      const reference = registration.referenceAt(point);
+      return reference.x >= -0.08 && reference.x <= 1.08 && reference.y >= -0.04 && reference.y <= 1.25;
+    }
+    if (edgeMarginPieces.has(kind)) {
+      const reference = registration.referenceAt(point);
+      return reference.x >= -0.04 && reference.x <= 1.04 && reference.y >= -0.06 && reference.y <= 1.08;
+    }
+    return false;
   };
   function plausible({ kind, box: [x, y, w, h] }) {
     if (!pieces.has(kind) || !registration.referenceAt) return true;

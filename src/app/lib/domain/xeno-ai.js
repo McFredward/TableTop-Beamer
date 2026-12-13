@@ -783,7 +783,36 @@ export function buildBoardHighlightsForDecision(boardId, card, decision) {
   return highlights;
 }
 
-export function validateXenoDecision(state, decision) {
+const CHARACTER_DISAMBIGUATOR_RE = /\b(red|blue|green|yellow|pink|purple|violet|orange|white|black|grey|gray|cyan|brown|teal|magenta|gold|silver|rot\w*|blau\w*|gr(?:ü|ue)n\w*|gelb\w*|rosa|lila|wei(?:ß|ss)\w*|schwarz\w*|grau\w*|captain|soldier|scout|pilot|mechanic|scientist|medic|android|survivor|janitor|hacker|lab\s*rat|sentry|ceo|convict|xenobiologist|bounty|psychologist|soldat\w*|sp(?:ä|ae)her\w*|mechaniker\w*|wissenschaftler\w*|sanit(?:ä|ae)ter\w*|kapit(?:ä|ae)n\w*|ring|base|north|south|east|west|top|bottom|left|right|upper|lower|center|near|beside|next\s+to|wound\w*|injur\w*|slime\w*|larv\w*|door|corridor|oben|unten|links|rechts|verletzt\w*|schleim\w*)\b/i;
+
+function isGenericCharacterTarget(text) {
+  const cleaned = String(text || "")
+    .replace(/\b(?:in\s+)?room\s+\d{1,3}\b/gi, " ")
+    .replace(/\bin\s+\d{1,3}\b/gi, " ")
+    .replace(/\b(?:the|a|an|one|der|die|das|den|dem|ein|eine|einen)\b/gi, " ")
+    .replace(/[^a-zA-ZäöüÄÖÜß0-9\s-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return true;
+  return /^(?:living\s+)?(?:character|player|crew(?:\s*member)?|human|target|person|miniature|mini|figure|spieler|charakter|figur)$/i.test(cleaned);
+}
+
+function isDirectiveAmbiguousForMultiPlayers(publicDirective) {
+  const text = String(publicDirective || "").trim();
+  if (!text) return false;
+  if (CHARACTER_DISAMBIGUATOR_RE.test(text)) return false;
+  return /\b(?:the\s+|a\s+|den\s+|dem\s+)?(?:character|player|crew\s*member|spieler|charakter)\b/i.test(text);
+}
+
+function roomLivingCharacterCount(boardObservation, room) {
+  if (!boardObservation?.byRoom || !room) return 0;
+  const entry = boardObservation.byRoom[room]
+    ?? boardObservation.byRoom[String(Number(room))]
+    ?? null;
+  return Math.max(0, Number(entry?.character) || 0);
+}
+
+export function validateXenoDecision(state, decision, { boardObservation = null } = {}) {
   const errors = [];
   if (!decision || typeof decision !== "object") {
     return { valid: false, errors: ["Decision payload must be an object."] };
@@ -836,12 +865,40 @@ export function validateXenoDecision(state, decision) {
     const room = normalizeRoomNumber(decision.attack?.room);
     if (!room || !topology?.rooms[room]) {
       errors.push(`Attack requires a valid room (${maxRoomLabel}), got "${decision.attack?.room}".`);
+    } else {
+      const charCount = roomLivingCharacterCount(boardObservation, room);
+      if (charCount >= 2) {
+        const target = String(decision.attack?.targetCharacter || "").trim();
+        if (isGenericCharacterTarget(target)) {
+          errors.push(
+            `Room ${room} has ${charCount} living Characters — attack.targetCharacter ("${target || "empty"}") is ambiguous. Name ONE specific Character by base ring color (e.g. pink/green/red/blue/yellow), character class, or room position.`,
+          );
+        } else if (isDirectiveAmbiguousForMultiPlayers(decision.publicDirective)) {
+          errors.push(
+            `Room ${room} has ${charCount} living Characters — publicDirective must also identify which specific Character is attacked (by base ring color, class, or room position), not just "the Character".`,
+          );
+        }
+      }
     }
   } else if (decision.mode === "effect") {
     if (card.specialEffectId === "pursuit") {
       const room = normalizeRoomNumber(decision.effect?.targetRoom);
       if (!room || !topology?.rooms[room]) {
         errors.push(`PURSUIT requires a valid targetRoom (${maxRoomLabel}) with a Character, got "${decision.effect?.targetRoom}".`);
+      } else {
+        const charCount = roomLivingCharacterCount(boardObservation, room);
+        if (charCount >= 2) {
+          const target = String(decision.effect?.targetCharacter || "").trim();
+          if (isGenericCharacterTarget(target)) {
+            errors.push(
+              `Room ${room} has ${charCount} living Characters — effect.targetCharacter ("${target || "empty"}") is ambiguous for PURSUIT. Name ONE specific Character by base ring color, character class, or room position.`,
+            );
+          } else if (isDirectiveAmbiguousForMultiPlayers(decision.publicDirective)) {
+            errors.push(
+              `Room ${room} has ${charCount} living Characters — publicDirective must identify which specific Character performs the PURSUIT Noise roll.`,
+            );
+          }
+        }
       }
     } else if (card.specialEffectId === "self_healing") {
       const room = normalizeRoomNumber(decision.effect?.targetRoom);
@@ -1268,17 +1325,23 @@ export function normalizeCameraSpot(raw) {
   };
 }
 
-export function mergeKnownTableSpots(existing = [], incoming = [], { turn = 0, maxSpots = 6 } = {}) {
+export function mergeKnownTableSpots(existing = [], incoming = [], { turn = 0, maxSpots = 4 } = {}) {
+  const currentTurn = Number.isFinite(turn) ? turn : 0;
+  const incomingList = (Array.isArray(incoming) ? incoming : []).map(normalizeCameraSpot).filter(Boolean);
+  const maxAge = incomingList.length > 0 ? 2 : 3;
   const merged = (Array.isArray(existing) ? existing : [])
     .map(s => {
       const n = normalizeCameraSpot(s);
-      return n ? { ...n, updatedTurn: Number.isFinite(s?.updatedTurn) ? s.updatedTurn : 0 } : null;
+      if (!n) return null;
+      const updatedTurn = Number.isFinite(s?.updatedTurn) ? s.updatedTurn : 0;
+      const age = currentTurn > 0 ? Math.max(0, currentTurn - updatedTurn) : 0;
+      if (currentTurn > 0 && age > maxAge) return null;
+      const decayedWeight = age > 0 ? Math.max(0.35, Math.round((n.weight - age * 0.16) * 1000) / 1000) : n.weight;
+      return { ...n, weight: decayedWeight, updatedTurn };
     })
     .filter(Boolean);
 
-  for (const raw of (Array.isArray(incoming) ? incoming : [])) {
-    const spot = normalizeCameraSpot(raw);
-    if (!spot) continue;
+  for (const spot of incomingList) {
     const matchIdx = merged.findIndex(item => Math.hypot(item.cx - spot.cx, item.cy - spot.cy) < 0.085);
     if (matchIdx >= 0) {
       const prev = merged[matchIdx];
@@ -1287,11 +1350,11 @@ export function mergeKnownTableSpots(existing = [], incoming = [], { turn = 0, m
         cy: Math.round((prev.cy * 0.35 + spot.cy * 0.65) * 10000) / 10000,
         cw: Math.round((prev.cw * 0.35 + spot.cw * 0.65) * 10000) / 10000,
         ch: Math.round((prev.ch * 0.35 + spot.ch * 0.65) * 10000) / 10000,
-        weight: Math.max(prev.weight, spot.weight),
-        updatedTurn: turn,
+        weight: Math.max(0.78, spot.weight),
+        updatedTurn: currentTurn,
       };
     } else {
-      merged.push({ ...spot, updatedTurn: turn });
+      merged.push({ ...spot, weight: Math.max(0.78, spot.weight), updatedTurn: currentTurn });
     }
   }
 
@@ -1459,6 +1522,7 @@ export function buildLocalScanFocus({
   cameraProjection = null,
   hudLayout = null,
   boardAspect = 16 / 9,
+  turn = 0,
   now = Date.now(),
 } = {}) {
   const topology = boardId ? getBoardTopology(boardId) : null;
@@ -1509,25 +1573,49 @@ export function buildLocalScanFocus({
       weight: Math.round(clamp(0.45 + 0.55 * (sc / maxRoomScore), 0.45, 1.0, 0.75) * 1000) / 1000,
     }));
 
-  // 2. Combine AI-learned off-board table spots (from Turn 1+) with instant local off-board hotspots
+  // 2. Combine AI-flagged tactical off-board spots (e.g. player boards with Larva / Wounds / Slime)
+  //    with freshly changed local off-board regions. Avoid letting unchanged static table clutter
+  //    (decks, boxes, calm boards) permanently occupy highlight slots once tactical or changed cues exist.
   const camCandidates = [];
   const cleanLocal = (Array.isArray(localTableSpots) ? localTableSpots : [])
     .map(normalizeCameraSpot)
     .filter(Boolean);
+  const currentTurn = Number.isFinite(turn) ? turn : 0;
   const cleanKnown = (Array.isArray(knownTableSpots) ? knownTableSpots : [])
-    .map(normalizeCameraSpot)
+    .map(raw => {
+      const n = normalizeCameraSpot(raw);
+      if (!n) return null;
+      const updatedTurn = Number.isFinite(raw?.updatedTurn) ? raw.updatedTurn : currentTurn;
+      const age = currentTurn > 0 ? Math.max(0, currentTurn - updatedTurn) : 0;
+      if (currentTurn > 0 && age > 3) return null;
+      const effectiveWeight = age > 0 ? Math.max(0.42, n.weight - age * 0.14) : n.weight;
+      return { ...n, weight: effectiveWeight, updatedTurn };
+    })
     .filter(Boolean);
 
   for (const known of cleanKnown) {
     const overlappingLocal = cleanLocal.find(loc => Math.hypot(loc.cx - known.cx, loc.cy - known.cy) < 0.11);
     camCandidates.push({
       ...known,
-      weight: Math.min(1.0, Math.max(known.weight, overlappingLocal ? (overlappingLocal.changed ? 1.0 : 0.92) : 0.84)),
+      weight: overlappingLocal?.changed
+        ? 1.0
+        : Math.min(0.95, Math.max(known.weight, 0.72)),
     });
   }
-  for (const loc of cleanLocal) {
+
+  const changedLocal = cleanLocal.filter(loc => loc.changed === true);
+  for (const loc of changedLocal) {
     const dup = camCandidates.some(c => Math.hypot(c.cx - loc.cx, c.cy - loc.cy) < 0.09);
-    if (!dup) camCandidates.push(loc);
+    if (!dup) camCandidates.push({ ...loc, weight: Math.max(0.94, loc.weight) });
+  }
+
+  // Only fall back to static unchanged local contrast spots when neither the AI nor a fresh change
+  // identified any off-board tactical spot yet (e.g. Turn 1 initial sweep).
+  if (camCandidates.length === 0) {
+    for (const loc of cleanLocal.slice(0, 2)) {
+      const dup = camCandidates.some(c => Math.hypot(c.cx - loc.cx, c.cy - loc.cy) < 0.09);
+      if (!dup) camCandidates.push(loc);
+    }
   }
 
   camCandidates.sort((a, b) => b.weight - a.weight);

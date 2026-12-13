@@ -468,3 +468,67 @@ test("trackConfirmation prevents transient glitches and hand occlusion from acti
   assert.equal(sdTrack(confirmed).value, 2);
   assert.equal(sdEffect(confirmed).active, true);
 });
+
+test("non-bead ONNX objects veto overlapping track slots and critical slots require ONNX track-marker corroboration when covered", () => {
+  const observer = createGameObserver(layout, {
+    kinds: [],
+    trackConfirmation: { frames: 2, duration: 400, activationFrames: 2, activationDuration: 400, maxGapFrames: 1 },
+  });
+  let seq = 0;
+  let time = 1795718300000;
+  const step = ({ objects = [], trackOccluders = [], modelTrackMarkers, modelTrackCoverage, emptyDestruction = false } = {}) => {
+    time += 500;
+    return observer.observe({
+      frameId: `${time}-1-${++seq}`,
+      classes: ["track-marker"],
+      coverage: [0, 0, 1, 1],
+      objects,
+      trackOccluders,
+      ...(modelTrackMarkers !== undefined ? { modelTrackMarkers } : {}),
+      ...(modelTrackCoverage !== undefined ? { modelTrackCoverage } : {}),
+      emptyDestruction,
+    });
+  };
+  const sdZero = layout.slots.find(slot => slot.track === "self-destruct" && slot.value === 0);
+  const roundZero = layout.slots.find(slot => slot.track === "round" && slot.value === 0);
+  const roundOne = layout.slots.find(slot => slot.track === "round" && slot.value === 1);
+  const beadAt = slot => ({ ...item("track-marker", slot.x / 1600, 0.9514), track: slot.track, value: slot.value });
+  const escapePodOnSkull = {
+    kind: "escape-pod",
+    confidence: 0.92,
+    anchor: [sdZero.x / 1600 + 0.01, 0.9514],
+    box: [sdZero.x / 1600 - 0.005, 0.92, 0.04, 0.06],
+  };
+
+  // Case 1: Escape Pod overlapping Skull vetoes the visual track-bead reading even across repeated frames.
+  for (let i = 0; i < 4; i++) {
+    const snap = step({ objects: [beadAt(sdZero)], trackOccluders: [escapePodOnSkull] });
+    const sd = snap.tracks.find(track => track.kind === "self-destruct");
+    assert.ok(!sd || sd.status !== "confirmed");
+    assert.ok(!snap.effects.some(effect => effect.kind === "self-destruct" && effect.active));
+  }
+
+  // Case 2: Non-ONNX encroacher (e.g. Startspieler marker) proposing round: 0 while ONNX covers the track
+  // and only detects a real track-marker on round: 1 -> round: 0 MUST be blocked!
+  const modelBeadOnRoundOne = item("track-marker", roundOne.x / 1600, 0.9514);
+  const modelBeadOnRoundZero = item("track-marker", roundZero.x / 1600, 0.9514);
+  for (let i = 0; i < 4; i++) {
+    const snap = step({
+      objects: [beadAt(roundZero)],
+      modelTrackMarkers: [modelBeadOnRoundOne],
+      modelTrackCoverage: [0, 0, 1, 1],
+    });
+    const round = snap.tracks.find(track => track.kind === "round");
+    assert.ok(!round || round.status !== "confirmed");
+  }
+
+  // Case 3: Genuine bead moved onto round: 0 with ONNX corroboration confirms cleanly.
+  step({ objects: [beadAt(roundZero)], modelTrackMarkers: [modelBeadOnRoundZero], modelTrackCoverage: [0, 0, 1, 1] });
+  const confirmedZero = step({ objects: [beadAt(roundZero)], modelTrackMarkers: [modelBeadOnRoundZero], modelTrackCoverage: [0, 0, 1, 1] });
+  assert.deepEqual(confirmedZero.tracks.find(track => track.kind === "round"), { kind: "round", value: 0, status: "confirmed" });
+
+  // Case 4: When ONNX coverage does NOT cover the bottom track (e.g. legacy upper ROI), visual fallback still works.
+  step({ objects: [beadAt(sdZero)], modelTrackMarkers: [], modelTrackCoverage: [0, 0, 1, 0.8] });
+  const fallbackConfirmed = step({ objects: [beadAt(sdZero)], modelTrackMarkers: [], modelTrackCoverage: [0, 0, 1, 0.8] });
+  assert.deepEqual(fallbackConfirmed.tracks.find(track => track.kind === "self-destruct"), { kind: "self-destruct", value: 0, status: "confirmed" });
+});

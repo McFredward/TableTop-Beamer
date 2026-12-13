@@ -89,6 +89,10 @@ if (!isFinalOutput) {
   const dashStats = document.getElementById("xeno-ai-stats");
   const dashPadBar = document.getElementById("xeno-ai-pad-bar");
   const dashPadLabel = document.getElementById("xeno-ai-pad-label");
+  const dashPadPreview = document.getElementById("xeno-ai-pad-preview");
+  const dashPadPreviewCtx = dashPadPreview?.getContext?.("2d") || null;
+  let dashPadPreviewImg = null;
+  let lastPadObs = null;
   const dashPrimaryBtn = document.getElementById("xeno-ai-primary-btn");
   const dashScanBox = document.getElementById("xeno-ai-card-scan-box");
   const dashScanWarning = document.getElementById("xeno-ai-scan-warning");
@@ -175,7 +179,14 @@ if (!isFinalOutput) {
     autoVerifying: false,
     userChoseStep: false,
   };
-  let detector = createTriggerPadDetector({ calibrationFrames: 4, threshold: 0.24, clearStableMs: 1500, minClearFrames: 3 });
+  let detector = createTriggerPadDetector({
+    calibrationFrames: 4,
+    threshold: 0.32,
+    clearStableMs: 1500,
+    minOccupyFrames: 2,
+    minClearFrames: 3,
+    requireRedMarker: true,
+  });
   let prevPadOccupied = false;
   let prevTriggerZoneKey = null;
   let prevHudLayoutKey = null;
@@ -188,11 +199,43 @@ if (!isFinalOutput) {
   let lastThoughtsRenderKey = "";
   let thoughtsFetchInFlight = false;
 
-  function schedulePadCalibration({ delayMs = 1100, clearServerPad = true } = {}) {
+  function renderTriggerPadPreview(patch, obs) {
+    if (!dashPadPreview || !dashPadPreviewCtx || !patch || patch.length !== 48 * 48 * 3) return;
+    dashPadPreview.hidden = false;
+    if (!dashPadPreviewImg) {
+      dashPadPreviewImg = dashPadPreviewCtx.createImageData(48, 48);
+    }
+    const dst = dashPadPreviewImg.data;
+    for (let i = 0, s = 0, d = 0; i < 48 * 48; i++, s += 3, d += 4) {
+      dst[d] = patch[s];
+      dst[d + 1] = patch[s + 1];
+      dst[d + 2] = patch[s + 2];
+      dst[d + 3] = 255;
+    }
+    dashPadPreviewCtx.putImageData(dashPadPreviewImg, 0, 0);
+    // Draw active interior red-marker ROI frame (matches 10% borderMargin = 5px on 48x48)
+    const margin = 5;
+    dashPadPreviewCtx.save();
+    dashPadPreviewCtx.strokeStyle = obs?.calibrating
+      ? "rgba(56, 189, 248, 0.9)"
+      : obs?.state === "occupied"
+        ? "rgba(245, 158, 11, 0.95)"
+        : "rgba(16, 185, 129, 0.85)";
+    dashPadPreviewCtx.lineWidth = 1;
+    dashPadPreviewCtx.strokeRect(margin + 0.5, margin + 0.5, 48 - margin * 2 - 1, 48 - margin * 2 - 1);
+    dashPadPreviewCtx.restore();
+    const redPx = Math.max(0, Math.round(Number(obs?.redPixels) || 0));
+    const scorePct = Math.round(Math.min(1, Number(obs?.score) || 0) * 100);
+    const maskedPx = Math.max(0, Math.round(Number(obs?.maskedPixels) || 0));
+    dashPadPreview.title = `Live Trigger Pad ROI · Red ${redPx}px · Score ${scorePct}%${maskedPx > 0 ? ` · Masked ${maskedPx}px` : ""}`;
+  }
+
+  function schedulePadCalibration({ delayMs = 2200, clearServerPad = true } = {}) {
     const nowMs = Date.now();
     detector.resetBaseline({ settleDelayMs: delayMs, nowMs });
     prevPadOccupied = false;
     lastTriggerFrameId = null;
+    lastPadObs = null;
     if (dashPadBar && dashPadLabel && latestSnapshot?.enabled) {
       dashPadBar.dataset.padState = "calibrating";
       dashPadLabel.textContent = "Learning empty pad surface…";
@@ -354,7 +397,7 @@ if (!isFinalOutput) {
         ...(targetBoard && { boardId: targetBoard }),
         enabled: true,
       });
-      schedulePadCalibration({ delayMs: 1100, clearServerPad: false });
+      schedulePadCalibration({ delayMs: 2200, clearServerPad: false });
       xenoHud.applySnapshot(snap);
       closeAiPage({ skipReturn: true });
       // Leave Settings on a valid inline subtab ("board") before navigating to Dashboard so returning to Settings is never blank!
@@ -626,6 +669,8 @@ if (!isFinalOutput) {
       dashPadBar.hidden = !markerPadEnabled;
     }
     if (m && markerPadEnabled && dashPadBar && dashPadLabel) {
+      const liveRedPx = Number.isFinite(lastPadObs?.redPixels) ? Math.round(lastPadObs.redPixels) : null;
+      const redSuffix = liveRedPx !== null ? ` · Red ${liveRedPx}px` : "";
       if (detector.isCalibrating?.()) {
         dashPadBar.dataset.padState = "calibrating";
         dashPadLabel.textContent = "Learning empty pad surface…";
@@ -634,8 +679,8 @@ if (!isFinalOutput) {
         dashPadBar.dataset.padState = occupied ? "occupied" : "ready";
         const scorePct = Math.round(Math.min(1, Number(m.triggerPad.score) || 0) * 100);
         dashPadLabel.textContent = occupied
-          ? `Marker Detected${m.triggerPad.detectedKind ? ` (${m.triggerPad.detectedKind})` : ""} · ${scorePct}%`
-          : `Trigger Pad Ready · Camera (${scorePct}%)`;
+          ? `Marker Detected${m.triggerPad.detectedKind ? ` (${m.triggerPad.detectedKind})` : ""} · ${scorePct}%${redSuffix}`
+          : `Trigger Pad Ready · Camera (${scorePct}%${redSuffix})`;
       } else {
         dashPadBar.dataset.padState = "manual";
         dashPadLabel.textContent = "Trigger Pad · Manual Mode";
@@ -1089,7 +1134,7 @@ if (!isFinalOutput) {
         });
         xenoHud.setLocalLayoutOverride(null);
         xenoHud.applySnapshot(snap);
-        schedulePadCalibration({ delayMs: 1100, clearServerPad: true });
+        schedulePadCalibration({ delayMs: 2200, clearServerPad: true });
       } catch (err) {
         if (dashStatus) dashStatus.textContent = `Save HUD layout failed: ${err.message}`;
       }
@@ -2327,7 +2372,7 @@ if (!isFinalOutput) {
         rebaseBtn.className = "rd-btn rd-btn-ghost xeno-inline-btn";
         rebaseBtn.textContent = "Re-calibrate Empty Trigger Pad";
         rebaseBtn.addEventListener("click", () => {
-          schedulePadCalibration({ delayMs: 250, clearServerPad: true });
+          schedulePadCalibration({ delayMs: 2200, clearServerPad: true });
           if (dashStatus) dashStatus.textContent = "Learning empty Trigger Pad surface…";
         });
         rulesBox.append(rebaseBtn);
@@ -2921,6 +2966,8 @@ if (!isFinalOutput) {
         const obs = detector.observe(patch, nowMs, {
           holdOccupied: serverBusy || nowMs < holdClearUntilMs,
         });
+        lastPadObs = obs;
+        renderTriggerPadPreview(patch, obs);
 
         // While learning the empty table/board surface after enable or HUD move, show calibrating status & never trigger!
         if (obs.calibrating) {
@@ -2929,6 +2976,15 @@ if (!isFinalOutput) {
             dashPadLabel.textContent = "Learning empty pad surface…";
           }
           return;
+        }
+        if (dashPadBar && dashPadLabel && !obs.occluded) {
+          const occupiedUi = obs.state === "occupied";
+          const scorePct = Math.round(Math.min(1, Number(obs.score) || 0) * 100);
+          const redPx = Math.max(0, Math.round(Number(obs.redPixels) || 0));
+          dashPadBar.dataset.padState = occupiedUi ? "occupied" : "ready";
+          dashPadLabel.textContent = occupiedUi
+            ? `Marker Detected (red cube) · ${scorePct}% · Red ${redPx}px`
+            : `Trigger Pad Ready · Camera (${scorePct}% · Red ${redPx}px)`;
         }
 
         const isOccupiedNow = obs.state === "occupied";
@@ -3363,7 +3419,7 @@ if (!isFinalOutput) {
       });
       pendingActivation = false;
       pendingActivationBoardId = null;
-      schedulePadCalibration({ delayMs: 1100, clearServerPad: false });
+      schedulePadCalibration({ delayMs: 2200, clearServerPad: false });
       renderSetupBanner();
       xenoHud.applySnapshot(snap);
     } catch (err) {
@@ -3484,7 +3540,7 @@ if (!isFinalOutput) {
     const action = btn.dataset.xenoAction;
     if (action === "recalibrate-pad") {
       padCameraAnnouncedBoardId = null;
-      schedulePadCalibration({ delayMs: 250, clearServerPad: true });
+      schedulePadCalibration({ delayMs: 2200, clearServerPad: true });
       if (dashStatus) dashStatus.textContent = "Learning empty Trigger Pad surface…";
       return;
     }
@@ -3564,7 +3620,7 @@ if (!isFinalOutput) {
       void runAction(async () => {
         const boardId = latestSnapshot?.match?.boardId;
         const snap = await apiJson("/api/xeno-ai/match/new", { boardId });
-        schedulePadCalibration({ delayMs: 900, clearServerPad: false });
+        schedulePadCalibration({ delayMs: 2200, clearServerPad: false });
         xenoHud.applySnapshot(snap);
       });
     } else if (action === "scan-cards") {
@@ -3852,15 +3908,17 @@ if (!isFinalOutput) {
     const nextTzKey = tz ? JSON.stringify([tz.sensitivity, tz.occupyStableMs, tz.clearStableMs]) : null;
     if (tz && nextTzKey !== prevTriggerZoneKey) {
       prevTriggerZoneKey = nextTzKey;
-      const th = Math.max(0.14, 0.36 - tz.sensitivity * 0.26);
+      const th = Math.max(0.22, 0.44 - tz.sensitivity * 0.26);
       detector = createTriggerPadDetector({
         threshold: th,
         occupyStableMs: tz.occupyStableMs,
         clearStableMs: Math.max(1500, tz.clearStableMs || 1500),
+        minOccupyFrames: 2,
         minClearFrames: 3,
         calibrationFrames: 4,
+        requireRedMarker: true,
       });
-      detector.resetBaseline({ settleDelayMs: 1100 });
+      detector.resetBaseline({ settleDelayMs: 2200 });
     }
 
     const nextBoardId = snap?.match?.boardId ?? null;
@@ -3876,9 +3934,9 @@ if (!isFinalOutput) {
     if (nextBoardId !== prevMatchBoardId) {
       prevMatchBoardId = nextBoardId;
       padCameraAnnouncedBoardId = null;
-      schedulePadCalibration({ delayMs: 1100, clearServerPad: false });
+      schedulePadCalibration({ delayMs: 2200, clearServerPad: false });
     } else if (nextLayoutKey && prevHudLayoutKey && nextLayoutKey !== prevHudLayoutKey && !hudInteractState?.dragging) {
-      schedulePadCalibration({ delayMs: 1100, clearServerPad: true });
+      schedulePadCalibration({ delayMs: 2200, clearServerPad: true });
     }
     prevHudLayoutKey = nextLayoutKey;
 

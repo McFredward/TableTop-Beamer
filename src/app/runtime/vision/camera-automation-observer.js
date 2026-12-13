@@ -149,10 +149,28 @@ export async function runCameraAutomation() {
     if (frame.width !== setup.width || frame.height !== setup.height) return;
     setup.lastTrackFrame = frameId;
     const trackReading = setup.beads.read(frame, Number(frameId.split("-")[0]));
-    const recentHands = setup.lastHands && performance.now() - setup.lastHands.at <= 1500 ? setup.lastHands.hands : [];
+    const nowMs = performance.now();
+    const recentHands = setup.lastHands && nowMs - setup.lastHands.at <= 1500 ? setup.lastHands.hands : [];
+    const trackOccluders = [];
+    const modelTrackMarkers = [];
+    const modelTrackCoverage = [];
+    let hasFreshTrackModel = false;
+    if (setup.lastModelTrackContext) {
+      for (const entry of setup.lastModelTrackContext.values()) {
+        if (nowMs - entry.at > 3500) continue;
+        if (entry.occluders.length) trackOccluders.push(...entry.occluders);
+        if (entry.hasTrackMarkerClass) {
+          hasFreshTrackModel = true;
+          if (entry.trackMarkers.length) modelTrackMarkers.push(...entry.trackMarkers);
+          if (entry.coverage) modelTrackCoverage.push(entry.coverage);
+        }
+      }
+    }
     const { tracks } = setup.tracks.observe({
       ...trackReading,
       objects: recentHands.length ? [...trackReading.objects, ...recentHands] : trackReading.objects,
+      trackOccluders,
+      ...(hasFreshTrackModel ? { modelTrackMarkers, modelTrackCoverage } : {}),
       frameId,
       classes: recentHands.length ? ["track-marker", "hand"] : ["track-marker"],
       coverage: [0, 0, 1, 1],
@@ -208,6 +226,14 @@ export async function runCameraAutomation() {
           at: current.lastModelResultAt,
         };
       }
+      current.lastModelTrackContext ??= new Map();
+      current.lastModelTrackContext.set(modelId, {
+        at: current.lastModelResultAt,
+        occluders: reading.objects.filter(item => item.kind !== "track-marker" && item.kind !== "hand" && item.confidence >= 0.35),
+        hasTrackMarkerClass: reading.classes.includes("track-marker"),
+        trackMarkers: reading.objects.filter(item => item.kind === "track-marker" && item.confidence >= 0.32),
+        coverage: Array.isArray(reading.coverage) && reading.coverage.length === 4 ? reading.coverage : null,
+      });
       const { actions } = presentationActive ? { actions: [] } : current.bindings.observe(modelId, reading);
       if (!presentationActive && current.alien?.modelId === modelId && reading.classes.includes(current.alien.className)) {
         current.alien.follow(reading);

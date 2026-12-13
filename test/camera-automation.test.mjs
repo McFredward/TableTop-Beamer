@@ -9,6 +9,7 @@ import { readBitmap } from "../src/app/runtime/calibration/calibration-images.js
 import {
   isSteadyArtworkReading, shouldThrottleArtworkObservation,
 } from "../src/app/runtime/vision/camera-automation-observer.js";
+import { filterCameraObjects } from "../src/app/runtime/vision/camera-board-readings.js";
 
 test("switching off invalidates pending camera commands and reenabling requires a fresh reading", () => {
   let now = 1000;
@@ -438,4 +439,25 @@ test("hull-flicker smoothly transitions from red to white after a room's stagger
   let end;
   for (let t = 3100; t <= 3600; t += 100) end = drawAt(t);
   assert.deepEqual(end, { hex: null, blend: 0 });
+});
+
+test("filterCameraObjects preserves escape-pod and track-marker detections near board edges while dropping distant clutter", () => {
+  const width = 1000;
+  const height = 1000;
+  const registration = {
+    contains: ({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height,
+    referenceAt: ({ x, y }) => ({ x: x / width, y: y / height }),
+  };
+  const objects = [
+    { kind: "escape-pod", anchor: [0.42, 1.04], box: [0.39, 1.00, 0.06, 0.08] },
+    { kind: "escape-pod", anchor: [0.42, -0.04], box: [0.39, -0.08, 0.06, 0.08] },
+    { kind: "escape-pod", anchor: [0.42, 1.15], box: [0.39, 1.11, 0.06, 0.08] },
+    { kind: "track-marker", anchor: [0.35, 1.03], box: [0.34, 1.01, 0.02, 0.03] },
+    { kind: "fire", anchor: [0.42, 1.04], box: [0.40, 1.02, 0.04, 0.04] },
+  ];
+  const filtered = filterCameraObjects({ objects }, { registration, width, height });
+  assert.deepEqual(
+    filtered.objects.map(item => [item.kind, item.anchor[1]]),
+    [["escape-pod", 1.04], ["escape-pod", -0.04], ["track-marker", 1.03]],
+  );
 });

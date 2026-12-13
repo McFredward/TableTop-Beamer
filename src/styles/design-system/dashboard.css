@@ -762,6 +762,33 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   color: var(--c-text-2);
 }
 
+.xeno-pad-preview {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border-radius: 5px;
+  border: 1px solid var(--c-border);
+  background: #0b0f14;
+  image-rendering: pixelated;
+  display: block;
+}
+
+.xeno-pad-preview[hidden] {
+  display: none !important;
+}
+
+.xeno-pad-bar[data-pad-state="ready"] .xeno-pad-preview {
+  border-color: rgba(16, 185, 129, 0.55);
+}
+
+.xeno-pad-bar[data-pad-state="occupied"] .xeno-pad-preview {
+  border-color: rgba(245, 158, 11, 0.75);
+}
+
+.xeno-pad-bar[data-pad-state="calibrating"] .xeno-pad-preview {
+  border-color: rgba(56, 189, 248, 0.7);
+}
+
 .xeno-pad-dot {
   width: 8px;
   height: 8px;

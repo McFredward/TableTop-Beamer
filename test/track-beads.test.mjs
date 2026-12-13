@@ -111,3 +111,19 @@ test("a vertical scanner beam or partial hand covering self-destruct slots 1-3 n
   assert.deepEqual(handReading.objects.filter(item => item.track === "self-destruct"), []);
   assert.equal(handReading.emptyDestruction, false);
 });
+
+test("an opaque object encroaching onto zero from the right flank never triggers a false bead", () => {
+  for (const track of kinds) {
+    const scene = renderRails({ light: 0.72, occupied: [] });
+    const zero = layout.find(entry => entry.track === track && entry.value === 0);
+    // Simulate an Escape Pod / Startspieler token overlapping the right half of slot 0 and its right flank.
+    for (let y = zero.cy - 8; y <= zero.cy + 8; y++) {
+      for (let x = zero.cx + 2; x <= zero.cx + 22; x++) {
+        scene.pixels[y * width + x] = Math.round(165 * 0.72 + 2);
+      }
+    }
+    const reading = detectTrackBeads(scene, slots);
+    assert.deepEqual(reading.objects.filter(item => item.track === track), []);
+    if (track === "self-destruct") assert.equal(reading.emptyDestruction, false);
+  }
+});

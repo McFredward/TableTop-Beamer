@@ -802,3 +802,95 @@ test("findOffBoardInterestRegions ignores blank table, board & HUD interiors, an
   assert.equal(spots2[0].changed, true, "Newly changed player-board region must rank #1 with changed=true");
   assert.ok(spots2[0].cy > 0.62, `Expected changed spot in lower-right region, got cy=${spots2[0].cy}`);
 });
+
+test("Hardened TriggerPadDetector (requireRedMarker + minOccupyFrames) rejects neutral shadows, flickering/static red edge bleed, thin bezel strips, and giant red occlusions while detecting real red cubes cleanly", () => {
+  const side = 48;
+  const makeRgb = (r, g, b) => {
+    const arr = new Uint8Array(side * side * 3);
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i] = r; arr[i + 1] = g; arr[i + 2] = b;
+    }
+    return arr;
+  };
+  const paintRect = (base, x0, y0, w, h, r, g, b) => {
+    const copy = Uint8Array.from(base);
+    for (let y = y0; y < y0 + h; y++) {
+      for (let x = x0; x < x0 + w; x++) {
+        const p = (y * side + x) * 3;
+        copy[p] = r; copy[p + 1] = g; copy[p + 2] = b;
+      }
+    }
+    return copy;
+  };
+
+  const emptyWhite = makeRgb(240, 242, 245);
+  // Empty surface with a pulsing/static red projector artifact on top-left corner inside the margin (x=6..13, y=6..10)
+  const emptyWithStaticRedA = paintRect(emptyWhite, 6, 6, 8, 5, 245, 25, 35);
+  const emptyWithStaticRedB = paintRect(emptyWhite, 6, 6, 8, 5, 220, 40, 48);
+  const emptyWithFlicker = paintRect(emptyWhite, 6, 6, 8, 5, 255, 18, 28);
+
+  // Neutral dark 6x6 shadow in center -> MUST NEVER trigger when requireRedMarker=true!
+  const neutralShadow = paintRect(emptyWithStaticRedA, 20, 20, 6, 6, 175, 178, 182);
+  // Thin 2px red bezel strip hugging the inner margin edge (x=5..42, y=5..6) -> MUST be rejected!
+  const thinRedBezel = paintRect(emptyWithStaticRedA, 5, 5, 34, 2, 235, 25, 35);
+  // Giant red card/sleeve covering >55% of the interior -> MUST be treated as occlusion, NOT a cube!
+  const giantRedCard = paintRect(emptyWithStaticRedA, 5, 5, 36, 30, 215, 28, 34);
+  // Genuine 7x7 red damage cube placed in center -> MUST trigger cleanly after minOccupyFrames=2 & occupyStableMs!
+  const realRedCube = paintRect(emptyWithStaticRedA, 20, 20, 7, 7, 215, 28, 34);
+
+  const det = createTriggerPadDetector({
+    threshold: 0.32,
+    occupyStableMs: 900,
+    clearStableMs: 900,
+    minOccupyFrames: 2,
+    minClearFrames: 3,
+    calibrationFrames: 3,
+    requireRedMarker: true,
+  });
+
+  // 1. Multi-frame calibration learns empty surface + masks static/flickering red corner pixels
+  det.resetBaseline({ settleDelayMs: 2000, nowMs: 0 });
+  assert.equal(det.observe(realRedCube, 1000).calibrating, true);
+  assert.equal(det.observe(emptyWithStaticRedA, 2100).calibrating, true);
+  assert.equal(det.observe(emptyWithStaticRedB, 2500).calibrating, true);
+  const ready = det.observe(emptyWithStaticRedA, 2900);
+  assert.equal(ready.calibrating, false);
+  assert.equal(ready.state, "empty");
+  assert.ok(ready.maskedPixels >= 40, `Expected static red pixels masked, got ${ready.maskedPixels}`);
+
+  // 2. Pulsing red corner, neutral shadow, thin bezel strip, and giant red card all NEVER false-trigger!
+  for (const [label, frame] of [
+    ["flicker", emptyWithFlicker],
+    ["shadow", neutralShadow],
+    ["thinBezel", thinRedBezel],
+    ["giantRedCard", giantRedCard],
+  ]) {
+    det.observe(frame, 3500);
+    const res = det.observe(frame, 5000);
+    assert.equal(res.state, "empty", `Case ${label} must NEVER trigger occupied`);
+    assert.equal(res.changed, false);
+  }
+  assert.equal(det.observe(giantRedCard, 5500).occluded, true);
+
+  // 3. Single glitch frame of red cube followed by empty does NOT trigger occupied (minOccupyFrames=2!)
+  assert.equal(det.observe(realRedCube, 6000).state, "empty");
+  assert.equal(det.observe(emptyWithStaticRedA, 6500).state, "empty");
+
+  // 4. Genuine sustained red cube (2+ frames & >= 900ms) triggers occupied cleanly!
+  const p1 = det.observe(realRedCube, 7000);
+  assert.equal(p1.pending, "occupied");
+  assert.equal(p1.state, "empty");
+  assert.ok(p1.redPixels >= 40);
+  const p2 = det.observe(realRedCube, 7500); // 2nd frame, only 500ms < 900ms
+  assert.equal(p2.state, "empty");
+  const occ = det.observe(realRedCube, 8100); // >= 2 frames & 1100ms >= 900ms
+  assert.equal(occ.changed, true);
+  assert.equal(occ.state, "occupied");
+
+  // 5. Removing the cube clears cleanly after 3 frames & 900ms
+  assert.equal(det.observe(emptyWithStaticRedA, 8600).state, "occupied");
+  assert.equal(det.observe(emptyWithStaticRedA, 9100).state, "occupied");
+  const clr = det.observe(emptyWithStaticRedA, 9700);
+  assert.equal(clr.changed, true);
+  assert.equal(clr.state, "empty");
+});

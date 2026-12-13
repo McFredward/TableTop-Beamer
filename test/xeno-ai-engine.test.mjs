@@ -1282,3 +1282,88 @@ test("Undo during active turn scan or card scan aborts the in-flight request cle
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("Xeno AI engine retries automatically when the model targets a 2-player room without naming a specific Character", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-multiplayer-"));
+  try {
+    let calls = 0;
+    let sawMultiCharPromptHint = false;
+    let sawDisambiguationError = false;
+    let engine;
+    const fakeProviders = {
+      async invokeStructured({ userPrompt }) {
+        calls++;
+        if (userPrompt.includes("MULTIPLE LIVING CHARACTERS (2)")) sawMultiCharPromptHint = true;
+        if (userPrompt.includes("2 living Characters")) sawDisambiguationError = true;
+        const hand = engine.getDebugSnapshot("nemesis-board-a").debug.hand;
+        const cardId = hand[0];
+        if (calls === 1) {
+          return {
+            providerId: "mock",
+            model: "mock-1",
+            decision: {
+              action: "play",
+              cardId,
+              mode: "attack",
+              keepCardId: null,
+              move: null,
+              attack: { intruderType: "Adult", room: "018", targetCharacter: "Character in Room 018" },
+              effect: null,
+              publicDirective: "Adult in Room 018 attacks the Character in Room 018.",
+              thoughtProcess: "Attack player in 018.",
+              tacticalMemory: { revealedRooms: {}, suspectedPlayerPlans: [], intruderTracking: [], strategyNotes: "" },
+            },
+          };
+        }
+        return {
+          providerId: "mock",
+          model: "mock-1",
+          decision: {
+            action: "play",
+            cardId,
+            mode: "attack",
+            keepCardId: null,
+            move: null,
+            attack: { intruderType: "Adult", room: "018", targetCharacter: "Character with pink base ring" },
+            effect: null,
+            publicDirective: "Adult in Room 018 attacks the pink-ring Character.",
+            thoughtProcess: "Focus-fire the wounded pink-ring Character in 018.",
+            tacticalMemory: { revealedRooms: {}, suspectedPlayerPlans: [], intruderTracking: [], strategyNotes: "" },
+          },
+        };
+      },
+    };
+
+    engine = createXenoAiEngine({
+      stateFilePath: path.join(dir, "runtime-xeno-ai.json"),
+      providers: fakeProviders,
+      getActiveBoardId: () => "nemesis-board-a",
+      getBoardConfig: () => ({
+        supported: true,
+        enabled: true,
+        eventPhaseMode: "official-p27",
+        cardChoiceMode: "manual-table",
+        boardHighlights: { enabled: true, soundEffects: false },
+        triggerZone: { cameraEnabled: false },
+      }),
+      random: () => 0.2,
+    });
+
+    await engine.setEnabled("nemesis-board-a", true, { startNew: true });
+    const res = await engine.triggerTurn({
+      boardId: "nemesis-board-a",
+      boardObservation: {
+        byRoom: { "018": { alien: 1, character: 2 } },
+        byCorridor: {},
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(calls, 2);
+    assert.equal(sawMultiCharPromptHint, true);
+    assert.equal(sawDisambiguationError, true);
+    assert.match(res.snapshot.match.activePlay.highlights.rooms[0].label, /pink base ring/i);
+    assert.match(res.snapshot.match.activePlay.publicDirective, /pink-ring/i);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

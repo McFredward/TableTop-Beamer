@@ -1099,35 +1099,35 @@ function createXenoHudController() {
     const dx = r * 0.86;
     const dy = r * 0.48;
     c.save();
-    // Top face (bright crimson)
+    // Top face (cool ice-cyan — strictly zero red light so projector bleed never false-triggers red-cube CV!)
     c.beginPath();
     c.moveTo(cx, cy - r);
     c.lineTo(cx + dx, cy - r + dy);
     c.lineTo(cx, cy - r + dy * 2);
     c.lineTo(cx - dx, cy - r + dy);
     c.closePath();
-    c.fillStyle = "#ff4d5e";
+    c.fillStyle = "#7dd3fc";
     c.fill();
-    // Left face (medium red)
+    // Left face (medium cyan)
     c.beginPath();
     c.moveTo(cx - dx, cy - r + dy);
     c.lineTo(cx, cy - r + dy * 2);
     c.lineTo(cx, cy + r);
     c.lineTo(cx - dx, cy + r - dy);
     c.closePath();
-    c.fillStyle = "#d91e36";
+    c.fillStyle = "#38bdf8";
     c.fill();
-    // Right face (deep red)
+    // Right face (deep slate-blue)
     c.beginPath();
     c.moveTo(cx + dx, cy - r + dy);
     c.lineTo(cx, cy - r + dy * 2);
     c.lineTo(cx, cy + r);
     c.lineTo(cx + dx, cy + r - dy);
     c.closePath();
-    c.fillStyle = "#961224";
+    c.fillStyle = "#0369a1";
     c.fill();
     // Crisp white edge outline
-    c.strokeStyle = "rgba(255, 235, 238, 0.85)";
+    c.strokeStyle = "rgba(224, 242, 254, 0.9)";
     c.lineWidth = Math.max(0.8, size * 0.07);
     c.beginPath();
     c.moveTo(cx, cy - r);
@@ -1154,10 +1154,11 @@ function createXenoHudController() {
     const topH = Math.max(12, Math.min(20, padH * 0.19));
     const botH = Math.max(10, Math.min(16, padH * 0.14));
 
-    // Top header strip with 3D red cube icon + phase prompt (outside inner CV ROI)
+    // Top header strip with monochrome cyan 3D cube icon + phase prompt (zero red channels!)
+    const padAccent = accentColor || "#38bdf8";
     const iconSz = showCubeIcon ? Math.max(8, Math.min(14, topH * 0.72)) : 0;
     c.font = `bold ${f1}px monospace`;
-    c.fillStyle = accentColor || "#ff4455";
+    c.fillStyle = padAccent;
     c.textBaseline = "middle";
     if (showCubeIcon) {
       const tw = Math.min(padW - iconSz - 8, c.measureText(topLabel).width);
@@ -1176,7 +1177,7 @@ function createXenoHudController() {
     const iw = Math.max(12, padW - 6);
     const ih = Math.max(12, padH - topH - botH - 2);
     const corner = Math.min(iw, ih) * 0.24;
-    c.strokeStyle = "rgba(215, 228, 240, 0.78)";
+    c.strokeStyle = "rgba(205, 228, 244, 0.76)";
     c.lineWidth = Math.max(1.8, Math.min(iw, ih) * 0.032);
     const drawCorner = (x0, y0, sx, sy) => {
       c.beginPath();
@@ -1190,8 +1191,8 @@ function createXenoHudController() {
     drawCorner(ix + iw, iy + ih, -1, -1);
     drawCorner(ix, iy + ih, 1, -1);
 
-    // Subtle colored outer pulse line ONLY along the very bottom strip (outside CV ROI)
-    c.fillStyle = accentColor || "#ff4455";
+    // Subtle cool-spectrum outer pulse line ONLY along the very bottom strip (outside CV ROI, zero red bleed)
+    c.fillStyle = padAccent;
     c.globalAlpha = 0.55 + 0.45 * pulse;
     c.fillRect(padX + 2, padY + padH - 2, padW - 4, 2);
     c.globalAlpha = 1;
@@ -1220,13 +1221,15 @@ function createXenoHudController() {
     const needsRemoveCube = isActivePlay && occupied;
     const needsDropToAcknowledge = match.phase === "active_play" && !occupied && hasBoardHighlights;
     const needsRemoveInStandby = (match.phase === "standby" || match.phase === "error") && occupied;
+    // Strictly cool-spectrum (cyan/emerald/sky/white) accents on the Trigger Pad itself so zero
+    // projected red channels can ever spill into the red-cube camera ROI!
     const accentColor = needsRemoveCube || needsDropToAcknowledge
-      ? "#ff3355"
+      ? "#38e8ff"
       : isCardScan
-        ? "#ff9a2e"
+        ? "#60a5fa"
         : occupied
-          ? "#f5b82e"
-          : palette.accent;
+          ? "#7dd3fc"
+          : "#25e08a";
 
     const topLabel = isBusy
       ? "THINKING..."
@@ -1266,7 +1269,7 @@ function createXenoHudController() {
     drawCubePadBox(c, scanX, scanY, scanW, scanH, {
       topLabel: "SCAN CUBE",
       subLabel: "SLIDE HERE",
-      accentColor: "#ff9a2e",
+      accentColor: "#60a5fa",
       showCubeIcon: true,
       pulse,
     });

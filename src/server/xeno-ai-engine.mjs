@@ -927,6 +927,7 @@ export function createXenoAiEngine({
             localTableSpots: Array.isArray(localTableSpots) ? localTableSpots : [],
             cameraProjection: effectiveProjection,
             hudLayout: cfg.hudLayout,
+            turn: match.turnNumber + 1,
             now: now(),
           })
         : null;
@@ -1090,7 +1091,7 @@ export function createXenoAiEngine({
           return { ok: true, cancelled: true, snapshot: getPublicSnapshot(boardId) };
         }
         if (response.sessionId) nextSessionId = response.sessionId;
-        const check = validateXenoDecision(match, response.decision);
+        const check = validateXenoDecision(match, response.decision, { boardObservation: currentObs });
         void appendThoughtLog({
           eventType: check.valid ? "turn_decision" : "turn_validation_retry",
           matchId: match.matchId,
@@ -1117,6 +1118,7 @@ export function createXenoAiEngine({
                 move: response.decision.move ?? null,
                 attack: response.decision.attack ?? null,
                 effect: response.decision.effect ?? null,
+                observedTableSpots: Array.isArray(response.decision.observedTableSpots) ? response.decision.observedTableSpots : [],
                 publicDirective: response.decision.publicDirective ?? "",
               }
             : null,

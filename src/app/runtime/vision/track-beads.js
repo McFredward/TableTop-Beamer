@@ -25,6 +25,7 @@ export function prepareTrackBeads(slots, board, reference, frameSize) {
       }
     }
     const samples = [], border = [], outer = [];
+    const flanks = { left: [], right: [] };
     let sum = 0, square = 0, borderSum = 0, borderSquare = 0, darkCoreCount = 0;
     for (let row = -15; row <= 15; row++) {
       for (let col = -15; col <= 15; col++) {
@@ -80,12 +81,32 @@ export function prepareTrackBeads(slots, board, reference, frameSize) {
         });
       }
     }
+    if (slot.value === 0) {
+      // Sample left/right flanks immediately outside endpoint slots (Skull / Round 0)
+      // so side-encroaching objects (Escape Pods, Startspieler markers) mark the slot occluded.
+      for (const [side, minCol, maxCol] of [["left", -21, -17], ["right", 17, 25]]) {
+        for (let row = -10; row <= 10; row += 2) {
+          for (let col = minCol; col <= maxCol; col += 2) {
+            const dx = col * 0.96, dy = row * 1.63;
+            const refX = (x + dx * 0.001) * (reference.width - 1);
+            const refY = (y + dy * 0.001) * (reference.height - 1);
+            const refValue = gray(reference, refX, refY);
+            if (!Number.isFinite(refValue)) continue;
+            flanks[side].push({
+              x: center.x + dx * (vx.x - center.x) + dy * (vy.x - center.x),
+              y: center.y + dx * (vx.y - center.y) + dy * (vy.y - center.y),
+              value: refValue,
+            });
+          }
+        }
+      }
+    }
     const xs = slot.polygon.map(point => point.x), ys = slot.polygon.map(point => point.y);
     const left = Math.min(...xs), top = Math.min(...ys);
     return {
       ...slot, samples, sum, variance: square * samples.length - sum * sum, darkCoreCount,
       border, borderSum, borderVariance: borderSquare * border.length - borderSum * borderSum,
-      outer,
+      outer, flanks,
       anchor: [center.x / frameSize.width, center.y / frameSize.height],
       box: [left, top, Math.max(...xs) - left, Math.max(...ys) - top],
     };
@@ -131,6 +152,45 @@ function medianOf(values) {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
+function isFlankDisturbed(frame, slot, railModel, baseDx = 0, baseDy = 0) {
+  if (!slot.flanks || !railModel || !Number.isFinite(railModel.gain) || railModel.gain <= 0.05) return false;
+  const { gain, bias } = railModel;
+  const pixelThreshold = Math.max(16, 32 * gain);
+  const meanThreshold = Math.max(18, 34 * gain);
+  for (const samples of [slot.flanks.left, slot.flanks.right]) {
+    if (!samples?.length) continue;
+    let bestMean = Infinity;
+    let bestRatio = 1;
+    let validEnough = false;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        let sumDiff = 0;
+        let disturbed = 0;
+        let count = 0;
+        for (const sample of samples) {
+          const observed = gray(frame, sample.x + baseDx + ox, sample.y + baseDy + oy);
+          if (!Number.isFinite(observed)) continue;
+          const expected = gain * sample.value + bias;
+          const diff = Math.abs(observed - expected);
+          sumDiff += diff;
+          if (diff > pixelThreshold) disturbed++;
+          count++;
+        }
+        if (count < 6) continue;
+        validEnough = true;
+        const mean = sumDiff / count;
+        const ratio = disturbed / count;
+        if (mean < bestMean) {
+          bestMean = mean;
+          bestRatio = ratio;
+        }
+      }
+    }
+    if (validEnough && bestMean > meanThreshold && bestRatio >= 0.45) return true;
+  }
+  return false;
+}
+
 function intensityFit(frame, slot, range = 2) {
   const { samples, sum, variance } = slot;
   const n = samples.length;
@@ -173,7 +233,7 @@ function intensityFit(frame, slot, range = 2) {
         }
         if (sample.darkDeep && residual > deepThreshold) deepHighlights++;
       }
-      best = { correlation, highlights, faintHighlights, relativeHighlights,
+      best = { correlation, gain, bias, highlights, faintHighlights, relativeHighlights,
         coreHighlights, deepHighlights, relativeCoreHighlights, dx, dy };
     }
   }
@@ -187,20 +247,23 @@ function separatesFromNumberedFields(end, numbered) {
   const separation = sorted[0] - end.fit.correlation;
   return end.slot.track === "round"
     ? median >= 0.55 && median - end.fit.correlation >= 0.27 && separation >= 0.13
-    : median >= 0.60 && median - end.fit.correlation >= 0.08 && separation >= 0;
+    : median >= 0.60 && median - end.fit.correlation >= 0.14 && separation >= 0.04;
 }
 
-function recoverZero(frame, endpoint, numbered, occluded) {
+function recoverZero(frame, endpoint, numbered, occluded, railModel) {
   if (!endpoint || numbered.length < 3 || occluded.has(endpoint.slot)) return null;
   // Give the bare end symbol a wider alignment search before treating
   // a mismatch as a bead. The smaller window is enough for the digits.
   const { slot } = endpoint;
   const round = slot.track === "round";
-  const maxCorrelation = round ? 0.35 : 0.65;
+  const maxCorrelation = round ? 0.35 : 0.58;
   if (endpoint.fit.correlation > maxCorrelation) return null;
   const fit = intensityFit(frame, slot, 7);
   if (!fit || fit.correlation > maxCorrelation || fit.relativeHighlights < (round ? 16 : 24)) return null;
   if (!round && slot.darkCoreCount >= 20 && fit.relativeCoreHighlights < 10) return null;
+  // Opaque side-overlapping pieces (Escape Pods, Startspieler tokens) destroy the printed border or disturb the flank.
+  if (!showsPrintedBorder(frame, slot, fit.dx, fit.dy)) return null;
+  if (isFlankDisturbed(frame, slot, railModel, fit.dx, fit.dy)) return null;
   const end = { slot, fit };
   const correlations = numbered.map(item => item.fit.correlation);
   if (separatesFromNumberedFields(end, correlations)) return { slot };
@@ -232,7 +295,18 @@ export function detectTrackBeads(frame, slots) {
   // fewer than half the rail is covered and the rail median stays high.
   const occludedSlots = new Set();
   const occludedTracks = new Set();
+  const railModels = new Map();
   for (const [track, readings] of slotReadings) {
+    const cleanNumbered = readings.filter(item => item.slot.value > 0 && item.fit && item.fit.correlation >= 0.55);
+    const railModel = cleanNumbered.length >= 2
+      ? {
+          gain: medianOf(cleanNumbered.map(item => item.fit.gain)),
+          bias: medianOf(cleanNumbered.map(item => item.fit.bias)),
+          dx: Math.round(medianOf(cleanNumbered.map(item => item.fit.dx))),
+          dy: Math.round(medianOf(cleanNumbered.map(item => item.fit.dy))),
+        }
+      : null;
+    if (railModel) railModels.set(track, railModel);
     const validOuter = readings.map(item => item.outerLevel).filter(Number.isFinite);
     const medianOuter = validOuter.length >= 3 ? medianOf(validOuter) : NaN;
     const directlyOccluded = new Set();
@@ -242,9 +316,11 @@ export function detectTrackBeads(frame, slots) {
         ? Math.abs(outerLevel - medianOuter) : 0;
       reading.medianOuter = medianOuter;
       const outerDisturbed = outDiff > 28;
+      const flankDisturbed = slot.value === 0 && railModel &&
+        isFlankDisturbed(frame, slot, railModel, fit?.dx ?? railModel.dx, fit?.dy ?? railModel.dy);
       const flatOcclusion = fit && fit.correlation < 0.35 && fit.highlights < 12 &&
         !showsPrintedBorder(frame, slot, fit.dx, fit.dy);
-      if (outerDisturbed || flatOcclusion) {
+      if (outerDisturbed || flankDisturbed || flatOcclusion) {
         directlyOccluded.add(slot);
         occludedSlots.add(slot);
       }
@@ -305,12 +381,19 @@ export function detectTrackBeads(frame, slots) {
           coreVerified = distinctDrop;
         }
         activeFit = checkFit;
+      } else if (slot.value === 0) {
+        const fit4 = intensityFit(frame, slot, 4);
+        if (!fit4 || fit4.correlation > 0.70) continue;
+        if (fit4.correlation > fit.correlation + 0.04) {
+          activeFit = fit4;
+          borderOffset = [fit4.dx, fit4.dy];
+        }
       }
 
       // An occluding object distorts the digit and its surrounding print.
-      // Only check the border for unusually broad or strong changes.
-      if ((activeFit.correlation < 0.28 || activeFit.highlights > slot.samples.length * 0.20) &&
-          !showsPrintedBorder(frame, slot, borderOffset[0], borderOffset[1])) continue;
+      // Always verify the printed border on endpoint slots (value === 0) and on strong changes.
+      if ((slot.value === 0 || activeFit.correlation < 0.35 || activeFit.highlights > slot.samples.length * 0.16) &&
+          !showsPrintedBorder(frame, slot, borderOffset[0] || activeFit.dx, borderOffset[1] || activeFit.dy)) continue;
       // A visibly distorted digit requires fewer independent highlights.
       const requiredHighlights = activeFit.correlation <= 0.52 && slot.value > 0 ? 12 : 24;
       const score = count => 1 - activeFit.correlation + Math.min(count / slot.samples.length, 0.2) * 1.6;
@@ -334,7 +417,8 @@ export function detectTrackBeads(frame, slots) {
   // A faint reflection can still be corroborated by the distortion of the printed symbol.
   const faintEnd = endFit && endFit.correlation >= 0.19 && endFit.correlation <= 0.35 && endSeparation >= 0.27;
   if (endFit && !occludedSlots.has(roundEnd.slot) && roundAlignment >= 0.60 && endFit.correlation <= 0.42 &&
-      endSeparation >= 0.21 && endFit.faintHighlights >= (faintEnd ? 12 : 24)) {
+      endSeparation >= 0.21 && endFit.faintHighlights >= (faintEnd ? 12 : 24) &&
+      showsPrintedBorder(frame, roundEnd.slot, endFit.dx, endFit.dy)) {
     const proposals = (ranked.get("round") ?? []).filter(({ slot }) => slot.value !== 0);
     const score = 1 - roundEnd.fit.correlation +
       Math.min(roundEnd.fit.faintHighlights / roundEnd.slot.samples.length, 0.2) * 1.6;
@@ -367,7 +451,7 @@ export function detectTrackBeads(frame, slots) {
     }
     const allowRecoverZero = track === "self-destruct" ? !slot && !proposals.length : slot?.value !== 0;
     if (allowRecoverZero) {
-      const recovered = recoverZero(frame, endpoints.get(track), numberedByTrack.get(track) ?? [], occludedSlots);
+      const recovered = recoverZero(frame, endpoints.get(track), numberedByTrack.get(track) ?? [], occludedSlots, railModels.get(track));
       if (recovered) slot = recovered.slot;
       if (recovered?.alignment) fits.set(track, recovered.alignment);
     }

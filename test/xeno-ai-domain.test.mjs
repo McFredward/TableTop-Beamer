@@ -41,6 +41,7 @@ import {
   applyHomography2D,
   buildLocalScanFocus,
   mergeAiScoutScanFocus,
+  mergeKnownTableSpots,
   projectCameraSpotToTableSpot,
   computeProjectorBoardBounds,
   computeResizedXenoHudLayout,
@@ -552,4 +553,84 @@ test("Larva attacks skip Intruder Attack card scanning (direct infestation) and 
   assert.equal(afterAdultAtk.phase, "card_scan");
   assert.equal(afterAdultAtk.activePlay.cardScan.kind, "attack");
   assert.equal(afterAdultAtk.activePlay.cardScan.slotCount, highAtkCard.attackDrawCount);
+});
+
+test("validateXenoDecision rejects vague singular targets when 2+ living Characters occupy the target room", () => {
+  const baseState = {
+    ...createInitialXenoMatch({ boardId: "nemesis-board-a", random: () => 0.2 }),
+    hand: ["action-01", "action-02"],
+  };
+  const twoPlayersObs = { byRoom: { "018": { alien: 1, character: 2 } } };
+  const onePlayerObs = { byRoom: { "018": { alien: 1, character: 1 } } };
+
+  // 1. Generic targetCharacter in a 2-player room -> rejected!
+  const vagueTarget = validateXenoDecision(baseState, {
+    action: "play",
+    cardId: "action-01",
+    mode: "attack",
+    attack: { room: "018", intruderType: "Adult", targetCharacter: "Character in Room 018" },
+    publicDirective: "Adult in Room 018 attacks the Character in Room 018: draw 2 Attack cards.",
+  }, { boardObservation: twoPlayersObs });
+  assert.equal(vagueTarget.valid, false);
+  assert.match(vagueTarget.errors[0], /2 living Characters/i);
+
+  // 2. Specific targetCharacter but vague publicDirective in a 2-player room -> rejected!
+  const vagueDirective = validateXenoDecision(baseState, {
+    action: "play",
+    cardId: "action-01",
+    mode: "attack",
+    attack: { room: "018", intruderType: "Adult", targetCharacter: "Pink-ring Character" },
+    publicDirective: "Adult in Room 018 attacks the Character in Room 018.",
+  }, { boardObservation: twoPlayersObs });
+  assert.equal(vagueDirective.valid, false);
+  assert.match(vagueDirective.errors[0], /publicDirective/i);
+
+  // 3. Specific targetCharacter AND disambiguated publicDirective -> accepted!
+  const specificAttack = validateXenoDecision(baseState, {
+    action: "play",
+    cardId: "action-01",
+    mode: "attack",
+    attack: { room: "018", intruderType: "Adult", targetCharacter: "Character with pink base ring" },
+    publicDirective: "Adult in Room 018 attacks the pink-ring Character: draw 2 Attack cards.",
+  }, { boardObservation: twoPlayersObs });
+  assert.equal(specificAttack.valid, true);
+
+  // 4. Generic targetCharacter in a 1-player room -> still accepted!
+  const soloRoom = validateXenoDecision(baseState, {
+    action: "play",
+    cardId: "action-01",
+    mode: "attack",
+    attack: { room: "018", intruderType: "Adult", targetCharacter: "Character in Room 018" },
+    publicDirective: "Adult in Room 018 attacks the Character in Room 018.",
+  }, { boardObservation: onePlayerObs });
+  assert.equal(soloRoom.valid, true);
+});
+
+test("mergeKnownTableSpots expires stale spots and buildLocalScanFocus ignores unchanged static clutter when tactical or changed spots exist", () => {
+  const camToProjH = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const camToBoardH = [2, 0, -0.5, 0, 1 / 0.7, -0.15 / 0.7, 0, 0, 1];
+  const hudLayout = { ...DEFAULT_XENO_AI_HUD_LAYOUT, x: -0.35, y: 0.1, width: 0.30, height: 0.75 };
+
+  // Old spot from Turn 1 expires once Turn 5 flags a new tactical spot (e.g. player board with Larva)
+  const existing = [{ cx: 0.88, cy: 0.20, cw: 0.14, ch: 0.16, weight: 0.85, updatedTurn: 1 }];
+  const merged = mergeKnownTableSpots(existing, [{ cx: 0.88, cy: 0.80, cw: 0.14, ch: 0.16 }], { turn: 5 });
+  assert.equal(merged.length, 1);
+  assert.ok(Math.abs(merged[0].cy - 0.80) < 1e-4, "Stale Turn-1 spot must expire once Turn 5 replaces focus");
+
+  // Unchanged static local spots (changed: false) must NOT be appended alongside fresh AI tactical / changed spots
+  const focus = buildLocalScanFocus({
+    boardId: "nemesis-lockdown-b",
+    boardObservation: { byRoom: { "016": { character: 1, alien: 1 } } },
+    knownTableSpots: merged,
+    localTableSpots: [
+      { cx: 0.88, cy: 0.50, cw: 0.14, ch: 0.16, changed: true, weight: 0.85 },  // fresh wound/card change -> INCLUDED (#1)
+      { cx: 0.10, cy: 0.85, cw: 0.14, ch: 0.16, changed: false, weight: 0.90 }, // static unchanged clutter -> EXCLUDED
+    ],
+    cameraProjection: { camToProjH, camToBoardH, boardAspect: 1.5 },
+    hudLayout,
+    turn: 6,
+  });
+  assert.equal(focus.tableSpots.length, 2, "Only the fresh changed spot + active AI tactical spot should highlight");
+  assert.ok(Math.abs(focus.tableSpots[0].py - 0.50) < 1e-3, "Fresh changed player board must rank #1");
+  assert.ok(Math.abs(focus.tableSpots[1].py - 0.80) < 1e-3, "Active AI-flagged tactical board must rank #2");
 });
