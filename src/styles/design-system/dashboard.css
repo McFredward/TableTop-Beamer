@@ -368,6 +368,30 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
   overflow-wrap: anywhere;
 }
 
+.dir-obsidian :is(#inside-global-buttons, #outside-global-buttons) {
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 8px;
+}
+
+.dir-obsidian :is(#inside-global-buttons, #outside-global-buttons) > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--rd-hit);
+  height: auto;
+  padding: 8px 10px;
+  border-radius: var(--rd-r-md);
+  font-size: 13px;
+  line-height: 1.25;
+  text-align: center;
+  text-wrap: balance;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
 @media (min-width: 921px), (orientation: landscape) {
   .dir-obsidian .dashboard .dashboard-sticky-shell { display: none; }
 }

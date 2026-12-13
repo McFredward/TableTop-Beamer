@@ -299,6 +299,7 @@
       button.type = "button";
       button.dataset.global = definition.id;
       button.textContent = definition.name;
+      button.title = definition.name;
       ctx.insideGlobalButtons.append(button);
     }
   }
@@ -315,6 +316,7 @@
       button.dataset.global = definition.id;
       button.dataset.globalScope = "outside";
       button.textContent = definition.name;
+      button.title = definition.name;
       ctx.outsideGlobalButtons.append(button);
     }
   }
