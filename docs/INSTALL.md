@@ -1,73 +1,52 @@
-# Installation — Quick Start for Non-Developers
+# Installation
 
-This guide is for **operators** (not developers) who just want to run
-TT-Beamer on their game-night machine without learning Node.js or npm.
+This guide is for anyone who just wants to run TableTop Beamer for game night
+without setting up Node.js or developer tools manually.
 
-> **TL;DR**
-> - **Linux:** Open a terminal in the project folder → run `./start.sh`.
-> - **Windows:** Double-click `start.bat`.
->
-> First run takes ~2-5 minutes (downloads Node + dependencies).
-> After that, every subsequent start is under 30 seconds.
+**Quick summary:**
+- **Linux:** Open a terminal in the project folder and run `./start.sh`.
+- **Windows:** Double-click `start.bat` in File Explorer.
+
+The first start takes about 2–5 minutes while it downloads everything it needs.
+After that, starting TT-Beamer takes under 30 seconds.
+
+## Contents
+
+- [What the start scripts do](#what-the-start-scripts-do)
+- [Linux (Debian / Ubuntu / Mint / Pop!_OS)](#linux-debian--ubuntu--mint--pop_os)
+- [Windows 10 / 11](#windows-10--11)
+- [Optional features (updates, camera, AI)](#optional-features-updates-camera-ai)
+- [Troubleshooting](#troubleshooting)
+- [Advanced: run without the launcher](#advanced-run-without-the-launcher)
 
 ---
 
 ## What the start scripts do
 
-When you run `start.sh` or `start.bat`, the script:
+When you run `start.sh` or `start.bat`, the launcher handles setup automatically:
 
-1. **Downloads a portable Node.js 22** into `.node-portable/` *inside the
-   project folder*. No admin / sudo needed for this step — the Node binary
-   lives only here, never in your system.
-2. **Checks that system tools are installed** (Chrome/Edge browser,
-   ffmpeg, on Linux also Xvfb).
-   - On **Debian/Ubuntu Linux**, missing tools are installed via
-     `sudo apt install` — you'll be prompted once for your password.
-   - On **Windows**, Chrome or Edge must already be present (Edge ships
-     with Windows by default). ffmpeg is fetched as a portable zip into
-     `ffmpeg-portable/` — no admin needed.
-3. **Installs the project dependencies** by running `npm ci`. Mediasoup
-   downloads a prebuilt worker when available. On Linux, the first run can
-   take longer if it needs to compile the worker.
-4. **Starts the server** in the background.
-5. **Opens the dashboard** at http://localhost:4173/ in your default
-   browser. The console also prints the **LAN URL** (e.g.
-   `http://192.168.0.80:4173/`) — open that on your phone/tablet, and
-   the `/output/` URL on your projector Pi.
+1. **Downloads a local copy of Node.js 22** into `.node-portable/` inside the
+   project folder. Nothing is installed globally on your system.
+2. **Checks required system tools** (Chrome or Edge, `ffmpeg`, and on Linux
+   `xvfb` to render the projector stream off-screen):
+   - On **Debian/Ubuntu Linux**, missing packages are installed via
+     `sudo apt install` (asks once for your password).
+   - On **Windows**, Microsoft Edge (built into Windows) or Google Chrome is
+     used, and `ffmpeg` is downloaded as a portable copy into
+     `ffmpeg-portable/` (no admin rights needed).
+3. **Installs project packages** (`npm ci`), including the built-in video
+   streaming component that sends the projection to your Raspberry Pi. On Linux,
+   the first run can take a little longer if that component has to be compiled.
+4. **Prepares the Nemesis piece-recognition model** (if camera vision is
+   enabled, default on).
+5. **Starts the server and opens the dashboard** at `http://localhost:4173/`.
+   The console also prints your local network addresses (for example
+   `http://192.168.x.x:4173/`) to open on your phone/tablet and `/output/` on
+   your Raspberry Pi.
 
-Press **Ctrl+C** in the terminal/console window to stop the server cleanly.
-
-### Release updates
-
-TT-Beamer checks GitHub for a newer stable release at startup. When an update
-is available, open the dashboard on the server computer and choose **Update
-and restart** or **Later**. The dashboard shows the download progress and
-reconnects after the launcher restarts the server. Offline startup works
-as usual.
-
-Automatic installation supports unpacked releases and Git checkouts that can
-fast-forward to the release tag. The updater keeps local board edits and uploaded media.
-Release tags such as `v2.1.0` must match the version in `package.json`.
-
-### Board camera for Nemesis & Nemesis: Lockdown
-
-The launcher downloads and checks the published EdgeCrafter model and prepares
-its local runtime. Allow extra time for the first run. Start TT-Beamer on the PC,
-plug the USB camera into the Pi, then open **Projection → Pi output** from the
-PC dashboard. Select and pair the Pi, or copy **Manual setup command** into the
-Pi desktop terminal. Clear the game board for **Projection → Auto calibrate**.
-Use **Camera** to inspect the view and **Camera effects** to enable automation.
-[Camera setup and manual options](UTILITIES.md#board-camera)
-
-### Optional AI Xeno Player (Nemesis & Lockdown)
-
-The AI Xeno Player is completely optional and starts off by default (and can
-be hidden completely under **Settings → AI**). You do not need to install any
-AI CLIs or TTS runtimes manually: once a board camera is connected, open
-**Settings → AI** in the dashboard and let the built-in 3-step setup wizard
-handle provider sign-in (or API key setup) and optional voice model
-installation automatically. See
-[USAGE.md — AI Xeno Player](USAGE.md#ai-xeno-player-optional) for details.
+Press **Ctrl+C** in the terminal/console window (or close the window on Windows)
+to stop TT-Beamer cleanly — all background processes shut down within a few
+seconds.
 
 ---
 
@@ -75,37 +54,36 @@ installation automatically. See
 
 ### Prerequisites
 
-- A 64-bit Intel/AMD Linux box (`x86_64`) — ARM64 also works.
-- `bash`, `curl`, `tar` already installed (default on every modern Linux).
-- A user account that can `sudo apt install` (i.e. an admin/sudo user).
+- 64-bit Linux PC (Intel/AMD `x86_64` or `ARM64`).
+- `bash`, `curl`, and `tar` (preinstalled on modern Linux).
+- A user account with `sudo` rights to install missing system packages once.
 
 ### First run
 
-1. Download or `git clone` the TT-Beamer repository.
-2. Open a terminal in the project folder.
-3. Run:
+1. [Download the latest release](https://github.com/McFredward/TableTop-Beamer/releases/latest)
+   (and unzip it) or clone the repository.
+2. Open a terminal in the project folder and run:
    ```bash
    ./start.sh
    ```
-4. When prompted, type your password (this is needed once to install
-   `xvfb chromium-browser ffmpeg build-essential python3`).
-5. Wait ~2-3 minutes while Node, system packages, and npm modules install.
-6. Your default browser will open the dashboard automatically.
+3. Enter your password once if prompted to install missing packages
+   (`xvfb`, `chromium-browser`, `ffmpeg`, `build-essential`, `python3`).
+4. Wait ~2–5 minutes while setup completes. Your browser opens the dashboard
+   automatically.
 
-### Subsequent runs
+### Later runs
 
 ```bash
 ./start.sh
 ```
 
-No password prompt, no downloads — should reach the dashboard in under
-30 seconds.
+No password prompt and no downloads — the dashboard opens in under 30 seconds.
 
-### Other Linux distros (Fedora / Arch / openSUSE)
+### Other Linux distributions (Fedora / Arch / openSUSE)
 
-The script can't auto-install on non-`apt` distros, but it will print
-the exact install command for your distro and exit. Just run that
-command once, then re-run `./start.sh`.
+The script cannot auto-install packages on non-`apt` distros, but it prints the
+exact install command for your distro and exits. Run that command once, then run
+`./start.sh` again.
 
 ---
 
@@ -113,59 +91,85 @@ command once, then re-run `./start.sh`.
 
 ### Prerequisites
 
-- A 64-bit Windows box (`AMD64`). ARM64 Windows is **not supported**
-  because mediasoup doesn't ship ARM64 Windows prebuilts.
-- Google Chrome **or** Microsoft Edge installed. (Edge is built-in on
-  Windows 10/11; if you've uninstalled it, reinstall it from the
-  Microsoft Store, or grab Chrome from https://www.google.com/chrome/ .)
+- A standard 64-bit Windows PC (Intel or AMD). **Windows on ARM** (such as
+  Snapdragon laptops) is **not supported**, because the video-streaming
+  component used to send the projection to the Raspberry Pi has no ARM64 Windows
+  build.
+- Microsoft Edge (included with Windows) or Google Chrome.
 
 ### First run
 
-1. Download or unzip the TT-Beamer repository to a folder on your PC.
-2. Open the folder in **File Explorer**.
-3. Double-click `start.bat`.
-4. A console window opens. Wait ~2-5 minutes while it downloads:
+1. [Download the latest release](https://github.com/McFredward/TableTop-Beamer/releases/latest)
+   and extract it to a folder on your PC.
+2. Open the folder in **File Explorer** and double-click `start.bat`.
+3. Wait ~2–5 minutes while the console window downloads:
    - Node.js 22 (~30 MB)
-   - ffmpeg portable build (~92 MB)
-   - npm dependencies including the mediasoup worker (~150 MB)
-5. Your default browser opens the dashboard automatically.
+   - Portable `ffmpeg` (~92 MB)
+   - Project packages and video streaming component (~150 MB)
+   - Nemesis camera recognition model (if enabled)
+4. Your default browser opens the dashboard automatically.
 
-### Subsequent runs
+### Later runs
 
-Just double-click `start.bat` again. Skips all downloads — dashboard
+Double-click `start.bat` again. Existing downloads are reused and the dashboard
 opens in under 30 seconds.
 
-### Expected behavior
+### What to expect on Windows
 
-After `start.bat` boots successfully, you should see the LAN URL banner
-in the cmd window — the same banner Linux operators see with
-`./start.sh`. You will **NOT** see a separate Chrome window pop up on
-your desktop: TT-Beamer runs the SSR Chromium tab in headless mode on
-Windows, which is the same parity behavior Linux gets via Xvfb. The
-dashboard auto-opens in your default browser. To stop, press **Ctrl+C**
-in the cmd window — all `node.exe`, `chrome.exe`, and
-`mediasoup-worker.exe` children exit within 5 seconds (the Job Object
-cleanup introduced in Phase 46 iter14 guarantees this on Ctrl+C, on
-cmd-window close, and on Task Manager kill).
+- You will see the console window with your local network URLs, and your browser
+  opens the dashboard.
+- You will **not** see a second Chrome/Edge window pop up: the projector video
+  stream renders silently in the background (headless mode).
+- Closing the console window or pressing **Ctrl+C** cleanly stops all background
+  processes (`node.exe`, browser, and streaming worker) within a few seconds.
 
-### Troubleshooting Windows: full launch-args dump (bug reports)
+### "Windows protected your PC" (SmartScreen popup)
 
-Set `SSR_LOG_LAUNCH_ARGS=1` before launching to dump the full resolved
-Chromium command line into `start.log`. Useful when filing a bug — copy
-the `[ssr-host] launch args (win32): ...` line and paste it into your
-bug report. The line appears once at boot, immediately before Chrome is
-spawned.
+Windows SmartScreen may warn that `start.bat` is unrecognized because it is an
+unsigned script. Click **More info** → **Run anyway**.
 
-### "Windows protected your PC" / SmartScreen popup
+To avoid this warning in the future, right-click `start.bat` → **Properties** →
+check **Unblock** → **OK**.
 
-Windows Defender SmartScreen may warn that `start.bat` is "unrecognized."
-This is normal for unsigned scripts. Click:
+---
 
-1. **"More info"**
-2. **"Run anyway"**
+## Optional features (updates, camera, AI)
 
-(If you'd rather not see this prompt, right-click `start.bat` →
-Properties → check **Unblock** → OK.)
+### Automatic release updates
+
+On startup, TT-Beamer checks GitHub for a newer stable release. If one is
+available, open the dashboard on the server PC and pick **Update and restart**
+or **Later**. Your boards, edits, and uploaded media are kept. Offline startups
+work normally without internet access.
+
+Automatic updates work for extracted release folders and Git checkouts that can
+fast-forward cleanly.
+
+### Board camera for Nemesis & Nemesis: Lockdown
+
+The launcher automatically downloads and verifies the Nemesis recognition model
+on the first run (allow a little extra time for that download).
+
+To connect your Raspberry Pi and camera:
+
+1. Plug the projector and USB camera into the Raspberry Pi, and start TT-Beamer
+   on your PC.
+2. Open **Projection → Pi output** on the PC dashboard.
+3. Select and pair your Pi over SSH, or copy the **Manual setup command** into a
+   terminal on the Pi desktop.
+4. Clear the board, run **Projection → Auto calibrate**, then switch on
+   **Camera effects**. Use **Camera** on the dashboard to check the live view.
+
+For manual camera flags or using µStreamer, see
+[UTILITIES.md — Board camera](UTILITIES.md#board-camera).
+
+### AI Xeno Player (Nemesis & Lockdown only)
+
+The AI Xeno Player is optional and off by default (and can be hidden completely
+under **Settings → AI**). You do not need to install any AI tools or voice
+engines yourself: once a board camera is connected, open **Settings → AI** and
+follow the built-in 3-step setup wizard. See
+[USAGE.md — AI Xeno Player](USAGE.md#ai-xeno-player-nemesis-only-optional).
 
 ---
 
@@ -173,23 +177,25 @@ Properties → check **Unblock** → OK.)
 
 ### Linux: "permission denied" when running `./start.sh`
 
-The script lost its executable bit (can happen after a manual copy).
-Restore it:
+Restore the executable permission and try again:
+
 ```bash
 chmod +x start.sh
+./start.sh
 ```
 
 ### Linux: `sudo apt install` fails with "Unable to locate package"
 
-Update the package cache first:
+Refresh your package list first, then run `./start.sh` again:
+
 ```bash
 sudo apt update
 ```
-Then re-run `./start.sh`.
 
 ### Linux: "No free X display in :99..:108"
 
-Another Xvfb instance is running. Either reboot, or find + kill it:
+An old off-screen display (`Xvfb`) is still running. Either reboot, or stop it:
+
 ```bash
 pgrep Xvfb | xargs -r kill
 ```
@@ -197,33 +203,33 @@ pgrep Xvfb | xargs -r kill
 ### Windows: "no Chrome or Edge browser found"
 
 Install Microsoft Edge (Microsoft Store) or Google Chrome
-(https://www.google.com/chrome/), then re-run `start.bat`.
+(https://www.google.com/chrome/), then run `start.bat` again.
 
 ### Windows: `npm ci` fails with "mediasoup-worker prebuilt fetch failed"
 
-Usually means your corporate / school network blocks the download.
-Workaround:
+Your network or firewall is likely blocking the download of the video-streaming
+component. Workaround:
 
-1. From an unrestricted network (home, mobile hotspot), manually download
-   the matching `mediasoup-worker-*-win-x64.tgz` from
-   https://github.com/versatica/mediasoup/releases
-2. Extract `mediasoup-worker.exe` to a known path.
-3. Set the env var:
+1. On an unrestricted network (for example via mobile hotspot), download the
+   matching `mediasoup-worker-*-win-x64.tgz` file from
+   https://github.com/versatica/mediasoup/releases.
+2. Extract `mediasoup-worker.exe` to a folder on your PC.
+3. Point TT-Beamer to that file and run `start.bat`:
    ```cmd
    set MEDIASOUP_WORKER_BIN=C:\path\to\mediasoup-worker.exe
+   start.bat
    ```
-4. Re-run `start.bat`.
 
-### Port 4173 already in use
+### Port 4173 is already in use
 
-Set a different port:
+Start TT-Beamer on a different port:
 
 **Linux:**
 ```bash
 PORT=9000 ./start.sh
 ```
 
-**Windows (cmd):**
+**Windows (Command Prompt):**
 ```cmd
 set PORT=9000
 start.bat
@@ -234,42 +240,41 @@ start.bat
 $env:PORT="9000"; .\start.bat
 ```
 
-### "Dashboard didn't open automatically"
+### Dashboard did not open automatically
 
-The server is still running — open the URL manually:
-- http://localhost:4173/
+The server is still running — open http://localhost:4173/ in your browser
+manually.
 
-### Health probe timed out
+### Startup fails with "Health probe timed out"
 
-Check `start.log` in the project folder. The last 30 lines are also
-printed to the console when this happens.
+Open `start.log` in the project folder to see what went wrong (the last 30 lines
+are also printed in the console window).
 
-### ffmpeg cache directories growing large
+### Video cache folders taking up disk space
 
-TT-Beamer uses ffmpeg at runtime to build two server-side caches inside
-the `resources/` folder:
+TT-Beamer caches converted MP4 animations (reversed versions for reverse
+playback and 480p versions for adaptive quality) in two folders:
 
-- `resources/.reverse-cache/` — reversed mp4 variants (for reverse
-  playback mode). One file per animation asset, re-encoded on first use.
-- `resources/.proxy-cache/` — downscaled 480p variants (for adaptive
-  video quality). One file per animation asset, re-encoded on first use.
+- `resources/.reverse-cache/`
+- `resources/.proxy-cache/`
 
-Both directories are **safe to delete at any time** while the server is
-stopped. They will be re-created and re-populated automatically on the
-next run. Typical total size is a few hundred MB depending on how many
-mp4 animations are loaded.
+Both folders are **safe to delete** whenever the server is stopped. They are
+recreated automatically when needed.
+
+### Including browser launch details in a Windows bug report
+
+If you need to report a Windows startup or rendering bug, set
+`SSR_LOG_LAUNCH_ARGS=1` before running `start.bat`, then copy the
+`[ssr-host] launch args (win32): ...` line from `start.log` into your issue.
 
 ---
----
 
-## Advanced: skip the script
+## Advanced: run without the launcher
 
-If you already have Node 22+, system Chromium, ffmpeg, and (on Linux)
-Xvfb installed, you can boot directly with:
+If you already have Node.js 22+, Chromium/Chrome/Edge, `ffmpeg`, and (on Linux)
+`xvfb` installed, you can start the server directly:
 
 ```bash
 npm ci
 node server.mjs
 ```
-
-The start scripts are a convenience layer, not a requirement.

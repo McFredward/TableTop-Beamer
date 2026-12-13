@@ -1,49 +1,78 @@
-# Nemesis board vision
+# Nemesis Board Vision & Contributing Photos
 
-This guide is optional. The TT-Beamer launcher prepares the published runtime model for play. You can contribute labeled scenes independently or use the public dataset to fine-tune a detector. [Dataset on Hugging Face](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision) · [TT-Beamer checkpoint metadata](../config/camera-models.json)
+This guide is completely optional — you do **not** need to train anything to use
+the Nemesis board camera (the TT-Beamer launcher downloads the ready-to-use
+recognition model automatically).
+
+Because all current real training photos come from a single setup (one table,
+camera angle, projector, and lighting), contributing a handful of photos from
+your own Nemesis or Nemesis: Lockdown table is the single best way to improve
+piece recognition for everyone.
+
+[Dataset on Hugging Face](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision) ·
+[Current 24-class list (`config/camera-models.json`)](../config/camera-models.json)
+
+## Contents
+
+- [Submit labeled camera scenes](#submit-labeled-camera-scenes)
+  - [Get help from an AI coding agent](#get-help-from-an-ai-coding-agent)
+- [Advanced: fine-tune EdgeCrafter ECDet-M](#advanced-fine-tune-edgecrafter-ecdet-m)
+
+---
 
 ## Submit labeled camera scenes
 
-You'll need either side of the original Nemesis or Nemesis: Lockdown board, a camera that can see the
-whole board from your usual play angle, a labeling tool that exports COCO, and a
-Hugging Face account to submit the files. A few distinct layouts from a different
-table or camera angle can already help.
+### What you need
 
-Check [TT-Beamer checkpoint metadata](../config/camera-models.json) for the current
-24-class list (covering original Nemesis pieces, Lockdown power/alert/self-destruct
+- Either side of the original **Nemesis** or **Nemesis: Lockdown** board.
+- A camera that sees the entire board from your usual play angle.
+- A free labeling tool that exports **COCO** format (a standard JSON file that
+  lists each photo and the rectangles — "bounding boxes" — drawn around each
+  piece, e.g. [CVAT](https://www.cvat.ai/)).
+- A free [Hugging Face](https://huggingface.co/) account to upload a pull
+  request.
+
+Even 5–10 distinct board setups from a different table or lighting condition
+already help noticeably. Check
+[`config/camera-models.json`](../config/camera-models.json) for the current 24
+supported piece classes (original Nemesis pieces, Lockdown power/alert/self-destruct
 markers, and red `damage-cube` tokens).
 
-1. **Capture a few layouts.** Try a mix of bright and dim light, with and without
-   projected effects. Move small pieces into different rooms and backgrounds.
-   Include crowded rooms, partial occlusions, and empty rooms where the board
-   art or an effect could be mistaken for a piece. Keep the whole board in view
-   and crop out private material around it.
-2. **Save the raw images.** With TT-Beamer and its camera running, open
-   `http://127.0.0.1:4173/api/camera/latest.jpg` on the server PC, save the JPEG,
-   and reload for the next shot. Use your server's port if it differs. These
-   images show what the camera sees, including projected effects, without the
-   model's overlay.
-3. **Label what is physically on the board.** Draw a tight box around each
-   visible piece in a supported class, including miniatures, cardboard pieces,
-   tokens, dice, doors, and track markers. Leave board art and projections as
-   background. An empty board is a valid image with zero boxes. COCO stores the
-   image list, class names and IDs, and boxes as `[x, y, width, height]` in the
-   saved image's pixels. In CVAT, for example, add the class names from the
-   sample archive as labels and export as **COCO 1.0**. Match the exported class
-   IDs to the sample archive by name.
-   [CVAT COCO export](https://docs.cvat.ai/docs/manual/advanced/formats/format-coco/) · [Example COCO archive](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision/blob/main/sources/valid.zip)
-4. **Group and package the images.** Give each COCO image entry a `scene_group`,
-   such as `your-setup-nemesis-b-01`. Give images of the same physical layout the
-   same group even if the light, projection, or crop changed. This keeps closely
-   related shots together when we split data for training and evaluation. Put
-   `_annotations.coco.json` and the images into a ZIP, with each image at the
-   path listed in its `file_name`, such as `images/scene-01.jpg`. Pick a unique
-   name that describes your setup, such as `nemesis-b-side-light-crowded.zip`.
-5. **Open a dataset pull request.** Run the commands below, replacing the ZIP
-   name and commit message with yours. The upload prints your PR link. In the PR
-   description, note the board side, camera position, lighting, active
-   projections, and which errors or pieces you captured. Flag any boxes you
-   were unsure about. [Hugging Face CLI upload guide](https://huggingface.co/docs/huggingface_hub/guides/upload#upload-from-the-cli) · [Dataset pull requests](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision/discussions)
+### Step by step
+
+1. **Take varied photos.** Mix bright and dim room lighting, with and without
+   projected effects running. Move small pieces into different rooms and
+   backgrounds, include crowded rooms, partially hidden pieces, and empty rooms
+   where board artwork or fire/malfunction projections might cause false
+   detections. Keep the full board visible and crop out anything private around
+   the table.
+2. **Save raw camera photos.** With TT-Beamer and your camera running, open
+   `http://127.0.0.1:4173/api/camera/latest.jpg` on the server PC (adjust the
+   port if you changed it), save the JPEG, rearrange pieces, and reload for the
+   next shot. This saves the clean camera image with projected effects visible
+   and without detection overlays.
+3. **Draw boxes around physical pieces.** Draw a tight rectangle around every
+   visible physical piece in a supported class (miniatures, cardboard pieces,
+   tokens, dice, doors, and track markers). Leave printed board artwork and
+   projected animations unlabeled as background — an empty board with zero boxes
+   is also useful. Export as **COCO 1.0** matching the class names and IDs in
+   the sample archive:
+   [CVAT COCO export guide](https://docs.cvat.ai/docs/manual/advanced/formats/format-coco/) ·
+   [Example COCO archive](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision/blob/main/sources/valid.zip)
+4. **Group by physical layout and zip.** Give each image entry in
+   `_annotations.coco.json` a `scene_group` name (for example
+   `your-setup-nemesis-b-01`). Photos of the exact same piece layout under
+   different lighting or projections should share the same `scene_group` so they
+   stay together when splitting training and test sets. Put
+   `_annotations.coco.json` and the images into a `.zip` file with matching
+   paths (such as `images/scene-01.jpg`) and give the ZIP a descriptive name
+   like `nemesis-b-side-light-crowded.zip`.
+5. **Open a dataset pull request.** Upload the ZIP using the Hugging Face CLI
+   (replace the filename and message with yours). The command prints a link to
+   your pull request — add a short note there about your board side, camera
+   position, lighting, active projections, and any boxes you were unsure about.
+   [Hugging Face upload guide](https://huggingface.co/docs/huggingface_hub/guides/upload#upload-from-the-cli) ·
+   [Dataset pull requests](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision/discussions)
 
 ```bash
 python -m pip install -U huggingface_hub
@@ -55,10 +84,10 @@ hf upload McFredward/tt-beamer-nemesis-board-vision \
   --commit-message "Add side-lit Nemesis B scenes with overlapping tokens"
 ```
 
-### Get help from a coding agent
+### Get help from an AI coding agent
 
-If you use a coding agent, give it this guide and the folder with your camera
-images. You can start with this prompt.
+If you use an AI coding agent, hand it this guide and your folder of camera
+photos with a prompt like:
 
 > Help me contribute these board-camera images to the TT-Beamer Nemesis dataset.
 > Follow `docs/BOARD-VISION.md`. Help me choose distinct shots and set up a COCO
@@ -67,13 +96,25 @@ images. You can start with this prompt.
 > boxes and file paths, then prepare the ZIP and show me the Hugging Face pull
 > request command so I can review and upload it.
 
-## Fine-tune EdgeCrafter ECDet-M
+---
 
-This example uses the released COCO training snapshot and starts from the upstream ECDet-M PyTorch checkpoint. TT-Beamer distributes its runtime checkpoint as ONNX. The commands below use Bash and a CUDA-enabled PyTorch environment on a GPU workstation. Follow the upstream setup for your hardware and the EdgeCrafter model license. [Pinned EdgeCrafter source](https://github.com/Intellindust-AI-Lab/EdgeCrafter/tree/d8752b75c9beaecfcdd0e5cd207bae3b6946ae23/ecdetseg) · [EdgeCrafter license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/d8752b75c9beaecfcdd0e5cd207bae3b6946ae23/LICENSE.md)
+## Advanced: fine-tune EdgeCrafter ECDet-M
+
+> **For ML / GPU users only.** Normal users do not need this section.
+
+This example uses the released COCO training snapshot and starts from the
+upstream ECDet-M PyTorch checkpoint (TT-Beamer ships its runtime checkpoint as
+ONNX). Commands assume Bash and a CUDA GPU workstation.
+[Pinned EdgeCrafter source](https://github.com/Intellindust-AI-Lab/EdgeCrafter/tree/d8752b75c9beaecfcdd0e5cd207bae3b6946ae23/ecdetseg) ·
+[EdgeCrafter license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/d8752b75c9beaecfcdd0e5cd207bae3b6946ae23/LICENSE.md)
 
 ### Download and prepare the COCO snapshot
 
-Run this from a scratch directory with `hf`, `unzip`, and Python installed. The snapshot contains tiles and source images and is about 785 MB. `valid` is for model selection. Keep `test` and `holdout` for final evaluation. The archive index records checksums, and `strict_scene_holdout` identifies the more independent holdout images. For new splits, keep all images and tiles from one `scene_group` in the same split. [Snapshot format and split notes](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision)
+Run this from a scratch directory with `hf`, `unzip`, and Python installed. The
+snapshot is about 785 MB and contains tiles and source images. Use `valid` for
+model selection and keep `test` and `holdout` for final evaluation. When making
+new splits, keep all images and tiles from one `scene_group` in the same split.
+[Snapshot format and split notes](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision)
 
 ```bash
 hf download McFredward/tt-beamer-nemesis-board-vision \
@@ -84,7 +125,10 @@ for split in train valid test holdout; do
 done
 ```
 
-COCO categories in this pinned base snapshot run from 1 through 18 (newer development checkpoints extend this to 24 classes — see `config/camera-models.json` for the latest class list). EdgeCrafter reads custom category IDs directly when its COCO remapping is disabled. Write zero-based copies of the annotation files for the trainer.
+COCO categories in this pinned base snapshot run from 1 through 18 (newer
+runtime checkpoints extend this to 24 classes — see `config/camera-models.json`
+for the current class list). EdgeCrafter reads custom category IDs directly when
+COCO remapping is disabled; write zero-based copies for training:
 
 ```bash
 python - <<'PY'
@@ -103,9 +147,10 @@ for split in ("train", "valid", "test", "holdout"):
 PY
 ```
 
-### Train and compare
+### Train and evaluate
 
-Use a fresh Python 3.11 environment with matching CUDA builds of PyTorch (2.6 or newer) and TorchVision. [PyTorch installation instructions](https://pytorch.org/get-started/locally/)
+Use a fresh Python 3.11 environment with matching CUDA builds of PyTorch (2.6+)
+and TorchVision ([PyTorch install guide](https://pytorch.org/get-started/locally/)):
 
 ```bash
 TTB_DATA="$(cd nemesis-data && pwd)"
@@ -132,7 +177,8 @@ python train.py -c configs/ecdet/ecdet_m.yml -t ecdet_m.pth -d cuda:0 \
   "val_dataloader.dataset.ann_file=$TTB_DATA/valid/_annotations.edgecrafter.json"
 ```
 
-The trainer saves `outputs/nemesis/best.pth` based on validation. Reduce batch size if your GPU runs out of memory. For a held-out score, run the evaluator separately on each evaluation split. For example, to evaluate `holdout` run:
+The trainer saves `outputs/nemesis/best.pth` based on validation. Lower batch
+size if your GPU runs out of memory. To score `holdout`:
 
 ```bash
 python train.py -c configs/ecdet/ecdet_m.yml -r outputs/nemesis/best.pth \
@@ -143,4 +189,6 @@ python train.py -c configs/ecdet/ecdet_m.yml -r outputs/nemesis/best.pth \
   "val_dataloader.dataset.ann_file=$TTB_DATA/holdout/_annotations.edgecrafter.json"
 ```
 
-When sharing results, include the dataset revision, split, config, seed, COCO AP, and examples of errors that would wrongly start or stop an effect. Check small pieces, glare, occlusions, and the classes the new scenes were intended to improve.
+When sharing training results, include the dataset revision, split, config,
+seed, COCO AP, and examples of errors that would wrongly trigger or stop an
+effect.

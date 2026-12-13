@@ -1,671 +1,530 @@
 # Using TableTop Beamer
 
-Detailed reference for the dashboard + settings UI. For installation see
-[INSTALL.md](INSTALL.md); for utility scripts see [UTILITIES.md](UTILITIES.md);
-for the high-level overview see the [README](../README.md).
+Guide to the dashboard, settings, projection alignment, animations, and
+Nemesis-specific extras. For setup see [INSTALL.md](INSTALL.md); for helper
+scripts and advanced camera options see [UTILITIES.md](UTILITIES.md); for an
+overview see the [README](../README.md).
 
 ## Contents
 
-- [Cross-platform behavior](#cross-platform-behavior)
+- [Dashboard vs. Settings](#dashboard-vs-settings)
 - [Aligning the projection](#aligning-the-projection)
   - [Profile toolbar](#profile-toolbar)
   - [Handles around the grid](#handles-around-the-grid)
   - [Right-click menu](#right-click-menu)
-  - [Keyboard](#keyboard)
-- [Dashboard vs. Settings](#dashboard-vs-settings)
-  - [Camera automation & detection areas](#camera-automation--detection-areas)
-  - [Link camera effects to another animation](#link-camera-effects-to-another-animation)
-- [AI Xeno Player (optional)](#ai-xeno-player-optional)
-- [Quick-Mode Tap Action](#quick-mode-tap-action)
-- [Cluster pads](#cluster-pads)
-- [Settings panel](#settings-panel)
-- [Rooms, play areas, clusters](#rooms-play-areas-clusters)
+  - [Keyboard shortcuts](#keyboard-shortcuts)
+- [Triggering animations during play](#triggering-animations-during-play)
+  - [Tap action](#tap-action)
+  - [Cluster pads](#cluster-pads)
+  - [Live editing & auto-start](#live-editing--auto-start)
+- [Settings overview](#settings-overview)
+- [Rooms, play areas, clusters, and movable objects](#rooms-play-areas-clusters-and-movable-objects)
 - [Animation editor](#animation-editor)
-- [Playback modes](#playback-modes)
-- [Live editing & auto-start](#live-editing--auto-start)
-- [Built-in animations](#built-in-animations)
-- [Sounds](#sounds)
-- [Custom assets (GIF / MP4 / audio)](#custom-assets-gif--mp4--audio)
-- [Boards](#boards)
-- [Export / Import](#export--import)
-- [Data layout (where things live on disk)](#data-layout-where-things-live-on-disk)
+  - [Playback modes](#playback-modes)
+  - [Built-in animations](#built-in-animations)
+  - [Sounds & custom assets](#sounds--custom-assets)
+- [Adaptive video quality](#adaptive-video-quality)
+- [Boards, export, and import](#boards-export-and-import)
+- [Nemesis & Nemesis: Lockdown extras (optional)](#nemesis--nemesis-lockdown-extras-optional)
+  - [Camera automation & detection areas](#camera-automation--detection-areas)
+  - [Linking camera effects to another animation](#linking-camera-effects-to-another-animation)
+  - [AI Xeno Player (Nemesis only, optional)](#ai-xeno-player-nemesis-only-optional)
+- [Where files live on disk](#where-files-live-on-disk)
 - [Troubleshooting](#troubleshooting)
-
----
-
-## Cross-platform behavior
-
-TT-Beamer behaves identically on Linux and Windows from the operator's
-perspective. Both launchers (`./start.sh` on Linux, `start.bat` on
-Windows) print the same LAN URL banner, open the same dashboard, and
-both produce **zero** visible Chrome windows during operation: Linux
-uses Xvfb to host the SSR Chromium tab off-screen; Windows 10/11 uses
-Chromium's `headless: "new"` mode for the same effect. Process cleanup
-on Ctrl+C is reliable on both platforms within 5 seconds. See
-[INSTALL.md](INSTALL.md) for platform-specific install notes and the
-Windows operator UAT checklist.
-
----
-
-## Aligning the projection
-
-On the dashboard, open **Projection → Manual align**. A calibration
-grid appears on the projector output (`/output/`); drag it until the room
-outlines sit exactly on the board.
-
-With a connected board camera, use **Projection → Auto calibrate** on an
-empty board. The dashboard applies the saved profile when the run finishes.
-
-A fresh grid starts as a centered rectangle with one horizontal and one
-vertical line through the middle — clean enough to see what you're doing,
-easy to add more lines wherever you need finer control.
-
-### Profile toolbar
-
-A small **profile toolbar** floats at the top of the projected output during
-align mode. Drag it by the chip on the left to move it out of the way of
-whatever you're aligning — the position is remembered per profile.
-
-| Toolbar button | What it does |
-|---|---|
-| `● Profile name` *(or "Unsaved")* | Shows which profile is loaded. The amber dot appears whenever there are unsaved changes. |
-| **Save profile** | Saves the current grid into the loaded profile. If no profile is loaded, prompts for a name. |
-| **New** | Asks for a name, then loads the default 80%-rectangle layout — perfect starting point for a new alignment. |
-| **Load profile…** | Pick a previously saved profile for the current board. |
-| **Discard** | Reverts every unsaved change. No confirm modal — quick to redo. |
-
-### Handles around the grid
-
-| Handle / gesture | Visual | What it does |
-|---|---|---|
-| **Intersection** | Teal circle on every line crossing | Drag a single point freely. Adjacent areas stretch around it. |
-| **Line** | The line itself, between intersections | Drag to move that one line; neighbouring lines stay fixed, the bands between them stretch. |
-| **Empty area** | — | Click+drag pans the whole grid as a unit (board translation). |
-| **Rotate** | Round 🟠 button outside each corner | Rotates the whole grid around its centre. |
-| **Scale** | Square teal button further out at each corner | Drags toward / away from the centre to scale the whole grid proportionally. |
-| **Squish bar** | Slim teal bar on each outer side | Compresses or stretches the grid along that axis with the **opposite side anchored** — the board doesn't translate, only the area between. |
-
-> **Tip — extreme zoom:** At high zoom the scale handles (⤢) automatically
-> flip inward and clamp to the viewport edge so they stay reachable when
-> the natural outward position would fall off-screen. Drag math is
-> unaffected — dragging a repositioned handle applies the exact same
-> transform as dragging from the true corner.
-
-### Right-click menu
-
-The grid is defined by lines (horizontal + vertical); intersections are just
-where lines cross. The right-click menu reflects that:
-
-| Right-click on… | You get |
-|---|---|
-| Empty grid area | *Add horizontal line here* + *Add vertical line here* |
-| A line (between intersections) | *Delete this line* + *Add line through this point* |
-| An intersection | *Delete vertical line* + *Delete horizontal line* + *Add line through this point* |
-
-The four outer lines (the bounding rectangle) are immutable — they're never
-deletable, no matter where you click.
-
-### Keyboard
-
-| Key | Action |
-|---|---|
-| `Ctrl+Z` / `Cmd+Z` | Undo last grid action |
-| `Esc` | Same as **Discard** — revert unsaved changes (does **not** clear the loaded profile) |
 
 ---
 
 ## Dashboard vs. Settings
 
-Use the **Dashboard** and **Settings** tabs to switch between play and setup.
+Use **Dashboard** and **Settings** at the top of the panel to switch between
+playing and editing:
 
-| View | When you use it | What's there |
+| View | When to use it | What you do there |
 |---|---|---|
-| **Dashboard** | During the game | Trigger animations, manage what's running, clear all |
-| **Settings** | Before the game | Paint room outlines, set up animations, configure boards |
+| **Dashboard** | During a game | Trigger animations, tweak running effects, clear all, control camera/projection/audio |
+| **Settings** | Before a game | Manage boards, rooms, play areas, movable objects, animations, stream settings, and AI |
 
-**Camera** opens the live feed and observations on the server PC. The adjacent
-**Camera effects** switch controls automatic triggers. **Projection** holds
-manual alignment, auto calibration, and **Pi output** (pair, Start fullscreen,
-**Refresh browser**, and **Restart Pi**). **Audio** holds voice language,
-the **Ambience** switch on supported boards (including camera-driven distant
-alien shrieks on Nemesis boards), and — when the AI Xeno Player is enabled —
-quick toggles for Xeno sound effects and voice narration.
+Quick tools at the top of the **Dashboard**:
 
-### Camera automation & detection areas
+- **Camera** — opens the live camera view and piece detections (on the server PC).
+- **Camera effects** — switches automatic camera triggers on or off.
+- **Projection** — opens **Manual align**, **Auto calibrate**, and **Pi output**
+  (pair your Pi, **Start fullscreen**, **Refresh browser**, **Restart Pi**).
+- **Audio** — voice announcement language, **Ambience** toggle on supported
+  boards (such as camera-driven alien shrieks on Nemesis), and quick toggles for
+  Xeno sound effects and voice narration when the AI Xeno Player is enabled.
 
-In **Animation Editor → Camera automation**, every animation (Room, Inside, and Outside) shares the same unified **Trigger mode** selector (follow a detected object, movable object movement, multi-condition room presence, object count / track-meet rules, or track values). Every `Minimum visible object count`
-condition exposes a **Detection area** dropdown so board-edge or track tokens
-never misfire when misclassified elsewhere on the table:
+TT-Beamer works the same on Linux and Windows: both launchers (`./start.sh` and
+`start.bat`) render the projector video silently in the background (no extra
+browser window opens on your desktop) and shut down cleanly within a few seconds
+on Ctrl+C.
 
-| Detection area | Behavior |
+---
+
+## Aligning the projection
+
+In the dashboard, open **Projection → Manual align**. An alignment grid appears
+on the projector output (`/output/`); drag it until the room outlines match your
+physical board.
+
+If you have a board camera connected (Nemesis / Nemesis: Lockdown), you can run
+**Projection → Auto calibrate** on an empty board instead — TT-Beamer aligns the
+projection automatically and activates the saved `autocalibrated` profile.
+
+A fresh manual grid starts as a centered rectangle with one horizontal and one
+vertical center line. You can add extra lines anywhere you need finer control.
+
+### Profile toolbar
+
+A floating **profile toolbar** appears at the top of the projector view while
+aligning. Drag it by the grip on the left to move it out of the way (its
+position is remembered per profile).
+
+| Toolbar button | What it does |
 |---|---|
-| **Anywhere on board** *(default)* | Counts matching detections anywhere inside the board boundary. |
-| **Time Track only** *(or board track label)* | Counts detections only inside the board's configured `cameraTracks.timeTrack` strip (preconfigured on Nemesis A/B and Nemesis: Lockdown A/B, and used for Lockdown alert and self-destruct triggers). |
-| **Selected rooms / zones only** | Counts detections only inside the rooms, corridors, or custom polygons you pick under **Detection rooms / zones** — works on any board without hardcoding. |
+| `● Profile name` *(or "Unsaved")* | Shows the loaded profile. The amber dot indicates unsaved edits. |
+| **Save profile** | Saves the grid into the current profile (prompts for a name if none is loaded). |
+| **New** | Prompts for a name and starts from the default centered rectangle. |
+| **Load profile…** | Switches to another saved profile for the current board. |
+| **Discard** | Reverts unsaved changes immediately. |
 
-On Nemesis: Lockdown, `track-meet` conditions watch the Time Track runner
-(`track-marker`) meeting a yellow or red self-destruct marker, and Lockdown
-self-destruct fire effects stay confined to rooms while corridors spark and
-flicker with independent per-room timing seeds.
+### Handles around the grid
 
-### Link camera effects to another animation
+| Handle / gesture | Visual | What it does |
+|---|---|---|
+| **Intersection** | Teal circle at each line crossing | Drag one point freely; neighboring cells stretch around it. |
+| **Line** | Any line segment between intersections | Drag to shift that entire line while neighboring lines stay put. |
+| **Empty area** | — | Click and drag to move the whole grid at once. |
+| **Rotate** | Round orange button outside each corner | Rotates the whole grid around its center. |
+| **Scale** | Square teal button further out at each corner | Drag toward or away from the center to resize proportionally. |
+| **Squish bar** | Slim teal bar on each outer edge | Stretches or compresses the grid from that side while the opposite edge stays anchored. |
 
-In **Animation Editor → Camera automation**, choose **While an object is in the room (multi-condition)**.
-Select a **Linked animation** and choose whether the camera effect is allowed
-before or after that animation first starts. The object and eligible room
-conditions still apply. The link is saved with the board and included in its export.
+**Tip for zoomed-in boards:** If the corner scale handles would fall outside the
+screen, they automatically flip inward and stay inside the visible edge so you
+can still grab them.
 
-On Nemesis A and B, detected escape pods start red. Start **Emergency Protocol ·
-First Casualty** from the inside animation controls to switch them to green.
-The green state lasts after the announcement, including for pods placed later.
-**Clear all** resets the link for a new game.
+### Right-click menu
 
----
+| Right-click on… | Menu options |
+|---|---|
+| Empty area | *Add horizontal line here*, *Add vertical line here* |
+| A line (between intersections) | *Delete this line*, *Add line through this point* |
+| An intersection | *Delete vertical line*, *Delete horizontal line*, *Add line through this point* |
 
-## AI Xeno Player *(optional)*
+The four outer border lines cannot be deleted.
 
-TT-Beamer includes an optional AI module for **Nemesis** and **Nemesis: Lockdown**
-(Boards A & B, when playing with normal Intruders) that plays the official
-*Xeno Player* variant (Rulebook p. 27) autonomously using your board camera and
-an AI model.
+### Keyboard shortcuts
 
-> The AI Xeno Player option is shown on Nemesis / Lockdown boards by default
-> (and can be hidden under **Settings → AI**), while the AI itself stays **off
-> by default** and requires a connected board camera before it can be turned on.
-> Viewing the AI's internal thoughts in the Dashboard is **disabled by default**
-> and can optionally be unlocked under **Settings → AI** (kept off by default
-> for greater unpredictability).
-
-### 1. Enable & run the setup wizard
-
-1. Open **Settings → AI** to open the full-page **AI & Xeno Player** workspace
-   (you can also toggle Dashboard visibility or optionally unlock the scrollable
-   **AI Thoughts** viewer here).
-2. Complete the 3-step setup wizard:
-   - **Use an existing AI subscription** (**Google Antigravity**, **Claude Code**,
-     or **OpenAI Codex**): TT-Beamer automatically installs the selected CLI with
-     live progress and guides you through browser sign-in.
-   - **Or enter an API key** (**Anthropic**, **OpenAI**, or **Google Gemini**):
-     keys are verified automatically on first entry, stored locally with
-     loopback-only access (`config/ai-credentials.local.json`), and executed
-     through the corresponding official stateful CLI (`claude --bare`, `codex`,
-     or `gemini` — auto-installed by the wizard if missing) so API-key matches
-     keep the same persistent multi-turn conversation history as subscription
-     sessions.
-
-If you toggle **AI Xeno Player** on from the dashboard before credentials are
-configured, TT-Beamer opens a quick dialog linking straight to **Settings → AI**.
-
-### 2. Position the beamed Xeno Hive HUD
-
-When active, the **Xeno Hive HUD** renders 1:1 relative to the calibrated board
-(defaulting to the table margin to the left of the board) so it follows your
-projection mapping cleanly:
-
-- **Drag** the HUD directly on the dashboard to reposition it; **drag any edge
-  or corner handle** to scale it within readable 1080p bounds.
-- The **Cluster** rail automatically snaps to the opposite side if you place the
-  HUD over it so the two never overlap.
-- The HUD uses a pure-black projector background with public hand/discard counts,
-  the active Intruder card, and clear action instructions.
-
-### 3. Playing a match
-
-- **Starting / resuming:** Turning **AI Xeno Player** on checks for saved
-  sessions on the current board and lets you resume a match or start fresh.
-- **Physical Trigger Pad *(optional, on by default)*:** Toggle **Marker Trigger
-  Pad on HUD** in **Settings → AI** to enable or disable the physical pad.
-  When enabled, TT-Beamer learns the empty table surface inside the pad (click
-  **Zero Pad** on the dashboard or **Re-calibrate Empty Trigger Pad** in
-  settings whenever lighting or HUD placement changes):
-  1. **Drop a red cube** onto the Trigger Pad to start the Xeno turn. A full-board
-     scanning sweep runs while the AI analyzes the live camera photo, piece
-     detections, and overhead miniature reference sheet.
-  2. Other board animations smoothly dim while the chosen card is projected on
-     the HUD and movement/attack/effect targets glow directly on the board
-     (including Mars Surface Crossroads on Lockdown B).
-  3. **Execute the move and lift the cube** to finish the step (or drop the cube
-     again on the next turn/round after a Pass).
-  4. **Real-card scanning:** When an Intruder card tells you to draw Event or
-     Attack cards, lay the physical cards face-up on the projected HUD slots and
-     lift the cube (or click **Scan Cards**); TT-Beamer reads them via a 4K
-     homography crop and projects the matched card.
-  - Disable the Trigger Pad if you prefer driving every step purely via the
-    dashboard buttons (**Trigger Xeno Turn**, **Mark Executed**, **Pass**).
-- **Playstyles:** Choose **Ruthless** (maximize crew elimination), **Tactical**
-  (disciplined pressure), or **Cinematic Horror** (suspenseful pacing) in
-  **Settings → AI** — hover or focus the selector for detailed descriptions.
-- **Undo / Redo & Chat with Xeno:** Dedicated **Undo** and **Redo** buttons on
-  the dashboard let you step backward or forward at any point. Expand **Chat
-  with Xeno** to correct a misclassified piece, clarify board state, or ask the
-  AI to replay its turn. Expand **GM Debug & AI Thought Log** (loopback-only)
-  to review the AI's reasoning log after the game.
-
-### 4. Xeno Audio & optional Voice Narration
-
-Configure audio in **Settings → AI → Xeno Audio & Voice Narration** (synced with
-the dashboard **Audio** menu):
-
-- **Xeno Sound Effects:** Bio-scanner hum while thinking, alien shrieks,
-  footsteps, door breaches, and action cues.
-- **Voice Narration *(off by default)*:** Explains each Xeno action and next
-  board step aloud on-the-fly using **Audio → Voice language**. Pick a model
-  from the **Voice Model** dropdown — selecting an uninstalled model opens an
-  install confirmation dialog that sets up the runtime automatically:
-  - **Local GPU:** `Qwen3-TTS 0.6B Fast`, `Chatterbox Multilingual`,
-    `Qwen3-TTS 1.7B VoiceDesign` (warm persistent worker with zero-wait turn
-    streaming)
-  - **Local GPU / CPU:** `Kokoro-82M` (ultra-fast English), `Piper` (lightweight
-    offline CPU fallback)
-  - **Cloud:** `OpenAI TTS`, `Gemini 2.5 Flash TTS` (uses your configured API key)
-  - Use **Test Selected Voice** once a model is installed to preview voice
-    profiles before starting a game.
+| Key | Action |
+|---|---|
+| `Ctrl+Z` / `Cmd+Z` | Undo last grid edit |
+| `Esc` | Same as **Discard** — revert unsaved changes (keeps the loaded profile selected) |
+| `Tab` / Arrow keys | Cycle through handles and nudge the active handle by 1 px (`Shift` + Arrow = 10 px) |
 
 ---
 
-## Quick-Mode Tap Action
+## Triggering animations during play
 
-A small segmented control above the trigger grid governs what a single tap
-does:
+### Tap action
+
+The **Tap action** switch in the dashboard controls what happens when you tap a
+room on the board:
 
 | Mode | Behavior |
 |---|---|
-| **Toggle** *(default)* | First tap fires the armed animation, second tap stops it — **except** for `Freeze, reverse on re-trigger` animations (see below). |
-| **Clear** | Tapping a room stops every animation in that room. |
-| **Select** | Picks the animation to fire next without triggering it. |
+| **Toggle** *(default)* | First tap starts the selected animation; second tap stops it — except for `Freeze, reverse on re-trigger` animations (see below). |
+| **Clear** | Tapping a room stops every running animation in that room. |
+| **Select** | Selects a room in the Room animation panel without starting an effect. |
 
-When the armed animation is the **Solid color** effect, an inline color picker
-appears in the panel so you can change the colour without leaving the
-dashboard.
+When **Solid color** is selected, a color picker appears right inside the panel
+so you can change color on the fly.
 
-### Tap behavior for play-then-freeze + reverse-on-retrigger animations
+**Tap behavior for "Freeze, reverse on re-trigger" animations:**
+- Tapping again (whether currently playing or frozen) reverses playback
+  direction instead of stopping, with no blank frame in between.
+- To remove a frozen animation, switch Tap action to **Clear** or remove it from
+  **Active animations**.
+- Normal looping animations keep standard tap-to-toggle behavior.
 
-Animations configured as **Freeze, reverse on re-trigger** have different
-tap semantics in Toggle mode:
+### Cluster pads
 
-- **Tap while playing or frozen** — flips the playback direction
-  (forward → reverse, reverse → forward) instead of stopping. The
-  direction flip works at any point during playback, not only after the
-  animation has reached its frozen state.
-- **First frame continuity** — the frozen image holds through the
-  direction flip; there is no blank frame during the transition.
-- **Stopping** these animations is done via quick-mode **Clear**, or
-  from the running animations list — tap-to-stop is intentionally
-  disabled for them in Toggle mode.
-- **Loop animations** keep the standard tap-to-toggle behavior.
+A scrollable **Cluster** column sits to the left of the board on the dashboard
+(not shown on the projector). Each pad previews the live animations running on
+that cluster, supports stacking multiple effects, and follows the active Tap
+action mode.
 
----
+Re-triggering a cluster with a `Freeze, reverse on re-trigger` animation flips
+the direction of every room in the cluster from its current playback position.
 
-## Cluster pads
+### Live editing & auto-start
 
-A column of mini-render-surfaces sits to the **left of the board**, labelled
-**Cluster**. Each pad is a tiny "fake room" that:
+Tap any running entry under **Active animations** to open the **Live Editor**.
+You can adjust opacity, intensity, speed, volume, **Fade**, **Transform**, and
+**Coded Settings** (for built-in effects). While open, changes preview only on
+your dashboard until you confirm:
 
-- Plays the live animation of its cluster inside it (so you can see at a
-  glance what's running on each cluster).
-- Reacts to taps using the same Tap-Action mode as real rooms.
-- Stacks multiple animations like a regular room — fire + scanning + light
-  flicker can all run on one cluster simultaneously.
-- Scrolls if you have more clusters than fit, with touch-momentum on mobile.
-
-**Re-triggering a cluster** with a `Freeze, reverse on re-trigger` animation
-running flips the direction of **every member room**, each from its own
-current playback phase. Member rooms that were individually re-triggered
-between cluster taps keep their independent phase — the cluster tap does not
-force them into sync.
-
-The pads are dashboard-only and not visible in `/output`.
-
----
-
-## Settings panel
-
-Settings has four subtabs:
-
-| Subtab | Owns |
+| Button | What it does |
 |---|---|
-| **Board** | Rooms, polygons, play areas, clusters, board catalog, zoom, per-board export / import |
-| **Animations** | The full-page animation editor |
-| **AI** | Full-page **AI & Xeno Player** workspace — Dashboard visibility toggle, 3-step AI Setup Wizard (subscriptions & API keys), Playstyle, Trigger Pad toggle & calibration, and Xeno Audio / Voice Narration models |
-| **System** | Global animation-speed multiplier, audio enable + master volume, **Ambience** configuration, **Dashboard preview** FPS/resolution budget, performance settings (incl. adaptive video quality), and **Server Side Rendering** stream tuning — **Video codec** mode (Board-specific / Force H.264 / Force VP9), content-hint (detail / motion / auto), and bitrate cap. In **Board-specific** mode each board uses its own codec (set under Settings → Board); use **Force H.264** if your server has no hardware VP9 encoder (software VP9 only sustains ~15 fps at 1080p and stutters fast effects on `/output/`). |
+| **Done** | Applies the changes to the projector and all connected devices for this run only. |
+| **Discard** | Cancels your live edits. |
+| **Save as default for this animation** | Saves the new settings permanently into the animation definition and applies them immediately. |
+
+Tick **Auto-start animation** and click **Done** (or **Save as default for this
+animation**) to have that animation start automatically every time TT-Beamer
+boots on that board. Untick and click **Done** to remove it from auto-start.
+
+To clear the board, click **Clear All** (tick **Also clear default animations**
+if you want to stop auto-started defaults too).
 
 ---
 
-## Rooms, play areas, clusters
+## Settings overview
 
-| Concept | What it is | When to use |
+Settings is divided into eight subtabs:
+
+| Subtab | What it manages |
+|---|---|
+| **Board** | Switch or delete boards, per-board video codec, and **Board packages** (export `.zip`, import `.zip`, or create a board from an image) |
+| **Rooms** | Create, rename, freeze, and edit room polygons; create and manage **Clusters** |
+| **Play areas** | Draw and edit **Outside** backdrop areas and cutouts (the remaining surface is automatically **Inside**) |
+| **Objects** | Create and select movable projection objects (such as the Lockdown Elevator) |
+| **Animations** | Full-page animation editor (Room / Inside / Outside) |
+| **Projection** | **Projection stream** settings — hardware/software encoder, max bitrate cap (3 / 10 / 30 Mbit/s), video codec (Board-specific / Force H.264 / Force VP9), content optimization, VP9 peak bitrate cap, smoothing buffer, resolution, and FPS |
+| **System** | Global animation speed, **Adaptive video quality (auto 480p on frame drops)**, **Audio Settings** (event sounds, master volume, **Ambience**), **Diagnostics** overlay toggle, and **Dashboard preview** FPS/resolution limit |
+| **AI** | Full-page **AI & Xeno Player** workspace (Nemesis & Nemesis: Lockdown only) |
+
+---
+
+## Rooms, play areas, clusters, and movable objects
+
+| Concept | What it is | Typical use |
 |---|---|---|
-| **Room** | A polygon on the board hosting animations | Any indoor zone you want to flash, fill, or animate |
-| **Play Area** | A surface assigned to Outside effects | Inside effects cover the rest of the projection |
-| **Cluster** | A named group of rooms | Trigger many rooms at once with one tap |
+| **Room** | A polygon drawn on the board | Any room or corridor that hosts local animations |
+| **Play Area (Outside)** | Surface assigned to Outside backdrop effects | Space backdrop or Mars terrain around the board (everything else is Inside) |
+| **Cluster** | A named group of rooms | Trigger several rooms with one tap |
+| **Movable object** | A draggable board piece with its own overlay | Pieces that move around the board, such as the Lockdown Elevator |
 
-In **Settings → Board**:
+### Rooms and clusters
 
-- **Create a room** — type a name, click *Create room*. A small hexagon appears.
-- **Edit polygon** — drag the **mint vertex handles**. Double-click an
-  **edge midpoint** (gold dot) to insert a vertex. Select a vertex and press
-  `Delete` to remove it. The active vertex turns red.
-- **Move** — drag inside the polygon.
-- **Copy / Paste** — `Ctrl+C` / `Ctrl+V`. Useful for hex grids.
-- **Freeze** — lock icon disables drag so you can't accidentally move it
-  mid-game.
-- **Undo / Redo** — `Ctrl+Z` / `Ctrl+Shift+Z` works across all polygon edits.
+Open **Settings → Rooms**:
 
-Open **Settings → Play areas** to edit the Outside surfaces. Select an area
-on the board or in the dropdown to edit its vertices, transform it or delete it.
-Use **Draw area** to add coverage, or **Draw cutout** to remove a shape from the
-selected area. Another Outside area can still cover a cutout where they overlap.
-Inside effects use the remaining surface automatically.
+- **Create a room:** Expand **Add a room or movable object**, enter a name, pick
+  a starter shape (hexagon, triangle, or copy from a play area), and click
+  **Create room**.
+- **Edit vertices:** Drag the mint corner handles. Double-click a gold edge
+  midpoint to insert a corner, or select a corner and press `Delete` to remove
+  it. Drag inside a shape to move it.
+- **Copy / Paste & Undo:** `Ctrl+C` / `Ctrl+V` duplicates a room (handy for hex
+  grids). `Ctrl+Z` / `Ctrl+Shift+Z` undoes/redoes polygon edits.
+- **Freeze room:** Tick **Freeze room (not selectable in Dashboard)** so a
+  decorative or background polygon cannot be tapped accidentally during play.
+- **Clusters:** Under **Cluster management**, name a cluster, select its rooms,
+  and click **Create cluster** / **Save cluster**.
 
-Room labels scale with both the polygon-handle slider and the polygon's own
-size, so tiny rooms get tiny labels and large rooms don't blow up.
+### Play areas
+
+Open **Settings → Play areas**. Use **Draw area** to define Outside backdrop regions, **Transform area** to
+move/rotate/resize them, and **Draw cutout** to punch a hole out of an area.
+Inside effects automatically fill whatever is not covered by an Outside area.
+
+### Movable projection objects
+
+Manage movable pieces under **Settings → Objects** and position them on the **Dashboard**:
+
+- **Moving during play:** Drag a movable object directly on the dashboard board.
+  The projector shows its outline while you hold it; release near a highlighted
+  snap point to dock it, or drop it freely anywhere. Selecting the object lets
+  you run room animations on it. Both Nemesis: Lockdown boards ship with the
+  **Elevator** preconfigured with three snap points and **Elevator Light**.
+- **Adding or editing objects:** Create one via **Settings → Objects → Create a
+  movable object** (or **Settings → Rooms → Add a room or movable object →
+  Movable projection object**). Select the object on the dashboard and expand
+  **Object placement** to set its artwork, size, snap points (**Add at object
+  position**), default start point, and optional camera tracking, then click
+  **Keep object edits** and apply changes.
+- **Camera tracking:** When **Camera effects** is on and the object is bound to
+  a detected class, the object automatically follows the physical piece on the
+  table (for example, the Lockdown Elevator keeps its lighting aligned as you
+  move it). Dropping the object manually pauses automatic following.
 
 ---
 
 ## Animation editor
 
-Open it from the **+** button in any animation panel, or from the
-*Settings → Animations* subtab. The editor is a single full-page library
-scoped by tab:
+Open the editor from **Settings → Animations** (or the **+** button in a
+dashboard animation panel). It organizes animations into three tabs:
 
-| Tab | Where the animation plays |
+| Tab | Where it plays |
 |---|---|
-| **Room** | Inside a specific room polygon |
-| **Inside** | Inside the play area (board-wide) |
-| **Outside** | Outside the play area (backdrop) |
+| **Room** | Inside a specific room or movable object |
+| **Inside** | Across the playable board interior |
+| **Outside** | Across the Outside backdrop areas |
 
-Each animation definition exposes:
+Each animation can configure:
 
-- **Type** — `Effect` (built-in coded), `GIF`, or `Video` (MP4)
-- **Source** — built-in name, or a file under `resources/`
-- **Sound** — event sound that plays on start (per-definition)
-- **Intensity / Speed / Opacity** — per-type tweakable ranges
-- **Fade in / out** — optional fade on start and stop; a duration slider
-  appears when fade is enabled. Applies to any animation type.
-- **Effect-specific controls** *(coded effects)* — each coded effect exposes
-  its own settings under a **Coded Settings** section, e.g.
-  **Snow**: density, speed, mean flake size, and a **Storm** (blizzard)
-  toggle; **City Workers**: count (up to 24), figure size, walk-sway,
-  trail intensity, a movable center-exclusion ring, and a **Stronger
-  lighting** toggle (brighter, lit figures for the beamer vs. dark
-  silhouettes); **Heat**: intensity.
-- **Playback configuration** *(GIF and MP4 only)* — see [Playback modes](#playback-modes) below
-- **Transform defaults** *(Room only)* — rotation, stretch-to-polygon,
-  width / height scale, X / Y offset
-- **Color** *(Solid color effect)* — colour swatch picked once at edit time
-  (and overridable live from the dashboard panel)
-- **Break solid color** *(Hull Flicker / Power Outage)* — when paired with
-  a Solid color animation in the same room, the room goes dark during the
-  effect's dark phase instead of staying lit underneath.
+- **Type & Source:** `Effect` (built-in), `GIF`, or `Video` (MP4).
+- **Sound:** Optional sound played when the animation starts.
+- **Intensity / Speed / Opacity** and optional **Fade in / out** duration.
+- **Coded Settings** *(built-in effects only)*: Effect-specific options such as
+  **Snow** (density, speed, flake size, **Storm** blizzard toggle), **City
+  Workers** (count up to 24, size, walk sway, trails, center exclusion ring,
+  **Stronger lighting** toggle), and **Heat** (intensity).
+- **Playback configuration** *(GIF / MP4)* — see [Playback modes](#playback-modes).
+- **Transform defaults** *(Room only)* — rotation, stretch to polygon, scale,
+  and X/Y offset.
+- **Color** *(Solid color)* and **Break solid color** *(Hull Flicker / Power
+  Outage — lets dark flicker phases black out a solid-color room underneath)*.
 
-Editor topbar controls:
+Topbar controls:
+- **+ Add** — creates a new animation in the active tab.
+- **Copy from another board** — copies all animations from another board
+  (skips duplicates by name). Useful right after importing a new board image.
+- **Search** — filters the list.
+- **Apply / Discard** — saves changes to the server and updates all open
+  clients, or reverts edits.
+- **Drag-and-drop reorder:** Drag rows in the list to change the order shown on
+  the dashboard.
 
-- **+ Add** — creates a new animation in the active scope.
-- **📋 Copy from another board** — pulls every animation from a chosen
-  source board into the current one (skips duplicates by name).
-- **Search** — filters the list as you type.
-- **Apply / Discard** — Apply saves to the server and pushes to all
-  connected clients. Discard reverts.
+### Playback modes
 
-> Newly image-imported boards start with **no animations**. Use *Copy from
-> another board* or **+ Add** to build the library.
+GIF and MP4 animations support two independent settings (for MP4s, the server
+automatically creates a cached reversed copy the first time reverse playback is
+used, which takes 1–5 seconds once):
 
-**Reorder via drag-and-drop:** grab any row in the library list, drag up
-or down, drop where you want it. The new order persists to the server
-and propagates to the Tap-Action picker + Dashboard global buttons
-immediately.
+- **Initial direction:** **Forward (start to end)** or **Reverse (end to start)**.
+- **When ended:**
+  - **Loop forever** — repeats continuously.
+  - **Disappear** — removes the animation when finished.
+  - **Freeze (re-trigger removes)** — holds the last frame until tapped again.
+  - **Freeze, reverse on re-trigger** — holds the last frame; tapping again
+    plays backward, then either **Freezes at first frame (manual ping-pong)** or
+    **Disappears**.
+  - **Boomerang (auto forward & reverse)** — automatically bounces forward and
+    backward continuously.
 
----
+The editor's live preview reflects all playback modes and directions directly.
 
-## Playback modes
+### Built-in animations
 
-GIF and MP4 animations expose a **playback configuration** block in the
-editor's Defaults card. Both asset types support all modes — MP4 reverse
-is pre-computed on the server the first time it is needed (brief one-time
-encode per asset, typically 1–5 s depending on file length); GIF reverse
-is instantaneous (cursor math, no encoding).
+All built-in coded effects can be used in any tab (Room, Inside, or Outside):
 
-### Initial direction
-
-The **Initial direction** dropdown sets which end of the animation plays
-first:
-
-| Option | Behavior |
-|---|---|
-| **Forward (start to end)** *(default)* | Plays from frame 1 to the last frame. |
-| **Reverse (end to start)** | Plays from the last frame back to frame 1. |
-
-This is independent of the *When ended* mode — a reverse-direction loop
-plays backwards continuously; a reverse-direction play-then-freeze plays
-once backwards and then holds the first frame.
-
-### When ended
-
-The **When ended** dropdown controls what happens after the initial
-playthrough completes:
-
-| Option | What happens at end of playback |
-|---|---|
-| **Loop forever** | Restarts from the beginning continuously. |
-| **Disappear** | Removes the animation from the room. |
-| **Freeze (re-trigger removes)** | Holds the final frame. Tapping the room again (Toggle mode) removes it. |
-| **Freeze, reverse on re-trigger** | Holds the final frame. Re-triggering plays reverse; when reverse ends, see *After reverse on re-trigger* below. |
-| **Boomerang (auto forward & reverse)** | Ping-pongs automatically between forward and reverse without any tap. |
-
-When **Freeze, reverse on re-trigger** is selected, a second dropdown
-appears:
-
-| After reverse on re-trigger | What happens when reverse completes |
-|---|---|
-| **Freeze at first frame (manual ping-pong)** | Holds the first frame. Another re-trigger plays forward again — manual ping-pong. |
-| **Disappear** | Removes the animation after the reverse playthrough. |
-
-### Editor live preview
-
-The preview in the editor honors the configured mode and direction:
-- Non-loop modes restart on every slider or dropdown change so you always
-  see a full playthrough of the current settings.
-- **Disappear** mode hides the preview canvas at end-of-sequence, mirroring
-  what the board will show.
-- **Boomerang** ping-pongs the preview cursor through forward then reverse.
-- **Reverse** direction walks frames backward in the preview at the same
-  speed as the forward setting.
-
----
-
-## Live editing & auto-start
-
-Tap any animation in the **Active Animations** list (dashboard) to open the
-**Live Editor** for that running instance. You can adjust its sliders,
-transform, fade, and — for coded effects — its **Coded Settings** in real
-time. While the editor is open the changes preview **dashboard-local** only;
-they apply to every client (`/output/` included) when you commit:
-
-| Button | What it does |
-|---|---|
-| **Done** | Applies the current values to all clients for the rest of this run. Does **not** change the saved definition. |
-| **Save as default** | Writes the current values into the animation's definition, so every future trigger of that animation starts with them. Also applies + closes like Done. |
-
-**Auto-start animation** — tick this checkbox in the Live Editor and press
-**Done** (or **Save as default**) to mark the running animation as a board
-default. Default animations **start automatically on every server boot**.
-The setting is saved per board into `config/boards/<board-id>.json`
-(`defaultAnimations`), so it survives restarts. Untick + Done removes it from
-the auto-start set.
-
----
-
-## Built-in animations
-
-A starter library ships with each pre-shipped board (and is available to
-copy into your own boards). Since v1.3.0 the **coded** effects form a single
-catalog that is selectable in **every** scope (Room / Inside / Outside); the
-"Scope" column below is just where each is most commonly used:
-
-| Name | Engine | Scope |
+| Name | Type | Common use |
 |---|---|---|
-| **Outside Space** | Coded (parallax stars) | Outside |
+| **Outside Space** | Built-in effect (parallax stars) | Outside |
 | **Outside Sandstorm** | MP4 | Outside |
-| **Snow** *(with Storm/blizzard mode)* | Coded | Any |
-| **City Workers** | Coded | Any |
-| **Heat** | Coded | Any |
-| **Hull Flicker** | Coded | Inside / Room |
-| **Intruder Alert** *(used as "Alarm" in rooms)* | Coded | Inside / Room |
-| **Power Outage** | Coded | Inside |
-| **Scanning** | Coded | Room |
-| **Solid Color** | Coded | Room |
-| **Slime** | GIF | Room |
-| **Malfunction** | GIF | Room |
-| **Fire** | GIF | Room |
+| **Snow** *(with Storm blizzard mode)* | Built-in effect | Any |
+| **City Workers** | Built-in effect | Any |
+| **Heat** | Built-in effect | Any |
+| **Hull Flicker** | Built-in effect | Inside / Room |
+| **Intruder Alert** *(used as "Alarm" in rooms)* | Built-in effect | Inside / Room |
+| **Power Outage** | Built-in effect | Inside |
+| **Scanning** | Built-in effect | Room |
+| **Solid Color** | Built-in effect | Room |
+| **Slime**, **Malfunction**, **Fire** | GIF / MP4 | Room |
 
-Add your own by uploading GIFs / MP4s in the editor — see below.
+### Sounds & custom assets
 
----
+Upload your own GIFs, MP4s, and audio files directly from the animation editor's
+source picker. Uploaded files are stored under `resources/animations/` and
+`resources/sounds/` and are shared across all boards.
 
-## Sounds
-
-Attach a sound to any animation via the *Sound* dropdown in its editor.
-Per-animation volume is in the Live Editor (or as a default in the Room
-editor). Global audio enable + master volume lives in **Settings → System**.
-
----
-
-## Custom assets (GIF / MP4 / audio)
-
-Upload your own GIFs, MP4s, and audio files directly from the
-animation editor's source picker — they land under `resources/animations/`
-or `resources/sounds/` and become available for every board.
-
-Both GIF and MP4 assets support all playback modes including reverse and
-boomerang. For MP4, the server pre-computes a reversed copy on first use
-(cached under `resources/.reverse-cache/`); the encode runs once per asset
-and subsequent uses are instant. GIF reverse requires no pre-compute.
+Per-animation volume can be adjusted in the animation editor or Live Editor;
+global audio enable, master volume, and **Ambience** settings live under
+**Settings → System → Audio Settings**.
 
 ---
 
 ## Adaptive video quality
 
-When many rooms are running MP4 animations simultaneously, the rendering
-load from concurrent video decoders can cause frame drops. TT-Beamer
-monitors frame rate and automatically switches active videos to a
-server-encoded 480p proxy variant when sustained distress is detected,
-then recovers to full resolution when load drops.
+When several rooms play non-looping MP4 animations at the same time, TT-Beamer
+monitors playback smoothness and temporarily switches active videos to a 480p
+version if frame drops occur, keeping playback in sync and switching back to
+full resolution once load drops.
 
-- **Toggle:** **Settings → System → Adaptive video quality (auto 480p
-  on frame drops)** — enabled by default. The setting is per rendering
-  client (dashboard, `/output/`, and the SSR tab each have their own
-  stored preference).
-- **Switching is seamless:** playback position is preserved when switching
-  tiers mid-play. Frozen instances do not swap mid-freeze; they pick up
-  the current tier on their next phase change.
-- **Recovery:** the system returns to full resolution once frame rate is
-  healthy and the number of concurrently playing videos drops — designed
-  to recover after a burst rather than oscillate.
-- **Loop-mode MP4s** are exempt — they share one decoder across all rooms
-  using the same asset and do not create N×decoder pressure.
+- Toggle it under **Settings → System → Adaptive video quality (auto 480p on
+  frame drops)** (on by default; saved per browser).
+- Looping MP4s share one decoder across rooms and are unaffected.
 
 ---
 
-## Boards
+## Boards, export, and import
 
-The **Board** dropdown at the top of *Settings → Board* switches between
-boards. Each board has its own:
+Switch or manage boards under **Settings → Board**. Each board stores its own
+rooms, play areas, clusters, movable objects, animations, sound assignments,
+alignment profiles, auto-start defaults, and **Video codec** (Nemesis and newly
+imported boards default to VP9; Frostpunk defaults to H.264).
 
-- Rooms, play areas, clusters
-- Animation library (Room / Inside / Outside)
-- Sound assignments
-- Align-mode calibration profiles
-- Default-animation set (auto-started on server boot)
-- **Video codec** (H.264 / VP9), used when the global codec mode (Settings →
-  System) is "Board-specific". Defaults: Nemesis boards → VP9, Frostpunk →
-  H.264, newly imported boards → VP9. Changing the active board's codec
-  briefly restarts the render server.
+Under **Settings → Board → Board packages**:
 
-**Importing** a new board:
+- **Download package:** Exports the current board (image, rooms, animations,
+  referenced GIFs/MP4s/sounds, and calibration profiles) into one `.zip` file.
+- **Import package:** Upload a `.zip` package from another TT-Beamer setup. Use
+  the **Board name** field if you want to import it under a different name
+  instead of overwriting an existing board.
+- **From image:** Upload a JPG, PNG, or WEBP photo of any board game to start a
+  new board from scratch (then draw rooms under **Settings → Rooms** and add or
+  copy animations under **Settings → Animations**).
 
-| Method | When to use |
+Deleting a board removes the board file, its board image, and its alignment
+profiles, while keeping shared media in `resources/` intact for other boards.
+
+---
+
+## Nemesis & Nemesis: Lockdown extras (optional)
+
+Everything in this section applies specifically to **Nemesis** and **Nemesis:
+Lockdown** (Boards A & B) with a connected board camera.
+
+### Camera automation & detection areas
+
+In **Settings → Animations → Camera automation**, every animation (Room, Inside,
+and Outside) can be driven automatically by detected pieces or tracks: follow a
+detected object, react to a movable object, multi-condition room presence,
+object counts, track values, or a track marker meeting another marker (used on
+Lockdown when the Time Track marker reaches a yellow or red self-destruct
+marker).
+
+Every **Minimum visible object count** condition includes a **Detection area**
+dropdown so tokens elsewhere on the table do not trigger false alarms:
+
+| Detection area | Behavior |
 |---|---|
-| **Package (`.zip`)** | A board exported from another TT-Beamer instance — image, animations, calibration, all bundled. Just drop it in. |
-| **Image** (JPG / PNG / WEBP) | Starting from scratch with a board photo. The server registers a board with the image as the background; you paint rooms on it yourself. |
+| **Anywhere on board** *(default)* | Counts matching pieces anywhere inside the board boundary. |
+| **Time Track only** *(or board track label)* | Counts pieces only along the board's Time Track strip (preconfigured on Nemesis A/B and Lockdown A/B). |
+| **Selected rooms / zones only** | Counts pieces only inside specific rooms, corridors, or zones you choose. |
 
-**Deleting** a board removes:
+### Linking camera effects to another animation
 
-- The board JSON
-- The board's image (if it lives under `/config/boards/assets/`)
-- Any per-board projection-mapping calibration profiles
+In **Camera automation**, choose **While an object is in the room
+(multi-condition)** and pick a **Linked animation** to allow a camera effect
+only before or after that animation has started for the first time.
 
-Shared media — animation GIFs, MP4s, sounds — is *not* deleted, since
-other boards may still reference it.
+For example, on Nemesis A and B, detected escape pods start red and switch to
+green once **Emergency Protocol · First Casualty** is triggered from the Inside
+animation controls. Clicking **Clear All** resets linked states for a new game.
+
+### AI Xeno Player (Nemesis only, optional)
+
+TT-Beamer includes an optional AI opponent for **Nemesis** and **Nemesis:
+Lockdown** (Boards A & B, standard Intruders) based on the official *Xeno
+Player* variant (Rulebook p. 27).
+
+> The AI Xeno Player starts **off by default** (and can be hidden completely
+> under **Settings → AI**) and requires a connected board camera. Showing the
+> AI's internal thoughts on the dashboard is also **off by default** so its
+> moves stay unpredictable (can be enabled in **Settings → AI**).
+
+#### 1. Setup wizard (`Settings → AI`)
+
+1. Open **Settings → AI** to access the **AI & Xeno Player** workspace.
+2. Follow the 3-step setup wizard:
+   - **Use an existing AI subscription** (**Google Antigravity**, **Claude Code**,
+     or **OpenAI Codex**): TT-Beamer installs the required tool automatically
+     and guides you through signing in.
+   - **Or enter an API key** (**Anthropic**, **OpenAI**, or **Google Gemini**):
+     keys are verified automatically, stored locally on the server PC only
+     (`config/ai-credentials.local.json`), and connected through the matching
+     official CLI tool (`claude`, `codex`, or `gemini`) so the AI keeps full
+     memory of the match across turns.
+
+Turning **AI Xeno Player** on from the dashboard before setup completes opens a
+shortcut straight to **Settings → AI**.
+
+#### 2. Position the projected Xeno Hive HUD
+
+When active, the **Xeno Hive HUD** projects next to your board (by default to
+the left) and moves with your alignment profile:
+
+- **Drag** the HUD on the dashboard to reposition it; drag any edge or corner
+  handle to resize it.
+- If you place it over the **Cluster** rail, the Cluster rail automatically
+  moves to the opposite side so they never overlap.
+- The HUD displays public hand/discard counts, the active Intruder card, and
+  clear instructions on a pure-black background.
+
+#### 3. Playing a match
+
+- **Start or resume:** Turning **AI Xeno Player** on checks for saved sessions
+  on the current board so you can resume a paused match or start fresh.
+- **Physical Trigger Pad *(optional, on by default)*:** Enable or disable
+  **Marker Trigger Pad on HUD** in **Settings → AI**. Whenever lighting or HUD
+  placement changes, click **Zero Pad** on the dashboard (or **Re-calibrate
+  Empty Trigger Pad** in settings) so the camera learns the empty table surface:
+  1. **Drop a red cube** onto the Trigger Pad to start the Xeno turn. A board
+     scan runs while the AI inspects the live camera photo and detected pieces.
+  2. Other animations dim while the chosen card appears on the HUD and target
+     rooms or corridors light up directly on the board (including Mars Surface
+     Crossroads on Lockdown B).
+  3. **Carry out the move and lift the cube** to finish the step.
+  4. **Physical card scanner:** When a card asks for Event or Attack cards, lay
+     the physical cards face-up in the projected HUD slots and lift the cube (or
+     click **Scan Cards**) so the camera reads and projects the matching card.
+  - Prefer no cube? Disable the Trigger Pad and use the dashboard buttons
+    (**Trigger Xeno Turn**, **Mark Executed**, **Pass**) instead.
+- **Playstyles:** Pick **Ruthless** (aggressive elimination), **Tactical**
+  (disciplined pressure), or **Cinematic Horror** (suspenseful pacing) in
+  **Settings → AI**.
+- **Undo / Redo & Chat with Xeno:** Step backward or forward with **Undo** /
+  **Redo**, or expand **Chat with Xeno** to correct a misread piece or replay a
+  turn. After a game, **GM Debug & AI Thought Log** (accessible on the server PC
+  only) lets you review the AI's reasoning.
+
+#### 4. Xeno Audio & optional Voice Narration
+
+Configure audio under **Settings → AI → Xeno Audio & Voice Narration** (synced
+with the dashboard **Audio** menu):
+
+- **Xeno Sound Effects:** Scanner hum, alien shrieks, footsteps, door breaches,
+  and action cues.
+- **Voice Narration *(off by default)*:** Reads each Xeno action aloud in the
+  language set under **Audio → Voice language**. Picking an uninstalled model in
+  **Voice Model** offers to install it automatically:
+  - **Local GPU:** `Qwen3-TTS 0.6B Fast`, `Chatterbox Multilingual`,
+    `Qwen3-TTS 1.7B VoiceDesign`
+  - **Local GPU / CPU:** `Kokoro-82M` (fast English), `Piper` (lightweight
+    offline CPU option)
+  - **Cloud:** `OpenAI TTS`, `Gemini 2.5 Flash TTS` (uses your API key)
+  - Click **Test Selected Voice** to preview an installed voice before playing.
 
 ---
 
-## Export / Import
+## Where files live on disk
 
-**Export this board** wraps everything needed to reproduce a board
-(definition, animation library, referenced GIFs / MP4s / sounds,
-calibration profiles, board image) into a single `.zip`.
-
-**Import board package** drops a `.zip` back in. A board with the same id
-is overwritten — use the **Rename** field on import to land the package
-as a sibling instead.
-
----
-
-## Data layout (where things live on disk)
-
-Each board's full state lives in **one file**:
-`config/boards/<board-id>.json`.
+Each board is stored in one file: `config/boards/<board-id>.json`.
 
 ```
 config/
 ├── boards/
-│   ├── <board-id>.json             # one file = one board (rooms, fx, ambience, cameraTracks, xenoAi)
+│   ├── <board-id>.json             # board layout, rooms, animations, camera & AI settings
 │   └── assets/                     # board images
-├── global-defaults.json            # truly-global state (audio, animation speed, dashboard preview)
-├── projection-profiles.json        # saved alignment grids, keyed by board (local-only)
-├── ai-credentials.local.json       # AI provider API keys / verified fingerprints (local-only, 0600)
-├── xeno-ai-sessions/               # saved AI Xeno Player matches & thought logs (local-only)
-└── xeno-voice-runtime/             # installed local TTS models & venvs (local-only, optional)
+├── global-defaults.json            # global settings (audio, speed, stream, preview)
+├── projection-profiles.json        # saved alignment grids per board (local only)
+├── ai-credentials.local.json       # saved AI keys (local only, private permissions)
+├── xeno-ai-sessions/               # saved AI Xeno matches & logs (local only)
+└── xeno-voice-runtime/             # optional local voice models (local only)
 
 resources/
-├── animations/                     # shared GIFs + MP4s
-├── .reverse-cache/                 # server-encoded reversed MP4 variants (auto-generated)
-├── .proxy-cache/                   # server-encoded downscaled proxy MP4 variants (auto-generated)
-└── sounds/                         # shared audio files (incl. sounds/xeno/ cues)
+├── animations/                     # shared GIFs and MP4s
+├── .reverse-cache/                 # cached reversed MP4s (safe to delete)
+├── .proxy-cache/                   # cached 480p MP4s (safe to delete)
+└── sounds/                         # shared sound files
 ```
 
-Deleting a board removes only its entry under `config/boards/`. Shared
-media in `/resources/` is left alone.
-
-> `config/projection-profiles.json`, `config/ai-credentials.local.json`,
-> `config/xeno-ai-sessions/`, and `config/xeno-voice-runtime/` are **local-only**
-> (in `.gitignore`) — calibration, AI credentials, match sessions, and optional
-> TTS runtimes stay on your server.
+Local calibration profiles, AI credentials, match sessions, and voice models are
+ignored by Git and stay strictly on your PC.
 
 ---
 
 ## Troubleshooting
 
-### Reading the console logs
-
-TT-Beamer emits permanent `[58]`-prefixed console messages (visible in
-the browser's developer tools on both the dashboard and `/output/`) that
-explain key playback lifecycle events in real time:
-
-| Log tag | What it reports |
-|---|---|
-| `[58] re-trigger` | Every room-trigger's phase-advance check — which animation matched, its current phase, mode, and on-retrigger setting. |
-| `[58] anim-removed` | Every animation removal, with the reason (`explicit-remove`, `board-mismatch`, or `sustained-absence`) and absence duration. |
-| `[58] phase` | Playback phase transitions (forward → frozen-last → reverse → frozen-first, etc.). |
-| `[58] src-swap` | Forward ↔ reverse URL swaps for play-then-freeze and boomerang animations. |
-| `[58] quality` / `[58] quality-swap` | Adaptive quality tier changes and the position-preserving src swap that goes with them. |
-| `[58] quick-toggle` | Every tap on an occupied room — whether the tap was routed to retrigger (direction flip) or stop. |
-| `[58] cluster-toggle` / `[58] cluster-retrigger` | Every cluster pad toggle decision and the per-member phase-advance outcome. |
-| `[58] anim-absent-start` / `[58] anim-absent-recovered` | Grace-period tracking when a snapshot transiently omits a running animation. |
-| `[58] prune-release` | Video element release decisions. |
-| `[58] release-video` | Immediately before a video element is released — useful for correlating browser media-load errors. |
-
-These logs fire on events only (never per-frame) and are always on.
-When reporting a playback issue, paste the `[58]` lines from the console
-— they identify what was removed and why, which phase was active, and
-whether a quality switch was in progress.
+- **Stuttering video or low frame rate on the projector:** Open
+  **Settings → Projection → Advanced stream options** and set **Video codec** to
+  **Force H.264** (or raise **Receiver smoothing buffer** to 30–100 ms on Wi-Fi).
+- **Board camera not showing up:** Confirm the Pi is paired under
+  **Projection → Pi output** and check `http://127.0.0.1:4173/api/camera/status`
+  on the server PC. See [UTILITIES.md — Board camera](UTILITIES.md#board-camera)
+  for manual Pi setup options.
+- **Reporting a playback bug:** Open your browser's developer console (`F12` →
+  Console), filter by `[58]`, and include those lines in your GitHub issue. Full
+  diagnostic flags and endpoints are listed in
+  [UTILITIES.md — Advanced diagnostics](UTILITIES.md#advanced-diagnostics).

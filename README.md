@@ -214,7 +214,7 @@ variant (Rulebook p. 27) directly on the table:
   Kokoro, Piper, or OpenAI/Gemini TTS — off by default), **Undo / Redo**, a
   **Chat with Xeno** box for corrections, and session resume after restarts.
 
-Setup and gameplay guide: [**docs/USAGE.md — AI Xeno Player**](docs/USAGE.md#ai-xeno-player-optional).
+Setup and gameplay guide: [**docs/USAGE.md — AI Xeno Player**](docs/USAGE.md#ai-xeno-player-nemesis-only-optional).
 
 ---
 
@@ -280,7 +280,7 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 |---|---|
 | [**INSTALL.md**](docs/INSTALL.md) | One-click launcher, manual setup, troubleshooting |
 | [**USAGE.md**](docs/USAGE.md) | Projection alignment, dashboard & settings, animation editor, camera triggers, AI Xeno Player, export/import |
-| [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts (cropping projector output with `xrandr`, seamless video looping) |
+| [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts (`loop_video.sh`, `projection_mapper.py`), manual Pi/camera setup, vision overrides, and diagnostics |
 | [**BOARD-VISION.md**](docs/BOARD-VISION.md) | Training the camera recognition model and submitting labeled photos |
 
 [Nemesis camera dataset on Hugging Face](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision)
@@ -294,12 +294,13 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
   kiosk mode on the projector avoids this.
 - **Video stream settings.** Your PC renders the projection and streams it as
   live video to the Raspberry Pi (default: H.264, 1080p, 30 fps source / 60 fps
-  stream cap, 16 Mbit/s). In **Settings → System**, you can adjust the video
-  codec (per board, **Force H.264**, or **Force VP9**), content hint
-  (detail/motion/auto), and bitrate (3–30 Mbit/s) if you see stutter. By
-  default, Nemesis uses VP9 and Frostpunk uses H.264. **Switch to Force H.264**
-  if fast effects like the Snowstorm stutter — software VP9 only reaches ~15 fps
-  unless your PC supports hardware VP9 encoding.
+  stream cap, 16 Mbit/s). In **Settings → Projection**, you can adjust the
+  encoder, video codec (per board, **Force H.264**, or **Force VP9**), content
+  optimization, smoothing buffer, and max bitrate cap (3 / 10 / 30 Mbit/s) if
+  you see stutter. By default, Nemesis uses VP9 and Frostpunk uses H.264.
+  **Switch to Force H.264** if fast effects like the Snowstorm stutter —
+  software VP9 only reaches ~15 fps unless your PC supports hardware VP9
+  encoding.
 - **Adaptive video quality.** Enabled by default in **Settings → System**: if
   several MP4 room animations run at once and frames start dropping, TT-Beamer
   temporarily lowers them to 480p and switches back once performance recovers.
