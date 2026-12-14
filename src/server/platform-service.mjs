@@ -1,0 +1,559 @@
+// Server-side generic tabletop platform state & orchestration service (Steps 1-5).
+// Manages per-board runtime state: boardState, spontaneous tools (rulers/stamps/highlights),
+// layer overrides, 2.5D/3D occlusion masks, occlusion-aware marker tracking, multi-cam fusion,
+// state triggers, and multi-client roles.
+
+import { readFileSync } from "node:fs";
+import { rename, writeFile } from "node:fs/promises";
+import {
+  normalizePlatformConfig,
+  resolveLayerVisibility,
+} from "../app/lib/domain/platform-board.js";
+import {
+  calibratePoseFromReferenceHeights,
+  check2dLineOfSight,
+  computeBoardOcclusionMasks,
+  evaluateShadowImpact,
+} from "../app/lib/domain/occlusion-geometry.js";
+import {
+  cycleStateId,
+  normalizeClientRole,
+  normalizeHighlight,
+  normalizeRuler,
+  normalizeStamp,
+  pruneExpiredTools,
+} from "../app/lib/domain/spontaneous-tools.js";
+import {
+  applyBoardStatePatch,
+  evaluateStateTriggers,
+  normalizeBoardState,
+  normalizeHudConfig,
+} from "../app/lib/domain/platform-hud.js";
+import {
+  computeStructuredLightTerrainMasks,
+  createOcclusionAwareTracker,
+  decodeGrayCodeCaptures,
+  fuseMultiCameraObservations,
+  resolveMarkerEffects,
+  resolveScaleCornersFromMarkers,
+} from "../app/lib/domain/vision-platform.js";
+
+export function createPlatformService({
+  stateFile = null,
+  getBoard,
+  persistBoardPlatform,
+  persistBoardRooms = null,
+  publishUpdate = () => {},
+  onTriggerAction = null,
+  now = Date.now,
+}) {
+  const runtimeByBoard = new Map();
+  const clientRoles = new Map(); // clientId -> { id, label, color }
+  let pendingWrite = Promise.resolve();
+
+  function loadPersisted() {
+    if (!stateFile) return;
+    try {
+      const parsed = JSON.parse(readFileSync(stateFile, "utf8"));
+      if (!parsed || typeof parsed !== "object") return;
+      for (const [boardId, data] of Object.entries(parsed)) {
+        if (!data || typeof data !== "object") continue;
+        runtimeByBoard.set(boardId, createEmptyRuntime(boardId, {
+          boardState: normalizeBoardState(data.boardState),
+          stamps: (Array.isArray(data.stamps) ? data.stamps : []).map(s => normalizeStamp(s, now())).filter(Boolean),
+          rulers: (Array.isArray(data.rulers) ? data.rulers : []).map(r => normalizeRuler(r, now())).filter(Boolean),
+          layerOverrides: data.layerOverrides && typeof data.layerOverrides === "object" ? data.layerOverrides : {},
+          activeLayerPresetId: typeof data.activeLayerPresetId === "string" ? data.activeLayerPresetId : null,
+          scannedMask: data.scannedMask ?? null,
+        }));
+      }
+    } catch (err) {
+      if (err?.code !== "ENOENT") console.warn("[platform-service] Could not load runtime state:", err?.message || err);
+    }
+  }
+
+  function scheduleSave() {
+    if (!stateFile) return;
+    const payload = {};
+    for (const [boardId, rt] of runtimeByBoard) {
+      const pruned = pruneExpiredTools(rt, now());
+      payload[boardId] = {
+        boardState: rt.boardState,
+        stamps: pruned.stamps.filter(s => !s.sourceTag?.startsWith("aruco:")),
+        rulers: pruned.rulers.filter(r => r.persistent),
+        layerOverrides: rt.layerOverrides,
+        activeLayerPresetId: rt.activeLayerPresetId,
+        ...(rt.scannedMask ? { scannedMask: rt.scannedMask } : {}),
+      };
+    }
+    const json = JSON.stringify(payload, null, 2) + "\n";
+    pendingWrite = pendingWrite.then(async () => {
+      await writeFile(stateFile + ".tmp", json, "utf8");
+      await rename(stateFile + ".tmp", stateFile);
+    }).catch(err => console.warn("[platform-service] Could not save runtime state:", err?.message || err));
+  }
+
+  function createEmptyRuntime(boardId, seed = {}) {
+    const board = getBoard?.(boardId);
+    const cfg = normalizePlatformConfig(board?.platform) ?? null;
+    return {
+      boardId,
+      boardState: {
+        ...normalizeBoardState(cfg?.initialBoardState),
+        ...normalizeBoardState(seed.boardState),
+      },
+      rulers: seed.rulers ?? [],
+      stamps: seed.stamps ?? [],
+      highlights: seed.highlights ?? [],
+      layerOverrides: seed.layerOverrides ?? {},
+      activeLayerPresetId: seed.activeLayerPresetId ?? cfg?.activeLayerPresetId ?? null,
+      scannedMask: seed.scannedMask ?? null,
+      occlusionMasks: null,
+      tracker: createOcclusionAwareTracker({ now }),
+      cameraFeeds: new Map(), // cameraId -> { observations, masks, updatedAt }
+      firedOnceTriggers: new Set(),
+      lastMarkerTriggersAt: new Map(),
+      lastTriggerEvent: null,
+    };
+  }
+
+  function ensureRuntime(boardId) {
+    if (!boardId) return null;
+    if (!runtimeByBoard.has(boardId)) {
+      runtimeByBoard.set(boardId, createEmptyRuntime(boardId));
+    }
+    const rt = runtimeByBoard.get(boardId);
+    const pruned = pruneExpiredTools(rt, now());
+    rt.rulers = pruned.rulers;
+    rt.stamps = pruned.stamps;
+    rt.highlights = pruned.highlights;
+    if (!rt.occlusionMasks) {
+      rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    }
+    return rt;
+  }
+
+  function getPlatformConfig(boardId) {
+    const board = getBoard?.(boardId);
+    if (!board?.platform) return null;
+    const normalized = normalizePlatformConfig(board.platform);
+    if (normalized?.hud) normalized.hud = normalizeHudConfig(normalized.hud);
+    return normalized;
+  }
+
+  function recomputeMasksInternal(boardId, rt) {
+    const board = getBoard?.(boardId);
+    const cfg = getPlatformConfig(boardId);
+    const rooms = Array.isArray(board?.roomCatalog) ? board.roomCatalog : [];
+    return computeBoardOcclusionMasks({
+      rooms,
+      rigPose: cfg?.rigPose ?? null,
+      physicalSize: cfg?.physicalSize ?? null,
+      scannedMask: rt?.scannedMask ?? null,
+    });
+  }
+
+  function emit(boardId) {
+    const snap = getSnapshot(boardId);
+    if (snap) publishUpdate(snap);
+    return snap;
+  }
+
+  function getSnapshot(boardId) {
+    if (!boardId) return null;
+    const rt = ensureRuntime(boardId);
+    const cfg = getPlatformConfig(boardId);
+    const masks = rt.occlusionMasks;
+    return {
+      boardId,
+      config: cfg,
+      boardState: rt.boardState,
+      rulers: rt.rulers,
+      stamps: rt.stamps,
+      highlights: rt.highlights,
+      layerOverrides: rt.layerOverrides,
+      activeLayerPresetId: rt.activeLayerPresetId,
+      occlusion: masks ? {
+        pieceCount: masks.pieceCount,
+        projectorOcclusionPolygons: masks.projectorOcclusionPolygons,
+        cameraBlindSpotPolygons: masks.cameraBlindSpotPolygons,
+        losBlockers: masks.losBlockers,
+        hasScannedMask: Boolean(masks.scannedMask),
+        scannedMask: masks.scannedMask,
+      } : null,
+      trackedMarkers: rt.tracker.snapshot(),
+      clientRoles: Object.fromEntries(clientRoles),
+      lastTriggerEvent: rt.lastTriggerEvent,
+      updatedAt: new Date(now()).toISOString(),
+    };
+  }
+
+  async function updateConfig(boardId, patch, { replace = false } = {}) {
+    if (!boardId) throw new Error("boardId is required.");
+    const current = replace ? {} : (getPlatformConfig(boardId) ?? {});
+    const merged = {
+      ...current,
+      ...patch,
+      ...(patch?.surface ? { surface: { ...(current.surface ?? {}), ...patch.surface } } : {}),
+      ...(patch?.occlusionOptions ? { occlusionOptions: { ...(current.occlusionOptions ?? {}), ...patch.occlusionOptions } } : {}),
+      ...(patch?.rigPose ? { rigPose: { ...(current.rigPose ?? {}), ...patch.rigPose } } : {}),
+    };
+    const normalized = normalizePlatformConfig(merged);
+    if (normalized.hud) normalized.hud = normalizeHudConfig(normalized.hud);
+    await persistBoardPlatform(boardId, normalized);
+    const rt = ensureRuntime(boardId);
+    if (normalized.activeLayerPresetId && !rt.activeLayerPresetId) {
+      rt.activeLayerPresetId = normalized.activeLayerPresetId;
+    }
+    if (normalized.initialBoardState) {
+      for (const [k, v] of Object.entries(normalized.initialBoardState)) {
+        if (rt.boardState[k] === undefined) rt.boardState[k] = v;
+      }
+    }
+    rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  function patchBoardState(boardId, patch, { reset = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    const cfg = getPlatformConfig(boardId);
+    const prev = { ...rt.boardState };
+    rt.boardState = reset
+      ? normalizeBoardState(patch)
+      : applyBoardStatePatch(rt.boardState, patch);
+    if (reset) rt.firedOnceTriggers.clear();
+
+    const fired = evaluateStateTriggers(prev, rt.boardState, cfg?.stateTriggers ?? [], rt.firedOnceTriggers);
+    for (const trigger of fired) {
+      rt.lastTriggerEvent = { id: trigger.id, stateKey: trigger.stateKey, action: trigger.action, at: now() };
+      if (trigger.action.kind === "set-layer-preset" && trigger.action.presetId) {
+        rt.activeLayerPresetId = trigger.action.presetId;
+      }
+      if (typeof onTriggerAction === "function") {
+        void Promise.resolve(onTriggerAction({ boardId, trigger, boardState: rt.boardState })).catch(err => {
+          console.warn("[platform-service] Trigger action failed:", err?.message || err);
+        });
+      }
+    }
+    scheduleSave();
+    return { snapshot: emit(boardId), firedTriggers: fired };
+  }
+
+  function setLayerState(boardId, { activeLayerPresetId, layerOverrides } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (activeLayerPresetId !== undefined) {
+      rt.activeLayerPresetId = typeof activeLayerPresetId === "string" && activeLayerPresetId.trim()
+        ? activeLayerPresetId.trim() : null;
+    }
+    if (layerOverrides && typeof layerOverrides === "object") {
+      rt.layerOverrides = { ...rt.layerOverrides, ...layerOverrides };
+    }
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  function upsertRuler(boardId, rawRuler) {
+    const rt = ensureRuntime(boardId);
+    const ruler = normalizeRuler(rawRuler, now());
+    if (!ruler) return null;
+    const idx = rt.rulers.findIndex(r => r.id === ruler.id || (ruler.ownerClientId && !ruler.persistent && r.ownerClientId === ruler.ownerClientId && !r.persistent));
+    if (idx >= 0) rt.rulers[idx] = ruler;
+    else rt.rulers.push(ruler);
+    if (rt.rulers.length > 32) rt.rulers = rt.rulers.slice(-32);
+    if (ruler.persistent) scheduleSave();
+    emit(boardId);
+    return ruler;
+  }
+
+  function removeRuler(boardId, { id = null, ownerClientId = null, all = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (all) rt.rulers = [];
+    else if (id) rt.rulers = rt.rulers.filter(r => r.id !== id);
+    else if (ownerClientId) rt.rulers = rt.rulers.filter(r => r.ownerClientId !== ownerClientId || r.persistent);
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  function upsertStamp(boardId, rawStamp) {
+    const rt = ensureRuntime(boardId);
+    const stamp = normalizeStamp(rawStamp, now());
+    if (!stamp) return null;
+    const idx = rt.stamps.findIndex(s => s.id === stamp.id);
+    if (idx >= 0) rt.stamps[idx] = stamp;
+    else rt.stamps.push(stamp);
+    if (rt.stamps.length > 128) rt.stamps = rt.stamps.slice(-128);
+    scheduleSave();
+    emit(boardId);
+    return stamp;
+  }
+
+  function removeStamp(boardId, { id = null, sourceTag = null, all = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (all) rt.stamps = [];
+    else if (id) rt.stamps = rt.stamps.filter(s => s.id !== id);
+    else if (sourceTag) rt.stamps = rt.stamps.filter(s => s.sourceTag !== sourceTag);
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  async function setObjectState(boardId, { roomId = null, stampId = null, stateId = null, cycle = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (stampId) {
+      const stamp = rt.stamps.find(s => s.id === stampId);
+      if (!stamp || !Array.isArray(stamp.states) || !stamp.states.length) return null;
+      const nextId = cycle ? cycleStateId(stamp.states, stamp.activeStateId) : stateId;
+      const chosen = stamp.states.find(s => s.id === nextId);
+      if (!chosen) return null;
+      stamp.activeStateId = chosen.id;
+      stamp.color = chosen.color;
+      stamp.strokeColor = chosen.strokeColor ?? chosen.color;
+      stamp.fillOpacity = chosen.fillOpacity ?? stamp.fillOpacity;
+      scheduleSave();
+      emit(boardId);
+      return { stamp, state: chosen };
+    }
+    if (roomId) {
+      const board = getBoard?.(boardId);
+      const room = board?.roomCatalog?.find(r => r.id === roomId);
+      const states = room?.meta?.states ?? room?.meta?.projectionObject?.states;
+      if (!room || !Array.isArray(states) || !states.length) return null;
+      const current = room.meta.activeStateId ?? room.meta.projectionObject?.activeStateId ?? states[0].id;
+      const nextId = cycle ? cycleStateId(states, current) : stateId;
+      const chosen = states.find(s => s.id === nextId);
+      if (!chosen) return null;
+      room.meta.activeStateId = chosen.id;
+      if (room.meta.projectionObject) room.meta.projectionObject.activeStateId = chosen.id;
+      if (typeof persistBoardRooms === "function") {
+        await persistBoardRooms(boardId, board.roomCatalog);
+      }
+      // Mirror objective/object state into boardState so HUD status-grids & triggers react!
+      rt.boardState[`objectState.${roomId}`] = chosen.id;
+      scheduleSave();
+      emit(boardId);
+      return { roomId, state: chosen };
+    }
+    return null;
+  }
+
+  function setHighlights(boardId, rawHighlights = [], { append = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    const items = (Array.isArray(rawHighlights) ? rawHighlights : [])
+      .map(h => normalizeHighlight(h, now()))
+      .filter(Boolean);
+    rt.highlights = append ? [...rt.highlights, ...items].slice(-64) : items.slice(0, 64);
+    emit(boardId);
+    return rt.highlights;
+  }
+
+  function computeOcclusion(boardId, { extraOccluders = [], pointsOfInterest = [] } = {}) {
+    const rt = ensureRuntime(boardId);
+    const board = getBoard?.(boardId);
+    const cfg = getPlatformConfig(boardId);
+    rt.occlusionMasks = computeBoardOcclusionMasks({
+      rooms: board?.roomCatalog ?? [],
+      extraOccluders,
+      rigPose: cfg?.rigPose ?? null,
+      physicalSize: cfg?.physicalSize ?? null,
+      scannedMask: rt.scannedMask,
+    });
+    const impact = pointsOfInterest.length
+      ? evaluateShadowImpact(rt.occlusionMasks, pointsOfInterest)
+      : null;
+    emit(boardId);
+    return { masks: rt.occlusionMasks, impact };
+  }
+
+  async function calibrateRigPose(boardId, { role = "projector", samples = [] } = {}) {
+    const cfg = getPlatformConfig(boardId);
+    if (!cfg?.physicalSize) throw new Error("Physical board size must be configured before 3D pose calibration.");
+    const solved = calibratePoseFromReferenceHeights(samples, cfg.physicalSize);
+    if (!solved) throw new Error("Need at least 2 valid height reference samples.");
+    const rigPatch = role === "camera"
+      ? { camera: { x: solved.x, y: solved.y, z: solved.z, unit: solved.unit } }
+      : { projector: { x: solved.x, y: solved.y, z: solved.z, unit: solved.unit } };
+    const snapshot = await updateConfig(boardId, { rigPose: rigPatch });
+    return { solved, snapshot };
+  }
+
+  function applyStructuredLightScan(boardId, {
+    width,
+    height,
+    cols = 64,
+    rows = 36,
+    captures = null,
+    decoded = null,
+    flatProjectorToCamera = ([u, v]) => [u, v],
+    disparityThresholdNorm = 0.008,
+    scannedMask = null,
+  } = {}) {
+    const rt = ensureRuntime(boardId);
+    let mask = scannedMask;
+    if (!mask) {
+      const dec = decoded ?? decodeGrayCodeCaptures({ width, height, cols, rows, captures });
+      mask = computeStructuredLightTerrainMasks({
+        decoded: dec,
+        flatProjectorToCamera,
+        gridCols: cols,
+        gridRows: rows,
+        disparityThresholdNorm,
+      });
+    }
+    rt.scannedMask = mask;
+    rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    scheduleSave();
+    emit(boardId);
+    return mask;
+  }
+
+  function clearScannedMask(boardId) {
+    const rt = ensureRuntime(boardId);
+    rt.scannedMask = null;
+    rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  // Feed zero-training ArUco / fiducial marker detections (single or multi-camera!) into Ghost-Memory tracker.
+  function ingestMarkerObservations(boardId, {
+    cameraId = "primary",
+    observations = [],
+    cameraMasks = null,
+    timestamp = now(),
+  } = {}) {
+    const rt = ensureRuntime(boardId);
+    const cfg = getPlatformConfig(boardId);
+    const bindings = cfg?.markerBindings ?? [];
+    const effectiveMasks = cameraMasks ?? rt.occlusionMasks;
+
+    rt.cameraFeeds.set(cameraId, {
+      cameraId,
+      masks: effectiveMasks,
+      observations: Array.isArray(observations) ? observations : [],
+      updatedAt: timestamp,
+    });
+
+    // Drop stale secondary camera feeds (> 5s old)
+    for (const [cid, feed] of rt.cameraFeeds) {
+      if (cid !== cameraId && timestamp - feed.updatedAt > 5000) {
+        rt.cameraFeeds.delete(cid);
+      }
+    }
+
+    const fused = rt.cameraFeeds.size > 1
+      ? fuseMultiCameraObservations([...rt.cameraFeeds.values()])
+      : (Array.isArray(observations) ? observations.map(o => ({ ...o, cameraId })) : []);
+
+    const scaleCorners = resolveScaleCornersFromMarkers(fused, bindings);
+    const tracked = rt.tracker.update(fused, { masks: rt.occlusionMasks, timestamp });
+    const effects = resolveMarkerEffects(tracked, bindings, timestamp);
+
+    // Sync marker-driven stamps while leaving manually placed stamps intact.
+    const manualStamps = rt.stamps.filter(s => !s.sourceTag?.startsWith("aruco:"));
+    rt.stamps = [...manualStamps, ...effects.stamps];
+
+    // Respect per-binding trigger cooldowns.
+    const firedTriggers = [];
+    for (const trig of effects.triggers) {
+      const binding = bindings.find(b => b.id === trig.bindingId || b.markerId === trig.markerId);
+      const cooldown = Number(binding?.cooldownMs) || 2000;
+      const lastAt = rt.lastMarkerTriggersAt.get(trig.bindingId) ?? -Infinity;
+      if (timestamp - lastAt < cooldown) continue;
+      rt.lastMarkerTriggersAt.set(trig.bindingId, timestamp);
+      firedTriggers.push(trig);
+      if (trig.action?.kind === "patch-state" && trig.action.patch) {
+        patchBoardState(boardId, trig.action.patch);
+      } else if (trig.action?.kind === "set-layer-preset" && trig.action.presetId) {
+        setLayerState(boardId, { activeLayerPresetId: trig.action.presetId });
+      } else if (typeof onTriggerAction === "function") {
+        void Promise.resolve(onTriggerAction({ boardId, trigger: trig, boardState: rt.boardState })).catch(() => {});
+      }
+    }
+
+    emit(boardId);
+    return {
+      tracked,
+      scaleCorners,
+      stamps: effects.stamps,
+      objectMoves: effects.objectMoves,
+      firedTriggers,
+    };
+  }
+
+  function manualOverrideMarker(boardId, { key, center, rotationDeg, remove = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (remove) rt.tracker.confirmRemoved(key);
+    else if (Array.isArray(center)) rt.tracker.manualMove(key, center, rotationDeg);
+    const cfg = getPlatformConfig(boardId);
+    const effects = resolveMarkerEffects(rt.tracker.snapshot(), cfg?.markerBindings ?? [], now());
+    rt.stamps = [...rt.stamps.filter(s => !s.sourceTag?.startsWith("aruco:")), ...effects.stamps];
+    emit(boardId);
+    return rt.tracker.snapshot();
+  }
+
+  function checkLineOfSight(boardId, p1, p2) {
+    const rt = ensureRuntime(boardId);
+    return check2dLineOfSight(p1, p2, rt.occlusionMasks?.losBlockers ?? []);
+  }
+
+  function setClientRole(clientId, role) {
+    if (!clientId) return null;
+    const normalized = normalizeClientRole(role);
+    clientRoles.set(clientId, normalized);
+    return normalized;
+  }
+
+  function removeClientRole(clientId) {
+    clientRoles.delete(clientId);
+  }
+
+  function getLayerVisibility(boardId, { surface = "projector", clientRole = null } = {}) {
+    const rt = ensureRuntime(boardId);
+    const cfg = getPlatformConfig(boardId);
+    return resolveLayerVisibility(cfg?.layers ?? [], {
+      activePresetId: rt.activeLayerPresetId,
+      layerPresets: cfg?.layerPresets ?? [],
+      overrides: rt.layerOverrides,
+      surface,
+      clientRole,
+    });
+  }
+
+  function onBoardRoomsChanged(boardId) {
+    if (!boardId || !runtimeByBoard.has(boardId)) return;
+    const rt = runtimeByBoard.get(boardId);
+    rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    emit(boardId);
+  }
+
+  loadPersisted();
+
+  return {
+    getSnapshot,
+    getPlatformConfig,
+    updateConfig,
+    patchBoardState,
+    setLayerState,
+    getLayerVisibility,
+    upsertRuler,
+    removeRuler,
+    upsertStamp,
+    removeStamp,
+    setObjectState,
+    setHighlights,
+    computeOcclusion,
+    calibrateRigPose,
+    applyStructuredLightScan,
+    clearScannedMask,
+    ingestMarkerObservations,
+    manualOverrideMarker,
+    checkLineOfSight,
+    setClientRole,
+    removeClientRole,
+    onBoardRoomsChanged,
+    getOcclusionMasks: (boardId) => ensureRuntime(boardId)?.occlusionMasks ?? null,
+    getTrackedMarkers: (boardId) => ensureRuntime(boardId)?.tracker.snapshot() ?? [],
+    getBoardState: (boardId) => ensureRuntime(boardId)?.boardState ?? {},
+    flush: () => pendingWrite,
+  };
+}

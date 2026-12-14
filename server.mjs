@@ -27,6 +27,12 @@ import { createXenoAiProviders } from "./src/server/xeno-ai-providers.mjs";
 import { createXenoVoiceService } from "./src/server/xeno-ai-voice.mjs";
 import { createXenoAiEngine } from "./src/server/xeno-ai-engine.mjs";
 import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
+import { normalizePlatformConfig } from "./src/app/lib/domain/platform-board.js";
+import { createPlatformService } from "./src/server/platform-service.mjs";
+import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
+import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
+import { rosterImporterExtension } from "./src/server/extensions/roster-importer.mjs";
+import { soloAiDirectorExtension } from "./src/server/extensions/solo-ai-director.mjs";
 import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
@@ -180,6 +186,117 @@ const handleXenoAiRoute = createXenoAiRouteHandler({
   parseJsonBody,
   sendJson,
 });
+const genericAiTts = createGenericAiTtsService({
+  providers: xenoAiProviders,
+  voiceService: xenoAiVoice,
+  credentialsStore: xenoAiCredentials,
+  getSpeechLanguage: () => speechLanguage,
+});
+const platformService = createPlatformService({
+  stateFile: process.env.TT_BEAMER_PLATFORM_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-platform-state.json"),
+  getBoard: (boardId) => readConfiguredBoard(boardId),
+  persistBoardPlatform: async (boardId, normalized) => {
+    await persistBoardProfileToBoardFile(boardId, { platform: normalized });
+  },
+  persistBoardRooms: async (boardId, roomCatalog) => {
+    await persistBoardProfileToBoardFile(boardId, { roomCatalog });
+  },
+  publishUpdate(platform) {
+    for (const { role, socket } of liveClients.values()) {
+      if (role === "control" || role === "final-output") {
+        sendLiveSocketMessage(socket, { type: "platform-state", platform });
+      }
+    }
+  },
+  onTriggerAction: async ({ boardId, trigger }) => {
+    if (trigger?.action?.kind === "speak" && trigger.action.text) {
+      await genericAiTts.speak({ text: trigger.action.text });
+    } else if (trigger?.action?.kind === "extension-action" && trigger.action.extensionId) {
+      await platformExtensionHost.invoke(trigger.action.extensionId, trigger.action.extensionAction || "run", {}, boardId);
+    }
+  },
+});
+const platformExtensionHost = createPlatformExtensionHost({
+  platformService,
+  aiTtsService: genericAiTts,
+  getBoard: (boardId) => readConfiguredBoard(boardId),
+  getCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
+  extensionsDir: path.join(ROOT_DIR, "extensions"),
+});
+platformExtensionHost.register(rosterImporterExtension);
+platformExtensionHost.register(soloAiDirectorExtension);
+void platformExtensionHost.discoverDirectory();
+
+function getPlatformActiveBoardId() {
+  if (liveSessionState.snapshot.selectedBoard) return liveSessionState.snapshot.selectedBoard;
+  try {
+    const saved = JSON.parse(readFileSync(ACTIVE_BOARD_JSON_PATH, "utf8"))?.boardId;
+    if (typeof saved === "string" && saved.trim()) return saved.trim();
+  } catch { /* no active-board.json yet */ }
+  return "default";
+}
+
+const handlePlatformRoute = createPlatformRouteHandler({
+  platformService,
+  extensionHost: platformExtensionHost,
+  getActiveBoardId: getPlatformActiveBoardId,
+  getBoard: (boardId) => readConfiguredBoard(boardId),
+  saveNewBoard: async (board) => {
+    await mkdir(BOARD_STORAGE_DIR, { recursive: true });
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    let safeId = sanitizeBoardFileName(board.boardId) || `board-${Date.now().toString(36)}`;
+    let jsonPath = path.join(BOARD_STORAGE_DIR, `${safeId}.json`);
+    let suffix = 2;
+    while (BUILTIN_BOARD_IDS.has(safeId) || await pathExists(jsonPath)) {
+      safeId = `${sanitizeBoardFileName(board.boardId) || "board"}-${suffix++}`;
+      jsonPath = path.join(BOARD_STORAGE_DIR, `${safeId}.json`);
+    }
+    const w = Math.max(200, Math.round(board.metadata?.imageWidth || 1760));
+    const h = Math.max(200, Math.round(board.metadata?.imageHeight || 1200));
+    const svgName = `${safeId}-surface.svg`;
+    const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="#000000"/></svg>\n`;
+    await writeFile(path.join(BOARD_ASSETS_DIR, svgName), svgContent, "utf8");
+    const savedBoard = {
+      ...board,
+      boardId: safeId,
+      metadata: {
+        ...board.metadata,
+        imageSrc: `/config/boards/assets/${svgName}`,
+        imageWidth: w,
+        imageHeight: h,
+      },
+      insideFx: board.insideFx ?? { animations: [] },
+      outsideFx: board.outsideFx ?? { enabled: false, animations: [] },
+      roomFx: board.roomFx ?? { animations: [] },
+    };
+    const envelope = {
+      schema: BOARD_IMPORT_SCHEMA,
+      importedAt: new Date().toISOString(),
+      board: savedBoard,
+    };
+    await writeFile(jsonPath, `${JSON.stringify(envelope, null, 2)}\n`, "utf8");
+    return savedBoard;
+  },
+  persistBoardFull: async (boardId, updatedBoard) => {
+    await persistBoardProfileToBoardFile(boardId, {
+      roomCatalog: updatedBoard.roomCatalog,
+      roomClusters: updatedBoard.roomClusters,
+      platform: updatedBoard.platform,
+      ...(updatedBoard.shipAmbience ? { shipAmbience: updatedBoard.shipAmbience } : {}),
+    });
+  },
+  captureCameraSnapshot: async (boardId) => {
+    const frame = cameraInput()?.latestFrame?.();
+    if (!frame?.jpeg?.length) return null;
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    const safeId = sanitizeBoardFileName(boardId) || "board";
+    const fileName = `${safeId}-table-snapshot-${Date.now().toString(36)}.jpg`;
+    await writeFile(path.join(BOARD_ASSETS_DIR, fileName), frame.jpeg);
+    return `/config/boards/assets/${fileName}`;
+  },
+  parseJsonBody,
+  sendJson,
+});
 const GLOBAL_DEFAULTS_PATH = path.join(ROOT_DIR, "config", "global-defaults.json");
 const SPEECH_LANGUAGE_PATH = path.join(ROOT_DIR, "config", "runtime-speech-language.json");
 let speechLanguage = "de";
@@ -280,6 +397,7 @@ const BOARD_PROFILE_FIELDS = Object.freeze([
   "shipAmbience",
   "xenoAi",
   "cameraTracks",
+  "platform",
 ]);
 
 // ── Per-board video codec (Phase 58 hotfix, 2026-06-28) ──
@@ -2999,6 +3117,7 @@ function attachLiveWebSocket(server) {
       serverBootId: SERVER_BOOT_ID,
       projectionObjects: projectionObjects.frame(liveSessionState.snapshot.selectedBoard),
       xenoAi: xenoAiEngine.getPublicSnapshot(liveSessionState.snapshot.selectedBoard),
+      platform: platformService.getSnapshot(getPlatformActiveBoardId()),
       ...(role === "final-output" && { outputRevision: OUTPUT_REVISION }),
       replay: {
         mode: "snapshot-base-version",
@@ -3048,6 +3167,22 @@ function attachLiveWebSocket(server) {
               projectionObjects.editAlignment(boardId, parsed)) {
             _setAlignModeDirty(true, "projection-object-align");
           }
+          return true;
+        }
+        if (projectionControls && parsed?.type === "platform-role") {
+          platformService.setClientRole(clientId, parsed.role);
+          const snap = platformService.getSnapshot(getPlatformActiveBoardId());
+          if (snap) {
+            for (const { role: cRole, socket: cSock } of liveClients.values()) {
+              if (cRole === "control" || cRole === "final-output") sendLiveSocketMessage(cSock, { type: "platform-state", platform: snap });
+            }
+          }
+          return true;
+        }
+        if (projectionControls && parsed?.type === "platform-ruler") {
+          const bId = parsed.boardId || getPlatformActiveBoardId();
+          if (parsed.clear) platformService.removeRuler(bId, { ownerClientId: clientId, id: parsed.id });
+          else platformService.upsertRuler(bId, { ...(parsed.ruler ?? {}), ownerClientId: clientId });
           return true;
         }
         if (parsed?.type === "live-receive-ack") {
@@ -3152,6 +3287,7 @@ function attachLiveWebSocket(server) {
     socket.on("close", () => {
       if (calibrationOutput) endCalibration(calibration.forOutput(clientId)?.id);
       projectionObjects.cancelDrag(clientId);
+      platformService.removeClientRole(clientId);
       liveClients.delete(clientId);
       lastBroadcastVersionByClient.delete(clientId);
       logSessionEvent("disconnect", {
@@ -3682,6 +3818,12 @@ function mutateLiveSession({ mutation, nextSnapshotPatch }) {
   if (liveSessionState.snapshot.selectedBoard !== previousBoard) {
     liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
     xenoAiEngine.onBoardChanged();
+    const nextPlatform = platformService.getSnapshot(liveSessionState.snapshot.selectedBoard);
+    if (nextPlatform) {
+      for (const { role: cRole, socket: cSock } of liveClients.values()) {
+        if (cRole === "control" || cRole === "final-output") sendLiveSocketMessage(cSock, { type: "platform-state", platform: nextPlatform });
+      }
+    }
   }
   if (liveSessionState.snapshot.selectedBoard !== previousBoard || mutation?.type === "clear-all") {
     startedAnimations.clear();
@@ -4209,7 +4351,9 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
           ? normalizeShipAmbience(profile[field])
           : field === "xenoAi"
             ? normalizeXenoAiConfig(profile[field], boardId)
-            : profile[field];
+            : field === "platform"
+              ? normalizePlatformConfig(profile[field])
+              : profile[field];
       }
     }
   }
@@ -6204,6 +6348,11 @@ const server = createServer(async (req, res) => {
     if (routePath.startsWith("/api/xeno-ai")) {
       const searchParams = new URL(req.url || "/", "http://localhost").searchParams;
       if (await handleXenoAiRoute(req, res, routePath, searchParams)) return;
+    }
+
+    if (routePath.startsWith("/api/platform")) {
+      const searchParams = new URL(req.url || "/", "http://localhost").searchParams;
+      if (await handlePlatformRoute(req, res, routePath, searchParams)) return;
     }
 
     if (routePath === "/api/speech-language") {

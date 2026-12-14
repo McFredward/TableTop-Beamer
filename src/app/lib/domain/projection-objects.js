@@ -41,12 +41,19 @@ const wrapAngle = degrees => ((degrees % 360 + 540) % 360) - 180;
 export function normalizeProjectionObject(value) {
   if (!value || typeof value !== "object") return null;
   const space = value.space === "board" ? "board" : "projector";
-  const { modelId, className, minConfidence, snapToDocks, positionDeadband, rotationDeadbandDeg } = value.camera ?? {};
+  const { modelId, className, minConfidence, snapToDocks, positionDeadband, rotationDeadbandDeg, arucoId, arucoDictionary } = value.camera ?? {};
   const cameraStability = {
     ...(snapToDocks === true && { snapToDocks: true }),
     ...(Number.isFinite(positionDeadband) && { positionDeadband: Math.min(0.1, Math.max(0.002, positionDeadband)) }),
     ...(Number.isFinite(rotationDeadbandDeg) && { rotationDeadbandDeg: Math.min(25, Math.max(0.5, rotationDeadbandDeg)) }),
   };
+  const arucoCamera = Number.isInteger(arucoId) && arucoId >= 0 && arucoId <= 9999
+    ? {
+      arucoId,
+      ...(typeof arucoDictionary === "string" && /^[\w-]{2,32}$/.test(arucoDictionary) ? { arucoDictionary } : {}),
+      ...cameraStability,
+    }
+    : null;
   const modelCamera = typeof modelId === "string" && /^[a-zA-Z0-9][\w.-]{0,79}$/.test(modelId) &&
     typeof className === "string" && className.trim() === className && className.length > 0 && className.length <= 80
     ? { modelId, className, minConfidence: Number.isFinite(minConfidence) ? Math.min(1, Math.max(0.25, minConfidence)) : 0.65,
@@ -69,17 +76,28 @@ export function normalizeProjectionObject(value) {
   const imageSrc = typeof image === "string" && image.length <= 350_000 &&
     (/^\/resources\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(image) ||
       /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(image)) ? image : null;
-  const camera = value.camera?.artwork === true && imageSrc ? { artwork: true, ...cameraStability } : modelCamera;
+  const camera = value.camera?.artwork === true && imageSrc
+    ? { artwork: true, ...cameraStability }
+    : (arucoCamera ?? modelCamera);
   const placement = isProjectionObjectPoint(value.placement?.center, space) ? {
     center: value.placement.center,
     dockId: ids.has(value.placement.dockId) ? value.placement.dockId : null,
     ...projectionObjectRotation(value.placement.rotationDeg, value.placement.aspect),
     ...(validProjectionObjectCorners(value.placement.corners, space) && { corners: value.placement.corners }),
   } : null;
+  const layerId = typeof value.layerId === "string" && /^[\w.-]{1,64}$/.test(value.layerId.trim()) ? value.layerId.trim() : null;
+  const parametric = value.parametric && typeof value.parametric === "object" && typeof value.parametric.kind === "string"
+    ? value.parametric : null;
+  const states = Array.isArray(value.states) && value.states.length ? value.states.slice(0, 16) : null;
+  const activeStateId = typeof value.activeStateId === "string" && value.activeStateId.trim() ? value.activeStateId.trim() : null;
+  const elevation = value.elevation && typeof value.elevation === "object" && Number.isFinite(Number(value.elevation.height))
+    ? value.elevation : null;
   return { ...(space === "board" && { space }), ...(imageSrc && { imageSrc }),
     ...(value.snapEnabled === false && { snapEnabled: false }),
     ...(docks.length && { docks }), ...(ids.has(value.defaultDock) && { defaultDock: value.defaultDock }),
-    ...(placement && { placement }), ...(camera && { camera }) };
+    ...(placement && { placement }), ...(camera && { camera }),
+    ...(layerId && { layerId }), ...(parametric && { parametric }),
+    ...(states && { states }), ...(activeStateId && { activeStateId }), ...(elevation && { elevation }) };
 }
 
 export function projectionObjectBounds(polygon) {

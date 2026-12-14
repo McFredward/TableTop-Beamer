@@ -285,6 +285,9 @@
     state.boardId = board.id;
     state.selectedBoard = board.id;
     state.selectedLayout = board.id;
+    if (isActualSwitch) {
+      window.TT_BEAMER_PLATFORM_CONTROLS?.onBoardChanged?.(board.id);
+    }
     // Persist the active board id in localStorage so a
     // page reload lands on whatever the user last had open (falling
     // back to the first available board if that id no longer exists).

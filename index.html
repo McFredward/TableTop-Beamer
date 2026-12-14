@@ -248,7 +248,15 @@
             <span>Audio</span>
             <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
+          <button class="dashboard-tool-button" type="button" aria-controls="dashboard-platform-tools" aria-expanded="false">
+            <svg class="dashboard-tool-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 17L17 4l3 3L7 20H4v-3zM14 7l3 3"/>
+            </svg>
+            <span>Tools</span>
+            <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
         </div>
+        <div id="dashboard-platform-tools" class="dashboard-tool-panel dashboard-platform-tools" hidden></div>
         <div id="dashboard-projection-tools" class="dashboard-tool-panel dashboard-projection-tools" hidden>
           <button id="align-mode-button" class="rd-btn rd-btn-ghost align-mode-toggle" type="button"
             aria-pressed="false" title="Toggle align mode" aria-label="Toggle align mode">Manual align</button>
@@ -608,6 +616,13 @@
           </select>
         </label>
 
+      </section>
+
+      <section id="platform-settings-panel" class="panel settings-only view-hidden" data-view="settings"
+        data-settings-tab="board" hidden>
+        <h2>Platform &amp; Tabletop Builder</h2>
+        <p class="settings-hint">Configure physical dimensions, layers, 3D terrain occlusion, declarative HUD panels, and reusable kits for any tabletop game.</p>
+        <div id="platform-settings-body"></div>
       </section>
 
       <!-- Phase 21-2: tabbed import UX (package | image) with two-step flow. -->
@@ -1536,6 +1551,9 @@
   <script type="module" src="/src/app/runtime/ui/ship-ambience-controls.js"></script>
   <script type="module" src="/src/app/runtime/render/runtime-xeno-hud.js"></script>
   <script type="module" src="/src/app/runtime/ui/xeno-ai-controls.js"></script>
+  <script type="module" src="/src/app/runtime/render/runtime-platform-overlay.js"></script>
+  <script type="module" src="/src/app/runtime/render/runtime-platform-hud.js"></script>
+  <script type="module" src="/src/app/runtime/ui/platform-controls.js"></script>
   <script type="module" src="/src/app/runtime/ui/dashboard-tools.js"></script>
 
   <!-- Phase 24 W3.1-C4.5: pure self-contained utility IIFE; hoisted to top of

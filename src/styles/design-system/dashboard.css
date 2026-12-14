@@ -79,10 +79,15 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
   border-radius: var(--rd-r-md);
 }
 
-.dashboard-camera-row,
-.dashboard-tool-buttons {
+.dashboard-camera-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 4px;
+}
+
+.dashboard-tool-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
 }
 
@@ -2444,3 +2449,46 @@ body[data-output-role="final-output"] #ai-settings-page {
 .xeno-hud-handle[data-handle="s"] { bottom: -5px; left: 50%; transform: translateX(-50%); width: 28px; height: 8px; cursor: ns-resize; }
 .xeno-hud-handle[data-handle="w"] { left: -5px; top: 50%; transform: translateY(-50%); width: 8px; height: 28px; cursor: ew-resize; }
 .xeno-hud-handle[data-handle="e"] { right: -5px; top: 50%; transform: translateY(-50%); width: 8px; height: 28px; cursor: ew-resize; }
+
+/* Modular Tabletop Platform Tools & Settings */
+.dashboard-platform-tools {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+}
+
+.platform-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.platform-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--c-text-2);
+}
+
+#platform-settings-body {
+  display: grid;
+  gap: 10px;
+}
+
+#platform-settings-body fieldset {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--rd-r-sm);
+  background: var(--c-bg-raised);
+}
+
+#platform-settings-body legend {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--c-text-2);
+}

@@ -105,7 +105,7 @@ function boardSettings(id, value, save) {
   const details = document.createElement("details");
   details.open = alienSettingsOpen;
   const summary = document.createElement("summary");
-  summary.textContent = "Alien sounds";
+  summary.textContent = "Camera-reactive ambient cues";
   details.append(summary);
   container.append(details);
   const patchAlien = change => patch({ alienSounds: { ...alien, ...change } });

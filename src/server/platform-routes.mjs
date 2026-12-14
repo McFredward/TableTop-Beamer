@@ -1,0 +1,335 @@
+// Dedicated HTTP route handler for `/api/platform/*` (Steps 1-5).
+// Mirrors xeno-ai-routes.mjs conventions and same-origin protection.
+
+import {
+  createBlankPlatformBoard,
+  PHYSICAL_SIZE_PRESETS,
+} from "../app/lib/domain/platform-board.js";
+import { HUD_PRESETS } from "../app/lib/domain/platform-hud.js";
+import { DEFAULT_STAMP_TEMPLATES, CLIENT_ROLES } from "../app/lib/domain/spontaneous-tools.js";
+import {
+  BUILTIN_KITS,
+  exportKitFromBoard,
+  mergeKitIntoBoard,
+} from "./platform-kits.mjs";
+
+export function createPlatformRouteHandler({
+  platformService,
+  extensionHost,
+  getActiveBoardId,
+  getBoard,
+  saveNewBoard,
+  persistBoardFull,
+  captureCameraSnapshot = null,
+  parseJsonBody,
+  sendJson,
+}) {
+  function requireSameOrigin(req, res) {
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) {
+      sendJson(res, 403, { error: "Cross-origin requests are not allowed." });
+      return false;
+    }
+    return true;
+  }
+
+  return async function handlePlatformRoute(req, res, routePath, searchParams) {
+    if (!routePath.startsWith("/api/platform")) return false;
+
+    try {
+      const boardId = searchParams.get("boardId") || getActiveBoardId();
+
+      // GET /api/platform/catalog — generic presets, stamp templates, roles, kits, extensions
+      if (routePath === "/api/platform/catalog" && req.method === "GET") {
+        sendJson(res, 200, {
+          ok: true,
+          physicalSizePresets: PHYSICAL_SIZE_PRESETS,
+          hudPresets: Object.values(HUD_PRESETS).map(({ id, label }) => ({ id, label })),
+          stampTemplates: DEFAULT_STAMP_TEMPLATES,
+          clientRoles: CLIENT_ROLES,
+          builtinKits: Object.entries(BUILTIN_KITS).map(([id, kit]) => ({
+            id,
+            name: kit.name,
+            description: kit.description,
+          })),
+          extensions: extensionHost.list(),
+          aiCapabilities: extensionHost.getAiCapabilities(),
+        });
+        return true;
+      }
+
+      // GET /api/platform/state — full live platform snapshot for active/requested board
+      if (routePath === "/api/platform/state" && req.method === "GET") {
+        sendJson(res, 200, {
+          ok: true,
+          snapshot: platformService.getSnapshot(boardId),
+        });
+        return true;
+      }
+
+      // PUT /api/platform/config — update board.platform (physicalSize, surface, layers, hud, rigPose, markerBindings)
+      if (routePath === "/api/platform/config" && (req.method === "PUT" || req.method === "POST")) {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const patch = body.config ?? body;
+        if (typeof body.hudPresetId === "string" && HUD_PRESETS[body.hudPresetId]) {
+          const preset = HUD_PRESETS[body.hudPresetId];
+          patch.hud = preset.config;
+          patch.initialBoardState = { ...(patch.initialBoardState ?? {}), ...preset.initialBoardState };
+        }
+        const snapshot = await platformService.updateConfig(targetBoardId, patch, { replace: body.replace === true });
+        sendJson(res, 200, { ok: true, snapshot });
+        return true;
+      }
+
+      // PATCH /api/platform/state — patch synchronized boardState (counters, phases, timers, cards, etc.)
+      if (routePath === "/api/platform/state" && (req.method === "PATCH" || req.method === "POST")) {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const result = platformService.patchBoardState(targetBoardId, body.patch ?? body, { reset: body.reset === true });
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      // POST /api/platform/layers — switch active layer preset or individual layer overrides
+      if (routePath === "/api/platform/layers" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const snapshot = platformService.setLayerState(targetBoardId, body);
+        sendJson(res, 200, { ok: true, snapshot });
+        return true;
+      }
+
+      // POST /api/platform/tools/ruler & DELETE
+      if (routePath === "/api/platform/tools/ruler") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        if (req.method === "POST") {
+          const ruler = platformService.upsertRuler(targetBoardId, body.ruler ?? body);
+          if (!ruler) { sendJson(res, 400, { error: "Invalid ruler payload." }); return true; }
+          const los = ruler.checkLoS ? platformService.checkLineOfSight(targetBoardId, ruler.start, ruler.end) : null;
+          sendJson(res, 200, { ok: true, ruler, ...(los ? { los } : {}) });
+          return true;
+        }
+        if (req.method === "DELETE") {
+          const snapshot = platformService.removeRuler(targetBoardId, body);
+          sendJson(res, 200, { ok: true, snapshot });
+          return true;
+        }
+      }
+
+      // POST /api/platform/tools/stamp & DELETE
+      if (routePath === "/api/platform/tools/stamp") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        if (req.method === "POST") {
+          const stamp = platformService.upsertStamp(targetBoardId, body.stamp ?? body);
+          if (!stamp) { sendJson(res, 400, { error: "Invalid stamp payload." }); return true; }
+          sendJson(res, 200, { ok: true, stamp });
+          return true;
+        }
+        if (req.method === "DELETE") {
+          const snapshot = platformService.removeStamp(targetBoardId, body);
+          sendJson(res, 200, { ok: true, snapshot });
+          return true;
+        }
+      }
+
+      // POST /api/platform/tools/object-state — cycle or set state on any stateful room/objective/stamp
+      if (routePath === "/api/platform/tools/object-state" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const result = await platformService.setObjectState(targetBoardId, body);
+        if (!result) { sendJson(res, 404, { error: "Stateful object or requested state not found." }); return true; }
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      // POST /api/platform/tools/highlights
+      if (routePath === "/api/platform/tools/highlights" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const highlights = platformService.setHighlights(targetBoardId, body.highlights ?? [], { append: body.append === true });
+        sendJson(res, 200, { ok: true, highlights });
+        return true;
+      }
+
+      // POST /api/platform/tools/los — 2D footprint Line-of-Sight check
+      if (routePath === "/api/platform/tools/los" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const los = platformService.checkLineOfSight(targetBoardId, body.start, body.end);
+        sendJson(res, 200, { ok: true, los });
+        return true;
+      }
+
+      // POST /api/platform/occlusion/calibrate-pose — 2-point height reference 3D rig pose solver
+      if (routePath === "/api/platform/occlusion/calibrate-pose" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const result = await platformService.calibrateRigPose(targetBoardId, body);
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      // POST /api/platform/occlusion/compute — recompute 2.5D shadows & blind spots (+ Shadow Advisor)
+      if (routePath === "/api/platform/occlusion/compute" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const result = platformService.computeOcclusion(targetBoardId, body);
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      // POST /api/platform/occlusion/scan & DELETE — apply or clear 3D Structured-Light scan mask
+      if (routePath === "/api/platform/occlusion/scan") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        if (req.method === "DELETE") {
+          const snapshot = platformService.clearScannedMask(targetBoardId);
+          sendJson(res, 200, { ok: true, snapshot });
+          return true;
+        }
+        if (req.method === "POST") {
+          const scannedMask = platformService.applyStructuredLightScan(targetBoardId, body);
+          sendJson(res, 200, { ok: true, scannedMask });
+          return true;
+        }
+      }
+
+      // POST /api/platform/vision/markers — ingest ArUco / fiducial detections (single or multi-camera)
+      if (routePath === "/api/platform/vision/markers" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const result = platformService.ingestMarkerObservations(targetBoardId, body);
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      // POST /api/platform/vision/markers/override — manual move or confirm-remove for Ghost Memory
+      if (routePath === "/api/platform/vision/markers/override" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const tracked = platformService.manualOverrideMarker(targetBoardId, body);
+        sendJson(res, 200, { ok: true, tracked });
+        return true;
+      }
+
+      // POST /api/platform/boards/create — create a new blank / physical-scale board (no image required!)
+      if (routePath === "/api/platform/boards/create" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const preset = body.presetId ? PHYSICAL_SIZE_PRESETS.find(p => p.id === body.presetId) : null;
+        let board = createBlankPlatformBoard({
+          boardId: body.boardId,
+          name: body.name || preset?.label || "Custom Tabletop",
+          width: body.width ?? preset?.width ?? 44,
+          height: body.height ?? preset?.height ?? 30,
+          unit: body.unit ?? preset?.unit ?? "in",
+          presetId: preset?.id ?? null,
+          matContrast: body.matContrast ?? "dark",
+          gridKind: body.gridKind ?? "square",
+          gridEnabled: body.gridEnabled === true,
+          hud: body.hudPresetId && HUD_PRESETS[body.hudPresetId] ? HUD_PRESETS[body.hudPresetId].config : null,
+        });
+        if (body.kitId && BUILTIN_KITS[body.kitId]) {
+          board = mergeKitIntoBoard(board, BUILTIN_KITS[body.kitId]).board;
+        }
+        if (body.hudPresetId && HUD_PRESETS[body.hudPresetId]) {
+          board.platform.initialBoardState = {
+            ...(board.platform.initialBoardState ?? {}),
+            ...HUD_PRESETS[body.hudPresetId].initialBoardState,
+          };
+        }
+        const saved = await saveNewBoard(board);
+        sendJson(res, 201, { ok: true, board: saved });
+        return true;
+      }
+
+      // POST /api/platform/surface/snapshot — "Scan My Table": capture live camera photo as board background
+      if (routePath === "/api/platform/surface/snapshot" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        if (typeof captureCameraSnapshot !== "function") {
+          sendJson(res, 503, { error: "Camera snapshot capture is not available." });
+          return true;
+        }
+        const snapshotSrc = await captureCameraSnapshot(targetBoardId);
+        if (!snapshotSrc) {
+          sendJson(res, 503, { error: "No live camera frame available right now." });
+          return true;
+        }
+        const snapshot = await platformService.updateConfig(targetBoardId, {
+          surface: { backgroundMode: "camera-snapshot", snapshotSrc },
+        });
+        sendJson(res, 200, { ok: true, snapshotSrc, snapshot });
+        return true;
+      }
+
+      // POST /api/platform/kits/export — export reusable kit JSON from a board
+      if (routePath === "/api/platform/kits/export" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const board = getBoard(targetBoardId);
+        if (!board) { sendJson(res, 404, { error: `Board '${targetBoardId}' not found.` }); return true; }
+        const kit = exportKitFromBoard(board, body);
+        sendJson(res, 200, { ok: true, kit });
+        return true;
+      }
+
+      // POST /api/platform/kits/import — merge a builtin or uploaded kit into any target board
+      if (routePath === "/api/platform/kits/import" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const board = getBoard(targetBoardId);
+        if (!board) { sendJson(res, 404, { error: `Board '${targetBoardId}' not found.` }); return true; }
+        const kit = body.kitId && BUILTIN_KITS[body.kitId] ? BUILTIN_KITS[body.kitId] : body.kit;
+        const { board: merged, summary } = mergeKitIntoBoard(board, kit, {
+          overwriteExistingIds: body.overwriteExistingIds === true,
+        });
+        await persistBoardFull(targetBoardId, merged);
+        platformService.onBoardRoomsChanged(targetBoardId);
+        sendJson(res, 200, { ok: true, summary, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      // GET /api/platform/extensions & POST /api/platform/extensions/:id/action
+      if (routePath === "/api/platform/extensions" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, extensions: extensionHost.list() });
+        return true;
+      }
+      const extMatch = /^\/api\/platform\/extensions\/([\w.-]+)\/action$/.exec(routePath);
+      if (extMatch && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const result = await extensionHost.invoke(extMatch[1], body.action, body.payload ?? body, targetBoardId);
+        sendJson(res, 200, { ok: true, result, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      sendJson(res, 404, { error: `Unknown platform route: ${routePath}` });
+      return true;
+    } catch (err) {
+      const code = Number.isInteger(err?.statusCode) ? err.statusCode : 400;
+      sendJson(res, code, { error: err?.message || String(err) });
+      return true;
+    }
+  };
+}

@@ -1228,9 +1228,23 @@
             window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);
             return;
           }
+          if (payload?.type === "platform-state") {
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(payload.platform);
+            window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(payload.platform);
+            window.TT_BEAMER_PLATFORM_CONTROLS?.applySnapshot(payload.platform);
+            return;
+          }
           if (payload?.type === "live-hello") {
             window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.projectionObjects);
             if (payload.xenoAi !== undefined) window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);
+            if (payload.platform !== undefined) {
+              window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(payload.platform);
+              window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(payload.platform);
+              window.TT_BEAMER_PLATFORM_CONTROLS?.applySnapshot(payload.platform);
+            }
+            window.TT_BEAMER_PLATFORM_CONTROLS?.setSender?.(msg => {
+              if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+            });
           }
           if (payload?.type === "speech-language-update" || payload?.type === "live-hello") {
             window.TT_BEAMER_SPEECH_LANGUAGE?.apply(payload.speechLanguage);

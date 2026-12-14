@@ -65,6 +65,11 @@
         spawnShape: room?.meta?.spawnShape || (room?.points ? "custom" : "hexagon"),
         templateSource: room?.meta?.templateSource ? String(room.meta.templateSource) : null,
         ...(room?.meta?.projectionObject && { projectionObject: room.meta.projectionObject }),
+        ...(typeof room?.meta?.layerId === "string" && room.meta.layerId.trim() && { layerId: room.meta.layerId.trim() }),
+        ...(room?.meta?.elevation && typeof room.meta.elevation === "object" && { elevation: room.meta.elevation }),
+        ...(Array.isArray(room?.meta?.states) && room.meta.states.length > 0 && { states: room.meta.states }),
+        ...(typeof room?.meta?.activeStateId === "string" && room.meta.activeStateId.trim() && { activeStateId: room.meta.activeStateId.trim() }),
+        ...(room?.meta?.parametricShape && typeof room.meta.parametricShape === "object" && { parametricShape: room.meta.parametricShape }),
       },
     };
   }
@@ -113,6 +118,11 @@
         spawnShape: room?.meta?.spawnShape || "custom",
         templateSource: room?.meta?.templateSource ? String(room.meta.templateSource) : null,
         ...(room?.meta?.projectionObject && { projectionObject: room.meta.projectionObject }),
+        ...(typeof room?.meta?.layerId === "string" && room.meta.layerId.trim() && { layerId: room.meta.layerId.trim() }),
+        ...(room?.meta?.elevation && typeof room.meta.elevation === "object" && { elevation: room.meta.elevation }),
+        ...(Array.isArray(room?.meta?.states) && room.meta.states.length > 0 && { states: room.meta.states }),
+        ...(typeof room?.meta?.activeStateId === "string" && room.meta.activeStateId.trim() && { activeStateId: room.meta.activeStateId.trim() }),
+        ...(room?.meta?.parametricShape && typeof room.meta.parametricShape === "object" && { parametricShape: room.meta.parametricShape }),
       },
     };
   }
