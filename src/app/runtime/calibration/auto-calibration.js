@@ -433,7 +433,14 @@ export function bindAutoCalibration() {
     status.textContent = "Checking the projector and camera…";
     dialog.showModal();
     try {
-      run.session = await jsonRequest("/api/calibration", { action: "start" });
+      const requestedBoardId =
+        window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.getCurrentBoardId?.()
+        || document.getElementById("board-select")?.value
+        || null;
+      run.session = await jsonRequest("/api/calibration", {
+        action: "start",
+        ...(requestedBoardId ? { boardId: requestedBoardId } : {}),
+      });
       signal.throwIfAborted();
       const result = await runCalibration(run.session, signal, message => {
         status.textContent = message;

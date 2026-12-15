@@ -5698,7 +5698,7 @@ const server = createServer(async (req, res) => {
       let request;
       try { request = await parseJsonBody(req, { maxBytes: local ? 240 * 1024 : 1024 }); }
       catch { sendJson(res, 400, { error: "Invalid calibration request." }); return; }
-      const { action, id, step, clientId, width, height, points, paths } = request ?? {};
+      const { action, id, step, clientId, width, height, points, paths, boardId: requestedBoardId } = request ?? {};
       if (action === "shown" && fromOutput) {
         const accepted = calibration.shown(id, step, clientId, width, height, outputCamera.latestFrame());
         res.writeHead(accepted ? 204 : 409).end();
@@ -5706,7 +5706,25 @@ const server = createServer(async (req, res) => {
       }
       if (!local) { res.writeHead(403).end(); return; }
       if (action === "start") {
-        const boardId = liveSessionState.snapshot.selectedBoard;
+        const requestedId = normalizeNonEmptyString(requestedBoardId);
+        let boardId = normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard);
+        if (requestedId && requestedId !== boardId && readConfiguredBoard(requestedId)) {
+          const ack = await acceptCommandMutation({
+            mutationType: "context-update",
+            payload: {
+              reason: "auto-calibration-start",
+              contextSwitchTransactionId: `auto-cal-${requestedId}-${Date.now().toString(36)}`,
+              selectedBoard: requestedId,
+              selectedLayout: requestedId,
+              boardId: requestedId,
+              layoutId: requestedId,
+            },
+            clientId: "auto-calibration",
+          });
+          if (ack?.applied) {
+            boardId = normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard) ?? requestedId;
+          }
+        }
         const gridAt = liveSessionState.snapshot.runtime?.lastAlignGridSnapshot?.at ?? null;
         const frame = outputCamera.latestFrame();
         const pairedClients = [...liveClients].filter(([, client]) => client.role === "final-output" &&

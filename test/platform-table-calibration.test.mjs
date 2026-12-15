@@ -398,6 +398,22 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
     const created = await createRes.json();
     createdBoardId = created.board.boardId;
 
+    // Starting auto-calibration on a fresh server (selectedBoard === null) with the dashboard's active boardId
+    // must sync selectedBoard automatically instead of failing with "Select the board you want to calibrate."
+    const startCalRes = await fetch(`${baseUrl}/api/calibration`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({ action: "start", boardId: createdBoardId }),
+    });
+    const startCalBody = await startCalRes.json();
+    assert.notEqual(
+      startCalBody.error,
+      "Select the board you want to calibrate.",
+      "Auto-calibration start must accept and sync the active dashboard boardId even when liveSessionState.selectedBoard was null",
+    );
+    const liveAfterStart = await (await fetch(`${baseUrl}/api/live/snapshot`)).json();
+    assert.equal(liveAfterStart?.session?.snapshot?.selectedBoard, createdBoardId);
+
     // Apply a calibrated oval table shape + tiny valid PNG snapshot via /api/platform/table-calibration/apply
     const ovalContour = Array.from({ length: 48 }, (_, i) => {
       const a = (2 * Math.PI * i) / 48;
