@@ -143,7 +143,7 @@ export function perimeterPath({ srcXs, srcYs }) {
 
 const perimeterSamples = Array.from({ length: 24 }, (_, i) => (i + 1) / 25);
 
-export function perimeterAnchors(board, dark, { samples = perimeterSamples, scale = 1, fine = false } = {}) {
+export function perimeterAnchors(board, dark, { samples = perimeterSamples, scale = 1, fine = false, searchPx = 9 } = {}) {
   return CORNERS.map((start, side) => {
     const end = CORNERS[(side + 1) % CORNERS.length];
     const span = distance(board.at(start), board.at(end));
@@ -162,7 +162,7 @@ export function perimeterAnchors(board, dark, { samples = perimeterSamples, scal
       if (!strips.has(along)) strips.set(along, anchorAt(along / span));
       return strips.get(along);
     };
-    const search = Math.round(9 * scale);
+    const search = Math.round(searchPx * scale);
     const readGray = (along, across) => {
       const { origin, normal, tangent } = stripAt(along);
       return sample(dark, shifted(origin, normal, across, tangent));

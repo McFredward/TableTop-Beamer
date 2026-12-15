@@ -50,7 +50,7 @@ export function combineEdgeDisplacements(a, b) {
   return { x: a.x * a.delta, y: a.y * a.delta };
 }
 
-function moveBoundary(grid, sides, board, projector, scale, { uInset = 0, vInset = 0 } = {}) {
+function moveBoundary(grid, sides, board, projector, scale, { uInset = 0, vInset = 0, maxStepPx = 6, clampToBounds = false, size = null } = {}) {
   const { srcXs, srcYs } = grid;
   const bottom = srcYs.length - 1, right = srcXs.length - 1;
   // Moving a boundary vertex shifts an inset guide at `inset` by (1 - inset / cellStep).
@@ -71,8 +71,16 @@ function moveBoundary(grid, sides, board, projector, scale, { uInset = 0, vInset
     const observed = board.at({ x, y });
     const target = { x: observed.x + dx / scale, y: observed.y + dy / scale };
     const shift = projector.correction(position, target, observed);
-    const limit = Math.max(1, Math.hypot(shift.x, shift.y) / 6);
-    return { x: position.x + shift.x / limit, y: position.y + shift.y / limit };
+    const limit = Math.max(1, Math.hypot(shift.x, shift.y) / maxStepPx);
+    let nx = position.x + shift.x / limit;
+    let ny = position.y + shift.y / limit;
+    if (clampToBounds && size) {
+      if (nx < 0 && nx > -18) nx = 0.5;
+      else if (nx > size.width && nx < size.width + 18) nx = size.width - 0.5;
+      if (ny < 0 && ny > -18) ny = 0.5;
+      else if (ny > size.height && ny < size.height + 18) ny = size.height - 0.5;
+    }
+    return { x: nx, y: ny };
   }));
   return { srcXs, srcYs, points };
 }
@@ -91,7 +99,10 @@ function accuracy(sides) {
   } : null;
 }
 
-export async function refineBoardPerimeter({ grid, board, projector, size, dark, scale, capture }) {
+export async function refineBoardPerimeter({
+  grid, board, projector, size, dark, scale, capture,
+  searchPx = 9, maxStepPx = 6, clampToBounds = false,
+}) {
   const camera = { at(source) {
     const point = board.at(source);
     return { x: point.x * scale, y: point.y * scale };
@@ -102,14 +113,14 @@ export async function refineBoardPerimeter({ grid, board, projector, size, dark,
   const heightSpan = (distance(tl, bl) + distance(tr, br)) / 2;
   // Project the measurement guide slightly inside the flat top of the board so
   // bright/saturated white tables and 2.5mm cardboard thickness cannot bias it.
-  const guidePx = 4.5 * scale;
+  const guidePx = (searchPx > 12 ? 6.0 : 4.5) * scale;
   const uInset = Math.min(0.025, guidePx / Math.max(100, widthSpan));
   const vInset = Math.min(0.025, guidePx / Math.max(100, heightSpan));
   // Keep the projected outer border a hair inside the cut so projector blur and
   // video chroma filtering do not bleed onto a bright table.
   const edgeInset = Math.min(1.4 * scale, Math.min(widthSpan, heightSpan) * 0.0018);
 
-  const rawAnchors = perimeterAnchors(camera, dark, { samples: SAMPLES, scale, fine: true });
+  const rawAnchors = perimeterAnchors(camera, dark, { samples: SAMPLES, scale, fine: true, searchPx });
   const anchors = rawAnchors.map((side, index) => {
     const minT = Math.max(0.024, (index % 2 === 0 ? uInset : vInset) + 0.014);
     return side.filter(anchor => anchor.t >= minT && anchor.t <= 1 - minT).map(anchor => {
@@ -124,6 +135,8 @@ export async function refineBoardPerimeter({ grid, board, projector, size, dark,
     });
   });
 
+  const outlineReach = Math.round(Math.max(12, searchPx + 3) * scale);
+
   async function measure(candidate, pass) {
     const path = insetPerimeterPath(candidate, uInset, vInset).map(({ x, y }) => {
       const point = gridPoint(candidate, x, y);
@@ -134,7 +147,7 @@ export async function refineBoardPerimeter({ grid, board, projector, size, dark,
     return anchors.map(side => {
       const readings = side.flatMap(anchor => {
         const observed = projectedOutlineOffset(frame, dark, anchor, {
-          reach: Math.round(12 * scale), center: anchor.targetOffset, normalizeLight: true,
+          reach: outlineReach, center: anchor.targetOffset, normalizeLight: true,
         });
         return observed === null ? [] : [{ anchor, delta: anchor.targetOffset - observed }];
       });
@@ -144,7 +157,7 @@ export async function refineBoardPerimeter({ grid, board, projector, size, dark,
   let best = await measure(grid, 1);
   let summary = accuracy(best);
   for (let pass = 2; pass <= 5 && (summary?.error > 0.55 * scale || summary?.corners > 0.70 * scale); pass++) {
-    const candidate = moveBoundary(grid, best, board, projector, scale, { uInset, vInset });
+    const candidate = moveBoundary(grid, best, board, projector, scale, { uInset, vInset, maxStepPx, clampToBounds, size });
     try {
       normalizeGrid(candidate, size);
     } catch {

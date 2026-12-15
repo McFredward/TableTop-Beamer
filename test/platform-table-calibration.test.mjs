@@ -448,6 +448,22 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
     savedAssetPath = path.join(process.cwd(), applied.image.imageSrc.replace(/^\//, ""));
     assert.equal(existsSync(savedAssetPath), true, "Rectified table snapshot asset must exist on disk");
 
+    // Verify explicit physicalSize override (from measuring the projected cyan scale bar!) persists cleanly
+    const scaleApplyRes = await fetch(`${baseUrl}/api/platform/table-calibration/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({
+        boardId: createdBoardId,
+        tableShape: applied.tableShape,
+        physicalSize: { width: 60, height: 32, unit: "in" },
+      }),
+    });
+    assert.equal(scaleApplyRes.status, 200);
+    const scaledApplied = await scaleApplyRes.json();
+    assert.equal(scaledApplied.snapshot.config.physicalSize.width, 60);
+    assert.equal(scaledApplied.snapshot.config.physicalSize.height, 32);
+    assert.equal(scaledApplied.snapshot.config.physicalSize.unit, "in");
+
     // Verify real Chromium HTML5 Canvas pixel-level output clipping to oval contour!
     const puppeteer = (await import("puppeteer")).default;
     const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
@@ -488,6 +504,28 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
       assert.equal(pixelCheck.centerAlpha, 255, "Pixels inside the calibrated oval table must stay 100% visible");
       assert.ok(pixelCheck.centerGreen >= 200, "Interior animation color must be preserved");
       assert.equal(pixelCheck.cornerAlpha, 0, "Pixels outside the oval table rim MUST be clipped to alpha 0 on projector output!");
+
+      // Verify calibration preview renders the cyan projected Measure Bar cleanly!
+      const barCheck = await page.evaluate(({ boardId }) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 640;
+        canvas.height = 360;
+        const c = canvas.getContext("2d");
+        window.TT_BEAMER_PLATFORM_OVERLAY.setCalibrationPreview({
+          id: "cal-bar-test",
+          boardId,
+          tableShape: { fitMode: "table-shape", detectedKind: "rectangle", contour: null, aspectRatio: 1.875 },
+          scaleCheck: { barSpan: 0.30, width: 60, height: 32, unit: "in" },
+        });
+        window.TT_BEAMER_PLATFORM_OVERLAY.drawBoardPlatformOverlays(c, { id: boardId, rooms: [] }, {
+          width: 640, height: 360, output: true,
+        });
+        // Sample right on the horizontal cyan bar center (x=320, y=Math.round(360*0.64)=230)
+        const barPx = c.getImageData(320, Math.round(360 * 0.64), 1, 1).data;
+        window.TT_BEAMER_PLATFORM_OVERLAY.setCalibrationPreview(null);
+        return { r: barPx[0], g: barPx[1], b: barPx[2], a: barPx[3] };
+      }, { boardId: createdBoardId });
+      assert.ok(barCheck.g > 160 && barCheck.b > 180 && barCheck.a === 255, `Projected cyan measure bar must render vividly, got ${JSON.stringify(barCheck)}`);
     } finally {
       await browser.close();
     }

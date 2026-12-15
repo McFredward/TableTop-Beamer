@@ -439,7 +439,21 @@ export function createPlatformRouteHandler({
         const prevCfg = platformService.getSnapshot(targetBoardId)?.config ?? null;
         const prevSize = prevCfg?.physicalSize ?? null;
         let nextPhysicalSize;
-        if (body.syncAspectHeight !== false && prevSize && tableShape.aspectRatio && tableShape.aspectRatio > 0.2) {
+        if (body.physicalSize && typeof body.physicalSize === "object") {
+          const pw = Number(body.physicalSize.width);
+          const ph = Number(body.physicalSize.height);
+          const pUnit = ["in", "cm", "mm"].includes(body.physicalSize.unit)
+            ? body.physicalSize.unit
+            : (prevSize?.unit || "in");
+          if (Number.isFinite(pw) && pw >= 1 && pw <= 5000 && Number.isFinite(ph) && ph >= 1 && ph <= 5000) {
+            nextPhysicalSize = {
+              width: Number(pw.toFixed(2)),
+              height: Number(ph.toFixed(2)),
+              unit: pUnit,
+            };
+          }
+        }
+        if (!nextPhysicalSize && body.syncAspectHeight !== false && prevSize && tableShape.aspectRatio && tableShape.aspectRatio > 0.2) {
           nextPhysicalSize = {
             ...prevSize,
             height: Number(Math.max(1, prevSize.width / tableShape.aspectRatio).toFixed(1)),

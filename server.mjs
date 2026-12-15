@@ -5816,9 +5816,21 @@ const server = createServer(async (req, res) => {
         const tableShape = request.tableShape && typeof request.tableShape === "object"
           ? normalizeTableShape(request.tableShape)
           : null;
+        const sanitizeScaleCheck = (raw) => {
+          if (!raw || typeof raw !== "object") return null;
+          const barSpan = Number.isFinite(Number(raw.barSpan))
+            ? Math.max(0.10, Math.min(0.80, Number(raw.barSpan)))
+            : 0.30;
+          const width = Number(raw.width) > 0 && Number(raw.width) <= 5000 ? Number(raw.width) : null;
+          const height = Number(raw.height) > 0 && Number(raw.height) <= 5000 ? Number(raw.height) : null;
+          const unit = raw.unit === "cm" || raw.unit === "mm" ? raw.unit : "in";
+          return { barSpan, width, height, unit };
+        };
+        const scaleCheck = sanitizeScaleCheck(request.scaleCheck);
         const preview = { id, boardId: run.boardId, grid,
           objects: projectionObjects.calibrationPreview(run.boardId, objectCalibration),
-          ...(tableShape ? { tableShape } : {}) };
+          ...(tableShape ? { tableShape } : {}),
+          ...(scaleCheck ? { scaleCheck } : {}) };
         const output = calibration.review(id, outputCamera.latestFrame(), preview);
         if (!output) {
           sendJson(res, 409, { error: "The calibration measurements are no longer available." });
@@ -5843,6 +5855,26 @@ const server = createServer(async (req, res) => {
         }
         run.previewShown = true;
         sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: null });
+        res.writeHead(204).end();
+        return;
+      }
+      if (action === "preview-scale") {
+        const run = calibration.current(id);
+        if (!run?.preview || run.boardId !== liveSessionState.snapshot.selectedBoard) {
+          sendJson(res, 409, { error: "The calibration preview is no longer active." });
+          return;
+        }
+        const raw = request.scaleCheck;
+        if (raw && typeof raw === "object") {
+          const barSpan = Number.isFinite(Number(raw.barSpan))
+            ? Math.max(0.10, Math.min(0.80, Number(raw.barSpan)))
+            : 0.30;
+          const width = Number(raw.width) > 0 && Number(raw.width) <= 5000 ? Number(raw.width) : null;
+          const height = Number(raw.height) > 0 && Number(raw.height) <= 5000 ? Number(raw.height) : null;
+          const unit = raw.unit === "cm" || raw.unit === "mm" ? raw.unit : "in";
+          run.preview = { ...run.preview, scaleCheck: { barSpan, width, height, unit } };
+          publishCalibrationPreview(run.preview);
+        }
         res.writeHead(204).end();
         return;
       }

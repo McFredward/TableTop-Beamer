@@ -2890,6 +2890,47 @@ body[data-output-role="final-output"] #ai-settings-page {
   display: none;
 }
 
+.auto-calibration-scale-box {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.auto-calibration-scale-box[hidden] {
+  display: none;
+}
+
+.auto-calibration-scale-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.auto-calibration-scale-grid .platform-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.auto-calibration-scale-grid input,
+.auto-calibration-scale-grid select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.auto-calibration-scale-summary {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #67e8f9;
+  font-weight: 500;
+}
+
 .auto-calibration-dialog .camera-preview-controls {
   display: flex;
   align-items: center;

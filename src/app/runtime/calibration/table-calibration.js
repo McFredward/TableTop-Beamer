@@ -1568,7 +1568,9 @@ export function fitTableCalibrationGeometry({
   if (projContour.length < 3 || polygonArea(projContour) < W * H * 0.02) {
     throw new Error("The detected tabletop is outside the projector's usable area.");
   }
-  const clippedToProjector = rawArea > 1e-6 && polygonArea(projContour) < rawArea * 0.985;
+  const clippedAreaRatio = rawArea > 1e-6 ? polygonArea(projContour) / rawArea : 1;
+  const clippedToProjector = clippedAreaRatio < 0.985;
+  const massivelyClipped = clippedAreaRatio < 0.90;
 
   // Compute minimum-area OBB in projector space and classify the physical table shape.
   let obb = computeMinimumAreaOBB(projContour);
@@ -1815,6 +1817,7 @@ export function fitTableCalibrationGeometry({
     projectorCorners,
     cameraCorners,
     clippedToProjector: isClippedToProjector,
+    massivelyClipped,
   };
 }
 

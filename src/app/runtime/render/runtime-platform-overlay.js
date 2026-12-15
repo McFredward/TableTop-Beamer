@@ -942,11 +942,75 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
 
   const kindLabel = (ts.detectedKind || "table").replace(/-/g, " ").toUpperCase();
   const modeTag = ts.fitMode === "rectangle" ? "RECTANGULAR FIT" : `${kindLabel} · TABLE SHAPE`;
-  drawPillLabel(c, modeTag, [0.5, 0.5], width, height, {
+  drawPillLabel(c, modeTag, [0.5, 0.36], width, height, {
     color: "#ecfdf5",
     borderColor: "#32d3a3",
     smartClamp: false,
     fontSize: 15,
+  });
+
+  // Projected physical scale check bar (exact barSpan of calibrated table width) so the player can
+  // lay a real tape measure next to it during Auto-Calibration and dial in true physical inches / cm!
+  const sc = calibrationPreview.scaleCheck;
+  const barSpan = Number.isFinite(Number(sc?.barSpan)) ? Math.max(0.10, Math.min(0.80, Number(sc.barSpan))) : 0.30;
+  const unit = sc?.unit || snapshot?.config?.physicalSize?.unit || "in";
+  const physW = Number(sc?.width) > 0 ? Number(sc.width) : (Number(snapshot?.config?.physicalSize?.width) || 44);
+  const physH = Number(sc?.height) > 0
+    ? Number(sc.height)
+    : (ts.aspectRatio > 0.2 ? physW / ts.aspectRatio : (Number(snapshot?.config?.physicalSize?.height) || 30));
+  const barLen = physW * barSpan;
+  const barY = height * 0.64;
+  const barX0 = width * (0.5 - barSpan * 0.5);
+  const barX1 = width * (0.5 + barSpan * 0.5);
+  const capH = Math.max(12, Math.min(26, height * 0.028));
+  const tickH = capH * 0.55;
+
+  c.save();
+  // Dark high-contrast halo behind the cyan bar so it stays razor-sharp even on white tables
+  c.strokeStyle = "rgba(8, 12, 20, 0.72)";
+  c.lineWidth = Math.max(6, Math.min(width, height) * 0.007);
+  c.lineCap = "round";
+  c.beginPath();
+  c.moveTo(barX0, barY);
+  c.lineTo(barX1, barY);
+  c.moveTo(barX0, barY - capH);
+  c.lineTo(barX0, barY + capH);
+  c.moveTo(barX1, barY - capH);
+  c.lineTo(barX1, barY + capH);
+  c.stroke();
+
+  // Bright cyan calibration ruler bar
+  c.strokeStyle = "#22d3ee";
+  c.lineWidth = Math.max(3, Math.min(width, height) * 0.0036);
+  c.beginPath();
+  c.moveTo(barX0, barY);
+  c.lineTo(barX1, barY);
+  c.moveTo(barX0, barY - capH);
+  c.lineTo(barX0, barY + capH);
+  c.moveTo(barX1, barY - capH);
+  c.lineTo(barX1, barY + capH);
+  for (const frac of [0.25, 0.5, 0.75]) {
+    const tx = barX0 + (barX1 - barX0) * frac;
+    const th = frac === 0.5 ? tickH * 1.25 : tickH * 0.85;
+    c.moveTo(tx, barY - th);
+    c.lineTo(tx, barY + th);
+  }
+  c.stroke();
+  c.restore();
+
+  const barText = `MEASURE BAR: ${formatDistance(barLen, unit, 1)}  (lay tape measure here)`;
+  drawPillLabel(c, barText, [0.5, 0.57], width, height, {
+    color: "#ecfeff",
+    borderColor: "#22d3ee",
+    smartClamp: false,
+    fontSize: 15,
+  });
+  const tableDimText = `TABLE: ${formatDistance(physW, unit, 1)} × ${formatDistance(physH, unit, 1)}`;
+  drawPillLabel(c, tableDimText, [0.5, 0.71], width, height, {
+    color: "#cbd5e1",
+    borderColor: "rgba(148, 163, 184, 0.55)",
+    smartClamp: false,
+    fontSize: 13,
   });
 
   if (output && isCustomContour) {
