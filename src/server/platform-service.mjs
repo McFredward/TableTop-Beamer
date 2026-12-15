@@ -59,15 +59,38 @@ export function createPlatformService({
 }) {
   const runtimeByBoard = new Map();
   const clientRoles = new Map(); // clientId -> { id, label, color }
+  let globalRigScale = null;
   let pendingWrite = Promise.resolve();
+
+  function normalizeRigScale(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const wIn = Number(raw.projectorWidthIn);
+    const hIn = Number(raw.projectorHeightIn);
+    if (!Number.isFinite(wIn) || wIn < 4 || wIn > 600 || !Number.isFinite(hIn) || hIn < 4 || hIn > 600) {
+      return null;
+    }
+    return {
+      schema: "tt-beamer.rig-scale.v1",
+      projectorWidthIn: Number(wIn.toFixed(3)),
+      projectorHeightIn: Number(hIn.toFixed(3)),
+      unit: raw.unit === "cm" ? "cm" : "in",
+      source: typeof raw.source === "string" && raw.source.trim() ? raw.source.trim().slice(0, 48) : "scale-wizard",
+      sourceBoardId: typeof raw.sourceBoardId === "string" && raw.sourceBoardId.trim() ? raw.sourceBoardId.trim().slice(0, 80) : null,
+      sourceLabel: typeof raw.sourceLabel === "string" && raw.sourceLabel.trim() ? raw.sourceLabel.trim().slice(0, 120) : null,
+      calibratedAt: typeof raw.calibratedAt === "string" && raw.calibratedAt.trim() ? raw.calibratedAt : new Date(now()).toISOString(),
+    };
+  }
 
   function loadPersisted() {
     if (!stateFile) return;
     try {
       const parsed = JSON.parse(readFileSync(stateFile, "utf8"));
       if (!parsed || typeof parsed !== "object") return;
+      if (parsed.__globalRigScale) {
+        globalRigScale = normalizeRigScale(parsed.__globalRigScale);
+      }
       for (const [boardId, data] of Object.entries(parsed)) {
-        if (!data || typeof data !== "object") continue;
+        if (boardId === "__globalRigScale" || !data || typeof data !== "object") continue;
         runtimeByBoard.set(boardId, createEmptyRuntime(boardId, {
           boardState: normalizeBoardState(data.boardState),
           stamps: (Array.isArray(data.stamps) ? data.stamps : []).map(s => normalizeStamp(s, now())).filter(Boolean),
@@ -88,6 +111,9 @@ export function createPlatformService({
   function scheduleSave() {
     if (!stateFile) return;
     const payload = {};
+    if (globalRigScale) {
+      payload.__globalRigScale = globalRigScale;
+    }
     for (const [boardId, rt] of runtimeByBoard) {
       const pruned = pruneExpiredTools(rt, now());
       payload[boardId] = {
@@ -217,6 +243,7 @@ export function createPlatformService({
       activeLosCheck: rt.activeLosCheck,
       teamScreenActive: rt.teamScreenActive,
       tacticalFx: rt.tacticalFx,
+      globalRigScale,
       clientRoles: Object.fromEntries(clientRoles),
       lastTriggerEvent: rt.lastTriggerEvent,
       updatedAt: new Date(now()).toISOString(),
@@ -766,6 +793,17 @@ export function createPlatformService({
     });
   }
 
+  function getGlobalRigScale() {
+    return globalRigScale;
+  }
+
+  function setGlobalRigScale(raw, emitBoardId = null) {
+    globalRigScale = raw === null ? null : normalizeRigScale(raw);
+    scheduleSave();
+    if (emitBoardId) emit(emitBoardId);
+    return globalRigScale;
+  }
+
   function onBoardRoomsChanged(boardId) {
     if (!boardId || !runtimeByBoard.has(boardId)) return;
     const rt = runtimeByBoard.get(boardId);
@@ -808,6 +846,8 @@ export function createPlatformService({
     checkLineOfSight,
     setClientRole,
     removeClientRole,
+    getGlobalRigScale,
+    setGlobalRigScale,
     onBoardRoomsChanged,
     getOcclusionMasks: (boardId) => ensureRuntime(boardId)?.occlusionMasks ?? null,
     getTrackedMarkers: (boardId) => ensureRuntime(boardId)?.tracker.snapshot() ?? [],

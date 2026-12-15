@@ -950,7 +950,7 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
   });
 
   // Projected physical scale check bar (exact barSpan of calibrated table width) so the player can
-  // lay a real tape measure next to it during Auto-Calibration and dial in true physical inches / cm!
+  // lay a real tape measure next to it during the 1-time global scale step and dial in exact inches/cm!
   const sc = calibrationPreview.scaleCheck;
   const barSpan = Number.isFinite(Number(sc?.barSpan)) ? Math.max(0.10, Math.min(0.80, Number(sc.barSpan))) : 0.30;
   const unit = sc?.unit || snapshot?.config?.physicalSize?.unit || "in";
@@ -958,17 +958,18 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
   const physH = Number(sc?.height) > 0
     ? Number(sc.height)
     : (ts.aspectRatio > 0.2 ? physW / ts.aspectRatio : (Number(snapshot?.config?.physicalSize?.height) || 30));
+  const spotlight = sc?.spotlight === true;
   const barLen = physW * barSpan;
-  const barY = height * 0.64;
+  const barY = height * (spotlight ? 0.56 : 0.64);
   const barX0 = width * (0.5 - barSpan * 0.5);
   const barX1 = width * (0.5 + barSpan * 0.5);
-  const capH = Math.max(12, Math.min(26, height * 0.028));
+  const capH = Math.max(14, Math.min(34, height * (spotlight ? 0.042 : 0.028)));
   const tickH = capH * 0.55;
 
   c.save();
-  // Dark high-contrast halo behind the cyan bar so it stays razor-sharp even on white tables
-  c.strokeStyle = "rgba(8, 12, 20, 0.72)";
-  c.lineWidth = Math.max(6, Math.min(width, height) * 0.007);
+  // Dark high-contrast halo behind the cyan bar so it stays razor-sharp even on bright white tables
+  c.strokeStyle = "rgba(8, 12, 20, 0.80)";
+  c.lineWidth = Math.max(6, Math.min(width, height) * (spotlight ? 0.0095 : 0.007));
   c.lineCap = "round";
   c.beginPath();
   c.moveTo(barX0, barY);
@@ -981,7 +982,7 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
 
   // Bright cyan calibration ruler bar
   c.strokeStyle = "#22d3ee";
-  c.lineWidth = Math.max(3, Math.min(width, height) * 0.0036);
+  c.lineWidth = Math.max(3, Math.min(width, height) * (spotlight ? 0.005 : 0.0036));
   c.beginPath();
   c.moveTo(barX0, barY);
   c.lineTo(barX1, barY);
@@ -998,15 +999,17 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
   c.stroke();
   c.restore();
 
-  const barText = `MEASURE BAR: ${formatDistance(barLen, unit, 1)}  (lay tape measure here)`;
-  drawPillLabel(c, barText, [0.5, 0.57], width, height, {
+  const barText = spotlight
+    ? `MEASURE THIS BAR: ${formatDistance(barLen, unit, 1)}  (tape measure end-to-end)`
+    : `SCALE CHECK BAR: ${formatDistance(barLen, unit, 1)}`;
+  drawPillLabel(c, barText, [0.5, spotlight ? 0.47 : 0.57], width, height, {
     color: "#ecfeff",
     borderColor: "#22d3ee",
     smartClamp: false,
-    fontSize: 15,
+    fontSize: spotlight ? 16 : 14,
   });
   const tableDimText = `TABLE: ${formatDistance(physW, unit, 1)} × ${formatDistance(physH, unit, 1)}`;
-  drawPillLabel(c, tableDimText, [0.5, 0.71], width, height, {
+  drawPillLabel(c, tableDimText, [0.5, spotlight ? 0.65 : 0.71], width, height, {
     color: "#cbd5e1",
     borderColor: "rgba(148, 163, 184, 0.55)",
     smartClamp: false,

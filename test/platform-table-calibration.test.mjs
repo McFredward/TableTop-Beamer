@@ -19,6 +19,9 @@ import {
   buildInteriorTableProbes,
   pointInPolygonXY,
   solve4PointHomography,
+  computeTablePhysicalSizeFromRigScale,
+  deriveRigScaleFromBarMeasurement,
+  deriveRigScaleFromTableSize,
 } from "../src/app/runtime/calibration/table-calibration.js";
 import { fitRadialDistortedPlane, normalizeGrid, projectPoint } from "../src/app/runtime/calibration/calibration-math.js";
 import { createCalibrationSession } from "../src/server/calibration-session.mjs";
@@ -448,7 +451,7 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
     savedAssetPath = path.join(process.cwd(), applied.image.imageSrc.replace(/^\//, ""));
     assert.equal(existsSync(savedAssetPath), true, "Rectified table snapshot asset must exist on disk");
 
-    // Verify explicit physicalSize override (from measuring the projected cyan scale bar!) persists cleanly
+    // Verify explicit physicalSize + globalRigScale persistence (from the 1-time global ruler wizard!)
     const scaleApplyRes = await fetch(`${baseUrl}/api/platform/table-calibration/apply`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: baseUrl },
@@ -456,6 +459,7 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
         boardId: createdBoardId,
         tableShape: applied.tableShape,
         physicalSize: { width: 60, height: 32, unit: "in" },
+        globalRigScale: { projectorWidthIn: 65.45, projectorHeightIn: 36.82, unit: "in", source: "scale-wizard" },
       }),
     });
     assert.equal(scaleApplyRes.status, 200);
@@ -463,6 +467,12 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
     assert.equal(scaledApplied.snapshot.config.physicalSize.width, 60);
     assert.equal(scaledApplied.snapshot.config.physicalSize.height, 32);
     assert.equal(scaledApplied.snapshot.config.physicalSize.unit, "in");
+    assert.equal(scaledApplied.snapshot.globalRigScale.projectorWidthIn, 65.45);
+    const rigGetRes = await fetch(`${baseUrl}/api/platform/rig-scale`);
+    assert.equal(rigGetRes.status, 200);
+    const rigGetJson = await rigGetRes.json();
+    assert.equal(rigGetJson.rigScale.projectorWidthIn, 65.45);
+    assert.equal(rigGetJson.rigScale.projectorHeightIn, 36.82);
 
     // Verify real Chromium HTML5 Canvas pixel-level output clipping to oval contour!
     const puppeteer = (await import("puppeteer")).default;
@@ -771,4 +781,62 @@ test("Scenario T9: Wide-angle barrel-distorted camera (k1=0.16) + bright side gr
     assert.ok(err < 8, `Corner ${i} drifted by ${err.toFixed(1)}px (expected < 8px)`);
   }
   normalizeGrid(fitted.initialGrid, { width: projW, height: projH });
+});
+
+test("Scenario T10: 1-time global rig scale reference automatically sizes every future table, battlemat, and rotated mat in exact inches/cm", () => {
+  // Projector physically covers 65.45" x 36.82" (16:9) on the tabletop plane.
+  const trueProjWIn = 65.45;
+  const trueProjHIn = 36.82;
+
+  const makeRectNormGrid = (cx, cy, wIn, hIn, angleRad = 0) => {
+    const ux = Math.cos(angleRad);
+    const uy = Math.sin(angleRad);
+    const vx = -uy;
+    const vy = ux;
+    const srcXs = [0, 0.5, 1];
+    const srcYs = [0, 0.5, 1];
+    const points = [];
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const lx = (srcXs[c] - 0.5) * wIn;
+        const ly = (srcYs[r] - 0.5) * hIn;
+        const pxIn = cx + lx * ux + ly * vx;
+        const pyIn = cy + lx * uy + ly * vy;
+        points.push({ row: r, col: c, x: pxIn / trueProjWIn, y: pyIn / trueProjHIn });
+      }
+    }
+    return { srcXs, srcYs, points };
+  };
+
+  // Step 1: First-time calibration on a 60" x 32" extended dining table -> user measures 30% cyan bar as 18.0"
+  const bigTableGrid = makeRectNormGrid(trueProjWIn * 0.5, trueProjHIn * 0.5, 60.0, 32.0, 0);
+  const derived = deriveRigScaleFromBarMeasurement(bigTableGrid, {
+    barLength: 18.0,
+    unit: "in",
+    barSpan: 0.30,
+    projectorSize: { width: 1920, height: 1080 },
+  });
+  assert.ok(derived, "Bar measurement must derive valid global rig scale");
+  assert.ok(Math.abs(derived.rigScale.projectorWidthIn - trueProjWIn) < 0.15, `projWIn off: ${derived.rigScale.projectorWidthIn}`);
+  assert.ok(Math.abs(derived.rigScale.projectorHeightIn - trueProjHIn) < 0.15, `projHIn off: ${derived.rigScale.projectorHeightIn}`);
+  assert.ok(Math.abs(derived.physicalSize.width - 60.0) < 0.2);
+  assert.ok(Math.abs(derived.physicalSize.height - 32.0) < 0.2);
+
+  // Step 2: Later, user puts down a 44" x 30" Warhammer battlemat -> ZERO user input needed!
+  const matGrid = makeRectNormGrid(trueProjWIn * 0.5, trueProjHIn * 0.5, 44.0, 30.0, 0);
+  const autoMatIn = computeTablePhysicalSizeFromRigScale(matGrid, derived.rigScale, "in");
+  assert.ok(Math.abs(autoMatIn.width - 44.0) < 0.2, `Expected 44.0", got ${autoMatIn.width}`);
+  assert.ok(Math.abs(autoMatIn.height - 30.0) < 0.2, `Expected 30.0", got ${autoMatIn.height}`);
+
+  // Step 3: Even a 25°-rotated 36" x 24" skirmish mat auto-sizes accurately in cm!
+  const rotatedGrid = makeRectNormGrid(trueProjWIn * 0.5, trueProjHIn * 0.5, 36.0, 24.0, (25 * Math.PI) / 180);
+  const autoRotCm = computeTablePhysicalSizeFromRigScale(rotatedGrid, derived.rigScale, "cm");
+  assert.ok(Math.abs(autoRotCm.width - 36.0 * 2.54) < 0.6, `Expected ${(36 * 2.54).toFixed(1)}cm, got ${autoRotCm.width}`);
+  assert.ok(Math.abs(autoRotCm.height - 24.0 * 2.54) < 0.6, `Expected ${(24 * 2.54).toFixed(1)}cm, got ${autoRotCm.height}`);
+
+  // Step 4: Advanced tilted-projector override (independent width & height!)
+  const tilted = deriveRigScaleFromTableSize(bigTableGrid, { width: 60.0, height: 35.0, unit: "in" });
+  const autoTilted = computeTablePhysicalSizeFromRigScale(bigTableGrid, tilted.rigScale, "in");
+  assert.ok(Math.abs(autoTilted.width - 60.0) < 0.2);
+  assert.ok(Math.abs(autoTilted.height - 35.0) < 0.2);
 });

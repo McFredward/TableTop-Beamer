@@ -417,6 +417,24 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // GET / PUT /api/platform/rig-scale — read or persist global projector physical scale across all tables
+      if (routePath === "/api/platform/rig-scale") {
+        if (req.method === "GET") {
+          sendJson(res, 200, { ok: true, rigScale: platformService.getGlobalRigScale() });
+          return true;
+        }
+        if (req.method === "PUT" || req.method === "POST") {
+          if (!requireSameOrigin(req, res)) return true;
+          const body = await parseJsonBody(req);
+          const rigScale = platformService.setGlobalRigScale(
+            body.rigScale === null ? null : (body.rigScale ?? body),
+            body.boardId || boardId,
+          );
+          sendJson(res, 200, { ok: true, rigScale });
+          return true;
+        }
+      }
+
       // POST /api/platform/table-calibration/apply — persist rectified table photo, detected shape/contour & aspect
       if (routePath === "/api/platform/table-calibration/apply" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
@@ -468,10 +486,18 @@ export function createPlatformRouteHandler({
           },
           ...(nextPhysicalSize ? { physicalSize: nextPhysicalSize } : {}),
         };
+        let savedRigScale = platformService.getGlobalRigScale();
+        if (body.globalRigScale && typeof body.globalRigScale === "object") {
+          savedRigScale = platformService.setGlobalRigScale({
+            ...body.globalRigScale,
+            sourceBoardId: targetBoardId,
+          });
+        }
         const snapshot = await platformService.updateConfig(targetBoardId, patch);
         sendJson(res, 200, {
           ok: true,
           tableShape,
+          ...(savedRigScale ? { rigScale: savedRigScale } : {}),
           ...(imageUpdate ? { image: imageUpdate } : {}),
           snapshot,
         });

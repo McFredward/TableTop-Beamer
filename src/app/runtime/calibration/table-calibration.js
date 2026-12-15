@@ -1967,3 +1967,149 @@ export function rectifyTableSnapshotToDataUrl(unlitFrame, boardMapper, tableShap
     height: outH,
   };
 }
+
+// ---------------------------------------------------------------------------
+// 6. Global Projector Rig Scale (One-Time Reference -> Automatic Inches/cm Forever!)
+// ---------------------------------------------------------------------------
+
+function to2dNormalizedGrid(normGrid) {
+  if (!normGrid?.srcXs?.length || !normGrid?.srcYs?.length || !Array.isArray(normGrid.points)) {
+    return null;
+  }
+  const rows = normGrid.srcYs.length;
+  const cols = normGrid.srcXs.length;
+  if (Array.isArray(normGrid.points[0])) {
+    return { srcXs: normGrid.srcXs, srcYs: normGrid.srcYs, points: normGrid.points };
+  }
+  const matrix = Array.from({ length: rows }, () => new Array(cols));
+  for (const pt of normGrid.points) {
+    if (Number.isInteger(pt.row) && Number.isInteger(pt.col) && pt.row >= 0 && pt.row < rows && pt.col >= 0 && pt.col < cols) {
+      matrix[pt.row][pt.col] = { x: pt.x, y: pt.y };
+    }
+  }
+  if (matrix.some(r => r.some(p => !p))) return null;
+  return { srcXs: normGrid.srcXs, srcYs: normGrid.srcYs, points: matrix };
+}
+
+function measureNormalizedGridGeometry(normGrid, barSpan = 0.30, barY = 0.64) {
+  const g = to2dNormalizedGrid(normGrid);
+  if (!g) return null;
+  const rows = g.points.length;
+  const cols = g.points[0].length;
+  const tl = g.points[0][0];
+  const tr = g.points[0][cols - 1];
+  const bl = g.points[rows - 1][0];
+  const br = g.points[rows - 1][cols - 1];
+  const x0 = Math.max(0.02, 0.5 - barSpan * 0.5);
+  const x1 = Math.min(0.98, 0.5 + barSpan * 0.5);
+  const b0 = gridPoint(g, x0, barY);
+  const b1 = gridPoint(g, x1, barY);
+  return {
+    top: { dx: tr.x - tl.x, dy: tr.y - tl.y },
+    bot: { dx: br.x - bl.x, dy: br.y - bl.y },
+    left: { dx: bl.x - tl.x, dy: bl.y - tl.y },
+    right: { dx: br.x - tr.x, dy: br.y - tr.y },
+    bar: { dx: b1.x - b0.x, dy: b1.y - b0.y },
+  };
+}
+
+export function computeTablePhysicalSizeFromRigScale(normGrid, rigScale, preferredUnit = null) {
+  if (!rigScale || !(Number(rigScale.projectorWidthIn) > 0) || !(Number(rigScale.projectorHeightIn) > 0)) {
+    return null;
+  }
+  const geom = measureNormalizedGridGeometry(normGrid);
+  if (!geom) return null;
+  const W = Number(rigScale.projectorWidthIn);
+  const H = Number(rigScale.projectorHeightIn);
+  const widthIn = 0.5 * (Math.hypot(geom.top.dx * W, geom.top.dy * H) + Math.hypot(geom.bot.dx * W, geom.bot.dy * H));
+  const heightIn = 0.5 * (Math.hypot(geom.left.dx * W, geom.left.dy * H) + Math.hypot(geom.right.dx * W, geom.right.dy * H));
+  if (!(widthIn >= 1 && heightIn >= 1)) return null;
+  const unit = preferredUnit === "cm" || preferredUnit === "in"
+    ? preferredUnit
+    : (rigScale.unit === "cm" ? "cm" : "in");
+  const factor = unit === "cm" ? 2.54 : 1;
+  return {
+    width: Number((widthIn * factor).toFixed(1)),
+    height: Number((heightIn * factor).toFixed(1)),
+    unit,
+  };
+}
+
+export function deriveRigScaleFromBarMeasurement(normGrid, {
+  barLength,
+  unit = "in",
+  barSpan = 0.30,
+  barY = 0.64,
+  projectorSize = { width: 1920, height: 1080 },
+  existingRigScale = null,
+} = {}) {
+  const val = Number(barLength);
+  if (!Number.isFinite(val) || val < 0.5) return null;
+  const geom = measureNormalizedGridGeometry(normGrid, barSpan, barY);
+  if (!geom) return null;
+  const u = unit === "cm" ? "cm" : "in";
+  const barLenIn = u === "cm" ? val / 2.54 : val;
+  const projAspect = existingRigScale && Number(existingRigScale.projectorWidthIn) > 0 && Number(existingRigScale.projectorHeightIn) > 0
+    ? Number(existingRigScale.projectorWidthIn) / Number(existingRigScale.projectorHeightIn)
+    : (Number(projectorSize?.width) || 1920) / Math.max(1, Number(projectorSize?.height) || 1080);
+  const barSpanProjX = Math.hypot(geom.bar.dx, geom.bar.dy / Math.max(0.25, projAspect));
+  if (!(barSpanProjX > 1e-4)) return null;
+  const projectorWidthIn = barLenIn / barSpanProjX;
+  const projectorHeightIn = projectorWidthIn / Math.max(0.25, projAspect);
+  const rigScale = {
+    schema: "tt-beamer.rig-scale.v1",
+    projectorWidthIn: Number(projectorWidthIn.toFixed(3)),
+    projectorHeightIn: Number(projectorHeightIn.toFixed(3)),
+    unit: u,
+    source: "scale-wizard",
+    sourceLabel: `Measured bar (${val.toFixed(1)} ${u === "cm" ? "cm" : '"'})`,
+    calibratedAt: new Date().toISOString(),
+  };
+  const physicalSize = computeTablePhysicalSizeFromRigScale(normGrid, rigScale, u);
+  return physicalSize ? { rigScale, physicalSize } : null;
+}
+
+export function deriveRigScaleFromTableSize(normGrid, {
+  width,
+  height = null,
+  unit = "in",
+  projectorSize = { width: 1920, height: 1080 },
+} = {}) {
+  const wVal = Number(width);
+  if (!Number.isFinite(wVal) || wVal < 2) return null;
+  const geom = measureNormalizedGridGeometry(normGrid);
+  if (!geom) return null;
+  const u = unit === "cm" ? "cm" : "in";
+  const widthIn = u === "cm" ? wVal / 2.54 : wVal;
+  const projAspect = (Number(projectorSize?.width) || 1920) / Math.max(1, Number(projectorSize?.height) || 1080);
+  const spanX = 0.5 * (
+    Math.hypot(geom.top.dx, geom.top.dy / Math.max(0.25, projAspect))
+    + Math.hypot(geom.bot.dx, geom.bot.dy / Math.max(0.25, projAspect))
+  );
+  if (!(spanX > 1e-4)) return null;
+  const projectorWidthIn = widthIn / spanX;
+  let projectorHeightIn = projectorWidthIn / Math.max(0.25, projAspect);
+
+  const hVal = Number(height);
+  if (Number.isFinite(hVal) && hVal >= 2) {
+    const heightIn = u === "cm" ? hVal / 2.54 : hVal;
+    const spanY = 0.5 * (
+      Math.hypot(geom.left.dx * projAspect, geom.left.dy)
+      + Math.hypot(geom.right.dx * projAspect, geom.right.dy)
+    );
+    if (spanY > 1e-4) {
+      projectorHeightIn = heightIn / spanY;
+    }
+  }
+  const rigScale = {
+    schema: "tt-beamer.rig-scale.v1",
+    projectorWidthIn: Number(projectorWidthIn.toFixed(3)),
+    projectorHeightIn: Number(projectorHeightIn.toFixed(3)),
+    unit: u,
+    source: "scale-wizard",
+    sourceLabel: `Table size (${wVal.toFixed(1)} ${u === "cm" ? "cm" : '"'})`,
+    calibratedAt: new Date().toISOString(),
+  };
+  const physicalSize = computeTablePhysicalSizeFromRigScale(normGrid, rigScale, u);
+  return physicalSize ? { rigScale, physicalSize } : null;
+}

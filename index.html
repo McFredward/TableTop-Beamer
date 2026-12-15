@@ -1483,8 +1483,9 @@
     </div>
   </dialog>
   <dialog id="auto-calibration-dialog" class="camera-preview auto-calibration-dialog" aria-labelledby="auto-calibration-title">
-    <header class="camera-preview-header">
+    <header class="camera-preview-header auto-calibration-header">
       <h2 id="auto-calibration-title">Auto calibration</h2>
+      <span id="auto-calibration-step-pill" class="auto-calibration-step-pill" hidden></span>
     </header>
     <p id="auto-calibration-status" class="camera-preview-status" role="status"></p>
     <progress id="auto-calibration-progress" aria-label="Calibration in progress"></progress>
@@ -1495,10 +1496,17 @@
         <button id="auto-calibration-mode-rect" class="rd-btn rd-btn-ghost" type="button" aria-pressed="false">Force rectangular</button>
       </div>
       <span class="platform-field-hint">Switch live to compare the detected table outline (oval, round, custom) against the largest rectangle inside the table.</span>
+      <div id="auto-calibration-global-scale-banner" class="auto-calibration-global-scale-banner" hidden>
+        <div class="auto-calibration-global-scale-copy">
+          <strong id="auto-calibration-global-scale-title"></strong>
+          <span id="auto-calibration-global-scale-detail" class="platform-field-hint"></span>
+        </div>
+        <button id="auto-calibration-recalibrate-scale" class="rd-btn rd-btn-ghost" type="button">Recalibrate scale…</button>
+      </div>
     </div>
     <div id="auto-calibration-scale-box" class="auto-calibration-scale-box" hidden>
-      <span class="platform-field-label">Physical scale (exact inches / cm)</span>
-      <span class="platform-field-hint">Lay a tape measure next to the <strong>cyan bar</strong> projected on your table and enter its real length — or enter your table's real width directly.</span>
+      <span class="platform-field-label">1-time global ruler reference</span>
+      <span class="platform-field-hint">Lay a real tape measure between the two <strong>cyan endcaps</strong> projected on your table and enter the length you read. Saved globally — future tables calculate inches automatically.</span>
       <div class="auto-calibration-scale-grid">
         <label class="platform-field">
           <span class="platform-field-label">Measured cyan bar</span>
@@ -1511,19 +1519,35 @@
             <option value="cm">Centimeters (cm)</option>
           </select>
         </label>
-        <label class="platform-field">
-          <span class="platform-field-label">Table width</span>
-          <input id="auto-calibration-table-width" type="number" min="4" max="5000" step="0.1" />
-        </label>
-        <label class="platform-field">
-          <span class="platform-field-label">Table height</span>
-          <input id="auto-calibration-table-height" type="number" min="4" max="5000" step="0.1" />
-        </label>
       </div>
-      <p id="auto-calibration-scale-summary" class="auto-calibration-scale-summary"></p>
+      <div id="auto-calibration-scale-summary-card" class="auto-calibration-scale-summary-card">
+        <p id="auto-calibration-scale-summary" class="auto-calibration-scale-summary"></p>
+        <p id="auto-calibration-rig-summary" class="auto-calibration-rig-summary"></p>
+      </div>
+      <details id="auto-calibration-scale-advanced" class="auto-calibration-scale-advanced">
+        <summary>Advanced: enter table width &amp; height directly</summary>
+        <div class="auto-calibration-scale-grid">
+          <label class="platform-field">
+            <span class="platform-field-label">Table width</span>
+            <input id="auto-calibration-table-width" type="number" min="4" max="5000" step="0.1" />
+          </label>
+          <label class="platform-field">
+            <span class="platform-field-label">Table height</span>
+            <input id="auto-calibration-table-height" type="number" min="4" max="5000" step="0.1" />
+          </label>
+        </div>
+      </details>
+      <label class="platform-check-row is-compact auto-calibration-save-global-row">
+        <input id="auto-calibration-save-global" type="checkbox" checked />
+        <span class="platform-check-copy">
+          <strong>Save globally for all future tables on this projector</strong>
+        </span>
+      </label>
     </div>
     <div class="camera-preview-controls">
+      <button id="auto-calibration-back" class="rd-btn rd-btn-ghost" type="button" hidden>← Back</button>
       <button id="auto-calibration-cancel" class="rd-btn rd-btn-ghost" type="button">Abort</button>
+      <button id="auto-calibration-next" class="rd-btn rd-btn-primary" type="button" hidden>Next: Set inches scale →</button>
       <button id="auto-calibration-accept" class="rd-btn rd-btn-primary" type="button" hidden>Accept</button>
     </div>
   </dialog>

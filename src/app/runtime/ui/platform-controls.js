@@ -1512,9 +1512,13 @@ function renderBoardModulesPanel() {
     for (const opt of TABLE_SHAPE_MODE_OPTIONS) {
       tableShapeSel.add(new Option(opt.label, opt.id, opt.id === currentTableShape.fitMode, opt.id === currentTableShape.fitMode));
     }
+    const globalScale = snapshot?.globalRigScale;
+    const rigNote = globalScale && Number(globalScale.projectorWidthIn) > 0
+      ? ` · Global rig scale saved (${globalScale.projectorWidthIn.toFixed(1)}" × ${globalScale.projectorHeightIn.toFixed(1)}" throw)`
+      : "";
     const calSummary = currentTableShape.calibratedAt
-      ? `Calibrated: ${DETECTED_SHAPE_LABELS[currentTableShape.detectedKind] || "Table"}${currentTableShape.aspectRatio ? ` (${currentTableShape.aspectRatio.toFixed(2)}:1)` : ""} · ${currentTableShape.fitMode === "rectangle" ? "Rectangular" : "Table shape"}`
-      : "Controls how Auto calibrate fits your physical table (rectangle, oval, round, or custom polygon).";
+      ? `Calibrated: ${DETECTED_SHAPE_LABELS[currentTableShape.detectedKind] || "Table"}${currentTableShape.aspectRatio ? ` (${currentTableShape.aspectRatio.toFixed(2)}:1)` : ""} · ${currentTableShape.fitMode === "rectangle" ? "Rectangular" : "Table shape"}${rigNote}`
+      : `Controls how Auto calibrate fits your physical table (rectangle, oval, round, or custom polygon).${rigNote}`;
 
     let gridEnabled = surface.gridOverlay?.enabled === true;
     const gridKindSel = document.createElement("select");

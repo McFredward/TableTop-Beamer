@@ -2876,9 +2876,32 @@ body[data-output-role="final-output"] #ai-settings-page {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
 }
 
+.auto-calibration-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.auto-calibration-step-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #67e8f9;
+  background: rgba(34, 211, 238, 0.12);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  white-space: nowrap;
+}
+
+.auto-calibration-step-pill[hidden] {
+  display: none;
+}
+
 .auto-calibration-table-mode {
   display: grid;
-  gap: 8px;
+  gap: 10px;
   margin: 12px 0 14px;
   padding: 12px;
   border: 1px solid var(--c-border);
@@ -2890,12 +2913,55 @@ body[data-output-role="final-output"] #ai-settings-page {
   display: none;
 }
 
+.auto-calibration-global-scale-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(50, 211, 163, 0.35);
+  background: rgba(50, 211, 163, 0.08);
+}
+
+.auto-calibration-global-scale-banner.is-needed {
+  border-color: rgba(34, 211, 238, 0.35);
+  background: rgba(34, 211, 238, 0.08);
+}
+
+.auto-calibration-global-scale-banner[hidden] {
+  display: none;
+}
+
+.auto-calibration-global-scale-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.auto-calibration-global-scale-copy strong {
+  font-size: 12.5px;
+  color: #a7f3d0;
+}
+
+.auto-calibration-global-scale-banner.is-needed .auto-calibration-global-scale-copy strong {
+  color: #67e8f9;
+}
+
+.auto-calibration-global-scale-banner button {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  font-size: 12px;
+  min-height: 32px;
+}
+
 .auto-calibration-scale-box {
   display: grid;
-  gap: 8px;
-  margin: 0 0 14px;
+  gap: 10px;
+  margin: 12px 0 14px;
   padding: 12px;
-  border: 1px solid rgba(34, 211, 238, 0.35);
+  border: 1px solid rgba(34, 211, 238, 0.38);
   border-radius: 10px;
   background: var(--c-bg-raised);
 }
@@ -2923,12 +2989,55 @@ body[data-output-role="final-output"] #ai-settings-page {
   box-sizing: border-box;
 }
 
+.auto-calibration-scale-summary-card {
+  display: grid;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(34, 211, 238, 0.08);
+  border: 1px solid rgba(34, 211, 238, 0.22);
+}
+
 .auto-calibration-scale-summary {
-  margin: 2px 0 0;
-  font-size: 12px;
-  line-height: 1.4;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.35;
   color: #67e8f9;
+  font-weight: 600;
+}
+
+.auto-calibration-rig-summary {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--c-text-2, rgba(255, 255, 255, 0.68));
+}
+
+.auto-calibration-scale-advanced {
+  border-top: 1px solid var(--c-border);
+  padding-top: 8px;
+}
+
+.auto-calibration-scale-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--c-text-2, rgba(255, 255, 255, 0.72));
+  margin-bottom: 8px;
+  user-select: none;
+}
+
+.dir-obsidian label.auto-calibration-save-global-row,
+.auto-calibration-save-global-row {
+  margin-top: 2px;
+}
+
+.dir-obsidian label.auto-calibration-save-global-row .platform-check-copy strong {
+  font-size: 12.5px;
   font-weight: 500;
+}
+
+.auto-calibration-dialog .camera-preview-controls button[hidden] {
+  display: none;
 }
 
 .auto-calibration-dialog .camera-preview-controls {

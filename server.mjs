@@ -5824,7 +5824,8 @@ const server = createServer(async (req, res) => {
           const width = Number(raw.width) > 0 && Number(raw.width) <= 5000 ? Number(raw.width) : null;
           const height = Number(raw.height) > 0 && Number(raw.height) <= 5000 ? Number(raw.height) : null;
           const unit = raw.unit === "cm" || raw.unit === "mm" ? raw.unit : "in";
-          return { barSpan, width, height, unit };
+          const spotlight = raw.spotlight === true;
+          return { barSpan, width, height, unit, spotlight };
         };
         const scaleCheck = sanitizeScaleCheck(request.scaleCheck);
         const preview = { id, boardId: run.boardId, grid,
@@ -5872,7 +5873,8 @@ const server = createServer(async (req, res) => {
           const width = Number(raw.width) > 0 && Number(raw.width) <= 5000 ? Number(raw.width) : null;
           const height = Number(raw.height) > 0 && Number(raw.height) <= 5000 ? Number(raw.height) : null;
           const unit = raw.unit === "cm" || raw.unit === "mm" ? raw.unit : "in";
-          run.preview = { ...run.preview, scaleCheck: { barSpan, width, height, unit } };
+          const spotlight = raw.spotlight === true;
+          run.preview = { ...run.preview, scaleCheck: { barSpan, width, height, unit, spotlight } };
           publishCalibrationPreview(run.preview);
         }
         res.writeHead(204).end();

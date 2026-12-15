@@ -9,6 +9,9 @@ import {
   fitTableCalibrationGeometry,
   refineTableProjectionGrid,
   rectifyTableSnapshotToDataUrl,
+  computeTablePhysicalSizeFromRigScale,
+  deriveRigScaleFromBarMeasurement,
+  deriveRigScaleFromTableSize,
 } from "./table-calibration.js";
 import { refineRoomOutlines } from "./calibration-room-outlines.js";
 import { refineBoardPerimeter } from "./calibration-board-perimeter.js";
@@ -284,10 +287,36 @@ async function runTableCalibration(cv, board, session, signal, progress) {
   }
 
   const refinedGrid = normalizeGrid(finalGridPx, unlit.size);
-  const initialPhysicalSize = buildInitialTablePhysicalSize(board, finalTableShape?.aspectRatio);
+  let savedGlobalRigScale = null;
+  try {
+    const rs = await jsonRequest("/api/platform/rig-scale", null, signal);
+    if (rs?.rigScale && Number(rs.rigScale.projectorWidthIn) > 0) {
+      savedGlobalRigScale = rs.rigScale;
+    }
+  } catch {
+    // Non-fatal: fall back to wizard first-time scale calibration step.
+  }
+
+  const preferredUnit = board?.platform?.physicalSize?.unit === "cm"
+    ? "cm"
+    : (savedGlobalRigScale?.unit === "cm" ? "cm" : "in");
+  const autoSized = savedGlobalRigScale
+    ? computeTablePhysicalSizeFromRigScale(refinedGrid, savedGlobalRigScale, preferredUnit)
+    : null;
+  const initialPhysicalSize = autoSized ?? buildInitialTablePhysicalSize(board, finalTableShape?.aspectRatio);
+  const initialDerived = savedGlobalRigScale
+    ? savedGlobalRigScale
+    : deriveRigScaleFromTableSize(refinedGrid, {
+      width: initialPhysicalSize.width,
+      height: initialPhysicalSize.height,
+      unit: initialPhysicalSize.unit,
+      projectorSize: unlit.size,
+    })?.rigScale ?? null;
+
   const baseResult = {
     isTableCalibration: true,
     grid: refinedGrid,
+    projectorSize: unlit.size,
     surface: registeredProjector.surface,
     objectPlacements: [],
     defaults: [],
@@ -299,10 +328,16 @@ async function runTableCalibration(cv, board, session, signal, progress) {
     error: refined.error,
     perimeter: perimeterSummary,
     barSpan: TABLE_SCALE_BAR_SPAN,
+    hasSavedGlobalScale: Boolean(savedGlobalRigScale),
+    savedGlobalRigScale,
+    pendingRigScale: initialDerived,
     physicalSize: initialPhysicalSize,
     rebuildForMode(nextMode) {
       const mode = nextMode === "rectangle" ? "rectangle" : "table-shape";
       if (mode === initialFitMode) {
+        const autoModeSize = savedGlobalRigScale
+          ? computeTablePhysicalSizeFromRigScale(refinedGrid, savedGlobalRigScale, preferredUnit)
+          : null;
         return {
           ...baseResult,
           grid: refinedGrid,
@@ -312,9 +347,13 @@ async function runTableCalibration(cv, board, session, signal, progress) {
           verified: refined.matches.length,
           error: refined.error,
           perimeter: perimeterSummary,
+          ...(autoModeSize ? { physicalSize: autoModeSize } : {}),
         };
       }
       const alt = buildVariant(mode);
+      const autoAltSize = savedGlobalRigScale
+        ? computeTablePhysicalSizeFromRigScale(alt.grid, savedGlobalRigScale, preferredUnit)
+        : null;
       return {
         ...baseResult,
         grid: alt.grid,
@@ -324,6 +363,7 @@ async function runTableCalibration(cv, board, session, signal, progress) {
         verified: 0,
         error: 0,
         perimeter: null,
+        ...(autoAltSize ? { physicalSize: autoAltSize } : {}),
       };
     },
   };
@@ -435,51 +475,70 @@ async function runCalibration(session, signal, progress) {
 export function bindAutoCalibration() {
   const dialog = document.getElementById("auto-calibration-dialog");
   const start = document.getElementById("auto-calibration-start");
+  const backBtn = document.getElementById("auto-calibration-back");
   const cancel = document.getElementById("auto-calibration-cancel");
+  const nextBtn = document.getElementById("auto-calibration-next");
   const accept = document.getElementById("auto-calibration-accept");
   const progress = document.getElementById("auto-calibration-progress");
   const status = document.getElementById("auto-calibration-status");
+  const stepPill = document.getElementById("auto-calibration-step-pill");
   const tableModeBar = document.getElementById("auto-calibration-table-mode");
   const modeShapeBtn = document.getElementById("auto-calibration-mode-shape");
   const modeRectBtn = document.getElementById("auto-calibration-mode-rect");
+  const globalScaleBanner = document.getElementById("auto-calibration-global-scale-banner");
+  const globalScaleTitle = document.getElementById("auto-calibration-global-scale-title");
+  const globalScaleDetail = document.getElementById("auto-calibration-global-scale-detail");
+  const recalScaleBtn = document.getElementById("auto-calibration-recalibrate-scale");
   const scaleBox = document.getElementById("auto-calibration-scale-box");
   const barLenInput = document.getElementById("auto-calibration-bar-length");
   const scaleUnitSelect = document.getElementById("auto-calibration-scale-unit");
   const tableWidthInput = document.getElementById("auto-calibration-table-width");
   const tableHeightInput = document.getElementById("auto-calibration-table-height");
   const scaleSummaryEl = document.getElementById("auto-calibration-scale-summary");
+  const rigSummaryEl = document.getElementById("auto-calibration-rig-summary");
+  const saveGlobalCheck = document.getElementById("auto-calibration-save-global");
   let operation;
   let scalePreviewTimer = null;
 
-  function buildScaleCheckPayload(result) {
+  function buildScaleCheckPayload(result, spotlight = false) {
     if (!result?.isTableCalibration || !result.physicalSize) return null;
     return {
       barSpan: result.barSpan ?? TABLE_SCALE_BAR_SPAN,
       width: result.physicalSize.width,
       height: result.physicalSize.height,
       unit: result.physicalSize.unit || "in",
+      spotlight: Boolean(spotlight),
     };
   }
 
-  function updateScaleSummaryText(result) {
-    if (!scaleSummaryEl || !result?.physicalSize) return;
-    const { width, height, unit } = result.physicalSize;
+  function formatDualDims(width, height, unit) {
     if (unit === "cm") {
-      const wIn = (width / 2.54).toFixed(1);
-      const hIn = (height / 2.54).toFixed(1);
-      scaleSummaryEl.textContent = `Table: ${width.toFixed(1)} × ${height.toFixed(1)} cm (${wIn}" × ${hIn}") · All rulers & templates match this exact scale.`;
-    } else {
-      const wCm = (width * 2.54).toFixed(1);
-      const hCm = (height * 2.54).toFixed(1);
-      scaleSummaryEl.textContent = `Table: ${width.toFixed(1)}" × ${height.toFixed(1)}" (${wCm} × ${hCm} cm) · All rulers & templates match this exact scale.`;
+      return `${width.toFixed(1)} × ${height.toFixed(1)} cm (${(width / 2.54).toFixed(1)}" × ${(height / 2.54).toFixed(1)}")`;
+    }
+    return `${width.toFixed(1)}" × ${height.toFixed(1)}" (${(width * 2.54).toFixed(1)} × ${(height * 2.54).toFixed(1)} cm)`;
+  }
+
+  function updateScaleSummaryText(result) {
+    if (!result?.physicalSize) return;
+    const { width, height, unit } = result.physicalSize;
+    if (scaleSummaryEl) {
+      scaleSummaryEl.textContent = `This table: ${formatDualDims(width, height, unit)}`;
+    }
+    if (rigSummaryEl) {
+      const rs = result.pendingRigScale || result.savedGlobalRigScale;
+      if (rs && Number(rs.projectorWidthIn) > 0 && Number(rs.projectorHeightIn) > 0) {
+        const pw = unit === "cm" ? rs.projectorWidthIn * 2.54 : rs.projectorWidthIn;
+        const ph = unit === "cm" ? rs.projectorHeightIn * 2.54 : rs.projectorHeightIn;
+        const uSym = unit === "cm" ? " cm" : '"';
+        rigSummaryEl.textContent = `Global projector throw: ${pw.toFixed(1)}${uSym} × ${ph.toFixed(1)}${uSym} — auto-applies to all future tables & mats.`;
+      } else {
+        rigSummaryEl.textContent = "All rulers, move rings, and 9\" screens will use this exact scale.";
+      }
     }
   }
 
-  function syncScaleBoxFromResult(result) {
-    if (!scaleBox) return;
-    const show = Boolean(result?.isTableCalibration && result?.physicalSize);
-    scaleBox.hidden = !show;
-    if (!show) return;
+  function syncScaleInputsFromResult(result) {
+    if (!result?.isTableCalibration || !result?.physicalSize) return;
     const barSpan = result.barSpan ?? TABLE_SCALE_BAR_SPAN;
     const { width, height, unit } = result.physicalSize;
     if (barLenInput) barLenInput.value = (width * barSpan).toFixed(1);
@@ -489,33 +548,147 @@ export function bindAutoCalibration() {
     updateScaleSummaryText(result);
   }
 
-  function pushLiveScalePreview(run) {
+  function syncGlobalScaleBanner(result) {
+    if (!globalScaleBanner) return;
+    const show = Boolean(result?.isTableCalibration);
+    globalScaleBanner.hidden = !show;
+    if (!show) return;
+    const hasSaved = Boolean(result.hasSavedGlobalScale);
+    globalScaleBanner.classList.toggle("is-needed", !hasSaved);
+    if (recalScaleBtn) recalScaleBtn.hidden = !hasSaved;
+    if (hasSaved && result.physicalSize) {
+      if (globalScaleTitle) globalScaleTitle.textContent = "✓ Global projector scale applied automatically";
+      if (globalScaleDetail) {
+        globalScaleDetail.textContent = `Table size: ${formatDualDims(result.physicalSize.width, result.physicalSize.height, result.physicalSize.unit)}`;
+      }
+    } else {
+      if (globalScaleTitle) globalScaleTitle.textContent = "Next: 1-time global ruler reference";
+      if (globalScaleDetail) {
+        globalScaleDetail.textContent = "Measure 1 projected cyan bar once so inches match your tape measure on every future table.";
+      }
+    }
+  }
+
+  function pushLiveScalePreview(run, immediate = false) {
     if (!run?.session?.id || !run?.result?.isTableCalibration) return;
     clearTimeout(scalePreviewTimer);
-    scalePreviewTimer = setTimeout(() => {
+    const send = () => {
       if (operation !== run || run.applying) return;
-      const scaleCheck = buildScaleCheckPayload(run.result);
+      const scaleCheck = buildScaleCheckPayload(run.result, run.wizardStep === 2);
       if (!scaleCheck) return;
       void jsonRequest("/api/calibration", {
         action: "preview-scale",
         id: run.session.id,
         scaleCheck,
       }).catch(() => {});
-    }, 70);
+    };
+    if (immediate) send();
+    else scalePreviewTimer = setTimeout(send, 70);
   }
+
+  function renderTableWizardStep(run) {
+    const result = run?.result;
+    if (!result?.isTableCalibration) {
+      if (stepPill) stepPill.hidden = true;
+      if (tableModeBar) tableModeBar.hidden = true;
+      if (scaleBox) scaleBox.hidden = true;
+      if (backBtn) backBtn.hidden = true;
+      if (nextBtn) nextBtn.hidden = true;
+      accept.textContent = "Accept";
+      return;
+    }
+    const step = run.wizardStep === 2 ? 2 : 1;
+    const needsFirstTimeScale = !result.hasSavedGlobalScale;
+    if (step === 1) {
+      if (stepPill) {
+        stepPill.hidden = false;
+        stepPill.textContent = needsFirstTimeScale ? "Step 1 of 2 · Table edges" : "Auto-scale active";
+      }
+      if (tableModeBar) tableModeBar.hidden = false;
+      if (scaleBox) scaleBox.hidden = true;
+      if (backBtn) backBtn.hidden = true;
+      if (nextBtn) {
+        nextBtn.hidden = !needsFirstTimeScale;
+        nextBtn.disabled = false;
+      }
+      accept.hidden = needsFirstTimeScale;
+      accept.textContent = "Accept";
+      syncTableModeButtons(result);
+      syncGlobalScaleBanner(result);
+      status.textContent = formatTableCalibrationStatus(result);
+    } else {
+      if (stepPill) {
+        stepPill.hidden = false;
+        stepPill.textContent = "Step 2 of 2 · Global ruler";
+      }
+      if (tableModeBar) tableModeBar.hidden = true;
+      if (scaleBox) scaleBox.hidden = false;
+      if (backBtn) {
+        backBtn.hidden = false;
+        backBtn.disabled = false;
+      }
+      if (nextBtn) nextBtn.hidden = true;
+      accept.hidden = false;
+      accept.textContent = saveGlobalCheck?.checked !== false ? "Save & Accept" : "Accept";
+      syncScaleInputsFromResult(result);
+      status.textContent = "Measure the projected cyan bar on your table with a real tape measure.";
+    }
+  }
+
+  nextBtn?.addEventListener("click", () => {
+    const run = operation;
+    if (!run?.result?.isTableCalibration || run.applying) return;
+    run.wizardStep = 2;
+    renderTableWizardStep(run);
+    pushLiveScalePreview(run, true);
+    barLenInput?.focus();
+    barLenInput?.select();
+  });
+
+  recalScaleBtn?.addEventListener("click", () => {
+    const run = operation;
+    if (!run?.result?.isTableCalibration || run.applying) return;
+    run.wizardStep = 2;
+    renderTableWizardStep(run);
+    pushLiveScalePreview(run, true);
+    barLenInput?.focus();
+    barLenInput?.select();
+  });
+
+  backBtn?.addEventListener("click", () => {
+    const run = operation;
+    if (!run?.result?.isTableCalibration || run.applying) return;
+    run.wizardStep = 1;
+    renderTableWizardStep(run);
+    pushLiveScalePreview(run, true);
+  });
+
+  saveGlobalCheck?.addEventListener("change", () => {
+    const run = operation;
+    if (run?.result?.isTableCalibration && run.wizardStep === 2) {
+      accept.textContent = saveGlobalCheck.checked ? "Save & Accept" : "Accept";
+    }
+  });
 
   barLenInput?.addEventListener("input", () => {
     const run = operation;
     if (!run?.result?.isTableCalibration) return;
     const barVal = Number(barLenInput.value);
     if (!Number.isFinite(barVal) || barVal < 0.5) return;
-    const barSpan = run.result.barSpan ?? TABLE_SCALE_BAR_SPAN;
-    const ratio = run.result.tableShape?.aspectRatio > 0.2 ? run.result.tableShape.aspectRatio : 1.5;
-    const nextW = Number((barVal / barSpan).toFixed(2));
-    const nextH = Number(Math.max(1, nextW / ratio).toFixed(2));
-    run.result.physicalSize = { ...run.result.physicalSize, width: nextW, height: nextH };
-    if (tableWidthInput) tableWidthInput.value = nextW.toFixed(1);
-    if (tableHeightInput) tableHeightInput.value = nextH.toFixed(1);
+    const unit = run.result.physicalSize?.unit === "cm" ? "cm" : "in";
+    const derived = deriveRigScaleFromBarMeasurement(run.result.grid, {
+      barLength: barVal,
+      unit,
+      barSpan: run.result.barSpan ?? TABLE_SCALE_BAR_SPAN,
+      projectorSize: run.result.projectorSize,
+      existingRigScale: run.result.savedGlobalRigScale,
+    });
+    if (!derived) return;
+    run.result.physicalSize = derived.physicalSize;
+    run.result.pendingRigScale = derived.rigScale;
+    run.result.scaleEditedInWizard = true;
+    if (tableWidthInput) tableWidthInput.value = derived.physicalSize.width.toFixed(1);
+    if (tableHeightInput) tableHeightInput.value = derived.physicalSize.height.toFixed(1);
     updateScaleSummaryText(run.result);
     pushLiveScalePreview(run);
   });
@@ -525,12 +698,19 @@ export function bindAutoCalibration() {
     if (!run?.result?.isTableCalibration) return;
     const wVal = Number(tableWidthInput.value);
     if (!Number.isFinite(wVal) || wVal < 2) return;
+    const unit = run.result.physicalSize?.unit === "cm" ? "cm" : "in";
+    const derived = deriveRigScaleFromTableSize(run.result.grid, {
+      width: wVal,
+      unit,
+      projectorSize: run.result.projectorSize,
+    });
+    if (!derived) return;
     const barSpan = run.result.barSpan ?? TABLE_SCALE_BAR_SPAN;
-    const ratio = run.result.tableShape?.aspectRatio > 0.2 ? run.result.tableShape.aspectRatio : 1.5;
-    const nextH = Number(Math.max(1, wVal / ratio).toFixed(2));
-    run.result.physicalSize = { ...run.result.physicalSize, width: wVal, height: nextH };
-    if (barLenInput) barLenInput.value = (wVal * barSpan).toFixed(1);
-    if (tableHeightInput) tableHeightInput.value = nextH.toFixed(1);
+    run.result.physicalSize = derived.physicalSize;
+    run.result.pendingRigScale = derived.rigScale;
+    run.result.scaleEditedInWizard = true;
+    if (barLenInput) barLenInput.value = (derived.physicalSize.width * barSpan).toFixed(1);
+    if (tableHeightInput) tableHeightInput.value = derived.physicalSize.height.toFixed(1);
     updateScaleSummaryText(run.result);
     pushLiveScalePreview(run);
   });
@@ -540,7 +720,17 @@ export function bindAutoCalibration() {
     if (!run?.result?.isTableCalibration) return;
     const hVal = Number(tableHeightInput.value);
     if (!Number.isFinite(hVal) || hVal < 2) return;
-    run.result.physicalSize = { ...run.result.physicalSize, height: hVal };
+    const unit = run.result.physicalSize?.unit === "cm" ? "cm" : "in";
+    const derived = deriveRigScaleFromTableSize(run.result.grid, {
+      width: run.result.physicalSize?.width ?? 44,
+      height: hVal,
+      unit,
+      projectorSize: run.result.projectorSize,
+    });
+    if (!derived) return;
+    run.result.physicalSize = derived.physicalSize;
+    run.result.pendingRigScale = derived.rigScale;
+    run.result.scaleEditedInWizard = true;
     updateScaleSummaryText(run.result);
     pushLiveScalePreview(run);
   });
@@ -553,12 +743,15 @@ export function bindAutoCalibration() {
     if (prevUnit === nextUnit) return;
     const factor = nextUnit === "cm" ? 2.54 : (1 / 2.54);
     run.result.physicalSize = {
-      width: Number((run.result.physicalSize.width * factor).toFixed(2)),
-      height: Number((run.result.physicalSize.height * factor).toFixed(2)),
+      width: Number((run.result.physicalSize.width * factor).toFixed(1)),
+      height: Number((run.result.physicalSize.height * factor).toFixed(1)),
       unit: nextUnit,
     };
-    syncScaleBoxFromResult(run.result);
-    pushLiveScalePreview(run);
+    if (run.result.pendingRigScale) {
+      run.result.pendingRigScale = { ...run.result.pendingRigScale, unit: nextUnit };
+    }
+    syncScaleInputsFromResult(run.result);
+    pushLiveScalePreview(run, true);
   });
 
   function syncTableModeButtons(result) {
@@ -587,16 +780,22 @@ export function bindAutoCalibration() {
     accept.disabled = true;
     try {
       const updated = run.result.rebuildForMode(nextMode);
-      // Preserve user's calibrated scale (width & unit) while syncing height to the switched mode's aspect ratio!
-      if (run.result.physicalSize) {
+      // Preserve active rig scale or user scale across live shape-mode switch!
+      const activeRigScale = run.result.pendingRigScale || run.result.savedGlobalRigScale;
+      if (activeRigScale) {
+        const unit = run.result.physicalSize?.unit || activeRigScale.unit || "in";
+        const autoSize = computeTablePhysicalSizeFromRigScale(updated.grid, activeRigScale, unit);
+        if (autoSize) updated.physicalSize = autoSize;
+        updated.pendingRigScale = activeRigScale;
+      } else if (run.result.physicalSize) {
         const ratio = updated.tableShape?.aspectRatio > 0.2 ? updated.tableShape.aspectRatio : 1.5;
         updated.physicalSize = {
           ...run.result.physicalSize,
-          height: Number(Math.max(1, run.result.physicalSize.width / ratio).toFixed(2)),
+          height: Number(Math.max(1, run.result.physicalSize.width / ratio).toFixed(1)),
         };
       }
       status.textContent = "Updating table preview on Output…";
-      const scaleCheck = buildScaleCheckPayload(updated);
+      const scaleCheck = buildScaleCheckPayload(updated, run.wizardStep === 2);
       await jsonRequest("/api/calibration", {
         action: "review",
         id: run.session.id,
@@ -607,9 +806,7 @@ export function bindAutoCalibration() {
         ...(scaleCheck ? { scaleCheck } : {}),
       }, run.controller.signal);
       run.result = updated;
-      syncTableModeButtons(updated);
-      syncScaleBoxFromResult(updated);
-      status.textContent = formatTableCalibrationStatus(updated);
+      renderTableWizardStep(run);
     } catch (error) {
       status.textContent = error.message || "Could not update table preview.";
     } finally {
@@ -628,20 +825,29 @@ export function bindAutoCalibration() {
     if (run.session) await jsonRequest("/api/calibration", { action: "stop", id: run.session.id }).catch(() => {});
     operation = null;
     start.disabled = false;
+    if (stepPill) stepPill.hidden = true;
     if (tableModeBar) tableModeBar.hidden = true;
     if (scaleBox) scaleBox.hidden = true;
+    if (backBtn) backBtn.hidden = true;
+    if (nextBtn) nextBtn.hidden = true;
+    accept.textContent = "Accept";
   }
 
   start.addEventListener("click", async () => {
     if (operation) return;
-    const run = { controller: new AbortController() };
+    const run = { controller: new AbortController(), wizardStep: 1 };
     const { signal } = run.controller;
     operation = run;
     start.disabled = true;
     accept.hidden = true;
     accept.disabled = false;
+    accept.textContent = "Accept";
+    if (stepPill) stepPill.hidden = true;
     if (tableModeBar) tableModeBar.hidden = true;
     if (scaleBox) scaleBox.hidden = true;
+    if (backBtn) backBtn.hidden = true;
+    if (nextBtn) nextBtn.hidden = true;
+    if (saveGlobalCheck) saveGlobalCheck.checked = true;
     progress.hidden = false;
     cancel.disabled = false;
     cancel.textContent = "Abort";
@@ -661,7 +867,7 @@ export function bindAutoCalibration() {
         status.textContent = message;
       });
       status.textContent = "Showing the calibration preview on Output…";
-      const scaleCheck = buildScaleCheckPayload(result);
+      const scaleCheck = buildScaleCheckPayload(result, false);
       await jsonRequest("/api/calibration", {
         action: "review", id: run.session.id, grid: result.grid, surface: result.surface,
         objectPlacements: result.objectPlacements,
@@ -669,10 +875,12 @@ export function bindAutoCalibration() {
         ...(scaleCheck ? { scaleCheck } : {}),
       }, signal);
       signal.throwIfAborted();
+      run.result = result;
       if (result.isTableCalibration) {
-        status.textContent = formatTableCalibrationStatus(result);
-        syncTableModeButtons(result);
-        syncScaleBoxFromResult(result);
+        run.wizardStep = 1;
+        renderTableWizardStep(run);
+        if (!result.hasSavedGlobalScale && nextBtn) nextBtn.focus();
+        else accept.focus();
       } else {
         const dots = `${result.verified} points checked · ${result.error.toFixed(1)} px at P90`;
         const outlines = result.outline ? ` · ${result.outline.count} outline samples · ${result.outline.error.toFixed(1)} px at P90` : "";
@@ -682,10 +890,9 @@ export function bindAutoCalibration() {
         const fallback = result.defaults.length
           ? ` Standard placement will be used for ${result.defaults.join(", ")}. Adjust it in Manual Align.` : "";
         status.textContent = `Preview on Output · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}${objects}.${fallback}`;
+        accept.hidden = false;
+        accept.focus();
       }
-      run.result = result;
-      accept.hidden = false;
-      accept.focus();
     } catch (error) {
       await stop(run);
       if (signal.aborted) dialog.close();
@@ -713,11 +920,15 @@ export function bindAutoCalibration() {
         action: "apply", id: run.session.id,
       });
       if (run.result.isTableCalibration) {
-        status.textContent = "Saving captured table image and shape…";
+        status.textContent = "Saving captured table image, shape, and scale…";
+        const shouldSaveGlobal = (run.wizardStep === 2 || run.result.scaleEditedInWizard)
+          && saveGlobalCheck?.checked !== false
+          && Boolean(run.result.pendingRigScale);
         const savedTable = await jsonRequest("/api/platform/table-calibration/apply", {
           boardId: run.session.boardId,
           tableShape: run.result.tableShape,
           physicalSize: run.result.physicalSize ?? null,
+          ...(shouldSaveGlobal ? { globalRigScale: run.result.pendingRigScale } : {}),
           imageDataUrl: run.result.rectified?.dataUrl ?? null,
           imageWidth: run.result.rectified?.width ?? null,
           imageHeight: run.result.rectified?.height ?? null,
