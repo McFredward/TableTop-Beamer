@@ -301,20 +301,73 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(withActiveStamp.hasWizardTrigger, true, "Settings -> Board must expose + New board wizard button");
       assert.equal(withActiveStamp.hasWizardDialog, true, "New Board Wizard dialog must exist");
 
-      // Open the 3-step New Board Wizard popup and verify Step 1 (3 categories) -> Step 2 (Size/Name) -> Step 3 (Features)
+      // Open the New Board Wizard popup and verify:
+      //   1. No duplicate inline "Add a board" / "From image" import panel exists in Settings -> Board.
+      //   2. Step 1 renders all 4 cards (incl. Import Package (.zip)) with proper rounded-rect radius (NOT 999px pill!)
+      //      and EVERY text element strictly inside its card + dialog bounds (no corner overflow!).
+      //   3. Package import path uses a clean 2-step flow, Wargame path uses a 3-step flow.
       const wizardCheck = await page.evaluate(() => {
+        const duplicateImportBlock = document.querySelector(".bundle-import");
         window.TT_BEAMER_PLATFORM_CONTROLS.openNewBoardWizard();
         const dialog = document.getElementById("new-board-wizard-dialog");
-        const step1Categories = [...dialog.querySelectorAll(".platform-category-card strong")].map(el => el.textContent);
+        const dialogRect = dialog.getBoundingClientRect();
+        const cards = [...dialog.querySelectorAll(".platform-category-card")];
+        const step1Categories = cards.map(el => el.querySelector("strong")?.textContent);
+        const cardGeometry = cards.map(card => {
+          const cs = getComputedStyle(card);
+          const cr = card.getBoundingClientRect();
+          const childrenFit = [...card.children].every(ch => {
+            const r = ch.getBoundingClientRect();
+            return r.left >= cr.left - 1 && r.right <= cr.right + 1 && r.top >= cr.top - 1 && r.bottom <= cr.bottom + 1;
+          });
+          const insideDialog = cr.left >= dialogRect.left - 1 && cr.right <= dialogRect.right + 1 &&
+            cr.top >= dialogRect.top - 1 && cr.bottom <= dialogRect.bottom + 1;
+          return {
+            radiusPx: parseFloat(cs.borderTopLeftRadius),
+            padTopPx: parseFloat(cs.paddingTop),
+            childrenFit,
+            insideDialog,
+          };
+        });
+
+        // Test Import Package (.zip) 2-step flow
+        cards[3]?.click();
+        document.getElementById("new-board-wizard-next")?.click();
+        const pkgHasFile = Boolean(document.getElementById("wizard-package-file"));
+        const pkgSubmitText = document.getElementById("new-board-wizard-create")?.textContent || "";
+
+        // Return to Step 1 and verify Wargame 3-step flow
+        dialog.querySelector(".new-board-wizard-footer-right button")?.click();
+        dialog.querySelectorAll(".platform-category-card")[1]?.click();
         document.getElementById("new-board-wizard-next")?.click();
         const step2HasName = Boolean(document.getElementById("wizard-board-name"));
         document.getElementById("new-board-wizard-next")?.click();
         const step3Checkboxes = dialog.querySelectorAll('input[type="checkbox"]').length;
         const step3HasCreate = Boolean(document.getElementById("new-board-wizard-create"));
         window.TT_BEAMER_PLATFORM_CONTROLS.closeNewBoardWizard();
-        return { opened: true, step1Categories, step2HasName, step3Checkboxes, step3HasCreate, closedAfter: !dialog.open };
+
+        return {
+          noDuplicateImport: !duplicateImportBlock,
+          step1Categories,
+          cardGeometry,
+          pkgHasFile,
+          pkgSubmitText,
+          step2HasName,
+          step3Checkboxes,
+          step3HasCreate,
+          closedAfter: !dialog.open,
+        };
       });
-      assert.deepEqual(wizardCheck.step1Categories, ["Board Game", "Tabletop / Wargame", "RPG / Grid Map"]);
+      assert.equal(wizardCheck.noDuplicateImport, true, "Duplicate inline Add a board / From image block must be removed");
+      assert.deepEqual(wizardCheck.step1Categories, ["Board Game", "Tabletop / Wargame", "RPG / Grid Map", "Import Package (.zip)"]);
+      for (const cg of wizardCheck.cardGeometry) {
+        assert.ok(cg.radiusPx <= 14, `Category card must use crisp rounded rect (<=14px), not pill bubble; got ${cg.radiusPx}px`);
+        assert.ok(cg.padTopPx >= 10, `Category card must have generous top padding (>=10px), got ${cg.padTopPx}px`);
+        assert.equal(cg.childrenFit, true, "Card text must fit strictly inside its card bounds without protruding");
+        assert.equal(cg.insideDialog, true, "Card must stay strictly inside dialog bounds");
+      }
+      assert.equal(wizardCheck.pkgHasFile, true, "Package import flow must show .zip file input");
+      assert.equal(wizardCheck.pkgSubmitText, "Import package");
       assert.equal(wizardCheck.step2HasName, true, "Wizard step 2 must show board name input");
       assert.equal(wizardCheck.step3Checkboxes, 5, "Wizard step 3 must show all 5 modular feature checkboxes");
       assert.equal(wizardCheck.step3HasCreate, true, "Wizard step 3 must show Create board button");

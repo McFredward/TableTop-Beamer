@@ -55,10 +55,11 @@ function createDefaultWizardState(category = "wargame") {
   const isBoardgame = category === "boardgame";
   const isRpg = category === "rpg";
   return {
-    step: 1, // 1: Preset, 2: Name/Surface/Size, 3: Features
-    category,
+    step: 1, // 1: Preset / Import, 2: Name/Surface/Size or Zip File, 3: Features (non-package)
+    category, // "boardgame" | "wargame" | "rpg" | "package"
     name: "",
     imageFile: null,
+    packageFile: null,
     sizePresetId: isRpg ? "rpg-36x24" : "compact-44x30",
     width: isRpg ? 36 : 44,
     height: isRpg ? 24 : 30,
@@ -66,9 +67,9 @@ function createDefaultWizardState(category = "wargame") {
     gridKind: "square",
     hudLayoutId: isRpg ? "generic-boardgame" : "wargame-match",
     features: {
-      physicalScale: !isBoardgame,
-      measuringTools: !isBoardgame,
-      layers: !isBoardgame,
+      physicalScale: !isBoardgame && category !== "package",
+      measuringTools: !isBoardgame && category !== "package",
+      layers: !isBoardgame && category !== "package",
       terrainOcclusion3d: false,
       tableHud: false,
     },
@@ -411,11 +412,13 @@ function renderDashboardPanel() {
 function applyWizardCategoryPreset(category) {
   const prevName = wizard.name;
   const prevFile = wizard.imageFile;
+  const prevPkg = wizard.packageFile;
   wizard = {
     ...createDefaultWizardState(category),
     step: wizard.step,
     name: prevName,
     imageFile: prevFile,
+    packageFile: prevPkg,
   };
 }
 
@@ -444,8 +447,15 @@ function closeNewBoardWizard() {
 }
 
 async function submitNewBoardWizard() {
+  const isPackage = wizard.category === "package";
   const isBoardgame = wizard.category === "boardgame";
   const isRpg = wizard.category === "rpg";
+  if (isPackage && !wizard.packageFile) {
+    wizard.step = 2;
+    setWizardStatus("Please choose a .zip board package file first.");
+    renderNewBoardWizard();
+    return;
+  }
   if (isBoardgame && !wizard.imageFile) {
     wizard.step = 2;
     setWizardStatus("Please choose a board image (PNG, JPG, or WEBP) first.");
@@ -457,12 +467,25 @@ async function submitNewBoardWizard() {
     (isRpg ? "RPG Battlemap" : `Battlefield ${wizard.width}x${wizard.height}`);
 
   wizard.busy = true;
-  setWizardStatus("Creating board…");
+  setWizardStatus(isPackage ? `Uploading ${wizard.packageFile.name}…` : "Creating board…");
   renderNewBoardWizard();
 
   try {
     let createdBoardId = "";
-    if (wizard.imageFile) {
+    if (isPackage) {
+      const renameTo = wizard.name.trim();
+      const url = renameTo
+        ? `/api/boards/bundle-import?renameTo=${encodeURIComponent(renameTo)}`
+        : "/api/boards/bundle-import";
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/zip" },
+        body: wizard.packageFile,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data?.error || `Package import failed (${resp.status})`);
+      createdBoardId = data.boardId ?? "";
+    } else if (wizard.imageFile) {
       // Upload image via existing TT-Beamer image importer, then attach chosen modular features.
       const form = new FormData();
       form.append("image", wizard.imageFile, wizard.imageFile.name);
@@ -520,13 +543,20 @@ async function submitNewBoardWizard() {
       createdBoardId = res.board?.boardId ?? "";
     }
 
-    // Activate newly created board live if zone loader is available, otherwise reload cleanly.
+    // Activate newly created/imported board live (hydrating per-board profile maps first!).
     let activatedLive = false;
     try {
       const zl = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
+      const gd = window.TT_BEAMER_RUNTIME_GLOBAL_DEFAULTS;
       if (createdBoardId && zl?.loadExternalBoardZones) {
         await zl.loadExternalBoardZones();
-        zl.activateImportedBoard?.(createdBoardId, "new-board-wizard");
+        if (gd?.fetchGlobalDefaultsPayload && gd?.applyGlobalDefaultsPayloadToState) {
+          try {
+            const loaded = await gd.fetchGlobalDefaultsPayload();
+            gd.applyGlobalDefaultsPayloadToState(loaded.payload);
+          } catch { /* best-effort hydration */ }
+        }
+        zl.activateImportedBoard?.(createdBoardId, isPackage ? "bundle-import" : "new-board-wizard");
         zl.syncBoardSelectOptions?.();
         await refreshSnapshot(createdBoardId);
         activatedLive = true;
@@ -550,7 +580,14 @@ function renderNewBoardWizard() {
   const footer = document.getElementById("new-board-wizard-footer");
   if (!body || !footer) return;
 
-  const stepNames = ["1. Starting Preset", "2. Name & Surface", "3. Optional Features"];
+  const isPackage = wizard.category === "package";
+  const isBoardgame = wizard.category === "boardgame";
+  const isRpg = wizard.category === "rpg";
+  const totalSteps = isPackage ? 2 : 3;
+  const stepNames = isPackage
+    ? ["1. Source", "2. Import .zip Package"]
+    : ["1. Starting Preset", "2. Name & Surface", "3. Optional Features"];
+
   if (stepsEl) {
     stepsEl.textContent = stepNames.map((s, i) => (i + 1 === wizard.step ? `[ ${s} ]` : s)).join("   ·   ");
   }
@@ -558,10 +595,7 @@ function renderNewBoardWizard() {
   body.replaceChildren();
   footer.replaceChildren();
 
-  const isBoardgame = wizard.category === "boardgame";
-  const isRpg = wizard.category === "rpg";
-
-  // ── Step 1: Choose Category Preset ──
+  // ── Step 1: Choose Category Preset or Package Import ──
   if (wizard.step === 1) {
     const intro = document.createElement("p");
     intro.className = "settings-hint";
@@ -572,8 +606,9 @@ function renderNewBoardWizard() {
     cards.className = "platform-category-grid";
     for (const cat of [
       { id: "boardgame", title: "Board Game", desc: "Printed board photo with rooms & animations (e.g. Nemesis, Frostpunk)." },
-      { id: "wargame", title: "Tabletop / Wargame", desc: "Open battle mat in inches/cm (Warhammer, OPR, Kill Team) with measuring tape & templates." },
+      { id: "wargame", title: "Tabletop / Wargame", desc: "Open battle mat in inches or cm (Warhammer, OPR, Kill Team) with measuring tape & templates." },
       { id: "rpg", title: "RPG / Grid Map", desc: "Battle map with square or hex grid (D&D, Pathfinder, BattleTech) & spell templates." },
+      { id: "package", title: "Import Package (.zip)", desc: "Import a complete board package with artwork, rooms, animations, sounds & calibrations." },
     ]) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -594,8 +629,34 @@ function renderNewBoardWizard() {
     body.append(cards);
   }
 
-  // ── Step 2: Name, Surface (Image / Blank) & Size ──
-  if (wizard.step === 2) {
+  // ── Step 2: Import .zip Package OR Name/Surface/Size ──
+  if (wizard.step === 2 && isPackage) {
+    const pkgIn = document.createElement("input");
+    pkgIn.id = "wizard-package-file";
+    pkgIn.type = "file";
+    pkgIn.accept = ".zip,application/zip";
+    pkgIn.addEventListener("change", () => {
+      const f = pkgIn.files?.[0] ?? null;
+      wizard.packageFile = f;
+      if (f && !wizard.name.trim()) {
+        wizard.name = f.name.replace(/\.zip$/i, "").trim();
+      }
+      wizard.error = "";
+      renderNewBoardWizard();
+    });
+    const pkgHint = wizard.packageFile
+      ? `Selected: ${wizard.packageFile.name} (${(wizard.packageFile.size / (1024 * 1024)).toFixed(1)} MB)`
+      : "Choose an exported TT-Beamer .zip board package.";
+    body.append(labeledField("Package file (.zip)", pkgIn, { hint: pkgHint }));
+
+    const renameIn = document.createElement("input");
+    renameIn.id = "wizard-board-name";
+    renameIn.type = "text";
+    renameIn.value = wizard.name;
+    renameIn.placeholder = "Optional — leave empty to keep the package's board name";
+    renameIn.addEventListener("input", () => { wizard.name = renameIn.value; });
+    body.append(labeledField("Board name (optional)", renameIn));
+  } else if (wizard.step === 2) {
     const nameIn = document.createElement("input");
     nameIn.id = "wizard-board-name";
     nameIn.type = "text";
@@ -668,8 +729,8 @@ function renderNewBoardWizard() {
     }
   }
 
-  // ── Step 3: Customize Pre-Selected Features ──
-  if (wizard.step === 3) {
+  // ── Step 3: Customize Pre-Selected Features (non-package) ──
+  if (wizard.step === 3 && !isPackage) {
     const intro = document.createElement("p");
     intro.className = "settings-hint";
     intro.textContent = "Pre-selected from your category preset. Toggle anything on or off now — or change it later under Settings → Board.";
@@ -746,7 +807,7 @@ function renderNewBoardWizard() {
     right.append(backBtn);
   }
 
-  if (wizard.step < 3) {
+  if (wizard.step < totalSteps) {
     const nextBtn = document.createElement("button");
     nextBtn.id = "new-board-wizard-next";
     nextBtn.type = "button";
@@ -768,7 +829,9 @@ function renderNewBoardWizard() {
     createBtn.id = "new-board-wizard-create";
     createBtn.type = "button";
     createBtn.className = "rd-btn rd-btn-primary";
-    createBtn.textContent = wizard.busy ? "Creating…" : "Create board";
+    createBtn.textContent = wizard.busy
+      ? (isPackage ? "Importing…" : "Creating…")
+      : (isPackage ? "Import package" : "Create board");
     createBtn.disabled = wizard.busy;
     createBtn.addEventListener("click", () => void submitNewBoardWizard());
     right.append(createBtn);

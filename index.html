@@ -642,84 +642,17 @@
         </div>
       </section>
       <section class="panel settings-only view-hidden bundle-share-panel" data-view="settings" data-settings-tab="board" hidden>
-        <h2>Board packages</h2>
+        <h2>Board export</h2>
 
         <div class="bundle-export-row">
           <div class="bundle-export-copy">
             Bundle the current board into one <strong>.zip</strong> — image, rooms, animations, sounds,
-            calibrations. Share it, import it on another device.
+            calibrations. Share it or import it via <strong>+ New board</strong> on another device.
           </div>
           <button id="bundle-export-board" type="button" class="bundle-primary">Download package</button>
         </div>
 
-        <div class="bundle-import">
-          <h3>Add a board</h3>
-          <div class="bundle-import-tabs" role="tablist" aria-label="Import source">
-            <button type="button" class="bundle-import-tab is-active"
-              data-bundle-import-tab="package" role="tab" aria-selected="true">
-              <span class="bundle-tab-icon" aria-hidden="true">📦</span>
-              <span>Import package</span>
-            </button>
-            <button type="button" class="bundle-import-tab"
-              data-bundle-import-tab="image" role="tab" aria-selected="false">
-              <span class="bundle-tab-icon" aria-hidden="true">🖼️</span>
-              <span>From image</span>
-            </button>
-          </div>
-
-          <div class="bundle-import-panel" data-bundle-import-panel="package" role="tabpanel">
-            <p class="bundle-import-hint">A <strong>.zip</strong> package from another device — imports everything.</p>
-            <label class="bundle-file-picker">
-              <input id="bundle-import-package-file" type="file" accept=".zip,application/zip" />
-              <span class="bundle-file-picker-cta">Choose .zip file</span>
-            </label>
-            <div id="bundle-import-package-card" class="bundle-file-card is-empty" aria-live="polite">
-              <span class="bundle-file-card-icon" aria-hidden="true">📄</span>
-              <div class="bundle-file-card-body">
-                <span class="bundle-file-card-name">No file selected</span>
-                <span class="bundle-file-card-meta"></span>
-              </div>
-              <button type="button" class="bundle-file-card-clear" data-bundle-clear="package"
-                aria-label="Remove chosen file" hidden>×</button>
-            </div>
-            <label class="bundle-field">
-              <span class="bundle-field-label">Board name</span>
-              <input id="bundle-import-package-name" type="text" maxlength="80"
-                placeholder="Select a package to prefill the name" disabled />
-            </label>
-            <button id="bundle-import-package-upload" type="button" class="bundle-primary" disabled>
-              Upload package
-            </button>
-          </div>
-
-          <div class="bundle-import-panel" data-bundle-import-panel="image" role="tabpanel" hidden>
-            <p class="bundle-import-hint">A <strong>PNG / JPG / WEBP</strong> picture of your board — paint rooms afterwards.</p>
-            <label class="bundle-file-picker">
-              <input id="bundle-import-image-file" type="file"
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" />
-              <span class="bundle-file-picker-cta">Choose image</span>
-            </label>
-            <div id="bundle-import-image-card" class="bundle-file-card is-empty" aria-live="polite">
-              <span class="bundle-file-card-icon" aria-hidden="true">🖼️</span>
-              <div class="bundle-file-card-body">
-                <span class="bundle-file-card-name">No file selected</span>
-                <span class="bundle-file-card-meta"></span>
-              </div>
-              <button type="button" class="bundle-file-card-clear" data-bundle-clear="image"
-                aria-label="Remove chosen file" hidden>×</button>
-            </div>
-            <label class="bundle-field">
-              <span class="bundle-field-label">Board name</span>
-              <input id="bundle-import-image-name" type="text" maxlength="80"
-                placeholder="e.g. Zombicide Main Board" disabled />
-            </label>
-            <button id="bundle-import-image-upload" type="button" class="bundle-primary" disabled>
-              Upload image
-            </button>
-          </div>
-
-          <p id="bundle-status" class="status-line bundle-status-line" aria-live="polite">Ready.</p>
-        </div>
+        <p id="bundle-status" class="status-line bundle-status-line" aria-live="polite">Ready.</p>
       </section>
 
       <!-- Phase 18-2: merged "Room management" and "Room polygon editor" into one panel -->
