@@ -294,6 +294,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
     await writeFile(path.join(BOARD_ASSETS_DIR, fileName), frame.jpeg);
     return `/config/boards/assets/${fileName}`;
   },
+  getLatestCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
   updateBoardSurfaceImage: async (boardId, { dataUrl, width, height } = {}) => {
     const safeId = sanitizeBoardFileName(boardId);
     if (!safeId) throw new Error("Invalid board ID.");

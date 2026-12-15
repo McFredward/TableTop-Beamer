@@ -14,6 +14,7 @@ import {
   MAT_CONTRAST_STYLES,
   measureBoardDistance,
   resolveLayerVisibility,
+  toUnit,
   unitToBoard,
 } from "../../lib/domain/platform-board.js";
 import {
@@ -21,13 +22,19 @@ import {
   findNearestLitPosition,
   isPointInProjectorShadow,
 } from "../../lib/domain/occlusion-geometry.js";
+import {
+  buildFigureFacingConePolygon,
+  TEAM_COLORS,
+} from "../../lib/domain/table-objects.js";
 
 let snapshot = null;
 let clientRole = "player-a";
 let previewRuler = null; // local drag-in-progress ruler before mouseup
 let scaleCalibrationBox = false; // shows exact 12"x12" (or 30x30cm) calibration square when toggled
 let calibrationPreview = null; // live table calibration preview during auto-calibration review
+let selectedObject = null; // { kind: "figure" | "terrain", id: string } for Dashboard highlight
 let floorOffscreen = null;
+let screenOffscreen = null;
 
 function contrastStyle() {
   const key = snapshot?.config?.surface?.matContrast ?? "dark";
@@ -68,6 +75,7 @@ function drawPillLabel(c, text, normPoint, width, height, {
   masks = null,
   smartClamp = true,
   fontSize = 13,
+  placedBoxes = null,
 } = {}) {
   if (!text) return;
   const pt = smartClamp && masks ? findNearestLitPosition(normPoint, masks).point : normPoint;
@@ -82,7 +90,22 @@ function drawPillLabel(c, text, normPoint, width, height, {
   const w = metrics.width + padX * 2;
   const h = fontSize + padY * 2;
   const rx = Math.max(4, Math.min(width - w - 4, x - w / 2));
-  const ry = Math.max(4, Math.min(height - h - 4, y - h / 2));
+  let ry = Math.max(4, Math.min(height - h - 4, y - h / 2));
+  if (Array.isArray(placedBoxes)) {
+    const overlaps = (testY) => placedBoxes.some(b =>
+      rx < b.x + b.w + 4 && rx + w + 4 > b.x && testY < b.y + b.h + 4 && testY + h + 4 > b.y,
+    );
+    if (overlaps(ry)) {
+      for (const offset of [-h - 6, h + 6, -(h + 6) * 2, (h + 6) * 2]) {
+        const cand = Math.max(4, Math.min(height - h - 4, ry + offset));
+        if (!overlaps(cand)) {
+          ry = cand;
+          break;
+        }
+      }
+    }
+    placedBoxes.push({ x: rx, y: ry, w, h });
+  }
   c.fillStyle = `rgba(3, 7, 18, ${style.labelBgAlpha})`;
   c.strokeStyle = borderColor;
   c.lineWidth = 1.5;
@@ -487,6 +510,374 @@ function drawCameraBlindSpotsPreview(c, width, height, masks) {
   c.restore();
 }
 
+// ---------------------------------------------------------------------------
+// Object-Centric Wargame Overlays: Terrain, Figures, Facing Arrows, LoS, 9" Screen & Tactical FX
+// ---------------------------------------------------------------------------
+
+function drawTerrainObjects(c, width, height, output, pendingLabels) {
+  const terrains = snapshot?.terrainObjects ?? [];
+  if (!terrains.length) return;
+  const los = snapshot?.activeLosCheck;
+  const blockingSet = new Set(los?.blockingTerrainIds ?? []);
+  const coverSet = new Set(los?.coverTerrainIds ?? []);
+
+  for (const t of terrains) {
+    if (!Array.isArray(t.polygon) || t.polygon.length < 3) continue;
+    const isBlocking = blockingSet.has(t.id);
+    const isCover = coverSet.has(t.id);
+    const isSelected = !output && selectedObject?.kind === "terrain" && selectedObject?.id === t.id;
+
+    // On projector output, only highlight terrain when it actively blocks or grants cover in a LoS check!
+    if (output && !isBlocking && !isCover) continue;
+
+    const stroke = isBlocking ? "#ef4444" : isCover ? "#f59e0b" : isSelected ? "#32d3a3" : (t.color || "#f59e0b");
+    c.save();
+    drawPolygonPath(c, t.polygon, width, height);
+    c.fillStyle = stroke;
+    c.globalAlpha = output ? 0.16 : (isSelected ? 0.28 : 0.17);
+    c.fill();
+    c.globalAlpha = output ? 0.92 : 0.9;
+    c.strokeStyle = stroke;
+    c.lineWidth = isSelected || isBlocking || isCover ? 3 : 2;
+    if (t.kind === "difficult") c.setLineDash([7, 5]);
+    c.stroke();
+    c.restore();
+
+    if (!output || isBlocking || isCover) {
+      const hTag = t.height > 0 ? ` · ${formatDistance(t.height, t.unit || "in", 0)}` : "";
+      const roleTag = isBlocking ? " · BLOCKS LoS" : isCover ? " · COVER" : ` · ${t.kind}`;
+      pendingLabels.push({ text: `${t.name}${hTag}${roleTag}`, point: t.center, borderColor: stroke });
+    }
+  }
+}
+
+// Unified 9" Deep-Strike / Reserve Screening around ALL figures of a team (seamless union via offscreen alpha!)
+function drawTeamScreenOverlay(c, width, height) {
+  const screen = snapshot?.teamScreenActive;
+  if (!screen?.team) return;
+  const figures = (snapshot?.figureObjects ?? []).filter(f => f.team === screen.team);
+  if (!figures.length) return;
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const color = TEAM_COLORS[screen.team] ?? "#f43f5e";
+
+  if (!screenOffscreen || screenOffscreen.width !== width || screenOffscreen.height !== height) {
+    screenOffscreen = document.createElement("canvas");
+    screenOffscreen.width = width;
+    screenOffscreen.height = height;
+  }
+  const sc = screenOffscreen.getContext("2d");
+  if (!sc) return;
+  sc.clearRect(0, 0, width, height);
+  sc.fillStyle = color;
+
+  const polys = figures.map(fig => {
+    const baseInUnit = toUnit(fig.baseRadius ?? 0.63, fig.baseUnit ?? "in", screen.unit || size.unit);
+    return generateParametricPolygon(
+      { kind: "circle", radius: baseInUnit + (screen.radius ?? 9), unit: screen.unit || size.unit },
+      fig.position,
+      size,
+      0,
+    );
+  });
+
+  // Paint solid union fill on offscreen canvas, then composite ONCE at clean uniform opacity!
+  for (const poly of polys) {
+    drawPolygonPath(sc, poly, width, height);
+    sc.fill();
+  }
+  c.save();
+  c.globalAlpha = 0.20;
+  c.drawImage(screenOffscreen, 0, 0);
+  c.globalAlpha = 0.85;
+  c.strokeStyle = color;
+  c.lineWidth = 2.2;
+  c.setLineDash([10, 6]);
+  for (const poly of polys) {
+    drawPolygonPath(c, poly, width, height);
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawFigureFloorZones(c, width, height) {
+  const figures = snapshot?.figureObjects ?? [];
+  if (!figures.length) return;
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const style = contrastStyle();
+
+  for (const fig of figures) {
+    const baseInBoard = toUnit(fig.baseRadius ?? 0.63, fig.baseUnit ?? "in", size.unit);
+    const rings = [];
+    if (fig.showMoveRing && fig.moveRange > 0) {
+      rings.push({ r: baseInBoard + fig.moveRange, color: "#32d3a3", dash: [8, 5], alpha: 0.14 });
+    }
+    if (fig.showWeaponRing && fig.weaponRange > 0) {
+      rings.push({ r: baseInBoard + fig.weaponRange, color: fig.color || "#38bdf8", dash: [12, 6], alpha: 0.08 });
+    }
+    if (fig.showAuraRing && fig.auraRange > 0) {
+      rings.push({ r: baseInBoard + fig.auraRange, color: "#a855f7", dash: [5, 5], alpha: 0.12 });
+    }
+    for (const ring of rings) {
+      const poly = generateParametricPolygon({ kind: "circle", radius: ring.r, unit: size.unit }, fig.position, size, 0);
+      c.save();
+      drawPolygonPath(c, poly, width, height);
+      c.fillStyle = ring.color;
+      c.globalAlpha = ring.alpha * style.fillAlphaScale;
+      c.fill();
+      c.globalAlpha = 0.9;
+      c.strokeStyle = ring.color;
+      c.lineWidth = 2.4 * style.strokeWidthScale;
+      c.setLineDash(ring.dash);
+      c.stroke();
+      c.restore();
+    }
+    if (fig.showFacingArc) {
+      const cone = buildFigureFacingConePolygon(fig, size);
+      if (cone.length >= 3) {
+        c.save();
+        drawPolygonPath(c, cone, width, height);
+        c.fillStyle = "#f97316";
+        c.globalAlpha = 0.22 * style.fillAlphaScale;
+        c.fill();
+        c.globalAlpha = 0.92;
+        c.strokeStyle = "#fb923c";
+        c.lineWidth = 2.5 * style.strokeWidthScale;
+        c.stroke();
+        c.restore();
+      }
+    }
+  }
+}
+
+function drawFigureMarkersAndFacing(c, width, height, output, pendingLabels) {
+  const figures = snapshot?.figureObjects ?? [];
+  if (!figures.length) return;
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const los = snapshot?.activeLosCheck;
+
+  for (const fig of figures) {
+    const isSelected = selectedObject?.kind === "figure" && selectedObject?.id === fig.id;
+    const isLosParticipant = los && (los.fromFigureId === fig.id || los.toFigureId === fig.id);
+    if (output && !isSelected && !isLosParticipant && !fig.showMoveRing && !fig.showWeaponRing && !fig.showAuraRing && !fig.showFacingArc) {
+      continue;
+    }
+
+    const cx = fig.position[0] * width;
+    const cy = fig.position[1] * height;
+    const rx = Math.max(10, unitToBoard(fig.baseRadius ?? 0.63, "x", size, fig.baseUnit ?? "in") * width);
+    const ry = Math.max(10, unitToBoard(fig.baseRadius ?? 0.63, "y", size, fig.baseUnit ?? "in") * height);
+    const baseColor = fig.color || TEAM_COLORS[fig.team] || "#38bdf8";
+    const angleRad = ((fig.facingDeg ?? 0) * Math.PI) / 180;
+
+    c.save();
+    // Base ring
+    c.beginPath();
+    c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    if (!output) {
+      c.fillStyle = baseColor;
+      c.globalAlpha = fig.trackingStatus === "occluded" ? 0.14 : 0.26;
+      c.fill();
+    }
+    c.globalAlpha = 0.96;
+    c.strokeStyle = isSelected ? "#32d3a3" : baseColor;
+    c.lineWidth = isSelected ? 3.5 : 2.4;
+    if (fig.trackingStatus === "occluded") c.setLineDash([5, 4]);
+    c.stroke();
+    c.setLineDash([]);
+
+    // Selection halo
+    if (isSelected) {
+      c.beginPath();
+      c.ellipse(cx, cy, rx + 5, ry + 5, 0, 0, Math.PI * 2);
+      c.strokeStyle = "rgba(50, 211, 163, 0.55)";
+      c.lineWidth = 2;
+      c.stroke();
+    }
+
+    // Crisp directional facing chevron pointing in `facingDeg`!
+    const tipDistX = rx + 9;
+    const tipDistY = ry + 9;
+    const tipX = cx + Math.cos(angleRad) * tipDistX;
+    const tipY = cy + Math.sin(angleRad) * tipDistY;
+    const backLen = 9;
+    c.fillStyle = isSelected ? "#32d3a3" : baseColor;
+    c.beginPath();
+    c.moveTo(tipX, tipY);
+    c.lineTo(tipX - backLen * Math.cos(angleRad - 0.55), tipY - backLen * Math.sin(angleRad - 0.55));
+    c.lineTo(tipX - backLen * Math.cos(angleRad + 0.55), tipY - backLen * Math.sin(angleRad + 0.55));
+    c.closePath();
+    c.fill();
+    c.restore();
+
+    if (!output) {
+      const occTag = fig.trackingStatus === "occluded" ? " (Occluded)" : "";
+      pendingLabels.push({
+        text: `${fig.name}${occTag}`,
+        point: [fig.position[0], Math.max(0.03, fig.position[1] - (ry + 14) / height)],
+        borderColor: isSelected ? "#32d3a3" : baseColor,
+      });
+    }
+  }
+}
+
+function drawActiveLosCheck(c, width, height, pendingLabels) {
+  const los = snapshot?.activeLosCheck;
+  if (!los?.start || !los?.end) return;
+  const [x1, y1] = [los.start[0] * width, los.start[1] * height];
+  const [x2, y2] = [los.end[0] * width, los.end[1] * height];
+  const hit = los.status === "blocked" && los.hitPoint
+    ? [los.hitPoint[0] * width, los.hitPoint[1] * height]
+    : null;
+  const color = los.color || (los.status === "blocked" ? "#ef4444" : los.status === "cover" ? "#f59e0b" : "#22c55e");
+
+  c.save();
+  if (hit) {
+    // Solid beam to blocking wall, faint dashed remainder beyond wall
+    c.strokeStyle = color;
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(hit[0], hit[1]);
+    c.stroke();
+
+    c.globalAlpha = 0.35;
+    c.lineWidth = 2;
+    c.setLineDash([6, 6]);
+    c.beginPath();
+    c.moveTo(hit[0], hit[1]);
+    c.lineTo(x2, y2);
+    c.stroke();
+    c.setLineDash([]);
+    c.globalAlpha = 1;
+
+    // Bold impact X at blocking wall
+    const r = 9;
+    c.lineWidth = 3.5;
+    c.beginPath();
+    c.moveTo(hit[0] - r, hit[1] - r); c.lineTo(hit[0] + r, hit[1] + r);
+    c.moveTo(hit[0] + r, hit[1] - r); c.lineTo(hit[0] - r, hit[1] + r);
+    c.stroke();
+  } else {
+    c.strokeStyle = color;
+    c.lineWidth = 4;
+    if (los.status === "cover") c.setLineDash([12, 6]);
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(x2, y2);
+    c.stroke();
+  }
+  c.restore();
+
+  const statusTag = los.status === "blocked" ? "BLOCKED" : los.status === "cover" ? "COVER" : "LoS CLEAR";
+  const mid = [(los.start[0] + los.end[0]) / 2, (los.start[1] + los.end[1]) / 2];
+  pendingLabels.push({
+    text: `${formatDistance(los.distance, los.unit, 1)} · ${statusTag}`,
+    point: mid,
+    borderColor: color,
+  });
+}
+
+function drawTacticalFx(c, width, height) {
+  const list = snapshot?.tacticalFx ?? [];
+  if (!list.length) return;
+  const wallNow = Date.now();
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+
+  for (const fx of list) {
+    const duration = Math.max(200, (fx.expiresAt ?? wallNow) - (fx.createdAt ?? wallNow));
+    const t = (wallNow - (fx.createdAt ?? wallNow)) / duration;
+    if (t < 0 || t > 1) continue;
+
+    c.save();
+    if (fx.kind === "flamer") {
+      const cone = generateParametricPolygon(
+        { kind: "cone", radius: fx.range ?? 10, angleDeg: fx.spreadDeg ?? 45, unit: fx.unit || size.unit },
+        fx.from,
+        size,
+        fx.facingDeg ?? 0,
+      );
+      if (cone.length >= 3) {
+        const flicker = 0.78 + 0.22 * Math.sin(wallNow / 55);
+        const fade = t < 0.8 ? 1 : (1 - t) / 0.2;
+        drawPolygonPath(c, cone, width, height);
+        c.fillStyle = "#f97316";
+        c.globalAlpha = 0.45 * flicker * fade;
+        c.fill();
+        c.strokeStyle = "#fde047";
+        c.lineWidth = 3;
+        c.globalAlpha = 0.9 * flicker * fade;
+        c.stroke();
+      }
+    } else if (fx.kind === "explosion") {
+      const center = fx.to ?? fx.from;
+      const cx = center[0] * width;
+      const cy = center[1] * height;
+      const maxR = Math.max(28, unitToBoard(fx.range ?? 3, "x", size, fx.unit || size.unit) * width);
+      const r = maxR * Math.min(1, t * 1.4);
+      const fade = Math.max(0, 1 - t);
+      c.beginPath();
+      c.arc(cx, cy, r, 0, Math.PI * 2);
+      c.fillStyle = "#f97316";
+      c.globalAlpha = 0.42 * fade;
+      c.fill();
+      c.strokeStyle = "#fde047";
+      c.lineWidth = 4;
+      c.globalAlpha = 0.95 * fade;
+      c.stroke();
+    } else {
+      // Animated "shot" / "laser" from attacker to target (or wall impact point if blocked!)
+      const dest = fx.blocked && fx.hitPoint ? fx.hitPoint : (fx.to ?? fx.from);
+      const [x1, y1] = [fx.from[0] * width, fx.from[1] * height];
+      const [x2, y2] = [dest[0] * width, dest[1] * height];
+      const beamColor = fx.color || "#38bdf8";
+      const fade = t < 0.65 ? 1 : Math.max(0, (1 - t) / 0.35);
+
+      // Outer laser glow + white core
+      const headT = Math.min(1, t * 2.4);
+      const bx = x1 + (x2 - x1) * headT;
+      const by = y1 + (y2 - y1) * headT;
+
+      c.lineCap = "round";
+      c.strokeStyle = beamColor;
+      c.lineWidth = 8;
+      c.globalAlpha = 0.42 * fade;
+      c.beginPath();
+      c.moveTo(x1, y1);
+      c.lineTo(bx, by);
+      c.stroke();
+
+      c.strokeStyle = "#ffffff";
+      c.lineWidth = 2.6;
+      c.globalAlpha = 0.95 * fade;
+      c.beginPath();
+      c.moveTo(x1, y1);
+      c.lineTo(bx, by);
+      c.stroke();
+
+      // Muzzle flash at attacker
+      if (t < 0.35) {
+        c.fillStyle = "#fef08a";
+        c.globalAlpha = (1 - t / 0.35) * 0.9;
+        c.beginPath();
+        c.arc(x1, y1, 14 * (1 - t / 0.35) + 4, 0, Math.PI * 2);
+        c.fill();
+      }
+      // Impact burst once bolt hits target/wall
+      if (headT >= 0.95) {
+        const impT = Math.min(1, (t - 0.38) / 0.62);
+        const burstR = 8 + impT * 30;
+        c.strokeStyle = fx.blocked ? "#ef4444" : "#fde047";
+        c.lineWidth = 3.5;
+        c.globalAlpha = Math.max(0, 1 - impT);
+        c.beginPath();
+        c.arc(x2, y2, burstR, 0, Math.PI * 2);
+        c.stroke();
+      }
+    }
+    c.restore();
+  }
+}
+
 // Clip all rendered floor/surface/overlay content strictly to the calibrated non-rectangular table contour
 // on projector output so zero light spills off round, oval, or polygonal tables onto the floor.
 function applyTableShapeMaskAndGuide(c, width, height, output) {
@@ -586,6 +977,8 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
 
   // 1. Floor-plane platform content (drawn onto main canvas before projector occlusion clip)
   drawGridOverlay(c, width, height, output);
+  drawTeamScreenOverlay(c, width, height);
+  drawFigureFloorZones(c, width, height);
   drawStatefulLayerRooms(c, board, width, height, "floor", output, masks, pendingLabels);
 
   for (const stamp of snapshot.stamps ?? []) {
@@ -601,11 +994,15 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
   for (const ruler of [...(snapshot.rulers ?? []), ...(previewRuler ? [previewRuler] : [])]) {
     drawRuler(c, ruler, width, height, masks, pendingLabels);
   }
+  drawActiveLosCheck(c, width, height, pendingLabels);
+  drawTacticalFx(c, width, height);
 
   // 2. Apply 3D Projector Occlusion Mask to ALL floor content (animations + tactical overlays!)
   applyProjectorOcclusionMask(c, width, height, masks, output);
 
   // 3. Surface-plane content (intentionally rendered ON TOP of 3D roofs/elevated terrain, unmasked!)
+  drawTerrainObjects(c, width, height, output, pendingLabels);
+  drawFigureMarkersAndFacing(c, width, height, output, pendingLabels);
   drawStatefulLayerRooms(c, board, width, height, "surface", output, masks, pendingLabels);
   for (const stamp of snapshot.stamps ?? []) {
     if (stamp.renderPlane === "surface" || stamp.renderPlane === "overlay") {
@@ -618,12 +1015,14 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
     }
   }
 
-  // 4. Smart-clamped Labels (automatically shift out of projector shadows to nearest lit floor!)
+  // 4. Smart-clamped Labels with collision avoidance (never overlap & shift out of projector shadows!)
+  const placedLabelBoxes = [];
   for (const lbl of pendingLabels) {
     drawPillLabel(c, lbl.text, lbl.point, width, height, {
       borderColor: lbl.borderColor,
       masks: output ? masks : null,
       smartClamp: output && smartClamp,
+      placedBoxes: placedLabelBoxes,
     });
   }
 
@@ -655,6 +1054,9 @@ const api = {
   },
   setCalibrationPreview(next) {
     calibrationPreview = next && typeof next === "object" ? next : null;
+  },
+  setSelectedObject(next) {
+    selectedObject = next && typeof next === "object" ? next : null;
   },
   isPointShadowed(point) {
     return isPointInProjectorShadow(point, getOcclusionMasks());

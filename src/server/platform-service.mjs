@@ -37,6 +37,16 @@ import {
   resolveMarkerEffects,
   resolveScaleCornersFromMarkers,
 } from "../app/lib/domain/vision-platform.js";
+import {
+  classifyTeamByAppearance,
+  evaluateFigureLineOfSight,
+  learnTeamPrototypes,
+  normalizeFigureObject,
+  normalizeTacticalFx,
+  normalizeTerrainObject,
+  TEAM_COLORS,
+  terrainObjectsToOcclusionRooms,
+} from "../app/lib/domain/table-objects.js";
 
 export function createPlatformService({
   stateFile = null,
@@ -65,6 +75,9 @@ export function createPlatformService({
           layerOverrides: data.layerOverrides && typeof data.layerOverrides === "object" ? data.layerOverrides : {},
           activeLayerPresetId: typeof data.activeLayerPresetId === "string" ? data.activeLayerPresetId : null,
           scannedMask: data.scannedMask ?? null,
+          terrainObjects: (Array.isArray(data.terrainObjects) ? data.terrainObjects : []).map((t, i) => normalizeTerrainObject(t, i)).filter(Boolean),
+          figureObjects: (Array.isArray(data.figureObjects) ? data.figureObjects : []).map((f, i) => normalizeFigureObject(f, i, now())).filter(Boolean),
+          terrainRefSrc: typeof data.terrainRefSrc === "string" ? data.terrainRefSrc : null,
         }));
       }
     } catch (err) {
@@ -84,6 +97,9 @@ export function createPlatformService({
         layerOverrides: rt.layerOverrides,
         activeLayerPresetId: rt.activeLayerPresetId,
         ...(rt.scannedMask ? { scannedMask: rt.scannedMask } : {}),
+        ...(rt.terrainObjects?.length ? { terrainObjects: rt.terrainObjects } : {}),
+        ...(rt.figureObjects?.length ? { figureObjects: rt.figureObjects } : {}),
+        ...(rt.terrainRefSrc ? { terrainRefSrc: rt.terrainRefSrc } : {}),
       };
     }
     const json = JSON.stringify(payload, null, 2) + "\n";
@@ -108,6 +124,12 @@ export function createPlatformService({
       layerOverrides: seed.layerOverrides ?? {},
       activeLayerPresetId: seed.activeLayerPresetId ?? cfg?.activeLayerPresetId ?? null,
       scannedMask: seed.scannedMask ?? null,
+      terrainObjects: seed.terrainObjects ?? [],
+      figureObjects: seed.figureObjects ?? [],
+      terrainRefSrc: seed.terrainRefSrc ?? null,
+      activeLosCheck: null,
+      teamScreenActive: null,
+      tacticalFx: [],
       occlusionMasks: null,
       tracker: createOcclusionAwareTracker({ now }),
       cameraFeeds: new Map(), // cameraId -> { observations, masks, updatedAt }
@@ -127,6 +149,10 @@ export function createPlatformService({
     rt.rulers = pruned.rulers;
     rt.stamps = pruned.stamps;
     rt.highlights = pruned.highlights;
+    const tNow = now();
+    if (rt.tacticalFx?.length) {
+      rt.tacticalFx = rt.tacticalFx.filter(fx => fx.expiresAt > tNow);
+    }
     if (!rt.occlusionMasks) {
       rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
     }
@@ -144,7 +170,10 @@ export function createPlatformService({
   function recomputeMasksInternal(boardId, rt) {
     const board = getBoard?.(boardId);
     const cfg = getPlatformConfig(boardId);
-    const rooms = Array.isArray(board?.roomCatalog) ? board.roomCatalog : [];
+    const rooms = [
+      ...(Array.isArray(board?.roomCatalog) ? board.roomCatalog : []),
+      ...terrainObjectsToOcclusionRooms(rt?.terrainObjects ?? []),
+    ];
     return computeBoardOcclusionMasks({
       rooms,
       rigPose: cfg?.rigPose ?? null,
@@ -182,6 +211,12 @@ export function createPlatformService({
         scannedMask: masks.scannedMask,
       } : null,
       trackedMarkers: rt.tracker.snapshot(),
+      terrainObjects: rt.terrainObjects,
+      figureObjects: rt.figureObjects,
+      terrainRefSrc: rt.terrainRefSrc,
+      activeLosCheck: rt.activeLosCheck,
+      teamScreenActive: rt.teamScreenActive,
+      tacticalFx: rt.tacticalFx,
       clientRoles: Object.fromEntries(clientRoles),
       lastTriggerEvent: rt.lastTriggerEvent,
       updatedAt: new Date(now()).toISOString(),
@@ -301,12 +336,212 @@ export function createPlatformService({
   function clearTransientTools(boardId) {
     if (!boardId) return null;
     const rt = ensureRuntime(boardId);
-    if (!rt.stamps.length && !rt.rulers.length && !rt.highlights.length) return getSnapshot(boardId);
+    const hasFigureOverlays = (rt.figureObjects ?? []).some(f => f.showMoveRing || f.showWeaponRing || f.showAuraRing || f.showFacingArc);
+    if (!rt.stamps.length && !rt.rulers.length && !rt.highlights.length && !rt.activeLosCheck && !rt.teamScreenActive && !rt.tacticalFx.length && !hasFigureOverlays) {
+      return getSnapshot(boardId);
+    }
     rt.stamps = [];
     rt.rulers = [];
     rt.highlights = [];
+    rt.activeLosCheck = null;
+    rt.teamScreenActive = null;
+    rt.tacticalFx = [];
+    if (hasFigureOverlays) {
+      rt.figureObjects = rt.figureObjects.map(f => ({
+        ...f,
+        showMoveRing: false,
+        showWeaponRing: false,
+        showAuraRing: false,
+        showFacingArc: false,
+      }));
+    }
     scheduleSave();
     return emit(boardId);
+  }
+
+  function refreshActiveLos(boardId, rt) {
+    if (!rt.activeLosCheck) return;
+    const figA = rt.figureObjects.find(f => f.id === rt.activeLosCheck.fromFigureId);
+    const figB = rt.figureObjects.find(f => f.id === rt.activeLosCheck.toFigureId);
+    if (!figA || !figB) {
+      rt.activeLosCheck = null;
+      return;
+    }
+    const cfg = getPlatformConfig(boardId);
+    rt.activeLosCheck = evaluateFigureLineOfSight(figA, figB, rt.terrainObjects, cfg?.physicalSize ?? null);
+  }
+
+  function setTerrainObjects(boardId, rawList = [], { replaceScanned = true, terrainRefSrc = undefined } = {}) {
+    const rt = ensureRuntime(boardId);
+    const normalized = (Array.isArray(rawList) ? rawList : [])
+      .map((item, idx) => normalizeTerrainObject(item, idx))
+      .filter(Boolean)
+      .slice(0, 64);
+    rt.terrainObjects = replaceScanned
+      ? [...rt.terrainObjects.filter(t => t.source !== "camera-scan"), ...normalized]
+      : normalized;
+    if (terrainRefSrc !== undefined) rt.terrainRefSrc = typeof terrainRefSrc === "string" ? terrainRefSrc : null;
+    rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    refreshActiveLos(boardId, rt);
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  function upsertTerrainObject(boardId, raw) {
+    const rt = ensureRuntime(boardId);
+    const existingIdx = raw?.id ? rt.terrainObjects.findIndex(t => t.id === raw.id) : -1;
+    const base = existingIdx >= 0 ? rt.terrainObjects[existingIdx] : {};
+    const next = normalizeTerrainObject({ ...base, ...raw }, existingIdx >= 0 ? existingIdx : rt.terrainObjects.length);
+    if (!next) return null;
+    if (existingIdx >= 0) rt.terrainObjects[existingIdx] = next;
+    else rt.terrainObjects.push(next);
+    if (rt.terrainObjects.length > 64) rt.terrainObjects = rt.terrainObjects.slice(-64);
+    rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    refreshActiveLos(boardId, rt);
+    scheduleSave();
+    emit(boardId);
+    return next;
+  }
+
+  function removeTerrainObject(boardId, { id = null, all = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (all) rt.terrainObjects = [];
+    else if (id) rt.terrainObjects = rt.terrainObjects.filter(t => t.id !== id);
+    rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    refreshActiveLos(boardId, rt);
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  function syncFigureObjects(boardId, rawList = []) {
+    const rt = ensureRuntime(boardId);
+    rt.figureObjects = (Array.isArray(rawList) ? rawList : [])
+      .map((item, idx) => normalizeFigureObject(item, idx, now()))
+      .filter(Boolean)
+      .slice(0, 128);
+    refreshActiveLos(boardId, rt);
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  function upsertFigureObject(boardId, raw) {
+    const rt = ensureRuntime(boardId);
+    const existingIdx = raw?.id ? rt.figureObjects.findIndex(f => f.id === raw.id) : -1;
+    const base = existingIdx >= 0 ? rt.figureObjects[existingIdx] : {};
+    const merged = { ...base, ...raw };
+    // Sync team color automatically when team changes without explicit custom color
+    if (raw?.team && raw.team !== base.team && !raw.color) {
+      merged.color = TEAM_COLORS[raw.team] ?? merged.color;
+    }
+    const next = normalizeFigureObject(merged, existingIdx >= 0 ? existingIdx : rt.figureObjects.length, now());
+    if (!next) return null;
+    if (existingIdx >= 0) rt.figureObjects[existingIdx] = next;
+    else rt.figureObjects.push(next);
+    if (rt.figureObjects.length > 128) rt.figureObjects = rt.figureObjects.slice(-128);
+    refreshActiveLos(boardId, rt);
+    scheduleSave();
+    emit(boardId);
+    return next;
+  }
+
+  function removeFigureObject(boardId, { id = null, all = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (all) rt.figureObjects = [];
+    else if (id) rt.figureObjects = rt.figureObjects.filter(f => f.id !== id);
+    refreshActiveLos(boardId, rt);
+    scheduleSave();
+    return emit(boardId);
+  }
+
+  function autoTagSimilarFigures(boardId) {
+    const rt = ensureRuntime(boardId);
+    const prototypes = learnTeamPrototypes(rt.figureObjects);
+    let taggedCount = 0;
+    rt.figureObjects = rt.figureObjects.map(fig => {
+      if (fig.team !== "neutral" || !fig.appearance) return fig;
+      const match = classifyTeamByAppearance(fig.appearance, prototypes);
+      if (!match) return fig;
+      taggedCount++;
+      return { ...fig, team: match.team, color: match.color };
+    });
+    if (taggedCount > 0) scheduleSave();
+    return { taggedCount, snapshot: emit(boardId) };
+  }
+
+  function setFigureLineOfSight(boardId, { fromFigureId = null, toFigureId = null, clear = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (clear || !fromFigureId || !toFigureId) {
+      rt.activeLosCheck = null;
+      return { los: null, snapshot: emit(boardId) };
+    }
+    const figA = rt.figureObjects.find(f => f.id === fromFigureId);
+    const figB = rt.figureObjects.find(f => f.id === toFigureId);
+    if (!figA || !figB) return { los: null, snapshot: getSnapshot(boardId) };
+    const cfg = getPlatformConfig(boardId);
+    const los = evaluateFigureLineOfSight(figA, figB, rt.terrainObjects, cfg?.physicalSize ?? null);
+    rt.activeLosCheck = los;
+    if (los) {
+      figA.facingDeg = los.facingDeg;
+      figA.facingSource = "target";
+    }
+    return { los, snapshot: emit(boardId) };
+  }
+
+  function setTeamScreen(boardId, { team = null, radius = 9, unit = "in", clear = false } = {}) {
+    const rt = ensureRuntime(boardId);
+    if (clear || !team) {
+      rt.teamScreenActive = null;
+      return emit(boardId);
+    }
+    const cfg = getPlatformConfig(boardId);
+    const u = unit || cfg?.physicalSize?.unit || "in";
+    const r = Number(radius) || (u === "cm" ? 23 : 9);
+    rt.teamScreenActive = { team, radius: r, unit: u };
+    return emit(boardId);
+  }
+
+  function triggerTacticalFx(boardId, raw = {}) {
+    const rt = ensureRuntime(boardId);
+    const cfg = getPlatformConfig(boardId);
+    const figA = raw.fromFigureId ? rt.figureObjects.find(f => f.id === raw.fromFigureId) : null;
+    const figB = raw.toFigureId ? rt.figureObjects.find(f => f.id === raw.toFigureId) : null;
+    const from = raw.from ?? figA?.position;
+    if (!from) return null;
+
+    let to = raw.to ?? figB?.position ?? null;
+    let facingDeg = raw.facingDeg ?? figA?.facingDeg ?? 0;
+    let hitPoint = null;
+    let blocked = false;
+    if (figA && figB) {
+      const los = evaluateFigureLineOfSight(figA, figB, rt.terrainObjects, cfg?.physicalSize ?? null);
+      if (los) {
+        facingDeg = los.facingDeg;
+        figA.facingDeg = los.facingDeg;
+        figA.facingSource = "target";
+        if (los.status === "blocked" && los.hitPoint) {
+          blocked = true;
+          hitPoint = los.hitPoint;
+        }
+      }
+    } else if (to) {
+      facingDeg = ((Math.atan2(to[1] - from[1], to[0] - from[0]) * 180) / Math.PI + 360) % 360;
+    }
+
+    const fx = normalizeTacticalFx({
+      ...raw,
+      from,
+      to,
+      hitPoint,
+      blocked,
+      facingDeg,
+      unit: raw.unit ?? cfg?.physicalSize?.unit ?? "in",
+      color: raw.color ?? figA?.color,
+    }, now());
+    if (!fx) return null;
+    rt.tacticalFx.push(fx);
+    if (rt.tacticalFx.length > 24) rt.tacticalFx = rt.tacticalFx.slice(-24);
+    emit(boardId);
+    return fx;
   }
 
   async function setObjectState(boardId, { roomId = null, stampId = null, stateId = null, cycle = false } = {}) {
@@ -552,6 +787,16 @@ export function createPlatformService({
     upsertStamp,
     removeStamp,
     clearTransientTools,
+    setTerrainObjects,
+    upsertTerrainObject,
+    removeTerrainObject,
+    syncFigureObjects,
+    upsertFigureObject,
+    removeFigureObject,
+    autoTagSimilarFigures,
+    setFigureLineOfSight,
+    setTeamScreen,
+    triggerTacticalFx,
     setObjectState,
     setHighlights,
     computeOcclusion,

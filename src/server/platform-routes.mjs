@@ -22,6 +22,7 @@ export function createPlatformRouteHandler({
   saveNewBoard,
   persistBoardFull,
   captureCameraSnapshot = null,
+  getLatestCameraFrame = null,
   updateBoardSurfaceImage = null,
   parseJsonBody,
   sendJson,
@@ -160,6 +161,126 @@ export function createPlatformRouteHandler({
         const targetBoardId = body.boardId || boardId;
         const highlights = platformService.setHighlights(targetBoardId, body.highlights ?? [], { append: body.append === true });
         sendJson(res, 200, { ok: true, highlights });
+        return true;
+      }
+
+      // GET /api/platform/camera/latest-frame — serve latest live board camera JPEG for browser-side object scanning
+      if (routePath === "/api/platform/camera/latest-frame" && req.method === "GET") {
+        const frame = typeof getLatestCameraFrame === "function" ? getLatestCameraFrame() : null;
+        if (!frame?.jpeg?.length) {
+          sendJson(res, 503, { error: "No live camera frame available right now." });
+          return true;
+        }
+        res.writeHead(200, {
+          "Content-Type": "image/jpeg",
+          "Cache-Control": "no-store",
+          "Content-Length": frame.jpeg.length,
+        });
+        res.end(frame.jpeg);
+        return true;
+      }
+
+      // POST /api/platform/objects/terrain/scan — replace/update camera-scanned 3D terrain footprints & sync occlusion masks
+      if (routePath === "/api/platform/objects/terrain/scan" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 12 * 1024 * 1024 });
+        const targetBoardId = body.boardId || boardId;
+        let terrainRefSrc;
+        if (body.captureTerrainRef === true && typeof captureCameraSnapshot === "function") {
+          terrainRefSrc = await captureCameraSnapshot(`${targetBoardId}-terrain-ref`);
+        }
+        const snapshot = platformService.setTerrainObjects(targetBoardId, body.terrainObjects ?? [], {
+          replaceScanned: body.replaceScanned !== false,
+          ...(terrainRefSrc ? { terrainRefSrc } : {}),
+        });
+        sendJson(res, 200, { ok: true, snapshot });
+        return true;
+      }
+
+      // POST / PATCH / DELETE /api/platform/objects/terrain — add, edit, or delete individual terrain objects
+      if (routePath === "/api/platform/objects/terrain") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        if (req.method === "POST" || req.method === "PATCH") {
+          const terrain = platformService.upsertTerrainObject(targetBoardId, body.terrain ?? body);
+          if (!terrain) { sendJson(res, 400, { error: "Invalid terrain object payload." }); return true; }
+          sendJson(res, 200, { ok: true, terrain, snapshot: platformService.getSnapshot(targetBoardId) });
+          return true;
+        }
+        if (req.method === "DELETE") {
+          const snapshot = platformService.removeTerrainObject(targetBoardId, body);
+          sendJson(res, 200, { ok: true, snapshot });
+          return true;
+        }
+      }
+
+      // POST /api/platform/objects/figures/sync — sync camera-tracked figures (preserving team/name + Ghost Memory)
+      if (routePath === "/api/platform/objects/figures/sync" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const snapshot = platformService.syncFigureObjects(targetBoardId, body.figureObjects ?? []);
+        sendJson(res, 200, { ok: true, snapshot });
+        return true;
+      }
+
+      // POST /api/platform/objects/figures/auto-tag — auto-classify untagged neutral figures using learned Team Prototypes
+      if (routePath === "/api/platform/objects/figures/auto-tag" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const result = platformService.autoTagSimilarFigures(targetBoardId);
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      // POST / PATCH / DELETE /api/platform/objects/figures — add, edit, move, rotate, tag, or remove figures
+      if (routePath === "/api/platform/objects/figures") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        if (req.method === "POST" || req.method === "PATCH") {
+          const figure = platformService.upsertFigureObject(targetBoardId, body.figure ?? body);
+          if (!figure) { sendJson(res, 400, { error: "Invalid figure object payload." }); return true; }
+          sendJson(res, 200, { ok: true, figure, snapshot: platformService.getSnapshot(targetBoardId) });
+          return true;
+        }
+        if (req.method === "DELETE") {
+          const snapshot = platformService.removeFigureObject(targetBoardId, body);
+          sendJson(res, 200, { ok: true, snapshot });
+          return true;
+        }
+      }
+
+      // POST /api/platform/objects/los — evaluate & project live Figure A -> Figure B Line of Sight & Cover
+      if (routePath === "/api/platform/objects/los" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const result = platformService.setFigureLineOfSight(targetBoardId, body);
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      // POST /api/platform/objects/screen — toggle 9" Deep-Strike / Reserve Screening around all figures of a team
+      if (routePath === "/api/platform/objects/screen" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const snapshot = platformService.setTeamScreen(targetBoardId, body);
+        sendJson(res, 200, { ok: true, snapshot });
+        return true;
+      }
+
+      // POST /api/platform/objects/fx — trigger animated shot / laser / explosion / flamer cone
+      if (routePath === "/api/platform/objects/fx" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const fx = platformService.triggerTacticalFx(targetBoardId, body);
+        if (!fx) { sendJson(res, 400, { error: "Invalid tactical FX payload." }); return true; }
+        sendJson(res, 200, { ok: true, fx, snapshot: platformService.getSnapshot(targetBoardId) });
         return true;
       }
 

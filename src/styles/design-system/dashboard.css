@@ -2897,3 +2897,77 @@ body[data-output-role="final-output"] #ai-settings-page {
   gap: 8px;
   margin-top: 12px;
 }
+
+.platform-objects-section {
+  display: grid;
+  gap: 8px;
+}
+
+.platform-object-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dir-obsidian button.platform-object-chip,
+.platform-object-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-raised);
+  color: var(--c-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-object-chip.is-active,
+.platform-object-chip.is-active {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 16%, var(--c-bg-raised));
+  color: var(--c-text);
+}
+
+.platform-chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.platform-chip-dot.is-square {
+  border-radius: 2px;
+}
+
+.platform-inspector-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--c-border-str);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.platform-inspector-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  gap: 6px;
+  align-items: center;
+}
+
+.dir-obsidian button.platform-icon-btn {
+  min-height: 34px;
+  width: 34px;
+  padding: 0;
+  font-size: 16px;
+}
+
+.platform-kind-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
