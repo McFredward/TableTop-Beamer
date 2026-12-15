@@ -174,7 +174,10 @@ export function localContrast(cv, frame) {
   const gray = cv.matFromArray(frame.height, frame.width, cv.CV_32FC1, frame.pixels);
   const background = new cv.Mat();
   try {
-    cv.GaussianBlur(gray, background, new cv.Size(0, 0), 8);
+    // Scale Gaussian neighborhood with camera resolution so close-up tabletop dots at 1080p/1440p
+    // (radius ~16-22px) are never hollowed out below DOT_THRESHOLD while distant floor dots remain bright.
+    const sigma = Math.max(8, Math.round(Math.max(frame.width, frame.height) / 72));
+    cv.GaussianBlur(gray, background, new cv.Size(0, 0), sigma);
     const blurred = background.data32F;
     return { ...frame, pixels: Float32Array.from(gray.data32F, (value, index) => value - blurred[index]) };
   } finally {
@@ -209,10 +212,12 @@ export function detectDots(cv, dark, lit, contains, { threshold = DOT_THRESHOLD,
       data[i] = Math.min(lit.pixels[i], lit.pixels[i] - dark.pixels[i]) > threshold ? 255 : 0;
     }
     const components = cv.connectedComponentsWithStats(mask, labels, stats, centers, 8, cv.CV_32S);
+    const maxDotDim = Math.max(45, Math.round(Math.max(lit.width, lit.height) * 0.055));
+    const maxDotArea = Math.max(1600, Math.round(maxDotDim * maxDotDim * 0.9));
     const result = [];
     for (let i = 1; i < components; i++) {
       const [left, top, w, h, area] = stats.intPtr(i);
-      if (area < 5 || area > 1600 || Math.min(w, h) < 2 || Math.max(w, h) > 45) continue;
+      if (area < 5 || area > maxDotArea || Math.min(w, h) < 2 || Math.max(w, h) > maxDotDim) continue;
       let x = 0;
       let y = 0;
       let weight = 0;
@@ -221,7 +226,11 @@ export function detectDots(cv, dark, lit, contains, { threshold = DOT_THRESHOLD,
         for (let col = left; col < left + w; col++) {
           const pixel = row * lit.width + col;
           if (componentsByPixel[pixel] !== i) continue;
-          const value = unweighted ? 1 : Math.min(lit.pixels[pixel], lit.pixels[pixel] - dark.pixels[pixel]) - threshold;
+          // Soft-clamped weight keeps smooth sub-pixel anti-aliasing on dot borders while preventing
+          // high-contrast printed battlemats (e.g. bright rubble next to dark soot inside one dot)
+          // from pulling the geometric dot centroid toward higher-albedo print patches.
+          const excess = Math.max(0.5, Math.min(lit.pixels[pixel], lit.pixels[pixel] - dark.pixels[pixel]) - threshold);
+          const value = unweighted ? 1 : Math.min(28, excess);
           x += col * value;
           y += row * value;
           weight += value;
@@ -356,17 +365,18 @@ export function registerProjectorPlane(cv, dark, lit, bitFrames, size) {
   const radius = Math.min(size.width, size.height) * 0.18;
 
   // 1. Extract up to 3 distinct flat planes cleanly (separating tabletop Z=0 from floor Z=-75cm).
+  const planeTol = Math.max(6.5, Math.min(12.0, Math.max(dark.width, dark.height) * 0.0065));
   const candidates = [];
   let remaining = allPairs.slice();
-  for (let pass = 0; pass < 3 && remaining.length >= 8; pass++) {
+  for (let pass = 0; pass < 3 && remaining.length >= 6; pass++) {
     let candFit = null;
     try {
-      candFit = fitMap(cv, remaining, 6.5, 8, radius);
+      candFit = fitMap(cv, remaining, planeTol, 6, radius);
     } catch {
       break;
     }
     const candSpread = span(candFit.inliers.map(pair => pair.src));
-    if (candSpread.x >= size.width * 0.15 && candSpread.y >= size.height * 0.15) {
+    if (candSpread.x >= size.width * 0.14 && candSpread.y >= size.height * 0.14) {
       candidates.push(candFit);
     }
     const usedIds = new Set(candFit.inliers.map(pair => pair.id));
@@ -438,9 +448,10 @@ export function registerProjectorPlane(cv, dark, lit, bitFrames, size) {
         bestCand = mi.cand;
       }
     }
-    // Pull in any consistent pairs from allPairs within 7.5px of the chosen tabletop homography and refit cleanly
-    const consistent = allPairs.filter(pair => distance(projectPoint(bestCand.matrix, pair.src), pair.dst) <= 7.5);
-    fit = consistent.length >= 8 ? fitMap(cv, consistent, 7.5, 8, radius) : bestCand;
+    // Pull in any consistent pairs from allPairs within planeTol + 1.5px of the chosen tabletop homography and refit cleanly
+    const refitTol = planeTol + 1.5;
+    const consistent = allPairs.filter(pair => distance(projectPoint(bestCand.matrix, pair.src), pair.dst) <= refitTol);
+    fit = consistent.length >= 6 ? fitMap(cv, consistent, refitTol, 6, radius) : bestCand;
   }
 
   const spread = span(fit.inliers.map(pair => pair.src));

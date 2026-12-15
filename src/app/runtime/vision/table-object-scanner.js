@@ -135,10 +135,11 @@ function buildDiffMask(refSmall, curSmall, {
       const b2 = refSmall.rgba[off + 2];
       let d = perceptualDiff(r1, g1, b1, r2, g2, b2);
 
-      // Physics-based cast shadow suppression: a 3D shadow darkens all RGB channels together
-      // while keeping channel attenuation ratios (r1/r2, g1/g2, b1/b2) tightly clustered — even
-      // under harsh warm spotlights + cool blue ambient fill light! Physical buildings or grey
-      // minis on colored mats break channel-ratio uniformity cleanly.
+      // Physics-based cast shadow suppression: a 3D shadow is multiplicative attenuation
+      // I_cur = alpha * I_ref (0 < alpha < 1), which keeps channel ratios clustered AND
+      // strictly REDUCES local spatial gradients (|grad(cur)| <= |grad(ref)|). Physical 3D
+      // objects (weathered khaki bunker roofs, dark crimson tank hulls, stone masonry) add new
+      // local texture/edges (|grad(cur)| > |grad(ref)|) and are NEVER erased as shadows!
       if (suppressShadows && d > 10) {
         const yRef = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
         const yCur = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
@@ -153,10 +154,25 @@ function buildDiffMask(refSmall, curSmall, {
           const maxRef = Math.max(r2, g2, b2);
           const minRef = Math.min(r2, g2, b2);
           const satRef = maxRef > 0 ? (maxRef - minRef) / maxRef : 0;
-          const isColoredMatShadow = satRef >= 0.08 && minRat >= 0.16 && meanRat <= 0.92 && ratioSpread <= 0.085;
+          const isColoredMatShadow = satRef >= 0.08 && minRat >= 0.40 && meanRat <= 0.92 && ratioSpread <= 0.080;
           const isSoftNeutralShadow = meanRat >= 0.56 && meanRat <= 0.92 && ratioSpread <= 0.055;
           if (isColoredMatShadow || isSoftNeutralShadow) {
-            d *= 0.05;
+            // Check 4-neighbor luminance gradient: cast shadows attenuate texture, never add new detail!
+            let addedTexture = false;
+            if (x > 0 && x + 1 < w && y > 0 && y + 1 < h) {
+              const lumAt = (buf, px, py) => {
+                const o = (py * w + px) * 4;
+                return 0.299 * buf[o] + 0.587 * buf[o + 1] + 0.114 * buf[o + 2];
+              };
+              const gCur = Math.abs(lumAt(curSmall.rgba, x + 1, y) - lumAt(curSmall.rgba, x - 1, y))
+                + Math.abs(lumAt(curSmall.rgba, x, y + 1) - lumAt(curSmall.rgba, x, y - 1));
+              const gRef = Math.abs(lumAt(refSmall.rgba, x + 1, y) - lumAt(refSmall.rgba, x - 1, y))
+                + Math.abs(lumAt(refSmall.rgba, x, y + 1) - lumAt(refSmall.rgba, x, y - 1));
+              if (gCur > gRef + 14) addedTexture = true;
+            }
+            if (!addedTexture) {
+              d *= 0.05;
+            }
           }
         }
       }
@@ -436,11 +452,11 @@ export function scanTerrainFromFrames(emptyFrame, terrainFrame, {
   const { mask } = buildDiffMask(refSmall, curSmall, {
     tableContour,
     threshold,
-    closeRadius: 2,
+    closeRadius: 3,
     openRadius: 1,
     suppressShadows: true,
-    noiseMultiplier: 2.8,
-    minCut: 16,
+    noiseMultiplier: 2.6,
+    minCut: 14,
   });
   const components = extractComponents(mask, w, h);
 
@@ -761,10 +777,10 @@ export function extractFigureAppearance(comp, curFrame, scale, { refFrame = null
   const rOuter = (radX + radY) * 0.5;
   const rInner = rOuter * 0.58;
 
-  const x0 = Math.max(0, Math.floor(cx - rOuter * 1.1));
-  const x1 = Math.min(fw - 1, Math.ceil(cx + rOuter * 1.1));
-  const y0 = Math.max(0, Math.floor(cy - rOuter * 1.1));
-  const y1 = Math.min(fh - 1, Math.ceil(cy + rOuter * 1.1));
+  const x0 = Math.max(0, Math.floor(cx - rOuter * 1.28));
+  const x1 = Math.min(fw - 1, Math.ceil(cx + rOuter * 1.28));
+  const y0 = Math.max(0, Math.floor(cy - rOuter * 1.28));
+  const y1 = Math.min(fh - 1, Math.ceil(cy + rOuter * 1.28));
 
   // 12-bin descriptor: 8 chromatic hue bins (when S >= 0.20) + 4 achromatic brightness bins
   const hist = new Float64Array(12);
@@ -777,18 +793,25 @@ export function extractFigureAppearance(comp, curFrame, scale, { refFrame = null
     const sy = Math.min(hSmall - 1, Math.max(0, Math.floor(y * scale)));
     for (let x = x0; x <= x1; x++) {
       const dist = Math.hypot(x - cx, y - cy);
-      if (dist > rOuter * 1.1) continue;
+      if (dist > rOuter * 1.28) continue;
       const sx = Math.min(wSmall - 1, Math.max(0, Math.floor(x * scale)));
       const off = (y * fw + x) * 4;
       const r = rgba[off];
       const g = rgba[off + 1];
       const b = rgba[off + 2];
+      const { h, s, v } = rgbToHsv(r, g, b);
       const inFg = fgSet.has(sy * wSmall + sx);
       if (!inFg) {
         if (!refRgba) continue;
-        if (perceptualDiff(r, g, b, refRgba[off], refRgba[off + 1], refRgba[off + 2]) < 26) continue;
+        const bgDiff = perceptualDiff(r, g, b, refRgba[off], refRgba[off + 1], refRgba[off + 2]);
+        // Outside eroded core mask, capture crisp painted team bevel rims (even thin 2-3px rims on
+        // unpainted sprue-grey miniatures) while strictly ignoring bare tabletop mat pixels!
+        if (dist > rOuter * 1.05) {
+          if (bgDiff < 18 || s < 0.22 || v < 0.14) continue;
+        } else if (bgDiff < 22) {
+          continue;
+        }
       }
-      const { h, s, v } = rgbToHsv(r, g, b);
       // Skip pure-white front-pip / specular glare highlights when averaging team paint & rim color
       const isGlareOrPip = s < 0.16 && v > 0.80;
       if (s >= 0.20 && v >= 0.12) {
@@ -802,7 +825,7 @@ export function extractFigureAppearance(comp, curFrame, scale, { refFrame = null
           inR += r; inG += g; inB += b; inN++;
         } else {
           rimR += r; rimG += g; rimB += b; rimN++;
-          if (s >= 0.22 && v >= 0.16) {
+          if (s >= 0.22 && v >= 0.14) {
             cRimR += r; cRimG += g; cRimB += b; cRimN++;
           }
         }
@@ -815,7 +838,7 @@ export function extractFigureAppearance(comp, curFrame, scale, { refFrame = null
     ? [Math.round(inR / inN), Math.round(inG / inN), Math.round(inB / inN)]
     : [Math.round(rimR / Math.max(1, rimN)), Math.round(rimG / Math.max(1, rimN)), Math.round(rimB / Math.max(1, rimN))];
   // Prefer chromatic base-rim pixels when present (unpainted grey minis with painted Blue/Red rings!)
-  const rimRgb = cRimN >= 5
+  const rimRgb = cRimN >= 3
     ? [Math.round(cRimR / cRimN), Math.round(cRimG / cRimN), Math.round(cRimB / cRimN)]
     : (rimN > 0 ? [Math.round(rimR / rimN), Math.round(rimG / rimN), Math.round(rimB / rimN)] : meanRgb);
   return { meanRgb, rimRgb, hist: normHist };
@@ -935,7 +958,10 @@ function splitTouchingFigureComponents(components, w, h, curSmall, boardWIn, boa
           if (val < minLineDt) minLineDt = val;
         }
         const refMin = Math.min(cand.dt, existing.dt);
-        if (minLineDt > refMin * 0.85) {
+        // Wide heavy vehicle hulls (tanks >= 1.8" wide) need a deep clear gap (<=0.65) to split so
+        // turrets/tracks aren't severed, while compact touching infantry bases split cleanly at <=0.82!
+        const waistRatio = peaks[0].dt >= 0.88 * pxPerIn ? 0.65 : 0.82;
+        if (minLineDt > refMin * waistRatio) {
           hasClearWaist = false;
           break;
         }

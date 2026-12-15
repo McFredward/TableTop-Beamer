@@ -524,3 +524,63 @@ test("Scenario T7: Opposite 180°-rotated ceiling projector & steep perspective 
   assert.ok(Math.hypot(camTL.x - 150, camTL.y - 90) < 4, "Board (0,0) must map to camera top-left");
   normalizeGrid(fitted.initialGrid, { width: projW, height: projH });
 });
+
+test("Scenario T8: Richly printed Grimdark battlemat over oak parquet floor with cast shadow & specular glare segments cleanly via floor-exclusion", () => {
+  const w = 640;
+  const h = 360;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  const pixels = new Uint8Array(w * h);
+  // Table sits at [160..480] x [80..280] (aspect 320/200 = 1.6)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      const inTable = x >= 160 && x <= 480 && y >= 80 && y <= 280;
+      let r, g, b;
+      if (inTable) {
+        // High-variance printed battlemat: charred charcoal borders, tan rubble patches, red lava rivers, dark craters!
+        const edgeDist = Math.min(x - 160, 480 - x, y - 80, 280 - y);
+        if (edgeDist < 12) {
+          r = 34; g = 33; b = 35;
+        } else if (Math.abs((x - 390) + 0.25 * (y - 180)) < 14) {
+          r = 195; g = 42; b = 28; // bright lava crack
+        } else if (((x >> 4) + (y >> 4)) % 3 === 0) {
+          r = 168; g = 148; b = 118; // tan rubble matching floor luminance!
+        } else {
+          r = 52; g = 46; b = 42; // dark soot/ruins
+        }
+      } else {
+        // Warm oak parquet floor with 1px horizontal plank seams + bottom cast shadow + ceiling glare!
+        r = 175; g = 149; b = 123;
+        if (y % 18 === 0) { r -= 42; g -= 38; b -= 34; } // thin plank mortar seam
+        if (x >= 164 && x <= 482 && y > 280 && y <= 298) {
+          // Cast table shadow directly under bottom edge (darker warm wood)
+          const f = 0.62 + 0.38 * ((y - 280) / 18);
+          r = Math.round(r * f); g = Math.round(g * f); b = Math.round(b * f);
+        } else if (y > 298 && y <= 330 && x >= 220 && x <= 420) {
+          // Overhead ceiling lamp glossy reflection (+white glare)
+          r = Math.min(255, r + 26); g = Math.min(255, g + 34); b = Math.min(255, b + 40);
+        }
+      }
+      rgba[idx * 4] = r;
+      rgba[idx * 4 + 1] = g;
+      rgba[idx * 4 + 2] = b;
+      rgba[idx * 4 + 3] = 255;
+      pixels[idx] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+    }
+  }
+
+  const inliers = [];
+  for (const u of [0.18, 0.5, 0.82]) {
+    for (const v of [0.18, 0.5, 0.82]) {
+      inliers.push({ x: 160 + u * 320, y: 80 + v * 200 });
+    }
+  }
+  const detected = detectTableContourFromFrame({ width: w, height: h, rgba, pixels }, { inlierCamPoints: inliers });
+  assert.equal(detected.usedPlaneFallback, false, "Patterned battlemat must segment cleanly without plane fallback");
+  const xs = detected.contour.map(p => p.x);
+  const ys = detected.contour.map(p => p.y);
+  assert.ok(Math.abs(Math.min(...xs) - 160) < 10, `Left edge off: ${Math.min(...xs)}`);
+  assert.ok(Math.abs(Math.max(...xs) - 480) < 10, `Right edge off: ${Math.max(...xs)}`);
+  assert.ok(Math.abs(Math.min(...ys) - 80) < 10, `Top edge off: ${Math.min(...ys)}`);
+  assert.ok(Math.abs(Math.max(...ys) - 280) < 12, `Bottom edge should exclude cast shadow & glare, got ${Math.max(...ys)}`);
+});

@@ -726,18 +726,18 @@ export function detectTableContourFromFrame(frame, {
   const mRG = mR - mG;
   const mBG = mB - mG;
 
-  // Fit a gentle 2D linear illumination ramp over the tabletop seed pixels so directional spotlights
-  // or window light gradients across a flat table never split bright & shaded corners from the table!
-  function fitLinearChannel(vals) {
-    if (seedPts.length < 24) return { a: medianOf(vals), bx: 0, by: 0 };
+  // Fit a gentle 2D linear illumination ramp over a set of sample points so directional spotlights
+  // or window light gradients never split bright & shaded corners from the same surface.
+  function fitLinearChannelOn(pts, vals, cx, cy, outlierCap = 55) {
+    if (pts.length < 24) return { a: medianOf(vals), bx: 0, by: 0 };
     const med = medianOf(vals);
     let s00 = 0, s01 = 0, s02 = 0, s11 = 0, s12 = 0, s22 = 0;
     let b0 = 0, b1 = 0, b2 = 0;
-    for (let i = 0; i < seedPts.length; i++) {
+    for (let i = 0; i < pts.length; i++) {
       const v = vals[i];
-      if (Math.abs(v - med) > 55) continue; // ignore outlier props/glints
-      const nx = (seedPts[i].x - seedCenter.x) / w;
-      const ny = (seedPts[i].y - seedCenter.y) / h;
+      if (Math.abs(v - med) > outlierCap) continue; // ignore outlier props/glints/plank mortar
+      const nx = (pts[i].x - cx) / w;
+      const ny = (pts[i].y - cy) / h;
       s00 += 1; s01 += nx; s02 += ny;
       s11 += nx * nx; s12 += nx * ny; s22 += ny * ny;
       b0 += v; b1 += nx * v; b2 += ny * v;
@@ -749,7 +749,6 @@ export function detectTableContourFromFrame(frame, {
       [s02, s12, s22 + 1e-4],
     ];
     const rhs = [b0, b1, b2];
-    // 3x3 Cramer's rule
     const det3 = (m) =>
       m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
       - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -763,9 +762,9 @@ export function detectTableContourFromFrame(frame, {
     return { a, bx, by };
   }
 
-  const rampR = fitLinearChannel(seedR);
-  const rampG = fitLinearChannel(seedG);
-  const rampB = fitLinearChannel(seedB);
+  const rampR = fitLinearChannelOn(seedPts, seedR, seedCenter.x, seedCenter.y, 55);
+  const rampG = fitLinearChannelOn(seedPts, seedG, seedCenter.x, seedCenter.y, 55);
+  const rampB = fitLinearChannelOn(seedPts, seedB, seedCenter.x, seedCenter.y, 55);
 
   const colorDistAt = (idx) => {
     const x = idx % w;
@@ -783,17 +782,17 @@ export function detectTableContourFromFrame(frame, {
     const db = B[idx] - predB;
     const dRG = (R[idx] - G[idx]) - (predR - predG);
     const dBG = (B[idx] - G[idx]) - (predB - predG);
-    const rampDist = Math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db + 0.40 * (dRG * dRG + dBG * dBG));
+    const rampDist = Math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db + 0.95 * (dRG * dRG + dBG * dBG));
     // Also check flat distance to median (prevents ramp extrapolation from accidentally matching a floor hue)
     const fr = R[idx] - mR;
     const fg = G[idx] - mG;
     const fb = B[idx] - mB;
     const fRG = (R[idx] - G[idx]) - mRG;
     const fBG = (B[idx] - G[idx]) - mBG;
-    const flatDist = Math.sqrt(0.30 * fr * fr + 0.59 * fg * fg + 0.11 * fb * fb + 0.40 * (fRG * fRG + fBG * fBG));
+    const flatDist = Math.sqrt(0.30 * fr * fr + 0.59 * fg * fg + 0.11 * fb * fb + 0.95 * (fRG * fRG + fBG * fBG));
     // Require chromaticity consistency with the flat tabletop median when using the ramp
     const chromaDiff = Math.hypot(fRG, fBG);
-    return chromaDiff <= 38 ? Math.min(rampDist, flatDist) : flatDist;
+    return chromaDiff <= 30 ? Math.min(rampDist, flatDist) : flatDist;
   };
 
   const seedDists = seedPts.map(pt => colorDistAt(pt.idx));
@@ -811,12 +810,13 @@ export function detectTableContourFromFrame(frame, {
   const seedP85 = seedDists.length ? percentile(seedDists, 0.85) : 10;
   const seedP95 = seedDists.length ? percentile(seedDists, 0.95) : 14;
   const outerMed = outerDists.length ? medianOf(outerDists) : 40;
-  const seedSpread = Math.max(8, seedP85 * 1.45, seedP95 * 1.15);
-  let threshold = Math.min(52, Math.max(18, seedSpread * 1.85));
-  if (outerMed > seedMed + 16) {
+  const seedSpread = Math.max(6.5, seedP85 * 1.40, seedP95 * 1.12);
+  const minThresh = seedP85 <= 9 ? 12.5 : 17.5;
+  let threshold = Math.min(52, Math.max(minThresh, seedSpread * 1.80));
+  if (outerMed > seedMed + 12) {
     const valley = seedMed + (outerMed - seedMed) * 0.45;
-    const upperCap = outerMed > seedP95 * 2.4 ? Math.min(64, valley) : Math.max(seedSpread * 1.65, 16);
-    threshold = Math.min(upperCap, Math.max(14, valley));
+    const upperCap = outerMed > seedP95 * 2.4 ? Math.min(64, valley) : Math.max(seedSpread * 1.60, minThresh);
+    threshold = Math.min(upperCap, Math.max(minThresh, valley));
   }
 
   // 2. Build foreground similarity mask + morphological cleanup (closes small props/dice on table).
@@ -829,82 +829,268 @@ export function detectTableContourFromFrame(frame, {
   clean = morphOp(clean, w, h, 1, false);        // erode
   clean = morphOp(clean, w, h, 1, true);         // dilate (opening)
 
-  // 3. Seeded flood-fill from tabletop center (or closest foreground pixel within seed area).
-  const component = new Uint8Array(w * h);
-  const queue = new Int32Array(w * h);
-  let qHead = 0;
-  let qTail = 0;
-  const pushSeed = (x, y) => {
-    if (x < 0 || x >= w || y < 0 || y >= h) return;
-    const idx = y * w + x;
-    if (clean[idx] && !component[idx]) {
-      component[idx] = 1;
-      queue[qTail++] = idx;
-    }
-  };
-  pushSeed(Math.round(seedCenter.x), Math.round(seedCenter.y));
-  for (const pt of scaledInliers) {
-    pushSeed(Math.round(pt.x), Math.round(pt.y));
-  }
-  if (qTail === 0) {
-    // Search radially around seedCenter for nearest foreground pixel
-    for (let rad = 1; rad <= Math.max(w, h) * 0.25 && qTail === 0; rad++) {
-      for (let a = 0; a < 16; a++) {
-        const ang = (Math.PI * 2 * a) / 16;
-        pushSeed(Math.round(seedCenter.x + Math.cos(ang) * rad), Math.round(seedCenter.y + Math.sin(ang) * rad));
-      }
-    }
-  }
-  while (qHead < qTail) {
-    const idx = queue[qHead++];
-    const x = idx % w;
-    const y = (idx - x) / w;
-    if (x > 0 && clean[idx - 1] && !component[idx - 1]) { component[idx - 1] = 1; queue[qTail++] = idx - 1; }
-    if (x + 1 < w && clean[idx + 1] && !component[idx + 1]) { component[idx + 1] = 1; queue[qTail++] = idx + 1; }
-    if (y > 0 && clean[idx - w] && !component[idx - w]) { component[idx - w] = 1; queue[qTail++] = idx - w; }
-    if (y + 1 < h && clean[idx + w] && !component[idx + w]) { component[idx + w] = 1; queue[qTail++] = idx + w; }
-  }
-
-  // 4. Fill interior holes (props, dark terrain, dice bowls sitting on the table).
-  const exterior = new Uint8Array(w * h);
-  qHead = 0;
-  qTail = 0;
-  const pushExt = (x, y) => {
-    const idx = y * w + x;
-    if (!component[idx] && !exterior[idx]) {
-      exterior[idx] = 1;
-      queue[qTail++] = idx;
-    }
-  };
-  for (let x = 0; x < w; x++) { pushExt(x, 0); pushExt(x, h - 1); }
-  for (let y = 0; y < h; y++) { pushExt(0, y); pushExt(w - 1, y); }
-  while (qHead < qTail) {
-    const idx = queue[qHead++];
-    const x = idx % w;
-    const y = (idx - x) / w;
-    if (x > 0 && !component[idx - 1] && !exterior[idx - 1]) { exterior[idx - 1] = 1; queue[qTail++] = idx - 1; }
-    if (x + 1 < w && !component[idx + 1] && !exterior[idx + 1]) { exterior[idx + 1] = 1; queue[qTail++] = idx + 1; }
-    if (y > 0 && !component[idx - w] && !exterior[idx - w]) { exterior[idx - w] = 1; queue[qTail++] = idx - w; }
-    if (y + 1 < h && !component[idx + w] && !exterior[idx + w]) { exterior[idx + w] = 1; queue[qTail++] = idx + w; }
-  }
-  const filled = new Uint8Array(w * h);
-  let filledArea = 0;
-  let borderTouches = 0;
-  const borderTotal = 2 * w + 2 * h - 4;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
+  // Helper: extract seeded connected component & fill interior holes from any binary candidate mask.
+  function extractSeededFilled(binaryMask) {
+    const comp = new Uint8Array(w * h);
+    const q = new Int32Array(w * h);
+    let qh = 0;
+    let qt = 0;
+    const pushS = (x, y) => {
+      if (x < 0 || x >= w || y < 0 || y >= h) return;
       const idx = y * w + x;
-      if (!exterior[idx]) {
-        filled[idx] = 1;
-        filledArea++;
-        if (x === 0 || x === w - 1 || y === 0 || y === h - 1) borderTouches++;
+      if (binaryMask[idx] && !comp[idx]) {
+        comp[idx] = 1;
+        q[qt++] = idx;
+      }
+    };
+    pushS(Math.round(seedCenter.x), Math.round(seedCenter.y));
+    for (const pt of scaledInliers) pushS(Math.round(pt.x), Math.round(pt.y));
+    if (qt === 0) {
+      for (let rad = 1; rad <= Math.max(w, h) * 0.25 && qt === 0; rad++) {
+        for (let a = 0; a < 16; a++) {
+          const ang = (Math.PI * 2 * a) / 16;
+          pushS(Math.round(seedCenter.x + Math.cos(ang) * rad), Math.round(seedCenter.y + Math.sin(ang) * rad));
+        }
+      }
+    }
+    while (qh < qt) {
+      const idx = q[qh++];
+      const x = idx % w;
+      const y = (idx - x) / w;
+      if (x > 0 && binaryMask[idx - 1] && !comp[idx - 1]) { comp[idx - 1] = 1; q[qt++] = idx - 1; }
+      if (x + 1 < w && binaryMask[idx + 1] && !comp[idx + 1]) { comp[idx + 1] = 1; q[qt++] = idx + 1; }
+      if (y > 0 && binaryMask[idx - w] && !comp[idx - w]) { comp[idx - w] = 1; q[qt++] = idx - w; }
+      if (y + 1 < h && binaryMask[idx + w] && !comp[idx + w]) { comp[idx + w] = 1; q[qt++] = idx + w; }
+    }
+
+    const ext = new Uint8Array(w * h);
+    qh = 0;
+    qt = 0;
+    const pushE = (x, y) => {
+      const idx = y * w + x;
+      if (!comp[idx] && !ext[idx]) {
+        ext[idx] = 1;
+        q[qt++] = idx;
+      }
+    };
+    for (let x = 0; x < w; x++) { pushE(x, 0); pushE(x, h - 1); }
+    for (let y = 0; y < h; y++) { pushE(0, y); pushE(w - 1, y); }
+    while (qh < qt) {
+      const idx = q[qh++];
+      const x = idx % w;
+      const y = (idx - x) / w;
+      if (x > 0 && !comp[idx - 1] && !ext[idx - 1]) { ext[idx - 1] = 1; q[qt++] = idx - 1; }
+      if (x + 1 < w && !comp[idx + 1] && !ext[idx + 1]) { ext[idx + 1] = 1; q[qt++] = idx + 1; }
+      if (y > 0 && !comp[idx - w] && !ext[idx - w]) { ext[idx - w] = 1; q[qt++] = idx - w; }
+      if (y + 1 < h && !comp[idx + w] && !ext[idx + w]) { ext[idx + w] = 1; q[qt++] = idx + w; }
+    }
+
+    const res = new Uint8Array(w * h);
+    let area = 0;
+    let borderTouches = 0;
+    const borderTotal = 2 * w + 2 * h - 4;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        if (!ext[idx]) {
+          res[idx] = 1;
+          area++;
+          if (x === 0 || x === w - 1 || y === 0 || y === h - 1) borderTouches++;
+        }
+      }
+    }
+    const aFrac = area / (w * h);
+    const bFrac = borderTouches / Math.max(1, borderTotal);
+    const leaked = aFrac > 0.88 || bFrac > 0.65 || aFrac < 0.03;
+    let inliersInside = 0;
+    for (const pt of scaledInliers) {
+      const ix = Math.max(0, Math.min(w - 1, Math.round(pt.x)));
+      const iy = Math.max(0, Math.min(h - 1, Math.round(pt.y)));
+      if (res[iy * w + ix]) inliersInside++;
+    }
+    return { mask: res, areaFrac: aFrac, borderFrac: bFrac, leaked, inliersInside };
+  }
+
+  // 3. Candidate A: interior-similarity tabletop segmentation (best for uniform wood/felt/slate tables).
+  const primaryRes = extractSeededFilled(clean);
+
+  // 4. Candidate B: exterior floor-exclusion segmentation (essential for richly printed Warhammer
+  //    battlemats or textured boards whose internal print variance is high while the surrounding
+  //    room floor is consistent hardwood/carpet/tile!).
+  let chosen = primaryRes;
+  const shouldTryFloorExclusion = primaryRes.leaked || primaryRes.borderFrac > 0.12 || seedP85 > 20 || (scaledInliers.length >= 4 && primaryRes.inliersInside < scaledInliers.length);
+  if (shouldTryFloorExclusion) {
+    const fMarginX = Math.max(3, Math.round(w * 0.055));
+    const fMarginY = Math.max(3, Math.round(h * 0.055));
+    const fPts = [];
+    const fR = [];
+    const fG = [];
+    const fB = [];
+    for (let y = 0; y < h; y += 2) {
+      for (let x = 0; x < w; x += 2) {
+        if (x >= fMarginX && x < w - fMarginX && y >= fMarginY && y < h - fMarginY) continue;
+        if (inlierHull && pointInPolygonXY({ x, y }, inlierHull)) continue;
+        const idx = y * w + x;
+        fPts.push({ x, y, idx });
+        fR.push(R[idx]);
+        fG.push(G[idx]);
+        fB.push(B[idx]);
+      }
+    }
+    if (fPts.length >= 24) {
+      const fmR = medianOf(fR);
+      const fmG = medianOf(fG);
+      const fmB = medianOf(fB);
+      const fmRG = fmR - fmG;
+      const fmBG = fmB - fmG;
+      const fRampR = fitLinearChannelOn(fPts, fR, w * 0.5, h * 0.5, 42);
+      const fRampG = fitLinearChannelOn(fPts, fG, w * 0.5, h * 0.5, 42);
+      const fRampB = fitLinearChannelOn(fPts, fB, w * 0.5, h * 0.5, 42);
+      const floorDistAt = (idx) => {
+        const x = idx % w;
+        const y = (idx - x) / w;
+        const nx = (x - w * 0.5) / w;
+        const ny = (y - h * 0.5) / h;
+        const predR = Math.max(0, Math.min(255, fRampR.a + fRampR.bx * nx + fRampR.by * ny));
+        const predG = Math.max(0, Math.min(255, fRampG.a + fRampG.bx * nx + fRampG.by * ny));
+        const predB = Math.max(0, Math.min(255, fRampB.a + fRampB.bx * nx + fRampB.by * ny));
+        const dr = R[idx] - predR;
+        const dg = G[idx] - predG;
+        const db = B[idx] - predB;
+        const dRG = (R[idx] - G[idx]) - (predR - predG);
+        const dBG = (B[idx] - G[idx]) - (predB - predG);
+        const rDist = Math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db + 0.45 * (dRG * dRG + dBG * dBG));
+        const fr = R[idx] - fmR;
+        const fg = G[idx] - fmG;
+        const fb = B[idx] - fmB;
+        const fRG = (R[idx] - G[idx]) - fmRG;
+        const fBG = (B[idx] - G[idx]) - fmBG;
+        const fDist = Math.sqrt(0.30 * fr * fr + 0.59 * fg * fg + 0.11 * fb * fb + 0.45 * (fRG * fRG + fBG * fBG));
+        return Math.hypot(fRG, fBG) <= 34 ? Math.min(rDist, fDist) : fDist;
+      };
+      const fDists = fPts.map(pt => floorDistAt(pt.idx));
+      const fP85 = percentile(fDists, 0.85);
+      const fP88 = percentile(fDists, 0.88);
+      const fThresh = Math.min(28, Math.max(14, fP88 * 1.25));
+
+      const floorRaw = new Uint8Array(w * h);
+      const fmSum = Math.max(1, fmR + fmG + fmB);
+      const fmCr = fmR / fmSum;
+      const fmCg = fmG / fmSum;
+      const fmCb = fmB / fmSum;
+      const floorChromaMag = Math.hypot(fmRG, fmBG);
+      const fcUx = floorChromaMag > 1e-4 ? fmRG / floorChromaMag : 0;
+      const fcUy = floorChromaMag > 1e-4 ? fmBG / floorChromaMag : 0;
+      for (let i = 0; i < w * h; i++) {
+        if (floorDistAt(i) <= fThresh) {
+          floorRaw[i] = 1;
+          continue;
+        }
+        // Physical dichromatic floor invariance (Shafer reflection model):
+        //  1) Cast table shadows on the floor darken luminance (0.44..1.03x) while preserving
+        //     both normalized chromaticity and specular-invariant chroma (R-G, B-G).
+        //  2) Overhead ceiling-lamp specular highlights on lacquered parquet/tile brighten
+        //     luminance (0.98..1.50x) while scaling chroma collinearly toward white!
+        const x = i % w;
+        const y = (i - x) / w;
+        const nx = (x - w * 0.5) / w;
+        const ny = (y - h * 0.5) / h;
+        const pR = Math.max(1, fRampR.a + fRampR.bx * nx + fRampR.by * ny);
+        const pG = Math.max(1, fRampG.a + fRampG.bx * nx + fRampG.by * ny);
+        const pB = Math.max(1, fRampB.a + fRampB.bx * nx + fRampB.by * ny);
+        const pL = 0.299 * pR + 0.587 * pG + 0.114 * pB;
+        if (pL >= 45) {
+          const ratio = L[i] / pL;
+          const rg = R[i] - G[i];
+          const bg = B[i] - G[i];
+          if (ratio >= 0.44 && ratio <= 1.03) {
+            const pSum = Math.max(1, R[i] + G[i] + B[i]);
+            const cDiff = Math.abs(R[i] / pSum - fmCr) + Math.abs(G[i] / pSum - fmCg) + Math.abs(B[i] / pSum - fmCb);
+            const specInvChroma = Math.hypot(rg - fmRG, bg - fmBG);
+            if (cDiff <= 0.045 || (floorChromaMag >= 8 && specInvChroma <= 10.5)) {
+              floorRaw[i] = 1;
+              continue;
+            }
+          }
+          if (ratio >= 0.98 && ratio <= 1.50) {
+            if (floorChromaMag >= 8) {
+              const proj = rg * fcUx + bg * fcUy;
+              const perp = Math.abs(rg * (-fcUy) + bg * fcUx);
+              if (perp <= 8.0 && proj >= 0.20 * floorChromaMag && proj <= 1.35 * floorChromaMag) {
+                floorRaw[i] = 1;
+              }
+            } else if (Math.hypot(rg, bg) <= 10.0) {
+              floorRaw[i] = 1;
+            }
+          }
+        }
+      }
+      // Bridge ONLY thin 1-2px floor plank mortar / tile grout lines whose opposite sides are BOTH
+      // verified floor pixels — NEVER dilates outward across a real tabletop edge!
+      const floorClean = floorRaw.slice();
+      for (let y = 2; y < h - 2; y++) {
+        const row = y * w;
+        for (let x = 2; x < w - 2; x++) {
+          const idx = row + x;
+          if (floorClean[idx]) continue;
+          if (
+            (floorRaw[idx - 1] && floorRaw[idx + 1])
+            || (floorRaw[idx - w] && floorRaw[idx + w])
+            || (floorRaw[idx - 2] && floorRaw[idx + 2])
+            || (floorRaw[idx - 2 * w] && floorRaw[idx + 2 * w])
+          ) {
+            floorClean[idx] = 1;
+          }
+        }
+      }
+
+      // Flood-fill surrounding room floor inward from all 4 image edges (never breaching shrunk tabletop hull)
+      const floorExt = new Uint8Array(w * h);
+      const fq = new Int32Array(w * h);
+      let fqh = 0;
+      let fqt = 0;
+      const pushF = (x, y) => {
+        const idx = y * w + x;
+        if (floorClean[idx] && !floorExt[idx]) { floorExt[idx] = 1; fq[fqt++] = idx; }
+      };
+      for (let x = 0; x < w; x++) { pushF(x, 0); pushF(x, h - 1); }
+      for (let y = 0; y < h; y++) { pushF(0, y); pushF(w - 1, y); }
+      while (fqh < fqt) {
+        const idx = fq[fqh++];
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x > 0 && floorClean[idx - 1] && !floorExt[idx - 1]) { floorExt[idx - 1] = 1; fq[fqt++] = idx - 1; }
+        if (x + 1 < w && floorClean[idx + 1] && !floorExt[idx + 1]) { floorExt[idx + 1] = 1; fq[fqt++] = idx + 1; }
+        if (y > 0 && floorClean[idx - w] && !floorExt[idx - w]) { floorExt[idx - w] = 1; fq[fqt++] = idx - w; }
+        if (y + 1 < h && floorClean[idx + w] && !floorExt[idx + w]) { floorExt[idx + w] = 1; fq[fqt++] = idx + w; }
+      }
+
+      const nonFloorRaw = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) nonFloorRaw[i] = floorExt[i] ? 0 : 1;
+      // Shave tiny table legs / narrow edge shadows sticking out beneath the tabletop
+      let nonFloorClean = morphOp(nonFloorRaw, w, h, 2, false);
+      nonFloorClean = morphOp(nonFloorClean, w, h, 2, true);
+      const bgRes = extractSeededFilled(nonFloorClean);
+
+      const minInliersReq = scaledInliers.length ? Math.ceil(scaledInliers.length * 0.6) : 0;
+      if (!bgRes.leaked && bgRes.inliersInside >= minInliersReq) {
+        const floorIsMuchCleaner = fP85 < seedP85 * 0.65;
+        const primaryBorderBleed = primaryRes.borderFrac > 0.12 && bgRes.borderFrac < 0.05 && bgRes.inliersInside >= primaryRes.inliersInside;
+        if (
+          primaryRes.leaked
+          || primaryBorderBleed
+          || bgRes.inliersInside > primaryRes.inliersInside
+          || (seedP85 > 22 && floorIsMuchCleaner && bgRes.inliersInside >= primaryRes.inliersInside && bgRes.borderFrac < 0.25)
+        ) {
+          chosen = bgRes;
+        }
       }
     }
   }
 
-  const areaFrac = filledArea / (w * h);
-  const borderFrac = borderTouches / Math.max(1, borderTotal);
-  const leakedToBorder = areaFrac > 0.88 || borderFrac > 0.65 || areaFrac < 0.03;
+  const filled = chosen.mask;
+  const areaFrac = chosen.areaFrac;
+  const leakedToBorder = chosen.leaked;
 
   if (leakedToBorder) {
     const fallback = (inlierCamPoints.length >= 4 && polygonArea(computeConvexHull(inlierCamPoints)) > frame.width * frame.height * 0.03)
