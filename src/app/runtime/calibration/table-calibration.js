@@ -423,6 +423,134 @@ export function computeMaxInscribedRectangle(normPoly, resolution = 128) {
   };
 }
 
+// Resample a closed polygon evenly by arc length so long straight sides have uniform point weight.
+function resampleClosedPolygon(poly, count = 240) {
+  if (!Array.isArray(poly) || poly.length < 3) return [];
+  const segs = [];
+  let total = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    segs.push({ a, b, len });
+    total += len;
+  }
+  if (total < 1e-9) return poly.slice();
+  const out = [];
+  const step = total / count;
+  let si = 0;
+  let acc = 0;
+  for (let k = 0; k < count; k++) {
+    const target = k * step;
+    while (si < segs.length - 1 && acc + segs[si].len < target) {
+      acc += segs[si].len;
+      si++;
+    }
+    const s = segs[si];
+    const t = s.len > 1e-9 ? Math.max(0, Math.min(1, (target - acc) / s.len)) : 0;
+    out.push({ x: s.a.x + (s.b.x - s.a.x) * t, y: s.a.y + (s.b.y - s.a.y) * t });
+  }
+  return out;
+}
+
+// Robust 2D line fit (RANSAC pair consensus + Total Least Squares refit on inliers).
+// Returns unit-normal line { a, b, c, inliers, total } where a*x + b*y + c = 0.
+function fitRobustLine2D(pts, tol) {
+  if (!Array.isArray(pts) || pts.length < 3) return null;
+  let bestLine = null;
+  let bestScore = -1;
+  const n = pts.length;
+  const stride = Math.max(1, Math.floor(n / 20));
+  for (let i = 0; i < n; i += stride) {
+    for (let j = i + stride; j < n; j += stride) {
+      const dx = pts[j].x - pts[i].x;
+      const dy = pts[j].y - pts[i].y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-6) continue;
+      const a = -dy / len;
+      const b = dx / len;
+      const c = -(a * pts[i].x + b * pts[i].y);
+      let score = 0;
+      for (const p of pts) {
+        const d = Math.abs(a * p.x + b * p.y + c);
+        if (d <= tol) score += 1 - (d / tol) * 0.5;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestLine = { a, b, c };
+      }
+    }
+  }
+  if (!bestLine) return null;
+  const inliers = pts.filter(p => Math.abs(bestLine.a * p.x + bestLine.b * p.y + bestLine.c) <= tol * 1.25);
+  if (inliers.length < 3) return { ...bestLine, inliers: inliers.length, total: pts.length };
+  let mx = 0;
+  let my = 0;
+  for (const p of inliers) {
+    mx += p.x;
+    my += p.y;
+  }
+  mx /= inliers.length;
+  my /= inliers.length;
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (const p of inliers) {
+    const dx = p.x - mx;
+    const dy = p.y - my;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+  const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const ux = Math.cos(ang);
+  const uy = Math.sin(ang);
+  const a = -uy;
+  const b = ux;
+  const c = -(a * mx + b * my);
+  return { a, b, c, inliers: inliers.length, total: pts.length };
+}
+
+function intersectLines2D(l1, l2) {
+  if (!l1 || !l2) return null;
+  const det = l1.a * l2.b - l2.a * l1.b;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
+  return {
+    x: (l1.b * l2.c - l2.b * l1.c) / det,
+    y: (l2.a * l1.c - l1.a * l2.c) / det,
+  };
+}
+
+// Fit a sharp 4-corner quadrilateral by intersecting robust straight lines fitted to the 4 OBB sides.
+// Unlike RDP vertex simplification, this recovers exact physical corners even if one corner is shadowed,
+// chamfered, or affected by lens aberration along the rim.
+function fitQuadFromStraightSides(normPoly) {
+  const dense = resampleClosedPolygon(normPoly, 240);
+  if (dense.length < 24) return null;
+  const topPts = dense.filter(p => p.y <= 0.16 && p.x >= 0.08 && p.x <= 0.92);
+  const botPts = dense.filter(p => p.y >= 0.84 && p.x >= 0.08 && p.x <= 0.92);
+  const leftPts = dense.filter(p => p.x <= 0.16 && p.y >= 0.08 && p.y <= 0.92);
+  const rightPts = dense.filter(p => p.x >= 0.84 && p.y >= 0.08 && p.y <= 0.92);
+  if (topPts.length < 6 || botPts.length < 6 || leftPts.length < 6 || rightPts.length < 6) return null;
+
+  const lTop = fitRobustLine2D(topPts, 0.022);
+  const lRight = fitRobustLine2D(rightPts, 0.022);
+  const lBot = fitRobustLine2D(botPts, 0.022);
+  const lLeft = fitRobustLine2D(leftPts, 0.022);
+  const sides = [lTop, lRight, lBot, lLeft];
+  if (sides.some(s => !s || s.inliers < Math.max(5, s.total * 0.58))) return null;
+
+  const tl = intersectLines2D(lLeft, lTop);
+  const tr = intersectLines2D(lTop, lRight);
+  const br = intersectLines2D(lRight, lBot);
+  const bl = intersectLines2D(lBot, lLeft);
+  const corners = [tl, tr, br, bl];
+  if (corners.some(p => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < -0.15 || p.x > 1.15 || p.y < -0.15 || p.y > 1.15)) {
+    return null;
+  }
+  return orderQuadCorners(corners);
+}
+
 // Attempt to simplify a polygon cleanly to 4 corners (for perspective rectangles).
 function tryFitQuad(poly) {
   const hull = computeConvexHull(poly);
@@ -476,32 +604,50 @@ export function classifyTableShape(normPoly, aspectRatio) {
 
   let quadIoU = 0;
   let maxCornerDist = 1;
-  const quad = tryFitQuad(normPoly);
-  if (quad) {
-    const qMask = rasterizeNormalizedPolygon(quad, R);
+  let quad = null;
+
+  const evalQuad = (cand) => {
+    if (!cand) return null;
+    const qMask = rasterizeNormalizedPolygon(cand, R);
     let qInter = 0;
     let qUnion = 0;
     for (let i = 0; i < R * R; i++) {
       if (polyMask[i] && qMask[i]) qInter++;
       if (polyMask[i] || qMask[i]) qUnion++;
     }
-    quadIoU = qUnion > 0 ? qInter / qUnion : 0;
-    // Measure how tightly the real table contour reaches each of the 4 fitted quad corners
-    // (sharp keystoned perspective rectangles reach all 4 corners; rounded rectangles cut corners off).
-    maxCornerDist = 0;
-    for (const qv of quad) {
+    const iou = qUnion > 0 ? qInter / qUnion : 0;
+    let mcd = 0;
+    for (const qv of cand) {
       let bestD = Infinity;
       for (const pv of normPoly) {
         const d = Math.hypot(pv.x - qv.x, pv.y - qv.y);
         if (d < bestD) bestD = d;
       }
-      if (bestD > maxCornerDist) maxCornerDist = bestD;
+      if (bestD > mcd) mcd = bestD;
     }
+    return { cand, iou, mcd };
+  };
+
+  const lineQuadEval = evalQuad(fitQuadFromStraightSides(normPoly));
+  const rdpQuadEval = evalQuad(tryFitQuad(normPoly));
+  let chosenQuadEval = rdpQuadEval;
+  if (lineQuadEval) {
+    // Prefer straight-side line intersection when it matches the mask well (recovers true sharp corners
+    // instead of RDP picking an inner chamfer vertex!).
+    const lineBonus = rectFill >= 0.88 ? 0.015 : 0;
+    if (!rdpQuadEval || lineQuadEval.iou + lineBonus >= rdpQuadEval.iou) {
+      chosenQuadEval = lineQuadEval;
+    }
+  }
+  if (chosenQuadEval) {
+    quad = chosenQuadEval.cand;
+    quadIoU = chosenQuadEval.iou;
+    maxCornerDist = chosenQuadEval.mcd;
   }
 
   let detectedKind = "polygon";
   const isSharpPerspectiveQuad = quadIoU >= 0.945 && maxCornerDist <= 0.065 && rectFill >= 0.76;
-  const isBarrelDistortedRect = rectFill >= 0.91 && quadIoU >= 0.90 && maxCornerDist <= 0.035;
+  const isBarrelDistortedRect = rectFill >= 0.91 && quadIoU >= 0.90 && maxCornerDist <= 0.045;
   if ((rectFill >= 0.91 && quadIoU >= 0.93) || isSharpPerspectiveQuad || isBarrelDistortedRect) {
     detectedKind = "rectangle";
   } else if (ellipseIoU >= 0.90) {
@@ -619,7 +765,7 @@ function traceOuterBoundary(mask, w, h) {
 export function detectTableContourFromFrame(frame, {
   inlierCamPoints = [],
   projectorQuadInCam = null,
-  workingMaxWidth = 320,
+  workingMaxWidth = 480,
 } = {}) {
   if (!frame || !(frame.width >= 16) || !(frame.height >= 16)) {
     throw new Error("Invalid camera frame for table detection.");
@@ -920,7 +1066,7 @@ export function detectTableContourFromFrame(frame, {
   //     gradients across the same surface (e.g. L=140 center -> L=196 bright left edge). Expanding
   //     outward ONLY across smooth neighbor steps (never jumping a physical edge cliff!) with
   //     matching tabletop chromaticity recovers all bright/shaded corners cleanly without leaking.
-  if (!primaryRes.leaked && seedP85 <= 20) {
+  if (!primaryRes.leaked && seedMed <= 18 && seedP85 <= 35) {
     const mL = 0.299 * mR + 0.587 * mG + 0.114 * mB;
     const seedChromas = seedPts.map(pt => Math.hypot((R[pt.idx] - G[pt.idx]) - mRG, (B[pt.idx] - G[pt.idx]) - mBG));
     const seedChromaP95 = seedChromas.length ? percentile(seedChromas, 0.95) : 8;
@@ -950,7 +1096,7 @@ export function detectTableContourFromFrame(frame, {
     const tryGrow = (fromIdx, toIdx) => {
       if (grown[toIdx]) return;
       const stepDiff = Math.hypot(R[toIdx] - R[fromIdx], G[toIdx] - G[fromIdx], B[toIdx] - B[fromIdx]);
-      if (stepDiff > 15) return;
+      if (stepDiff > 18) return;
       const cDist = Math.hypot((R[toIdx] - G[toIdx]) - mRG, (B[toIdx] - G[toIdx]) - mBG);
       if (cDist > maxChroma) return;
       if (L[toIdx] < minL || L[toIdx] > maxL) return;
@@ -967,7 +1113,7 @@ export function detectTableContourFromFrame(frame, {
       if (y + 1 < h) tryGrow(idx, idx + w);
     }
     const grownRes = extractSeededFilled(grown);
-    if (!grownRes.leaked && grownRes.borderFrac <= primaryRes.borderFrac + 0.12 && grownRes.inliersInside >= primaryRes.inliersInside) {
+    if (!grownRes.leaked && grownRes.borderFrac <= primaryRes.borderFrac + 0.16 && grownRes.inliersInside >= primaryRes.inliersInside) {
       primaryRes = grownRes;
     }
   }
@@ -1187,6 +1333,212 @@ export function detectTableContourFromFrame(frame, {
   };
 }
 
+// Full-resolution 1D scanline edge refinement for rectangular tables directly on the active camera frame.
+// Samples 40 perpendicular profiles per side in full RGB resolution, finds each side's sharpest physical
+// tabletop -> floor transition using local interior color adaptation, maps hits into undistorted projector
+// space, runs RANSAC + TLS straight-line fitting per side, and intersects the 4 lines to get exact corners.
+function refineRectCornersOnFullFrame(roughCornersProj, {
+  frame,
+  cameraToProjector,
+  projectorToCamera,
+  projectorSize,
+}) {
+  if (!frame || !(frame.width >= 64) || !(frame.height >= 64) || roughCornersProj?.length !== 4) {
+    return roughCornersProj;
+  }
+  const cw = frame.width;
+  const ch = frame.height;
+  const hasRgba = Boolean(frame.rgba && frame.rgba.length >= cw * ch * 4);
+  if (!hasRgba && !frame.pixels) return roughCornersProj;
+
+  const sampleColor = (x, y) => {
+    const ix = Math.max(0, Math.min(cw - 1, Math.round(x)));
+    const iy = Math.max(0, Math.min(ch - 1, Math.round(y)));
+    if (hasRgba) {
+      const o = (iy * cw + ix) * 4;
+      return [frame.rgba[o], frame.rgba[o + 1], frame.rgba[o + 2]];
+    }
+    const v = frame.pixels[iy * cw + ix];
+    return [v, v, v];
+  };
+
+  const W = projectorSize.width;
+  const H = projectorSize.height;
+  const searchScale = Math.max(0.5, Math.min(2.0, cw / 1920));
+  const dMin = -Math.round(36 * searchScale);
+  const dMax = Math.round(48 * searchScale);
+  const inStart = -Math.round(32 * searchScale);
+  const inEnd = -Math.round(14 * searchScale);
+  const scanLo = -Math.round(20 * searchScale);
+  const scanHi = Math.round(38 * searchScale);
+  const stepGrad = Math.max(2, Math.round(4 * searchScale));
+  const stepFar = Math.max(4, Math.round(8 * searchScale));
+  const lineTol = Math.max(3.0, Math.min(W, H) * 0.004);
+  const maxShift = Math.min(W, H) * 0.065;
+
+  const centerProj = polygonCentroid(roughCornersProj);
+  const roughArea = polygonArea(roughCornersProj);
+  const refinedLines = [];
+
+  for (let s = 0; s < 4; s++) {
+    const pA = roughCornersProj[s];
+    const pB = roughCornersProj[(s + 1) % 4];
+    const dx = pB.x - pA.x;
+    const dy = pB.y - pA.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 10) return roughCornersProj;
+
+    const rA = -dy / len;
+    const rB = dx / len;
+    const roughLine = { a: rA, b: rB, c: -(rA * pA.x + rB * pA.y) };
+
+    let nx = dy / len;
+    let ny = -dx / len;
+    const mid = { x: (pA.x + pB.x) * 0.5, y: (pA.y + pB.y) * 0.5 };
+    if ((mid.x - centerProj.x) * nx + (mid.y - centerProj.y) * ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const sideHitsProj = [];
+    const N = 40;
+    for (let k = 0; k < N; k++) {
+      const t = 0.06 + (0.88 * k) / (N - 1);
+      const pBase = { x: pA.x + dx * t, y: pA.y + dy * t };
+      const cBase = projectorToCamera(pBase);
+      const cOut = projectorToCamera({ x: pBase.x + nx * 12, y: pBase.y + ny * 12 });
+      const odx = cOut.x - cBase.x;
+      const ody = cOut.y - cBase.y;
+      const olen = Math.hypot(odx, ody);
+      if (!Number.isFinite(olen) || olen < 1e-6) continue;
+      const ux = odx / olen;
+      const uy = ody / olen;
+
+      const profLen = dMax - dMin + 1;
+      const prof = new Array(profLen);
+      for (let d = dMin; d <= dMax; d++) {
+        const sx = cBase.x + ux * d;
+        const sy = cBase.y + uy * d;
+        if (sx < 2 || sx >= cw - 2 || sy < 2 || sy >= ch - 2) {
+          prof[d - dMin] = null;
+        } else {
+          prof[d - dMin] = sampleColor(sx, sy);
+        }
+      }
+
+      const inRs = [];
+      const inGs = [];
+      const inBs = [];
+      for (let d = inStart; d <= inEnd; d++) {
+        const c = prof[d - dMin];
+        if (c) {
+          inRs.push(c[0]);
+          inGs.push(c[1]);
+          inBs.push(c[2]);
+        }
+      }
+      if (inRs.length < 6) continue;
+      const ir = medianOf(inRs);
+      const ig = medianOf(inGs);
+      const ib = medianOf(inBs);
+      const inDists = [];
+      for (let d = inStart; d <= inEnd; d++) {
+        const c = prof[d - dMin];
+        if (c) inDists.push(Math.hypot(c[0] - ir, c[1] - ig, c[2] - ib));
+      }
+      const inNoise = Math.max(4, medianOf(inDists) * 2.5);
+
+      let bestScore = -1;
+      let bestD = null;
+      for (let d = scanLo; d <= scanHi; d++) {
+        const idxIn = d - stepGrad - dMin;
+        const idxAt = d - dMin;
+        const idxOut1 = d + stepGrad - dMin;
+        const idxOut2 = d + stepFar - dMin;
+        if (idxIn < 0 || idxOut2 >= profLen) continue;
+        const cIn = prof[idxIn];
+        const cAt = prof[idxAt];
+        const cOut1 = prof[idxOut1];
+        const cOut2 = prof[idxOut2];
+        if (!cIn || !cAt || !cOut1 || !cOut2) continue;
+        const distIn = Math.hypot(cIn[0] - ir, cIn[1] - ig, cIn[2] - ib);
+        const distOut1 = Math.hypot(cOut1[0] - ir, cOut1[1] - ig, cOut1[2] - ib);
+        const distOut2 = Math.hypot(cOut2[0] - ir, cOut2[1] - ig, cOut2[2] - ib);
+        if (distIn > Math.max(28, inNoise * 3.5)) continue;
+        if (distOut1 < Math.max(24, inNoise * 2.5) || distOut2 < Math.max(24, inNoise * 2.5)) continue;
+        const localGrad = Math.hypot(cOut1[0] - cIn[0], cOut1[1] - cIn[1], cOut1[2] - cIn[2]);
+        const score = localGrad + Math.min(distOut1, distOut2) * 0.35 - distIn * 0.5;
+        if (score > bestScore) {
+          bestScore = score;
+          bestD = d;
+        }
+      }
+
+      if (bestD !== null) {
+        const peakWin = Math.max(2, Math.round(3 * searchScale));
+        let peakG = -1;
+        let peakD = bestD;
+        for (let dd = bestD - peakWin; dd <= bestD + peakWin; dd++) {
+          const iA = dd - 1 - dMin;
+          const iB = dd + 1 - dMin;
+          if (iA < 0 || iB >= profLen || !prof[iA] || !prof[iB]) continue;
+          const g = Math.hypot(prof[iB][0] - prof[iA][0], prof[iB][1] - prof[iA][1], prof[iB][2] - prof[iA][2]);
+          if (g > peakG) {
+            peakG = g;
+            peakD = dd;
+          }
+        }
+        // Parabolic sub-pixel peak refinement when neighbors exist
+        let subD = peakD;
+        const gAt = (dd) => {
+          const iA = dd - 1 - dMin;
+          const iB = dd + 1 - dMin;
+          if (iA < 0 || iB >= profLen || !prof[iA] || !prof[iB]) return -1;
+          return Math.hypot(prof[iB][0] - prof[iA][0], prof[iB][1] - prof[iA][1], prof[iB][2] - prof[iA][2]);
+        };
+        const gPrev = gAt(peakD - 1);
+        const gCurr = gAt(peakD);
+        const gNext = gAt(peakD + 1);
+        if (gPrev >= 0 && gCurr >= 0 && gNext >= 0) {
+          const denom = gPrev - 2 * gCurr + gNext;
+          if (Math.abs(denom) > 1e-6) {
+            subD += Math.max(-0.5, Math.min(0.5, 0.5 * (gPrev - gNext) / denom));
+          }
+        }
+        const hitCam = { x: cBase.x + ux * subD, y: cBase.y + uy * subD };
+        const hitProj = cameraToProjector(hitCam);
+        if (Number.isFinite(hitProj.x) && Number.isFinite(hitProj.y)) {
+          sideHitsProj.push(hitProj);
+        }
+      }
+    }
+
+    const fitted = fitRobustLine2D(sideHitsProj, lineTol);
+    const shiftAtMid = fitted ? Math.abs(fitted.a * mid.x + fitted.b * mid.y + fitted.c) : Infinity;
+    const accepted = fitted
+      && sideHitsProj.length >= 14
+      && fitted.inliers >= 12
+      && fitted.inliers >= sideHitsProj.length * 0.55
+      && shiftAtMid <= maxShift;
+    refinedLines.push(accepted ? fitted : roughLine);
+  }
+
+  const refined = [
+    intersectLines2D(refinedLines[3], refinedLines[0]), // TL
+    intersectLines2D(refinedLines[0], refinedLines[1]), // TR
+    intersectLines2D(refinedLines[1], refinedLines[2]), // BR
+    intersectLines2D(refinedLines[2], refinedLines[3]), // BL
+  ];
+  if (refined.some(p => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))) {
+    return roughCornersProj;
+  }
+  const refArea = polygonArea(refined);
+  if (!(refArea > roughArea * 0.72 && refArea < roughArea * 1.38)) {
+    return roughCornersProj;
+  }
+  return refined;
+}
+
 // ---------------------------------------------------------------------------
 // 3. Table Shape Fitting ("table-shape" vs "rectangle") & Projector Mapping
 // ---------------------------------------------------------------------------
@@ -1197,7 +1549,8 @@ export function fitTableCalibrationGeometry({
   projectorToCamera,
   projectorSize,
   fitMode = "table-shape",
-  margin = 0.015,
+  margin = 0.004,
+  frame = null,
 }) {
   if (!Array.isArray(cameraContour) || cameraContour.length < 3) {
     throw new Error("Table contour is empty.");
@@ -1309,13 +1662,37 @@ export function fitTableCalibrationGeometry({
     return [0, 1, 2, 3].map(i => pArr[(bestK + i) % 4]);
   }
 
+  const clampToProjector = (quad) => {
+    let clampedDist = 0;
+    const out = quad.map(p => {
+      const cx = Math.min(W - padX, Math.max(padX, p.x));
+      const cy = Math.min(H - padY, Math.max(padY, p.y));
+      clampedDist = Math.max(clampedDist, Math.hypot(cx - p.x, cy - p.y));
+      return { x: cx, y: cy };
+    });
+    return { corners: out, clampedDist };
+  };
+
   let projectorCorners;
   let contourNorm = null;
   let aspectRatio = obb.aspectRatio;
+  let isClippedToProjector = clippedToProjector;
 
   if (shapeInfo.detectedKind === "rectangle" && shapeInfo.quad) {
-    // Crisp 4-corner rectangle (in either fitMode!): use exact perspective quad corners!
-    projectorCorners = canonicalizeCornersToCamera(shapeInfo.quad.map(p => obb.toWorld(p.x, p.y)));
+    // Crisp 4-corner rectangle (in either fitMode!): use exact perspective quad corners
+    // and optionally snap all 4 sides to sub-pixel physical edges on the full camera frame!
+    let rectProj = canonicalizeCornersToCamera(shapeInfo.quad.map(p => obb.toWorld(p.x, p.y)));
+    if (frame && !clippedToProjector) {
+      rectProj = canonicalizeCornersToCamera(refineRectCornersOnFullFrame(rectProj, {
+        frame,
+        cameraToProjector,
+        projectorToCamera,
+        projectorSize,
+      }));
+    }
+    const clamped = clampToProjector(rectProj);
+    projectorCorners = clamped.corners;
+    if (clamped.clampedDist > 6) isClippedToProjector = true;
     const topW = distance(projectorCorners[0], projectorCorners[1]);
     const botW = distance(projectorCorners[3], projectorCorners[2]);
     const leftH = distance(projectorCorners[0], projectorCorners[3]);
@@ -1326,12 +1703,13 @@ export function fitTableCalibrationGeometry({
     // Force rectangular play area inside a non-rectangular table (oval, circle, rounded-rect, polygon):
     // Fit the maximum-area rectangle strictly inscribed inside the detected table contour!
     const inscribed = computeMaxInscribedRectangle(normContourPts, 128);
-    projectorCorners = canonicalizeCornersToCamera([
+    const clamped = clampToProjector(canonicalizeCornersToCamera([
       obb.toWorld(inscribed.minX, inscribed.minY),
       obb.toWorld(inscribed.maxX, inscribed.minY),
       obb.toWorld(inscribed.maxX, inscribed.maxY),
       obb.toWorld(inscribed.minX, inscribed.maxY),
-    ]);
+    ]));
+    projectorCorners = clamped.corners;
     const rectW = (distance(projectorCorners[0], projectorCorners[1]) + distance(projectorCorners[3], projectorCorners[2])) * 0.5;
     const rectH = (distance(projectorCorners[0], projectorCorners[3]) + distance(projectorCorners[1], projectorCorners[2])) * 0.5;
     aspectRatio = rectW / Math.max(1e-6, rectH);
@@ -1350,7 +1728,7 @@ export function fitTableCalibrationGeometry({
     const rightH = distance(projectorCorners[1], projectorCorners[2]);
     aspectRatio = ((topW + botW) * 0.5) / Math.max(1e-6, (leftH + rightH) * 0.5);
 
-    if ((shapeInfo.detectedKind === "circle" || shapeInfo.detectedKind === "oval") && shapeInfo.ellipseIoU >= 0.93 && !clippedToProjector) {
+    if ((shapeInfo.detectedKind === "circle" || shapeInfo.detectedKind === "oval") && shapeInfo.ellipseIoU >= 0.93 && !isClippedToProjector) {
       contourNorm = buildSmoothEllipseContour(64);
     } else {
       const HprojToBoard = solve4PointHomography(projectorCorners, [
@@ -1436,7 +1814,7 @@ export function fitTableCalibrationGeometry({
     aspectRatio,
     projectorCorners,
     cameraCorners,
-    clippedToProjector,
+    clippedToProjector: isClippedToProjector,
   };
 }
 
@@ -1493,9 +1871,18 @@ export async function refineTableProjectionGrid({ boardMapper, initial, projecto
       best = { grid, matches, error };
       if (error <= level.target) break;
       const candidate = updateGrid(grid, best);
+      // Keep border vertices cleanly inside the projector frame when a table edge sits right near 0 or W/H.
+      const clampedCandidate = {
+        srcXs: candidate.srcXs,
+        srcYs: candidate.srcYs,
+        points: candidate.points.map(row => row.map(pt => ({
+          x: pt.x < 0 && pt.x > -14 ? 0.5 : (pt.x > size.width && pt.x < size.width + 14 ? size.width - 0.5 : pt.x),
+          y: pt.y < 0 && pt.y > -14 ? 0.5 : (pt.y > size.height && pt.y < size.height + 14 ? size.height - 0.5 : pt.y),
+        }))),
+      };
       try {
-        normalizeGrid(candidate, size);
-        grid = candidate;
+        normalizeGrid(clampedCandidate, size);
+        grid = clampedCandidate;
       } catch {
         break;
       }

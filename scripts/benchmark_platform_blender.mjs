@@ -253,6 +253,7 @@ async function main() {
             projectorToCamera: plane.projectorToCamera,
             projectorSize: projSize,
             fitMode: "table-shape",
+            frame: unlit,
           });
           normalizeGrid(fitShape.initialGrid, projSize);
 
@@ -262,6 +263,7 @@ async function main() {
             projectorToCamera: plane.projectorToCamera,
             projectorSize: projSize,
             fitMode: "rectangle",
+            frame: unlit,
           });
           normalizeGrid(fitRect.initialGrid, projSize);
 

@@ -20,7 +20,7 @@ import {
   pointInPolygonXY,
   solve4PointHomography,
 } from "../src/app/runtime/calibration/table-calibration.js";
-import { normalizeGrid, projectPoint } from "../src/app/runtime/calibration/calibration-math.js";
+import { fitRadialDistortedPlane, normalizeGrid, projectPoint } from "../src/app/runtime/calibration/calibration-math.js";
 import { createCalibrationSession } from "../src/server/calibration-session.mjs";
 
 // Build a realistic synthetic RGBA + luma camera frame with a textured room floor and a table surface.
@@ -599,4 +599,138 @@ test("Scenario T8: Richly printed Grimdark battlemat over oak parquet floor with
   assert.ok(Math.abs(Math.max(...xs) - 480) < 10, `Right edge off: ${Math.max(...xs)}`);
   assert.ok(Math.abs(Math.min(...ys) - 80) < 10, `Top edge off: ${Math.min(...ys)}`);
   assert.ok(Math.abs(Math.max(...ys) - 280) < 12, `Bottom edge should exclude cast shadow & glare, got ${Math.max(...ys)}`);
+});
+
+test("Scenario T9: Wide-angle barrel-distorted camera (k1=0.16) + bright side gradient + leaf seams snaps to exact 4 table edges", () => {
+  const cw = 960;
+  const ch = 540;
+  const projW = 1920;
+  const projH = 1080;
+  const aspect = cw / ch;
+  const trueK1 = 0.16;
+
+  // Undistorted camera -> distorted camera (barrel distortion)
+  const distort = (ux, uy) => {
+    const nx = ux / cw - 0.5;
+    const ny = uy / ch - 0.5;
+    const ru = Math.hypot(nx * aspect, ny);
+    if (ru < 1e-9) return { x: ux, y: uy };
+    let rd = ru;
+    for (let i = 0; i < 8; i++) rd -= (rd * (1 + trueK1 * rd * rd) - ru) / (1 + 3 * trueK1 * rd * rd);
+    const s = rd / ru;
+    return { x: (0.5 + nx * s) * cw, y: (0.5 + ny * s) * ch };
+  };
+  const undistort = (cx, cy) => {
+    const nx = cx / cw - 0.5;
+    const ny = cy / ch - 0.5;
+    const r2 = (nx * aspect) * (nx * aspect) + ny * ny;
+    const f = 1 + trueK1 * r2;
+    return { x: (0.5 + nx * f) * cw, y: (0.5 + ny * f) * ch };
+  };
+
+  // True physical table occupies projector [0.08..0.92] x [0.06..0.90] (undistorted cam [90..870] x [45..495])
+  const projCornersTrue = [
+    { x: projW * 0.08, y: projH * 0.06 },
+    { x: projW * 0.92, y: projH * 0.06 },
+    { x: projW * 0.92, y: projH * 0.90 },
+    { x: projW * 0.08, y: projH * 0.90 },
+  ];
+  const undistCamCornersTrue = [
+    { x: 90, y: 45 },
+    { x: 870, y: 45 },
+    { x: 870, y: 495 },
+    { x: 90, y: 495 },
+  ];
+  const Hp2u = solve4PointHomography(projCornersTrue, undistCamCornersTrue);
+  const Hu2p = solve4PointHomography(undistCamCornersTrue, projCornersTrue);
+
+  // Build synthetic 9x7 projector dots: inner 25 dots are seed inliers; outer tabletop ring + floor outlier in allPairs!
+  const allPairs = [];
+  const seedInliers = [];
+  let id = 1;
+  for (let r = 0; r < 7; r++) {
+    for (let c = 0; c < 9; c++) {
+      const px = ((c + 0.5) / 9) * projW;
+      const py = ((r + 0.5) / 7) * projH;
+      const onTable = px >= projW * 0.08 && px <= projW * 0.92 && py >= projH * 0.06 && py <= projH * 0.90;
+      const u = projectPoint(Hp2u, { x: px, y: py });
+      const d = distort(u.x, u.y);
+      const pair = onTable
+        ? { id, src: { x: px, y: py }, dst: d }
+        : { id, src: { x: px, y: py }, dst: { x: d.x + 55, y: d.y + 40 } }; // floor parallax jump!
+      allPairs.push(pair);
+      if (onTable && c >= 2 && c <= 6 && r >= 1 && r <= 5) seedInliers.push(pair);
+      id++;
+    }
+  }
+  const baseFit = { at: pt => projectPoint(Hp2u, pt), matrix: Hp2u, inverse: Hu2p, inliers: seedInliers };
+  const planeFit = fitRadialDistortedPlane(allPairs, baseFit, cw, ch, { width: projW, height: projH }, 10, ch * 0.18);
+  assert.ok(Math.abs(planeFit.lensK1 - trueK1) < 0.015, `Expected k1 ≈ ${trueK1}, got ${planeFit.lensK1}`);
+  assert.ok(planeFit.inliers.length > seedInliers.length + 10, `Expected outer tabletop dots recovered (${planeFit.inliers.length} vs ${seedInliers.length})`);
+  // Floor outliers must remain excluded
+  for (const inl of planeFit.inliers) {
+    assert.ok(inl.src.x >= projW * 0.08 && inl.src.x <= projW * 0.92 && inl.src.y >= projH * 0.06 && inl.src.y <= projH * 0.90, "Floor outlier must not enter tabletop inliers");
+  }
+
+  // Render realistic barrel-distorted white dining table with curved bright-left lighting & 2 thin dark vertical leaf seams!
+  const rgba = new Uint8ClampedArray(cw * ch * 4);
+  const pixels = new Uint8Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const u = undistort(x, y);
+      const inTable = u.x >= 90 && u.x <= 870 && u.y >= 45 && u.y <= 495;
+      let r, g, b;
+      if (inTable) {
+        const tx = (u.x - 90) / 780;
+        // Curved non-linear lighting (bright left edge L=198 -> shaded center L=136 -> right L=152)
+        const bright = 136 + 62 * Math.pow(Math.max(0, 1 - tx * 1.9), 2) + 16 * Math.max(0, tx - 0.5);
+        r = Math.round(bright - 4);
+        g = Math.round(bright + 2);
+        b = Math.round(bright + 6);
+        // Two thin vertical table leaf seams
+        if (Math.abs(u.x - 410) < 1.5 || Math.abs(u.x - 560) < 1.5) { r = 28; g = 30; b = 32; }
+      } else {
+        // Dark room couch on left, warm oak floor on top/right
+        if (x < 90 && y > 120) { r = 42; g = 45; b = 36; }
+        else { r = 98; g = 74; b = 44; }
+      }
+      const idx = y * cw + x;
+      rgba[idx * 4] = r; rgba[idx * 4 + 1] = g; rgba[idx * 4 + 2] = b; rgba[idx * 4 + 3] = 255;
+      pixels[idx] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+    }
+  }
+
+  const frame = { width: cw, height: ch, rgba, pixels };
+  const camToProj = pt => {
+    const res = { ...planeFit.inverseAt(pt) };
+    for (let i = 0; i < 4; i++) {
+      const a = planeFit.at(res);
+      const b = planeFit.at({ x: res.x + 1, y: res.y });
+      const c = planeFit.at({ x: res.x, y: res.y + 1 });
+      const det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+      const ux = ((pt.x - a.x) * (c.y - a.y) - (pt.y - a.y) * (c.x - a.x)) / det;
+      const uy = ((pt.y - a.y) * (b.x - a.x) - (pt.x - a.x) * (b.y - a.y)) / det;
+      res.x += ux; res.y += uy;
+      if (Math.hypot(ux, uy) < 0.05) break;
+    }
+    return res;
+  };
+  const det = detectTableContourFromFrame(frame, { inlierCamPoints: planeFit.inliers.map(p => p.dst) });
+  assert.equal(det.usedPlaneFallback, false);
+  const fitted = fitTableCalibrationGeometry({
+    cameraContour: det.contour,
+    cameraToProjector: camToProj,
+    projectorToCamera: pt => planeFit.at(pt),
+    projectorSize: { width: projW, height: projH },
+    fitMode: "table-shape",
+    frame,
+  });
+  assert.equal(fitted.detectedKind, "rectangle", "Wide-angle rectangular table must classify cleanly as rectangle");
+  assert.equal(fitted.tableShape.contour, null, "Clean rectangle must have no jagged clip contour");
+  // Verify ALL 4 fitted projector corners land within 8px of the true physical corners (zero edge shrinkage!)
+  for (let i = 0; i < 4; i++) {
+    const err = Math.hypot(fitted.projectorCorners[i].x - projCornersTrue[i].x, fitted.projectorCorners[i].y - projCornersTrue[i].y);
+    assert.ok(err < 8, `Corner ${i} drifted by ${err.toFixed(1)}px (expected < 8px)`);
+  }
+  normalizeGrid(fitted.initialGrid, { width: projW, height: projH });
 });

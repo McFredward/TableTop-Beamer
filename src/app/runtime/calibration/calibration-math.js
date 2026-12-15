@@ -252,7 +252,7 @@ export function detectDots(cv, dark, lit, contains, { threshold = DOT_THRESHOLD,
 }
 
 function interpolateProjector(fit, camera) {
-  const result = projectPoint(fit.inverse, camera);
+  const result = fit.inverseAt ? { ...fit.inverseAt(camera) } : projectPoint(fit.inverse, camera);
   for (let i = 0; i < 4; i++) {
     const delta = toProjectorDelta(fit, result, camera, fit.at(result));
     result.x += delta.x;
@@ -339,6 +339,185 @@ function pointInPoly2D(pt, poly) {
     }
   }
   return inside;
+}
+
+function solveNormalizedHomographyLS(srcPts, dstPts) {
+  if (srcPts.length < 4) return null;
+  const A = Array.from({ length: 8 }, () => new Float64Array(8));
+  const b = new Float64Array(8);
+  for (let i = 0; i < srcPts.length; i++) {
+    const { x, y } = srcPts[i];
+    const { x: u, y: v } = dstPts[i];
+    const rows = [
+      [x, y, 1, 0, 0, 0, -x * u, -y * u, u],
+      [0, 0, 0, x, y, 1, -x * v, -y * v, v],
+    ];
+    for (const r of rows) {
+      for (let j = 0; j < 8; j++) {
+        b[j] += r[j] * r[8];
+        for (let k = 0; k < 8; k++) A[j][k] += r[j] * r[k];
+      }
+    }
+  }
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let c = 0; c < 8; c++) {
+    let piv = c;
+    for (let r = c + 1; r < 8; r++) {
+      if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    }
+    if (Math.abs(M[piv][c]) < 1e-12) return null;
+    [M[c], M[piv]] = [M[piv], M[c]];
+    const d = M[c][c];
+    for (let k = c; k <= 8; k++) M[c][k] /= d;
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const f = M[r][c];
+      for (let k = c; k <= 8; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return [...M.map(r => r[8]), 1];
+}
+
+// Fit a 1-parameter radial lens distortion model (Brown-Conrady k1) on top of the tabletop homography.
+// Essential for wide-angle Raspberry Pi cameras whose radial barrel distortion bows straight table edges
+// and causes linear RANSAC to drop outer tabletop dots near the frame borders.
+// Activates ONLY when radial undistortion genuinely reduces reprojection error (flat lenses stay k1 = 0).
+export function fitRadialDistortedPlane(allPairs, baseFit, camWidth, camHeight, projSize, planeTol, radius) {
+  const seedPairs = baseFit?.inliers ?? [];
+  if (seedPairs.length < 8 || !(camWidth > 0) || !(camHeight > 0)) return baseFit;
+
+  const aspect = camWidth / camHeight;
+  const W = projSize.width;
+  const H = projSize.height;
+
+  const undistortNorm = (cx, cy, k1) => {
+    const nx = cx - 0.5;
+    const ny = cy - 0.5;
+    const r2 = (nx * aspect) * (nx * aspect) + ny * ny;
+    const f = Math.max(0.25, 1 + k1 * r2);
+    return { x: 0.5 + nx * f, y: 0.5 + ny * f };
+  };
+
+  const distortNorm = (ux, uy, k1) => {
+    if (Math.abs(k1) < 1e-7) return { x: ux, y: uy };
+    const nx = ux - 0.5;
+    const ny = uy - 0.5;
+    const ru = Math.hypot(nx * aspect, ny);
+    if (ru < 1e-9) return { x: ux, y: uy };
+    let rd = ru;
+    for (let iter = 0; iter < 8; iter++) {
+      const f = rd * (1 + k1 * rd * rd) - ru;
+      const df = 1 + 3 * k1 * rd * rd;
+      if (df <= 0.1) break;
+      rd = Math.max(0, rd - f / df);
+    }
+    const s = rd / ru;
+    return { x: 0.5 + nx * s, y: 0.5 + ny * s };
+  };
+
+  const evaluateOn = (pairs, k1) => {
+    const pNorm = pairs.map(p => ({ x: p.src.x / W, y: p.src.y / H }));
+    const uNorm = pairs.map(p => undistortNorm(p.dst.x / camWidth, p.dst.y / camHeight, k1));
+    const Hp2u = solveNormalizedHomographyLS(pNorm, uNorm);
+    if (!Hp2u) return null;
+    let sumErr = 0;
+    let maxErr = 0;
+    for (let i = 0; i < pairs.length; i++) {
+      const uPred = projectPoint(Hp2u, pNorm[i]);
+      const dPred = distortNorm(uPred.x, uPred.y, k1);
+      const err = Math.hypot(dPred.x * camWidth - pairs[i].dst.x, dPred.y * camHeight - pairs[i].dst.y);
+      sumErr += err;
+      if (err > maxErr) maxErr = err;
+    }
+    return { k1, Hp2u, meanErr: sumErr / pairs.length, maxErr };
+  };
+
+  const findBestK = (pairs) => {
+    const base = evaluateOn(pairs, 0);
+    if (!base) return null;
+    let best = base;
+    for (let k = -0.12; k <= 0.52 + 1e-9; k += 0.02) {
+      const cand = evaluateOn(pairs, k);
+      if (cand && cand.meanErr < best.meanErr) best = cand;
+    }
+    const lo = Math.max(-0.15, best.k1 - 0.024);
+    const hi = Math.min(0.58, best.k1 + 0.024);
+    for (let k = lo; k <= hi + 1e-9; k += 0.002) {
+      const cand = evaluateOn(pairs, k);
+      if (cand && cand.meanErr < best.meanErr) best = cand;
+    }
+    return { base, best };
+  };
+
+  const initial = findBestK(seedPairs);
+  if (!initial) return baseFit;
+  const improved = initial.best.meanErr < initial.base.meanErr * 0.78
+    && (initial.base.meanErr - initial.best.meanErr) >= 0.75
+    && Math.abs(initial.best.k1) >= 0.015;
+  if (!improved) return baseFit;
+
+  // Recover outer tabletop dots that linear RANSAC previously dropped solely due to barrel distortion!
+  // Floor dots at Z = -75cm still fail the tight tolerance because of 3D height parallax.
+  const tightTol = Math.max(5.0, Math.min(8.5, planeTol * 0.70));
+  const seedIds = new Set(seedPairs.map(p => p.id));
+  const expanded = allPairs.filter(pair => {
+    const uPred = projectPoint(initial.best.Hp2u, { x: pair.src.x / W, y: pair.src.y / H });
+    const dPred = distortNorm(uPred.x, uPred.y, initial.best.k1);
+    const err = Math.hypot(dPred.x * camWidth - pair.dst.x, dPred.y * camHeight - pair.dst.y);
+    return err <= tightTol || (seedIds.has(pair.id) && err <= tightTol * 1.45);
+  });
+
+  const finalPairs = expanded.length >= seedPairs.length ? expanded : seedPairs;
+  const refined = findBestK(finalPairs);
+  const chosen = (refined && refined.best.meanErr <= tightTol) ? refined.best : initial.best;
+  const k1 = chosen.k1;
+  const Hp2u = chosen.Hp2u;
+  const Hu2p = solveNormalizedHomographyLS(
+    finalPairs.map(p => undistortNorm(p.dst.x / camWidth, p.dst.y / camHeight, k1)),
+    finalPairs.map(p => ({ x: p.src.x / W, y: p.src.y / H })),
+  );
+  if (!Hu2p) return baseFit;
+
+  const baseAt = (projPt) => {
+    const u = projectPoint(Hp2u, { x: projPt.x / W, y: projPt.y / H });
+    const d = distortNorm(u.x, u.y, k1);
+    return { x: d.x * camWidth, y: d.y * camHeight };
+  };
+  const inverseAt = (camPt) => {
+    const u = undistortNorm(camPt.x / camWidth, camPt.y / camHeight, k1);
+    const p = projectPoint(Hu2p, u);
+    return { x: p.x * W, y: p.y * H };
+  };
+
+  const residuals = finalPairs.map(({ src, dst }) => {
+    const estimate = baseAt(src);
+    return { src, x: dst.x - estimate.x, y: dst.y - estimate.y };
+  });
+
+  function at(point) {
+    const position = baseAt(point);
+    let weight = 0;
+    let dx = 0;
+    let dy = 0;
+    for (const residual of residuals) {
+      const ratio = distance(point, residual.src) / radius;
+      if (ratio >= 2) continue;
+      const w = Math.exp(-2 * ratio ** 2);
+      weight += w;
+      dx += w * residual.x;
+      dy += w * residual.y;
+    }
+    return { x: position.x + dx / Math.max(1, weight), y: position.y + dy / Math.max(1, weight) };
+  }
+
+  return {
+    at,
+    inverseAt,
+    matrix: baseFit.matrix,
+    inverse: baseFit.inverse,
+    inliers: finalPairs,
+    lensK1: k1,
+  };
 }
 
 // Measure the dominant tabletop plane directly from binary-coded projector dots (no printed board required).
@@ -454,12 +633,16 @@ export function registerProjectorPlane(cv, dark, lit, bitFrames, size) {
     fit = consistent.length >= 6 ? fitMap(cv, consistent, refitTol, 6, radius) : bestCand;
   }
 
+  // Compensate wide-angle camera radial barrel distortion (if present) and recover outer tabletop dots.
+  fit = fitRadialDistortedPlane(allPairs, fit, dark.width, dark.height, size, planeTol, radius);
+
   const spread = span(fit.inliers.map(pair => pair.src));
   if (spread.x < size.width * 0.16 || spread.y < size.height * 0.16) {
     throw new Error("Too few projected points were seen on the table. Keep the table clear and within the projector view.");
   }
   return {
     count: fit.inliers.length,
+    lensK1: fit.lensK1 ?? 0,
     inlierCamPoints: fit.inliers.map(pair => pair.dst),
     inlierProjPoints: fit.inliers.map(pair => pair.src),
     cameraToProjector: position => interpolateProjector(fit, position),

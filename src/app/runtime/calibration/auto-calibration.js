@@ -179,6 +179,7 @@ async function runTableCalibration(cv, board, session, signal, progress) {
       projectorToCamera: registeredProjector.projectorToCamera,
       projectorSize: unlit.size,
       fitMode: mode,
+      frame: unlit.gray,
     });
     const grid = normalizeGrid(fitted.initialGrid, unlit.size);
     const rectified = rectifyTableSnapshotToDataUrl(unlit.gray, fitted.boardMapper, fitted.tableShape);
