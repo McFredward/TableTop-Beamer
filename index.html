@@ -597,10 +597,14 @@
            aria-live="polite" hidden></p>
         <div class="board-status-row">
           <p id="board-status" class="status-line" aria-live="polite">Active board: -</p>
-          <button id="board-delete-current" type="button" class="board-delete-link"
-            aria-label="Delete current board" title="Delete current board">
-            Delete
-          </button>
+          <div class="board-status-actions">
+            <button id="new-board-wizard-open" type="button" class="rd-btn rd-btn-primary board-new-btn"
+              aria-haspopup="dialog">+ New board</button>
+            <button id="board-delete-current" type="button" class="board-delete-link"
+              aria-label="Delete current board" title="Delete current board">
+              Delete
+            </button>
+          </div>
         </div>
         <!-- Phase 58 hotfix (2026-06-28): per-board video codec. Only takes
              effect when Settings → System → Video codec is "Board-specific".
@@ -619,17 +623,10 @@
 
       </section>
 
-      <section id="platform-create-board-panel" class="panel settings-only view-hidden" data-view="settings"
-        data-settings-tab="board" hidden>
-        <h2>Create a new board</h2>
-        <p class="settings-hint">Choose the type of game you want to set up. You can turn individual tools on or off anytime.</p>
-        <div id="platform-create-board-body"></div>
-      </section>
-
       <section id="platform-settings-panel" class="panel settings-only view-hidden" data-view="settings"
         data-settings-tab="board" hidden>
         <h2>Optional features (this board)</h2>
-        <p class="settings-hint">Turn on only what this board needs. Classic board games can leave everything off.</p>
+        <p class="settings-hint">Every board shares the same modular features — turn on only what this board needs.</p>
         <div id="platform-settings-body"></div>
       </section>
 
@@ -1373,6 +1370,19 @@
   </div>
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive" aria-atomic="false"></div>
+
+  <dialog id="new-board-wizard-dialog" class="camera-preview new-board-wizard-dialog" aria-labelledby="new-board-wizard-title">
+    <header class="camera-preview-header new-board-wizard-header">
+      <div>
+        <h2 id="new-board-wizard-title">Create New Board</h2>
+        <p id="new-board-wizard-steps" class="new-board-wizard-steps" aria-live="polite"></p>
+      </div>
+      <button id="new-board-wizard-close" class="rd-btn rd-btn-ghost" type="button" aria-label="Close">×</button>
+    </header>
+    <div id="new-board-wizard-body" class="new-board-wizard-body"></div>
+    <p id="new-board-wizard-status" class="settings-hint new-board-wizard-status" aria-live="polite"></p>
+    <div id="new-board-wizard-footer" class="app-update-actions new-board-wizard-footer"></div>
+  </dialog>
 
   <dialog id="xeno-ai-setup-dialog" class="camera-preview xeno-ai-setup-dialog" aria-labelledby="xeno-ai-setup-dialog-title">
     <header class="camera-preview-header">

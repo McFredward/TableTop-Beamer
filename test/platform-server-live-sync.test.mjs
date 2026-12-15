@@ -293,10 +293,31 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       // visible so the user can ALWAYS clear them (never gets stuck!). Clearing them hides Tools on classic boards!
       const withActiveStamp = await page.evaluate(() => ({
         toolsHidden: document.getElementById("dashboard-platform-tools-button")?.hidden === true,
-        categories: [...document.querySelectorAll("#platform-create-board-body .platform-category-card strong")].map(el => el.textContent),
+        hasWizardTrigger: Boolean(document.getElementById("new-board-wizard-open")),
+        hasWizardDialog: Boolean(document.getElementById("new-board-wizard-dialog")),
       }));
       assert.equal(withActiveStamp.toolsHidden, false, "Tools button must stay accessible while active templates/rulers exist so nothing gets stuck");
-      assert.deepEqual(withActiveStamp.categories, ["Board Game", "Tabletop / Wargame", "RPG / Grid Map"]);
+      assert.equal(withActiveStamp.hasWizardTrigger, true, "Settings -> Board must expose + New board wizard button");
+      assert.equal(withActiveStamp.hasWizardDialog, true, "New Board Wizard dialog must exist");
+
+      // Open the 3-step New Board Wizard popup and verify Step 1 (3 categories) -> Step 2 (Size/Name) -> Step 3 (Features)
+      const wizardCheck = await page.evaluate(() => {
+        window.TT_BEAMER_PLATFORM_CONTROLS.openNewBoardWizard();
+        const dialog = document.getElementById("new-board-wizard-dialog");
+        const step1Categories = [...dialog.querySelectorAll(".platform-category-card strong")].map(el => el.textContent);
+        document.getElementById("new-board-wizard-next")?.click();
+        const step2HasName = Boolean(document.getElementById("wizard-board-name"));
+        document.getElementById("new-board-wizard-next")?.click();
+        const step3Checkboxes = dialog.querySelectorAll('input[type="checkbox"]').length;
+        const step3HasCreate = Boolean(document.getElementById("new-board-wizard-create"));
+        window.TT_BEAMER_PLATFORM_CONTROLS.closeNewBoardWizard();
+        return { opened: true, step1Categories, step2HasName, step3Checkboxes, step3HasCreate, closedAfter: !dialog.open };
+      });
+      assert.deepEqual(wizardCheck.step1Categories, ["Board Game", "Tabletop / Wargame", "RPG / Grid Map"]);
+      assert.equal(wizardCheck.step2HasName, true, "Wizard step 2 must show board name input");
+      assert.equal(wizardCheck.step3Checkboxes, 5, "Wizard step 3 must show all 5 modular feature checkboxes");
+      assert.equal(wizardCheck.step3HasCreate, true, "Wizard step 3 must show Create board button");
+      assert.equal(wizardCheck.closedAfter, true, "Wizard dialog must close cleanly");
 
       // Clear transient stamp + ruler -> Tools button automatically hides again on classic boards!
       await fetch(`${baseUrl}/api/platform/tools/stamp`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });

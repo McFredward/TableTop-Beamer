@@ -2637,3 +2637,76 @@ body[data-output-role="final-output"] #ai-settings-page {
   font-weight: 600;
   color: var(--c-text);
 }
+
+.board-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.board-new-btn {
+  min-height: 32px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+}
+
+.new-board-wizard-dialog {
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+  padding: 18px 20px;
+  border: 1px solid var(--c-border-str);
+  border-radius: var(--rd-r-md);
+  background: var(--c-surface);
+  color: var(--c-text);
+  overflow: auto;
+}
+
+.new-board-wizard-dialog::backdrop {
+  background: rgba(2, 6, 23, 0.74);
+  backdrop-filter: blur(4px);
+}
+
+.new-board-wizard-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.new-board-wizard-header h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.new-board-wizard-steps {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--c-text-2);
+}
+
+.new-board-wizard-body {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.new-board-wizard-status {
+  min-height: 16px;
+  margin: 0 0 8px;
+}
+
+.new-board-wizard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--c-border);
+}
+
+.new-board-wizard-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

@@ -45,9 +45,37 @@ let snapshot = null;
 let activeTool = "none"; // "none" | "ruler" | "los" | "stamp"
 let selectedColor = COLOR_SWATCHES[0].hex;
 let selectedStampTemplateId = DEFAULT_STAMP_TEMPLATES[2].id; // 9" Screen
-let selectedCreateCategory = "wargame"; // "boardgame" | "wargame" | "rpg"
 let rulerDragStart = null;
 let statusMessage = "";
+
+// 3-step New Board Wizard state
+let wizard = createDefaultWizardState();
+
+function createDefaultWizardState(category = "wargame") {
+  const isBoardgame = category === "boardgame";
+  const isRpg = category === "rpg";
+  return {
+    step: 1, // 1: Preset, 2: Name/Surface/Size, 3: Features
+    category,
+    name: "",
+    imageFile: null,
+    sizePresetId: isRpg ? "rpg-36x24" : "compact-44x30",
+    width: isRpg ? 36 : 44,
+    height: isRpg ? 24 : 30,
+    unit: "in",
+    gridKind: "square",
+    hudLayoutId: isRpg ? "generic-boardgame" : "wargame-match",
+    features: {
+      physicalScale: !isBoardgame,
+      measuringTools: !isBoardgame,
+      layers: !isBoardgame,
+      terrainOcclusion3d: false,
+      tableHud: false,
+    },
+    busy: false,
+    error: "",
+  };
+}
 
 async function apiJson(url, { method = "GET", body = null } = {}) {
   const res = await fetch(url, {
@@ -156,7 +184,6 @@ function applySnapshot(next) {
   window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(snapshot);
   syncDashboardToolButtonVisibility();
   renderDashboardPanel();
-  renderCreateBoardPanel();
   renderBoardModulesPanel();
 }
 
@@ -375,199 +402,388 @@ function renderDashboardPanel() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Settings → Board: "Create a new board" with 3 Clear Game Categories
+// 2. New Board Popup Wizard (<dialog id="new-board-wizard-dialog">)
+//    Step 1: Choose category preset (pre-selects features; all toggleable!)
+//    Step 2: Name, Surface (image or blank mat) & Size
+//    Step 3: Customize features & Create live
 // ---------------------------------------------------------------------------
 
-function renderCreateBoardPanel() {
-  const host = document.getElementById("platform-create-board-body");
-  if (!host) return;
-  host.replaceChildren();
+function applyWizardCategoryPreset(category) {
+  const prevName = wizard.name;
+  const prevFile = wizard.imageFile;
+  wizard = {
+    ...createDefaultWizardState(category),
+    step: wizard.step,
+    name: prevName,
+    imageFile: prevFile,
+  };
+}
 
-  // 3 clear category cards
-  const cards = document.createElement("div");
-  cards.className = "platform-category-grid";
-  const categories = [
-    {
-      id: "boardgame",
-      title: "Board Game",
-      desc: "Printed board picture with rooms & animations (e.g. Nemesis, Frostpunk).",
-    },
-    {
-      id: "wargame",
-      title: "Tabletop / Wargame",
-      desc: "Open battle mat in inches or cm (Warhammer, OPR, Kill Team) with measuring tape & templates.",
-    },
-    {
-      id: "rpg",
-      title: "RPG / Grid Map",
-      desc: "Battle map with square or hex grid (D&D, Pathfinder, BattleTech) & spell templates.",
-    },
-  ];
-  for (const cat of categories) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "platform-category-card";
-    if (selectedCreateCategory === cat.id) btn.classList.add("is-active");
-    const t = document.createElement("strong");
-    t.textContent = cat.title;
-    const d = document.createElement("span");
-    d.textContent = cat.desc;
-    btn.append(t, d);
-    btn.addEventListener("click", () => {
-      selectedCreateCategory = cat.id;
-      renderCreateBoardPanel();
-    });
-    cards.append(btn);
+function setWizardStatus(msg) {
+  wizard.error = msg || "";
+  const el = document.getElementById("new-board-wizard-status");
+  if (el) el.textContent = wizard.error;
+}
+
+function openNewBoardWizard() {
+  const dialog = document.getElementById("new-board-wizard-dialog");
+  if (!dialog) return;
+  wizard = createDefaultWizardState("wargame");
+  renderNewBoardWizard();
+  if (!dialog.open) {
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
   }
-  host.append(cards);
+}
 
-  const form = document.createElement("div");
-  form.className = "platform-create-form";
+function closeNewBoardWizard() {
+  const dialog = document.getElementById("new-board-wizard-dialog");
+  if (!dialog) return;
+  if (typeof dialog.close === "function" && dialog.open) dialog.close();
+  else dialog.removeAttribute("open");
+}
 
-  if (selectedCreateCategory === "boardgame") {
-    const p = document.createElement("p");
-    p.className = "settings-hint";
-    p.textContent = "Upload a photo of your game board under Board packages → From image below. You can still turn on optional tools (like grid or 3D shadows) at any time.";
-    const jumpBtn = document.createElement("button");
-    jumpBtn.type = "button";
-    jumpBtn.className = "rd-btn rd-btn-primary";
-    jumpBtn.textContent = "Open image uploader";
-    jumpBtn.addEventListener("click", () => {
-      const imgTab = document.querySelector('[data-bundle-import-tab="image"]');
-      imgTab?.click();
-      imgTab?.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
-    form.append(p, jumpBtn);
-    host.append(form);
+async function submitNewBoardWizard() {
+  const isBoardgame = wizard.category === "boardgame";
+  const isRpg = wizard.category === "rpg";
+  if (isBoardgame && !wizard.imageFile) {
+    wizard.step = 2;
+    setWizardStatus("Please choose a board image (PNG, JPG, or WEBP) first.");
+    renderNewBoardWizard();
     return;
   }
+  const boardName = wizard.name.trim() ||
+    (wizard.imageFile ? wizard.imageFile.name.replace(/\.[^.]+$/, "").trim() : "") ||
+    (isRpg ? "RPG Battlemap" : `Battlefield ${wizard.width}x${wizard.height}`);
 
-  const isRpg = selectedCreateCategory === "rpg";
-  const sizeOptions = isRpg ? RPG_SIZE_OPTIONS : WARGAME_SIZE_OPTIONS;
-  const defaultOpt = isRpg ? sizeOptions[0] : sizeOptions[2]; // 36x24 RPG or 44x30 Wargame
+  wizard.busy = true;
+  setWizardStatus("Creating board…");
+  renderNewBoardWizard();
 
-  const nameInput = document.createElement("input");
-  nameInput.type = "text";
-  nameInput.placeholder = isRpg ? "e.g. Dungeon Encounter" : "e.g. OPR 1500pt Battlefield";
-  form.append(labeledField("Board name", nameInput));
+  try {
+    let createdBoardId = "";
+    if (wizard.imageFile) {
+      // Upload image via existing TT-Beamer image importer, then attach chosen modular features.
+      const form = new FormData();
+      form.append("image", wizard.imageFile, wizard.imageFile.name);
+      form.append("boardName", boardName);
+      const uploadResp = await fetch("/api/boards/import", { method: "POST", body: form });
+      const uploadData = await uploadResp.json().catch(() => ({}));
+      if (!uploadResp.ok) throw new Error(uploadData?.error || `Image upload failed (${uploadResp.status})`);
+      createdBoardId = uploadData.boardId ?? uploadData.board?.boardId ?? "";
 
-  const sizeSelect = document.createElement("select");
-  for (const opt of sizeOptions) {
-    sizeSelect.add(new Option(opt.label, opt.id, opt.id === defaultOpt.id, opt.id === defaultOpt.id));
-  }
-  form.append(labeledField(isRpg ? "Map size" : "Table size", sizeSelect));
-
-  const dimsRow = document.createElement("div");
-  dimsRow.className = "platform-dims-grid";
-  const widthInput = document.createElement("input");
-  Object.assign(widthInput, { type: "number", value: defaultOpt.width, min: 4, max: 5000, step: 0.5 });
-  const heightInput = document.createElement("input");
-  Object.assign(heightInput, { type: "number", value: defaultOpt.height, min: 4, max: 5000, step: 0.5 });
-  const unitSelect = document.createElement("select");
-  unitSelect.add(new Option('Inches (")', "in", true, true));
-  unitSelect.add(new Option("Centimeters (cm)", "cm"));
-
-  sizeSelect.addEventListener("change", () => {
-    const chosen = sizeOptions.find(o => o.id === sizeSelect.value);
-    if (chosen?.width && chosen?.height) {
-      widthInput.value = chosen.width;
-      heightInput.value = chosen.height;
-      unitSelect.value = chosen.unit;
-    }
-  });
-  dimsRow.append(
-    labeledField("Width", widthInput),
-    labeledField("Height", heightInput),
-    labeledField("Unit", unitSelect),
-  );
-  form.append(dimsRow);
-
-  let gridKindSelect = null;
-  if (isRpg) {
-    gridKindSelect = document.createElement("select");
-    gridKindSelect.add(new Option('Square grid (1")', "square", true, true));
-    gridKindSelect.add(new Option('Hex grid (1")', "hex"));
-    form.append(labeledField("Grid style", gridKindSelect));
-  }
-
-  // Plain-language feature checkboxes with smart defaults for the chosen category
-  const featState = {
-    physicalScale: true,
-    measuringTools: true,
-    layers: true,
-    terrainOcclusion3d: false,
-    tableHud: false,
-  };
-  const checks = document.createElement("div");
-  checks.className = "platform-check-list";
-  checks.append(
-    checkboxRow(
-      isRpg ? "Measuring tape & spell templates" : "Measuring tape & templates",
-      featState.measuringTools,
-      v => { featState.measuringTools = v; },
-      isRpg ? "Measure distances and place circle/cone spell areas." : 'Measure inches/cm and drop 3" / 6" / 9" / Blast / Cone templates.',
-    ).wrap,
-    checkboxRow(
-      isRpg ? "Fog of war & map layers" : "Toggleable layers (Deployment & Terrain)",
-      featState.layers,
-      v => { featState.layers = v; },
-      isRpg ? "Reveal areas step by step during the session." : "Hide setup/deployment zones with one tap once the game starts.",
-    ).wrap,
-  );
-  if (!isRpg) {
-    checks.append(
-      checkboxRow(
-        "3D terrain shadow masking",
-        featState.terrainOcclusion3d,
-        v => { featState.terrainOcclusion3d = v; },
-        "Cut out tall buildings so floor effects never project onto walls or roofs.",
-      ).wrap,
-    );
-  }
-  checks.append(
-    checkboxRow(
-      isRpg ? "Turn & timer sidebar" : "Side scoreboard (Round, Phase, VP)",
-      featState.tableHud,
-      v => { featState.tableHud = v; },
-      "Projects a black-background tracker beside the table.",
-    ).wrap,
-  );
-  form.append(checks);
-
-  const feedback = document.createElement("p");
-  feedback.className = "settings-hint";
-  const createBtn = document.createElement("button");
-  createBtn.type = "button";
-  createBtn.className = "bundle-primary";
-  createBtn.textContent = isRpg ? "Create RPG map" : "Create wargame board";
-  createBtn.addEventListener("click", async () => {
-    createBtn.disabled = true;
-    feedback.textContent = "Creating board…";
-    try {
+      const anyPlatformEnabled = Object.values(wizard.features).some(Boolean);
+      if (createdBoardId && (anyPlatformEnabled || wizard.category !== "boardgame")) {
+        const config = {
+          gameCategory: wizard.category,
+          features: { ...wizard.features },
+          ...(wizard.features.physicalScale ? {
+            physicalSize: { width: Number(wizard.width) || 36, height: Number(wizard.height) || 24, unit: wizard.unit },
+            surface: {
+              backgroundMode: "image",
+              matContrast: "dark",
+              gridOverlay: { enabled: isRpg, kind: wizard.gridKind, spacing: wizard.unit === "in" ? 1 : 5, unit: wizard.unit, showOnProjector: isRpg, showOnDashboard: true },
+            },
+          } : {}),
+        };
+        await apiJson("/api/platform/config", {
+          method: "PUT",
+          body: {
+            boardId: createdBoardId,
+            ...(wizard.features.tableHud ? { hudPresetId: wizard.hudLayoutId } : {}),
+            config,
+          },
+        });
+        if (wizard.features.layers) {
+          await apiJson("/api/platform/kits/import", {
+            method: "POST",
+            body: { boardId: createdBoardId, kitId: isRpg ? "rpg-encounter" : "tactical-battlefield" },
+          });
+        }
+      }
+    } else {
       const res = await apiJson("/api/platform/boards/create", {
         method: "POST",
         body: {
-          name: nameInput.value.trim() || (isRpg ? "RPG Battlemap" : `Battlefield ${widthInput.value}x${heightInput.value}`),
-          gameCategory: selectedCreateCategory,
-          features: featState,
-          width: widthInput.valueAsNumber,
-          height: heightInput.valueAsNumber,
-          unit: unitSelect.value,
+          name: boardName,
+          gameCategory: wizard.category,
+          features: { ...wizard.features },
+          width: Number(wizard.width) || 44,
+          height: Number(wizard.height) || 30,
+          unit: wizard.unit,
           gridEnabled: isRpg,
-          gridKind: gridKindSelect?.value ?? "square",
-          kitId: featState.layers ? (isRpg ? "rpg-encounter" : "tactical-battlefield") : undefined,
-          hudPresetId: featState.tableHud ? (isRpg ? "generic-boardgame" : "wargame-match") : undefined,
+          gridKind: wizard.gridKind,
+          kitId: wizard.features.layers ? (isRpg ? "rpg-encounter" : "tactical-battlefield") : undefined,
+          hudPresetId: wizard.features.tableHud ? wizard.hudLayoutId : undefined,
         },
       });
-      feedback.textContent = `Created "${res.board?.metadata?.name || res.board?.boardId}". Loading…`;
-      window.location.reload();
-    } catch (err) {
-      feedback.textContent = err.message;
-      createBtn.disabled = false;
+      createdBoardId = res.board?.boardId ?? "";
     }
+
+    // Activate newly created board live if zone loader is available, otherwise reload cleanly.
+    let activatedLive = false;
+    try {
+      const zl = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
+      if (createdBoardId && zl?.loadExternalBoardZones) {
+        await zl.loadExternalBoardZones();
+        zl.activateImportedBoard?.(createdBoardId, "new-board-wizard");
+        zl.syncBoardSelectOptions?.();
+        await refreshSnapshot(createdBoardId);
+        activatedLive = true;
+      }
+    } catch { /* fallback to reload */ }
+
+    wizard.busy = false;
+    closeNewBoardWizard();
+    if (!activatedLive) window.location.reload();
+  } catch (err) {
+    wizard.busy = false;
+    setWizardStatus(err.message || "Could not create board.");
+    renderNewBoardWizard();
+  }
+}
+
+function renderNewBoardWizard() {
+  const stepsEl = document.getElementById("new-board-wizard-steps");
+  const body = document.getElementById("new-board-wizard-body");
+  const statusEl = document.getElementById("new-board-wizard-status");
+  const footer = document.getElementById("new-board-wizard-footer");
+  if (!body || !footer) return;
+
+  const stepNames = ["1. Starting Preset", "2. Name & Surface", "3. Optional Features"];
+  if (stepsEl) {
+    stepsEl.textContent = stepNames.map((s, i) => (i + 1 === wizard.step ? `[ ${s} ]` : s)).join("   ·   ");
+  }
+  if (statusEl) statusEl.textContent = wizard.error;
+  body.replaceChildren();
+  footer.replaceChildren();
+
+  const isBoardgame = wizard.category === "boardgame";
+  const isRpg = wizard.category === "rpg";
+
+  // ── Step 1: Choose Category Preset ──
+  if (wizard.step === 1) {
+    const intro = document.createElement("p");
+    intro.className = "settings-hint";
+    intro.textContent = "A category simply pre-selects sensible starting features — every board uses the same modular system and can be customized anytime.";
+    body.append(intro);
+
+    const cards = document.createElement("div");
+    cards.className = "platform-category-grid";
+    for (const cat of [
+      { id: "boardgame", title: "Board Game", desc: "Printed board photo with rooms & animations (e.g. Nemesis, Frostpunk)." },
+      { id: "wargame", title: "Tabletop / Wargame", desc: "Open battle mat in inches/cm (Warhammer, OPR, Kill Team) with measuring tape & templates." },
+      { id: "rpg", title: "RPG / Grid Map", desc: "Battle map with square or hex grid (D&D, Pathfinder, BattleTech) & spell templates." },
+    ]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "platform-category-card";
+      if (wizard.category === cat.id) btn.classList.add("is-active");
+      const t = document.createElement("strong");
+      t.textContent = cat.title;
+      const d = document.createElement("span");
+      d.textContent = cat.desc;
+      btn.append(t, d);
+      btn.addEventListener("click", () => {
+        applyWizardCategoryPreset(cat.id);
+        wizard.error = "";
+        renderNewBoardWizard();
+      });
+      cards.append(btn);
+    }
+    body.append(cards);
+  }
+
+  // ── Step 2: Name, Surface (Image / Blank) & Size ──
+  if (wizard.step === 2) {
+    const nameIn = document.createElement("input");
+    nameIn.id = "wizard-board-name";
+    nameIn.type = "text";
+    nameIn.value = wizard.name;
+    nameIn.placeholder = isBoardgame ? "e.g. Zombicide Main Board" : isRpg ? "e.g. Dungeon Encounter" : "e.g. OPR 1500pt Battlefield";
+    nameIn.addEventListener("input", () => { wizard.name = nameIn.value; });
+    body.append(labeledField("Board name", nameIn));
+
+    const fileIn = document.createElement("input");
+    fileIn.id = "wizard-board-image";
+    fileIn.type = "file";
+    fileIn.accept = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
+    fileIn.addEventListener("change", () => {
+      const f = fileIn.files?.[0] ?? null;
+      wizard.imageFile = f;
+      if (f && !wizard.name.trim()) {
+        wizard.name = f.name.replace(/\.[^.]+$/, "").trim();
+        nameIn.value = wizard.name;
+      }
+      wizard.error = "";
+      renderNewBoardWizard();
+    });
+    const fileHint = wizard.imageFile
+      ? `Selected: ${wizard.imageFile.name}`
+      : (isBoardgame
+        ? "Required for printed board games (PNG, JPG, or WEBP)."
+        : "Optional — leave empty for a clean dark battle mat on your projector.");
+    body.append(labeledField(isBoardgame ? "Board image" : "Background map image (optional)", fileIn, { hint: fileHint }));
+
+    if (!isBoardgame) {
+      const sizeOptions = isRpg ? RPG_SIZE_OPTIONS : WARGAME_SIZE_OPTIONS;
+      const sizeSel = document.createElement("select");
+      for (const opt of sizeOptions) {
+        sizeSel.add(new Option(opt.label, opt.id, opt.id === wizard.sizePresetId, opt.id === wizard.sizePresetId));
+      }
+      sizeSel.addEventListener("change", () => {
+        wizard.sizePresetId = sizeSel.value;
+        const chosen = sizeOptions.find(o => o.id === sizeSel.value);
+        if (chosen?.width && chosen?.height) {
+          wizard.width = chosen.width;
+          wizard.height = chosen.height;
+          wizard.unit = chosen.unit;
+        }
+        renderNewBoardWizard();
+      });
+      body.append(labeledField(isRpg ? "Map size" : "Table size", sizeSel));
+
+      const dims = document.createElement("div");
+      dims.className = "platform-dims-grid";
+      const wIn = document.createElement("input");
+      Object.assign(wIn, { type: "number", value: wizard.width, min: 4, max: 5000, step: 0.5 });
+      wIn.addEventListener("change", () => { wizard.width = wIn.valueAsNumber || wizard.width; wizard.sizePresetId = "custom"; });
+      const hIn = document.createElement("input");
+      Object.assign(hIn, { type: "number", value: wizard.height, min: 4, max: 5000, step: 0.5 });
+      hIn.addEventListener("change", () => { wizard.height = hIn.valueAsNumber || wizard.height; wizard.sizePresetId = "custom"; });
+      const uSel = document.createElement("select");
+      uSel.add(new Option('Inches (")', "in", wizard.unit === "in", wizard.unit === "in"));
+      uSel.add(new Option("Centimeters (cm)", "cm", wizard.unit === "cm", wizard.unit === "cm"));
+      uSel.addEventListener("change", () => { wizard.unit = uSel.value; });
+      dims.append(labeledField("Width", wIn), labeledField("Height", hIn), labeledField("Unit", uSel));
+      body.append(dims);
+
+      if (isRpg) {
+        const gSel = document.createElement("select");
+        gSel.add(new Option('Square grid (1")', "square", wizard.gridKind === "square", wizard.gridKind === "square"));
+        gSel.add(new Option('Hex grid (1")', "hex", wizard.gridKind === "hex", wizard.gridKind === "hex"));
+        gSel.addEventListener("change", () => { wizard.gridKind = gSel.value; });
+        body.append(labeledField("Grid style", gSel));
+      }
+    }
+  }
+
+  // ── Step 3: Customize Pre-Selected Features ──
+  if (wizard.step === 3) {
+    const intro = document.createElement("p");
+    intro.className = "settings-hint";
+    intro.textContent = "Pre-selected from your category preset. Toggle anything on or off now — or change it later under Settings → Board.";
+    body.append(intro);
+
+    const list = document.createElement("div");
+    list.className = "platform-check-list";
+    list.append(
+      checkboxRow(
+        "Real-world size & grid",
+        wizard.features.physicalScale,
+        v => { wizard.features.physicalScale = v; },
+        "Use real inches or cm for accurate distances and optional square/hex grids.",
+      ).wrap,
+      checkboxRow(
+        "Measuring tape & templates",
+        wizard.features.measuringTools,
+        v => { wizard.features.measuringTools = v; },
+        'Adds Measure, Line of Sight, and circle/cone templates to the Dashboard Tools menu.',
+      ).wrap,
+      checkboxRow(
+        isRpg ? "Fog of war & map layers" : "Toggleable layers (Deployment & Terrain)",
+        wizard.features.layers,
+        v => { wizard.features.layers = v; },
+        isRpg ? "Reveal map areas step by step during the session." : "Hide deployment zones with one tap once the game starts.",
+      ).wrap,
+      checkboxRow(
+        "3D terrain shadow masking",
+        wizard.features.terrainOcclusion3d,
+        v => { wizard.features.terrainOcclusion3d = v; },
+        "Cut out tall 3D buildings so floor effects never project onto walls or roofs.",
+      ).wrap,
+      checkboxRow(
+        "Side scoreboard (Table HUD)",
+        wizard.features.tableHud,
+        v => { wizard.features.tableHud = v; renderNewBoardWizard(); },
+        "Projects round, phase, score, or timer beside the table.",
+      ).wrap,
+    );
+    body.append(list);
+
+    if (wizard.features.tableHud) {
+      const hudSel = document.createElement("select");
+      for (const opt of HUD_LAYOUT_OPTIONS) {
+        hudSel.add(new Option(opt.label, opt.id, opt.id === wizard.hudLayoutId, opt.id === wizard.hudLayoutId));
+      }
+      hudSel.addEventListener("change", () => { wizard.hudLayoutId = hudSel.value; });
+      body.append(labeledField("Scoreboard layout", hudSel));
+    }
+  }
+
+  // ── Wizard Footer Navigation ──
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "rd-btn rd-btn-ghost";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.disabled = wizard.busy;
+  cancelBtn.addEventListener("click", closeNewBoardWizard);
+
+  const right = document.createElement("div");
+  right.className = "new-board-wizard-footer-right";
+
+  if (wizard.step > 1) {
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "rd-btn rd-btn-ghost";
+    backBtn.textContent = "← Back";
+    backBtn.disabled = wizard.busy;
+    backBtn.addEventListener("click", () => {
+      wizard.step -= 1;
+      wizard.error = "";
+      renderNewBoardWizard();
+    });
+    right.append(backBtn);
+  }
+
+  if (wizard.step < 3) {
+    const nextBtn = document.createElement("button");
+    nextBtn.id = "new-board-wizard-next";
+    nextBtn.type = "button";
+    nextBtn.className = "rd-btn rd-btn-primary";
+    nextBtn.textContent = "Next →";
+    nextBtn.disabled = wizard.busy;
+    nextBtn.addEventListener("click", () => {
+      if (wizard.step === 2 && isBoardgame && !wizard.imageFile) {
+        setWizardStatus("Please choose a board image (PNG, JPG, or WEBP) before continuing.");
+        return;
+      }
+      wizard.step += 1;
+      wizard.error = "";
+      renderNewBoardWizard();
+    });
+    right.append(nextBtn);
+  } else {
+    const createBtn = document.createElement("button");
+    createBtn.id = "new-board-wizard-create";
+    createBtn.type = "button";
+    createBtn.className = "rd-btn rd-btn-primary";
+    createBtn.textContent = wizard.busy ? "Creating…" : "Create board";
+    createBtn.disabled = wizard.busy;
+    createBtn.addEventListener("click", () => void submitNewBoardWizard());
+    right.append(createBtn);
+  }
+
+  footer.append(cancelBtn, right);
+}
+
+function wireNewBoardWizard() {
+  document.getElementById("new-board-wizard-open")?.addEventListener("click", openNewBoardWizard);
+  document.getElementById("new-board-wizard-close")?.addEventListener("click", closeNewBoardWizard);
+  const dialog = document.getElementById("new-board-wizard-dialog");
+  dialog?.addEventListener("click", (event) => {
+    if (event.target === dialog && !wizard.busy) closeNewBoardWizard();
   });
-  form.append(createBtn, feedback);
-  host.append(form);
 }
 
 // ---------------------------------------------------------------------------
@@ -919,6 +1135,8 @@ function wireStageInteractions() {
 const api = {
   applySnapshot,
   refreshSnapshot,
+  openNewBoardWizard,
+  closeNewBoardWizard,
   setSender() {},
   onBoardChanged(boardId) {
     activeBoardId = boardId;
@@ -931,7 +1149,7 @@ if (typeof window !== "undefined") {
   window.TT_BEAMER_PLATFORM_CONTROLS = api;
   const boot = () => {
     syncDashboardToolButtonVisibility();
-    renderCreateBoardPanel();
+    wireNewBoardWizard();
     wireStageInteractions();
     void refreshSnapshot();
   };
