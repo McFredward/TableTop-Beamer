@@ -227,6 +227,7 @@ async function runCameraTerrainScan() {
     const detected = scanTerrainFromFrames(emptyFrame, liveFrame, {
       tableContour,
       physicalSize: snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" },
+      rigPose: snapshot?.config?.rigPose ?? null,
     });
     const res = await apiJson("/api/platform/objects/terrain/scan", {
       method: "POST",
@@ -257,6 +258,7 @@ async function runCameraFigureScan({ silent = false } = {}) {
     const tracked = detectAndTrackFiguresFromFrames(refFrame, liveFrame, {
       tableContour,
       physicalSize: snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" },
+      rigPose: snapshot?.config?.rigPose ?? null,
       previousFigures: snapshot?.figureObjects ?? [],
       blindSpotPolygons: snapshot?.occlusion?.cameraBlindSpotPolygons ?? [],
     });

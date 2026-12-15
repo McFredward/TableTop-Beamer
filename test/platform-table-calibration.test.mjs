@@ -487,3 +487,40 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
     if (savedAssetPath) rmSync(savedAssetPath, { force: true });
   }
 });
+
+test("Scenario T7: Opposite 180°-rotated ceiling projector & steep perspective trapezoid stay camera-upright and classify as rectangle", () => {
+  const projW = 1280;
+  const projH = 720;
+  // Simulate a steep off-axis ceiling projector mounted 180° opposite the camera:
+  // camera TL (150, 90) -> projector BR (1060, 610), camera BR (820, 460) -> projector TL (260, 120),
+  // with strong perspective trapezoid taper in projector pixels!
+  const camQuad = [
+    { x: 150, y: 90 },
+    { x: 810, y: 110 },
+    { x: 840, y: 460 },
+    { x: 120, y: 440 },
+  ];
+  const projTrapezoid = [
+    { x: 1050, y: 600 }, // camera TL -> projector BR
+    { x: 240, y: 580 },  // camera TR -> projector BL
+    { x: 320, y: 120 },  // camera BR -> projector TL (strong keystone taper!)
+    { x: 960, y: 140 },  // camera BL -> projector TR
+  ];
+  const Hc2p = solve4PointHomography(camQuad, projTrapezoid);
+  const Hp2c = solve4PointHomography(projTrapezoid, camQuad);
+  const fitted = fitTableCalibrationGeometry({
+    cameraContour: camQuad,
+    cameraToProjector: p => projectPoint(Hc2p, p),
+    projectorToCamera: p => projectPoint(Hp2c, p),
+    projectorSize: { width: projW, height: projH },
+    fitMode: "table-shape",
+  });
+  assert.equal(fitted.detectedKind, "rectangle", "Sharp keystoned perspective trapezoid must classify as rectangle");
+  // Verify Board (0,0) aligns with camera TOP-LEFT (not flipped 180° to camera bottom-right!)
+  const camTL = fitted.boardMapper.at({ x: 0, y: 0 });
+  const camTR = fitted.boardMapper.at({ x: 1, y: 0 });
+  const camBR = fitted.boardMapper.at({ x: 1, y: 1 });
+  assert.ok(camTL.x < camTR.x && camTL.y < camBR.y, `Expected upright camera alignment, got TL=(${camTL.x},${camTL.y}) TR=(${camTR.x},${camTR.y}) BR=(${camBR.x},${camBR.y})`);
+  assert.ok(Math.hypot(camTL.x - 150, camTL.y - 90) < 4, "Board (0,0) must map to camera top-left");
+  normalizeGrid(fitted.initialGrid, { width: projW, height: projH });
+});

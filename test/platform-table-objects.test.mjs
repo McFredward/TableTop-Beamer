@@ -367,3 +367,57 @@ test("Scenario O5: Real server.mjs REST APIs for terrain/figures/auto-tag/LoS/9\
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test("Scenario O6: Cast shadow suppression, touching melee base splitting & unpainted grey minis with colored team base rims", () => {
+  const size = { width: 44, height: 30, unit: "in" };
+  // Warm sand tabletop mat
+  const empty = createMatFrame(640, 440, [215, 192, 152]);
+  const terrainFrame = cloneFrame(empty);
+
+  // Paint a crisp grey tower at [0.45..0.55, 0.35..0.55] PLUS a huge harsh dark sand shadow beside it [0.33..0.45, 0.35..0.55]
+  for (let y = Math.floor(0.35 * 440); y < Math.floor(0.55 * 440); y++) {
+    for (let x = Math.floor(0.33 * 640); x < Math.floor(0.45 * 640); x++) {
+      const off = (y * 640 + x) * 4;
+      // Cool-tinted dark cast shadow on warm sand (same hue family, darkened 50%)
+      terrainFrame.rgba[off] = 104;
+      terrainFrame.rgba[off + 1] = 95;
+      terrainFrame.rgba[off + 2] = 79;
+    }
+    for (let x = Math.floor(0.45 * 640); x < Math.floor(0.55 * 640); x++) {
+      const off = (y * 640 + x) * 4;
+      // Solid neutral grey stone tower
+      terrainFrame.rgba[off] = 152;
+      terrainFrame.rgba[off + 1] = 150;
+      terrainFrame.rgba[off + 2] = 148;
+    }
+  }
+  const scanned = scanTerrainFromFrames(empty, terrainFrame, { physicalSize: size });
+  assert.equal(scanned.length, 1);
+  const minX = Math.min(...scanned[0].polygon.map(p => p[0]));
+  assert.ok(minX >= 0.41, `Cast shadow beside tower should be suppressed (detected minX=${minX.toFixed(3)}, shadow started at 0.33)`);
+
+  // Paint TWO TOUCHING unpainted grey plastic minis (identical grey [118,120,122] body, Blue vs Red base rim!)
+  // Base radius = 12px (~0.82"), placed 23px (~1.58") apart so their rims literally touch!
+  const t1 = cloneFrame(terrainFrame);
+  paintCircle(t1, 0.22, 0.50, 12, [118, 120, 122], { rimRgb: [25, 95, 240] });
+  paintCircle(t1, 0.22 + 23 / 640, 0.50, 12, [118, 120, 122], { rimRgb: [235, 35, 45] });
+  const det1 = detectAndTrackFiguresFromFrames(terrainFrame, t1, { physicalSize: size });
+  assert.equal(det1.length, 2, `Expected touching melee pair to split into 2 figures, got ${det1.length}`);
+
+  const sorted1 = det1.slice().sort((a, b) => a.position[0] - b.position[0]);
+  const tagged1 = [
+    { ...sorted1[0], id: "grey-blue", team: "blue", color: "#38bdf8" },
+    { ...sorted1[1], id: "grey-red", team: "red", color: "#f43f5e" },
+  ];
+
+  // Turn 2: The two identical grey minis cross sides completely in melee!
+  const t2 = cloneFrame(terrainFrame);
+  paintCircle(t2, 0.22, 0.50, 12, [118, 120, 122], { rimRgb: [235, 35, 45] });
+  paintCircle(t2, 0.22 + 25 / 640, 0.50, 12, [118, 120, 122], { rimRgb: [25, 95, 240] });
+  const det2 = detectAndTrackFiguresFromFrames(terrainFrame, t2, { physicalSize: size, previousFigures: tagged1 });
+  assert.equal(det2.length, 2);
+  const fBlue = det2.find(f => f.id === "grey-blue");
+  const fRed = det2.find(f => f.id === "grey-red");
+  assert.ok(fBlue && fRed, "Both grey-plastic minis must retain their exact IDs across melee crossover");
+  assert.ok(fBlue.position[0] > fRed.position[0], "Blue-rimmed grey mini must track to the right side using base rim color!");
+});

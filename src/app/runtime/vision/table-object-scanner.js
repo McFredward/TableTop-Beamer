@@ -98,10 +98,18 @@ function perceptualDiff(r1, g1, b1, r2, g2, b2) {
   const db = b1 - b2;
   const dRG = (r1 - g1) - (r2 - g2);
   const dBG = (b1 - g1) - (b2 - g2);
-  return Math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db + 0.35 * (dRG * dRG + dBG * dBG));
+  return Math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db + 0.48 * (dRG * dRG + dBG * dBG));
 }
 
-function buildDiffMask(refSmall, curSmall, { tableContour = null, threshold = null, closeRadius = 2, openRadius = 1 } = {}) {
+function buildDiffMask(refSmall, curSmall, {
+  tableContour = null,
+  threshold = null,
+  closeRadius = 2,
+  openRadius = 1,
+  suppressShadows = true,
+  noiseMultiplier = 3.5,
+  minCut = 22,
+} = {}) {
   const w = refSmall.width;
   const h = refSmall.height;
   const diffs = new Float32Array(w * h);
@@ -119,10 +127,40 @@ function buildDiffMask(refSmall, curSmall, { tableContour = null, threshold = nu
       if (contourXY && !pointInPolygonXY({ x: nx, y: ny }, contourXY)) continue;
       insideMask[idx] = 1;
       const off = idx * 4;
-      const d = perceptualDiff(
-        curSmall.rgba[off], curSmall.rgba[off + 1], curSmall.rgba[off + 2],
-        refSmall.rgba[off], refSmall.rgba[off + 1], refSmall.rgba[off + 2],
-      );
+      const r1 = curSmall.rgba[off];
+      const g1 = curSmall.rgba[off + 1];
+      const b1 = curSmall.rgba[off + 2];
+      const r2 = refSmall.rgba[off];
+      const g2 = refSmall.rgba[off + 1];
+      const b2 = refSmall.rgba[off + 2];
+      let d = perceptualDiff(r1, g1, b1, r2, g2, b2);
+
+      // Physics-based cast shadow suppression: a 3D shadow darkens all RGB channels together
+      // while keeping channel attenuation ratios (r1/r2, g1/g2, b1/b2) tightly clustered — even
+      // under harsh warm spotlights + cool blue ambient fill light! Physical buildings or grey
+      // minis on colored mats break channel-ratio uniformity cleanly.
+      if (suppressShadows && d > 10) {
+        const yRef = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+        const yCur = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+        if (yRef >= 65 && yCur < yRef * 0.92 && r1 <= r2 + 4 && g1 <= g2 + 4 && b1 <= b2 + 6) {
+          const rRat = (r1 + 10) / (r2 + 10);
+          const gRat = (g1 + 10) / (g2 + 10);
+          const bRat = (b1 + 10) / (b2 + 10);
+          const maxRat = Math.max(rRat, gRat, bRat);
+          const minRat = Math.min(rRat, gRat, bRat);
+          const ratioSpread = maxRat - minRat;
+          const meanRat = (rRat + gRat + bRat) / 3;
+          const maxRef = Math.max(r2, g2, b2);
+          const minRef = Math.min(r2, g2, b2);
+          const satRef = maxRef > 0 ? (maxRef - minRef) / maxRef : 0;
+          const isColoredMatShadow = satRef >= 0.08 && minRat >= 0.16 && meanRat <= 0.92 && ratioSpread <= 0.085;
+          const isSoftNeutralShadow = meanRat >= 0.56 && meanRat <= 0.92 && ratioSpread <= 0.055;
+          if (isColoredMatShadow || isSoftNeutralShadow) {
+            d *= 0.05;
+          }
+        }
+      }
+
       diffs[idx] = d;
       if ((x & 1) === 0 && (y & 1) === 0) sampleDiffs.push(d);
     }
@@ -133,8 +171,8 @@ function buildDiffMask(refSmall, curSmall, { tableContour = null, threshold = nu
     sampleDiffs.sort((a, b) => a - b);
     const p50 = sampleDiffs[Math.floor(sampleDiffs.length * 0.5)] ?? 4;
     const p75 = sampleDiffs[Math.floor(sampleDiffs.length * 0.75)] ?? 8;
-    const noiseFloor = Math.max(4, p75 - p50);
-    cut = Math.min(44, Math.max(22, p50 + noiseFloor * 3.5));
+    const noiseFloor = Math.max(3.5, p75 - p50);
+    cut = Math.min(44, Math.max(minCut, p50 + noiseFloor * noiseMultiplier));
   }
 
   const raw = new Uint8Array(w * h);
@@ -282,6 +320,96 @@ function traceComponentPolygon(comp, w, h) {
   ]);
 }
 
+// Resolve camera 3D position in inches from optional rigPose (for 3D perspective parallax correction).
+function resolveCameraPoseIn(rigPose) {
+  const cam = rigPose?.camera;
+  if (!cam) return null;
+  const x = Number(cam.x);
+  const y = Number(cam.y);
+  const z = Number(cam.z);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || z <= 8) return null;
+  const unit = cam.unit || "in";
+  return {
+    x: toUnit(x, unit, "in"),
+    y: toUnit(y, unit, "in"),
+    z: toUnit(z, unit, "in"),
+  };
+}
+
+// Recover true ground footprint from a 3D building's camera silhouette by trimming the away-from-camera
+// roof overhang: for a prism B extruded along camera-parallax lean vector L, B = { q in M : q + L in M }.
+function trimTerrainParallaxOverhang(comp, w, h, camPoseIn, boardWIn, boardHIn, heightEstIn) {
+  if (!camPoseIn || camPoseIn.z <= heightEstIn + 10) return comp;
+  const cxIn = ((comp.cx + 0.5) / w) * boardWIn;
+  const cyIn = ((comp.cy + 0.5) / h) * boardHIn;
+  const factor = heightEstIn / Math.max(10, camPoseIn.z - heightEstIn);
+  const leanXpx = ((cxIn - camPoseIn.x) * factor) * (w / boardWIn);
+  const leanYpx = ((cyIn - camPoseIn.y) * factor) * (h / boardHIn);
+  const leanLen = Math.hypot(leanXpx, leanYpx);
+  if (leanLen < 1.5) return comp;
+
+  // Measure component extent along the lean axis so thin walls are never over-eroded
+  const ux = leanXpx / leanLen;
+  const uy = leanYpx / leanLen;
+  let minP = Infinity;
+  let maxP = -Infinity;
+  for (const idx of comp.pixels) {
+    const px = idx % w;
+    const py = (idx - px) / w;
+    const p = px * ux + py * uy;
+    if (p < minP) minP = p;
+    if (p > maxP) maxP = p;
+  }
+  const extentPx = Math.max(1, maxP - minP);
+  const cappedLen = Math.min(leanLen * 0.85, extentPx * 0.42);
+  if (cappedLen < 1.2) return comp;
+
+  const bw = comp.maxX - comp.minX + 3;
+  const bh = comp.maxY - comp.minY + 3;
+  const local = new Uint8Array(bw * bh);
+  for (const idx of comp.pixels) {
+    const lx = (idx % w) - comp.minX + 1;
+    const ly = Math.floor(idx / w) - comp.minY + 1;
+    local[ly * bw + lx] = 1;
+  }
+
+  const tryStep = (scaleFrac) => {
+    const sx = Math.round(ux * cappedLen * scaleFrac);
+    const sy = Math.round(uy * cappedLen * scaleFrac);
+    if (sx === 0 && sy === 0) return null;
+    const kept = [];
+    let minX = w, maxX = 0, minY = h, maxY = 0, sumX = 0, sumY = 0;
+    for (const idx of comp.pixels) {
+      const gx = idx % w;
+      const gy = (idx - gx) / w;
+      const nx = gx - comp.minX + 1 + sx;
+      const ny = gy - comp.minY + 1 + sy;
+      if (nx >= 0 && nx < bw && ny >= 0 && ny < bh && local[ny * bw + nx]) {
+        kept.push(idx);
+        sumX += gx;
+        sumY += gy;
+        if (gx < minX) minX = gx;
+        if (gx > maxX) maxX = gx;
+        if (gy < minY) minY = gy;
+        if (gy > maxY) maxY = gy;
+      }
+    }
+    if (kept.length < comp.pixels.length * 0.42 || kept.length < 16) return null;
+    return {
+      pixels: kept,
+      area: kept.length,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      cx: sumX / kept.length,
+      cy: sumY / kept.length,
+    };
+  };
+
+  return tryStep(1.0) || tryStep(0.55) || comp;
+}
+
 // ---------------------------------------------------------------------------
 // 1. Zero-Training Terrain Scanner: diff(emptyTable, tableWithBuildings)
 // ---------------------------------------------------------------------------
@@ -289,6 +417,7 @@ function traceComponentPolygon(comp, w, h) {
 export function scanTerrainFromFrames(emptyFrame, terrainFrame, {
   tableContour = null,
   physicalSize = { width: 44, height: 30, unit: "in" },
+  rigPose = null,
   minSpanIn = 2.2,
   maxAreaFraction = 0.5,
   threshold = null,
@@ -303,24 +432,44 @@ export function scanTerrainFromFrames(emptyFrame, terrainFrame, {
   }
   const w = refSmall.width;
   const h = refSmall.height;
-  const { mask } = buildDiffMask(refSmall, curSmall, { tableContour, threshold, closeRadius: 2, openRadius: 1 });
+  // Slightly more sensitive diff for shaded vertical building walls while suppressing cast shadows
+  const { mask } = buildDiffMask(refSmall, curSmall, {
+    tableContour,
+    threshold,
+    closeRadius: 2,
+    openRadius: 1,
+    suppressShadows: true,
+    noiseMultiplier: 2.8,
+    minCut: 16,
+  });
   const components = extractComponents(mask, w, h);
 
   const boardWIn = toUnit(physicalSize.width, physicalSize.unit, "in");
   const boardHIn = toUnit(physicalSize.height, physicalSize.unit, "in");
+  const camPoseIn = resolveCameraPoseIn(rigPose);
   const terrainObjects = [];
 
   components.sort((a, b) => b.area - a.area);
-  for (const comp of components) {
-    const areaFrac = comp.area / (w * h);
+  for (const rawComp of components) {
+    const areaFrac = rawComp.area / (w * h);
     if (areaFrac > maxAreaFraction) continue;
+    const rawSpanWIn = ((rawComp.maxX - rawComp.minX + 1) / w) * boardWIn;
+    const rawSpanHIn = ((rawComp.maxY - rawComp.minY + 1) / h) * boardHIn;
+    if (Math.max(rawSpanWIn, rawSpanHIn) < minSpanIn) continue;
+
+    const kind = Math.min(rawSpanWIn, rawSpanHIn) >= 2.5 ? "blocking" : "cover";
+    const heightEstIn = kind === "blocking" ? 4.0 : 2.0;
+    const comp = camPoseIn
+      ? trimTerrainParallaxOverhang(rawComp, w, h, camPoseIn, boardWIn, boardHIn, heightEstIn)
+      : rawComp;
+
     const spanWIn = ((comp.maxX - comp.minX + 1) / w) * boardWIn;
     const spanHIn = ((comp.maxY - comp.minY + 1) / h) * boardHIn;
-    if (Math.max(spanWIn, spanHIn) < minSpanIn) continue;
+    if (Math.max(spanWIn, spanHIn) < minSpanIn * 0.85) continue;
+
     const polygon = traceComponentPolygon(comp, w, h);
     if (polygon.length < 3) continue;
     const idx = terrainObjects.length;
-    const kind = Math.min(spanWIn, spanHIn) >= 2.5 ? "blocking" : "cover";
     const obj = normalizeTerrainObject({
       id: `scan-terrain-${idx + 1}`,
       name: kind === "blocking" ? `Building ${idx + 1}` : `Cover ${idx + 1}`,
@@ -343,20 +492,24 @@ export function estimateMiniatureRotation(comp, curFrame, scale, {
   previousFigure = null,
   newNormPos = null,
   physicalSize = { width: 44, height: 30, unit: "in" },
+  refFrame = null,
+  baseCenterFull = null,
+  maxSpanIn = null,
 } = {}) {
   const fw = curFrame.width;
   const fh = curFrame.height;
   const rgba = curFrame.rgba;
+  const refRgba = refFrame?.width === fw && refFrame?.height === fh ? refFrame.rgba : null;
 
   // Map component bounding box to full-res frame for crisp front-pip & shape detail!
-  const cxFull = (comp.cx + 0.5) / scale;
-  const cyFull = (comp.cy + 0.5) / scale;
+  const cxFull = baseCenterFull ? baseCenterFull.x : (comp.cx + 0.5) / scale;
+  const cyFull = baseCenterFull ? baseCenterFull.y : (comp.cy + 0.5) / scale;
   const radXFull = Math.max(4, ((comp.maxX - comp.minX + 1) * 0.5) / scale);
   const radYFull = Math.max(4, ((comp.maxY - comp.minY + 1) * 0.5) / scale);
   const meanRad = (radXFull + radYFull) * 0.5;
+  const baseRad = Math.min(radXFull, radYFull) * 0.55 + meanRad * 0.45;
 
-  // Compute 2D covariance first so elongated vehicles/tanks cleanly use PCA+barrel skewness,
-  // while round bases inspect their circular base rim for a painted directional front pip!
+  // Compute 2D covariance for elongated vehicles/tanks vs compact round infantry bases
   let cxx = 0;
   let cyy = 0;
   let cxy = 0;
@@ -375,6 +528,36 @@ export function estimateMiniatureRotation(comp, curFrame, scale, {
   const det = Math.sqrt(Math.max(0, (cxx - cyy) ** 2 + 4 * cxy * cxy));
   const lam1 = (trace + det) * 0.5;
   const lam2 = Math.max(1e-6, (trace - det) * 0.5);
+  const elong = lam1 / lam2;
+
+  const boardWIn = toUnit(physicalSize.width, physicalSize.unit, "in");
+  const boardHIn = toUnit(physicalSize.height, physicalSize.unit, "in");
+  const hSmall = Math.max(16, Math.round(fh * scale));
+  const pxPerInX = wSmall / Math.max(1, boardWIn);
+  const pxPerInY = hSmall / Math.max(1, boardHIn);
+
+  // Measure rotation-invariant extent along the PCA major axis (so diagonal 35°-45° tanks keep full length!)
+  const majorRad = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+  const mux = Math.cos(majorRad);
+  const muy = Math.sin(majorRad);
+  let minMajorIn = Infinity;
+  let maxMajorIn = -Infinity;
+  for (const idx of comp.pixels) {
+    const dxIn = ((idx % wSmall) - comp.cx) / pxPerInX;
+    const dyIn = (Math.floor(idx / wSmall) - comp.cy) / pxPerInY;
+    const pIn = dxIn * mux + dyIn * muy;
+    if (pIn < minMajorIn) minMajorIn = pIn;
+    if (pIn > maxMajorIn) maxMajorIn = pIn;
+  }
+  const majorSpanIn = Number.isFinite(maxMajorIn - minMajorIn) ? (maxMajorIn - minMajorIn) : 0;
+  const estSpanIn = Number.isFinite(maxSpanIn)
+    ? Math.max(maxSpanIn, majorSpanIn)
+    : majorSpanIn;
+
+  // Large elongated vehicles/tanks skip front-pip (so protruding pale barrels aren't mistaken for a base pip).
+  // Compact elongated vehicles/bikes/light tanks without a front-pip still fall through to PCA "shape"!
+  const isLargeVehicle = elong >= 1.58 && majorSpanIn >= 2.65;
+  const isElongatedVehicle = isLargeVehicle || (elong >= 2.12 && majorSpanIn >= 1.70) || (elong >= 1.62 && majorSpanIn >= 2.25);
 
   let moveHeading = null;
   if (previousFigure && newNormPos) {
@@ -386,20 +569,21 @@ export function estimateMiniatureRotation(comp, curFrame, scale, {
     }
   }
 
-  // Cue 1 (for compact/round bases): Directional Front-Pip on the outer base rim
-  if (lam1 / lam2 < 1.65) {
-    const rInner = meanRad * 0.48;
-    const rOuter = meanRad * 0.96;
+  // Cue 1 (for compact round infantry/character bases): Directional Front-Pip on base rim
+  if (!isLargeVehicle && estSpanIn <= 2.75) {
+    const rInner = baseRad * 0.50;
+    const rOuter = baseRad * 1.22;
     const x0 = Math.max(0, Math.floor(cxFull - rOuter));
     const x1 = Math.min(fw - 1, Math.ceil(cxFull + rOuter));
     const y0 = Math.max(0, Math.floor(cyFull - rOuter));
     const y1 = Math.min(fh - 1, Math.ceil(cyFull + rOuter));
 
+    // Build fast foreground lookup for this component so tabletop mat pixels NEVER masquerade as a pip
+    const fgSet = new Set(comp.pixels);
     const rimSamples = [];
-    let sumR = 0;
-    let sumG = 0;
-    let sumB = 0;
+    let sumR = 0, sumG = 0, sumB = 0;
     for (let y = y0; y <= y1; y++) {
+      const sy = Math.min(Math.max(0, Math.floor(y * scale)), Math.max(16, Math.round(fh * scale)) - 1);
       for (let x = x0; x <= x1; x++) {
         const dist = Math.hypot(x - cxFull, y - cyFull);
         if (dist < rInner || dist > rOuter) continue;
@@ -407,36 +591,51 @@ export function estimateMiniatureRotation(comp, curFrame, scale, {
         const r = rgba[off];
         const g = rgba[off + 1];
         const b = rgba[off + 2];
-        sumR += r;
-        sumG += g;
-        sumB += b;
-        rimSamples.push({ x, y, r, g, b });
+        const refDiff = refRgba
+          ? perceptualDiff(r, g, b, refRgba[off], refRgba[off + 1], refRgba[off + 2])
+          : 50;
+        // Include pixels inside the foreground mask OR clearly different from the tabletop right on the rim
+        const sx = Math.min(Math.max(0, Math.floor(x * scale)), wSmall - 1);
+        const onFg = fgSet.has(sy * wSmall + sx) || refDiff >= 24;
+        if (!onFg) continue;
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+        sumR += r; sumG += g; sumB += b;
+        rimSamples.push({ x, y, r, g, b, luma, sat, refDiff });
       }
     }
-    if (rimSamples.length >= 16) {
+
+    if (rimSamples.length >= 14) {
       const avgR = sumR / rimSamples.length;
       const avgG = sumG / rimSamples.length;
       const avgB = sumB / rimSamples.length;
-      const scored = rimSamples.map(s => ({
-        ...s,
-        contrast: perceptualDiff(s.r, s.g, s.b, avgR, avgG, avgB),
-      }));
-      scored.sort((a, b) => b.contrast - a.contrast);
-      const topCount = Math.max(3, Math.min(24, Math.floor(scored.length * 0.08)));
-      const top = scored.slice(0, topCount);
-      const medianContrast = scored[Math.floor(scored.length * 0.5)].contrast;
-      const topMean = top.reduce((s, p) => s + p.contrast, 0) / top.length;
+      const lumas = rimSamples.map(s => s.luma).sort((a, b) => a - b);
+      const medLuma = lumas[Math.floor(lumas.length * 0.5)];
 
-      if (topMean - medianContrast >= 42) {
-        let vx = 0;
-        let vy = 0;
-        let wSum = 0;
-        for (const p of top) {
+      // Pass A: Bright white / pale front-arc dot painted on the base rim (most reliable in 3D lighting!)
+      const whiteScored = rimSamples
+        .map(s => ({
+          ...s,
+          score: (s.luma - medLuma) * Math.max(0, 1 - s.sat * 1.4),
+        }))
+        .sort((a, b) => b.score - a.score);
+      const topWhiteN = Math.max(3, Math.min(10, Math.floor(whiteScored.length * 0.04)));
+      const topWhite = whiteScored.slice(0, topWhiteN);
+      const topWhiteLuma = topWhite.reduce((sum, p) => sum + p.luma, 0) / topWhite.length;
+      const topWhiteSat = topWhite.reduce((sum, p) => sum + p.sat, 0) / topWhite.length;
+      const topWhiteScore = topWhite.reduce((sum, p) => sum + p.score, 0) / topWhite.length;
+      const medWhiteScore = whiteScored[Math.floor(whiteScored.length * 0.5)].score;
+
+      if (topWhiteLuma >= 182 && topWhiteSat <= 0.24 && topWhiteScore - medWhiteScore >= 36) {
+        let vx = 0, vy = 0, wSum = 0;
+        for (const p of topWhite) {
           const ang = Math.atan2(p.y - cyFull, p.x - cxFull);
-          const weight = p.contrast;
-          vx += Math.cos(ang) * weight;
-          vy += Math.sin(ang) * weight;
-          wSum += weight;
+          const wt = Math.max(1, p.score);
+          vx += Math.cos(ang) * wt;
+          vy += Math.sin(ang) * wt;
+          wSum += wt;
         }
         const resultant = wSum > 0 ? Math.hypot(vx, vy) / wSum : 0;
         if (resultant >= 0.78) {
@@ -446,27 +645,61 @@ export function estimateMiniatureRotation(comp, curFrame, scale, {
           };
         }
       }
+
+      // Pass B: General high-contrast colored pip (e.g., yellow/green pip on dark base)
+      const contrastScored = rimSamples
+        .map(s => ({
+          ...s,
+          contrast: perceptualDiff(s.r, s.g, s.b, avgR, avgG, avgB),
+        }))
+        .sort((a, b) => b.contrast - a.contrast);
+      const topCount = Math.max(3, Math.min(12, Math.floor(contrastScored.length * 0.05)));
+      const top = contrastScored.slice(0, topCount);
+      const medianContrast = contrastScored[Math.floor(contrastScored.length * 0.5)].contrast;
+      const topMean = top.reduce((s, p) => s + p.contrast, 0) / top.length;
+      if (topMean - medianContrast >= 58) {
+        let vx = 0, vy = 0, wSum = 0;
+        for (const p of top) {
+          const ang = Math.atan2(p.y - cyFull, p.x - cxFull);
+          vx += Math.cos(ang) * p.contrast;
+          vy += Math.sin(ang) * p.contrast;
+          wSum += p.contrast;
+        }
+        const resultant = wSum > 0 ? Math.hypot(vx, vy) / wSum : 0;
+        if (resultant >= 0.84) {
+          return {
+            facingDeg: Number(normalizeAngleDeg((Math.atan2(vy, vx) * 180) / Math.PI).toFixed(1)),
+            facingSource: "front-pip",
+          };
+        }
+      }
     }
   }
 
-  // Cue 2: Elongated Shape PCA + Tip Skewness (tanks, bikes, cavalry, protruding gun barrels)
-  if (lam1 / lam2 >= 1.65) {
+  // Cue 2: Elongated Shape PCA + Tip Skewness & Barrel Reach (tanks, bikes, cavalry, gun barrels)
+  if (isElongatedVehicle) {
     let angleRad = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
     const ux = Math.cos(angleRad);
     const uy = Math.sin(angleRad);
-    // Compute 3rd central moment (skewness) along major axis to detect forward-protruding tip/gun barrel
+    // Compute 3rd central moment (skewness) AND forward-barrel extreme reach along major axis
     let skew = 0;
+    let maxPos = 0;
+    let maxNeg = 0;
     const sigma = Math.sqrt(lam1);
     for (const idx of comp.pixels) {
       const dx = (idx % wSmall) - comp.cx;
       const dy = Math.floor(idx / wSmall) - comp.cy;
       const proj = dx * ux + dy * uy;
       skew += proj * proj * proj;
+      if (proj > maxPos) maxPos = proj;
+      if (-proj > maxNeg) maxNeg = -proj;
     }
     skew /= comp.area * Math.max(1e-6, sigma ** 3);
+    const tipBias = (maxPos - maxNeg) / Math.max(1e-6, maxPos + maxNeg);
     let deg = normalizeAngleDeg((angleRad * 180) / Math.PI);
-    if (Math.abs(skew) >= 0.25) {
-      if (skew < 0) deg = normalizeAngleDeg(deg + 180);
+    const combinedTip = skew * 0.7 + tipBias * 1.4;
+    if (Math.abs(combinedTip) >= 0.16) {
+      if (combinedTip < 0) deg = normalizeAngleDeg(deg + 180);
     } else if (moveHeading !== null && angularDiffDeg(deg, moveHeading) > 90) {
       deg = normalizeAngleDeg(deg + 180);
     } else if (previousFigure && angularDiffDeg(deg, previousFigure.facingDeg) > 90) {
@@ -491,8 +724,8 @@ export function estimateMiniatureRotation(comp, curFrame, scale, {
 }
 
 // ---------------------------------------------------------------------------
-// 2b. Per-Figure Visual Appearance Fingerprint (Color Histogram + Interior + Base Rim)
-//     Distinguishes teams & units permanently across moves, melee pile-ins, and crossing paths!
+// 2b. Per-Figure Visual Appearance Fingerprint (Foreground-Isolated Color + Base Rim)
+//     Distinguishes painted armies AND unpainted grey minis with colored base rims!
 // ---------------------------------------------------------------------------
 
 function rgbToHsv(r, g, b) {
@@ -512,47 +745,67 @@ function rgbToHsv(r, g, b) {
   return { h, s, v: max };
 }
 
-export function extractFigureAppearance(comp, curFrame, scale) {
+export function extractFigureAppearance(comp, curFrame, scale, { refFrame = null, baseCenterFull = null } = {}) {
   const fw = curFrame.width;
   const fh = curFrame.height;
   const rgba = curFrame.rgba;
-  const cx = (comp.cx + 0.5) / scale;
-  const cy = (comp.cy + 0.5) / scale;
+  const refRgba = refFrame?.width === fw && refFrame?.height === fh ? refFrame.rgba : null;
+  const wSmall = Math.max(16, Math.round(fw * scale));
+  const hSmall = Math.max(16, Math.round(fh * scale));
+  const fgSet = new Set(comp.pixels);
+
+  const cx = baseCenterFull ? baseCenterFull.x : (comp.cx + 0.5) / scale;
+  const cy = baseCenterFull ? baseCenterFull.y : (comp.cy + 0.5) / scale;
   const radX = Math.max(3, ((comp.maxX - comp.minX + 1) * 0.5) / scale);
   const radY = Math.max(3, ((comp.maxY - comp.minY + 1) * 0.5) / scale);
   const rOuter = (radX + radY) * 0.5;
-  const rInner = rOuter * 0.62;
+  const rInner = rOuter * 0.58;
 
-  const x0 = Math.max(0, Math.floor(cx - rOuter));
-  const x1 = Math.min(fw - 1, Math.ceil(cx + rOuter));
-  const y0 = Math.max(0, Math.floor(cy - rOuter));
-  const y1 = Math.min(fh - 1, Math.ceil(cy + rOuter));
+  const x0 = Math.max(0, Math.floor(cx - rOuter * 1.1));
+  const x1 = Math.min(fw - 1, Math.ceil(cx + rOuter * 1.1));
+  const y0 = Math.max(0, Math.floor(cy - rOuter * 1.1));
+  const y1 = Math.min(fh - 1, Math.ceil(cy + rOuter * 1.1));
 
-  // 12-bin descriptor: 8 chromatic hue bins (when S >= 0.20) + 4 achromatic brightness bins (dark/mid-dark/mid-light/bright)
+  // 12-bin descriptor: 8 chromatic hue bins (when S >= 0.20) + 4 achromatic brightness bins
   const hist = new Float64Array(12);
   let total = 0;
   let inR = 0, inG = 0, inB = 0, inN = 0;
   let rimR = 0, rimG = 0, rimB = 0, rimN = 0;
+  let cRimR = 0, cRimG = 0, cRimB = 0, cRimN = 0;
 
   for (let y = y0; y <= y1; y++) {
+    const sy = Math.min(hSmall - 1, Math.max(0, Math.floor(y * scale)));
     for (let x = x0; x <= x1; x++) {
       const dist = Math.hypot(x - cx, y - cy);
-      if (dist > rOuter * 1.05) continue;
+      if (dist > rOuter * 1.1) continue;
+      const sx = Math.min(wSmall - 1, Math.max(0, Math.floor(x * scale)));
       const off = (y * fw + x) * 4;
       const r = rgba[off];
       const g = rgba[off + 1];
       const b = rgba[off + 2];
+      const inFg = fgSet.has(sy * wSmall + sx);
+      if (!inFg) {
+        if (!refRgba) continue;
+        if (perceptualDiff(r, g, b, refRgba[off], refRgba[off + 1], refRgba[off + 2]) < 26) continue;
+      }
       const { h, s, v } = rgbToHsv(r, g, b);
+      // Skip pure-white front-pip / specular glare highlights when averaging team paint & rim color
+      const isGlareOrPip = s < 0.16 && v > 0.80;
       if (s >= 0.20 && v >= 0.12) {
         hist[Math.min(7, Math.floor(h * 8))] += 1;
       } else {
         hist[8 + Math.min(3, Math.floor(v * 4))] += 1;
       }
       total++;
-      if (dist <= rInner) {
-        inR += r; inG += g; inB += b; inN++;
-      } else {
-        rimR += r; rimG += g; rimB += b; rimN++;
+      if (!isGlareOrPip) {
+        if (dist <= rInner) {
+          inR += r; inG += g; inB += b; inN++;
+        } else {
+          rimR += r; rimG += g; rimB += b; rimN++;
+          if (s >= 0.22 && v >= 0.16) {
+            cRimR += r; cRimG += g; cRimB += b; cRimN++;
+          }
+        }
       }
     }
   }
@@ -561,10 +814,214 @@ export function extractFigureAppearance(comp, curFrame, scale) {
   const meanRgb = inN > 0
     ? [Math.round(inR / inN), Math.round(inG / inN), Math.round(inB / inN)]
     : [Math.round(rimR / Math.max(1, rimN)), Math.round(rimG / Math.max(1, rimN)), Math.round(rimB / Math.max(1, rimN))];
-  const rimRgb = rimN > 0
-    ? [Math.round(rimR / rimN), Math.round(rimG / rimN), Math.round(rimB / rimN)]
-    : meanRgb;
+  // Prefer chromatic base-rim pixels when present (unpainted grey minis with painted Blue/Red rings!)
+  const rimRgb = cRimN >= 5
+    ? [Math.round(cRimR / cRimN), Math.round(cRimG / cRimN), Math.round(cRimB / cRimN)]
+    : (rimN > 0 ? [Math.round(rimR / rimN), Math.round(rimG / rimN), Math.round(rimB / rimN)] : meanRgb);
   return { meanRgb, rimRgb, hist: normHist };
+}
+
+// ---------------------------------------------------------------------------
+// 2c. Touching Melee Cluster Splitter (Distance-Transform Peak Watershed)
+//     Splits merged 2+ touching circular bases cleanly without ever splitting a solid tank!
+// ---------------------------------------------------------------------------
+
+function splitTouchingFigureComponents(components, w, h, curSmall, boardWIn, boardHIn) {
+  const pxPerInX = w / Math.max(1, boardWIn);
+  const pxPerInY = h / Math.max(1, boardHIn);
+  const pxPerIn = (pxPerInX + pxPerInY) * 0.5;
+  const out = [];
+
+  for (const comp of components) {
+    const spanWIn = (comp.maxX - comp.minX + 1) / pxPerInX;
+    const spanHIn = (comp.maxY - comp.minY + 1) / pxPerInY;
+    const maxSpanIn = Math.max(spanWIn, spanHIn);
+    const minSpanIn = Math.min(spanWIn, spanHIn);
+
+    // Only attempt splitting on blobs big enough to be >=2 touching bases (including infantry touching a tank!)
+    if (comp.area < 24 || maxSpanIn < 2.1 || minSpanIn > 4.4) {
+      out.push(comp);
+      continue;
+    }
+
+    const bw = comp.maxX - comp.minX + 3;
+    const bh = comp.maxY - comp.minY + 3;
+    const mask = new Uint8Array(bw * bh);
+    for (const idx of comp.pixels) {
+      const lx = (idx % w) - comp.minX + 1;
+      const ly = Math.floor(idx / w) - comp.minY + 1;
+      mask[ly * bw + lx] = 1;
+    }
+
+    // Exact 2-pass Chamfer distance transform (3-4 metric / 3 -> pixel radius)
+    const dt = new Float32Array(bw * bh);
+    const INF = 1e6;
+    for (let i = 0; i < bw * bh; i++) dt[i] = mask[i] ? INF : 0;
+    for (let y = 1; y < bh - 1; y++) {
+      for (let x = 1; x < bw - 1; x++) {
+        const i = y * bw + x;
+        if (!mask[i]) continue;
+        let v = dt[i];
+        v = Math.min(v, dt[i - 1] + 1);
+        v = Math.min(v, dt[i - bw] + 1);
+        v = Math.min(v, dt[i - bw - 1] + 1.414);
+        v = Math.min(v, dt[i - bw + 1] + 1.414);
+        dt[i] = v;
+      }
+    }
+    for (let y = bh - 2; y >= 1; y--) {
+      for (let x = bw - 2; x >= 1; x--) {
+        const i = y * bw + x;
+        if (!mask[i]) continue;
+        let v = dt[i];
+        v = Math.min(v, dt[i + 1] + 1);
+        v = Math.min(v, dt[i + bw] + 1);
+        v = Math.min(v, dt[i + bw + 1] + 1.414);
+        v = Math.min(v, dt[i + bw - 1] + 1.414);
+        dt[i] = v;
+      }
+    }
+
+    // Collect local maxima candidates above minimum miniature base radius (~0.32")
+    const minPeakDt = Math.max(1.8, 0.30 * pxPerIn);
+    const rawPeaks = [];
+    for (let y = 1; y < bh - 1; y++) {
+      for (let x = 1; x < bw - 1; x++) {
+        const i = y * bw + x;
+        const v = dt[i];
+        if (v < minPeakDt) continue;
+        if (
+          v >= dt[i - 1] && v >= dt[i + 1] &&
+          v >= dt[i - bw] && v >= dt[i + bw] &&
+          v >= dt[i - bw - 1] && v >= dt[i - bw + 1] &&
+          v >= dt[i + bw - 1] && v >= dt[i + bw + 1]
+        ) {
+          rawPeaks.push({ lx: x, ly: y, dt: v });
+        }
+      }
+    }
+    rawPeaks.sort((a, b) => b.dt - a.dt);
+
+    // Non-maximum suppression: peaks must be separated by at least 1.20" (minimum base-to-base center distance)
+    const minSepPx = Math.max(4, 1.20 * pxPerIn);
+    const peaks = [];
+    for (const pk of rawPeaks) {
+      if (peaks.every(other => Math.hypot(other.lx - pk.lx, other.ly - pk.ly) >= minSepPx)) {
+        peaks.push(pk);
+      }
+    }
+
+    if (peaks.length < 2) {
+      out.push(comp);
+      continue;
+    }
+
+    // Validate genuine waist/saddle dip between primary peaks (prevents splitting solid rectangular tanks!)
+    const validPeaks = [peaks[0]];
+    const minSecondaryDt = Math.max(0.36 * pxPerIn, peaks[0].dt * 0.54);
+    for (let k = 1; k < peaks.length; k++) {
+      const cand = peaks[k];
+      // Reject thin gun barrels or small arm protrusions sticking off a wide hull
+      if (cand.dt < minSecondaryDt) continue;
+      let hasClearWaist = true;
+      for (const existing of validPeaks) {
+        const steps = Math.max(6, Math.ceil(Math.hypot(cand.lx - existing.lx, cand.ly - existing.ly) * 2));
+        let minLineDt = Infinity;
+        for (let s = 1; s < steps; s++) {
+          const t = s / steps;
+          const sx = Math.round(existing.lx + (cand.lx - existing.lx) * t);
+          const sy = Math.round(existing.ly + (cand.ly - existing.ly) * t);
+          const val = dt[sy * bw + sx];
+          if (val < minLineDt) minLineDt = val;
+        }
+        const refMin = Math.min(cand.dt, existing.dt);
+        if (minLineDt > refMin * 0.85) {
+          hasClearWaist = false;
+          break;
+        }
+      }
+      if (hasClearWaist) validPeaks.push(cand);
+    }
+
+    if (validPeaks.length < 2) {
+      out.push(comp);
+      continue;
+    }
+
+    // Voronoi-partition pixels cleanly across the verified base peaks
+    const buckets = validPeaks.map(() => ({
+      pixels: [],
+      minX: w,
+      maxX: 0,
+      minY: h,
+      maxY: 0,
+      sumX: 0,
+      sumY: 0,
+    }));
+    for (const idx of comp.pixels) {
+      const gx = idx % w;
+      const gy = (idx - gx) / w;
+      const lx = gx - comp.minX + 1;
+      const ly = gy - comp.minY + 1;
+      let bestK = 0;
+      let bestScore = Infinity;
+      for (let k = 0; k < validPeaks.length; k++) {
+        const d = Math.hypot(lx - validPeaks[k].lx, ly - validPeaks[k].ly) / Math.max(1, validPeaks[k].dt);
+        if (d < bestScore) {
+          bestScore = d;
+          bestK = k;
+        }
+      }
+      const b = buckets[bestK];
+      b.pixels.push(idx);
+      b.sumX += gx;
+      b.sumY += gy;
+      if (gx < b.minX) b.minX = gx;
+      if (gx > b.maxX) b.maxX = gx;
+      if (gy < b.minY) b.minY = gy;
+      if (gy > b.maxY) b.maxY = gy;
+    }
+
+    const splitParts = buckets
+      .filter(b => b.pixels.length >= 6)
+      .map(b => ({
+        pixels: b.pixels,
+        area: b.pixels.length,
+        minX: b.minX,
+        maxX: b.maxX,
+        minY: b.minY,
+        maxY: b.maxY,
+        cx: b.sumX / b.pixels.length,
+        cy: b.sumY / b.pixels.length,
+      }));
+    if (splitParts.length >= 2) out.push(...splitParts);
+    else out.push(comp);
+  }
+  return out;
+}
+
+function pointToSegmentDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-12) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function distToPolygonIn(normPt, poly, boardWIn, boardHIn) {
+  if (!Array.isArray(poly) || poly.length < 3) return Infinity;
+  if (pointInPolygon(normPt, poly)) return 0;
+  const px = normPt[0] * boardWIn;
+  const py = normPt[1] * boardHIn;
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const d = pointToSegmentDist(px, py, a[0] * boardWIn, a[1] * boardHIn, b[0] * boardWIn, b[1] * boardHIn);
+    if (d < best) best = d;
+  }
+  return best;
 }
 
 // ---------------------------------------------------------------------------
@@ -574,6 +1031,7 @@ export function extractFigureAppearance(comp, curFrame, scale) {
 export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   tableContour = null,
   physicalSize = { width: 44, height: 30, unit: "in" },
+  rigPose = null,
   previousFigures = [],
   blindSpotPolygons = [],
   minDiameterIn = 0.55,
@@ -592,11 +1050,21 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   }
   const w = refSmall.width;
   const h = refSmall.height;
-  const { mask } = buildDiffMask(refSmall, curSmall, { tableContour, threshold, closeRadius: 1, openRadius: 1 });
-  const components = extractComponents(mask, w, h);
-
+  const { mask } = buildDiffMask(refSmall, curSmall, {
+    tableContour,
+    threshold,
+    closeRadius: 1,
+    openRadius: 1,
+    suppressShadows: true,
+    noiseMultiplier: 3.2,
+    minCut: 20,
+  });
   const boardWIn = toUnit(physicalSize.width, physicalSize.unit, "in");
   const boardHIn = toUnit(physicalSize.height, physicalSize.unit, "in");
+  const camPoseIn = resolveCameraPoseIn(rigPose);
+
+  const rawComponents = extractComponents(mask, w, h);
+  const components = splitTouchingFigureComponents(rawComponents, w, h, curSmall, boardWIn, boardHIn);
   const candidates = [];
 
   for (const comp of components) {
@@ -606,14 +1074,33 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
     const eqDiamIn = 2 * Math.sqrt((comp.area / (w * h)) * (boardWIn * boardHIn) / Math.PI);
     const maxSpan = Math.max(spanWIn, spanHIn);
     if (maxSpan < minDiameterIn || maxSpan > maxDiameterIn) continue;
-    const normPos = [
-      Number(((comp.cx + 0.5) / w).toFixed(5)),
-      Number(((comp.cy + 0.5) / h).toFixed(5)),
-    ];
+
+    let normX = (comp.cx + 0.5) / w;
+    let normY = (comp.cy + 0.5) / h;
     const baseRadiusIn = Math.max(0.35, Math.min(3.2, Math.min(spanWIn, spanHIn, eqDiamIn) * 0.5));
+
+    // Correct subtle 3D camera-angle parallax lean so reported position & rim ring center on the physical base!
+    if (camPoseIn) {
+      const zMiniIn = baseRadiusIn >= 1.1 ? 0.90 : 0.62;
+      if (camPoseIn.z > zMiniIn + 10) {
+        const factor = zMiniIn / (camPoseIn.z - zMiniIn);
+        const rawDxIn = (normX * boardWIn - camPoseIn.x) * factor;
+        const rawDyIn = (normY * boardHIn - camPoseIn.y) * factor;
+        const shiftMag = Math.hypot(rawDxIn, rawDyIn);
+        const cap = shiftMag > 0.75 ? 0.75 / shiftMag : 1;
+        normX = Math.min(0.995, Math.max(0.005, normX - (rawDxIn * cap) / boardWIn));
+        normY = Math.min(0.995, Math.max(0.005, normY - (rawDyIn * cap) / boardHIn));
+      }
+    }
+
+    const normPos = [Number(normX.toFixed(5)), Number(normY.toFixed(5))];
+    const baseCenterFull = { x: normX * liveFrame.width, y: normY * liveFrame.height };
     const baseRadius = toUnit(baseRadiusIn, "in", physicalSize.unit);
-    const appearance = extractFigureAppearance(comp, liveFrame, curSmall.scale);
-    candidates.push({ comp, normPos, baseRadius, baseRadiusIn, appearance });
+    const appearance = extractFigureAppearance(comp, liveFrame, curSmall.scale, {
+      refFrame: terrainRefFrame,
+      baseCenterFull,
+    });
+    candidates.push({ comp, normPos, baseCenterFull, baseRadius, baseRadiusIn, maxSpan, appearance });
   }
 
   // Learn persistent Team Color/Rim Prototypes from already-assigned figures!
@@ -622,6 +1109,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
 
   // Joint Appearance + Base-Size + Spatial matching so opposing teams NEVER swap identities
   // even when crossing paths, fighting base-to-base in melee, or moving 12" across the table!
+  const costMatrix = Array.from({ length: prevList.length }, () => new Float64Array(candidates.length).fill(Infinity));
   const pairs = [];
   for (let pi = 0; pi < prevList.length; pi++) {
     const prev = prevList[pi];
@@ -638,8 +1126,9 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
       const sizeDist = Math.min(1, Math.abs(prevRadIn - cand.baseRadiusIn) / Math.max(0.4, prevRadIn));
       const spatialNorm = Math.min(1, spatialDistIn / Math.max(4, maxMatchDistanceIn));
       const cost = (prev.appearance && cand.appearance)
-        ? appDist * 0.62 + sizeDist * 0.16 + spatialNorm * 0.22
+        ? appDist * 0.58 + sizeDist * 0.16 + spatialNorm * 0.26
         : sizeDist * 0.2 + spatialNorm * 0.8;
+      costMatrix[pi][ci] = cost;
       pairs.push({ pi, ci, cost, spatialDistIn, appDist });
     }
   }
@@ -647,18 +1136,45 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
 
   const matchedPrev = new Set();
   const matchedCand = new Set();
-  const nextFigures = [];
-
+  const assignments = [];
   for (const { pi, ci } of pairs) {
     if (matchedPrev.has(pi) || matchedCand.has(ci)) continue;
     matchedPrev.add(pi);
     matchedCand.add(ci);
+    assignments.push({ pi, ci });
+  }
+
+  // Global 2-opt assignment refinement: eliminates greedy cross-swaps between visually identical same-team units!
+  for (let iter = 0; iter < 8; iter++) {
+    let improved = false;
+    for (let a = 0; a < assignments.length; a++) {
+      for (let b = a + 1; b < assignments.length; b++) {
+        const A = assignments[a];
+        const B = assignments[b];
+        const curCost = costMatrix[A.pi][A.ci] + costMatrix[B.pi][B.ci];
+        const swapCost = costMatrix[A.pi][B.ci] + costMatrix[B.pi][A.ci];
+        if (swapCost + 1e-6 < curCost) {
+          const tmp = A.ci;
+          A.ci = B.ci;
+          B.ci = tmp;
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+
+  const nextFigures = [];
+  for (const { pi, ci } of assignments) {
     const prev = prevList[pi];
     const cand = candidates[ci];
     const rot = estimateMiniatureRotation(cand.comp, liveFrame, curSmall.scale, {
       previousFigure: prev,
       newNormPos: cand.normPos,
       physicalSize,
+      refFrame: terrainRefFrame,
+      baseCenterFull: cand.baseCenterFull,
+      maxSpanIn: cand.maxSpan,
     });
     // Gently EMA-blend appearance when visually consistent so lighting drift stays tracked
     let nextAppearance = cand.appearance ?? prev.appearance;
@@ -684,12 +1200,14 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
     }, nextFigures.length, now));
   }
 
-  // Preserve unmatched manual figures & Ghost-Memory figures hidden inside 3D camera blind spots!
+  // Preserve unmatched manual figures & Ghost-Memory figures hidden inside (or stepping into) 3D camera blind spots!
   for (let pi = 0; pi < prevList.length; pi++) {
     if (matchedPrev.has(pi)) continue;
     const prev = prevList[pi];
-    const inBlindSpot = (blindSpotPolygons ?? []).some(poly => pointInPolygon(prev.position, poly));
-    if (inBlindSpot) {
+    const nearBlindSpot = (blindSpotPolygons ?? []).some(
+      poly => distToPolygonIn(prev.position, poly, boardWIn, boardHIn) <= 4.0,
+    );
+    if (nearBlindSpot) {
       nextFigures.push(normalizeFigureObject({
         ...prev,
         trackingStatus: "occluded",
@@ -711,6 +1229,9 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
       previousFigure: null,
       newNormPos: cand.normPos,
       physicalSize,
+      refFrame: terrainRefFrame,
+      baseCenterFull: cand.baseCenterFull,
+      maxSpanIn: cand.maxSpan,
     });
     const autoTeam = classifyTeamByAppearance(cand.appearance, teamPrototypes);
     const team = autoTeam?.team ?? "neutral";

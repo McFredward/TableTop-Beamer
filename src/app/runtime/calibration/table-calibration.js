@@ -475,6 +475,7 @@ export function classifyTableShape(normPoly, aspectRatio) {
   const ellipseIoU = ellipseUnion > 0 ? ellipseInter / ellipseUnion : 0;
 
   let quadIoU = 0;
+  let maxCornerDist = 1;
   const quad = tryFitQuad(normPoly);
   if (quad) {
     const qMask = rasterizeNormalizedPolygon(quad, R);
@@ -485,10 +486,22 @@ export function classifyTableShape(normPoly, aspectRatio) {
       if (polyMask[i] || qMask[i]) qUnion++;
     }
     quadIoU = qUnion > 0 ? qInter / qUnion : 0;
+    // Measure how tightly the real table contour reaches each of the 4 fitted quad corners
+    // (sharp keystoned perspective rectangles reach all 4 corners; rounded rectangles cut corners off).
+    maxCornerDist = 0;
+    for (const qv of quad) {
+      let bestD = Infinity;
+      for (const pv of normPoly) {
+        const d = Math.hypot(pv.x - qv.x, pv.y - qv.y);
+        if (d < bestD) bestD = d;
+      }
+      if (bestD > maxCornerDist) maxCornerDist = bestD;
+    }
   }
 
   let detectedKind = "polygon";
-  if (rectFill >= 0.91 && quadIoU >= 0.93) {
+  const isSharpPerspectiveQuad = quadIoU >= 0.945 && maxCornerDist <= 0.065 && rectFill >= 0.76;
+  if ((rectFill >= 0.91 && quadIoU >= 0.93) || isSharpPerspectiveQuad) {
     detectedKind = "rectangle";
   } else if (ellipseIoU >= 0.90) {
     const ratio = Math.min(aspectRatio, 1 / Math.max(1e-6, aspectRatio));
@@ -496,7 +509,7 @@ export function classifyTableShape(normPoly, aspectRatio) {
   } else if (rectFill >= 0.82 && quadIoU >= 0.87) {
     detectedKind = "rounded-rectangle";
   }
-  return { detectedKind, rectFill, ellipseIoU, quadIoU, quad };
+  return { detectedKind, rectFill, ellipseIoU, quadIoU, maxCornerDist, quad };
 }
 
 function buildSmoothEllipseContour(segments = 64) {
@@ -653,11 +666,12 @@ export function detectTableContourFromFrame(frame, {
   const inlierHull = scaledInliers.length >= 4 ? computeConvexHull(scaledInliers) : null;
   const shrunkHull = inlierHull
     ? inlierHull.map(p => ({
-      x: seedCenter.x + (p.x - seedCenter.x) * 0.55,
-      y: seedCenter.y + (p.y - seedCenter.y) * 0.55,
+      x: seedCenter.x + (p.x - seedCenter.x) * 0.84,
+      y: seedCenter.y + (p.y - seedCenter.y) * 0.84,
     }))
     : null;
 
+  const seedPts = [];
   const seedR = [];
   const seedG = [];
   const seedB = [];
@@ -670,15 +684,35 @@ export function detectTableContourFromFrame(frame, {
         : (Math.abs(x - seedCenter.x) <= boxRx && Math.abs(y - seedCenter.y) <= boxRy);
       if (!inSeed) continue;
       const idx = y * w + x;
+      seedPts.push({ x, y, idx });
       seedR.push(R[idx]);
       seedG.push(G[idx]);
       seedB.push(B[idx]);
+    }
+  }
+  // Also sample a small 3x3 patch around each verified tabletop plane inlier so lighting gradients
+  // near the table corners are accurately represented in the tabletop color model.
+  for (const pt of scaledInliers) {
+    const cx = Math.round(pt.x);
+    const cy = Math.round(pt.y);
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const sx = cx + dx;
+        const sy = cy + dy;
+        if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+        const idx = sy * w + sx;
+        seedPts.push({ x: sx, y: sy, idx });
+        seedR.push(R[idx]);
+        seedG.push(G[idx]);
+        seedB.push(B[idx]);
+      }
     }
   }
   if (seedR.length < 12) {
     for (let y = Math.max(0, Math.round(seedCenter.y) - 6); y <= Math.min(h - 1, Math.round(seedCenter.y) + 6); y++) {
       for (let x = Math.max(0, Math.round(seedCenter.x) - 6); x <= Math.min(w - 1, Math.round(seedCenter.x) + 6); x++) {
         const idx = y * w + x;
+        seedPts.push({ x, y, idx });
         seedR.push(R[idx]);
         seedG.push(G[idx]);
         seedB.push(B[idx]);
@@ -692,24 +726,77 @@ export function detectTableContourFromFrame(frame, {
   const mRG = mR - mG;
   const mBG = mB - mG;
 
+  // Fit a gentle 2D linear illumination ramp over the tabletop seed pixels so directional spotlights
+  // or window light gradients across a flat table never split bright & shaded corners from the table!
+  function fitLinearChannel(vals) {
+    if (seedPts.length < 24) return { a: medianOf(vals), bx: 0, by: 0 };
+    const med = medianOf(vals);
+    let s00 = 0, s01 = 0, s02 = 0, s11 = 0, s12 = 0, s22 = 0;
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < seedPts.length; i++) {
+      const v = vals[i];
+      if (Math.abs(v - med) > 55) continue; // ignore outlier props/glints
+      const nx = (seedPts[i].x - seedCenter.x) / w;
+      const ny = (seedPts[i].y - seedCenter.y) / h;
+      s00 += 1; s01 += nx; s02 += ny;
+      s11 += nx * nx; s12 += nx * ny; s22 += ny * ny;
+      b0 += v; b1 += nx * v; b2 += ny * v;
+    }
+    if (s00 < 16) return { a: med, bx: 0, by: 0 };
+    const A = [
+      [s00, s01, s02],
+      [s01, s11 + 1e-4, s12],
+      [s02, s12, s22 + 1e-4],
+    ];
+    const rhs = [b0, b1, b2];
+    // 3x3 Cramer's rule
+    const det3 = (m) =>
+      m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+      - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+      + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det3(A);
+    if (!Number.isFinite(D) || Math.abs(D) < 1e-9) return { a: med, bx: 0, by: 0 };
+    const rep = (col) => A.map((row, r) => row.map((val, c) => (c === col ? rhs[r] : val)));
+    const a = det3(rep(0)) / D;
+    const bx = Math.max(-130, Math.min(130, det3(rep(1)) / D));
+    const by = Math.max(-130, Math.min(130, det3(rep(2)) / D));
+    return { a, bx, by };
+  }
+
+  const rampR = fitLinearChannel(seedR);
+  const rampG = fitLinearChannel(seedG);
+  const rampB = fitLinearChannel(seedB);
+
   const colorDistAt = (idx) => {
-    const dr = R[idx] - mR;
-    const dg = G[idx] - mG;
-    const db = B[idx] - mB;
-    const dRG = (R[idx] - G[idx]) - mRG;
-    const dBG = (B[idx] - G[idx]) - mBG;
-    return Math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db + 0.35 * (dRG * dRG + dBG * dBG));
+    const x = idx % w;
+    const y = (idx - x) / w;
+    const nx = (x - seedCenter.x) / w;
+    const ny = (y - seedCenter.y) / h;
+    // Clamp ramp extrapolation gently beyond the table so distant floor pixels aren't falsely pulled in
+    const cnx = Math.max(-0.55, Math.min(0.55, nx));
+    const cny = Math.max(-0.55, Math.min(0.55, ny));
+    const predR = Math.max(0, Math.min(255, rampR.a + rampR.bx * cnx + rampR.by * cny));
+    const predG = Math.max(0, Math.min(255, rampG.a + rampG.bx * cnx + rampG.by * cny));
+    const predB = Math.max(0, Math.min(255, rampB.a + rampB.bx * cnx + rampB.by * cny));
+    const dr = R[idx] - predR;
+    const dg = G[idx] - predG;
+    const db = B[idx] - predB;
+    const dRG = (R[idx] - G[idx]) - (predR - predG);
+    const dBG = (B[idx] - G[idx]) - (predB - predG);
+    const rampDist = Math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db + 0.40 * (dRG * dRG + dBG * dBG));
+    // Also check flat distance to median (prevents ramp extrapolation from accidentally matching a floor hue)
+    const fr = R[idx] - mR;
+    const fg = G[idx] - mG;
+    const fb = B[idx] - mB;
+    const fRG = (R[idx] - G[idx]) - mRG;
+    const fBG = (B[idx] - G[idx]) - mBG;
+    const flatDist = Math.sqrt(0.30 * fr * fr + 0.59 * fg * fg + 0.11 * fb * fb + 0.40 * (fRG * fRG + fBG * fBG));
+    // Require chromaticity consistency with the flat tabletop median when using the ramp
+    const chromaDiff = Math.hypot(fRG, fBG);
+    return chromaDiff <= 38 ? Math.min(rampDist, flatDist) : flatDist;
   };
 
-  const seedDists = [];
-  for (let y = 0; y < h; y += 2) {
-    for (let x = 0; x < w; x += 2) {
-      const inSeed = shrunkHull
-        ? pointInPolygonXY({ x, y }, shrunkHull)
-        : (Math.abs(x - seedCenter.x) <= boxRx && Math.abs(y - seedCenter.y) <= boxRy);
-      if (inSeed) seedDists.push(colorDistAt(y * w + x));
-    }
-  }
+  const seedDists = seedPts.map(pt => colorDistAt(pt.idx));
   const outerDists = [];
   const marginX = Math.max(2, Math.round(w * 0.04));
   const marginY = Math.max(2, Math.round(h * 0.04));
@@ -722,12 +809,14 @@ export function detectTableContourFromFrame(frame, {
   }
   const seedMed = seedDists.length ? medianOf(seedDists) : 4;
   const seedP85 = seedDists.length ? percentile(seedDists, 0.85) : 10;
+  const seedP95 = seedDists.length ? percentile(seedDists, 0.95) : 14;
   const outerMed = outerDists.length ? medianOf(outerDists) : 40;
-  const seedSpread = Math.max(8, seedP85 * 1.45);
-  let threshold = Math.min(48, Math.max(18, seedSpread * 1.85));
+  const seedSpread = Math.max(8, seedP85 * 1.45, seedP95 * 1.15);
+  let threshold = Math.min(52, Math.max(18, seedSpread * 1.85));
   if (outerMed > seedMed + 16) {
     const valley = seedMed + (outerMed - seedMed) * 0.45;
-    threshold = Math.min(Math.max(seedSpread * 1.5, 16), Math.max(14, valley));
+    const upperCap = outerMed > seedP95 * 2.4 ? Math.min(64, valley) : Math.max(seedSpread * 1.65, 16);
+    threshold = Math.min(upperCap, Math.max(14, valley));
   }
 
   // 2. Build foreground similarity mask + morphological cleanup (closes small props/dice on table).
@@ -885,9 +974,96 @@ export function fitTableCalibrationGeometry({
   const clippedToProjector = rawArea > 1e-6 && polygonArea(projContour) < rawArea * 0.985;
 
   // Compute minimum-area OBB in projector space and classify the physical table shape.
-  const obb = computeMinimumAreaOBB(projContour);
-  const normContourPts = projContour.map(p => obb.toNorm(p));
+  let obb = computeMinimumAreaOBB(projContour);
+  let normContourPts = projContour.map(p => obb.toNorm(p));
   const shapeInfo = classifyTableShape(normContourPts, obb.aspectRatio);
+
+  // For symmetric circular tables, align the bounding square axes cleanly with the CAMERA horizontal/vertical
+  // axes (mapped into projector space) instead of an arbitrary convex-hull edge angle!
+  if (shapeInfo.detectedKind === "circle" && !clippedToProjector) {
+    const pCenter = polygonCentroid(projContour);
+    const cCenter = projectorToCamera(pCenter);
+    const pRight = cameraToProjector({ x: cCenter.x + 25, y: cCenter.y });
+    const dx = pRight.x - pCenter.x;
+    const dy = pRight.y - pCenter.y;
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-6) {
+      const ux = dx / len;
+      const uy = dy / len;
+      let vx = -uy;
+      let vy = ux;
+      // Ensure +v aligns with camera +Y (down)
+      const cDown = projectorToCamera({ x: pCenter.x + vx * 25, y: pCenter.y + vy * 25 });
+      if (cDown.y < cCenter.y) {
+        vx = -vx;
+        vy = -vy;
+      }
+      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+      for (const p of projContour) {
+        const u = p.x * ux + p.y * uy;
+        const v = p.x * vx + p.y * vy;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      const width = Math.max(1e-6, maxU - minU);
+      const height = Math.max(1e-6, maxV - minV);
+      const toWorld = (nx, ny) => {
+        const u = minU + nx * width;
+        const v = minV + ny * height;
+        return { x: u * ux + v * vx, y: u * uy + v * vy };
+      };
+      const toNorm = (p) => ({
+        x: (p.x * ux + p.y * uy - minU) / width,
+        y: (p.x * vx + p.y * vy - minV) / height,
+      });
+      obb = {
+        corners: [toWorld(0, 0), toWorld(1, 0), toWorld(1, 1), toWorld(0, 1)],
+        width,
+        height,
+        aspectRatio: width / height,
+        area: width * height,
+        toWorld,
+        toNorm,
+      };
+      normContourPts = projContour.map(p => obb.toNorm(p));
+    }
+  }
+
+  // Canonicalize the 4 board corners so Board (0,0)->(1,0)->(1,1)->(0,1) ALWAYS aligns upright with the
+  // user's CAMERA view (TL -> TR -> BR -> BL, clockwise in camera screen coordinates), preventing 90°/180°
+  // dashboard flips whenever the ceiling projector is mounted upside-down or opposite the camera!
+  function canonicalizeCornersToCamera(projQuad) {
+    let pArr = projQuad.slice();
+    let cArr = pArr.map(p => projectorToCamera(p));
+    // Ensure clockwise winding in camera screen space (+X right, +Y down => signed area > 0)
+    let signedArea2 = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = cArr[i];
+      const b = cArr[(i + 1) % 4];
+      signedArea2 += a.x * b.y - b.x * a.y;
+    }
+    if (signedArea2 < 0) {
+      pArr = pArr.slice().reverse();
+      cArr = cArr.slice().reverse();
+    }
+    let bestK = 0;
+    let bestScore = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      const c0 = cArr[k];
+      const c1 = cArr[(k + 1) % 4];
+      const c3 = cArr[(k + 3) % 4];
+      const topLen = Math.hypot(c1.x - c0.x, c1.y - c0.y) || 1;
+      const leftLen = Math.hypot(c3.x - c0.x, c3.y - c0.y) || 1;
+      const score = (c1.x - c0.x) / topLen + (c3.y - c0.y) / leftLen;
+      if (score > bestScore) {
+        bestScore = score;
+        bestK = k;
+      }
+    }
+    return [0, 1, 2, 3].map(i => pArr[(bestK + i) % 4]);
+  }
 
   let projectorCorners;
   let contourNorm = null;
@@ -895,7 +1071,7 @@ export function fitTableCalibrationGeometry({
 
   if (shapeInfo.detectedKind === "rectangle" && shapeInfo.quad) {
     // Crisp 4-corner rectangle (in either fitMode!): use exact perspective quad corners!
-    projectorCorners = shapeInfo.quad.map(p => obb.toWorld(p.x, p.y));
+    projectorCorners = canonicalizeCornersToCamera(shapeInfo.quad.map(p => obb.toWorld(p.x, p.y)));
     const topW = distance(projectorCorners[0], projectorCorners[1]);
     const botW = distance(projectorCorners[3], projectorCorners[2]);
     const leftH = distance(projectorCorners[0], projectorCorners[3]);
@@ -906,14 +1082,14 @@ export function fitTableCalibrationGeometry({
     // Force rectangular play area inside a non-rectangular table (oval, circle, rounded-rect, polygon):
     // Fit the maximum-area rectangle strictly inscribed inside the detected table contour!
     const inscribed = computeMaxInscribedRectangle(normContourPts, 128);
-    projectorCorners = [
+    projectorCorners = canonicalizeCornersToCamera([
       obb.toWorld(inscribed.minX, inscribed.minY),
       obb.toWorld(inscribed.maxX, inscribed.minY),
       obb.toWorld(inscribed.maxX, inscribed.maxY),
       obb.toWorld(inscribed.minX, inscribed.maxY),
-    ];
-    const rectW = distance(projectorCorners[0], projectorCorners[1]);
-    const rectH = distance(projectorCorners[0], projectorCorners[3]);
+    ]);
+    const rectW = (distance(projectorCorners[0], projectorCorners[1]) + distance(projectorCorners[3], projectorCorners[2])) * 0.5;
+    const rectH = (distance(projectorCorners[0], projectorCorners[3]) + distance(projectorCorners[1], projectorCorners[2])) * 0.5;
     aspectRatio = rectW / Math.max(1e-6, rectH);
     contourNorm = null;
   } else {
@@ -923,8 +1099,12 @@ export function fitTableCalibrationGeometry({
       x: Math.min(W - padX, Math.max(padX, p.x)),
       y: Math.min(H - padY, Math.max(padY, p.y)),
     }));
-    projectorCorners = clampedObb;
-    aspectRatio = obb.aspectRatio;
+    projectorCorners = canonicalizeCornersToCamera(clampedObb);
+    const topW = distance(projectorCorners[0], projectorCorners[1]);
+    const botW = distance(projectorCorners[3], projectorCorners[2]);
+    const leftH = distance(projectorCorners[0], projectorCorners[3]);
+    const rightH = distance(projectorCorners[1], projectorCorners[2]);
+    aspectRatio = ((topW + botW) * 0.5) / Math.max(1e-6, (leftH + rightH) * 0.5);
 
     if ((shapeInfo.detectedKind === "circle" || shapeInfo.detectedKind === "oval") && shapeInfo.ellipseIoU >= 0.93 && !clippedToProjector) {
       contourNorm = buildSmoothEllipseContour(64);

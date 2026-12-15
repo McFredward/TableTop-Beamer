@@ -126,30 +126,52 @@ function normalizeAppearance(raw) {
   };
 }
 
+function rgbSaturation(rgb) {
+  if (!rgb) return 0;
+  const max = Math.max(rgb[0], rgb[1], rgb[2]);
+  const min = Math.min(rgb[0], rgb[1], rgb[2]);
+  return max > 0 ? (max - min) / max : 0;
+}
+
 export function appearanceDistance(a, b) {
   if (!a || !b) return 0.5;
+  // Detect unpainted/neutral-body miniatures with painted team base rims (e.g. grey plastic minis
+  // with Blue vs Red base rings) and automatically boost base-rim weighting!
+  const aBodyLowSat = a.meanRgb ? rgbSaturation(a.meanRgb) < 0.22 : false;
+  const bBodyLowSat = b.meanRgb ? rgbSaturation(b.meanRgb) < 0.22 : false;
+  const rimHasChroma = (a.rimRgb && rgbSaturation(a.rimRgb) >= 0.22) || (b.rimRgb && rgbSaturation(b.rimRgb) >= 0.22);
+  const rimMode = aBodyLowSat && bBodyLowSat && rimHasChroma;
+
+  const wHist = rimMode ? 0.30 : 0.48;
+  const wMean = rimMode ? 0.15 : 0.28;
+  const wRim = rimMode ? 0.55 : 0.24;
+
   let score = 0;
   let weight = 0;
   if (a.hist && b.hist) {
     // Bhattacharyya-like L1 histogram distance in [0..1]
     let l1 = 0;
     for (let i = 0; i < 12; i++) l1 += Math.abs(a.hist[i] - b.hist[i]);
-    score += Math.min(1, l1 * 0.5) * 0.5;
-    weight += 0.5;
+    score += Math.min(1, l1 * 0.5) * wHist;
+    weight += wHist;
   }
   if (a.meanRgb && b.meanRgb) {
     const dr = a.meanRgb[0] - b.meanRgb[0];
     const dg = a.meanRgb[1] - b.meanRgb[1];
     const db = a.meanRgb[2] - b.meanRgb[2];
-    score += Math.min(1, Math.hypot(dr, dg, db) / 220) * 0.3;
-    weight += 0.3;
+    score += Math.min(1, Math.hypot(dr, dg, db) / 210) * wMean;
+    weight += wMean;
   }
   if (a.rimRgb && b.rimRgb) {
     const dr = a.rimRgb[0] - b.rimRgb[0];
     const dg = a.rimRgb[1] - b.rimRgb[1];
     const db = a.rimRgb[2] - b.rimRgb[2];
-    score += Math.min(1, Math.hypot(dr, dg, db) / 220) * 0.2;
-    weight += 0.2;
+    // Include hue/chromaticity channel difference so Blue vs Red rims separate strongly even in shadow
+    const dRG = (a.rimRgb[0] - a.rimRgb[1]) - (b.rimRgb[0] - b.rimRgb[1]);
+    const dBG = (a.rimRgb[2] - a.rimRgb[1]) - (b.rimRgb[2] - b.rimRgb[1]);
+    const rimDist = Math.hypot(dr, dg, db, dRG * 0.65, dBG * 0.65) / 235;
+    score += Math.min(1, rimDist) * wRim;
+    weight += wRim;
   }
   return weight > 0 ? score / weight : 0.5;
 }

@@ -212,7 +212,7 @@ export function detectDots(cv, dark, lit, contains, { threshold = DOT_THRESHOLD,
     const result = [];
     for (let i = 1; i < components; i++) {
       const [left, top, w, h, area] = stats.intPtr(i);
-      if (area < 5 || area > 1000 || Math.min(w, h) < 2 || Math.max(w, h) > 35) continue;
+      if (area < 5 || area > 1600 || Math.min(w, h) < 2 || Math.max(w, h) > 45) continue;
       let x = 0;
       let y = 0;
       let weight = 0;
@@ -299,8 +299,42 @@ export function registerProjector(cv, board, dark, lit, bitFrames, size, { measu
   };
 }
 
+function convexHull2D(points) {
+  if (!points || points.length < 3) return points ? points.slice() : [];
+  const pts = points.slice().sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function pointInPoly2D(pt, poly) {
+  if (!poly || poly.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[j];
+    const b = poly[i];
+    if ((a.y > pt.y) !== (b.y > pt.y) && pt.x < a.x + ((pt.y - a.y) * (b.x - a.x)) / (b.y - a.y)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 // Measure the dominant tabletop plane directly from binary-coded projector dots (no printed board required).
-// Returns bidirectional projector <-> camera mappings plus the RANSAC inlier camera points lying on the tabletop plane.
+// Uses multi-plane RANSAC + topological nesting & solidity scoring so a raised tabletop is NEVER confused
+// with the surrounding floor plane when the projector throw exceeds the table edges.
 export function registerProjectorPlane(cv, dark, lit, bitFrames, size) {
   if (bitFrames.length !== DOT_BITS || bitFrames.some(frame => frame.width !== dark.width || frame.height !== dark.height)) {
     throw new Error("Camera size changed during calibration.");
@@ -317,9 +351,100 @@ export function registerProjectorPlane(cv, dark, lit, bitFrames, size) {
     surfaceDots.push(pair);
     if (!(decoded.get(id)?.dst.contrast >= dot.contrast)) decoded.set(id, pair);
   }
-  const fit = fitMap(cv, [...decoded.values()], 16, 8, Math.min(size.width, size.height) * 0.18);
+
+  const allPairs = [...decoded.values()];
+  const radius = Math.min(size.width, size.height) * 0.18;
+
+  // 1. Extract up to 3 distinct flat planes cleanly (separating tabletop Z=0 from floor Z=-75cm).
+  const candidates = [];
+  let remaining = allPairs.slice();
+  for (let pass = 0; pass < 3 && remaining.length >= 8; pass++) {
+    let candFit = null;
+    try {
+      candFit = fitMap(cv, remaining, 6.5, 8, radius);
+    } catch {
+      break;
+    }
+    const candSpread = span(candFit.inliers.map(pair => pair.src));
+    if (candSpread.x >= size.width * 0.15 && candSpread.y >= size.height * 0.15) {
+      candidates.push(candFit);
+    }
+    const usedIds = new Set(candFit.inliers.map(pair => pair.id));
+    remaining = remaining.filter(pair => !usedIds.has(pair.id));
+  }
+
+  let fit;
+  if (candidates.length === 0) {
+    fit = fitMap(cv, allPairs, 16, 8, radius);
+  } else if (candidates.length === 1) {
+    fit = candidates[0];
+  } else {
+    // 2. Choose the tabletop plane over any surrounding floor plane using pure 3D geometry:
+    //    - Topological nesting: tabletop dots sit INSIDE the surrounding floor's convex hull.
+    //    - Grid solidity: tabletop forms a solid compact patch; floor forms a hollow ring/U-shape.
+    //    - Centrality: tabletop is centered in camera & projector view.
+    const camCx = dark.width * 0.5;
+    const camCy = dark.height * 0.5;
+    const camDiag = Math.hypot(camCx, camCy) || 1;
+    const projCx = size.width * 0.5;
+    const projCy = size.height * 0.5;
+    const projDiag = Math.hypot(projCx, projCy) || 1;
+
+    const meta = candidates.map(cand => {
+      const inl = cand.inliers;
+      const projHull = convexHull2D(inl.map(p => p.src));
+      const camHull = convexHull2D(inl.map(p => p.dst));
+      const cols = inl.map(p => (p.id - 1) % DOT_COLUMNS);
+      const rows = inl.map(p => Math.floor((p.id - 1) / DOT_COLUMNS));
+      const bboxCells = Math.max(1, (Math.max(...cols) - Math.min(...cols) + 1) * (Math.max(...rows) - Math.min(...rows) + 1));
+      const gridSolidity = inl.length / bboxCells;
+      const camCenterDist = inl.reduce((s, p) => s + Math.hypot(p.dst.x - camCx, p.dst.y - camCy) / camDiag, 0) / inl.length;
+      const projCenterDist = inl.reduce((s, p) => s + Math.hypot(p.src.x - projCx, p.src.y - projCy) / projDiag, 0) / inl.length;
+      const meanContrast = inl.reduce((s, p) => s + (p.dst.contrast || 0), 0) / inl.length;
+      return { cand, inl, projHull, camHull, gridSolidity, camCenterDist, projCenterDist, meanContrast };
+    });
+
+    const maxContrast = Math.max(1, ...meta.map(m => m.meanContrast));
+    let bestScore = -Infinity;
+    let bestCand = candidates[0];
+    for (let i = 0; i < meta.length; i++) {
+      const mi = meta[i];
+      let meInsideOther = 0;
+      let otherInsideMe = 0;
+      let otherTotal = 0;
+      for (let j = 0; j < meta.length; j++) {
+        if (i === j) continue;
+        const mj = meta[j];
+        for (const p of mi.inl) {
+          if (pointInPoly2D(p.src, mj.projHull) || pointInPoly2D(p.dst, mj.camHull)) meInsideOther++;
+        }
+        for (const p of mj.inl) {
+          if (pointInPoly2D(p.src, mi.projHull) || pointInPoly2D(p.dst, mi.camHull)) otherInsideMe++;
+        }
+        otherTotal += mj.inl.length;
+      }
+      const meInsideFrac = meInsideOther / Math.max(1, mi.inl.length);
+      const otherInsideFrac = otherInsideMe / Math.max(1, otherTotal);
+      const score =
+        meInsideFrac * 4.5
+        - otherInsideFrac * 4.5
+        + mi.gridSolidity * 2.2
+        - mi.camCenterDist * 1.5
+        - mi.projCenterDist * 1.0
+        + (mi.meanContrast / maxContrast) * 0.25
+        + Math.min(0.5, mi.inl.length / 28) * 0.35;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCand = mi.cand;
+      }
+    }
+    // Pull in any consistent pairs from allPairs within 7.5px of the chosen tabletop homography and refit cleanly
+    const consistent = allPairs.filter(pair => distance(projectPoint(bestCand.matrix, pair.src), pair.dst) <= 7.5);
+    fit = consistent.length >= 8 ? fitMap(cv, consistent, 7.5, 8, radius) : bestCand;
+  }
+
   const spread = span(fit.inliers.map(pair => pair.src));
-  if (spread.x < size.width * 0.18 || spread.y < size.height * 0.18) {
+  if (spread.x < size.width * 0.16 || spread.y < size.height * 0.16) {
     throw new Error("Too few projected points were seen on the table. Keep the table clear and within the projector view.");
   }
   return {
