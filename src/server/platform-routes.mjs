@@ -236,6 +236,8 @@ export function createPlatformRouteHandler({
         let board = createBlankPlatformBoard({
           boardId: body.boardId,
           name: body.name || preset?.label || "Custom Tabletop",
+          gameCategory: body.gameCategory || "wargame",
+          features: body.features ?? null,
           width: body.width ?? preset?.width ?? 44,
           height: body.height ?? preset?.height ?? 30,
           unit: body.unit ?? preset?.unit ?? "in",

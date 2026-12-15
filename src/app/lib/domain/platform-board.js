@@ -5,6 +5,7 @@
 
 export const PLATFORM_SCHEMA = "tt-beamer.platform.v1";
 
+export const GAME_CATEGORIES = Object.freeze(["boardgame", "wargame", "rpg"]);
 export const LENGTH_UNITS = Object.freeze(["in", "cm", "mm"]);
 export const BACKGROUND_MODES = Object.freeze(["image", "blank", "camera-snapshot"]);
 export const MAT_CONTRASTS = Object.freeze(["dark", "neutral", "light"]);
@@ -485,12 +486,34 @@ export function normalizeRigPose(raw, fallbackUnit = "in") {
   };
 }
 
+export function normalizePlatformFeatures(raw, fallbackCategory = "boardgame") {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const isWargame = fallbackCategory === "wargame";
+  const isRpg = fallbackCategory === "rpg";
+  return {
+    physicalScale: src.physicalScale !== undefined ? Boolean(src.physicalScale) : (isWargame || isRpg),
+    measuringTools: src.measuringTools !== undefined ? Boolean(src.measuringTools) : (isWargame || isRpg),
+    layers: src.layers !== undefined ? Boolean(src.layers) : (isWargame || isRpg),
+    terrainOcclusion3d: src.terrainOcclusion3d === true,
+    tableHud: src.tableHud === true,
+  };
+}
+
 export function normalizePlatformConfig(raw) {
   if (!raw || typeof raw !== "object") return null;
+  const gameCategory = GAME_CATEGORIES.includes(raw.gameCategory) ? raw.gameCategory : "boardgame";
   const physicalSize = normalizePhysicalSize(raw.physicalSize);
   const surface = normalizeBoardSurface(raw.surface);
   const { layers, layerPresets } = normalizeBoardLayers(raw.layers, raw.layerPresets);
   const rigPose = normalizeRigPose(raw.rigPose, physicalSize?.unit ?? "in");
+  const inferredFeatures = {
+    ...(physicalSize ? { physicalScale: true } : {}),
+    ...(layers.length ? { layers: true } : {}),
+    ...(rigPose ? { terrainOcclusion3d: true } : {}),
+    ...(raw.hud?.enabled ? { tableHud: true } : {}),
+    ...(raw.features && typeof raw.features === "object" ? raw.features : {}),
+  };
+  const features = normalizePlatformFeatures(inferredFeatures, gameCategory);
   const activeLayerPresetId = typeof raw.activeLayerPresetId === "string" &&
     layerPresets.some(p => p.id === raw.activeLayerPresetId)
     ? raw.activeLayerPresetId : null;
@@ -499,6 +522,8 @@ export function normalizePlatformConfig(raw) {
     : [];
   return {
     schema: PLATFORM_SCHEMA,
+    gameCategory,
+    features,
     ...(physicalSize ? { physicalSize } : {}),
     surface,
     layers,
@@ -525,6 +550,8 @@ export function normalizePlatformConfig(raw) {
 export function createBlankPlatformBoard({
   boardId,
   name,
+  gameCategory = "wargame",
+  features = null,
   width = 44,
   height = 30,
   unit = "in",
@@ -536,31 +563,55 @@ export function createBlankPlatformBoard({
   hud = null,
 } = {}) {
   const id = safeId(boardId, `board-${Date.now().toString(36)}`);
+  const cat = GAME_CATEGORIES.includes(gameCategory) ? gameCategory : "wargame";
   const physicalSize = normalizePhysicalSize({ width, height, unit, ...(presetId ? { presetId } : {}) });
-  const defaultLayers = Array.isArray(layers) && layers.length ? layers : [
-    { id: "setup", name: "Setup & Zones", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "floor", color: "#38bdf8" },
-    { id: "terrain", name: "Terrain Footprints", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "floor", color: "#f59e0b" },
-    { id: "objectives", name: "Objectives & Markers", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "floor", color: "#22c55e" },
-    { id: "effects", name: "Surface & Tactical FX", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "surface", color: "#ef4444" },
-  ];
+  const resolvedFeatures = normalizePlatformFeatures({
+    ...(features && typeof features === "object" ? features : {}),
+    ...(hud?.enabled ? { tableHud: true } : {}),
+  }, cat);
+  const defaultLayers = resolvedFeatures.layers
+    ? (Array.isArray(layers) && layers.length ? layers : (
+      cat === "rpg"
+        ? [
+          { id: "map", name: "Map Features", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "floor", color: "#38bdf8" },
+          { id: "fog-of-war", name: "Fog of War", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "overlay", color: "#020617" },
+        ]
+        : [
+          { id: "setup", name: "Deployment & Setup", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "floor", color: "#38bdf8" },
+          { id: "terrain", name: "Terrain Footprints", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "floor", color: "#f59e0b" },
+          { id: "objectives", name: "Objectives & Markers", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "floor", color: "#22c55e" },
+          { id: "effects", name: "Surface & Roof Effects", visibleOnProjector: true, visibleOnDashboard: true, renderPlane: "surface", color: "#ef4444" },
+        ]
+    ))
+    : [];
+  const defaultPresets = resolvedFeatures.layers
+    ? (cat === "rpg"
+      ? [
+        { id: "fog-active", name: "Fog Active", visibleLayerIds: ["map", "fog-of-war"] },
+        { id: "revealed", name: "Full Reveal", visibleLayerIds: ["map"] },
+      ]
+      : [
+        { id: "pre-game", name: "Setup", visibleLayerIds: ["setup", "terrain", "objectives"] },
+        { id: "active-play", name: "Active Play", visibleLayerIds: ["terrain", "objectives", "effects"] },
+        { id: "clean-table", name: "Clean Table", visibleLayerIds: ["objectives", "effects"] },
+      ])
+    : [];
   const platform = normalizePlatformConfig({
+    gameCategory: cat,
+    features: resolvedFeatures,
     physicalSize,
     surface: {
       backgroundMode: "blank",
       matContrast,
-      gridOverlay: { enabled: gridEnabled, kind: gridKind, spacing: unit === "in" ? 1 : 5, unit, opacity: 0.22, showOnProjector: false, showOnDashboard: true },
+      gridOverlay: { enabled: gridEnabled, kind: gridKind, spacing: unit === "in" ? 1 : 5, unit, opacity: 0.22, showOnProjector: gridEnabled, showOnDashboard: true },
     },
     layers: defaultLayers,
-    layerPresets: [
-      { id: "pre-game", name: "Pre-Game Setup", visibleLayerIds: ["setup", "terrain", "objectives"] },
-      { id: "active-play", name: "Active Play", visibleLayerIds: ["terrain", "objectives", "effects"] },
-      { id: "clean-table", name: "Clean Table", visibleLayerIds: ["objectives", "effects"] },
-    ],
-    activeLayerPresetId: "pre-game",
+    layerPresets: defaultPresets,
+    activeLayerPresetId: defaultPresets[0]?.id ?? null,
     occlusionOptions: {
       maskFloorBy3dTerrain: true,
       smartLabelClamping: true,
-      showBlindSpotsOnDashboard: true,
+      showBlindSpotsOnDashboard: resolvedFeatures.terrainOcclusion3d,
       showShadowsOnDashboard: false,
     },
     ...(hud ? { hud } : {}),
@@ -584,6 +635,7 @@ export function createBlankPlatformBoard({
 if (typeof window !== "undefined") {
   window.TT_BEAMER_PLATFORM_BOARD = {
     PLATFORM_SCHEMA,
+    GAME_CATEGORIES,
     LENGTH_UNITS,
     BACKGROUND_MODES,
     MAT_CONTRASTS,
@@ -611,6 +663,7 @@ if (typeof window !== "undefined") {
     normalizeParametricShape,
     generateParametricPolygon,
     normalizeRigPose,
+    normalizePlatformFeatures,
     normalizePlatformConfig,
     createBlankPlatformBoard,
   };

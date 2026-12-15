@@ -194,6 +194,7 @@ export function createPlatformService({
     const merged = {
       ...current,
       ...patch,
+      ...(patch?.features ? { features: { ...(current.features ?? {}), ...patch.features } } : {}),
       ...(patch?.surface ? { surface: { ...(current.surface ?? {}), ...patch.surface } } : {}),
       ...(patch?.occlusionOptions ? { occlusionOptions: { ...(current.occlusionOptions ?? {}), ...patch.occlusionOptions } } : {}),
       ...(patch?.rigPose ? { rigPose: { ...(current.rigPose ?? {}), ...patch.rigPose } } : {}),

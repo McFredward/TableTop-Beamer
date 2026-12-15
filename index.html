@@ -248,7 +248,8 @@
             <span>Audio</span>
             <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
-          <button class="dashboard-tool-button" type="button" aria-controls="dashboard-platform-tools" aria-expanded="false">
+          <button id="dashboard-platform-tools-button" class="dashboard-tool-button" type="button"
+            aria-controls="dashboard-platform-tools" aria-expanded="false" hidden>
             <svg class="dashboard-tool-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 17L17 4l3 3L7 20H4v-3zM14 7l3 3"/>
             </svg>
@@ -618,10 +619,17 @@
 
       </section>
 
+      <section id="platform-create-board-panel" class="panel settings-only view-hidden" data-view="settings"
+        data-settings-tab="board" hidden>
+        <h2>Create a new board</h2>
+        <p class="settings-hint">Choose the type of game you want to set up. You can turn individual tools on or off anytime.</p>
+        <div id="platform-create-board-body"></div>
+      </section>
+
       <section id="platform-settings-panel" class="panel settings-only view-hidden" data-view="settings"
         data-settings-tab="board" hidden>
-        <h2>Platform &amp; Tabletop Builder</h2>
-        <p class="settings-hint">Configure physical dimensions, layers, 3D terrain occlusion, declarative HUD panels, and reusable kits for any tabletop game.</p>
+        <h2>Optional features (this board)</h2>
+        <p class="settings-hint">Turn on only what this board needs. Classic board games can leave everything off.</p>
         <div id="platform-settings-body"></div>
       </section>
 

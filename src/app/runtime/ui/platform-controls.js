@@ -1,28 +1,52 @@
-// Modular Tabletop Platform Dashboard & Settings UI controller (Steps 1-5).
-// Pure browser ES module loaded via <script type="module">.
-// Integrates cleanly with `.dashboard-tools`, Settings -> Board/Platform,
-// interactive stage tools (Measure / Stamp / LoS / State-Cycle), HUD controls,
-// Roster Importer, Solo AI Director, 3D Rig Calibration, and Kit Export/Import.
+// Simplified, user-friendly Tabletop Platform Dashboard & Board Settings UI.
+// Design principles:
+//   - Zero clutter on classic board games (Tools button stays hidden unless enabled on this board).
+//   - Zero confusing "Player Role" dropdown; simple optional color dots when measuring/stamping.
+//   - Creating a new board starts with 3 clear categories: Board Game | Tabletop / Wargame | RPG / Grid Map.
+//   - Every modular feature is a plain-language On/Off toggle with clearly labeled sub-fields.
 
 import {
-  PHYSICAL_SIZE_PRESETS,
   formatDistance,
   measureBoardDistance,
+  normalizePlatformFeatures,
 } from "../../lib/domain/platform-board.js";
-import {
-  CLIENT_ROLES,
-  DEFAULT_STAMP_TEMPLATES,
-} from "../../lib/domain/spontaneous-tools.js";
-import { HUD_PRESETS } from "../../lib/domain/platform-hud.js";
+import { DEFAULT_STAMP_TEMPLATES } from "../../lib/domain/spontaneous-tools.js";
+
+const COLOR_SWATCHES = Object.freeze([
+  { id: "cyan", label: "Blue", hex: "#38bdf8" },
+  { id: "red", label: "Red", hex: "#f43f5e" },
+  { id: "amber", label: "Amber", hex: "#f59e0b" },
+  { id: "green", label: "Green", hex: "#22c55e" },
+]);
+
+const WARGAME_SIZE_OPTIONS = Object.freeze([
+  { id: "skirmish-22x30", label: '22" × 30" — Skirmish (Kill Team / Firefight / Warcry)', width: 30, height: 22, unit: "in" },
+  { id: "skirmish-36x36", label: '36" × 36" — Square Skirmish (Necromunda / Mordheim)', width: 36, height: 36, unit: "in" },
+  { id: "compact-44x30", label: '44" × 30" — Compact (Combat Patrol / OPR 1000–1500pt)', width: 44, height: 30, unit: "in" },
+  { id: "full-60x44", label: '60" × 44" — Full Battlefield (2000pt 40k / AoS / OPR)', width: 60, height: 44, unit: "in" },
+  { id: "metric-120x90", label: "120 × 90 cm — Metric Table", width: 120, height: 90, unit: "cm" },
+  { id: "custom", label: "Custom dimensions…", width: null, height: null, unit: null },
+]);
+
+const RPG_SIZE_OPTIONS = Object.freeze([
+  { id: "rpg-36x24", label: '36" × 24" — Standard Battlemap (1" grid)', width: 36, height: 24, unit: "in" },
+  { id: "rpg-24x24", label: '24" × 24" — Compact Encounter (1" grid)', width: 24, height: 24, unit: "in" },
+  { id: "custom", label: "Custom dimensions…", width: null, height: null, unit: null },
+]);
+
+const HUD_LAYOUT_OPTIONS = Object.freeze([
+  { id: "wargame-match", label: "Wargame Match (Round, Phase, VP, CP, Timer)" },
+  { id: "alternating-skirmish", label: "Skirmish / Alternating (Round, Turn, Score)" },
+  { id: "generic-boardgame", label: "Simple Sidebar (Round, Counter, Timer, Event)" },
+]);
 
 let activeBoardId = null;
 let snapshot = null;
-let catalog = null;
-let activeTool = "none"; // "none" | "ruler" | "los" | "stamp" | "cycle-state"
-let selectedStampTemplateId = DEFAULT_STAMP_TEMPLATES[2].id; // 9" Screen default
-let activeRole = CLIENT_ROLES[0];
+let activeTool = "none"; // "none" | "ruler" | "los" | "stamp"
+let selectedColor = COLOR_SWATCHES[0].hex;
+let selectedStampTemplateId = DEFAULT_STAMP_TEMPLATES[2].id; // 9" Screen
+let selectedCreateCategory = "wargame"; // "boardgame" | "wargame" | "rpg"
 let rulerDragStart = null;
-let sendWs = null;
 let statusMessage = "";
 
 async function apiJson(url, { method = "GET", body = null } = {}) {
@@ -47,10 +71,73 @@ function getStageNormPoint(event) {
   ];
 }
 
+function activeFeatures() {
+  const cfg = snapshot?.config;
+  if (!cfg) {
+    return { physicalScale: false, measuringTools: false, layers: false, terrainOcclusion3d: false, tableHud: false };
+  }
+  return normalizePlatformFeatures(cfg.features, cfg.gameCategory ?? "boardgame");
+}
+
+function hasDashboardTools() {
+  const f = activeFeatures();
+  return Boolean(f.measuringTools || f.layers || f.tableHud);
+}
+
 function setStatus(msg) {
   statusMessage = msg || "";
   const el = document.getElementById("platform-tools-status");
   if (el) el.textContent = statusMessage;
+}
+
+function labeledField(caption, control, { className = "platform-field", hint = "" } = {}) {
+  const wrap = document.createElement("label");
+  wrap.className = className;
+  const span = document.createElement("span");
+  span.className = "platform-field-label";
+  span.textContent = caption;
+  wrap.append(span, control);
+  if (hint) {
+    const small = document.createElement("span");
+    small.className = "platform-field-hint";
+    small.textContent = hint;
+    wrap.append(small);
+  }
+  return wrap;
+}
+
+function checkboxRow(caption, checked, onChange, hint = "") {
+  const wrap = document.createElement("label");
+  wrap.className = "platform-check-row";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = Boolean(checked);
+  input.addEventListener("change", () => onChange(input.checked));
+  const textWrap = document.createElement("span");
+  textWrap.className = "platform-check-copy";
+  const title = document.createElement("strong");
+  title.textContent = caption;
+  textWrap.append(title);
+  if (hint) {
+    const sub = document.createElement("span");
+    sub.className = "platform-field-hint";
+    sub.textContent = hint;
+    textWrap.append(sub);
+  }
+  wrap.append(input, textWrap);
+  return { wrap, input };
+}
+
+function syncDashboardToolButtonVisibility() {
+  const btn = document.getElementById("dashboard-platform-tools-button");
+  const panel = document.getElementById("dashboard-platform-tools");
+  const visible = hasDashboardTools();
+  if (btn) btn.hidden = !visible;
+  if (!visible && panel) {
+    panel.hidden = true;
+    btn?.setAttribute("aria-expanded", "false");
+    activeTool = "none";
+  }
 }
 
 function applySnapshot(next) {
@@ -59,8 +146,10 @@ function applySnapshot(next) {
   activeBoardId = next.boardId || activeBoardId;
   window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
   window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(snapshot);
+  syncDashboardToolButtonVisibility();
   renderDashboardPanel();
-  renderSettingsPanel();
+  renderCreateBoardPanel();
+  renderBoardModulesPanel();
 }
 
 async function refreshSnapshot(boardId = activeBoardId) {
@@ -73,376 +162,663 @@ async function refreshSnapshot(boardId = activeBoardId) {
   }
 }
 
-async function loadCatalog() {
-  try {
-    catalog = await apiJson("/api/platform/catalog");
-    renderSettingsPanel();
-    renderDashboardPanel();
-  } catch { /* fallback to built-in constants */ }
-}
+// ---------------------------------------------------------------------------
+// 1. Dashboard Tools Panel (shown ONLY when enabled for the active board!)
+// ---------------------------------------------------------------------------
 
 function renderDashboardPanel() {
   const host = document.getElementById("dashboard-platform-tools");
   if (!host) return;
   host.replaceChildren();
 
+  const f = activeFeatures();
   const cfg = snapshot?.config;
   const state = snapshot?.boardState ?? {};
 
-  // 1. Role & Tool Selector Row
-  const roleRow = document.createElement("div");
-  roleRow.className = "platform-row";
-  const roleLabel = document.createElement("label");
-  roleLabel.textContent = "Role ";
-  const roleSelect = document.createElement("select");
-  for (const r of CLIENT_ROLES) {
-    roleSelect.add(new Option(r.label, r.id, r.id === activeRole.id, r.id === activeRole.id));
-  }
-  roleSelect.addEventListener("change", () => {
-    activeRole = CLIENT_ROLES.find(r => r.id === roleSelect.value) ?? CLIENT_ROLES[0];
-    window.TT_BEAMER_PLATFORM_OVERLAY?.setClientRole(activeRole.id);
-    sendWs?.({ type: "platform-role", role: activeRole });
-  });
-  roleLabel.append(roleSelect);
-  roleRow.append(roleLabel);
-
-  const toolLabel = document.createElement("label");
-  toolLabel.textContent = "Tool ";
-  const toolSelect = document.createElement("select");
-  for (const [id, label] of [
-    ["none", "Normal (Room Tap)"],
-    ["ruler", "Measure Ruler (Drag)"],
-    ["los", "Check 2D LoS (Drag)"],
-    ["stamp", "Place Stamp / Aura (Tap)"],
-    ["cycle-state", "Cycle Object State (Tap)"],
-  ]) {
-    toolSelect.add(new Option(label, id, id === activeTool, id === activeTool));
-  }
-  toolSelect.addEventListener("change", () => {
-    activeTool = toolSelect.value;
-    setStatus(activeTool === "none" ? "" : `Active tool: ${toolSelect.selectedOptions[0]?.text}`);
-    renderDashboardPanel();
-  });
-  toolLabel.append(toolSelect);
-  roleRow.append(toolLabel);
-  host.append(roleRow);
-
-  // 2. Quick Stamp Palette
-  if (activeTool === "stamp") {
-    const tplRow = document.createElement("div");
-    tplRow.className = "platform-row";
-    const tplSelect = document.createElement("select");
-    for (const tpl of DEFAULT_STAMP_TEMPLATES) {
-      tplSelect.add(new Option(tpl.label, tpl.id, tpl.id === selectedStampTemplateId, tpl.id === selectedStampTemplateId));
-    }
-    tplSelect.addEventListener("change", () => { selectedStampTemplateId = tplSelect.value; });
-    const clearBtn = document.createElement("button");
-    clearBtn.type = "button";
-    clearBtn.className = "rd-btn rd-btn-ghost";
-    clearBtn.textContent = "Clear Stamps";
-    clearBtn.addEventListener("click", async () => {
-      await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
-    });
-    tplRow.append(tplSelect, clearBtn);
-    host.append(tplRow);
-  }
-
-  // 3. Layer Preset & Quick Clear Row
-  if (cfg?.layerPresets?.length) {
-    const presetRow = document.createElement("div");
-    presetRow.className = "platform-row";
-    const pLabel = document.createElement("label");
-    pLabel.textContent = "Layer Preset ";
-    const pSelect = document.createElement("select");
-    pSelect.add(new Option("All Layers", "", !snapshot?.activeLayerPresetId, !snapshot?.activeLayerPresetId));
-    for (const p of cfg.layerPresets) {
-      pSelect.add(new Option(p.name, p.id, p.id === snapshot?.activeLayerPresetId, p.id === snapshot?.activeLayerPresetId));
-    }
-    pSelect.addEventListener("change", async () => {
-      await apiJson("/api/platform/layers", {
-        method: "POST",
-        body: { boardId: activeBoardId, activeLayerPresetId: pSelect.value || null },
+  // 1a. Measuring & Template Tool Pills (no "Role" dropdown!)
+  if (f.measuringTools) {
+    const modeGroup = document.createElement("div");
+    modeGroup.className = "platform-pill-group";
+    for (const [id, label] of [
+      ["none", "Tap Rooms"],
+      ["ruler", "Measure"],
+      ["los", "Line of Sight"],
+      ["stamp", "Templates"],
+    ]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = id === activeTool ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        activeTool = id;
+        setStatus(
+          id === "none" ? ""
+            : id === "ruler" ? "Drag on the board to measure distance."
+              : id === "los" ? "Drag between two points to check terrain line of sight."
+                : "Tap on the board to place the selected template.",
+        );
+        renderDashboardPanel();
       });
-    });
-    pLabel.append(pSelect);
-    presetRow.append(pLabel);
-    host.append(presetRow);
+      modeGroup.append(btn);
+    }
+    host.append(modeGroup);
+
+    // Optional simple color dots only when Measure / LoS / Templates is active
+    if (activeTool !== "none") {
+      const colorRow = document.createElement("div");
+      colorRow.className = "platform-color-row";
+      const lbl = document.createElement("span");
+      lbl.className = "platform-field-hint";
+      lbl.textContent = "Color:";
+      colorRow.append(lbl);
+      for (const sw of COLOR_SWATCHES) {
+        const dot = document.createElement("button");
+        dot.type = "button";
+        dot.className = "platform-color-swatch";
+        if (selectedColor === sw.hex) dot.classList.add("is-active");
+        dot.style.backgroundColor = sw.hex;
+        dot.title = sw.label;
+        dot.setAttribute("aria-label", sw.label);
+        dot.addEventListener("click", () => {
+          selectedColor = sw.hex;
+          renderDashboardPanel();
+        });
+        colorRow.append(dot);
+      }
+      host.append(colorRow);
+    }
+
+    // Template chooser (only shown in Templates mode)
+    if (activeTool === "stamp") {
+      const tplRow = document.createElement("div");
+      tplRow.className = "platform-row";
+      const tplSelect = document.createElement("select");
+      tplSelect.setAttribute("aria-label", "Template");
+      for (const tpl of DEFAULT_STAMP_TEMPLATES) {
+        tplSelect.add(new Option(tpl.label, tpl.id, tpl.id === selectedStampTemplateId, tpl.id === selectedStampTemplateId));
+      }
+      tplSelect.addEventListener("change", () => { selectedStampTemplateId = tplSelect.value; });
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "rd-btn rd-btn-ghost";
+      clearBtn.textContent = "Clear templates";
+      clearBtn.addEventListener("click", async () => {
+        await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
+      });
+      tplRow.append(tplSelect, clearBtn);
+      host.append(tplRow);
+    }
+
+    if ((snapshot?.rulers?.length ?? 0) > 0 || (snapshot?.highlights?.length ?? 0) > 0) {
+      const clearLineBtn = document.createElement("button");
+      clearLineBtn.type = "button";
+      clearLineBtn.className = "rd-btn rd-btn-ghost";
+      clearLineBtn.textContent = "Clear measuring lines";
+      clearLineBtn.addEventListener("click", async () => {
+        await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
+        await apiJson("/api/platform/tools/highlights", { method: "POST", body: { boardId: activeBoardId, highlights: [] } });
+      });
+      host.append(clearLineBtn);
+    }
   }
 
-  // 4. Compact HUD State Controls (Round / Phase / VP / Clear Rulers)
-  const hudRow = document.createElement("div");
-  hudRow.className = "platform-row";
-  const roundBtn = document.createElement("button");
-  roundBtn.type = "button";
-  roundBtn.className = "rd-btn rd-btn-ghost";
-  roundBtn.textContent = `Round ${state.round ?? 1} +1`;
-  roundBtn.addEventListener("click", () => apiJson("/api/platform/state", {
-    method: "PATCH",
-    body: { boardId: activeBoardId, patch: { round: { $delta: 1, min: 1, max: 99 } } },
-  }));
+  // 1b. Layer Preset Switch (only if Layers enabled and presets exist)
+  if (f.layers && cfg?.layerPresets?.length) {
+    const layerSection = document.createElement("div");
+    layerSection.className = "platform-subblock";
+    const title = document.createElement("span");
+    title.className = "platform-field-label";
+    title.textContent = "Visible layers";
+    const pills = document.createElement("div");
+    pills.className = "platform-pill-group";
+    for (const preset of cfg.layerPresets) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = preset.id === snapshot?.activeLayerPresetId;
+      btn.className = isActive ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+      btn.textContent = preset.name;
+      btn.addEventListener("click", async () => {
+        await apiJson("/api/platform/layers", {
+          method: "POST",
+          body: { boardId: activeBoardId, activeLayerPresetId: preset.id },
+        });
+      });
+      pills.append(btn);
+    }
+    layerSection.append(title, pills);
+    host.append(layerSection);
+  }
 
-  const vpABtn = document.createElement("button");
-  vpABtn.type = "button";
-  vpABtn.className = "rd-btn rd-btn-ghost";
-  vpABtn.textContent = `A: ${state.vpA ?? 0} +1`;
-  vpABtn.addEventListener("click", () => apiJson("/api/platform/state", {
-    method: "PATCH",
-    body: { boardId: activeBoardId, patch: { vpA: { $delta: 1, min: 0, max: 999 } } },
-  }));
+  // 1c. Compact Scoreboard Controls (ONLY when side scoreboard is enabled on this board!)
+  if (f.tableHud && cfg?.hud?.enabled) {
+    const hudSection = document.createElement("div");
+    hudSection.className = "platform-subblock";
+    const title = document.createElement("span");
+    title.className = "platform-field-label";
+    title.textContent = "Side scoreboard";
+    const row = document.createElement("div");
+    row.className = "platform-row";
 
-  const vpBBtn = document.createElement("button");
-  vpBBtn.type = "button";
-  vpBBtn.className = "rd-btn rd-btn-ghost";
-  vpBBtn.textContent = `B: ${state.vpB ?? 0} +1`;
-  vpBBtn.addEventListener("click", () => apiJson("/api/platform/state", {
-    method: "PATCH",
-    body: { boardId: activeBoardId, patch: { vpB: { $delta: 1, min: 0, max: 999 } } },
-  }));
+    const roundMinus = document.createElement("button");
+    roundMinus.type = "button";
+    roundMinus.className = "rd-btn rd-btn-ghost";
+    roundMinus.textContent = "−";
+    roundMinus.title = "Previous round";
+    roundMinus.addEventListener("click", () => apiJson("/api/platform/state", {
+      method: "PATCH",
+      body: { boardId: activeBoardId, patch: { round: { $delta: -1, min: 1, max: 99 } } },
+    }));
 
-  const clearRulersBtn = document.createElement("button");
-  clearRulersBtn.type = "button";
-  clearRulersBtn.className = "rd-btn rd-btn-ghost";
-  clearRulersBtn.textContent = "Clear Rulers/HL";
-  clearRulersBtn.addEventListener("click", async () => {
-    await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
-    await apiJson("/api/platform/tools/highlights", { method: "POST", body: { boardId: activeBoardId, highlights: [] } });
-  });
-  hudRow.append(roundBtn, vpABtn, vpBBtn, clearRulersBtn);
-  host.append(hudRow);
+    const roundLabel = document.createElement("span");
+    roundLabel.className = "platform-score-badge";
+    roundLabel.textContent = `Round ${state.round ?? 1}`;
 
-  // 5. Status & Tracked Markers Summary
+    const roundPlus = document.createElement("button");
+    roundPlus.type = "button";
+    roundPlus.className = "rd-btn rd-btn-ghost";
+    roundPlus.textContent = "+";
+    roundPlus.title = "Next round";
+    roundPlus.addEventListener("click", () => apiJson("/api/platform/state", {
+      method: "PATCH",
+      body: { boardId: activeBoardId, patch: { round: { $delta: 1, min: 1, max: 99 } } },
+    }));
+
+    const vpA = document.createElement("button");
+    vpA.type = "button";
+    vpA.className = "rd-btn rd-btn-ghost";
+    vpA.textContent = `Blue: ${state.vpA ?? 0} +1`;
+    vpA.addEventListener("click", () => apiJson("/api/platform/state", {
+      method: "PATCH",
+      body: { boardId: activeBoardId, patch: { vpA: { $delta: 1, min: 0, max: 999 } } },
+    }));
+
+    const vpB = document.createElement("button");
+    vpB.type = "button";
+    vpB.className = "rd-btn rd-btn-ghost";
+    vpB.textContent = `Red: ${state.vpB ?? 0} +1`;
+    vpB.addEventListener("click", () => apiJson("/api/platform/state", {
+      method: "PATCH",
+      body: { boardId: activeBoardId, patch: { vpB: { $delta: 1, min: 0, max: 999 } } },
+    }));
+
+    row.append(roundMinus, roundLabel, roundPlus, vpA, vpB);
+    hudSection.append(title, row);
+    host.append(hudSection);
+  }
+
+  // 1d. Clean 1-line status hint
   const statusEl = document.createElement("p");
   statusEl.id = "platform-tools-status";
   statusEl.className = "settings-hint";
-  const tracked = (snapshot?.trackedMarkers ?? []).filter(m => m.status !== "removed");
-  const occludedCount = tracked.filter(m => m.status === "occluded").length;
+  const size = cfg?.physicalSize;
   statusEl.textContent = statusMessage ||
-    (cfg?.physicalSize
-      ? `Scale: ${cfg.physicalSize.width}×${cfg.physicalSize.height} ${cfg.physicalSize.unit} · Markers: ${tracked.length}${occludedCount ? ` (${occludedCount} occluded)` : ""}`
-      : "Configure physical scale or kits under Settings → Platform.");
-  host.append(statusEl);
+    (size ? `Table scale: ${size.width} × ${size.height} ${size.unit}` : "");
+  if (statusEl.textContent) host.append(statusEl);
 }
 
-function renderSettingsPanel() {
+// ---------------------------------------------------------------------------
+// 2. Settings → Board: "Create a new board" with 3 Clear Game Categories
+// ---------------------------------------------------------------------------
+
+function renderCreateBoardPanel() {
+  const host = document.getElementById("platform-create-board-body");
+  if (!host) return;
+  host.replaceChildren();
+
+  // 3 clear category cards
+  const cards = document.createElement("div");
+  cards.className = "platform-category-grid";
+  const categories = [
+    {
+      id: "boardgame",
+      title: "Board Game",
+      desc: "Printed board picture with rooms & animations (e.g. Nemesis, Frostpunk).",
+    },
+    {
+      id: "wargame",
+      title: "Tabletop / Wargame",
+      desc: "Open battle mat in inches or cm (Warhammer, OPR, Kill Team) with measuring tape & templates.",
+    },
+    {
+      id: "rpg",
+      title: "RPG / Grid Map",
+      desc: "Battle map with square or hex grid (D&D, Pathfinder, BattleTech) & spell templates.",
+    },
+  ];
+  for (const cat of categories) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "platform-category-card";
+    if (selectedCreateCategory === cat.id) btn.classList.add("is-active");
+    const t = document.createElement("strong");
+    t.textContent = cat.title;
+    const d = document.createElement("span");
+    d.textContent = cat.desc;
+    btn.append(t, d);
+    btn.addEventListener("click", () => {
+      selectedCreateCategory = cat.id;
+      renderCreateBoardPanel();
+    });
+    cards.append(btn);
+  }
+  host.append(cards);
+
+  const form = document.createElement("div");
+  form.className = "platform-create-form";
+
+  if (selectedCreateCategory === "boardgame") {
+    const p = document.createElement("p");
+    p.className = "settings-hint";
+    p.textContent = "Upload a photo of your game board under Board packages → From image below. You can still turn on optional tools (like grid or 3D shadows) at any time.";
+    const jumpBtn = document.createElement("button");
+    jumpBtn.type = "button";
+    jumpBtn.className = "rd-btn rd-btn-primary";
+    jumpBtn.textContent = "Open image uploader";
+    jumpBtn.addEventListener("click", () => {
+      const imgTab = document.querySelector('[data-bundle-import-tab="image"]');
+      imgTab?.click();
+      imgTab?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    form.append(p, jumpBtn);
+    host.append(form);
+    return;
+  }
+
+  const isRpg = selectedCreateCategory === "rpg";
+  const sizeOptions = isRpg ? RPG_SIZE_OPTIONS : WARGAME_SIZE_OPTIONS;
+  const defaultOpt = isRpg ? sizeOptions[0] : sizeOptions[2]; // 36x24 RPG or 44x30 Wargame
+
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.placeholder = isRpg ? "e.g. Dungeon Encounter" : "e.g. OPR 1500pt Battlefield";
+  form.append(labeledField("Board name", nameInput));
+
+  const sizeSelect = document.createElement("select");
+  for (const opt of sizeOptions) {
+    sizeSelect.add(new Option(opt.label, opt.id, opt.id === defaultOpt.id, opt.id === defaultOpt.id));
+  }
+  form.append(labeledField(isRpg ? "Map size" : "Table size", sizeSelect));
+
+  const dimsRow = document.createElement("div");
+  dimsRow.className = "platform-dims-grid";
+  const widthInput = document.createElement("input");
+  Object.assign(widthInput, { type: "number", value: defaultOpt.width, min: 4, max: 5000, step: 0.5 });
+  const heightInput = document.createElement("input");
+  Object.assign(heightInput, { type: "number", value: defaultOpt.height, min: 4, max: 5000, step: 0.5 });
+  const unitSelect = document.createElement("select");
+  unitSelect.add(new Option('Inches (")', "in", true, true));
+  unitSelect.add(new Option("Centimeters (cm)", "cm"));
+
+  sizeSelect.addEventListener("change", () => {
+    const chosen = sizeOptions.find(o => o.id === sizeSelect.value);
+    if (chosen?.width && chosen?.height) {
+      widthInput.value = chosen.width;
+      heightInput.value = chosen.height;
+      unitSelect.value = chosen.unit;
+    }
+  });
+  dimsRow.append(
+    labeledField("Width", widthInput),
+    labeledField("Height", heightInput),
+    labeledField("Unit", unitSelect),
+  );
+  form.append(dimsRow);
+
+  let gridKindSelect = null;
+  if (isRpg) {
+    gridKindSelect = document.createElement("select");
+    gridKindSelect.add(new Option('Square grid (1")', "square", true, true));
+    gridKindSelect.add(new Option('Hex grid (1")', "hex"));
+    form.append(labeledField("Grid style", gridKindSelect));
+  }
+
+  // Plain-language feature checkboxes with smart defaults for the chosen category
+  const featState = {
+    physicalScale: true,
+    measuringTools: true,
+    layers: true,
+    terrainOcclusion3d: false,
+    tableHud: false,
+  };
+  const checks = document.createElement("div");
+  checks.className = "platform-check-list";
+  checks.append(
+    checkboxRow(
+      isRpg ? "Measuring tape & spell templates" : "Measuring tape & templates",
+      featState.measuringTools,
+      v => { featState.measuringTools = v; },
+      isRpg ? "Measure distances and place circle/cone spell areas." : 'Measure inches/cm and drop 3" / 6" / 9" / Blast / Cone templates.',
+    ).wrap,
+    checkboxRow(
+      isRpg ? "Fog of war & map layers" : "Toggleable layers (Deployment & Terrain)",
+      featState.layers,
+      v => { featState.layers = v; },
+      isRpg ? "Reveal areas step by step during the session." : "Hide setup/deployment zones with one tap once the game starts.",
+    ).wrap,
+  );
+  if (!isRpg) {
+    checks.append(
+      checkboxRow(
+        "3D terrain shadow masking",
+        featState.terrainOcclusion3d,
+        v => { featState.terrainOcclusion3d = v; },
+        "Cut out tall buildings so floor effects never project onto walls or roofs.",
+      ).wrap,
+    );
+  }
+  checks.append(
+    checkboxRow(
+      isRpg ? "Turn & timer sidebar" : "Side scoreboard (Round, Phase, VP)",
+      featState.tableHud,
+      v => { featState.tableHud = v; },
+      "Projects a black-background tracker beside the table.",
+    ).wrap,
+  );
+  form.append(checks);
+
+  const feedback = document.createElement("p");
+  feedback.className = "settings-hint";
+  const createBtn = document.createElement("button");
+  createBtn.type = "button";
+  createBtn.className = "bundle-primary";
+  createBtn.textContent = isRpg ? "Create RPG map" : "Create wargame board";
+  createBtn.addEventListener("click", async () => {
+    createBtn.disabled = true;
+    feedback.textContent = "Creating board…";
+    try {
+      const res = await apiJson("/api/platform/boards/create", {
+        method: "POST",
+        body: {
+          name: nameInput.value.trim() || (isRpg ? "RPG Battlemap" : `Battlefield ${widthInput.value}x${heightInput.value}`),
+          gameCategory: selectedCreateCategory,
+          features: featState,
+          width: widthInput.valueAsNumber,
+          height: heightInput.valueAsNumber,
+          unit: unitSelect.value,
+          gridEnabled: isRpg,
+          gridKind: gridKindSelect?.value ?? "square",
+          kitId: featState.layers ? (isRpg ? "rpg-encounter" : "tactical-battlefield") : undefined,
+          hudPresetId: featState.tableHud ? (isRpg ? "generic-boardgame" : "wargame-match") : undefined,
+        },
+      });
+      feedback.textContent = `Created "${res.board?.metadata?.name || res.board?.boardId}". Loading…`;
+      window.location.reload();
+    } catch (err) {
+      feedback.textContent = err.message;
+      createBtn.disabled = false;
+    }
+  });
+  form.append(createBtn, feedback);
+  host.append(form);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Settings → Board: "Optional features (this board)" — 5 Clean Modules
+// ---------------------------------------------------------------------------
+
+function renderBoardModulesPanel() {
   const host = document.getElementById("platform-settings-body");
   if (!host) return;
   host.replaceChildren();
 
   const cfg = snapshot?.config ?? {};
+  const f = activeFeatures();
   const size = cfg.physicalSize ?? { width: 44, height: 30, unit: "in" };
   const surface = cfg.surface ?? { backgroundMode: "image", matContrast: "dark", gridOverlay: {} };
   const rigPose = cfg.rigPose ?? {};
   const occOpts = cfg.occlusionOptions ?? {
     maskFloorBy3dTerrain: true,
     smartLabelClamping: true,
-    showBlindSpotsOnDashboard: true,
+    showBlindSpotsOnDashboard: false,
     showShadowsOnDashboard: false,
   };
 
-  // Section 1: Create Blank / Physical-Scale Board
-  const createFs = document.createElement("fieldset");
-  const createLeg = document.createElement("legend");
-  createLeg.textContent = "Create Blank / Physical-Scale Board";
-  createFs.append(createLeg);
-
-  const nameIn = document.createElement("input");
-  nameIn.type = "text";
-  nameIn.placeholder = "e.g. Battlefield 44x30";
-  const presetSel = document.createElement("select");
-  for (const p of PHYSICAL_SIZE_PRESETS) presetSel.add(new Option(p.label, p.id));
-  const kitSel = document.createElement("select");
-  kitSel.add(new Option("No Starter Kit", ""));
-  for (const k of catalog?.builtinKits ?? [
-    { id: "tactical-battlefield", name: "Tactical Battlefield Starter Kit" },
-    { id: "rpg-encounter", name: "RPG Encounter & Fog-of-War Kit" },
-  ]) {
-    kitSel.add(new Option(k.name, k.id));
+  async function savePatch(patch) {
+    const res = await apiJson("/api/platform/config", {
+      method: "PUT",
+      body: { boardId: activeBoardId, config: patch },
+    });
+    if (res.snapshot) applySnapshot(res.snapshot);
   }
-  const hudSel = document.createElement("select");
-  hudSel.add(new Option("No HUD Preset", ""));
-  for (const h of Object.values(HUD_PRESETS)) hudSel.add(new Option(h.label, h.id));
 
-  const createBtn = document.createElement("button");
-  createBtn.type = "button";
-  createBtn.className = "rd-btn rd-btn-primary";
-  createBtn.textContent = "Create Scale Board";
-  createBtn.addEventListener("click", async () => {
-    try {
-      const res = await apiJson("/api/platform/boards/create", {
-        method: "POST",
-        body: {
-          name: nameIn.value.trim() || presetSel.selectedOptions[0]?.text,
-          presetId: presetSel.value,
-          kitId: kitSel.value || undefined,
-          hudPresetId: hudSel.value || undefined,
+  // Module 1: Real-world size & grid
+  const modScale = document.createElement("div");
+  modScale.className = "platform-module-card";
+  modScale.append(checkboxRow(
+    "Real-world size & grid",
+    f.physicalScale,
+    (enabled) => savePatch({
+      features: { physicalScale: enabled },
+      ...(enabled && !cfg.physicalSize ? { physicalSize: size } : {}),
+    }),
+    "Use real inches or cm for accurate distances and optional square/hex grids.",
+  ).wrap);
+
+  if (f.physicalScale) {
+    const body = document.createElement("div");
+    body.className = "platform-module-body";
+
+    const dims = document.createElement("div");
+    dims.className = "platform-dims-grid";
+    const wIn = document.createElement("input");
+    Object.assign(wIn, { type: "number", value: size.width, min: 1, max: 5000, step: 0.5 });
+    const hIn = document.createElement("input");
+    Object.assign(hIn, { type: "number", value: size.height, min: 1, max: 5000, step: 0.5 });
+    const unitSel = document.createElement("select");
+    unitSel.add(new Option('Inches (")', "in", size.unit === "in", size.unit === "in"));
+    unitSel.add(new Option("Centimeters (cm)", "cm", size.unit === "cm", size.unit === "cm"));
+    dims.append(labeledField("Width", wIn), labeledField("Height", hIn), labeledField("Unit", unitSel));
+
+    const contrastSel = document.createElement("select");
+    contrastSel.add(new Option("Dark mat (bright crisp lines)", "dark", surface.matContrast === "dark", surface.matContrast === "dark"));
+    contrastSel.add(new Option("Neutral / grey mat", "neutral", surface.matContrast === "neutral", surface.matContrast === "neutral"));
+    contrastSel.add(new Option("Light mat (bolder lines)", "light", surface.matContrast === "light", surface.matContrast === "light"));
+
+    let gridEnabled = surface.gridOverlay?.enabled === true;
+    const gridKindSel = document.createElement("select");
+    gridKindSel.add(new Option("Square grid", "square", (surface.gridOverlay?.kind ?? "square") === "square", (surface.gridOverlay?.kind ?? "square") === "square"));
+    gridKindSel.add(new Option("Hex grid", "hex", surface.gridOverlay?.kind === "hex", surface.gridOverlay?.kind === "hex"));
+    gridKindSel.add(new Option("Border ruler ticks", "ruler", surface.gridOverlay?.kind === "ruler", surface.gridOverlay?.kind === "ruler"));
+
+    const gridCheck = checkboxRow("Show grid overlay", gridEnabled, v => { gridEnabled = v; });
+    const calCheck = checkboxRow("Show scale calibration square on projector", false, v => {
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setScaleCalibrationBox(v);
+    }, 'Projects a 12" × 12" (or 30 × 30 cm) check box to align with your tape measure.');
+
+    const actions = document.createElement("div");
+    actions.className = "platform-row";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "rd-btn rd-btn-primary";
+    saveBtn.textContent = "Save size & grid";
+    saveBtn.addEventListener("click", () => savePatch({
+      features: { physicalScale: true },
+      physicalSize: { width: wIn.valueAsNumber, height: hIn.valueAsNumber, unit: unitSel.value },
+      surface: {
+        ...surface,
+        matContrast: contrastSel.value,
+        gridOverlay: {
+          ...(surface.gridOverlay ?? {}),
+          enabled: gridEnabled,
+          kind: gridKindSel.value,
+          unit: unitSel.value,
+          showOnProjector: gridEnabled,
         },
+      },
+    }));
+
+    const snapBtn = document.createElement("button");
+    snapBtn.type = "button";
+    snapBtn.className = "rd-btn rd-btn-ghost";
+    snapBtn.textContent = "Capture table photo (Camera)";
+    snapBtn.addEventListener("click", async () => {
+      try {
+        const res = await apiJson("/api/platform/surface/snapshot", { method: "POST", body: { boardId: activeBoardId } });
+        if (res.snapshot) applySnapshot(res.snapshot);
+      } catch (err) {
+        setStatus(err.message);
+      }
+    });
+    actions.append(saveBtn, snapBtn);
+    body.append(dims, labeledField("Mat surface", contrastSel), gridCheck.wrap, labeledField("Grid style", gridKindSel), calCheck.wrap, actions);
+    modScale.append(body);
+  }
+  host.append(modScale);
+
+  // Module 2: Measuring tape & templates
+  const modMeasure = document.createElement("div");
+  modMeasure.className = "platform-module-card";
+  modMeasure.append(checkboxRow(
+    "Measuring tape & templates",
+    f.measuringTools,
+    (enabled) => savePatch({ features: { measuringTools: enabled } }),
+    "Adds the Tools menu in the Dashboard for measuring distances, line of sight, and placing circle/cone templates.",
+  ).wrap);
+  host.append(modMeasure);
+
+  // Module 3: Layers
+  const modLayers = document.createElement("div");
+  modLayers.className = "platform-module-card";
+  modLayers.append(checkboxRow(
+    "Toggleable layers (Setup, Terrain, Fog of War)",
+    f.layers,
+    (enabled) => savePatch({ features: { layers: enabled } }),
+    "Group zones or markings into layers you can switch on and off during play.",
+  ).wrap);
+  if (f.layers) {
+    const body = document.createElement("div");
+    body.className = "platform-module-body";
+    if (cfg.layers?.length) {
+      const info = document.createElement("p");
+      info.className = "settings-hint";
+      info.textContent = `Active layers: ${cfg.layers.map(l => l.name).join(" · ")}`;
+      body.append(info);
+    } else {
+      const row = document.createElement("div");
+      row.className = "platform-row";
+      const addWg = document.createElement("button");
+      addWg.type = "button";
+      addWg.className = "rd-btn rd-btn-ghost";
+      addWg.textContent = "Add Wargame layers (Setup / Terrain / Objectives)";
+      addWg.addEventListener("click", async () => {
+        const res = await apiJson("/api/platform/kits/import", {
+          method: "POST",
+          body: { boardId: activeBoardId, kitId: "tactical-battlefield" },
+        });
+        if (res.snapshot) applySnapshot(res.snapshot);
       });
-      setStatus(`Created board '${res.board?.boardId}'. Reloading catalog…`);
-      window.location.reload();
-    } catch (err) {
-      setStatus(err.message);
+      const addRpg = document.createElement("button");
+      addRpg.type = "button";
+      addRpg.className = "rd-btn rd-btn-ghost";
+      addRpg.textContent = "Add RPG Fog-of-War layers";
+      addRpg.addEventListener("click", async () => {
+        const res = await apiJson("/api/platform/kits/import", {
+          method: "POST",
+          body: { boardId: activeBoardId, kitId: "rpg-encounter" },
+        });
+        if (res.snapshot) applySnapshot(res.snapshot);
+      });
+      row.append(addWg, addRpg);
+      body.append(row);
     }
-  });
-  createFs.append(nameIn, presetSel, kitSel, hudSel, createBtn);
-  host.append(createFs);
-
-  // Section 2: Active Board Physical Scale & Surface
-  const scaleFs = document.createElement("fieldset");
-  const scaleLeg = document.createElement("legend");
-  scaleLeg.textContent = "Active Board Scale, Surface & Grid";
-  scaleFs.append(scaleLeg);
-
-  const wIn = document.createElement("input");
-  Object.assign(wIn, { type: "number", value: size.width, min: 1, max: 5000, step: 0.5 });
-  const hIn = document.createElement("input");
-  Object.assign(hIn, { type: "number", value: size.height, min: 1, max: 5000, step: 0.5 });
-  const unitSel = document.createElement("select");
-  for (const u of ["in", "cm", "mm"]) unitSel.add(new Option(u, u, u === size.unit, u === size.unit));
-  const contrastSel = document.createElement("select");
-  for (const m of ["dark", "neutral", "light"]) {
-    contrastSel.add(new Option(`Mat: ${m}`, m, m === surface.matContrast, m === surface.matContrast));
+    modLayers.append(body);
   }
-  const gridCheck = document.createElement("input");
-  gridCheck.type = "checkbox";
-  gridCheck.checked = surface.gridOverlay?.enabled === true;
-  const gridLbl = document.createElement("label");
-  gridLbl.append(gridCheck, " Show physical grid");
+  host.append(modLayers);
 
-  const calCheck = document.createElement("input");
-  calCheck.type = "checkbox";
-  calCheck.addEventListener("change", () => {
-    window.TT_BEAMER_PLATFORM_OVERLAY?.setScaleCalibrationBox(calCheck.checked);
-  });
-  const calLbl = document.createElement("label");
-  calLbl.append(calCheck, " Show scale calibration box on projector");
-
-  const saveScaleBtn = document.createElement("button");
-  saveScaleBtn.type = "button";
-  saveScaleBtn.className = "rd-btn rd-btn-primary";
-  saveScaleBtn.textContent = "Save Scale & Surface";
-  saveScaleBtn.addEventListener("click", async () => {
-    const res = await apiJson("/api/platform/config", {
-      method: "PUT",
-      body: {
-        boardId: activeBoardId,
-        config: {
-          physicalSize: { width: wIn.valueAsNumber, height: hIn.valueAsNumber, unit: unitSel.value },
-          surface: {
-            ...surface,
-            matContrast: contrastSel.value,
-            gridOverlay: { ...(surface.gridOverlay ?? {}), enabled: gridCheck.checked, unit: unitSel.value },
-          },
-        },
+  // Module 4: 3D terrain shadow masking
+  const modOcc = document.createElement("div");
+  modOcc.className = "platform-module-card";
+  modOcc.append(checkboxRow(
+    "3D terrain shadow masking",
+    f.terrainOcclusion3d,
+    (enabled) => savePatch({
+      features: { terrainOcclusion3d: enabled },
+      occlusionOptions: { ...occOpts, maskFloorBy3dTerrain: enabled },
+    }),
+    "Prevents floor animations from spilling onto tall 3D buildings and tracks camera blind spots.",
+  ).wrap);
+  if (f.terrainOcclusion3d) {
+    const body = document.createElement("div");
+    body.className = "platform-module-body";
+    const unitLabel = size.unit === "cm" ? "cm" : "in";
+    const row = document.createElement("div");
+    row.className = "platform-dims-grid";
+    const projHeightIn = document.createElement("input");
+    Object.assign(projHeightIn, { type: "number", value: rigPose.projector?.z ?? (unitLabel === "cm" ? 165 : 65), min: 10, max: 500, step: 1 });
+    const projOffsetIn = document.createElement("input");
+    Object.assign(projOffsetIn, { type: "number", value: rigPose.projector?.y ?? 0, min: -200, max: 300, step: 1 });
+    row.append(
+      labeledField(`Projector height (${unitLabel})`, projHeightIn, { hint: "Distance from table surface to projector lens." }),
+      labeledField(`Projector offset from top edge (${unitLabel})`, projOffsetIn, { hint: "0 = above top edge, negative = behind top edge." }),
+    );
+    let maskFloor = occOpts.maskFloorBy3dTerrain !== false;
+    let showBlind = occOpts.showBlindSpotsOnDashboard === true;
+    const maskRow = checkboxRow("Cut out 3D buildings from floor projection", maskFloor, v => { maskFloor = v; });
+    const blindRow = checkboxRow("Highlight camera blind spots in dashboard", showBlind, v => { showBlind = v; });
+    const saveOccBtn = document.createElement("button");
+    saveOccBtn.type = "button";
+    saveOccBtn.className = "rd-btn rd-btn-primary";
+    saveOccBtn.textContent = "Save 3D occlusion settings";
+    saveOccBtn.addEventListener("click", () => savePatch({
+      features: { terrainOcclusion3d: true },
+      rigPose: {
+        projector: { x: size.width / 2, y: projOffsetIn.valueAsNumber, z: projHeightIn.valueAsNumber, unit: size.unit },
+        camera: rigPose.camera ?? { x: size.width / 2, y: size.height / 2, z: projHeightIn.valueAsNumber, unit: size.unit },
       },
-    });
-    if (res.snapshot) applySnapshot(res.snapshot);
-  });
+      occlusionOptions: { ...occOpts, maskFloorBy3dTerrain: maskFloor, showBlindSpotsOnDashboard: showBlind },
+    }));
+    body.append(row, maskRow.wrap, blindRow.wrap, saveOccBtn);
+    modOcc.append(body);
+  }
+  host.append(modOcc);
 
-  const snapBtn = document.createElement("button");
-  snapBtn.type = "button";
-  snapBtn.className = "rd-btn rd-btn-ghost";
-  snapBtn.textContent = "Scan My Table (Camera Snapshot)";
-  snapBtn.addEventListener("click", async () => {
-    try {
-      const res = await apiJson("/api/platform/surface/snapshot", { method: "POST", body: { boardId: activeBoardId } });
+  // Module 5: Side scoreboard / table HUD
+  const modHud = document.createElement("div");
+  modHud.className = "platform-module-card";
+  modHud.append(checkboxRow(
+    "Side scoreboard (Table HUD)",
+    f.tableHud,
+    async (enabled) => {
+      if (enabled && !cfg.hud?.enabled) {
+        const res = await apiJson("/api/platform/config", {
+          method: "PUT",
+          body: { boardId: activeBoardId, hudPresetId: "wargame-match", config: { features: { tableHud: true } } },
+        });
+        if (res.snapshot) applySnapshot(res.snapshot);
+      } else {
+        await savePatch({
+          features: { tableHud: enabled },
+          hud: { ...(cfg.hud ?? { panels: [] }), enabled },
+        });
+      }
+    },
+    "Projects round, phase, score, or timer on a pure-black panel next to the table.",
+  ).wrap);
+  if (f.tableHud) {
+    const body = document.createElement("div");
+    body.className = "platform-module-body";
+    const layoutSel = document.createElement("select");
+    for (const opt of HUD_LAYOUT_OPTIONS) layoutSel.add(new Option(opt.label, opt.id));
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "rd-btn rd-btn-primary";
+    applyBtn.textContent = "Apply scoreboard layout";
+    applyBtn.addEventListener("click", async () => {
+      const res = await apiJson("/api/platform/config", {
+        method: "PUT",
+        body: { boardId: activeBoardId, hudPresetId: layoutSel.value, config: { features: { tableHud: true } } },
+      });
       if (res.snapshot) applySnapshot(res.snapshot);
-    } catch (err) {
-      setStatus(err.message);
-    }
-  });
-  scaleFs.append(wIn, hIn, unitSel, contrastSel, gridLbl, calLbl, saveScaleBtn, snapBtn);
-  host.append(scaleFs);
-
-  // Section 3: 3D Rig Pose & Occlusion Controls
-  const occFs = document.createElement("fieldset");
-  const occLeg = document.createElement("legend");
-  occLeg.textContent = "3D Rig Pose & Terrain Occlusion";
-  occFs.append(occLeg);
-
-  const projZIn = document.createElement("input");
-  Object.assign(projZIn, { type: "number", value: rigPose.projector?.z ?? 65, min: 5, max: 500, step: 1, title: "Projector height above table" });
-  const projYIn = document.createElement("input");
-  Object.assign(projYIn, { type: "number", value: rigPose.projector?.y ?? 0, min: -200, max: 300, step: 1, title: "Projector Y offset" });
-  const maskCheck = document.createElement("input");
-  maskCheck.type = "checkbox";
-  maskCheck.checked = occOpts.maskFloorBy3dTerrain !== false;
-  const maskLbl = document.createElement("label");
-  maskLbl.append(maskCheck, " Mask 3D building shadows on projector");
-  const blindCheck = document.createElement("input");
-  blindCheck.type = "checkbox";
-  blindCheck.checked = occOpts.showBlindSpotsOnDashboard === true;
-  const blindLbl = document.createElement("label");
-  blindLbl.append(blindCheck, " Show camera blind spots on dashboard");
-
-  const saveOccBtn = document.createElement("button");
-  saveOccBtn.type = "button";
-  saveOccBtn.className = "rd-btn rd-btn-ghost";
-  saveOccBtn.textContent = "Apply 3D Rig & Occlusion";
-  saveOccBtn.addEventListener("click", async () => {
-    const res = await apiJson("/api/platform/config", {
-      method: "PUT",
-      body: {
-        boardId: activeBoardId,
-        config: {
-          rigPose: {
-            projector: { x: size.width / 2, y: projYIn.valueAsNumber, z: projZIn.valueAsNumber, unit: size.unit },
-            camera: rigPose.camera ?? { x: size.width / 2, y: size.height / 2, z: projZIn.valueAsNumber, unit: size.unit },
-          },
-          occlusionOptions: {
-            ...occOpts,
-            maskFloorBy3dTerrain: maskCheck.checked,
-            showBlindSpotsOnDashboard: blindCheck.checked,
-          },
-        },
-      },
     });
-    if (res.snapshot) applySnapshot(res.snapshot);
-  });
-  occFs.append(projZIn, projYIn, maskLbl, blindLbl, saveOccBtn);
-  host.append(occFs);
-
-  // Section 4: Declarative HUD Preset & Reusable Kits
-  const kitFs = document.createElement("fieldset");
-  const kitLeg = document.createElement("legend");
-  kitLeg.textContent = "Declarative HUD & Reusable Kits";
-  kitFs.append(kitLeg);
-
-  const applyHudSel = document.createElement("select");
-  for (const h of Object.values(HUD_PRESETS)) applyHudSel.add(new Option(h.label, h.id));
-  const applyHudBtn = document.createElement("button");
-  applyHudBtn.type = "button";
-  applyHudBtn.className = "rd-btn rd-btn-ghost";
-  applyHudBtn.textContent = "Apply HUD Preset";
-  applyHudBtn.addEventListener("click", async () => {
-    const res = await apiJson("/api/platform/config", {
-      method: "PUT",
-      body: { boardId: activeBoardId, hudPresetId: applyHudSel.value, config: {} },
-    });
-    if (res.snapshot) applySnapshot(res.snapshot);
-  });
-
-  const importKitSel = document.createElement("select");
-  for (const k of catalog?.builtinKits ?? [
-    { id: "tactical-battlefield", name: "Tactical Battlefield Starter Kit" },
-    { id: "rpg-encounter", name: "RPG Encounter & Fog-of-War Kit" },
-  ]) {
-    importKitSel.add(new Option(k.name, k.id));
+    body.append(labeledField("Scoreboard layout", layoutSel), applyBtn);
+    modHud.append(body);
   }
-  const importKitBtn = document.createElement("button");
-  importKitBtn.type = "button";
-  importKitBtn.className = "rd-btn rd-btn-ghost";
-  importKitBtn.textContent = "Merge Kit into Board";
-  importKitBtn.addEventListener("click", async () => {
-    const res = await apiJson("/api/platform/kits/import", {
-      method: "POST",
-      body: { boardId: activeBoardId, kitId: importKitSel.value },
-    });
-    if (res.snapshot) applySnapshot(res.snapshot);
-  });
-
-  kitFs.append(applyHudSel, applyHudBtn, importKitSel, importKitBtn);
-  host.append(kitFs);
+  host.append(modHud);
 }
+
+// ---------------------------------------------------------------------------
+// 4. Interactive Stage Gestures (Measure / LoS / Place Template)
+// ---------------------------------------------------------------------------
 
 function wireStageInteractions() {
   const stage = document.getElementById("stage");
@@ -460,7 +836,7 @@ function wireStageInteractions() {
         id: "preview-ruler",
         start: pt,
         end: pt,
-        color: activeRole.color,
+        color: selectedColor,
         checkLoS: activeTool === "los",
         rangeBands: [6, 12, 18, 24],
       });
@@ -474,7 +850,8 @@ function wireStageInteractions() {
             ...tpl,
             id: `${tpl.id}-${Date.now().toString(36)}`,
             center: pt,
-            ownerRole: activeRole.id,
+            color: selectedColor,
+            strokeColor: selectedColor,
           },
         },
       });
@@ -485,17 +862,16 @@ function wireStageInteractions() {
     if (!rulerDragStart || (activeTool !== "ruler" && activeTool !== "los")) return;
     const pt = getStageNormPoint(event);
     if (!pt) return;
-    const preview = {
+    window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler({
       id: "preview-ruler",
       start: rulerDragStart,
       end: pt,
-      color: activeRole.color,
+      color: selectedColor,
       checkLoS: activeTool === "los",
       rangeBands: [6, 12, 18, 24],
-    };
-    window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
+    });
     const dist = measureBoardDistance(rulerDragStart, pt, snapshot?.config?.physicalSize);
-    setStatus(`Measuring: ${formatDistance(dist.distance, dist.unit)}`);
+    setStatus(`Distance: ${formatDistance(dist.distance, dist.unit)}`);
   }, true);
 
   stage.addEventListener("pointerup", (event) => {
@@ -512,8 +888,7 @@ function wireStageInteractions() {
         ruler: {
           start,
           end: pt,
-          color: activeRole.color,
-          ownerRole: activeRole.id,
+          color: selectedColor,
           checkLoS: activeTool === "los",
           rangeBands: [6, 12, 18, 24],
           persistent: true,
@@ -526,26 +901,24 @@ function wireStageInteractions() {
 const api = {
   applySnapshot,
   refreshSnapshot,
-  setSender(fn) { sendWs = fn; },
+  setSender() {},
   onBoardChanged(boardId) {
     activeBoardId = boardId;
+    activeTool = "none";
     void refreshSnapshot(boardId);
   },
 };
 
 if (typeof window !== "undefined") {
   window.TT_BEAMER_PLATFORM_CONTROLS = api;
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => {
-      wireStageInteractions();
-      void loadCatalog();
-      void refreshSnapshot();
-    });
-  } else {
+  const boot = () => {
+    syncDashboardToolButtonVisibility();
+    renderCreateBoardPanel();
     wireStageInteractions();
-    void loadCatalog();
     void refreshSnapshot();
-  }
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
 }
 
 export default api;

@@ -289,10 +289,43 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         { timeout: 10000 },
       );
 
-      // Click the new Tools disclosure button in the real dashboard and verify panel opens!
-      await page.click('button[aria-controls="dashboard-platform-tools"]');
-      const panelVisible = await page.$eval("#dashboard-platform-tools", el => !el.hidden && el.children.length > 0);
-      assert.equal(panelVisible, true, "Dashboard Tools panel must open and render modular controls");
+      // Verify clean classic-board UX: Tools button stays hidden on classic boards with no platform features enabled,
+      // and Create Board shows exactly 3 clear game categories with zero confusing "Role" dropdown!
+      const uxCheck = await page.evaluate(() => {
+        const toolsBtn = document.getElementById("dashboard-platform-tools-button");
+        const categories = [...document.querySelectorAll("#platform-create-board-body .platform-category-card strong")].map(el => el.textContent);
+        return {
+          toolsHiddenOnClassicBoard: toolsBtn?.hidden === true,
+          categories,
+        };
+      });
+      assert.equal(uxCheck.toolsHiddenOnClassicBoard, true, "Tools button must stay hidden on classic board games without wargame/RPG tools enabled");
+      assert.deepEqual(uxCheck.categories, ["Board Game", "Tabletop / Wargame", "RPG / Grid Map"]);
+
+      // Enable measuringTools on a wargame snapshot -> Tools button automatically appears and opens cleanly without Role dropdown!
+      await page.evaluate(() => {
+        window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
+          boardId: "wg-ui-test",
+          config: {
+            gameCategory: "wargame",
+            features: { physicalScale: true, measuringTools: true, layers: true, terrainOcclusion3d: false, tableHud: false },
+            physicalSize: { width: 44, height: 30, unit: "in" },
+            layerPresets: [{ id: "setup", name: "Setup", visibleLayerIds: ["setup"] }, { id: "battle", name: "Active Play", visibleLayerIds: [] }],
+          },
+          boardState: {},
+          rulers: [],
+          stamps: [],
+          highlights: [],
+        });
+      });
+      await page.click("#dashboard-platform-tools-button");
+      const toolsUi = await page.$eval("#dashboard-platform-tools", el => ({
+        visible: !el.hidden,
+        text: el.textContent || "",
+      }));
+      assert.equal(toolsUi.visible, true, "Dashboard Tools panel must open when enabled on a wargame board");
+      assert.ok(toolsUi.text.includes("Measure") && toolsUi.text.includes("Templates"), "Tools panel must show clear Measure & Templates buttons");
+      assert.ok(!/Player A|Role/i.test(toolsUi.text), "Tools panel must NOT show confusing Player Role dropdown");
 
       // Pixel-level 3D occlusion masking test in real Chromium HTML5 Canvas 2D!
       const pixelCheck = await page.evaluate(async () => {
