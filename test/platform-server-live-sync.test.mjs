@@ -413,9 +413,37 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(wizardCheck.step3HasCreate, true, "Wizard step 3 must show Create board button");
       assert.equal(wizardCheck.closedAfter, true, "Wizard dialog must close cleanly");
 
-      // Clear transient stamp + ruler -> Tools button automatically hides again on classic boards!
+      // Clear transient stamp + ruler -> verify classic board hides Tools once transient items are cleared
+      // (independent of whichever board happens to be active in config/active-board.json!).
       await fetch(`${baseUrl}/api/platform/tools/stamp`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
       await fetch(`${baseUrl}/api/platform/tools/ruler`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
+      await page.evaluate(() => {
+        window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
+          boardId: "classic-ui-test",
+          config: {
+            gameCategory: "boardgame",
+            features: { physicalScale: false, measuringTools: false, layers: false, terrainOcclusion3d: false, tableHud: false },
+          },
+          boardState: {},
+          rulers: [],
+          stamps: [{ id: "stuck-1", kind: "circle", center: [0.5, 0.5], radius: 3, unit: "in" }],
+          highlights: [],
+        });
+      });
+      await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === false, { timeout: 5000 });
+      await page.evaluate(() => {
+        window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
+          boardId: "classic-ui-test",
+          config: {
+            gameCategory: "boardgame",
+            features: { physicalScale: false, measuringTools: false, layers: false, terrainOcclusion3d: false, tableHud: false },
+          },
+          boardState: {},
+          rulers: [],
+          stamps: [],
+          highlights: [],
+        });
+      });
       await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === true, { timeout: 5000 });
 
       // Enable measuringTools on a wargame snapshot -> Tools button automatically appears and opens cleanly without Role dropdown!
