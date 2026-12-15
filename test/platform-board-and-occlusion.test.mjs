@@ -48,6 +48,12 @@ test("Scenario A: 44x30 in wargame table physical unit math, aspect-correct circ
     assert.ok(Math.abs(r - 9.0) < 1e-4, `Expected exact 9" radius, got ${r}`);
   }
 
+  // Regression guard: placing a real-unit (9") template on a board WITHOUT physicalSize must NOT blow up to 900% board width!
+  const fallbackCircle = generateParametricPolygon({ kind: "circle", radius: 9, unit: "in", segments: 12 }, [0.5, 0.5], null);
+  for (const [x, y] of fallbackCircle) {
+    assert.ok(Math.abs(x - 0.5) < 0.5 && Math.abs(y - 0.5) < 0.5, `Fallback radius must stay reasonable on board without physicalSize, got [${x}, ${y}]`);
+  }
+
   // Projector coverage: 44x30 fits inside projector with HUD margins on left and right
   const covFit = computeProjectorCoverage([[0.15, 0.08], [0.85, 0.08], [0.85, 0.92], [0.15, 0.92]], size);
   assert.equal(covFit.fullBoardInside, true);

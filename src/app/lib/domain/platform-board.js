@@ -412,8 +412,11 @@ export function generateParametricPolygon(shape, center = [0.5, 0.5], physicalSi
   const cx = Number(center?.[0]) || 0.5;
   const cy = Number(center?.[1]) || 0.5;
   const radRot = (Number(rotationDeg) || 0) * (Math.PI / 180);
-  const toRx = (v) => (norm.unit === "norm" || !physicalSize) ? v : unitToBoard(v, "x", physicalSize, norm.unit);
-  const toRy = (v) => (norm.unit === "norm" || !physicalSize) ? v : unitToBoard(v, "y", physicalSize, norm.unit);
+  // If a real-unit shape (in/cm/mm) is placed on a board without physicalSize configured,
+  // fall back to a standard tabletop reference size instead of treating e.g. 9" as 900% board width!
+  const effectiveSize = norm.unit === "norm" ? null : (physicalSize ?? { width: 30, height: 22, unit: "in" });
+  const toRx = (v) => (norm.unit === "norm" || !effectiveSize) ? v : unitToBoard(v, "x", effectiveSize, norm.unit);
+  const toRy = (v) => (norm.unit === "norm" || !effectiveSize) ? v : unitToBoard(v, "y", effectiveSize, norm.unit);
 
   const rotatePhysical = (dxPhys, dyPhys) => {
     const c = Math.cos(radRot), s = Math.sin(radRot);

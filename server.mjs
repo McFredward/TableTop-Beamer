@@ -3828,6 +3828,9 @@ function mutateLiveSession({ mutation, nextSnapshotPatch }) {
   if (liveSessionState.snapshot.selectedBoard !== previousBoard || mutation?.type === "clear-all") {
     startedAnimations.clear();
   }
+  if (mutation?.type === "clear-all") {
+    platformService.clearTransientTools(getPlatformActiveBoardId());
+  }
   if (["trigger-room", "trigger-global", "camera-animation"].includes(mutation?.type)) {
     const previousIds = new Set(previousAnimations.map(item => item.id));
     for (const animation of liveSessionState.snapshot.runtime?.runningAnimations ?? []) {

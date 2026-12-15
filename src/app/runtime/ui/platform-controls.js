@@ -79,9 +79,17 @@ function activeFeatures() {
   return normalizePlatformFeatures(cfg.features, cfg.gameCategory ?? "boardgame");
 }
 
+function hasActiveTransientTools() {
+  return Boolean(
+    (snapshot?.stamps?.length ?? 0) > 0 ||
+    (snapshot?.rulers?.length ?? 0) > 0 ||
+    (snapshot?.highlights?.length ?? 0) > 0,
+  );
+}
+
 function hasDashboardTools() {
   const f = activeFeatures();
-  return Boolean(f.measuringTools || f.layers || f.tableHud);
+  return Boolean(f.measuringTools || f.layers || f.tableHud || hasActiveTransientTools());
 }
 
 function setStatus(msg) {
@@ -238,28 +246,38 @@ function renderDashboardPanel() {
         tplSelect.add(new Option(tpl.label, tpl.id, tpl.id === selectedStampTemplateId, tpl.id === selectedStampTemplateId));
       }
       tplSelect.addEventListener("change", () => { selectedStampTemplateId = tplSelect.value; });
-      const clearBtn = document.createElement("button");
-      clearBtn.type = "button";
-      clearBtn.className = "rd-btn rd-btn-ghost";
-      clearBtn.textContent = "Clear templates";
-      clearBtn.addEventListener("click", async () => {
-        await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
-      });
-      tplRow.append(tplSelect, clearBtn);
+      tplRow.append(tplSelect);
       host.append(tplRow);
     }
+  }
 
+  // Always show a clear button whenever any stamps, rulers, or highlights exist on the board
+  // (even if measuringTools was turned off later, so nothing can ever get stuck on a board!).
+  if (hasActiveTransientTools()) {
+    const clearRow = document.createElement("div");
+    clearRow.className = "platform-row";
+    if ((snapshot?.stamps?.length ?? 0) > 0) {
+      const clearStampsBtn = document.createElement("button");
+      clearStampsBtn.type = "button";
+      clearStampsBtn.className = "rd-btn rd-btn-ghost";
+      clearStampsBtn.textContent = `Clear templates (${snapshot.stamps.length})`;
+      clearStampsBtn.addEventListener("click", async () => {
+        await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
+      });
+      clearRow.append(clearStampsBtn);
+    }
     if ((snapshot?.rulers?.length ?? 0) > 0 || (snapshot?.highlights?.length ?? 0) > 0) {
-      const clearLineBtn = document.createElement("button");
-      clearLineBtn.type = "button";
-      clearLineBtn.className = "rd-btn rd-btn-ghost";
-      clearLineBtn.textContent = "Clear measuring lines";
-      clearLineBtn.addEventListener("click", async () => {
+      const clearLinesBtn = document.createElement("button");
+      clearLinesBtn.type = "button";
+      clearLinesBtn.className = "rd-btn rd-btn-ghost";
+      clearLinesBtn.textContent = "Clear lines";
+      clearLinesBtn.addEventListener("click", async () => {
         await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
         await apiJson("/api/platform/tools/highlights", { method: "POST", body: { boardId: activeBoardId, highlights: [] } });
       });
-      host.append(clearLineBtn);
+      clearRow.append(clearLinesBtn);
     }
+    host.append(clearRow);
   }
 
   // 1b. Layer Preset Switch (only if Layers enabled and presets exist)

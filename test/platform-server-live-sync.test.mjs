@@ -289,18 +289,19 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         { timeout: 10000 },
       );
 
-      // Verify clean classic-board UX: Tools button stays hidden on classic boards with no platform features enabled,
-      // and Create Board shows exactly 3 clear game categories with zero confusing "Role" dropdown!
-      const uxCheck = await page.evaluate(() => {
-        const toolsBtn = document.getElementById("dashboard-platform-tools-button");
-        const categories = [...document.querySelectorAll("#platform-create-board-body .platform-category-card strong")].map(el => el.textContent);
-        return {
-          toolsHiddenOnClassicBoard: toolsBtn?.hidden === true,
-          categories,
-        };
-      });
-      assert.equal(uxCheck.toolsHiddenOnClassicBoard, true, "Tools button must stay hidden on classic board games without wargame/RPG tools enabled");
-      assert.deepEqual(uxCheck.categories, ["Board Game", "Tabletop / Wargame", "RPG / Grid Map"]);
+      // Verify safety net: because step 5-6 placed a ruler + stamp on this classic board, the Tools button stays
+      // visible so the user can ALWAYS clear them (never gets stuck!). Clearing them hides Tools on classic boards!
+      const withActiveStamp = await page.evaluate(() => ({
+        toolsHidden: document.getElementById("dashboard-platform-tools-button")?.hidden === true,
+        categories: [...document.querySelectorAll("#platform-create-board-body .platform-category-card strong")].map(el => el.textContent),
+      }));
+      assert.equal(withActiveStamp.toolsHidden, false, "Tools button must stay accessible while active templates/rulers exist so nothing gets stuck");
+      assert.deepEqual(withActiveStamp.categories, ["Board Game", "Tabletop / Wargame", "RPG / Grid Map"]);
+
+      // Clear transient stamp + ruler -> Tools button automatically hides again on classic boards!
+      await fetch(`${baseUrl}/api/platform/tools/stamp`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
+      await fetch(`${baseUrl}/api/platform/tools/ruler`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
+      await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === true, { timeout: 5000 });
 
       // Enable measuringTools on a wargame snapshot -> Tools button automatically appears and opens cleanly without Role dropdown!
       await page.evaluate(() => {

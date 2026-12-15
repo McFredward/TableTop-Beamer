@@ -298,6 +298,17 @@ export function createPlatformService({
     return emit(boardId);
   }
 
+  function clearTransientTools(boardId) {
+    if (!boardId) return null;
+    const rt = ensureRuntime(boardId);
+    if (!rt.stamps.length && !rt.rulers.length && !rt.highlights.length) return getSnapshot(boardId);
+    rt.stamps = [];
+    rt.rulers = [];
+    rt.highlights = [];
+    scheduleSave();
+    return emit(boardId);
+  }
+
   async function setObjectState(boardId, { roomId = null, stampId = null, stateId = null, cycle = false } = {}) {
     const rt = ensureRuntime(boardId);
     if (stampId) {
@@ -540,6 +551,7 @@ export function createPlatformService({
     removeRuler,
     upsertStamp,
     removeStamp,
+    clearTransientTools,
     setObjectState,
     setHighlights,
     computeOcclusion,
