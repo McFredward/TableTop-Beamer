@@ -271,7 +271,13 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
 
     // 7. Scenario H: Real Headless Chromium E2E test (Dashboard UI + pixel-level 3D occlusion & HUD verification)
     const puppeteer = (await import("puppeteer")).default;
-    const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-setuid-sandbox"] });
+    const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
+    const detected = await detectChromiumBinary();
+    const browser = await puppeteer.launch({
+      headless: true,
+      ...(detected?.path ? { executablePath: detected.path } : {}),
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
     try {
       const page = await browser.newPage();
       const pageErrors = [];
