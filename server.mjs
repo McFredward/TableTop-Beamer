@@ -236,11 +236,42 @@ function getPlatformActiveBoardId() {
   return "default";
 }
 
+function sanitizePreviewRuler(rawRuler) {
+  if (!isPlainObject(rawRuler) || !Array.isArray(rawRuler.start) || !Array.isArray(rawRuler.end)) return null;
+  const sx = Number(rawRuler.start[0]);
+  const sy = Number(rawRuler.start[1]);
+  const ex = Number(rawRuler.end[0]);
+  const ey = Number(rawRuler.end[1]);
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(ex) || !Number.isFinite(ey)) return null;
+  return {
+    id: "preview-ruler",
+    start: [Math.min(1, Math.max(0, sx)), Math.min(1, Math.max(0, sy))],
+    end: [Math.min(1, Math.max(0, ex)), Math.min(1, Math.max(0, ey))],
+    color: typeof rawRuler.color === "string" ? rawRuler.color.slice(0, 32) : "#38bdf8",
+    checkLoS: rawRuler.checkLoS === true,
+    rangeBands: Array.isArray(rawRuler.rangeBands)
+      ? rawRuler.rangeBands.map(Number).filter(n => Number.isFinite(n) && n > 0).slice(0, 8)
+      : [6, 12, 18, 24],
+  };
+}
+
+function broadcastPlatformPreviewRuler(boardId, rawRuler, excludeSocket = null) {
+  const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
+  const preview = sanitizePreviewRuler(rawRuler);
+  for (const { role: cRole, socket: cSock } of liveClients.values()) {
+    if (cSock === excludeSocket || cSock.destroyed) continue;
+    if (cRole === "control" || cRole === "final-output") {
+      sendLiveSocketMessage(cSock, { type: "platform-ruler-preview", boardId: bId, ruler: preview });
+    }
+  }
+}
+
 const handlePlatformRoute = createPlatformRouteHandler({
   platformService,
   extensionHost: platformExtensionHost,
   getActiveBoardId: getPlatformActiveBoardId,
   getBoard: (boardId) => readConfiguredBoard(boardId),
+  broadcastPreviewRuler: (boardId, ruler) => broadcastPlatformPreviewRuler(boardId, ruler),
   saveNewBoard: async (board) => {
     await mkdir(BOARD_STORAGE_DIR, { recursive: true });
     await mkdir(BOARD_ASSETS_DIR, { recursive: true });
@@ -3216,6 +3247,10 @@ function attachLiveWebSocket(server) {
           const bId = parsed.boardId || getPlatformActiveBoardId();
           if (parsed.clear) platformService.removeRuler(bId, { ownerClientId: clientId, id: parsed.id });
           else platformService.upsertRuler(bId, { ...(parsed.ruler ?? {}), ownerClientId: clientId });
+          return true;
+        }
+        if (projectionControls && parsed?.type === "platform-ruler-preview") {
+          broadcastPlatformPreviewRuler(parsed.boardId, parsed.ruler ?? null, socket);
           return true;
         }
         if (parsed?.type === "live-receive-ack") {

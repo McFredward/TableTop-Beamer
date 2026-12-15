@@ -501,7 +501,8 @@ export function classifyTableShape(normPoly, aspectRatio) {
 
   let detectedKind = "polygon";
   const isSharpPerspectiveQuad = quadIoU >= 0.945 && maxCornerDist <= 0.065 && rectFill >= 0.76;
-  if ((rectFill >= 0.91 && quadIoU >= 0.93) || isSharpPerspectiveQuad) {
+  const isBarrelDistortedRect = rectFill >= 0.91 && quadIoU >= 0.90 && maxCornerDist <= 0.035;
+  if ((rectFill >= 0.91 && quadIoU >= 0.93) || isSharpPerspectiveQuad || isBarrelDistortedRect) {
     detectedKind = "rectangle";
   } else if (ellipseIoU >= 0.90) {
     const ratio = Math.min(aspectRatio, 1 / Math.max(1e-6, aspectRatio));
@@ -912,7 +913,64 @@ export function detectTableContourFromFrame(frame, {
   }
 
   // 3. Candidate A: interior-similarity tabletop segmentation (best for uniform wood/felt/slate tables).
-  const primaryRes = extractSeededFilled(clean);
+  let primaryRes = extractSeededFilled(clean);
+
+  // 3b. Smooth edge-stopped chromatic region growth: real dining tables under side window light,
+  //     ceiling glare, or wide-angle lens vignetting often have non-linear (curved) brightness
+  //     gradients across the same surface (e.g. L=140 center -> L=196 bright left edge). Expanding
+  //     outward ONLY across smooth neighbor steps (never jumping a physical edge cliff!) with
+  //     matching tabletop chromaticity recovers all bright/shaded corners cleanly without leaking.
+  if (!primaryRes.leaked && seedP85 <= 20) {
+    const mL = 0.299 * mR + 0.587 * mG + 0.114 * mB;
+    const seedChromas = seedPts.map(pt => Math.hypot((R[pt.idx] - G[pt.idx]) - mRG, (B[pt.idx] - G[pt.idx]) - mBG));
+    const seedChromaP95 = seedChromas.length ? percentile(seedChromas, 0.95) : 8;
+    const maxChroma = Math.min(26, Math.max(15, seedChromaP95 * 1.65));
+
+    const outerLs = [];
+    for (let y = 0; y < h; y += 2) {
+      for (let x = 0; x < w; x += 2) {
+        if (x < marginX || x >= w - marginX || y < marginY || y >= h - marginY) {
+          outerLs.push(L[y * w + x]);
+        }
+      }
+    }
+    const outerMedL = outerLs.length ? medianOf(outerLs) : mL;
+    let minL = Math.max(10, mL * 0.58);
+    let maxL = Math.min(255, mL * 1.65 + 15);
+    if (outerMedL < mL - 30) minL = Math.max(minL, outerMedL + (mL - outerMedL) * 0.42);
+    if (outerMedL > mL + 30) maxL = Math.min(maxL, mL + (outerMedL - mL) * 0.42);
+
+    const grown = primaryRes.mask.slice();
+    const gq = new Int32Array(w * h);
+    let gqh = 0;
+    let gqt = 0;
+    for (let i = 0; i < w * h; i++) {
+      if (grown[i]) gq[gqt++] = i;
+    }
+    const tryGrow = (fromIdx, toIdx) => {
+      if (grown[toIdx]) return;
+      const stepDiff = Math.hypot(R[toIdx] - R[fromIdx], G[toIdx] - G[fromIdx], B[toIdx] - B[fromIdx]);
+      if (stepDiff > 15) return;
+      const cDist = Math.hypot((R[toIdx] - G[toIdx]) - mRG, (B[toIdx] - G[toIdx]) - mBG);
+      if (cDist > maxChroma) return;
+      if (L[toIdx] < minL || L[toIdx] > maxL) return;
+      grown[toIdx] = 1;
+      gq[gqt++] = toIdx;
+    };
+    while (gqh < gqt) {
+      const idx = gq[gqh++];
+      const x = idx % w;
+      const y = (idx - x) / w;
+      if (x > 0) tryGrow(idx, idx - 1);
+      if (x + 1 < w) tryGrow(idx, idx + 1);
+      if (y > 0) tryGrow(idx, idx - w);
+      if (y + 1 < h) tryGrow(idx, idx + w);
+    }
+    const grownRes = extractSeededFilled(grown);
+    if (!grownRes.leaked && grownRes.borderFrac <= primaryRes.borderFrac + 0.12 && grownRes.inliersInside >= primaryRes.inliersInside) {
+      primaryRes = grownRes;
+    }
+  }
 
   // 4. Candidate B: exterior floor-exclusion segmentation (essential for richly printed Warhammer
   //    battlemats or textured boards whose internal print variance is high while the surrounding

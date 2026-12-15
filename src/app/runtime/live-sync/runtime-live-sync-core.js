@@ -1239,6 +1239,14 @@
             window.TT_BEAMER_PLATFORM_CONTROLS?.applySnapshot(payload.platform);
             return;
           }
+          if (payload?.type === "platform-ruler-preview") {
+            const activeId = state.boardId || state.selectedBoard;
+            const preview = payload.ruler && (!payload.boardId || payload.boardId === activeId)
+              ? payload.ruler
+              : null;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler?.(preview);
+            return;
+          }
           if (payload?.type === "live-hello") {
             window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.projectionObjects);
             if (payload.xenoAi !== undefined) window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);

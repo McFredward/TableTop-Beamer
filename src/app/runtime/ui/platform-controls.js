@@ -1542,6 +1542,7 @@ function renderBoardModulesPanel() {
         tableShape: {
           ...currentTableShape,
           fitMode: tableShapeSel.value,
+          ...(tableShapeSel.value === "rectangle" ? { contour: null } : {}),
         },
         gridOverlay: {
           ...(surface.gridOverlay ?? {}),
@@ -1564,13 +1565,47 @@ function renderBoardModulesPanel() {
         await savePatch({
           surface: {
             ...surface,
-            tableShape: { ...currentTableShape, fitMode: tableShapeSel.value },
+            tableShape: {
+              ...currentTableShape,
+              fitMode: tableShapeSel.value,
+              ...(tableShapeSel.value === "rectangle" ? { contour: null } : {}),
+            },
           },
         });
       }
       document.getElementById("auto-calibration-start")?.click();
     });
-    actions.append(saveBtn, autoCalTableBtn);
+
+    const manualAlignBtn = document.createElement("button");
+    manualAlignBtn.id = "platform-manual-align-table";
+    manualAlignBtn.type = "button";
+    manualAlignBtn.className = "rd-btn rd-btn-ghost";
+    manualAlignBtn.textContent = "Manual align corners";
+    manualAlignBtn.title = "Drag the 4 projected table corners & mesh handles manually on Output.";
+    manualAlignBtn.addEventListener("click", () => {
+      document.getElementById("align-mode-button")?.click();
+    });
+
+    actions.append(saveBtn, autoCalTableBtn, manualAlignBtn);
+    if (Array.isArray(currentTableShape.contour) && currentTableShape.contour.length >= 3) {
+      const resetMaskBtn = document.createElement("button");
+      resetMaskBtn.id = "platform-reset-table-mask";
+      resetMaskBtn.type = "button";
+      resetMaskBtn.className = "rd-btn rd-btn-ghost";
+      resetMaskBtn.textContent = "Reset shape mask (Full rectangle)";
+      resetMaskBtn.addEventListener("click", () => savePatch({
+        surface: {
+          ...surface,
+          tableShape: {
+            ...currentTableShape,
+            fitMode: "rectangle",
+            detectedKind: "rectangle",
+            contour: null,
+          },
+        },
+      }));
+      actions.append(resetMaskBtn);
+    }
     body.append(
       dims,
       labeledField("Unit", unitSel),
@@ -1763,6 +1798,31 @@ async function executeFigureTargetAction(fromId, toId) {
   }
 }
 
+let liveSocketSender = null;
+let lastRulerPreviewSentAt = 0;
+
+function sendLiveRulerPreview(ruler, { immediate = false } = {}) {
+  const now = performance.now();
+  if (!immediate && now - lastRulerPreviewSentAt < 33) return;
+  lastRulerPreviewSentAt = now;
+  const payload = {
+    type: "platform-ruler-preview",
+    boardId: activeBoardId,
+    ruler: ruler ?? null,
+  };
+  if (typeof liveSocketSender === "function") {
+    try {
+      liveSocketSender(payload);
+      return;
+    } catch { /* fall through to HTTP relay */ }
+  }
+  void fetch("/api/platform/tools/ruler/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ boardId: activeBoardId, ruler: ruler ?? null }),
+  }).catch(() => {});
+}
+
 function wireStageInteractions() {
   const stage = document.getElementById("stage");
   if (!stage) return;
@@ -1841,14 +1901,16 @@ function wireStageInteractions() {
 
     if (activeTool === "ruler" || activeTool === "los") {
       rulerDragStart = pt;
-      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler({
+      const preview = {
         id: "preview-ruler",
         start: pt,
         end: pt,
         color: selectedColor,
         checkLoS: activeTool === "los",
         rangeBands: [6, 12, 18, 24],
-      });
+      };
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
+      sendLiveRulerPreview(preview, { immediate: true });
     } else if (activeTool === "stamp") {
       const tpl = DEFAULT_STAMP_TEMPLATES.find(t => t.id === selectedStampTemplateId) ?? DEFAULT_STAMP_TEMPLATES[0];
       void apiJson("/api/platform/tools/stamp", {
@@ -1884,20 +1946,22 @@ function wireStageInteractions() {
       return;
     }
     if (!rulerDragStart || (activeTool !== "ruler" && activeTool !== "los")) return;
-    window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler({
+    const preview = {
       id: "preview-ruler",
       start: rulerDragStart,
       end: pt,
       color: selectedColor,
       checkLoS: activeTool === "los",
       rangeBands: [6, 12, 18, 24],
-    });
+    };
+    window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
+    sendLiveRulerPreview(preview);
     const dist = measureBoardDistance(rulerDragStart, pt, snapshot?.config?.physicalSize);
     setStatus(`Distance: ${formatDistance(dist.distance, dist.unit)}`);
   }, true);
 
-  stage.addEventListener("pointerup", (event) => {
-    const pt = getStageNormPoint(event);
+  function finishRulerDrag(event, cancelled = false) {
+    const pt = cancelled ? null : getStageNormPoint(event);
     if (draggingFigureId) {
       const figId = draggingFigureId;
       draggingFigureId = null;
@@ -1913,8 +1977,11 @@ function wireStageInteractions() {
     if (!rulerDragStart || (activeTool !== "ruler" && activeTool !== "los")) return;
     const start = rulerDragStart;
     rulerDragStart = null;
-    window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(null);
-    if (!pt || Math.hypot(pt[0] - start[0], pt[1] - start[1]) < 0.004) return;
+    if (cancelled || !pt || Math.hypot(pt[0] - start[0], pt[1] - start[1]) < 0.004) {
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(null);
+      sendLiveRulerPreview(null, { immediate: true });
+      return;
+    }
     void apiJson("/api/platform/tools/ruler", {
       method: "POST",
       body: {
@@ -1928,8 +1995,14 @@ function wireStageInteractions() {
           persistent: true,
         },
       },
+    }).finally(() => {
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(null);
+      sendLiveRulerPreview(null, { immediate: true });
     });
-  }, true);
+  }
+
+  stage.addEventListener("pointerup", (event) => finishRulerDrag(event, false), true);
+  stage.addEventListener("pointercancel", (event) => finishRulerDrag(event, true), true);
 }
 
 const api = {
@@ -1938,7 +2011,9 @@ const api = {
   selectObject,
   openNewBoardWizard,
   closeNewBoardWizard,
-  setSender() {},
+  setSender(fn) {
+    liveSocketSender = typeof fn === "function" ? fn : null;
+  },
   onBoardChanged(boardId) {
     activeBoardId = boardId;
     activeTool = "none";

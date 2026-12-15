@@ -24,6 +24,7 @@ export function createPlatformRouteHandler({
   captureCameraSnapshot = null,
   getLatestCameraFrame = null,
   updateBoardSurfaceImage = null,
+  broadcastPreviewRuler = null,
   parseJsonBody,
   sendJson,
 }) {
@@ -110,19 +111,29 @@ export function createPlatformRouteHandler({
       if (routePath === "/api/platform/tools/ruler") {
         if (!requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req);
+          const targetBoardId = body.boardId || boardId;
+          if (req.method === "POST") {
+            const ruler = platformService.upsertRuler(targetBoardId, body.ruler ?? body);
+            if (!ruler) { sendJson(res, 400, { error: "Invalid ruler payload." }); return true; }
+            const los = ruler.checkLoS ? platformService.checkLineOfSight(targetBoardId, ruler.start, ruler.end) : null;
+            sendJson(res, 200, { ok: true, ruler, ...(los ? { los } : {}) });
+            return true;
+          }
+          if (req.method === "DELETE") {
+            const snapshot = platformService.removeRuler(targetBoardId, body);
+            sendJson(res, 200, { ok: true, snapshot });
+            return true;
+          }
+        }
+
+      // POST /api/platform/tools/ruler/preview — zero-disk live drag preview relay to /output/
+      if (routePath === "/api/platform/tools/ruler/preview" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
         const targetBoardId = body.boardId || boardId;
-        if (req.method === "POST") {
-          const ruler = platformService.upsertRuler(targetBoardId, body.ruler ?? body);
-          if (!ruler) { sendJson(res, 400, { error: "Invalid ruler payload." }); return true; }
-          const los = ruler.checkLoS ? platformService.checkLineOfSight(targetBoardId, ruler.start, ruler.end) : null;
-          sendJson(res, 200, { ok: true, ruler, ...(los ? { los } : {}) });
-          return true;
-        }
-        if (req.method === "DELETE") {
-          const snapshot = platformService.removeRuler(targetBoardId, body);
-          sendJson(res, 200, { ok: true, snapshot });
-          return true;
-        }
+        broadcastPreviewRuler?.(targetBoardId, body.ruler ?? null);
+        res.writeHead(204).end();
+        return true;
       }
 
       // POST /api/platform/tools/stamp & DELETE

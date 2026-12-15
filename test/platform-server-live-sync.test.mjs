@@ -186,6 +186,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
   const baseUrl = `http://127.0.0.1:${port}`;
   let clientA = null;
   let clientB = null;
+  let finalOutput = null;
 
   try {
     // 1. Verify dashboard HTML & every new modular ES script loads with HTTP 200
@@ -216,12 +217,14 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
     assert.ok(cat.extensions.some(e => e.id === "roster-importer"));
     assert.ok(cat.extensions.some(e => e.id === "solo-ai-director"));
 
-    // 3. Connect Player A and Player B via real WebSocket (with browser same-origin header)
+    // 3. Connect Player A, Player B, and a real final-output WebSocket (with browser same-origin header)
     clientA = await connectWs(port, "/api/live/ws?role=control", baseUrl);
     clientB = await connectWs(port, "/api/live/ws?role=control", baseUrl);
+    finalOutput = await connectWs(port, "/api/live/ws?role=final-output", baseUrl);
 
     const helloA = await clientA.waitFor(m => m.type === "live-hello");
     const helloB = await clientB.waitFor(m => m.type === "live-hello");
+    await finalOutput.waitFor(m => m.type === "live-hello");
     assert.ok(helloA.platform, "live-hello must carry initial platform snapshot");
     assert.ok(helloB.platform, "live-hello must carry initial platform snapshot for client B");
 
@@ -235,7 +238,47 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
     assert.ok(Object.values(rolesSeenByB.platform.clientRoles).some(r => r.id === "player-a"));
     assert.ok(Object.values(rolesSeenByB.platform.clientRoles).some(r => r.id === "player-b"));
 
-    // 5. Player A drags a live tactical ruler -> Player B receives it in real time!
+    // 5a. Live ruler drag preview streams straight to final-output over WebSocket & HTTP fallback with zero disk I/O!
+    clientA.send({
+      type: "platform-ruler-preview",
+      ruler: {
+        start: [0.15, 0.25],
+        end: [0.65, 0.55],
+        color: "#38bdf8",
+        checkLoS: true,
+        label: "",
+      },
+    });
+    const wsPreviewOnOutput = await finalOutput.waitFor(
+      m => m.type === "platform-ruler-preview" && m.ruler && m.ruler.end?.[0] === 0.65,
+    );
+    assert.deepEqual(wsPreviewOnOutput.ruler.start, [0.15, 0.25]);
+    assert.deepEqual(wsPreviewOnOutput.ruler.end, [0.65, 0.55]);
+    assert.equal(wsPreviewOnOutput.ruler.checkLoS, true);
+
+    clientA.send({ type: "platform-ruler-preview", ruler: null });
+    const wsPreviewCleared = await finalOutput.waitFor(
+      m => m.type === "platform-ruler-preview" && m.ruler === null,
+    );
+    assert.equal(wsPreviewCleared.ruler, null);
+
+    const httpPreviewRes = await fetch(`${baseUrl}/api/platform/tools/ruler/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ruler: { start: [0.3, 0.3], end: [0.8, 0.7], color: "#f59e0b", checkLoS: true } }),
+    });
+    assert.equal(httpPreviewRes.status, 204);
+    const httpPreviewOnOutput = await finalOutput.waitFor(
+      m => m.type === "platform-ruler-preview" && m.ruler && m.ruler.end?.[0] === 0.8,
+    );
+    assert.deepEqual(httpPreviewOnOutput.ruler.end, [0.8, 0.7]);
+    await fetch(`${baseUrl}/api/platform/tools/ruler/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ruler: null }),
+    });
+
+    // 5b. Player A commits a tactical ruler -> Player B receives it in real time!
     clientA.send({
       type: "platform-ruler",
       ruler: {
@@ -462,6 +505,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           highlights: [],
         });
       });
+      await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === false, { timeout: 5000 });
       await page.click("#dashboard-platform-tools-button");
       const toolsUi = await page.$eval("#dashboard-platform-tools", el => ({
         visible: !el.hidden,
@@ -571,6 +615,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
   } finally {
     clientA?.close();
     clientB?.close();
+    finalOutput?.close();
     await srv.stop();
     rmSync(tempDir, { recursive: true, force: true });
   }
