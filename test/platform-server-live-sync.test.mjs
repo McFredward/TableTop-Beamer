@@ -289,8 +289,9 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         { timeout: 10000 },
       );
 
-      // Verify safety net: because step 5-6 placed a ruler + stamp on this classic board, the Tools button stays
-      // visible so the user can ALWAYS clear them (never gets stuck!). Clearing them hides Tools on classic boards!
+      // Verify safety net: wait for initial platform snapshot to load; because steps 5-6 placed a ruler + stamp on this
+      // classic board, the Tools button stays visible so the user can ALWAYS clear them (never gets stuck!).
+      await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === false, { timeout: 5000 });
       const withActiveStamp = await page.evaluate(() => ({
         toolsHidden: document.getElementById("dashboard-platform-tools-button")?.hidden === true,
         hasWizardTrigger: Boolean(document.getElementById("new-board-wizard-open")),
