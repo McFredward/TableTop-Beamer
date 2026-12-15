@@ -3,6 +3,7 @@
 
 import {
   createBlankPlatformBoard,
+  normalizeTableShape,
   PHYSICAL_SIZE_PRESETS,
 } from "../app/lib/domain/platform-board.js";
 import { HUD_PRESETS } from "../app/lib/domain/platform-hud.js";
@@ -21,6 +22,7 @@ export function createPlatformRouteHandler({
   saveNewBoard,
   persistBoardFull,
   captureCameraSnapshot = null,
+  updateBoardSurfaceImage = null,
   parseJsonBody,
   sendJson,
 }) {
@@ -245,6 +247,7 @@ export function createPlatformRouteHandler({
           matContrast: body.matContrast ?? "dark",
           gridKind: body.gridKind ?? "square",
           gridEnabled: body.gridEnabled === true,
+          tableShapeFitMode: body.tableShapeFitMode ?? "table-shape",
           hud: body.hudPresetId && HUD_PRESETS[body.hudPresetId] ? HUD_PRESETS[body.hudPresetId].config : null,
         });
         if (body.kitId && BUILTIN_KITS[body.kitId]) {
@@ -279,6 +282,53 @@ export function createPlatformRouteHandler({
           surface: { backgroundMode: "camera-snapshot", snapshotSrc },
         });
         sendJson(res, 200, { ok: true, snapshotSrc, snapshot });
+        return true;
+      }
+
+      // POST /api/platform/table-calibration/apply — persist rectified table photo, detected shape/contour & aspect
+      if (routePath === "/api/platform/table-calibration/apply" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req, { maxBytes: 12 * 1024 * 1024 });
+        const targetBoardId = body.boardId || boardId;
+        const board = getBoard(targetBoardId);
+        if (!board) {
+          sendJson(res, 404, { error: `Board '${targetBoardId}' not found.` });
+          return true;
+        }
+        const tableShape = normalizeTableShape(body.tableShape);
+        let imageUpdate = null;
+        if (typeof body.imageDataUrl === "string" && body.imageDataUrl.trim() && typeof updateBoardSurfaceImage === "function") {
+          imageUpdate = await updateBoardSurfaceImage(targetBoardId, {
+            dataUrl: body.imageDataUrl,
+            width: body.imageWidth,
+            height: body.imageHeight,
+          });
+        }
+        const prevCfg = platformService.getSnapshot(targetBoardId)?.config ?? null;
+        const prevSize = prevCfg?.physicalSize ?? null;
+        let nextPhysicalSize;
+        if (body.syncAspectHeight !== false && prevSize && tableShape.aspectRatio && tableShape.aspectRatio > 0.2) {
+          nextPhysicalSize = {
+            ...prevSize,
+            height: Number(Math.max(1, prevSize.width / tableShape.aspectRatio).toFixed(1)),
+          };
+        }
+        const patch = {
+          surface: {
+            ...(prevCfg?.surface ?? {}),
+            backgroundMode: imageUpdate ? "camera-snapshot" : (prevCfg?.surface?.backgroundMode ?? "blank"),
+            ...(imageUpdate?.imageSrc ? { snapshotSrc: imageUpdate.imageSrc } : {}),
+            tableShape,
+          },
+          ...(nextPhysicalSize ? { physicalSize: nextPhysicalSize } : {}),
+        };
+        const snapshot = await platformService.updateConfig(targetBoardId, patch);
+        sendJson(res, 200, {
+          ok: true,
+          tableShape,
+          ...(imageUpdate ? { image: imageUpdate } : {}),
+          snapshot,
+        });
         return true;
       }
 

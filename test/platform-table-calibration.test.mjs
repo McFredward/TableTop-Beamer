@@ -1,0 +1,489 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import net from "node:net";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import {
+  createBlankPlatformBoard,
+  normalizeTableShape,
+} from "../src/app/lib/domain/platform-board.js";
+import {
+  shouldUseTableCalibration,
+  detectTableContourFromFrame,
+  fitTableCalibrationGeometry,
+  computeMaxInscribedRectangle,
+  buildInteriorTableProbes,
+  pointInPolygonXY,
+  solve4PointHomography,
+} from "../src/app/runtime/calibration/table-calibration.js";
+import { normalizeGrid, projectPoint } from "../src/app/runtime/calibration/calibration-math.js";
+import { createCalibrationSession } from "../src/server/calibration-session.mjs";
+
+// Build a realistic synthetic RGBA + luma camera frame with a textured room floor and a table surface.
+function renderSyntheticTableFrame(width, height, isTableAt, {
+  floorRgb = [38, 42, 48],
+  tableRgb = [165, 132, 92],
+  noiseAmp = 6,
+  addClutterSpot = false,
+} = {}) {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  const pixels = new Uint8Array(width * height);
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let onTable = isTableAt(x, y);
+      // Optional dark dice cup / terrain footprint sitting inside the table (must be hole-filled!)
+      const inClutter = addClutterSpot && Math.hypot(x - width * 0.52, y - height * 0.48) < Math.min(width, height) * 0.04;
+      const base = onTable && !inClutter ? tableRgb : floorRgb;
+      const grain = Math.sin(x * 0.08 + y * 0.02) * 4 + rand() * noiseAmp;
+      const r = Math.max(0, Math.min(255, Math.round(base[0] + grain)));
+      const g = Math.max(0, Math.min(255, Math.round(base[1] + grain)));
+      const b = Math.max(0, Math.min(255, Math.round(base[2] + grain)));
+      const idx = y * width + x;
+      rgba[idx * 4] = r;
+      rgba[idx * 4 + 1] = g;
+      rgba[idx * 4 + 2] = b;
+      rgba[idx * 4 + 3] = 255;
+      pixels[idx] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+    }
+  }
+  return { width, height, rgba, pixels };
+}
+
+test("Scenario T1: Auto-calibration dispatcher preserves printed board games & activates table mode for wargames", () => {
+  const printedNemesis = {
+    boardId: "nemesis",
+    metadata: { imageSrc: "/assets/nemesis.jpg", source: "builtin" },
+    platform: { gameCategory: "boardgame", surface: { backgroundMode: "image" } },
+  };
+  assert.equal(shouldUseTableCalibration(printedNemesis), false);
+
+  const blankWargame = createBlankPlatformBoard({
+    boardId: "opr-table",
+    name: "OPR Table",
+    gameCategory: "wargame",
+    tableShapeFitMode: "table-shape",
+  });
+  assert.equal(shouldUseTableCalibration(blankWargame), true);
+  assert.equal(blankWargame.platform.surface.tableShape.fitMode, "table-shape");
+
+  const alreadyCalibratedTable = {
+    boardId: "opr-table",
+    metadata: { imageSrc: "/config/boards/assets/opr-table-table-abc.jpg", source: "platform-table" },
+    platform: { gameCategory: "wargame", surface: { backgroundMode: "camera-snapshot" } },
+  };
+  assert.equal(shouldUseTableCalibration(alreadyCalibratedTable), true);
+});
+
+test("Scenario T2: Rectangular wooden table with interior terrain clutter detects clean rectangle & valid grid", () => {
+  const camW = 640;
+  const camH = 480;
+  const projW = 1920;
+  const projH = 1080;
+  // Perspective-angled rectangular tabletop in camera pixels
+  const camQuad = [
+    { x: 115, y: 85 },
+    { x: 525, y: 92 },
+    { x: 552, y: 392 },
+    { x: 92, y: 386 },
+  ];
+  const projQuad = [
+    { x: 260, y: 120 },
+    { x: 1660, y: 120 },
+    { x: 1660, y: 960 },
+    { x: 260, y: 960 },
+  ];
+  const HcamToProj = solve4PointHomography(camQuad, projQuad);
+  const HprojToCam = solve4PointHomography(projQuad, camQuad);
+
+  const frame = renderSyntheticTableFrame(camW, camH, (x, y) => pointInPolygonXY({ x, y }, camQuad), {
+    floorRgb: [28, 32, 40],
+    tableRgb: [158, 124, 86],
+    addClutterSpot: true,
+  });
+
+  const inliers = [];
+  for (let u = 0.15; u <= 0.85; u += 0.175) {
+    for (let v = 0.15; v <= 0.85; v += 0.175) {
+      inliers.push(projectPoint(HprojToCam, { x: 260 + u * 1400, y: 120 + v * 840 }));
+    }
+  }
+
+  const detected = detectTableContourFromFrame(frame, { inlierCamPoints: inliers });
+  assert.equal(detected.usedPlaneFallback, false);
+  assert.ok(detected.contour.length >= 4);
+
+  const fitted = fitTableCalibrationGeometry({
+    cameraContour: detected.contour,
+    cameraToProjector: pt => projectPoint(HcamToProj, pt),
+    projectorToCamera: pt => projectPoint(HprojToCam, pt),
+    projectorSize: { width: projW, height: projH },
+    fitMode: "table-shape",
+  });
+
+  assert.equal(fitted.detectedKind, "rectangle");
+  assert.equal(fitted.tableShape.contour, null, "Pure rectangle does not need a non-rectangular clip contour");
+  // Expected aspect ratio is 1400 / 840 = 1.667
+  assert.ok(Math.abs(fitted.aspectRatio - 1400 / 840) < 0.08, `Expected ~1.67 aspect, got ${fitted.aspectRatio}`);
+  const grid = normalizeGrid(fitted.initialGrid, { width: projW, height: projH });
+  assert.equal(grid.srcXs.length, 5);
+  assert.equal(grid.points.length, 25);
+});
+
+test("Scenario T3: Round dining table supports BOTH 'table-shape' (circular clip) AND 'rectangle' (inscribed square with zero overhang)", () => {
+  const camW = 640;
+  const camH = 480;
+  const projW = 1920;
+  const projH = 1080;
+  // Identity-scale top-down projector mapping centered on camera
+  const camToProj = ({ x, y }) => ({ x: 420 + (x / camW) * 1080, y: 60 + (y / camH) * 960 });
+  const projToCam = ({ x, y }) => ({ x: ((x - 420) / 1080) * camW, y: ((y - 60) / 960) * camH });
+
+  // True circle in projector space (center 960,540, radius 360px -> diameter 720px)
+  const circleRadiusProj = 360;
+  const frame = renderSyntheticTableFrame(camW, camH, (x, y) => {
+    const p = camToProj({ x, y });
+    return Math.hypot(p.x - 960, p.y - 540) <= circleRadiusProj;
+  }, {
+    floorRgb: [35, 38, 45],
+    tableRgb: [190, 178, 158],
+  });
+
+  const inliers = [];
+  for (let a = 0; a < 16; a++) {
+    for (const r of [90, 210, 310]) {
+      const ang = (Math.PI * 2 * a) / 16;
+      inliers.push(projToCam({ x: 960 + Math.cos(ang) * r, y: 540 + Math.sin(ang) * r }));
+    }
+  }
+  const detected = detectTableContourFromFrame(frame, { inlierCamPoints: inliers });
+  assert.equal(detected.usedPlaneFallback, false);
+
+  // Mode A: Adapt to table shape -> detects "circle", aspect ~1.0, smooth 64-vertex circular contour!
+  const shapeFit = fitTableCalibrationGeometry({
+    cameraContour: detected.contour,
+    cameraToProjector: camToProj,
+    projectorToCamera: projToCam,
+    projectorSize: { width: projW, height: projH },
+    fitMode: "table-shape",
+  });
+  assert.equal(shapeFit.detectedKind, "circle");
+  assert.equal(shapeFit.tableShape.fitMode, "table-shape");
+  assert.ok(Math.abs(shapeFit.aspectRatio - 1.0) < 0.08, `Expected ~1.0 aspect for circle, got ${shapeFit.aspectRatio}`);
+  assert.ok(Array.isArray(shapeFit.tableShape.contour) && shapeFit.tableShape.contour.length >= 24);
+  // Probes MUST exclude the 4 OBB corners (0,0),(1,0),(1,1),(0,1) which sit in empty air outside the round table!
+  const probes = buildInteriorTableProbes(shapeFit.initialGrid, shapeFit.boardMapper);
+  assert.ok(probes.length >= 16, `Expected >=16 interior probes on round table, got ${probes.length}`);
+  for (const probe of probes) {
+    assert.ok(Math.hypot(probe.source.x - 0.5, probe.source.y - 0.5) < 0.49, "Every probe dot must physically land inside the round tabletop!");
+  }
+  normalizeGrid(shapeFit.initialGrid, { width: projW, height: projH });
+
+  // Mode B: Force rectangular -> inscribes maximum square strictly INSIDE the circle (zero overhang onto floor!)
+  const rectFit = fitTableCalibrationGeometry({
+    cameraContour: detected.contour,
+    cameraToProjector: camToProj,
+    projectorToCamera: projToCam,
+    projectorSize: { width: projW, height: projH },
+    fitMode: "rectangle",
+  });
+  assert.equal(rectFit.detectedKind, "circle");
+  assert.equal(rectFit.tableShape.fitMode, "rectangle");
+  assert.equal(rectFit.tableShape.contour, null);
+  assert.ok(Math.abs(rectFit.aspectRatio - 1.0) < 0.12, `Inscribed rectangle in circle should be ~square, got ${rectFit.aspectRatio}`);
+  for (const corner of rectFit.projectorCorners) {
+    const distFromCenter = Math.hypot(corner.x - 960, corner.y - 540);
+    assert.ok(
+      distFromCenter <= circleRadiusProj + 3,
+      `Every corner of forced rectangle must stay ON the round table (dist ${distFromCenter.toFixed(1)} <= ${circleRadiusProj})`,
+    );
+  }
+  normalizeGrid(rectFit.initialGrid, { width: projW, height: projH });
+});
+
+test("Scenario T4: Rotated oval table (18° tilt, 1.65:1) aligns OBB cleanly & switches between oval contour and inscribed rectangle", () => {
+  const camW = 640;
+  const camH = 480;
+  const projW = 1920;
+  const projH = 1080;
+  const camToProj = ({ x, y }) => ({ x: 160 + (x / camW) * 1600, y: 60 + (y / camH) * 960 });
+  const projToCam = ({ x, y }) => ({ x: ((x - 160) / 1600) * camW, y: ((y - 60) / 960) * camH });
+
+  const angleRad = (18 * Math.PI) / 180;
+  const cosA = Math.cos(angleRad);
+  const sinA = Math.sin(angleRad);
+  const rx = 495; // major semi-axis
+  const ry = 300; // minor semi-axis -> aspect 1.65
+
+  const isInsideOval = (px, py) => {
+    const dx = px - 960;
+    const dy = py - 540;
+    const lx = dx * cosA + dy * sinA;
+    const ly = -dx * sinA + dy * cosA;
+    return (lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1.0;
+  };
+
+  const frame = renderSyntheticTableFrame(camW, camH, (x, y) => {
+    const p = camToProj({ x, y });
+    return isInsideOval(p.x, p.y);
+  }, {
+    floorRgb: [30, 34, 42],
+    tableRgb: [62, 118, 88], // green gaming felt oval
+  });
+
+  const inliers = [];
+  for (let a = 0; a < 16; a++) {
+    for (const s of [0.35, 0.7]) {
+      const ang = (Math.PI * 2 * a) / 16;
+      const lx = Math.cos(ang) * rx * s;
+      const ly = Math.sin(ang) * ry * s;
+      const px = 960 + lx * cosA - ly * sinA;
+      const py = 540 + lx * sinA + ly * cosA;
+      inliers.push(projToCam({ x: px, y: py }));
+    }
+  }
+
+  const detected = detectTableContourFromFrame(frame, { inlierCamPoints: inliers });
+  const ovalFit = fitTableCalibrationGeometry({
+    cameraContour: detected.contour,
+    cameraToProjector: camToProj,
+    projectorToCamera: projToCam,
+    projectorSize: { width: projW, height: projH },
+    fitMode: "table-shape",
+  });
+  assert.equal(ovalFit.detectedKind, "oval");
+  assert.ok(Math.abs(ovalFit.aspectRatio - 1.65) < 0.12, `Expected ~1.65 oval aspect, got ${ovalFit.aspectRatio}`);
+  assert.ok(ovalFit.tableShape.contour.length >= 24);
+  normalizeGrid(ovalFit.initialGrid, { width: projW, height: projH });
+
+  const rectFit = fitTableCalibrationGeometry({
+    cameraContour: detected.contour,
+    cameraToProjector: camToProj,
+    projectorToCamera: projToCam,
+    projectorSize: { width: projW, height: projH },
+    fitMode: "rectangle",
+  });
+  assert.equal(rectFit.tableShape.fitMode, "rectangle");
+  assert.equal(rectFit.tableShape.contour, null);
+  for (const corner of rectFit.projectorCorners) {
+    // Allow tiny 5px rasterization tolerance on the 495px oval
+    const dx = corner.x - 960;
+    const dy = corner.y - 540;
+    const lx = dx * cosA + dy * sinA;
+    const ly = -dx * sinA + dy * cosA;
+    const normR = (lx * lx) / ((rx + 6) ** 2) + (ly * ly) / ((ry + 6) ** 2);
+    assert.ok(normR <= 1.0, `Inscribed rectangle corner must lie strictly inside rotated oval (normR=${normR.toFixed(3)})`);
+  }
+  normalizeGrid(rectFit.initialGrid, { width: projW, height: projH });
+});
+
+test("Scenario T5: Oversized table (larger than projector throw) & low-contrast fallback never fail", () => {
+  const projW = 1920;
+  const projH = 1080;
+  // Table extends well beyond projector [0..1920]x[0..1080]
+  const hugeContour = [
+    { x: -300, y: -200 },
+    { x: 2220, y: -200 },
+    { x: 2220, y: 1280 },
+    { x: -300, y: 1280 },
+  ];
+  const fitted = fitTableCalibrationGeometry({
+    cameraContour: hugeContour,
+    cameraToProjector: p => p,
+    projectorToCamera: p => p,
+    projectorSize: { width: projW, height: projH },
+    fitMode: "table-shape",
+  });
+  assert.equal(fitted.clippedToProjector, true);
+  const grid = normalizeGrid(fitted.initialGrid, { width: projW, height: projH });
+  assert.equal(grid.points.length, 25);
+
+  // Uniform low-contrast frame (table & floor identical color) -> cleanly falls back to plane inliers
+  const flatFrame = renderSyntheticTableFrame(320, 240, () => true, {
+    floorRgb: [40, 40, 40],
+    tableRgb: [40, 40, 40],
+    noiseAmp: 1,
+  });
+  const inliers = [
+    { x: 60, y: 50 },
+    { x: 260, y: 50 },
+    { x: 260, y: 190 },
+    { x: 60, y: 190 },
+  ];
+  const fallback = detectTableContourFromFrame(flatFrame, { inlierCamPoints: inliers });
+  assert.equal(fallback.usedPlaneFallback, true);
+  assert.ok(fallback.contour.length >= 4);
+
+  // Max inscribed rectangle sanity check on a unit circle
+  const unitCircle = Array.from({ length: 64 }, (_, i) => {
+    const a = (2 * Math.PI * i) / 64;
+    return { x: 0.5 + 0.5 * Math.cos(a), y: 0.5 + 0.5 * Math.sin(a) };
+  });
+  const rect = computeMaxInscribedRectangle(unitCircle, 128);
+  assert.ok(rect.areaRatio > 0.44 && rect.areaRatio < 0.52, `Inscribed square in unit circle should cover ~0.48-0.50, got ${rect.areaRatio}`);
+});
+
+test("Scenario T6: Calibration session allows live preview updates & Server + Real Chromium verify oval table-shape output clipping", async () => {
+  // 1. Calibration session allows updating review preview live (Adapt to table shape <-> Force rectangular)
+  const session = createCalibrationSession();
+  const fakeOutput = { id: "out-1", socket: { destroyed: false } };
+  const started = session.start({ boardId: "b1", generation: 1, gridAt: null, output: fakeOutput });
+  const pat = session.pattern(started.id, [{ x: 0.5, y: 0.5 }]);
+  assert.equal(session.shown(started.id, pat.step, "out-1", 1920, 1080, { generation: 1, sequence: 10 }), true);
+  const frameReady = { generation: 1, sequence: 15 };
+  assert.ok(session.review(started.id, frameReady, { id: started.id, boardId: "b1", tableShape: { fitMode: "table-shape" } }));
+  // Live second review update while already reviewing MUST succeed without re-capturing camera dots!
+  assert.ok(session.review(started.id, frameReady, { id: started.id, boardId: "b1", tableShape: { fitMode: "rectangle" } }));
+  assert.equal(session.preview().tableShape.fitMode, "rectangle");
+
+  // 2. Real server.mjs + Headless Chromium verification of table-calibration persistence & pixel-level oval clipping!
+  const findFreePort = (startAt = 5420) => new Promise((resolve, reject) => {
+    const tryPort = (p) => {
+      const s = net.createServer();
+      s.unref();
+      s.once("error", () => (p < startAt + 80 ? tryPort(p + 1) : reject(new Error("no port"))));
+      s.listen(p, "127.0.0.1", () => { const chosen = s.address().port; s.close(() => resolve(chosen)); });
+    };
+    tryPort(startAt);
+  });
+
+  const tempDir = mkdtempSync(path.join(tmpdir(), "ttb-table-cal-"));
+  const port = await findFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const proc = spawn(process.execPath, ["server.mjs"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(port),
+      TT_BEAMER_PLATFORM_STATE_PATH: path.join(tempDir, "platform-state.json"),
+      TT_BEAMER_LIVE_LOG_PATH: path.join(tempDir, "live-sync.jsonl"),
+      TT_BEAMER_XENO_STATE_PATH: path.join(tempDir, "xeno-state.json"),
+    },
+  });
+
+  let createdBoardId = null;
+  let savedAssetPath = null;
+  try {
+    for (let i = 0; i < 60; i++) {
+      await delay(150);
+      try {
+        const r = await fetch(`${baseUrl}/api/platform/catalog`);
+        if (r.ok) break;
+      } catch {}
+    }
+
+    // Create a blank wargame board with table-shape mode
+    const createRes = await fetch(`${baseUrl}/api/platform/boards/create`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({
+        boardId: `oval-cal-test-${Date.now().toString(36)}`,
+        name: "Oval Test Table",
+        gameCategory: "wargame",
+        width: 48,
+        height: 30,
+        unit: "in",
+        tableShapeFitMode: "table-shape",
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    createdBoardId = created.board.boardId;
+
+    // Apply a calibrated oval table shape + tiny valid PNG snapshot via /api/platform/table-calibration/apply
+    const ovalContour = Array.from({ length: 48 }, (_, i) => {
+      const a = (2 * Math.PI * i) / 48;
+      return [Number((0.5 + 0.5 * Math.cos(a)).toFixed(4)), Number((0.5 + 0.5 * Math.sin(a)).toFixed(4))];
+    });
+    const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const applyRes = await fetch(`${baseUrl}/api/platform/table-calibration/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({
+        boardId: createdBoardId,
+        tableShape: normalizeTableShape({
+          fitMode: "table-shape",
+          detectedKind: "oval",
+          contour: ovalContour,
+          aspectRatio: 1.5,
+          calibratedAt: "2026-12-15T13:30:00Z",
+        }),
+        imageDataUrl: tinyPng,
+        imageWidth: 1500,
+        imageHeight: 1000,
+        syncAspectHeight: true,
+      }),
+    });
+    assert.equal(applyRes.status, 200);
+    const applied = await applyRes.json();
+    assert.equal(applied.ok, true);
+    assert.equal(applied.tableShape.detectedKind, "oval");
+    assert.equal(applied.snapshot.config.physicalSize.width, 48);
+    assert.equal(applied.snapshot.config.physicalSize.height, 32, "Height must sync cleanly to 48 / 1.5 = 32 in");
+    assert.ok(applied.image?.imageSrc?.startsWith("/config/boards/assets/"));
+    savedAssetPath = path.join(process.cwd(), applied.image.imageSrc.replace(/^\//, ""));
+    assert.equal(existsSync(savedAssetPath), true, "Rectified table snapshot asset must exist on disk");
+
+    // Verify real Chromium HTML5 Canvas pixel-level output clipping to oval contour!
+    const puppeteer = (await import("puppeteer")).default;
+    const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
+    const detected = await detectChromiumBinary();
+    const browser = await puppeteer.launch({
+      headless: true,
+      ...(detected?.path ? { executablePath: detected.path } : {}),
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 15000 });
+      await page.waitForFunction(() => Boolean(window.TT_BEAMER_PLATFORM_OVERLAY), { timeout: 10000 });
+
+      const pixelCheck = await page.evaluate(({ boardId, snap }) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 400;
+        canvas.height = 400;
+        const c = canvas.getContext("2d");
+        // Paint full bright green animation across the entire board canvas (including corners outside the oval!)
+        c.fillStyle = "rgba(0, 255, 128, 1)";
+        c.fillRect(0, 0, 400, 400);
+        window.TT_BEAMER_PLATFORM_OVERLAY.setSnapshot(snap);
+        window.TT_BEAMER_PLATFORM_OVERLAY.drawBoardPlatformOverlays(c, { id: boardId, rooms: [] }, {
+          width: 400,
+          height: 400,
+          output: true,
+        });
+        const centerPx = c.getImageData(200, 200, 1, 1).data;
+        const cornerPx = c.getImageData(8, 8, 1, 1).data; // outside the oval rim!
+        return {
+          centerAlpha: centerPx[3],
+          centerGreen: centerPx[1],
+          cornerAlpha: cornerPx[3],
+        };
+      }, { boardId: createdBoardId, snap: applied.snapshot });
+
+      assert.equal(pixelCheck.centerAlpha, 255, "Pixels inside the calibrated oval table must stay 100% visible");
+      assert.ok(pixelCheck.centerGreen >= 200, "Interior animation color must be preserved");
+      assert.equal(pixelCheck.cornerAlpha, 0, "Pixels outside the oval table rim MUST be clipped to alpha 0 on projector output!");
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    proc.kill("SIGTERM");
+    await delay(250);
+    rmSync(tempDir, { recursive: true, force: true });
+    // Clean up temporary test board JSON & generated assets from config/boards/
+    if (createdBoardId) {
+      rmSync(path.join(process.cwd(), "config", "boards", `${createdBoardId}.json`), { force: true });
+      rmSync(path.join(process.cwd(), "config", "boards", "assets", `${createdBoardId}-surface.svg`), { force: true });
+    }
+    if (savedAssetPath) rmSync(savedAssetPath, { force: true });
+  }
+});

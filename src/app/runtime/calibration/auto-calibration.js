@@ -1,8 +1,15 @@
 import {
-  DOT_BITS, projectorDots, registerBoard, registerProjector, localContrast,
+  DOT_BITS, projectorDots, registerBoard, registerProjector, registerProjectorPlane, localContrast,
   detectDots, measureGrid, refineProjectionGrid, normalizeGrid,
   gridPoint,
 } from "./calibration-math.js";
+import {
+  shouldUseTableCalibration,
+  detectTableContourFromFrame,
+  fitTableCalibrationGeometry,
+  refineTableProjectionGrid,
+  rectifyTableSnapshotToDataUrl,
+} from "./table-calibration.js";
 import { refineRoomOutlines } from "./calibration-room-outlines.js";
 import { refineBoardPerimeter } from "./calibration-board-perimeter.js";
 import { measureObjectOutline, measureObjectProjection, refineObjectProjection } from "./calibration-object-outlines.js";
@@ -116,12 +123,138 @@ async function calibrateProjectionObjects(cv, rooms, unlit, native, grid, projec
   } finally { finder.delete(); }
 }
 
+const TABLE_SHAPE_LABELS = Object.freeze({
+  rectangle: "Rectangle",
+  "rounded-rectangle": "Rounded rectangle",
+  oval: "Oval",
+  circle: "Round",
+  polygon: "Custom polygon",
+  unknown: "Table",
+});
+
+function formatTableCalibrationStatus(result) {
+  const shapeLabel = TABLE_SHAPE_LABELS[result.tableShape?.detectedKind] || "Table";
+  const ratio = result.tableShape?.aspectRatio ? ` (${result.tableShape.aspectRatio.toFixed(2)}:1)` : "";
+  const modeLabel = result.tableShape?.fitMode === "rectangle" ? "Force rectangular" : "Adapt to table shape";
+  const dots = result.verified
+    ? ` · ${result.verified} points checked · ${result.error.toFixed(1)} px at P90`
+    : ` · ${result.planePoints ?? 0} plane points measured`;
+  const clipped = result.clippedToProjector ? " · trimmed to projector beam" : "";
+  return `Preview on Output · ${shapeLabel}${ratio} · Mode: ${modeLabel}${dots}${clipped}.`;
+}
+
+async function runTableCalibration(cv, board, session, signal, progress) {
+  const initialFitMode = board?.platform?.surface?.tableShape?.fitMode === "rectangle"
+    ? "rectangle"
+    : "table-shape";
+
+  progress("Capturing the table surface in the camera image…");
+  const unlit = await capture(session.id, { points: [] }, signal, true);
+  const dark = localContrast(cv, unlit.gray);
+  const lit = localContrast(cv, (await capture(session.id, { points: projectorDots }, signal)).gray);
+  const bits = [];
+  for (let bit = 0; bit < DOT_BITS; bit++) {
+    progress(`Measuring the table & projector · pattern ${bit + 1} of ${DOT_BITS}`);
+    const pattern = projectorDots.filter(dot => dot.id & (1 << bit));
+    bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal)).gray));
+  }
+
+  const registeredProjector = registerProjectorPlane(cv, dark, lit, bits, unlit.size);
+  progress("Detecting table boundary and shape…");
+  const projectorQuadInCam = [
+    { x: 0, y: 0 },
+    { x: unlit.size.width, y: 0 },
+    { x: unlit.size.width, y: unlit.size.height },
+    { x: 0, y: unlit.size.height },
+  ].map(pt => registeredProjector.projectorToCamera(pt));
+  const detected = detectTableContourFromFrame(unlit.gray, {
+    inlierCamPoints: registeredProjector.inlierCamPoints,
+    projectorQuadInCam,
+  });
+
+  const buildVariant = (mode) => {
+    const fitted = fitTableCalibrationGeometry({
+      cameraContour: detected.contour,
+      cameraToProjector: registeredProjector.cameraToProjector,
+      projectorToCamera: registeredProjector.projectorToCamera,
+      projectorSize: unlit.size,
+      fitMode: mode,
+    });
+    const grid = normalizeGrid(fitted.initialGrid, unlit.size);
+    const rectified = rectifyTableSnapshotToDataUrl(unlit.gray, fitted.boardMapper, fitted.tableShape);
+    return { fitted, grid, rectified };
+  };
+
+  const primary = buildVariant(initialFitMode);
+  const nearTable = point => primary.fitted.boardMapper.contains(point, 8);
+  const refined = await refineTableProjectionGrid({
+    boardMapper: primary.fitted.boardMapper,
+    initial: primary.fitted.initialGrid,
+    projector: registeredProjector,
+    size: unlit.size,
+    async verify(probes, { level, pass, index, groups }) {
+      progress(`Refining the ${level} × ${level} table grid · pass ${pass} · pattern ${index + 1} of ${groups}`);
+      const points = probes.map(({ projector }) => ({
+        x: projector.x / unlit.size.width,
+        y: projector.y / unlit.size.height,
+      }));
+      const photo = await capture(session.id, { points }, signal);
+      const dots = detectDots(cv, dark, localContrast(cv, photo.gray), nearTable);
+      return measureGrid(probes, dots, registeredProjector);
+    },
+  });
+  signal.throwIfAborted();
+
+  const refinedGrid = normalizeGrid(refined.grid, unlit.size);
+  const baseResult = {
+    isTableCalibration: true,
+    grid: refinedGrid,
+    surface: registeredProjector.surface,
+    objectPlacements: [],
+    defaults: [],
+    tableShape: primary.fitted.tableShape,
+    rectified: primary.rectified,
+    clippedToProjector: primary.fitted.clippedToProjector,
+    planePoints: registeredProjector.count,
+    verified: refined.matches.length,
+    error: refined.error,
+    rebuildForMode(nextMode) {
+      const mode = nextMode === "rectangle" ? "rectangle" : "table-shape";
+      if (mode === initialFitMode) {
+        return {
+          ...baseResult,
+          grid: refinedGrid,
+          tableShape: primary.fitted.tableShape,
+          rectified: primary.rectified,
+          clippedToProjector: primary.fitted.clippedToProjector,
+          verified: refined.matches.length,
+          error: refined.error,
+        };
+      }
+      const alt = buildVariant(mode);
+      return {
+        ...baseResult,
+        grid: alt.grid,
+        tableShape: alt.fitted.tableShape,
+        rectified: alt.rectified,
+        clippedToProjector: alt.fitted.clippedToProjector,
+        verified: 0,
+        error: 0,
+      };
+    },
+  };
+  return baseResult;
+}
+
 async function runCalibration(session, signal, progress) {
   signal.throwIfAborted();
   progress("Loading the board and calibration tools…");
   const [{ cv }, catalog] = await Promise.all([loadOpenCV(), jsonRequest("/api/boards", null, signal)]);
   signal.throwIfAborted();
   const board = catalog.boards.find(board => board.boardId === session.boardId);
+  if (shouldUseTableCalibration(board)) {
+    return runTableCalibration(cv, board, session, signal, progress);
+  }
   const referenceSrc = board?.metadata?.calibrationImageSrc ?? board?.metadata?.imageSrc;
   if (!referenceSrc) throw new Error("The selected board needs a reference image.");
   const url = new URL(referenceSrc, location.origin);
@@ -222,12 +355,67 @@ export function bindAutoCalibration() {
   const accept = document.getElementById("auto-calibration-accept");
   const progress = document.getElementById("auto-calibration-progress");
   const status = document.getElementById("auto-calibration-status");
+  const tableModeBar = document.getElementById("auto-calibration-table-mode");
+  const modeShapeBtn = document.getElementById("auto-calibration-mode-shape");
+  const modeRectBtn = document.getElementById("auto-calibration-mode-rect");
   let operation;
+
+  function syncTableModeButtons(result) {
+    if (!tableModeBar) return;
+    const show = Boolean(result?.isTableCalibration);
+    tableModeBar.hidden = !show;
+    if (!show) return;
+    const isRect = result.tableShape?.fitMode === "rectangle";
+    if (modeShapeBtn) {
+      modeShapeBtn.className = isRect ? "rd-btn rd-btn-ghost" : "rd-btn rd-btn-primary";
+      modeShapeBtn.setAttribute("aria-pressed", String(!isRect));
+    }
+    if (modeRectBtn) {
+      modeRectBtn.className = isRect ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+      modeRectBtn.setAttribute("aria-pressed", String(isRect));
+    }
+  }
+
+  async function switchLiveTableMode(nextMode) {
+    const run = operation;
+    if (!run?.result?.isTableCalibration || run.applying || run.switchingMode) return;
+    if (run.result.tableShape?.fitMode === nextMode) return;
+    run.switchingMode = true;
+    if (modeShapeBtn) modeShapeBtn.disabled = true;
+    if (modeRectBtn) modeRectBtn.disabled = true;
+    accept.disabled = true;
+    try {
+      const updated = run.result.rebuildForMode(nextMode);
+      status.textContent = "Updating table preview on Output…";
+      await jsonRequest("/api/calibration", {
+        action: "review",
+        id: run.session.id,
+        grid: updated.grid,
+        surface: updated.surface,
+        objectPlacements: updated.objectPlacements,
+        tableShape: updated.tableShape,
+      }, run.controller.signal);
+      run.result = updated;
+      syncTableModeButtons(updated);
+      status.textContent = formatTableCalibrationStatus(updated);
+    } catch (error) {
+      status.textContent = error.message || "Could not update table preview.";
+    } finally {
+      run.switchingMode = false;
+      if (modeShapeBtn) modeShapeBtn.disabled = false;
+      if (modeRectBtn) modeRectBtn.disabled = false;
+      accept.disabled = false;
+    }
+  }
+
+  modeShapeBtn?.addEventListener("click", () => void switchLiveTableMode("table-shape"));
+  modeRectBtn?.addEventListener("click", () => void switchLiveTableMode("rectangle"));
 
   async function stop(run) {
     if (run.session) await jsonRequest("/api/calibration", { action: "stop", id: run.session.id }).catch(() => {});
     operation = null;
     start.disabled = false;
+    if (tableModeBar) tableModeBar.hidden = true;
   }
 
   start.addEventListener("click", async () => {
@@ -238,6 +426,7 @@ export function bindAutoCalibration() {
     start.disabled = true;
     accept.hidden = true;
     accept.disabled = false;
+    if (tableModeBar) tableModeBar.hidden = true;
     progress.hidden = false;
     cancel.disabled = false;
     cancel.textContent = "Abort";
@@ -253,16 +442,22 @@ export function bindAutoCalibration() {
       await jsonRequest("/api/calibration", {
         action: "review", id: run.session.id, grid: result.grid, surface: result.surface,
         objectPlacements: result.objectPlacements,
+        ...(result.tableShape ? { tableShape: result.tableShape } : {}),
       }, signal);
       signal.throwIfAborted();
-      const dots = `${result.verified} points checked · ${result.error.toFixed(1)} px at P90`;
-      const outlines = result.outline ? ` · ${result.outline.count} outline samples · ${result.outline.error.toFixed(1)} px at P90` : "";
-      const edges = result.perimeter ? ` · ${result.perimeter.sides}/4 board edges checked · ${result.perimeter.error.toFixed(1)} px at P90` : "";
-      const marks = result.indicators ? ` · ${result.indicators.count} printed indicators · ${result.indicators.error.toFixed(1)} px at P90` : "";
-      const objects = result.objects ? ` · ${result.objects} movable objects verified` : "";
-      const fallback = result.defaults.length
-        ? ` Standard placement will be used for ${result.defaults.join(", ")}. Adjust it in Manual Align.` : "";
-      status.textContent = `Preview on Output · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}${objects}.${fallback}`;
+      if (result.isTableCalibration) {
+        status.textContent = formatTableCalibrationStatus(result);
+        syncTableModeButtons(result);
+      } else {
+        const dots = `${result.verified} points checked · ${result.error.toFixed(1)} px at P90`;
+        const outlines = result.outline ? ` · ${result.outline.count} outline samples · ${result.outline.error.toFixed(1)} px at P90` : "";
+        const edges = result.perimeter ? ` · ${result.perimeter.sides}/4 board edges checked · ${result.perimeter.error.toFixed(1)} px at P90` : "";
+        const marks = result.indicators ? ` · ${result.indicators.count} printed indicators · ${result.indicators.error.toFixed(1)} px at P90` : "";
+        const objects = result.objects ? ` · ${result.objects} movable objects verified` : "";
+        const fallback = result.defaults.length
+          ? ` Standard placement will be used for ${result.defaults.join(", ")}. Adjust it in Manual Align.` : "";
+        status.textContent = `Preview on Output · ${result.grid.srcXs.length} × ${result.grid.srcYs.length} grid · ${dots}${outlines}${edges}${marks}${objects}.${fallback}`;
+      }
       run.result = result;
       accept.hidden = false;
       accept.focus();
@@ -292,6 +487,24 @@ export function bindAutoCalibration() {
       const { profileId } = await jsonRequest("/api/calibration", {
         action: "apply", id: run.session.id,
       });
+      if (run.result.isTableCalibration) {
+        status.textContent = "Saving captured table image and shape…";
+        const savedTable = await jsonRequest("/api/platform/table-calibration/apply", {
+          boardId: run.session.boardId,
+          tableShape: run.result.tableShape,
+          imageDataUrl: run.result.rectified?.dataUrl ?? null,
+          imageWidth: run.result.rectified?.width ?? null,
+          imageHeight: run.result.rectified?.height ?? null,
+          syncAspectHeight: true,
+        });
+        const zl = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
+        await zl?.loadExternalBoardZones?.().catch(() => {});
+        const boardImg = document.getElementById("board-image");
+        if (boardImg && savedTable?.image?.imageSrc) {
+          boardImg.src = savedTable.image.imageSrc;
+        }
+        await window.TT_BEAMER_PLATFORM_CONTROLS?.refreshSnapshot?.(run.session.boardId);
+      }
       const profiles = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
       if (profiles?.getCurrentBoardId() === run.session.boardId) {
         profiles.applyAndCaptureSnapshot(grid, profileId, { broadcast: false, remember: true });

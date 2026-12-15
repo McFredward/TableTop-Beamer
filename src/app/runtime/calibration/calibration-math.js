@@ -299,6 +299,40 @@ export function registerProjector(cv, board, dark, lit, bitFrames, size, { measu
   };
 }
 
+// Measure the dominant tabletop plane directly from binary-coded projector dots (no printed board required).
+// Returns bidirectional projector <-> camera mappings plus the RANSAC inlier camera points lying on the tabletop plane.
+export function registerProjectorPlane(cv, dark, lit, bitFrames, size) {
+  if (bitFrames.length !== DOT_BITS || bitFrames.some(frame => frame.width !== dark.width || frame.height !== dark.height)) {
+    throw new Error("Camera size changed during calibration.");
+  }
+  const decoded = new Map();
+  const surfaceDots = [];
+  for (const dot of detectDots(cv, dark, lit)) {
+    const scores = bitFrames.map(frame => (patchMean(frame, dot) - dot.off) / dot.contrast);
+    if (scores.some(score => Math.abs(score - 0.5) < 0.1)) continue;
+    const id = scores.reduce((sum, value, bit) => sum + (value > 0.5 ? 2 ** bit : 0), 0);
+    const pattern = projectorDots[id - 1];
+    if (!pattern) continue;
+    const pair = { id, src: { x: pattern.x * size.width, y: pattern.y * size.height }, dst: dot };
+    surfaceDots.push(pair);
+    if (!(decoded.get(id)?.dst.contrast >= dot.contrast)) decoded.set(id, pair);
+  }
+  const fit = fitMap(cv, [...decoded.values()], 16, 8, Math.min(size.width, size.height) * 0.18);
+  const spread = span(fit.inliers.map(pair => pair.src));
+  if (spread.x < size.width * 0.18 || spread.y < size.height * 0.18) {
+    throw new Error("Too few projected points were seen on the table. Keep the table clear and within the projector view.");
+  }
+  return {
+    count: fit.inliers.length,
+    inlierCamPoints: fit.inliers.map(pair => pair.dst),
+    inlierProjPoints: fit.inliers.map(pair => pair.src),
+    cameraToProjector: position => interpolateProjector(fit, position),
+    projectorToCamera: position => fit.at(position),
+    correction: (projector, target, observed) => toProjectorDelta(fit, projector, target, observed),
+    surface: projectionSurface(surfaceDots, fit, dark, size),
+  };
+}
+
 function projectionSurface(dots, fit, camera, projector) {
   const nodes = new Map();
   for (const { id, src, dst } of dots) {

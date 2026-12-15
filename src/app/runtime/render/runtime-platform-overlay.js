@@ -26,6 +26,7 @@ let snapshot = null;
 let clientRole = "player-a";
 let previewRuler = null; // local drag-in-progress ruler before mouseup
 let scaleCalibrationBox = false; // shows exact 12"x12" (or 30x30cm) calibration square when toggled
+let calibrationPreview = null; // live table calibration preview during auto-calibration review
 let floorOffscreen = null;
 
 function contrastStyle() {
@@ -486,13 +487,98 @@ function drawCameraBlindSpotsPreview(c, width, height, masks) {
   c.restore();
 }
 
+// Clip all rendered floor/surface/overlay content strictly to the calibrated non-rectangular table contour
+// on projector output so zero light spills off round, oval, or polygonal tables onto the floor.
+function applyTableShapeMaskAndGuide(c, width, height, output) {
+  const tableShape = snapshot?.config?.surface?.tableShape;
+  if (!tableShape || tableShape.fitMode !== "table-shape") return;
+  const contour = tableShape.contour;
+  if (!Array.isArray(contour) || contour.length < 3) return;
+
+  if (output) {
+    c.save();
+    c.globalCompositeOperation = "destination-in";
+    c.fillStyle = "#ffffff";
+    drawPolygonPath(c, contour, width, height);
+    c.fill();
+    c.restore();
+    return;
+  }
+
+  // Dashboard guide: crisp subtle dashed rim showing the exact calibrated table edge.
+  c.save();
+  drawPolygonPath(c, contour, width, height);
+  c.strokeStyle = "rgba(50, 211, 163, 0.72)";
+  c.lineWidth = 2;
+  c.setLineDash([8, 6]);
+  c.stroke();
+  c.restore();
+}
+
+function drawTableCalibrationPreview(c, board, width, height, output) {
+  if (!calibrationPreview || !board || calibrationPreview.boardId !== board.id) return;
+  const ts = calibrationPreview.tableShape;
+  if (!ts) return;
+  const isCustomContour = ts.fitMode === "table-shape" && Array.isArray(ts.contour) && ts.contour.length >= 3;
+  const contour = isCustomContour
+    ? ts.contour
+    : [[0.004, 0.004], [0.996, 0.004], [0.996, 0.996], [0.004, 0.996]];
+
+  c.save();
+  // Subtle interior alignment crosshairs & quarter grid clipped to the candidate table boundary
+  drawPolygonPath(c, contour, width, height);
+  c.clip();
+  c.strokeStyle = "rgba(50, 211, 163, 0.28)";
+  c.lineWidth = 1.5;
+  c.beginPath();
+  for (const t of [0.25, 0.5, 0.75]) {
+    c.moveTo(width * t, 0);
+    c.lineTo(width * t, height);
+    c.moveTo(0, height * t);
+    c.lineTo(width, height * t);
+  }
+  c.stroke();
+  c.restore();
+
+  // Bright crisp projected table rim
+  c.save();
+  drawPolygonPath(c, contour, width, height);
+  c.strokeStyle = "#32d3a3";
+  c.lineWidth = Math.max(3, Math.min(width, height) * 0.0045);
+  c.lineJoin = "round";
+  c.stroke();
+  c.restore();
+
+  const kindLabel = (ts.detectedKind || "table").replace(/-/g, " ").toUpperCase();
+  const modeTag = ts.fitMode === "rectangle" ? "RECTANGULAR FIT" : `${kindLabel} · TABLE SHAPE`;
+  drawPillLabel(c, modeTag, [0.5, 0.5], width, height, {
+    color: "#ecfdf5",
+    borderColor: "#32d3a3",
+    smartClamp: false,
+    fontSize: 15,
+  });
+
+  if (output && isCustomContour) {
+    c.save();
+    c.globalCompositeOperation = "destination-in";
+    c.fillStyle = "#ffffff";
+    drawPolygonPath(c, contour, width, height);
+    c.fill();
+    c.restore();
+  }
+}
+
 // Main draw hook invoked by runtime-draw-loop.js after room/inside animations have been painted.
 // Note: When projectorOcclusionMask is active on projector output, we ALSO punch out occluded
 // regions from the main floor canvas (`c`) so even MP4/coded room & inside animations never bleed
 // onto 3D building walls or roofs!
 function drawBoardPlatformOverlays(c, board, { width, height, now = performance.now(), output = false } = {}) {
-  if (!snapshot || !board || snapshot.boardId !== board.id) return;
-  if (!width || !height) return;
+  if (!board || !width || !height) return;
+  if (calibrationPreview && calibrationPreview.boardId === board.id && calibrationPreview.tableShape) {
+    drawTableCalibrationPreview(c, board, width, height, output);
+    return;
+  }
+  if (!snapshot || snapshot.boardId !== board.id) return;
 
   const masks = getOcclusionMasks();
   const smartClamp = snapshot.config?.occlusionOptions?.smartLabelClamping !== false;
@@ -546,6 +632,9 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
   if (!output) {
     drawCameraBlindSpotsPreview(c, width, height, masks);
   }
+
+  // 6. Calibrated Table Shape Mask (clips /output/ cleanly to round/oval/polygonal table edge!)
+  applyTableShapeMaskAndGuide(c, width, height, output);
 }
 
 const api = {
@@ -563,6 +652,9 @@ const api = {
   },
   setScaleCalibrationBox(enabled) {
     scaleCalibrationBox = Boolean(enabled);
+  },
+  setCalibrationPreview(next) {
+    calibrationPreview = next && typeof next === "object" ? next : null;
   },
   isPointShadowed(point) {
     return isPointInProjectorShadow(point, getOcclusionMasks());

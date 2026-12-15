@@ -2496,14 +2496,14 @@ body[data-output-role="final-output"] #ai-settings-page {
   gap: 6px;
 }
 
-.dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #global-animation-panel) button.rd-btn {
+.dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn {
   min-height: 36px;
   padding: 6px 12px;
   border-radius: var(--rd-r-sm);
   font-size: 12.5px;
 }
 
-.dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #global-animation-panel) button.rd-btn-primary {
+.dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn-primary {
   background: var(--c-accent);
   border-color: transparent;
   color: var(--c-accent-fg);
@@ -2511,7 +2511,7 @@ body[data-output-role="final-output"] #ai-settings-page {
 }
 
 @media (hover: hover) {
-  .dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #global-animation-panel) button.rd-btn-primary:hover:not(:disabled) {
+  .dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn-primary:hover:not(:disabled) {
     background: var(--c-accent);
     color: var(--c-accent-fg);
     border-color: transparent;
@@ -2865,4 +2865,35 @@ body[data-output-role="final-output"] #ai-settings-page {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.dir-obsidian .auto-calibration-dialog {
+  background: var(--c-bg, #141820);
+  color: var(--c-text);
+  border: 1px solid var(--c-border-str);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+}
+
+.auto-calibration-table-mode {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.auto-calibration-table-mode[hidden] {
+  display: none;
+}
+
+.auto-calibration-dialog .camera-preview-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
 }

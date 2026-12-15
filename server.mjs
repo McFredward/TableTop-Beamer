@@ -27,7 +27,7 @@ import { createXenoAiProviders } from "./src/server/xeno-ai-providers.mjs";
 import { createXenoVoiceService } from "./src/server/xeno-ai-voice.mjs";
 import { createXenoAiEngine } from "./src/server/xeno-ai-engine.mjs";
 import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
-import { normalizePlatformConfig } from "./src/app/lib/domain/platform-board.js";
+import { normalizePlatformConfig, normalizeTableShape } from "./src/app/lib/domain/platform-board.js";
 import { createPlatformService } from "./src/server/platform-service.mjs";
 import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
@@ -293,6 +293,38 @@ const handlePlatformRoute = createPlatformRouteHandler({
     const fileName = `${safeId}-table-snapshot-${Date.now().toString(36)}.jpg`;
     await writeFile(path.join(BOARD_ASSETS_DIR, fileName), frame.jpeg);
     return `/config/boards/assets/${fileName}`;
+  },
+  updateBoardSurfaceImage: async (boardId, { dataUrl, width, height } = {}) => {
+    const safeId = sanitizeBoardFileName(boardId);
+    if (!safeId) throw new Error("Invalid board ID.");
+    const match = /^data:image\/(jpeg|png|webp);base64,([a-zA-Z0-9+/=\s]+)$/.exec(String(dataUrl || "").trim());
+    if (!match) throw new Error("Invalid rectified table image format.");
+    const ext = match[1] === "jpeg" ? "jpg" : match[1];
+    const buf = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+    if (!buf.length || buf.length > 10 * 1024 * 1024) throw new Error("Rectified table image size is out of bounds.");
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    const fileName = `${safeId}-table-${Date.now().toString(36)}.${ext}`;
+    await writeFile(path.join(BOARD_ASSETS_DIR, fileName), buf);
+    const imageSrc = `/config/boards/assets/${fileName}`;
+    const imgW = Math.max(100, Math.min(8192, Math.round(Number(width) || 1400)));
+    const imgH = Math.max(100, Math.min(8192, Math.round(Number(height) || 960)));
+    const filePath = path.join(BOARD_STORAGE_DIR, `${safeId}.json`);
+    if (await pathExists(filePath)) {
+      const outer = JSON.parse(await readFile(filePath, "utf8"));
+      const inner = outer?.board ?? outer;
+      if (inner && typeof inner === "object") {
+        inner.metadata = {
+          ...(inner.metadata ?? {}),
+          imageSrc,
+          imageWidth: imgW,
+          imageHeight: imgH,
+          source: inner.metadata?.source === "platform-blank" ? "platform-table" : (inner.metadata?.source || "platform-table"),
+        };
+        if (outer.board) outer.board = inner;
+        await writeFile(filePath, `${JSON.stringify(outer, null, 2)}\n`, "utf8");
+      }
+    }
+    return { imageSrc, imageWidth: imgW, imageHeight: imgH };
   },
   parseJsonBody,
   sendJson,
@@ -5727,13 +5759,19 @@ const server = createServer(async (req, res) => {
         const objectCalibration = projectionObjects.profileCalibration(run.boardId, {
           surface: request.surface, objects: request.objectPlacements,
         });
+        const tableShape = request.tableShape && typeof request.tableShape === "object"
+          ? normalizeTableShape(request.tableShape)
+          : null;
         const preview = { id, boardId: run.boardId, grid,
-          objects: projectionObjects.calibrationPreview(run.boardId, objectCalibration) };
+          objects: projectionObjects.calibrationPreview(run.boardId, objectCalibration),
+          ...(tableShape ? { tableShape } : {}) };
         const output = calibration.review(id, outputCamera.latestFrame(), preview);
         if (!output) {
           sendJson(res, 409, { error: "The calibration measurements are no longer available." });
           return;
         }
+        clearTimeout(run.previewExpiry);
+        run.resolvePreview?.(false);
         run.objectCalibration = objectCalibration;
         const { promise, resolve } = Promise.withResolvers();
         run.resolvePreview = resolve;

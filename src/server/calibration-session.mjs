@@ -54,8 +54,8 @@ export function createCalibrationSession() {
     },
     review(id, frame, preview) {
       const session = current(id);
-      if (!session?.step || session.reviewing || session.applying || session.output.socket.destroyed ||
-          !this.frame(id, session.step.number, frame)) return null;
+      if (!session?.step || session.applying || session.output.socket.destroyed ||
+          (!session.reviewing && !this.frame(id, session.step.number, frame))) return null;
       session.reviewing = true;
       session.preview = preview;
       session.deadline = performance.now() + MAX_REVIEW_MS;

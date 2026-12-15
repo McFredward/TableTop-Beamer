@@ -40,6 +40,20 @@ const HUD_LAYOUT_OPTIONS = Object.freeze([
   { id: "generic-boardgame", label: "Simple Sidebar (Round, Counter, Timer, Event)" },
 ]);
 
+const TABLE_SHAPE_MODE_OPTIONS = Object.freeze([
+  { id: "table-shape", label: "Adapt to table shape" },
+  { id: "rectangle", label: "Force rectangular" },
+]);
+
+const DETECTED_SHAPE_LABELS = Object.freeze({
+  rectangle: "Rectangle",
+  "rounded-rectangle": "Rounded rectangle",
+  oval: "Oval",
+  circle: "Round",
+  polygon: "Custom shape",
+  unknown: "Not calibrated yet",
+});
+
 let activeBoardId = null;
 let snapshot = null;
 let activeTool = "none"; // "none" | "ruler" | "los" | "stamp"
@@ -65,6 +79,7 @@ function createDefaultWizardState(category = "wargame") {
     height: isRpg ? 24 : 30,
     unit: "in",
     gridKind: "square",
+    tableShapeFitMode: "table-shape",
     hudLayoutId: isRpg ? "generic-boardgame" : "wargame-match",
     features: {
       physicalScale: !isBoardgame && category !== "package",
@@ -513,6 +528,7 @@ async function submitNewBoardWizard() {
               backgroundMode: "image",
               matContrast: "dark",
               gridOverlay: { enabled: isRpg, kind: wizard.gridKind, spacing: wizard.unit === "in" ? 1 : 5, unit: wizard.unit, showOnProjector: isRpg, showOnDashboard: true },
+              tableShape: { fitMode: wizard.tableShapeFitMode },
             },
           } : {}),
         };
@@ -543,6 +559,7 @@ async function submitNewBoardWizard() {
           unit: wizard.unit,
           gridEnabled: isRpg,
           gridKind: wizard.gridKind,
+          tableShapeFitMode: wizard.tableShapeFitMode,
           kitId: wizard.features.layers ? (isRpg ? "rpg-encounter" : "tactical-battlefield") : undefined,
           hudPresetId: wizard.features.tableHud ? wizard.hudLayoutId : undefined,
         },
@@ -754,6 +771,16 @@ function renderNewBoardWizard() {
       dims.append(labeledField("Width", wIn), labeledField("Height", hIn), labeledField("Unit", uSel));
       body.append(dims);
 
+      const shapeSel = document.createElement("select");
+      shapeSel.id = "wizard-table-shape-mode";
+      for (const opt of TABLE_SHAPE_MODE_OPTIONS) {
+        shapeSel.add(new Option(opt.label, opt.id, opt.id === wizard.tableShapeFitMode, opt.id === wizard.tableShapeFitMode));
+      }
+      shapeSel.addEventListener("change", () => { wizard.tableShapeFitMode = shapeSel.value; });
+      body.append(labeledField("Table calibration shape", shapeSel, {
+        hint: "When running Auto calibrate with the camera, adapt to your real table outline (oval, round, custom) or force a rectangle.",
+      }));
+
       if (isRpg) {
         const gSel = document.createElement("select");
         gSel.add(new Option('Square grid (1")', "square", wizard.gridKind === "square", wizard.gridKind === "square"));
@@ -946,6 +973,16 @@ function renderBoardModulesPanel() {
     contrastSel.add(new Option("Neutral / grey mat", "neutral", surface.matContrast === "neutral", surface.matContrast === "neutral"));
     contrastSel.add(new Option("Light mat (bolder lines)", "light", surface.matContrast === "light", surface.matContrast === "light"));
 
+    const currentTableShape = surface.tableShape ?? { fitMode: "table-shape", detectedKind: "unknown" };
+    const tableShapeSel = document.createElement("select");
+    tableShapeSel.id = "platform-table-shape-mode";
+    for (const opt of TABLE_SHAPE_MODE_OPTIONS) {
+      tableShapeSel.add(new Option(opt.label, opt.id, opt.id === currentTableShape.fitMode, opt.id === currentTableShape.fitMode));
+    }
+    const calSummary = currentTableShape.calibratedAt
+      ? `Calibrated: ${DETECTED_SHAPE_LABELS[currentTableShape.detectedKind] || "Table"}${currentTableShape.aspectRatio ? ` (${currentTableShape.aspectRatio.toFixed(2)}:1)` : ""} · ${currentTableShape.fitMode === "rectangle" ? "Rectangular" : "Table shape"}`
+      : "Controls how Auto calibrate fits your physical table (rectangle, oval, round, or custom polygon).";
+
     let gridEnabled = surface.gridOverlay?.enabled === true;
     const gridKindSel = document.createElement("select");
     gridKindSel.add(new Option("Square grid", "square", (surface.gridOverlay?.kind ?? "square") === "square", (surface.gridOverlay?.kind ?? "square") === "square"));
@@ -969,6 +1006,10 @@ function renderBoardModulesPanel() {
       surface: {
         ...surface,
         matContrast: contrastSel.value,
+        tableShape: {
+          ...currentTableShape,
+          fitMode: tableShapeSel.value,
+        },
         gridOverlay: {
           ...(surface.gridOverlay ?? {}),
           enabled: gridEnabled,
@@ -979,20 +1020,34 @@ function renderBoardModulesPanel() {
       },
     }));
 
-    const snapBtn = document.createElement("button");
-    snapBtn.type = "button";
-    snapBtn.className = "rd-btn rd-btn-ghost";
-    snapBtn.textContent = "Capture table photo (Camera)";
-    snapBtn.addEventListener("click", async () => {
-      try {
-        const res = await apiJson("/api/platform/surface/snapshot", { method: "POST", body: { boardId: activeBoardId } });
-        if (res.snapshot) applySnapshot(res.snapshot);
-      } catch (err) {
-        setStatus(err.message);
+    const autoCalTableBtn = document.createElement("button");
+    autoCalTableBtn.id = "platform-auto-calibrate-table";
+    autoCalTableBtn.type = "button";
+    autoCalTableBtn.className = "rd-btn rd-btn-ghost";
+    autoCalTableBtn.textContent = "Auto-calibrate table (Camera)";
+    autoCalTableBtn.addEventListener("click", async () => {
+      // Persist selected shape fit mode first so auto-calibration immediately uses it!
+      if (tableShapeSel.value !== currentTableShape.fitMode) {
+        await savePatch({
+          surface: {
+            ...surface,
+            tableShape: { ...currentTableShape, fitMode: tableShapeSel.value },
+          },
+        });
       }
+      document.getElementById("auto-calibration-start")?.click();
     });
-    actions.append(saveBtn, snapBtn);
-    body.append(dims, labeledField("Unit", unitSel), labeledField("Mat surface", contrastSel), gridCheck.wrap, labeledField("Grid style", gridKindSel), calCheck.wrap, actions);
+    actions.append(saveBtn, autoCalTableBtn);
+    body.append(
+      dims,
+      labeledField("Unit", unitSel),
+      labeledField("Table calibration shape", tableShapeSel, { hint: calSummary }),
+      labeledField("Mat surface", contrastSel),
+      gridCheck.wrap,
+      labeledField("Grid style", gridKindSel),
+      calCheck.wrap,
+      actions,
+    );
     modScale.append(body);
   }
   host.append(modScale);

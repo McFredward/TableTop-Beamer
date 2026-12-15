@@ -10,6 +10,15 @@ export const LENGTH_UNITS = Object.freeze(["in", "cm", "mm"]);
 export const BACKGROUND_MODES = Object.freeze(["image", "blank", "camera-snapshot"]);
 export const MAT_CONTRASTS = Object.freeze(["dark", "neutral", "light"]);
 export const GRID_KINDS = Object.freeze(["square", "hex", "ruler"]);
+export const TABLE_SHAPE_FIT_MODES = Object.freeze(["table-shape", "rectangle"]);
+export const DETECTED_TABLE_SHAPES = Object.freeze([
+  "rectangle",
+  "rounded-rectangle",
+  "oval",
+  "circle",
+  "polygon",
+  "unknown",
+]);
 export const RENDER_PLANES = Object.freeze(["floor", "surface", "overlay"]);
 export const PARAMETRIC_SHAPES = Object.freeze(["circle", "ring", "cone", "rect", "line"]);
 
@@ -185,6 +194,38 @@ export function computeProjectorCoverage(boardCornersInProjector, physicalSize) 
   };
 }
 
+export function normalizeTableShape(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const fitMode = TABLE_SHAPE_FIT_MODES.includes(src.fitMode) ? src.fitMode : "table-shape";
+  const detectedKind = DETECTED_TABLE_SHAPES.includes(src.detectedKind) ? src.detectedKind : "unknown";
+  let contour = null;
+  if (Array.isArray(src.contour) && src.contour.length >= 3) {
+    const clean = [];
+    for (const pt of src.contour.slice(0, 128)) {
+      if (!Array.isArray(pt) || pt.length < 2) continue;
+      const x = Number(pt[0]);
+      const y = Number(pt[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      clean.push([
+        Number(Math.min(1, Math.max(0, x)).toFixed(5)),
+        Number(Math.min(1, Math.max(0, y)).toFixed(5)),
+      ]);
+    }
+    if (clean.length >= 3) contour = clean;
+  }
+  const aspectRatio = clamp(src.aspectRatio, 0.2, 5, null);
+  const calibratedAt = typeof src.calibratedAt === "string" && src.calibratedAt.trim()
+    ? src.calibratedAt.trim().slice(0, 48)
+    : null;
+  return {
+    fitMode,
+    detectedKind,
+    contour: fitMode === "rectangle" ? null : contour,
+    ...(aspectRatio !== null ? { aspectRatio: Number(aspectRatio.toFixed(4)) } : {}),
+    ...(calibratedAt ? { calibratedAt } : {}),
+  };
+}
+
 export function normalizeBoardSurface(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const backgroundMode = BACKGROUND_MODES.includes(src.backgroundMode) ? src.backgroundMode : "image";
@@ -204,11 +245,15 @@ export function normalizeBoardSurface(raw) {
     (/^\/config\/boards\/assets\/[\w.-]+\.(?:png|jpe?g|webp)$/i.test(src.snapshotSrc) ||
      /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(src.snapshotSrc))
     ? src.snapshotSrc : null;
+  const tableShape = src.tableShape && typeof src.tableShape === "object"
+    ? normalizeTableShape(src.tableShape)
+    : null;
   return {
     backgroundMode,
     matContrast,
     gridOverlay,
     ...(snapshotSrc ? { snapshotSrc } : {}),
+    ...(tableShape ? { tableShape } : {}),
   };
 }
 
@@ -562,6 +607,7 @@ export function createBlankPlatformBoard({
   matContrast = "dark",
   gridKind = "square",
   gridEnabled = false,
+  tableShapeFitMode = "table-shape",
   layers = null,
   hud = null,
 } = {}) {
@@ -607,6 +653,7 @@ export function createBlankPlatformBoard({
       backgroundMode: "blank",
       matContrast,
       gridOverlay: { enabled: gridEnabled, kind: gridKind, spacing: unit === "in" ? 1 : 5, unit, opacity: 0.22, showOnProjector: gridEnabled, showOnDashboard: true },
+      tableShape: normalizeTableShape({ fitMode: tableShapeFitMode, detectedKind: "unknown", contour: null }),
     },
     layers: defaultLayers,
     layerPresets: defaultPresets,
@@ -643,6 +690,8 @@ if (typeof window !== "undefined") {
     BACKGROUND_MODES,
     MAT_CONTRASTS,
     GRID_KINDS,
+    TABLE_SHAPE_FIT_MODES,
+    DETECTED_TABLE_SHAPES,
     RENDER_PLANES,
     PARAMETRIC_SHAPES,
     PHYSICAL_SIZE_PRESETS,
@@ -657,6 +706,7 @@ if (typeof window !== "undefined") {
     measureBoardDistance,
     formatDistance,
     computeProjectorCoverage,
+    normalizeTableShape,
     normalizeBoardSurface,
     normalizeLayer,
     normalizeBoardLayers,

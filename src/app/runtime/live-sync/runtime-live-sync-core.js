@@ -1209,6 +1209,11 @@
             const mapping = window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING;
             if (!mapping?.setCalibrationPreview(payload.preview)) return;
             window.TT_BEAMER_PROJECTION_OBJECTS?.setCalibrationPreview(payload.preview?.objects);
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setCalibrationPreview?.(
+              payload.preview?.tableShape
+                ? { boardId: payload.preview.boardId, tableShape: payload.preview.tableShape }
+                : null,
+            );
             renderedPreview = payload.preview?.id;
             if (renderedPreview) {
               const id = renderedPreview;
@@ -1867,6 +1872,7 @@
           renderedPreview = null;
           window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING?.setCalibrationPreview(null);
           window.TT_BEAMER_PROJECTION_OBJECTS?.setCalibrationPreview(null);
+          window.TT_BEAMER_PLATFORM_OVERLAY?.setCalibrationPreview?.(null);
         }
         liveSync.wsConnected = false;
         window.setTimeout(connectLiveSyncSocket, 1200);

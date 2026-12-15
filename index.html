@@ -1488,6 +1488,14 @@
     </header>
     <p id="auto-calibration-status" class="camera-preview-status" role="status"></p>
     <progress id="auto-calibration-progress" aria-label="Calibration in progress"></progress>
+    <div id="auto-calibration-table-mode" class="auto-calibration-table-mode" hidden>
+      <span class="platform-field-label">Table shape fit</span>
+      <div class="platform-pill-group">
+        <button id="auto-calibration-mode-shape" class="rd-btn rd-btn-primary" type="button" aria-pressed="true">Adapt to table shape</button>
+        <button id="auto-calibration-mode-rect" class="rd-btn rd-btn-ghost" type="button" aria-pressed="false">Force rectangular</button>
+      </div>
+      <span class="platform-field-hint">Switch live to compare the detected table outline (oval, round, custom) against the largest rectangle inside the table.</span>
+    </div>
     <div class="camera-preview-controls">
       <button id="auto-calibration-cancel" class="rd-btn rd-btn-ghost" type="button">Abort</button>
       <button id="auto-calibration-accept" class="rd-btn rd-btn-primary" type="button" hidden>Accept</button>
