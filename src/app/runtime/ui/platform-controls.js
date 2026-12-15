@@ -145,7 +145,7 @@ function labeledField(caption, control, { className = "platform-field", hint = "
 
 function checkboxRow(caption, checked, onChange, hint = "") {
   const wrap = document.createElement("label");
-  wrap.className = "platform-check-row";
+  wrap.className = hint ? "platform-check-row" : "platform-check-row is-compact";
   const input = document.createElement("input");
   input.type = "checkbox";
   input.checked = Boolean(checked);
@@ -283,7 +283,7 @@ function renderDashboardPanel() {
   // (even if measuringTools was turned off later, so nothing can ever get stuck on a board!).
   if (hasActiveTransientTools()) {
     const clearRow = document.createElement("div");
-    clearRow.className = "platform-row";
+    clearRow.className = "platform-action-row";
     if ((snapshot?.stamps?.length ?? 0) > 0) {
       const clearStampsBtn = document.createElement("button");
       clearStampsBtn.type = "button";
@@ -320,7 +320,7 @@ function renderDashboardPanel() {
     for (const preset of cfg.layerPresets) {
       const btn = document.createElement("button");
       btn.type = "button";
-      const isActive = preset.id === snapshot?.activeLayerPresetId;
+      const isActive = preset.id === (snapshot?.activeLayerPresetId ?? cfg?.activeLayerPresetId);
       btn.className = isActive ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
       btn.textContent = preset.name;
       btn.addEventListener("click", async () => {
@@ -387,8 +387,15 @@ function renderDashboardPanel() {
       body: { boardId: activeBoardId, patch: { vpB: { $delta: 1, min: 0, max: 999 } } },
     }));
 
-    row.append(roundMinus, roundLabel, roundPlus, vpA, vpB);
-    hudSection.append(title, row);
+    const roundRow = document.createElement("div");
+    roundRow.className = "platform-round-row";
+    roundRow.append(roundMinus, roundLabel, roundPlus);
+
+    const scoreRow = document.createElement("div");
+    scoreRow.className = "platform-score-grid";
+    scoreRow.append(vpA, vpB);
+
+    hudSection.append(title, roundRow, scoreRow);
     host.append(hudSection);
   }
 
@@ -631,6 +638,13 @@ function renderNewBoardWizard() {
 
   // ── Step 2: Import .zip Package OR Name/Surface/Size ──
   if (wizard.step === 2 && isPackage) {
+    const pickerWrap = document.createElement("div");
+    pickerWrap.className = "platform-field";
+    const pickerTitle = document.createElement("span");
+    pickerTitle.className = "platform-field-label";
+    pickerTitle.textContent = "Package file (.zip)";
+    const pickerLbl = document.createElement("label");
+    pickerLbl.className = "bundle-file-picker platform-file-picker";
     const pkgIn = document.createElement("input");
     pkgIn.id = "wizard-package-file";
     pkgIn.type = "file";
@@ -644,10 +658,17 @@ function renderNewBoardWizard() {
       wizard.error = "";
       renderNewBoardWizard();
     });
-    const pkgHint = wizard.packageFile
+    const pickerCta = document.createElement("span");
+    pickerCta.className = "bundle-file-picker-cta";
+    pickerCta.textContent = wizard.packageFile ? "Change .zip file" : "Choose .zip file";
+    pickerLbl.append(pkgIn, pickerCta);
+    const pkgHint = document.createElement("span");
+    pkgHint.className = "platform-field-hint";
+    pkgHint.textContent = wizard.packageFile
       ? `Selected: ${wizard.packageFile.name} (${(wizard.packageFile.size / (1024 * 1024)).toFixed(1)} MB)`
       : "Choose an exported TT-Beamer .zip board package.";
-    body.append(labeledField("Package file (.zip)", pkgIn, { hint: pkgHint }));
+    pickerWrap.append(pickerTitle, pickerLbl, pkgHint);
+    body.append(pickerWrap);
 
     const renameIn = document.createElement("input");
     renameIn.id = "wizard-board-name";
@@ -665,6 +686,13 @@ function renderNewBoardWizard() {
     nameIn.addEventListener("input", () => { wizard.name = nameIn.value; });
     body.append(labeledField("Board name", nameIn));
 
+    const imgWrap = document.createElement("div");
+    imgWrap.className = "platform-field";
+    const imgTitle = document.createElement("span");
+    imgTitle.className = "platform-field-label";
+    imgTitle.textContent = isBoardgame ? "Board image" : "Background map image (optional)";
+    const imgLbl = document.createElement("label");
+    imgLbl.className = "bundle-file-picker platform-file-picker";
     const fileIn = document.createElement("input");
     fileIn.id = "wizard-board-image";
     fileIn.type = "file";
@@ -679,12 +707,19 @@ function renderNewBoardWizard() {
       wizard.error = "";
       renderNewBoardWizard();
     });
-    const fileHint = wizard.imageFile
+    const imgCta = document.createElement("span");
+    imgCta.className = "bundle-file-picker-cta";
+    imgCta.textContent = wizard.imageFile ? "Change image" : "Choose image";
+    imgLbl.append(fileIn, imgCta);
+    const imgHint = document.createElement("span");
+    imgHint.className = "platform-field-hint";
+    imgHint.textContent = wizard.imageFile
       ? `Selected: ${wizard.imageFile.name}`
       : (isBoardgame
         ? "Required for printed board games (PNG, JPG, or WEBP)."
         : "Optional — leave empty for a clean dark battle mat on your projector.");
-    body.append(labeledField(isBoardgame ? "Board image" : "Background map image (optional)", fileIn, { hint: fileHint }));
+    imgWrap.append(imgTitle, imgLbl, imgHint);
+    body.append(imgWrap);
 
     if (!isBoardgame) {
       const sizeOptions = isRpg ? RPG_SIZE_OPTIONS : WARGAME_SIZE_OPTIONS;
@@ -896,7 +931,7 @@ function renderBoardModulesPanel() {
     body.className = "platform-module-body";
 
     const dims = document.createElement("div");
-    dims.className = "platform-dims-grid";
+    dims.className = "platform-dims-2";
     const wIn = document.createElement("input");
     Object.assign(wIn, { type: "number", value: size.width, min: 1, max: 5000, step: 0.5 });
     const hIn = document.createElement("input");
@@ -904,7 +939,7 @@ function renderBoardModulesPanel() {
     const unitSel = document.createElement("select");
     unitSel.add(new Option('Inches (")', "in", size.unit === "in", size.unit === "in"));
     unitSel.add(new Option("Centimeters (cm)", "cm", size.unit === "cm", size.unit === "cm"));
-    dims.append(labeledField("Width", wIn), labeledField("Height", hIn), labeledField("Unit", unitSel));
+    dims.append(labeledField("Width", wIn), labeledField("Height", hIn));
 
     const contrastSel = document.createElement("select");
     contrastSel.add(new Option("Dark mat (bright crisp lines)", "dark", surface.matContrast === "dark", surface.matContrast === "dark"));
@@ -923,7 +958,7 @@ function renderBoardModulesPanel() {
     }, 'Projects a 12" × 12" (or 30 × 30 cm) check box to align with your tape measure.');
 
     const actions = document.createElement("div");
-    actions.className = "platform-row";
+    actions.className = "platform-stack-actions";
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.className = "rd-btn rd-btn-primary";
@@ -957,7 +992,7 @@ function renderBoardModulesPanel() {
       }
     });
     actions.append(saveBtn, snapBtn);
-    body.append(dims, labeledField("Mat surface", contrastSel), gridCheck.wrap, labeledField("Grid style", gridKindSel), calCheck.wrap, actions);
+    body.append(dims, labeledField("Unit", unitSel), labeledField("Mat surface", contrastSel), gridCheck.wrap, labeledField("Grid style", gridKindSel), calCheck.wrap, actions);
     modScale.append(body);
   }
   host.append(modScale);
@@ -992,7 +1027,7 @@ function renderBoardModulesPanel() {
       body.append(info);
     } else {
       const row = document.createElement("div");
-      row.className = "platform-row";
+      row.className = "platform-stack-actions";
       const addWg = document.createElement("button");
       addWg.type = "button";
       addWg.className = "rd-btn rd-btn-ghost";
@@ -1038,16 +1073,10 @@ function renderBoardModulesPanel() {
     const body = document.createElement("div");
     body.className = "platform-module-body";
     const unitLabel = size.unit === "cm" ? "cm" : "in";
-    const row = document.createElement("div");
-    row.className = "platform-dims-grid";
     const projHeightIn = document.createElement("input");
     Object.assign(projHeightIn, { type: "number", value: rigPose.projector?.z ?? (unitLabel === "cm" ? 165 : 65), min: 10, max: 500, step: 1 });
     const projOffsetIn = document.createElement("input");
     Object.assign(projOffsetIn, { type: "number", value: rigPose.projector?.y ?? 0, min: -200, max: 300, step: 1 });
-    row.append(
-      labeledField(`Projector height (${unitLabel})`, projHeightIn, { hint: "Distance from table surface to projector lens." }),
-      labeledField(`Projector offset from top edge (${unitLabel})`, projOffsetIn, { hint: "0 = above top edge, negative = behind top edge." }),
-    );
     let maskFloor = occOpts.maskFloorBy3dTerrain !== false;
     let showBlind = occOpts.showBlindSpotsOnDashboard === true;
     const maskRow = checkboxRow("Cut out 3D buildings from floor projection", maskFloor, v => { maskFloor = v; });
@@ -1064,7 +1093,13 @@ function renderBoardModulesPanel() {
       },
       occlusionOptions: { ...occOpts, maskFloorBy3dTerrain: maskFloor, showBlindSpotsOnDashboard: showBlind },
     }));
-    body.append(row, maskRow.wrap, blindRow.wrap, saveOccBtn);
+    body.append(
+      labeledField(`Projector height (${unitLabel})`, projHeightIn, { hint: "Distance from table surface to projector lens." }),
+      labeledField(`Projector offset from top edge (${unitLabel})`, projOffsetIn, { hint: "0 = above top edge, negative = behind top edge." }),
+      maskRow.wrap,
+      blindRow.wrap,
+      saveOccBtn,
+    );
     modOcc.append(body);
   }
   host.append(modOcc);

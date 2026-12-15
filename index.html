@@ -589,6 +589,10 @@
           Board
           <select id="board-select"></select>
         </label>
+        <div class="board-create-row">
+          <button id="new-board-wizard-open" type="button" class="rd-btn rd-btn-primary board-new-btn"
+            aria-haspopup="dialog">+ New board</button>
+        </div>
         <!-- Phase 28 h4: contextual hint shown directly under the disabled
              dropdown when /output/ has unsaved align-mode changes. Populated
              and shown/hidden by syncAlignModeDirtyDashboardState() in
@@ -597,14 +601,10 @@
            aria-live="polite" hidden></p>
         <div class="board-status-row">
           <p id="board-status" class="status-line" aria-live="polite">Active board: -</p>
-          <div class="board-status-actions">
-            <button id="new-board-wizard-open" type="button" class="rd-btn rd-btn-primary board-new-btn"
-              aria-haspopup="dialog">+ New board</button>
-            <button id="board-delete-current" type="button" class="board-delete-link"
-              aria-label="Delete current board" title="Delete current board">
-              Delete
-            </button>
-          </div>
+          <button id="board-delete-current" type="button" class="board-delete-link"
+            aria-label="Delete current board" title="Delete current board">
+            Delete
+          </button>
         </div>
         <!-- Phase 58 hotfix (2026-06-28): per-board video codec. Only takes
              effect when Settings → System → Video codec is "Board-specific".

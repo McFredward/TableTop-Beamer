@@ -2468,24 +2468,75 @@ body[data-output-role="final-output"] #ai-settings-page {
   gap: 6px;
 }
 
-.platform-pill-group {
+.platform-action-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  width: 100%;
 }
 
-.platform-pill-group .rd-btn {
-  flex: 1 1 auto;
+.platform-action-row > button {
+  flex: 1 1 0;
+}
+
+.platform-stack-actions {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.platform-module-body > button.rd-btn,
+.platform-stack-actions > button.rd-btn {
+  width: 100%;
+}
+
+.platform-pill-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #global-animation-panel) button.rd-btn {
   min-height: 36px;
-  padding: 6px 10px;
-  font-size: 12px;
+  padding: 6px 12px;
+  border-radius: var(--rd-r-sm);
+  font-size: 12.5px;
+}
+
+.dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #global-animation-panel) button.rd-btn-primary {
+  background: var(--c-accent);
+  border-color: transparent;
+  color: var(--c-accent-fg);
+  font-weight: 650;
+}
+
+@media (hover: hover) {
+  .dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #global-animation-panel) button.rd-btn-primary:hover:not(:disabled) {
+    background: var(--c-accent);
+    color: var(--c-accent-fg);
+    border-color: transparent;
+    filter: brightness(1.08);
+  }
 }
 
 .platform-subblock {
   display: grid;
   gap: 6px;
-  padding-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid var(--c-border);
+}
+
+.platform-round-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 6px;
+}
+
+.platform-score-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .platform-color-row {
@@ -2507,17 +2558,22 @@ body[data-output-role="final-output"] #ai-settings-page {
 
 .dir-obsidian button.platform-color-swatch.is-active,
 .platform-color-swatch.is-active {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
+  border-color: var(--c-text);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-text) 25%, transparent);
 }
 
 .platform-score-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
   padding: 4px 10px;
   border-radius: var(--rd-r-sm);
   background: var(--c-surface-2);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 650;
   color: var(--c-text);
+  text-align: center;
 }
 
 .platform-category-grid {
@@ -2564,8 +2620,8 @@ body[data-output-role="final-output"] #ai-settings-page {
 
 .dir-obsidian button.platform-category-card.is-active,
 .platform-category-card.is-active {
-  border-color: #38bdf8;
-  background: color-mix(in srgb, #38bdf8 14%, var(--c-bg-raised));
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 14%, var(--c-bg-raised));
 }
 
 .platform-category-card strong {
@@ -2592,25 +2648,60 @@ body[data-output-role="final-output"] #ai-settings-page {
 .platform-dims-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
+.platform-dims-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Override global `label span { justify-self: end }` & `.dir-obsidian label { display: grid }` */
+.dir-obsidian label.platform-field,
 .platform-field {
   display: grid;
-  gap: 4px;
+  gap: 5px;
+  justify-items: stretch;
+  text-align: left;
   font-size: 12px;
+}
+
+.dir-obsidian label.platform-field > span,
+.platform-field > span {
+  justify-self: start;
+  text-align: left;
+  font-variant-numeric: normal;
 }
 
 .platform-field-label {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--c-text);
 }
 
+.dir-obsidian label.platform-field > .platform-field-hint,
+.dir-obsidian label.platform-check-row .platform-field-hint,
 .platform-field-hint {
-  font-size: 11px;
-  line-height: 1.3;
+  font-size: 11.5px;
+  line-height: 1.35;
   color: var(--c-text-2);
+  justify-self: start;
+  text-align: left;
+}
+
+.dir-obsidian label.platform-file-picker {
+  display: block;
+  width: 100%;
+}
+
+.dir-obsidian label.platform-file-picker > .bundle-file-picker-cta {
+  display: flex;
+  width: 100%;
+  box-sizing: border-box;
+  justify-self: stretch;
+  justify-content: center;
+  text-align: center;
 }
 
 .platform-check-list,
@@ -2622,65 +2713,100 @@ body[data-output-role="final-output"] #ai-settings-page {
 .platform-module-card {
   display: grid;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px solid var(--c-border);
-  border-radius: var(--rd-r-sm);
+  border-radius: 10px;
   background: var(--c-bg-raised);
 }
 
 .platform-module-body {
   display: grid;
   gap: 10px;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--c-border);
 }
 
+.dir-obsidian label.platform-check-row,
 .platform-check-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 12px;
+  row-gap: 0;
+  width: 100%;
+  box-sizing: border-box;
   cursor: pointer;
 }
 
-.platform-check-row input[type="checkbox"] {
-  margin-top: 2px;
-  flex: 0 0 auto;
+.dir-obsidian label.platform-check-row > input[type="checkbox"] {
+  margin: 1px 0 0;
+  justify-self: start;
 }
 
+.dir-obsidian label.platform-check-row > .platform-check-copy,
 .platform-check-copy {
   display: grid;
   gap: 2px;
+  justify-self: start;
+  text-align: left;
+  min-width: 0;
+  font-variant-numeric: normal;
 }
 
 .platform-check-copy strong {
+  display: block;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.3;
   color: var(--c-text);
 }
 
-.board-status-actions {
-  display: inline-flex;
+.dir-obsidian label.platform-check-row.is-compact,
+.platform-check-row.is-compact {
   align-items: center;
-  gap: 10px;
+}
+
+.dir-obsidian label.platform-check-row.is-compact > input[type="checkbox"] {
+  margin: 0;
+}
+
+.new-board-wizard-body .platform-check-list .platform-check-row {
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.new-board-wizard-body .platform-check-list .platform-check-row > input[type="checkbox"] {
+  margin: 0;
+}
+
+.board-create-row {
+  display: grid;
+  margin-top: 2px;
 }
 
 .dir-obsidian button.board-new-btn,
 .board-new-btn {
-  min-height: 32px;
-  padding: 5px 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
   border-radius: var(--rd-r-sm);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
+.dir-obsidian .new-board-wizard-dialog,
 .new-board-wizard-dialog {
   box-sizing: border-box;
   width: min(640px, calc(100vw - 24px));
-  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   padding: 20px 22px;
   border: 1px solid var(--c-border-str);
   border-radius: 14px;
-  background: var(--c-surface);
+  background: var(--c-bg, #141820);
   color: var(--c-text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
   overflow: auto;
 }
 
@@ -2692,7 +2818,7 @@ body[data-output-role="final-output"] #ai-settings-page {
 }
 
 .new-board-wizard-dialog::backdrop {
-  background: rgba(2, 6, 23, 0.74);
+  background: rgba(2, 6, 23, 0.78);
   backdrop-filter: blur(4px);
 }
 

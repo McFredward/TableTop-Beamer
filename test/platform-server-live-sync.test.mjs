@@ -336,14 +336,38 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const pkgHasFile = Boolean(document.getElementById("wizard-package-file"));
         const pkgSubmitText = document.getElementById("new-board-wizard-create")?.textContent || "";
 
-        // Return to Step 1 and verify Wargame 3-step flow
+        // Return to Step 1 and verify Wargame 3-step flow + layout geometry
         dialog.querySelector(".new-board-wizard-footer-right button")?.click();
         dialog.querySelectorAll(".platform-category-card")[1]?.click();
         document.getElementById("new-board-wizard-next")?.click();
         const step2HasName = Boolean(document.getElementById("wizard-board-name"));
+        const step2FieldLabels = [...dialog.querySelectorAll(".platform-field")].map(field => {
+          const fr = field.getBoundingClientRect();
+          const lbl = field.querySelector(".platform-field-label");
+          const lr = lbl ? lbl.getBoundingClientRect() : null;
+          return lr ? { text: lbl.textContent, leftDeltaPx: Math.abs(lr.left - fr.left) } : null;
+        }).filter(Boolean);
+        const pickerCta = dialog.querySelector(".platform-file-picker .bundle-file-picker-cta");
+        const pickerWidthRatio = pickerCta && pickerCta.parentElement
+          ? pickerCta.getBoundingClientRect().width / Math.max(1, pickerCta.parentElement.getBoundingClientRect().width)
+          : 0;
+
         document.getElementById("new-board-wizard-next")?.click();
-        const step3Checkboxes = dialog.querySelectorAll('input[type="checkbox"]').length;
+        const step3Rows = [...dialog.querySelectorAll(".platform-check-row")].map(row => {
+          const inp = row.querySelector('input[type="checkbox"]');
+          const copy = row.querySelector(".platform-check-copy");
+          const ir = inp.getBoundingClientRect();
+          const cr = copy.getBoundingClientRect();
+          return {
+            inputRight: ir.right,
+            copyLeft: cr.left,
+            gapPx: cr.left - ir.right,
+            centerDeltaPx: Math.abs((cr.top + cr.height / 2) - (ir.top + ir.height / 2)),
+          };
+        });
+        const step3Checkboxes = step3Rows.length;
         const step3HasCreate = Boolean(document.getElementById("new-board-wizard-create"));
+        const dialogBg = getComputedStyle(dialog).backgroundColor;
         window.TT_BEAMER_PLATFORM_CONTROLS.closeNewBoardWizard();
 
         return {
@@ -353,8 +377,12 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           pkgHasFile,
           pkgSubmitText,
           step2HasName,
+          step2FieldLabels,
+          pickerWidthRatio,
+          step3Rows,
           step3Checkboxes,
           step3HasCreate,
+          dialogBg,
           closedAfter: !dialog.open,
         };
       });
@@ -369,7 +397,19 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(wizardCheck.pkgHasFile, true, "Package import flow must show .zip file input");
       assert.equal(wizardCheck.pkgSubmitText, "Import package");
       assert.equal(wizardCheck.step2HasName, true, "Wizard step 2 must show board name input");
+      assert.ok(wizardCheck.step2FieldLabels.length >= 4, "Wizard step 2 must render labeled fields");
+      for (const fl of wizardCheck.step2FieldLabels) {
+        assert.ok(fl.leftDeltaPx <= 4, `Field label "${fl.text}" must be left-aligned (<=4px from field left), got ${fl.leftDeltaPx}px`);
+      }
+      assert.ok(wizardCheck.pickerWidthRatio >= 0.95, `Styled file picker should span full field width, got ratio ${wizardCheck.pickerWidthRatio}`);
       assert.equal(wizardCheck.step3Checkboxes, 5, "Wizard step 3 must show all 5 modular feature checkboxes");
+      for (const row of wizardCheck.step3Rows) {
+        assert.ok(row.gapPx >= 6 && row.gapPx <= 24, `Toggle label must sit directly beside toggle switch (6-24px gap), got ${row.gapPx}px`);
+        assert.ok(row.centerDeltaPx <= 8, `Toggle switch and label text must align on the same horizontal row (<=8px vertical center delta), got ${row.centerDeltaPx}px`);
+      }
+      const copyLefts = wizardCheck.step3Rows.map(r => r.copyLeft);
+      assert.ok(Math.max(...copyLefts) - Math.min(...copyLefts) < 2, `All toggle descriptions must share the exact same left column (zero stagger), got ${copyLefts.join(", ")}`);
+      assert.ok(!wizardCheck.dialogBg.startsWith("rgba(") || wizardCheck.dialogBg.endsWith(", 1)"), `Wizard dialog must have solid opaque background, got ${wizardCheck.dialogBg}`);
       assert.equal(wizardCheck.step3HasCreate, true, "Wizard step 3 must show Create board button");
       assert.equal(wizardCheck.closedAfter, true, "Wizard dialog must close cleanly");
 
