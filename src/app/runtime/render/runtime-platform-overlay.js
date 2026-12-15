@@ -32,6 +32,7 @@ let clientRole = "player-a";
 let previewRuler = null; // local drag-in-progress ruler before mouseup
 let scaleCalibrationBox = false; // shows exact 12"x12" (or 30x30cm) calibration square when toggled
 let calibrationPreview = null; // live table calibration preview during auto-calibration review
+let scalePreview = null; // standalone repeatable global scale measure bar preview on /output/
 let selectedObject = null; // { kind: "figure" | "terrain", id: string } for Dashboard highlight
 let floorOffscreen = null;
 let screenOffscreen = null;
@@ -906,58 +907,13 @@ function applyTableShapeMaskAndGuide(c, width, height, output) {
   c.restore();
 }
 
-function drawTableCalibrationPreview(c, board, width, height, output) {
-  if (!calibrationPreview || !board || calibrationPreview.boardId !== board.id) return;
-  const ts = calibrationPreview.tableShape;
-  if (!ts) return;
-  const isCustomContour = ts.fitMode === "table-shape" && Array.isArray(ts.contour) && ts.contour.length >= 3;
-  const contour = isCustomContour
-    ? ts.contour
-    : [[0.004, 0.004], [0.996, 0.004], [0.996, 0.996], [0.004, 0.996]];
-
-  c.save();
-  // Subtle interior alignment crosshairs & quarter grid clipped to the candidate table boundary
-  drawPolygonPath(c, contour, width, height);
-  c.clip();
-  c.strokeStyle = "rgba(50, 211, 163, 0.28)";
-  c.lineWidth = 1.5;
-  c.beginPath();
-  for (const t of [0.25, 0.5, 0.75]) {
-    c.moveTo(width * t, 0);
-    c.lineTo(width * t, height);
-    c.moveTo(0, height * t);
-    c.lineTo(width, height * t);
-  }
-  c.stroke();
-  c.restore();
-
-  // Bright crisp projected table rim
-  c.save();
-  drawPolygonPath(c, contour, width, height);
-  c.strokeStyle = "#32d3a3";
-  c.lineWidth = Math.max(3, Math.min(width, height) * 0.0045);
-  c.lineJoin = "round";
-  c.stroke();
-  c.restore();
-
-  const kindLabel = (ts.detectedKind || "table").replace(/-/g, " ").toUpperCase();
-  const modeTag = ts.fitMode === "rectangle" ? "RECTANGULAR FIT" : `${kindLabel} · TABLE SHAPE`;
-  drawPillLabel(c, modeTag, [0.5, 0.36], width, height, {
-    color: "#ecfdf5",
-    borderColor: "#32d3a3",
-    smartClamp: false,
-    fontSize: 15,
-  });
-
-  // Projected physical scale check bar (exact barSpan of calibrated table width) so the player can
-  // lay a real tape measure next to it during the 1-time global scale step and dial in exact inches/cm!
-  const sc = calibrationPreview.scaleCheck;
+function drawProjectedScaleMeasureBar(c, width, height, sc, fallbackAspect = 1.5) {
   const barSpan = Number.isFinite(Number(sc?.barSpan)) ? Math.max(0.10, Math.min(0.80, Number(sc.barSpan))) : 0.30;
   const unit = sc?.unit || snapshot?.config?.physicalSize?.unit || "in";
   const physW = Number(sc?.width) > 0 ? Number(sc.width) : (Number(snapshot?.config?.physicalSize?.width) || 44);
   const physH = Number(sc?.height) > 0
     ? Number(sc.height)
-    : (ts.aspectRatio > 0.2 ? physW / ts.aspectRatio : (Number(snapshot?.config?.physicalSize?.height) || 30));
+    : (fallbackAspect > 0.2 ? physW / fallbackAspect : (Number(snapshot?.config?.physicalSize?.height) || 30));
   const spotlight = sc?.spotlight === true;
   const barLen = physW * barSpan;
   const barY = height * (spotlight ? 0.56 : 0.64);
@@ -1015,6 +971,52 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
     smartClamp: false,
     fontSize: 13,
   });
+}
+
+function drawTableCalibrationPreview(c, board, width, height, output) {
+  if (!calibrationPreview || !board || calibrationPreview.boardId !== board.id) return;
+  const ts = calibrationPreview.tableShape;
+  if (!ts) return;
+  const isCustomContour = ts.fitMode === "table-shape" && Array.isArray(ts.contour) && ts.contour.length >= 3;
+  const contour = isCustomContour
+    ? ts.contour
+    : [[0.004, 0.004], [0.996, 0.004], [0.996, 0.996], [0.004, 0.996]];
+
+  c.save();
+  // Subtle interior alignment crosshairs & quarter grid clipped to the candidate table boundary
+  drawPolygonPath(c, contour, width, height);
+  c.clip();
+  c.strokeStyle = "rgba(50, 211, 163, 0.28)";
+  c.lineWidth = 1.5;
+  c.beginPath();
+  for (const t of [0.25, 0.5, 0.75]) {
+    c.moveTo(width * t, 0);
+    c.lineTo(width * t, height);
+    c.moveTo(0, height * t);
+    c.lineTo(width, height * t);
+  }
+  c.stroke();
+  c.restore();
+
+  // Bright crisp projected table rim
+  c.save();
+  drawPolygonPath(c, contour, width, height);
+  c.strokeStyle = "#32d3a3";
+  c.lineWidth = Math.max(3, Math.min(width, height) * 0.0045);
+  c.lineJoin = "round";
+  c.stroke();
+  c.restore();
+
+  const kindLabel = (ts.detectedKind || "table").replace(/-/g, " ").toUpperCase();
+  const modeTag = ts.fitMode === "rectangle" ? "RECTANGULAR FIT" : `${kindLabel} · TABLE SHAPE`;
+  drawPillLabel(c, modeTag, [0.5, 0.36], width, height, {
+    color: "#ecfdf5",
+    borderColor: "#32d3a3",
+    smartClamp: false,
+    fontSize: 15,
+  });
+
+  drawProjectedScaleMeasureBar(c, width, height, calibrationPreview.scaleCheck, ts.aspectRatio || 1.5);
 
   if (output && isCustomContour) {
     c.save();
@@ -1093,8 +1095,13 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
     });
   }
 
-  // 5. Scale Calibration reference box & Dashboard-only Blind-Spot visualization
+  // 5. Scale Calibration reference box, standalone repeatable Measure Bar, & Dashboard Blind-Spot preview
   drawScaleCalibrationReference(c, width, height);
+  if (scalePreview && (!scalePreview.boardId || scalePreview.boardId === board.id)) {
+    const fallbackAspect = snapshot?.config?.surface?.tableShape?.aspectRatio
+      || (snapshot?.config?.physicalSize ? snapshot.config.physicalSize.width / Math.max(1, snapshot.config.physicalSize.height) : 1.5);
+    drawProjectedScaleMeasureBar(c, width, height, scalePreview, fallbackAspect);
+  }
   if (!output) {
     drawCameraBlindSpotsPreview(c, width, height, masks);
   }
@@ -1121,6 +1128,9 @@ const api = {
   },
   setCalibrationPreview(next) {
     calibrationPreview = next && typeof next === "object" ? next : null;
+  },
+  setScalePreview(next) {
+    scalePreview = next && typeof next === "object" ? next : null;
   },
   setSelectedObject(next) {
     selectedObject = next && typeof next === "object" ? next : null;

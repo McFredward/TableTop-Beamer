@@ -474,6 +474,18 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
     assert.equal(rigGetJson.rigScale.projectorWidthIn, 65.45);
     assert.equal(rigGetJson.rigScale.projectorHeightIn, 36.82);
 
+    const scalePreviewRes = await fetch(`${baseUrl}/api/platform/rig-scale/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({ boardId: createdBoardId, scaleCheck: { barSpan: 0.30, width: 60, height: 32, unit: "in", spotlight: true } }),
+    });
+    assert.equal(scalePreviewRes.status, 204);
+    await fetch(`${baseUrl}/api/platform/rig-scale/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({ boardId: createdBoardId, scaleCheck: null }),
+    });
+
     // Verify real Chromium HTML5 Canvas pixel-level output clipping to oval contour!
     const puppeteer = (await import("puppeteer")).default;
     const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
@@ -536,6 +548,28 @@ test("Scenario T6: Calibration session allows live preview updates & Server + Re
         return { r: barPx[0], g: barPx[1], b: barPx[2], a: barPx[3] };
       }, { boardId: createdBoardId });
       assert.ok(barCheck.g > 160 && barCheck.b > 180 && barCheck.a === 255, `Projected cyan measure bar must render vividly, got ${JSON.stringify(barCheck)}`);
+
+      // Verify rectifyTableSnapshotToDataUrl seamlessly edge-clamps a bottom-right corner slightly outside camera FOV (no black corner strip!)
+      const cornerFix = await page.evaluate(async () => {
+        const mod = await import("/src/app/runtime/calibration/table-calibration.js");
+        const sw = 160, sh = 100;
+        const rgba = new Uint8ClampedArray(sw * sh * 4);
+        for (let i = 0; i < sw * sh; i++) {
+          rgba[i * 4] = 180; rgba[i * 4 + 1] = 184; rgba[i * 4 + 2] = 188; rgba[i * 4 + 3] = 255;
+        }
+        const mapper = { at: ({ x, y }) => ({ x: 6 + x * 162, y: 4 + y * 92 }) }; // BR at x=168 > sw=160
+        const out = mod.rectifyTableSnapshotToDataUrl({ width: sw, height: sh, rgba }, mapper, {
+          fitMode: "table-shape", detectedKind: "rectangle", aspectRatio: 1.88, contour: null,
+        }, { maxDim: 160 });
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = out.dataUrl; });
+        const c = document.createElement("canvas");
+        c.width = img.width; c.height = img.height;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        return Array.from(ctx.getImageData(img.width - 2, img.height - 2, 1, 1).data);
+      });
+      assert.ok(cornerFix[0] > 150 && cornerFix[1] > 150, `Out-of-FOV corner must blend seamlessly instead of pitch black, got ${cornerFix}`);
     } finally {
       await browser.close();
     }

@@ -1590,7 +1590,17 @@ function renderBoardModulesPanel() {
       document.getElementById("align-mode-button")?.click();
     });
 
-    actions.append(saveBtn, autoCalTableBtn, manualAlignBtn);
+    const scaleWizardBtn = document.createElement("button");
+    scaleWizardBtn.id = "platform-calibrate-scale-bar";
+    scaleWizardBtn.type = "button";
+    scaleWizardBtn.className = "rd-btn rd-btn-ghost";
+    scaleWizardBtn.textContent = "Calibrate global scale (Measure bar)";
+    scaleWizardBtn.title = "Project the cyan measure bar onto your table anytime to set or re-calibrate exact inches / cm globally.";
+    scaleWizardBtn.addEventListener("click", () => {
+      window.TT_BEAMER_AUTO_CALIBRATION?.openStandaloneScaleWizard?.({ boardId: activeBoardId });
+    });
+
+    actions.append(saveBtn, autoCalTableBtn, scaleWizardBtn, manualAlignBtn);
     if (Array.isArray(currentTableShape.contour) && currentTableShape.contour.length >= 3) {
       const resetMaskBtn = document.createElement("button");
       resetMaskBtn.id = "platform-reset-table-mask";

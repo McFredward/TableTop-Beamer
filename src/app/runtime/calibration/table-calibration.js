@@ -1925,6 +1925,15 @@ export function rectifyTableSnapshotToDataUrl(unlitFrame, boardMapper, tableShap
     ? tableShape.contour.map(([x, y]) => ({ x, y }))
     : null;
 
+  // Allow seamless edge-clamping when a physical table corner extends slightly past the camera's
+  // wide-angle FOV (e.g. 20-50px outside the right sensor edge while the projector still covers it),
+  // preventing ugly black corner slivers on the rectified Dashboard background photo.
+  const maxOutOfView = Math.max(24, Math.round(Math.max(sw, sh) * 0.08));
+  const minSafeX = sw > 6 ? 2 : 0;
+  const maxSafeX = sw > 6 ? sw - 3.001 : Math.max(0, sw - 1.001);
+  const minSafeY = sh > 6 ? 2 : 0;
+  const maxSafeY = sh > 6 ? sh - 3.001 : Math.max(0, sh - 1.001);
+
   for (let y = 0; y < outH; y++) {
     const ny = (y + 0.5) / outH;
     for (let x = 0; x < outW; x++) {
@@ -1932,9 +1941,15 @@ export function rectifyTableSnapshotToDataUrl(unlitFrame, boardMapper, tableShap
       const outOff = (y * outW + x) * 4;
       const inside = !contourXY || pointInPolygonXY({ x: nx, y: ny }, contourXY);
       const cam = boardMapper.at({ x: nx, y: ny });
-      const fx = cam.x;
-      const fy = cam.y;
-      if (fx >= 0 && fx < sw - 1 && fy >= 0 && fy < sh - 1) {
+      const rawFx = cam.x;
+      const rawFy = cam.y;
+      const inSensor = rawFx >= 0 && rawFx < sw - 1 && rawFy >= 0 && rawFy < sh - 1;
+      const nearSensor = !inSensor
+        && rawFx >= -maxOutOfView && rawFx < sw - 1 + maxOutOfView
+        && rawFy >= -maxOutOfView && rawFy < sh - 1 + maxOutOfView;
+      if (inSensor || nearSensor) {
+        const fx = inSensor ? rawFx : Math.max(minSafeX, Math.min(maxSafeX, rawFx));
+        const fy = inSensor ? rawFy : Math.max(minSafeY, Math.min(maxSafeY, rawFy));
         const x0 = Math.floor(fx);
         const y0 = Math.floor(fy);
         const tx = fx - x0;

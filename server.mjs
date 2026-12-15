@@ -266,12 +266,33 @@ function broadcastPlatformPreviewRuler(boardId, rawRuler, excludeSocket = null) 
   }
 }
 
+function broadcastPlatformScalePreview(boardId, rawScaleCheck) {
+  const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
+  let scaleCheck = null;
+  if (rawScaleCheck && typeof rawScaleCheck === "object") {
+    const barSpan = Number.isFinite(Number(rawScaleCheck.barSpan))
+      ? Math.max(0.10, Math.min(0.80, Number(rawScaleCheck.barSpan)))
+      : 0.30;
+    const width = Number(rawScaleCheck.width) > 0 && Number(rawScaleCheck.width) <= 5000 ? Number(rawScaleCheck.width) : null;
+    const height = Number(rawScaleCheck.height) > 0 && Number(rawScaleCheck.height) <= 5000 ? Number(rawScaleCheck.height) : null;
+    const unit = rawScaleCheck.unit === "cm" || rawScaleCheck.unit === "mm" ? rawScaleCheck.unit : "in";
+    scaleCheck = { barSpan, width, height, unit, spotlight: rawScaleCheck.spotlight !== false };
+  }
+  for (const { role: cRole, socket: cSock } of liveClients.values()) {
+    if (cSock.destroyed) continue;
+    if (cRole === "control" || cRole === "final-output") {
+      sendLiveSocketMessage(cSock, { type: "platform-scale-preview", boardId: bId, scaleCheck });
+    }
+  }
+}
+
 const handlePlatformRoute = createPlatformRouteHandler({
   platformService,
   extensionHost: platformExtensionHost,
   getActiveBoardId: getPlatformActiveBoardId,
   getBoard: (boardId) => readConfiguredBoard(boardId),
   broadcastPreviewRuler: (boardId, ruler) => broadcastPlatformPreviewRuler(boardId, ruler),
+  broadcastScalePreview: (boardId, scaleCheck) => broadcastPlatformScalePreview(boardId, scaleCheck),
   saveNewBoard: async (board) => {
     await mkdir(BOARD_STORAGE_DIR, { recursive: true });
     await mkdir(BOARD_ASSETS_DIR, { recursive: true });

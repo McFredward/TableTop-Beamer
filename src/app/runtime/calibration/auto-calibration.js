@@ -570,12 +570,21 @@ export function bindAutoCalibration() {
   }
 
   function pushLiveScalePreview(run, immediate = false) {
-    if (!run?.session?.id || !run?.result?.isTableCalibration) return;
+    if (!run?.result?.isTableCalibration) return;
+    if (!run.isStandaloneScale && !run?.session?.id) return;
     clearTimeout(scalePreviewTimer);
     const send = () => {
       if (operation !== run || run.applying) return;
       const scaleCheck = buildScaleCheckPayload(run.result, run.wizardStep === 2);
       if (!scaleCheck) return;
+      if (run.isStandaloneScale) {
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setScalePreview?.({ boardId: run.boardId, ...scaleCheck });
+        void jsonRequest("/api/platform/rig-scale/preview", {
+          boardId: run.boardId,
+          scaleCheck,
+        }).catch(() => {});
+        return;
+      }
       void jsonRequest("/api/calibration", {
         action: "preview-scale",
         id: run.session.id,
@@ -619,17 +628,19 @@ export function bindAutoCalibration() {
     } else {
       if (stepPill) {
         stepPill.hidden = false;
-        stepPill.textContent = "Step 2 of 2 · Global ruler";
+        stepPill.textContent = run.isStandaloneScale ? "Global scale calibration" : "Step 2 of 2 · Global ruler";
       }
       if (tableModeBar) tableModeBar.hidden = true;
       if (scaleBox) scaleBox.hidden = false;
       if (backBtn) {
-        backBtn.hidden = false;
+        backBtn.hidden = Boolean(run.isStandaloneScale);
         backBtn.disabled = false;
       }
       if (nextBtn) nextBtn.hidden = true;
       accept.hidden = false;
-      accept.textContent = saveGlobalCheck?.checked !== false ? "Save & Accept" : "Accept";
+      accept.textContent = run.isStandaloneScale
+        ? (saveGlobalCheck?.checked !== false ? "Save global scale" : "Apply to this board")
+        : (saveGlobalCheck?.checked !== false ? "Save & Accept" : "Accept");
       syncScaleInputsFromResult(result);
       status.textContent = "Measure the projected cyan bar on your table with a real tape measure.";
     }
@@ -666,7 +677,9 @@ export function bindAutoCalibration() {
   saveGlobalCheck?.addEventListener("change", () => {
     const run = operation;
     if (run?.result?.isTableCalibration && run.wizardStep === 2) {
-      accept.textContent = saveGlobalCheck.checked ? "Save & Accept" : "Accept";
+      accept.textContent = run.isStandaloneScale
+        ? (saveGlobalCheck.checked ? "Save global scale" : "Apply to this board")
+        : (saveGlobalCheck.checked ? "Save & Accept" : "Accept");
     }
   });
 
@@ -822,7 +835,15 @@ export function bindAutoCalibration() {
 
   async function stop(run) {
     clearTimeout(scalePreviewTimer);
-    if (run.session) await jsonRequest("/api/calibration", { action: "stop", id: run.session.id }).catch(() => {});
+    if (run.isStandaloneScale) {
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setScalePreview?.(null);
+      await jsonRequest("/api/platform/rig-scale/preview", {
+        boardId: run.boardId,
+        scaleCheck: null,
+      }).catch(() => {});
+    } else if (run.session) {
+      await jsonRequest("/api/calibration", { action: "stop", id: run.session.id }).catch(() => {});
+    }
     operation = null;
     start.disabled = false;
     if (stepPill) stepPill.hidden = true;
@@ -916,6 +937,37 @@ export function bindAutoCalibration() {
     progress.hidden = false;
     status.textContent = "Applying the verified calibration…";
     try {
+      if (run.isStandaloneScale) {
+        status.textContent = "Saving physical table scale…";
+        const sizeRes = await fetch("/api/platform/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            boardId: run.boardId,
+            config: {
+              features: { physicalScale: true },
+              physicalSize: run.result.physicalSize,
+            },
+          }),
+        });
+        if (!sizeRes.ok) throw new Error("Could not save board physical size.");
+        const shouldSaveGlobal = saveGlobalCheck?.checked !== false && Boolean(run.result.pendingRigScale);
+        if (shouldSaveGlobal) {
+          const rigRes = await fetch("/api/platform/rig-scale", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              boardId: run.boardId,
+              rigScale: { ...run.result.pendingRigScale, sourceBoardId: run.boardId },
+            }),
+          });
+          if (!rigRes.ok) throw new Error("Could not save global projector scale.");
+        }
+        await window.TT_BEAMER_PLATFORM_CONTROLS?.refreshSnapshot?.(run.boardId);
+        await stop(run);
+        dialog.close();
+        return;
+      }
       const { profileId } = await jsonRequest("/api/calibration", {
         action: "apply", id: run.session.id,
       });
@@ -980,11 +1032,117 @@ export function bindAutoCalibration() {
     requestCancel();
   });
   window.addEventListener("pagehide", () => {
-    if (!operation?.session || operation.applying) return;
+    if (!operation || operation.applying) return;
+    if (operation.isStandaloneScale) {
+      navigator.sendBeacon("/api/platform/rig-scale/preview", new Blob([
+        JSON.stringify({ boardId: operation.boardId, scaleCheck: null }),
+      ], { type: "application/json" }));
+      return;
+    }
+    if (!operation.session) return;
     operation.controller.abort();
     navigator.sendBeacon("/api/calibration", new Blob([
       JSON.stringify({ action: "stop", id: operation.session.id }),
     ], { type: "application/json" }));
   });
+
+  async function openStandaloneScaleWizard({ boardId: requestedBoardId = null } = {}) {
+    if (operation) return;
+    const boardId = requestedBoardId
+      || window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.getCurrentBoardId?.()
+      || document.getElementById("board-select")?.value
+      || null;
+    if (!boardId) return;
+
+    const run = {
+      isStandaloneScale: true,
+      boardId,
+      wizardStep: 2,
+      controller: new AbortController(),
+    };
+    operation = run;
+    start.disabled = true;
+    accept.hidden = true;
+    accept.disabled = false;
+    if (stepPill) stepPill.hidden = true;
+    if (tableModeBar) tableModeBar.hidden = true;
+    if (scaleBox) scaleBox.hidden = true;
+    if (backBtn) backBtn.hidden = true;
+    if (nextBtn) nextBtn.hidden = true;
+    if (saveGlobalCheck) saveGlobalCheck.checked = true;
+    progress.hidden = false;
+    cancel.disabled = false;
+    cancel.textContent = "Cancel";
+    status.textContent = "Projecting cyan measure bar onto your table…";
+    dialog.showModal();
+
+    try {
+      const [liveState, platState, rigRes] = await Promise.all([
+        jsonRequest("/api/live/state", null, run.controller.signal).catch(() => null),
+        jsonRequest(`/api/platform/state?boardId=${encodeURIComponent(boardId)}`, null, run.controller.signal).catch(() => null),
+        jsonRequest("/api/platform/rig-scale", null, run.controller.signal).catch(() => null),
+      ]);
+      const snap = platState?.snapshot ?? null;
+      const savedRigScale = rigRes?.rigScale && Number(rigRes.rigScale.projectorWidthIn) > 0
+        ? rigRes.rigScale
+        : (snap?.globalRigScale ?? null);
+      const activeGrid = liveState?.session?.snapshot?.runtime?.lastAlignGridSnapshot;
+      const grid = activeGrid?.srcXs?.length >= 2 && activeGrid?.srcYs?.length >= 2 && Array.isArray(activeGrid?.points)
+        ? { srcXs: activeGrid.srcXs, srcYs: activeGrid.srcYs, points: activeGrid.points }
+        : {
+          srcXs: [0, 0.5, 1],
+          srcYs: [0, 0.5, 1],
+          points: [
+            { row: 0, col: 0, x: 0, y: 0 }, { row: 0, col: 1, x: 0.5, y: 0 }, { row: 0, col: 2, x: 1, y: 0 },
+            { row: 1, col: 0, x: 0, y: 0.5 }, { row: 1, col: 1, x: 0.5, y: 0.5 }, { row: 1, col: 2, x: 1, y: 0.5 },
+            { row: 2, col: 0, x: 0, y: 1 }, { row: 2, col: 1, x: 0.5, y: 1 }, { row: 2, col: 2, x: 1, y: 1 },
+          ],
+        };
+      const prevSize = snap?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+      const aspect = snap?.config?.surface?.tableShape?.aspectRatio
+        || (prevSize.width / Math.max(1, prevSize.height))
+        || 1.5;
+      const unit = prevSize.unit === "cm" ? "cm" : "in";
+      const physicalSize = {
+        width: Number(Number(prevSize.width || 44).toFixed(1)),
+        height: Number(Number(prevSize.height || (prevSize.width / aspect)).toFixed(1)),
+        unit,
+      };
+      const pendingRigScale = savedRigScale
+        || deriveRigScaleFromTableSize(grid, {
+          width: physicalSize.width,
+          height: physicalSize.height,
+          unit: physicalSize.unit,
+          projectorSize: { width: 1920, height: 1080 },
+        })?.rigScale
+        || null;
+
+      run.result = {
+        isTableCalibration: true,
+        grid,
+        projectorSize: { width: 1920, height: 1080 },
+        tableShape: snap?.config?.surface?.tableShape ?? { fitMode: "table-shape", detectedKind: "rectangle", aspectRatio: aspect },
+        barSpan: TABLE_SCALE_BAR_SPAN,
+        hasSavedGlobalScale: Boolean(savedRigScale),
+        savedGlobalRigScale: savedRigScale,
+        pendingRigScale,
+        physicalSize,
+        scaleEditedInWizard: true,
+      };
+      renderTableWizardStep(run);
+      pushLiveScalePreview(run, true);
+      barLenInput?.focus();
+      barLenInput?.select();
+    } catch (error) {
+      await stop(run);
+      status.textContent = error?.message || "Could not open global scale calibration.";
+      cancel.textContent = "Close";
+      cancel.focus();
+    } finally {
+      progress.hidden = true;
+    }
+  }
+
+  window.TT_BEAMER_AUTO_CALIBRATION = { openStandaloneScaleWizard };
   start.hidden = false;
 }

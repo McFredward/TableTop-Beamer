@@ -1210,8 +1210,12 @@
             if (!mapping?.setCalibrationPreview(payload.preview)) return;
             window.TT_BEAMER_PROJECTION_OBJECTS?.setCalibrationPreview(payload.preview?.objects);
             window.TT_BEAMER_PLATFORM_OVERLAY?.setCalibrationPreview?.(
-              payload.preview?.tableShape
-                ? { boardId: payload.preview.boardId, tableShape: payload.preview.tableShape }
+              payload.preview?.tableShape || payload.preview?.scaleCheck
+                ? {
+                  boardId: payload.preview.boardId,
+                  tableShape: payload.preview.tableShape ?? null,
+                  scaleCheck: payload.preview.scaleCheck ?? null,
+                }
                 : null,
             );
             renderedPreview = payload.preview?.id;
@@ -1245,6 +1249,14 @@
               ? payload.ruler
               : null;
             window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler?.(preview);
+            return;
+          }
+          if (payload?.type === "platform-scale-preview") {
+            const activeId = state.boardId || state.selectedBoard;
+            const sc = payload.scaleCheck && (!payload.boardId || payload.boardId === activeId)
+              ? { boardId: payload.boardId || activeId, ...payload.scaleCheck }
+              : null;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setScalePreview?.(sc);
             return;
           }
           if (payload?.type === "live-hello") {

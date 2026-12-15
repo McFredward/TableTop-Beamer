@@ -25,6 +25,7 @@ export function createPlatformRouteHandler({
   getLatestCameraFrame = null,
   updateBoardSurfaceImage = null,
   broadcastPreviewRuler = null,
+  broadcastScalePreview = null,
   parseJsonBody,
   sendJson,
 }) {
@@ -414,6 +415,16 @@ export function createPlatformRouteHandler({
           surface: { backgroundMode: "camera-snapshot", snapshotSrc },
         });
         sendJson(res, 200, { ok: true, snapshotSrc, snapshot });
+        return true;
+      }
+
+      // POST /api/platform/rig-scale/preview — live standalone cyan Measure Bar projection on /output/
+      if (routePath === "/api/platform/rig-scale/preview" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        broadcastScalePreview?.(targetBoardId, body.scaleCheck ?? null);
+        res.writeHead(204).end();
         return true;
       }
 
