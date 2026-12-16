@@ -249,9 +249,10 @@ export function createBaseSegVision({ rootDir, env = process.env } = {}) {
   function status() {
     const modelPath = resolveBaseSegModelPath(rootDir, env);
     const pythonPath = resolveBaseSegPythonPath(rootDir, env);
-    const available = Boolean(modelPath && pythonPath && existsSync(scriptPath));
+    const available = Boolean(pythonPath && existsSync(scriptPath));
     return {
       available,
+      hasOnnx: Boolean(modelPath),
       running: Boolean(worker && !worker.killed),
       modelPath: modelPath ? path.relative(rootDir, modelPath).replace(/\\/g, "/") : null,
       provider,
@@ -281,12 +282,14 @@ export function createBaseSegVision({ rootDir, env = process.env } = {}) {
     if (readyPromise && worker && !worker.killed) return readyPromise;
     const modelPath = resolveBaseSegModelPath(rootDir, env);
     const pythonPath = resolveBaseSegPythonPath(rootDir, env);
-    if (!modelPath || !pythonPath || !existsSync(scriptPath)) {
+    if (!pythonPath || !existsSync(scriptPath)) {
       return Promise.resolve(false);
     }
     readyPromise = new Promise((resolveReady) => {
       lastError = null;
-      const child = spawn(pythonPath, [scriptPath, "--model", modelPath, "--device", env.TT_BEAMER_VISION_DEVICE || "auto"], {
+      const workerArgs = [scriptPath, "--device", env.TT_BEAMER_VISION_DEVICE || "auto"];
+      if (modelPath) workerArgs.push("--model", modelPath);
+      const child = spawn(pythonPath, workerArgs, {
         cwd: rootDir,
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
@@ -348,12 +351,25 @@ export function createBaseSegVision({ rootDir, env = process.env } = {}) {
   }
 
   async function detectBasesFromJpeg(jpegBuffer, {
+    mode = "auto",
     homography = null,
+    grid = null,
+    surface = null,
     boardWidthIn = 59.2,
     boardHeightIn = 31.7,
-    conf = 0.40,
+    conf = 0.35,
     iou = 0.45,
-    timeoutMs = 3000,
+    battlemapBase64 = null,
+    battlemapKey = null,
+    battlemapPath = null,
+    battlemapFit = "stretch",
+    battlemapRotationDeg = 0,
+    battlemapBrightness = 1.0,
+    tableRefPath = null,
+    prevBlackoutPolys = null,
+    prevBlackoutPadMm = 0,
+    fogOfWar = null,
+    timeoutMs = 3500,
   } = {}) {
     if (!jpegBuffer || !jpegBuffer.length) {
       return { ok: false, available: status().available, error: "No camera frame available", detections: [] };
@@ -365,17 +381,29 @@ export function createBaseSegVision({ rootDir, env = process.env } = {}) {
     const id = nextReqId++;
     const payload = {
       id,
+      mode,
       imageBase64: Buffer.isBuffer(jpegBuffer) ? jpegBuffer.toString("base64") : Buffer.from(jpegBuffer).toString("base64"),
       conf,
       iou,
       homography,
+      grid,
+      surface,
       boardWidthIn,
       boardHeightIn,
+      ...(battlemapBase64 ? { battlemapBase64 } : {}),
+      ...(battlemapKey ? { battlemapKey } : {}),
+      ...(battlemapPath ? { battlemapPath } : {}),
+      battlemapFit,
+      battlemapRotationDeg,
+      battlemapBrightness,
+      ...(tableRefPath ? { tableRefPath } : {}),
+      ...(Array.isArray(prevBlackoutPolys) && prevBlackoutPolys.length ? { prevBlackoutPolys, prevBlackoutPadMm } : {}),
+      ...(fogOfWar ? { fogOfWar } : {}),
     };
     return new Promise((resolveReq) => {
       const timer = setTimeout(() => {
         pending.delete(id);
-        resolveReq({ ok: false, available: true, error: "ONNX inference timed out", detections: [] });
+        resolveReq({ ok: false, available: true, error: "Vision worker inference timed out", detections: [] });
       }, timeoutMs);
       pending.set(id, {
         timer,
@@ -383,6 +411,8 @@ export function createBaseSegVision({ rootDir, env = process.env } = {}) {
           ok: Boolean(msg?.ok),
           available: true,
           provider: msg?.provider || provider,
+          mode: msg?.mode || mode,
+          alreadyProjected: msg?.alreadyProjected === true,
           elapsedMs: msg?.elapsedMs ?? null,
           detections: Array.isArray(msg?.detections) ? msg.detections : [],
           ...(msg?.error ? { error: msg.error } : {}),

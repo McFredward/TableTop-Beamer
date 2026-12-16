@@ -9,6 +9,7 @@
 //   - Classic printed board games stay completely clean and untouched.
 
 import {
+  chooseBestBattlemapRotation,
   formatDistance,
   generateParametricPolygon,
   measureBoardDistance,
@@ -39,28 +40,36 @@ const GRID_COLOR_SWATCHES = Object.freeze([
 ]);
 
 const PRIMARY_TOOL_CARDS = Object.freeze([
-  { id: "none", label: "Select / Move", hint: "Tap & drag" },
   { id: "ruler", label: "Measure", hint: "2 clicks / drag" },
-  { id: "los", label: "Line of Sight", hint: "2 clicks / drag" },
+  { id: "fog", label: "Fog of War", hint: "Hide / reveal" },
+  { id: "draw", label: "Freehand", hint: "DM sketch pen" },
   { id: "radius", label: "Radius", hint: "Circle / aura" },
-  { id: "blast", label: "Blast", hint: '3" / 5" / 20ft' },
+  { id: "box", label: "Box / Area", hint: "Drag W × H" },
   { id: "cone", label: "Cone", hint: "Drag to aim" },
   { id: "beam", label: "Beam / Line", hint: "Drag width" },
-  { id: "objective", label: "Objective", hint: '40mm + 3" ring' },
+  { id: "note", label: "Note / Label", hint: "Map callout" },
   { id: "ping", label: "Ping", hint: "3s spotlight" },
 ]);
 
 const RADIUS_PRESETS_IN = Object.freeze([3, 6, 9, 12, 18, 24]);
 
-const BLAST_PRESETS = Object.freeze([
-  { label: '3" Small', diameterIn: 3 },
-  { label: '5" Large', diameterIn: 5 },
-  { label: '20ft (4")', diameterIn: 4 },
+const DRAW_WIDTH_PRESETS = Object.freeze([
+  { label: "Thin", px: 3 },
+  { label: "Medium", px: 6 },
+  { label: "Bold", px: 11 },
 ]);
 
-const CONE_LENGTH_PRESETS_IN = Object.freeze([8, 12]);
-const CONE_ANGLE_PRESETS_DEG = Object.freeze([30, 45, 60]);
-const BEAM_WIDTH_PRESETS_IN = Object.freeze([1, 2]);
+const NOTE_PRESETS = Object.freeze([
+  { id: "note", label: "Note", text: "Note", kind: "note" },
+  { id: "trap", label: "Trap", text: "Trap!", kind: "note" },
+  { id: "door", label: "Door", text: "Locked", kind: "note" },
+  { id: "hazard", label: "Hazard", text: "Hazard", kind: "note" },
+  { id: "obj", label: 'OBJ 3"', text: "OBJ", kind: "ring" },
+]);
+
+const CONE_LENGTH_PRESETS_IN = Object.freeze([8, 12, 18]);
+const CONE_ANGLE_PRESETS_DEG = Object.freeze([30, 45, 60, 90]);
+const BEAM_WIDTH_PRESETS_IN = Object.freeze([1, 2, 3]);
 
 const DEPLOYMENT_PRESETS = Object.freeze([
   { id: "none", label: "Off" },
@@ -100,11 +109,16 @@ const DETECTED_SHAPE_LABELS = Object.freeze({
 
 let activeBoardId = null;
 let snapshot = null;
-let activeTool = "none"; // "none" | "ruler" | "los" | "radius" | "blast" | "cone" | "beam" | "objective" | "ping"
+let activeTool = "none"; // "none" | "ruler" | "fog" | "draw" | "radius" | "box" | "cone" | "beam" | "note" | "ping"
 let selectedColor = COLOR_SWATCHES[0].hex;
 let selectedRadiusIn = 6;
 let selectedRadiusDashed = false;
-let selectedBlastDiamIn = 3;
+let selectedBoxDashed = false;
+let selectedDrawWidthPx = 6;
+let selectedFogMode = "reveal"; // "reveal" | "hide"
+let selectedFogShape = "rect"; // "rect" | "circle"
+let selectedNotePresetId = "note";
+let selectedNoteText = "Note";
 let selectedConeLengthIn = 8;
 let selectedConeAngleDeg = 45;
 let selectedBeamWidthIn = 1;
@@ -112,15 +126,23 @@ let selectedBeamWidthIn = 1;
 let rulerDragStart = null; // { point: [u,v], base: snapBase|null } | null
 let rulerPointerDownClient = null; // { x, y } | null
 let pendingMeasureStart = null; // { point: [u,v], base: snapBase|null } | null
-let aimingStampStart = null; // { kind: "cone" | "beam", point: [u,v] } | null
+let aimingStampStart = null; // { kind: "cone" | "beam" | "box", point: [u,v] } | null
+let freehandPoints = null; // [[u,v], ...] while dragging Freehand pen
+let fogDragStart = null; // { point: [u,v], mode, shape } while dragging Fog of War
 let draggingStampId = null;
 let draggingStampStartCenter = null;
+let draggingStampStartPoints = null;
 let draggingStampOffset = [0, 0];
 let statusMessage = "";
 
 let selectedObject = null; // { kind: "ruler" | "stamp" | "room", id: string } | null
 
-// Optional anonymous base detection state (off by default)
+// Active range slider drag guard: never tear down DOM while user is dragging a slider!
+let activeRangeDrag = null;
+let deferredRenderAfterDrag = false;
+let lastUploadedBattlemapKey = null;
+
+// Optional anonymous object/base masking state (off by default)
 let baseDetectTimer = null;
 let baseDetectBusy = false;
 let lastDetectedBases = [];
@@ -257,10 +279,14 @@ function clearPendingMeasure() {
   rulerDragStart = null;
   rulerPointerDownClient = null;
   aimingStampStart = null;
+  freehandPoints = null;
+  fogDragStart = null;
   window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(null);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler?.(null);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
+  window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewFogOp?.(null);
   sendLiveRulerPreview(null, { immediate: true });
+  sendLiveStampPreview(null, { immediate: true });
 }
 
 function selectObject(next) {
@@ -381,11 +407,26 @@ function findObjectAtStagePoint(pt) {
   }
   if (bestRuler) return { kind: "ruler", object: bestRuler };
 
-  // 2. Stamps / Overlays (Radius, Blast, Cone, Beam, Objective)
+  // 2. Stamps / Overlays (Radius, Box, Cone, Beam, Note, Freehand, Objective)
   const stamps = snapshot?.stamps ?? [];
   for (let i = stamps.length - 1; i >= 0; i--) {
     const st = stamps[i];
     if (!st?.center) continue;
+    if (st.kind === "freehand" && Array.isArray(st.points) && st.points.length >= 2) {
+      for (let k = 0; k < st.points.length - 1; k++) {
+        if (distPointToSegment(pt, st.points[k], st.points[k + 1]) < 0.024) {
+          return { kind: "stamp", object: st };
+        }
+      }
+      continue;
+    }
+    if (st.kind === "note") {
+      if (Math.hypot(pt[0] - st.center[0], pt[1] - st.center[1]) < 0.042 ||
+          Math.hypot(pt[0] - st.center[0], pt[1] - (st.center[1] - 0.032)) < 0.045) {
+        return { kind: "stamp", object: st };
+      }
+      continue;
+    }
     if (st.kind === "arrow" && st.target) {
       if (distPointToSegment(pt, st.center, st.target) < 0.024) return { kind: "stamp", object: st };
       continue;
@@ -550,18 +591,24 @@ function stabilizeAnonymousBases(prevBases = [], rawDetections = [], physicalSiz
       }
     }
 
+    const polyNorm = Array.isArray(det?.polyNorm) && det.polyNorm.length >= 4
+      ? det.polyNorm.slice(0, 64).map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))])
+      : null;
+
     if (bestIdx >= 0) {
       usedPrev.add(bestIdx);
       const p = prevBases[bestIdx];
       // 0.25" stillness hysteresis: stationary minis lock rock-solid!
       const moved = bestDistIn >= 0.25;
       const radChanged = Math.abs(radiusIn - p.radiusIn) >= 0.12;
+      const polyUpdated = Boolean(polyNorm && (!p.polyNorm || moved || Math.abs(polyNorm.length - p.polyNorm.length) >= 4));
       next.push({
         id: p.id,
         x: moved ? Number(rx.toFixed(4)) : p.x,
         y: moved ? Number(ry.toFixed(4)) : p.y,
         radiusIn: radChanged ? Number(radiusIn.toFixed(3)) : p.radiusIn,
         conf: Number(conf.toFixed(2)),
+        ...(polyUpdated ? { polyNorm } : (p.polyNorm ? { polyNorm: p.polyNorm } : {})),
       });
     } else {
       next.push({
@@ -570,6 +617,7 @@ function stabilizeAnonymousBases(prevBases = [], rawDetections = [], physicalSiz
         y: Number(ry.toFixed(4)),
         radiusIn: Number(radiusIn.toFixed(3)),
         conf: Number(conf.toFixed(2)),
+        ...(polyNorm ? { polyNorm } : {}),
       });
     }
   }
@@ -585,6 +633,9 @@ function basesChangedSignificantly(prevList = [], nextList = []) {
     if (Math.abs(a.x - b.x) > 0.0008 || Math.abs(a.y - b.y) > 0.0008 || Math.abs(a.radiusIn - b.radiusIn) > 0.02) {
       return true;
     }
+    if ((a.polyNorm?.length ?? 0) !== (b.polyNorm?.length ?? 0)) {
+      return true;
+    }
   }
   return false;
 }
@@ -596,25 +647,55 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
   try {
     await probeBaseModelStatusOnce();
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timeoutMs = baseModelStatus.running ? 1800 : 8000;
+    const timeoutMs = baseModelStatus.running ? 2400 : 8000;
     const to = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+
+    // When a Battlemap is projected, send the exact rendered Battlemap frame (image or live video frame!)
+    // so the server's Photometric Object Masker subtracts the projected Battlemap pixel-accurately!
+    const bm = snapshot?.battlemap ?? null;
+    let battlemapKey = null;
+    let battlemapBase64 = null;
+    if (bm?.src) {
+      const isVideo = bm.mediaType === "video";
+      battlemapKey = isVideo
+        ? `${bm.src}|video|${Date.now()}`
+        : `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}`;
+      if (isVideo || battlemapKey !== lastUploadedBattlemapKey) {
+        const ps = snapshot?.config?.physicalSize;
+        const ar = (ps?.width > 0 && ps?.height > 0) ? (ps.width / ps.height) : 16 / 9;
+        const capW = 480;
+        const capH = Math.max(160, Math.min(480, Math.round(capW / Math.max(0.4, Math.min(3.5, ar)))));
+        const dataUrl = window.TT_BEAMER_PLATFORM_OVERLAY?.renderProjectedBattlemapDataUrl?.(capW, capH);
+        if (dataUrl) {
+          battlemapBase64 = dataUrl;
+          if (!isVideo) lastUploadedBattlemapKey = battlemapKey;
+        }
+      }
+    } else {
+      lastUploadedBattlemapKey = null;
+    }
+
     const r = await fetch(`/api/platform/vision/detect-bases?boardId=${encodeURIComponent(activeBoardId)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ boardId: activeBoardId }),
+      body: JSON.stringify({
+        boardId: activeBoardId,
+        ...(battlemapKey ? { battlemapKey } : {}),
+        ...(battlemapBase64 ? { battlemapBase64 } : {}),
+      }),
       ...(ctrl ? { signal: ctrl.signal } : {}),
     });
     if (to) clearTimeout(to);
     if (!r.ok) return;
     const body = await r.json().catch(() => ({}));
     if (!body?.ok || !body?.available) {
-      if (!silent) setStatus("Base-AI ONNX model is not installed on this server.");
+      if (!silent) setStatus("Object masking worker is not installed on this server.");
       return;
     }
     baseModelStatus.available = true;
     if (body.provider) baseModelStatus.provider = body.provider;
     if (body.reason === "no-camera-frame") {
-      if (!silent) setStatus("Base detection waiting for live camera frame…");
+      if (!silent) setStatus("Auto-mask waiting for live camera frame…");
       return;
     }
     baseModelStatus.running = true;
@@ -631,8 +712,8 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
     }
     if (!silent) {
       setStatus(stabilized.length
-        ? `Detected ${stabilized.length} base${stabilized.length === 1 ? "" : "s"} — snap & blackout ready.`
-        : "Base detection active — no bases detected yet.");
+        ? `Masked ${stabilized.length} object${stabilized.length === 1 ? "" : "s"} on table.`
+        : "Auto-mask active — no objects detected on table yet.");
     }
   } catch {
     /* ignore transient camera/timeout errors while polling */
@@ -716,6 +797,79 @@ async function refreshBattlemapLibrary({ silent = true } = {}) {
   }
 }
 
+function getActiveTableAspectDimensions() {
+  const ps = snapshot?.config?.physicalSize;
+  if (ps?.width > 0 && ps?.height > 0) return { width: Number(ps.width), height: Number(ps.height) };
+  const ar = snapshot?.config?.surface?.tableShape?.aspectRatio;
+  if (ar > 0.25 && ar < 4.5) return { width: ar, height: 1 };
+  const img = document.getElementById("board-image");
+  if (img?.naturalWidth > 0 && img?.naturalHeight > 0) return { width: img.naturalWidth, height: img.naturalHeight };
+  return { width: 16, height: 9 };
+}
+
+function probeMediaDimensions(srcOrFile, mediaType = "image") {
+  return new Promise((resolve) => {
+    const isFile = typeof File !== "undefined" && srcOrFile instanceof File;
+    const url = isFile ? URL.createObjectURL(srcOrFile) : String(srcOrFile || "");
+    if (!url) { resolve(null); return; }
+    let settled = false;
+    const finish = (dims) => {
+      if (settled) return;
+      settled = true;
+      if (isFile) { try { URL.revokeObjectURL(url); } catch {} }
+      resolve(dims);
+    };
+    const timer = setTimeout(() => finish(null), 1500);
+    if (mediaType === "video") {
+      const vid = document.createElement("video");
+      vid.preload = "metadata";
+      vid.muted = true;
+      vid.onloadedmetadata = () => {
+        clearTimeout(timer);
+        finish(vid.videoWidth > 0 && vid.videoHeight > 0 ? { width: vid.videoWidth, height: vid.videoHeight } : null);
+      };
+      vid.onerror = () => { clearTimeout(timer); finish(null); };
+      vid.src = url;
+    } else {
+      const img = new Image();
+      img.onload = () => {
+        clearTimeout(timer);
+        finish(img.naturalWidth > 0 && img.naturalHeight > 0 ? { width: img.naturalWidth, height: img.naturalHeight } : null);
+      };
+      img.onerror = () => { clearTimeout(timer); finish(null); };
+      img.src = url;
+    }
+  });
+}
+
+async function activateBattlemapAutoOriented(item, fileForProbe = null) {
+  if (!item?.src || !activeBoardId) return;
+  const dims = await probeMediaDimensions(fileForProbe || item.src, item.mediaType);
+  const table = getActiveTableAspectDimensions();
+  const bestRot = dims ? chooseBestBattlemapRotation(dims.width, dims.height, table.width, table.height) : 0;
+  const bmOpts = snapshot?.baseDetectionOptions ?? {};
+  lastUploadedBattlemapKey = null;
+  const res = await apiJson("/api/platform/battlemap", {
+    method: "PUT",
+    body: {
+      boardId: activeBoardId,
+      battlemap: {
+        src: item.src,
+        name: item.name,
+        mediaType: item.mediaType,
+        playing: true,
+        fit: "stretch",
+        brightness: snapshot?.battlemap?.brightness ?? 0.78,
+        rotationDeg: bestRot,
+        blackoutBases: bmOpts.blackoutBases !== false,
+        blackoutPaddingMm: bmOpts.blackoutPaddingMm ?? 3,
+      },
+    },
+  });
+  if (res.snapshot) applySnapshot(res.snapshot);
+  setStatus(`Battlemap active: ${item.name} (Stretch${bestRot ? `, auto-rotated ${bestRot}°` : ""})`);
+}
+
 async function uploadBattlemapFile(file) {
   if (!file || !activeBoardId) return;
   battlemapUploading = true;
@@ -734,26 +888,7 @@ async function uploadBattlemapFile(file) {
     if (!resp.ok) throw new Error(data.error || `Upload failed (${resp.status})`);
     await refreshBattlemapLibrary();
     if (data.item?.src) {
-      const bmOpts = snapshot?.baseDetectionOptions ?? {};
-      const res = await apiJson("/api/platform/battlemap", {
-        method: "PUT",
-        body: {
-          boardId: activeBoardId,
-          battlemap: {
-            src: data.item.src,
-            name: data.item.name,
-            mediaType: data.item.mediaType,
-            playing: true,
-            fit: snapshot?.battlemap?.fit ?? "cover",
-            brightness: snapshot?.battlemap?.brightness ?? 0.78,
-            rotationDeg: 0,
-            blackoutBases: bmOpts.blackoutBases !== false,
-            blackoutPaddingMm: bmOpts.blackoutPaddingMm ?? 3,
-          },
-        },
-      });
-      if (res.snapshot) applySnapshot(res.snapshot);
-      setStatus(`Battlemap active: ${data.item.name}`);
+      await activateBattlemapAutoOriented(data.item, file);
     }
   } catch (err) {
     battlemapError = err?.message || "Battlemap upload failed.";
@@ -1065,17 +1200,107 @@ function formatLiveCameraStateText(liveOn) {
   return liveCameraState.measuredFps > 0 ? `Live · ${liveCameraState.measuredFps} fps` : "Live";
 }
 
+function bindLiveRangeSlider(rangeEl, valueEl, {
+  format = (v) => String(v),
+  onOptimistic = null,
+  onSync = null,
+  throttleMs = 45,
+} = {}) {
+  let inFlight = false;
+  let queuedVal = null;
+  let hasQueued = false;
+  let throttleTimer = null;
+  let lastDispatchedAt = 0;
+
+  const flushSync = async () => {
+    if (inFlight || !hasQueued || typeof onSync !== "function") return;
+    const val = queuedVal;
+    hasQueued = false;
+    inFlight = true;
+    lastDispatchedAt = performance.now();
+    try {
+      await onSync(val);
+    } catch { /* keep optimistic state */ } finally {
+      inFlight = false;
+      if (hasQueued) {
+        const wait = Math.max(0, throttleMs - (performance.now() - lastDispatchedAt));
+        if (wait <= 4) void flushSync();
+        else {
+          if (throttleTimer) clearTimeout(throttleTimer);
+          throttleTimer = setTimeout(() => { throttleTimer = null; void flushSync(); }, wait);
+        }
+      }
+    }
+  };
+
+  const scheduleSync = (val, immediate = false) => {
+    queuedVal = val;
+    hasQueued = true;
+    if (throttleTimer) {
+      clearTimeout(throttleTimer);
+      throttleTimer = null;
+    }
+    const elapsed = performance.now() - lastDispatchedAt;
+    if (immediate || (!inFlight && elapsed >= throttleMs)) {
+      void flushSync();
+      return;
+    }
+    if (!inFlight) {
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        void flushSync();
+      }, Math.max(8, throttleMs - elapsed));
+    }
+  };
+
+  const releaseDrag = () => {
+    if (activeRangeDrag === rangeEl) {
+      activeRangeDrag = null;
+      if (deferredRenderAfterDrag) {
+        deferredRenderAfterDrag = false;
+        renderDashboardPanel();
+      }
+    }
+  };
+
+  rangeEl.addEventListener("pointerdown", (e) => {
+    activeRangeDrag = rangeEl;
+    try { rangeEl.setPointerCapture(e.pointerId); } catch {}
+  });
+  rangeEl.addEventListener("pointerup", releaseDrag);
+  rangeEl.addEventListener("pointercancel", releaseDrag);
+  rangeEl.addEventListener("blur", releaseDrag);
+
+  rangeEl.addEventListener("input", () => {
+    const val = Number(rangeEl.value);
+    if (!Number.isFinite(val)) return;
+    if (valueEl) valueEl.textContent = format(val);
+    if (typeof onOptimistic === "function") onOptimistic(val);
+    scheduleSync(val, false);
+  });
+
+  rangeEl.addEventListener("change", () => {
+    const val = Number(rangeEl.value);
+    if (!Number.isFinite(val)) return;
+    if (valueEl) valueEl.textContent = format(val);
+    if (typeof onOptimistic === "function") onOptimistic(val);
+    scheduleSync(val, true);
+    releaseDrag();
+  });
+}
+
 function computeDashboardRenderKey(dockMode) {
   const f = activeFeatures();
   const cfg = snapshot?.config;
   const size = cfg?.physicalSize;
   const grid = cfg?.surface?.gridOverlay ?? {};
   const bm = snapshot?.battlemap ?? null;
+  const fog = snapshot?.fogOfWar ?? { enabled: false, operations: [] };
   const baseOpts = snapshot?.baseDetectionOptions ?? {};
   const sel = selectedObject ? `${selectedObject.kind}:${selectedObject.id}` : "";
   const rulers = (snapshot?.rulers ?? []).map(r => {
     const d = measureBoardDistance(r.start, r.end, size, r.unit);
-    return `${r.id}|${r.label || ""}|${r.checkLoS ? 1 : 0}|${r.color}|${d.distance.toFixed(1)}`;
+    return `${r.id}|${r.label || ""}|${r.color}|${d.distance.toFixed(1)}`;
   }).join(";");
   const stamps = (snapshot?.stamps ?? []).map(s =>
     `${s.id}|${s.label || s.kind}|${s.color}|${s.radius}|${s.dashed ? 1 : 0}`,
@@ -1083,6 +1308,10 @@ function computeDashboardRenderKey(dockMode) {
   const overlayRooms = (snapshot?.boardOverlayRooms ?? []).map(r => `${r.id}|${r.name}`).join(";");
   const bmLibKey = battlemapLibrary.map(b => b.name).join(",");
   const showLiveSwitch = Boolean(f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot");
+  // NOTE: Continuous range-slider numeric values (grid.opacity, grid.offsetX, grid.offsetY,
+  // bm.brightness, surface.dashboardBattlemapOpacity, blackoutPaddingMm) are intentionally
+  // excluded here and patched in-place by patchDashboardDynamicState() so dragging or
+  // arrow-keying ANY slider NEVER tears down the DOM mid-gesture!
   return [
     dockMode ? 1 : 0,
     hasDashboardTools() ? 1 : 0,
@@ -1091,22 +1320,27 @@ function computeDashboardRenderKey(dockMode) {
     selectedColor,
     selectedRadiusIn,
     selectedRadiusDashed ? 1 : 0,
-    selectedBlastDiamIn,
+    selectedBoxDashed ? 1 : 0,
+    selectedDrawWidthPx,
+    selectedFogMode,
+    selectedFogShape,
+    selectedNotePresetId,
     selectedConeLengthIn,
     selectedConeAngleDeg,
     selectedBeamWidthIn,
+    fog.enabled ? 1 : 0,
+    fog.operations?.length ?? 0,
     baseDetectTimer ? 1 : 0,
     snapshot?.detectedBases?.length ?? 0,
     baseModelStatus.available ? 1 : 0,
     baseOpts.snapToBases !== false ? 1 : 0,
     baseOpts.blackoutBases !== false ? 1 : 0,
-    baseOpts.blackoutPaddingMm ?? 3,
     snapshot?.deploymentPreset || "none",
     showLiveSwitch ? 1 : 0,
     `${f.physicalScale ? 1 : 0}${f.measuringTools ? 1 : 0}${f.layers ? 1 : 0}${f.terrainOcclusion3d ? 1 : 0}${f.tableHud ? 1 : 0}`,
     size ? `${size.width}x${size.height}${size.unit}` : "",
-    `${grid.enabled ? 1 : 0}|${grid.kind || "square"}|${grid.spacing || 1}|${grid.unit || "in"}|${grid.color || ""}|${grid.opacity ?? 0.28}|${grid.offsetX ?? 0}|${grid.offsetY ?? 0}`,
-    bm ? `${bm.src}|${bm.playing ? 1 : 0}|${bm.fit}|${bm.brightness}|${bm.rotationDeg}|${bm.blackoutBases ? 1 : 0}|${bm.blackoutPaddingMm}` : "none",
+    `${grid.enabled ? 1 : 0}|${grid.kind || "square"}|${grid.spacing || 1}|${grid.unit || "in"}|${grid.color || ""}`,
+    bm ? `${bm.src}|${bm.playing ? 1 : 0}|${bm.fit}|${bm.rotationDeg}|${bm.blackoutBases ? 1 : 0}` : "none",
     bmLibKey,
     battlemapUploading ? 1 : 0,
     battlemapError,
@@ -1116,6 +1350,16 @@ function computeDashboardRenderKey(dockMode) {
     stamps,
     overlayRooms,
   ].join("::");
+}
+
+function syncRangeValueInPlace(host, rangeId, valId, numericVal, format) {
+  const el = host.querySelector(`#${rangeId}`);
+  const lbl = host.querySelector(`#${valId}`);
+  if (!el || !Number.isFinite(numericVal)) return;
+  if (el !== activeRangeDrag && document.activeElement !== el) {
+    el.value = String(numericVal);
+    if (lbl) lbl.textContent = format(numericVal);
+  }
 }
 
 function patchDashboardDynamicState() {
@@ -1166,7 +1410,21 @@ function patchDashboardDynamicState() {
     clearBtn.classList.toggle("is-danger", hasTransient);
   }
 
-  // 3. Scoreboard live counters
+  // 3. In-place live slider sync (keeps dragged slider DOM intact while echoing remote updates)
+  const grid = snapshot?.config?.surface?.gridOverlay ?? {};
+  const bm = snapshot?.battlemap ?? null;
+  const dashMapOp = Number(snapshot?.config?.surface?.dashboardBattlemapOpacity ?? 0);
+  syncRangeValueInPlace(host, "platform-grid-opacity-range", "platform-grid-opacity-val", Number(grid.opacity ?? 0.28), v => `${Math.round(v * 100)}%`);
+  syncRangeValueInPlace(host, "platform-grid-offx-range", "platform-grid-offx-val", Number(grid.offsetX ?? 0), v => `${Math.round(v * 100)}%`);
+  syncRangeValueInPlace(host, "platform-grid-offy-range", "platform-grid-offy-val", Number(grid.offsetY ?? 0), v => `${Math.round(v * 100)}%`);
+  if (bm?.src) {
+    syncRangeValueInPlace(host, "platform-bm-brightness-range", "platform-bm-brightness-val", Number(bm.brightness ?? 0.78), v => `${Math.round(v * 100)}%`);
+    syncRangeValueInPlace(host, "platform-bm-dash-opacity-range", "platform-bm-dash-opacity-val", dashMapOp, v => `${Math.round(v * 100)}%`);
+    const padMm = Number(bm.blackoutPaddingMm ?? snapshot?.baseDetectionOptions?.blackoutPaddingMm ?? 3);
+    syncRangeValueInPlace(host, "platform-bm-pad-range", "platform-bm-pad-val", padMm, v => `+${Math.round(v)}mm`);
+  }
+
+  // 4. Scoreboard live counters
   const state = snapshot?.boardState ?? {};
   const roundLbl = host.querySelector("#platform-hud-round-label");
   if (roundLbl) roundLbl.textContent = `Round ${state.round ?? 1}`;
@@ -1175,7 +1433,7 @@ function patchDashboardDynamicState() {
   const vpB = host.querySelector("#platform-hud-vpb");
   if (vpB) vpB.textContent = `Red: ${state.vpB ?? 0} +1`;
 
-  // 4. Status hint
+  // 5. Status hint
   const statusEl = host.querySelector("#platform-tools-status");
   if (statusEl && statusMessage) {
     statusEl.textContent = statusMessage;
@@ -1224,6 +1482,12 @@ function renderDashboardPanel({ force = false } = {}) {
   if (!battlemapLibraryLoaded) {
     battlemapLibraryLoaded = true;
     void refreshBattlemapLibrary({ silent: true });
+  }
+
+  if (!force && activeRangeDrag && host.contains(activeRangeDrag)) {
+    deferredRenderAfterDrag = true;
+    patchDashboardDynamicState();
+    return;
   }
 
   const nextKey = computeDashboardRenderKey(dockMode);
@@ -1362,14 +1626,15 @@ function renderDashboardPanel({ force = false } = {}) {
     toolGrid.className = "platform-tool-grid";
 
     const toolStatusTips = {
-      none: "Click an overlay to select, drag to move, or press Del to remove.",
+      none: "Drag any placed overlay to move it, or pick a DM tool above.",
       ruler: "Click 2 points (or drag) to measure live distance on the table.",
-      los: "Click 2 points (or drag) to project a Line of Sight laser.",
-      radius: `Click on the table${isSnapToBasesEnabled() && (snapshot?.detectedBases?.length ?? 0) > 0 ? " or a base" : ""} to place a ${selectedRadiusIn}" radius.`,
-      blast: `Click on the table to drop a ${selectedBlastDiamIn}" Blast template.`,
+      fog: `Drag ${selectedFogShape === "circle" ? "a circle" : "a box"} on the table to ${selectedFogMode === "hide" ? "hide" : "reveal"} Fog of War.`,
+      draw: "Click & drag on the table to draw freehand tactical lines or dungeon walls.",
+      radius: `Click on the table${isSnapToBasesEnabled() && (snapshot?.detectedBases?.length ?? 0) > 0 ? " or an object" : ""} to place a ${selectedRadiusIn}" radius.`,
+      box: "Click & drag corner-to-corner on the table to draw a rectangular zone / cube.",
       cone: `Click & drag from origin to aim a ${selectedConeLengthIn}" (${selectedConeAngleDeg}°) cone.`,
       beam: `Click & drag from origin to target to draw a ${selectedBeamWidthIn}" wide beam.`,
-      objective: 'Click on the table to place a movable 40mm + 3" Objective marker.',
+      note: `Click on the table to drop a "${selectedNoteText || "Note"}" callout (drag to move).`,
       ping: "Click anywhere on the table to flash a 3-second pulsing spotlight.",
     };
 
@@ -1389,7 +1654,7 @@ function renderDashboardPanel({ force = false } = {}) {
       btn.append(titleSpan, hintSpan);
       btn.addEventListener("click", () => {
         clearPendingMeasure();
-        activeTool = (card.id !== "none" && activeTool === card.id) ? "none" : card.id;
+        activeTool = (activeTool === card.id) ? "none" : card.id;
         setStatus(toolStatusTips[activeTool] || "");
         renderDashboardPanel();
       });
@@ -1397,13 +1662,127 @@ function renderDashboardPanel({ force = false } = {}) {
     }
     toolSection.append(toolHeading, toolGrid);
 
-    // Contextual tool options strip directly under the 3×3 grid
+    // Contextual tool options strip directly under the 3×3 VTT grid
     if (activeTool !== "none") {
       const optBox = document.createElement("div");
       optBox.id = "platform-tool-options";
       optBox.className = "platform-tool-options";
 
-      if (activeTool === "radius") {
+      if (activeTool === "fog") {
+        const fog = snapshot?.fogOfWar ?? { enabled: false, operations: [] };
+        const fogRow1 = document.createElement("div");
+        fogRow1.className = "platform-compact-chips";
+
+        const fogToggle = document.createElement("button");
+        fogToggle.id = "platform-fog-toggle";
+        fogToggle.type = "button";
+        fogToggle.className = fog.enabled ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        fogToggle.textContent = fog.enabled ? "Fog: On" : "Fog: Off";
+        fogToggle.addEventListener("click", async () => {
+          const res = await apiJson("/api/platform/fog", {
+            method: "PUT",
+            body: { boardId: activeBoardId, fogOfWar: { enabled: !fog.enabled } },
+          });
+          if (res.snapshot) applySnapshot(res.snapshot);
+        });
+        fogRow1.append(fogToggle);
+
+        for (const [mId, mLbl] of [["reveal", "Reveal"], ["hide", "Hide"]]) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.fogMode = mId;
+          b.className = selectedFogMode === mId ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = mLbl;
+          b.addEventListener("click", () => {
+            selectedFogMode = mId;
+            setStatus(`Drag ${selectedFogShape} on table to ${mId} Fog of War.`);
+            renderDashboardPanel();
+          });
+          fogRow1.append(b);
+        }
+        for (const [sId, sLbl] of [["rect", "Rect"], ["circle", "Circle"]]) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.fogShape = sId;
+          b.className = selectedFogShape === sId ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = sLbl;
+          b.addEventListener("click", () => {
+            selectedFogShape = sId;
+            renderDashboardPanel();
+          });
+          fogRow1.append(b);
+        }
+
+        const fogRow2 = document.createElement("div");
+        fogRow2.className = "platform-compact-chips";
+        const hideAllBtn = document.createElement("button");
+        hideAllBtn.id = "platform-fog-hide-all";
+        hideAllBtn.type = "button";
+        hideAllBtn.className = "rd-btn rd-btn-ghost";
+        hideAllBtn.textContent = "Hide all";
+        hideAllBtn.title = "Cover entire table with pure black Fog of War on projector";
+        hideAllBtn.addEventListener("click", async () => {
+          const prevFog = structuredClone(snapshot?.fogOfWar ?? { enabled: false, operations: [] });
+          const res = await apiJson("/api/platform/fog", {
+            method: "PUT",
+            body: { boardId: activeBoardId, fogOfWar: { reset: true, enabled: true } },
+          });
+          if (res.snapshot) applySnapshot(res.snapshot);
+          setStatus("Fog of War active — drag to reveal areas as players explore.");
+          pushUndoEntry("Hide all fog", async () => {
+            const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId: activeBoardId, fogOfWar: prevFog } });
+            if (r.snapshot) applySnapshot(r.snapshot);
+          }, async () => {
+            const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId: activeBoardId, fogOfWar: { reset: true, enabled: true } } });
+            if (r.snapshot) applySnapshot(r.snapshot);
+          });
+        });
+
+        const revealAllBtn = document.createElement("button");
+        revealAllBtn.id = "platform-fog-reveal-all";
+        revealAllBtn.type = "button";
+        revealAllBtn.className = "rd-btn rd-btn-ghost";
+        revealAllBtn.textContent = "Reveal all";
+        revealAllBtn.title = "Remove Fog of War shroud completely";
+        revealAllBtn.addEventListener("click", async () => {
+          const prevFog = structuredClone(snapshot?.fogOfWar ?? { enabled: false, operations: [] });
+          const res = await apiJson("/api/platform/fog", {
+            method: "PUT",
+            body: { boardId: activeBoardId, fogOfWar: { clear: true, enabled: false } },
+          });
+          if (res.snapshot) applySnapshot(res.snapshot);
+          setStatus("Fog of War cleared.");
+          pushUndoEntry("Reveal all fog", async () => {
+            const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId: activeBoardId, fogOfWar: prevFog } });
+            if (r.snapshot) applySnapshot(r.snapshot);
+          }, async () => {
+            const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId: activeBoardId, fogOfWar: { clear: true, enabled: false } } });
+            if (r.snapshot) applySnapshot(r.snapshot);
+          });
+        });
+
+        fogRow2.append(hideAllBtn, revealAllBtn);
+        optBox.append(fogRow1, fogRow2);
+      } else if (activeTool === "draw") {
+        const chips = document.createElement("div");
+        chips.className = "platform-compact-chips";
+        const wLbl = document.createElement("span");
+        wLbl.className = "platform-field-hint";
+        wLbl.textContent = "Pen:";
+        chips.append(wLbl);
+        for (const dp of DRAW_WIDTH_PRESETS) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = selectedDrawWidthPx === dp.px ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = dp.label;
+          b.addEventListener("click", () => {
+            selectedDrawWidthPx = dp.px;
+            renderDashboardPanel();
+          });
+          chips.append(b);
+        }
+        optBox.append(chips);
+      } else if (activeTool === "radius") {
         const chips = document.createElement("div");
         chips.className = "platform-compact-chips";
         for (const rVal of RADIUS_PRESETS_IN) {
@@ -1445,20 +1824,21 @@ function renderDashboardPanel({ force = false } = {}) {
         });
         chips.append(customIn, dashedBtn);
         optBox.append(chips);
-      } else if (activeTool === "blast") {
+      } else if (activeTool === "box") {
         const chips = document.createElement("div");
         chips.className = "platform-compact-chips";
-        for (const bp of BLAST_PRESETS) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = selectedBlastDiamIn === bp.diameterIn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-          b.textContent = bp.label;
-          b.addEventListener("click", () => {
-            selectedBlastDiamIn = bp.diameterIn;
-            renderDashboardPanel();
-          });
-          chips.append(b);
-        }
+        const hint = document.createElement("span");
+        hint.className = "platform-field-hint";
+        hint.textContent = "Drag corner to corner:";
+        const dashedBtn = document.createElement("button");
+        dashedBtn.type = "button";
+        dashedBtn.className = selectedBoxDashed ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        dashedBtn.textContent = "Dashed";
+        dashedBtn.addEventListener("click", () => {
+          selectedBoxDashed = !selectedBoxDashed;
+          renderDashboardPanel();
+        });
+        chips.append(hint, dashedBtn);
         optBox.append(chips);
       } else if (activeTool === "cone") {
         const chips = document.createElement("div");
@@ -1505,12 +1885,39 @@ function renderDashboardPanel({ force = false } = {}) {
           chips.append(b);
         }
         optBox.append(chips);
+      } else if (activeTool === "note") {
+        const chips = document.createElement("div");
+        chips.className = "platform-compact-chips";
+        for (const np of NOTE_PRESETS) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = selectedNotePresetId === np.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = np.label;
+          b.addEventListener("click", () => {
+            selectedNotePresetId = np.id;
+            selectedNoteText = np.text;
+            renderDashboardPanel();
+          });
+          chips.append(b);
+        }
+        const txtIn = document.createElement("input");
+        txtIn.id = "platform-note-text";
+        txtIn.type = "text";
+        txtIn.value = selectedNoteText;
+        txtIn.placeholder = "Custom callout label…";
+        txtIn.setAttribute("aria-label", "Callout text");
+        txtIn.addEventListener("input", () => {
+          selectedNoteText = txtIn.value;
+        });
+        optBox.append(chips, txtIn);
       }
 
-      optBox.append(makeColorRow(selectedColor, (hex) => {
-        selectedColor = hex;
-        renderDashboardPanel();
-      }));
+      if (activeTool !== "fog") {
+        optBox.append(makeColorRow(selectedColor, (hex) => {
+          selectedColor = hex;
+          renderDashboardPanel();
+        }));
+      }
       toolSection.append(optBox);
     }
 
@@ -1527,8 +1934,8 @@ function renderDashboardPanel({ force = false } = {}) {
 
       const baseTitle = document.createElement("span");
       baseTitle.className = "platform-field-label";
-      const aiTag = baseModelStatus.available ? " · Base-AI" : "";
-      baseTitle.textContent = `Base detection (${baseCount} ${baseCount === 1 ? "base" : "bases"})${aiTag}`;
+      const aiTag = snapshot?.battlemap?.src ? " · Pixel-Mask" : (baseModelStatus.available ? " · Auto-Mask" : "");
+      baseTitle.textContent = `Object masking (${baseCount} ${baseCount === 1 ? "object" : "objects"})${aiTag}`;
 
       const toggleRow = document.createElement("div");
       toggleRow.className = "platform-compact-chips";
@@ -1538,8 +1945,8 @@ function renderDashboardPanel({ force = false } = {}) {
       snapBtn.type = "button";
       const snapOn = baseOpts.snapToBases !== false;
       snapBtn.className = snapOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      snapBtn.textContent = snapOn ? "Snap to bases: On" : "Snap to bases: Off";
-      snapBtn.title = "Snap Measure, Line of Sight, Radius, Blast, Cone & Beam directly to detected miniature bases";
+      snapBtn.textContent = snapOn ? "Snap to objects: On" : "Snap to objects: Off";
+      snapBtn.title = "Snap Measure, Radius, Cone & Beam directly to detected tabletop objects";
       snapBtn.addEventListener("click", () => void updateBaseDetectionOptions({ snapToBases: !snapOn }));
 
       const blackoutBtn = document.createElement("button");
@@ -1548,7 +1955,7 @@ function renderDashboardPanel({ force = false } = {}) {
       const blkOn = baseOpts.blackoutBases !== false;
       blackoutBtn.className = blkOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
       blackoutBtn.textContent = blkOn ? "Blackout on map: On" : "Blackout on map: Off";
-      blackoutBtn.title = "Project pure black over miniature bases on battlemaps so figures are never illuminated";
+      blackoutBtn.title = "Cut out exact physical figure silhouettes on battlemaps so projector light never hits minis";
       blackoutBtn.addEventListener("click", async () => {
         await updateBaseDetectionOptions({ blackoutBases: !blkOn });
         if (snapshot?.battlemap?.src) {
@@ -1633,22 +2040,22 @@ function renderDashboardPanel({ force = false } = {}) {
 
       for (const r of rulers) {
         const d = measureBoardDistance(r.start, r.end, size, r.unit);
-        const tag = `${r.checkLoS ? "LoS " : ""}${formatDistance(d.distance, d.unit, 1)}`;
+        const tag = formatDistance(d.distance, d.unit, 1);
         chipWrap.append(makeItemChip({
           kind: "ruler",
           id: r.id,
           label: tag,
           color: r.color || "#38bdf8",
-          onSelect: () => selectObject({ kind: "ruler", id: r.id }),
+          onSelect: () => { activeTool = "none"; selectObject({ kind: "ruler", id: r.id }); },
         }));
       }
       for (const st of stamps) {
         chipWrap.append(makeItemChip({
           kind: "stamp",
           id: st.id,
-          label: st.label || st.kind,
+          label: st.label || (st.kind === "freehand" ? "Sketch" : st.kind),
           color: st.color || "#f59e0b",
-          onSelect: () => selectObject({ kind: "stamp", id: st.id }),
+          onSelect: () => { activeTool = "none"; selectObject({ kind: "stamp", id: st.id }); },
         }));
       }
       for (const rm of overlayRooms) {
@@ -1657,7 +2064,7 @@ function renderDashboardPanel({ force = false } = {}) {
           id: rm.id,
           label: rm.name || rm.id,
           color: rm.color || "#94a3b8",
-          onSelect: () => selectObject({ kind: "room", id: rm.id }),
+          onSelect: () => { activeTool = "none"; selectObject({ kind: "room", id: rm.id }); },
         }));
       }
       itemsSection.append(itemsTitle, chipWrap);
@@ -1747,19 +2154,27 @@ function renderDashboardPanel({ force = false } = {}) {
     const surface = cfg?.surface ?? {};
     const grid = surface.gridOverlay ?? { enabled: false, kind: "square", spacing: 1, unit: "in", opacity: 0.28, color: "#94a3b8", offsetX: 0, offsetY: 0 };
     const saveGrid = async (patch) => {
+      const latestSurface = snapshot?.config?.surface ?? surface;
+      const latestGrid = latestSurface.gridOverlay ?? grid;
       const res = await apiJson("/api/platform/config", {
         method: "PUT",
         body: {
           boardId: activeBoardId,
           config: {
             surface: {
-              ...surface,
-              gridOverlay: { ...grid, ...patch },
+              ...latestSurface,
+              gridOverlay: { ...latestGrid, ...patch },
             },
           },
         },
       });
       if (res.snapshot) applySnapshot(res.snapshot);
+    };
+    const applyGridOptimistic = (patch) => {
+      if (snapshot?.config?.surface) {
+        snapshot.config.surface.gridOverlay = { ...(snapshot.config.surface.gridOverlay ?? grid), ...patch };
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+      }
     };
 
     const gridDet = document.createElement("details");
@@ -1835,10 +2250,16 @@ function renderDashboardPanel({ force = false } = {}) {
     const opRow = document.createElement("div");
     opRow.className = "platform-slider-row";
     const opVal = document.createElement("span");
+    opVal.id = "platform-grid-opacity-val";
     opVal.textContent = `${Math.round((grid.opacity ?? 0.28) * 100)}%`;
     const opRange = document.createElement("input");
-    Object.assign(opRange, { type: "range", min: "0.08", max: "0.85", step: "0.05", value: String(grid.opacity ?? 0.28) });
-    opRange.addEventListener("change", () => void saveGrid({ opacity: Number(opRange.value) }));
+    opRange.id = "platform-grid-opacity-range";
+    Object.assign(opRange, { type: "range", min: "0.08", max: "0.95", step: "0.02", value: String(grid.opacity ?? 0.28) });
+    bindLiveRangeSlider(opRange, opVal, {
+      format: v => `${Math.round(v * 100)}%`,
+      onOptimistic: v => applyGridOptimistic({ opacity: v }),
+      onSync: v => saveGrid({ opacity: v }),
+    });
     opRow.append(document.createTextNode("Opacity"), opRange, opVal);
     gridBody.append(opRow);
 
@@ -1846,17 +2267,33 @@ function renderDashboardPanel({ force = false } = {}) {
 
     const offXRow = document.createElement("div");
     offXRow.className = "platform-slider-row";
+    const offXVal = document.createElement("span");
+    offXVal.id = "platform-grid-offx-val";
+    offXVal.textContent = `${Math.round((grid.offsetX ?? 0) * 100)}%`;
     const offXRange = document.createElement("input");
-    Object.assign(offXRange, { type: "range", min: "-0.5", max: "0.5", step: "0.05", value: String(grid.offsetX ?? 0) });
-    offXRange.addEventListener("change", () => void saveGrid({ offsetX: Number(offXRange.value) }));
-    offXRow.append(document.createTextNode("Offset X"), offXRange, document.createTextNode(`${Math.round((grid.offsetX ?? 0) * 100)}%`));
+    offXRange.id = "platform-grid-offx-range";
+    Object.assign(offXRange, { type: "range", min: "-0.5", max: "0.5", step: "0.02", value: String(grid.offsetX ?? 0) });
+    bindLiveRangeSlider(offXRange, offXVal, {
+      format: v => `${Math.round(v * 100)}%`,
+      onOptimistic: v => applyGridOptimistic({ offsetX: v }),
+      onSync: v => saveGrid({ offsetX: v }),
+    });
+    offXRow.append(document.createTextNode("Offset X"), offXRange, offXVal);
 
     const offYRow = document.createElement("div");
     offYRow.className = "platform-slider-row";
+    const offYVal = document.createElement("span");
+    offYVal.id = "platform-grid-offy-val";
+    offYVal.textContent = `${Math.round((grid.offsetY ?? 0) * 100)}%`;
     const offYRange = document.createElement("input");
-    Object.assign(offYRange, { type: "range", min: "-0.5", max: "0.5", step: "0.05", value: String(grid.offsetY ?? 0) });
-    offYRange.addEventListener("change", () => void saveGrid({ offsetY: Number(offYRange.value) }));
-    offYRow.append(document.createTextNode("Offset Y"), offYRange, document.createTextNode(`${Math.round((grid.offsetY ?? 0) * 100)}%`));
+    offYRange.id = "platform-grid-offy-range";
+    Object.assign(offYRange, { type: "range", min: "-0.5", max: "0.5", step: "0.02", value: String(grid.offsetY ?? 0) });
+    bindLiveRangeSlider(offYRange, offYVal, {
+      format: v => `${Math.round(v * 100)}%`,
+      onOptimistic: v => applyGridOptimistic({ offsetY: v }),
+      onSync: v => saveGrid({ offsetY: v }),
+    });
+    offYRow.append(document.createTextNode("Offset Y"), offYRange, offYVal);
 
     gridBody.append(offXRow, offYRow);
     gridDet.append(gridSum, gridBody);
@@ -1941,18 +2378,7 @@ function renderDashboardPanel({ force = false } = {}) {
         pickBtn.textContent = `${item.mediaType === "video" ? "🎬" : "🖼"} ${item.name}`;
         pickBtn.title = item.name;
         pickBtn.addEventListener("click", () => {
-          const opts = snapshot?.baseDetectionOptions ?? {};
-          void setActiveBattlemap({
-            src: item.src,
-            name: item.name,
-            mediaType: item.mediaType,
-            playing: true,
-            fit: bm?.fit ?? "cover",
-            brightness: bm?.brightness ?? 0.78,
-            rotationDeg: bm?.rotationDeg ?? 0,
-            blackoutBases: opts.blackoutBases !== false,
-            blackoutPaddingMm: opts.blackoutPaddingMm ?? 3,
-          });
+          void activateBattlemapAutoOriented(item);
         });
         const delBmBtn = document.createElement("button");
         delBmBtn.type = "button";
@@ -1969,12 +2395,15 @@ function renderDashboardPanel({ force = false } = {}) {
     if (bm?.src) {
       const fitRow = document.createElement("div");
       fitRow.className = "platform-compact-chips";
-      for (const [fId, fLbl] of [["cover", "Cover"], ["contain", "Contain"], ["stretch", "Stretch"]]) {
+      for (const [fId, fLbl] of [["stretch", "Stretch"], ["cover", "Cover"], ["contain", "Contain"]]) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = (bm.fit || "cover") === fId ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        b.className = (bm.fit || "stretch") === fId ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
         b.textContent = fLbl;
-        b.addEventListener("click", () => void setActiveBattlemap({ fit: fId }));
+        b.addEventListener("click", () => {
+          lastUploadedBattlemapKey = null;
+          void setActiveBattlemap({ fit: fId });
+        });
         fitRow.append(b);
       }
       const rotBtn = document.createElement("button");
@@ -1982,19 +2411,66 @@ function renderDashboardPanel({ force = false } = {}) {
       rotBtn.className = "rd-btn rd-btn-ghost";
       rotBtn.textContent = `↻ ${bm.rotationDeg || 0}°`;
       rotBtn.title = "Rotate battlemap 90°";
-      rotBtn.addEventListener("click", () => void setActiveBattlemap({ rotationDeg: ((Number(bm.rotationDeg) || 0) + 90) % 360 }));
+      rotBtn.addEventListener("click", () => {
+        lastUploadedBattlemapKey = null;
+        void setActiveBattlemap({ rotationDeg: ((Number(bm.rotationDeg) || 0) + 90) % 360 });
+      });
       fitRow.append(rotBtn);
       bmBody.append(fitRow);
 
       const brRow = document.createElement("div");
       brRow.className = "platform-slider-row";
+      const brVal = document.createElement("span");
+      brVal.id = "platform-bm-brightness-val";
+      brVal.textContent = `${Math.round((bm.brightness ?? 0.78) * 100)}%`;
       const brRange = document.createElement("input");
-      Object.assign(brRange, { type: "range", min: "0.15", max: "1.25", step: "0.05", value: String(bm.brightness ?? 0.78) });
-      brRange.addEventListener("change", () => void setActiveBattlemap({ brightness: Number(brRange.value) }));
-      brRow.append(document.createTextNode("Brightness"), brRange, document.createTextNode(`${Math.round((bm.brightness ?? 0.78) * 100)}%`));
+      brRange.id = "platform-bm-brightness-range";
+      Object.assign(brRange, { type: "range", min: "0.15", max: "1.25", step: "0.02", value: String(bm.brightness ?? 0.78) });
+      bindLiveRangeSlider(brRange, brVal, {
+        format: v => `${Math.round(v * 100)}%`,
+        onOptimistic: v => {
+          if (snapshot?.battlemap) {
+            snapshot.battlemap.brightness = v;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+          }
+        },
+        onSync: v => setActiveBattlemap({ brightness: v }),
+      });
+      brRow.append(document.createTextNode("Brightness"), brRange, brVal);
       bmBody.append(brRow);
 
-      // Battlemap Base Blackout controls (pure black #000000 disk over every detected base!)
+      // Dashboard Battlemap overlay blend slider (default 0% = pure live camera view only!)
+      const dashMapOp = Number(snapshot?.config?.surface?.dashboardBattlemapOpacity ?? 0);
+      const dashOpRow = document.createElement("div");
+      dashOpRow.className = "platform-slider-row";
+      const dashOpVal = document.createElement("span");
+      dashOpVal.id = "platform-bm-dash-opacity-val";
+      dashOpVal.textContent = `${Math.round(dashMapOp * 100)}%`;
+      const dashOpRange = document.createElement("input");
+      dashOpRange.id = "platform-bm-dash-opacity-range";
+      dashOpRange.title = "Blend digital battlemap over Dashboard live camera (0% = live camera only; projector always stays at 100%)";
+      Object.assign(dashOpRange, { type: "range", min: "0", max: "1", step: "0.02", value: String(dashMapOp) });
+      bindLiveRangeSlider(dashOpRange, dashOpVal, {
+        format: v => `${Math.round(v * 100)}%`,
+        onOptimistic: v => {
+          if (snapshot?.config?.surface) {
+            snapshot.config.surface.dashboardBattlemapOpacity = v;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+          }
+        },
+        onSync: async v => {
+          const latestSurface = snapshot?.config?.surface ?? {};
+          const res = await apiJson("/api/platform/config", {
+            method: "PUT",
+            body: { boardId: activeBoardId, config: { surface: { ...latestSurface, dashboardBattlemapOpacity: v } } },
+          });
+          if (res.snapshot) applySnapshot(res.snapshot);
+        },
+      });
+      dashOpRow.append(document.createTextNode("Dashboard map"), dashOpRange, dashOpVal);
+      bmBody.append(dashOpRow);
+
+      // Battlemap Object Blackout controls (pure black #000000 silhouette over every figure on table!)
       const blkRow = document.createElement("div");
       blkRow.className = "platform-compact-chips";
       const blkOn = bm.blackoutBases !== false && snapshot?.baseDetectionOptions?.blackoutBases !== false;
@@ -2002,8 +2478,8 @@ function renderDashboardPanel({ force = false } = {}) {
       blkToggle.id = "platform-bm-blackout-btn";
       blkToggle.type = "button";
       blkToggle.className = blkOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      blkToggle.textContent = blkOn ? "Blackout bases: On" : "Blackout bases: Off";
-      blkToggle.title = "Draw pure black disks over detected miniature bases so figures are not illuminated by the battlemap";
+      blkToggle.textContent = blkOn ? "Mask figures: On" : "Mask figures: Off";
+      blkToggle.title = "Subtract exact silhouettes of physical figures/objects from the projected battlemap so they are never illuminated";
       blkToggle.addEventListener("click", async () => {
         await updateBaseDetectionOptions({ blackoutBases: !blkOn });
         await setActiveBattlemap({ blackoutBases: !blkOn });
@@ -2015,20 +2491,30 @@ function renderDashboardPanel({ force = false } = {}) {
         const padMm = Number(bm.blackoutPaddingMm ?? snapshot?.baseDetectionOptions?.blackoutPaddingMm ?? 3);
         const padRow = document.createElement("div");
         padRow.className = "platform-slider-row";
+        const padVal = document.createElement("span");
+        padVal.id = "platform-bm-pad-val";
+        padVal.textContent = `+${Math.round(padMm)}mm`;
         const padRange = document.createElement("input");
+        padRange.id = "platform-bm-pad-range";
         Object.assign(padRange, { type: "range", min: "0", max: "12", step: "1", value: String(padMm) });
-        padRange.addEventListener("change", async () => {
-          const v = Number(padRange.value);
-          await updateBaseDetectionOptions({ blackoutPaddingMm: v });
-          await setActiveBattlemap({ blackoutPaddingMm: v });
+        bindLiveRangeSlider(padRange, padVal, {
+          format: v => `+${Math.round(v)}mm`,
+          onOptimistic: v => {
+            if (snapshot?.battlemap) snapshot.battlemap.blackoutPaddingMm = v;
+            if (snapshot?.baseDetectionOptions) snapshot.baseDetectionOptions.blackoutPaddingMm = v;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+          },
+          onSync: async v => {
+            await updateBaseDetectionOptions({ blackoutPaddingMm: v });
+          },
         });
-        padRow.append(document.createTextNode("Mask pad"), padRange, document.createTextNode(`+${padMm}mm`));
+        padRow.append(document.createTextNode("Mask pad"), padRange, padVal);
         bmBody.append(padRow);
 
         if (!baseDetectTimer && (snapshot?.detectedBases?.length ?? 0) === 0) {
           const tip = document.createElement("span");
           tip.className = "platform-field-hint";
-          tip.textContent = "Turn on Base detection above to mask miniatures automatically.";
+          tip.textContent = "Turn on Base / Object tracking above to mask figures automatically.";
           bmBody.append(tip);
         }
       }
@@ -2736,10 +3222,10 @@ function renderBoardModulesPanel() {
   const modMeasure = document.createElement("div");
   modMeasure.className = "platform-module-card";
   modMeasure.append(checkboxRow(
-    "Measuring tape & overlays",
+    "Measuring tape & DM tools",
     f.measuringTools,
     (enabled) => savePatch({ features: { measuringTools: enabled } }),
-    "Adds Measure, Line of Sight, Radius, Blast, Cone, Beam, Objective & Ping tools to the Dashboard.",
+    "Adds Measure, Fog of War, Freehand, Radius, Box, Cone, Beam, Note & Ping tools to the Dashboard.",
   ).wrap);
   host.append(modMeasure);
 
@@ -2850,6 +3336,9 @@ let liveSocketSender = null;
 let lastRulerPreviewSentAt = 0;
 let pendingRulerPreviewTimer = null;
 let pendingRulerPreviewPayload = null;
+let lastStampPreviewSentAt = 0;
+let pendingStampPreviewTimer = null;
+let pendingStampPreviewPayload = null;
 
 function dispatchRulerPreviewNow(ruler) {
   lastRulerPreviewSentAt = performance.now();
@@ -2889,6 +3378,46 @@ function sendLiveRulerPreview(ruler, { immediate = false } = {}) {
     pendingRulerPreviewPayload = null;
     dispatchRulerPreviewNow(next);
   }, Math.max(8, 34 - (now - lastRulerPreviewSentAt)));
+}
+
+function dispatchStampPreviewNow(stamp) {
+  lastStampPreviewSentAt = performance.now();
+  const payload = {
+    type: "platform-stamp-preview",
+    boardId: activeBoardId,
+    stamp: stamp ?? null,
+  };
+  if (typeof liveSocketSender === "function") {
+    try {
+      liveSocketSender(payload);
+      return;
+    } catch { /* fall through to HTTP relay */ }
+  }
+  void fetch("/api/platform/tools/stamp/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ boardId: activeBoardId, stamp: stamp ?? null }),
+  }).catch(() => {});
+}
+
+function sendLiveStampPreview(stamp, { immediate = false } = {}) {
+  if (pendingStampPreviewTimer) {
+    clearTimeout(pendingStampPreviewTimer);
+    pendingStampPreviewTimer = null;
+  }
+  const now = performance.now();
+  if (immediate || now - lastStampPreviewSentAt >= 35) {
+    pendingStampPreviewPayload = null;
+    dispatchStampPreviewNow(stamp);
+    return;
+  }
+  pendingStampPreviewPayload = stamp ?? null;
+  pendingStampPreviewTimer = setTimeout(() => {
+    pendingStampPreviewTimer = null;
+    const next = pendingStampPreviewPayload;
+    pendingStampPreviewPayload = null;
+    dispatchStampPreviewNow(next);
+  }, Math.max(8, 36 - (now - lastStampPreviewSentAt)));
 }
 
 function commitMeasurement(startAnchor, endAnchor, isLos) {
@@ -2994,13 +3523,78 @@ function buildBeamStamp(origin, aimPt, id = null) {
   };
 }
 
+function buildBoxStamp(p1, p2, id = null) {
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const unit = size.unit || "in";
+  const wVal = Math.max(0.5, Math.abs(p2[0] - p1[0]) * (Number(size.width) || 44));
+  const hVal = Math.max(0.5, Math.abs(p2[1] - p1[1]) * (Number(size.height) || 30));
+  const mid = [(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5];
+  return {
+    id: id || `box-${Date.now().toString(36)}`,
+    kind: "rect",
+    center: mid,
+    width: Number(wVal.toFixed(2)),
+    height: Number(hVal.toFixed(2)),
+    rotationDeg: 0,
+    unit,
+    color: selectedColor,
+    strokeColor: selectedColor,
+    fillOpacity: 0.16,
+    dashed: selectedBoxDashed,
+    label: `${formatDistance(wVal, unit, 1)} × ${formatDistance(hVal, unit, 1)}`,
+  };
+}
+
+function buildFreehandStamp(points, id = null) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return {
+    id: id || `draw-${Date.now().toString(36)}`,
+    kind: "freehand",
+    center: [(minX + maxX) * 0.5, (minY + maxY) * 0.5],
+    points: points.map(([x, y]) => [Number(x.toFixed(5)), Number(y.toFixed(5))]),
+    color: selectedColor,
+    strokeColor: selectedColor,
+    strokeWidth: selectedDrawWidthPx,
+    label: "Sketch",
+  };
+}
+
+function buildFogOperationFromDrag(start, end, mode, shape, id = null) {
+  const opId = id || `fog-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+  if (shape === "circle") {
+    const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+    const dist = measureBoardDistance(start, end, size, size.unit || "in");
+    const rUnits = Math.max(0.5, dist.distance);
+    const rx = Math.max(0.015, unitToBoard(rUnits, "x", size, size.unit || "in"));
+    const ry = Math.max(0.015, unitToBoard(rUnits, "y", size, size.unit || "in"));
+    return { id: opId, mode, shape: "circle", center: start, rx, ry };
+  }
+  return {
+    id: opId,
+    mode,
+    shape: "rect",
+    rect: [
+      Math.min(start[0], end[0]),
+      Math.min(start[1], end[1]),
+      Math.max(start[0], end[0]),
+      Math.max(start[1], end[1]),
+    ],
+  };
+}
+
 function wireStageInteractions() {
   const stage = document.getElementById("stage");
   if (!stage) return;
 
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (pendingMeasureStart || rulerDragStart || aimingStampStart) {
+    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fogDragStart) {
       clearPendingMeasure();
       setStatus("Cancelled.");
     } else if (activeTool !== "none") {
@@ -3011,7 +3605,7 @@ function wireStageInteractions() {
   });
 
   stage.addEventListener("contextmenu", (event) => {
-    if (pendingMeasureStart || rulerDragStart || aimingStampStart) {
+    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fogDragStart) {
       event.preventDefault();
       clearPendingMeasure();
       setStatus("Cancelled.");
@@ -3024,7 +3618,7 @@ function wireStageInteractions() {
     const pt = getStageNormPoint(event);
     if (!pt) return;
 
-    // 1. Select / Move mode: select rulers or select + drag-to-move placed stamps!
+    // 1. Direct pointer manipulation when no drawing tool is active: select or drag-to-move placed overlays!
     if (activeTool === "none") {
       const hit = findObjectAtStagePoint(pt);
       if (!hit) {
@@ -3039,6 +3633,9 @@ function wireStageInteractions() {
         selectObject({ kind: "stamp", id: hit.object.id });
         draggingStampId = hit.object.id;
         draggingStampStartCenter = [...hit.object.center];
+        draggingStampStartPoints = Array.isArray(hit.object.points)
+          ? hit.object.points.map(p => [p[0], p[1]])
+          : null;
         draggingStampOffset = [hit.object.center[0] - pt[0], hit.object.center[1] - pt[1]];
         setStatus(`Moving ${hit.object.label || "overlay"}…`);
       }
@@ -3049,8 +3646,8 @@ function wireStageInteractions() {
     const snapBase = findSnapBaseAtPoint(pt, 1.65);
     const snappedPt = snapBase ? [...snapBase.position] : pt;
 
-    // 2. Measure & Line of Sight (click-to-click OR drag, with optional Base Snap!)
-    if (activeTool === "ruler" || activeTool === "los") {
+    // 2. Measure (click-to-click OR drag, with optional Object Snap!)
+    if (activeTool === "ruler") {
       const anchor = { point: snappedPt, base: snapBase };
       if (pendingMeasureStart) {
         if (pendingMeasureStart.base && anchor.base && pendingMeasureStart.base.id === anchor.base.id) {
@@ -3058,7 +3655,7 @@ function wireStageInteractions() {
           setStatus("Measurement cancelled.");
           return;
         }
-        commitMeasurement(pendingMeasureStart, anchor, activeTool === "los");
+        commitMeasurement(pendingMeasureStart, anchor, false);
         return;
       }
       rulerDragStart = anchor;
@@ -3069,7 +3666,7 @@ function wireStageInteractions() {
         start: anchor.point,
         end: anchor.point,
         color: selectedColor,
-        checkLoS: activeTool === "los",
+        checkLoS: false,
         rangeBands: [6, 12, 18, 24],
       };
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
@@ -3077,7 +3674,26 @@ function wireStageInteractions() {
       return;
     }
 
-    // 3. Radius (1-click drop, snaps to base center if enabled!)
+    // 3. Fog of War (drag rect or circle to Reveal or Hide!)
+    if (activeTool === "fog") {
+      fogDragStart = { point: pt, mode: selectedFogMode, shape: selectedFogShape };
+      const preview = buildFogOperationFromDrag(pt, pt, selectedFogMode, selectedFogShape, "preview-fog");
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewFogOp?.(preview);
+      setStatus(`Drag ${selectedFogShape} to ${selectedFogMode} Fog of War…`);
+      return;
+    }
+
+    // 4. Freehand Pen (drag to draw live!)
+    if (activeTool === "draw") {
+      freehandPoints = [pt, pt];
+      const preview = buildFreehandStamp(freehandPoints, "preview-stamp");
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+      sendLiveStampPreview(preview, { immediate: true });
+      setStatus("Drawing freehand sketch…");
+      return;
+    }
+
+    // 5. Radius (1-click drop, snaps to object center if enabled!)
     if (activeTool === "radius") {
       const unit = snapshot?.config?.physicalSize?.unit || "in";
       const stamp = {
@@ -3097,55 +3713,51 @@ function wireStageInteractions() {
       return;
     }
 
-    // 4. Blast (1-click filled circular blast template)
-    if (activeTool === "blast") {
-      const stamp = {
-        id: `blast-${Date.now().toString(36)}`,
-        kind: "circle",
-        center: snappedPt,
-        radius: selectedBlastDiamIn / 2,
-        outerRadius: selectedBlastDiamIn / 2,
-        unit: "in",
-        color: selectedColor,
-        strokeColor: selectedColor,
-        fillOpacity: 0.28,
-        label: `${selectedBlastDiamIn}" Blast`,
-      };
+    // 6. Box / Area, Cone & Beam (drag live preview streamed to projector!)
+    if (activeTool === "box" || activeTool === "cone" || activeTool === "beam") {
+      aimingStampStart = { kind: activeTool, point: activeTool === "box" ? pt : snappedPt };
+      const preview = activeTool === "box"
+        ? buildBoxStamp(pt, [pt[0] + 0.04, pt[1] + 0.04], "preview-stamp")
+        : activeTool === "cone"
+          ? buildConeStamp(snappedPt, [snappedPt[0] + 0.08, snappedPt[1]], "preview-stamp")
+          : buildBeamStamp(snappedPt, [snappedPt[0] + 0.08, snappedPt[1]], "preview-stamp");
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+      sendLiveStampPreview(preview, { immediate: true });
+      setStatus(activeTool === "box" ? "Drag corner to size Box / Area…" : `Drag to aim ${activeTool}…`);
+      return;
+    }
+
+    // 7. Note / Label / Objective Callout (1-click movable DM map callout)
+    if (activeTool === "note") {
+      const preset = NOTE_PRESETS.find(p => p.id === selectedNotePresetId) ?? NOTE_PRESETS[0];
+      const labelText = (selectedNoteText || preset.text || "Note").trim();
+      const stamp = preset.kind === "ring"
+        ? {
+          id: `obj-${Date.now().toString(36)}`,
+          kind: "ring",
+          center: snappedPt,
+          innerRadius: 0.79,
+          outerRadius: 3.79,
+          radius: 3.79,
+          unit: "in",
+          color: selectedColor,
+          strokeColor: selectedColor,
+          fillOpacity: 0.16,
+          label: labelText || "OBJ",
+        }
+        : {
+          id: `note-${Date.now().toString(36)}`,
+          kind: "note",
+          center: pt,
+          color: selectedColor,
+          strokeColor: selectedColor,
+          label: labelText || "Note",
+        };
       commitNewStamp(stamp, stamp.label);
       return;
     }
 
-    // 5. Cone & Beam (pointerdown pins origin, drag aims direction in real time!)
-    if (activeTool === "cone" || activeTool === "beam") {
-      aimingStampStart = { kind: activeTool, point: snappedPt };
-      const preview = activeTool === "cone"
-        ? buildConeStamp(snappedPt, [snappedPt[0] + 0.08, snappedPt[1]], "preview-stamp")
-        : buildBeamStamp(snappedPt, [snappedPt[0] + 0.08, snappedPt[1]], "preview-stamp");
-      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
-      setStatus(`Drag to aim ${activeTool === "cone" ? "cone" : "beam"}…`);
-      return;
-    }
-
-    // 6. Objective (1-click movable 40mm + 3" control ring)
-    if (activeTool === "objective") {
-      const stamp = {
-        id: `obj-${Date.now().toString(36)}`,
-        kind: "ring",
-        center: snappedPt,
-        innerRadius: 0.79,
-        outerRadius: 3.79,
-        radius: 3.79,
-        unit: "in",
-        color: selectedColor,
-        strokeColor: selectedColor,
-        fillOpacity: 0.16,
-        label: "OBJ",
-      };
-      commitNewStamp(stamp, "Objective");
-      return;
-    }
-
-    // 7. Ping (3-second pulsing spotlight on projector & dashboard!)
+    // 8. Ping (3-second pulsing spotlight on projector & dashboard!)
     if (activeTool === "ping") {
       void apiJson("/api/platform/tools/ping", {
         method: "POST",
@@ -3161,39 +3773,69 @@ function wireStageInteractions() {
     const pt = getStageNormPoint(event);
     if (!pt) return;
 
-    // 1. Live drag-to-move for selected stamp
+    // 1. Live drag-to-move for selected stamp (including freehand strokes!)
     if (draggingStampId) {
       const st = (snapshot?.stamps ?? []).find(s => s.id === draggingStampId);
       if (st) {
         const rawCenter = [pt[0] + draggingStampOffset[0], pt[1] + draggingStampOffset[1]];
-        const snapBase = findSnapBaseAtPoint(rawCenter, 1.35);
-        st.center = snapBase ? [...snapBase.position] : rawCenter;
+        const snapBase = st.kind === "freehand" || st.kind === "note" ? null : findSnapBaseAtPoint(rawCenter, 1.35);
+        const nextCenter = snapBase ? [...snapBase.position] : rawCenter;
+        if (st.kind === "freehand" && Array.isArray(draggingStampStartPoints) && draggingStampStartCenter) {
+          const dx = nextCenter[0] - draggingStampStartCenter[0];
+          const dy = nextCenter[1] - draggingStampStartCenter[1];
+          st.points = draggingStampStartPoints.map(([px, py]) => [px + dx, py + dy]);
+        }
+        st.center = nextCenter;
         window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(snapBase?.id ?? null);
       }
       return;
     }
 
-    // 2. Live aim preview for Cone / Beam
-    if (aimingStampStart) {
-      const preview = aimingStampStart.kind === "cone"
-        ? buildConeStamp(aimingStampStart.point, pt, "preview-stamp")
-        : buildBeamStamp(aimingStampStart.point, pt, "preview-stamp");
-      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
-      setStatus(aimingStampStart.kind === "cone"
-        ? `${selectedConeLengthIn}" Cone · ${Math.round(preview.rotationDeg)}°`
-        : `${selectedBeamWidthIn}" × ${preview.width}" Beam · ${Math.round(preview.rotationDeg)}°`);
+    // 2. Live Fog of War drag preview
+    if (fogDragStart) {
+      const preview = buildFogOperationFromDrag(fogDragStart.point, pt, fogDragStart.mode, fogDragStart.shape, "preview-fog");
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewFogOp?.(preview);
       return;
     }
 
-    // 3. Snap highlight while hovering with placement tools
-    if (activeTool === "radius" || activeTool === "blast" || activeTool === "cone" || activeTool === "beam" || activeTool === "objective") {
+    // 3. Live Freehand sketch stroke
+    if (freehandPoints) {
+      const last = freehandPoints[freehandPoints.length - 1];
+      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 0.004 && freehandPoints.length < 380) {
+        freehandPoints.push(pt);
+        const preview = buildFreehandStamp(freehandPoints, "preview-stamp");
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+        sendLiveStampPreview(preview);
+      }
+      return;
+    }
+
+    // 4. Live drag preview for Box / Cone / Beam
+    if (aimingStampStart) {
+      const preview = aimingStampStart.kind === "box"
+        ? buildBoxStamp(aimingStampStart.point, pt, "preview-stamp")
+        : aimingStampStart.kind === "cone"
+          ? buildConeStamp(aimingStampStart.point, pt, "preview-stamp")
+          : buildBeamStamp(aimingStampStart.point, pt, "preview-stamp");
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+      sendLiveStampPreview(preview);
+      setStatus(aimingStampStart.kind === "box"
+        ? `Box: ${preview.label}`
+        : aimingStampStart.kind === "cone"
+          ? `${selectedConeLengthIn}" Cone · ${Math.round(preview.rotationDeg)}°`
+          : `${selectedBeamWidthIn}" × ${preview.width}" Beam · ${Math.round(preview.rotationDeg)}°`);
+      return;
+    }
+
+    // 5. Snap highlight while hovering with placement tools
+    if (activeTool === "radius" || activeTool === "cone" || activeTool === "beam") {
       const hoverBase = findSnapBaseAtPoint(pt, 1.65);
       window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(hoverBase?.id ?? null);
       return;
     }
 
-    // 4. Live Measure / LoS preview
-    if (activeTool === "ruler" || activeTool === "los") {
+    // 6. Live Measure preview
+    if (activeTool === "ruler") {
       const activeStart = rulerDragStart || pendingMeasureStart;
       const hoverBase = findSnapBaseAtPoint(pt, 1.65);
       const snapBase = hoverBase && hoverBase.id !== activeStart?.base?.id ? hoverBase : null;
@@ -3207,13 +3849,13 @@ function wireStageInteractions() {
         start: seg.start,
         end: seg.end,
         color: selectedColor,
-        checkLoS: activeTool === "los",
+        checkLoS: false,
         rangeBands: [6, 12, 18, 24],
       };
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
       sendLiveRulerPreview(preview);
       const dist = measureBoardDistance(seg.start, seg.end, snapshot?.config?.physicalSize);
-      setStatus(`${activeTool === "los" ? "LoS: " : "Distance: "}${formatDistance(dist.distance, dist.unit, 1)}${seg.snapped ? " (rim)" : ""}`);
+      setStatus(`Distance: ${formatDistance(dist.distance, dist.unit, 1)}${seg.snapped ? " (rim)" : ""}`);
     }
   }, true);
 
@@ -3225,8 +3867,10 @@ function wireStageInteractions() {
       const boardId = activeBoardId;
       const stampId = draggingStampId;
       const startCenter = draggingStampStartCenter;
+      const startPoints = draggingStampStartPoints;
       draggingStampId = null;
       draggingStampStartCenter = null;
+      draggingStampStartPoints = null;
       window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(null);
       const st = (snapshot?.stamps ?? []).find(s => s.id === stampId);
       if (st && !cancelled && startCenter) {
@@ -3234,7 +3878,11 @@ function wireStageInteractions() {
         const moved = Math.hypot(endCenter[0] - startCenter[0], endCenter[1] - startCenter[1]) > 0.003;
         if (moved) {
           const savedEnd = structuredClone(st);
-          const savedStart = { ...structuredClone(st), center: startCenter };
+          const savedStart = {
+            ...structuredClone(st),
+            center: startCenter,
+            ...(startPoints ? { points: startPoints } : {}),
+          };
           void apiJson("/api/platform/tools/stamp", {
             method: "POST",
             body: { boardId, stamp: savedEnd },
@@ -3252,16 +3900,64 @@ function wireStageInteractions() {
         }
       } else if (st && startCenter) {
         st.center = startCenter;
+        if (startPoints) st.points = startPoints;
       }
       return;
     }
 
-    // Finish Cone / Beam drag-to-aim
+    // Finish Fog of War drag
+    if (fogDragStart) {
+      const start = fogDragStart;
+      fogDragStart = null;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewFogOp?.(null);
+      if (cancelled || !pt) return;
+      if (Math.hypot(pt[0] - start.point[0], pt[1] - start.point[1]) < 0.008) return;
+      const op = buildFogOperationFromDrag(start.point, pt, start.mode, start.shape);
+      const boardId = activeBoardId;
+      void apiJson("/api/platform/fog", {
+        method: "PUT",
+        body: { boardId, fogOfWar: { enabled: true, appendOperation: op } },
+      }).then(res => {
+        if (res.snapshot) applySnapshot(res.snapshot);
+        setStatus(`Fog ${start.mode === "hide" ? "hidden" : "revealed"} — Ctrl+Z to undo.`);
+        pushUndoEntry(`Fog ${start.mode}`, async () => {
+          const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId, fogOfWar: { removeOperationId: op.id } } });
+          if (r.snapshot) applySnapshot(r.snapshot);
+        }, async () => {
+          const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId, fogOfWar: { enabled: true, appendOperation: op } } });
+          if (r.snapshot) applySnapshot(r.snapshot);
+        });
+      });
+      return;
+    }
+
+    // Finish Freehand pen stroke
+    if (freehandPoints) {
+      const pts = freehandPoints;
+      freehandPoints = null;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
+      sendLiveStampPreview(null, { immediate: true });
+      if (cancelled || pts.length < 2) return;
+      const span = pts.reduce((acc, p, i) => i === 0 ? 0 : acc + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]), 0);
+      if (span < 0.006) return;
+      const stamp = buildFreehandStamp(pts);
+      commitNewStamp(stamp, "Freehand sketch");
+      return;
+    }
+
+    // Finish Box / Cone / Beam drag
     if (aimingStampStart) {
       const start = aimingStampStart;
       aimingStampStart = null;
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
+      sendLiveStampPreview(null, { immediate: true });
       if (cancelled || !pt) return;
+      if (start.kind === "box") {
+        if (Math.hypot(pt[0] - start.point[0], pt[1] - start.point[1]) < 0.008) return;
+        const stamp = buildBoxStamp(start.point, pt);
+        commitNewStamp(stamp, `Box ${stamp.label}`);
+        return;
+      }
       const aimPt = Math.hypot(pt[0] - start.point[0], pt[1] - start.point[1]) < 0.008
         ? [start.point[0] + 0.12, start.point[1]]
         : pt;
@@ -3272,11 +3968,10 @@ function wireStageInteractions() {
       return;
     }
 
-    // Finish Measure / LoS
-    if (!rulerDragStart || (activeTool !== "ruler" && activeTool !== "los")) return;
+    // Finish Measure
+    if (!rulerDragStart || activeTool !== "ruler") return;
     const startAnchor = rulerDragStart;
     const downClient = rulerPointerDownClient;
-    const isLos = activeTool === "los";
     rulerDragStart = null;
     rulerPointerDownClient = null;
     if (cancelled || !pt) {
@@ -3286,7 +3981,7 @@ function wireStageInteractions() {
     const dragPx = downClient ? Math.hypot(event.clientX - downClient.x, event.clientY - downClient.y) : 999;
     if (dragPx < 8) {
       pendingMeasureStart = startAnchor;
-      setStatus("Point 1 set — click a 2nd point or base (Esc to cancel).");
+      setStatus("Point 1 set — click a 2nd point or object (Esc to cancel).");
       return;
     }
     const endBase = findSnapBaseAtPoint(pt, 1.65);
@@ -3294,7 +3989,7 @@ function wireStageInteractions() {
       point: (endBase && endBase.id !== startAnchor.base?.id) ? [...endBase.position] : pt,
       base: (endBase && endBase.id !== startAnchor.base?.id) ? endBase : null,
     };
-    commitMeasurement(startAnchor, endAnchor, isLos);
+    commitMeasurement(startAnchor, endAnchor, false);
   }
 
   stage.addEventListener("pointerup", (event) => finishStagePointer(event, false), true);
@@ -3309,7 +4004,7 @@ const api = {
   deleteSelectedObject,
   setDashboardLiveCameraMode,
   setDashboardLiveCameraFps,
-  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart),
+  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || fogDragStart),
   openNewBoardWizard,
   closeNewBoardWizard,
   setSender(fn) {

@@ -18,6 +18,7 @@ import {
 import {
   cycleStateId,
   normalizeClientRole,
+  normalizeFogOfWar,
   normalizeHighlight,
   normalizeRuler,
   normalizeStamp,
@@ -90,7 +91,7 @@ export function createPlatformService({
       return null;
     }
     const isVideo = /\.(?:mp4|webm|mov)$/i.test(src) || raw.mediaType === "video";
-    const fit = raw.fit === "contain" || raw.fit === "stretch" ? raw.fit : "cover";
+    const fit = raw.fit === "cover" || raw.fit === "contain" ? raw.fit : "stretch";
     const brightness = Number.isFinite(Number(raw.brightness)) ? Math.max(0.15, Math.min(1.35, Number(raw.brightness))) : 0.78;
     const rot = [0, 90, 180, 270].includes(Number(raw.rotationDeg)) ? Number(raw.rotationDeg) : 0;
     const blackoutPaddingMm = Number.isFinite(Number(raw.blackoutPaddingMm))
@@ -132,7 +133,7 @@ export function createPlatformService({
     const polyNorm = Array.isArray(raw.polyNorm) && raw.polyNorm.length >= 4
       ? raw.polyNorm
         .filter(p => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
-        .slice(0, 32)
+        .slice(0, 64)
         .map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))])
       : null;
     return {
@@ -165,6 +166,7 @@ export function createPlatformService({
           figureObjects: (Array.isArray(data.figureObjects) ? data.figureObjects : []).map((f, i) => normalizeFigureObject(f, i, now())).filter(Boolean),
           terrainRefSrc: typeof data.terrainRefSrc === "string" ? data.terrainRefSrc : null,
           battlemap: normalizeBattlemap(data.battlemap),
+          fogOfWar: normalizeFogOfWar(data.fogOfWar),
           deploymentPreset: VALID_DEPLOYMENT_PRESETS.has(data.deploymentPreset) ? data.deploymentPreset : "none",
           baseDetectionOptions: normalizeBaseDetectionOptions(data.baseDetectionOptions),
         }));
@@ -193,6 +195,7 @@ export function createPlatformService({
         ...(rt.figureObjects?.length ? { figureObjects: rt.figureObjects } : {}),
         ...(rt.terrainRefSrc ? { terrainRefSrc: rt.terrainRefSrc } : {}),
         ...(rt.battlemap ? { battlemap: rt.battlemap } : {}),
+        ...(rt.fogOfWar && (rt.fogOfWar.enabled || rt.fogOfWar.operations?.length) ? { fogOfWar: rt.fogOfWar } : {}),
         ...(rt.deploymentPreset && rt.deploymentPreset !== "none" ? { deploymentPreset: rt.deploymentPreset } : {}),
         ...(rt.baseDetectionOptions ? { baseDetectionOptions: rt.baseDetectionOptions } : {}),
       };
@@ -223,6 +226,7 @@ export function createPlatformService({
       figureObjects: seed.figureObjects ?? [],
       terrainRefSrc: seed.terrainRefSrc ?? null,
       battlemap: seed.battlemap ?? null,
+      fogOfWar: seed.fogOfWar ?? normalizeFogOfWar(),
       deploymentPreset: seed.deploymentPreset ?? "none",
       detectedBases: [],
       baseDetectionOptions: seed.baseDetectionOptions ?? normalizeBaseDetectionOptions(),
@@ -330,6 +334,7 @@ export function createPlatformService({
       figureObjects: rt.figureObjects,
       terrainRefSrc: rt.terrainRefSrc,
       battlemap: rt.battlemap,
+      fogOfWar: rt.fogOfWar ?? normalizeFogOfWar(),
       deploymentPreset: rt.deploymentPreset || "none",
       detectedBases: rt.detectedBases ?? [],
       baseDetectionOptions: rt.baseDetectionOptions ?? normalizeBaseDetectionOptions(),
@@ -738,6 +743,40 @@ export function createPlatformService({
     return rt.battlemap;
   }
 
+  function setFogOfWar(boardId, patch = {}) {
+    const rt = ensureRuntime(boardId);
+    const current = rt.fogOfWar ?? normalizeFogOfWar();
+    let next;
+    if (patch?.clear === true || patch?.reset === true) {
+      next = normalizeFogOfWar({
+        enabled: patch.enabled === true,
+        dashboardOpacity: patch.dashboardOpacity ?? current.dashboardOpacity,
+        operations: [],
+      });
+    } else if (patch?.appendOperation) {
+      next = normalizeFogOfWar({
+        ...current,
+        enabled: patch.enabled !== undefined ? patch.enabled === true : true,
+        ...(patch.dashboardOpacity !== undefined ? { dashboardOpacity: patch.dashboardOpacity } : {}),
+        operations: [...(current.operations ?? []), patch.appendOperation],
+      });
+    } else if (typeof patch?.removeOperationId === "string" && patch.removeOperationId) {
+      next = normalizeFogOfWar({
+        ...current,
+        operations: (current.operations ?? []).filter(op => op.id !== patch.removeOperationId),
+      });
+    } else {
+      next = normalizeFogOfWar({
+        ...current,
+        ...patch,
+      });
+    }
+    rt.fogOfWar = next;
+    scheduleSave();
+    emit(boardId);
+    return rt.fogOfWar;
+  }
+
   function setDeploymentPreset(boardId, preset) {
     const rt = ensureRuntime(boardId);
     rt.deploymentPreset = VALID_DEPLOYMENT_PRESETS.has(preset) ? preset : "none";
@@ -1019,6 +1058,7 @@ export function createPlatformService({
     setObjectState,
     removeBoardRoom,
     setBattlemap,
+    setFogOfWar,
     setDeploymentPreset,
     setDetectedBases,
     setBaseDetectionOptions,

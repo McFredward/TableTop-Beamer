@@ -32,6 +32,7 @@ export function createPlatformRouteHandler({
   saveBoardAssetDataUrl = null,
   updateBoardSurfaceImage = null,
   broadcastPreviewRuler = null,
+  broadcastPreviewStamp = null,
   broadcastScalePreview = null,
   broadcastScanPattern = null,
   detectBaseObjects = null,
@@ -149,6 +150,16 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // POST /api/platform/tools/stamp/preview — zero-disk live drag preview relay to /output/
+      if (routePath === "/api/platform/tools/stamp/preview" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        broadcastPreviewStamp?.(targetBoardId, body.stamp ?? null);
+        res.writeHead(204).end();
+        return true;
+      }
+
       // POST /api/platform/tools/stamp & DELETE
       if (routePath === "/api/platform/tools/stamp") {
         if (!requireSameOrigin(req, res)) return true;
@@ -195,10 +206,10 @@ export function createPlatformRouteHandler({
         return true;
       }
 
-      // POST /api/platform/vision/detect-bases — run Base-Only ONNX model on latest live camera frame
+      // POST /api/platform/vision/detect-bases — run Photometric Object Masker (on Battlemap) or Base-AI ONNX
       if (routePath === "/api/platform/vision/detect-bases" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
-        const body = await parseJsonBody(req);
+        const body = await parseJsonBody(req, { maxBytes: 4 * 1024 * 1024 });
         const targetBoardId = body.boardId || boardId;
         if (typeof detectBaseObjects !== "function") {
           sendJson(res, 200, { ok: true, available: false, detections: [] });
@@ -206,6 +217,9 @@ export function createPlatformRouteHandler({
         }
         const result = await detectBaseObjects(targetBoardId, {
           conf: Number.isFinite(Number(body.conf)) ? Number(body.conf) : undefined,
+          battlemapBase64: typeof body.battlemapBase64 === "string" ? body.battlemapBase64 : undefined,
+          battlemapKey: typeof body.battlemapKey === "string" ? body.battlemapKey : undefined,
+          mode: typeof body.mode === "string" ? body.mode : undefined,
         });
         sendJson(res, 200, result);
         return true;
@@ -718,6 +732,16 @@ export function createPlatformRouteHandler({
         const targetBoardId = body.boardId || boardId;
         const battlemap = platformService.setBattlemap(targetBoardId, body.clear ? null : (body.battlemap ?? body));
         sendJson(res, 200, { ok: true, battlemap, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      // PUT /api/platform/fog — toggle or update VTT Fog of War shroud & reveal/hide operations
+      if (routePath === "/api/platform/fog" && (req.method === "PUT" || req.method === "POST")) {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const fogOfWar = platformService.setFogOfWar(targetBoardId, body.fogOfWar ?? body);
+        sendJson(res, 200, { ok: true, fogOfWar, snapshot: platformService.getSnapshot(targetBoardId) });
         return true;
       }
 

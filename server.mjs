@@ -39,7 +39,7 @@ import outputCameraDefaults from "./config/output-camera.json" with { type: "jso
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
 import { isIPv4 } from "node:net";
 import { readFile, writeFile, stat, appendFile, mkdir, readdir, rename, unlink } from "node:fs/promises";
-import { createReadStream, readFileSync, readdirSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { spawn } from "node:child_process";
@@ -267,6 +267,17 @@ function broadcastPlatformPreviewRuler(boardId, rawRuler, excludeSocket = null) 
   }
 }
 
+function broadcastPlatformPreviewStamp(boardId, rawStamp, excludeSocket = null) {
+  const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
+  const preview = rawStamp && typeof rawStamp === "object" ? rawStamp : null;
+  for (const { role: cRole, socket: cSock } of liveClients.values()) {
+    if (cSock === excludeSocket || cSock.destroyed) continue;
+    if (cRole === "control" || cRole === "final-output") {
+      sendLiveSocketMessage(cSock, { type: "platform-stamp-preview", boardId: bId, stamp: preview });
+    }
+  }
+}
+
 function broadcastPlatformScalePreview(boardId, rawScaleCheck) {
   const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
   let scaleCheck = null;
@@ -345,6 +356,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
   getActiveBoardId: getPlatformActiveBoardId,
   getBoard: (boardId) => readConfiguredBoard(boardId),
   broadcastPreviewRuler: (boardId, ruler) => broadcastPlatformPreviewRuler(boardId, ruler),
+  broadcastPreviewStamp: (boardId, stamp) => broadcastPlatformPreviewStamp(boardId, stamp),
   broadcastScalePreview: (boardId, scaleCheck) => broadcastPlatformScalePreview(boardId, scaleCheck),
   broadcastScanPattern: (boardId, pattern) => broadcastPlatformScanPattern(boardId, pattern),
   getCameraCalibrationMap: (boardId) => getPlatformCameraCalibrationMap(boardId),
@@ -466,7 +478,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
   },
   battlemapsDir: path.join(ROOT_DIR, "config", "battlemaps"),
   readRawBody,
-  detectBaseObjects: async (targetBoardId, { conf = 0.40 } = {}) => {
+  detectBaseObjects: async (targetBoardId, { conf = 0.35, battlemapBase64 = null, battlemapKey = null, mode = "auto" } = {}) => {
     const st = baseSegVision.status();
     if (!st.available) return { ok: true, available: false, detections: [] };
     const frame = cameraInput()?.latestFrame?.() ?? null;
@@ -477,21 +489,72 @@ const handlePlatformRoute = createPlatformRouteHandler({
     const unitScale = phys.unit === "cm" ? 1 / 2.54 : phys.unit === "mm" ? 1 / 25.4 : 1;
     const boardWIn = (Number(phys.width) || 44) * unitScale;
     const boardHIn = (Number(phys.height) || 30) * unitScale;
+
+    const bm = snap?.battlemap ?? null;
+    let battlemapPath = null;
+    if (bm?.src && bm.mediaType !== "video" && /^\/config\/(?:battlemaps|boards\/assets)\/[\w .@()+-]+\.(?:png|jpe?g|webp)$/i.test(bm.src)) {
+      const candidate = path.resolve(ROOT_DIR, bm.src.replace(/^\/+/, ""));
+      if (candidate.startsWith(path.resolve(ROOT_DIR, "config")) && existsSync(candidate)) {
+        battlemapPath = candidate;
+      }
+    }
+    const snapSrc = snap?.config?.surface?.snapshotSrc;
+    let tableRefPath = null;
+    if (typeof snapSrc === "string" && /^\/config\/boards\/assets\/[\w.-]+\.(?:png|jpe?g|webp)$/i.test(snapSrc)) {
+      const candidate = path.resolve(ROOT_DIR, snapSrc.replace(/^\/+/, ""));
+      if (candidate.startsWith(path.resolve(ROOT_DIR, "config")) && existsSync(candidate)) {
+        tableRefPath = candidate;
+      }
+    }
+    const blackoutActive = Boolean(bm?.src && bm.blackoutBases !== false && snap?.baseDetectionOptions?.blackoutBases !== false);
+    const prevBlackoutPolys = blackoutActive
+      ? (snap?.detectedBases ?? []).map(b => {
+        if (Array.isArray(b.polyNorm) && b.polyNorm.length >= 4) return b.polyNorm;
+        const rx = (Number(b.radiusIn) || 0.63) / Math.max(1, boardWIn);
+        const ry = (Number(b.radiusIn) || 0.63) / Math.max(1, boardHIn);
+        const pts = [];
+        for (let k = 0; k < 16; k++) {
+          const a = (Math.PI * 2 * k) / 16;
+          pts.push([b.x + Math.cos(a) * rx, b.y + Math.sin(a) * ry]);
+        }
+        return pts;
+      })
+      : null;
+    const prevBlackoutPadMm = blackoutActive
+      ? Number(bm?.blackoutPaddingMm ?? snap?.baseDetectionOptions?.blackoutPaddingMm ?? 3)
+      : 0;
+    const resolvedBmKey = battlemapKey || (bm?.src ? `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}` : null);
+    const effectiveMode = mode !== "auto" ? mode : (bm?.src ? "foreground-mask" : "auto");
+
     const raw = await baseSegVision.detectBasesFromJpeg(frame.jpeg, {
+      mode: effectiveMode,
+      grid: map?.grid ?? null,
+      surface: map?.surface ?? null,
       boardWidthIn: boardWIn,
       boardHeightIn: boardHIn,
       conf,
+      battlemapBase64: battlemapBase64 || null,
+      battlemapKey: resolvedBmKey,
+      battlemapPath,
+      battlemapFit: bm?.fit || "stretch",
+      battlemapRotationDeg: Number(bm?.rotationDeg) || 0,
+      battlemapBrightness: Number.isFinite(Number(bm?.brightness)) ? Number(bm.brightness) : 1.0,
+      tableRefPath,
+      prevBlackoutPolys,
+      prevBlackoutPadMm,
+      fogOfWar: snap?.fogOfWar?.enabled ? snap.fogOfWar : null,
     });
     if (!raw?.ok) return raw;
-    const projected = (map?.grid && map?.surface)
+    const projected = (!raw.alreadyProjected && map?.grid && map?.surface)
       ? projectDetectionsToBoard(raw.detections, map.grid, map.surface, boardWIn, boardHIn)
       : raw.detections;
     return {
       ok: true,
       available: true,
       provider: raw.provider,
+      mode: raw.mode,
       elapsedMs: raw.elapsedMs,
-      projected: Boolean(map?.grid && map?.surface),
+      projected: Boolean(raw.alreadyProjected || (map?.grid && map?.surface)),
       detections: projected,
     };
   },
@@ -3438,6 +3501,10 @@ function attachLiveWebSocket(server) {
         }
         if (projectionControls && parsed?.type === "platform-ruler-preview") {
           broadcastPlatformPreviewRuler(parsed.boardId, parsed.ruler ?? null, socket);
+          return true;
+        }
+        if (projectionControls && parsed?.type === "platform-stamp-preview") {
+          broadcastPlatformPreviewStamp(parsed.boardId, parsed.stamp ?? null, socket);
           return true;
         }
         if (parsed?.type === "live-receive-ack") {

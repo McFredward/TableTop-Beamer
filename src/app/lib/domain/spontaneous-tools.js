@@ -8,7 +8,7 @@ import {
   RENDER_PLANES,
 } from "./platform-board.js";
 
-export const STAMP_KINDS = Object.freeze(["circle", "ring", "cone", "rect", "arrow", "effect"]);
+export const STAMP_KINDS = Object.freeze(["circle", "ring", "cone", "rect", "arrow", "effect", "freehand", "note"]);
 export const CLIENT_ROLES = Object.freeze([
   Object.freeze({ id: "player-a", label: "Player A", color: "#38bdf8" }),
   Object.freeze({ id: "player-b", label: "Player B", color: "#f43f5e" }),
@@ -86,8 +86,29 @@ export function normalizeRuler(raw, now = Date.now()) {
 }
 
 export function normalizeStamp(raw, now = Date.now()) {
-  if (!raw || typeof raw !== "object" || !validPoint(raw.center)) return null;
+  if (!raw || typeof raw !== "object") return null;
   const kind = STAMP_KINDS.includes(raw.kind) ? raw.kind : "circle";
+  let points = null;
+  if (kind === "freehand") {
+    if (!Array.isArray(raw.points) || raw.points.length < 2) return null;
+    points = raw.points
+      .filter(validPoint)
+      .slice(0, 400)
+      .map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))]);
+    if (points.length < 2) return null;
+  }
+  let center = validPoint(raw.center) ? [Number(raw.center[0]), Number(raw.center[1])] : null;
+  if (!center && points?.length) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [x, y] of points) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    center = [Number(((minX + maxX) * 0.5).toFixed(5)), Number(((minY + maxY) * 0.5).toFixed(5))];
+  }
+  if (!center) return null;
   const unit = raw.unit === "norm" ? "norm" : normalizeUnit(raw.unit, "in");
   const states = normalizeObjectStates(raw.states);
   const activeStateId = typeof raw.activeStateId === "string" && states.some(s => s.id === raw.activeStateId)
@@ -96,7 +117,8 @@ export function normalizeStamp(raw, now = Date.now()) {
   return {
     id: safeId(raw.id, "stamp"),
     kind,
-    center: [Number(raw.center[0]), Number(raw.center[1])],
+    center,
+    ...(points ? { points } : {}),
     ...(target ? { target } : {}),
     unit,
     radius: clamp(raw.radius, 0.01, 500, 3),
@@ -111,7 +133,7 @@ export function normalizeStamp(raw, now = Date.now()) {
     color: safeColor(raw.color, "#38bdf8"),
     strokeColor: safeColor(raw.strokeColor ?? raw.color, "#38bdf8"),
     fillOpacity: clamp(raw.fillOpacity, 0, 1, 0.18),
-    strokeWidth: clamp(raw.strokeWidth, 1, 16, 2.5),
+    strokeWidth: clamp(raw.strokeWidth, 1, 24, 2.5),
     dashed: raw.dashed === true,
     renderPlane: RENDER_PLANES.includes(raw.renderPlane) ? raw.renderPlane : "floor",
     layerId: typeof raw.layerId === "string" && raw.layerId.trim() ? raw.layerId.trim().slice(0, 64) : null,
@@ -123,6 +145,44 @@ export function normalizeStamp(raw, now = Date.now()) {
     createdAt: Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now,
     expiresAt: Number.isFinite(Number(raw.expiresAt)) ? Number(raw.expiresAt) : null,
   };
+}
+
+export function normalizeFogOperation(raw, idx = 0) {
+  if (!raw || typeof raw !== "object") return null;
+  const mode = raw.mode === "hide" ? "hide" : "reveal";
+  const shape = raw.shape === "circle" ? "circle" : "rect";
+  const id = safeId(raw.id, `fog-${idx + 1}`);
+  if (shape === "circle") {
+    const center = validPoint(raw.center) ? [Number(Number(raw.center[0]).toFixed(5)), Number(Number(raw.center[1]).toFixed(5))] : null;
+    const rx = clamp(raw.rx ?? raw.radiusNorm?.[0], 0.004, 1.5, null);
+    const ry = clamp(raw.ry ?? raw.radiusNorm?.[1] ?? rx, 0.004, 1.5, null);
+    if (!center || rx === null || ry === null) return null;
+    return { id, mode, shape, center, rx: Number(rx.toFixed(5)), ry: Number(ry.toFixed(5)) };
+  }
+  const rect = Array.isArray(raw.rect) && raw.rect.length === 4 ? raw.rect.map(Number) : null;
+  if (!rect || !rect.every(Number.isFinite)) return null;
+  const x0 = Math.max(-0.1, Math.min(1.1, Math.min(rect[0], rect[2])));
+  const y0 = Math.max(-0.1, Math.min(1.1, Math.min(rect[1], rect[3])));
+  const x1 = Math.max(-0.1, Math.min(1.1, Math.max(rect[0], rect[2])));
+  const y1 = Math.max(-0.1, Math.min(1.1, Math.max(rect[1], rect[3])));
+  if (x1 - x0 < 0.004 || y1 - y0 < 0.004) return null;
+  return {
+    id,
+    mode,
+    shape: "rect",
+    rect: [Number(x0.toFixed(5)), Number(y0.toFixed(5)), Number(x1.toFixed(5)), Number(y1.toFixed(5))],
+  };
+}
+
+export function normalizeFogOfWar(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const enabled = src.enabled === true;
+  const dashboardOpacity = Number(clamp(src.dashboardOpacity, 0.15, 0.95, 0.62).toFixed(2));
+  const operations = (Array.isArray(src.operations) ? src.operations : [])
+    .map((op, idx) => normalizeFogOperation(op, idx))
+    .filter(Boolean)
+    .slice(-160);
+  return { enabled, dashboardOpacity, operations };
 }
 
 export function normalizeHighlight(raw, now = Date.now()) {
@@ -178,6 +238,8 @@ if (typeof window !== "undefined") {
     normalizeClientRole,
     normalizeRuler,
     normalizeStamp,
+    normalizeFogOperation,
+    normalizeFogOfWar,
     normalizeHighlight,
     cycleStateId,
     pruneExpiredTools,

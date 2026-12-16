@@ -1281,6 +1281,17 @@
             window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler?.(preview);
             return;
           }
+          if (payload?.type === "platform-stamp-preview") {
+            if (ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL && window.TT_BEAMER_PLATFORM_CONTROLS?.isLocallyMeasuring?.()) {
+              return;
+            }
+            const activeId = state.boardId || state.selectedBoard;
+            const preview = payload.stamp && (!payload.boardId || payload.boardId === activeId)
+              ? payload.stamp
+              : null;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+            return;
+          }
           if (payload?.type === "platform-scale-preview") {
             const activeId = state.boardId || state.selectedBoard;
             const sc = payload.scaleCheck && (!payload.boardId || payload.boardId === activeId)

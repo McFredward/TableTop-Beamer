@@ -226,6 +226,20 @@ export function normalizeTableShape(raw) {
   };
 }
 
+export function chooseBestBattlemapRotation(mediaWidth, mediaHeight, tableWidth, tableHeight) {
+  const mw = Number(mediaWidth);
+  const mh = Number(mediaHeight);
+  const tw = Number(tableWidth);
+  const th = Number(tableHeight);
+  if (!(mw > 0 && mh > 0 && tw > 0 && th > 0)) return 0;
+  const tableAr = tw / th;
+  const ar0 = mw / mh;
+  const ar90 = mh / mw;
+  const stretch0 = Math.max(tableAr / ar0, ar0 / tableAr);
+  const stretch90 = Math.max(tableAr / ar90, ar90 / tableAr);
+  return stretch90 + 1e-4 < stretch0 ? 90 : 0;
+}
+
 export function normalizeBoardSurface(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const backgroundMode = BACKGROUND_MODES.includes(src.backgroundMode) ? src.backgroundMode : "image";
@@ -256,10 +270,14 @@ export function normalizeBoardSurface(raw) {
   const liveCameraFps = src.liveCameraFps !== undefined && src.liveCameraFps !== null
     ? Math.round(clamp(src.liveCameraFps, 1, 30, 10))
     : undefined;
+  const dashboardBattlemapOpacity = src.dashboardBattlemapOpacity !== undefined && src.dashboardBattlemapOpacity !== null
+    ? Number(clamp(src.dashboardBattlemapOpacity, 0, 1, 0).toFixed(2))
+    : 0;
   return {
     backgroundMode,
     matContrast,
     gridOverlay,
+    dashboardBattlemapOpacity,
     ...(dashboardViewMode ? { dashboardViewMode } : {}),
     ...(liveCameraFps ? { liveCameraFps } : {}),
     ...(snapshotSrc ? { snapshotSrc } : {}),
@@ -717,6 +735,7 @@ if (typeof window !== "undefined") {
     formatDistance,
     computeProjectorCoverage,
     normalizeTableShape,
+    chooseBestBattlemapRotation,
     normalizeBoardSurface,
     normalizeLayer,
     normalizeBoardLayers,

@@ -35,10 +35,13 @@ let scaleCalibrationBox = false; // shows exact 12"x12" (or 30x30cm) calibration
 let calibrationPreview = null; // live table calibration preview during auto-calibration review
 let scalePreview = null; // standalone repeatable global scale measure bar preview on /output/
 let selectedObject = null; // { kind: "figure" | "terrain" | "ruler" | "stamp", id: string } for Dashboard highlight
-let snapTargetFigureId = null; // glowing snap highlight when hovering a figure during Measure / LoS / Radius / Front
+let snapTargetFigureId = null; // glowing snap highlight when hovering a figure during Measure / Radius
 let pendingFrontPreview = null; // { figureId, position, facingDeg } live front-direction drag guide
+let previewFogOp = null; // live drag-in-progress Fog of War reveal/hide operation
 let lastDrawnBoard = null;
 let maskOffscreen = null;
+let battlemapCaptureOffscreen = null;
+let fogOffscreen = null;
 let floorOffscreen = null;
 let screenOffscreen = null;
 let battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
@@ -110,7 +113,7 @@ function drawBattlemapBackground(c, width, height, output) {
   const swapped = rotDeg === 90 || rotDeg === 270;
   const targetW = swapped ? height : width;
   const targetH = swapped ? width : height;
-  const fit = bm.fit === "contain" || bm.fit === "stretch" ? bm.fit : "cover";
+  const fit = bm.fit === "cover" || bm.fit === "contain" ? bm.fit : "stretch";
 
   let drawW = targetW;
   let drawH = targetH;
@@ -128,10 +131,18 @@ function drawBattlemapBackground(c, width, height, output) {
   const liveCamEl = !output && typeof document !== "undefined" ? document.getElementById("dashboard-live-camera-canvas") : null;
   const liveCamVisible = Boolean(liveCamEl && !liveCamEl.hidden && liveCamEl.style.display !== "none");
 
+  const rawDashAlpha = Number(snapshot?.config?.surface?.dashboardBattlemapOpacity);
+  const dashAlpha = Number.isFinite(rawDashAlpha) ? Math.max(0, Math.min(1, rawDashAlpha)) : 0;
+  const effectiveAlpha = output ? 1 : (liveCamVisible ? dashAlpha : (dashAlpha > 0.005 ? dashAlpha : 0.96));
+
+  // When Dashboard overlay is 0% and live camera is showing, keep the live camera feed completely clean
+  // (the physical table already displays the projected battlemap!), while still reporting hasBattlemap=true.
+  if (!output && effectiveAlpha <= 0.005) {
+    return true;
+  }
+
   c.save();
-  // On projector (/output/), project battlemap at full opacity; on dashboard with live camera
-  // underneath, blend lightly so the operator still sees real miniatures on the table!
-  c.globalAlpha = output ? 1 : (liveCamVisible ? 0.64 : 0.96);
+  c.globalAlpha = effectiveAlpha;
   if (brightness > 1.01) {
     c.filter = `brightness(${brightness.toFixed(2)})`;
   }
@@ -142,11 +153,91 @@ function drawBattlemapBackground(c, width, height, output) {
 
   if (brightness < 0.99) {
     c.save();
-    c.fillStyle = `rgba(0, 0, 0, ${((1 - brightness) * (output ? 1 : 0.85)).toFixed(3)})`;
+    c.fillStyle = `rgba(0, 0, 0, ${((1 - brightness) * (output ? 1 : effectiveAlpha)).toFixed(3)})`;
     c.fillRect(0, 0, width, height);
     c.restore();
   }
   return true;
+}
+
+function drawFogOfWar(c, width, height, output) {
+  const fog = snapshot?.fogOfWar;
+  if (!fog?.enabled && !previewFogOp) return;
+  if (typeof document === "undefined") return;
+  if (!fogOffscreen) fogOffscreen = document.createElement("canvas");
+  if (fogOffscreen.width !== width || fogOffscreen.height !== height) {
+    fogOffscreen.width = width;
+    fogOffscreen.height = height;
+  }
+  const fc = fogOffscreen.getContext("2d");
+  if (!fc) return;
+
+  fc.save();
+  fc.clearRect(0, 0, width, height);
+  fc.fillStyle = output ? "#000000" : "#020617";
+  fc.fillRect(0, 0, width, height);
+
+  const ops = [...(fog?.operations ?? []), ...(previewFogOp ? [previewFogOp] : [])];
+  for (const op of ops) {
+    if (!op) continue;
+    fc.save();
+    if (op.mode === "hide") {
+      fc.globalCompositeOperation = "source-over";
+      fc.fillStyle = output ? "#000000" : "#020617";
+    } else {
+      fc.globalCompositeOperation = "destination-out";
+      fc.fillStyle = "#ffffff";
+    }
+    fc.beginPath();
+    if (op.shape === "circle" && Array.isArray(op.center)) {
+      const cx = op.center[0] * width;
+      const cy = op.center[1] * height;
+      const rx = Math.max(4, (Number(op.rx) || 0.05) * width);
+      const ry = Math.max(4, (Number(op.ry) || 0.05) * height);
+      fc.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    } else if (Array.isArray(op.rect) && op.rect.length === 4) {
+      const x0 = op.rect[0] * width;
+      const y0 = op.rect[1] * height;
+      const rw = Math.max(2, (op.rect[2] - op.rect[0]) * width);
+      const rh = Math.max(2, (op.rect[3] - op.rect[1]) * height);
+      fc.rect(x0, y0, rw, rh);
+    }
+    fc.fill();
+    fc.restore();
+  }
+  fc.restore();
+
+  c.save();
+  c.globalAlpha = output ? 1.0 : Math.max(0.25, Math.min(0.92, Number(fog?.dashboardOpacity) || 0.62));
+  c.drawImage(fogOffscreen, 0, 0);
+  c.restore();
+
+  // Dashboard drag guide for live Reveal / Hide Fog of War stroke
+  if (!output && previewFogOp) {
+    c.save();
+    c.strokeStyle = previewFogOp.mode === "hide" ? "#f43f5e" : "#22d3ee";
+    c.lineWidth = 2.5;
+    c.setLineDash([7, 5]);
+    c.beginPath();
+    if (previewFogOp.shape === "circle" && Array.isArray(previewFogOp.center)) {
+      c.ellipse(
+        previewFogOp.center[0] * width,
+        previewFogOp.center[1] * height,
+        Math.max(4, (Number(previewFogOp.rx) || 0.05) * width),
+        Math.max(4, (Number(previewFogOp.ry) || 0.05) * height),
+        0, 0, Math.PI * 2,
+      );
+    } else if (Array.isArray(previewFogOp.rect) && previewFogOp.rect.length === 4) {
+      c.rect(
+        previewFogOp.rect[0] * width,
+        previewFogOp.rect[1] * height,
+        Math.max(2, (previewFogOp.rect[2] - previewFogOp.rect[0]) * width),
+        Math.max(2, (previewFogOp.rect[3] - previewFogOp.rect[1]) * height),
+      );
+    }
+    c.stroke();
+    c.restore();
+  }
 }
 
 function drawDeploymentOverlay(c, width, height, output, pendingLabels) {
@@ -219,46 +310,78 @@ function drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap) {
   const bm = snapshot?.battlemap ?? null;
   const wantBlackout = Boolean(hasBattlemap && bm?.blackoutBases !== false && opts.blackoutBases !== false);
   const padIn = toUnit(Number(bm?.blackoutPaddingMm ?? opts.blackoutPaddingMm ?? 3), "mm", "in");
+  const padPxX = unitToBoard(padIn, "x", physicalSize, "in") * width;
+  const padPxY = unitToBoard(padIn, "y", physicalSize, "in") * height;
+  const padPx = Math.max(0, (padPxX + padPxY) * 0.5);
   const showRings = !output || opts.showBaseRingsOnProjector === true;
 
   for (const base of bases) {
     const cx = base.x * width;
     const cy = base.y * height;
+    const hasPoly = Array.isArray(base.polyNorm) && base.polyNorm.length >= 4;
     const rx = Math.max(6, unitToBoard(base.radiusIn, "x", physicalSize, "in") * width);
     const ry = Math.max(6, unitToBoard(base.radiusIn, "y", physicalSize, "in") * height);
 
-    // 1. Battlemap Base Blackout: solid pure-black #000000 disk = NO projector light emitted on the figure!
+    // 1. Battlemap Object Blackout: exact pixel-accurate silhouette (or circle fallback) painted pure #000000
+    // on projector so ZERO light hits figures, wings, weapons, or 3D terrain!
     if (wantBlackout) {
-      const brx = Math.max(8, unitToBoard(base.radiusIn + padIn, "x", physicalSize, "in") * width);
-      const bry = Math.max(8, unitToBoard(base.radiusIn + padIn, "y", physicalSize, "in") * height);
       c.save();
-      c.fillStyle = output ? "#000000" : "rgba(0, 0, 0, 0.82)";
-      c.beginPath();
-      c.ellipse(cx, cy, brx, bry, 0, 0, Math.PI * 2);
-      c.fill();
-      if (!output) {
-        c.strokeStyle = "rgba(56, 189, 248, 0.65)";
-        c.lineWidth = 1.5;
-        c.setLineDash([4, 3]);
-        c.stroke();
+      if (hasPoly) {
+        drawPolygonPath(c, base.polyNorm, width, height);
+        if (output) {
+          c.fillStyle = "#000000";
+          c.fill();
+          if (padPx > 0.4) {
+            c.strokeStyle = "#000000";
+            c.lineWidth = padPx * 2;
+            c.lineJoin = "round";
+            c.lineCap = "round";
+            c.stroke();
+          }
+        } else {
+          // On Dashboard, show a clean subtle mask contour without hiding the real figure in live camera!
+          c.fillStyle = "rgba(2, 6, 23, 0.28)";
+          c.fill();
+          c.strokeStyle = "rgba(56, 189, 248, 0.85)";
+          c.lineWidth = 2;
+          c.setLineDash([5, 3]);
+          c.stroke();
+        }
+      } else {
+        const brx = Math.max(8, unitToBoard(base.radiusIn + padIn, "x", physicalSize, "in") * width);
+        const bry = Math.max(8, unitToBoard(base.radiusIn + padIn, "y", physicalSize, "in") * height);
+        c.fillStyle = output ? "#000000" : "rgba(2, 6, 23, 0.30)";
+        c.beginPath();
+        c.ellipse(cx, cy, brx, bry, 0, 0, Math.PI * 2);
+        c.fill();
+        if (!output) {
+          c.strokeStyle = "rgba(56, 189, 248, 0.75)";
+          c.lineWidth = 1.6;
+          c.setLineDash([4, 3]);
+          c.stroke();
+        }
       }
       c.restore();
     }
 
-    // 2. Anonymous, clean base rim ring (NO numbers, NO "Unit 1" labels!)
+    // 2. Anonymous, clean contour / snap indicator (NO numbers, NO "Unit 1" labels!)
     if (showRings) {
       const isSnapTarget = !output && snapTargetFigureId === base.id;
       c.save();
-      c.strokeStyle = isSnapTarget ? "#22d3ee" : (output ? "rgba(226, 232, 240, 0.65)" : "rgba(50, 211, 163, 0.85)");
+      c.strokeStyle = isSnapTarget ? "#22d3ee" : (output ? "rgba(226, 232, 240, 0.65)" : "rgba(50, 211, 163, 0.88)");
       c.lineWidth = isSnapTarget ? 3.2 : 1.8;
       if (isSnapTarget) {
         c.shadowColor = "#22d3ee";
         c.shadowBlur = 12;
       }
-      c.beginPath();
-      c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      c.stroke();
-      // Subtle center dot for easy snap aiming on dashboard
+      if (hasPoly) {
+        drawPolygonPath(c, base.polyNorm, width, height);
+        c.stroke();
+      } else {
+        c.beginPath();
+        c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        c.stroke();
+      }
       if (!output) {
         c.fillStyle = isSnapTarget ? "#ffffff" : "rgba(50, 211, 163, 0.9)";
         c.beginPath();
@@ -568,7 +691,50 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false
   const isSelected = !output && selectedObject?.kind === "stamp" && selectedObject.id === stamp.id;
 
   c.save();
-  if (stamp.kind === "arrow" && stamp.target) {
+  if (stamp.kind === "freehand" && Array.isArray(stamp.points) && stamp.points.length >= 2) {
+    const pts = stamp.points;
+    const strokeW = (stamp.strokeWidth ?? 4) * style.strokeWidthScale;
+    const tracePath = () => {
+      c.beginPath();
+      c.moveTo(pts[0][0] * width, pts[0][1] * height);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = ((pts[i][0] + pts[i + 1][0]) * 0.5) * width;
+        const my = ((pts[i][1] + pts[i + 1][1]) * 0.5) * height;
+        c.quadraticCurveTo(pts[i][0] * width, pts[i][1] * height, mx, my);
+      }
+      const last = pts[pts.length - 1];
+      c.lineTo(last[0] * width, last[1] * height);
+    };
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    if (isSelected) {
+      tracePath();
+      c.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      c.lineWidth = strokeW + 5;
+      c.stroke();
+    }
+    tracePath();
+    c.strokeStyle = strokeColor;
+    c.lineWidth = strokeW;
+    c.globalAlpha = 0.95;
+    c.stroke();
+  } else if (stamp.kind === "note") {
+    const [cx, cy] = [stamp.center[0] * width, stamp.center[1] * height];
+    if (isSelected) {
+      c.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(cx, cy, 12, 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.fillStyle = color;
+    c.strokeStyle = "#ffffff";
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(cx, cy, 6.5, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+  } else if (stamp.kind === "arrow" && stamp.target) {
     const [x1, y1] = [stamp.center[0] * width, stamp.center[1] * height];
     const [x2, y2] = [stamp.target[0] * width, stamp.target[1] * height];
     const angle = Math.atan2(y2 - y1, x2 - x1);
@@ -639,9 +805,11 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false
   const label = stamp.trackingStatus === "occluded"
     ? `${stamp.label || "Marker"} (Occluded)`
     : stamp.label;
-  if (label && stamp.center) {
+  if (label && stamp.center && stamp.kind !== "freehand") {
     let labelPt = stamp.center;
-    if ((stamp.kind === "circle" || stamp.kind === "ring") && physicalSize) {
+    if (stamp.kind === "note") {
+      labelPt = [stamp.center[0], Math.max(0.035, stamp.center[1] - 24 / Math.max(200, height))];
+    } else if ((stamp.kind === "circle" || stamp.kind === "ring") && physicalSize) {
       const rVal = stamp.kind === "ring" ? (stamp.outerRadius ?? stamp.radius ?? 0) : (stamp.radius ?? 0);
       if (rVal >= 1.8) {
         const rY = unitToBoard(rVal, "y", physicalSize, stamp.unit ?? "in");
@@ -1420,10 +1588,11 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
   const smartClamp = snapshot.config?.occlusionOptions?.smartLabelClamping !== false;
   const pendingLabels = [];
 
-  // 1. Floor-plane platform content: Battlemap -> Grid -> Deployment -> Tools -> Base Blackout
+  // 1. Floor-plane platform content: Battlemap -> Grid -> Deployment -> Fog of War -> Tools -> Object Blackout
   const hasBattlemap = drawBattlemapBackground(c, width, height, output);
   drawGridOverlay(c, width, height, output);
   drawDeploymentOverlay(c, width, height, output, pendingLabels);
+  drawFogOfWar(c, width, height, output);
   drawTeamScreenOverlay(c, width, height);
   drawFigureFloorZones(c, width, height);
   drawStatefulLayerRooms(c, matchedBoard, width, height, "floor", output, masks, pendingLabels);
@@ -1510,6 +1679,30 @@ function renderProjectorOverlayMask(width = 320, height = 180) {
   return { width: w, height: h, rgba: data };
 }
 
+// Render ONLY the exact active projected Battlemap (image OR current video frame, with exact fit/rot/brightness,
+// WITHOUT blackout disks!) to a compact JPEG data URL for the server's Photometric Object Masker!
+function renderProjectedBattlemapDataUrl(width = 480, height = 270) {
+  if (typeof document === "undefined" || !snapshot?.battlemap?.src) return null;
+  const w = Math.max(64, Math.round(width));
+  const h = Math.max(64, Math.round(height));
+  if (!battlemapCaptureOffscreen) battlemapCaptureOffscreen = document.createElement("canvas");
+  if (battlemapCaptureOffscreen.width !== w || battlemapCaptureOffscreen.height !== h) {
+    battlemapCaptureOffscreen.width = w;
+    battlemapCaptureOffscreen.height = h;
+  }
+  const bc = battlemapCaptureOffscreen.getContext("2d");
+  if (!bc) return null;
+  bc.fillStyle = "#000000";
+  bc.fillRect(0, 0, w, h);
+  const drawn = drawBattlemapBackground(bc, w, h, true);
+  if (!drawn) return null;
+  try {
+    return battlemapCaptureOffscreen.toDataURL("image/jpeg", 0.85);
+  } catch {
+    return null;
+  }
+}
+
 const api = {
   setSnapshot(next) {
     snapshot = next ?? null;
@@ -1526,6 +1719,10 @@ const api = {
   setPreviewStamp(stamp) {
     previewStamp = stamp ?? null;
   },
+  setPreviewFogOp(op) {
+    previewFogOp = op ?? null;
+  },
+  renderProjectedBattlemapDataUrl,
   setScaleCalibrationBox(enabled) {
     scaleCalibrationBox = Boolean(enabled);
   },

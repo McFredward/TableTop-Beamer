@@ -9,6 +9,9 @@ import {
   extractPolarOrientationSignature,
 } from "../src/app/runtime/vision/table-object-scanner.js";
 import { createOutputCameraUpload } from "../src/server/output-camera-upload.mjs";
+import { chooseBestBattlemapRotation, normalizeBoardSurface } from "../src/app/lib/domain/platform-board.js";
+import { normalizeFogOfWar, normalizeStamp } from "../src/app/lib/domain/spontaneous-tools.js";
+import { createBaseSegVision } from "../src/server/base-seg-vision.mjs";
 
 function makeSolidFrame(w, h, [r, g, b, a = 255]) {
   const rgba = new Uint8ClampedArray(w * h * 4);
@@ -409,6 +412,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         boardSelectVal: document.getElementById("board-select")?.value || "",
         dockVisible: Boolean(dock && !dock.hidden && !dock.classList.contains("modular-panel-hidden") && !dock.classList.contains("view-hidden") && getComputedStyle(dock).display !== "none"),
         toolButtonCount: grid ? grid.querySelectorAll("button").length : 0,
+        toolIds: grid ? Array.from(grid.querySelectorAll("button")).map(b => b.dataset.toolId) : [],
         cameraEffectsHidden: Boolean(camEffects && camEffects.hidden),
         liveTrackInCameraRow: Boolean(liveTrack && !liveTrack.hidden && liveTrack.closest(".dashboard-camera-row")),
         deleteBtnHidden: Boolean(delBtn && delBtn.hidden),
@@ -416,6 +420,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         hasVisibleLayers: dockText.includes("Visible layers"),
         hasScanFigures: dockText.includes("Scan figures"),
         hasUnit1: dockText.includes("Unit 1"),
+        hasRemovedTools: dockText.includes("Select / Move") || dockText.includes("Line of Sight") || dockText.includes("Blast"),
         hasGridDrawer: Boolean(document.getElementById("platform-grid-drawer")),
         hasBattlemapDrawer: Boolean(document.getElementById("platform-battlemap-drawer")),
       };
@@ -424,6 +429,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       boardSelectVal: "wargame",
       dockVisible: true,
       toolButtonCount: 9,
+      toolIds: ["ruler", "fog", "draw", "radius", "box", "cone", "beam", "note", "ping"],
       cameraEffectsHidden: true,
       liveTrackInCameraRow: true,
       deleteBtnHidden: true,
@@ -431,9 +437,10 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       hasVisibleLayers: false,
       hasScanFigures: false,
       hasUnit1: false,
+      hasRemovedTools: false,
       hasGridDrawer: true,
       hasBattlemapDrawer: true,
-    }, `Cold start on built-in Wargame must show 9 stateless tools, Grid & Battlemap drawers, and zero unit clutter: ${JSON.stringify(coldStartTools)}`);
+    }, `Cold start on built-in Wargame must show 9 VTT DM tools (no Select/Move, LoS, or Blast), Grid & Battlemap drawers, and zero unit clutter: ${JSON.stringify(coldStartTools)}`);
 
     // Zero Hover Blink: button DOM node remains identical across snapshot updates
     const hoverStable = await page.evaluate(() => {
@@ -473,7 +480,34 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     assert.equal(measured.label, "", "Anonymous base snap must NOT add 'Unit 1 <-> Unit 2' labels");
     assert.ok(measured.start[0] > 0.31 && measured.end[0] < 0.64, "Endpoints must snap cleanly to base rims");
 
-    // Toggle Base detection switch ON & OFF without any console errors
+    // Verify VTT DM tools: Freehand sketch, Box / Area, Note / Label!
+    await page.click('#platform-primary-tool-grid button[data-tool-id="draw"]');
+    await wait(150);
+    await page.mouse.move(box.left + 0.20 * box.width, box.top + 0.25 * box.height);
+    await page.mouse.down();
+    await page.mouse.move(box.left + 0.35 * box.width, box.top + 0.32 * box.height, { steps: 6 });
+    await page.mouse.up();
+    await wait(300);
+
+    await page.click('#platform-primary-tool-grid button[data-tool-id="box"]');
+    await wait(150);
+    await page.mouse.move(box.left + 0.55 * box.width, box.top + 0.20 * box.height);
+    await page.mouse.down();
+    await page.mouse.move(box.left + 0.72 * box.width, box.top + 0.38 * box.height, { steps: 5 });
+    await page.mouse.up();
+    await wait(300);
+
+    await page.click('#platform-primary-tool-grid button[data-tool-id="note"]');
+    await wait(150);
+    await page.mouse.click(box.left + 0.45 * box.width, box.top + 0.70 * box.height);
+    await wait(300);
+
+    const vttKinds = await page.evaluate(() => (window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot().stamps ?? []).map(s => s.kind));
+    assert.ok(vttKinds.includes("freehand"), `Freehand tool must create freehand stamp, got ${JSON.stringify(vttKinds)}`);
+    assert.ok(vttKinds.includes("rect"), `Box tool must create rect stamp, got ${JSON.stringify(vttKinds)}`);
+    assert.ok(vttKinds.includes("note"), `Note tool must create note stamp, got ${JSON.stringify(vttKinds)}`);
+
+    // Toggle Figure mask switch ON & OFF without any console errors
     await page.click("#platform-live-track");
     await wait(250);
     const baseDetectChecked = await page.evaluate(() => document.getElementById("platform-live-track")?.getAttribute("aria-checked"));
@@ -481,15 +515,16 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     await page.click("#platform-live-track");
     await wait(250);
 
-    // Upload a bright green test Battlemap PNG + activate with Base Blackout ON -> verify /output/ renders
-    // pure #000000 black right on detected miniature bases and bright green outside!
+    // Upload a bright green PORTRAIT test Battlemap PNG (90x160) -> verify auto-orientation picks
+    // rotationDeg=90 & fit="stretch" for landscape table, and verify /output/ renders pure #000000
+    // exact silhouette polygon right on the detected miniature and bright green outside!
     const testMapPngBase64 = await page.evaluate(() => {
       const cv = document.createElement("canvas");
-      cv.width = 160;
-      cv.height = 90;
+      cv.width = 90;
+      cv.height = 160;
       const ctx = cv.getContext("2d");
       ctx.fillStyle = "#22c55e";
-      ctx.fillRect(0, 0, 160, 90);
+      ctx.fillRect(0, 0, 90, 160);
       return cv.toDataURL("image/png").split(",")[1];
     });
     const upResp = await (await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/upload?filename=e2e-test-map.png`, {
@@ -505,7 +540,19 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         boardId: "wargame",
-        bases: [{ id: "base-blk", x: 0.50, y: 0.50, radiusIn: 1.0, conf: 0.95 }],
+        bases: [{
+          id: "base-blk",
+          x: 0.50,
+          y: 0.50,
+          radiusIn: 1.0,
+          conf: 0.95,
+          polyNorm: [
+            [0.46, 0.45],
+            [0.54, 0.45],
+            [0.54, 0.55],
+            [0.46, 0.55],
+          ],
+        }],
       }),
     });
     await fetch(`http://127.0.0.1:${port}/api/platform/battlemap`, {
@@ -516,7 +563,12 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         battlemap: { src: upResp.item.src, name: upResp.item.name, mediaType: "image", brightness: 1.0, blackoutBases: true, blackoutPaddingMm: 3 },
       }),
     });
-    // Clear stamps/rulers so pixel test measures pure Battlemap vs Blackout disk
+    // Default fit must be "stretch" (not "cover"!)
+    const defaultFitCheck = await (await fetch(`http://127.0.0.1:${port}/api/platform/state?boardId=wargame`)).json();
+    assert.equal(defaultFitCheck.snapshot.battlemap.fit, "stretch", "Default battlemap fit must be 'stretch'");
+    assert.equal(defaultFitCheck.snapshot.config.surface.dashboardBattlemapOpacity, 0, "Default Dashboard battlemap overlay opacity must be 0 (live camera only)");
+
+    // Clear stamps/rulers so pixel test measures pure Battlemap vs Blackout silhouette
     await fetch(`http://127.0.0.1:${port}/api/platform/tools/stamp`, {
       method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ boardId: "wargame", all: true }),
     });
@@ -525,7 +577,9 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     });
 
     // Verify Battlemap drawer opens cleanly with ZERO infinite DOM rebuild loop,
-    // keeping #platform-battlemap-upload-btn stable and #platform-battlemap-file persistently mounted!
+    // keeping #platform-battlemap-upload-btn stable, #platform-battlemap-file persistently mounted,
+    // AND live sliders (Brightness + Dashboard map + Grid Opacity) sync on `input` (WITHOUT mouse release!)
+    // while keeping the dragged <input type="range"> DOM node 100% intact!
     const bmDrawerState = await page.evaluate(async () => {
       const sum = document.querySelector("#platform-battlemap-drawer > summary");
       if (!sum) return { error: "missing battlemap summary" };
@@ -534,14 +588,51 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       const detBefore = document.getElementById("platform-battlemap-drawer");
       const btnBefore = document.getElementById("platform-battlemap-upload-btn");
       const fileEl = document.getElementById("platform-battlemap-file");
-      await new Promise(r => setTimeout(r, 450));
+      await new Promise(r => setTimeout(r, 350));
       const detAfter = document.getElementById("platform-battlemap-drawer");
       const btnAfter = document.getElementById("platform-battlemap-upload-btn");
+
+      // Test live `input` event (NO `change` event!) on Brightness & Dashboard map sliders
+      const brRange = document.getElementById("platform-bm-brightness-range");
+      const dashRange = document.getElementById("platform-bm-dash-opacity-range");
+      const dashDefaultVal = dashRange ? Number(dashRange.value) : -1;
+      if (brRange) {
+        brRange.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1 }));
+        brRange.value = "0.62";
+        brRange.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      await new Promise(r => setTimeout(r, 180));
+      const brStillSameNode = Boolean(brRange && document.getElementById("platform-bm-brightness-range") === brRange);
+      if (brRange) {
+        brRange.value = "1";
+        brRange.dispatchEvent(new Event("input", { bubbles: true }));
+        brRange.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1 }));
+      }
+      await new Promise(r => setTimeout(r, 180));
+
+      // Also test Grid Opacity live `input` sync!
+      document.querySelector("#platform-grid-drawer > summary")?.click();
+      await new Promise(r => setTimeout(r, 100));
+      const gridRange = document.getElementById("platform-grid-opacity-range");
+      if (gridRange) {
+        gridRange.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 2 }));
+        gridRange.value = "0.74";
+        gridRange.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      await new Promise(r => setTimeout(r, 180));
+      const gridStillSameNode = Boolean(gridRange && document.getElementById("platform-grid-opacity-range") === gridRange);
+      if (gridRange) {
+        gridRange.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 2 }));
+      }
+
       return {
         isOpen: Boolean(detAfter?.open),
         sameDrawerNode: detBefore === detAfter,
         sameUploadBtnNode: Boolean(btnBefore && btnBefore === btnAfter),
         fileInputMountedOnBody: Boolean(fileEl && fileEl.parentElement === document.body),
+        dashDefaultVal,
+        brStillSameNode,
+        gridStillSameNode,
       };
     });
     assert.deepEqual(bmDrawerState, {
@@ -549,7 +640,29 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       sameDrawerNode: true,
       sameUploadBtnNode: true,
       fileInputMountedOnBody: true,
-    }, "Opening Battlemap drawer must NOT trigger an infinite toggle->rebuild freeze loop");
+      dashDefaultVal: 0,
+      brStillSameNode: true,
+      gridStillSameNode: true,
+    }, `Battlemap drawer & live range sliders must work without DOM teardown: ${JSON.stringify(bmDrawerState)}`);
+
+    // Verify server ACTUALLY received the Grid Opacity live `input` update (even without `change`!)
+    const liveGridSnap = await (await fetch(`http://127.0.0.1:${port}/api/platform/state?boardId=wargame`)).json();
+    assert.ok(Math.abs(liveGridSnap.snapshot.config.surface.gridOverlay.opacity - 0.74) < 0.02,
+      `Grid opacity slider must sync live on input before pointer release, got ${liveGridSnap.snapshot.config.surface.gridOverlay.opacity}`);
+
+    // Test picking portrait library battlemap auto-orients rotationDeg to 90° with fit="stretch"!
+    await page.click(".platform-bm-pick");
+    await wait(350);
+    const autoOrientSnap = await (await fetch(`http://127.0.0.1:${port}/api/platform/state?boardId=wargame`)).json();
+    assert.equal(autoOrientSnap.snapshot.battlemap.fit, "stretch", "Picking battlemap must default to Stretch");
+    assert.equal(autoOrientSnap.snapshot.battlemap.rotationDeg, 90, "Portrait battlemap on landscape table must auto-rotate 90° for minimum stretch");
+    // Ensure brightness=1.0 for clean pixel assertions below
+    await fetch(`http://127.0.0.1:${port}/api/platform/battlemap`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "wargame", battlemap: { brightness: 1.0, blackoutBases: true, blackoutPaddingMm: 3 } }),
+    });
+    await wait(250);
 
     // Verify /ssr REAL WebGL-composited projector output screenshot:
     // center miniature base = pure #000000 black (ZERO projector light), background = bright green battlemap!
@@ -574,9 +687,51 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     await ssrPage.close();
     assert.ok(blackoutCheck, "/ssr projector screenshot must render");
     assert.ok(blackoutCheck.onBase[0] <= 2 && blackoutCheck.onBase[1] <= 2 && blackoutCheck.onBase[2] <= 2,
-      `Detected miniature base on battlemap must be pure #000000 black (zero projector light), got ${JSON.stringify(blackoutCheck.onBase)}`);
+      `Detected miniature silhouette on battlemap must be pure #000000 black (zero projector light), got ${JSON.stringify(blackoutCheck.onBase)}`);
     assert.ok(blackoutCheck.onMap[1] >= 120,
       `Battlemap outside base must project bright green map pixels, got ${JSON.stringify(blackoutCheck.onMap)}`);
+
+    // Verify Fog of War on /ssr: enable Fog with a revealed cutout box on left [0.08..0.42, 0.15..0.85]
+    // -> revealed area on left stays bright green, fogged area on right turns pure #000000 black!
+    await fetch(`http://127.0.0.1:${port}/api/platform/fog`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        boardId: "wargame",
+        fogOfWar: {
+          enabled: true,
+          operations: [{ id: "rev-1", mode: "reveal", shape: "rect", rect: [0.08, 0.15, 0.42, 0.85] }],
+        },
+      }),
+    });
+    const fogPage = await browser.newPage();
+    await fogPage.setViewport({ width: 1280, height: 720 });
+    await fogPage.goto(`http://127.0.0.1:${port}/ssr`, { waitUntil: "domcontentloaded" });
+    await wait(1200);
+    const fogShotB64 = await fogPage.screenshot({ encoding: "base64", type: "png" });
+    const fogCheck = await fogPage.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+      const cv = document.createElement("canvas");
+      cv.width = img.width;
+      cv.height = img.height;
+      const ctx = cv.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const revealed = Array.from(ctx.getImageData(Math.round(cv.width * 0.36), Math.round(cv.height * 0.50), 1, 1).data);
+      const hidden = Array.from(ctx.getImageData(Math.round(cv.width * 0.66), Math.round(cv.height * 0.50), 1, 1).data);
+      return { revealed, hidden };
+    }, fogShotB64);
+    await fogPage.close();
+    assert.ok(fogCheck.revealed[1] >= 120, `Revealed Fog of War cutout must project green battlemap, got ${JSON.stringify(fogCheck.revealed)}`);
+    assert.ok(fogCheck.hidden[0] <= 2 && fogCheck.hidden[1] <= 2 && fogCheck.hidden[2] <= 2,
+      `Unrevealed Fog of War area must project pure #000000 black, got ${JSON.stringify(fogCheck.hidden)}`);
+    // Clear Fog of War afterwards
+    await fetch(`http://127.0.0.1:${port}/api/platform/fog`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "wargame", fogOfWar: { clear: true, enabled: false } }),
+    });
 
     // Manual Align on /output/ renders clean emerald table perimeter + quarter crosshairs, ZERO inside/outside rooms!
     const outPage = await browser.newPage();
@@ -612,5 +767,143 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
     proc.kill("SIGKILL");
+  }
+});
+
+test("Battlemap auto-orientation (least stretch), Dashboard overlay default 0%, Fog of War & VTT stamps", () => {
+  // Landscape table (59.2 x 31.8) + portrait battlemap (1728 x 2448) -> rotate 90° for least stretch!
+  assert.equal(chooseBestBattlemapRotation(1728, 2448, 59.2, 31.8), 90);
+  // Landscape table + landscape battlemap -> 0°
+  assert.equal(chooseBestBattlemapRotation(3840, 2160, 59.2, 31.8), 0);
+  // Portrait table + landscape battlemap -> 90°
+  assert.equal(chooseBestBattlemapRotation(1920, 1080, 30, 44), 90);
+  // Square battlemap -> 0° (tie keeps upright)
+  assert.equal(chooseBestBattlemapRotation(1024, 1024, 59.2, 31.8), 0);
+
+  // Dashboard battlemap overlay defaults to 0 (pure live camera only)
+  assert.equal(normalizeBoardSurface({}).dashboardBattlemapOpacity, 0);
+  assert.equal(normalizeBoardSurface({ dashboardBattlemapOpacity: 0.45 }).dashboardBattlemapOpacity, 0.45);
+  assert.equal(normalizeBoardSurface({ dashboardBattlemapOpacity: 3.5 }).dashboardBattlemapOpacity, 1);
+
+  // Freehand & Note stamps
+  const fh = normalizeStamp({ kind: "freehand", points: [[0.1, 0.2], [0.2, 0.25], [0.3, 0.4]], strokeWidth: 6, color: "#38bdf8" });
+  assert.ok(fh && fh.kind === "freehand" && fh.points.length === 3);
+  assert.ok(Math.abs(fh.center[0] - 0.2) < 1e-4 && Math.abs(fh.center[1] - 0.3) < 1e-4);
+  const note = normalizeStamp({ kind: "note", center: [0.4, 0.6], label: "Trap DC 15", color: "#f43f5e" });
+  assert.ok(note && note.kind === "note" && note.label === "Trap DC 15");
+
+  // Fog of War normalization
+  const fog = normalizeFogOfWar({
+    enabled: true,
+    operations: [
+      { id: "r1", mode: "reveal", shape: "rect", rect: [0.6, 0.7, 0.2, 0.3] },
+      { id: "h1", mode: "hide", shape: "circle", center: [0.4, 0.5], rx: 0.1, ry: 0.12 },
+    ],
+  });
+  assert.equal(fog.enabled, true);
+  assert.equal(fog.operations.length, 2);
+  assert.deepEqual(fog.operations[0].rect, [0.2, 0.3, 0.6, 0.7]);
+  assert.equal(fog.operations[1].mode, "hide");
+});
+
+test("Photometric Foreground Object Masker extracts pixel-exact silhouette on textured Battlemap with closed-loop stability", async (t) => {
+  const vision = createBaseSegVision({ rootDir: process.cwd() });
+  if (!vision.status().available) {
+    t.skip("Python vision venv not installed in this environment");
+    return;
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ttb-fg-mask-"));
+  try {
+    // Generate realistic textured forest-like Battlemap + simulated camera frame with a winged figure
+    // using Python OpenCV (zero external Node image deps) and run through createBaseSegVision worker!
+    const pyPath = path.resolve(process.cwd(), ".vision", "base-trainer-venv", "bin", "python");
+    const pyBin = fs.existsSync(pyPath) ? pyPath : (fs.existsSync(path.resolve(process.cwd(), ".vision", "venv", "Scripts", "python.exe"))
+      ? path.resolve(process.cwd(), ".vision", "venv", "Scripts", "python.exe")
+      : path.resolve(process.cwd(), ".vision", "venv", "bin", "python"));
+    if (!fs.existsSync(pyBin)) {
+      t.skip("No local Python venv found");
+      return;
+    }
+    const genCode = `
+import cv2, numpy as np, sys
+out_dir = sys.argv[1]
+W, H = 640, 360
+rng = np.random.default_rng(7)
+# Textured colorful battlemap (grass + dark green trees + brown paths + grid lines!)
+bm = np.zeros((H, W, 3), dtype=np.uint8)
+bm[:, :] = (65, 165, 95)
+for cx, cy, r, col in [(180, 120, 48, (35, 95, 45)), (440, 220, 56, (40, 105, 50)), (320, 95, 38, (55, 120, 75))]:
+    cv2.circle(bm, (cx, cy), r, col, -1)
+    cv2.circle(bm, (cx, cy), r, (25, 50, 28), 2)
+for x in range(0, W, 32): cv2.line(bm, (x, 0), (x, H), (45, 90, 55), 1)
+for y in range(0, H, 32): cv2.line(bm, (0, y), (W, y), (45, 90, 55), 1)
+cv2.imwrite(out_dir + "/bm.jpg", bm)
+
+# Clean empty table ref
+ref = np.full((H, W, 3), 185, dtype=np.uint8)
+cv2.imwrite(out_dir + "/ref.jpg", ref)
+
+# Camera frame = ambient(0.32) + 0.58 * projector(bm) + slight blur/noise
+def make_cam(bm_proj, with_mini=True):
+    amb = np.full((H, W, 3), 82.0, dtype=np.float32)
+    cam = np.clip(amb + 0.58 * cv2.GaussianBlur(bm_proj.astype(np.float32), (3, 3), 0.7), 0, 255).astype(np.uint8)
+    if with_mini:
+        # Arbitrary winged miniature silhouette at (0.22, 0.55)
+        cv2.circle(cam, (140, 200), 18, (22, 26, 20), -1)
+        cv2.ellipse(cam, (132, 174), (6, 22), -10, 0, 360, (18, 22, 18), -1)
+    return cam
+
+cv2.imwrite(out_dir + "/cam_mini.jpg", make_cam(bm, with_mini=True))
+# Closed-loop: projector blacks out miniature region, miniature removed -> empty ambient table!
+bm_blk = bm.copy()
+cv2.circle(bm_blk, (140, 200), 26, (0, 0, 0), -1)
+cv2.ellipse(bm_blk, (132, 174), (12, 28), -10, 0, 360, (0, 0, 0), -1)
+cv2.imwrite(out_dir + "/cam_removed.jpg", make_cam(bm_blk, with_mini=False))
+`;
+    const pyProc = spawn(pyBin, ["-c", genCode, tmpDir]);
+    await new Promise((resolve, reject) => {
+      pyProc.once("exit", code => code === 0 ? resolve() : reject(new Error(`gen exited ${code}`)));
+    });
+
+    const camMiniJpeg = fs.readFileSync(path.join(tmpDir, "cam_mini.jpg"));
+    const camRemovedJpeg = fs.readFileSync(path.join(tmpDir, "cam_removed.jpg"));
+    const bmPath = path.join(tmpDir, "bm.jpg");
+    const refPath = path.join(tmpDir, "ref.jpg");
+
+    // Frame 1: miniature present on complex textured battlemap -> detects exact 1 silhouette, 0 false trees!
+    const r1 = await vision.detectBasesFromJpeg(camMiniJpeg, {
+      mode: "foreground-mask",
+      battlemapPath: bmPath,
+      battlemapKey: "synth-forest-1",
+      battlemapFit: "stretch",
+      tableRefPath: refPath,
+      boardWidthIn: 48,
+      boardHeightIn: 27,
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.detections.length, 1, `Expected exactly 1 masked figure silhouette (0 trees), got ${JSON.stringify(r1.detections)}`);
+    const det1 = r1.detections[0];
+    assert.ok(Math.abs(det1.cx - 140 / 640) < 0.04 && Math.abs(det1.cy - 196 / 360) < 0.06,
+      `Detected silhouette centroid must match miniature, got (${det1.cx}, ${det1.cy})`);
+    assert.ok(Array.isArray(det1.polyNorm) && det1.polyNorm.length >= 6,
+      `Must return detailed pixel-accurate silhouette polyNorm, got ${det1.polyNorm?.length}`);
+
+    // Frame 2: closed-loop blackout active & miniature removed -> unmasks back to 0 objects!
+    const r2 = await vision.detectBasesFromJpeg(camRemovedJpeg, {
+      mode: "foreground-mask",
+      battlemapPath: bmPath,
+      battlemapKey: "synth-forest-1",
+      battlemapFit: "stretch",
+      tableRefPath: refPath,
+      prevBlackoutPolys: [det1.polyNorm],
+      prevBlackoutPadMm: 4,
+      boardWidthIn: 48,
+      boardHeightIn: 27,
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.detections.length, 0, `Removed miniature inside blackout mask must unmask cleanly to 0 objects, got ${JSON.stringify(r2.detections)}`);
+  } finally {
+    vision.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
