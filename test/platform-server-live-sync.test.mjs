@@ -460,6 +460,10 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       // (independent of whichever board happens to be active in config/active-board.json!).
       await fetch(`${baseUrl}/api/platform/tools/stamp`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
       await fetch(`${baseUrl}/api/platform/tools/ruler`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
+      await page.waitForFunction(() => {
+        const s = window.TT_BEAMER_PLATFORM_OVERLAY?.getSnapshot?.();
+        return s && (s.stamps?.length ?? 0) === 0 && (s.rulers?.length ?? 0) === 0;
+      }, { timeout: 5000 });
       await page.evaluate(() => {
         window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
           boardId: "classic-ui-test",
@@ -473,7 +477,11 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           highlights: [],
         });
       });
-      await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === false, { timeout: 5000 });
+      await page.waitForFunction(() => {
+        const dock = document.getElementById("dashboard-modular-tools-dock");
+        const btn = document.getElementById("dashboard-platform-tools-button");
+        return (dock && !dock.hidden) || (btn && !btn.hidden);
+      }, { timeout: 5000 });
       await page.evaluate(() => {
         window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
           boardId: "classic-ui-test",
@@ -487,9 +495,13 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           highlights: [],
         });
       });
-      await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === true, { timeout: 5000 });
+      await page.waitForFunction(() => {
+        const dock = document.getElementById("dashboard-modular-tools-dock");
+        const btn = document.getElementById("dashboard-platform-tools-button");
+        return (!dock || dock.hidden) && (!btn || btn.hidden);
+      }, { timeout: 5000 });
 
-      // Enable measuringTools on a wargame snapshot -> Tools button automatically appears and opens cleanly without Role dropdown!
+      // Enable measuringTools on a wargame snapshot -> Tools dock (or drawer on hybrid board) renders cleanly without Role dropdown!
       await page.evaluate(() => {
         window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot({
           boardId: "wg-ui-test",
@@ -505,14 +517,19 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
           highlights: [],
         });
       });
-      await page.waitForFunction(() => document.getElementById("dashboard-platform-tools-button")?.hidden === false, { timeout: 5000 });
-      await page.click("#dashboard-platform-tools-button");
-      const toolsUi = await page.$eval("#dashboard-platform-tools", el => ({
+      await page.waitForFunction(() => {
+        const dock = document.getElementById("dashboard-modular-tools-dock");
+        const btn = document.getElementById("dashboard-platform-tools-button");
+        return (dock && !dock.hidden) || (btn && !btn.hidden);
+      }, { timeout: 5000 });
+      const dockOpen = await page.$eval("#dashboard-modular-tools-dock", el => !el.hidden);
+      if (!dockOpen) await page.click("#dashboard-platform-tools-button");
+      const toolsUi = await page.$eval(dockOpen ? "#dashboard-modular-tools-dock" : "#dashboard-platform-tools", el => ({
         visible: !el.hidden,
         text: el.textContent || "",
       }));
-      assert.equal(toolsUi.visible, true, "Dashboard Tools panel must open when enabled on a wargame board");
-      assert.ok(toolsUi.text.includes("Measure") && toolsUi.text.includes("Templates"), "Tools panel must show clear Measure & Templates buttons");
+      assert.equal(toolsUi.visible, true, "Dashboard Tools panel/dock must open when enabled on a wargame board");
+      assert.ok(toolsUi.text.includes("Measure") && toolsUi.text.includes('9" Screen'), "Tools panel must show prominent Measure & 9\" Screen tool buttons");
       assert.ok(!/Player A|Role/i.test(toolsUi.text), "Tools panel must NOT show confusing Player Role dropdown");
 
       // Pixel-level 3D occlusion masking test in real Chromium HTML5 Canvas 2D!

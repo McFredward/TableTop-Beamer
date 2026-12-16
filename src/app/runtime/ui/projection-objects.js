@@ -544,9 +544,25 @@ function init({ output, board, active, editing = () => false, aligning = () => f
       center: drag.raw, rotate: drag.rotate, rotationDeg, aspect });
   }
 
+  function applyHistoryPose(boardId, room, pose, label) {
+    if (!send || !pose?.center) return;
+    const payload = {
+      type: "projection-object-drag",
+      boardId,
+      roomId: room.id,
+      center: pose.center,
+      rotate: true,
+      rotationDeg: pose.rotationDeg ?? 0,
+      aspect: pose.aspect,
+    };
+    send({ ...payload, phase: "start" });
+    const ok = send({ ...payload, phase: "end" });
+    if (ok && label) showFeedback(label, true);
+  }
+
   function finish(phase) {
     if (!drag) return;
-    const { room, placement } = drag;
+    const { room, placement, boardId, before, raw, rotation } = drag;
     const sent = drag.started && tellServer(phase);
     clearInterval(keepDrag);
     clearTimeout(pendingMove);
@@ -554,6 +570,24 @@ function init({ output, board, active, editing = () => false, aligning = () => f
     drag = null;
     svg.classList.remove("is-dragging");
     const dock = projectionObjectDock(room, placement.dockId);
+    if (phase === "end" && sent && before && window.TT_BEAMER_DASHBOARD_UNDO?.push) {
+      const after = {
+        center: [...(placement.center ?? raw)],
+        rotationDeg: placement.rotationDeg ?? rotation.rotationDeg ?? 0,
+        aspect: rotation.aspect,
+      };
+      const moved = Math.hypot(after.center[0] - before.center[0], after.center[1] - before.center[1]) > 1e-4;
+      const rotated = Math.abs((after.rotationDeg ?? 0) - (before.rotationDeg ?? 0)) > 0.25;
+      if (moved || rotated) {
+        window.TT_BEAMER_DASHBOARD_UNDO.setActiveBoardId(boardId);
+        window.TT_BEAMER_DASHBOARD_UNDO.push({
+          boardId,
+          label: `Move ${room.name}`,
+          undo: () => applyHistoryPose(boardId, room, before, `Undid: ${room.name}`),
+          redo: () => applyHistoryPose(boardId, room, after, `Redid: ${room.name}`),
+        });
+      }
+    }
     showFeedback(phase === "end" ? (sent ? (dock ? `${room.name} docked at ${dock.label}` : `${room.name} placed`)
       : "Projector connection interrupted.") : "", true);
     render();
@@ -780,6 +814,7 @@ function init({ output, board, active, editing = () => false, aligning = () => f
     const initialRotation = fixedShape.rotationDeg ?? 0;
     const rotate = event.shiftKey || Boolean(event.target.closest(".projection-object-rotate"));
     drag = { id: event.pointerId, boardId: current.id, room, raw: center,
+      before: { center: [...center], rotationDeg: initialRotation, aspect },
       placement: { ...placement, ...projectionObjectRotation(initialRotation, aspect) },
       rotation: projectionObjectRotation(initialRotation, aspect),
       pointer: pointer(event), lastSent: 0, rotate, aspect, initialRotation,

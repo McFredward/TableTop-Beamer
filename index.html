@@ -82,6 +82,7 @@
           <p class="loading-text">Loading...</p>
         </div>
         <img id="board-image" alt="Board" draggable="false" />
+        <canvas id="dashboard-live-camera-canvas" class="dashboard-live-camera-canvas" aria-hidden="true" hidden></canvas>
         <!-- Empty-state when no boards exist (after deleting the last one).
              Shown by the zone-loader when BOARDS is empty; hidden otherwise. -->
         <div id="board-empty-state" class="board-empty-state" hidden>
@@ -413,6 +414,9 @@
         <p id="mobile-layout-status" class="sr-only mobile-layout-status" aria-live="polite">Mobile focus: Control</p>
       </div>
 
+      <section id="dashboard-modular-tools-dock" class="panel dashboard-only dashboard-modular-tools-dock modular-panel-hidden"
+        data-view="dashboard" data-dashboard-zone="trigger" hidden></section>
+
       <section id="quick-mode-panel" class="panel dashboard-only" data-view="dashboard"
         data-dashboard-zone="trigger">
         <h2>Tap action</h2>
@@ -447,7 +451,7 @@
 
 
 
-      <section class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
+      <section id="room-animation-panel" class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
         <h2>Room animation</h2>
         <p id="room-selected" class="status-line">No room selected — click a room on the board</p>
 
@@ -818,7 +822,7 @@
            sidebar panels removed. The full-page Animation Editor
            (body[data-animation-editor-open]) replaces them end-to-end. -->
 
-      <section class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
+      <section id="inside-global-panel" class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
         <h2>Global animations - inside Play Area</h2>
         <label class="inline-checkbox">
           <input id="dashboard-global-play-sound" type="checkbox" checked />
@@ -827,7 +831,7 @@
         <div id="inside-global-buttons" class="button-grid button-grid-3"></div>
       </section>
 
-      <section class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
+      <section id="outside-global-panel" class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
         <h2>Global animations - outside Play Area</h2>
         <div id="outside-global-buttons" class="button-grid button-grid-2"></div>
         <p id="trigger-feedback" class="status-line" aria-live="polite">Status: ready</p>
@@ -1551,6 +1555,7 @@
       <button id="auto-calibration-accept" class="rd-btn rd-btn-primary" type="button" hidden>Accept</button>
     </div>
   </dialog>
+  <script type="module" src="/src/app/runtime/ui/dashboard-undo.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-preview.js"></script>
   <script type="module" src="/src/app/runtime/ui/projection-objects.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-automation.js"></script>

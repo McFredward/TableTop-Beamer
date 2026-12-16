@@ -71,16 +71,20 @@ function morphOp(src, w, h, radius, isDilate) {
   return out;
 }
 
-function downsampleRgba(frame, maxDim = 320) {
-  const scale = Math.min(1, maxDim / Math.max(frame.width, frame.height));
-  const w = Math.max(16, Math.round(frame.width * scale));
-  const h = Math.max(16, Math.round(frame.height * scale));
+function downsampleRgba(frame, maxDim = 320, targetWidth = null, targetHeight = null) {
+  const scale = (targetWidth && targetHeight)
+    ? targetWidth / Math.max(1, frame.width)
+    : Math.min(1, maxDim / Math.max(frame.width, frame.height));
+  const w = targetWidth ? Math.max(16, Math.round(targetWidth)) : Math.max(16, Math.round(frame.width * scale));
+  const h = targetHeight ? Math.max(16, Math.round(targetHeight)) : Math.max(16, Math.round(frame.height * scale));
   const rgba = new Uint8ClampedArray(w * h * 4);
   const src = frame.rgba;
+  const sxStep = frame.width / w;
+  const syStep = frame.height / h;
   for (let y = 0; y < h; y++) {
-    const sy = Math.min(frame.height - 1, Math.floor((y + 0.5) / scale));
+    const sy = Math.min(frame.height - 1, Math.floor((y + 0.5) * syStep));
     for (let x = 0; x < w; x++) {
-      const sx = Math.min(frame.width - 1, Math.floor((x + 0.5) / scale));
+      const sx = Math.min(frame.width - 1, Math.floor((x + 0.5) * sxStep));
       const si = (sy * frame.width + sx) * 4;
       const di = (y * w + x) * 4;
       rgba[di] = src[si];
@@ -89,7 +93,88 @@ function downsampleRgba(frame, maxDim = 320) {
       rgba[di + 3] = 255;
     }
   }
-  return { width: w, height: h, rgba, scale };
+  return { width: w, height: h, rgba, scale: w / Math.max(1, frame.width) };
+}
+
+// Structured-light 3D cue extractor from an active projector pattern pair (F_dark, F_pattern).
+// On the flat tabletop z=0, projected checker/stripe cells align with their expected phase.
+// Any raised 3D object (building or miniature, even unpainted grey/white on a white table!)
+// shifts the projected light across cell boundaries (lighting up expected-dark cells!) AND
+// casts a hard projector shadow in expected-bright cells.
+function computeActivePattern3dCue(darkSmall, patternSmall, patternSpec = {}, insideMask = null) {
+  const w = darkSmall.width;
+  const h = darkSmall.height;
+  const mode = patternSpec?.mode || "checker";
+  const cols = Math.max(4, Math.min(32, Number(patternSpec?.cols) || 16));
+  const rows = Math.max(4, Math.min(24, Number(patternSpec?.rows) || 10));
+  const total = w * h;
+  const deltaLum = new Float32Array(total);
+  const expectedState = new Int8Array(total); // 1 = bright cell interior, -1 = dark cell interior, 0 = border/outside
+
+  const brightSamples = [];
+  const darkSamples = [];
+  for (let y = 0; y < h; y++) {
+    const v = (y + 0.5) / h;
+    const fy = v * rows;
+    const ry = fy - Math.floor(fy);
+    const cellR = Math.floor(fy);
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      if (insideMask && !insideMask[idx]) continue;
+      const off = idx * 4;
+      const yDark = 0.299 * darkSmall.rgba[off] + 0.587 * darkSmall.rgba[off + 1] + 0.114 * darkSmall.rgba[off + 2];
+      const yPat = 0.299 * patternSmall.rgba[off] + 0.587 * patternSmall.rgba[off + 1] + 0.114 * patternSmall.rgba[off + 2];
+      const dl = yPat - yDark;
+      deltaLum[idx] = dl;
+
+      if (mode === "bright") {
+        expectedState[idx] = 1;
+        if ((x & 1) === 0 && (y & 1) === 0) brightSamples.push(dl);
+        continue;
+      }
+      const u = (x + 0.5) / w;
+      const fx = u * cols;
+      const rx = fx - Math.floor(fx);
+      const cellC = Math.floor(fx);
+      const margin = mode === "stripes"
+        ? Math.min(rx, 1 - rx)
+        : Math.min(rx, 1 - rx, ry, 1 - ry);
+      if (margin < 0.14) continue;
+      const isBright = mode === "stripes" ? (cellC % 2 === 0) : ((cellR + cellC) % 2 === 0);
+      expectedState[idx] = isBright ? 1 : -1;
+      if ((x & 1) === 0 && (y & 1) === 0) {
+        if (isBright) brightSamples.push(dl);
+        else darkSamples.push(dl);
+      }
+    }
+  }
+
+  brightSamples.sort((a, b) => a - b);
+  darkSamples.sort((a, b) => a - b);
+  const medBright = brightSamples[Math.floor(brightSamples.length * 0.5)] ?? 0;
+  const medDark = darkSamples.length ? (darkSamples[Math.floor(darkSamples.length * 0.5)] ?? 0) : 0;
+  const contrast = medBright - medDark;
+  if (contrast < 14) {
+    return { valid: false, contrast, phaseShiftMask: null, occludedBrightMask: null };
+  }
+
+  // phaseShiftMask: expected-dark cells that jumped bright -> pure 3D elevated geometry (NEVER cast shadow!)
+  // occludedBrightMask: expected-bright cells that stayed dark -> 3D object body OR cast shadow (confirms real 3D height!)
+  const phaseShiftMask = new Uint8Array(total);
+  const occludedBrightMask = new Uint8Array(total);
+  const phaseCut = medDark + contrast * 0.42;
+  const shadowCut = medDark + contrast * 0.30;
+
+  for (let i = 0; i < total; i++) {
+    const st = expectedState[i];
+    if (st === -1 && deltaLum[i] >= phaseCut) {
+      phaseShiftMask[i] = 1;
+    } else if (st === 1 && deltaLum[i] <= shadowCut) {
+      occludedBrightMask[i] = 1;
+    }
+  }
+
+  return { valid: true, contrast, phaseShiftMask, occludedBrightMask };
 }
 
 function perceptualDiff(r1, g1, b1, r2, g2, b2) {
@@ -107,6 +192,9 @@ function buildDiffMask(refSmall, curSmall, {
   closeRadius = 2,
   openRadius = 1,
   suppressShadows = true,
+  suppressProjectedOverlays = false,
+  patternSmall = null,
+  patternSpec = null,
   noiseMultiplier = 3.5,
   minCut = 22,
 } = {}) {
@@ -134,6 +222,27 @@ function buildDiffMask(refSmall, curSmall, {
       const g2 = refSmall.rgba[off + 1];
       const b2 = refSmall.rgba[off + 2];
       let d = perceptualDiff(r1, g1, b1, r2, g2, b2);
+
+      // Continuous live-track projector overlay guard:
+      // Projector light is purely additive (channels rise without dropping below the table surface)
+      // and adds saturated neon UI glow (cyan rulers, blue/red/amber figure rings, objective circles).
+      // Attenuating purely-additive saturated glow stops old projected rings from locking up tracking
+      // after a miniature is picked up and moved!
+      if (suppressProjectedOverlays && d > 12) {
+        const yRef = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+        const yCur = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+        const minDelta = Math.min(r1 - r2, g1 - g2, b1 - b2);
+        const maxDelta = Math.max(r1 - r2, g1 - g2, b1 - b2);
+        const maxCur = Math.max(r1, g1, b1);
+        const minCur = Math.min(r1, g1, b1);
+        const satCur = maxCur > 15 ? (maxCur - minCur) / maxCur : 0;
+        const maxRef = Math.max(r2, g2, b2);
+        const minRef = Math.min(r2, g2, b2);
+        const satRef = maxRef > 15 ? (maxRef - minRef) / maxRef : 0;
+        if (yRef >= 100 && yCur > yRef + 6 && maxDelta >= 16 && minDelta >= -24 && satCur > satRef + 0.12) {
+          d *= 0.12;
+        }
+      }
 
       // Physics-based cast shadow suppression: a 3D shadow is multiplicative attenuation
       // I_cur = alpha * I_ref (0 < alpha < 1), which keeps channel ratios clustered AND
@@ -195,6 +304,29 @@ function buildDiffMask(refSmall, curSmall, {
   for (let i = 0; i < w * h; i++) {
     raw[i] = insideMask[i] && diffs[i] >= cut ? 1 : 0;
   }
+
+  // Fuse active projector structured-light 3D cue when available (dark + checker/stripes/bright pair):
+  // Promotes low-contrast 3D objects (e.g. unpainted grey/white minis on white tables!) without ever
+  // adding flat cast shadows or surface stains.
+  let activePatternUsed = false;
+  if (patternSmall && patternSmall.width === w && patternSmall.height === h) {
+    const cue = computeActivePattern3dCue(curSmall, patternSmall, patternSpec, insideMask);
+    if (cue.valid) {
+      activePatternUsed = true;
+      const softCut = Math.max(9, cut * 0.52);
+      const dilatedShadow = cue.occludedBrightMask ? morphOp(cue.occludedBrightMask, w, h, 2, true) : null;
+      const cleanPhase = cue.phaseShiftMask ? morphOp(morphOp(cue.phaseShiftMask, w, h, 1, false), w, h, 1, true) : null;
+      for (let i = 0; i < w * h; i++) {
+        if (!insideMask[i] || raw[i]) continue;
+        if (cleanPhase?.[i]) {
+          raw[i] = 1;
+        } else if (dilatedShadow?.[i] && diffs[i] >= softCut) {
+          raw[i] = 1;
+        }
+      }
+    }
+  }
+
   let clean = raw;
   if (openRadius > 0) {
     clean = morphOp(clean, w, h, openRadius, false);
@@ -204,7 +336,7 @@ function buildDiffMask(refSmall, curSmall, {
     clean = morphOp(clean, w, h, closeRadius, true);
     clean = morphOp(clean, w, h, closeRadius, false);
   }
-  return { mask: clean, threshold: cut };
+  return { mask: clean, threshold: cut, activePatternUsed };
 }
 
 function extractComponents(mask, w, h) {
@@ -434,6 +566,8 @@ export function scanTerrainFromFrames(emptyFrame, terrainFrame, {
   tableContour = null,
   physicalSize = { width: 44, height: 30, unit: "in" },
   rigPose = null,
+  patternFrame = null,
+  patternSpec = null,
   minSpanIn = 2.2,
   maxAreaFraction = 0.5,
   threshold = null,
@@ -442,10 +576,8 @@ export function scanTerrainFromFrames(emptyFrame, terrainFrame, {
     throw new Error("Both empty table reference and current table frame are required to scan terrain.");
   }
   const refSmall = downsampleRgba(emptyFrame, 320);
-  const curSmall = downsampleRgba(terrainFrame, 320);
-  if (refSmall.width !== curSmall.width || refSmall.height !== curSmall.height) {
-    throw new Error("Reference and current frames must have matching aspect ratio.");
-  }
+  const curSmall = downsampleRgba(terrainFrame, 320, refSmall.width, refSmall.height);
+  const patSmall = patternFrame?.rgba ? downsampleRgba(patternFrame, 320, refSmall.width, refSmall.height) : null;
   const w = refSmall.width;
   const h = refSmall.height;
   // Slightly more sensitive diff for shaded vertical building walls while suppressing cast shadows
@@ -455,6 +587,8 @@ export function scanTerrainFromFrames(emptyFrame, terrainFrame, {
     closeRadius: 3,
     openRadius: 1,
     suppressShadows: true,
+    patternSmall: patSmall,
+    patternSpec,
     noiseMultiplier: 2.6,
     minCut: 14,
   });
@@ -1060,6 +1194,9 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   rigPose = null,
   previousFigures = [],
   blindSpotPolygons = [],
+  patternFrame = null,
+  patternSpec = null,
+  suppressProjectedOverlays = false,
   minDiameterIn = 0.55,
   maxDiameterIn = 6.5,
   maxMatchDistanceIn = 18,
@@ -1070,10 +1207,8 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
     throw new Error("Both terrain reference and live camera frames are required to detect figures.");
   }
   const refSmall = downsampleRgba(terrainRefFrame, 320);
-  const curSmall = downsampleRgba(liveFrame, 320);
-  if (refSmall.width !== curSmall.width || refSmall.height !== curSmall.height) {
-    throw new Error("Terrain reference and live camera frames must have matching aspect ratio.");
-  }
+  const curSmall = downsampleRgba(liveFrame, 320, refSmall.width, refSmall.height);
+  const patSmall = patternFrame?.rgba ? downsampleRgba(patternFrame, 320, refSmall.width, refSmall.height) : null;
   const w = refSmall.width;
   const h = refSmall.height;
   const { mask } = buildDiffMask(refSmall, curSmall, {
@@ -1082,6 +1217,9 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
     closeRadius: 1,
     openRadius: 1,
     suppressShadows: true,
+    suppressProjectedOverlays: Boolean(suppressProjectedOverlays && !patSmall),
+    patternSmall: patSmall,
+    patternSpec,
     noiseMultiplier: 3.2,
     minCut: 20,
   });

@@ -23,9 +23,12 @@ export function createPlatformRouteHandler({
   persistBoardFull,
   captureCameraSnapshot = null,
   getLatestCameraFrame = null,
+  getCameraCalibrationMap = null,
+  saveBoardAssetDataUrl = null,
   updateBoardSurfaceImage = null,
   broadcastPreviewRuler = null,
   broadcastScalePreview = null,
+  broadcastScanPattern = null,
   parseJsonBody,
   sendJson,
 }) {
@@ -176,9 +179,65 @@ export function createPlatformRouteHandler({
         return true;
       }
 
-      // GET /api/platform/camera/latest-frame — serve latest live board camera JPEG for browser-side object scanning
-      if (routePath === "/api/platform/camera/latest-frame" && req.method === "GET") {
+      // GET /api/platform/camera/calibration-map — expose calibrated board->projector->camera mesh for live rectification
+      if (routePath === "/api/platform/camera/calibration-map" && req.method === "GET") {
+        const map = typeof getCameraCalibrationMap === "function" ? getCameraCalibrationMap(boardId) : null;
         const frame = typeof getLatestCameraFrame === "function" ? getLatestCameraFrame() : null;
+        sendJson(res, 200, {
+          ok: true,
+          boardId,
+          available: Boolean(map?.grid && Array.isArray(map?.surface) && map.surface.length > 0),
+          cameraStreaming: Boolean(frame?.jpeg?.length),
+          frameSequence: Number(frame?.sequence) || 0,
+          grid: map?.grid ?? null,
+          surface: map?.surface ?? null,
+          profileId: map?.profileId ?? null,
+        });
+        return true;
+      }
+
+      // POST /api/platform/scan/pattern — flash active dark/bright/structured-light test pattern on /output/
+      if (routePath === "/api/platform/scan/pattern" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const rawMode = body.mode;
+        const allowed = new Set(["dark", "bright", "stripes", "checker"]);
+        const mode = typeof rawMode === "string" && allowed.has(rawMode) ? rawMode : null;
+        const map = mode && typeof getCameraCalibrationMap === "function" ? getCameraCalibrationMap(targetBoardId) : null;
+        const outputClients = typeof broadcastScanPattern === "function"
+          ? broadcastScanPattern(targetBoardId, mode ? {
+            id: `scan-${Date.now().toString(36)}`,
+            step: Number(body.step) || 1,
+            scanMode: mode,
+            boardId: targetBoardId,
+            grid: map?.grid ?? null,
+            cols: Number(body.cols) || 16,
+            rows: Number(body.rows) || 10,
+          } : null)
+          : 0;
+        const frame = typeof getLatestCameraFrame === "function" ? getLatestCameraFrame() : null;
+        sendJson(res, 200, {
+          ok: true,
+          mode,
+          outputClients,
+          frameSequence: Number(frame?.sequence) || 0,
+        });
+        return true;
+      }
+
+      // GET /api/platform/camera/latest-frame — serve latest live board camera JPEG (supports ?after=<seq>&timeout=<ms>)
+      if (routePath === "/api/platform/camera/latest-frame" && req.method === "GET") {
+        const afterSeq = Math.max(0, Number(searchParams.get("after")) || 0);
+        const waitMs = Math.max(0, Math.min(2800, Number(searchParams.get("timeout")) || 0));
+        let frame = typeof getLatestCameraFrame === "function" ? getLatestCameraFrame() : null;
+        if (afterSeq > 0 && waitMs > 0) {
+          const deadline = Date.now() + waitMs;
+          while ((!frame?.jpeg?.length || (Number(frame?.sequence) || 0) <= afterSeq) && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 45));
+            frame = typeof getLatestCameraFrame === "function" ? getLatestCameraFrame() : null;
+          }
+        }
         if (!frame?.jpeg?.length) {
           sendJson(res, 503, { error: "No live camera frame available right now." });
           return true;
@@ -187,6 +246,10 @@ export function createPlatformRouteHandler({
           "Content-Type": "image/jpeg",
           "Cache-Control": "no-store",
           "Content-Length": frame.jpeg.length,
+          "X-Camera-Sequence": String(Number(frame.sequence) || 0),
+          ...(frame.width ? { "X-Camera-Width": String(frame.width) } : {}),
+          ...(frame.height ? { "X-Camera-Height": String(frame.height) } : {}),
+          ...(frame.receivedAt ? { "X-Camera-Received-At": String(frame.receivedAt) } : {}),
         });
         res.end(frame.jpeg);
         return true;
@@ -198,7 +261,9 @@ export function createPlatformRouteHandler({
         const body = await parseJsonBody(req, { maxBytes: 12 * 1024 * 1024 });
         const targetBoardId = body.boardId || boardId;
         let terrainRefSrc;
-        if (body.captureTerrainRef === true && typeof captureCameraSnapshot === "function") {
+        if (typeof body.terrainRefDataUrl === "string" && body.terrainRefDataUrl.startsWith("data:image/") && typeof saveBoardAssetDataUrl === "function") {
+          terrainRefSrc = await saveBoardAssetDataUrl(`${targetBoardId}-terrain-ref`, body.terrainRefDataUrl);
+        } else if (body.captureTerrainRef === true && typeof captureCameraSnapshot === "function") {
           terrainRefSrc = await captureCameraSnapshot(`${targetBoardId}-terrain-ref`);
         }
         const snapshot = platformService.setTerrainObjects(targetBoardId, body.terrainObjects ?? [], {

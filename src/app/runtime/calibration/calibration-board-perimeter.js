@@ -29,7 +29,15 @@ export function edgeDisplacement(side, t, scale, radius = 0.16) {
   const y = clean.reduce((sum, item) => sum + item.delta * item.weight, 0) / weight;
   const covariance = clean.reduce((sum, item) => sum + item.weight * (item.dx - x) * (item.delta - y), 0);
   const variance = clean.reduce((sum, item) => sum + item.weight * (item.dx - x) ** 2, 0);
-  const delta = y - x * covariance / (variance + 0.08);
+  const rawDelta = y - x * covariance / (variance + 0.08);
+  let minD = Infinity;
+  let maxD = -Infinity;
+  for (const item of clean) {
+    if (item.delta < minD) minD = item.delta;
+    if (item.delta > maxD) maxD = item.delta;
+  }
+  const pad = 1.5 * scale;
+  const delta = Math.max(minD - pad, Math.min(maxD + pad, rawDelta));
   return { ...closest.anchor.normal, delta };
 }
 
@@ -61,24 +69,48 @@ function moveBoundary(grid, sides, board, projector, scale, { uInset = 0, vInset
   const scaled = (disp, gain) => disp && { ...disp, delta: disp.delta / gain };
   const points = grid.points.map((row, r) => row.map((position, c) => {
     const x = srcXs[c], y = srcYs[r];
-    const edges = [];
-    if (r === 0) edges.push(scaled(edgeDisplacement(sides[0], x, scale), gainTop));
-    if (c === right) edges.push(scaled(edgeDisplacement(sides[1], y, scale), gainRight));
-    if (r === bottom) edges.push(scaled(edgeDisplacement(sides[2], 1 - x, scale), gainBottom));
-    if (c === 0) edges.push(scaled(edgeDisplacement(sides[3], 1 - y, scale), gainLeft));
-    if (!edges.some(Boolean)) return position;
-    const { x: dx, y: dy } = combineEdgeDisplacements(...edges);
-    const observed = board.at({ x, y });
-    const target = { x: observed.x + dx / scale, y: observed.y + dy / scale };
-    const shift = projector.correction(position, target, observed);
-    const limit = Math.max(1, Math.hypot(shift.x, shift.y) / maxStepPx);
-    let nx = position.x + shift.x / limit;
-    let ny = position.y + shift.y / limit;
+    const horiz = r === 0
+      ? scaled(edgeDisplacement(sides[0], x, scale), gainTop)
+      : r === bottom
+        ? scaled(edgeDisplacement(sides[2], 1 - x, scale), gainBottom)
+        : null;
+    const vert = c === right
+      ? scaled(edgeDisplacement(sides[1], y, scale), gainRight)
+      : c === 0
+        ? scaled(edgeDisplacement(sides[3], 1 - y, scale), gainLeft)
+        : null;
+    if (!horiz && !vert) return position;
+    const applyDisp = (dispA, dispB) => {
+      const { x: dx, y: dy } = combineEdgeDisplacements(dispA, dispB);
+      const observed = board.at({ x, y });
+      const target = { x: observed.x + dx / scale, y: observed.y + dy / scale };
+      const shift = projector.correction(position, target, observed);
+      const limit = Math.max(1, Math.hypot(shift.x, shift.y) / maxStepPx);
+      return { x: position.x + shift.x / limit, y: position.y + shift.y / limit };
+    };
+    let { x: nx, y: ny } = applyDisp(horiz, vert);
     if (clampToBounds && size) {
-      if (nx < 0 && nx > -18) nx = 0.5;
-      else if (nx > size.width && nx < size.width + 18) nx = size.width - 0.5;
-      if (ny < 0 && ny > -18) ny = 0.5;
-      else if (ny > size.height && ny < size.height + 18) ny = size.height - 0.5;
+      const clampY = (ny < 0 && ny > -28) ? 0.5 : (ny > size.height && ny < size.height + 28) ? size.height - 0.5 : null;
+      const clampX = (nx < 0 && nx > -28) ? 0.5 : (nx > size.width && nx < size.width + 28) ? size.width - 0.5 : null;
+      // When a corner hits one projector beam boundary (e.g. top-right clamped at y=0.5),
+      // solve the perpendicular side independently so the unreachable clipped edge cannot kick
+      // the corner sideways off the physical table lip!
+      if (clampY !== null && horiz && vert) {
+        const onlyVert = applyDisp(vert, null);
+        nx = onlyVert.x;
+        ny = clampY;
+      } else if (clampX !== null && horiz && vert) {
+        const onlyHoriz = applyDisp(horiz, null);
+        nx = clampX;
+        ny = onlyHoriz.y;
+      } else {
+        if (clampX !== null) nx = clampX;
+        if (clampY !== null) ny = clampY;
+      }
+      if (nx < 0 && nx > -28) nx = 0.5;
+      else if (nx > size.width && nx < size.width + 28) nx = size.width - 0.5;
+      if (ny < 0 && ny > -28) ny = 0.5;
+      else if (ny > size.height && ny < size.height + 28) ny = size.height - 0.5;
     }
     return { x: nx, y: ny };
   }));

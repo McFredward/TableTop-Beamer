@@ -1569,13 +1569,29 @@ export function fitTableCalibrationGeometry({
     throw new Error("The detected tabletop is outside the projector's usable area.");
   }
   const clippedAreaRatio = rawArea > 1e-6 ? polygonArea(projContour) / rawArea : 1;
-  const clippedToProjector = clippedAreaRatio < 0.985;
+  const anyVertexClipped = projContourRaw.some(p => p.x < padX || p.x > W - padX || p.y < padY || p.y > H - padY);
+  const clippedToProjector = clippedAreaRatio < 0.985 || anyVertexClipped;
   const massivelyClipped = clippedAreaRatio < 0.90;
 
   // Compute minimum-area OBB in projector space and classify the physical table shape.
+  // When only a thin sliver (<10% area) extends past the projector beam (e.g. a corner just
+  // above projY = 0), classify on the unclipped physical contour first so Sutherland-Hodgman
+  // clipping does not bevel a crisp rectangular table into a tilted 5-gon!
   let obb = computeMinimumAreaOBB(projContour);
   let normContourPts = projContour.map(p => obb.toNorm(p));
-  const shapeInfo = classifyTableShape(normContourPts, obb.aspectRatio);
+  let shapeInfo = classifyTableShape(normContourPts, obb.aspectRatio);
+  let rawRectObb = null;
+  let rawRectQuad = null;
+  if ((clippedToProjector || anyVertexClipped) && !massivelyClipped && projContourRaw.length >= 4) {
+    const rawObb = computeMinimumAreaOBB(projContourRaw);
+    const rawNorm = projContourRaw.map(p => rawObb.toNorm(p));
+    const rawInfo = classifyTableShape(rawNorm, rawObb.aspectRatio);
+    if (rawInfo.detectedKind === "rectangle" && rawInfo.quad) {
+      rawRectObb = rawObb;
+      rawRectQuad = rawInfo.quad;
+      shapeInfo = rawInfo;
+    }
+  }
 
   // For symmetric circular tables, align the bounding square axes cleanly with the CAMERA horizontal/vertical
   // axes (mapped into projector space) instead of an arbitrary convex-hull edge angle!
@@ -1665,26 +1681,62 @@ export function fitTableCalibrationGeometry({
   }
 
   const clampToProjector = (quad) => {
+    // Clamp corners to projector beam [0.5..W-0.5] x [0.5..H-0.5] while sliding along the
+    // perpendicular physical side edges whenever one axis exceeds the beam (keeps clipped corners
+    // dead-collinear with the physical left/right/top/bottom table lips and reaches the full beam edge!).
+    const edgePad = 0.5;
     let clampedDist = 0;
-    const out = quad.map(p => {
-      const cx = Math.min(W - padX, Math.max(padX, p.x));
-      const cy = Math.min(H - padY, Math.max(padY, p.y));
+    const clippedEdges = { top: false, right: false, bottom: false, left: false };
+    const out = quad.map((p, idx) => {
+      let cx = p.x;
+      let cy = p.y;
+      const vPartner = quad[idx === 0 ? 3 : idx === 1 ? 2 : idx === 2 ? 1 : 0];
+      const hPartner = quad[idx === 0 ? 1 : idx === 1 ? 0 : idx === 2 ? 3 : 2];
+      if (cy < edgePad) {
+        clippedEdges.top = true;
+        const dy = vPartner.y - p.y;
+        if (Math.abs(dy) > 1e-3) cx = p.x + ((edgePad - p.y) / dy) * (vPartner.x - p.x);
+        cy = edgePad;
+      } else if (cy > H - edgePad) {
+        clippedEdges.bottom = true;
+        const dy = vPartner.y - p.y;
+        if (Math.abs(dy) > 1e-3) cx = p.x + ((H - edgePad - p.y) / dy) * (vPartner.x - p.x);
+        cy = H - edgePad;
+      }
+      if (cx < edgePad) {
+        clippedEdges.left = true;
+        const dx = hPartner.x - p.x;
+        if (Math.abs(dx) > 1e-3) cy = p.y + ((edgePad - p.x) / dx) * (hPartner.y - p.y);
+        cx = edgePad;
+      } else if (cx > W - edgePad) {
+        clippedEdges.right = true;
+        const dx = hPartner.x - p.x;
+        if (Math.abs(dx) > 1e-3) cy = p.y + ((W - edgePad - p.x) / dx) * (hPartner.y - p.y);
+        cx = W - edgePad;
+      }
+      cx = Math.min(W - edgePad, Math.max(edgePad, cx));
+      cy = Math.min(H - edgePad, Math.max(edgePad, cy));
       clampedDist = Math.max(clampedDist, Math.hypot(cx - p.x, cy - p.y));
       return { x: cx, y: cy };
     });
-    return { corners: out, clampedDist };
+    return { corners: out, clampedDist, clippedEdges };
   };
 
   let projectorCorners;
   let contourNorm = null;
   let aspectRatio = obb.aspectRatio;
   let isClippedToProjector = clippedToProjector;
+  let clippedEdges = { top: false, right: false, bottom: false, left: false };
+  let maxClippedPx = 0;
 
   if (shapeInfo.detectedKind === "rectangle" && shapeInfo.quad) {
     // Crisp 4-corner rectangle (in either fitMode!): use exact perspective quad corners
-    // and optionally snap all 4 sides to sub-pixel physical edges on the full camera frame!
-    let rectProj = canonicalizeCornersToCamera(shapeInfo.quad.map(p => obb.toWorld(p.x, p.y)));
-    if (frame && !clippedToProjector) {
+    // (from unclipped physical contour when only slightly overhanging the projector beam)
+    // and snap all 4 sides to sub-pixel physical edges on the full camera frame!
+    const activeObb = rawRectObb ?? obb;
+    const activeQuad = rawRectQuad ?? shapeInfo.quad;
+    let rectProj = canonicalizeCornersToCamera(activeQuad.map(p => activeObb.toWorld(p.x, p.y)));
+    if (frame && !massivelyClipped) {
       rectProj = canonicalizeCornersToCamera(refineRectCornersOnFullFrame(rectProj, {
         frame,
         cameraToProjector,
@@ -1694,6 +1746,8 @@ export function fitTableCalibrationGeometry({
     }
     const clamped = clampToProjector(rectProj);
     projectorCorners = clamped.corners;
+    clippedEdges = clamped.clippedEdges;
+    maxClippedPx = clamped.clampedDist;
     if (clamped.clampedDist > 6) isClippedToProjector = true;
     const topW = distance(projectorCorners[0], projectorCorners[1]);
     const botW = distance(projectorCorners[3], projectorCorners[2]);
@@ -1712,6 +1766,8 @@ export function fitTableCalibrationGeometry({
       obb.toWorld(inscribed.minX, inscribed.maxY),
     ]));
     projectorCorners = clamped.corners;
+    clippedEdges = clamped.clippedEdges;
+    maxClippedPx = clamped.clampedDist;
     const rectW = (distance(projectorCorners[0], projectorCorners[1]) + distance(projectorCorners[3], projectorCorners[2])) * 0.5;
     const rectH = (distance(projectorCorners[0], projectorCorners[3]) + distance(projectorCorners[1], projectorCorners[2])) * 0.5;
     aspectRatio = rectW / Math.max(1e-6, rectH);
@@ -1817,6 +1873,8 @@ export function fitTableCalibrationGeometry({
     projectorCorners,
     cameraCorners,
     clippedToProjector: isClippedToProjector,
+    clippedEdges,
+    maxClippedPx: Number(maxClippedPx.toFixed(1)),
     massivelyClipped,
   };
 }

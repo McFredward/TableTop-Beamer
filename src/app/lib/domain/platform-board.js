@@ -248,10 +248,14 @@ export function normalizeBoardSurface(raw) {
   const tableShape = src.tableShape && typeof src.tableShape === "object"
     ? normalizeTableShape(src.tableShape)
     : null;
+  const dashboardViewMode = src.dashboardViewMode === "live-camera" || src.dashboardViewMode === "snapshot"
+    ? src.dashboardViewMode
+    : (backgroundMode === "camera-snapshot" ? "live-camera" : undefined);
   return {
     backgroundMode,
     matContrast,
     gridOverlay,
+    ...(dashboardViewMode ? { dashboardViewMode } : {}),
     ...(snapshotSrc ? { snapshotSrc } : {}),
     ...(tableShape ? { tableShape } : {}),
   };

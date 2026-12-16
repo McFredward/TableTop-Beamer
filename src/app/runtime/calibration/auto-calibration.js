@@ -147,7 +147,14 @@ function formatTableCalibrationStatus(result) {
   const edges = result.perimeter
     ? ` · ${result.perimeter.sides}/4 table edges refined · ${result.perimeter.error.toFixed(1)} px at P90`
     : "";
-  const clipped = result.clippedToProjector ? " · trimmed to projector beam" : "";
+  const clippedSides = result.clippedEdges
+    ? Object.entries(result.clippedEdges).filter(([, v]) => v).map(([k]) => k)
+    : [];
+  const clipped = result.clippedToProjector
+    ? (clippedSides.length
+      ? ` · ${clippedSides.join("/")} edge reaches projector beam limit (aligned cleanly to beam)`
+      : " · trimmed to projector beam")
+    : "";
   return `Preview on Output · ${shapeLabel}${ratio} · Mode: ${modeLabel}${dots}${edges}${clipped}.`;
 }
 
@@ -323,6 +330,7 @@ async function runTableCalibration(cv, board, session, signal, progress) {
     tableShape: finalTableShape,
     rectified: finalRectified,
     clippedToProjector: primary.fitted.clippedToProjector,
+    clippedEdges: primary.fitted.clippedEdges ?? null,
     planePoints: registeredProjector.count,
     verified: refined.matches.length,
     error: refined.error,
@@ -344,6 +352,7 @@ async function runTableCalibration(cv, board, session, signal, progress) {
           tableShape: finalTableShape,
           rectified: finalRectified,
           clippedToProjector: primary.fitted.clippedToProjector,
+          clippedEdges: primary.fitted.clippedEdges ?? null,
           verified: refined.matches.length,
           error: refined.error,
           perimeter: perimeterSummary,
@@ -360,6 +369,7 @@ async function runTableCalibration(cv, board, session, signal, progress) {
         tableShape: alt.fitted.tableShape,
         rectified: alt.rectified,
         clippedToProjector: alt.fitted.clippedToProjector,
+        clippedEdges: alt.fitted.clippedEdges ?? null,
         verified: 0,
         error: 0,
         perimeter: null,

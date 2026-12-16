@@ -281,17 +281,26 @@ function drawStatefulLayerRooms(c, board, width, height, plane, output, masks, p
   }
 }
 
-function drawStamp(c, stamp, width, height, masks, pendingLabels) {
+function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false) {
   const physicalSize = snapshot?.config?.physicalSize ?? null;
   const style = contrastStyle();
   const color = stamp.color || "#38bdf8";
   const strokeColor = stamp.strokeColor || color;
+  const isSelected = !output && selectedObject?.kind === "stamp" && selectedObject.id === stamp.id;
 
   c.save();
   if (stamp.kind === "arrow" && stamp.target) {
     const [x1, y1] = [stamp.center[0] * width, stamp.center[1] * height];
     const [x2, y2] = [stamp.target[0] * width, stamp.target[1] * height];
     const angle = Math.atan2(y2 - y1, x2 - x1);
+    if (isSelected) {
+      c.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      c.lineWidth = 7.5 * style.strokeWidthScale;
+      c.beginPath();
+      c.moveTo(x1, y1);
+      c.lineTo(x2, y2);
+      c.stroke();
+    }
     c.strokeStyle = strokeColor;
     c.fillStyle = strokeColor;
     c.lineWidth = 3.5 * style.strokeWidthScale;
@@ -310,9 +319,17 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels) {
     const shapeKind = stamp.kind === "effect" ? "circle" : stamp.kind;
     const poly = generateParametricPolygon({ ...stamp, kind: shapeKind }, stamp.center, physicalSize, stamp.rotationDeg ?? 0);
     if (poly.length >= 3) {
+      if (isSelected) {
+        drawPolygonPath(c, poly, width, height);
+        c.strokeStyle = "rgba(255, 255, 255, 0.92)";
+        c.lineWidth = (stamp.strokeWidth ?? 2.5) * style.strokeWidthScale + 4.5;
+        c.setLineDash([7, 5]);
+        c.stroke();
+        c.setLineDash([]);
+      }
       drawPolygonPath(c, poly, width, height);
       c.fillStyle = color;
-      c.globalAlpha = (stamp.fillOpacity ?? 0.18) * style.fillAlphaScale;
+      c.globalAlpha = (stamp.fillOpacity ?? 0.18) * style.fillAlphaScale * (isSelected ? 1.35 : 1);
       c.fill();
       c.globalAlpha = 0.94;
       c.strokeStyle = strokeColor;
@@ -326,6 +343,16 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels) {
         c.setLineDash([]);
         c.stroke();
       }
+      if (isSelected && stamp.center) {
+        c.setLineDash([]);
+        c.fillStyle = "#ffffff";
+        c.strokeStyle = strokeColor;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.arc(stamp.center[0] * width, stamp.center[1] * height, 5.5, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+      }
     }
   }
   c.restore();
@@ -334,11 +361,11 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels) {
     ? `${stamp.label || "Marker"} (Occluded)`
     : stamp.label;
   if (label) {
-    pendingLabels.push({ text: label, point: stamp.center, borderColor: strokeColor });
+    pendingLabels.push({ text: label, point: stamp.center, borderColor: isSelected ? "#ffffff" : strokeColor });
   }
 }
 
-function drawRuler(c, ruler, width, height, masks, pendingLabels) {
+function drawRuler(c, ruler, width, height, masks, pendingLabels, output = false) {
   const physicalSize = snapshot?.config?.physicalSize ?? null;
   const style = contrastStyle();
   const [x1, y1] = [ruler.start[0] * width, ruler.start[1] * height];
@@ -347,11 +374,21 @@ function drawRuler(c, ruler, width, height, masks, pendingLabels) {
   const los = ruler.checkLoS && masks?.losBlockers?.length
     ? check2dLineOfSight(ruler.start, ruler.end, masks.losBlockers)
     : null;
+  const isSelected = !output && selectedObject?.kind === "ruler" && selectedObject.id === ruler.id;
 
   let lineColor = ruler.color || "#38bdf8";
   if (los && !los.clear) lineColor = "#ef4444";
 
   c.save();
+  if (isSelected) {
+    c.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    c.lineWidth = 7.5 * style.strokeWidthScale;
+    c.lineCap = "round";
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(x2, y2);
+    c.stroke();
+  }
   c.strokeStyle = lineColor;
   c.lineWidth = 3 * style.strokeWidthScale;
   c.beginPath();
@@ -360,11 +397,14 @@ function drawRuler(c, ruler, width, height, masks, pendingLabels) {
   c.stroke();
 
   // Endpoints
-  c.fillStyle = lineColor;
+  c.fillStyle = isSelected ? "#ffffff" : lineColor;
+  c.strokeStyle = lineColor;
+  c.lineWidth = 2;
   for (const [px, py] of [[x1, y1], [x2, y2]]) {
     c.beginPath();
-    c.arc(px, py, 5, 0, Math.PI * 2);
+    c.arc(px, py, isSelected ? 6.5 : 5, 0, Math.PI * 2);
     c.fill();
+    if (isSelected) c.stroke();
   }
 
   // Optional range band tick marks along the line (e.g. 6", 12", 18", 24")
@@ -1052,7 +1092,7 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
 
   for (const stamp of snapshot.stamps ?? []) {
     if ((stamp.renderPlane ?? "floor") === "floor") {
-      drawStamp(c, stamp, width, height, masks, pendingLabels);
+      drawStamp(c, stamp, width, height, masks, pendingLabels, output);
     }
   }
   for (const hl of snapshot.highlights ?? []) {
@@ -1061,7 +1101,7 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
     }
   }
   for (const ruler of [...(snapshot.rulers ?? []), ...(previewRuler ? [previewRuler] : [])]) {
-    drawRuler(c, ruler, width, height, masks, pendingLabels);
+    drawRuler(c, ruler, width, height, masks, pendingLabels, output);
   }
   drawActiveLosCheck(c, width, height, pendingLabels);
   drawTacticalFx(c, width, height);
@@ -1075,7 +1115,7 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
   drawStatefulLayerRooms(c, board, width, height, "surface", output, masks, pendingLabels);
   for (const stamp of snapshot.stamps ?? []) {
     if (stamp.renderPlane === "surface" || stamp.renderPlane === "overlay") {
-      drawStamp(c, stamp, width, height, masks, pendingLabels);
+      drawStamp(c, stamp, width, height, masks, pendingLabels, output);
     }
   }
   for (const hl of snapshot.highlights ?? []) {

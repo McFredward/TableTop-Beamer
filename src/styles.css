@@ -109,6 +109,7 @@ body[data-output-role="final-output"] .stage {
 }
 
 body[data-output-role="final-output"] #board-image,
+body[data-output-role="final-output"] #dashboard-live-camera-canvas,
 body[data-output-role="final-output"] #control-panel,
 body[data-output-role="final-output"] #room-overlay {
   display: none !important;
@@ -380,6 +381,7 @@ body[data-output-role="final-output"] #stage>*:not(#fx-canvas):not(#room-overlay
 }
 
 #board-image,
+#dashboard-live-camera-canvas,
 #fx-canvas,
 #fx-gl-canvas,
 #room-overlay {
@@ -461,9 +463,17 @@ body[data-output-role="final-output"] #stage>*:not(#fx-canvas):not(#room-overlay
   filter: saturate(0.95) contrast(1.04);
 }
 
+#dashboard-live-camera-canvas {
+  pointer-events: none;
+  display: none;
+  z-index: 0;
+  background: #000;
+}
+
 #fx-canvas {
   pointer-events: none;
   mix-blend-mode: normal;
+  z-index: 1;
 }
 
 #room-overlay {
@@ -2492,6 +2502,7 @@ body[data-output-role="final-output"]:not([data-ssr-tab="true"]) #fx-canvas,
 body[data-output-role="final-output"]:not([data-ssr-tab="true"]) #fx-gl-canvas,
 body[data-output-role="final-output"]:not([data-ssr-tab="true"]) #room-overlay,
 body[data-output-role="final-output"]:not([data-ssr-tab="true"]) #board-image,
+body[data-output-role="final-output"]:not([data-ssr-tab="true"]) #dashboard-live-camera-canvas,
 body[data-output-role="final-output"]:not([data-ssr-tab="true"]) #cluster-pads,
 body[data-output-role="final-output"]:not([data-ssr-tab="true"]) .app-shell,
 body[data-ssr-preview="true"] #stage,
@@ -2499,6 +2510,7 @@ body[data-ssr-preview="true"] #fx-canvas,
 body[data-ssr-preview="true"] #fx-gl-canvas,
 body[data-ssr-preview="true"] #room-overlay,
 body[data-ssr-preview="true"] #board-image,
+body[data-ssr-preview="true"] #dashboard-live-camera-canvas,
 body[data-ssr-preview="true"] #cluster-pads,
 body[data-ssr-preview="true"] .app-shell {
   display: none !important;

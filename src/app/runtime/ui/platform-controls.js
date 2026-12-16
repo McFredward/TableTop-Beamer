@@ -7,6 +7,7 @@
 
 import {
   formatDistance,
+  generateParametricPolygon,
   measureBoardDistance,
   normalizePlatformFeatures,
   unitToBoard,
@@ -19,6 +20,7 @@ import {
   loadRgbaFrameFromSource,
   scanTerrainFromFrames,
 } from "../vision/table-object-scanner.js";
+import { createLiveTableCameraController } from "../vision/live-table-camera.js";
 
 const COLOR_SWATCHES = Object.freeze([
   { id: "cyan", label: "Blue", hex: "#38bdf8" },
@@ -71,13 +73,41 @@ let rulerDragStart = null;
 let statusMessage = "";
 
 // Object-centric wargame selection & live camera tracking state
-let selectedObject = null; // { kind: "figure" | "terrain", id: string } | null
+let selectedObject = null; // { kind: "figure" | "terrain" | "ruler" | "stamp", id: string } | null
 let pendingTargetAction = null; // null | "los" | "fire"
 let draggingFigureId = null;
+let draggingFigureStartPose = null;
 let liveTrackTimer = null;
 let liveTrackBusy = false;
+let scanBusy = false;
+let scanStatusMessage = "";
 let cachedEmptyRef = { src: null, frame: null };
 let cachedTerrainRef = { src: null, frame: null };
+let lastCalibratedAt = null;
+let liveCameraState = { enabled: false, streaming: false, calibrated: false, sequence: 0 };
+
+const liveCamera = createLiveTableCameraController({
+  canvasId: "dashboard-live-camera-canvas",
+  getBoardId: () => activeBoardId,
+  getBoardDimensions: () => {
+    const img = document.getElementById("board-image");
+    if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      return { width: img.naturalWidth, height: img.naturalHeight };
+    }
+    const ar = snapshot?.config?.surface?.tableShape?.aspectRatio;
+    if (ar > 0.25 && ar < 4.5) return { width: Math.round(ar * 1000), height: 1000 };
+    const ps = snapshot?.config?.physicalSize;
+    if (ps?.width > 0 && ps?.height > 0) return { width: ps.width, height: ps.height };
+    return { width: 16, height: 9 };
+  },
+  onStateChange: (nextState) => {
+    const changed = nextState.streaming !== liveCameraState.streaming ||
+      nextState.enabled !== liveCameraState.enabled ||
+      nextState.calibrated !== liveCameraState.calibrated;
+    liveCameraState = nextState;
+    if (changed) renderDashboardPanel();
+  },
+});
 
 // 3-step New Board Wizard state
 let wizard = createDefaultWizardState();
@@ -169,9 +199,28 @@ function getSelectedTerrain() {
   return (snapshot?.terrainObjects ?? []).find(t => t.id === selectedObject.id) ?? null;
 }
 
+function getSelectedRuler() {
+  if (selectedObject?.kind !== "ruler") return null;
+  return (snapshot?.rulers ?? []).find(r => r.id === selectedObject.id) ?? null;
+}
+
+function getSelectedStamp() {
+  if (selectedObject?.kind !== "stamp") return null;
+  return (snapshot?.stamps ?? []).find(s => s.id === selectedObject.id) ?? null;
+}
+
+function distPointToSegment(pt, a, b) {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len2 = dx * dx + dy * dy;
+  if (len2 <= 1e-9) return Math.hypot(pt[0] - a[0], pt[1] - a[1]);
+  const t = Math.max(0, Math.min(1, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / len2));
+  return Math.hypot(pt[0] - (a[0] + t * dx), pt[1] - (a[1] + t * dy));
+}
+
 function findObjectAtStagePoint(pt) {
   const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
-  // Figures take hit-test priority over terrain footprints underneath them
+  // 1. Figures take top hit-test priority
   const figures = snapshot?.figureObjects ?? [];
   let bestFig = null;
   let bestDist = Infinity;
@@ -186,6 +235,41 @@ function findObjectAtStagePoint(pt) {
   }
   if (bestFig) return { kind: "figure", object: bestFig };
 
+  // 2. Rulers (line segment hit-test)
+  const rulers = snapshot?.rulers ?? [];
+  let bestRuler = null;
+  let bestRulerDist = 0.020;
+  for (let i = rulers.length - 1; i >= 0; i--) {
+    const r = rulers[i];
+    if (!r?.start || !r?.end) continue;
+    const d = distPointToSegment(pt, r.start, r.end);
+    if (d < bestRulerDist) {
+      bestRulerDist = d;
+      bestRuler = r;
+    }
+  }
+  if (bestRuler) return { kind: "ruler", object: bestRuler };
+
+  // 3. Stamps / Templates
+  const stamps = snapshot?.stamps ?? [];
+  for (let i = stamps.length - 1; i >= 0; i--) {
+    const st = stamps[i];
+    if (!st?.center) continue;
+    if (st.kind === "arrow" && st.target) {
+      if (distPointToSegment(pt, st.center, st.target) < 0.024) return { kind: "stamp", object: st };
+      continue;
+    }
+    if (Math.hypot(pt[0] - st.center[0], pt[1] - st.center[1]) < 0.028) {
+      return { kind: "stamp", object: st };
+    }
+    const shapeKind = st.kind === "effect" ? "circle" : st.kind;
+    const poly = generateParametricPolygon({ ...st, kind: shapeKind }, st.center, size, st.rotationDeg ?? 0);
+    if (poly.length >= 3 && pointInPolygon(pt, poly)) {
+      return { kind: "stamp", object: st };
+    }
+  }
+
+  // 4. Terrain buildings (lowest priority since figures/rulers sit on top)
   const terrains = snapshot?.terrainObjects ?? [];
   for (let i = terrains.length - 1; i >= 0; i--) {
     const t = terrains[i];
@@ -194,6 +278,150 @@ function findObjectAtStagePoint(pt) {
     }
   }
   return null;
+}
+
+function pushUndoEntry(label, undoFn, redoFn) {
+  const mgr = window.TT_BEAMER_DASHBOARD_UNDO;
+  if (!mgr?.push) return;
+  mgr.setActiveBoardId(activeBoardId);
+  mgr.push({
+    boardId: activeBoardId,
+    label,
+    undo: async () => {
+      await undoFn();
+      setStatus(`Undid: ${label}`);
+    },
+    redo: async () => {
+      await redoFn();
+      setStatus(`Redid: ${label}`);
+    },
+  });
+}
+
+async function deleteObjectByRef(ref, { recordUndo = true } = {}) {
+  if (!ref || !activeBoardId) return false;
+  const boardId = activeBoardId;
+  if (ref.kind === "ruler") {
+    const ruler = (snapshot?.rulers ?? []).find(r => r.id === ref.id);
+    if (!ruler) return false;
+    const saved = structuredClone(ruler);
+    const res = await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: saved.id } });
+    if (res.snapshot) applySnapshot(res.snapshot);
+    if (selectedObject?.kind === "ruler" && selectedObject.id === saved.id) selectObject(null);
+    if (recordUndo) {
+      pushUndoEntry("Delete measurement", async () => {
+        const r = await apiJson("/api/platform/tools/ruler", { method: "POST", body: { boardId, ruler: saved } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+      }, async () => {
+        const r = await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: saved.id } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+      });
+    }
+    return true;
+  }
+  if (ref.kind === "stamp") {
+    const stamp = (snapshot?.stamps ?? []).find(s => s.id === ref.id);
+    if (!stamp) return false;
+    const saved = structuredClone(stamp);
+    const res = await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: saved.id } });
+    if (res.snapshot) applySnapshot(res.snapshot);
+    if (selectedObject?.kind === "stamp" && selectedObject.id === saved.id) selectObject(null);
+    if (recordUndo) {
+      pushUndoEntry(`Delete ${saved.label || "template"}`, async () => {
+        await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: saved } });
+        await refreshSnapshot(boardId);
+      }, async () => {
+        const r = await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: saved.id } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+      });
+    }
+    return true;
+  }
+  if (ref.kind === "figure") {
+    const fig = (snapshot?.figureObjects ?? []).find(f => f.id === ref.id);
+    if (!fig) return false;
+    const saved = structuredClone(fig);
+    const res = await apiJson("/api/platform/objects/figures", { method: "DELETE", body: { boardId, id: saved.id } });
+    if (res.snapshot) applySnapshot(res.snapshot);
+    if (selectedObject?.kind === "figure" && selectedObject.id === saved.id) selectObject(null);
+    if (recordUndo) {
+      pushUndoEntry(`Delete ${saved.name || "figure"}`, async () => {
+        const r = await apiJson("/api/platform/objects/figures", { method: "POST", body: { boardId, figure: saved } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+      }, async () => {
+        const r = await apiJson("/api/platform/objects/figures", { method: "DELETE", body: { boardId, id: saved.id } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+      });
+    }
+    return true;
+  }
+  if (ref.kind === "terrain") {
+    const ter = (snapshot?.terrainObjects ?? []).find(t => t.id === ref.id);
+    if (!ter) return false;
+    const saved = structuredClone(ter);
+    const res = await apiJson("/api/platform/objects/terrain", { method: "DELETE", body: { boardId, id: saved.id } });
+    if (res.snapshot) applySnapshot(res.snapshot);
+    if (selectedObject?.kind === "terrain" && selectedObject.id === saved.id) selectObject(null);
+    if (recordUndo) {
+      pushUndoEntry(`Delete ${saved.name || "building"}`, async () => {
+        const r = await apiJson("/api/platform/objects/terrain", { method: "POST", body: { boardId, terrain: saved } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+      }, async () => {
+        const r = await apiJson("/api/platform/objects/terrain", { method: "DELETE", body: { boardId, id: saved.id } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+      });
+    }
+    return true;
+  }
+  return false;
+}
+
+function deleteSelectedObject() {
+  if (!selectedObject) return false;
+  void deleteObjectByRef(selectedObject, { recordUndo: true });
+  return true;
+}
+
+async function clearAllOverlays({ recordUndo = true } = {}) {
+  const boardId = activeBoardId;
+  if (!boardId) return;
+  const prevRulers = structuredClone(snapshot?.rulers ?? []);
+  const prevStamps = structuredClone(snapshot?.stamps ?? []);
+  const prevRings = (snapshot?.figureObjects ?? [])
+    .filter(fg => fg.showMoveRing || fg.showWeaponRing || fg.showAuraRing || fg.showFacingArc)
+    .map(fg => ({
+      id: fg.id,
+      showMoveRing: Boolean(fg.showMoveRing),
+      showWeaponRing: Boolean(fg.showWeaponRing),
+      showAuraRing: Boolean(fg.showAuraRing),
+      showFacingArc: Boolean(fg.showFacingArc),
+    }));
+
+  await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, all: true } });
+  await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, all: true } });
+  await apiJson("/api/platform/tools/highlights", { method: "POST", body: { boardId, highlights: [] } });
+  await apiJson("/api/platform/objects/los", { method: "POST", body: { boardId, clear: true } });
+  await apiJson("/api/platform/objects/screen", { method: "POST", body: { boardId, clear: true } });
+  for (const fg of prevRings) {
+    await apiJson("/api/platform/objects/figures", {
+      method: "PATCH",
+      body: { boardId, figure: { id: fg.id, showMoveRing: false, showWeaponRing: false, showAuraRing: false, showFacingArc: false } },
+    });
+  }
+  if (selectedObject?.kind === "ruler" || selectedObject?.kind === "stamp") selectObject(null);
+  await refreshSnapshot(boardId);
+  setStatus("Cleared all measurements, templates & tactical overlays.");
+
+  if (recordUndo && (prevRulers.length || prevStamps.length || prevRings.length)) {
+    pushUndoEntry("Clear all overlays", async () => {
+      for (const r of prevRulers) await apiJson("/api/platform/tools/ruler", { method: "POST", body: { boardId, ruler: r } });
+      for (const s of prevStamps) await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: s } });
+      for (const fg of prevRings) await apiJson("/api/platform/objects/figures", { method: "PATCH", body: { boardId, figure: fg } });
+      await refreshSnapshot(boardId);
+    }, async () => {
+      await clearAllOverlays({ recordUndo: false });
+    });
+  }
 }
 
 async function getEmptyTableFrame() {
@@ -214,44 +442,148 @@ async function getTerrainRefFrame() {
   return frame;
 }
 
-async function runCameraTerrainScan() {
-  setStatus("Scanning 3D buildings from camera…");
-  try {
-    const [emptyFrame, liveFrame] = await Promise.all([
-      getEmptyTableFrame(),
-      loadRgbaFrameFromSource("/api/platform/camera/latest-frame", 640),
-    ]);
-    const tableContour = snapshot?.config?.surface?.tableShape?.fitMode === "table-shape"
-      ? snapshot.config.surface.tableShape.contour
-      : null;
-    const detected = scanTerrainFromFrames(emptyFrame, liveFrame, {
-      tableContour,
-      physicalSize: snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" },
-      rigPose: snapshot?.config?.rigPose ?? null,
-    });
-    const res = await apiJson("/api/platform/objects/terrain/scan", {
-      method: "POST",
-      body: { boardId: activeBoardId, terrainObjects: detected, replaceScanned: true, captureTerrainRef: true },
-    });
-    cachedTerrainRef = { src: null, frame: null };
-    if (res.snapshot) applySnapshot(res.snapshot);
-    setStatus(detected.length
-      ? `Scanned ${detected.length} building${detected.length === 1 ? "" : "s"} — LoS & 3D shadow masks updated.`
-      : "No buildings detected above 2.2\" — place terrain on the table or use + Building.");
-  } catch (err) {
-    setStatus(err.message || "Terrain scan failed.");
+function setScanStatus(msg) {
+  scanStatusMessage = msg || "";
+  const el = document.getElementById("platform-scan-status");
+  if (el) {
+    el.textContent = scanStatusMessage;
+    el.hidden = !scanStatusMessage;
   }
 }
 
-async function runCameraFigureScan({ silent = false } = {}) {
-  if (liveTrackBusy) return;
-  liveTrackBusy = true;
-  if (!silent) setStatus("Detecting & tracking figures from camera…");
+// Active projector structured-light test-pattern burst:
+//   1. Blank projector ("dark") -> capture pixel-aligned rectified top-down frame (zero overlay contamination!)
+//   2. Project calibrated 3D checkerboard ("checker") -> capture rectified pattern frame (detects even light/grey minis via 3D phase shift & cast shadows!)
+//   3. Restore normal projector output immediately in finally.
+async function runActiveScanBurst(targetWidth, targetHeight, labelPrefix = "Scanning") {
+  let darkFrame = null;
+  let patternFrame = null;
+  let patternSpec = null;
+  let usedPattern = false;
+  const cols = 16;
+  const rows = 10;
+
   try {
-    const [refFrame, liveFrame] = await Promise.all([
-      getTerrainRefFrame(),
-      loadRgbaFrameFromSource("/api/platform/camera/latest-frame", 640),
-    ]);
+    setScanStatus(`${labelPrefix}: 1/2 capturing clean unlit tabletop…`);
+    const darkAck = await apiJson("/api/platform/scan/pattern", {
+      method: "POST",
+      body: { boardId: activeBoardId, mode: "dark", step: 1 },
+    }).catch(() => ({ outputClients: 0, frameSequence: 0 }));
+
+    darkFrame = await liveCamera.captureRectifiedFrame({
+      targetWidth,
+      targetHeight,
+      waitForFreshAfterSeq: darkAck.outputClients > 0 ? (darkAck.frameSequence || liveCamera.getLastSequence()) : 0,
+      timeoutMs: 1800,
+    });
+
+    if (darkAck.outputClients > 0) {
+      setScanStatus(`${labelPrefix}: 2/2 projecting 3D structured-light pattern…`);
+      const patAck = await apiJson("/api/platform/scan/pattern", {
+        method: "POST",
+        body: { boardId: activeBoardId, mode: "checker", cols, rows, step: 2 },
+      }).catch(() => ({ outputClients: 0, frameSequence: 0 }));
+      if (patAck.outputClients > 0) {
+        patternFrame = await liveCamera.captureRectifiedFrame({
+          targetWidth,
+          targetHeight,
+          waitForFreshAfterSeq: patAck.frameSequence || darkFrame.sequence || liveCamera.getLastSequence(),
+          timeoutMs: 1800,
+        });
+        patternSpec = { mode: "checker", cols, rows };
+        usedPattern = true;
+      }
+    }
+  } finally {
+    await apiJson("/api/platform/scan/pattern", {
+      method: "POST",
+      body: { boardId: activeBoardId, mode: null },
+    }).catch(() => {});
+  }
+
+  return { darkFrame, patternFrame, patternSpec, usedPattern };
+}
+
+async function runCameraTerrainScan() {
+  if (scanBusy) return;
+  scanBusy = true;
+  setScanStatus("Preparing 3D terrain scan…");
+  renderDashboardPanel();
+  try {
+    const emptyFrame = await getEmptyTableFrame();
+    const { darkFrame, patternFrame, patternSpec, usedPattern } = await runActiveScanBurst(
+      emptyFrame.width,
+      emptyFrame.height,
+      "Terrain scan",
+    );
+    const tableContour = snapshot?.config?.surface?.tableShape?.fitMode === "table-shape"
+      ? snapshot.config.surface.tableShape.contour
+      : null;
+    const detected = scanTerrainFromFrames(emptyFrame, darkFrame, {
+      tableContour,
+      physicalSize: snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" },
+      rigPose: snapshot?.config?.rigPose ?? null,
+      patternFrame,
+      patternSpec,
+    });
+    // Store the clean top-down rectified dark frame as terrainRefSrc so subsequent Figure Scans compare pixel-for-pixel!
+    const terrainRefDataUrl = liveCamera.frameToJpegDataUrl(darkFrame, 0.88);
+    const res = await apiJson("/api/platform/objects/terrain/scan", {
+      method: "POST",
+      body: {
+        boardId: activeBoardId,
+        terrainObjects: detected,
+        replaceScanned: true,
+        ...(terrainRefDataUrl ? { terrainRefDataUrl } : { captureTerrainRef: true }),
+      },
+    });
+    cachedTerrainRef = { src: res.snapshot?.terrainRefSrc ?? null, frame: darkFrame };
+    if (res.snapshot) applySnapshot(res.snapshot);
+    const tag = usedPattern ? " (3D test pattern)" : "";
+    const msg = detected.length
+      ? `Scanned ${detected.length} building${detected.length === 1 ? "" : "s"}${tag} — LoS & 3D shadows updated.`
+      : `No buildings > 2.2" detected${tag} — place 3D terrain or use + Building.`;
+    setScanStatus(msg);
+    setStatus(msg);
+  } catch (err) {
+    const msg = err.message || "Terrain scan failed (check camera connection).";
+    setScanStatus(msg);
+    setStatus(msg);
+  } finally {
+    scanBusy = false;
+    renderDashboardPanel();
+  }
+}
+
+async function runCameraFigureScan({ silent = false, useActivePattern = !silent } = {}) {
+  if (liveTrackBusy || (scanBusy && !silent)) return;
+  liveTrackBusy = true;
+  if (!silent) {
+    scanBusy = true;
+    setScanStatus("Preparing figure scan…");
+    renderDashboardPanel();
+  }
+  try {
+    const refFrame = await getTerrainRefFrame();
+    let liveFrame;
+    let patternFrame = null;
+    let patternSpec = null;
+    let usedPattern = false;
+
+    if (useActivePattern) {
+      const burst = await runActiveScanBurst(refFrame.width, refFrame.height, "Figure scan");
+      liveFrame = burst.darkFrame;
+      patternFrame = burst.patternFrame;
+      patternSpec = burst.patternSpec;
+      usedPattern = burst.usedPattern;
+    } else {
+      liveFrame = await liveCamera.captureRectifiedFrame({
+        targetWidth: refFrame.width,
+        targetHeight: refFrame.height,
+        reuseRecentMs: 360,
+      });
+    }
+
     const tableContour = snapshot?.config?.surface?.tableShape?.fitMode === "table-shape"
       ? snapshot.config.surface.tableShape.contour
       : null;
@@ -261,6 +593,9 @@ async function runCameraFigureScan({ silent = false } = {}) {
       rigPose: snapshot?.config?.rigPose ?? null,
       previousFigures: snapshot?.figureObjects ?? [],
       blindSpotPolygons: snapshot?.occlusion?.cameraBlindSpotPolygons ?? [],
+      patternFrame,
+      patternSpec,
+      suppressProjectedOverlays: !useActivePattern,
     });
     const res = await apiJson("/api/platform/objects/figures/sync", {
       method: "POST",
@@ -269,12 +604,25 @@ async function runCameraFigureScan({ silent = false } = {}) {
     if (res.snapshot) applySnapshot(res.snapshot);
     if (!silent) {
       const occluded = tracked.filter(f => f.trackingStatus === "occluded").length;
-      setStatus(`Tracking ${tracked.length} figure${tracked.length === 1 ? "" : "s"}${occluded ? ` (${occluded} in blind spot)` : ""}.`);
+      const tag = usedPattern ? " (3D test pattern)" : "";
+      const msg = tracked.length
+        ? `Tracking ${tracked.length} figure${tracked.length === 1 ? "" : "s"}${tag}${occluded ? ` (${occluded} in blind spot)` : ""}.`
+        : `No figures detected${tag} — place miniatures on the table or use + Figure.`;
+      setScanStatus(msg);
+      setStatus(msg);
     }
   } catch (err) {
-    if (!silent) setStatus(err.message || "Figure scan failed.");
+    if (!silent) {
+      const msg = err.message || "Figure scan failed (check camera connection).";
+      setScanStatus(msg);
+      setStatus(msg);
+    }
   } finally {
     liveTrackBusy = false;
+    if (!silent) {
+      scanBusy = false;
+      renderDashboardPanel();
+    }
   }
 }
 
@@ -282,19 +630,73 @@ function toggleLiveTracking() {
   if (liveTrackTimer) {
     clearInterval(liveTrackTimer);
     liveTrackTimer = null;
+    setScanStatus("Live figure tracking paused.");
     setStatus("Live figure tracking paused.");
     renderDashboardPanel();
     return;
   }
-  void runCameraFigureScan();
-  liveTrackTimer = setInterval(() => void runCameraFigureScan({ silent: true }), 1600);
-  setStatus("Live camera figure tracking active.");
+  // Initial scan uses the active 3D test pattern for rock-solid acquisition, then continuous silent live tracking follows movements!
+  void runCameraFigureScan({ silent: false, useActivePattern: true });
+  liveTrackTimer = setInterval(() => void runCameraFigureScan({ silent: true, useActivePattern: false }), 1400);
+  setScanStatus("Live figure tracking active — moves follow automatically.");
+  setStatus("Live figure tracking active.");
   renderDashboardPanel();
 }
 
 function hasDashboardTools() {
   const f = activeFeatures();
-  return Boolean(f.measuringTools || f.layers || f.tableHud || hasActiveTransientTools());
+  return Boolean(f.measuringTools || f.layers || f.tableHud || f.terrainOcclusion3d || hasActiveTransientTools());
+}
+
+function getPreferredLiveCameraEnabled() {
+  const surface = snapshot?.config?.surface;
+  if (!surface) return false;
+  if (surface.dashboardViewMode === "live-camera") return true;
+  if (surface.dashboardViewMode === "snapshot") return false;
+  return surface.backgroundMode === "camera-snapshot";
+}
+
+async function setDashboardLiveCameraMode(enabled) {
+  liveCamera.setEnabled(enabled);
+  const surface = snapshot?.config?.surface ?? {};
+  const nextMode = enabled ? "live-camera" : "snapshot";
+  if (snapshot?.config?.surface) snapshot.config.surface.dashboardViewMode = nextMode;
+  renderDashboardPanel();
+  try {
+    const res = await apiJson("/api/platform/config", {
+      method: "PUT",
+      body: {
+        boardId: activeBoardId,
+        config: {
+          surface: {
+            ...surface,
+            dashboardViewMode: nextMode,
+          },
+        },
+      },
+    });
+    if (res.snapshot) applySnapshot(res.snapshot);
+  } catch { /* live toggle still applied locally */ }
+}
+
+function detectClassicDashboardContent() {
+  const roomSelect = document.getElementById("room-animation-select");
+  const insideHost = document.getElementById("inside-global-buttons");
+  const outsideHost = document.getElementById("outside-global-buttons");
+  const runningList = document.getElementById("running-animations");
+  const hasRoomAnims = Boolean(roomSelect && roomSelect.options.length > 0);
+  const hasInsideAnims = Boolean(insideHost && insideHost.querySelector("button"));
+  const hasOutsideAnims = Boolean(outsideHost && outsideHost.querySelector("button"));
+  // Empty #running-animations contains a static placeholder <li> without action buttons;
+  // real active animations always render Stop/Edit buttons inside the list.
+  const hasRunningAnims = Boolean(runningList && runningList.querySelector("button"));
+  return { hasRoomAnims, hasInsideAnims, hasOutsideAnims, hasRunningAnims };
+}
+
+function shouldDockModularTools() {
+  if (!hasDashboardTools()) return false;
+  const { hasRoomAnims, hasInsideAnims, hasOutsideAnims } = detectClassicDashboardContent();
+  return !hasRoomAnims && !hasInsideAnims && !hasOutsideAnims;
 }
 
 function setStatus(msg) {
@@ -343,12 +745,42 @@ function checkboxRow(caption, checked, onChange, hint = "") {
 
 function syncDashboardToolButtonVisibility() {
   const btn = document.getElementById("dashboard-platform-tools-button");
-  const panel = document.getElementById("dashboard-platform-tools");
+  const drawer = document.getElementById("dashboard-platform-tools");
+  const dock = document.getElementById("dashboard-modular-tools-dock");
+  const inSettings = document.getElementById("control-panel")?.dataset?.activeView === "settings";
   const visible = hasDashboardTools();
-  if (btn) btn.hidden = !visible;
-  if (!visible && panel) {
-    panel.hidden = true;
+  const dockMode = shouldDockModularTools();
+  const { hasRoomAnims, hasInsideAnims, hasOutsideAnims, hasRunningAnims } = detectClassicDashboardContent();
+
+  // Generic modular panel visibility: ONLY toggle `.modular-panel-hidden` (never overwrite
+  // TT-Beamer's `.hidden` / `.view-hidden` view-exclusivity attributes when switching to Settings!).
+  const setModularHidden = (id, shouldHide) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle("modular-panel-hidden", Boolean(shouldHide));
+  };
+  setModularHidden("quick-mode-panel", dockMode && !hasRoomAnims);
+  setModularHidden("room-animation-panel", dockMode && !hasRoomAnims);
+  setModularHidden("inside-global-panel", dockMode && !hasInsideAnims);
+  setModularHidden("outside-global-panel", dockMode && !hasOutsideAnims);
+  setModularHidden("running-overview-panel", dockMode && !hasRunningAnims && !hasRoomAnims && !hasInsideAnims && !hasOutsideAnims);
+
+  if (dock) {
+    dock.classList.toggle("modular-panel-hidden", !dockMode);
+    if (inSettings) {
+      dock.hidden = true;
+    } else {
+      dock.hidden = !dockMode;
+    }
+  }
+  if (btn) {
+    btn.hidden = !visible || dockMode;
+  }
+  if ((!visible || dockMode) && drawer) {
+    drawer.hidden = true;
     btn?.setAttribute("aria-expanded", "false");
+  }
+  if (!visible) {
     activeTool = "none";
   }
 }
@@ -357,8 +789,22 @@ function applySnapshot(next) {
   if (!next || typeof next !== "object") return;
   snapshot = next;
   activeBoardId = next.boardId || activeBoardId;
+  window.TT_BEAMER_DASHBOARD_UNDO?.setActiveBoardId?.(activeBoardId);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
   window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(snapshot);
+
+  const nextCalAt = next.config?.surface?.tableShape?.calibratedAt ?? null;
+  if (nextCalAt && nextCalAt !== lastCalibratedAt) {
+    lastCalibratedAt = nextCalAt;
+    cachedEmptyRef = { src: null, frame: null };
+    cachedTerrainRef = { src: null, frame: null };
+    liveCamera.invalidateMap();
+  }
+  const wantLive = hasDashboardTools() && getPreferredLiveCameraEnabled();
+  if (liveCamera.isEnabled() !== wantLive) {
+    liveCamera.setEnabled(wantLive);
+  }
+
   syncDashboardToolButtonVisibility();
   renderDashboardPanel();
   renderBoardModulesPanel();
@@ -375,103 +821,293 @@ async function refreshSnapshot(boardId = activeBoardId) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Dashboard Tools Panel (shown ONLY when enabled for the active board!)
+// 1. Modular Dashboard Tabletop Tools (Always-open Dock OR Hybrid Drawer)
 // ---------------------------------------------------------------------------
 
+const PRIMARY_TOOL_CARDS = Object.freeze([
+  { id: "none", label: "Select / Move", hint: "Tap & drag" },
+  { id: "ruler", label: "Measure", hint: "Live tape" },
+  { id: "los", label: "Line of Sight", hint: "Terrain LoS" },
+  { id: "stamp:screen-9in", label: '9" Screen', hint: "Deep strike", templateId: "screen-9in" },
+  { id: "stamp:aura-6in", label: '6" Move', hint: "Move aura", templateId: "aura-6in" },
+  { id: "stamp:blast-3in", label: '3" Blast', hint: "Blast circle", templateId: "blast-3in" },
+  { id: "stamp:cone-8in", label: '8" Cone', hint: "Flamer arc", templateId: "cone-8in" },
+  { id: "place-figure", label: "+ Figure", hint: "Tap to place" },
+  { id: "place-terrain", label: "+ Building", hint: "Tap to place" },
+]);
+
 function renderDashboardPanel() {
-  const host = document.getElementById("dashboard-platform-tools");
+  const dockHost = document.getElementById("dashboard-modular-tools-dock");
+  const drawerHost = document.getElementById("dashboard-platform-tools");
+  const dockMode = shouldDockModularTools();
+  const host = dockMode && dockHost ? dockHost : drawerHost;
   if (!host) return;
+  if (dockHost && dockHost !== host) dockHost.replaceChildren();
+  if (drawerHost && drawerHost !== host) drawerHost.replaceChildren();
   host.replaceChildren();
+  if (!hasDashboardTools()) return;
 
   const f = activeFeatures();
   const cfg = snapshot?.config;
   const state = snapshot?.boardState ?? {};
+  const size = cfg?.physicalSize;
+  const undoMgr = window.TT_BEAMER_DASHBOARD_UNDO;
 
-  // 1a. Object-Centric Tabletop Controls (Buildings & Figures — Scan, Track, Click for LoS/Ranges/FX)
+  // 1a. Header (when docked as primary panel) + Live Camera toggle switch
+  if (dockMode) {
+    const header = document.createElement("div");
+    header.className = "dashboard-panel-heading platform-dock-header";
+    const h2 = document.createElement("h2");
+    h2.textContent = "Tabletop tools";
+    header.append(h2);
+    if (size) {
+      const badge = document.createElement("span");
+      badge.className = "platform-scale-chip";
+      badge.textContent = `${size.width} × ${size.height} ${size.unit}`;
+      header.append(badge);
+    }
+    host.append(header);
+  }
+
+  // Live rectified camera background switch (toggleable anytime on Dashboard!)
+  if (f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot") {
+    const liveOn = liveCamera.isEnabled();
+    const liveSwitch = document.createElement("button");
+    liveSwitch.id = "platform-live-camera-switch";
+    liveSwitch.type = "button";
+    liveSwitch.className = "dashboard-switch platform-live-switch";
+    liveSwitch.setAttribute("role", "switch");
+    liveSwitch.setAttribute("aria-checked", liveOn ? "true" : "false");
+    const lbl = document.createElement("span");
+    lbl.className = "dashboard-switch-label";
+    const dot = document.createElement("span");
+    dot.className = `platform-live-dot${liveOn && liveCameraState.streaming ? " is-live" : ""}`;
+    dot.setAttribute("aria-hidden", "true");
+    const txt = document.createElement("span");
+    txt.textContent = "Live camera";
+    const stateSpan = document.createElement("span");
+    stateSpan.className = "platform-live-state";
+    stateSpan.textContent = liveOn ? (liveCameraState.streaming ? "Live" : "Waiting…") : "Snapshot";
+    lbl.append(dot, txt, stateSpan);
+    const track = document.createElement("span");
+    track.className = "dashboard-switch-track";
+    track.setAttribute("aria-hidden", "true");
+    liveSwitch.append(lbl, track);
+    liveSwitch.addEventListener("click", () => void setDashboardLiveCameraMode(!liveCamera.isEnabled()));
+    host.append(liveSwitch);
+  }
+
+  // 1b. Quick Undo / Redo / Delete / Clear bar (always 1-click accessible!)
+  const quickBar = document.createElement("div");
+  quickBar.className = "platform-quickbar";
+
+  const undoBtn = document.createElement("button");
+  undoBtn.id = "platform-undo-btn";
+  undoBtn.type = "button";
+  undoBtn.className = "rd-btn rd-btn-ghost platform-quick-btn";
+  undoBtn.textContent = "↩ Undo";
+  undoBtn.title = undoMgr?.peekUndo?.()?.label ? `Undo: ${undoMgr.peekUndo().label} (Ctrl+Z)` : "Undo (Ctrl+Z)";
+  undoBtn.disabled = !undoMgr?.canUndo?.();
+  undoBtn.addEventListener("click", () => void undoMgr?.undo?.());
+
+  const redoBtn = document.createElement("button");
+  redoBtn.id = "platform-redo-btn";
+  redoBtn.type = "button";
+  redoBtn.className = "rd-btn rd-btn-ghost platform-quick-btn";
+  redoBtn.textContent = "↪ Redo";
+  redoBtn.title = undoMgr?.peekRedo?.()?.label ? `Redo: ${undoMgr.peekRedo().label} (Ctrl+Y)` : "Redo (Ctrl+Y)";
+  redoBtn.disabled = !undoMgr?.canRedo?.();
+  redoBtn.addEventListener("click", () => void undoMgr?.redo?.());
+
+  const delSelBtn = document.createElement("button");
+  delSelBtn.id = "platform-delete-selected-btn";
+  delSelBtn.type = "button";
+  delSelBtn.className = selectedObject ? "rd-btn rd-btn-ghost platform-quick-btn is-danger" : "rd-btn rd-btn-ghost platform-quick-btn";
+  delSelBtn.textContent = "Delete";
+  delSelBtn.title = "Delete selected item (Del / Entf)";
+  delSelBtn.disabled = !selectedObject;
+  delSelBtn.addEventListener("click", () => deleteSelectedObject());
+
+  const clearAllBtn = document.createElement("button");
+  clearAllBtn.id = "platform-clear-all-btn";
+  clearAllBtn.type = "button";
+  clearAllBtn.className = hasActiveTransientTools() ? "rd-btn rd-btn-ghost platform-quick-btn is-danger" : "rd-btn rd-btn-ghost platform-quick-btn";
+  clearAllBtn.textContent = "Clear all";
+  clearAllBtn.title = "Clear all rulers, templates & rings (undoable with Ctrl+Z)";
+  clearAllBtn.disabled = !hasActiveTransientTools();
+  clearAllBtn.addEventListener("click", () => void clearAllOverlays({ recordUndo: true }));
+
+  quickBar.append(undoBtn, redoBtn, delSelBtn, clearAllBtn);
+  host.append(quickBar);
+
+  // 1c. Primary Tool Mode Grid (Prominent Obsidian Animation-Button style!)
   if (f.measuringTools) {
-    const objSection = document.createElement("div");
-    objSection.className = "platform-objects-section";
+    const toolSection = document.createElement("div");
+    toolSection.className = "platform-subblock";
+    const toolHeading = document.createElement("span");
+    toolHeading.className = "platform-field-label";
+    toolHeading.textContent = "Active tool";
 
-    const objTitle = document.createElement("span");
-    objTitle.className = "platform-field-label";
+    const toolGrid = document.createElement("div");
+    toolGrid.id = "platform-primary-tool-grid";
+    toolGrid.className = "platform-tool-grid";
+
+    for (const card of PRIMARY_TOOL_CARDS) {
+      const isStampCard = Boolean(card.templateId);
+      const isActive = isStampCard
+        ? (activeTool === "stamp" && selectedStampTemplateId === card.templateId)
+        : activeTool === card.id;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = isActive ? "platform-tool-btn is-active" : "platform-tool-btn";
+      btn.dataset.toolId = card.id;
+      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "platform-tool-btn-title";
+      titleSpan.textContent = card.label;
+      const hintSpan = document.createElement("span");
+      hintSpan.className = "platform-tool-btn-hint";
+      hintSpan.textContent = card.hint;
+      btn.append(titleSpan, hintSpan);
+      btn.addEventListener("click", () => {
+        pendingTargetAction = null;
+        if (isStampCard) {
+          if (activeTool === "stamp" && selectedStampTemplateId === card.templateId) {
+            activeTool = "none";
+            setStatus("");
+          } else {
+            activeTool = "stamp";
+            selectedStampTemplateId = card.templateId;
+            setStatus(`Tap on the board to place ${card.label}.`);
+          }
+        } else {
+          activeTool = (card.id !== "none" && activeTool === card.id) ? "none" : card.id;
+          setStatus(
+            activeTool === "none" ? ""
+              : activeTool === "ruler" ? "Drag on the board to measure live distance."
+                : activeTool === "los" ? "Drag between two points to check terrain line of sight."
+                  : activeTool === "place-figure" ? "Tap on the board to place a figure."
+                    : activeTool === "place-terrain" ? "Tap on the board to place a building footprint."
+                      : "",
+          );
+        }
+        renderDashboardPanel();
+      });
+      toolGrid.append(btn);
+    }
+    toolSection.append(toolHeading, toolGrid);
+
+    // Optional color dots + extra templates picker when Measure / LoS / Templates / +Figure is active
+    if (activeTool === "ruler" || activeTool === "los" || activeTool === "stamp" || activeTool === "place-figure") {
+      const colorRow = document.createElement("div");
+      colorRow.className = "platform-color-row";
+      const lbl = document.createElement("span");
+      lbl.className = "platform-field-hint";
+      lbl.textContent = "Color:";
+      colorRow.append(lbl);
+      for (const sw of COLOR_SWATCHES) {
+        const dot = document.createElement("button");
+        dot.type = "button";
+        dot.className = "platform-color-swatch";
+        if (selectedColor === sw.hex) dot.classList.add("is-active");
+        dot.style.backgroundColor = sw.hex;
+        dot.title = sw.label;
+        dot.setAttribute("aria-label", sw.label);
+        dot.addEventListener("click", () => {
+          selectedColor = sw.hex;
+          renderDashboardPanel();
+        });
+        colorRow.append(dot);
+      }
+      toolSection.append(colorRow);
+    }
+
+    if (activeTool === "stamp") {
+      const tplRow = document.createElement("div");
+      tplRow.className = "platform-row";
+      const tplSelect = document.createElement("select");
+      tplSelect.setAttribute("aria-label", "All templates");
+      for (const tpl of DEFAULT_STAMP_TEMPLATES) {
+        tplSelect.add(new Option(tpl.label, tpl.id, tpl.id === selectedStampTemplateId, tpl.id === selectedStampTemplateId));
+      }
+      tplSelect.addEventListener("change", () => {
+        selectedStampTemplateId = tplSelect.value;
+        renderDashboardPanel();
+      });
+      tplRow.append(tplSelect);
+      toolSection.append(tplRow);
+    }
+
+    host.append(toolSection);
+
+    // 1d. Camera Detection & Live Figure Tracking Card
+    const scanSection = document.createElement("div");
+    scanSection.className = "platform-subblock platform-scan-card";
+
     const figCount = snapshot?.figureObjects?.length ?? 0;
     const terCount = snapshot?.terrainObjects?.length ?? 0;
-    objTitle.textContent = `Table objects (${figCount} figures · ${terCount} buildings)`;
+    const scanTitle = document.createElement("span");
+    scanTitle.className = "platform-field-label";
+    scanTitle.textContent = `Camera scan & tracking (${figCount} fig · ${terCount} bldg)`;
 
     const scanGrid = document.createElement("div");
-    scanGrid.className = "platform-pill-group";
+    scanGrid.className = "platform-scan-grid";
 
     const scanTerrainBtn = document.createElement("button");
     scanTerrainBtn.id = "platform-scan-terrain";
     scanTerrainBtn.type = "button";
     scanTerrainBtn.className = "rd-btn rd-btn-ghost";
-    scanTerrainBtn.textContent = "Scan terrain";
+    scanTerrainBtn.textContent = scanBusy ? "Scanning…" : "Scan terrain";
+    scanTerrainBtn.disabled = scanBusy;
+    scanTerrainBtn.title = "Projects a brief 3D test pattern to detect buildings & shadows";
     scanTerrainBtn.addEventListener("click", () => void runCameraTerrainScan());
 
     const scanFigsBtn = document.createElement("button");
     scanFigsBtn.id = "platform-scan-figures";
     scanFigsBtn.type = "button";
     scanFigsBtn.className = "rd-btn rd-btn-ghost";
-    scanFigsBtn.textContent = "Scan figures";
-    scanFigsBtn.addEventListener("click", () => void runCameraFigureScan());
+    scanFigsBtn.textContent = scanBusy ? "Scanning…" : "Scan figures";
+    scanFigsBtn.disabled = scanBusy;
+    scanFigsBtn.title = "Projects a brief 3D test pattern to detect all miniatures on the table";
+    scanFigsBtn.addEventListener("click", () => void runCameraFigureScan({ silent: false, useActivePattern: true }));
 
     const liveTrackBtn = document.createElement("button");
     liveTrackBtn.id = "platform-live-track";
     liveTrackBtn.type = "button";
     liveTrackBtn.className = liveTrackTimer ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
     liveTrackBtn.textContent = liveTrackTimer ? "Live track: On" : "Live track: Off";
+    liveTrackBtn.title = "Continuously track miniatures as you move them across the table";
     liveTrackBtn.addEventListener("click", toggleLiveTracking);
 
-    const addFigBtn = document.createElement("button");
-    addFigBtn.id = "platform-add-figure";
-    addFigBtn.type = "button";
-    addFigBtn.className = activeTool === "place-figure" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-    addFigBtn.textContent = "+ Figure";
-    addFigBtn.addEventListener("click", () => {
-      activeTool = activeTool === "place-figure" ? "none" : "place-figure";
-      pendingTargetAction = null;
-      setStatus(activeTool === "place-figure" ? "Tap on the board to place a figure." : "");
-      renderDashboardPanel();
-    });
-
-    const addTerBtn = document.createElement("button");
-    addTerBtn.id = "platform-add-terrain";
-    addTerBtn.type = "button";
-    addTerBtn.className = activeTool === "place-terrain" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-    addTerBtn.textContent = "+ Building";
-    addTerBtn.addEventListener("click", () => {
-      activeTool = activeTool === "place-terrain" ? "none" : "place-terrain";
-      pendingTargetAction = null;
-      setStatus(activeTool === "place-terrain" ? "Tap on the board to place a building footprint." : "");
-      renderDashboardPanel();
-    });
+    scanGrid.append(scanTerrainBtn, scanFigsBtn, liveTrackBtn);
 
     const hasNeutralWithProto = (snapshot?.figureObjects ?? []).some(fg => fg.team === "neutral" && fg.appearance) &&
       (snapshot?.figureObjects ?? []).some(fg => fg.team !== "neutral" && fg.appearance);
-    const autoTagBtn = document.createElement("button");
-    autoTagBtn.id = "platform-auto-tag-teams";
-    autoTagBtn.type = "button";
-    autoTagBtn.className = "rd-btn rd-btn-ghost";
-    autoTagBtn.textContent = "Auto-tag teams";
-    autoTagBtn.title = "Assign matching team colors to untagged figures using learned army colors";
-    autoTagBtn.addEventListener("click", async () => {
-      const res = await apiJson("/api/platform/objects/figures/auto-tag", {
-        method: "POST",
-        body: { boardId: activeBoardId },
+    if (hasNeutralWithProto) {
+      const autoTagBtn = document.createElement("button");
+      autoTagBtn.id = "platform-auto-tag-teams";
+      autoTagBtn.type = "button";
+      autoTagBtn.className = "rd-btn rd-btn-ghost";
+      autoTagBtn.textContent = "Auto-tag teams";
+      autoTagBtn.title = "Assign matching team colors to untagged figures using learned army colors";
+      autoTagBtn.addEventListener("click", async () => {
+        const res = await apiJson("/api/platform/objects/figures/auto-tag", {
+          method: "POST",
+          body: { boardId: activeBoardId },
+        });
+        if (res.snapshot) applySnapshot(res.snapshot);
+        setScanStatus(res.taggedCount > 0 ? `Auto-tagged ${res.taggedCount} matching figure(s).` : "Tag 1+ Blue and Red figures first so army colors are learned.");
       });
-      if (res.snapshot) applySnapshot(res.snapshot);
-      setStatus(res.taggedCount > 0 ? `Auto-tagged ${res.taggedCount} matching figure(s).` : "Tag 1+ Blue and Red figures first so army colors are learned.");
-    });
+      scanGrid.append(autoTagBtn);
+    }
 
-    scanGrid.append(scanTerrainBtn, scanFigsBtn, liveTrackBtn, hasNeutralWithProto ? autoTagBtn : addFigBtn);
-    objSection.append(objTitle, scanGrid);
+    const scanStatusEl = document.createElement("p");
+    scanStatusEl.id = "platform-scan-status";
+    scanStatusEl.className = "platform-scan-status";
+    scanStatusEl.textContent = scanStatusMessage;
+    scanStatusEl.hidden = !scanStatusMessage;
 
-    const addGrid = document.createElement("div");
-    addGrid.className = "platform-pill-group";
-    if (hasNeutralWithProto) addGrid.append(addFigBtn);
-    addGrid.append(addTerBtn);
-    if (addGrid.children.length === 1) addGrid.className = "platform-action-row";
-    objSection.append(addGrid);
+    scanSection.append(scanTitle, scanGrid, scanStatusEl);
 
     // Quick 1-click 9" Deep-Strike Screening by team whenever team figures exist
     const hasRed = (snapshot?.figureObjects ?? []).some(fg => fg.team === "red");
@@ -494,369 +1130,303 @@ function renderDashboardPanel() {
         });
         screenRow.append(screenBtn);
       }
-      objSection.append(screenRow);
+      scanSection.append(screenRow);
     }
 
-    // Clickable Object Chips (quick selection even on small screens)
-    if (figCount > 0 || terCount > 0) {
+    host.append(scanSection);
+
+    // 1e. Active Board Items (Figures, Buildings, Rulers & Templates) with 1-Click Select & Inline Delete (×)
+    const rulers = snapshot?.rulers ?? [];
+    const stamps = snapshot?.stamps ?? [];
+    const totalItems = figCount + terCount + rulers.length + stamps.length;
+    if (totalItems > 0) {
+      const itemsSection = document.createElement("div");
+      itemsSection.className = "platform-subblock";
+      const itemsTitle = document.createElement("span");
+      itemsTitle.className = "platform-field-label";
+      itemsTitle.textContent = `On the board (${totalItems}) — click to select, Del to remove`;
+
       const chipWrap = document.createElement("div");
       chipWrap.className = "platform-object-chips";
-      for (const fig of snapshot.figureObjects ?? []) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "platform-object-chip";
-        if (selectedObject?.kind === "figure" && selectedObject?.id === fig.id) chip.classList.add("is-active");
+
+      const makeItemChip = ({ kind, id, label, color, isSquare = false, onSelect }) => {
+        const wrap = document.createElement("span");
+        wrap.className = "platform-item-chip";
+        if (selectedObject?.kind === kind && selectedObject?.id === id) wrap.classList.add("is-active");
+        const mainBtn = document.createElement("button");
+        mainBtn.type = "button";
+        mainBtn.className = "platform-item-chip-main";
         const dot = document.createElement("span");
-        dot.className = "platform-chip-dot";
-        dot.style.backgroundColor = fig.color || TEAM_COLORS[fig.team] || "#38bdf8";
-        chip.append(dot, document.createTextNode(fig.name));
-        chip.addEventListener("click", () => {
-          if (pendingTargetAction && selectedObject?.kind === "figure" && selectedObject.id !== fig.id) {
-            void executeFigureTargetAction(selectedObject.id, fig.id);
-          } else {
-            selectObject({ kind: "figure", id: fig.id });
-          }
+        dot.className = isSquare ? "platform-chip-dot is-square" : "platform-chip-dot";
+        dot.style.backgroundColor = color;
+        mainBtn.append(dot, document.createTextNode(label));
+        mainBtn.addEventListener("click", onSelect);
+
+        const delX = document.createElement("button");
+        delX.type = "button";
+        delX.className = "platform-item-chip-del";
+        delX.textContent = "×";
+        delX.title = `Delete ${label}`;
+        delX.setAttribute("aria-label", `Delete ${label}`);
+        delX.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          void deleteObjectByRef({ kind, id }, { recordUndo: true });
         });
-        chipWrap.append(chip);
+        wrap.append(mainBtn, delX);
+        return wrap;
+      };
+
+      for (const fig of snapshot.figureObjects ?? []) {
+        chipWrap.append(makeItemChip({
+          kind: "figure",
+          id: fig.id,
+          label: fig.name,
+          color: fig.color || TEAM_COLORS[fig.team] || "#38bdf8",
+          onSelect: () => {
+            if (pendingTargetAction && selectedObject?.kind === "figure" && selectedObject.id !== fig.id) {
+              void executeFigureTargetAction(selectedObject.id, fig.id);
+            } else {
+              selectObject({ kind: "figure", id: fig.id });
+            }
+          },
+        }));
       }
       for (const ter of snapshot.terrainObjects ?? []) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "platform-object-chip";
-        if (selectedObject?.kind === "terrain" && selectedObject?.id === ter.id) chip.classList.add("is-active");
-        const dot = document.createElement("span");
-        dot.className = "platform-chip-dot is-square";
-        dot.style.backgroundColor = ter.color || "#f59e0b";
-        chip.append(dot, document.createTextNode(ter.name));
-        chip.addEventListener("click", () => selectObject({ kind: "terrain", id: ter.id }));
-        chipWrap.append(chip);
-      }
-      objSection.append(chipWrap);
-    }
-
-    // Selected Figure Tactical Card
-    const selFig = getSelectedFigure();
-    if (selFig) {
-      const card = document.createElement("div");
-      card.id = "platform-selected-figure-card";
-      card.className = "platform-inspector-card";
-
-      const head = document.createElement("div");
-      head.className = "platform-inspector-header";
-      const nameIn = document.createElement("input");
-      nameIn.type = "text";
-      nameIn.value = selFig.name;
-      nameIn.setAttribute("aria-label", "Figure name");
-      nameIn.addEventListener("change", () => apiJson("/api/platform/objects/figures", {
-        method: "PATCH",
-        body: { boardId: activeBoardId, figure: { id: selFig.id, name: nameIn.value.trim() || selFig.name } },
-      }));
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "rd-btn rd-btn-ghost platform-icon-btn";
-      delBtn.textContent = "×";
-      delBtn.title = "Remove figure";
-      delBtn.addEventListener("click", async () => {
-        await apiJson("/api/platform/objects/figures", { method: "DELETE", body: { boardId: activeBoardId, id: selFig.id } });
-        selectObject(null);
-      });
-      head.append(nameIn, delBtn);
-
-      // Team assignment dots (learns persistent army appearance!)
-      const teamRow = document.createElement("div");
-      teamRow.className = "platform-color-row";
-      const tLbl = document.createElement("span");
-      tLbl.className = "platform-field-hint";
-      tLbl.textContent = "Team:";
-      teamRow.append(tLbl);
-      for (const sw of [
-        { id: "blue", label: "Blue", hex: TEAM_COLORS.blue },
-        { id: "red", label: "Red", hex: TEAM_COLORS.red },
-        { id: "amber", label: "Amber", hex: TEAM_COLORS.amber },
-        { id: "green", label: "Green", hex: TEAM_COLORS.green },
-      ]) {
-        const dot = document.createElement("button");
-        dot.type = "button";
-        dot.className = "platform-color-swatch";
-        if (selFig.team === sw.id) dot.classList.add("is-active");
-        dot.style.backgroundColor = sw.hex;
-        dot.title = `Assign team ${sw.label}`;
-        dot.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
-          method: "PATCH",
-          body: { boardId: activeBoardId, figure: { id: selFig.id, team: sw.id, color: sw.hex } },
+        chipWrap.append(makeItemChip({
+          kind: "terrain",
+          id: ter.id,
+          label: ter.name,
+          color: ter.color || "#f59e0b",
+          isSquare: true,
+          onSelect: () => selectObject({ kind: "terrain", id: ter.id }),
         }));
-        teamRow.append(dot);
       }
+      for (const r of rulers) {
+        const d = measureBoardDistance(r.start, r.end, size, r.unit);
+        const tag = `${r.checkLoS ? "LoS " : ""}${formatDistance(d.distance, d.unit, 1)}`;
+        chipWrap.append(makeItemChip({
+          kind: "ruler",
+          id: r.id,
+          label: tag,
+          color: r.color || "#38bdf8",
+          onSelect: () => selectObject({ kind: "ruler", id: r.id }),
+        }));
+      }
+      for (const st of stamps) {
+        chipWrap.append(makeItemChip({
+          kind: "stamp",
+          id: st.id,
+          label: st.label || st.kind,
+          color: st.color || "#f59e0b",
+          onSelect: () => selectObject({ kind: "stamp", id: st.id }),
+        }));
+      }
+      itemsSection.append(itemsTitle, chipWrap);
 
-      // Rotation / Facing control
-      const rotWrap = document.createElement("div");
-      rotWrap.className = "platform-field";
-      const rotLbl = document.createElement("span");
-      rotLbl.className = "platform-field-hint";
-      rotLbl.textContent = `Facing: ${Math.round(selFig.facingDeg ?? 0)}° (${selFig.facingSource || "manual"})`;
-      const rotSlider = document.createElement("input");
-      rotSlider.type = "range";
-      rotSlider.min = "0";
-      rotSlider.max = "359";
-      rotSlider.value = String(Math.round(selFig.facingDeg ?? 0));
-      rotSlider.addEventListener("input", () => {
-        rotLbl.textContent = `Facing: ${rotSlider.value}° (manual)`;
-        selFig.facingDeg = Number(rotSlider.value);
-      });
-      rotSlider.addEventListener("change", () => apiJson("/api/platform/objects/figures", {
-        method: "PATCH",
-        body: { boardId: activeBoardId, figure: { id: selFig.id, facingDeg: Number(rotSlider.value), facingSource: "manual" } },
-      }));
-      rotWrap.append(rotLbl, rotSlider);
+      // Selected Figure Tactical Card
+      const selFig = getSelectedFigure();
+      if (selFig) {
+        const card = document.createElement("div");
+        card.id = "platform-selected-figure-card";
+        card.className = "platform-inspector-card";
 
-      // 1-Click Tactical Actions directly for this figure
-      const actGrid = document.createElement("div");
-      actGrid.className = "platform-pill-group";
-
-      const losBtn = document.createElement("button");
-      losBtn.id = "platform-fig-check-los";
-      losBtn.type = "button";
-      losBtn.className = pendingTargetAction === "los" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      losBtn.textContent = pendingTargetAction === "los" ? "Tap 2nd figure…" : "Check LoS →";
-      losBtn.addEventListener("click", () => {
-        pendingTargetAction = pendingTargetAction === "los" ? null : "los";
-        activeTool = "none";
-        setStatus(pendingTargetAction === "los" ? `Tap a 2nd figure on the board to check Line of Sight from ${selFig.name}.` : "");
-        renderDashboardPanel();
-      });
-
-      const fireBtn = document.createElement("button");
-      fireBtn.id = "platform-fig-fire-shot";
-      fireBtn.type = "button";
-      fireBtn.className = pendingTargetAction === "fire" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      fireBtn.textContent = pendingTargetAction === "fire" ? "Tap target…" : "Fire shot →";
-      fireBtn.addEventListener("click", () => {
-        pendingTargetAction = pendingTargetAction === "fire" ? null : "fire";
-        activeTool = "none";
-        setStatus(pendingTargetAction === "fire" ? `Tap a target figure to fire from ${selFig.name}.` : "");
-        renderDashboardPanel();
-      });
-
-      const moveBtn = document.createElement("button");
-      moveBtn.type = "button";
-      moveBtn.className = selFig.showMoveRing ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      moveBtn.textContent = `Move (${selFig.moveRange}")`;
-      moveBtn.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
-        method: "PATCH",
-        body: { boardId: activeBoardId, figure: { id: selFig.id, showMoveRing: !selFig.showMoveRing } },
-      }));
-
-      const rangeBtn = document.createElement("button");
-      rangeBtn.type = "button";
-      rangeBtn.className = selFig.showWeaponRing ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      rangeBtn.textContent = `Range (${selFig.weaponRange}")`;
-      rangeBtn.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
-        method: "PATCH",
-        body: { boardId: activeBoardId, figure: { id: selFig.id, showWeaponRing: !selFig.showWeaponRing } },
-      }));
-
-      const flamerBtn = document.createElement("button");
-      flamerBtn.type = "button";
-      flamerBtn.className = selFig.showFacingArc ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      flamerBtn.textContent = "Flamer arc";
-      flamerBtn.addEventListener("click", async () => {
-        await apiJson("/api/platform/objects/figures", {
+        const head = document.createElement("div");
+        head.className = "platform-inspector-header";
+        const nameIn = document.createElement("input");
+        nameIn.type = "text";
+        nameIn.value = selFig.name;
+        nameIn.setAttribute("aria-label", "Figure name");
+        nameIn.addEventListener("change", () => apiJson("/api/platform/objects/figures", {
           method: "PATCH",
-          body: { boardId: activeBoardId, figure: { id: selFig.id, showFacingArc: !selFig.showFacingArc } },
-        });
-        if (!selFig.showFacingArc) {
-          await apiJson("/api/platform/objects/fx", {
-            method: "POST",
-            body: { boardId: activeBoardId, kind: "flamer", fromFigureId: selFig.id, range: selFig.facingArcRange || 10, spreadDeg: 50 },
-          });
+          body: { boardId: activeBoardId, figure: { id: selFig.id, name: nameIn.value.trim() || selFig.name } },
+        }));
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "rd-btn rd-btn-ghost platform-icon-btn";
+        delBtn.textContent = "×";
+        delBtn.title = "Remove figure (Del)";
+        delBtn.addEventListener("click", () => void deleteObjectByRef({ kind: "figure", id: selFig.id }, { recordUndo: true }));
+        head.append(nameIn, delBtn);
+
+        const teamRow = document.createElement("div");
+        teamRow.className = "platform-color-row";
+        const tLbl = document.createElement("span");
+        tLbl.className = "platform-field-hint";
+        tLbl.textContent = "Team:";
+        teamRow.append(tLbl);
+        for (const sw of [
+          { id: "blue", label: "Blue", hex: TEAM_COLORS.blue },
+          { id: "red", label: "Red", hex: TEAM_COLORS.red },
+          { id: "amber", label: "Amber", hex: TEAM_COLORS.amber },
+          { id: "green", label: "Green", hex: TEAM_COLORS.green },
+        ]) {
+          const dot = document.createElement("button");
+          dot.type = "button";
+          dot.className = "platform-color-swatch";
+          if (selFig.team === sw.id) dot.classList.add("is-active");
+          dot.style.backgroundColor = sw.hex;
+          dot.title = `Assign team ${sw.label}`;
+          dot.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
+            method: "PATCH",
+            body: { boardId: activeBoardId, figure: { id: selFig.id, team: sw.id, color: sw.hex } },
+          }));
+          teamRow.append(dot);
         }
-      });
 
-      const boomBtn = document.createElement("button");
-      boomBtn.type = "button";
-      boomBtn.className = "rd-btn rd-btn-ghost";
-      boomBtn.textContent = "Explosion";
-      boomBtn.addEventListener("click", () => apiJson("/api/platform/objects/fx", {
-        method: "POST",
-        body: { boardId: activeBoardId, kind: "explosion", fromFigureId: selFig.id, range: 3.5 },
-      }));
-
-      actGrid.append(losBtn, fireBtn, moveBtn, rangeBtn, flamerBtn, boomBtn);
-      card.append(head, teamRow, rotWrap, actGrid);
-      objSection.append(card);
-    }
-
-    // Selected Building / Terrain Inspector Card
-    const selTer = getSelectedTerrain();
-    if (selTer) {
-      const card = document.createElement("div");
-      card.id = "platform-selected-terrain-card";
-      card.className = "platform-inspector-card";
-
-      const head = document.createElement("div");
-      head.className = "platform-inspector-header";
-      const nameIn = document.createElement("input");
-      nameIn.type = "text";
-      nameIn.value = selTer.name;
-      nameIn.setAttribute("aria-label", "Building name");
-      nameIn.addEventListener("change", () => apiJson("/api/platform/objects/terrain", {
-        method: "PATCH",
-        body: { boardId: activeBoardId, terrain: { id: selTer.id, name: nameIn.value.trim() || selTer.name } },
-      }));
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "rd-btn rd-btn-ghost platform-icon-btn";
-      delBtn.textContent = "×";
-      delBtn.title = "Remove building";
-      delBtn.addEventListener("click", async () => {
-        await apiJson("/api/platform/objects/terrain", { method: "DELETE", body: { boardId: activeBoardId, id: selTer.id } });
-        selectObject(null);
-      });
-      head.append(nameIn, delBtn);
-
-      const kindGrid = document.createElement("div");
-      kindGrid.className = "platform-kind-grid";
-      for (const [k, lbl, blocks, cover] of [
-        ["blocking", "Blocking", true, true],
-        ["cover", "Cover", false, true],
-        ["difficult", "Difficult", false, false],
-      ]) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = selTer.kind === k ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-        b.textContent = lbl;
-        b.addEventListener("click", () => apiJson("/api/platform/objects/terrain", {
+        const rotWrap = document.createElement("div");
+        rotWrap.className = "platform-field";
+        const rotLbl = document.createElement("span");
+        rotLbl.className = "platform-field-hint";
+        rotLbl.textContent = `Facing: ${Math.round(selFig.facingDeg ?? 0)}° (${selFig.facingSource || "manual"})`;
+        const rotSlider = document.createElement("input");
+        rotSlider.type = "range";
+        rotSlider.min = "0";
+        rotSlider.max = "359";
+        rotSlider.value = String(Math.round(selFig.facingDeg ?? 0));
+        rotSlider.addEventListener("input", () => {
+          rotLbl.textContent = `Facing: ${rotSlider.value}° (manual)`;
+          selFig.facingDeg = Number(rotSlider.value);
+        });
+        rotSlider.addEventListener("change", () => apiJson("/api/platform/objects/figures", {
           method: "PATCH",
-          body: { boardId: activeBoardId, terrain: { id: selTer.id, kind: k, blocksLoS: blocks, grantsCover: cover } },
+          body: { boardId: activeBoardId, figure: { id: selFig.id, facingDeg: Number(rotSlider.value), facingSource: "manual" } },
         }));
-        kindGrid.append(b);
-      }
+        rotWrap.append(rotLbl, rotSlider);
 
-      const hIn = document.createElement("input");
-      Object.assign(hIn, { type: "number", value: selTer.height ?? 4.5, min: 0, max: 50, step: 0.5 });
-      hIn.addEventListener("change", () => apiJson("/api/platform/objects/terrain", {
-        method: "PATCH",
-        body: { boardId: activeBoardId, terrain: { id: selTer.id, height: hIn.valueAsNumber } },
-      }));
-      card.append(head, kindGrid, labeledField(`Height (${selTer.unit || "in"})`, hIn));
-      objSection.append(card);
-    }
+        const actGrid = document.createElement("div");
+        actGrid.className = "platform-pill-group";
 
-    host.append(objSection);
-
-    // 1b. Manual Measuring & Template Tool Pills (secondary fallback anytime)
-    const manualBlock = document.createElement("div");
-    manualBlock.className = "platform-subblock";
-    const manualTitle = document.createElement("span");
-    manualTitle.className = "platform-field-label";
-    manualTitle.textContent = "Manual tools";
-    const modeGroup = document.createElement("div");
-    modeGroup.className = "platform-pill-group";
-    for (const [id, label] of [
-      ["none", "Select / Tap"],
-      ["ruler", "Measure"],
-      ["los", "Line of Sight"],
-      ["stamp", "Templates"],
-    ]) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = id === activeTool ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      btn.textContent = label;
-      btn.addEventListener("click", () => {
-        activeTool = id;
-        pendingTargetAction = null;
-        setStatus(
-          id === "none" ? ""
-            : id === "ruler" ? "Drag on the board to measure distance."
-              : id === "los" ? "Drag between two points to check terrain line of sight."
-                : "Tap on the board to place the selected template.",
-        );
-        renderDashboardPanel();
-      });
-      modeGroup.append(btn);
-    }
-    manualBlock.append(manualTitle, modeGroup);
-    host.append(manualBlock);
-
-    // Optional simple color dots only when Measure / LoS / Templates is active
-    if (activeTool === "ruler" || activeTool === "los" || activeTool === "stamp") {
-      const colorRow = document.createElement("div");
-      colorRow.className = "platform-color-row";
-      const lbl = document.createElement("span");
-      lbl.className = "platform-field-hint";
-      lbl.textContent = "Color:";
-      colorRow.append(lbl);
-      for (const sw of COLOR_SWATCHES) {
-        const dot = document.createElement("button");
-        dot.type = "button";
-        dot.className = "platform-color-swatch";
-        if (selectedColor === sw.hex) dot.classList.add("is-active");
-        dot.style.backgroundColor = sw.hex;
-        dot.title = sw.label;
-        dot.setAttribute("aria-label", sw.label);
-        dot.addEventListener("click", () => {
-          selectedColor = sw.hex;
+        const losBtn = document.createElement("button");
+        losBtn.id = "platform-fig-check-los";
+        losBtn.type = "button";
+        losBtn.className = pendingTargetAction === "los" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        losBtn.textContent = pendingTargetAction === "los" ? "Tap 2nd figure…" : "Check LoS →";
+        losBtn.addEventListener("click", () => {
+          pendingTargetAction = pendingTargetAction === "los" ? null : "los";
+          activeTool = "none";
+          setStatus(pendingTargetAction === "los" ? `Tap a 2nd figure on the board to check Line of Sight from ${selFig.name}.` : "");
           renderDashboardPanel();
         });
-        colorRow.append(dot);
-      }
-      host.append(colorRow);
-    }
 
-    // Template chooser (only shown in Templates mode)
-    if (activeTool === "stamp") {
-      const tplRow = document.createElement("div");
-      tplRow.className = "platform-row";
-      const tplSelect = document.createElement("select");
-      tplSelect.setAttribute("aria-label", "Template");
-      for (const tpl of DEFAULT_STAMP_TEMPLATES) {
-        tplSelect.add(new Option(tpl.label, tpl.id, tpl.id === selectedStampTemplateId, tpl.id === selectedStampTemplateId));
-      }
-      tplSelect.addEventListener("change", () => { selectedStampTemplateId = tplSelect.value; });
-      tplRow.append(tplSelect);
-      host.append(tplRow);
-    }
-  }
+        const fireBtn = document.createElement("button");
+        fireBtn.id = "platform-fig-fire-shot";
+        fireBtn.type = "button";
+        fireBtn.className = pendingTargetAction === "fire" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        fireBtn.textContent = pendingTargetAction === "fire" ? "Tap target…" : "Fire shot →";
+        fireBtn.addEventListener("click", () => {
+          pendingTargetAction = pendingTargetAction === "fire" ? null : "fire";
+          activeTool = "none";
+          setStatus(pendingTargetAction === "fire" ? `Tap a target figure to fire from ${selFig.name}.` : "");
+          renderDashboardPanel();
+        });
 
-  // Always show a clear button whenever any stamps, rulers, LoS checks, or overlays exist on the board
-  if (hasActiveTransientTools()) {
-    const clearRow = document.createElement("div");
-    clearRow.className = "platform-action-row";
-    if ((snapshot?.stamps?.length ?? 0) > 0) {
-      const clearStampsBtn = document.createElement("button");
-      clearStampsBtn.type = "button";
-      clearStampsBtn.className = "rd-btn rd-btn-ghost";
-      clearStampsBtn.textContent = `Clear templates (${snapshot.stamps.length})`;
-      clearStampsBtn.addEventListener("click", async () => {
-        await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
-      });
-      clearRow.append(clearStampsBtn);
-    }
-    if ((snapshot?.rulers?.length ?? 0) > 0 || (snapshot?.highlights?.length ?? 0) > 0 || snapshot?.activeLosCheck || snapshot?.teamScreenActive || (snapshot?.figureObjects ?? []).some(fg => fg.showMoveRing || fg.showWeaponRing || fg.showAuraRing || fg.showFacingArc)) {
-      const clearAllBtn = document.createElement("button");
-      clearAllBtn.type = "button";
-      clearAllBtn.className = "rd-btn rd-btn-ghost";
-      clearAllBtn.textContent = "Clear overlays";
-      clearAllBtn.addEventListener("click", async () => {
-        await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId: activeBoardId, all: true } });
-        await apiJson("/api/platform/tools/highlights", { method: "POST", body: { boardId: activeBoardId, highlights: [] } });
-        await apiJson("/api/platform/objects/los", { method: "POST", body: { boardId: activeBoardId, clear: true } });
-        await apiJson("/api/platform/objects/screen", { method: "POST", body: { boardId: activeBoardId, clear: true } });
-        for (const fg of snapshot?.figureObjects ?? []) {
-          if (fg.showMoveRing || fg.showWeaponRing || fg.showAuraRing || fg.showFacingArc) {
-            await apiJson("/api/platform/objects/figures", {
-              method: "PATCH",
-              body: { boardId: activeBoardId, figure: { id: fg.id, showMoveRing: false, showWeaponRing: false, showAuraRing: false, showFacingArc: false } },
+        const moveBtn = document.createElement("button");
+        moveBtn.type = "button";
+        moveBtn.className = selFig.showMoveRing ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        moveBtn.textContent = `Move (${selFig.moveRange}")`;
+        moveBtn.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
+          method: "PATCH",
+          body: { boardId: activeBoardId, figure: { id: selFig.id, showMoveRing: !selFig.showMoveRing } },
+        }));
+
+        const rangeBtn = document.createElement("button");
+        rangeBtn.type = "button";
+        rangeBtn.className = selFig.showWeaponRing ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        rangeBtn.textContent = `Range (${selFig.weaponRange}")`;
+        rangeBtn.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
+          method: "PATCH",
+          body: { boardId: activeBoardId, figure: { id: selFig.id, showWeaponRing: !selFig.showWeaponRing } },
+        }));
+
+        const flamerBtn = document.createElement("button");
+        flamerBtn.type = "button";
+        flamerBtn.className = selFig.showFacingArc ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        flamerBtn.textContent = "Flamer arc";
+        flamerBtn.addEventListener("click", async () => {
+          await apiJson("/api/platform/objects/figures", {
+            method: "PATCH",
+            body: { boardId: activeBoardId, figure: { id: selFig.id, showFacingArc: !selFig.showFacingArc } },
+          });
+          if (!selFig.showFacingArc) {
+            await apiJson("/api/platform/objects/fx", {
+              method: "POST",
+              body: { boardId: activeBoardId, kind: "flamer", fromFigureId: selFig.id, range: selFig.facingArcRange || 10, spreadDeg: 50 },
             });
           }
+        });
+
+        const boomBtn = document.createElement("button");
+        boomBtn.type = "button";
+        boomBtn.className = "rd-btn rd-btn-ghost";
+        boomBtn.textContent = "Explosion";
+        boomBtn.addEventListener("click", () => apiJson("/api/platform/objects/fx", {
+          method: "POST",
+          body: { boardId: activeBoardId, kind: "explosion", fromFigureId: selFig.id, range: 3.5 },
+        }));
+
+        actGrid.append(losBtn, fireBtn, moveBtn, rangeBtn, flamerBtn, boomBtn);
+        card.append(head, teamRow, rotWrap, actGrid);
+        itemsSection.append(card);
+      }
+
+      // Selected Building / Terrain Inspector Card
+      const selTer = getSelectedTerrain();
+      if (selTer) {
+        const card = document.createElement("div");
+        card.id = "platform-selected-terrain-card";
+        card.className = "platform-inspector-card";
+
+        const head = document.createElement("div");
+        head.className = "platform-inspector-header";
+        const nameIn = document.createElement("input");
+        nameIn.type = "text";
+        nameIn.value = selTer.name;
+        nameIn.setAttribute("aria-label", "Building name");
+        nameIn.addEventListener("change", () => apiJson("/api/platform/objects/terrain", {
+          method: "PATCH",
+          body: { boardId: activeBoardId, terrain: { id: selTer.id, name: nameIn.value.trim() || selTer.name } },
+        }));
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "rd-btn rd-btn-ghost platform-icon-btn";
+        delBtn.textContent = "×";
+        delBtn.title = "Remove building (Del)";
+        delBtn.addEventListener("click", () => void deleteObjectByRef({ kind: "terrain", id: selTer.id }, { recordUndo: true }));
+        head.append(nameIn, delBtn);
+
+        const kindGrid = document.createElement("div");
+        kindGrid.className = "platform-kind-grid";
+        for (const [k, lbl, blocks, cover] of [
+          ["blocking", "Blocking", true, true],
+          ["cover", "Cover", false, true],
+          ["difficult", "Difficult", false, false],
+        ]) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = selTer.kind === k ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = lbl;
+          b.addEventListener("click", () => apiJson("/api/platform/objects/terrain", {
+            method: "PATCH",
+            body: { boardId: activeBoardId, terrain: { id: selTer.id, kind: k, blocksLoS: blocks, grantsCover: cover } },
+          }));
+          kindGrid.append(b);
         }
-      });
-      clearRow.append(clearAllBtn);
+
+        const hIn = document.createElement("input");
+        Object.assign(hIn, { type: "number", value: selTer.height ?? 4.5, min: 0, max: 50, step: 0.5 });
+        hIn.addEventListener("change", () => apiJson("/api/platform/objects/terrain", {
+          method: "PATCH",
+          body: { boardId: activeBoardId, terrain: { id: selTer.id, height: hIn.valueAsNumber } },
+        }));
+        card.append(head, kindGrid, labeledField(`Height (${selTer.unit || "in"})`, hIn));
+        itemsSection.append(card);
+      }
+
+      host.append(itemsSection);
     }
-    host.append(clearRow);
   }
 
-  // 1b. Layer Preset Switch (only if Layers enabled and presets exist)
+  // 1f. Layer Preset Switch (only if Layers enabled and presets exist)
   if (f.layers && cfg?.layerPresets?.length) {
     const layerSection = document.createElement("div");
     layerSection.className = "platform-subblock";
@@ -883,15 +1453,13 @@ function renderDashboardPanel() {
     host.append(layerSection);
   }
 
-  // 1c. Compact Scoreboard Controls (ONLY when side scoreboard is enabled on this board!)
+  // 1g. Compact Scoreboard Controls (ONLY when side scoreboard is enabled on this board!)
   if (f.tableHud && cfg?.hud?.enabled) {
     const hudSection = document.createElement("div");
     hudSection.className = "platform-subblock";
     const title = document.createElement("span");
     title.className = "platform-field-label";
     title.textContent = "Side scoreboard";
-    const row = document.createElement("div");
-    row.className = "platform-row";
 
     const roundMinus = document.createElement("button");
     roundMinus.type = "button";
@@ -947,13 +1515,12 @@ function renderDashboardPanel() {
     host.append(hudSection);
   }
 
-  // 1d. Clean 1-line status hint
+  // 1h. Clean 1-line status hint (live distances, undo confirmations, tips)
   const statusEl = document.createElement("p");
   statusEl.id = "platform-tools-status";
   statusEl.className = "settings-hint";
-  const size = cfg?.physicalSize;
   statusEl.textContent = statusMessage ||
-    (size ? `Table scale: ${size.width} × ${size.height} ${size.unit}` : "");
+    (size && !dockMode ? `Table scale: ${size.width} × ${size.height} ${size.unit}` : "Shortcuts: Ctrl+Z undo · Del remove selected");
   if (statusEl.textContent) host.append(statusEl);
 }
 
@@ -1533,6 +2100,18 @@ function renderBoardModulesPanel() {
 
     const actions = document.createElement("div");
     actions.className = "platform-stack-actions";
+    const dashViewSel = document.createElement("select");
+    dashViewSel.id = "platform-dashboard-view-mode";
+    const curDashView = surface.dashboardViewMode === "live-camera" || surface.dashboardViewMode === "snapshot"
+      ? surface.dashboardViewMode
+      : (surface.backgroundMode === "camera-snapshot" ? "live-camera" : "snapshot");
+    for (const [val, lbl] of [
+      ["live-camera", "Live rectified camera feed"],
+      ["snapshot", "Static table snapshot"],
+    ]) {
+      dashViewSel.add(new Option(lbl, val, curDashView === val, curDashView === val));
+    }
+
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.className = "rd-btn rd-btn-primary";
@@ -1542,6 +2121,7 @@ function renderBoardModulesPanel() {
       physicalSize: { width: wIn.valueAsNumber, height: hIn.valueAsNumber, unit: unitSel.value },
       surface: {
         ...surface,
+        dashboardViewMode: dashViewSel.value,
         matContrast: contrastSel.value,
         tableShape: {
           ...currentTableShape,
@@ -1623,6 +2203,7 @@ function renderBoardModulesPanel() {
     body.append(
       dims,
       labeledField("Unit", unitSel),
+      labeledField("Dashboard background", dashViewSel),
       labeledField("Table calibration shape", tableShapeSel, { hint: calSummary }),
       labeledField("Mat surface", contrastSel),
       gridCheck.wrap,
@@ -1849,17 +2430,30 @@ function wireStageInteractions() {
     // 1. Place new Figure or Building when armed
     if (activeTool === "place-figure") {
       event.stopPropagation();
+      const boardId = activeBoardId;
       const idx = (snapshot?.figureObjects?.length ?? 0) + 1;
       const team = selectedColor === TEAM_COLORS.red ? "red" : selectedColor === TEAM_COLORS.amber ? "amber" : selectedColor === TEAM_COLORS.green ? "green" : "blue";
       void apiJson("/api/platform/objects/figures", {
         method: "POST",
         body: {
-          boardId: activeBoardId,
+          boardId,
           figure: { name: `Unit ${idx}`, team, color: TEAM_COLORS[team], position: pt, source: "manual" },
         },
       }).then(res => {
         if (res.snapshot) applySnapshot(res.snapshot);
-        if (res.figure) selectObject({ kind: "figure", id: res.figure.id });
+        if (res.figure) {
+          const created = structuredClone(res.figure);
+          selectObject({ kind: "figure", id: created.id });
+          pushUndoEntry(`Add ${created.name}`, async () => {
+            const r = await apiJson("/api/platform/objects/figures", { method: "DELETE", body: { boardId, id: created.id } });
+            if (r.snapshot) applySnapshot(r.snapshot);
+            if (selectedObject?.id === created.id) selectObject(null);
+          }, async () => {
+            const r = await apiJson("/api/platform/objects/figures", { method: "POST", body: { boardId, figure: created } });
+            if (r.snapshot) applySnapshot(r.snapshot);
+            selectObject({ kind: "figure", id: created.id });
+          });
+        }
       });
       activeTool = "none";
       setStatus("");
@@ -1868,6 +2462,7 @@ function wireStageInteractions() {
 
     if (activeTool === "place-terrain") {
       event.stopPropagation();
+      const boardId = activeBoardId;
       const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
       const hw = unitToBoard(2.5, "x", size, "in");
       const hh = unitToBoard(1.8, "y", size, "in");
@@ -1881,22 +2476,37 @@ function wireStageInteractions() {
       void apiJson("/api/platform/objects/terrain", {
         method: "POST",
         body: {
-          boardId: activeBoardId,
+          boardId,
           terrain: { name: `Building ${idx}`, kind: "blocking", height: 4.5, unit: size.unit, polygon: poly, source: "manual" },
         },
       }).then(res => {
         if (res.snapshot) applySnapshot(res.snapshot);
-        if (res.terrain) selectObject({ kind: "terrain", id: res.terrain.id });
+        if (res.terrain) {
+          const created = structuredClone(res.terrain);
+          selectObject({ kind: "terrain", id: created.id });
+          pushUndoEntry(`Add ${created.name}`, async () => {
+            const r = await apiJson("/api/platform/objects/terrain", { method: "DELETE", body: { boardId, id: created.id } });
+            if (r.snapshot) applySnapshot(r.snapshot);
+            if (selectedObject?.id === created.id) selectObject(null);
+          }, async () => {
+            const r = await apiJson("/api/platform/objects/terrain", { method: "POST", body: { boardId, terrain: created } });
+            if (r.snapshot) applySnapshot(r.snapshot);
+            selectObject({ kind: "terrain", id: created.id });
+          });
+        }
       });
       activeTool = "none";
       setStatus("");
       return;
     }
 
-    // 2. Direct click/drag on detected Figures & Buildings in Select/Tap mode!
+    // 2. Direct click/drag on Figures, Rulers, Templates & Buildings in Select/Move mode!
     if (activeTool === "none") {
       const hit = findObjectAtStagePoint(pt);
-      if (!hit) return;
+      if (!hit) {
+        if (selectedObject) selectObject(null);
+        return;
+      }
       event.stopPropagation();
       if (hit.kind === "figure") {
         if (pendingTargetAction && selectedObject?.kind === "figure" && selectedObject.id !== hit.object.id) {
@@ -1905,6 +2515,17 @@ function wireStageInteractions() {
         }
         selectObject({ kind: "figure", id: hit.object.id });
         draggingFigureId = hit.object.id;
+        draggingFigureStartPose = {
+          position: [...hit.object.position],
+          facingDeg: hit.object.facingDeg ?? 0,
+          facingSource: hit.object.facingSource ?? "manual",
+        };
+      } else if (hit.kind === "ruler") {
+        selectObject({ kind: "ruler", id: hit.object.id });
+        setStatus("Measurement selected — press Del to remove.");
+      } else if (hit.kind === "stamp") {
+        selectObject({ kind: "stamp", id: hit.object.id });
+        setStatus(`${hit.object.label || "Template"} selected — press Del to remove.`);
       } else if (hit.kind === "terrain") {
         selectObject({ kind: "terrain", id: hit.object.id });
       }
@@ -1926,19 +2547,30 @@ function wireStageInteractions() {
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
       sendLiveRulerPreview(preview, { immediate: true });
     } else if (activeTool === "stamp") {
+      const boardId = activeBoardId;
       const tpl = DEFAULT_STAMP_TEMPLATES.find(t => t.id === selectedStampTemplateId) ?? DEFAULT_STAMP_TEMPLATES[0];
+      const newStamp = {
+        ...tpl,
+        id: `${tpl.id}-${Date.now().toString(36)}`,
+        center: pt,
+        color: selectedColor,
+        strokeColor: selectedColor,
+      };
       void apiJson("/api/platform/tools/stamp", {
         method: "POST",
-        body: {
-          boardId: activeBoardId,
-          stamp: {
-            ...tpl,
-            id: `${tpl.id}-${Date.now().toString(36)}`,
-            center: pt,
-            color: selectedColor,
-            strokeColor: selectedColor,
-          },
-        },
+        body: { boardId, stamp: newStamp },
+      }).then(res => {
+        const created = structuredClone(res?.stamp ?? newStamp);
+        selectObject({ kind: "stamp", id: created.id });
+        pushUndoEntry(`Place ${created.label || "template"}`, async () => {
+          const r = await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: created.id } });
+          if (r.snapshot) applySnapshot(r.snapshot);
+          if (selectedObject?.id === created.id) selectObject(null);
+        }, async () => {
+          await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: created } });
+          await refreshSnapshot(boardId);
+          selectObject({ kind: "stamp", id: created.id });
+        });
       });
     }
   }, true);
@@ -1977,38 +2609,67 @@ function wireStageInteractions() {
   function finishRulerDrag(event, cancelled = false) {
     const pt = cancelled ? null : getStageNormPoint(event);
     if (draggingFigureId) {
+      const boardId = activeBoardId;
       const figId = draggingFigureId;
+      const startPose = draggingFigureStartPose;
       draggingFigureId = null;
+      draggingFigureStartPose = null;
       const fig = (snapshot?.figureObjects ?? []).find(f => f.id === figId);
       if (fig && pt) {
+        const endPose = { position: [...pt], facingDeg: fig.facingDeg, facingSource: fig.facingSource };
+        const moved = startPose && Math.hypot(endPose.position[0] - startPose.position[0], endPose.position[1] - startPose.position[1]) > 0.004;
         void apiJson("/api/platform/objects/figures", {
           method: "PATCH",
-          body: { boardId: activeBoardId, figure: { id: fig.id, position: pt, facingDeg: fig.facingDeg, facingSource: fig.facingSource } },
+          body: { boardId, figure: { id: fig.id, ...endPose } },
+        }).then(res => {
+          if (res.snapshot) applySnapshot(res.snapshot);
+          if (moved) {
+            pushUndoEntry(`Move ${fig.name}`, async () => {
+              const r = await apiJson("/api/platform/objects/figures", { method: "PATCH", body: { boardId, figure: { id: fig.id, ...startPose } } });
+              if (r.snapshot) applySnapshot(r.snapshot);
+            }, async () => {
+              const r = await apiJson("/api/platform/objects/figures", { method: "PATCH", body: { boardId, figure: { id: fig.id, ...endPose } } });
+              if (r.snapshot) applySnapshot(r.snapshot);
+            });
+          }
         });
       }
       return;
     }
     if (!rulerDragStart || (activeTool !== "ruler" && activeTool !== "los")) return;
+    const boardId = activeBoardId;
     const start = rulerDragStart;
+    const isLos = activeTool === "los";
     rulerDragStart = null;
     if (cancelled || !pt || Math.hypot(pt[0] - start[0], pt[1] - start[1]) < 0.004) {
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(null);
       sendLiveRulerPreview(null, { immediate: true });
       return;
     }
+    const newRuler = {
+      id: `ruler-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      start,
+      end: pt,
+      color: selectedColor,
+      checkLoS: isLos,
+      rangeBands: [6, 12, 18, 24],
+      persistent: true,
+    };
     void apiJson("/api/platform/tools/ruler", {
       method: "POST",
-      body: {
-        boardId: activeBoardId,
-        ruler: {
-          start,
-          end: pt,
-          color: selectedColor,
-          checkLoS: activeTool === "los",
-          rangeBands: [6, 12, 18, 24],
-          persistent: true,
-        },
-      },
+      body: { boardId, ruler: newRuler },
+    }).then(res => {
+      const created = structuredClone(res?.ruler ?? newRuler);
+      selectObject({ kind: "ruler", id: created.id });
+      pushUndoEntry(isLos ? "Line of Sight check" : "Draw measurement", async () => {
+        const r = await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: created.id } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+        if (selectedObject?.id === created.id) selectObject(null);
+      }, async () => {
+        const r = await apiJson("/api/platform/tools/ruler", { method: "POST", body: { boardId, ruler: created } });
+        if (r.snapshot) applySnapshot(r.snapshot);
+        selectObject({ kind: "ruler", id: created.id });
+      });
     }).finally(() => {
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(null);
       sendLiveRulerPreview(null, { immediate: true });
@@ -2023,6 +2684,8 @@ const api = {
   applySnapshot,
   refreshSnapshot,
   selectObject,
+  deleteSelectedObject,
+  setDashboardLiveCameraMode,
   openNewBoardWizard,
   closeNewBoardWizard,
   setSender(fn) {
@@ -2031,13 +2694,17 @@ const api = {
   onBoardChanged(boardId) {
     activeBoardId = boardId;
     activeTool = "none";
+    scanStatusMessage = "";
+    lastCalibratedAt = null;
     selectObject(null);
+    window.TT_BEAMER_DASHBOARD_UNDO?.setActiveBoardId?.(boardId);
     if (liveTrackTimer) {
       clearInterval(liveTrackTimer);
       liveTrackTimer = null;
     }
     cachedEmptyRef = { src: null, frame: null };
     cachedTerrainRef = { src: null, frame: null };
+    liveCamera.invalidateMap();
     void refreshSnapshot(boardId);
   },
 };
@@ -2045,6 +2712,24 @@ const api = {
 if (typeof window !== "undefined") {
   window.TT_BEAMER_PLATFORM_CONTROLS = api;
   const boot = () => {
+    window.TT_BEAMER_DASHBOARD_UNDO?.setDeleteHandler?.(deleteSelectedObject);
+    window.TT_BEAMER_DASHBOARD_UNDO?.subscribe?.(() => renderDashboardPanel());
+
+    // Keep modular panel visibility & live camera preview in sync when rooms/animations or view mode change!
+    const mo = new MutationObserver(() => {
+      syncDashboardToolButtonVisibility();
+      renderDashboardPanel();
+      liveCamera.updateCanvasVisibility();
+    });
+    for (const id of ["inside-global-buttons", "outside-global-buttons", "room-animation-select", "running-animations"]) {
+      const el = document.getElementById(id);
+      if (el) mo.observe(el, { childList: true });
+    }
+    const controlPanel = document.getElementById("control-panel");
+    if (controlPanel) {
+      mo.observe(controlPanel, { attributes: true, attributeFilter: ["data-active-view"] });
+    }
+
     syncDashboardToolButtonVisibility();
     wireNewBoardWizard();
     wireStageInteractions();

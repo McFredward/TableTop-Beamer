@@ -2496,14 +2496,14 @@ body[data-output-role="final-output"] #ai-settings-page {
   gap: 6px;
 }
 
-.dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn {
+.dir-obsidian :is(#dashboard-platform-tools, #dashboard-modular-tools-dock, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn {
   min-height: 36px;
   padding: 6px 12px;
   border-radius: var(--rd-r-sm);
   font-size: 12.5px;
 }
 
-.dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn-primary {
+.dir-obsidian :is(#dashboard-platform-tools, #dashboard-modular-tools-dock, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn-primary {
   background: var(--c-accent);
   border-color: transparent;
   color: var(--c-accent-fg);
@@ -2511,7 +2511,7 @@ body[data-output-role="final-output"] #ai-settings-page {
 }
 
 @media (hover: hover) {
-  .dir-obsidian :is(#dashboard-platform-tools, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn-primary:hover:not(:disabled) {
+  .dir-obsidian :is(#dashboard-platform-tools, #dashboard-modular-tools-dock, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn-primary:hover:not(:disabled) {
     background: var(--c-accent);
     color: var(--c-accent-fg);
     border-color: transparent;
@@ -3120,4 +3120,235 @@ body[data-output-role="final-output"] #ai-settings-page {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
+}
+
+/* Presence-first Modular Tabletop Tools Dock */
+.modular-panel-hidden,
+.panel.modular-panel-hidden {
+  display: none !important;
+}
+
+.dashboard-modular-tools-dock[hidden] {
+  display: none !important;
+}
+
+.dashboard-modular-tools-dock {
+  display: grid;
+  gap: 10px;
+}
+
+.platform-dock-header h2 {
+  margin: 0;
+}
+
+.platform-scale-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text-2);
+  white-space: nowrap;
+}
+
+.dir-obsidian button.platform-live-switch,
+.platform-live-switch {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.platform-live-switch .dashboard-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.platform-live-switch .dashboard-switch-label > span:not(.platform-live-state):not(.platform-live-dot) {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.platform-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--c-text-3, #64748b);
+  flex: 0 0 auto;
+}
+
+.platform-live-dot.is-live {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+}
+
+.platform-live-state {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--c-text-2);
+}
+
+.platform-quickbar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dir-obsidian button.platform-quick-btn,
+.platform-quick-btn {
+  min-height: 32px !important;
+  padding: 4px 6px !important;
+  font-size: 11.5px !important;
+  white-space: nowrap;
+}
+
+.dir-obsidian button.platform-quick-btn.is-danger:not(:disabled) {
+  border-color: color-mix(in srgb, #ef4444 45%, var(--c-border));
+  color: #fca5a5;
+}
+
+.platform-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.dir-obsidian button.platform-tool-btn,
+.platform-tool-btn {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 6px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, transform 80ms ease;
+}
+
+.dir-obsidian button.platform-tool-btn:hover,
+.platform-tool-btn:hover {
+  border-color: var(--c-border-str);
+  background: var(--c-surface-2);
+}
+
+.dir-obsidian button.platform-tool-btn.is-active,
+.platform-tool-btn.is-active {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 20%, var(--c-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 55%, transparent);
+  color: var(--c-text);
+}
+
+.platform-tool-btn-title {
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.platform-tool-btn-hint {
+  font-size: 10px;
+  color: var(--c-text-2);
+  line-height: 1.15;
+}
+
+.platform-scan-card {
+  gap: 7px;
+}
+
+.platform-scan-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dir-obsidian .platform-scan-grid button.rd-btn {
+  min-height: 36px;
+  padding: 5px 6px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.platform-scan-status {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--rd-r-sm);
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--c-text-2);
+}
+
+.platform-item-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-raised);
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.platform-item-chip.is-active {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 18%, var(--c-bg-raised));
+}
+
+.dir-obsidian button.platform-item-chip-main,
+.platform-item-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 6px 2px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--c-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-item-chip-del,
+.platform-item-chip-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  width: 24px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--c-border);
+  background: transparent;
+  color: var(--c-text-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-item-chip-del:hover,
+.platform-item-chip-del:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
 }

@@ -286,6 +286,50 @@ function broadcastPlatformScalePreview(boardId, rawScaleCheck) {
   }
 }
 
+function broadcastPlatformScanPattern(boardId, pattern) {
+  let sent = 0;
+  for (const { role: cRole, socket: cSock } of liveClients.values()) {
+    if (cSock.destroyed) continue;
+    if (cRole === "final-output") {
+      sendLiveSocketMessage(cSock, { type: "calibration-pattern", pattern: pattern ?? null });
+      sent++;
+    }
+  }
+  return sent;
+}
+
+function getPlatformCameraCalibrationMap(boardId) {
+  const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
+  if (!bId) return null;
+  let profiles = null;
+  try {
+    const all = JSON.parse(readFileSync(PROJECTION_PROFILES_PATH, "utf8"));
+    profiles = all?.[bId] ?? null;
+  } catch {
+    profiles = null;
+  }
+  const activeSnap = liveSessionState.snapshot.runtime?.lastAlignGridSnapshot;
+  const activeProfileId = activeSnap?.boardId === bId ? activeSnap?.profileId : null;
+  const candidates = [];
+  if (activeProfileId && profiles?.[activeProfileId]) candidates.push([activeProfileId, profiles[activeProfileId]]);
+  if (profiles?.[AUTO_CALIBRATED_PROFILE]) candidates.push([AUTO_CALIBRATED_PROFILE, profiles[AUTO_CALIBRATED_PROFILE]]);
+  if (profiles && typeof profiles === "object") {
+    for (const [name, prof] of Object.entries(profiles)) {
+      if (prof && typeof prof === "object") candidates.push([name, prof]);
+    }
+  }
+  const chosen = candidates.find(([, prof]) => Array.isArray(prof?.objectCalibration?.surface) && prof.objectCalibration.surface.length > 0)
+    ?? candidates[0]
+    ?? null;
+  const profileId = chosen?.[0] ?? activeProfileId ?? null;
+  const profile = chosen?.[1] ?? null;
+  const grid = (activeSnap?.boardId === bId && Array.isArray(activeSnap?.points) && activeSnap.points.length >= 4)
+    ? { srcXs: activeSnap.srcXs, srcYs: activeSnap.srcYs, points: activeSnap.points }
+    : (profile && Array.isArray(profile.points) ? { srcXs: profile.srcXs, srcYs: profile.srcYs, points: profile.points } : null);
+  const surface = Array.isArray(profile?.objectCalibration?.surface) ? profile.objectCalibration.surface : null;
+  return { profileId, grid, surface };
+}
+
 const handlePlatformRoute = createPlatformRouteHandler({
   platformService,
   extensionHost: platformExtensionHost,
@@ -293,6 +337,20 @@ const handlePlatformRoute = createPlatformRouteHandler({
   getBoard: (boardId) => readConfiguredBoard(boardId),
   broadcastPreviewRuler: (boardId, ruler) => broadcastPlatformPreviewRuler(boardId, ruler),
   broadcastScalePreview: (boardId, scaleCheck) => broadcastPlatformScalePreview(boardId, scaleCheck),
+  broadcastScanPattern: (boardId, pattern) => broadcastPlatformScanPattern(boardId, pattern),
+  getCameraCalibrationMap: (boardId) => getPlatformCameraCalibrationMap(boardId),
+  saveBoardAssetDataUrl: async (prefix, dataUrl) => {
+    const safePrefix = sanitizeBoardFileName(prefix) || "board-asset";
+    const match = /^data:image\/(jpeg|png|webp);base64,([a-zA-Z0-9+/=\s]+)$/.exec(String(dataUrl || "").trim());
+    if (!match) return null;
+    const ext = match[1] === "jpeg" ? "jpg" : match[1];
+    const buf = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+    if (!buf.length || buf.length > 10 * 1024 * 1024) return null;
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    const fileName = `${safePrefix}-${Date.now().toString(36)}.${ext}`;
+    await writeFile(path.join(BOARD_ASSETS_DIR, fileName), buf);
+    return `/config/boards/assets/${fileName}`;
+  },
   saveNewBoard: async (board) => {
     await mkdir(BOARD_STORAGE_DIR, { recursive: true });
     await mkdir(BOARD_ASSETS_DIR, { recursive: true });
