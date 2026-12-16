@@ -9,6 +9,7 @@ import {
 } from "./platform-board.js";
 
 export const STAMP_KINDS = Object.freeze(["circle", "ring", "cone", "rect", "arrow", "effect", "freehand", "note"]);
+export const FOG_EFFECTS = Object.freeze(["solid", "mist", "clouds", "arcane", "embers"]);
 export const CLIENT_ROLES = Object.freeze([
   Object.freeze({ id: "player-a", label: "Player A", color: "#38bdf8" }),
   Object.freeze({ id: "player-b", label: "Player B", color: "#f43f5e" }),
@@ -133,7 +134,8 @@ export function normalizeStamp(raw, now = Date.now()) {
     color: safeColor(raw.color, "#38bdf8"),
     strokeColor: safeColor(raw.strokeColor ?? raw.color, "#38bdf8"),
     fillOpacity: clamp(raw.fillOpacity, 0, 1, 0.18),
-    strokeWidth: clamp(raw.strokeWidth, 1, 24, 2.5),
+    strokeOpacity: clamp(raw.strokeOpacity, 0.1, 1, 0.95),
+    strokeWidth: clamp(raw.strokeWidth, 1, 32, 2.5),
     dashed: raw.dashed === true,
     renderPlane: RENDER_PLANES.includes(raw.renderPlane) ? raw.renderPlane : "floor",
     layerId: typeof raw.layerId === "string" && raw.layerId.trim() ? raw.layerId.trim().slice(0, 64) : null,
@@ -178,11 +180,14 @@ export function normalizeFogOfWar(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const enabled = src.enabled === true;
   const dashboardOpacity = Number(clamp(src.dashboardOpacity, 0.15, 0.95, 0.62).toFixed(2));
+  const softEdge = src.softEdge !== false;
+  const dmPeekBattlemap = src.dmPeekBattlemap !== false;
+  const effect = FOG_EFFECTS.includes(src.effect) ? src.effect : "solid";
   const operations = (Array.isArray(src.operations) ? src.operations : [])
     .map((op, idx) => normalizeFogOperation(op, idx))
     .filter(Boolean)
     .slice(-160);
-  return { enabled, dashboardOpacity, operations };
+  return { enabled, dashboardOpacity, softEdge, dmPeekBattlemap, effect, operations };
 }
 
 export function normalizeHighlight(raw, now = Date.now()) {
@@ -233,6 +238,7 @@ export function pruneExpiredTools(tools, now = Date.now()) {
 if (typeof window !== "undefined") {
   window.TT_BEAMER_SPONTANEOUS_TOOLS = {
     STAMP_KINDS,
+    FOG_EFFECTS,
     CLIENT_ROLES,
     DEFAULT_STAMP_TEMPLATES,
     normalizeClientRole,

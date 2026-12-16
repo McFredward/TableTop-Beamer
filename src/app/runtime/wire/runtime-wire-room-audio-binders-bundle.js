@@ -100,7 +100,7 @@
       exportButton?.addEventListener("click", async () => {
         const boardId = state.boardId;
         if (!boardId) { setStatus("No board selected."); return; }
-        if (boardId === "wargame") { setStatus("The built-in Wargame mode cannot be exported."); return; }
+        if (boardId === "wargame") { setStatus("The built-in Wargame / RPG mode cannot be exported."); return; }
         try {
           setStatus(`Preparing package for ${boardId}… (bundling assets, this can take a moment)`);
           const resp = await fetch(`/api/boards/bundle-export?boardId=${encodeURIComponent(boardId)}`);

@@ -410,8 +410,11 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       const dockText = dock?.textContent || "";
       return {
         boardSelectVal: document.getElementById("board-select")?.value || "",
+        boardSelectText: document.getElementById("board-select")?.selectedOptions?.[0]?.textContent?.trim() || "",
+        dockHeading: dock?.querySelector("h2")?.textContent?.trim() || "",
         dockVisible: Boolean(dock && !dock.hidden && !dock.classList.contains("modular-panel-hidden") && !dock.classList.contains("view-hidden") && getComputedStyle(dock).display !== "none"),
         toolButtonCount: grid ? grid.querySelectorAll("button").length : 0,
+        toolIconCount: grid ? grid.querySelectorAll("button svg").length : 0,
         toolIds: grid ? Array.from(grid.querySelectorAll("button")).map(b => b.dataset.toolId) : [],
         cameraEffectsHidden: Boolean(camEffects && camEffects.hidden),
         liveTrackInCameraRow: Boolean(liveTrack && !liveTrack.hidden && liveTrack.closest(".dashboard-camera-row")),
@@ -427,8 +430,11 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     });
     assert.deepEqual(coldStartTools, {
       boardSelectVal: "wargame",
+      boardSelectText: "Wargame / RPG",
+      dockHeading: "Wargame / RPG",
       dockVisible: true,
       toolButtonCount: 9,
+      toolIconCount: 9,
       toolIds: ["ruler", "fog", "draw", "radius", "box", "cone", "beam", "note", "ping"],
       cameraEffectsHidden: true,
       liveTrackInCameraRow: true,
@@ -440,7 +446,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       hasRemovedTools: false,
       hasGridDrawer: true,
       hasBattlemapDrawer: true,
-    }, `Cold start on built-in Wargame must show 9 VTT DM tools (no Select/Move, LoS, or Blast), Grid & Battlemap drawers, and zero unit clutter: ${JSON.stringify(coldStartTools)}`);
+    }, `Cold start on built-in Wargame / RPG must show 9 icon VTT tools (no Select/Move, LoS, or Blast), Grid & Battlemap drawers, and zero unit clutter: ${JSON.stringify(coldStartTools)}`);
 
     // Zero Hover Blink: button DOM node remains identical across snapshot updates
     const hoverStable = await page.evaluate(() => {
@@ -480,14 +486,44 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     assert.equal(measured.label, "", "Anonymous base snap must NOT add 'Unit 1 <-> Unit 2' labels");
     assert.ok(measured.start[0] > 0.31 && measured.end[0] < 0.64, "Endpoints must snap cleanly to base rims");
 
-    // Verify VTT DM tools: Freehand sketch, Box / Area, Note / Label!
+    // Verify VTT DM tools: Freehand Pen + Eraser, Arrow, Box / Area, Note / Label & Touch stage lock!
     await page.click('#platform-primary-tool-grid button[data-tool-id="draw"]');
     await wait(150);
+    const touchStageLocked = await page.evaluate(() => document.body.dataset.platformTouchStage === "1");
+    assert.equal(touchStageLocked, true, "Selecting a drawing tool must lock touch scrolling on stage");
     await page.mouse.move(box.left + 0.20 * box.width, box.top + 0.25 * box.height);
     await page.mouse.down();
     await page.mouse.move(box.left + 0.35 * box.width, box.top + 0.32 * box.height, { steps: 6 });
     await page.mouse.up();
     await wait(300);
+
+    // Switch Freehand sub-tool to Eraser and drag across the stroke -> must erase it cleanly!
+    await page.click('button[data-draw-mode="eraser"]');
+    await wait(120);
+    await page.mouse.move(box.left + 0.27 * box.width, box.top + 0.24 * box.height);
+    await page.mouse.down();
+    await page.mouse.move(box.left + 0.28 * box.width, box.top + 0.34 * box.height, { steps: 5 });
+    await page.mouse.up();
+    await wait(300);
+    const freehandAfterErase = await page.evaluate(() => (window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot().stamps ?? []).filter(s => s.kind === "freehand").length);
+    assert.equal(freehandAfterErase, 0, "Freehand Eraser sweep must remove touched freehand stroke");
+
+    // Draw again with Highlighter + Arrow so both exist!
+    await page.click('button[data-draw-mode="highlighter"]');
+    await wait(100);
+    await page.mouse.move(box.left + 0.20 * box.width, box.top + 0.25 * box.height);
+    await page.mouse.down();
+    await page.mouse.move(box.left + 0.35 * box.width, box.top + 0.32 * box.height, { steps: 6 });
+    await page.mouse.up();
+    await wait(250);
+
+    await page.click('button[data-draw-mode="arrow"]');
+    await wait(100);
+    await page.mouse.move(box.left + 0.22 * box.width, box.top + 0.62 * box.height);
+    await page.mouse.down();
+    await page.mouse.move(box.left + 0.38 * box.width, box.top + 0.56 * box.height, { steps: 5 });
+    await page.mouse.up();
+    await wait(250);
 
     await page.click('#platform-primary-tool-grid button[data-tool-id="box"]');
     await wait(150);
@@ -503,9 +539,27 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     await wait(300);
 
     const vttKinds = await page.evaluate(() => (window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot().stamps ?? []).map(s => s.kind));
-    assert.ok(vttKinds.includes("freehand"), `Freehand tool must create freehand stamp, got ${JSON.stringify(vttKinds)}`);
+    assert.ok(vttKinds.includes("freehand"), `Freehand highlighter must create freehand stamp, got ${JSON.stringify(vttKinds)}`);
+    assert.ok(vttKinds.includes("arrow"), `Freehand arrow must create arrow stamp, got ${JSON.stringify(vttKinds)}`);
     assert.ok(vttKinds.includes("rect"), `Box tool must create rect stamp, got ${JSON.stringify(vttKinds)}`);
     assert.ok(vttKinds.includes("note"), `Note tool must create note stamp, got ${JSON.stringify(vttKinds)}`);
+
+    // Verify Fog of War animation, soft edge, and DM peek controls exist & persist cleanly!
+    await page.click('#platform-primary-tool-grid button[data-tool-id="fog"]');
+    await wait(150);
+    await page.click('button[data-fog-effect="mist"]');
+    await wait(200);
+    await page.click("#platform-fog-soft-edge");
+    await wait(200);
+    await page.click("#platform-fog-dm-peek");
+    await wait(200);
+    const fogStateCheck = await (await fetch(`http://127.0.0.1:${port}/api/platform/state?boardId=wargame`)).json();
+    assert.equal(fogStateCheck.snapshot.fogOfWar.effect, "mist", "Fog effect must switch to 'mist'");
+    assert.equal(fogStateCheck.snapshot.fogOfWar.softEdge, false, "Soft edge toggle must persist");
+    assert.equal(fogStateCheck.snapshot.fogOfWar.dmPeekBattlemap, false, "DM peek map toggle must persist");
+    // Turn fog off again before blackout pixel test
+    await page.click("#platform-fog-reveal-all");
+    await wait(200);
 
     // Toggle Figure mask switch ON & OFF without any console errors
     await page.click("#platform-live-track");
@@ -691,7 +745,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     assert.ok(blackoutCheck.onMap[1] >= 120,
       `Battlemap outside base must project bright green map pixels, got ${JSON.stringify(blackoutCheck.onMap)}`);
 
-    // Verify Fog of War on /ssr: enable Fog with a revealed cutout box on left [0.08..0.42, 0.15..0.85]
+    // Verify Fog of War on /ssr: enable Fog (hard edge, solid black) with a revealed cutout box on left [0.08..0.42, 0.15..0.85]
     // -> revealed area on left stays bright green, fogged area on right turns pure #000000 black!
     await fetch(`http://127.0.0.1:${port}/api/platform/fog`, {
       method: "PUT",
@@ -700,6 +754,8 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         boardId: "wargame",
         fogOfWar: {
           enabled: true,
+          effect: "solid",
+          softEdge: false,
           operations: [{ id: "rev-1", mode: "reveal", shape: "rect", rect: [0.08, 0.15, 0.42, 0.85] }],
         },
       }),
@@ -829,7 +885,7 @@ import cv2, numpy as np, sys
 out_dir = sys.argv[1]
 W, H = 640, 360
 rng = np.random.default_rng(7)
-# Textured colorful battlemap (grass + dark green trees + brown paths + grid lines!)
+# Textured colorful battlemap + bright glowing cyan 6" radius circle & ruler line projected ON TOP!
 bm = np.zeros((H, W, 3), dtype=np.uint8)
 bm[:, :] = (65, 165, 95)
 for cx, cy, r, col in [(180, 120, 48, (35, 95, 45)), (440, 220, 56, (40, 105, 50)), (320, 95, 38, (55, 120, 75))]:
@@ -837,6 +893,12 @@ for cx, cy, r, col in [(180, 120, 48, (35, 95, 45)), (440, 220, 56, (40, 105, 50
     cv2.circle(bm, (cx, cy), r, (25, 50, 28), 2)
 for x in range(0, W, 32): cv2.line(bm, (x, 0), (x, H), (45, 90, 55), 1)
 for y in range(0, H, 32): cv2.line(bm, (0, y), (W, y), (45, 90, 55), 1)
+# Paint projected 6" glowing blue radius circle around miniature + ruler line!
+ov = bm.copy()
+cv2.circle(ov, (140, 200), 62, (248, 189, 56), -1)
+bm = cv2.addWeighted(ov, 0.22, bm, 0.78, 0)
+cv2.circle(bm, (140, 200), 62, (248, 189, 56), 2)
+cv2.line(bm, (140, 200), (420, 260), (248, 189, 56), 2)
 cv2.imwrite(out_dir + "/bm.jpg", bm)
 
 # Clean empty table ref

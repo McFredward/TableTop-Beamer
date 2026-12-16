@@ -749,8 +749,12 @@ export function createPlatformService({
     let next;
     if (patch?.clear === true || patch?.reset === true) {
       next = normalizeFogOfWar({
+        ...current,
         enabled: patch.enabled === true,
-        dashboardOpacity: patch.dashboardOpacity ?? current.dashboardOpacity,
+        ...(patch.dashboardOpacity !== undefined ? { dashboardOpacity: patch.dashboardOpacity } : {}),
+        ...(patch.softEdge !== undefined ? { softEdge: patch.softEdge } : {}),
+        ...(patch.dmPeekBattlemap !== undefined ? { dmPeekBattlemap: patch.dmPeekBattlemap } : {}),
+        ...(patch.effect !== undefined ? { effect: patch.effect } : {}),
         operations: [],
       });
     } else if (patch?.appendOperation) {
@@ -758,6 +762,9 @@ export function createPlatformService({
         ...current,
         enabled: patch.enabled !== undefined ? patch.enabled === true : true,
         ...(patch.dashboardOpacity !== undefined ? { dashboardOpacity: patch.dashboardOpacity } : {}),
+        ...(patch.softEdge !== undefined ? { softEdge: patch.softEdge } : {}),
+        ...(patch.dmPeekBattlemap !== undefined ? { dmPeekBattlemap: patch.dmPeekBattlemap } : {}),
+        ...(patch.effect !== undefined ? { effect: patch.effect } : {}),
         operations: [...(current.operations ?? []), patch.appendOperation],
       });
     } else if (typeof patch?.removeOperationId === "string" && patch.removeOperationId) {

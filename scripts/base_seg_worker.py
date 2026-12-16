@@ -402,11 +402,11 @@ class ForegroundObjectMasker:
                     b_sm = cv2.resize(b_g, (120, 68), interpolation=cv2.INTER_AREA)
                     warp = np.eye(2, 3, dtype=np.float32)
                     crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 5e-4)
-                    _, warp = cv2.findTransformECC(c_sm, b_sm, warp, cv2.MOTION_AFFINE, crit)
+                    cc, warp = cv2.findTransformECC(c_sm, b_sm, warp, cv2.MOTION_AFFINE, crit)
                     wf = warp.copy()
                     wf[0, 2] *= (W / 120.0)
                     wf[1, 2] *= (H / 68.0)
-                    if abs(wf[0, 0] - 1.0) < 0.16 and abs(wf[1, 1] - 1.0) < 0.16 and abs(wf[0, 2]) < W * 0.12 and abs(wf[1, 2]) < H * 0.12:
+                    if cc >= 0.40 and abs(wf[0, 0] - 1.0) < 0.16 and abs(wf[1, 1] - 1.0) < 0.16 and abs(wf[0, 2]) < W * 0.12 and abs(wf[1, 2]) < H * 0.12:
                         warp_full = wf
                 except Exception:
                     warp_full = None
@@ -525,41 +525,49 @@ class ForegroundObjectMasker:
             amb_mean = float(pred_band.mean())
             b_luma = np.zeros((H, W), dtype=np.float32)
 
-        # Shift-tolerant perceptual residual across 5x5 neighborhood
-        min_err = np.full((H, W), 999.0, dtype=np.float32)
+        # Signed darkness occlusion + dark-zone bright-object support across 5x5 shift neighborhood!
+        # Physical 3D objects placed on a projected table OCCLUDE/DARKEN the expected projection
+        # (pred_luma - cam_luma >> 0), whereas bright projected UI lines, glowing radius circles,
+        # rulers, labels, or white highlights only ever make camera BRIGHTER than predicted!
+        c_luma = 0.114 * c_s[:, :, 0] + 0.587 * c_s[:, :, 1] + 0.299 * c_s[:, :, 2]
+        p_luma = 0.114 * pred_band[:, :, 0] + 0.587 * pred_band[:, :, 1] + 0.299 * pred_band[:, :, 2]
+        min_dark = np.full((H, W), 999.0, dtype=np.float32)
+        min_bright = np.full((H, W), 999.0, dtype=np.float32)
         for dy in (-2, -1, 0, 1, 2):
             for dx in (-2, -1, 0, 1, 2):
-                sh = np.roll(np.roll(pred_band, dy, axis=0), dx, axis=1)
-                diff = c_s - sh
-                d = np.sqrt(0.25 * diff[:, :, 0] ** 2 + 0.50 * diff[:, :, 1] ** 2 + 0.25 * diff[:, :, 2] ** 2) * 1.732
-                min_err = np.minimum(min_err, d)
+                sh_l = np.roll(np.roll(p_luma, dy, axis=0), dx, axis=1)
+                dark = np.maximum(0.0, sh_l - c_luma)
+                min_dark = np.minimum(min_dark, dark)
+                bright = np.maximum(0.0, c_luma - sh_l)
+                min_bright = np.minimum(min_bright, bright)
 
-        # Suppress white sensor-clipping highlights on bright battlemap areas
+        # Combine: primary signal is physical darkness occlusion; ONLY on genuinely very dark
+        # non-UI map patches (b_luma < 0.20, c_luma < 0.78) allow bright white minis to trigger too.
         if has_battlemap:
-            c_luma = 0.114 * c_s[:, :, 0] + 0.587 * c_s[:, :, 1] + 0.299 * c_s[:, :, 2]
-            p_luma = 0.114 * pred_band[:, :, 0] + 0.587 * pred_band[:, :, 1] + 0.299 * pred_band[:, :, 2]
-            sat_clip = (c_luma > 0.85) & (c_luma > p_luma + 0.05) & (b_luma > 0.42)
-            min_err[sat_clip] *= 0.25
+            dark_zone = (b_luma < 0.20) & (p_luma < 0.35) & (c_luma < 0.78)
+            score_map = np.where(dark_zone, np.maximum(min_dark, min_bright * 0.55), min_dark)
+        else:
+            score_map = min_dark
 
-        # Ignore 6px outer warp border and already-fogged regions
-        min_err[:6, :] = 0.0
-        min_err[-6:, :] = 0.0
-        min_err[:, :6] = 0.0
-        min_err[:, -6:] = 0.0
+        # Keep a slim 3-4px border trim so miniatures near table rims are still masked accurately
+        score_map[:4, :] = 0.0
+        score_map[-3:, :] = 0.0
+        score_map[:, :4] = 0.0
+        score_map[:, -4:] = 0.0
         if fog_mask is not None:
-            min_err[fog_mask > 127] = 0.0
+            score_map[fog_mask > 127] = 0.0
 
-        interior = min_err[10:-10, 10:-10]
+        interior = score_map[8:-8, 8:-8]
         if fog_mask is not None:
-            unfog = fog_mask[10:-10, 10:-10] == 0
+            unfog = fog_mask[8:-8, 8:-8] == 0
             interior = interior[unfog] if np.count_nonzero(unfog) > 200 else interior
-        noise_med = float(np.median(interior)) if interior.size else 0.04
-        noise_mad = float(np.median(np.abs(interior - noise_med))) + 1e-4 if interior.size else 0.02
-        thr_high = max(0.30, noise_med + 9.0 * noise_mad)
-        thr_low = max(0.17, noise_med + 4.8 * noise_mad)
+        noise_med = float(np.median(interior)) if interior.size else 0.01
+        noise_mad = float(np.median(np.abs(interior - noise_med))) + 1e-4 if interior.size else 0.01
+        thr_high = max(0.20, noise_med + 8.5 * noise_mad)
+        thr_low = max(0.11, noise_med + 4.5 * noise_mad)
 
-        seed = cv2.morphologyEx((min_err >= thr_high).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-        grow = cv2.morphologyEx((min_err >= thr_low).astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        seed = cv2.morphologyEx((score_map >= thr_high).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        grow = cv2.morphologyEx((score_map >= thr_low).astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
 
         num_l, labels, stats, centroids = cv2.connectedComponentsWithStats(grow, connectivity=8)
         detections = []
@@ -576,12 +584,12 @@ class ForegroundObjectMasker:
 
         for lbl in range(1, num_l):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < 20 or area > int(W * H * 0.35):
+            if area < 18 or area > int(W * H * 0.25):
                 continue
             comp = (labels == lbl)
             seed_px = int(np.count_nonzero(seed & comp))
-            peak = float(min_err[comp].max())
-            if seed_px < 10 or peak < max(0.40, thr_high * 1.12):
+            peak = float(score_map[comp].max())
+            if seed_px < 10 or peak < max(0.25, thr_high * 1.12):
                 continue
 
             # Hand / moving-object gate: ignore brand-new blobs that are actively moving right now

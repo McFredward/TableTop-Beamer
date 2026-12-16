@@ -39,16 +39,57 @@ const GRID_COLOR_SWATCHES = Object.freeze([
   { label: "Amber", hex: "#f59e0b" },
 ]);
 
+const TOOL_ICON_PATHS = Object.freeze({
+  ruler: '<path d="M3 17 17 3l4 4L7 21H3v-4z"/><path d="M14 6l2 2M11 9l2 2M8 12l2 2"/>',
+  fog: '<path d="M6.5 16h11a4 4 0 0 0 .5-7.95A5.5 5.5 0 0 0 7.2 6.8 4 4 0 0 0 6.5 16z"/><path d="M4 20h16"/>',
+  draw: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  radius: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5" stroke-dasharray="2.5 2"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+  box: '<rect x="4" y="5" width="16" height="14" rx="1.5" stroke-dasharray="3.5 2.5"/><path d="M3 5h2M19 5h2M3 19h2M19 19h2"/>',
+  cone: '<path d="M4 19 11 4.5a14 14 0 0 1 8.5 8.5L4 19z"/>',
+  beam: '<path d="M4 20 20 4"/><path d="M3 14.5 14.5 3" stroke-dasharray="2.5 2.5"/><path d="M9.5 21 21 9.5" stroke-dasharray="2.5 2.5"/>',
+  note: '<path d="M20 10c0 5.5-8 11-8 11S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',
+  ping: '<circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="9.2" stroke-dasharray="3 3"/>',
+  pen: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  highlighter: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
+  arrow: '<path d="M5 19 19 5"/><path d="M10 5h9v9"/>',
+  eraser: '<path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>',
+});
+
+function createToolIconSvg(iconId, className = "platform-tool-icon") {
+  const pathMarkup = TOOL_ICON_PATHS[iconId];
+  if (!pathMarkup) return null;
+  const wrap = document.createElement("span");
+  wrap.className = className;
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${pathMarkup}</svg>`;
+  return wrap;
+}
+
 const PRIMARY_TOOL_CARDS = Object.freeze([
-  { id: "ruler", label: "Measure", hint: "2 clicks / drag" },
+  { id: "ruler", label: "Measure", hint: "2 taps / drag" },
   { id: "fog", label: "Fog of War", hint: "Hide / reveal" },
-  { id: "draw", label: "Freehand", hint: "DM sketch pen" },
+  { id: "draw", label: "Freehand", hint: "Pen & eraser" },
   { id: "radius", label: "Radius", hint: "Circle / aura" },
   { id: "box", label: "Box / Area", hint: "Drag W × H" },
   { id: "cone", label: "Cone", hint: "Drag to aim" },
   { id: "beam", label: "Beam / Line", hint: "Drag width" },
   { id: "note", label: "Note / Label", hint: "Map callout" },
   { id: "ping", label: "Ping", hint: "3s spotlight" },
+]);
+
+const DRAW_SUBTOOLS = Object.freeze([
+  { id: "pen", label: "Pen" },
+  { id: "highlighter", label: "Marker" },
+  { id: "arrow", label: "Arrow" },
+  { id: "eraser", label: "Eraser" },
+]);
+
+const FOG_EFFECT_PRESETS = Object.freeze([
+  { id: "solid", label: "Solid" },
+  { id: "mist", label: "Mist" },
+  { id: "clouds", label: "Clouds" },
+  { id: "arcane", label: "Arcane" },
+  { id: "embers", label: "Embers" },
 ]);
 
 const RADIUS_PRESETS_IN = Object.freeze([3, 6, 9, 12, 18, 24]);
@@ -114,6 +155,7 @@ let selectedColor = COLOR_SWATCHES[0].hex;
 let selectedRadiusIn = 6;
 let selectedRadiusDashed = false;
 let selectedBoxDashed = false;
+let selectedDrawMode = "pen"; // "pen" | "highlighter" | "arrow" | "eraser"
 let selectedDrawWidthPx = 6;
 let selectedFogMode = "reveal"; // "reveal" | "hide"
 let selectedFogShape = "rect"; // "rect" | "circle"
@@ -126,12 +168,16 @@ let selectedBeamWidthIn = 1;
 let rulerDragStart = null; // { point: [u,v], base: snapBase|null } | null
 let rulerPointerDownClient = null; // { x, y } | null
 let pendingMeasureStart = null; // { point: [u,v], base: snapBase|null } | null
-let aimingStampStart = null; // { kind: "cone" | "beam" | "box", point: [u,v] } | null
-let freehandPoints = null; // [[u,v], ...] while dragging Freehand pen
+let aimingStampStart = null; // { kind: "cone" | "beam" | "box" | "arrow", point: [u,v] } | null
+let freehandPoints = null; // [[u,v], ...] while dragging Freehand pen/highlighter
+let erasingStroke = false;
+let erasedStampsBatch = []; // stamps erased in one continuous drag (single Undo entry!)
 let fogDragStart = null; // { point: [u,v], mode, shape } while dragging Fog of War
+let activeStagePointerId = null;
 let draggingStampId = null;
 let draggingStampStartCenter = null;
 let draggingStampStartPoints = null;
+let draggingStampStartTarget = null;
 let draggingStampOffset = [0, 0];
 let statusMessage = "";
 
@@ -280,11 +326,14 @@ function clearPendingMeasure() {
   rulerPointerDownClient = null;
   aimingStampStart = null;
   freehandPoints = null;
+  erasingStroke = false;
+  erasedStampsBatch = [];
   fogDragStart = null;
   window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(null);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler?.(null);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewFogOp?.(null);
+  window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
   sendLiveRulerPreview(null, { immediate: true });
   sendLiveStampPreview(null, { immediate: true });
 }
@@ -389,13 +438,13 @@ function resolveMeasureSegment(startAnchor, endAnchor) {
   return { start, end, snapped: Boolean(baseA || baseB) };
 }
 
-function findObjectAtStagePoint(pt) {
+function findObjectAtStagePoint(pt, hitScale = 1.0) {
   const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
 
   // 1. Rulers (line segment hit-test)
   const rulers = snapshot?.rulers ?? [];
   let bestRuler = null;
-  let bestRulerDist = 0.022;
+  let bestRulerDist = 0.022 * hitScale;
   for (let i = rulers.length - 1; i >= 0; i--) {
     const r = rulers[i];
     if (!r?.start || !r?.end) continue;
@@ -407,31 +456,31 @@ function findObjectAtStagePoint(pt) {
   }
   if (bestRuler) return { kind: "ruler", object: bestRuler };
 
-  // 2. Stamps / Overlays (Radius, Box, Cone, Beam, Note, Freehand, Objective)
+  // 2. Stamps / Overlays (Radius, Box, Cone, Beam, Note, Freehand, Arrow, Objective)
   const stamps = snapshot?.stamps ?? [];
   for (let i = stamps.length - 1; i >= 0; i--) {
     const st = stamps[i];
     if (!st?.center) continue;
     if (st.kind === "freehand" && Array.isArray(st.points) && st.points.length >= 2) {
       for (let k = 0; k < st.points.length - 1; k++) {
-        if (distPointToSegment(pt, st.points[k], st.points[k + 1]) < 0.024) {
+        if (distPointToSegment(pt, st.points[k], st.points[k + 1]) < 0.024 * hitScale) {
           return { kind: "stamp", object: st };
         }
       }
       continue;
     }
     if (st.kind === "note") {
-      if (Math.hypot(pt[0] - st.center[0], pt[1] - st.center[1]) < 0.042 ||
-          Math.hypot(pt[0] - st.center[0], pt[1] - (st.center[1] - 0.032)) < 0.045) {
+      if (Math.hypot(pt[0] - st.center[0], pt[1] - st.center[1]) < 0.042 * hitScale ||
+          Math.hypot(pt[0] - st.center[0], pt[1] - (st.center[1] - 0.032)) < 0.045 * hitScale) {
         return { kind: "stamp", object: st };
       }
       continue;
     }
     if (st.kind === "arrow" && st.target) {
-      if (distPointToSegment(pt, st.center, st.target) < 0.024) return { kind: "stamp", object: st };
+      if (distPointToSegment(pt, st.center, st.target) < 0.024 * hitScale) return { kind: "stamp", object: st };
       continue;
     }
-    if (Math.hypot(pt[0] - st.center[0], pt[1] - st.center[1]) < 0.032) {
+    if (Math.hypot(pt[0] - st.center[0], pt[1] - st.center[1]) < 0.032 * hitScale) {
       return { kind: "stamp", object: st };
     }
     const shapeKind = st.kind === "effect" ? "circle" : st.kind;
@@ -640,6 +689,19 @@ function basesChangedSignificantly(prevList = [], nextList = []) {
   return false;
 }
 
+function computeProjectedSceneKey() {
+  const bm = snapshot?.battlemap ?? null;
+  const grid = snapshot?.config?.surface?.gridOverlay ?? {};
+  const fog = snapshot?.fogOfWar ?? {};
+  const dep = snapshot?.deploymentPreset || "none";
+  const rulersKey = (snapshot?.rulers ?? []).map(r => `${r.id}:${r.start[0].toFixed(3)},${r.start[1].toFixed(3)},${r.end[0].toFixed(3)},${r.end[1].toFixed(3)},${r.color}`).join("|");
+  const stampsKey = (snapshot?.stamps ?? []).map(s => `${s.id}:${s.kind}:${s.center[0].toFixed(3)},${s.center[1].toFixed(3)}:${s.radius}:${s.width}:${s.height}:${s.rotationDeg}:${s.color}:${s.label || ""}:${s.points?.length || 0}`).join("|");
+  const bmKey = bm?.src ? `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}` : "none";
+  const gridKey = grid.enabled ? `${grid.kind}|${grid.spacing}|${grid.opacity}|${grid.offsetX}|${grid.offsetY}|${grid.color}` : "off";
+  const fogKey = fog.enabled ? `${fog.effect || "solid"}|${fog.softEdge !== false ? 1 : 0}|${(fog.operations ?? []).length}` : "off";
+  return `${bmKey}#${gridKey}#${fogKey}#${dep}#${rulersKey}#${stampsKey}`;
+}
+
 async function runAnonymousBaseScan({ silent = false } = {}) {
   if (baseDetectBusy || !activeBoardId) return;
   baseDetectBusy = true;
@@ -650,17 +712,26 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
     const timeoutMs = baseModelStatus.running ? 2400 : 8000;
     const to = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
 
-    // When a Battlemap is projected, send the exact rendered Battlemap frame (image or live video frame!)
-    // so the server's Photometric Object Masker subtracts the projected Battlemap pixel-accurately!
+    // Render the COMPLETE exact projected scene (Battlemap + Grid + Fog of War + Rulers + Circles +
+    // Boxes + Cones + Beams + Freehand + Notes + Labels, EXCLUDING ONLY figure blackout masks!) so
+    // the Photometric Figure Masker accounts for EVERYTHING the projector shines onto the table!
     const bm = snapshot?.battlemap ?? null;
+    const fog = snapshot?.fogOfWar ?? null;
+    const hasDynamicScene = Boolean(
+      bm?.src ||
+      snapshot?.config?.surface?.gridOverlay?.enabled ||
+      fog?.enabled ||
+      (snapshot?.stamps?.length ?? 0) > 0 ||
+      (snapshot?.rulers?.length ?? 0) > 0 ||
+      (snapshot?.deploymentPreset && snapshot.deploymentPreset !== "none"),
+    );
     let battlemapKey = null;
     let battlemapBase64 = null;
-    if (bm?.src) {
-      const isVideo = bm.mediaType === "video";
-      battlemapKey = isVideo
-        ? `${bm.src}|video|${Date.now()}`
-        : `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}`;
-      if (isVideo || battlemapKey !== lastUploadedBattlemapKey) {
+    if (hasDynamicScene) {
+      const isAnimated = Boolean(bm?.mediaType === "video" || (fog?.enabled && fog.effect && fog.effect !== "solid"));
+      const staticSceneKey = computeProjectedSceneKey();
+      battlemapKey = isAnimated ? `${staticSceneKey}|t=${Date.now()}` : staticSceneKey;
+      if (isAnimated || battlemapKey !== lastUploadedBattlemapKey) {
         const ps = snapshot?.config?.physicalSize;
         const ar = (ps?.width > 0 && ps?.height > 0) ? (ps.width / ps.height) : 16 / 9;
         const capW = 480;
@@ -668,7 +739,7 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
         const dataUrl = window.TT_BEAMER_PLATFORM_OVERLAY?.renderProjectedBattlemapDataUrl?.(capW, capH);
         if (dataUrl) {
           battlemapBase64 = dataUrl;
-          if (!isVideo) lastUploadedBattlemapKey = battlemapKey;
+          if (!isAnimated) lastUploadedBattlemapKey = battlemapKey;
         }
       }
     } else {
@@ -1098,8 +1169,15 @@ function syncBuiltinWargameBoardGuards() {
   const expBtn = document.getElementById("bundle-export-board");
   if (expBtn) {
     expBtn.disabled = isWargame;
-    expBtn.title = isWargame ? "Built-in Wargame mode cannot be exported." : "";
+    expBtn.title = isWargame ? "Built-in Wargame / RPG mode cannot be exported." : "";
   }
+}
+
+function syncTouchStageLock() {
+  if (typeof document === "undefined" || !document.body) return;
+  const active = hasDashboardTools() && (activeTool !== "none" || Boolean(draggingStampId));
+  if (active) document.body.dataset.platformTouchStage = "1";
+  else delete document.body.dataset.platformTouchStage;
 }
 
 function syncDashboardToolButtonVisibility() {
@@ -1321,6 +1399,7 @@ function computeDashboardRenderKey(dockMode) {
     selectedRadiusIn,
     selectedRadiusDashed ? 1 : 0,
     selectedBoxDashed ? 1 : 0,
+    selectedDrawMode,
     selectedDrawWidthPx,
     selectedFogMode,
     selectedFogShape,
@@ -1329,6 +1408,9 @@ function computeDashboardRenderKey(dockMode) {
     selectedConeAngleDeg,
     selectedBeamWidthIn,
     fog.enabled ? 1 : 0,
+    fog.softEdge !== false ? 1 : 0,
+    fog.dmPeekBattlemap !== false ? 1 : 0,
+    fog.effect || "solid",
     fog.operations?.length ?? 0,
     baseDetectTimer ? 1 : 0,
     snapshot?.detectedBases?.length ?? 0,
@@ -1466,6 +1548,7 @@ function makeColorRow(currentHex, onPick, swatches = COLOR_SWATCHES, labelText =
 function renderDashboardPanel({ force = false } = {}) {
   syncCameraRowLiveTrackSwitch();
   syncBuiltinWargameBoardGuards();
+  syncTouchStageLock();
   const dockHost = document.getElementById("dashboard-modular-tools-dock");
   const drawerHost = document.getElementById("dashboard-platform-tools");
   const dockMode = shouldDockModularTools();
@@ -1514,7 +1597,7 @@ function renderDashboardPanel({ force = false } = {}) {
     const header = document.createElement("div");
     header.className = "dashboard-panel-heading platform-dock-header";
     const h2 = document.createElement("h2");
-    h2.textContent = activeBoardId === BUILTIN_WARGAME_ID ? "Wargame tools" : "Tabletop tools";
+    h2.textContent = activeBoardId === BUILTIN_WARGAME_ID ? "Wargame / RPG" : "Tabletop tools";
     header.append(h2);
     if (size) {
       const badge = document.createElement("span");
@@ -1626,16 +1709,20 @@ function renderDashboardPanel({ force = false } = {}) {
     toolGrid.className = "platform-tool-grid";
 
     const toolStatusTips = {
-      none: "Drag any placed overlay to move it, or pick a DM tool above.",
-      ruler: "Click 2 points (or drag) to measure live distance on the table.",
+      none: "Drag any placed overlay to move it, or tap a DM tool above.",
+      ruler: "Tap 2 points (or drag) to measure live distance on the table.",
       fog: `Drag ${selectedFogShape === "circle" ? "a circle" : "a box"} on the table to ${selectedFogMode === "hide" ? "hide" : "reveal"} Fog of War.`,
-      draw: "Click & drag on the table to draw freehand tactical lines or dungeon walls.",
-      radius: `Click on the table${isSnapToBasesEnabled() && (snapshot?.detectedBases?.length ?? 0) > 0 ? " or an object" : ""} to place a ${selectedRadiusIn}" radius.`,
-      box: "Click & drag corner-to-corner on the table to draw a rectangular zone / cube.",
-      cone: `Click & drag from origin to aim a ${selectedConeLengthIn}" (${selectedConeAngleDeg}°) cone.`,
-      beam: `Click & drag from origin to target to draw a ${selectedBeamWidthIn}" wide beam.`,
-      note: `Click on the table to drop a "${selectedNoteText || "Note"}" callout (drag to move).`,
-      ping: "Click anywhere on the table to flash a 3-second pulsing spotlight.",
+      draw: selectedDrawMode === "eraser"
+        ? "Drag over any drawing or arrow on the table to erase it."
+        : selectedDrawMode === "arrow"
+          ? "Drag from start to target to draw a tactical arrow."
+          : `Drag on the table to draw with ${selectedDrawMode === "highlighter" ? "Highlighter" : "Pen"}.`,
+      radius: `Tap on the table${isSnapToBasesEnabled() && (snapshot?.detectedBases?.length ?? 0) > 0 ? " or an object" : ""} to place a ${selectedRadiusIn}" radius.`,
+      box: "Drag corner-to-corner on the table to draw a rectangular zone / cube.",
+      cone: `Drag from origin to aim a ${selectedConeLengthIn}" (${selectedConeAngleDeg}°) cone.`,
+      beam: `Drag from origin to target to draw a ${selectedBeamWidthIn}" wide beam.`,
+      note: `Tap on the table to drop a "${selectedNoteText || "Note"}" callout (drag to move).`,
+      ping: "Tap anywhere on the table to flash a 3-second pulsing spotlight.",
     };
 
     for (const card of PRIMARY_TOOL_CARDS) {
@@ -1645,16 +1732,19 @@ function renderDashboardPanel({ force = false } = {}) {
       btn.className = isActive ? "platform-tool-btn is-active" : "platform-tool-btn";
       btn.dataset.toolId = card.id;
       btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      const iconEl = createToolIconSvg(card.id);
       const titleSpan = document.createElement("span");
       titleSpan.className = "platform-tool-btn-title";
       titleSpan.textContent = card.label;
       const hintSpan = document.createElement("span");
       hintSpan.className = "platform-tool-btn-hint";
       hintSpan.textContent = card.hint;
+      if (iconEl) btn.append(iconEl);
       btn.append(titleSpan, hintSpan);
       btn.addEventListener("click", () => {
         clearPendingMeasure();
         activeTool = (activeTool === card.id) ? "none" : card.id;
+        syncTouchStageLock();
         setStatus(toolStatusTips[activeTool] || "");
         renderDashboardPanel();
       });
@@ -1669,7 +1759,15 @@ function renderDashboardPanel({ force = false } = {}) {
       optBox.className = "platform-tool-options";
 
       if (activeTool === "fog") {
-        const fog = snapshot?.fogOfWar ?? { enabled: false, operations: [] };
+        const fog = snapshot?.fogOfWar ?? { enabled: false, softEdge: true, dmPeekBattlemap: true, effect: "solid", operations: [] };
+        const patchFog = async (patch) => {
+          const res = await apiJson("/api/platform/fog", {
+            method: "PUT",
+            body: { boardId: activeBoardId, fogOfWar: patch },
+          });
+          if (res.snapshot) applySnapshot(res.snapshot);
+        };
+
         const fogRow1 = document.createElement("div");
         fogRow1.className = "platform-compact-chips";
 
@@ -1678,13 +1776,7 @@ function renderDashboardPanel({ force = false } = {}) {
         fogToggle.type = "button";
         fogToggle.className = fog.enabled ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
         fogToggle.textContent = fog.enabled ? "Fog: On" : "Fog: Off";
-        fogToggle.addEventListener("click", async () => {
-          const res = await apiJson("/api/platform/fog", {
-            method: "PUT",
-            body: { boardId: activeBoardId, fogOfWar: { enabled: !fog.enabled } },
-          });
-          if (res.snapshot) applySnapshot(res.snapshot);
-        });
+        fogToggle.addEventListener("click", () => void patchFog({ enabled: !fog.enabled }));
         fogRow1.append(fogToggle);
 
         for (const [mId, mLbl] of [["reveal", "Reveal"], ["hide", "Hide"]]) {
@@ -1715,26 +1807,38 @@ function renderDashboardPanel({ force = false } = {}) {
 
         const fogRow2 = document.createElement("div");
         fogRow2.className = "platform-compact-chips";
+        const softOn = fog.softEdge !== false;
+        const softBtn = document.createElement("button");
+        softBtn.id = "platform-fog-soft-edge";
+        softBtn.type = "button";
+        softBtn.className = softOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        softBtn.textContent = softOn ? "Soft edge: On" : "Soft edge: Off";
+        softBtn.title = "Toggle smooth feathered edge vs sharp edge on Fog of War cutouts";
+        softBtn.addEventListener("click", () => void patchFog({ softEdge: !softOn }));
+
+        const peekOn = fog.dmPeekBattlemap !== false;
+        const peekBtn = document.createElement("button");
+        peekBtn.id = "platform-fog-dm-peek";
+        peekBtn.type = "button";
+        peekBtn.className = peekOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        peekBtn.textContent = peekOn ? "DM peek: On" : "DM peek: Off";
+        peekBtn.title = "Show the digital Battlemap inside unrevealed Fog on Dashboard while revealed areas keep showing live camera";
+        peekBtn.addEventListener("click", () => void patchFog({ dmPeekBattlemap: !peekOn }));
+
         const hideAllBtn = document.createElement("button");
         hideAllBtn.id = "platform-fog-hide-all";
         hideAllBtn.type = "button";
         hideAllBtn.className = "rd-btn rd-btn-ghost";
         hideAllBtn.textContent = "Hide all";
-        hideAllBtn.title = "Cover entire table with pure black Fog of War on projector";
+        hideAllBtn.title = "Cover entire table with Fog of War on projector";
         hideAllBtn.addEventListener("click", async () => {
           const prevFog = structuredClone(snapshot?.fogOfWar ?? { enabled: false, operations: [] });
-          const res = await apiJson("/api/platform/fog", {
-            method: "PUT",
-            body: { boardId: activeBoardId, fogOfWar: { reset: true, enabled: true } },
-          });
-          if (res.snapshot) applySnapshot(res.snapshot);
+          await patchFog({ reset: true, enabled: true });
           setStatus("Fog of War active — drag to reveal areas as players explore.");
           pushUndoEntry("Hide all fog", async () => {
-            const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId: activeBoardId, fogOfWar: prevFog } });
-            if (r.snapshot) applySnapshot(r.snapshot);
+            await patchFog(prevFog);
           }, async () => {
-            const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId: activeBoardId, fogOfWar: { reset: true, enabled: true } } });
-            if (r.snapshot) applySnapshot(r.snapshot);
+            await patchFog({ reset: true, enabled: true });
           });
         });
 
@@ -1746,30 +1850,66 @@ function renderDashboardPanel({ force = false } = {}) {
         revealAllBtn.title = "Remove Fog of War shroud completely";
         revealAllBtn.addEventListener("click", async () => {
           const prevFog = structuredClone(snapshot?.fogOfWar ?? { enabled: false, operations: [] });
-          const res = await apiJson("/api/platform/fog", {
-            method: "PUT",
-            body: { boardId: activeBoardId, fogOfWar: { clear: true, enabled: false } },
-          });
-          if (res.snapshot) applySnapshot(res.snapshot);
+          await patchFog({ clear: true, enabled: false });
           setStatus("Fog of War cleared.");
           pushUndoEntry("Reveal all fog", async () => {
-            const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId: activeBoardId, fogOfWar: prevFog } });
-            if (r.snapshot) applySnapshot(r.snapshot);
+            await patchFog(prevFog);
           }, async () => {
-            const r = await apiJson("/api/platform/fog", { method: "PUT", body: { boardId: activeBoardId, fogOfWar: { clear: true, enabled: false } } });
-            if (r.snapshot) applySnapshot(r.snapshot);
+            await patchFog({ clear: true, enabled: false });
           });
         });
 
-        fogRow2.append(hideAllBtn, revealAllBtn);
-        optBox.append(fogRow1, fogRow2);
+        const fogRow3 = document.createElement("div");
+        fogRow3.className = "platform-compact-chips";
+        fogRow2.append(softBtn, peekBtn);
+        fogRow3.append(hideAllBtn, revealAllBtn);
+
+        const fogFxWrap = document.createElement("div");
+        fogFxWrap.className = "platform-fog-fx-wrap";
+        const fxLbl = document.createElement("span");
+        fxLbl.className = "platform-field-hint";
+        fxLbl.textContent = "Fog animation:";
+        const fogFxRow = document.createElement("div");
+        fogFxRow.className = "platform-compact-chips platform-fog-fx-grid";
+        const curFx = fog.effect || "solid";
+        for (const fx of FOG_EFFECT_PRESETS) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.fogEffect = fx.id;
+          b.className = curFx === fx.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = fx.label;
+          b.addEventListener("click", () => void patchFog({ effect: fx.id, enabled: true }));
+          fogFxRow.append(b);
+        }
+        fogFxWrap.append(fxLbl, fogFxRow);
+
+        optBox.append(fogRow1, fogRow2, fogRow3, fogFxWrap);
       } else if (activeTool === "draw") {
-        const chips = document.createElement("div");
-        chips.className = "platform-compact-chips";
+        const modeRow = document.createElement("div");
+        modeRow.className = "platform-compact-chips platform-draw-subtools";
+        for (const sub of DRAW_SUBTOOLS) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.drawMode = sub.id;
+          b.className = selectedDrawMode === sub.id ? "rd-btn rd-btn-primary platform-chip-icon-btn" : "rd-btn rd-btn-ghost platform-chip-icon-btn";
+          const ic = createToolIconSvg(sub.id, "platform-chip-icon");
+          if (ic) b.append(ic);
+          b.append(document.createTextNode(sub.label));
+          b.addEventListener("click", () => {
+            selectedDrawMode = sub.id;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
+            setStatus(toolStatusTips.draw);
+            renderDashboardPanel();
+          });
+          modeRow.append(b);
+        }
+
+        const widthRow = document.createElement("div");
+        widthRow.className = "platform-compact-chips";
         const wLbl = document.createElement("span");
         wLbl.className = "platform-field-hint";
-        wLbl.textContent = "Pen:";
-        chips.append(wLbl);
+        wLbl.textContent = selectedDrawMode === "eraser" ? "Size:" : "Width:";
+        widthRow.append(wLbl);
         for (const dp of DRAW_WIDTH_PRESETS) {
           const b = document.createElement("button");
           b.type = "button";
@@ -1779,9 +1919,35 @@ function renderDashboardPanel({ force = false } = {}) {
             selectedDrawWidthPx = dp.px;
             renderDashboardPanel();
           });
-          chips.append(b);
+          widthRow.append(b);
         }
-        optBox.append(chips);
+
+        const hasDrawings = (snapshot?.stamps ?? []).some(s => s.kind === "freehand" || s.kind === "arrow");
+        const clearDrawBtn = document.createElement("button");
+        clearDrawBtn.id = "platform-draw-clear-btn";
+        clearDrawBtn.type = "button";
+        clearDrawBtn.className = hasDrawings ? "rd-btn rd-btn-ghost is-danger" : "rd-btn rd-btn-ghost";
+        clearDrawBtn.textContent = "Clear drawings";
+        clearDrawBtn.disabled = !hasDrawings;
+        clearDrawBtn.addEventListener("click", async () => {
+          const boardId = activeBoardId;
+          const toRemove = structuredClone((snapshot?.stamps ?? []).filter(s => s.kind === "freehand" || s.kind === "arrow"));
+          if (!toRemove.length) return;
+          for (const st of toRemove) {
+            await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+          }
+          await refreshSnapshot(boardId);
+          setStatus(`Cleared ${toRemove.length} drawing${toRemove.length === 1 ? "" : "s"}.`);
+          pushUndoEntry("Clear drawings", async () => {
+            for (const st of toRemove) await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
+            await refreshSnapshot(boardId);
+          }, async () => {
+            for (const st of toRemove) await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+            await refreshSnapshot(boardId);
+          });
+        });
+        widthRow.append(clearDrawBtn);
+        optBox.append(modeRow, widthRow);
       } else if (activeTool === "radius") {
         const chips = document.createElement("div");
         chips.className = "platform-compact-chips";
@@ -1912,7 +2078,7 @@ function renderDashboardPanel({ force = false } = {}) {
         optBox.append(chips, txtIn);
       }
 
-      if (activeTool !== "fog") {
+      if (activeTool !== "fog" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
         optBox.append(makeColorRow(selectedColor, (hex) => {
           selectedColor = hex;
           renderDashboardPanel();
@@ -2792,7 +2958,7 @@ function renderNewBoardWizard() {
 
     const wargameNote = document.createElement("p");
     wargameNote.className = "settings-hint";
-    wargameNote.textContent = "Tip: For Warhammer, OPR, RPG battlemaps, grids & measuring tools, select the built-in \"Wargame\" mode directly in the Board dropdown.";
+    wargameNote.textContent = "Tip: For Warhammer, OPR, RPG battlemaps, Fog of War, grids & measuring tools, select the built-in \"Wargame / RPG\" mode directly in the Board dropdown.";
     body.append(wargameNote);
   }
 
@@ -3545,7 +3711,7 @@ function buildBoxStamp(p1, p2, id = null) {
   };
 }
 
-function buildFreehandStamp(points, id = null) {
+function buildFreehandStamp(points, id = null, drawMode = selectedDrawMode) {
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const [x, y] of points) {
     if (x < minX) minX = x;
@@ -3553,6 +3719,7 @@ function buildFreehandStamp(points, id = null) {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   }
+  const isHighlighter = drawMode === "highlighter";
   return {
     id: id || `draw-${Date.now().toString(36)}`,
     kind: "freehand",
@@ -3560,9 +3727,63 @@ function buildFreehandStamp(points, id = null) {
     points: points.map(([x, y]) => [Number(x.toFixed(5)), Number(y.toFixed(5))]),
     color: selectedColor,
     strokeColor: selectedColor,
-    strokeWidth: selectedDrawWidthPx,
-    label: "Sketch",
+    strokeWidth: isHighlighter ? Math.min(30, selectedDrawWidthPx * 2.6) : selectedDrawWidthPx,
+    strokeOpacity: isHighlighter ? 0.36 : 0.95,
+    label: isHighlighter ? "Highlight" : "Sketch",
   };
+}
+
+function buildArrowStamp(start, end, id = null) {
+  return {
+    id: id || `arrow-${Date.now().toString(36)}`,
+    kind: "arrow",
+    center: start,
+    target: end,
+    color: selectedColor,
+    strokeColor: selectedColor,
+    strokeWidth: selectedDrawWidthPx,
+    label: "Arrow",
+  };
+}
+
+function getEraserRadiusNorm(isTouch = false) {
+  const base = selectedDrawWidthPx <= 3 ? 0.020 : (selectedDrawWidthPx >= 10 ? 0.042 : 0.030);
+  return isTouch ? base * 1.4 : base;
+}
+
+function eraseDrawingAtPoint(pt, radiusNorm) {
+  const stamps = snapshot?.stamps ?? [];
+  const hits = [];
+  for (const st of stamps) {
+    if (st.kind === "freehand" && Array.isArray(st.points) && st.points.length >= 2) {
+      for (let k = 0; k < st.points.length - 1; k++) {
+        if (distPointToSegment(pt, st.points[k], st.points[k + 1]) <= radiusNorm) {
+          hits.push(st);
+          break;
+        }
+      }
+    } else if (st.kind === "arrow" && st.center && st.target) {
+      if (distPointToSegment(pt, st.center, st.target) <= radiusNorm) {
+        hits.push(st);
+      }
+    }
+  }
+  if (!hits.length) return;
+  const hitIds = new Set(hits.map(h => h.id));
+  for (const st of hits) {
+    if (!erasedStampsBatch.some(x => x.id === st.id)) {
+      erasedStampsBatch.push(structuredClone(st));
+    }
+    if (selectedObject?.kind === "stamp" && selectedObject.id === st.id) selectObject(null);
+  }
+  // Optimistic immediate removal on Dashboard + fire DELETE to server -> /output/!
+  snapshot.stamps = stamps.filter(s => !hitIds.has(s.id));
+  window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+  const boardId = activeBoardId;
+  for (const st of hits) {
+    void apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } }).catch(() => {});
+  }
+  setStatus(`Erased ${erasedStampsBatch.length} drawing${erasedStampsBatch.length === 1 ? "" : "s"}…`);
 }
 
 function buildFogOperationFromDrag(start, end, mode, shape, id = null) {
@@ -3613,22 +3834,28 @@ function wireStageInteractions() {
   });
 
   stage.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 && event.pointerType === "mouse") return;
     if (!hasDashboardTools()) return;
     const pt = getStageNormPoint(event);
     if (!pt) return;
+    const isTouch = event.pointerType === "touch";
+    const captureStage = () => {
+      activeStagePointerId = event.pointerId;
+      try { stage.setPointerCapture(event.pointerId); } catch {}
+    };
 
     // 1. Direct pointer manipulation when no drawing tool is active: select or drag-to-move placed overlays!
     if (activeTool === "none") {
-      const hit = findObjectAtStagePoint(pt);
+      const hit = findObjectAtStagePoint(pt, isTouch ? 1.45 : 1.0);
       if (!hit) {
         if (selectedObject) selectObject(null);
         return;
       }
       event.stopPropagation();
+      if (isTouch) event.preventDefault();
       if (hit.kind === "ruler") {
         selectObject({ kind: "ruler", id: hit.object.id });
-        setStatus("Measurement selected — press Del to remove.");
+        setStatus("Measurement selected — tap Delete or press Del to remove.");
       } else if (hit.kind === "stamp") {
         selectObject({ kind: "stamp", id: hit.object.id });
         draggingStampId = hit.object.id;
@@ -3636,17 +3863,21 @@ function wireStageInteractions() {
         draggingStampStartPoints = Array.isArray(hit.object.points)
           ? hit.object.points.map(p => [p[0], p[1]])
           : null;
+        draggingStampStartTarget = Array.isArray(hit.object.target) ? [...hit.object.target] : null;
         draggingStampOffset = [hit.object.center[0] - pt[0], hit.object.center[1] - pt[1]];
+        syncTouchStageLock();
+        captureStage();
         setStatus(`Moving ${hit.object.label || "overlay"}…`);
       }
       return;
     }
 
     event.stopPropagation();
-    const snapBase = findSnapBaseAtPoint(pt, 1.65);
+    if (isTouch) event.preventDefault();
+    const snapBase = findSnapBaseAtPoint(pt, isTouch ? 2.1 : 1.65);
     const snappedPt = snapBase ? [...snapBase.position] : pt;
 
-    // 2. Measure (click-to-click OR drag, with optional Object Snap!)
+    // 2. Measure (tap-to-tap OR drag, with optional Object Snap!)
     if (activeTool === "ruler") {
       const anchor = { point: snappedPt, base: snapBase };
       if (pendingMeasureStart) {
@@ -3660,6 +3891,7 @@ function wireStageInteractions() {
       }
       rulerDragStart = anchor;
       rulerPointerDownClient = { x: event.clientX, y: event.clientY };
+      captureStage();
       window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(snapBase?.id ?? null);
       const preview = {
         id: "preview-ruler",
@@ -3677,23 +3909,41 @@ function wireStageInteractions() {
     // 3. Fog of War (drag rect or circle to Reveal or Hide!)
     if (activeTool === "fog") {
       fogDragStart = { point: pt, mode: selectedFogMode, shape: selectedFogShape };
+      captureStage();
       const preview = buildFogOperationFromDrag(pt, pt, selectedFogMode, selectedFogShape, "preview-fog");
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewFogOp?.(preview);
       setStatus(`Drag ${selectedFogShape} to ${selectedFogMode} Fog of War…`);
       return;
     }
 
-    // 4. Freehand Pen (drag to draw live!)
+    // 4. Freehand Suite: Pen / Highlighter / Arrow / Eraser
     if (activeTool === "draw") {
+      captureStage();
+      if (selectedDrawMode === "eraser") {
+        erasingStroke = true;
+        erasedStampsBatch = [];
+        const rNorm = getEraserRadiusNorm(isTouch);
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
+        eraseDrawingAtPoint(pt, rNorm);
+        return;
+      }
+      if (selectedDrawMode === "arrow") {
+        aimingStampStart = { kind: "arrow", point: pt };
+        const preview = buildArrowStamp(pt, [pt[0] + 0.04, pt[1]], "preview-stamp");
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+        sendLiveStampPreview(preview, { immediate: true });
+        setStatus("Drag to aim tactical arrow…");
+        return;
+      }
       freehandPoints = [pt, pt];
-      const preview = buildFreehandStamp(freehandPoints, "preview-stamp");
+      const preview = buildFreehandStamp(freehandPoints, "preview-stamp", selectedDrawMode);
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
       sendLiveStampPreview(preview, { immediate: true });
-      setStatus("Drawing freehand sketch…");
+      setStatus(selectedDrawMode === "highlighter" ? "Highlighting…" : "Drawing freehand sketch…");
       return;
     }
 
-    // 5. Radius (1-click drop, snaps to object center if enabled!)
+    // 5. Radius (1-tap drop, snaps to object center if enabled!)
     if (activeTool === "radius") {
       const unit = snapshot?.config?.physicalSize?.unit || "in";
       const stamp = {
@@ -3716,6 +3966,7 @@ function wireStageInteractions() {
     // 6. Box / Area, Cone & Beam (drag live preview streamed to projector!)
     if (activeTool === "box" || activeTool === "cone" || activeTool === "beam") {
       aimingStampStart = { kind: activeTool, point: activeTool === "box" ? pt : snappedPt };
+      captureStage();
       const preview = activeTool === "box"
         ? buildBoxStamp(pt, [pt[0] + 0.04, pt[1] + 0.04], "preview-stamp")
         : activeTool === "cone"
@@ -3778,12 +4029,17 @@ function wireStageInteractions() {
       const st = (snapshot?.stamps ?? []).find(s => s.id === draggingStampId);
       if (st) {
         const rawCenter = [pt[0] + draggingStampOffset[0], pt[1] + draggingStampOffset[1]];
-        const snapBase = st.kind === "freehand" || st.kind === "note" ? null : findSnapBaseAtPoint(rawCenter, 1.35);
+        const snapBase = st.kind === "freehand" || st.kind === "note" || st.kind === "arrow" ? null : findSnapBaseAtPoint(rawCenter, 1.35);
         const nextCenter = snapBase ? [...snapBase.position] : rawCenter;
         if (st.kind === "freehand" && Array.isArray(draggingStampStartPoints) && draggingStampStartCenter) {
           const dx = nextCenter[0] - draggingStampStartCenter[0];
           const dy = nextCenter[1] - draggingStampStartCenter[1];
           st.points = draggingStampStartPoints.map(([px, py]) => [px + dx, py + dy]);
+        }
+        if (st.kind === "arrow" && Array.isArray(draggingStampStartTarget) && draggingStampStartCenter) {
+          const dx = nextCenter[0] - draggingStampStartCenter[0];
+          const dy = nextCenter[1] - draggingStampStartCenter[1];
+          st.target = [draggingStampStartTarget[0] + dx, draggingStampStartTarget[1] + dy];
         }
         st.center = nextCenter;
         window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(snapBase?.id ?? null);
@@ -3798,32 +4054,48 @@ function wireStageInteractions() {
       return;
     }
 
-    // 3. Live Freehand sketch stroke
+    // 3. Live Freehand Eraser sweep / hover cursor
+    if (activeTool === "draw" && selectedDrawMode === "eraser") {
+      const rNorm = getEraserRadiusNorm(event.pointerType === "touch");
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
+      if (erasingStroke) {
+        eraseDrawingAtPoint(pt, rNorm);
+      }
+      return;
+    } else {
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
+    }
+
+    // 3b. Live Freehand sketch stroke (Pen or Highlighter)
     if (freehandPoints) {
       const last = freehandPoints[freehandPoints.length - 1];
       if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 0.004 && freehandPoints.length < 380) {
         freehandPoints.push(pt);
-        const preview = buildFreehandStamp(freehandPoints, "preview-stamp");
+        const preview = buildFreehandStamp(freehandPoints, "preview-stamp", selectedDrawMode);
         window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
         sendLiveStampPreview(preview);
       }
       return;
     }
 
-    // 4. Live drag preview for Box / Cone / Beam
+    // 4. Live drag preview for Box / Cone / Beam / Arrow
     if (aimingStampStart) {
-      const preview = aimingStampStart.kind === "box"
-        ? buildBoxStamp(aimingStampStart.point, pt, "preview-stamp")
-        : aimingStampStart.kind === "cone"
-          ? buildConeStamp(aimingStampStart.point, pt, "preview-stamp")
-          : buildBeamStamp(aimingStampStart.point, pt, "preview-stamp");
+      const preview = aimingStampStart.kind === "arrow"
+        ? buildArrowStamp(aimingStampStart.point, pt, "preview-stamp")
+        : aimingStampStart.kind === "box"
+          ? buildBoxStamp(aimingStampStart.point, pt, "preview-stamp")
+          : aimingStampStart.kind === "cone"
+            ? buildConeStamp(aimingStampStart.point, pt, "preview-stamp")
+            : buildBeamStamp(aimingStampStart.point, pt, "preview-stamp");
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
       sendLiveStampPreview(preview);
-      setStatus(aimingStampStart.kind === "box"
-        ? `Box: ${preview.label}`
-        : aimingStampStart.kind === "cone"
-          ? `${selectedConeLengthIn}" Cone · ${Math.round(preview.rotationDeg)}°`
-          : `${selectedBeamWidthIn}" × ${preview.width}" Beam · ${Math.round(preview.rotationDeg)}°`);
+      setStatus(aimingStampStart.kind === "arrow"
+        ? "Aiming tactical arrow…"
+        : aimingStampStart.kind === "box"
+          ? `Box: ${preview.label}`
+          : aimingStampStart.kind === "cone"
+            ? `${selectedConeLengthIn}" Cone · ${Math.round(preview.rotationDeg)}°`
+            : `${selectedBeamWidthIn}" × ${preview.width}" Beam · ${Math.round(preview.rotationDeg)}°`);
       return;
     }
 
@@ -3860,7 +4132,36 @@ function wireStageInteractions() {
   }, true);
 
   function finishStagePointer(event, cancelled = false) {
+    if (activeStagePointerId !== null) {
+      try { stage.releasePointerCapture(activeStagePointerId); } catch {}
+      activeStagePointerId = null;
+    }
     const pt = cancelled ? null : getStageNormPoint(event);
+
+    // Finish Eraser drag -> record single grouped Undo entry for all erased strokes!
+    if (erasingStroke) {
+      erasingStroke = false;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
+      const removed = erasedStampsBatch;
+      erasedStampsBatch = [];
+      const boardId = activeBoardId;
+      if (removed.length > 0 && boardId) {
+        void refreshSnapshot(boardId);
+        setStatus(`Erased ${removed.length} drawing${removed.length === 1 ? "" : "s"} — Ctrl+Z to undo.`);
+        pushUndoEntry(`Erase ${removed.length} drawing${removed.length === 1 ? "" : "s"}`, async () => {
+          for (const st of removed) {
+            await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
+          }
+          await refreshSnapshot(boardId);
+        }, async () => {
+          for (const st of removed) {
+            await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+          }
+          await refreshSnapshot(boardId);
+        });
+      }
+      return;
+    }
 
     // Finish drag-to-move stamp
     if (draggingStampId) {
@@ -3868,9 +4169,12 @@ function wireStageInteractions() {
       const stampId = draggingStampId;
       const startCenter = draggingStampStartCenter;
       const startPoints = draggingStampStartPoints;
+      const startTarget = draggingStampStartTarget;
       draggingStampId = null;
       draggingStampStartCenter = null;
       draggingStampStartPoints = null;
+      draggingStampStartTarget = null;
+      syncTouchStageLock();
       window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(null);
       const st = (snapshot?.stamps ?? []).find(s => s.id === stampId);
       if (st && !cancelled && startCenter) {
@@ -3882,6 +4186,7 @@ function wireStageInteractions() {
             ...structuredClone(st),
             center: startCenter,
             ...(startPoints ? { points: startPoints } : {}),
+            ...(startTarget ? { target: startTarget } : {}),
           };
           void apiJson("/api/platform/tools/stamp", {
             method: "POST",
@@ -3901,6 +4206,7 @@ function wireStageInteractions() {
       } else if (st && startCenter) {
         st.center = startCenter;
         if (startPoints) st.points = startPoints;
+        if (startTarget) st.target = startTarget;
       }
       return;
     }
@@ -3931,7 +4237,7 @@ function wireStageInteractions() {
       return;
     }
 
-    // Finish Freehand pen stroke
+    // Finish Freehand pen/highlighter stroke
     if (freehandPoints) {
       const pts = freehandPoints;
       freehandPoints = null;
@@ -3940,18 +4246,24 @@ function wireStageInteractions() {
       if (cancelled || pts.length < 2) return;
       const span = pts.reduce((acc, p, i) => i === 0 ? 0 : acc + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]), 0);
       if (span < 0.006) return;
-      const stamp = buildFreehandStamp(pts);
-      commitNewStamp(stamp, "Freehand sketch");
+      const stamp = buildFreehandStamp(pts, null, selectedDrawMode);
+      commitNewStamp(stamp, selectedDrawMode === "highlighter" ? "Highlighter" : "Freehand sketch");
       return;
     }
 
-    // Finish Box / Cone / Beam drag
+    // Finish Arrow / Box / Cone / Beam drag
     if (aimingStampStart) {
       const start = aimingStampStart;
       aimingStampStart = null;
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
       sendLiveStampPreview(null, { immediate: true });
       if (cancelled || !pt) return;
+      if (start.kind === "arrow") {
+        if (Math.hypot(pt[0] - start.point[0], pt[1] - start.point[1]) < 0.01) return;
+        const stamp = buildArrowStamp(start.point, pt);
+        commitNewStamp(stamp, "Arrow");
+        return;
+      }
       if (start.kind === "box") {
         if (Math.hypot(pt[0] - start.point[0], pt[1] - start.point[1]) < 0.008) return;
         const stamp = buildBoxStamp(start.point, pt);
@@ -4004,7 +4316,7 @@ const api = {
   deleteSelectedObject,
   setDashboardLiveCameraMode,
   setDashboardLiveCameraFps,
-  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || fogDragStart),
+  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || erasingStroke || fogDragStart),
   openNewBoardWizard,
   closeNewBoardWizard,
   setSender(fn) {

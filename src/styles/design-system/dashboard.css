@@ -3519,4 +3519,165 @@ body[data-output-role="final-output"] #ai-settings-page {
 .platform-slider-row input[type="range"] {
   width: 100%;
   margin: 0;
+  touch-action: pan-y;
+}
+
+/* Crisp SVG icons for all 9 DM VTT tools & Freehand sub-tools */
+.platform-tool-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--c-text-2);
+  margin-bottom: 1px;
+  transition: color 120ms ease;
+}
+
+.platform-tool-icon svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.platform-tool-btn.is-active .platform-tool-icon,
+.platform-tool-btn:hover .platform-tool-icon {
+  color: var(--c-accent);
+}
+
+.dir-obsidian button.platform-tool-btn,
+.platform-tool-btn {
+  min-height: 60px;
+  padding: 7px 6px;
+  gap: 2px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+.dir-obsidian .platform-compact-chips button.platform-chip-icon-btn,
+.platform-compact-chips button.platform-chip-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.platform-draw-subtools {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px !important;
+}
+
+.platform-draw-subtools button.platform-chip-icon-btn {
+  padding-inline: 4px !important;
+  white-space: nowrap;
+}
+
+.platform-fog-fx-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.platform-fog-fx-grid {
+  display: grid !important;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px !important;
+}
+
+.platform-fog-fx-grid button.rd-btn {
+  padding-inline: 3px !important;
+  justify-content: center;
+  text-align: center;
+}
+
+/* Hide empty board-game cluster rail in Wargame / RPG mode so phone & tablet stage uses full width */
+body[data-platform-camera-mode="live-track"] #cluster-pads {
+  display: none !important;
+}
+
+.platform-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.platform-chip-icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+/* Touch-friendly stage lock: prevent page scroll/zoom while drawing/measuring/revealing Fog on mobile & tablet! */
+body[data-platform-touch-stage="1"] #stage,
+body[data-platform-touch-stage="1"] #fx-canvas {
+  touch-action: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Mobile & Tablet touch optimizations (>= 44px comfortable touch targets, larger slider thumbs & color dots) */
+@media (pointer: coarse), (max-width: 900px) {
+  .dir-obsidian button.platform-tool-btn,
+  .platform-tool-btn {
+    min-height: 66px;
+    padding: 9px 6px;
+  }
+
+  .dir-obsidian .platform-quickbar button.platform-quick-btn,
+  .platform-quickbar button.platform-quick-btn {
+    min-height: 42px !important;
+    font-size: 12px !important;
+  }
+
+  .dir-obsidian .platform-compact-chips button.rd-btn,
+  .platform-compact-chips button.rd-btn {
+    min-height: 38px !important;
+    padding: 6px 11px !important;
+    font-size: 12px !important;
+  }
+
+  .platform-color-swatch {
+    width: 30px !important;
+    height: 30px !important;
+    min-width: 30px !important;
+    min-height: 30px !important;
+  }
+
+  .platform-drawer-card > summary {
+    min-height: 46px;
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+
+  .platform-slider-row {
+    min-height: 38px;
+    font-size: 12px;
+  }
+
+  .platform-slider-row input[type="range"] {
+    height: 34px;
+  }
+
+  .platform-slider-row input[type="range"]::-webkit-slider-thumb {
+    width: 24px !important;
+    height: 24px !important;
+  }
+
+  .platform-slider-row input[type="range"]::-moz-range-thumb {
+    width: 24px !important;
+    height: 24px !important;
+  }
+
+  .dir-obsidian input.platform-inline-num,
+  .platform-inline-num {
+    min-height: 38px !important;
+    height: 38px;
+    font-size: 13px;
+  }
 }

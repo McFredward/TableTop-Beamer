@@ -524,7 +524,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
       ? Number(bm?.blackoutPaddingMm ?? snap?.baseDetectionOptions?.blackoutPaddingMm ?? 3)
       : 0;
     const resolvedBmKey = battlemapKey || (bm?.src ? `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}` : null);
-    const effectiveMode = mode !== "auto" ? mode : (bm?.src ? "foreground-mask" : "auto");
+    const effectiveMode = mode !== "auto" ? mode : ((bm?.src || battlemapBase64) ? "foreground-mask" : "auto");
 
     const raw = await baseSegVision.detectBasesFromJpeg(frame.jpeg, {
       mode: effectiveMode,
@@ -4625,7 +4625,18 @@ async function ensureBuiltinWargameBoard() {
     await mkdir(BOARD_ASSETS_DIR, { recursive: true });
     await mkdir(BATTLEMAPS_DIR, { recursive: true });
     const jsonPath = path.join(BOARD_STORAGE_DIR, `${WARGAME_MODE_BOARD_ID}.json`);
-    if (await pathExists(jsonPath)) return;
+    if (await pathExists(jsonPath)) {
+      // Upgrade display label cleanly from legacy "Wargame" to "Wargame / RPG" without touching calibration!
+      try {
+        const existing = JSON.parse(await readFile(jsonPath, "utf8"));
+        const inner = existing?.board ?? existing;
+        if (inner?.metadata?.name === "Wargame") {
+          inner.metadata.name = "Wargame / RPG";
+          await writeFile(jsonPath, `${JSON.stringify(existing, null, 2)}\n`, "utf8");
+        }
+      } catch { /* best-effort */ }
+      return;
+    }
     const w = 1760;
     const h = 1200;
     const svgName = `${WARGAME_MODE_BOARD_ID}-surface.svg`;
@@ -4638,7 +4649,7 @@ async function ensureBuiltinWargameBoard() {
       schema: BOARD_DEFINITION_SCHEMA,
       boardId: WARGAME_MODE_BOARD_ID,
       metadata: {
-        name: "Wargame",
+        name: "Wargame / RPG",
         imageSrc: `/config/boards/assets/${svgName}`,
         imageWidth: w,
         imageHeight: h,
@@ -7016,7 +7027,7 @@ const server = createServer(async (req, res) => {
         return;
       }
       if (NON_EXPORTABLE_BOARD_IDS.has(safeFileName)) {
-        sendJson(res, 403, { ok: false, error: "The built-in Wargame mode cannot be exported." });
+        sendJson(res, 403, { ok: false, error: "The built-in Wargame / RPG mode cannot be exported." });
         return;
       }
       // Phase 26: board JSON is now self-contained — both static

@@ -38,10 +38,13 @@ let selectedObject = null; // { kind: "figure" | "terrain" | "ruler" | "stamp", 
 let snapTargetFigureId = null; // glowing snap highlight when hovering a figure during Measure / Radius
 let pendingFrontPreview = null; // { figureId, position, facingDeg } live front-direction drag guide
 let previewFogOp = null; // live drag-in-progress Fog of War reveal/hide operation
+let previewEraserCursor = null; // { point: [u,v], radiusNorm: number } live eraser ring on Dashboard
 let lastDrawnBoard = null;
 let maskOffscreen = null;
 let battlemapCaptureOffscreen = null;
 let fogOffscreen = null;
+let fogMaskOffscreen = null;
+let fogBlurOffscreen = null;
 let floorOffscreen = null;
 let screenOffscreen = null;
 let battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
@@ -95,12 +98,9 @@ function ensureBattlemapMedia(bm) {
   return entry;
 }
 
-function drawBattlemapBackground(c, width, height, output) {
+function drawBattlemapRawToContext(c, width, height, { alpha = 1, applyBrightness = true } = {}) {
   const bm = snapshot?.battlemap;
-  if (!bm?.src) {
-    if (battlemapMedia.el) ensureBattlemapMedia(null);
-    return false;
-  }
+  if (!bm?.src) return false;
   const media = ensureBattlemapMedia(bm);
   if (!media?.el) return false;
   const el = media.el;
@@ -128,6 +128,39 @@ function drawBattlemapBackground(c, width, height, output) {
   }
 
   const brightness = Number.isFinite(Number(bm.brightness)) ? Math.max(0.15, Math.min(1.35, Number(bm.brightness))) : 0.78;
+  c.save();
+  c.globalAlpha = alpha;
+  if (applyBrightness && brightness > 1.01) {
+    c.filter = `brightness(${brightness.toFixed(2)})`;
+  }
+  c.translate(width * 0.5, height * 0.5);
+  if (rotDeg) c.rotate((rotDeg * Math.PI) / 180);
+  c.drawImage(el, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  c.restore();
+
+  if (applyBrightness && brightness < 0.99) {
+    c.save();
+    c.fillStyle = `rgba(0, 0, 0, ${((1 - brightness) * alpha).toFixed(3)})`;
+    c.fillRect(0, 0, width, height);
+    c.restore();
+  }
+  return true;
+}
+
+function drawBattlemapBackground(c, width, height, output) {
+  const bm = snapshot?.battlemap;
+  if (!bm?.src) {
+    if (battlemapMedia.el) ensureBattlemapMedia(null);
+    return false;
+  }
+  const media = ensureBattlemapMedia(bm);
+  if (!media?.el) return false;
+  const el = media.el;
+  const srcW = media.mediaType === "video" ? el.videoWidth : el.naturalWidth;
+  const srcH = media.mediaType === "video" ? el.videoHeight : el.naturalHeight;
+  if (!(srcW > 0 && srcH > 0)) return false;
+  if (media.mediaType === "video" && el.readyState < 2) return false;
+
   const liveCamEl = !output && typeof document !== "undefined" ? document.getElementById("dashboard-live-camera-canvas") : null;
   const liveCamVisible = Boolean(liveCamEl && !liveCamEl.hidden && liveCamEl.style.display !== "none");
 
@@ -141,26 +174,112 @@ function drawBattlemapBackground(c, width, height, output) {
     return true;
   }
 
-  c.save();
-  c.globalAlpha = effectiveAlpha;
-  if (brightness > 1.01) {
-    c.filter = `brightness(${brightness.toFixed(2)})`;
-  }
-  c.translate(width * 0.5, height * 0.5);
-  if (rotDeg) c.rotate((rotDeg * Math.PI) / 180);
-  c.drawImage(el, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
-  c.restore();
-
-  if (brightness < 0.99) {
-    c.save();
-    c.fillStyle = `rgba(0, 0, 0, ${((1 - brightness) * (output ? 1 : effectiveAlpha)).toFixed(3)})`;
-    c.fillRect(0, 0, width, height);
-    c.restore();
-  }
-  return true;
+  return drawBattlemapRawToContext(c, width, height, { alpha: effectiveAlpha, applyBrightness: true });
 }
 
-function drawFogOfWar(c, width, height, output) {
+function drawFogAnimationLayer(fc, width, height, effect, now, output) {
+  const t = now * 0.001;
+  fc.save();
+  if (effect === "mist") {
+    fc.fillStyle = output ? "#030712" : "#020617";
+    fc.fillRect(0, 0, width, height);
+    const puffs = 14;
+    for (let i = 0; i < puffs; i++) {
+      const phase = i * 2.13;
+      const speed = 0.018 + (i % 4) * 0.008;
+      const px = (((i / puffs) + t * speed) % 1.35 - 0.175) * width;
+      const py = (0.12 + ((i * 0.29) % 0.78) + Math.sin(t * 0.4 + phase) * 0.05) * height;
+      const rad = Math.max(width, height) * (0.18 + (i % 3) * 0.07);
+      const grad = fc.createRadialGradient(px, py, rad * 0.05, px, py, rad);
+      const a = output ? 0.20 : 0.26;
+      grad.addColorStop(0, `rgba(148, 163, 184, ${a})`);
+      grad.addColorStop(0.55, `rgba(100, 116, 139, ${(a * 0.45).toFixed(3)})`);
+      grad.addColorStop(1, "rgba(15, 23, 42, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else if (effect === "clouds") {
+    fc.fillStyle = output ? "#02050c" : "#020617";
+    fc.fillRect(0, 0, width, height);
+    const clouds = 18;
+    for (let i = 0; i < clouds; i++) {
+      const speed = 0.012 + (i % 5) * 0.005;
+      const dir = i % 2 === 0 ? 1 : -0.7;
+      const u = (((i * 0.19) + t * speed * dir) % 1.4 + 1.4) % 1.4 - 0.2;
+      const v = (0.1 + ((i * 0.37) % 0.82) + Math.cos(t * 0.32 + i) * 0.04);
+      const px = u * width;
+      const py = v * height;
+      const rad = Math.max(width, height) * (0.15 + (i % 4) * 0.055);
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      const lum = i % 3 === 0 ? "71, 85, 105" : "51, 65, 85";
+      grad.addColorStop(0, `rgba(${lum}, ${output ? 0.34 : 0.40})`);
+      grad.addColorStop(0.6, `rgba(30, 41, 59, ${output ? 0.16 : 0.20})`);
+      grad.addColorStop(1, "rgba(2, 6, 23, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else if (effect === "arcane") {
+    fc.fillStyle = output ? "#050214" : "#09041e";
+    fc.fillRect(0, 0, width, height);
+    for (let i = 0; i < 10; i++) {
+      const px = (0.5 + 0.42 * Math.sin(t * (0.18 + i * 0.03) + i * 1.7)) * width;
+      const py = (0.5 + 0.42 * Math.cos(t * (0.15 + i * 0.025) + i * 2.3)) * height;
+      const rad = Math.max(width, height) * (0.16 + (i % 3) * 0.06);
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      const rgb = i % 2 === 0 ? "139, 92, 246" : "56, 189, 248";
+      grad.addColorStop(0, `rgba(${rgb}, ${output ? 0.18 : 0.24})`);
+      grad.addColorStop(1, "rgba(15, 23, 42, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+    // Gentle twinkling arcane dust motes
+    for (let m = 0; m < 36; m++) {
+      const mx = ((Math.sin(m * 12.9898) * 43758.5453) % 1 + 1) % 1;
+      const my = (((Math.cos(m * 78.233) * 23421.631) % 1 + 1) % 1 - t * (0.015 + (m % 3) * 0.006) + 10) % 1;
+      const pulse = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * 2.1 + m * 1.9));
+      fc.fillStyle = m % 3 === 0 ? `rgba(196, 181, 253, ${(0.55 * pulse).toFixed(3)})` : `rgba(125, 211, 252, ${(0.45 * pulse).toFixed(3)})`;
+      fc.beginPath();
+      fc.arc(mx * width, my * height, 1.4 + (m % 3) * 0.8, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else if (effect === "embers") {
+    fc.fillStyle = output ? "#070303" : "#0b0505";
+    fc.fillRect(0, 0, width, height);
+    for (let i = 0; i < 8; i++) {
+      const px = (0.1 + ((i * 0.13 + Math.sin(t * 0.25 + i) * 0.06) % 0.85)) * width;
+      const py = (0.15 + ((i * 0.27 + Math.cos(t * 0.22 + i) * 0.06) % 0.75)) * height;
+      const rad = Math.max(width, height) * 0.17;
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      grad.addColorStop(0, `rgba(180, 45, 24, ${output ? 0.14 : 0.18})`);
+      grad.addColorStop(1, "rgba(7, 3, 3, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+    for (let e = 0; e < 38; e++) {
+      const ex = (((Math.sin(e * 17.31) * 9123.4) % 1 + 1) % 1 + Math.sin(t * 0.9 + e) * 0.018 + 1) % 1;
+      const ey = (((Math.cos(e * 41.7) * 5321.1) % 1 + 1) % 1 - t * (0.025 + (e % 4) * 0.01) + 10) % 1;
+      const glow = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 3.4 + e * 2.1));
+      fc.fillStyle = e % 2 === 0 ? `rgba(251, 146, 60, ${(0.72 * glow).toFixed(3)})` : `rgba(253, 224, 71, ${(0.62 * glow).toFixed(3)})`;
+      fc.beginPath();
+      fc.arc(ex * width, ey * height, 1.3 + (e % 3) * 0.75, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else {
+    fc.fillStyle = output ? "#000000" : "#020617";
+    fc.fillRect(0, 0, width, height);
+  }
+  fc.restore();
+}
+
+function drawFogOfWar(c, width, height, output, now = performance.now()) {
   const fog = snapshot?.fogOfWar;
   if (!fog?.enabled && !previewFogOp) return;
   if (typeof document === "undefined") return;
@@ -169,46 +288,116 @@ function drawFogOfWar(c, width, height, output) {
     fogOffscreen.width = width;
     fogOffscreen.height = height;
   }
+  if (!fogMaskOffscreen) fogMaskOffscreen = document.createElement("canvas");
+  const softEdge = fog?.softEdge !== false;
+  const blurPx = softEdge ? Math.max(8, Math.round(Math.min(width, height) * 0.022)) : 0;
+  const pad = blurPx > 0 ? blurPx * 2 : 0;
+  const maskW = width + pad * 2;
+  const maskH = height + pad * 2;
+  if (fogMaskOffscreen.width !== maskW || fogMaskOffscreen.height !== maskH) {
+    fogMaskOffscreen.width = maskW;
+    fogMaskOffscreen.height = maskH;
+  }
+  if (blurPx > 0) {
+    if (!fogBlurOffscreen) fogBlurOffscreen = document.createElement("canvas");
+    if (fogBlurOffscreen.width !== width || fogBlurOffscreen.height !== height) {
+      fogBlurOffscreen.width = width;
+      fogBlurOffscreen.height = height;
+    }
+  }
   const fc = fogOffscreen.getContext("2d");
-  if (!fc) return;
+  const mc = fogMaskOffscreen.getContext("2d");
+  if (!fc || !mc) return;
 
-  fc.save();
-  fc.clearRect(0, 0, width, height);
-  fc.fillStyle = output ? "#000000" : "#020617";
-  fc.fillRect(0, 0, width, height);
+  // 1. Build pure alpha mask of UNREVEALED fog on padded fogMaskOffscreen
+  // (extra border padding keeps table perimeter 100% opaque while cutouts get silky feathered edges!)
+  mc.save();
+  mc.clearRect(0, 0, maskW, maskH);
+  mc.fillStyle = "#ffffff";
+  mc.fillRect(0, 0, maskW, maskH);
 
   const ops = [...(fog?.operations ?? []), ...(previewFogOp ? [previewFogOp] : [])];
   for (const op of ops) {
     if (!op) continue;
-    fc.save();
+    mc.save();
     if (op.mode === "hide") {
-      fc.globalCompositeOperation = "source-over";
-      fc.fillStyle = output ? "#000000" : "#020617";
+      mc.globalCompositeOperation = "source-over";
+      mc.fillStyle = "#ffffff";
     } else {
-      fc.globalCompositeOperation = "destination-out";
-      fc.fillStyle = "#ffffff";
+      mc.globalCompositeOperation = "destination-out";
+      mc.fillStyle = "#ffffff";
     }
-    fc.beginPath();
+    mc.beginPath();
     if (op.shape === "circle" && Array.isArray(op.center)) {
-      const cx = op.center[0] * width;
-      const cy = op.center[1] * height;
+      const cx = op.center[0] * width + pad;
+      const cy = op.center[1] * height + pad;
       const rx = Math.max(4, (Number(op.rx) || 0.05) * width);
       const ry = Math.max(4, (Number(op.ry) || 0.05) * height);
-      fc.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      mc.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     } else if (Array.isArray(op.rect) && op.rect.length === 4) {
-      const x0 = op.rect[0] * width;
-      const y0 = op.rect[1] * height;
+      const x0 = op.rect[0] * width + pad;
+      const y0 = op.rect[1] * height + pad;
       const rw = Math.max(2, (op.rect[2] - op.rect[0]) * width);
       const rh = Math.max(2, (op.rect[3] - op.rect[1]) * height);
-      fc.rect(x0, y0, rw, rh);
+      mc.rect(x0, y0, rw, rh);
     }
-    fc.fill();
-    fc.restore();
+    mc.fill();
+    mc.restore();
   }
+  mc.restore();
+
+  // 2. Render full Fog artwork (or DM Peek digital Battlemap + subtle fog tint + FX) with normal source-over
+  fc.save();
+  fc.clearRect(0, 0, width, height);
+  fc.globalCompositeOperation = "source-over";
+  const effect = fog?.effect || "solid";
+  const liveCamEl = !output && typeof document !== "undefined" ? document.getElementById("dashboard-live-camera-canvas") : null;
+  const liveCamVisible = Boolean(liveCamEl && !liveCamEl.hidden && liveCamEl.style.display !== "none");
+  const dmPeek = !output && fog?.dmPeekBattlemap !== false && snapshot?.battlemap?.src && liveCamVisible;
+
+  if (dmPeek) {
+    // DM Peek Mode: show the hidden digital Battlemap ONLY inside the unrevealed Fog region on Dashboard,
+    // while revealed areas stay 100% pure live camera! Add a cool subtle veil so the boundary reads immediately.
+    fc.fillStyle = "#020617";
+    fc.fillRect(0, 0, width, height);
+    drawBattlemapRawToContext(fc, width, height, { alpha: 1.0, applyBrightness: false });
+    fc.fillStyle = "rgba(6, 12, 30, 0.36)";
+    fc.fillRect(0, 0, width, height);
+    if (effect !== "solid") {
+      fc.save();
+      fc.globalAlpha = 0.28;
+      drawFogAnimationLayer(fc, width, height, effect, now, false);
+      fc.restore();
+    }
+  } else {
+    drawFogAnimationLayer(fc, width, height, effect, now, output);
+  }
+
+  // 3. Apply the (optionally feathered) unrevealed alpha mask ONCE with `destination-in`
+  let maskSource = fogMaskOffscreen;
+  if (blurPx > 0 && fogBlurOffscreen) {
+    const bc = fogBlurOffscreen.getContext("2d");
+    if (bc) {
+      bc.save();
+      bc.clearRect(0, 0, width, height);
+      bc.filter = `blur(${blurPx}px)`;
+      bc.drawImage(fogMaskOffscreen, -pad, -pad);
+      bc.filter = "none";
+      bc.restore();
+      maskSource = fogBlurOffscreen;
+    }
+  }
+  fc.globalCompositeOperation = "destination-in";
+  fc.drawImage(maskSource, 0, 0);
   fc.restore();
 
   c.save();
-  c.globalAlpha = output ? 1.0 : Math.max(0.25, Math.min(0.92, Number(fog?.dashboardOpacity) || 0.62));
+  const dashFogAlpha = dmPeek
+    ? 0.96
+    : (fog?.dmPeekBattlemap === false
+      ? 0.92
+      : Math.max(0.25, Math.min(0.88, Number(fog?.dashboardOpacity) || 0.56)));
+  c.globalAlpha = output ? 1.0 : dashFogAlpha;
   c.drawImage(fogOffscreen, 0, 0);
   c.restore();
 
@@ -716,7 +905,7 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false
     tracePath();
     c.strokeStyle = strokeColor;
     c.lineWidth = strokeW;
-    c.globalAlpha = 0.95;
+    c.globalAlpha = Number.isFinite(Number(stamp.strokeOpacity)) ? Math.max(0.1, Math.min(1, Number(stamp.strokeOpacity))) : 0.95;
     c.stroke();
   } else if (stamp.kind === "note") {
     const [cx, cy] = [stamp.center[0] * width, stamp.center[1] * height];
@@ -1572,7 +1761,7 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
 // Note: When projectorOcclusionMask is active on projector output, we ALSO punch out occluded
 // regions from the main floor canvas (`c`) so even MP4/coded room & inside animations never bleed
 // onto 3D building walls or roofs!
-function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, now = performance.now(), output = false } = {}) {
+function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, now = performance.now(), output = false, excludeBlackout = false } = {}) {
   if (!width || !height) return;
   const activeId = boardId || board?.id || null;
   if (!activeId) return;
@@ -1592,7 +1781,7 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
   const hasBattlemap = drawBattlemapBackground(c, width, height, output);
   drawGridOverlay(c, width, height, output);
   drawDeploymentOverlay(c, width, height, output, pendingLabels);
-  drawFogOfWar(c, width, height, output);
+  drawFogOfWar(c, width, height, output, now);
   drawTeamScreenOverlay(c, width, height);
   drawFigureFloorZones(c, width, height);
   drawStatefulLayerRooms(c, matchedBoard, width, height, "floor", output, masks, pendingLabels);
@@ -1612,9 +1801,26 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
   }
   drawActiveLosCheck(c, width, height, pendingLabels);
   drawTacticalFx(c, width, height);
-  // Draw Base Blackout (#000000) AFTER battlemap/grid/floor stamps so ZERO light hits painted minis!
-  drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap);
+  // Draw Object Blackout (#000000) AFTER battlemap/grid/floor stamps so ZERO light hits painted minis!
+  if (!excludeBlackout) {
+    drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap);
+  }
   drawPings(c, width, height, now);
+
+  // Live Freehand Eraser cursor guide on Dashboard only
+  if (!output && previewEraserCursor?.point) {
+    c.save();
+    c.strokeStyle = "#f43f5e";
+    c.fillStyle = "rgba(244, 63, 94, 0.16)";
+    c.lineWidth = 2;
+    c.setLineDash([5, 4]);
+    const r = Math.max(12, (previewEraserCursor.radiusNorm || 0.028) * Math.min(width, height));
+    c.beginPath();
+    c.arc(previewEraserCursor.point[0] * width, previewEraserCursor.point[1] * height, r, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.restore();
+  }
 
   // 2. Apply 3D Projector Occlusion Mask to ALL floor content (animations + tactical overlays!)
   applyProjectorOcclusionMask(c, width, height, masks, output);
@@ -1679,10 +1885,12 @@ function renderProjectorOverlayMask(width = 320, height = 180) {
   return { width: w, height: h, rgba: data };
 }
 
-// Render ONLY the exact active projected Battlemap (image OR current video frame, with exact fit/rot/brightness,
-// WITHOUT blackout disks!) to a compact JPEG data URL for the server's Photometric Object Masker!
+// Render the COMPLETE exact projected tabletop scene (Battlemap + Grid + Deployment + Fog of War +
+// ALL Rulers + ALL Stamps/Circles/Boxes/Cones/Beams/Freehand/Notes + Labels, EXCLUDING ONLY the
+// figure blackout masks!) so the server's Photometric Figure Masker accounts for EVERYTHING the
+// projector shines onto the table!
 function renderProjectedBattlemapDataUrl(width = 480, height = 270) {
-  if (typeof document === "undefined" || !snapshot?.battlemap?.src) return null;
+  if (typeof document === "undefined" || !snapshot) return null;
   const w = Math.max(64, Math.round(width));
   const h = Math.max(64, Math.round(height));
   if (!battlemapCaptureOffscreen) battlemapCaptureOffscreen = document.createElement("canvas");
@@ -1694,10 +1902,17 @@ function renderProjectedBattlemapDataUrl(width = 480, height = 270) {
   if (!bc) return null;
   bc.fillStyle = "#000000";
   bc.fillRect(0, 0, w, h);
-  const drawn = drawBattlemapBackground(bc, w, h, true);
-  if (!drawn) return null;
+  const boardRef = lastDrawnBoard || { id: snapshot.boardId, rooms: [] };
+  drawBoardPlatformOverlays(bc, boardRef, {
+    boardId: snapshot.boardId,
+    width: w,
+    height: h,
+    now: performance.now(),
+    output: true,
+    excludeBlackout: true,
+  });
   try {
-    return battlemapCaptureOffscreen.toDataURL("image/jpeg", 0.85);
+    return battlemapCaptureOffscreen.toDataURL("image/jpeg", 0.86);
   } catch {
     return null;
   }
@@ -1721,6 +1936,9 @@ const api = {
   },
   setPreviewFogOp(op) {
     previewFogOp = op ?? null;
+  },
+  setPreviewEraserCursor(cursor) {
+    previewEraserCursor = cursor ?? null;
   },
   renderProjectedBattlemapDataUrl,
   setScaleCalibrationBox(enabled) {
