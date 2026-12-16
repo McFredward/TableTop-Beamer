@@ -149,6 +149,11 @@ export async function bootOutputCamera() {
 
   let currentFps = Math.max(1, Math.min(MAX_UPLOAD_FPS, Number(initialCfg.fps) || 10));
   let highResMode = Boolean(initialCfg.highRes);
+  window.addEventListener("tt-beamer:camera-high-res", (ev) => {
+    if (typeof ev?.detail?.highRes === "boolean") {
+      highResMode = ev.detail.highRes;
+    }
+  });
 
   const status = document.getElementById("output-camera-status");
   const message = document.getElementById("output-camera-message");

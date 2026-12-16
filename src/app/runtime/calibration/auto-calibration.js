@@ -35,7 +35,7 @@ async function jsonRequest(path, body, signal) {
   return result;
 }
 
-async function capture(id, pattern, signal, keepColor = false, maxWidth) {
+async function capture(id, pattern, signal, keepColor = false, maxWidth, targetSize = null) {
   const { step } = await jsonRequest("/api/calibration", { action: "pattern", id, ...pattern }, signal);
   const timeout = AbortSignal.timeout(9500);
   const combined = AbortSignal.any([signal, timeout]);
@@ -46,7 +46,7 @@ async function capture(id, pattern, signal, keepColor = false, maxWidth) {
     if (response.status === 200) {
       const blob = await response.blob();
       return {
-        gray: await readImage(blob, keepColor, maxWidth),
+        gray: await readImage(blob, keepColor, maxWidth, targetSize),
         size: { width: Number(response.headers.get("X-Projector-Width")), height: Number(response.headers.get("X-Projector-Height")) },
       };
     }
@@ -89,7 +89,7 @@ async function calibrateProjectionObjects(cv, rooms, unlit, native, grid, projec
         toProjector: projectCamera, size, contour,
         async captureDots(points, pass) {
           progress(`Measuring movable object edges · ${room.name || roomId} · pass ${pass}`);
-          const photo = await capture(id, { points }, signal);
+          const photo = await capture(id, { points }, signal, false, 1920, { width: gray.width, height: gray.height });
           return detectDots(cv, gray, photo.gray, undefined, { threshold: 15, unweighted: true });
         },
       });
@@ -100,7 +100,7 @@ async function calibrateProjectionObjects(cv, rooms, unlit, native, grid, projec
         project: ({ x, y }) => measurement({ x: x / scale, y: y / scale }),
         async captureOutline(path, pass) {
           progress(`Fine alignment of movable object edges · ${room.name || roomId} · pass ${pass}`);
-          return (await capture(id, { paths: [path] }, signal, false, 4096)).gray;
+          return (await capture(id, { paths: [path] }, signal, false, 4096, { width: native.width, height: native.height })).gray;
         },
       });
       if (!path) continue;
@@ -174,13 +174,16 @@ async function runTableCalibration(cv, board, session, signal, progress) {
 
   progress("Capturing the table surface in the camera image…");
   const unlit = await capture(session.id, { points: [] }, signal, true);
+  // Lock frame dimensions to `unlit` so live-FPS -> high-res transitions on the Pi
+  // NEVER cause "Camera size changed during calibration." mid-run!
+  const lockedSize = { width: unlit.gray.width, height: unlit.gray.height };
   const dark = localContrast(cv, unlit.gray);
-  const lit = localContrast(cv, (await capture(session.id, { points: projectorDots }, signal)).gray);
+  const lit = localContrast(cv, (await capture(session.id, { points: projectorDots }, signal, false, 1920, lockedSize)).gray);
   const bits = [];
   for (let bit = 0; bit < DOT_BITS; bit++) {
     progress(`Measuring the table & projector · pattern ${bit + 1} of ${DOT_BITS}`);
     const pattern = projectorDots.filter(dot => dot.id & (1 << bit));
-    bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal)).gray));
+    bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal, false, 1920, lockedSize)).gray));
   }
 
   const registeredProjector = registerProjectorPlane(cv, dark, lit, bits, unlit.size);
@@ -223,7 +226,7 @@ async function runTableCalibration(cv, board, session, signal, progress) {
         x: projector.x / unlit.size.width,
         y: projector.y / unlit.size.height,
       }));
-      const photo = await capture(session.id, { points }, signal);
+      const photo = await capture(session.id, { points }, signal, false, 1920, lockedSize);
       const dots = detectDots(cv, dark, localContrast(cv, photo.gray), nearTable);
       return measureGrid(probes, dots, registeredProjector);
     },
@@ -242,6 +245,7 @@ async function runTableCalibration(cv, board, session, signal, progress) {
     try {
       progress("Reading the physical table edges and corners at full camera resolution…");
       const native = (await capture(session.id, { points: [] }, signal, true, 4096)).gray;
+      const nativeSize = { width: native.width, height: native.height };
       signal.throwIfAborted();
       const gridCameraMapper = {
         at(source) {
@@ -260,7 +264,7 @@ async function runTableCalibration(cv, board, session, signal, progress) {
         clampToBounds: true,
         async capture(path, pass) {
           progress(`Fine alignment of the table edges and corners · pass ${pass}`);
-          return (await capture(session.id, { paths: [path] }, signal, false, 4096)).gray;
+          return (await capture(session.id, { paths: [path] }, signal, false, 4096, nativeSize)).gray;
         },
       });
       signal.throwIfAborted();
@@ -402,16 +406,17 @@ async function runCalibration(session, signal, progress) {
 
   progress("Finding the printed board in the camera image…");
   const unlit = await capture(session.id, { points: [] }, signal, true);
+  const lockedSize = { width: unlit.gray.width, height: unlit.gray.height };
   const registeredBoard = registerBoard(cv, reference, unlit.gray, edgeContacts(rooms), { fitPerimeter: true });
   const nearBoard = point => registeredBoard.contains(point, 6);
   const indicators = printedIndicators(rooms, registeredBoard, reference, unlit.gray);
   const dark = localContrast(cv, unlit.gray);
-  const lit = localContrast(cv, (await capture(session.id, { points: projectorDots }, signal)).gray);
+  const lit = localContrast(cv, (await capture(session.id, { points: projectorDots }, signal, false, 1920, lockedSize)).gray);
   const bits = [];
   for (let bit = 0; bit < DOT_BITS; bit++) {
     progress(`Measuring the projector · pattern ${bit + 1} of ${DOT_BITS}`);
     const pattern = projectorDots.filter(dot => dot.id & (1 << bit));
-    bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal)).gray));
+    bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal, false, 1920, lockedSize)).gray));
   }
 
   const registeredProjector = registerProjector(cv, registeredBoard, dark, lit, bits, unlit.size, { measureSurface });
@@ -425,7 +430,7 @@ async function runCalibration(session, signal, progress) {
       const points = probes.map(({ projector }) => ({
         x: projector.x / unlit.size.width, y: projector.y / unlit.size.height,
       }));
-      const photo = await capture(session.id, { points }, signal);
+      const photo = await capture(session.id, { points }, signal, false, 1920, lockedSize);
       const dots = detectDots(cv, dark, localContrast(cv, photo.gray), nearBoard);
       return measureGrid(probes, dots, registeredProjector);
     },
@@ -436,11 +441,11 @@ async function runCalibration(session, signal, progress) {
     async capture(paths, pass) {
       progress(pass === 1 ? "Checking projected room outlines and board edges…"
         : "Verifying the room and board edge correction…");
-      return (await capture(session.id, { paths }, signal)).gray;
+      return (await capture(session.id, { paths }, signal, false, 1920, lockedSize)).gray;
     },
     async captureIndicators(points) {
       progress("Measuring the small printed indicators…");
-      const photo = await capture(session.id, { points }, signal);
+      const photo = await capture(session.id, { points }, signal, false, 1920, lockedSize);
       return detectDots(cv, dark, localContrast(cv, photo.gray), nearBoard);
     },
   });
@@ -450,13 +455,14 @@ async function runCalibration(session, signal, progress) {
     progress("Reading the physical board edges and corners…");
     native = (await capture(session.id, { points: [] }, signal, true, 4096)).gray;
   }
+  const nativeSize = native ? { width: native.width, height: native.height } : null;
   if (registeredBoard.edges === 4) {
     rim = await refineBoardPerimeter({
       grid: refined.grid, board: registeredBoard, projector: registeredProjector, size: unlit.size,
       dark: native, scale: native.width / unlit.gray.width,
       async capture(path, pass) {
         progress(`Fine alignment of the board edges and corners · pass ${pass}`);
-        return (await capture(session.id, { paths: [path] }, signal, false, 4096)).gray;
+        return (await capture(session.id, { paths: [path] }, signal, false, 4096, nativeSize)).gray;
       },
     });
   }

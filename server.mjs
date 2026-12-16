@@ -311,6 +311,12 @@ function getPlatformCameraCalibrationMap(boardId) {
   }
   const activeSnap = liveSessionState.snapshot.runtime?.lastAlignGridSnapshot;
   const activeProfileId = activeSnap?.boardId === bId ? activeSnap?.profileId : null;
+  const activeSnapMatchesBoard = Boolean(
+    activeSnap?.boardId === bId
+    && Array.isArray(activeSnap?.points)
+    && activeSnap.points.length >= 4
+    && (!activeProfileId || activeProfileId.startsWith("unsaved-") || Boolean(profiles?.[activeProfileId])),
+  );
   const candidates = [];
   if (activeProfileId && profiles?.[activeProfileId]) candidates.push([activeProfileId, profiles[activeProfileId]]);
   if (profiles?.[AUTO_CALIBRATED_PROFILE]) candidates.push([AUTO_CALIBRATED_PROFILE, profiles[AUTO_CALIBRATED_PROFILE]]);
@@ -322,9 +328,9 @@ function getPlatformCameraCalibrationMap(boardId) {
   const chosen = candidates.find(([, prof]) => Array.isArray(prof?.objectCalibration?.surface) && prof.objectCalibration.surface.length > 0)
     ?? candidates[0]
     ?? null;
-  const profileId = chosen?.[0] ?? activeProfileId ?? null;
+  const profileId = chosen?.[0] ?? (activeSnapMatchesBoard ? activeProfileId : null) ?? null;
   const profile = chosen?.[1] ?? null;
-  const grid = (activeSnap?.boardId === bId && Array.isArray(activeSnap?.points) && activeSnap.points.length >= 4)
+  const grid = activeSnapMatchesBoard
     ? { srcXs: activeSnap.srcXs, srcYs: activeSnap.srcYs, points: activeSnap.points }
     : (profile && Array.isArray(profile.points) ? { srcXs: profile.srcXs, srcYs: profile.srcYs, points: profile.points } : null);
   const surface = Array.isArray(profile?.objectCalibration?.surface) ? profile.objectCalibration.surface : null;

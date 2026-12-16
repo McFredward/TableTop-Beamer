@@ -939,7 +939,7 @@
   // Phase 28 B1 (D-03 fallback): silent default-geometry restore for the
   // null-remembered-name branch and any auto-load failure path. Same
   // snapshot=loaded contract as above; same D-01 binding (no field-write).
-  function applyDefaultAndCaptureSnapshot() {
+  function applyDefaultAndCaptureSnapshot({ broadcast = true } = {}) {
     if (!_gridStateApi) return;
     pushUndo();
     const def = _gridStateApi.buildNewProfileDefaultGrid();
@@ -956,14 +956,9 @@
     applyTransform();
     if (typeof ctx?.renderRoomOverlay === "function") ctx.renderRoomOverlay();
     _recomputeAndNotifyDirty();
-    // Phase 36 iter2 h4 (2026-05-10): broadcast the default grid so other
-    // clients converge to identity at boot. Without this, the SSR tab boots
-    // with default identity AND broadcasts nothing, while the Pi /output/
-    // (booting independently) might have applied a stale lastAlignGridSnapshot
-    // from a previous session via live-hello — leaving them out of sync until
-    // the next gesture broadcasts. Mirrors applyAndCaptureSnapshot.
-    // 2026-05-15: identity reset is a baseline.
-    try { _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true }); } catch {}
+    if (broadcast) {
+      try { _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true }); } catch {}
+    }
   }
 
   function init(dependencies) {

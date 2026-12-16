@@ -32,6 +32,7 @@ export function bootOutputCalibration(liveSync) {
     clearTimeout(calibrationTimer);
     calibrationTimer = null;
     root.classList.remove(calibrating);
+    window.dispatchEvent(new CustomEvent("tt-beamer:camera-high-res", { detail: { highRes: false } }));
   }
 
   liveSync.onDisconnect(finish);
@@ -47,6 +48,9 @@ export function bootOutputCalibration(liveSync) {
     }
     root.classList.add(calibrating);
     hideCursor();
+    if (!pattern.scanMode) {
+      window.dispatchEvent(new CustomEvent("tt-beamer:camera-high-res", { detail: { highRes: true } }));
+    }
     if (pattern.starting) return;
     current = pattern;
     canvas = document.createElement("canvas");
