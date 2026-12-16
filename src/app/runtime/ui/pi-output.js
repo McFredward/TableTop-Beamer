@@ -150,7 +150,7 @@ function bindPiOutput(dialog, trigger) {
           ? "USB camera healed and browser reopened"
           : response.camera?.device === "no-sudo"
             ? "Browser reopened. USB hardware reset requires passwordless sudo on the Pi."
-            : "Browser reopened. USB camera still not detected — check cable/power."
+            : `Browser reopened. USB camera still not detected${response.camera?.device && response.camera.device !== "no-usb-camera" ? ` (${response.camera.device})` : " — check cable/power"}.`
       : action === "refresh" ? "Browser refreshed" : "Fullscreen output running";
     const display = response.display ? ` on ${response.display} · ${response.address}`
       : ". Turn on the projector and refresh the browser to enable HDMI.";

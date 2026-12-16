@@ -723,9 +723,195 @@ wait_for_ready_usb_camera() {
   return 1
 }
 
+power_cycle_safe_usb_hubs() {
+  local targets_json=$1
+  # Pure-Python USB 2.0/3.0 Hub 5V VBUS Port Power-Cycle via Linux USBDEVFS_CONTROL.
+  # Clears PORT_POWER (feature 8) simultaneously across ALL safe hubs (required on Pi 4B/Pi 5
+  # where sibling USB2 + USB3 hubs share a ganged VBUS switch!), sleeps 2.2s so webcam firmware
+  # fully powers off, then restores PORT_POWER. Works even when uhubctl is NOT installed!
+  sudo -n python3 - "$targets_json" <<'PY' 2>/dev/null || printf '0\n'
+import fcntl
+import json
+import os
+import struct
+import sys
+import time
+
+targets = json.loads(sys.argv[1])
+safe_hubs = targets.get("safeHubs") or []
+if not safe_hubs:
+    print("0")
+    sys.exit(0)
+
+CTRL_STRUCT = struct.Struct("@BBHHHIP")
+USBDEVFS_CONTROL = (3 << 30) | (CTRL_STRUCT.size << 16) | (ord("U") << 8) | 0
+USB_RT_PORT = 0x23
+USB_REQ_CLEAR_FEATURE = 0x01
+USB_REQ_SET_FEATURE = 0x03
+USB_PORT_FEAT_POWER = 8
+
+def read_int(path, default=0):
+    try:
+        return int(open(path).read().strip())
+    except (OSError, ValueError):
+        return default
+
+hub_handles = []
+for hub_dir in safe_hubs:
+    bus = read_int(os.path.join(hub_dir, "busnum"))
+    dev = read_int(os.path.join(hub_dir, "devnum"))
+    ports = read_int(os.path.join(hub_dir, "maxchild"))
+    if bus <= 0 or dev <= 0 or ports <= 0:
+        continue
+    bus_path = f"/dev/bus/usb/{bus:03d}/{dev:03d}"
+    if not os.path.exists(bus_path):
+        continue
+    try:
+        fd = os.open(bus_path, os.O_RDWR)
+        hub_handles.append((fd, ports, hub_dir))
+    except OSError:
+        pass
+
+if not hub_handles:
+    print("0")
+    sys.exit(0)
+
+cycled_ports = 0
+try:
+    # 1. Power OFF all ports across all safe sibling hubs simultaneously (ganged VBUS drop!)
+    for fd, ports, _ in hub_handles:
+        for port in range(1, ports + 1):
+            try:
+                buf = bytearray(CTRL_STRUCT.pack(USB_RT_PORT, USB_REQ_CLEAR_FEATURE, USB_PORT_FEAT_POWER, port, 0, 1000, 0))
+                fcntl.ioctl(fd, USBDEVFS_CONTROL, buf)
+                cycled_ports += 1
+            except OSError:
+                pass
+    if cycled_ports > 0:
+        time.sleep(2.2)
+    # 2. Power ON all ports back across all safe hubs
+    for fd, ports, _ in hub_handles:
+        for port in range(1, ports + 1):
+            try:
+                buf = bytearray(CTRL_STRUCT.pack(USB_RT_PORT, USB_REQ_SET_FEATURE, USB_PORT_FEAT_POWER, port, 0, 1000, 0))
+                fcntl.ioctl(fd, USBDEVFS_CONTROL, buf)
+            except OSError:
+                pass
+finally:
+    for fd, _, _ in hub_handles:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+print(str(cycled_ports))
+PY
+}
+
+collect_camera_diag_token() {
+  local targets_json=${1:-'{}'} power_cycled=${2:-0}
+  timeout -k 1 4 python3 - "$targets_json" "$power_cycled" "$data_dir/camera-heal.log" <<'PY' 2>/dev/null || printf 'no-usb-camera\n'
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+targets = {}
+try:
+    targets = json.loads(sys.argv[1])
+except Exception:
+    pass
+pc = sys.argv[2]
+log_file = sys.argv[3]
+
+def read_text(path):
+    try:
+        return open(path).read().replace("\x00", "").strip()
+    except OSError:
+        return ""
+
+model_raw = read_text("/proc/device-tree/model").lower()
+if "pi 5" in model_raw:
+    model = "pi5"
+elif "pi 4" in model_raw:
+    model = "pi4"
+elif "pi 3" in model_raw:
+    model = "pi3"
+elif "zero 2" in model_raw:
+    model = "piz2"
+else:
+    model = "pi"
+
+all_videos = sorted(glob.glob("/sys/class/video4linux/video*"))
+usb_videos = [v for v in all_videos if "/usb" in (os.path.realpath(os.path.join(v, "device")) if os.path.exists(os.path.join(v, "device")) else "").lower()]
+uvc_ifaces = []
+for iface in glob.glob("/sys/bus/usb/devices/*:*"):
+    if read_text(os.path.join(iface, "bInterfaceClass")).lower() == "0e":
+        uvc_ifaces.append(os.path.basename(iface))
+
+usb_ids = []
+for dev in sorted(glob.glob("/sys/bus/usb/devices/*")):
+    if ":" in os.path.basename(dev):
+        continue
+    vid = read_text(os.path.join(dev, "idVendor")).lower()
+    pid = read_text(os.path.join(dev, "idProduct")).lower()
+    if vid and pid and vid != "1d6b":
+        pair = f"{vid}:{pid}"
+        if pair not in usb_ids:
+            usb_ids.append(pair)
+
+dmesg_out = ""
+try:
+    dmesg_out = subprocess.check_output(["sudo", "-n", "dmesg"], stderr=subprocess.DEVNULL, timeout=2).decode("utf-8", "ignore")
+except Exception:
+    pass
+usb_lines = [ln for ln in dmesg_out.splitlines() if re.search(r"usb|uvc|video|xhci|dwc|over.?current", ln, re.I)][-25:]
+dmesg_tag = "ok"
+joined = "\n".join(usb_lines).lower()
+if "over-current" in joined or "overcurrent" in joined:
+    dmesg_tag = "overcurrent"
+elif "error -71" in joined or "err -71" in joined:
+    dmesg_tag = "err71"
+elif "error -110" in joined or "err -110" in joined:
+    dmesg_tag = "err110"
+elif "error -32" in joined or "err -32" in joined:
+    dmesg_tag = "err32"
+elif "unable to enumerate" in joined:
+    dmesg_tag = "noenum"
+elif "uvcvideo" in joined and ("failed" in joined or "error" in joined):
+    dmesg_tag = "uvcerr"
+elif "disconnect" in joined:
+    dmesg_tag = "disc"
+
+# Write full readable log on the Pi for deeper inspection if needed
+try:
+    os.makedirs(os.path.dirname(log_file), exist_ok=True)
+    with open(log_file, "w") as f:
+        f.write(f"model: {model_raw}\n")
+        f.write(f"all_videos: {[os.path.basename(v) for v in all_videos]}\n")
+        f.write(f"usb_videos: {[os.path.basename(v) for v in usb_videos]}\n")
+        f.write(f"uvc_ifaces: {uvc_ifaces}\n")
+        f.write(f"usb_ids: {usb_ids}\n")
+        f.write(f"targets: {json.dumps(targets)}\n")
+        f.write(f"power_cycled_ports: {pc}\n")
+        f.write("--- dmesg ---\n" + "\n".join(usb_lines) + "\n")
+except OSError:
+    pass
+
+h_cnt = len(targets.get("safeHubs") or [])
+c_cnt = len(targets.get("safeControllers") or [])
+ids_part = ".".join(usb_ids[:4]) if usb_ids else "none"
+token = f"{model}_v{len(usb_videos)}/{len(all_videos)}_u{len(uvc_ifaces)}_h{h_cnt}_c{c_cnt}_pc{pc}_dm-{dmesg_tag}_usb-{ids_part}"
+token = re.sub(r"[^a-z0-9_./:-]", "", token.lower())[:120]
+print(token or "no-usb-camera")
+PY
+}
+
 heal_usb_camera() {
   local force_reset=${1:-false}
-  local probe_json first_ready first_busy first_wedged usb_dev dev_name bus_dev targets_json hub port ctrl_driver ctrl_dev
+  local probe_json first_ready first_busy first_wedged usb_dev dev_name bus_dev targets_json hub port ctrl_driver ctrl_dev pc_count=0 diag_token
   last_probe_json=""
   last_ready_camera=""
   probe_json=$(probe_usb_cameras)
@@ -781,7 +967,7 @@ heal_usb_camera() {
     printf '1' | sudo -n tee "$usb_dev/authorized" >/dev/null 2>&1 || true
   done < <(camera_probe_field "$probe_json" usbDevices)
 
-  if [[ $had_usb == true ]] && wait_for_ready_usb_camera 10; then
+  if [[ $had_usb == true ]] && wait_for_ready_usb_camera 9; then
     camera_status="healed $last_ready_camera"
     printf 'Camera: %s\n' "$camera_status"
     return
@@ -789,10 +975,10 @@ heal_usb_camera() {
 
   # Stage 2: Reload kernel uvcvideo driver + udev add trigger
   sudo -n modprobe -r uvcvideo >/dev/null 2>&1 || true
-  sleep 0.6
+  sleep 0.5
   sudo -n modprobe uvcvideo >/dev/null 2>&1 || true
   sudo -n udevadm trigger --subsystem-match=usb --action=add >/dev/null 2>&1 || true
-  if wait_for_ready_usb_camera 10; then
+  if wait_for_ready_usb_camera 8; then
     camera_status="healed $last_ready_camera"
     printf 'Camera: %s\n' "$camera_status"
     return
@@ -801,21 +987,23 @@ heal_usb_camera() {
   # Compute strictly safe USB hubs & host controllers (ZERO network interfaces, ZERO block drives!)
   targets_json=$(find_safe_usb_reset_targets)
 
-  # Stage 3: Hardware 5V USB port power-cycle via uhubctl (true unplug/replug equivalent!)
+  # Stage 3: Hardware 5V VBUS USB port power-cycle (true unplug/replug equivalent!).
+  # Uses pure-Python USBDEVFS_CONTROL across ALL safe sibling hubs simultaneously (handles Pi 4B/5
+  # ganged USB2+USB3 VBUS power switches without needing uhubctl!), plus uhubctl if installed.
+  pc_count=$(power_cycle_safe_usb_hubs "$targets_json" | tail -n 1 || printf '0')
+  if [[ ${pc_count:-0} =~ ^[1-9][0-9]*$ ]] && wait_for_ready_usb_camera 14; then
+    camera_status="healed $last_ready_camera"
+    printf 'Camera: %s\n' "$camera_status"
+    return
+  fi
+
   if command -v uhubctl >/dev/null 2>&1; then
-    local cycled=false
     while IFS=$'\t' read -r hub port; do
       [[ -n ${hub:-} ]] || continue
-      cycled=true
       if [[ -n ${port:-} ]]; then
         timeout -k 2 8 sudo -n uhubctl -a cycle -d 2 -l "$hub" -p "$port" >/dev/null 2>&1 || true
       else
         timeout -k 2 8 sudo -n uhubctl -a cycle -d 2 -l "$hub" >/dev/null 2>&1 || true
-      fi
-      if wait_for_ready_usb_camera 12; then
-        camera_status="healed $last_ready_camera"
-        printf 'Camera: %s\n' "$camera_status"
-        return
       fi
     done < <(python3 - "$targets_json" <<'PY' 2>/dev/null || true
 import json, sys
@@ -823,36 +1011,52 @@ for item in (json.loads(sys.argv[1]).get("uhubctlTargets") or []):
     print(f"{item.get('hub', '')}\t{item.get('port', '')}")
 PY
     )
-    [[ $cycled == false ]] || true
-  fi
-
-  # Stage 4: Safe parent/root USB hub re-authorization (forces full downstream port reset without uhubctl)
-  while IFS= read -r hub; do
-    [[ -n $hub && -e "$hub/authorized" ]] || continue
-    printf '0' | sudo -n tee "$hub/authorized" >/dev/null 2>&1 || true
-    sleep 1.2
-    printf '1' | sudo -n tee "$hub/authorized" >/dev/null 2>&1 || true
     if wait_for_ready_usb_camera 12; then
       camera_status="healed $last_ready_camera"
       printf 'Camera: %s\n' "$camera_status"
       return
     fi
+  fi
+
+  # Stage 4: Safe parent/root USB hub re-authorization (toggle all safe hubs together for speed)
+  local safe_hub_list=()
+  while IFS= read -r hub; do
+    [[ -n $hub && -e "$hub/authorized" ]] || continue
+    safe_hub_list+=("$hub")
   done < <(python3 - "$targets_json" <<'PY' 2>/dev/null || true
 import json, sys
 for item in (json.loads(sys.argv[1]).get("safeHubs") or []):
     print(item)
 PY
   )
+  if (( ${#safe_hub_list[@]} )); then
+    for hub in "${safe_hub_list[@]}"; do
+      printf '0' | sudo -n tee "$hub/authorized" >/dev/null 2>&1 || true
+    done
+    sleep 1.0
+    for hub in "${safe_hub_list[@]}"; do
+      printf '1' | sudo -n tee "$hub/authorized" >/dev/null 2>&1 || true
+    done
+    if wait_for_ready_usb_camera 10; then
+      camera_status="healed $last_ready_camera"
+      printf 'Camera: %s\n' "$camera_status"
+      return
+    fi
+  fi
 
-  # Stage 5: Safe USB host controller hardware reset (xhci unbind -> sleep -> bind).
+  # Stage 5: Safe USB host controller hardware reset (xhci unbind -> PCI FLR if PCI -> bind).
   # Re-initializes the Pi USB controller hardware like a reboot without touching LAN/Wi-Fi/SD/HDMI!
   while IFS=$'\t' read -r ctrl_driver ctrl_dev; do
     [[ -n ${ctrl_driver:-} && -n ${ctrl_dev:-} && -e "$ctrl_driver/unbind" && -e "$ctrl_driver/bind" ]] || continue
     printf '%s' "$ctrl_dev" | sudo -n tee "$ctrl_driver/unbind" >/dev/null 2>&1 || true
-    sleep 1.5
+    sleep 0.5
+    if [[ -e "/sys/bus/pci/devices/$ctrl_dev/reset" ]]; then
+      printf '1' | sudo -n tee "/sys/bus/pci/devices/$ctrl_dev/reset" >/dev/null 2>&1 || true
+    fi
+    sleep 1.2
     printf '%s' "$ctrl_dev" | sudo -n tee "$ctrl_driver/bind" >/dev/null 2>&1 || true
     sudo -n modprobe uvcvideo >/dev/null 2>&1 || true
-    if wait_for_ready_usb_camera 16; then
+    if wait_for_ready_usb_camera 14; then
       camera_status="healed $last_ready_camera"
       printf 'Camera: %s\n' "$camera_status"
       return
@@ -864,7 +1068,8 @@ for item in (json.loads(sys.argv[1]).get("safeControllers") or []):
 PY
   )
 
-  camera_status="unavailable no-usb-camera"
+  diag_token=$(collect_camera_diag_token "$targets_json" "$pc_count" | tail -n 1 || printf 'no-usb-camera')
+  camera_status="unavailable ${diag_token:-no-usb-camera}"
   printf 'Camera: %s\n' "$camera_status"
 }
 
