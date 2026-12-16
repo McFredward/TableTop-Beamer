@@ -378,6 +378,7 @@ test("autoStart recovery: transient launch failure schedules automatic restart a
     port: 4173,
     browserBin: process.execPath,
     autoStart: true,
+    _probeEnvironment: async () => ({ ready: true, os: process.platform, needsVirtualDisplay: false, hasVirtualDisplay: true, browserPath: process.execPath, browserSource: "explicit", hasFfmpeg: true, warnings: [], installCommandsSuggested: [] }),
     _launchBrowser: async () => {
       launchCalls += 1;
       throw new Error("Failed to launch the browser process!");

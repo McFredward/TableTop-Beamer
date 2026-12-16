@@ -587,6 +587,7 @@ export function bootSsrRenderHost({
   getPublisherWsAgeMs = null,
   publisherWsStaleThresholdMs = Number(process.env.SSR_PUBLISHER_WS_STALE_MS ?? 180000),
   _launchBrowser = null,
+  _probeEnvironment = null,
 } = {}) {
   if (!port) throw new Error("bootSsrRenderHost: `port` is required");
 
@@ -1157,7 +1158,7 @@ export function bootSsrRenderHost({
       // h1 hotfix (2026-05-06): cross-platform environment probe BEFORE
       // anything else. Logs OS, browser path, Xvfb status, install hints
       // when something is missing. Auto-installs if SSR_AUTO_INSTALL=1.
-      const envReport = await probeEnvironment({ logger });
+      const envReport = typeof _probeEnvironment === "function" ? await _probeEnvironment({ logger }) : await probeEnvironment({ logger });
       logger.info(formatEnvironmentReport(envReport));
       if (!envReport.ready) {
         const missing = [];
