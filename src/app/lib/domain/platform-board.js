@@ -236,8 +236,10 @@ export function normalizeBoardSurface(raw) {
     kind: GRID_KINDS.includes(rawGrid.kind) ? rawGrid.kind : "square",
     spacing: clamp(rawGrid.spacing, 0.25, 200, 1),
     unit: normalizeUnit(rawGrid.unit, "in"),
-    opacity: clamp(rawGrid.opacity, 0.02, 1, 0.22),
+    opacity: clamp(rawGrid.opacity, 0.02, 1, 0.28),
     color: safeColor(rawGrid.color, "#94a3b8"),
+    offsetX: clamp(rawGrid.offsetX, -1, 1, 0),
+    offsetY: clamp(rawGrid.offsetY, -1, 1, 0),
     showOnProjector: rawGrid.showOnProjector === true,
     showOnDashboard: rawGrid.showOnDashboard !== false,
   };

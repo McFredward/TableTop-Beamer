@@ -3393,3 +3393,130 @@ body[data-output-role="final-output"] #ai-settings-page {
 .dir-obsidian .platform-front-row button#platform-fig-set-front {
   flex: 1.45 1 0;
 }
+
+.platform-tool-options {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+}
+
+.platform-compact-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.dir-obsidian .platform-compact-chips button.rd-btn,
+.platform-compact-chips button.rd-btn {
+  min-height: 29px !important;
+  height: auto !important;
+  padding: 4px 8px !important;
+  font-size: 11px !important;
+  line-height: 1.2 !important;
+  border-radius: var(--rd-r-sm);
+}
+
+.dir-obsidian input.platform-inline-num,
+.platform-inline-num {
+  width: 62px !important;
+  flex: 0 0 62px;
+  min-height: 29px !important;
+  height: 29px;
+  padding: 2px 6px !important;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  color: var(--c-text);
+  font-size: 11.5px;
+}
+
+.platform-drawer-card {
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  overflow: hidden;
+}
+
+.platform-drawer-card > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--c-text);
+  user-select: none;
+}
+
+.platform-drawer-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.platform-drawer-card > summary .platform-drawer-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--c-text-2);
+}
+
+.platform-drawer-card > summary .platform-drawer-badge.is-on {
+  color: var(--c-accent);
+}
+
+.platform-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px 10px;
+  border-top: 1px solid var(--c-border);
+  padding-top: 8px;
+}
+
+.platform-battlemap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.platform-battlemap-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dir-obsidian .platform-battlemap-item > button.platform-bm-pick,
+.platform-battlemap-item > button.platform-bm-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-height: 30px !important;
+  height: auto !important;
+  padding: 4px 8px !important;
+  font-size: 11.5px !important;
+}
+
+.platform-slider-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--c-text-2);
+}
+
+.platform-slider-row input[type="range"] {
+  width: 100%;
+  margin: 0;
+}

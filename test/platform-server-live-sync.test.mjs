@@ -374,14 +374,14 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         });
 
         // Test Import Package (.zip) 2-step flow
-        cards[3]?.click();
+        cards[1]?.click();
         document.getElementById("new-board-wizard-next")?.click();
         const pkgHasFile = Boolean(document.getElementById("wizard-package-file"));
         const pkgSubmitText = document.getElementById("new-board-wizard-create")?.textContent || "";
 
-        // Return to Step 1 and verify Wargame 3-step flow + layout geometry
+        // Return to Step 1 and verify Board Game 3-step flow + layout geometry
         dialog.querySelector(".new-board-wizard-footer-right button")?.click();
-        dialog.querySelectorAll(".platform-category-card")[1]?.click();
+        dialog.querySelectorAll(".platform-category-card")[0]?.click();
         document.getElementById("new-board-wizard-next")?.click();
         const step2HasName = Boolean(document.getElementById("wizard-board-name"));
         const step2FieldLabels = [...dialog.querySelectorAll(".platform-field")].map(field => {
@@ -394,6 +394,15 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         const pickerWidthRatio = pickerCta && pickerCta.parentElement
           ? pickerCta.getBoundingClientRect().width / Math.max(1, pickerCta.parentElement.getBoundingClientRect().width)
           : 0;
+
+        // Attach a lightweight synthetic image file so Step 2 -> Step 3 validation passes
+        const imgInput = document.getElementById("wizard-board-image");
+        if (imgInput) {
+          const dt = new DataTransfer();
+          dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], "test-board.png", { type: "image/png" }));
+          imgInput.files = dt.files;
+          imgInput.dispatchEvent(new Event("change", { bubbles: true }));
+        }
 
         document.getElementById("new-board-wizard-next")?.click();
         const step3Rows = [...dialog.querySelectorAll(".platform-check-row")].map(row => {
@@ -430,7 +439,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         };
       });
       assert.equal(wizardCheck.noDuplicateImport, true, "Duplicate inline Add a board / From image block must be removed");
-      assert.deepEqual(wizardCheck.step1Categories, ["Board Game", "Tabletop / Wargame", "RPG / Grid Map", "Import Package (.zip)"]);
+      assert.deepEqual(wizardCheck.step1Categories, ["Board Game", "Import Package (.zip)"]);
       for (const cg of wizardCheck.cardGeometry) {
         assert.ok(cg.radiusPx <= 14, `Category card must use crisp rounded rect (<=14px), not pill bubble; got ${cg.radiusPx}px`);
         assert.ok(cg.padTopPx >= 10, `Category card must have generous top padding (>=10px), got ${cg.padTopPx}px`);
@@ -440,7 +449,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.equal(wizardCheck.pkgHasFile, true, "Package import flow must show .zip file input");
       assert.equal(wizardCheck.pkgSubmitText, "Import package");
       assert.equal(wizardCheck.step2HasName, true, "Wizard step 2 must show board name input");
-      assert.ok(wizardCheck.step2FieldLabels.length >= 4, "Wizard step 2 must render labeled fields");
+      assert.ok(wizardCheck.step2FieldLabels.length >= 2, "Wizard step 2 must render labeled fields");
       for (const fl of wizardCheck.step2FieldLabels) {
         assert.ok(fl.leftDeltaPx <= 4, `Field label "${fl.text}" must be left-aligned (<=4px from field left), got ${fl.leftDeltaPx}px`);
       }
@@ -529,7 +538,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
         text: el.textContent || "",
       }));
       assert.equal(toolsUi.visible, true, "Dashboard Tools panel/dock must open when enabled on a wargame board");
-      assert.ok(toolsUi.text.includes("Measure") && toolsUi.text.includes('9" Screen'), "Tools panel must show prominent Measure & 9\" Screen tool buttons");
+      assert.ok(toolsUi.text.includes("Measure") && toolsUi.text.includes("Radius") && toolsUi.text.includes("Battlemap"), "Tools panel must show prominent Measure, Radius & Battlemap controls");
       assert.ok(!/Player A|Role/i.test(toolsUi.text), "Tools panel must NOT show confusing Player Role dropdown");
 
       // Pixel-level 3D occlusion masking test in real Chromium HTML5 Canvas 2D!

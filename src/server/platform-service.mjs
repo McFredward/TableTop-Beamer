@@ -81,6 +81,69 @@ export function createPlatformService({
     };
   }
 
+  const VALID_DEPLOYMENT_PRESETS = new Set(["none", "halves-h", "halves-v", "quarters", "zones-12", "zones-9"]);
+
+  function normalizeBattlemap(raw) {
+    if (!raw || typeof raw !== "object" || !raw.src) return null;
+    const src = String(raw.src).trim();
+    if (!/^\/config\/(?:battlemaps|boards\/assets)\/[\w .@()+-]+\.(?:png|jpe?g|webp|mp4|webm|mov)$/i.test(src)) {
+      return null;
+    }
+    const isVideo = /\.(?:mp4|webm|mov)$/i.test(src) || raw.mediaType === "video";
+    const fit = raw.fit === "contain" || raw.fit === "stretch" ? raw.fit : "cover";
+    const brightness = Number.isFinite(Number(raw.brightness)) ? Math.max(0.15, Math.min(1.35, Number(raw.brightness))) : 0.78;
+    const rot = [0, 90, 180, 270].includes(Number(raw.rotationDeg)) ? Number(raw.rotationDeg) : 0;
+    const blackoutPaddingMm = Number.isFinite(Number(raw.blackoutPaddingMm))
+      ? Math.max(0, Math.min(20, Number(raw.blackoutPaddingMm)))
+      : 3;
+    return {
+      src,
+      mediaType: isVideo ? "video" : "image",
+      name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 120) : src.split("/").pop(),
+      fit,
+      brightness: Number(brightness.toFixed(2)),
+      playing: raw.playing !== false,
+      rotationDeg: rot,
+      blackoutBases: raw.blackoutBases !== false,
+      blackoutPaddingMm: Number(blackoutPaddingMm.toFixed(1)),
+    };
+  }
+
+  function normalizeBaseDetectionOptions(raw) {
+    const o = raw && typeof raw === "object" ? raw : {};
+    return {
+      snapToBases: o.snapToBases !== false,
+      blackoutBases: o.blackoutBases !== false,
+      blackoutPaddingMm: Number.isFinite(Number(o.blackoutPaddingMm))
+        ? Number(Math.max(0, Math.min(20, Number(o.blackoutPaddingMm))).toFixed(1))
+        : 3,
+      showBaseRingsOnProjector: o.showBaseRingsOnProjector === true,
+    };
+  }
+
+  function normalizeDetectedBase(raw, idx = 0) {
+    if (!raw || typeof raw !== "object") return null;
+    const x = Number(raw.x ?? raw.cx ?? raw.position?.[0]);
+    const y = Number(raw.y ?? raw.cy ?? raw.position?.[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) return null;
+    const radiusIn = Number.isFinite(Number(raw.radiusIn ?? raw.baseRadius))
+      ? Math.max(0.25, Math.min(4.0, Number(raw.radiusIn ?? raw.baseRadius)))
+      : 0.63;
+    const polyNorm = Array.isArray(raw.polyNorm) && raw.polyNorm.length >= 4
+      ? raw.polyNorm
+        .filter(p => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+        .slice(0, 32)
+        .map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))])
+      : null;
+    return {
+      id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 48) : `base-${idx + 1}`,
+      x: Number(x.toFixed(5)),
+      y: Number(y.toFixed(5)),
+      radiusIn: Number(radiusIn.toFixed(3)),
+      ...(polyNorm ? { polyNorm } : {}),
+    };
+  }
+
   function loadPersisted() {
     if (!stateFile) return;
     try {
@@ -101,6 +164,9 @@ export function createPlatformService({
           terrainObjects: (Array.isArray(data.terrainObjects) ? data.terrainObjects : []).map((t, i) => normalizeTerrainObject(t, i)).filter(Boolean),
           figureObjects: (Array.isArray(data.figureObjects) ? data.figureObjects : []).map((f, i) => normalizeFigureObject(f, i, now())).filter(Boolean),
           terrainRefSrc: typeof data.terrainRefSrc === "string" ? data.terrainRefSrc : null,
+          battlemap: normalizeBattlemap(data.battlemap),
+          deploymentPreset: VALID_DEPLOYMENT_PRESETS.has(data.deploymentPreset) ? data.deploymentPreset : "none",
+          baseDetectionOptions: normalizeBaseDetectionOptions(data.baseDetectionOptions),
         }));
       }
     } catch (err) {
@@ -126,6 +192,9 @@ export function createPlatformService({
         ...(rt.terrainObjects?.length ? { terrainObjects: rt.terrainObjects } : {}),
         ...(rt.figureObjects?.length ? { figureObjects: rt.figureObjects } : {}),
         ...(rt.terrainRefSrc ? { terrainRefSrc: rt.terrainRefSrc } : {}),
+        ...(rt.battlemap ? { battlemap: rt.battlemap } : {}),
+        ...(rt.deploymentPreset && rt.deploymentPreset !== "none" ? { deploymentPreset: rt.deploymentPreset } : {}),
+        ...(rt.baseDetectionOptions ? { baseDetectionOptions: rt.baseDetectionOptions } : {}),
       };
     }
     const json = JSON.stringify(payload, null, 2) + "\n";
@@ -153,6 +222,11 @@ export function createPlatformService({
       terrainObjects: seed.terrainObjects ?? [],
       figureObjects: seed.figureObjects ?? [],
       terrainRefSrc: seed.terrainRefSrc ?? null,
+      battlemap: seed.battlemap ?? null,
+      deploymentPreset: seed.deploymentPreset ?? "none",
+      detectedBases: [],
+      baseDetectionOptions: seed.baseDetectionOptions ?? normalizeBaseDetectionOptions(),
+      pings: [],
       activeLosCheck: null,
       teamScreenActive: null,
       tacticalFx: [],
@@ -178,6 +252,9 @@ export function createPlatformService({
     const tNow = now();
     if (rt.tacticalFx?.length) {
       rt.tacticalFx = rt.tacticalFx.filter(fx => fx.expiresAt > tNow);
+    }
+    if (rt.pings?.length) {
+      rt.pings = rt.pings.filter(p => p.expiresAt > tNow);
     }
     if (!rt.occlusionMasks) {
       rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
@@ -252,6 +329,11 @@ export function createPlatformService({
       terrainObjects: rt.terrainObjects,
       figureObjects: rt.figureObjects,
       terrainRefSrc: rt.terrainRefSrc,
+      battlemap: rt.battlemap,
+      deploymentPreset: rt.deploymentPreset || "none",
+      detectedBases: rt.detectedBases ?? [],
+      baseDetectionOptions: rt.baseDetectionOptions ?? normalizeBaseDetectionOptions(),
+      pings: rt.pings ?? [],
       activeLosCheck: rt.activeLosCheck,
       teamScreenActive: rt.teamScreenActive,
       tacticalFx: rt.tacticalFx,
@@ -375,13 +457,16 @@ export function createPlatformService({
   function clearTransientTools(boardId) {
     if (!boardId) return null;
     const rt = ensureRuntime(boardId);
-    const hasFigureOverlays = (rt.figureObjects ?? []).some(f => f.showMoveRing || f.showWeaponRing || f.showAuraRing || f.showFacingArc);
-    if (!rt.stamps.length && !rt.rulers.length && !rt.highlights.length && !rt.activeLosCheck && !rt.teamScreenActive && !rt.tacticalFx.length && !hasFigureOverlays) {
+    const hasFigureOverlays = (rt.figureObjects ?? []).some(f => f.showMoveRing || f.showScreenRing || f.showWeaponRing || f.showAuraRing || f.showFacingArc);
+    const hasDeployment = Boolean(rt.deploymentPreset && rt.deploymentPreset !== "none");
+    if (!rt.stamps.length && !rt.rulers.length && !rt.highlights.length && !rt.activeLosCheck && !rt.teamScreenActive && !rt.tacticalFx.length && !rt.pings?.length && !hasDeployment && !hasFigureOverlays) {
       return getSnapshot(boardId);
     }
     rt.stamps = [];
     rt.rulers = [];
     rt.highlights = [];
+    rt.pings = [];
+    rt.deploymentPreset = "none";
     rt.activeLosCheck = null;
     rt.teamScreenActive = null;
     rt.tacticalFx = [];
@@ -389,6 +474,7 @@ export function createPlatformService({
       rt.figureObjects = rt.figureObjects.map(f => ({
         ...f,
         showMoveRing: false,
+        showScreenRing: false,
         showWeaponRing: false,
         showAuraRing: false,
         showFacingArc: false,
@@ -639,6 +725,72 @@ export function createPlatformService({
     return true;
   }
 
+  function setBattlemap(boardId, patch) {
+    const rt = ensureRuntime(boardId);
+    if (patch === null || patch?.clear === true || patch?.src === null) {
+      rt.battlemap = null;
+    } else {
+      const merged = { ...(rt.battlemap ?? {}), ...(patch ?? {}) };
+      rt.battlemap = normalizeBattlemap(merged);
+    }
+    scheduleSave();
+    emit(boardId);
+    return rt.battlemap;
+  }
+
+  function setDeploymentPreset(boardId, preset) {
+    const rt = ensureRuntime(boardId);
+    rt.deploymentPreset = VALID_DEPLOYMENT_PRESETS.has(preset) ? preset : "none";
+    scheduleSave();
+    emit(boardId);
+    return rt.deploymentPreset;
+  }
+
+  function setDetectedBases(boardId, rawBases = []) {
+    const rt = ensureRuntime(boardId);
+    rt.detectedBases = (Array.isArray(rawBases) ? rawBases : [])
+      .map((b, i) => normalizeDetectedBase(b, i))
+      .filter(Boolean)
+      .slice(0, 80);
+    emit(boardId);
+    return rt.detectedBases;
+  }
+
+  function setBaseDetectionOptions(boardId, patch = {}) {
+    const rt = ensureRuntime(boardId);
+    rt.baseDetectionOptions = normalizeBaseDetectionOptions({ ...(rt.baseDetectionOptions ?? {}), ...(patch ?? {}) });
+    if (rt.battlemap && typeof patch?.blackoutBases === "boolean") {
+      rt.battlemap = { ...rt.battlemap, blackoutBases: patch.blackoutBases };
+    }
+    if (rt.battlemap && Number.isFinite(Number(patch?.blackoutPaddingMm))) {
+      rt.battlemap = { ...rt.battlemap, blackoutPaddingMm: rt.baseDetectionOptions.blackoutPaddingMm };
+    }
+    scheduleSave();
+    emit(boardId);
+    return rt.baseDetectionOptions;
+  }
+
+  function triggerPing(boardId, raw = {}) {
+    const rt = ensureRuntime(boardId);
+    const pos = Array.isArray(raw.position) && raw.position.length === 2
+      ? [Number(raw.position[0]), Number(raw.position[1])]
+      : null;
+    if (!pos || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return null;
+    const tNow = now();
+    const durationMs = Math.max(800, Math.min(8000, Number(raw.durationMs) || 3000));
+    const color = typeof raw.color === "string" && /^#[0-9a-f]{3,8}$/i.test(raw.color.trim()) ? raw.color.trim() : "#38bdf8";
+    const ping = {
+      id: `ping-${tNow.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      position: [Number(pos[0].toFixed(5)), Number(pos[1].toFixed(5))],
+      color,
+      createdAt: tNow,
+      expiresAt: tNow + durationMs,
+    };
+    rt.pings = [...(rt.pings ?? []).filter(p => p.expiresAt > tNow), ping].slice(-8);
+    emit(boardId);
+    return ping;
+  }
+
   function setHighlights(boardId, rawHighlights = [], { append = false } = {}) {
     const rt = ensureRuntime(boardId);
     const items = (Array.isArray(rawHighlights) ? rawHighlights : [])
@@ -866,6 +1018,11 @@ export function createPlatformService({
     triggerTacticalFx,
     setObjectState,
     removeBoardRoom,
+    setBattlemap,
+    setDeploymentPreset,
+    setDetectedBases,
+    setBaseDetectionOptions,
+    triggerPing,
     setHighlights,
     computeOcclusion,
     calibrateRigPose,

@@ -30,6 +30,7 @@ import {
 let snapshot = null;
 let clientRole = "player-a";
 let previewRuler = null; // local drag-in-progress ruler before mouseup
+let previewStamp = null; // local drag-in-progress cone/beam stamp before mouseup
 let scaleCalibrationBox = false; // shows exact 12"x12" (or 30x30cm) calibration square when toggled
 let calibrationPreview = null; // live table calibration preview during auto-calibration review
 let scalePreview = null; // standalone repeatable global scale measure bar preview on /output/
@@ -40,6 +41,274 @@ let lastDrawnBoard = null;
 let maskOffscreen = null;
 let floorOffscreen = null;
 let screenOffscreen = null;
+let battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
+
+function ensureBattlemapMedia(bm) {
+  if (!bm?.src || typeof document === "undefined") {
+    if (battlemapMedia.el && battlemapMedia.mediaType === "video") {
+      try { battlemapMedia.el.pause(); } catch {}
+    }
+    battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
+    return null;
+  }
+  const wantType = bm.mediaType === "video" || /\.(?:mp4|webm|mov)$/i.test(bm.src) ? "video" : "image";
+  if (battlemapMedia.src === bm.src && battlemapMedia.mediaType === wantType && battlemapMedia.el) {
+    if (wantType === "video") {
+      if (bm.playing === false && !battlemapMedia.el.paused) {
+        try { battlemapMedia.el.pause(); } catch {}
+      } else if (bm.playing !== false && battlemapMedia.el.paused && battlemapMedia.el.readyState >= 2) {
+        battlemapMedia.el.play().catch(() => {});
+      }
+    }
+    return battlemapMedia;
+  }
+  if (battlemapMedia.el && battlemapMedia.mediaType === "video") {
+    try { battlemapMedia.el.pause(); battlemapMedia.el.removeAttribute("src"); battlemapMedia.el.load(); } catch {}
+  }
+  if (wantType === "video") {
+    const vid = document.createElement("video");
+    vid.muted = true;
+    vid.loop = true;
+    vid.playsInline = true;
+    vid.autoplay = bm.playing !== false;
+    vid.preload = "auto";
+    vid.crossOrigin = "anonymous";
+    vid.src = bm.src;
+    const entry = { src: bm.src, mediaType: "video", el: vid, ready: false };
+    vid.addEventListener("loadeddata", () => {
+      entry.ready = true;
+      if (bm.playing !== false) vid.play().catch(() => {});
+    });
+    vid.load();
+    battlemapMedia = entry;
+    return entry;
+  }
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  const entry = { src: bm.src, mediaType: "image", el: img, ready: false };
+  img.onload = () => { entry.ready = true; };
+  img.src = bm.src;
+  battlemapMedia = entry;
+  return entry;
+}
+
+function drawBattlemapBackground(c, width, height, output) {
+  const bm = snapshot?.battlemap;
+  if (!bm?.src) {
+    if (battlemapMedia.el) ensureBattlemapMedia(null);
+    return false;
+  }
+  const media = ensureBattlemapMedia(bm);
+  if (!media?.el) return false;
+  const el = media.el;
+  const srcW = media.mediaType === "video" ? el.videoWidth : el.naturalWidth;
+  const srcH = media.mediaType === "video" ? el.videoHeight : el.naturalHeight;
+  if (!(srcW > 0 && srcH > 0)) return false;
+  if (media.mediaType === "video" && el.readyState < 2) return false;
+
+  const rotDeg = [0, 90, 180, 270].includes(Number(bm.rotationDeg)) ? Number(bm.rotationDeg) : 0;
+  const swapped = rotDeg === 90 || rotDeg === 270;
+  const targetW = swapped ? height : width;
+  const targetH = swapped ? width : height;
+  const fit = bm.fit === "contain" || bm.fit === "stretch" ? bm.fit : "cover";
+
+  let drawW = targetW;
+  let drawH = targetH;
+  if (fit === "cover") {
+    const scale = Math.max(targetW / srcW, targetH / srcH);
+    drawW = srcW * scale;
+    drawH = srcH * scale;
+  } else if (fit === "contain") {
+    const scale = Math.min(targetW / srcW, targetH / srcH);
+    drawW = srcW * scale;
+    drawH = srcH * scale;
+  }
+
+  const brightness = Number.isFinite(Number(bm.brightness)) ? Math.max(0.15, Math.min(1.35, Number(bm.brightness))) : 0.78;
+  const liveCamEl = !output && typeof document !== "undefined" ? document.getElementById("dashboard-live-camera-canvas") : null;
+  const liveCamVisible = Boolean(liveCamEl && !liveCamEl.hidden && liveCamEl.style.display !== "none");
+
+  c.save();
+  // On projector (/output/), project battlemap at full opacity; on dashboard with live camera
+  // underneath, blend lightly so the operator still sees real miniatures on the table!
+  c.globalAlpha = output ? 1 : (liveCamVisible ? 0.64 : 0.96);
+  if (brightness > 1.01) {
+    c.filter = `brightness(${brightness.toFixed(2)})`;
+  }
+  c.translate(width * 0.5, height * 0.5);
+  if (rotDeg) c.rotate((rotDeg * Math.PI) / 180);
+  c.drawImage(el, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  c.restore();
+
+  if (brightness < 0.99) {
+    c.save();
+    c.fillStyle = `rgba(0, 0, 0, ${((1 - brightness) * (output ? 1 : 0.85)).toFixed(3)})`;
+    c.fillRect(0, 0, width, height);
+    c.restore();
+  }
+  return true;
+}
+
+function drawDeploymentOverlay(c, width, height, output, pendingLabels) {
+  const preset = snapshot?.deploymentPreset;
+  if (!preset || preset === "none") return;
+  const physicalSize = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const style = contrastStyle();
+
+  c.save();
+  const drawZoneBand = (x, y, w, h, fill, stroke, label, labelPt) => {
+    c.fillStyle = fill;
+    c.fillRect(x, y, w, h);
+    c.strokeStyle = stroke;
+    c.lineWidth = 2.4 * style.strokeWidthScale;
+    c.setLineDash([12, 8]);
+    c.strokeRect(x, y, w, h);
+    c.setLineDash([]);
+    if (label && labelPt) {
+      pendingLabels.push({ text: label, point: labelPt, borderColor: stroke });
+    }
+  };
+  const drawDivider = (x1, y1, x2, y2, stroke = "rgba(226, 232, 240, 0.75)") => {
+    c.strokeStyle = stroke;
+    c.lineWidth = 2.4 * style.strokeWidthScale;
+    c.setLineDash([12, 8]);
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(x2, y2);
+    c.stroke();
+    c.setLineDash([]);
+  };
+
+  if (preset === "halves-h") {
+    drawDivider(0, height * 0.5, width, height * 0.5, "#38bdf8");
+    c.fillStyle = "rgba(56, 189, 248, 0.06)";
+    c.fillRect(0, 0, width, height * 0.5);
+    c.fillStyle = "rgba(244, 63, 94, 0.06)";
+    c.fillRect(0, height * 0.5, width, height * 0.5);
+  } else if (preset === "halves-v") {
+    drawDivider(width * 0.5, 0, width * 0.5, height, "#38bdf8");
+    c.fillStyle = "rgba(56, 189, 248, 0.06)";
+    c.fillRect(0, 0, width * 0.5, height);
+    c.fillStyle = "rgba(244, 63, 94, 0.06)";
+    c.fillRect(width * 0.5, 0, width * 0.5, height);
+  } else if (preset === "quarters") {
+    drawDivider(0, height * 0.5, width, height * 0.5, "#38bdf8");
+    drawDivider(width * 0.5, 0, width * 0.5, height, "#38bdf8");
+    // Center crosshair ring
+    c.strokeStyle = "#38bdf8";
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(width * 0.5, height * 0.5, Math.max(10, Math.min(width, height) * 0.025), 0, Math.PI * 2);
+    c.stroke();
+  } else if (preset === "zones-12" || preset === "zones-9") {
+    const depthIn = preset === "zones-12" ? 12 : 9;
+    const bandFracY = Math.min(0.42, unitToBoard(depthIn, "y", physicalSize, "in"));
+    const bandH = bandFracY * height;
+    drawZoneBand(0, 0, width, bandH, "rgba(56, 189, 248, 0.09)", "#38bdf8", `${depthIn}" Zone A`, [0.5, bandFracY * 0.5]);
+    drawZoneBand(0, height - bandH, width, bandH, "rgba(244, 63, 94, 0.09)", "#f43f5e", `${depthIn}" Zone B`, [0.5, 1 - bandFracY * 0.5]);
+    drawDivider(0, height * 0.5, width, height * 0.5, "rgba(148, 163, 184, 0.42)");
+  }
+  c.restore();
+}
+
+function drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap) {
+  const bases = snapshot?.detectedBases;
+  if (!Array.isArray(bases) || !bases.length) return;
+  const physicalSize = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const opts = snapshot?.baseDetectionOptions ?? {};
+  const bm = snapshot?.battlemap ?? null;
+  const wantBlackout = Boolean(hasBattlemap && bm?.blackoutBases !== false && opts.blackoutBases !== false);
+  const padIn = toUnit(Number(bm?.blackoutPaddingMm ?? opts.blackoutPaddingMm ?? 3), "mm", "in");
+  const showRings = !output || opts.showBaseRingsOnProjector === true;
+
+  for (const base of bases) {
+    const cx = base.x * width;
+    const cy = base.y * height;
+    const rx = Math.max(6, unitToBoard(base.radiusIn, "x", physicalSize, "in") * width);
+    const ry = Math.max(6, unitToBoard(base.radiusIn, "y", physicalSize, "in") * height);
+
+    // 1. Battlemap Base Blackout: solid pure-black #000000 disk = NO projector light emitted on the figure!
+    if (wantBlackout) {
+      const brx = Math.max(8, unitToBoard(base.radiusIn + padIn, "x", physicalSize, "in") * width);
+      const bry = Math.max(8, unitToBoard(base.radiusIn + padIn, "y", physicalSize, "in") * height);
+      c.save();
+      c.fillStyle = output ? "#000000" : "rgba(0, 0, 0, 0.82)";
+      c.beginPath();
+      c.ellipse(cx, cy, brx, bry, 0, 0, Math.PI * 2);
+      c.fill();
+      if (!output) {
+        c.strokeStyle = "rgba(56, 189, 248, 0.65)";
+        c.lineWidth = 1.5;
+        c.setLineDash([4, 3]);
+        c.stroke();
+      }
+      c.restore();
+    }
+
+    // 2. Anonymous, clean base rim ring (NO numbers, NO "Unit 1" labels!)
+    if (showRings) {
+      const isSnapTarget = !output && snapTargetFigureId === base.id;
+      c.save();
+      c.strokeStyle = isSnapTarget ? "#22d3ee" : (output ? "rgba(226, 232, 240, 0.65)" : "rgba(50, 211, 163, 0.85)");
+      c.lineWidth = isSnapTarget ? 3.2 : 1.8;
+      if (isSnapTarget) {
+        c.shadowColor = "#22d3ee";
+        c.shadowBlur = 12;
+      }
+      c.beginPath();
+      c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      c.stroke();
+      // Subtle center dot for easy snap aiming on dashboard
+      if (!output) {
+        c.fillStyle = isSnapTarget ? "#ffffff" : "rgba(50, 211, 163, 0.9)";
+        c.beginPath();
+        c.arc(cx, cy, isSnapTarget ? 4 : 2.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    }
+  }
+}
+
+function drawPings(c, width, height, now) {
+  const pings = snapshot?.pings;
+  if (!Array.isArray(pings) || !pings.length) return;
+  const tWall = Date.now();
+  for (const ping of pings) {
+    const dur = Math.max(500, (ping.expiresAt || tWall) - (ping.createdAt || tWall));
+    const age = tWall - (ping.createdAt || tWall);
+    if (age < 0 || age > dur) continue;
+    const progress = age / dur;
+    const fade = Math.max(0, 1 - Math.pow(progress, 1.5));
+    const cx = ping.position[0] * width;
+    const cy = ping.position[1] * height;
+    const maxR = Math.max(36, Math.min(width, height) * 0.085);
+    const pulsePhase = ((now % 900) / 900);
+    const rOuter = 10 + pulsePhase * maxR;
+    const rInner = 10 + ((pulsePhase + 0.5) % 1) * maxR;
+
+    c.save();
+    c.strokeStyle = ping.color || "#38bdf8";
+    c.lineWidth = 3.5;
+    c.globalAlpha = fade * (1 - pulsePhase * 0.7);
+    c.beginPath();
+    c.arc(cx, cy, rOuter, 0, Math.PI * 2);
+    c.stroke();
+
+    c.lineWidth = 2.2;
+    c.globalAlpha = fade * (1 - ((pulsePhase + 0.5) % 1) * 0.7);
+    c.beginPath();
+    c.arc(cx, cy, rInner, 0, Math.PI * 2);
+    c.stroke();
+
+    c.fillStyle = "#ffffff";
+    c.globalAlpha = fade * 0.95;
+    c.beginPath();
+    c.arc(cx, cy, 5, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+}
 
 function contrastStyle() {
   const key = snapshot?.config?.surface?.matContrast ?? "dark";
@@ -137,21 +406,23 @@ function drawGridOverlay(c, width, height, output) {
   const stepX = unitToBoard(grid.spacing, "x", physicalSize, grid.unit) * width;
   const stepY = unitToBoard(grid.spacing, "y", physicalSize, grid.unit) * height;
   if (!(stepX >= 6 && stepY >= 6)) return;
+  const offX = (Number(grid.offsetX) || 0) * stepX;
+  const offY = (Number(grid.offsetY) || 0) * stepY;
 
   c.save();
   c.strokeStyle = grid.color || "#94a3b8";
-  c.globalAlpha = grid.opacity ?? 0.22;
-  c.lineWidth = 1;
+  c.globalAlpha = grid.opacity ?? 0.28;
+  c.lineWidth = 1.25;
 
   if (grid.kind === "hex") {
     const rX = stepX / Math.sqrt(3);
     const rY = stepY / Math.sqrt(3);
     const dx = rX * 1.5;
     const dy = rY * Math.sqrt(3);
-    for (let col = -1; col * dx < width + rX; col++) {
-      for (let row = -1; row * dy < height + rY; row++) {
-        const cx = col * dx;
-        const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2);
+    for (let col = -2; col * dx < width + rX * 2; col++) {
+      for (let row = -2; row * dy < height + rY * 2; row++) {
+        const cx = col * dx + offX;
+        const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2) + offY;
         c.beginPath();
         for (let i = 0; i < 6; i++) {
           const a = (Math.PI / 3) * i;
@@ -166,8 +437,10 @@ function drawGridOverlay(c, width, height, output) {
     }
   } else {
     // square or ruler ticks
+    const startX = ((offX % stepX) + stepX) % stepX;
+    const startY = ((offY % stepY) + stepY) % stepY;
     c.beginPath();
-    for (let x = stepX; x < width; x += stepX) {
+    for (let x = startX; x < width; x += stepX) {
       if (grid.kind === "ruler") {
         c.moveTo(x, 0); c.lineTo(x, 14);
         c.moveTo(x, height - 14); c.lineTo(x, height);
@@ -175,7 +448,7 @@ function drawGridOverlay(c, width, height, output) {
         c.moveTo(x, 0); c.lineTo(x, height);
       }
     }
-    for (let y = stepY; y < height; y += stepY) {
+    for (let y = startY; y < height; y += stepY) {
       if (grid.kind === "ruler") {
         c.moveTo(0, y); c.lineTo(14, y);
         c.moveTo(width - 14, y); c.lineTo(width, y);
@@ -366,8 +639,25 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false
   const label = stamp.trackingStatus === "occluded"
     ? `${stamp.label || "Marker"} (Occluded)`
     : stamp.label;
-  if (label) {
-    pendingLabels.push({ text: label, point: stamp.center, borderColor: isSelected ? "#ffffff" : strokeColor });
+  if (label && stamp.center) {
+    let labelPt = stamp.center;
+    if ((stamp.kind === "circle" || stamp.kind === "ring") && physicalSize) {
+      const rVal = stamp.kind === "ring" ? (stamp.outerRadius ?? stamp.radius ?? 0) : (stamp.radius ?? 0);
+      if (rVal >= 1.8) {
+        const rY = unitToBoard(rVal, "y", physicalSize, stamp.unit ?? "in");
+        labelPt = [stamp.center[0], Math.max(0.035, stamp.center[1] - rY)];
+      }
+    } else if (stamp.kind === "cone" && physicalSize) {
+      const rotRad = ((stamp.rotationDeg ?? 0) * Math.PI) / 180;
+      const distVal = (stamp.length ?? 8) * 0.62;
+      const dx = Math.cos(rotRad) * unitToBoard(distVal, "x", physicalSize, stamp.unit ?? "in");
+      const dy = Math.sin(rotRad) * unitToBoard(distVal, "y", physicalSize, stamp.unit ?? "in");
+      labelPt = [
+        Math.max(0.04, Math.min(0.96, stamp.center[0] + dx)),
+        Math.max(0.04, Math.min(0.96, stamp.center[1] + dy)),
+      ];
+    }
+    pendingLabels.push({ text: label, point: labelPt, borderColor: isSelected ? "#ffffff" : strokeColor });
   }
 }
 
@@ -1127,13 +1417,15 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
   const smartClamp = snapshot.config?.occlusionOptions?.smartLabelClamping !== false;
   const pendingLabels = [];
 
-  // 1. Floor-plane platform content (drawn onto main canvas before projector occlusion clip)
+  // 1. Floor-plane platform content: Battlemap -> Grid -> Deployment -> Tools -> Base Blackout
+  const hasBattlemap = drawBattlemapBackground(c, width, height, output);
   drawGridOverlay(c, width, height, output);
+  drawDeploymentOverlay(c, width, height, output, pendingLabels);
   drawTeamScreenOverlay(c, width, height);
   drawFigureFloorZones(c, width, height);
   drawStatefulLayerRooms(c, board, width, height, "floor", output, masks, pendingLabels);
 
-  for (const stamp of snapshot.stamps ?? []) {
+  for (const stamp of [...(snapshot.stamps ?? []), ...(previewStamp ? [previewStamp] : [])]) {
     if ((stamp.renderPlane ?? "floor") === "floor") {
       drawStamp(c, stamp, width, height, masks, pendingLabels, output);
     }
@@ -1148,6 +1440,9 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
   }
   drawActiveLosCheck(c, width, height, pendingLabels);
   drawTacticalFx(c, width, height);
+  // Draw Base Blackout (#000000) AFTER battlemap/grid/floor stamps so ZERO light hits painted minis!
+  drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap);
+  drawPings(c, width, height, now);
 
   // 2. Apply 3D Projector Occlusion Mask to ALL floor content (animations + tactical overlays!)
   applyProjectorOcclusionMask(c, width, height, masks, output);
@@ -1224,6 +1519,9 @@ const api = {
   },
   setPreviewRuler(ruler) {
     previewRuler = ruler ?? null;
+  },
+  setPreviewStamp(stamp) {
+    previewStamp = stamp ?? null;
   },
   setScaleCalibrationBox(enabled) {
     scaleCalibrationBox = Boolean(enabled);

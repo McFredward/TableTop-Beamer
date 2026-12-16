@@ -458,6 +458,8 @@ const handlePlatformRoute = createPlatformRouteHandler({
     if (st.available && !st.running) void baseSegVision.warmup();
     return st;
   },
+  battlemapsDir: path.join(ROOT_DIR, "config", "battlemaps"),
+  readRawBody,
   detectBaseObjects: async (targetBoardId, { conf = 0.40 } = {}) => {
     const st = baseSegVision.status();
     if (!st.available) return { ok: true, available: false, detections: [] };
@@ -555,8 +557,10 @@ const BOARD_PACKAGE_IMAGE_FIELDS = {
   boardImagePath: "imageSrc",
   calibrationImagePath: "calibrationImageSrc",
 };
-// Phase 16: no more builtin board IDs — all boards are catalog entries.
-const BUILTIN_BOARD_IDS = new Set();
+const WARGAME_MODE_BOARD_ID = "wargame";
+const BUILTIN_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
+const NON_EXPORTABLE_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
+const BATTLEMAPS_DIR = path.join(ROOT_DIR, "config", "battlemaps");
 
 // Phase 26: per-board live-state fields stored inline in
 // config/boards/<id>.json. Anything in this list is what used to
@@ -4542,15 +4546,98 @@ async function loadCanonicalBoardsFromStorage() {
   return catalogBoards;
 }
 
+async function ensureBuiltinWargameBoard() {
+  try {
+    await mkdir(BOARD_STORAGE_DIR, { recursive: true });
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    await mkdir(BATTLEMAPS_DIR, { recursive: true });
+    const jsonPath = path.join(BOARD_STORAGE_DIR, `${WARGAME_MODE_BOARD_ID}.json`);
+    if (await pathExists(jsonPath)) return;
+    const w = 1760;
+    const h = 1200;
+    const svgName = `${WARGAME_MODE_BOARD_ID}-surface.svg`;
+    const svgPath = path.join(BOARD_ASSETS_DIR, svgName);
+    if (!(await pathExists(svgPath))) {
+      const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="#000000"/></svg>\n`;
+      await writeFile(svgPath, svgContent, "utf8");
+    }
+    const board = {
+      schema: BOARD_DEFINITION_SCHEMA,
+      boardId: WARGAME_MODE_BOARD_ID,
+      metadata: {
+        name: "Wargame",
+        imageSrc: `/config/boards/assets/${svgName}`,
+        imageWidth: w,
+        imageHeight: h,
+        source: "builtin-wargame",
+        builtin: true,
+        exportable: false,
+      },
+      roomCatalog: [],
+      roomClusters: [],
+      platform: {
+        schema: "tt-beamer.platform.v1",
+        gameCategory: "wargame",
+        features: {
+          physicalScale: true,
+          measuringTools: true,
+          layers: false,
+          terrainOcclusion3d: false,
+          tableHud: false,
+        },
+        physicalSize: { width: 44, height: 30, unit: "in" },
+        surface: {
+          backgroundMode: "camera-snapshot",
+          matContrast: "dark",
+          dashboardViewMode: "live-camera",
+          liveCameraFps: 10,
+          gridOverlay: {
+            enabled: false,
+            kind: "square",
+            spacing: 1,
+            unit: "in",
+            opacity: 0.28,
+            color: "#94a3b8",
+            offsetX: 0,
+            offsetY: 0,
+            showOnProjector: true,
+            showOnDashboard: true,
+          },
+          tableShape: { fitMode: "table-shape", detectedKind: "unknown", contour: null },
+        },
+      },
+      insideFx: { animations: [] },
+      outsideFx: { enabled: false, animations: [] },
+      roomFx: { animations: [] },
+    };
+    const envelope = {
+      schema: BOARD_IMPORT_SCHEMA,
+      importedAt: new Date().toISOString(),
+      board,
+    };
+    await writeFile(jsonPath, `${JSON.stringify(envelope, null, 2)}\n`, "utf8");
+  } catch (err) {
+    console.warn("[wargame-mode] Could not initialize built-in Wargame mode:", err?.message || err);
+  }
+}
+
 // Phase 16: all boards are catalog entries in config/boards/.
-// The old zone-based builtin loading path is no longer needed.
+// The built-in Wargame mode is always ensured so it sits directly in the board dropdown.
 async function loadBoardCatalog() {
+  await ensureBuiltinWargameBoard();
   const storedBoards = await loadCanonicalBoardsFromStorage();
-  const boards = storedBoards.sort((a, b) => a.boardId.localeCompare(b.boardId));
+  const boards = storedBoards.sort((a, b) => {
+    if (a.boardId === WARGAME_MODE_BOARD_ID) return 1;
+    if (b.boardId === WARGAME_MODE_BOARD_ID) return -1;
+    return a.boardId.localeCompare(b.boardId);
+  });
   const runtimeBoards = await Promise.all(
     boards.map(async (board) => {
       const dims = await _resolveBoardImageDimensions(board.metadata.imageSrc);
-      return toRuntimeBoard(board, dims);
+      const rt = toRuntimeBoard(board, dims);
+      if (BUILTIN_BOARD_IDS.has(board.boardId)) rt.builtin = true;
+      if (NON_EXPORTABLE_BOARD_IDS.has(board.boardId)) rt.exportable = false;
+      return rt;
     }),
   );
   return {
@@ -6853,6 +6940,10 @@ const server = createServer(async (req, res) => {
       const safeFileName = sanitizeBoardFileName(boardId);
       if (!safeFileName) {
         sendJson(res, 400, { ok: false, error: "invalid boardId" });
+        return;
+      }
+      if (NON_EXPORTABLE_BOARD_IDS.has(safeFileName)) {
+        sendJson(res, 403, { ok: false, error: "The built-in Wargame mode cannot be exported." });
         return;
       }
       // Phase 26: board JSON is now self-contained — both static

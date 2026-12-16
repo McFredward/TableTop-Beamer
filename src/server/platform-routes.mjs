@@ -1,6 +1,8 @@
 // Dedicated HTTP route handler for `/api/platform/*` (Steps 1-5).
 // Mirrors xeno-ai-routes.mjs conventions and same-origin protection.
 
+import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   createBlankPlatformBoard,
   normalizeTableShape,
@@ -34,6 +36,8 @@ export function createPlatformRouteHandler({
   broadcastScanPattern = null,
   detectBaseObjects = null,
   getBaseModelStatus = null,
+  battlemapsDir = null,
+  readRawBody = null,
   parseJsonBody,
   sendJson,
 }) {
@@ -629,6 +633,131 @@ export function createPlatformRouteHandler({
           ...(imageUpdate ? { image: imageUpdate } : {}),
           snapshot,
         });
+        return true;
+      }
+
+      // GET /api/platform/battlemaps — list uploaded battlemap images & looping videos
+      if (routePath === "/api/platform/battlemaps" && req.method === "GET") {
+        if (!battlemapsDir) { sendJson(res, 200, { ok: true, items: [] }); return true; }
+        await mkdir(battlemapsDir, { recursive: true });
+        const entries = await readdir(battlemapsDir).catch(() => []);
+        const items = [];
+        for (const name of entries) {
+          if (!/\.(?:png|jpe?g|webp|mp4|webm|mov)$/i.test(name)) continue;
+          const st = await stat(path.join(battlemapsDir, name)).catch(() => null);
+          if (!st?.isFile()) continue;
+          items.push({
+            name,
+            src: `/config/battlemaps/${name}`,
+            mediaType: /\.(?:mp4|webm|mov)$/i.test(name) ? "video" : "image",
+            sizeBytes: st.size,
+            updatedAt: st.mtime.toISOString(),
+          });
+        }
+        items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        sendJson(res, 200, { ok: true, items });
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/upload — upload a battlemap image or looping video (.mp4/.webm/.jpg/.png/.webp)
+      if (routePath === "/api/platform/battlemaps/upload" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!battlemapsDir || typeof readRawBody !== "function") {
+          sendJson(res, 503, { error: "Battlemap upload storage is unavailable." });
+          return true;
+        }
+        const rawHeaderName = decodeURIComponent(String(req.headers["x-battlemap-filename"] || searchParams.get("filename") || "battlemap.jpg"));
+        const baseClean = path.basename(rawHeaderName).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+        const extMatch = /\.(png|jpe?g|webp|mp4|webm|mov)$/i.exec(baseClean);
+        if (!extMatch) {
+          sendJson(res, 400, { error: "Supported battlemap formats: JPG, PNG, WEBP, MP4, WEBM, MOV." });
+          return true;
+        }
+        const buf = await readRawBody(req, { maxBytes: 250 * 1024 * 1024 });
+        if (!buf?.length) { sendJson(res, 400, { error: "Empty battlemap upload." }); return true; }
+        await mkdir(battlemapsDir, { recursive: true });
+        const ext = extMatch[0].toLowerCase();
+        const stem = baseClean.slice(0, -ext.length).slice(0, 64) || "battlemap";
+        const fileName = `${stem}-${Date.now().toString(36)}${ext}`;
+        await writeFile(path.join(battlemapsDir, fileName), buf);
+        const item = {
+          name: fileName,
+          src: `/config/battlemaps/${fileName}`,
+          mediaType: /\.(?:mp4|webm|mov)$/i.test(ext) ? "video" : "image",
+          sizeBytes: buf.length,
+          updatedAt: new Date().toISOString(),
+        };
+        sendJson(res, 201, { ok: true, item });
+        return true;
+      }
+
+      // DELETE /api/platform/battlemaps — remove a saved battlemap file from the library
+      if (routePath === "/api/platform/battlemaps" && req.method === "DELETE") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!battlemapsDir) { sendJson(res, 200, { ok: true, removed: false }); return true; }
+        const body = await parseJsonBody(req);
+        const name = path.basename(String(body.name || searchParams.get("name") || "").trim());
+        if (!name || !/^[\w.-]+\.(?:png|jpe?g|webp|mp4|webm|mov)$/i.test(name)) {
+          sendJson(res, 400, { error: "Invalid battlemap filename." });
+          return true;
+        }
+        await unlink(path.join(battlemapsDir, name)).catch(() => {});
+        const targetBoardId = body.boardId || boardId;
+        const curSnap = platformService.getSnapshot(targetBoardId);
+        if (curSnap?.battlemap?.src === `/config/battlemaps/${name}`) {
+          platformService.setBattlemap(targetBoardId, null);
+        }
+        sendJson(res, 200, { ok: true, removed: true, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      // PUT /api/platform/battlemap — activate, update, or clear the active battlemap on the tabletop
+      if (routePath === "/api/platform/battlemap" && req.method === "PUT") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const battlemap = platformService.setBattlemap(targetBoardId, body.clear ? null : (body.battlemap ?? body));
+        sendJson(res, 200, { ok: true, battlemap, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      // PUT /api/platform/deployment — set 1-click deployment guide preset
+      if (routePath === "/api/platform/deployment" && req.method === "PUT") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const deploymentPreset = platformService.setDeploymentPreset(targetBoardId, body.preset ?? body.deploymentPreset ?? "none");
+        sendJson(res, 200, { ok: true, deploymentPreset, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      // POST /api/platform/bases/sync — update anonymous detected miniature bases (no identities/names!)
+      if (routePath === "/api/platform/bases/sync" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const detectedBases = platformService.setDetectedBases(targetBoardId, body.bases ?? body.detectedBases ?? []);
+        sendJson(res, 200, { ok: true, detectedBases, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      // PUT /api/platform/bases/options — toggle snap-to-bases, battlemap blackout mask & padding
+      if (routePath === "/api/platform/bases/options" && req.method === "PUT") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const baseDetectionOptions = platformService.setBaseDetectionOptions(targetBoardId, body.options ?? body);
+        sendJson(res, 200, { ok: true, baseDetectionOptions, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      // POST /api/platform/tools/ping — flash a pulsing 3s spotlight ping on the projector & dashboard
+      if (routePath === "/api/platform/tools/ping" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const ping = platformService.triggerPing(targetBoardId, body);
+        sendJson(res, 200, { ok: true, ping, snapshot: platformService.getSnapshot(targetBoardId) });
         return true;
       }
 

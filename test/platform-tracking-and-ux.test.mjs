@@ -321,6 +321,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
 
   const wait = ms => new Promise(r => setTimeout(r, ms));
   let createdBoardId = null;
+  let uploadedBattlemapName = null;
   let browser = null;
 
   try {
@@ -342,36 +343,32 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     assert.equal(fpsResp.ok, true);
     assert.equal(fpsResp.targetFps, 15);
 
-    // Create wargame board with 2 figures
-    const created = await (await fetch(`http://127.0.0.1:${port}/api/platform/boards/create`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: "E2E 7-Points Wargame",
-        gameCategory: "wargame",
-        width: 44,
-        height: 30,
-        unit: "in",
-        kitId: "tactical-battlefield",
-        features: { physicalScale: true, measuringTools: true, layers: true, terrainOcclusion3d: false, tableHud: false },
-      }),
-    })).json();
-    createdBoardId = created.board.boardId;
+    // Built-in Wargame mode check: automatically present, non-exportable (403), non-deletable (409)!
+    const boardsList = await (await fetch(`http://127.0.0.1:${port}/api/boards`)).json();
+    const wargameEntry = (boardsList.runtimeBoards || []).find(b => b.id === "wargame");
+    assert.ok(wargameEntry, `Built-in Wargame board must appear automatically in /api/boards runtimeBoards (got: ${JSON.stringify((boardsList.runtimeBoards || []).map(b => b.id))})`);
+    assert.equal(wargameEntry.exportable, false, "Built-in Wargame board must be non-exportable");
 
-    await fetch(`http://127.0.0.1:${port}/api/platform/objects/figures`, {
+    const exportResp = await fetch(`http://127.0.0.1:${port}/api/boards/bundle-export?boardId=wargame`);
+    assert.equal(exportResp.status, 403, "Exporting built-in Wargame board must be blocked with 403");
+
+    const delResp = await fetch(`http://127.0.0.1:${port}/api/boards/delete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        boardId: createdBoardId,
-        figure: { id: "fig-a", name: "Unit A", team: "blue", position: [0.30, 0.50], baseRadius: 0.75, source: "camera-track" },
-      }),
+      body: JSON.stringify({ boardId: "wargame" }),
     });
-    await fetch(`http://127.0.0.1:${port}/api/platform/objects/figures`, {
+    assert.equal(delResp.status, 409, "Deleting built-in Wargame board must be blocked with 409");
+
+    // Seed 2 anonymous detected bases on built-in "wargame" board (no unit IDs, no names!)
+    await fetch(`http://127.0.0.1:${port}/api/platform/bases/sync`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        boardId: createdBoardId,
-        figure: { id: "fig-b", name: "Unit B", team: "red", position: [0.65, 0.50], baseRadius: 0.75, source: "camera-track" },
+        boardId: "wargame",
+        bases: [
+          { id: "base-1", x: 0.30, y: 0.50, radiusIn: 0.75, conf: 0.94 },
+          { id: "base-2", x: 0.65, y: 0.50, radiusIn: 0.75, conf: 0.91 },
+        ],
       }),
     });
 
@@ -387,70 +384,69 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     page.on("pageerror", e => errors.push(e.message));
     page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
 
-    // Cold-start regression check: server starts with the Wargame board active -> opening Dashboard
-    // cold MUST immediately show Tabletop Tools dock WITHOUT switching boards away and back!
+    // Cold-start directly on built-in "wargame" board -> 9 stateless tools, Base detection in camera row,
+    // Delete hidden & Export disabled, ZERO Unit 1/2 / Scan figures / Visible layers clutter!
     await fetch(`http://127.0.0.1:${port}/api/live/command`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mutationType: "context-update", payload: { selectedBoard: createdBoardId, selectedLayout: createdBoardId } }),
+      body: JSON.stringify({ mutationType: "context-update", payload: { selectedBoard: "wargame", selectedLayout: "wargame" } }),
     });
-    await page.evaluateOnNewDocument((bid) => {
-      try { window.localStorage.setItem("tt-beamer.last-board-id.v1", bid); } catch {}
-    }, createdBoardId);
+    await page.evaluateOnNewDocument(() => {
+      try { window.localStorage.setItem("tt-beamer.last-board-id.v1", "wargame"); } catch {}
+    });
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle2" });
     await wait(900);
+
     const coldStartTools = await page.evaluate(() => {
       const dock = document.getElementById("dashboard-modular-tools-dock");
       const grid = document.getElementById("platform-primary-tool-grid");
       const camEffects = document.getElementById("camera-automation-switch");
       const liveTrack = document.getElementById("platform-live-track");
-      const dockLiveTrackDup = dock ? dock.querySelector("#platform-live-track") : null;
-      const hasVisibleLayers = Boolean(dock && dock.textContent && dock.textContent.includes("Visible layers"));
+      const delBtn = document.getElementById("board-delete-current");
+      const expBtn = document.getElementById("bundle-export-board");
+      const dockText = dock?.textContent || "";
       return {
         boardSelectVal: document.getElementById("board-select")?.value || "",
         dockVisible: Boolean(dock && !dock.hidden && !dock.classList.contains("modular-panel-hidden") && !dock.classList.contains("view-hidden") && getComputedStyle(dock).display !== "none"),
         toolButtonCount: grid ? grid.querySelectorAll("button").length : 0,
         cameraEffectsHidden: Boolean(camEffects && camEffects.hidden),
         liveTrackInCameraRow: Boolean(liveTrack && !liveTrack.hidden && liveTrack.closest(".dashboard-camera-row")),
-        liveTrackDuplicatedInDock: Boolean(dockLiveTrackDup),
-        hasVisibleLayers,
+        deleteBtnHidden: Boolean(delBtn && delBtn.hidden),
+        exportBtnDisabled: Boolean(expBtn && expBtn.disabled),
+        hasVisibleLayers: dockText.includes("Visible layers"),
+        hasScanFigures: dockText.includes("Scan figures"),
+        hasUnit1: dockText.includes("Unit 1"),
+        hasGridDrawer: Boolean(document.getElementById("platform-grid-drawer")),
+        hasBattlemapDrawer: Boolean(document.getElementById("platform-battlemap-drawer")),
       };
     });
     assert.deepEqual(coldStartTools, {
-      boardSelectVal: createdBoardId,
+      boardSelectVal: "wargame",
       dockVisible: true,
-      toolButtonCount: 6,
+      toolButtonCount: 9,
       cameraEffectsHidden: true,
       liveTrackInCameraRow: true,
-      liveTrackDuplicatedInDock: false,
+      deleteBtnHidden: true,
+      exportBtnDisabled: true,
       hasVisibleLayers: false,
-    }, `Cold start directly on Wargame board must show minimal Tabletop Tools dock with Live track replacing Camera effects: ${JSON.stringify(coldStartTools)}`);
+      hasScanFigures: false,
+      hasUnit1: false,
+      hasGridDrawer: true,
+      hasBattlemapDrawer: true,
+    }, `Cold start on built-in Wargame must show 9 stateless tools, Grid & Battlemap drawers, and zero unit clutter: ${JSON.stringify(coldStartTools)}`);
 
-    // Point 2: Zero Hover Blink — button DOM node remains identical across live pose updates
+    // Zero Hover Blink: button DOM node remains identical across snapshot updates
     const hoverStable = await page.evaluate(() => {
       const btn = document.querySelector('#platform-primary-tool-grid button[data-tool-id="ruler"]');
       const snap = structuredClone(window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot());
-      snap.figureObjects[0].position = [0.305, 0.502];
-      snap.figureObjects[0].facingDeg = 42;
       window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot(snap);
       const after = document.querySelector('#platform-primary-tool-grid button[data-tool-id="ruler"]');
       return Boolean(btn) && btn === after;
     });
     assert.equal(hoverStable, true, "Primary tool button DOM node must stay mounted (zero hover blink!)");
 
-    // Point 6: Figure-attached 9" Screen ring toggles directly on selected figure (zero empty-space stamp!)
-    await page.evaluate(() => window.TT_BEAMER_PLATFORM_CONTROLS.selectObject({ kind: "figure", id: "fig-a" }));
-    await wait(200);
-    await page.click('#platform-primary-tool-grid button[data-tool-id="fig-ring:screen"]');
-    await wait(350);
-    const ringState = await page.evaluate(() => {
-      const s = window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot();
-      return { showScreenRing: s.figureObjects.find(f => f.id === "fig-a")?.showScreenRing, stamps: s.stamps.length };
-    });
-    assert.deepEqual(ringState, { showScreenRing: true, stamps: 0 });
-
-    // Point 3: Click-to-click Measure between Unit A & Unit B snaps to bases and labels both names!
-    await page.click('#platform-primary-tool-grid button[data-tool-id="ruler"]');
+    // Stateless Radius tool snaps cleanly onto anonymous detected base-1!
+    await page.click('#platform-primary-tool-grid button[data-tool-id="radius"]');
     await wait(200);
     const box = await page.evaluate(() => {
       const el = document.getElementById("fx-canvas") || document.getElementById("board-image");
@@ -458,6 +454,15 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     });
     await page.mouse.click(box.left + 0.305 * box.width, box.top + 0.502 * box.height);
+    await wait(350);
+    const placedRadius = await page.evaluate(() => window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot().stamps[0]);
+    assert.ok(placedRadius && placedRadius.kind === "circle" && placedRadius.radius === 6, "Radius click must place 6\" circle stamp");
+    assert.ok(Math.abs(placedRadius.center[0] - 0.30) < 0.005 && Math.abs(placedRadius.center[1] - 0.50) < 0.005, "Radius must snap cleanly to detected base center");
+
+    // Click-to-click Measure between 2 anonymous detected bases snaps rim-to-rim with NO "Unit A" label!
+    await page.click('#platform-primary-tool-grid button[data-tool-id="ruler"]');
+    await wait(200);
+    await page.mouse.click(box.left + 0.302 * box.width, box.top + 0.50 * box.height);
     await wait(150);
     await page.mouse.move(box.left + 0.65 * box.width, box.top + 0.50 * box.height, { steps: 5 });
     await wait(150);
@@ -465,19 +470,88 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     await wait(400);
     const measured = await page.evaluate(() => window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot().rulers[0]);
     assert.ok(measured, "Click-to-click measure must create a ruler");
-    assert.equal(measured.label, "Unit A ↔ Unit B");
+    assert.equal(measured.label, "", "Anonymous base snap must NOT add 'Unit 1 <-> Unit 2' labels");
     assert.ok(measured.start[0] > 0.31 && measured.end[0] < 0.64, "Endpoints must snap cleanly to base rims");
 
-    // Point 5 UI: Live track button switches Tool 1 label to "Select"
+    // Toggle Base detection switch ON & OFF without any console errors
     await page.click("#platform-live-track");
     await wait(250);
-    const tool1Label = await page.evaluate(() =>
-      document.querySelector('#platform-primary-tool-grid button[data-tool-id="none"] .platform-tool-btn-title')?.textContent);
-    assert.equal(tool1Label, "Select", "Auto-track mode must show 'Select' instead of 'Select / Move'");
-    await page.click("#platform-live-track"); // pause live track before closing
-    await wait(150);
+    const baseDetectChecked = await page.evaluate(() => document.getElementById("platform-live-track")?.getAttribute("aria-checked"));
+    assert.equal(baseDetectChecked, "true");
+    await page.click("#platform-live-track");
+    await wait(250);
 
-    // Point 7: Manual Align on /output/ renders clean emerald table perimeter + quarter crosshairs, ZERO inside/outside rooms!
+    // Upload a bright green test Battlemap PNG + activate with Base Blackout ON -> verify /output/ renders
+    // pure #000000 black right on detected miniature bases and bright green outside!
+    const testMapPngBase64 = await page.evaluate(() => {
+      const cv = document.createElement("canvas");
+      cv.width = 160;
+      cv.height = 90;
+      const ctx = cv.getContext("2d");
+      ctx.fillStyle = "#22c55e";
+      ctx.fillRect(0, 0, 160, 90);
+      return cv.toDataURL("image/png").split(",")[1];
+    });
+    const upResp = await (await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/upload?filename=e2e-test-map.png`, {
+      method: "POST",
+      headers: { "Content-Type": "image/png", "X-Battlemap-Filename": "e2e-test-map.png" },
+      body: Buffer.from(testMapPngBase64, "base64"),
+    })).json();
+    assert.equal(upResp.ok, true);
+    uploadedBattlemapName = upResp.item.name;
+
+    await fetch(`http://127.0.0.1:${port}/api/platform/bases/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        boardId: "wargame",
+        bases: [{ id: "base-blk", x: 0.50, y: 0.50, radiusIn: 1.0, conf: 0.95 }],
+      }),
+    });
+    await fetch(`http://127.0.0.1:${port}/api/platform/battlemap`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        boardId: "wargame",
+        battlemap: { src: upResp.item.src, name: upResp.item.name, mediaType: "image", brightness: 1.0, blackoutBases: true, blackoutPaddingMm: 3 },
+      }),
+    });
+    // Clear stamps/rulers so pixel test measures pure Battlemap vs Blackout disk
+    await fetch(`http://127.0.0.1:${port}/api/platform/tools/stamp`, {
+      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ boardId: "wargame", all: true }),
+    });
+    await fetch(`http://127.0.0.1:${port}/api/platform/tools/ruler`, {
+      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ boardId: "wargame", all: true }),
+    });
+
+    // Verify /ssr REAL WebGL-composited projector output screenshot:
+    // center miniature base = pure #000000 black (ZERO projector light), background = bright green battlemap!
+    const ssrPage = await browser.newPage();
+    await ssrPage.setViewport({ width: 1280, height: 720 });
+    await ssrPage.goto(`http://127.0.0.1:${port}/ssr`, { waitUntil: "domcontentloaded" });
+    await wait(1400);
+    const ssrShotB64 = await ssrPage.screenshot({ encoding: "base64", type: "png" });
+    const blackoutCheck = await ssrPage.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+      const cv = document.createElement("canvas");
+      cv.width = img.width;
+      cv.height = img.height;
+      const ctx = cv.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const onBase = Array.from(ctx.getImageData(Math.round(cv.width * 0.5), Math.round(cv.height * 0.5), 1, 1).data);
+      const onMap = Array.from(ctx.getImageData(Math.round(cv.width * 0.28), Math.round(cv.height * 0.28), 1, 1).data);
+      return { onBase, onMap, w: cv.width, h: cv.height };
+    }, ssrShotB64);
+    await ssrPage.close();
+    assert.ok(blackoutCheck, "/ssr projector screenshot must render");
+    assert.ok(blackoutCheck.onBase[0] <= 2 && blackoutCheck.onBase[1] <= 2 && blackoutCheck.onBase[2] <= 2,
+      `Detected miniature base on battlemap must be pure #000000 black (zero projector light), got ${JSON.stringify(blackoutCheck.onBase)}`);
+    assert.ok(blackoutCheck.onMap[1] >= 120,
+      `Battlemap outside base must project bright green map pixels, got ${JSON.stringify(blackoutCheck.onMap)}`);
+
+    // Manual Align on /output/ renders clean emerald table perimeter + quarter crosshairs, ZERO inside/outside rooms!
     const outPage = await browser.newPage();
     await outPage.setViewport({ width: 1280, height: 720 });
     await outPage.goto(`http://127.0.0.1:${port}/output/`, { waitUntil: "domcontentloaded" });
@@ -502,6 +576,9 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     assert.deepEqual(errors, [], `Expected zero console/page errors, got: ${JSON.stringify(errors)}`);
   } finally {
     if (browser) await browser.close().catch(() => {});
+    if (uploadedBattlemapName) {
+      fs.rmSync(path.join(process.cwd(), "config", "battlemaps", uploadedBattlemapName), { force: true });
+    }
     if (createdBoardId) {
       fs.rmSync(path.join(process.cwd(), "config", "boards", `${createdBoardId}.json`), { force: true });
       fs.rmSync(path.join(process.cwd(), "config", "boards", "assets", `${createdBoardId}-surface.svg`), { force: true });
