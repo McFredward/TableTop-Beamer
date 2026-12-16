@@ -1404,14 +1404,17 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
 // Note: When projectorOcclusionMask is active on projector output, we ALSO punch out occluded
 // regions from the main floor canvas (`c`) so even MP4/coded room & inside animations never bleed
 // onto 3D building walls or roofs!
-function drawBoardPlatformOverlays(c, board, { width, height, now = performance.now(), output = false } = {}) {
-  if (!board || !width || !height) return;
-  lastDrawnBoard = board;
-  if (calibrationPreview && calibrationPreview.boardId === board.id && calibrationPreview.tableShape) {
-    drawTableCalibrationPreview(c, board, width, height, output);
+function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, now = performance.now(), output = false } = {}) {
+  if (!width || !height) return;
+  const activeId = boardId || board?.id || null;
+  if (!activeId) return;
+  const matchedBoard = board && board.id === activeId ? board : null;
+  lastDrawnBoard = matchedBoard || { id: activeId, rooms: [] };
+  if (calibrationPreview && calibrationPreview.boardId === activeId && calibrationPreview.tableShape) {
+    drawTableCalibrationPreview(c, lastDrawnBoard, width, height, output);
     return;
   }
-  if (!snapshot || snapshot.boardId !== board.id) return;
+  if (!snapshot || snapshot.boardId !== activeId) return;
 
   const masks = getOcclusionMasks();
   const smartClamp = snapshot.config?.occlusionOptions?.smartLabelClamping !== false;
@@ -1423,7 +1426,7 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
   drawDeploymentOverlay(c, width, height, output, pendingLabels);
   drawTeamScreenOverlay(c, width, height);
   drawFigureFloorZones(c, width, height);
-  drawStatefulLayerRooms(c, board, width, height, "floor", output, masks, pendingLabels);
+  drawStatefulLayerRooms(c, matchedBoard, width, height, "floor", output, masks, pendingLabels);
 
   for (const stamp of [...(snapshot.stamps ?? []), ...(previewStamp ? [previewStamp] : [])]) {
     if ((stamp.renderPlane ?? "floor") === "floor") {
@@ -1450,7 +1453,7 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
   // 3. Surface-plane content (intentionally rendered ON TOP of 3D roofs/elevated terrain, unmasked!)
   drawTerrainObjects(c, width, height, output, pendingLabels);
   drawFigureMarkersAndFacing(c, width, height, output, pendingLabels);
-  drawStatefulLayerRooms(c, board, width, height, "surface", output, masks, pendingLabels);
+  drawStatefulLayerRooms(c, matchedBoard, width, height, "surface", output, masks, pendingLabels);
   for (const stamp of snapshot.stamps ?? []) {
     if (stamp.renderPlane === "surface" || stamp.renderPlane === "overlay") {
       drawStamp(c, stamp, width, height, masks, pendingLabels, output);
@@ -1475,7 +1478,7 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
 
   // 5. Scale Calibration reference box, standalone repeatable Measure Bar, & Dashboard Blind-Spot preview
   drawScaleCalibrationReference(c, width, height);
-  if (scalePreview && (!scalePreview.boardId || scalePreview.boardId === board.id)) {
+  if (scalePreview && (!scalePreview.boardId || scalePreview.boardId === activeId)) {
     const fallbackAspect = snapshot?.config?.surface?.tableShape?.aspectRatio
       || (snapshot?.config?.physicalSize ? snapshot.config.physicalSize.width / Math.max(1, snapshot.config.physicalSize.height) : 1.5);
     drawProjectedScaleMeasureBar(c, width, height, scalePreview, fallbackAspect);

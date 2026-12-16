@@ -465,6 +465,27 @@
         : state.selectedRoomByBoard;
     const polygonContract = ctx.polygonContract;
     const BOARDS = ctx.getBoards();
+    // If a peer (or Dashboard) switched to a board that was created/updated after this
+    // client (e.g. headless /ssr tab) booted, refresh the board catalog dynamically so
+    // ctx.getBoard(selectedBoard) resolves cleanly without requiring a server restart!
+    if (
+      selectedBoard
+      && !BOARDS.some((board) => board.id === selectedBoard)
+      && state._reloadingMissingBoardId !== selectedBoard
+    ) {
+      state._reloadingMissingBoardId = selectedBoard;
+      const zl = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
+      if (typeof zl?.loadExternalBoardZones === "function") {
+        void zl.loadExternalBoardZones().then(() => {
+          zl.syncBoardSelectOptions?.();
+          if (ctx.getBoards().some((board) => board.id === selectedBoard)) {
+            state._reloadingMissingBoardId = null;
+            ctx.renderRoomOverlay?.();
+            window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(selectedBoard);
+          }
+        }).catch(() => {});
+      }
+    }
     const incomingConfigRevision = Number(snapshot?.configRevision);
     const boardIdsSignature = BOARDS.map((board) => board.id).join("\0");
     const canSkipConfigRehydrate =

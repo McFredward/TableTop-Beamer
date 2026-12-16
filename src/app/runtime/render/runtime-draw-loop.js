@@ -1939,6 +1939,7 @@
 
       const isFinalOutput = ctx.getOutputRole() === ctx.OUTPUT_ROLE_FINAL;
       window.TT_BEAMER_PLATFORM_OVERLAY?.drawBoardPlatformOverlays?.(c, ctx.getBoard(state.boardId), {
+        boardId: state.boardId,
         width: canvas.width,
         height: canvas.height,
         now,
