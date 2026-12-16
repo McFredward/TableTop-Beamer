@@ -315,7 +315,13 @@ test("Points 4 & 5: Real Server + Headless Chromium verify modular dashboard doc
       body: JSON.stringify({ boardId: createdBoardId, ruler: { id: "e2e-ruler", start: [0.2, 0.5], end: [0.6, 0.5], color: "#38bdf8", persistent: true } }),
     });
 
-    browser = await puppeteer.launch({ headless: "new", args: ["--no-sandbox", "--disable-setuid-sandbox"] });
+    const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
+    const detected = await detectChromiumBinary();
+    browser = await puppeteer.launch({
+      headless: true,
+      ...(detected?.path ? { executablePath: detected.path } : {}),
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     const errors = [];
