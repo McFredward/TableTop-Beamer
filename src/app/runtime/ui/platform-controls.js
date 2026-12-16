@@ -10,6 +10,7 @@ import {
   generateParametricPolygon,
   measureBoardDistance,
   normalizePlatformFeatures,
+  toUnit,
   unitToBoard,
 } from "../../lib/domain/platform-board.js";
 import { DEFAULT_STAMP_TEMPLATES } from "../../lib/domain/spontaneous-tools.js";
@@ -17,10 +18,13 @@ import { pointInPolygon } from "../../lib/domain/occlusion-geometry.js";
 import { TEAM_COLORS } from "../../lib/domain/table-objects.js";
 import {
   detectAndTrackFiguresFromFrames,
+  extractPolarOrientationSignature,
   loadRgbaFrameFromSource,
   scanTerrainFromFrames,
 } from "../vision/table-object-scanner.js";
 import { createLiveTableCameraController } from "../vision/live-table-camera.js";
+
+const LIVE_FPS_OPTIONS = Object.freeze([2, 5, 10, 15, 20]);
 
 const COLOR_SWATCHES = Object.freeze([
   { id: "cyan", label: "Blue", hex: "#38bdf8" },
@@ -66,25 +70,33 @@ const DETECTED_SHAPE_LABELS = Object.freeze({
 
 let activeBoardId = null;
 let snapshot = null;
-let activeTool = "none"; // "none" | "ruler" | "los" | "stamp" | "place-figure" | "place-terrain"
+let activeTool = "none"; // "none" | "ruler" | "los" | "fig-ring:*" | "set-front" | "stamp" | "place-figure" | "place-terrain"
 let selectedColor = COLOR_SWATCHES[0].hex;
-let selectedStampTemplateId = DEFAULT_STAMP_TEMPLATES[2].id; // 9" Screen
-let rulerDragStart = null;
+let selectedStampTemplateId = DEFAULT_STAMP_TEMPLATES[0].id; // 3" Blast
+let rulerDragStart = null; // { point: [u,v], figure: fig|null } | null
+let rulerPointerDownClient = null; // { x, y } | null
+let pendingMeasureStart = null; // { point: [u,v], figure: fig|null } | null (click-to-click measure!)
 let statusMessage = "";
 
-// Object-centric wargame selection & live camera tracking state
+// Object-centric wargame selection, front calibration & live camera tracking state
 let selectedObject = null; // { kind: "figure" | "terrain" | "ruler" | "stamp", id: string } | null
 let pendingTargetAction = null; // null | "los" | "fire"
 let draggingFigureId = null;
 let draggingFigureStartPose = null;
+let draggingFrontFigureId = null;
 let liveTrackTimer = null;
 let liveTrackBusy = false;
 let scanBusy = false;
 let scanStatusMessage = "";
+let pendingNewFigureBuffer = []; // 2-frame stationary confirmation buffer during live tracking
 let cachedEmptyRef = { src: null, frame: null };
 let cachedTerrainRef = { src: null, frame: null };
 let lastCalibratedAt = null;
-let liveCameraState = { enabled: false, streaming: false, calibrated: false, sequence: 0 };
+let lastSyncedStreamFps = null;
+let lastDashboardRenderKey = "";
+let lastDashboardHostId = "";
+let lastClassicContentKey = "";
+let liveCameraState = { enabled: false, streaming: false, calibrated: false, sequence: 0, targetFps: 10, measuredFps: 0 };
 
 const liveCamera = createLiveTableCameraController({
   canvasId: "dashboard-live-camera-canvas",
@@ -101,11 +113,9 @@ const liveCamera = createLiveTableCameraController({
     return { width: 16, height: 9 };
   },
   onStateChange: (nextState) => {
-    const changed = nextState.streaming !== liveCameraState.streaming ||
-      nextState.enabled !== liveCameraState.enabled ||
-      nextState.calibrated !== liveCameraState.calibrated;
     liveCameraState = nextState;
-    if (changed) renderDashboardPanel();
+    // Patch live badge & FPS readout in-place (NEVER tear down hovered buttons!)
+    patchDashboardDynamicState();
   },
 });
 
@@ -171,7 +181,8 @@ function activeFeatures() {
 }
 
 function hasActiveTransientTools() {
-  const hasFigRings = (snapshot?.figureObjects ?? []).some(f => f.showMoveRing || f.showWeaponRing || f.showAuraRing || f.showFacingArc);
+  const hasFigRings = (snapshot?.figureObjects ?? []).some(f =>
+    f.showMoveRing || f.showScreenRing || f.showWeaponRing || f.showAuraRing || f.showFacingArc);
   return Boolean(
     (snapshot?.stamps?.length ?? 0) > 0 ||
     (snapshot?.rulers?.length ?? 0) > 0 ||
@@ -182,9 +193,24 @@ function hasActiveTransientTools() {
   );
 }
 
+function clearPendingMeasure() {
+  pendingMeasureStart = null;
+  rulerDragStart = null;
+  rulerPointerDownClient = null;
+  window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(null);
+  window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler?.(null);
+  sendLiveRulerPreview(null, { immediate: true });
+}
+
+function clearPendingFrontPreview() {
+  draggingFrontFigureId = null;
+  window.TT_BEAMER_PLATFORM_OVERLAY?.setPendingFrontPreview?.(null);
+}
+
 function selectObject(next) {
   selectedObject = next ?? null;
   pendingTargetAction = null;
+  clearPendingFrontPreview();
   window.TT_BEAMER_PLATFORM_OVERLAY?.setSelectedObject?.(selectedObject);
   renderDashboardPanel();
 }
@@ -218,22 +244,92 @@ function distPointToSegment(pt, a, b) {
   return Math.hypot(pt[0] - (a[0] + t * dx), pt[1] - (a[1] + t * dy));
 }
 
-function findObjectAtStagePoint(pt) {
+function findFigureAtStagePoint(pt, hitScale = 1.65) {
   const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
-  // 1. Figures take top hit-test priority
   const figures = snapshot?.figureObjects ?? [];
   let bestFig = null;
   let bestDist = Infinity;
   for (const fig of figures) {
-    const rx = Math.max(0.025, unitToBoard(fig.baseRadius ?? 0.63, "x", size, fig.baseUnit ?? "in") * 1.45);
-    const ry = Math.max(0.025, unitToBoard(fig.baseRadius ?? 0.63, "y", size, fig.baseUnit ?? "in") * 1.45);
+    const rx = Math.max(0.026, unitToBoard(fig.baseRadius ?? 0.63, "x", size, fig.baseUnit ?? "in") * hitScale);
+    const ry = Math.max(0.026, unitToBoard(fig.baseRadius ?? 0.63, "y", size, fig.baseUnit ?? "in") * hitScale);
     const normD = Math.hypot((pt[0] - fig.position[0]) / rx, (pt[1] - fig.position[1]) / ry);
     if (normD <= 1.15 && normD < bestDist) {
       bestDist = normD;
       bestFig = fig;
     }
   }
+  return bestFig;
+}
+
+function angleDegBetweenBoardPoints(fromPt, toPt) {
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const dx = (toPt[0] - fromPt[0]) * (Number(size.width) || 44);
+  const dy = (toPt[1] - fromPt[1]) * (Number(size.height) || 30);
+  return Number((((Math.atan2(dy, dx) * 180) / Math.PI) + 360) % 360);
+}
+
+function hitTestSelectedFigureFrontHandle(event, fig) {
+  if (!fig) return false;
+  const canvas = document.getElementById("fx-canvas") || document.getElementById("board-image");
+  if (!canvas) return false;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+  const width = canvas.width || rect.width;
+  const height = canvas.height || rect.height;
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const cx = fig.position[0] * width;
+  const cy = fig.position[1] * height;
+  const rx = Math.max(10, unitToBoard(fig.baseRadius ?? 0.63, "x", size, fig.baseUnit ?? "in") * width);
+  const ry = Math.max(10, unitToBoard(fig.baseRadius ?? 0.63, "y", size, fig.baseUnit ?? "in") * height);
+  const angleRad = ((fig.facingDeg ?? 0) * Math.PI) / 180;
+  const tipX = cx + Math.cos(angleRad) * (rx + 16);
+  const tipY = cy + Math.sin(angleRad) * (ry + 16);
+  const px = ((event.clientX - rect.left) / rect.width) * width;
+  const py = ((event.clientY - rect.top) / rect.height) * height;
+  return Math.hypot(px - tipX, py - tipY) <= Math.max(18, width * 0.022);
+}
+
+function resolveMeasureSegment(startAnchor, endAnchor) {
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const figA = startAnchor?.figure ?? null;
+  const figB = endAnchor?.figure && endAnchor.figure.id !== figA?.id ? endAnchor.figure : null;
+  const posA = figA ? figA.position : startAnchor.point;
+  const posB = figB ? figB.position : endAnchor.point;
+  const physW = Number(size.width) || 44;
+  const physH = Number(size.height) || 30;
+  const physUnit = size.unit || "in";
+
+  let start = posA;
+  let end = posB;
+  const dxPhys = (posB[0] - posA[0]) * physW;
+  const dyPhys = (posB[1] - posA[1]) * physH;
+  const centerDist = Math.hypot(dxPhys, dyPhys);
+  if (centerDist > 1e-4 && (figA || figB)) {
+    const ux = dxPhys / centerDist;
+    const uy = dyPhys / centerDist;
+    const rA = figA ? toUnit(figA.baseRadius ?? 0.63, figA.baseUnit ?? "in", physUnit) : 0;
+    const rB = figB ? toUnit(figB.baseRadius ?? 0.63, figB.baseUnit ?? "in", physUnit) : 0;
+    if (centerDist > rA + rB + 0.05) {
+      if (figA && rA > 0) start = [posA[0] + (ux * rA) / physW, posA[1] + (uy * rA) / physH];
+      if (figB && rB > 0) end = [posB[0] - (ux * rB) / physW, posB[1] - (uy * rB) / physH];
+    }
+  }
+  const label = figA && figB
+    ? `${figA.name} ↔ ${figB.name}`
+    : figA
+      ? figA.name
+      : figB
+        ? figB.name
+        : "";
+  return { start, end, label, figA, figB };
+}
+
+function findObjectAtStagePoint(pt) {
+  // 1. Figures take top hit-test priority
+  const bestFig = findFigureAtStagePoint(pt, 1.45);
   if (bestFig) return { kind: "figure", object: bestFig };
+
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
 
   // 2. Rulers (line segment hit-test)
   const rulers = snapshot?.rulers ?? [];
@@ -388,10 +484,11 @@ async function clearAllOverlays({ recordUndo = true } = {}) {
   const prevRulers = structuredClone(snapshot?.rulers ?? []);
   const prevStamps = structuredClone(snapshot?.stamps ?? []);
   const prevRings = (snapshot?.figureObjects ?? [])
-    .filter(fg => fg.showMoveRing || fg.showWeaponRing || fg.showAuraRing || fg.showFacingArc)
+    .filter(fg => fg.showMoveRing || fg.showScreenRing || fg.showWeaponRing || fg.showAuraRing || fg.showFacingArc)
     .map(fg => ({
       id: fg.id,
       showMoveRing: Boolean(fg.showMoveRing),
+      showScreenRing: Boolean(fg.showScreenRing),
       showWeaponRing: Boolean(fg.showWeaponRing),
       showAuraRing: Boolean(fg.showAuraRing),
       showFacingArc: Boolean(fg.showFacingArc),
@@ -405,7 +502,17 @@ async function clearAllOverlays({ recordUndo = true } = {}) {
   for (const fg of prevRings) {
     await apiJson("/api/platform/objects/figures", {
       method: "PATCH",
-      body: { boardId, figure: { id: fg.id, showMoveRing: false, showWeaponRing: false, showAuraRing: false, showFacingArc: false } },
+      body: {
+        boardId,
+        figure: {
+          id: fg.id,
+          showMoveRing: false,
+          showScreenRing: false,
+          showWeaponRing: false,
+          showAuraRing: false,
+          showFacingArc: false,
+        },
+      },
     });
   }
   if (selectedObject?.kind === "ruler" || selectedObject?.kind === "stamp") selectObject(null);
@@ -555,6 +662,22 @@ async function runCameraTerrainScan() {
   }
 }
 
+function figuresChangedSignificantly(prevList = [], nextList = []) {
+  if (prevList.length !== nextList.length) return true;
+  const byId = new Map(prevList.map(f => [f.id, f]));
+  for (const nxt of nextList) {
+    const prv = byId.get(nxt.id);
+    if (!prv) return true;
+    if (prv.trackingStatus !== nxt.trackingStatus) return true;
+    if (Math.hypot((nxt.position?.[0] ?? 0) - (prv.position?.[0] ?? 0), (nxt.position?.[1] ?? 0) - (prv.position?.[1] ?? 0)) > 0.0025) {
+      return true;
+    }
+    const rawDiff = Math.abs(((nxt.facingDeg ?? 0) - (prv.facingDeg ?? 0) + 540) % 360 - 180);
+    if (rawDiff > 2.0) return true;
+  }
+  return false;
+}
+
 async function runCameraFigureScan({ silent = false, useActivePattern = !silent } = {}) {
   if (liveTrackBusy || (scanBusy && !silent)) return;
   liveTrackBusy = true;
@@ -569,8 +692,10 @@ async function runCameraFigureScan({ silent = false, useActivePattern = !silent 
     let patternFrame = null;
     let patternSpec = null;
     let usedPattern = false;
+    let projectorMask = null;
 
     if (useActivePattern) {
+      pendingNewFigureBuffer = [];
       const burst = await runActiveScanBurst(refFrame.width, refFrame.height, "Figure scan");
       liveFrame = burst.darkFrame;
       patternFrame = burst.patternFrame;
@@ -582,32 +707,47 @@ async function runCameraFigureScan({ silent = false, useActivePattern = !silent 
         targetHeight: refFrame.height,
         reuseRecentMs: 360,
       });
+      // Render exact offscreen projector overlay mask so DLP rings, OBJ circles & rulers are subtracted!
+      projectorMask = window.TT_BEAMER_PLATFORM_OVERLAY?.renderProjectorOverlayMask?.(
+        Math.min(320, refFrame.width),
+        Math.min(200, refFrame.height),
+      ) ?? null;
     }
 
     const tableContour = snapshot?.config?.surface?.tableShape?.fitMode === "table-shape"
       ? snapshot.config.surface.tableShape.contour
       : null;
+    const prevFigures = snapshot?.figureObjects ?? [];
     const tracked = detectAndTrackFiguresFromFrames(refFrame, liveFrame, {
       tableContour,
       physicalSize: snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" },
       rigPose: snapshot?.config?.rigPose ?? null,
-      previousFigures: snapshot?.figureObjects ?? [],
+      previousFigures: prevFigures,
       blindSpotPolygons: snapshot?.occlusion?.cameraBlindSpotPolygons ?? [],
       patternFrame,
       patternSpec,
+      projectorMask,
       suppressProjectedOverlays: !useActivePattern,
+      freezeOnLargeIntrusion: !useActivePattern,
+      allowSpawnNew: useActivePattern
+        ? true
+        : { pendingBuffer: pendingNewFigureBuffer, confirmDistIn: 0.85 },
     });
-    const res = await apiJson("/api/platform/objects/figures/sync", {
-      method: "POST",
-      body: { boardId: activeBoardId, figureObjects: tracked },
-    });
-    if (res.snapshot) applySnapshot(res.snapshot);
+
+    const shouldSync = !silent || figuresChangedSignificantly(prevFigures, tracked);
+    if (shouldSync) {
+      const res = await apiJson("/api/platform/objects/figures/sync", {
+        method: "POST",
+        body: { boardId: activeBoardId, figureObjects: tracked },
+      });
+      if (res.snapshot) applySnapshot(res.snapshot);
+    }
     if (!silent) {
       const occluded = tracked.filter(f => f.trackingStatus === "occluded").length;
       const tag = usedPattern ? " (3D test pattern)" : "";
       const msg = tracked.length
         ? `Tracking ${tracked.length} figure${tracked.length === 1 ? "" : "s"}${tag}${occluded ? ` (${occluded} in blind spot)` : ""}.`
-        : `No figures detected${tag} — place miniatures on the table or use + Figure.`;
+        : `No figures detected${tag} — place miniatures on the table or use + Add figure.`;
       setScanStatus(msg);
       setStatus(msg);
     }
@@ -626,15 +766,91 @@ async function runCameraFigureScan({ silent = false, useActivePattern = !silent 
   }
 }
 
+async function commitFigureFront(fig, rawFacingDeg, { lock = true } = {}) {
+  if (!fig || !activeBoardId) return;
+  const facingDeg = Number((((Number(rawFacingDeg) || 0) % 360) + 360) % 360);
+  let orientationSignature = fig.orientationSignature ?? null;
+  if (lock) {
+    try {
+      const refFrame = cachedTerrainRef.frame || cachedEmptyRef.frame || null;
+      let frame = liveCamera.getLastRectifiedFrame?.() ?? null;
+      if (refFrame && (!frame || frame.width !== refFrame.width || frame.height !== refFrame.height)) {
+        frame = await liveCamera.captureRectifiedFrame({
+          targetWidth: refFrame.width,
+          targetHeight: refFrame.height,
+          reuseRecentMs: 1200,
+        }).catch(() => frame);
+      }
+      if (frame?.rgba && frame.width > 0 && frame.height > 0) {
+        const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+        const rx = unitToBoard(fig.baseRadius ?? 0.63, "x", size, fig.baseUnit ?? "in") * frame.width;
+        const ry = unitToBoard(fig.baseRadius ?? 0.63, "y", size, fig.baseUnit ?? "in") * frame.height;
+        const baseRadiusPx = Math.max(4, (rx + ry) * 0.5);
+        const extracted = extractPolarOrientationSignature(frame, fig.position, baseRadiusPx, facingDeg, {
+          refFrame: (refFrame && refFrame.width === frame.width && refFrame.height === frame.height) ? refFrame : null,
+        });
+        if (extracted) orientationSignature = extracted;
+      }
+    } catch { /* camera optional — facing still locks cleanly! */ }
+  }
+  const res = await apiJson("/api/platform/objects/figures", {
+    method: "PATCH",
+    body: {
+      boardId: activeBoardId,
+      figure: {
+        id: fig.id,
+        facingDeg: Number(facingDeg.toFixed(1)),
+        facingSource: "manual",
+        facingLockedByUser: Boolean(lock),
+        ...(lock && orientationSignature ? { orientationSignature } : {}),
+      },
+    },
+  });
+  if (res.snapshot) applySnapshot(res.snapshot);
+  setStatus(lock
+    ? `${fig.name} front set to ${Math.round(facingDeg)}° (locked for auto-tracking).`
+    : `${fig.name} front unlocked (auto-tracking decides facing).`);
+}
+
+async function toggleFigureRing(fig, ringField, label) {
+  if (!fig || !activeBoardId) return;
+  const boardId = activeBoardId;
+  const prevVal = Boolean(fig[ringField]);
+  const nextVal = !prevVal;
+  const res = await apiJson("/api/platform/objects/figures", {
+    method: "PATCH",
+    body: { boardId, figure: { id: fig.id, [ringField]: nextVal } },
+  });
+  if (res.snapshot) applySnapshot(res.snapshot);
+  if (ringField === "showFacingArc" && nextVal) {
+    await apiJson("/api/platform/objects/fx", {
+      method: "POST",
+      body: { boardId, kind: "flamer", fromFigureId: fig.id, range: fig.facingArcRange || 8, spreadDeg: fig.facingArcDeg || 50 },
+    }).catch(() => {});
+  }
+  pushUndoEntry(`${nextVal ? "Show" : "Hide"} ${label} on ${fig.name}`, async () => {
+    const r = await apiJson("/api/platform/objects/figures", { method: "PATCH", body: { boardId, figure: { id: fig.id, [ringField]: prevVal } } });
+    if (r.snapshot) applySnapshot(r.snapshot);
+  }, async () => {
+    const r = await apiJson("/api/platform/objects/figures", { method: "PATCH", body: { boardId, figure: { id: fig.id, [ringField]: nextVal } } });
+    if (r.snapshot) applySnapshot(r.snapshot);
+  });
+  setStatus(nextVal
+    ? `${label} shown on ${fig.name} — follows figure automatically.`
+    : `${label} hidden on ${fig.name}.`);
+}
+
 function toggleLiveTracking() {
   if (liveTrackTimer) {
     clearInterval(liveTrackTimer);
     liveTrackTimer = null;
+    pendingNewFigureBuffer = [];
     setScanStatus("Live figure tracking paused.");
     setStatus("Live figure tracking paused.");
     renderDashboardPanel();
     return;
   }
+  pendingNewFigureBuffer = [];
   // Initial scan uses the active 3D test pattern for rock-solid acquisition, then continuous silent live tracking follows movements!
   void runCameraFigureScan({ silent: false, useActivePattern: true });
   liveTrackTimer = setInterval(() => void runCameraFigureScan({ silent: true, useActivePattern: false }), 1400);
@@ -656,12 +872,55 @@ function getPreferredLiveCameraEnabled() {
   return surface.backgroundMode === "camera-snapshot";
 }
 
+function getPreferredLiveCameraFps() {
+  const raw = Number(snapshot?.config?.surface?.liveCameraFps);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 30) return Math.round(raw);
+  return liveCamera.getTargetFps?.() || 10;
+}
+
+async function syncStreamFpsToServer(fps) {
+  const clamped = Math.max(1, Math.min(30, Math.round(Number(fps) || 10)));
+  if (lastSyncedStreamFps === clamped) return;
+  lastSyncedStreamFps = clamped;
+  try {
+    await apiJson("/api/platform/camera/stream-settings", {
+      method: "PUT",
+      body: { fps: clamped },
+    });
+  } catch { /* best-effort */ }
+}
+
+async function setDashboardLiveCameraFps(fps) {
+  const clamped = Math.max(1, Math.min(30, Math.round(Number(fps) || 10)));
+  liveCamera.setTargetFps(clamped);
+  if (snapshot?.config?.surface) snapshot.config.surface.liveCameraFps = clamped;
+  patchDashboardDynamicState();
+  await syncStreamFpsToServer(clamped);
+  const surface = snapshot?.config?.surface ?? {};
+  try {
+    const res = await apiJson("/api/platform/config", {
+      method: "PUT",
+      body: {
+        boardId: activeBoardId,
+        config: {
+          surface: {
+            ...surface,
+            liveCameraFps: clamped,
+          },
+        },
+      },
+    });
+    if (res.snapshot) applySnapshot(res.snapshot);
+  } catch { /* local FPS applied immediately */ }
+}
+
 async function setDashboardLiveCameraMode(enabled) {
   liveCamera.setEnabled(enabled);
   const surface = snapshot?.config?.surface ?? {};
   const nextMode = enabled ? "live-camera" : "snapshot";
   if (snapshot?.config?.surface) snapshot.config.surface.dashboardViewMode = nextMode;
-  renderDashboardPanel();
+  patchDashboardDynamicState();
+  if (enabled) void syncStreamFpsToServer(getPreferredLiveCameraFps());
   try {
     const res = await apiJson("/api/platform/config", {
       method: "PUT",
@@ -800,9 +1059,16 @@ function applySnapshot(next) {
     cachedTerrainRef = { src: null, frame: null };
     liveCamera.invalidateMap();
   }
+  const wantFps = getPreferredLiveCameraFps();
+  if (liveCamera.getTargetFps() !== wantFps) {
+    liveCamera.setTargetFps(wantFps);
+  }
   const wantLive = hasDashboardTools() && getPreferredLiveCameraEnabled();
   if (liveCamera.isEnabled() !== wantLive) {
     liveCamera.setEnabled(wantLive);
+  }
+  if (wantLive && snapshot?.config?.surface?.liveCameraFps) {
+    void syncStreamFpsToServer(wantFps);
   }
 
   syncDashboardToolButtonVisibility();
@@ -825,35 +1091,194 @@ async function refreshSnapshot(boardId = activeBoardId) {
 // ---------------------------------------------------------------------------
 
 const PRIMARY_TOOL_CARDS = Object.freeze([
-  { id: "none", label: "Select / Move", hint: "Tap & drag" },
-  { id: "ruler", label: "Measure", hint: "Live tape" },
-  { id: "los", label: "Line of Sight", hint: "Terrain LoS" },
-  { id: "stamp:screen-9in", label: '9" Screen', hint: "Deep strike", templateId: "screen-9in" },
-  { id: "stamp:aura-6in", label: '6" Move', hint: "Move aura", templateId: "aura-6in" },
-  { id: "stamp:blast-3in", label: '3" Blast', hint: "Blast circle", templateId: "blast-3in" },
-  { id: "stamp:cone-8in", label: '8" Cone', hint: "Flamer arc", templateId: "cone-8in" },
-  { id: "place-figure", label: "+ Figure", hint: "Tap to place" },
-  { id: "place-terrain", label: "+ Building", hint: "Tap to place" },
+  { id: "none", label: "Select / Move", hint: "Tap & drag", trackLabel: "Select", trackHint: "Tap figures" },
+  { id: "ruler", label: "Measure", hint: "2 clicks / drag" },
+  { id: "los", label: "Line of Sight", hint: "2 figs / drag" },
+  { id: "fig-ring:move", label: '6" Move', hint: "On figure", figureRing: "showMoveRing" },
+  { id: "fig-ring:screen", label: '9" Screen', hint: "On figure", figureRing: "showScreenRing" },
+  { id: "fig-ring:weapon", label: '12" Range', hint: "On figure", figureRing: "showWeaponRing" },
+  { id: "fig-ring:cone", label: '8" Cone', hint: "Figure front", figureRing: "showFacingArc" },
+  { id: "set-front", label: "Set front →", hint: "Point front" },
+  { id: "stamp:blast-3in", label: '3" Blast', hint: "Free template", templateId: "blast-3in" },
 ]);
 
-function renderDashboardPanel() {
+function formatLiveCameraStateText(liveOn) {
+  if (!liveOn) return "Snapshot";
+  if (!liveCameraState.streaming) return "Waiting…";
+  return liveCameraState.measuredFps > 0 ? `Live · ${liveCameraState.measuredFps} fps` : "Live";
+}
+
+function formatFacingReadout(fig) {
+  if (!fig) return "";
+  const deg = Math.round(fig.facingDeg ?? 0);
+  const src = fig.facingLockedByUser
+    ? (fig.facingSource === "user-tracked" ? "tracked front" : "locked front")
+    : (fig.facingSource || "auto");
+  return `Front: ${deg}° (${src})`;
+}
+
+// Structural key for Dashboard Tools panel: excludes fast-changing values (live camera FPS,
+// figure coordinates/facing during live tracking, undo/status text) so hovered buttons NEVER blink!
+function computeDashboardRenderKey(dockMode) {
+  const f = activeFeatures();
+  const cfg = snapshot?.config;
+  const size = cfg?.physicalSize;
+  const sel = selectedObject ? `${selectedObject.kind}:${selectedObject.id}` : "";
+  const figs = (snapshot?.figureObjects ?? []).map(fg =>
+    `${fg.id}|${fg.name}|${fg.team}|${fg.color}|${fg.showMoveRing ? 1 : 0}${fg.showScreenRing ? 1 : 0}${fg.showWeaponRing ? 1 : 0}${fg.showFacingArc ? 1 : 0}${fg.facingLockedByUser ? 1 : 0}|${fg.trackingStatus}|${fg.moveRange}|${fg.screenRange}|${fg.weaponRange}`,
+  ).join(";");
+  const ters = (snapshot?.terrainObjects ?? []).map(t => `${t.id}|${t.name}|${t.kind}|${t.height}|${t.color}`).join(";");
+  const rulers = (snapshot?.rulers ?? []).map(r => {
+    const d = measureBoardDistance(r.start, r.end, size, r.unit);
+    return `${r.id}|${r.label || ""}|${r.checkLoS ? 1 : 0}|${r.color}|${d.distance.toFixed(1)}`;
+  }).join(";");
+  const stamps = (snapshot?.stamps ?? []).map(s => `${s.id}|${s.label || s.kind}|${s.color}`).join(";");
+  const layers = (cfg?.layerPresets ?? []).map(p => `${p.id}:${p.name}`).join(",");
+  const hasNeutralWithProto = (snapshot?.figureObjects ?? []).some(fg => fg.team === "neutral" && fg.appearance) &&
+    (snapshot?.figureObjects ?? []).some(fg => fg.team !== "neutral" && fg.appearance);
+  const hasRed = (snapshot?.figureObjects ?? []).some(fg => fg.team === "red");
+  const hasBlue = (snapshot?.figureObjects ?? []).some(fg => fg.team === "blue");
+  const showLiveSwitch = Boolean(f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot");
+  return [
+    dockMode ? 1 : 0,
+    hasDashboardTools() ? 1 : 0,
+    activeBoardId || "",
+    activeTool,
+    selectedStampTemplateId,
+    selectedColor,
+    pendingTargetAction || "",
+    liveTrackTimer ? 1 : 0,
+    scanBusy ? 1 : 0,
+    showLiveSwitch ? 1 : 0,
+    `${f.physicalScale ? 1 : 0}${f.measuringTools ? 1 : 0}${f.layers ? 1 : 0}${f.terrainOcclusion3d ? 1 : 0}${f.tableHud ? 1 : 0}`,
+    size ? `${size.width}x${size.height}${size.unit}` : "",
+    snapshot?.activeLayerPresetId ?? cfg?.activeLayerPresetId ?? "",
+    layers,
+    cfg?.hud?.enabled ? 1 : 0,
+    snapshot?.teamScreenActive?.team || "",
+    hasNeutralWithProto ? 1 : 0,
+    hasRed ? 1 : 0,
+    hasBlue ? 1 : 0,
+    sel,
+    figs,
+    ters,
+    rulers,
+    stamps,
+  ].join("::");
+}
+
+function patchDashboardDynamicState() {
+  const dockHost = document.getElementById("dashboard-modular-tools-dock");
+  const drawerHost = document.getElementById("dashboard-platform-tools");
+  const host = (lastDashboardHostId === "dashboard-modular-tools-dock" ? dockHost : drawerHost) || dockHost || drawerHost;
+  if (!host || !host.childElementCount) return;
+
+  // 1. Live camera switch & FPS selector
+  const liveOn = liveCamera.isEnabled();
+  const liveSwitch = host.querySelector("#platform-live-camera-switch");
+  if (liveSwitch) {
+    liveSwitch.setAttribute("aria-checked", liveOn ? "true" : "false");
+    const dot = liveSwitch.querySelector(".platform-live-dot");
+    if (dot) dot.classList.toggle("is-live", Boolean(liveOn && liveCameraState.streaming));
+    const st = liveSwitch.querySelector(".platform-live-state");
+    if (st) st.textContent = formatLiveCameraStateText(liveOn);
+  }
+  const fpsSel = host.querySelector("#platform-live-fps-select");
+  if (fpsSel && document.activeElement !== fpsSel) {
+    const curFps = String(liveCamera.getTargetFps?.() || getPreferredLiveCameraFps());
+    if (fpsSel.value !== curFps) fpsSel.value = curFps;
+  }
+
+  // 2. Quickbar Undo / Redo / Delete / Clear states
+  const undoMgr = window.TT_BEAMER_DASHBOARD_UNDO;
+  const undoBtn = host.querySelector("#platform-undo-btn");
+  if (undoBtn) {
+    undoBtn.disabled = !undoMgr?.canUndo?.();
+    undoBtn.title = undoMgr?.peekUndo?.()?.label ? `Undo: ${undoMgr.peekUndo().label} (Ctrl+Z)` : "Undo (Ctrl+Z)";
+  }
+  const redoBtn = host.querySelector("#platform-redo-btn");
+  if (redoBtn) {
+    redoBtn.disabled = !undoMgr?.canRedo?.();
+    redoBtn.title = undoMgr?.peekRedo?.()?.label ? `Redo: ${undoMgr.peekRedo().label} (Ctrl+Y)` : "Redo (Ctrl+Y)";
+  }
+  const delBtn = host.querySelector("#platform-delete-selected-btn");
+  if (delBtn) {
+    delBtn.disabled = !selectedObject;
+    delBtn.classList.toggle("is-danger", Boolean(selectedObject));
+  }
+  const clearBtn = host.querySelector("#platform-clear-all-btn");
+  if (clearBtn) {
+    const hasTransient = hasActiveTransientTools();
+    clearBtn.disabled = !hasTransient;
+    clearBtn.classList.toggle("is-danger", hasTransient);
+  }
+
+  // 3. Selected figure live facing readout (smooth without rebuilding card!)
+  const selFig = getSelectedFigure();
+  if (selFig) {
+    const rotLbl = host.querySelector("#platform-fig-facing-label");
+    if (rotLbl) rotLbl.textContent = formatFacingReadout(selFig);
+    const rotSlider = host.querySelector("#platform-fig-facing-slider");
+    if (rotSlider && document.activeElement !== rotSlider) {
+      rotSlider.value = String(Math.round(selFig.facingDeg ?? 0));
+    }
+  }
+
+  // 4. Scoreboard live counters
+  const state = snapshot?.boardState ?? {};
+  const roundLbl = host.querySelector("#platform-hud-round-label");
+  if (roundLbl) roundLbl.textContent = `Round ${state.round ?? 1}`;
+  const vpA = host.querySelector("#platform-hud-vpa");
+  if (vpA) vpA.textContent = `Blue: ${state.vpA ?? 0} +1`;
+  const vpB = host.querySelector("#platform-hud-vpb");
+  if (vpB) vpB.textContent = `Red: ${state.vpB ?? 0} +1`;
+
+  // 5. Status hints
+  const scanEl = host.querySelector("#platform-scan-status");
+  if (scanEl) {
+    scanEl.textContent = scanStatusMessage;
+    scanEl.hidden = !scanStatusMessage;
+  }
+  const statusEl = host.querySelector("#platform-tools-status");
+  if (statusEl && statusMessage) {
+    statusEl.textContent = statusMessage;
+  }
+}
+
+function renderDashboardPanel({ force = false } = {}) {
   const dockHost = document.getElementById("dashboard-modular-tools-dock");
   const drawerHost = document.getElementById("dashboard-platform-tools");
   const dockMode = shouldDockModularTools();
   const host = dockMode && dockHost ? dockHost : drawerHost;
   if (!host) return;
+  if (!hasDashboardTools()) {
+    if (dockHost) dockHost.replaceChildren();
+    if (drawerHost) drawerHost.replaceChildren();
+    lastDashboardRenderKey = "";
+    lastDashboardHostId = "";
+    return;
+  }
+
+  const nextKey = computeDashboardRenderKey(dockMode);
+  if (!force && host.id === lastDashboardHostId && nextKey === lastDashboardRenderKey && host.childElementCount > 0) {
+    patchDashboardDynamicState();
+    return;
+  }
+  lastDashboardRenderKey = nextKey;
+  lastDashboardHostId = host.id;
+
   if (dockHost && dockHost !== host) dockHost.replaceChildren();
   if (drawerHost && drawerHost !== host) drawerHost.replaceChildren();
   host.replaceChildren();
-  if (!hasDashboardTools()) return;
 
   const f = activeFeatures();
   const cfg = snapshot?.config;
   const state = snapshot?.boardState ?? {};
   const size = cfg?.physicalSize;
   const undoMgr = window.TT_BEAMER_DASHBOARD_UNDO;
+  const selFig = getSelectedFigure();
 
-  // 1a. Header (when docked as primary panel) + Live Camera toggle switch
+  // 1a. Header (when docked as primary panel) + Live Camera toggle & FPS selector
   if (dockMode) {
     const header = document.createElement("div");
     header.className = "dashboard-panel-heading platform-dock-header";
@@ -869,9 +1294,12 @@ function renderDashboardPanel() {
     host.append(header);
   }
 
-  // Live rectified camera background switch (toggleable anytime on Dashboard!)
+  // Live rectified camera background switch + configurable FPS selector!
   if (f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot") {
     const liveOn = liveCamera.isEnabled();
+    const liveRow = document.createElement("div");
+    liveRow.className = "platform-live-row";
+
     const liveSwitch = document.createElement("button");
     liveSwitch.id = "platform-live-camera-switch";
     liveSwitch.type = "button";
@@ -887,14 +1315,28 @@ function renderDashboardPanel() {
     txt.textContent = "Live camera";
     const stateSpan = document.createElement("span");
     stateSpan.className = "platform-live-state";
-    stateSpan.textContent = liveOn ? (liveCameraState.streaming ? "Live" : "Waiting…") : "Snapshot";
+    stateSpan.textContent = formatLiveCameraStateText(liveOn);
     lbl.append(dot, txt, stateSpan);
     const track = document.createElement("span");
     track.className = "dashboard-switch-track";
     track.setAttribute("aria-hidden", "true");
     liveSwitch.append(lbl, track);
     liveSwitch.addEventListener("click", () => void setDashboardLiveCameraMode(!liveCamera.isEnabled()));
-    host.append(liveSwitch);
+
+    const fpsSel = document.createElement("select");
+    fpsSel.id = "platform-live-fps-select";
+    fpsSel.className = "platform-fps-select";
+    fpsSel.setAttribute("aria-label", "Live camera FPS");
+    fpsSel.title = "Target framerate for live tabletop camera";
+    const curFps = liveCamera.getTargetFps?.() || getPreferredLiveCameraFps();
+    const fpsChoices = LIVE_FPS_OPTIONS.includes(curFps) ? LIVE_FPS_OPTIONS : [...LIVE_FPS_OPTIONS, curFps].sort((a, b) => a - b);
+    for (const val of fpsChoices) {
+      fpsSel.add(new Option(`${val} fps`, String(val), val === curFps, val === curFps));
+    }
+    fpsSel.addEventListener("change", () => void setDashboardLiveCameraFps(Number(fpsSel.value)));
+
+    liveRow.append(liveSwitch, fpsSel);
+    host.append(liveRow);
   }
 
   // 1b. Quick Undo / Redo / Delete / Clear bar (always 1-click accessible!)
@@ -940,7 +1382,7 @@ function renderDashboardPanel() {
   quickBar.append(undoBtn, redoBtn, delSelBtn, clearAllBtn);
   host.append(quickBar);
 
-  // 1c. Primary Tool Mode Grid (Prominent Obsidian Animation-Button style!)
+  // 1c. Primary Tool Mode Grid (3x3 Obsidian buttons — radii attach directly to figures!)
   if (f.measuringTools) {
     const toolSection = document.createElement("div");
     toolSection.className = "platform-subblock";
@@ -954,9 +1396,12 @@ function renderDashboardPanel() {
 
     for (const card of PRIMARY_TOOL_CARDS) {
       const isStampCard = Boolean(card.templateId);
+      const isFigureRingCard = Boolean(card.figureRing);
       const isActive = isStampCard
         ? (activeTool === "stamp" && selectedStampTemplateId === card.templateId)
-        : activeTool === card.id;
+        : isFigureRingCard
+          ? (activeTool === card.id || Boolean(selFig && selFig[card.figureRing]))
+          : activeTool === card.id;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = isActive ? "platform-tool-btn is-active" : "platform-tool-btn";
@@ -964,13 +1409,32 @@ function renderDashboardPanel() {
       btn.setAttribute("aria-pressed", isActive ? "true" : "false");
       const titleSpan = document.createElement("span");
       titleSpan.className = "platform-tool-btn-title";
-      titleSpan.textContent = card.label;
+      titleSpan.textContent = (liveTrackTimer && card.trackLabel) ? card.trackLabel : card.label;
       const hintSpan = document.createElement("span");
       hintSpan.className = "platform-tool-btn-hint";
-      hintSpan.textContent = card.hint;
+      hintSpan.textContent = (liveTrackTimer && card.trackHint)
+        ? card.trackHint
+        : (isFigureRingCard && selFig ? selFig.name : card.hint);
       btn.append(titleSpan, hintSpan);
       btn.addEventListener("click", () => {
         pendingTargetAction = null;
+        clearPendingMeasure();
+        clearPendingFrontPreview();
+        if (isFigureRingCard) {
+          const curFig = getSelectedFigure();
+          if (curFig) {
+            activeTool = "none";
+            void toggleFigureRing(curFig, card.figureRing, card.label);
+          } else if (!(snapshot?.figureObjects?.length)) {
+            activeTool = "none";
+            setStatus(`No figures on the board yet — scan figures or use + Add figure to show ${card.label}.`);
+          } else {
+            activeTool = activeTool === card.id ? "none" : card.id;
+            setStatus(activeTool === card.id ? `Tap a figure on the board to toggle ${card.label}.` : "");
+          }
+          renderDashboardPanel();
+          return;
+        }
         if (isStampCard) {
           if (activeTool === "stamp" && selectedStampTemplateId === card.templateId) {
             activeTool = "none";
@@ -982,13 +1446,16 @@ function renderDashboardPanel() {
           }
         } else {
           activeTool = (card.id !== "none" && activeTool === card.id) ? "none" : card.id;
+          const curFig = getSelectedFigure();
           setStatus(
             activeTool === "none" ? ""
-              : activeTool === "ruler" ? "Drag on the board to measure live distance."
-                : activeTool === "los" ? "Drag between two points to check terrain line of sight."
-                  : activeTool === "place-figure" ? "Tap on the board to place a figure."
-                    : activeTool === "place-terrain" ? "Tap on the board to place a building footprint."
-                      : "",
+              : activeTool === "ruler" ? "Click 2 figures/points (or drag) to measure live distance."
+                : activeTool === "los" ? "Click 2 figures (or drag) to check terrain line of sight."
+                  : activeTool === "set-front"
+                    ? (curFig
+                      ? `Click in front of ${curFig.name} on the board to set its front.`
+                      : "Tap a figure first, then click in the direction it faces.")
+                    : "",
           );
         }
         renderDashboardPanel();
@@ -1040,7 +1507,7 @@ function renderDashboardPanel() {
 
     host.append(toolSection);
 
-    // 1d. Camera Detection & Live Figure Tracking Card
+    // 1d. Camera Detection & Live Figure Tracking Card (+ manual Add Figure / Building)
     const scanSection = document.createElement("div");
     scanSection.className = "platform-subblock platform-scan-card";
 
@@ -1101,13 +1568,47 @@ function renderDashboardPanel() {
       scanGrid.append(autoTagBtn);
     }
 
+    const manualPlaceRow = document.createElement("div");
+    manualPlaceRow.className = "platform-pill-group";
+
+    const addFigBtn = document.createElement("button");
+    addFigBtn.id = "platform-place-figure-btn";
+    addFigBtn.type = "button";
+    addFigBtn.dataset.toolId = "place-figure";
+    addFigBtn.className = activeTool === "place-figure" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+    addFigBtn.textContent = "+ Add figure";
+    addFigBtn.addEventListener("click", () => {
+      pendingTargetAction = null;
+      clearPendingMeasure();
+      clearPendingFrontPreview();
+      activeTool = activeTool === "place-figure" ? "none" : "place-figure";
+      setStatus(activeTool === "place-figure" ? "Tap on the board to place a figure." : "");
+      renderDashboardPanel();
+    });
+
+    const addTerBtn = document.createElement("button");
+    addTerBtn.id = "platform-place-terrain-btn";
+    addTerBtn.type = "button";
+    addTerBtn.dataset.toolId = "place-terrain";
+    addTerBtn.className = activeTool === "place-terrain" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+    addTerBtn.textContent = "+ Add building";
+    addTerBtn.addEventListener("click", () => {
+      pendingTargetAction = null;
+      clearPendingMeasure();
+      clearPendingFrontPreview();
+      activeTool = activeTool === "place-terrain" ? "none" : "place-terrain";
+      setStatus(activeTool === "place-terrain" ? "Tap on the board to place a building footprint." : "");
+      renderDashboardPanel();
+    });
+    manualPlaceRow.append(addFigBtn, addTerBtn);
+
     const scanStatusEl = document.createElement("p");
     scanStatusEl.id = "platform-scan-status";
     scanStatusEl.className = "platform-scan-status";
     scanStatusEl.textContent = scanStatusMessage;
     scanStatusEl.hidden = !scanStatusMessage;
 
-    scanSection.append(scanTitle, scanGrid, scanStatusEl);
+    scanSection.append(scanTitle, scanGrid, manualPlaceRow, scanStatusEl);
 
     // Quick 1-click 9" Deep-Strike Screening by team whenever team figures exist
     const hasRed = (snapshot?.figureObjects ?? []).some(fg => fg.team === "red");
@@ -1203,7 +1704,7 @@ function renderDashboardPanel() {
       }
       for (const r of rulers) {
         const d = measureBoardDistance(r.start, r.end, size, r.unit);
-        const tag = `${r.checkLoS ? "LoS " : ""}${formatDistance(d.distance, d.unit, 1)}`;
+        const tag = `${r.label ? `${r.label} · ` : (r.checkLoS ? "LoS " : "")}${formatDistance(d.distance, d.unit, 1)}`;
         chipWrap.append(makeItemChip({
           kind: "ruler",
           id: r.id,
@@ -1224,7 +1725,6 @@ function renderDashboardPanel() {
       itemsSection.append(itemsTitle, chipWrap);
 
       // Selected Figure Tactical Card
-      const selFig = getSelectedFigure();
       if (selFig) {
         const card = document.createElement("div");
         card.id = "platform-selected-figure-card";
@@ -1273,25 +1773,75 @@ function renderDashboardPanel() {
           teamRow.append(dot);
         }
 
+        // Front ("Vorne") Calibration & Locking Controls
         const rotWrap = document.createElement("div");
         rotWrap.className = "platform-field";
         const rotLbl = document.createElement("span");
+        rotLbl.id = "platform-fig-facing-label";
         rotLbl.className = "platform-field-hint";
-        rotLbl.textContent = `Facing: ${Math.round(selFig.facingDeg ?? 0)}° (${selFig.facingSource || "manual"})`;
+        rotLbl.textContent = formatFacingReadout(selFig);
+
+        const frontRow = document.createElement("div");
+        frontRow.className = "platform-front-row";
+
+        const setFrontBtn = document.createElement("button");
+        setFrontBtn.id = "platform-fig-set-front";
+        setFrontBtn.type = "button";
+        setFrontBtn.className = activeTool === "set-front" ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        setFrontBtn.textContent = activeTool === "set-front" ? "Click front…" : "Set front →";
+        setFrontBtn.title = "Click in front of this figure (or drag its green handle) — auto-tracking will respect it";
+        setFrontBtn.addEventListener("click", () => {
+          pendingTargetAction = null;
+          clearPendingMeasure();
+          clearPendingFrontPreview();
+          activeTool = activeTool === "set-front" ? "none" : "set-front";
+          setStatus(activeTool === "set-front" ? `Click on the board in front of ${selFig.name} to set its front.` : "");
+          renderDashboardPanel();
+        });
+
+        const rotLeftBtn = document.createElement("button");
+        rotLeftBtn.type = "button";
+        rotLeftBtn.className = "rd-btn rd-btn-ghost";
+        rotLeftBtn.textContent = "↺ -45°";
+        rotLeftBtn.title = "Rotate front 45° counter-clockwise & lock";
+        rotLeftBtn.addEventListener("click", () => void commitFigureFront(selFig, (selFig.facingDeg ?? 0) - 45, { lock: true }));
+
+        const rotRightBtn = document.createElement("button");
+        rotRightBtn.type = "button";
+        rotRightBtn.className = "rd-btn rd-btn-ghost";
+        rotRightBtn.textContent = "↻ +45°";
+        rotRightBtn.title = "Rotate front 45° clockwise & lock";
+        rotRightBtn.addEventListener("click", () => void commitFigureFront(selFig, (selFig.facingDeg ?? 0) + 45, { lock: true }));
+
+        frontRow.append(setFrontBtn, rotLeftBtn, rotRightBtn);
+        if (selFig.facingLockedByUser) {
+          const unlockBtn = document.createElement("button");
+          unlockBtn.id = "platform-fig-unlock-front";
+          unlockBtn.type = "button";
+          unlockBtn.className = "rd-btn rd-btn-ghost";
+          unlockBtn.textContent = "Auto";
+          unlockBtn.title = "Unlock manual front so auto-tracking decides facing";
+          unlockBtn.addEventListener("click", () => void commitFigureFront(selFig, selFig.facingDeg ?? 0, { lock: false }));
+          frontRow.append(unlockBtn);
+        }
+
         const rotSlider = document.createElement("input");
+        rotSlider.id = "platform-fig-facing-slider";
         rotSlider.type = "range";
         rotSlider.min = "0";
         rotSlider.max = "359";
         rotSlider.value = String(Math.round(selFig.facingDeg ?? 0));
         rotSlider.addEventListener("input", () => {
-          rotLbl.textContent = `Facing: ${rotSlider.value}° (manual)`;
-          selFig.facingDeg = Number(rotSlider.value);
+          const deg = Number(rotSlider.value);
+          rotLbl.textContent = `Front: ${deg}° (locked front)`;
+          selFig.facingDeg = deg;
+          window.TT_BEAMER_PLATFORM_OVERLAY?.setPendingFrontPreview?.({ figureId: selFig.id, facingDeg: deg });
         });
-        rotSlider.addEventListener("change", () => apiJson("/api/platform/objects/figures", {
-          method: "PATCH",
-          body: { boardId: activeBoardId, figure: { id: selFig.id, facingDeg: Number(rotSlider.value), facingSource: "manual" } },
-        }));
-        rotWrap.append(rotLbl, rotSlider);
+        rotSlider.addEventListener("change", () => {
+          clearPendingFrontPreview();
+          void commitFigureFront(selFig, Number(rotSlider.value), { lock: true });
+        });
+        rotWrap.append(rotLbl, frontRow, rotSlider);
 
         const actGrid = document.createElement("div");
         actGrid.className = "platform-pill-group";
@@ -1321,39 +1871,32 @@ function renderDashboardPanel() {
         });
 
         const moveBtn = document.createElement("button");
+        moveBtn.id = "platform-fig-ring-move";
         moveBtn.type = "button";
         moveBtn.className = selFig.showMoveRing ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
         moveBtn.textContent = `Move (${selFig.moveRange}")`;
-        moveBtn.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
-          method: "PATCH",
-          body: { boardId: activeBoardId, figure: { id: selFig.id, showMoveRing: !selFig.showMoveRing } },
-        }));
+        moveBtn.addEventListener("click", () => void toggleFigureRing(selFig, "showMoveRing", `${selFig.moveRange}" Move`));
+
+        const screenBtn = document.createElement("button");
+        screenBtn.id = "platform-fig-ring-screen";
+        screenBtn.type = "button";
+        screenBtn.className = selFig.showScreenRing ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        screenBtn.textContent = `Screen (${selFig.screenRange ?? 9}")`;
+        screenBtn.addEventListener("click", () => void toggleFigureRing(selFig, "showScreenRing", `${selFig.screenRange ?? 9}" Screen`));
 
         const rangeBtn = document.createElement("button");
+        rangeBtn.id = "platform-fig-ring-weapon";
         rangeBtn.type = "button";
         rangeBtn.className = selFig.showWeaponRing ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
         rangeBtn.textContent = `Range (${selFig.weaponRange}")`;
-        rangeBtn.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
-          method: "PATCH",
-          body: { boardId: activeBoardId, figure: { id: selFig.id, showWeaponRing: !selFig.showWeaponRing } },
-        }));
+        rangeBtn.addEventListener("click", () => void toggleFigureRing(selFig, "showWeaponRing", `${selFig.weaponRange}" Range`));
 
         const flamerBtn = document.createElement("button");
+        flamerBtn.id = "platform-fig-ring-cone";
         flamerBtn.type = "button";
         flamerBtn.className = selFig.showFacingArc ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-        flamerBtn.textContent = "Flamer arc";
-        flamerBtn.addEventListener("click", async () => {
-          await apiJson("/api/platform/objects/figures", {
-            method: "PATCH",
-            body: { boardId: activeBoardId, figure: { id: selFig.id, showFacingArc: !selFig.showFacingArc } },
-          });
-          if (!selFig.showFacingArc) {
-            await apiJson("/api/platform/objects/fx", {
-              method: "POST",
-              body: { boardId: activeBoardId, kind: "flamer", fromFigureId: selFig.id, range: selFig.facingArcRange || 10, spreadDeg: 50 },
-            });
-          }
-        });
+        flamerBtn.textContent = `Cone (${selFig.facingArcRange ?? 8}")`;
+        flamerBtn.addEventListener("click", () => void toggleFigureRing(selFig, "showFacingArc", `${selFig.facingArcRange ?? 8}" Cone`));
 
         const boomBtn = document.createElement("button");
         boomBtn.type = "button";
@@ -1364,7 +1907,21 @@ function renderDashboardPanel() {
           body: { boardId: activeBoardId, kind: "explosion", fromFigureId: selFig.id, range: 3.5 },
         }));
 
-        actGrid.append(losBtn, fireBtn, moveBtn, rangeBtn, flamerBtn, boomBtn);
+        const clearRingsBtn = document.createElement("button");
+        clearRingsBtn.type = "button";
+        clearRingsBtn.className = "rd-btn rd-btn-ghost";
+        clearRingsBtn.textContent = "Clear rings";
+        const figHasRings = Boolean(selFig.showMoveRing || selFig.showScreenRing || selFig.showWeaponRing || selFig.showAuraRing || selFig.showFacingArc);
+        clearRingsBtn.disabled = !figHasRings;
+        clearRingsBtn.addEventListener("click", () => apiJson("/api/platform/objects/figures", {
+          method: "PATCH",
+          body: {
+            boardId: activeBoardId,
+            figure: { id: selFig.id, showMoveRing: false, showScreenRing: false, showWeaponRing: false, showAuraRing: false, showFacingArc: false },
+          },
+        }));
+
+        actGrid.append(losBtn, fireBtn, moveBtn, screenBtn, rangeBtn, flamerBtn, boomBtn, clearRingsBtn);
         card.append(head, teamRow, rotWrap, actGrid);
         itemsSection.append(card);
       }
@@ -1472,6 +2029,7 @@ function renderDashboardPanel() {
     }));
 
     const roundLabel = document.createElement("span");
+    roundLabel.id = "platform-hud-round-label";
     roundLabel.className = "platform-score-badge";
     roundLabel.textContent = `Round ${state.round ?? 1}`;
 
@@ -1486,6 +2044,7 @@ function renderDashboardPanel() {
     }));
 
     const vpA = document.createElement("button");
+    vpA.id = "platform-hud-vpa";
     vpA.type = "button";
     vpA.className = "rd-btn rd-btn-ghost";
     vpA.textContent = `Blue: ${state.vpA ?? 0} +1`;
@@ -1495,6 +2054,7 @@ function renderDashboardPanel() {
     }));
 
     const vpB = document.createElement("button");
+    vpB.id = "platform-hud-vpb";
     vpB.type = "button";
     vpB.className = "rd-btn rd-btn-ghost";
     vpB.textContent = `Red: ${state.vpB ?? 0} +1`;
@@ -2112,31 +2672,45 @@ function renderBoardModulesPanel() {
       dashViewSel.add(new Option(lbl, val, curDashView === val, curDashView === val));
     }
 
+    const liveFpsSel = document.createElement("select");
+    liveFpsSel.id = "platform-settings-live-fps";
+    const curFps = getPreferredLiveCameraFps();
+    const fpsChoices = LIVE_FPS_OPTIONS.includes(curFps) ? LIVE_FPS_OPTIONS : [...LIVE_FPS_OPTIONS, curFps].sort((a, b) => a - b);
+    for (const val of fpsChoices) {
+      liveFpsSel.add(new Option(`${val} fps${val === 10 ? " (Recommended)" : ""}`, String(val), val === curFps, val === curFps));
+    }
+
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.className = "rd-btn rd-btn-primary";
     saveBtn.textContent = "Save size & grid";
-    saveBtn.addEventListener("click", () => savePatch({
-      features: { physicalScale: true },
-      physicalSize: { width: wIn.valueAsNumber, height: hIn.valueAsNumber, unit: unitSel.value },
-      surface: {
-        ...surface,
-        dashboardViewMode: dashViewSel.value,
-        matContrast: contrastSel.value,
-        tableShape: {
-          ...currentTableShape,
-          fitMode: tableShapeSel.value,
-          ...(tableShapeSel.value === "rectangle" ? { contour: null } : {}),
+    saveBtn.addEventListener("click", async () => {
+      const nextFps = Number(liveFpsSel.value) || 10;
+      liveCamera.setTargetFps(nextFps);
+      void syncStreamFpsToServer(nextFps);
+      await savePatch({
+        features: { physicalScale: true },
+        physicalSize: { width: wIn.valueAsNumber, height: hIn.valueAsNumber, unit: unitSel.value },
+        surface: {
+          ...surface,
+          dashboardViewMode: dashViewSel.value,
+          liveCameraFps: nextFps,
+          matContrast: contrastSel.value,
+          tableShape: {
+            ...currentTableShape,
+            fitMode: tableShapeSel.value,
+            ...(tableShapeSel.value === "rectangle" ? { contour: null } : {}),
+          },
+          gridOverlay: {
+            ...(surface.gridOverlay ?? {}),
+            enabled: gridEnabled,
+            kind: gridKindSel.value,
+            unit: unitSel.value,
+            showOnProjector: gridEnabled,
+          },
         },
-        gridOverlay: {
-          ...(surface.gridOverlay ?? {}),
-          enabled: gridEnabled,
-          kind: gridKindSel.value,
-          unit: unitSel.value,
-          showOnProjector: gridEnabled,
-        },
-      },
-    }));
+      });
+    });
 
     const autoCalTableBtn = document.createElement("button");
     autoCalTableBtn.id = "platform-auto-calibrate-table";
@@ -2204,6 +2778,9 @@ function renderBoardModulesPanel() {
       dims,
       labeledField("Unit", unitSel),
       labeledField("Dashboard background", dashViewSel),
+      labeledField("Live camera framerate", liveFpsSel, {
+        hint: "Higher FPS streams smoother live video (calibration automatically switches back to full 4K).",
+      }),
       labeledField("Table calibration shape", tableShapeSel, { hint: calSummary }),
       labeledField("Mat surface", contrastSel),
       gridCheck.wrap,
@@ -2395,11 +2972,11 @@ async function executeFigureTargetAction(fromId, toId) {
 
 let liveSocketSender = null;
 let lastRulerPreviewSentAt = 0;
+let pendingRulerPreviewTimer = null;
+let pendingRulerPreviewPayload = null;
 
-function sendLiveRulerPreview(ruler, { immediate = false } = {}) {
-  const now = performance.now();
-  if (!immediate && now - lastRulerPreviewSentAt < 33) return;
-  lastRulerPreviewSentAt = now;
+function dispatchRulerPreviewNow(ruler) {
+  lastRulerPreviewSentAt = performance.now();
   const payload = {
     type: "platform-ruler-preview",
     boardId: activeBoardId,
@@ -2418,9 +2995,117 @@ function sendLiveRulerPreview(ruler, { immediate = false } = {}) {
   }).catch(() => {});
 }
 
+function sendLiveRulerPreview(ruler, { immediate = false } = {}) {
+  if (pendingRulerPreviewTimer) {
+    clearTimeout(pendingRulerPreviewTimer);
+    pendingRulerPreviewTimer = null;
+  }
+  const now = performance.now();
+  if (immediate || now - lastRulerPreviewSentAt >= 33) {
+    pendingRulerPreviewPayload = null;
+    dispatchRulerPreviewNow(ruler);
+    return;
+  }
+  // Trailing flush ensures the final cursor hover/drag position ALWAYS projects cleanly!
+  pendingRulerPreviewPayload = ruler ?? null;
+  pendingRulerPreviewTimer = setTimeout(() => {
+    pendingRulerPreviewTimer = null;
+    const next = pendingRulerPreviewPayload;
+    pendingRulerPreviewPayload = null;
+    dispatchRulerPreviewNow(next);
+  }, Math.max(8, 34 - (now - lastRulerPreviewSentAt)));
+}
+
+function commitMeasurement(startAnchor, endAnchor, isLos) {
+  const boardId = activeBoardId;
+  if (!boardId || !startAnchor || !endAnchor) return;
+  const seg = resolveMeasureSegment(startAnchor, endAnchor);
+  clearPendingMeasure();
+
+  // If LoS tool between two snapped figures -> run exact figure-to-figure 3D/2D LoS check!
+  if (isLos && seg.figA && seg.figB && seg.figA.id !== seg.figB.id) {
+    void apiJson("/api/platform/objects/los", {
+      method: "POST",
+      body: { boardId, fromFigureId: seg.figA.id, toFigureId: seg.figB.id },
+    }).then(res => {
+      if (res.snapshot) applySnapshot(res.snapshot);
+      if (res.los) {
+        const tag = res.los.status === "blocked" ? "BLOCKED" : res.los.status === "cover" ? "COVER" : "CLEAR";
+        setStatus(`${res.los.fromName} → ${res.los.toName}: ${formatDistance(res.los.distance, res.los.unit, 1)} (${tag})`);
+      }
+    });
+    return;
+  }
+
+  if (Math.hypot(seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]) < 0.002) {
+    setStatus("Bases touching (0.0\").");
+    return;
+  }
+  const newRuler = {
+    id: `ruler-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    start: seg.start,
+    end: seg.end,
+    color: selectedColor,
+    checkLoS: isLos,
+    rangeBands: [6, 12, 18, 24],
+    persistent: true,
+    ...(seg.label ? { label: seg.label } : {}),
+  };
+  void apiJson("/api/platform/tools/ruler", {
+    method: "POST",
+    body: { boardId, ruler: newRuler },
+  }).then(res => {
+    const created = structuredClone(res?.ruler ?? newRuler);
+    if (res?.snapshot) applySnapshot(res.snapshot);
+    selectObject({ kind: "ruler", id: created.id });
+    const dist = measureBoardDistance(created.start, created.end, snapshot?.config?.physicalSize, created.unit);
+    setStatus(`${created.label ? `${created.label}: ` : ""}${formatDistance(dist.distance, dist.unit, 1)}`);
+    pushUndoEntry(isLos ? "Line of Sight check" : "Draw measurement", async () => {
+      const r = await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: created.id } });
+      if (r.snapshot) applySnapshot(r.snapshot);
+      if (selectedObject?.id === created.id) selectObject(null);
+    }, async () => {
+      const r = await apiJson("/api/platform/tools/ruler", { method: "POST", body: { boardId, ruler: created } });
+      if (r.snapshot) applySnapshot(r.snapshot);
+      selectObject({ kind: "ruler", id: created.id });
+    });
+  });
+}
+
 function wireStageInteractions() {
   const stage = document.getElementById("stage");
   if (!stage) return;
+
+  // Escape / right-click cancels pending click-to-click measure or Set front mode
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (pendingMeasureStart || rulerDragStart) {
+      clearPendingMeasure();
+      setStatus("Measurement cancelled.");
+    } else if (activeTool === "set-front" || draggingFrontFigureId) {
+      clearPendingFrontPreview();
+      activeTool = "none";
+      setStatus("");
+      renderDashboardPanel();
+    } else if (pendingTargetAction) {
+      pendingTargetAction = null;
+      setStatus("");
+      renderDashboardPanel();
+    }
+  });
+
+  stage.addEventListener("contextmenu", (event) => {
+    if (pendingMeasureStart || rulerDragStart || activeTool === "set-front") {
+      event.preventDefault();
+      clearPendingMeasure();
+      clearPendingFrontPreview();
+      if (activeTool === "set-front") {
+        activeTool = "none";
+        renderDashboardPanel();
+      }
+      setStatus("Cancelled.");
+    }
+  });
 
   stage.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
@@ -2500,8 +3185,54 @@ function wireStageInteractions() {
       return;
     }
 
-    // 2. Direct click/drag on Figures, Rulers, Templates & Buildings in Select/Move mode!
+    // 1b. Figure-attached ring tool armed -> tap any figure to toggle that ring directly on it!
+    if (activeTool.startsWith("fig-ring:")) {
+      event.stopPropagation();
+      const card = PRIMARY_TOOL_CARDS.find(c => c.id === activeTool);
+      const hitFig = findFigureAtStagePoint(pt, 1.75);
+      if (!hitFig) {
+        setStatus(`Tap directly on a figure to toggle ${card?.label || "ring"}.`);
+        return;
+      }
+      selectObject({ kind: "figure", id: hitFig.id });
+      activeTool = "none";
+      if (card?.figureRing) void toggleFigureRing(hitFig, card.figureRing, card.label);
+      renderDashboardPanel();
+      return;
+    }
+
+    // 1c. Set Front ("Vorne") tool armed -> select figure if none, else click in direction it faces!
+    if (activeTool === "set-front") {
+      event.stopPropagation();
+      const selFig = getSelectedFigure();
+      if (!selFig) {
+        const hitFig = findFigureAtStagePoint(pt, 1.75);
+        if (hitFig) {
+          selectObject({ kind: "figure", id: hitFig.id });
+          setStatus(`Now click on the board in front of ${hitFig.name} to set its front.`);
+        } else {
+          setStatus("Tap a figure first, then click in the direction it faces.");
+        }
+        return;
+      }
+      const deg = angleDegBetweenBoardPoints(selFig.position, pt);
+      clearPendingFrontPreview();
+      activeTool = "none";
+      void commitFigureFront(selFig, deg, { lock: true });
+      renderDashboardPanel();
+      return;
+    }
+
+    // 2. Direct click/drag on Selected Figure's Front Handle, Figures, Rulers, Templates & Buildings in Select mode!
     if (activeTool === "none") {
+      const selFig = getSelectedFigure();
+      if (selFig && hitTestSelectedFigureFrontHandle(event, selFig)) {
+        event.stopPropagation();
+        draggingFrontFigureId = selFig.id;
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPendingFrontPreview?.({ figureId: selFig.id, facingDeg: selFig.facingDeg ?? 0 });
+        setStatus(`Drag to aim ${selFig.name}'s front…`);
+        return;
+      }
       const hit = findObjectAtStagePoint(pt);
       if (!hit) {
         if (selectedObject) selectObject(null);
@@ -2514,12 +3245,18 @@ function wireStageInteractions() {
           return;
         }
         selectObject({ kind: "figure", id: hit.object.id });
-        draggingFigureId = hit.object.id;
-        draggingFigureStartPose = {
-          position: [...hit.object.position],
-          facingDeg: hit.object.facingDeg ?? 0,
-          facingSource: hit.object.facingSource ?? "manual",
-        };
+        // Suppress dragging camera-tracked figures while Live Tracking is active (Point 5!)
+        const allowManualDrag = !(liveTrackTimer && hit.object.source === "camera-track");
+        if (allowManualDrag) {
+          draggingFigureId = hit.object.id;
+          draggingFigureStartPose = {
+            position: [...hit.object.position],
+            facingDeg: hit.object.facingDeg ?? 0,
+            facingSource: hit.object.facingSource ?? "manual",
+          };
+        } else {
+          setStatus(`${hit.object.name} selected (position follows live camera tracking).`);
+        }
       } else if (hit.kind === "ruler") {
         selectObject({ kind: "ruler", id: hit.object.id });
         setStatus("Measurement selected — press Del to remove.");
@@ -2534,15 +3271,30 @@ function wireStageInteractions() {
 
     event.stopPropagation();
 
+    // 3. Measure / Line-of-Sight: supports BOTH click-1 -> click-2 (with Figure Snap!) AND drag!
     if (activeTool === "ruler" || activeTool === "los") {
-      rulerDragStart = pt;
+      const hitFig = findFigureAtStagePoint(pt, 1.65);
+      const anchor = { point: hitFig ? [...hitFig.position] : pt, figure: hitFig };
+      if (pendingMeasureStart) {
+        if (pendingMeasureStart.figure && anchor.figure && pendingMeasureStart.figure.id === anchor.figure.id) {
+          clearPendingMeasure();
+          setStatus("Measurement cancelled.");
+          return;
+        }
+        commitMeasurement(pendingMeasureStart, anchor, activeTool === "los");
+        return;
+      }
+      rulerDragStart = anchor;
+      rulerPointerDownClient = { x: event.clientX, y: event.clientY };
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(hitFig?.id ?? null);
       const preview = {
         id: "preview-ruler",
-        start: pt,
-        end: pt,
+        start: anchor.point,
+        end: anchor.point,
         color: selectedColor,
         checkLoS: activeTool === "los",
         rangeBands: [6, 12, 18, 24],
+        ...(hitFig ? { label: hitFig.name } : {}),
       };
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
       sendLiveRulerPreview(preview, { immediate: true });
@@ -2578,36 +3330,70 @@ function wireStageInteractions() {
   stage.addEventListener("pointermove", (event) => {
     const pt = getStageNormPoint(event);
     if (!pt) return;
+
+    // Dragging selected figure's Front handle OR hovering in Set-Front mode
+    if (draggingFrontFigureId || activeTool === "set-front") {
+      const figId = draggingFrontFigureId || (selectedObject?.kind === "figure" ? selectedObject.id : null);
+      const fig = figId ? (snapshot?.figureObjects ?? []).find(f => f.id === figId) : null;
+      if (fig) {
+        const deg = angleDegBetweenBoardPoints(fig.position, pt);
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPendingFrontPreview?.({ figureId: fig.id, facingDeg: deg });
+        setStatus(`${fig.name} front: ${Math.round(deg)}°`);
+      }
+      return;
+    }
+
     if (draggingFigureId) {
       const fig = (snapshot?.figureObjects ?? []).find(f => f.id === draggingFigureId);
       if (fig) {
         const dx = pt[0] - fig.position[0];
         const dy = pt[1] - fig.position[1];
-        if (Math.hypot(dx, dy) > 0.004) {
-          fig.facingDeg = Number((((Math.atan2(dy, dx) * 180) / Math.PI) + 360) % 360);
+        if (!fig.facingLockedByUser && Math.hypot(dx, dy) > 0.004) {
+          fig.facingDeg = angleDegBetweenBoardPoints(fig.position, pt);
           fig.facingSource = "movement";
         }
         fig.position = pt;
       }
       return;
     }
-    if (!rulerDragStart || (activeTool !== "ruler" && activeTool !== "los")) return;
-    const preview = {
-      id: "preview-ruler",
-      start: rulerDragStart,
-      end: pt,
-      color: selectedColor,
-      checkLoS: activeTool === "los",
-      rangeBands: [6, 12, 18, 24],
-    };
-    window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
-    sendLiveRulerPreview(preview);
-    const dist = measureBoardDistance(rulerDragStart, pt, snapshot?.config?.physicalSize);
-    setStatus(`Distance: ${formatDistance(dist.distance, dist.unit)}`);
+
+    if (activeTool === "ruler" || activeTool === "los") {
+      const activeStart = rulerDragStart || pendingMeasureStart;
+      const hoverFig = findFigureAtStagePoint(pt, 1.65);
+      const snapFig = hoverFig && hoverFig.id !== activeStart?.figure?.id ? hoverFig : null;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(snapFig?.id ?? null);
+      if (!activeStart) return;
+
+      const endAnchor = { point: snapFig ? [...snapFig.position] : pt, figure: snapFig };
+      const seg = resolveMeasureSegment(activeStart, endAnchor);
+      const preview = {
+        id: "preview-ruler",
+        start: seg.start,
+        end: seg.end,
+        color: selectedColor,
+        checkLoS: activeTool === "los",
+        rangeBands: [6, 12, 18, 24],
+        ...(seg.label ? { label: seg.label } : {}),
+      };
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
+      sendLiveRulerPreview(preview);
+      const dist = measureBoardDistance(seg.start, seg.end, snapshot?.config?.physicalSize);
+      setStatus(`${seg.label ? `${seg.label}: ` : "Distance: "}${formatDistance(dist.distance, dist.unit, 1)}`);
+    }
   }, true);
 
-  function finishRulerDrag(event, cancelled = false) {
+  function finishStagePointer(event, cancelled = false) {
     const pt = cancelled ? null : getStageNormPoint(event);
+    if (draggingFrontFigureId) {
+      const figId = draggingFrontFigureId;
+      clearPendingFrontPreview();
+      const fig = (snapshot?.figureObjects ?? []).find(f => f.id === figId);
+      if (fig && pt && !cancelled) {
+        const deg = angleDegBetweenBoardPoints(fig.position, pt);
+        void commitFigureFront(fig, deg, { lock: true });
+      }
+      return;
+    }
     if (draggingFigureId) {
       const boardId = activeBoardId;
       const figId = draggingFigureId;
@@ -2637,47 +3423,35 @@ function wireStageInteractions() {
       return;
     }
     if (!rulerDragStart || (activeTool !== "ruler" && activeTool !== "los")) return;
-    const boardId = activeBoardId;
-    const start = rulerDragStart;
+    const startAnchor = rulerDragStart;
+    const downClient = rulerPointerDownClient;
     const isLos = activeTool === "los";
     rulerDragStart = null;
-    if (cancelled || !pt || Math.hypot(pt[0] - start[0], pt[1] - start[1]) < 0.004) {
-      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(null);
-      sendLiveRulerPreview(null, { immediate: true });
+    rulerPointerDownClient = null;
+    if (cancelled || !pt) {
+      clearPendingMeasure();
       return;
     }
-    const newRuler = {
-      id: `ruler-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      start,
-      end: pt,
-      color: selectedColor,
-      checkLoS: isLos,
-      rangeBands: [6, 12, 18, 24],
-      persistent: true,
+    const dragPx = downClient ? Math.hypot(event.clientX - downClient.x, event.clientY - downClient.y) : 999;
+    // Short click (< 8px move): pin Point A and wait for Click 2 (click-to-click measure!)
+    if (dragPx < 8) {
+      pendingMeasureStart = startAnchor;
+      setStatus(startAnchor.figure
+        ? `Start: ${startAnchor.figure.name} — click a 2nd figure or point (Esc to cancel).`
+        : "Point 1 set — click a 2nd point or figure (Esc to cancel).");
+      return;
+    }
+    // Drag (>= 8px): commit immediately to end point (or snapped end figure!)
+    const endFig = findFigureAtStagePoint(pt, 1.65);
+    const endAnchor = {
+      point: (endFig && endFig.id !== startAnchor.figure?.id) ? [...endFig.position] : pt,
+      figure: (endFig && endFig.id !== startAnchor.figure?.id) ? endFig : null,
     };
-    void apiJson("/api/platform/tools/ruler", {
-      method: "POST",
-      body: { boardId, ruler: newRuler },
-    }).then(res => {
-      const created = structuredClone(res?.ruler ?? newRuler);
-      selectObject({ kind: "ruler", id: created.id });
-      pushUndoEntry(isLos ? "Line of Sight check" : "Draw measurement", async () => {
-        const r = await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: created.id } });
-        if (r.snapshot) applySnapshot(r.snapshot);
-        if (selectedObject?.id === created.id) selectObject(null);
-      }, async () => {
-        const r = await apiJson("/api/platform/tools/ruler", { method: "POST", body: { boardId, ruler: created } });
-        if (r.snapshot) applySnapshot(r.snapshot);
-        selectObject({ kind: "ruler", id: created.id });
-      });
-    }).finally(() => {
-      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(null);
-      sendLiveRulerPreview(null, { immediate: true });
-    });
+    commitMeasurement(startAnchor, endAnchor, isLos);
   }
 
-  stage.addEventListener("pointerup", (event) => finishRulerDrag(event, false), true);
-  stage.addEventListener("pointercancel", (event) => finishRulerDrag(event, true), true);
+  stage.addEventListener("pointerup", (event) => finishStagePointer(event, false), true);
+  stage.addEventListener("pointercancel", (event) => finishStagePointer(event, true), true);
 }
 
 const api = {
@@ -2686,6 +3460,9 @@ const api = {
   selectObject,
   deleteSelectedObject,
   setDashboardLiveCameraMode,
+  setDashboardLiveCameraFps,
+  commitFigureFront,
+  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart),
   openNewBoardWizard,
   closeNewBoardWizard,
   setSender(fn) {
@@ -2696,6 +3473,10 @@ const api = {
     activeTool = "none";
     scanStatusMessage = "";
     lastCalibratedAt = null;
+    lastDashboardRenderKey = "";
+    pendingNewFigureBuffer = [];
+    clearPendingMeasure();
+    clearPendingFrontPreview();
     selectObject(null);
     window.TT_BEAMER_DASHBOARD_UNDO?.setActiveBoardId?.(boardId);
     if (liveTrackTimer) {
@@ -2713,10 +3494,15 @@ if (typeof window !== "undefined") {
   window.TT_BEAMER_PLATFORM_CONTROLS = api;
   const boot = () => {
     window.TT_BEAMER_DASHBOARD_UNDO?.setDeleteHandler?.(deleteSelectedObject);
-    window.TT_BEAMER_DASHBOARD_UNDO?.subscribe?.(() => renderDashboardPanel());
+    window.TT_BEAMER_DASHBOARD_UNDO?.subscribe?.(() => patchDashboardDynamicState());
 
-    // Keep modular panel visibility & live camera preview in sync when rooms/animations or view mode change!
+    // Keep modular panel visibility & live camera preview in sync ONLY when classic panels or view actually change!
     const mo = new MutationObserver(() => {
+      const c = detectClassicDashboardContent();
+      const view = document.getElementById("control-panel")?.dataset?.activeView || "";
+      const nextClassicKey = `${c.hasRoomAnims ? 1 : 0}${c.hasInsideAnims ? 1 : 0}${c.hasOutsideAnims ? 1 : 0}${c.hasRunningAnims ? 1 : 0}|${view}`;
+      if (nextClassicKey === lastClassicContentKey) return;
+      lastClassicContentKey = nextClassicKey;
       syncDashboardToolButtonVisibility();
       renderDashboardPanel();
       liveCamera.updateCanvasVisibility();

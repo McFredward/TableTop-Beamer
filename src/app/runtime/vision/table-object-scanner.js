@@ -149,10 +149,32 @@ function computeActivePattern3dCue(darkSmall, patternSmall, patternSpec = {}, in
     }
   }
 
-  brightSamples.sort((a, b) => a - b);
-  darkSamples.sort((a, b) => a - b);
-  const medBright = brightSamples[Math.floor(brightSamples.length * 0.5)] ?? 0;
-  const medDark = darkSamples.length ? (darkSamples[Math.floor(darkSamples.length * 0.5)] ?? 0) : 0;
+  // Per-row median bright/dark lift cancels DLP color-wheel horizontal banding!
+  const rowBright = new Float32Array(h);
+  const rowDark = new Float32Array(h);
+  const rowContrast = new Float32Array(h);
+  const allBright = [];
+  const allDark = [];
+  for (let y = 0; y < h; y++) {
+    const rb = [];
+    const rd = [];
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      const st = expectedState[idx];
+      if (st === 1) { rb.push(deltaLum[idx]); if ((x & 1) === 0 && (y & 1) === 0) allBright.push(deltaLum[idx]); }
+      else if (st === -1) { rd.push(deltaLum[idx]); if ((x & 1) === 0 && (y & 1) === 0) allDark.push(deltaLum[idx]); }
+    }
+    rb.sort((a, b) => a - b);
+    rd.sort((a, b) => a - b);
+    rowBright[y] = rb.length ? rb[Math.floor(rb.length * 0.5)] : 0;
+    rowDark[y] = rd.length ? rd[Math.floor(rd.length * 0.5)] : 0;
+    rowContrast[y] = rowBright[y] - rowDark[y];
+  }
+
+  allBright.sort((a, b) => a - b);
+  allDark.sort((a, b) => a - b);
+  const medBright = allBright[Math.floor(allBright.length * 0.5)] ?? 0;
+  const medDark = allDark.length ? (allDark[Math.floor(allDark.length * 0.5)] ?? 0) : 0;
   const contrast = medBright - medDark;
   if (contrast < 14) {
     return { valid: false, contrast, phaseShiftMask: null, occludedBrightMask: null };
@@ -162,15 +184,21 @@ function computeActivePattern3dCue(darkSmall, patternSmall, patternSpec = {}, in
   // occludedBrightMask: expected-bright cells that stayed dark -> 3D object body OR cast shadow (confirms real 3D height!)
   const phaseShiftMask = new Uint8Array(total);
   const occludedBrightMask = new Uint8Array(total);
-  const phaseCut = medDark + contrast * 0.42;
-  const shadowCut = medDark + contrast * 0.30;
 
-  for (let i = 0; i < total; i++) {
-    const st = expectedState[i];
-    if (st === -1 && deltaLum[i] >= phaseCut) {
-      phaseShiftMask[i] = 1;
-    } else if (st === 1 && deltaLum[i] <= shadowCut) {
-      occludedBrightMask[i] = 1;
+  for (let y = 0; y < h; y++) {
+    const rDark = rowContrast[y] >= 14 ? rowDark[y] : medDark;
+    const rCont = rowContrast[y] >= 14 ? rowContrast[y] : contrast;
+    const phaseCut = rDark + rCont * 0.42;
+    const shadowCut = rDark + rCont * 0.30;
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      const i = rowOff + x;
+      const st = expectedState[i];
+      if (st === -1 && deltaLum[i] >= phaseCut) {
+        phaseShiftMask[i] = 1;
+      } else if (st === 1 && deltaLum[i] <= shadowCut) {
+        occludedBrightMask[i] = 1;
+      }
     }
   }
 
@@ -186,6 +214,33 @@ function perceptualDiff(r1, g1, b1, r2, g2, b2) {
   return Math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db + 0.48 * (dRG * dRG + dBG * dBG));
 }
 
+function buildDilatedProjectorBinaryMask(projectorMask, w, h, dilateRadius = 4) {
+  if (!projectorMask) return null;
+  const bin = new Uint8Array(w * h);
+  if (projectorMask instanceof Uint8Array && projectorMask.length === w * h) {
+    for (let i = 0; i < w * h; i++) bin[i] = projectorMask[i] ? 1 : 0;
+  } else if (projectorMask.rgba && projectorMask.width > 0 && projectorMask.height > 0) {
+    const pw = projectorMask.width;
+    const ph = projectorMask.height;
+    const src = projectorMask.rgba;
+    const sxStep = pw / w;
+    const syStep = ph / h;
+    for (let y = 0; y < h; y++) {
+      const sy = Math.min(ph - 1, Math.floor((y + 0.5) * syStep));
+      for (let x = 0; x < w; x++) {
+        const sx = Math.min(pw - 1, Math.floor((x + 0.5) * sxStep));
+        const off = (sy * pw + sx) * 4;
+        const a = src[off + 3];
+        const lum = src[off] + src[off + 1] + src[off + 2];
+        if (a > 12 && lum > 28) bin[y * w + x] = 1;
+      }
+    }
+  } else {
+    return null;
+  }
+  return dilateRadius > 0 ? morphOp(bin, w, h, dilateRadius, true) : bin;
+}
+
 function buildDiffMask(refSmall, curSmall, {
   tableContour = null,
   threshold = null,
@@ -193,6 +248,7 @@ function buildDiffMask(refSmall, curSmall, {
   openRadius = 1,
   suppressShadows = true,
   suppressProjectedOverlays = false,
+  projectorMask = null,
   patternSmall = null,
   patternSpec = null,
   noiseMultiplier = 3.5,
@@ -205,6 +261,7 @@ function buildDiffMask(refSmall, curSmall, {
   const contourXY = Array.isArray(tableContour) && tableContour.length >= 3
     ? tableContour.map(([x, y]) => ({ x, y }))
     : null;
+  const projBin = buildDilatedProjectorBinaryMask(projectorMask, w, h, 4);
 
   const sampleDiffs = [];
   for (let y = 0; y < h; y++) {
@@ -223,12 +280,30 @@ function buildDiffMask(refSmall, curSmall, {
       const b2 = refSmall.rgba[off + 2];
       let d = perceptualDiff(r1, g1, b1, r2, g2, b2);
 
-      // Continuous live-track projector overlay guard:
-      // Projector light is purely additive (channels rise without dropping below the table surface)
-      // and adds saturated neon UI glow (cyan rulers, blue/red/amber figure rings, objective circles).
-      // Attenuating purely-additive saturated glow stops old projected rings from locking up tracking
-      // after a miniature is picked up and moved!
-      if (suppressProjectedOverlays && d > 12) {
+      // 1. Exact Known-Projector Self-Illumination Subtraction (objectives, move rings, rulers, labels!):
+      //    Projector light is purely additive (plus DLP color-wheel rolling-shutter tinting).
+      //    Inside any pixel currently projected by TT-Beamer, reject pixels that did not genuinely
+      //    darken/occlude the tabletop (physical opaque miniatures drop luminance/channels strongly!).
+      if (projBin && projBin[idx] && d > 8) {
+        const yRef = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+        const yCur = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+        const minDelta = Math.min(r1 - r2, g1 - g2, b1 - b2);
+        const maxDelta = Math.max(r1 - r2, g1 - g2, b1 - b2);
+        // Any additive brightening, white/blue ring stroke, or DLP color-wheel tint where luminance
+        // does not drop substantially below the empty table is projector self-illumination!
+        const isPureProjectorLight =
+          yCur >= yRef - 16 ||
+          (minDelta >= -24 && maxDelta >= 6) ||
+          (yRef >= 95 && yCur >= yRef * 0.78 && maxDelta >= -4);
+        if (isPureProjectorLight) {
+          d *= 0.04;
+        }
+      }
+
+      // 2. Fallback Continuous Live-Track Additive Projector Guard (even without explicit mask):
+      //    On light/bright tables (yRef >= 95), physical opaque miniatures darken/color the table;
+      //    only the beamer makes a bright tabletop glow brighter without channels dropping!
+      if (suppressProjectedOverlays && d > 10) {
         const yRef = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
         const yCur = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
         const minDelta = Math.min(r1 - r2, g1 - g2, b1 - b2);
@@ -239,8 +314,10 @@ function buildDiffMask(refSmall, curSmall, {
         const maxRef = Math.max(r2, g2, b2);
         const minRef = Math.min(r2, g2, b2);
         const satRef = maxRef > 15 ? (maxRef - minRef) / maxRef : 0;
-        if (yRef >= 100 && yCur > yRef + 6 && maxDelta >= 16 && minDelta >= -24 && satCur > satRef + 0.12) {
-          d *= 0.12;
+        const isBrightAdditiveGlow = yRef >= 95 && yCur > yRef + 4 && minDelta >= -20 && maxDelta >= 10;
+        const isSaturatedAdditiveGlow = yRef >= 95 && yCur > yRef - 4 && maxDelta >= 14 && minDelta >= -26 && satCur > satRef + 0.10;
+        if (isBrightAdditiveGlow || isSaturatedAdditiveGlow) {
+          d *= 0.06;
         }
       }
 
@@ -638,14 +715,217 @@ export function scanTerrainFromFrames(emptyFrame, terrainFrame, {
 // 2. Multi-Cue Zero-Training Rotation Estimator (Front-Pip -> PCA Shape -> Movement)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 2a. Polar Visual Orientation Descriptor (36 bins x 10 deg) for User-Set "Front" ("Vorne")
+//     Captures the visual silhouette & color/luma asymmetry around a figure's base relative to
+//     the user's chosen facingDeg, so auto-tracking respects AND tracks physical rotation!
+// ---------------------------------------------------------------------------
+
+export function extractPolarOrientationSignature(curFrame, normPos, baseRadiusPx, refFacingDeg = 0, {
+  refFrame = null,
+} = {}) {
+  if (!curFrame?.rgba || !Array.isArray(normPos) || !(baseRadiusPx >= 3)) return null;
+  const fw = curFrame.width;
+  const fh = curFrame.height;
+  const rgba = curFrame.rgba;
+  const refRgba = refFrame?.width === fw && refFrame?.height === fh ? refFrame.rgba : null;
+  const cx = normPos[0] * fw;
+  const cy = normPos[1] * fh;
+  const rInner = Math.max(2, baseRadiusPx * 0.25);
+  const rOuter = Math.max(rInner + 3, baseRadiusPx * 1.85); // includes protruding wings/weapons/barrels!
+
+  const BINS = 36;
+  const sums = new Float64Array(BINS);
+  const counts = new Float64Array(BINS);
+  const x0 = Math.max(0, Math.floor(cx - rOuter));
+  const x1 = Math.min(fw - 1, Math.ceil(cx + rOuter));
+  const y0 = Math.max(0, Math.floor(cy - rOuter));
+  const y1 = Math.min(fh - 1, Math.ceil(cy + rOuter));
+
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const r = Math.hypot(dx, dy);
+      if (r < rInner || r > rOuter) continue;
+      const off = (y * fw + x) * 4;
+      let weight;
+      if (refRgba) {
+        const diff = perceptualDiff(rgba[off], rgba[off + 1], rgba[off + 2], refRgba[off], refRgba[off + 1], refRgba[off + 2]);
+        weight = diff > 14 ? (diff / 100) * (r / Math.max(1, baseRadiusPx)) : 0;
+      } else {
+        const lum = (0.299 * rgba[off] + 0.587 * rgba[off + 1] + 0.114 * rgba[off + 2]) / 255;
+        weight = (1 - lum) * (r / Math.max(1, baseRadiusPx));
+      }
+      const absDeg = normalizeAngleDeg((Math.atan2(dy, dx) * 180) / Math.PI);
+      const relDeg = normalizeAngleDeg(absDeg - refFacingDeg);
+      const bin = Math.min(BINS - 1, Math.floor((relDeg / 360) * BINS));
+      sums[bin] += weight;
+      counts[bin] += 1;
+    }
+  }
+
+  const raw = new Float64Array(BINS);
+  let mean = 0;
+  for (let i = 0; i < BINS; i++) {
+    raw[i] = counts[i] > 0 ? sums[i] / counts[i] : 0;
+    mean += raw[i];
+  }
+  mean /= BINS;
+  let variance = 0;
+  for (let i = 0; i < BINS; i++) variance += (raw[i] - mean) ** 2;
+  const std = Math.sqrt(variance / BINS);
+  const anisotropy = mean > 1e-4 ? Math.min(1, std / (mean + 0.08)) : 0;
+
+  // Smooth lightly [0.25, 0.5, 0.25] & z-normalize for illumination-invariant correlation
+  const smoothed = new Float64Array(BINS);
+  for (let i = 0; i < BINS; i++) {
+    smoothed[i] = 0.25 * raw[(i + BINS - 1) % BINS] + 0.5 * raw[i] + 0.25 * raw[(i + 1) % BINS];
+  }
+  let sMean = 0;
+  for (let i = 0; i < BINS; i++) sMean += smoothed[i];
+  sMean /= BINS;
+  let normSq = 0;
+  for (let i = 0; i < BINS; i++) {
+    smoothed[i] -= sMean;
+    normSq += smoothed[i] * smoothed[i];
+  }
+  const norm = Math.sqrt(normSq);
+  const bins = Array.from(smoothed, v => Number((norm > 1e-6 ? v / norm : 0).toFixed(4)));
+  return {
+    refFacingDeg: Number(normalizeAngleDeg(refFacingDeg).toFixed(1)),
+    anisotropy: Number(anisotropy.toFixed(4)),
+    bins,
+  };
+}
+
+// Match current 36-bin polar signature (captured at 0 deg) against user's reference signature
+// (captured at prevSig.refFacingDeg) to recover exact physical rotation delta!
+export function estimateRotationFromSignature(prevSig, curSigZero) {
+  if (!prevSig?.bins || !curSigZero?.bins || prevSig.bins.length !== 36 || curSigZero.bins.length !== 36) {
+    return null;
+  }
+  if ((prevSig.anisotropy ?? 0) < 0.08 || (curSigZero.anisotropy ?? 0) < 0.08) {
+    return null;
+  }
+  const BINS = 36;
+  const scores = new Float64Array(BINS);
+  let bestIdx = 0;
+  let bestScore = -Infinity;
+  for (let shift = 0; shift < BINS; shift++) {
+    let dot = 0;
+    for (let i = 0; i < BINS; i++) {
+      // curSigZero bin ((i + shift) % 36) corresponds to prevSig bin i when figure faces shift*10 deg!
+      dot += prevSig.bins[i] * curSigZero.bins[(i + shift) % BINS];
+    }
+    scores[shift] = dot;
+    if (dot > bestScore) {
+      bestScore = dot;
+      bestIdx = shift;
+    }
+  }
+  // Find best non-adjacent peak (at least 40 deg away) to check confidence margin
+  let secondBest = -Infinity;
+  for (let k = 0; k < BINS; k++) {
+    const dist = Math.min(Math.abs(k - bestIdx), BINS - Math.abs(k - bestIdx));
+    if (dist >= 4 && scores[k] > secondBest) secondBest = scores[k];
+  }
+  const margin = bestScore - (Number.isFinite(secondBest) ? secondBest : 0);
+  if (bestScore < 0.56 || margin < 0.08) return null;
+
+  // Parabolic sub-bin interpolation (~2 deg angular resolution)
+  const sPrev = scores[(bestIdx + BINS - 1) % BINS];
+  const sCurr = scores[bestIdx];
+  const sNext = scores[(bestIdx + 1) % BINS];
+  const denom = sPrev - 2 * sCurr + sNext;
+  const frac = Math.abs(denom) > 1e-6 ? Math.max(-0.5, Math.min(0.5, 0.5 * (sPrev - sNext) / denom)) : 0;
+  const facingDeg = normalizeAngleDeg((bestIdx + frac) * (360 / BINS));
+  return { facingDeg: Number(facingDeg.toFixed(1)), confidence: Number(bestScore.toFixed(3)), margin: Number(margin.toFixed(3)) };
+}
+
+// Find the maximum inscribed solid circle inside a detected miniature silhouette via Chamfer DT.
+// Protruding wings, weapons, claws, and banners have thin DT (1-2px), while the solid circular
+// base forms the global maximum inscribed disk — placing base center & radius DEAD-ON the base!
+function findInscribedBaseCircle(comp, w, h) {
+  if (!comp?.pixels?.length || comp.pixels.length < 6) {
+    return { cx: comp.cx, cy: comp.cy, radiusPx: Math.sqrt(Math.max(1, comp.area) / Math.PI) };
+  }
+  const bw = comp.maxX - comp.minX + 3;
+  const bh = comp.maxY - comp.minY + 3;
+  const mask = new Uint8Array(bw * bh);
+  for (const idx of comp.pixels) {
+    const lx = (idx % w) - comp.minX + 1;
+    const ly = Math.floor(idx / w) - comp.minY + 1;
+    mask[ly * bw + lx] = 1;
+  }
+  const dt = new Float32Array(bw * bh);
+  const INF = 1e6;
+  for (let i = 0; i < bw * bh; i++) dt[i] = mask[i] ? INF : 0;
+  for (let y = 1; y < bh - 1; y++) {
+    for (let x = 1; x < bw - 1; x++) {
+      const i = y * bw + x;
+      if (!mask[i]) continue;
+      dt[i] = Math.min(dt[i], dt[i - 1] + 1, dt[i - bw] + 1, dt[i - bw - 1] + 1.414, dt[i - bw + 1] + 1.414);
+    }
+  }
+  let maxDt = 0;
+  for (let y = bh - 2; y >= 1; y--) {
+    for (let x = bw - 2; x >= 1; x--) {
+      const i = y * bw + x;
+      if (!mask[i]) continue;
+      dt[i] = Math.min(dt[i], dt[i + 1] + 1, dt[i + bw] + 1, dt[i + bw + 1] + 1.414, dt[i + bw - 1] + 1.414);
+      if (dt[i] > maxDt) maxDt = dt[i];
+    }
+  }
+  if (maxDt < 1.2) {
+    return { cx: comp.cx, cy: comp.cy, radiusPx: Math.sqrt(comp.area / Math.PI) };
+  }
+  // Sub-pixel weighted centroid of the core plateau (>= 88% of maxDt)
+  const cut = maxDt * 0.88;
+  let sumX = 0, sumY = 0, wSum = 0;
+  for (let y = 1; y < bh - 1; y++) {
+    for (let x = 1; x < bw - 1; x++) {
+      const v = dt[y * bw + x];
+      if (v >= cut) {
+        const wt = (v - cut + 0.15) * (v - cut + 0.15);
+        sumX += (x - 1 + comp.minX) * wt;
+        sumY += (y - 1 + comp.minY) * wt;
+        wSum += wt;
+      }
+    }
+  }
+  return {
+    cx: wSum > 0 ? sumX / wSum : comp.cx,
+    cy: wSum > 0 ? sumY / wSum : comp.cy,
+    radiusPx: maxDt,
+  };
+}
+
 export function estimateMiniatureRotation(comp, curFrame, scale, {
   previousFigure = null,
   newNormPos = null,
   physicalSize = { width: 44, height: 30, unit: "in" },
   refFrame = null,
   baseCenterFull = null,
+  baseRadiusFull = null,
   maxSpanIn = null,
 } = {}) {
+  // Priority 0: Respect user-defined "Front" ("Vorne")!
+  // Never let noisy movement vectors overwrite a user-calibrated figure front.
+  // If we have a visual polar orientation signature, track real physical turns smoothly!
+  if (previousFigure?.facingLockedByUser === true) {
+    if (previousFigure.orientationSignature && newNormPos && baseRadiusFull >= 4) {
+      const curSigZero = extractPolarOrientationSignature(curFrame, newNormPos, baseRadiusFull, 0, { refFrame });
+      const matched = estimateRotationFromSignature(previousFigure.orientationSignature, curSigZero);
+      if (matched) {
+        return { facingDeg: matched.facingDeg, facingSource: "user-tracked" };
+      }
+    }
+    return {
+      facingDeg: previousFigure.facingDeg ?? 0,
+      facingSource: previousFigure.facingSource === "user-tracked" ? "user-tracked" : "manual",
+    };
+  }
   const fw = curFrame.width;
   const fh = curFrame.height;
   const rgba = curFrame.rgba;
@@ -995,8 +1275,8 @@ function splitTouchingFigureComponents(components, w, h, curSmall, boardWIn, boa
     const maxSpanIn = Math.max(spanWIn, spanHIn);
     const minSpanIn = Math.min(spanWIn, spanHIn);
 
-    // Only attempt splitting on blobs big enough to be >=2 touching bases (including infantry touching a tank!)
-    if (comp.area < 24 || maxSpanIn < 2.1 || minSpanIn > 4.4) {
+    // Split blobs big enough to be >=2 close-standing bases (two 25mm bases touch at ~1.55" total span!)
+    if (comp.area < 14 || maxSpanIn < 1.45 || minSpanIn > 4.4) {
       out.push(comp);
       continue;
     }
@@ -1039,8 +1319,8 @@ function splitTouchingFigureComponents(components, w, h, curSmall, boardWIn, boa
       }
     }
 
-    // Collect local maxima candidates above minimum miniature base radius (~0.32")
-    const minPeakDt = Math.max(1.8, 0.30 * pxPerIn);
+    // Collect local maxima candidates above minimum miniature base radius (~0.24")
+    const minPeakDt = Math.max(1.4, 0.24 * pxPerIn);
     const rawPeaks = [];
     for (let y = 1; y < bh - 1; y++) {
       for (let x = 1; x < bw - 1; x++) {
@@ -1059,8 +1339,8 @@ function splitTouchingFigureComponents(components, w, h, curSmall, boardWIn, boa
     }
     rawPeaks.sort((a, b) => b.dt - a.dt);
 
-    // Non-maximum suppression: peaks must be separated by at least 1.20" (minimum base-to-base center distance)
-    const minSepPx = Math.max(4, 1.20 * pxPerIn);
+    // Non-maximum suppression: peaks separated by at least 0.78" (~20mm, separates 25mm/32mm bases shoulder-to-shoulder!)
+    const minSepPx = Math.max(3, 0.78 * pxPerIn);
     const peaks = [];
     for (const pk of rawPeaks) {
       if (peaks.every(other => Math.hypot(other.lx - pk.lx, other.ly - pk.ly) >= minSepPx)) {
@@ -1073,12 +1353,13 @@ function splitTouchingFigureComponents(components, w, h, curSmall, boardWIn, boa
       continue;
     }
 
-    // Validate genuine waist/saddle dip between primary peaks (prevents splitting solid rectangular tanks!)
+    // Validate genuine waist/saddle dip between primary peaks (prevents splitting solid rectangular tanks
+    // or a single winged miniature where the thin wing has tiny dt < 52% of the base peak!)
     const validPeaks = [peaks[0]];
-    const minSecondaryDt = Math.max(0.36 * pxPerIn, peaks[0].dt * 0.54);
+    const minSecondaryDt = Math.max(0.32 * pxPerIn, peaks[0].dt * 0.56);
     for (let k = 1; k < peaks.length; k++) {
       const cand = peaks[k];
-      // Reject thin gun barrels or small arm protrusions sticking off a wide hull
+      // Reject thin wings, gun barrels, or arm protrusions sticking off a base/hull
       if (cand.dt < minSecondaryDt) continue;
       let hasClearWaist = true;
       for (const existing of validPeaks) {
@@ -1092,9 +1373,9 @@ function splitTouchingFigureComponents(components, w, h, curSmall, boardWIn, boa
           if (val < minLineDt) minLineDt = val;
         }
         const refMin = Math.min(cand.dt, existing.dt);
-        // Wide heavy vehicle hulls (tanks >= 1.8" wide) need a deep clear gap (<=0.65) to split so
-        // turrets/tracks aren't severed, while compact touching infantry bases split cleanly at <=0.82!
-        const waistRatio = peaks[0].dt >= 0.88 * pxPerIn ? 0.65 : 0.82;
+        // Wide heavy vehicle hulls (tanks >= 1.6" wide) need a deep clear gap (<=0.62) to split so
+        // turrets/tracks aren't severed, while close-standing infantry bases split cleanly at <=0.86!
+        const waistRatio = peaks[0].dt >= 0.80 * pxPerIn ? 0.62 : 0.86;
         if (minLineDt > refMin * waistRatio) {
           hasClearWaist = false;
           break;
@@ -1196,7 +1477,11 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   blindSpotPolygons = [],
   patternFrame = null,
   patternSpec = null,
+  projectorMask = null,
   suppressProjectedOverlays = false,
+  freezeOnLargeIntrusion = false,
+  allowSpawnNew = true,
+  borderInset = 0.016,
   minDiameterIn = 0.55,
   maxDiameterIn = 6.5,
   maxMatchDistanceIn = 18,
@@ -1211,6 +1496,8 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   const patSmall = patternFrame?.rgba ? downsampleRgba(patternFrame, 320, refSmall.width, refSmall.height) : null;
   const w = refSmall.width;
   const h = refSmall.height;
+  // closeRadius = 1 heals 1px shadow seams inside tank hulls while splitTouchingFigureComponents
+  // splits close-standing 25mm/32mm infantry bases cleanly via Chamfer DT peak watershed!
   const { mask } = buildDiffMask(refSmall, curSmall, {
     tableContour,
     threshold,
@@ -1218,6 +1505,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
     openRadius: 1,
     suppressShadows: true,
     suppressProjectedOverlays: Boolean(suppressProjectedOverlays && !patSmall),
+    projectorMask: patSmall ? null : projectorMask,
     patternSmall: patSmall,
     patternSpec,
     noiseMultiplier: 3.2,
@@ -1225,9 +1513,32 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   });
   const boardWIn = toUnit(physicalSize.width, physicalSize.unit, "in");
   const boardHIn = toUnit(physicalSize.height, physicalSize.unit, "in");
+  const pxPerInX = w / Math.max(1, boardWIn);
+  const pxPerInY = h / Math.max(1, boardHIn);
+  const pxPerIn = (pxPerInX + pxPerInY) * 0.5;
   const camPoseIn = resolveCameraPoseIn(rigPose);
 
   const rawComponents = extractComponents(mask, w, h);
+
+  // Hand-over-board guard during continuous live tracking: if a player's hand/arm reaches over the
+  // tabletop (single blob > 7.5" or > 22% of board area), freeze tracking cleanly for this tick!
+  if (freezeOnLargeIntrusion) {
+    let totalChangedPx = 0;
+    let hasHandIntrusion = false;
+    for (const c of rawComponents) {
+      totalChangedPx += c.area;
+      const swIn = (c.maxX - c.minX + 1) / pxPerInX;
+      const shIn = (c.maxY - c.minY + 1) / pxPerInY;
+      if (Math.max(swIn, shIn) > 7.5 && Math.min(swIn, shIn) > 2.2) {
+        hasHandIntrusion = true;
+        break;
+      }
+    }
+    if (hasHandIntrusion || totalChangedPx > w * h * 0.22) {
+      return (Array.isArray(previousFigures) ? previousFigures : []).map((f, i) => normalizeFigureObject(f, i, now)).filter(Boolean);
+    }
+  }
+
   const components = splitTouchingFigureComponents(rawComponents, w, h, curSmall, boardWIn, boardHIn);
   const candidates = [];
 
@@ -1239,9 +1550,28 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
     const maxSpan = Math.max(spanWIn, spanHIn);
     if (maxSpan < minDiameterIn || maxSpan > maxDiameterIn) continue;
 
-    let normX = (comp.cx + 0.5) / w;
-    let normY = (comp.cy + 0.5) / h;
-    const baseRadiusIn = Math.max(0.35, Math.min(3.2, Math.min(spanWIn, spanHIn, eqDiamIn) * 0.5));
+    // Inscribed solid circle finder: locks onto the physical round miniature base center & radius
+    // even when wings, swords, spears, or tails protrude far past the base rim!
+    // For genuinely solid wide vehicles/tanks (high fill & large inscribed radius), keep silhouette centroid.
+    const inscribed = findInscribedBaseCircle(comp, w, h);
+    const inscribedRadIn = inscribed.radiusPx / Math.max(1e-3, pxPerIn);
+    const bboxArea = Math.max(1, (comp.maxX - comp.minX + 1) * (comp.maxY - comp.minY + 1));
+    const solidity = comp.area / bboxArea;
+    const isSolidHullTank = maxSpan >= 2.2 && inscribedRadIn >= 0.72 && solidity >= 0.56;
+
+    const chosenCx = isSolidHullTank ? comp.cx : inscribed.cx;
+    const chosenCy = isSolidHullTank ? comp.cy : inscribed.cy;
+    let normX = (chosenCx + 0.5) / w;
+    let normY = (chosenCy + 0.5) / h;
+
+    // Outer table-rim margin guard: ignores 1.6% border edge-clamp artifacts!
+    if (borderInset > 0 && (normX < borderInset || normX > 1 - borderInset || normY < borderInset || normY > 1 - borderInset)) {
+      continue;
+    }
+
+    const baseRadiusIn = isSolidHullTank
+      ? Math.max(0.35, Math.min(3.2, Math.min(spanWIn, spanHIn, eqDiamIn) * 0.5))
+      : Math.max(0.35, Math.min(2.6, Math.max(inscribedRadIn * 1.06, Math.min(eqDiamIn * 0.5, inscribedRadIn * 1.32))));
 
     // Correct subtle 3D camera-angle parallax lean so reported position & rim ring center on the physical base!
     if (camPoseIn) {
@@ -1259,12 +1589,13 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
 
     const normPos = [Number(normX.toFixed(5)), Number(normY.toFixed(5))];
     const baseCenterFull = { x: normX * liveFrame.width, y: normY * liveFrame.height };
+    const baseRadiusFull = (baseRadiusIn / Math.max(1, boardWIn)) * liveFrame.width;
     const baseRadius = toUnit(baseRadiusIn, "in", physicalSize.unit);
     const appearance = extractFigureAppearance(comp, liveFrame, curSmall.scale, {
       refFrame: terrainRefFrame,
       baseCenterFull,
     });
-    candidates.push({ comp, normPos, baseCenterFull, baseRadius, baseRadiusIn, maxSpan, appearance });
+    candidates.push({ comp, normPos, baseCenterFull, baseRadiusFull, baseRadius, baseRadiusIn, maxSpan, appearance });
   }
 
   // Learn persistent Team Color/Rim Prototypes from already-assigned figures!
@@ -1338,6 +1669,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
       physicalSize,
       refFrame: terrainRefFrame,
       baseCenterFull: cand.baseCenterFull,
+      baseRadiusFull: cand.baseRadiusFull,
       maxSpanIn: cand.maxSpan,
     });
     // Gently EMA-blend appearance when visually consistent so lighting drift stays tracked
@@ -1385,16 +1717,32 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   }
 
   // Spawn new figure objects for newly detected miniatures (auto-classifying team from learned Team Prototypes!)
+  // When allowSpawnNew is an object `{ pendingBuffer, confirmDistIn }`, require a brand-new candidate to
+  // appear consistently across 2 consecutive ticks before promoting (eliminates 1-frame flicker/hand phantoms!).
+  const confirmMode = allowSpawnNew && typeof allowSpawnNew === "object" && Array.isArray(allowSpawnNew.pendingBuffer);
+  const nextPending = [];
   let nextIdx = nextFigures.length + 1;
   for (let ci = 0; ci < candidates.length; ci++) {
     if (matchedCand.has(ci)) continue;
     const cand = candidates[ci];
+    if (allowSpawnNew === false) continue;
+    if (confirmMode) {
+      const confirmDist = Number(allowSpawnNew.confirmDistIn) || 0.85;
+      const seenBefore = allowSpawnNew.pendingBuffer.some(
+        p => measureBoardDistance(p.position, cand.normPos, physicalSize, "in").distance <= confirmDist,
+      );
+      if (!seenBefore) {
+        nextPending.push({ position: cand.normPos, baseRadiusIn: cand.baseRadiusIn, at: now });
+        continue;
+      }
+    }
     const rot = estimateMiniatureRotation(cand.comp, liveFrame, curSmall.scale, {
       previousFigure: null,
       newNormPos: cand.normPos,
       physicalSize,
       refFrame: terrainRefFrame,
       baseCenterFull: cand.baseCenterFull,
+      baseRadiusFull: cand.baseRadiusFull,
       maxSpanIn: cand.maxSpan,
     });
     const autoTeam = classifyTeamByAppearance(cand.appearance, teamPrototypes);
@@ -1414,6 +1762,10 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
       lastSeenAt: now,
       source: "camera-track",
     }, nextFigures.length, now));
+  }
+  if (confirmMode) {
+    allowSpawnNew.pendingBuffer.length = 0;
+    allowSpawnNew.pendingBuffer.push(...nextPending);
   }
 
   return nextFigures.filter(Boolean);

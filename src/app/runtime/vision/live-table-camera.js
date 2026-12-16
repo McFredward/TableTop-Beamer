@@ -269,10 +269,14 @@ export function createLiveTableCameraController({
   getBoardId,
   getBoardDimensions,
   onStateChange,
-  pollIntervalMs = 420,
+  defaultFps = 10,
 } = {}) {
   let enabled = false;
   let streaming = false;
+  let targetFps = Math.max(1, Math.min(30, Math.round(Number(defaultFps) || 10)));
+  let measuredFps = 0;
+  let fpsWindowStart = 0;
+  let fpsWindowFrames = 0;
   let mapBoardId = null;
   let mapCache = null;
   let mapper = null;
@@ -293,6 +297,8 @@ export function createLiveTableCameraController({
       streaming,
       calibrated: Boolean(mapper),
       sequence: lastSequence,
+      targetFps,
+      measuredFps,
     });
   }
 
@@ -412,26 +418,56 @@ export function createLiveTableCameraController({
     canvas.style.display = show ? "block" : "none";
   }
 
+  function scheduleNextTick(delayMs = null) {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (!enabled) return;
+    const period = Math.max(33, Math.round(1000 / Math.max(1, targetFps)));
+    const wait = delayMs !== null ? Math.max(16, delayMs) : period;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void renderLivePreviewTick();
+    }, wait);
+  }
+
   async function renderLivePreviewTick() {
-    if (!enabled || inFlight || !isDashboardVisible()) {
+    if (!enabled) {
       updateCanvasVisibility();
+      return;
+    }
+    if (inFlight) return;
+    if (!isDashboardVisible()) {
+      updateCanvasVisibility();
+      scheduleNextTick(500);
       return;
     }
     const canvas = document.getElementById(canvasId);
     if (!canvas) return;
     inFlight = true;
+    const tickStart = performance.now();
     try {
       await ensureCalibrationMap();
-      const raw = await fetchRawCameraRgba({ decodeMaxWidth: 1120, poll: true });
+      // Pipelined long-poll (?after=lastSequence&timeout=240&poll=1): returns the instant a fresh
+      // Pi frame lands instead of waiting out a blind timer, enabling smooth 10-20+ FPS live view!
+      const raw = await fetchRawCameraRgba({
+        afterSeq: streaming ? lastSequence : 0,
+        timeoutMs: streaming ? Math.min(350, Math.max(120, Math.round(1000 / Math.max(1, targetFps)))) : 0,
+        decodeMaxWidth: targetFps >= 12 ? 960 : 1200,
+        poll: true,
+      });
       if (raw.unchanged) {
         updateCanvasVisibility();
+        scheduleNextTick(raw.unavailable ? 550 : 60);
         return;
       }
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
       if (mapper) {
-        const target = resolveOutputSize(768);
+        const previewRes = targetFps >= 15 ? 640 : 768;
+        const target = resolveOutputSize(previewRes);
         if (!previewLut || previewLut.width !== target.width || previewLut.height !== target.height) {
           previewLut = buildRectificationLut(mapper, target.width, target.height);
           previewImageData = ctx.createImageData(target.width, target.height);
@@ -444,7 +480,6 @@ export function createLiveTableCameraController({
         ctx.putImageData(previewImageData, 0, 0);
         lastRectifiedPreview = warped;
       } else {
-        // Uncalibrated fallback: show raw live camera frame cleanly fitted inside stage
         if (canvas.width !== raw.width || canvas.height !== raw.height) {
           canvas.width = raw.width;
           canvas.height = raw.height;
@@ -453,26 +488,54 @@ export function createLiveTableCameraController({
         ctx.putImageData(imgData, 0, 0);
         lastRectifiedPreview = raw;
       }
+      // Track rolling measured display FPS (~1s window)
+      const now = performance.now();
+      if (!fpsWindowStart) fpsWindowStart = now;
+      fpsWindowFrames++;
+      if (now - fpsWindowStart >= 1000) {
+        measuredFps = Math.round((fpsWindowFrames * 1000) / (now - fpsWindowStart));
+        fpsWindowStart = now;
+        fpsWindowFrames = 0;
+        emitState();
+      } else if (!streaming) {
+        streaming = true;
+        emitState();
+      }
       updateCanvasVisibility();
-      emitState();
+      const targetPeriod = Math.max(33, Math.round(1000 / Math.max(1, targetFps)));
+      const elapsed = performance.now() - tickStart;
+      scheduleNextTick(Math.max(8, targetPeriod - elapsed));
     } catch {
       updateCanvasVisibility();
+      scheduleNextTick(600);
     } finally {
       inFlight = false;
     }
+  }
+
+  function setTargetFps(nextFps) {
+    const clamped = Math.max(1, Math.min(30, Math.round(Number(nextFps) || 10)));
+    if (clamped === targetFps) return targetFps;
+    targetFps = clamped;
+    previewLut = null; // allow adaptive preview resolution for >=15 FPS
+    emitState();
+    if (enabled && !inFlight) scheduleNextTick(20);
+    return targetFps;
   }
 
   function setEnabled(nextEnabled) {
     const want = Boolean(nextEnabled);
     enabled = want;
     if (pollTimer) {
-      clearInterval(pollTimer);
+      clearTimeout(pollTimer);
       pollTimer = null;
     }
     if (want) {
+      fpsWindowStart = 0;
+      fpsWindowFrames = 0;
       void renderLivePreviewTick();
-      pollTimer = setInterval(() => void renderLivePreviewTick(), pollIntervalMs);
     } else {
+      measuredFps = 0;
       updateCanvasVisibility();
     }
     emitState();
@@ -548,10 +611,14 @@ export function createLiveTableCameraController({
 
   return {
     setEnabled,
+    setTargetFps,
+    getTargetFps: () => targetFps,
+    getMeasuredFps: () => measuredFps,
     isEnabled: () => enabled,
     isStreaming: () => streaming,
     isCalibrated: () => Boolean(mapper),
     getLastSequence: () => lastSequence,
+    getLastRectifiedFrame: () => lastRectifiedPreview,
     invalidateMap() {
       mapBoardId = null;
       mapCache = null;
@@ -559,7 +626,7 @@ export function createLiveTableCameraController({
       previewLut = null;
       scanLutCache.clear();
       lastRectifiedPreview = null;
-      if (enabled) void renderLivePreviewTick();
+      if (enabled && !inFlight) scheduleNextTick(20);
     },
     ensureCalibrationMap,
     captureRectifiedFrame,

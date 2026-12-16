@@ -24,6 +24,8 @@ export function createPlatformRouteHandler({
   captureCameraSnapshot = null,
   getLatestCameraFrame = null,
   getCameraCalibrationMap = null,
+  getCameraStreamSettings = null,
+  setCameraStreamSettings = null,
   saveBoardAssetDataUrl = null,
   updateBoardSurfaceImage = null,
   broadcastPreviewRuler = null,
@@ -183,16 +185,31 @@ export function createPlatformRouteHandler({
       if (routePath === "/api/platform/camera/calibration-map" && req.method === "GET") {
         const map = typeof getCameraCalibrationMap === "function" ? getCameraCalibrationMap(boardId) : null;
         const frame = typeof getLatestCameraFrame === "function" ? getLatestCameraFrame() : null;
+        const stream = typeof getCameraStreamSettings === "function" ? getCameraStreamSettings() : null;
         sendJson(res, 200, {
           ok: true,
           boardId,
           available: Boolean(map?.grid && Array.isArray(map?.surface) && map.surface.length > 0),
           cameraStreaming: Boolean(frame?.jpeg?.length),
           frameSequence: Number(frame?.sequence) || 0,
+          targetFps: stream?.targetFps ?? 10,
+          streamFps: stream?.streamFps ?? null,
           grid: map?.grid ?? null,
           surface: map?.surface ?? null,
           profileId: map?.profileId ?? null,
         });
+        return true;
+      }
+
+      // PUT /api/platform/camera/stream-settings — adjust live camera target FPS (pushed dynamically to Pi!)
+      if (routePath === "/api/platform/camera/stream-settings" && req.method === "PUT") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const fps = Math.max(1, Math.min(30, Math.round(Number(body.fps) || 10)));
+        const updated = typeof setCameraStreamSettings === "function"
+          ? setCameraStreamSettings({ fps })
+          : { targetFps: fps };
+        sendJson(res, 200, { ok: true, ...updated });
         return true;
       }
 

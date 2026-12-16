@@ -251,11 +251,15 @@ export function normalizeBoardSurface(raw) {
   const dashboardViewMode = src.dashboardViewMode === "live-camera" || src.dashboardViewMode === "snapshot"
     ? src.dashboardViewMode
     : (backgroundMode === "camera-snapshot" ? "live-camera" : undefined);
+  const liveCameraFps = src.liveCameraFps !== undefined && src.liveCameraFps !== null
+    ? Math.round(clamp(src.liveCameraFps, 1, 30, 10))
+    : undefined;
   return {
     backgroundMode,
     matContrast,
     gridOverlay,
     ...(dashboardViewMode ? { dashboardViewMode } : {}),
+    ...(liveCameraFps ? { liveCameraFps } : {}),
     ...(snapshotSrc ? { snapshotSrc } : {}),
     ...(tableShape ? { tableShape } : {}),
   };

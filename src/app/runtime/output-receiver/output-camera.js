@@ -1,5 +1,5 @@
-const MAX_UPLOAD_FPS = 2;
-const JPEG_BYTES_PER_MS = 750; // 6 Mbit/s of JPEG payload.
+const MAX_UPLOAD_FPS = 30;
+const JPEG_BYTES_PER_MS = 3500; // ~28 Mbit/s LAN JPEG headroom for smooth 10-20 FPS live feed.
 const CAPTURE_TIMEOUT_MS = 4000;
 const ENCODE_TIMEOUT_MS = 6000;
 const INITIAL_RETRY_MS = 2500;
@@ -7,17 +7,17 @@ const MAX_RETRY_MS = 10_000;
 const cameraConstraints = {
   audio: false,
   video: {
-    width: { ideal: 3840, max: 3840 },
-    height: { ideal: 2160, max: 2160 },
-    frameRate: { ideal: 5, max: 5 },
+    width: { ideal: 1920, max: 3840 },
+    height: { ideal: 1080, max: 2160 },
+    frameRate: { ideal: 20, max: 30 },
   },
 };
 const fallbackCameraConstraints = {
   audio: false,
   video: {
-    width: { ideal: 1920 },
-    height: { ideal: 1080 },
-    frameRate: { ideal: 5 },
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+    frameRate: { ideal: 15 },
   },
 };
 
@@ -29,7 +29,7 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-function sendFrame(worker, frame, signal) {
+function sendFrame(worker, frame, options, signal) {
   return new Promise((resolve, reject) => {
     let timer;
     function finish(callback, value) {
@@ -46,7 +46,8 @@ function sendFrame(worker, frame, signal) {
     worker.onerror = (event) => finish(reject, new Error(event.message || "Camera encoder failed"));
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-      worker.postMessage(frame, frame instanceof Blob ? [] : [frame]);
+      const payload = { frame, maxWidth: options?.maxWidth || 0, quality: options?.quality || 0.76 };
+      worker.postMessage(payload, frame instanceof Blob ? [] : [frame]);
     } catch (error) {
       frame.close?.();
       finish(reject, error);
@@ -71,8 +72,11 @@ async function fetchOutputCameraConfig() {
 }
 
 export async function bootOutputCamera() {
-  const { enabled, fps } = await fetchOutputCameraConfig();
-  if (!enabled) return;
+  const initialCfg = await fetchOutputCameraConfig();
+  if (!initialCfg?.enabled) return;
+
+  let currentFps = Math.max(1, Math.min(MAX_UPLOAD_FPS, Number(initialCfg.fps) || 10));
+  let highResMode = Boolean(initialCfg.highRes);
 
   const status = document.getElementById("output-camera-status");
   const message = document.getElementById("output-camera-message");
@@ -105,7 +109,6 @@ export async function bootOutputCamera() {
     return;
   }
 
-  const periodMs = 1000 / Math.min(fps || MAX_UPLOAD_FPS, MAX_UPLOAD_FPS);
   let active;
   let timer;
   let retryTimer;
@@ -189,11 +192,16 @@ export async function bootOutputCamera() {
 
         async function captureNext() {
           const started = performance.now();
+          const periodMs = 1000 / Math.max(1, Math.min(MAX_UPLOAD_FPS, currentFps));
           let delay = periodMs;
           try {
             if (!track.muted) {
               let frame;
-              if (usePhoto) {
+              // Use full-res still shutter (takePhoto -> 4K) ONLY during calibration (highResMode)
+              // or low-FPS quality mode (<= 3 FPS). For high-FPS live camera streaming, grabFrame()
+              // + worker downscaling achieves smooth 10-20+ FPS over LAN/Wi-Fi!
+              const wantStillPhoto = usePhoto && (highResMode || currentFps <= 3);
+              if (wantStillPhoto) {
                 const photo = await withTimeout(capture.takePhoto(), CAPTURE_TIMEOUT_MS, "takePhoto").catch(() => null);
                 if (photo?.type === "image/jpeg") frame = photo;
                 else usePhoto = false;
@@ -204,7 +212,17 @@ export async function bootOutputCamera() {
                 frame.close?.();
                 return;
               }
-              const { bytes, status: httpStatus, error } = await sendFrame(worker, frame, signal);
+              const encodeOpts = highResMode || currentFps <= 3
+                ? { maxWidth: 0, quality: 0.80 }
+                : (currentFps >= 12 ? { maxWidth: 1280, quality: 0.70 } : { maxWidth: 1600, quality: 0.74 });
+              const { bytes, status: httpStatus, error, nextFps, nextHighRes } = await sendFrame(worker, frame, encodeOpts, signal);
+              if (Number.isFinite(nextFps) && nextFps >= 1 && nextFps <= MAX_UPLOAD_FPS) {
+                currentFps = nextFps;
+                delay = 1000 / currentFps;
+              }
+              if (typeof nextHighRes === "boolean") {
+                highResMode = nextHighRes;
+              }
               if (httpStatus === 403) {
                 controller.abort();
                 active = null;

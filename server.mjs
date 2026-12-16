@@ -339,6 +339,18 @@ const handlePlatformRoute = createPlatformRouteHandler({
   broadcastScalePreview: (boardId, scaleCheck) => broadcastPlatformScalePreview(boardId, scaleCheck),
   broadcastScanPattern: (boardId, pattern) => broadcastPlatformScanPattern(boardId, pattern),
   getCameraCalibrationMap: (boardId) => getPlatformCameraCalibrationMap(boardId),
+  getCameraStreamSettings: () => {
+    const snap = cameraInput()?.snapshot?.();
+    return {
+      targetFps: outputCamera.getTargetFps?.() ?? 10,
+      streamFps: snap?.rate?.fps ?? null,
+      highResMode: outputCamera.getHighResMode?.() ?? false,
+    };
+  },
+  setCameraStreamSettings: ({ fps } = {}) => {
+    const nextFps = outputCamera.setTargetFps?.(fps) ?? 10;
+    return { targetFps: nextFps };
+  },
   saveBoardAssetDataUrl: async (prefix, dataUrl) => {
     const safePrefix = sanitizeBoardFileName(prefix) || "board-asset";
     const match = /^data:image\/(jpeg|png|webp);base64,([a-zA-Z0-9+/=\s]+)$/.exec(String(dataUrl || "").trim());
@@ -2994,6 +3006,7 @@ function publishCalibrationPreview(preview) {
 }
 
 function endCalibration(id) {
+  outputCamera.setHighResMode?.(false);
   const output = calibration.stop(id);
   if (!output) return;
   cameraAutomation.reset();
@@ -4381,6 +4394,8 @@ function toRuntimeBoard(boardDefinition, dimensions = null) {
       name: cluster.name,
       roomIds: [...cluster.roomIds],
     })),
+    ...(boardDefinition.metadata?.source ? { source: boardDefinition.metadata.source } : {}),
+    ...(boardDefinition.platform ? { platform: boardDefinition.platform } : {}),
     ...(boardDefinition.cameraTracks && { cameraTracks: boardDefinition.cameraTracks }),
   };
   if (dimensions && dimensions.width > 0 && dimensions.height > 0) {
@@ -5859,6 +5874,7 @@ const server = createServer(async (req, res) => {
         const started = calibration.start({ boardId, generation: frame.generation, gridAt, output: { ...output, id: outputId } });
         if (!started) sendJson(res, 409, { error: "A calibration is already running." });
         else {
+          outputCamera.setHighResMode?.(true);
           console.info(`[auto-calibration] started for ${boardId}`);
           publishCalibrationPreview(null);
           sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: { id: started.id, starting: true } });
@@ -6094,13 +6110,13 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && routePath === "/api/camera/frame") {
-      const { code, error } = await outputCamera.upload(req, readRawBody);
+      const { code, error, headers } = await outputCamera.upload(req, readRawBody);
       if (res.destroyed) return;
       if (error) {
         req.resume();
         sendJson(res, code, { error });
       } else {
-        res.writeHead(204).end();
+        res.writeHead(code || 204, headers ?? undefined).end();
         const recovery = piOutput.recoverAudioAfterReconnect(req.socket.remoteAddress, getAnnouncedIp(), server.address().port);
         if (recovery) void recovery.then(result => {
           if (!result) return;

@@ -3352,3 +3352,44 @@ body[data-output-role="final-output"] #ai-settings-page {
   background: rgba(239, 68, 68, 0.22);
   color: #fecaca;
 }
+
+.platform-live-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.dir-obsidian select.platform-fps-select,
+.platform-fps-select {
+  width: auto;
+  min-width: 72px;
+  min-height: 38px;
+  padding: 0 8px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.platform-front-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.dir-obsidian .platform-front-row button.rd-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.dir-obsidian .platform-front-row button#platform-fig-set-front {
+  flex: 1.45 1 0;
+}

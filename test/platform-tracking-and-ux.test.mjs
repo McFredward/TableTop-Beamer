@@ -1,0 +1,424 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  detectAndTrackFiguresFromFrames,
+  extractPolarOrientationSignature,
+} from "../src/app/runtime/vision/table-object-scanner.js";
+import { createOutputCameraUpload } from "../src/server/output-camera-upload.mjs";
+
+function makeSolidFrame(w, h, [r, g, b, a = 255]) {
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    rgba[i * 4] = r;
+    rgba[i * 4 + 1] = g;
+    rgba[i * 4 + 2] = b;
+    rgba[i * 4 + 3] = a;
+  }
+  return { width: w, height: h, rgba };
+}
+
+function paintCircle(frame, cx, cy, rPx, [r, g, b, a = 255]) {
+  const { width: w, height: h, rgba } = frame;
+  const r2 = rPx * rPx;
+  for (let y = Math.max(0, Math.floor(cy - rPx)); y <= Math.min(h - 1, Math.ceil(cy + rPx)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - rPx)); x <= Math.min(w - 1, Math.ceil(cx + rPx)); x++) {
+      if ((x - cx) ** 2 + (y - cy) ** 2 <= r2) {
+        const o = (y * w + x) * 4;
+        rgba[o] = r;
+        rgba[o + 1] = g;
+        rgba[o + 2] = b;
+        rgba[o + 3] = a;
+      }
+    }
+  }
+}
+
+function paintRing(frame, cx, cy, rOuter, rInner, [r, g, b, a = 255]) {
+  const { width: w, height: h, rgba } = frame;
+  for (let y = Math.max(0, Math.floor(cy - rOuter)); y <= Math.min(h - 1, Math.ceil(cy + rOuter)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - rOuter)); x <= Math.min(w - 1, Math.ceil(cx + rOuter)); x++) {
+      const d = Math.hypot(x - cx, y - cy);
+      if (d >= rInner && d <= rOuter) {
+        const o = (y * w + x) * 4;
+        rgba[o] = r;
+        rgba[o + 1] = g;
+        rgba[o + 2] = b;
+        rgba[o + 3] = a;
+      }
+    }
+  }
+}
+
+function paintWingedMini(frame, cx, cy, baseR, wingAngleDeg, bodyRgb = [38, 42, 48]) {
+  // Solid circular base
+  paintCircle(frame, cx, cy, baseR, bodyRgb);
+  // Thin protruding wing extending 2.6 * baseR out along wingAngleDeg
+  const rad = (wingAngleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const { width: w, height: h, rgba } = frame;
+  for (let t = baseR * 0.6; t <= baseR * 2.55; t += 0.6) {
+    const halfThick = Math.max(1.4, baseR * 0.24 * (1 - (t / (baseR * 3.0)) * 0.4));
+    for (let s = -halfThick; s <= halfThick; s += 0.6) {
+      const px = Math.round(cx + cosA * t - sinA * s);
+      const py = Math.round(cy + sinA * t + cosA * s);
+      if (px >= 0 && px < w && py >= 0 && py < h) {
+        const o = (py * w + px) * 4;
+        rgba[o] = bodyRgb[0];
+        rgba[o + 1] = bodyRgb[1];
+        rgba[o + 2] = bodyRgb[2];
+        rgba[o + 3] = 255;
+      }
+    }
+  }
+}
+
+function angularDiff(a, b) {
+  const d = Math.abs((((a - b) % 360) + 540) % 360 - 180);
+  return d;
+}
+
+test("Point 1: Exact projectorMask subtraction, winged-mini inscribed base lock, close-mini split, 2-frame confirm & hand freeze", () => {
+  const W = 440;
+  const H = 300;
+  const physicalSize = { width: 44, height: 30, unit: "in" }; // 10 px/in
+  const emptyWhiteTable = makeSolidFrame(W, H, [222, 224, 226]);
+
+  // 1a. DLP Projector overlay subtraction: 2 real dark minis + huge DLP green/cyan projected Move ring + center OBJ circle!
+  const withProjector = { width: W, height: H, rgba: new Uint8ClampedArray(emptyWhiteTable.rgba) };
+  const projMask = makeSolidFrame(W, H, [0, 0, 0, 0]);
+  // Projected center OBJ circle at (0.50, 0.50) + big 6" Move ring around mini 1
+  paintCircle(withProjector, 220, 150, 26, [155, 225, 235]);
+  paintCircle(projMask, 220, 150, 26, [120, 220, 240, 220]);
+  paintRing(withProjector, 120, 150, 62, 56, [120, 235, 175]);
+  paintRing(projMask, 120, 150, 62, 56, [50, 211, 163, 240]);
+  // Two real dark miniatures (mini 1 at x=120, y=150; mini 2 at x=320, y=150)
+  paintCircle(withProjector, 120, 150, 8, [34, 38, 44]);
+  paintCircle(withProjector, 320, 150, 8, [34, 38, 44]);
+
+  const detectedMasked = detectAndTrackFiguresFromFrames(emptyWhiteTable, withProjector, {
+    physicalSize,
+    projectorMask: projMask,
+    suppressProjectedOverlays: true,
+  });
+  assert.equal(detectedMasked.length, 2, `Expected exactly 2 real figures with zero DLP phantoms, got ${detectedMasked.length}`);
+
+  // 1b. Winged miniature: base center at (0.30, 0.50) = (132, 150) with a long wing sticking to the right (+25px)!
+  const withWing = { width: W, height: H, rgba: new Uint8ClampedArray(emptyWhiteTable.rgba) };
+  paintWingedMini(withWing, 132, 150, 8.5, 20, [36, 40, 46]);
+  const [winged] = detectAndTrackFiguresFromFrames(emptyWhiteTable, withWing, { physicalSize });
+  assert.ok(winged, "Winged miniature must be detected");
+  const errPx = Math.hypot(winged.position[0] * W - 132, winged.position[1] * H - 150);
+  assert.ok(errPx < 4.5, `Inscribed base circle must lock onto true base center (<4.5px), got ${errPx.toFixed(1)}px error`);
+
+  // 1c. Two close-standing 32mm minis just 1.45" (14.5px) apart center-to-center!
+  const closeFrame = { width: W, height: H, rgba: new Uint8ClampedArray(emptyWhiteTable.rgba) };
+  paintCircle(closeFrame, 190, 150, 7.5, [35, 70, 175]);
+  paintCircle(closeFrame, 205, 150, 7.5, [185, 42, 54]);
+  const closeFigs = detectAndTrackFiguresFromFrames(emptyWhiteTable, closeFrame, { physicalSize });
+  assert.equal(closeFigs.length, 2, `Two close-standing figures 1.5" apart must split cleanly into 2, got ${closeFigs.length}`);
+
+  // 1d. 2-frame stationary confirmation & hand intrusion freeze
+  const pendingBuffer = [];
+  const transientBlip = { width: W, height: H, rgba: new Uint8ClampedArray(withProjector.rgba) };
+  paintCircle(transientBlip, 360, 220, 7, [40, 44, 52]); // new candidate on frame 1
+  const afterBlip1 = detectAndTrackFiguresFromFrames(emptyWhiteTable, transientBlip, {
+    physicalSize,
+    previousFigures: detectedMasked,
+    projectorMask: projMask,
+    suppressProjectedOverlays: true,
+    allowSpawnNew: { pendingBuffer, confirmDistIn: 0.85 },
+  });
+  assert.equal(afterBlip1.length, 2, "Single-frame blip must NOT spawn immediately during live tracking");
+
+  const afterBlip2 = detectAndTrackFiguresFromFrames(emptyWhiteTable, transientBlip, {
+    physicalSize,
+    previousFigures: afterBlip1,
+    projectorMask: projMask,
+    suppressProjectedOverlays: true,
+    allowSpawnNew: { pendingBuffer, confirmDistIn: 0.85 },
+  });
+  assert.equal(afterBlip2.length, 3, "Stationary real figure present on 2 consecutive frames must confirm and spawn");
+
+  // Hand reaching across >25% of table must freeze previous tracks cleanly
+  const handFrame = { width: W, height: H, rgba: new Uint8ClampedArray(withProjector.rgba) };
+  for (let y = 40; y < 260; y++) {
+    for (let x = 140; x < 340; x++) {
+      const o = (y * W + x) * 4;
+      handFrame.rgba[o] = 175;
+      handFrame.rgba[o + 1] = 132;
+      handFrame.rgba[o + 2] = 108;
+    }
+  }
+  const frozen = detectAndTrackFiguresFromFrames(emptyWhiteTable, handFrame, {
+    physicalSize,
+    previousFigures: detectedMasked,
+    freezeOnLargeIntrusion: true,
+  });
+  assert.equal(frozen.length, 2, "Large hand intrusion must freeze previous figure tracks without spawning phantoms");
+});
+
+test("Point 5: User-set Front ('Vorne') stays locked during sideways move AND tracks real physical rotation via 36-bin polar signature", () => {
+  const W = 440;
+  const H = 300;
+  const physicalSize = { width: 44, height: 30, unit: "in" };
+  const refFrame = makeSolidFrame(W, H, [220, 222, 224]);
+
+  // Frame 1: Winged miniature at (0.30, 0.50) with wing protruding at 25°; user defines Front = 25°!
+  const f1 = { width: W, height: H, rgba: new Uint8ClampedArray(refFrame.rgba) };
+  paintWingedMini(f1, 132, 150, 9, 25, [35, 45, 58]);
+  const [initFig] = detectAndTrackFiguresFromFrames(refFrame, f1, { physicalSize });
+  assert.ok(initFig);
+  const sig = extractPolarOrientationSignature(f1, initFig.position, 9, 25, { refFrame });
+  assert.ok(sig && sig.bins.length === 36 && sig.anisotropy > 0.1, "Must extract strong 36-bin polar orientation signature");
+
+  const lockedFig = {
+    ...initFig,
+    facingDeg: 25,
+    facingSource: "manual",
+    facingLockedByUser: true,
+    orientationSignature: sig,
+  };
+
+  // Frame 2: Move figure 6" STRAIGHT DOWN (90°) WITHOUT rotating it (wing still at 25°)!
+  const f2 = { width: W, height: H, rgba: new Uint8ClampedArray(refFrame.rgba) };
+  paintWingedMini(f2, 132, 210, 9, 25, [35, 45, 58]);
+  const [afterMove] = detectAndTrackFiguresFromFrames(refFrame, f2, {
+    physicalSize,
+    previousFigures: [lockedFig],
+  });
+  assert.ok(afterMove.facingLockedByUser === true, "facingLockedByUser must persist across tracking");
+  assert.ok(
+    angularDiff(afterMove.facingDeg, 25) < 15,
+    `Sideways move must respect user Front (~25°), NOT snap to 90° move direction (got ${afterMove.facingDeg}°)`,
+  );
+
+  // Frame 3: Physically rotate figure +60° (wing now points at 85°)!
+  const f3 = { width: W, height: H, rgba: new Uint8ClampedArray(refFrame.rgba) };
+  paintWingedMini(f3, 132, 210, 9, 85, [35, 45, 58]);
+  const [afterTurn] = detectAndTrackFiguresFromFrames(refFrame, f3, {
+    physicalSize,
+    previousFigures: [afterMove],
+  });
+  assert.equal(afterTurn.facingSource, "user-tracked");
+  assert.ok(
+    angularDiff(afterTurn.facingDeg, 85) < 16,
+    `Physical +60° rotation must be tracked smoothly to ~85° (got ${afterTurn.facingDeg}°)`,
+  );
+});
+
+test("Point 4: OutputCameraUpload dynamic targetFps & highResMode headers", async () => {
+  const store = createOutputCameraUpload({ address: "127.0.0.1" });
+  assert.equal(store.getTargetFps(), 10, "Default live camera target FPS should be 10");
+  assert.equal(store.getHighResMode(), false);
+  store.setTargetFps(15);
+  assert.equal(store.getTargetFps(), 15);
+  const tinyJpeg = Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x40, 0x00, 0x40, 0x01, 0x01, 0x11, 0x00,
+    0xff, 0xd9,
+  ]);
+  const fakeReq = {
+    socket: { remoteAddress: "127.0.0.1" },
+    headers: {
+      host: "127.0.0.1:4399",
+      origin: "http://127.0.0.1:4399",
+      "content-type": "image/jpeg",
+      "content-length": String(tinyJpeg.length),
+    },
+  };
+  const up1 = await store.upload(fakeReq, async () => tinyJpeg);
+  assert.equal(up1.code, 204);
+  assert.equal(up1.headers["X-Camera-Target-Fps"], "15");
+  assert.equal(up1.headers["X-Camera-High-Res"], "0");
+
+  store.setHighResMode(true);
+  assert.equal(store.getHighResMode(), true);
+  const up2 = await store.upload(fakeReq, async () => tinyJpeg);
+  assert.equal(up2.code, 204);
+  assert.equal(up2.headers["X-Camera-Target-Fps"], "3");
+  assert.equal(up2.headers["X-Camera-High-Res"], "1");
+
+  store.setTargetFps(99);
+  assert.equal(store.getTargetFps(), 30, "Target FPS clamps safely at 30");
+  store.setHighResMode(false);
+  assert.equal(store.getHighResMode(), false);
+});
+
+test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover Blink, Click-Measure Snap, Stream FPS API, Figure Rings, Auto-Track Select & Manual Align Table Rim)", async () => {
+  const puppeteer = (await import("puppeteer")).default;
+  const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
+  const port = 4399;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ttb-7pts-e2e-"));
+  const proc = spawn(process.execPath, ["server.mjs"], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      TT_BEAMER_SSR_ENABLE: "0",
+      TT_BEAMER_PLATFORM_STATE_PATH: path.join(tmpDir, "platform-state.json"),
+      TT_BEAMER_LIVE_LOG_PATH: path.join(tmpDir, "live.jsonl"),
+    },
+    stdio: "ignore",
+  });
+
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  let createdBoardId = null;
+  let browser = null;
+
+  try {
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/api/boards`);
+        if (r.ok) break;
+      } catch {}
+      await wait(120);
+    }
+
+    // Point 4 REST API: set & read stream FPS cleanly via calibration-map
+    const fpsResp = await (await fetch(`http://127.0.0.1:${port}/api/platform/camera/stream-settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fps: 15 }),
+    })).json();
+    assert.equal(fpsResp.ok, true);
+    assert.equal(fpsResp.targetFps, 15);
+
+    // Create wargame board with 2 figures
+    const created = await (await fetch(`http://127.0.0.1:${port}/api/platform/boards/create`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "E2E 7-Points Wargame",
+        gameCategory: "wargame",
+        width: 44,
+        height: 30,
+        unit: "in",
+        kitId: "tactical-battlefield",
+        features: { physicalScale: true, measuringTools: true, layers: true, terrainOcclusion3d: false, tableHud: false },
+      }),
+    })).json();
+    createdBoardId = created.board.boardId;
+
+    await fetch(`http://127.0.0.1:${port}/api/platform/objects/figures`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        boardId: createdBoardId,
+        figure: { id: "fig-a", name: "Unit A", team: "blue", position: [0.30, 0.50], baseRadius: 0.75, source: "camera-track" },
+      }),
+    });
+    await fetch(`http://127.0.0.1:${port}/api/platform/objects/figures`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        boardId: createdBoardId,
+        figure: { id: "fig-b", name: "Unit B", team: "red", position: [0.65, 0.50], baseRadius: 0.75, source: "camera-track" },
+      }),
+    });
+
+    const detected = await detectChromiumBinary();
+    browser = await puppeteer.launch({
+      headless: true,
+      ...(detected?.path ? { executablePath: detected.path } : {}),
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 920 });
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle2" });
+    await wait(600);
+    await page.select("#board-select", createdBoardId);
+    await wait(700);
+
+    // Point 2: Zero Hover Blink — button DOM node remains identical across live pose updates
+    const hoverStable = await page.evaluate(() => {
+      const btn = document.querySelector('#platform-primary-tool-grid button[data-tool-id="ruler"]');
+      const snap = structuredClone(window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot());
+      snap.figureObjects[0].position = [0.305, 0.502];
+      snap.figureObjects[0].facingDeg = 42;
+      window.TT_BEAMER_PLATFORM_CONTROLS.applySnapshot(snap);
+      const after = document.querySelector('#platform-primary-tool-grid button[data-tool-id="ruler"]');
+      return Boolean(btn) && btn === after;
+    });
+    assert.equal(hoverStable, true, "Primary tool button DOM node must stay mounted (zero hover blink!)");
+
+    // Point 6: Figure-attached 9" Screen ring toggles directly on selected figure (zero empty-space stamp!)
+    await page.evaluate(() => window.TT_BEAMER_PLATFORM_CONTROLS.selectObject({ kind: "figure", id: "fig-a" }));
+    await wait(200);
+    await page.click('#platform-primary-tool-grid button[data-tool-id="fig-ring:screen"]');
+    await wait(350);
+    const ringState = await page.evaluate(() => {
+      const s = window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot();
+      return { showScreenRing: s.figureObjects.find(f => f.id === "fig-a")?.showScreenRing, stamps: s.stamps.length };
+    });
+    assert.deepEqual(ringState, { showScreenRing: true, stamps: 0 });
+
+    // Point 3: Click-to-click Measure between Unit A & Unit B snaps to bases and labels both names!
+    await page.click('#platform-primary-tool-grid button[data-tool-id="ruler"]');
+    await wait(200);
+    const box = await page.evaluate(() => {
+      const el = document.getElementById("fx-canvas") || document.getElementById("board-image");
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    });
+    await page.mouse.click(box.left + 0.305 * box.width, box.top + 0.502 * box.height);
+    await wait(150);
+    await page.mouse.move(box.left + 0.65 * box.width, box.top + 0.50 * box.height, { steps: 5 });
+    await wait(150);
+    await page.mouse.click(box.left + 0.65 * box.width, box.top + 0.50 * box.height);
+    await wait(400);
+    const measured = await page.evaluate(() => window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot().rulers[0]);
+    assert.ok(measured, "Click-to-click measure must create a ruler");
+    assert.equal(measured.label, "Unit A ↔ Unit B");
+    assert.ok(measured.start[0] > 0.31 && measured.end[0] < 0.64, "Endpoints must snap cleanly to base rims");
+
+    // Point 5 UI: Live track button switches Tool 1 label to "Select"
+    await page.click("#platform-live-track");
+    await wait(250);
+    const tool1Label = await page.evaluate(() =>
+      document.querySelector('#platform-primary-tool-grid button[data-tool-id="none"] .platform-tool-btn-title')?.textContent);
+    assert.equal(tool1Label, "Select", "Auto-track mode must show 'Select' instead of 'Select / Move'");
+    await page.click("#platform-live-track"); // pause live track before closing
+    await wait(150);
+
+    // Point 7: Manual Align on /output/ renders clean emerald table perimeter + quarter crosshairs, ZERO inside/outside rooms!
+    const outPage = await browser.newPage();
+    await outPage.setViewport({ width: 1280, height: 720 });
+    await outPage.goto(`http://127.0.0.1:${port}/output/`, { waitUntil: "domcontentloaded" });
+    await wait(1000);
+    await page.evaluate(() => document.getElementById("align-mode-button")?.click());
+    await wait(800);
+    const alignStats = await outPage.evaluate(() => ({
+      hasTablePerimeter: Boolean(document.querySelector("#room-overlay .table-align-perimeter")),
+      guideLineCount: document.querySelectorAll("#room-overlay .table-align-guide-line").length,
+      classicRoomCount: document.querySelectorAll("#room-overlay .room-zone").length,
+      shipMaskCount: document.querySelectorAll("#room-overlay .ship-zone-mask").length,
+    }));
+    assert.deepEqual(alignStats, {
+      hasTablePerimeter: true,
+      guideLineCount: 6,
+      classicRoomCount: 0,
+      shipMaskCount: 0,
+    });
+    await page.evaluate(() => document.getElementById("align-mode-button")?.click());
+    await outPage.close();
+
+    assert.deepEqual(errors, [], `Expected zero console/page errors, got: ${JSON.stringify(errors)}`);
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    if (createdBoardId) {
+      fs.rmSync(path.join(process.cwd(), "config", "boards", `${createdBoardId}.json`), { force: true });
+      fs.rmSync(path.join(process.cwd(), "config", "boards", "assets", `${createdBoardId}-surface.svg`), { force: true });
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    proc.kill("SIGKILL");
+  }
+});

@@ -16,7 +16,7 @@ import {
 
 export const TERRAIN_KINDS = Object.freeze(["blocking", "cover", "difficult", "decorative"]);
 export const FIGURE_TEAMS = Object.freeze(["blue", "red", "amber", "green", "neutral"]);
-export const FACING_SOURCES = Object.freeze(["movement", "shape", "front-pip", "aruco", "target", "manual"]);
+export const FACING_SOURCES = Object.freeze(["movement", "shape", "front-pip", "aruco", "target", "user-tracked", "manual"]);
 export const TACTICAL_FX_KINDS = Object.freeze(["shot", "laser", "explosion", "flamer"]);
 
 export const TEAM_COLORS = Object.freeze({
@@ -231,6 +231,19 @@ export function classifyTeamByAppearance(appearance, teamPrototypes) {
   return { team: best.team, color: TEAM_COLORS[best.team] ?? "#38bdf8", confidence, distance: Number(best.dist.toFixed(3)) };
 }
 
+function normalizeOrientationSignature(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (!Array.isArray(raw.bins) || raw.bins.length !== 36) return null;
+  if (!raw.bins.every(v => Number.isFinite(Number(v)))) return null;
+  const refFacingDeg = normalizeAngleDeg(raw.refFacingDeg ?? 0);
+  const anisotropy = clamp(raw.anisotropy, 0, 1, 0);
+  return {
+    refFacingDeg: Number(refFacingDeg.toFixed(1)),
+    anisotropy: Number(anisotropy.toFixed(4)),
+    bins: raw.bins.map(v => Number(Number(v).toFixed(4))),
+  };
+}
+
 export function normalizeFigureObject(raw, index = 0, now = Date.now()) {
   if (!raw || typeof raw !== "object") return null;
   const position = normalizePoint(raw.position);
@@ -239,6 +252,7 @@ export function normalizeFigureObject(raw, index = 0, now = Date.now()) {
   const baseUnit = normalizeUnit(raw.baseUnit ?? raw.unit, "in");
   const defaultRadius = baseUnit === "mm" ? 16 : baseUnit === "cm" ? 1.6 : 0.63; // ~32mm base
   const baseRadius = clamp(raw.baseRadius, 0.1, 200, defaultRadius);
+  const orientationSignature = normalizeOrientationSignature(raw.orientationSignature);
   return {
     id: safeId(raw.id, `fig-${index + 1}`),
     name: String(raw.name || `Unit ${index + 1}`).trim().slice(0, 64) || `Unit ${index + 1}`,
@@ -249,15 +263,19 @@ export function normalizeFigureObject(raw, index = 0, now = Date.now()) {
     baseUnit,
     facingDeg: Number(normalizeAngleDeg(raw.facingDeg ?? 0).toFixed(1)),
     facingSource: FACING_SOURCES.includes(raw.facingSource) ? raw.facingSource : "manual",
+    facingLockedByUser: raw.facingLockedByUser === true,
+    ...(orientationSignature ? { orientationSignature } : {}),
     moveRange: clamp(raw.moveRange, 0, 120, 6),
-    weaponRange: clamp(raw.weaponRange, 0, 240, 24),
+    screenRange: clamp(raw.screenRange, 0, 120, 9),
+    weaponRange: clamp(raw.weaponRange, 0, 240, 12),
     auraRange: clamp(raw.auraRange, 0, 120, 0),
     showMoveRing: raw.showMoveRing === true,
+    showScreenRing: raw.showScreenRing === true,
     showWeaponRing: raw.showWeaponRing === true,
     showAuraRing: raw.showAuraRing === true,
     showFacingArc: raw.showFacingArc === true,
-    facingArcDeg: clamp(raw.facingArcDeg, 15, 180, 60),
-    facingArcRange: clamp(raw.facingArcRange, 1, 120, 12),
+    facingArcDeg: clamp(raw.facingArcDeg, 15, 180, 50),
+    facingArcRange: clamp(raw.facingArcRange, 1, 120, 8),
     trackingStatus: raw.trackingStatus === "occluded" ? "occluded" : raw.trackingStatus === "visible" ? "visible" : "manual",
     lastSeenAt: Number.isFinite(Number(raw.lastSeenAt)) ? Number(raw.lastSeenAt) : now,
     ...(raw.markerId !== undefined && raw.markerId !== null ? { markerId: Number(raw.markerId) } : {}),

@@ -1,7 +1,9 @@
 import { isIP } from "node:net";
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const FRAMES_PER_SECOND = 2;
+const DEFAULT_FRAMES_PER_SECOND = 10;
+const MIN_FRAMES_PER_SECOND = 1;
+const MAX_FRAMES_PER_SECOND = 30;
 const JPEG_SIZE_MARKERS = new Set([0xc0, 0xc1, 0xc2]);
 
 export function jpegDimensions(jpeg) {
@@ -28,9 +30,11 @@ export function jpegDimensions(jpeg) {
   return null;
 }
 
-export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
+export function createOutputCameraUpload({ address, staleMs = 3000, defaultFps = DEFAULT_FRAMES_PER_SECOND } = {}) {
   let ipv4;
   let addressRevision = 0;
+  let targetFps = Math.max(MIN_FRAMES_PER_SECOND, Math.min(MAX_FRAMES_PER_SECOND, Math.round(Number(defaultFps) || DEFAULT_FRAMES_PER_SECOND)));
+  let highResMode = false;
   let frame = null;
   let detail = null;
   let framesReceived = 0;
@@ -40,6 +44,17 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
   let intervalStart = 0;
   let intervalFrames = 0;
   let intervalBytes = 0;
+
+  function setTargetFps(fps) {
+    const n = Math.round(Number(fps));
+    if (!Number.isFinite(n)) return targetFps;
+    targetFps = Math.max(MIN_FRAMES_PER_SECOND, Math.min(MAX_FRAMES_PER_SECOND, n));
+    return targetFps;
+  }
+
+  function setHighResMode(enabled) {
+    highResMode = Boolean(enabled);
+  }
 
   function setAddress(value) {
     const next = value?.trim();
@@ -109,7 +124,13 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
         intervalFrames = 0;
         intervalBytes = 0;
       }
-      return { code: 204 };
+      return {
+        code: 204,
+        headers: {
+          "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
+          "X-Camera-High-Res": highResMode ? "1" : "0",
+        },
+      };
     } catch {
       return { code: 400, error: "Incomplete camera frame" };
     } finally {
@@ -129,7 +150,13 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
       const parsed = JSON.parse(raw.toString("utf8"));
       const msg = typeof parsed?.detail === "string" ? parsed.detail.trim().slice(0, 240) : "";
       detail = msg || null;
-      return { code: 204 };
+      return {
+        code: 204,
+        headers: {
+          "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
+          "X-Camera-High-Res": highResMode ? "1" : "0",
+        },
+      };
     } catch {
       return { code: 400, error: "Invalid camera status payload" };
     }
@@ -138,8 +165,14 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
   return {
     get enabled() { return ipv4 !== null; },
     setAddress,
+    setTargetFps,
+    getTargetFps: () => targetFps,
+    setHighResMode,
+    getHighResMode: () => highResMode,
     config(req) {
-      return isAllowed(req) ? { enabled: true, fps: FRAMES_PER_SECOND } : { enabled: false };
+      return isAllowed(req)
+        ? { enabled: true, fps: highResMode ? Math.min(targetFps, 3) : targetFps, highRes: highResMode }
+        : { enabled: false };
     },
     upload,
     reportStatus,
@@ -151,6 +184,8 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
         status: fresh ? "streaming" : frame ? "stale" : "waiting",
         detail: fresh ? null : detail,
         framesReceived,
+        targetFps,
+        highResMode,
         frame: fresh && {
           sequence: fresh.sequence, width: fresh.width, height: fresh.height,
           receivedAt: fresh.receivedAt, ageMs: Math.round(performance.now() - fresh.arrival),

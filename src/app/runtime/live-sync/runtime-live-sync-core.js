@@ -1244,6 +1244,10 @@
             return;
           }
           if (payload?.type === "platform-ruler-preview") {
+            // Never let a delayed server echo clobber this Dashboard's active 60 FPS local preview!
+            if (ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL && window.TT_BEAMER_PLATFORM_CONTROLS?.isLocallyMeasuring?.()) {
+              return;
+            }
             const activeId = state.boardId || state.selectedBoard;
             const preview = payload.ruler && (!payload.boardId || payload.boardId === activeId)
               ? payload.ruler

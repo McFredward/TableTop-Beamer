@@ -33,7 +33,11 @@ let previewRuler = null; // local drag-in-progress ruler before mouseup
 let scaleCalibrationBox = false; // shows exact 12"x12" (or 30x30cm) calibration square when toggled
 let calibrationPreview = null; // live table calibration preview during auto-calibration review
 let scalePreview = null; // standalone repeatable global scale measure bar preview on /output/
-let selectedObject = null; // { kind: "figure" | "terrain", id: string } for Dashboard highlight
+let selectedObject = null; // { kind: "figure" | "terrain" | "ruler" | "stamp", id: string } for Dashboard highlight
+let snapTargetFigureId = null; // glowing snap highlight when hovering a figure during Measure / LoS / Radius / Front
+let pendingFrontPreview = null; // { figureId, position, facingDeg } live front-direction drag guide
+let lastDrawnBoard = null;
+let maskOffscreen = null;
 let floorOffscreen = null;
 let screenOffscreen = null;
 
@@ -652,6 +656,9 @@ function drawFigureFloorZones(c, width, height) {
     if (fig.showMoveRing && fig.moveRange > 0) {
       rings.push({ r: baseInBoard + fig.moveRange, color: "#32d3a3", dash: [8, 5], alpha: 0.14 });
     }
+    if (fig.showScreenRing && (fig.screenRange ?? 9) > 0) {
+      rings.push({ r: baseInBoard + (fig.screenRange ?? 9), color: "#f59e0b", dash: [10, 6], alpha: 0.13 });
+    }
     if (fig.showWeaponRing && fig.weaponRange > 0) {
       rings.push({ r: baseInBoard + fig.weaponRange, color: fig.color || "#38bdf8", dash: [12, 6], alpha: 0.08 });
     }
@@ -698,8 +705,9 @@ function drawFigureMarkersAndFacing(c, width, height, output, pendingLabels) {
 
   for (const fig of figures) {
     const isSelected = selectedObject?.kind === "figure" && selectedObject?.id === fig.id;
+    const isSnapTarget = !output && snapTargetFigureId === fig.id;
     const isLosParticipant = los && (los.fromFigureId === fig.id || los.toFigureId === fig.id);
-    if (output && !isSelected && !isLosParticipant && !fig.showMoveRing && !fig.showWeaponRing && !fig.showAuraRing && !fig.showFacingArc) {
+    if (output && !isSelected && !isLosParticipant && !fig.showMoveRing && !fig.showScreenRing && !fig.showWeaponRing && !fig.showAuraRing && !fig.showFacingArc) {
       continue;
     }
 
@@ -708,7 +716,10 @@ function drawFigureMarkersAndFacing(c, width, height, output, pendingLabels) {
     const rx = Math.max(10, unitToBoard(fig.baseRadius ?? 0.63, "x", size, fig.baseUnit ?? "in") * width);
     const ry = Math.max(10, unitToBoard(fig.baseRadius ?? 0.63, "y", size, fig.baseUnit ?? "in") * height);
     const baseColor = fig.color || TEAM_COLORS[fig.team] || "#38bdf8";
-    const angleRad = ((fig.facingDeg ?? 0) * Math.PI) / 180;
+    const liveFacing = (pendingFrontPreview && pendingFrontPreview.figureId === fig.id)
+      ? pendingFrontPreview.facingDeg
+      : (fig.facingDeg ?? 0);
+    const angleRad = (liveFacing * Math.PI) / 180;
 
     c.save();
     // Base ring
@@ -720,27 +731,27 @@ function drawFigureMarkersAndFacing(c, width, height, output, pendingLabels) {
       c.fill();
     }
     c.globalAlpha = 0.96;
-    c.strokeStyle = isSelected ? "#32d3a3" : baseColor;
-    c.lineWidth = isSelected ? 3.5 : 2.4;
+    c.strokeStyle = isSnapTarget ? "#22d3ee" : (isSelected ? "#32d3a3" : baseColor);
+    c.lineWidth = (isSelected || isSnapTarget) ? 3.5 : 2.4;
     if (fig.trackingStatus === "occluded") c.setLineDash([5, 4]);
     c.stroke();
     c.setLineDash([]);
 
-    // Selection halo
-    if (isSelected) {
+    // Selection or Measure-Snap halo
+    if (isSelected || isSnapTarget) {
       c.beginPath();
       c.ellipse(cx, cy, rx + 5, ry + 5, 0, 0, Math.PI * 2);
-      c.strokeStyle = "rgba(50, 211, 163, 0.55)";
-      c.lineWidth = 2;
+      c.strokeStyle = isSnapTarget ? "rgba(34, 211, 238, 0.85)" : "rgba(50, 211, 163, 0.55)";
+      c.lineWidth = isSnapTarget ? 2.5 : 2;
       c.stroke();
     }
 
-    // Crisp directional facing chevron pointing in `facingDeg`!
-    const tipDistX = rx + 9;
-    const tipDistY = ry + 9;
+    // Crisp directional facing chevron (plus interactive draggable Front handle when selected on Dashboard!)
+    const tipDistX = rx + (isSelected && !output ? 16 : 9);
+    const tipDistY = ry + (isSelected && !output ? 16 : 9);
     const tipX = cx + Math.cos(angleRad) * tipDistX;
     const tipY = cy + Math.sin(angleRad) * tipDistY;
-    const backLen = 9;
+    const backLen = isSelected && !output ? 12 : 9;
     c.fillStyle = isSelected ? "#32d3a3" : baseColor;
     c.beginPath();
     c.moveTo(tipX, tipY);
@@ -748,6 +759,35 @@ function drawFigureMarkersAndFacing(c, width, height, output, pendingLabels) {
     c.lineTo(tipX - backLen * Math.cos(angleRad + 0.55), tipY - backLen * Math.sin(angleRad + 0.55));
     c.closePath();
     c.fill();
+
+    if (isSelected && !output) {
+      // Subtle stem + bright draggable Front handle ring so users can drag "Vorne" right on the board!
+      c.strokeStyle = "#ecfdf5";
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(cx + Math.cos(angleRad) * rx, cy + Math.sin(angleRad) * ry);
+      c.lineTo(tipX, tipY);
+      c.stroke();
+      c.beginPath();
+      c.arc(tipX, tipY, 5.5, 0, Math.PI * 2);
+      c.fillStyle = fig.facingLockedByUser ? "#32d3a3" : "#ffffff";
+      c.fill();
+      c.strokeStyle = "#064e3b";
+      c.lineWidth = 1.6;
+      c.stroke();
+    }
+
+    if (pendingFrontPreview && pendingFrontPreview.figureId === fig.id && !output) {
+      const guideLen = Math.max(rx, ry) + 46;
+      c.strokeStyle = "#32d3a3";
+      c.lineWidth = 2.5;
+      c.setLineDash([6, 4]);
+      c.beginPath();
+      c.moveTo(cx, cy);
+      c.lineTo(cx + Math.cos(angleRad) * guideLen, cy + Math.sin(angleRad) * guideLen);
+      c.stroke();
+      c.setLineDash([]);
+    }
     c.restore();
 
     if (!output) {
@@ -1074,6 +1114,7 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
 // onto 3D building walls or roofs!
 function drawBoardPlatformOverlays(c, board, { width, height, now = performance.now(), output = false } = {}) {
   if (!board || !width || !height) return;
+  lastDrawnBoard = board;
   if (calibrationPreview && calibrationPreview.boardId === board.id && calibrationPreview.tableShape) {
     drawTableCalibrationPreview(c, board, width, height, output);
     return;
@@ -1150,6 +1191,25 @@ function drawBoardPlatformOverlays(c, board, { width, height, now = performance.
   applyTableShapeMaskAndGuide(c, width, height, output);
 }
 
+// Render the EXACT currently projected tabletop overlays (objectives, rulers, stamps, rings, labels)
+// onto a compact offscreen RGBA mask so live camera tracking can subtract projector self-illumination!
+function renderProjectorOverlayMask(width = 320, height = 180) {
+  if (typeof document === "undefined" || !lastDrawnBoard || !snapshot) return null;
+  const w = Math.max(32, Math.round(width));
+  const h = Math.max(32, Math.round(height));
+  if (!maskOffscreen) maskOffscreen = document.createElement("canvas");
+  if (maskOffscreen.width !== w || maskOffscreen.height !== h) {
+    maskOffscreen.width = w;
+    maskOffscreen.height = h;
+  }
+  const mc = maskOffscreen.getContext("2d", { willReadFrequently: true });
+  if (!mc) return null;
+  mc.clearRect(0, 0, w, h);
+  drawBoardPlatformOverlays(mc, lastDrawnBoard, { width: w, height: h, now: performance.now(), output: true });
+  const { data } = mc.getImageData(0, 0, w, h);
+  return { width: w, height: h, rgba: data };
+}
+
 const api = {
   setSnapshot(next) {
     snapshot = next ?? null;
@@ -1175,6 +1235,13 @@ const api = {
   setSelectedObject(next) {
     selectedObject = next && typeof next === "object" ? next : null;
   },
+  setSnapTargetFigureId(id) {
+    snapTargetFigureId = id || null;
+  },
+  setPendingFrontPreview(next) {
+    pendingFrontPreview = next && typeof next === "object" ? next : null;
+  },
+  renderProjectorOverlayMask,
   isPointShadowed(point) {
     return isPointInProjectorShadow(point, getOcclusionMasks());
   },
