@@ -31,6 +31,7 @@ import { normalizePlatformConfig, normalizeTableShape } from "./src/app/lib/doma
 import { createPlatformService } from "./src/server/platform-service.mjs";
 import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
+import { createBaseSegVision, projectDetectionsToBoard } from "./src/server/base-seg-vision.mjs";
 import { rosterImporterExtension } from "./src/server/extensions/roster-importer.mjs";
 import { soloAiDirectorExtension } from "./src/server/extensions/solo-ai-director.mjs";
 import appInfo from "./package.json" with { type: "json" };
@@ -330,6 +331,8 @@ function getPlatformCameraCalibrationMap(boardId) {
   return { profileId, grid, surface };
 }
 
+const baseSegVision = createBaseSegVision({ rootDir: ROOT_DIR, env: process.env });
+process.on("exit", () => baseSegVision.stop());
 const handlePlatformRoute = createPlatformRouteHandler({
   platformService,
   extensionHost: platformExtensionHost,
@@ -448,6 +451,36 @@ const handlePlatformRoute = createPlatformRouteHandler({
       }
     }
     return { imageSrc, imageWidth: imgW, imageHeight: imgH };
+  },
+  getBaseModelStatus: () => baseSegVision.status(),
+  detectBaseObjects: async (targetBoardId, { conf = 0.40 } = {}) => {
+    const st = baseSegVision.status();
+    if (!st.available) return { ok: true, available: false, detections: [] };
+    const frame = cameraInput()?.latestFrame?.() ?? null;
+    if (!frame?.jpeg?.length) return { ok: true, available: true, detections: [], reason: "no-camera-frame" };
+    const map = getCameraCalibrationMapForBoard(targetBoardId);
+    const snap = platformService.getSnapshot(targetBoardId);
+    const phys = snap?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+    const unitScale = phys.unit === "cm" ? 1 / 2.54 : phys.unit === "mm" ? 1 / 25.4 : 1;
+    const boardWIn = (Number(phys.width) || 44) * unitScale;
+    const boardHIn = (Number(phys.height) || 30) * unitScale;
+    const raw = await baseSegVision.detectBasesFromJpeg(frame.jpeg, {
+      boardWidthIn: boardWIn,
+      boardHeightIn: boardHIn,
+      conf,
+    });
+    if (!raw?.ok) return raw;
+    const projected = (map?.grid && map?.surface)
+      ? projectDetectionsToBoard(raw.detections, map.grid, map.surface, boardWIn, boardHIn)
+      : raw.detections;
+    return {
+      ok: true,
+      available: true,
+      provider: raw.provider,
+      elapsedMs: raw.elapsedMs,
+      projected: Boolean(map?.grid && map?.surface),
+      detections: projected,
+    };
   },
   parseJsonBody,
   sendJson,

@@ -89,6 +89,7 @@ let liveTrackBusy = false;
 let scanBusy = false;
 let scanStatusMessage = "";
 let pendingNewFigureBuffer = []; // 2-frame stationary confirmation buffer during live tracking
+let lastLiveTrackFrame = null; // Previous rectified frame for zero-jitter stillness lock
 let cachedEmptyRef = { src: null, frame: null };
 let cachedTerrainRef = { src: null, frame: null };
 let lastCalibratedAt = null;
@@ -97,6 +98,20 @@ let lastDashboardRenderKey = "";
 let lastDashboardHostId = "";
 let lastClassicContentKey = "";
 let liveCameraState = { enabled: false, streaming: false, calibrated: false, sequence: 0, targetFps: 10, measuredFps: 0 };
+let baseModelStatus = { available: false, provider: null, probed: false };
+
+async function probeBaseModelStatusOnce() {
+  if (baseModelStatus.probed) return;
+  baseModelStatus.probed = true;
+  try {
+    const r = await fetch("/api/platform/vision/base-model-status");
+    if (r.ok) {
+      const b = await r.json();
+      baseModelStatus = { available: Boolean(b?.available), provider: b?.provider || null, probed: true };
+      renderDashboardPanel({ force: true });
+    }
+  } catch { /* optional */ }
+}
 
 const liveCamera = createLiveTableCameraController({
   canvasId: "dashboard-live-camera-canvas",
@@ -718,21 +733,51 @@ async function runCameraFigureScan({ silent = false, useActivePattern = !silent 
       ? snapshot.config.surface.tableShape.contour
       : null;
     const prevFigures = snapshot?.figureObjects ?? [];
+
+    // Stage 2 ONNX Base-Only Detector: query server's fine-tuned miniature-base-seg.onnx when
+    // available (runs locally via ONNX Runtime on the rectified/raw camera frame with zero lag
+    // fallback to Stage 1 high-res ROI base-rim fitting if unavailable).
+    let onnxBaseDetections = null;
+    let usedOnnxBases = false;
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const to = ctrl ? setTimeout(() => ctrl.abort(), 900) : null;
+      const r = await fetch(`/api/platform/vision/detect-bases?boardId=${encodeURIComponent(activeBoardId || "")}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ boardId: activeBoardId }),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      if (to) clearTimeout(to);
+      if (r.ok) {
+        const body = await r.json();
+        if (body?.ok && body?.available && Array.isArray(body.detections) && body.detections.length > 0) {
+          onnxBaseDetections = body.detections;
+          usedOnnxBases = true;
+        }
+      }
+    } catch { /* ONNX detector optional — Stage 1 high-res base-fit handles smoothly */ }
+
     const tracked = detectAndTrackFiguresFromFrames(refFrame, liveFrame, {
       tableContour,
       physicalSize: snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" },
       rigPose: snapshot?.config?.rigPose ?? null,
       previousFigures: prevFigures,
+      previousLiveFrame: silent ? lastLiveTrackFrame : null,
+      onnxBaseDetections,
       blindSpotPolygons: snapshot?.occlusion?.cameraBlindSpotPolygons ?? [],
       patternFrame,
       patternSpec,
       projectorMask,
       suppressProjectedOverlays: !useActivePattern,
       freezeOnLargeIntrusion: !useActivePattern,
+      lockStationary: silent,
+      snapStandardBases: true,
       allowSpawnNew: useActivePattern
         ? true
         : { pendingBuffer: pendingNewFigureBuffer, confirmDistIn: 0.85 },
     });
+    lastLiveTrackFrame = liveFrame;
 
     const shouldSync = !silent || figuresChangedSignificantly(prevFigures, tracked);
     if (shouldSync) {
@@ -744,7 +789,7 @@ async function runCameraFigureScan({ silent = false, useActivePattern = !silent 
     }
     if (!silent) {
       const occluded = tracked.filter(f => f.trackingStatus === "occluded").length;
-      const tag = usedPattern ? " (3D test pattern)" : "";
+      const tag = usedOnnxBases ? " (Base-AI)" : (usedPattern ? " (3D test pattern)" : "");
       const msg = tracked.length
         ? `Tracking ${tracked.length} figure${tracked.length === 1 ? "" : "s"}${tag}${occluded ? ` (${occluded} in blind spot)` : ""}.`
         : `No figures detected${tag} — place miniatures on the table or use + Add figure.`;
@@ -1062,6 +1107,7 @@ function applySnapshot(next) {
     lastCalibratedAt = nextCalAt;
     cachedEmptyRef = { src: null, frame: null };
     cachedTerrainRef = { src: null, frame: null };
+    lastLiveTrackFrame = null;
     liveCamera.invalidateMap();
   }
   const wantFps = getPreferredLiveCameraFps();
@@ -1519,9 +1565,11 @@ function renderDashboardPanel({ force = false } = {}) {
 
     const figCount = snapshot?.figureObjects?.length ?? 0;
     const terCount = snapshot?.terrainObjects?.length ?? 0;
+    void probeBaseModelStatusOnce();
     const scanTitle = document.createElement("span");
     scanTitle.className = "platform-field-label";
-    scanTitle.textContent = `Camera scan & tracking (${figCount} fig · ${terCount} bldg)`;
+    const aiTag = baseModelStatus.available ? " · Base-AI ONNX" : "";
+    scanTitle.textContent = `Camera scan & tracking (${figCount} fig · ${terCount} bldg)${aiTag}`;
 
     const scanGrid = document.createElement("div");
     scanGrid.className = "platform-scan-grid";
@@ -1848,6 +1896,50 @@ function renderDashboardPanel({ force = false } = {}) {
           void commitFigureFront(selFig, Number(rotSlider.value), { lock: true });
         });
         rotWrap.append(rotLbl, frontRow, rotSlider);
+
+        // Quick standard tabletop base size selector (locks plastic base diameter during tracking!)
+        const baseWrap = document.createElement("div");
+        baseWrap.className = "platform-subblock";
+        const curDiamMm = Math.round(toUnit(selFig.baseRadius ?? 0.63, selFig.baseUnit ?? "in", "mm") * 2);
+        const baseLbl = document.createElement("span");
+        baseLbl.className = "platform-field-label";
+        baseLbl.textContent = `Base size: ${curDiamMm} mm${selFig.baseRadiusLocked ? " (locked)" : " (auto)"}`;
+        const baseRow = document.createElement("div");
+        baseRow.className = "platform-pill-group";
+        for (const stdMm of [25, 32, 40, 50, 60, 80]) {
+          const bBtn = document.createElement("button");
+          bBtn.type = "button";
+          bBtn.className = (selFig.baseRadiusLocked && Math.abs(curDiamMm - stdMm) <= 2) ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          bBtn.textContent = `${stdMm}mm`;
+          bBtn.title = `Lock ${selFig.name} base diameter to ${stdMm} mm`;
+          bBtn.addEventListener("click", async () => {
+            const unit = snapshot?.config?.physicalSize?.unit ?? selFig.baseUnit ?? "in";
+            const rad = toUnit(stdMm * 0.5, "mm", unit);
+            const res = await apiJson("/api/platform/objects/figures", {
+              method: "PATCH",
+              body: { boardId: activeBoardId, figure: { id: selFig.id, baseRadius: Number(rad.toFixed(3)), baseUnit: unit, baseRadiusLocked: true } },
+            });
+            if (res.snapshot) applySnapshot(res.snapshot);
+          });
+          baseRow.append(bBtn);
+        }
+        if (selFig.baseRadiusLocked) {
+          const autoBtn = document.createElement("button");
+          autoBtn.type = "button";
+          autoBtn.className = "rd-btn rd-btn-ghost";
+          autoBtn.textContent = "Auto";
+          autoBtn.title = "Unlock base size so scanner can re-measure";
+          autoBtn.addEventListener("click", async () => {
+            const res = await apiJson("/api/platform/objects/figures", {
+              method: "PATCH",
+              body: { boardId: activeBoardId, figure: { id: selFig.id, baseRadiusLocked: false } },
+            });
+            if (res.snapshot) applySnapshot(res.snapshot);
+          });
+          baseRow.append(autoBtn);
+        }
+        baseWrap.append(baseLbl, baseRow);
+        rotWrap.append(baseWrap);
 
         const actGrid = document.createElement("div");
         actGrid.className = "platform-pill-group";
@@ -3491,6 +3583,7 @@ const api = {
     }
     cachedEmptyRef = { src: null, frame: null };
     cachedTerrainRef = { src: null, frame: null };
+    lastLiveTrackFrame = null;
     liveCamera.invalidateMap();
     void refreshSnapshot(boardId);
   },

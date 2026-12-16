@@ -261,7 +261,7 @@ function buildDiffMask(refSmall, curSmall, {
   const contourXY = Array.isArray(tableContour) && tableContour.length >= 3
     ? tableContour.map(([x, y]) => ({ x, y }))
     : null;
-  const projBin = buildDilatedProjectorBinaryMask(projectorMask, w, h, 4);
+  const projBin = buildDilatedProjectorBinaryMask(projectorMask, w, h, 3);
 
   // Per-channel median tabletop white-balance & auto-exposure normalization:
   // Neutralizes day-vs-night room lighting shifts & USB webcam auto-exposure drift
@@ -338,10 +338,14 @@ function buildDiffMask(refSmall, curSmall, {
         const maxDelta = Math.max(r1 - r2, g1 - g2, b1 - b2);
         // Any additive brightening, white/blue ring stroke, or DLP color-wheel tint where luminance
         // does not drop substantially below the empty table is projector self-illumination!
-        const isPureProjectorLight =
+        // Preserve solid dark miniature cores (yCur < 58% of bright table) even when a white base
+        // ring overlaps the rim, breaking the ring-eats-base oscillation feedback loop!
+        const isDarkPhysicalCore = yRef >= 85 && yCur < yRef * 0.58 && maxDelta <= 12;
+        const isPureProjectorLight = !isDarkPhysicalCore && (
           yCur >= yRef - 16 ||
           (minDelta >= -24 && maxDelta >= 6) ||
-          (yRef >= 95 && yCur >= yRef * 0.78 && maxDelta >= -4);
+          (yRef >= 95 && yCur >= yRef * 0.78 && maxDelta >= -4)
+        );
         if (isPureProjectorLight) {
           d *= 0.04;
         }
@@ -1528,6 +1532,231 @@ function distToPolygonIn(normPt, poly, boardWIn, boardHIn) {
   return best;
 }
 
+// Standard tabletop wargaming round base diameters (Warhammer 40k / AoS / OPR / Kill Team)
+export const STANDARD_BASE_DIAMETERS_MM = Object.freeze([25, 28.5, 32, 40, 50, 60, 80, 90, 100]);
+
+export function snapStandardBaseRadiusIn(radiusIn, { tolerance = 0.09 } = {}) {
+  const diamMm = radiusIn * 2 * 25.4;
+  if (!Number.isFinite(diamMm) || diamMm < 20 || diamMm > 112) return radiusIn;
+  let bestMm = null;
+  let bestRel = Infinity;
+  for (const stdMm of STANDARD_BASE_DIAMETERS_MM) {
+    const rel = Math.abs(diamMm - stdMm) / stdMm;
+    if (rel < bestRel) {
+      bestRel = rel;
+      bestMm = stdMm;
+    }
+  }
+  if (bestMm !== null && bestRel <= tolerance) {
+    return (bestMm / 25.4) * 0.5;
+  }
+  return radiusIn;
+}
+
+/**
+ * Measure frame-to-frame pixel motion (WB-normalized MAD) in the local patch around a tracked
+ * miniature, explicitly ignoring bright additive projected overlays.
+ * Returns { mad, changedFrac } where mad < 6.5 means the miniature is completely stationary!
+ */
+export function computeLocalPatchMotionMad(prevLiveFrame, curLiveFrame, refFrame, normPos, radiusIn, physicalSize, {
+  gainR = 1,
+  gainG = 1,
+  gainB = 1,
+} = {}) {
+  if (
+    !prevLiveFrame?.rgba || !curLiveFrame?.rgba ||
+    prevLiveFrame.width !== curLiveFrame.width || prevLiveFrame.height !== curLiveFrame.height
+  ) {
+    return { mad: Infinity, changedFrac: 1 };
+  }
+  const W = curLiveFrame.width;
+  const H = curLiveFrame.height;
+  const boardWIn = toUnit(physicalSize.width, physicalSize.unit, "in");
+  const boardHIn = toUnit(physicalSize.height, physicalSize.unit, "in");
+  const cx = normPos[0] * W;
+  const cy = normPos[1] * H;
+  const rIn = Math.max(1.4, (Number(radiusIn) || 0.7) * 1.55);
+  const rx = Math.max(8, Math.round((rIn / Math.max(1, boardWIn)) * W));
+  const ry = Math.max(8, Math.round((rIn / Math.max(1, boardHIn)) * H));
+  const x0 = Math.max(0, Math.round(cx - rx));
+  const x1 = Math.min(W - 1, Math.round(cx + rx));
+  const y0 = Math.max(0, Math.round(cy - ry));
+  const y1 = Math.min(H - 1, Math.round(cy + ry));
+  const step = Math.max(1, Math.round(Math.max(rx, ry) / 14));
+  const hasRef = Boolean(refFrame?.rgba && refFrame.width === W && refFrame.height === H);
+
+  let sumDiff = 0;
+  let strongCount = 0;
+  let samples = 0;
+  for (let y = y0; y <= y1; y += step) {
+    for (let x = x0; x <= x1; x += step) {
+      const o = (y * W + x) * 4;
+      const cr = Math.min(255, curLiveFrame.rgba[o] * gainR);
+      const cg = Math.min(255, curLiveFrame.rgba[o + 1] * gainG);
+      const cb = Math.min(255, curLiveFrame.rgba[o + 2] * gainB);
+      const pr = Math.min(255, prevLiveFrame.rgba[o] * gainR);
+      const pg = Math.min(255, prevLiveFrame.rgba[o + 1] * gainG);
+      const pb = Math.min(255, prevLiveFrame.rgba[o + 2] * gainB);
+      if (hasRef) {
+        const yRef = 0.299 * refFrame.rgba[o] + 0.587 * refFrame.rgba[o + 1] + 0.114 * refFrame.rgba[o + 2];
+        const yCur = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+        const yPrev = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+        if (yRef >= 90 && (yCur > yRef + 18 || yPrev > yRef + 18)) continue;
+      }
+      const d = (Math.abs(cr - pr) + Math.abs(cg - pg) + Math.abs(cb - pb)) / 3;
+      sumDiff += d;
+      if (d >= 18) strongCount += 1;
+      samples += 1;
+    }
+  }
+  if (samples < 12) return { mad: Infinity, changedFrac: 1 };
+  return { mad: sumDiff / samples, changedFrac: strongCount / samples };
+}
+
+/**
+ * High-resolution ROI circular base-rim refiner.
+ * Works directly on full-resolution liveFrame (640-1600px) instead of the 320px coarse mask,
+ * anchoring onto the sharp dark-base-to-tabletop circular rim weighted toward the lower (+Y)
+ * camera-facing arc where the physical base touches z=0 beneath any leaning torso/wings.
+ */
+function refineBaseCircleHighRes(liveFrame, refFrame, normX, normY, coarseRadiusIn, physicalSize, {
+  gainR = 1,
+  gainG = 1,
+  gainB = 1,
+  suppressProjectedOverlays = false,
+} = {}) {
+  const W = liveFrame?.width ?? 0;
+  const H = liveFrame?.height ?? 0;
+  if (W < 420 || H < 240 || !liveFrame?.rgba || !refFrame?.rgba) return null;
+  const boardWIn = toUnit(physicalSize.width, physicalSize.unit, "in");
+  const boardHIn = toUnit(physicalSize.height, physicalSize.unit, "in");
+  const pxPerInX = W / Math.max(1, boardWIn);
+  const pxPerInY = H / Math.max(1, boardHIn);
+  const pxPerIn = (pxPerInX + pxPerInY) * 0.5;
+  const r0 = coarseRadiusIn * pxPerIn;
+  if (r0 < 6 || r0 > Math.min(W, H) * 0.22) return null;
+
+  const cx0 = normX * W;
+  const cy0 = normY * H;
+  const pad = Math.round(Math.max(r0 * 2.1, 24));
+  const x0 = Math.max(0, Math.floor(cx0 - pad));
+  const y0 = Math.max(0, Math.floor(cy0 - pad));
+  const x1 = Math.min(W - 1, Math.ceil(cx0 + pad));
+  const y1 = Math.min(H - 1, Math.ceil(cy0 + pad));
+  const rw = x1 - x0 + 1;
+  const rh = y1 - y0 + 1;
+  if (rw < 16 || rh < 16) return null;
+
+  const refScaleX = refFrame.width / W;
+  const refScaleY = refFrame.height / H;
+  const fg = new Uint8Array(rw * rh);
+  for (let ly = 0; ly < rh; ly++) {
+    const gy = y0 + ly;
+    const ry = Math.min(refFrame.height - 1, Math.max(0, Math.round(gy * refScaleY)));
+    for (let lx = 0; lx < rw; lx++) {
+      const gx = x0 + lx;
+      const rx = Math.min(refFrame.width - 1, Math.max(0, Math.round(gx * refScaleX)));
+      const co = (gy * W + gx) * 4;
+      const ro = (ry * refFrame.width + rx) * 4;
+      const r1 = Math.min(255, liveFrame.rgba[co] * gainR);
+      const g1 = Math.min(255, liveFrame.rgba[co + 1] * gainG);
+      const b1 = Math.min(255, liveFrame.rgba[co + 2] * gainB);
+      const r2 = refFrame.rgba[ro];
+      const g2 = refFrame.rgba[ro + 1];
+      const b2 = refFrame.rgba[ro + 2];
+      const yCur = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+      const yRef = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+      const d = perceptualDiff(r1, g1, b1, r2, g2, b2);
+      if (d < 22) continue;
+      if (suppressProjectedOverlays && yRef >= 90 && yCur >= yRef * 0.78) continue;
+      if (yRef >= 75 && yCur >= yRef * 0.68 && yCur <= yRef * 0.93 && r1 <= r2 + 5 && g1 <= g2 + 5 && b1 <= b2 + 6) {
+        const ratR = r1 / Math.max(1, r2);
+        const ratG = g1 / Math.max(1, g2);
+        const ratB = b1 / Math.max(1, b2);
+        if (Math.max(ratR, ratG, ratB) - Math.min(ratR, ratG, ratB) <= 0.055) continue;
+      }
+      fg[ly * rw + lx] = 1;
+    }
+  }
+
+  const N_ANG = 28;
+  const cosA = new Float64Array(N_ANG);
+  const sinA = new Float64Array(N_ANG);
+  const angW = new Float64Array(N_ANG);
+  for (let i = 0; i < N_ANG; i++) {
+    const a = (i / N_ANG) * Math.PI * 2;
+    cosA[i] = Math.cos(a);
+    sinA[i] = Math.sin(a);
+    angW[i] = sinA[i] > 0.15 ? 1.45 : (sinA[i] < -0.35 ? 0.72 : 1.0);
+  }
+  const sampleFg = (lx, ly) => {
+    const ix = Math.round(lx);
+    const iy = Math.round(ly);
+    if (ix < 0 || ix >= rw || iy < 0 || iy >= rh) return 0;
+    return fg[iy * rw + ix];
+  };
+
+  const scoreCircle = (lcx, lcy, lr) => {
+    if (lr < 5) return -1e9;
+    let edgeScore = 0;
+    let weightSum = 0;
+    let innerHits = 0;
+    let innerTotal = 0;
+    const stepIn = Math.max(1.5, lr * 0.14);
+    const stepOut = Math.max(2.2, lr * 0.20);
+    for (let i = 0; i < N_ANG; i++) {
+      const wgt = angW[i];
+      weightSum += wgt;
+      const insideRim = sampleFg(lcx + cosA[i] * (lr - stepIn), lcy + sinA[i] * (lr - stepIn));
+      const outsideRim = sampleFg(lcx + cosA[i] * (lr + stepOut), lcy + sinA[i] * (lr + stepOut));
+      if (insideRim && !outsideRim) edgeScore += wgt * 1.0;
+      else if (insideRim && outsideRim) edgeScore += wgt * 0.18;
+      else if (!insideRim && outsideRim) edgeScore -= wgt * 0.75;
+      else edgeScore -= wgt * 0.55;
+      if ((i & 1) === 0) {
+        innerHits += sampleFg(lcx + cosA[i] * (lr * 0.55), lcy + sinA[i] * (lr * 0.55));
+        innerTotal += 1;
+      }
+    }
+    const centerHit = sampleFg(lcx, lcy);
+    const innerFill = (innerHits + centerHit * 2) / (innerTotal + 2);
+    if (innerFill < 0.72) return -1e6 + innerFill;
+    return (edgeScore / Math.max(1e-6, weightSum)) + innerFill * 0.45;
+  };
+
+  const lcx0 = cx0 - x0;
+  const lcy0 = cy0 - y0;
+  const baseScore = scoreCircle(lcx0, lcy0, r0);
+  let best = { lcx: lcx0, lcy: lcy0, lr: r0, score: baseScore };
+
+  const shiftLim = Math.max(3, r0 * 0.45);
+  const coarseStep = Math.max(1.5, r0 * 0.12);
+  for (let dy = -shiftLim * 0.7; dy <= shiftLim; dy += coarseStep) {
+    for (let dx = -shiftLim * 0.8; dx <= shiftLim * 0.8; dx += coarseStep) {
+      for (let rs = 0.76; rs <= 1.16; rs += 0.08) {
+        const sc = scoreCircle(lcx0 + dx, lcy0 + dy, r0 * rs);
+        if (sc > best.score) best = { lcx: lcx0 + dx, lcy: lcy0 + dy, lr: r0 * rs, score: sc };
+      }
+    }
+  }
+  const fineStep = Math.max(0.75, coarseStep * 0.4);
+  const peak = { ...best };
+  for (let dy = -coarseStep; dy <= coarseStep; dy += fineStep) {
+    for (let dx = -coarseStep; dx <= coarseStep; dx += fineStep) {
+      for (let dr = -fineStep * 1.5; dr <= fineStep * 1.5; dr += fineStep) {
+        const sc = scoreCircle(peak.lcx + dx, peak.lcy + dy, peak.lr + dr);
+        if (sc > best.score) best = { lcx: peak.lcx + dx, lcy: peak.lcy + dy, lr: peak.lr + dr, score: sc };
+      }
+    }
+  }
+
+  if (best.score <= baseScore + 0.03) return null;
+  const nextX = Math.min(0.995, Math.max(0.005, (x0 + best.lcx) / W));
+  const nextY = Math.min(0.995, Math.max(0.005, (y0 + best.lcy) / H));
+  const nextRadIn = Math.max(0.35, Math.min(2.6, best.lr / Math.max(1e-3, pxPerIn)));
+  return { normX: nextX, normY: nextY, baseRadiusIn: nextRadIn };
+}
+
 // ---------------------------------------------------------------------------
 // 3. Zero-Training Miniature Detection + Appearance-Aware Identity Tracking + Ghost-Memory
 // ---------------------------------------------------------------------------
@@ -1537,12 +1766,16 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   physicalSize = { width: 44, height: 30, unit: "in" },
   rigPose = null,
   previousFigures = [],
+  previousLiveFrame = null,
+  onnxBaseDetections = null,
   blindSpotPolygons = [],
   patternFrame = null,
   patternSpec = null,
   projectorMask = null,
   suppressProjectedOverlays = false,
   freezeOnLargeIntrusion = false,
+  lockStationary = false,
+  snapStandardBases = false,
   allowSpawnNew = true,
   borderInset = 0.016,
   minDiameterIn = 0.78,
@@ -1669,9 +1902,25 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
       continue;
     }
 
-    const baseRadiusIn = isSolidHullTank
+    let baseRadiusIn = isSolidHullTank
       ? Math.max(0.35, Math.min(3.2, Math.min(spanWIn, spanHIn, eqDiamIn) * 0.5))
       : Math.max(0.35, Math.min(2.6, Math.max(inscribedRadIn * 1.06, Math.min(eqDiamIn * 0.5, inscribedRadIn * 1.32))));
+
+    // High-resolution ROI circular base-rim refinement (works at full 640-1600px live resolution,
+    // anchoring to the lower z=0 base rim beneath leaning torsos/wings when rigPose isn't set!)
+    if (!isSolidHullTank && !patSmall && liveFrame.width >= 480) {
+      const refined = refineBaseCircleHighRes(liveFrame, terrainRefFrame, normX, normY, baseRadiusIn, physicalSize, {
+        gainR,
+        gainG,
+        gainB,
+        suppressProjectedOverlays: Boolean(suppressProjectedOverlays),
+      });
+      if (refined) {
+        normX = refined.normX;
+        normY = refined.normY;
+        baseRadiusIn = refined.baseRadiusIn;
+      }
+    }
 
     // Correct subtle 3D camera-angle parallax lean so reported position & rim ring center on the physical base!
     if (camPoseIn) {
@@ -1687,6 +1936,10 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
       }
     }
 
+    if (snapStandardBases && !isSolidHullTank) {
+      baseRadiusIn = snapStandardBaseRadiusIn(baseRadiusIn);
+    }
+
     const normPos = [Number(normX.toFixed(5)), Number(normY.toFixed(5))];
     const baseCenterFull = { x: normX * liveFrame.width, y: normY * liveFrame.height };
     const baseRadiusFull = (baseRadiusIn / Math.max(1, boardWIn)) * liveFrame.width;
@@ -1695,7 +1948,117 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
       refFrame: terrainRefFrame,
       baseCenterFull,
     });
-    candidates.push({ comp, normPos, baseCenterFull, baseRadiusFull, baseRadius, baseRadiusIn, maxSpan, appearance });
+    candidates.push({ comp, normPos, baseCenterFull, baseRadiusFull, baseRadius, baseRadiusIn, maxSpan, appearance, source: "diff" });
+  }
+
+  // Stage 2 ONNX Base-Only Detection Fusion:
+  // When fine-tuned Base-Only ONNX detections are supplied (each with exact z=0 cx, cy, radiusIn),
+  // replace/upgrade overlapping diff candidates with the pinpoint ONNX base circle and also add
+  // any real base that pure background diff missed (e.g. unpainted white/grey mini on white table!).
+  if (Array.isArray(onnxBaseDetections) && onnxBaseDetections.length > 0) {
+    const onnxCandidates = [];
+    for (const det of onnxBaseDetections) {
+      const nx = Number(det?.cx ?? det?.x);
+      const ny = Number(det?.cy ?? det?.y);
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) continue;
+      if (borderInset > 0 && (nx < borderInset || nx > 1 - borderInset || ny < borderInset || ny > 1 - borderInset)) continue;
+      if (tableContour && Array.isArray(tableContour) && tableContour.length >= 3) {
+        const polyXY = tableContour.map(p => (Array.isArray(p) ? { x: p[0], y: p[1] } : p));
+        if (!pointInPolygonXY({ x: nx, y: ny }, polyXY)) continue;
+      }
+      const rxIn = Number(det.rxIn ?? det.radiusIn ?? (Number(det.rx) ? Number(det.rx) * boardWIn : 0.63));
+      const ryIn = Number(det.ryIn ?? det.radiusIn ?? (Number(det.ry) ? Number(det.ry) * boardHIn : rxIn));
+      let baseRadiusIn = Math.max(0.35, Math.min(3.2, (rxIn + ryIn) * 0.5));
+      if (snapStandardBases && baseRadiusIn < 2.2) {
+        baseRadiusIn = snapStandardBaseRadiusIn(baseRadiusIn);
+      }
+      const normPos = [Number(nx.toFixed(5)), Number(ny.toFixed(5))];
+      const baseCenterFull = { x: nx * liveFrame.width, y: ny * liveFrame.height };
+      const baseRadiusFull = (baseRadiusIn / Math.max(1, boardWIn)) * liveFrame.width;
+      const baseRadius = toUnit(baseRadiusIn, "in", physicalSize.unit);
+
+      let matchedComp = null;
+      let bestDist = 1.6;
+      for (const existing of candidates) {
+        const dIn = measureBoardDistance(existing.normPos, normPos, physicalSize, "in").distance;
+        if (dIn < bestDist) {
+          bestDist = dIn;
+          matchedComp = existing.comp;
+        }
+      }
+      if (!matchedComp) {
+        const scx = Math.round(nx * w);
+        const scy = Math.round(ny * h);
+        const sr = Math.max(2, Math.round(baseRadiusIn * pxPerIn));
+        const pixels = [];
+        for (let py = Math.max(0, scy - sr); py <= Math.min(h - 1, scy + sr); py++) {
+          for (let px = Math.max(0, scx - sr); px <= Math.min(w - 1, scx + sr); px++) {
+            if ((px - scx) * (px - scx) + (py - scy) * (py - scy) <= sr * sr) {
+              pixels.push(py * w + px);
+            }
+          }
+        }
+        // Physical-occlusion guard for ONNX detections on projected tabletops:
+        // Reject purely projected hollow white base rings / HUD icons on empty table (no physical
+        // silhouette darkening vs empty reference frame!).
+        if (suppressProjectedOverlays && !patSmall && pixels.length > 0) {
+          let sumRefY = 0;
+          let darkCount = 0;
+          let brightCount = 0;
+          let minRelY = 2;
+          for (const pIdx of pixels) {
+            const off = pIdx * 4;
+            const r1 = Math.min(255, curSmall.rgba[off] * gainR);
+            const g1 = Math.min(255, curSmall.rgba[off + 1] * gainG);
+            const b1 = Math.min(255, curSmall.rgba[off + 2] * gainB);
+            const yCur = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+            const yRef = 0.299 * refSmall.rgba[off] + 0.587 * refSmall.rgba[off + 1] + 0.114 * refSmall.rgba[off + 2];
+            sumRefY += yRef;
+            if (yRef > 1) {
+              const rel = yCur / yRef;
+              if (rel < minRelY) minRelY = rel;
+              if (rel < 0.68) darkCount += 1;
+            }
+            if (yCur > yRef + 14) brightCount += 1;
+          }
+          const meanRefY = sumRefY / pixels.length;
+          const darkFrac = darkCount / pixels.length;
+          const brightFrac = brightCount / pixels.length;
+          if (meanRefY >= 95 && darkFrac < 0.06 && (minRelY >= 0.65 || brightFrac >= 0.15)) {
+            continue;
+          }
+        }
+        matchedComp = {
+          pixels,
+          area: pixels.length,
+          minX: Math.max(0, scx - sr),
+          maxX: Math.min(w - 1, scx + sr),
+          minY: Math.max(0, scy - sr),
+          maxY: Math.min(h - 1, scy + sr),
+          cx: scx,
+          cy: scy,
+        };
+      }
+      const appearance = extractFigureAppearance(matchedComp, liveFrame, curSmall.scale, {
+        refFrame: terrainRefFrame,
+        baseCenterFull,
+      });
+      onnxCandidates.push({
+        comp: matchedComp,
+        normPos,
+        baseCenterFull,
+        baseRadiusFull,
+        baseRadius,
+        baseRadiusIn,
+        maxSpan: baseRadiusIn * 2,
+        appearance,
+        source: "onnx-base",
+      });
+    }
+    if (onnxCandidates.length > 0) {
+      candidates.length = 0;
+      candidates.push(...onnxCandidates);
+    }
   }
 
   // Learn persistent Team Color/Rim Prototypes from already-assigned figures!
@@ -1763,6 +2126,44 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   for (const { pi, ci } of assignments) {
     const prev = prevList[pi];
     const cand = candidates[ci];
+    const prevRadIn = toUnit(prev.baseRadius ?? 0.63, prev.baseUnit ?? physicalSize.unit, "in");
+    const moveDistIn = measureBoardDistance(prev.position, cand.normPos, physicalSize, "in").distance;
+
+    // Zero-Jitter Stillness Lock:
+    // If local camera patch around this figure shows no real physical movement (MAD < 6.5) OR
+    // displacement is inside sub-centimeter camera-noise deadband (< 0.28"), keep position,
+    // baseRadius, and facing 100% frozen so stationary miniatures NEVER flicker or drift!
+    let isStationary = false;
+    if (lockStationary || previousLiveFrame) {
+      if (previousLiveFrame) {
+        const motion = computeLocalPatchMotionMad(
+          previousLiveFrame,
+          liveFrame,
+          terrainRefFrame,
+          prev.position,
+          prevRadIn,
+          physicalSize,
+          { gainR, gainG, gainB },
+        );
+        if (motion.mad < 6.5 && motion.changedFrac < 0.08 && moveDistIn <= 1.25) {
+          isStationary = true;
+        } else if (lockStationary && moveDistIn < 0.28 && motion.mad < 9.5) {
+          isStationary = true;
+        }
+      } else if (lockStationary && moveDistIn < 0.28) {
+        isStationary = true;
+      }
+    }
+
+    if (isStationary) {
+      nextFigures.push(normalizeFigureObject({
+        ...prev,
+        trackingStatus: "visible",
+        lastSeenAt: now,
+      }, nextFigures.length, now));
+      continue;
+    }
+
     const rot = estimateMiniatureRotation(cand.comp, liveFrame, curSmall.scale, {
       previousFigure: prev,
       newNormPos: cand.normPos,
@@ -1783,10 +2184,20 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
         hist: prev.appearance.hist.map((v, i) => Number((v * 0.75 + cand.appearance.hist[i] * 0.25).toFixed(4))),
       };
     }
+
+    // Persistent Base-Radius Stabilization: a miniature's plastic base never changes size as it moves!
+    let nextBaseRadius = cand.baseRadius;
+    if (prev.source === "manual" || prev.baseRadiusLocked === true) {
+      nextBaseRadius = prev.baseRadius;
+    } else if (cand.source !== "onnx-base" && prevRadIn > 0.2 && Math.abs(cand.baseRadiusIn - prevRadIn) / prevRadIn < 0.35) {
+      const blendedIn = prevRadIn * 0.85 + cand.baseRadiusIn * 0.15;
+      nextBaseRadius = toUnit(blendedIn, "in", physicalSize.unit);
+    }
+
     nextFigures.push(normalizeFigureObject({
       ...prev,
       position: cand.normPos,
-      baseRadius: prev.source === "manual" ? prev.baseRadius : cand.baseRadius,
+      baseRadius: nextBaseRadius,
       baseUnit: physicalSize.unit,
       facingDeg: rot.facingDeg,
       facingSource: rot.facingSource,

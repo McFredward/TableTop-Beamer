@@ -261,6 +261,7 @@ export function normalizeFigureObject(raw, index = 0, now = Date.now()) {
     position,
     baseRadius: Number(baseRadius.toFixed(3)),
     baseUnit,
+    baseRadiusLocked: raw.baseRadiusLocked === true,
     facingDeg: Number(normalizeAngleDeg(raw.facingDeg ?? 0).toFixed(1)),
     facingSource: FACING_SOURCES.includes(raw.facingSource) ? raw.facingSource : "manual",
     facingLockedByUser: raw.facingLockedByUser === true,

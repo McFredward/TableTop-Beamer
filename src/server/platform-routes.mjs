@@ -31,6 +31,8 @@ export function createPlatformRouteHandler({
   broadcastPreviewRuler = null,
   broadcastScalePreview = null,
   broadcastScanPattern = null,
+  detectBaseObjects = null,
+  getBaseModelStatus = null,
   parseJsonBody,
   sendJson,
 }) {
@@ -178,6 +180,29 @@ export function createPlatformRouteHandler({
         const targetBoardId = body.boardId || boardId;
         const highlights = platformService.setHighlights(targetBoardId, body.highlights ?? [], { append: body.append === true });
         sendJson(res, 200, { ok: true, highlights });
+        return true;
+      }
+
+      // GET /api/platform/vision/base-model-status — status of local Base-Only ONNX model
+      if (routePath === "/api/platform/vision/base-model-status" && req.method === "GET") {
+        const st = typeof getBaseModelStatus === "function" ? getBaseModelStatus() : { available: false, running: false };
+        sendJson(res, 200, { ok: true, ...st });
+        return true;
+      }
+
+      // POST /api/platform/vision/detect-bases — run Base-Only ONNX model on latest live camera frame
+      if (routePath === "/api/platform/vision/detect-bases" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        if (typeof detectBaseObjects !== "function") {
+          sendJson(res, 200, { ok: true, available: false, detections: [] });
+          return true;
+        }
+        const result = await detectBaseObjects(targetBoardId, {
+          conf: Number.isFinite(Number(body.conf)) ? Number(body.conf) : undefined,
+        });
+        sendJson(res, 200, result);
         return true;
       }
 

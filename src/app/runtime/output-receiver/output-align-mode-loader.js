@@ -668,6 +668,10 @@ export function bootAlignModeLoader({
           seeded = liveSync.applyPendingGridSnapshot();
           if (seeded) {
             logger?.log?.("[align-loader] W4 seed: applied pending grid snapshot from cache");
+            try {
+              const PERSIST_EARLY = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
+              PERSIST_EARLY?.captureRemoteBaseline?.(liveSync.getActiveProjectionProfileId?.() ?? null);
+            } catch (_) {}
           }
         }
         // Even if the cache was empty (e.g. server hasn't broadcast any
@@ -715,6 +719,10 @@ export function bootAlignModeLoader({
                   try { ui?.positionRotateHandles?.(); } catch {}
                   try { ui?.drawLines?.(); } catch {}
                   seeded = true;
+                  try {
+                    const PERSIST_EARLY = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
+                    PERSIST_EARLY?.captureRemoteBaseline?.(gridSnap.profileId ?? null);
+                  } catch (_) {}
                   logger?.log?.("[align-loader] W4 seed: applied grid from /api/live/snapshot fetch");
                 }
               }

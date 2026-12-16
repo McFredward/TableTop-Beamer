@@ -848,23 +848,48 @@
     try { _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true }); } catch {}
   }
 
+  let _alignModeDirtyQueuedValue = null;
+  let _alignModeDirtyRetryTimer = null;
+
   async function _postAlignModeDirtyToServer(nextDirty) {
-    if (_alignModeDirtyPostInflight) return;
+    const want = Boolean(nextDirty);
+    if (_alignModeDirtyPostInflight) {
+      _alignModeDirtyQueuedValue = want;
+      return;
+    }
     _alignModeDirtyPostInflight = true;
+    _alignModeDirtyQueuedValue = null;
+    let retry429 = false;
     try {
       const resp = await fetch("/api/align-mode-dirty", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ dirty: Boolean(nextDirty) }),
+        body: JSON.stringify({ dirty: want }),
       });
-      if (!resp.ok && resp.status !== 429) {
-        // 429 is the rate-limit (T-27-03). The next change will retry.
+      if (resp.status === 429) {
+        retry429 = true;
+      } else if (!resp.ok) {
         console.warn("[align-mode-dirty] POST failed:", resp.status);
       }
     } catch (err) {
       console.warn("[align-mode-dirty] POST error:", err?.message || err);
     } finally {
       _alignModeDirtyPostInflight = false;
+      if (_alignModeDirtyQueuedValue !== null) {
+        const queued = _alignModeDirtyQueuedValue;
+        _alignModeDirtyQueuedValue = null;
+        if (_alignModeDirtyRetryTimer) clearTimeout(_alignModeDirtyRetryTimer);
+        _alignModeDirtyRetryTimer = setTimeout(() => {
+          _alignModeDirtyRetryTimer = null;
+          void _postAlignModeDirtyToServer(queued);
+        }, 115);
+      } else if (retry429) {
+        if (_alignModeDirtyRetryTimer) clearTimeout(_alignModeDirtyRetryTimer);
+        _alignModeDirtyRetryTimer = setTimeout(() => {
+          _alignModeDirtyRetryTimer = null;
+          void _postAlignModeDirtyToServer(want);
+        }, 125);
+      }
     }
   }
 
@@ -966,16 +991,20 @@
     _maybeStartOutputDirtyBroadcaster();
 
     // h10: reload-resilience. Restore the previously-loaded profile name +
-    // snapshot from localStorage. Then force an initial dirty recompute so
-    // the toolbar's dirty dot reflects reality after a mid-edit reload (the
-    // `_dirty=false` initial value otherwise hid a freshly-loaded dirty
-    // state until the next user action).
+    // snapshot from localStorage. On the thin /output/ align-mode loader
+    // (which supplies alignModeDirtyEndpoint and ALWAYS pulls the server's
+    // authoritative grid + calls captureRemoteBaseline right after bootHandleUi),
+    // skip the premature localStorage microtask dirty broadcast so an older
+    // Pi localStorage snapshot never races with W4 seeding and falsely sticks
+    // "Unsaved on /output/" on the Dashboard!
     _restoreLoadedProfileFromLs();
-    // Defer one frame so all dependencies (including grid-state) are fully
-    // wired and grid.points has been loaded from localStorage.
-    Promise.resolve().then(() => {
-      _recomputeAndNotifyDirty();
-    });
+    if (!ctx?.alignModeDirtyEndpoint) {
+      // Defer one frame so all dependencies (including grid-state) are fully
+      // wired and grid.points has been loaded from localStorage.
+      Promise.resolve().then(() => {
+        _recomputeAndNotifyDirty();
+      });
+    }
   }
 
   window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE = {
