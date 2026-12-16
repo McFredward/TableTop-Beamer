@@ -292,7 +292,21 @@ test("openBoardCameraStream falls back across constraints and prioritizes physic
   assert.equal(opened.deviceLabel, "SVPRO 4K USB Camera");
   assert.equal(opened.videoInputCount, 3);
   // First two attempts are 1080p & 720p generic, third immediately targets physical USB camera ahead of pispbe/bcm2835!
+  assert.equal(attempted[0]?.video?.width?.ideal, 1920);
   assert.equal(attempted[2]?.video?.deviceId?.exact, "usb-svpro-4k");
+
+  // Classic high-res board mode must cap V4L2 frameRate to <= 5 FPS so Raspberry Pi never opens 4K @ 30 FPS!
+  const classicAttempted = [];
+  const classicMock = {
+    async getUserMedia(constraints) {
+      classicAttempted.push(constraints);
+      return { getVideoTracks: () => [{ label: "HDMI USB Camera" }] };
+    },
+  };
+  await openBoardCameraStream(classicMock, { highResMode: true });
+  assert.equal(classicAttempted[0]?.video?.width?.ideal, 3840);
+  assert.equal(classicAttempted[0]?.video?.height?.ideal, 2160);
+  assert.equal(classicAttempted[0]?.video?.frameRate?.max, 5);
 });
 
 test("setup-pi-output.sh checks live camera streaming on --remote and supports 5-stage USB/hub/xHCI self-healing & self-update", async () => {

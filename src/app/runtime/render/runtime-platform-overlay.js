@@ -1757,6 +1757,36 @@ function drawTableCalibrationPreview(c, board, width, height, output) {
   }
 }
 
+function hasAnyPlatformVisual(snap, matchedBoard, activeId, output) {
+  if (!snap) return false;
+  if (snap.battlemap?.src) return true;
+  if (snap.fogOfWar?.enabled || previewFogOp) return true;
+  if (snap.config?.surface?.gridOverlay?.enabled) return true;
+  if (snap.deploymentPreset) return true;
+  if (snap.teamScreenActive) return true;
+  if (snap.stamps?.length || previewStamp) return true;
+  if (snap.highlights?.length) return true;
+  if (snap.rulers?.length || previewRuler) return true;
+  if (snap.activeLosCheck) return true;
+  if (snap.tacticalFx?.length) return true;
+  if (snap.detectedBases?.length) return true;
+  if (snap.pings?.length) return true;
+  if (snap.terrainObjects?.length || snap.figureObjects?.length) return true;
+  if (snap.occlusion?.projectorShadowPolygons?.length || snap.occlusion?.roofPolygons?.length || snap.occlusion?.cameraBlindSpotPolygons?.length) return true;
+  if (snap.config?.surface?.tableShape?.fitMode === "table-shape" && snap.config.surface.tableShape.contour?.length >= 3) return true;
+  if (scaleCalibrationBox || (scalePreview && (!scalePreview.boardId || scalePreview.boardId === activeId))) return true;
+  if (!output && previewEraserCursor?.point) return true;
+  if (matchedBoard?.rooms?.length) {
+    for (let i = 0; i < matchedBoard.rooms.length; i++) {
+      const m = matchedBoard.rooms[i]?.meta;
+      if (m && (m.layerId || m.parametricShape || m.states?.length || m.projectionObject?.layerId || m.projectionObject?.parametric || m.projectionObject?.states?.length)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Main draw hook invoked by runtime-draw-loop.js after room/inside animations have been painted.
 // Note: When projectorOcclusionMask is active on projector output, we ALSO punch out occluded
 // regions from the main floor canvas (`c`) so even MP4/coded room & inside animations never bleed
@@ -1772,6 +1802,10 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
     return;
   }
   if (!snapshot || snapshot.boardId !== activeId) return;
+  if (!hasAnyPlatformVisual(snapshot, matchedBoard, activeId, output)) {
+    if (battlemapMedia.el) ensureBattlemapMedia(null);
+    return;
+  }
 
   const masks = getOcclusionMasks();
   const smartClamp = snapshot.config?.occlusionOptions?.smartLabelClamping !== false;

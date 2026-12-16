@@ -1,26 +1,40 @@
 const MAX_UPLOAD_FPS = 30;
-const JPEG_BYTES_PER_MS = 3500; // ~28 Mbit/s LAN JPEG headroom for smooth 10-20 FPS live feed.
+const CLASSIC_JPEG_BYTES_PER_MS = 750; // 6 Mbit/s Wi-Fi ceiling so 4K board uploads never starve Pi WebRTC video.
+const LIVE_JPEG_BYTES_PER_MS = 1800; // ~14 Mbit/s headroom for 1080p/720p live-track mode without drowning Pi Wi-Fi.
 const CAPTURE_TIMEOUT_MS = 4000;
 const ENCODE_TIMEOUT_MS = 6000;
 const INITIAL_RETRY_MS = 2500;
 const MAX_RETRY_MS = 10_000;
-const cameraConstraints = {
+// Classic board games (Nemesis, etc., <= 3 FPS high-res): cap V4L2/track frameRate to <= 5 FPS
+// so Chromium on Raspberry Pi NEVER opens 3840x2160 MJPG @ 30 FPS (which pegs CPU ~200%+ and
+// starves WebRTC projection decode!). Matches the proven responsive 4K pipeline from e388119c.
+const classicHighResCameraConstraints = {
   audio: false,
   video: {
-    width: { ideal: 3840 },
-    height: { ideal: 2160 },
-    frameRate: { ideal: 15, max: 30 },
+    width: { ideal: 3840, max: 3840 },
+    height: { ideal: 2160, max: 2160 },
+    frameRate: { ideal: 5, max: 5 },
   },
 };
-const hdFallbackCameraConstraints = {
+const classicFallbackCameraConstraints = {
+  audio: false,
+  video: {
+    width: { ideal: 1920 },
+    height: { ideal: 1080 },
+    frameRate: { ideal: 5 },
+  },
+};
+// Wargame / RPG live-track mode: stay at 1080p (4x lighter than 4K on Pi VideoCaptureService)
+// since live frames are downscaled to 1280/1600px anyway.
+const liveCameraConstraints = {
   audio: false,
   video: {
     width: { ideal: 1920, max: 3840 },
     height: { ideal: 1080, max: 2160 },
-    frameRate: { ideal: 20, max: 30 },
+    frameRate: { ideal: 15, max: 30 },
   },
 };
-const fallbackCameraConstraints = {
+const liveFallbackCameraConstraints = {
   audio: false,
   video: {
     width: { ideal: 1280 },
@@ -65,11 +79,13 @@ function sendFrame(worker, frame, options, signal) {
 
 const VIRTUAL_OR_ISP_CAMERA_RE = /\b(bcm2835|pispbe|rp1-cfe|rpi-hevc|hevc-dec|unicam|v4l2loopback|dummy)\b/i;
 
-export async function openBoardCameraStream(mediaDevices = navigator.mediaDevices) {
+export async function openBoardCameraStream(mediaDevices = navigator.mediaDevices, { highResMode = false } = {}) {
   if (!mediaDevices?.getUserMedia) {
     throw new Error("getUserMedia unavailable");
   }
-  const attempts = [cameraConstraints, hdFallbackCameraConstraints, fallbackCameraConstraints];
+  const attempts = highResMode
+    ? [classicHighResCameraConstraints, classicFallbackCameraConstraints]
+    : [liveCameraConstraints, liveFallbackCameraConstraints];
   let firstError = null;
   for (const constraints of attempts) {
     try {
@@ -156,10 +172,12 @@ export async function bootOutputCamera() {
   if (!initialCfg?.enabled) return;
 
   let currentFps = Math.max(1, Math.min(MAX_UPLOAD_FPS, Number(initialCfg.fps) || 10));
-  let highResMode = Boolean(initialCfg.highRes);
+  let serverHighRes = Boolean(initialCfg.highRes);
+  let calibratingHighRes = false;
+  const isHighResEffective = () => serverHighRes || calibratingHighRes;
   window.addEventListener("tt-beamer:camera-high-res", (ev) => {
     if (typeof ev?.detail?.highRes === "boolean") {
-      highResMode = ev.detail.highRes;
+      calibratingHighRes = ev.detail.highRes;
     }
   });
 
@@ -192,7 +210,7 @@ export async function bootOutputCamera() {
       const nextFps = Number(res.headers.get("X-Camera-Target-Fps"));
       if (Number.isFinite(nextFps) && nextFps >= 1 && nextFps <= MAX_UPLOAD_FPS) currentFps = nextFps;
       const nextHighRes = res.headers.get("X-Camera-High-Res");
-      if (nextHighRes !== null) highResMode = nextHighRes === "1";
+      if (nextHighRes !== null) serverHighRes = nextHighRes === "1";
       if (res.headers.get("X-Camera-Healing") === "1" && !status.hidden) {
         message.textContent = "Board camera unavailable — auto-healing camera on Pi…";
       }
@@ -265,15 +283,20 @@ export async function bootOutputCamera() {
       let stream;
       let worker;
       try {
-        const opened = await openBoardCameraStream(navigator.mediaDevices);
+        const openedHighRes = serverHighRes || currentFps <= 3;
+        const opened = await openBoardCameraStream(navigator.mediaDevices, { highResMode: openedHighRes });
         stream = opened.stream;
         if (signal.aborted) return;
         const track = stream.getVideoTracks()[0];
         const capture = new ImageCapture(track);
+        // Use hardware still-JPEG takePhoto() ONLY when the stream started in classic low-FPS
+        // high-res mode (consistent from frame 1 -> zero OffscreenCanvas 4K re-encoding CPU and
+        // never triggers a mid-stream V4L2 mode switch during live-track table calibration!).
+        let usePhoto = openedHighRes && typeof capture.takePhoto === "function";
         let consecutiveErrors = 0;
         let mutedSince = 0;
         // Cache-bust worker URL so Pi Chromium always runs the matching encoder worker after updates!
-        worker = new Worker(new URL("./output-camera-encode.worker.js?v=2", import.meta.url), { type: "module" });
+        worker = new Worker(new URL("./output-camera-encode.worker.js?v=3", import.meta.url), { type: "module" });
         signal.addEventListener("abort", () => {
           clearTimeout(timer);
           worker.terminate();
@@ -318,19 +341,21 @@ export async function bootOutputCamera() {
               }
             } else {
               mutedSince = 0;
-              // Always capture via grabFrame() from the live 1920x1080 V4L2 video track!
-              // Switching mid-stream to ImageCapture.takePhoto() on Raspberry Pi Chromium triggers
-              // a V4L2 still-shutter mode switch that stalls >3s or crashes the Pi /output/ tab
-              // (aborting auto-calibration with "session or camera changed").
-              // During highResMode (calibration), we upload full native resolution (maxWidth: 0, q=0.86)
-              // directly from grabFrame() with zero mode switch and zero crashes!
-              const frame = await withTimeout(capture.grabFrame(), CAPTURE_TIMEOUT_MS, "grabFrame");
+              let frame = null;
+              const classicLowFps = isHighResEffective() || currentFps <= 3;
+              if (usePhoto && classicLowFps) {
+                const photo = await withTimeout(capture.takePhoto(), CAPTURE_TIMEOUT_MS, "takePhoto").catch(() => null);
+                if (photo?.type === "image/jpeg") frame = photo;
+                else usePhoto = false;
+              }
+              if (signal.aborted) return;
+              if (!frame) frame = await withTimeout(capture.grabFrame(), CAPTURE_TIMEOUT_MS, "grabFrame");
               if (signal.aborted) {
                 frame.close?.();
                 return;
               }
-              const encodeOpts = highResMode || currentFps <= 3
-                ? { maxWidth: 0, quality: 0.86 }
+              const encodeOpts = classicLowFps
+                ? { maxWidth: 0, quality: 0.76 }
                 : (currentFps >= 12 ? { maxWidth: 1280, quality: 0.70 } : { maxWidth: 1600, quality: 0.74 });
               const { bytes, status: httpStatus, error, nextFps, nextHighRes } = await sendFrame(worker, frame, encodeOpts, signal);
               if (Number.isFinite(nextFps) && nextFps >= 1 && nextFps <= MAX_UPLOAD_FPS) {
@@ -338,7 +363,7 @@ export async function bootOutputCamera() {
                 delay = 1000 / currentFps;
               }
               if (typeof nextHighRes === "boolean") {
-                highResMode = nextHighRes;
+                serverHighRes = nextHighRes;
               }
               if (httpStatus === 403) {
                 controller.abort();
@@ -347,8 +372,21 @@ export async function bootOutputCamera() {
                 scheduleAutoRetry(8000);
                 return;
               }
-              delay = Math.max(delay, (bytes || 0) / JPEG_BYTES_PER_MS);
+              // When switching between classic board (4K low-FPS) and wargame live-track (1080p fast)
+              // outside an active calibration run, cleanly reopen with the matching V4L2 profile.
+              if (!calibratingHighRes && serverHighRes !== openedHighRes) {
+                controller.abort();
+                active = null;
+                retryDelayMs = INITIAL_RETRY_MS;
+                start();
+                return;
+              }
+              const bytesPerMs = (isHighResEffective() || currentFps <= 3)
+                ? CLASSIC_JPEG_BYTES_PER_MS
+                : LIVE_JPEG_BYTES_PER_MS;
+              delay = Math.max(delay, (bytes || 0) / bytesPerMs);
               if (error) {
+                if (httpStatus === 400 && usePhoto) usePhoto = false;
                 consecutiveErrors++;
                 show("Camera upload interrupted. Retrying…", false, `Camera upload error: ${error}`);
                 if (consecutiveErrors >= 5) {

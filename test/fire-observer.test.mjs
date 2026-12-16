@@ -106,6 +106,19 @@ test("a dice-like model box becomes an occluder while the original detections st
   assert.deepEqual(checked.classes, ["fire", "dice"]);
   assert.deepEqual(checked.objects, [{ ...dice, kind: "dice", confidence: 0.5 }, flame]);
   assert.equal(model.objects[0].kind, "fire");
+
+  // Detectors trained explicitly on both "fire" and "dice" (e.g. EdgeCrafter ECDet-M) must keep
+  // high-confidence (>= 0.85) fire detections even if the legacy grayscale HOG score triggers,
+  // while still filtering ambiguous low-confidence (< 0.85) dice look-alikes.
+  const diceAwareHigh = { classes: ["fire", "dice"], objects: [{ ...dice, confidence: 0.95 }, flame] };
+  const checkedHigh = checkTrainedFireShapes(image, geometry, diceAwareHigh);
+  assert.equal(checkedHigh.objects[0].kind, "fire");
+  assert.equal(checkedHigh.objects[0].confidence, 0.95);
+
+  const diceAwareLow = { classes: ["fire", "dice"], objects: [{ ...dice, confidence: 0.72 }, flame] };
+  const checkedLow = checkTrainedFireShapes(image, geometry, diceAwareLow);
+  assert.equal(checkedLow.objects[0].kind, "dice");
+  assert.equal(checkedLow.objects[0].confidence, 0.5);
 });
 
 test("a broad wash over a fire position differs from saturated red and small highlights", () => {

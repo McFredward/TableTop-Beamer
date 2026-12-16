@@ -38,6 +38,7 @@ self.onmessage = async ({ data }) => {
       method: "POST",
       headers: { "Content-Type": "image/jpeg" },
       body: jpeg,
+      priority: "low",
       signal: AbortSignal.timeout(4500),
     });
     const rawFps = response.headers.get("X-Camera-Target-Fps");

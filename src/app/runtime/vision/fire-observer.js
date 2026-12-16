@@ -163,9 +163,14 @@ export function malfunctionPositionIsOverexposed(frame, box) {
 export function checkTrainedFireShapes(frame, geometry, model) {
   if (!model.objects.some(item => item.kind === "fire")) return model;
   const redLight = boardUnderRedLight(geometry.mask, frame.rgba);
+  const modelHasDiceClass = Array.isArray(model.classes) && model.classes.includes("dice");
   let foundDie = false;
   const objects = model.objects.map(item => {
     if (item.kind !== "fire" || item.markerVerified === true) return item;
+    // Detectors trained explicitly on both "fire" and "dice" (e.g. EdgeCrafter ECDet-M)
+    // already distinguish dice cleanly; never let the legacy grayscale HOG heuristic
+    // override a high-confidence (>= 0.85) fire detection into a die.
+    if (modelHasDiceClass && item.confidence >= 0.85) return item;
     const [x, y, w, h] = item.box.map((value, axis) => value * (axis % 2 ? frame.height : frame.width));
     if (!modelBoxLooksLikeDie(frame, { x, y, w, h }, redLight)) return item;
     foundDie = true;
