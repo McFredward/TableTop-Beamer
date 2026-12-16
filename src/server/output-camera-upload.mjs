@@ -37,6 +37,12 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
   let highResMode = false;
   let frame = null;
   let detail = null;
+  let lastErrorName = null;
+  let videoInputCount = null;
+  let consecutiveFailures = 0;
+  let healing = false;
+  let lastHealOutcome = null;
+  let lastHealAt = null;
   let framesReceived = 0;
   let generation = 0;
   let pending = false;
@@ -56,6 +62,12 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
     highResMode = Boolean(enabled);
   }
 
+  function setHealingState({ active = false, outcome = null } = {}) {
+    healing = Boolean(active);
+    if (outcome !== undefined) lastHealOutcome = outcome;
+    if (active || outcome) lastHealAt = new Date().toISOString();
+  }
+
   function setAddress(value) {
     const next = value?.trim();
     const valid = isIP(next) === 4 ? next : null;
@@ -64,6 +76,11 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
     addressRevision++;
     frame = null;
     detail = null;
+    lastErrorName = null;
+    videoInputCount = null;
+    consecutiveFailures = 0;
+    healing = false;
+    lastHealOutcome = null;
     rate = null;
   }
   setAddress(address);
@@ -114,6 +131,10 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
       }
       frame = { jpeg, ...dimensions, arrival, generation, sequence: ++framesReceived, receivedAt: new Date().toISOString() };
       detail = null;
+      lastErrorName = null;
+      consecutiveFailures = 0;
+      healing = false;
+      lastHealOutcome = null;
       const elapsed = arrival - intervalStart;
       if (elapsed >= 1000) {
         rate = {
@@ -149,12 +170,27 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
       const raw = await readRawBody(req, { maxBytes: 1024 });
       const parsed = JSON.parse(raw.toString("utf8"));
       const msg = typeof parsed?.detail === "string" ? parsed.detail.trim().slice(0, 240) : "";
+      const errName = typeof parsed?.errorName === "string" ? parsed.errorName.trim().slice(0, 64) : null;
+      const vidCount = Number.isInteger(parsed?.videoInputCount) && parsed.videoInputCount >= 0 ? parsed.videoInputCount : null;
+      const failCount = Number.isInteger(parsed?.consecutiveFailures) && parsed.consecutiveFailures >= 0 ? parsed.consecutiveFailures : 0;
+      const healRequested = Boolean(parsed?.healRequested);
       detail = msg || null;
+      lastErrorName = errName || null;
+      if (vidCount !== null) videoInputCount = vidCount;
+      consecutiveFailures = failCount;
       return {
         code: 204,
         headers: {
           "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
           "X-Camera-High-Res": highResMode ? "1" : "0",
+          ...(healing ? { "X-Camera-Healing": "1" } : {}),
+        },
+        report: {
+          detail,
+          errorName: lastErrorName,
+          videoInputCount,
+          consecutiveFailures,
+          healRequested,
         },
       };
     } catch {
@@ -169,6 +205,7 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
     getTargetFps: () => targetFps,
     setHighResMode,
     getHighResMode: () => highResMode,
+    setHealingState,
     config(req) {
       return isAllowed(req)
         ? { enabled: true, fps: highResMode ? Math.min(targetFps, 3) : targetFps, highRes: highResMode }
@@ -183,6 +220,11 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
         source: "output-browser",
         status: fresh ? "streaming" : frame ? "stale" : "waiting",
         detail: fresh ? null : detail,
+        healing: !fresh && healing,
+        lastHealOutcome: fresh ? null : lastHealOutcome,
+        lastHealAt: fresh ? null : lastHealAt,
+        lastErrorName: fresh ? null : lastErrorName,
+        videoInputCount: fresh ? null : videoInputCount,
         framesReceived,
         targetFps,
         highResMode,

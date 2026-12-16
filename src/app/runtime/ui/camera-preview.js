@@ -106,9 +106,11 @@ function bootCameraPreview() {
             cache: "no-store",
             signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
           }).then(r => r.ok ? r.json() : null).catch(() => null);
-          setStatus(camStatus?.detail
-            ? `Waiting for the board camera — ${camStatus.detail}`
-            : "Waiting for the board camera. Check camera access in /output/ on the Pi.");
+          setStatus(camStatus?.healing
+            ? "Board camera unavailable — auto-healing camera on the Pi…"
+            : camStatus?.detail
+              ? `Waiting for the board camera — ${camStatus.detail}`
+              : "Waiting for the board camera. Check camera access in /output/ on the Pi.");
           delay = 750;
         }
       } catch {

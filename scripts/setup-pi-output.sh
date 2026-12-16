@@ -278,6 +278,253 @@ os.replace(output.name, path)
 PY
 }
 
+probe_usb_cameras() {
+  timeout -k 1 4 python3 - <<'PY' 2>/dev/null || printf '{"ready":[],"busy":[],"wedged":[],"usbDevices":[],"usbBusDev":[]}\n'
+import errno
+import fcntl
+import glob
+import json
+import os
+import struct
+
+VIDIOC_QUERYCAP = 0x80685600
+V4L2_CAP_VIDEO_CAPTURE = 0x00000001
+V4L2_CAP_DEVICE_CAPS = 0x80000000
+V4L2_CAP_META_CAPTURE = 0x00800000
+INTERNAL_HINTS = ("bcm2835", "pispbe", "rp1-cfe", "rpi-hevc", "hevc-dec", "unicam", "fe00b840")
+
+ready, busy, wedged = [], [], []
+usb_devices, usb_bus_dev = [], []
+
+def is_net_usb_device(usb_root):
+    for iface in glob.glob(os.path.join(usb_root, "*:*")):
+        if os.path.isdir(os.path.join(iface, "net")):
+            return True
+        cls_path = os.path.join(iface, "bInterfaceClass")
+        try:
+            cls = open(cls_path).read().strip().lower()
+            if cls in ("02", "e0"):
+                return True
+        except OSError:
+            pass
+    return False
+
+for iface in sorted(glob.glob("/sys/bus/usb/devices/*:*")):
+    try:
+        cls = open(os.path.join(iface, "bInterfaceClass")).read().strip().lower()
+    except OSError:
+        continue
+    if cls != "0e":
+        continue
+    usb_root = os.path.dirname(os.path.realpath(iface))
+    if not os.path.isfile(os.path.join(usb_root, "authorized")) or is_net_usb_device(usb_root):
+        continue
+    if usb_root not in usb_devices:
+        usb_devices.append(usb_root)
+        try:
+            bus = int(open(os.path.join(usb_root, "busnum")).read().strip())
+            dev = int(open(os.path.join(usb_root, "devnum")).read().strip())
+            usb_bus_dev.append(f"/dev/bus/usb/{bus:03d}/{dev:03d}")
+        except (OSError, ValueError):
+            pass
+
+for sys_node in sorted(glob.glob("/sys/class/video4linux/video*"), key=lambda p: int(p.rsplit("video", 1)[1]) if p.rsplit("video", 1)[1].isdigit() else 9999):
+    name = os.path.basename(sys_node)
+    dev_path = f"/dev/{name}"
+    real = os.path.realpath(os.path.join(sys_node, "device")) if os.path.exists(os.path.join(sys_node, "device")) else ""
+    low = real.lower()
+    if "/usb" not in low or any(h in low for h in INTERNAL_HINTS):
+        continue
+    try:
+        idx = open(os.path.join(sys_node, "index")).read().strip()
+        if idx and idx != "0":
+            continue
+    except OSError:
+        pass
+    try:
+        fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.EBUSY:
+            busy.append(dev_path)
+        else:
+            wedged.append(dev_path)
+        continue
+    try:
+        buf = bytearray(104)
+        fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
+        caps, dev_caps = struct.unpack_from("<II", buf, 84)
+        eff = dev_caps if (caps & V4L2_CAP_DEVICE_CAPS) else caps
+        if (eff & V4L2_CAP_VIDEO_CAPTURE) and not (eff & V4L2_CAP_META_CAPTURE):
+            ready.append(dev_path)
+    except OSError as exc:
+        if exc.errno == errno.EBUSY:
+            busy.append(dev_path)
+        else:
+            wedged.append(dev_path)
+    finally:
+        os.close(fd)
+
+print(json.dumps({"ready": ready, "busy": busy, "wedged": wedged, "usbDevices": usb_devices, "usbBusDev": usb_bus_dev}))
+PY
+}
+
+server_camera_is_streaming() {
+  local payload
+  payload=$(curl -fsS --connect-timeout 2 --max-time 3 "$origin/api/camera/status" 2>/dev/null) || return 1
+  python3 - "$payload" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+sys.exit(0 if data.get("status") == "streaming" else 1)
+PY
+}
+
+camera_probe_field() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+vals = data.get(sys.argv[2]) or []
+for item in vals:
+    print(item)
+PY
+}
+
+disable_camera_usb_autosuspend() {
+  local probe_json=${1:-} usb_dev
+  [[ -n $probe_json ]] || probe_json=$(probe_usb_cameras)
+  while IFS= read -r usb_dev; do
+    [[ -n $usb_dev && -e "$usb_dev/power/control" ]] || continue
+    if [[ -w "$usb_dev/power/control" ]]; then
+      printf 'on' > "$usb_dev/power/control" 2>/dev/null || true
+    elif sudo -n true 2>/dev/null; then
+      printf 'on' | sudo -n tee "$usb_dev/power/control" >/dev/null 2>&1 || true
+    fi
+  done < <(camera_probe_field "$probe_json" usbDevices)
+}
+
+release_stale_camera_holders() {
+  local dev holders pid comm
+  for dev in /dev/video*; do
+    [[ -c $dev ]] || continue
+    holders=$(python3 - "$dev" <<'PY' 2>/dev/null || true
+import os, sys
+target = os.path.realpath(sys.argv[1])
+uid = os.getuid()
+for entry in os.listdir("/proc"):
+    if not entry.isdigit():
+        continue
+    p = f"/proc/{entry}"
+    try:
+        if os.stat(p).st_uid != uid:
+            continue
+        comm = open(f"{p}/comm").read().strip()
+        for fd in os.listdir(f"{p}/fd"):
+            try:
+                if os.path.realpath(f"{p}/fd/{fd}") == target:
+                    print(entry, comm)
+                    break
+            except OSError:
+                pass
+    except OSError:
+        pass
+PY
+    )
+    while read -r pid comm; do
+      [[ -n ${pid:-} ]] || continue
+      if [[ $comm == wireplumber ]]; then
+        timeout -k 1 4 systemctl --user restart wireplumber.service 2>/dev/null || true
+      elif [[ $comm == ustreamer || $comm == ffmpeg || $comm == chromium* ]]; then
+        kill -TERM "$pid" 2>/dev/null || true
+      fi
+    done <<<"$holders"
+  done
+}
+
+heal_usb_camera() {
+  local force_reset=${1:-false}
+  local probe_json first_ready first_busy first_wedged usb_dev bus_dev attempt healed=false
+  probe_json=$(probe_usb_cameras)
+  disable_camera_usb_autosuspend "$probe_json"
+  first_ready=$(camera_probe_field "$probe_json" ready | head -n 1 || true)
+  first_busy=$(camera_probe_field "$probe_json" busy | head -n 1 || true)
+  first_wedged=$(camera_probe_field "$probe_json" wedged | head -n 1 || true)
+
+  if [[ $force_reset == false && -n $first_ready && -z $first_busy && -z $first_wedged ]]; then
+    camera_status="ready $first_ready"
+    printf 'Camera: %s\n' "$camera_status"
+    return
+  fi
+
+  release_stale_camera_holders
+  sleep 0.3
+
+  if sudo -n true 2>/dev/null; then
+    local had_usb=false
+    while IFS= read -r bus_dev; do
+      [[ -n $bus_dev && -e $bus_dev ]] || continue
+      had_usb=true
+      if command -v usbreset >/dev/null 2>&1; then
+        timeout -k 1 4 sudo -n usbreset "$bus_dev" >/dev/null 2>&1 || true
+      fi
+    done < <(camera_probe_field "$probe_json" usbBusDev)
+
+    while IFS= read -r usb_dev; do
+      [[ -n $usb_dev && -e "$usb_dev/authorized" ]] || continue
+      had_usb=true
+      printf '0' | sudo -n tee "$usb_dev/authorized" >/dev/null 2>&1 || true
+      sleep 0.6
+      printf '1' | sudo -n tee "$usb_dev/authorized" >/dev/null 2>&1 || true
+      healed=true
+    done < <(camera_probe_field "$probe_json" usbDevices)
+
+    if [[ $had_usb == true ]]; then
+      for attempt in {1..10}; do
+        sleep 0.35
+        probe_json=$(probe_usb_cameras)
+        first_ready=$(camera_probe_field "$probe_json" ready | head -n 1 || true)
+        if [[ -n $first_ready ]]; then
+          disable_camera_usb_autosuspend "$probe_json"
+          camera_status="healed $first_ready"
+          printf 'Camera: %s\n' "$camera_status"
+          return
+        fi
+      done
+    fi
+
+    # Fallback: reload uvcvideo kernel driver + trigger USB udev re-probe if camera still missing/wedged
+    sudo -n modprobe -r uvcvideo >/dev/null 2>&1 || true
+    sleep 0.5
+    sudo -n modprobe uvcvideo >/dev/null 2>&1 || true
+    sudo -n udevadm trigger --subsystem-match=usb --action=change >/dev/null 2>&1 || true
+    sudo -n udevadm settle --timeout=3 >/dev/null 2>&1 || true
+    healed=true
+    for attempt in {1..10}; do
+      sleep 0.35
+      probe_json=$(probe_usb_cameras)
+      first_ready=$(camera_probe_field "$probe_json" ready | head -n 1 || true)
+      if [[ -n $first_ready ]]; then
+        disable_camera_usb_autosuspend "$probe_json"
+        camera_status="healed $first_ready"
+        printf 'Camera: %s\n' "$camera_status"
+        return
+      fi
+    done
+  else
+    probe_json=$(probe_usb_cameras)
+    first_ready=$(camera_probe_field "$probe_json" ready | head -n 1 || true)
+    if [[ -n $first_ready ]]; then
+      camera_status="$([[ $healed == true ]] && printf 'healed %s' "$first_ready" || printf 'ready %s' "$first_ready")"
+      printf 'Camera: %s\n' "$camera_status"
+      return
+    fi
+  fi
+
+  camera_status="unavailable no-usb-camera"
+  printf 'Camera: %s\n' "$camera_status"
+}
+
 if [[ ${1:-} == --paired && $# -eq 1 ]]; then
   read -r action remote_origin remote_token extra <<< "${SSH_ORIGINAL_COMMAND:-}"
   [[ -n $remote_origin && -z $extra ]] || fail "Invalid paired launch request."
@@ -286,6 +533,8 @@ if [[ ${1:-} == --paired && $# -eq 1 ]]; then
     tt-beamer-output-refresh) set -- --refresh "$remote_origin" "$remote_token" ;;
     tt-beamer-output-repair-audio|tt-beamer-output-reset-hdmi) set -- --repair-audio "$remote_origin" "$remote_token" ;;
     tt-beamer-output-recover-audio) set -- --recover-audio "$remote_origin" "$remote_token" ;;
+    tt-beamer-output-heal-camera) set -- --heal-camera "$remote_origin" "$remote_token" ;;
+    tt-beamer-output-recover-camera) set -- --recover-camera "$remote_origin" "$remote_token" ;;
     tt-beamer-output-restart) set -- --restart "$remote_origin" "$remote_token" ;;
     *) fail "Invalid paired launch request." ;;
   esac
@@ -294,6 +543,8 @@ fi
 refresh=false
 repair=false
 recover=false
+heal_camera=false
+recover_camera=false
 if [[ ${1:-} == --start && $# -eq 1 ]]; then
   [[ -r $saved_origin_file ]] || fail "Set up this Pi from Pi output in the TT-Beamer dashboard first."
   origin=$(<"$saved_origin_file")
@@ -301,11 +552,13 @@ if [[ ${1:-} == --start && $# -eq 1 ]]; then
 elif [[ ${1:-} == --restart && ( $# -eq 2 || $# -eq 3 ) ]]; then
   origin=${2%/}
   mode=restart
-elif [[ ( ${1:-} == --remote || ${1:-} == --refresh || ${1:-} == --repair-audio || ${1:-} == --recover-audio ) && ( $# -eq 2 || $# -eq 3 ) ]]; then
+elif [[ ( ${1:-} == --remote || ${1:-} == --refresh || ${1:-} == --repair-audio || ${1:-} == --recover-audio || ${1:-} == --heal-camera || ${1:-} == --recover-camera ) && ( $# -eq 2 || $# -eq 3 ) ]]; then
   case $1 in
     --refresh) refresh=true ;;
     --repair-audio) refresh=true; repair=true ;;
     --recover-audio) refresh=true; repair=true; recover=true ;;
+    --heal-camera) refresh=true; heal_camera=true ;;
+    --recover-camera) refresh=true; heal_camera=true; recover_camera=true ;;
   esac
   origin=${2%/}
   token=${3:-}
@@ -403,13 +656,28 @@ if [[ $mode == remote ]]; then
   if [[ $repair == false ]]; then prepare_hdmi_audio; fi
   printf 'Host: %s\n' "$(hostname -s)"
   if [[ -n $token ]]; then pair_camera; fi
-  if [[ $refresh == false && -z $token && -n $profile_pid && $profile_command == *"--kiosk "*"$origin/output/"* &&
+
+  camera_streaming=false
+  if server_camera_is_streaming; then camera_streaming=true; fi
+  if [[ $recover_camera == true && $camera_streaming == true ]]; then
+    disable_camera_usb_autosuspend
+    printf 'Camera: ready streaming\n'
+    exit 0
+  fi
+
+  if [[ $refresh == false && $heal_camera == false && $camera_streaming == true && -z $token && -n $profile_pid &&
+    $profile_command == *"--kiosk "*"$origin/output/"* &&
     $profile_command == *"--password-store=basic"* && $profile_command == *"--autoplay-policy=no-user-gesture-required"* ]] &&
     { [[ -z $audio_sink ]] || grep -Fxq -- "$profile_pid $audio_sink" "$audio_binding_file" 2>/dev/null; } &&
     camera_permission check; then
+    disable_camera_usb_autosuspend
+    printf 'Camera: ready streaming\n'
     exit 0
   fi
+
+  had_running_browser=false
   if [[ -n $profile_pid ]]; then
+    had_running_browser=true
     kill -TERM "$profile_pid" || fail "Could not close the previous TT-Beamer output window."
     previous_alive() {
       local state
@@ -426,6 +694,14 @@ if [[ $mode == remote ]]; then
     repair_hdmi_audio
     prepare_hdmi_audio
   fi
+  # Self-heal USB camera on connect/refresh/repair:
+  # If camera was NOT streaming while Chromium was already open (wedged USB / stale V4L2) or explicit
+  # camera heal was requested, force a soft USB reset + uvcvideo recovery before relaunching Chromium!
+  force_camera_reset=false
+  if [[ $heal_camera == true ]] || [[ $camera_streaming == false && $had_running_browser == true ]]; then
+    force_camera_reset=true
+  fi
+  heal_usb_camera "$force_camera_reset"
   camera_permission allow || fail "Could not grant the TT-Beamer site camera access in its Chromium profile."
   mkdir -p "$data_dir"
   nohup "$browser" "${browser_args[@]}" \
@@ -441,6 +717,7 @@ fi
 enable_hdmi
 prepare_hdmi_audio
 if [[ $mode == kiosk ]]; then
+  heal_usb_camera false >/dev/null 2>&1 || true
   exec "$browser" "${browser_args[@]}" --kiosk "$origin/output/"
 fi
 

@@ -273,6 +273,7 @@ export function createLiveTableCameraController({
 } = {}) {
   let enabled = false;
   let streaming = false;
+  let healing = false;
   let targetFps = Math.max(1, Math.min(30, Math.round(Number(defaultFps) || 10)));
   let measuredFps = 0;
   let fpsWindowStart = 0;
@@ -295,6 +296,7 @@ export function createLiveTableCameraController({
     onStateChange?.({
       enabled,
       streaming,
+      healing,
       calibrated: Boolean(mapper),
       sequence: lastSequence,
       targetFps,
@@ -360,8 +362,10 @@ export function createLiveTableCameraController({
     const url = qs ? `/api/platform/camera/latest-frame?${qs}` : "/api/platform/camera/latest-frame";
     const resp = await fetch(url, { cache: "no-store" });
     if (resp.status === 204) {
-      if (streaming) {
+      const nextHealing = resp.headers.get("X-Camera-Healing") === "1";
+      if (streaming || healing !== nextHealing) {
         streaming = false;
+        healing = nextHealing;
         emitState();
       }
       return { unavailable: true, unchanged: true, sequence: 0 };
@@ -394,6 +398,7 @@ export function createLiveTableCameraController({
       const { data } = scratchCtx.getImageData(0, 0, w, h);
       if (seq > 0) lastSequence = seq;
       streaming = true;
+      healing = false;
       lastRawCaptureAt = Date.now();
       return { width: w, height: h, rgba: data, sequence: seq };
     } finally {

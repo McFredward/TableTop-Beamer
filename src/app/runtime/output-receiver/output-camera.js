@@ -55,6 +55,78 @@ function sendFrame(worker, frame, options, signal) {
   });
 }
 
+const VIRTUAL_OR_ISP_CAMERA_RE = /\b(bcm2835|pispbe|rp1-cfe|rpi-hevc|hevc-dec|unicam|v4l2loopback|dummy)\b/i;
+
+export async function openBoardCameraStream(mediaDevices = navigator.mediaDevices) {
+  if (!mediaDevices?.getUserMedia) {
+    throw new Error("getUserMedia unavailable");
+  }
+  const attempts = [cameraConstraints, fallbackCameraConstraints];
+  let firstError = null;
+  for (const constraints of attempts) {
+    try {
+      const stream = await mediaDevices.getUserMedia(constraints);
+      return { stream, videoInputCount: null, deviceLabel: stream?.getVideoTracks?.()[0]?.label || "" };
+    } catch (err) {
+      if (!firstError) firstError = err;
+      if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError" || err?.name === "SecurityError") {
+        throw err;
+      }
+    }
+  }
+
+  let videoInputs = [];
+  if (typeof mediaDevices.enumerateDevices === "function") {
+    try {
+      const all = await mediaDevices.enumerateDevices();
+      videoInputs = (Array.isArray(all) ? all : []).filter(d => d?.kind === "videoinput");
+      // Prefer physical USB cameras ahead of Pi internal ISP/codec V4L2 nodes.
+      videoInputs.sort((a, b) => {
+        const aVirt = VIRTUAL_OR_ISP_CAMERA_RE.test(a.label || "") ? 1 : 0;
+        const bVirt = VIRTUAL_OR_ISP_CAMERA_RE.test(b.label || "") ? 1 : 0;
+        return aVirt - bVirt;
+      });
+    } catch {}
+  }
+
+  for (const dev of videoInputs) {
+    if (!dev?.deviceId) continue;
+    for (const video of [
+      { deviceId: { exact: dev.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      { deviceId: { exact: dev.deviceId } },
+    ]) {
+      try {
+        const stream = await mediaDevices.getUserMedia({ audio: false, video });
+        return {
+          stream,
+          videoInputCount: videoInputs.length,
+          deviceLabel: stream?.getVideoTracks?.()[0]?.label || dev.label || "",
+        };
+      } catch (err) {
+        if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError" || err?.name === "SecurityError") {
+          throw err;
+        }
+      }
+    }
+  }
+
+  try {
+    const stream = await mediaDevices.getUserMedia({ audio: false, video: true });
+    return {
+      stream,
+      videoInputCount: videoInputs.length,
+      deviceLabel: stream?.getVideoTracks?.()[0]?.label || "",
+    };
+  } catch (err) {
+    const finalErr = firstError || err;
+    try {
+      finalErr.videoInputCount = videoInputs.length;
+      finalErr.deviceLabels = videoInputs.map(d => d.label || d.deviceId).slice(0, 6);
+    } catch {}
+    throw finalErr;
+  }
+}
+
 async function fetchOutputCameraConfig() {
   let delay = 1500;
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -81,28 +153,43 @@ export async function bootOutputCamera() {
   const status = document.getElementById("output-camera-status");
   const message = document.getElementById("output-camera-message");
   const retry = document.getElementById("output-camera-retry");
-  let lastReportedDetail = null;
-  function reportStatus(detail) {
+  let lastReportedKey = null;
+  let consecutiveOpenFailures = 0;
+  function reportStatus(detail, meta = {}) {
     const cleaned = detail ? String(detail).trim().slice(0, 240) : "";
-    if (cleaned === lastReportedDetail) return;
-    lastReportedDetail = cleaned;
+    const errorName = typeof meta.errorName === "string" ? meta.errorName.slice(0, 64) : "";
+    const videoInputCount = Number.isInteger(meta.videoInputCount) ? meta.videoInputCount : null;
+    const consecutiveFailures = Number.isInteger(meta.consecutiveFailures) ? meta.consecutiveFailures : 0;
+    const healRequested = Boolean(meta.healRequested);
+    const reportKey = `${cleaned}|${errorName}|${videoInputCount}|${healRequested ? 1 : 0}`;
+    if (reportKey === lastReportedKey) return;
+    lastReportedKey = reportKey;
     void fetch("/api/camera/output-status", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ detail: cleaned }),
+      body: JSON.stringify({
+        detail: cleaned,
+        ...(errorName ? { errorName } : {}),
+        ...(videoInputCount !== null ? { videoInputCount } : {}),
+        ...(consecutiveFailures > 0 ? { consecutiveFailures } : {}),
+        ...(healRequested ? { healRequested: true } : {}),
+      }),
       signal: AbortSignal.timeout(2500),
     }).then((res) => {
       const nextFps = Number(res.headers.get("X-Camera-Target-Fps"));
       if (Number.isFinite(nextFps) && nextFps >= 1 && nextFps <= MAX_UPLOAD_FPS) currentFps = nextFps;
       const nextHighRes = res.headers.get("X-Camera-High-Res");
       if (nextHighRes !== null) highResMode = nextHighRes === "1";
+      if (res.headers.get("X-Camera-Healing") === "1" && !status.hidden) {
+        message.textContent = "Board camera unavailable — auto-healing camera on Pi…";
+      }
     }).catch(() => {});
   }
-  function show(text, canRetry = false, serverDetail = text) {
+  function show(text, canRetry = false, serverDetail = text, meta = {}) {
     message.textContent = text;
     retry.hidden = !canRetry;
     status.hidden = !text;
-    reportStatus(serverDetail);
+    reportStatus(serverDetail, meta);
   }
 
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -165,15 +252,8 @@ export async function bootOutputCamera() {
       let stream;
       let worker;
       try {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia(cameraConstraints);
-        } catch (err) {
-          if (err?.name === "OverconstrainedError") {
-            stream = await navigator.mediaDevices.getUserMedia(fallbackCameraConstraints);
-          } else {
-            throw err;
-          }
-        }
+        const opened = await openBoardCameraStream(navigator.mediaDevices);
+        stream = opened.stream;
         if (signal.aborted) return;
         const track = stream.getVideoTracks()[0];
         const capture = new ImageCapture(track);
@@ -192,8 +272,23 @@ export async function bootOutputCamera() {
           controller.abort();
           active = null;
           waitingForDevice = disconnected;
+          consecutiveOpenFailures += 1;
           console.warn("[output-camera]", error);
-          show("Board camera unavailable. Check the USB connection and Chromium camera permission.", true, describeCameraError(error));
+          const errName = error?.name || "CameraStreamError";
+          const healRequested = errName !== "NotAllowedError" && errName !== "PermissionDeniedError" && consecutiveOpenFailures >= 2;
+          show(
+            healRequested
+              ? "Board camera unavailable — requesting automatic Pi camera recovery…"
+              : "Board camera unavailable. Check the USB connection and Chromium camera permission.",
+            true,
+            describeCameraError(error),
+            {
+              errorName: errName,
+              videoInputCount: Number.isInteger(error?.videoInputCount) ? error.videoInputCount : null,
+              consecutiveFailures: consecutiveOpenFailures,
+              healRequested,
+            },
+          );
           scheduleAutoRetry();
         };
         track.addEventListener("ended", () => fail(new Error("Camera disconnected"), true), { once: true });
@@ -257,6 +352,7 @@ export async function bootOutputCamera() {
                 delay = Math.max(delay, 900);
               } else {
                 consecutiveErrors = 0;
+                consecutiveOpenFailures = 0;
                 retryDelayMs = INITIAL_RETRY_MS;
                 show("");
               }
@@ -274,8 +370,23 @@ export async function bootOutputCamera() {
         if (signal.aborted) return;
         active = null;
         waitingForDevice = error?.name === "NotFoundError" || error?.name === "NotReadableError";
+        consecutiveOpenFailures += 1;
         console.warn("[output-camera]", error);
-        show("Board camera unavailable. Check the USB connection and Chromium camera permission.", true, describeCameraError(error));
+        const errName = error?.name || "CameraOpenError";
+        const healRequested = errName !== "NotAllowedError" && errName !== "PermissionDeniedError" && consecutiveOpenFailures >= 2;
+        show(
+          healRequested
+            ? "Board camera unavailable — requesting automatic Pi camera recovery…"
+            : "Board camera unavailable. Check the USB connection and Chromium camera permission.",
+          true,
+          describeCameraError(error),
+          {
+            errorName: errName,
+            videoInputCount: Number.isInteger(error?.videoInputCount) ? error.videoInputCount : null,
+            consecutiveFailures: consecutiveOpenFailures,
+            healRequested,
+          },
+        );
         scheduleAutoRetry(error?.name === "NotAllowedError" ? MAX_RETRY_MS : retryDelayMs);
       } finally {
         if (signal.aborted) stream?.getTracks().forEach((track) => track.stop());

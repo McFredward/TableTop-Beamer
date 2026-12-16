@@ -1156,7 +1156,7 @@ const PRIMARY_TOOL_CARDS = Object.freeze([
 
 function formatLiveCameraStateText(liveOn) {
   if (!liveOn) return "Snapshot";
-  if (!liveCameraState.streaming) return "Waiting…";
+  if (!liveCameraState.streaming) return liveCameraState.healing ? "Auto-healing…" : "Waiting…";
   return liveCameraState.measuredFps > 0 ? `Live · ${liveCameraState.measuredFps} fps` : "Live";
 }
 

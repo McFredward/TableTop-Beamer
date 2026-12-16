@@ -420,6 +420,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
     return `/config/boards/assets/${fileName}`;
   },
   getLatestCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
+  getCameraStatusSnapshot: () => outputCamera.snapshot(),
   updateBoardSurfaceImage: async (boardId, { dataUrl, width, height } = {}) => {
     const safeId = sanitizeBoardFileName(boardId);
     if (!safeId) throw new Error("Invalid board ID.");
@@ -6130,8 +6131,29 @@ const server = createServer(async (req, res) => {
       let request;
       try { request = await parseJsonBody(req, { maxBytes: 2048 }); }
       catch { sendJson(res, 400, { error: "Invalid Pi output request." }); return; }
-      const result = await piOutput(request, getAnnouncedIp(), server.address().port);
+      const announcedIp = getAnnouncedIp();
+      const listenPort = server.address().port;
+      const result = await piOutput(request, announcedIp, listenPort);
       if (!res.destroyed) sendJson(res, result.code, result.body);
+      if (result.code === 200 && (request?.action === "start" || request?.action === "refresh" || request?.action === "heal-camera")) {
+        const camRes = result.body?.camera;
+        if (camRes?.status === "healed") {
+          console.info(`[pi-output] Board camera auto-healed (${camRes.device || "usb"}).`);
+        } else if (camRes?.status === "unavailable") {
+          console.warn(`[pi-output] Board camera still unavailable after Pi check (${camRes.device || "no-usb-camera"}).`);
+        }
+        if ((request?.action === "start" || request?.action === "refresh") && result.body?.address && !outputCamera.latestFrame()) {
+          piOutput.schedulePostConnectCameraWatchdog(result.body.address, announcedIp, listenPort, {
+            isStreaming: () => Boolean(outputCamera.latestFrame()),
+            onStateChange: (st) => outputCamera.setHealingState(st),
+            delayMs: 12_000,
+            onResult: (err, healRes) => {
+              if (err) console.warn("[pi-output] Automatic post-connect camera recovery failed:", err.message);
+              else if (healRes) console.info("[pi-output] Automatic post-connect camera recovery finished:", healRes.camera?.status || "done");
+            },
+          });
+        }
+      }
       return;
     }
 
@@ -6183,13 +6205,35 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && routePath === "/api/camera/output-status") {
-      const { code, error, headers } = await outputCamera.reportStatus(req, readRawBody);
+      const { code, error, headers, report } = await outputCamera.reportStatus(req, readRawBody);
       if (res.destroyed) return;
       if (error) {
         req.resume();
         sendJson(res, code, { error });
       } else {
         res.writeHead(204, headers ?? undefined).end();
+        const errText = `${report?.errorName || ""} ${report?.detail || ""}`;
+        const recoverableCameraError = !outputCamera.latestFrame() &&
+          !/NotAllowedError|PermissionDeniedError|permission denied/i.test(errText) &&
+          (report?.healRequested || /NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|No USB board camera|device busy|Board camera unavailable/i.test(errText));
+        if (recoverableCameraError) {
+          const recovery = piOutput.recoverCameraAfterFailure(
+            req.socket.remoteAddress,
+            getAnnouncedIp(),
+            server.address().port,
+            {
+              reason: report?.errorName || report?.detail || "camera-unavailable",
+              isStreaming: () => Boolean(outputCamera.latestFrame()),
+              onStateChange: (st) => outputCamera.setHealingState(st),
+            },
+          );
+          if (recovery) {
+            void recovery.then((healRes) => {
+              if (!healRes) return;
+              console.info(`[pi-output] Automatic camera self-heal completed (${healRes.camera?.status || "done"}${healRes.launcherUpdateNeeded ? " — launcher update recommended" : ""}).`);
+            }).catch((err) => console.warn("[pi-output] Automatic camera self-heal failed:", err.message));
+          }
+        }
       }
       return;
     }
@@ -6202,6 +6246,7 @@ const server = createServer(async (req, res) => {
         sendJson(res, code, { error });
       } else {
         res.writeHead(code || 204, headers ?? undefined).end();
+        piOutput.noteCameraHealthy();
         // Do NOT kill Chromium + cycle HDMI on first camera frame by default (causes Pi desktop
         // flash & camera drop right after connecting!). Operators can trigger HDMI audio repair
         // anytime via Pi output › Repair audio, or opt in via TT_BEAMER_AUTO_RECOVER_PI_AUDIO=1.

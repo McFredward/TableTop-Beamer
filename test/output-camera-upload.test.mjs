@@ -25,7 +25,7 @@ test("camera configuration and uploads are limited to the configured client and 
   const read = () => assert.fail("The body must not be read");
   assert.deepEqual(createOutputCameraUpload().config(request()), { enabled: false });
   assert.deepEqual(camera.config(request("192.0.2.21")), { enabled: false });
-  assert.deepEqual(camera.config(request("::ffff:" + address)), { enabled: true, fps: 2 });
+  assert.deepEqual(camera.config(request("::ffff:" + address)), { enabled: true, fps: 10, highRes: false });
   assert.equal((await camera.upload(request("192.0.2.21"), read)).code, 403);
   assert.equal((await camera.upload(request(address, { origin: "http://example.com" }), read)).code, 403);
   assert.equal((await camera.upload(request(address, { "content-type": "text/plain" }), read)).code, 415);
@@ -62,7 +62,18 @@ test("output-camera diagnostic status is stored for the paired client and cleare
   assert.equal((await camera.reportStatus(request(address, { "content-type": "application/json" }), async () => payload)).code, 204);
   assert.equal(camera.snapshot().detail, "Board camera device busy on the Pi (retrying automatically…).");
 
+  camera.setHealingState({ active: true, outcome: "healing (NotFoundError)" });
+  assert.equal(camera.snapshot().healing, true);
+  const healRes = await camera.reportStatus(
+    request(address, { "content-type": "application/json" }),
+    async () => Buffer.from(JSON.stringify({ detail: "No USB board camera detected", errorName: "NotFoundError", consecutiveFailures: 2, healRequested: true })),
+  );
+  assert.equal(healRes.code, 204);
+  assert.equal(healRes.headers["X-Camera-Healing"], "1");
+  assert.equal(healRes.report.healRequested, true);
+
   assert.equal((await camera.upload(request(), async () => jpeg)).code, 204);
   assert.equal(camera.snapshot().status, "streaming");
   assert.equal(camera.snapshot().detail, null);
+  assert.equal(camera.snapshot().healing, false);
 });

@@ -23,6 +23,7 @@ export function createPlatformRouteHandler({
   persistBoardFull,
   captureCameraSnapshot = null,
   getLatestCameraFrame = null,
+  getCameraStatusSnapshot = null,
   getCameraCalibrationMap = null,
   getCameraStreamSettings = null,
   setCameraStreamSettings = null,
@@ -282,7 +283,12 @@ export function createPlatformRouteHandler({
         }
         if (!frame?.jpeg?.length) {
           if (searchParams.get("poll") === "1") {
-            res.writeHead(204, { "Cache-Control": "no-store", "X-Camera-Sequence": "0" }).end();
+            const camSnap = typeof getCameraStatusSnapshot === "function" ? getCameraStatusSnapshot() : null;
+            res.writeHead(204, {
+              "Cache-Control": "no-store",
+              "X-Camera-Sequence": "0",
+              ...(camSnap?.healing ? { "X-Camera-Healing": "1" } : {}),
+            }).end();
             return true;
           }
           sendJson(res, 503, { error: "No live camera frame available right now." });

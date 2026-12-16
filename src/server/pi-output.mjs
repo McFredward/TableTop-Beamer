@@ -15,6 +15,7 @@ const PI_ACTIONS = new Map([
   ["refresh", ["tt-beamer-output-refresh", "--refresh"]],
   ["restart", ["tt-beamer-output-restart", "--restart"]],
   ["repair-audio", ["tt-beamer-output-reset-hdmi", "--repair-audio"]],
+  ["heal-camera", ["tt-beamer-output-heal-camera", "--heal-camera"]],
 ]);
 const fingerprintOf = (key) => "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=+$/, "");
 
@@ -96,14 +97,14 @@ if ! grep -Fxq -- "$entry" "$keys"; then printf '\\n%s\\n' "$entry" >> "$keys"; 
 }
 
 function startThroughSsh({ action, address, username, password, privateKey, fingerprint, port, script, issueToken,
-  recovering = false }) {
+  recovering = false, recoveringCamera = false }) {
   return new Promise((resolve, reject) => {
     const client = new Client();
     const socket = createConnection({ host: address, port: 22 });
     let hostMatches = false;
     let settled = false;
     const timer = setTimeout(() => finish(new PiError(504, "The Pi took too long to respond.")),
-      action === "repair-audio" ? 160000 : 26000);
+      action === "repair-audio" ? 160000 : (action === "heal-camera" || recoveringCamera) ? 45000 : 26000);
     function finish(error, result) {
       if (settled) return;
       settled = true;
@@ -127,6 +128,7 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
       const token = action === "restart" ? null : issueToken?.(address);
       const [pairedCommand, mode] = PI_ACTIONS.get(action);
       const command = recovering ? "tt-beamer-output-recover-audio"
+        : recoveringCamera ? "tt-beamer-output-recover-camera"
         : privateKey ? pairedCommand : `bash -s -- ${mode}`;
       client.exec(`${command} ${origin}${token ? ` ${token}` : ""}`, (error, channel) => {
         if (error) return finish(new PiError(502, "Could not start the launcher on the Pi."));
@@ -164,6 +166,7 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
           const display = /^Display: (HDMI[-A0-9]+|none)$/m.exec(stdout)?.[1];
           const audio = /^Audio: (ready|no-display|unavailable)(?: ([a-z0-9_.:-]+))?$/im.exec(stdout);
           const repair = /^Repair: (ready|unavailable)$/m.exec(stdout)?.[1];
+          const cameraMatch = /^Camera: (ready|healed|unavailable)(?: ([a-z0-9_./:-]+))?$/im.exec(stdout);
           if (privateKey && ((code === 0 && !audio) || stderr.includes("Invalid paired launch request."))) {
             finish(new PiError(409, "The Pi launcher needs an update."));
             return;
@@ -184,7 +187,8 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
             }
           }
           finish(null, { display: display === "none" ? null : display, hostname, launchKey,
-            audio: audio ? { status: audio[1], sink: audio[2] } : null, repair });
+            audio: audio ? { status: audio[1], sink: audio[2] } : null, repair,
+            camera: cameraMatch ? { status: cameraMatch[1], device: cameraMatch[2] ?? null } : null });
         });
         channel.end(privateKey ? undefined : script);
       });
@@ -202,10 +206,14 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
 
 export function createPiOutput({ stateFile, launcherFile, configuredAddress, issueToken,
   networksFor = piNetworks, namesFor = findPiNames, readNeighbors = readPiNeighbors,
-  probe = probePiSsh, inspect = inspectHost, start = startThroughSsh }) {
+  probe = probePiSsh, inspect = inspectHost, start = startThroughSsh,
+  cameraHealCooldownMs = 60_000, maxAutoCameraHeals = 2 }) {
   let searching = false;
   let starting = false;
   let restartRecoveryAttempted = false;
+  let cameraHealAttempts = 0;
+  let lastCameraHealAt = 0;
+  let postConnectCameraTimer = null;
   const startupCameraAddress = configuredAddress();
 
   async function remembered() {
@@ -279,8 +287,23 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
     try {
       const script = await readPiLauncher(launcherFile);
       const user = reusable ? saved.username : username;
-      const { launchKey, ...result } = await start({ action, address, username: user, password: reusable ? undefined : password,
-        privateKey: reusable ? saved.launchKey : undefined, fingerprint, issueToken, script, port });
+      let startResult;
+      let launcherUpdateNeeded = false;
+      try {
+        startResult = await start({ action, address, username: user, password: reusable ? undefined : password,
+          privateKey: reusable ? saved.launchKey : undefined, fingerprint, issueToken, script, port });
+      } catch (err) {
+        // Older paired Pi launcher scripts do not yet know `tt-beamer-output-heal-camera`;
+        // fall back cleanly to `refresh` (restarts Chromium to clear stale V4L2 cache) and flag update.
+        if (action === "heal-camera" && reusable && err?.status === 409) {
+          launcherUpdateNeeded = true;
+          startResult = await start({ action: "refresh", address, username: user,
+            privateKey: saved.launchKey, fingerprint, issueToken, script, port });
+        } else {
+          throw err;
+        }
+      }
+      const { launchKey, ...result } = startResult;
       if (action === "repair-audio" && address === configuredAddress()) restartRecoveryAttempted = true;
       const temporary = stateFile + ".tmp";
       let rememberedKey = false;
@@ -292,7 +315,12 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
       } catch {
         await unlink(temporary).catch(() => {});
       }
-      return { ...result, address, autoStart: rememberedKey };
+      return {
+        ...result,
+        ...(launcherUpdateNeeded ? { launcherUpdateNeeded: true, camera: { status: "refreshed", device: null } } : {}),
+        address,
+        autoStart: rememberedKey,
+      };
     } finally {
       starting = false;
     }
@@ -327,5 +355,115 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
       }
     })();
   };
+  function clearPostConnectCameraWatchdog() {
+    if (postConnectCameraTimer) {
+      clearTimeout(postConnectCameraTimer);
+      postConnectCameraTimer = null;
+    }
+  }
+
+  request.noteCameraHealthy = () => {
+    cameraHealAttempts = 0;
+    clearPostConnectCameraWatchdog();
+  };
+
+  // Automatically self-heal the board camera on the configured, paired Pi when Chromium reports
+  // repeated NotFoundError / NotReadableError / 0 frames (e.g. wedged USB UVC or stale V4L2 cache).
+  request.recoverCameraAfterFailure = (peer, serverAddress, port, {
+    reason = "camera-unavailable",
+    isStreaming = null,
+    onStateChange = null,
+    force = false,
+  } = {}) => {
+    if (starting) return;
+    if (typeof isStreaming === "function" && isStreaming()) return;
+    const address = peer?.replace(/^::ffff:/i, "");
+    if (!isIPv4(address) || address !== configuredAddress()) return;
+    const now = Date.now();
+    if (!force && cameraHealAttempts >= maxAutoCameraHeals) return;
+    if (!force && lastCameraHealAt > 0 && now - lastCameraHealAt < cameraHealCooldownMs) return;
+    return (async () => {
+      const saved = await remembered();
+      if (starting || saved?.address !== address || !saved.launchKey || !FINGERPRINT.test(saved.fingerprint) ||
+          !USERNAME.test(saved.username ?? "") || !networksFor(serverAddress).some(network => network.includes(address))) return;
+      if (typeof isStreaming === "function" && isStreaming()) return;
+      starting = true;
+      cameraHealAttempts += 1;
+      lastCameraHealAt = Date.now();
+      onStateChange?.({ active: true, outcome: `healing (${reason})` });
+      try {
+        let res;
+        let fallbackRefresh = false;
+        try {
+          res = await start({
+            action: "heal-camera",
+            address,
+            username: saved.username,
+            privateKey: saved.launchKey,
+            fingerprint: saved.fingerprint,
+            port,
+            recoveringCamera: true,
+          });
+        } catch (err) {
+          if (err?.status === 409) {
+            // Backward-compatible fallback for Pis running the previous paired launcher script:
+            // restart Chromium via paired `refresh` so V4L2 enumerates the USB camera cleanly.
+            fallbackRefresh = true;
+            res = await start({
+              action: "refresh",
+              address,
+              username: saved.username,
+              privateKey: saved.launchKey,
+              fingerprint: saved.fingerprint,
+              port,
+            });
+          } else {
+            throw err;
+          }
+        }
+        const outcome = fallbackRefresh
+          ? "refreshed-browser (sign in once in Pi output to enable USB-level reset)"
+          : (res?.camera ? `${res.camera.status}${res.camera.device ? " " + res.camera.device : ""}` : "restarted");
+        onStateChange?.({ active: false, outcome });
+        return {
+          camera: res?.camera ?? { status: fallbackRefresh ? "refreshed" : "restarted", device: null },
+          launcherUpdateNeeded: fallbackRefresh,
+          display: res?.display ?? null,
+          audio: res?.audio ?? null,
+        };
+      } catch (err) {
+        onStateChange?.({ active: false, outcome: `failed: ${err?.message || "unknown"}` });
+        throw err;
+      } finally {
+        starting = false;
+      }
+    })();
+  };
+
+  // After Pi output connects (start/refresh), watch for the first camera frame; if none arrives
+  // within delayMs, automatically trigger camera self-healing once without requiring user clicks!
+  request.schedulePostConnectCameraWatchdog = (address, serverAddress, port, {
+    isStreaming = null,
+    onStateChange = null,
+    delayMs = 12_000,
+    onResult = null,
+  } = {}) => {
+    clearPostConnectCameraWatchdog();
+    if (!isIPv4(address)) return;
+    postConnectCameraTimer = setTimeout(() => {
+      postConnectCameraTimer = null;
+      if (typeof isStreaming === "function" && isStreaming()) return;
+      const run = request.recoverCameraAfterFailure(address, serverAddress, port, {
+        reason: "no-frames-after-connect",
+        isStreaming,
+        onStateChange,
+      });
+      if (run) {
+        void run.then(res => onResult?.(null, res)).catch(err => onResult?.(err, null));
+      }
+    }, Math.max(1000, Number(delayMs) || 12_000));
+    postConnectCameraTimer.unref?.();
+  };
+
   return request;
 }
