@@ -1459,7 +1459,7 @@ function refineRectCornersOnFullFrame(roughCornersProj, {
         const cIn = prof[idxIn];
         const cAt = prof[idxAt];
         const cOut1 = prof[idxOut1];
-        const cOut2 = prof[idxOut2];
+        const cOut2 = prof[idxOut2] ?? cOut1;
         if (!cIn || !cAt || !cOut1 || !cOut2) continue;
         const distIn = Math.hypot(cIn[0] - ir, cIn[1] - ig, cIn[2] - ib);
         const distOut1 = Math.hypot(cOut1[0] - ir, cOut1[1] - ig, cOut1[2] - ib);
@@ -1681,10 +1681,10 @@ export function fitTableCalibrationGeometry({
   }
 
   const clampToProjector = (quad) => {
-    // Clamp corners to projector beam [0.5..W-0.5] x [0.5..H-0.5] while sliding along the
+    // Clamp corners to projector beam [0..W] x [0..H] while sliding along the
     // perpendicular physical side edges whenever one axis exceeds the beam (keeps clipped corners
-    // dead-collinear with the physical left/right/top/bottom table lips and reaches the full beam edge!).
-    const edgePad = 0.5;
+    // dead-collinear with the physical left/right/top/bottom table lips and uses 100% of the beam!).
+    const edgePad = 0;
     let clampedDist = 0;
     const clippedEdges = { top: false, right: false, bottom: false, left: false };
     const out = quad.map((p, idx) => {
@@ -1937,8 +1937,8 @@ export async function refineTableProjectionGrid({ boardMapper, initial, projecto
         srcXs: candidate.srcXs,
         srcYs: candidate.srcYs,
         points: candidate.points.map(row => row.map(pt => ({
-          x: pt.x < 0 && pt.x > -14 ? 0.5 : (pt.x > size.width && pt.x < size.width + 14 ? size.width - 0.5 : pt.x),
-          y: pt.y < 0 && pt.y > -14 ? 0.5 : (pt.y > size.height && pt.y < size.height + 14 ? size.height - 0.5 : pt.y),
+          x: pt.x < 0 && pt.x > -28 ? 0 : (pt.x > size.width && pt.x < size.width + 28 ? size.width : pt.x),
+          y: pt.y < 0 && pt.y > -28 ? 0 : (pt.y > size.height && pt.y < size.height + 28 ? size.height : pt.y),
         }))),
       };
       try {

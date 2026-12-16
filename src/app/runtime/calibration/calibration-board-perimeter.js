@@ -90,9 +90,9 @@ function moveBoundary(grid, sides, board, projector, scale, { uInset = 0, vInset
     };
     let { x: nx, y: ny } = applyDisp(horiz, vert);
     if (clampToBounds && size) {
-      const clampY = (ny < 0 && ny > -28) ? 0.5 : (ny > size.height && ny < size.height + 28) ? size.height - 0.5 : null;
-      const clampX = (nx < 0 && nx > -28) ? 0.5 : (nx > size.width && nx < size.width + 28) ? size.width - 0.5 : null;
-      // When a corner hits one projector beam boundary (e.g. top-right clamped at y=0.5),
+      const clampY = (ny < 0 && ny > -32) ? 0 : (ny > size.height && ny < size.height + 32) ? size.height : null;
+      const clampX = (nx < 0 && nx > -32) ? 0 : (nx > size.width && nx < size.width + 32) ? size.width : null;
+      // When a corner hits one projector beam boundary (e.g. top-right clamped at y=0),
       // solve the perpendicular side independently so the unreachable clipped edge cannot kick
       // the corner sideways off the physical table lip!
       if (clampY !== null && horiz && vert) {
@@ -107,18 +107,41 @@ function moveBoundary(grid, sides, board, projector, scale, { uInset = 0, vInset
         if (clampX !== null) nx = clampX;
         if (clampY !== null) ny = clampY;
       }
-      if (nx < 0 && nx > -28) nx = 0.5;
-      else if (nx > size.width && nx < size.width + 28) nx = size.width - 0.5;
-      if (ny < 0 && ny > -28) ny = 0.5;
-      else if (ny > size.height && ny < size.height + 28) ny = size.height - 0.5;
+      if (nx < 0 && nx > -32) nx = 0;
+      else if (nx > size.width && nx < size.width + 32) nx = size.width;
+      if (ny < 0 && ny > -32) ny = 0;
+      else if (ny > size.height && ny < size.height + 32) ny = size.height;
     }
     return { x: nx, y: ny };
   }));
   return { srcXs, srcYs, points };
 }
 
+function isBeamClampedReading(grid, board, projector, size, scale, anchor, delta) {
+  if (!size) return false;
+  const pos = gridPoint(grid, anchor.source.x, anchor.source.y);
+  const nearLeft = pos.x <= 1.5;
+  const nearRight = pos.x >= size.width - 1.5;
+  const nearTop = pos.y <= 1.5;
+  const nearBottom = pos.y >= size.height - 1.5;
+  if (!nearLeft && !nearRight && !nearTop && !nearBottom) return false;
+  const observed = board.at(anchor.source);
+  const target = {
+    x: observed.x + (anchor.normal.x * delta) / scale,
+    y: observed.y + (anchor.normal.y * delta) / scale,
+  };
+  const shift = projector.correction(pos, target, observed);
+  if (nearTop && shift.y < -0.25) return true;
+  if (nearBottom && shift.y > 0.25) return true;
+  if (nearLeft && shift.x < -0.25) return true;
+  if (nearRight && shift.x > 0.25) return true;
+  return false;
+}
+
 function accuracy(sides) {
-  const readings = sides.flat();
+  const allReadings = sides.flat();
+  const reachable = allReadings.filter(item => !item.beamClamped);
+  const readings = reachable.length >= 12 ? reachable : allReadings;
   const errors = readings.map(({ delta }) => Math.abs(delta));
   const cornerErrors = readings.filter(({ anchor }) => anchor.t < 0.085 || anchor.t > 0.915)
     .map(({ delta }) => Math.abs(delta));
@@ -134,6 +157,7 @@ function accuracy(sides) {
 export async function refineBoardPerimeter({
   grid, board, projector, size, dark, scale, capture,
   searchPx = 9, maxStepPx = 6, clampToBounds = false,
+  edgeInsetPx = 1.4, allowPartialSides = false,
 }) {
   const camera = { at(source) {
     const point = board.at(source);
@@ -148,9 +172,11 @@ export async function refineBoardPerimeter({
   const guidePx = (searchPx > 12 ? 6.0 : 4.5) * scale;
   const uInset = Math.min(0.025, guidePx / Math.max(100, widthSpan));
   const vInset = Math.min(0.025, guidePx / Math.max(100, heightSpan));
-  // Keep the projected outer border a hair inside the cut so projector blur and
-  // video chroma filtering do not bleed onto a bright table.
-  const edgeInset = Math.min(1.4 * scale, Math.min(widthSpan, heightSpan) * 0.0018);
+  // Keep the projected outer border a hair inside the cut for printed boards so
+  // projector blur does not bleed onto a bright table; tabletop calibration uses 0.
+  const edgeInset = edgeInsetPx > 0
+    ? Math.min(edgeInsetPx * scale, Math.min(widthSpan, heightSpan) * 0.0018)
+    : 0;
 
   const rawAnchors = perimeterAnchors(camera, dark, { samples: SAMPLES, scale, fine: true, searchPx });
   const anchors = rawAnchors.map((side, index) => {
@@ -181,9 +207,20 @@ export async function refineBoardPerimeter({
         const observed = projectedOutlineOffset(frame, dark, anchor, {
           reach: outlineReach, center: anchor.targetOffset, normalizeLight: true,
         });
-        return observed === null ? [] : [{ anchor, delta: anchor.targetOffset - observed }];
+        if (observed === null) return [];
+        const delta = anchor.targetOffset - observed;
+        const beamClamped = clampToBounds
+          ? isBeamClampedReading(candidate, board, projector, size, scale, anchor, delta)
+          : false;
+        return [{ anchor, delta, beamClamped }];
       });
-      return readings.length >= 15 && readings[0].anchor.t < 0.21 && readings.at(-1).anchor.t > 0.79 ? readings : [];
+      if (readings.length < 15) return [];
+      const firstT = readings[0].anchor.t;
+      const lastT = readings.at(-1).anchor.t;
+      if (allowPartialSides) {
+        return (lastT - firstT) >= 0.50 ? readings : [];
+      }
+      return firstT < 0.21 && lastT > 0.79 ? readings : [];
     });
   }
   let best = await measure(grid, 1);

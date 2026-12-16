@@ -152,8 +152,8 @@ function formatTableCalibrationStatus(result) {
     : [];
   const clipped = result.clippedToProjector
     ? (clippedSides.length
-      ? ` · ${clippedSides.join("/")} edge reaches projector beam limit (aligned cleanly to beam)`
-      : " · trimmed to projector beam")
+      ? ` · Note: ${clippedSides.join("/")} table edge extends past projector beam (100% reach used — aim projector slightly further if you want full edge coverage)`
+      : " · trimmed to projector beam limit")
     : "";
   return `Preview on Output · ${shapeLabel}${ratio} · Mode: ${modeLabel}${dots}${edges}${clipped}.`;
 }
@@ -262,6 +262,8 @@ async function runTableCalibration(cv, board, session, signal, progress) {
         searchPx: 18,
         maxStepPx: 10,
         clampToBounds: true,
+        edgeInsetPx: 0,
+        allowPartialSides: true,
         async capture(path, pass) {
           progress(`Fine alignment of the table edges and corners · pass ${pass}`);
           return (await capture(session.id, { paths: [path] }, signal, false, 4096, nativeSize)).gray;

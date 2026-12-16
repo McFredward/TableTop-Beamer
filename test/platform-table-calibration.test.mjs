@@ -23,7 +23,8 @@ import {
   deriveRigScaleFromBarMeasurement,
   deriveRigScaleFromTableSize,
 } from "../src/app/runtime/calibration/table-calibration.js";
-import { fitRadialDistortedPlane, normalizeGrid, projectPoint } from "../src/app/runtime/calibration/calibration-math.js";
+import { fitRadialDistortedPlane, gridPoint, normalizeGrid, projectPoint } from "../src/app/runtime/calibration/calibration-math.js";
+import { refineBoardPerimeter } from "../src/app/runtime/calibration/calibration-board-perimeter.js";
 import { createCalibrationSession } from "../src/server/calibration-session.mjs";
 
 // Build a realistic synthetic RGBA + luma camera frame with a textured room floor and a table surface.
@@ -873,4 +874,124 @@ test("Scenario T10: 1-time global rig scale reference automatically sizes every 
   const autoTilted = computeTablePhysicalSizeFromRigScale(bigTableGrid, tilted.rigScale, "in");
   assert.ok(Math.abs(autoTilted.width - 60.0) < 0.2);
   assert.ok(Math.abs(autoTilted.height - 35.0) < 0.2);
+});
+
+test("Scenario T11: Beam-clipped top edge & partial-FOV right edge do not block refineBoardPerimeter convergence on reachable table sides", async () => {
+  const cw = 800;
+  const ch = 450;
+  const projW = 1600;
+  const projH = 900;
+  // Camera <-> projector linear map:
+  // proj (0..1600, 0..900) maps to cam (10..820, 26..440) -> top beam edge is at camY = 26,
+  // and projector right beam reaches camX = 820 (slightly past the 800px camera sensor!).
+  const projToCam = ({ x, y }) => ({
+    x: 10 + (x / projW) * 810,
+    y: 26 + (y / projH) * 414,
+  });
+  const camToProj = ({ x, y }) => ({
+    x: ((x - 10) / 810) * projW,
+    y: ((y - 26) / 414) * projH,
+  });
+  const projector = {
+    projectorToCamera: projToCam,
+    cameraToProjector: camToProj,
+    correction: (pos, target, obs) => ({
+      x: ((target.x - obs.x) / 810) * projW,
+      y: ((target.y - obs.y) / 414) * projH,
+    }),
+  };
+
+  // True physical white tabletop:
+  // - TOP edge sits at camY = 18 (8px ABOVE projY = 0 beam limit -> physically clipped!)
+  // - BOTTOM edge sits at camY = 398
+  // - LEFT edge sits at camX = 70
+  // - RIGHT edge tilts from camX = 760 (top) to camX = 806 (bottom, extending 6px past sensor border -> partial side!)
+  const isTable = (x, y) => {
+    const rightAtY = 760 + ((y - 18) / (398 - 18)) * 46;
+    return y >= 18 && y <= 398 && x >= 70 && x <= rightAtY;
+  };
+  const dark = renderSyntheticTableFrame(cw, ch, isTable, {
+    floorRgb: [46, 48, 54],
+    tableRgb: [195, 198, 202],
+    noiseAmp: 2,
+  });
+
+  // Start with a slightly off initial 9x9 grid:
+  // - TOP pinned at y = 0 (beam limit)
+  // - LEFT 6px too far left (camX = 64 -> onto floor)
+  // - BOTTOM 7px too high (camY = 391 -> unused table strip!)
+  // - RIGHT 5px too far left
+  const initCamCorners = [
+    { x: 64, y: 26 },
+    { x: 755, y: 26 },
+    { x: 801, y: 391 },
+    { x: 64, y: 391 },
+  ];
+  const initProjCorners = initCamCorners.map(camToProj);
+  const H = solve4PointHomography(
+    [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+    initProjCorners,
+  );
+  const lines = Array.from({ length: 9 }, (_, i) => i / 8);
+  const grid = {
+    srcXs: lines,
+    srcYs: lines,
+    points: lines.map(y => lines.map(x => projectPoint(H, { x, y }))),
+  };
+  const board = { at: s => projToCam(gridPoint(grid, s.x, s.y)) };
+
+  const renderLit = (pathPts) => {
+    const pix = new Uint8Array(dark.pixels);
+    const camPts = pathPts.map(p => projToCam({
+      x: Math.max(0, Math.min(1, p.x)) * projW,
+      y: Math.max(0, Math.min(1, p.y)) * projH,
+    }));
+    for (let i = 0; i < camPts.length; i++) {
+      const a = camPts[i];
+      const b = camPts[(i + 1) % camPts.length];
+      const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) * 2));
+      for (let s = 0; s <= steps; s++) {
+        const cx = a.x + (b.x - a.x) * (s / steps);
+        const cy = a.y + (b.y - a.y) * (s / steps);
+        for (let dy = -3; dy <= 3; dy++) {
+          for (let dx = -3; dx <= 3; dx++) {
+            const x = Math.round(cx + dx);
+            const y = Math.round(cy + dy);
+            if (x < 0 || x >= cw || y < 0 || y >= ch) continue;
+            pix[y * cw + x] = Math.min(255, Math.round(pix[y * cw + x] + 95 * Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / 2.2)));
+          }
+        }
+      }
+    }
+    return { width: cw, height: ch, pixels: pix };
+  };
+
+  const rim = await refineBoardPerimeter({
+    grid,
+    board,
+    projector,
+    size: { width: projW, height: projH },
+    dark,
+    scale: 1,
+    searchPx: 18,
+    maxStepPx: 10,
+    clampToBounds: true,
+    edgeInsetPx: 0,
+    allowPartialSides: true,
+    capture: async (pathPts) => renderLit(pathPts),
+  });
+
+  assert.equal(rim.perimeter.sides, 4, "Partial-FOV right side must remain active (4/4 sides)");
+  assert.ok(rim.perimeter.error < 1.5, `Reachable table edges must converge to < 1.5px P90 (not poisoned by beam-clipped top), got ${rim.perimeter.error}`);
+  // TOP row must use 100% of the projector beam (y === 0)
+  for (const pt of rim.grid.points[0]) {
+    assert.equal(pt.y, 0, `Beam-clipped top row must sit flush at y=0, got ${pt.y}`);
+  }
+  // BOTTOM edge must expand onto camY ≈ 398 (within 1.5px)
+  const botMidCam = projToCam(rim.grid.points[8][4]);
+  assert.ok(Math.abs(botMidCam.y - 398) < 1.5, `Bottom edge should converge to camY=398, got ${botMidCam.y.toFixed(2)}`);
+  // LEFT edge must snap inward onto camX ≈ 70 (within 1.5px)
+  const leftMidCam = projToCam(rim.grid.points[4][0]);
+  assert.ok(Math.abs(leftMidCam.x - 70) < 1.5, `Left edge should converge to camX=70, got ${leftMidCam.x.toFixed(2)}`);
+  normalizeGrid(rim.grid, { width: projW, height: projH });
 });

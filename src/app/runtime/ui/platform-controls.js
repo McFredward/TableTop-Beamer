@@ -131,8 +131,10 @@ let gridDrawerOpen = false;
 let battlemapDrawerOpen = false;
 let battlemapLibrary = [];
 let battlemapLibraryLoaded = false;
+let battlemapLibraryRefreshing = false;
 let battlemapUploading = false;
 let battlemapError = "";
+let battlemapFileInputEl = null;
 
 let lastCalibratedAt = null;
 let lastSyncedStreamFps = null;
@@ -674,18 +676,43 @@ async function updateBaseDetectionOptions(patch) {
 // Battlemap Library & Active Battlemap Controls
 // ---------------------------------------------------------------------------
 
+function ensureBattlemapFileInput() {
+  if (battlemapFileInputEl && battlemapFileInputEl.isConnected) {
+    return battlemapFileInputEl;
+  }
+  const existing = document.getElementById("platform-battlemap-file");
+  if (existing) existing.remove();
+  const input = document.createElement("input");
+  input.id = "platform-battlemap-file";
+  input.type = "file";
+  input.accept = "image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.webm,.mov";
+  input.hidden = true;
+  input.addEventListener("change", () => {
+    const f0 = input.files?.[0];
+    if (f0) void uploadBattlemapFile(f0);
+    input.value = "";
+  });
+  document.body.append(input);
+  battlemapFileInputEl = input;
+  return input;
+}
+
 async function refreshBattlemapLibrary({ silent = true } = {}) {
+  if (battlemapLibraryRefreshing) return;
+  battlemapLibraryRefreshing = true;
   try {
     const res = await apiJson("/api/platform/battlemaps");
     battlemapLibrary = Array.isArray(res.items) ? res.items : [];
     battlemapLibraryLoaded = true;
     battlemapError = "";
-    renderDashboardPanel({ force: true });
+    renderDashboardPanel();
   } catch (err) {
     if (!silent) {
       battlemapError = err?.message || "Could not load battlemaps.";
-      renderDashboardPanel({ force: true });
+      renderDashboardPanel();
     }
+  } finally {
+    battlemapLibraryRefreshing = false;
   }
 }
 
@@ -693,7 +720,7 @@ async function uploadBattlemapFile(file) {
   if (!file || !activeBoardId) return;
   battlemapUploading = true;
   battlemapError = "";
-  renderDashboardPanel({ force: true });
+  renderDashboardPanel();
   try {
     const resp = await fetch(`/api/platform/battlemaps/upload?filename=${encodeURIComponent(file.name)}`, {
       method: "POST",
@@ -733,7 +760,7 @@ async function uploadBattlemapFile(file) {
     setStatus(battlemapError);
   } finally {
     battlemapUploading = false;
-    renderDashboardPanel({ force: true });
+    renderDashboardPanel();
   }
 }
 
@@ -1738,8 +1765,11 @@ function renderDashboardPanel({ force = false } = {}) {
     const gridDet = document.createElement("details");
     gridDet.id = "platform-grid-drawer";
     gridDet.className = "platform-drawer-card";
-    gridDet.open = gridDrawerOpen;
-    gridDet.addEventListener("toggle", () => { gridDrawerOpen = gridDet.open; });
+    if (gridDrawerOpen) gridDet.open = true;
+    gridDet.addEventListener("toggle", () => {
+      if (gridDet.open === gridDrawerOpen) return;
+      gridDrawerOpen = gridDet.open;
+    });
 
     const gridSum = document.createElement("summary");
     const gridSumTitle = document.createElement("span");
@@ -1837,8 +1867,9 @@ function renderDashboardPanel({ force = false } = {}) {
     const bmDet = document.createElement("details");
     bmDet.id = "platform-battlemap-drawer";
     bmDet.className = "platform-drawer-card";
-    bmDet.open = battlemapDrawerOpen;
+    if (battlemapDrawerOpen) bmDet.open = true;
     bmDet.addEventListener("toggle", () => {
+      if (bmDet.open === battlemapDrawerOpen) return;
       battlemapDrawerOpen = bmDet.open;
       if (bmDet.open) void refreshBattlemapLibrary({ silent: true });
     });
@@ -1857,16 +1888,7 @@ function renderDashboardPanel({ force = false } = {}) {
     const bmActionRow = document.createElement("div");
     bmActionRow.className = "platform-compact-chips";
 
-    const fileInput = document.createElement("input");
-    fileInput.id = "platform-battlemap-file";
-    fileInput.type = "file";
-    fileInput.accept = "image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.webm,.mov";
-    fileInput.hidden = true;
-    fileInput.addEventListener("change", () => {
-      const f0 = fileInput.files?.[0];
-      if (f0) void uploadBattlemapFile(f0);
-      fileInput.value = "";
-    });
+    ensureBattlemapFileInput();
 
     const uploadBtn = document.createElement("button");
     uploadBtn.id = "platform-battlemap-upload-btn";
@@ -1874,8 +1896,8 @@ function renderDashboardPanel({ force = false } = {}) {
     uploadBtn.className = "rd-btn rd-btn-primary";
     uploadBtn.textContent = battlemapUploading ? "Uploading…" : "Upload image / video";
     uploadBtn.disabled = battlemapUploading;
-    uploadBtn.addEventListener("click", () => fileInput.click());
-    bmActionRow.append(fileInput, uploadBtn);
+    uploadBtn.addEventListener("click", () => ensureBattlemapFileInput().click());
+    bmActionRow.append(uploadBtn);
 
     if (bm?.src) {
       if (bm.mediaType === "video") {

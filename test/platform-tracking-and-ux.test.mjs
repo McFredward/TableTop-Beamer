@@ -524,6 +524,33 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ boardId: "wargame", all: true }),
     });
 
+    // Verify Battlemap drawer opens cleanly with ZERO infinite DOM rebuild loop,
+    // keeping #platform-battlemap-upload-btn stable and #platform-battlemap-file persistently mounted!
+    const bmDrawerState = await page.evaluate(async () => {
+      const sum = document.querySelector("#platform-battlemap-drawer > summary");
+      if (!sum) return { error: "missing battlemap summary" };
+      sum.click();
+      await new Promise(r => setTimeout(r, 150));
+      const detBefore = document.getElementById("platform-battlemap-drawer");
+      const btnBefore = document.getElementById("platform-battlemap-upload-btn");
+      const fileEl = document.getElementById("platform-battlemap-file");
+      await new Promise(r => setTimeout(r, 450));
+      const detAfter = document.getElementById("platform-battlemap-drawer");
+      const btnAfter = document.getElementById("platform-battlemap-upload-btn");
+      return {
+        isOpen: Boolean(detAfter?.open),
+        sameDrawerNode: detBefore === detAfter,
+        sameUploadBtnNode: Boolean(btnBefore && btnBefore === btnAfter),
+        fileInputMountedOnBody: Boolean(fileEl && fileEl.parentElement === document.body),
+      };
+    });
+    assert.deepEqual(bmDrawerState, {
+      isOpen: true,
+      sameDrawerNode: true,
+      sameUploadBtnNode: true,
+      fileInputMountedOnBody: true,
+    }, "Opening Battlemap drawer must NOT trigger an infinite toggle->rebuild freeze loop");
+
     // Verify /ssr REAL WebGL-composited projector output screenshot:
     // center miniature base = pure #000000 black (ZERO projector light), background = bright green battlemap!
     const ssrPage = await browser.newPage();
