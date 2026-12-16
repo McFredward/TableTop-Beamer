@@ -77,3 +77,17 @@ test("output-camera diagnostic status is stored for the paired client and cleare
   assert.equal(camera.snapshot().detail, null);
   assert.equal(camera.snapshot().healing, false);
 });
+
+test("highResMode calibration keeps camera generation stable across slower frame gaps", async () => {
+  const camera = createOutputCameraUpload({ address, staleMs: 35 });
+  assert.equal((await camera.upload(request(), async () => jpeg)).code, 204);
+  const gen1 = camera.latestFrame().generation;
+
+  camera.setHighResMode(true);
+  await sleep(55); // Exceeds normal staleMs=35, well within 10s calibration headroom!
+  assert.ok(camera.latestFrame(), "Frame must stay fresh during highResMode calibration");
+  assert.equal((await camera.upload(request(), async () => jpeg)).code, 204);
+  assert.equal(camera.latestFrame().generation, gen1, "Generation must NOT increment during highResMode calibration");
+
+  camera.setHighResMode(false);
+});

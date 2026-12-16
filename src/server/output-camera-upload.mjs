@@ -90,8 +90,14 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
     return ipv4 !== null && ipv4 === peer;
   }
 
+  function effectiveStaleMs() {
+    // Give full-resolution calibration frames generous headroom so a transient Wi-Fi pause
+    // never bumps `generation` and aborts an active auto-calibration run.
+    return highResMode ? Math.max(staleMs, 10_000) : staleMs;
+  }
+
   function latestFrame() {
-    return frame && performance.now() - frame.arrival < staleMs ? frame : null;
+    return frame && performance.now() - frame.arrival < effectiveStaleMs() ? frame : null;
   }
 
   async function upload(req, readRawBody) {
@@ -111,7 +117,7 @@ export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps =
 
     pending = true;
     const revision = addressRevision;
-    const timeout = setTimeout(() => req.destroy(), staleMs);
+    const timeout = setTimeout(() => req.destroy(), effectiveStaleMs());
     timeout.unref();
     try {
       const jpeg = await readRawBody(req, { maxBytes: MAX_BYTES });

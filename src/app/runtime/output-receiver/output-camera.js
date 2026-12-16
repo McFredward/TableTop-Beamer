@@ -262,7 +262,6 @@ export async function bootOutputCamera() {
         if (signal.aborted) return;
         const track = stream.getVideoTracks()[0];
         const capture = new ImageCapture(track);
-        let usePhoto = typeof capture.takePhoto === "function";
         let consecutiveErrors = 0;
         let mutedSince = 0;
         // Cache-bust worker URL so Pi Chromium always runs the matching encoder worker after updates!
@@ -311,24 +310,19 @@ export async function bootOutputCamera() {
               }
             } else {
               mutedSince = 0;
-              let frame;
-              // Use full-res still shutter (takePhoto -> 4K) ONLY during calibration (highResMode)
-              // or low-FPS quality mode (<= 3 FPS). For high-FPS live camera streaming, grabFrame()
-              // + worker downscaling achieves smooth 10-20+ FPS over LAN/Wi-Fi!
-              const wantStillPhoto = usePhoto && (highResMode || currentFps <= 3);
-              if (wantStillPhoto) {
-                const photo = await withTimeout(capture.takePhoto(), CAPTURE_TIMEOUT_MS, "takePhoto").catch(() => null);
-                if (photo?.type === "image/jpeg") frame = photo;
-                else usePhoto = false;
-              }
-              if (signal.aborted) return;
-              if (!frame) frame = await withTimeout(capture.grabFrame(), CAPTURE_TIMEOUT_MS, "grabFrame");
+              // Always capture via grabFrame() from the live 1920x1080 V4L2 video track!
+              // Switching mid-stream to ImageCapture.takePhoto() on Raspberry Pi Chromium triggers
+              // a V4L2 still-shutter mode switch that stalls >3s or crashes the Pi /output/ tab
+              // (aborting auto-calibration with "session or camera changed").
+              // During highResMode (calibration), we upload full native resolution (maxWidth: 0, q=0.86)
+              // directly from grabFrame() with zero mode switch and zero crashes!
+              const frame = await withTimeout(capture.grabFrame(), CAPTURE_TIMEOUT_MS, "grabFrame");
               if (signal.aborted) {
                 frame.close?.();
                 return;
               }
               const encodeOpts = highResMode || currentFps <= 3
-                ? { maxWidth: 0, quality: 0.80 }
+                ? { maxWidth: 0, quality: 0.86 }
                 : (currentFps >= 12 ? { maxWidth: 1280, quality: 0.70 } : { maxWidth: 1600, quality: 0.74 });
               const { bytes, status: httpStatus, error, nextFps, nextHighRes } = await sendFrame(worker, frame, encodeOpts, signal);
               if (Number.isFinite(nextFps) && nextFps >= 1 && nextFps <= MAX_UPLOAD_FPS) {
@@ -348,7 +342,6 @@ export async function bootOutputCamera() {
               delay = Math.max(delay, (bytes || 0) / JPEG_BYTES_PER_MS);
               if (error) {
                 consecutiveErrors++;
-                if (httpStatus === 400 && usePhoto) usePhoto = false;
                 show("Camera upload interrupted. Retrying…", false, `Camera upload error: ${error}`);
                 if (consecutiveErrors >= 5) {
                   fail(new Error(`Camera upload failed ${consecutiveErrors}x (${error}) — restarting stream`));
