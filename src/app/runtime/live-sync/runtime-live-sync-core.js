@@ -169,6 +169,7 @@
                     points: points2D,
                   });
                   ctx.state._lastAppliedAlignGridSnapshotKey = snapKey;
+                  ctx.state._lastAppliedAlignGridBoardId = pollGridSnap.boardId || null;
                   _redrawHandlesAfterCornerDrag();
                   console.log(
                     `[align-grid-snapshot] poll eager-apply OK `
@@ -1028,6 +1029,7 @@
               points: points2D,
             });
             state._lastAppliedAlignGridSnapshotKey = snapKey;
+            state._lastAppliedAlignGridBoardId = snap.boardId || null;
             _redrawHandlesAfterCornerDrag();
             console.log(
               `[align-grid-snapshot] slow-path apply OK `
@@ -1360,6 +1362,7 @@
                         + `profile=${helloGridSnap.profileId} `
                         + `points=${helloGridSnap.points.length}`,
                       );
+                      ctx.state._lastAppliedAlignGridBoardId = helloGridSnap.boardId || null;
                     }
                   }
                 }

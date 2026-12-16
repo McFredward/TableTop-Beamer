@@ -393,6 +393,13 @@ if [[ $mode == remote ]]; then
     fail "The paired TT-Beamer output window is no longer open."
   fi
   enable_hdmi
+  if [[ $recover == true ]]; then
+    prepare_hdmi_audio
+    if [[ -n $audio_sink ]] && grep -Fxq -- "$profile_pid $audio_sink" "$audio_binding_file" 2>/dev/null; then
+      printf 'Repair: ready\n'
+      exit 0
+    fi
+  fi
   if [[ $repair == false ]]; then prepare_hdmi_audio; fi
   printf 'Host: %s\n' "$(hostname -s)"
   if [[ -n $token ]]; then pair_camera; fi

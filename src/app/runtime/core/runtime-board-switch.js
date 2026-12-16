@@ -394,6 +394,14 @@
     state.roomGeometryByBoard[boardId] = geometryMap;
   }
 
+  async function ensureBoardProjectionGridMatches(boardId) {
+    if (!boardId || !ctx?.state) return;
+    if (ctx.state._lastAppliedAlignGridBoardId === boardId) {
+      return;
+    }
+    await autoLoadRememberedProjectionProfile(boardId);
+  }
+
   window.TT_BEAMER_RUNTIME_BOARD_SWITCH = {
     init,
     emitBoardLayoutContextMutation,
@@ -402,6 +410,7 @@
     // Phase 28 B1: exported so other modules / future tests can dry-run the
     // auto-load behavior without going through switchBoard.
     autoLoadRememberedProjectionProfile,
+    ensureBoardProjectionGridMatches,
     ensureBoardRoomStateMaps,
   };
 })();

@@ -247,6 +247,7 @@ export async function loadActiveGrid({ rootDir } = {}) {
       return null;
     }
     return {
+      boardId: typeof parsed.boardId === "string" && parsed.boardId.trim() ? parsed.boardId.trim() : null,
       srcXs: parsed.srcXs.slice(),
       srcYs: parsed.srcYs.slice(),
       points: parsed.points.map((p) => ({
@@ -269,18 +270,20 @@ export async function loadActiveGrid({ rootDir } = {}) {
  *
  * @param {object} input
  * @param {string} input.rootDir
+ * @param {string|null} [input.boardId]
  * @param {Array<number>} input.srcXs
  * @param {Array<number>} input.srcYs
  * @param {Array<{row:number,col:number,x:number,y:number}>} input.points
  * @param {string|null} input.profileId
  */
-export function persistActiveGrid({ rootDir, srcXs, srcYs, points, profileId }) {
+export function persistActiveGrid({ rootDir, boardId = null, srcXs, srcYs, points, profileId }) {
   if (!rootDir) {
     return Promise.reject(new Error("persistActiveGrid: rootDir is required"));
   }
   _gridWriteTargetPath = path.join(rootDir, "config", "runtime-active-grid.json");
   _gridPendingPayload = {
     schema: ACTIVE_GRID_SCHEMA,
+    boardId: typeof boardId === "string" && boardId.trim() ? boardId.trim() : null,
     srcXs: Array.isArray(srcXs) ? srcXs.slice() : [],
     srcYs: Array.isArray(srcYs) ? srcYs.slice() : [],
     points: Array.isArray(points) ? points.map((p) => ({

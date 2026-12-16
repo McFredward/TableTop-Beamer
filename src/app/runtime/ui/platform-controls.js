@@ -3514,11 +3514,15 @@ if (typeof window !== "undefined") {
     window.TT_BEAMER_DASHBOARD_UNDO?.subscribe?.(() => patchDashboardDynamicState());
 
     // Keep modular panel visibility & live camera preview in sync when classic panels, view, or board-select change!
+    let lastObservedBoardSelectValue = document.getElementById("board-select")?.value || "";
     const mo = new MutationObserver(() => {
       const selBoard = document.getElementById("board-select")?.value || "";
-      if (selBoard && activeBoardId && selBoard !== activeBoardId) {
-        api.onBoardChanged(selBoard);
-        return;
+      if (selBoard && selBoard !== lastObservedBoardSelectValue) {
+        lastObservedBoardSelectValue = selBoard;
+        if (selBoard !== activeBoardId) {
+          api.onBoardChanged(selBoard);
+          return;
+        }
       }
       const c = detectClassicDashboardContent();
       const view = document.getElementById("control-panel")?.dataset?.activeView || "";

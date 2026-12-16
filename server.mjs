@@ -2575,9 +2575,53 @@ function applyLiveMutation({
     // effective codec actually changed.
     if (nextBoardForCodec && nextBoardForCodec !== prevBoardForCodec) {
       projectionObjects.changeBoard();
-      const name = sanitizeProfileName(readConfiguredBoard(nextBoardForCodec)?.lastUsedProfileName) ?? null;
-      const stored = readNamedProjectionProfile(nextBoardForCodec, name);
-      useProjectionObjectProfile(nextBoardForCodec, { ...stored, profileId: name }, true, stored);
+      const boardDef = readConfiguredBoard(nextBoardForCodec);
+      let pickName = sanitizeProfileName(boardDef?.lastUsedProfileName) ?? null;
+      let stored = pickName ? readNamedProjectionProfile(nextBoardForCodec, pickName) : null;
+      if (!stored) {
+        const allProfs = readProjectionProfilesSync();
+        const forBoard = allProfs?.[nextBoardForCodec];
+        if (forBoard && typeof forBoard === "object") {
+          const first = Object.keys(forBoard).sort()[0] ?? null;
+          if (first) {
+            pickName = first;
+            stored = forBoard[first];
+          }
+        }
+      }
+      useProjectionObjectProfile(nextBoardForCodec, { ...stored, profileId: pickName }, true, stored);
+      const curGrid = readRuntimeSnapshot().lastAlignGridSnapshot;
+      if (
+        stored && Array.isArray(stored.srcXs) && Array.isArray(stored.srcYs) && Array.isArray(stored.points) && stored.points.length > 0 &&
+        (!curGrid || curGrid.boardId !== nextBoardForCodec)
+      ) {
+        const syncedGrid = {
+          boardId: nextBoardForCodec,
+          srcXs: stored.srcXs.slice(),
+          srcYs: stored.srcYs.slice(),
+          points: stored.points.map((pt) => ({ row: Number(pt.row), col: Number(pt.col), x: Number(pt.x), y: Number(pt.y) })),
+          profileId: pickName,
+          originatorClientId: "server-board-switch",
+          at: new Date().toISOString(),
+          isBaseline: true,
+        };
+        nextSnapshotPatch = {
+          ...nextSnapshotPatch,
+          runtime: {
+            ...readRuntimeSnapshot(),
+            ...(nextSnapshotPatch?.runtime ?? {}),
+            lastAlignGridSnapshot: syncedGrid,
+          },
+        };
+        persistActiveGrid({
+          rootDir: ROOT_DIR,
+          boardId: nextBoardForCodec,
+          srcXs: syncedGrid.srcXs,
+          srcYs: syncedGrid.srcYs,
+          points: syncedGrid.points,
+          profileId: pickName,
+        }).catch(() => {});
+      }
       void persistActiveBoardId(nextBoardForCodec)
         .then(() => maybeRestartSsrForCodec("board-switch"))
         .catch(() => {});
@@ -2639,10 +2683,12 @@ function applyLiveMutation({
         + `profile=${payload.profileId}`,
       );
     }
+    const gridBoardId = normalizeNonEmptyString(payload.boardId) || liveSessionState.snapshot.selectedBoard || null;
     nextSnapshotPatch = {
       runtime: {
         ...readRuntimeSnapshot(),
         lastAlignGridSnapshot: {
+          boardId: gridBoardId,
           srcXs: payload.srcXs.slice(),
           srcYs: payload.srcYs.slice(),
           points: payload.points.map((pt) => ({
@@ -2666,13 +2712,14 @@ function applyLiveMutation({
     if (payload.isBaseline) {
       _setAlignModeDirty(false, "align-grid-snapshot-baseline");
     }
-    useProjectionObjectProfile(liveSessionState.snapshot.selectedBoard, payload, Boolean(payload.isBaseline));
+    useProjectionObjectProfile(gridBoardId || liveSessionState.snapshot.selectedBoard, payload, Boolean(payload.isBaseline));
     // Phase-31 h41: persist the active grid to disk so the SSR Chromium
     // tab's next boot and any newly-connecting client picks it up via
     // live-hello + the h40 apply path. Debounced 200 ms inside
     // persistActiveGrid; fire-and-forget here.
     persistActiveGrid({
       rootDir: ROOT_DIR,
+      boardId: gridBoardId,
       srcXs: payload.srcXs,
       srcYs: payload.srcYs,
       points: payload.points,
@@ -3701,15 +3748,20 @@ async function parseJsonBody(req, { maxBytes = 2 * 1024 * 1024 } = {}) {
 // ── Projection profiles (per-board, server-side) ───────────────────────────
 // Layout on disk: { [boardId]: { [profileName]: gridState } }
 
+function readProjectionProfilesSync() {
+  try {
+    const parsed = JSON.parse(readFileSync(PROJECTION_PROFILES_PATH, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function readNamedProjectionProfile(boardId, name) {
   if (!name) return null;
-  try {
-    const all = JSON.parse(readFileSync(PROJECTION_PROFILES_PATH, "utf8"));
-    const profiles = all[boardId];
-    return profiles && Object.hasOwn(profiles, name) ? profiles[name] : null;
-  } catch {
-    return null;
-  }
+  const all = readProjectionProfilesSync();
+  const profiles = all[boardId];
+  return profiles && Object.hasOwn(profiles, name) ? profiles[name] : null;
 }
 
 function useProjectionObjectProfile(boardId, grid, force = false, stored) {
@@ -6117,12 +6169,17 @@ const server = createServer(async (req, res) => {
         sendJson(res, code, { error });
       } else {
         res.writeHead(code || 204, headers ?? undefined).end();
-        const recovery = piOutput.recoverAudioAfterReconnect(req.socket.remoteAddress, getAnnouncedIp(), server.address().port);
-        if (recovery) void recovery.then(result => {
-          if (!result) return;
-          if (result.repair === "ready" && result.audio?.status === "ready") console.info("[pi-output] HDMI audio recovered.");
-          else console.warn("[pi-output] Could not fully restore HDMI audio. See Pi output › Repair audio.");
-        }).catch(error => console.warn("[pi-output] Could not restore HDMI audio:", error.message));
+        // Do NOT kill Chromium + cycle HDMI on first camera frame by default (causes Pi desktop
+        // flash & camera drop right after connecting!). Operators can trigger HDMI audio repair
+        // anytime via Pi output › Repair audio, or opt in via TT_BEAMER_AUTO_RECOVER_PI_AUDIO=1.
+        if (process.env.TT_BEAMER_AUTO_RECOVER_PI_AUDIO === "1") {
+          const recovery = piOutput.recoverAudioAfterReconnect(req.socket.remoteAddress, getAnnouncedIp(), server.address().port);
+          if (recovery) void recovery.then(result => {
+            if (!result) return;
+            if (result.repair === "ready" && result.audio?.status === "ready") console.info("[pi-output] HDMI audio recovered.");
+            else console.warn("[pi-output] Could not fully restore HDMI audio. See Pi output › Repair audio.");
+          }).catch(error => console.warn("[pi-output] Could not restore HDMI audio:", error.message));
+        }
       }
       return;
     }
@@ -7288,25 +7345,22 @@ attachLiveWebSocket(server);
         let gridSeed = null;
         let gridSeedSource = "none";
 
+        let preferredBootBoardId = normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard);
+        if (!preferredBootBoardId) {
+          try {
+            const rawActive = JSON.parse(await readFile(ACTIVE_BOARD_JSON_PATH, "utf8"));
+            if (typeof rawActive?.boardId === "string" && rawActive.boardId.trim()) {
+              preferredBootBoardId = rawActive.boardId.trim();
+            }
+          } catch { /* no active-board.json yet */ }
+        }
+
         const gridRestored = await loadActiveGrid({ rootDir: ROOT_DIR });
-        if (gridRestored && Array.isArray(gridRestored.points) && gridRestored.points.length > 0) {
-          // Phase 46 iter3 (2026-05-16): defensive sanitization of stale
-          // profileIds. The phase-38-w10 frame-fragmentation test was
-          // spawning the server with cwd=ROOT and writing
-          // runtime-active-grid.json with profileId="w10-batch-second" +
-          // synthetic 3×3 grid — names that don't exist in the operator's
-          // projection-profiles.json. On the next cold boot this was
-          // restored into liveSessionState verbatim, surfacing as a
-          // confusing "w10-batch-second" profile name in /output/'s align
-          // toolbar. The geometry was a valid grid, so the stream warped
-          // correctly — but the operator had no way to know what profile
-          // they were looking at.
-          //
-          // Strategy: keep the geometry (the grid IS calibrated state, just
-          // unfortunately tagged), but null-out profileId if it doesn't
-          // exist in projection-profiles.json. The toolbar will then show
-          // "Unsaved" rather than the bogus name, prompting the operator
-          // to save-as if they want to keep it.
+        const restoredMatchesPreferred = Boolean(
+          gridRestored && Array.isArray(gridRestored.points) && gridRestored.points.length > 0 &&
+          (!preferredBootBoardId || gridRestored.boardId === preferredBootBoardId),
+        );
+        if (restoredMatchesPreferred) {
           let sanitizedProfileId = gridRestored.profileId || null;
           try {
             if (sanitizedProfileId) {
@@ -7329,6 +7383,7 @@ attachLiveWebSocket(server);
             console.warn("[active-grid] profileId sanitization failed:", sanitizeErr?.message || sanitizeErr);
           }
           gridSeed = {
+            boardId: gridRestored.boardId || preferredBootBoardId || null,
             srcXs: gridRestored.srcXs.slice(),
             srcYs: gridRestored.srcYs.slice(),
             points: gridRestored.points.map((p) => ({
@@ -7338,19 +7393,23 @@ attachLiveWebSocket(server);
             persistedAt: gridRestored.persistedAt || null,
           };
           gridSeedSource = "runtime-active-grid";
+        } else if (gridRestored && preferredBootBoardId) {
+          console.log(
+            `[active-grid] ignoring cross-board/untagged grid (grid.boardId=${gridRestored.boardId ?? "none"}) `
+            + `for active board=${preferredBootBoardId}; loading board's own saved profile instead.`,
+          );
         }
 
-        // W5 fallback path — only when runtime-active-grid.json was missing
-        // or empty. Picks an existing profile so SSR boots with mesh-warp.
+        // W5 fallback path — when runtime-active-grid.json was missing, empty, or belonged to a different board!
+        // Prioritize preferredBootBoardId first so the active board ALWAYS boots with its own calibrated grid!
         if (!gridSeed) {
           try {
             const storedBoards = await loadCanonicalBoardsFromStorage();
             const allProfiles = await loadProjectionProfilesRaw();
-            // Choose the first board that has at least one profile.
-            // We don't have `selectedBoard` yet at boot (it lands via context-
-            // update from clients), so picking deterministically the first
-            // board with calibration is the safe choice.
-            for (const board of storedBoards) {
+            const orderedBoards = preferredBootBoardId
+              ? storedBoards.filter((b) => b?.boardId === preferredBootBoardId)
+              : storedBoards;
+            for (const board of orderedBoards) {
               const boardId = board?.boardId;
               if (!boardId) continue;
               const profilesForBoard = allProfiles[boardId];
@@ -7372,6 +7431,7 @@ attachLiveWebSocket(server);
                   && Array.isArray(data.points)
                   && data.points.length > 0) {
                 gridSeed = {
+                  boardId,
                   srcXs: data.srcXs.slice(),
                   srcYs: data.srcYs.slice(),
                   points: data.points.map((p) => ({
@@ -7381,10 +7441,6 @@ attachLiveWebSocket(server);
                   persistedAt: null,
                 };
                 gridSeedSource = `projection-profile/${boardId}/${pickName}`;
-                // Also seed selectedBoard so downstream consumers
-                // (animations restore, runtime ctx) land on the same board
-                // as the grid. Don't overwrite if disk-animation-restore
-                // already set it to a specific value.
                 if (!normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard)) {
                   liveSessionState.snapshot.selectedBoard = boardId;
                   liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(boardId));
@@ -7397,9 +7453,19 @@ attachLiveWebSocket(server);
           }
         }
 
+        if (preferredBootBoardId && !normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard)) {
+          const bootBoardDef = readConfiguredBoard(preferredBootBoardId);
+          if (bootBoardDef) {
+            liveSessionState.snapshot.selectedBoard = preferredBootBoardId;
+            liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(bootBoardDef);
+          }
+        }
+
         if (gridSeed) {
           if (!liveSessionState.snapshot.runtime) liveSessionState.snapshot.runtime = {};
+          const resolvedGridBoardId = gridSeed.boardId || preferredBootBoardId || null;
           liveSessionState.snapshot.runtime.lastAlignGridSnapshot = {
+            boardId: resolvedGridBoardId,
             srcXs: gridSeed.srcXs,
             srcYs: gridSeed.srcYs,
             points: gridSeed.points,
@@ -7410,6 +7476,10 @@ attachLiveWebSocket(server);
             originatorClientId: "server-disk-restore",
             at: gridSeed.persistedAt || new Date().toISOString(),
           };
+          if (resolvedGridBoardId && !normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard)) {
+            liveSessionState.snapshot.selectedBoard = resolvedGridBoardId;
+            liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(resolvedGridBoardId));
+          }
           useProjectionObjectProfile(liveSessionState.snapshot.selectedBoard, gridSeed, true);
           // h42: bump the live-session version so clients DO apply the
           // seeded snapshot via live-hello. shouldApplySnapshotVersion

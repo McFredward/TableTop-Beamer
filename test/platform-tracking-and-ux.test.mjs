@@ -211,6 +211,60 @@ test("Point 5: User-set Front ('Vorne') stays locked during sideways move AND tr
   );
 });
 
+test("Daylight drift, cast shadow & unmasked projected HUD pill produce zero phantom figures", () => {
+  const W = 592;
+  const H = 317;
+  const physicalSize = { width: 59.2, height: 31.7, unit: "in" }; // 10 px/in
+
+  // Reference captured at night under cool LEDs [139, 148, 151]
+  const nightRef = makeSolidFrame(W, H, [139, 148, 151]);
+
+  // Live frame captured in warm daylight [150, 157, 154] (color-temp shift + auto-exposure drift!)
+  const daytimeLive = makeSolidFrame(W, H, [150, 157, 154]);
+
+  // 1) Two real dark physical miniatures (one winged on left, one standard on right)
+  paintWingedMini(daytimeLive, 170, 152, 9.5, -35, [34, 42, 46]);
+  paintCircle(daytimeLive, 396, 207, 9.5, [28, 36, 40]);
+
+  // 2) Soft warm-daylight cast shadow adjacent to winged mini (~78% of shifted daytime table)
+  paintCircle(daytimeLive, 149, 105, 11, [118, 123, 121]);
+
+  // 3) Unmasked projected OBJ C HUD pill + bright amber/white text in center of table
+  //    (no projectorMask supplied — simulates misaligned or unmasked projection!)
+  paintCircle(daytimeLive, 287, 196, 20, [132, 134, 130]); // translucent dark HUD pill on white table (minY ~75% ref)
+  paintRing(daytimeLive, 287, 196, 24, 19, [226, 186, 98]); // bright amber projected ring
+  paintCircle(daytimeLive, 287, 196, 6, [232, 232, 224]);   // bright white projected text core
+
+  const figures = detectAndTrackFiguresFromFrames(nightRef, daytimeLive, {
+    physicalSize,
+    suppressProjectedOverlays: true,
+  });
+
+  assert.equal(
+    figures.length,
+    2,
+    `Expected exactly 2 real miniatures under daylight drift + cast shadow + unmasked projected HUD, got ${figures.length}: ${JSON.stringify(figures.map(f => f.position))}`,
+  );
+  const xs = figures.map(f => f.position[0]).sort((a, b) => a - b);
+  assert.ok(Math.abs(xs[0] - 170 / W) < 0.03, `Left winged mini x mismatch: ${xs[0]}`);
+  assert.ok(Math.abs(xs[1] - 396 / W) < 0.03, `Right mini x mismatch: ${xs[1]}`);
+});
+
+test("Pi first-connect dropout prevention & healthy HDMI audio fast-path", () => {
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), "server.mjs"), "utf8");
+  assert.match(
+    serverSrc,
+    /TT_BEAMER_AUTO_RECOVER_PI_AUDIO\s*===\s*["']1["'][\s\S]{0,160}recoverAudioAfterReconnect/,
+    "server.mjs must gate automatic Pi HDMI/Chromium reset on first camera frame behind TT_BEAMER_AUTO_RECOVER_PI_AUDIO=1",
+  );
+  const piScript = fs.readFileSync(path.join(process.cwd(), "scripts", "setup-pi-output.sh"), "utf8");
+  assert.match(
+    piScript,
+    /if \[\[ \$recover == true \]\]; then[\s\S]{0,240}audio_binding_file[\s\S]{0,120}exit 0/,
+    "setup-pi-output.sh --recover-audio must exit early without killing Chromium/HDMI when HDMI audio is already healthy",
+  );
+});
+
 test("Point 4: OutputCameraUpload dynamic targetFps & highResMode headers", async () => {
   const store = createOutputCameraUpload({ address: "127.0.0.1" });
   assert.equal(store.getTargetFps(), 10, "Default live camera target FPS should be 10");

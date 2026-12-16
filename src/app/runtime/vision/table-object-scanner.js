@@ -263,6 +263,53 @@ function buildDiffMask(refSmall, curSmall, {
     : null;
   const projBin = buildDilatedProjectorBinaryMask(projectorMask, w, h, 4);
 
+  // Per-channel median tabletop white-balance & auto-exposure normalization:
+  // Neutralizes day-vs-night room lighting shifts & USB webcam auto-exposure drift
+  // (e.g. calibrated at night under cool LEDs, played during daytime under warm daylight!)
+  // without ever hiding dark or colored physical miniatures (<15% of tabletop area).
+  let gainR = 1;
+  let gainG = 1;
+  let gainB = 1;
+  if (!patternSmall) {
+    const ratR = [];
+    const ratG = [];
+    const ratB = [];
+    for (let y = 2; y < h - 2; y += 3) {
+      const ny = (y + 0.5) / h;
+      for (let x = 2; x < w - 2; x += 3) {
+        const idx = y * w + x;
+        if (projBin && projBin[idx]) continue;
+        if (contourXY && !pointInPolygonXY({ x: (x + 0.5) / w, y: ny }, contourXY)) continue;
+        const off = idx * 4;
+        const cr = curSmall.rgba[off];
+        const cg = curSmall.rgba[off + 1];
+        const cb = curSmall.rgba[off + 2];
+        const rr = refSmall.rgba[off];
+        const rg = refSmall.rgba[off + 1];
+        const rb = refSmall.rgba[off + 2];
+        // Skip near-black unlit borders/mats and strong foreground/shadow changes (>45/255)
+        // so dark terrain buildings & harsh cast shadows never bias tabletop white-balance!
+        if (
+          cr >= 35 && cg >= 35 && cb >= 35 && rr >= 35 && rg >= 35 && rb >= 35 &&
+          Math.abs(cr - rr) < 45 && Math.abs(cg - rg) < 45 && Math.abs(cb - rb) < 45
+        ) {
+          ratR.push(rr / cr);
+          ratG.push(rg / cg);
+          ratB.push(rb / cb);
+        }
+      }
+    }
+    if (ratR.length >= 40) {
+      ratR.sort((a, b) => a - b);
+      ratG.sort((a, b) => a - b);
+      ratB.sort((a, b) => a - b);
+      const mid = Math.floor(ratR.length * 0.5);
+      gainR = Math.min(1.45, Math.max(0.68, ratR[mid]));
+      gainG = Math.min(1.45, Math.max(0.68, ratG[mid]));
+      gainB = Math.min(1.45, Math.max(0.68, ratB[mid]));
+    }
+  }
+
   const sampleDiffs = [];
   for (let y = 0; y < h; y++) {
     const ny = (y + 0.5) / h;
@@ -272,9 +319,9 @@ function buildDiffMask(refSmall, curSmall, {
       if (contourXY && !pointInPolygonXY({ x: nx, y: ny }, contourXY)) continue;
       insideMask[idx] = 1;
       const off = idx * 4;
-      const r1 = curSmall.rgba[off];
-      const g1 = curSmall.rgba[off + 1];
-      const b1 = curSmall.rgba[off + 2];
+      const r1 = Math.min(255, curSmall.rgba[off] * gainR);
+      const g1 = Math.min(255, curSmall.rgba[off + 1] * gainG);
+      const b1 = Math.min(255, curSmall.rgba[off + 2] * gainB);
       const r2 = refSmall.rgba[off];
       const g2 = refSmall.rgba[off + 1];
       const b2 = refSmall.rgba[off + 2];
@@ -316,7 +363,23 @@ function buildDiffMask(refSmall, curSmall, {
         const satRef = maxRef > 15 ? (maxRef - minRef) / maxRef : 0;
         const isBrightAdditiveGlow = yRef >= 95 && yCur > yRef + 4 && minDelta >= -20 && maxDelta >= 10;
         const isSaturatedAdditiveGlow = yRef >= 95 && yCur > yRef - 4 && maxDelta >= 14 && minDelta >= -26 && satCur > satRef + 0.10;
-        if (isBrightAdditiveGlow || isSaturatedAdditiveGlow) {
+        let isFlatTranslucentWash = false;
+        if (yRef >= 95 && yCur >= yRef * 0.80 && minDelta >= -36 && maxDelta >= -10) {
+          let addedTex = false;
+          if (x > 0 && x + 1 < w && y > 0 && y + 1 < h) {
+            const lumAt = (buf, px, py) => {
+              const o = (py * w + px) * 4;
+              return 0.299 * buf[o] + 0.587 * buf[o + 1] + 0.114 * buf[o + 2];
+            };
+            const gCur = Math.abs(lumAt(curSmall.rgba, x + 1, y) - lumAt(curSmall.rgba, x - 1, y))
+              + Math.abs(lumAt(curSmall.rgba, x, y + 1) - lumAt(curSmall.rgba, x, y - 1));
+            const gRef = Math.abs(lumAt(refSmall.rgba, x + 1, y) - lumAt(refSmall.rgba, x - 1, y))
+              + Math.abs(lumAt(refSmall.rgba, x, y + 1) - lumAt(refSmall.rgba, x, y - 1));
+            if (gCur > gRef + 14) addedTex = true;
+          }
+          isFlatTranslucentWash = !addedTex;
+        }
+        if (isBrightAdditiveGlow || isSaturatedAdditiveGlow || isFlatTranslucentWash) {
           d *= 0.06;
         }
       }
@@ -413,7 +476,7 @@ function buildDiffMask(refSmall, curSmall, {
     clean = morphOp(clean, w, h, closeRadius, true);
     clean = morphOp(clean, w, h, closeRadius, false);
   }
-  return { mask: clean, threshold: cut, activePatternUsed };
+  return { mask: clean, threshold: cut, activePatternUsed, gainR, gainG, gainB };
 }
 
 function extractComponents(mask, w, h) {
@@ -1482,7 +1545,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   freezeOnLargeIntrusion = false,
   allowSpawnNew = true,
   borderInset = 0.016,
-  minDiameterIn = 0.55,
+  minDiameterIn = 0.78,
   maxDiameterIn = 6.5,
   maxMatchDistanceIn = 18,
   threshold = null,
@@ -1498,7 +1561,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   const h = refSmall.height;
   // closeRadius = 1 heals 1px shadow seams inside tank hulls while splitTouchingFigureComponents
   // splits close-standing 25mm/32mm infantry bases cleanly via Chamfer DT peak watershed!
-  const { mask } = buildDiffMask(refSmall, curSmall, {
+  const { mask, gainR = 1, gainG = 1, gainB = 1 } = buildDiffMask(refSmall, curSmall, {
     tableContour,
     threshold,
     closeRadius: 1,
@@ -1544,6 +1607,43 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
 
   for (const comp of components) {
     if (comp.area < 4) continue;
+
+    // Physical-occlusion check on bright tables when suppressing projected overlays:
+    // A projector cannot project darkness — even a dark projected HUD pill or translucent amber
+    // ring on a bright table leaves ambient luminance >=65% of reference, whereas real solid
+    // miniatures occlude ambient light with a dark base/silhouette (<68% of reference).
+    if (suppressProjectedOverlays && !patSmall && Array.isArray(comp.pixels) && comp.pixels.length > 0) {
+      let sumRefY = 0;
+      let darkCount = 0;
+      let brightCount = 0;
+      let minRelY = 2;
+      for (const pIdx of comp.pixels) {
+        const off = pIdx * 4;
+        const r1 = Math.min(255, curSmall.rgba[off] * gainR);
+        const g1 = Math.min(255, curSmall.rgba[off + 1] * gainG);
+        const b1 = Math.min(255, curSmall.rgba[off + 2] * gainB);
+        const r2 = refSmall.rgba[off];
+        const g2 = refSmall.rgba[off + 1];
+        const b2 = refSmall.rgba[off + 2];
+        const yCur = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+        const yRef = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+        sumRefY += yRef;
+        if (yRef > 1) {
+          const rel = yCur / yRef;
+          if (rel < minRelY) minRelY = rel;
+          if (rel < 0.68) darkCount += 1;
+        }
+        if (yCur > yRef + 14) brightCount += 1;
+      }
+      const nPx = comp.pixels.length;
+      const meanRefY = sumRefY / nPx;
+      const darkFrac = darkCount / nPx;
+      const brightFrac = brightCount / nPx;
+      if (meanRefY >= 95 && darkFrac < 0.06 && (minRelY >= 0.65 || brightFrac >= 0.15)) {
+        continue;
+      }
+    }
+
     const spanWIn = ((comp.maxX - comp.minX + 1) / w) * boardWIn;
     const spanHIn = ((comp.maxY - comp.minY + 1) / h) * boardHIn;
     const eqDiamIn = 2 * Math.sqrt((comp.area / (w * h)) * (boardWIn * boardHIn) / Math.PI);
