@@ -3236,6 +3236,7 @@ if (!isFinalOutput) {
               return;
             }
             const currPatch = sampleCameraPatchFromBitmap(bitmap, padAutoLock.searchCorners, 96, { margin: 0 });
+            const camAspect = bitmap.width > 0 && bitmap.height > 0 ? bitmap.width / bitmap.height : 16 / 9;
             const lock = currPatch
               ? detectCyanCalibrationQuad(
                   currPatch,
@@ -3244,6 +3245,7 @@ if (!isFinalOutput) {
                   96,
                   padAutoLock.searchCorners,
                   padAutoLock.geoCorners,
+                  { camAspect },
                 )
               : null;
             if (lock?.camCorners) {
@@ -3281,6 +3283,7 @@ if (!isFinalOutput) {
             if (!stillLit && elapsedClear < 2400 && padAutoLock.searchCorners && padAutoLock.darkPatch) {
               const checkPatch = sampleCameraPatchFromBitmap(bitmap, padAutoLock.searchCorners, 96, { margin: 0 });
               if (checkPatch) {
+                const camAspect = bitmap.width > 0 && bitmap.height > 0 ? bitmap.width / bitmap.height : 16 / 9;
                 const residual = detectCyanCalibrationQuad(
                   checkPatch,
                   padAutoLock.darkPatch,
@@ -3288,6 +3291,7 @@ if (!isFinalOutput) {
                   96,
                   padAutoLock.searchCorners,
                   padAutoLock.geoCorners,
+                  { camAspect },
                 );
                 stillLit = Boolean(residual?.camCorners);
               }

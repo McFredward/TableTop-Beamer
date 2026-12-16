@@ -739,6 +739,7 @@ export function detectCyanCalibrationQuad(
   patchH,
   searchCamCorners,
   geoCamCorners = null,
+  { camAspect = 16 / 9 } = {},
 ) {
   const expectedLen = patchW * patchH * 3;
   if (
@@ -788,6 +789,7 @@ export function detectCyanCalibrationQuad(
   // 2. Score AE-compensated positive illumination gain per pixel (supports both #ffffff white
   //    and #00f0ff cyan beacons, even on bright white tables where G/B saturate near 255!).
   const scores = new Float32Array(totalPx);
+  const posScores = [];
   let maxScore = 0;
   for (let i = 0, p = 0; i < totalPx; i++, p += 3) {
     if (!validMask[i]) continue;
@@ -809,12 +811,18 @@ export function detectCyanCalibrationQuad(
     const score = Math.max(lumaBoost, cyanBoost, peakCh * 0.65);
     if (score > 0) {
       scores[i] = score;
+      posScores.push(score);
       if (score > maxScore) maxScore = score;
     }
   }
-  if (maxScore < 14) return null;
+  if (posScores.length < 24) return null;
+  posScores.sort((a, b) => a - b);
+  // Use 95th percentile of positive scores as robust peak so 2px bright corner-bracket color
+  // transitions never push the segmentation threshold above the flat white interior!
+  const robustPeak = posScores[Math.min(posScores.length - 1, Math.floor(posScores.length * 0.95))];
+  if (robustPeak < 14) return null;
 
-  const threshold = Math.max(10, maxScore * 0.45);
+  const threshold = Math.max(10, robustPeak * 0.48);
   const visited = new Uint8Array(totalPx);
   const queue = new Int32Array(totalPx);
   let bestPixels = null;
@@ -861,31 +869,6 @@ export function detectCyanCalibrationQuad(
   const areaFrac = bestPixels.length / totalPx;
   if (areaFrac < 0.015 || areaFrac > 0.65) return null;
 
-  const xs = new Int32Array(bestPixels.length);
-  const ys = new Int32Array(bestPixels.length);
-  for (let k = 0; k < bestPixels.length; k++) {
-    const idx = bestPixels[k];
-    xs[k] = idx % patchW;
-    ys[k] = (idx - xs[k]) / patchW;
-  }
-  xs.sort();
-  ys.sort();
-  const loIdx = Math.floor(bestPixels.length * 0.03);
-  const hiIdx = Math.min(bestPixels.length - 1, Math.ceil(bestPixels.length * 0.97) - 1);
-  const u0 = xs[loIdx] / patchW;
-  const u1 = (xs[hiIdx] + 1) / patchW;
-  const v0 = ys[loIdx] / patchH;
-  const v1 = (ys[hiIdx] + 1) / patchH;
-  const bw = u1 - u0;
-  const bh = v1 - v0;
-  if (bw < 0.08 || bh < 0.08 || bw > 0.85 || bh > 0.85) return null;
-  const aspect = bw / bh;
-  if (aspect < 0.40 || aspect > 2.50) return null;
-  // Require a solid rectangular beacon (reject thin lines, stray noise, or random reflections!)
-  const bboxPx = Math.max(1, bw * patchW * bh * patchH);
-  const fillRatio = bestPixels.length / bboxPx;
-  if (fillRatio < 0.42) return null;
-
   const [tl, tr, br, bl] = searchCamCorners;
   const vx = ((tr[0] - tl[0]) + (br[0] - bl[0])) / 2;
   const vy = ((tr[1] - tl[1]) + (br[1] - bl[1])) / 2;
@@ -896,12 +879,208 @@ export function detectCyanCalibrationQuad(
   const ox = cx - (vx + ux) / 2;
   const oy = cy - (vy + uy) / 2;
   const mapUv = (u, v) => [ox + vx * u + ux * v, oy + vy * u + uy * v];
-  const camCorners = [
-    mapUv(u0, v0),
-    mapUv(u1, v0),
-    mapUv(u1, v1),
-    mapUv(u0, v1),
-  ];
+
+  // 3. Fit the EXACT 4 physical corners directly in true metric camera space!
+  //    Mapping the blob's boundary pixels out of the sheared searchCamCorners UV frame first
+  //    eliminates 100% of perspective/homography shear inherited from extrapolated geoCamCorners!
+  const inBlob = new Uint8Array(totalPx);
+  for (let k = 0; k < bestPixels.length; k++) inBlob[bestPixels[k]] = 1;
+  const bndCam = [];
+  for (let k = 0; k < bestPixels.length; k++) {
+    const idx = bestPixels[k];
+    const x = idx % patchW;
+    const y = (idx - x) / patchW;
+    if (
+      x === 0 || x === patchW - 1 || y === 0 || y === patchH - 1
+      || !inBlob[idx - 1] || !inBlob[idx + 1]
+      || !inBlob[idx - patchW] || !inBlob[idx + patchW]
+    ) {
+      bndCam.push(mapUv((x + 0.5) / patchW, (y + 0.5) / patchH));
+    }
+  }
+  if (bndCam.length < 12) return null;
+
+  const AR = Number.isFinite(camAspect) && camAspect > 0.2 ? camAspect : 16 / 9;
+  const mPts = bndCam.map(([x, y]) => [x * AR, y]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [];
+  const hi = [];
+  for (let i = 0; i < mPts.length; i++) {
+    const p = mPts[i];
+    while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop();
+    lo.push(p);
+  }
+  for (let i = mPts.length - 1; i >= 0; i--) {
+    const p = mPts[i];
+    while (hi.length >= 2 && cross(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop();
+    hi.push(p);
+  }
+  lo.pop();
+  hi.pop();
+  const hull = lo.concat(hi);
+  if (hull.length < 4) return null;
+
+  // Minimum-area enclosing rectangle (rotating calipers) in metric camera space
+  let bestArea = Infinity;
+  let bestRectM = null;
+  let bestRectW = 0;
+  let bestRectH = 0;
+  for (let i = 0; i < hull.length; i++) {
+    const p1 = hull[i];
+    const p2 = hull[(i + 1) % hull.length];
+    const ex = p2[0] - p1[0];
+    const ey = p2[1] - p1[1];
+    const len = Math.hypot(ex, ey);
+    if (len < 1e-9) continue;
+    const ax = ex / len;
+    const ay = ey / len;
+    const bx = -ay;
+    const by = ax;
+    let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+    for (let j = 0; j < hull.length; j++) {
+      const q = hull[j];
+      const pa = q[0] * ax + q[1] * ay;
+      const pb = q[0] * bx + q[1] * by;
+      if (pa < minA) minA = pa;
+      if (pa > maxA) maxA = pa;
+      if (pb < minB) minB = pb;
+      if (pb > maxB) maxB = pb;
+    }
+    const rw = maxA - minA;
+    const rh = maxB - minB;
+    const area = rw * rh;
+    if (area < bestArea) {
+      bestArea = area;
+      bestRectW = rw;
+      bestRectH = rh;
+      bestRectM = [
+        [minA * ax + minB * bx, minA * ay + minB * by],
+        [maxA * ax + minB * bx, maxA * ay + minB * by],
+        [maxA * ax + maxB * bx, maxA * ay + maxB * by],
+        [minA * ax + maxB * bx, minA * ay + maxB * by],
+      ];
+    }
+  }
+  if (!bestRectM || !(bestRectW > 1e-4 && bestRectH > 1e-4)) return null;
+  const rectAspect = bestRectW / bestRectH;
+  if (rectAspect < 0.35 || rectAspect > 2.85) return null;
+
+  // Validate solid rectangular fill against the pixel area in metric space
+  const searchAreaM = Math.abs((vx * AR) * uy - vy * (ux * AR));
+  const blobAreaM = areaFrac * searchAreaM;
+  const fillRatio = blobAreaM / Math.max(1e-9, bestArea);
+  if (fillRatio < 0.42) return null;
+
+  // Refine into an EXACT 4-edge perspective quadrilateral by fitting independent straight lines
+  // to the interior 72% of each of the 4 boundary sides and intersecting adjacent sides!
+  const sidePts = [[], [], [], []];
+  for (let i = 0; i < mPts.length; i++) {
+    const p = mPts[i];
+    let bestE = -1;
+    let bestD = Infinity;
+    let bestT = 0;
+    for (let e = 0; e < 4; e++) {
+      const a = bestRectM[e];
+      const b = bestRectM[(e + 1) % 4];
+      const ex = b[0] - a[0];
+      const ey = b[1] - a[1];
+      const l2 = ex * ex + ey * ey;
+      const t = ((p[0] - a[0]) * ex + (p[1] - a[1]) * ey) / Math.max(1e-12, l2);
+      const dist = Math.hypot(p[0] - (a[0] + t * ex), p[1] - (a[1] + t * ey));
+      if (dist < bestD) {
+        bestD = dist;
+        bestE = e;
+        bestT = t;
+      }
+    }
+    if (bestE >= 0 && bestT >= 0.14 && bestT <= 0.86) sidePts[bestE].push(p);
+  }
+  const fitEdgeLine = (pts, fallbackA, fallbackB) => {
+    if (pts.length < 4) {
+      const dx = fallbackB[0] - fallbackA[0];
+      const dy = fallbackB[1] - fallbackA[1];
+      const L = Math.max(1e-9, Math.hypot(dx, dy));
+      const a = -dy / L;
+      const b = dx / L;
+      return [a, b, -(a * fallbackA[0] + b * fallbackA[1])];
+    }
+    let mx = 0, my = 0;
+    for (let i = 0; i < pts.length; i++) { mx += pts[i][0]; my += pts[i][1]; }
+    mx /= pts.length;
+    my /= pts.length;
+    let sxx = 0, sxy = 0, syy = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const dx = pts[i][0] - mx;
+      const dy = pts[i][1] - my;
+      sxx += dx * dx;
+      sxy += dx * dy;
+      syy += dy * dy;
+    }
+    const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    const a = -Math.sin(theta);
+    const b = Math.cos(theta);
+    return [a, b, -(a * mx + b * my)];
+  };
+  const intersectLines = (L1, L2) => {
+    const det = L1[0] * L2[1] - L2[0] * L1[1];
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-10) return null;
+    return [(L1[1] * L2[2] - L2[1] * L1[2]) / det, (L1[2] * L2[0] - L2[2] * L1[0]) / det];
+  };
+  const polyArea = (pts) => {
+    let s = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      s += a[0] * b[1] - b[0] * a[1];
+    }
+    return Math.abs(s) * 0.5;
+  };
+
+  let fittedM = bestRectM;
+  if (sidePts.every(s => s.length >= 4)) {
+    const lines = [0, 1, 2, 3].map(e => fitEdgeLine(sidePts[e], bestRectM[e], bestRectM[(e + 1) % 4]));
+    const cand = [0, 1, 2, 3].map(e => intersectLines(lines[(e + 3) % 4], lines[e]));
+    if (cand.every(p => p && Number.isFinite(p[0]) && Number.isFinite(p[1]))) {
+      const candArea = polyArea(cand);
+      if (candArea > bestArea * 0.60 && candArea < bestArea * 1.40) {
+        fittedM = cand;
+      }
+    }
+  }
+
+  // Convert back to normalized camera coords & order [TL, TR, BR, BL] matching geoCamCorners orientation
+  const rawCam = fittedM.map(([mx, my]) => [mx / AR, my]);
+  let signed2 = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = rawCam[i];
+    const b = rawCam[(i + 1) % 4];
+    signed2 += (b[0] - a[0]) * (b[1] + a[1]);
+  }
+  const cw = signed2 < 0 ? rawCam : [rawCam[0], rawCam[3], rawCam[2], rawCam[1]];
+  let camCorners = cw;
+  if (Array.isArray(geoCamCorners) && geoCamCorners.length >= 4) {
+    const rCx = cw.reduce((s, p) => s + p[0], 0) / 4;
+    const rCy = cw.reduce((s, p) => s + p[1], 0) / 4;
+    const gCx = geoCamCorners.reduce((s, p) => s + p[0], 0) / 4;
+    const gCy = geoCamCorners.reduce((s, p) => s + p[1], 0) / 4;
+    let bestRot = 0;
+    let bestDot = -Infinity;
+    for (let rot = 0; rot < 4; rot++) {
+      let dotSum = 0;
+      for (let k = 0; k < 4; k++) {
+        const g = geoCamCorners[k];
+        const r = cw[(k + rot) % 4];
+        const gx = g[0] - gCx, gy = g[1] - gCy;
+        const rx = r[0] - rCx, ry = r[1] - rCy;
+        dotSum += (gx * rx + gy * ry) / Math.max(1e-9, Math.hypot(gx, gy) * Math.hypot(rx, ry));
+      }
+      if (dotSum > bestDot) {
+        bestDot = dotSum;
+        bestRot = rot;
+      }
+    }
+    camCorners = [0, 1, 2, 3].map(k => cw[(k + bestRot) % 4]);
+  }
 
   let offset = [0, 0];
   if (Array.isArray(geoCamCorners) && geoCamCorners.length >= 4) {
@@ -915,9 +1094,9 @@ export function detectCyanCalibrationQuad(
   return {
     camCorners,
     offset,
-    peakCyan: Math.round(maxScore),
+    peakCyan: Math.round(robustPeak),
     areaFrac: Math.round(areaFrac * 1000) / 1000,
-    confidence: Math.min(1, maxScore / 65),
+    confidence: Math.min(1, robustPeak / 50),
   };
 }
 

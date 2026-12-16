@@ -88,6 +88,41 @@ test("Point 1: hudRenderedSubRectCorners matches /ssr affine parallelogram & det
   const whiteLock = detectCyanCalibrationQuad(litBright, darkBright, W, H, searchWide, geo);
   assert.ok(whiteLock, "Pure white beacon must lock cleanly on saturated bright white table even with AE dip & edge clipping");
   assert.ok(whiteLock.offset[0] < -0.02, `Expected strong leftward barrel-distortion correction, got ${whiteLock.offset[0]}`);
+
+  // Sheared geoCamCorners (+50px top-to-bottom shear) with an upright real rectangular beacon:
+  // fitted quad must match the true upright rectangle WITHOUT inheriting geoCamCorners' wrong shear!
+  const shearedGeo = [[0.935, 0.56], [0.970, 0.56], [0.985, 0.625], [0.950, 0.625]];
+  const shearedSearch = expandOrientedQuad(shearedGeo, 1.35);
+  const [sTL, sTR, sBR, sBL] = shearedSearch;
+  const sVx = ((sTR[0] - sTL[0]) + (sBR[0] - sBL[0])) / 2;
+  const sVy = ((sTR[1] - sTL[1]) + (sBR[1] - sBL[1])) / 2;
+  const sUx = ((sBL[0] - sTL[0]) + (sBR[0] - sTR[0])) / 2;
+  const sUy = ((sBL[1] - sTL[1]) + (sBR[1] - sTR[1])) / 2;
+  const sOx = (sTL[0] + sTR[0] + sBR[0] + sBL[0]) / 4 - (sVx + sUx) / 2;
+  const sOy = (sTL[1] + sTR[1] + sBR[1] + sBL[1]) / 4 - (sVy + sUy) / 2;
+  const darkS = new Uint8Array(W * H * 3);
+  const litS = new Uint8Array(W * H * 3);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = (y * W + x) * 3;
+      const cx = sOx + sVx * ((x + 0.5) / W) + sUx * ((y + 0.5) / H);
+      const cy = sOy + sVy * ((x + 0.5) / W) + sUy * ((y + 0.5) / H);
+      darkS[p] = 206; darkS[p + 1] = 223; darkS[p + 2] = 232;
+      litS[p] = 206; litS[p + 1] = 223; litS[p + 2] = 232;
+      // Paint true UPRIGHT rectangle in real camera space: x in [0.920..0.950], y in [0.575..0.635]
+      if (cx >= 0.920 && cx <= 0.950 && cy >= 0.575 && cy <= 0.635) {
+        litS[p] = 254; litS[p + 1] = 255; litS[p + 2] = 255;
+      }
+    }
+  }
+  const uprightLock = detectCyanCalibrationQuad(litS, darkS, W, H, shearedSearch, shearedGeo, { camAspect: 16 / 9 });
+  assert.ok(uprightLock, "Must lock upright beacon inside sheared search quad");
+  const [uTL, uTR, uBR, uBL] = uprightLock.camCorners;
+  // Top-left and bottom-left must share x ≈ 0.920 (ZERO inherited +0.015 shear from shearedGeo!)
+  assert.ok(Math.abs(uBL[0] - uTL[0]) < 0.004, `Left edge must stay upright (|BL.x-TL.x|=${Math.abs(uBL[0] - uTL[0]).toFixed(4)})`);
+  assert.ok(Math.abs(uBR[0] - uTR[0]) < 0.004, `Right edge must stay upright (|BR.x-TR.x|=${Math.abs(uBR[0] - uTR[0]).toFixed(4)})`);
+  assert.ok(Math.abs(uTL[0] - 0.920) < 0.004 && Math.abs(uTR[0] - 0.950) < 0.004);
+  assert.ok(Math.abs(uTL[1] - 0.575) < 0.005 && Math.abs(uBL[1] - 0.635) < 0.005);
 });
 
 test("Points 4a & 6: Corpse guard warns against dead-corpse rooms & Larva detections at 0.38 confidence are preserved", () => {
