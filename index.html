@@ -82,6 +82,7 @@
           <p class="loading-text">Loading...</p>
         </div>
         <img id="board-image" alt="Board" draggable="false" />
+        <canvas id="dashboard-live-camera-canvas" class="dashboard-live-camera-canvas" aria-hidden="true" hidden></canvas>
         <!-- Empty-state when no boards exist (after deleting the last one).
              Shown by the zone-loader when BOARDS is empty; hidden otherwise. -->
         <div id="board-empty-state" class="board-empty-state" hidden>
@@ -230,6 +231,11 @@
             <span class="dashboard-switch-label">Camera effects <span id="camera-automation-indicator" aria-hidden="true">Off</span></span>
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
+          <button id="platform-live-track" class="dashboard-switch" type="button" role="switch"
+            aria-checked="false" hidden>
+            <span class="dashboard-switch-label">Figure mask <span id="platform-live-track-indicator" aria-hidden="true">Off</span></span>
+            <span class="dashboard-switch-track" aria-hidden="true"></span>
+          </button>
           <span id="camera-automation-status" class="sr-only" role="status"></span>
         </div>
         <div id="camera-model-progress" class="camera-model-progress" aria-live="polite" hidden></div>
@@ -248,7 +254,16 @@
             <span>Audio</span>
             <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
+          <button id="dashboard-platform-tools-button" class="dashboard-tool-button" type="button"
+            aria-controls="dashboard-platform-tools" aria-expanded="false" hidden>
+            <svg class="dashboard-tool-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 17L17 4l3 3L7 20H4v-3zM14 7l3 3"/>
+            </svg>
+            <span>Tools</span>
+            <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
         </div>
+        <div id="dashboard-platform-tools" class="dashboard-tool-panel dashboard-platform-tools" hidden></div>
         <div id="dashboard-projection-tools" class="dashboard-tool-panel dashboard-projection-tools" hidden>
           <button id="align-mode-button" class="rd-btn rd-btn-ghost align-mode-toggle" type="button"
             aria-pressed="false" title="Toggle align mode" aria-label="Toggle align mode">Manual align</button>
@@ -404,6 +419,9 @@
         <p id="mobile-layout-status" class="sr-only mobile-layout-status" aria-live="polite">Mobile focus: Control</p>
       </div>
 
+      <section id="dashboard-modular-tools-dock" class="panel dashboard-only dashboard-modular-tools-dock modular-panel-hidden"
+        data-view="dashboard" data-dashboard-zone="trigger" hidden></section>
+
       <section id="quick-mode-panel" class="panel dashboard-only" data-view="dashboard"
         data-dashboard-zone="trigger">
         <h2>Tap action</h2>
@@ -438,7 +456,7 @@
 
 
 
-      <section class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
+      <section id="room-animation-panel" class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
         <h2>Room animation</h2>
         <p id="room-selected" class="status-line">No room selected — click a room on the board</p>
 
@@ -580,6 +598,10 @@
           Board
           <select id="board-select"></select>
         </label>
+        <div class="board-create-row">
+          <button id="new-board-wizard-open" type="button" class="rd-btn rd-btn-primary board-new-btn"
+            aria-haspopup="dialog">+ New board</button>
+        </div>
         <!-- Phase 28 h4: contextual hint shown directly under the disabled
              dropdown when /output/ has unsaved align-mode changes. Populated
              and shown/hidden by syncAlignModeDirtyDashboardState() in
@@ -610,6 +632,13 @@
 
       </section>
 
+      <section id="platform-settings-panel" class="panel settings-only view-hidden" data-view="settings"
+        data-settings-tab="board" hidden>
+        <h2>Optional features (this board)</h2>
+        <p class="settings-hint">Every board shares the same modular features — turn on only what this board needs.</p>
+        <div id="platform-settings-body"></div>
+      </section>
+
       <!-- Phase 21-2: tabbed import UX (package | image) with two-step flow. -->
       <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="objects" hidden>
         <h2>Movable objects</h2>
@@ -622,84 +651,17 @@
         </div>
       </section>
       <section class="panel settings-only view-hidden bundle-share-panel" data-view="settings" data-settings-tab="board" hidden>
-        <h2>Board packages</h2>
+        <h2>Board export</h2>
 
         <div class="bundle-export-row">
           <div class="bundle-export-copy">
             Bundle the current board into one <strong>.zip</strong> — image, rooms, animations, sounds,
-            calibrations. Share it, import it on another device.
+            calibrations. Share it or import it via <strong>+ New board</strong> on another device.
           </div>
           <button id="bundle-export-board" type="button" class="bundle-primary">Download package</button>
         </div>
 
-        <div class="bundle-import">
-          <h3>Add a board</h3>
-          <div class="bundle-import-tabs" role="tablist" aria-label="Import source">
-            <button type="button" class="bundle-import-tab is-active"
-              data-bundle-import-tab="package" role="tab" aria-selected="true">
-              <span class="bundle-tab-icon" aria-hidden="true">📦</span>
-              <span>Import package</span>
-            </button>
-            <button type="button" class="bundle-import-tab"
-              data-bundle-import-tab="image" role="tab" aria-selected="false">
-              <span class="bundle-tab-icon" aria-hidden="true">🖼️</span>
-              <span>From image</span>
-            </button>
-          </div>
-
-          <div class="bundle-import-panel" data-bundle-import-panel="package" role="tabpanel">
-            <p class="bundle-import-hint">A <strong>.zip</strong> package from another device — imports everything.</p>
-            <label class="bundle-file-picker">
-              <input id="bundle-import-package-file" type="file" accept=".zip,application/zip" />
-              <span class="bundle-file-picker-cta">Choose .zip file</span>
-            </label>
-            <div id="bundle-import-package-card" class="bundle-file-card is-empty" aria-live="polite">
-              <span class="bundle-file-card-icon" aria-hidden="true">📄</span>
-              <div class="bundle-file-card-body">
-                <span class="bundle-file-card-name">No file selected</span>
-                <span class="bundle-file-card-meta"></span>
-              </div>
-              <button type="button" class="bundle-file-card-clear" data-bundle-clear="package"
-                aria-label="Remove chosen file" hidden>×</button>
-            </div>
-            <label class="bundle-field">
-              <span class="bundle-field-label">Board name</span>
-              <input id="bundle-import-package-name" type="text" maxlength="80"
-                placeholder="Select a package to prefill the name" disabled />
-            </label>
-            <button id="bundle-import-package-upload" type="button" class="bundle-primary" disabled>
-              Upload package
-            </button>
-          </div>
-
-          <div class="bundle-import-panel" data-bundle-import-panel="image" role="tabpanel" hidden>
-            <p class="bundle-import-hint">A <strong>PNG / JPG / WEBP</strong> picture of your board — paint rooms afterwards.</p>
-            <label class="bundle-file-picker">
-              <input id="bundle-import-image-file" type="file"
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" />
-              <span class="bundle-file-picker-cta">Choose image</span>
-            </label>
-            <div id="bundle-import-image-card" class="bundle-file-card is-empty" aria-live="polite">
-              <span class="bundle-file-card-icon" aria-hidden="true">🖼️</span>
-              <div class="bundle-file-card-body">
-                <span class="bundle-file-card-name">No file selected</span>
-                <span class="bundle-file-card-meta"></span>
-              </div>
-              <button type="button" class="bundle-file-card-clear" data-bundle-clear="image"
-                aria-label="Remove chosen file" hidden>×</button>
-            </div>
-            <label class="bundle-field">
-              <span class="bundle-field-label">Board name</span>
-              <input id="bundle-import-image-name" type="text" maxlength="80"
-                placeholder="e.g. Zombicide Main Board" disabled />
-            </label>
-            <button id="bundle-import-image-upload" type="button" class="bundle-primary" disabled>
-              Upload image
-            </button>
-          </div>
-
-          <p id="bundle-status" class="status-line bundle-status-line" aria-live="polite">Ready.</p>
-        </div>
+        <p id="bundle-status" class="status-line bundle-status-line" aria-live="polite">Ready.</p>
       </section>
 
       <!-- Phase 18-2: merged "Room management" and "Room polygon editor" into one panel -->
@@ -865,7 +827,7 @@
            sidebar panels removed. The full-page Animation Editor
            (body[data-animation-editor-open]) replaces them end-to-end. -->
 
-      <section class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
+      <section id="inside-global-panel" class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
         <h2>Global animations - inside Play Area</h2>
         <label class="inline-checkbox">
           <input id="dashboard-global-play-sound" type="checkbox" checked />
@@ -874,7 +836,7 @@
         <div id="inside-global-buttons" class="button-grid button-grid-3"></div>
       </section>
 
-      <section class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
+      <section id="outside-global-panel" class="panel dashboard-only" data-view="dashboard" data-dashboard-zone="trigger">
         <h2>Global animations - outside Play Area</h2>
         <div id="outside-global-buttons" class="button-grid button-grid-2"></div>
         <p id="trigger-feedback" class="status-line" aria-live="polite">Status: ready</p>
@@ -1351,6 +1313,19 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive" aria-atomic="false"></div>
 
+  <dialog id="new-board-wizard-dialog" class="camera-preview new-board-wizard-dialog" aria-labelledby="new-board-wizard-title">
+    <header class="camera-preview-header new-board-wizard-header">
+      <div>
+        <h2 id="new-board-wizard-title">Create New Board</h2>
+        <p id="new-board-wizard-steps" class="new-board-wizard-steps" aria-live="polite"></p>
+      </div>
+      <button id="new-board-wizard-close" class="rd-btn rd-btn-ghost" type="button" aria-label="Close">×</button>
+    </header>
+    <div id="new-board-wizard-body" class="new-board-wizard-body"></div>
+    <p id="new-board-wizard-status" class="settings-hint new-board-wizard-status" aria-live="polite"></p>
+    <div id="new-board-wizard-footer" class="app-update-actions new-board-wizard-footer"></div>
+  </dialog>
+
   <dialog id="xeno-ai-setup-dialog" class="camera-preview xeno-ai-setup-dialog" aria-labelledby="xeno-ai-setup-dialog-title">
     <header class="camera-preview-header">
       <h2 id="xeno-ai-setup-dialog-title">AI Intruder Player Not Set Up Yet</h2>
@@ -1426,8 +1401,9 @@
     <div class="pi-output-controls">
       <div class="pi-output-actions">
         <button id="pi-output-refresh" class="rd-btn rd-btn-ghost" type="button" hidden>Refresh browser</button>
-        <button id="pi-output-restart" class="rd-btn rd-btn-ghost" type="button" hidden>Restart Pi</button>
+        <button id="pi-output-repair-camera" class="rd-btn rd-btn-ghost" type="button" hidden>Repair camera</button>
         <button id="pi-output-repair-audio" class="rd-btn rd-btn-ghost" type="button" hidden>Repair audio</button>
+        <button id="pi-output-restart" class="rd-btn rd-btn-ghost" type="button" hidden>Restart Pi</button>
       </div>
       <form id="pi-output-discovered" hidden>
         <label for="pi-output-list">Raspberry Pi</label>
@@ -1517,16 +1493,75 @@
     </div>
   </dialog>
   <dialog id="auto-calibration-dialog" class="camera-preview auto-calibration-dialog" aria-labelledby="auto-calibration-title">
-    <header class="camera-preview-header">
+    <header class="camera-preview-header auto-calibration-header">
       <h2 id="auto-calibration-title">Auto calibration</h2>
+      <span id="auto-calibration-step-pill" class="auto-calibration-step-pill" hidden></span>
     </header>
     <p id="auto-calibration-status" class="camera-preview-status" role="status"></p>
     <progress id="auto-calibration-progress" aria-label="Calibration in progress"></progress>
+    <div id="auto-calibration-table-mode" class="auto-calibration-table-mode" hidden>
+      <span class="platform-field-label">Table shape fit</span>
+      <div class="platform-pill-group">
+        <button id="auto-calibration-mode-shape" class="rd-btn rd-btn-primary" type="button" aria-pressed="true">Adapt to table shape</button>
+        <button id="auto-calibration-mode-rect" class="rd-btn rd-btn-ghost" type="button" aria-pressed="false">Force rectangular</button>
+      </div>
+      <span class="platform-field-hint">Switch live to compare the detected table outline (oval, round, custom) against the largest rectangle inside the table.</span>
+      <div id="auto-calibration-global-scale-banner" class="auto-calibration-global-scale-banner" hidden>
+        <div class="auto-calibration-global-scale-copy">
+          <strong id="auto-calibration-global-scale-title"></strong>
+          <span id="auto-calibration-global-scale-detail" class="platform-field-hint"></span>
+        </div>
+        <button id="auto-calibration-recalibrate-scale" class="rd-btn rd-btn-ghost" type="button">Recalibrate scale…</button>
+      </div>
+    </div>
+    <div id="auto-calibration-scale-box" class="auto-calibration-scale-box" hidden>
+      <span class="platform-field-label">1-time global ruler reference</span>
+      <span class="platform-field-hint">Lay a real tape measure between the two <strong>cyan endcaps</strong> projected on your table and enter the length you read. Saved globally — future tables calculate inches automatically.</span>
+      <div class="auto-calibration-scale-grid">
+        <label class="platform-field">
+          <span class="platform-field-label">Measured cyan bar</span>
+          <input id="auto-calibration-bar-length" type="number" min="1" max="500" step="0.1" />
+        </label>
+        <label class="platform-field">
+          <span class="platform-field-label">Unit</span>
+          <select id="auto-calibration-scale-unit">
+            <option value="in">Inches (")</option>
+            <option value="cm">Centimeters (cm)</option>
+          </select>
+        </label>
+      </div>
+      <div id="auto-calibration-scale-summary-card" class="auto-calibration-scale-summary-card">
+        <p id="auto-calibration-scale-summary" class="auto-calibration-scale-summary"></p>
+        <p id="auto-calibration-rig-summary" class="auto-calibration-rig-summary"></p>
+      </div>
+      <details id="auto-calibration-scale-advanced" class="auto-calibration-scale-advanced">
+        <summary>Advanced: enter table width &amp; height directly</summary>
+        <div class="auto-calibration-scale-grid">
+          <label class="platform-field">
+            <span class="platform-field-label">Table width</span>
+            <input id="auto-calibration-table-width" type="number" min="4" max="5000" step="0.1" />
+          </label>
+          <label class="platform-field">
+            <span class="platform-field-label">Table height</span>
+            <input id="auto-calibration-table-height" type="number" min="4" max="5000" step="0.1" />
+          </label>
+        </div>
+      </details>
+      <label class="platform-check-row is-compact auto-calibration-save-global-row">
+        <input id="auto-calibration-save-global" type="checkbox" checked />
+        <span class="platform-check-copy">
+          <strong>Save globally for all future tables on this projector</strong>
+        </span>
+      </label>
+    </div>
     <div class="camera-preview-controls">
+      <button id="auto-calibration-back" class="rd-btn rd-btn-ghost" type="button" hidden>← Back</button>
       <button id="auto-calibration-cancel" class="rd-btn rd-btn-ghost" type="button">Abort</button>
+      <button id="auto-calibration-next" class="rd-btn rd-btn-primary" type="button" hidden>Next: Set inches scale →</button>
       <button id="auto-calibration-accept" class="rd-btn rd-btn-primary" type="button" hidden>Accept</button>
     </div>
   </dialog>
+  <script type="module" src="/src/app/runtime/ui/dashboard-undo.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-preview.js"></script>
   <script type="module" src="/src/app/runtime/ui/projection-objects.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-automation.js"></script>
@@ -1536,6 +1571,9 @@
   <script type="module" src="/src/app/runtime/ui/ship-ambience-controls.js"></script>
   <script type="module" src="/src/app/runtime/render/runtime-xeno-hud.js"></script>
   <script type="module" src="/src/app/runtime/ui/xeno-ai-controls.js"></script>
+  <script type="module" src="/src/app/runtime/render/runtime-platform-overlay.js"></script>
+  <script type="module" src="/src/app/runtime/render/runtime-platform-hud.js"></script>
+  <script type="module" src="/src/app/runtime/ui/platform-controls.js"></script>
   <script type="module" src="/src/app/runtime/ui/dashboard-tools.js"></script>
 
   <!-- Phase 24 W3.1-C4.5: pure self-contained utility IIFE; hoisted to top of

@@ -25,11 +25,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   RUNTIME_ACTIVE_SCHEMA,
+  ACTIVE_GRID_SCHEMA,
   PERSIST_DEBOUNCE_MS,
   loadSsrInitialState,
   filterExpired,
   persistRunningAnimations,
   flushRunningAnimations,
+  loadActiveGrid,
+  persistActiveGrid,
+  flushActiveGrid,
   _resetForTests,
 } from "../src/server/ssr-state-restore.mjs";
 
@@ -225,6 +229,39 @@ test("Plan 04: persistRunningAnimations writes canonical schema fields", async (
     assert.equal(c.boardId, "test");
     assert.deepEqual(c.runningAnimations, [{ id: "x" }]);
     assert.match(c.persistedAt, /^\d{4}-\d{2}-\d{2}T/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("Active grid persistence round-trips boardId and tolerates legacy untagged files", async () => {
+  const { rootDir, cleanup } = makeTmp();
+  try {
+    _resetForTests();
+    await persistActiveGrid({
+      rootDir,
+      boardId: "board-mxopss3j",
+      srcXs: [0, 0.5, 1],
+      srcYs: [0, 0.5, 1],
+      points: [{ row: 0, col: 0, x: 0.05, y: 0.02 }],
+      profileId: "autocalibrated",
+    });
+    await flushActiveGrid();
+    const loaded = await loadActiveGrid({ rootDir });
+    assert.ok(loaded, "persisted grid must load cleanly");
+    assert.equal(loaded.boardId, "board-mxopss3j");
+    assert.equal(loaded.profileId, "autocalibrated");
+    assert.deepEqual(loaded.srcXs, [0, 0.5, 1]);
+
+    // Legacy runtime-active-grid.json without boardId loads with boardId: null so boot guards ignore cross-board bleed
+    const fp = path.join(rootDir, "config", "runtime-active-grid.json");
+    const legacy = JSON.parse(readFileSync(fp, "utf8"));
+    assert.equal(legacy.schema, ACTIVE_GRID_SCHEMA);
+    delete legacy.boardId;
+    writeFileSync(fp, JSON.stringify(legacy));
+    const loadedLegacy = await loadActiveGrid({ rootDir });
+    assert.ok(loadedLegacy, "legacy untagged grid must remain readable");
+    assert.equal(loadedLegacy.boardId, null);
   } finally {
     cleanup();
   }

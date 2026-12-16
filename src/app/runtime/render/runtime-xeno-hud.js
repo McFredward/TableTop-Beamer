@@ -330,21 +330,258 @@ function createXenoHudController() {
   let lastHudFrameNow = 0;
   let lastScanFocus = null;
 
+  // Category color theme for dramatic Sauron's Eye off-board findings (Slime, Serious Wound, Larva, etc.)
+  function getFindingTheme(category, label) {
+    switch (category) {
+      case "slime":
+        return { accent: "#39ff88", flame: "#ff6a18", core: "#d9ff70", badgeBg: "rgba(4, 24, 12, 0.94)", text: "#9bffc4", label: label || "SLIME DETECTED" };
+      case "wound":
+        return { accent: "#ff2a48", flame: "#ff5514", core: "#ffd25a", badgeBg: "rgba(32, 4, 10, 0.94)", text: "#ffb4c0", label: label || "SERIOUS WOUND" };
+      case "larva":
+        return { accent: "#e056ff", flame: "#ff5a14", core: "#ffe27a", badgeBg: "rgba(26, 6, 34, 0.94)", text: "#f5b8ff", label: label || "LARVA HOST" };
+      case "contamination":
+        return { accent: "#facc15", flame: "#ff6414", core: "#fff29c", badgeBg: "rgba(30, 20, 4, 0.94)", text: "#fef08a", label: label || "CONTAMINATED" };
+      case "ammo":
+        return { accent: "#fb923c", flame: "#ff3c14", core: "#ffe27a", badgeBg: "rgba(30, 12, 4, 0.94)", text: "#fed7aa", label: label || "LOW AMMO" };
+      default:
+        return { accent: "#ff5a1f", flame: "#ff3308", core: "#ffe066", badgeBg: "rgba(28, 8, 6, 0.94)", text: "#ffd8b8", label: label || "CREW SIGNAL" };
+    }
+  }
+
+  // Iconic "Eye of Sauron" fiery organic predator scanner:
+  // - Blazing molten flame corona with flickering radial tendrils
+  // - Almond-shaped burning lid & fiery radial iris fibers
+  // - Vertical dark slit pupil that constricts razor-thin during Lock-On (`lockAmount -> 1`)
+  // - Volumetric directional gaze searchlight beam
+  function drawSauronEye(c, x, y, radius, {
+    now = performance.now(),
+    alpha = 1,
+    lockAmount = 0,
+    gazeAngle = 0,
+    accentHex = "#ff4d14",
+    coreHex = "#ffe066",
+    showBeam = true,
+    beamLength = null,
+  } = {}) {
+    if (alpha <= 0.01 || !(radius > 6)) return;
+    const t = now * 0.001;
+    const lock = Math.max(0, Math.min(1, lockAmount));
+    const breath = 0.5 + 0.5 * Math.sin(t * 5.2 + x * 0.01);
+    const eyeW = radius * (1.36 + 0.08 * lock);
+    const eyeH = radius * (0.74 + 0.12 * lock);
+
+    c.save();
+    c.globalAlpha = Math.max(0, Math.min(1, alpha));
+    c.translate(x, y);
+    try {
+      // 1. Volumetric directional fiery gaze searchlight cone
+      if (showBeam) {
+        const bLen = beamLength ?? radius * (3.1 - 0.9 * lock);
+        const halfSpread = 0.34 - 0.14 * lock;
+        c.save();
+        c.rotate(gazeAngle);
+        const coneGrad = c.createRadialGradient(0, 0, radius * 0.35, 0, 0, bLen);
+        coneGrad.addColorStop(0, `rgba(255, 168, 46, ${0.44 + 0.22 * lock})`);
+        coneGrad.addColorStop(0.38, `rgba(255, 62, 16, ${0.26 + 0.14 * lock})`);
+        coneGrad.addColorStop(1, "rgba(255, 24, 8, 0)");
+        c.fillStyle = coneGrad;
+        c.beginPath();
+        c.moveTo(0, 0);
+        c.arc(0, 0, bLen, -halfSpread, halfSpread);
+        c.closePath();
+        c.fill();
+        c.restore();
+      }
+
+      // 2. Outer molten flame corona (blazing halo fading smoothly to transparent)
+      const coronaR = radius * (2.05 + 0.25 * lock + 0.1 * breath);
+      const corona = c.createRadialGradient(0, 0, radius * 0.4, 0, 0, coronaR);
+      corona.addColorStop(0, `rgba(255, 196, 62, ${0.65 + 0.2 * lock})`);
+      corona.addColorStop(0.36, `rgba(255, 76, 14, ${0.48 + 0.18 * lock})`);
+      corona.addColorStop(0.72, `rgba(205, 18, 12, ${0.18 + 0.1 * lock})`);
+      corona.addColorStop(1, "rgba(180, 0, 0, 0)");
+      c.fillStyle = corona;
+      c.beginPath();
+      c.arc(0, 0, coronaR, 0, Math.PI * 2);
+      c.fill();
+
+      // 3. Organically flickering radial flame tendrils licking off the burning rim
+      const tendrils = 20;
+      c.save();
+      for (let i = 0; i < tendrils; i++) {
+        const ang = (i / tendrils) * Math.PI * 2 + Math.sin(t * 1.4 + i * 1.7) * 0.08;
+        const flicker = 0.5 + 0.5 * Math.sin(t * (6.5 + (i % 5) * 1.3) + i * 2.1);
+        const bx = Math.cos(ang) * eyeW * 0.88;
+        const by = Math.sin(ang) * eyeH * 0.88;
+        const reach = radius * (0.42 + 0.55 * flicker + 0.28 * lock);
+        const tipX = bx + Math.cos(ang) * reach;
+        const tipY = by + Math.sin(ang) * reach;
+        const perpX = -Math.sin(ang) * radius * 0.11;
+        const perpY = Math.cos(ang) * radius * 0.11;
+        c.fillStyle = i % 2 === 0
+          ? `rgba(255, 118, 22, ${0.28 + 0.34 * flicker})`
+          : `rgba(255, 42, 12, ${0.24 + 0.30 * flicker})`;
+        c.beginPath();
+        c.moveTo(bx - perpX, by - perpY);
+        c.quadraticCurveTo(
+          (bx + tipX) * 0.5 + perpX * Math.sin(t * 8 + i) * 0.8,
+          (by + tipY) * 0.5 + perpY * Math.sin(t * 8 + i) * 0.8,
+          tipX,
+          tipY,
+        );
+        c.lineTo(bx + perpX, by + perpY);
+        c.closePath();
+        c.fill();
+      }
+      c.restore();
+
+      // Helper to trace the pointed almond eye contour
+      const traceAlmond = (w, h) => {
+        c.beginPath();
+        c.moveTo(-w, 0);
+        c.quadraticCurveTo(0, -h * 1.38, w, 0);
+        c.quadraticCurveTo(0, h * 1.38, -w, 0);
+        c.closePath();
+      };
+
+      // 4. Clipped fiery iris interior
+      c.save();
+      traceAlmond(eyeW, eyeH);
+      c.clip();
+
+      const irisGrad = c.createRadialGradient(0, 0, radius * 0.08, 0, 0, eyeW * 0.96);
+      irisGrad.addColorStop(0, "#fff8cf");
+      irisGrad.addColorStop(0.24, coreHex);
+      irisGrad.addColorStop(0.56, accentHex);
+      irisGrad.addColorStop(0.84, "#a80c12");
+      irisGrad.addColorStop(1, "#2a0204");
+      c.fillStyle = irisGrad;
+      c.fillRect(-eyeW - 4, -eyeH - 4, eyeW * 2 + 8, eyeH * 2 + 8);
+
+      // Subtle glowing radial iris flame veins
+      const fiberCount = 28;
+      for (let f = 0; f < fiberCount; f++) {
+        const ang = (f / fiberCount) * Math.PI * 2 + t * 0.22;
+        const innerR = radius * 0.16;
+        const outerR = eyeW * (0.76 + 0.18 * Math.sin(t * 4.2 + f * 1.9));
+        c.strokeStyle = f % 3 === 0
+          ? `rgba(255, 245, 190, ${0.34 + 0.18 * breath})`
+          : `rgba(255, 92, 18, ${0.36 + 0.16 * breath})`;
+        c.lineWidth = Math.max(0.9, radius * 0.035);
+        c.beginPath();
+        c.moveTo(Math.cos(ang) * innerR, Math.sin(ang) * innerR);
+        c.lineTo(Math.cos(ang) * outerR, Math.sin(ang) * outerR);
+        c.stroke();
+      }
+
+      // 5. Razor-sharp vertical dark slit pupil (constricts dramatically on Lock-On!)
+      const slitW = radius * (0.21 - 0.13 * lock + 0.015 * Math.sin(t * 7.5));
+      const slitH = eyeH * (0.88 + 0.10 * lock);
+      // Burning inner slit rim
+      c.save();
+      c.shadowColor = "#ff1808";
+      c.shadowBlur = Math.max(8, radius * 0.35);
+      c.fillStyle = "#040102";
+      c.beginPath();
+      c.moveTo(0, -slitH);
+      c.quadraticCurveTo(slitW * 1.45, 0, 0, slitH);
+      c.quadraticCurveTo(-slitW * 1.45, 0, 0, -slitH);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = `rgba(255, 215, 96, ${0.65 + 0.35 * lock})`;
+      c.lineWidth = Math.max(1.0, radius * 0.042);
+      c.stroke();
+      c.restore();
+
+      c.restore();
+
+      // 6. Glowing burning almond rim
+      traceAlmond(eyeW, eyeH);
+      c.strokeStyle = accentHex;
+      c.lineWidth = Math.max(2.4, radius * 0.10);
+      c.shadowColor = "#ff2408";
+      c.shadowBlur = 16 + 10 * lock;
+      c.stroke();
+      c.strokeStyle = `rgba(255, 238, 175, ${0.72 + 0.25 * breath})`;
+      c.lineWidth = Math.max(1.1, radius * 0.035);
+      c.shadowBlur = 4;
+      c.stroke();
+      c.shadowBlur = 0;
+
+      // 7. Lock-on molten shockwave ring when pausing on an interesting discovery
+      if (lock > 0.25) {
+        const wave = (t * 0.85) % 1;
+        const ringR = radius * (1.1 + wave * 1.5);
+        c.strokeStyle = `rgba(255, 130, 32, ${(1 - wave) * 0.68 * lock})`;
+        c.lineWidth = Math.max(1.4, (1 - wave) * 3.0);
+        c.beginPath();
+        c.arc(0, 0, ringR, 0, Math.PI * 2);
+        c.stroke();
+      }
+    } finally {
+      c.restore();
+    }
+  }
+
+  // Draw a crisp, dramatic diegetic finding badge next to an off-board Sauron's Eye lock
+  // (e.g. "SLIME DETECTED", "SERIOUS WOUND", "LARVA HOST") — strictly off-board!
+  function drawOffBoardFindingBadge(c, cx, cy, theme, alpha, canvasW, canvasH) {
+    if (!theme?.label || alpha <= 0.05) return;
+    c.save();
+    c.globalAlpha = Math.max(0, Math.min(1, alpha));
+    const fontSize = Math.max(10, Math.min(14, Math.round(Math.min(canvasW, canvasH) * 0.0155)));
+    c.font = `800 ${fontSize}px monospace`;
+    const textW = c.measureText(theme.label).width;
+    const padX = 10;
+    const dotSpace = 14;
+    const boxW = textW + padX * 2 + dotSpace;
+    const boxH = fontSize + 12;
+    const bx = Math.max(10, Math.min(canvasW - boxW - 10, cx - boxW / 2));
+    const by = Math.max(10, Math.min(canvasH - boxH - 10, cy - boxH / 2));
+
+    drawChamferedRect(c, bx, by, boxW, boxH, 6);
+    c.fillStyle = theme.badgeBg;
+    c.fill();
+    c.strokeStyle = theme.accent;
+    c.lineWidth = 1.8;
+    c.shadowColor = theme.accent;
+    c.shadowBlur = 12;
+    c.stroke();
+    c.shadowBlur = 0;
+
+    // Glowing indicator pupil-diamond on left
+    const dx = bx + padX + 4;
+    const dy = by + boxH / 2;
+    c.fillStyle = theme.accent;
+    c.beginPath();
+    c.moveTo(dx, dy - 4.5);
+    c.lineTo(dx + 4, dy);
+    c.lineTo(dx, dy + 4.5);
+    c.lineTo(dx - 4, dy);
+    c.closePath();
+    c.fill();
+
+    c.fillStyle = theme.text;
+    c.textAlign = "left";
+    c.textBaseline = "middle";
+    c.fillText(theme.label, dx + 9, dy + 0.5);
+    c.restore();
+  }
+
   // Compute smooth cycling lock-on alpha [0..1] for off-board tabletop spots (player character boards, etc.)
-  // so 1–2 spots quietly lock on for ~2.9s each with an organic cross-fade during scanning/thinking.
+  // so 1 spot at a time receives Sauron's Eye dramatic focus (~3.2s lock) with organic cross-fade!
   function computeOffBoardSpotAlphas(spots, now) {
     const spotAlphas = new Map();
     if (!Array.isArray(spots) || !spots.length) return spotAlphas;
     if (spots.length === 1) {
-      // Single off-board target: breathe smoothly while locked on without empty gaps
-      const w = Number.isFinite(spots[0]?.weight) ? (0.78 + 0.22 * spots[0].weight) : 1;
+      const w = Number.isFinite(spots[0]?.weight) ? (0.82 + 0.18 * spots[0].weight) : 1;
       spotAlphas.set(spots[0].id, w);
       return spotAlphas;
     }
 
     const t = now * 0.001;
-    const slotDuration = 2.9;
-    const activeWindow = spots.length >= 3 ? 1.38 : 1.24;
+    const slotDuration = 3.2;
+    const activeWindow = 1.18;
     const totalCycle = Math.max(slotDuration, spots.length * slotDuration);
 
     for (let i = 0; i < spots.length; i++) {
@@ -353,145 +590,88 @@ function createXenoHudController() {
       const halfSpan = (slotDuration * activeWindow) * 0.5;
       if (dist >= halfSpan) continue;
       const norm = 1 - dist / halfSpan;
-      const env = Math.min(1, norm * 2.3);
+      const env = Math.min(1, norm * 2.5);
       const smooth = env * env * (3 - 2 * env);
-      const weight = Number.isFinite(spots[i]?.weight) ? (0.75 + 0.25 * spots[i].weight) : 1;
+      const weight = Number.isFinite(spots[i]?.weight) ? (0.78 + 0.22 * spots[i].weight) : 1;
       spotAlphas.set(spots[i].id, Math.max(0, Math.min(1, smooth * weight)));
     }
     return spotAlphas;
   }
 
-  // Distinct Nemesis Bio-Optical Iris / Motion-Tracker Lock animation for interesting OFF-BOARD tabletop
-  // spots (e.g. player character boards) — organic dual counter-rotating optical iris rings, soft perimeter
-  // aura, sweeping radar shimmer, and expanding heartbeat bio-sonar ripple (strictly NO boxy UI frame & NO text!).
-  function drawOffBoardBioIrisLock(c, cx, cy, w, h, now, alpha) {
+  // Dramatic Off-Board Sauron's Eye Discovery Lock:
+  // Frames a REAL off-board player board finding (Wounds, Slime, Larva, Contamination) with hollow
+  // molten ember corner brackets so physical cards remain 100% readable, perches Sauron's Eye staring
+  // straight onto the discovery with a constricted slit pupil, and displays a dramatic finding badge!
+  function drawOffBoardSauronLock(c, cx, cy, w, h, now, alpha, spot, canvasW, canvasH) {
     if (alpha <= 0.015 || !(w > 12 && h > 12)) return;
     const t = now * 0.001;
-    const lockScale = 1 + (1 - Math.min(1, alpha * 1.2)) * 0.24;
-    const rx = Math.max(38, w * 0.52) * lockScale;
-    const ry = Math.max(38, h * 0.52) * lockScale;
-    const rMean = (rx + ry) * 0.5;
-    const aspectY = ry / Math.max(1, rx);
-    const breath = 0.5 + 0.5 * Math.sin(t * 4.4 + cx * 0.012);
+    const theme = getFindingTheme(spot?.category, spot?.label);
+    const lockScale = 1 + (1 - Math.min(1, alpha * 1.25)) * 0.18;
+    const fw = Math.max(72, w * 0.96) * lockScale;
+    const fh = Math.max(72, h * 0.96) * lockScale;
+    const x0 = cx - fw / 2;
+    const y0 = cy - fh / 2;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 5.0 + cx * 0.01);
 
     c.save();
     c.globalAlpha = Math.max(0, Math.min(1, alpha));
-    c.translate(cx, cy);
     try {
-      // Work in normalized circular space scaled smoothly to match the player board's proportions
-      c.scale(1, aspectY);
-
-      // 1. Expanding heartbeat bio-sonar ripple (concentrated crimson-amber wave fading to #000000)
-      for (let p = 0; p < 2; p++) {
-        const phase = (t * 0.46 + p * 0.5 + cx * 0.001) % 1;
-        const rippleR = rx * (0.86 + phase * 0.52);
-        const rippleAlpha = Math.pow(1 - phase, 1.65) * 0.52;
-        if (rippleAlpha > 0.012) {
-          c.strokeStyle = p === 0
-            ? `rgba(255, 58, 86, ${rippleAlpha})`
-            : `rgba(255, 128, 62, ${rippleAlpha * 0.78})`;
-          c.lineWidth = Math.max(1.4, (1 - phase) * 2.8);
-          c.beginPath();
-          c.arc(0, 0, rippleR, 0, Math.PI * 2);
-          c.stroke();
-        }
-      }
-
-      // 2. Soft perimeter glow ring (hollow center so the physical character board stays 100% legible!)
-      const haloGrad = c.createRadialGradient(0, 0, rx * 0.58, 0, 0, rx * 1.14);
-      haloGrad.addColorStop(0, "rgba(255, 36, 68, 0)");
-      haloGrad.addColorStop(0.68, `rgba(255, 42, 74, ${0.14 + 0.08 * breath})`);
-      haloGrad.addColorStop(0.84, `rgba(255, 118, 56, ${0.16 + 0.08 * breath})`);
-      haloGrad.addColorStop(1, "rgba(255, 36, 68, 0)");
-      c.fillStyle = haloGrad;
-      c.beginPath();
-      c.arc(0, 0, rx * 1.14, 0, Math.PI * 2);
-      c.fill();
-
-      // 3. Delicate rotating bio-radar shimmer wedge grazing along the ring interior
-      const sweepAngle = t * 1.35 + cy * 0.01;
-      const wedgeSteps = 8;
-      const wedgeSpan = 0.88;
-      for (let s = 0; s < wedgeSteps; s++) {
-        const f0 = s / wedgeSteps;
-        const f1 = (s + 1) / wedgeSteps;
-        const a0 = sweepAngle - wedgeSpan * (1 - f0);
-        const a1 = sweepAngle - wedgeSpan * (1 - f1);
-        c.strokeStyle = `rgba(255, 120, 96, ${0.06 + 0.34 * f1 * f1})`;
-        c.lineWidth = Math.max(3, rMean * 0.075);
+      // 1. Hollow glowing perimeter aura around the player board (keeps physical cards unwashed!)
+      const cornerLen = Math.max(16, Math.min(fw, fh) * 0.28);
+      c.strokeStyle = theme.accent;
+      c.lineWidth = 3.0;
+      c.lineCap = "round";
+      c.shadowColor = theme.accent;
+      c.shadowBlur = 14 + 8 * pulse;
+      const drawBracket = (bx, by, sx, sy) => {
         c.beginPath();
-        c.arc(0, 0, rx * 0.89, a0, a1);
+        c.moveTo(bx, by + sy * cornerLen);
+        c.lineTo(bx, by);
+        c.lineTo(bx + sx * cornerLen, by);
         c.stroke();
-      }
-
-      // 4. Outer segmented predator-iris arcs (3 curved arcs rotating slowly clockwise)
-      const outerRot = t * 0.42;
-      const outerSpan = (Math.PI * 2) / 3;
-      const arcLen = outerSpan * 0.56;
-      const drawIrisArcs = (stroke, lineW, blur, radius) => {
-        c.strokeStyle = stroke;
-        c.lineWidth = lineW;
-        c.lineCap = "round";
-        c.shadowColor = "#ff2448";
-        c.shadowBlur = blur;
-        for (let k = 0; k < 3; k++) {
-          const start = outerRot + k * outerSpan;
-          c.beginPath();
-          c.arc(0, 0, radius, start, start + arcLen);
-          c.stroke();
-        }
       };
-      drawIrisArcs("#ff2e52", Math.max(2.6, rMean * 0.026), 16, rx);
-      drawIrisArcs("#ffd9e2", 1.2, 4, rx);
-      c.shadowBlur = 0;
+      drawBracket(x0, y0, 1, 1);
+      drawBracket(x0 + fw, y0, -1, 1);
+      drawBracket(x0 + fw, y0 + fh, -1, -1);
+      drawBracket(x0, y0 + fh, 1, -1);
 
-      // 5. Inner counter-rotating fine dashed bio-telemetry ring (warm amber-crimson)
-      const innerRot = -t * 0.62;
-      c.save();
-      c.rotate(innerRot);
-      c.strokeStyle = `rgba(255, 146, 86, ${0.55 + 0.25 * breath})`;
-      c.lineWidth = Math.max(1.3, rMean * 0.012);
-      const dashLen = Math.max(6, rx * 0.12);
-      c.setLineDash([dashLen, dashLen * 0.72]);
-      c.beginPath();
-      c.arc(0, 0, rx * 0.82, 0, Math.PI * 2);
-      c.stroke();
+      // Subtle dashed molten perimeter trace connecting brackets
+      c.shadowBlur = 0;
+      c.strokeStyle = `rgba(255, 130, 42, ${0.32 + 0.18 * pulse})`;
+      c.lineWidth = 1.3;
+      c.setLineDash([7, 7]);
+      c.lineDashOffset = -t * 24;
+      c.strokeRect(x0 + 3, y0 + 3, fw - 6, fh - 6);
       c.setLineDash([]);
-      c.restore();
 
-      // 6. Four fine orbital precision needles pointing inward from N/E/S/W + tiny glowing pinpoints
-      const needleOuter = rx * 1.11;
-      const needleInner = rx * 0.90;
-      c.strokeStyle = `rgba(255, 198, 210, ${0.72 + 0.24 * breath})`;
-      c.lineWidth = 1.6;
-      c.beginPath();
-      for (let q = 0; q < 4; q++) {
-        const ang = (q * Math.PI) / 2;
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
-        c.moveTo(ca * needleOuter, sa * needleOuter);
-        c.lineTo(ca * needleInner, sa * needleInner);
-      }
-      c.stroke();
+      // 2. Fiery Sauron's Eye perched along the top rim staring straight down into the finding!
+      const eyeR = Math.max(17, Math.min(30, Math.min(fw, fh) * 0.22));
+      const eyeOnBottom = y0 < eyeR * 2.2;
+      const eyeX = cx + Math.sin(t * 1.3) * Math.min(14, fw * 0.12);
+      const eyeY = eyeOnBottom ? y0 + fh + eyeR * 0.45 : y0 - eyeR * 0.45;
+      const gazeAngle = Math.atan2(cy - eyeY, cx - eyeX);
+      drawSauronEye(c, eyeX, eyeY, eyeR, {
+        now,
+        alpha,
+        lockAmount: Math.min(1, alpha * 1.15),
+        gazeAngle,
+        accentHex: "#ff4814",
+        coreHex: "#ffe066",
+        showBeam: true,
+        beamLength: Math.hypot(cx - eyeX, cy - eyeY) * 1.25,
+      });
 
-      c.fillStyle = "#ffe8ee";
-      c.shadowColor = "#ff3b5c";
-      c.shadowBlur = 8;
-      for (let q = 0; q < 4; q++) {
-        const ang = (q * Math.PI) / 2;
-        c.beginPath();
-        c.arc(Math.cos(ang) * needleInner, Math.sin(ang) * needleInner, 2.2, 0, Math.PI * 2);
-        c.fill();
-      }
-      c.shadowBlur = 0;
+      // 3. Crisp diegetic tactical finding tag on the opposite rim from the Eye
+      const badgeY = eyeOnBottom ? y0 - 16 : y0 + fh + 16;
+      drawOffBoardFindingBadge(c, cx, badgeY, theme, alpha, canvasW, canvasH);
     } finally {
       c.restore();
     }
   }
 
-  // Matching directional bio-sonar pulse arc on the nearest projector edge when an interesting
-  // off-board player board sits just outside the physical projector throw!
-  function drawOffProjectorBioEdgePulse(c, width, height, targetX, targetY, now, alpha) {
+  // Fiery Sauron's Eye Edge Gaze Flare when a dramatic off-board player finding sits just past
+  // the projector's physical throw — stares directly outward toward that player with finding callout!
+  function drawOffProjectorSauronEdgeFlare(c, width, height, targetX, targetY, now, alpha, spot) {
     if (alpha <= 0.015) return;
     const cx = width * 0.5;
     const cy = height * 0.5;
@@ -500,67 +680,38 @@ function createXenoHudController() {
     const len = Math.hypot(dx, dy);
     if (len < 1) return;
 
-    const inset = Math.max(18, Math.min(34, Math.min(width, height) * 0.028));
-    const halfW = Math.max(10, cx - inset);
-    const halfH = Math.max(10, cy - inset);
+    const theme = getFindingTheme(spot?.category, spot?.label);
+    const eyeR = Math.max(18, Math.min(28, Math.min(width, height) * 0.026));
+    const insetX = Math.max(eyeR * 2.15, Math.min(76, width * 0.06));
+    const insetY = Math.max(eyeR * 1.85, Math.min(68, height * 0.075));
+    const halfW = Math.max(10, cx - insetX);
+    const halfH = Math.max(10, cy - insetY);
     const tx = Math.abs(dx) > 1e-5 ? halfW / Math.abs(dx) : Infinity;
     const ty = Math.abs(dy) > 1e-5 ? halfH / Math.abs(dy) : Infinity;
     const scale = Math.min(tx, ty);
     const ex = cx + dx * scale;
     const ey = cy + dy * scale;
     const angle = Math.atan2(dy, dx);
-    const t = now * 0.001;
-    const pulse = 0.5 + 0.5 * Math.sin(t * 5.2);
 
-    c.save();
-    c.globalAlpha = Math.max(0, Math.min(1, alpha));
-    c.translate(ex, ey);
-    c.rotate(angle);
-    try {
-      const arcR = Math.max(26, Math.min(48, Math.min(width, height) * 0.044));
+    drawSauronEye(c, ex, ey, eyeR, {
+      now,
+      alpha,
+      lockAmount: Math.min(1, alpha * 1.1),
+      gazeAngle: angle,
+      accentHex: "#ff4814",
+      coreHex: "#ffe066",
+      showBeam: true,
+      beamLength: eyeR * 3.4,
+    });
 
-      // Two soft outward-expanding bio-sonar arcs radiating past the projector edge
-      for (let w = 0; w < 2; w++) {
-        const phase = (t * 0.68 + w * 0.5) % 1;
-        const r = arcR * (0.65 + phase * 0.85);
-        const a = Math.pow(1 - phase, 1.5) * 0.72;
-        c.strokeStyle = w === 0 ? `rgba(255, 48, 82, ${a})` : `rgba(255, 136, 68, ${a * 0.85})`;
-        c.lineWidth = Math.max(1.5, (1 - phase) * 3.2);
-        c.beginPath();
-        c.arc(-arcR * 0.55, 0, r, -0.78, 0.78);
-        c.stroke();
-      }
-
-      // Crisp inner glowing bio-iris edge arc
-      c.strokeStyle = "#ff2e52";
-      c.lineWidth = 3.0;
-      c.lineCap = "round";
-      c.shadowColor = "#ff1e42";
-      c.shadowBlur = 16;
-      c.beginPath();
-      c.arc(-arcR * 0.55, 0, arcR * (0.88 + 0.09 * pulse), -0.62, 0.62);
-      c.stroke();
-
-      c.strokeStyle = "#ffe8ee";
-      c.lineWidth = 1.3;
-      c.shadowBlur = 5;
-      c.beginPath();
-      c.arc(-arcR * 0.55, 0, arcR * (0.88 + 0.09 * pulse), -0.48, 0.48);
-      c.stroke();
-
-      // Subtle glowing pinpoint anchor dot
-      c.fillStyle = "#ff9a62";
-      c.beginPath();
-      c.arc(arcR * 0.14, 0, 2.8, 0, Math.PI * 2);
-      c.fill();
-      c.shadowBlur = 0;
-    } finally {
-      c.restore();
-    }
+    // Place the dramatic finding tag clearly above/below the edge Eye (never overlapping its iris or flames!)
+    const bx = ex + (ex < cx ? eyeR * 1.25 : -eyeR * 1.25);
+    const by = ey > cy ? (ey - eyeR * 1.75) : (ey + eyeR * 1.75);
+    drawOffBoardFindingBadge(c, bx, by, theme, alpha, width, height);
   }
 
-  // Off-board dynamic tabletop focus layer ONLY (keeps the main game board untouched for its classic
-  // board-only scanning sweep, and strictly masks out both the game board and the Xeno Hive HUD / Trigger Pad!).
+  // Off-board dynamic tabletop focus layer ONLY (keeps the main game board separate for the
+  // on-board Sauron's Eye hunt, and strictly masks out both the game board and the Xeno Hive HUD!).
   function drawOffBoardScanFocusLayer(c, width, height, {
     now,
     alpha,
@@ -576,7 +727,7 @@ function createXenoHudController() {
     c.save();
     try {
       // Strict exclusion mask: keep both the Xeno Hive HUD (+10px) AND the main game board clear
-      // so off-board bio-iris animations NEVER bleed onto the board or Trigger Pad!
+      // so off-board animations NEVER bleed onto the board or Trigger Pad!
       c.beginPath();
       c.rect(0, 0, width, height);
       if (Array.isArray(hudPixelCorners) && hudPixelCorners.length === 4) {
@@ -638,13 +789,13 @@ function createXenoHudController() {
 
         if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
         const isOutsideCanvas = spot.offProjector
-          || tx < 16 || tx > width - 16
-          || ty < 16 || ty > height - 16;
+          || tx < 24 || tx > width - 24
+          || ty < 24 || ty > height - 24;
 
         if (isOutsideCanvas) {
-          drawOffProjectorBioEdgePulse(c, width, height, tx, ty, now, spotA);
+          drawOffProjectorSauronEdgeFlare(c, width, height, tx, ty, now, spotA, spot);
         } else {
-          drawOffBoardBioIrisLock(c, tx, ty, tw, th, now, spotA);
+          drawOffBoardSauronLock(c, tx, ty, tw, th, now, spotA, spot, width, height);
         }
       }
     } finally {
@@ -662,62 +813,145 @@ function createXenoHudController() {
     return spotlightMaskCtx;
   }
 
-  function drawFullBoardScanningSweep(c, width, height, now, alpha = 1, { includeDarkVeil = true } = {}) {
+  // On-Board "Sauron's Eye" Hunt & Lock-On Scanner:
+  // Glides fluidly across the game board along curved predatory paths and pauses briefly (~2.2s)
+  // over interesting rooms (Characters, Larvae, Aliens, Fire, Combat) — constricting its fiery
+  // vertical slit pupil and illuminating the inspected room polygon in molten amber-crimson!
+  function drawSauronBoardHunt(c, width, height, now, alpha = 1, {
+    scanFocus = null,
+    findRoomByName = null,
+    includeDarkVeil = true,
+  } = {}) {
     const t = now * 0.001;
-    // Continuous crimson scanner sweep across the ENTIRE table / board
-    const progress = ((t * 0.42) % 1.28) - 0.14;
-    const beamX = progress * width;
-    const trailW = Math.max(90, width * 0.20);
+    // Assemble compelling board waypoints (live scanFocus rooms first + organic ship patrol anchors)
+    const waypoints = [];
+    const seenIds = new Set();
+    if (Array.isArray(scanFocus?.rooms) && typeof findRoomByName === "function") {
+      for (const item of scanFocus.rooms) {
+        const room = findRoomByName(item.room);
+        const ctr = roomCentroid(room, width, height);
+        if (!ctr || seenIds.has(item.room)) continue;
+        seenIds.add(item.room);
+        waypoints.push({ x: ctr[0], y: ctr[1], room, isInterest: true, weight: item.weight ?? 0.9 });
+      }
+    }
+    const patrolAnchors = [
+      [0.24, 0.34],
+      [0.52, 0.28],
+      [0.76, 0.44],
+      [0.44, 0.68],
+      [0.68, 0.72],
+    ];
+    for (const [ux, uy] of patrolAnchors) {
+      if (waypoints.length >= 4) break;
+      const px = ux * width;
+      const py = uy * height;
+      const tooClose = waypoints.some(w => Math.hypot(w.x - px, w.y - py) < width * 0.16);
+      if (!tooClose) waypoints.push({ x: px, y: py, room: null, isInterest: false, weight: 0.65 });
+    }
+    if (!waypoints.length) {
+      waypoints.push({ x: width * 0.5, y: height * 0.5, room: null, isInterest: false, weight: 0.7 });
+    }
+
+    // Timing: 1.15s organic curved glide -> 2.25s dramatic Lock-On dwell per waypoint
+    const glideDur = 1.15;
+    const dwellDur = 2.25;
+    const slotDur = glideDur + dwellDur;
+    const totalSlots = waypoints.length;
+    const cyclePos = (t / slotDur) % totalSlots;
+    const curIdx = Math.floor(cyclePos);
+    const prevIdx = (curIdx - 1 + totalSlots) % totalSlots;
+    const localT = (cyclePos - curIdx) * slotDur;
+    const fromWp = waypoints[prevIdx];
+    const toWp = waypoints[curIdx];
+
+    let eyeX = toWp.x;
+    let eyeY = toWp.y;
+    let lockAmount = 0;
+    let gazeAngle = Math.atan2(toWp.y - fromWp.y, toWp.x - fromWp.x);
+
+    if (localT < glideDur && totalSlots > 1) {
+      const f = localT / glideDur;
+      const ease = f * f * (3 - 2 * f);
+      // Curved quadratic arc so the Eye swoops organically like a searching beam instead of rigid linear rails
+      const mx = (fromWp.x + toWp.x) * 0.5;
+      const my = (fromWp.y + toWp.y) * 0.5;
+      const dx = toWp.x - fromWp.x;
+      const dy = toWp.y - fromWp.y;
+      const arcSign = (curIdx % 2 === 0 ? 1 : -1) * 0.16;
+      const ctrlX = mx - dy * arcSign;
+      const ctrlY = my + dx * arcSign;
+      const inv = 1 - ease;
+      eyeX = inv * inv * fromWp.x + 2 * inv * ease * ctrlX + ease * ease * toWp.x;
+      eyeY = inv * inv * fromWp.y + 2 * inv * ease * ctrlY + ease * ease * toWp.y;
+      // Tangent gaze angle looking ahead toward destination
+      const tanX = 2 * inv * (ctrlX - fromWp.x) + 2 * ease * (toWp.x - ctrlX);
+      const tanY = 2 * inv * (ctrlY - fromWp.y) + 2 * ease * (toWp.y - ctrlY);
+      if (Math.hypot(tanX, tanY) > 1e-3) gazeAngle = Math.atan2(tanY, tanX);
+      lockAmount = Math.max(0, (f - 0.72) / 0.28) * 0.55;
+    } else {
+      const dwellF = (localT - glideDur) / dwellDur;
+      const fadeIn = Math.min(1, dwellF / 0.16);
+      const fadeOut = Math.min(1, (1 - dwellF) / 0.16);
+      lockAmount = Math.max(0.25, Math.min(1, Math.min(fadeIn, fadeOut)));
+      // Subtle micro-hover stalking motion while locked onto the room
+      eyeX = toWp.x + Math.cos(t * 2.4) * Math.max(3, width * 0.005);
+      eyeY = toWp.y + Math.sin(t * 1.9) * Math.max(3, height * 0.006);
+      gazeAngle = Math.atan2(toWp.y - height * 0.5, toWp.x - width * 0.5) + Math.sin(t * 1.6) * 0.35;
+    }
 
     c.save();
     c.globalAlpha = Math.max(0, Math.min(1, alpha));
     try {
       if (includeDarkVeil) {
-        // Subtle dark veil on the board so the crimson beam & reticles pop dramatically over running animations
-        c.fillStyle = "rgba(0, 0, 0, 0.34)";
+        // Atmospheric dark shadow veil across the ship so Sauron's Eye & locked room blaze dramatically
+        c.fillStyle = "rgba(0, 0, 0, 0.36)";
         c.fillRect(0, 0, width, height);
       }
 
-      // Trailing crimson holographic wash behind the moving laser
-      const grad = c.createLinearGradient(beamX - trailW, 0, beamX + trailW * 0.18, 0);
-      grad.addColorStop(0, "rgba(255, 18, 48, 0)");
-      grad.addColorStop(0.55, "rgba(255, 22, 54, 0.18)");
-      grad.addColorStop(0.86, "rgba(255, 34, 68, 0.52)");
-      grad.addColorStop(0.95, "rgba(255, 190, 200, 0.85)");
-      grad.addColorStop(1, "rgba(255, 34, 68, 0)");
-      c.fillStyle = grad;
-      c.fillRect(beamX - trailW, 0, trailW * 1.18, height);
-
-      // Razor-sharp glowing laser core line
-      c.strokeStyle = "#ff2a4a";
-      c.lineWidth = Math.max(4, width * 0.0045);
-      c.shadowColor = "#ff1e42";
-      c.shadowBlur = 24;
-      c.beginPath();
-      c.moveTo(beamX, 0);
-      c.lineTo(beamX, height);
-      c.stroke();
-
-      c.strokeStyle = "#ffe5ea";
-      c.lineWidth = Math.max(1.5, width * 0.0015);
-      c.shadowBlur = 8;
-      c.beginPath();
-      c.moveTo(beamX, 0);
-      c.lineTo(beamX, height);
-      c.stroke();
-      c.shadowBlur = 0;
-
-      // Subtle telemetry scan ticks trailing inside the beam
-      const tickStep = Math.max(36, Math.round(height / 16));
-      c.strokeStyle = "rgba(255, 95, 120, 0.45)";
-      c.lineWidth = 1.5;
-      for (let y = tickStep * 0.5; y < height; y += tickStep) {
-        const len = 10 + 14 * (0.5 + 0.5 * Math.sin(t * 7 + y * 0.08));
+      // Faint trailing fiery search path behind the Eye
+      if (totalSlots > 1) {
+        const trailGrad = c.createLinearGradient(fromWp.x, fromWp.y, eyeX, eyeY);
+        trailGrad.addColorStop(0, "rgba(255, 50, 12, 0)");
+        trailGrad.addColorStop(1, `rgba(255, 110, 24, ${0.32 * (1 - lockAmount * 0.65)})`);
+        c.strokeStyle = trailGrad;
+        c.lineWidth = Math.max(2.5, width * 0.003);
         c.beginPath();
-        c.moveTo(beamX - len, y);
-        c.lineTo(beamX - 2, y);
+        c.moveTo(fromWp.x, fromWp.y);
+        c.lineTo(eyeX, eyeY);
         c.stroke();
       }
+
+      // When locking onto an actual interesting board room, ignite its hex polygon rim in molten flame!
+      if (toWp.room && lockAmount > 0.15) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 6.4);
+        if (traceRoomPoly(c, toWp.room, width, height)) {
+          c.fillStyle = `rgba(255, 72, 18, ${(0.14 + 0.10 * pulse) * lockAmount})`;
+          c.fill();
+          c.strokeStyle = `rgba(255, 128, 32, ${(0.72 + 0.28 * pulse) * lockAmount})`;
+          c.lineWidth = Math.max(4, width * 0.0055);
+          c.shadowColor = "#ff3b10";
+          c.shadowBlur = 18 * lockAmount;
+          c.stroke();
+          c.strokeStyle = `rgba(255, 240, 185, ${0.65 * lockAmount})`;
+          c.lineWidth = Math.max(1.5, width * 0.0018);
+          c.shadowBlur = 0;
+          c.stroke();
+        }
+      }
+
+      // Draw the fiery Eye of Sauron itself
+      const eyeR = Math.max(24, Math.min(54, Math.min(width, height) * 0.048));
+      drawSauronEye(c, eyeX, eyeY, eyeR, {
+        now,
+        alpha: 1,
+        lockAmount: toWp.isInterest ? lockAmount : lockAmount * 0.55,
+        gazeAngle,
+        accentHex: "#ff4814",
+        coreHex: "#ffe066",
+        showBeam: true,
+        beamLength: eyeR * (3.6 - 1.2 * lockAmount),
+      });
     } finally {
       c.restore();
     }
@@ -784,8 +1018,11 @@ function createXenoHudController() {
 
     if (scanSweepAlpha > 0.005) {
       const scanEase = scanSweepAlpha * scanSweepAlpha * (3 - 2 * scanSweepAlpha);
-      // Classic board-only crimson scanning sweep across the game board (unchanged!)
-      drawFullBoardScanningSweep(c, width, height, now, scanEase);
+      // Fiery Sauron's Eye prowling across the board & pausing briefly on interesting rooms!
+      drawSauronBoardHunt(c, width, height, now, scanEase, {
+        scanFocus: wantScan ? (match?.scanFocus ?? lastScanFocus) : lastScanFocus,
+        findRoomByName,
+      });
     }
 
     const highlights = hasLiveHighlights ? liveHighlights : lastSpotlightHighlights;
@@ -1141,26 +1378,27 @@ function createXenoHudController() {
     c.restore();
   }
 
-  function drawCubePadBox(c, padX, padY, padW, padH, { topLabel, subLabel, accentColor, showCubeIcon = true, pulse = 0 } = {}) {
+  function drawCubePadBox(c, padX, padY, padW, padH, { topLabel, subLabel, accentColor, showCubeIcon = true, pulse = 0, calibratingWell = false } = {}) {
     // CRITICAL FOR CAMERA VISION ON WHITE TABLES:
     // 1. Inner drop square is STRICTLY #000000 (zero projected light) with STATIC neutral white corner ticks
     //    that NEVER change color across phases -> removing the red cube always drops score back to ~0.00!
-    // 2. All colored text labels & the 3D red cube icon sit STRICTLY in the top/bottom strips OUTSIDE
-    //    the center -0.22 CV ROI!
+    // 2. All colored text labels & the 3D cube icon sit STRICTLY in the top/bottom strips OUTSIDE
+    //    the exact `getXenoTriggerWellSubRect` interior (x+0.08w, y+0.23h, 0.84w x 0.59h)!
+    // 3. During brief active auto-lock calibration (`calibratingWell`), we flash pure #00f0ff cyan
+    //    strictly inside that exact well rectangle so the 4K camera locks onto its exact table pixels!
     c.fillStyle = "#000000";
     c.fillRect(padX, padY, padW, padH);
 
     const f1 = Math.max(6, Math.min(11, Math.round(padW * 0.115)));
-    const topH = Math.max(12, Math.min(20, padH * 0.19));
-    const botH = Math.max(10, Math.min(16, padH * 0.14));
+    const topH = Math.max(12, Math.min(22, padH * 0.21));
 
     // Top header strip with monochrome cyan 3D cube icon + phase prompt (zero red channels!)
-    const padAccent = accentColor || "#38bdf8";
-    const iconSz = showCubeIcon ? Math.max(8, Math.min(14, topH * 0.72)) : 0;
+    const padAccent = calibratingWell ? "#00f0ff" : (accentColor || "#38bdf8");
+    const iconSz = showCubeIcon && !calibratingWell ? Math.max(8, Math.min(14, topH * 0.68)) : 0;
     c.font = `bold ${f1}px monospace`;
     c.fillStyle = padAccent;
     c.textBaseline = "middle";
-    if (showCubeIcon) {
+    if (showCubeIcon && !calibratingWell) {
       const tw = Math.min(padW - iconSz - 8, c.measureText(topLabel).width);
       const startX = padX + (padW - (iconSz + 4 + tw)) / 2;
       drawRedCubeIcon(c, startX + iconSz * 0.5, padY + topH * 0.52, iconSz);
@@ -1171,14 +1409,19 @@ function createXenoHudController() {
       c.fillText(topLabel, padX + padW / 2, padY + topH * 0.54, Math.max(18, padW - 6));
     }
 
-    // Static neutral corner brackets framing the pure-#000000 drop interior
-    const ix = padX + 3;
-    const iy = padY + topH + 1;
-    const iw = Math.max(12, padW - 6);
-    const ih = Math.max(12, padH - topH - botH - 2);
+    // Exact inner drop well matching `getXenoTriggerWellSubRect` 1:1 (x+8%, y+23%, 84% x 59%)
+    const ix = padX + padW * 0.08;
+    const iy = padY + padH * 0.23;
+    const iw = Math.max(12, padW * 0.84);
+    const ih = Math.max(12, padH * 0.59);
+    if (calibratingWell) {
+      // Pure cyan (#00f0ff, zero red light!) solid beacon strictly inside the exact well rect
+      c.fillStyle = "#00f0ff";
+      c.fillRect(ix, iy, iw, ih);
+    }
     const corner = Math.min(iw, ih) * 0.24;
-    c.strokeStyle = "rgba(205, 228, 244, 0.76)";
-    c.lineWidth = Math.max(1.8, Math.min(iw, ih) * 0.032);
+    c.strokeStyle = calibratingWell ? "#ffffff" : "rgba(205, 228, 244, 0.82)";
+    c.lineWidth = Math.max(1.8, Math.min(iw, ih) * 0.034);
     const drawCorner = (x0, y0, sx, sy) => {
       c.beginPath();
       c.moveTo(x0, y0 + sy * corner);
@@ -1205,6 +1448,18 @@ function createXenoHudController() {
   }
 
   function drawTriggerPad(c, padX, padY, padW, padH, match, palette, pulse) {
+    const calibratingWell = match.triggerPad?.calibrating === true;
+    if (calibratingWell) {
+      drawCubePadBox(c, padX, padY, padW, padH, {
+        topLabel: "ALIGNING PAD",
+        subLabel: "KEEP EMPTY",
+        accentColor: "#00f0ff",
+        showCubeIcon: false,
+        pulse,
+        calibratingWell: true,
+      });
+      return;
+    }
     const occupied = match.triggerPad?.state === "occupied";
     const isActivePlay = match.phase === "active_play" || (match.phase === "passed" && match.activePlay);
     const isCardScan = match.phase === "card_scan";
@@ -1412,19 +1667,23 @@ function createXenoHudController() {
     c.imageSmoothingQuality = "high";
 
     if (hasScanOverlay) {
-      // Show the chosen Event or Attack card FULL-SIZE & centered (2x+ larger on 1080p beamers!)
+      // Show the chosen Event or Attack card FULL-SIZE & centered with dramatic reveal glow!
       const kindTag = play.cardScan.kind === "attack" ? "ATTACK" : (card?.specialEffectName || "EVENT");
-      const slotTag = `▶ ${kindTag} · CHOSEN SLOT ${play.cardScan.chosenSlotIndex}`;
-      c.fillStyle = "rgba(255, 138, 41, 0.22)";
-      c.strokeStyle = "#ff9a2e";
-      c.lineWidth = 1.5;
-      c.fillRect(sx, sy, sw, badgeStripH - 2);
-      c.strokeRect(sx, sy, sw, badgeStripH - 2);
-      c.fillStyle = "#ffd6a0";
-      c.font = `bold ${Math.max(10, Math.min(14, Math.round(sw * 0.042)))}px system-ui, sans-serif`;
+      const slotTag = `✓ CHOSEN · SLOT ${play.cardScan.chosenSlotIndex + 1} (${kindTag})`;
+      c.fillStyle = `rgba(255, 138, 41, ${0.26 + 0.14 * pulse})`;
+      c.strokeStyle = "#ffae38";
+      c.lineWidth = 1.8;
+      c.shadowColor = "rgba(255, 154, 46, 0.65)";
+      c.shadowBlur = 10;
+      drawChamferedRect(c, sx, sy, sw, badgeStripH - 1, 5);
+      c.fill();
+      c.stroke();
+      c.shadowBlur = 0;
+      c.fillStyle = "#fff1d0";
+      c.font = `bold ${Math.max(9.5, Math.min(14, Math.round(sw * 0.042)))}px monospace`;
       c.textAlign = "center";
       c.textBaseline = "middle";
-      c.fillText(slotTag, sx + sw / 2, sy + (badgeStripH - 2) / 2, sw - 10);
+      c.fillText(slotTag, sx + sw / 2, sy + (badgeStripH - 1) / 2, sw - 10);
 
       const scanImg = getCachedImage(play.cardScan.chosenCardImageRef);
       if (scanImg) {
@@ -1433,12 +1692,28 @@ function createXenoHudController() {
         c.fillStyle = "#161b26";
         c.fillRect(cardX, cardY, cardW, cardH);
       }
-      c.strokeStyle = "#ff9a2e";
-      c.lineWidth = Math.max(2.5, cardW * 0.014);
-      c.shadowColor = "rgba(255, 154, 46, 0.55)";
-      c.shadowBlur = 10 + 6 * pulse;
+      c.strokeStyle = "#ffae38";
+      c.lineWidth = Math.max(2.6, cardW * 0.015);
+      c.shadowColor = "rgba(255, 154, 46, 0.72)";
+      c.shadowBlur = 12 + 8 * pulse;
       c.strokeRect(cardX, cardY, cardW, cardH);
       c.shadowBlur = 0;
+      // Crisp luminous corner lock-on ticks around the chosen card
+      const cl = Math.max(10, Math.min(cardW, cardH) * 0.14);
+      c.strokeStyle = "#fff4cc";
+      c.lineWidth = 2.2;
+      for (const [cx0, cy0, dx, dy] of [
+        [cardX - 2, cardY - 2, 1, 1],
+        [cardX + cardW + 2, cardY - 2, -1, 1],
+        [cardX + cardW + 2, cardY + cardH + 2, -1, -1],
+        [cardX - 2, cardY + cardH + 2, 1, -1],
+      ]) {
+        c.beginPath();
+        c.moveTo(cx0, cy0 + dy * cl);
+        c.lineTo(cx0, cy0);
+        c.lineTo(cx0 + dx * cl, cy0);
+        c.stroke();
+      }
     } else {
       const img = getCachedImage(showBack ? INTRUDER_ACTION_CARD_BACK : card?.imageRef);
       c.save();
@@ -1529,70 +1804,243 @@ function createXenoHudController() {
   function drawCardScannerStage(c, sx, sy, sw, sh, match, now, pulse) {
     const scan = match.activePlay?.cardScan;
     if (!scan) return;
+    const t = now * 0.001;
     const isAttack = scan.kind === "attack";
-    const title = isAttack
-      ? `DRAW ${scan.slotCount} ATTACK CARDS · PLACE BELOW`
-      : "PLANNING · PLACE 3 EVENT CARDS BELOW";
+    const isScanning = scan.status === "scanning";
+    const title = isScanning
+      ? (isAttack ? "OPTICAL SCAN · EVALUATING ATTACKS" : "OPTICAL SCAN · DECODING EVENTS")
+      : isAttack
+        ? `DRAW ${scan.slotCount} ATTACK CARDS · PLACE BELOW`
+        : "PLANNING · PLACE 3 EVENT CARDS BELOW";
 
-    // Pure #000000 background & slot interiors so ZERO projector glare washes out physical cards!
+    // Pure #000000 stage backdrop so awaiting_cards stays glare-free for studio-clean 4K capture!
     c.fillStyle = "#000000";
-    c.fillRect(sx, sy, sw, sh);
-    c.strokeStyle = "#ff8a2e";
-    c.lineWidth = 2;
-    c.strokeRect(sx, sy, sw, sh);
+    drawChamferedRect(c, sx, sy, sw, sh, 10);
+    c.fill();
+    c.strokeStyle = isScanning ? "#38e8ff" : "#ff8a2e";
+    c.lineWidth = isScanning ? 2.4 : 2;
+    if (isScanning) {
+      c.shadowColor = "rgba(56, 232, 255, 0.65)";
+      c.shadowBlur = 12;
+    }
+    c.stroke();
+    c.shadowBlur = 0;
 
+    // Top holographic header bar
     const fTitle = Math.max(8, Math.min(13, Math.round(sw * 0.036)));
+    const headBarH = fTitle + 12;
+    c.fillStyle = isScanning ? "rgba(12, 46, 62, 0.85)" : "rgba(42, 20, 6, 0.72)";
+    c.fillRect(sx + 3, sy + 3, sw - 6, headBarH);
+    c.fillStyle = isScanning ? "#38e8ff" : "#ff8a2e";
+    c.fillRect(sx + 3, sy + 3 + headBarH - 1.5, sw - 6, 1.5);
     c.font = `bold ${fTitle}px monospace`;
-    c.fillStyle = "#ffbe6b";
+    c.fillStyle = isScanning ? "#bff6ff" : "#ffd29b";
     c.textAlign = "center";
-    c.textBaseline = "top";
-    c.fillText(title, sx + sw / 2, sy + 6, sw - 12);
+    c.textBaseline = "middle";
+    c.fillText(title, sx + sw / 2, sy + 3 + headBarH / 2, sw - 14);
 
     const slotCount = scan.slotCount || 3;
-    const gap = Math.max(6, sw * 0.024);
-    const slotLabelH = Math.max(12, Math.min(18, Math.round(sw * 0.044)));
-    const topPad = fTitle + 12 + slotLabelH;
-    const footerH = fTitle + 10;
+    const gap = Math.max(7, sw * 0.026);
+    const slotPillH = Math.max(15, Math.min(22, Math.round(sw * 0.052)));
+    const topPad = headBarH + 10 + slotPillH + 6;
+    const footerH = isScanning ? Math.max(30, fTitle * 2.4 + 10) : (fTitle + 16);
     const slotW = (sw - gap * (slotCount + 1)) / slotCount;
     const slotH = Math.min(sh - topPad - footerH, slotW * (628 / 450));
     const slotY = sy + topPad + Math.max(0, (sh - topPad - footerH - slotH) / 2);
 
+    // During active scanning (AFTER 4K capture has already been taken!), sweep sequentially slot-by-slot
+    const scanCycle = (t * 0.92) % slotCount;
+    const activeScanIdx = Math.floor(scanCycle);
+    const slotLocalProgress = scanCycle - activeScanIdx; // 0..1 sweep down & up
+
     for (let i = 0; i < slotCount; i++) {
       const x = sx + gap + i * (slotW + gap);
-      // Label STRICTLY ABOVE each card slot — never projected across card artwork/title!
-      c.fillStyle = "#ffaa4c";
-      c.font = `bold ${Math.max(8, Math.min(13, Math.round(slotW * 0.14)))}px monospace`;
-      c.textAlign = "center";
-      c.textBaseline = "bottom";
-      c.fillText(`SLOT ${i}`, x + slotW / 2, slotY - 3, slotW);
+      const isFocusedSlot = isScanning && i === activeScanIdx;
+      const slotDone = isScanning && i < activeScanIdx;
 
-      // Strictly #000000 unlit slot interior for studio-clean 4K camera capture
+      // Sleek slot badge pill STRICTLY ABOVE each card slot (zero bleed onto card artwork!)
+      const pillY = slotY - slotPillH - 5;
+      const pillAccent = isFocusedSlot ? "#38e8ff" : slotDone ? "#25e08a" : "#ff9a38";
+      c.fillStyle = isFocusedSlot
+        ? "rgba(16, 72, 92, 0.92)"
+        : slotDone
+          ? "rgba(10, 52, 34, 0.88)"
+          : "rgba(38, 18, 6, 0.85)";
+      drawChamferedRect(c, x, pillY, slotW, slotPillH, 4);
+      c.fill();
+      c.strokeStyle = pillAccent;
+      c.lineWidth = isFocusedSlot ? 1.8 : 1.2;
+      c.stroke();
+
+      c.fillStyle = isFocusedSlot ? "#e0fbff" : slotDone ? "#9effcf" : "#ffd6a0";
+      c.font = `bold ${Math.max(7.5, Math.min(12, Math.round(slotW * 0.125)))}px monospace`;
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      const slotText = isFocusedSlot
+        ? `SCAN #${i + 1}`
+        : slotDone
+          ? `✓ SLOT ${i + 1}`
+          : `SLOT ${i + 1}`;
+      c.fillText(slotText, x + slotW / 2, pillY + slotPillH / 2 + 0.5, slotW - 6);
+
+      // Strictly #000000 unlit slot interior during awaiting_cards for studio-clean 4K capture!
       c.fillStyle = "#000000";
       c.fillRect(x, slotY, slotW, slotH);
-      c.strokeStyle = scan.status === "scanning"
-        ? `rgba(255, 195, 70, ${0.65 + 0.35 * pulse})`
-        : "rgba(255, 132, 46, 0.92)";
-      c.lineWidth = 2;
+
+      // Subtle dashed card placement frame
+      c.strokeStyle = isFocusedSlot
+        ? "rgba(56, 232, 255, 0.85)"
+        : isScanning
+          ? (slotDone ? "rgba(37, 224, 138, 0.65)" : "rgba(255, 160, 64, 0.55)")
+          : `rgba(255, 136, 46, ${0.58 + 0.28 * pulse})`;
+      c.lineWidth = isFocusedSlot ? 2.2 : 1.5;
+      if (!isScanning) c.setLineDash([6, 4]);
       c.strokeRect(x, slotY, slotW, slotH);
+      c.setLineDash([]);
+
+      // High-tech illuminated corner lock-on brackets (tighten inward on active scanning slot!)
+      const inset = isFocusedSlot ? (1 + 2.5 * Math.sin(slotLocalProgress * Math.PI)) : 0;
+      const cl = Math.max(9, Math.min(slotW, slotH) * 0.18);
+      c.save();
+      c.strokeStyle = isFocusedSlot ? "#7ef4ff" : slotDone ? "#4ade80" : "#ffbe6b";
+      c.lineWidth = isFocusedSlot ? 2.8 : 2.1;
+      if (isFocusedSlot) {
+        c.shadowColor = "#38e8ff";
+        c.shadowBlur = 10;
+      }
+      for (const [bx, by, dx, dy] of [
+        [x + inset, slotY + inset, 1, 1],
+        [x + slotW - inset, slotY + inset, -1, 1],
+        [x + slotW - inset, slotY + slotH - inset, -1, -1],
+        [x + inset, slotY + slotH - inset, 1, -1],
+      ]) {
+        c.beginPath();
+        c.moveTo(bx, by + dy * cl);
+        c.lineTo(bx, by);
+        c.lineTo(bx + dx * cl, by);
+        c.stroke();
+      }
+      c.restore();
+
+      // EPIC HOLOGRAPHIC LASER SCAN OVERLAY strictly during `status === "scanning"`
+      // (after the 4K camera frame has already been captured!)
+      if (isScanning) {
+        c.save();
+        c.beginPath();
+        c.rect(x + 1, slotY + 1, slotW - 2, slotH - 2);
+        c.clip();
+
+        if (isFocusedSlot) {
+          // Ping-pong laser sweep across the physical card
+          const sweepFrac = 0.5 - 0.5 * Math.cos(slotLocalProgress * Math.PI * 2);
+          const laserY = slotY + 4 + sweepFrac * (slotH - 8);
+          const trailH = Math.max(24, slotH * 0.34);
+
+          // Soft luminous holographic wash trailing behind the laser bar
+          const wash = c.createLinearGradient(0, laserY - trailH, 0, laserY + trailH * 0.45);
+          wash.addColorStop(0, "rgba(56, 232, 255, 0)");
+          wash.addColorStop(0.58, "rgba(56, 232, 255, 0.24)");
+          wash.addColorStop(0.76, "rgba(255, 92, 42, 0.46)");
+          wash.addColorStop(1, "rgba(56, 232, 255, 0)");
+          c.fillStyle = wash;
+          c.fillRect(x, laserY - trailH, slotW, trailH * 1.45);
+
+          // Delicate optical micro-scanlines inside the active band
+          c.strokeStyle = "rgba(180, 248, 255, 0.22)";
+          c.lineWidth = 1;
+          for (let sy2 = Math.max(slotY, laserY - trailH * 0.7); sy2 < Math.min(slotY + slotH, laserY + 8); sy2 += 6) {
+            c.beginPath();
+            c.moveTo(x + 3, sy2);
+            c.lineTo(x + slotW - 3, sy2);
+            c.stroke();
+          }
+
+          // Razor-sharp glowing holographic laser core bar
+          c.strokeStyle = "#38e8ff";
+          c.lineWidth = 3.2;
+          c.shadowColor = "#38e8ff";
+          c.shadowBlur = 14;
+          c.beginPath();
+          c.moveTo(x + 2, laserY);
+          c.lineTo(x + slotW - 2, laserY);
+          c.stroke();
+          c.strokeStyle = "#ffffff";
+          c.lineWidth = 1.2;
+          c.shadowBlur = 4;
+          c.stroke();
+          c.shadowBlur = 0;
+
+          // Center optical crosshair lock-on reticle tracking the laser
+          const rx = x + slotW * 0.5;
+          const rr = Math.max(8, slotW * 0.14);
+          c.strokeStyle = "rgba(255, 198, 92, 0.82)";
+          c.lineWidth = 1.4;
+          c.beginPath();
+          c.arc(rx, laserY, rr, 0, Math.PI * 2);
+          c.stroke();
+        } else if (slotDone) {
+          // Faint emerald confirmation edge shimmer on already-scanned slots
+          c.fillStyle = `rgba(37, 224, 138, ${0.08 + 0.05 * pulse})`;
+          c.fillRect(x, slotY, slotW, slotH);
+        } else {
+          // Subtle standby scan grid tick on queued slots
+          const waitY = slotY + ((t * 48 + i * 28) % Math.max(16, slotH));
+          c.strokeStyle = "rgba(255, 138, 46, 0.35)";
+          c.lineWidth = 1.5;
+          c.beginPath();
+          c.moveTo(x + 4, waitY);
+          c.lineTo(x + slotW - 4, waitY);
+          c.stroke();
+        }
+        c.restore();
+      }
     }
 
-    c.fillStyle = scan.lastWarning ? "#ffbd59" : "rgba(255, 225, 190, 0.9)";
-    c.font = `600 ${Math.max(7, fTitle - 2)}px monospace`;
-    c.textAlign = "center";
-    c.textBaseline = "bottom";
+    // Bottom status / live bio-optical spectrum footer
     const markerPadEnabled = snapshot?.config?.triggerZone?.cameraEnabled !== false;
     const scanGate = scan.padGate || (match.triggerPad?.state === "occupied" ? "remove_to_scan" : "ready_to_scan");
     const isRemoveToScan = scanGate === "remove_to_scan" || scanGate === "awaiting_clear";
-    const scanPrompt = scan.status === "scanning"
-      ? "IDENTIFYING CARDS VIA 4K CAMERA..."
-      : scan.lastWarning
+
+    if (isScanning) {
+      // Animated holographic spectrum analyzer + telemetry ticker
+      const barAreaW = Math.min(sw - 20, 220);
+      const barCount = 18;
+      const barGap = 3;
+      const bw = Math.max(3, (barAreaW - (barCount - 1) * barGap) / barCount);
+      const barBaseY = sy + sh - fTitle - 8;
+      const maxBarH = Math.max(8, Math.min(16, footerH * 0.42));
+      const startX = sx + (sw - (barCount * bw + (barCount - 1) * barGap)) / 2;
+      for (let b = 0; b < barCount; b++) {
+        const wave = 0.28 + 0.72 * Math.abs(Math.sin(t * 7.2 + b * 0.55));
+        const bh = Math.max(3, maxBarH * wave);
+        c.fillStyle = b % 3 === 0 ? "#ff8a2e" : "#38e8ff";
+        c.fillRect(startX + b * (bw + barGap), barBaseY - bh, bw, bh);
+      }
+      const phases = [
+        "DECODING CARD ARTWORK & BANNERS...",
+        "MATCHING INTRUDER SYMBOLS & HP...",
+        "SELECTING OPTIMAL HIVE ACTION...",
+      ];
+      const phaseTxt = phases[Math.floor(t / 1.8) % phases.length];
+      c.fillStyle = "#aef5ff";
+      c.font = `bold ${Math.max(7, fTitle - 1.5)}px monospace`;
+      c.textAlign = "center";
+      c.textBaseline = "bottom";
+      c.fillText(phaseTxt, sx + sw / 2, sy + sh - 3, sw - 12);
+    } else {
+      c.fillStyle = scan.lastWarning ? "#ffbd59" : "rgba(255, 228, 195, 0.94)";
+      c.font = `600 ${Math.max(7, fTitle - 1.5)}px monospace`;
+      c.textAlign = "center";
+      c.textBaseline = "bottom";
+      const scanPrompt = scan.lastWarning
         ? (markerPadEnabled
             ? (isRemoveToScan ? "NO CARDS SEEN · LAY CARDS & REMOVE CUBE TO SCAN" : "NO CARDS SEEN · LAY CARDS & DROP CUBE TO SCAN")
             : "NO CARDS SEEN · PLACE CARDS & CLICK SCAN CARDS")
         : (markerPadEnabled
             ? (isRemoveToScan ? "LAY CARDS FACE-UP · REMOVE RED CUBE TO SCAN" : "LAY CARDS FACE-UP · DROP RED CUBE ON PAD TO SCAN")
             : "LAY FACE-UP · CLICK SCAN CARDS IN DASHBOARD");
-    c.fillText(scanPrompt, sx + sw / 2, sy + sh - 4, sw - 12);
+      c.fillText(scanPrompt, sx + sw / 2, sy + sh - 5, sw - 12);
+    }
   }
 
   function drawStandbyCardStage(c, sx, sy, sw, sh, match, palette, now = performance.now()) {
@@ -1621,35 +2069,43 @@ function createXenoHudController() {
 
     // Top context strip
     const hasScoutLock = match.scanFocus?.source === "ai_scout";
+    const roundDraw = !isBusyScan && !isError && match.phase === "standby" ? match.lastRoundDraw : null;
     const topLabel = isBusyScan
       ? (match.phase === "thinking"
           ? (hasScoutLock ? "HIVE MIND · TABLE LOCK" : "HIVE MIND THINKING...")
           : "SCANNING FULL TABLE...")
       : isError
         ? "AI ERROR"
-        : lastUsed
-          ? `LAST USED CARD · DISCARD (${disc.length})`
-          : `HIVE DECK READY · HAND ${match.handCount}/${match.handLimit}`;
-    c.fillStyle = isBusyScan ? "#ff4460" : isError ? "#ff7755" : "#ffd6a0";
+        : roundDraw
+          ? `ROUND ${roundDraw.round} · DREW +${roundDraw.drawn} CARDS (HAND ${roundDraw.handCount}/${roundDraw.handLimit})`
+          : lastUsed
+            ? `LAST USED CARD · DISCARD (${disc.length})`
+            : `HIVE DECK READY · HAND ${match.handCount}/${match.handLimit}`;
+    c.fillStyle = isBusyScan ? "#ff4460" : isError ? "#ff7755" : roundDraw ? "#34f5a8" : "#ffd6a0";
     c.font = `bold ${Math.max(8, Math.min(13, Math.round(sw * 0.04)))}px monospace`;
     c.textAlign = "center";
     c.textBaseline = "top";
     c.fillText(topLabel, sx + sw / 2, sy + 4, sw - 8);
 
-    // Large centered card (Last Used Card from Discard, or Action Card Back before Turn 1)
+    // Large centered card (Card Back highlighting freshly drawn hand when a new round auto-drew, else Last Used Card)
     c.save();
     c.imageSmoothingEnabled = true;
     c.imageSmoothingQuality = "high";
-    const img = getCachedImage(lastUsed?.imageRef || match.cardBackRef || INTRUDER_ACTION_CARD_BACK);
+    const img = getCachedImage(roundDraw ? (match.cardBackRef || INTRUDER_ACTION_CARD_BACK) : (lastUsed?.imageRef || match.cardBackRef || INTRUDER_ACTION_CARD_BACK));
     if (img) {
       c.drawImage(img, cardX, cardY, cardW, cardH);
     } else {
       c.fillStyle = "#080c12";
       c.fillRect(cardX, cardY, cardW, cardH);
     }
-    c.strokeStyle = isBusyScan ? "#ff2a4a" : lastUsed ? "#ff6b86" : palette.accent;
+    c.strokeStyle = isBusyScan ? "#ff2a4a" : roundDraw ? "#25e08a" : lastUsed ? "#ff6b86" : palette.accent;
     c.lineWidth = Math.max(2, cardW * 0.012);
+    if (roundDraw) {
+      c.shadowColor = "rgba(37, 224, 138, 0.7)";
+      c.shadowBlur = 12;
+    }
     c.strokeRect(cardX, cardY, cardW, cardH);
+    c.shadowBlur = 0;
     c.restore();
 
     // Compact bottom status caption (cycles clearly through full-table + crew phases while thinking)
@@ -1664,13 +2120,17 @@ function createXenoHudController() {
       ? (match.lastError || "AI error — retry or check provider")
       : isBusyScan
         ? (match.phase === "thinking" ? thinkingCaption : "SCANNING FULL TABLE & CREW...")
-        : match.phase === "passed"
-          ? (markerPadEnabled ? "PASSED · DROP CUBE TO START NEXT ROUND" : "PASSED · TRIGGER NEXT ROUND IN DASHBOARD")
-          : lastUsed
-            ? `${lastUsed.specialEffectName} · MOVE #${lastUsed.moveDirection} · ATK ${lastUsed.attackDrawCount}`
-            : (markerPadEnabled ? "DROP RED CUBE ON PAD FOR INTRUDER TURN" : "READY · TRIGGER INTRUDER TURN IN DASHBOARD");
+        : roundDraw
+          ? (markerPadEnabled
+              ? `NEW ROUND READY (+${roundDraw.drawn} DRAWN${roundDraw.reshuffled ? " · RESHUFFLED" : ""}) · DROP CUBE FOR TURN`
+              : `NEW ROUND READY (+${roundDraw.drawn} DRAWN) · TRIGGER TURN IN DASHBOARD`)
+          : match.phase === "passed"
+            ? (markerPadEnabled ? "PASSED · DROP CUBE TO START NEXT ROUND" : "PASSED · TRIGGER NEXT ROUND IN DASHBOARD")
+            : lastUsed
+              ? `${lastUsed.specialEffectName} · MOVE #${lastUsed.moveDirection} · ATK ${lastUsed.attackDrawCount}`
+              : (markerPadEnabled ? "DROP RED CUBE ON PAD FOR INTRUDER TURN" : "READY · TRIGGER INTRUDER TURN IN DASHBOARD");
 
-    c.fillStyle = isError ? "#ff7755" : "#f1f5f9";
+    c.fillStyle = isError ? "#ff7755" : roundDraw ? "#7ffad0" : "#f1f5f9";
     c.font = `600 ${Math.max(7, Math.min(13, Math.round(sw * 0.038)))}px system-ui, -apple-system, sans-serif`;
     c.textAlign = "center";
     c.textBaseline = "bottom";

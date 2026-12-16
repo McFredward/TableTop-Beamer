@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { piNeighbors, piNetworks } from "../src/server/pi-discovery.mjs";
 import { createPiOutput, isLocalPiRequest } from "../src/server/pi-output.mjs";
+import { openBoardCameraStream } from "../src/app/runtime/output-receiver/output-camera.js";
 
 test("Pi discovery uses the interface netmask and reads Windows and Linux neighbor records", () => {
   const interfaceAddress = { address: "192.168.2.80", family: "IPv4", netmask: "255.255.254.0", internal: false };
@@ -139,4 +140,175 @@ test("startup HDMI recovery only runs once for the configured, remembered Pi", a
   assert.equal(pi.recoverAudioAfterReconnect(address, pc, 4173), undefined);
   assert.deepEqual(requests, [{ address, username: "player", fingerprint, privateKey: "fixture-key", port: 4173,
     action: "repair-audio", recovering: true }]);
+});
+
+test("camera self-healing runs via heal-camera, falls back cleanly on older Pi launchers, respects cooldown & resets on healthy frame", async t => {
+  const folder = await mkdtemp(join(tmpdir(), "ttb-pi-cam-heal-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const address = "192.168.2.29";
+  const pc = "192.168.2.80";
+  const fingerprint = "SHA256:" + "c".repeat(43);
+  const stateFile = join(folder, "state.json");
+  const launcherFile = join(folder, "launcher.sh");
+  await writeFile(launcherFile, "#!/bin/bash\nexit 0\n");
+  await writeFile(stateFile, JSON.stringify({ address, username: "mcfredward", fingerprint, launchKey: "fixture-key" }));
+
+  // Case 1: New Pi launcher supports heal-camera + recovers USB camera cleanly
+  const calls = [];
+  const states = [];
+  const pi = createPiOutput({
+    stateFile,
+    launcherFile,
+    configuredAddress: () => address,
+    networksFor: () => [{ includes: peer => peer === address }],
+    cameraHealCooldownMs: 25,
+    maxAutoCameraHeals: 2,
+    start: async request => {
+      calls.push(request);
+      return {
+        launchKey: "fixture-key",
+        display: "HDMI-A-1",
+        audio: { status: "ready", sink: "alsa_output.hdmi" },
+        camera: { status: "healed", device: "/dev/video0" },
+      };
+    },
+  });
+
+  // Skip when camera is already streaming
+  assert.equal(pi.recoverCameraAfterFailure(address, pc, 4173, { isStreaming: () => true }), undefined);
+  assert.equal(calls.length, 0);
+
+  // Trigger automatic camera recovery on NotFoundError
+  const r1 = await pi.recoverCameraAfterFailure(`::ffff:${address}`, pc, 4173, {
+    reason: "NotFoundError",
+    isStreaming: () => false,
+    onStateChange: st => states.push(st),
+  });
+  assert.equal(r1.camera.status, "healed");
+  assert.equal(r1.camera.device, "/dev/video0");
+  assert.equal(r1.launcherUpdateNeeded, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, "heal-camera");
+  assert.equal(calls[0].recoveringCamera, true);
+  assert.equal(states[0].active, true);
+  assert.equal(states.at(-1).active, false);
+
+  // Cooldown blocks immediate second trigger
+  assert.equal(pi.recoverCameraAfterFailure(address, pc, 4173, { isStreaming: () => false }), undefined);
+  await new Promise(resolve => setTimeout(resolve, 35));
+
+  // Second attempt allowed up to maxAutoCameraHeals = 2
+  await pi.recoverCameraAfterFailure(address, pc, 4173, { isStreaming: () => false });
+  assert.equal(calls.length, 2);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  // Third attempt blocked until camera becomes healthy again
+  assert.equal(pi.recoverCameraAfterFailure(address, pc, 4173, { isStreaming: () => false }), undefined);
+
+  // Once a frame arrives, noteCameraHealthy() resets attempt counter
+  pi.noteCameraHealthy();
+  await pi.recoverCameraAfterFailure(address, pc, 4173, { isStreaming: () => false });
+  assert.equal(calls.length, 3);
+
+  // Case 2: Older paired Pi launcher rejects heal-camera (409) -> falls back seamlessly to paired refresh!
+  const legacyCalls = [];
+  const legacyPi = createPiOutput({
+    stateFile,
+    launcherFile,
+    configuredAddress: () => address,
+    networksFor: () => [{ includes: peer => peer === address }],
+    cameraHealCooldownMs: 0,
+    start: async request => {
+      legacyCalls.push(request.action);
+      if (request.action === "heal-camera") {
+        const err = new Error("The Pi launcher needs an update.");
+        err.status = 409;
+        throw err;
+      }
+      return { launchKey: "fixture-key", display: "HDMI-A-1", audio: { status: "ready" } };
+    },
+  });
+  const legacyRes = await legacyPi.recoverCameraAfterFailure(address, pc, 4173, { isStreaming: () => false });
+  assert.deepEqual(legacyCalls, ["heal-camera", "refresh"]);
+  assert.equal(legacyRes.launcherUpdateNeeded, true);
+  assert.equal(legacyRes.camera.status, "refreshed");
+
+  // Verify manual heal-camera action works cleanly with modern launcher
+  const manual = await pi({ action: "heal-camera", address, fingerprint }, pc, 4173);
+  assert.equal(manual.code, 200);
+  assert.equal(manual.body.camera.status, "healed");
+
+  // Verify manual heal-camera on legacy paired launcher returns 409 (NOT silent refresh fallback)
+  // so the Dashboard UI immediately prompts for a one-time password sign-in to upgrade ~/.ssh/tt-beamer-output.sh!
+  const legacyManual = await legacyPi({ action: "heal-camera", address, fingerprint }, pc, 4173);
+  assert.equal(legacyManual.code, 409);
+  assert.match(legacyManual.body.error, /one-time update/i);
+
+  // Verify post-connect watchdog triggers when no frames arrive and cancels when frame arrives
+  const wdCalls = [];
+  const wdPi = createPiOutput({
+    stateFile,
+    launcherFile,
+    configuredAddress: () => address,
+    networksFor: () => [{ includes: peer => peer === address }],
+    cameraHealCooldownMs: 0,
+    start: async req => {
+      wdCalls.push(req.action);
+      return { launchKey: "fixture-key", display: "HDMI-A-1", audio: { status: "ready" }, camera: { status: "healed", device: "/dev/video0" } };
+    },
+  });
+  let gotResult = null;
+  wdPi.schedulePostConnectCameraWatchdog(address, pc, 4173, {
+    isStreaming: () => false,
+    delayMs: 1000,
+    onResult: (_e, res) => { gotResult = res; },
+  });
+  // Cancel before firing via noteCameraHealthy()
+  wdPi.noteCameraHealthy();
+  assert.equal(wdCalls.length, 0);
+  assert.equal(gotResult, null);
+});
+
+test("openBoardCameraStream falls back across constraints and prioritizes physical USB cameras over Pi ISP nodes", async () => {
+  const attempted = [];
+  const mockMediaDevices = {
+    async getUserMedia(constraints) {
+      attempted.push(constraints);
+      if (constraints?.video?.deviceId?.exact === "usb-svpro-4k") {
+        return { getVideoTracks: () => [{ label: "SVPRO 4K USB Camera" }] };
+      }
+      const err = new Error("Requested device not found");
+      err.name = "NotFoundError";
+      throw err;
+    },
+    async enumerateDevices() {
+      return [
+        { kind: "videoinput", deviceId: "pi-isp-node", label: "pispbe (platform:pispbe)" },
+        { kind: "videoinput", deviceId: "pi-codec", label: "bcm2835-codec-decode" },
+        { kind: "videoinput", deviceId: "usb-svpro-4k", label: "SVPRO 4K USB Camera (046d:085e)" },
+      ];
+    },
+  };
+  const opened = await openBoardCameraStream(mockMediaDevices);
+  assert.equal(opened.deviceLabel, "SVPRO 4K USB Camera");
+  assert.equal(opened.videoInputCount, 3);
+  // First two attempts are 1080p & 720p generic, third immediately targets physical USB camera ahead of pispbe/bcm2835!
+  assert.equal(attempted[2]?.video?.deviceId?.exact, "usb-svpro-4k");
+});
+
+test("setup-pi-output.sh checks live camera streaming on --remote and supports 5-stage USB/hub/xHCI self-healing & self-update", async () => {
+  const scriptPath = join(process.cwd(), "scripts/setup-pi-output.sh");
+  const script = await readFile(scriptPath, "utf8");
+  assert.match(script, /^# TT-BEAMER-PI-LAUNCHER-V\d+/m);
+  assert.match(script, /tt-beamer-output-heal-camera\)/);
+  assert.match(script, /tt-beamer-output-recover-camera\)/);
+  assert.match(script, /self_update_paired_launcher\(\)/);
+  assert.match(script, /probe_usb_cameras\(\)/);
+  assert.match(script, /find_safe_usb_reset_targets\(\)/);
+  assert.match(script, /disable_camera_usb_autosuspend\(\)/);
+  assert.match(script, /99-tt-beamer-camera-power\.rules/);
+  assert.match(script, /uhubctl -a cycle/);
+  assert.match(script, /subtree_is_safe/);
+  assert.match(script, /safeControllers/);
+  assert.match(script, /heal_usb_camera\(\)/);
+  assert.match(script, /camera_streaming == true/, "Fast-path exit on --remote must require live streaming camera");
 });

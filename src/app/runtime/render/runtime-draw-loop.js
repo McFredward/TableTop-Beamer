@@ -1937,15 +1937,23 @@
           "Status: faulty animation isolated, render timer continues";
       }
 
+      const isFinalOutput = ctx.getOutputRole() === ctx.OUTPUT_ROLE_FINAL;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.drawBoardPlatformOverlays?.(c, ctx.getBoard(state.boardId), {
+        boardId: state.boardId,
+        width: canvas.width,
+        height: canvas.height,
+        now,
+        output: isFinalOutput,
+      });
+
       window.TT_BEAMER_XENO_HUD?.drawBoardHighlights?.(c, ctx.getBoard(state.boardId), {
         width: canvas.width,
         height: canvas.height,
         now,
       });
 
-      const isFinalOutput = ctx.getOutputRole() === ctx.OUTPUT_ROLE_FINAL;
-      if (isFinalOutput && window.TT_BEAMER_XENO_HUD?.isHudActive?.()) {
-        // Composite Xeno HUD into the single off-DOM overlay canvas on /ssr
+      if (isFinalOutput && (window.TT_BEAMER_XENO_HUD?.isHudActive?.() || window.TT_BEAMER_PLATFORM_HUD?.isHudActive?.())) {
+        // Composite Xeno & Platform HUDs into the single off-DOM overlay canvas on /ssr
         // so Windows DirectComposition / TabCapture sees only one output canvas.
         const ow = window.innerWidth;
         const oh = window.innerHeight;
@@ -1954,11 +1962,22 @@
         if (objectCanvas.height !== oh) objectCanvas.height = oh;
         const octx = objectCanvas.getContext("2d");
         if (!paintedObjects && octx) octx.clearRect(0, 0, ow, oh);
-        if (octx && window.TT_BEAMER_XENO_HUD.drawProjectorHud({
+        if (octx && window.TT_BEAMER_XENO_HUD?.isHudActive?.() && window.TT_BEAMER_XENO_HUD.drawProjectorHud({
           now,
           output: true,
           uiView: state.uiView,
           alignMode: state.alignMode,
+          targetContext: octx,
+          targetWidth: ow,
+          targetHeight: oh,
+          board: ctx.getBoard(state.boardId),
+        })) {
+          paintedObjects = true;
+          objectCanvasDirty = true;
+        }
+        if (octx && window.TT_BEAMER_PLATFORM_HUD?.isHudActive?.() && window.TT_BEAMER_PLATFORM_HUD.drawProjectorHud({
+          now,
+          output: true,
           targetContext: octx,
           targetWidth: ow,
           targetHeight: oh,
@@ -1980,6 +1999,11 @@
           output: false,
           uiView: state.uiView,
           alignMode: state.alignMode,
+          board: ctx.getBoard(state.boardId),
+        });
+        window.TT_BEAMER_PLATFORM_HUD?.drawProjectorHud?.({
+          now,
+          output: false,
           board: ctx.getBoard(state.boardId),
         });
       }

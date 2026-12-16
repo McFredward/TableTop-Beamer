@@ -1,7 +1,9 @@
 import { isIP } from "node:net";
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const FRAMES_PER_SECOND = 2;
+const DEFAULT_FRAMES_PER_SECOND = 10;
+const MIN_FRAMES_PER_SECOND = 1;
+const MAX_FRAMES_PER_SECOND = 30;
 const JPEG_SIZE_MARKERS = new Set([0xc0, 0xc1, 0xc2]);
 
 export function jpegDimensions(jpeg) {
@@ -28,11 +30,24 @@ export function jpegDimensions(jpeg) {
   return null;
 }
 
-export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
+export function createOutputCameraUpload({
+  address,
+  staleMs = 5000,
+  defaultFps = DEFAULT_FRAMES_PER_SECOND,
+  defaultHighRes = false,
+} = {}) {
   let ipv4;
   let addressRevision = 0;
+  let targetFps = Math.max(MIN_FRAMES_PER_SECOND, Math.min(MAX_FRAMES_PER_SECOND, Math.round(Number(defaultFps) || DEFAULT_FRAMES_PER_SECOND)));
+  let highResMode = Boolean(defaultHighRes);
   let frame = null;
   let detail = null;
+  let lastErrorName = null;
+  let videoInputCount = null;
+  let consecutiveFailures = 0;
+  let healing = false;
+  let lastHealOutcome = null;
+  let lastHealAt = null;
   let framesReceived = 0;
   let generation = 0;
   let pending = false;
@@ -40,6 +55,23 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
   let intervalStart = 0;
   let intervalFrames = 0;
   let intervalBytes = 0;
+
+  function setTargetFps(fps) {
+    const n = Math.round(Number(fps));
+    if (!Number.isFinite(n)) return targetFps;
+    targetFps = Math.max(MIN_FRAMES_PER_SECOND, Math.min(MAX_FRAMES_PER_SECOND, n));
+    return targetFps;
+  }
+
+  function setHighResMode(enabled) {
+    highResMode = Boolean(enabled);
+  }
+
+  function setHealingState({ active = false, outcome = null } = {}) {
+    healing = Boolean(active);
+    if (outcome !== undefined) lastHealOutcome = outcome;
+    if (active || outcome) lastHealAt = new Date().toISOString();
+  }
 
   function setAddress(value) {
     const next = value?.trim();
@@ -49,6 +81,11 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
     addressRevision++;
     frame = null;
     detail = null;
+    lastErrorName = null;
+    videoInputCount = null;
+    consecutiveFailures = 0;
+    healing = false;
+    lastHealOutcome = null;
     rate = null;
   }
   setAddress(address);
@@ -58,8 +95,14 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
     return ipv4 !== null && ipv4 === peer;
   }
 
+  function effectiveStaleMs() {
+    // Give full-resolution calibration frames generous headroom so a transient Wi-Fi pause
+    // never bumps `generation` and aborts an active auto-calibration run.
+    return highResMode ? Math.max(staleMs, 10_000) : staleMs;
+  }
+
   function latestFrame() {
-    return frame && performance.now() - frame.arrival < staleMs ? frame : null;
+    return frame && performance.now() - frame.arrival < effectiveStaleMs() ? frame : null;
   }
 
   async function upload(req, readRawBody) {
@@ -79,7 +122,7 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
 
     pending = true;
     const revision = addressRevision;
-    const timeout = setTimeout(() => req.destroy(), staleMs);
+    const timeout = setTimeout(() => req.destroy(), effectiveStaleMs());
     timeout.unref();
     try {
       const jpeg = await readRawBody(req, { maxBytes: MAX_BYTES });
@@ -99,6 +142,10 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
       }
       frame = { jpeg, ...dimensions, arrival, generation, sequence: ++framesReceived, receivedAt: new Date().toISOString() };
       detail = null;
+      lastErrorName = null;
+      consecutiveFailures = 0;
+      healing = false;
+      lastHealOutcome = null;
       const elapsed = arrival - intervalStart;
       if (elapsed >= 1000) {
         rate = {
@@ -109,7 +156,13 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
         intervalFrames = 0;
         intervalBytes = 0;
       }
-      return { code: 204 };
+      return {
+        code: 204,
+        headers: {
+          "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
+          "X-Camera-High-Res": highResMode ? "1" : "0",
+        },
+      };
     } catch {
       return { code: 400, error: "Incomplete camera frame" };
     } finally {
@@ -128,8 +181,29 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
       const raw = await readRawBody(req, { maxBytes: 1024 });
       const parsed = JSON.parse(raw.toString("utf8"));
       const msg = typeof parsed?.detail === "string" ? parsed.detail.trim().slice(0, 240) : "";
+      const errName = typeof parsed?.errorName === "string" ? parsed.errorName.trim().slice(0, 64) : null;
+      const vidCount = Number.isInteger(parsed?.videoInputCount) && parsed.videoInputCount >= 0 ? parsed.videoInputCount : null;
+      const failCount = Number.isInteger(parsed?.consecutiveFailures) && parsed.consecutiveFailures >= 0 ? parsed.consecutiveFailures : 0;
+      const healRequested = Boolean(parsed?.healRequested);
       detail = msg || null;
-      return { code: 204 };
+      lastErrorName = errName || null;
+      if (vidCount !== null) videoInputCount = vidCount;
+      consecutiveFailures = failCount;
+      return {
+        code: 204,
+        headers: {
+          "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
+          "X-Camera-High-Res": highResMode ? "1" : "0",
+          ...(healing ? { "X-Camera-Healing": "1" } : {}),
+        },
+        report: {
+          detail,
+          errorName: lastErrorName,
+          videoInputCount,
+          consecutiveFailures,
+          healRequested,
+        },
+      };
     } catch {
       return { code: 400, error: "Invalid camera status payload" };
     }
@@ -138,8 +212,15 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
   return {
     get enabled() { return ipv4 !== null; },
     setAddress,
+    setTargetFps,
+    getTargetFps: () => targetFps,
+    setHighResMode,
+    getHighResMode: () => highResMode,
+    setHealingState,
     config(req) {
-      return isAllowed(req) ? { enabled: true, fps: FRAMES_PER_SECOND } : { enabled: false };
+      return isAllowed(req)
+        ? { enabled: true, fps: highResMode ? Math.min(targetFps, 3) : targetFps, highRes: highResMode }
+        : { enabled: false };
     },
     upload,
     reportStatus,
@@ -150,7 +231,14 @@ export function createOutputCameraUpload({ address, staleMs = 3000 } = {}) {
         source: "output-browser",
         status: fresh ? "streaming" : frame ? "stale" : "waiting",
         detail: fresh ? null : detail,
+        healing: !fresh && healing,
+        lastHealOutcome: fresh ? null : lastHealOutcome,
+        lastHealAt: fresh ? null : lastHealAt,
+        lastErrorName: fresh ? null : lastErrorName,
+        videoInputCount: fresh ? null : videoInputCount,
         framesReceived,
+        targetFps,
+        highResMode,
         frame: fresh && {
           sequence: fresh.sequence, width: fresh.width, height: fresh.height,
           receivedAt: fresh.receivedAt, ageMs: Math.round(performance.now() - fresh.arrival),

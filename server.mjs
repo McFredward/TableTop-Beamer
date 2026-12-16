@@ -27,12 +27,19 @@ import { createXenoAiProviders } from "./src/server/xeno-ai-providers.mjs";
 import { createXenoVoiceService } from "./src/server/xeno-ai-voice.mjs";
 import { createXenoAiEngine } from "./src/server/xeno-ai-engine.mjs";
 import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
+import { normalizePlatformConfig, normalizeTableShape } from "./src/app/lib/domain/platform-board.js";
+import { createPlatformService } from "./src/server/platform-service.mjs";
+import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
+import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
+import { createBaseSegVision, projectDetectionsToBoard } from "./src/server/base-seg-vision.mjs";
+import { rosterImporterExtension } from "./src/server/extensions/roster-importer.mjs";
+import { soloAiDirectorExtension } from "./src/server/extensions/solo-ai-director.mjs";
 import appInfo from "./package.json" with { type: "json" };
 import outputCameraDefaults from "./config/output-camera.json" with { type: "json" };
 import cameraModelPresets from "./config/camera-models.json" with { type: "json" };
 import { isIPv4 } from "node:net";
 import { readFile, writeFile, stat, appendFile, mkdir, readdir, rename, unlink } from "node:fs/promises";
-import { createReadStream, readFileSync, readdirSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { spawn } from "node:child_process";
@@ -98,7 +105,31 @@ const cameraSetupAvailable = fixedCameraAddress === undefined && !nativeCameraUr
 const cameraReceiver = createCameraReceiver({ sourceUrl: nativeCameraUrl });
 const outputCamera = createOutputCameraUpload({
   address: cameraSetupAvailable ? readPairedCameraAddress(PAIRED_CAMERA_PATH) ?? outputCameraDefaults.piAddress : fixedCameraAddress,
+  defaultFps: 2,
+  defaultHighRes: true,
 });
+let platformLiveCameraFps = 10;
+function isLiveTrackCameraBoard(boardId) {
+  const bId = normalizeNonEmptyString(boardId);
+  if (!bId) return false;
+  if (bId === "wargame") return true;
+  const board = readConfiguredBoard(bId);
+  const plat = board?.platform;
+  return Boolean(plat && (plat.boardType === "freeform" || plat.boardType === "table" || plat.cameraMode === "live-track"));
+}
+function syncCameraStreamModeForBoard(boardId = getPlatformActiveBoardId()) {
+  if (calibration?.current?.()) {
+    outputCamera.setHighResMode?.(true);
+    return;
+  }
+  if (isLiveTrackCameraBoard(boardId)) {
+    outputCamera.setHighResMode?.(false);
+    outputCamera.setTargetFps?.(platformLiveCameraFps);
+  } else {
+    outputCamera.setHighResMode?.(true);
+    outputCamera.setTargetFps?.(2);
+  }
+}
 const cameraInput = () => outputCamera.enabled ? outputCamera : cameraReceiver;
 const cameraVision = createCameraVision({ latestFrame: () => cameraInput().latestFrame() });
 const cameraAutomation = createCameraAutomation();
@@ -180,6 +211,381 @@ const handleXenoAiRoute = createXenoAiRouteHandler({
   parseJsonBody,
   sendJson,
 });
+const genericAiTts = createGenericAiTtsService({
+  providers: xenoAiProviders,
+  voiceService: xenoAiVoice,
+  credentialsStore: xenoAiCredentials,
+  getSpeechLanguage: () => speechLanguage,
+});
+const platformService = createPlatformService({
+  stateFile: process.env.TT_BEAMER_PLATFORM_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-platform-state.json"),
+  getBoard: (boardId) => readConfiguredBoard(boardId),
+  persistBoardPlatform: async (boardId, normalized) => {
+    await persistBoardProfileToBoardFile(boardId, { platform: normalized });
+  },
+  persistBoardRooms: async (boardId, roomCatalog) => {
+    await persistBoardProfileToBoardFile(boardId, { roomCatalog });
+  },
+  publishUpdate(platform) {
+    for (const { role, socket } of liveClients.values()) {
+      if (role === "control" || role === "final-output") {
+        sendLiveSocketMessage(socket, { type: "platform-state", platform });
+      }
+    }
+  },
+  onTriggerAction: async ({ boardId, trigger }) => {
+    if (trigger?.action?.kind === "speak" && trigger.action.text) {
+      await genericAiTts.speak({ text: trigger.action.text });
+    } else if (trigger?.action?.kind === "extension-action" && trigger.action.extensionId) {
+      await platformExtensionHost.invoke(trigger.action.extensionId, trigger.action.extensionAction || "run", {}, boardId);
+    }
+  },
+});
+const platformExtensionHost = createPlatformExtensionHost({
+  platformService,
+  aiTtsService: genericAiTts,
+  getBoard: (boardId) => readConfiguredBoard(boardId),
+  getCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
+  extensionsDir: path.join(ROOT_DIR, "extensions"),
+});
+platformExtensionHost.register(rosterImporterExtension);
+platformExtensionHost.register(soloAiDirectorExtension);
+void platformExtensionHost.discoverDirectory();
+
+function getPlatformActiveBoardId() {
+  if (liveSessionState.snapshot.selectedBoard) return liveSessionState.snapshot.selectedBoard;
+  try {
+    const saved = JSON.parse(readFileSync(ACTIVE_BOARD_JSON_PATH, "utf8"))?.boardId;
+    if (typeof saved === "string" && saved.trim()) return saved.trim();
+  } catch { /* no active-board.json yet */ }
+  return "default";
+}
+
+function sanitizePreviewRuler(rawRuler) {
+  if (!isPlainObject(rawRuler) || !Array.isArray(rawRuler.start) || !Array.isArray(rawRuler.end)) return null;
+  const sx = Number(rawRuler.start[0]);
+  const sy = Number(rawRuler.start[1]);
+  const ex = Number(rawRuler.end[0]);
+  const ey = Number(rawRuler.end[1]);
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(ex) || !Number.isFinite(ey)) return null;
+  return {
+    id: "preview-ruler",
+    start: [Math.min(1, Math.max(0, sx)), Math.min(1, Math.max(0, sy))],
+    end: [Math.min(1, Math.max(0, ex)), Math.min(1, Math.max(0, ey))],
+    color: typeof rawRuler.color === "string" ? rawRuler.color.slice(0, 32) : "#38bdf8",
+    checkLoS: rawRuler.checkLoS === true,
+    rangeBands: Array.isArray(rawRuler.rangeBands)
+      ? rawRuler.rangeBands.map(Number).filter(n => Number.isFinite(n) && n > 0).slice(0, 8)
+      : [6, 12, 18, 24],
+  };
+}
+
+function broadcastPlatformPreviewRuler(boardId, rawRuler, excludeSocket = null) {
+  const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
+  const preview = sanitizePreviewRuler(rawRuler);
+  for (const { role: cRole, socket: cSock } of liveClients.values()) {
+    if (cSock === excludeSocket || cSock.destroyed) continue;
+    if (cRole === "control" || cRole === "final-output") {
+      sendLiveSocketMessage(cSock, { type: "platform-ruler-preview", boardId: bId, ruler: preview });
+    }
+  }
+}
+
+function broadcastPlatformPreviewStamp(boardId, rawStamp, excludeSocket = null) {
+  const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
+  const preview = rawStamp && typeof rawStamp === "object" ? rawStamp : null;
+  for (const { role: cRole, socket: cSock } of liveClients.values()) {
+    if (cSock === excludeSocket || cSock.destroyed) continue;
+    if (cRole === "control" || cRole === "final-output") {
+      sendLiveSocketMessage(cSock, { type: "platform-stamp-preview", boardId: bId, stamp: preview });
+    }
+  }
+}
+
+function broadcastPlatformScalePreview(boardId, rawScaleCheck) {
+  const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
+  let scaleCheck = null;
+  if (rawScaleCheck && typeof rawScaleCheck === "object") {
+    const barSpan = Number.isFinite(Number(rawScaleCheck.barSpan))
+      ? Math.max(0.10, Math.min(0.80, Number(rawScaleCheck.barSpan)))
+      : 0.30;
+    const width = Number(rawScaleCheck.width) > 0 && Number(rawScaleCheck.width) <= 5000 ? Number(rawScaleCheck.width) : null;
+    const height = Number(rawScaleCheck.height) > 0 && Number(rawScaleCheck.height) <= 5000 ? Number(rawScaleCheck.height) : null;
+    const unit = rawScaleCheck.unit === "cm" || rawScaleCheck.unit === "mm" ? rawScaleCheck.unit : "in";
+    scaleCheck = { barSpan, width, height, unit, spotlight: rawScaleCheck.spotlight !== false };
+  }
+  for (const { role: cRole, socket: cSock } of liveClients.values()) {
+    if (cSock.destroyed) continue;
+    if (cRole === "control" || cRole === "final-output") {
+      sendLiveSocketMessage(cSock, { type: "platform-scale-preview", boardId: bId, scaleCheck });
+    }
+  }
+}
+
+function broadcastPlatformScanPattern(boardId, pattern) {
+  let sent = 0;
+  for (const { role: cRole, socket: cSock } of liveClients.values()) {
+    if (cSock.destroyed) continue;
+    if (cRole === "final-output") {
+      sendLiveSocketMessage(cSock, { type: "calibration-pattern", pattern: pattern ?? null });
+      sent++;
+    }
+  }
+  return sent;
+}
+
+function getPlatformCameraCalibrationMap(boardId) {
+  const bId = normalizeNonEmptyString(boardId) || getPlatformActiveBoardId();
+  if (!bId) return null;
+  let profiles = null;
+  try {
+    const all = JSON.parse(readFileSync(PROJECTION_PROFILES_PATH, "utf8"));
+    profiles = all?.[bId] ?? null;
+  } catch {
+    profiles = null;
+  }
+  const activeSnap = liveSessionState.snapshot.runtime?.lastAlignGridSnapshot;
+  const activeProfileId = activeSnap?.boardId === bId ? activeSnap?.profileId : null;
+  const activeSnapMatchesBoard = Boolean(
+    activeSnap?.boardId === bId
+    && Array.isArray(activeSnap?.points)
+    && activeSnap.points.length >= 4
+    && (!activeProfileId || activeProfileId.startsWith("unsaved-") || Boolean(profiles?.[activeProfileId])),
+  );
+  const candidates = [];
+  if (activeProfileId && profiles?.[activeProfileId]) candidates.push([activeProfileId, profiles[activeProfileId]]);
+  if (profiles?.[AUTO_CALIBRATED_PROFILE]) candidates.push([AUTO_CALIBRATED_PROFILE, profiles[AUTO_CALIBRATED_PROFILE]]);
+  if (profiles && typeof profiles === "object") {
+    for (const [name, prof] of Object.entries(profiles)) {
+      if (prof && typeof prof === "object") candidates.push([name, prof]);
+    }
+  }
+  const chosen = candidates.find(([, prof]) => Array.isArray(prof?.objectCalibration?.surface) && prof.objectCalibration.surface.length > 0)
+    ?? candidates[0]
+    ?? null;
+  const profileId = chosen?.[0] ?? (activeSnapMatchesBoard ? activeProfileId : null) ?? null;
+  const profile = chosen?.[1] ?? null;
+  const grid = activeSnapMatchesBoard
+    ? { srcXs: activeSnap.srcXs, srcYs: activeSnap.srcYs, points: activeSnap.points }
+    : (profile && Array.isArray(profile.points) ? { srcXs: profile.srcXs, srcYs: profile.srcYs, points: profile.points } : null);
+  const surface = Array.isArray(profile?.objectCalibration?.surface) ? profile.objectCalibration.surface : null;
+  return { profileId, grid, surface };
+}
+
+const baseSegVision = createBaseSegVision({ rootDir: ROOT_DIR, env: process.env });
+process.on("exit", () => baseSegVision.stop());
+const handlePlatformRoute = createPlatformRouteHandler({
+  platformService,
+  extensionHost: platformExtensionHost,
+  getActiveBoardId: getPlatformActiveBoardId,
+  getBoard: (boardId) => readConfiguredBoard(boardId),
+  broadcastPreviewRuler: (boardId, ruler) => broadcastPlatformPreviewRuler(boardId, ruler),
+  broadcastPreviewStamp: (boardId, stamp) => broadcastPlatformPreviewStamp(boardId, stamp),
+  broadcastScalePreview: (boardId, scaleCheck) => broadcastPlatformScalePreview(boardId, scaleCheck),
+  broadcastScanPattern: (boardId, pattern) => broadcastPlatformScanPattern(boardId, pattern),
+  getCameraCalibrationMap: (boardId) => getPlatformCameraCalibrationMap(boardId),
+  getCameraStreamSettings: () => {
+    const snap = cameraInput()?.snapshot?.();
+    return {
+      targetFps: outputCamera.getTargetFps?.() ?? 10,
+      streamFps: snap?.rate?.fps ?? null,
+      highResMode: outputCamera.getHighResMode?.() ?? false,
+    };
+  },
+  setCameraStreamSettings: ({ fps } = {}) => {
+    const nextFps = outputCamera.setTargetFps?.(fps) ?? 10;
+    if (Number.isFinite(Number(fps))) platformLiveCameraFps = nextFps;
+    return { targetFps: nextFps };
+  },
+  saveBoardAssetDataUrl: async (prefix, dataUrl) => {
+    const safePrefix = sanitizeBoardFileName(prefix) || "board-asset";
+    const match = /^data:image\/(jpeg|png|webp);base64,([a-zA-Z0-9+/=\s]+)$/.exec(String(dataUrl || "").trim());
+    if (!match) return null;
+    const ext = match[1] === "jpeg" ? "jpg" : match[1];
+    const buf = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+    if (!buf.length || buf.length > 10 * 1024 * 1024) return null;
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    const fileName = `${safePrefix}-${Date.now().toString(36)}.${ext}`;
+    await writeFile(path.join(BOARD_ASSETS_DIR, fileName), buf);
+    return `/config/boards/assets/${fileName}`;
+  },
+  saveNewBoard: async (board) => {
+    await mkdir(BOARD_STORAGE_DIR, { recursive: true });
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    let safeId = sanitizeBoardFileName(board.boardId) || `board-${Date.now().toString(36)}`;
+    let jsonPath = path.join(BOARD_STORAGE_DIR, `${safeId}.json`);
+    let suffix = 2;
+    while (BUILTIN_BOARD_IDS.has(safeId) || await pathExists(jsonPath)) {
+      safeId = `${sanitizeBoardFileName(board.boardId) || "board"}-${suffix++}`;
+      jsonPath = path.join(BOARD_STORAGE_DIR, `${safeId}.json`);
+    }
+    const w = Math.max(200, Math.round(board.metadata?.imageWidth || 1760));
+    const h = Math.max(200, Math.round(board.metadata?.imageHeight || 1200));
+    const svgName = `${safeId}-surface.svg`;
+    const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="#000000"/></svg>\n`;
+    await writeFile(path.join(BOARD_ASSETS_DIR, svgName), svgContent, "utf8");
+    const savedBoard = {
+      ...board,
+      boardId: safeId,
+      metadata: {
+        ...board.metadata,
+        imageSrc: `/config/boards/assets/${svgName}`,
+        imageWidth: w,
+        imageHeight: h,
+      },
+      insideFx: board.insideFx ?? { animations: [] },
+      outsideFx: board.outsideFx ?? { enabled: false, animations: [] },
+      roomFx: board.roomFx ?? { animations: [] },
+    };
+    const envelope = {
+      schema: BOARD_IMPORT_SCHEMA,
+      importedAt: new Date().toISOString(),
+      board: savedBoard,
+    };
+    await writeFile(jsonPath, `${JSON.stringify(envelope, null, 2)}\n`, "utf8");
+    return savedBoard;
+  },
+  persistBoardFull: async (boardId, updatedBoard) => {
+    await persistBoardProfileToBoardFile(boardId, {
+      roomCatalog: updatedBoard.roomCatalog,
+      roomClusters: updatedBoard.roomClusters,
+      platform: updatedBoard.platform,
+      ...(updatedBoard.shipAmbience ? { shipAmbience: updatedBoard.shipAmbience } : {}),
+    });
+  },
+  captureCameraSnapshot: async (boardId) => {
+    const frame = cameraInput()?.latestFrame?.();
+    if (!frame?.jpeg?.length) return null;
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    const safeId = sanitizeBoardFileName(boardId) || "board";
+    const fileName = `${safeId}-table-snapshot-${Date.now().toString(36)}.jpg`;
+    await writeFile(path.join(BOARD_ASSETS_DIR, fileName), frame.jpeg);
+    return `/config/boards/assets/${fileName}`;
+  },
+  getLatestCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
+  getCameraStatusSnapshot: () => outputCamera.snapshot(),
+  updateBoardSurfaceImage: async (boardId, { dataUrl, width, height } = {}) => {
+    const safeId = sanitizeBoardFileName(boardId);
+    if (!safeId) throw new Error("Invalid board ID.");
+    const match = /^data:image\/(jpeg|png|webp);base64,([a-zA-Z0-9+/=\s]+)$/.exec(String(dataUrl || "").trim());
+    if (!match) throw new Error("Invalid rectified table image format.");
+    const ext = match[1] === "jpeg" ? "jpg" : match[1];
+    const buf = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+    if (!buf.length || buf.length > 10 * 1024 * 1024) throw new Error("Rectified table image size is out of bounds.");
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    const fileName = `${safeId}-table-${Date.now().toString(36)}.${ext}`;
+    await writeFile(path.join(BOARD_ASSETS_DIR, fileName), buf);
+    const imageSrc = `/config/boards/assets/${fileName}`;
+    const imgW = Math.max(100, Math.min(8192, Math.round(Number(width) || 1400)));
+    const imgH = Math.max(100, Math.min(8192, Math.round(Number(height) || 960)));
+    const filePath = path.join(BOARD_STORAGE_DIR, `${safeId}.json`);
+    if (await pathExists(filePath)) {
+      const outer = JSON.parse(await readFile(filePath, "utf8"));
+      const inner = outer?.board ?? outer;
+      if (inner && typeof inner === "object") {
+        inner.metadata = {
+          ...(inner.metadata ?? {}),
+          imageSrc,
+          imageWidth: imgW,
+          imageHeight: imgH,
+          source: inner.metadata?.source === "platform-blank" ? "platform-table" : (inner.metadata?.source || "platform-table"),
+        };
+        if (outer.board) outer.board = inner;
+        await writeFile(filePath, `${JSON.stringify(outer, null, 2)}\n`, "utf8");
+      }
+    }
+    return { imageSrc, imageWidth: imgW, imageHeight: imgH };
+  },
+  getBaseModelStatus: () => {
+    const st = baseSegVision.status();
+    if (st.available && !st.running) void baseSegVision.warmup();
+    return st;
+  },
+  battlemapsDir: path.join(ROOT_DIR, "config", "battlemaps"),
+  readRawBody,
+  detectBaseObjects: async (targetBoardId, { conf = 0.35, battlemapBase64 = null, battlemapKey = null, mode = "auto" } = {}) => {
+    const st = baseSegVision.status();
+    if (!st.available) return { ok: true, available: false, detections: [] };
+    const frame = cameraInput()?.latestFrame?.() ?? null;
+    if (!frame?.jpeg?.length) return { ok: true, available: true, detections: [], reason: "no-camera-frame" };
+    const map = getPlatformCameraCalibrationMap(targetBoardId);
+    const snap = platformService.getSnapshot(targetBoardId);
+    const phys = snap?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+    const unitScale = phys.unit === "cm" ? 1 / 2.54 : phys.unit === "mm" ? 1 / 25.4 : 1;
+    const boardWIn = (Number(phys.width) || 44) * unitScale;
+    const boardHIn = (Number(phys.height) || 30) * unitScale;
+
+    const bm = snap?.battlemap ?? null;
+    let battlemapPath = null;
+    if (bm?.src && bm.mediaType !== "video" && /^\/config\/(?:battlemaps|boards\/assets)\/[\w .@()+-]+\.(?:png|jpe?g|webp)$/i.test(bm.src)) {
+      const candidate = path.resolve(ROOT_DIR, bm.src.replace(/^\/+/, ""));
+      if (candidate.startsWith(path.resolve(ROOT_DIR, "config")) && existsSync(candidate)) {
+        battlemapPath = candidate;
+      }
+    }
+    const snapSrc = snap?.config?.surface?.snapshotSrc;
+    let tableRefPath = null;
+    if (typeof snapSrc === "string" && /^\/config\/boards\/assets\/[\w.-]+\.(?:png|jpe?g|webp)$/i.test(snapSrc)) {
+      const candidate = path.resolve(ROOT_DIR, snapSrc.replace(/^\/+/, ""));
+      if (candidate.startsWith(path.resolve(ROOT_DIR, "config")) && existsSync(candidate)) {
+        tableRefPath = candidate;
+      }
+    }
+    const blackoutActive = Boolean(bm?.src && bm.blackoutBases !== false && snap?.baseDetectionOptions?.blackoutBases !== false);
+    const prevBlackoutPolys = blackoutActive
+      ? (snap?.detectedBases ?? []).map(b => {
+        if (Array.isArray(b.polyNorm) && b.polyNorm.length >= 4) return b.polyNorm;
+        const rx = (Number(b.radiusIn) || 0.63) / Math.max(1, boardWIn);
+        const ry = (Number(b.radiusIn) || 0.63) / Math.max(1, boardHIn);
+        const pts = [];
+        for (let k = 0; k < 16; k++) {
+          const a = (Math.PI * 2 * k) / 16;
+          pts.push([b.x + Math.cos(a) * rx, b.y + Math.sin(a) * ry]);
+        }
+        return pts;
+      })
+      : null;
+    const prevBlackoutPadMm = blackoutActive
+      ? Number(bm?.blackoutPaddingMm ?? snap?.baseDetectionOptions?.blackoutPaddingMm ?? 3)
+      : 0;
+    const resolvedBmKey = battlemapKey || (bm?.src ? `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}` : null);
+    const effectiveMode = mode !== "auto" ? mode : ((bm?.src || battlemapBase64) ? "foreground-mask" : "auto");
+
+    const raw = await baseSegVision.detectBasesFromJpeg(frame.jpeg, {
+      mode: effectiveMode,
+      grid: map?.grid ?? null,
+      surface: map?.surface ?? null,
+      boardWidthIn: boardWIn,
+      boardHeightIn: boardHIn,
+      conf,
+      battlemapBase64: battlemapBase64 || null,
+      battlemapKey: resolvedBmKey,
+      battlemapPath,
+      battlemapFit: bm?.fit || "stretch",
+      battlemapRotationDeg: Number(bm?.rotationDeg) || 0,
+      battlemapBrightness: Number.isFinite(Number(bm?.brightness)) ? Number(bm.brightness) : 1.0,
+      tableRefPath,
+      prevBlackoutPolys,
+      prevBlackoutPadMm,
+      fogOfWar: snap?.fogOfWar?.enabled ? snap.fogOfWar : null,
+    });
+    if (!raw?.ok) return raw;
+    const projected = (!raw.alreadyProjected && map?.grid && map?.surface)
+      ? projectDetectionsToBoard(raw.detections, map.grid, map.surface, boardWIn, boardHIn)
+      : raw.detections;
+    return {
+      ok: true,
+      available: true,
+      provider: raw.provider,
+      mode: raw.mode,
+      elapsedMs: raw.elapsedMs,
+      projected: Boolean(raw.alreadyProjected || (map?.grid && map?.surface)),
+      detections: projected,
+    };
+  },
+  parseJsonBody,
+  sendJson,
+});
 const GLOBAL_DEFAULTS_PATH = path.join(ROOT_DIR, "config", "global-defaults.json");
 const SPEECH_LANGUAGE_PATH = path.join(ROOT_DIR, "config", "runtime-speech-language.json");
 let speechLanguage = "de";
@@ -245,8 +651,10 @@ const BOARD_PACKAGE_IMAGE_FIELDS = {
   boardImagePath: "imageSrc",
   calibrationImagePath: "calibrationImageSrc",
 };
-// Phase 16: no more builtin board IDs — all boards are catalog entries.
-const BUILTIN_BOARD_IDS = new Set();
+const WARGAME_MODE_BOARD_ID = "wargame";
+const BUILTIN_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
+const NON_EXPORTABLE_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
+const BATTLEMAPS_DIR = path.join(ROOT_DIR, "config", "battlemaps");
 
 // Phase 26: per-board live-state fields stored inline in
 // config/boards/<id>.json. Anything in this list is what used to
@@ -280,6 +688,7 @@ const BOARD_PROFILE_FIELDS = Object.freeze([
   "shipAmbience",
   "xenoAi",
   "cameraTracks",
+  "platform",
 ]);
 
 // ── Per-board video codec (Phase 58 hotfix, 2026-06-28) ──
@@ -1988,6 +2397,7 @@ function applyContextUpdatePatch(payload) {
     nextRuntime.runningAnimations = buildDefaultAnimationsForBoard(selectedBoard);
     cameraEventOccurrences.delete(selectedBoard);
     cameraAutomation.reset();
+    syncCameraStreamModeForBoard(selectedBoard);
   }
 
   if (atomicSwitchTransactionId) {
@@ -2306,9 +2716,53 @@ function applyLiveMutation({
     // effective codec actually changed.
     if (nextBoardForCodec && nextBoardForCodec !== prevBoardForCodec) {
       projectionObjects.changeBoard();
-      const name = sanitizeProfileName(readConfiguredBoard(nextBoardForCodec)?.lastUsedProfileName) ?? null;
-      const stored = readNamedProjectionProfile(nextBoardForCodec, name);
-      useProjectionObjectProfile(nextBoardForCodec, { ...stored, profileId: name }, true, stored);
+      const boardDef = readConfiguredBoard(nextBoardForCodec);
+      let pickName = sanitizeProfileName(boardDef?.lastUsedProfileName) ?? null;
+      let stored = pickName ? readNamedProjectionProfile(nextBoardForCodec, pickName) : null;
+      if (!stored) {
+        const allProfs = readProjectionProfilesSync();
+        const forBoard = allProfs?.[nextBoardForCodec];
+        if (forBoard && typeof forBoard === "object") {
+          const first = Object.keys(forBoard).sort()[0] ?? null;
+          if (first) {
+            pickName = first;
+            stored = forBoard[first];
+          }
+        }
+      }
+      useProjectionObjectProfile(nextBoardForCodec, { ...stored, profileId: pickName }, true, stored);
+      const curGrid = readRuntimeSnapshot().lastAlignGridSnapshot;
+      if (
+        stored && Array.isArray(stored.srcXs) && Array.isArray(stored.srcYs) && Array.isArray(stored.points) && stored.points.length > 0 &&
+        (!curGrid || curGrid.boardId !== nextBoardForCodec)
+      ) {
+        const syncedGrid = {
+          boardId: nextBoardForCodec,
+          srcXs: stored.srcXs.slice(),
+          srcYs: stored.srcYs.slice(),
+          points: stored.points.map((pt) => ({ row: Number(pt.row), col: Number(pt.col), x: Number(pt.x), y: Number(pt.y) })),
+          profileId: pickName,
+          originatorClientId: "server-board-switch",
+          at: new Date().toISOString(),
+          isBaseline: true,
+        };
+        nextSnapshotPatch = {
+          ...nextSnapshotPatch,
+          runtime: {
+            ...readRuntimeSnapshot(),
+            ...(nextSnapshotPatch?.runtime ?? {}),
+            lastAlignGridSnapshot: syncedGrid,
+          },
+        };
+        persistActiveGrid({
+          rootDir: ROOT_DIR,
+          boardId: nextBoardForCodec,
+          srcXs: syncedGrid.srcXs,
+          srcYs: syncedGrid.srcYs,
+          points: syncedGrid.points,
+          profileId: pickName,
+        }).catch(() => {});
+      }
       void persistActiveBoardId(nextBoardForCodec)
         .then(() => maybeRestartSsrForCodec("board-switch"))
         .catch(() => {});
@@ -2370,10 +2824,12 @@ function applyLiveMutation({
         + `profile=${payload.profileId}`,
       );
     }
+    const gridBoardId = normalizeNonEmptyString(payload.boardId) || liveSessionState.snapshot.selectedBoard || null;
     nextSnapshotPatch = {
       runtime: {
         ...readRuntimeSnapshot(),
         lastAlignGridSnapshot: {
+          boardId: gridBoardId,
           srcXs: payload.srcXs.slice(),
           srcYs: payload.srcYs.slice(),
           points: payload.points.map((pt) => ({
@@ -2397,13 +2853,14 @@ function applyLiveMutation({
     if (payload.isBaseline) {
       _setAlignModeDirty(false, "align-grid-snapshot-baseline");
     }
-    useProjectionObjectProfile(liveSessionState.snapshot.selectedBoard, payload, Boolean(payload.isBaseline));
+    useProjectionObjectProfile(gridBoardId || liveSessionState.snapshot.selectedBoard, payload, Boolean(payload.isBaseline));
     // Phase-31 h41: persist the active grid to disk so the SSR Chromium
     // tab's next boot and any newly-connecting client picks it up via
     // live-hello + the h40 apply path. Debounced 200 ms inside
     // persistActiveGrid; fire-and-forget here.
     persistActiveGrid({
       rootDir: ROOT_DIR,
+      boardId: gridBoardId,
       srcXs: payload.srcXs,
       srcYs: payload.srcYs,
       points: payload.points,
@@ -2738,6 +3195,7 @@ function publishCalibrationPreview(preview) {
 
 function endCalibration(id) {
   const output = calibration.stop(id);
+  syncCameraStreamModeForBoard(liveSessionState.snapshot.selectedBoard);
   if (!output) return;
   cameraAutomation.reset();
   publishCalibrationPreview(null);
@@ -3003,6 +3461,7 @@ function attachLiveWebSocket(server) {
       serverBootId: SERVER_BOOT_ID,
       projectionObjects: projectionObjects.frame(liveSessionState.snapshot.selectedBoard),
       xenoAi: xenoAiEngine.getPublicSnapshot(liveSessionState.snapshot.selectedBoard),
+      platform: platformService.getSnapshot(getPlatformActiveBoardId()),
       ...(role === "final-output" && { outputRevision: OUTPUT_REVISION }),
       replay: {
         mode: "snapshot-base-version",
@@ -3052,6 +3511,30 @@ function attachLiveWebSocket(server) {
               projectionObjects.editAlignment(boardId, parsed)) {
             _setAlignModeDirty(true, "projection-object-align");
           }
+          return true;
+        }
+        if (projectionControls && parsed?.type === "platform-role") {
+          platformService.setClientRole(clientId, parsed.role);
+          const snap = platformService.getSnapshot(getPlatformActiveBoardId());
+          if (snap) {
+            for (const { role: cRole, socket: cSock } of liveClients.values()) {
+              if (cRole === "control" || cRole === "final-output") sendLiveSocketMessage(cSock, { type: "platform-state", platform: snap });
+            }
+          }
+          return true;
+        }
+        if (projectionControls && parsed?.type === "platform-ruler") {
+          const bId = parsed.boardId || getPlatformActiveBoardId();
+          if (parsed.clear) platformService.removeRuler(bId, { ownerClientId: clientId, id: parsed.id });
+          else platformService.upsertRuler(bId, { ...(parsed.ruler ?? {}), ownerClientId: clientId });
+          return true;
+        }
+        if (projectionControls && parsed?.type === "platform-ruler-preview") {
+          broadcastPlatformPreviewRuler(parsed.boardId, parsed.ruler ?? null, socket);
+          return true;
+        }
+        if (projectionControls && parsed?.type === "platform-stamp-preview") {
+          broadcastPlatformPreviewStamp(parsed.boardId, parsed.stamp ?? null, socket);
           return true;
         }
         if (parsed?.type === "live-receive-ack") {
@@ -3156,6 +3639,7 @@ function attachLiveWebSocket(server) {
     socket.on("close", () => {
       if (calibrationOutput) endCalibration(calibration.forOutput(clientId)?.id);
       projectionObjects.cancelDrag(clientId);
+      platformService.removeClientRole(clientId);
       liveClients.delete(clientId);
       lastBroadcastVersionByClient.delete(clientId);
       logSessionEvent("disconnect", {
@@ -3409,15 +3893,20 @@ async function parseJsonBody(req, { maxBytes = 2 * 1024 * 1024 } = {}) {
 // ── Projection profiles (per-board, server-side) ───────────────────────────
 // Layout on disk: { [boardId]: { [profileName]: gridState } }
 
+function readProjectionProfilesSync() {
+  try {
+    const parsed = JSON.parse(readFileSync(PROJECTION_PROFILES_PATH, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function readNamedProjectionProfile(boardId, name) {
   if (!name) return null;
-  try {
-    const all = JSON.parse(readFileSync(PROJECTION_PROFILES_PATH, "utf8"));
-    const profiles = all[boardId];
-    return profiles && Object.hasOwn(profiles, name) ? profiles[name] : null;
-  } catch {
-    return null;
-  }
+  const all = readProjectionProfilesSync();
+  const profiles = all[boardId];
+  return profiles && Object.hasOwn(profiles, name) ? profiles[name] : null;
 }
 
 function useProjectionObjectProfile(boardId, grid, force = false, stored) {
@@ -3686,9 +4175,18 @@ function mutateLiveSession({ mutation, nextSnapshotPatch }) {
   if (liveSessionState.snapshot.selectedBoard !== previousBoard) {
     liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(liveSessionState.snapshot.selectedBoard));
     xenoAiEngine.onBoardChanged();
+    const nextPlatform = platformService.getSnapshot(liveSessionState.snapshot.selectedBoard);
+    if (nextPlatform) {
+      for (const { role: cRole, socket: cSock } of liveClients.values()) {
+        if (cRole === "control" || cRole === "final-output") sendLiveSocketMessage(cSock, { type: "platform-state", platform: nextPlatform });
+      }
+    }
   }
   if (liveSessionState.snapshot.selectedBoard !== previousBoard || mutation?.type === "clear-all") {
     startedAnimations.clear();
+  }
+  if (mutation?.type === "clear-all") {
+    platformService.clearTransientTools(getPlatformActiveBoardId());
   }
   if (["trigger-room", "trigger-global", "camera-animation"].includes(mutation?.type)) {
     const previousIds = new Set(previousAnimations.map(item => item.id));
@@ -4093,6 +4591,8 @@ function toRuntimeBoard(boardDefinition, dimensions = null) {
       name: cluster.name,
       roomIds: [...cluster.roomIds],
     })),
+    ...(boardDefinition.metadata?.source ? { source: boardDefinition.metadata.source } : {}),
+    ...(boardDefinition.platform ? { platform: boardDefinition.platform } : {}),
     ...(boardDefinition.cameraTracks && { cameraTracks: boardDefinition.cameraTracks }),
   };
   if (dimensions && dimensions.width > 0 && dimensions.height > 0) {
@@ -4149,15 +4649,109 @@ async function loadCanonicalBoardsFromStorage() {
   return catalogBoards;
 }
 
+async function ensureBuiltinWargameBoard() {
+  try {
+    await mkdir(BOARD_STORAGE_DIR, { recursive: true });
+    await mkdir(BOARD_ASSETS_DIR, { recursive: true });
+    await mkdir(BATTLEMAPS_DIR, { recursive: true });
+    const jsonPath = path.join(BOARD_STORAGE_DIR, `${WARGAME_MODE_BOARD_ID}.json`);
+    if (await pathExists(jsonPath)) {
+      // Upgrade display label cleanly from legacy "Wargame" to "Wargame / RPG" without touching calibration!
+      try {
+        const existing = JSON.parse(await readFile(jsonPath, "utf8"));
+        const inner = existing?.board ?? existing;
+        if (inner?.metadata?.name === "Wargame") {
+          inner.metadata.name = "Wargame / RPG";
+          await writeFile(jsonPath, `${JSON.stringify(existing, null, 2)}\n`, "utf8");
+        }
+      } catch { /* best-effort */ }
+      return;
+    }
+    const w = 1760;
+    const h = 1200;
+    const svgName = `${WARGAME_MODE_BOARD_ID}-surface.svg`;
+    const svgPath = path.join(BOARD_ASSETS_DIR, svgName);
+    if (!(await pathExists(svgPath))) {
+      const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="#000000"/></svg>\n`;
+      await writeFile(svgPath, svgContent, "utf8");
+    }
+    const board = {
+      schema: BOARD_DEFINITION_SCHEMA,
+      boardId: WARGAME_MODE_BOARD_ID,
+      metadata: {
+        name: "Wargame / RPG",
+        imageSrc: `/config/boards/assets/${svgName}`,
+        imageWidth: w,
+        imageHeight: h,
+        source: "builtin-wargame",
+        builtin: true,
+        exportable: false,
+      },
+      roomCatalog: [],
+      roomClusters: [],
+      platform: {
+        schema: "tt-beamer.platform.v1",
+        gameCategory: "wargame",
+        features: {
+          physicalScale: true,
+          measuringTools: true,
+          layers: false,
+          terrainOcclusion3d: false,
+          tableHud: false,
+        },
+        physicalSize: { width: 44, height: 30, unit: "in" },
+        surface: {
+          backgroundMode: "camera-snapshot",
+          matContrast: "dark",
+          dashboardViewMode: "live-camera",
+          liveCameraFps: 10,
+          gridOverlay: {
+            enabled: false,
+            kind: "square",
+            spacing: 1,
+            unit: "in",
+            opacity: 0.28,
+            color: "#94a3b8",
+            offsetX: 0,
+            offsetY: 0,
+            showOnProjector: true,
+            showOnDashboard: true,
+          },
+          tableShape: { fitMode: "table-shape", detectedKind: "unknown", contour: null },
+        },
+      },
+      insideFx: { animations: [] },
+      outsideFx: { enabled: false, animations: [] },
+      roomFx: { animations: [] },
+    };
+    const envelope = {
+      schema: BOARD_IMPORT_SCHEMA,
+      importedAt: new Date().toISOString(),
+      board,
+    };
+    await writeFile(jsonPath, `${JSON.stringify(envelope, null, 2)}\n`, "utf8");
+  } catch (err) {
+    console.warn("[wargame-mode] Could not initialize built-in Wargame mode:", err?.message || err);
+  }
+}
+
 // Phase 16: all boards are catalog entries in config/boards/.
-// The old zone-based builtin loading path is no longer needed.
+// The built-in Wargame mode is always ensured so it sits directly in the board dropdown.
 async function loadBoardCatalog() {
+  await ensureBuiltinWargameBoard();
   const storedBoards = await loadCanonicalBoardsFromStorage();
-  const boards = storedBoards.sort((a, b) => a.boardId.localeCompare(b.boardId));
+  const boards = storedBoards.sort((a, b) => {
+    if (a.boardId === WARGAME_MODE_BOARD_ID) return 1;
+    if (b.boardId === WARGAME_MODE_BOARD_ID) return -1;
+    return a.boardId.localeCompare(b.boardId);
+  });
   const runtimeBoards = await Promise.all(
     boards.map(async (board) => {
       const dims = await _resolveBoardImageDimensions(board.metadata.imageSrc);
-      return toRuntimeBoard(board, dims);
+      const rt = toRuntimeBoard(board, dims);
+      if (BUILTIN_BOARD_IDS.has(board.boardId)) rt.builtin = true;
+      if (NON_EXPORTABLE_BOARD_IDS.has(board.boardId)) rt.exportable = false;
+      return rt;
     }),
   );
   return {
@@ -4213,7 +4807,9 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
           ? normalizeShipAmbience(profile[field])
           : field === "xenoAi"
             ? normalizeXenoAiConfig(profile[field], boardId)
-            : profile[field];
+            : field === "platform"
+              ? normalizePlatformConfig(profile[field])
+              : profile[field];
       }
     }
   }
@@ -5522,7 +6118,7 @@ const server = createServer(async (req, res) => {
       let request;
       try { request = await parseJsonBody(req, { maxBytes: local ? 240 * 1024 : 1024 }); }
       catch { sendJson(res, 400, { error: "Invalid calibration request." }); return; }
-      const { action, id, step, clientId, width, height, points, paths } = request ?? {};
+      const { action, id, step, clientId, width, height, points, paths, boardId: requestedBoardId } = request ?? {};
       if (action === "shown" && fromOutput) {
         const accepted = calibration.shown(id, step, clientId, width, height, outputCamera.latestFrame());
         res.writeHead(accepted ? 204 : 409).end();
@@ -5530,7 +6126,25 @@ const server = createServer(async (req, res) => {
       }
       if (!local) { res.writeHead(403).end(); return; }
       if (action === "start") {
-        const boardId = liveSessionState.snapshot.selectedBoard;
+        const requestedId = normalizeNonEmptyString(requestedBoardId);
+        let boardId = normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard);
+        if (requestedId && requestedId !== boardId && readConfiguredBoard(requestedId)) {
+          const ack = await acceptCommandMutation({
+            mutationType: "context-update",
+            payload: {
+              reason: "auto-calibration-start",
+              contextSwitchTransactionId: `auto-cal-${requestedId}-${Date.now().toString(36)}`,
+              selectedBoard: requestedId,
+              selectedLayout: requestedId,
+              boardId: requestedId,
+              layoutId: requestedId,
+            },
+            clientId: "auto-calibration",
+          });
+          if (ack?.applied) {
+            boardId = normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard) ?? requestedId;
+          }
+        }
         const gridAt = liveSessionState.snapshot.runtime?.lastAlignGridSnapshot?.at ?? null;
         const frame = outputCamera.latestFrame();
         const pairedClients = [...liveClients].filter(([, client]) => client.role === "final-output" &&
@@ -5551,6 +6165,7 @@ const server = createServer(async (req, res) => {
         const started = calibration.start({ boardId, generation: frame.generation, gridAt, output: { ...output, id: outputId } });
         if (!started) sendJson(res, 409, { error: "A calibration is already running." });
         else {
+          outputCamera.setHighResMode?.(true);
           console.info(`[auto-calibration] started for ${boardId}`);
           publishCalibrationPreview(null);
           sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: { id: started.id, starting: true } });
@@ -5584,13 +6199,32 @@ const server = createServer(async (req, res) => {
         const objectCalibration = projectionObjects.profileCalibration(run.boardId, {
           surface: request.surface, objects: request.objectPlacements,
         });
+        const tableShape = request.tableShape && typeof request.tableShape === "object"
+          ? normalizeTableShape(request.tableShape)
+          : null;
+        const sanitizeScaleCheck = (raw) => {
+          if (!raw || typeof raw !== "object") return null;
+          const barSpan = Number.isFinite(Number(raw.barSpan))
+            ? Math.max(0.10, Math.min(0.80, Number(raw.barSpan)))
+            : 0.30;
+          const width = Number(raw.width) > 0 && Number(raw.width) <= 5000 ? Number(raw.width) : null;
+          const height = Number(raw.height) > 0 && Number(raw.height) <= 5000 ? Number(raw.height) : null;
+          const unit = raw.unit === "cm" || raw.unit === "mm" ? raw.unit : "in";
+          const spotlight = raw.spotlight === true;
+          return { barSpan, width, height, unit, spotlight };
+        };
+        const scaleCheck = sanitizeScaleCheck(request.scaleCheck);
         const preview = { id, boardId: run.boardId, grid,
-          objects: projectionObjects.calibrationPreview(run.boardId, objectCalibration) };
+          objects: projectionObjects.calibrationPreview(run.boardId, objectCalibration),
+          ...(tableShape ? { tableShape } : {}),
+          ...(scaleCheck ? { scaleCheck } : {}) };
         const output = calibration.review(id, outputCamera.latestFrame(), preview);
         if (!output) {
           sendJson(res, 409, { error: "The calibration measurements are no longer available." });
           return;
         }
+        clearTimeout(run.previewExpiry);
+        run.resolvePreview?.(false);
         run.objectCalibration = objectCalibration;
         const { promise, resolve } = Promise.withResolvers();
         run.resolvePreview = resolve;
@@ -5608,6 +6242,27 @@ const server = createServer(async (req, res) => {
         }
         run.previewShown = true;
         sendLiveSocketMessage(output.socket, { type: "calibration-pattern", pattern: null });
+        res.writeHead(204).end();
+        return;
+      }
+      if (action === "preview-scale") {
+        const run = calibration.current(id);
+        if (!run?.preview || run.boardId !== liveSessionState.snapshot.selectedBoard) {
+          sendJson(res, 409, { error: "The calibration preview is no longer active." });
+          return;
+        }
+        const raw = request.scaleCheck;
+        if (raw && typeof raw === "object") {
+          const barSpan = Number.isFinite(Number(raw.barSpan))
+            ? Math.max(0.10, Math.min(0.80, Number(raw.barSpan)))
+            : 0.30;
+          const width = Number(raw.width) > 0 && Number(raw.width) <= 5000 ? Number(raw.width) : null;
+          const height = Number(raw.height) > 0 && Number(raw.height) <= 5000 ? Number(raw.height) : null;
+          const unit = raw.unit === "cm" || raw.unit === "mm" ? raw.unit : "in";
+          const spotlight = raw.spotlight === true;
+          run.preview = { ...run.preview, scaleCheck: { barSpan, width, height, unit, spotlight } };
+          publishCalibrationPreview(run.preview);
+        }
         res.writeHead(204).end();
         return;
       }
@@ -5681,8 +6336,29 @@ const server = createServer(async (req, res) => {
       let request;
       try { request = await parseJsonBody(req, { maxBytes: 2048 }); }
       catch { sendJson(res, 400, { error: "Invalid Pi output request." }); return; }
-      const result = await piOutput(request, getAnnouncedIp(), server.address().port);
+      const announcedIp = getAnnouncedIp();
+      const listenPort = server.address().port;
+      const result = await piOutput(request, announcedIp, listenPort);
       if (!res.destroyed) sendJson(res, result.code, result.body);
+      if (result.code === 200 && (request?.action === "start" || request?.action === "refresh" || request?.action === "heal-camera")) {
+        const camRes = result.body?.camera;
+        if (camRes?.status === "healed") {
+          console.info(`[pi-output] Board camera auto-healed (${camRes.device || "usb"}).`);
+        } else if (camRes?.status === "unavailable") {
+          console.warn(`[pi-output] Board camera still unavailable after Pi check (${camRes.device || "no-usb-camera"}).`);
+        }
+        if ((request?.action === "start" || request?.action === "refresh") && result.body?.address && !outputCamera.latestFrame()) {
+          piOutput.schedulePostConnectCameraWatchdog(result.body.address, announcedIp, listenPort, {
+            isStreaming: () => Boolean(outputCamera.latestFrame()),
+            onStateChange: (st) => outputCamera.setHealingState(st),
+            delayMs: 12_000,
+            onResult: (err, healRes) => {
+              if (err) console.warn("[pi-output] Automatic post-connect camera recovery failed:", err.message);
+              else if (healRes) console.info("[pi-output] Automatic post-connect camera recovery finished:", healRes.camera?.status || "done");
+            },
+          });
+        }
+      }
       return;
     }
 
@@ -5734,31 +6410,59 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && routePath === "/api/camera/output-status") {
-      const { code, error } = await outputCamera.reportStatus(req, readRawBody);
+      const { code, error, headers, report } = await outputCamera.reportStatus(req, readRawBody);
       if (res.destroyed) return;
       if (error) {
         req.resume();
         sendJson(res, code, { error });
       } else {
-        res.writeHead(204).end();
+        res.writeHead(204, headers ?? undefined).end();
+        const errText = `${report?.errorName || ""} ${report?.detail || ""}`;
+        const recoverableCameraError = !outputCamera.latestFrame() &&
+          !/NotAllowedError|PermissionDeniedError|permission denied/i.test(errText) &&
+          (report?.healRequested || /NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|No USB board camera|device busy|Board camera unavailable/i.test(errText));
+        if (recoverableCameraError) {
+          const recovery = piOutput.recoverCameraAfterFailure(
+            req.socket.remoteAddress,
+            getAnnouncedIp(),
+            server.address().port,
+            {
+              reason: report?.errorName || report?.detail || "camera-unavailable",
+              isStreaming: () => Boolean(outputCamera.latestFrame()),
+              onStateChange: (st) => outputCamera.setHealingState(st),
+            },
+          );
+          if (recovery) {
+            void recovery.then((healRes) => {
+              if (!healRes) return;
+              console.info(`[pi-output] Automatic camera self-heal completed (${healRes.camera?.status || "done"}${healRes.launcherUpdateNeeded ? " — launcher update recommended" : ""}).`);
+            }).catch((err) => console.warn("[pi-output] Automatic camera self-heal failed:", err.message));
+          }
+        }
       }
       return;
     }
 
     if (req.method === "POST" && routePath === "/api/camera/frame") {
-      const { code, error } = await outputCamera.upload(req, readRawBody);
+      const { code, error, headers } = await outputCamera.upload(req, readRawBody);
       if (res.destroyed) return;
       if (error) {
         req.resume();
         sendJson(res, code, { error });
       } else {
-        res.writeHead(204).end();
-        const recovery = piOutput.recoverAudioAfterReconnect(req.socket.remoteAddress, getAnnouncedIp(), server.address().port);
-        if (recovery) void recovery.then(result => {
-          if (!result) return;
-          if (result.repair === "ready" && result.audio?.status === "ready") console.info("[pi-output] HDMI audio recovered.");
-          else console.warn("[pi-output] Could not fully restore HDMI audio. See Pi output › Repair audio.");
-        }).catch(error => console.warn("[pi-output] Could not restore HDMI audio:", error.message));
+        res.writeHead(code || 204, headers ?? undefined).end();
+        piOutput.noteCameraHealthy();
+        // Do NOT kill Chromium + cycle HDMI on first camera frame by default (causes Pi desktop
+        // flash & camera drop right after connecting!). Operators can trigger HDMI audio repair
+        // anytime via Pi output › Repair audio, or opt in via TT_BEAMER_AUTO_RECOVER_PI_AUDIO=1.
+        if (process.env.TT_BEAMER_AUTO_RECOVER_PI_AUDIO === "1") {
+          const recovery = piOutput.recoverAudioAfterReconnect(req.socket.remoteAddress, getAnnouncedIp(), server.address().port);
+          if (recovery) void recovery.then(result => {
+            if (!result) return;
+            if (result.repair === "ready" && result.audio?.status === "ready") console.info("[pi-output] HDMI audio recovered.");
+            else console.warn("[pi-output] Could not fully restore HDMI audio. See Pi output › Repair audio.");
+          }).catch(error => console.warn("[pi-output] Could not restore HDMI audio:", error.message));
+        }
       }
       return;
     }
@@ -5839,6 +6543,11 @@ const server = createServer(async (req, res) => {
       const lease = cameraAutomation.heartbeat(request.owner, request.phase, targets);
       if (!lease) { res.writeHead(204).end(); return; }
       const paused = cameraAutomationPaused();
+      const roundReading = request.roundTrackReading;
+      if (!paused && boardId && roundReading?.token === lease.token && Number.isInteger(roundReading.value) &&
+          roundReading.value >= 0 && roundReading.value <= 15 && typeof roundReading.frameId === "string") {
+        void xenoAiEngine.syncTimeTrack({ boardId, value: roundReading.value }).catch(() => {});
+      }
       const configured = liveSessionState.snapshot.shipAmbienceConfig?.alienSounds;
       const reading = request.alienReading;
       if (!paused && targets && hasAlienAmbienceSounds(configured) && reading?.modelId === configured.modelId &&
@@ -6210,6 +6919,11 @@ const server = createServer(async (req, res) => {
       if (await handleXenoAiRoute(req, res, routePath, searchParams)) return;
     }
 
+    if (routePath.startsWith("/api/platform")) {
+      const searchParams = new URL(req.url || "/", "http://localhost").searchParams;
+      if (await handlePlatformRoute(req, res, routePath, searchParams)) return;
+    }
+
     if (routePath === "/api/speech-language") {
       if (req.method === "GET") {
         sendJson(res, 200, { speechLanguage });
@@ -6345,6 +7059,10 @@ const server = createServer(async (req, res) => {
       const safeFileName = sanitizeBoardFileName(boardId);
       if (!safeFileName) {
         sendJson(res, 400, { ok: false, error: "invalid boardId" });
+        return;
+      }
+      if (NON_EXPORTABLE_BOARD_IDS.has(safeFileName)) {
+        sendJson(res, 403, { ok: false, error: "The built-in Wargame / RPG mode cannot be exported." });
         return;
       }
       // Phase 26: board JSON is now self-contained — both static
@@ -6919,25 +7637,22 @@ attachLiveWebSocket(server);
         let gridSeed = null;
         let gridSeedSource = "none";
 
+        let preferredBootBoardId = normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard);
+        if (!preferredBootBoardId) {
+          try {
+            const rawActive = JSON.parse(await readFile(ACTIVE_BOARD_JSON_PATH, "utf8"));
+            if (typeof rawActive?.boardId === "string" && rawActive.boardId.trim()) {
+              preferredBootBoardId = rawActive.boardId.trim();
+            }
+          } catch { /* no active-board.json yet */ }
+        }
+
         const gridRestored = await loadActiveGrid({ rootDir: ROOT_DIR });
-        if (gridRestored && Array.isArray(gridRestored.points) && gridRestored.points.length > 0) {
-          // Phase 46 iter3 (2026-05-16): defensive sanitization of stale
-          // profileIds. The phase-38-w10 frame-fragmentation test was
-          // spawning the server with cwd=ROOT and writing
-          // runtime-active-grid.json with profileId="w10-batch-second" +
-          // synthetic 3×3 grid — names that don't exist in the operator's
-          // projection-profiles.json. On the next cold boot this was
-          // restored into liveSessionState verbatim, surfacing as a
-          // confusing "w10-batch-second" profile name in /output/'s align
-          // toolbar. The geometry was a valid grid, so the stream warped
-          // correctly — but the operator had no way to know what profile
-          // they were looking at.
-          //
-          // Strategy: keep the geometry (the grid IS calibrated state, just
-          // unfortunately tagged), but null-out profileId if it doesn't
-          // exist in projection-profiles.json. The toolbar will then show
-          // "Unsaved" rather than the bogus name, prompting the operator
-          // to save-as if they want to keep it.
+        const restoredMatchesPreferred = Boolean(
+          gridRestored && Array.isArray(gridRestored.points) && gridRestored.points.length > 0 &&
+          (!preferredBootBoardId || gridRestored.boardId === preferredBootBoardId),
+        );
+        if (restoredMatchesPreferred) {
           let sanitizedProfileId = gridRestored.profileId || null;
           try {
             if (sanitizedProfileId) {
@@ -6960,6 +7675,7 @@ attachLiveWebSocket(server);
             console.warn("[active-grid] profileId sanitization failed:", sanitizeErr?.message || sanitizeErr);
           }
           gridSeed = {
+            boardId: gridRestored.boardId || preferredBootBoardId || null,
             srcXs: gridRestored.srcXs.slice(),
             srcYs: gridRestored.srcYs.slice(),
             points: gridRestored.points.map((p) => ({
@@ -6969,19 +7685,23 @@ attachLiveWebSocket(server);
             persistedAt: gridRestored.persistedAt || null,
           };
           gridSeedSource = "runtime-active-grid";
+        } else if (gridRestored && preferredBootBoardId) {
+          console.log(
+            `[active-grid] ignoring cross-board/untagged grid (grid.boardId=${gridRestored.boardId ?? "none"}) `
+            + `for active board=${preferredBootBoardId}; loading board's own saved profile instead.`,
+          );
         }
 
-        // W5 fallback path — only when runtime-active-grid.json was missing
-        // or empty. Picks an existing profile so SSR boots with mesh-warp.
+        // W5 fallback path — when runtime-active-grid.json was missing, empty, or belonged to a different board!
+        // Prioritize preferredBootBoardId first so the active board ALWAYS boots with its own calibrated grid!
         if (!gridSeed) {
           try {
             const storedBoards = await loadCanonicalBoardsFromStorage();
             const allProfiles = await loadProjectionProfilesRaw();
-            // Choose the first board that has at least one profile.
-            // We don't have `selectedBoard` yet at boot (it lands via context-
-            // update from clients), so picking deterministically the first
-            // board with calibration is the safe choice.
-            for (const board of storedBoards) {
+            const orderedBoards = preferredBootBoardId
+              ? storedBoards.filter((b) => b?.boardId === preferredBootBoardId)
+              : storedBoards;
+            for (const board of orderedBoards) {
               const boardId = board?.boardId;
               if (!boardId) continue;
               const profilesForBoard = allProfiles[boardId];
@@ -7003,6 +7723,7 @@ attachLiveWebSocket(server);
                   && Array.isArray(data.points)
                   && data.points.length > 0) {
                 gridSeed = {
+                  boardId,
                   srcXs: data.srcXs.slice(),
                   srcYs: data.srcYs.slice(),
                   points: data.points.map((p) => ({
@@ -7012,10 +7733,6 @@ attachLiveWebSocket(server);
                   persistedAt: null,
                 };
                 gridSeedSource = `projection-profile/${boardId}/${pickName}`;
-                // Also seed selectedBoard so downstream consumers
-                // (animations restore, runtime ctx) land on the same board
-                // as the grid. Don't overwrite if disk-animation-restore
-                // already set it to a specific value.
                 if (!normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard)) {
                   liveSessionState.snapshot.selectedBoard = boardId;
                   liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(boardId));
@@ -7028,9 +7745,19 @@ attachLiveWebSocket(server);
           }
         }
 
+        if (preferredBootBoardId && !normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard)) {
+          const bootBoardDef = readConfiguredBoard(preferredBootBoardId);
+          if (bootBoardDef) {
+            liveSessionState.snapshot.selectedBoard = preferredBootBoardId;
+            liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(bootBoardDef);
+          }
+        }
+
         if (gridSeed) {
           if (!liveSessionState.snapshot.runtime) liveSessionState.snapshot.runtime = {};
+          const resolvedGridBoardId = gridSeed.boardId || preferredBootBoardId || null;
           liveSessionState.snapshot.runtime.lastAlignGridSnapshot = {
+            boardId: resolvedGridBoardId,
             srcXs: gridSeed.srcXs,
             srcYs: gridSeed.srcYs,
             points: gridSeed.points,
@@ -7041,6 +7768,10 @@ attachLiveWebSocket(server);
             originatorClientId: "server-disk-restore",
             at: gridSeed.persistedAt || new Date().toISOString(),
           };
+          if (resolvedGridBoardId && !normalizeNonEmptyString(liveSessionState.snapshot.selectedBoard)) {
+            liveSessionState.snapshot.selectedBoard = resolvedGridBoardId;
+            liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(resolvedGridBoardId));
+          }
           useProjectionObjectProfile(liveSessionState.snapshot.selectedBoard, gridSeed, true);
           // h42: bump the live-session version so clients DO apply the
           // seeded snapshot via live-hello. shouldApplySnapshotVersion
@@ -7380,6 +8111,7 @@ server.on("close", () => {
   void cameraReceiver.stop();
 });
 server.listen(PORT, HOST, () => {
+  syncCameraStreamModeForBoard(getPlatformActiveBoardId());
   void releaseUpdater.check();
   if (!outputCamera.enabled) cameraReceiver.start();
   managedVision.start(server.address().port, {

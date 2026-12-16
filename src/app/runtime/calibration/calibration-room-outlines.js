@@ -143,7 +143,7 @@ export function perimeterPath({ srcXs, srcYs }) {
 
 const perimeterSamples = Array.from({ length: 24 }, (_, i) => (i + 1) / 25);
 
-export function perimeterAnchors(board, dark, { samples = perimeterSamples, scale = 1, fine = false } = {}) {
+export function perimeterAnchors(board, dark, { samples = perimeterSamples, scale = 1, fine = false, searchPx = 9 } = {}) {
   return CORNERS.map((start, side) => {
     const end = CORNERS[(side + 1) % CORNERS.length];
     const span = distance(board.at(start), board.at(end));
@@ -162,7 +162,7 @@ export function perimeterAnchors(board, dark, { samples = perimeterSamples, scal
       if (!strips.has(along)) strips.set(along, anchorAt(along / span));
       return strips.get(along);
     };
-    const search = Math.round(9 * scale);
+    const search = Math.round(searchPx * scale);
     const readGray = (along, across) => {
       const { origin, normal, tangent } = stripAt(along);
       return sample(dark, shifted(origin, normal, across, tangent));
@@ -215,13 +215,17 @@ export function perimeterAnchors(board, dark, { samples = perimeterSamples, scal
 }
 
 function lineCenter(profile, peak, normalizeLight) {
-  const baseline = percentile(profile, 0.25);
+  const finite = profile.filter(Number.isFinite);
+  const baseline = percentile(finite, 0.25);
   const range = profile[peak] - baseline;
   const threshold = baseline + (normalizeLight ? range * 0.45 : Math.max(14, Math.min(32, range * 0.21)));
   let left = peak, right = peak;
-  while (left > 0 && profile[left] > threshold) left--;
-  while (right < profile.length - 1 && profile[right] > threshold) right++;
-  if (left === 0 || right === profile.length - 1 || right - left < 2) return peak + peakOffset(profile, peak);
+  while (left > 0 && Number.isFinite(profile[left]) && profile[left] > threshold) left--;
+  while (right < profile.length - 1 && Number.isFinite(profile[right]) && profile[right] > threshold) right++;
+  if (
+    left === 0 || right === profile.length - 1 || right - left < 2
+    || !Number.isFinite(profile[left]) || !Number.isFinite(profile[right])
+  ) return peak + peakOffset(profile, peak);
   const a = left + (threshold - profile[left]) / (profile[left + 1] - profile[left]);
   const b = right - (threshold - profile[right]) / (profile[right - 1] - profile[right]);
   return (a + b) / 2;
@@ -243,8 +247,21 @@ export function projectedOutlineOffset(frame, dark, { origin, normal, tangent, p
     if (unlit >= 215 && lit >= 247 && difference >= Math.max(3, headroom * 0.5)) return 220;
     return difference * 255 / Math.max(35, headroom);
   }, center + index - reach));
-  const peak = profile.indexOf(Math.max(...profile));
-  if (peak < 1 || peak >= reach * 2 || profile[peak] - percentile(profile, 0.50) < 18) return null;
+  const finiteValues = profile.filter(Number.isFinite);
+  if (finiteValues.length < Math.max(7, reach)) return null;
+  let peak = -1;
+  let peakVal = -Infinity;
+  for (let i = 1; i < profile.length - 1; i++) {
+    if (Number.isFinite(profile[i]) && profile[i] > peakVal) {
+      peakVal = profile[i];
+      peak = i;
+    }
+  }
+  if (
+    peak < 1 || peak >= reach * 2
+    || !Number.isFinite(profile[peak - 1]) || !Number.isFinite(profile[peak + 1])
+    || peakVal - percentile(finiteValues, 0.50) < 18
+  ) return null;
   return (perimeter ? lineCenter(profile, peak, normalizeLight) : peak + peakOffset(profile, peak)) - reach + center;
 }
 

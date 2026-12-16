@@ -16,9 +16,10 @@ function countBoxMatches(a, b) {
     Math.abs((a[1] + a[3] / 2) - (b[1] + b[3] / 2)) <= 0.40 * Math.max(a[3], b[3]);
 }
 
-export function followDetectedCount(className, confidence) {
+export function followDetectedCount(className, confidence, { occluderClasses = null, isBoxBlindSpot = null } = {}) {
   let lastId, lastTime = -Infinity, accepted, candidate, newPositions = [], readings = 0, since = 0;
   const clearedZones = new Set();
+  const occluders = Array.isArray(occluderClasses) ? new Set(occluderClasses) : COUNT_OCCLUDERS;
   const follow = (frame, { confirmedRemovals = [], positions } = {}) => {
     const now = Number(frame.frameId.split("-")[0]);
     if (frame.frameId === lastId || now < lastTime) return false;
@@ -41,8 +42,10 @@ export function followDetectedCount(className, confidence) {
     const [left, top, width, height] = frame.coverage ?? [0, 0, 1, 1];
     const stillSeen = box => boxes.some(current => overlapArea(box, current) >= 0.55 * box[2] * box[3]);
     const inspectable = ([x, y, w, h]) => x >= left && y >= top && x + w <= left + width && y + h <= top + height;
-    const blocked = box => !inspectable(box) || frame.objects.some(item => item.confidence >= 0.25 &&
-      (item.kind === className || COUNT_OCCLUDERS.has(item.kind)) && overlapArea(box, item.box) >= 0.24 * box[2] * box[3]);
+    const frameOccluders = Array.isArray(frame.occluderClasses) ? new Set(frame.occluderClasses) : occluders;
+    const blocked = box => !inspectable(box) || (typeof isBoxBlindSpot === "function" && isBoxBlindSpot(box)) ||
+      frame.objects.some(item => item.confidence >= 0.25 &&
+        (item.kind === className || frameOccluders.has(item.kind)) && overlapArea(box, item.box) >= 0.24 * box[2] * box[3]);
     // A sighting in a cleared room is additional when the other positions
     // still have readings or are covered. A move from a visible position
     // leaves a clear vacancy and therefore does not count as an addition.

@@ -114,7 +114,9 @@ export function createXenoAiEngine({
     cameraConnected: false,
     score: 0,
     detectedKind: null,
+    calibrating: false,
   };
+  let padCalibratingTimer = null;
   let busy = false;
   let activeAbort = null;
   let activeRun = null; // { kind: "turn" | "card_scan", boardId, abort, restoreMatch, hadDirectOverlay, cancelled: false }
@@ -1816,10 +1818,18 @@ export function createXenoAiEngine({
     if (!isEnabledFor(boardId) || !match || match.boardId !== boardId) return false;
     if (!Number.isInteger(value) || value < 0 || value > 15) return false;
     const prev = match.timeTrackValue;
+    if (prev === value) return false;
     match = { ...match, timeTrackValue: value, updatedAt: now() };
-    // Time track counts DOWN from 15 -> 1 in Nemesis!
-    // If it decremented by 1 and the Xeno Player had already passed (or finished round), auto-draw for the new round!
-    if (Number.isInteger(prev) && value === prev - 1 && (match.passedThisRound || match.phase === "passed")) {
+    // Time track counts DOWN from 15 -> 0 in Nemesis!
+    // If it decremented by 1–2 steps while the Xeno Player had already passed, automatically draw
+    // cards for the new round and announce the draw WITHOUT starting a turn yet!
+    if (
+      Number.isInteger(prev)
+      && value < prev
+      && prev - value <= 2
+      && (match.passedThisRound || match.phase === "passed")
+    ) {
+      pushUndoState(match);
       match = advanceXenoRound(match, { random, now: now(), timeTrackValue: value });
       await persist();
       broadcast("xeno-ai-auto-round");
@@ -1837,6 +1847,7 @@ export function createXenoAiEngine({
     score = 0,
     cameraConnected = true,
     detectedKind = null,
+    padCalibrating = undefined,
     heartbeat = false,
     boardObservation = null,
     imageBase64 = null,
@@ -1848,20 +1859,38 @@ export function createXenoAiEngine({
     const prevPadState = triggerPadStatus.state;
     const prevCameraConnected = triggerPadStatus.cameraConnected;
     const prevDetectedKind = triggerPadStatus.detectedKind ?? null;
+    const prevCalibrating = Boolean(triggerPadStatus.calibrating);
     const normalizedState = state === "cleared" ? "empty" : (state || "unknown");
     const nextDetectedKind = typeof detectedKind === "string" && detectedKind ? detectedKind : null;
+    const nextCalibrating = typeof padCalibrating === "boolean" ? padCalibrating : prevCalibrating;
+    if (padCalibratingTimer) {
+      clearTimeout(padCalibratingTimer);
+      padCalibratingTimer = null;
+    }
+    if (nextCalibrating) {
+      padCalibratingTimer = setTimeout(() => {
+        padCalibratingTimer = null;
+        if (triggerPadStatus.calibrating) {
+          triggerPadStatus = { ...triggerPadStatus, calibrating: false };
+          broadcast("xeno-ai-trigger-status");
+        }
+      }, 5500);
+      padCalibratingTimer.unref?.();
+    }
     triggerPadStatus = {
       state: normalizedState,
       lastChangedAt: normalizedState !== prevPadState ? now() : triggerPadStatus.lastChangedAt,
       cameraConnected: Boolean(cameraConnected),
       score: Number(score) || 0,
       detectedKind: nextDetectedKind,
+      calibrating: nextCalibrating,
     };
 
     if (heartbeat) {
       const meaningfulChange = prevCameraConnected !== triggerPadStatus.cameraConnected
         || prevPadState !== triggerPadStatus.state
-        || prevDetectedKind !== triggerPadStatus.detectedKind;
+        || prevDetectedKind !== triggerPadStatus.detectedKind
+        || prevCalibrating !== triggerPadStatus.calibrating;
       if (meaningfulChange) broadcast("xeno-ai-trigger-status");
       return { action: "heartbeat", snapshot: getPublicSnapshot(boardId) };
     }
@@ -1936,6 +1965,15 @@ export function createXenoAiEngine({
           const result = await resolveCardScan({ boardId, boardObservation, imageBase64, scannerCropUsed });
           return { action: "scanned_cards", ...result };
         }
+      } else if (
+        match.phase === "active_play"
+        && match.activePlay?.cardScan?.status === "chosen"
+        && match.activePlay.cardScan.padGate === "ready_to_scan"
+      ) {
+        // Cube was dropped solely to trigger Card Scan (`ready_to_scan`) — lifting it right after
+        // the Attack/Event card appears must NOT immediately dismiss the chosen card!
+        broadcast("xeno-ai-trigger-status");
+        return { action: "noop", snapshot: getPublicSnapshot(boardId) };
       } else if (match.phase === "active_play" || (match.phase === "passed" && match.activePlay)) {
         // Players finished executing the AI's play and removed the cube from the pad!
         const snapshot = await markExecuted({ boardId, boardObservation });

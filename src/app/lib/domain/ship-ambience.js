@@ -45,8 +45,19 @@ export function chooseAlienAmbienceSound(sounds, previous, random = Math.random)
 }
 
 export function normalizeShipAmbience(settings) {
+  const profileName = typeof settings?.profileName === "string" ? settings.profileName.trim().slice(0, 64) : "";
+  const stateEscalation = settings?.stateEscalation && typeof settings.stateEscalation === "object" &&
+    typeof settings.stateEscalation.stateKey === "string" && /^[\w.-]{1,64}$/.test(settings.stateEscalation.stateKey)
+    ? {
+      stateKey: settings.stateEscalation.stateKey,
+      threshold: Number.isFinite(Number(settings.stateEscalation.threshold)) ? Number(settings.stateEscalation.threshold) : 3,
+      assetRef: normalizeAmbienceSound(settings.stateEscalation.assetRef),
+      volume: percent(settings.stateEscalation.volume, .22),
+    }
+    : null;
   return {
     enabled: settings?.enabled === true,
+    ...(profileName && { profileName }),
     volume: percent(settings?.volume, 1),
     layers: (Array.isArray(settings?.layers) ? settings.layers : []).slice(0, 8)
       .map(layer => ({ assetRef: normalizeAmbienceSound(layer?.assetRef), volume: percent(layer?.volume, .15) }))
@@ -55,11 +66,13 @@ export function normalizeShipAmbience(settings) {
     fadeMs: bounded(settings?.fadeMs, 150, 6000, 1800),
     loopCrossfadeMs: bounded(settings?.loopCrossfadeMs, 40, 2000, 250),
     alienSounds: settings?.alienSounds ? normalizeAlienAmbience(settings.alienSounds) : null,
+    ...(stateEscalation?.assetRef ? { stateEscalation } : {}),
   };
 }
 
 export function boardShipAmbience(board) {
-  const settings = normalizeShipAmbience(board?.shipAmbience);
+  const raw = board?.shipAmbience ?? board?.ambience;
+  const settings = normalizeShipAmbience(raw);
   if (!settings.enabled) return null;
   const effects = {};
   for (const scope of ["inside", "outside", "room"]) {
@@ -93,7 +106,7 @@ function sequenceFireStarts(sequence) {
   return starts;
 }
 
-export function shipAmbienceScene(settings, boardId, animations, now, presentation, alienCount = 0) {
+export function shipAmbienceScene(settings, boardId, animations, now, presentation, alienCount = 0, boardState = null) {
   let nextChange = Infinity;
   const volumes = new Map();
   function add(layer, instances = 1) {
@@ -104,6 +117,12 @@ export function shipAmbienceScene(settings, boardId, animations, now, presentati
     }
   }
   settings.layers.forEach(layer => add(layer));
+  if (settings.stateEscalation?.assetRef && boardState && Number.isFinite(Number(boardState[settings.stateEscalation.stateKey]))) {
+    const val = Number(boardState[settings.stateEscalation.stateKey]);
+    if (val >= settings.stateEscalation.threshold) {
+      add({ assetRef: settings.stateEscalation.assetRef, volume: settings.stateEscalation.volume });
+    }
+  }
   const active = new Map();
   function record(profile, target) {
     if (!active.has(profile)) active.set(profile, new Set());

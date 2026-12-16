@@ -6,6 +6,7 @@
 
 body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true"]) .projection-area {
   grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
   background: radial-gradient(ellipse at 42% 25%, color-mix(in srgb, var(--c-room) 8%, var(--c-bg)), var(--c-bg));
 }
 
@@ -79,11 +80,20 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
   border-radius: var(--rd-r-md);
 }
 
-.dashboard-camera-row,
+.dashboard-camera-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 4px;
+}
+
 .dashboard-tool-buttons {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
   gap: 4px;
+}
+
+.dashboard-tool-buttons:has(#dashboard-platform-tools-button:not([hidden])) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .dashboard-camera-row:has(button:not([hidden])) {
@@ -425,13 +435,14 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
 
 .projection-area:has(.has-projection-margin) {
   container-type: size;
+  overflow: hidden;
 }
 .projection-area:has(> .stage > #room-overlay.is-pan-ready) { cursor: grab; }
 .projection-area:has(> .stage.is-panning) { cursor: grabbing; }
 body:not([data-output-role="final-output"]) .projection-area .stage.has-projection-margin {
   --projection-extent-x: calc(1 + var(--projection-margin-left) + var(--projection-margin-right));
   --projection-extent-y: calc(1 + var(--projection-margin-top) + var(--projection-margin-bottom));
-  --projection-board-width: min(calc((100cqw - 1rem) / var(--projection-extent-x)),
+  --projection-board-width: min(calc((100cqw - 2rem) / var(--projection-extent-x)),
     calc((100cqh - 2.5rem) * var(--board-aspect-num) / var(--projection-extent-y)), 1280px);
   width: var(--projection-board-width);
   max-width: min(100%, var(--projection-board-width));
@@ -630,17 +641,29 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   padding-top: 8px;
   border-top: 1px solid var(--c-border);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .xeno-ai-dashboard-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   border: 1px solid color-mix(in srgb, #e11d48 28%, var(--c-border));
   border-radius: var(--rd-r-md, 12px);
   background: color-mix(in srgb, #e11d48 4%, var(--c-surface));
   box-shadow: 0 2px 10px color-mix(in srgb, #000000 10%, transparent);
+}
+
+.xeno-ai-dashboard-body > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .xeno-dash-status-row {
@@ -755,6 +778,9 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   align-items: center;
   gap: 7px;
   padding: 6px 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   border-radius: 8px;
   border: 1px solid var(--c-border);
   background: color-mix(in srgb, var(--c-bg) 42%, var(--c-surface));
@@ -853,6 +879,9 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   gap: 8px;
   margin: 0;
   padding: 8px 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   border-left: 3px solid #e11d48;
   border-radius: 6px;
   background: color-mix(in srgb, #e11d48 11%, var(--c-surface));
@@ -923,11 +952,15 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
 
 .xeno-util-btn {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 6px 8px !important;
   font-size: 11.5px !important;
   font-weight: 600 !important;
   border-radius: 8px !important;
   justify-content: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .xeno-util-btn.is-danger:hover {
@@ -937,8 +970,11 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
 
 .xeno-ai-card-scan-box {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   padding: 9px;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid color-mix(in srgb, #ea580c 52%, var(--c-border));
   border-radius: 9px;
   background: color-mix(in srgb, #ea580c 10%, var(--c-surface));
@@ -954,8 +990,11 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
 
 .xeno-manual-scan-picker {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .xeno-manual-scan-picker select {
@@ -1003,8 +1042,11 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
 
 .xeno-thoughts-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   padding: 8px;
+  min-width: 0;
+  max-width: 100%;
   border-radius: 9px;
   border: 1px solid var(--c-border);
   background: color-mix(in srgb, var(--c-bg) 55%, var(--c-surface));
@@ -1220,9 +1262,13 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
 
 .xeno-chat-messages {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   max-height: 280px;
+  min-width: 0;
+  max-width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   margin-top: 8px;
   padding: 8px;
   border-radius: 8px;
@@ -1244,6 +1290,9 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .xeno-chat-bubble.is-player {
@@ -1253,11 +1302,72 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   margin-left: 14px;
 }
 
+.xeno-chat-bubble.is-player.is-optimistic {
+  border-style: dashed;
+}
+
 .xeno-chat-bubble.is-xeno {
   background: color-mix(in srgb, #e11d48 12%, var(--c-surface));
   border: 1px solid color-mix(in srgb, #e11d48 32%, var(--c-border));
   color: var(--c-text);
   margin-right: 14px;
+}
+
+.xeno-chat-bubble.is-pending {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--c-border));
+  background: color-mix(in srgb, #f59e0b 11%, var(--c-surface));
+}
+
+.xeno-chat-bubble.is-error {
+  border-color: color-mix(in srgb, #ef4444 65%, var(--c-border));
+  background: color-mix(in srgb, #ef4444 14%, var(--c-surface));
+  color: #fecaca;
+}
+
+.xeno-chat-thinking-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--c-text);
+}
+
+.xeno-chat-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.xeno-chat-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f59e0b;
+  animation: xenoChatPulse 1.15s ease-in-out infinite;
+}
+
+.xeno-chat-dots span:nth-child(2) { animation-delay: 0.18s; }
+.xeno-chat-dots span:nth-child(3) { animation-delay: 0.36s; }
+
+@keyframes xenoChatPulse {
+  0%, 80%, 100% { opacity: 0.25; transform: scale(0.75); }
+  40% { opacity: 1; transform: scale(1.15); }
+}
+
+.xeno-chat-role-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.xeno-chat-sent-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--c-accent, #10b981);
+  letter-spacing: 0.02em;
 }
 
 .xeno-chat-bubble.is-question {
@@ -1276,8 +1386,11 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
 
 .xeno-chat-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .xeno-chat-textarea {
@@ -1324,8 +1437,10 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
 
 .xeno-ai-undo-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .xeno-ai-undo-row button:disabled {
@@ -2304,6 +2419,7 @@ body[data-output-role="final-output"] #ai-settings-page {
   inset: 0;
   z-index: 25;
   pointer-events: none;
+  overflow: hidden;
 }
 
 .xeno-hud-position-box {
@@ -2444,3 +2560,1231 @@ body[data-output-role="final-output"] #ai-settings-page {
 .xeno-hud-handle[data-handle="s"] { bottom: -5px; left: 50%; transform: translateX(-50%); width: 28px; height: 8px; cursor: ns-resize; }
 .xeno-hud-handle[data-handle="w"] { left: -5px; top: 50%; transform: translateY(-50%); width: 8px; height: 28px; cursor: ew-resize; }
 .xeno-hud-handle[data-handle="e"] { right: -5px; top: 50%; transform: translateY(-50%); width: 8px; height: 28px; cursor: ew-resize; }
+
+/* Modular Tabletop Platform Tools & Settings */
+.dashboard-platform-tools {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+}
+
+.platform-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.platform-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+
+.platform-action-row > button {
+  flex: 1 1 0;
+}
+
+.platform-stack-actions {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.platform-module-body > button.rd-btn,
+.platform-stack-actions > button.rd-btn {
+  width: 100%;
+}
+
+.platform-pill-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dir-obsidian :is(#dashboard-platform-tools, #dashboard-modular-tools-dock, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: var(--rd-r-sm);
+  font-size: 12.5px;
+}
+
+.dir-obsidian :is(#dashboard-platform-tools, #dashboard-modular-tools-dock, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn-primary {
+  background: var(--c-accent);
+  border-color: transparent;
+  color: var(--c-accent-fg);
+  font-weight: 650;
+}
+
+@media (hover: hover) {
+  .dir-obsidian :is(#dashboard-platform-tools, #dashboard-modular-tools-dock, #platform-settings-panel, #new-board-wizard-dialog, #auto-calibration-dialog, #global-animation-panel) button.rd-btn-primary:hover:not(:disabled) {
+    background: var(--c-accent);
+    color: var(--c-accent-fg);
+    border-color: transparent;
+    filter: brightness(1.08);
+  }
+}
+
+.platform-subblock {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--c-border);
+}
+
+.platform-round-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 6px;
+}
+
+.platform-score-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.platform-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dir-obsidian button.platform-color-swatch,
+.platform-color-swatch {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-color-swatch.is-active,
+.platform-color-swatch.is-active {
+  border-color: var(--c-text);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-text) 25%, transparent);
+}
+
+.platform-score-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: var(--rd-r-sm);
+  background: var(--c-surface-2);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--c-text);
+  text-align: center;
+}
+
+.platform-category-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+@media (max-width: 540px) {
+  .platform-category-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dir-obsidian button.platform-category-card,
+.platform-category-card {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  width: 100%;
+  min-height: 0;
+  height: auto;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 12px 14px;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-raised);
+  color: var(--c-text);
+  line-height: 1.35;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.dir-obsidian button.platform-category-card:hover:not(:disabled),
+.platform-category-card:hover {
+  border-color: var(--c-border-str);
+  background: var(--c-surface-2);
+}
+
+.dir-obsidian button.platform-category-card.is-active,
+.platform-category-card.is-active {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 14%, var(--c-bg-raised));
+}
+
+.platform-category-card strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--c-text);
+}
+
+.platform-category-card span {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--c-text-2);
+}
+
+.platform-create-form {
+  display: grid;
+  gap: 10px;
+}
+
+.platform-dims-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 10px;
+}
+
+.platform-dims-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Override global `label span { justify-self: end }` & `.dir-obsidian label { display: grid }` */
+.dir-obsidian label.platform-field,
+.platform-field {
+  display: grid;
+  gap: 5px;
+  justify-items: stretch;
+  text-align: left;
+  font-size: 12px;
+}
+
+.dir-obsidian label.platform-field > span,
+.platform-field > span {
+  justify-self: start;
+  text-align: left;
+  font-variant-numeric: normal;
+}
+
+.platform-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.dir-obsidian label.platform-field > .platform-field-hint,
+.dir-obsidian label.platform-check-row .platform-field-hint,
+.platform-field-hint {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--c-text-2);
+  justify-self: start;
+  text-align: left;
+}
+
+.dir-obsidian label.platform-file-picker {
+  display: block;
+  width: 100%;
+}
+
+.dir-obsidian label.platform-file-picker > .bundle-file-picker-cta {
+  display: flex;
+  width: 100%;
+  box-sizing: border-box;
+  justify-self: stretch;
+  justify-content: center;
+  text-align: center;
+}
+
+.platform-check-list,
+#platform-settings-body {
+  display: grid;
+  gap: 8px;
+}
+
+.platform-module-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.platform-module-body {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--c-border);
+}
+
+.dir-obsidian label.platform-check-row,
+.platform-check-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 12px;
+  row-gap: 0;
+  width: 100%;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+
+.dir-obsidian label.platform-check-row > input[type="checkbox"] {
+  margin: 1px 0 0;
+  justify-self: start;
+}
+
+.dir-obsidian label.platform-check-row > .platform-check-copy,
+.platform-check-copy {
+  display: grid;
+  gap: 2px;
+  justify-self: start;
+  text-align: left;
+  min-width: 0;
+  font-variant-numeric: normal;
+}
+
+.platform-check-copy strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--c-text);
+}
+
+.dir-obsidian label.platform-check-row.is-compact,
+.platform-check-row.is-compact {
+  align-items: center;
+}
+
+.dir-obsidian label.platform-check-row.is-compact > input[type="checkbox"] {
+  margin: 0;
+}
+
+.new-board-wizard-body .platform-check-list .platform-check-row {
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.new-board-wizard-body .platform-check-list .platform-check-row > input[type="checkbox"] {
+  margin: 0;
+}
+
+.board-create-row {
+  display: grid;
+  margin-top: 2px;
+}
+
+.dir-obsidian button.board-new-btn,
+.board-new-btn {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: var(--rd-r-sm);
+  font-size: 13px;
+}
+
+.dir-obsidian .new-board-wizard-dialog,
+.new-board-wizard-dialog {
+  box-sizing: border-box;
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px 22px;
+  border: 1px solid var(--c-border-str);
+  border-radius: 14px;
+  background: var(--c-bg, #141820);
+  color: var(--c-text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  overflow: auto;
+}
+
+.dir-obsidian .new-board-wizard-header button {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: var(--rd-r-sm);
+}
+
+.new-board-wizard-dialog::backdrop {
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.new-board-wizard-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.new-board-wizard-header h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.new-board-wizard-steps {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--c-text-2);
+}
+
+.new-board-wizard-body {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.new-board-wizard-status {
+  min-height: 16px;
+  margin: 0 0 8px;
+}
+
+.new-board-wizard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--c-border);
+}
+
+.new-board-wizard-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dir-obsidian .auto-calibration-dialog {
+  background: var(--c-bg, #141820);
+  color: var(--c-text);
+  border: 1px solid var(--c-border-str);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+}
+
+.auto-calibration-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.auto-calibration-step-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #67e8f9;
+  background: rgba(34, 211, 238, 0.12);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  white-space: nowrap;
+}
+
+.auto-calibration-step-pill[hidden] {
+  display: none;
+}
+
+.auto-calibration-table-mode {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.auto-calibration-table-mode[hidden] {
+  display: none;
+}
+
+.auto-calibration-global-scale-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(50, 211, 163, 0.35);
+  background: rgba(50, 211, 163, 0.08);
+}
+
+.auto-calibration-global-scale-banner.is-needed {
+  border-color: rgba(34, 211, 238, 0.35);
+  background: rgba(34, 211, 238, 0.08);
+}
+
+.auto-calibration-global-scale-banner[hidden] {
+  display: none;
+}
+
+.auto-calibration-global-scale-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.auto-calibration-global-scale-copy strong {
+  font-size: 12.5px;
+  color: #a7f3d0;
+}
+
+.auto-calibration-global-scale-banner.is-needed .auto-calibration-global-scale-copy strong {
+  color: #67e8f9;
+}
+
+.auto-calibration-global-scale-banner button {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  font-size: 12px;
+  min-height: 32px;
+}
+
+.auto-calibration-scale-box {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 14px;
+  padding: 12px;
+  border: 1px solid rgba(34, 211, 238, 0.38);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.auto-calibration-scale-box[hidden] {
+  display: none;
+}
+
+.auto-calibration-scale-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.auto-calibration-scale-grid .platform-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.auto-calibration-scale-grid input,
+.auto-calibration-scale-grid select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.auto-calibration-scale-summary-card {
+  display: grid;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(34, 211, 238, 0.08);
+  border: 1px solid rgba(34, 211, 238, 0.22);
+}
+
+.auto-calibration-scale-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: #67e8f9;
+  font-weight: 600;
+}
+
+.auto-calibration-rig-summary {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--c-text-2, rgba(255, 255, 255, 0.68));
+}
+
+.auto-calibration-scale-advanced {
+  border-top: 1px solid var(--c-border);
+  padding-top: 8px;
+}
+
+.auto-calibration-scale-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--c-text-2, rgba(255, 255, 255, 0.72));
+  margin-bottom: 8px;
+  user-select: none;
+}
+
+.dir-obsidian label.auto-calibration-save-global-row,
+.auto-calibration-save-global-row {
+  margin-top: 2px;
+}
+
+.dir-obsidian label.auto-calibration-save-global-row .platform-check-copy strong {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.auto-calibration-dialog .camera-preview-controls button[hidden] {
+  display: none;
+}
+
+.auto-calibration-dialog .camera-preview-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.platform-objects-section {
+  display: grid;
+  gap: 8px;
+}
+
+.platform-object-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dir-obsidian button.platform-object-chip,
+.platform-object-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-raised);
+  color: var(--c-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-object-chip.is-active,
+.platform-object-chip.is-active {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 16%, var(--c-bg-raised));
+  color: var(--c-text);
+}
+
+.platform-chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.platform-chip-dot.is-square {
+  border-radius: 2px;
+}
+
+.platform-inspector-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--c-border-str);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
+}
+
+.platform-inspector-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  gap: 6px;
+  align-items: center;
+}
+
+.dir-obsidian button.platform-icon-btn {
+  min-height: 34px;
+  width: 34px;
+  padding: 0;
+  font-size: 16px;
+}
+
+.platform-kind-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+/* Presence-first Modular Tabletop Tools Dock */
+.modular-panel-hidden,
+.panel.modular-panel-hidden {
+  display: none !important;
+}
+
+.dashboard-modular-tools-dock[hidden] {
+  display: none !important;
+}
+
+.dashboard-modular-tools-dock {
+  display: grid;
+  gap: 10px;
+}
+
+.platform-dock-header h2 {
+  margin: 0;
+}
+
+.platform-scale-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text-2);
+  white-space: nowrap;
+}
+
+.dir-obsidian button.platform-live-switch,
+.platform-live-switch {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.platform-live-switch .dashboard-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.platform-live-switch .dashboard-switch-label > span:not(.platform-live-state):not(.platform-live-dot) {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.platform-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--c-text-3, #64748b);
+  flex: 0 0 auto;
+}
+
+.platform-live-dot.is-live {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+}
+
+.platform-live-state {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--c-text-2);
+}
+
+.platform-quickbar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dir-obsidian button.platform-quick-btn,
+.platform-quick-btn {
+  min-height: 32px !important;
+  padding: 4px 6px !important;
+  font-size: 11.5px !important;
+  white-space: nowrap;
+}
+
+.dir-obsidian button.platform-quick-btn.is-danger:not(:disabled) {
+  border-color: color-mix(in srgb, #ef4444 45%, var(--c-border));
+  color: #fca5a5;
+}
+
+.platform-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.dir-obsidian button.platform-tool-btn,
+.platform-tool-btn {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 6px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, transform 80ms ease;
+}
+
+.dir-obsidian button.platform-tool-btn:hover,
+.platform-tool-btn:hover {
+  border-color: var(--c-border-str);
+  background: var(--c-surface-2);
+}
+
+.dir-obsidian button.platform-tool-btn.is-active,
+.platform-tool-btn.is-active {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 20%, var(--c-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 55%, transparent);
+  color: var(--c-text);
+}
+
+.platform-tool-btn-title {
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.platform-tool-btn-hint {
+  font-size: 10px;
+  color: var(--c-text-2);
+  line-height: 1.15;
+}
+
+.platform-scan-card {
+  gap: 7px;
+}
+
+.platform-scan-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dir-obsidian .platform-scan-grid button.rd-btn {
+  min-height: 36px;
+  padding: 5px 6px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.platform-scan-status {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--rd-r-sm);
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--c-text-2);
+}
+
+.platform-item-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-raised);
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.platform-item-chip.is-active {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 18%, var(--c-bg-raised));
+}
+
+.dir-obsidian button.platform-item-chip-main,
+.platform-item-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 6px 2px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--c-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-item-chip-del,
+.platform-item-chip-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  width: 24px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--c-border);
+  background: transparent;
+  color: var(--c-text-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-item-chip-del:hover,
+.platform-item-chip-del:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+}
+
+.platform-live-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.dir-obsidian select.platform-fps-select,
+.platform-fps-select {
+  width: auto;
+  min-width: 72px;
+  min-height: 38px;
+  padding: 0 8px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.platform-front-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.dir-obsidian .platform-front-row button.rd-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.dir-obsidian .platform-front-row button#platform-fig-set-front {
+  flex: 1.45 1 0;
+}
+
+.platform-tool-options {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+}
+
+.platform-compact-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.dir-obsidian .platform-compact-chips button.rd-btn,
+.platform-compact-chips button.rd-btn {
+  min-height: 29px !important;
+  height: auto !important;
+  padding: 4px 8px !important;
+  font-size: 11px !important;
+  line-height: 1.2 !important;
+  border-radius: var(--rd-r-sm);
+}
+
+.dir-obsidian input.platform-inline-num,
+.platform-inline-num {
+  width: 62px !important;
+  flex: 0 0 62px;
+  min-height: 29px !important;
+  height: 29px;
+  padding: 2px 6px !important;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  color: var(--c-text);
+  font-size: 11.5px;
+}
+
+.platform-drawer-card {
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  overflow: hidden;
+}
+
+.platform-drawer-card > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--c-text);
+  user-select: none;
+}
+
+.platform-drawer-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.platform-drawer-card > summary .platform-drawer-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--c-text-2);
+}
+
+.platform-drawer-card > summary .platform-drawer-badge.is-on {
+  color: var(--c-accent);
+}
+
+.platform-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px 10px;
+  border-top: 1px solid var(--c-border);
+  padding-top: 8px;
+}
+
+.platform-battlemap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.platform-battlemap-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dir-obsidian .platform-battlemap-item > button.platform-bm-pick,
+.platform-battlemap-item > button.platform-bm-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-height: 30px !important;
+  height: auto !important;
+  padding: 4px 8px !important;
+  font-size: 11.5px !important;
+}
+
+.platform-slider-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--c-text-2);
+}
+
+.platform-slider-row input[type="range"] {
+  width: 100%;
+  margin: 0;
+  touch-action: pan-y;
+}
+
+/* Crisp SVG icons for all 9 DM VTT tools & Freehand sub-tools */
+.platform-tool-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--c-text-2);
+  margin-bottom: 1px;
+  transition: color 120ms ease;
+}
+
+.platform-tool-icon svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.platform-tool-btn.is-active .platform-tool-icon,
+.platform-tool-btn:hover .platform-tool-icon {
+  color: var(--c-accent);
+}
+
+.dir-obsidian button.platform-tool-btn,
+.platform-tool-btn {
+  min-height: 60px;
+  padding: 7px 6px;
+  gap: 2px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+.dir-obsidian .platform-compact-chips button.platform-chip-icon-btn,
+.platform-compact-chips button.platform-chip-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.platform-draw-subtools {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px !important;
+}
+
+.platform-draw-subtools button.platform-chip-icon-btn {
+  padding-inline: 4px !important;
+  white-space: nowrap;
+}
+
+.platform-fog-fx-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.platform-fog-fx-grid {
+  display: grid !important;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px !important;
+}
+
+.platform-fog-fx-grid button.rd-btn {
+  padding-inline: 3px !important;
+  justify-content: center;
+  text-align: center;
+}
+
+/* Hide empty board-game cluster rail in Wargame / RPG mode so phone & tablet stage uses full width */
+body[data-platform-camera-mode="live-track"] #cluster-pads {
+  display: none !important;
+}
+
+.platform-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.platform-chip-icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+/* Touch-friendly stage lock: prevent page scroll/zoom while drawing/measuring/revealing Fog on mobile & tablet! */
+body[data-platform-touch-stage="1"] #stage,
+body[data-platform-touch-stage="1"] #fx-canvas {
+  touch-action: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Mobile & Tablet touch optimizations (>= 44px comfortable touch targets, larger slider thumbs & color dots) */
+@media (pointer: coarse), (max-width: 900px) {
+  .dir-obsidian button.platform-tool-btn,
+  .platform-tool-btn {
+    min-height: 66px;
+    padding: 9px 6px;
+  }
+
+  .dir-obsidian .platform-quickbar button.platform-quick-btn,
+  .platform-quickbar button.platform-quick-btn {
+    min-height: 42px !important;
+    font-size: 12px !important;
+  }
+
+  .dir-obsidian .platform-compact-chips button.rd-btn,
+  .platform-compact-chips button.rd-btn {
+    min-height: 38px !important;
+    padding: 6px 11px !important;
+    font-size: 12px !important;
+  }
+
+  .platform-color-swatch {
+    width: 30px !important;
+    height: 30px !important;
+    min-width: 30px !important;
+    min-height: 30px !important;
+  }
+
+  .platform-drawer-card > summary {
+    min-height: 46px;
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+
+  .platform-slider-row {
+    min-height: 38px;
+    font-size: 12px;
+  }
+
+  .platform-slider-row input[type="range"] {
+    height: 34px;
+  }
+
+  .platform-slider-row input[type="range"]::-webkit-slider-thumb {
+    width: 24px !important;
+    height: 24px !important;
+  }
+
+  .platform-slider-row input[type="range"]::-moz-range-thumb {
+    width: 24px !important;
+    height: 24px !important;
+  }
+
+  .dir-obsidian input.platform-inline-num,
+  .platform-inline-num {
+    min-height: 38px !important;
+    height: 38px;
+    font-size: 13px;
+  }
+}

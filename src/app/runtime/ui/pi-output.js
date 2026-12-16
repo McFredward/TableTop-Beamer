@@ -62,6 +62,7 @@ function bindPiOutput(dialog, trigger) {
   const password = document.getElementById("pi-output-password");
   const submit = document.getElementById("pi-output-submit");
   const refresh = document.getElementById("pi-output-refresh");
+  const repairCamera = document.getElementById("pi-output-repair-camera");
   const restart = document.getElementById("pi-output-restart");
   const repairAudio = document.getElementById("pi-output-repair-audio");
   const status = document.getElementById("pi-output-status");
@@ -82,7 +83,7 @@ function bindPiOutput(dialog, trigger) {
   async function act(callback) {
     if (busy) return;
     busy = true;
-    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit, refresh, restart, repairAudio].filter(Boolean);
+    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit, refresh, repairCamera, restart, repairAudio].filter(Boolean);
     for (const control of controls) control.disabled = true;
     try { await callback(); }
     catch (error) {
@@ -96,6 +97,7 @@ function bindPiOutput(dialog, trigger) {
   function clearIdentity() {
     login.hidden = true;
     refresh.hidden = true;
+    if (repairCamera) repairCamera.hidden = true;
     if (restart) restart.hidden = true;
     repairAudio.hidden = true;
     password.value = "";
@@ -109,6 +111,7 @@ function bindPiOutput(dialog, trigger) {
     username.value = result.username ?? "";
     identity.textContent = result.trusted ? `Raspberry Pi at ${value}` : `First connection to ${value} · ${result.fingerprint}`;
     submit.textContent = action === "repair-audio" ? "Repair audio"
+      : action === "heal-camera" ? "Repair camera"
       : action === "refresh" ? "Refresh browser"
       : action === "restart" ? "Restart Pi"
       : result.trusted ? "Start fullscreen" : "Trust device and start fullscreen";
@@ -120,15 +123,18 @@ function bindPiOutput(dialog, trigger) {
 
   async function launch(action, fields) {
     const repairing = action === "repair-audio";
+    const healingCamera = action === "heal-camera";
     const restarting = action === "restart";
     status.textContent = repairing ? "Reopening HDMI audio on the Pi. This can take two minutes."
+      : healingCamera ? "Resetting USB camera and reopening browser on the Pi…"
       : restarting ? "Restarting the Raspberry Pi…"
       : action === "refresh" ? "Refreshing the browser on the Pi…" : "Starting fullscreen output on the Pi…";
-    const response = await request({ action, ...fields }, repairing ? 165000 : 30000);
+    const response = await request({ action, ...fields }, repairing ? 165000 : healingCamera ? 110000 : 30000);
     selected = { address: response.address, fingerprint: fields.fingerprint, trusted: true,
       username: fields.username ?? selected?.username, autoStart: response.autoStart };
     login.hidden = true;
     refresh.hidden = false;
+    if (repairCamera) repairCamera.hidden = false;
     if (restart) restart.hidden = false;
     repairAudio.hidden = false;
     const name = response.hostname ? `${response.hostname} · ` : "";
@@ -139,12 +145,23 @@ function bindPiOutput(dialog, trigger) {
     const output = repairing
       ? response.repair === "ready" && response.audio?.status === "ready"
         ? "HDMI audio restarted and browser reopened" : "Browser reopened. HDMI audio could not be fully reset."
+      : healingCamera
+        ? (response.camera?.status === "healed" || response.camera?.status === "ready")
+          ? "USB camera healed and browser reopened"
+          : response.camera?.device === "no-sudo"
+            ? "Browser reopened. USB hardware reset requires passwordless sudo on the Pi."
+            : `Browser reopened. USB camera still not detected${response.camera?.device && response.camera.device !== "no-usb-camera" ? ` (${response.camera.device})` : " — check cable/power"}.`
       : action === "refresh" ? "Browser refreshed" : "Fullscreen output running";
     const display = response.display ? ` on ${response.display} · ${response.address}`
       : ". Turn on the projector and refresh the browser to enable HDMI.";
     const audio = response.audio?.status === "ready" ? " · HDMI audio configured"
       : response.audio?.status === "unavailable" ? " · No HDMI audio output found" : "";
-    status.textContent = name + output + display + audio;
+    const camera = healingCamera ? ""
+      : response.camera?.status === "healed" ? " · Board camera healed"
+      : response.camera?.status === "ready" ? " · Board camera ready"
+      : response.camera?.status === "unavailable" ? " · Board camera not found on USB"
+      : response.camera === null ? " · Click Repair camera once to install USB camera auto-healing on the Pi" : "";
+    status.textContent = name + output + display + audio + camera;
   }
 
   async function identify(value, known) {
@@ -182,6 +199,7 @@ function bindPiOutput(dialog, trigger) {
   }
 
   refresh.addEventListener("click", () => runForSelected("refresh"));
+  repairCamera?.addEventListener("click", () => runForSelected("heal-camera"));
   restart?.addEventListener("click", () => runForSelected("restart"));
   repairAudio.addEventListener("click", () => runForSelected("repair-audio"));
 

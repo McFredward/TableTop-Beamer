@@ -88,6 +88,7 @@
       }
     }
     for (const entry of ctx.dashboardViewGroups) {
+      if (!expectSettings && entry.classList.contains("modular-panel-hidden")) continue;
       if (isViewGroupVisible(entry) === expectSettings) {
         leaks.push(`dashboard leak: ${entry.tagName.toLowerCase()}`);
         break;

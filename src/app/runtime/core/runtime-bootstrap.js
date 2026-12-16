@@ -322,6 +322,10 @@
     ctx.triggerFeedback.textContent = "Status: ready";
     ctx.renderRunningAnimationsList();
     ctx.refreshGlobalButtons();
+    window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(state.boardId);
+    if (ctx.outputRole === ctx.OUTPUT_ROLE_CONTROL && state.boardId) {
+      void window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.ensureBoardProjectionGridMatches?.(state.boardId);
+    }
     ctx.logBootstrap.info("init_ready", {
       event: "init-ready",
       boardId: state.boardId,

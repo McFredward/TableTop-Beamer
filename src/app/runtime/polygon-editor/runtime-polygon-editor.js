@@ -365,9 +365,88 @@
     const overlayHandleScale = ctx.getCurrentPolygonHandleScale();
     const overlayStrokeWidth = Math.max(0.25, 2 * overlayHandleScale);
 
+    function isTableSurfaceAlignBoard(b) {
+      if (!b) return false;
+      const snapCfg = window.TT_BEAMER_PLATFORM_OVERLAY?.getSnapshot?.()?.config;
+      const bg = snapCfg?.surface?.backgroundMode ?? b?.platform?.surface?.backgroundMode;
+      const cat = snapCfg?.gameCategory ?? b?.platform?.gameCategory;
+      const src = b?.source ?? b?.metadata?.source;
+      const isSurface = src === "platform-table" || src === "platform-blank"
+        || bg === "camera-snapshot" || bg === "blank"
+        || cat === "wargame" || cat === "rpg";
+      if (!isSurface) return false;
+      const hasClassicNonLayerRoom = (b.rooms ?? []).some(r => !r.meta?.layerId && !r.meta?.parametricShape && !r.meta?.projectionObject);
+      return !hasClassicNonLayerRoom;
+    }
+
+    // On tabletop/wargame surface boards in /output/ Manual Align mode, draw a crisp emerald table
+    // perimeter border + subtle quarter alignment crosshairs (matching Auto-Calibrate Table preview!)
+    // instead of irrelevant classic inside/outside ship rooms!
+    if (ctx.outputRole === ctx.OUTPUT_ROLE_FINAL && state.alignMode && isTableSurfaceAlignBoard(board)) {
+      const useGridRemap = typeof ctx.remapGridPoint === "function"
+        && typeof ctx.hasGridDisplacements === "function"
+        && ctx.hasGridDisplacements();
+      const mapPt = (x, y) => {
+        const p = useGridRemap ? ctx.remapGridPoint(x, y) : { x, y };
+        return `${(p.x * 1000).toFixed(1)},${(p.y * 1000).toFixed(1)}`;
+      };
+      const snapTs = window.TT_BEAMER_PLATFORM_OVERLAY?.getSnapshot?.()?.config?.surface?.tableShape
+        ?? board?.platform?.surface?.tableShape;
+      const customContour = snapTs?.fitMode === "table-shape" && Array.isArray(snapTs.contour) && snapTs.contour.length >= 3
+        ? snapTs.contour
+        : null;
+
+      // Subtle 25% / 50% / 75% interior alignment crosshairs
+      for (const t of [0.25, 0.5, 0.75]) {
+        const hLine = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+        hLine.classList.add("table-align-guide-line");
+        hLine.setAttribute("fill", "none");
+        hLine.setAttribute("stroke", "rgba(50, 211, 163, 0.32)");
+        hLine.setAttribute("stroke-width", "1.4");
+        const hPts = [];
+        for (let k = 0; k <= 16; k++) hPts.push(mapPt(k / 16, t));
+        hLine.setAttribute("points", hPts.join(" "));
+        ctx.roomOverlay.append(hLine);
+
+        const vLine = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+        vLine.classList.add("table-align-guide-line");
+        vLine.setAttribute("fill", "none");
+        vLine.setAttribute("stroke", "rgba(50, 211, 163, 0.32)");
+        vLine.setAttribute("stroke-width", "1.4");
+        const vPts = [];
+        for (let k = 0; k <= 16; k++) vPts.push(mapPt(t, k / 16));
+        vLine.setAttribute("points", vPts.join(" "));
+        ctx.roomOverlay.append(vLine);
+      }
+
+      // Crisp subdivided outer table rim (smoothly follows any 9x9 mesh corner/edge warp!)
+      const rimPts = [];
+      if (customContour) {
+        for (const [x, y] of customContour) rimPts.push(mapPt(x, y));
+      } else {
+        const N = 16;
+        for (let i = 0; i < N; i++) rimPts.push(mapPt(i / N, 0));
+        for (let i = 0; i < N; i++) rimPts.push(mapPt(1, i / N));
+        for (let i = 0; i < N; i++) rimPts.push(mapPt(1 - i / N, 1));
+        for (let i = 0; i < N; i++) rimPts.push(mapPt(0, 1 - i / N));
+      }
+      const rim = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+      rim.classList.add("table-align-perimeter");
+      rim.setAttribute("fill", "none");
+      rim.setAttribute("stroke", "#32d3a3");
+      rim.setAttribute("stroke-width", "3");
+      rim.setAttribute("stroke-linejoin", "round");
+      rim.setAttribute("points", rimPts.join(" "));
+      ctx.roomOverlay.append(rim);
+      return;
+    }
+
     const showRooms = state.uiView !== "settings" || state.settingsSubtab === "rooms" || state.alignMode;
     for (const room of showRooms ? board.rooms : []) {
       if (room.meta?.projectionObject) continue;
+      // Platform layer zones (Deployment Zones, Objectives) are rendered cleanly by runtime-platform-overlay.js
+      // with toggleable layer visibility — avoid duplicate pale SVG polygons/labels on Dashboard!
+      if (state.uiView === "dashboard" && !state.alignMode && room.meta?.layerId) continue;
       const polygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
       polygon.classList.add("room-zone");
       polygon.style.strokeWidth = `${overlayStrokeWidth.toFixed(2)}px`;

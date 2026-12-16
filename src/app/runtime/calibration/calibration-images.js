@@ -49,9 +49,13 @@ function getReadBitmapContext(width, height) {
   return scratchContext;
 }
 
-export function readBitmap(bitmap, keepColor = false, maxWidth = 1920) {
-  const width = Math.min(maxWidth, bitmap.width);
-  const height = Math.round(bitmap.height * width / bitmap.width);
+export function readBitmap(bitmap, keepColor = false, maxWidth = 1920, targetSize = null) {
+  const width = (targetSize?.width > 0 && targetSize?.height > 0)
+    ? Math.round(targetSize.width)
+    : Math.min(maxWidth, bitmap.width);
+  const height = (targetSize?.width > 0 && targetSize?.height > 0)
+    ? Math.round(targetSize.height)
+    : Math.round(bitmap.height * width / bitmap.width);
   const context = getReadBitmapContext(width, height);
   context.clearRect(0, 0, width, height);
   context.drawImage(bitmap, 0, 0, width, height);
@@ -63,10 +67,10 @@ export function readBitmap(bitmap, keepColor = false, maxWidth = 1920) {
   return { width, height, pixels, ...(keepColor && { rgba }) };
 }
 
-export async function readImage(blob, keepColor = false, maxWidth = 1920) {
+export async function readImage(blob, keepColor = false, maxWidth = 1920, targetSize = null) {
   const bitmap = await createImageBitmap(blob);
   try {
-    return readBitmap(bitmap, keepColor, maxWidth);
+    return readBitmap(bitmap, keepColor, maxWidth, targetSize);
   } finally {
     bitmap.close();
   }

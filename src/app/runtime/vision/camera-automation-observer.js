@@ -49,7 +49,13 @@ export async function runCameraAutomation() {
   let selection;
   let artwork;
 
-  const heartbeat = () => post("/api/camera/automation/lease", { owner, phase, ...selection?.targets, alienReading: setup?.alienReading });
+  const heartbeat = () => post("/api/camera/automation/lease", {
+    owner,
+    phase,
+    ...selection?.targets,
+    alienReading: setup?.alienReading,
+    roundTrackReading: setup?.roundTrackReading,
+  });
 
   function clearArtwork() {
     artwork?.finder.delete();
@@ -146,7 +152,12 @@ export async function runCameraAutomation() {
       try { frame = readBitmap(bitmap); }
       finally { bitmap.close(); }
     }
-    if (frame.width !== setup.width || frame.height !== setup.height) return;
+    if (frame.width !== setup.width || frame.height !== setup.height) {
+      // Frame resolution changed (e.g. switching between live-track & 4K classic board):
+      // drop stale registration so the next tick cleanly re-registers at the new size!
+      setup = undefined;
+      return;
+    }
     setup.lastTrackFrame = frameId;
     const trackReading = setup.beads.read(frame, Number(frameId.split("-")[0]));
     const nowMs = performance.now();
@@ -175,6 +186,12 @@ export async function runCameraAutomation() {
       classes: recentHands.length ? ["track-marker", "hand"] : ["track-marker"],
       coverage: [0, 0, 1, 1],
     });
+    const roundReading = tracks.find(item => item.kind === "round");
+    if (roundReading?.status === "confirmed" && Number.isInteger(roundReading.value) && roundReading.value !== setup.lastReportedRoundValue) {
+      setup.lastReportedRoundValue = roundReading.value;
+      setup.roundTrackReading = { value: roundReading.value, frameId, token };
+      void heartbeat().catch(() => {});
+    }
     const detectedEvents = setup.events.observeTracks(tracks, frameId);
     const dispatchTrackEvents = async () => {
       const starts = detectedEvents.filter(action => action.action === "start");
@@ -218,6 +235,10 @@ export async function runCameraAutomation() {
         skipVisibility: presentationActive,
       });
       if (setup !== current) return;
+      if (reading?.dimensionMismatch) {
+        setup = undefined;
+        return;
+      }
       current.last.set(modelId, model.frameId);
       current.lastModelResultAt = performance.now();
       if (reading.classes.includes("hand")) {

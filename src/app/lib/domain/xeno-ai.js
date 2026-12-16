@@ -639,6 +639,7 @@ export function createInitialXenoMatch({
     reshuffleCount: 0,
     activePlay: null, // { cardId, mode, decision, highlights, cardScan, playedAt }
     lastPassSummary: null, // { round, keptCount, discardedCardIds }
+    lastRoundDraw: null, // { round, drawn, handCount, handLimit, reshuffled, timeTrackValue, at }
     scanFocus: null, // transient anonymous scanning/thinking attention targets (rooms + off-board tabletop spots)
     knownTableSpots: [], // private AI-learned normalized camera coordinates of off-board player boards
     lastError: null,
@@ -676,6 +677,15 @@ export function advanceXenoRound(state, { random = Math.random, now = Date.now()
     reshuffleCount: base.reshuffleCount + (drawn.reshuffled ? 1 : 0),
     activePlay: null,
     lastPassSummary: null,
+    lastRoundDraw: {
+      round: base.round + 1,
+      drawn: drawn.drawn,
+      handCount: drawn.hand.length,
+      handLimit: XENO_HAND_LIMIT,
+      reshuffled: Boolean(drawn.reshuffled),
+      timeTrackValue: Number.isInteger(timeTrackValue) ? timeTrackValue : (base.timeTrackValue ?? null),
+      at: now,
+    },
     scanFocus: null,
     lastError: null,
   };
@@ -986,6 +996,7 @@ export function applyXenoDecision(state, decision, { now = Date.now(), boardSumm
         playedAt: now,
       },
       scanFocus: null,
+      lastRoundDraw: null,
       knownTableSpots: nextKnownTableSpots,
       tacticalMemory: nextMemory,
       history: [...state.history.slice(-39), entry],
@@ -1048,6 +1059,7 @@ export function applyXenoDecision(state, decision, { now = Date.now(), boardSumm
     },
     tacticalMemory: nextMemory,
     scanFocus: null,
+    lastRoundDraw: null,
     knownTableSpots: nextKnownTableSpots,
     history: [...state.history.slice(-39), entry],
     lastError: null,
@@ -1090,6 +1102,7 @@ export function applyCardScanChoice(state, {
     chosenCardMeta,
     chosenCardImageRef: catalogCard?.imageRef ?? null,
     reasoningPublic: reasoningPublic || null,
+    chosenAt: now,
   };
   return {
     ...state,
@@ -1268,6 +1281,7 @@ export function getPublicXenoState(state, {
           discardedCards: (state.lastPassSummary.discardedCardIds ?? []).map(id => getActionCard(id)).filter(Boolean),
         }
       : null,
+    lastRoundDraw: state.lastRoundDraw ? { ...state.lastRoundDraw } : null,
     scanFocus: (state.phase === "scanning" || state.phase === "thinking")
       ? sanitizePublicScanFocus(state.scanFocus)
       : null,
@@ -1306,6 +1320,48 @@ export function applyHomography2D(H, x, y) {
   return [ox, oy];
 }
 
+const VALID_SPOT_CATEGORIES = new Set([
+  "slime",
+  "wound",
+  "larva",
+  "contamination",
+  "ammo",
+  "player",
+  "hazard",
+]);
+
+function normalizeSpotCategory(raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  if (!key) return null;
+  if (VALID_SPOT_CATEGORIES.has(key)) return key;
+  if (key.includes("slime") || key.includes("schleim")) return "slime";
+  if (key.includes("wound") || key.includes("wund") || key.includes("injur") || key.includes("bleed")) return "wound";
+  if (key.includes("larv") || key.includes("infest")) return "larva";
+  if (key.includes("contam") || key.includes("kontam")) return "contamination";
+  if (key.includes("ammo") || key.includes("muni")) return "ammo";
+  if (key.includes("fire") || key.includes("hazard") || key.includes("noise")) return "hazard";
+  return "player";
+}
+
+function normalizeSpotLabel(raw, category = null) {
+  const cleaned = String(raw || "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 26)
+    .toUpperCase();
+  if (cleaned) return cleaned;
+  switch (category) {
+    case "slime": return "SLIME DETECTED";
+    case "wound": return "SERIOUS WOUND";
+    case "larva": return "LARVA HOST";
+    case "contamination": return "CONTAMINATED";
+    case "ammo": return "LOW AMMO";
+    case "hazard": return "THREAT SIGNAL";
+    default: return null;
+  }
+}
+
 export function normalizeCameraSpot(raw) {
   if (!raw || typeof raw !== "object") return null;
   const cx = Number(raw.cx);
@@ -1315,12 +1371,18 @@ export function normalizeCameraSpot(raw) {
   const cw = clamp(Number(raw.cw), 0.04, 0.45, 0.15);
   const ch = clamp(Number(raw.ch), 0.04, 0.45, 0.16);
   const weight = clamp(Number(raw.weight), 0.15, 1.0, 0.75);
+  const category = normalizeSpotCategory(raw.category ?? raw.label);
+  const label = normalizeSpotLabel(raw.label, category);
+  const repeatStreak = Number.isInteger(raw.repeatStreak) && raw.repeatStreak >= 0 ? raw.repeatStreak : 0;
   return {
     cx: Math.round(cx * 10000) / 10000,
     cy: Math.round(cy * 10000) / 10000,
     cw: Math.round(cw * 10000) / 10000,
     ch: Math.round(ch * 10000) / 10000,
     weight: Math.round(weight * 1000) / 1000,
+    ...(category && { category }),
+    ...(label && { label }),
+    ...(repeatStreak > 0 && { repeatStreak }),
     ...(typeof raw.changed === "boolean" && { changed: raw.changed }),
   };
 }
@@ -1336,7 +1398,7 @@ export function mergeKnownTableSpots(existing = [], incoming = [], { turn = 0, m
       const updatedTurn = Number.isFinite(s?.updatedTurn) ? s.updatedTurn : 0;
       const age = currentTurn > 0 ? Math.max(0, currentTurn - updatedTurn) : 0;
       if (currentTurn > 0 && age > maxAge) return null;
-      const decayedWeight = age > 0 ? Math.max(0.35, Math.round((n.weight - age * 0.16) * 1000) / 1000) : n.weight;
+      const decayedWeight = age > 0 ? Math.max(0.32, Math.round((n.weight - age * 0.18) * 1000) / 1000) : n.weight;
       return { ...n, weight: decayedWeight, updatedTurn };
     })
     .filter(Boolean);
@@ -1345,21 +1407,28 @@ export function mergeKnownTableSpots(existing = [], incoming = [], { turn = 0, m
     const matchIdx = merged.findIndex(item => Math.hypot(item.cx - spot.cx, item.cy - spot.cy) < 0.085);
     if (matchIdx >= 0) {
       const prev = merged[matchIdx];
+      const sameFinding = (prev.category || "") === (spot.category || "") && (prev.label || "") === (spot.label || "");
+      const nextStreak = sameFinding ? Math.min(12, (prev.repeatStreak || 0) + 1) : 0;
+      // Gently de-prioritize unchanged spots repeated turn after turn so new findings take spotlight!
+      const streakPenalty = nextStreak >= 2 ? Math.min(0.35, (nextStreak - 1) * 0.08) : 0;
       merged[matchIdx] = {
         cx: Math.round((prev.cx * 0.35 + spot.cx * 0.65) * 10000) / 10000,
         cy: Math.round((prev.cy * 0.35 + spot.cy * 0.65) * 10000) / 10000,
         cw: Math.round((prev.cw * 0.35 + spot.cw * 0.65) * 10000) / 10000,
         ch: Math.round((prev.ch * 0.35 + spot.ch * 0.65) * 10000) / 10000,
-        weight: Math.max(0.78, spot.weight),
+        ...(spot.category || prev.category ? { category: spot.category || prev.category } : {}),
+        ...(spot.label || prev.label ? { label: spot.label || prev.label } : {}),
+        repeatStreak: nextStreak,
+        weight: Math.round(Math.max(0.45, Math.max(0.78, spot.weight) - streakPenalty) * 1000) / 1000,
         updatedTurn: currentTurn,
       };
     } else {
-      merged.push({ ...spot, weight: Math.max(0.78, spot.weight), updatedTurn: currentTurn });
+      merged.push({ ...spot, repeatStreak: 0, weight: Math.max(0.84, spot.weight), updatedTurn: currentTurn });
     }
   }
 
   return merged
-    .sort((a, b) => (b.updatedTurn - a.updatedTurn) || (b.weight - a.weight))
+    .sort((a, b) => (b.weight - a.weight) || (b.updatedTurn - a.updatedTurn))
     .slice(0, maxSpots);
 }
 
@@ -1463,6 +1532,8 @@ export function projectCameraSpotToTableSpot(rawSpot, {
     bh: boardBox ? Math.round(boardBox.h * 10000) / 10000 : null,
     offProjector,
     weight: spot.weight,
+    ...(spot.category && { category: spot.category }),
+    ...(spot.label && { label: spot.label }),
   };
 }
 
@@ -1472,9 +1543,11 @@ export function sanitizePublicScanFocus(raw) {
     .map(r => {
       const room = typeof r === "string" ? normalizeRoomNumber(r) : normalizeRoomNumber(r?.room);
       if (!room) return null;
+      const cue = typeof r === "object" && typeof r?.cue === "string" ? r.cue.trim().slice(0, 24).toUpperCase() : null;
       return {
         room,
         weight: clamp(Number(typeof r === "object" ? r?.weight : 0.8), 0.2, 1.0, 0.8),
+        ...(cue && { cue }),
       };
     })
     .filter(Boolean)
@@ -1486,6 +1559,8 @@ export function sanitizePublicScanFocus(raw) {
       const hasProj = Number.isFinite(Number(s.px)) && Number.isFinite(Number(s.py));
       const hasBoard = Number.isFinite(Number(s.bx)) && Number.isFinite(Number(s.by));
       if (!hasProj && !hasBoard) return null;
+      const category = normalizeSpotCategory(s.category);
+      const label = normalizeSpotLabel(s.label, category);
       return {
         id: String(s.id || `spot-${idx}`),
         px: hasProj ? Number(s.px) : null,
@@ -1498,6 +1573,8 @@ export function sanitizePublicScanFocus(raw) {
         bh: hasBoard ? clamp(Number(s.bh), 0.05, 0.55, 0.20) : null,
         offProjector: Boolean(s.offProjector),
         weight: clamp(Number(s.weight), 0.2, 1.0, 0.75),
+        ...(category && { category }),
+        ...(label && { label }),
       };
     })
     .filter(Boolean)
@@ -1530,6 +1607,7 @@ export function buildLocalScanFocus({
 
   // 1. Score interesting ON-BOARD rooms from live EdgeCrafter telemetry + turn-over-turn changes
   const roomScores = new Map();
+  const roomCues = new Map();
   const byRoom = boardObservation?.byRoom ?? {};
   const prevByRoom = previousObservation?.byRoom ?? {};
   const allRooms = new Set([...Object.keys(byRoom), ...Object.keys(prevByRoom)]);
@@ -1553,24 +1631,33 @@ export function buildLocalScanFocus({
     }
 
     let score = 0;
-    if (aliens > 0 && chars > 0) score += 10;
-    if (chars > 0) score += 4.5 + Math.min(2, chars);
-    if (aliens > 0) score += 4.0 + Math.min(2, aliens);
-    if (changed) score += 5.5;
-    if (hazards > 0) score += 1.8 + Math.min(2, hazards * 0.6);
+    let cue = null;
+    if ((cur.larva ?? 0) > 0 && chars > 0) { score += 11; cue = "LARVA + CREW"; }
+    else if (aliens > 0 && chars > 0) { score += 10; cue = "COMBAT CONTACT"; }
+    if (chars > 0) { score += 4.5 + Math.min(2, chars); cue ??= "CREW SIGNAL"; }
+    if (aliens > 0) { score += 4.0 + Math.min(2, aliens); cue ??= "INTRUDER"; }
+    if (changed) { score += 5.5; cue ??= "MOVEMENT"; }
+    if (hazards > 0) {
+      score += 1.8 + Math.min(2, hazards * 0.6);
+      cue ??= (cur.fire ?? 0) > 0 ? "FIRE HAZARD" : (cur.malfunction ?? 0) > 0 ? "MALFUNCTION" : "HAZARD";
+    }
 
     if (score > 0.5) {
-      roomScores.set(room, Math.max(roomScores.get(room) ?? 0, score));
+      if (score >= (roomScores.get(room) ?? 0)) {
+        roomScores.set(room, score);
+        if (cue) roomCues.set(room, cue);
+      }
     }
   }
 
   const maxRoomScore = Math.max(1, ...roomScores.values());
   const rooms = [...roomScores.entries()]
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 4)
+    .slice(0, 5)
     .map(([room, sc]) => ({
       room,
       weight: Math.round(clamp(0.45 + 0.55 * (sc / maxRoomScore), 0.45, 1.0, 0.75) * 1000) / 1000,
+      ...(roomCues.get(room) ? { cue: roomCues.get(room) } : {}),
     }));
 
   // 2. Combine AI-flagged tactical off-board spots (e.g. player boards with Larva / Wounds / Slime)
@@ -1595,11 +1682,14 @@ export function buildLocalScanFocus({
 
   for (const known of cleanKnown) {
     const overlappingLocal = cleanLocal.find(loc => Math.hypot(loc.cx - known.cx, loc.cy - known.cy) < 0.11);
+    const repeatedTooLong = (known.repeatStreak || 0) >= 3 && !overlappingLocal?.changed;
+    // Skip stale unchanged spots that have already been stared at 3+ consecutive turns when no change happened
+    if (repeatedTooLong && (cleanKnown.length > 1 || rooms.length >= 2)) continue;
     camCandidates.push({
       ...known,
       weight: overlappingLocal?.changed
         ? 1.0
-        : Math.min(0.95, Math.max(known.weight, 0.72)),
+        : Math.min(0.95, Math.max(known.weight, 0.62)),
     });
   }
 
@@ -1609,16 +1699,22 @@ export function buildLocalScanFocus({
     if (!dup) camCandidates.push({ ...loc, weight: Math.max(0.94, loc.weight) });
   }
 
-  // Only fall back to static unchanged local contrast spots when neither the AI nor a fresh change
-  // identified any off-board tactical spot yet (e.g. Turn 1 initial sweep).
-  if (camCandidates.length === 0) {
-    for (const loc of cleanLocal.slice(0, 2)) {
-      const dup = camCandidates.some(c => Math.hypot(c.cx - loc.cx, c.cy - loc.cy) < 0.09);
-      if (!dup) camCandidates.push(loc);
+  // On Turn 1 only (before AI memory has seen any player board findings), allow at most 1 strong
+  // non-empty printed player-board region; on Turn 2+, only show AI findings or fresh changes!
+  if (camCandidates.length === 0 && currentTurn <= 1) {
+    for (const loc of cleanLocal.filter(l => l.weight >= 0.78).slice(0, 1)) {
+      camCandidates.push(loc);
     }
   }
 
   camCandidates.sort((a, b) => b.weight - a.weight);
+  // Rotate multi-spot order gently across turns so Sauron's Eye visits different findings first each turn
+  if (camCandidates.length > 1 && currentTurn > 0) {
+    const shift = currentTurn % camCandidates.length;
+    if (shift > 0) {
+      camCandidates.push(...camCandidates.splice(0, shift));
+    }
+  }
 
   const camToProjH = cameraProjection?.camToProjH ?? null;
   const camToBoardH = cameraProjection?.camToBoardH ?? null;

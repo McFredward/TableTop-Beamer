@@ -58,8 +58,31 @@ function boardSettings(id, value, save) {
   const volumeValue = document.createElement("span");
   const syncVolume = () => { volumeValue.textContent = `Background volume · ${volume.value}%`; };
   syncVolume();
-  volume.addEventListener("input", syncVolume);
-  volume.addEventListener("change", () => patch({ volume: volume.valueAsNumber / 100 }));
+  let volumeSyncTimer = null;
+  let lastVolumeSentAt = 0;
+  const pushVolumeLive = (immediate = false) => {
+    const val = volume.valueAsNumber / 100;
+    if (volumeSyncTimer) { clearTimeout(volumeSyncTimer); volumeSyncTimer = null; }
+    const now = performance.now();
+    if (immediate || now - lastVolumeSentAt >= 60) {
+      lastVolumeSentAt = now;
+      patch({ volume: val });
+      return;
+    }
+    volumeSyncTimer = setTimeout(() => {
+      volumeSyncTimer = null;
+      lastVolumeSentAt = performance.now();
+      patch({ volume: volume.valueAsNumber / 100 });
+    }, Math.max(10, 60 - (now - lastVolumeSentAt)));
+  };
+  volume.addEventListener("pointerdown", (e) => {
+    try { volume.setPointerCapture(e.pointerId); } catch {}
+  });
+  volume.addEventListener("input", () => {
+    syncVolume();
+    pushVolumeLive(false);
+  });
+  volume.addEventListener("change", () => pushVolumeLive(true));
   field(volumeValue, volume);
   number("Overall volume limit (%)", Math.round(settings.maxVolume * 100), 0, 100, 1, max => patch({ maxVolume: max / 100 }));
   number("Layer transition (seconds)", settings.fadeMs / 1000, .15, 6, .05, time => patch({ fadeMs: time * 1000 }));
@@ -105,7 +128,7 @@ function boardSettings(id, value, save) {
   const details = document.createElement("details");
   details.open = alienSettingsOpen;
   const summary = document.createElement("summary");
-  summary.textContent = "Alien sounds";
+  summary.textContent = "Camera-reactive ambient cues";
   details.append(summary);
   container.append(details);
   const patchAlien = change => patch({ alienSounds: { ...alien, ...change } });

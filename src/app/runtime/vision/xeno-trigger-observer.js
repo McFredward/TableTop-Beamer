@@ -665,6 +665,210 @@ export function hudSubRectCorners(hudLayout, subRect, aspect = 16 / 9, remapPoin
   return typeof remapPoint === "function" ? projectXenoHudCorners(boardCorners, remapPoint) : boardCorners;
 }
 
+// Compute the EXACT 4 projector-space corners [0..1] of a sub-rectangle as actually rendered
+// by runtime-xeno-hud.js (`drawProjectorHud`), which projects the 4 outer HUD corners through
+// `remapPoint` and draws all inner HUD panels inside that parallelogram via canvas affine transform.
+export function hudRenderedSubRectCorners(hudLayout, subRect, aspect = 16 / 9, remapPoint = null) {
+  const outerProj = hudSubRectCorners(hudLayout, null, aspect, remapPoint);
+  if (!subRect || outerProj.length < 4) return outerProj;
+  const [pTL, pTR, pBR, pBL] = outerProj;
+  const vx = ((pTR[0] - pTL[0]) + (pBR[0] - pBL[0])) / 2;
+  const vy = ((pTR[1] - pTL[1]) + (pBR[1] - pBL[1])) / 2;
+  const ux = ((pBL[0] - pTL[0]) + (pBR[0] - pTR[0])) / 2;
+  const uy = ((pBL[1] - pTL[1]) + (pBR[1] - pTR[1])) / 2;
+  const pcx = (pTL[0] + pTR[0] + pBR[0] + pBL[0]) / 4;
+  const pcy = (pTL[1] + pTR[1] + pBR[1] + pBL[1]) / 4;
+  const ox = pcx - (vx + ux) / 2;
+  const oy = pcy - (vy + uy) / 2;
+  const sx = Number(subRect.x) || 0;
+  const sy = Number(subRect.y) || 0;
+  const sw = Number(subRect.width) || 1;
+  const sh = Number(subRect.height) || 1;
+  return [
+    [ox + vx * sx + ux * sy, oy + vy * sx + uy * sy],
+    [ox + vx * (sx + sw) + ux * sy, oy + vy * (sx + sw) + uy * sy],
+    [ox + vx * (sx + sw) + ux * (sy + sh), oy + vy * (sx + sw) + uy * (sy + sh)],
+    [ox + vx * sx + ux * (sy + sh), oy + vy * sx + uy * (sy + sh)],
+  ];
+}
+
+// Expand an oriented camera quad [TL, TR, BR, BL] along its own local axes by `margin` on each side
+// (e.g. margin = 1.0 triples width & height, keeping the center fixed).
+export function expandOrientedQuad(corners, margin = 1.0) {
+  if (!Array.isArray(corners) || corners.length < 4) return null;
+  const [tl, tr, br, bl] = corners;
+  const cx = (tl[0] + tr[0] + br[0] + bl[0]) / 4;
+  const cy = (tl[1] + tr[1] + br[1] + bl[1]) / 4;
+  const expand = 1 + margin * 2;
+  const vx = (((tr[0] - tl[0]) + (br[0] - bl[0])) / 2) * expand;
+  const vy = (((tr[1] - tl[1]) + (br[1] - bl[1])) / 2) * expand;
+  const ux = (((bl[0] - tl[0]) + (br[0] - tr[0])) / 2) * expand;
+  const uy = (((bl[1] - tl[1]) + (br[1] - tr[1])) / 2) * expand;
+  const ox = cx - (vx + ux) / 2;
+  const oy = cy - (vy + uy) / 2;
+  return [
+    [ox, oy],
+    [ox + vx, oy + vy],
+    [ox + vx + ux, oy + vy + uy],
+    [ox + ux, oy + uy],
+  ];
+}
+
+export function shiftCameraQuad(corners, offset) {
+  if (!Array.isArray(corners) || corners.length < 4) return corners;
+  if (!Array.isArray(offset) || offset.length < 2) return corners;
+  const dx = Number(offset[0]) || 0;
+  const dy = Number(offset[1]) || 0;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return corners;
+  return corners.map(([x, y]) => [
+    Math.min(0.999, Math.max(0.001, x + dx)),
+    Math.min(0.999, Math.max(0.001, y + dy)),
+  ]);
+}
+
+// Pure, Node-testable 1-frame active cyan-beacon Trigger Pad ROI locker.
+// Compares a `litRgb` search patch (projected #00f0ff cyan well) against `darkRgb` (#000000 well)
+// sampled across `searchCamCorners` (typically 96x96 around the geometrically predicted Trigger Pad)
+// to locate the exact physical camera coordinates of the projected drop well — eliminating wide-angle
+// barrel lens distortion and extrapolation error even when `objectCalibration.surface` is absent!
+export function detectCyanCalibrationQuad(
+  litRgb,
+  darkRgb,
+  patchW,
+  patchH,
+  searchCamCorners,
+  geoCamCorners = null,
+) {
+  const expectedLen = patchW * patchH * 3;
+  if (
+    !litRgb || !darkRgb
+    || litRgb.length !== expectedLen || darkRgb.length !== expectedLen
+    || !Array.isArray(searchCamCorners) || searchCamCorners.length < 4
+    || patchW < 16 || patchH < 16
+  ) {
+    return null;
+  }
+
+  const totalPx = patchW * patchH;
+  const scores = new Float32Array(totalPx);
+  let maxScore = 0;
+  for (let i = 0, p = 0; i < totalPx; i++, p += 3) {
+    const dR = litRgb[p] - darkRgb[p];
+    const dG = litRgb[p + 1] - darkRgb[p + 1];
+    const dB = litRgb[p + 2] - darkRgb[p + 2];
+    if (dG < 14 || dB < 14) continue;
+    // Pure cyan #00f0ff strongly boosts G & B with low R (allow small R from white-balance / crosstalk)
+    const cyan = (dG + dB) * 0.5 - Math.max(0, dR - 22) * 0.35;
+    if (cyan > 0) {
+      scores[i] = cyan;
+      if (cyan > maxScore) maxScore = cyan;
+    }
+  }
+  if (maxScore < 20) return null;
+
+  const threshold = Math.max(18, maxScore * 0.42);
+  const visited = new Uint8Array(totalPx);
+  const queue = new Int32Array(totalPx);
+  let bestPixels = null;
+  let bestScoreSum = 0;
+
+  for (let i = 0; i < totalPx; i++) {
+    if (visited[i] || scores[i] < threshold) continue;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = i;
+    visited[i] = 1;
+    const comp = [];
+    let scoreSum = 0;
+    while (head < tail) {
+      const cur = queue[head++];
+      comp.push(cur);
+      scoreSum += scores[cur];
+      const x = cur % patchW;
+      const y = (cur - x) / patchW;
+      if (x > 0 && !visited[cur - 1] && scores[cur - 1] >= threshold) {
+        visited[cur - 1] = 1;
+        queue[tail++] = cur - 1;
+      }
+      if (x + 1 < patchW && !visited[cur + 1] && scores[cur + 1] >= threshold) {
+        visited[cur + 1] = 1;
+        queue[tail++] = cur + 1;
+      }
+      if (y > 0 && !visited[cur - patchW] && scores[cur - patchW] >= threshold) {
+        visited[cur - patchW] = 1;
+        queue[tail++] = cur - patchW;
+      }
+      if (y + 1 < patchH && !visited[cur + patchW] && scores[cur + patchW] >= threshold) {
+        visited[cur + patchW] = 1;
+        queue[tail++] = cur + patchW;
+      }
+    }
+    if (scoreSum > bestScoreSum) {
+      bestScoreSum = scoreSum;
+      bestPixels = comp;
+    }
+  }
+
+  if (!bestPixels) return null;
+  const areaFrac = bestPixels.length / totalPx;
+  if (areaFrac < 0.02 || areaFrac > 0.65) return null;
+
+  const xs = new Int32Array(bestPixels.length);
+  const ys = new Int32Array(bestPixels.length);
+  for (let k = 0; k < bestPixels.length; k++) {
+    const idx = bestPixels[k];
+    xs[k] = idx % patchW;
+    ys[k] = (idx - xs[k]) / patchW;
+  }
+  xs.sort();
+  ys.sort();
+  const loIdx = Math.floor(bestPixels.length * 0.03);
+  const hiIdx = Math.min(bestPixels.length - 1, Math.ceil(bestPixels.length * 0.97) - 1);
+  const u0 = xs[loIdx] / patchW;
+  const u1 = (xs[hiIdx] + 1) / patchW;
+  const v0 = ys[loIdx] / patchH;
+  const v1 = (ys[hiIdx] + 1) / patchH;
+  const bw = u1 - u0;
+  const bh = v1 - v0;
+  if (bw < 0.08 || bh < 0.08 || bw > 0.85 || bh > 0.85) return null;
+  const aspect = bw / bh;
+  if (aspect < 0.40 || aspect > 2.50) return null;
+
+  const [tl, tr, br, bl] = searchCamCorners;
+  const vx = ((tr[0] - tl[0]) + (br[0] - bl[0])) / 2;
+  const vy = ((tr[1] - tl[1]) + (br[1] - bl[1])) / 2;
+  const ux = ((bl[0] - tl[0]) + (br[0] - tr[0])) / 2;
+  const uy = ((bl[1] - tl[1]) + (br[1] - tr[1])) / 2;
+  const cx = (tl[0] + tr[0] + br[0] + bl[0]) / 4;
+  const cy = (tl[1] + tr[1] + br[1] + bl[1]) / 4;
+  const ox = cx - (vx + ux) / 2;
+  const oy = cy - (vy + uy) / 2;
+  const mapUv = (u, v) => [ox + vx * u + ux * v, oy + vy * u + uy * v];
+  const camCorners = [
+    mapUv(u0, v0),
+    mapUv(u1, v0),
+    mapUv(u1, v1),
+    mapUv(u0, v1),
+  ];
+
+  let offset = [0, 0];
+  if (Array.isArray(geoCamCorners) && geoCamCorners.length >= 4) {
+    const gCx = geoCamCorners.reduce((s, p) => s + p[0], 0) / 4;
+    const gCy = geoCamCorners.reduce((s, p) => s + p[1], 0) / 4;
+    const lCx = camCorners.reduce((s, p) => s + p[0], 0) / 4;
+    const lCy = camCorners.reduce((s, p) => s + p[1], 0) / 4;
+    offset = [lCx - gCx, lCy - gCy];
+  }
+
+  return {
+    camCorners,
+    offset,
+    peakCyan: Math.round(maxScore),
+    areaFrac: Math.round(areaFrac * 1000) / 1000,
+    confidence: Math.min(1, maxScore / 65),
+  };
+}
+
 const surfaceHomographyCache = new WeakMap();
 
 function solveLinear8(A, b) {
@@ -1001,7 +1205,10 @@ export function summarizeBoardDetections(board, detections, registration, frameW
     : [];
 
   for (const item of detections.objects) {
-    if ((item.confidence ?? 0) < 0.45) continue;
+    // Small ~25mm coiled Larva miniatures often score 0.36..0.44 in 4K overhead frames;
+    // keep 0.45 for larger classes while catching real Larvae cleanly.
+    const minConf = item.kind === "larva" ? 0.36 : 0.45;
+    if ((item.confidence ?? 0) < minConf) continue;
     const pt = { x: item.anchor[0], y: item.anchor[1] };
     const hit = zones.find(z => (item.kind === "noise" || item.kind === "door" ? z.corridor : !z.corridor) && contains(z.polygon, pt))
       ?? zones.find(z => contains(z.polygon, pt));
@@ -1109,7 +1316,7 @@ export async function buildAnnotatedBoardJpeg(
   bitmap,
   board,
   registration,
-  { maxWidth = 1600, regWidth = null, regHeight = null } = {},
+  { maxWidth = 2048, regWidth = null, regHeight = null } = {},
 ) {
   if (!bitmap) return null;
   const scale = Math.min(1, maxWidth / bitmap.width);
@@ -1165,7 +1372,7 @@ export async function buildAnnotatedBoardJpeg(
       }
     }
   }
-  return canvas.toDataURL("image/jpeg", 0.85);
+  return canvas.toDataURL("image/jpeg", 0.88);
 }
 
 // Crop the beamed Card Scanner area upright directly from full 4K camera resolution
@@ -1373,8 +1580,10 @@ export function findOffBoardInterestRegions(currRgb, prevRgb, gridW, gridH, {
   const tileScore = new Float32Array(tileCount);
   const activeMask = new Uint8Array(tileCount);
   const changedMask = new Uint8Array(tileCount);
-  const structThreshold = Math.max(13.5, baselineStruct * 1.42 + 4.5);
-  const changeThreshold = 15.5;
+  // Require meaningful printed-cardboard texture above blank tabletop baseline so empty white
+  // table glare or shadows NEVER generate bogus empty off-board highlight spots!
+  const structThreshold = Math.max(16.5, baselineStruct * 1.55 + 6.0);
+  const changeThreshold = 16.5;
 
   for (let i = 0; i < tileCount; i++) {
     if (!tileValid[i]) continue;
@@ -1449,6 +1658,16 @@ export function findOffBoardInterestRegions(currRgb, prevRgb, gridW, gridH, {
     const hasChange = changedCount > 0;
     // Require at least 2 tiles for static tabletop structure (single-tile noise rejected unless clearly changed!)
     if (size < 2 && !hasChange) continue;
+    // Reject near-blank low-texture areas even if lighting shifted slightly on empty tabletop
+    let meanClusterStruct = 0;
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        const idx2 = ty * tilesX + tx;
+        if (activeMask[idx2]) meanClusterStruct += tileStruct[idx2];
+      }
+    }
+    meanClusterStruct /= Math.max(1, size);
+    if (meanClusterStruct < Math.max(11.5, baselineStruct * 1.25 + 3.0)) continue;
     // When a broad printed cluster has a localized fresh change (e.g. new wound/Larva on one board),
     // tighten the reticle smoothly around the changed sub-area!
     const useChangedBounds = hasChange && size >= 4 && changedCount < size;
@@ -1481,6 +1700,47 @@ export function findOffBoardInterestRegions(currRgb, prevRgb, gridW, gridH, {
     cw: c.cw,
     ch: c.ch,
     changed: c.changed,
+    category: c.changed ? "player" : "player",
+    label: c.changed ? "TABLETOP ACTIVITY" : "CREW BOARD",
     weight: Math.round(Math.min(1, Math.max(0.45, 0.45 + 0.55 * (c.rawScore / topScore))) * 1000) / 1000,
   }));
+}
+
+// Verify whether a candidate normalized camera spot `{ cx, cy, cw, ch }` actually sits over
+// non-empty tabletop content (printed board, tokens, cards) rather than blank empty table surface.
+export function isCameraSpotPopulated(currRgb, gridW, gridH, spot, { minGrad = 8.5, minStd = 13.5 } = {}) {
+  if (!currRgb || !spot || gridW < 16 || gridH < 12) return true;
+  const expectedLen = gridW * gridH * 3;
+  if (currRgb.length !== expectedLen) return true;
+  const x0 = Math.max(0, Math.floor((spot.cx - spot.cw * 0.5) * gridW));
+  const x1 = Math.min(gridW - 1, Math.ceil((spot.cx + spot.cw * 0.5) * gridW));
+  const y0 = Math.max(0, Math.floor((spot.cy - spot.ch * 0.5) * gridH));
+  const y1 = Math.min(gridH - 1, Math.ceil((spot.cy + spot.ch * 0.5) * gridH));
+  if (x1 <= x0 || y1 <= y0) return false;
+  let count = 0;
+  let gradSum = 0;
+  let lumaSum = 0;
+  let lumaSqSum = 0;
+  for (let y = y0; y < y1; y++) {
+    const yn = Math.min(gridH - 1, y + 1);
+    for (let x = x0; x < x1; x++) {
+      const xr = Math.min(gridW - 1, x + 1);
+      const p = (y * gridW + x) * 3;
+      const r = currRgb[p], g = currRgb[p + 1], b = currRgb[p + 2];
+      const luma = (r * 77 + g * 150 + b * 29) / 256;
+      lumaSum += luma;
+      lumaSqSum += luma * luma;
+      const pr = (y * gridW + xr) * 3;
+      const pd = (yn * gridW + x) * 3;
+      const gx = (Math.abs(r - currRgb[pr]) + Math.abs(g - currRgb[pr + 1]) + Math.abs(b - currRgb[pr + 2])) / 3;
+      const gy = (Math.abs(r - currRgb[pd]) + Math.abs(g - currRgb[pd + 1]) + Math.abs(b - currRgb[pd + 2])) / 3;
+      gradSum += gx + gy;
+      count++;
+    }
+  }
+  if (count < 4) return false;
+  const meanGrad = gradSum / count;
+  const meanLuma = lumaSum / count;
+  const stdLuma = Math.sqrt(Math.max(0, lumaSqSum / count - meanLuma * meanLuma));
+  return meanGrad >= minGrad || stdLuma >= minStd;
 }

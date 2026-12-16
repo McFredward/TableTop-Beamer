@@ -1,0 +1,1974 @@
+// Generic Tabletop Platform Overlay & 3D Occlusion Mask Renderer (Steps 1, 2, 4).
+// Zero external dependencies; renders cleanly on both Dashboard preview and /ssr -> /output/.
+// Draws:
+//   - Physical Grid Overlay (square / hex / ruler in real inches/cm/mm)
+//   - Board Layers (floor / surface / overlay) & stateful parametric objects
+//   - Spontaneous Tools: Live Rulers (with range bands + 2D LoS check), Stamps, Highlights
+//   - 3D Projector Occlusion Masking (clips floor layer cleanly so zero floor FX bleed onto 3D roofs/walls!)
+//   - Smart Label Clamping (nudges labels out of projector shadows onto nearest lit floor!)
+//   - Dashboard-only previews: Camera Blind-Spot Map & Projector Shadow Preview
+
+import {
+  formatDistance,
+  generateParametricPolygon,
+  MAT_CONTRAST_STYLES,
+  measureBoardDistance,
+  resolveLayerVisibility,
+  toUnit,
+  unitToBoard,
+} from "../../lib/domain/platform-board.js";
+import {
+  check2dLineOfSight,
+  findNearestLitPosition,
+  isPointInProjectorShadow,
+} from "../../lib/domain/occlusion-geometry.js";
+import {
+  buildFigureFacingConePolygon,
+  TEAM_COLORS,
+} from "../../lib/domain/table-objects.js";
+
+let snapshot = null;
+let clientRole = "player-a";
+let previewRuler = null; // local drag-in-progress ruler before mouseup
+let previewStamp = null; // local drag-in-progress cone/beam stamp before mouseup
+let scaleCalibrationBox = false; // shows exact 12"x12" (or 30x30cm) calibration square when toggled
+let calibrationPreview = null; // live table calibration preview during auto-calibration review
+let scalePreview = null; // standalone repeatable global scale measure bar preview on /output/
+let selectedObject = null; // { kind: "figure" | "terrain" | "ruler" | "stamp", id: string } for Dashboard highlight
+let snapTargetFigureId = null; // glowing snap highlight when hovering a figure during Measure / Radius
+let pendingFrontPreview = null; // { figureId, position, facingDeg } live front-direction drag guide
+let previewFogOp = null; // live drag-in-progress Fog of War reveal/hide operation
+let previewEraserCursor = null; // { point: [u,v], radiusNorm: number } live eraser ring on Dashboard
+let lastDrawnBoard = null;
+let maskOffscreen = null;
+let battlemapCaptureOffscreen = null;
+let fogOffscreen = null;
+let fogMaskOffscreen = null;
+let fogBlurOffscreen = null;
+let floorOffscreen = null;
+let screenOffscreen = null;
+let battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
+
+function ensureBattlemapMedia(bm) {
+  if (!bm?.src || typeof document === "undefined") {
+    if (battlemapMedia.el && battlemapMedia.mediaType === "video") {
+      try { battlemapMedia.el.pause(); } catch {}
+    }
+    battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
+    return null;
+  }
+  const wantType = bm.mediaType === "video" || /\.(?:mp4|webm|mov)$/i.test(bm.src) ? "video" : "image";
+  if (battlemapMedia.src === bm.src && battlemapMedia.mediaType === wantType && battlemapMedia.el) {
+    if (wantType === "video") {
+      if (bm.playing === false && !battlemapMedia.el.paused) {
+        try { battlemapMedia.el.pause(); } catch {}
+      } else if (bm.playing !== false && battlemapMedia.el.paused && battlemapMedia.el.readyState >= 2) {
+        battlemapMedia.el.play().catch(() => {});
+      }
+    }
+    return battlemapMedia;
+  }
+  if (battlemapMedia.el && battlemapMedia.mediaType === "video") {
+    try { battlemapMedia.el.pause(); battlemapMedia.el.removeAttribute("src"); battlemapMedia.el.load(); } catch {}
+  }
+  if (wantType === "video") {
+    const vid = document.createElement("video");
+    vid.muted = true;
+    vid.loop = true;
+    vid.playsInline = true;
+    vid.autoplay = bm.playing !== false;
+    vid.preload = "auto";
+    vid.crossOrigin = "anonymous";
+    vid.src = bm.src;
+    const entry = { src: bm.src, mediaType: "video", el: vid, ready: false };
+    vid.addEventListener("loadeddata", () => {
+      entry.ready = true;
+      if (bm.playing !== false) vid.play().catch(() => {});
+    });
+    vid.load();
+    battlemapMedia = entry;
+    return entry;
+  }
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  const entry = { src: bm.src, mediaType: "image", el: img, ready: false };
+  img.onload = () => { entry.ready = true; };
+  img.src = bm.src;
+  battlemapMedia = entry;
+  return entry;
+}
+
+function drawBattlemapRawToContext(c, width, height, { alpha = 1, applyBrightness = true } = {}) {
+  const bm = snapshot?.battlemap;
+  if (!bm?.src) return false;
+  const media = ensureBattlemapMedia(bm);
+  if (!media?.el) return false;
+  const el = media.el;
+  const srcW = media.mediaType === "video" ? el.videoWidth : el.naturalWidth;
+  const srcH = media.mediaType === "video" ? el.videoHeight : el.naturalHeight;
+  if (!(srcW > 0 && srcH > 0)) return false;
+  if (media.mediaType === "video" && el.readyState < 2) return false;
+
+  const rotDeg = [0, 90, 180, 270].includes(Number(bm.rotationDeg)) ? Number(bm.rotationDeg) : 0;
+  const swapped = rotDeg === 90 || rotDeg === 270;
+  const targetW = swapped ? height : width;
+  const targetH = swapped ? width : height;
+  const fit = bm.fit === "cover" || bm.fit === "contain" ? bm.fit : "stretch";
+
+  let drawW = targetW;
+  let drawH = targetH;
+  if (fit === "cover") {
+    const scale = Math.max(targetW / srcW, targetH / srcH);
+    drawW = srcW * scale;
+    drawH = srcH * scale;
+  } else if (fit === "contain") {
+    const scale = Math.min(targetW / srcW, targetH / srcH);
+    drawW = srcW * scale;
+    drawH = srcH * scale;
+  }
+
+  const brightness = Number.isFinite(Number(bm.brightness)) ? Math.max(0.15, Math.min(1.35, Number(bm.brightness))) : 0.78;
+  c.save();
+  c.globalAlpha = alpha;
+  if (applyBrightness && brightness > 1.01) {
+    c.filter = `brightness(${brightness.toFixed(2)})`;
+  }
+  c.translate(width * 0.5, height * 0.5);
+  if (rotDeg) c.rotate((rotDeg * Math.PI) / 180);
+  c.drawImage(el, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  c.restore();
+
+  if (applyBrightness && brightness < 0.99) {
+    c.save();
+    c.fillStyle = `rgba(0, 0, 0, ${((1 - brightness) * alpha).toFixed(3)})`;
+    c.fillRect(0, 0, width, height);
+    c.restore();
+  }
+  return true;
+}
+
+function drawBattlemapBackground(c, width, height, output) {
+  const bm = snapshot?.battlemap;
+  if (!bm?.src) {
+    if (battlemapMedia.el) ensureBattlemapMedia(null);
+    return false;
+  }
+  const media = ensureBattlemapMedia(bm);
+  if (!media?.el) return false;
+  const el = media.el;
+  const srcW = media.mediaType === "video" ? el.videoWidth : el.naturalWidth;
+  const srcH = media.mediaType === "video" ? el.videoHeight : el.naturalHeight;
+  if (!(srcW > 0 && srcH > 0)) return false;
+  if (media.mediaType === "video" && el.readyState < 2) return false;
+
+  const liveCamEl = !output && typeof document !== "undefined" ? document.getElementById("dashboard-live-camera-canvas") : null;
+  const liveCamVisible = Boolean(liveCamEl && !liveCamEl.hidden && liveCamEl.style.display !== "none");
+
+  const rawDashAlpha = Number(snapshot?.config?.surface?.dashboardBattlemapOpacity);
+  const dashAlpha = Number.isFinite(rawDashAlpha) ? Math.max(0, Math.min(1, rawDashAlpha)) : 0;
+  const effectiveAlpha = output ? 1 : (liveCamVisible ? dashAlpha : (dashAlpha > 0.005 ? dashAlpha : 0.96));
+
+  // When Dashboard overlay is 0% and live camera is showing, keep the live camera feed completely clean
+  // (the physical table already displays the projected battlemap!), while still reporting hasBattlemap=true.
+  if (!output && effectiveAlpha <= 0.005) {
+    return true;
+  }
+
+  return drawBattlemapRawToContext(c, width, height, { alpha: effectiveAlpha, applyBrightness: true });
+}
+
+function drawFogAnimationLayer(fc, width, height, effect, now, output) {
+  const t = now * 0.001;
+  fc.save();
+  if (effect === "mist") {
+    fc.fillStyle = output ? "#030712" : "#020617";
+    fc.fillRect(0, 0, width, height);
+    const puffs = 14;
+    for (let i = 0; i < puffs; i++) {
+      const phase = i * 2.13;
+      const speed = 0.018 + (i % 4) * 0.008;
+      const px = (((i / puffs) + t * speed) % 1.35 - 0.175) * width;
+      const py = (0.12 + ((i * 0.29) % 0.78) + Math.sin(t * 0.4 + phase) * 0.05) * height;
+      const rad = Math.max(width, height) * (0.18 + (i % 3) * 0.07);
+      const grad = fc.createRadialGradient(px, py, rad * 0.05, px, py, rad);
+      const a = output ? 0.20 : 0.26;
+      grad.addColorStop(0, `rgba(148, 163, 184, ${a})`);
+      grad.addColorStop(0.55, `rgba(100, 116, 139, ${(a * 0.45).toFixed(3)})`);
+      grad.addColorStop(1, "rgba(15, 23, 42, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else if (effect === "clouds") {
+    fc.fillStyle = output ? "#02050c" : "#020617";
+    fc.fillRect(0, 0, width, height);
+    const clouds = 18;
+    for (let i = 0; i < clouds; i++) {
+      const speed = 0.012 + (i % 5) * 0.005;
+      const dir = i % 2 === 0 ? 1 : -0.7;
+      const u = (((i * 0.19) + t * speed * dir) % 1.4 + 1.4) % 1.4 - 0.2;
+      const v = (0.1 + ((i * 0.37) % 0.82) + Math.cos(t * 0.32 + i) * 0.04);
+      const px = u * width;
+      const py = v * height;
+      const rad = Math.max(width, height) * (0.15 + (i % 4) * 0.055);
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      const lum = i % 3 === 0 ? "71, 85, 105" : "51, 65, 85";
+      grad.addColorStop(0, `rgba(${lum}, ${output ? 0.34 : 0.40})`);
+      grad.addColorStop(0.6, `rgba(30, 41, 59, ${output ? 0.16 : 0.20})`);
+      grad.addColorStop(1, "rgba(2, 6, 23, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else if (effect === "arcane") {
+    fc.fillStyle = output ? "#050214" : "#09041e";
+    fc.fillRect(0, 0, width, height);
+    for (let i = 0; i < 10; i++) {
+      const px = (0.5 + 0.42 * Math.sin(t * (0.18 + i * 0.03) + i * 1.7)) * width;
+      const py = (0.5 + 0.42 * Math.cos(t * (0.15 + i * 0.025) + i * 2.3)) * height;
+      const rad = Math.max(width, height) * (0.16 + (i % 3) * 0.06);
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      const rgb = i % 2 === 0 ? "139, 92, 246" : "56, 189, 248";
+      grad.addColorStop(0, `rgba(${rgb}, ${output ? 0.18 : 0.24})`);
+      grad.addColorStop(1, "rgba(15, 23, 42, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+    // Gentle twinkling arcane dust motes
+    for (let m = 0; m < 36; m++) {
+      const mx = ((Math.sin(m * 12.9898) * 43758.5453) % 1 + 1) % 1;
+      const my = (((Math.cos(m * 78.233) * 23421.631) % 1 + 1) % 1 - t * (0.015 + (m % 3) * 0.006) + 10) % 1;
+      const pulse = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * 2.1 + m * 1.9));
+      fc.fillStyle = m % 3 === 0 ? `rgba(196, 181, 253, ${(0.55 * pulse).toFixed(3)})` : `rgba(125, 211, 252, ${(0.45 * pulse).toFixed(3)})`;
+      fc.beginPath();
+      fc.arc(mx * width, my * height, 1.4 + (m % 3) * 0.8, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else if (effect === "embers") {
+    fc.fillStyle = output ? "#070303" : "#0b0505";
+    fc.fillRect(0, 0, width, height);
+    for (let i = 0; i < 8; i++) {
+      const px = (0.1 + ((i * 0.13 + Math.sin(t * 0.25 + i) * 0.06) % 0.85)) * width;
+      const py = (0.15 + ((i * 0.27 + Math.cos(t * 0.22 + i) * 0.06) % 0.75)) * height;
+      const rad = Math.max(width, height) * 0.17;
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      grad.addColorStop(0, `rgba(180, 45, 24, ${output ? 0.14 : 0.18})`);
+      grad.addColorStop(1, "rgba(7, 3, 3, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+    for (let e = 0; e < 38; e++) {
+      const ex = (((Math.sin(e * 17.31) * 9123.4) % 1 + 1) % 1 + Math.sin(t * 0.9 + e) * 0.018 + 1) % 1;
+      const ey = (((Math.cos(e * 41.7) * 5321.1) % 1 + 1) % 1 - t * (0.025 + (e % 4) * 0.01) + 10) % 1;
+      const glow = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 3.4 + e * 2.1));
+      fc.fillStyle = e % 2 === 0 ? `rgba(251, 146, 60, ${(0.72 * glow).toFixed(3)})` : `rgba(253, 224, 71, ${(0.62 * glow).toFixed(3)})`;
+      fc.beginPath();
+      fc.arc(ex * width, ey * height, 1.3 + (e % 3) * 0.75, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else {
+    fc.fillStyle = output ? "#000000" : "#020617";
+    fc.fillRect(0, 0, width, height);
+  }
+  fc.restore();
+}
+
+function drawFogOfWar(c, width, height, output, now = performance.now()) {
+  const fog = snapshot?.fogOfWar;
+  if (!fog?.enabled && !previewFogOp) return;
+  if (typeof document === "undefined") return;
+  if (!fogOffscreen) fogOffscreen = document.createElement("canvas");
+  if (fogOffscreen.width !== width || fogOffscreen.height !== height) {
+    fogOffscreen.width = width;
+    fogOffscreen.height = height;
+  }
+  if (!fogMaskOffscreen) fogMaskOffscreen = document.createElement("canvas");
+  const softEdge = fog?.softEdge !== false;
+  const blurPx = softEdge ? Math.max(8, Math.round(Math.min(width, height) * 0.022)) : 0;
+  const pad = blurPx > 0 ? blurPx * 2 : 0;
+  const maskW = width + pad * 2;
+  const maskH = height + pad * 2;
+  if (fogMaskOffscreen.width !== maskW || fogMaskOffscreen.height !== maskH) {
+    fogMaskOffscreen.width = maskW;
+    fogMaskOffscreen.height = maskH;
+  }
+  if (blurPx > 0) {
+    if (!fogBlurOffscreen) fogBlurOffscreen = document.createElement("canvas");
+    if (fogBlurOffscreen.width !== width || fogBlurOffscreen.height !== height) {
+      fogBlurOffscreen.width = width;
+      fogBlurOffscreen.height = height;
+    }
+  }
+  const fc = fogOffscreen.getContext("2d");
+  const mc = fogMaskOffscreen.getContext("2d");
+  if (!fc || !mc) return;
+
+  // 1. Build pure alpha mask of UNREVEALED fog on padded fogMaskOffscreen
+  // (extra border padding keeps table perimeter 100% opaque while cutouts get silky feathered edges!)
+  mc.save();
+  mc.clearRect(0, 0, maskW, maskH);
+  mc.fillStyle = "#ffffff";
+  mc.fillRect(0, 0, maskW, maskH);
+
+  const ops = [...(fog?.operations ?? []), ...(previewFogOp ? [previewFogOp] : [])];
+  for (const op of ops) {
+    if (!op) continue;
+    mc.save();
+    if (op.mode === "hide") {
+      mc.globalCompositeOperation = "source-over";
+      mc.fillStyle = "#ffffff";
+    } else {
+      mc.globalCompositeOperation = "destination-out";
+      mc.fillStyle = "#ffffff";
+    }
+    mc.beginPath();
+    if (op.shape === "circle" && Array.isArray(op.center)) {
+      const cx = op.center[0] * width + pad;
+      const cy = op.center[1] * height + pad;
+      const rx = Math.max(4, (Number(op.rx) || 0.05) * width);
+      const ry = Math.max(4, (Number(op.ry) || 0.05) * height);
+      mc.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    } else if (Array.isArray(op.rect) && op.rect.length === 4) {
+      const x0 = op.rect[0] * width + pad;
+      const y0 = op.rect[1] * height + pad;
+      const rw = Math.max(2, (op.rect[2] - op.rect[0]) * width);
+      const rh = Math.max(2, (op.rect[3] - op.rect[1]) * height);
+      mc.rect(x0, y0, rw, rh);
+    }
+    mc.fill();
+    mc.restore();
+  }
+  mc.restore();
+
+  // 2. Render full Fog artwork (or DM Peek digital Battlemap + subtle fog tint + FX) with normal source-over
+  fc.save();
+  fc.clearRect(0, 0, width, height);
+  fc.globalCompositeOperation = "source-over";
+  const effect = fog?.effect || "solid";
+  const liveCamEl = !output && typeof document !== "undefined" ? document.getElementById("dashboard-live-camera-canvas") : null;
+  const liveCamVisible = Boolean(liveCamEl && !liveCamEl.hidden && liveCamEl.style.display !== "none");
+  const dmPeek = !output && fog?.dmPeekBattlemap !== false && snapshot?.battlemap?.src && liveCamVisible;
+
+  if (dmPeek) {
+    // DM Peek Mode: show the hidden digital Battlemap ONLY inside the unrevealed Fog region on Dashboard,
+    // while revealed areas stay 100% pure live camera! Add a cool subtle veil so the boundary reads immediately.
+    fc.fillStyle = "#020617";
+    fc.fillRect(0, 0, width, height);
+    drawBattlemapRawToContext(fc, width, height, { alpha: 1.0, applyBrightness: false });
+    fc.fillStyle = "rgba(6, 12, 30, 0.36)";
+    fc.fillRect(0, 0, width, height);
+    if (effect !== "solid") {
+      fc.save();
+      fc.globalAlpha = 0.28;
+      drawFogAnimationLayer(fc, width, height, effect, now, false);
+      fc.restore();
+    }
+  } else {
+    drawFogAnimationLayer(fc, width, height, effect, now, output);
+  }
+
+  // 3. Apply the (optionally feathered) unrevealed alpha mask ONCE with `destination-in`
+  let maskSource = fogMaskOffscreen;
+  if (blurPx > 0 && fogBlurOffscreen) {
+    const bc = fogBlurOffscreen.getContext("2d");
+    if (bc) {
+      bc.save();
+      bc.clearRect(0, 0, width, height);
+      bc.filter = `blur(${blurPx}px)`;
+      bc.drawImage(fogMaskOffscreen, -pad, -pad);
+      bc.filter = "none";
+      bc.restore();
+      maskSource = fogBlurOffscreen;
+    }
+  }
+  fc.globalCompositeOperation = "destination-in";
+  fc.drawImage(maskSource, 0, 0);
+  fc.restore();
+
+  c.save();
+  const dashFogAlpha = dmPeek
+    ? 0.96
+    : (fog?.dmPeekBattlemap === false
+      ? 0.92
+      : Math.max(0.25, Math.min(0.88, Number(fog?.dashboardOpacity) || 0.56)));
+  c.globalAlpha = output ? 1.0 : dashFogAlpha;
+  c.drawImage(fogOffscreen, 0, 0);
+  c.restore();
+
+  // Dashboard drag guide for live Reveal / Hide Fog of War stroke
+  if (!output && previewFogOp) {
+    c.save();
+    c.strokeStyle = previewFogOp.mode === "hide" ? "#f43f5e" : "#22d3ee";
+    c.lineWidth = 2.5;
+    c.setLineDash([7, 5]);
+    c.beginPath();
+    if (previewFogOp.shape === "circle" && Array.isArray(previewFogOp.center)) {
+      c.ellipse(
+        previewFogOp.center[0] * width,
+        previewFogOp.center[1] * height,
+        Math.max(4, (Number(previewFogOp.rx) || 0.05) * width),
+        Math.max(4, (Number(previewFogOp.ry) || 0.05) * height),
+        0, 0, Math.PI * 2,
+      );
+    } else if (Array.isArray(previewFogOp.rect) && previewFogOp.rect.length === 4) {
+      c.rect(
+        previewFogOp.rect[0] * width,
+        previewFogOp.rect[1] * height,
+        Math.max(2, (previewFogOp.rect[2] - previewFogOp.rect[0]) * width),
+        Math.max(2, (previewFogOp.rect[3] - previewFogOp.rect[1]) * height),
+      );
+    }
+    c.stroke();
+    c.restore();
+  }
+}
+
+function drawDeploymentOverlay(c, width, height, output, pendingLabels) {
+  const preset = snapshot?.deploymentPreset;
+  if (!preset || preset === "none") return;
+  const physicalSize = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const style = contrastStyle();
+
+  c.save();
+  const drawZoneBand = (x, y, w, h, fill, stroke, label, labelPt) => {
+    c.fillStyle = fill;
+    c.fillRect(x, y, w, h);
+    c.strokeStyle = stroke;
+    c.lineWidth = 2.4 * style.strokeWidthScale;
+    c.setLineDash([12, 8]);
+    c.strokeRect(x, y, w, h);
+    c.setLineDash([]);
+    if (label && labelPt) {
+      pendingLabels.push({ text: label, point: labelPt, borderColor: stroke });
+    }
+  };
+  const drawDivider = (x1, y1, x2, y2, stroke = "rgba(226, 232, 240, 0.75)") => {
+    c.strokeStyle = stroke;
+    c.lineWidth = 2.4 * style.strokeWidthScale;
+    c.setLineDash([12, 8]);
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(x2, y2);
+    c.stroke();
+    c.setLineDash([]);
+  };
+
+  if (preset === "halves-h") {
+    drawDivider(0, height * 0.5, width, height * 0.5, "#38bdf8");
+    c.fillStyle = "rgba(56, 189, 248, 0.06)";
+    c.fillRect(0, 0, width, height * 0.5);
+    c.fillStyle = "rgba(244, 63, 94, 0.06)";
+    c.fillRect(0, height * 0.5, width, height * 0.5);
+  } else if (preset === "halves-v") {
+    drawDivider(width * 0.5, 0, width * 0.5, height, "#38bdf8");
+    c.fillStyle = "rgba(56, 189, 248, 0.06)";
+    c.fillRect(0, 0, width * 0.5, height);
+    c.fillStyle = "rgba(244, 63, 94, 0.06)";
+    c.fillRect(width * 0.5, 0, width * 0.5, height);
+  } else if (preset === "quarters") {
+    drawDivider(0, height * 0.5, width, height * 0.5, "#38bdf8");
+    drawDivider(width * 0.5, 0, width * 0.5, height, "#38bdf8");
+    // Center crosshair ring
+    c.strokeStyle = "#38bdf8";
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(width * 0.5, height * 0.5, Math.max(10, Math.min(width, height) * 0.025), 0, Math.PI * 2);
+    c.stroke();
+  } else if (preset === "zones-12" || preset === "zones-9") {
+    const depthIn = preset === "zones-12" ? 12 : 9;
+    const bandFracY = Math.min(0.42, unitToBoard(depthIn, "y", physicalSize, "in"));
+    const bandH = bandFracY * height;
+    drawZoneBand(0, 0, width, bandH, "rgba(56, 189, 248, 0.09)", "#38bdf8", `${depthIn}" Zone A`, [0.5, bandFracY * 0.5]);
+    drawZoneBand(0, height - bandH, width, bandH, "rgba(244, 63, 94, 0.09)", "#f43f5e", `${depthIn}" Zone B`, [0.5, 1 - bandFracY * 0.5]);
+    drawDivider(0, height * 0.5, width, height * 0.5, "rgba(148, 163, 184, 0.42)");
+  }
+  c.restore();
+}
+
+function drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap) {
+  const bases = snapshot?.detectedBases;
+  if (!Array.isArray(bases) || !bases.length) return;
+  const physicalSize = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const opts = snapshot?.baseDetectionOptions ?? {};
+  const bm = snapshot?.battlemap ?? null;
+  const wantBlackout = Boolean(hasBattlemap && bm?.blackoutBases !== false && opts.blackoutBases !== false);
+  const padIn = toUnit(Number(bm?.blackoutPaddingMm ?? opts.blackoutPaddingMm ?? 3), "mm", "in");
+  const padPxX = unitToBoard(padIn, "x", physicalSize, "in") * width;
+  const padPxY = unitToBoard(padIn, "y", physicalSize, "in") * height;
+  const padPx = Math.max(0, (padPxX + padPxY) * 0.5);
+  const showRings = !output || opts.showBaseRingsOnProjector === true;
+
+  for (const base of bases) {
+    const cx = base.x * width;
+    const cy = base.y * height;
+    const hasPoly = Array.isArray(base.polyNorm) && base.polyNorm.length >= 4;
+    const rx = Math.max(6, unitToBoard(base.radiusIn, "x", physicalSize, "in") * width);
+    const ry = Math.max(6, unitToBoard(base.radiusIn, "y", physicalSize, "in") * height);
+
+    // 1. Battlemap Object Blackout: exact pixel-accurate silhouette (or circle fallback) painted pure #000000
+    // on projector so ZERO light hits figures, wings, weapons, or 3D terrain!
+    if (wantBlackout) {
+      c.save();
+      if (hasPoly) {
+        drawPolygonPath(c, base.polyNorm, width, height);
+        if (output) {
+          c.fillStyle = "#000000";
+          c.fill();
+          if (padPx > 0.4) {
+            c.strokeStyle = "#000000";
+            c.lineWidth = padPx * 2;
+            c.lineJoin = "round";
+            c.lineCap = "round";
+            c.stroke();
+          }
+        } else {
+          // On Dashboard, show a clean subtle mask contour without hiding the real figure in live camera!
+          c.fillStyle = "rgba(2, 6, 23, 0.28)";
+          c.fill();
+          c.strokeStyle = "rgba(56, 189, 248, 0.85)";
+          c.lineWidth = 2;
+          c.setLineDash([5, 3]);
+          c.stroke();
+        }
+      } else {
+        const brx = Math.max(8, unitToBoard(base.radiusIn + padIn, "x", physicalSize, "in") * width);
+        const bry = Math.max(8, unitToBoard(base.radiusIn + padIn, "y", physicalSize, "in") * height);
+        c.fillStyle = output ? "#000000" : "rgba(2, 6, 23, 0.30)";
+        c.beginPath();
+        c.ellipse(cx, cy, brx, bry, 0, 0, Math.PI * 2);
+        c.fill();
+        if (!output) {
+          c.strokeStyle = "rgba(56, 189, 248, 0.75)";
+          c.lineWidth = 1.6;
+          c.setLineDash([4, 3]);
+          c.stroke();
+        }
+      }
+      c.restore();
+    }
+
+    // 2. Anonymous, clean contour / snap indicator (NO numbers, NO "Unit 1" labels!)
+    if (showRings) {
+      const isSnapTarget = !output && snapTargetFigureId === base.id;
+      c.save();
+      c.strokeStyle = isSnapTarget ? "#22d3ee" : (output ? "rgba(226, 232, 240, 0.65)" : "rgba(50, 211, 163, 0.88)");
+      c.lineWidth = isSnapTarget ? 3.2 : 1.8;
+      if (isSnapTarget) {
+        c.shadowColor = "#22d3ee";
+        c.shadowBlur = 12;
+      }
+      if (hasPoly) {
+        drawPolygonPath(c, base.polyNorm, width, height);
+        c.stroke();
+      } else {
+        c.beginPath();
+        c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        c.stroke();
+      }
+      if (!output) {
+        c.fillStyle = isSnapTarget ? "#ffffff" : "rgba(50, 211, 163, 0.9)";
+        c.beginPath();
+        c.arc(cx, cy, isSnapTarget ? 4 : 2.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    }
+  }
+}
+
+function drawPings(c, width, height, now) {
+  const pings = snapshot?.pings;
+  if (!Array.isArray(pings) || !pings.length) return;
+  const tWall = Date.now();
+  for (const ping of pings) {
+    const dur = Math.max(500, (ping.expiresAt || tWall) - (ping.createdAt || tWall));
+    const age = tWall - (ping.createdAt || tWall);
+    if (age < 0 || age > dur) continue;
+    const progress = age / dur;
+    const fade = Math.max(0, 1 - Math.pow(progress, 1.5));
+    const cx = ping.position[0] * width;
+    const cy = ping.position[1] * height;
+    const maxR = Math.max(36, Math.min(width, height) * 0.085);
+    const pulsePhase = ((now % 900) / 900);
+    const rOuter = 10 + pulsePhase * maxR;
+    const rInner = 10 + ((pulsePhase + 0.5) % 1) * maxR;
+
+    c.save();
+    c.strokeStyle = ping.color || "#38bdf8";
+    c.lineWidth = 3.5;
+    c.globalAlpha = fade * (1 - pulsePhase * 0.7);
+    c.beginPath();
+    c.arc(cx, cy, rOuter, 0, Math.PI * 2);
+    c.stroke();
+
+    c.lineWidth = 2.2;
+    c.globalAlpha = fade * (1 - ((pulsePhase + 0.5) % 1) * 0.7);
+    c.beginPath();
+    c.arc(cx, cy, rInner, 0, Math.PI * 2);
+    c.stroke();
+
+    c.fillStyle = "#ffffff";
+    c.globalAlpha = fade * 0.95;
+    c.beginPath();
+    c.arc(cx, cy, 5, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+}
+
+function contrastStyle() {
+  const key = snapshot?.config?.surface?.matContrast ?? "dark";
+  return MAT_CONTRAST_STYLES[key] ?? MAT_CONTRAST_STYLES.dark;
+}
+
+function getOcclusionMasks() {
+  if (!snapshot?.occlusion) return null;
+  const occ = snapshot.occlusion;
+  return {
+    projectorVolumes: (occ.projectorOcclusionPolygons ?? []).map(poly => {
+      const xs = poly.map(p => p[0]), ys = poly.map(p => p[1]);
+      return {
+        allPolygons: [poly],
+        bounds: { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) },
+      };
+    }),
+    losBlockers: occ.losBlockers ?? [],
+    scannedMask: occ.scannedMask ?? null,
+    projectorOcclusionPolygons: occ.projectorOcclusionPolygons ?? [],
+    cameraBlindSpotPolygons: occ.cameraBlindSpotPolygons ?? [],
+  };
+}
+
+function drawPolygonPath(c, polygon, width, height) {
+  if (!Array.isArray(polygon) || polygon.length < 3) return;
+  c.beginPath();
+  c.moveTo(polygon[0][0] * width, polygon[0][1] * height);
+  for (let i = 1; i < polygon.length; i++) {
+    c.lineTo(polygon[i][0] * width, polygon[i][1] * height);
+  }
+  c.closePath();
+}
+
+function drawPillLabel(c, text, normPoint, width, height, {
+  color = "#e2e8f0",
+  borderColor = "#38bdf8",
+  masks = null,
+  smartClamp = true,
+  fontSize = 13,
+  placedBoxes = null,
+} = {}) {
+  if (!text) return;
+  const pt = smartClamp && masks ? findNearestLitPosition(normPoint, masks).point : normPoint;
+  const x = pt[0] * width;
+  const y = pt[1] * height;
+  const style = contrastStyle();
+  c.save();
+  c.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  const padX = 8;
+  const padY = 4;
+  const metrics = c.measureText(text);
+  const w = metrics.width + padX * 2;
+  const h = fontSize + padY * 2;
+  const rx = Math.max(4, Math.min(width - w - 4, x - w / 2));
+  let ry = Math.max(4, Math.min(height - h - 4, y - h / 2));
+  if (Array.isArray(placedBoxes)) {
+    const overlaps = (testY) => placedBoxes.some(b =>
+      rx < b.x + b.w + 4 && rx + w + 4 > b.x && testY < b.y + b.h + 4 && testY + h + 4 > b.y,
+    );
+    if (overlaps(ry)) {
+      for (const offset of [-h - 6, h + 6, -(h + 6) * 2, (h + 6) * 2]) {
+        const cand = Math.max(4, Math.min(height - h - 4, ry + offset));
+        if (!overlaps(cand)) {
+          ry = cand;
+          break;
+        }
+      }
+    }
+    placedBoxes.push({ x: rx, y: ry, w, h });
+  }
+  c.fillStyle = `rgba(3, 7, 18, ${style.labelBgAlpha})`;
+  c.strokeStyle = borderColor;
+  c.lineWidth = 1.5;
+  c.beginPath();
+  if (typeof c.roundRect === "function") c.roundRect(rx, ry, w, h, 5);
+  else c.rect(rx, ry, w, h);
+  c.fill();
+  c.stroke();
+  c.fillStyle = color;
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  c.fillText(text, rx + w / 2, ry + h / 2 + 0.5);
+  c.restore();
+}
+
+function drawGridOverlay(c, width, height, output) {
+  const cfg = snapshot?.config;
+  const grid = cfg?.surface?.gridOverlay;
+  const physicalSize = cfg?.physicalSize;
+  if (!grid?.enabled || !physicalSize) return;
+  if (output && !grid.showOnProjector) return;
+  if (!output && !grid.showOnDashboard) return;
+
+  const stepX = unitToBoard(grid.spacing, "x", physicalSize, grid.unit) * width;
+  const stepY = unitToBoard(grid.spacing, "y", physicalSize, grid.unit) * height;
+  if (!(stepX >= 6 && stepY >= 6)) return;
+  const offX = (Number(grid.offsetX) || 0) * stepX;
+  const offY = (Number(grid.offsetY) || 0) * stepY;
+
+  c.save();
+  c.strokeStyle = grid.color || "#94a3b8";
+  c.globalAlpha = grid.opacity ?? 0.28;
+  c.lineWidth = 1.25;
+
+  if (grid.kind === "hex") {
+    const rX = stepX / Math.sqrt(3);
+    const rY = stepY / Math.sqrt(3);
+    const dx = rX * 1.5;
+    const dy = rY * Math.sqrt(3);
+    for (let col = -2; col * dx < width + rX * 2; col++) {
+      for (let row = -2; row * dy < height + rY * 2; row++) {
+        const cx = col * dx + offX;
+        const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2) + offY;
+        c.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = (Math.PI / 3) * i;
+          const px = cx + Math.cos(a) * rX;
+          const py = cy + Math.sin(a) * rY;
+          if (i === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        c.stroke();
+      }
+    }
+  } else {
+    // square or ruler ticks
+    const startX = ((offX % stepX) + stepX) % stepX;
+    const startY = ((offY % stepY) + stepY) % stepY;
+    c.beginPath();
+    for (let x = startX; x < width; x += stepX) {
+      if (grid.kind === "ruler") {
+        c.moveTo(x, 0); c.lineTo(x, 14);
+        c.moveTo(x, height - 14); c.lineTo(x, height);
+      } else {
+        c.moveTo(x, 0); c.lineTo(x, height);
+      }
+    }
+    for (let y = startY; y < height; y += stepY) {
+      if (grid.kind === "ruler") {
+        c.moveTo(0, y); c.lineTo(14, y);
+        c.moveTo(width - 14, y); c.lineTo(width, y);
+      } else {
+        c.moveTo(0, y); c.lineTo(width, y);
+      }
+    }
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawScaleCalibrationReference(c, width, height) {
+  if (!scaleCalibrationBox) return;
+  const physicalSize = snapshot?.config?.physicalSize;
+  if (!physicalSize) return;
+  const refSize = physicalSize.unit === "in" ? 12 : physicalSize.unit === "cm" ? 30 : 300;
+  const rw = unitToBoard(refSize, "x", physicalSize, physicalSize.unit) * width;
+  const rh = unitToBoard(refSize, "y", physicalSize, physicalSize.unit) * height;
+  const x = (width - rw) / 2;
+  const y = (height - rh) / 2;
+  c.save();
+  c.strokeStyle = "#22d3ee";
+  c.lineWidth = 3;
+  c.setLineDash([10, 6]);
+  c.strokeRect(x, y, rw, rh);
+  // Center crosshairs
+  c.beginPath();
+  c.moveTo(x, height / 2); c.lineTo(x + rw, height / 2);
+  c.moveTo(width / 2, y); c.lineTo(width / 2, y + rh);
+  c.stroke();
+  c.setLineDash([]);
+  const tag = `${formatDistance(refSize, physicalSize.unit, 0)} × ${formatDistance(refSize, physicalSize.unit, 0)} SCALE CHECK`;
+  drawPillLabel(c, tag, [0.5, 0.5], width, height, { color: "#ecfeff", borderColor: "#22d3ee", smartClamp: false, fontSize: 14 });
+  c.restore();
+}
+
+function drawStatefulLayerRooms(c, board, width, height, plane, output, masks, pendingLabels) {
+  const cfg = snapshot?.config;
+  if (!board?.rooms?.length || !cfg) return;
+  const visibility = resolveLayerVisibility(cfg.layers ?? [], {
+    activePresetId: snapshot.activeLayerPresetId ?? cfg.activeLayerPresetId,
+    layerPresets: cfg.layerPresets ?? [],
+    overrides: snapshot.layerOverrides,
+    surface: output ? "projector" : "dashboard",
+    clientRole,
+  });
+  const physicalSize = cfg.physicalSize ?? null;
+  const style = contrastStyle();
+
+  const allowedRoomIds = Array.isArray(snapshot?.boardRoomIds) ? new Set(snapshot.boardRoomIds) : null;
+  for (const room of board.rooms) {
+    if (allowedRoomIds && !allowedRoomIds.has(room.id)) continue;
+    const layerId = room.meta?.layerId ?? room.meta?.projectionObject?.layerId;
+    const parametric = room.meta?.parametricShape ?? room.meta?.projectionObject?.parametric;
+    const states = room.meta?.states ?? room.meta?.projectionObject?.states;
+    const hasCustomPlatformVisual = Boolean(layerId || parametric || (Array.isArray(states) && states.length));
+    if (!hasCustomPlatformVisual) continue;
+
+    const layerInfo = layerId ? visibility.get(layerId) : null;
+    if (layerInfo && !layerInfo.visible) continue;
+    const roomPlane = layerInfo?.renderPlane ?? "floor";
+    if (roomPlane !== plane) continue;
+
+    const activeStateId = room.meta?.activeStateId ?? room.meta?.projectionObject?.activeStateId ?? states?.[0]?.id;
+    const activeState = Array.isArray(states) ? states.find(s => s.id === activeStateId) : null;
+    const color = activeState?.color ?? parametric?.color ?? layerInfo?.layer?.color ?? "#38bdf8";
+    const strokeColor = activeState?.strokeColor ?? parametric?.strokeColor ?? color;
+    const fillOpacity = (activeState?.fillOpacity ?? parametric?.fillOpacity ?? 0.14) * style.fillAlphaScale * (layerInfo?.opacity ?? 1);
+
+    const center = room.polygon?.length
+      ? [
+        room.polygon.reduce((s, p) => s + p[0], 0) / room.polygon.length,
+        room.polygon.reduce((s, p) => s + p[1], 0) / room.polygon.length,
+      ]
+      : [0.5, 0.5];
+
+    const poly = parametric && physicalSize
+      ? generateParametricPolygon(parametric, center, physicalSize, 0)
+      : room.polygon;
+
+    c.save();
+    drawPolygonPath(c, poly, width, height);
+    c.fillStyle = color;
+    c.globalAlpha = fillOpacity;
+    c.fill();
+    c.globalAlpha = (layerInfo?.opacity ?? 1) * 0.92;
+    c.strokeStyle = strokeColor;
+    c.lineWidth = (parametric?.strokeWidth ?? 2.2) * style.strokeWidthScale;
+    if (parametric?.dashed) c.setLineDash([8, 6]);
+    c.stroke();
+
+    // If it's a ring (e.g. 40mm objective base + 3" control radius), draw the inner marker circle crisply too.
+    if (parametric?.kind === "ring" && parametric.innerRadius > 0 && physicalSize) {
+      const innerPoly = generateParametricPolygon({ ...parametric, kind: "circle", radius: parametric.innerRadius }, center, physicalSize, 0);
+      drawPolygonPath(c, innerPoly, width, height);
+      c.setLineDash([]);
+      c.lineWidth = 2.5 * style.strokeWidthScale;
+      c.stroke();
+    }
+    c.restore();
+
+    const label = activeState
+      ? `${parametric?.label || room.name} · ${activeState.label}`
+      : (parametric?.label || (layerId ? room.name : ""));
+    if (label) {
+      pendingLabels.push({ text: label, point: center, borderColor: strokeColor });
+    }
+  }
+}
+
+function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false) {
+  const physicalSize = snapshot?.config?.physicalSize ?? null;
+  const style = contrastStyle();
+  const color = stamp.color || "#38bdf8";
+  const strokeColor = stamp.strokeColor || color;
+  const isSelected = !output && selectedObject?.kind === "stamp" && selectedObject.id === stamp.id;
+
+  c.save();
+  if (stamp.kind === "freehand" && Array.isArray(stamp.points) && stamp.points.length >= 2) {
+    const pts = stamp.points;
+    const strokeW = (stamp.strokeWidth ?? 4) * style.strokeWidthScale;
+    const tracePath = () => {
+      c.beginPath();
+      c.moveTo(pts[0][0] * width, pts[0][1] * height);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = ((pts[i][0] + pts[i + 1][0]) * 0.5) * width;
+        const my = ((pts[i][1] + pts[i + 1][1]) * 0.5) * height;
+        c.quadraticCurveTo(pts[i][0] * width, pts[i][1] * height, mx, my);
+      }
+      const last = pts[pts.length - 1];
+      c.lineTo(last[0] * width, last[1] * height);
+    };
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    if (isSelected) {
+      tracePath();
+      c.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      c.lineWidth = strokeW + 5;
+      c.stroke();
+    }
+    tracePath();
+    c.strokeStyle = strokeColor;
+    c.lineWidth = strokeW;
+    c.globalAlpha = Number.isFinite(Number(stamp.strokeOpacity)) ? Math.max(0.1, Math.min(1, Number(stamp.strokeOpacity))) : 0.95;
+    c.stroke();
+  } else if (stamp.kind === "note") {
+    const [cx, cy] = [stamp.center[0] * width, stamp.center[1] * height];
+    if (isSelected) {
+      c.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(cx, cy, 12, 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.fillStyle = color;
+    c.strokeStyle = "#ffffff";
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(cx, cy, 6.5, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+  } else if (stamp.kind === "arrow" && stamp.target) {
+    const [x1, y1] = [stamp.center[0] * width, stamp.center[1] * height];
+    const [x2, y2] = [stamp.target[0] * width, stamp.target[1] * height];
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    if (isSelected) {
+      c.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      c.lineWidth = 7.5 * style.strokeWidthScale;
+      c.beginPath();
+      c.moveTo(x1, y1);
+      c.lineTo(x2, y2);
+      c.stroke();
+    }
+    c.strokeStyle = strokeColor;
+    c.fillStyle = strokeColor;
+    c.lineWidth = 3.5 * style.strokeWidthScale;
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(x2, y2);
+    c.stroke();
+    const head = 16;
+    c.beginPath();
+    c.moveTo(x2, y2);
+    c.lineTo(x2 - head * Math.cos(angle - 0.45), y2 - head * Math.sin(angle - 0.45));
+    c.lineTo(x2 - head * Math.cos(angle + 0.45), y2 - head * Math.sin(angle + 0.45));
+    c.closePath();
+    c.fill();
+  } else {
+    const shapeKind = stamp.kind === "effect" ? "circle" : stamp.kind;
+    const poly = generateParametricPolygon({ ...stamp, kind: shapeKind }, stamp.center, physicalSize, stamp.rotationDeg ?? 0);
+    if (poly.length >= 3) {
+      if (isSelected) {
+        drawPolygonPath(c, poly, width, height);
+        c.strokeStyle = "rgba(255, 255, 255, 0.92)";
+        c.lineWidth = (stamp.strokeWidth ?? 2.5) * style.strokeWidthScale + 4.5;
+        c.setLineDash([7, 5]);
+        c.stroke();
+        c.setLineDash([]);
+      }
+      drawPolygonPath(c, poly, width, height);
+      c.fillStyle = color;
+      c.globalAlpha = (stamp.fillOpacity ?? 0.18) * style.fillAlphaScale * (isSelected ? 1.35 : 1);
+      c.fill();
+      c.globalAlpha = 0.94;
+      c.strokeStyle = strokeColor;
+      c.lineWidth = (stamp.strokeWidth ?? 2.5) * style.strokeWidthScale;
+      if (stamp.dashed) c.setLineDash([9, 6]);
+      c.stroke();
+
+      if (stamp.kind === "ring" && stamp.innerRadius > 0 && physicalSize) {
+        const innerPoly = generateParametricPolygon({ ...stamp, kind: "circle", radius: stamp.innerRadius }, stamp.center, physicalSize, 0);
+        drawPolygonPath(c, innerPoly, width, height);
+        c.setLineDash([]);
+        c.stroke();
+      }
+      if (isSelected && stamp.center) {
+        c.setLineDash([]);
+        c.fillStyle = "#ffffff";
+        c.strokeStyle = strokeColor;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.arc(stamp.center[0] * width, stamp.center[1] * height, 5.5, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+      }
+    }
+  }
+  c.restore();
+
+  const label = stamp.trackingStatus === "occluded"
+    ? `${stamp.label || "Marker"} (Occluded)`
+    : stamp.label;
+  if (label && stamp.center && stamp.kind !== "freehand") {
+    let labelPt = stamp.center;
+    if (stamp.kind === "note") {
+      labelPt = [stamp.center[0], Math.max(0.035, stamp.center[1] - 24 / Math.max(200, height))];
+    } else if ((stamp.kind === "circle" || stamp.kind === "ring") && physicalSize) {
+      const rVal = stamp.kind === "ring" ? (stamp.outerRadius ?? stamp.radius ?? 0) : (stamp.radius ?? 0);
+      if (rVal >= 1.8) {
+        const rY = unitToBoard(rVal, "y", physicalSize, stamp.unit ?? "in");
+        labelPt = [stamp.center[0], Math.max(0.035, stamp.center[1] - rY)];
+      }
+    } else if (stamp.kind === "cone" && physicalSize) {
+      const rotRad = ((stamp.rotationDeg ?? 0) * Math.PI) / 180;
+      const distVal = (stamp.length ?? 8) * 0.62;
+      const dx = Math.cos(rotRad) * unitToBoard(distVal, "x", physicalSize, stamp.unit ?? "in");
+      const dy = Math.sin(rotRad) * unitToBoard(distVal, "y", physicalSize, stamp.unit ?? "in");
+      labelPt = [
+        Math.max(0.04, Math.min(0.96, stamp.center[0] + dx)),
+        Math.max(0.04, Math.min(0.96, stamp.center[1] + dy)),
+      ];
+    }
+    pendingLabels.push({ text: label, point: labelPt, borderColor: isSelected ? "#ffffff" : strokeColor });
+  }
+}
+
+function drawRuler(c, ruler, width, height, masks, pendingLabels, output = false) {
+  const physicalSize = snapshot?.config?.physicalSize ?? null;
+  const style = contrastStyle();
+  const [x1, y1] = [ruler.start[0] * width, ruler.start[1] * height];
+  const [x2, y2] = [ruler.end[0] * width, ruler.end[1] * height];
+  const dist = measureBoardDistance(ruler.start, ruler.end, physicalSize, ruler.unit);
+  const los = ruler.checkLoS && masks?.losBlockers?.length
+    ? check2dLineOfSight(ruler.start, ruler.end, masks.losBlockers)
+    : null;
+  const isSelected = !output && selectedObject?.kind === "ruler" && selectedObject.id === ruler.id;
+
+  let lineColor = ruler.color || "#38bdf8";
+  if (los && !los.clear) lineColor = "#ef4444";
+
+  c.save();
+  if (isSelected) {
+    c.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    c.lineWidth = 7.5 * style.strokeWidthScale;
+    c.lineCap = "round";
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(x2, y2);
+    c.stroke();
+  }
+  c.strokeStyle = lineColor;
+  c.lineWidth = 3 * style.strokeWidthScale;
+  c.beginPath();
+  c.moveTo(x1, y1);
+  c.lineTo(x2, y2);
+  c.stroke();
+
+  // Endpoints
+  c.fillStyle = isSelected ? "#ffffff" : lineColor;
+  c.strokeStyle = lineColor;
+  c.lineWidth = 2;
+  for (const [px, py] of [[x1, y1], [x2, y2]]) {
+    c.beginPath();
+    c.arc(px, py, isSelected ? 6.5 : 5, 0, Math.PI * 2);
+    c.fill();
+    if (isSelected) c.stroke();
+  }
+
+  // Optional range band tick marks along the line (e.g. 6", 12", 18", 24")
+  if (physicalSize && dist.distance > 0.01 && Array.isArray(ruler.rangeBands)) {
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const nx = -Math.sin(angle) * 7;
+    const ny = Math.cos(angle) * 7;
+    c.lineWidth = 2;
+    for (const band of ruler.rangeBands) {
+      if (band >= dist.distance) break;
+      const t = band / dist.distance;
+      const bx = x1 + (x2 - x1) * t;
+      const by = y1 + (y2 - y1) * t;
+      c.beginPath();
+      c.moveTo(bx - nx, by - ny);
+      c.lineTo(bx + nx, by + ny);
+      c.stroke();
+    }
+  }
+  c.restore();
+
+  const mid = [(ruler.start[0] + ruler.end[0]) / 2, (ruler.start[1] + ruler.end[1]) / 2];
+  const distText = formatDistance(dist.distance, dist.unit, 1);
+  const losTag = los ? (los.clear ? " · LoS CLEAR" : " · LoS BLOCKED") : "";
+  const fullLabel = `${ruler.label ? `${ruler.label} · ` : ""}${distText}${losTag}`;
+  pendingLabels.push({ text: fullLabel, point: mid, borderColor: lineColor });
+}
+
+function drawHighlight(c, hl, width, height, now, pendingLabels) {
+  const physicalSize = snapshot?.config?.physicalSize ?? null;
+  const pulse = hl.pulse !== false ? (0.65 + 0.35 * Math.sin(now / 260)) : 1;
+  c.save();
+  c.strokeStyle = hl.color || "#f59e0b";
+  c.fillStyle = hl.color || "#f59e0b";
+  c.lineWidth = 3.5;
+
+  if (hl.kind === "polygon" && hl.polygon?.length >= 3) {
+    drawPolygonPath(c, hl.polygon, width, height);
+    c.globalAlpha = 0.2 * pulse;
+    c.fill();
+    c.globalAlpha = 0.95 * pulse;
+    c.stroke();
+    if (hl.label) {
+      const cx = hl.polygon.reduce((s, p) => s + p[0], 0) / hl.polygon.length;
+      const cy = hl.polygon.reduce((s, p) => s + p[1], 0) / hl.polygon.length;
+      pendingLabels.push({ text: hl.label, point: [cx, cy], borderColor: hl.color });
+    }
+  } else if (hl.kind === "arrow" && hl.from && hl.to) {
+    const [x1, y1] = [hl.from[0] * width, hl.from[1] * height];
+    const [x2, y2] = [hl.to[0] * width, hl.to[1] * height];
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    c.globalAlpha = 0.95 * pulse;
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(x2, y2);
+    c.stroke();
+    const head = 18;
+    c.beginPath();
+    c.moveTo(x2, y2);
+    c.lineTo(x2 - head * Math.cos(angle - 0.45), y2 - head * Math.sin(angle - 0.45));
+    c.lineTo(x2 - head * Math.cos(angle + 0.45), y2 - head * Math.sin(angle + 0.45));
+    c.closePath();
+    c.fill();
+    if (hl.label) {
+      pendingLabels.push({ text: hl.label, point: [(hl.from[0] + hl.to[0]) / 2, (hl.from[1] + hl.to[1]) / 2], borderColor: hl.color });
+    }
+  } else if (hl.center) {
+    const poly = generateParametricPolygon({ kind: "circle", radius: hl.radius ?? 2, unit: hl.unit ?? "in" }, hl.center, physicalSize, 0);
+    drawPolygonPath(c, poly, width, height);
+    c.globalAlpha = (hl.kind === "ring" ? 0.08 : 0.2) * pulse;
+    c.fill();
+    c.globalAlpha = 0.95 * pulse;
+    c.stroke();
+    if (hl.label) pendingLabels.push({ text: hl.label, point: hl.center, borderColor: hl.color });
+  }
+  c.restore();
+}
+
+// Punch out 3D projector-occluded regions (from 2.5D terrain shadows AND/OR Structured-Light scan)
+// so floor-plane animations/grids/auras NEVER bleed onto 3D building walls or roofs!
+function applyProjectorOcclusionMask(targetCtx, width, height, masks, output) {
+  const opts = snapshot?.config?.occlusionOptions;
+  if (opts && opts.maskFloorBy3dTerrain === false) return;
+  const polys = masks?.projectorOcclusionPolygons ?? [];
+  const scannedGrid = masks?.scannedMask?.projectorGrid;
+  if (!polys.length && !scannedGrid?.cells?.length) return;
+
+  targetCtx.save();
+  // On projector output, punch out occluded pixels to pure black (#000000); on dashboard preview,
+  // darken gently only if shadow preview is turned on so the operator still sees the full table.
+  if (output) {
+    targetCtx.globalCompositeOperation = "destination-out";
+    targetCtx.fillStyle = "#000000";
+  } else if (opts?.showShadowsOnDashboard) {
+    targetCtx.fillStyle = "rgba(15, 23, 42, 0.45)";
+  } else {
+    targetCtx.restore();
+    return;
+  }
+
+  for (const poly of polys) {
+    drawPolygonPath(targetCtx, poly, width, height);
+    targetCtx.fill();
+  }
+  if (scannedGrid?.cells?.length && scannedGrid.cols > 0 && scannedGrid.rows > 0) {
+    const cw = width / scannedGrid.cols;
+    const ch = height / scannedGrid.rows;
+    for (let i = 0; i < scannedGrid.cells.length; i++) {
+      if (!scannedGrid.cells[i]) continue;
+      const col = i % scannedGrid.cols;
+      const row = Math.floor(i / scannedGrid.cols);
+      targetCtx.fillRect(col * cw, row * ch, cw + 0.5, ch + 0.5);
+    }
+  }
+  targetCtx.restore();
+}
+
+function drawCameraBlindSpotsPreview(c, width, height, masks) {
+  if (!snapshot?.config?.occlusionOptions?.showBlindSpotsOnDashboard) return;
+  const polys = masks?.cameraBlindSpotPolygons ?? [];
+  const scanned = masks?.scannedMask?.cameraBlindSpotGrid;
+  if (!polys.length && !scanned?.cells?.length) return;
+  c.save();
+  c.fillStyle = "rgba(245, 158, 11, 0.16)";
+  c.strokeStyle = "rgba(245, 158, 11, 0.55)";
+  c.setLineDash([5, 5]);
+  c.lineWidth = 1.4;
+  for (const poly of polys) {
+    drawPolygonPath(c, poly, width, height);
+    c.fill();
+    c.stroke();
+  }
+  if (scanned?.cells?.length && scanned.cols > 0 && scanned.rows > 0) {
+    const cw = width / scanned.cols;
+    const ch = height / scanned.rows;
+    for (let i = 0; i < scanned.cells.length; i++) {
+      if (!scanned.cells[i]) continue;
+      const col = i % scanned.cols;
+      const row = Math.floor(i / scanned.cols);
+      c.fillRect(col * cw, row * ch, cw, ch);
+    }
+  }
+  c.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Object-Centric Wargame Overlays: Terrain, Figures, Facing Arrows, LoS, 9" Screen & Tactical FX
+// ---------------------------------------------------------------------------
+
+function drawTerrainObjects(c, width, height, output, pendingLabels) {
+  const terrains = snapshot?.terrainObjects ?? [];
+  if (!terrains.length) return;
+  const los = snapshot?.activeLosCheck;
+  const blockingSet = new Set(los?.blockingTerrainIds ?? []);
+  const coverSet = new Set(los?.coverTerrainIds ?? []);
+
+  for (const t of terrains) {
+    if (!Array.isArray(t.polygon) || t.polygon.length < 3) continue;
+    const isBlocking = blockingSet.has(t.id);
+    const isCover = coverSet.has(t.id);
+    const isSelected = !output && selectedObject?.kind === "terrain" && selectedObject?.id === t.id;
+
+    // On projector output, only highlight terrain when it actively blocks or grants cover in a LoS check!
+    if (output && !isBlocking && !isCover) continue;
+
+    const stroke = isBlocking ? "#ef4444" : isCover ? "#f59e0b" : isSelected ? "#32d3a3" : (t.color || "#f59e0b");
+    c.save();
+    drawPolygonPath(c, t.polygon, width, height);
+    c.fillStyle = stroke;
+    c.globalAlpha = output ? 0.16 : (isSelected ? 0.28 : 0.17);
+    c.fill();
+    c.globalAlpha = output ? 0.92 : 0.9;
+    c.strokeStyle = stroke;
+    c.lineWidth = isSelected || isBlocking || isCover ? 3 : 2;
+    if (t.kind === "difficult") c.setLineDash([7, 5]);
+    c.stroke();
+    c.restore();
+
+    if (!output || isBlocking || isCover) {
+      const hTag = t.height > 0 ? ` · ${formatDistance(t.height, t.unit || "in", 0)}` : "";
+      const roleTag = isBlocking ? " · BLOCKS LoS" : isCover ? " · COVER" : ` · ${t.kind}`;
+      pendingLabels.push({ text: `${t.name}${hTag}${roleTag}`, point: t.center, borderColor: stroke });
+    }
+  }
+}
+
+// Unified 9" Deep-Strike / Reserve Screening around ALL figures of a team (seamless union via offscreen alpha!)
+function drawTeamScreenOverlay(c, width, height) {
+  const screen = snapshot?.teamScreenActive;
+  if (!screen?.team) return;
+  const figures = (snapshot?.figureObjects ?? []).filter(f => f.team === screen.team);
+  if (!figures.length) return;
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const color = TEAM_COLORS[screen.team] ?? "#f43f5e";
+
+  if (!screenOffscreen || screenOffscreen.width !== width || screenOffscreen.height !== height) {
+    screenOffscreen = document.createElement("canvas");
+    screenOffscreen.width = width;
+    screenOffscreen.height = height;
+  }
+  const sc = screenOffscreen.getContext("2d");
+  if (!sc) return;
+  sc.clearRect(0, 0, width, height);
+  sc.fillStyle = color;
+
+  const polys = figures.map(fig => {
+    const baseInUnit = toUnit(fig.baseRadius ?? 0.63, fig.baseUnit ?? "in", screen.unit || size.unit);
+    return generateParametricPolygon(
+      { kind: "circle", radius: baseInUnit + (screen.radius ?? 9), unit: screen.unit || size.unit },
+      fig.position,
+      size,
+      0,
+    );
+  });
+
+  // Paint solid union fill on offscreen canvas, then composite ONCE at clean uniform opacity!
+  for (const poly of polys) {
+    drawPolygonPath(sc, poly, width, height);
+    sc.fill();
+  }
+  c.save();
+  c.globalAlpha = 0.20;
+  c.drawImage(screenOffscreen, 0, 0);
+  c.globalAlpha = 0.85;
+  c.strokeStyle = color;
+  c.lineWidth = 2.2;
+  c.setLineDash([10, 6]);
+  for (const poly of polys) {
+    drawPolygonPath(c, poly, width, height);
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawFigureFloorZones(c, width, height) {
+  const figures = snapshot?.figureObjects ?? [];
+  if (!figures.length) return;
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const style = contrastStyle();
+
+  for (const fig of figures) {
+    const baseInBoard = toUnit(fig.baseRadius ?? 0.63, fig.baseUnit ?? "in", size.unit);
+    const rings = [];
+    if (fig.showMoveRing && fig.moveRange > 0) {
+      rings.push({ r: baseInBoard + fig.moveRange, color: "#32d3a3", dash: [8, 5], alpha: 0.14 });
+    }
+    if (fig.showScreenRing && (fig.screenRange ?? 9) > 0) {
+      rings.push({ r: baseInBoard + (fig.screenRange ?? 9), color: "#f59e0b", dash: [10, 6], alpha: 0.13 });
+    }
+    if (fig.showWeaponRing && fig.weaponRange > 0) {
+      rings.push({ r: baseInBoard + fig.weaponRange, color: fig.color || "#38bdf8", dash: [12, 6], alpha: 0.08 });
+    }
+    if (fig.showAuraRing && fig.auraRange > 0) {
+      rings.push({ r: baseInBoard + fig.auraRange, color: "#a855f7", dash: [5, 5], alpha: 0.12 });
+    }
+    for (const ring of rings) {
+      const poly = generateParametricPolygon({ kind: "circle", radius: ring.r, unit: size.unit }, fig.position, size, 0);
+      c.save();
+      drawPolygonPath(c, poly, width, height);
+      c.fillStyle = ring.color;
+      c.globalAlpha = ring.alpha * style.fillAlphaScale;
+      c.fill();
+      c.globalAlpha = 0.9;
+      c.strokeStyle = ring.color;
+      c.lineWidth = 2.4 * style.strokeWidthScale;
+      c.setLineDash(ring.dash);
+      c.stroke();
+      c.restore();
+    }
+    if (fig.showFacingArc) {
+      const cone = buildFigureFacingConePolygon(fig, size);
+      if (cone.length >= 3) {
+        c.save();
+        drawPolygonPath(c, cone, width, height);
+        c.fillStyle = "#f97316";
+        c.globalAlpha = 0.22 * style.fillAlphaScale;
+        c.fill();
+        c.globalAlpha = 0.92;
+        c.strokeStyle = "#fb923c";
+        c.lineWidth = 2.5 * style.strokeWidthScale;
+        c.stroke();
+        c.restore();
+      }
+    }
+  }
+}
+
+function drawFigureMarkersAndFacing(c, width, height, output, pendingLabels) {
+  const figures = snapshot?.figureObjects ?? [];
+  if (!figures.length) return;
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const los = snapshot?.activeLosCheck;
+
+  for (const fig of figures) {
+    const isSelected = selectedObject?.kind === "figure" && selectedObject?.id === fig.id;
+    const isSnapTarget = !output && snapTargetFigureId === fig.id;
+    const isLosParticipant = los && (los.fromFigureId === fig.id || los.toFigureId === fig.id);
+    if (output && !isSelected && !isLosParticipant && !fig.showMoveRing && !fig.showScreenRing && !fig.showWeaponRing && !fig.showAuraRing && !fig.showFacingArc) {
+      continue;
+    }
+
+    const cx = fig.position[0] * width;
+    const cy = fig.position[1] * height;
+    const rx = Math.max(10, unitToBoard(fig.baseRadius ?? 0.63, "x", size, fig.baseUnit ?? "in") * width);
+    const ry = Math.max(10, unitToBoard(fig.baseRadius ?? 0.63, "y", size, fig.baseUnit ?? "in") * height);
+    const baseColor = fig.color || TEAM_COLORS[fig.team] || "#38bdf8";
+    const liveFacing = (pendingFrontPreview && pendingFrontPreview.figureId === fig.id)
+      ? pendingFrontPreview.facingDeg
+      : (fig.facingDeg ?? 0);
+    const angleRad = (liveFacing * Math.PI) / 180;
+
+    c.save();
+    // Base ring
+    c.beginPath();
+    c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    if (!output) {
+      c.fillStyle = baseColor;
+      c.globalAlpha = fig.trackingStatus === "occluded" ? 0.14 : 0.26;
+      c.fill();
+    }
+    c.globalAlpha = 0.96;
+    c.strokeStyle = isSnapTarget ? "#22d3ee" : (isSelected ? "#32d3a3" : baseColor);
+    c.lineWidth = (isSelected || isSnapTarget) ? 3.5 : 2.4;
+    if (fig.trackingStatus === "occluded") c.setLineDash([5, 4]);
+    c.stroke();
+    c.setLineDash([]);
+
+    // Selection or Measure-Snap halo
+    if (isSelected || isSnapTarget) {
+      c.beginPath();
+      c.ellipse(cx, cy, rx + 5, ry + 5, 0, 0, Math.PI * 2);
+      c.strokeStyle = isSnapTarget ? "rgba(34, 211, 238, 0.85)" : "rgba(50, 211, 163, 0.55)";
+      c.lineWidth = isSnapTarget ? 2.5 : 2;
+      c.stroke();
+    }
+
+    // Crisp directional facing chevron (plus interactive draggable Front handle when selected on Dashboard!)
+    const tipDistX = rx + (isSelected && !output ? 16 : 9);
+    const tipDistY = ry + (isSelected && !output ? 16 : 9);
+    const tipX = cx + Math.cos(angleRad) * tipDistX;
+    const tipY = cy + Math.sin(angleRad) * tipDistY;
+    const backLen = isSelected && !output ? 12 : 9;
+    c.fillStyle = isSelected ? "#32d3a3" : baseColor;
+    c.beginPath();
+    c.moveTo(tipX, tipY);
+    c.lineTo(tipX - backLen * Math.cos(angleRad - 0.55), tipY - backLen * Math.sin(angleRad - 0.55));
+    c.lineTo(tipX - backLen * Math.cos(angleRad + 0.55), tipY - backLen * Math.sin(angleRad + 0.55));
+    c.closePath();
+    c.fill();
+
+    if (isSelected && !output) {
+      // Subtle stem + bright draggable Front handle ring so users can drag "Vorne" right on the board!
+      c.strokeStyle = "#ecfdf5";
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(cx + Math.cos(angleRad) * rx, cy + Math.sin(angleRad) * ry);
+      c.lineTo(tipX, tipY);
+      c.stroke();
+      c.beginPath();
+      c.arc(tipX, tipY, 5.5, 0, Math.PI * 2);
+      c.fillStyle = fig.facingLockedByUser ? "#32d3a3" : "#ffffff";
+      c.fill();
+      c.strokeStyle = "#064e3b";
+      c.lineWidth = 1.6;
+      c.stroke();
+    }
+
+    if (pendingFrontPreview && pendingFrontPreview.figureId === fig.id && !output) {
+      const guideLen = Math.max(rx, ry) + 46;
+      c.strokeStyle = "#32d3a3";
+      c.lineWidth = 2.5;
+      c.setLineDash([6, 4]);
+      c.beginPath();
+      c.moveTo(cx, cy);
+      c.lineTo(cx + Math.cos(angleRad) * guideLen, cy + Math.sin(angleRad) * guideLen);
+      c.stroke();
+      c.setLineDash([]);
+    }
+    c.restore();
+
+    if (!output) {
+      const occTag = fig.trackingStatus === "occluded" ? " (Occluded)" : "";
+      pendingLabels.push({
+        text: `${fig.name}${occTag}`,
+        point: [fig.position[0], Math.max(0.03, fig.position[1] - (ry + 14) / height)],
+        borderColor: isSelected ? "#32d3a3" : baseColor,
+      });
+    }
+  }
+}
+
+function drawActiveLosCheck(c, width, height, pendingLabels) {
+  const los = snapshot?.activeLosCheck;
+  if (!los?.start || !los?.end) return;
+  const [x1, y1] = [los.start[0] * width, los.start[1] * height];
+  const [x2, y2] = [los.end[0] * width, los.end[1] * height];
+  const hit = los.status === "blocked" && los.hitPoint
+    ? [los.hitPoint[0] * width, los.hitPoint[1] * height]
+    : null;
+  const color = los.color || (los.status === "blocked" ? "#ef4444" : los.status === "cover" ? "#f59e0b" : "#22c55e");
+
+  c.save();
+  if (hit) {
+    // Solid beam to blocking wall, faint dashed remainder beyond wall
+    c.strokeStyle = color;
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(hit[0], hit[1]);
+    c.stroke();
+
+    c.globalAlpha = 0.35;
+    c.lineWidth = 2;
+    c.setLineDash([6, 6]);
+    c.beginPath();
+    c.moveTo(hit[0], hit[1]);
+    c.lineTo(x2, y2);
+    c.stroke();
+    c.setLineDash([]);
+    c.globalAlpha = 1;
+
+    // Bold impact X at blocking wall
+    const r = 9;
+    c.lineWidth = 3.5;
+    c.beginPath();
+    c.moveTo(hit[0] - r, hit[1] - r); c.lineTo(hit[0] + r, hit[1] + r);
+    c.moveTo(hit[0] + r, hit[1] - r); c.lineTo(hit[0] - r, hit[1] + r);
+    c.stroke();
+  } else {
+    c.strokeStyle = color;
+    c.lineWidth = 4;
+    if (los.status === "cover") c.setLineDash([12, 6]);
+    c.beginPath();
+    c.moveTo(x1, y1);
+    c.lineTo(x2, y2);
+    c.stroke();
+  }
+  c.restore();
+
+  const statusTag = los.status === "blocked" ? "BLOCKED" : los.status === "cover" ? "COVER" : "LoS CLEAR";
+  const mid = [(los.start[0] + los.end[0]) / 2, (los.start[1] + los.end[1]) / 2];
+  pendingLabels.push({
+    text: `${formatDistance(los.distance, los.unit, 1)} · ${statusTag}`,
+    point: mid,
+    borderColor: color,
+  });
+}
+
+function drawTacticalFx(c, width, height) {
+  const list = snapshot?.tacticalFx ?? [];
+  if (!list.length) return;
+  const wallNow = Date.now();
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+
+  for (const fx of list) {
+    const duration = Math.max(200, (fx.expiresAt ?? wallNow) - (fx.createdAt ?? wallNow));
+    const t = (wallNow - (fx.createdAt ?? wallNow)) / duration;
+    if (t < 0 || t > 1) continue;
+
+    c.save();
+    if (fx.kind === "flamer") {
+      const cone = generateParametricPolygon(
+        { kind: "cone", radius: fx.range ?? 10, angleDeg: fx.spreadDeg ?? 45, unit: fx.unit || size.unit },
+        fx.from,
+        size,
+        fx.facingDeg ?? 0,
+      );
+      if (cone.length >= 3) {
+        const flicker = 0.78 + 0.22 * Math.sin(wallNow / 55);
+        const fade = t < 0.8 ? 1 : (1 - t) / 0.2;
+        drawPolygonPath(c, cone, width, height);
+        c.fillStyle = "#f97316";
+        c.globalAlpha = 0.45 * flicker * fade;
+        c.fill();
+        c.strokeStyle = "#fde047";
+        c.lineWidth = 3;
+        c.globalAlpha = 0.9 * flicker * fade;
+        c.stroke();
+      }
+    } else if (fx.kind === "explosion") {
+      const center = fx.to ?? fx.from;
+      const cx = center[0] * width;
+      const cy = center[1] * height;
+      const maxR = Math.max(28, unitToBoard(fx.range ?? 3, "x", size, fx.unit || size.unit) * width);
+      const r = maxR * Math.min(1, t * 1.4);
+      const fade = Math.max(0, 1 - t);
+      c.beginPath();
+      c.arc(cx, cy, r, 0, Math.PI * 2);
+      c.fillStyle = "#f97316";
+      c.globalAlpha = 0.42 * fade;
+      c.fill();
+      c.strokeStyle = "#fde047";
+      c.lineWidth = 4;
+      c.globalAlpha = 0.95 * fade;
+      c.stroke();
+    } else {
+      // Animated "shot" / "laser" from attacker to target (or wall impact point if blocked!)
+      const dest = fx.blocked && fx.hitPoint ? fx.hitPoint : (fx.to ?? fx.from);
+      const [x1, y1] = [fx.from[0] * width, fx.from[1] * height];
+      const [x2, y2] = [dest[0] * width, dest[1] * height];
+      const beamColor = fx.color || "#38bdf8";
+      const fade = t < 0.65 ? 1 : Math.max(0, (1 - t) / 0.35);
+
+      // Outer laser glow + white core
+      const headT = Math.min(1, t * 2.4);
+      const bx = x1 + (x2 - x1) * headT;
+      const by = y1 + (y2 - y1) * headT;
+
+      c.lineCap = "round";
+      c.strokeStyle = beamColor;
+      c.lineWidth = 8;
+      c.globalAlpha = 0.42 * fade;
+      c.beginPath();
+      c.moveTo(x1, y1);
+      c.lineTo(bx, by);
+      c.stroke();
+
+      c.strokeStyle = "#ffffff";
+      c.lineWidth = 2.6;
+      c.globalAlpha = 0.95 * fade;
+      c.beginPath();
+      c.moveTo(x1, y1);
+      c.lineTo(bx, by);
+      c.stroke();
+
+      // Muzzle flash at attacker
+      if (t < 0.35) {
+        c.fillStyle = "#fef08a";
+        c.globalAlpha = (1 - t / 0.35) * 0.9;
+        c.beginPath();
+        c.arc(x1, y1, 14 * (1 - t / 0.35) + 4, 0, Math.PI * 2);
+        c.fill();
+      }
+      // Impact burst once bolt hits target/wall
+      if (headT >= 0.95) {
+        const impT = Math.min(1, (t - 0.38) / 0.62);
+        const burstR = 8 + impT * 30;
+        c.strokeStyle = fx.blocked ? "#ef4444" : "#fde047";
+        c.lineWidth = 3.5;
+        c.globalAlpha = Math.max(0, 1 - impT);
+        c.beginPath();
+        c.arc(x2, y2, burstR, 0, Math.PI * 2);
+        c.stroke();
+      }
+    }
+    c.restore();
+  }
+}
+
+// Clip all rendered floor/surface/overlay content strictly to the calibrated non-rectangular table contour
+// on projector output so zero light spills off round, oval, or polygonal tables onto the floor.
+function applyTableShapeMaskAndGuide(c, width, height, output) {
+  const tableShape = snapshot?.config?.surface?.tableShape;
+  if (!tableShape || tableShape.fitMode !== "table-shape") return;
+  const contour = tableShape.contour;
+  if (!Array.isArray(contour) || contour.length < 3) return;
+
+  if (output) {
+    c.save();
+    c.globalCompositeOperation = "destination-in";
+    c.fillStyle = "#ffffff";
+    drawPolygonPath(c, contour, width, height);
+    c.fill();
+    c.restore();
+    return;
+  }
+
+  // Dashboard guide: crisp subtle dashed rim showing the exact calibrated table edge.
+  c.save();
+  drawPolygonPath(c, contour, width, height);
+  c.strokeStyle = "rgba(50, 211, 163, 0.72)";
+  c.lineWidth = 2;
+  c.setLineDash([8, 6]);
+  c.stroke();
+  c.restore();
+}
+
+function drawProjectedScaleMeasureBar(c, width, height, sc, fallbackAspect = 1.5) {
+  const barSpan = Number.isFinite(Number(sc?.barSpan)) ? Math.max(0.10, Math.min(0.80, Number(sc.barSpan))) : 0.30;
+  const unit = sc?.unit || snapshot?.config?.physicalSize?.unit || "in";
+  const physW = Number(sc?.width) > 0 ? Number(sc.width) : (Number(snapshot?.config?.physicalSize?.width) || 44);
+  const physH = Number(sc?.height) > 0
+    ? Number(sc.height)
+    : (fallbackAspect > 0.2 ? physW / fallbackAspect : (Number(snapshot?.config?.physicalSize?.height) || 30));
+  const spotlight = sc?.spotlight === true;
+  const barLen = physW * barSpan;
+  const barY = height * (spotlight ? 0.56 : 0.64);
+  const barX0 = width * (0.5 - barSpan * 0.5);
+  const barX1 = width * (0.5 + barSpan * 0.5);
+  const capH = Math.max(14, Math.min(34, height * (spotlight ? 0.042 : 0.028)));
+  const tickH = capH * 0.55;
+
+  c.save();
+  // Dark high-contrast halo behind the cyan bar so it stays razor-sharp even on bright white tables
+  c.strokeStyle = "rgba(8, 12, 20, 0.80)";
+  c.lineWidth = Math.max(6, Math.min(width, height) * (spotlight ? 0.0095 : 0.007));
+  c.lineCap = "round";
+  c.beginPath();
+  c.moveTo(barX0, barY);
+  c.lineTo(barX1, barY);
+  c.moveTo(barX0, barY - capH);
+  c.lineTo(barX0, barY + capH);
+  c.moveTo(barX1, barY - capH);
+  c.lineTo(barX1, barY + capH);
+  c.stroke();
+
+  // Bright cyan calibration ruler bar
+  c.strokeStyle = "#22d3ee";
+  c.lineWidth = Math.max(3, Math.min(width, height) * (spotlight ? 0.005 : 0.0036));
+  c.beginPath();
+  c.moveTo(barX0, barY);
+  c.lineTo(barX1, barY);
+  c.moveTo(barX0, barY - capH);
+  c.lineTo(barX0, barY + capH);
+  c.moveTo(barX1, barY - capH);
+  c.lineTo(barX1, barY + capH);
+  for (const frac of [0.25, 0.5, 0.75]) {
+    const tx = barX0 + (barX1 - barX0) * frac;
+    const th = frac === 0.5 ? tickH * 1.25 : tickH * 0.85;
+    c.moveTo(tx, barY - th);
+    c.lineTo(tx, barY + th);
+  }
+  c.stroke();
+  c.restore();
+
+  const barText = spotlight
+    ? `MEASURE THIS BAR: ${formatDistance(barLen, unit, 1)}  (tape measure end-to-end)`
+    : `SCALE CHECK BAR: ${formatDistance(barLen, unit, 1)}`;
+  drawPillLabel(c, barText, [0.5, spotlight ? 0.47 : 0.57], width, height, {
+    color: "#ecfeff",
+    borderColor: "#22d3ee",
+    smartClamp: false,
+    fontSize: spotlight ? 16 : 14,
+  });
+  const tableDimText = `TABLE: ${formatDistance(physW, unit, 1)} × ${formatDistance(physH, unit, 1)}`;
+  drawPillLabel(c, tableDimText, [0.5, spotlight ? 0.65 : 0.71], width, height, {
+    color: "#cbd5e1",
+    borderColor: "rgba(148, 163, 184, 0.55)",
+    smartClamp: false,
+    fontSize: 13,
+  });
+}
+
+function drawTableCalibrationPreview(c, board, width, height, output) {
+  if (!calibrationPreview || !board || calibrationPreview.boardId !== board.id) return;
+  const ts = calibrationPreview.tableShape;
+  if (!ts) return;
+  const isCustomContour = ts.fitMode === "table-shape" && Array.isArray(ts.contour) && ts.contour.length >= 3;
+  const contour = isCustomContour
+    ? ts.contour
+    : [[0.004, 0.004], [0.996, 0.004], [0.996, 0.996], [0.004, 0.996]];
+
+  c.save();
+  // Subtle interior alignment crosshairs & quarter grid clipped to the candidate table boundary
+  drawPolygonPath(c, contour, width, height);
+  c.clip();
+  c.strokeStyle = "rgba(50, 211, 163, 0.28)";
+  c.lineWidth = 1.5;
+  c.beginPath();
+  for (const t of [0.25, 0.5, 0.75]) {
+    c.moveTo(width * t, 0);
+    c.lineTo(width * t, height);
+    c.moveTo(0, height * t);
+    c.lineTo(width, height * t);
+  }
+  c.stroke();
+  c.restore();
+
+  // Bright crisp projected table rim
+  c.save();
+  drawPolygonPath(c, contour, width, height);
+  c.strokeStyle = "#32d3a3";
+  c.lineWidth = Math.max(3, Math.min(width, height) * 0.0045);
+  c.lineJoin = "round";
+  c.stroke();
+  c.restore();
+
+  const kindLabel = (ts.detectedKind || "table").replace(/-/g, " ").toUpperCase();
+  const modeTag = ts.fitMode === "rectangle" ? "RECTANGULAR FIT" : `${kindLabel} · TABLE SHAPE`;
+  drawPillLabel(c, modeTag, [0.5, 0.36], width, height, {
+    color: "#ecfdf5",
+    borderColor: "#32d3a3",
+    smartClamp: false,
+    fontSize: 15,
+  });
+
+  drawProjectedScaleMeasureBar(c, width, height, calibrationPreview.scaleCheck, ts.aspectRatio || 1.5);
+
+  if (output && isCustomContour) {
+    c.save();
+    c.globalCompositeOperation = "destination-in";
+    c.fillStyle = "#ffffff";
+    drawPolygonPath(c, contour, width, height);
+    c.fill();
+    c.restore();
+  }
+}
+
+// Main draw hook invoked by runtime-draw-loop.js after room/inside animations have been painted.
+// Note: When projectorOcclusionMask is active on projector output, we ALSO punch out occluded
+// regions from the main floor canvas (`c`) so even MP4/coded room & inside animations never bleed
+// onto 3D building walls or roofs!
+function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, now = performance.now(), output = false, excludeBlackout = false } = {}) {
+  if (!width || !height) return;
+  const activeId = boardId || board?.id || null;
+  if (!activeId) return;
+  const matchedBoard = board && board.id === activeId ? board : null;
+  lastDrawnBoard = matchedBoard || { id: activeId, rooms: [] };
+  if (calibrationPreview && calibrationPreview.boardId === activeId && calibrationPreview.tableShape) {
+    drawTableCalibrationPreview(c, lastDrawnBoard, width, height, output);
+    return;
+  }
+  if (!snapshot || snapshot.boardId !== activeId) return;
+
+  const masks = getOcclusionMasks();
+  const smartClamp = snapshot.config?.occlusionOptions?.smartLabelClamping !== false;
+  const pendingLabels = [];
+
+  // 1. Floor-plane platform content: Battlemap -> Grid -> Deployment -> Fog of War -> Tools -> Object Blackout
+  const hasBattlemap = drawBattlemapBackground(c, width, height, output);
+  drawGridOverlay(c, width, height, output);
+  drawDeploymentOverlay(c, width, height, output, pendingLabels);
+  drawFogOfWar(c, width, height, output, now);
+  drawTeamScreenOverlay(c, width, height);
+  drawFigureFloorZones(c, width, height);
+  drawStatefulLayerRooms(c, matchedBoard, width, height, "floor", output, masks, pendingLabels);
+
+  for (const stamp of [...(snapshot.stamps ?? []), ...(previewStamp ? [previewStamp] : [])]) {
+    if ((stamp.renderPlane ?? "floor") === "floor") {
+      drawStamp(c, stamp, width, height, masks, pendingLabels, output);
+    }
+  }
+  for (const hl of snapshot.highlights ?? []) {
+    if ((hl.renderPlane ?? "floor") === "floor") {
+      drawHighlight(c, hl, width, height, now, pendingLabels);
+    }
+  }
+  for (const ruler of [...(snapshot.rulers ?? []), ...(previewRuler ? [previewRuler] : [])]) {
+    drawRuler(c, ruler, width, height, masks, pendingLabels, output);
+  }
+  drawActiveLosCheck(c, width, height, pendingLabels);
+  drawTacticalFx(c, width, height);
+  // Draw Object Blackout (#000000) AFTER battlemap/grid/floor stamps so ZERO light hits painted minis!
+  if (!excludeBlackout) {
+    drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap);
+  }
+  drawPings(c, width, height, now);
+
+  // Live Freehand Eraser cursor guide on Dashboard only
+  if (!output && previewEraserCursor?.point) {
+    c.save();
+    c.strokeStyle = "#f43f5e";
+    c.fillStyle = "rgba(244, 63, 94, 0.16)";
+    c.lineWidth = 2;
+    c.setLineDash([5, 4]);
+    const r = Math.max(12, (previewEraserCursor.radiusNorm || 0.028) * Math.min(width, height));
+    c.beginPath();
+    c.arc(previewEraserCursor.point[0] * width, previewEraserCursor.point[1] * height, r, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.restore();
+  }
+
+  // 2. Apply 3D Projector Occlusion Mask to ALL floor content (animations + tactical overlays!)
+  applyProjectorOcclusionMask(c, width, height, masks, output);
+
+  // 3. Surface-plane content (intentionally rendered ON TOP of 3D roofs/elevated terrain, unmasked!)
+  drawTerrainObjects(c, width, height, output, pendingLabels);
+  drawFigureMarkersAndFacing(c, width, height, output, pendingLabels);
+  drawStatefulLayerRooms(c, matchedBoard, width, height, "surface", output, masks, pendingLabels);
+  for (const stamp of snapshot.stamps ?? []) {
+    if (stamp.renderPlane === "surface" || stamp.renderPlane === "overlay") {
+      drawStamp(c, stamp, width, height, masks, pendingLabels, output);
+    }
+  }
+  for (const hl of snapshot.highlights ?? []) {
+    if (hl.renderPlane === "surface" || hl.renderPlane === "overlay") {
+      drawHighlight(c, hl, width, height, now, pendingLabels);
+    }
+  }
+
+  // 4. Smart-clamped Labels with collision avoidance (never overlap & shift out of projector shadows!)
+  const placedLabelBoxes = [];
+  for (const lbl of pendingLabels) {
+    drawPillLabel(c, lbl.text, lbl.point, width, height, {
+      borderColor: lbl.borderColor,
+      masks: output ? masks : null,
+      smartClamp: output && smartClamp,
+      placedBoxes: placedLabelBoxes,
+    });
+  }
+
+  // 5. Scale Calibration reference box, standalone repeatable Measure Bar, & Dashboard Blind-Spot preview
+  drawScaleCalibrationReference(c, width, height);
+  if (scalePreview && (!scalePreview.boardId || scalePreview.boardId === activeId)) {
+    const fallbackAspect = snapshot?.config?.surface?.tableShape?.aspectRatio
+      || (snapshot?.config?.physicalSize ? snapshot.config.physicalSize.width / Math.max(1, snapshot.config.physicalSize.height) : 1.5);
+    drawProjectedScaleMeasureBar(c, width, height, scalePreview, fallbackAspect);
+  }
+  if (!output) {
+    drawCameraBlindSpotsPreview(c, width, height, masks);
+  }
+
+  // 6. Calibrated Table Shape Mask (clips /output/ cleanly to round/oval/polygonal table edge!)
+  applyTableShapeMaskAndGuide(c, width, height, output);
+}
+
+// Render the EXACT currently projected tabletop overlays (objectives, rulers, stamps, rings, labels)
+// onto a compact offscreen RGBA mask so live camera tracking can subtract projector self-illumination!
+function renderProjectorOverlayMask(width = 320, height = 180) {
+  if (typeof document === "undefined" || !lastDrawnBoard || !snapshot) return null;
+  const w = Math.max(32, Math.round(width));
+  const h = Math.max(32, Math.round(height));
+  if (!maskOffscreen) maskOffscreen = document.createElement("canvas");
+  if (maskOffscreen.width !== w || maskOffscreen.height !== h) {
+    maskOffscreen.width = w;
+    maskOffscreen.height = h;
+  }
+  const mc = maskOffscreen.getContext("2d", { willReadFrequently: true });
+  if (!mc) return null;
+  mc.clearRect(0, 0, w, h);
+  drawBoardPlatformOverlays(mc, lastDrawnBoard, { width: w, height: h, now: performance.now(), output: true });
+  const { data } = mc.getImageData(0, 0, w, h);
+  return { width: w, height: h, rgba: data };
+}
+
+// Render the COMPLETE exact projected tabletop scene (Battlemap + Grid + Deployment + Fog of War +
+// ALL Rulers + ALL Stamps/Circles/Boxes/Cones/Beams/Freehand/Notes + Labels, EXCLUDING ONLY the
+// figure blackout masks!) so the server's Photometric Figure Masker accounts for EVERYTHING the
+// projector shines onto the table!
+function renderProjectedBattlemapDataUrl(width = 480, height = 270) {
+  if (typeof document === "undefined" || !snapshot) return null;
+  const w = Math.max(64, Math.round(width));
+  const h = Math.max(64, Math.round(height));
+  if (!battlemapCaptureOffscreen) battlemapCaptureOffscreen = document.createElement("canvas");
+  if (battlemapCaptureOffscreen.width !== w || battlemapCaptureOffscreen.height !== h) {
+    battlemapCaptureOffscreen.width = w;
+    battlemapCaptureOffscreen.height = h;
+  }
+  const bc = battlemapCaptureOffscreen.getContext("2d");
+  if (!bc) return null;
+  bc.fillStyle = "#000000";
+  bc.fillRect(0, 0, w, h);
+  const boardRef = lastDrawnBoard || { id: snapshot.boardId, rooms: [] };
+  drawBoardPlatformOverlays(bc, boardRef, {
+    boardId: snapshot.boardId,
+    width: w,
+    height: h,
+    now: performance.now(),
+    output: true,
+    excludeBlackout: true,
+  });
+  try {
+    return battlemapCaptureOffscreen.toDataURL("image/jpeg", 0.86);
+  } catch {
+    return null;
+  }
+}
+
+const api = {
+  setSnapshot(next) {
+    snapshot = next ?? null;
+  },
+  getSnapshot() {
+    return snapshot;
+  },
+  setClientRole(roleId) {
+    if (typeof roleId === "string" && roleId.trim()) clientRole = roleId.trim();
+  },
+  setPreviewRuler(ruler) {
+    previewRuler = ruler ?? null;
+  },
+  setPreviewStamp(stamp) {
+    previewStamp = stamp ?? null;
+  },
+  setPreviewFogOp(op) {
+    previewFogOp = op ?? null;
+  },
+  setPreviewEraserCursor(cursor) {
+    previewEraserCursor = cursor ?? null;
+  },
+  renderProjectedBattlemapDataUrl,
+  setScaleCalibrationBox(enabled) {
+    scaleCalibrationBox = Boolean(enabled);
+  },
+  setCalibrationPreview(next) {
+    calibrationPreview = next && typeof next === "object" ? next : null;
+  },
+  setScalePreview(next) {
+    scalePreview = next && typeof next === "object" ? next : null;
+  },
+  setSelectedObject(next) {
+    selectedObject = next && typeof next === "object" ? next : null;
+  },
+  setSnapTargetFigureId(id) {
+    snapTargetFigureId = id || null;
+  },
+  setPendingFrontPreview(next) {
+    pendingFrontPreview = next && typeof next === "object" ? next : null;
+  },
+  renderProjectorOverlayMask,
+  isPointShadowed(point) {
+    return isPointInProjectorShadow(point, getOcclusionMasks());
+  },
+  drawBoardPlatformOverlays,
+};
+
+if (typeof window !== "undefined") {
+  window.TT_BEAMER_PLATFORM_OVERLAY = api;
+}
+
+export default api;
+export { drawBoardPlatformOverlays };

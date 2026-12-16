@@ -17,12 +17,17 @@ import {
   buildCameraProjectionHomographies,
   buildCardScannerCropJpeg,
   createTriggerPadDetector,
+  detectCyanCalibrationQuad,
   detectObjectInCameraQuad,
+  expandOrientedQuad,
   findOffBoardInterestRegions,
+  hudRenderedSubRectCorners,
   hudSubRectCorners,
+  isCameraSpotPopulated,
   mapProjectorRectToCamera,
   sampleCameraPatchFromBitmap,
   sampleFullCameraRgbGrid,
+  shiftCameraQuad,
   summarizeBoardDetections,
 } from "../vision/xeno-trigger-observer.js";
 import { readBitmap } from "../calibration/calibration-images.js";
@@ -193,7 +198,14 @@ if (!isFinalOutput) {
   let prevMatchBoardId = null;
   let lastTriggerFrameId = null;
   let holdClearUntilMs = 0;
+  let holdPlaceUntilMs = 0;
+  let suppressNextClearOnPlayKey = null;
   let lastObservedMatchPhase = null;
+  let lastObservedScanStatus = null;
+  let lockedPadRoi = null; // { boardId, layoutKey, camCorners, offset, peakCyan }
+  let padAutoLock = null;  // { phase: "wait_lit"|"wait_dark", boardId, layoutKey, startedAt, sentAt, litPatch, searchCorners, geoCorners }
+  let pendingChatState = null; // { id, text, stage: "capturing"|"thinking", sentAt }
+  let chatErrorNotice = null;  // { id, text } | null
   let thoughtsPanelOpen = false;
   let thoughtsScope = "match"; // "match" | "all"
   let lastThoughtsRenderKey = "";
@@ -227,32 +239,102 @@ if (!isFinalOutput) {
     const redPx = Math.max(0, Math.round(Number(obs?.redPixels) || 0));
     const scorePct = Math.round(Math.min(1, Number(obs?.score) || 0) * 100);
     const maskedPx = Math.max(0, Math.round(Number(obs?.maskedPixels) || 0));
-    dashPadPreview.title = `Live Trigger Pad ROI · Red ${redPx}px · Score ${scorePct}%${maskedPx > 0 ? ` · Masked ${maskedPx}px` : ""}`;
+    const lockedSuffix = lockedPadRoi ? " · ROI locked" : "";
+    dashPadPreview.title = `Live Trigger Pad ROI${lockedSuffix} · Red ${redPx}px · Score ${scorePct}%${maskedPx > 0 ? ` · Masked ${maskedPx}px` : ""}`;
   }
 
-  function schedulePadCalibration({ delayMs = 2200, clearServerPad = true } = {}) {
+  function computeHudLayoutKey(layout) {
+    if (!layout || typeof layout !== "object") return null;
+    const r = v => Math.round((Number(v) || 0) * 10000);
+    const tp = layout.triggerPad ?? {};
+    return JSON.stringify([
+      r(layout.x),
+      r(layout.y),
+      r(layout.width),
+      r(layout.height),
+      r(layout.rotationDeg),
+      r(tp.x),
+      r(tp.y),
+      r(tp.width),
+      r(tp.height),
+    ]);
+  }
+
+  function sendPadBeaconState(boardId, calibrating, { clearState = false } = {}) {
+    if (!boardId || !latestSnapshot?.enabled) return;
+    void apiJson("/api/xeno-ai/trigger-pad", {
+      boardId,
+      pad: "turn",
+      state: clearState ? "empty" : (prevPadOccupied ? "occupied" : "empty"),
+      score: 0,
+      cameraConnected: true,
+      detectedKind: null,
+      padCalibrating: Boolean(calibrating),
+      heartbeat: true,
+    }).then(res => {
+      if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+    }).catch(() => {});
+  }
+
+  function cancelPadAutoLock({ clearBeacon = true } = {}) {
+    const had = Boolean(padAutoLock);
+    const boardId = padAutoLock?.boardId || latestSnapshot?.match?.boardId;
+    padAutoLock = null;
+    if (clearBeacon && (had || latestSnapshot?.match?.triggerPad?.calibrating)) {
+      sendPadBeaconState(boardId, false, { clearState: false });
+    }
+  }
+
+  function schedulePadCalibration({
+    delayMs = 1800,
+    clearServerPad = true,
+    autoLock = true,
+    forceSurfaceRefresh = false,
+  } = {}) {
     const nowMs = Date.now();
+    const boardId = latestSnapshot?.match?.boardId || null;
+    const layoutKey = computeHudLayoutKey(xenoHud.getActiveHudLayout());
+    lockedPadRoi = null;
+    if (forceSurfaceRefresh) {
+      cachedSurface = null;
+      cachedSurfaceBoardId = null;
+      lastSurfaceAttemptAt = 0;
+      cachedRegistration = null;
+      lastRegistrationAttemptAt = 0;
+    }
     detector.resetBaseline({ settleDelayMs: delayMs, nowMs });
     prevPadOccupied = false;
     lastTriggerFrameId = null;
     lastPadObs = null;
+
+    const cameraPadEnabled = latestSnapshot?.config?.triggerZone?.cameraEnabled !== false;
+    const canAutoLock = Boolean(autoLock && boardId && latestSnapshot?.enabled && cameraPadEnabled);
+    if (canAutoLock) {
+      padAutoLock = {
+        phase: "wait_lit",
+        boardId,
+        layoutKey,
+        startedAt: nowMs,
+        sentAt: nowMs,
+        litPatch: null,
+        searchCorners: null,
+        geoCorners: null,
+      };
+      if (dashPadBar && dashPadLabel) {
+        dashPadBar.dataset.padState = "calibrating";
+        dashPadLabel.textContent = "Auto-aligning Trigger Pad ROI…";
+      }
+      sendPadBeaconState(boardId, true, { clearState: clearServerPad });
+      return;
+    }
+
+    padAutoLock = null;
     if (dashPadBar && dashPadLabel && latestSnapshot?.enabled) {
       dashPadBar.dataset.padState = "calibrating";
       dashPadLabel.textContent = "Learning empty pad surface…";
     }
-    const boardId = latestSnapshot?.match?.boardId;
     if (clearServerPad && boardId && latestSnapshot?.enabled) {
-      void apiJson("/api/xeno-ai/trigger-pad", {
-        boardId,
-        pad: "turn",
-        state: "empty",
-        score: 0,
-        cameraConnected: true,
-        detectedKind: null,
-        heartbeat: true,
-      }).then(res => {
-        if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
-      }).catch(() => {});
+      sendPadBeaconState(boardId, false, { clearState: true });
     }
   }
   let cachedBoardsList = null;
@@ -671,9 +753,16 @@ if (!isFinalOutput) {
     if (m && markerPadEnabled && dashPadBar && dashPadLabel) {
       const liveRedPx = Number.isFinite(lastPadObs?.redPixels) ? Math.round(lastPadObs.redPixels) : null;
       const redSuffix = liveRedPx !== null ? ` · Red ${liveRedPx}px` : "";
-      if (detector.isCalibrating?.()) {
+      if (padAutoLock) {
         dashPadBar.dataset.padState = "calibrating";
-        dashPadLabel.textContent = "Learning empty pad surface…";
+        dashPadLabel.textContent = padAutoLock.phase === "wait_dark"
+          ? "Locking Trigger Pad pixels…"
+          : "Auto-aligning Trigger Pad ROI…";
+      } else if (detector.isCalibrating?.()) {
+        dashPadBar.dataset.padState = "calibrating";
+        dashPadLabel.textContent = lockedPadRoi
+          ? "Pad ROI locked · learning empty surface…"
+          : "Learning empty pad surface…";
       } else if (m.triggerPad?.cameraConnected) {
         const occupied = m.triggerPad.state === "occupied";
         dashPadBar.dataset.padState = occupied ? "occupied" : "ready";
@@ -693,12 +782,17 @@ if (!isFinalOutput) {
       );
       const scanGate = m.activePlay?.cardScan?.padGate || (padOccupied ? "remove_to_scan" : "ready_to_scan");
       const removeToScan = scanGate === "remove_to_scan" || scanGate === "awaiting_clear";
+      const roundDraw = m.phase === "standby" ? m.lastRoundDraw : null;
       const phaseHint = {
-        standby: markerPadEnabled
-          ? (padOccupied
-              ? "Action cleared · lift red cube so pad is ready for next turn"
-              : "Drop red cube on pad or trigger below")
-          : "Click Trigger Intruder Turn below",
+        standby: roundDraw
+          ? (markerPadEnabled
+              ? `Runde ${roundDraw.round}: +${roundDraw.drawn} Karten gezogen (${roundDraw.handCount}/${roundDraw.handLimit}) · roter Würfel für nächsten Zug`
+              : `Runde ${roundDraw.round}: +${roundDraw.drawn} Karten gezogen (${roundDraw.handCount}/${roundDraw.handLimit}) · Zug unten starten`)
+          : markerPadEnabled
+            ? (padOccupied
+                ? "Action cleared · lift red cube so pad is ready for next turn"
+                : "Drop red cube on pad or trigger below")
+            : "Click Trigger Intruder Turn below",
         scanning: "Laser sweeping board…",
         thinking: "Hive Mind deciding…",
         card_scan: markerPadEnabled
@@ -769,6 +863,20 @@ if (!isFinalOutput) {
         const kept = m.lastPassSummary?.keptCount ?? m.handCount ?? 0;
         const discLen = m.lastPassSummary?.discardedCards?.length ?? 0;
         body.textContent = `Round ${m.round} complete (kept ${kept}, discarded ${discLen}). ${markerPadEnabled ? "Drop red cube on pad to start the next round." : "Start next round below."}`;
+        copy.append(title, body);
+        dashDirective.append(copy);
+      } else if (m?.phase === "standby" && m?.lastRoundDraw) {
+        const rd = m.lastRoundDraw;
+        dashDirective.hidden = false;
+        dashDirective.replaceChildren();
+        const copy = document.createElement("div");
+        copy.className = "xeno-directive-copy";
+        const title = document.createElement("div");
+        title.className = "xeno-directive-title";
+        title.textContent = `Runde ${rd.round} · +${rd.drawn} Karten gezogen`;
+        const body = document.createElement("div");
+        body.className = "xeno-directive-text";
+        body.textContent = `Neue Runde erkannt — Intruder AI hat ${rd.drawn} Karte(n) gezogen (Hand ${rd.handCount}/${rd.handLimit}${rd.reshuffled ? ", Deck neu gemischt" : ""}). Bereit für den nächsten Zug (noch kein Zug ausgelöst).`;
         copy.append(title, body);
         dashDirective.append(copy);
       } else {
@@ -847,18 +955,36 @@ if (!isFinalOutput) {
       dashThoughtsScopeAll.classList.toggle("is-active", thoughtsScope === "all");
     }
 
-    // Collapsible Xeno Chat Box + Unread Question Badge
+    // Collapsible Xeno Chat Box + Unread Question Badge + Instant Optimistic Feedback
     if (m && dashChatMessages) {
       if (dashChatBadge) {
         dashChatBadge.hidden = !m.hasUnreadQuestion;
       }
-      if (dashChatSend) dashChatSend.disabled = busyAction;
+      const chatPending = Boolean(pendingChatState);
+      if (dashChatSend) {
+        dashChatSend.disabled = busyAction || chatPending;
+        dashChatSend.textContent = chatPending
+          ? (pendingChatState.stage === "capturing" ? "Sende…" : "Denkt nach…")
+          : "Send";
+      }
+      if (dashChatInput) {
+        dashChatInput.disabled = chatPending;
+        if (chatPending) {
+          dashChatInput.dataset.origPlaceholder ??= dashChatInput.placeholder || "";
+          dashChatInput.placeholder = "Nachricht empfangen — Intruder AI analysiert…";
+        } else if (dashChatInput.dataset.origPlaceholder !== undefined) {
+          dashChatInput.placeholder = dashChatInput.dataset.origPlaceholder;
+        }
+      }
       const msgs = Array.isArray(m.chatMessages) ? m.chatMessages : [];
-      const key = msgs.map(x => x.id).join("|");
+      const pendingKey = pendingChatState ? `${pendingChatState.id}:${pendingChatState.stage}` : "";
+      const errKey = chatErrorNotice ? chatErrorNotice.id : "";
+      const key = `${msgs.map(x => x.id).join("|")}||${pendingKey}||${errKey}`;
       if (dashChatMessages.dataset.msgKey !== key) {
         dashChatMessages.dataset.msgKey = key;
         dashChatMessages.replaceChildren();
-        if (!msgs.length) {
+        const hasPendingOrErr = Boolean(pendingChatState || chatErrorNotice);
+        if (!msgs.length && !hasPendingOrErr) {
           const empty = document.createElement("div");
           empty.className = "xeno-chat-empty";
           empty.textContent = "Tell the Intruder AI if a piece was misread, a character died, or ask it to redo a turn.";
@@ -874,6 +1000,55 @@ if (!isFinalOutput) {
             body.textContent = msg.text;
             bubble.append(role, body);
             dashChatMessages.append(bubble);
+          }
+          if (pendingChatState) {
+            const lastMsg = msgs.at(-1);
+            const serverAlreadyHasUserMsg = lastMsg?.role === "player" && lastMsg.text === pendingChatState.text;
+            if (!serverAlreadyHasUserMsg) {
+              const optBubble = document.createElement("div");
+              optBubble.className = "xeno-chat-bubble is-player is-optimistic";
+              const roleRow = document.createElement("div");
+              roleRow.className = "xeno-chat-role-row";
+              const role = document.createElement("div");
+              role.className = "xeno-chat-role";
+              role.textContent = "Players";
+              const sentTag = document.createElement("span");
+              sentTag.className = "xeno-chat-sent-tag";
+              sentTag.textContent = "✓ Gesendet";
+              roleRow.append(role, sentTag);
+              const body = document.createElement("div");
+              body.textContent = pendingChatState.text;
+              optBubble.append(roleRow, body);
+              dashChatMessages.append(optBubble);
+            }
+            const thinkBubble = document.createElement("div");
+            thinkBubble.className = "xeno-chat-bubble is-xeno is-pending";
+            const thinkRole = document.createElement("div");
+            thinkRole.className = "xeno-chat-role";
+            thinkRole.textContent = "Intruder Hive";
+            const thinkRow = document.createElement("div");
+            thinkRow.className = "xeno-chat-thinking-row";
+            const dots = document.createElement("span");
+            dots.className = "xeno-chat-dots";
+            dots.append(document.createElement("span"), document.createElement("span"), document.createElement("span"));
+            const thinkText = document.createElement("span");
+            thinkText.textContent = pendingChatState.stage === "capturing"
+              ? "Nachricht erhalten — erfasse Spielfeld…"
+              : "Intruder AI denkt nach & prüft Korrektur…";
+            thinkRow.append(dots, thinkText);
+            thinkBubble.append(thinkRole, thinkRow);
+            dashChatMessages.append(thinkBubble);
+          }
+          if (chatErrorNotice) {
+            const errBubble = document.createElement("div");
+            errBubble.className = "xeno-chat-bubble is-xeno is-error";
+            const errRole = document.createElement("div");
+            errRole.className = "xeno-chat-role";
+            errRole.textContent = "System";
+            const errBody = document.createElement("div");
+            errBody.textContent = chatErrorNotice.text;
+            errBubble.append(errRole, errBody);
+            dashChatMessages.append(errBubble);
           }
           dashChatMessages.scrollTop = dashChatMessages.scrollHeight;
         }
@@ -1132,9 +1307,11 @@ if (!isFinalOutput) {
           hudLayout: st.layout,
           transient: false,
         });
+        prevHudLayoutKey = computeHudLayoutKey(snap?.config?.hudLayout ?? st.layout);
         xenoHud.setLocalLayoutOverride(null);
         xenoHud.applySnapshot(snap);
-        schedulePadCalibration({ delayMs: 2200, clearServerPad: true });
+        // Automatically lock onto the new physical Trigger Pad position & re-learn the empty surface!
+        schedulePadCalibration({ delayMs: 1200, clearServerPad: true, autoLock: true });
       } catch (err) {
         if (dashStatus) dashStatus.textContent = `Save HUD layout failed: ${err.message}`;
       }
@@ -1175,6 +1352,8 @@ if (!isFinalOutput) {
       const remapPoint = getActiveRemapPoint();
 
       st.dragging = true;
+      lockedPadRoi = null;
+      cancelPadAutoLock({ clearBeacon: true });
       xenoHud.setDragging?.(true);
       box.classList.add("is-dragging");
       const captureTarget = handleEl || box;
@@ -2818,14 +2997,25 @@ if (!isFinalOutput) {
       const regHeight = cachedRegistration?.height || bitmap.height;
 
       if (forScanner) {
-        const scanCorners = hudSubRectCorners(layout, getCardScannerSubRect(), boardAspect, remapPoint);
-        const camCorners = mapProjectorRectToCamera(scanCorners, {
+        const scanCorners = hudRenderedSubRectCorners(layout, getCardScannerSubRect(), boardAspect, remapPoint);
+        let camCorners = mapProjectorRectToCamera(scanCorners, {
           surface,
           gridRemap: remapPoint,
           registration: cachedRegistration?.registration,
           camWidth: regWidth,
           camHeight: regHeight,
         });
+        const activeLayoutKey = computeHudLayoutKey(layout);
+        if (
+          camCorners
+          && lockedPadRoi
+          && lockedPadRoi.boardId === boardId
+          && lockedPadRoi.layoutKey === activeLayoutKey
+          && Array.isArray(lockedPadRoi.offset)
+          && Math.hypot(lockedPadRoi.offset[0], lockedPadRoi.offset[1]) <= 0.08
+        ) {
+          camCorners = shiftCameraQuad(camCorners, lockedPadRoi.offset);
+        }
         const crop = camCorners ? buildCardScannerCropJpeg(bitmap, camCorners, slotCount) : null;
         return {
           imageBase64: crop || await buildAnnotatedBoardJpeg(bitmap, board, cachedRegistration?.registration, {
@@ -2882,7 +3072,7 @@ if (!isFinalOutput) {
           localTableSpots = findOffBoardInterestRegions(currGrid.rgb, prevRgb, currGrid.width, currGrid.height, {
             excludeQuads: [fullProj?.boardCamQuad, hudCamQuad].filter(Boolean),
             maxSpots: 4,
-          });
+          }).filter(spot => isCameraSpotPopulated(currGrid.rgb, currGrid.width, currGrid.height, spot));
           prevFullTableRgb = currGrid.rgb;
           prevFullTableKey = tableKey;
         }
@@ -2927,20 +3117,111 @@ if (!isFinalOutput) {
         }
 
         const layout = xenoHud.getActiveHudLayout();
-        const boardAspect = xenoHud.getDashboardBoardRect?.()?.boardAspect || 16 / 9;
+        const layoutKey = computeHudLayoutKey(layout);
+        const boards = await ensureBoardsCatalog();
+        const activeBoard = boards?.find(b => b.boardId === boardId || b.id === boardId) || null;
+        const boardAspect = (activeBoard?.imageWidth > 0 && activeBoard?.imageHeight > 0)
+          ? activeBoard.imageWidth / activeBoard.imageHeight
+          : (xenoHud.getDashboardBoardRect?.()?.boardAspect || 16 / 9);
         const remapPoint = getActiveRemapPoint();
-        // Sample STRICTLY the inner unlit #000000 drop well (excluding top/bottom phase labels & pulse bar)
-        // so phase changes ("DROP CUBE" -> "REMOVE CUBE") NEVER contaminate CV or block removal detection!
+        // Sample STRICTLY the inner unlit #000000 drop well using the EXACT same affine HUD
+        // parallelogram transform rendered on /ssr (`hudRenderedSubRectCorners`)!
         const wellSubRect = getXenoTriggerWellSubRect(layout);
-        const padCorners = hudSubRectCorners(layout, wellSubRect, boardAspect, remapPoint);
-        const camCorners = mapProjectorRectToCamera(padCorners, {
+        const padCorners = hudRenderedSubRectCorners(layout, wellSubRect, boardAspect, remapPoint);
+        const geoCamCorners = mapProjectorRectToCamera(padCorners, {
           surface,
           gridRemap: remapPoint,
           registration: cachedRegistration?.registration,
           camWidth: cachedRegistration?.width || bitmap.width,
           camHeight: cachedRegistration?.height || bitmap.height,
         });
-        if (!camCorners) return;
+        if (!geoCamCorners) return;
+
+        // Active 1-frame cyan-beacon ROI auto-lock: eliminates wide-angle camera lens barrel
+        // distortion & extrapolation drift whenever the HUD is moved, resized, rotated, or enabled!
+        const nowLockMs = Date.now();
+        if (padAutoLock) {
+          const expired = nowLockMs - padAutoLock.startedAt > 5500;
+          const staleCtx = padAutoLock.boardId !== boardId || padAutoLock.layoutKey !== layoutKey;
+          if (expired || staleCtx) {
+            cancelPadAutoLock({ clearBeacon: true });
+            detector.resetBaseline({ settleDelayMs: 350, nowMs: nowLockMs });
+          } else if (padAutoLock.phase === "wait_lit") {
+            if (nowLockMs - padAutoLock.sentAt < 550) {
+              if (dashPadBar && dashPadLabel) {
+                dashPadBar.dataset.padState = "calibrating";
+                dashPadLabel.textContent = "Auto-aligning Trigger Pad ROI…";
+              }
+              return;
+            }
+            const searchCorners = expandOrientedQuad(geoCamCorners, 1.05);
+            const litPatch = searchCorners
+              ? sampleCameraPatchFromBitmap(bitmap, searchCorners, 96, { margin: 0 })
+              : null;
+            if (!litPatch) {
+              cancelPadAutoLock({ clearBeacon: true });
+              detector.resetBaseline({ settleDelayMs: 350, nowMs: nowLockMs });
+            } else {
+              padAutoLock.litPatch = litPatch;
+              padAutoLock.searchCorners = searchCorners;
+              padAutoLock.geoCorners = geoCamCorners;
+              padAutoLock.phase = "wait_dark";
+              padAutoLock.sentAt = nowLockMs;
+              sendPadBeaconState(boardId, false, { clearState: false });
+              if (dashPadBar && dashPadLabel) {
+                dashPadBar.dataset.padState = "calibrating";
+                dashPadLabel.textContent = "Locking Trigger Pad pixels…";
+              }
+              return;
+            }
+          } else if (padAutoLock.phase === "wait_dark") {
+            if (nowLockMs - padAutoLock.sentAt < 550) {
+              if (dashPadBar && dashPadLabel) {
+                dashPadBar.dataset.padState = "calibrating";
+                dashPadLabel.textContent = "Locking Trigger Pad pixels…";
+              }
+              return;
+            }
+            const darkPatch = sampleCameraPatchFromBitmap(bitmap, padAutoLock.searchCorners, 96, { margin: 0 });
+            const lock = darkPatch
+              ? detectCyanCalibrationQuad(
+                  padAutoLock.litPatch,
+                  darkPatch,
+                  96,
+                  96,
+                  padAutoLock.searchCorners,
+                  padAutoLock.geoCorners,
+                )
+              : null;
+            padAutoLock = null;
+            if (lock?.camCorners) {
+              lockedPadRoi = {
+                boardId,
+                layoutKey,
+                camCorners: lock.camCorners,
+                offset: lock.offset,
+                peakCyan: lock.peakCyan,
+              };
+            }
+            detector.resetBaseline({ settleDelayMs: 350, nowMs: nowLockMs });
+            const previewCorners = lockedPadRoi?.camCorners || geoCamCorners;
+            const previewPatch = sampleCameraPatchFromBitmap(bitmap, previewCorners, 48);
+            if (previewPatch) {
+              renderTriggerPadPreview(previewPatch, { calibrating: true, state: "empty", score: 0, redPixels: 0 });
+            }
+            if (dashPadBar && dashPadLabel) {
+              dashPadBar.dataset.padState = "calibrating";
+              dashPadLabel.textContent = lock?.camCorners
+                ? "Pad ROI locked · learning empty surface…"
+                : "Learning empty pad surface…";
+            }
+            return;
+          }
+        }
+
+        const camCorners = (lockedPadRoi && lockedPadRoi.boardId === boardId && lockedPadRoi.layoutKey === layoutKey)
+          ? lockedPadRoi.camCorners
+          : geoCamCorners;
 
         const patch = sampleCameraPatchFromBitmap(bitmap, camCorners, 48);
         if (!patch) return;
@@ -2953,14 +3234,36 @@ if (!isFinalOutput) {
         const serverBusy = Boolean(latestSnap.busy) || phase === "scanning" || phase === "thinking"
           || (isCardScanPhase && latestSnap.match?.activePlay?.cardScan?.status === "scanning");
 
-        // Hold clear transitions during active scanning/thinking and for 1800ms after entering
-        // active_play/card_scan so projector brightness & camera auto-exposure settle cleanly.
+        const scanStatus = latestSnap.match?.activePlay?.cardScan?.status || null;
+        const activePlayKey = latestSnap.match?.activePlay
+          ? `${latestSnap.match.turnNumber}:${latestSnap.match.activePlay.playedAt ?? ""}:${scanStatus ?? ""}`
+          : null;
+
+        // Hold clear & accidental post-reveal placement transitions while scanning/thinking AND for
+        // 3.5s after entering active_play (especially right after a chosen Attack/Event card appears,
+        // while projector auto-exposure settles and players pick up the scanned physical cards!).
         if (serverBusy) {
-          holdClearUntilMs = Math.max(holdClearUntilMs, nowMs + 1800);
-        } else if (phase && phase !== lastObservedMatchPhase && (phase === "active_play" || phase === "card_scan")) {
-          holdClearUntilMs = Math.max(holdClearUntilMs, nowMs + 1800);
+          holdClearUntilMs = Math.max(holdClearUntilMs, nowMs + 3500);
+          holdPlaceUntilMs = Math.max(holdPlaceUntilMs, nowMs + 3500);
+        } else if (
+          (phase && phase !== lastObservedMatchPhase && (phase === "active_play" || phase === "card_scan"))
+          || (scanStatus === "chosen" && lastObservedScanStatus !== "chosen")
+        ) {
+          holdClearUntilMs = Math.max(holdClearUntilMs, nowMs + 3500);
+          if (scanStatus === "chosen") {
+            holdPlaceUntilMs = Math.max(holdPlaceUntilMs, nowMs + 4200);
+            if (prevPadOccupied && activePlayKey) {
+              // If the red cube was still sitting on the pad when the card scan finished,
+              // lifting it afterwards must NOT immediately wipe the chosen Attack/Event card!
+              suppressNextClearOnPlayKey = activePlayKey;
+            }
+          }
+        }
+        if (phase !== "active_play") {
+          suppressNextClearOnPlayKey = null;
         }
         lastObservedMatchPhase = phase || null;
+        lastObservedScanStatus = scanStatus;
 
         // Single calibrated Trigger Pad detector handles ALL phases (Turn, Card Scan, and Executed)!
         const obs = detector.observe(patch, nowMs, {
@@ -3069,6 +3372,11 @@ if (!isFinalOutput) {
             if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
           }
         } else if (!isCardScanPhase && placedNow) {
+          // Ignore transient post-scan placement glitches right after a chosen Attack/Event card
+          // appears (e.g. players reaching over the HUD to gather the physical scanned cards!).
+          if (phase === "active_play" && nowMs < holdPlaceUntilMs) {
+            return;
+          }
           // Player dropped the red cube in Trigger Pad:
           // - If a post-scan Attack/highlighted action is active on the board, skip heavy camera capture so
           //   clearing the board highlight happens instantaneously!
@@ -3092,6 +3400,28 @@ if (!isFinalOutput) {
           lastPadHeartbeatAt = nowMs;
           if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
         } else if (isActivePlayPhase && clearedNow) {
+          // If the chosen Attack/Event card was revealed via `ready_to_scan` (cube dropped just to scan),
+          // lifting that cube simply frees the pad — NEVER auto-hide the chosen card!
+          const cardScanGate = latestSnap.match?.activePlay?.cardScan?.padGate;
+          if (
+            (scanStatus === "chosen" && cardScanGate === "ready_to_scan")
+            || (suppressNextClearOnPlayKey && suppressNextClearOnPlayKey === activePlayKey)
+          ) {
+            suppressNextClearOnPlayKey = null;
+            const res = await apiJson("/api/xeno-ai/trigger-pad", {
+              boardId,
+              pad: "turn",
+              state: "empty",
+              score: obs.score,
+              cameraConnected: true,
+              detectedKind: null,
+              heartbeat: true,
+            }).catch(() => null);
+            padCameraAnnouncedBoardId = boardId;
+            lastPadHeartbeatAt = nowMs;
+            if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+            return;
+          }
           // Player removed the red cube after executing -> mark action executed!
           const res = await apiJson("/api/xeno-ai/trigger-pad", {
             boardId,
@@ -3540,8 +3870,8 @@ if (!isFinalOutput) {
     const action = btn.dataset.xenoAction;
     if (action === "recalibrate-pad") {
       padCameraAnnouncedBoardId = null;
-      schedulePadCalibration({ delayMs: 2200, clearServerPad: true });
-      if (dashStatus) dashStatus.textContent = "Learning empty Trigger Pad surface…";
+      schedulePadCalibration({ delayMs: 1200, clearServerPad: true, autoLock: true, forceSurfaceRefresh: true });
+      if (dashStatus) dashStatus.textContent = "Auto-aligning Trigger Pad ROI & learning empty surface…";
       return;
     }
     if (action === "open-ai-settings") {
@@ -3670,16 +4000,44 @@ if (!isFinalOutput) {
   dashChatForm?.addEventListener("submit", e => {
     e.preventDefault();
     const message = String(dashChatInput?.value || "").trim();
-    if (!message || busyAction) return;
+    if (!message || busyAction || pendingChatState) return;
+    chatErrorNotice = null;
+    pendingChatState = {
+      id: `pending-${Date.now()}`,
+      text: message,
+      stage: "capturing",
+      sentAt: Date.now(),
+    };
+    if (dashChatDetails) dashChatDetails.open = true;
     if (dashChatInput) {
       dashChatInput.value = "";
       autoResizeChatInput();
     }
+    renderDashboard();
     void runAction(async () => {
-      const boardId = latestSnapshot?.match?.boardId;
-      const ctx = await captureCameraTurnContext(boardId);
-      const res = await apiJson("/api/xeno-ai/match/chat", { boardId, message, ...ctx });
-      if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+      try {
+        const boardId = latestSnapshot?.match?.boardId;
+        const ctx = await captureCameraTurnContext(boardId);
+        if (pendingChatState) {
+          pendingChatState = { ...pendingChatState, stage: "thinking" };
+          renderDashboard();
+        }
+        const res = await apiJson("/api/xeno-ai/match/chat", { boardId, message, ...ctx });
+        pendingChatState = null;
+        chatErrorNotice = null;
+        if (res?.snapshot) xenoHud.applySnapshot(res.snapshot);
+      } catch (err) {
+        pendingChatState = null;
+        chatErrorNotice = {
+          id: `err-${Date.now()}`,
+          text: `Chat-Übertragung fehlgeschlagen: ${err?.message || "Unbekannter Fehler"}`,
+        };
+        if (dashChatInput && !dashChatInput.value.trim()) {
+          dashChatInput.value = message;
+          autoResizeChatInput();
+        }
+        renderDashboard();
+      }
     });
   });
 
@@ -3922,21 +4280,13 @@ if (!isFinalOutput) {
     }
 
     const nextBoardId = snap?.match?.boardId ?? null;
-    const nextLayoutKey = snap?.config?.hudLayout
-      ? JSON.stringify([
-          snap.config.hudLayout.x,
-          snap.config.hudLayout.y,
-          snap.config.hudLayout.width,
-          snap.config.hudLayout.height,
-          snap.config.hudLayout.rotationDeg,
-        ])
-      : null;
+    const nextLayoutKey = computeHudLayoutKey(snap?.config?.hudLayout);
     if (nextBoardId !== prevMatchBoardId) {
       prevMatchBoardId = nextBoardId;
       padCameraAnnouncedBoardId = null;
-      schedulePadCalibration({ delayMs: 2200, clearServerPad: false });
+      schedulePadCalibration({ delayMs: 1400, clearServerPad: false, autoLock: true });
     } else if (nextLayoutKey && prevHudLayoutKey && nextLayoutKey !== prevHudLayoutKey && !hudInteractState?.dragging) {
-      schedulePadCalibration({ delayMs: 2200, clearServerPad: true });
+      schedulePadCalibration({ delayMs: 1200, clearServerPad: true, autoLock: true });
     }
     prevHudLayoutKey = nextLayoutKey;
 

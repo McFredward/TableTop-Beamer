@@ -477,6 +477,7 @@ export function createXenoAiRouteHandler({
           score: body?.score,
           cameraConnected: body?.cameraConnected !== false,
           detectedKind: body?.detectedKind ?? null,
+          padCalibrating: typeof body?.padCalibrating === "boolean" ? body.padCalibrating : undefined,
           heartbeat: body?.heartbeat === true,
           boardObservation: body?.boardObservation ?? null,
           imageBase64: body?.imageBase64 ?? null,

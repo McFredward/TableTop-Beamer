@@ -224,9 +224,21 @@ function rgbDistance(a, b) {
 export function tableEdgeSignal(readRgb, span, search, scale = 1) {
   const strips = 29;
   const outerOffsets = [2, 5, 8].map(step => -(search + Math.round(step * scale)));
+  const minOuter = Math.max(3, Math.round(3 * scale));
   const raw = Array.from({ length: strips }, (_, index) => {
     const at = Math.round(((index + 1) / (strips + 1)) * span);
-    const probes = outerOffsets.map(across => readRgb(at, across)).filter(Boolean);
+    let probes = outerOffsets.map(across => readRgb(at, across)).filter(Boolean);
+    if (!probes.length) {
+      // Near camera sensor borders (e.g. table top within 10-20px of frame edge),
+      // probe closer valid pixels still outside the rough edge.
+      const step = Math.max(2, Math.round(3 * scale));
+      const fallback = [];
+      for (let dist = search; dist >= minOuter && fallback.length < 3; dist -= step) {
+        const rgb = readRgb(at, -dist);
+        if (rgb) fallback.push(rgb);
+      }
+      probes = fallback;
+    }
     return probes.length ? medianRgb(probes) : null;
   });
   const valid = raw.filter(Boolean);

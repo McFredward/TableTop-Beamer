@@ -625,7 +625,9 @@
         }
         _broadcastLogCount += 1;
       }
+      const currentBoardId = profilePersist?.getCurrentBoardId?.() || null;
       void liveSyncCore.emitLiveMutation("align-grid-snapshot", {
+        ...(currentBoardId ? { boardId: currentBoardId } : {}),
         srcXs: grid.srcXs.slice(),
         srcYs: grid.srcYs.slice(),
         points,

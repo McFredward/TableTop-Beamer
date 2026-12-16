@@ -196,14 +196,18 @@
   // this is stable across reboots.
   async function _autoLoadFallbackForBoard(boardId, persist) {
     if (!persist) return;
+    const isFinalOutput = ctx.getOutputRole?.() === ctx.OUTPUT_ROLE_FINAL;
+    const broadcastOpt = { broadcast: !isFinalOutput };
+    if (ctx.state?.boardId !== boardId) return;
     try {
       const r = await fetch(`/api/projection-profiles?boardId=${encodeURIComponent(boardId)}`);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const body = await r.json();
+      if (ctx.state?.boardId !== boardId) return;
       const names = Array.isArray(body?.names) ? body.names : [];
       if (names.length === 0) {
         // No profiles for this board at all → clean 80%-inset default.
-        persist.applyDefaultAndCaptureSnapshot?.();
+        persist.applyDefaultAndCaptureSnapshot?.(broadcastOpt);
         return;
       }
       // Load the first profile.
@@ -214,30 +218,26 @@
       );
       if (!loadResp.ok) throw new Error(`load HTTP ${loadResp.status}`);
       const loadBody = await loadResp.json();
+      if (ctx.state?.boardId !== boardId) return;
       if (!loadBody?.data) throw new Error("no data");
-      persist.applyAndCaptureSnapshot?.(loadBody.data, firstName);
+      persist.applyAndCaptureSnapshot?.(loadBody.data, firstName, broadcastOpt);
     } catch (_err) {
+      if (ctx.state?.boardId !== boardId) return;
       // Network/HTTP failure → safest is the default. Logging here is
       // intentionally console-only; the operator's visual cue is the
       // grid resetting to identity-80%.
       console.warn("[autoLoad] fallback failed:", _err?.message || _err);
-      persist.applyDefaultAndCaptureSnapshot?.();
+      persist.applyDefaultAndCaptureSnapshot?.(broadcastOpt);
     }
   }
 
   async function autoLoadRememberedProjectionProfile(boardId) {
     const persist = window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE;
     if (!persist || !ctx?.state) return;
+    if (ctx.state.boardId !== boardId) return;
+    const isFinalOutput = ctx.getOutputRole?.() === ctx.OUTPUT_ROLE_FINAL;
+    const broadcastOpt = { broadcast: !isFinalOutput };
     const remembered = ctx.state.lastUsedProfileNameByBoard?.[boardId] ?? null;
-    // Phase 49 gap-closure-24 (2026-05-18): on board switch we used to
-    // fall back to `_tryApplyDiskRestoredGrid` (cross-board), which
-    // bled the previously loaded board's geometry into the new board.
-    // gap-closure-24 replaced that with `applyDefaultAndCaptureSnapshot`,
-    // but operator follow-up (gap-closure-26): only use the default
-    // when the board has zero saved profiles; otherwise auto-load the
-    // first existing profile so the operator doesn't lose calibration
-    // every time they switch boards. `_autoLoadFallbackForBoard` does
-    // the projection-profiles list + first-load + safe default chain.
     if (!remembered) {
       await _autoLoadFallbackForBoard(boardId, persist);
       return;
@@ -245,17 +245,20 @@
     try {
       const url = `/api/projection-profiles/load?boardId=${encodeURIComponent(boardId)}&name=${encodeURIComponent(remembered)}`;
       const resp = await fetch(url);
+      if (ctx.state.boardId !== boardId) return;
       if (!resp.ok) {
         await _autoLoadFallbackForBoard(boardId, persist);
         return;
       }
       const body = await resp.json();
+      if (ctx.state.boardId !== boardId) return;
       if (!body?.data) {
         await _autoLoadFallbackForBoard(boardId, persist);
         return;
       }
-      persist.applyAndCaptureSnapshot(body.data, remembered);
+      persist.applyAndCaptureSnapshot(body.data, remembered, broadcastOpt);
     } catch (_err) {
+      if (ctx.state.boardId !== boardId) return;
       await _autoLoadFallbackForBoard(boardId, persist);
     }
   }
@@ -285,6 +288,9 @@
     state.boardId = board.id;
     state.selectedBoard = board.id;
     state.selectedLayout = board.id;
+    if (isActualSwitch) {
+      window.TT_BEAMER_PLATFORM_CONTROLS?.onBoardChanged?.(board.id);
+    }
     // Persist the active board id in localStorage so a
     // page reload lands on whatever the user last had open (falling
     // back to the first available board if that id no longer exists).
@@ -391,6 +397,14 @@
     state.roomGeometryByBoard[boardId] = geometryMap;
   }
 
+  async function ensureBoardProjectionGridMatches(boardId) {
+    if (!boardId || !ctx?.state) return;
+    if (ctx.state._lastAppliedAlignGridBoardId === boardId) {
+      return;
+    }
+    await autoLoadRememberedProjectionProfile(boardId);
+  }
+
   window.TT_BEAMER_RUNTIME_BOARD_SWITCH = {
     init,
     emitBoardLayoutContextMutation,
@@ -399,6 +413,7 @@
     // Phase 28 B1: exported so other modules / future tests can dry-run the
     // auto-load behavior without going through switchBoard.
     autoLoadRememberedProjectionProfile,
+    ensureBoardProjectionGridMatches,
     ensureBoardRoomStateMaps,
   };
 })();

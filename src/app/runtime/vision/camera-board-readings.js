@@ -128,7 +128,8 @@ export async function checkCameraReading(model, setup, signal, currentFrame, cur
     }
   }
   let localFire;
-  const checked = frame && frame.width === setup.width && frame.height === setup.height
+  const dimensionMismatch = Boolean(frame && (frame.width !== setup.width || frame.height !== setup.height));
+  const checked = frame && !dimensionMismatch
     ? { ...(checksFire ? checkTrainedFireShapes(frame, setup.geometry, model) : model),
       fireOverexposed: box => firePositionIsOverexposed(frame, box),
       ...(checksVisibility && { malfunctionOverexposed: box => malfunctionPositionIsOverexposed(frame, box) }),
@@ -139,7 +140,7 @@ export async function checkCameraReading(model, setup, signal, currentFrame, cur
           return cx >= x && cx <= x + w && cy >= y && cy <= y + h;
         });
       } }) }
-    : { ...model, verificationUnavailable: true,
+    : { ...model, verificationUnavailable: true, ...(dimensionMismatch && { dimensionMismatch: true }),
       ...(checksFire && { classes: model.classes.filter(kind => kind !== "fire"),
         objects: model.objects.filter(item => item.kind !== "fire") }) };
   setup.checkedModels.set(modelId, checked);

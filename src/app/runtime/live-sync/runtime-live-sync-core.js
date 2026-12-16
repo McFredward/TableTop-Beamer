@@ -169,6 +169,7 @@
                     points: points2D,
                   });
                   ctx.state._lastAppliedAlignGridSnapshotKey = snapKey;
+                  ctx.state._lastAppliedAlignGridBoardId = pollGridSnap.boardId || null;
                   _redrawHandlesAfterCornerDrag();
                   console.log(
                     `[align-grid-snapshot] poll eager-apply OK `
@@ -450,6 +451,9 @@
     }
     state.boardId = selectedBoard;
     state.selectedBoard = selectedBoard;
+    if (selectedBoard && selectedBoard !== previousBoardId) {
+      window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(selectedBoard);
+    }
     state.selectedLayout =
       (typeof snapshot?.selectedLayout === "string" && snapshot.selectedLayout) ||
       (typeof runtime.selectedLayout === "string" && runtime.selectedLayout) ||
@@ -461,6 +465,27 @@
         : state.selectedRoomByBoard;
     const polygonContract = ctx.polygonContract;
     const BOARDS = ctx.getBoards();
+    // If a peer (or Dashboard) switched to a board that was created/updated after this
+    // client (e.g. headless /ssr tab) booted, refresh the board catalog dynamically so
+    // ctx.getBoard(selectedBoard) resolves cleanly without requiring a server restart!
+    if (
+      selectedBoard
+      && !BOARDS.some((board) => board.id === selectedBoard)
+      && state._reloadingMissingBoardId !== selectedBoard
+    ) {
+      state._reloadingMissingBoardId = selectedBoard;
+      const zl = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
+      if (typeof zl?.loadExternalBoardZones === "function") {
+        void zl.loadExternalBoardZones().then(() => {
+          zl.syncBoardSelectOptions?.();
+          if (ctx.getBoards().some((board) => board.id === selectedBoard)) {
+            state._reloadingMissingBoardId = null;
+            ctx.renderRoomOverlay?.();
+            window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(selectedBoard);
+          }
+        }).catch(() => {});
+      }
+    }
     const incomingConfigRevision = Number(snapshot?.configRevision);
     const boardIdsSignature = BOARDS.map((board) => board.id).join("\0");
     const canSkipConfigRehydrate =
@@ -1025,6 +1050,7 @@
               points: points2D,
             });
             state._lastAppliedAlignGridSnapshotKey = snapKey;
+            state._lastAppliedAlignGridBoardId = snap.boardId || null;
             _redrawHandlesAfterCornerDrag();
             console.log(
               `[align-grid-snapshot] slow-path apply OK `
@@ -1209,6 +1235,15 @@
             const mapping = window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING;
             if (!mapping?.setCalibrationPreview(payload.preview)) return;
             window.TT_BEAMER_PROJECTION_OBJECTS?.setCalibrationPreview(payload.preview?.objects);
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setCalibrationPreview?.(
+              payload.preview?.tableShape || payload.preview?.scaleCheck
+                ? {
+                  boardId: payload.preview.boardId,
+                  tableShape: payload.preview.tableShape ?? null,
+                  scaleCheck: payload.preview.scaleCheck ?? null,
+                }
+                : null,
+            );
             renderedPreview = payload.preview?.id;
             if (renderedPreview) {
               const id = renderedPreview;
@@ -1228,9 +1263,54 @@
             window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);
             return;
           }
+          if (payload?.type === "platform-state") {
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(payload.platform);
+            window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(payload.platform);
+            window.TT_BEAMER_PLATFORM_CONTROLS?.applySnapshot(payload.platform);
+            return;
+          }
+          if (payload?.type === "platform-ruler-preview") {
+            // Never let a delayed server echo clobber this Dashboard's active 60 FPS local preview!
+            if (ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL && window.TT_BEAMER_PLATFORM_CONTROLS?.isLocallyMeasuring?.()) {
+              return;
+            }
+            const activeId = state.boardId || state.selectedBoard;
+            const preview = payload.ruler && (!payload.boardId || payload.boardId === activeId)
+              ? payload.ruler
+              : null;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler?.(preview);
+            return;
+          }
+          if (payload?.type === "platform-stamp-preview") {
+            if (ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL && window.TT_BEAMER_PLATFORM_CONTROLS?.isLocallyMeasuring?.()) {
+              return;
+            }
+            const activeId = state.boardId || state.selectedBoard;
+            const preview = payload.stamp && (!payload.boardId || payload.boardId === activeId)
+              ? payload.stamp
+              : null;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+            return;
+          }
+          if (payload?.type === "platform-scale-preview") {
+            const activeId = state.boardId || state.selectedBoard;
+            const sc = payload.scaleCheck && (!payload.boardId || payload.boardId === activeId)
+              ? { boardId: payload.boardId || activeId, ...payload.scaleCheck }
+              : null;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setScalePreview?.(sc);
+            return;
+          }
           if (payload?.type === "live-hello") {
             window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.projectionObjects);
             if (payload.xenoAi !== undefined) window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);
+            if (payload.platform !== undefined) {
+              window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(payload.platform);
+              window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(payload.platform);
+              window.TT_BEAMER_PLATFORM_CONTROLS?.applySnapshot(payload.platform);
+            }
+            window.TT_BEAMER_PLATFORM_CONTROLS?.setSender?.(msg => {
+              if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+            });
           }
           if (payload?.type === "speech-language-update" || payload?.type === "live-hello") {
             window.TT_BEAMER_SPEECH_LANGUAGE?.apply(payload.speechLanguage);
@@ -1314,6 +1394,7 @@
                         + `profile=${helloGridSnap.profileId} `
                         + `points=${helloGridSnap.points.length}`,
                       );
+                      ctx.state._lastAppliedAlignGridBoardId = helloGridSnap.boardId || null;
                     }
                   }
                 }
@@ -1853,6 +1934,7 @@
           renderedPreview = null;
           window.TT_BEAMER_RUNTIME_PROJECTION_MAPPING?.setCalibrationPreview(null);
           window.TT_BEAMER_PROJECTION_OBJECTS?.setCalibrationPreview(null);
+          window.TT_BEAMER_PLATFORM_OVERLAY?.setCalibrationPreview?.(null);
         }
         liveSync.wsConnected = false;
         window.setTimeout(connectLiveSyncSocket, 1200);
