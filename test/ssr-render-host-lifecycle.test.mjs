@@ -359,3 +359,50 @@ test(
     }
   },
 );
+
+test("autoStart recovery: shouldRetryAutoStartError retries transient launch errors and skips missing-env errors", async () => {
+  const { shouldRetryAutoStartError } = await import("../src/server/ssr-render-host.mjs");
+  assert.equal(shouldRetryAutoStartError(new Error("Failed to launch the browser process!")), true);
+  assert.equal(shouldRetryAutoStartError(new Error("Timed out after 30000 ms while waiting for the WS endpoint URL")), true);
+  assert.equal(shouldRetryAutoStartError(new Error("[ssr-host] Environment not ready: missing ffmpeg.")), false);
+  assert.equal(shouldRetryAutoStartError(new Error("[ssr-host] No Chromium-family browser found.")), false);
+});
+
+test("autoStart recovery: transient launch failure schedules automatic restart and stop() cancels pending retry", async () => {
+  const { bootSsrRenderHost } = await import("../src/server/ssr-render-host.mjs");
+  const prevDisplay = process.env.DISPLAY;
+  if (process.platform === "linux" && !prevDisplay) process.env.DISPLAY = ":99";
+  const logs = [];
+  let launchCalls = 0;
+  const host = bootSsrRenderHost({
+    port: 4173,
+    browserBin: "/bin/sh",
+    autoStart: true,
+    _launchBrowser: async () => {
+      launchCalls += 1;
+      throw new Error("Failed to launch the browser process!");
+    },
+    logger: {
+      info: (m) => logs.push(String(m)),
+      warn: (m) => logs.push(String(m)),
+      error: (m) => logs.push(String(m)),
+    },
+  });
+  try {
+    for (let i = 0; i < 40; i++) {
+      if (host.getStatus().state === "reconnecting") break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const s = host.getStatus();
+    assert.equal(launchCalls, 1, "expected 1 initial launch attempt");
+    assert.equal(s.state, "reconnecting", `expected state reconnecting after transient launch failure, got ${s.state}`);
+    assert.ok(s.restartCount >= 1, `expected restartCount >= 1, got ${s.restartCount}`);
+    assert.ok(logs.some((m) => m.includes("autoStart failed:")), "expected autoStart failed log");
+    assert.ok(logs.some((m) => m.includes("restarting in")), "expected restarting backoff log");
+  } finally {
+    await host.stop();
+    if (prevDisplay === undefined) delete process.env.DISPLAY;
+    else process.env.DISPLAY = prevDisplay;
+  }
+  assert.equal(host.getStatus().state, "idle", "stop() must cancel pending restart and return to idle");
+});

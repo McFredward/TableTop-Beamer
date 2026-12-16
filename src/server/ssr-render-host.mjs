@@ -586,6 +586,7 @@ export function bootSsrRenderHost({
   // watchdog only fires on genuine BUG-B (publisher WS truly dropped).
   getPublisherWsAgeMs = null,
   publisherWsStaleThresholdMs = Number(process.env.SSR_PUBLISHER_WS_STALE_MS ?? 180000),
+  _launchBrowser = null,
 } = {}) {
   if (!port) throw new Error("bootSsrRenderHost: `port` is required");
 
@@ -608,6 +609,7 @@ export function bootSsrRenderHost({
   let page = null;
   let cdpSession = null;
   let healthInterval = null;
+  let restartTimer = null;
   let healthFailCount = 0;
   let backoffMs = RESTART_BACKOFF_MS_INITIAL;
   let stopRequested = false;
@@ -964,31 +966,44 @@ export function bootSsrRenderHost({
       logger.info(`[ssr-host] launch args (${process.platform}): ${chromiumArgs.join(" ")}`);
     }
 
-    return launcher({
-      executablePath: browserPath,
-      // Phase 47 Wave 2: Win32 default → `headless: "new"`
-      // (Chrome unified-headless; full WebRTC parity per 47-RESEARCH § Q1).
-      // Linux path unchanged → `headless: false` (Xvfb + headful — gold rail).
-      // Operator can revert Win32 to headful via env `SSR_WIN_HEADLESS=0`.
-      headless: headlessMode,
-      defaultViewport: viewport,
-      ignoreDefaultArgs: ["--enable-automation"],
-      // Unique --user-data-dir on Win32 defeats Chrome single-instance-attach
-      // (iter15 carry-over). Linux relies on puppeteer's auto-generated temp.
-      ...(winUserDataDir ? { userDataDir: winUserDataDir } : {}),
-      args: chromiumArgs,
-      // Phase 47 Wave 2: drop DISPLAY env on Win32 (no X server anyway —
-      // matches the Win32 --display= arg gate above). Linux still passes
-      // DISPLAY through so Xvfb-bound Chromium picks up the chosen :NN.
-      env: isWin32 ? { ...process.env } : { ...process.env, DISPLAY: display },
-      // gap-closure-10: dumpio is opt-in on BOTH platforms via
-      // SSR_DEBUG_CHROME=1. The earlier "always-on for Win32" mode from
-      // gap-closure-2 dumped Chrome's USB/GCM/DXGI warnings (none
-      // actionable) into start.log on every run. Now that the Win32
-      // launch path is stable, default to quiet; operator opts in when
-      // they need it.
-      ...(process.env.SSR_DEBUG_CHROME === "1" ? { dumpio: true } : {}),
-    });
+    try {
+      return await launcher({
+        executablePath: browserPath,
+        // Phase 47 Wave 2: Win32 default → `headless: "new"`
+        // (Chrome unified-headless; full WebRTC parity per 47-RESEARCH § Q1).
+        // Linux path unchanged → `headless: false` (Xvfb + headful — gold rail).
+        // Operator can revert Win32 to headful via env `SSR_WIN_HEADLESS=0`.
+        headless: headlessMode,
+        defaultViewport: viewport,
+        ignoreDefaultArgs: ["--enable-automation"],
+        // Give Win32 cold Chrome launches extra headroom so transient startup
+        // contention after a server restart doesn't abort at 30s.
+        timeout: isWin32 ? 60_000 : 30_000,
+        // Unique --user-data-dir on Win32 defeats Chrome single-instance-attach
+        // (iter15 carry-over). Linux relies on puppeteer's auto-generated temp.
+        ...(winUserDataDir ? { userDataDir: winUserDataDir } : {}),
+        args: chromiumArgs,
+        // Phase 47 Wave 2: drop DISPLAY env on Win32 (no X server anyway —
+        // matches the Win32 --display= arg gate above). Linux still passes
+        // DISPLAY through so Xvfb-bound Chromium picks up the chosen :NN.
+        env: isWin32 ? { ...process.env } : { ...process.env, DISPLAY: display },
+        // gap-closure-10: dumpio is opt-in on BOTH platforms via
+        // SSR_DEBUG_CHROME=1. The earlier "always-on for Win32" mode from
+        // gap-closure-2 dumped Chrome's USB/GCM/DXGI warnings (none
+        // actionable) into start.log on every run. Now that the Win32
+        // launch path is stable, default to quiet; operator opts in when
+        // they need it.
+        ...(process.env.SSR_DEBUG_CHROME === "1" ? { dumpio: true } : {}),
+      });
+    } catch (launchErr) {
+      // On Win32, if Puppeteer's launch handshake times out or fails after Chrome
+      // already spawned, reap ONLY processes holding this exact unique temp
+      // userDataDir so automatic retries never leak orphan headless Chrome instances.
+      if (isWin32 && winUserDataDir) {
+        cleanupWinOrphanChrome(winUserDataDir, logger);
+      }
+      throw launchErr;
+    }
   }
 
   async function startHealthPings() {
@@ -1101,15 +1116,24 @@ export function bootSsrRenderHost({
     }
   }
 
+  function cancelPendingRestart() {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  }
+
   function scheduleRestart() {
     if (stopRequested) return;
     if (status.state === "reconnecting") return; // already in flight
+    cancelPendingRestart();
     status.state = "reconnecting";
     status.restartCount += 1;
     const delay = backoffMs;
     backoffMs = Math.min(backoffMs * 2, RESTART_BACKOFF_MS_MAX);
     logger.info(`[ssr-host] restarting in ${delay}ms (attempt ${status.restartCount})`);
-    sleep(delay).then(async () => {
+    restartTimer = setTimeout(async () => {
+      restartTimer = null;
       if (stopRequested) return;
       try {
         await teardown();
@@ -1120,7 +1144,8 @@ export function bootSsrRenderHost({
         status.lastError = err.message;
         scheduleRestart(); // exponential backoff continues
       }
-    });
+    }, delay);
+    restartTimer.unref?.();
   }
 
   async function start() {
@@ -1190,7 +1215,9 @@ export function bootSsrRenderHost({
           `)`,
         );
       }
-      browser = await launchBrowser({ browserPath: browserDetect.path });
+      browser = typeof _launchBrowser === "function"
+        ? await _launchBrowser({ browserPath: browserDetect.path })
+        : await launchBrowser({ browserPath: browserDetect.path });
       // Phase 33 Plan 02-T2 (race fix): wire browser.on("disconnected") IMMEDIATELY
       // after launch — BEFORE any further `await` (newPage / page.goto / publisher
       // injection). Otherwise a fast Chromium kill during start()'s tail (~5-15s
@@ -1402,6 +1429,7 @@ export function bootSsrRenderHost({
 
   async function stop() {
     stopRequested = true;
+    cancelPendingRestart();
     status.state = "stopping";
     await teardown();
     status.state = "idle";
@@ -1469,10 +1497,42 @@ export function bootSsrRenderHost({
   const host = { start, stop, restart, getStatus, evaluateInTab, captureScreenshot };
 
   if (autoStart) {
-    start().catch((err) => logger.error(`[ssr-host] autoStart failed: ${err.message}`));
+    start().catch((err) => {
+      logger.error(`[ssr-host] autoStart failed: ${err.message}`);
+      if (!stopRequested && shouldRetryAutoStartError(err)) {
+        scheduleRestart();
+      }
+    });
   }
 
   return host;
+}
+
+/**
+ * Decide whether an initial autoStart error is likely transient (e.g. Win32
+ * Chrome cold-start handshake timeout or crash) and should trigger automatic
+ * exponential-backoff recovery, vs. a missing-dependency configuration error.
+ */
+export function shouldRetryAutoStartError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  if (!msg) return true;
+  if (/Environment not ready|No Chromium-family browser/i.test(msg)) return false;
+  return true;
+}
+
+function cleanupWinOrphanChrome(userDataDir, logger = console) {
+  if (process.platform !== "win32" || !userDataDir) return;
+  try {
+    const escaped = String(userDataDir).replace(/'/g, "''");
+    const cmd = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${escaped}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref?.();
+  } catch (e) {
+    logger?.warn?.(`[ssr-host] win32 orphan Chrome cleanup skipped: ${e?.message ?? e}`);
+  }
 }
 
 // ---------------------------------------------------------------------
