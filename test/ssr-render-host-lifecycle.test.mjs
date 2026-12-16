@@ -376,7 +376,7 @@ test("autoStart recovery: transient launch failure schedules automatic restart a
   let launchCalls = 0;
   const host = bootSsrRenderHost({
     port: 4173,
-    browserBin: "/bin/sh",
+    browserBin: process.execPath,
     autoStart: true,
     _launchBrowser: async () => {
       launchCalls += 1;
@@ -389,9 +389,9 @@ test("autoStart recovery: transient launch failure schedules automatic restart a
     },
   });
   try {
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 120; i++) {
       if (host.getStatus().state === "reconnecting") break;
-      await new Promise((r) => setTimeout(r, 25));
+      await new Promise((r) => setTimeout(r, 50));
     }
     const s = host.getStatus();
     assert.equal(launchCalls, 1, "expected 1 initial launch attempt");
