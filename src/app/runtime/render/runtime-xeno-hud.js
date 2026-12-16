@@ -330,201 +330,76 @@ function createXenoHudController() {
   let lastHudFrameNow = 0;
   let lastScanFocus = null;
 
-  // Category color theme for dramatic Sauron's Eye off-board findings (Slime, Serious Wound, Larva, etc.)
+  // Atmospheric color themes for off-board roving searchlight findings (Slime, Serious Wound, Larva, etc.)
   function getFindingTheme(category, label) {
     switch (category) {
       case "slime":
-        return { accent: "#39ff88", flame: "#ff6a18", core: "#d9ff70", badgeBg: "rgba(4, 24, 12, 0.94)", text: "#9bffc4", label: label || "SLIME DETECTED" };
+        return { accent: "#39ff88", rgb: [57, 245, 136], coreRgb: [200, 255, 185], badgeBg: "rgba(4, 24, 12, 0.92)", text: "#9bffc4", label: label || "SLIME DETECTED" };
       case "wound":
-        return { accent: "#ff2a48", flame: "#ff5514", core: "#ffd25a", badgeBg: "rgba(32, 4, 10, 0.94)", text: "#ffb4c0", label: label || "SERIOUS WOUND" };
+        return { accent: "#ff3352", rgb: [255, 54, 86], coreRgb: [255, 210, 175], badgeBg: "rgba(32, 4, 10, 0.92)", text: "#ffb4c0", label: label || "SERIOUS WOUND" };
       case "larva":
-        return { accent: "#e056ff", flame: "#ff5a14", core: "#ffe27a", badgeBg: "rgba(26, 6, 34, 0.94)", text: "#f5b8ff", label: label || "LARVA HOST" };
+        return { accent: "#d956ff", rgb: [217, 86, 255], coreRgb: [255, 224, 175], badgeBg: "rgba(26, 6, 34, 0.92)", text: "#f5b8ff", label: label || "LARVA HOST" };
       case "contamination":
-        return { accent: "#facc15", flame: "#ff6414", core: "#fff29c", badgeBg: "rgba(30, 20, 4, 0.94)", text: "#fef08a", label: label || "CONTAMINATED" };
+        return { accent: "#facc15", rgb: [250, 204, 28], coreRgb: [255, 244, 185], badgeBg: "rgba(30, 20, 4, 0.92)", text: "#fef08a", label: label || "CONTAMINATED" };
       case "ammo":
-        return { accent: "#fb923c", flame: "#ff3c14", core: "#ffe27a", badgeBg: "rgba(30, 12, 4, 0.94)", text: "#fed7aa", label: label || "LOW AMMO" };
+        return { accent: "#38d9ff", rgb: [56, 217, 255], coreRgb: [210, 248, 255], badgeBg: "rgba(6, 22, 34, 0.92)", text: "#bae6fd", label: label || "LOW AMMO" };
       default:
-        return { accent: "#ff5a1f", flame: "#ff3308", core: "#ffe066", badgeBg: "rgba(28, 8, 6, 0.94)", text: "#ffd8b8", label: label || "CREW SIGNAL" };
+        return { accent: "#ff9b38", rgb: [255, 148, 48], coreRgb: [255, 232, 178], badgeBg: "rgba(28, 12, 4, 0.92)", text: "#ffdcb8", label: label || "CREW SIGNAL" };
     }
   }
 
-  // Iconic "Eye of Sauron" fiery organic predator scanner:
-  // - Blazing molten flame corona with flickering radial tendrils
-  // - Almond-shaped burning lid & fiery radial iris fibers
-  // - Vertical dark slit pupil that constricts razor-thin during Lock-On (`lockAmount -> 1`)
-  // - Volumetric directional gaze searchlight beam
-  function drawSauronEye(c, x, y, radius, {
-    now = performance.now(),
-    alpha = 1,
-    lockAmount = 0,
-    gazeAngle = 0,
-    accentHex = "#ff4d14",
-    coreHex = "#ffe066",
-    showBeam = true,
-    beamLength = null,
-  } = {}) {
-    if (alpha <= 0.01 || !(radius > 6)) return;
-    const t = now * 0.001;
-    const lock = Math.max(0, Math.min(1, lockAmount));
-    const breath = 0.5 + 0.5 * Math.sin(t * 5.2 + x * 0.01);
-    const eyeW = radius * (1.36 + 0.08 * lock);
-    const eyeH = radius * (0.74 + 0.12 * lock);
-
-    c.save();
-    c.globalAlpha = Math.max(0, Math.min(1, alpha));
-    c.translate(x, y);
-    try {
-      // 1. Volumetric directional fiery gaze searchlight cone
-      if (showBeam) {
-        const bLen = beamLength ?? radius * (3.1 - 0.9 * lock);
-        const halfSpread = 0.34 - 0.14 * lock;
-        c.save();
-        c.rotate(gazeAngle);
-        const coneGrad = c.createRadialGradient(0, 0, radius * 0.35, 0, 0, bLen);
-        coneGrad.addColorStop(0, `rgba(255, 168, 46, ${0.44 + 0.22 * lock})`);
-        coneGrad.addColorStop(0.38, `rgba(255, 62, 16, ${0.26 + 0.14 * lock})`);
-        coneGrad.addColorStop(1, "rgba(255, 24, 8, 0)");
-        c.fillStyle = coneGrad;
-        c.beginPath();
-        c.moveTo(0, 0);
-        c.arc(0, 0, bLen, -halfSpread, halfSpread);
-        c.closePath();
-        c.fill();
-        c.restore();
-      }
-
-      // 2. Outer molten flame corona (blazing halo fading smoothly to transparent)
-      const coronaR = radius * (2.05 + 0.25 * lock + 0.1 * breath);
-      const corona = c.createRadialGradient(0, 0, radius * 0.4, 0, 0, coronaR);
-      corona.addColorStop(0, `rgba(255, 196, 62, ${0.65 + 0.2 * lock})`);
-      corona.addColorStop(0.36, `rgba(255, 76, 14, ${0.48 + 0.18 * lock})`);
-      corona.addColorStop(0.72, `rgba(205, 18, 12, ${0.18 + 0.1 * lock})`);
-      corona.addColorStop(1, "rgba(180, 0, 0, 0)");
-      c.fillStyle = corona;
-      c.beginPath();
-      c.arc(0, 0, coronaR, 0, Math.PI * 2);
-      c.fill();
-
-      // 3. Organically flickering radial flame tendrils licking off the burning rim
-      const tendrils = 20;
-      c.save();
-      for (let i = 0; i < tendrils; i++) {
-        const ang = (i / tendrils) * Math.PI * 2 + Math.sin(t * 1.4 + i * 1.7) * 0.08;
-        const flicker = 0.5 + 0.5 * Math.sin(t * (6.5 + (i % 5) * 1.3) + i * 2.1);
-        const bx = Math.cos(ang) * eyeW * 0.88;
-        const by = Math.sin(ang) * eyeH * 0.88;
-        const reach = radius * (0.42 + 0.55 * flicker + 0.28 * lock);
-        const tipX = bx + Math.cos(ang) * reach;
-        const tipY = by + Math.sin(ang) * reach;
-        const perpX = -Math.sin(ang) * radius * 0.11;
-        const perpY = Math.cos(ang) * radius * 0.11;
-        c.fillStyle = i % 2 === 0
-          ? `rgba(255, 118, 22, ${0.28 + 0.34 * flicker})`
-          : `rgba(255, 42, 12, ${0.24 + 0.30 * flicker})`;
-        c.beginPath();
-        c.moveTo(bx - perpX, by - perpY);
-        c.quadraticCurveTo(
-          (bx + tipX) * 0.5 + perpX * Math.sin(t * 8 + i) * 0.8,
-          (by + tipY) * 0.5 + perpY * Math.sin(t * 8 + i) * 0.8,
-          tipX,
-          tipY,
-        );
-        c.lineTo(bx + perpX, by + perpY);
-        c.closePath();
-        c.fill();
-      }
-      c.restore();
-
-      // Helper to trace the pointed almond eye contour
-      const traceAlmond = (w, h) => {
-        c.beginPath();
-        c.moveTo(-w, 0);
-        c.quadraticCurveTo(0, -h * 1.38, w, 0);
-        c.quadraticCurveTo(0, h * 1.38, -w, 0);
-        c.closePath();
-      };
-
-      // 4. Clipped fiery iris interior
-      c.save();
-      traceAlmond(eyeW, eyeH);
-      c.clip();
-
-      const irisGrad = c.createRadialGradient(0, 0, radius * 0.08, 0, 0, eyeW * 0.96);
-      irisGrad.addColorStop(0, "#fff8cf");
-      irisGrad.addColorStop(0.24, coreHex);
-      irisGrad.addColorStop(0.56, accentHex);
-      irisGrad.addColorStop(0.84, "#a80c12");
-      irisGrad.addColorStop(1, "#2a0204");
-      c.fillStyle = irisGrad;
-      c.fillRect(-eyeW - 4, -eyeH - 4, eyeW * 2 + 8, eyeH * 2 + 8);
-
-      // Subtle glowing radial iris flame veins
-      const fiberCount = 28;
-      for (let f = 0; f < fiberCount; f++) {
-        const ang = (f / fiberCount) * Math.PI * 2 + t * 0.22;
-        const innerR = radius * 0.16;
-        const outerR = eyeW * (0.76 + 0.18 * Math.sin(t * 4.2 + f * 1.9));
-        c.strokeStyle = f % 3 === 0
-          ? `rgba(255, 245, 190, ${0.34 + 0.18 * breath})`
-          : `rgba(255, 92, 18, ${0.36 + 0.16 * breath})`;
-        c.lineWidth = Math.max(0.9, radius * 0.035);
-        c.beginPath();
-        c.moveTo(Math.cos(ang) * innerR, Math.sin(ang) * innerR);
-        c.lineTo(Math.cos(ang) * outerR, Math.sin(ang) * outerR);
-        c.stroke();
-      }
-
-      // 5. Razor-sharp vertical dark slit pupil (constricts dramatically on Lock-On!)
-      const slitW = radius * (0.21 - 0.13 * lock + 0.015 * Math.sin(t * 7.5));
-      const slitH = eyeH * (0.88 + 0.10 * lock);
-      // Burning inner slit rim
-      c.save();
-      c.shadowColor = "#ff1808";
-      c.shadowBlur = Math.max(8, radius * 0.35);
-      c.fillStyle = "#040102";
-      c.beginPath();
-      c.moveTo(0, -slitH);
-      c.quadraticCurveTo(slitW * 1.45, 0, 0, slitH);
-      c.quadraticCurveTo(-slitW * 1.45, 0, 0, -slitH);
-      c.closePath();
-      c.fill();
-      c.strokeStyle = `rgba(255, 215, 96, ${0.65 + 0.35 * lock})`;
-      c.lineWidth = Math.max(1.0, radius * 0.042);
-      c.stroke();
-      c.restore();
-
-      c.restore();
-
-      // 6. Glowing burning almond rim
-      traceAlmond(eyeW, eyeH);
-      c.strokeStyle = accentHex;
-      c.lineWidth = Math.max(2.4, radius * 0.10);
-      c.shadowColor = "#ff2408";
-      c.shadowBlur = 16 + 10 * lock;
-      c.stroke();
-      c.strokeStyle = `rgba(255, 238, 175, ${0.72 + 0.25 * breath})`;
-      c.lineWidth = Math.max(1.1, radius * 0.035);
-      c.shadowBlur = 4;
-      c.stroke();
-      c.shadowBlur = 0;
-
-      // 7. Lock-on molten shockwave ring when pausing on an interesting discovery
-      if (lock > 0.25) {
-        const wave = (t * 0.85) % 1;
-        const ringR = radius * (1.1 + wave * 1.5);
-        c.strokeStyle = `rgba(255, 130, 32, ${(1 - wave) * 0.68 * lock})`;
-        c.lineWidth = Math.max(1.4, (1 - wave) * 3.0);
-        c.beginPath();
-        c.arc(0, 0, ringR, 0, Math.PI * 2);
-        c.stroke();
-      }
-    } finally {
-      c.restore();
-    }
+  function lerpRgb(a, b, f) {
+    const t = Math.max(0, Math.min(1, f));
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t),
+    ];
   }
 
-  // Draw a crisp, dramatic diegetic finding badge next to an off-board Sauron's Eye lock
-  // (e.g. "SLIME DETECTED", "SERIOUS WOUND", "LARVA HOST") — strictly off-board!
+  function rgbaStr(rgb, a) {
+    return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+  }
+
+  // Smoothly drifting atmospheric roaming palette (molten amber -> crimson -> deep bio-teal -> violet mist)
+  function sampleAtmosphericRoamRgb(t) {
+    const stops = [
+      [255, 142, 40],  // warm watchtower amber-gold
+      [245, 58, 78],   // dramatic deep crimson
+      [52, 205, 230],  // eerie bioluminescent teal
+      [178, 86, 255],  // uncanny alien violet
+    ];
+    const pos = ((t * 0.14) % stops.length + stops.length) % stops.length;
+    const i0 = Math.floor(pos);
+    const i1 = (i0 + 1) % stops.length;
+    const f = pos - i0;
+    const smooth = f * f * (3 - 2 * f);
+    return lerpRgb(stops[i0], stops[i1], smooth);
+  }
+
+  // Trace an organically morphing superellipse (`n = 2` circle/ellipse -> `n = 4` soft rounded frame)
+  // with subtle organic perimeter breathing when roaming!
+  function traceMorphingAperture(c, rx, ry, powerN, wobbleAmp = 0, wobblePhase = 0) {
+    const steps = 48;
+    const exp = 2 / Math.max(1.6, Math.min(6, powerN));
+    c.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const ang = (i / steps) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const wob = wobbleAmp > 0
+        ? 1 + wobbleAmp * (0.55 * Math.sin(ang * 3 + wobblePhase) + 0.45 * Math.cos(ang * 2 - wobblePhase * 1.3))
+        : 1;
+      const px = Math.sign(ca) * Math.pow(Math.abs(ca), exp) * rx * wob;
+      const py = Math.sign(sa) * Math.pow(Math.abs(sa), exp) * ry * wob;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+  }
+
+  // Draw a crisp, dramatic diegetic finding badge next to the off-board searchlight when dwelling
+  // on a real discovery (e.g. "SLIME DETECTED", "SERIOUS WOUND", "LARVA HOST") — strictly off-board!
   function drawOffBoardFindingBadge(c, cx, cy, theme, alpha, canvasW, canvasH) {
     if (!theme?.label || alpha <= 0.05) return;
     c.save();
@@ -549,7 +424,7 @@ function createXenoHudController() {
     c.stroke();
     c.shadowBlur = 0;
 
-    // Glowing indicator pupil-diamond on left
+    // Luminous tactical diamond beacon on left
     const dx = bx + padX + 4;
     const dy = by + boxH / 2;
     c.fillStyle = theme.accent;
@@ -568,150 +443,219 @@ function createXenoHudController() {
     c.restore();
   }
 
-  // Compute smooth cycling lock-on alpha [0..1] for off-board tabletop spots (player character boards, etc.)
-  // so 1 spot at a time receives Sauron's Eye dramatic focus (~3.2s lock) with organic cross-fade!
-  function computeOffBoardSpotAlphas(spots, now) {
-    const spotAlphas = new Map();
-    if (!Array.isArray(spots) || !spots.length) return spotAlphas;
-    if (spots.length === 1) {
-      const w = Number.isFinite(spots[0]?.weight) ? (0.82 + 0.18 * spots[0].weight) : 1;
-      spotAlphas.set(spots[0].id, w);
-      return spotAlphas;
+  // Find the nearest anchor on the board perimeter to cast a volumetric searchlight cone outward
+  // onto the surrounding tabletop (like a watchtower spotlight sweeping from the ship!).
+  function findBoardPerimeterAnchor(boardPoly, tx, ty, fallbackCx, fallbackCy) {
+    if (!Array.isArray(boardPoly) || boardPoly.length < 4) {
+      return [fallbackCx, fallbackCy];
     }
+    const bcx = boardPoly.reduce((s, p) => s + p[0], 0) / boardPoly.length;
+    const bcy = boardPoly.reduce((s, p) => s + p[1], 0) / boardPoly.length;
+    const dx = tx - bcx;
+    const dy = ty - bcy;
+    if (Math.hypot(dx, dy) < 1) return [bcx, bcy];
 
-    const t = now * 0.001;
-    const slotDuration = 3.2;
-    const activeWindow = 1.18;
-    const totalCycle = Math.max(slotDuration, spots.length * slotDuration);
-
-    for (let i = 0; i < spots.length; i++) {
-      const centerT = (i + 0.5) * slotDuration;
-      const dist = Math.abs(((t % totalCycle) - centerT + totalCycle * 1.5) % totalCycle - totalCycle * 0.5);
-      const halfSpan = (slotDuration * activeWindow) * 0.5;
-      if (dist >= halfSpan) continue;
-      const norm = 1 - dist / halfSpan;
-      const env = Math.min(1, norm * 2.5);
-      const smooth = env * env * (3 - 2 * env);
-      const weight = Number.isFinite(spots[i]?.weight) ? (0.78 + 0.22 * spots[i].weight) : 1;
-      spotAlphas.set(spots[i].id, Math.max(0, Math.min(1, smooth * weight)));
+    let bestPt = [bcx, bcy];
+    let bestT = Infinity;
+    for (let i = 0; i < boardPoly.length; i++) {
+      const a = boardPoly[i];
+      const b = boardPoly[(i + 1) % boardPoly.length];
+      const ex = b[0] - a[0];
+      const ey = b[1] - a[1];
+      const denom = dx * ey - dy * ex;
+      if (Math.abs(denom) < 1e-7) continue;
+      const rx = a[0] - bcx;
+      const ry = a[1] - bcy;
+      const tRay = (rx * ey - ry * ex) / denom;
+      const uSeg = (rx * dy - ry * dx) / denom;
+      if (tRay > 0 && uSeg >= -0.001 && uSeg <= 1.001 && tRay < bestT) {
+        bestT = tRay;
+        bestPt = [bcx + dx * tRay, bcy + dy * tRay];
+      }
     }
-    return spotAlphas;
+    return bestPt;
   }
 
-  // Dramatic Off-Board Sauron's Eye Discovery Lock:
-  // Frames a REAL off-board player board finding (Wounds, Slime, Larva, Contamination) with hollow
-  // molten ember corner brackets so physical cards remain 100% readable, perches Sauron's Eye staring
-  // straight onto the discovery with a constricted slit pupil, and displays a dramatic finding badge!
-  function drawOffBoardSauronLock(c, cx, cy, w, h, now, alpha, spot, canvasW, canvasH) {
-    if (alpha <= 0.015 || !(w > 12 && h > 12)) return;
+  // Draw the atmospheric morphing searchlight cone ("Lichtkegel") — NO eyeball!
+  // Casts a volumetric light cone from the ship perimeter to (tx, ty) that morphs smoothly between
+  // sweeping circular/elliptical/faceted spotlight shapes, shifts atmospheric colors, and pauses
+  // softly over interesting off-board items while keeping physical cards 100% legible.
+  function drawOffBoardSearchlightCone(c, width, height, {
+    origX,
+    origY,
+    tx,
+    ty,
+    rx,
+    ry,
+    angle,
+    powerN,
+    wobbleAmp,
+    rgb,
+    coreRgb,
+    lockAmount,
+    isOffProjector = false,
+    findingTheme = null,
+    now,
+    alpha,
+  }) {
+    if (alpha <= 0.015) return;
     const t = now * 0.001;
-    const theme = getFindingTheme(spot?.category, spot?.label);
-    const lockScale = 1 + (1 - Math.min(1, alpha * 1.25)) * 0.18;
-    const fw = Math.max(72, w * 0.96) * lockScale;
-    const fh = Math.max(72, h * 0.96) * lockScale;
-    const x0 = cx - fw / 2;
-    const y0 = cy - fh / 2;
-    const pulse = 0.5 + 0.5 * Math.sin(t * 5.0 + cx * 0.01);
+    const lock = Math.max(0, Math.min(1, lockAmount));
+    const breath = 0.5 + 0.5 * Math.sin(t * 3.8 + tx * 0.006);
 
     c.save();
     c.globalAlpha = Math.max(0, Math.min(1, alpha));
     try {
-      // 1. Hollow glowing perimeter aura around the player board (keeps physical cards unwashed!)
-      const cornerLen = Math.max(16, Math.min(fw, fh) * 0.28);
-      c.strokeStyle = theme.accent;
-      c.lineWidth = 3.0;
-      c.lineCap = "round";
-      c.shadowColor = theme.accent;
-      c.shadowBlur = 14 + 8 * pulse;
-      const drawBracket = (bx, by, sx, sy) => {
-        c.beginPath();
-        c.moveTo(bx, by + sy * cornerLen);
-        c.lineTo(bx, by);
-        c.lineTo(bx + sx * cornerLen, by);
-        c.stroke();
-      };
-      drawBracket(x0, y0, 1, 1);
-      drawBracket(x0 + fw, y0, -1, 1);
-      drawBracket(x0 + fw, y0 + fh, -1, -1);
-      drawBracket(x0, y0 + fh, 1, -1);
+      const dx = tx - origX;
+      const dy = ty - origY;
+      const dist = Math.hypot(dx, dy);
+      const beamDir = dist > 2 ? Math.atan2(dy, dx) : angle;
+      const perpX = -Math.sin(beamDir);
+      const perpY = Math.cos(beamDir);
 
-      // Subtle dashed molten perimeter trace connecting brackets
+      // 1. Silky Volumetric Searchlight Cone ("Lichtkegel") from board rim -> spotlight pool
+      //    Layered nested cones with curved far caps + smooth radial fade eliminate ALL hard polygon seams!
+      if (dist > 14) {
+        const originHalfW = Math.max(6, Math.min(18, Math.min(rx, ry) * (0.18 - 0.05 * lock)));
+        // Match the spotlight's projected width perpendicular to the beam so cone edges kiss the pool tangentially!
+        const relA = beamDir - angle;
+        const poolHalfPerp = Math.hypot(rx * Math.sin(relA), ry * Math.cos(relA));
+        const targetHalfW = Math.max(20, poolHalfPerp * 0.96);
+
+        const drawSoftConeLayer = (widthScale, peakAlpha, useCore = false) => {
+          const w0 = originHalfW * widthScale;
+          const w1 = targetHalfW * widthScale;
+          const grad = c.createLinearGradient(origX, origY, tx + Math.cos(beamDir) * w1 * 0.35, ty + Math.sin(beamDir) * w1 * 0.35);
+          const col = useCore ? coreRgb : rgb;
+          grad.addColorStop(0, rgbaStr(col, peakAlpha * 0.12));
+          grad.addColorStop(0.24, rgbaStr(col, peakAlpha * 0.68));
+          grad.addColorStop(0.72, rgbaStr(col, peakAlpha));
+          grad.addColorStop(0.92, rgbaStr(col, peakAlpha * 0.28));
+          grad.addColorStop(1, rgbaStr(col, 0));
+          c.fillStyle = grad;
+          c.beginPath();
+          c.moveTo(origX - perpX * w0, origY - perpY * w0);
+          c.lineTo(origX + perpX * w0, origY + perpY * w0);
+          c.lineTo(tx + perpX * w1, ty + perpY * w1);
+          // Smooth semicircular far cap curving gently around the spotlight pool (zero flat cut line!)
+          c.arc(tx, ty, w1, beamDir + Math.PI * 0.5, beamDir - Math.PI * 0.5, true);
+          c.closePath();
+          c.fill();
+        };
+
+        // 3 nested feathered layers -> silky volumetric cinema beam with soft edges
+        drawSoftConeLayer(1.04, 0.08 + 0.03 * breath, false);
+        drawSoftConeLayer(0.84, 0.11 + 0.05 * lock, false);
+        drawSoftConeLayer(0.54, 0.10 + 0.04 * breath, true);
+
+        // Subtle drifting illuminated dust motes inside the volumetric cone (fading near both ends)
+        c.save();
+        for (let m = 0; m < 10; m++) {
+          const frac = ((m * 0.113 + t * 0.08) % 0.80) + 0.10;
+          const lateral = Math.sin(t * 1.05 + m * 2.7) * 0.52;
+          const halfWAt = originHalfW + (targetHalfW - originHalfW) * frac;
+          const mx = origX + dx * frac + perpX * halfWAt * lateral;
+          const my = origY + dy * frac + perpY * halfWAt * lateral;
+          const moteA = Math.sin(((frac - 0.10) / 0.80) * Math.PI) * (0.28 + 0.24 * Math.sin(t * 4.2 + m * 1.9));
+          c.fillStyle = rgbaStr(coreRgb, moteA);
+          c.beginPath();
+          c.arc(mx, my, 1.3 + (m % 3) * 0.55, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.restore();
+      }
+
+      // 2. Morphing Illuminated Spotlight Pool at (tx, ty)
+      c.save();
+      c.translate(tx, ty);
+      c.rotate(angle);
+
+      // Soft outer atmospheric bloom halo
+      const haloR = Math.max(rx, ry) * (1.58 + 0.12 * breath);
+      const halo = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.32, 0, 0, haloR);
+      halo.addColorStop(0, rgbaStr(rgb, 0.06 + 0.04 * (1 - lock)));
+      halo.addColorStop(0.55, rgbaStr(rgb, 0.24 + 0.12 * lock));
+      halo.addColorStop(0.82, rgbaStr(rgb, 0.10 + 0.06 * breath));
+      halo.addColorStop(1, rgbaStr(rgb, 0));
+      c.fillStyle = halo;
+      c.beginPath();
+      c.arc(0, 0, haloR, 0, Math.PI * 2);
+      c.fill();
+
+      // Morphing spotlight pool contour (hollow-center luminous fill keeps physical cards legible!)
+      traceMorphingAperture(c, rx, ry, powerN, wobbleAmp, t * 2.1);
+      const poolGrad = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.12, 0, 0, Math.max(rx, ry) * 1.05);
+      poolGrad.addColorStop(0, rgbaStr(coreRgb, 0.08 + 0.05 * (1 - lock)));
+      poolGrad.addColorStop(0.62, rgbaStr(rgb, 0.16 + 0.07 * breath));
+      poolGrad.addColorStop(0.92, rgbaStr(coreRgb, 0.34 + 0.16 * lock));
+      poolGrad.addColorStop(1, rgbaStr(rgb, 0.08));
+      c.fillStyle = poolGrad;
+      c.fill();
+
+      // Luminous atmospheric rim outline
+      c.strokeStyle = rgbaStr(rgb, 0.65 + 0.30 * lock);
+      c.lineWidth = 2.2 + 1.4 * lock;
+      c.shadowColor = rgbaStr(rgb, 0.9);
+      c.shadowBlur = 14 + 10 * lock;
+      c.stroke();
+
+      // Subtle crisp inner highlight filament
       c.shadowBlur = 0;
-      c.strokeStyle = `rgba(255, 130, 42, ${0.32 + 0.18 * pulse})`;
-      c.lineWidth = 1.3;
-      c.setLineDash([7, 7]);
-      c.lineDashOffset = -t * 24;
-      c.strokeRect(x0 + 3, y0 + 3, fw - 6, fh - 6);
-      c.setLineDash([]);
+      c.strokeStyle = rgbaStr(coreRgb, 0.45 + 0.35 * lock);
+      c.lineWidth = 1.1;
+      c.stroke();
 
-      // 2. Fiery Sauron's Eye perched along the top rim staring straight down into the finding!
-      const eyeR = Math.max(17, Math.min(30, Math.min(fw, fh) * 0.22));
-      const eyeOnBottom = y0 < eyeR * 2.2;
-      const eyeX = cx + Math.sin(t * 1.3) * Math.min(14, fw * 0.12);
-      const eyeY = eyeOnBottom ? y0 + fh + eyeR * 0.45 : y0 - eyeR * 0.45;
-      const gazeAngle = Math.atan2(cy - eyeY, cx - eyeX);
-      drawSauronEye(c, eyeX, eyeY, eyeR, {
-        now,
-        alpha,
-        lockAmount: Math.min(1, alpha * 1.15),
-        gazeAngle,
-        accentHex: "#ff4814",
-        coreHex: "#ffe066",
-        showBeam: true,
-        beamLength: Math.hypot(cx - eyeX, cy - eyeY) * 1.25,
-      });
+      // When dwelling/stopped on a real finding, add subtle breathing focus corner ticks & soft pulse ring
+      if (lock > 0.28 && !isOffProjector) {
+        const tickAlpha = Math.min(1, (lock - 0.28) / 0.45);
+        const pad = 7;
+        const bx0 = -rx - pad, by0 = -ry - pad;
+        const bw = (rx + pad) * 2, bh = (ry + pad) * 2;
+        const cl = Math.max(12, Math.min(bw, bh) * 0.22);
+        c.strokeStyle = rgbaStr(coreRgb, 0.82 * tickAlpha);
+        c.lineWidth = 2.4;
+        c.lineCap = "round";
+        const drawTick = (x0, y0, sx, sy) => {
+          c.beginPath();
+          c.moveTo(x0, y0 + sy * cl);
+          c.lineTo(x0, y0);
+          c.lineTo(x0 + sx * cl, y0);
+          c.stroke();
+        };
+        drawTick(bx0, by0, 1, 1);
+        drawTick(bx0 + bw, by0, -1, 1);
+        drawTick(bx0 + bw, by0 + bh, -1, -1);
+        drawTick(bx0, by0 + bh, 1, -1);
 
-      // 3. Crisp diegetic tactical finding tag on the opposite rim from the Eye
-      const badgeY = eyeOnBottom ? y0 - 16 : y0 + fh + 16;
-      drawOffBoardFindingBadge(c, cx, badgeY, theme, alpha, canvasW, canvasH);
+        // Gentle expanding atmospheric sonar ripple while inspecting
+        const wave = (t * 0.65) % 1;
+        traceMorphingAperture(c, rx * (1 + wave * 0.34), ry * (1 + wave * 0.34), powerN, 0, 0);
+        c.strokeStyle = rgbaStr(rgb, (1 - wave) * 0.42 * tickAlpha);
+        c.lineWidth = 1.6;
+        c.stroke();
+      }
+      c.restore();
+
+      // 3. Diegetic finding callout badge ONLY while pausing on a real discovery!
+      if (findingTheme && lock > 0.32) {
+        const badgeAlpha = Math.min(1, (lock - 0.32) / 0.35) * alpha;
+        let badgeX = tx;
+        let badgeY;
+        if (isOffProjector) {
+          badgeX = tx + (tx < width * 0.5 ? rx * 0.95 + 16 : -(rx * 0.95 + 16));
+          badgeY = ty > height * 0.5 ? (ty - ry - 22) : (ty + ry + 22);
+        } else {
+          badgeY = ty > height * 0.5 ? (ty - ry - 22) : (ty + ry + 22);
+        }
+        drawOffBoardFindingBadge(c, badgeX, badgeY, findingTheme, badgeAlpha, width, height);
+      }
     } finally {
       c.restore();
     }
   }
 
-  // Fiery Sauron's Eye Edge Gaze Flare when a dramatic off-board player finding sits just past
-  // the projector's physical throw — stares directly outward toward that player with finding callout!
-  function drawOffProjectorSauronEdgeFlare(c, width, height, targetX, targetY, now, alpha, spot) {
-    if (alpha <= 0.015) return;
-    const cx = width * 0.5;
-    const cy = height * 0.5;
-    const dx = targetX - cx;
-    const dy = targetY - cy;
-    const len = Math.hypot(dx, dy);
-    if (len < 1) return;
-
-    const theme = getFindingTheme(spot?.category, spot?.label);
-    const eyeR = Math.max(18, Math.min(28, Math.min(width, height) * 0.026));
-    const insetX = Math.max(eyeR * 2.15, Math.min(76, width * 0.06));
-    const insetY = Math.max(eyeR * 1.85, Math.min(68, height * 0.075));
-    const halfW = Math.max(10, cx - insetX);
-    const halfH = Math.max(10, cy - insetY);
-    const tx = Math.abs(dx) > 1e-5 ? halfW / Math.abs(dx) : Infinity;
-    const ty = Math.abs(dy) > 1e-5 ? halfH / Math.abs(dy) : Infinity;
-    const scale = Math.min(tx, ty);
-    const ex = cx + dx * scale;
-    const ey = cy + dy * scale;
-    const angle = Math.atan2(dy, dx);
-
-    drawSauronEye(c, ex, ey, eyeR, {
-      now,
-      alpha,
-      lockAmount: Math.min(1, alpha * 1.1),
-      gazeAngle: angle,
-      accentHex: "#ff4814",
-      coreHex: "#ffe066",
-      showBeam: true,
-      beamLength: eyeR * 3.4,
-    });
-
-    // Place the dramatic finding tag clearly above/below the edge Eye (never overlapping its iris or flames!)
-    const bx = ex + (ex < cx ? eyeR * 1.25 : -eyeR * 1.25);
-    const by = ey > cy ? (ey - eyeR * 1.75) : (ey + eyeR * 1.75);
-    drawOffBoardFindingBadge(c, bx, by, theme, alpha, width, height);
-  }
-
-  // Off-board dynamic tabletop focus layer ONLY (keeps the main game board separate for the
-  // on-board Sauron's Eye hunt, and strictly masks out both the game board and the Xeno Hive HUD!).
+  // Off-board dynamic roving searchlight layer ONLY (main board uses the classic crimson scan sweep,
+  // and this layer strictly masks out BOTH the game board AND the Xeno Hive HUD / Trigger Pad!).
   function drawOffBoardScanFocusLayer(c, width, height, {
     now,
     alpha,
@@ -722,12 +666,222 @@ function createXenoHudController() {
     dashMetrics,
     remapPoint,
   }) {
+    if (alpha <= 0.005) return;
     const spots = Array.isArray(scanFocus?.tableSpots) ? scanFocus.tableSpots : [];
-    if (alpha <= 0.005 || !spots.length) return;
+    const t = now * 0.001;
+
+    // Build real off-board waypoints from detected findings + organic tabletop patrol points
+    const resolveSpotCoords = (spot) => {
+      let tx = null, ty = null, tw = null, th = null;
+      if (output) {
+        if (Number.isFinite(spot.px) && Number.isFinite(spot.py)) {
+          tx = spot.px * width;
+          ty = spot.py * height;
+          tw = (spot.pw || 0.14) * width;
+          th = (spot.ph || 0.16) * height;
+        } else if (typeof remapPoint === "function" && Number.isFinite(spot.bx) && Number.isFinite(spot.by)) {
+          const mp = remapPoint(spot.bx, spot.by);
+          if (mp && Number.isFinite(mp.x) && Number.isFinite(mp.y)) {
+            tx = mp.x * width;
+            ty = mp.y * height;
+            tw = (spot.bw || 0.16) * width * 0.7;
+            th = (spot.bh || 0.18) * height * 0.7;
+          }
+        }
+      } else if (dashMetrics && Number.isFinite(spot.bx) && Number.isFinite(spot.by)) {
+        tx = dashMetrics.boardX + spot.bx * dashMetrics.boardW;
+        ty = dashMetrics.boardY + spot.by * dashMetrics.boardH;
+        tw = (spot.bw || 0.18) * dashMetrics.boardW;
+        th = (spot.bh || 0.20) * dashMetrics.boardH;
+      } else if (Number.isFinite(spot.px) && Number.isFinite(spot.py)) {
+        tx = spot.px * width;
+        ty = spot.py * height;
+        tw = (spot.pw || 0.14) * width;
+        th = (spot.ph || 0.16) * height;
+      }
+      if (!Number.isFinite(tx) || !Number.isFinite(ty)) return null;
+      const isOff = Boolean(spot.offProjector || tx < 24 || tx > width - 24 || ty < 24 || ty > height - 24);
+      let drawX = tx;
+      let drawY = ty;
+      if (isOff) {
+        // Clamp off-projector target cleanly onto the visible rim facing the player
+        const cx = width * 0.5, cy = height * 0.5;
+        const dx = tx - cx, dy = ty - cy;
+        const insetX = Math.max(46, Math.min(72, width * 0.055));
+        const insetY = Math.max(44, Math.min(68, height * 0.068));
+        const halfW = Math.max(10, cx - insetX);
+        const halfH = Math.max(10, cy - insetY);
+        const s = Math.min(
+          Math.abs(dx) > 1e-5 ? halfW / Math.abs(dx) : Infinity,
+          Math.abs(dy) > 1e-5 ? halfH / Math.abs(dy) : Infinity,
+        );
+        drawX = cx + dx * s;
+        drawY = cy + dy * s;
+      }
+      const theme = getFindingTheme(spot.category, spot.label);
+      return {
+        x: drawX,
+        y: drawY,
+        rx: isOff ? Math.max(30, Math.min(48, Math.min(width, height) * 0.05)) : Math.max(44, Math.min(125, (tw || 120) * 0.48)),
+        ry: isOff ? Math.max(26, Math.min(42, Math.min(width, height) * 0.044)) : Math.max(40, Math.min(115, (th || 120) * 0.48)),
+        isFinding: true,
+        isOffProjector: isOff,
+        theme,
+        dwellSec: 2.9,
+      };
+    };
+
+    const pointInPoly = (px, py, poly) => {
+      if (!Array.isArray(poly) || poly.length < 3) return false;
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i], [xj, yj] = poly[j];
+        if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)) inside = !inside;
+      }
+      return inside;
+    };
+
+    const waypoints = [];
+    for (const spot of spots) {
+      const wp = resolveSpotCoords(spot);
+      if (wp) waypoints.push(wp);
+    }
+
+    // Add organic off-board roaming sweep anchors in real visible table margins (outside board & HUD)
+    // so the searchlight visibly wanders around the table and pauses on findings!
+    const roamCandidates = [
+      [0.10, 0.24],
+      [0.11, 0.76],
+      [0.44, 0.07],
+      [0.46, 0.93],
+      [0.91, 0.16],
+      [0.90, 0.84],
+    ];
+    const validRoam = [];
+    for (const [ux, uy] of roamCandidates) {
+      const rxp = ux * width;
+      const ryp = uy * height;
+      if (pointInPoly(rxp, ryp, boardPoly)) continue;
+      if (pointInPoly(rxp, ryp, hudPixelCorners)) continue;
+      if (waypoints.some(w => Math.hypot(w.x - rxp, w.y - ryp) < Math.min(width, height) * 0.14)) continue;
+      validRoam.push({
+        x: rxp,
+        y: ryp,
+        rx: Math.max(42, Math.min(82, Math.min(width, height) * 0.085)),
+        ry: Math.max(32, Math.min(62, Math.min(width, height) * 0.062)),
+        isFinding: false,
+        isOffProjector: false,
+        theme: null,
+        dwellSec: 0.65,
+      });
+    }
+
+    // Interleave roaming sweep points with findings so the beam sweeps smoothly across the table
+    // and lingers meaningfully on every genuine discovery!
+    const path = [];
+    if (waypoints.length) {
+      for (let i = 0; i < waypoints.length; i++) {
+        path.push(waypoints[i]);
+        if (validRoam.length) {
+          path.push(validRoam[i % validRoam.length]);
+        }
+      }
+    } else {
+      for (const r of validRoam.slice(0, 4)) path.push(r);
+    }
+    if (!path.length) return;
+
+    // Build variable-duration timeline (longer dwell on real findings, quick sweep on roam points)
+    const glideSec = 1.55;
+    const segDurs = path.map(wp => glideSec + wp.dwellSec);
+    const totalCycle = segDurs.reduce((s, d) => s + d, 0);
+    let cycleT = ((t % totalCycle) + totalCycle) % totalCycle;
+    let curIdx = 0;
+    for (let i = 0; i < path.length; i++) {
+      if (cycleT < segDurs[i]) { curIdx = i; break; }
+      cycleT -= segDurs[i];
+    }
+    const prevIdx = (curIdx - 1 + path.length) % path.length;
+    const fromWp = path[prevIdx];
+    const toWp = path[curIdx];
+
+    const roamRgb = sampleAtmosphericRoamRgb(t);
+    const fromRgb = fromWp.theme ? fromWp.theme.rgb : roamRgb;
+    const toRgb = toWp.theme ? toWp.theme.rgb : roamRgb;
+    const fromCore = fromWp.theme ? fromWp.theme.coreRgb : [255, 238, 195];
+    const toCore = toWp.theme ? toWp.theme.coreRgb : [255, 238, 195];
+
+    let curX = toWp.x;
+    let curY = toWp.y;
+    let curRx = toWp.rx;
+    let curRy = toWp.ry;
+    let curAngle = 0;
+    let lockAmount = 0;
+    let curRgb = toRgb;
+    let curCoreRgb = toCore;
+    let powerN = 2.1;
+    let wobbleAmp = 0.04;
+
+    if (cycleT < glideSec && path.length > 1) {
+      const f = cycleT / glideSec;
+      // Smooth cubic ease with gentle deceleration as the light-cone zeroes in on the target
+      const ease = f * f * (3 - 2 * f);
+      const mx = (fromWp.x + toWp.x) * 0.5;
+      const my = (fromWp.y + toWp.y) * 0.5;
+      const ddx = toWp.x - fromWp.x;
+      const ddy = toWp.y - fromWp.y;
+      const arcSign = (curIdx % 2 === 0 ? 1 : -1) * 0.14;
+      const ctrlX = mx - ddy * arcSign;
+      const ctrlY = my + ddx * arcSign;
+      const inv = 1 - ease;
+      curX = inv * inv * fromWp.x + 2 * inv * ease * ctrlX + ease * ease * toWp.x;
+      curY = inv * inv * fromWp.y + 2 * inv * ease * ctrlY + ease * ease * toWp.y;
+
+      const tanX = 2 * inv * (ctrlX - fromWp.x) + 2 * ease * (toWp.x - ctrlX);
+      const tanY = 2 * inv * (ctrlY - fromWp.y) + 2 * ease * (toWp.y - ctrlY);
+      const travelAngle = Math.hypot(tanX, tanY) > 1e-3 ? Math.atan2(tanY, tanX) : 0;
+
+      // Morph into an elongated sweeping searchlight oval mid-flight, then smooth into target shape!
+      const midFlight = Math.sin(ease * Math.PI);
+      const baseRx = fromWp.rx + (toWp.rx - fromWp.rx) * ease;
+      const baseRy = fromWp.ry + (toWp.ry - fromWp.ry) * ease;
+      curRx = baseRx * (1 + 0.34 * midFlight);
+      curRy = baseRy * (1 - 0.18 * midFlight);
+      curAngle = travelAngle * midFlight;
+      curRgb = lerpRgb(fromRgb, toRgb, ease);
+      curCoreRgb = lerpRgb(fromCore, toCore, ease);
+      // Gradually ramp lock on final 25% of approach if destination is a real finding
+      lockAmount = toWp.isFinding ? Math.max(0, (f - 0.72) / 0.28) * 0.65 : 0;
+      powerN = 2.0 + 0.45 * Math.sin(t * 0.95) + lockAmount * 1.4;
+      wobbleAmp = 0.055 * (1 - lockAmount * 0.7);
+    } else {
+      const dwellF = (cycleT - glideSec) / Math.max(0.1, toWp.dwellSec);
+      const fadeIn = Math.min(1, dwellF / 0.16);
+      const fadeOut = Math.min(1, (1 - dwellF) / 0.16);
+      const env = Math.min(fadeIn, fadeOut);
+      lockAmount = toWp.isFinding ? Math.max(0.25, env) : 0.18 * env;
+
+      // Subtle curious searching drift while lingering over the spot
+      const driftR = toWp.isFinding ? 5.5 : 14;
+      curX = toWp.x + Math.cos(t * 1.9) * driftR;
+      curY = toWp.y + Math.sin(t * 1.5) * driftR * 0.8;
+      // Gently morph shape while dwelling (rounded rectangular scanner aperture on findings, organic oval on patrol)
+      const shapeBreath = 0.05 * Math.sin(t * 2.6);
+      curRx = toWp.rx * (1 + shapeBreath);
+      curRy = toWp.ry * (1 - shapeBreath * 0.6);
+      curAngle = toWp.isFinding ? Math.sin(t * 1.2) * 0.04 : Math.sin(t * 0.85) * 0.35;
+      curRgb = toWp.theme ? lerpRgb(roamRgb, toWp.theme.rgb, 0.35 + 0.65 * lockAmount) : roamRgb;
+      curCoreRgb = toWp.theme ? toWp.theme.coreRgb : [255, 238, 195];
+      powerN = toWp.isFinding ? (2.2 + 1.85 * lockAmount) : (2.0 + 0.55 * (0.5 + 0.5 * Math.sin(t * 1.1)));
+      wobbleAmp = toWp.isFinding ? 0.015 * (1 - lockAmount * 0.7) : 0.06;
+    }
+
+    const [origX, origY] = findBoardPerimeterAnchor(boardPoly, curX, curY, width * 0.5, height * 0.5);
+
     c.save();
     try {
       // Strict exclusion mask: keep both the Xeno Hive HUD (+10px) AND the main game board clear
-      // so off-board animations NEVER bleed onto the board or Trigger Pad!
+      // so the off-board searchlight cone NEVER bleeds onto the board or Trigger Pad!
       c.beginPath();
       c.rect(0, 0, width, height);
       if (Array.isArray(hudPixelCorners) && hudPixelCorners.length === 4) {
@@ -751,53 +905,24 @@ function createXenoHudController() {
       }
       c.clip("evenodd");
 
-      const spotAlphas = computeOffBoardSpotAlphas(spots, now);
-      for (const spot of spots) {
-        const spotA = (spotAlphas.get(spot.id) ?? 0) * alpha;
-        if (spotA <= 0.015) continue;
-
-        let tx = null;
-        let ty = null;
-        let tw = null;
-        let th = null;
-        if (output) {
-          if (Number.isFinite(spot.px) && Number.isFinite(spot.py)) {
-            tx = spot.px * width;
-            ty = spot.py * height;
-            tw = (spot.pw || 0.14) * width;
-            th = (spot.ph || 0.16) * height;
-          } else if (typeof remapPoint === "function" && Number.isFinite(spot.bx) && Number.isFinite(spot.by)) {
-            const mp = remapPoint(spot.bx, spot.by);
-            if (mp && Number.isFinite(mp.x) && Number.isFinite(mp.y)) {
-              tx = mp.x * width;
-              ty = mp.y * height;
-              tw = (spot.bw || 0.16) * width * 0.7;
-              th = (spot.bh || 0.18) * height * 0.7;
-            }
-          }
-        } else if (dashMetrics && Number.isFinite(spot.bx) && Number.isFinite(spot.by)) {
-          tx = dashMetrics.boardX + spot.bx * dashMetrics.boardW;
-          ty = dashMetrics.boardY + spot.by * dashMetrics.boardH;
-          tw = (spot.bw || 0.18) * dashMetrics.boardW;
-          th = (spot.bh || 0.20) * dashMetrics.boardH;
-        } else if (Number.isFinite(spot.px) && Number.isFinite(spot.py)) {
-          tx = spot.px * width;
-          ty = spot.py * height;
-          tw = (spot.pw || 0.14) * width;
-          th = (spot.ph || 0.16) * height;
-        }
-
-        if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
-        const isOutsideCanvas = spot.offProjector
-          || tx < 24 || tx > width - 24
-          || ty < 24 || ty > height - 24;
-
-        if (isOutsideCanvas) {
-          drawOffProjectorSauronEdgeFlare(c, width, height, tx, ty, now, spotA, spot);
-        } else {
-          drawOffBoardSauronLock(c, tx, ty, tw, th, now, spotA, spot, width, height);
-        }
-      }
+      drawOffBoardSearchlightCone(c, width, height, {
+        origX,
+        origY,
+        tx: curX,
+        ty: curY,
+        rx: curRx,
+        ry: curRy,
+        angle: curAngle,
+        powerN,
+        wobbleAmp,
+        rgb: curRgb,
+        coreRgb: curCoreRgb,
+        lockAmount,
+        isOffProjector: Boolean(toWp.isOffProjector && cycleT >= glideSec * 0.72),
+        findingTheme: toWp.isFinding ? toWp.theme : null,
+        now,
+        alpha,
+      });
     } finally {
       c.restore();
     }
@@ -813,145 +938,62 @@ function createXenoHudController() {
     return spotlightMaskCtx;
   }
 
-  // On-Board "Sauron's Eye" Hunt & Lock-On Scanner:
-  // Glides fluidly across the game board along curved predatory paths and pauses briefly (~2.2s)
-  // over interesting rooms (Characters, Larvae, Aliens, Fire, Combat) — constricting its fiery
-  // vertical slit pupil and illuminating the inspected room polygon in molten amber-crimson!
-  function drawSauronBoardHunt(c, width, height, now, alpha = 1, {
-    scanFocus = null,
-    findRoomByName = null,
-    includeDarkVeil = true,
-  } = {}) {
+  // Classic on-board crimson scanning sweep across the game board
+  function drawFullBoardScanningSweep(c, width, height, now, alpha = 1, { includeDarkVeil = true } = {}) {
     const t = now * 0.001;
-    // Assemble compelling board waypoints (live scanFocus rooms first + organic ship patrol anchors)
-    const waypoints = [];
-    const seenIds = new Set();
-    if (Array.isArray(scanFocus?.rooms) && typeof findRoomByName === "function") {
-      for (const item of scanFocus.rooms) {
-        const room = findRoomByName(item.room);
-        const ctr = roomCentroid(room, width, height);
-        if (!ctr || seenIds.has(item.room)) continue;
-        seenIds.add(item.room);
-        waypoints.push({ x: ctr[0], y: ctr[1], room, isInterest: true, weight: item.weight ?? 0.9 });
-      }
-    }
-    const patrolAnchors = [
-      [0.24, 0.34],
-      [0.52, 0.28],
-      [0.76, 0.44],
-      [0.44, 0.68],
-      [0.68, 0.72],
-    ];
-    for (const [ux, uy] of patrolAnchors) {
-      if (waypoints.length >= 4) break;
-      const px = ux * width;
-      const py = uy * height;
-      const tooClose = waypoints.some(w => Math.hypot(w.x - px, w.y - py) < width * 0.16);
-      if (!tooClose) waypoints.push({ x: px, y: py, room: null, isInterest: false, weight: 0.65 });
-    }
-    if (!waypoints.length) {
-      waypoints.push({ x: width * 0.5, y: height * 0.5, room: null, isInterest: false, weight: 0.7 });
-    }
-
-    // Timing: 1.15s organic curved glide -> 2.25s dramatic Lock-On dwell per waypoint
-    const glideDur = 1.15;
-    const dwellDur = 2.25;
-    const slotDur = glideDur + dwellDur;
-    const totalSlots = waypoints.length;
-    const cyclePos = (t / slotDur) % totalSlots;
-    const curIdx = Math.floor(cyclePos);
-    const prevIdx = (curIdx - 1 + totalSlots) % totalSlots;
-    const localT = (cyclePos - curIdx) * slotDur;
-    const fromWp = waypoints[prevIdx];
-    const toWp = waypoints[curIdx];
-
-    let eyeX = toWp.x;
-    let eyeY = toWp.y;
-    let lockAmount = 0;
-    let gazeAngle = Math.atan2(toWp.y - fromWp.y, toWp.x - fromWp.x);
-
-    if (localT < glideDur && totalSlots > 1) {
-      const f = localT / glideDur;
-      const ease = f * f * (3 - 2 * f);
-      // Curved quadratic arc so the Eye swoops organically like a searching beam instead of rigid linear rails
-      const mx = (fromWp.x + toWp.x) * 0.5;
-      const my = (fromWp.y + toWp.y) * 0.5;
-      const dx = toWp.x - fromWp.x;
-      const dy = toWp.y - fromWp.y;
-      const arcSign = (curIdx % 2 === 0 ? 1 : -1) * 0.16;
-      const ctrlX = mx - dy * arcSign;
-      const ctrlY = my + dx * arcSign;
-      const inv = 1 - ease;
-      eyeX = inv * inv * fromWp.x + 2 * inv * ease * ctrlX + ease * ease * toWp.x;
-      eyeY = inv * inv * fromWp.y + 2 * inv * ease * ctrlY + ease * ease * toWp.y;
-      // Tangent gaze angle looking ahead toward destination
-      const tanX = 2 * inv * (ctrlX - fromWp.x) + 2 * ease * (toWp.x - ctrlX);
-      const tanY = 2 * inv * (ctrlY - fromWp.y) + 2 * ease * (toWp.y - ctrlY);
-      if (Math.hypot(tanX, tanY) > 1e-3) gazeAngle = Math.atan2(tanY, tanX);
-      lockAmount = Math.max(0, (f - 0.72) / 0.28) * 0.55;
-    } else {
-      const dwellF = (localT - glideDur) / dwellDur;
-      const fadeIn = Math.min(1, dwellF / 0.16);
-      const fadeOut = Math.min(1, (1 - dwellF) / 0.16);
-      lockAmount = Math.max(0.25, Math.min(1, Math.min(fadeIn, fadeOut)));
-      // Subtle micro-hover stalking motion while locked onto the room
-      eyeX = toWp.x + Math.cos(t * 2.4) * Math.max(3, width * 0.005);
-      eyeY = toWp.y + Math.sin(t * 1.9) * Math.max(3, height * 0.006);
-      gazeAngle = Math.atan2(toWp.y - height * 0.5, toWp.x - width * 0.5) + Math.sin(t * 1.6) * 0.35;
-    }
+    const progress = ((t * 0.42) % 1.28) - 0.14;
+    const beamX = progress * width;
+    const trailW = Math.max(90, width * 0.20);
 
     c.save();
     c.globalAlpha = Math.max(0, Math.min(1, alpha));
     try {
       if (includeDarkVeil) {
-        // Atmospheric dark shadow veil across the ship so Sauron's Eye & locked room blaze dramatically
-        c.fillStyle = "rgba(0, 0, 0, 0.36)";
+        // Subtle dark veil on the board so the crimson beam & reticles pop dramatically over running animations
+        c.fillStyle = "rgba(0, 0, 0, 0.34)";
         c.fillRect(0, 0, width, height);
       }
 
-      // Faint trailing fiery search path behind the Eye
-      if (totalSlots > 1) {
-        const trailGrad = c.createLinearGradient(fromWp.x, fromWp.y, eyeX, eyeY);
-        trailGrad.addColorStop(0, "rgba(255, 50, 12, 0)");
-        trailGrad.addColorStop(1, `rgba(255, 110, 24, ${0.32 * (1 - lockAmount * 0.65)})`);
-        c.strokeStyle = trailGrad;
-        c.lineWidth = Math.max(2.5, width * 0.003);
+      // Trailing crimson holographic wash behind the moving laser
+      const grad = c.createLinearGradient(beamX - trailW, 0, beamX + trailW * 0.18, 0);
+      grad.addColorStop(0, "rgba(255, 18, 48, 0)");
+      grad.addColorStop(0.55, "rgba(255, 22, 54, 0.18)");
+      grad.addColorStop(0.86, "rgba(255, 34, 68, 0.52)");
+      grad.addColorStop(0.95, "rgba(255, 190, 200, 0.85)");
+      grad.addColorStop(1, "rgba(255, 34, 68, 0)");
+      c.fillStyle = grad;
+      c.fillRect(beamX - trailW, 0, trailW * 1.18, height);
+
+      // Razor-sharp glowing laser core line
+      c.strokeStyle = "#ff2a4a";
+      c.lineWidth = Math.max(4, width * 0.0045);
+      c.shadowColor = "#ff1e42";
+      c.shadowBlur = 24;
+      c.beginPath();
+      c.moveTo(beamX, 0);
+      c.lineTo(beamX, height);
+      c.stroke();
+
+      c.strokeStyle = "#ffe5ea";
+      c.lineWidth = Math.max(1.5, width * 0.0015);
+      c.shadowBlur = 8;
+      c.beginPath();
+      c.moveTo(beamX, 0);
+      c.lineTo(beamX, height);
+      c.stroke();
+      c.shadowBlur = 0;
+
+      // Subtle telemetry scan ticks trailing inside the beam
+      const tickStep = Math.max(36, Math.round(height / 16));
+      c.strokeStyle = "rgba(255, 95, 120, 0.45)";
+      c.lineWidth = 1.5;
+      for (let y = tickStep * 0.5; y < height; y += tickStep) {
+        const len = 10 + 14 * (0.5 + 0.5 * Math.sin(t * 7 + y * 0.08));
         c.beginPath();
-        c.moveTo(fromWp.x, fromWp.y);
-        c.lineTo(eyeX, eyeY);
+        c.moveTo(beamX - len, y);
+        c.lineTo(beamX - 2, y);
         c.stroke();
       }
-
-      // When locking onto an actual interesting board room, ignite its hex polygon rim in molten flame!
-      if (toWp.room && lockAmount > 0.15) {
-        const pulse = 0.5 + 0.5 * Math.sin(t * 6.4);
-        if (traceRoomPoly(c, toWp.room, width, height)) {
-          c.fillStyle = `rgba(255, 72, 18, ${(0.14 + 0.10 * pulse) * lockAmount})`;
-          c.fill();
-          c.strokeStyle = `rgba(255, 128, 32, ${(0.72 + 0.28 * pulse) * lockAmount})`;
-          c.lineWidth = Math.max(4, width * 0.0055);
-          c.shadowColor = "#ff3b10";
-          c.shadowBlur = 18 * lockAmount;
-          c.stroke();
-          c.strokeStyle = `rgba(255, 240, 185, ${0.65 * lockAmount})`;
-          c.lineWidth = Math.max(1.5, width * 0.0018);
-          c.shadowBlur = 0;
-          c.stroke();
-        }
-      }
-
-      // Draw the fiery Eye of Sauron itself
-      const eyeR = Math.max(24, Math.min(54, Math.min(width, height) * 0.048));
-      drawSauronEye(c, eyeX, eyeY, eyeR, {
-        now,
-        alpha: 1,
-        lockAmount: toWp.isInterest ? lockAmount : lockAmount * 0.55,
-        gazeAngle,
-        accentHex: "#ff4814",
-        coreHex: "#ffe066",
-        showBeam: true,
-        beamLength: eyeR * (3.6 - 1.2 * lockAmount),
-      });
     } finally {
       c.restore();
     }
@@ -1018,11 +1060,8 @@ function createXenoHudController() {
 
     if (scanSweepAlpha > 0.005) {
       const scanEase = scanSweepAlpha * scanSweepAlpha * (3 - 2 * scanSweepAlpha);
-      // Fiery Sauron's Eye prowling across the board & pausing briefly on interesting rooms!
-      drawSauronBoardHunt(c, width, height, now, scanEase, {
-        scanFocus: wantScan ? (match?.scanFocus ?? lastScanFocus) : lastScanFocus,
-        findRoomByName,
-      });
+      // Classic board-only crimson scanning sweep across the game board
+      drawFullBoardScanningSweep(c, width, height, now, scanEase);
     }
 
     const highlights = hasLiveHighlights ? liveHighlights : lastSpotlightHighlights;
