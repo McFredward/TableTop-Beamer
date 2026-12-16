@@ -1,6 +1,8 @@
 import {
-  DOT_BITS, projectorDots, registerBoard, registerProjector, registerProjectorPlane, localContrast,
-  detectDots, measureGrid, refineProjectionGrid, normalizeGrid,
+  DOT_BITS, projectorDots, PROJECTOR_BOUNDARY_DOTS, PROJECTOR_BEAM_BORDER_PATH,
+  registerBoard, registerProjector, registerProjectorPlane, localContrast,
+  detectDots, matchProjectorBoundaryDots, measureBeamBorderLine, refineRegisteredProjectorWithBoundary,
+  measureGrid, refineProjectionGrid, normalizeGrid,
   gridPoint, distance,
 } from "./calibration-math.js";
 import {
@@ -186,7 +188,53 @@ async function runTableCalibration(cv, board, session, signal, progress) {
     bits.push(localContrast(cv, (await capture(session.id, { points: pattern }, signal, false, 1920, lockedSize)).gray));
   }
 
-  const registeredProjector = registerProjectorPlane(cv, dark, lit, bits, unlit.size);
+  let registeredProjector = registerProjectorPlane(cv, dark, lit, bits, unlit.size);
+
+  // Measure the physical projector boundaries directly via two dedicated low-AE test patterns:
+  // 1) 28 perimeter anchor dots at 1.4% inset along all 4 projector edges
+  // 2) A crisp 4-edge beam border line right at 0.2%..99.8% of the projector framebuffer
+  // This replaces interior-to-border extrapolation with direct measured ground truth on the table!
+  let beamBorderInfo = null;
+  try {
+    progress("Measuring projector beam boundaries on the table…");
+    const boundaryPoints = PROJECTOR_BOUNDARY_DOTS.map(({ x, y }) => ({ x, y }));
+    const boundaryFrame = (await capture(session.id, { points: boundaryPoints }, signal, false, 1920, lockedSize)).gray;
+    const detectedBoundary = detectDots(cv, dark, localContrast(cv, boundaryFrame));
+    const boundaryDotPairs = matchProjectorBoundaryDots(detectedBoundary, registeredProjector, unlit.size, lockedSize);
+
+    progress("Verifying full projector frame border…");
+    const borderFrame = (await capture(session.id, { paths: [PROJECTOR_BEAM_BORDER_PATH] }, signal, false, 1920, lockedSize)).gray;
+    const borderMeasured = measureBeamBorderLine(unlit.gray, borderFrame, registeredProjector, unlit.size);
+    beamBorderInfo = borderMeasured.edges;
+
+    const allBoundaryPairs = [...boundaryDotPairs, ...borderMeasured.pairs];
+    if (allBoundaryPairs.length >= 2) {
+      registeredProjector = refineRegisteredProjectorWithBoundary(
+        registeredProjector,
+        allBoundaryPairs,
+        lockedSize.width,
+        lockedSize.height,
+        unlit.size,
+      );
+    }
+    console.info("[auto-calibration] beam boundary test:", {
+      boundaryDots: boundaryDotPairs.length,
+      borderLinePts: borderMeasured.pairs.length,
+      borderSides: Object.fromEntries(
+        Object.entries(borderMeasured.edges).map(([k, v]) => [k, v ? { count: v.count, medOffPx: v.medianOffsetPx } : null]),
+      ),
+      lens: {
+        k1: Number((registeredProjector.lensK1 ?? 0).toFixed(4)),
+        k2: Number((registeredProjector.lensK2 ?? 0).toFixed(4)),
+        cx0: Number((registeredProjector.lensCenter?.x ?? 0.5).toFixed(3)),
+        cy0: Number((registeredProjector.lensCenter?.y ?? 0.5).toFixed(3)),
+      },
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    console.warn("[auto-calibration] Projector beam-boundary test pattern skipped:", error?.message || error);
+  }
+
   progress("Detecting table boundary and shape…");
   const projectorQuadInCam = [
     { x: 0, y: 0 },
@@ -259,8 +307,9 @@ async function runTableCalibration(cv, board, session, signal, progress) {
         size: unlit.size,
         dark: native,
         scale: native.width / unlit.gray.width,
-        searchPx: 18,
-        maxStepPx: 10,
+        searchPx: 26,
+        maxStepPx: 12,
+        maxPasses: 6,
         clampToBounds: true,
         edgeInsetPx: 0,
         allowPartialSides: true,
@@ -300,6 +349,15 @@ async function runTableCalibration(cv, board, session, signal, progress) {
   }
 
   const refinedGrid = normalizeGrid(finalGridPx, unlit.size);
+  const gridRows = finalGridPx.points.length;
+  const gridCols = finalGridPx.points[0].length;
+  const finalClippedEdges = {
+    top: finalGridPx.points[0].some(pt => pt.y <= 0.75),
+    bottom: finalGridPx.points[gridRows - 1].some(pt => pt.y >= unlit.size.height - 0.75),
+    left: finalGridPx.points.some(row => row[0].x <= 0.75),
+    right: finalGridPx.points.some(row => row[gridCols - 1].x >= unlit.size.width - 0.75),
+  };
+  const finalClippedToProjector = Object.values(finalClippedEdges).some(Boolean);
   let savedGlobalRigScale = null;
   try {
     const rs = await jsonRequest("/api/platform/rig-scale", null, signal);
@@ -335,8 +393,9 @@ async function runTableCalibration(cv, board, session, signal, progress) {
     defaults: [],
     tableShape: finalTableShape,
     rectified: finalRectified,
-    clippedToProjector: primary.fitted.clippedToProjector,
-    clippedEdges: primary.fitted.clippedEdges ?? null,
+    clippedToProjector: finalClippedToProjector,
+    clippedEdges: finalClippedEdges,
+    boundaryAnchors: registeredProjector.boundaryCount ?? 0,
     planePoints: registeredProjector.count,
     verified: refined.matches.length,
     error: refined.error,
@@ -357,8 +416,8 @@ async function runTableCalibration(cv, board, session, signal, progress) {
           grid: refinedGrid,
           tableShape: finalTableShape,
           rectified: finalRectified,
-          clippedToProjector: primary.fitted.clippedToProjector,
-          clippedEdges: primary.fitted.clippedEdges ?? null,
+          clippedToProjector: finalClippedToProjector,
+          clippedEdges: finalClippedEdges,
           verified: refined.matches.length,
           error: refined.error,
           perimeter: perimeterSummary,

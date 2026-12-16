@@ -12,6 +12,27 @@ export const projectorDots = Array.from({ length: DOT_COLUMNS * DOT_ROWS }, (_, 
 }));
 export const DOT_BITS = Math.ceil(Math.log2(projectorDots.length + 1));
 
+// Perimeter anchor dots right along the physical projector beam borders (margin = 1.4%)
+// so wide-angle camera/projector optics near y=0, y=1, x=0, x=1 are measured directly
+// instead of extrapolated from the interior 9x7 grid (which stops 7.1% from top/bottom).
+const BOUNDARY_DOT_MARGIN = 0.014;
+export const PROJECTOR_BOUNDARY_DOTS = Object.freeze([
+  ...[0.06, 0.17, 0.28, 0.39, 0.50, 0.61, 0.72, 0.83, 0.94].map((x, i) => ({ id: 1001 + i, side: "top", x, y: BOUNDARY_DOT_MARGIN })),
+  ...[0.06, 0.17, 0.28, 0.39, 0.50, 0.61, 0.72, 0.83, 0.94].map((x, i) => ({ id: 1011 + i, side: "bottom", x, y: 1 - BOUNDARY_DOT_MARGIN })),
+  ...[0.16, 0.33, 0.50, 0.67, 0.84].map((y, i) => ({ id: 1021 + i, side: "left", x: BOUNDARY_DOT_MARGIN, y })),
+  ...[0.16, 0.33, 0.50, 0.67, 0.84].map((y, i) => ({ id: 1031 + i, side: "right", x: 1 - BOUNDARY_DOT_MARGIN, y })),
+]);
+
+// Crisp full-beam perimeter frame (2px inside [0..1]x[0..1] on 1080p) used during table
+// calibration to directly observe all 4 physical projector edges in camera space.
+export const BEAM_BORDER_MARGIN = 0.002;
+export const PROJECTOR_BEAM_BORDER_PATH = Object.freeze([
+  { x: BEAM_BORDER_MARGIN, y: BEAM_BORDER_MARGIN },
+  { x: 1 - BEAM_BORDER_MARGIN, y: BEAM_BORDER_MARGIN },
+  { x: 1 - BEAM_BORDER_MARGIN, y: 1 - BEAM_BORDER_MARGIN },
+  { x: BEAM_BORDER_MARGIN, y: 1 - BEAM_BORDER_MARGIN },
+]);
+
 export function distance(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
@@ -378,10 +399,10 @@ function solveNormalizedHomographyLS(srcPts, dstPts) {
   return [...M.map(r => r[8]), 1];
 }
 
-// Fit a 1-parameter radial lens distortion model (Brown-Conrady k1) on top of the tabletop homography.
-// Essential for wide-angle Raspberry Pi cameras whose radial barrel distortion bows straight table edges
-// and causes linear RANSAC to drop outer tabletop dots near the frame borders.
-// Activates ONLY when radial undistortion genuinely reduces reprojection error (flat lenses stay k1 = 0).
+// Fit a 4-parameter radial lens distortion model (principal point cx0, cy0 + Brown-Conrady k1, k2)
+// on top of the tabletop homography. Essential for wide-angle Raspberry Pi cameras whose radial
+// barrel distortion & off-center optical axis bow straight table edges near the sensor borders.
+// Activates ONLY when radial undistortion genuinely reduces reprojection error (flat lenses stay k1=k2=0).
 export function fitRadialDistortedPlane(allPairs, baseFit, camWidth, camHeight, projSize, planeTol, radius) {
   const seedPairs = baseFit?.inliers ?? [];
   if (seedPairs.length < 8 || !(camWidth > 0) || !(camHeight > 0)) return baseFit;
@@ -390,101 +411,151 @@ export function fitRadialDistortedPlane(allPairs, baseFit, camWidth, camHeight, 
   const W = projSize.width;
   const H = projSize.height;
 
-  const undistortNorm = (cx, cy, k1) => {
-    const nx = cx - 0.5;
-    const ny = cy - 0.5;
-    const r2 = (nx * aspect) * (nx * aspect) + ny * ny;
-    const f = Math.max(0.25, 1 + k1 * r2);
-    return { x: 0.5 + nx * f, y: 0.5 + ny * f };
+  const isMonotonic = (k1, k2) => {
+    // Ensure d/dr [r * (1 + k1*r^2 + k2*r^4)] = 1 + 3*k1*r^2 + 5*k2*r^4 stays > 0.2 over sensor radius.
+    for (const r2 of [0.25, 0.5, 0.8, 1.15]) {
+      if (1 + 3 * k1 * r2 + 5 * k2 * r2 * r2 <= 0.2) return false;
+    }
+    return true;
   };
 
-  const distortNorm = (ux, uy, k1) => {
-    if (Math.abs(k1) < 1e-7) return { x: ux, y: uy };
-    const nx = ux - 0.5;
-    const ny = uy - 0.5;
+  const undistortNorm = (cx, cy, cx0, cy0, k1, k2) => {
+    const nx = cx - cx0;
+    const ny = cy - cy0;
+    const r2 = (nx * aspect) * (nx * aspect) + ny * ny;
+    const f = Math.max(0.25, 1 + k1 * r2 + k2 * r2 * r2);
+    return { x: cx0 + nx * f, y: cy0 + ny * f };
+  };
+
+  const distortNorm = (ux, uy, cx0, cy0, k1, k2) => {
+    if (Math.abs(k1) < 1e-7 && Math.abs(k2) < 1e-7) return { x: ux, y: uy };
+    const nx = ux - cx0;
+    const ny = uy - cy0;
     const ru = Math.hypot(nx * aspect, ny);
     if (ru < 1e-9) return { x: ux, y: uy };
     let rd = ru;
-    for (let iter = 0; iter < 8; iter++) {
-      const f = rd * (1 + k1 * rd * rd) - ru;
-      const df = 1 + 3 * k1 * rd * rd;
+    for (let iter = 0; iter < 10; iter++) {
+      const r2 = rd * rd;
+      const f = rd * (1 + k1 * r2 + k2 * r2 * r2) - ru;
+      const df = 1 + 3 * k1 * r2 + 5 * k2 * r2 * r2;
       if (df <= 0.1) break;
       rd = Math.max(0, rd - f / df);
     }
     const s = rd / ru;
-    return { x: 0.5 + nx * s, y: 0.5 + ny * s };
+    return { x: cx0 + nx * s, y: cy0 + ny * s };
   };
 
-  const evaluateOn = (pairs, k1) => {
+  const evaluateOn = (pairs, cx0, cy0, k1, k2) => {
+    if (!isMonotonic(k1, k2)) return null;
     const pNorm = pairs.map(p => ({ x: p.src.x / W, y: p.src.y / H }));
-    const uNorm = pairs.map(p => undistortNorm(p.dst.x / camWidth, p.dst.y / camHeight, k1));
+    const uNorm = pairs.map(p => undistortNorm(p.dst.x / camWidth, p.dst.y / camHeight, cx0, cy0, k1, k2));
     const Hp2u = solveNormalizedHomographyLS(pNorm, uNorm);
     if (!Hp2u) return null;
     let sumErr = 0;
     let maxErr = 0;
     for (let i = 0; i < pairs.length; i++) {
       const uPred = projectPoint(Hp2u, pNorm[i]);
-      const dPred = distortNorm(uPred.x, uPred.y, k1);
+      const dPred = distortNorm(uPred.x, uPred.y, cx0, cy0, k1, k2);
       const err = Math.hypot(dPred.x * camWidth - pairs[i].dst.x, dPred.y * camHeight - pairs[i].dst.y);
       sumErr += err;
       if (err > maxErr) maxErr = err;
     }
-    return { k1, Hp2u, meanErr: sumErr / pairs.length, maxErr };
+    return { cx0, cy0, k1, k2, Hp2u, meanErr: sumErr / pairs.length, maxErr };
   };
 
-  const findBestK = (pairs) => {
-    const base = evaluateOn(pairs, 0);
+  const findBest1D = (pairs) => {
+    const base = evaluateOn(pairs, 0.5, 0.5, 0, 0);
     if (!base) return null;
     let best = base;
     for (let k = -0.12; k <= 0.52 + 1e-9; k += 0.02) {
-      const cand = evaluateOn(pairs, k);
+      const cand = evaluateOn(pairs, 0.5, 0.5, k, 0);
       if (cand && cand.meanErr < best.meanErr) best = cand;
     }
     const lo = Math.max(-0.15, best.k1 - 0.024);
     const hi = Math.min(0.58, best.k1 + 0.024);
     for (let k = lo; k <= hi + 1e-9; k += 0.002) {
-      const cand = evaluateOn(pairs, k);
+      const cand = evaluateOn(pairs, 0.5, 0.5, k, 0);
       if (cand && cand.meanErr < best.meanErr) best = cand;
     }
     return { base, best };
   };
 
-  const initial = findBestK(seedPairs);
+  const refine4D = (pairs, start) => {
+    if (pairs.length < 16) return start;
+    let best = start;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    for (const step of [0.04, 0.016, 0.006, 0.002]) {
+      let improved = true;
+      let rounds = 0;
+      while (improved && rounds < 14) {
+        improved = false;
+        rounds++;
+        const dirs = [
+          [step, 0, 0, 0], [-step, 0, 0, 0],
+          [0, step, 0, 0], [0, -step, 0, 0],
+          [0, 0, step, 0], [0, 0, -step, 0],
+          [0, 0, 0, step], [0, 0, 0, -step],
+          [0, 0, step, -step * 0.6], [0, 0, -step, step * 0.6],
+        ];
+        for (const [dcx, dcy, dk1, dk2] of dirs) {
+          const ncx = clamp(best.cx0 + dcx, 0.38, 0.62);
+          const ncy = clamp(best.cy0 + dcy, 0.32, 0.68);
+          const nk1 = clamp(best.k1 + dk1, -0.20, 0.60);
+          const nk2 = clamp(best.k2 + dk2, -0.20, 0.35);
+          if (ncx === best.cx0 && ncy === best.cy0 && nk1 === best.k1 && nk2 === best.k2) continue;
+          const cand = evaluateOn(pairs, ncx, ncy, nk1, nk2);
+          if (cand && cand.meanErr < best.meanErr - 1e-3) {
+            best = cand;
+            improved = true;
+          }
+        }
+      }
+    }
+    return best;
+  };
+
+  const initial = findBest1D(seedPairs);
   if (!initial) return baseFit;
   const improved = initial.best.meanErr < initial.base.meanErr * 0.78
     && (initial.base.meanErr - initial.best.meanErr) >= 0.75
     && Math.abs(initial.best.k1) >= 0.015;
   if (!improved) return baseFit;
 
+  const initial4D = refine4D(seedPairs, initial.best);
+  const expandModel = initial4D.meanErr < initial.best.meanErr * 0.92 ? initial4D : initial.best;
+
   // Recover outer tabletop dots that linear RANSAC previously dropped solely due to barrel distortion!
   // Floor dots at Z = -75cm still fail the tight tolerance because of 3D height parallax.
   const tightTol = Math.max(5.0, Math.min(8.5, planeTol * 0.70));
   const seedIds = new Set(seedPairs.map(p => p.id));
   const expanded = allPairs.filter(pair => {
-    const uPred = projectPoint(initial.best.Hp2u, { x: pair.src.x / W, y: pair.src.y / H });
-    const dPred = distortNorm(uPred.x, uPred.y, initial.best.k1);
+    const uPred = projectPoint(expandModel.Hp2u, { x: pair.src.x / W, y: pair.src.y / H });
+    const dPred = distortNorm(uPred.x, uPred.y, expandModel.cx0, expandModel.cy0, expandModel.k1, expandModel.k2);
     const err = Math.hypot(dPred.x * camWidth - pair.dst.x, dPred.y * camHeight - pair.dst.y);
     return err <= tightTol || (seedIds.has(pair.id) && err <= tightTol * 1.45);
   });
 
   const finalPairs = expanded.length >= seedPairs.length ? expanded : seedPairs;
-  const refined = findBestK(finalPairs);
-  const chosen = (refined && refined.best.meanErr <= tightTol) ? refined.best : initial.best;
-  const k1 = chosen.k1;
-  const Hp2u = chosen.Hp2u;
+  const refined1D = findBest1D(finalPairs);
+  const refined4D = refined1D ? refine4D(finalPairs, refined1D.best) : null;
+  const chosenCandidate = (refined4D && refined4D.meanErr < (refined1D?.best?.meanErr ?? Infinity) * 0.95)
+    ? refined4D
+    : refined1D?.best;
+  const chosen = (chosenCandidate && chosenCandidate.meanErr <= tightTol) ? chosenCandidate : expandModel;
+  const { cx0, cy0, k1, k2, Hp2u } = chosen;
   const Hu2p = solveNormalizedHomographyLS(
-    finalPairs.map(p => undistortNorm(p.dst.x / camWidth, p.dst.y / camHeight, k1)),
+    finalPairs.map(p => undistortNorm(p.dst.x / camWidth, p.dst.y / camHeight, cx0, cy0, k1, k2)),
     finalPairs.map(p => ({ x: p.src.x / W, y: p.src.y / H })),
   );
   if (!Hu2p) return baseFit;
 
   const baseAt = (projPt) => {
     const u = projectPoint(Hp2u, { x: projPt.x / W, y: projPt.y / H });
-    const d = distortNorm(u.x, u.y, k1);
+    const d = distortNorm(u.x, u.y, cx0, cy0, k1, k2);
     return { x: d.x * camWidth, y: d.y * camHeight };
   };
   const inverseAt = (camPt) => {
-    const u = undistortNorm(camPt.x / camWidth, camPt.y / camHeight, k1);
+    const u = undistortNorm(camPt.x / camWidth, camPt.y / camHeight, cx0, cy0, k1, k2);
     const p = projectPoint(Hu2p, u);
     return { x: p.x * W, y: p.y * H };
   };
@@ -512,11 +583,14 @@ export function fitRadialDistortedPlane(allPairs, baseFit, camWidth, camHeight, 
 
   return {
     at,
+    baseAt,
     inverseAt,
     matrix: baseFit.matrix,
     inverse: baseFit.inverse,
     inliers: finalPairs,
     lensK1: k1,
+    lensK2: k2,
+    lensCenter: { x: cx0, y: cy0 },
   };
 }
 
@@ -643,12 +717,320 @@ export function registerProjectorPlane(cv, dark, lit, bitFrames, size) {
   return {
     count: fit.inliers.length,
     lensK1: fit.lensK1 ?? 0,
+    lensK2: fit.lensK2 ?? 0,
+    lensCenter: fit.lensCenter ?? { x: 0.5, y: 0.5 },
+    planeTol,
+    inlierPairs: fit.inliers,
+    fit,
     inlierCamPoints: fit.inliers.map(pair => pair.dst),
     inlierProjPoints: fit.inliers.map(pair => pair.src),
     cameraToProjector: position => interpolateProjector(fit, position),
     projectorToCamera: position => fit.at(position),
     correction: (projector, target, observed) => toProjectorDelta(fit, projector, target, observed),
     surface: projectionSurface(surfaceDots, fit, dark, size),
+  };
+}
+
+// Match detected dots from the single-frame PROJECTOR_BOUNDARY_DOTS test pattern against the
+// tabletop projector model, rejecting any floor-parallax outlier via per-edge residual consensus.
+export function matchProjectorBoundaryDots(detectedDots, registeredProjector, size, camSize) {
+  if (!Array.isArray(detectedDots) || !detectedDots.length || !registeredProjector?.projectorToCamera) return [];
+  const camMax = Math.max(camSize?.width || 1600, camSize?.height || 900);
+  const matchRadius = Math.max(26, Math.min(54, camMax * 0.032));
+  const rawBySide = { top: [], bottom: [], left: [], right: [] };
+  const usedDots = new Set();
+
+  for (const bDot of PROJECTOR_BOUNDARY_DOTS) {
+    const src = { x: bDot.x * size.width, y: bDot.y * size.height };
+    const pred = registeredProjector.projectorToCamera(src);
+    if (!Number.isFinite(pred.x) || !Number.isFinite(pred.y)) continue;
+    if (pred.x < -matchRadius || pred.x > camSize.width + matchRadius || pred.y < -matchRadius || pred.y > camSize.height + matchRadius) continue;
+
+    let bestDot = null;
+    let bestDist = matchRadius;
+    let secondDist = Infinity;
+    for (const dot of detectedDots) {
+      if (usedDots.has(dot)) continue;
+      const d = distance(dot, pred);
+      if (d < bestDist) {
+        secondDist = bestDist;
+        bestDist = d;
+        bestDot = dot;
+      } else if (d < secondDist) {
+        secondDist = d;
+      }
+    }
+    if (!bestDot || secondDist < bestDist * 1.45) continue;
+    usedDots.add(bestDot);
+    rawBySide[bDot.side].push({
+      id: bDot.id,
+      side: bDot.side,
+      src,
+      dst: bestDot,
+      dx: bestDot.x - pred.x,
+      dy: bestDot.y - pred.y,
+      err: bestDist,
+    });
+  }
+
+  const maxSideShift = Math.max(24, Math.min(44, camMax * 0.025));
+  const consensusTol = Math.max(6, Math.min(12, camMax * 0.0065));
+  const accepted = [];
+  for (const side of ["top", "bottom", "left", "right"]) {
+    const list = rawBySide[side];
+    if (list.length < 2) continue;
+    const medDx = percentile(list.map(m => m.dx), 0.5);
+    const medDy = percentile(list.map(m => m.dy), 0.5);
+    // Reject an entire side if it jumped off the tabletop onto the lower floor (large 3D parallax!).
+    if (Math.hypot(medDx, medDy) > maxSideShift) continue;
+    const consistent = list.filter(m => Math.hypot(m.dx - medDx, m.dy - medDy) <= consensusTol);
+    if (consistent.length >= 2) {
+      for (const m of consistent) accepted.push({ id: m.id, side: m.side, src: m.src, dst: m.dst });
+    }
+  }
+  return accepted;
+}
+
+// Measure the actual physical projector beam perimeter directly from a single-frame white border
+// (`PROJECTOR_BEAM_BORDER_PATH` at 0.002..0.998). Gives direct camera observations right on the
+// 4 physical beam boundaries with zero auto-exposure drop and zero extrapolation!
+export function measureBeamBorderLine(dark, borderFrame, registeredProjector, size) {
+  const empty = { pairs: [], edges: { top: null, right: null, bottom: null, left: null } };
+  if (!dark?.pixels || !borderFrame?.pixels || dark.width !== borderFrame.width || dark.height !== borderFrame.height) {
+    return empty;
+  }
+  const cw = dark.width;
+  const ch = dark.height;
+  const scale = Math.max(0.5, Math.min(2.0, cw / 1600));
+  const reach = Math.round(30 * scale);
+  const m = BEAM_BORDER_MARGIN;
+
+  const sampleBilinear = (frame, x, y) => {
+    const col = Math.floor(x);
+    const row = Math.floor(y);
+    if (col < 0 || row < 0 || col + 1 >= cw || row + 1 >= ch) return NaN;
+    const u = x - col;
+    const v = y - row;
+    const i = row * cw + col;
+    const p = frame.pixels;
+    return (1 - v) * (p[i] * (1 - u) + p[i + 1] * u) + v * (p[i + cw] * (1 - u) + p[i + cw + 1] * u);
+  };
+
+  const sideDefs = [
+    { name: "top",    ptAt: t => ({ x: (0.06 + 0.88 * t) * size.width, y: m * size.height }),        inAt: t => ({ x: (0.06 + 0.88 * t) * size.width, y: (m + 0.03) * size.height }) },
+    { name: "right",  ptAt: t => ({ x: (1 - m) * size.width, y: (0.08 + 0.84 * t) * size.height }),  inAt: t => ({ x: (1 - m - 0.03) * size.width, y: (0.08 + 0.84 * t) * size.height }) },
+    { name: "bottom", ptAt: t => ({ x: (0.06 + 0.88 * t) * size.width, y: (1 - m) * size.height }),  inAt: t => ({ x: (0.06 + 0.88 * t) * size.width, y: (1 - m - 0.03) * size.height }) },
+    { name: "left",   ptAt: t => ({ x: m * size.width, y: (0.08 + 0.84 * t) * size.height }),        inAt: t => ({ x: (m + 0.03) * size.width, y: (0.08 + 0.84 * t) * size.height }) },
+  ];
+
+  const pairs = [];
+  const edges = { top: null, right: null, bottom: null, left: null };
+  let nextId = 2001;
+
+  for (const side of sideDefs) {
+    const samples = [];
+    const N = 13;
+    for (let k = 0; k < N; k++) {
+      const t = k / (N - 1);
+      const src = side.ptAt(t);
+      const origin = registeredProjector.projectorToCamera(src);
+      const inward = registeredProjector.projectorToCamera(side.inAt(t));
+      const nxRaw = inward.x - origin.x;
+      const nyRaw = inward.y - origin.y;
+      const nLen = Math.hypot(nxRaw, nyRaw);
+      if (!(nLen > 1e-4)) continue;
+      const nx = nxRaw / nLen;
+      const ny = nyRaw / nLen;
+      const tx = -ny;
+      const ty = nx;
+
+      const prof = new Array(reach * 2 + 1);
+      const finiteVals = [];
+      for (let idx = 0; idx < prof.length; idx++) {
+        const across = idx - reach;
+        let sum = 0;
+        let cnt = 0;
+        for (const along of [-3, 0, 3]) {
+          const sx = origin.x + nx * across + tx * along;
+          const sy = origin.y + ny * across + ty * along;
+          const u = sampleBilinear(dark, sx, sy);
+          const l = sampleBilinear(borderFrame, sx, sy);
+          if (!Number.isFinite(u) || !Number.isFinite(l)) continue;
+          const diff = l - u;
+          const headroom = 255 - u;
+          const norm = (u >= 215 && l >= 247 && diff >= Math.max(3, headroom * 0.5))
+            ? 220
+            : (diff * 255) / Math.max(35, headroom);
+          sum += norm;
+          cnt++;
+        }
+        const val = cnt > 0 ? sum / cnt : NaN;
+        prof[idx] = val;
+        if (Number.isFinite(val)) finiteVals.push(val);
+      }
+      if (finiteVals.length < Math.max(9, reach)) continue;
+      let peak = -1;
+      let peakVal = -Infinity;
+      for (let i = 1; i < prof.length - 1; i++) {
+        if (Number.isFinite(prof[i]) && prof[i] > peakVal) {
+          peakVal = prof[i];
+          peak = i;
+        }
+      }
+      const baseline = percentile(finiteVals, 0.5);
+      if (
+        peak < 1 || peak >= prof.length - 1
+        || !Number.isFinite(prof[peak - 1]) || !Number.isFinite(prof[peak + 1])
+        || peakVal - baseline < 24
+      ) continue;
+      const denom = prof[peak - 1] - 2 * prof[peak] + prof[peak + 1];
+      const sub = denom < -1e-6 ? Math.max(-0.5, Math.min(0.5, (prof[peak - 1] - prof[peak + 1]) / (2 * denom))) : 0;
+      const off = peak - reach + sub;
+      samples.push({
+        t,
+        src,
+        origin,
+        dst: { x: origin.x + nx * off, y: origin.y + ny * off },
+        offset: off,
+      });
+    }
+
+    if (samples.length < 5) continue;
+    const medOff = percentile(samples.map(s => s.offset), 0.5);
+    const maxBorderShift = Math.max(24, Math.min(40, cw * 0.022));
+    // Ignore a beam border that fell onto the lower floor (large 3D parallax jump).
+    if (Math.abs(medOff) > maxBorderShift) continue;
+    const inliers = samples.filter(s => Math.abs(s.offset - medOff) <= 6.0 * scale);
+    if (inliers.length < 5) continue;
+    edges[side.name] = {
+      count: inliers.length,
+      medianOffsetPx: Number(medOff.toFixed(2)),
+      camPoints: inliers.map(s => s.dst),
+    };
+    for (const item of inliers) {
+      pairs.push({ id: nextId++, side: side.name, src: item.src, dst: item.dst });
+    }
+  }
+  return { pairs, edges };
+}
+
+// Re-anchor a registeredProjector using verified boundary observations (boundary dots + measured
+// physical beam border lines) so edge projections use measured ground truth instead of extrapolation.
+export function refineRegisteredProjectorWithBoundary(registeredProjector, boundaryPairs, camWidth, camHeight, size) {
+  const basePairs = registeredProjector?.inlierPairs;
+  if (!Array.isArray(basePairs) || basePairs.length < 8 || !Array.isArray(boundaryPairs) || boundaryPairs.length < 2) {
+    return registeredProjector;
+  }
+  const radius = Math.min(size.width, size.height) * 0.18;
+  const planeTol = registeredProjector.planeTol ?? Math.max(6.5, Math.min(12.0, Math.max(camWidth, camHeight) * 0.0065));
+  const combined = [...basePairs, ...boundaryPairs];
+
+  // Evaluate original interior error first as a strict non-regression baseline.
+  const oldIntErrs = basePairs.map(p => distance(registeredProjector.projectorToCamera(p.src), p.dst));
+  const oldIntP90 = percentile(oldIntErrs, 0.90);
+
+  // Build augmented fit: refit 4-param radial model if curved lens, else augmented homography + local residual field!
+  // Use a tighter residual locality radius (10% of min dim) so real projector-side nonlinearity right
+  // at y=0 / y=1 / x=0 / x=1 is preserved accurately instead of being smoothed away by interior dots.
+  const localRadius = Math.min(size.width, size.height) * 0.10;
+  const baseFitObj = registeredProjector.fit;
+  const augmentedBase = {
+    ...(baseFitObj ?? {}),
+    inliers: combined,
+    matrix: baseFitObj?.matrix,
+    inverse: baseFitObj?.inverse,
+  };
+  let nextFit = fitRadialDistortedPlane(combined, augmentedBase, camWidth, camHeight, size, Math.max(planeTol, 16), localRadius);
+
+  // Ensure ALL verified boundary pairs stay anchored in the local residual field (even when
+  // projector-side edge distortion exceeds the camera-only radial model's global tolerance).
+  if (nextFit && nextFit !== augmentedBase && nextFit.baseAt && nextFit.inverseAt) {
+    const residuals = combined.map(({ src, dst }) => {
+      const est = nextFit.baseAt(src);
+      return { src, x: dst.x - est.x, y: dst.y - est.y };
+    });
+    const at = point => {
+      const pos = nextFit.baseAt(point);
+      let weight = 0, dx = 0, dy = 0;
+      for (const r of residuals) {
+        const ratio = distance(point, r.src) / localRadius;
+        if (ratio >= 2) continue;
+        // Smooth Shepard-Gaussian kernel: stays C-infinity smooth between anchors while
+        // tightly honoring direct boundary measurements (y=0.002 / y=0.014) without dilution
+        // from interior dots 75px away.
+        const w = Math.exp(-2.2 * ratio ** 2) / (ratio ** 2 + 0.04);
+        weight += w; dx += w * r.x; dy += w * r.y;
+      }
+      return { x: pos.x + dx / Math.max(1, weight), y: pos.y + dy / Math.max(1, weight) };
+    };
+    nextFit = { ...nextFit, at, inliers: combined };
+  }
+
+  // Even for low-distortion / flat cameras (where radial distortion didn't trigger),
+  // rebuild the residual field directly over `combined` so measured boundary points anchor edge mapping!
+  if (nextFit === augmentedBase && baseFitObj?.matrix) {
+    const H = solveNormalizedHomographyLS(
+      combined.map(p => ({ x: p.src.x / size.width, y: p.src.y / size.height })),
+      combined.map(p => ({ x: p.dst.x / camWidth, y: p.dst.y / camHeight })),
+    );
+    const Hinv = solveNormalizedHomographyLS(
+      combined.map(p => ({ x: p.dst.x / camWidth, y: p.dst.y / camHeight })),
+      combined.map(p => ({ x: p.src.x / size.width, y: p.src.y / size.height })),
+    );
+    if (!H || !Hinv) return registeredProjector;
+    const baseAt = pt => {
+      const n = projectPoint(H, { x: pt.x / size.width, y: pt.y / size.height });
+      return { x: n.x * camWidth, y: n.y * camHeight };
+    };
+    const inverseAt = pt => {
+      const n = projectPoint(Hinv, { x: pt.x / camWidth, y: pt.y / camHeight });
+      return { x: n.x * size.width, y: n.y * size.height };
+    };
+    const residuals = combined.map(({ src, dst }) => {
+      const est = baseAt(src);
+      return { src, x: dst.x - est.x, y: dst.y - est.y };
+    });
+    const at = point => {
+      const pos = baseAt(point);
+      let weight = 0, dx = 0, dy = 0;
+      for (const r of residuals) {
+        const ratio = distance(point, r.src) / localRadius;
+        if (ratio >= 2) continue;
+        const w = Math.exp(-2.2 * ratio ** 2) / (ratio ** 2 + 0.04);
+        weight += w; dx += w * r.x; dy += w * r.y;
+      }
+      return { x: pos.x + dx / Math.max(1, weight), y: pos.y + dy / Math.max(1, weight) };
+    };
+    nextFit = {
+      at, baseAt, inverseAt,
+      matrix: baseFitObj.matrix,
+      inverse: baseFitObj.inverse,
+      inliers: combined,
+      lensK1: 0, lensK2: 0, lensCenter: { x: 0.5, y: 0.5 },
+    };
+  }
+
+  if (!nextFit?.at) return registeredProjector;
+  const newIntP90 = percentile(basePairs.map(p => distance(nextFit.at(p.src), p.dst)), 0.90);
+  const newBndP90 = percentile(boundaryPairs.map(p => distance(nextFit.at(p.src), p.dst)), 0.90);
+  if (!(newIntP90 <= Math.max(oldIntP90 + 1.5, 3.0) && newBndP90 <= 6.5)) {
+    return registeredProjector;
+  }
+
+  return {
+    ...registeredProjector,
+    count: nextFit.inliers.length,
+    boundaryCount: boundaryPairs.length,
+    lensK1: nextFit.lensK1 ?? registeredProjector.lensK1 ?? 0,
+    lensK2: nextFit.lensK2 ?? registeredProjector.lensK2 ?? 0,
+    lensCenter: nextFit.lensCenter ?? registeredProjector.lensCenter ?? { x: 0.5, y: 0.5 },
+    inlierPairs: nextFit.inliers,
+    fit: nextFit,
+    inlierCamPoints: nextFit.inliers.map(pair => pair.dst),
+    inlierProjPoints: nextFit.inliers.map(pair => pair.src),
+    cameraToProjector: position => interpolateProjector(nextFit, position),
+    projectorToCamera: position => nextFit.at(position),
+    correction: (projector, target, observed) => toProjectorDelta(nextFit, projector, target, observed),
   };
 }
 

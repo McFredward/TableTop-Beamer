@@ -224,7 +224,7 @@ function rgbDistance(a, b) {
 export function tableEdgeSignal(readRgb, span, search, scale = 1) {
   const strips = 29;
   const outerOffsets = [2, 5, 8].map(step => -(search + Math.round(step * scale)));
-  const minOuter = Math.max(4, Math.round(5 * scale));
+  const minOuter = Math.max(3, Math.round(3 * scale));
   const raw = Array.from({ length: strips }, (_, index) => {
     const at = Math.round(((index + 1) / (strips + 1)) * span);
     let probes = outerOffsets.map(across => readRgb(at, across)).filter(Boolean);

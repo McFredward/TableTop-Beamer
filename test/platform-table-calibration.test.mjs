@@ -23,7 +23,17 @@ import {
   deriveRigScaleFromBarMeasurement,
   deriveRigScaleFromTableSize,
 } from "../src/app/runtime/calibration/table-calibration.js";
-import { fitRadialDistortedPlane, gridPoint, normalizeGrid, projectPoint } from "../src/app/runtime/calibration/calibration-math.js";
+import {
+  fitRadialDistortedPlane,
+  gridPoint,
+  normalizeGrid,
+  projectPoint,
+  PROJECTOR_BOUNDARY_DOTS,
+  PROJECTOR_BEAM_BORDER_PATH,
+  matchProjectorBoundaryDots,
+  measureBeamBorderLine,
+  refineRegisteredProjectorWithBoundary,
+} from "../src/app/runtime/calibration/calibration-math.js";
 import { refineBoardPerimeter } from "../src/app/runtime/calibration/calibration-board-perimeter.js";
 import { createCalibrationSession } from "../src/server/calibration-session.mjs";
 
@@ -994,4 +1004,149 @@ test("Scenario T11: Beam-clipped top edge & partial-FOV right edge do not block 
   const leftMidCam = projToCam(rim.grid.points[4][0]);
   assert.ok(Math.abs(leftMidCam.x - 70) < 1.5, `Left edge should converge to camX=70, got ${leftMidCam.x.toFixed(2)}`);
   normalizeGrid(rim.grid, { width: projW, height: projH });
+});
+
+test("Scenario T12: 4-param off-center lens model + beam-boundary dot & laser-border test patterns recover projector-side top-edge bow while rejecting floor outliers", () => {
+  const cw = 960;
+  const ch = 540;
+  const projW = 1920;
+  const projH = 1080;
+  const aspect = cw / ch;
+  // Realistic off-center wide-angle Pi lens (cx0=0.53, cy0=0.55, k1=0.145, k2=0.04)
+  const trueCx0 = 0.53;
+  const trueCy0 = 0.55;
+  const trueK1 = 0.145;
+  const trueK2 = 0.04;
+
+  const distort = (ux, uy) => {
+    const nx = ux / cw - trueCx0;
+    const ny = uy / ch - trueCy0;
+    const ru = Math.hypot(nx * aspect, ny);
+    if (ru < 1e-9) return { x: ux, y: uy };
+    let rd = ru;
+    for (let i = 0; i < 10; i++) {
+      const r2 = rd * rd;
+      rd -= (rd * (1 + trueK1 * r2 + trueK2 * r2 * r2) - ru) / (1 + 3 * trueK1 * r2 + 5 * trueK2 * r2 * r2);
+    }
+    const s = rd / ru;
+    return { x: (trueCx0 + nx * s) * cw, y: (trueCy0 + ny * s) * ch };
+  };
+
+  // True physical projector-to-camera mapping INCLUDING a +11px upward projector-lens bow near y=0
+  // (which interior 9x7 dots stopping at y=0.071 CANNOT observe directly!).
+  const projCorners = [
+    { x: 0, y: 0 }, { x: projW, y: 0 }, { x: projW, y: projH }, { x: 0, y: projH },
+  ];
+  const undistCamCorners = [
+    { x: 40, y: 20 }, { x: 920, y: 20 }, { x: 960, y: 530 }, { x: 0, y: 530 },
+  ];
+  const Hp2u = solve4PointHomography(projCorners, undistCamCorners);
+  const trueProjToCam = (pt) => {
+    const u = projectPoint(Hp2u, pt);
+    const d = distort(u.x, u.y);
+    // Projector-side optical bow localized to the top 6% of the projector throw (up to -11px at y=0!)
+    const ny = pt.y / projH;
+    const topBow = ny < 0.06 ? -11.0 * Math.pow((0.06 - ny) / 0.06, 1.5) : 0;
+    return { x: d.x, y: d.y + topBow };
+  };
+
+  // Build interior 9x7 dots (rows 0..5 on tabletop, row 6 on floor)
+  const interiorPairs = [];
+  let id = 1;
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 9; c++) {
+      const src = { x: ((c + 0.5) / 9) * projW, y: ((r + 0.5) / 7) * projH };
+      interiorPairs.push({ id: id++, src, dst: trueProjToCam(src) });
+    }
+  }
+  const baseFit = { at: pt => projectPoint(Hp2u, pt), matrix: Hp2u, inverse: solve4PointHomography(undistCamCorners, projCorners), inliers: interiorPairs };
+  const initialFit = fitRadialDistortedPlane(interiorPairs, baseFit, cw, ch, { width: projW, height: projH }, 10, ch * 0.18);
+
+  // 1. Verify 4-param lens model recovered off-center optical center & tight interior accuracy!
+  assert.ok(Math.abs(initialFit.lensCenter.x - trueCx0) < 0.03, `Expected cx0 ≈ ${trueCx0}, got ${initialFit.lensCenter.x}`);
+  assert.ok(Math.abs(initialFit.lensCenter.y - trueCy0) < 0.03, `Expected cy0 ≈ ${trueCy0}, got ${initialFit.lensCenter.y}`);
+  const intErrs = interiorPairs.map(p => Math.hypot(initialFit.baseAt(p.src).x - p.dst.x, initialFit.baseAt(p.src).y - p.dst.y));
+  const meanIntErr = intErrs.reduce((s, e) => s + e, 0) / intErrs.length;
+  assert.ok(meanIntErr < 0.6, `4-param lens model should achieve <0.6px mean error on interior dots, got ${meanIntErr.toFixed(2)}px`);
+
+  // Before boundary test patterns, top beam edge (y=0.002) is mispredicted by ~10px due to projector-side bow!
+  const beforeTopErr = Math.abs(initialFit.at({ x: projW * 0.5, y: projH * 0.002 }).y - trueProjToCam({ x: projW * 0.5, y: projH * 0.002 }).y);
+  assert.ok(beforeTopErr > 7, `Baseline interior-only extrapolation should miss top projector bow (>7px), got ${beforeTopErr.toFixed(1)}px`);
+
+  const registeredProjector = {
+    count: initialFit.inliers.length,
+    lensK1: initialFit.lensK1,
+    lensK2: initialFit.lensK2,
+    lensCenter: initialFit.lensCenter,
+    planeTol: 10,
+    inlierPairs: initialFit.inliers,
+    fit: initialFit,
+    projectorToCamera: pt => initialFit.at(pt),
+    cameraToProjector: pt => initialFit.inverseAt(pt),
+  };
+
+  // 2. Simulate Test Pattern 1 (PROJECTOR_BOUNDARY_DOTS):
+  // - TOP dots land on the white tabletop (with the real projector bow!)
+  // - BOTTOM dots fall off the table onto the lower floor (+58px parallax jump -> MUST be rejected!)
+  const detectedBoundary = [];
+  for (const bDot of PROJECTOR_BOUNDARY_DOTS) {
+    const src = { x: bDot.x * projW, y: bDot.y * projH };
+    const cam = trueProjToCam(src);
+    if (bDot.side === "top") {
+      detectedBoundary.push({ x: cam.x, y: cam.y, contrast: 95 });
+    } else if (bDot.side === "bottom") {
+      detectedBoundary.push({ x: cam.x + 12, y: cam.y + 58, contrast: 80 }); // floor parallax outlier!
+    }
+  }
+  const matchedDots = matchProjectorBoundaryDots(detectedBoundary, registeredProjector, { width: projW, height: projH }, { width: cw, height: ch });
+  assert.ok(matchedDots.filter(m => m.side === "top").length >= 7, `Expected >=7 top boundary dots matched, got ${matchedDots.filter(m => m.side === "top").length}`);
+  assert.equal(matchedDots.filter(m => m.side === "bottom").length, 0, "Floor-parallax bottom boundary dots must be rejected!");
+
+  // 3. Simulate Test Pattern 2 (PROJECTOR_BEAM_BORDER_PATH laser line on dark frame):
+  const darkPixels = new Uint8Array(cw * ch).fill(140);
+  const borderPixels = new Uint8Array(darkPixels);
+  for (let i = 0; i < PROJECTOR_BEAM_BORDER_PATH.length; i++) {
+    const a = PROJECTOR_BEAM_BORDER_PATH[i];
+    const b = PROJECTOR_BEAM_BORDER_PATH[(i + 1) % PROJECTOR_BEAM_BORDER_PATH.length];
+    // Draw TOP edge on tabletop (i === 0); shift BOTTOM edge onto floor by +58px (i === 2)
+    for (let s = 0; s <= 120; s++) {
+      const t = s / 120;
+      const src = { x: (a.x + (b.x - a.x) * t) * projW, y: (a.y + (b.y - a.y) * t) * projH };
+      const cam = trueProjToCam(src);
+      const cy = i === 2 ? cam.y + 58 : cam.y;
+      for (let dy = -3; dy <= 3; dy++) {
+        for (let dx = -3; dx <= 3; dx++) {
+          const x = Math.round(cam.x + dx);
+          const y = Math.round(cy + dy);
+          if (x < 0 || x >= cw || y < 0 || y >= ch) continue;
+          borderPixels[y * cw + x] = Math.min(255, Math.round(borderPixels[y * cw + x] + 105 * Math.exp(-((x - cam.x) ** 2 + (y - cy) ** 2) / 2.2)));
+        }
+      }
+    }
+  }
+  const borderMeasured = measureBeamBorderLine(
+    { width: cw, height: ch, pixels: darkPixels },
+    { width: cw, height: ch, pixels: borderPixels },
+    registeredProjector,
+    { width: projW, height: projH },
+  );
+  assert.ok(borderMeasured.edges.top && borderMeasured.edges.top.count >= 8, "Top beam laser border must be measured directly");
+  assert.equal(borderMeasured.edges.bottom, null, "Floor-parallax bottom beam border must be rejected");
+
+  // 4. Augment registeredProjector with measured boundary observations and verify top bow is recovered!
+  const refined = refineRegisteredProjectorWithBoundary(
+    registeredProjector,
+    [...matchedDots, ...borderMeasured.pairs],
+    cw,
+    ch,
+    { width: projW, height: projH },
+  );
+  assert.ok((refined.boundaryCount ?? 0) >= 15, "Refined projector must incorporate verified boundary observations");
+  const afterTopErr = Math.abs(refined.projectorToCamera({ x: projW * 0.5, y: projH * 0.002 }).y - trueProjToCam({ x: projW * 0.5, y: projH * 0.002 }).y);
+  assert.ok(afterTopErr < 1.5, `Boundary test patterns must recover projector-side top bow to <1.5px, got ${afterTopErr.toFixed(2)}px`);
+  const afterMidErr = Math.hypot(
+    refined.projectorToCamera({ x: projW * 0.5, y: projH * 0.5 }).x - trueProjToCam({ x: projW * 0.5, y: projH * 0.5 }).x,
+    refined.projectorToCamera({ x: projW * 0.5, y: projH * 0.5 }).y - trueProjToCam({ x: projW * 0.5, y: projH * 0.5 }).y,
+  );
+  assert.ok(afterMidErr < 1.0, `Interior accuracy must stay <1.0px after boundary anchoring, got ${afterMidErr.toFixed(2)}px`);
 });

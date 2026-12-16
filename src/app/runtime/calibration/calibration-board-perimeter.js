@@ -157,7 +157,7 @@ function accuracy(sides) {
 export async function refineBoardPerimeter({
   grid, board, projector, size, dark, scale, capture,
   searchPx = 9, maxStepPx = 6, clampToBounds = false,
-  edgeInsetPx = 1.4, allowPartialSides = false,
+  edgeInsetPx = 1.4, allowPartialSides = false, maxPasses = 5,
 }) {
   const camera = { at(source) {
     const point = board.at(source);
@@ -225,7 +225,7 @@ export async function refineBoardPerimeter({
   }
   let best = await measure(grid, 1);
   let summary = accuracy(best);
-  for (let pass = 2; pass <= 5 && (summary?.error > 0.55 * scale || summary?.corners > 0.70 * scale); pass++) {
+  for (let pass = 2; pass <= maxPasses && (summary?.error > 0.55 * scale || summary?.corners > 0.70 * scale); pass++) {
     const candidate = moveBoundary(grid, best, board, projector, scale, { uInset, vInset, maxStepPx, clampToBounds, size });
     try {
       normalizeGrid(candidate, size);

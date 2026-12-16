@@ -1419,7 +1419,7 @@ function refineRectCornersOnFullFrame(roughCornersProj, {
       for (let d = dMin; d <= dMax; d++) {
         const sx = cBase.x + ux * d;
         const sy = cBase.y + uy * d;
-        if (sx < 2 || sx >= cw - 2 || sy < 2 || sy >= ch - 2) {
+        if (sx < 0 || sx >= cw || sy < 0 || sy >= ch) {
           prof[d - dMin] = null;
         } else {
           prof[d - dMin] = sampleColor(sx, sy);
@@ -1458,7 +1458,8 @@ function refineRectCornersOnFullFrame(roughCornersProj, {
         if (idxIn < 0 || idxOut2 >= profLen) continue;
         const cIn = prof[idxIn];
         const cAt = prof[idxAt];
-        const cOut1 = prof[idxOut1];
+        const idxOutNear = d + Math.max(1, Math.min(2, stepGrad)) - dMin;
+        const cOut1 = prof[idxOut1] ?? (idxOutNear < profLen ? prof[idxOutNear] : null);
         const cOut2 = prof[idxOut2] ?? cOut1;
         if (!cIn || !cAt || !cOut1 || !cOut2) continue;
         const distIn = Math.hypot(cIn[0] - ir, cIn[1] - ig, cIn[2] - ib);
