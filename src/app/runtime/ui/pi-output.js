@@ -129,7 +129,7 @@ function bindPiOutput(dialog, trigger) {
       : healingCamera ? "Resetting USB camera and reopening browser on the Pi…"
       : restarting ? "Restarting the Raspberry Pi…"
       : action === "refresh" ? "Refreshing the browser on the Pi…" : "Starting fullscreen output on the Pi…";
-    const response = await request({ action, ...fields }, repairing ? 165000 : healingCamera ? 90000 : 30000);
+    const response = await request({ action, ...fields }, repairing ? 165000 : healingCamera ? 110000 : 30000);
     selected = { address: response.address, fingerprint: fields.fingerprint, trusted: true,
       username: fields.username ?? selected?.username, autoStart: response.autoStart };
     login.hidden = true;

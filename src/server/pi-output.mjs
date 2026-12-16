@@ -104,7 +104,7 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
     let hostMatches = false;
     let settled = false;
     const timer = setTimeout(() => finish(new PiError(504, "The Pi took too long to respond.")),
-      action === "repair-audio" ? 160000 : (action === "heal-camera" || recoveringCamera) ? 85000 : 26000);
+      action === "repair-audio" ? 160000 : (action === "heal-camera" || recoveringCamera) ? 105000 : 26000);
     function finish(error, result) {
       if (settled) return;
       settled = true;

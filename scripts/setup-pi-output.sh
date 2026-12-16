@@ -645,6 +645,15 @@ disable_camera_usb_autosuspend() {
         printf '%s' '-1' | sudo -n tee "$usb_dev/power/autosuspend" >/dev/null 2>&1 || true
       fi
     fi
+    for lpm in usb3_hardware_lpm_u1 usb3_hardware_lpm_u2; do
+      if [[ -e "$usb_dev/power/$lpm" ]]; then
+        if [[ -w "$usb_dev/power/$lpm" ]]; then
+          printf 'disabled' > "$usb_dev/power/$lpm" 2>/dev/null || true
+        elif sudo -n true 2>/dev/null; then
+          printf 'disabled' | sudo -n tee "$usb_dev/power/$lpm" >/dev/null 2>&1 || true
+        fi
+      fi
+    done
   done < <(camera_probe_field "$probe_json" usbAncestors; camera_probe_field "$probe_json" usbDevices)
 
   # Install a persistent udev rule (idempotently) so the kernel NEVER puts the board camera
@@ -709,13 +718,24 @@ PY
 }
 
 wait_for_ready_usb_camera() {
-  local attempts=${1:-10} step
+  local attempts=${1:-10} interval=${2:-0.35} settle=${3:-0} step
   sudo -n udevadm settle --timeout=2 >/dev/null 2>&1 || true
   for (( step = 1; step <= attempts; step++ )); do
-    sleep 0.35
+    sleep "$interval"
     last_probe_json=$(probe_usb_cameras)
     last_ready_camera=$(camera_probe_field "$last_probe_json" ready | head -n 1 || true)
     if [[ -n $last_ready_camera ]]; then
+      if [[ $settle != 0 && $settle != 0.0 ]]; then
+        # Embedded DSP/HDMI USB cameras (e.g. 32e4:0678) briefly re-enumerate 3-4s after
+        # first cold-boot appearance while their sensor initializes; wait briefly & re-verify.
+        sleep "$settle"
+        sudo -n udevadm settle --timeout=2 >/dev/null 2>&1 || true
+        last_probe_json=$(probe_usb_cameras)
+        last_ready_camera=$(camera_probe_field "$last_probe_json" ready | head -n 1 || true)
+        if [[ -z $last_ready_camera ]]; then
+          continue
+        fi
+      fi
       disable_camera_usb_autosuspend "$last_probe_json"
       return 0
     fi
@@ -725,12 +745,13 @@ wait_for_ready_usb_camera() {
 
 power_cycle_safe_usb_hubs() {
   local targets_json=$1
-  # Pure-Python USB 2.0/3.0 Hub 5V VBUS Port Power-Cycle via Linux USBDEVFS_CONTROL.
-  # Clears PORT_POWER (feature 8) simultaneously across ALL safe hubs (required on Pi 4B/Pi 5
-  # where sibling USB2 + USB3 hubs share a ganged VBUS switch!), sleeps 2.2s so webcam firmware
-  # fully powers off, then restores PORT_POWER. Works even when uhubctl is NOT installed!
+  # Hardware 5V VBUS USB Port Power-Cycle across ALL safe hubs simultaneously!
+  # Required on Pi 4B & Pi 5 where sibling USB2+USB3 hubs share a ganged 5V VBUS switch.
+  # Prefers Linux 6.x native sysfs port `disable` (clean hub-driver VBUS drop, proven on Pi 5)
+  # and falls back to raw USBDEVFS_CONTROL CLEAR_FEATURE/SET_FEATURE(PORT_POWER).
   sudo -n python3 - "$targets_json" <<'PY' 2>/dev/null || printf '0\n'
 import fcntl
+import glob
 import json
 import os
 import struct
@@ -743,6 +764,37 @@ if not safe_hubs:
     print("0")
     sys.exit(0)
 
+# Method 1: Linux 6.x native sysfs `usb*-port*/disable` on all safe hubs simultaneously
+disable_files = []
+for hub_dir in safe_hubs:
+    for p in sorted(glob.glob(os.path.join(hub_dir, "*:*", "*-port*", "disable"))):
+        if os.path.isfile(p) and p not in disable_files:
+            disable_files.append(p)
+
+if disable_files:
+    cycled = 0
+    try:
+        for p in disable_files:
+            try:
+                with open(p, "w") as f:
+                    f.write("1\n")
+                cycled += 1
+            except OSError:
+                pass
+        if cycled > 0:
+            time.sleep(2.5)
+    finally:
+        for p in disable_files:
+            try:
+                with open(p, "w") as f:
+                    f.write("0\n")
+            except OSError:
+                pass
+    if cycled > 0:
+        print(str(cycled))
+        sys.exit(0)
+
+# Method 2: Raw USBDEVFS_CONTROL PORT_POWER (feature 8) across all safe hubs simultaneously
 CTRL_STRUCT = struct.Struct("@BBHHHIP")
 USBDEVFS_CONTROL = (3 << 30) | (CTRL_STRUCT.size << 16) | (ord("U") << 8) | 0
 USB_RT_PORT = 0x23
@@ -778,7 +830,6 @@ if not hub_handles:
 
 cycled_ports = 0
 try:
-    # 1. Power OFF all ports across all safe sibling hubs simultaneously (ganged VBUS drop!)
     for fd, ports, _ in hub_handles:
         for port in range(1, ports + 1):
             try:
@@ -788,8 +839,7 @@ try:
             except OSError:
                 pass
     if cycled_ports > 0:
-        time.sleep(2.2)
-    # 2. Power ON all ports back across all safe hubs
+        time.sleep(2.5)
     for fd, ports, _ in hub_handles:
         for port in range(1, ports + 1):
             try:
@@ -988,10 +1038,11 @@ heal_usb_camera() {
   targets_json=$(find_safe_usb_reset_targets)
 
   # Stage 3: Hardware 5V VBUS USB port power-cycle (true unplug/replug equivalent!).
-  # Uses pure-Python USBDEVFS_CONTROL across ALL safe sibling hubs simultaneously (handles Pi 4B/5
-  # ganged USB2+USB3 VBUS power switches without needing uhubctl!), plus uhubctl if installed.
+  # Uses sysfs port `disable` / USBDEVFS_CONTROL across ALL safe sibling hubs simultaneously
+  # (handles Pi 4B/Pi 5 ganged VBUS switches without needing uhubctl!), then waits up to 26s
+  # (embedded DSP/HDMI USB cameras take 15-21s to cold-boot) plus a 4s post-boot settle!
   pc_count=$(power_cycle_safe_usb_hubs "$targets_json" | tail -n 1 || printf '0')
-  if [[ ${pc_count:-0} =~ ^[1-9][0-9]*$ ]] && wait_for_ready_usb_camera 14; then
+  if [[ ${pc_count:-0} =~ ^[1-9][0-9]*$ ]] && wait_for_ready_usb_camera 52 0.5 4; then
     camera_status="healed $last_ready_camera"
     printf 'Camera: %s\n' "$camera_status"
     return
@@ -1011,7 +1062,7 @@ for item in (json.loads(sys.argv[1]).get("uhubctlTargets") or []):
     print(f"{item.get('hub', '')}\t{item.get('port', '')}")
 PY
     )
-    if wait_for_ready_usb_camera 12; then
+    if wait_for_ready_usb_camera 44 0.5 4; then
       camera_status="healed $last_ready_camera"
       printf 'Camera: %s\n' "$camera_status"
       return
