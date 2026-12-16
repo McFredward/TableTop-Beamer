@@ -237,6 +237,12 @@ test("camera self-healing runs via heal-camera, falls back cleanly on older Pi l
   assert.equal(manual.code, 200);
   assert.equal(manual.body.camera.status, "healed");
 
+  // Verify manual heal-camera on legacy paired launcher returns 409 (NOT silent refresh fallback)
+  // so the Dashboard UI immediately prompts for a one-time password sign-in to upgrade ~/.ssh/tt-beamer-output.sh!
+  const legacyManual = await legacyPi({ action: "heal-camera", address, fingerprint }, pc, 4173);
+  assert.equal(legacyManual.code, 409);
+  assert.match(legacyManual.body.error, /one-time update/i);
+
   // Verify post-connect watchdog triggers when no frames arrive and cancels when frame arrives
   const wdCalls = [];
   const wdPi = createPiOutput({
@@ -289,12 +295,20 @@ test("openBoardCameraStream falls back across constraints and prioritizes physic
   assert.equal(attempted[2]?.video?.deviceId?.exact, "usb-svpro-4k");
 });
 
-test("setup-pi-output.sh checks live camera streaming on --remote and supports USB/V4L2 self-healing", async () => {
-  const script = await readFile(join(process.cwd(), "scripts/setup-pi-output.sh"), "utf8");
+test("setup-pi-output.sh checks live camera streaming on --remote and supports 5-stage USB/hub/xHCI self-healing & self-update", async () => {
+  const scriptPath = join(process.cwd(), "scripts/setup-pi-output.sh");
+  const script = await readFile(scriptPath, "utf8");
+  assert.match(script, /^# TT-BEAMER-PI-LAUNCHER-V\d+/m);
   assert.match(script, /tt-beamer-output-heal-camera\)/);
   assert.match(script, /tt-beamer-output-recover-camera\)/);
+  assert.match(script, /self_update_paired_launcher\(\)/);
   assert.match(script, /probe_usb_cameras\(\)/);
+  assert.match(script, /find_safe_usb_reset_targets\(\)/);
   assert.match(script, /disable_camera_usb_autosuspend\(\)/);
+  assert.match(script, /99-tt-beamer-camera-power\.rules/);
+  assert.match(script, /uhubctl -a cycle/);
+  assert.match(script, /subtree_is_safe/);
+  assert.match(script, /safeControllers/);
   assert.match(script, /heal_usb_camera\(\)/);
   assert.match(script, /camera_streaming == true/, "Fast-path exit on --remote must require live streaming camera");
 });

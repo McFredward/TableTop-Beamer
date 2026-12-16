@@ -129,7 +129,7 @@ function bindPiOutput(dialog, trigger) {
       : healingCamera ? "Resetting USB camera and reopening browser on the Pi…"
       : restarting ? "Restarting the Raspberry Pi…"
       : action === "refresh" ? "Refreshing the browser on the Pi…" : "Starting fullscreen output on the Pi…";
-    const response = await request({ action, ...fields }, repairing ? 165000 : healingCamera ? 50000 : 30000);
+    const response = await request({ action, ...fields }, repairing ? 165000 : healingCamera ? 90000 : 30000);
     selected = { address: response.address, fingerprint: fields.fingerprint, trusted: true,
       username: fields.username ?? selected?.username, autoStart: response.autoStart };
     login.hidden = true;
@@ -148,8 +148,8 @@ function bindPiOutput(dialog, trigger) {
       : healingCamera
         ? (response.camera?.status === "healed" || response.camera?.status === "ready")
           ? "USB camera healed and browser reopened"
-          : response.launcherUpdateNeeded
-            ? "Browser reopened for camera (sign in once to enable USB reset on the Pi)"
+          : response.camera?.device === "no-sudo"
+            ? "Browser reopened. USB hardware reset requires passwordless sudo on the Pi."
             : "Browser reopened. USB camera still not detected — check cable/power."
       : action === "refresh" ? "Browser refreshed" : "Fullscreen output running";
     const display = response.display ? ` on ${response.display} · ${response.address}`
@@ -159,7 +159,8 @@ function bindPiOutput(dialog, trigger) {
     const camera = healingCamera ? ""
       : response.camera?.status === "healed" ? " · Board camera healed"
       : response.camera?.status === "ready" ? " · Board camera ready"
-      : response.camera?.status === "unavailable" ? " · Board camera not found on USB" : "";
+      : response.camera?.status === "unavailable" ? " · Board camera not found on USB"
+      : response.camera === null ? " · Click Repair camera once to install USB camera auto-healing on the Pi" : "";
     status.textContent = name + output + display + audio + camera;
   }
 

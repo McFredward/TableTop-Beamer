@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Set up or open the dedicated TT-Beamer browser on Raspberry Pi OS.
+# TT-BEAMER-PI-LAUNCHER-V2
 set -euo pipefail
 
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/tt-beamer-output"
 profile_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chromium-tt-beamer-output"
 saved_origin_file="$data_dir/server"
 audio_binding_file="$data_dir/audio-route"
+camera_info_file="$data_dir/camera-usb-info.json"
 launcher="$data_dir/setup-pi-output.sh"
 
 fail() {
@@ -279,13 +281,23 @@ PY
 }
 
 probe_usb_cameras() {
-  timeout -k 1 4 python3 - <<'PY' 2>/dev/null || printf '{"ready":[],"busy":[],"wedged":[],"usbDevices":[],"usbBusDev":[]}\n'
+  timeout -k 1 5 python3 - "$camera_info_file" <<'PY' 2>/dev/null || printf '{"ready":[],"busy":[],"wedged":[],"usbDevices":[],"usbDevNames":[],"usbBusDev":[],"usbAncestors":[],"cameraInfo":null}\n'
 import errno
 import fcntl
 import glob
 import json
 import os
+import re
 import struct
+import sys
+
+info_file = sys.argv[1]
+saved_info = None
+try:
+    if os.path.isfile(info_file):
+        saved_info = json.loads(open(info_file).read())
+except Exception:
+    saved_info = None
 
 VIDIOC_QUERYCAP = 0x80685600
 V4L2_CAP_VIDEO_CAPTURE = 0x00000001
@@ -294,40 +306,114 @@ V4L2_CAP_META_CAPTURE = 0x00800000
 INTERNAL_HINTS = ("bcm2835", "pispbe", "rp1-cfe", "rpi-hevc", "hevc-dec", "unicam", "fe00b840")
 
 ready, busy, wedged = [], [], []
-usb_devices, usb_bus_dev = [], []
+usb_devices, usb_dev_names, usb_bus_dev, usb_ancestors = [], [], [], []
+camera_info = None
 
-def is_net_usb_device(usb_root):
+def read_text(path):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return ""
+
+def is_net_or_storage_usb_device(usb_root):
     for iface in glob.glob(os.path.join(usb_root, "*:*")):
-        if os.path.isdir(os.path.join(iface, "net")):
+        if os.path.isdir(os.path.join(iface, "net")) or os.path.isdir(os.path.join(iface, "block")):
             return True
-        cls_path = os.path.join(iface, "bInterfaceClass")
-        try:
-            cls = open(cls_path).read().strip().lower()
-            if cls in ("02", "e0"):
-                return True
-        except OSError:
-            pass
+        cls = read_text(os.path.join(iface, "bInterfaceClass")).lower()
+        if cls in ("02", "08", "e0"):
+            return True
     return False
 
-for iface in sorted(glob.glob("/sys/bus/usb/devices/*:*")):
-    try:
-        cls = open(os.path.join(iface, "bInterfaceClass")).read().strip().lower()
-    except OSError:
-        continue
-    if cls != "0e":
-        continue
-    usb_root = os.path.dirname(os.path.realpath(iface))
-    if not os.path.isfile(os.path.join(usb_root, "authorized")) or is_net_usb_device(usb_root):
-        continue
-    if usb_root not in usb_devices:
-        usb_devices.append(usb_root)
+def collect_usb_ancestors(usb_root):
+    cur = os.path.realpath(usb_root)
+    chain = []
+    for _ in range(8):
+        if os.path.isfile(os.path.join(cur, "authorized")) or os.path.isfile(os.path.join(cur, "power", "control")):
+            if cur not in chain:
+                chain.append(cur)
+        parent = os.path.dirname(cur)
+        if not parent or parent == cur:
+            break
+        cur = parent
+    return chain
+
+def inspect_camera_topology(usb_root):
+    real = os.path.realpath(usb_root)
+    dev_name = os.path.basename(real)
+    parent_dir = os.path.dirname(real)
+    parent_name = os.path.basename(parent_dir)
+    port_num = ""
+    m = re.search(r"[.-](\d+)$", dev_name)
+    if m:
+        port_num = m.group(1)
+    ctrl_driver = ""
+    ctrl_dev = ""
+    cur = parent_dir
+    for _ in range(8):
+        drv_link = os.path.join(cur, "driver")
+        if os.path.islink(drv_link):
+            drv_real = os.path.realpath(drv_link)
+            drv_base = os.path.basename(drv_real).lower()
+            if any(k in drv_base for k in ("xhci", "dwc2", "dwc_otg", "ehci", "ohci")):
+                ctrl_driver = drv_real
+                ctrl_dev = os.path.basename(cur)
+                break
+        nxt = os.path.dirname(cur)
+        if not nxt or nxt == cur:
+            break
+        cur = nxt
+    return {
+        "usbPath": f"/sys/bus/usb/devices/{dev_name}" if os.path.exists(f"/sys/bus/usb/devices/{dev_name}") else real,
+        "devName": dev_name,
+        "parentHub": f"/sys/bus/usb/devices/{parent_name}" if os.path.exists(f"/sys/bus/usb/devices/{parent_name}") else parent_dir,
+        "parentHubName": parent_name,
+        "portNum": port_num,
+        "busNum": read_text(os.path.join(real, "busnum")),
+        "vendorId": read_text(os.path.join(real, "idVendor")).lower(),
+        "productId": read_text(os.path.join(real, "idProduct")).lower(),
+        "controllerDriver": ctrl_driver,
+        "controllerDev": ctrl_dev,
+    }
+
+def register_usb_root(usb_root):
+    global camera_info
+    real = os.path.realpath(usb_root)
+    if not os.path.isfile(os.path.join(real, "authorized")) or is_net_or_storage_usb_device(real):
+        return
+    dev_name = os.path.basename(real)
+    sys_path = f"/sys/bus/usb/devices/{dev_name}" if os.path.exists(f"/sys/bus/usb/devices/{dev_name}") else real
+    if sys_path not in usb_devices:
+        usb_devices.append(sys_path)
+        usb_dev_names.append(dev_name)
         try:
-            bus = int(open(os.path.join(usb_root, "busnum")).read().strip())
-            dev = int(open(os.path.join(usb_root, "devnum")).read().strip())
+            bus = int(read_text(os.path.join(real, "busnum")))
+            dev = int(read_text(os.path.join(real, "devnum")))
             usb_bus_dev.append(f"/dev/bus/usb/{bus:03d}/{dev:03d}")
         except (OSError, ValueError):
             pass
+        for anc in collect_usb_ancestors(real):
+            if anc not in usb_ancestors:
+                usb_ancestors.append(anc)
+        if camera_info is None:
+            camera_info = inspect_camera_topology(real)
 
+# 1. Discover USB Video Class (0e) devices directly in sysfs
+for iface in sorted(glob.glob("/sys/bus/usb/devices/*:*")):
+    if read_text(os.path.join(iface, "bInterfaceClass")).lower() != "0e":
+        continue
+    register_usb_root(os.path.dirname(os.path.realpath(iface)))
+
+# 2. Also match any device matching our previously remembered camera VID:PID
+#    (catches wedged/unconfigured USB webcams whose 0e interface failed to bind!)
+if saved_info and saved_info.get("vendorId") and saved_info.get("productId"):
+    sv, sp = saved_info["vendorId"].lower(), saved_info["productId"].lower()
+    for dev_dir in sorted(glob.glob("/sys/bus/usb/devices/*")):
+        if ":" in os.path.basename(dev_dir):
+            continue
+        if read_text(os.path.join(dev_dir, "idVendor")).lower() == sv and read_text(os.path.join(dev_dir, "idProduct")).lower() == sp:
+            register_usb_root(dev_dir)
+
+# 3. Probe V4L2 video capture nodes backed by USB
 for sys_node in sorted(glob.glob("/sys/class/video4linux/video*"), key=lambda p: int(p.rsplit("video", 1)[1]) if p.rsplit("video", 1)[1].isdigit() else 9999):
     name = os.path.basename(sys_node)
     dev_path = f"/dev/{name}"
@@ -335,12 +421,19 @@ for sys_node in sorted(glob.glob("/sys/class/video4linux/video*"), key=lambda p:
     low = real.lower()
     if "/usb" not in low or any(h in low for h in INTERNAL_HINTS):
         continue
-    try:
-        idx = open(os.path.join(sys_node, "index")).read().strip()
-        if idx and idx != "0":
-            continue
-    except OSError:
-        pass
+    # Walk up from V4L2 interface to find parent USB device node
+    cur = real
+    for _ in range(5):
+        if os.path.isfile(os.path.join(cur, "idVendor")) and os.path.isfile(os.path.join(cur, "authorized")):
+            register_usb_root(cur)
+            break
+        nxt = os.path.dirname(cur)
+        if not nxt or nxt == cur:
+            break
+        cur = nxt
+    idx = read_text(os.path.join(sys_node, "index"))
+    if idx and idx != "0":
+        continue
     try:
         fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
     except OSError as exc:
@@ -364,7 +457,148 @@ for sys_node in sorted(glob.glob("/sys/class/video4linux/video*"), key=lambda p:
     finally:
         os.close(fd)
 
-print(json.dumps({"ready": ready, "busy": busy, "wedged": wedged, "usbDevices": usb_devices, "usbBusDev": usb_bus_dev}))
+# Persist camera USB topology whenever detected so future recovery knows exact hub/port/controller
+if camera_info and (ready or not saved_info):
+    try:
+        os.makedirs(os.path.dirname(info_file), exist_ok=True)
+        tmp = info_file + ".tmp"
+        with open(tmp, "w") as out:
+            json.dump(camera_info, out)
+        os.replace(tmp, info_file)
+    except OSError:
+        pass
+
+print(json.dumps({
+    "ready": ready,
+    "busy": busy,
+    "wedged": wedged,
+    "usbDevices": usb_devices,
+    "usbDevNames": usb_dev_names,
+    "usbBusDev": usb_bus_dev,
+    "usbAncestors": usb_ancestors,
+    "cameraInfo": camera_info or saved_info,
+}))
+PY
+}
+
+find_safe_usb_reset_targets() {
+  timeout -k 1 5 python3 - "$camera_info_file" <<'PY' 2>/dev/null || printf '{"uhubctlTargets":[],"safeHubs":[],"safeControllers":[]}\n'
+import glob
+import json
+import os
+import sys
+
+info_file = sys.argv[1]
+saved = None
+try:
+    if os.path.isfile(info_file):
+        saved = json.loads(open(info_file).read())
+except Exception:
+    saved = None
+
+def read_text(path):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return ""
+
+# A USB hub or host controller is ONLY safe to power-cycle/rebind when ZERO descendant devices
+# are network adapters (net/, class 02/e0) or block/mass-storage drives (block/, class 08).
+def subtree_is_safe(root_path):
+    real_root = os.path.realpath(root_path)
+    if not os.path.isdir(real_root):
+        return False
+    for dirpath, dirnames, _ in os.walk(real_root, followlinks=False):
+        if "net" in dirnames or "block" in dirnames:
+            return False
+        base = os.path.basename(dirpath)
+        if ":" in base:
+            cls = read_text(os.path.join(dirpath, "bInterfaceClass")).lower()
+            if cls in ("02", "08", "e0"):
+                return False
+        # Do not recurse indefinitely into driver/subsystem/firmware metadata dirs
+        dirnames[:] = [d for d in dirnames if d not in ("driver", "subsystem", "firmware_node", "power", "ep_00") and not d.startswith("ep_")]
+    return True
+
+uhubctl_targets = []
+safe_hubs = []
+safe_controllers = []
+seen_hubs = set()
+seen_ctrls = set()
+
+def add_hub(hub_path, port_num=""):
+    if not hub_path or not os.path.isdir(hub_path):
+        return
+    real = os.path.realpath(hub_path)
+    if real in seen_hubs:
+        return
+    if not os.path.isfile(os.path.join(real, "authorized")):
+        return
+    if not subtree_is_safe(real):
+        return
+    seen_hubs.add(real)
+    hub_name = os.path.basename(real)
+    sys_hub = f"/sys/bus/usb/devices/{hub_name}" if os.path.exists(f"/sys/bus/usb/devices/{hub_name}") else real
+    safe_hubs.append(sys_hub)
+    if hub_name and not hub_name.startswith("usb"):
+        uhubctl_targets.append({"hub": hub_name, "port": port_num})
+    elif hub_name.startswith("usb"):
+        uhubctl_targets.append({"hub": hub_name.removeprefix("usb"), "port": port_num})
+
+def add_controller(driver_dir, dev_name):
+    if not driver_dir or not dev_name:
+        return
+    key = (driver_dir, dev_name)
+    if key in seen_ctrls:
+        return
+    unbind_path = os.path.join(driver_dir, "unbind")
+    bind_path = os.path.join(driver_dir, "bind")
+    dev_path = os.path.join(driver_dir, dev_name)
+    if not (os.path.exists(unbind_path) and os.path.exists(bind_path) and os.path.isdir(dev_path)):
+        return
+    if not subtree_is_safe(dev_path):
+        return
+    seen_ctrls.add(key)
+    safe_controllers.append({"driver": driver_dir, "dev": dev_name})
+
+# 1. Prioritize the camera's remembered parent hub & USB host controller first!
+if saved:
+    add_hub(saved.get("parentHub", ""), saved.get("portNum", ""))
+    add_controller(saved.get("controllerDriver", ""), saved.get("controllerDev", ""))
+
+# 2. Discover other safe non-network, non-storage USB hubs (downstream hubs before root hubs)
+hub_candidates = []
+for dev_dir in sorted(glob.glob("/sys/bus/usb/devices/*")):
+    base = os.path.basename(dev_dir)
+    if ":" in base:
+        continue
+    dev_cls = read_text(os.path.join(dev_dir, "bDeviceClass")).lower()
+    if dev_cls == "09":
+        # Prioritize non-root hubs (e.g. 1-1) ahead of root hubs (usb1)
+        hub_candidates.append((1 if base.startswith("usb") else 0, dev_dir))
+for _, hub_dir in sorted(hub_candidates):
+    add_hub(hub_dir)
+
+# 3. Discover other safe USB host controllers (Pi 4 VL805 PCI xhci_hcd, Pi 5 RP1 platform xhci-hcd, etc.)
+for drv_glob in (
+    "/sys/bus/platform/drivers/xhci-hcd",
+    "/sys/bus/pci/drivers/xhci_hcd",
+    "/sys/bus/platform/drivers/dwc2",
+):
+    if not os.path.isdir(drv_glob):
+        continue
+    for entry in sorted(os.listdir(drv_glob)):
+        if entry in ("module", "bind", "unbind", "new_id", "remove_id", "uevent"):
+            continue
+        entry_path = os.path.join(drv_glob, entry)
+        if os.path.islink(entry_path) and os.path.isdir(entry_path) and os.path.islink(os.path.join(entry_path, "driver")):
+            add_controller(drv_glob, entry)
+
+print(json.dumps({
+    "uhubctlTargets": uhubctl_targets,
+    "safeHubs": safe_hubs,
+    "safeControllers": safe_controllers,
+}))
 PY
 }
 
@@ -392,16 +626,48 @@ PY
 }
 
 disable_camera_usb_autosuspend() {
-  local probe_json=${1:-} usb_dev
+  local probe_json=${1:-} usb_dev rule_file rule_content vid pid
   [[ -n $probe_json ]] || probe_json=$(probe_usb_cameras)
+  # Disable USB autosuspend on the camera AND every parent USB hub up to the root hub!
   while IFS= read -r usb_dev; do
-    [[ -n $usb_dev && -e "$usb_dev/power/control" ]] || continue
-    if [[ -w "$usb_dev/power/control" ]]; then
-      printf 'on' > "$usb_dev/power/control" 2>/dev/null || true
-    elif sudo -n true 2>/dev/null; then
-      printf 'on' | sudo -n tee "$usb_dev/power/control" >/dev/null 2>&1 || true
+    [[ -n $usb_dev ]] || continue
+    if [[ -e "$usb_dev/power/control" ]]; then
+      if [[ -w "$usb_dev/power/control" ]]; then
+        printf 'on' > "$usb_dev/power/control" 2>/dev/null || true
+      elif sudo -n true 2>/dev/null; then
+        printf 'on' | sudo -n tee "$usb_dev/power/control" >/dev/null 2>&1 || true
+      fi
     fi
-  done < <(camera_probe_field "$probe_json" usbDevices)
+    if [[ -e "$usb_dev/power/autosuspend" ]]; then
+      if [[ -w "$usb_dev/power/autosuspend" ]]; then
+        printf '%s' '-1' > "$usb_dev/power/autosuspend" 2>/dev/null || true
+      elif sudo -n true 2>/dev/null; then
+        printf '%s' '-1' | sudo -n tee "$usb_dev/power/autosuspend" >/dev/null 2>&1 || true
+      fi
+    fi
+  done < <(camera_probe_field "$probe_json" usbAncestors; camera_probe_field "$probe_json" usbDevices)
+
+  # Install a persistent udev rule (idempotently) so the kernel NEVER puts the board camera
+  # into USB autosuspend during long idle periods across reboots.
+  if sudo -n true 2>/dev/null; then
+    rule_file="/etc/udev/rules.d/99-tt-beamer-camera-power.rules"
+    read -r vid pid < <(python3 - "$probe_json" <<'PY' 2>/dev/null || true
+import json, sys
+info = (json.loads(sys.argv[1]).get("cameraInfo") or {})
+print(info.get("vendorId", ""), info.get("productId", ""))
+PY
+    )
+    rule_content="# TT-Beamer: keep USB board cameras & hubs awake (prevent idle USB disconnect)
+ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{bInterfaceClass}==\"0e\", TEST==\"../power/control\", ATTR{../power/control}=\"on\", ATTR{../power/autosuspend}=\"-1\""
+    if [[ -n ${vid:-} && -n ${pid:-} && $vid =~ ^[0-9a-f]{4}$ && $pid =~ ^[0-9a-f]{4}$ ]]; then
+      rule_content="$rule_content
+ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{idVendor}==\"$vid\", ATTR{idProduct}==\"$pid\", TEST==\"power/control\", ATTR{power/control}=\"on\", ATTR{power/autosuspend}=\"-1\""
+    fi
+    if [[ ! -r $rule_file ]] || [[ $(cat "$rule_file" 2>/dev/null || true) != "$rule_content" ]]; then
+      printf '%s\n' "$rule_content" | sudo -n tee "$rule_file" >/dev/null 2>&1 || true
+      sudo -n udevadm control --reload-rules >/dev/null 2>&1 || true
+    fi
+  fi
 }
 
 release_stale_camera_holders() {
@@ -442,9 +708,26 @@ PY
   done
 }
 
+wait_for_ready_usb_camera() {
+  local attempts=${1:-10} step
+  sudo -n udevadm settle --timeout=2 >/dev/null 2>&1 || true
+  for (( step = 1; step <= attempts; step++ )); do
+    sleep 0.35
+    last_probe_json=$(probe_usb_cameras)
+    last_ready_camera=$(camera_probe_field "$last_probe_json" ready | head -n 1 || true)
+    if [[ -n $last_ready_camera ]]; then
+      disable_camera_usb_autosuspend "$last_probe_json"
+      return 0
+    fi
+  done
+  return 1
+}
+
 heal_usb_camera() {
   local force_reset=${1:-false}
-  local probe_json first_ready first_busy first_wedged usb_dev bus_dev attempt healed=false
+  local probe_json first_ready first_busy first_wedged usb_dev dev_name bus_dev targets_json hub port ctrl_driver ctrl_dev
+  last_probe_json=""
+  last_ready_camera=""
   probe_json=$(probe_usb_cameras)
   disable_camera_usb_autosuspend "$probe_json"
   first_ready=$(camera_probe_field "$probe_json" ready | head -n 1 || true)
@@ -460,69 +743,148 @@ heal_usb_camera() {
   release_stale_camera_holders
   sleep 0.3
 
-  if sudo -n true 2>/dev/null; then
-    local had_usb=false
-    while IFS= read -r bus_dev; do
-      [[ -n $bus_dev && -e $bus_dev ]] || continue
-      had_usb=true
-      if command -v usbreset >/dev/null 2>&1; then
-        timeout -k 1 4 sudo -n usbreset "$bus_dev" >/dev/null 2>&1 || true
-      fi
-    done < <(camera_probe_field "$probe_json" usbBusDev)
-
-    while IFS= read -r usb_dev; do
-      [[ -n $usb_dev && -e "$usb_dev/authorized" ]] || continue
-      had_usb=true
-      printf '0' | sudo -n tee "$usb_dev/authorized" >/dev/null 2>&1 || true
-      sleep 0.6
-      printf '1' | sudo -n tee "$usb_dev/authorized" >/dev/null 2>&1 || true
-      healed=true
-    done < <(camera_probe_field "$probe_json" usbDevices)
-
-    if [[ $had_usb == true ]]; then
-      for attempt in {1..10}; do
-        sleep 0.35
-        probe_json=$(probe_usb_cameras)
-        first_ready=$(camera_probe_field "$probe_json" ready | head -n 1 || true)
-        if [[ -n $first_ready ]]; then
-          disable_camera_usb_autosuspend "$probe_json"
-          camera_status="healed $first_ready"
-          printf 'Camera: %s\n' "$camera_status"
-          return
-        fi
-      done
-    fi
-
-    # Fallback: reload uvcvideo kernel driver + trigger USB udev re-probe if camera still missing/wedged
-    sudo -n modprobe -r uvcvideo >/dev/null 2>&1 || true
-    sleep 0.5
-    sudo -n modprobe uvcvideo >/dev/null 2>&1 || true
-    sudo -n udevadm trigger --subsystem-match=usb --action=change >/dev/null 2>&1 || true
-    sudo -n udevadm settle --timeout=3 >/dev/null 2>&1 || true
-    healed=true
-    for attempt in {1..10}; do
-      sleep 0.35
-      probe_json=$(probe_usb_cameras)
-      first_ready=$(camera_probe_field "$probe_json" ready | head -n 1 || true)
-      if [[ -n $first_ready ]]; then
-        disable_camera_usb_autosuspend "$probe_json"
-        camera_status="healed $first_ready"
-        printf 'Camera: %s\n' "$camera_status"
-        return
-      fi
-    done
-  else
+  if ! sudo -n true 2>/dev/null; then
     probe_json=$(probe_usb_cameras)
     first_ready=$(camera_probe_field "$probe_json" ready | head -n 1 || true)
     if [[ -n $first_ready ]]; then
-      camera_status="$([[ $healed == true ]] && printf 'healed %s' "$first_ready" || printf 'ready %s' "$first_ready")"
+      camera_status="ready $first_ready"
+    else
+      camera_status="unavailable no-sudo"
+    fi
+    printf 'Camera: %s\n' "$camera_status"
+    return
+  fi
+
+  # Stage 1: Device-level USB reset (usbreset + driver unbind/bind + authorized 0->1)
+  local had_usb=false
+  while IFS= read -r bus_dev; do
+    [[ -n $bus_dev && -e $bus_dev ]] || continue
+    had_usb=true
+    if command -v usbreset >/dev/null 2>&1; then
+      timeout -k 1 4 sudo -n usbreset "$bus_dev" >/dev/null 2>&1 || true
+    fi
+  done < <(camera_probe_field "$probe_json" usbBusDev)
+
+  while IFS= read -r dev_name; do
+    [[ -n $dev_name && -e "/sys/bus/usb/drivers/usb/$dev_name" ]] || continue
+    had_usb=true
+    printf '%s' "$dev_name" | sudo -n tee /sys/bus/usb/drivers/usb/unbind >/dev/null 2>&1 || true
+    sleep 0.5
+    printf '%s' "$dev_name" | sudo -n tee /sys/bus/usb/drivers/usb/bind >/dev/null 2>&1 || true
+  done < <(camera_probe_field "$probe_json" usbDevNames)
+
+  while IFS= read -r usb_dev; do
+    [[ -n $usb_dev && -e "$usb_dev/authorized" ]] || continue
+    had_usb=true
+    printf '0' | sudo -n tee "$usb_dev/authorized" >/dev/null 2>&1 || true
+    sleep 0.7
+    printf '1' | sudo -n tee "$usb_dev/authorized" >/dev/null 2>&1 || true
+  done < <(camera_probe_field "$probe_json" usbDevices)
+
+  if [[ $had_usb == true ]] && wait_for_ready_usb_camera 10; then
+    camera_status="healed $last_ready_camera"
+    printf 'Camera: %s\n' "$camera_status"
+    return
+  fi
+
+  # Stage 2: Reload kernel uvcvideo driver + udev add trigger
+  sudo -n modprobe -r uvcvideo >/dev/null 2>&1 || true
+  sleep 0.6
+  sudo -n modprobe uvcvideo >/dev/null 2>&1 || true
+  sudo -n udevadm trigger --subsystem-match=usb --action=add >/dev/null 2>&1 || true
+  if wait_for_ready_usb_camera 10; then
+    camera_status="healed $last_ready_camera"
+    printf 'Camera: %s\n' "$camera_status"
+    return
+  fi
+
+  # Compute strictly safe USB hubs & host controllers (ZERO network interfaces, ZERO block drives!)
+  targets_json=$(find_safe_usb_reset_targets)
+
+  # Stage 3: Hardware 5V USB port power-cycle via uhubctl (true unplug/replug equivalent!)
+  if command -v uhubctl >/dev/null 2>&1; then
+    local cycled=false
+    while IFS=$'\t' read -r hub port; do
+      [[ -n ${hub:-} ]] || continue
+      cycled=true
+      if [[ -n ${port:-} ]]; then
+        timeout -k 2 8 sudo -n uhubctl -a cycle -d 2 -l "$hub" -p "$port" >/dev/null 2>&1 || true
+      else
+        timeout -k 2 8 sudo -n uhubctl -a cycle -d 2 -l "$hub" >/dev/null 2>&1 || true
+      fi
+      if wait_for_ready_usb_camera 12; then
+        camera_status="healed $last_ready_camera"
+        printf 'Camera: %s\n' "$camera_status"
+        return
+      fi
+    done < <(python3 - "$targets_json" <<'PY' 2>/dev/null || true
+import json, sys
+for item in (json.loads(sys.argv[1]).get("uhubctlTargets") or []):
+    print(f"{item.get('hub', '')}\t{item.get('port', '')}")
+PY
+    )
+    [[ $cycled == false ]] || true
+  fi
+
+  # Stage 4: Safe parent/root USB hub re-authorization (forces full downstream port reset without uhubctl)
+  while IFS= read -r hub; do
+    [[ -n $hub && -e "$hub/authorized" ]] || continue
+    printf '0' | sudo -n tee "$hub/authorized" >/dev/null 2>&1 || true
+    sleep 1.2
+    printf '1' | sudo -n tee "$hub/authorized" >/dev/null 2>&1 || true
+    if wait_for_ready_usb_camera 12; then
+      camera_status="healed $last_ready_camera"
       printf 'Camera: %s\n' "$camera_status"
       return
     fi
-  fi
+  done < <(python3 - "$targets_json" <<'PY' 2>/dev/null || true
+import json, sys
+for item in (json.loads(sys.argv[1]).get("safeHubs") or []):
+    print(item)
+PY
+  )
+
+  # Stage 5: Safe USB host controller hardware reset (xhci unbind -> sleep -> bind).
+  # Re-initializes the Pi USB controller hardware like a reboot without touching LAN/Wi-Fi/SD/HDMI!
+  while IFS=$'\t' read -r ctrl_driver ctrl_dev; do
+    [[ -n ${ctrl_driver:-} && -n ${ctrl_dev:-} && -e "$ctrl_driver/unbind" && -e "$ctrl_driver/bind" ]] || continue
+    printf '%s' "$ctrl_dev" | sudo -n tee "$ctrl_driver/unbind" >/dev/null 2>&1 || true
+    sleep 1.5
+    printf '%s' "$ctrl_dev" | sudo -n tee "$ctrl_driver/bind" >/dev/null 2>&1 || true
+    sudo -n modprobe uvcvideo >/dev/null 2>&1 || true
+    if wait_for_ready_usb_camera 16; then
+      camera_status="healed $last_ready_camera"
+      printf 'Camera: %s\n' "$camera_status"
+      return
+    fi
+  done < <(python3 - "$targets_json" <<'PY' 2>/dev/null || true
+import json, sys
+for item in (json.loads(sys.argv[1]).get("safeControllers") or []):
+    print(f"{item.get('driver', '')}\t{item.get('dev', '')}")
+PY
+  )
 
   camera_status="unavailable no-usb-camera"
   printf 'Camera: %s\n' "$camera_status"
+}
+
+self_update_paired_launcher() {
+  [[ -z ${TT_BEAMER_SELF_UPDATED:-} ]] || return 0
+  [[ $0 == "$HOME/.ssh/tt-beamer-output.sh" && -w "$HOME/.ssh" ]] || return 0
+  local tmp
+  tmp=$(mktemp "$HOME/.ssh/.tt-beamer-update.XXXXXX" 2>/dev/null) || return 0
+  if curl -fsS --connect-timeout 2 --max-time 4 "$origin/scripts/setup-pi-output.sh" 2>/dev/null \
+      | tr -d '\r' > "$tmp" \
+      && [[ -s $tmp ]] \
+      && head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash$' \
+      && grep -q '^# TT-BEAMER-PI-LAUNCHER-V' "$tmp" \
+      && bash -n "$tmp" 2>/dev/null \
+      && ! cmp -s "$tmp" "$0"; then
+    chmod 700 "$tmp" 2>/dev/null || true
+    mv -f -- "$tmp" "$0"
+    TT_BEAMER_SELF_UPDATED=1 exec bash "$0" "$@"
+  fi
+  rm -f -- "$tmp" 2>/dev/null || true
 }
 
 if [[ ${1:-} == --paired && $# -eq 1 ]]; then
@@ -593,6 +955,7 @@ fi
 if [[ $mode == remote ]]; then
   [[ -r /proc/device-tree/model && $(tr -d '\000' </proc/device-tree/model) == Raspberry\ Pi* ]] ||
     fail "This SSH connection does not point to a Raspberry Pi."
+  self_update_paired_launcher "$@"
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
   use_pi_desktop

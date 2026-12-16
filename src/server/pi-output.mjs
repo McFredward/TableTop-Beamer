@@ -104,7 +104,7 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
     let hostMatches = false;
     let settled = false;
     const timer = setTimeout(() => finish(new PiError(504, "The Pi took too long to respond.")),
-      action === "repair-audio" ? 160000 : (action === "heal-camera" || recoveringCamera) ? 45000 : 26000);
+      action === "repair-audio" ? 160000 : (action === "heal-camera" || recoveringCamera) ? 85000 : 26000);
     function finish(error, result) {
       if (settled) return;
       settled = true;
@@ -288,20 +288,17 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
       const script = await readPiLauncher(launcherFile);
       const user = reusable ? saved.username : username;
       let startResult;
-      let launcherUpdateNeeded = false;
       try {
         startResult = await start({ action, address, username: user, password: reusable ? undefined : password,
           privateKey: reusable ? saved.launchKey : undefined, fingerprint, issueToken, script, port });
       } catch (err) {
-        // Older paired Pi launcher scripts do not yet know `tt-beamer-output-heal-camera`;
-        // fall back cleanly to `refresh` (restarts Chromium to clear stale V4L2 cache) and flag update.
+        // When the user explicitly clicks Repair camera on a Pi running an older paired launcher,
+        // propagate 409 so the UI immediately prompts for a one-time password sign-in to upgrade
+        // ~/.ssh/tt-beamer-output.sh (enabling 5-stage USB/hub/xHCI reset + automatic future self-updates).
         if (action === "heal-camera" && reusable && err?.status === 409) {
-          launcherUpdateNeeded = true;
-          startResult = await start({ action: "refresh", address, username: user,
-            privateKey: saved.launchKey, fingerprint, issueToken, script, port });
-        } else {
-          throw err;
+          throw new PiError(409, "The Pi launcher needs a one-time update to enable USB camera healing.");
         }
+        throw err;
       }
       const { launchKey, ...result } = startResult;
       if (action === "repair-audio" && address === configuredAddress()) restartRecoveryAttempted = true;
@@ -317,7 +314,6 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
       }
       return {
         ...result,
-        ...(launcherUpdateNeeded ? { launcherUpdateNeeded: true, camera: { status: "refreshed", device: null } } : {}),
         address,
         autoStart: rememberedKey,
       };
