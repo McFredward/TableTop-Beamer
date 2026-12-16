@@ -453,13 +453,17 @@ const handlePlatformRoute = createPlatformRouteHandler({
     }
     return { imageSrc, imageWidth: imgW, imageHeight: imgH };
   },
-  getBaseModelStatus: () => baseSegVision.status(),
+  getBaseModelStatus: () => {
+    const st = baseSegVision.status();
+    if (st.available && !st.running) void baseSegVision.warmup();
+    return st;
+  },
   detectBaseObjects: async (targetBoardId, { conf = 0.40 } = {}) => {
     const st = baseSegVision.status();
     if (!st.available) return { ok: true, available: false, detections: [] };
     const frame = cameraInput()?.latestFrame?.() ?? null;
     if (!frame?.jpeg?.length) return { ok: true, available: true, detections: [], reason: "no-camera-frame" };
-    const map = getCameraCalibrationMapForBoard(targetBoardId);
+    const map = getPlatformCameraCalibrationMap(targetBoardId);
     const snap = platformService.getSnapshot(targetBoardId);
     const phys = snap?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
     const unitScale = phys.unit === "cm" ? 1 / 2.54 : phys.unit === "mm" ? 1 / 25.4 : 1;

@@ -255,3 +255,101 @@ test("Stage 2 Live ONNX Worker E2E: detects exact 2/2 physical bases on real pro
     vision.stop();
   }
 });
+
+test("Terrain & Cardboard Box Immunity: onnxAuthoritative ignores massive static boxes/terrain, never freezes, and pauses only on moving hand", () => {
+  const W = 592;
+  const H = 317;
+  const physicalSize = { width: 59.2, height: 31.7, unit: "in" }; // 10 px/in
+  const emptyTable = makeFrame(W, H, [175, 178, 176]);
+  const terrainTable = makeFrame(W, H, [175, 178, 176]);
+
+  // Draw 3 giant black/brown cardboard boxes & 3D ruins covering >35% of the table (>12" wide!)
+  const drawRect = (frame, x0, y0, x1, y1, [r, g, b]) => {
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const o = (y * frame.width + x) * 4;
+        frame.rgba[o] = r; frame.rgba[o + 1] = g; frame.rgba[o + 2] = b; frame.rgba[o + 3] = 255;
+      }
+    }
+  };
+  drawRect(terrainTable, 40, 60, 190, 260, [22, 24, 28]);   // 15" x 20" Nemesis box!
+  drawRect(terrainTable, 260, 40, 400, 170, [95, 72, 50]);  // 14" x 13" ruin block!
+  drawRect(terrainTable, 440, 180, 560, 290, [48, 52, 58]); // 12" x 11" bunker!
+
+  // 1) Empty of figures (only boxes/terrain): onnxAuthoritative with [] must yield EXACTLY 0 figures!
+  const zeroFigs = detectAndTrackFiguresFromFrames(emptyTable, terrainTable, {
+    physicalSize,
+    onnxBaseDetections: [],
+    onnxAuthoritative: true,
+    suppressProjectedOverlays: true,
+    freezeOnLargeIntrusion: true,
+    snapStandardBases: true,
+  });
+  assert.equal(zeroFigs.length, 0, "Terrain/cardboard boxes alone must never produce phantom figures");
+
+  // 2) Place 3 real miniatures (one right next to the giant Nemesis box!)
+  drawCircle(terrainTable, 210, 130, 12, [30, 32, 36]);
+  drawCircle(terrainTable, 465, 115, 12, [32, 34, 38]);
+  drawCircle(terrainTable, 375, 240, 12, [28, 30, 34]);
+  const initialDetections = [
+    { cx: 210 / W, cy: 130 / H, rxIn: 1.18, ryIn: 1.18, radiusIn: 1.18, conf: 0.80 },
+    { cx: 465 / W, cy: 115 / H, rxIn: 1.18, ryIn: 1.18, radiusIn: 1.18, conf: 0.84 },
+    { cx: 375 / W, cy: 240 / H, rxIn: 1.18, ryIn: 1.18, radiusIn: 1.18, conf: 0.78 },
+  ];
+  const scan1 = detectAndTrackFiguresFromFrames(emptyTable, terrainTable, {
+    physicalSize,
+    onnxBaseDetections: initialDetections,
+    onnxAuthoritative: true,
+    suppressProjectedOverlays: true,
+    freezeOnLargeIntrusion: true,
+    snapStandardBases: true,
+  });
+  assert.equal(scan1.length, 3, "Must detect all 3 miniatures alongside massive cardboard boxes");
+
+  // 3) Move Mini 1 while giant cardboard boxes sit statically on the table: MUST NOT freeze!
+  const terrainTableMoved = { width: W, height: H, rgba: new Uint8ClampedArray(terrainTable.rgba) };
+  drawCircle(terrainTableMoved, 210, 130, 14, [175, 178, 176]); // lifted from old spot
+  drawCircle(terrainTableMoved, 250, 210, 12, [30, 32, 36]);   // placed at new spot!
+  const movedDetections = [
+    { cx: 250 / W, cy: 210 / H, rxIn: 1.18, ryIn: 1.18, radiusIn: 1.18, conf: 0.81 },
+    initialDetections[1],
+    initialDetections[2],
+  ];
+  const scan2 = detectAndTrackFiguresFromFrames(emptyTable, terrainTableMoved, {
+    physicalSize,
+    previousFigures: scan1,
+    previousLiveFrame: terrainTable,
+    onnxBaseDetections: movedDetections,
+    onnxAuthoritative: true,
+    suppressProjectedOverlays: true,
+    freezeOnLargeIntrusion: true,
+    lockStationary: true,
+    snapStandardBases: true,
+  });
+  assert.equal(scan2.length, 3);
+  const movedUnit = scan2.find(f => f.id === scan1[0].id);
+  const stillUnit = scan2.find(f => f.id === scan1[1].id);
+  assert.ok(Math.abs(movedUnit.position[0] - 250 / W) < 0.01, "Moved miniature must track smoothly despite >35% static terrain");
+  assert.deepEqual(stillUnit.position, scan1[1].position, "Unmoved miniature must remain frozen at 0.00 mm jitter");
+
+  // 4) Moving human hand/arm suddenly crosses >25% of frame: pauses tracking cleanly for that 1 tick!
+  const handFrame = { width: W, height: H, rgba: new Uint8ClampedArray(terrainTableMoved.rgba) };
+  drawRect(handFrame, 120, 0, 480, 220, [215, 170, 145]);
+  const handTick = detectAndTrackFiguresFromFrames(emptyTable, handFrame, {
+    physicalSize,
+    previousFigures: scan2,
+    previousLiveFrame: terrainTableMoved,
+    onnxBaseDetections: [initialDetections[2]], // hand occluded other 2 minis!
+    onnxAuthoritative: true,
+    suppressProjectedOverlays: true,
+    freezeOnLargeIntrusion: true,
+    lockStationary: true,
+  });
+  assert.equal(handTick.length, 3, "Moving hand covering table must pause tracking cleanly without dropping figures");
+});
+
+test("server.mjs detectBaseObjects uses defined getPlatformCameraCalibrationMap (no ReferenceError)", () => {
+  const srvSrc = fs.readFileSync(path.join(process.cwd(), "server.mjs"), "utf8");
+  assert.ok(!srvSrc.includes("getCameraCalibrationMapForBoard"), "Undefined helper typo must not exist in server.mjs");
+  assert.match(srvSrc, /detectBaseObjects:[\s\S]*?getPlatformCameraCalibrationMap\(targetBoardId\)/);
+});

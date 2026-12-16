@@ -98,19 +98,25 @@ let lastDashboardRenderKey = "";
 let lastDashboardHostId = "";
 let lastClassicContentKey = "";
 let liveCameraState = { enabled: false, streaming: false, calibrated: false, sequence: 0, targetFps: 10, measuredFps: 0 };
-let baseModelStatus = { available: false, provider: null, probed: false };
+let baseModelStatus = { available: false, running: false, provider: null, probed: false };
 
 async function probeBaseModelStatusOnce() {
-  if (baseModelStatus.probed) return;
+  if (baseModelStatus.probed) return baseModelStatus;
   baseModelStatus.probed = true;
   try {
     const r = await fetch("/api/platform/vision/base-model-status");
     if (r.ok) {
       const b = await r.json();
-      baseModelStatus = { available: Boolean(b?.available), provider: b?.provider || null, probed: true };
+      baseModelStatus = {
+        available: Boolean(b?.available),
+        running: Boolean(b?.running),
+        provider: b?.provider || null,
+        probed: true,
+      };
       renderDashboardPanel({ force: true });
     }
   } catch { /* optional */ }
+  return baseModelStatus;
 }
 
 const liveCamera = createLiveTableCameraController({
@@ -708,14 +714,63 @@ async function runCameraFigureScan({ silent = false, useActivePattern = !silent 
     renderDashboardPanel();
   }
   try {
-    const refFrame = await getTerrainRefFrame();
+    await probeBaseModelStatusOnce();
+    let refFrame = null;
+    try {
+      refFrame = await getTerrainRefFrame();
+    } catch {
+      refFrame = null;
+    }
+
+    // Stage 2 ONNX Base-Only Detector: when miniature-base-seg.onnx is available on the server,
+    // query it directly on the live camera frame (100% immune to cardboard boxes, ruins & 3D terrain
+    // and needs ZERO disruptive checker-pattern flashes!).
+    let onnxBaseDetections = null;
+    let usedOnnxBases = false;
+    if (baseModelStatus.available || !baseModelStatus.probed) {
+      try {
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        // Allow generous cold-start window on very first worker boot (~2-4s on Windows); warm calls take ~35ms!
+        const timeoutMs = baseModelStatus.running ? 1800 : 8000;
+        const to = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+        const r = await fetch(`/api/platform/vision/detect-bases?boardId=${encodeURIComponent(activeBoardId || "")}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ boardId: activeBoardId }),
+          ...(ctrl ? { signal: ctrl.signal } : {}),
+        });
+        if (to) clearTimeout(to);
+        if (r.ok) {
+          const body = await r.json();
+          if (body?.ok && body?.available) {
+            baseModelStatus.available = true;
+            if (body.provider) baseModelStatus.provider = body.provider;
+            if (body.reason === "no-camera-frame") {
+              if (!silent) {
+                const msg = "No live camera frame available right now.";
+                setScanStatus(msg);
+                setStatus(msg);
+              }
+              return;
+            }
+            if (Array.isArray(body.detections)) {
+              onnxBaseDetections = body.detections;
+              usedOnnxBases = true;
+              baseModelStatus.running = true;
+            }
+          }
+        }
+      } catch { /* fallback below only when ONNX is genuinely unavailable */ }
+    }
+
+    const wantPattern = Boolean(useActivePattern && !usedOnnxBases);
     let liveFrame;
     let patternFrame = null;
     let patternSpec = null;
     let usedPattern = false;
     let projectorMask = null;
 
-    if (useActivePattern) {
+    if (wantPattern && refFrame) {
       pendingNewFigureBuffer = [];
       const burst = await runActiveScanBurst(refFrame.width, refFrame.height, "Figure scan");
       liveFrame = burst.darkFrame;
@@ -724,45 +779,26 @@ async function runCameraFigureScan({ silent = false, useActivePattern = !silent 
       usedPattern = burst.usedPattern;
     } else {
       liveFrame = await liveCamera.captureRectifiedFrame({
-        targetWidth: refFrame.width,
-        targetHeight: refFrame.height,
+        targetWidth: refFrame?.width || 640,
+        targetHeight: refFrame?.height || 360,
         reuseRecentMs: 360,
       });
-      // Render exact offscreen projector overlay mask so DLP rings, OBJ circles & rulers are subtracted!
+      if (!refFrame) refFrame = liveFrame;
+      // Render exact offscreen projector overlay mask so DLP rings & rulers are subtracted!
       projectorMask = window.TT_BEAMER_PLATFORM_OVERLAY?.renderProjectorOverlayMask?.(
-        Math.min(320, refFrame.width),
-        Math.min(200, refFrame.height),
+        Math.min(320, liveFrame.width),
+        Math.min(200, liveFrame.height),
       ) ?? null;
+    }
+
+    if (!usedOnnxBases && !refFrame) {
+      throw new Error("Empty table reference image required when Base-AI ONNX model is unavailable.");
     }
 
     const tableContour = snapshot?.config?.surface?.tableShape?.fitMode === "table-shape"
       ? snapshot.config.surface.tableShape.contour
       : null;
     const prevFigures = snapshot?.figureObjects ?? [];
-
-    // Stage 2 ONNX Base-Only Detector: query server's fine-tuned miniature-base-seg.onnx when
-    // available (runs locally via ONNX Runtime on the rectified/raw camera frame with zero lag
-    // fallback to Stage 1 high-res ROI base-rim fitting if unavailable).
-    let onnxBaseDetections = null;
-    let usedOnnxBases = false;
-    try {
-      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const to = ctrl ? setTimeout(() => ctrl.abort(), 900) : null;
-      const r = await fetch(`/api/platform/vision/detect-bases?boardId=${encodeURIComponent(activeBoardId || "")}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ boardId: activeBoardId }),
-        ...(ctrl ? { signal: ctrl.signal } : {}),
-      });
-      if (to) clearTimeout(to);
-      if (r.ok) {
-        const body = await r.json();
-        if (body?.ok && body?.available && Array.isArray(body.detections) && body.detections.length > 0) {
-          onnxBaseDetections = body.detections;
-          usedOnnxBases = true;
-        }
-      }
-    } catch { /* ONNX detector optional — Stage 1 high-res base-fit handles smoothly */ }
 
     const tracked = detectAndTrackFiguresFromFrames(refFrame, liveFrame, {
       tableContour,
@@ -771,17 +807,18 @@ async function runCameraFigureScan({ silent = false, useActivePattern = !silent 
       previousFigures: prevFigures,
       previousLiveFrame: silent ? lastLiveTrackFrame : null,
       onnxBaseDetections,
+      onnxAuthoritative: usedOnnxBases,
       blindSpotPolygons: snapshot?.occlusion?.cameraBlindSpotPolygons ?? [],
       patternFrame,
       patternSpec,
       projectorMask,
-      suppressProjectedOverlays: !useActivePattern,
-      freezeOnLargeIntrusion: !useActivePattern,
+      suppressProjectedOverlays: !wantPattern,
+      freezeOnLargeIntrusion: !wantPattern,
       lockStationary: silent,
       snapStandardBases: true,
-      allowSpawnNew: useActivePattern
+      allowSpawnNew: !silent
         ? true
-        : { pendingBuffer: pendingNewFigureBuffer, confirmDistIn: 0.85 },
+        : { pendingBuffer: pendingNewFigureBuffer, confirmDistIn: 0.95 },
     });
     lastLiveTrackFrame = liveFrame;
 

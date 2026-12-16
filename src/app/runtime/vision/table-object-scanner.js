@@ -1761,6 +1761,29 @@ function refineBaseCircleHighRes(liveFrame, refFrame, normX, normY, coarseRadius
 // 3. Zero-Training Miniature Detection + Appearance-Aware Identity Tracking + Ghost-Memory
 // ---------------------------------------------------------------------------
 
+function computeFrameMotionFraction(prevFrame, curFrame, { tableContour = null } = {}) {
+  if (!prevFrame?.rgba || !curFrame?.rgba) return 0;
+  const a = downsampleRgba(prevFrame, 160);
+  const b = downsampleRgba(curFrame, 160, a.width, a.height);
+  const w = a.width;
+  const h = a.height;
+  const polyXY = Array.isArray(tableContour) && tableContour.length >= 3
+    ? tableContour.map(p => (Array.isArray(p) ? { x: p[0], y: p[1] } : p))
+    : null;
+  let total = 0;
+  let changed = 0;
+  for (let y = 0; y < h; y += 2) {
+    for (let x = 0; x < w; x += 2) {
+      if (polyXY && !pointInPolygonXY({ x: (x + 0.5) / w, y: (y + 0.5) / h }, polyXY)) continue;
+      total++;
+      const o = (y * w + x) * 4;
+      const diff = Math.abs(b.rgba[o] - a.rgba[o]) + Math.abs(b.rgba[o + 1] - a.rgba[o + 1]) + Math.abs(b.rgba[o + 2] - a.rgba[o + 2]);
+      if (diff > 72) changed++;
+    }
+  }
+  return total > 0 ? changed / total : 0;
+}
+
 export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   tableContour = null,
   physicalSize = { width: 44, height: 30, unit: "in" },
@@ -1768,6 +1791,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   previousFigures = [],
   previousLiveFrame = null,
   onnxBaseDetections = null,
+  onnxAuthoritative = false,
   blindSpotPolygons = [],
   patternFrame = null,
   patternSpec = null,
@@ -1784,29 +1808,16 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   threshold = null,
   now = Date.now(),
 } = {}) {
-  if (!terrainRefFrame?.rgba || !liveFrame?.rgba) {
+  if (!liveFrame?.rgba || (!onnxAuthoritative && !terrainRefFrame?.rgba)) {
     throw new Error("Both terrain reference and live camera frames are required to detect figures.");
   }
-  const refSmall = downsampleRgba(terrainRefFrame, 320);
+  const hasSeparateRef = Boolean(terrainRefFrame?.rgba && terrainRefFrame !== liveFrame);
+  const effRefFrame = hasSeparateRef ? terrainRefFrame : liveFrame;
+  const refSmall = downsampleRgba(effRefFrame, 320);
   const curSmall = downsampleRgba(liveFrame, 320, refSmall.width, refSmall.height);
   const patSmall = patternFrame?.rgba ? downsampleRgba(patternFrame, 320, refSmall.width, refSmall.height) : null;
   const w = refSmall.width;
   const h = refSmall.height;
-  // closeRadius = 1 heals 1px shadow seams inside tank hulls while splitTouchingFigureComponents
-  // splits close-standing 25mm/32mm infantry bases cleanly via Chamfer DT peak watershed!
-  const { mask, gainR = 1, gainG = 1, gainB = 1 } = buildDiffMask(refSmall, curSmall, {
-    tableContour,
-    threshold,
-    closeRadius: 1,
-    openRadius: 1,
-    suppressShadows: true,
-    suppressProjectedOverlays: Boolean(suppressProjectedOverlays && !patSmall),
-    projectorMask: patSmall ? null : projectorMask,
-    patternSmall: patSmall,
-    patternSpec,
-    noiseMultiplier: 3.2,
-    minCut: 20,
-  });
   const boardWIn = toUnit(physicalSize.width, physicalSize.unit, "in");
   const boardHIn = toUnit(physicalSize.height, physicalSize.unit, "in");
   const pxPerInX = w / Math.max(1, boardWIn);
@@ -1814,31 +1825,73 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
   const pxPerIn = (pxPerInX + pxPerInY) * 0.5;
   const camPoseIn = resolveCameraPoseIn(rigPose);
 
-  const rawComponents = extractComponents(mask, w, h);
+  const candidates = [];
+  let gainR = 1;
+  let gainG = 1;
+  let gainB = 1;
 
-  // Hand-over-board guard during continuous live tracking: if a player's hand/arm reaches over the
-  // tabletop (single blob > 7.5" or > 22% of board area), freeze tracking cleanly for this tick!
-  if (freezeOnLargeIntrusion) {
-    let totalChangedPx = 0;
-    let hasHandIntrusion = false;
-    for (const c of rawComponents) {
-      totalChangedPx += c.area;
-      const swIn = (c.maxX - c.minX + 1) / pxPerInX;
-      const shIn = (c.maxY - c.minY + 1) / pxPerInY;
-      if (Math.max(swIn, shIn) > 7.5 && Math.min(swIn, shIn) > 2.2) {
-        hasHandIntrusion = true;
-        break;
+  if (onnxAuthoritative) {
+    // Base-Only ONNX AI mode: 100% immune to static cardboard boxes, 3D ruins, hills & terrain!
+    // Hand-over-board guard uses frame-to-frame MOTION (previousLiveFrame vs liveFrame) so static
+    // buildings/boxes NEVER freeze tracking, while a moving hand crossing the board pauses cleanly.
+    if (freezeOnLargeIntrusion && previousLiveFrame?.rgba) {
+      const motionFrac = computeFrameMotionFraction(previousLiveFrame, liveFrame, { tableContour });
+      if (motionFrac > 0.14) {
+        return (Array.isArray(previousFigures) ? previousFigures : []).map((f, i) => normalizeFigureObject(f, i, now)).filter(Boolean);
       }
     }
-    if (hasHandIntrusion || totalChangedPx > w * h * 0.22) {
-      return (Array.isArray(previousFigures) ? previousFigures : []).map((f, i) => normalizeFigureObject(f, i, now)).filter(Boolean);
+  } else {
+    // Stage 1 fallback (no ONNX model available): background diff + inscribed circle + high-res rim fit
+    const diffOut = buildDiffMask(refSmall, curSmall, {
+      tableContour,
+      threshold,
+      closeRadius: 1,
+      openRadius: 1,
+      suppressShadows: true,
+      suppressProjectedOverlays: Boolean(suppressProjectedOverlays && !patSmall),
+      projectorMask: patSmall ? null : projectorMask,
+      patternSmall: patSmall,
+      patternSpec,
+      noiseMultiplier: 3.2,
+      minCut: 20,
+    });
+    const mask = diffOut.mask;
+    gainR = diffOut.gainR ?? 1;
+    gainG = diffOut.gainG ?? 1;
+    gainB = diffOut.gainB ?? 1;
+
+    const rawComponents = extractComponents(mask, w, h);
+
+    // Hand-over-board guard during continuous live tracking: if a player's hand/arm reaches over the
+    // tabletop, freeze tracking cleanly for this tick. When previousLiveFrame is available, check
+    // frame-to-frame motion too so static terrain doesn't permanently deadlock Stage 1.
+    if (freezeOnLargeIntrusion) {
+      if (previousLiveFrame?.rgba) {
+        const motionFrac = computeFrameMotionFraction(previousLiveFrame, liveFrame, { tableContour });
+        if (motionFrac > 0.14) {
+          return (Array.isArray(previousFigures) ? previousFigures : []).map((f, i) => normalizeFigureObject(f, i, now)).filter(Boolean);
+        }
+      } else {
+        let totalChangedPx = 0;
+        let hasHandIntrusion = false;
+        for (const c of rawComponents) {
+          totalChangedPx += c.area;
+          const swIn = (c.maxX - c.minX + 1) / pxPerInX;
+          const shIn = (c.maxY - c.minY + 1) / pxPerInY;
+          if (Math.max(swIn, shIn) > 7.5 && Math.min(swIn, shIn) > 2.2) {
+            hasHandIntrusion = true;
+            break;
+          }
+        }
+        if (hasHandIntrusion || totalChangedPx > w * h * 0.22) {
+          return (Array.isArray(previousFigures) ? previousFigures : []).map((f, i) => normalizeFigureObject(f, i, now)).filter(Boolean);
+        }
+      }
     }
-  }
 
-  const components = splitTouchingFigureComponents(rawComponents, w, h, curSmall, boardWIn, boardHIn);
-  const candidates = [];
+    const components = splitTouchingFigureComponents(rawComponents, w, h, curSmall, boardWIn, boardHIn);
 
-  for (const comp of components) {
+    for (const comp of components) {
     if (comp.area < 4) continue;
 
     // Physical-occlusion check on bright tables when suppressing projected overlays:
@@ -1949,13 +2002,13 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
       baseCenterFull,
     });
     candidates.push({ comp, normPos, baseCenterFull, baseRadiusFull, baseRadius, baseRadiusIn, maxSpan, appearance, source: "diff" });
+    }
   }
 
   // Stage 2 ONNX Base-Only Detection Fusion:
   // When fine-tuned Base-Only ONNX detections are supplied (each with exact z=0 cx, cy, radiusIn),
-  // replace/upgrade overlapping diff candidates with the pinpoint ONNX base circle and also add
-  // any real base that pure background diff missed (e.g. unpainted white/grey mini on white table!).
-  if (Array.isArray(onnxBaseDetections) && onnxBaseDetections.length > 0) {
+  // use them directly as authoritative bases (even when 0 minis are on a terrain-filled table!).
+  if (Array.isArray(onnxBaseDetections) && (onnxAuthoritative || onnxBaseDetections.length > 0)) {
     const onnxCandidates = [];
     for (const det of onnxBaseDetections) {
       const nx = Number(det?.cx ?? det?.x);
@@ -2001,7 +2054,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
         // Physical-occlusion guard for ONNX detections on projected tabletops:
         // Reject purely projected hollow white base rings / HUD icons on empty table (no physical
         // silhouette darkening vs empty reference frame!).
-        if (suppressProjectedOverlays && !patSmall && pixels.length > 0) {
+        if (hasSeparateRef && suppressProjectedOverlays && !patSmall && pixels.length > 0) {
           let sumRefY = 0;
           let darkCount = 0;
           let brightCount = 0;
@@ -2040,7 +2093,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
         };
       }
       const appearance = extractFigureAppearance(matchedComp, liveFrame, curSmall.scale, {
-        refFrame: terrainRefFrame,
+        refFrame: hasSeparateRef ? terrainRefFrame : null,
         baseCenterFull,
       });
       onnxCandidates.push({
@@ -2055,7 +2108,7 @@ export function detectAndTrackFiguresFromFrames(terrainRefFrame, liveFrame, {
         source: "onnx-base",
       });
     }
-    if (onnxCandidates.length > 0) {
+    if (onnxAuthoritative || onnxCandidates.length > 0) {
       candidates.length = 0;
       candidates.push(...onnxCandidates);
     }

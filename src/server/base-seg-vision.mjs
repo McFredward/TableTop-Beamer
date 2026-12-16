@@ -301,6 +301,7 @@ export function createBaseSegVision({ rootDir, env = process.env } = {}) {
           resolveReady(false);
         }
       }, 15_000);
+      bootTimer.unref?.();
 
       const rl = readline.createInterface({ input: child.stdout });
       rl.on("line", (line) => {
@@ -398,5 +399,9 @@ export function createBaseSegVision({ rootDir, env = process.env } = {}) {
     });
   }
 
-  return { status, detectBasesFromJpeg, stop };
+  function warmup() {
+    return ensureWorker().catch(() => false);
+  }
+
+  return { status, warmup, detectBasesFromJpeg, stop };
 }

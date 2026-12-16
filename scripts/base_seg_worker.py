@@ -204,7 +204,7 @@ class BaseSegDetector:
                     map_x = np.broadcast_to(xs[None, :], (ch_box, cw_box))
                     map_y = np.broadcast_to(ys[:, None], (ch_box, cw_box))
                     mask_up = cv2.remap(prob, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-                    bin_mask = (mask_up >= 0.48).astype(np.uint8)
+                    bin_mask = (mask_up >= 0.58).astype(np.uint8)
                     cnts, _ = cv2.findContours(bin_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                     if cnts:
                         best_cnt = max(cnts, key=cv2.contourArea)
