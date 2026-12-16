@@ -345,14 +345,22 @@ export function createLiveTableCameraController({
     return lut;
   }
 
-  async function fetchRawCameraRgba({ afterSeq = 0, timeoutMs = 0, decodeMaxWidth = 1280 } = {}) {
+  async function fetchRawCameraRgba({ afterSeq = 0, timeoutMs = 0, decodeMaxWidth = 1280, poll = false } = {}) {
     const params = new URLSearchParams();
+    if (poll) params.set("poll", "1");
     if (afterSeq > 0) params.set("after", String(afterSeq));
     if (timeoutMs > 0) params.set("timeout", String(timeoutMs));
     const qs = params.toString();
     const url = qs ? `/api/platform/camera/latest-frame?${qs}` : "/api/platform/camera/latest-frame";
     const resp = await fetch(url, { cache: "no-store" });
-    if (resp.status === 204 || resp.status === 304) return { unchanged: true, sequence: lastSequence };
+    if (resp.status === 204) {
+      if (streaming) {
+        streaming = false;
+        emitState();
+      }
+      return { unavailable: true, unchanged: true, sequence: 0 };
+    }
+    if (resp.status === 304) return { unchanged: true, sequence: lastSequence };
     if (!resp.ok) {
       streaming = false;
       emitState();
@@ -414,7 +422,7 @@ export function createLiveTableCameraController({
     inFlight = true;
     try {
       await ensureCalibrationMap();
-      const raw = await fetchRawCameraRgba({ decodeMaxWidth: 1120 });
+      const raw = await fetchRawCameraRgba({ decodeMaxWidth: 1120, poll: true });
       if (raw.unchanged) {
         updateCanvasVisibility();
         return;
