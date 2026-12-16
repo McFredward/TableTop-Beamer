@@ -402,17 +402,29 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     const coldStartTools = await page.evaluate(() => {
       const dock = document.getElementById("dashboard-modular-tools-dock");
       const grid = document.getElementById("platform-primary-tool-grid");
+      const camEffects = document.getElementById("camera-automation-switch");
+      const liveTrack = document.getElementById("platform-live-track");
+      const dockLiveTrackDup = dock ? dock.querySelector("#platform-live-track") : null;
+      const hasVisibleLayers = Boolean(dock && dock.textContent && dock.textContent.includes("Visible layers"));
       return {
         boardSelectVal: document.getElementById("board-select")?.value || "",
         dockVisible: Boolean(dock && !dock.hidden && !dock.classList.contains("modular-panel-hidden") && !dock.classList.contains("view-hidden") && getComputedStyle(dock).display !== "none"),
         toolButtonCount: grid ? grid.querySelectorAll("button").length : 0,
+        cameraEffectsHidden: Boolean(camEffects && camEffects.hidden),
+        liveTrackInCameraRow: Boolean(liveTrack && !liveTrack.hidden && liveTrack.closest(".dashboard-camera-row")),
+        liveTrackDuplicatedInDock: Boolean(dockLiveTrackDup),
+        hasVisibleLayers,
       };
     });
     assert.deepEqual(coldStartTools, {
       boardSelectVal: createdBoardId,
       dockVisible: true,
-      toolButtonCount: 9,
-    }, `Cold start directly on Wargame board must show Tabletop Tools dock without switching boards: ${JSON.stringify(coldStartTools)}`);
+      toolButtonCount: 6,
+      cameraEffectsHidden: true,
+      liveTrackInCameraRow: true,
+      liveTrackDuplicatedInDock: false,
+      hasVisibleLayers: false,
+    }, `Cold start directly on Wargame board must show minimal Tabletop Tools dock with Live track replacing Camera effects: ${JSON.stringify(coldStartTools)}`);
 
     // Point 2: Zero Hover Blink — button DOM node remains identical across live pose updates
     const hoverStable = await page.evaluate(() => {

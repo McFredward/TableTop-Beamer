@@ -52,9 +52,13 @@ let changing = false;
 let revision = 0;
 let renderedModels;
 
+function isReplacedByLiveTrack() {
+  return document.body?.dataset?.platformCameraMode === "live-track";
+}
+
 function showModelProgress(models) {
   if (!modelProgress) return;
-  modelProgress.hidden = !models.length;
+  modelProgress.hidden = isReplacedByLiveTrack() || !models.length;
   const signature = JSON.stringify(models);
   if (signature === renderedModels) return;
   renderedModels = signature;
@@ -99,6 +103,11 @@ function show(state) {
     worker = undefined;
   }
   if (!button) return;
+  if (isReplacedByLiveTrack()) {
+    button.hidden = true;
+    showModelProgress([]);
+    return;
+  }
   const models = enabled ? state.modelProgress ?? [] : [];
   showModelProgress(models.filter(model => model.phase !== "ready"));
   const text = descriptions[state.phase] ?? descriptions.host;
@@ -124,7 +133,7 @@ async function request(options) {
 }
 
 if (button) {
-  button.hidden = false;
+  if (!isReplacedByLiveTrack()) button.hidden = false;
   button.addEventListener("click", async () => {
     changing = true;
     revision++;

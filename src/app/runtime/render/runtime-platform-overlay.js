@@ -226,7 +226,9 @@ function drawStatefulLayerRooms(c, board, width, height, plane, output, masks, p
   const physicalSize = cfg.physicalSize ?? null;
   const style = contrastStyle();
 
+  const allowedRoomIds = Array.isArray(snapshot?.boardRoomIds) ? new Set(snapshot.boardRoomIds) : null;
   for (const room of board.rooms) {
+    if (allowedRoomIds && !allowedRoomIds.has(room.id)) continue;
     const layerId = room.meta?.layerId ?? room.meta?.projectionObject?.layerId;
     const parametric = room.meta?.parametricShape ?? room.meta?.projectionObject?.parametric;
     const states = room.meta?.states ?? room.meta?.projectionObject?.states;

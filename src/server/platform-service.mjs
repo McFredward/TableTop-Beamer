@@ -218,10 +218,22 @@ export function createPlatformService({
     if (!boardId) return null;
     const rt = ensureRuntime(boardId);
     const cfg = getPlatformConfig(boardId);
+    const board = getBoard?.(boardId);
+    const rawRooms = Array.isArray(board?.roomCatalog) ? board.roomCatalog : [];
+    const boardRoomIds = rawRooms.map(r => r.id).filter(Boolean);
+    const boardOverlayRooms = rawRooms
+      .filter(r => r?.meta?.parametricShape || r?.meta?.projectionObject?.parametric || (Array.isArray(r?.meta?.states) && r.meta.states.length))
+      .map(r => ({
+        id: r.id,
+        name: r.meta?.parametricShape?.label || r.name || r.id,
+        color: r.meta?.parametricShape?.color || r.meta?.states?.[0]?.color || "#94a3b8",
+      }));
     const masks = rt.occlusionMasks;
     return {
       boardId,
       config: cfg,
+      boardRoomIds,
+      boardOverlayRooms,
       boardState: rt.boardState,
       rulers: rt.rulers,
       stamps: rt.stamps,
@@ -610,6 +622,23 @@ export function createPlatformService({
     return null;
   }
 
+  async function removeBoardRoom(boardId, roomId) {
+    const board = getBoard?.(boardId);
+    if (!board || !Array.isArray(board.roomCatalog) || !roomId) return false;
+    const idx = board.roomCatalog.findIndex(r => r.id === roomId);
+    if (idx < 0) return false;
+    board.roomCatalog.splice(idx, 1);
+    if (typeof persistBoardRooms === "function") {
+      await persistBoardRooms(boardId, board.roomCatalog);
+    }
+    const rt = ensureRuntime(boardId);
+    delete rt.boardState[`objectState.${roomId}`];
+    rt.occlusionMasks = recomputeMasksInternal(boardId, rt);
+    scheduleSave();
+    emit(boardId);
+    return true;
+  }
+
   function setHighlights(boardId, rawHighlights = [], { append = false } = {}) {
     const rt = ensureRuntime(boardId);
     const items = (Array.isArray(rawHighlights) ? rawHighlights : [])
@@ -836,6 +865,7 @@ export function createPlatformService({
     setTeamScreen,
     triggerTacticalFx,
     setObjectState,
+    removeBoardRoom,
     setHighlights,
     computeOcclusion,
     calibrateRigPose,

@@ -632,6 +632,16 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // DELETE /api/platform/rooms — remove a board room / parametric objective marker (e.g. OBJ C)
+      if (routePath === "/api/platform/rooms" && req.method === "DELETE") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const targetBoardId = body.boardId || boardId;
+        const removed = await platformService.removeBoardRoom(targetBoardId, body.id || body.roomId);
+        sendJson(res, 200, { ok: true, removed, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
       // POST /api/platform/kits/export — export reusable kit JSON from a board
       if (routePath === "/api/platform/kits/export" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
