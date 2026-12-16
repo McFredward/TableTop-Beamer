@@ -227,6 +227,12 @@ function slotCoveredByModel(bounds, coverages) {
   return coverages.some(cov => Array.isArray(cov) && cov.length === 4 && rectCovers(cov, bounds));
 }
 
+function modelTrackMarkerOnOtherSlot(targetSlot, slots, markers, minConfidence = 0.32) {
+  if (!Array.isArray(markers) || !markers.length) return false;
+  return slots.some(other => other.value !== targetSlot.value &&
+    modelTrackMarkerMatchesSlot(other, slotBounds(other.polygon), markers, minConfidence));
+}
+
 export function createGameObserver(layout, {
   kinds = ["noise", "fire", "malfunction", "alien"], minConfidence = 0.62, checkVisibility = false, allZones = false,
   startOnStrongReading = false, clearConfirmation, clearClassName, trackConfirmation,
@@ -457,8 +463,31 @@ export function createGameObserver(layout, {
           (slot.enabled && !(existingReading?.initialized && trackActivation(kind, existingReading.value)));
         if (wouldBeCritical && slotCoveredByModel(bounds, modelTrackCoverages) &&
             !modelTrackMarkerMatchesSlot(slot, bounds, modelTrackMarkers, 0.32)) {
-          matching.length = 0;
-          slotVetoed = true;
+          // On dark-red/orange endpoint icons (value === 0: Skull / Hyperspace Jump), ONNX may
+          // miss the transparent glass bead even when it is genuinely placed there. Veto value === 0
+          // when ONNX detects the track's real bead still sitting on ANOTHER slot of this track
+          // (e.g. encroaching Startspieler marker while bead is on round: 1), while keeping full
+          // ONNX corroboration on numbered critical slots (self-destruct 1..3).
+          const competingModelBead = modelTrackMarkerOnOtherSlot(slot, slots, modelTrackMarkers, 0.32);
+          if (slot.value > 0 || competingModelBead) {
+            matching.length = 0;
+            slotVetoed = true;
+          }
+        }
+      }
+      // Endpoint rescue: when visual bead detection misses a glass bead on Skull / Hyperspace Jump
+      // (value === 0) due to heavy glare or perspective shift, accept a high-confidence ONNX
+      // track-marker cleanly inside slot 0 if unoccluded and no competing bead exists on the track.
+      if (!handOverTrack && !slotVetoed && matching.length === 0 && modelTrackMarkers?.length) {
+        const zeroSlot = slots.find(slot => slot.value === 0);
+        if (zeroSlot) {
+          const zeroBounds = slotBounds(zeroSlot.polygon);
+          const blockedByOccluder = trackOccluders.some(occ => slotOverlappedByOccluder(zeroBounds, occ.box));
+          if (!blockedByOccluder &&
+              modelTrackMarkerMatchesSlot(zeroSlot, zeroBounds, modelTrackMarkers, 0.55) &&
+              !modelTrackMarkerOnOtherSlot(zeroSlot, slots, modelTrackMarkers, 0.32)) {
+            matching.push({ slot: zeroSlot, bounds: zeroBounds });
+          }
         }
       }
       const empty = !handOverTrack && !occluderOverSelfDestruct && !slotVetoed &&

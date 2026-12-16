@@ -1961,10 +1961,14 @@ function applyContextUpdatePatch(payload) {
     Boolean(selectedBoard)
     && Boolean(previousSelectedBoard)
     && selectedBoard !== previousSelectedBoard;
+  const initialBoardSelection =
+    Boolean(selectedBoard)
+    && !previousSelectedBoard
+    && (!Array.isArray(nextRuntime.runningAnimations) || nextRuntime.runningAnimations.length === 0);
   const alreadyAppliedTransaction =
     Boolean(atomicSwitchTransactionId)
     && normalizeNonEmptyString(nextRuntime?.lastContextSwitchTransactionId) === atomicSwitchTransactionId;
-  const shouldAtomicClear = boardSwitched && !alreadyAppliedTransaction;
+  const shouldAtomicClear = (boardSwitched || initialBoardSelection) && !alreadyAppliedTransaction;
 
   if (selectedBoard) {
     nextRuntime.boardId = selectedBoard;
@@ -7305,6 +7309,10 @@ try {
     if (parsed && typeof parsed.boardId === "string") activeBoardId = parsed.boardId;
   } catch { /* missing or unparseable — fall back below */ }
 
+  if (activeBoardId && !readConfiguredBoard(activeBoardId)) {
+    activeBoardId = null;
+  }
+
   if (!activeBoardId) {
     try {
       const entries = readdirSync(BOARD_STORAGE_DIR, { withFileTypes: true });
@@ -7334,11 +7342,15 @@ try {
       })
       .catch(() => {});
     const boardDefaults = buildDefaultAnimationsForBoard(activeBoardId);
+    if (!liveSessionState.snapshot.runtime) liveSessionState.snapshot.runtime = {};
+    liveSessionState.snapshot.runtime.boardId = activeBoardId;
+    liveSessionState.snapshot.runtime.selectedBoard = activeBoardId;
+    liveSessionState.snapshot.runtime.selectedLayout = activeBoardId;
+    liveSessionState.snapshot.selectedBoard = activeBoardId;
+    liveSessionState.snapshot.selectedLayout = activeBoardId;
+    liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(activeBoardId));
     if (boardDefaults.length > 0) {
-      if (!liveSessionState.snapshot.runtime) liveSessionState.snapshot.runtime = {};
       liveSessionState.snapshot.runtime.runningAnimations = boardDefaults;
-      liveSessionState.snapshot.selectedBoard = activeBoardId;
-      liveSessionState.snapshot.shipAmbienceConfig = boardShipAmbience(readConfiguredBoard(activeBoardId));
       liveSessionState.version = 1;
       liveSessionState.updatedAt = new Date().toISOString();
       console.log(

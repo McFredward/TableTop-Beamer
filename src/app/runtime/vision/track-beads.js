@@ -82,8 +82,9 @@ export function prepareTrackBeads(slots, board, reference, frameSize) {
       }
     }
     if (slot.value === 0) {
-      // Sample left/right flanks immediately outside endpoint slots (Skull / Round 0)
-      // so side-encroaching objects (Escape Pods, Startspieler markers) mark the slot occluded.
+      // Sample dark-board pixels on the left/right flanks immediately outside endpoint slots
+      // (Skull / Round 0) so side-encroaching opaque objects (Escape Pods, Startspieler markers)
+      // mark the slot occluded without false-triggering on printed white arrows (`>`).
       for (const [side, minCol, maxCol] of [["left", -21, -17], ["right", 17, 25]]) {
         for (let row = -10; row <= 10; row += 2) {
           for (let col = minCol; col <= maxCol; col += 2) {
@@ -91,7 +92,7 @@ export function prepareTrackBeads(slots, board, reference, frameSize) {
             const refX = (x + dx * 0.001) * (reference.width - 1);
             const refY = (y + dy * 0.001) * (reference.height - 1);
             const refValue = gray(reference, refX, refY);
-            if (!Number.isFinite(refValue)) continue;
+            if (!Number.isFinite(refValue) || refValue >= 60) continue;
             flanks[side].push({
               x: center.x + dx * (vx.x - center.x) + dy * (vy.x - center.x),
               y: center.y + dx * (vx.y - center.y) + dy * (vy.y - center.y),
@@ -152,25 +153,46 @@ function medianOf(values) {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
+function sampleLocalDarkBaseline(frame, slot, dx = 0, dy = 0) {
+  if (!slot.outer?.length) return null;
+  const obs = [];
+  const refs = [];
+  for (const sample of slot.outer) {
+    if (sample.value >= 60) continue;
+    const value = gray(frame, sample.x + dx, sample.y + dy);
+    if (Number.isFinite(value)) {
+      obs.push(value);
+      refs.push(sample.value);
+    }
+  }
+  if (obs.length < 4) return null;
+  return { obs: medianOf(obs), ref: medianOf(refs) };
+}
+
 function isFlankDisturbed(frame, slot, railModel, baseDx = 0, baseDy = 0) {
   if (!slot.flanks || !railModel || !Number.isFinite(railModel.gain) || railModel.gain <= 0.05) return false;
   const { gain, bias } = railModel;
-  const pixelThreshold = Math.max(16, 32 * gain);
-  const meanThreshold = Math.max(18, 34 * gain);
+  // Compare dark flank pixels against the slot's OWN local dark cardboard level right above it
+  // so natural lighting gradients across the table never trigger false occlusion on clean rails.
+  const localDark = sampleLocalDarkBaseline(frame, slot, baseDx, baseDy);
+  const pixelThreshold = Math.max(20, 36 * gain);
+  const meanThreshold = Math.max(22, 38 * gain);
   for (const samples of [slot.flanks.left, slot.flanks.right]) {
-    if (!samples?.length) continue;
+    if (!samples?.length || samples.length < 6) continue;
     let bestMean = Infinity;
     let bestRatio = 1;
     let validEnough = false;
-    for (let oy = -1; oy <= 1; oy++) {
-      for (let ox = -1; ox <= 1; ox++) {
+    for (let oy = -2; oy <= 2; oy++) {
+      for (let ox = -2; ox <= 2; ox++) {
         let sumDiff = 0;
         let disturbed = 0;
         let count = 0;
         for (const sample of samples) {
           const observed = gray(frame, sample.x + baseDx + ox, sample.y + baseDy + oy);
           if (!Number.isFinite(observed)) continue;
-          const expected = gain * sample.value + bias;
+          const expected = localDark
+            ? localDark.obs + gain * (sample.value - localDark.ref)
+            : gain * sample.value + bias;
           const diff = Math.abs(observed - expected);
           sumDiff += diff;
           if (diff > pixelThreshold) disturbed++;
@@ -256,21 +278,20 @@ function recoverZero(frame, endpoint, numbered, occluded, railModel) {
   // a mismatch as a bead. The smaller window is enough for the digits.
   const { slot } = endpoint;
   const round = slot.track === "round";
-  const maxCorrelation = round ? 0.35 : 0.58;
+  const maxCorrelation = round ? 0.52 : 0.65;
   if (endpoint.fit.correlation > maxCorrelation) return null;
   const fit = intensityFit(frame, slot, 7);
-  if (!fit || fit.correlation > maxCorrelation || fit.relativeHighlights < (round ? 16 : 24)) return null;
-  if (!round && slot.darkCoreCount >= 20 && fit.relativeCoreHighlights < 10) return null;
-  // Opaque side-overlapping pieces (Escape Pods, Startspieler tokens) destroy the printed border or disturb the flank.
-  if (!showsPrintedBorder(frame, slot, fit.dx, fit.dy)) return null;
+  if (!fit || fit.correlation > maxCorrelation || fit.relativeHighlights < 16) return null;
+  if (!round && slot.darkCoreCount >= 20 && fit.relativeCoreHighlights < 8 && fit.coreHighlights < 10) return null;
+  // Opaque side-overlapping pieces (Escape Pods, Startspieler tokens) disturb the dark flank.
   if (isFlankDisturbed(frame, slot, railModel, fit.dx, fit.dy)) return null;
   const end = { slot, fit };
   const correlations = numbered.map(item => item.fit.correlation);
   if (separatesFromNumberedFields(end, correlations)) return { slot };
 
-  // A shift can lower the fit of several neighboring digits together.
-  // Use that evidence to validate the endpoint and refresh its rail alignment.
-  const rematched = numbered.map(({ slot, fit }) => intensityFit(frame, slot, 4)?.correlation ?? fit.correlation);
+  // A shift (or wide-angle corner lens distortion) can lower the fit of neighboring digits together.
+  // Use a wider alignment rematch to validate the endpoint and refresh its rail alignment.
+  const rematched = numbered.map(({ slot, fit }) => intensityFit(frame, slot, 6)?.correlation ?? fit.correlation);
   return separatesFromNumberedFields(end, rematched) ? { slot, alignment: [...rematched, fit.correlation] } : null;
 }
 
@@ -284,7 +305,14 @@ export function detectTrackBeads(frame, slots) {
   const slotReadings = new Map();
 
   for (const slot of slots) {
-    const fit = intensityFit(frame, slot);
+    let fit = intensityFit(frame, slot);
+    // Corner endpoint slots (especially Round 0 / Hyperspace Jump at x=0.95) can experience
+    // 3-6px lens/fold shift relative to the global homography; refine alignment when weak so
+    // an empty shifted corner doesn't look occluded and a real bead measures true highlights.
+    if (slot.value === 0 && fit && fit.correlation < 0.65) {
+      const wideFit = intensityFit(frame, slot, 6);
+      if (wideFit && wideFit.correlation > fit.correlation + 0.08) fit = wideFit;
+    }
     const outerLevel = fit ? sampleOuterLevel(frame, slot, fit.dx, fit.dy) : NaN;
     const list = slotReadings.get(slot.track) ?? [];
     list.push({ slot, fit, outerLevel });
@@ -319,6 +347,7 @@ export function detectTrackBeads(frame, slots) {
       const flankDisturbed = slot.value === 0 && railModel &&
         isFlankDisturbed(frame, slot, railModel, fit?.dx ?? railModel.dx, fit?.dy ?? railModel.dy);
       const flatOcclusion = fit && fit.correlation < 0.35 && fit.highlights < 12 &&
+        (slot.value > 0 || (fit.faintHighlights < 12 && fit.relativeHighlights < 14)) &&
         !showsPrintedBorder(frame, slot, fit.dx, fit.dy);
       if (outerDisturbed || flankDisturbed || flatOcclusion) {
         directlyOccluded.add(slot);
@@ -375,14 +404,16 @@ export function detectTrackBeads(frame, slots) {
           const drop = medianOf(otherCorrs) - fit4.correlation;
           const strongCore = fit4.coreHighlights >= 12 &&
             (fit4.deepHighlights >= 1 || (fit4.coreHighlights >= 13 && fit4.correlation <= 0.56 && checkFit.highlights >= 26));
-          const distinctDrop = slot.value > 0 && fit4.correlation <= 0.56 && drop >= 0.15 &&
-            fit4.coreHighlights >= 7 && checkFit.highlights >= 20;
+          const distinctDrop = slot.value > 0
+            ? (fit4.correlation <= 0.56 && drop >= 0.15 && fit4.coreHighlights >= 7 && checkFit.highlights >= 20)
+            : (fit4.correlation <= 0.62 && drop >= 0.20 && fit4.coreHighlights >= 10 &&
+                (fit4.deepHighlights >= 1 || fit4.coreHighlights >= 12) && checkFit.highlights >= 16);
           if (!strongCore && !distinctDrop) continue;
           coreVerified = distinctDrop;
         }
         activeFit = checkFit;
       } else if (slot.value === 0) {
-        const fit4 = intensityFit(frame, slot, 4);
+        const fit4 = intensityFit(frame, slot, 6);
         if (!fit4 || fit4.correlation > 0.70) continue;
         if (fit4.correlation > fit.correlation + 0.04) {
           activeFit = fit4;
@@ -391,8 +422,10 @@ export function detectTrackBeads(frame, slots) {
       }
 
       // An occluding object distorts the digit and its surrounding print.
-      // Always verify the printed border on endpoint slots (value === 0) and on strong changes.
-      if ((slot.value === 0 || activeFit.correlation < 0.35 || activeFit.highlights > slot.samples.length * 0.16) &&
+      // Only check the border on numbered slots for unusually broad or strong changes;
+      // on value === 0 (dark-red Skull / Hyperspace brackets), a real glass bead covers the
+      // thin brackets while flank & outer occlusion checks guard against opaque encroachers.
+      if (slot.value > 0 && (activeFit.correlation < 0.28 || activeFit.highlights > slot.samples.length * 0.20) &&
           !showsPrintedBorder(frame, slot, borderOffset[0] || activeFit.dx, borderOffset[1] || activeFit.dy)) continue;
       // A visibly distorted digit requires fewer independent highlights.
       const requiredHighlights = activeFit.correlation <= 0.52 && slot.value > 0 ? 12 : 24;
@@ -417,8 +450,7 @@ export function detectTrackBeads(frame, slots) {
   // A faint reflection can still be corroborated by the distortion of the printed symbol.
   const faintEnd = endFit && endFit.correlation >= 0.19 && endFit.correlation <= 0.35 && endSeparation >= 0.27;
   if (endFit && !occludedSlots.has(roundEnd.slot) && roundAlignment >= 0.60 && endFit.correlation <= 0.42 &&
-      endSeparation >= 0.21 && endFit.faintHighlights >= (faintEnd ? 12 : 24) &&
-      showsPrintedBorder(frame, roundEnd.slot, endFit.dx, endFit.dy)) {
+      endSeparation >= 0.21 && endFit.faintHighlights >= (faintEnd ? 12 : 24)) {
     const proposals = (ranked.get("round") ?? []).filter(({ slot }) => slot.value !== 0);
     const score = 1 - roundEnd.fit.correlation +
       Math.min(roundEnd.fit.faintHighlights / roundEnd.slot.samples.length, 0.2) * 1.6;
@@ -463,6 +495,9 @@ export function detectTrackBeads(frame, slots) {
       !objects.some(item => item.track === "self-destruct") && !ranked.has("self-destruct")) {
     const isCleanSlot = (slot, fit, minCorrelation, trackMedian) => {
       if (!fit || fit.correlation < minCorrelation) return false;
+      // Near-exact correlation confirms an unobstructed printed field even if print-vs-artwork
+      // differences (e.g. thick strokes or adjacent printed arrows) create residual highlights.
+      if (fit.correlation >= 0.80 && trackMedian - fit.correlation < 0.12) return true;
       if (trackMedian - fit.correlation >= 0.14 && fit.coreHighlights >= 6) return false;
       if (slot.darkCoreCount >= 20) return fit.coreHighlights <= 10 && fit.deepHighlights <= 1;
       return fit.highlights < 24;

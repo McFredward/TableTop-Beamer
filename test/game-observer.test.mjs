@@ -531,4 +531,37 @@ test("non-bead ONNX objects veto overlapping track slots and critical slots requ
   step({ objects: [beadAt(sdZero)], modelTrackMarkers: [], modelTrackCoverage: [0, 0, 1, 0.8] });
   const fallbackConfirmed = step({ objects: [beadAt(sdZero)], modelTrackMarkers: [], modelTrackCoverage: [0, 0, 1, 0.8] });
   assert.deepEqual(fallbackConfirmed.tracks.find(track => track.kind === "self-destruct"), { kind: "self-destruct", value: 0, status: "confirmed" });
+
+  // Case 5: When ONNX covers the whole board but misses a transparent bead on the dark-orange/red
+  // endpoint icon (value === 0) with NO competing ONNX bead on another slot of that track and NO
+  // occluder, the visual zero reading MUST still confirm Hyperspace Jump / Skull.
+  const freshObserver = createGameObserver(layout, {
+    kinds: [],
+    trackConfirmation: { frames: 2, duration: 400, activationFrames: 2, activationDuration: 400, maxGapFrames: 1 },
+  });
+  let fSeq = 0;
+  let fTime = 1795718400000;
+  const stepFresh = ({ objects = [], trackOccluders = [], modelTrackMarkers = [], modelTrackCoverage = [0, 0, 1, 1] } = {}) => {
+    fTime += 500;
+    return freshObserver.observe({
+      frameId: `${fTime}-1-${++fSeq}`,
+      classes: ["track-marker"],
+      coverage: [0, 0, 1, 1],
+      objects,
+      trackOccluders,
+      modelTrackMarkers,
+      modelTrackCoverage,
+      emptyDestruction: false,
+    });
+  };
+  stepFresh({ objects: [beadAt(roundZero)], modelTrackMarkers: [] });
+  const uncorroboratedZero = stepFresh({ objects: [beadAt(roundZero)], modelTrackMarkers: [] });
+  assert.deepEqual(uncorroboratedZero.tracks.find(track => track.kind === "round"), { kind: "round", value: 0, status: "confirmed" });
+
+  // Case 6: Strong ONNX track-marker cleanly inside self-destruct: 0 rescues confirmation even when
+  // visual track-beads missed it (no occluder, no competing bead on another slot).
+  const modelBeadOnSdZero = { ...item("track-marker", sdZero.x / 1600, 0.9514), confidence: 0.91 };
+  stepFresh({ objects: [], modelTrackMarkers: [modelBeadOnSdZero] });
+  const rescuedZero = stepFresh({ objects: [], modelTrackMarkers: [modelBeadOnSdZero] });
+  assert.deepEqual(rescuedZero.tracks.find(track => track.kind === "self-destruct"), { kind: "self-destruct", value: 0, status: "confirmed" });
 });

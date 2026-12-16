@@ -127,3 +127,27 @@ test("an opaque object encroaching onto zero from the right flank never triggers
     if (track === "self-destruct") assert.equal(reading.emptyDestruction, false);
   }
 });
+
+test("zero fields detect beads across a lighting gradient even when the dark bead rim hides the thin endpoint border", () => {
+  const scene = renderRails({ light: 0.72, shift: 0, occupied: kinds });
+  // Simulate ambient lighting falloff toward the right end of the board (e.g. -22 luma near round:0)
+  // plus a real glass bead dark bezel obscuring the thin red/orange corner brackets on both zero slots.
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const falloff = Math.round((x / width) * 26);
+      scene.pixels[y * width + x] = Math.max(4, scene.pixels[y * width + x] - falloff);
+    }
+  }
+  for (const track of kinds) {
+    const zero = layout.find(entry => entry.track === track && entry.value === 0);
+    for (let y = -8; y <= 8; y++) {
+      for (let x = -10; x <= 10; x++) {
+        if (Math.abs(x) >= 8 || Math.abs(y) >= 6) {
+          scene.pixels[(zero.cy + y) * width + zero.cx + x] = 16;
+        }
+      }
+    }
+  }
+  const reading = detectTrackBeads(scene, slots);
+  assert.deepEqual(reading.objects.map(({ track, value }) => [track, value]), [["round", 0], ["self-destruct", 0]]);
+});
