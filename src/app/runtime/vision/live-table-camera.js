@@ -449,6 +449,7 @@ export function createLiveTableCameraController({
     const tickStart = performance.now();
     try {
       await ensureCalibrationMap();
+      const wasStreaming = streaming;
       // Pipelined long-poll (?after=lastSequence&timeout=240&poll=1): returns the instant a fresh
       // Pi frame lands instead of waiting out a blind timer, enabling smooth 10-20+ FPS live view!
       const raw = await fetchRawCameraRgba({
@@ -488,7 +489,7 @@ export function createLiveTableCameraController({
         ctx.putImageData(imgData, 0, 0);
         lastRectifiedPreview = raw;
       }
-      // Track rolling measured display FPS (~1s window)
+      // Track rolling measured display FPS (~1s window) & emit immediately on first frame!
       const now = performance.now();
       if (!fpsWindowStart) fpsWindowStart = now;
       fpsWindowFrames++;
@@ -497,7 +498,7 @@ export function createLiveTableCameraController({
         fpsWindowStart = now;
         fpsWindowFrames = 0;
         emitState();
-      } else if (!streaming) {
+      } else if (!wasStreaming) {
         streaming = true;
         emitState();
       }

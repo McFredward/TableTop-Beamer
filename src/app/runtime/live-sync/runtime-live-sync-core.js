@@ -450,6 +450,9 @@
     }
     state.boardId = selectedBoard;
     state.selectedBoard = selectedBoard;
+    if (selectedBoard && selectedBoard !== previousBoardId) {
+      window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(selectedBoard);
+    }
     state.selectedLayout =
       (typeof snapshot?.selectedLayout === "string" && snapshot.selectedLayout) ||
       (typeof runtime.selectedLayout === "string" && runtime.selectedLayout) ||

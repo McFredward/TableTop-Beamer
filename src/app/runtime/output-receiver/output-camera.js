@@ -91,6 +91,11 @@ export async function bootOutputCamera() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ detail: cleaned }),
       signal: AbortSignal.timeout(2500),
+    }).then((res) => {
+      const nextFps = Number(res.headers.get("X-Camera-Target-Fps"));
+      if (Number.isFinite(nextFps) && nextFps >= 1 && nextFps <= MAX_UPLOAD_FPS) currentFps = nextFps;
+      const nextHighRes = res.headers.get("X-Camera-High-Res");
+      if (nextHighRes !== null) highResMode = nextHighRes === "1";
     }).catch(() => {});
   }
   function show(text, canRetry = false, serverDetail = text) {
@@ -173,7 +178,10 @@ export async function bootOutputCamera() {
         const track = stream.getVideoTracks()[0];
         const capture = new ImageCapture(track);
         let usePhoto = typeof capture.takePhoto === "function";
-        worker = new Worker(new URL("./output-camera-encode.worker.js", import.meta.url), { type: "module" });
+        let consecutiveErrors = 0;
+        let mutedSince = 0;
+        // Cache-bust worker URL so Pi Chromium always runs the matching encoder worker after updates!
+        worker = new Worker(new URL("./output-camera-encode.worker.js?v=2", import.meta.url), { type: "module" });
         signal.addEventListener("abort", () => {
           clearTimeout(timer);
           worker.terminate();
@@ -195,7 +203,14 @@ export async function bootOutputCamera() {
           const periodMs = 1000 / Math.max(1, Math.min(MAX_UPLOAD_FPS, currentFps));
           let delay = periodMs;
           try {
-            if (!track.muted) {
+            if (track.muted) {
+              if (!mutedSince) mutedSince = performance.now();
+              if (performance.now() - mutedSince > 6000) {
+                fail(new Error("Camera track stayed muted for >6s — restarting capture"));
+                return;
+              }
+            } else {
+              mutedSince = 0;
               let frame;
               // Use full-res still shutter (takePhoto -> 4K) ONLY during calibration (highResMode)
               // or low-FPS quality mode (<= 3 FPS). For high-FPS live camera streaming, grabFrame()
@@ -232,10 +247,16 @@ export async function bootOutputCamera() {
               }
               delay = Math.max(delay, (bytes || 0) / JPEG_BYTES_PER_MS);
               if (error) {
+                consecutiveErrors++;
                 if (httpStatus === 400 && usePhoto) usePhoto = false;
-                show("Camera upload interrupted. Retrying…");
-                delay = Math.max(delay, 1000);
+                show("Camera upload interrupted. Retrying…", false, `Camera upload error: ${error}`);
+                if (consecutiveErrors >= 5) {
+                  fail(new Error(`Camera upload failed ${consecutiveErrors}x (${error}) — restarting stream`));
+                  return;
+                }
+                delay = Math.max(delay, 900);
               } else {
+                consecutiveErrors = 0;
                 retryDelayMs = INITIAL_RETRY_MS;
                 show("");
               }

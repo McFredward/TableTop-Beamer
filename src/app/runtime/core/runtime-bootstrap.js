@@ -322,6 +322,7 @@
     ctx.triggerFeedback.textContent = "Status: ready";
     ctx.renderRunningAnimationsList();
     ctx.refreshGlobalButtons();
+    window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(state.boardId);
     ctx.logBootstrap.info("init_ready", {
       event: "init-ready",
       boardId: state.boardId,

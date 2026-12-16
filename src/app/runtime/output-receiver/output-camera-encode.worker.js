@@ -7,16 +7,17 @@ async function encode(bitmap, maxWidth = 0, quality = 0.76) {
     const scale = maxWidth > 0 && bitmap.width > maxWidth ? (maxWidth / bitmap.width) : 1;
     const w = Math.max(64, Math.round(bitmap.width * scale));
     const h = Math.max(64, Math.round(bitmap.height * scale));
-    if (!canvas) {
+    // Recreate OffscreenCanvas when dimensions change so Pi Chromium GPU/Skia 2D context never corrupts!
+    if (!canvas || !context || canvas.width !== w || canvas.height !== h) {
       canvas = new OffscreenCanvas(w, h);
       context = canvas.getContext("2d", { alpha: false });
     }
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
     context.drawImage(bitmap, 0, 0, w, h);
     return await canvas.convertToBlob({ type: "image/jpeg", quality });
+  } catch (err) {
+    canvas = null;
+    context = null;
+    throw err;
   } finally {
     bitmap.close();
   }
@@ -35,9 +36,9 @@ self.onmessage = async ({ data }) => {
     }
     const response = await fetch("/api/camera/frame", {
       method: "POST",
+      headers: { "Content-Type": "image/jpeg" },
       body: jpeg,
-      priority: "low",
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(4500),
     });
     const rawFps = response.headers.get("X-Camera-Target-Fps");
     const rawHighRes = response.headers.get("X-Camera-High-Res");
@@ -49,6 +50,8 @@ self.onmessage = async ({ data }) => {
       ...(rawHighRes !== null ? { nextHighRes: rawHighRes === "1" } : {}),
     });
   } catch (error) {
-    self.postMessage({ error: error.message });
+    canvas = null;
+    context = null;
+    self.postMessage({ error: error?.message || String(error) });
   }
 };

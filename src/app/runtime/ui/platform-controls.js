@@ -1030,6 +1030,11 @@ function syncDashboardToolButtonVisibility() {
       dock.hidden = true;
     } else {
       dock.hidden = !dockMode;
+      if (dockMode) {
+        dock.classList.remove("view-hidden");
+        dock.setAttribute("aria-hidden", "false");
+        if ("inert" in dock) dock.inert = false;
+      }
     }
   }
   if (btn) {
@@ -1074,6 +1079,7 @@ function applySnapshot(next) {
   syncDashboardToolButtonVisibility();
   renderDashboardPanel();
   renderBoardModulesPanel();
+  liveCamera.updateCanvasVisibility();
 }
 
 async function refreshSnapshot(boardId = activeBoardId) {
@@ -3488,6 +3494,17 @@ const api = {
     liveCamera.invalidateMap();
     void refreshSnapshot(boardId);
   },
+  syncActiveBoard(boardId) {
+    const target = boardId || document.getElementById("board-select")?.value || null;
+    if (target && target !== activeBoardId) {
+      api.onBoardChanged(target);
+      return;
+    }
+    lastClassicContentKey = "";
+    syncDashboardToolButtonVisibility();
+    renderDashboardPanel({ force: true });
+    liveCamera.updateCanvasVisibility();
+  },
 };
 
 if (typeof window !== "undefined") {
@@ -3496,18 +3513,23 @@ if (typeof window !== "undefined") {
     window.TT_BEAMER_DASHBOARD_UNDO?.setDeleteHandler?.(deleteSelectedObject);
     window.TT_BEAMER_DASHBOARD_UNDO?.subscribe?.(() => patchDashboardDynamicState());
 
-    // Keep modular panel visibility & live camera preview in sync ONLY when classic panels or view actually change!
+    // Keep modular panel visibility & live camera preview in sync when classic panels, view, or board-select change!
     const mo = new MutationObserver(() => {
+      const selBoard = document.getElementById("board-select")?.value || "";
+      if (selBoard && activeBoardId && selBoard !== activeBoardId) {
+        api.onBoardChanged(selBoard);
+        return;
+      }
       const c = detectClassicDashboardContent();
       const view = document.getElementById("control-panel")?.dataset?.activeView || "";
-      const nextClassicKey = `${c.hasRoomAnims ? 1 : 0}${c.hasInsideAnims ? 1 : 0}${c.hasOutsideAnims ? 1 : 0}${c.hasRunningAnims ? 1 : 0}|${view}`;
+      const nextClassicKey = `${c.hasRoomAnims ? 1 : 0}${c.hasInsideAnims ? 1 : 0}${c.hasOutsideAnims ? 1 : 0}${c.hasRunningAnims ? 1 : 0}|${view}|${selBoard}`;
       if (nextClassicKey === lastClassicContentKey) return;
       lastClassicContentKey = nextClassicKey;
       syncDashboardToolButtonVisibility();
       renderDashboardPanel();
       liveCamera.updateCanvasVisibility();
     });
-    for (const id of ["inside-global-buttons", "outside-global-buttons", "room-animation-select", "running-animations"]) {
+    for (const id of ["inside-global-buttons", "outside-global-buttons", "room-animation-select", "running-animations", "board-select"]) {
       const el = document.getElementById(id);
       if (el) mo.observe(el, { childList: true });
     }
@@ -3519,7 +3541,8 @@ if (typeof window !== "undefined") {
     syncDashboardToolButtonVisibility();
     wireNewBoardWizard();
     wireStageInteractions();
-    void refreshSnapshot();
+    const initialBoard = document.getElementById("board-select")?.value || undefined;
+    void refreshSnapshot(initialBoard);
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();

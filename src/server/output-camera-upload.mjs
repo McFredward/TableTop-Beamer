@@ -30,7 +30,7 @@ export function jpegDimensions(jpeg) {
   return null;
 }
 
-export function createOutputCameraUpload({ address, staleMs = 3000, defaultFps = DEFAULT_FRAMES_PER_SECOND } = {}) {
+export function createOutputCameraUpload({ address, staleMs = 5000, defaultFps = DEFAULT_FRAMES_PER_SECOND } = {}) {
   let ipv4;
   let addressRevision = 0;
   let targetFps = Math.max(MIN_FRAMES_PER_SECOND, Math.min(MAX_FRAMES_PER_SECOND, Math.round(Number(defaultFps) || DEFAULT_FRAMES_PER_SECOND)));

@@ -333,10 +333,32 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     page.on("pageerror", e => errors.push(e.message));
     page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
 
+    // Cold-start regression check: server starts with the Wargame board active -> opening Dashboard
+    // cold MUST immediately show Tabletop Tools dock WITHOUT switching boards away and back!
+    await fetch(`http://127.0.0.1:${port}/api/live/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mutationType: "context-update", payload: { selectedBoard: createdBoardId, selectedLayout: createdBoardId } }),
+    });
+    await page.evaluateOnNewDocument((bid) => {
+      try { window.localStorage.setItem("tt-beamer.last-board-id.v1", bid); } catch {}
+    }, createdBoardId);
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle2" });
-    await wait(600);
-    await page.select("#board-select", createdBoardId);
-    await wait(700);
+    await wait(900);
+    const coldStartTools = await page.evaluate(() => {
+      const dock = document.getElementById("dashboard-modular-tools-dock");
+      const grid = document.getElementById("platform-primary-tool-grid");
+      return {
+        boardSelectVal: document.getElementById("board-select")?.value || "",
+        dockVisible: Boolean(dock && !dock.hidden && !dock.classList.contains("modular-panel-hidden") && !dock.classList.contains("view-hidden") && getComputedStyle(dock).display !== "none"),
+        toolButtonCount: grid ? grid.querySelectorAll("button").length : 0,
+      };
+    });
+    assert.deepEqual(coldStartTools, {
+      boardSelectVal: createdBoardId,
+      dockVisible: true,
+      toolButtonCount: 9,
+    }, `Cold start directly on Wargame board must show Tabletop Tools dock without switching boards: ${JSON.stringify(coldStartTools)}`);
 
     // Point 2: Zero Hover Blink — button DOM node remains identical across live pose updates
     const hoverStable = await page.evaluate(() => {
