@@ -57,6 +57,37 @@ test("Point 1: hudRenderedSubRectCorners matches /ssr affine parallelogram & det
   // Blank unchanged frames must return null (safe fallback to geometric ROI)
   const noLock = detectCyanCalibrationQuad(dark, dark, W, H, search, geo);
   assert.equal(noLock, null);
+
+  // Real-world bright white table under ceiling light ([206, 223, 232]) + -8 auto-exposure dip
+  // + 20% right-edge out-of-frame black strip + #ffffff pure white beacon shifted -110px left!
+  const searchWide = expandOrientedQuad(geo, 1.35);
+  const darkBright = new Uint8Array(W * H * 3);
+  const litBright = new Uint8Array(W * H * 3);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = (y * W + x) * 3;
+      if (x >= 78) continue; // out-of-frame right edge stays [0,0,0] in both frames
+      darkBright[p] = 206;
+      darkBright[p + 1] = 223;
+      darkBright[p + 2] = 232;
+      // Camera AE dips surrounding table by -8 when bright white beacon flashes
+      litBright[p] = 198;
+      litBright[p + 1] = 215;
+      litBright[p + 2] = 224;
+    }
+  }
+  // White beacon clipped at camera 255 inside shifted well [14..40] x [34..60]
+  for (let y = 34; y < 60; y++) {
+    for (let x = 14; x < 40; x++) {
+      const p = (y * W + x) * 3;
+      litBright[p] = 250;
+      litBright[p + 1] = 255;
+      litBright[p + 2] = 255;
+    }
+  }
+  const whiteLock = detectCyanCalibrationQuad(litBright, darkBright, W, H, searchWide, geo);
+  assert.ok(whiteLock, "Pure white beacon must lock cleanly on saturated bright white table even with AE dip & edge clipping");
+  assert.ok(whiteLock.offset[0] < -0.02, `Expected strong leftward barrel-distortion correction, got ${whiteLock.offset[0]}`);
 });
 
 test("Points 4a & 6: Corpse guard warns against dead-corpse rooms & Larva detections at 0.38 confidence are preserved", () => {

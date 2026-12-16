@@ -726,11 +726,12 @@ export function shiftCameraQuad(corners, offset) {
   ]);
 }
 
-// Pure, Node-testable 1-frame active cyan-beacon Trigger Pad ROI locker.
-// Compares a `litRgb` search patch (projected #00f0ff cyan well) against `darkRgb` (#000000 well)
-// sampled across `searchCamCorners` (typically 96x96 around the geometrically predicted Trigger Pad)
-// to locate the exact physical camera coordinates of the projected drop well — eliminating wide-angle
-// barrel lens distortion and extrapolation error even when `objectCalibration.surface` is absent!
+// Pure, Node-testable active beacon Trigger Pad ROI locker.
+// Compares a `litRgb` search patch (projected #ffffff maximum-lumen white or #00f0ff cyan well)
+// against `darkRgb` (#000000 well) sampled across `searchCamCorners` (typically 96x96 around the
+// geometrically predicted Trigger Pad) to locate the exact physical camera coordinates of the
+// projected drop well — compensating for camera auto-exposure shifts and ignoring out-of-frame
+// edge pixels so bright white tables AND dark wood tables lock pixel-exact!
 export function detectCyanCalibrationQuad(
   litRgb,
   darkRgb,
@@ -750,23 +751,70 @@ export function detectCyanCalibrationQuad(
   }
 
   const totalPx = patchW * patchH;
+  // 1. Estimate global camera auto-exposure shift (bgR, bgG, bgB) from the median delta of
+  //    in-frame pixels (the pad well covers only ~7-15% of the expanded search patch, so the
+  //    median delta accurately tracks any AE brightness dip caused by the lit beacon!).
+  const histR = new Int32Array(511);
+  const histG = new Int32Array(511);
+  const histB = new Int32Array(511);
+  const validMask = new Uint8Array(totalPx);
+  let validCount = 0;
+  for (let i = 0, p = 0; i < totalPx; i++, p += 3) {
+    const lR = litRgb[p], lG = litRgb[p + 1], lB = litRgb[p + 2];
+    const dR0 = darkRgb[p], dG0 = darkRgb[p + 1], dB0 = darkRgb[p + 2];
+    // Skip transparent/black out-of-frame pixels when search box extends past camera edge
+    if (lR + lG + lB === 0 && dR0 + dG0 + dB0 === 0) continue;
+    validMask[i] = 1;
+    validCount++;
+    histR[(lR - dR0) + 255]++;
+    histG[(lG - dG0) + 255]++;
+    histB[(lB - dB0) + 255]++;
+  }
+  if (validCount < Math.max(64, totalPx * 0.15)) return null;
+
+  const medianFromHist = (hist, n) => {
+    const half = n >> 1;
+    let acc = 0;
+    for (let k = 0; k < 511; k++) {
+      acc += hist[k];
+      if (acc >= half) return k - 255;
+    }
+    return 0;
+  };
+  const bgR = medianFromHist(histR, validCount);
+  const bgG = medianFromHist(histG, validCount);
+  const bgB = medianFromHist(histB, validCount);
+
+  // 2. Score AE-compensated positive illumination gain per pixel (supports both #ffffff white
+  //    and #00f0ff cyan beacons, even on bright white tables where G/B saturate near 255!).
   const scores = new Float32Array(totalPx);
   let maxScore = 0;
   for (let i = 0, p = 0; i < totalPx; i++, p += 3) {
-    const dR = litRgb[p] - darkRgb[p];
-    const dG = litRgb[p + 1] - darkRgb[p + 1];
-    const dB = litRgb[p + 2] - darkRgb[p + 2];
-    if (dG < 14 || dB < 14) continue;
-    // Pure cyan #00f0ff strongly boosts G & B with low R (allow small R from white-balance / crosstalk)
-    const cyan = (dG + dB) * 0.5 - Math.max(0, dR - 22) * 0.35;
-    if (cyan > 0) {
-      scores[i] = cyan;
-      if (cyan > maxScore) maxScore = cyan;
+    if (!validMask[i]) continue;
+    const cR = (litRgb[p] - darkRgb[p]) - bgR;
+    const cG = (litRgb[p + 1] - darkRgb[p + 1]) - bgG;
+    const cB = (litRgb[p + 2] - darkRgb[p + 2]) - bgB;
+    const posR = Math.max(0, cR);
+    const posG = Math.max(0, cG);
+    const posB = Math.max(0, cB);
+    const peakCh = Math.max(posR, posG, posB);
+    if (peakCh < 12) continue;
+    const risingCh = (cR > 7 ? 1 : 0) + (cG > 7 ? 1 : 0) + (cB > 7 ? 1 : 0);
+    if (risingCh < 2 && peakCh < 22) continue;
+    const lumaBoost = (posR + posG + posB) / 3;
+    const cyanBoost = (cG > 10 && cB > 10)
+      ? (cG + cB) * 0.5 - Math.max(0, cR - 22) * 0.35
+      : 0;
+    // Allow clipped bright-white tables where R has +45 headroom while G/B clip at +20..+30
+    const score = Math.max(lumaBoost, cyanBoost, peakCh * 0.65);
+    if (score > 0) {
+      scores[i] = score;
+      if (score > maxScore) maxScore = score;
     }
   }
-  if (maxScore < 20) return null;
+  if (maxScore < 14) return null;
 
-  const threshold = Math.max(18, maxScore * 0.42);
+  const threshold = Math.max(10, maxScore * 0.45);
   const visited = new Uint8Array(totalPx);
   const queue = new Int32Array(totalPx);
   let bestPixels = null;
@@ -811,7 +859,7 @@ export function detectCyanCalibrationQuad(
 
   if (!bestPixels) return null;
   const areaFrac = bestPixels.length / totalPx;
-  if (areaFrac < 0.02 || areaFrac > 0.65) return null;
+  if (areaFrac < 0.015 || areaFrac > 0.65) return null;
 
   const xs = new Int32Array(bestPixels.length);
   const ys = new Int32Array(bestPixels.length);
@@ -833,6 +881,10 @@ export function detectCyanCalibrationQuad(
   if (bw < 0.08 || bh < 0.08 || bw > 0.85 || bh > 0.85) return null;
   const aspect = bw / bh;
   if (aspect < 0.40 || aspect > 2.50) return null;
+  // Require a solid rectangular beacon (reject thin lines, stray noise, or random reflections!)
+  const bboxPx = Math.max(1, bw * patchW * bh * patchH);
+  const fillRatio = bestPixels.length / bboxPx;
+  if (fillRatio < 0.42) return null;
 
   const [tl, tr, br, bl] = searchCamCorners;
   const vx = ((tr[0] - tl[0]) + (br[0] - bl[0])) / 2;

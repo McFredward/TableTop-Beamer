@@ -1874,7 +1874,7 @@ export function createXenoAiEngine({
           triggerPadStatus = { ...triggerPadStatus, calibrating: false };
           broadcast("xeno-ai-trigger-status");
         }
-      }, 5500);
+      }, 11000);
       padCalibratingTimer.unref?.();
     }
     triggerPadStatus = {

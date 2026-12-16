@@ -1393,7 +1393,7 @@ function createXenoHudController() {
     const topH = Math.max(12, Math.min(22, padH * 0.21));
 
     // Top header strip with monochrome cyan 3D cube icon + phase prompt (zero red channels!)
-    const padAccent = calibratingWell ? "#00f0ff" : (accentColor || "#38bdf8");
+    const padAccent = calibratingWell ? "rgba(56, 232, 255, 0.55)" : (accentColor || "#38bdf8");
     const iconSz = showCubeIcon && !calibratingWell ? Math.max(8, Math.min(14, topH * 0.68)) : 0;
     c.font = `bold ${f1}px monospace`;
     c.fillStyle = padAccent;
@@ -1415,8 +1415,10 @@ function createXenoHudController() {
     const iw = Math.max(12, padW * 0.84);
     const ih = Math.max(12, padH * 0.59);
     if (calibratingWell) {
-      // Pure cyan (#00f0ff, zero red light!) solid beacon strictly inside the exact well rect
-      c.fillStyle = "#00f0ff";
+      // Maximum-lumen pure white (#ffffff, zero red excess!) solid beacon strictly inside the exact
+      // well rect: delivers 3x projector lumens across all 3 RGB channels so even bright white tables
+      // under ceiling lights lock pixel-exact in 1 camera frame!
+      c.fillStyle = "#ffffff";
       c.fillRect(ix, iy, iw, ih);
     }
     const corner = Math.min(iw, ih) * 0.24;

@@ -203,7 +203,9 @@ if (!isFinalOutput) {
   let lastObservedMatchPhase = null;
   let lastObservedScanStatus = null;
   let lockedPadRoi = null; // { boardId, layoutKey, camCorners, offset, peakCyan }
-  let padAutoLock = null;  // { phase: "wait_lit"|"wait_dark", boardId, layoutKey, startedAt, sentAt, litPatch, searchCorners, geoCorners }
+  let padAutoLock = null;  // { phase: "pending_dark"|"wait_lit"|"wait_dark_clear", boardId, layoutKey, clearServerPad, startedAt, sentAt, darkPatch, searchCorners, geoCorners }
+  let prevCameraStreaming = false;
+  let autoLockAttemptedKey = null;
   let pendingChatState = null; // { id, text, stage: "capturing"|"thinking", sentAt }
   let chatErrorNotice = null;  // { id, text } | null
   let thoughtsPanelOpen = false;
@@ -286,7 +288,7 @@ if (!isFinalOutput) {
   }
 
   function schedulePadCalibration({
-    delayMs = 1800,
+    delayMs = 1400,
     clearServerPad = true,
     autoLock = true,
     forceSurfaceRefresh = false,
@@ -295,6 +297,7 @@ if (!isFinalOutput) {
     const boardId = latestSnapshot?.match?.boardId || null;
     const layoutKey = computeHudLayoutKey(xenoHud.getActiveHudLayout());
     lockedPadRoi = null;
+    autoLockAttemptedKey = null;
     if (forceSurfaceRefresh) {
       cachedSurface = null;
       cachedSurfaceBoardId = null;
@@ -310,13 +313,17 @@ if (!isFinalOutput) {
     const cameraPadEnabled = latestSnapshot?.config?.triggerZone?.cameraEnabled !== false;
     const canAutoLock = Boolean(autoLock && boardId && latestSnapshot?.enabled && cameraPadEnabled);
     if (canAutoLock) {
+      // Wait cleanly in `pending_dark` until a live streaming camera frame is actually present —
+      // never expire before Pi Output finishes connecting, and capture the unlit reference frame
+      // FIRST before projecting the white auto-lock beacon!
       padAutoLock = {
-        phase: "wait_lit",
+        phase: "pending_dark",
         boardId,
         layoutKey,
-        startedAt: nowMs,
-        sentAt: nowMs,
-        litPatch: null,
+        clearServerPad: Boolean(clearServerPad),
+        startedAt: 0,
+        sentAt: 0,
+        darkPatch: null,
         searchCorners: null,
         geoCorners: null,
       };
@@ -324,7 +331,9 @@ if (!isFinalOutput) {
         dashPadBar.dataset.padState = "calibrating";
         dashPadLabel.textContent = "Auto-aligning Trigger Pad ROI…";
       }
-      sendPadBeaconState(boardId, true, { clearState: clearServerPad });
+      if (clearServerPad) {
+        sendPadBeaconState(boardId, false, { clearState: true });
+      }
       return;
     }
 
@@ -479,8 +488,8 @@ if (!isFinalOutput) {
         ...(targetBoard && { boardId: targetBoard }),
         enabled: true,
       });
-      schedulePadCalibration({ delayMs: 2200, clearServerPad: false });
       xenoHud.applySnapshot(snap);
+      schedulePadCalibration({ delayMs: 1400, clearServerPad: false, autoLock: true });
       closeAiPage({ skipReturn: true });
       // Leave Settings on a valid inline subtab ("board") before navigating to Dashboard so returning to Settings is never blank!
       document.getElementById("settings-subtab-board")?.click();
@@ -755,9 +764,11 @@ if (!isFinalOutput) {
       const redSuffix = liveRedPx !== null ? ` · Red ${liveRedPx}px` : "";
       if (padAutoLock) {
         dashPadBar.dataset.padState = "calibrating";
-        dashPadLabel.textContent = padAutoLock.phase === "wait_dark"
-          ? "Locking Trigger Pad pixels…"
-          : "Auto-aligning Trigger Pad ROI…";
+        dashPadLabel.textContent = padAutoLock.phase === "wait_dark_clear"
+          ? "Pad ROI locked · clearing beacon…"
+          : padAutoLock.phase === "wait_lit"
+            ? "Locking Trigger Pad pixels…"
+            : "Auto-aligning Trigger Pad ROI…";
       } else if (detector.isCalibrating?.()) {
         dashPadBar.dataset.padState = "calibrating";
         dashPadLabel.textContent = lockedPadRoi
@@ -767,9 +778,10 @@ if (!isFinalOutput) {
         const occupied = m.triggerPad.state === "occupied";
         dashPadBar.dataset.padState = occupied ? "occupied" : "ready";
         const scorePct = Math.round(Math.min(1, Number(m.triggerPad.score) || 0) * 100);
+        const lockTag = lockedPadRoi ? " · Locked" : "";
         dashPadLabel.textContent = occupied
           ? `Marker Detected${m.triggerPad.detectedKind ? ` (${m.triggerPad.detectedKind})` : ""} · ${scorePct}%${redSuffix}`
-          : `Trigger Pad Ready · Camera (${scorePct}%${redSuffix})`;
+          : `Trigger Pad Ready${lockTag} (${scorePct}%${redSuffix})`;
       } else {
         dashPadBar.dataset.padState = "manual";
         dashPadLabel.textContent = "Trigger Pad · Manual Mode";
@@ -3012,7 +3024,7 @@ if (!isFinalOutput) {
           && lockedPadRoi.boardId === boardId
           && lockedPadRoi.layoutKey === activeLayoutKey
           && Array.isArray(lockedPadRoi.offset)
-          && Math.hypot(lockedPadRoi.offset[0], lockedPadRoi.offset[1]) <= 0.08
+          && Math.hypot(lockedPadRoi.offset[0], lockedPadRoi.offset[1]) <= 0.16
         ) {
           camCorners = shiftCameraQuad(camCorners, lockedPadRoi.offset);
         }
@@ -3102,7 +3114,13 @@ if (!isFinalOutput) {
       const status = await fetch("/api/camera/status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
       const streaming = status?.status === "streaming" || status?.connected === true;
       const frameKey = status?.frame?.sequence ?? status?.frameId ?? null;
-      if (!streaming || !frameKey || frameKey === lastTriggerFrameId) return;
+      if (!streaming) {
+        prevCameraStreaming = false;
+        return;
+      }
+      const justReconnected = !prevCameraStreaming;
+      prevCameraStreaming = true;
+      if (!frameKey || frameKey === lastTriggerFrameId) return;
       lastTriggerFrameId = frameKey;
 
       const boardId = snap.match.boardId;
@@ -3137,63 +3155,97 @@ if (!isFinalOutput) {
         });
         if (!geoCamCorners) return;
 
-        // Active 1-frame cyan-beacon ROI auto-lock: eliminates wide-angle camera lens barrel
-        // distortion & extrapolation drift whenever the HUD is moved, resized, rotated, or enabled!
+        // Auto-arm ROI auto-lock whenever Pi camera connects/reconnects OR on the first live frame
+        // for any unlocked (boardId, layoutKey) combination!
+        const ctxKey = `${boardId}|${layoutKey}`;
+        const hasValidLock = Boolean(lockedPadRoi && lockedPadRoi.boardId === boardId && lockedPadRoi.layoutKey === layoutKey);
+        if (!padAutoLock && !hasValidLock && (justReconnected || autoLockAttemptedKey !== ctxKey)) {
+          padAutoLock = {
+            phase: "pending_dark",
+            boardId,
+            layoutKey,
+            clearServerPad: false,
+            startedAt: 0,
+            sentAt: 0,
+            darkPatch: null,
+            searchCorners: null,
+            geoCorners: null,
+          };
+        }
+
+        // Closed-loop multi-frame white-beacon ROI auto-lock:
+        // 1. `pending_dark`: captures the unlit reference frame FIRST from the live stream, then
+        //    projects a maximum-lumen #ffffff white beacon strictly inside the drop well.
+        // 2. `wait_lit`: polls EVERY arriving camera frame (handling 2 FPS + Pi stream latency!)
+        //    until the lit well rectangle locks cleanly via AE-compensated diff detection.
+        // 3. `wait_dark_clear`: turns beacon OFF immediately and confirms the unlit frame has
+        //    returned before resetting the Trigger Pad's empty-surface baseline!
         const nowLockMs = Date.now();
         if (padAutoLock) {
-          const expired = nowLockMs - padAutoLock.startedAt > 5500;
-          const staleCtx = padAutoLock.boardId !== boardId || padAutoLock.layoutKey !== layoutKey;
-          if (expired || staleCtx) {
-            cancelPadAutoLock({ clearBeacon: true });
-            detector.resetBaseline({ settleDelayMs: 350, nowMs: nowLockMs });
-          } else if (padAutoLock.phase === "wait_lit") {
-            if (nowLockMs - padAutoLock.sentAt < 550) {
-              if (dashPadBar && dashPadLabel) {
-                dashPadBar.dataset.padState = "calibrating";
-                dashPadLabel.textContent = "Auto-aligning Trigger Pad ROI…";
-              }
-              return;
-            }
-            const searchCorners = expandOrientedQuad(geoCamCorners, 1.05);
-            const litPatch = searchCorners
+          if (padAutoLock.phase === "pending_dark") {
+            const searchCorners = expandOrientedQuad(geoCamCorners, 1.35);
+            const darkPatch = searchCorners
               ? sampleCameraPatchFromBitmap(bitmap, searchCorners, 96, { margin: 0 })
               : null;
-            if (!litPatch) {
+            if (!darkPatch) {
               cancelPadAutoLock({ clearBeacon: true });
+              autoLockAttemptedKey = ctxKey;
               detector.resetBaseline({ settleDelayMs: 350, nowMs: nowLockMs });
             } else {
-              padAutoLock.litPatch = litPatch;
-              padAutoLock.searchCorners = searchCorners;
-              padAutoLock.geoCorners = geoCamCorners;
-              padAutoLock.phase = "wait_dark";
-              padAutoLock.sentAt = nowLockMs;
-              sendPadBeaconState(boardId, false, { clearState: false });
+              padAutoLock = {
+                phase: "wait_lit",
+                boardId,
+                layoutKey,
+                clearServerPad: padAutoLock.clearServerPad,
+                startedAt: nowLockMs,
+                sentAt: nowLockMs,
+                darkPatch,
+                searchCorners,
+                geoCorners: geoCamCorners,
+              };
+              autoLockAttemptedKey = ctxKey;
+              sendPadBeaconState(boardId, true, { clearState: padAutoLock.clearServerPad });
               if (dashPadBar && dashPadLabel) {
                 dashPadBar.dataset.padState = "calibrating";
                 dashPadLabel.textContent = "Locking Trigger Pad pixels…";
               }
               return;
             }
-          } else if (padAutoLock.phase === "wait_dark") {
-            if (nowLockMs - padAutoLock.sentAt < 550) {
+          } else if (padAutoLock.phase === "wait_lit") {
+            const staleCtx = padAutoLock.boardId !== boardId || padAutoLock.layoutKey !== layoutKey;
+            if (staleCtx) {
+              sendPadBeaconState(padAutoLock.boardId, false, { clearState: false });
+              padAutoLock = {
+                phase: "pending_dark",
+                boardId,
+                layoutKey,
+                clearServerPad: false,
+                startedAt: 0,
+                sentAt: 0,
+                darkPatch: null,
+                searchCorners: null,
+                geoCorners: null,
+              };
+              return;
+            }
+            if (nowLockMs - padAutoLock.sentAt < 650) {
               if (dashPadBar && dashPadLabel) {
                 dashPadBar.dataset.padState = "calibrating";
                 dashPadLabel.textContent = "Locking Trigger Pad pixels…";
               }
               return;
             }
-            const darkPatch = sampleCameraPatchFromBitmap(bitmap, padAutoLock.searchCorners, 96, { margin: 0 });
-            const lock = darkPatch
+            const currPatch = sampleCameraPatchFromBitmap(bitmap, padAutoLock.searchCorners, 96, { margin: 0 });
+            const lock = currPatch
               ? detectCyanCalibrationQuad(
-                  padAutoLock.litPatch,
-                  darkPatch,
+                  currPatch,
+                  padAutoLock.darkPatch,
                   96,
                   96,
                   padAutoLock.searchCorners,
                   padAutoLock.geoCorners,
                 )
               : null;
-            padAutoLock = null;
             if (lock?.camCorners) {
               lockedPadRoi = {
                 boardId,
@@ -3202,8 +3254,53 @@ if (!isFinalOutput) {
                 offset: lock.offset,
                 peakCyan: lock.peakCyan,
               };
+              sendPadBeaconState(boardId, false, { clearState: false });
+              padAutoLock.phase = "wait_dark_clear";
+              padAutoLock.sentAt = nowLockMs;
+              const previewPatch = sampleCameraPatchFromBitmap(bitmap, lock.camCorners, 48);
+              if (previewPatch) {
+                renderTriggerPadPreview(previewPatch, { calibrating: true, state: "empty", score: 0, redPixels: 0 });
+              }
+              if (dashPadBar && dashPadLabel) {
+                dashPadBar.dataset.padState = "calibrating";
+                dashPadLabel.textContent = "Pad ROI locked · clearing beacon…";
+              }
+              return;
             }
-            detector.resetBaseline({ settleDelayMs: 350, nowMs: nowLockMs });
+            if (nowLockMs - padAutoLock.startedAt > 8500) {
+              cancelPadAutoLock({ clearBeacon: true });
+              detector.resetBaseline({ settleDelayMs: 450, nowMs: nowLockMs });
+            } else if (dashPadBar && dashPadLabel) {
+              dashPadBar.dataset.padState = "calibrating";
+              dashPadLabel.textContent = "Locking Trigger Pad pixels…";
+            }
+            return;
+          } else if (padAutoLock.phase === "wait_dark_clear") {
+            const elapsedClear = nowLockMs - padAutoLock.sentAt;
+            let stillLit = elapsedClear < 700;
+            if (!stillLit && elapsedClear < 2400 && padAutoLock.searchCorners && padAutoLock.darkPatch) {
+              const checkPatch = sampleCameraPatchFromBitmap(bitmap, padAutoLock.searchCorners, 96, { margin: 0 });
+              if (checkPatch) {
+                const residual = detectCyanCalibrationQuad(
+                  checkPatch,
+                  padAutoLock.darkPatch,
+                  96,
+                  96,
+                  padAutoLock.searchCorners,
+                  padAutoLock.geoCorners,
+                );
+                stillLit = Boolean(residual?.camCorners);
+              }
+            }
+            if (stillLit) {
+              if (dashPadBar && dashPadLabel) {
+                dashPadBar.dataset.padState = "calibrating";
+                dashPadLabel.textContent = "Pad ROI locked · clearing beacon…";
+              }
+              return;
+            }
+            padAutoLock = null;
+            detector.resetBaseline({ settleDelayMs: 250, nowMs: nowLockMs });
             const previewCorners = lockedPadRoi?.camCorners || geoCamCorners;
             const previewPatch = sampleCameraPatchFromBitmap(bitmap, previewCorners, 48);
             if (previewPatch) {
@@ -3211,7 +3308,7 @@ if (!isFinalOutput) {
             }
             if (dashPadBar && dashPadLabel) {
               dashPadBar.dataset.padState = "calibrating";
-              dashPadLabel.textContent = lock?.camCorners
+              dashPadLabel.textContent = lockedPadRoi
                 ? "Pad ROI locked · learning empty surface…"
                 : "Learning empty pad surface…";
             }
@@ -3749,9 +3846,9 @@ if (!isFinalOutput) {
       });
       pendingActivation = false;
       pendingActivationBoardId = null;
-      schedulePadCalibration({ delayMs: 2200, clearServerPad: false });
       renderSetupBanner();
       xenoHud.applySnapshot(snap);
+      schedulePadCalibration({ delayMs: 1400, clearServerPad: false, autoLock: true });
     } catch (err) {
       if (err.data?.needsCamera) {
         liveCameraConnected = false;
@@ -4317,11 +4414,11 @@ if (!isFinalOutput) {
   const alignBtnEl = document.getElementById("align-mode-button");
   if (alignBtnEl) viewObserver.observe(alignBtnEl, { attributes: true, attributeFilter: ["aria-pressed"] });
 
-  // Initial fetch & camera trigger poll loop (550ms interval, no-ops immediately when disabled)
+  // Initial fetch & camera trigger poll loop (400ms interval, no-ops immediately when disabled or same frame)
   void apiJson("/api/xeno-ai/state").then(snap => xenoHud.applySnapshot(snap)).catch(() => {});
   void refreshProviderData();
   void refreshCameraStatus();
-  setInterval(() => { void pollTriggerPadOnce(); }, 550);
+  setInterval(() => { void pollTriggerPadOnce(); }, 400);
   setInterval(() => {
     if (aiPageOpen || latestSnapshot?.supported) void refreshCameraStatus();
   }, 3500);
