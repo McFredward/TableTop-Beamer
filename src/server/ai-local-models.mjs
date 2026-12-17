@@ -821,26 +821,60 @@ print(json.dumps({
       }
     }
 
-    if (wantsTorchao && !checkedVenvPkgs.has("torchao")) {
+    // Always verify any already-installed torchao is compatible with installed PyTorch
+    // (PyTorch <=2.6 lacks torch.utils._pytree.register_constant needed by torchao >=0.10)
+    if (!checkedVenvPkgs.has("torchao_health") || (wantsTorchao && !checkedVenvPkgs.has("torchao"))) {
       try {
-        const probeCode = "import importlib.util; print('1' if importlib.util.find_spec('torchao') else '0')";
+        const probeCode = [
+          "import importlib.util, json, torch",
+          "ver = tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2])",
+          "has_spec = bool(importlib.util.find_spec('torchao'))",
+          "ok = False",
+          "if has_spec:",
+          "    try:",
+          "        import torchao; ok = True",
+          "    except Exception:",
+          "        ok = False",
+          "print(json.dumps({'ver': list(ver), 'hasSpec': has_spec, 'ok': ok}))",
+        ].join("\n");
         const { stdout } = await runHelperSubprocess(venvPython, ["-c", probeCode], { env });
-        if (stdout.trim() === "1") {
-          checkedVenvPkgs.add("torchao");
-        } else {
+        const info = JSON.parse(stdout.trim() || "{}");
+        const ver = Array.isArray(info.ver) ? info.ver : [2, 6];
+        const isPre27 = ver[0] < 2 || (ver[0] === 2 && ver[1] < 7);
+        const compatibleSpec = isPre27 ? "torchao>=0.8.0,<0.10.0" : "torchao";
+
+        if (info.hasSpec && !info.ok) {
+          inpaintJob.progress = 8;
+          inpaintJob.stage = "Fixing PyTorch/torchao compatibility (one-time)…";
+          if (wantsTorchao) {
+            try {
+              await runHelperSubprocess(
+                venvPython,
+                ["-m", "pip", "install", "--force-reinstall", "--no-deps", "--progress-bar", "off", compatibleSpec],
+                { env },
+              );
+            } catch {
+              await runHelperSubprocess(venvPython, ["-m", "pip", "uninstall", "-y", "torchao"], { env }).catch(() => {});
+            }
+          } else {
+            await runHelperSubprocess(venvPython, ["-m", "pip", "uninstall", "-y", "torchao"], { env }).catch(() => {});
+          }
+          stopWarmWorker({ graceful: true });
+        } else if (wantsTorchao && !info.hasSpec) {
           inpaintJob.progress = 8;
           inpaintJob.stage = "Installing FP8 Tensor Core engine (one-time)…";
           await runHelperSubprocess(
             venvPython,
-            ["-m", "pip", "install", "--progress-bar", "off", "torchao", "--extra-index-url", "https://download.pytorch.org/whl/cu124"],
+            ["-m", "pip", "install", "--progress-bar", "off", compatibleSpec],
             { env },
           );
-          checkedVenvPkgs.add("torchao");
           stopWarmWorker({ graceful: true });
         }
+        checkedVenvPkgs.add("torchao_health");
+        if (wantsTorchao) checkedVenvPkgs.add("torchao");
       } catch {
-        // Mark checked so we don't retry torchao every edit on platforms without cu124 wheels (worker falls back to bnb 8-bit)
-        checkedVenvPkgs.add("torchao");
+        checkedVenvPkgs.add("torchao_health");
+        if (wantsTorchao) checkedVenvPkgs.add("torchao");
       }
     }
 

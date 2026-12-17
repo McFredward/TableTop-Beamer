@@ -888,9 +888,9 @@ function renderStudioModulePanel(modKey) {
       ? `${opt.label} — Recommended`
       : `${opt.label} · ~${opt.vramGb} GB VRAM`;
     if (opt.id !== "auto" && opt.exceedsVram && vramShort) {
-      text += ` ⚠ Exceeds ${vramShort}`;
+      text += ` (Exceeds ${vramShort} VRAM)`;
     } else if (opt.id !== "auto" && opt.recommended) {
-      text += " ✓ Best fit";
+      text += " (Best fit)";
     }
     const oEl = new Option(text, opt.id, opt.id === currentQuantId, opt.id === currentQuantId);
     if (opt.exceedsVram) oEl.dataset.exceedsVram = "true";
@@ -917,7 +917,7 @@ function renderStudioModulePanel(modKey) {
       const wBody = document.createElement("div");
       wBody.className = "ai-vram-warning-copy";
       const wTitle = document.createElement("strong");
-      wTitle.textContent = `⚠ Exceeds measured VRAM (${rep.vramTotalGb.toFixed(1)} GB on ${rep.gpuName})`;
+      wTitle.textContent = `Warning: Exceeds measured VRAM (${rep.vramTotalGb.toFixed(1)} GB on ${rep.gpuName})`;
       const wText = document.createElement("span");
       wText.textContent = activeQuant.warning || `Needs ~${activeQuant.vramGb} GB VRAM.`;
       wBody.append(wTitle, wText);
@@ -939,7 +939,7 @@ function renderStudioModulePanel(modKey) {
     } else {
       vramNotice.className = "ai-vram-fit-note";
       vramNotice.dataset.vramWarning = "false";
-      vramNotice.textContent = `✓ Fits inside your ${rep.vramTotalGb.toFixed(0)} GB GPU (~${activeQuant.vramGb} GB VRAM) — full GPU speed without RAM swap.`;
+      vramNotice.textContent = `Fits inside your ${rep.vramTotalGb.toFixed(0)} GB GPU (~${activeQuant.vramGb} GB VRAM) — full GPU speed without RAM swap.`;
     }
   } else {
     vramNotice.hidden = true;

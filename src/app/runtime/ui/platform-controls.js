@@ -2557,7 +2557,7 @@ function renderDashboardPanel({ force = false } = {}) {
           img.loading = "lazy";
           imgBox.append(img);
         } else {
-          imgBox.textContent = item.mediaType === "video" ? "🎬" : "🗺";
+          imgBox.textContent = item.mediaType === "video" ? "VID" : "MAP";
         }
         const cap = document.createElement("span");
         cap.className = "platform-bm-quick-label";

@@ -182,6 +182,8 @@ def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
 def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, cap):
     """
     Constructs PipelineQuantizationConfig (preferred) or returns fallback mode.
+    Every diffusers.quantizers / torchao import is strictly guarded so version skew
+    between torch and torchao can NEVER crash loading.
     Returns (quant_config_or_none, actual_quant_used, note_str).
     """
     if quant_id == "bf16":
@@ -189,13 +191,14 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
 
     is_qwen = model_id == "qwen-image-edit-fp8"
     is_flux = model_id == "flux1-fill-dev-fp8"
-    PipelineQuantizationConfig = getattr(diffusers, "PipelineQuantizationConfig", None)
-    if PipelineQuantizationConfig is None:
-        try:
+    PipelineQuantizationConfig = None
+    try:
+        PipelineQuantizationConfig = getattr(diffusers, "PipelineQuantizationConfig", None)
+        if PipelineQuantizationConfig is None:
             from diffusers.quantizers import PipelineQuantizationConfig as PQC
             PipelineQuantizationConfig = PQC
-        except Exception:
-            PipelineQuantizationConfig = None
+    except Exception:
+        PipelineQuantizationConfig = None
 
     if quant_id == "nf4":
         try:
@@ -224,6 +227,9 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 elif is_flux:
                     mapping["text_encoder_2"] = te_cfg
                 return PipelineQuantizationConfig(quant_mapping=mapping), "nf4", "4-bit NF4 (bitsandbytes)"
+            # Even if PipelineQuantizationConfig failed to import (e.g. broken torchao in venv),
+            # signal direct component-level bitsandbytes loading!
+            return "component_nf4", "nf4", "4-bit NF4 (bitsandbytes)"
         except Exception as exc:
             return None, "bf16", f"4-bit NF4 unavailable ({exc}); falling back to offloaded BF16"
 
@@ -241,7 +247,6 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                     t_cfg = TorchAoConfig(tao_q.Int8WeightOnlyConfig())
                     note = "8-bit Int8 (torchao)"
                 mapping = {"transformer": t_cfg}
-                # Also shrink heavy text encoder cleanly with 4-bit bnb if available so FLUX/Qwen stay fast
                 try:
                     import bitsandbytes  # noqa: F401
                     from transformers import BitsAndBytesConfig as TransformersBnb
@@ -282,10 +287,83 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 elif is_flux:
                     mapping["text_encoder_2"] = te_cfg
                 return PipelineQuantizationConfig(quant_mapping=mapping), "fp8", "8-bit (bitsandbytes)"
+            return "component_bnb8", "fp8", "8-bit (bitsandbytes)"
         except Exception as exc:
             return None, "bf16", f"8-bit FP8 unavailable ({exc}); falling back to offloaded BF16"
 
     return None, "bf16", "Full precision BF16"
+
+
+def load_component_bnb_overrides(diffusers, model_id: str, model_dir: str, mode: str, dtype):
+    """
+    Loads quantized transformer + heavy text encoder directly via bitsandbytes WITHOUT
+    ever importing diffusers.quantizers.pipe_quant_config or torchao.
+    Immune to torch / torchao version mismatches!
+    """
+    overrides = {}
+    is_qwen = model_id == "qwen-image-edit-fp8"
+    is_flux = model_id == "flux1-fill-dev-fp8"
+    DiffusersBnb = getattr(diffusers, "BitsAndBytesConfig", None)
+    from transformers import BitsAndBytesConfig as TransformersBnb
+
+    if DiffusersBnb is not None:
+        if mode == "component_bnb8":
+            t_kwargs = {"load_in_8bit": True}
+        else:
+            t_kwargs = {
+                "load_in_4bit": True,
+                "bnb_4bit_quant_type": "nf4",
+                "bnb_4bit_use_double_quant": True,
+                "bnb_4bit_compute_dtype": dtype,
+            }
+        if is_qwen:
+            t_kwargs["llm_int8_skip_modules"] = ["transformer_blocks.0.img_mod"]
+        t_cfg = DiffusersBnb(**t_kwargs)
+        t_cls = None
+        if is_qwen:
+            t_cls = getattr(diffusers, "QwenImageTransformer2DModel", None)
+        elif is_flux:
+            t_cls = getattr(diffusers, "FluxTransformer2DModel", None)
+        if t_cls is not None:
+            overrides["transformer"] = t_cls.from_pretrained(
+                model_dir,
+                subfolder="transformer",
+                quantization_config=t_cfg,
+                torch_dtype=dtype,
+                local_files_only=True,
+            )
+
+    te_cfg = TransformersBnb(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_use_double_quant=True,
+        bnb_4bit_compute_dtype=dtype,
+    )
+    if is_qwen:
+        try:
+            from transformers import Qwen2_5_VLForConditionalGeneration
+            overrides["text_encoder"] = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                model_dir,
+                subfolder="text_encoder",
+                quantization_config=te_cfg,
+                torch_dtype=dtype,
+                local_files_only=True,
+            )
+        except Exception:
+            pass
+    elif is_flux:
+        try:
+            from transformers import T5EncoderModel
+            overrides["text_encoder_2"] = T5EncoderModel.from_pretrained(
+                model_dir,
+                subfolder="text_encoder_2",
+                quantization_config=te_cfg,
+                torch_dtype=dtype,
+                local_files_only=True,
+            )
+        except Exception:
+            pass
+    return overrides
 
 
 class InpaintEngine:
@@ -305,6 +383,20 @@ class InpaintEngine:
     def ensure_imports(self):
         if self.torch is None:
             import torch
+            # Compatibility shim: PyTorch <=2.6 lacks torch.utils._pytree.register_constant
+            # which newer torchao / diffusers.quantizers.pipe_quant_config expect at import time!
+            try:
+                import torch.utils._pytree as _pytree
+                if not hasattr(_pytree, "register_constant"):
+                    def _compat_register_constant(cls, *args, **kwargs):
+                        if hasattr(_pytree, "register_pytree_node"):
+                            try:
+                                _pytree.register_pytree_node(cls, lambda x: ([], x), lambda _c, ctx: ctx)
+                            except Exception:
+                                pass
+                    _pytree.register_constant = _compat_register_constant
+            except Exception:
+                pass
             import diffusers
             if torch.cuda.is_available():
                 try:
@@ -407,7 +499,12 @@ class InpaintEngine:
                 "torch_dtype": self.dtype,
                 "local_files_only": True,
             }
-            if quant_cfg is not None:
+            if isinstance(quant_cfg, str) and quant_cfg.startswith("component_"):
+                overrides = load_component_bnb_overrides(
+                    self.diffusers, model_id, model_dir, quant_cfg, self.dtype
+                )
+                load_kwargs.update(overrides)
+            elif quant_cfg is not None:
                 load_kwargs["quantization_config"] = quant_cfg
 
             pipe_cls = self.diffusers.AutoPipelineForInpainting
@@ -420,12 +517,33 @@ class InpaintEngine:
                 pipe = pipe_cls.from_pretrained(model_dir, **load_kwargs)
             except Exception as quant_err:
                 if quant_cfg is not None:
-                    # Graceful retry without quantization_config + safe CPU offload if diffusers version rejects it
-                    emit("log", job_id=job_id, message=f"Quantized load fallback ({quant_err}); loading with CPU offload")
-                    load_kwargs.pop("quantization_config", None)
-                    actual_quant = "bf16"
-                    placement = choose_placement(model_id, "bf16", self.device, self.vram_gb)
-                    pipe = pipe_cls.from_pretrained(model_dir, **load_kwargs)
+                    # First try direct component-level bitsandbytes quantization (bypasses pipe_quant_config/torchao!)
+                    if not (isinstance(quant_cfg, str) and quant_cfg.startswith("component_")) and actual_quant in ("nf4", "fp8"):
+                        try:
+                            emit("log", job_id=job_id, message=f"Retrying via direct component quantization ({quant_err})")
+                            comp_mode = "component_bnb8" if actual_quant == "fp8" else "component_nf4"
+                            comp_overrides = load_component_bnb_overrides(
+                                self.diffusers, model_id, model_dir, comp_mode, self.dtype
+                            )
+                            if comp_overrides:
+                                pipe = pipe_cls.from_pretrained(
+                                    model_dir,
+                                    torch_dtype=self.dtype,
+                                    local_files_only=True,
+                                    **comp_overrides,
+                                )
+                            else:
+                                raise RuntimeError("No quantized component classes available")
+                        except Exception as comp_err:
+                            emit("log", job_id=job_id, message=f"Component quant fallback ({comp_err}); loading with CPU offload")
+                            actual_quant = "bf16"
+                            placement = choose_placement(model_id, "bf16", self.device, self.vram_gb)
+                            pipe = pipe_cls.from_pretrained(model_dir, torch_dtype=self.dtype, local_files_only=True)
+                    else:
+                        emit("log", job_id=job_id, message=f"Quantized load fallback ({quant_err}); loading with CPU offload")
+                        actual_quant = "bf16"
+                        placement = choose_placement(model_id, "bf16", self.device, self.vram_gb)
+                        pipe = pipe_cls.from_pretrained(model_dir, torch_dtype=self.dtype, local_files_only=True)
                 else:
                     raise
 

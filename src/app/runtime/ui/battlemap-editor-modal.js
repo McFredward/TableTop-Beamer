@@ -986,9 +986,9 @@ export function createBattlemapEditorModal({
     speedSeg.setAttribute("role", "group");
     speedSeg.setAttribute("aria-label", "AI generation speed");
     for (const [id, lbl, tip] of [
-      ["fast", "⚡ Fast", "8-step Lightning (~10–15s on RTX 4090) — best balance of speed & crispness"],
-      ["turbo", "🚀 Turbo", "4-step Lightning (~6–9s on RTX 4090) — fastest live-table edits"],
-      ["quality", "✨ Quality", "Full 24–28 steps without Lightning adapter — slowest, maximum detail"],
+      ["fast", "Fast", "8-step Lightning (~10–15s on RTX 4090) — best balance of speed & crispness"],
+      ["turbo", "Turbo", "4-step Lightning (~6–9s on RTX 4090) — fastest live-table edits"],
+      ["quality", "Quality", "Full 24–28 steps without Lightning adapter — slowest, maximum detail"],
     ]) {
       const sb = document.createElement("button");
       sb.type = "button";
@@ -1009,7 +1009,7 @@ export function createBattlemapEditorModal({
       qPill.id = "bm-inpaint-quant-pill";
       qPill.className = `ai-model-badge${aiState.quantOption.exceedsVram ? " is-warn" : ""}`;
       qPill.textContent = aiState.quantOption.exceedsVram
-        ? `⚠ ${aiState.quantOption.shortLabel} > VRAM`
+        ? `${aiState.quantOption.shortLabel} > VRAM`
         : `${aiState.quantOption.shortLabel}`;
       qPill.title = aiState.quantOption.exceedsVram
         ? (aiState.quantOption.warning || "Selected quantization exceeds measured VRAM. Adjust under Settings → AI.")
@@ -1112,7 +1112,7 @@ export function createBattlemapEditorModal({
         img.alt = v.versionLabel || v.title;
         thumb.append(img);
       } else {
-        thumb.textContent = v.mediaType === "video" ? "▶" : "🗺";
+        thumb.textContent = v.mediaType === "video" ? "VID" : "MAP";
       }
       thumb.addEventListener("click", () => {
         if (currentItemId === v.id) return;
