@@ -198,14 +198,17 @@
     try {
       persistedBoardId = window.localStorage?.getItem("tt-beamer.last-board-id.v1") || "";
     } catch { /* private mode / quota — ignore */ }
-    if (!state.boardId || !BOARDS.some((board) => board.id === state.boardId)) {
-      if (serverHintBoardId && BOARDS.some((board) => board.id === serverHintBoardId)) {
-        state.boardId = serverHintBoardId;
-      } else if (persistedBoardId && BOARDS.some((board) => board.id === persistedBoardId)) {
-        state.boardId = persistedBoardId;
-      } else {
-        state.boardId = BOARDS[0]?.id ?? "";
-      }
+    // Always honor priority (serverHint -> localStorage -> existing/first board),
+    // even though Phase 1's syncBoardSelectOptions() temporarily seeded BOARDS[0].
+    if (serverHintBoardId && BOARDS.some((board) => board.id === serverHintBoardId)) {
+      state.boardId = serverHintBoardId;
+    } else if (persistedBoardId && BOARDS.some((board) => board.id === persistedBoardId)) {
+      state.boardId = persistedBoardId;
+    } else if (!state.boardId || !BOARDS.some((board) => board.id === state.boardId)) {
+      state.boardId = BOARDS[0]?.id ?? "";
+    }
+    if (ctx.boardSelect && state.boardId) {
+      ctx.boardSelect.value = state.boardId;
     }
   }
 

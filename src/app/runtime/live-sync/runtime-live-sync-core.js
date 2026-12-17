@@ -446,12 +446,13 @@
     // absence-grace bookkeeping — previous-board animations are removed
     // by the board-bound filter below, not by sustained absence.
     const previousBoardId = state.boardId;
-    if (selectedBoard !== state.boardId) {
+    const boardChanged = Boolean(selectedBoard && selectedBoard !== previousBoardId);
+    if (boardChanged) {
       absentSinceMsById.clear();
     }
     state.boardId = selectedBoard;
     state.selectedBoard = selectedBoard;
-    if (selectedBoard && selectedBoard !== previousBoardId) {
+    if (boardChanged) {
       window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(selectedBoard);
     }
     state.selectedLayout =
@@ -1173,6 +1174,7 @@
     const alignModeChanged = Boolean(state.alignMode) !== previousAlignMode;
     const uiConfigChanged =
       !canSkipConfigRehydrate
+      || boardChanged
       || alignModeChanged
       || state.selectedRoomId !== previousSelectedRoomId
       || state.animationSpeed !== previousAnimationSpeed
@@ -1189,6 +1191,9 @@
       }
       ctx.renderRunningAnimationsList();
       ctx.refreshGlobalButtons();
+      if (boardChanged || uiConfigChanged) {
+        window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(state.boardId);
+      }
     }
     if (uiConfigChanged || (ctx.getOutputRole() !== ctx.OUTPUT_ROLE_FINAL && mutationType === "context-update")) {
       ctx.renderRoomOverlay();

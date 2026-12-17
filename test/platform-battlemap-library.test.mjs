@@ -602,6 +602,61 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(onlineCheck.hasUrlBtn, true);
     assert.equal(onlineCheck.hasCatalogBtn, true);
 
+    // 4. Verify live board switch flips Dashboard cleanly between Wargame / RPG and classic board (Tap action)
+    await page.click("#bm-modal-close-btn");
+    await wait(150);
+    await fetch(`http://127.0.0.1:${port}/api/live/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mutationType: "context-update", payload: { selectedBoard: "nemesis-board-a", selectedLayout: "nemesis-board-a" } }),
+    });
+    await wait(600);
+    const classicState = await page.evaluate(() => {
+      const quick = document.getElementById("quick-mode-panel");
+      const dock = document.getElementById("dashboard-modular-tools-dock");
+      return {
+        board: document.getElementById("board-select")?.value,
+        quickVisible: Boolean(quick && getComputedStyle(quick).display !== "none"),
+        dockHidden: Boolean(!dock || dock.hidden || getComputedStyle(dock).display === "none"),
+      };
+    });
+    assert.deepEqual(classicState, { board: "nemesis-board-a", quickVisible: true, dockHidden: true });
+
+    await fetch(`http://127.0.0.1:${port}/api/live/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mutationType: "context-update", payload: { selectedBoard: "wargame", selectedLayout: "wargame" } }),
+    });
+    await wait(600);
+    const wargameAgain = await page.evaluate(() => {
+      const quick = document.getElementById("quick-mode-panel");
+      const dock = document.getElementById("dashboard-modular-tools-dock");
+      return {
+        board: document.getElementById("board-select")?.value,
+        quickVisible: Boolean(quick && getComputedStyle(quick).display !== "none"),
+        dockVisible: Boolean(dock && !dock.hidden && getComputedStyle(dock).display !== "none"),
+      };
+    });
+    assert.deepEqual(wargameAgain, { board: "wargame", quickVisible: false, dockVisible: true });
+
+    // 5. Fresh cold-start page (empty localStorage) when server's active board is wargame -> lands straight on Wargame / RPG dock!
+    const freshCtx = await browser.createBrowserContext();
+    const freshPage = await freshCtx.newPage();
+    await freshPage.setViewport({ width: 1440, height: 900 });
+    await freshPage.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle2" });
+    await wait(800);
+    const coldBootWargame = await freshPage.evaluate(() => {
+      const quick = document.getElementById("quick-mode-panel");
+      const dock = document.getElementById("dashboard-modular-tools-dock");
+      return {
+        board: document.getElementById("board-select")?.value,
+        quickVisible: Boolean(quick && getComputedStyle(quick).display !== "none"),
+        dockVisible: Boolean(dock && !dock.hidden && getComputedStyle(dock).display !== "none"),
+      };
+    });
+    await freshCtx.close();
+    assert.deepEqual(coldBootWargame, { board: "wargame", quickVisible: false, dockVisible: true });
+
     // Filter out any external network errors if offline, verify zero JS runtime errors
     const jsErrors = errors.filter(e => !e.includes("Failed to load resource") && !e.includes("ERR_"));
     assert.deepEqual(jsErrors, [], `Expected zero JS console/page errors, got: ${JSON.stringify(jsErrors)}`);

@@ -155,6 +155,7 @@ const DETECTED_SHAPE_LABELS = Object.freeze({
 
 let activeBoardId = null;
 let snapshot = null;
+let snapshotRequestSeq = 0;
 let activeTool = "none"; // "none" | "ruler" | "fog" | "draw" | "radius" | "box" | "cone" | "beam" | "note" | "ping"
 let selectedColor = COLOR_SWATCHES[0].hex;
 let selectedRadiusIn = 6;
@@ -1160,6 +1161,7 @@ function detectClassicDashboardContent() {
 
 function shouldDockModularTools() {
   if (!hasDashboardTools()) return false;
+  if (activeBoardId === BUILTIN_WARGAME_ID) return true;
   const { hasRoomAnims, hasInsideAnims, hasOutsideAnims } = detectClassicDashboardContent();
   return !hasRoomAnims && !hasInsideAnims && !hasOutsideAnims;
 }
@@ -1280,11 +1282,12 @@ function syncDashboardToolButtonVisibility() {
     if (!el) return;
     el.classList.toggle("modular-panel-hidden", Boolean(shouldHide));
   };
-  setModularHidden("quick-mode-panel", dockMode && !hasRoomAnims);
-  setModularHidden("room-animation-panel", dockMode && !hasRoomAnims);
-  setModularHidden("inside-global-panel", dockMode && !hasInsideAnims);
-  setModularHidden("outside-global-panel", dockMode && !hasOutsideAnims);
-  setModularHidden("running-overview-panel", dockMode && !hasRunningAnims && !hasRoomAnims && !hasInsideAnims && !hasOutsideAnims);
+  const isBuiltinWargame = activeBoardId === BUILTIN_WARGAME_ID;
+  setModularHidden("quick-mode-panel", dockMode && (isBuiltinWargame || !hasRoomAnims));
+  setModularHidden("room-animation-panel", dockMode && (isBuiltinWargame || !hasRoomAnims));
+  setModularHidden("inside-global-panel", dockMode && (isBuiltinWargame || !hasInsideAnims));
+  setModularHidden("outside-global-panel", dockMode && (isBuiltinWargame || !hasOutsideAnims));
+  setModularHidden("running-overview-panel", dockMode && (isBuiltinWargame || (!hasRunningAnims && !hasRoomAnims && !hasInsideAnims && !hasOutsideAnims)));
 
   if (dock) {
     dock.classList.toggle("modular-panel-hidden", !dockMode);
@@ -1343,9 +1346,12 @@ function applySnapshot(next) {
 }
 
 async function refreshSnapshot(boardId = activeBoardId) {
+  const reqSeq = ++snapshotRequestSeq;
   try {
     const query = boardId ? `?boardId=${encodeURIComponent(boardId)}` : "";
     const data = await apiJson(`/api/platform/state${query}`);
+    if (reqSeq !== snapshotRequestSeq) return;
+    if (boardId && activeBoardId && boardId !== activeBoardId) return;
     if (data?.snapshot) applySnapshot(data.snapshot);
   } catch (err) {
     console.warn("[platform-controls] state load failed:", err?.message || err);
@@ -4556,10 +4562,15 @@ const api = {
     liveSocketSender = typeof fn === "function" ? fn : null;
   },
   onBoardChanged(boardId) {
+    const changed = boardId !== activeBoardId;
     activeBoardId = boardId;
+    if (changed && snapshot && snapshot.boardId !== boardId) {
+      snapshot = null;
+    }
     activeTool = "none";
     lastCalibratedAt = null;
     lastDashboardRenderKey = "";
+    lastClassicContentKey = "";
     lastDetectedBases = [];
     clearPendingMeasure();
     selectObject(null);
@@ -4570,6 +4581,8 @@ const api = {
     }
     liveCamera.invalidateMap();
     syncBuiltinWargameBoardGuards();
+    syncDashboardToolButtonVisibility();
+    renderDashboardPanel({ force: true });
     void refreshSnapshot(boardId);
   },
   syncActiveBoard(boardId) {
