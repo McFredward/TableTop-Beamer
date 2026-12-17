@@ -1,8 +1,6 @@
 // Online Battlemap Source Adapters for TableTop Beamer.
 // Connects cleanly (no API keys required) to:
-//   - Dyson Logos (WordPress.com Public REST API — 2,200+ hand-drawn RPG maps, 746+ commercial-free)
-//   - Poly Haven (Official CC0 REST API — 876 seamless high-res terrain/floor textures for Wargame mats)
-//   - ambientCG (Official CC0 REST API — 2,060+ seamless ground/terrain materials, extracts pure Color map)
+//   - Dyson Logos (WordPress.com Public REST API — 2,200+ hand-drawn RPG battlemaps, 746+ commercial-free)
 //   - Dice Grimorium (WordPress REST API — 390+ full-color fantasy battlemaps + Public.zip downloads)
 //   - Custom Catalogs (tt-beamer.map-catalog.v1 JSON feeds & public GitHub map repositories)
 
@@ -16,21 +14,23 @@ import {
 import { assertSafeRemoteUrl } from "./battlemap-library.mjs";
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
-const POLYHAVEN_CATALOG_TTL_MS = 30 * 60 * 1000;
+const LONG_CACHE_TTL_MS = 30 * 60 * 1000;
 const USER_AGENT = "TableTopBeamer/2.2 (+https://github.com/tt-beamer)";
 
 const BUILTIN_SOURCES = Object.freeze([
   Object.freeze({
     id: "dysonlogos",
     name: "Dyson Logos",
-    subtitle: "Hand-drawn RPG dungeons & maps (2,200+)",
+    subtitle: "Hand-drawn RPG dungeons, caverns, ruins & buildings (2,200+)",
     licenseSummary: "Free + Commercial (Attribution)",
     kind: "rpg",
     subFilters: [
       { id: "commercial", label: "Commercial-Free (740+)" },
       { id: "all", label: "All Maps (2,200+)" },
-      { id: "scifi", label: "Sci-Fi" },
-      { id: "modern", label: "Modern" },
+      { id: "dungeon", label: "Dungeons" },
+      { id: "cavern", label: "Caverns" },
+      { id: "urban", label: "Town & Buildings" },
+      { id: "ruins", label: "Ruins" },
       { id: "geomorph", label: "Geomorphs" },
     ],
   }),
@@ -46,36 +46,6 @@ const BUILTIN_SOURCES = Object.freeze([
       { id: "dungeon", label: "Dungeon & Cave" },
       { id: "snow", label: "Snow & Ice" },
       { id: "town", label: "Town & Tavern" },
-    ],
-  }),
-  Object.freeze({
-    id: "polyhaven",
-    name: "Poly Haven",
-    subtitle: "Seamless 2K Wargame mats & terrain textures",
-    licenseSummary: "CC0 Public Domain",
-    kind: "wargame",
-    subFilters: [
-      { id: "tabletop", label: "Tabletop Mats" },
-      { id: "terrain", label: "Terrain & Ground" },
-      { id: "rock", label: "Rock & Ruins" },
-      { id: "floor", label: "Floors & Paving" },
-      { id: "concrete", label: "Concrete & Industrial" },
-      { id: "all", label: "All Textures (870+)" },
-    ],
-  }),
-  Object.freeze({
-    id: "ambientcg",
-    name: "ambientCG",
-    subtitle: "Seamless 2K CC0 ground, desert, ice & sci-fi mats",
-    licenseSummary: "CC0 Public Domain",
-    kind: "wargame",
-    subFilters: [
-      { id: "terrain", label: "Ground & Grass" },
-      { id: "desert", label: "Desert & Sand" },
-      { id: "snow", label: "Snow & Ice" },
-      { id: "rock", label: "Rock & Crater" },
-      { id: "industrial", label: "Concrete & Sci-Fi" },
-      { id: "all", label: "All Materials (2,000+)" },
     ],
   }),
 ]);
@@ -165,13 +135,13 @@ export function createBattlemapSourcesService({
   // -------------------------------------------------------------------------
 
   async function getDysonCategoryIds() {
-    const cacheKey = "dyson:cats";
+    const cacheKey = "dyson:cats:v2";
     const cached = cache.get(cacheKey);
     if (cached) return cached;
 
     const { data } = await fetchJson(
       "https://public-api.wordpress.com/wp/v2/sites/dysonlogos.blog/categories?per_page=50&orderby=count&order=desc&_fields=id,name,slug,count",
-      { ttlMs: POLYHAVEN_CATALOG_TTL_MS },
+      { ttlMs: LONG_CACHE_TTL_MS },
     );
     const bySlug = {};
     for (const c of Array.isArray(data) ? data : []) {
@@ -180,46 +150,60 @@ export function createBattlemapSourcesService({
     }
     const ids = {
       commercial: bySlug["commercial-maps"] || 75205030,
-      all: bySlug["maps"] || null,
-      scifi: bySlug["science-fiction"] || null,
-      modern: bySlug["modern"] || null,
-      geomorph: bySlug["geomorph-mapping-challenge"] || null,
+      maps: bySlug["maps"] || 1133,
+      geomorph: bySlug["geomorph-mapping-challenge"] || 24673612,
+      // Pure battlemap tags intersected with the Maps category so non-map blog posts are never returned
+      tags: {
+        dungeon: 29388,
+        cavern: 667980,
+        urban: 5409,
+        ruins: 216055,
+      },
     };
-    cache.set(cacheKey, ids, POLYHAVEN_CATALOG_TTL_MS);
+    cache.set(cacheKey, ids, LONG_CACHE_TTL_MS);
     return ids;
   }
 
   function extractDysonImages(html) {
     const content = String(html || "");
-    const rawUrls = [];
+    // Prefer linked full-resolution battlemap files (<a href="...png|jpg|webp">) first
+    const hrefUrls = [];
+    const srcUrls = [];
     const hrefRe = /href="(https:\/\/[^"]+\.(?:png|jpe?g|webp)(?:\?[^"]*)?)"/gi;
     const srcRe = /src="(https:\/\/[^"]+\.(?:png|jpe?g|webp)(?:\?[^"]*)?)"/gi;
     let m;
-    while ((m = hrefRe.exec(content))) rawUrls.push(m[1]);
-    while ((m = srcRe.exec(content))) rawUrls.push(m[1]);
+    while ((m = hrefRe.exec(content))) hrefUrls.push(m[1]);
+    while ((m = srcRe.exec(content))) srcUrls.push(m[1]);
 
-    const seen = new Set();
-    const candidates = [];
-    for (const raw of rawUrls) {
-      const clean = raw.split("?")[0];
-      const lower = clean.toLowerCase();
-      if (seen.has(clean)) continue;
-      if (
-        lower.includes("header.") ||
-        lower.includes("-header") ||
-        lower.includes("patreon") ||
-        lower.includes("gravatar") ||
-        lower.includes("emoji") ||
-        lower.includes("logo") ||
-        lower.includes("banner") ||
-        lower.includes("ko-fi") ||
-        lower.includes("drivethru")
-      ) {
-        continue;
+    const filterValid = (list) => {
+      const seen = new Set();
+      const out = [];
+      for (const raw of list) {
+        const clean = raw.split("?")[0];
+        const lower = clean.toLowerCase();
+        if (seen.has(clean)) continue;
+        if (
+          lower.includes("header.") ||
+          lower.includes("-header") ||
+          lower.includes("patreon") ||
+          lower.includes("gravatar") ||
+          lower.includes("emoji") ||
+          lower.includes("logo") ||
+          lower.includes("banner") ||
+          lower.includes("cover") ||
+          lower.includes("ko-fi") ||
+          lower.includes("drivethru")
+        ) {
+          continue;
+        }
+        seen.add(clean);
+        out.push(clean);
       }
-      seen.add(clean);
-      candidates.push(clean);
-    }
+      return out;
+    };
+
+    const linkedCandidates = filterValid(hrefUrls);
+    const candidates = linkedCandidates.length ? linkedCandidates : filterValid(srcUrls);
     if (!candidates.length) return null;
 
     // Prefer VTT-friendly player versions (nogrid / untagged) for tabletop projection
@@ -247,8 +231,18 @@ export function createBattlemapSourcesService({
       page: String(Math.max(1, page)),
       _fields: "id,title,link,date,categories,content",
     });
-    const catId = catIds[subFilter] || catIds.commercial;
-    if (catId) params.set("categories", String(catId));
+
+    if (subFilter === "commercial") {
+      params.set("categories", String(catIds.commercial));
+    } else if (subFilter === "geomorph") {
+      params.set("categories", String(catIds.geomorph));
+    } else {
+      // ALWAYS restrict to the Maps category so blog doodles, reviews, and non-map images never appear!
+      params.set("categories", String(catIds.maps));
+      if (catIds.tags?.[subFilter]) {
+        params.set("tags", String(catIds.tags[subFilter]));
+      }
+    }
     if (query.trim()) params.set("search", query.trim());
 
     const url = `https://public-api.wordpress.com/wp/v2/sites/dysonlogos.blog/posts?${params.toString()}`;
@@ -260,10 +254,14 @@ export function createBattlemapSourcesService({
       if (!media) continue;
       const title = decodeHtmlEntities(post?.title?.rendered || "Dyson Map");
       const isCommercial = Array.isArray(post.categories) && post.categories.includes(catIds.commercial);
-      const category = subFilter === "scifi"
-        ? "scifi"
-        : inferCategoryFromMeta({ title, source: "dysonlogos" });
-      const effectiveCategory = category === "uncategorized" ? "dungeon" : category;
+      let effectiveCategory;
+      if (subFilter === "urban") effectiveCategory = "town";
+      else if (subFilter === "ruins") effectiveCategory = "ruins";
+      else if (subFilter === "dungeon" || subFilter === "cavern" || subFilter === "geomorph") effectiveCategory = "dungeon";
+      else {
+        const inferred = inferCategoryFromMeta({ title, source: "dysonlogos" });
+        effectiveCategory = inferred === "uncategorized" ? "dungeon" : inferred;
+      }
       items.push({
         externalKey: `dysonlogos:${post.id}`,
         source: "dysonlogos",
@@ -297,184 +295,7 @@ export function createBattlemapSourcesService({
   }
 
   // -------------------------------------------------------------------------
-  // 2. Poly Haven (Official CC0 REST API — Wargame Mats & Terrain Textures)
-  // -------------------------------------------------------------------------
-
-  const POLYHAVEN_TABLETOP_CATS = new Set([
-    "terrain", "ground", "rock", "sand", "snow", "grass", "mud", "dirt", "gravel",
-    "floor", "concrete", "brick", "cobblestone", "paving", "stone", "asphalt", "ruins", "outdoor",
-  ]);
-
-  async function browsePolyHaven({ query = "", subFilter = "tabletop", page = 1, perPage = 24 } = {}) {
-    const { data } = await fetchJson("https://api.polyhaven.com/assets?t=textures", {
-      ttlMs: POLYHAVEN_CATALOG_TTL_MS,
-      cacheKey: "polyhaven:textures",
-    });
-
-    const qTokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const entries = [];
-    for (const [id, info] of Object.entries(data || {})) {
-      if (!info || typeof info !== "object") continue;
-      const cats = (Array.isArray(info.categories) ? info.categories : []).map(c => String(c).toLowerCase());
-      const tags = (Array.isArray(info.tags) ? info.tags : []).map(t => String(t).toLowerCase());
-      const name = String(info.name || id).trim();
-
-      // Apply sub-filter
-      if (subFilter === "tabletop") {
-        const isWallOrCloth = cats.includes("fabric") || cats.includes("leather") || cats.includes("roofing");
-        const matchesTabletop = cats.some(c => POLYHAVEN_TABLETOP_CATS.has(c)) || tags.some(t => POLYHAVEN_TABLETOP_CATS.has(t));
-        if (!matchesTabletop || isWallOrCloth) continue;
-      } else if (subFilter === "terrain") {
-        if (!cats.some(c => ["terrain", "ground", "natural", "soil", "mud", "sand", "snow", "grass"].includes(c))) continue;
-      } else if (subFilter === "rock") {
-        if (!cats.some(c => ["rock", "stone", "gravel", "rubble", "cobblestone"].includes(c))) continue;
-      } else if (subFilter === "floor") {
-        if (!cats.some(c => ["floor", "paving", "wood", "tile", "brick"].includes(c))) continue;
-      } else if (subFilter === "concrete") {
-        if (!cats.some(c => ["concrete", "plaster-concrete", "metal", "asphalt", "man made"].includes(c))) continue;
-      }
-
-      if (qTokens.length) {
-        const hay = `${id} ${name} ${cats.join(" ")} ${tags.join(" ")}`.toLowerCase();
-        if (!qTokens.every(tok => hay.includes(tok))) continue;
-      }
-
-      entries.push({
-        id,
-        name,
-        cats,
-        tags,
-        downloads: Number(info.download_count) || 0,
-      });
-    }
-
-    // Most popular textures first
-    entries.sort((a, b) => b.downloads - a.downloads);
-
-    const start = (Math.max(1, page) - 1) * perPage;
-    const slice = entries.slice(start, start + perPage);
-    const items = slice.map((e) => ({
-      externalKey: `polyhaven:${e.id}`,
-      source: "polyhaven",
-      sourceAssetId: e.id,
-      title: e.name,
-      thumbUrl: `https://cdn.polyhaven.com/asset_img/thumbs/${encodeURIComponent(e.id)}.png?width=384`,
-      downloadUrl: null, // Resolved cleanly via /files/:id on download
-      mediaType: "image",
-      category: inferCategoryFromMeta({ title: e.name, tags: [...e.cats, ...e.tags], source: "polyhaven" }),
-      tags: normalizeTags(["cc0", "seamless", ...e.cats.slice(0, 3), ...e.tags.slice(0, 4)]),
-      author: "Poly Haven",
-      license: "CC0 1.0 (Public Domain)",
-      sourceUrl: `https://polyhaven.com/a/${encodeURIComponent(e.id)}`,
-    }));
-
-    return {
-      source: "polyhaven",
-      page: Math.max(1, page),
-      total: entries.length,
-      hasMore: start + perPage < entries.length,
-      items,
-    };
-  }
-
-  async function resolvePolyHavenDownload(assetId) {
-    const cleanId = String(assetId || "").replace(/[^a-zA-Z0-9_-]/g, "");
-    if (!cleanId) throw new Error("Invalid Poly Haven asset ID.");
-    const { data } = await fetchJson(`https://api.polyhaven.com/files/${encodeURIComponent(cleanId)}`, {
-      ttlMs: CACHE_TTL_MS,
-    });
-    const diff = data?.Diffuse || data?.col || data?.albedo || null;
-    if (!diff || typeof diff !== "object") {
-      throw new Error(`No Diffuse color texture found for Poly Haven asset '${cleanId}'.`);
-    }
-    // Prefer 2K JPG (sharp on 1080p/4K projector, ~1-4 MB) -> 1K -> 4K -> PNG
-    for (const resKey of ["2k", "1k", "4k"]) {
-      if (diff[resKey]?.jpg?.url) {
-        return { downloadUrl: diff[resKey].jpg.url, filename: `${cleanId}-${resKey}.jpg` };
-      }
-      if (diff[resKey]?.png?.url) {
-        return { downloadUrl: diff[resKey].png.url, filename: `${cleanId}-${resKey}.png` };
-      }
-    }
-    throw new Error(`No downloadable JPG/PNG texture found for '${cleanId}'.`);
-  }
-
-  // -------------------------------------------------------------------------
-  // 3. ambientCG (Official CC0 REST API — Extracts Pure 2K Color Texture)
-  // -------------------------------------------------------------------------
-
-  const AMBIENTCG_SUBFILTER_QUERIES = {
-    terrain: "ground",
-    desert: "sand",
-    snow: "snow",
-    rock: "rock",
-    industrial: "concrete",
-    all: "",
-  };
-
-  async function browseAmbientCg({ query = "", subFilter = "terrain", page = 1, perPage = 24 } = {}) {
-    const limit = Math.min(36, Math.max(6, perPage));
-    const offset = (Math.max(1, page) - 1) * limit;
-    const effectiveQ = query.trim() || AMBIENTCG_SUBFILTER_QUERIES[subFilter] || "";
-    const params = new URLSearchParams({
-      type: "Material",
-      include: "previewData,downloadData,tagData",
-      limit: String(limit),
-      offset: String(offset),
-      sort: "Popular",
-    });
-    if (effectiveQ) params.set("q", effectiveQ);
-
-    const url = `https://ambientcg.com/api/v2/full_json?${params.toString()}`;
-    const { data } = await fetchJson(url);
-    const total = Number(data?.numberOfResults) || 0;
-
-    const items = [];
-    for (const asset of Array.isArray(data?.foundAssets) ? data.foundAssets : []) {
-      const id = String(asset.assetId || "").trim();
-      if (!id) continue;
-      const preview = asset.previewImage || {};
-      const thumbUrl = preview["512-JPG-242424"] || preview["512-WEBP"] || preview["256-JPG-242424"] || preview["256-PNG"] || null;
-      const zips = asset?.downloadFolders?.default?.downloadFiletypeCategories?.zip?.downloads || [];
-      // Prefer 2K-JPG zip (~10-40 MB, contains crisp 2K *_Color.jpg), fallback to 1K-JPG
-      const preferredZip =
-        zips.find(z => z.attribute === "2K-JPG") ||
-        zips.find(z => z.attribute === "1K-JPG") ||
-        zips.find(z => z.attribute === "2K-PNG") ||
-        zips[0];
-      const downloadUrl = preferredZip?.downloadLink || preview["2048-JPG-242424"] || null;
-      if (!thumbUrl || !downloadUrl) continue;
-
-      const tags = Array.isArray(asset.tags) ? asset.tags : [];
-      const prettyTitle = id.replace(/(\d+[A-Z]?)$/, " $1").replace(/([a-z])([A-Z])/g, "$1 $2").trim();
-      items.push({
-        externalKey: `ambientcg:${id}`,
-        source: "ambientcg",
-        sourceAssetId: id,
-        title: prettyTitle,
-        thumbUrl,
-        downloadUrl,
-        mediaType: "image",
-        category: inferCategoryFromMeta({ title: prettyTitle, tags, source: "ambientcg" }),
-        tags: normalizeTags(["cc0", "seamless", ...tags.slice(0, 6)]),
-        author: "ambientCG",
-        license: "CC0 1.0 (Public Domain)",
-        sourceUrl: asset.shortLink || `https://ambientcg.com/view?id=${encodeURIComponent(id)}`,
-        extractColorOnly: Boolean(preferredZip?.downloadLink),
-      });
-    }
-
-    return {
-      source: "ambientcg",
-      page: Math.max(1, page),
-      total,
-      hasMore: offset + items.length < total,
-      items,
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // 4. Dice Grimorium (WordPress REST API — Full-Color Fantasy Maps)
+  // 2. Dice Grimorium (WordPress REST API — Full-Color Fantasy Maps)
   // -------------------------------------------------------------------------
 
   function extractDiceGrimoriumMedia(html) {
@@ -552,7 +373,7 @@ export function createBattlemapSourcesService({
       const repo = ghMatch[2].replace(/\.git$/i, "");
 
       const { data: repoInfo } = await fetchJson(`https://api.github.com/repos/${owner}/${repo}`, {
-        ttlMs: POLYHAVEN_CATALOG_TTL_MS,
+        ttlMs: LONG_CACHE_TTL_MS,
       });
       const branch = repoInfo?.default_branch || "main";
       const licenseName = repoInfo?.license?.spdx_id && repoInfo.license.spdx_id !== "NOASSERTION"
@@ -561,7 +382,7 @@ export function createBattlemapSourcesService({
 
       const { data: treeData } = await fetchJson(
         `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-        { ttlMs: POLYHAVEN_CATALOG_TTL_MS },
+        { ttlMs: LONG_CACHE_TTL_MS },
       );
 
       for (const node of Array.isArray(treeData?.tree) ? treeData.tree : []) {
@@ -663,10 +484,6 @@ export function createBattlemapSourcesService({
     let result;
     if (source === "dysonlogos") {
       result = await browseDysonLogos({ query, subFilter: subFilter || "commercial", page, perPage });
-    } else if (source === "polyhaven") {
-      result = await browsePolyHaven({ query, subFilter: subFilter || "tabletop", page, perPage });
-    } else if (source === "ambientcg") {
-      result = await browseAmbientCg({ query, subFilter: subFilter || "terrain", page, perPage });
     } else if (source === "dicegrimorium") {
       result = await browseDiceGrimorium({ query, subFilter: subFilter || "all", page, perPage });
     } else {
@@ -702,15 +519,7 @@ export function createBattlemapSourcesService({
     let filename = typeof payload.filename === "string" ? payload.filename.trim() : "";
     let zipEntryFilter = null;
 
-    if (source === "polyhaven") {
-      const assetId = payload.sourceAssetId || String(payload.externalKey || "").replace(/^polyhaven:/, "");
-      const resolved = await resolvePolyHavenDownload(assetId);
-      downloadUrl = resolved.downloadUrl;
-      filename = resolved.filename;
-    } else if (source === "ambientcg" && payload.extractColorOnly !== false) {
-      // Extract ONLY the pure flat Color/Albedo JPG from ambientCG PBR ZIPs (skip Normal/Roughness/Displacement!)
-      zipEntryFilter = (entry) => /_Color\.(?:jpe?g|png|webp)$/i.test(entry.baseName);
-    } else if (source === "dicegrimorium") {
+    if (source === "dicegrimorium") {
       // For Dice Grimorium ZIP packs, prefer map JPG/PNG/WEBP files (skip any tiny logos/text)
       zipEntryFilter = (entry) => /\.(?:jpe?g|png|webp)$/i.test(entry.baseName) && entry.data.length >= 25_000;
     }
@@ -738,6 +547,5 @@ export function createBattlemapSourcesService({
     listSources,
     browse,
     downloadToLibrary,
-    resolvePolyHavenDownload,
   };
 }

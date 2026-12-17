@@ -3241,7 +3241,15 @@ body[data-output-role="final-output"] #ai-settings-page {
 
 .dashboard-modular-tools-dock {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dashboard-modular-tools-dock > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .platform-dock-header h2 {
@@ -3791,13 +3799,21 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 
 /* =========================================================================
    Prominent Dock Battlemap Card & Tile Battlemap Library Modal
+   Scoped under .dir-obsidian so generic theme-obsidian.css button/input
+   rules never override modal buttons, light-mode hovers, search padding,
+   or edge-to-edge tile thumbnails.
    ========================================================================= */
 
 .platform-battlemap-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px;
+  gap: 7px;
+  padding: 9px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   border-radius: var(--rd-r-md);
   border: 1px solid var(--c-border);
   background: var(--c-surface);
@@ -3818,18 +3834,21 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .platform-bm-card-title-wrap {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .platform-bm-card-head .platform-drawer-badge {
   font-size: 11px;
   font-weight: 550;
   color: var(--c-text-2);
+  white-space: nowrap;
 }
 
 .platform-bm-card-head .platform-drawer-badge.is-on {
@@ -3840,23 +3859,26 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px;
+  padding: 5px 6px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   border-radius: var(--rd-r-sm);
   border: 1px solid var(--c-border);
   background: var(--c-surface-2);
 }
 
 .platform-bm-active-thumb {
-  width: 54px;
-  height: 36px;
-  flex: 0 0 54px;
+  width: 48px;
+  height: 32px;
+  flex: 0 0 48px;
   border-radius: 5px;
   overflow: hidden;
   background: #0b0e14;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--c-text-2);
 }
 
@@ -3899,35 +3921,57 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   flex: 0 0 auto;
 }
 
-.dir-obsidian .platform-bm-active-actions button.platform-bm-mini-icon,
+.dir-obsidian #platform-battlemap-card button.platform-bm-mini-icon,
 .platform-bm-mini-icon {
   min-height: 28px !important;
   height: 28px !important;
   min-width: 28px !important;
   padding: 0 7px !important;
   font-size: 13px !important;
+  border-radius: var(--rd-r-sm) !important;
+  background: var(--c-surface);
+  color: var(--c-text);
+  border: 1px solid var(--c-border-str);
+}
+
+@media (hover: hover) {
+  .dir-obsidian #platform-battlemap-card button.platform-bm-mini-icon:hover:not(:disabled) {
+    background: var(--c-surface-3);
+    color: var(--c-text);
+    border-color: var(--c-accent);
+  }
 }
 
 .platform-bm-cta-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) auto auto;
-  gap: 5px;
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
 }
 
-.dir-obsidian .platform-bm-cta-row button.platform-bm-lib-btn,
+.dir-obsidian #platform-battlemap-card button.platform-bm-lib-btn,
 .platform-bm-lib-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
   white-space: nowrap;
-  padding-inline: 10px !important;
+  padding: 7px 12px !important;
+  background: var(--c-accent);
+  color: var(--c-accent-fg);
+  border: 1px solid transparent;
+  border-radius: var(--rd-r-sm);
 }
 
-.dir-obsidian .platform-bm-cta-row button.rd-btn-ghost {
-  padding-inline: 8px !important;
-  white-space: nowrap;
+@media (hover: hover) {
+  .dir-obsidian #platform-battlemap-card button.platform-bm-lib-btn:hover:not(:disabled) {
+    background: var(--c-accent-2);
+    color: var(--c-accent-fg);
+    border-color: transparent;
+  }
 }
 
 .platform-bm-drop-hint {
@@ -3935,50 +3979,65 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   line-height: 1.35;
 }
 
+/* Compact Dashboard Quick Tiles (never blow out right sidebar width!) */
 .platform-bm-quick-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
-.dir-obsidian button.platform-bm-quick-tile,
+.dir-obsidian #platform-battlemap-card button.platform-bm-quick-tile,
 .platform-bm-quick-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 4px !important;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 3px !important;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 34px !important;
+  height: 34px !important;
+  box-sizing: border-box;
+  overflow: hidden;
   border-radius: var(--rd-r-sm);
   border: 1px solid var(--c-border);
   background: var(--c-surface-2);
   color: var(--c-text);
   cursor: pointer;
   text-align: left;
-  min-height: 0 !important;
-  height: auto !important;
-  transition: border-color 120ms ease, transform 120ms ease;
+  transition: border-color 120ms ease, background 120ms ease;
 }
 
-.dir-obsidian button.platform-bm-quick-tile:hover,
-.platform-bm-quick-tile:hover {
-  border-color: var(--c-accent);
+@media (hover: hover) {
+  .dir-obsidian #platform-battlemap-card button.platform-bm-quick-tile:hover:not(:disabled) {
+    background: var(--c-surface-3);
+    border-color: var(--c-accent);
+    color: var(--c-text);
+  }
 }
 
-.dir-obsidian button.platform-bm-quick-tile.is-active,
+.dir-obsidian #platform-battlemap-card button.platform-bm-quick-tile.is-active,
 .platform-bm-quick-tile.is-active {
   border-color: var(--c-accent);
-  box-shadow: inset 0 0 0 1px var(--c-accent);
+  background: var(--c-accent-bg);
+  color: var(--c-text);
 }
 
 .platform-bm-quick-thumb {
-  width: 100%;
-  aspect-ratio: 16 / 9;
+  width: 40px;
+  height: 26px;
   border-radius: 4px;
   overflow: hidden;
   background: #0b0e14;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
+  font-size: 13px;
 }
 
 .platform-bm-quick-thumb img {
@@ -3989,17 +4048,21 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 }
 
 .platform-bm-quick-label {
+  display: block;
+  min-width: 0;
+  width: 100%;
   font-size: 11px;
   font-weight: 550;
   color: var(--c-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 0 2px;
 }
 
 .platform-bm-settings-drawer {
   background: var(--c-surface-2);
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* =========================================================================
@@ -4010,34 +4073,37 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   position: fixed;
   inset: 0;
   z-index: 1200;
-  background: rgba(6, 9, 15, 0.78);
+  background: rgba(6, 9, 15, 0.72);
   backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 18px;
+  box-sizing: border-box;
 }
 
 .bm-modal-backdrop[hidden] {
   display: none !important;
 }
 
-.bm-modal {
+.dir-obsidian #battlemap-library-modal .bm-modal {
   position: relative;
   width: min(1160px, 100%);
   height: min(860px, calc(100vh - 36px));
   display: flex;
   flex-direction: column;
   border-radius: var(--rd-r-lg, 14px);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg-raised);
   color: var(--c-text);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
   overflow: hidden;
 }
 
-.bm-modal button.rd-btn {
+.dir-obsidian #battlemap-library-modal button.rd-btn,
+.dir-obsidian #battlemap-library-modal a.rd-btn {
   min-height: 34px;
+  height: auto;
   padding: 6px 12px;
   border-radius: var(--rd-r-sm);
   font-size: 12.5px;
@@ -4047,33 +4113,40 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   justify-content: center;
   gap: 6px;
   cursor: pointer;
+  text-decoration: none;
+  box-sizing: border-box;
 }
 
-.bm-modal button.rd-btn-primary {
+.dir-obsidian #battlemap-library-modal button.rd-btn-primary {
   background: var(--c-accent);
   color: var(--c-accent-fg);
   border: 1px solid transparent;
 }
 
-.bm-modal button.rd-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
-
-.bm-modal button.rd-btn-ghost,
-.bm-modal a.rd-btn-ghost {
+.dir-obsidian #battlemap-library-modal button.rd-btn-ghost,
+.dir-obsidian #battlemap-library-modal a.rd-btn-ghost {
   background: var(--c-surface-2);
   color: var(--c-text);
-  border: 1px solid var(--c-border);
-  text-decoration: none;
+  border: 1px solid var(--c-border-str);
 }
 
-.bm-modal button.rd-btn-ghost:hover:not(:disabled),
-.bm-modal a.rd-btn-ghost:hover {
-  border-color: var(--c-accent);
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.rd-btn-primary:hover:not(:disabled) {
+    background: var(--c-accent-2);
+    color: var(--c-accent-fg);
+    border-color: transparent;
+  }
+
+  .dir-obsidian #battlemap-library-modal button.rd-btn-ghost:hover:not(:disabled),
+  .dir-obsidian #battlemap-library-modal a.rd-btn-ghost:hover {
+    background: var(--c-surface-3);
+    color: var(--c-text);
+    border-color: var(--c-accent);
+  }
 }
 
-.bm-modal button.rd-btn:disabled {
-  opacity: 0.55;
+.dir-obsidian #battlemap-library-modal button.rd-btn:disabled {
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -4082,6 +4155,7 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   align-items: center;
   justify-content: center;
   line-height: 1;
+  flex: 0 0 auto;
 }
 
 .bm-modal-header {
@@ -4091,8 +4165,8 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   gap: 12px;
   flex-wrap: wrap;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--c-border);
-  background: var(--c-surface-2);
+  border-bottom: 1px solid var(--c-border-str);
+  background: var(--c-surface);
 }
 
 .bm-modal-title-group {
@@ -4113,8 +4187,8 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid var(--c-border);
-  background: var(--c-surface);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface-2);
   color: var(--c-text-2);
 }
 
@@ -4124,16 +4198,18 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   gap: 4px;
   padding: 3px;
   border-radius: var(--rd-r-md);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface-2);
 }
 
-.bm-tab-btn {
+.dir-obsidian #battlemap-library-modal button.bm-tab-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 32px;
+  height: auto;
   padding: 6px 14px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: var(--rd-r-sm);
   background: transparent;
   color: var(--c-text-2);
@@ -4142,9 +4218,26 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   cursor: pointer;
 }
 
-.bm-tab-btn.is-active {
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-tab-btn:hover:not(:disabled) {
+    background: var(--c-surface-3);
+    color: var(--c-text);
+    border-color: transparent;
+  }
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-tab-btn.is-active {
   background: var(--c-accent);
   color: var(--c-accent-fg);
+  border-color: transparent;
+}
+
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-tab-btn.is-active:hover:not(:disabled) {
+    background: var(--c-accent-2);
+    color: var(--c-accent-fg);
+    border-color: transparent;
+  }
 }
 
 .bm-modal-header-actions {
@@ -4153,8 +4246,9 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   gap: 8px;
 }
 
-.bm-modal button.bm-close-btn {
+.dir-obsidian #battlemap-library-modal button.bm-close-btn {
   min-width: 34px;
+  min-height: 34px;
   padding: 0 10px;
   font-size: 18px;
   line-height: 1;
@@ -4173,13 +4267,13 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 }
 
 .bm-banner.is-notice {
-  background: color-mix(in srgb, var(--c-accent) 14%, var(--c-surface));
+  background: var(--c-accent-bg);
   color: var(--c-text);
 }
 
 .bm-banner.is-error {
-  background: rgba(239, 68, 68, 0.16);
-  color: #fca5a5;
+  background: var(--c-danger-bg);
+  color: var(--c-danger);
 }
 
 .bm-modal-body {
@@ -4208,34 +4302,41 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 
 .bm-search-wrap .bm-inline-icon {
   position: absolute;
-  left: 10px;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
   color: var(--c-text-2);
   pointer-events: none;
+  z-index: 2;
 }
 
-.bm-search-input {
+.dir-obsidian #battlemap-library-modal input.bm-search-input {
   width: 100%;
+  min-height: 36px;
   height: 36px;
-  padding: 0 10px 0 32px;
+  padding: 0 12px 0 38px;
   border-radius: var(--rd-r-sm);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
   color: var(--c-text);
   font-size: 13px;
+  box-sizing: border-box;
 }
 
 .bm-seg-group {
   display: inline-flex;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--c-border-str);
   border-radius: var(--rd-r-sm);
   overflow: hidden;
   background: var(--c-surface-2);
 }
 
-.bm-seg-btn {
+.dir-obsidian #battlemap-library-modal button.bm-seg-btn {
+  min-height: 34px;
   height: 34px;
-  padding: 0 10px;
-  border: none;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--c-text-2);
   font-size: 12px;
@@ -4243,25 +4344,46 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   cursor: pointer;
 }
 
-.bm-seg-btn.is-active {
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-seg-btn:hover:not(:disabled) {
+    background: var(--c-surface-3);
+    color: var(--c-text);
+    border: 0;
+  }
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-seg-btn.is-active {
   background: var(--c-accent);
   color: var(--c-accent-fg);
 }
 
-.bm-sort-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--c-text-2);
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-seg-btn.is-active:hover:not(:disabled) {
+    background: var(--c-accent-2);
+    color: var(--c-accent-fg);
+  }
 }
 
-.bm-select {
+.dir-obsidian #battlemap-library-modal label.bm-sort-wrap {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--c-text-2);
+  white-space: nowrap;
+}
+
+.dir-obsidian #battlemap-library-modal select.bm-select {
+  min-height: 36px;
   height: 36px;
+  width: auto;
   padding: 0 10px;
   border-radius: var(--rd-r-sm);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
   color: var(--c-text);
   font-size: 12.5px;
 }
@@ -4277,18 +4399,21 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   display: inline-flex;
   align-items: center;
   border-radius: 999px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--c-border-str);
   background: var(--c-surface-2);
   overflow: hidden;
 }
 
 .bm-cat-chip.is-active {
   border-color: var(--c-accent);
-  background: color-mix(in srgb, var(--c-accent) 18%, var(--c-surface-2));
+  background: var(--c-accent-bg);
 }
 
-.bm-cat-chip-btn {
-  border: none;
+.dir-obsidian #battlemap-library-modal button.bm-cat-chip-btn {
+  min-height: 28px;
+  height: auto;
+  border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--c-text);
   padding: 5px 11px;
@@ -4297,12 +4422,33 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   cursor: pointer;
 }
 
-.bm-cat-chip.is-active .bm-cat-chip-btn {
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-cat-chip-btn:hover:not(:disabled) {
+    background: var(--c-surface-3);
+    color: var(--c-text);
+    border: 0;
+  }
+
+  .dir-obsidian #battlemap-library-modal .bm-cat-chip.is-active button.bm-cat-chip-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--c-accent) 22%, transparent);
+    color: var(--c-accent-2);
+  }
+}
+
+.dir-obsidian-dark #battlemap-library-modal .bm-cat-chip.is-active button.bm-cat-chip-btn,
+.dir-obsidian-dark #battlemap-library-modal .bm-cat-chip.is-active button.bm-cat-chip-btn:hover:not(:disabled) {
   color: var(--c-accent);
 }
 
-.bm-cat-chip-del {
-  border: none;
+.dir-obsidian-light #battlemap-library-modal .bm-cat-chip.is-active button.bm-cat-chip-btn {
+  color: var(--c-accent-2);
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-cat-chip-del {
+  min-height: 28px;
+  height: auto;
+  border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--c-text-2);
   padding: 4px 8px 4px 2px;
@@ -4310,18 +4456,24 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   cursor: pointer;
 }
 
-.bm-cat-chip-del:hover {
-  color: #f87171;
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-cat-chip-del:hover:not(:disabled) {
+    background: var(--c-danger-bg);
+    color: var(--c-danger);
+    border: 0;
+  }
 }
 
-.bm-cat-add-btn,
-.bm-sub-chip {
+.dir-obsidian #battlemap-library-modal button.bm-cat-add-btn,
+.dir-obsidian #battlemap-library-modal button.bm-sub-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: 30px;
+  height: auto;
   padding: 5px 11px;
   border-radius: 999px;
-  border: 1px dashed var(--c-border);
+  border: 1px dashed var(--c-border-str);
   background: transparent;
   color: var(--c-text-2);
   font-size: 12px;
@@ -4329,21 +4481,41 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   cursor: pointer;
 }
 
-.bm-sub-chip {
+.dir-obsidian #battlemap-library-modal button.bm-sub-chip {
   border-style: solid;
   background: var(--c-surface-2);
+  color: var(--c-text);
 }
 
-.bm-sub-chip.is-active {
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-cat-add-btn:hover:not(:disabled),
+  .dir-obsidian #battlemap-library-modal button.bm-sub-chip:hover:not(:disabled) {
+    background: var(--c-surface-3);
+    border-color: var(--c-accent);
+    color: var(--c-text);
+  }
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-sub-chip.is-active {
   border-color: var(--c-accent);
-  background: color-mix(in srgb, var(--c-accent) 18%, var(--c-surface-2));
+  background: var(--c-accent-bg);
+  color: var(--c-accent-2);
+}
+
+.dir-obsidian-dark #battlemap-library-modal button.bm-sub-chip.is-active {
   color: var(--c-accent);
 }
 
-.bm-cat-add-btn:hover,
-.bm-sub-chip:hover {
-  border-color: var(--c-accent);
-  color: var(--c-text);
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-sub-chip.is-active:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--c-accent) 24%, var(--c-bg-raised));
+    border-color: var(--c-accent);
+    color: var(--c-accent-2);
+  }
+
+  .dir-obsidian-dark #battlemap-library-modal button.bm-sub-chip.is-active:hover:not(:disabled) {
+    color: var(--c-accent);
+  }
 }
 
 .bm-new-cat-form {
@@ -4352,19 +4524,20 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   gap: 4px;
 }
 
-.bm-inline-input {
+.dir-obsidian #battlemap-library-modal input.bm-inline-input {
+  min-height: 30px;
   height: 30px;
   padding: 0 8px;
   border-radius: var(--rd-r-sm);
   border: 1px solid var(--c-accent);
-  background: var(--c-surface-2);
+  background: var(--c-surface);
   color: var(--c-text);
   font-size: 12px;
   width: 150px;
 }
 
-.bm-modal button.bm-mini-btn,
-.bm-modal a.bm-mini-btn {
+.dir-obsidian #battlemap-library-modal button.bm-mini-btn,
+.dir-obsidian #battlemap-library-modal a.bm-mini-btn {
   min-height: 30px;
   padding: 4px 10px;
   font-size: 12px;
@@ -4381,14 +4554,14 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   display: flex;
   flex-direction: column;
   border-radius: var(--rd-r-md);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
   overflow: hidden;
   transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
 }
 
 .bm-tile:hover {
-  border-color: color-mix(in srgb, var(--c-accent) 65%, var(--c-border));
+  border-color: color-mix(in srgb, var(--c-accent) 70%, var(--c-border-str));
   transform: translateY(-1px);
 }
 
@@ -4405,25 +4578,41 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   overflow: hidden;
 }
 
-.bm-tile-thumb {
+/* Strip .dir-obsidian button pill/padding so Battlemap images stretch cleanly edge-to-edge */
+.dir-obsidian #battlemap-library-modal button.bm-tile-thumb,
+.dir-obsidian #battlemap-library-modal .bm-tile-thumb {
   width: 100%;
   height: 100%;
+  min-height: 0;
   padding: 0;
-  border: none;
-  background: transparent;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: #0a0d12;
   display: block;
+  overflow: hidden;
   cursor: pointer;
   position: relative;
+  transform: none;
 }
 
-.bm-tile-thumb.bm-tile-thumb-static {
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-tile-thumb:hover:not(:disabled) {
+    background: #0a0d12;
+    border: 0;
+    transform: none;
+  }
+}
+
+.dir-obsidian #battlemap-library-modal .bm-tile-thumb.bm-tile-thumb-static {
   cursor: default;
 }
 
-.bm-tile-thumb img {
+.dir-obsidian #battlemap-library-modal .bm-tile-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center;
   display: block;
   transition: transform 220ms ease;
 }
@@ -4440,7 +4629,7 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  color: #94a3b8;
+  color: #cbd5e1;
   font-size: 11.5px;
   background: radial-gradient(circle at 50% 40%, #1e293b, #090d14);
 }
@@ -4461,9 +4650,9 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   letter-spacing: 0.03em;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(9, 13, 20, 0.8);
-  color: #e2e8f0;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(9, 13, 20, 0.82);
+  color: #f1f5f9;
+  border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 .bm-badge.is-live {
@@ -4473,42 +4662,55 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 }
 
 .bm-badge.is-video {
-  background: rgba(168, 85, 247, 0.85);
-  color: #fff;
+  background: rgba(168, 85, 247, 0.9);
+  color: #ffffff;
   border-color: transparent;
 }
 
 .bm-badge.is-installed {
-  background: rgba(34, 197, 94, 0.88);
+  background: #22c55e;
   color: #052e16;
   border-color: transparent;
 }
 
-.bm-tile-fav {
+.dir-obsidian #battlemap-library-modal button.bm-tile-fav {
   position: absolute;
   top: 6px;
   right: 6px;
   width: 30px;
   height: 30px;
+  min-height: 30px;
+  padding: 0;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(9, 13, 20, 0.72);
-  color: #cbd5e1;
+  color: #f8fafc;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
 }
 
-.bm-tile-fav:hover {
-  border-color: #f59e0b;
-  color: #fbbf24;
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-tile-fav:hover:not(:disabled) {
+    background: rgba(9, 13, 20, 0.92);
+    border-color: #fbbf24;
+    color: #fbbf24;
+  }
 }
 
-.bm-tile-fav.is-fav {
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.22);
-  border-color: rgba(251, 191, 36, 0.65);
+.dir-obsidian #battlemap-library-modal button.bm-tile-fav.is-fav {
+  background: #f59e0b;
+  color: #0b0d10;
+  border-color: #fbbf24;
+}
+
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-tile-fav.is-fav:hover:not(:disabled) {
+    background: #d97706;
+    color: #0b0d10;
+    border-color: #fbbf24;
+  }
 }
 
 .bm-tile-body {
@@ -4543,8 +4745,8 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 .bm-meta-cat {
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--c-surface);
-  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
   font-weight: 600;
   color: var(--c-text);
 }
@@ -4576,24 +4778,32 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   padding-top: 2px;
 }
 
-.bm-modal button.bm-tile-proj-btn {
+.dir-obsidian #battlemap-library-modal button.bm-tile-proj-btn {
   flex: 1 1 auto;
   min-height: 32px;
   padding: 5px 10px;
   font-size: 12px;
 }
 
-.bm-modal button.bm-tile-icon-btn {
+.dir-obsidian #battlemap-library-modal button.bm-tile-icon-btn {
   min-height: 32px;
   min-width: 32px;
   padding: 0 8px;
 }
 
-.bm-modal button.bm-tile-icon-btn.is-danger:hover,
-.bm-modal button.bm-tile-del-confirm {
-  border-color: #f87171;
-  color: #fca5a5;
-  background: rgba(239, 68, 68, 0.16);
+.dir-obsidian #battlemap-library-modal button.bm-tile-del-confirm {
+  border-color: var(--c-danger);
+  color: var(--c-danger);
+  background: var(--c-danger-bg);
+}
+
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-tile-icon-btn.is-danger:hover:not(:disabled),
+  .dir-obsidian #battlemap-library-modal button.bm-tile-del-confirm:hover:not(:disabled) {
+    border-color: var(--c-danger);
+    color: var(--c-danger);
+    background: var(--c-danger-bg);
+  }
 }
 
 /* Inline Metadata Edit Sheet */
@@ -4604,7 +4814,7 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   padding: 12px;
   border-radius: var(--rd-r-md);
   border: 1px solid var(--c-accent);
-  background: var(--c-surface-2);
+  background: var(--c-surface);
 }
 
 .bm-edit-sheet-head {
@@ -4629,13 +4839,14 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   color: var(--c-text-2);
 }
 
-.bm-field input,
-.bm-field select {
+.dir-obsidian #battlemap-library-modal .bm-field input,
+.dir-obsidian #battlemap-library-modal .bm-field select {
+  min-height: 34px;
   height: 34px;
   padding: 0 9px;
   border-radius: var(--rd-r-sm);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg-raised);
   color: var(--c-text);
   font-size: 12.5px;
 }
@@ -4662,34 +4873,51 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 /* Online Sources Strip & Extra Import Panels */
 .bm-source-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 8px;
 }
 
 .bm-source-card {
   position: relative;
   border-radius: var(--rd-r-md);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
   overflow: hidden;
 }
 
 .bm-source-card.is-active {
   border-color: var(--c-accent);
-  background: color-mix(in srgb, var(--c-accent) 13%, var(--c-surface-2));
+  background: var(--c-accent-bg);
 }
 
-.bm-source-card-btn {
+.dir-obsidian #battlemap-library-modal button.bm-source-card-btn {
   width: 100%;
-  border: none;
+  min-height: 0;
+  height: auto;
+  border: 0;
+  border-radius: 0;
   background: transparent;
-  padding: 9px 11px;
+  padding: 10px 12px;
   text-align: left;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 3px;
   cursor: pointer;
   color: var(--c-text);
+}
+
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-source-card-btn:hover:not(:disabled) {
+    background: var(--c-surface-3);
+    color: var(--c-text);
+    border: 0;
+  }
+
+  .dir-obsidian #battlemap-library-modal .bm-source-card.is-active button.bm-source-card-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--c-accent) 18%, transparent);
+    color: var(--c-text);
+  }
 }
 
 .bm-source-name-row {
@@ -4702,6 +4930,7 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 .bm-source-name-row strong {
   font-size: 13px;
   font-weight: 700;
+  color: var(--c-text);
 }
 
 .bm-source-lic {
@@ -4709,8 +4938,8 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   font-weight: 650;
   padding: 2px 6px;
   border-radius: 999px;
-  background: var(--c-surface);
-  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
   color: var(--c-text-2);
   white-space: nowrap;
 }
@@ -4721,21 +4950,27 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   line-height: 1.3;
 }
 
-.bm-source-remove {
+.dir-obsidian #battlemap-library-modal button.bm-source-remove {
   position: absolute;
   top: 4px;
   right: 4px;
   width: 22px;
   height: 22px;
-  border: none;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--c-surface-2);
   color: var(--c-text-2);
   cursor: pointer;
 }
 
-.bm-source-remove:hover {
-  color: #f87171;
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-source-remove:hover:not(:disabled) {
+    background: var(--c-danger-bg);
+    color: var(--c-danger);
+    border: 0;
+  }
 }
 
 .bm-online-extra-btns {
@@ -4751,8 +4986,8 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   gap: 8px;
   padding: 10px 12px;
   border-radius: var(--rd-r-md);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
 }
 
 .bm-panel-hint {
@@ -4766,12 +5001,13 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   gap: 8px;
 }
 
-.bm-inline-form-row input {
+.dir-obsidian #battlemap-library-modal .bm-inline-form-row input {
+  min-height: 34px;
   height: 34px;
   padding: 0 10px;
   border-radius: var(--rd-r-sm);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg-raised);
   color: var(--c-text);
   font-size: 12.5px;
 }
@@ -4798,8 +5034,8 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   gap: 10px;
   padding: 36px 20px;
   border-radius: var(--rd-r-md);
-  border: 1px dashed var(--c-border);
-  background: var(--c-surface-2);
+  border: 1px dashed var(--c-border-str);
+  background: var(--c-surface);
   color: var(--c-text-2);
 }
 
@@ -4828,7 +5064,7 @@ body[data-platform-touch-stage="1"] #fx-canvas {
 .bm-portals-section {
   margin-top: 8px;
   padding-top: 12px;
-  border-top: 1px solid var(--c-border);
+  border-top: 1px solid var(--c-border-str);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4860,15 +5096,16 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   gap: 4px;
   padding: 9px 11px;
   border-radius: var(--rd-r-sm);
-  border: 1px solid var(--c-border);
-  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
   color: var(--c-text);
   text-decoration: none;
-  transition: border-color 120ms ease;
+  transition: border-color 120ms ease, background 120ms ease;
 }
 
 .bm-portal-card:hover {
   border-color: var(--c-accent);
+  background: var(--c-surface-2);
 }
 
 .bm-portal-top {
@@ -4913,7 +5150,7 @@ body[data-platform-touch-stage="1"] #fx-canvas {
     padding: 0;
   }
 
-  .bm-modal {
+  .dir-obsidian #battlemap-library-modal .bm-modal {
     width: 100%;
     height: 100vh;
     height: 100dvh;

@@ -211,22 +211,19 @@ test("SSRF safety guard rejects private, loopback, metadata & non-HTTP URLs", as
   }
 });
 
-test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grimorium, Custom JSON & GitHub", async () => {
+test("online sources: Dyson Logos (battlemap-only filters), Dice Grimorium, Custom JSON & GitHub (no texture providers)", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-bm-src-"));
   try {
     const samplePng = makeMinimalPng(1024, 1024);
-    const ambientZip = buildZip([
-      { path: "Grass005_2K-JPG_Color.jpg", data: samplePng },
-      { path: "Grass005_2K-JPG_NormalGL.jpg", data: samplePng },
-      { path: "Grass005_2K-JPG_Roughness.jpg", data: samplePng },
-    ]);
     const diceZip = buildZip([
       { path: "Snowy-River-Gridless.png", data: Buffer.concat([samplePng, Buffer.alloc(30_000, 1)]) },
       { path: "tiny-logo.png", data: samplePng },
     ]);
+    const requestedUrls = [];
 
     const mockFetch = async (rawUrl) => {
       const url = String(rawUrl);
+      requestedUrls.push(url);
       const jsonResp = (obj, headers = {}) => ({
         ok: true,
         status: 200,
@@ -243,7 +240,11 @@ test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grim
       });
 
       if (url.includes("dysonlogos.blog/categories")) {
-        return jsonResp([{ id: 75205030, name: "Commercial Maps", slug: "commercial-maps", count: 746 }]);
+        return jsonResp([
+          { id: 75205030, name: "Commercial Maps", slug: "commercial-maps", count: 746 },
+          { id: 1133, name: "Maps", slug: "maps", count: 2224 },
+          { id: 24673612, name: "Geomorph Mapping Challenge", slug: "geomorph-mapping-challenge", count: 217 },
+        ]);
       }
       if (url.includes("dysonlogos.blog/posts")) {
         return jsonResp([
@@ -252,7 +253,7 @@ test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grim
             title: { rendered: "Tomb of the Iron King &#8211; Level&nbsp;1" },
             link: "https://dysonlogos.blog/2026/12/tomb/",
             date: "2026-12-01T12:00:00",
-            categories: [75205030],
+            categories: [75205030, 1133],
             content: {
               rendered: `
                 <img src="https://rpgcharacters.wordpress.com/wp-content/uploads/2026/12/banner-header.png" />
@@ -262,36 +263,6 @@ test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grim
             },
           },
         ], { "x-wp-total": "746", "x-wp-totalpages": "32" });
-      }
-      if (url === "https://api.polyhaven.com/assets?t=textures") {
-        return jsonResp({
-          aerial_grass_rock: { name: "Aerial Grass Rock", categories: ["terrain", "outdoor"], tags: ["grass", "rock"], download_count: 50000 },
-          fabric_silk: { name: "Silk Cloth", categories: ["fabric"], tags: ["cloth"], download_count: 1000 },
-        });
-      }
-      if (url === "https://api.polyhaven.com/files/aerial_grass_rock") {
-        return jsonResp({
-          Diffuse: { "2k": { jpg: { url: "https://dl.polyhaven.org/aerial_grass_rock_diff_2k.jpg" } } },
-        });
-      }
-      if (url.includes("ambientcg.com/api/v2/full_json")) {
-        return jsonResp({
-          numberOfResults: 1,
-          foundAssets: [
-            {
-              assetId: "Grass005",
-              tags: ["grass", "ground"],
-              previewImage: { "512-JPG-242424": "https://acg-media.example/Grass005.jpg" },
-              downloadFolders: {
-                default: {
-                  downloadFiletypeCategories: {
-                    zip: { downloads: [{ attribute: "2K-JPG", downloadLink: "https://ambientcg.com/get?file=Grass005_2K-JPG.zip" }] },
-                  },
-                },
-              },
-            },
-          ],
-        });
       }
       if (url.includes("dicegrimorium.com/wp-json/wp/v2/posts")) {
         return jsonResp([
@@ -327,7 +298,6 @@ test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grim
           ],
         });
       }
-      if (url.endsWith("Grass005_2K-JPG.zip")) return binResp(ambientZip, "application/zip");
       if (url.endsWith("SnowyRiverPublic.zip")) return binResp(diceZip, "application/zip");
       return binResp(samplePng, "image/png");
     };
@@ -344,6 +314,13 @@ test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grim
       allowPrivateUrls: true,
     });
 
+    // Only real battlemap sources (no texture providers!)
+    const sourceList = await sources.listSources();
+    assert.deepEqual(sourceList.sources.map(s => s.id), ["dysonlogos", "dicegrimorium"]);
+    const dysonSubIds = sourceList.sources[0].subFilters.map(sf => sf.id);
+    assert.ok(!dysonSubIds.includes("scifi") && !dysonSubIds.includes("modern"), "Dyson Logos must not include non-map Sci-Fi/Modern blog categories");
+    assert.ok(dysonSubIds.includes("dungeon") && dysonSubIds.includes("cavern") && dysonSubIds.includes("urban"));
+
     assert.equal(decodeHtmlEntities("Tomb &#8211; Level&nbsp;1"), "Tomb – Level 1");
 
     // 1. Dyson Logos browse & download (prefers -nogrid.png, skips header banner!)
@@ -352,6 +329,10 @@ test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grim
     assert.equal(dyson.items[0].title, "Tomb of the Iron King – Level 1");
     assert.ok(dyson.items[0].downloadUrl.endsWith("tomb-nogrid.png"));
     assert.equal(dyson.items[0].installed, false);
+
+    // Sub-filter "urban" intersects Maps category (1133) with urban tag (5409)
+    await sources.browse({ source: "dysonlogos", subFilter: "urban" });
+    assert.ok(requestedUrls.some(u => u.includes("categories=1133") && u.includes("tags=5409")));
 
     const dlDyson = await sources.downloadToLibrary(dyson.items[0]);
     assert.equal(dlDyson.alreadyExisted, false);
@@ -363,21 +344,7 @@ test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grim
     const dlDysonAgain = await sources.downloadToLibrary(dyson.items[0]);
     assert.equal(dlDysonAgain.alreadyExisted, true);
 
-    // 2. Poly Haven filters out cloth fabric in tabletop mode & downloads 2K diffuse JPG
-    const ph = await sources.browse({ source: "polyhaven", subFilter: "tabletop" });
-    assert.deepEqual(ph.items.map(i => i.sourceAssetId), ["aerial_grass_rock"]);
-    const dlPh = await sources.downloadToLibrary(ph.items[0]);
-    assert.equal(dlPh.item.category, "wargame-mat");
-    assert.equal(dlPh.item.license, "CC0 1.0 (Public Domain)");
-
-    // 3. ambientCG extracts ONLY the Color JPG from the PBR ZIP (1 map, not 3!)
-    const acg = await sources.browse({ source: "ambientcg", subFilter: "terrain" });
-    assert.equal(acg.items.length, 1);
-    const dlAcg = await sources.downloadToLibrary(acg.items[0]);
-    assert.equal(dlAcg.items.length, 1);
-    assert.match(dlAcg.item.name, /Color/i);
-
-    // 4. Dice Grimorium downloads Public.zip & skips tiny logo
+    // 2. Dice Grimorium downloads Public.zip & skips tiny logo
     const dg = await sources.browse({ source: "dicegrimorium" });
     assert.equal(dg.items.length, 1);
     assert.equal(dg.items[0].isZipPack, true);
@@ -385,7 +352,7 @@ test("online sources: Dyson Logos, Poly Haven, ambientCG (Color-only), Dice Grim
     assert.equal(dlDg.items.length, 1);
     assert.match(dlDg.item.name, /Snowy-River-Gridless/i);
 
-    // 5. Custom JSON catalog + GitHub repo catalog
+    // 3. Custom JSON catalog + GitHub repo catalog
     const addedJson = await lib.addCustomCatalog({ name: "My Pack", url: "https://example.org/my-pack.json" });
     const customJsonRes = await sources.browse({ source: addedJson.catalog.id });
     assert.equal(customJsonRes.items.length, 1);
@@ -434,8 +401,8 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       await wait(120);
     }
 
-    // Upload two maps: a Dungeon PNG and a Universal VTT (.dd2vtt) Town map with 24x16 grid
-    const up1 = await (await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/upload?filename=alpha-dungeon-crypt.png`, {
+    // Upload 4 maps including very long names to verify ZERO right-sidebar horizontal clipping + UVTT grid badge
+    const up1 = await (await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/upload?filename=alpha-dungeon-crypt-of-the-endless-labyrinth-level-seven.png`, {
       method: "POST",
       headers: { "Content-Type": "image/png" },
       body: makeMinimalPng(1200, 800),
@@ -455,6 +422,15 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(up2.ok, true);
     assert.equal(up2.item.settings.gridCols, 24);
     assert.equal(up2.item.settings.gridRows, 16);
+
+    for (const extraName of ["beta-forest-crossing-night-rain-extremely-long-map-title.png", "gamma-ruined-citadel-courtyard-highres.png"]) {
+      const r = await (await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/upload?filename=${extraName}`, {
+        method: "POST",
+        headers: { "Content-Type": "image/png" },
+        body: makeMinimalPng(1000, 1000),
+      })).json();
+      assert.equal(r.ok, true);
+    }
 
     // Switch live board to wargame
     await fetch(`http://127.0.0.1:${port}/api/live/command`, {
@@ -481,44 +457,104 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle2" });
     await wait(700);
 
-    // 1. Prominent Battlemap Card sits ABOVE primary tools in the Dock
+    // 1. Prominent Battlemap Card sits ABOVE tools, only Battlemap Library button (NO +Upload/Online), compact tiles, ZERO sidebar clipping!
     const dockOrder = await page.evaluate(() => {
       const card = document.getElementById("platform-battlemap-card");
       const tools = document.getElementById("platform-primary-tool-grid");
+      const dock = document.getElementById("dashboard-modular-tools-dock");
+      const panel = document.getElementById("control-panel");
       const libBtn = document.getElementById("platform-battlemap-library-btn");
+      const uploadBtn = document.getElementById("platform-battlemap-upload-btn");
       const onlineBtn = document.getElementById("platform-battlemap-online-btn");
-      const quickTiles = document.querySelectorAll("#platform-battlemap-card .platform-bm-quick-tile").length;
-      if (!card || !tools) return { error: "missing elements" };
+      const quickTiles = Array.from(document.querySelectorAll("#platform-battlemap-card .platform-bm-quick-tile"));
+      if (!card || !tools || !dock || !panel) return { error: "missing elements" };
       const cardRect = card.getBoundingClientRect();
       const toolsRect = tools.getBoundingClientRect();
+      const maxTileH = Math.max(0, ...quickTiles.map(t => t.getBoundingClientRect().height));
       return {
         cardAboveTools: cardRect.top < toolsRect.top,
         hasLibBtn: Boolean(libBtn),
+        hasUploadBtn: Boolean(uploadBtn),
         hasOnlineBtn: Boolean(onlineBtn),
-        quickTiles,
+        quickTiles: quickTiles.length,
+        tilesCompact: maxTileH > 0 && maxTileH <= 42,
+        dockNoHorizontalOverflow: dock.scrollWidth <= dock.clientWidth + 1,
+        sidebarNoHorizontalOverflow: panel.scrollWidth <= panel.clientWidth + 2,
       };
     });
     assert.deepEqual(dockOrder, {
       cardAboveTools: true,
       hasLibBtn: true,
-      hasOnlineBtn: true,
-      quickTiles: 2,
-    }, `Battlemap Card must be prominently placed above tools with quick tiles: ${JSON.stringify(dockOrder)}`);
+      hasUploadBtn: false,
+      hasOnlineBtn: false,
+      quickTiles: 4,
+      tilesCompact: true,
+      dockNoHorizontalOverflow: true,
+      sidebarNoHorizontalOverflow: true,
+    }, `Battlemap Card must be compact, above tools, without +Upload/Online buttons or sidebar clipping: ${JSON.stringify(dockOrder)}`);
 
-    // 2. Open Tile Library Modal -> check tiles, UVTT badge, sorting, favorite & category filter
+    // 2. Open Tile Library Modal -> verify edge-to-edge stretched tile images, non-overlapping search icon, UVTT badge, sorting, favorite & category filter
     await page.click("#platform-battlemap-library-btn");
     await wait(300);
 
     const modalLocal = await page.evaluate(() => {
       const modal = document.getElementById("battlemap-library-modal");
       const tiles = Array.from(document.querySelectorAll("#bm-local-grid-host .bm-tile"));
+      const firstThumbBtn = document.querySelector("#bm-local-grid-host .bm-tile-thumb");
+      const firstThumbWrap = document.querySelector("#bm-local-grid-host .bm-tile-thumb-wrap");
+      const firstImg = document.querySelector("#bm-local-grid-host .bm-tile-thumb img");
+      const searchIn = document.getElementById("bm-local-search");
+      const searchIcon = document.querySelector(".bm-search-wrap .bm-inline-icon");
+      const thumbStyle = firstThumbBtn ? getComputedStyle(firstThumbBtn) : null;
+      const searchStyle = searchIn ? getComputedStyle(searchIn) : null;
+      const wrapRect = firstThumbWrap?.getBoundingClientRect();
+      const imgRect = firstImg?.getBoundingClientRect();
+      const inRect = searchIn?.getBoundingClientRect();
+      const iconRect = searchIcon?.getBoundingClientRect();
+      const padLeft = searchStyle ? parseFloat(searchStyle.paddingLeft) : 0;
       return {
         open: Boolean(modal && !modal.hidden),
         tileCount: tiles.length,
         hasUvttBadge: tiles.some(t => t.textContent.includes("24×16")),
+        thumbNoPillPadding: thumbStyle?.paddingLeft === "0px" && thumbStyle?.borderRadius === "0px",
+        imgFillsTile: Boolean(wrapRect && imgRect && Math.abs(imgRect.width - wrapRect.width) <= 2 && Math.abs(imgRect.height - wrapRect.height) <= 2),
+        searchNoOverlap: Boolean(inRect && iconRect && (inRect.left + padLeft) >= iconRect.right + 4),
       };
     });
-    assert.deepEqual(modalLocal, { open: true, tileCount: 2, hasUvttBadge: true });
+    assert.deepEqual(modalLocal, {
+      open: true,
+      tileCount: 4,
+      hasUvttBadge: true,
+      thumbNoPillPadding: true,
+      imgFillsTile: true,
+      searchNoOverlap: true,
+    }, `Tile image stretch & search icon clearance failed: ${JSON.stringify(modalLocal)}`);
+
+    // Verify Light Mode (White Mode) hover states stay clearly visible (never white-on-white!)
+    await page.evaluate(() => {
+      document.body.classList.remove("dir-obsidian-dark");
+      document.body.classList.add("dir-obsidian-light");
+    });
+    await wait(120);
+    await page.hover("#bm-modal-upload-btn");
+    await wait(80);
+    const lightPrimaryHover = await page.evaluate(() => {
+      const btn = document.getElementById("bm-modal-upload-btn");
+      const cs = getComputedStyle(btn);
+      return { bg: cs.backgroundColor, color: cs.color };
+    });
+    assert.notEqual(lightPrimaryHover.bg, "rgb(255, 255, 255)", `Light-mode primary button hover must not turn white: ${JSON.stringify(lightPrimaryHover)}`);
+    assert.notEqual(lightPrimaryHover.bg, "rgb(238, 240, 243)", `Light-mode primary button hover must not turn pale grey with white text: ${JSON.stringify(lightPrimaryHover)}`);
+    assert.notEqual(lightPrimaryHover.bg, lightPrimaryHover.color);
+
+    await page.hover("#bm-tab-local");
+    await wait(80);
+    const lightTabHover = await page.evaluate(() => {
+      const btn = document.getElementById("bm-tab-local");
+      const cs = getComputedStyle(btn);
+      return { bg: cs.backgroundColor, color: cs.color };
+    });
+    assert.notEqual(lightTabHover.bg, "rgb(238, 240, 243)", `Light-mode active tab hover must stay accent-colored: ${JSON.stringify(lightTabHover)}`);
 
     // Sort Name Z-A vs A-Z
     await page.select("#bm-local-sort", "name-desc");
@@ -547,17 +583,21 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     }));
     assert.deepEqual(afterProject, { modalHidden: true, cardActive: true });
 
-    // 3. Open Discover Online tab directly via Online button -> verify all 4 built-in sources & portals!
-    await page.click("#platform-battlemap-online-btn");
+    // 3. Open Discover Online tab inside Library Modal -> verify ONLY battlemap sources (no texture providers) & no Dyson Sci-Fi/Modern!
+    await page.click("#platform-battlemap-library-btn");
+    await wait(200);
+    await page.click("#bm-tab-online");
     await wait(450);
     const onlineCheck = await page.evaluate(() => {
       const sourceIds = Array.from(document.querySelectorAll(".bm-source-card-btn")).map(b => b.dataset.sourceId);
+      const subLabels = Array.from(document.querySelectorAll(".bm-sub-chip")).map(b => b.textContent);
       const portals = Array.from(document.querySelectorAll(".bm-portal-card")).map(a => a.textContent);
       const hasUrlBtn = Boolean(document.getElementById("bm-toggle-url-import"));
       const hasCatalogBtn = Boolean(document.getElementById("bm-toggle-add-catalog"));
-      return { sourceIds, portalCount: portals.length, hasUrlBtn, hasCatalogBtn };
+      return { sourceIds, subLabels, portalCount: portals.length, hasUrlBtn, hasCatalogBtn };
     });
-    assert.deepEqual(onlineCheck.sourceIds, ["dysonlogos", "dicegrimorium", "polyhaven", "ambientcg"]);
+    assert.deepEqual(onlineCheck.sourceIds, ["dysonlogos", "dicegrimorium"]);
+    assert.ok(!onlineCheck.subLabels.includes("Sci-Fi") && !onlineCheck.subLabels.includes("Modern"));
     assert.equal(onlineCheck.portalCount, 4);
     assert.equal(onlineCheck.hasUrlBtn, true);
     assert.equal(onlineCheck.hasCatalogBtn, true);

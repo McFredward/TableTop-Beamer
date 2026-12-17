@@ -4,8 +4,7 @@
 //     search, media type filter, multi-option sorting, drag & drop upload, inline
 //     metadata editing, safe 2-step delete, and 1-click projection.
 //   - "Discover Online": live browsing & 1-click download from Dyson Logos,
-//     Dice Grimorium, Poly Haven (CC0), ambientCG (CC0), custom JSON/GitHub
-//     catalogs, direct URL import, and external portal shortcuts.
+//     Dice Grimorium, custom JSON/GitHub catalogs, direct URL import, and portals.
 
 import {
   BATTLEMAP_SORT_OPTIONS,

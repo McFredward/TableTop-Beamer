@@ -1838,7 +1838,7 @@ function renderDashboardPanel({ force = false } = {}) {
       bmCard.append(activeStrip);
     }
 
-    // Primary Action Row: Battlemap Library | Upload | Discover Online
+    // Primary Action Row: Single prominent Battlemap Library CTA (Upload & Online live inside Library!)
     const bmCtaRow = document.createElement("div");
     bmCtaRow.className = "platform-bm-cta-row";
 
@@ -1847,27 +1847,11 @@ function renderDashboardPanel({ force = false } = {}) {
     openLibBtn.type = "button";
     openLibBtn.className = "rd-btn rd-btn-primary platform-bm-lib-btn";
     openLibBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Battlemap Library</span>';
-    openLibBtn.title = "Open tile library with categories, sorting & free online sources";
+    openLibBtn.title = "Open Battlemap Library to upload, browse categories, sort & download free maps";
+    openLibBtn.disabled = battlemapUploading;
     openLibBtn.addEventListener("click", () => openBattlemapLibrary({ tab: "local" }));
 
-    const uploadBtn = document.createElement("button");
-    uploadBtn.id = "platform-battlemap-upload-btn";
-    uploadBtn.type = "button";
-    uploadBtn.className = "rd-btn rd-btn-ghost";
-    uploadBtn.textContent = battlemapUploading ? "Uploading…" : "+ Upload";
-    uploadBtn.title = "Upload JPG, PNG, WEBP, MP4, WEBM, .zip pack, or .dd2vtt / .uvtt";
-    uploadBtn.disabled = battlemapUploading;
-    uploadBtn.addEventListener("click", () => ensureBattlemapFileInput().click());
-
-    const onlineBtn = document.createElement("button");
-    onlineBtn.id = "platform-battlemap-online-btn";
-    onlineBtn.type = "button";
-    onlineBtn.className = "rd-btn rd-btn-ghost";
-    onlineBtn.textContent = "Online";
-    onlineBtn.title = "Browse & download free RPG & Wargame battlemaps";
-    onlineBtn.addEventListener("click", () => openBattlemapLibrary({ tab: "online" }));
-
-    bmCtaRow.append(openLibBtn, uploadBtn, onlineBtn);
+    bmCtaRow.append(openLibBtn);
     bmCard.append(bmCtaRow);
 
     if (battlemapError) {

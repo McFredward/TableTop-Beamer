@@ -640,11 +640,11 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       sum.click();
       await new Promise(r => setTimeout(r, 150));
       const detBefore = document.getElementById("platform-battlemap-drawer");
-      const btnBefore = document.getElementById("platform-battlemap-upload-btn");
+      const btnBefore = document.getElementById("platform-battlemap-library-btn");
       const fileEl = document.getElementById("platform-battlemap-file");
       await new Promise(r => setTimeout(r, 350));
       const detAfter = document.getElementById("platform-battlemap-drawer");
-      const btnAfter = document.getElementById("platform-battlemap-upload-btn");
+      const btnAfter = document.getElementById("platform-battlemap-library-btn");
 
       // Test live `input` event (NO `change` event!) on Brightness & Dashboard map sliders
       const brRange = document.getElementById("platform-bm-brightness-range");
