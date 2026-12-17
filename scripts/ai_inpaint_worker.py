@@ -137,30 +137,34 @@ def find_qwen_lightning_lora(model_dir: str, speed_mode: str):
 
 def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
     """
-    Computes a padded context crop around the user's drawn mask so attention focuses
-    on the edited zone + generous surrounding battlemap style context (2x-4x faster
-    and much sharper inside the edited region!).
+    Computes a WIDE world-context crop around the user's drawn mask so the AI sees
+    surrounding rooms, walls, roads, nearby prop scale, floor grid, and lighting direction
+    — never a tight keyhole! For medium maps or large masks, passes the full battlemap.
     """
     binary = mask_raw.point(lambda p: 255 if p > 12 else 0)
     bbox = binary.getbbox()
     if not bbox:
         return (0, 0, orig_w, orig_h), (0, 0, orig_w, orig_h), False
 
+    # On standard/medium battlemaps (<= 1440px), always give 100% full-map world context
+    if max(orig_w, orig_h) <= 1440:
+        return (0, 0, orig_w, orig_h), bbox, False
+
     mx0, my0, mx1, my1 = bbox
     mw = max(1, mx1 - mx0)
     mh = max(1, my1 - my0)
 
-    # Generous surrounding context so floor tiles, walls & lighting match seamlessly
-    pad_x = max(int(round(mw * 0.85)), 180)
-    pad_y = max(int(round(mh * 0.85)), 180)
+    # Wide proportional world padding (~2.2x mask span AND >= 24% of battlemap dimensions)
+    pad_x = max(int(round(mw * 2.2)), int(round(orig_w * 0.24)), 380)
+    pad_y = max(int(round(mh * 2.2)), int(round(orig_h * 0.24)), 380)
     cx0 = max(0, mx0 - pad_x)
     cy0 = max(0, my0 - pad_y)
     cx1 = min(orig_w, mx1 + pad_x)
     cy1 = min(orig_h, my1 + pad_y)
 
-    # Guarantee minimum context window so small masks never lose surrounding style context
-    min_w = min(orig_w, 640)
-    min_h = min(orig_h, 640)
+    # Guarantee generous world-context window (>= 58% of each battlemap dimension, min 960px)
+    min_w = min(orig_w, max(960, int(round(orig_w * 0.58))))
+    min_h = min(orig_h, max(960, int(round(orig_h * 0.58))))
     if (cx1 - cx0) < min_w:
         mid_x = (cx0 + cx1) // 2
         cx0 = max(0, mid_x - min_w // 2)
@@ -174,9 +178,64 @@ def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
 
     crop_area = (cx1 - cx0) * (cy1 - cy0)
     full_area = max(1, orig_w * orig_h)
-    if crop_area >= full_area * 0.82:
+    if crop_area >= full_area * 0.68:
         return (0, 0, orig_w, orig_h), bbox, False
     return (cx0, cy0, cx1, cy1), bbox, True
+
+
+def paint_visual_mask_cue(img_rgb, mask_l):
+    """
+    For non-mask-native vision-language editors (QwenImageEditPipeline), draws a clean
+    thin bright-red outline strictly INSIDE the user's mask + ultra-light 10% tint so
+    Qwen2.5-VL sees the exact spatial edit target AND 90% of the underlying floor/walls.
+    """
+    from PIL import Image, ImageChops, ImageFilter
+
+    binary = mask_l.point(lambda p: 255 if p > 32 else 0)
+    inner = binary.filter(ImageFilter.MinFilter(7))
+    outline = ImageChops.subtract(binary, inner)
+
+    # Subtle 10% tint inside the mask + crisp red contour along the inner edge
+    tint_alpha = binary.point(lambda p: 26 if p > 0 else 0)
+    red_layer = Image.new("RGB", img_rgb.size, (255, 36, 36))
+    guided = Image.composite(red_layer, img_rgb, tint_alpha)
+    guided = Image.composite(red_layer, guided, outline)
+    return guided
+
+
+def match_border_tone(orig_crop, edited_crop, crop_mask):
+    """
+    Gently aligns ambient exposure & color temperature of edited_crop to match orig_crop
+    measured along a narrow ring immediately surrounding the mask boundary, eliminating
+    any visible brightness/color seam when composited back onto the battlemap.
+    """
+    from PIL import Image, ImageChops, ImageFilter, ImageStat
+
+    try:
+        binary = crop_mask.point(lambda p: 255 if p > 32 else 0)
+        ring_outer = binary.filter(ImageFilter.MaxFilter(25))
+        ring_inner = binary.filter(ImageFilter.MaxFilter(5))
+        ring = ImageChops.subtract(ring_outer, ring_inner)
+        if not ring.getbbox():
+            return edited_crop
+        orig_stat = ImageStat.Stat(orig_crop, mask=ring)
+        edit_stat = ImageStat.Stat(edited_crop, mask=ring)
+        if not orig_stat.count or orig_stat.count[0] < 32:
+            return edited_crop
+        deltas = [
+            max(-18.0, min(18.0, (orig_stat.mean[c] - edit_stat.mean[c]) * 0.75))
+            for c in range(3)
+        ]
+        if max(abs(d) for d in deltas) < 1.2:
+            return edited_crop
+        channels = edited_crop.split()
+        adjusted = []
+        for ch, d in zip(channels, deltas):
+            lut = [max(0, min(255, int(round(i + d)))) for i in range(256)]
+            adjusted.append(ch.point(lut))
+        return Image.merge("RGB", adjusted)
+    except Exception:
+        return edited_crop
 
 
 def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, cap):
@@ -510,6 +569,9 @@ class InpaintEngine:
             pipe_cls = self.diffusers.AutoPipelineForInpainting
             if is_flux_fill and hasattr(self.diffusers, "FluxFillPipeline"):
                 pipe_cls = self.diffusers.FluxFillPipeline
+            elif is_qwen_edit and hasattr(self.diffusers, "QwenImageEditInpaintPipeline"):
+                # Prefer native mask-aware QwenImageEditInpaintPipeline when available in diffusers!
+                pipe_cls = self.diffusers.QwenImageEditInpaintPipeline
             elif is_qwen_edit and hasattr(self.diffusers, "QwenImageEditPipeline"):
                 pipe_cls = self.diffusers.QwenImageEditPipeline
 
@@ -610,7 +672,7 @@ class InpaintEngine:
         crop_img = orig_img.crop((cx0, cy0, cx1, cy1)) if was_cropped else orig_img
         crop_mask = mask_raw.crop((cx0, cy0, cx1, cy1)) if was_cropped else mask_raw
 
-        max_side = 768 if speed_mode == "turbo" else (896 if speed_mode == "fast" else 1024)
+        max_side = 896 if speed_mode == "turbo" else (1024 if speed_mode == "fast" else 1152)
         scale = min(1.0, float(max_side) / float(max(crop_w, crop_h)))
         work_w = round16(int(round(crop_w * scale)), lo=256, hi=max_side)
         work_h = round16(int(round(crop_h * scale)), lo=256, hi=max_side)
@@ -621,15 +683,16 @@ class InpaintEngine:
             model_id, model_dir, quantization, speed_mode, job_id=job_id
         )
 
-        is_flux_fill = model_id == "flux1-fill-dev-fp8" and isinstance(
-            self.pipe, getattr(self.diffusers, "FluxFillPipeline", tuple())
-        )
-        is_qwen_edit = model_id == "qwen-image-edit-fp8" and isinstance(
-            self.pipe, getattr(self.diffusers, "QwenImageEditPipeline", tuple())
-        )
+        flux_cls = getattr(self.diffusers, "FluxFillPipeline", None)
+        qwen_inpaint_cls = getattr(self.diffusers, "QwenImageEditInpaintPipeline", None)
+        qwen_edit_cls = getattr(self.diffusers, "QwenImageEditPipeline", None)
+
+        is_flux_fill = model_id == "flux1-fill-dev-fp8" and flux_cls is not None and isinstance(self.pipe, flux_cls)
+        is_qwen_inpaint = model_id == "qwen-image-edit-fp8" and qwen_inpaint_cls is not None and isinstance(self.pipe, qwen_inpaint_cls)
+        is_qwen_edit = model_id == "qwen-image-edit-fp8" and not is_qwen_inpaint and qwen_edit_cls is not None and isinstance(self.pipe, qwen_edit_cls)
 
         # Choose optimal step count based on model + speed preset + Lightning LoRA availability
-        if is_qwen_edit:
+        if is_qwen_inpaint or is_qwen_edit:
             if lightning_active:
                 total_steps = 4 if speed_mode == "turbo" else 8
             elif requested_steps > 0:
@@ -649,14 +712,25 @@ class InpaintEngine:
             gen_dev = "cpu" if self.loaded_placement in ("model_offload", "sequential_offload", "cpu") else self.device
             gen = self.torch.Generator(device=gen_dev).manual_seed(seed)
 
-        if is_qwen_edit and was_cropped:
+        # Prepare model-specific input image & world-integration prompt!
+        input_img = work_img
+        if is_qwen_edit:
+            # QwenImageEditPipeline does not accept mask_image natively, so paint a crisp inner red
+            # contour cue so Qwen2.5-VL knows the exact masked target AND sees the full surrounding world!
+            input_img = paint_visual_mask_cue(work_img, work_mask)
             prompt_styled = (
-                f"Top-down RPG battlemap view. Edit the central area while preserving the exact art style, "
-                f"lighting, floor texture, and top-down perspective of the surrounding map: {prompt_raw}"
+                f"Top-down 2D tabletop RPG battlemap. Inside ONLY the area outlined in bright red "
+                f"(completely removing the red outline and red tint itself), seamlessly integrate into the world: "
+                f"{prompt_raw}. Match the exact overhead orthographic camera angle, prop scale relative to nearby "
+                f"walls, tiles, and furniture, art style, color palette, ambient lighting direction, and realistic "
+                f"ground contact shadows of the surrounding map. Keep everything outside the red outline identical."
             )
         else:
             prompt_styled = (
-                f"Top-down RPG battlemap view matching the exact art style, lighting and perspective of the existing map: {prompt_raw}"
+                f"Top-down 2D tabletop RPG battlemap. Seamlessly integrate into the surrounding environment: "
+                f"{prompt_raw}. Match the exact overhead orthographic perspective, realistic scale relative to "
+                f"nearby walls, floor tiles, and props, art style, color palette, ambient lighting direction, "
+                f"and grounded contact shadows."
             )
 
         infer_start = time.monotonic()
@@ -681,16 +755,17 @@ class InpaintEngine:
             if lightning_active
             else f"{total_steps} steps"
         )
+        ctx_tag = "full map" if not was_cropped else f"context {work_w}×{work_h}"
         emit(
             "progress",
             job_id=job_id,
             pct=25,
-            stage=f"Painting AI edit ({resolved_quant.upper()} · {mode_tag} · {work_w}×{work_h})…",
+            stage=f"Painting AI edit ({resolved_quant.upper()} · {mode_tag} · {ctx_tag})…",
         )
 
         call_kwargs = {
             "prompt": prompt_styled,
-            "image": work_img,
+            "image": input_img,
             "num_inference_steps": total_steps,
         }
         if gen is not None:
@@ -701,12 +776,20 @@ class InpaintEngine:
             call_kwargs["width"] = work_w
             call_kwargs["height"] = work_h
             call_kwargs["guidance_scale"] = 30.0
+        elif is_qwen_inpaint:
+            call_kwargs["mask_image"] = work_mask
+            call_kwargs["strength"] = 1.0
+            if lightning_active:
+                call_kwargs["true_cfg_scale"] = 1.0
+            else:
+                call_kwargs["true_cfg_scale"] = 4.0
+                call_kwargs["negative_prompt"] = "blurry, mismatched perspective, isometric, text, watermark, pasted sticker"
         elif is_qwen_edit:
             if lightning_active:
                 call_kwargs["true_cfg_scale"] = 1.0
             else:
                 call_kwargs["true_cfg_scale"] = 4.0
-                call_kwargs["negative_prompt"] = "blurry, mismatched perspective, isometric, text, watermark"
+                call_kwargs["negative_prompt"] = "red outline, red border, blurry, mismatched perspective, isometric, text, watermark"
         else:
             call_kwargs["mask_image"] = work_mask
             call_kwargs["strength"] = max(0.35, min(1.0, strength))
@@ -717,12 +800,13 @@ class InpaintEngine:
             except TypeError:
                 result = self.pipe(**call_kwargs).images[0]
 
-        emit("progress", job_id=job_id, pct=94, stage="Blending seamlessly into battlemap…")
+        emit("progress", job_id=job_id, pct=94, stage="Matching lighting & blending into battlemap…")
         edited_crop = result.convert("RGB").resize((crop_w, crop_h), Image.Resampling.LANCZOS)
+        edited_crop = match_border_tone(crop_img, edited_crop, crop_mask)
 
-        # Soft feather mask edges proportional to masked region size so boundaries vanish cleanly
+        # Soft feather mask edges proportional to masked region size so transitions blend natively
         mask_span = max(1, min(mx1 - mx0, my1 - my0))
-        feather_r = max(3, min(22, int(round(mask_span * 0.045))))
+        feather_r = max(4, min(28, int(round(mask_span * 0.055))))
         soft_crop_mask = crop_mask.filter(ImageFilter.GaussianBlur(radius=feather_r))
         blended_crop = Image.composite(edited_crop, crop_img, soft_crop_mask)
 

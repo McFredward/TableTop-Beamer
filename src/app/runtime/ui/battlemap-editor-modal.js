@@ -42,7 +42,8 @@ export function createBattlemapEditorModal({
 }) {
   let isOpen = false;
   let currentItemId = null;
-  let maskTool = "rect"; // "rect" | "brush" | "eraser"
+  let currentFamilyRootId = null;
+  let maskTool = "rect"; // "pan" | "rect" | "brush" | "eraser"
   let brushSizePx = 54;
   let promptText = "";
   let versionLabelText = "";
@@ -51,6 +52,18 @@ export function createBattlemapEditorModal({
   let renamingVersionId = null;
   let renameDraft = "";
   let confirmDeleteVersionId = null;
+
+  // Viewport zoom & pan state (matches Dashboard zoom/pan conventions)
+  const ZOOM_MIN = 0.5;
+  const ZOOM_MAX = 8.0;
+  let zoomScale = 1;
+  let panX = 0;
+  let panY = 0;
+  let spacePanHeld = false;
+  let panDrag = null; // { pointerId, startX, startY, startPanX, startPanY }
+  let stageEl = null;
+  const touchPointers = new Map(); // pointerId -> { x, y }
+  let pinchState = null; // { startDist, startScale, startPanX, startPanY, midX, midY }
 
   // Inpaint job state
   let jobRunning = false;
@@ -328,6 +341,77 @@ export function createBattlemapEditorModal({
     usedRectMask = true;
   }
 
+  function clampZoom(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 1;
+    return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, n));
+  }
+
+  function clampPan(nextScale, nextPanX, nextPanY) {
+    const w = stageEl?.clientWidth || displayCanvas?.offsetWidth || 800;
+    const h = stageEl?.clientHeight || displayCanvas?.offsetHeight || 500;
+    const baseOvershoot = Math.max(w, h) * 0.4;
+    const maxX = Math.max(0, (w * (nextScale - 1)) / 2) + baseOvershoot;
+    const maxY = Math.max(0, (h * (nextScale - 1)) / 2) + baseOvershoot;
+    return {
+      panX: Math.max(-maxX, Math.min(maxX, Number(nextPanX) || 0)),
+      panY: Math.max(-maxY, Math.min(maxY, Number(nextPanY) || 0)),
+    };
+  }
+
+  function applyCanvasTransform() {
+    if (displayCanvas) {
+      displayCanvas.style.transform = `translate3d(${panX.toFixed(1)}px, ${panY.toFixed(1)}px, 0) scale(${zoomScale.toFixed(4)})`;
+      displayCanvas.classList.toggle("is-pan-ready", (spacePanHeld || maskTool === "pan") && !panDrag);
+      displayCanvas.classList.toggle("is-panning", Boolean(panDrag));
+    }
+    if (stageEl) {
+      stageEl.classList.toggle("is-pan-ready", (spacePanHeld || maskTool === "pan") && !panDrag);
+      stageEl.classList.toggle("is-panning", Boolean(panDrag));
+    }
+    const resetBtn = document.getElementById("bm-inpaint-zoom-reset");
+    if (resetBtn) {
+      resetBtn.textContent = `${Math.round(zoomScale * 100)}%`;
+      resetBtn.title = "Reset zoom & pan (0)";
+    }
+  }
+
+  function resetViewportZoom() {
+    zoomScale = 1;
+    panX = 0;
+    panY = 0;
+    applyCanvasTransform();
+  }
+
+  function zoomAroundClientPoint(nextScale, clientX = null, clientY = null) {
+    const clamped = clampZoom(nextScale);
+    const curScale = Math.max(0.0001, zoomScale);
+    let nextPanX = panX;
+    let nextPanY = panY;
+    if (displayCanvas && Number.isFinite(clientX) && Number.isFinite(clientY)) {
+      const rect = displayCanvas.getBoundingClientRect();
+      const layoutW = displayCanvas.offsetWidth || rect.width / curScale;
+      const layoutH = displayCanvas.offsetHeight || rect.height / curScale;
+      if (rect.width > 0 && rect.height > 0 && layoutW > 0 && layoutH > 0) {
+        const fracX = (clientX - rect.left) / rect.width;
+        const fracY = (clientY - rect.top) / rect.height;
+        const localX = fracX * layoutW;
+        const localY = fracY * layoutH;
+        const delta = clamped - curScale;
+        nextPanX = panX + (layoutW / 2 - localX) * delta;
+        nextPanY = panY + (layoutH / 2 - localY) * delta;
+      }
+    } else if (clamped === 1) {
+      nextPanX = 0;
+      nextPanY = 0;
+    }
+    const c = clampPan(clamped, nextPanX, nextPanY);
+    zoomScale = clamped;
+    panX = c.panX;
+    panY = c.panY;
+    applyCanvasTransform();
+  }
+
   function updateMaskBadgeDomOnly() {
     const badge = document.getElementById("bm-inpaint-mask-status");
     const undoBtn = document.getElementById("bm-inpaint-mask-undo");
@@ -335,8 +419,10 @@ export function createBattlemapEditorModal({
     if (badge) {
       badge.className = maskHasPixels ? "bm-inpaint-mask-badge is-ready" : "bm-inpaint-mask-badge";
       badge.textContent = maskHasPixels
-        ? "Area marked ✓"
-        : (maskTool === "rect" ? "Drag a rectangle on the map" : "Paint the area you want to edit");
+        ? "Area marked"
+        : (maskTool === "pan"
+          ? "Drag to move · Scroll to zoom"
+          : (maskTool === "rect" ? "Drag a rectangle on the map" : "Paint the area you want to edit"));
     }
     if (undoBtn) undoBtn.disabled = maskHistory.length === 0;
     if (clearBtn) clearBtn.disabled = !maskHasPixels;
@@ -362,8 +448,8 @@ export function createBattlemapEditorModal({
 
     const iw = loadedImg.naturalWidth;
     const ih = loadedImg.naturalHeight;
-    // Keep display canvas resolution crisp (max 1440px long side for instant 60fps interaction)
-    const scale = Math.min(1, 1440 / Math.max(iw, ih));
+    // Keep display canvas resolution crisp even when zoomed in up to 400%+
+    const scale = Math.min(1, 2048 / Math.max(iw, ih));
     const cw = Math.max(64, Math.round(iw * scale));
     const ch = Math.max(64, Math.round(ih * scale));
     if (displayCanvas.width !== cw || displayCanvas.height !== ch) {
@@ -452,16 +538,80 @@ export function createBattlemapEditorModal({
     loadedImg = img;
   }
 
-  function wireCanvasPointerEvents(canvas) {
-    canvas.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 && ev.pointerType === "mouse") return;
+  function wireStageAndCanvasEvents(stage, canvas) {
+    // Cursor-anchored scroll wheel zoom anywhere on the editor stage (matches Dashboard!)
+    stage.addEventListener("wheel", (ev) => {
       if (!loadedImg || !loadedImg.naturalWidth) return;
+      ev.preventDefault();
+      const rawDelta = ev.deltaMode === 1 ? ev.deltaY * 18 : ev.deltaY;
+      const clampedStep = Math.max(-160, Math.min(160, rawDelta));
+      const factor = Math.exp(-clampedStep * 0.0022);
+      zoomAroundClientPoint(zoomScale * factor, ev.clientX, ev.clientY);
+    }, { passive: false });
+
+    // Prevent browser context menu when right-dragging to pan the battlemap
+    stage.addEventListener("contextmenu", (ev) => ev.preventDefault());
+
+    const shouldStartPan = (ev) => {
+      if (ev.pointerType === "mouse") {
+        if (ev.button === 1 || ev.button === 2) return true;
+        if (ev.button === 0 && (spacePanHeld || maskTool === "pan")) return true;
+        return false;
+      }
+      return maskTool === "pan";
+    };
+
+    stage.addEventListener("pointerdown", (ev) => {
+      if (!loadedImg || !loadedImg.naturalWidth) return;
+
+      // Track multi-touch pointers for 2-finger pinch-to-zoom & pan on tablets/phones
+      if (ev.pointerType === "touch") {
+        touchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+        if (touchPointers.size === 2) {
+          // Cancel any in-progress single-finger draw before entering pinch zoom
+          if (pointerDown) {
+            pointerDown = false;
+            activePointerId = null;
+            rectStartPt = null;
+            rectCurrPt = null;
+            lastBrushPt = null;
+            redrawCanvas();
+          }
+          panDrag = null;
+          const [a, b] = Array.from(touchPointers.values());
+          pinchState = {
+            startDist: Math.max(10, Math.hypot(b.x - a.x, b.y - a.y)),
+            startScale: zoomScale,
+            lastMidX: (a.x + b.x) * 0.5,
+            lastMidY: (a.y + b.y) * 0.5,
+          };
+          ev.preventDefault();
+          return;
+        }
+      }
+
+      if (shouldStartPan(ev)) {
+        ev.preventDefault();
+        panDrag = {
+          pointerId: ev.pointerId,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          startPanX: panX,
+          startPanY: panY,
+        };
+        try { stage.setPointerCapture(ev.pointerId); } catch {}
+        applyCanvasTransform();
+        return;
+      }
+
+      // Drawing on the canvas requires left-button (mouse) or touch when not in Move mode
+      if (ev.button !== 0 && ev.pointerType === "mouse") return;
       const pt = getImageCoordsFromEvent(ev);
       if (!pt) return;
       ev.preventDefault();
       pointerDown = true;
       activePointerId = ev.pointerId;
-      try { canvas.setPointerCapture(ev.pointerId); } catch {}
+      try { stage.setPointerCapture(ev.pointerId); } catch {}
       pushMaskHistory();
       hoverImgPt = pt;
       if (maskTool === "rect") {
@@ -476,11 +626,40 @@ export function createBattlemapEditorModal({
       updateMaskBadgeDomOnly();
     });
 
-    canvas.addEventListener("pointermove", (ev) => {
+    stage.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "touch" && touchPointers.has(ev.pointerId)) {
+        touchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+        if (pinchState && touchPointers.size >= 2) {
+          ev.preventDefault();
+          const [a, b] = Array.from(touchPointers.values());
+          const dist = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
+          const midX = (a.x + b.x) * 0.5;
+          const midY = (a.y + b.y) * 0.5;
+          const c = clampPan(zoomScale, panX + (midX - pinchState.lastMidX), panY + (midY - pinchState.lastMidY));
+          panX = c.panX;
+          panY = c.panY;
+          pinchState.lastMidX = midX;
+          pinchState.lastMidY = midY;
+          zoomAroundClientPoint(pinchState.startScale * (dist / pinchState.startDist), midX, midY);
+          return;
+        }
+      }
+
+      if (panDrag && ev.pointerId === panDrag.pointerId) {
+        ev.preventDefault();
+        const nextX = panDrag.startPanX + (ev.clientX - panDrag.startX);
+        const nextY = panDrag.startPanY + (ev.clientY - panDrag.startY);
+        const c = clampPan(zoomScale, nextX, nextY);
+        panX = c.panX;
+        panY = c.panY;
+        applyCanvasTransform();
+        return;
+      }
+
       const pt = getImageCoordsFromEvent(ev);
       hoverImgPt = pt;
       if (!pointerDown || (activePointerId !== null && ev.pointerId !== activePointerId)) {
-        if (maskTool === "brush" || maskTool === "eraser") redrawCanvas();
+        if ((maskTool === "brush" || maskTool === "eraser") && !spacePanHeld) redrawCanvas();
         return;
       }
       if (!pt) return;
@@ -496,11 +675,21 @@ export function createBattlemapEditorModal({
     });
 
     const finishPointer = (ev, cancelled = false) => {
+      if (ev?.pointerType === "touch") {
+        touchPointers.delete(ev.pointerId);
+        if (touchPointers.size < 2) pinchState = null;
+      }
+      if (panDrag && (ev?.pointerId === undefined || ev.pointerId === panDrag.pointerId)) {
+        try { stage.releasePointerCapture(panDrag.pointerId); } catch {}
+        panDrag = null;
+        applyCanvasTransform();
+        return;
+      }
       if (!pointerDown) return;
       if (activePointerId !== null && ev?.pointerId !== undefined && ev.pointerId !== activePointerId) return;
       pointerDown = false;
       if (activePointerId !== null) {
-        try { canvas.releasePointerCapture(activePointerId); } catch {}
+        try { stage.releasePointerCapture(activePointerId); } catch {}
         activePointerId = null;
       }
       if (!cancelled && maskTool === "rect" && rectStartPt && rectCurrPt) {
@@ -514,10 +703,10 @@ export function createBattlemapEditorModal({
       updateMaskBadgeDomOnly();
     };
 
-    canvas.addEventListener("pointerup", (ev) => finishPointer(ev, false));
-    canvas.addEventListener("pointercancel", (ev) => finishPointer(ev, true));
-    canvas.addEventListener("pointerleave", () => {
-      if (!pointerDown) {
+    stage.addEventListener("pointerup", (ev) => finishPointer(ev, false));
+    stage.addEventListener("pointercancel", (ev) => finishPointer(ev, true));
+    stage.addEventListener("pointerleave", () => {
+      if (!pointerDown && !panDrag) {
         hoverImgPt = null;
         redrawCanvas();
       }
@@ -697,14 +886,45 @@ export function createBattlemapEditorModal({
     return el;
   }
 
+  function isTypingTarget(el) {
+    const tag = el?.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el?.isContentEditable;
+  }
+
   function onGlobalKeyDown(ev) {
     if (!isOpen) return;
     if (ev.key === "Escape") {
       ev.preventDefault();
       close();
-    } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
+      return;
+    }
+    if (isTypingTarget(document.activeElement)) return;
+    if (ev.code === "Space" || ev.key === " ") {
+      ev.preventDefault();
+      if (!spacePanHeld) {
+        spacePanHeld = true;
+        applyCanvasTransform();
+      }
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
       ev.preventDefault();
       undoMask();
+    } else if (ev.key === "+" || ev.key === "=") {
+      ev.preventDefault();
+      zoomAroundClientPoint(zoomScale * 1.25);
+    } else if (ev.key === "-") {
+      ev.preventDefault();
+      zoomAroundClientPoint(zoomScale / 1.25);
+    } else if (ev.key === "0") {
+      ev.preventDefault();
+      resetViewportZoom();
+    }
+  }
+
+  function onGlobalKeyUp(ev) {
+    if (!isOpen) return;
+    if ((ev.code === "Space" || ev.key === " ") && spacePanHeld) {
+      spacePanHeld = false;
+      applyCanvasTransform();
     }
   }
 
@@ -750,7 +970,7 @@ export function createBattlemapEditorModal({
       useBtn.id = "bm-editor-use-map-btn";
       useBtn.type = "button";
       useBtn.className = isLive ? "rd-btn rd-btn-ghost" : "rd-btn rd-btn-primary";
-      useBtn.textContent = isLive ? "Active on table ✓" : "Use this version";
+      useBtn.textContent = isLive ? "Active on table" : "Use this version";
       useBtn.disabled = isLive;
       useBtn.addEventListener("click", async () => {
         await onActivateMap?.(item);
@@ -814,15 +1034,16 @@ export function createBattlemapEditorModal({
     const toolbar = document.createElement("div");
     toolbar.className = "bm-inpaint-toolbar";
 
-    // Mask Tool Switcher (Rectangle | Brush | Erase Mask)
+    // Mask Tool Switcher (Move | Rectangle | Brush | Erase Mask) — clean plain text, no emojis
     const toolGroup = document.createElement("div");
     toolGroup.className = "bm-seg-group";
     toolGroup.setAttribute("role", "group");
-    toolGroup.setAttribute("aria-label", "Inpaint selection tool");
+    toolGroup.setAttribute("aria-label", "Editor tool");
     const tools = [
-      { id: "rect", elId: "bm-inpaint-tool-rect", label: "▭ Rectangle" },
-      { id: "brush", elId: "bm-inpaint-tool-brush", label: "● Brush" },
-      { id: "eraser", elId: "bm-inpaint-tool-eraser", label: "⌫ Erase mask" },
+      { id: "pan", elId: "bm-inpaint-tool-pan", label: "Move", title: "Drag to pan the battlemap (or hold Space / middle-drag anytime)" },
+      { id: "rect", elId: "bm-inpaint-tool-rect", label: "Rectangle", title: "Drag a rectangular mask area" },
+      { id: "brush", elId: "bm-inpaint-tool-brush", label: "Brush", title: "Paint a freehand mask area" },
+      { id: "eraser", elId: "bm-inpaint-tool-eraser", label: "Erase mask", title: "Erase parts of the selection mask" },
     ];
     for (const t of tools) {
       const b = document.createElement("button");
@@ -831,6 +1052,7 @@ export function createBattlemapEditorModal({
       b.dataset.maskTool = t.id;
       b.className = maskTool === t.id ? "bm-seg-btn is-active" : "bm-seg-btn";
       b.textContent = t.label;
+      b.title = t.title;
       b.disabled = item.mediaType === "video";
       b.addEventListener("click", () => {
         maskTool = t.id;
@@ -839,6 +1061,41 @@ export function createBattlemapEditorModal({
       toolGroup.append(b);
     }
     toolbar.append(toolGroup);
+
+    // Dashboard-style Zoom controls (- | 100% | +)
+    const zoomGroup = document.createElement("div");
+    zoomGroup.className = "bm-zoom-group";
+    zoomGroup.setAttribute("role", "group");
+    zoomGroup.setAttribute("aria-label", "Battlemap zoom");
+    const zoomOutBtn = document.createElement("button");
+    zoomOutBtn.id = "bm-inpaint-zoom-out";
+    zoomOutBtn.type = "button";
+    zoomOutBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    zoomOutBtn.textContent = "-";
+    zoomOutBtn.title = "Zoom out (-)";
+    zoomOutBtn.disabled = item.mediaType === "video";
+    zoomOutBtn.addEventListener("click", () => zoomAroundClientPoint(zoomScale / 1.25));
+
+    const zoomResetBtn = document.createElement("button");
+    zoomResetBtn.id = "bm-inpaint-zoom-reset";
+    zoomResetBtn.type = "button";
+    zoomResetBtn.className = "rd-btn rd-btn-ghost bm-mini-btn bm-zoom-pct-btn";
+    zoomResetBtn.textContent = `${Math.round(zoomScale * 100)}%`;
+    zoomResetBtn.title = "Reset zoom & pan (0)";
+    zoomResetBtn.disabled = item.mediaType === "video";
+    zoomResetBtn.addEventListener("click", () => resetViewportZoom());
+
+    const zoomInBtn = document.createElement("button");
+    zoomInBtn.id = "bm-inpaint-zoom-in";
+    zoomInBtn.type = "button";
+    zoomInBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    zoomInBtn.textContent = "+";
+    zoomInBtn.title = "Zoom in (+)";
+    zoomInBtn.disabled = item.mediaType === "video";
+    zoomInBtn.addEventListener("click", () => zoomAroundClientPoint(zoomScale * 1.25));
+
+    zoomGroup.append(zoomOutBtn, zoomResetBtn, zoomInBtn);
+    toolbar.append(zoomGroup);
 
     if (maskTool === "brush" || maskTool === "eraser") {
       const szWrap = document.createElement("label");
@@ -867,7 +1124,7 @@ export function createBattlemapEditorModal({
     undoBtn.id = "bm-inpaint-mask-undo";
     undoBtn.type = "button";
     undoBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
-    undoBtn.textContent = "↩ Undo";
+    undoBtn.textContent = "Undo";
     undoBtn.disabled = maskHistory.length === 0;
     undoBtn.addEventListener("click", () => undoMask());
 
@@ -883,14 +1140,18 @@ export function createBattlemapEditorModal({
     maskBadge.id = "bm-inpaint-mask-status";
     maskBadge.className = maskHasPixels ? "bm-inpaint-mask-badge is-ready" : "bm-inpaint-mask-badge";
     maskBadge.textContent = maskHasPixels
-      ? "Area marked ✓"
-      : (maskTool === "rect" ? "Drag a rectangle on the map" : "Paint the area you want to edit");
+      ? "Area marked"
+      : (maskTool === "pan"
+        ? "Drag to move · Scroll to zoom"
+        : (maskTool === "rect" ? "Drag a rectangle on the map" : "Paint the area you want to edit"));
 
     maskActions.append(maskBadge, undoBtn, clearBtn);
     toolbar.append(maskActions);
 
     const canvasStage = document.createElement("div");
+    canvasStage.id = "bm-editor-canvas-stage";
     canvasStage.className = "bm-editor-canvas-stage";
+    stageEl = canvasStage;
     if (item.mediaType === "video") {
       const vid = document.createElement("video");
       vid.className = "bm-editor-video-preview";
@@ -910,9 +1171,10 @@ export function createBattlemapEditorModal({
       const canvas = document.createElement("canvas");
       canvas.id = "bm-inpaint-canvas";
       canvas.className = `bm-inpaint-canvas is-tool-${maskTool}`;
-      wireCanvasPointerEvents(canvas);
+      wireStageAndCanvasEvents(canvasStage, canvas);
       displayCanvas = canvas;
       canvasStage.append(canvas);
+      applyCanvasTransform();
     }
 
     stageCol.append(toolbar, canvasStage);
@@ -933,7 +1195,7 @@ export function createBattlemapEditorModal({
     aiPill.className = `ai-model-badge${aiState.hwBlocked ? " is-warn" : (aiState.installed ? " is-ok" : "")}`;
     aiPill.textContent = aiState.hwBlocked
       ? "GPU too small"
-      : (aiState.installing ? `Setting up ${aiState.installPct}%…` : (aiState.installed ? "AI Ready ✓" : "Setup needed"));
+      : (aiState.installing ? `Setting up ${aiState.installPct}%…` : (aiState.installed ? "AI Ready" : "Setup needed"));
     editHead.append(eh3, aiPill);
 
     const promptLbl = document.createElement("label");
@@ -1101,6 +1363,18 @@ export function createBattlemapEditorModal({
       const row = document.createElement("div");
       row.className = `bm-version-row${isSelected ? " is-selected" : ""}${isLive ? " is-live" : ""}`;
       row.dataset.versionId = v.id;
+      row.title = "Click tile to view & compare this version";
+      const selectThisVersion = () => {
+        if (currentItemId === v.id) return;
+        currentItemId = v.id;
+        clearMaskInternal({ renderAfter: false });
+        render();
+      };
+      // Whole version tile is clickable (except action buttons / rename input!)
+      row.addEventListener("click", (ev) => {
+        if (ev.target?.closest?.(".bm-version-actions, .bm-version-rename-form")) return;
+        selectThisVersion();
+      });
 
       const thumb = document.createElement("button");
       thumb.type = "button";
@@ -1114,11 +1388,9 @@ export function createBattlemapEditorModal({
       } else {
         thumb.textContent = v.mediaType === "video" ? "VID" : "MAP";
       }
-      thumb.addEventListener("click", () => {
-        if (currentItemId === v.id) return;
-        currentItemId = v.id;
-        clearMaskInternal({ renderAfter: false });
-        render();
+      thumb.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        selectThisVersion();
       });
 
       const info = document.createElement("div");
@@ -1154,10 +1426,9 @@ export function createBattlemapEditorModal({
         lblBtn.className = "bm-version-label-btn";
         lblBtn.textContent = v.versionLabel || (!v.parentId ? "Original" : `Version ${v.versionNumber || 2}`);
         lblBtn.title = lblBtn.textContent;
-        lblBtn.addEventListener("click", () => {
-          currentItemId = v.id;
-          clearMaskInternal({ renderAfter: false });
-          render();
+        lblBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          selectThisVersion();
         });
         topLine.append(numBadge, lblBtn);
         if (isLive) {
@@ -1193,7 +1464,7 @@ export function createBattlemapEditorModal({
       const renBtn = document.createElement("button");
       renBtn.type = "button";
       renBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
-      renBtn.textContent = "✎";
+      renBtn.textContent = "Rename";
       renBtn.title = "Rename version";
       renBtn.addEventListener("click", () => {
         if (renamingVersionId === v.id) {
@@ -1260,9 +1531,22 @@ export function createBattlemapEditorModal({
       const resolved = resolveCurrentItem();
       currentItemId = resolved?.id || null;
     }
+    const resolvedItem = resolveCurrentItem();
+    const nextFamilyRoot = resolvedItem ? (resolvedItem.parentId || resolvedItem.id) : null;
+    if (nextFamilyRoot !== currentFamilyRootId) {
+      currentFamilyRootId = nextFamilyRoot;
+      zoomScale = 1;
+      panX = 0;
+      panY = 0;
+    }
+    spacePanHeld = false;
+    panDrag = null;
+    touchPointers.clear();
+    pinchState = null;
     const backdrop = ensureBackdrop();
     backdrop.hidden = false;
     document.addEventListener("keydown", onGlobalKeyDown);
+    document.addEventListener("keyup", onGlobalKeyUp);
     window.addEventListener("tt-beamer:ai-models-updated", onAiModelsUpdated);
     window.addEventListener("tt-beamer:ai-prefs-updated", onAiModelsUpdated);
     void onRefreshLibrary?.({ silent: true });
@@ -1273,8 +1557,13 @@ export function createBattlemapEditorModal({
   function close() {
     if (!isOpen) return;
     isOpen = false;
+    spacePanHeld = false;
+    panDrag = null;
+    touchPointers.clear();
+    pinchState = null;
     stopJobPoll();
     document.removeEventListener("keydown", onGlobalKeyDown);
+    document.removeEventListener("keyup", onGlobalKeyUp);
     window.removeEventListener("tt-beamer:ai-models-updated", onAiModelsUpdated);
     window.removeEventListener("tt-beamer:ai-prefs-updated", onAiModelsUpdated);
     if (backdropEl) backdropEl.hidden = true;

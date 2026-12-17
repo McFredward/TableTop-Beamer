@@ -7237,3 +7237,65 @@ body.dir-obsidian-light .ai-vram-warning-box.is-severe {
   font-size: 11.5px;
   border-radius: 7px;
 }
+
+.bm-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2, rgba(255, 255, 255, 0.03));
+}
+
+.dir-obsidian #battlemap-editor-modal .bm-zoom-group button.bm-mini-btn {
+  min-height: 0;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 7px;
+}
+
+.dir-obsidian #battlemap-editor-modal .bm-zoom-group button.bm-zoom-pct-btn {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+}
+
+#battlemap-editor-modal .bm-editor-canvas-stage {
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  position: relative;
+}
+
+#battlemap-editor-modal .bm-editor-canvas-stage.is-pan-ready,
+#battlemap-editor-modal .bm-inpaint-canvas.is-pan-ready,
+#battlemap-editor-modal .bm-inpaint-canvas.is-tool-pan {
+  cursor: grab;
+}
+
+#battlemap-editor-modal .bm-editor-canvas-stage.is-panning,
+#battlemap-editor-modal .bm-inpaint-canvas.is-panning {
+  cursor: grabbing;
+}
+
+#battlemap-editor-modal .bm-inpaint-canvas {
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+#battlemap-editor-modal .bm-version-row {
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+#battlemap-editor-modal .bm-version-row:hover {
+  border-color: var(--c-accent);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+body.dir-obsidian-light #battlemap-editor-modal .bm-version-row:hover {
+  background: rgba(15, 23, 42, 0.04);
+}

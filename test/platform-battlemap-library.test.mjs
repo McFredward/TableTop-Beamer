@@ -1188,16 +1188,63 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       versionRows: document.querySelectorAll("#bm-editor-versions-list .bm-version-row").length,
       versionTexts: Array.from(document.querySelectorAll("#bm-editor-versions-list .bm-version-label-btn")).map(e => e.textContent),
       speedButtons: Array.from(document.querySelectorAll("[data-inpaint-speed]")).map(e => e.dataset.inpaintSpeed),
+      speedLabels: Array.from(document.querySelectorAll("[data-inpaint-speed]")).map(e => e.textContent.trim()),
       hasQuantPill: Boolean(document.getElementById("bm-inpaint-quant-pill")),
+      hasPanBtn: Boolean(document.getElementById("bm-inpaint-tool-pan")),
+      zoomPctInitial: document.getElementById("bm-inpaint-zoom-reset")?.textContent?.trim() || "",
     }));
     assert.equal(edCheck.hasRectBtn, true);
     assert.equal(edCheck.hasBrushBtn, true);
     assert.equal(edCheck.hasSizeSlider, true);
+    assert.equal(edCheck.hasPanBtn, true);
+    assert.equal(edCheck.zoomPctInitial, "100%");
     assert.match(edCheck.maskBadge, /Area marked/i);
     assert.equal(edCheck.versionRows, 2);
     assert.ok(edCheck.versionTexts.includes("Scorched Courtyard"), `Expected renamed version in editor list, got ${JSON.stringify(edCheck.versionTexts)}`);
     assert.deepEqual(edCheck.speedButtons, ["fast", "turbo", "quality"]);
+    assert.deepEqual(edCheck.speedLabels, ["Fast", "Turbo", "Quality"]);
     assert.equal(edCheck.hasQuantPill, true);
+
+    // Test Dashboard-style Zoom (+ button & wheel) + Pan (Move tool drag) + clicking anywhere on a Version tile!
+    await page.click("#bm-inpaint-zoom-in");
+    await page.click("#bm-inpaint-zoom-in");
+    await wait(60);
+    const zoomedPct = await page.$eval("#bm-inpaint-zoom-reset", el => el.textContent.trim());
+    assert.notEqual(zoomedPct, "100%", `Expected zoom > 100%, got ${zoomedPct}`);
+
+    await page.click("#bm-inpaint-tool-pan");
+    await wait(50);
+    const stageBox = await page.$eval("#bm-editor-canvas-stage", el => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    });
+    await page.mouse.move(stageBox.x + stageBox.w * 0.5, stageBox.y + stageBox.h * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(stageBox.x + stageBox.w * 0.5 + 80, stageBox.y + stageBox.h * 0.5 + 40, { steps: 4 });
+    await page.mouse.up();
+    await wait(50);
+    const panTransform = await page.$eval("#bm-inpaint-canvas", el => el.style.transform || "");
+    assert.match(panTransform, /translate3d\((?!0\.0px,\s*0\.0px)/, `Expected non-zero pan transform, got ${panTransform}`);
+
+    // Click the Version tile container itself (v1 row, NOT the text button!) -> must switch selection AND keep zoom!
+    const v1ClickRes = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll("#bm-editor-versions-list .bm-version-row"));
+      const unselected = rows.find(r => !r.classList.contains("is-selected"));
+      if (!unselected) return { switched: false };
+      const targetId = unselected.dataset.versionId;
+      // Dispatch click directly on the row container (outside label button & action buttons)
+      unselected.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      const selectedNow = document.querySelector("#bm-editor-versions-list .bm-version-row.is-selected")?.dataset.versionId;
+      const zoomAfter = document.getElementById("bm-inpaint-zoom-reset")?.textContent?.trim();
+      return { switched: selectedNow === targetId, zoomAfter };
+    });
+    assert.equal(v1ClickRes.switched, true, "Clicking anywhere on a version tile must switch to that version");
+    assert.equal(v1ClickRes.zoomAfter, zoomedPct, "Switching between versions of the same map must preserve zoom");
+
+    await page.click("#bm-inpaint-zoom-reset");
+    await wait(50);
+    const resetPct = await page.$eval("#bm-inpaint-zoom-reset", el => el.textContent.trim());
+    assert.equal(resetPct, "100%");
     await page.click("#bm-editor-close-btn");
 
     // Verify Settings -> AI quantization selector + live VRAM warning when selecting an option exceeding measured GPU VRAM!
