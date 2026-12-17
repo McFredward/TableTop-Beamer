@@ -792,10 +792,11 @@ export function createPlatformRouteHandler({
         const source = searchParams.get("source") || "dysonlogos";
         const query = searchParams.get("q") || searchParams.get("query") || "";
         const subFilter = searchParams.get("subFilter") || "";
+        const mediaType = searchParams.get("mediaType") || "all";
         const page = Math.max(1, Number(searchParams.get("page")) || 1);
         const perPage = Math.max(6, Math.min(36, Number(searchParams.get("perPage")) || 24));
         try {
-          const result = await bmSources.browse({ source, query, subFilter, page, perPage });
+          const result = await bmSources.browse({ source, query, subFilter, mediaType, page, perPage });
           sendJson(res, 200, { ok: true, ...result });
         } catch (browseErr) {
           sendJson(res, 502, { error: browseErr?.message || "Could not fetch online battlemap source." });

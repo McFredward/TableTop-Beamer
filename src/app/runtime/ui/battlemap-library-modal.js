@@ -92,6 +92,7 @@ export function createBattlemapLibraryModal({
   let onlineSourcesLoaded = false;
   let onlineSourceId = "dysonlogos";
   let onlineSubFilter = "commercial";
+  let onlineMediaType = "all"; // "all" | "image" | "video"
   let onlineQuery = "";
   let onlinePage = 1;
   let onlineResults = [];
@@ -257,6 +258,7 @@ export function createBattlemapLibraryModal({
       });
       if (onlineQuery.trim()) params.set("q", onlineQuery.trim());
       if (onlineSubFilter) params.set("subFilter", onlineSubFilter);
+      if (onlineMediaType && onlineMediaType !== "all") params.set("mediaType", onlineMediaType);
       const data = await apiJson(`/api/platform/battlemaps/sources/browse?${params.toString()}`);
       if (reqSeq !== onlineBrowseSeq) return;
       onlineResults = Array.isArray(data.items) ? data.items : [];
@@ -637,98 +639,7 @@ export function createBattlemapLibraryModal({
     }
     container.append(catBar);
 
-    // 3. Inline Editor Sheet (when editing a map's title, category, tags)
-    const editItem = editingItemName ? items.find(i => i.name === editingItemName) : null;
-    if (editItem) {
-      const sheet = document.createElement("form");
-      sheet.id = "bm-edit-sheet";
-      sheet.className = "bm-edit-sheet";
-
-      const head = document.createElement("div");
-      head.className = "bm-edit-sheet-head";
-      const hTitle = document.createElement("strong");
-      hTitle.textContent = `Edit Battlemap: ${editItem.title}`;
-      const closeEdit = document.createElement("button");
-      closeEdit.type = "button";
-      closeEdit.className = "rd-btn rd-btn-ghost bm-mini-btn";
-      closeEdit.textContent = "Cancel";
-      closeEdit.addEventListener("click", () => { editingItemName = null; render(); });
-      head.append(hTitle, closeEdit);
-
-      const fields = document.createElement("div");
-      fields.className = "bm-edit-fields";
-
-      const titleField = document.createElement("label");
-      titleField.className = "bm-field";
-      titleField.innerHTML = "<span>Title</span>";
-      const titleIn = document.createElement("input");
-      titleIn.type = "text";
-      titleIn.value = editItem.title || "";
-      titleIn.required = true;
-      titleField.append(titleIn);
-
-      const catField = document.createElement("label");
-      catField.className = "bm-field";
-      catField.innerHTML = "<span>Category</span>";
-      const catSel = document.createElement("select");
-      for (const c of categories) {
-        catSel.add(new Option(c.label, c.id, c.id === editItem.category, c.id === editItem.category));
-      }
-      catField.append(catSel);
-
-      const tagsField = document.createElement("label");
-      tagsField.className = "bm-field";
-      tagsField.innerHTML = "<span>Tags (comma separated)</span>";
-      const tagsIn = document.createElement("input");
-      tagsIn.type = "text";
-      tagsIn.placeholder = "e.g. dungeon, boss, night, river";
-      tagsIn.value = (editItem.tags || []).join(", ");
-      tagsField.append(tagsIn);
-
-      fields.append(titleField, catField, tagsField);
-
-      const foot = document.createElement("div");
-      foot.className = "bm-edit-foot";
-      const metaInfo = document.createElement("span");
-      metaInfo.className = "bm-edit-meta";
-      const metaParts = [editItem.name, formatFileSize(editItem.sizeBytes)];
-      if (editItem.width && editItem.height) metaParts.push(`${editItem.width}×${editItem.height}`);
-      if (editItem.author) metaParts.push(`By ${editItem.author}`);
-      if (editItem.license) metaParts.push(editItem.license);
-      metaInfo.textContent = metaParts.join(" · ");
-
-      const footBtns = document.createElement("div");
-      footBtns.className = "bm-edit-btns";
-      if (editItem.sourceUrl) {
-        const srcLink = document.createElement("a");
-        srcLink.href = editItem.sourceUrl;
-        srcLink.target = "_blank";
-        srcLink.rel = "noopener noreferrer";
-        srcLink.className = "rd-btn rd-btn-ghost bm-mini-btn";
-        srcLink.textContent = "Source ↗";
-        footBtns.append(srcLink);
-      }
-      const saveBtn = document.createElement("button");
-      saveBtn.type = "submit";
-      saveBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
-      saveBtn.textContent = "Save changes";
-      footBtns.append(saveBtn);
-      foot.append(metaInfo, footBtns);
-
-      sheet.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        void saveItemEdits(editItem, {
-          title: titleIn.value.trim(),
-          category: catSel.value,
-          tags: tagsIn.value,
-        });
-      });
-
-      sheet.append(head, fields, foot);
-      container.append(sheet);
-    }
-
-    // 4. Tile Grid Host
+    // 3. Tile Grid Host (metadata editing now opens in a dedicated centered popup modal)
     const gridHost = document.createElement("div");
     gridHost.id = "bm-local-grid-host";
     container.append(gridHost);
@@ -1123,6 +1034,32 @@ export function createBattlemapLibraryModal({
     searchBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
     searchBtn.textContent = "Search";
 
+    // Media type filter (All | Images | Video) for fast animated battlemap discovery
+    const mediaGroup = document.createElement("div");
+    mediaGroup.id = "bm-online-media-filter";
+    mediaGroup.className = "bm-seg-group";
+    mediaGroup.setAttribute("role", "group");
+    mediaGroup.setAttribute("aria-label", "Filter online maps by media type");
+    for (const [mId, mLabel] of [["all", "All"], ["image", "Images"], ["video", "Video"]]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.onlineMediaType = mId;
+      btn.className = onlineMediaType === mId ? "bm-seg-btn is-active" : "bm-seg-btn";
+      btn.textContent = mLabel;
+      btn.addEventListener("click", () => {
+        if (onlineMediaType === mId) return;
+        onlineMediaType = mId;
+        // If user clicks Video on Reddit, jump straight to Animated / Video if currently on default r/battlemaps
+        if (mId === "video" && onlineSourceId === "reddit" && onlineSubFilter === "battlemaps") {
+          onlineSubFilter = "animated";
+        } else if (mId === "image" && onlineSourceId === "reddit" && onlineSubFilter === "animated") {
+          onlineSubFilter = "battlemaps";
+        }
+        void fetchOnlineBrowse({ resetPage: true });
+      });
+      mediaGroup.append(btn);
+    }
+
     const saveCatWrap = document.createElement("label");
     saveCatWrap.className = "bm-sort-wrap";
     const saveCatLbl = document.createElement("span");
@@ -1136,7 +1073,7 @@ export function createBattlemapLibraryModal({
     saveCatSel.addEventListener("change", () => { onlineTargetCategory = saveCatSel.value; });
     saveCatWrap.append(saveCatLbl, saveCatSel);
 
-    toolbar.append(searchWrap, searchBtn, saveCatWrap, extraBtns);
+    toolbar.append(searchWrap, searchBtn, mediaGroup, saveCatWrap, extraBtns);
     container.append(toolbar);
 
     // Sub-filter chips for current source
@@ -1178,7 +1115,42 @@ export function createBattlemapLibraryModal({
     } else if (!onlineResults.length) {
       const empty = document.createElement("div");
       empty.className = "bm-empty-state";
-      empty.textContent = "No maps found for this query. Try another search term or sub-filter.";
+      const emptyMsg = document.createElement("p");
+      if (onlineMediaType === "video" && activeSource && Array.isArray(activeSource.mediaTypes) && !activeSource.mediaTypes.includes("video")) {
+        emptyMsg.textContent = `${activeSource.name} only hosts static image maps. Switch to Reddit Battlemaps (Animated / Video) or add a custom GitHub/JSON video catalog to browse animated battlemaps.`;
+      } else if (onlineMediaType === "video") {
+        emptyMsg.textContent = "No animated video battlemaps matched this filter. Try clearing the search or importing a direct MP4/WEBM URL.";
+      } else {
+        emptyMsg.textContent = "No maps found for this query. Try another search term or sub-filter.";
+      }
+      empty.append(emptyMsg);
+      const emptyActions = document.createElement("div");
+      emptyActions.className = "bm-empty-actions";
+      if (onlineMediaType === "video" && onlineSourceId !== "reddit" && onlineSources.some(s => s.id === "reddit")) {
+        const switchRedditBtn = document.createElement("button");
+        switchRedditBtn.type = "button";
+        switchRedditBtn.className = "rd-btn rd-btn-primary";
+        switchRedditBtn.textContent = "Browse Reddit Animated Videos";
+        switchRedditBtn.addEventListener("click", () => {
+          onlineSourceId = "reddit";
+          onlineSubFilter = "animated";
+          onlineQuery = "";
+          void fetchOnlineBrowse({ resetPage: true });
+        });
+        emptyActions.append(switchRedditBtn);
+      }
+      if (onlineMediaType !== "all") {
+        const showAllBtn = document.createElement("button");
+        showAllBtn.type = "button";
+        showAllBtn.className = "rd-btn rd-btn-ghost";
+        showAllBtn.textContent = "Show All Media";
+        showAllBtn.addEventListener("click", () => {
+          onlineMediaType = "all";
+          void fetchOnlineBrowse({ resetPage: true });
+        });
+        emptyActions.append(showAllBtn);
+      }
+      if (emptyActions.childElementCount) empty.append(emptyActions);
       container.append(empty);
     } else {
       const grid = document.createElement("div");
@@ -1356,11 +1328,202 @@ export function createBattlemapLibraryModal({
     }
   }
 
+  function buildEditPopupModal(editItem, categories) {
+    const overlay = document.createElement("div");
+    overlay.id = "bm-edit-modal-backdrop";
+    overlay.className = "bm-edit-modal-backdrop";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", `Edit ${editItem.title || editItem.name}`);
+    overlay.addEventListener("click", (ev) => {
+      if (ev.target === overlay) {
+        editingItemName = null;
+        render();
+      }
+    });
+
+    const form = document.createElement("form");
+    form.id = "bm-edit-modal";
+    form.className = "bm-edit-modal";
+    form.addEventListener("click", (ev) => ev.stopPropagation());
+
+    const head = document.createElement("div");
+    head.className = "bm-edit-modal-head";
+    const h3 = document.createElement("h3");
+    h3.textContent = "Edit Battlemap";
+    const xBtn = document.createElement("button");
+    xBtn.id = "bm-edit-close-btn";
+    xBtn.type = "button";
+    xBtn.className = "rd-btn rd-btn-ghost bm-close-btn";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", "Close edit popup");
+    xBtn.addEventListener("click", () => {
+      editingItemName = null;
+      render();
+    });
+    head.append(h3, xBtn);
+
+    // Top preview + file details card
+    const previewRow = document.createElement("div");
+    previewRow.className = "bm-edit-preview-row";
+
+    const thumbBox = document.createElement("div");
+    thumbBox.className = "bm-edit-preview-thumb";
+    if (editItem.thumbSrc) {
+      const img = document.createElement("img");
+      img.src = editItem.thumbSrc;
+      img.alt = editItem.title || editItem.name;
+      thumbBox.append(img);
+    } else {
+      const ph = document.createElement("div");
+      ph.className = "bm-tile-video-placeholder";
+      ph.append(createSvgIcon(ICONS.video, 22));
+      thumbBox.append(ph);
+    }
+
+    const metaCol = document.createElement("div");
+    metaCol.className = "bm-edit-preview-meta";
+    const fileStrong = document.createElement("strong");
+    fileStrong.textContent = editItem.name;
+    fileStrong.title = editItem.name;
+    const detailLine = document.createElement("span");
+    const detailParts = [
+      editItem.mediaType === "video" ? "Video" : "Image",
+      formatFileSize(editItem.sizeBytes),
+    ];
+    if (editItem.width && editItem.height) detailParts.push(`${editItem.width}×${editItem.height}`);
+    if (editItem.settings?.gridCols && editItem.settings?.gridRows) {
+      detailParts.push(`Grid ${editItem.settings.gridCols}×${editItem.settings.gridRows}`);
+    }
+    detailLine.textContent = detailParts.join(" · ");
+
+    const creditLine = document.createElement("span");
+    const creditParts = [];
+    if (editItem.author) creditParts.push(`By ${editItem.author}`);
+    if (editItem.license) creditParts.push(editItem.license);
+    creditLine.textContent = creditParts.join(" · ");
+    metaCol.append(fileStrong, detailLine);
+    if (creditLine.textContent) metaCol.append(creditLine);
+    if (editItem.sourceUrl) {
+      const srcLink = document.createElement("a");
+      srcLink.href = editItem.sourceUrl;
+      srcLink.target = "_blank";
+      srcLink.rel = "noopener noreferrer";
+      srcLink.className = "bm-edit-source-link";
+      srcLink.append(document.createTextNode("Open original source "), createSvgIcon(ICONS.external, 12));
+      metaCol.append(srcLink);
+    }
+
+    previewRow.append(thumbBox, metaCol);
+
+    // Form Fields
+    const body = document.createElement("div");
+    body.className = "bm-edit-modal-body";
+
+    const titleField = document.createElement("label");
+    titleField.className = "bm-field";
+    titleField.innerHTML = "<span>Title</span>";
+    const titleIn = document.createElement("input");
+    titleIn.id = "bm-edit-title";
+    titleIn.type = "text";
+    titleIn.maxLength = 120;
+    titleIn.value = editItem.title || "";
+    titleIn.required = true;
+    titleField.append(titleIn);
+
+    const catField = document.createElement("label");
+    catField.className = "bm-field";
+    catField.innerHTML = "<span>Category</span>";
+    const catSel = document.createElement("select");
+    catSel.id = "bm-edit-category";
+    for (const c of categories) {
+      catSel.add(new Option(c.label, c.id, c.id === editItem.category, c.id === editItem.category));
+    }
+    catField.append(catSel);
+
+    const tagsField = document.createElement("label");
+    tagsField.className = "bm-field";
+    tagsField.innerHTML = "<span>Tags (comma separated)</span>";
+    const tagsIn = document.createElement("input");
+    tagsIn.id = "bm-edit-tags";
+    tagsIn.type = "text";
+    tagsIn.placeholder = "e.g. dungeon, boss, night, river";
+    tagsIn.value = (editItem.tags || []).join(", ");
+    tagsField.append(tagsIn);
+
+    const favLabel = document.createElement("label");
+    favLabel.className = "bm-edit-check-row";
+    const favCheck = document.createElement("input");
+    favCheck.id = "bm-edit-favorite";
+    favCheck.type = "checkbox";
+    favCheck.checked = Boolean(editItem.favorite);
+    const favText = document.createElement("span");
+    favText.textContent = "Pin as ★ Favorite";
+    favLabel.append(favCheck, favText);
+
+    body.append(previewRow, titleField, catField, tagsField, favLabel);
+
+    // Footer Actions
+    const foot = document.createElement("div");
+    foot.className = "bm-edit-modal-foot";
+
+    const leftFoot = document.createElement("div");
+    leftFoot.className = "bm-edit-btns";
+    if (editItem.settings && Object.keys(editItem.settings).length > 0) {
+      const resetSettingsBtn = document.createElement("button");
+      resetSettingsBtn.id = "bm-edit-reset-settings";
+      resetSettingsBtn.type = "button";
+      resetSettingsBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+      resetSettingsBtn.textContent = "Reset fit/rotation";
+      resetSettingsBtn.title = "Clear remembered fit, rotation and brightness for this map";
+      resetSettingsBtn.addEventListener("click", () => {
+        void saveItemEdits(editItem, { settings: null });
+      });
+      leftFoot.append(resetSettingsBtn);
+    }
+
+    const rightFoot = document.createElement("div");
+    rightFoot.className = "bm-edit-btns";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.id = "bm-edit-cancel-btn";
+    cancelBtn.type = "button";
+    cancelBtn.className = "rd-btn rd-btn-ghost";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => {
+      editingItemName = null;
+      render();
+    });
+    const saveBtn = document.createElement("button");
+    saveBtn.id = "bm-edit-save-btn";
+    saveBtn.type = "submit";
+    saveBtn.className = "rd-btn rd-btn-primary";
+    saveBtn.textContent = "Save changes";
+    rightFoot.append(cancelBtn, saveBtn);
+    foot.append(leftFoot, rightFoot);
+
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      void saveItemEdits(editItem, {
+        title: titleIn.value.trim(),
+        category: catSel.value,
+        tags: tagsIn.value,
+        favorite: favCheck.checked,
+      });
+    });
+
+    form.append(head, body, foot);
+    overlay.append(form);
+    setTimeout(() => titleIn.focus(), 15);
+    return overlay;
+  }
+
   function render() {
     if (!isOpen) return;
     const backdrop = ensureBackdrop();
     const libData = getLibraryData?.() || { items: [], categories: DEFAULT_BATTLEMAP_CATEGORIES };
     const activeBm = getActiveBattlemap?.() || null;
+    const categories = libData.categories?.length ? libData.categories : DEFAULT_BATTLEMAP_CATEGORIES;
+    const editItem = editingItemName ? (libData.items || []).find(i => i.name === editingItemName) : null;
 
     // Preserve focus & selection if user is typing in a search box
     const activeElId = document.activeElement?.id || "";
@@ -1467,7 +1630,11 @@ export function createBattlemapLibraryModal({
     dropOverlay.innerHTML = "<span>Drop images, videos, .zip packs, or .dd2vtt files to add to your Battlemap Library</span>";
 
     dialog.append(header, banners, body, dropOverlay);
-    backdrop.replaceChildren(dialog);
+    if (editItem) {
+      backdrop.replaceChildren(dialog, buildEditPopupModal(editItem, categories));
+    } else {
+      backdrop.replaceChildren(dialog);
+    }
 
     if (activeElId && (activeElId === "bm-local-search" || activeElId === "bm-online-search")) {
       const restored = document.getElementById(activeElId);

@@ -270,11 +270,62 @@
       }
     }
 
+    // Track touch/pen fingers that belong to an active Wargame / RPG platform tool
+    // (e.g. Freehand, Fog of War, Measure, Cone, Beam, Box, or dragging a placed overlay).
+    // Single-finger touches NEVER trigger board panning or setTouchGestureActive(true)
+    // (which pauses the draw loop!); if a 2nd finger lands, we cleanly cancel the in-progress
+    // stroke and hand over to smooth 2-finger pinch-zoom!
+    const platformToolPointers = new Map();
+
     stage.addEventListener(
       "pointerdown",
       (event) => {
         if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
-        if (event.target.closest?.(".projection-object-tile") || stage.querySelector("#projection-object-layout.is-dragging")) return;
+        if (
+          event.target.closest?.(".projection-object-tile, .platform-stage-chrome, .platform-fs-dock, .platform-fs-top-bar") ||
+          stage.querySelector("#projection-object-layout.is-dragging")
+        ) {
+          return;
+        }
+
+        const platformApi = window.TT_BEAMER_PLATFORM_CONTROLS;
+        const platformToolActive = Boolean(platformApi?.isStageToolActive?.());
+        const platformOverlayHit = !platformToolActive && Boolean(
+          platformApi?.hasOverlayHitAtClientPoint?.(event.clientX, event.clientY),
+        );
+
+        if (platformToolActive || platformOverlayHit || platformToolPointers.size > 0) {
+          // Second finger landed while drawing with a platform tool -> switch cleanly to 2-finger pinch-zoom!
+          if (platformToolPointers.size >= 1 && !platformToolPointers.has(event.pointerId)) {
+            try { platformApi?.cancelActiveStroke?.(); } catch { /* best effort */ }
+            resetTouchGestureToIdle();
+            refreshStageGeometryCache();
+            stage.classList.add("is-touch-gesture");
+            for (const [pid, coords] of platformToolPointers.entries()) {
+              touchGesture.pinchPointers.set(pid, { ...coords });
+              if (touchGesture.primaryPointerId === null) touchGesture.primaryPointerId = pid;
+            }
+            platformToolPointers.clear();
+            touchGesture.pinchPointers.set(event.pointerId, {
+              clientX: event.clientX,
+              clientY: event.clientY,
+            });
+            touchGesture.pinchLastDistance = touchGesturePinchDistance();
+            touchGesture.mode = "pinching";
+            setTouchGestureActive(true);
+            event.stopImmediatePropagation();
+            event.preventDefault?.();
+            return;
+          }
+
+          // First finger belongs 100% to platform-controls.js — DO NOT pan, DO NOT freeze draw loop!
+          platformToolPointers.set(event.pointerId, {
+            clientX: event.clientX,
+            clientY: event.clientY,
+          });
+          return;
+        }
+
         event.stopImmediatePropagation();
         event.preventDefault?.();
 
@@ -333,6 +384,13 @@
       "pointermove",
       (event) => {
         if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+        if (platformToolPointers.has(event.pointerId)) {
+          platformToolPointers.set(event.pointerId, {
+            clientX: event.clientX,
+            clientY: event.clientY,
+          });
+          return;
+        }
         if (!touchGesture.pinchPointers.has(event.pointerId)) return;
         touchGesture.pinchPointers.set(event.pointerId, {
           clientX: event.clientX,
@@ -373,6 +431,9 @@
 
     function endTouchGestureForPointer(event) {
       if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+      if (platformToolPointers.delete(event.pointerId) && touchGesture.pinchPointers.size === 0) {
+        return;
+      }
       touchGesture.pinchPointers.delete(event.pointerId);
 
       if (event.pointerId === touchGesture.primaryPointerId) {

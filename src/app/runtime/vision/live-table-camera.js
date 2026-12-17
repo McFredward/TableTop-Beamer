@@ -443,6 +443,10 @@ export function createLiveTableCameraController({
       return;
     }
     if (inFlight) return;
+    if (typeof window !== "undefined" && window.TT_BEAMER_PLATFORM_CONTROLS?.isTouchDrawingActive?.()) {
+      scheduleNextTick(140);
+      return;
+    }
     if (!isDashboardVisible()) {
       updateCanvasVisibility();
       scheduleNextTick(500);

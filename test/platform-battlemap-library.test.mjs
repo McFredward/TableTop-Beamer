@@ -298,6 +298,60 @@ test("online sources: Dyson Logos (battlemap-only filters), Dice Grimorium, Cust
           ],
         });
       }
+      if (url.includes("arctic-shift.photon-reddit.com/api/posts/search")) {
+        return jsonResp({
+          data: [
+            {
+              id: "rd_img_1",
+              subreddit: "battlemaps",
+              title: "Sunken Temple [32x24]",
+              author: "mapmaker_alex",
+              url: "https://i.redd.it/sunken_temple_01.png",
+              permalink: "/r/battlemaps/comments/rd_img_1/sunken_temple/",
+              created_utc: 1765000300,
+              preview: { images: [{ resolutions: [{ width: 640, url: "https://preview.redd.it/sunken_thumb.png?width=640&amp;s=abc" }] }] },
+            },
+            {
+              id: "rd_gal_2",
+              subreddit: "battlemaps",
+              title: "Nordic Village Gallery",
+              author: "nordic_maps",
+              url: "https://www.reddit.com/gallery/rd_gal_2",
+              is_gallery: true,
+              gallery_data: { items: [{ media_id: "gal123" }] },
+              media_metadata: {
+                gal123: {
+                  status: "valid",
+                  m: "image/jpeg",
+                  p: [{ x: 640, u: "https://preview.redd.it/gal123.jpg?width=640&amp;s=xyz" }],
+                },
+              },
+              permalink: "/r/battlemaps/comments/rd_gal_2/nordic_village/",
+              created_utc: 1765000200,
+            },
+            {
+              id: "rd_vid_3",
+              subreddit: "dungeondraft",
+              title: "Animated River Crossing",
+              author: "motion_dm",
+              is_video: true,
+              media: {
+                reddit_video: {
+                  fallback_url: "https://v.redd.it/rivervid01/CMAF_1080.mp4?source=fallback",
+                },
+              },
+              thumbnail: "https://external-preview.redd.it/river_thumb.jpg",
+              permalink: "/r/dungeondraft/comments/rd_vid_3/animated_river/",
+              created_utc: 1765000400,
+            },
+          ],
+        });
+      }
+      if (url.includes("v.redd.it/") && url.includes(".mp4")) {
+        // Minimal valid MP4 ftyp header bytes
+        const fakeMp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0, 0, 0, 0, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x32]);
+        return binResp(fakeMp4, "video/mp4");
+      }
       if (url.endsWith("SnowyRiverPublic.zip")) return binResp(diceZip, "application/zip");
       return binResp(samplePng, "image/png");
     };
@@ -314,12 +368,31 @@ test("online sources: Dyson Logos (battlemap-only filters), Dice Grimorium, Cust
       allowPrivateUrls: true,
     });
 
-    // Only real battlemap sources (no texture providers!)
+    // Only real battlemap sources (no texture providers!), now including Reddit Battlemaps
     const sourceList = await sources.listSources();
-    assert.deepEqual(sourceList.sources.map(s => s.id), ["dysonlogos", "dicegrimorium"]);
+    assert.deepEqual(sourceList.sources.map(s => s.id), ["dysonlogos", "dicegrimorium", "reddit"]);
     const dysonSubIds = sourceList.sources[0].subFilters.map(sf => sf.id);
     assert.ok(!dysonSubIds.includes("scifi") && !dysonSubIds.includes("modern"), "Dyson Logos must not include non-map Sci-Fi/Modern blog categories");
     assert.ok(dysonSubIds.includes("dungeon") && dysonSubIds.includes("cavern") && dysonSubIds.includes("urban"));
+
+    // MediaType="video" filter on static image-only sources returns 0 cleanly
+    const dysonVideos = await sources.browse({ source: "dysonlogos", mediaType: "video" });
+    assert.equal(dysonVideos.items.length, 0);
+
+    // Reddit adapter parses direct images, galleries (i.redd.it), and v.redd.it MP4 videos + mediaType filtering!
+    const rdAll = await sources.browse({ source: "reddit", subFilter: "battlemaps", mediaType: "all" });
+    assert.equal(rdAll.items.length, 3);
+    const rdImgs = await sources.browse({ source: "reddit", subFilter: "battlemaps", mediaType: "image" });
+    assert.equal(rdImgs.items.length, 2);
+    assert.ok(rdImgs.items.some(i => i.downloadUrl === "https://i.redd.it/gal123.jpg"), "Reddit gallery must resolve to durable i.redd.it URL");
+    const rdVids = await sources.browse({ source: "reddit", subFilter: "animated", mediaType: "video" });
+    assert.equal(rdVids.items.length, 1);
+    assert.equal(rdVids.items[0].mediaType, "video");
+    assert.equal(rdVids.items[0].author, "u/motion_dm");
+    const dlRdVid = await sources.downloadToLibrary(rdVids.items[0]);
+    assert.equal(dlRdVid.item.mediaType, "video");
+    assert.equal(dlRdVid.item.author, "u/motion_dm");
+    assert.ok(dlRdVid.item.name.endsWith(".mp4"));
 
     assert.equal(decodeHtmlEntities("Tomb &#8211; Level&nbsp;1"), "Tomb – Level 1");
 
@@ -364,6 +437,10 @@ test("online sources: Dyson Logos (battlemap-only filters), Dice Grimorium, Cust
     assert.equal(ghRes.items.length, 1);
     assert.equal(ghRes.items[0].mediaType, "video");
     assert.match(ghRes.items[0].downloadUrl, /raw\.githubusercontent\.com\/testorg\/vtt-pack\/main\/maps\/river_bridge\.webm/);
+    const ghImgsOnly = await sources.browse({ source: addedGh.catalog.id, mediaType: "image" });
+    assert.equal(ghImgsOnly.items.length, 0);
+    const ghVidsOnly = await sources.browse({ source: addedGh.catalog.id, mediaType: "video" });
+    assert.equal(ghVidsOnly.items.length, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -566,9 +643,29 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.ok(firstDesc.toLowerCase().includes("zeta"), `Expected zeta first in Z-A sort, got ${firstDesc}`);
     assert.ok(firstAsc.toLowerCase().includes("alpha"), `Expected alpha first in A-Z sort, got ${firstAsc}`);
 
-    // Favorite first tile and filter by Favorites
-    await page.click("#bm-local-grid-host .bm-tile:first-child .bm-tile-fav");
-    await wait(250);
+    // Dedicated Edit Popup Modal (NOT inline sheet!): clicking pencil opens #bm-edit-modal-backdrop on top of library
+    await page.click("#bm-local-grid-host .bm-tile:first-child .bm-tile-icon-btn");
+    await wait(200);
+    const editPopupState = await page.evaluate(() => ({
+      hasPopup: Boolean(document.getElementById("bm-edit-modal-backdrop") && document.getElementById("bm-edit-modal")),
+      hasInlineSheet: Boolean(document.getElementById("bm-edit-sheet")),
+      titleVal: document.getElementById("bm-edit-title")?.value || "",
+    }));
+    assert.equal(editPopupState.hasPopup, true, "Pencil button must open a dedicated Edit Popup modal");
+    assert.equal(editPopupState.hasInlineSheet, false, "Inline edit sheet must be replaced by dedicated popup");
+    // Save edited title & favorite via popup -> closes popup while keeping Library open!
+    await page.$eval("#bm-edit-title", el => { el.value = "Alpha Edited Crypt"; });
+    await page.click("#bm-edit-favorite");
+    await page.click("#bm-edit-save-btn");
+    await wait(300);
+    const afterEditPopup = await page.evaluate(() => ({
+      popupClosed: !document.getElementById("bm-edit-modal-backdrop"),
+      libraryStillOpen: Boolean(document.getElementById("battlemap-library-modal") && !document.getElementById("battlemap-library-modal").hidden),
+      updatedTitlePresent: Array.from(document.querySelectorAll("#bm-local-grid-host .bm-tile-title")).some(el => el.textContent === "Alpha Edited Crypt"),
+    }));
+    assert.deepEqual(afterEditPopup, { popupClosed: true, libraryStillOpen: true, updatedTitlePresent: true });
+
+    // Filter by Favorites (now 1 favorited via Edit Popup!)
     await page.click('button[data-category-id="favorites"]');
     await wait(200);
     const favCount = await page.evaluate(() => document.querySelectorAll("#bm-local-grid-host .bm-tile").length);
@@ -591,16 +688,27 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     const onlineCheck = await page.evaluate(() => {
       const sourceIds = Array.from(document.querySelectorAll(".bm-source-card-btn")).map(b => b.dataset.sourceId);
       const subLabels = Array.from(document.querySelectorAll(".bm-sub-chip")).map(b => b.textContent);
+      const mediaBtns = Array.from(document.querySelectorAll("#bm-online-media-filter .bm-seg-btn")).map(b => b.textContent);
       const portals = Array.from(document.querySelectorAll(".bm-portal-card")).map(a => a.textContent);
       const hasUrlBtn = Boolean(document.getElementById("bm-toggle-url-import"));
       const hasCatalogBtn = Boolean(document.getElementById("bm-toggle-add-catalog"));
-      return { sourceIds, subLabels, portalCount: portals.length, hasUrlBtn, hasCatalogBtn };
+      return { sourceIds, subLabels, mediaBtns, portalCount: portals.length, hasUrlBtn, hasCatalogBtn };
     });
-    assert.deepEqual(onlineCheck.sourceIds, ["dysonlogos", "dicegrimorium"]);
+    assert.deepEqual(onlineCheck.sourceIds, ["dysonlogos", "dicegrimorium", "reddit"]);
+    assert.deepEqual(onlineCheck.mediaBtns, ["All", "Images", "Video"]);
     assert.ok(!onlineCheck.subLabels.includes("Sci-Fi") && !onlineCheck.subLabels.includes("Modern"));
     assert.equal(onlineCheck.portalCount, 4);
     assert.equal(onlineCheck.hasUrlBtn, true);
     assert.equal(onlineCheck.hasCatalogBtn, true);
+
+    // Filter Discover Online to Video on Dyson Logos -> shows clean empty state with switch-to-Reddit-Videos CTA!
+    await page.click('#bm-online-media-filter button[data-online-media-type="video"]');
+    await wait(250);
+    const videoFilterCheck = await page.evaluate(() => ({
+      activeVideoBtn: document.querySelector('#bm-online-media-filter button[data-online-media-type="video"]')?.classList.contains("is-active"),
+      hasRedditSwitchCta: document.body.textContent.includes("Browse Reddit Animated Videos"),
+    }));
+    assert.deepEqual(videoFilterCheck, { activeVideoBtn: true, hasRedditSwitchCta: true });
 
     // 4. Verify live board switch flips Dashboard cleanly between Wargame / RPG and classic board (Tap action)
     await page.click("#bm-modal-close-btn");
@@ -652,10 +760,118 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
         board: document.getElementById("board-select")?.value,
         quickVisible: Boolean(quick && getComputedStyle(quick).display !== "none"),
         dockVisible: Boolean(dock && !dock.hidden && getComputedStyle(dock).display !== "none"),
+        hasToolsCard: Boolean(document.getElementById("platform-tools-card")),
+        hasSetupCard: Boolean(document.getElementById("platform-setup-card")),
+        hasDeploymentDrawer: Boolean(document.getElementById("platform-deployment-drawer")),
       };
     });
     await freshCtx.close();
-    assert.deepEqual(coldBootWargame, { board: "wargame", quickVisible: false, dockVisible: true });
+    assert.deepEqual(coldBootWargame, {
+      board: "wargame",
+      quickVisible: false,
+      dockVisible: true,
+      hasToolsCard: true,
+      hasSetupCard: true,
+      hasDeploymentDrawer: true,
+    });
+
+    // 6. Mobile Touch E2E (390x844 touch viewport): Freehand touch drag draws WITHOUT panning board,
+    //    Larger toggle increases stage height, and Fullscreen Draw Mode expands board with floating touch dock!
+    const mobileCtx = await browser.createBrowserContext();
+    const mobilePage = await mobileCtx.newPage();
+    await mobilePage.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+    await mobilePage.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle2" });
+    await wait(800);
+
+    const mobileInitial = await mobilePage.evaluate(() => {
+      const area = document.querySelector(".projection-area");
+      const stage = document.getElementById("stage");
+      return {
+        areaH: Math.round(area?.getBoundingClientRect().height || 0),
+        stageH: Math.round(stage?.getBoundingClientRect().height || 0),
+        hasSizeBtn: Boolean(document.getElementById("platform-stage-size-btn")),
+        hasFsBtn: Boolean(document.getElementById("platform-stage-fullscreen-btn")),
+      };
+    });
+    assert.equal(mobileInitial.hasSizeBtn, true);
+    assert.equal(mobileInitial.hasFsBtn, true);
+    assert.ok(mobileInitial.areaH >= 250, `Mobile Wargame projection area must be >=250px tall by default, got ${mobileInitial.areaH}`);
+
+    // Tap "Larger" -> stage grows substantially!
+    await mobilePage.click("#platform-stage-size-btn");
+    await wait(250);
+    const mobileTallH = await mobilePage.evaluate(() => Math.round(document.querySelector(".projection-area")?.getBoundingClientRect().height || 0));
+    assert.ok(mobileTallH > mobileInitial.areaH + 80, `Larger mobile board step must expand height significantly (${mobileInitial.areaH} -> ${mobileTallH})`);
+
+    // Enter Fullscreen Draw Mode -> stage fills viewport + floating top bar & bottom touch dock appear!
+    await mobilePage.click("#platform-stage-fullscreen-btn");
+    await wait(250);
+    const fsState = await mobilePage.evaluate(() => ({
+      bodyFs: document.body.classList.contains("platform-mobile-fullscreen-stage"),
+      areaH: Math.round(document.querySelector(".projection-area")?.getBoundingClientRect().height || 0),
+      hasTopBar: Boolean(document.getElementById("platform-fs-top-bar")),
+      hasDock: Boolean(document.getElementById("platform-fs-dock")),
+    }));
+    assert.deepEqual({ bodyFs: fsState.bodyFs, hasTopBar: fsState.hasTopBar, hasDock: fsState.hasDock }, { bodyFs: true, hasTopBar: true, hasDock: true });
+    assert.ok(fsState.areaH >= 800, `Fullscreen mode must fill viewport height (~844px), got ${fsState.areaH}`);
+
+    // Select Freehand inside Fullscreen touch dock and perform a real touch drag on #stage ->
+    // MUST create a freehand stroke AND MUST NOT pan the board or enter is-panning / is-touch-gesture!
+    await mobilePage.click('#platform-fs-dock button[data-fs-tool-id="draw"]');
+    await wait(200);
+    const touchDragResult = await mobilePage.evaluate(async () => {
+      const stage = document.getElementById("stage");
+      const canvas = document.getElementById("fx-canvas") || document.getElementById("board-image");
+      const rect = canvas.getBoundingClientRect();
+      const beforeTransform = stage.style.transform || "";
+      let sawPanning = false;
+      let sawTouchGesture = false;
+
+      const fire = (type, fx, fy) => {
+        const ev = new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 7,
+          pointerType: "touch",
+          isPrimary: true,
+          clientX: rect.left + rect.width * fx,
+          clientY: rect.top + rect.height * fy,
+          buttons: type === "pointerup" ? 0 : 1,
+        });
+        canvas.dispatchEvent(ev);
+        if (stage.classList.contains("is-panning")) sawPanning = true;
+        if (stage.classList.contains("is-touch-gesture")) sawTouchGesture = true;
+      };
+
+      fire("pointerdown", 0.22, 0.30);
+      for (let i = 1; i <= 8; i++) {
+        fire("pointermove", 0.22 + i * 0.06, 0.30 + Math.sin(i * 0.6) * 0.08);
+      }
+      fire("pointerup", 0.70, 0.36);
+      await new Promise(r => setTimeout(r, 400));
+
+      const afterTransform = stage.style.transform || "";
+      const freehandCount = (window.TT_BEAMER_PLATFORM_OVERLAY?.getSnapshot?.()?.stamps || []).filter(s => s.kind === "freehand").length;
+      return {
+        transformUnchanged: beforeTransform === afterTransform,
+        sawPanning,
+        sawTouchGesture,
+        freehandCount,
+      };
+    });
+    assert.deepEqual(touchDragResult, {
+      transformUnchanged: true,
+      sawPanning: false,
+      sawTouchGesture: false,
+      freehandCount: 1,
+    }, `Touch Freehand stroke must draw cleanly WITHOUT panning the board or freezing draw loop: ${JSON.stringify(touchDragResult)}`);
+
+    // Exit Fullscreen cleanly
+    await mobilePage.click("#platform-fs-exit-btn");
+    await wait(200);
+    const fsExited = await mobilePage.evaluate(() => !document.body.classList.contains("platform-mobile-fullscreen-stage"));
+    assert.equal(fsExited, true);
+    await mobileCtx.close();
 
     // Filter out any external network errors if offline, verify zero JS runtime errors
     const jsErrors = errors.filter(e => !e.includes("Failed to load resource") && !e.includes("ERR_"));

@@ -784,21 +784,24 @@ export function createBattlemapLibraryService({
       const urlPathName = path.posix.basename(new URL(resp.url || parsedUrl.toString()).pathname || "");
       let filename = meta.filename || (cdMatch ? decodeURIComponent(cdMatch[1].replace(/"/g, "")) : "") || urlPathName || "battlemap";
 
+      const cleanMime = contentType.split(";")[0].trim();
+      const mimeToExt = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/webp": ".webp",
+        "video/mp4": ".mp4",
+        "video/webm": ".webm",
+        "video/quicktime": ".mov",
+        "application/zip": ".zip",
+        "application/x-zip-compressed": ".zip",
+      };
       if (!MEDIA_EXT_RE.test(filename) && !ZIP_EXT_RE.test(filename) && !UVTT_EXT_RE.test(filename)) {
-        const mimeToExt = {
-          "image/png": ".png",
-          "image/jpeg": ".jpg",
-          "image/jpg": ".jpg",
-          "image/webp": ".webp",
-          "video/mp4": ".mp4",
-          "video/webm": ".webm",
-          "video/quicktime": ".mov",
-          "application/zip": ".zip",
-          "application/x-zip-compressed": ".zip",
-        };
-        const cleanMime = contentType.split(";")[0].trim();
         const ext = mimeToExt[cleanMime] || detectImageExtFromBuffer(buffer) || "";
-        if (ext) filename = `${filename.replace(/[^a-zA-Z0-9._-]+/g, "-")}${ext}`;
+        if (ext) {
+          const stripped = filename.replace(/\.gif$/i, "").replace(/[^a-zA-Z0-9._-]+/g, "-") || "battlemap";
+          filename = `${stripped}${ext}`;
+        }
       }
 
       const result = await ingestBuffer(buffer, {
@@ -832,7 +835,9 @@ export function createBattlemapLibraryService({
     if (typeof patch.favorite === "boolean") {
       item.favorite = patch.favorite;
     }
-    if (patch.settings && typeof patch.settings === "object") {
+    if (patch.settings === null) {
+      item.settings = {};
+    } else if (patch.settings && typeof patch.settings === "object") {
       item.settings = normalizeBattlemapSettings({ ...(item.settings ?? {}), ...patch.settings });
     }
     if (patch.touchUsed === true) {

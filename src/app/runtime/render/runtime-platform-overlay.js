@@ -45,6 +45,8 @@ let battlemapCaptureOffscreen = null;
 let fogOffscreen = null;
 let fogMaskOffscreen = null;
 let fogBlurOffscreen = null;
+let cachedFogMaskKey = "";
+let cachedFogMaskSource = null;
 let floorOffscreen = null;
 let screenOffscreen = null;
 let battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
@@ -279,6 +281,20 @@ function drawFogAnimationLayer(fc, width, height, effect, now, output) {
   fc.restore();
 }
 
+function buildFogMaskCacheKey(ops, width, height, softEdge, blurPx, maskScale) {
+  let key = `${width}x${height}|${softEdge ? 1 : 0}|${blurPx}|${maskScale}|${ops.length}`;
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    if (!op) continue;
+    if (op.shape === "circle" && Array.isArray(op.center)) {
+      key += `|c:${op.mode === "hide" ? "h" : "r"}:${op.center[0].toFixed(4)},${op.center[1].toFixed(4)},${Number(op.rx || 0.05).toFixed(4)},${Number(op.ry || 0.05).toFixed(4)}`;
+    } else if (Array.isArray(op.rect) && op.rect.length === 4) {
+      key += `|b:${op.mode === "hide" ? "h" : "r"}:${op.rect[0].toFixed(4)},${op.rect[1].toFixed(4)},${op.rect[2].toFixed(4)},${op.rect[3].toFixed(4)}`;
+    }
+  }
+  return key;
+}
+
 function drawFogOfWar(c, width, height, output, now = performance.now()) {
   const fog = snapshot?.fogOfWar;
   if (!fog?.enabled && !previewFogOp) return;
@@ -288,63 +304,84 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
     fogOffscreen.width = width;
     fogOffscreen.height = height;
   }
-  if (!fogMaskOffscreen) fogMaskOffscreen = document.createElement("canvas");
   const softEdge = fog?.softEdge !== false;
   const blurPx = softEdge ? Math.max(8, Math.round(Math.min(width, height) * 0.022)) : 0;
-  const pad = blurPx > 0 ? blurPx * 2 : 0;
-  const maskW = width + pad * 2;
-  const maskH = height + pad * 2;
-  if (fogMaskOffscreen.width !== maskW || fogMaskOffscreen.height !== maskH) {
-    fogMaskOffscreen.width = maskW;
-    fogMaskOffscreen.height = maskH;
-  }
-  if (blurPx > 0) {
-    if (!fogBlurOffscreen) fogBlurOffscreen = document.createElement("canvas");
-    if (fogBlurOffscreen.width !== width || fogBlurOffscreen.height !== height) {
-      fogBlurOffscreen.width = width;
-      fogBlurOffscreen.height = height;
-    }
-  }
-  const fc = fogOffscreen.getContext("2d");
-  const mc = fogMaskOffscreen.getContext("2d");
-  if (!fc || !mc) return;
-
-  // 1. Build pure alpha mask of UNREVEALED fog on padded fogMaskOffscreen
-  // (extra border padding keeps table perimeter 100% opaque while cutouts get silky feathered edges!)
-  mc.save();
-  mc.clearRect(0, 0, maskW, maskH);
-  mc.fillStyle = "#ffffff";
-  mc.fillRect(0, 0, maskW, maskH);
+  // Soft Gaussian blur is low-frequency: computing on a half-res offscreen canvas
+  // (or 0.35x during live drag) is 4x-8x faster on mobile GPUs/CPUs and visually identical.
+  const maskScale = blurPx > 0 ? (previewFogOp ? 0.35 : 0.5) : 1;
+  const scaledW = Math.max(32, Math.round(width * maskScale));
+  const scaledH = Math.max(32, Math.round(height * maskScale));
+  const scaledBlur = blurPx > 0 ? Math.max(2, Math.round(blurPx * maskScale)) : 0;
+  const pad = scaledBlur > 0 ? scaledBlur * 2 : 0;
+  const maskW = scaledW + pad * 2;
+  const maskH = scaledH + pad * 2;
 
   const ops = [...(fog?.operations ?? []), ...(previewFogOp ? [previewFogOp] : [])];
-  for (const op of ops) {
-    if (!op) continue;
+  const maskKey = buildFogMaskCacheKey(ops, scaledW, scaledH, softEdge, scaledBlur, maskScale);
+
+  const fc = fogOffscreen.getContext("2d");
+  if (!fc) return;
+
+  // 1. Build & cache the (optionally feathered) unrevealed alpha mask ONLY when fog ops or size change!
+  if (maskKey !== cachedFogMaskKey || !cachedFogMaskSource) {
+    if (!fogMaskOffscreen) fogMaskOffscreen = document.createElement("canvas");
+    if (fogMaskOffscreen.width !== maskW || fogMaskOffscreen.height !== maskH) {
+      fogMaskOffscreen.width = maskW;
+      fogMaskOffscreen.height = maskH;
+    }
+    const mc = fogMaskOffscreen.getContext("2d");
+    if (!mc) return;
+
     mc.save();
-    if (op.mode === "hide") {
-      mc.globalCompositeOperation = "source-over";
+    mc.clearRect(0, 0, maskW, maskH);
+    mc.fillStyle = "#ffffff";
+    mc.fillRect(0, 0, maskW, maskH);
+
+    for (const op of ops) {
+      if (!op) continue;
+      mc.save();
+      mc.globalCompositeOperation = op.mode === "hide" ? "source-over" : "destination-out";
       mc.fillStyle = "#ffffff";
-    } else {
-      mc.globalCompositeOperation = "destination-out";
-      mc.fillStyle = "#ffffff";
+      mc.beginPath();
+      if (op.shape === "circle" && Array.isArray(op.center)) {
+        const cx = op.center[0] * scaledW + pad;
+        const cy = op.center[1] * scaledH + pad;
+        const rx = Math.max(2, (Number(op.rx) || 0.05) * scaledW);
+        const ry = Math.max(2, (Number(op.ry) || 0.05) * scaledH);
+        mc.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      } else if (Array.isArray(op.rect) && op.rect.length === 4) {
+        const x0 = op.rect[0] * scaledW + pad;
+        const y0 = op.rect[1] * scaledH + pad;
+        const rw = Math.max(2, (op.rect[2] - op.rect[0]) * scaledW);
+        const rh = Math.max(2, (op.rect[3] - op.rect[1]) * scaledH);
+        mc.rect(x0, y0, rw, rh);
+      }
+      mc.fill();
+      mc.restore();
     }
-    mc.beginPath();
-    if (op.shape === "circle" && Array.isArray(op.center)) {
-      const cx = op.center[0] * width + pad;
-      const cy = op.center[1] * height + pad;
-      const rx = Math.max(4, (Number(op.rx) || 0.05) * width);
-      const ry = Math.max(4, (Number(op.ry) || 0.05) * height);
-      mc.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-    } else if (Array.isArray(op.rect) && op.rect.length === 4) {
-      const x0 = op.rect[0] * width + pad;
-      const y0 = op.rect[1] * height + pad;
-      const rw = Math.max(2, (op.rect[2] - op.rect[0]) * width);
-      const rh = Math.max(2, (op.rect[3] - op.rect[1]) * height);
-      mc.rect(x0, y0, rw, rh);
-    }
-    mc.fill();
     mc.restore();
+
+    let nextMaskSource = fogMaskOffscreen;
+    if (scaledBlur > 0) {
+      if (!fogBlurOffscreen) fogBlurOffscreen = document.createElement("canvas");
+      if (fogBlurOffscreen.width !== scaledW || fogBlurOffscreen.height !== scaledH) {
+        fogBlurOffscreen.width = scaledW;
+        fogBlurOffscreen.height = scaledH;
+      }
+      const bc = fogBlurOffscreen.getContext("2d");
+      if (bc) {
+        bc.save();
+        bc.clearRect(0, 0, scaledW, scaledH);
+        bc.filter = `blur(${scaledBlur}px)`;
+        bc.drawImage(fogMaskOffscreen, -pad, -pad);
+        bc.filter = "none";
+        bc.restore();
+        nextMaskSource = fogBlurOffscreen;
+      }
+    }
+    cachedFogMaskKey = maskKey;
+    cachedFogMaskSource = nextMaskSource;
   }
-  mc.restore();
 
   // 2. Render full Fog artwork (or DM Peek digital Battlemap + subtle fog tint + FX) with normal source-over
   fc.save();
@@ -373,22 +410,9 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
     drawFogAnimationLayer(fc, width, height, effect, now, output);
   }
 
-  // 3. Apply the (optionally feathered) unrevealed alpha mask ONCE with `destination-in`
-  let maskSource = fogMaskOffscreen;
-  if (blurPx > 0 && fogBlurOffscreen) {
-    const bc = fogBlurOffscreen.getContext("2d");
-    if (bc) {
-      bc.save();
-      bc.clearRect(0, 0, width, height);
-      bc.filter = `blur(${blurPx}px)`;
-      bc.drawImage(fogMaskOffscreen, -pad, -pad);
-      bc.filter = "none";
-      bc.restore();
-      maskSource = fogBlurOffscreen;
-    }
-  }
+  // 3. Apply the cached (optionally feathered) unrevealed alpha mask ONCE with `destination-in`
   fc.globalCompositeOperation = "destination-in";
-  fc.drawImage(maskSource, 0, 0);
+  fc.drawImage(cachedFogMaskSource, 0, 0, width, height);
   fc.restore();
 
   c.save();

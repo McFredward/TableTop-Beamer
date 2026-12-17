@@ -424,6 +424,15 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
     grid-template-rows: var(--dashboard-board-height) auto;
   }
 
+  /* Wargame / RPG mode gets a noticeably larger, drawable board height by default + resizable Tall step */
+  body.dir-obsidian[data-platform-wargame-mode="1"]:not([data-output-role="final-output"]):not([data-ssr-tab="true"]) .app-shell {
+    --dashboard-board-height: clamp(260px, 42svh, 460px);
+  }
+
+  body.dir-obsidian[data-platform-wargame-mode="1"][data-platform-stage-size="tall"]:not([data-output-role="final-output"]):not([data-ssr-tab="true"]) .app-shell {
+    --dashboard-board-height: clamp(340px, 64svh, 660px);
+  }
+
   body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true"]) .stage {
     width: min(100%, calc((var(--dashboard-board-height) - .8rem) * var(--board-aspect-num)));
   }
@@ -3317,6 +3326,83 @@ body[data-output-role="final-output"] #ai-settings-page {
   color: var(--c-text-2);
 }
 
+/* Redesigned Wargame / RPG Dashboard Section Cards & Active Mode Pill */
+.platform-section-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+}
+
+.platform-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.platform-section-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--c-text-2);
+}
+
+.dir-obsidian #dashboard-modular-tools-dock .platform-mode-pill,
+.platform-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px !important;
+  height: auto !important;
+  padding: 2px 9px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface-2);
+  color: var(--c-text-2);
+  font-size: 11px !important;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dir-obsidian #dashboard-modular-tools-dock button.platform-mode-pill.is-active,
+.platform-mode-pill.is-active {
+  background: var(--c-accent);
+  color: var(--c-accent-fg);
+  border-color: transparent;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .dir-obsidian #dashboard-modular-tools-dock button.platform-mode-pill.is-active:hover:not(:disabled) {
+    background: var(--c-accent-2);
+    color: var(--c-accent-fg);
+    border-color: transparent;
+  }
+}
+
+.platform-on-table-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid var(--c-border);
+}
+
+.platform-setup-card .platform-drawer-card {
+  background: var(--c-surface-2);
+}
+
 .platform-quickbar {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3332,59 +3418,62 @@ body[data-output-role="final-output"] #ai-settings-page {
 }
 
 .dir-obsidian button.platform-quick-btn.is-danger:not(:disabled) {
-  border-color: color-mix(in srgb, #ef4444 45%, var(--c-border));
-  color: #fca5a5;
+  border-color: color-mix(in srgb, var(--c-danger, #ef4444) 55%, var(--c-border));
+  color: var(--c-danger, #ef4444);
 }
 
 .platform-tool-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
+  gap: 6px;
 }
 
+.dir-obsidian #dashboard-modular-tools-dock button.platform-tool-btn,
 .dir-obsidian button.platform-tool-btn,
 .platform-tool-btn {
   display: grid;
   align-content: center;
   justify-items: center;
-  gap: 2px;
+  gap: 4px;
   width: 100%;
   min-width: 0;
-  min-height: 48px;
-  padding: 6px 6px;
-  border-radius: var(--rd-r-md);
+  min-height: 52px;
+  padding: 7px 5px;
+  border-radius: var(--rd-r-sm);
   border: 1px solid var(--c-border);
-  background: var(--c-surface);
+  background: var(--c-surface-2);
   color: var(--c-text);
   text-align: center;
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease, transform 80ms ease;
 }
 
-.dir-obsidian button.platform-tool-btn:hover,
-.platform-tool-btn:hover {
-  border-color: var(--c-border-str);
-  background: var(--c-surface-2);
+@media (hover: hover) {
+  .dir-obsidian #dashboard-modular-tools-dock button.platform-tool-btn:hover:not(:disabled),
+  .dir-obsidian button.platform-tool-btn:hover:not(:disabled) {
+    border-color: var(--c-accent);
+    background: var(--c-surface-3);
+    color: var(--c-text);
+  }
 }
 
+.dir-obsidian #dashboard-modular-tools-dock button.platform-tool-btn.is-active,
 .dir-obsidian button.platform-tool-btn.is-active,
 .platform-tool-btn.is-active {
   border-color: var(--c-accent);
-  background: color-mix(in srgb, var(--c-accent) 20%, var(--c-surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 55%, transparent);
+  background: var(--c-accent-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 60%, transparent);
   color: var(--c-text);
 }
 
 .platform-tool-btn-title {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 650;
-  line-height: 1.2;
-}
-
-.platform-tool-btn-hint {
-  font-size: 10px;
-  color: var(--c-text-2);
   line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .platform-scan-card {
@@ -3660,11 +3749,12 @@ body[data-output-role="final-output"] #ai-settings-page {
   color: var(--c-accent);
 }
 
+.dir-obsidian #dashboard-modular-tools-dock button.platform-tool-btn,
 .dir-obsidian button.platform-tool-btn,
 .platform-tool-btn {
-  min-height: 60px;
-  padding: 7px 6px;
-  gap: 2px;
+  min-height: 54px;
+  padding: 7px 5px;
+  gap: 4px;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -3708,8 +3798,9 @@ body[data-output-role="final-output"] #ai-settings-page {
   text-align: center;
 }
 
-/* Hide empty board-game cluster rail in Wargame / RPG mode so phone & tablet stage uses full width */
-body[data-platform-camera-mode="live-track"] #cluster-pads {
+/* Hide empty board-game cluster rail & Control/Active zone switch in Wargame / RPG mode */
+body[data-platform-camera-mode="live-track"] #cluster-pads,
+body[data-platform-wargame-mode="1"] .mobile-zone-switch {
   display: none !important;
 }
 
@@ -3728,12 +3819,256 @@ body[data-platform-camera-mode="live-track"] #cluster-pads {
 }
 
 /* Touch-friendly stage lock: prevent page scroll/zoom while drawing/measuring/revealing Fog on mobile & tablet! */
+body[data-platform-touch-stage="1"] .projection-area,
 body[data-platform-touch-stage="1"] #stage,
+body[data-platform-touch-stage="1"] #room-overlay,
 body[data-platform-touch-stage="1"] #fx-canvas {
   touch-action: none !important;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+
+/* =========================================================================
+   Mobile & Touch Stage Sizing Controls + Fullscreen Touch Draw Mode
+   (Note: .projection-area already has position: sticky, which acts as the
+   containing block for .platform-stage-chrome without breaking sticky invariants.)
+   ========================================================================= */
+
+.platform-stage-chrome {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.platform-stage-chrome[hidden] {
+  display: none !important;
+}
+
+/* On desktop side-by-side layout, split height step isn't needed and Fullscreen pill stays subtle dark glass */
+@media (min-width: 921px) {
+  #platform-stage-size-btn {
+    display: none;
+  }
+
+  .dir-obsidian #platform-stage-chrome button.platform-stage-pill.is-primary {
+    background: rgba(12, 16, 24, 0.72) !important;
+    color: #e2e8f0 !important;
+    border-color: rgba(255, 255, 255, 0.18) !important;
+  }
+
+  .dir-obsidian #platform-stage-chrome button.platform-stage-pill.is-primary:hover:not(:disabled) {
+    background: rgba(12, 16, 24, 0.92) !important;
+    border-color: var(--c-accent) !important;
+    color: var(--c-accent) !important;
+  }
+}
+
+.dir-obsidian button.platform-stage-pill,
+.platform-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px !important;
+  height: auto !important;
+  padding: 5px 11px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  background: rgba(12, 16, 24, 0.80) !important;
+  backdrop-filter: blur(8px);
+  color: #f1f5f9 !important;
+  font-size: 12px !important;
+  font-weight: 650 !important;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+}
+
+.dir-obsidian button.platform-stage-pill.is-active,
+.dir-obsidian button.platform-stage-pill.is-primary,
+.platform-stage-pill.is-active,
+.platform-stage-pill.is-primary {
+  background: var(--c-accent) !important;
+  color: var(--c-accent-fg) !important;
+  border-color: transparent !important;
+}
+
+.dir-obsidian button.platform-stage-pill:disabled {
+  opacity: 0.42;
+}
+
+/* Fullscreen Touch Draw Mode */
+body.platform-mobile-fullscreen-stage {
+  overflow: hidden !important;
+}
+
+body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .projection-area {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 950 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: none !important;
+  padding: 56px 8px 116px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: #070a10 !important;
+  box-sizing: border-box !important;
+}
+
+body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .projection-area .stage {
+  width: min(100%, calc((100dvh - 178px) * var(--board-aspect-num, 1.462))) !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+}
+
+.platform-fs-top-bar {
+  position: fixed;
+  top: 8px;
+  left: 10px;
+  right: 10px;
+  z-index: 965;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.platform-fs-top-bar > * {
+  pointer-events: auto;
+}
+
+.platform-fs-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(12, 16, 24, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 700;
+  backdrop-filter: blur(8px);
+}
+
+.platform-fs-mode-badge.is-active {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+.platform-fs-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.platform-fs-dock {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: max(8px, env(safe-area-inset-bottom));
+  z-index: 965;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 14px;
+  background: rgba(12, 16, 24, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  max-width: 780px;
+  margin-inline: auto;
+}
+
+.platform-fs-subrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.platform-fs-subrow::-webkit-scrollbar,
+.platform-fs-tools::-webkit-scrollbar {
+  display: none;
+}
+
+.platform-fs-colors {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding-left: 4px;
+}
+
+.dir-obsidian button.platform-fs-chip,
+.platform-fs-chip {
+  flex: 0 0 auto;
+  min-height: 32px !important;
+  height: auto !important;
+  padding: 4px 10px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #f1f5f9 !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-fs-chip.is-active,
+.platform-fs-chip.is-active {
+  background: var(--c-accent) !important;
+  color: var(--c-accent-fg) !important;
+  border-color: transparent !important;
+}
+
+.platform-fs-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dir-obsidian button.platform-fs-tool-btn,
+.platform-fs-tool-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 40px !important;
+  height: auto !important;
+  padding: 6px 12px !important;
+  border-radius: 10px !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background: rgba(255, 255, 255, 0.07) !important;
+  color: #e2e8f0 !important;
+  font-size: 12.5px !important;
+  font-weight: 650 !important;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dir-obsidian button.platform-fs-tool-btn.is-active,
+.platform-fs-tool-btn.is-active {
+  background: var(--c-accent) !important;
+  color: var(--c-accent-fg) !important;
+  border-color: transparent !important;
 }
 
 /* Mobile & Tablet touch optimizations (>= 44px comfortable touch targets, larger slider thumbs & color dots) */
@@ -4806,68 +5141,198 @@ body[data-platform-touch-stage="1"] #fx-canvas {
   }
 }
 
-/* Inline Metadata Edit Sheet */
-.bm-edit-sheet {
+/* Dedicated Nested Metadata Edit Popup Modal (#bm-edit-modal-backdrop) */
+.bm-edit-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1260;
+  background: rgba(5, 8, 14, 0.72);
+  backdrop-filter: blur(5px);
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-radius: var(--rd-r-md);
-  border: 1px solid var(--c-accent);
-  background: var(--c-surface);
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  box-sizing: border-box;
 }
 
-.bm-edit-sheet-head {
+.dir-obsidian #battlemap-library-modal .bm-edit-modal {
+  width: min(520px, 100%);
+  max-height: calc(100vh - 36px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--rd-r-lg, 14px);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg-raised);
+  color: var(--c-text);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.bm-edit-modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 13px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--c-border-str);
+  background: var(--c-surface);
 }
 
-.bm-edit-fields {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+.bm-edit-modal-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--c-text);
 }
 
-.bm-field {
+.bm-edit-modal-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 11px;
+  padding: 14px 16px;
+  overflow-y: auto;
+}
+
+.bm-edit-preview-row {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 8px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+}
+
+.bm-edit-preview-thumb {
+  width: 116px;
+  aspect-ratio: 16 / 10;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0a0d12;
+}
+
+.bm-edit-preview-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bm-edit-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
   font-size: 11.5px;
   color: var(--c-text-2);
 }
 
-.dir-obsidian #battlemap-library-modal .bm-field input,
-.dir-obsidian #battlemap-library-modal .bm-field select {
-  min-height: 34px;
-  height: 34px;
-  padding: 0 9px;
-  border-radius: var(--rd-r-sm);
-  border: 1px solid var(--c-border-str);
-  background: var(--c-bg-raised);
+.bm-edit-preview-meta strong {
+  font-size: 12px;
   color: var(--c-text);
-  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.bm-edit-foot {
+.bm-edit-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  color: var(--c-accent-2, var(--c-accent));
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.dir-obsidian-dark .bm-edit-source-link {
+  color: var(--c-accent);
+}
+
+.bm-edit-source-link:hover {
+  text-decoration: underline;
+}
+
+.dir-obsidian #battlemap-library-modal label.bm-field,
+.bm-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 5px;
+  margin: 0;
+  width: 100%;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.dir-obsidian #battlemap-library-modal label.bm-field > span {
+  text-align: left;
+  align-self: flex-start;
+}
+
+.dir-obsidian #battlemap-library-modal .bm-field input,
+.dir-obsidian #battlemap-library-modal .bm-field select {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 13px;
+}
+
+.dir-obsidian #battlemap-library-modal label.bm-edit-check-row,
+.bm-edit-check-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text);
+  cursor: pointer;
+  box-sizing: border-box;
+  text-align: left;
+}
+
+.dir-obsidian #battlemap-library-modal label.bm-edit-check-row > span {
+  text-align: left;
+}
+
+.dir-obsidian #battlemap-library-modal label.bm-edit-check-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.bm-edit-modal-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.bm-edit-meta {
-  font-size: 11px;
-  color: var(--c-text-2);
+  padding: 12px 16px;
+  border-top: 1px solid var(--c-border-str);
+  background: var(--c-surface);
 }
 
 .bm-edit-btns {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 /* Online Sources Strip & Extra Import Panels */
@@ -5158,9 +5623,18 @@ body[data-platform-touch-stage="1"] #fx-canvas {
     border: none;
   }
 
-  .bm-edit-fields,
+  .bm-edit-modal-backdrop {
+    padding: 12px;
+  }
+
+  .bm-edit-preview-row,
   .bm-inline-form-row {
     grid-template-columns: 1fr;
+  }
+
+  .bm-edit-preview-thumb {
+    width: 100%;
+    max-width: 220px;
   }
 
   .bm-tile-grid {

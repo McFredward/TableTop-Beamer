@@ -54,6 +54,9 @@ const TOOL_ICON_PATHS = Object.freeze({
   beam: '<path d="M4 20 20 4"/><path d="M3 14.5 14.5 3" stroke-dasharray="2.5 2.5"/><path d="M9.5 21 21 9.5" stroke-dasharray="2.5 2.5"/>',
   note: '<path d="M20 10c0 5.5-8 11-8 11S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',
   ping: '<circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="9.2" stroke-dasharray="3 3"/>',
+  move: '<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>',
+  expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  shrink: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/>',
   pen: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   highlighter: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
   arrow: '<path d="M5 19 19 5"/><path d="M10 5h9v9"/>',
@@ -200,9 +203,14 @@ let baseDetectBusy = false;
 let lastDetectedBases = [];
 let baseModelStatus = { available: false, running: false, provider: null, probed: false };
 
-// Collapsible drawer & Battlemap library state
+// Collapsible drawer, mobile stage & Battlemap library state
 let gridDrawerOpen = false;
 let battlemapDrawerOpen = false;
+let deploymentDrawerOpen = false;
+let mobileStageSize = "normal"; // "normal" | "tall"
+let mobileFullscreenStage = false;
+let cachedStageRect = null;
+let lastStatusPushAt = 0;
 let battlemapLibrary = [];
 let battlemapCategories = [...DEFAULT_BATTLEMAP_CATEGORIES];
 let battlemapCustomCatalogs = [];
@@ -299,15 +307,23 @@ async function apiJson(url, { method = "GET", body = null } = {}) {
   return data;
 }
 
-function getStageNormPoint(event) {
-  const canvas = document.getElementById("fx-canvas") || document.getElementById("board-image");
-  if (!canvas) return null;
-  const rect = canvas.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
+function getStageNormPointAtClient(clientX, clientY, { useCachedRect = false } = {}) {
+  let rect = useCachedRect ? cachedStageRect : null;
+  if (!rect || !rect.width || !rect.height) {
+    const canvas = document.getElementById("fx-canvas") || document.getElementById("board-image");
+    if (!canvas) return null;
+    rect = canvas.getBoundingClientRect();
+    if (useCachedRect && rect.width && rect.height) cachedStageRect = rect;
+  }
+  if (!rect || !rect.width || !rect.height) return null;
   return [
-    Math.min(1.2, Math.max(-0.2, (event.clientX - rect.left) / rect.width)),
-    Math.min(1.2, Math.max(-0.2, (event.clientY - rect.top) / rect.height)),
+    Math.min(1.2, Math.max(-0.2, (clientX - rect.left) / rect.width)),
+    Math.min(1.2, Math.max(-0.2, (clientY - rect.top) / rect.height)),
   ];
+}
+
+function getStageNormPoint(event, opts = {}) {
+  return getStageNormPointAtClient(event.clientX, event.clientY, opts);
 }
 
 function activeFeatures() {
@@ -338,6 +354,12 @@ function clearPendingMeasure() {
   erasingStroke = false;
   erasedStampsBatch = [];
   fogDragStart = null;
+  cachedStageRect = null;
+  if (activeStagePointerId !== null) {
+    const stage = document.getElementById("stage");
+    try { stage?.releasePointerCapture?.(activeStagePointerId); } catch {}
+    activeStagePointerId = null;
+  }
   window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(null);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler?.(null);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
@@ -713,6 +735,7 @@ function computeProjectedSceneKey() {
 
 async function runAnonymousBaseScan({ silent = false } = {}) {
   if (baseDetectBusy || !activeBoardId) return;
+  if (isTouchDrawingActive()) return;
   baseDetectBusy = true;
   if (!silent) patchDashboardDynamicState();
   try {
@@ -1166,8 +1189,13 @@ function shouldDockModularTools() {
   return !hasRoomAnims && !hasInsideAnims && !hasOutsideAnims;
 }
 
-function setStatus(msg) {
+function setStatus(msg, { throttle = false } = {}) {
   statusMessage = msg || "";
+  if (throttle) {
+    const now = performance.now();
+    if (now - lastStatusPushAt < 80) return;
+    lastStatusPushAt = now;
+  }
   const el = document.getElementById("platform-tools-status");
   if (el) el.textContent = statusMessage;
 }
@@ -1259,11 +1287,294 @@ function syncBuiltinWargameBoardGuards() {
   }
 }
 
+function isTouchDrawingActive() {
+  return Boolean(
+    freehandPoints ||
+    fogDragStart ||
+    aimingStampStart ||
+    rulerDragStart ||
+    erasingStroke ||
+    draggingStampId,
+  );
+}
+
+function isStageToolActive() {
+  return Boolean(hasDashboardTools() && (activeTool !== "none" || isTouchDrawingActive()));
+}
+
 function syncTouchStageLock() {
   if (typeof document === "undefined" || !document.body) return;
-  const active = hasDashboardTools() && (activeTool !== "none" || Boolean(draggingStampId));
+  const active = isStageToolActive();
   if (active) document.body.dataset.platformTouchStage = "1";
   else delete document.body.dataset.platformTouchStage;
+  const dockMode = shouldDockModularTools();
+  if (dockMode) document.body.dataset.platformWargameMode = "1";
+  else delete document.body.dataset.platformWargameMode;
+  if (dockMode && mobileStageSize === "tall") document.body.dataset.platformStageSize = "tall";
+  else delete document.body.dataset.platformStageSize;
+  const fsActive = Boolean(mobileFullscreenStage && hasDashboardTools());
+  document.body.classList.toggle("platform-mobile-fullscreen-stage", fsActive);
+}
+
+function setMobileFullscreenStage(enabled) {
+  const next = Boolean(enabled) && hasDashboardTools();
+  if (mobileFullscreenStage === next) return;
+  mobileFullscreenStage = next;
+  cachedStageRect = null;
+  syncTouchStageLock();
+  renderMobileStageChrome();
+  // Trigger a resize event so stage canvas / zoom geometry refreshes cleanly
+  try { window.dispatchEvent(new Event("resize")); } catch {}
+}
+
+function setMobileStageSize(nextSize) {
+  const clean = nextSize === "tall" ? "tall" : "normal";
+  if (mobileStageSize === clean) return;
+  mobileStageSize = clean;
+  cachedStageRect = null;
+  syncTouchStageLock();
+  renderMobileStageChrome();
+  try { window.dispatchEvent(new Event("resize")); } catch {}
+}
+
+function renderMobileStageChrome() {
+  if (typeof document === "undefined") return;
+  const area = document.querySelector(".projection-area");
+  if (!area) return;
+
+  const showChrome = hasDashboardTools() && shouldDockModularTools();
+  let chrome = document.getElementById("platform-stage-chrome");
+  let fsTop = document.getElementById("platform-fs-top-bar");
+  let fsDock = document.getElementById("platform-fs-dock");
+
+  if (!showChrome) {
+    chrome?.remove();
+    fsTop?.remove();
+    fsDock?.remove();
+    return;
+  }
+
+  const stopStageBubble = (el) => {
+    for (const evt of ["pointerdown", "pointermove", "pointerup", "touchstart", "mousedown", "click"]) {
+      el.addEventListener(evt, (e) => e.stopPropagation());
+    }
+  };
+
+  // 1. Compact Floating Stage Size / Fullscreen Pill (top-right of .projection-area in split view)
+  if (!chrome) {
+    chrome = document.createElement("div");
+    chrome.id = "platform-stage-chrome";
+    chrome.className = "platform-stage-chrome";
+    stopStageBubble(chrome);
+    area.append(chrome);
+  }
+  chrome.hidden = mobileFullscreenStage;
+  if (!mobileFullscreenStage) {
+    chrome.replaceChildren();
+    const sizeBtn = document.createElement("button");
+    sizeBtn.id = "platform-stage-size-btn";
+    sizeBtn.type = "button";
+    sizeBtn.className = mobileStageSize === "tall" ? "platform-stage-pill is-active" : "platform-stage-pill";
+    sizeBtn.textContent = mobileStageSize === "tall" ? "Compact" : "Larger";
+    sizeBtn.title = mobileStageSize === "tall" ? "Return board to compact height" : "Make board larger for easier drawing";
+    sizeBtn.addEventListener("click", () => setMobileStageSize(mobileStageSize === "tall" ? "normal" : "tall"));
+
+    const fsBtn = document.createElement("button");
+    fsBtn.id = "platform-stage-fullscreen-btn";
+    fsBtn.type = "button";
+    fsBtn.className = "platform-stage-pill is-primary";
+    const ic = createToolIconSvg("expand", "platform-chip-icon");
+    if (ic) fsBtn.append(ic);
+    fsBtn.append(document.createTextNode("Fullscreen"));
+    fsBtn.title = "Expand board to fullscreen drawing mode";
+    fsBtn.addEventListener("click", () => setMobileFullscreenStage(true));
+
+    chrome.append(sizeBtn, fsBtn);
+  }
+
+  // 2. Fullscreen Touch Draw Mode Bars (ONLY rendered when fullscreen draw mode is active)
+  if (!mobileFullscreenStage) {
+    fsTop?.remove();
+    fsDock?.remove();
+    return;
+  }
+
+  if (!fsTop) {
+    fsTop = document.createElement("div");
+    fsTop.id = "platform-fs-top-bar";
+    fsTop.className = "platform-fs-top-bar";
+    stopStageBubble(fsTop);
+    area.append(fsTop);
+  }
+  fsTop.replaceChildren();
+
+  const undoMgr = window.TT_BEAMER_DASHBOARD_UNDO;
+  const activeCard = PRIMARY_TOOL_CARDS.find(c => c.id === activeTool);
+  const modePill = document.createElement("span");
+  modePill.className = activeTool === "none" ? "platform-fs-mode-badge" : "platform-fs-mode-badge is-active";
+  modePill.textContent = activeCard ? activeCard.label : "Pan & Move";
+
+  const topActions = document.createElement("div");
+  topActions.className = "platform-fs-top-actions";
+
+  const fsUndo = document.createElement("button");
+  fsUndo.id = "platform-fs-undo-btn";
+  fsUndo.type = "button";
+  fsUndo.className = "platform-stage-pill";
+  fsUndo.textContent = "↩ Undo";
+  fsUndo.disabled = !undoMgr?.canUndo?.();
+  fsUndo.addEventListener("click", () => void undoMgr?.undo?.());
+
+  const fsRedo = document.createElement("button");
+  fsRedo.id = "platform-fs-redo-btn";
+  fsRedo.type = "button";
+  fsRedo.className = "platform-stage-pill";
+  fsRedo.textContent = "↪ Redo";
+  fsRedo.disabled = !undoMgr?.canRedo?.();
+  fsRedo.addEventListener("click", () => void undoMgr?.redo?.());
+
+  const fsExit = document.createElement("button");
+  fsExit.id = "platform-fs-exit-btn";
+  fsExit.type = "button";
+  fsExit.className = "platform-stage-pill is-primary";
+  const shrinkIc = createToolIconSvg("shrink", "platform-chip-icon");
+  if (shrinkIc) fsExit.append(shrinkIc);
+  fsExit.append(document.createTextNode("Done"));
+  fsExit.addEventListener("click", () => setMobileFullscreenStage(false));
+
+  topActions.append(fsUndo, fsRedo, fsExit);
+  fsTop.append(modePill, topActions);
+
+  if (!fsDock) {
+    fsDock = document.createElement("div");
+    fsDock.id = "platform-fs-dock";
+    fsDock.className = "platform-fs-dock";
+    stopStageBubble(fsDock);
+    area.append(fsDock);
+  }
+  fsDock.replaceChildren();
+
+  // Contextual compact sub-strip in Fullscreen mode (Draw subtools + width + colors OR Fog controls OR Colors)
+  if (activeTool !== "none") {
+    const subStrip = document.createElement("div");
+    subStrip.className = "platform-fs-subrow";
+
+    if (activeTool === "draw") {
+      for (const sub of DRAW_SUBTOOLS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = selectedDrawMode === sub.id ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = sub.label;
+        b.addEventListener("click", () => {
+          selectedDrawMode = sub.id;
+          window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
+          renderDashboardPanel();
+        });
+        subStrip.append(b);
+      }
+      for (const dp of DRAW_WIDTH_PRESETS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = selectedDrawWidthPx === dp.px ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = dp.label[0];
+        b.title = dp.label;
+        b.addEventListener("click", () => {
+          selectedDrawWidthPx = dp.px;
+          renderDashboardPanel();
+        });
+        subStrip.append(b);
+      }
+    } else if (activeTool === "fog") {
+      const fog = snapshot?.fogOfWar ?? { enabled: false };
+      const patchFog = async (patch) => {
+        const res = await apiJson("/api/platform/fog", {
+          method: "PUT",
+          body: { boardId: activeBoardId, fogOfWar: patch },
+        });
+        if (res.snapshot) applySnapshot(res.snapshot);
+      };
+      const tog = document.createElement("button");
+      tog.type = "button";
+      tog.className = fog.enabled ? "platform-fs-chip is-active" : "platform-fs-chip";
+      tog.textContent = fog.enabled ? "Fog: On" : "Fog: Off";
+      tog.addEventListener("click", () => void patchFog({ enabled: !fog.enabled }));
+      subStrip.append(tog);
+      for (const [mId, mLbl] of [["reveal", "Reveal"], ["hide", "Hide"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = selectedFogMode === mId ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = mLbl;
+        b.addEventListener("click", () => { selectedFogMode = mId; renderDashboardPanel(); });
+        subStrip.append(b);
+      }
+      for (const [sId, sLbl] of [["rect", "Rect"], ["circle", "Circle"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = selectedFogShape === sId ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = sLbl;
+        b.addEventListener("click", () => { selectedFogShape = sId; renderDashboardPanel(); });
+        subStrip.append(b);
+      }
+    }
+
+    if (activeTool !== "fog" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
+      const colorsWrap = document.createElement("div");
+      colorsWrap.className = "platform-fs-colors";
+      for (const sw of COLOR_SWATCHES) {
+        const dot = document.createElement("button");
+        dot.type = "button";
+        dot.className = selectedColor?.toLowerCase() === sw.hex.toLowerCase() ? "platform-color-swatch is-active" : "platform-color-swatch";
+        dot.style.backgroundColor = sw.hex;
+        dot.title = sw.label;
+        dot.setAttribute("aria-label", sw.label);
+        dot.addEventListener("click", () => {
+          selectedColor = sw.hex;
+          renderDashboardPanel();
+        });
+        colorsWrap.append(dot);
+      }
+      subStrip.append(colorsWrap);
+    }
+
+    if (subStrip.childElementCount > 0) fsDock.append(subStrip);
+  }
+
+  // Main scrollable 1-tap Tool Strip
+  const toolStrip = document.createElement("div");
+  toolStrip.className = "platform-fs-tools";
+
+  const moveBtn = document.createElement("button");
+  moveBtn.type = "button";
+  moveBtn.dataset.fsToolId = "none";
+  moveBtn.className = activeTool === "none" ? "platform-fs-tool-btn is-active" : "platform-fs-tool-btn";
+  const mIc = createToolIconSvg("move", "platform-chip-icon");
+  if (mIc) moveBtn.append(mIc);
+  moveBtn.append(document.createTextNode("Pan"));
+  moveBtn.addEventListener("click", () => {
+    clearPendingMeasure();
+    activeTool = "none";
+    syncTouchStageLock();
+    renderDashboardPanel();
+  });
+  toolStrip.append(moveBtn);
+
+  for (const card of PRIMARY_TOOL_CARDS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.fsToolId = card.id;
+    btn.className = activeTool === card.id ? "platform-fs-tool-btn is-active" : "platform-fs-tool-btn";
+    const ic = createToolIconSvg(card.id, "platform-chip-icon");
+    if (ic) btn.append(ic);
+    btn.append(document.createTextNode(card.label.split(" / ")[0]));
+    btn.addEventListener("click", () => {
+      clearPendingMeasure();
+      activeTool = activeTool === card.id ? "none" : card.id;
+      syncTouchStageLock();
+      renderDashboardPanel();
+    });
+    toolStrip.append(btn);
+  }
+  fsDock.append(toolStrip);
 }
 
 function syncDashboardToolButtonVisibility() {
@@ -1558,7 +1869,7 @@ function patchDashboardDynamicState() {
     if (fpsSel.value !== curFps) fpsSel.value = curFps;
   }
 
-  // 2. Quickbar Undo / Redo / Delete / Clear states
+  // 2. Quickbar Undo / Redo / Delete / Clear states (Dock + Fullscreen top bar)
   const undoMgr = window.TT_BEAMER_DASHBOARD_UNDO;
   const undoBtn = host.querySelector("#platform-undo-btn");
   if (undoBtn) {
@@ -1570,6 +1881,10 @@ function patchDashboardDynamicState() {
     redoBtn.disabled = !undoMgr?.canRedo?.();
     redoBtn.title = undoMgr?.peekRedo?.()?.label ? `Redo: ${undoMgr.peekRedo().label} (Ctrl+Y)` : "Redo (Ctrl+Y)";
   }
+  const fsUndoBtn = document.getElementById("platform-fs-undo-btn");
+  if (fsUndoBtn) fsUndoBtn.disabled = !undoMgr?.canUndo?.();
+  const fsRedoBtn = document.getElementById("platform-fs-redo-btn");
+  if (fsRedoBtn) fsRedoBtn.disabled = !undoMgr?.canRedo?.();
   const delBtn = host.querySelector("#platform-delete-selected-btn");
   if (delBtn) {
     delBtn.disabled = !selectedObject;
@@ -1639,6 +1954,7 @@ function renderDashboardPanel({ force = false } = {}) {
   syncCameraRowLiveTrackSwitch();
   syncBuiltinWargameBoardGuards();
   syncTouchStageLock();
+  renderMobileStageChrome();
   const dockHost = document.getElementById("dashboard-modular-tools-dock");
   const drawerHost = document.getElementById("dashboard-platform-tools");
   const dockMode = shouldDockModularTools();
@@ -1682,7 +1998,7 @@ function renderDashboardPanel({ force = false } = {}) {
   const unit = size?.unit || "in";
   const undoMgr = window.TT_BEAMER_DASHBOARD_UNDO;
 
-  // 1a. Header + Physical Scale Chip
+  // 1. Clean Header Bar (Mode Title + Physical Scale Chip)
   if (dockMode) {
     const header = document.createElement("div");
     header.className = "dashboard-panel-heading platform-dock-header";
@@ -1698,52 +2014,7 @@ function renderDashboardPanel({ force = false } = {}) {
     host.append(header);
   }
 
-  // Live rectified camera toggle + FPS selector
-  if (f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot") {
-    const liveOn = liveCamera.isEnabled();
-    const liveRow = document.createElement("div");
-    liveRow.className = "platform-live-row";
-
-    const liveSwitch = document.createElement("button");
-    liveSwitch.id = "platform-live-camera-switch";
-    liveSwitch.type = "button";
-    liveSwitch.className = "dashboard-switch platform-live-switch";
-    liveSwitch.setAttribute("role", "switch");
-    liveSwitch.setAttribute("aria-checked", liveOn ? "true" : "false");
-    const lbl = document.createElement("span");
-    lbl.className = "dashboard-switch-label";
-    const dot = document.createElement("span");
-    dot.className = `platform-live-dot${liveOn && liveCameraState.streaming ? " is-live" : ""}`;
-    dot.setAttribute("aria-hidden", "true");
-    const txt = document.createElement("span");
-    txt.textContent = "Live camera";
-    const stateSpan = document.createElement("span");
-    stateSpan.className = "platform-live-state";
-    stateSpan.textContent = formatLiveCameraStateText(liveOn);
-    lbl.append(dot, txt, stateSpan);
-    const track = document.createElement("span");
-    track.className = "dashboard-switch-track";
-    track.setAttribute("aria-hidden", "true");
-    liveSwitch.append(lbl, track);
-    liveSwitch.addEventListener("click", () => void setDashboardLiveCameraMode(!liveCamera.isEnabled()));
-
-    const fpsSel = document.createElement("select");
-    fpsSel.id = "platform-live-fps-select";
-    fpsSel.className = "platform-fps-select";
-    fpsSel.setAttribute("aria-label", "Live camera FPS");
-    fpsSel.title = "Target framerate for live tabletop camera";
-    const curFps = liveCamera.getTargetFps?.() || getPreferredLiveCameraFps();
-    const fpsChoices = LIVE_FPS_OPTIONS.includes(curFps) ? LIVE_FPS_OPTIONS : [...LIVE_FPS_OPTIONS, curFps].sort((a, b) => a - b);
-    for (const val of fpsChoices) {
-      fpsSel.add(new Option(`${val} fps`, String(val), val === curFps, val === curFps));
-    }
-    fpsSel.addEventListener("change", () => void setDashboardLiveCameraFps(Number(fpsSel.value)));
-
-    liveRow.append(liveSwitch, fpsSel);
-    host.append(liveRow);
-  }
-
-  // 1a-bis. Prominent Battlemap Hero Card & Tile Library Entry (Top of Wargame / RPG Dock)
+  // 2. Section 1 — Scene & Battlemap Card (Primary entry point right at top!)
   if (f.physicalScale) {
     ensureBattlemapFileInput();
     const bm = snapshot?.battlemap ?? null;
@@ -1774,7 +2045,7 @@ function renderDashboardPanel({ force = false } = {}) {
     const bmTitleWrap = document.createElement("div");
     bmTitleWrap.className = "platform-bm-card-title-wrap";
     const bmTitle = document.createElement("span");
-    bmTitle.className = "platform-field-label";
+    bmTitle.className = "platform-section-title";
     bmTitle.textContent = "Battlemap";
     const bmCountBadge = document.createElement("span");
     bmCountBadge.className = "platform-drawer-badge";
@@ -1844,7 +2115,7 @@ function renderDashboardPanel({ force = false } = {}) {
       bmCard.append(activeStrip);
     }
 
-    // Primary Action Row: Single prominent Battlemap Library CTA (Upload & Online live inside Library!)
+    // Primary Action Row: Single prominent Battlemap Library CTA
     const bmCtaRow = document.createElement("div");
     bmCtaRow.className = "platform-bm-cta-row";
 
@@ -1906,11 +2177,11 @@ function renderDashboardPanel({ force = false } = {}) {
     } else {
       const dropHint = document.createElement("span");
       dropHint.className = "platform-field-hint platform-bm-drop-hint";
-      dropHint.textContent = "Drop JPG, PNG, WEBP, MP4, WEBM, .zip or .dd2vtt here — or browse free Online Libraries.";
+      dropHint.textContent = "Drop images, videos, .zip or .dd2vtt here — or browse free Online Libraries.";
       bmCard.append(dropHint);
     }
 
-    // Attached Collapsible Display & Masking Controls Drawer (keeps sliders tidy & DOM-stable!)
+    // Attached Collapsible Display & Masking Controls Drawer
     const bmDet = document.createElement("details");
     bmDet.id = "platform-battlemap-drawer";
     bmDet.className = "platform-drawer-card platform-bm-settings-drawer";
@@ -1958,7 +2229,6 @@ function renderDashboardPanel({ force = false } = {}) {
       fitRow.append(rotBtn);
       bmBody.append(fitRow);
 
-      // If map came from a .dd2vtt / .uvtt file with embedded grid size, offer 1-click grid match!
       if (activeLibItem?.settings?.gridCols && size?.width > 0) {
         const matchRow = document.createElement("div");
         matchRow.className = "platform-compact-chips";
@@ -2024,7 +2294,6 @@ function renderDashboardPanel({ force = false } = {}) {
       brRow.append(document.createTextNode("Brightness"), brRange, brVal);
       bmBody.append(brRow);
 
-      // Dashboard Battlemap overlay blend slider (default 0% = pure live camera view only!)
       const dashMapOp = Number(snapshot?.config?.surface?.dashboardBattlemapOpacity ?? 0);
       const dashOpRow = document.createElement("div");
       dashOpRow.className = "platform-slider-row";
@@ -2055,7 +2324,6 @@ function renderDashboardPanel({ force = false } = {}) {
       dashOpRow.append(document.createTextNode("Dashboard map"), dashOpRange, dashOpVal);
       bmBody.append(dashOpRow);
 
-      // Battlemap Object Blackout controls (pure black #000000 silhouette over every figure on table!)
       const blkRow = document.createElement("div");
       blkRow.className = "platform-compact-chips";
       const blkOn = bm.blackoutBases !== false && snapshot?.baseDetectionOptions?.blackoutBases !== false;
@@ -2115,63 +2383,47 @@ function renderDashboardPanel({ force = false } = {}) {
     host.append(bmCard);
   }
 
-  // 1b. Quickbar: Undo / Redo / Delete / Clear all
-  const quickBar = document.createElement("div");
-  quickBar.className = "platform-quickbar";
-
-  const undoBtn = document.createElement("button");
-  undoBtn.id = "platform-undo-btn";
-  undoBtn.type = "button";
-  undoBtn.className = "rd-btn rd-btn-ghost platform-quick-btn";
-  undoBtn.textContent = "↩ Undo";
-  undoBtn.title = undoMgr?.peekUndo?.()?.label ? `Undo: ${undoMgr.peekUndo().label} (Ctrl+Z)` : "Undo (Ctrl+Z)";
-  undoBtn.disabled = !undoMgr?.canUndo?.();
-  undoBtn.addEventListener("click", () => void undoMgr?.undo?.());
-
-  const redoBtn = document.createElement("button");
-  redoBtn.id = "platform-redo-btn";
-  redoBtn.type = "button";
-  redoBtn.className = "rd-btn rd-btn-ghost platform-quick-btn";
-  redoBtn.textContent = "↪ Redo";
-  redoBtn.title = undoMgr?.peekRedo?.()?.label ? `Redo: ${undoMgr.peekRedo().label} (Ctrl+Y)` : "Redo (Ctrl+Y)";
-  redoBtn.disabled = !undoMgr?.canRedo?.();
-  redoBtn.addEventListener("click", () => void undoMgr?.redo?.());
-
-  const delSelBtn = document.createElement("button");
-  delSelBtn.id = "platform-delete-selected-btn";
-  delSelBtn.type = "button";
-  delSelBtn.className = selectedObject ? "rd-btn rd-btn-ghost platform-quick-btn is-danger" : "rd-btn rd-btn-ghost platform-quick-btn";
-  delSelBtn.textContent = "Delete";
-  delSelBtn.title = "Delete selected item (Del / Entf)";
-  delSelBtn.disabled = !selectedObject;
-  delSelBtn.addEventListener("click", () => deleteSelectedObject());
-
-  const clearAllBtn = document.createElement("button");
-  clearAllBtn.id = "platform-clear-all-btn";
-  clearAllBtn.type = "button";
-  clearAllBtn.className = hasActiveTransientTools() ? "rd-btn rd-btn-ghost platform-quick-btn is-danger" : "rd-btn rd-btn-ghost platform-quick-btn";
-  clearAllBtn.textContent = "Clear all";
-  clearAllBtn.title = "Clear all measurements, overlays & deployment guides (Ctrl+Z to undo)";
-  clearAllBtn.disabled = !hasActiveTransientTools();
-  clearAllBtn.addEventListener("click", () => void clearAllOverlays({ recordUndo: true }));
-
-  quickBar.append(undoBtn, redoBtn, delSelBtn, clearAllBtn);
-  host.append(quickBar);
-
-  // 1c. Stateless 3×3 Tabletop Tool Grid + Contextual Sub-Options
+  // 3. Section 2 — Tabletop Tools Card (Active Mode Banner + 3×3 Grid + Contextual Options + Quick Actions + On the Table)
   if (f.measuringTools) {
-    const toolSection = document.createElement("div");
-    toolSection.className = "platform-subblock";
+    const toolsCard = document.createElement("section");
+    toolsCard.id = "platform-tools-card";
+    toolsCard.className = "platform-section-card platform-tools-card";
+
+    const toolsHead = document.createElement("div");
+    toolsHead.className = "platform-section-head";
     const toolHeading = document.createElement("span");
-    toolHeading.className = "platform-field-label";
-    toolHeading.textContent = "Tools";
+    toolHeading.className = "platform-section-title";
+    toolHeading.textContent = "Tabletop Tools";
+
+    const activeCardInfo = PRIMARY_TOOL_CARDS.find(c => c.id === activeTool);
+    if (activeCardInfo) {
+      const exitToolBtn = document.createElement("button");
+      exitToolBtn.id = "platform-active-tool-pill";
+      exitToolBtn.type = "button";
+      exitToolBtn.className = "platform-mode-pill is-active";
+      exitToolBtn.textContent = `${activeCardInfo.label} · Done ×`;
+      exitToolBtn.title = "Exit active tool and return to dragging overlays (Esc)";
+      exitToolBtn.addEventListener("click", () => {
+        clearPendingMeasure();
+        activeTool = "none";
+        syncTouchStageLock();
+        setStatus("Drag any placed overlay to move it, or pick a tool.");
+        renderDashboardPanel();
+      });
+      toolsHead.append(toolHeading, exitToolBtn);
+    } else {
+      const idleBadge = document.createElement("span");
+      idleBadge.className = "platform-mode-pill";
+      idleBadge.textContent = "Drag overlays";
+      toolsHead.append(toolHeading, idleBadge);
+    }
 
     const toolGrid = document.createElement("div");
     toolGrid.id = "platform-primary-tool-grid";
     toolGrid.className = "platform-tool-grid";
 
     const toolStatusTips = {
-      none: "Drag any placed overlay to move it, or tap a DM tool above.",
+      none: "Drag any placed overlay to move it, or tap a tool above.",
       ruler: "Tap 2 points (or drag) to measure live distance on the table.",
       fog: `Drag ${selectedFogShape === "circle" ? "a circle" : "a box"} on the table to ${selectedFogMode === "hide" ? "hide" : "reveal"} Fog of War.`,
       draw: selectedDrawMode === "eraser"
@@ -2193,16 +2445,14 @@ function renderDashboardPanel({ force = false } = {}) {
       btn.type = "button";
       btn.className = isActive ? "platform-tool-btn is-active" : "platform-tool-btn";
       btn.dataset.toolId = card.id;
+      btn.title = `${card.label} — ${card.hint}`;
       btn.setAttribute("aria-pressed", isActive ? "true" : "false");
       const iconEl = createToolIconSvg(card.id);
       const titleSpan = document.createElement("span");
       titleSpan.className = "platform-tool-btn-title";
       titleSpan.textContent = card.label;
-      const hintSpan = document.createElement("span");
-      hintSpan.className = "platform-tool-btn-hint";
-      hintSpan.textContent = card.hint;
       if (iconEl) btn.append(iconEl);
-      btn.append(titleSpan, hintSpan);
+      btn.append(titleSpan);
       btn.addEventListener("click", () => {
         clearPendingMeasure();
         activeTool = (activeTool === card.id) ? "none" : card.id;
@@ -2212,7 +2462,7 @@ function renderDashboardPanel({ force = false } = {}) {
       });
       toolGrid.append(btn);
     }
-    toolSection.append(toolHeading, toolGrid);
+    toolsCard.append(toolsHead, toolGrid);
 
     // Contextual tool options strip directly under the 3×3 VTT grid
     if (activeTool !== "none") {
@@ -2546,95 +2796,63 @@ function renderDashboardPanel({ force = false } = {}) {
           renderDashboardPanel();
         }));
       }
-      toolSection.append(optBox);
+      toolsCard.append(optBox);
     }
 
-    host.append(toolSection);
+    // Quick Action Bar directly beneath Tools (Undo / Redo / Delete / Clear all)
+    const quickBar = document.createElement("div");
+    quickBar.className = "platform-quickbar";
 
-    // 1d. Optional Base Detection Options Card (ONLY shown when Base detection is ON or bases exist!)
-    const baseCount = snapshot?.detectedBases?.length ?? 0;
-    const baseOpts = snapshot?.baseDetectionOptions ?? { snapToBases: true, blackoutBases: true, blackoutPaddingMm: 3 };
-    if (baseDetectTimer || baseCount > 0) {
-      void probeBaseModelStatusOnce();
-      const baseCard = document.createElement("div");
-      baseCard.id = "platform-base-detection-card";
-      baseCard.className = "platform-subblock platform-tool-options";
+    const undoBtn = document.createElement("button");
+    undoBtn.id = "platform-undo-btn";
+    undoBtn.type = "button";
+    undoBtn.className = "rd-btn rd-btn-ghost platform-quick-btn";
+    undoBtn.textContent = "↩ Undo";
+    undoBtn.title = undoMgr?.peekUndo?.()?.label ? `Undo: ${undoMgr.peekUndo().label} (Ctrl+Z)` : "Undo (Ctrl+Z)";
+    undoBtn.disabled = !undoMgr?.canUndo?.();
+    undoBtn.addEventListener("click", () => void undoMgr?.undo?.());
 
-      const baseTitle = document.createElement("span");
-      baseTitle.className = "platform-field-label";
-      const aiTag = snapshot?.battlemap?.src ? " · Pixel-Mask" : (baseModelStatus.available ? " · Auto-Mask" : "");
-      baseTitle.textContent = `Object masking (${baseCount} ${baseCount === 1 ? "object" : "objects"})${aiTag}`;
+    const redoBtn = document.createElement("button");
+    redoBtn.id = "platform-redo-btn";
+    redoBtn.type = "button";
+    redoBtn.className = "rd-btn rd-btn-ghost platform-quick-btn";
+    redoBtn.textContent = "↪ Redo";
+    redoBtn.title = undoMgr?.peekRedo?.()?.label ? `Redo: ${undoMgr.peekRedo().label} (Ctrl+Y)` : "Redo (Ctrl+Y)";
+    redoBtn.disabled = !undoMgr?.canRedo?.();
+    redoBtn.addEventListener("click", () => void undoMgr?.redo?.());
 
-      const toggleRow = document.createElement("div");
-      toggleRow.className = "platform-compact-chips";
+    const delSelBtn = document.createElement("button");
+    delSelBtn.id = "platform-delete-selected-btn";
+    delSelBtn.type = "button";
+    delSelBtn.className = selectedObject ? "rd-btn rd-btn-ghost platform-quick-btn is-danger" : "rd-btn rd-btn-ghost platform-quick-btn";
+    delSelBtn.textContent = "Delete";
+    delSelBtn.title = "Delete selected item (Del / Entf)";
+    delSelBtn.disabled = !selectedObject;
+    delSelBtn.addEventListener("click", () => deleteSelectedObject());
 
-      const snapBtn = document.createElement("button");
-      snapBtn.id = "platform-snap-bases-btn";
-      snapBtn.type = "button";
-      const snapOn = baseOpts.snapToBases !== false;
-      snapBtn.className = snapOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      snapBtn.textContent = snapOn ? "Snap to objects: On" : "Snap to objects: Off";
-      snapBtn.title = "Snap Measure, Radius, Cone & Beam directly to detected tabletop objects";
-      snapBtn.addEventListener("click", () => void updateBaseDetectionOptions({ snapToBases: !snapOn }));
+    const clearAllBtn = document.createElement("button");
+    clearAllBtn.id = "platform-clear-all-btn";
+    clearAllBtn.type = "button";
+    clearAllBtn.className = hasActiveTransientTools() ? "rd-btn rd-btn-ghost platform-quick-btn is-danger" : "rd-btn rd-btn-ghost platform-quick-btn";
+    clearAllBtn.textContent = "Clear all";
+    clearAllBtn.title = "Clear all measurements, overlays & deployment guides (Ctrl+Z to undo)";
+    clearAllBtn.disabled = !hasActiveTransientTools();
+    clearAllBtn.addEventListener("click", () => void clearAllOverlays({ recordUndo: true }));
 
-      const blackoutBtn = document.createElement("button");
-      blackoutBtn.id = "platform-blackout-bases-btn";
-      blackoutBtn.type = "button";
-      const blkOn = baseOpts.blackoutBases !== false;
-      blackoutBtn.className = blkOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      blackoutBtn.textContent = blkOn ? "Blackout on map: On" : "Blackout on map: Off";
-      blackoutBtn.title = "Cut out exact physical figure silhouettes on battlemaps so projector light never hits minis";
-      blackoutBtn.addEventListener("click", async () => {
-        await updateBaseDetectionOptions({ blackoutBases: !blkOn });
-        if (snapshot?.battlemap?.src) {
-          await setActiveBattlemap({ blackoutBases: !blkOn });
-        }
-      });
+    quickBar.append(undoBtn, redoBtn, delSelBtn, clearAllBtn);
+    toolsCard.append(quickBar);
 
-      toggleRow.append(snapBtn, blackoutBtn);
-      baseCard.append(baseTitle, toggleRow);
-      host.append(baseCard);
-    }
-
-    // 1e. 1-Click Deployment Guides Strip
-    const depSection = document.createElement("div");
-    depSection.className = "platform-subblock";
-    const depLabel = document.createElement("span");
-    depLabel.className = "platform-field-label";
-    depLabel.textContent = "Deployment guides";
-    const depChips = document.createElement("div");
-    depChips.id = "platform-deployment-chips";
-    depChips.className = "platform-compact-chips";
-    const curDep = snapshot?.deploymentPreset || "none";
-    for (const dp of DEPLOYMENT_PRESETS) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.dataset.deploymentId = dp.id;
-      b.className = curDep === dp.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      b.textContent = dp.label;
-      b.addEventListener("click", async () => {
-        const res = await apiJson("/api/platform/deployment", {
-          method: "PUT",
-          body: { boardId: activeBoardId, preset: dp.id },
-        });
-        if (res.snapshot) applySnapshot(res.snapshot);
-      });
-      depChips.append(b);
-    }
-    depSection.append(depLabel, depChips);
-    host.append(depSection);
-
-    // 1f. Placed Overlays ("On the table") — ONLY rulers, stamps & legacy rooms (NO Unit 1/2!)
+    // Placed Overlays ("On the table") right inside Tools Card when items exist
     const rulers = snapshot?.rulers ?? [];
     const stamps = snapshot?.stamps ?? [];
     const overlayRooms = snapshot?.boardOverlayRooms ?? [];
     const totalItems = rulers.length + stamps.length + overlayRooms.length;
     if (totalItems > 0) {
       const itemsSection = document.createElement("div");
-      itemsSection.className = "platform-subblock";
+      itemsSection.className = "platform-on-table-wrap";
       const itemsTitle = document.createElement("span");
-      itemsTitle.className = "platform-field-label";
-      itemsTitle.textContent = `On the table (${totalItems}) — click to select, Del to remove`;
+      itemsTitle.className = "platform-field-hint";
+      itemsTitle.textContent = `On the table (${totalItems}) — tap to select`;
 
       const chipWrap = document.createElement("div");
       chipWrap.className = "platform-object-chips";
@@ -2773,11 +2991,25 @@ function renderDashboardPanel({ force = false } = {}) {
         itemsSection.append(card);
       }
 
-      host.append(itemsSection);
+      toolsCard.append(itemsSection);
     }
+
+    host.append(toolsCard);
   }
 
-  // 1g. Collapsible Grid Drawer (Square / Hex / Ticks, real physical size, opacity, color, offset)
+  // 4. Section 3 — Table Overlays & Camera Card (Grid + Deployment Guides + Live Camera + Optional Masking)
+  const setupCard = document.createElement("section");
+  setupCard.id = "platform-setup-card";
+  setupCard.className = "platform-section-card platform-setup-card";
+  const setupHead = document.createElement("div");
+  setupHead.className = "platform-section-head";
+  const setupTitle = document.createElement("span");
+  setupTitle.className = "platform-section-title";
+  setupTitle.textContent = "Table & Camera";
+  setupHead.append(setupTitle);
+  setupCard.append(setupHead);
+
+  // 4a. Collapsible Grid Drawer
   if (f.physicalScale) {
     const surface = cfg?.surface ?? {};
     const grid = surface.gridOverlay ?? { enabled: false, kind: "square", spacing: 1, unit: "in", opacity: 0.28, color: "#94a3b8", offsetX: 0, offsetY: 0 };
@@ -2925,7 +3157,147 @@ function renderDashboardPanel({ force = false } = {}) {
 
     gridBody.append(offXRow, offYRow);
     gridDet.append(gridSum, gridBody);
-    host.append(gridDet);
+    setupCard.append(gridDet);
+  }
+
+  // 4b. Collapsible Deployment Guides Drawer (stays tidy during RPG play; expands when active)
+  if (f.measuringTools) {
+    const curDep = snapshot?.deploymentPreset || "none";
+    const curDepLabel = DEPLOYMENT_PRESETS.find(d => d.id === curDep)?.label || "Off";
+    const depDet = document.createElement("details");
+    depDet.id = "platform-deployment-drawer";
+    depDet.className = "platform-drawer-card";
+    if (deploymentDrawerOpen || curDep !== "none") depDet.open = true;
+    depDet.addEventListener("toggle", () => {
+      if (depDet.open === deploymentDrawerOpen) return;
+      deploymentDrawerOpen = depDet.open;
+    });
+
+    const depSum = document.createElement("summary");
+    const depSumTitle = document.createElement("span");
+    depSumTitle.textContent = "Deployment zones";
+    const depSumBadge = document.createElement("span");
+    depSumBadge.className = curDep !== "none" ? "platform-drawer-badge is-on" : "platform-drawer-badge";
+    depSumBadge.textContent = curDep !== "none" ? curDepLabel : "Off";
+    depSum.append(depSumTitle, depSumBadge);
+
+    const depBody = document.createElement("div");
+    depBody.className = "platform-drawer-body";
+    const depChips = document.createElement("div");
+    depChips.id = "platform-deployment-chips";
+    depChips.className = "platform-compact-chips";
+    for (const dp of DEPLOYMENT_PRESETS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.deploymentId = dp.id;
+      b.className = curDep === dp.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+      b.textContent = dp.label;
+      b.addEventListener("click", async () => {
+        const res = await apiJson("/api/platform/deployment", {
+          method: "PUT",
+          body: { boardId: activeBoardId, preset: dp.id },
+        });
+        if (res.snapshot) applySnapshot(res.snapshot);
+      });
+      depChips.append(b);
+    }
+    depBody.append(depChips);
+    depDet.append(depSum, depBody);
+    setupCard.append(depDet);
+  }
+
+  // 4c. Live rectified camera toggle + FPS selector (grouped cleanly under Table & Camera)
+  if (f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot") {
+    const liveOn = liveCamera.isEnabled();
+    const liveRow = document.createElement("div");
+    liveRow.className = "platform-live-row";
+
+    const liveSwitch = document.createElement("button");
+    liveSwitch.id = "platform-live-camera-switch";
+    liveSwitch.type = "button";
+    liveSwitch.className = "dashboard-switch platform-live-switch";
+    liveSwitch.setAttribute("role", "switch");
+    liveSwitch.setAttribute("aria-checked", liveOn ? "true" : "false");
+    const lbl = document.createElement("span");
+    lbl.className = "dashboard-switch-label";
+    const dot = document.createElement("span");
+    dot.className = `platform-live-dot${liveOn && liveCameraState.streaming ? " is-live" : ""}`;
+    dot.setAttribute("aria-hidden", "true");
+    const txt = document.createElement("span");
+    txt.textContent = "Live camera";
+    const stateSpan = document.createElement("span");
+    stateSpan.className = "platform-live-state";
+    stateSpan.textContent = formatLiveCameraStateText(liveOn);
+    lbl.append(dot, txt, stateSpan);
+    const track = document.createElement("span");
+    track.className = "dashboard-switch-track";
+    track.setAttribute("aria-hidden", "true");
+    liveSwitch.append(lbl, track);
+    liveSwitch.addEventListener("click", () => void setDashboardLiveCameraMode(!liveCamera.isEnabled()));
+
+    const fpsSel = document.createElement("select");
+    fpsSel.id = "platform-live-fps-select";
+    fpsSel.className = "platform-fps-select";
+    fpsSel.setAttribute("aria-label", "Live camera FPS");
+    fpsSel.title = "Target framerate for live tabletop camera";
+    const curFps = liveCamera.getTargetFps?.() || getPreferredLiveCameraFps();
+    const fpsChoices = LIVE_FPS_OPTIONS.includes(curFps) ? LIVE_FPS_OPTIONS : [...LIVE_FPS_OPTIONS, curFps].sort((a, b) => a - b);
+    for (const val of fpsChoices) {
+      fpsSel.add(new Option(`${val} fps`, String(val), val === curFps, val === curFps));
+    }
+    fpsSel.addEventListener("change", () => void setDashboardLiveCameraFps(Number(fpsSel.value)));
+
+    liveRow.append(liveSwitch, fpsSel);
+    setupCard.append(liveRow);
+  }
+
+  // 4d. Optional Object Masking Options (only when base detection is ON or bases exist)
+  const baseCount = snapshot?.detectedBases?.length ?? 0;
+  const baseOpts = snapshot?.baseDetectionOptions ?? { snapToBases: true, blackoutBases: true, blackoutPaddingMm: 3 };
+  if (f.measuringTools && (baseDetectTimer || baseCount > 0)) {
+    void probeBaseModelStatusOnce();
+    const baseCard = document.createElement("div");
+    baseCard.id = "platform-base-detection-card";
+    baseCard.className = "platform-subblock platform-tool-options";
+
+    const baseTitle = document.createElement("span");
+    baseTitle.className = "platform-field-label";
+    const aiTag = snapshot?.battlemap?.src ? " · Pixel-Mask" : (baseModelStatus.available ? " · Auto-Mask" : "");
+    baseTitle.textContent = `Object masking (${baseCount} ${baseCount === 1 ? "object" : "objects"})${aiTag}`;
+
+    const toggleRow = document.createElement("div");
+    toggleRow.className = "platform-compact-chips";
+
+    const snapBtn = document.createElement("button");
+    snapBtn.id = "platform-snap-bases-btn";
+    snapBtn.type = "button";
+    const snapOn = baseOpts.snapToBases !== false;
+    snapBtn.className = snapOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+    snapBtn.textContent = snapOn ? "Snap to objects: On" : "Snap to objects: Off";
+    snapBtn.title = "Snap Measure, Radius, Cone & Beam directly to detected tabletop objects";
+    snapBtn.addEventListener("click", () => void updateBaseDetectionOptions({ snapToBases: !snapOn }));
+
+    const blackoutBtn = document.createElement("button");
+    blackoutBtn.id = "platform-blackout-bases-btn";
+    blackoutBtn.type = "button";
+    const blkOn = baseOpts.blackoutBases !== false;
+    blackoutBtn.className = blkOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+    blackoutBtn.textContent = blkOn ? "Blackout on map: On" : "Blackout on map: Off";
+    blackoutBtn.title = "Cut out exact physical figure silhouettes on battlemaps so projector light never hits minis";
+    blackoutBtn.addEventListener("click", async () => {
+      await updateBaseDetectionOptions({ blackoutBases: !blkOn });
+      if (snapshot?.battlemap?.src) {
+        await setActiveBattlemap({ blackoutBases: !blkOn });
+      }
+    });
+
+    toggleRow.append(snapBtn, blackoutBtn);
+    baseCard.append(baseTitle, toggleRow);
+    setupCard.append(baseCard);
+  }
+
+  if (setupCard.childElementCount > 1) {
+    host.append(setupCard);
   }
 
   // 1i. Compact Scoreboard Controls (ONLY when side scoreboard is enabled on this board!)
@@ -3740,11 +4112,13 @@ let liveSocketSender = null;
 let lastRulerPreviewSentAt = 0;
 let pendingRulerPreviewTimer = null;
 let pendingRulerPreviewPayload = null;
+let rulerPreviewInFlight = false;
 let lastStampPreviewSentAt = 0;
 let pendingStampPreviewTimer = null;
 let pendingStampPreviewPayload = null;
+let stampPreviewInFlight = false;
 
-function dispatchRulerPreviewNow(ruler) {
+function dispatchRulerPreviewNow(ruler, { forceHttp = false } = {}) {
   lastRulerPreviewSentAt = performance.now();
   const payload = {
     type: "platform-ruler-preview",
@@ -3757,11 +4131,23 @@ function dispatchRulerPreviewNow(ruler) {
       return;
     } catch { /* fall through to HTTP relay */ }
   }
+  if (rulerPreviewInFlight && !forceHttp) {
+    pendingRulerPreviewPayload = ruler ?? null;
+    return;
+  }
+  rulerPreviewInFlight = true;
   void fetch("/api/platform/tools/ruler/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ boardId: activeBoardId, ruler: ruler ?? null }),
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => {
+    rulerPreviewInFlight = false;
+    if (pendingRulerPreviewPayload !== null) {
+      const next = pendingRulerPreviewPayload;
+      pendingRulerPreviewPayload = null;
+      dispatchRulerPreviewNow(next);
+    }
+  });
 }
 
 function sendLiveRulerPreview(ruler, { immediate = false } = {}) {
@@ -3769,10 +4155,12 @@ function sendLiveRulerPreview(ruler, { immediate = false } = {}) {
     clearTimeout(pendingRulerPreviewTimer);
     pendingRulerPreviewTimer = null;
   }
+  const hasWs = typeof liveSocketSender === "function";
+  const minGapMs = hasWs ? 55 : 120;
   const now = performance.now();
-  if (immediate || now - lastRulerPreviewSentAt >= 33) {
+  if (immediate || now - lastRulerPreviewSentAt >= minGapMs) {
     pendingRulerPreviewPayload = null;
-    dispatchRulerPreviewNow(ruler);
+    dispatchRulerPreviewNow(ruler, { forceHttp: immediate && ruler === null });
     return;
   }
   pendingRulerPreviewPayload = ruler ?? null;
@@ -3781,10 +4169,10 @@ function sendLiveRulerPreview(ruler, { immediate = false } = {}) {
     const next = pendingRulerPreviewPayload;
     pendingRulerPreviewPayload = null;
     dispatchRulerPreviewNow(next);
-  }, Math.max(8, 34 - (now - lastRulerPreviewSentAt)));
+  }, Math.max(12, minGapMs - (now - lastRulerPreviewSentAt)));
 }
 
-function dispatchStampPreviewNow(stamp) {
+function dispatchStampPreviewNow(stamp, { forceHttp = false } = {}) {
   lastStampPreviewSentAt = performance.now();
   const payload = {
     type: "platform-stamp-preview",
@@ -3797,11 +4185,23 @@ function dispatchStampPreviewNow(stamp) {
       return;
     } catch { /* fall through to HTTP relay */ }
   }
+  if (stampPreviewInFlight && !forceHttp) {
+    pendingStampPreviewPayload = stamp ?? null;
+    return;
+  }
+  stampPreviewInFlight = true;
   void fetch("/api/platform/tools/stamp/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ boardId: activeBoardId, stamp: stamp ?? null }),
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => {
+    stampPreviewInFlight = false;
+    if (pendingStampPreviewPayload !== null) {
+      const next = pendingStampPreviewPayload;
+      pendingStampPreviewPayload = null;
+      dispatchStampPreviewNow(next);
+    }
+  });
 }
 
 function sendLiveStampPreview(stamp, { immediate = false } = {}) {
@@ -3809,10 +4209,12 @@ function sendLiveStampPreview(stamp, { immediate = false } = {}) {
     clearTimeout(pendingStampPreviewTimer);
     pendingStampPreviewTimer = null;
   }
+  const hasWs = typeof liveSocketSender === "function";
+  const minGapMs = hasWs ? 55 : 120;
   const now = performance.now();
-  if (immediate || now - lastStampPreviewSentAt >= 35) {
+  if (immediate || now - lastStampPreviewSentAt >= minGapMs) {
     pendingStampPreviewPayload = null;
-    dispatchStampPreviewNow(stamp);
+    dispatchStampPreviewNow(stamp, { forceHttp: immediate && stamp === null });
     return;
   }
   pendingStampPreviewPayload = stamp ?? null;
@@ -3821,7 +4223,7 @@ function sendLiveStampPreview(stamp, { immediate = false } = {}) {
     const next = pendingStampPreviewPayload;
     pendingStampPreviewPayload = null;
     dispatchStampPreviewNow(next);
-  }, Math.max(8, 36 - (now - lastStampPreviewSentAt)));
+  }, Math.max(12, minGapMs - (now - lastStampPreviewSentAt)));
 }
 
 function commitMeasurement(startAnchor, endAnchor, isLos) {
@@ -4058,10 +4460,16 @@ function wireStageInteractions() {
       setStatus("Cancelled.");
     } else if (activeTool !== "none") {
       activeTool = "none";
+      syncTouchStageLock();
       setStatus("");
       renderDashboardPanel();
+    } else if (mobileFullscreenStage) {
+      setMobileFullscreenStage(false);
     }
   });
+
+  window.addEventListener("resize", () => { cachedStageRect = null; }, { passive: true });
+  window.addEventListener("scroll", () => { cachedStageRect = null; }, { passive: true });
 
   stage.addEventListener("contextmenu", (event) => {
     if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fogDragStart) {
@@ -4074,9 +4482,12 @@ function wireStageInteractions() {
   stage.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 && event.pointerType === "mouse") return;
     if (!hasDashboardTools()) return;
-    const pt = getStageNormPoint(event);
+    if (event.target.closest?.(".platform-stage-chrome, .platform-fs-dock, .platform-fs-top-bar")) return;
+    if (activeStagePointerId !== null && event.pointerId !== activeStagePointerId) return;
+    cachedStageRect = null;
+    const pt = getStageNormPoint(event, { useCachedRect: true });
     if (!pt) return;
-    const isTouch = event.pointerType === "touch";
+    const isTouch = event.pointerType === "touch" || event.pointerType === "pen";
     const captureStage = () => {
       activeStagePointerId = event.pointerId;
       try { stage.setPointerCapture(event.pointerId); } catch {}
@@ -4259,11 +4670,14 @@ function wireStageInteractions() {
   }, true);
 
   stage.addEventListener("pointermove", (event) => {
-    const pt = getStageNormPoint(event);
+    if (activeStagePointerId !== null && event.pointerId !== activeStagePointerId) return;
+    const isTouch = event.pointerType === "touch" || event.pointerType === "pen";
+    const pt = getStageNormPoint(event, { useCachedRect: activeStagePointerId !== null });
     if (!pt) return;
 
     // 1. Live drag-to-move for selected stamp (including freehand strokes!)
     if (draggingStampId) {
+      if (isTouch) event.preventDefault();
       const st = (snapshot?.stamps ?? []).find(s => s.id === draggingStampId);
       if (st) {
         const rawCenter = [pt[0] + draggingStampOffset[0], pt[1] + draggingStampOffset[1]];
@@ -4287,6 +4701,7 @@ function wireStageInteractions() {
 
     // 2. Live Fog of War drag preview
     if (fogDragStart) {
+      if (isTouch) event.preventDefault();
       const preview = buildFogOperationFromDrag(fogDragStart.point, pt, fogDragStart.mode, fogDragStart.shape, "preview-fog");
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewFogOp?.(preview);
       return;
@@ -4294,9 +4709,10 @@ function wireStageInteractions() {
 
     // 3. Live Freehand Eraser sweep / hover cursor
     if (activeTool === "draw" && selectedDrawMode === "eraser") {
-      const rNorm = getEraserRadiusNorm(event.pointerType === "touch");
+      const rNorm = getEraserRadiusNorm(isTouch);
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
       if (erasingStroke) {
+        if (isTouch) event.preventDefault();
         eraseDrawingAtPoint(pt, rNorm);
       }
       return;
@@ -4306,8 +4722,10 @@ function wireStageInteractions() {
 
     // 3b. Live Freehand sketch stroke (Pen or Highlighter)
     if (freehandPoints) {
+      if (isTouch) event.preventDefault();
       const last = freehandPoints[freehandPoints.length - 1];
-      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 0.004 && freehandPoints.length < 380) {
+      const minStep = isTouch ? 0.006 : 0.004;
+      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= minStep && freehandPoints.length < 320) {
         freehandPoints.push(pt);
         const preview = buildFreehandStamp(freehandPoints, "preview-stamp", selectedDrawMode);
         window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
@@ -4318,6 +4736,7 @@ function wireStageInteractions() {
 
     // 4. Live drag preview for Box / Cone / Beam / Arrow
     if (aimingStampStart) {
+      if (isTouch) event.preventDefault();
       const preview = aimingStampStart.kind === "arrow"
         ? buildArrowStamp(aimingStampStart.point, pt, "preview-stamp")
         : aimingStampStart.kind === "box"
@@ -4333,12 +4752,13 @@ function wireStageInteractions() {
           ? `Box: ${preview.label}`
           : aimingStampStart.kind === "cone"
             ? `${selectedConeLengthIn}" Cone · ${Math.round(preview.rotationDeg)}°`
-            : `${selectedBeamWidthIn}" × ${preview.width}" Beam · ${Math.round(preview.rotationDeg)}°`);
+            : `${selectedBeamWidthIn}" × ${preview.width}" Beam · ${Math.round(preview.rotationDeg)}°`, { throttle: true });
       return;
     }
 
     // 5. Snap highlight while hovering with placement tools
     if (activeTool === "radius" || activeTool === "cone" || activeTool === "beam") {
+      if (isTouch) return;
       const hoverBase = findSnapBaseAtPoint(pt, 1.65);
       window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(hoverBase?.id ?? null);
       return;
@@ -4351,6 +4771,7 @@ function wireStageInteractions() {
       const snapBase = hoverBase && hoverBase.id !== activeStart?.base?.id ? hoverBase : null;
       window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(snapBase?.id ?? null);
       if (!activeStart) return;
+      if (isTouch) event.preventDefault();
 
       const endAnchor = { point: snapBase ? [...snapBase.position] : pt, base: snapBase };
       const seg = resolveMeasureSegment(activeStart, endAnchor);
@@ -4365,16 +4786,20 @@ function wireStageInteractions() {
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
       sendLiveRulerPreview(preview);
       const dist = measureBoardDistance(seg.start, seg.end, snapshot?.config?.physicalSize);
-      setStatus(`Distance: ${formatDistance(dist.distance, dist.unit, 1)}${seg.snapped ? " (rim)" : ""}`);
+      setStatus(`Distance: ${formatDistance(dist.distance, dist.unit, 1)}${seg.snapped ? " (rim)" : ""}`, { throttle: true });
     }
   }, true);
 
   function finishStagePointer(event, cancelled = false) {
+    if (activeStagePointerId !== null && event?.pointerId !== undefined && event.pointerId !== activeStagePointerId) {
+      return;
+    }
+    const pt = cancelled ? null : getStageNormPoint(event, { useCachedRect: true });
+    cachedStageRect = null;
     if (activeStagePointerId !== null) {
       try { stage.releasePointerCapture(activeStagePointerId); } catch {}
       activeStagePointerId = null;
     }
-    const pt = cancelled ? null : getStageNormPoint(event);
 
     // Finish Eraser drag -> record single grouped Undo entry for all erased strokes!
     if (erasingStroke) {
@@ -4555,6 +4980,32 @@ const api = {
   setDashboardLiveCameraMode,
   setDashboardLiveCameraFps,
   isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || erasingStroke || fogDragStart),
+  isStageToolActive,
+  isTouchDrawingActive,
+  hasOverlayHitAtClientPoint(clientX, clientY) {
+    if (!hasDashboardTools() || activeTool !== "none") return false;
+    const pt = getStageNormPointAtClient(clientX, clientY);
+    if (!pt) return false;
+    return Boolean(findObjectAtStagePoint(pt, 1.45));
+  },
+  cancelActiveStroke() {
+    clearPendingMeasure();
+    if (draggingStampId) {
+      const st = (snapshot?.stamps ?? []).find(s => s.id === draggingStampId);
+      if (st && draggingStampStartCenter) {
+        st.center = draggingStampStartCenter;
+        if (draggingStampStartPoints) st.points = draggingStampStartPoints;
+        if (draggingStampStartTarget) st.target = draggingStampStartTarget;
+      }
+      draggingStampId = null;
+      draggingStampStartCenter = null;
+      draggingStampStartPoints = null;
+      draggingStampStartTarget = null;
+      syncTouchStageLock();
+    }
+  },
+  setMobileFullscreenStage,
+  setMobileStageSize,
   openNewBoardWizard,
   closeNewBoardWizard,
   openBattlemapLibrary,
@@ -4568,6 +5019,7 @@ const api = {
       snapshot = null;
     }
     activeTool = "none";
+    mobileFullscreenStage = false;
     lastCalibratedAt = null;
     lastDashboardRenderKey = "";
     lastClassicContentKey = "";
