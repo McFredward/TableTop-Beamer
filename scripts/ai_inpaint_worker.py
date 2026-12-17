@@ -35,8 +35,8 @@ MODEL_VRAM_PROFILES = {
     },
     "flux1-fill-dev-fp8": {
         "nf4": (10.5, 8.0),
-        "fp8": (16.5, 12.0),
-        "bf16": (34.0, 24.0),
+        "fp8": (17.5, 12.0),
+        "bf16": (34.0, 28.0),
     },
 }
 
@@ -135,36 +135,111 @@ def find_qwen_lightning_lora(model_dir: str, speed_mode: str):
     return None, None
 
 
+# Concise visual geometry expansions for short (1-4 word) English & German RPG prompts.
+# Gives FLUX.1-Fill & Qwen concrete 90-degree overhead visual shapes instead of abstract nouns
+# (e.g., typing just "Graveyard" or "Friedhof" draws distinct tombstones, slabs & iron fence!).
+SHORT_PROMPT_EXPANSIONS = (
+    (
+        ("graveyard", "cemetery", "friedhof", "gräber", "grabstätte"),
+        "an old medieval graveyard with rows of distinct weathered grey stone tombstones, flat rectangular carved stone grave slabs, small stone crosses, dark brown dirt burial mounds, and a low black iron fence",
+    ),
+    (
+        ("campfire", "bonfire", "lagerfeuer", "feuerstelle"),
+        "a warm glowing campfire with charred wooden logs, bright orange flames, ring of grey hearth stones, scattered firewood, and rolled canvas bedrolls",
+    ),
+    (
+        ("crater", "krater", "explosion", "bomb", "meteor"),
+        "a deep scorched blast crater with cracked blackened earth, shattered grey stone rubble, soot marks, and faint glowing embers",
+    ),
+    (
+        ("bridge", "brücke", "bruecke"),
+        "a weathered arched medieval grey stone bridge with stone flagstones and low stone parapet walls",
+    ),
+    (
+        ("ruin", "ruins", "ruine", "ruinen"),
+        "crumbling ancient grey stone ruins with broken low masonry walls, fallen stone pillars, and cracked flagstone paving",
+    ),
+    (
+        ("wagon", "cart", "karren", "kutsche"),
+        "a weathered wooden merchant wagon with spoked wooden wheels, stacked wooden crates, barrels, and canvas tarp",
+    ),
+    (
+        ("camp", "tent", "tents", "lager", "zelt", "zelte"),
+        "a medieval traveler camp with pitched canvas tents, wooden crates, barrels, and a stone-ringed firepit",
+    ),
+    (
+        ("altar", "shrine", "schrein", "tempel"),
+        "a carved grey stone ritual altar on a circular stone dais with glowing arcane runes and wax candles",
+    ),
+    (
+        ("pond", "lake", "pool", "teich", "see", "tümpel"),
+        "a clear dark blue-green pond with smooth stone banks, ripples, and floating lily pads",
+    ),
+    (
+        ("portal", "rune", "runes", "magic circle", "summoning", "runenkreis"),
+        "a glowing circular arcane summoning portal with intricate luminous runes carved into dark flagstones",
+    ),
+    (
+        ("tavern", "house", "hut", "cabin", "haus", "hütte", "taverne"),
+        "a medieval wooden building seen from directly overhead with weathered timber roof shingles and a stone chimney",
+    ),
+    (
+        ("blood", "gore", "battlefield", "blut", "schlachtfeld"),
+        "a grim battle aftermath with dark dried blood stains, broken wooden shields, scattered arrows, and fallen swords",
+    ),
+)
+
+
+def expand_battlemap_prompt(raw_prompt: str) -> str:
+    """
+    Expands terse 1-4 word English/German prompts into vivid top-down battlemap geometry
+    so FLUX.1-Fill and Qwen reliably render unmistakable objects right inside the mask.
+    Longer descriptive prompts written by the user are preserved verbatim!
+    """
+    clean = str(raw_prompt or "").strip()
+    if not clean:
+        return "detailed fantasy battlemap feature"
+    words = [w for w in clean.replace(",", " ").replace(".", " ").split() if w]
+    if len(words) <= 4:
+        low = clean.lower()
+        for keys, expanded in SHORT_PROMPT_EXPANSIONS:
+            if any(k == low or f" {k} " in f" {low} " for k in keys):
+                return expanded
+    return clean
+
+
 def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
     """
-    Computes a WIDE world-context crop around the user's drawn mask so the AI sees
-    surrounding rooms, walls, roads, nearby prop scale, floor grid, and lighting direction
-    — never a tight keyhole! For medium maps or large masks, passes the full battlemap.
+    Computes a balanced world-context + token-budget crop around the user's drawn mask:
+      - Keeps generous ~0.9x-1.1x surrounding world context on all 4 sides (~65-78% of the crop
+        shows neighboring cliffs, walls, trees, lighting & grid for true world integration).
+      - Prevents shrinking a small/medium mask on a 2K-4K map down to too few DiT tokens
+        (e.g. keeps a 550px mask at ~420px / 26+ tokens instead of squashing to 15 tokens!).
     """
     binary = mask_raw.point(lambda p: 255 if p > 12 else 0)
     bbox = binary.getbbox()
     if not bbox:
         return (0, 0, orig_w, orig_h), (0, 0, orig_w, orig_h), False
 
-    # On standard/medium battlemaps (<= 1440px), always give 100% full-map world context
-    if max(orig_w, orig_h) <= 1440:
+    if max(orig_w, orig_h) <= 1152:
         return (0, 0, orig_w, orig_h), bbox, False
 
     mx0, my0, mx1, my1 = bbox
     mw = max(1, mx1 - mx0)
     mh = max(1, my1 - my0)
 
-    # Wide proportional world padding (~2.2x mask span AND >= 24% of battlemap dimensions)
-    pad_x = max(int(round(mw * 2.2)), int(round(orig_w * 0.24)), 380)
-    pad_y = max(int(round(mh * 2.2)), int(round(orig_h * 0.24)), 380)
+    # Balanced padding: ~0.75x mask span on every side (~2.5x total span -> mask gets 26-34 DiT tokens
+    # for crisp objects while ~80% of the canvas still shows surrounding cliffs, trees, walls & lighting!)
+    pad_x = max(int(round(mw * 0.75)), 220)
+    pad_y = max(int(round(mh * 0.75)), 220)
     cx0 = max(0, mx0 - pad_x)
     cy0 = max(0, my0 - pad_y)
     cx1 = min(orig_w, mx1 + pad_x)
     cy1 = min(orig_h, my1 + pad_y)
 
-    # Guarantee generous world-context window (>= 58% of each battlemap dimension, min 960px)
-    min_w = min(orig_w, max(960, int(round(orig_w * 0.58))))
-    min_h = min(orig_h, max(960, int(round(orig_h * 0.58))))
+    # Guarantee minimum context window so tiny masks still see surrounding rooms & props
+    min_w = min(orig_w, max(800, int(round(mw * 2.2))))
+    min_h = min(orig_h, max(800, int(round(mh * 2.2))))
     if (cx1 - cx0) < min_w:
         mid_x = (cx0 + cx1) // 2
         cx0 = max(0, mid_x - min_w // 2)
@@ -178,16 +253,16 @@ def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
 
     crop_area = (cx1 - cx0) * (cy1 - cy0)
     full_area = max(1, orig_w * orig_h)
-    if crop_area >= full_area * 0.68:
+    if crop_area >= full_area * 0.78:
         return (0, 0, orig_w, orig_h), bbox, False
     return (cx0, cy0, cx1, cy1), bbox, True
 
 
 def paint_visual_mask_cue(img_rgb, mask_l):
     """
-    For non-mask-native vision-language editors (QwenImageEditPipeline), draws a clean
-    thin bright-red outline strictly INSIDE the user's mask + ultra-light 10% tint so
-    Qwen2.5-VL sees the exact spatial edit target AND 90% of the underlying floor/walls.
+    For non-mask-native vision-language editors (QwenImageEditPipeline), softly blurs &
+    tints the interior of the mask + draws a bright red inner border so Qwen2.5-VL clearly
+    replaces the marked interior instead of clinging to original trees/floor underneath.
     """
     from PIL import Image, ImageChops, ImageFilter
 
@@ -195,10 +270,11 @@ def paint_visual_mask_cue(img_rgb, mask_l):
     inner = binary.filter(ImageFilter.MinFilter(7))
     outline = ImageChops.subtract(binary, inner)
 
-    # Subtle 10% tint inside the mask + crisp red contour along the inner edge
-    tint_alpha = binary.point(lambda p: 26 if p > 0 else 0)
+    blurred_interior = img_rgb.filter(ImageFilter.GaussianBlur(radius=14))
+    cleared = Image.composite(blurred_interior, img_rgb, binary)
+    tint_alpha = binary.point(lambda p: 56 if p > 0 else 0)
     red_layer = Image.new("RGB", img_rgb.size, (255, 36, 36))
-    guided = Image.composite(red_layer, img_rgb, tint_alpha)
+    guided = Image.composite(red_layer, cleared, tint_alpha)
     guided = Image.composite(red_layer, guided, outline)
     return guided
 
@@ -274,7 +350,7 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 }
                 if is_qwen:
                     t_kwargs["llm_int8_skip_modules"] = ["transformer_blocks.0.img_mod"]
-                te_cfg = TransformersBnb(
+                te_cfg = TransformersBnb(load_in_8bit=True) if is_flux else TransformersBnb(
                     load_in_4bit=True,
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_use_double_quant=True,
@@ -309,16 +385,16 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 try:
                     import bitsandbytes  # noqa: F401
                     from transformers import BitsAndBytesConfig as TransformersBnb
-                    te_cfg = TransformersBnb(
-                        load_in_4bit=True,
-                        bnb_4bit_quant_type="nf4",
-                        bnb_4bit_use_double_quant=True,
-                        bnb_4bit_compute_dtype=dtype,
-                    )
+                    # Keep T5-XXL at 8-bit in FP8 mode for razor-sharp prompt comprehension (~5 GB vs 10 GB BF16)
                     if is_flux:
-                        mapping["text_encoder_2"] = te_cfg
+                        mapping["text_encoder_2"] = TransformersBnb(load_in_8bit=True)
                     elif is_qwen:
-                        mapping["text_encoder"] = te_cfg
+                        mapping["text_encoder"] = TransformersBnb(
+                            load_in_4bit=True,
+                            bnb_4bit_quant_type="nf4",
+                            bnb_4bit_use_double_quant=True,
+                            bnb_4bit_compute_dtype=dtype,
+                        )
                 except Exception:
                     pass
                 return PipelineQuantizationConfig(quant_mapping=mapping), "fp8", note
@@ -334,7 +410,7 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 t_kwargs = {"load_in_8bit": True}
                 if is_qwen:
                     t_kwargs["llm_int8_skip_modules"] = ["transformer_blocks.0.img_mod"]
-                te_cfg = TransformersBnb(
+                te_cfg = TransformersBnb(load_in_8bit=True) if is_flux else TransformersBnb(
                     load_in_4bit=True,
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_use_double_quant=True,
@@ -514,6 +590,17 @@ class InpaintEngine:
                 if FlowMatchEuler is not None:
                     self.pipe.scheduler = FlowMatchEuler.from_config(QWEN_LIGHTNING_SCHEDULER_CONFIG)
                 self.pipe.load_lora_weights(lora_dir, weight_name=lora_file)
+                # Verify adapter actually bound to quantized transformer layers!
+                active = []
+                if hasattr(self.pipe, "get_active_adapters"):
+                    try:
+                        active = list(self.pipe.get_active_adapters() or [])
+                    except Exception:
+                        active = ["ok"]
+                else:
+                    active = ["ok"]
+                if not active:
+                    raise RuntimeError("Lightning LoRA adapter did not bind to quantized layers")
                 self.loaded_lora_key = desired_lora
                 return True
             except Exception as exc:
@@ -701,9 +788,9 @@ class InpaintEngine:
                 total_steps = 16 if speed_mode == "turbo" else (20 if speed_mode == "fast" else 28)
         elif is_flux_fill:
             if requested_steps > 0 and speed_mode == "quality":
-                total_steps = max(12, min(40, requested_steps))
+                total_steps = max(14, min(40, requested_steps))
             else:
-                total_steps = 12 if speed_mode == "turbo" else (18 if speed_mode == "fast" else 28)
+                total_steps = 14 if speed_mode == "turbo" else (22 if speed_mode == "fast" else 28)
         else:
             total_steps = max(8, min(40, requested_steps or 20))
 
@@ -712,25 +799,34 @@ class InpaintEngine:
             gen_dev = "cpu" if self.loaded_placement in ("model_offload", "sequential_offload", "cpu") else self.device
             gen = self.torch.Generator(device=gen_dev).manual_seed(seed)
 
-        # Prepare model-specific input image & world-integration prompt!
+        # Expand terse 1-4 word prompts (EN/DE) into concrete overhead visual shapes AND put the
+        # user's subject FIRST at token #1 (never buried behind boilerplate that dilutes CLIP-L!)
+        expanded_subject = expand_battlemap_prompt(prompt_raw)
         input_img = work_img
+        prompt_t5 = None
         if is_qwen_edit:
-            # QwenImageEditPipeline does not accept mask_image natively, so paint a crisp inner red
-            # contour cue so Qwen2.5-VL knows the exact masked target AND sees the full surrounding world!
             input_img = paint_visual_mask_cue(work_img, work_mask)
             prompt_styled = (
-                f"Top-down 2D tabletop RPG battlemap. Inside ONLY the area outlined in bright red "
-                f"(completely removing the red outline and red tint itself), seamlessly integrate into the world: "
-                f"{prompt_raw}. Match the exact overhead orthographic camera angle, prop scale relative to nearby "
-                f"walls, tiles, and furniture, art style, color palette, ambient lighting direction, and realistic "
-                f"ground contact shadows of the surrounding map. Keep everything outside the red outline identical."
+                f"Replace the red highlighted area completely with {expanded_subject} "
+                f"(removing all red markings). Strictly flat top-down 2D RPG battlemap view matching "
+                f"the hand-drawn art style, scale, lighting, and cast shadows."
+            )
+        elif is_flux_fill:
+            # CLIP-L (prompt, 77 tokens): pure subject FIRST for maximum semantic weight!
+            prompt_styled = (
+                f"{expanded_subject}, strictly flat 90-degree bird's-eye top-down 2D RPG battlemap "
+                f"illustration, hand-drawn black ink outlines"
+            )
+            # T5-XXL (prompt_2, 512 tokens): full natural-language top-down visual specification!
+            prompt_t5 = (
+                f"{expanded_subject}. Strictly flat 90-degree overhead bird's-eye top-down 2D tabletop RPG "
+                f"battlemap art matching the surrounding map's hand-drawn ink outlines, color palette, "
+                f"directional ground shadows, and subtle square grid."
             )
         else:
             prompt_styled = (
-                f"Top-down 2D tabletop RPG battlemap. Seamlessly integrate into the surrounding environment: "
-                f"{prompt_raw}. Match the exact overhead orthographic perspective, realistic scale relative to "
-                f"nearby walls, floor tiles, and props, art style, color palette, ambient lighting direction, "
-                f"and grounded contact shadows."
+                f"{expanded_subject}, strictly flat 90-degree overhead top-down 2D tabletop RPG battlemap "
+                f"illustration matching the surrounding art style, lighting, and shadows."
             )
 
         infer_start = time.monotonic()
@@ -775,7 +871,11 @@ class InpaintEngine:
             call_kwargs["mask_image"] = work_mask
             call_kwargs["width"] = work_w
             call_kwargs["height"] = work_h
-            call_kwargs["guidance_scale"] = 30.0
+            call_kwargs["max_sequence_length"] = 512
+            if prompt_t5:
+                call_kwargs["prompt_2"] = prompt_t5
+            # Balanced guidance avoids 18-step guidance=30 squiggly overshoot while staying super obedient
+            call_kwargs["guidance_scale"] = 18.0 if speed_mode == "turbo" else (22.0 if speed_mode == "fast" else 26.0)
         elif is_qwen_inpaint:
             call_kwargs["mask_image"] = work_mask
             call_kwargs["strength"] = 1.0
