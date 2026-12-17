@@ -75,6 +75,8 @@ export function createBattlemapLibraryModal({
 }) {
   let isOpen = false;
   let activeTab = "local"; // "local" | "online"
+  let lastRenderedTab = "local";
+  let activeHoverVideos = new Set();
 
   // Local tab state
   let localCategory = "all";
@@ -120,6 +122,74 @@ export function createBattlemapLibraryModal({
 
   let backdropEl = null;
   let fileInputEl = null;
+
+  function stopAllHoverVideos() {
+    for (const cleanup of activeHoverVideos) {
+      try { cleanup(); } catch {}
+    }
+    activeHoverVideos.clear();
+  }
+
+  function attachVideoHoverPreview(thumbEl, videoSrc, { isOnline = false } = {}) {
+    if (!thumbEl || !videoSrc) return;
+    const resolvedSrc = isOnline && /^https?:\/\//i.test(videoSrc)
+      ? `/api/platform/battlemaps/sources/preview-video?url=${encodeURIComponent(videoSrc)}`
+      : videoSrc;
+    let hoverTimer = null;
+    let videoEl = null;
+
+    const stop = () => {
+      if (hoverTimer) {
+        clearTimeout(hoverTimer);
+        hoverTimer = null;
+      }
+      thumbEl.classList.remove("is-video-previewing");
+      if (videoEl) {
+        try {
+          videoEl.pause();
+          videoEl.removeAttribute("src");
+          videoEl.load();
+        } catch {}
+        videoEl.remove();
+        videoEl = null;
+      }
+      activeHoverVideos.delete(stop);
+    };
+
+    const start = () => {
+      if (videoEl || hoverTimer) return;
+      hoverTimer = setTimeout(() => {
+        hoverTimer = null;
+        if (!thumbEl.isConnected) return;
+        const vid = document.createElement("video");
+        vid.className = "bm-tile-hover-video";
+        vid.muted = true;
+        vid.loop = true;
+        vid.playsInline = true;
+        vid.autoplay = true;
+        vid.preload = "auto";
+        vid.src = resolvedSrc;
+        vid.addEventListener("loadeddata", () => {
+          if (videoEl !== vid) return;
+          vid.classList.add("is-ready");
+          vid.play().catch(() => {});
+        });
+        vid.addEventListener("error", () => {
+          if (videoEl === vid) stop();
+        });
+        videoEl = vid;
+        activeHoverVideos.add(stop);
+        thumbEl.classList.add("is-video-previewing");
+        thumbEl.append(vid);
+        vid.play().catch(() => {});
+      }, 90);
+    };
+
+    thumbEl.addEventListener("mouseenter", start);
+    thumbEl.addEventListener("mouseleave", stop);
+    thumbEl.addEventListener("focus", start);
+    thumbEl.addEventListener("blur", stop);
+  }
 
   function ensureHiddenFileInput() {
     if (fileInputEl && fileInputEl.isConnected) return fileInputEl;
@@ -246,11 +316,11 @@ export function createBattlemapLibraryModal({
     if (resetPage) onlinePage = 1;
     onlineLoading = true;
     onlineError = "";
-    render();
+    if (activeTab === "online") render();
     try {
       await loadOnlineSourcesOnce();
       if (reqSeq !== onlineBrowseSeq) return;
-      render();
+      if (activeTab === "online") render();
       const params = new URLSearchParams({
         source: onlineSourceId,
         page: String(onlinePage),
@@ -272,7 +342,7 @@ export function createBattlemapLibraryModal({
     } finally {
       if (reqSeq === onlineBrowseSeq) {
         onlineLoading = false;
-        render();
+        if (activeTab === "online") render();
       }
     }
   }
@@ -522,9 +592,25 @@ export function createBattlemapLibraryModal({
     searchIn.value = localQuery;
     searchIn.addEventListener("input", () => {
       localQuery = searchIn.value;
+      if (localClearBtn) localClearBtn.hidden = !localQuery.trim();
       renderGridOnly();
     });
-    searchWrap.append(searchIn);
+    const localClearBtn = document.createElement("button");
+    localClearBtn.id = "bm-local-search-clear";
+    localClearBtn.type = "button";
+    localClearBtn.className = "bm-search-clear-btn";
+    localClearBtn.textContent = "×";
+    localClearBtn.title = "Clear search";
+    localClearBtn.setAttribute("aria-label", "Clear search");
+    localClearBtn.hidden = !localQuery.trim();
+    localClearBtn.addEventListener("click", () => {
+      localQuery = "";
+      searchIn.value = "";
+      localClearBtn.hidden = true;
+      renderGridOnly();
+      searchIn.focus();
+    });
+    searchWrap.append(searchIn, localClearBtn);
 
     const mediaGroup = document.createElement("div");
     mediaGroup.className = "bm-seg-group";
@@ -736,7 +822,12 @@ export function createBattlemapLibraryModal({
           thumbBtn.append(placeholder);
         }
 
+        if (item.mediaType === "video" && item.src) {
+          attachVideoHoverPreview(thumbBtn, item.src, { isOnline: false });
+        }
+
         // Top badges
+
         const badgeRow = document.createElement("div");
         badgeRow.className = "bm-tile-badges";
         if (isActive) {
@@ -809,7 +900,8 @@ export function createBattlemapLibraryModal({
         const projBtn = document.createElement("button");
         projBtn.type = "button";
         projBtn.className = isActive ? "rd-btn rd-btn-ghost bm-tile-proj-btn" : "rd-btn rd-btn-primary bm-tile-proj-btn";
-        projBtn.textContent = isActive ? "Clear map" : "Project";
+        projBtn.textContent = isActive ? "Clear map" : "Use map";
+        projBtn.title = isActive ? "Remove this battlemap from the table" : "Load this battlemap onto the tabletop";
         projBtn.addEventListener("click", async () => {
           if (isActive) {
             await onClearMap();
@@ -1026,8 +1118,25 @@ export function createBattlemapLibraryModal({
     searchIn.className = "bm-search-input";
     searchIn.placeholder = `Search ${activeSource?.name || "online library"}…`;
     searchIn.value = onlineQuery;
-    searchIn.addEventListener("input", () => { onlineQuery = searchIn.value; });
-    searchWrap.append(searchIn);
+    searchIn.addEventListener("input", () => {
+      onlineQuery = searchIn.value;
+      if (onlineClearBtn) onlineClearBtn.hidden = !onlineQuery.trim();
+    });
+    const onlineClearBtn = document.createElement("button");
+    onlineClearBtn.id = "bm-online-search-clear";
+    onlineClearBtn.type = "button";
+    onlineClearBtn.className = "bm-search-clear-btn";
+    onlineClearBtn.textContent = "×";
+    onlineClearBtn.title = "Remove search filter";
+    onlineClearBtn.setAttribute("aria-label", "Remove search filter");
+    onlineClearBtn.hidden = !onlineQuery.trim();
+    onlineClearBtn.addEventListener("click", () => {
+      onlineQuery = "";
+      searchIn.value = "";
+      onlineClearBtn.hidden = true;
+      void fetchOnlineBrowse({ resetPage: true });
+    });
+    searchWrap.append(searchIn, onlineClearBtn);
 
     const searchBtn = document.createElement("button");
     searchBtn.type = "submit";
@@ -1076,22 +1185,94 @@ export function createBattlemapLibraryModal({
     toolbar.append(searchWrap, searchBtn, mediaGroup, saveCatWrap, extraBtns);
     container.append(toolbar);
 
-    // Sub-filter chips for current source
+    // Sub-filter chips for current source (clicking an already-active specific filter toggles it off back to "all"!)
+    const defaultUnfilteredId = activeSource?.subFilters?.some(s => s.id === "all") ? "all" : "";
     if (activeSource?.subFilters?.length) {
       const subBar = document.createElement("div");
       subBar.className = "bm-cat-strip";
       for (const sf of activeSource.subFilters) {
+        const isSelected = onlineSubFilter === sf.id || (!onlineSubFilter && sf.id === "all");
         const chip = document.createElement("button");
         chip.type = "button";
-        chip.className = onlineSubFilter === sf.id ? "bm-sub-chip is-active" : "bm-sub-chip";
+        chip.dataset.subFilterId = sf.id;
+        chip.className = isSelected ? "bm-sub-chip is-active" : "bm-sub-chip";
         chip.textContent = sf.label;
+        chip.title = isSelected && sf.id !== "all" ? `Click to remove "${sf.label}" filter` : `Filter by ${sf.label}`;
         chip.addEventListener("click", () => {
-          onlineSubFilter = sf.id;
+          if (isSelected && sf.id !== "all" && defaultUnfilteredId) {
+            onlineSubFilter = defaultUnfilteredId;
+          } else {
+            onlineSubFilter = sf.id;
+          }
           void fetchOnlineBrowse({ resetPage: true });
         });
         subBar.append(chip);
       }
       container.append(subBar);
+    }
+
+    // Active removable filter pills bar (so ANY search, subreddit/category filter, or media filter can be removed with 1 click!)
+    const activeFilterPills = [];
+    if (onlineQuery.trim()) {
+      activeFilterPills.push({
+        id: "query",
+        label: `Search: "${onlineQuery.trim()}"`,
+        onRemove: () => {
+          onlineQuery = "";
+          void fetchOnlineBrowse({ resetPage: true });
+        },
+      });
+    }
+    if (onlineSubFilter && onlineSubFilter !== "all" && defaultUnfilteredId) {
+      const sfLabel = activeSource?.subFilters?.find(s => s.id === onlineSubFilter)?.label || onlineSubFilter;
+      activeFilterPills.push({
+        id: "subFilter",
+        label: `Filter: ${sfLabel}`,
+        onRemove: () => {
+          onlineSubFilter = defaultUnfilteredId;
+          void fetchOnlineBrowse({ resetPage: true });
+        },
+      });
+    }
+    if (onlineMediaType && onlineMediaType !== "all") {
+      activeFilterPills.push({
+        id: "mediaType",
+        label: `Media: ${onlineMediaType === "video" ? "Video" : "Images"}`,
+        onRemove: () => {
+          onlineMediaType = "all";
+          void fetchOnlineBrowse({ resetPage: true });
+        },
+      });
+    }
+    if (activeFilterPills.length > 0) {
+      const activeBar = document.createElement("div");
+      activeBar.id = "bm-online-active-filters";
+      activeBar.className = "bm-active-filters";
+      for (const pill of activeFilterPills) {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = "bm-active-filter-pill";
+        el.dataset.removeFilter = pill.id;
+        el.title = `Remove ${pill.label}`;
+        el.append(document.createTextNode(pill.label), Object.assign(document.createElement("span"), { className: "bm-active-filter-x", textContent: "×" }));
+        el.addEventListener("click", pill.onRemove);
+        activeBar.append(el);
+      }
+      if (activeFilterPills.length > 1) {
+        const clearAllFiltersBtn = document.createElement("button");
+        clearAllFiltersBtn.id = "bm-online-clear-all-filters";
+        clearAllFiltersBtn.type = "button";
+        clearAllFiltersBtn.className = "bm-active-filter-reset";
+        clearAllFiltersBtn.textContent = "Clear all filters";
+        clearAllFiltersBtn.addEventListener("click", () => {
+          onlineQuery = "";
+          onlineMediaType = "all";
+          if (defaultUnfilteredId) onlineSubFilter = defaultUnfilteredId;
+          void fetchOnlineBrowse({ resetPage: true });
+        });
+        activeBar.append(clearAllFiltersBtn);
+      }
+      container.append(activeBar);
     }
 
     // 3. Online Results Grid
@@ -1184,6 +1365,10 @@ export function createBattlemapLibraryModal({
           thumbBox.append(ph);
         }
 
+        if (item.mediaType === "video" && item.downloadUrl) {
+          attachVideoHoverPreview(thumbBox, item.downloadUrl, { isOnline: true });
+        }
+
         const badgeRow = document.createElement("div");
         badgeRow.className = "bm-tile-badges";
         if (item.installed) {
@@ -1252,8 +1437,10 @@ export function createBattlemapLibraryModal({
         projBtn.type = "button";
         projBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
         projBtn.disabled = busy;
-        projBtn.textContent = item.installed ? "Project" : "& Project";
-        projBtn.title = "Download into local Library and project immediately onto table";
+        projBtn.textContent = item.installed ? "Use map" : "Use now";
+        projBtn.title = item.installed
+          ? "Load this saved battlemap onto the tabletop immediately"
+          : "Download into local Library and load directly onto the tabletop";
         projBtn.addEventListener("click", () => void downloadOnlineItem(item, { activate: true }));
 
         actions.append(dlBtn, projBtn);
@@ -1519,11 +1706,17 @@ export function createBattlemapLibraryModal({
 
   function render() {
     if (!isOpen) return;
+    stopAllHoverVideos();
     const backdrop = ensureBackdrop();
     const libData = getLibraryData?.() || { items: [], categories: DEFAULT_BATTLEMAP_CATEGORIES };
     const activeBm = getActiveBattlemap?.() || null;
     const categories = libData.categories?.length ? libData.categories : DEFAULT_BATTLEMAP_CATEGORIES;
     const editItem = editingItemName ? (libData.items || []).find(i => i.name === editingItemName) : null;
+
+    // Preserve scrollbar position when re-rendering the SAME tab (e.g. clicking Download, Favorite, Delete confirm!)
+    const prevScrollEl = backdrop.querySelector(".bm-modal-body");
+    const preservedScrollTop = (activeTab === lastRenderedTab && prevScrollEl) ? prevScrollEl.scrollTop : 0;
+    lastRenderedTab = activeTab;
 
     // Preserve focus & selection if user is typing in a search box
     const activeElId = document.activeElement?.id || "";
@@ -1636,6 +1829,13 @@ export function createBattlemapLibraryModal({
       backdrop.replaceChildren(dialog);
     }
 
+    if (preservedScrollTop > 0) {
+      body.scrollTop = preservedScrollTop;
+      requestAnimationFrame(() => {
+        if (body.isConnected) body.scrollTop = preservedScrollTop;
+      });
+    }
+
     if (activeElId && (activeElId === "bm-local-search" || activeElId === "bm-online-search")) {
       const restored = document.getElementById(activeElId);
       if (restored) {
@@ -1665,6 +1865,7 @@ export function createBattlemapLibraryModal({
 
   function close() {
     if (!isOpen) return;
+    stopAllHoverVideos();
     isOpen = false;
     editingItemName = null;
     confirmDeleteName = null;

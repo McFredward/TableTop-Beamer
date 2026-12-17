@@ -4290,15 +4290,24 @@ body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .pr
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
+  min-height: 30px !important;
+  height: 30px;
   white-space: nowrap;
-  padding: 7px 12px !important;
+  padding: 4px 10px !important;
+  font-size: 12px !important;
+  font-weight: 600;
   background: var(--c-accent);
   color: var(--c-accent-fg);
   border: 1px solid transparent;
   border-radius: var(--rd-r-sm);
+}
+
+.platform-bm-lib-btn svg {
+  width: 13px;
+  height: 13px;
 }
 
 @media (hover: hover) {
@@ -5916,4 +5925,291 @@ body.dir-obsidian-light button.platform-on-table-clear:hover {
 
 #animation-editor-page .anim-editor-scope-tabs button {
   padding: 6px 6px;
+}
+
+/* Battlemap Library: Hover Video Preview inside tiles (Local & Online) */
+.bm-tile-hover-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 160ms ease;
+  pointer-events: none;
+  background: #020617;
+}
+
+.bm-tile-hover-video.is-ready {
+  opacity: 1;
+}
+
+.bm-tile-thumb .bm-tile-badges {
+  z-index: 3;
+}
+
+/* Battlemap Library: Inline Search Clear '×' Button & Removable Active Filter Pills */
+.dir-obsidian #battlemap-library-modal .bm-search-wrap .bm-search-input {
+  padding-right: 30px;
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-search-clear-btn,
+.bm-search-clear-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  min-height: 22px !important;
+  padding: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--c-text-2);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-search-clear-btn:hover,
+.bm-search-clear-btn:hover {
+  background: var(--c-surface-2);
+  color: var(--c-text);
+}
+
+.bm-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: -2px;
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-active-filter-pill,
+.bm-active-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px !important;
+  padding: 2px 10px !important;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--c-accent) 55%, var(--c-border));
+  background: color-mix(in srgb, var(--c-accent) 14%, var(--c-surface));
+  color: var(--c-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-active-filter-pill:hover,
+.bm-active-filter-pill:hover {
+  background: color-mix(in srgb, var(--c-accent) 24%, var(--c-surface));
+  border-color: var(--c-accent);
+  color: var(--c-text);
+}
+
+.bm-active-filter-x {
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-active-filter-reset,
+.bm-active-filter-reset {
+  min-height: 26px !important;
+  padding: 2px 9px !important;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: transparent;
+  color: var(--c-text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-active-filter-reset:hover,
+.bm-active-filter-reset:hover {
+  background: var(--c-surface-2);
+  color: var(--c-text);
+}
+
+/* Settings -> AI Multi-Module Hub (Nemesis AI Player | Battlemap Animator | Battlemap Editor) */
+.ai-module-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 18px;
+  max-width: 680px;
+}
+
+#ai-settings-page .ai-module-tabs button {
+  flex: 1 1 180px;
+  min-height: 36px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-module-panel[hidden] {
+  display: none !important;
+}
+
+.ai-studio-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.35fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .ai-studio-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ai-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--rd-r-lg);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg-raised);
+}
+
+.ai-studio-card h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--c-text);
+}
+
+.dir-obsidian #ai-settings-page .ai-optin-row,
+.ai-optin-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  cursor: pointer;
+  text-align: left;
+}
+
+.ai-optin-row span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+
+.ai-optin-row small {
+  font-size: 11.5px;
+  color: var(--c-text-2);
+}
+
+.dir-obsidian #ai-settings-page .ai-studio-field,
+.ai-studio-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.ai-weights-status {
+  padding: 10px 12px;
+  border-radius: var(--rd-r-md);
+  border: 1px dashed var(--c-border-str);
+  background: var(--c-surface);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--c-text-2);
+}
+
+.ai-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dir-obsidian #ai-settings-page button.ai-model-option,
+.ai-model-option {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  padding: 12px 14px !important;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.dir-obsidian #ai-settings-page button.ai-model-option:hover,
+.ai-model-option:hover {
+  border-color: var(--c-accent);
+  background: var(--c-surface-2);
+  color: var(--c-text);
+}
+
+.dir-obsidian #ai-settings-page button.ai-model-option.is-selected,
+.ai-model-option.is-selected {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 13%, var(--c-surface));
+  color: var(--c-text);
+}
+
+.ai-model-option-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ai-model-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ai-model-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-raised);
+  color: var(--c-text-2);
+}
+
+.ai-model-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--c-text-2);
+  font-weight: 400;
+}
+
+.ai-model-meta {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--c-text-2);
 }

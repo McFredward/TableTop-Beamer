@@ -26,6 +26,7 @@ import {
 import { resolveBoardBrushAnimations } from "../../lib/domain/brush-animations.js";
 import { createBattlemapLibraryModal } from "./battlemap-library-modal.js";
 import "./brush-animation-editor.js";
+import "./ai-studio-settings.js";
 
 const BUILTIN_WARGAME_ID = "wargame";
 const LIVE_FPS_OPTIONS = Object.freeze([2, 5, 10, 15, 20]);

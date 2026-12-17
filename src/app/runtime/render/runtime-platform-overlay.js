@@ -55,67 +55,240 @@ let screenOffscreen = null;
 let fxBrushWorkOffscreen = null;
 let fxBrushMaskCache = new Map();
 let fxBrushVideoCache = new Map();
-let battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
+let battlemapMedia = {
+  src: null,
+  mediaType: null,
+  el: null,
+  els: null, // [vidA, vidB] dual-deck seamless pre-rolled looper for zero-pause/zero-flash looping!
+  activeIdx: 0,
+  ready: false,
+  lastFrameCanvas: null,
+  hasLastFrame: false,
+};
+
+function disposeBattlemapMedia(media) {
+  if (!media) return;
+  const list = Array.isArray(media.els) ? media.els : (media.el ? [media.el] : []);
+  if (media.mediaType === "video") {
+    for (const v of list) {
+      if (!v) continue;
+      try { v.pause(); v.removeAttribute("src"); v.load(); } catch {}
+    }
+  }
+}
+
+function createSeamlessVideoDeck(src, autoplay) {
+  const vid = document.createElement("video");
+  vid.muted = true;
+  vid.loop = false; // Dual-deck seamless handoff replaces native single-video seek stall!
+  vid.playsInline = true;
+  vid.autoplay = Boolean(autoplay);
+  vid.preload = "auto";
+  vid.crossOrigin = "anonymous";
+  vid.src = src;
+  vid.load();
+  return vid;
+}
 
 function ensureBattlemapMedia(bm) {
   if (!bm?.src || typeof document === "undefined") {
-    if (battlemapMedia.el && battlemapMedia.mediaType === "video") {
-      try { battlemapMedia.el.pause(); } catch {}
-    }
-    battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
+    disposeBattlemapMedia(battlemapMedia);
+    battlemapMedia = { src: null, mediaType: null, el: null, els: null, activeIdx: 0, ready: false, lastFrameCanvas: null, hasLastFrame: false };
     return null;
   }
   const wantType = bm.mediaType === "video" || /\.(?:mp4|webm|mov)$/i.test(bm.src) ? "video" : "image";
-  if (battlemapMedia.src === bm.src && battlemapMedia.mediaType === wantType && battlemapMedia.el) {
-    if (wantType === "video") {
-      if (bm.playing === false && !battlemapMedia.el.paused) {
-        try { battlemapMedia.el.pause(); } catch {}
-      } else if (bm.playing !== false && battlemapMedia.el.paused && battlemapMedia.el.readyState >= 2) {
-        battlemapMedia.el.play().catch(() => {});
+  if (battlemapMedia.src === bm.src && battlemapMedia.mediaType === wantType && (battlemapMedia.el || battlemapMedia.els)) {
+    if (wantType === "video" && Array.isArray(battlemapMedia.els)) {
+      const cur = battlemapMedia.els[battlemapMedia.activeIdx];
+      const nxt = battlemapMedia.els[1 - battlemapMedia.activeIdx];
+      if (bm.playing === false) {
+        if (cur && !cur.paused) { try { cur.pause(); } catch {} }
+        if (nxt && !nxt.paused) { try { nxt.pause(); } catch {} }
+      } else if (cur && cur.paused && cur.readyState >= 2) {
+        cur.play().catch(() => {});
       }
+      battlemapMedia.el = cur;
     }
     return battlemapMedia;
   }
-  if (battlemapMedia.el && battlemapMedia.mediaType === "video") {
-    try { battlemapMedia.el.pause(); battlemapMedia.el.removeAttribute("src"); battlemapMedia.el.load(); } catch {}
-  }
+  disposeBattlemapMedia(battlemapMedia);
+
   if (wantType === "video") {
-    const vid = document.createElement("video");
-    vid.muted = true;
-    vid.loop = true;
-    vid.playsInline = true;
-    vid.autoplay = bm.playing !== false;
-    vid.preload = "auto";
-    vid.crossOrigin = "anonymous";
-    vid.src = bm.src;
-    const entry = { src: bm.src, mediaType: "video", el: vid, ready: false };
-    vid.addEventListener("loadeddata", () => {
+    const wantPlay = bm.playing !== false;
+    const vidA = createSeamlessVideoDeck(bm.src, wantPlay);
+    const vidB = createSeamlessVideoDeck(bm.src, false);
+    const entry = {
+      src: bm.src,
+      mediaType: "video",
+      el: vidA,
+      els: [vidA, vidB],
+      activeIdx: 0,
+      ready: false,
+      lastFrameCanvas: document.createElement("canvas"),
+      hasLastFrame: false,
+    };
+    const onDeckReady = (deckIdx, vid) => {
+      if (battlemapMedia !== entry) return;
       entry.ready = true;
-      if (bm.playing !== false) vid.play().catch(() => {});
-    });
-    vid.load();
+      if (deckIdx === entry.activeIdx && snapshot?.battlemap?.playing !== false && vid.paused) {
+        vid.play().catch(() => {});
+      }
+    };
+    vidA.addEventListener("loadeddata", () => onDeckReady(0, vidA));
+    vidB.addEventListener("loadeddata", () => onDeckReady(1, vidB));
+    // Fallback safety if a very short video fires `ended` before our pre-roll window
+    const onDeckEnded = (deckIdx) => {
+      if (battlemapMedia !== entry || snapshot?.battlemap?.playing === false) return;
+      if (entry.activeIdx !== deckIdx) return;
+      const otherIdx = 1 - deckIdx;
+      const other = entry.els[otherIdx];
+      const endedVid = entry.els[deckIdx];
+      if (other && other.readyState >= 2) {
+        if (other.paused) {
+          try { other.currentTime = 0; } catch {}
+          other.play().catch(() => {});
+        }
+        entry.activeIdx = otherIdx;
+        entry.el = other;
+        try { endedVid.pause(); endedVid.currentTime = 0; } catch {}
+      } else if (endedVid) {
+        try { endedVid.currentTime = 0; } catch {}
+        endedVid.play().catch(() => {});
+      }
+    };
+    vidA.addEventListener("ended", () => onDeckEnded(0));
+    vidB.addEventListener("ended", () => onDeckEnded(1));
     battlemapMedia = entry;
     return entry;
   }
+
   const img = new Image();
   img.crossOrigin = "anonymous";
-  const entry = { src: bm.src, mediaType: "image", el: img, ready: false };
+  const entry = { src: bm.src, mediaType: "image", el: img, els: null, activeIdx: 0, ready: false, lastFrameCanvas: null, hasLastFrame: false };
   img.onload = () => { entry.ready = true; };
   img.src = bm.src;
   battlemapMedia = entry;
   return entry;
 }
 
+// Advance dual-deck seamless pre-roll & return { primary, secondary, secondaryAlpha, srcW, srcH }
+// Guarantee: NEVER returns null once at least one frame has ever been decoded (falls back to lastFrameCanvas)!
+function resolveBattlemapVideoFrame(media, playing) {
+  if (!media || media.mediaType !== "video" || !Array.isArray(media.els)) return null;
+  let cur = media.els[media.activeIdx];
+  let nxt = media.els[1 - media.activeIdx];
+  const dur = Number(cur?.duration);
+
+  let secondary = null;
+  let secondaryAlpha = 0;
+
+  if (playing && cur && Number.isFinite(dur) && dur > 0.25) {
+    const rem = dur - (Number(cur.currentTime) || 0);
+    // Keep pre-roll tightly aligned (~40ms ahead of crossfade) so already-seamless loops stay phase-accurate
+    // while non-seamless clips get a brief silky handoff with ZERO seek pause or black flash!
+    const fadeSec = Math.min(0.12, dur * 0.16);
+    const preRollSec = Math.min(fadeSec + 0.04, dur * 0.24);
+
+    if (rem <= preRollSec && nxt && nxt.readyState >= 2 && nxt.paused) {
+      try {
+        if (nxt.currentTime > 0.05) nxt.currentTime = 0;
+      } catch {}
+      nxt.play().catch(() => {});
+    }
+
+    if (rem <= fadeSec && nxt && nxt.readyState >= 2 && !nxt.paused) {
+      if (rem <= 0.03 || cur.ended) {
+        const old = cur;
+        media.activeIdx = 1 - media.activeIdx;
+        media.el = nxt;
+        cur = nxt;
+        nxt = old;
+        try {
+          old.pause();
+          old.currentTime = 0;
+        } catch {}
+      } else {
+        secondary = nxt;
+        secondaryAlpha = Math.max(0, Math.min(1, 1 - rem / Math.max(0.035, fadeSec)));
+      }
+    }
+  }
+
+  const curReady = Boolean(cur && cur.readyState >= 2 && !cur.seeking && cur.videoWidth > 0 && cur.videoHeight > 0);
+  if (curReady) {
+    // Keep persistent last-frame buffer warm (every frame near loop boundary, ~10fps mid-clip) so a transient seek/stall can NEVER flash black!
+    const lfc = media.lastFrameCanvas;
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const nearLoop = Number.isFinite(dur) && dur > 0 && (dur - (Number(cur.currentTime) || 0)) <= 0.6;
+    if (lfc && (!media.hasLastFrame || nearLoop || (nowMs - (media.lastFrameCapturedMs || 0)) >= 100)) {
+      if (lfc.width !== cur.videoWidth || lfc.height !== cur.videoHeight) {
+        lfc.width = cur.videoWidth;
+        lfc.height = cur.videoHeight;
+      }
+      const lctx = lfc.getContext("2d");
+      if (lctx) {
+        lctx.drawImage(cur, 0, 0);
+        if (secondary && secondaryAlpha > 0.01 && secondary.readyState >= 2 && secondary.videoWidth > 0) {
+          lctx.save();
+          lctx.globalAlpha = secondaryAlpha;
+          lctx.drawImage(secondary, 0, 0, lfc.width, lfc.height);
+          lctx.restore();
+        }
+        media.hasLastFrame = true;
+        media.lastFrameCapturedMs = nowMs;
+      }
+    }
+    return {
+      primary: cur,
+      secondary: secondary && secondary.readyState >= 2 ? secondary : null,
+      secondaryAlpha,
+      srcW: cur.videoWidth,
+      srcH: cur.videoHeight,
+    };
+  }
+
+  // Fallback to standby deck if ready, or to retained lastFrameCanvas (ZERO black frames ever!)
+  if (nxt && nxt.readyState >= 2 && !nxt.seeking && nxt.videoWidth > 0 && nxt.videoHeight > 0) {
+    return { primary: nxt, secondary: null, secondaryAlpha: 0, srcW: nxt.videoWidth, srcH: nxt.videoHeight };
+  }
+  if (media.hasLastFrame && media.lastFrameCanvas?.width > 0 && media.lastFrameCanvas?.height > 0) {
+    return {
+      primary: media.lastFrameCanvas,
+      secondary: null,
+      secondaryAlpha: 0,
+      srcW: media.lastFrameCanvas.width,
+      srcH: media.lastFrameCanvas.height,
+    };
+  }
+  return null;
+}
+
 function drawBattlemapRawToContext(c, width, height, { alpha = 1, applyBrightness = true } = {}) {
   const bm = snapshot?.battlemap;
   if (!bm?.src) return false;
   const media = ensureBattlemapMedia(bm);
-  if (!media?.el) return false;
-  const el = media.el;
-  const srcW = media.mediaType === "video" ? el.videoWidth : el.naturalWidth;
-  const srcH = media.mediaType === "video" ? el.videoHeight : el.naturalHeight;
+  if (!media) return false;
+
+  let primary = media.el;
+  let secondary = null;
+  let secondaryAlpha = 0;
+  let srcW = 0;
+  let srcH = 0;
+
+  if (media.mediaType === "video") {
+    const frame = resolveBattlemapVideoFrame(media, bm.playing !== false);
+    if (!frame) return false;
+    primary = frame.primary;
+    secondary = frame.secondary;
+    secondaryAlpha = frame.secondaryAlpha;
+    srcW = frame.srcW;
+    srcH = frame.srcH;
+  } else {
+    if (!primary) return false;
+    srcW = primary.naturalWidth;
+    srcH = primary.naturalHeight;
+  }
   if (!(srcW > 0 && srcH > 0)) return false;
-  if (media.mediaType === "video" && el.readyState < 2) return false;
 
   const rotDeg = [0, 90, 180, 270].includes(Number(bm.rotationDeg)) ? Number(bm.rotationDeg) : 0;
   const swapped = rotDeg === 90 || rotDeg === 270;
@@ -143,7 +316,11 @@ function drawBattlemapRawToContext(c, width, height, { alpha = 1, applyBrightnes
   }
   c.translate(width * 0.5, height * 0.5);
   if (rotDeg) c.rotate((rotDeg * Math.PI) / 180);
-  c.drawImage(el, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  c.drawImage(primary, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  if (secondary && secondaryAlpha > 0.01) {
+    c.globalAlpha = alpha * secondaryAlpha;
+    c.drawImage(secondary, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  }
   c.restore();
 
   if (applyBrightness && brightness < 0.99) {
@@ -158,16 +335,16 @@ function drawBattlemapRawToContext(c, width, height, { alpha = 1, applyBrightnes
 function drawBattlemapBackground(c, width, height, output) {
   const bm = snapshot?.battlemap;
   if (!bm?.src) {
-    if (battlemapMedia.el) ensureBattlemapMedia(null);
+    if (battlemapMedia.el || battlemapMedia.els) ensureBattlemapMedia(null);
     return false;
   }
   const media = ensureBattlemapMedia(bm);
-  if (!media?.el) return false;
-  const el = media.el;
-  const srcW = media.mediaType === "video" ? el.videoWidth : el.naturalWidth;
-  const srcH = media.mediaType === "video" ? el.videoHeight : el.naturalHeight;
-  if (!(srcW > 0 && srcH > 0)) return false;
-  if (media.mediaType === "video" && el.readyState < 2) return false;
+  if (!media) return false;
+  if (media.mediaType === "image") {
+    if (!media.el || !(media.el.naturalWidth > 0 && media.el.naturalHeight > 0)) return false;
+  } else if (!media.hasLastFrame && (!media.el || media.el.readyState < 2 || !(media.el.videoWidth > 0))) {
+    return false;
+  }
 
   const liveCamEl = !output && typeof document !== "undefined" ? document.getElementById("dashboard-live-camera-canvas") : null;
   const liveCamVisible = Boolean(liveCamEl && !liveCamEl.hidden && liveCamEl.style.display !== "none");
@@ -1158,7 +1335,7 @@ function ensureBrushVideo(assetRef, speed = 1) {
     vid.preload = "auto";
     vid.crossOrigin = "anonymous";
     vid.src = url;
-    entry = { url, el: vid, ready: false };
+    entry = { url, el: vid, ready: false, lastFrameCanvas: document.createElement("canvas"), hasLastFrame: false };
     vid.addEventListener("loadeddata", () => {
       entry.ready = true;
       vid.play().catch(() => {});
@@ -1279,13 +1456,32 @@ function renderBrushEffectPattern(ec, bw, bh, cfg, now, offsetX = 0, offsetY = 0
 
   if (cfg.assetType === "mp4" && cfg.assetRef) {
     const vid = ensureBrushVideo(cfg.assetRef, cfg.speed);
-    if (vid?.ready && vid.el && vid.el.videoWidth > 0 && vid.el.videoHeight > 0) {
+    const liveOk = Boolean(vid?.ready && vid.el && vid.el.readyState >= 2 && !vid.el.seeking && vid.el.videoWidth > 0 && vid.el.videoHeight > 0);
+    if (liveOk) {
       const vw = vid.el.videoWidth;
       const vh = vid.el.videoHeight;
+      if (vid.lastFrameCanvas) {
+        if (vid.lastFrameCanvas.width !== vw || vid.lastFrameCanvas.height !== vh) {
+          vid.lastFrameCanvas.width = vw;
+          vid.lastFrameCanvas.height = vh;
+        }
+        vid.lastFrameCanvas.getContext("2d")?.drawImage(vid.el, 0, 0);
+        vid.hasLastFrame = true;
+      }
       const scale = Math.max(bw / vw, bh / vh);
       const dw = vw * scale;
       const dh = vh * scale;
       ec.drawImage(vid.el, (bw - dw) * 0.5, (bh - dh) * 0.5, dw, dh);
+      ec.restore();
+      return;
+    }
+    if (vid?.hasLastFrame && vid.lastFrameCanvas?.width > 0) {
+      const vw = vid.lastFrameCanvas.width;
+      const vh = vid.lastFrameCanvas.height;
+      const scale = Math.max(bw / vw, bh / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      ec.drawImage(vid.lastFrameCanvas, (bw - dw) * 0.5, (bh - dh) * 0.5, dw, dh);
       ec.restore();
       return;
     }

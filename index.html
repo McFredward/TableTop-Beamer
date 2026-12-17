@@ -1284,13 +1284,13 @@
     </aside>
   </div>
 
-  <!-- Full-page AI Intruder Player setup workspace (mirrors #animation-editor-page).
-       Sits outside .app-shell and overlays everything when body[data-ai-settings-open="true"]
-       (entry: Settings → AI subtab or Dashboard setup dialog; exit: Back button). -->
+  <!-- Full-page AI Features Setup Workspace (mirrors #animation-editor-page).
+       Houses multiple AI modules: Nemesis AI Intruder Player, Local Battlemap Video Animator (I2V),
+       and Local Battlemap Map Editor (Inpainting). Opens when body[data-ai-settings-open="true"]. -->
   <div id="ai-settings-page" class="ai-settings-page" hidden>
     <header class="ai-page-topbar">
       <button id="ai-page-back" type="button" class="rd-btn rd-btn-ghost ai-page-back"
-        title="Close AI setup" aria-label="Close AI setup">
+        title="Close AI settings" aria-label="Close AI settings">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M19 12H5M12 5l-7 7 7 7" />
@@ -1299,16 +1299,27 @@
       </button>
       <div class="ai-page-topbar-title">
         <p class="rd-eyebrow">Setup</p>
-        <h1 class="rd-h1">AI Intruder Player</h1>
+        <h1 class="rd-h1">AI Features</h1>
       </div>
       <div id="ai-page-topbar-status" class="ai-page-topbar-status"></div>
     </header>
     <main class="ai-page-body">
-      <p class="ai-page-intro">
-        Optional AI module for <strong>Nemesis</strong> and <strong>Nemesis: Lockdown</strong> (Boards A &amp; B) when playing with normal Intruders. Pick an existing AI subscription or enter an API key — TT-Beamer handles installation, sign-in, and verification automatically.
-      </p>
-      <div id="xeno-ai-setup-banner" class="xeno-ai-setup-banner" hidden></div>
-      <div id="xeno-ai-settings-host" class="ai-page-grid"></div>
+      <nav id="ai-module-tabs" class="rd-segmented ai-module-tabs" role="tablist" aria-label="AI modules">
+        <button type="button" data-ai-module="xeno" role="tab" aria-selected="true" class="active">Nemesis AI Player</button>
+        <button type="button" data-ai-module="i2v" role="tab" aria-selected="false">Battlemap Animator (Video)</button>
+        <button type="button" data-ai-module="inpaint" role="tab" aria-selected="false">Battlemap Editor (Inpaint)</button>
+      </nav>
+
+      <section id="ai-module-panel-xeno" class="ai-module-panel" data-ai-module-panel="xeno">
+        <p class="ai-page-intro">
+          Optional AI module for <strong>Nemesis</strong> and <strong>Nemesis: Lockdown</strong> (Boards A &amp; B) when playing with normal Intruders. Pick an existing AI subscription or enter an API key — TT-Beamer handles installation, sign-in, and verification automatically.
+        </p>
+        <div id="xeno-ai-setup-banner" class="xeno-ai-setup-banner" hidden></div>
+        <div id="xeno-ai-settings-host" class="ai-page-grid"></div>
+      </section>
+
+      <section id="ai-module-panel-i2v" class="ai-module-panel" data-ai-module-panel="i2v" hidden></section>
+      <section id="ai-module-panel-inpaint" class="ai-module-panel" data-ai-module-panel="inpaint" hidden></section>
     </main>
   </div>
 

@@ -60,6 +60,7 @@ const BUILTIN_SOURCES = Object.freeze([
     kind: "community",
     mediaTypes: ["image", "video"],
     subFilters: [
+      { id: "all", label: "All Subreddits" },
       { id: "battlemaps", label: "r/battlemaps" },
       { id: "dndmaps", label: "r/dndmaps" },
       { id: "FantasyMaps", label: "r/FantasyMaps" },
@@ -662,6 +663,16 @@ export function createBattlemapSourcesService({
       for (const sub of ["dungeondraft", "AnimatedBattlemaps", "battlemaps"]) {
         try {
           const rows = await fetchRedditPostsFromSubreddit(sub, { query, limit: 40 });
+          rawPosts.push(...rows.map(p => ({ ...p, subreddit: p.subreddit || sub })));
+        } catch { /* keep partial results from healthy subs */ }
+      }
+    } else if (!subFilter || subFilter === "all") {
+      const subs = mediaType === "video"
+        ? ["dungeondraft", "AnimatedBattlemaps", "battlemaps"]
+        : ["battlemaps", "dndmaps", "FantasyMaps"];
+      for (const sub of subs) {
+        try {
+          const rows = await fetchRedditPostsFromSubreddit(sub, { query, limit: 35 });
           rawPosts.push(...rows.map(p => ({ ...p, subreddit: p.subreddit || sub })));
         } catch { /* keep partial results from healthy subs */ }
       }

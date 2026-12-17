@@ -495,9 +495,18 @@
         if (event.defaultPrevented || isTypingShortcutTarget(event.target)) {
           return;
         }
-        if (outputRole === OUTPUT_ROLE_CONTROL &&
-            !event.target.closest?.("button, a, input, select, summary")) {
+        // Let modals / full-page editors (Battlemap Library, Animation Editor, AI Settings, native <dialog>) handle Space normally
+        if (event.target?.closest?.("#battlemap-library-modal:not([hidden]), #animation-editor-page:not([hidden]), #ai-settings-page:not([hidden]), dialog[open]")) {
+          return;
+        }
+        if (outputRole === OUTPUT_ROLE_CONTROL) {
+          // ALWAYS prevent Space from clicking a previously-focused Dashboard button/switch (e.g. Camera effects / Figure mask)!
+          // Space on the Dashboard stage is exclusively for pan/mouse-mode switching.
           event.preventDefault();
+          const activeEl = document.activeElement;
+          if (activeEl && activeEl !== document.body && activeEl.matches?.('button, [role="switch"], summary, a')) {
+            try { activeEl.blur(); } catch {}
+          }
         }
         if (event.repeat) return;
         state.panMode.spacePressed = true;
@@ -538,6 +547,9 @@
     document.addEventListener("keyup", (event) => {
       if (event.code !== "Space") {
         return;
+      }
+      if (state.panMode.spacePressed) {
+        event.preventDefault();
       }
       state.panMode.spacePressed = false;
       if (state.panMode.active && state.panMode.trigger === "space") {

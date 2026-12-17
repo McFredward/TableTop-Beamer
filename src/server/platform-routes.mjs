@@ -17,7 +17,10 @@ import {
   BATTLEMAP_SORT_OPTIONS,
   EXTERNAL_PORTAL_LINKS,
 } from "../app/lib/domain/battlemap-library.js";
-import { createBattlemapLibraryService } from "./battlemap-library.mjs";
+import {
+  assertSafeRemoteUrl,
+  createBattlemapLibraryService,
+} from "./battlemap-library.mjs";
 import { createBattlemapSourcesService } from "./battlemap-sources.mjs";
 
 export function createPlatformRouteHandler({
@@ -800,6 +803,80 @@ export function createPlatformRouteHandler({
           sendJson(res, 200, { ok: true, ...result });
         } catch (browseErr) {
           sendJson(res, 502, { error: browseErr?.message || "Could not fetch online battlemap source." });
+        }
+        return true;
+      }
+
+      // GET /api/platform/battlemaps/sources/preview-video — SSRF-guarded range proxy for hovering online video battlemaps
+      if (routePath === "/api/platform/battlemaps/sources/preview-video" && req.method === "GET") {
+        const rawUrl = String(searchParams.get("url") || "").trim();
+        if (!rawUrl) { sendJson(res, 400, { error: "Missing url parameter." }); return true; }
+        try {
+          await assertSafeRemoteUrl(rawUrl);
+        } catch (ssrfErr) {
+          sendJson(res, 400, { error: ssrfErr?.message || "Invalid video preview URL." });
+          return true;
+        }
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 14_000);
+        const onClose = () => { try { ctrl.abort(); } catch {} };
+        req.once("close", onClose);
+        try {
+          const upstreamHeaders = {
+            "User-Agent": "TableTopBeamer/2.2 (+https://github.com/tt-beamer)",
+            "Accept": "video/*,*/*;q=0.5",
+          };
+          if (typeof req.headers.range === "string" && /^bytes=\d*-\d*$/i.test(req.headers.range.trim())) {
+            upstreamHeaders.Range = req.headers.range.trim();
+          }
+          const up = await fetch(rawUrl, { headers: upstreamHeaders, redirect: "follow", signal: ctrl.signal });
+          if (!up.ok && up.status !== 206) {
+            sendJson(res, 502, { error: `Video preview upstream returned ${up.status}` });
+            return true;
+          }
+          const ctype = String(up.headers.get("content-type") || "").toLowerCase();
+          const isVideoCtype = ctype.startsWith("video/")
+            || ((ctype === "" || ctype.includes("octet-stream")) && /\.(?:mp4|webm|mov)(?:\?|$)/i.test(rawUrl));
+          if (!isVideoCtype) {
+            sendJson(res, 415, { error: "Upstream resource is not a video stream." });
+            return true;
+          }
+          const outHeaders = {
+            "Content-Type": ctype.startsWith("video/") ? ctype : "video/mp4",
+            "Cache-Control": "public, max-age=300",
+            "Accept-Ranges": up.headers.get("accept-ranges") || "bytes",
+          };
+          const cl = up.headers.get("content-length");
+          if (cl) outHeaders["Content-Length"] = cl;
+          const cr = up.headers.get("content-range");
+          if (cr) outHeaders["Content-Range"] = cr;
+          res.writeHead(up.status === 206 ? 206 : 200, outHeaders);
+          if (up.body) {
+            const reader = up.body.getReader();
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done || res.destroyed) break;
+                if (value && value.length) {
+                  if (!res.write(Buffer.from(value))) {
+                    await new Promise(r => res.once("drain", r));
+                  }
+                }
+              }
+            } finally {
+              try { reader.cancel(); } catch {}
+            }
+          }
+          if (!res.writableEnded) res.end();
+        } catch (proxyErr) {
+          if (!res.headersSent) {
+            sendJson(res, 502, { error: proxyErr?.message || "Video preview failed." });
+          } else if (!res.writableEnded) {
+            res.end();
+          }
+        } finally {
+          clearTimeout(timer);
+          req.off("close", onClose);
         }
         return true;
       }

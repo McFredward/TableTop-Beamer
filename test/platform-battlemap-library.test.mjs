@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +22,22 @@ import {
   createBattlemapSourcesService,
   decodeHtmlEntities,
 } from "../src/server/battlemap-sources.mjs";
+
+// Minimal valid WebM (VP8) builder using ffmpeg (plays natively in open-source headless Chromium)
+function makeMinimalWebm(tmpDir) {
+  const outPath = path.join(tmpDir, "tiny-loop-test.webm");
+  execFileSync("ffmpeg", [
+    "-y",
+    "-loglevel", "error",
+    "-f", "lavfi",
+    "-i", "color=c=#22c55e:s=64x64:d=0.6:r=15",
+    "-c:v", "libvpx",
+    "-b:v", "120k",
+    "-an",
+    outPath,
+  ], { timeout: 10000 });
+  return fs.readFileSync(outPath);
+}
 
 // Minimal valid PNG builder (specific width & height in IHDR)
 function makeMinimalPng(width, height) {
@@ -701,18 +717,133 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(onlineCheck.hasUrlBtn, true);
     assert.equal(onlineCheck.hasCatalogBtn, true);
 
-    // Filter Discover Online to Video on Dyson Logos -> shows clean empty state with switch-to-Reddit-Videos CTA!
+    // Filter Discover Online to Video on Dyson Logos -> shows clean empty state with switch-to-Reddit-Videos CTA + removable active filter pill!
     await page.click('#bm-online-media-filter button[data-online-media-type="video"]');
     await wait(250);
     const videoFilterCheck = await page.evaluate(() => ({
       activeVideoBtn: document.querySelector('#bm-online-media-filter button[data-online-media-type="video"]')?.classList.contains("is-active"),
       hasRedditSwitchCta: document.body.textContent.includes("Browse Reddit Animated Videos"),
+      hasRemovableMediaPill: Boolean(document.querySelector('#bm-online-active-filters button[data-remove-filter="mediaType"]')),
+      hasConfusingAmpProject: document.getElementById("battlemap-library-modal")?.textContent?.includes("& Project") || false,
     }));
-    assert.deepEqual(videoFilterCheck, { activeVideoBtn: true, hasRedditSwitchCta: true });
+    assert.deepEqual(videoFilterCheck, {
+      activeVideoBtn: true,
+      hasRedditSwitchCta: true,
+      hasRemovableMediaPill: true,
+      hasConfusingAmpProject: false,
+    });
 
-    // 4. Verify live board switch flips Dashboard cleanly between Wargame / RPG and classic board (Tap action)
+    // Clicking the removable active filter pill must remove the Media: Video filter cleanly!
+    await page.click('#bm-online-active-filters button[data-remove-filter="mediaType"]');
+    await wait(250);
+    const afterRemoveMediaFilter = await page.evaluate(() => ({
+      allActive: document.querySelector('#bm-online-media-filter button[data-online-media-type="all"]')?.classList.contains("is-active"),
+      mediaPillGone: !document.querySelector('#bm-online-active-filters button[data-remove-filter="mediaType"]'),
+    }));
+    assert.deepEqual(afterRemoveMediaFilter, { allActive: true, mediaPillGone: true });
+
+    // Check SSRF guard on online video hover preview proxy rejects loopback/private URLs
+    const ssrfProxyResp = await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/sources/preview-video?url=${encodeURIComponent("http://127.0.0.1:8080/evil.mp4")}`);
+    assert.equal(ssrfProxyResp.status, 400, "Video preview proxy must reject private/loopback URLs via SSRF guard");
+
+    // Upload a tiny real playable WebM battlemap into local library, switch to My Library, and verify:
+    //   1) Hovering the video tile mounts and decodes <video class="bm-tile-hover-video"> and mouseleave removes it
+    //   2) Scroll position on .bm-modal-body is preserved across re-renders (e.g. toggling favorite / downloading)
+    const webmBuf = makeMinimalWebm(tmpDir);
+    const vidUpResp = await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/upload?filename=hover-loop-test.webm`, {
+      method: "POST",
+      headers: { "Content-Type": "video/webm", "X-Battlemap-Filename": "hover-loop-test.webm" },
+      body: webmBuf,
+    });
+    assert.equal(vidUpResp.status, 201, "Uploading local WebM battlemap must succeed");
+    await page.evaluate(() => window.TT_BEAMER_PLATFORM_CONTROLS?.refreshBattlemapLibrary?.({ silent: false }));
+    await page.click("#bm-tab-local");
+    await wait(250);
+    await page.click('button[data-category-id="all"]');
+    await wait(250);
+    const hoverVideoCheck = await page.evaluate(async () => {
+      const vidThumb = document.querySelector('#bm-local-grid-host .bm-tile[data-battlemap-name*="hover-loop-test"] .bm-tile-thumb');
+      if (!vidThumb) return { found: false };
+      vidThumb.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      await new Promise(r => setTimeout(r, 350));
+      const vid = vidThumb.querySelector("video.bm-tile-hover-video");
+      const mountedOnHover = Boolean(vid && vid.src.includes("hover-loop-test") && vid.src.endsWith(".webm"));
+      const decodedFrame = Boolean(vid && vid.readyState >= 2);
+      vidThumb.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+      await new Promise(r => setTimeout(r, 60));
+      const removedOnLeave = !vidThumb.querySelector("video.bm-tile-hover-video");
+      return { found: true, mountedOnHover, decodedFrame, removedOnLeave };
+    });
+    assert.deepEqual(hoverVideoCheck, { found: true, mountedOnHover: true, decodedFrame: true, removedOnLeave: true },
+      `Hovering local video tile must mount, decode, and unmount hover preview <video>: ${JSON.stringify(hoverVideoCheck)}`);
+
+    // Verify scrollbar position is preserved when clicking Favorite / Download (same-tab re-render!)
+    const scrollPreserved = await page.evaluate(async () => {
+      const st = document.createElement("style");
+      st.id = "ttb-test-scroll-style";
+      st.textContent = "#battlemap-library-modal .bm-modal-body { max-height: 220px !important; overflow-y: auto !important; }";
+      document.head.append(st);
+      const body = document.querySelector("#battlemap-library-modal .bm-modal-body");
+      if (!body) { st.remove(); return { ok: false, before: 0, after: 0 }; }
+      body.scrollTop = 120;
+      const before = body.scrollTop;
+      const favBtn = body.querySelector(".bm-tile-fav");
+      favBtn?.click();
+      await new Promise(r => setTimeout(r, 350));
+      const newBody = document.querySelector("#battlemap-library-modal .bm-modal-body");
+      const after = newBody?.scrollTop ?? -1;
+      st.remove();
+      return { ok: before >= 60 && Math.abs(after - before) <= 10, before, after };
+    });
+    assert.equal(scrollPreserved.ok, true, `Scrollbar position must NOT reset to 0 on re-render: ${JSON.stringify(scrollPreserved)}`);
+    // Close library modal and verify:
+    //   - Spacebar while a Dashboard switch/button has focus MUST NOT toggle camera effects!
+    //   - Settings -> AI exposes all 3 structured AI modules with opt-in switches OFF by default!
     await page.click("#bm-modal-close-btn");
     await wait(150);
+
+    // Focus camera-automation-switch and press REAL Chromium Spacebar (trusted keyboard event) -> MUST NOT click/toggle it!
+    await page.evaluate(() => {
+      const camBtn = document.getElementById("camera-automation-switch");
+      window.__ttbSpaceCamClicked = false;
+      if (camBtn) {
+        window.__ttbCamPrev = { disabled: camBtn.disabled, hidden: camBtn.hidden };
+        camBtn.hidden = false;
+        camBtn.disabled = false;
+        window.__ttbCamOnClick = () => { window.__ttbSpaceCamClicked = true; };
+        camBtn.addEventListener("click", window.__ttbCamOnClick);
+        camBtn.focus();
+      }
+    });
+    await page.keyboard.press("Space");
+    await wait(120);
+    const spaceAndAiCheck = await page.evaluate(() => {
+      const camBtn = document.getElementById("camera-automation-switch");
+      if (camBtn && window.__ttbCamOnClick) {
+        camBtn.removeEventListener("click", window.__ttbCamOnClick);
+        camBtn.disabled = Boolean(window.__ttbCamPrev?.disabled);
+        camBtn.hidden = Boolean(window.__ttbCamPrev?.hidden);
+      }
+      const aiModuleIds = Array.from(document.querySelectorAll("#ai-module-tabs button[data-ai-module]")).map(b => b.dataset.aiModule);
+      window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("i2v");
+      const i2vOptInDefault = document.getElementById("ai-i2v-enable-toggle")?.checked;
+      window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("inpaint");
+      const inpaintOptInDefault = document.getElementById("ai-inpaint-enable-toggle")?.checked;
+      return {
+        spaceToggledCamera: Boolean(window.__ttbSpaceCamClicked),
+        aiModuleIds,
+        i2vOptInDefault,
+        inpaintOptInDefault,
+      };
+    });
+    assert.deepEqual(spaceAndAiCheck, {
+      spaceToggledCamera: false,
+      aiModuleIds: ["xeno", "i2v", "inpaint"],
+      i2vOptInDefault: false,
+      inpaintOptInDefault: false,
+    }, `Spacebar must never toggle Camera effects & Settings->AI must house all 3 opt-in AI modules: ${JSON.stringify(spaceAndAiCheck)}`);
+
+    // 4. Verify live board switch flips Dashboard cleanly between Wargame / RPG and classic board (Tap action)
     await fetch(`http://127.0.0.1:${port}/api/live/command`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
