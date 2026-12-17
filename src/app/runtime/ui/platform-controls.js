@@ -19,6 +19,11 @@ import {
 } from "../../lib/domain/platform-board.js";
 import { pointInPolygon } from "../../lib/domain/occlusion-geometry.js";
 import { createLiveTableCameraController } from "../vision/live-table-camera.js";
+import {
+  DEFAULT_BATTLEMAP_CATEGORIES,
+  filterAndSortBattlemaps,
+} from "../../lib/domain/battlemap-library.js";
+import { createBattlemapLibraryModal } from "./battlemap-library-modal.js";
 
 const BUILTIN_WARGAME_ID = "wargame";
 const LIVE_FPS_OPTIONS = Object.freeze([2, 5, 10, 15, 20]);
@@ -198,11 +203,14 @@ let baseModelStatus = { available: false, running: false, provider: null, probed
 let gridDrawerOpen = false;
 let battlemapDrawerOpen = false;
 let battlemapLibrary = [];
+let battlemapCategories = [...DEFAULT_BATTLEMAP_CATEGORIES];
+let battlemapCustomCatalogs = [];
 let battlemapLibraryLoaded = false;
 let battlemapLibraryRefreshing = false;
 let battlemapUploading = false;
 let battlemapError = "";
 let battlemapFileInputEl = null;
+let battlemapLibraryModal = null;
 
 let lastCalibratedAt = null;
 let lastSyncedStreamFps = null;
@@ -828,6 +836,29 @@ async function updateBaseDetectionOptions(patch) {
 // Battlemap Library & Active Battlemap Controls
 // ---------------------------------------------------------------------------
 
+function ensureBattlemapLibraryModal() {
+  if (battlemapLibraryModal) return battlemapLibraryModal;
+  battlemapLibraryModal = createBattlemapLibraryModal({
+    getLibraryData: () => ({
+      items: battlemapLibrary,
+      categories: battlemapCategories,
+      customCatalogs: battlemapCustomCatalogs,
+    }),
+    getActiveBattlemap: () => snapshot?.battlemap ?? null,
+    getBoardId: () => activeBoardId,
+    onActivateMap: (item) => activateBattlemapAutoOriented(item),
+    onClearMap: () => setActiveBattlemap(null),
+    onUploadFiles: (files, opts) => uploadBattlemapFiles(files, opts),
+    onRefreshLibrary: (opts) => refreshBattlemapLibrary(opts),
+    onSetStatus: (msg) => setStatus(msg),
+  });
+  return battlemapLibraryModal;
+}
+
+function openBattlemapLibrary({ tab = "local" } = {}) {
+  ensureBattlemapLibraryModal().open({ tab });
+}
+
 function ensureBattlemapFileInput() {
   if (battlemapFileInputEl && battlemapFileInputEl.isConnected) {
     return battlemapFileInputEl;
@@ -837,11 +868,12 @@ function ensureBattlemapFileInput() {
   const input = document.createElement("input");
   input.id = "platform-battlemap-file";
   input.type = "file";
-  input.accept = "image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.webm,.mov";
+  input.multiple = true;
+  input.accept = "image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.webm,.mov,.zip,.dd2vtt,.uvtt";
   input.hidden = true;
   input.addEventListener("change", () => {
-    const f0 = input.files?.[0];
-    if (f0) void uploadBattlemapFile(f0);
+    const files = Array.from(input.files || []);
+    if (files.length) void uploadBattlemapFiles(files, { activateFirst: true });
     input.value = "";
   });
   document.body.append(input);
@@ -855,9 +887,16 @@ async function refreshBattlemapLibrary({ silent = true } = {}) {
   try {
     const res = await apiJson("/api/platform/battlemaps");
     battlemapLibrary = Array.isArray(res.items) ? res.items : [];
+    if (Array.isArray(res.categories) && res.categories.length) {
+      battlemapCategories = res.categories;
+    }
+    if (Array.isArray(res.customCatalogs)) {
+      battlemapCustomCatalogs = res.customCatalogs;
+    }
     battlemapLibraryLoaded = true;
     battlemapError = "";
     renderDashboardPanel();
+    battlemapLibraryModal?.refreshIfOpen();
   } catch (err) {
     if (!silent) {
       battlemapError = err?.message || "Could not load battlemaps.";
@@ -915,68 +954,113 @@ function probeMediaDimensions(srcOrFile, mediaType = "image") {
 
 async function activateBattlemapAutoOriented(item, fileForProbe = null) {
   if (!item?.src || !activeBoardId) return;
-  const dims = await probeMediaDimensions(fileForProbe || item.src, item.mediaType);
-  const table = getActiveTableAspectDimensions();
-  const bestRot = dims ? chooseBestBattlemapRotation(dims.width, dims.height, table.width, table.height) : 0;
+  const saved = item.settings && typeof item.settings === "object" ? item.settings : {};
+  let resolvedRot;
+  let autoRotated = false;
+  if (saved.rotationDeg !== undefined && [0, 90, 180, 270].includes(Number(saved.rotationDeg))) {
+    resolvedRot = Number(saved.rotationDeg);
+  } else {
+    const dims = (item.width && item.height)
+      ? { width: item.width, height: item.height }
+      : await probeMediaDimensions(fileForProbe || item.src, item.mediaType);
+    const table = getActiveTableAspectDimensions();
+    resolvedRot = dims ? chooseBestBattlemapRotation(dims.width, dims.height, table.width, table.height) : 0;
+    autoRotated = resolvedRot !== 0;
+  }
+  const resolvedFit = saved.fit || "stretch";
+  const resolvedBrightness = saved.brightness ?? snapshot?.battlemap?.brightness ?? 0.78;
   const bmOpts = snapshot?.baseDetectionOptions ?? {};
   lastUploadedBattlemapKey = null;
   const res = await apiJson("/api/platform/battlemap", {
     method: "PUT",
     body: {
       boardId: activeBoardId,
+      touchUsed: true,
       battlemap: {
         src: item.src,
-        name: item.name,
+        name: item.title || item.name,
         mediaType: item.mediaType,
         playing: true,
-        fit: "stretch",
-        brightness: snapshot?.battlemap?.brightness ?? 0.78,
-        rotationDeg: bestRot,
+        fit: resolvedFit,
+        brightness: resolvedBrightness,
+        rotationDeg: resolvedRot,
         blackoutBases: bmOpts.blackoutBases !== false,
         blackoutPaddingMm: bmOpts.blackoutPaddingMm ?? 3,
       },
     },
   });
   if (res.snapshot) applySnapshot(res.snapshot);
-  setStatus(`Battlemap active: ${item.name} (Stretch${bestRot ? `, auto-rotated ${bestRot}°` : ""})`);
+  const label = item.title || item.name;
+  setStatus(`Battlemap active: ${label} (${resolvedFit}${autoRotated ? `, auto-rotated ${resolvedRot}°` : ""})`);
+  void refreshBattlemapLibrary({ silent: true });
 }
 
-async function uploadBattlemapFile(file) {
-  if (!file || !activeBoardId) return;
+async function uploadBattlemapFiles(files, { category = undefined, activateFirst = true } = {}) {
+  const fileList = Array.from(files || []).filter(Boolean);
+  if (!fileList.length || !activeBoardId) return { items: [] };
   battlemapUploading = true;
   battlemapError = "";
   renderDashboardPanel();
+  const allImported = [];
+  let firstFileForProbe = null;
   try {
-    const resp = await fetch(`/api/platform/battlemaps/upload?filename=${encodeURIComponent(file.name)}`, {
-      method: "POST",
-      headers: {
+    for (const file of fileList) {
+      const qs = new URLSearchParams({ filename: file.name });
+      if (category) qs.set("category", category);
+      const headers = {
         "Content-Type": file.type || "application/octet-stream",
         "X-Battlemap-Filename": encodeURIComponent(file.name),
-      },
-      body: file,
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || `Upload failed (${resp.status})`);
-    await refreshBattlemapLibrary();
-    if (data.item?.src) {
-      await activateBattlemapAutoOriented(data.item, file);
+      };
+      if (category) headers["X-Battlemap-Category"] = encodeURIComponent(category);
+      const resp = await fetch(`/api/platform/battlemaps/upload?${qs.toString()}`, {
+        method: "POST",
+        headers,
+        body: file,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Upload failed (${resp.status})`);
+      const added = Array.isArray(data.items) && data.items.length ? data.items : (data.item ? [data.item] : []);
+      if (!allImported.length && added.length && !/\.(?:zip|dd2vtt|uvtt)$/i.test(file.name)) {
+        firstFileForProbe = file;
+      }
+      allImported.push(...added);
     }
+    await refreshBattlemapLibrary({ silent: true });
+    if (activateFirst && allImported[0]?.src) {
+      await activateBattlemapAutoOriented(allImported[0], firstFileForProbe);
+    }
+    if (allImported.length > 1) {
+      setStatus(`Added ${allImported.length} battlemaps to Library.`);
+    }
+    return { items: allImported, item: allImported[0] || null };
   } catch (err) {
     battlemapError = err?.message || "Battlemap upload failed.";
     setStatus(battlemapError);
+    throw err;
   } finally {
     battlemapUploading = false;
     renderDashboardPanel();
   }
 }
 
-async function setActiveBattlemap(patchOrNull) {
+async function uploadBattlemapFile(file) {
+  try {
+    await uploadBattlemapFiles([file], { activateFirst: true });
+  } catch { /* error already surfaced in battlemapError & status */ }
+}
+
+async function setActiveBattlemap(patchOrNull, { persistMapSettings = false } = {}) {
   if (!activeBoardId) return;
   const body = patchOrNull === null
     ? { boardId: activeBoardId, clear: true }
-    : { boardId: activeBoardId, battlemap: { ...(snapshot?.battlemap ?? {}), ...patchOrNull } };
+    : {
+      boardId: activeBoardId,
+      ...(persistMapSettings ? { persistMapSettings: patchOrNull } : {}),
+      battlemap: { ...(snapshot?.battlemap ?? {}), ...patchOrNull },
+    };
   const res = await apiJson("/api/platform/battlemap", { method: "PUT", body });
   if (res.snapshot) applySnapshot(res.snapshot);
+  if (persistMapSettings) void refreshBattlemapLibrary({ silent: true });
 }
 
 async function deleteBattlemapFromLibrary(name) {
@@ -1384,7 +1468,7 @@ function computeDashboardRenderKey(dockMode) {
     `${s.id}|${s.label || s.kind}|${s.color}|${s.radius}|${s.dashed ? 1 : 0}`,
   ).join(";");
   const overlayRooms = (snapshot?.boardOverlayRooms ?? []).map(r => `${r.id}|${r.name}`).join(";");
-  const bmLibKey = battlemapLibrary.map(b => b.name).join(",");
+  const bmLibKey = battlemapLibrary.map(b => `${b.name}|${b.title || ""}|${b.category || ""}|${b.favorite ? 1 : 0}|${b.thumbSrc || ""}`).join(",");
   const showLiveSwitch = Boolean(f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot");
   // NOTE: Continuous range-slider numeric values (grid.opacity, grid.offsetX, grid.offsetY,
   // bm.brightness, surface.dashboardBattlemapOpacity, blackoutPaddingMm) are intentionally
@@ -1651,6 +1735,394 @@ function renderDashboardPanel({ force = false } = {}) {
 
     liveRow.append(liveSwitch, fpsSel);
     host.append(liveRow);
+  }
+
+  // 1a-bis. Prominent Battlemap Hero Card & Tile Library Entry (Top of Wargame / RPG Dock)
+  if (f.physicalScale) {
+    ensureBattlemapFileInput();
+    const bm = snapshot?.battlemap ?? null;
+    const activeLibItem = bm?.src ? (battlemapLibrary.find(it => it.src === bm.src) || null) : null;
+
+    const bmCard = document.createElement("div");
+    bmCard.id = "platform-battlemap-card";
+    bmCard.className = bm?.src ? "platform-battlemap-card is-active" : "platform-battlemap-card";
+
+    // Direct Drag & Drop onto Battlemap Card
+    bmCard.addEventListener("dragover", (ev) => {
+      if (!ev.dataTransfer?.types?.includes("Files")) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = "copy";
+      bmCard.classList.add("is-drag-over");
+    });
+    bmCard.addEventListener("dragleave", () => bmCard.classList.remove("is-drag-over"));
+    bmCard.addEventListener("drop", (ev) => {
+      bmCard.classList.remove("is-drag-over");
+      const files = Array.from(ev.dataTransfer?.files || []);
+      if (!files.length) return;
+      ev.preventDefault();
+      void uploadBattlemapFiles(files, { activateFirst: true });
+    });
+
+    const bmHeader = document.createElement("div");
+    bmHeader.className = "platform-bm-card-head";
+    const bmTitleWrap = document.createElement("div");
+    bmTitleWrap.className = "platform-bm-card-title-wrap";
+    const bmTitle = document.createElement("span");
+    bmTitle.className = "platform-field-label";
+    bmTitle.textContent = "Battlemap";
+    const bmCountBadge = document.createElement("span");
+    bmCountBadge.className = "platform-drawer-badge";
+    bmCountBadge.textContent = battlemapLibrary.length === 1 ? "1 map" : `${battlemapLibrary.length} maps`;
+    bmTitleWrap.append(bmTitle, bmCountBadge);
+
+    const bmStateBadge = document.createElement("span");
+    bmStateBadge.className = bm?.src ? "platform-drawer-badge is-on" : "platform-drawer-badge";
+    bmStateBadge.textContent = bm?.src
+      ? (bm.mediaType === "video" ? (bm.playing === false ? "Video · Paused" : "Video · Live") : "Projected")
+      : "No map";
+    bmHeader.append(bmTitleWrap, bmStateBadge);
+    bmCard.append(bmHeader);
+
+    // Active Battlemap Mini-Preview Banner
+    if (bm?.src) {
+      const activeStrip = document.createElement("div");
+      activeStrip.className = "platform-bm-active-strip";
+
+      const thumbEl = document.createElement("div");
+      thumbEl.className = "platform-bm-active-thumb";
+      const thumbUrl = activeLibItem?.thumbSrc || (bm.mediaType !== "video" ? bm.src : null);
+      if (thumbUrl) {
+        const img = document.createElement("img");
+        img.src = thumbUrl;
+        img.alt = activeLibItem?.title || bm.name || "Active battlemap";
+        thumbEl.append(img);
+      } else {
+        thumbEl.textContent = "▶";
+      }
+
+      const infoEl = document.createElement("div");
+      infoEl.className = "platform-bm-active-info";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = activeLibItem?.title || bm.name || "Active Battlemap";
+      nameEl.title = nameEl.textContent;
+      const metaEl = document.createElement("span");
+      const catLabel = activeLibItem?.category
+        ? (battlemapCategories.find(c => c.id === activeLibItem.category)?.label || activeLibItem.category)
+        : (bm.mediaType === "video" ? "Video" : "Image");
+      metaEl.textContent = `${catLabel} · ${bm.fit || "stretch"}${bm.rotationDeg ? ` · ${bm.rotationDeg}°` : ""}`;
+      infoEl.append(nameEl, metaEl);
+
+      const quickCtrl = document.createElement("div");
+      quickCtrl.className = "platform-bm-active-actions";
+      if (bm.mediaType === "video") {
+        const playBtn = document.createElement("button");
+        playBtn.id = "platform-battlemap-play-btn";
+        playBtn.type = "button";
+        playBtn.className = "rd-btn rd-btn-ghost platform-bm-mini-icon";
+        playBtn.textContent = bm.playing === false ? "▶" : "⏸";
+        playBtn.title = bm.playing === false ? "Play video battlemap" : "Pause video battlemap";
+        playBtn.addEventListener("click", () => void setActiveBattlemap({ playing: bm.playing === false }));
+        quickCtrl.append(playBtn);
+      }
+      const clearMapBtn = document.createElement("button");
+      clearMapBtn.id = "platform-battlemap-clear-btn";
+      clearMapBtn.type = "button";
+      clearMapBtn.className = "rd-btn rd-btn-ghost platform-bm-mini-icon";
+      clearMapBtn.textContent = "×";
+      clearMapBtn.title = "Clear active battlemap";
+      clearMapBtn.setAttribute("aria-label", "Clear active battlemap");
+      clearMapBtn.addEventListener("click", () => void setActiveBattlemap(null));
+      quickCtrl.append(clearMapBtn);
+
+      activeStrip.append(thumbEl, infoEl, quickCtrl);
+      bmCard.append(activeStrip);
+    }
+
+    // Primary Action Row: Battlemap Library | Upload | Discover Online
+    const bmCtaRow = document.createElement("div");
+    bmCtaRow.className = "platform-bm-cta-row";
+
+    const openLibBtn = document.createElement("button");
+    openLibBtn.id = "platform-battlemap-library-btn";
+    openLibBtn.type = "button";
+    openLibBtn.className = "rd-btn rd-btn-primary platform-bm-lib-btn";
+    openLibBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Battlemap Library</span>';
+    openLibBtn.title = "Open tile library with categories, sorting & free online sources";
+    openLibBtn.addEventListener("click", () => openBattlemapLibrary({ tab: "local" }));
+
+    const uploadBtn = document.createElement("button");
+    uploadBtn.id = "platform-battlemap-upload-btn";
+    uploadBtn.type = "button";
+    uploadBtn.className = "rd-btn rd-btn-ghost";
+    uploadBtn.textContent = battlemapUploading ? "Uploading…" : "+ Upload";
+    uploadBtn.title = "Upload JPG, PNG, WEBP, MP4, WEBM, .zip pack, or .dd2vtt / .uvtt";
+    uploadBtn.disabled = battlemapUploading;
+    uploadBtn.addEventListener("click", () => ensureBattlemapFileInput().click());
+
+    const onlineBtn = document.createElement("button");
+    onlineBtn.id = "platform-battlemap-online-btn";
+    onlineBtn.type = "button";
+    onlineBtn.className = "rd-btn rd-btn-ghost";
+    onlineBtn.textContent = "Online";
+    onlineBtn.title = "Browse & download free RPG & Wargame battlemaps";
+    onlineBtn.addEventListener("click", () => openBattlemapLibrary({ tab: "online" }));
+
+    bmCtaRow.append(openLibBtn, uploadBtn, onlineBtn);
+    bmCard.append(bmCtaRow);
+
+    if (battlemapError) {
+      const errEl = document.createElement("span");
+      errEl.className = "platform-field-hint";
+      errEl.style.color = "#fca5a5";
+      errEl.textContent = battlemapError;
+      bmCard.append(errEl);
+    }
+
+    // Quick-access visual mini-tiles (up to 4 recently used / favorites)
+    if (battlemapLibrary.length > 0) {
+      const recentTiles = filterAndSortBattlemaps(battlemapLibrary, { sortBy: "recent-used" }).slice(0, 4);
+      const quickStrip = document.createElement("div");
+      quickStrip.id = "platform-battlemap-library";
+      quickStrip.className = "platform-bm-quick-grid";
+
+      for (const item of recentTiles) {
+        const isCurrent = bm?.src === item.src;
+        const pickBtn = document.createElement("button");
+        pickBtn.type = "button";
+        pickBtn.className = isCurrent ? "platform-bm-quick-tile platform-bm-pick is-active" : "platform-bm-quick-tile platform-bm-pick";
+        pickBtn.title = `${item.title || item.name}${item.favorite ? " ★" : ""}`;
+
+        const imgBox = document.createElement("span");
+        imgBox.className = "platform-bm-quick-thumb";
+        if (item.thumbSrc) {
+          const img = document.createElement("img");
+          img.src = item.thumbSrc;
+          img.alt = item.title || item.name;
+          img.loading = "lazy";
+          imgBox.append(img);
+        } else {
+          imgBox.textContent = item.mediaType === "video" ? "🎬" : "🗺";
+        }
+        const cap = document.createElement("span");
+        cap.className = "platform-bm-quick-label";
+        cap.textContent = item.title || item.name;
+        pickBtn.append(imgBox, cap);
+        pickBtn.addEventListener("click", () => {
+          void activateBattlemapAutoOriented(item);
+        });
+        quickStrip.append(pickBtn);
+      }
+      bmCard.append(quickStrip);
+    } else {
+      const dropHint = document.createElement("span");
+      dropHint.className = "platform-field-hint platform-bm-drop-hint";
+      dropHint.textContent = "Drop JPG, PNG, WEBP, MP4, WEBM, .zip or .dd2vtt here — or browse free Online Libraries.";
+      bmCard.append(dropHint);
+    }
+
+    // Attached Collapsible Display & Masking Controls Drawer (keeps sliders tidy & DOM-stable!)
+    const bmDet = document.createElement("details");
+    bmDet.id = "platform-battlemap-drawer";
+    bmDet.className = "platform-drawer-card platform-bm-settings-drawer";
+    if (battlemapDrawerOpen) bmDet.open = true;
+    bmDet.addEventListener("toggle", () => {
+      if (bmDet.open === battlemapDrawerOpen) return;
+      battlemapDrawerOpen = bmDet.open;
+      if (bmDet.open) void refreshBattlemapLibrary({ silent: true });
+    });
+
+    const bmSum = document.createElement("summary");
+    const bmSumTitle = document.createElement("span");
+    bmSumTitle.textContent = "Map display & masking";
+    const bmSumBadge = document.createElement("span");
+    bmSumBadge.className = bm?.src ? "platform-drawer-badge is-on" : "platform-drawer-badge";
+    bmSumBadge.textContent = bm?.src ? `${Math.round((bm.brightness ?? 0.78) * 100)}% · ${bm.fit || "stretch"}` : "Options";
+    bmSum.append(bmSumTitle, bmSumBadge);
+
+    const bmBody = document.createElement("div");
+    bmBody.className = "platform-drawer-body";
+
+    if (bm?.src) {
+      const fitRow = document.createElement("div");
+      fitRow.className = "platform-compact-chips";
+      for (const [fId, fLbl] of [["stretch", "Stretch"], ["cover", "Cover"], ["contain", "Contain"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = (bm.fit || "stretch") === fId ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        b.textContent = fLbl;
+        b.addEventListener("click", () => {
+          lastUploadedBattlemapKey = null;
+          void setActiveBattlemap({ fit: fId }, { persistMapSettings: true });
+        });
+        fitRow.append(b);
+      }
+      const rotBtn = document.createElement("button");
+      rotBtn.type = "button";
+      rotBtn.className = "rd-btn rd-btn-ghost";
+      rotBtn.textContent = `↻ ${bm.rotationDeg || 0}°`;
+      rotBtn.title = "Rotate battlemap 90° (remembered per map)";
+      rotBtn.addEventListener("click", () => {
+        lastUploadedBattlemapKey = null;
+        void setActiveBattlemap({ rotationDeg: ((Number(bm.rotationDeg) || 0) + 90) % 360 }, { persistMapSettings: true });
+      });
+      fitRow.append(rotBtn);
+      bmBody.append(fitRow);
+
+      // If map came from a .dd2vtt / .uvtt file with embedded grid size, offer 1-click grid match!
+      if (activeLibItem?.settings?.gridCols && size?.width > 0) {
+        const matchRow = document.createElement("div");
+        matchRow.className = "platform-compact-chips";
+        const cols = activeLibItem.settings.gridCols;
+        const rows = activeLibItem.settings.gridRows || "";
+        const matchBtn = document.createElement("button");
+        matchBtn.type = "button";
+        matchBtn.className = "rd-btn rd-btn-ghost";
+        matchBtn.textContent = `Match UVTT grid (${cols}${rows ? `×${rows}` : ""})`;
+        matchBtn.title = "Align table grid cell spacing to the embedded Universal VTT grid dimensions";
+        matchBtn.addEventListener("click", async () => {
+          const rot90 = bm.rotationDeg === 90 || bm.rotationDeg === 270;
+          const denom = rot90 && rows ? rows : cols;
+          const spacing = Number((size.width / denom).toFixed(2));
+          if (!(spacing >= 0.25)) return;
+          const latestSurface = snapshot?.config?.surface ?? {};
+          const latestGrid = latestSurface.gridOverlay ?? {};
+          const res = await apiJson("/api/platform/config", {
+            method: "PUT",
+            body: {
+              boardId: activeBoardId,
+              config: {
+                surface: {
+                  ...latestSurface,
+                  gridOverlay: {
+                    ...latestGrid,
+                    enabled: true,
+                    kind: "square",
+                    spacing,
+                    unit: size.unit || "in",
+                    showOnProjector: true,
+                    showOnDashboard: true,
+                  },
+                },
+              },
+            },
+          });
+          if (res.snapshot) applySnapshot(res.snapshot);
+          setStatus(`Matched grid to UVTT map (${spacing} ${size.unit || "in"} per square).`);
+        });
+        matchRow.append(matchBtn);
+        bmBody.append(matchRow);
+      }
+
+      const brRow = document.createElement("div");
+      brRow.className = "platform-slider-row";
+      const brVal = document.createElement("span");
+      brVal.id = "platform-bm-brightness-val";
+      brVal.textContent = `${Math.round((bm.brightness ?? 0.78) * 100)}%`;
+      const brRange = document.createElement("input");
+      brRange.id = "platform-bm-brightness-range";
+      Object.assign(brRange, { type: "range", min: "0.15", max: "1.25", step: "0.02", value: String(bm.brightness ?? 0.78) });
+      bindLiveRangeSlider(brRange, brVal, {
+        format: v => `${Math.round(v * 100)}%`,
+        onOptimistic: v => {
+          if (snapshot?.battlemap) {
+            snapshot.battlemap.brightness = v;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+          }
+        },
+        onSync: v => setActiveBattlemap({ brightness: v }, { persistMapSettings: true }),
+      });
+      brRow.append(document.createTextNode("Brightness"), brRange, brVal);
+      bmBody.append(brRow);
+
+      // Dashboard Battlemap overlay blend slider (default 0% = pure live camera view only!)
+      const dashMapOp = Number(snapshot?.config?.surface?.dashboardBattlemapOpacity ?? 0);
+      const dashOpRow = document.createElement("div");
+      dashOpRow.className = "platform-slider-row";
+      const dashOpVal = document.createElement("span");
+      dashOpVal.id = "platform-bm-dash-opacity-val";
+      dashOpVal.textContent = `${Math.round(dashMapOp * 100)}%`;
+      const dashOpRange = document.createElement("input");
+      dashOpRange.id = "platform-bm-dash-opacity-range";
+      dashOpRange.title = "Blend digital battlemap over Dashboard live camera (0% = live camera only; projector always stays at 100%)";
+      Object.assign(dashOpRange, { type: "range", min: "0", max: "1", step: "0.02", value: String(dashMapOp) });
+      bindLiveRangeSlider(dashOpRange, dashOpVal, {
+        format: v => `${Math.round(v * 100)}%`,
+        onOptimistic: v => {
+          if (snapshot?.config?.surface) {
+            snapshot.config.surface.dashboardBattlemapOpacity = v;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+          }
+        },
+        onSync: async v => {
+          const latestSurface = snapshot?.config?.surface ?? {};
+          const res = await apiJson("/api/platform/config", {
+            method: "PUT",
+            body: { boardId: activeBoardId, config: { surface: { ...latestSurface, dashboardBattlemapOpacity: v } } },
+          });
+          if (res.snapshot) applySnapshot(res.snapshot);
+        },
+      });
+      dashOpRow.append(document.createTextNode("Dashboard map"), dashOpRange, dashOpVal);
+      bmBody.append(dashOpRow);
+
+      // Battlemap Object Blackout controls (pure black #000000 silhouette over every figure on table!)
+      const blkRow = document.createElement("div");
+      blkRow.className = "platform-compact-chips";
+      const blkOn = bm.blackoutBases !== false && snapshot?.baseDetectionOptions?.blackoutBases !== false;
+      const blkToggle = document.createElement("button");
+      blkToggle.id = "platform-bm-blackout-btn";
+      blkToggle.type = "button";
+      blkToggle.className = blkOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+      blkToggle.textContent = blkOn ? "Mask figures: On" : "Mask figures: Off";
+      blkToggle.title = "Subtract exact silhouettes of physical figures/objects from the projected battlemap so they are never illuminated";
+      blkToggle.addEventListener("click", async () => {
+        await updateBaseDetectionOptions({ blackoutBases: !blkOn });
+        await setActiveBattlemap({ blackoutBases: !blkOn });
+      });
+      blkRow.append(blkToggle);
+      bmBody.append(blkRow);
+
+      if (blkOn) {
+        const padMm = Number(bm.blackoutPaddingMm ?? snapshot?.baseDetectionOptions?.blackoutPaddingMm ?? 3);
+        const padRow = document.createElement("div");
+        padRow.className = "platform-slider-row";
+        const padVal = document.createElement("span");
+        padVal.id = "platform-bm-pad-val";
+        padVal.textContent = `+${Math.round(padMm)}mm`;
+        const padRange = document.createElement("input");
+        padRange.id = "platform-bm-pad-range";
+        Object.assign(padRange, { type: "range", min: "0", max: "12", step: "1", value: String(padMm) });
+        bindLiveRangeSlider(padRange, padVal, {
+          format: v => `+${Math.round(v)}mm`,
+          onOptimistic: v => {
+            if (snapshot?.battlemap) snapshot.battlemap.blackoutPaddingMm = v;
+            if (snapshot?.baseDetectionOptions) snapshot.baseDetectionOptions.blackoutPaddingMm = v;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+          },
+          onSync: async v => {
+            await updateBaseDetectionOptions({ blackoutPaddingMm: v });
+          },
+        });
+        padRow.append(document.createTextNode("Mask pad"), padRange, padVal);
+        bmBody.append(padRow);
+
+        if (!baseDetectTimer && (snapshot?.detectedBases?.length ?? 0) === 0) {
+          const tip = document.createElement("span");
+          tip.className = "platform-field-hint";
+          tip.textContent = "Turn on Figure mask above to mask miniatures automatically.";
+          bmBody.append(tip);
+        }
+      }
+    } else {
+      const noMapHint = document.createElement("span");
+      noMapHint.className = "platform-field-hint";
+      noMapHint.textContent = "Select or upload a Battlemap to adjust fit, rotation, brightness, and figure masking.";
+      bmBody.append(noMapHint);
+    }
+
+    bmDet.append(bmSum, bmBody);
+    bmCard.append(bmDet);
+    host.append(bmCard);
   }
 
   // 1b. Quickbar: Undo / Redo / Delete / Clear all
@@ -2464,230 +2936,6 @@ function renderDashboardPanel({ force = false } = {}) {
     gridBody.append(offXRow, offYRow);
     gridDet.append(gridSum, gridBody);
     host.append(gridDet);
-
-    // 1h. Collapsible Battlemap Player Drawer (Images + Looping Videos + Base Blackout!)
-    const bm = snapshot?.battlemap ?? null;
-    const bmDet = document.createElement("details");
-    bmDet.id = "platform-battlemap-drawer";
-    bmDet.className = "platform-drawer-card";
-    if (battlemapDrawerOpen) bmDet.open = true;
-    bmDet.addEventListener("toggle", () => {
-      if (bmDet.open === battlemapDrawerOpen) return;
-      battlemapDrawerOpen = bmDet.open;
-      if (bmDet.open) void refreshBattlemapLibrary({ silent: true });
-    });
-
-    const bmSum = document.createElement("summary");
-    const bmSumTitle = document.createElement("span");
-    bmSumTitle.textContent = "Battlemap";
-    const bmSumBadge = document.createElement("span");
-    bmSumBadge.className = bm?.src ? "platform-drawer-badge is-on" : "platform-drawer-badge";
-    bmSumBadge.textContent = bm?.src ? (bm.mediaType === "video" ? (bm.playing ? "Video · Playing" : "Video · Paused") : "Image active") : "Off";
-    bmSum.append(bmSumTitle, bmSumBadge);
-
-    const bmBody = document.createElement("div");
-    bmBody.className = "platform-drawer-body";
-
-    const bmActionRow = document.createElement("div");
-    bmActionRow.className = "platform-compact-chips";
-
-    ensureBattlemapFileInput();
-
-    const uploadBtn = document.createElement("button");
-    uploadBtn.id = "platform-battlemap-upload-btn";
-    uploadBtn.type = "button";
-    uploadBtn.className = "rd-btn rd-btn-primary";
-    uploadBtn.textContent = battlemapUploading ? "Uploading…" : "Upload image / video";
-    uploadBtn.disabled = battlemapUploading;
-    uploadBtn.addEventListener("click", () => ensureBattlemapFileInput().click());
-    bmActionRow.append(uploadBtn);
-
-    if (bm?.src) {
-      if (bm.mediaType === "video") {
-        const playBtn = document.createElement("button");
-        playBtn.id = "platform-battlemap-play-btn";
-        playBtn.type = "button";
-        playBtn.className = "rd-btn rd-btn-ghost";
-        playBtn.textContent = bm.playing === false ? "▶ Play" : "⏸ Pause";
-        playBtn.addEventListener("click", () => void setActiveBattlemap({ playing: bm.playing === false }));
-        bmActionRow.append(playBtn);
-      }
-      const clearMapBtn = document.createElement("button");
-      clearMapBtn.id = "platform-battlemap-clear-btn";
-      clearMapBtn.type = "button";
-      clearMapBtn.className = "rd-btn rd-btn-ghost";
-      clearMapBtn.textContent = "Clear map";
-      clearMapBtn.addEventListener("click", () => void setActiveBattlemap(null));
-      bmActionRow.append(clearMapBtn);
-    }
-    bmBody.append(bmActionRow);
-
-    if (battlemapError) {
-      const errEl = document.createElement("span");
-      errEl.className = "platform-field-hint";
-      errEl.style.color = "#fca5a5";
-      errEl.textContent = battlemapError;
-      bmBody.append(errEl);
-    }
-
-    if (battlemapLibrary.length > 0) {
-      const libList = document.createElement("div");
-      libList.id = "platform-battlemap-library";
-      libList.className = "platform-battlemap-list";
-      for (const item of battlemapLibrary) {
-        const row = document.createElement("div");
-        row.className = "platform-battlemap-item";
-        const isCurrent = bm?.src === item.src;
-        const pickBtn = document.createElement("button");
-        pickBtn.type = "button";
-        pickBtn.className = isCurrent ? "rd-btn rd-btn-primary platform-bm-pick" : "rd-btn rd-btn-ghost platform-bm-pick";
-        pickBtn.textContent = `${item.mediaType === "video" ? "🎬" : "🖼"} ${item.name}`;
-        pickBtn.title = item.name;
-        pickBtn.addEventListener("click", () => {
-          void activateBattlemapAutoOriented(item);
-        });
-        const delBmBtn = document.createElement("button");
-        delBmBtn.type = "button";
-        delBmBtn.className = "rd-btn rd-btn-ghost platform-icon-btn";
-        delBmBtn.textContent = "×";
-        delBmBtn.title = `Delete ${item.name}`;
-        delBmBtn.addEventListener("click", () => void deleteBattlemapFromLibrary(item.name));
-        row.append(pickBtn, delBmBtn);
-        libList.append(row);
-      }
-      bmBody.append(libList);
-    }
-
-    if (bm?.src) {
-      const fitRow = document.createElement("div");
-      fitRow.className = "platform-compact-chips";
-      for (const [fId, fLbl] of [["stretch", "Stretch"], ["cover", "Cover"], ["contain", "Contain"]]) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = (bm.fit || "stretch") === fId ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-        b.textContent = fLbl;
-        b.addEventListener("click", () => {
-          lastUploadedBattlemapKey = null;
-          void setActiveBattlemap({ fit: fId });
-        });
-        fitRow.append(b);
-      }
-      const rotBtn = document.createElement("button");
-      rotBtn.type = "button";
-      rotBtn.className = "rd-btn rd-btn-ghost";
-      rotBtn.textContent = `↻ ${bm.rotationDeg || 0}°`;
-      rotBtn.title = "Rotate battlemap 90°";
-      rotBtn.addEventListener("click", () => {
-        lastUploadedBattlemapKey = null;
-        void setActiveBattlemap({ rotationDeg: ((Number(bm.rotationDeg) || 0) + 90) % 360 });
-      });
-      fitRow.append(rotBtn);
-      bmBody.append(fitRow);
-
-      const brRow = document.createElement("div");
-      brRow.className = "platform-slider-row";
-      const brVal = document.createElement("span");
-      brVal.id = "platform-bm-brightness-val";
-      brVal.textContent = `${Math.round((bm.brightness ?? 0.78) * 100)}%`;
-      const brRange = document.createElement("input");
-      brRange.id = "platform-bm-brightness-range";
-      Object.assign(brRange, { type: "range", min: "0.15", max: "1.25", step: "0.02", value: String(bm.brightness ?? 0.78) });
-      bindLiveRangeSlider(brRange, brVal, {
-        format: v => `${Math.round(v * 100)}%`,
-        onOptimistic: v => {
-          if (snapshot?.battlemap) {
-            snapshot.battlemap.brightness = v;
-            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
-          }
-        },
-        onSync: v => setActiveBattlemap({ brightness: v }),
-      });
-      brRow.append(document.createTextNode("Brightness"), brRange, brVal);
-      bmBody.append(brRow);
-
-      // Dashboard Battlemap overlay blend slider (default 0% = pure live camera view only!)
-      const dashMapOp = Number(snapshot?.config?.surface?.dashboardBattlemapOpacity ?? 0);
-      const dashOpRow = document.createElement("div");
-      dashOpRow.className = "platform-slider-row";
-      const dashOpVal = document.createElement("span");
-      dashOpVal.id = "platform-bm-dash-opacity-val";
-      dashOpVal.textContent = `${Math.round(dashMapOp * 100)}%`;
-      const dashOpRange = document.createElement("input");
-      dashOpRange.id = "platform-bm-dash-opacity-range";
-      dashOpRange.title = "Blend digital battlemap over Dashboard live camera (0% = live camera only; projector always stays at 100%)";
-      Object.assign(dashOpRange, { type: "range", min: "0", max: "1", step: "0.02", value: String(dashMapOp) });
-      bindLiveRangeSlider(dashOpRange, dashOpVal, {
-        format: v => `${Math.round(v * 100)}%`,
-        onOptimistic: v => {
-          if (snapshot?.config?.surface) {
-            snapshot.config.surface.dashboardBattlemapOpacity = v;
-            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
-          }
-        },
-        onSync: async v => {
-          const latestSurface = snapshot?.config?.surface ?? {};
-          const res = await apiJson("/api/platform/config", {
-            method: "PUT",
-            body: { boardId: activeBoardId, config: { surface: { ...latestSurface, dashboardBattlemapOpacity: v } } },
-          });
-          if (res.snapshot) applySnapshot(res.snapshot);
-        },
-      });
-      dashOpRow.append(document.createTextNode("Dashboard map"), dashOpRange, dashOpVal);
-      bmBody.append(dashOpRow);
-
-      // Battlemap Object Blackout controls (pure black #000000 silhouette over every figure on table!)
-      const blkRow = document.createElement("div");
-      blkRow.className = "platform-compact-chips";
-      const blkOn = bm.blackoutBases !== false && snapshot?.baseDetectionOptions?.blackoutBases !== false;
-      const blkToggle = document.createElement("button");
-      blkToggle.id = "platform-bm-blackout-btn";
-      blkToggle.type = "button";
-      blkToggle.className = blkOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      blkToggle.textContent = blkOn ? "Mask figures: On" : "Mask figures: Off";
-      blkToggle.title = "Subtract exact silhouettes of physical figures/objects from the projected battlemap so they are never illuminated";
-      blkToggle.addEventListener("click", async () => {
-        await updateBaseDetectionOptions({ blackoutBases: !blkOn });
-        await setActiveBattlemap({ blackoutBases: !blkOn });
-      });
-      blkRow.append(blkToggle);
-      bmBody.append(blkRow);
-
-      if (blkOn) {
-        const padMm = Number(bm.blackoutPaddingMm ?? snapshot?.baseDetectionOptions?.blackoutPaddingMm ?? 3);
-        const padRow = document.createElement("div");
-        padRow.className = "platform-slider-row";
-        const padVal = document.createElement("span");
-        padVal.id = "platform-bm-pad-val";
-        padVal.textContent = `+${Math.round(padMm)}mm`;
-        const padRange = document.createElement("input");
-        padRange.id = "platform-bm-pad-range";
-        Object.assign(padRange, { type: "range", min: "0", max: "12", step: "1", value: String(padMm) });
-        bindLiveRangeSlider(padRange, padVal, {
-          format: v => `+${Math.round(v)}mm`,
-          onOptimistic: v => {
-            if (snapshot?.battlemap) snapshot.battlemap.blackoutPaddingMm = v;
-            if (snapshot?.baseDetectionOptions) snapshot.baseDetectionOptions.blackoutPaddingMm = v;
-            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
-          },
-          onSync: async v => {
-            await updateBaseDetectionOptions({ blackoutPaddingMm: v });
-          },
-        });
-        padRow.append(document.createTextNode("Mask pad"), padRange, padVal);
-        bmBody.append(padRow);
-
-        if (!baseDetectTimer && (snapshot?.detectedBases?.length ?? 0) === 0) {
-          const tip = document.createElement("span");
-          tip.className = "platform-field-hint";
-          tip.textContent = "Turn on Base / Object tracking above to mask figures automatically.";
-          bmBody.append(tip);
-        }
-      }
-    }
-
-    bmDet.append(bmSum, bmBody);
-    host.append(bmDet);
   }
 
   // 1i. Compact Scoreboard Controls (ONLY when side scoreboard is enabled on this board!)
@@ -4319,6 +4567,7 @@ const api = {
   isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || erasingStroke || fogDragStart),
   openNewBoardWizard,
   closeNewBoardWizard,
+  openBattlemapLibrary,
   setSender(fn) {
     liveSocketSender = typeof fn === "function" ? fn : null;
   },

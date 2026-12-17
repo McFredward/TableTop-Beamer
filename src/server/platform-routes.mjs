@@ -1,8 +1,6 @@
 // Dedicated HTTP route handler for `/api/platform/*` (Steps 1-5).
 // Mirrors xeno-ai-routes.mjs conventions and same-origin protection.
 
-import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
-import path from "node:path";
 import {
   createBlankPlatformBoard,
   normalizeTableShape,
@@ -15,6 +13,12 @@ import {
   exportKitFromBoard,
   mergeKitIntoBoard,
 } from "./platform-kits.mjs";
+import {
+  BATTLEMAP_SORT_OPTIONS,
+  EXTERNAL_PORTAL_LINKS,
+} from "../app/lib/domain/battlemap-library.js";
+import { createBattlemapLibraryService } from "./battlemap-library.mjs";
+import { createBattlemapSourcesService } from "./battlemap-sources.mjs";
 
 export function createPlatformRouteHandler({
   platformService,
@@ -38,10 +42,14 @@ export function createPlatformRouteHandler({
   detectBaseObjects = null,
   getBaseModelStatus = null,
   battlemapsDir = null,
+  battlemapLibrary = null,
+  battlemapSources = null,
   readRawBody = null,
   parseJsonBody,
   sendJson,
 }) {
+  const bmLibrary = battlemapLibrary || (battlemapsDir ? createBattlemapLibraryService({ battlemapsDir }) : null);
+  const bmSources = battlemapSources || (bmLibrary ? createBattlemapSourcesService({ libraryService: bmLibrary }) : null);
   function requireSameOrigin(req, res) {
     const origin = req.headers.origin;
     if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) {
@@ -650,79 +658,187 @@ export function createPlatformRouteHandler({
         return true;
       }
 
-      // GET /api/platform/battlemaps — list uploaded battlemap images & looping videos
+      // GET /api/platform/battlemaps — list Battlemap Library (items, categories, custom catalogs, sort options)
       if (routePath === "/api/platform/battlemaps" && req.method === "GET") {
-        if (!battlemapsDir) { sendJson(res, 200, { ok: true, items: [] }); return true; }
-        await mkdir(battlemapsDir, { recursive: true });
-        const entries = await readdir(battlemapsDir).catch(() => []);
-        const items = [];
-        for (const name of entries) {
-          if (!/\.(?:png|jpe?g|webp|mp4|webm|mov)$/i.test(name)) continue;
-          const st = await stat(path.join(battlemapsDir, name)).catch(() => null);
-          if (!st?.isFile()) continue;
-          items.push({
-            name,
-            src: `/config/battlemaps/${name}`,
-            mediaType: /\.(?:mp4|webm|mov)$/i.test(name) ? "video" : "image",
-            sizeBytes: st.size,
-            updatedAt: st.mtime.toISOString(),
+        if (!bmLibrary) {
+          sendJson(res, 200, {
+            ok: true,
+            items: [],
+            categories: [],
+            customCategories: [],
+            customCatalogs: [],
+            sortOptions: BATTLEMAP_SORT_OPTIONS,
+            portals: EXTERNAL_PORTAL_LINKS,
           });
+          return true;
         }
-        items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-        sendJson(res, 200, { ok: true, items });
+        const lib = await bmLibrary.list();
+        sendJson(res, 200, {
+          ok: true,
+          ...lib,
+          sortOptions: BATTLEMAP_SORT_OPTIONS,
+          portals: EXTERNAL_PORTAL_LINKS,
+        });
         return true;
       }
 
-      // POST /api/platform/battlemaps/upload — upload a battlemap image or looping video (.mp4/.webm/.jpg/.png/.webp)
+      // PATCH /api/platform/battlemaps — update battlemap metadata (title, category, tags, favorite, remembered settings)
+      if (routePath === "/api/platform/battlemaps" && req.method === "PATCH") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!bmLibrary) { sendJson(res, 503, { error: "Battlemap library storage is unavailable." }); return true; }
+        const body = await parseJsonBody(req);
+        const key = body.name || body.id || body.src;
+        if (!key) { sendJson(res, 400, { error: "Battlemap name or id is required." }); return true; }
+        const item = await bmLibrary.updateItem(key, body);
+        if (!item) { sendJson(res, 404, { error: "Battlemap not found in library." }); return true; }
+        sendJson(res, 200, { ok: true, item });
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/upload — upload image, video, .zip map pack, or .dd2vtt/.uvtt
       if (routePath === "/api/platform/battlemaps/upload" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
-        if (!battlemapsDir || typeof readRawBody !== "function") {
+        if (!bmLibrary || typeof readRawBody !== "function") {
           sendJson(res, 503, { error: "Battlemap upload storage is unavailable." });
           return true;
         }
         const rawHeaderName = decodeURIComponent(String(req.headers["x-battlemap-filename"] || searchParams.get("filename") || "battlemap.jpg"));
-        const baseClean = path.basename(rawHeaderName).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-        const extMatch = /\.(png|jpe?g|webp|mp4|webm|mov)$/i.exec(baseClean);
-        if (!extMatch) {
-          sendJson(res, 400, { error: "Supported battlemap formats: JPG, PNG, WEBP, MP4, WEBM, MOV." });
-          return true;
-        }
+        const rawCategory = req.headers["x-battlemap-category"]
+          ? decodeURIComponent(String(req.headers["x-battlemap-category"]))
+          : (searchParams.get("category") || undefined);
+        const rawTitle = req.headers["x-battlemap-title"]
+          ? decodeURIComponent(String(req.headers["x-battlemap-title"]))
+          : (searchParams.get("title") || undefined);
+        const rawTags = req.headers["x-battlemap-tags"]
+          ? decodeURIComponent(String(req.headers["x-battlemap-tags"]))
+          : (searchParams.get("tags") || undefined);
         const buf = await readRawBody(req, { maxBytes: 250 * 1024 * 1024 });
         if (!buf?.length) { sendJson(res, 400, { error: "Empty battlemap upload." }); return true; }
-        await mkdir(battlemapsDir, { recursive: true });
-        const ext = extMatch[0].toLowerCase();
-        const stem = baseClean.slice(0, -ext.length).slice(0, 64) || "battlemap";
-        const fileName = `${stem}-${Date.now().toString(36)}${ext}`;
-        await writeFile(path.join(battlemapsDir, fileName), buf);
-        const item = {
-          name: fileName,
-          src: `/config/battlemaps/${fileName}`,
-          mediaType: /\.(?:mp4|webm|mov)$/i.test(ext) ? "video" : "image",
-          sizeBytes: buf.length,
-          updatedAt: new Date().toISOString(),
-        };
-        sendJson(res, 201, { ok: true, item });
+        try {
+          const result = await bmLibrary.ingestBuffer(buf, {
+            filename: rawHeaderName,
+            title: rawTitle,
+            category: rawCategory,
+            tags: rawTags,
+            source: "upload",
+          });
+          sendJson(res, 201, { ok: true, item: result.item, items: result.items });
+        } catch (uploadErr) {
+          sendJson(res, 400, { error: uploadErr?.message || "Invalid battlemap upload." });
+        }
         return true;
       }
 
-      // DELETE /api/platform/battlemaps — remove a saved battlemap file from the library
+      // DELETE /api/platform/battlemaps — remove a saved battlemap file & metadata from the library
       if (routePath === "/api/platform/battlemaps" && req.method === "DELETE") {
         if (!requireSameOrigin(req, res)) return true;
-        if (!battlemapsDir) { sendJson(res, 200, { ok: true, removed: false }); return true; }
+        if (!bmLibrary) { sendJson(res, 200, { ok: true, removed: false }); return true; }
         const body = await parseJsonBody(req);
-        const name = path.basename(String(body.name || searchParams.get("name") || "").trim());
-        if (!name || !/^[\w.-]+\.(?:png|jpe?g|webp|mp4|webm|mov)$/i.test(name)) {
+        const key = String(body.name || body.id || searchParams.get("name") || "").trim();
+        if (!key) { sendJson(res, 400, { error: "Invalid battlemap filename." }); return true; }
+        const resDel = await bmLibrary.deleteItem(key);
+        if (!resDel.removed) {
           sendJson(res, 400, { error: "Invalid battlemap filename." });
           return true;
         }
-        await unlink(path.join(battlemapsDir, name)).catch(() => {});
         const targetBoardId = body.boardId || boardId;
         const curSnap = platformService.getSnapshot(targetBoardId);
-        if (curSnap?.battlemap?.src === `/config/battlemaps/${name}`) {
+        if (curSnap?.battlemap?.src === `/config/battlemaps/${resDel.name}`) {
           platformService.setBattlemap(targetBoardId, null);
         }
         sendJson(res, 200, { ok: true, removed: true, snapshot: platformService.getSnapshot(targetBoardId) });
         return true;
+      }
+
+      // POST / DELETE /api/platform/battlemaps/categories — manage custom user categories
+      if (routePath === "/api/platform/battlemaps/categories") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!bmLibrary) { sendJson(res, 503, { error: "Battlemap library storage is unavailable." }); return true; }
+        const body = await parseJsonBody(req);
+        if (req.method === "POST") {
+          try {
+            const added = await bmLibrary.addCategory(body.label || body.name);
+            sendJson(res, 201, { ok: true, ...added });
+          } catch (catErr) {
+            sendJson(res, 400, { error: catErr?.message || "Invalid category name." });
+          }
+          return true;
+        }
+        if (req.method === "DELETE") {
+          try {
+            const removed = await bmLibrary.removeCategory(body.id || searchParams.get("id"));
+            sendJson(res, 200, { ok: true, ...removed });
+          } catch (catErr) {
+            sendJson(res, 400, { error: catErr?.message || "Cannot delete category." });
+          }
+          return true;
+        }
+      }
+
+      // GET /api/platform/battlemaps/sources — list built-in & custom online map sources + external portals
+      if (routePath === "/api/platform/battlemaps/sources" && req.method === "GET") {
+        if (!bmSources) {
+          sendJson(res, 200, { ok: true, sources: [], portals: EXTERNAL_PORTAL_LINKS });
+          return true;
+        }
+        const info = await bmSources.listSources();
+        sendJson(res, 200, { ok: true, ...info });
+        return true;
+      }
+
+      // GET /api/platform/battlemaps/sources/browse — browse/search an online source or custom catalog
+      if (routePath === "/api/platform/battlemaps/sources/browse" && req.method === "GET") {
+        if (!bmSources) { sendJson(res, 503, { error: "Online battlemap sources are unavailable." }); return true; }
+        const source = searchParams.get("source") || "dysonlogos";
+        const query = searchParams.get("q") || searchParams.get("query") || "";
+        const subFilter = searchParams.get("subFilter") || "";
+        const page = Math.max(1, Number(searchParams.get("page")) || 1);
+        const perPage = Math.max(6, Math.min(36, Number(searchParams.get("perPage")) || 24));
+        try {
+          const result = await bmSources.browse({ source, query, subFilter, page, perPage });
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (browseErr) {
+          sendJson(res, 502, { error: browseErr?.message || "Could not fetch online battlemap source." });
+        }
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/sources/download — download from online source OR direct URL into local library
+      if (routePath === "/api/platform/battlemaps/sources/download" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!bmSources) { sendJson(res, 503, { error: "Online battlemap sources are unavailable." }); return true; }
+        const body = await parseJsonBody(req);
+        try {
+          const result = await bmSources.downloadToLibrary({
+            ...body,
+            downloadUrl: body.downloadUrl || body.url,
+          });
+          sendJson(res, 201, { ok: true, ...result });
+        } catch (dlErr) {
+          sendJson(res, 400, { error: dlErr?.message || "Battlemap download failed." });
+        }
+        return true;
+      }
+
+      // POST / DELETE /api/platform/battlemaps/sources/catalogs — add or remove custom JSON / GitHub map catalogs
+      if (routePath === "/api/platform/battlemaps/sources/catalogs") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!bmLibrary) { sendJson(res, 503, { error: "Battlemap library storage is unavailable." }); return true; }
+        const body = await parseJsonBody(req);
+        if (req.method === "POST") {
+          try {
+            const added = await bmLibrary.addCustomCatalog({ name: body.name, url: body.url, kind: body.kind });
+            sendJson(res, 201, { ok: true, ...added });
+          } catch (catErr) {
+            sendJson(res, 400, { error: catErr?.message || "Could not add custom catalog." });
+          }
+          return true;
+        }
+        if (req.method === "DELETE") {
+          const removed = await bmLibrary.removeCustomCatalog(body.id || searchParams.get("id"));
+          sendJson(res, 200, { ok: true, ...removed });
+          return true;
+        }
       }
 
       // PUT /api/platform/battlemap — activate, update, or clear the active battlemap on the tabletop
@@ -731,6 +847,14 @@ export function createPlatformRouteHandler({
         const body = await parseJsonBody(req);
         const targetBoardId = body.boardId || boardId;
         const battlemap = platformService.setBattlemap(targetBoardId, body.clear ? null : (body.battlemap ?? body));
+        if (bmLibrary && battlemap?.src) {
+          const settingsPatch = body.persistMapSettings && typeof body.persistMapSettings === "object"
+            ? body.persistMapSettings
+            : null;
+          if (body.touchUsed === true || settingsPatch) {
+            await bmLibrary.recordMapSettingsBySrc(battlemap.src, settingsPatch, { touchUsed: body.touchUsed === true }).catch(() => {});
+          }
+        }
         sendJson(res, 200, { ok: true, battlemap, snapshot: platformService.getSnapshot(targetBoardId) });
         return true;
       }

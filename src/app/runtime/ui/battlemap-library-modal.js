@@ -1,0 +1,1519 @@
+// Full-featured Tile Battlemap Library & Online Discovery Modal.
+// Supports:
+//   - "My Library": visual tile grid, categories (+ custom categories), favorites,
+//     search, media type filter, multi-option sorting, drag & drop upload, inline
+//     metadata editing, safe 2-step delete, and 1-click projection.
+//   - "Discover Online": live browsing & 1-click download from Dyson Logos,
+//     Dice Grimorium, Poly Haven (CC0), ambientCG (CC0), custom JSON/GitHub
+//     catalogs, direct URL import, and external portal shortcuts.
+
+import {
+  BATTLEMAP_SORT_OPTIONS,
+  DEFAULT_BATTLEMAP_CATEGORIES,
+  EXTERNAL_PORTAL_LINKS,
+  filterAndSortBattlemaps,
+  formatFileSize,
+} from "../../lib/domain/battlemap-library.js";
+
+const PREF_SORT_KEY = "tt-beamer.battlemap.sort.v1";
+
+function loadSavedSort() {
+  try {
+    const val = window.localStorage?.getItem(PREF_SORT_KEY);
+    if (val && BATTLEMAP_SORT_OPTIONS.some(o => o.id === val)) return val;
+  } catch { /* ignore */ }
+  return "recent-used";
+}
+
+function saveSort(sortId) {
+  try { window.localStorage?.setItem(PREF_SORT_KEY, sortId); } catch { /* ignore */ }
+}
+
+async function apiJson(url, { method = "GET", body = null } = {}) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function createSvgIcon(pathMarkup, size = 16) {
+  const span = document.createElement("span");
+  span.className = "bm-inline-icon";
+  span.setAttribute("aria-hidden", "true");
+  span.innerHTML = `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${pathMarkup}</svg>`;
+  return span;
+}
+
+const ICONS = Object.freeze({
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  upload: '<path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  download: '<path d="M12 4v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  starFilled: '<polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2" fill="currentColor"/>',
+  starOutline: '<polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  video: '<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3z"/>',
+  external: '<path d="M14 3h7v7M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+});
+
+export function createBattlemapLibraryModal({
+  getLibraryData,
+  getActiveBattlemap,
+  getBoardId,
+  onActivateMap,
+  onClearMap,
+  onUploadFiles,
+  onRefreshLibrary,
+  onSetStatus,
+}) {
+  let isOpen = false;
+  let activeTab = "local"; // "local" | "online"
+
+  // Local tab state
+  let localCategory = "all";
+  let localQuery = "";
+  let localMediaType = "all"; // "all" | "image" | "video"
+  let localSortBy = loadSavedSort();
+  let editingItemName = null;
+  let confirmDeleteName = null;
+  let addingCategory = false;
+  let newCategoryDraft = "";
+
+  // Online tab state
+  let onlineSources = [];
+  let onlinePortals = EXTERNAL_PORTAL_LINKS;
+  let onlineSourcesLoaded = false;
+  let onlineSourceId = "dysonlogos";
+  let onlineSubFilter = "commercial";
+  let onlineQuery = "";
+  let onlinePage = 1;
+  let onlineResults = [];
+  let onlineTotal = 0;
+  let onlineHasMore = false;
+  let onlineLoading = false;
+  let onlineError = "";
+  let onlineBrowseSeq = 0;
+  let onlineTargetCategory = "auto";
+  const downloadingKeys = new Set();
+
+  // Direct URL & custom catalog drawers inside online tab
+  let showUrlImport = false;
+  let urlImportValue = "";
+  let urlImportTitle = "";
+  let urlImporting = false;
+  let showAddCatalog = false;
+  let customCatalogName = "";
+  let customCatalogUrl = "";
+  let addingCatalog = false;
+
+  let modalNotice = "";
+  let modalError = "";
+  let dragDepth = 0;
+
+  let backdropEl = null;
+  let fileInputEl = null;
+
+  function ensureHiddenFileInput() {
+    if (fileInputEl && fileInputEl.isConnected) return fileInputEl;
+    const input = document.createElement("input");
+    input.id = "bm-modal-file-input";
+    input.type = "file";
+    input.multiple = true;
+    input.accept = "image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.webm,.mov,.zip,.dd2vtt,.uvtt";
+    input.hidden = true;
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files || []);
+      input.value = "";
+      if (files.length) void handleFileDropOrPick(files);
+    });
+    document.body.append(input);
+    fileInputEl = input;
+    return input;
+  }
+
+  async function handleFileDropOrPick(files) {
+    if (!files?.length) return;
+    modalError = "";
+    const targetCat = (localCategory && localCategory !== "all" && localCategory !== "favorites")
+      ? localCategory
+      : undefined;
+    modalNotice = `Uploading ${files.length} file${files.length === 1 ? "" : "s"}…`;
+    render();
+    try {
+      const res = await onUploadFiles(files, {
+        category: targetCat,
+        activateFirst: false,
+      });
+      const count = res?.items?.length || files.length;
+      modalNotice = `Added ${count} battlemap${count === 1 ? "" : "s"} to your Library.`;
+      activeTab = "local";
+      await onRefreshLibrary({ silent: false });
+    } catch (err) {
+      modalError = err?.message || "Upload failed.";
+      modalNotice = "";
+    }
+    render();
+  }
+
+  function ensureBackdrop() {
+    if (backdropEl && backdropEl.isConnected) return backdropEl;
+    const existing = document.getElementById("battlemap-library-modal");
+    if (existing) existing.remove();
+
+    const backdrop = document.createElement("div");
+    backdrop.id = "battlemap-library-modal";
+    backdrop.className = "bm-modal-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-label", "Battlemap Library");
+    backdrop.hidden = true;
+
+    backdrop.addEventListener("click", (ev) => {
+      if (ev.target === backdrop) close();
+    });
+
+    // Full-modal Drag & Drop upload
+    backdrop.addEventListener("dragenter", (ev) => {
+      if (!ev.dataTransfer?.types?.includes("Files")) return;
+      ev.preventDefault();
+      dragDepth++;
+      backdrop.classList.add("is-drag-over");
+    });
+    backdrop.addEventListener("dragover", (ev) => {
+      if (!ev.dataTransfer?.types?.includes("Files")) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = "copy";
+    });
+    backdrop.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) backdrop.classList.remove("is-drag-over");
+    });
+    backdrop.addEventListener("drop", (ev) => {
+      dragDepth = 0;
+      backdrop.classList.remove("is-drag-over");
+      const files = Array.from(ev.dataTransfer?.files || []);
+      if (!files.length) return;
+      ev.preventDefault();
+      void handleFileDropOrPick(files);
+    });
+
+    document.body.append(backdrop);
+    backdropEl = backdrop;
+    return backdrop;
+  }
+
+  function onGlobalKeyDown(ev) {
+    if (!isOpen) return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      if (editingItemName) {
+        editingItemName = null;
+        render();
+      } else {
+        close();
+      }
+    }
+  }
+
+  async function loadOnlineSourcesOnce({ force = false } = {}) {
+    if (onlineSourcesLoaded && !force) return;
+    try {
+      const data = await apiJson("/api/platform/battlemaps/sources");
+      onlineSources = Array.isArray(data.sources) ? data.sources : [];
+      if (Array.isArray(data.portals) && data.portals.length) {
+        onlinePortals = data.portals;
+      }
+      onlineSourcesLoaded = true;
+      if (!onlineSources.some(s => s.id === onlineSourceId) && onlineSources.length) {
+        onlineSourceId = onlineSources[0].id;
+        onlineSubFilter = onlineSources[0].subFilters?.[0]?.id || "";
+      }
+    } catch (err) {
+      onlineError = err?.message || "Could not load online sources.";
+    }
+  }
+
+  async function fetchOnlineBrowse({ resetPage = false } = {}) {
+    const reqSeq = ++onlineBrowseSeq;
+    if (resetPage) onlinePage = 1;
+    onlineLoading = true;
+    onlineError = "";
+    render();
+    try {
+      await loadOnlineSourcesOnce();
+      if (reqSeq !== onlineBrowseSeq) return;
+      render();
+      const params = new URLSearchParams({
+        source: onlineSourceId,
+        page: String(onlinePage),
+        perPage: "24",
+      });
+      if (onlineQuery.trim()) params.set("q", onlineQuery.trim());
+      if (onlineSubFilter) params.set("subFilter", onlineSubFilter);
+      const data = await apiJson(`/api/platform/battlemaps/sources/browse?${params.toString()}`);
+      if (reqSeq !== onlineBrowseSeq) return;
+      onlineResults = Array.isArray(data.items) ? data.items : [];
+      onlineTotal = Number(data.total) || onlineResults.length;
+      onlineHasMore = Boolean(data.hasMore);
+    } catch (err) {
+      if (reqSeq !== onlineBrowseSeq) return;
+      onlineError = err?.message || "Failed to browse online source.";
+      onlineResults = [];
+      onlineHasMore = false;
+    } finally {
+      if (reqSeq === onlineBrowseSeq) {
+        onlineLoading = false;
+        render();
+      }
+    }
+  }
+
+  async function downloadOnlineItem(item, { activate = false } = {}) {
+    const key = item.externalKey || item.downloadUrl || item.title;
+    if (downloadingKeys.has(key)) return;
+    downloadingKeys.add(key);
+    modalError = "";
+    modalNotice = `Downloading "${item.title}" to local Library…`;
+    render();
+    try {
+      const targetCat = onlineTargetCategory !== "auto" ? onlineTargetCategory : item.category;
+      const res = await apiJson("/api/platform/battlemaps/sources/download", {
+        method: "POST",
+        body: {
+          source: item.source,
+          sourceAssetId: item.sourceAssetId,
+          downloadUrl: item.downloadUrl,
+          title: item.title,
+          category: targetCat,
+          tags: item.tags,
+          author: item.author,
+          license: item.license,
+          sourceUrl: item.sourceUrl,
+          externalKey: item.externalKey,
+          extractColorOnly: item.extractColorOnly,
+        },
+      });
+      item.installed = true;
+      await onRefreshLibrary({ silent: true });
+      const count = res.items?.length || 1;
+      modalNotice = res.alreadyExisted
+        ? `"${item.title}" is already in your Library.`
+        : `Saved ${count > 1 ? `${count} maps from ` : ""}"${item.title}" to your Library.`;
+      onSetStatus?.(modalNotice);
+      if (activate && res.item) {
+        await onActivateMap(res.item);
+        close();
+        return;
+      }
+    } catch (err) {
+      modalError = err?.message || "Download failed.";
+      modalNotice = "";
+    } finally {
+      downloadingKeys.delete(key);
+      render();
+    }
+  }
+
+  async function submitDirectUrlImport() {
+    const url = urlImportValue.trim();
+    if (!url || urlImporting) return;
+    urlImporting = true;
+    modalError = "";
+    modalNotice = "Importing battlemap from URL…";
+    render();
+    try {
+      const targetCat = onlineTargetCategory !== "auto" ? onlineTargetCategory : undefined;
+      const res = await apiJson("/api/platform/battlemaps/sources/download", {
+        method: "POST",
+        body: {
+          source: "url",
+          url,
+          title: urlImportTitle.trim() || undefined,
+          category: targetCat,
+        },
+      });
+      urlImportValue = "";
+      urlImportTitle = "";
+      showUrlImport = false;
+      await onRefreshLibrary({ silent: true });
+      const count = res.items?.length || 1;
+      modalNotice = `Imported ${count} battlemap${count === 1 ? "" : "s"} into your Library.`;
+      activeTab = "local";
+    } catch (err) {
+      modalError = err?.message || "URL import failed.";
+      modalNotice = "";
+    } finally {
+      urlImporting = false;
+      render();
+    }
+  }
+
+  async function submitAddCustomCatalog() {
+    const url = customCatalogUrl.trim();
+    if (!url || addingCatalog) return;
+    addingCatalog = true;
+    modalError = "";
+    render();
+    try {
+      const res = await apiJson("/api/platform/battlemaps/sources/catalogs", {
+        method: "POST",
+        body: { name: customCatalogName.trim() || undefined, url },
+      });
+      customCatalogName = "";
+      customCatalogUrl = "";
+      showAddCatalog = false;
+      await loadOnlineSourcesOnce({ force: true });
+      if (res.catalog?.id) {
+        onlineSourceId = res.catalog.id;
+        onlineSubFilter = "";
+        onlineQuery = "";
+        await fetchOnlineBrowse({ resetPage: true });
+      }
+      modalNotice = `Added catalog "${res.catalog?.name || "Custom Catalog"}".`;
+    } catch (err) {
+      modalError = err?.message || "Could not add catalog.";
+    } finally {
+      addingCatalog = false;
+      render();
+    }
+  }
+
+  async function removeCustomCatalog(catalogId) {
+    modalError = "";
+    try {
+      await apiJson("/api/platform/battlemaps/sources/catalogs", {
+        method: "DELETE",
+        body: { id: catalogId },
+      });
+      await loadOnlineSourcesOnce({ force: true });
+      if (onlineSourceId === catalogId) {
+        onlineSourceId = onlineSources[0]?.id || "dysonlogos";
+        onlineSubFilter = onlineSources[0]?.subFilters?.[0]?.id || "";
+        await fetchOnlineBrowse({ resetPage: true });
+      }
+      modalNotice = "Removed custom catalog.";
+    } catch (err) {
+      modalError = err?.message || "Could not remove catalog.";
+    }
+    render();
+  }
+
+  async function toggleFavorite(item) {
+    try {
+      await apiJson("/api/platform/battlemaps", {
+        method: "PATCH",
+        body: { name: item.name, favorite: !item.favorite },
+      });
+      await onRefreshLibrary({ silent: true });
+    } catch (err) {
+      modalError = err?.message || "Could not update favorite.";
+    }
+    render();
+  }
+
+  async function saveItemEdits(item, patch) {
+    modalError = "";
+    try {
+      await apiJson("/api/platform/battlemaps", {
+        method: "PATCH",
+        body: { name: item.name, ...patch },
+      });
+      editingItemName = null;
+      modalNotice = `Updated "${patch.title || item.title}".`;
+      await onRefreshLibrary({ silent: true });
+    } catch (err) {
+      modalError = err?.message || "Could not save changes.";
+    }
+    render();
+  }
+
+  async function deleteItem(item) {
+    modalError = "";
+    try {
+      await apiJson("/api/platform/battlemaps", {
+        method: "DELETE",
+        body: { boardId: getBoardId?.(), name: item.name },
+      });
+      confirmDeleteName = null;
+      if (editingItemName === item.name) editingItemName = null;
+      modalNotice = `Deleted "${item.title || item.name}".`;
+      await onRefreshLibrary({ silent: true });
+    } catch (err) {
+      modalError = err?.message || "Could not delete battlemap.";
+    }
+    render();
+  }
+
+  async function createCustomCategory() {
+    const label = newCategoryDraft.trim();
+    if (!label) return;
+    modalError = "";
+    try {
+      const res = await apiJson("/api/platform/battlemaps/categories", {
+        method: "POST",
+        body: { label },
+      });
+      newCategoryDraft = "";
+      addingCategory = false;
+      if (res.category?.id) localCategory = res.category.id;
+      modalNotice = `Created category "${res.category?.label || label}".`;
+      await onRefreshLibrary({ silent: true });
+    } catch (err) {
+      modalError = err?.message || "Could not create category.";
+    }
+    render();
+  }
+
+  async function deleteCustomCategory(catId) {
+    modalError = "";
+    try {
+      await apiJson("/api/platform/battlemaps/categories", {
+        method: "DELETE",
+        body: { id: catId },
+      });
+      if (localCategory === catId) localCategory = "all";
+      await onRefreshLibrary({ silent: true });
+    } catch (err) {
+      modalError = err?.message || "Could not remove category.";
+    }
+    render();
+  }
+
+  function categoryLabelFor(catId, categories) {
+    return categories.find(c => c.id === catId)?.label || catId || "Uncategorized";
+  }
+
+  function renderLocalTab(container, libData, activeBm) {
+    const items = libData.items || [];
+    const categories = libData.categories?.length ? libData.categories : DEFAULT_BATTLEMAP_CATEGORIES;
+
+    // Count items per category
+    const counts = new Map();
+    let favCount = 0;
+    for (const it of items) {
+      if (it.favorite) favCount++;
+      counts.set(it.category || "uncategorized", (counts.get(it.category || "uncategorized") || 0) + 1);
+      if (it.mediaType === "video" && it.category !== "animated") {
+        counts.set("animated", (counts.get("animated") || 0) + 1);
+      }
+    }
+
+    // 1. Filter & Sort Toolbar
+    const toolbar = document.createElement("div");
+    toolbar.className = "bm-toolbar";
+
+    const searchWrap = document.createElement("div");
+    searchWrap.className = "bm-search-wrap";
+    searchWrap.append(createSvgIcon(ICONS.search, 15));
+    const searchIn = document.createElement("input");
+    searchIn.id = "bm-local-search";
+    searchIn.type = "search";
+    searchIn.className = "bm-search-input";
+    searchIn.placeholder = "Search title, tags, author…";
+    searchIn.value = localQuery;
+    searchIn.addEventListener("input", () => {
+      localQuery = searchIn.value;
+      renderGridOnly();
+    });
+    searchWrap.append(searchIn);
+
+    const mediaGroup = document.createElement("div");
+    mediaGroup.className = "bm-seg-group";
+    for (const [mId, mLabel] of [["all", "All"], ["image", "Images"], ["video", "Video"]]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = localMediaType === mId ? "bm-seg-btn is-active" : "bm-seg-btn";
+      btn.textContent = mLabel;
+      btn.addEventListener("click", () => {
+        localMediaType = mId;
+        render();
+      });
+      mediaGroup.append(btn);
+    }
+
+    const sortWrap = document.createElement("label");
+    sortWrap.className = "bm-sort-wrap";
+    const sortLbl = document.createElement("span");
+    sortLbl.textContent = "Sort:";
+    const sortSel = document.createElement("select");
+    sortSel.id = "bm-local-sort";
+    sortSel.className = "bm-select";
+    for (const opt of BATTLEMAP_SORT_OPTIONS) {
+      sortSel.add(new Option(opt.label, opt.id, opt.id === localSortBy, opt.id === localSortBy));
+    }
+    sortSel.addEventListener("change", () => {
+      localSortBy = sortSel.value;
+      saveSort(localSortBy);
+      renderGridOnly();
+    });
+    sortWrap.append(sortLbl, sortSel);
+
+    toolbar.append(searchWrap, mediaGroup, sortWrap);
+    container.append(toolbar);
+
+    // 2. Category Filter Strip (+ custom category creator)
+    const catBar = document.createElement("div");
+    catBar.className = "bm-cat-strip";
+    catBar.setAttribute("role", "tablist");
+    catBar.setAttribute("aria-label", "Battlemap categories");
+
+    const addCatChip = (id, label, count, { removable = false } = {}) => {
+      const wrap = document.createElement("span");
+      wrap.className = localCategory === id ? "bm-cat-chip is-active" : "bm-cat-chip";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bm-cat-chip-btn";
+      btn.dataset.categoryId = id;
+      btn.textContent = `${label} (${count})`;
+      btn.addEventListener("click", () => {
+        localCategory = id;
+        render();
+      });
+      wrap.append(btn);
+      if (removable) {
+        const xBtn = document.createElement("button");
+        xBtn.type = "button";
+        xBtn.className = "bm-cat-chip-del";
+        xBtn.textContent = "×";
+        xBtn.title = `Remove category "${label}"`;
+        xBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          void deleteCustomCategory(id);
+        });
+        wrap.append(xBtn);
+      }
+      catBar.append(wrap);
+    };
+
+    addCatChip("all", "All", items.length);
+    addCatChip("favorites", "★ Favorites", favCount);
+    for (const cat of categories) {
+      const cnt = counts.get(cat.id) || 0;
+      // Show built-in categories if non-empty or active or primary defaults; always show custom categories
+      const alwaysShow = !cat.builtin || ["dungeon", "forest", "town", "ruins", "scifi", "wargame-mat"].includes(cat.id);
+      if (cnt > 0 || alwaysShow || localCategory === cat.id) {
+        addCatChip(cat.id, cat.label, cnt, { removable: !cat.builtin });
+      }
+    }
+
+    if (addingCategory) {
+      const form = document.createElement("form");
+      form.className = "bm-new-cat-form";
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "bm-inline-input";
+      inp.placeholder = "Category name…";
+      inp.maxLength = 40;
+      inp.value = newCategoryDraft;
+      inp.addEventListener("input", () => { newCategoryDraft = inp.value; });
+      const okBtn = document.createElement("button");
+      okBtn.type = "submit";
+      okBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
+      okBtn.textContent = "Add";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+      cancelBtn.textContent = "×";
+      cancelBtn.addEventListener("click", () => { addingCategory = false; newCategoryDraft = ""; render(); });
+      form.addEventListener("submit", (ev) => { ev.preventDefault(); void createCustomCategory(); });
+      form.append(inp, okBtn, cancelBtn);
+      catBar.append(form);
+      setTimeout(() => inp.focus(), 10);
+    } else {
+      const addBtn = document.createElement("button");
+      addBtn.id = "bm-add-category-btn";
+      addBtn.type = "button";
+      addBtn.className = "bm-cat-add-btn";
+      addBtn.append(createSvgIcon(ICONS.plus, 13), document.createTextNode("Category"));
+      addBtn.addEventListener("click", () => { addingCategory = true; render(); });
+      catBar.append(addBtn);
+    }
+    container.append(catBar);
+
+    // 3. Inline Editor Sheet (when editing a map's title, category, tags)
+    const editItem = editingItemName ? items.find(i => i.name === editingItemName) : null;
+    if (editItem) {
+      const sheet = document.createElement("form");
+      sheet.id = "bm-edit-sheet";
+      sheet.className = "bm-edit-sheet";
+
+      const head = document.createElement("div");
+      head.className = "bm-edit-sheet-head";
+      const hTitle = document.createElement("strong");
+      hTitle.textContent = `Edit Battlemap: ${editItem.title}`;
+      const closeEdit = document.createElement("button");
+      closeEdit.type = "button";
+      closeEdit.className = "rd-btn rd-btn-ghost bm-mini-btn";
+      closeEdit.textContent = "Cancel";
+      closeEdit.addEventListener("click", () => { editingItemName = null; render(); });
+      head.append(hTitle, closeEdit);
+
+      const fields = document.createElement("div");
+      fields.className = "bm-edit-fields";
+
+      const titleField = document.createElement("label");
+      titleField.className = "bm-field";
+      titleField.innerHTML = "<span>Title</span>";
+      const titleIn = document.createElement("input");
+      titleIn.type = "text";
+      titleIn.value = editItem.title || "";
+      titleIn.required = true;
+      titleField.append(titleIn);
+
+      const catField = document.createElement("label");
+      catField.className = "bm-field";
+      catField.innerHTML = "<span>Category</span>";
+      const catSel = document.createElement("select");
+      for (const c of categories) {
+        catSel.add(new Option(c.label, c.id, c.id === editItem.category, c.id === editItem.category));
+      }
+      catField.append(catSel);
+
+      const tagsField = document.createElement("label");
+      tagsField.className = "bm-field";
+      tagsField.innerHTML = "<span>Tags (comma separated)</span>";
+      const tagsIn = document.createElement("input");
+      tagsIn.type = "text";
+      tagsIn.placeholder = "e.g. dungeon, boss, night, river";
+      tagsIn.value = (editItem.tags || []).join(", ");
+      tagsField.append(tagsIn);
+
+      fields.append(titleField, catField, tagsField);
+
+      const foot = document.createElement("div");
+      foot.className = "bm-edit-foot";
+      const metaInfo = document.createElement("span");
+      metaInfo.className = "bm-edit-meta";
+      const metaParts = [editItem.name, formatFileSize(editItem.sizeBytes)];
+      if (editItem.width && editItem.height) metaParts.push(`${editItem.width}×${editItem.height}`);
+      if (editItem.author) metaParts.push(`By ${editItem.author}`);
+      if (editItem.license) metaParts.push(editItem.license);
+      metaInfo.textContent = metaParts.join(" · ");
+
+      const footBtns = document.createElement("div");
+      footBtns.className = "bm-edit-btns";
+      if (editItem.sourceUrl) {
+        const srcLink = document.createElement("a");
+        srcLink.href = editItem.sourceUrl;
+        srcLink.target = "_blank";
+        srcLink.rel = "noopener noreferrer";
+        srcLink.className = "rd-btn rd-btn-ghost bm-mini-btn";
+        srcLink.textContent = "Source ↗";
+        footBtns.append(srcLink);
+      }
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
+      saveBtn.textContent = "Save changes";
+      footBtns.append(saveBtn);
+      foot.append(metaInfo, footBtns);
+
+      sheet.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void saveItemEdits(editItem, {
+          title: titleIn.value.trim(),
+          category: catSel.value,
+          tags: tagsIn.value,
+        });
+      });
+
+      sheet.append(head, fields, foot);
+      container.append(sheet);
+    }
+
+    // 4. Tile Grid Host
+    const gridHost = document.createElement("div");
+    gridHost.id = "bm-local-grid-host";
+    container.append(gridHost);
+
+    function renderGridOnly() {
+      gridHost.replaceChildren();
+      const filtered = filterAndSortBattlemaps(items, {
+        category: localCategory,
+        query: localQuery,
+        mediaType: localMediaType,
+        sortBy: localSortBy,
+      });
+
+      if (!filtered.length) {
+        const empty = document.createElement("div");
+        empty.className = "bm-empty-state";
+        const heading = document.createElement("h3");
+        heading.textContent = items.length ? "No battlemaps match your filter" : "Your Battlemap Library is empty";
+        const copy = document.createElement("p");
+        copy.textContent = items.length
+          ? "Try clearing your search or switching category."
+          : "Upload images, looping videos, .zip packs, or .dd2vtt files — or download free maps from Online Libraries.";
+        const actions = document.createElement("div");
+        actions.className = "bm-empty-actions";
+
+        if (items.length) {
+          const resetBtn = document.createElement("button");
+          resetBtn.type = "button";
+          resetBtn.className = "rd-btn rd-btn-ghost";
+          resetBtn.textContent = "Reset filters";
+          resetBtn.addEventListener("click", () => {
+            localCategory = "all";
+            localQuery = "";
+            localMediaType = "all";
+            render();
+          });
+          actions.append(resetBtn);
+        }
+
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "rd-btn rd-btn-primary";
+        upBtn.append(createSvgIcon(ICONS.upload, 15), document.createTextNode("Upload battlemaps"));
+        upBtn.addEventListener("click", () => ensureHiddenFileInput().click());
+
+        const discBtn = document.createElement("button");
+        discBtn.type = "button";
+        discBtn.className = "rd-btn rd-btn-ghost";
+        discBtn.append(createSvgIcon(ICONS.globe, 15), document.createTextNode("Discover free online maps"));
+        discBtn.addEventListener("click", () => {
+          activeTab = "online";
+          void fetchOnlineBrowse({ resetPage: true });
+        });
+
+        actions.append(upBtn, discBtn);
+        empty.append(heading, copy, actions);
+        gridHost.append(empty);
+        return;
+      }
+
+      const grid = document.createElement("div");
+      grid.className = "bm-tile-grid";
+
+      for (const item of filtered) {
+        const isActive = activeBm?.src === item.src;
+        const tile = document.createElement("article");
+        tile.className = isActive ? "bm-tile is-active" : "bm-tile";
+        tile.dataset.battlemapName = item.name;
+
+        // Thumbnail preview (clickable to project immediately!)
+        const thumbBtn = document.createElement("button");
+        thumbBtn.type = "button";
+        thumbBtn.className = "bm-tile-thumb";
+        thumbBtn.title = `Project "${item.title}" onto table`;
+        thumbBtn.addEventListener("click", async () => {
+          await onActivateMap(item);
+          close();
+        });
+
+        if (item.thumbSrc) {
+          const img = document.createElement("img");
+          img.src = item.thumbSrc;
+          img.alt = item.title;
+          img.loading = "lazy";
+          img.decoding = "async";
+          thumbBtn.append(img);
+        } else {
+          const placeholder = document.createElement("div");
+          placeholder.className = "bm-tile-video-placeholder";
+          placeholder.append(createSvgIcon(ICONS.video, 28));
+          const lbl = document.createElement("span");
+          lbl.textContent = "Looping Video";
+          placeholder.append(lbl);
+          thumbBtn.append(placeholder);
+        }
+
+        // Top badges
+        const badgeRow = document.createElement("div");
+        badgeRow.className = "bm-tile-badges";
+        if (isActive) {
+          const act = document.createElement("span");
+          act.className = "bm-badge is-live";
+          act.textContent = "ACTIVE";
+          badgeRow.append(act);
+        }
+        const typeBadge = document.createElement("span");
+        typeBadge.className = item.mediaType === "video" ? "bm-badge is-video" : "bm-badge";
+        typeBadge.textContent = item.mediaType === "video" ? "VIDEO" : "IMG";
+        badgeRow.append(typeBadge);
+        if (item.settings?.gridCols && item.settings?.gridRows) {
+          const gBadge = document.createElement("span");
+          gBadge.className = "bm-badge";
+          gBadge.textContent = `${item.settings.gridCols}×${item.settings.gridRows}`;
+          badgeRow.append(gBadge);
+        } else if (item.width && item.height) {
+          const dBadge = document.createElement("span");
+          dBadge.className = "bm-badge";
+          dBadge.textContent = `${item.width}×${item.height}`;
+          badgeRow.append(dBadge);
+        }
+        thumbBtn.append(badgeRow);
+
+        // Favorite star button overlaid top-right
+        const favBtn = document.createElement("button");
+        favBtn.type = "button";
+        favBtn.className = item.favorite ? "bm-tile-fav is-fav" : "bm-tile-fav";
+        favBtn.title = item.favorite ? "Remove from favorites" : "Add to favorites";
+        favBtn.setAttribute("aria-label", favBtn.title);
+        favBtn.append(createSvgIcon(item.favorite ? ICONS.starFilled : ICONS.starOutline, 15));
+        favBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          void toggleFavorite(item);
+        });
+
+        const thumbWrap = document.createElement("div");
+        thumbWrap.className = "bm-tile-thumb-wrap";
+        thumbWrap.append(thumbBtn, favBtn);
+
+        // Card Body
+        const body = document.createElement("div");
+        body.className = "bm-tile-body";
+
+        const titleEl = document.createElement("div");
+        titleEl.className = "bm-tile-title";
+        titleEl.textContent = item.title || item.name;
+        titleEl.title = item.title || item.name;
+
+        const metaEl = document.createElement("div");
+        metaEl.className = "bm-tile-meta";
+        const catPill = document.createElement("span");
+        catPill.className = "bm-meta-cat";
+        catPill.textContent = categoryLabelFor(item.category, categories);
+        const sizeSpan = document.createElement("span");
+        sizeSpan.textContent = formatFileSize(item.sizeBytes);
+        metaEl.append(catPill, sizeSpan);
+        if (item.author) {
+          const authSpan = document.createElement("span");
+          authSpan.className = "bm-meta-author";
+          authSpan.textContent = item.author;
+          metaEl.append(authSpan);
+        }
+
+        // Actions
+        const actions = document.createElement("div");
+        actions.className = "bm-tile-actions";
+
+        const projBtn = document.createElement("button");
+        projBtn.type = "button";
+        projBtn.className = isActive ? "rd-btn rd-btn-ghost bm-tile-proj-btn" : "rd-btn rd-btn-primary bm-tile-proj-btn";
+        projBtn.textContent = isActive ? "Clear map" : "Project";
+        projBtn.addEventListener("click", async () => {
+          if (isActive) {
+            await onClearMap();
+            render();
+          } else {
+            await onActivateMap(item);
+            close();
+          }
+        });
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "rd-btn rd-btn-ghost bm-tile-icon-btn";
+        editBtn.title = "Edit title, category & tags";
+        editBtn.setAttribute("aria-label", `Edit ${item.title}`);
+        editBtn.append(createSvgIcon(ICONS.edit, 14));
+        editBtn.addEventListener("click", () => {
+          editingItemName = editingItemName === item.name ? null : item.name;
+          confirmDeleteName = null;
+          render();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        const isConfirming = confirmDeleteName === item.name;
+        delBtn.className = isConfirming ? "rd-btn rd-btn-ghost bm-tile-del-confirm" : "rd-btn rd-btn-ghost bm-tile-icon-btn is-danger";
+        delBtn.title = isConfirming ? "Click again to permanently delete" : `Delete ${item.title}`;
+        if (isConfirming) {
+          delBtn.textContent = "Delete?";
+        } else {
+          delBtn.append(createSvgIcon(ICONS.trash, 14));
+        }
+        delBtn.addEventListener("click", () => {
+          if (confirmDeleteName === item.name) {
+            void deleteItem(item);
+          } else {
+            confirmDeleteName = item.name;
+            render();
+          }
+        });
+
+        actions.append(projBtn, editBtn, delBtn);
+        body.append(titleEl, metaEl, actions);
+        tile.append(thumbWrap, body);
+        grid.append(tile);
+      }
+
+      gridHost.append(grid);
+    }
+
+    renderGridOnly();
+  }
+
+  function renderOnlineTab(container, libData) {
+    const categories = libData.categories?.length ? libData.categories : DEFAULT_BATTLEMAP_CATEGORIES;
+    const activeSource = onlineSources.find(s => s.id === onlineSourceId) || onlineSources[0] || null;
+
+    // 1. Source cards strip
+    const srcStrip = document.createElement("div");
+    srcStrip.className = "bm-source-strip";
+    for (const src of onlineSources) {
+      const card = document.createElement("div");
+      card.className = src.id === onlineSourceId ? "bm-source-card is-active" : "bm-source-card";
+      const mainBtn = document.createElement("button");
+      mainBtn.type = "button";
+      mainBtn.className = "bm-source-card-btn";
+      mainBtn.dataset.sourceId = src.id;
+
+      const nameRow = document.createElement("div");
+      nameRow.className = "bm-source-name-row";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = src.name;
+      const licEl = document.createElement("span");
+      licEl.className = "bm-source-lic";
+      licEl.textContent = src.licenseSummary;
+      nameRow.append(nameEl, licEl);
+
+      const subEl = document.createElement("span");
+      subEl.className = "bm-source-sub";
+      subEl.textContent = src.subtitle;
+      mainBtn.append(nameRow, subEl);
+
+      mainBtn.addEventListener("click", () => {
+        if (onlineSourceId === src.id && onlineResults.length) return;
+        onlineSourceId = src.id;
+        onlineSubFilter = src.subFilters?.[0]?.id || "";
+        onlineQuery = "";
+        void fetchOnlineBrowse({ resetPage: true });
+      });
+      card.append(mainBtn);
+
+      if (src.custom) {
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "bm-source-remove";
+        rmBtn.textContent = "×";
+        rmBtn.title = `Remove "${src.name}"`;
+        rmBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          void removeCustomCatalog(src.id);
+        });
+        card.append(rmBtn);
+      }
+      srcStrip.append(card);
+    }
+
+    // "+ Add Catalog / GitHub" & "Import URL" action chips
+    const extraBtns = document.createElement("div");
+    extraBtns.className = "bm-online-extra-btns";
+
+    const urlToggle = document.createElement("button");
+    urlToggle.id = "bm-toggle-url-import";
+    urlToggle.type = "button";
+    urlToggle.className = showUrlImport ? "rd-btn rd-btn-primary bm-mini-btn" : "rd-btn rd-btn-ghost bm-mini-btn";
+    urlToggle.textContent = "Import from URL";
+    urlToggle.addEventListener("click", () => {
+      showUrlImport = !showUrlImport;
+      if (showUrlImport) showAddCatalog = false;
+      render();
+    });
+
+    const catToggle = document.createElement("button");
+    catToggle.id = "bm-toggle-add-catalog";
+    catToggle.type = "button";
+    catToggle.className = showAddCatalog ? "rd-btn rd-btn-primary bm-mini-btn" : "rd-btn rd-btn-ghost bm-mini-btn";
+    catToggle.textContent = "+ Custom Catalog / GitHub";
+    catToggle.addEventListener("click", () => {
+      showAddCatalog = !showAddCatalog;
+      if (showAddCatalog) showUrlImport = false;
+      render();
+    });
+
+    extraBtns.append(urlToggle, catToggle);
+    container.append(srcStrip);
+
+    // Optional Direct URL import box
+    if (showUrlImport) {
+      const form = document.createElement("form");
+      form.id = "bm-url-import-form";
+      form.className = "bm-inline-panel";
+      const hint = document.createElement("span");
+      hint.className = "bm-panel-hint";
+      hint.textContent = "Paste any direct image, video, .zip pack, or .dd2vtt URL to download directly into your Library:";
+      const row = document.createElement("div");
+      row.className = "bm-inline-form-row";
+      const urlIn = document.createElement("input");
+      urlIn.type = "url";
+      urlIn.required = true;
+      urlIn.placeholder = "https://example.com/battlemap.png";
+      urlIn.value = urlImportValue;
+      urlIn.addEventListener("input", () => { urlImportValue = urlIn.value; });
+      const titleIn = document.createElement("input");
+      titleIn.type = "text";
+      titleIn.placeholder = "Optional title…";
+      titleIn.value = urlImportTitle;
+      titleIn.addEventListener("input", () => { urlImportTitle = titleIn.value; });
+      const goBtn = document.createElement("button");
+      goBtn.type = "submit";
+      goBtn.className = "rd-btn rd-btn-primary";
+      goBtn.disabled = urlImporting;
+      goBtn.textContent = urlImporting ? "Importing…" : "Import";
+      row.append(urlIn, titleIn, goBtn);
+      form.addEventListener("submit", (ev) => { ev.preventDefault(); void submitDirectUrlImport(); });
+      form.append(hint, row);
+      container.append(form);
+    }
+
+    // Optional Custom Catalog / GitHub Repo form
+    if (showAddCatalog) {
+      const form = document.createElement("form");
+      form.id = "bm-custom-catalog-form";
+      form.className = "bm-inline-panel";
+      const hint = document.createElement("span");
+      hint.className = "bm-panel-hint";
+      hint.textContent = "Subscribe to a TT-Beamer JSON catalog URL (tt-beamer.map-catalog.v1) or a public GitHub map repository (e.g. owner/repo):";
+      const row = document.createElement("div");
+      row.className = "bm-inline-form-row";
+      const urlIn = document.createElement("input");
+      urlIn.type = "text";
+      urlIn.required = true;
+      urlIn.placeholder = "https://.../catalog.json or owner/repo";
+      urlIn.value = customCatalogUrl;
+      urlIn.addEventListener("input", () => { customCatalogUrl = urlIn.value; });
+      const nameIn = document.createElement("input");
+      nameIn.type = "text";
+      nameIn.placeholder = "Display name (optional)";
+      nameIn.value = customCatalogName;
+      nameIn.addEventListener("input", () => { customCatalogName = nameIn.value; });
+      const goBtn = document.createElement("button");
+      goBtn.type = "submit";
+      goBtn.className = "rd-btn rd-btn-primary";
+      goBtn.disabled = addingCatalog;
+      goBtn.textContent = addingCatalog ? "Adding…" : "Add Source";
+      row.append(urlIn, nameIn, goBtn);
+      form.addEventListener("submit", (ev) => { ev.preventDefault(); void submitAddCustomCatalog(); });
+      form.append(hint, row);
+      container.append(form);
+    }
+
+    // 2. Search + Sub-filter + Save-into-Category toolbar
+    const toolbar = document.createElement("form");
+    toolbar.className = "bm-toolbar";
+    toolbar.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      void fetchOnlineBrowse({ resetPage: true });
+    });
+
+    const searchWrap = document.createElement("div");
+    searchWrap.className = "bm-search-wrap";
+    searchWrap.append(createSvgIcon(ICONS.search, 15));
+    const searchIn = document.createElement("input");
+    searchIn.id = "bm-online-search";
+    searchIn.type = "search";
+    searchIn.className = "bm-search-input";
+    searchIn.placeholder = `Search ${activeSource?.name || "online library"}…`;
+    searchIn.value = onlineQuery;
+    searchIn.addEventListener("input", () => { onlineQuery = searchIn.value; });
+    searchWrap.append(searchIn);
+
+    const searchBtn = document.createElement("button");
+    searchBtn.type = "submit";
+    searchBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
+    searchBtn.textContent = "Search";
+
+    const saveCatWrap = document.createElement("label");
+    saveCatWrap.className = "bm-sort-wrap";
+    const saveCatLbl = document.createElement("span");
+    saveCatLbl.textContent = "Save to:";
+    const saveCatSel = document.createElement("select");
+    saveCatSel.className = "bm-select";
+    saveCatSel.add(new Option("Auto category", "auto", onlineTargetCategory === "auto", onlineTargetCategory === "auto"));
+    for (const c of categories) {
+      saveCatSel.add(new Option(c.label, c.id, c.id === onlineTargetCategory, c.id === onlineTargetCategory));
+    }
+    saveCatSel.addEventListener("change", () => { onlineTargetCategory = saveCatSel.value; });
+    saveCatWrap.append(saveCatLbl, saveCatSel);
+
+    toolbar.append(searchWrap, searchBtn, saveCatWrap, extraBtns);
+    container.append(toolbar);
+
+    // Sub-filter chips for current source
+    if (activeSource?.subFilters?.length) {
+      const subBar = document.createElement("div");
+      subBar.className = "bm-cat-strip";
+      for (const sf of activeSource.subFilters) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = onlineSubFilter === sf.id ? "bm-sub-chip is-active" : "bm-sub-chip";
+        chip.textContent = sf.label;
+        chip.addEventListener("click", () => {
+          onlineSubFilter = sf.id;
+          void fetchOnlineBrowse({ resetPage: true });
+        });
+        subBar.append(chip);
+      }
+      container.append(subBar);
+    }
+
+    // 3. Online Results Grid
+    if (onlineError) {
+      const errBox = document.createElement("div");
+      errBox.className = "bm-empty-state";
+      const p = document.createElement("p");
+      p.textContent = onlineError;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "rd-btn rd-btn-ghost";
+      retry.textContent = "Retry";
+      retry.addEventListener("click", () => void fetchOnlineBrowse({ resetPage: false }));
+      errBox.append(p, retry);
+      container.append(errBox);
+    } else if (onlineLoading) {
+      const loading = document.createElement("div");
+      loading.className = "bm-empty-state";
+      loading.textContent = `Loading maps from ${activeSource?.name || "online source"}…`;
+      container.append(loading);
+    } else if (!onlineResults.length) {
+      const empty = document.createElement("div");
+      empty.className = "bm-empty-state";
+      empty.textContent = "No maps found for this query. Try another search term or sub-filter.";
+      container.append(empty);
+    } else {
+      const grid = document.createElement("div");
+      grid.className = "bm-tile-grid";
+
+      for (const item of onlineResults) {
+        const key = item.externalKey || item.downloadUrl || item.title;
+        const busy = downloadingKeys.has(key);
+        const tile = document.createElement("article");
+        tile.className = item.installed ? "bm-tile is-installed" : "bm-tile";
+
+        const thumbWrap = document.createElement("div");
+        thumbWrap.className = "bm-tile-thumb-wrap";
+        const thumbBox = document.createElement("div");
+        thumbBox.className = "bm-tile-thumb bm-tile-thumb-static";
+        if (item.thumbUrl) {
+          const img = document.createElement("img");
+          img.src = item.thumbUrl;
+          img.alt = item.title;
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.referrerPolicy = "no-referrer";
+          thumbBox.append(img);
+        } else {
+          const ph = document.createElement("div");
+          ph.className = "bm-tile-video-placeholder";
+          ph.append(createSvgIcon(ICONS.video, 26));
+          const lbl = document.createElement("span");
+          lbl.textContent = item.mediaType === "video" ? "Video Map" : "Battlemap";
+          ph.append(lbl);
+          thumbBox.append(ph);
+        }
+
+        const badgeRow = document.createElement("div");
+        badgeRow.className = "bm-tile-badges";
+        if (item.installed) {
+          const b = document.createElement("span");
+          b.className = "bm-badge is-installed";
+          b.textContent = "IN LIBRARY";
+          badgeRow.append(b);
+        }
+        if (item.isZipPack) {
+          const b = document.createElement("span");
+          b.className = "bm-badge";
+          b.textContent = "PACK";
+          badgeRow.append(b);
+        } else if (item.mediaType === "video") {
+          const b = document.createElement("span");
+          b.className = "bm-badge is-video";
+          b.textContent = "VIDEO";
+          badgeRow.append(b);
+        }
+        thumbBox.append(badgeRow);
+        thumbWrap.append(thumbBox);
+
+        const body = document.createElement("div");
+        body.className = "bm-tile-body";
+
+        const titleEl = document.createElement("div");
+        titleEl.className = "bm-tile-title";
+        titleEl.textContent = item.title;
+        titleEl.title = item.title;
+
+        const metaEl = document.createElement("div");
+        metaEl.className = "bm-tile-meta";
+        const lic = document.createElement("span");
+        lic.className = "bm-meta-lic";
+        lic.textContent = item.license || item.author || activeSource?.name || "";
+        lic.title = lic.textContent;
+        metaEl.append(lic);
+        if (item.sourceUrl) {
+          const link = document.createElement("a");
+          link.href = item.sourceUrl;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.className = "bm-meta-link";
+          link.title = "Open original page";
+          link.append(createSvgIcon(ICONS.external, 12));
+          metaEl.append(link);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "bm-tile-actions";
+
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = item.installed ? "rd-btn rd-btn-ghost bm-tile-proj-btn" : "rd-btn rd-btn-primary bm-tile-proj-btn";
+        dlBtn.disabled = busy;
+        if (busy) {
+          dlBtn.textContent = "Downloading…";
+        } else if (item.installed) {
+          dlBtn.append(createSvgIcon(ICONS.check, 14), document.createTextNode("Saved"));
+        } else {
+          dlBtn.append(createSvgIcon(ICONS.download, 14), document.createTextNode("Download"));
+        }
+        dlBtn.addEventListener("click", () => void downloadOnlineItem(item, { activate: false }));
+
+        const projBtn = document.createElement("button");
+        projBtn.type = "button";
+        projBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+        projBtn.disabled = busy;
+        projBtn.textContent = item.installed ? "Project" : "& Project";
+        projBtn.title = "Download into local Library and project immediately onto table";
+        projBtn.addEventListener("click", () => void downloadOnlineItem(item, { activate: true }));
+
+        actions.append(dlBtn, projBtn);
+        body.append(titleEl, metaEl, actions);
+        tile.append(thumbWrap, body);
+        grid.append(tile);
+      }
+      container.append(grid);
+
+      // Pagination
+      if (onlinePage > 1 || onlineHasMore) {
+        const pager = document.createElement("div");
+        pager.className = "bm-pager";
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.className = "rd-btn rd-btn-ghost";
+        prevBtn.textContent = "← Previous";
+        prevBtn.disabled = onlinePage <= 1 || onlineLoading;
+        prevBtn.addEventListener("click", () => {
+          onlinePage = Math.max(1, onlinePage - 1);
+          void fetchOnlineBrowse({ resetPage: false });
+        });
+        const pageInfo = document.createElement("span");
+        pageInfo.className = "bm-pager-info";
+        pageInfo.textContent = `Page ${onlinePage}${onlineTotal ? ` · ${onlineTotal} total` : ""}`;
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "rd-btn rd-btn-ghost";
+        nextBtn.textContent = "Next →";
+        nextBtn.disabled = !onlineHasMore || onlineLoading;
+        nextBtn.addEventListener("click", () => {
+          onlinePage++;
+          void fetchOnlineBrowse({ resetPage: false });
+        });
+        pager.append(prevBtn, pageInfo, nextBtn);
+        container.append(pager);
+      }
+    }
+
+    // 4. External Portals Strip (Lost Atlas, 2-Minute Tabletop, Reddit)
+    if (onlinePortals?.length) {
+      const portalsSection = document.createElement("div");
+      portalsSection.className = "bm-portals-section";
+      const pHead = document.createElement("div");
+      pHead.className = "bm-portals-head";
+      pHead.innerHTML = "<strong>More free battlemap portals</strong><span>Download any image, video, .zip or .dd2vtt and drop it straight onto this window</span>";
+
+      const pGrid = document.createElement("div");
+      pGrid.className = "bm-portals-grid";
+      for (const portal of onlinePortals) {
+        const a = document.createElement("a");
+        a.className = "bm-portal-card";
+        a.href = portal.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        const top = document.createElement("div");
+        top.className = "bm-portal-top";
+        const nm = document.createElement("strong");
+        nm.textContent = portal.name;
+        const bg = document.createElement("span");
+        bg.className = "bm-source-lic";
+        bg.textContent = portal.badge || "Portal";
+        top.append(nm, bg);
+        const desc = document.createElement("span");
+        desc.className = "bm-portal-desc";
+        desc.textContent = portal.description;
+        a.append(top, desc);
+        pGrid.append(a);
+      }
+      portalsSection.append(pHead, pGrid);
+      container.append(portalsSection);
+    }
+  }
+
+  function render() {
+    if (!isOpen) return;
+    const backdrop = ensureBackdrop();
+    const libData = getLibraryData?.() || { items: [], categories: DEFAULT_BATTLEMAP_CATEGORIES };
+    const activeBm = getActiveBattlemap?.() || null;
+
+    // Preserve focus & selection if user is typing in a search box
+    const activeElId = document.activeElement?.id || "";
+    const selStart = document.activeElement?.selectionStart ?? null;
+
+    const dialog = document.createElement("div");
+    dialog.className = "bm-modal";
+
+    // Header
+    const header = document.createElement("div");
+    header.className = "bm-modal-header";
+
+    const titleGroup = document.createElement("div");
+    titleGroup.className = "bm-modal-title-group";
+    const h2 = document.createElement("h2");
+    h2.textContent = "Battlemap Library";
+    const countChip = document.createElement("span");
+    countChip.className = "bm-count-chip";
+    const nItems = (libData.items || []).length;
+    countChip.textContent = `${nItems} ${nItems === 1 ? "map" : "maps"}`;
+    titleGroup.append(h2, countChip);
+
+    const tabs = document.createElement("div");
+    tabs.className = "bm-modal-tabs";
+    tabs.setAttribute("role", "tablist");
+
+    const localTabBtn = document.createElement("button");
+    localTabBtn.id = "bm-tab-local";
+    localTabBtn.type = "button";
+    localTabBtn.className = activeTab === "local" ? "bm-tab-btn is-active" : "bm-tab-btn";
+    localTabBtn.setAttribute("role", "tab");
+    localTabBtn.setAttribute("aria-selected", activeTab === "local" ? "true" : "false");
+    localTabBtn.append(createSvgIcon(ICONS.grid, 15), document.createTextNode("My Library"));
+    localTabBtn.addEventListener("click", () => {
+      activeTab = "local";
+      render();
+    });
+
+    const onlineTabBtn = document.createElement("button");
+    onlineTabBtn.id = "bm-tab-online";
+    onlineTabBtn.type = "button";
+    onlineTabBtn.className = activeTab === "online" ? "bm-tab-btn is-active" : "bm-tab-btn";
+    onlineTabBtn.setAttribute("role", "tab");
+    onlineTabBtn.setAttribute("aria-selected", activeTab === "online" ? "true" : "false");
+    onlineTabBtn.append(createSvgIcon(ICONS.globe, 15), document.createTextNode("Discover Online"));
+    onlineTabBtn.addEventListener("click", () => {
+      activeTab = "online";
+      if (!onlineResults.length && !onlineLoading) {
+        void fetchOnlineBrowse({ resetPage: true });
+      } else {
+        render();
+      }
+    });
+    tabs.append(localTabBtn, onlineTabBtn);
+
+    const headerActions = document.createElement("div");
+    headerActions.className = "bm-modal-header-actions";
+    const uploadBtn = document.createElement("button");
+    uploadBtn.id = "bm-modal-upload-btn";
+    uploadBtn.type = "button";
+    uploadBtn.className = "rd-btn rd-btn-primary";
+    uploadBtn.append(createSvgIcon(ICONS.upload, 15), document.createTextNode("Upload"));
+    uploadBtn.title = "Upload images, videos, .zip packs, or .dd2vtt / .uvtt files";
+    uploadBtn.addEventListener("click", () => ensureHiddenFileInput().click());
+
+    const closeBtn = document.createElement("button");
+    closeBtn.id = "bm-modal-close-btn";
+    closeBtn.type = "button";
+    closeBtn.className = "rd-btn rd-btn-ghost bm-close-btn";
+    closeBtn.textContent = "×";
+    closeBtn.setAttribute("aria-label", "Close Battlemap Library");
+    closeBtn.addEventListener("click", () => close());
+
+    headerActions.append(uploadBtn, closeBtn);
+    header.append(titleGroup, tabs, headerActions);
+
+    // Status / Error Banner
+    const banners = document.createElement("div");
+    banners.className = "bm-banners";
+    if (modalError) {
+      const b = document.createElement("div");
+      b.className = "bm-banner is-error";
+      b.textContent = modalError;
+      banners.append(b);
+    } else if (modalNotice) {
+      const b = document.createElement("div");
+      b.className = "bm-banner is-notice";
+      b.textContent = modalNotice;
+      banners.append(b);
+    }
+
+    // Scrollable Body
+    const body = document.createElement("div");
+    body.className = "bm-modal-body";
+    if (activeTab === "local") {
+      renderLocalTab(body, libData, activeBm);
+    } else {
+      renderOnlineTab(body, libData);
+    }
+
+    // Drag overlay
+    const dropOverlay = document.createElement("div");
+    dropOverlay.className = "bm-drop-overlay";
+    dropOverlay.innerHTML = "<span>Drop images, videos, .zip packs, or .dd2vtt files to add to your Battlemap Library</span>";
+
+    dialog.append(header, banners, body, dropOverlay);
+    backdrop.replaceChildren(dialog);
+
+    if (activeElId && (activeElId === "bm-local-search" || activeElId === "bm-online-search")) {
+      const restored = document.getElementById(activeElId);
+      if (restored) {
+        restored.focus();
+        if (typeof selStart === "number" && restored.setSelectionRange) {
+          try { restored.setSelectionRange(selStart, selStart); } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+
+  function open({ tab = "local" } = {}) {
+    isOpen = true;
+    activeTab = tab === "online" ? "online" : "local";
+    confirmDeleteName = null;
+    modalError = "";
+    const backdrop = ensureBackdrop();
+    backdrop.hidden = false;
+    document.addEventListener("keydown", onGlobalKeyDown);
+    void onRefreshLibrary?.({ silent: true });
+    if (activeTab === "online") {
+      void fetchOnlineBrowse({ resetPage: !onlineResults.length });
+    } else {
+      render();
+    }
+  }
+
+  function close() {
+    if (!isOpen) return;
+    isOpen = false;
+    editingItemName = null;
+    confirmDeleteName = null;
+    dragDepth = 0;
+    document.removeEventListener("keydown", onGlobalKeyDown);
+    if (backdropEl) {
+      backdropEl.hidden = true;
+      backdropEl.classList.remove("is-drag-over");
+    }
+  }
+
+  return {
+    open,
+    close,
+    isOpen: () => isOpen,
+    refreshIfOpen: () => { if (isOpen) render(); },
+  };
+}

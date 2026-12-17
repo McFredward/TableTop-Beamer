@@ -501,7 +501,9 @@ const handlePlatformRoute = createPlatformRouteHandler({
     if (st.available && !st.running) void baseSegVision.warmup();
     return st;
   },
-  battlemapsDir: path.join(ROOT_DIR, "config", "battlemaps"),
+  battlemapsDir: process.env.TT_BEAMER_BATTLEMAPS_DIR
+    ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
+    : path.join(ROOT_DIR, "config", "battlemaps"),
   readRawBody,
   detectBaseObjects: async (targetBoardId, { conf = 0.35, battlemapBase64 = null, battlemapKey = null, mode = "auto" } = {}) => {
     const st = baseSegVision.status();
@@ -654,7 +656,9 @@ const BOARD_PACKAGE_IMAGE_FIELDS = {
 const WARGAME_MODE_BOARD_ID = "wargame";
 const BUILTIN_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
 const NON_EXPORTABLE_BOARD_IDS = new Set([WARGAME_MODE_BOARD_ID]);
-const BATTLEMAPS_DIR = path.join(ROOT_DIR, "config", "battlemaps");
+const BATTLEMAPS_DIR = process.env.TT_BEAMER_BATTLEMAPS_DIR
+  ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
+  : path.join(ROOT_DIR, "config", "battlemaps");
 
 // Phase 26: per-board live-state fields stored inline in
 // config/boards/<id>.json. Anything in this list is what used to
@@ -5777,6 +5781,15 @@ function resolveStaticPath(urlValue, routePath) {
   // Replaces the previous "return index.html for /output" mapping.
   if (routePath === "/output/final" || routePath === "/output") {
     return path.join(ROOT_DIR, "output.html");
+  }
+  if (routePath.startsWith("/config/battlemaps/")) {
+    const rel = decodeURIComponent(routePath.slice("/config/battlemaps/".length));
+    const normalized = path.normalize(rel).replace(/^([.][.][/\\])+/, "");
+    const resolved = path.resolve(BATTLEMAPS_DIR, normalized);
+    if (resolved !== BATTLEMAPS_DIR && resolved.startsWith(`${BATTLEMAPS_DIR}${path.sep}`)) {
+      return resolved;
+    }
+    return null;
   }
   return toSafePath(urlValue || "/");
 }
