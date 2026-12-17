@@ -505,13 +505,17 @@ const handlePlatformRoute = createPlatformRouteHandler({
     ? path.resolve(process.env.TT_BEAMER_BATTLEMAPS_DIR)
     : path.join(ROOT_DIR, "config", "battlemaps"),
   readRawBody,
-  detectBaseObjects: async (targetBoardId, { conf = 0.35, battlemapBase64 = null, battlemapKey = null, mode = "auto" } = {}) => {
+  detectBaseObjects: async (targetBoardId, { conf = 0.35, battlemapBase64 = null, battlemapKey = null, sceneStaticKey = null, isAnimated = false, mode = "auto", force = false } = {}) => {
     const st = baseSegVision.status();
     if (!st.available) return { ok: true, available: false, detections: [] };
+    const snap = platformService.getSnapshot(targetBoardId);
+    // Hard server-side gate: when Figure detection is OFF, return 0 detections immediately!
+    if (!force && snap?.baseDetectionOptions?.enabled === false) {
+      return { ok: true, available: true, disabled: true, detections: [] };
+    }
     const frame = cameraInput()?.latestFrame?.() ?? null;
     if (!frame?.jpeg?.length) return { ok: true, available: true, detections: [], reason: "no-camera-frame" };
     const map = getPlatformCameraCalibrationMap(targetBoardId);
-    const snap = platformService.getSnapshot(targetBoardId);
     const phys = snap?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
     const unitScale = phys.unit === "cm" ? 1 / 2.54 : phys.unit === "mm" ? 1 / 25.4 : 1;
     const boardWIn = (Number(phys.width) || 44) * unitScale;
@@ -554,7 +558,21 @@ const handlePlatformRoute = createPlatformRouteHandler({
     const prevBlackoutPadMm = blackoutActive
       ? Number(bm?.blackoutPaddingMm ?? snap?.baseDetectionOptions?.blackoutPaddingMm ?? 0.8)
       : 0;
+    const fxBrushStrokes = (snap?.stamps ?? [])
+      .filter(s => s?.kind === "fx-brush")
+      .map(s => ({
+        points: Array.isArray(s.points) && s.points.length ? s.points : (s.center ? [s.center] : []),
+        brushSizeIn: Number(s.brushSizeIn) || Number(s.radius) || 3,
+      }))
+      .filter(s => s.points.length > 0);
     const resolvedBmKey = battlemapKey || (bm?.src ? `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}` : null);
+    const resolvedStaticKey = sceneStaticKey || (bm?.src ? `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}` : null);
+    const isAnimatedScene = Boolean(
+      isAnimated ||
+      bm?.mediaType === "video" ||
+      fxBrushStrokes.length > 0 ||
+      (snap?.fogOfWar?.enabled && snap.fogOfWar.effect && snap.fogOfWar.effect !== "solid"),
+    );
     const effectiveMode = mode !== "auto" ? mode : ((bm?.src || battlemapBase64) ? "foreground-mask" : "auto");
 
     const raw = await baseSegVision.detectBasesFromJpeg(frame.jpeg, {
@@ -566,6 +584,9 @@ const handlePlatformRoute = createPlatformRouteHandler({
       conf,
       battlemapBase64: battlemapBase64 || null,
       battlemapKey: resolvedBmKey,
+      sceneStaticKey: resolvedStaticKey,
+      isAnimated: isAnimatedScene,
+      fxBrushStrokes,
       battlemapPath,
       battlemapFit: bm?.fit || "stretch",
       battlemapRotationDeg: Number(bm?.rotationDeg) || 0,

@@ -33,6 +33,7 @@ uniform vec2 u_offset;       // world-space px offset so adjacent strokes align 
 uniform float u_time;        // seconds * speed
 uniform float u_intensity;   // 0.15 .. 2.0
 uniform float u_scale;       // world feature scale (px per unit)
+uniform float u_hardness;    // 0.0 (ultra-soft feather) .. 1.0 (crisp hard edge)
 uniform vec3 u_color1;       // primary tint (0..1)
 uniform vec3 u_color2;       // secondary/highlight tint (0..1)
 
@@ -144,7 +145,10 @@ vec3 voronoi(vec2 x, float jitter) {
 float sampleMask(vec2 uv) {
   if (u_hasMask == 0) return 1.0;
   vec2 clamped = clamp(uv, vec2(0.0), vec2(1.0));
-  return texture(u_maskTex, vec2(clamped.x, 1.0 - clamped.y)).a;
+  vec4 t = texture(u_maskTex, vec2(clamped.x, 1.0 - clamped.y));
+  // Supports BOTH union-merged luminance masks (white on black with lighten/max compositing)
+  // AND standard alpha-channel stroke masks seamlessly!
+  return t.r * t.a;
 }
 
 // Softly tint physical shading toward user-customized colors only when user explicitly changed color
@@ -189,7 +193,9 @@ void main() {
   float hollow = fbm4(p * 2.8 - 1.9 * r + vec2(0.0, t * 2.1));
 
   // Aggressive organic mask distortion so flames lick wildly out of the painted stroke
-  vec2 maskWarp = (r - 0.5) * 0.28 + (q - 0.5) * 0.10 + vec2(0.0, -0.055 * billow);
+  // Modulated by u_hardness (harder brush = tighter edge adherence; softer = wilder feathering)
+  float edgeFreedom = mix(1.25, 0.35, clamp(u_hardness, 0.0, 1.0));
+  vec2 maskWarp = ((r - 0.5) * 0.28 + (q - 0.5) * 0.10 + vec2(0.0, -0.055 * billow)) * edgeFreedom;
   float mRaw = sampleMask(v_uv);
   float mWarped = sampleMask(v_uv + maskWarp);
   float mLick = sampleMask(v_uv + maskWarp * 1.55);
@@ -238,114 +244,102 @@ void main() {
 `;
 
 // ============================================================================
-// 2. BLOOD / GORE — Smooth glossy wet arterial/venous blood pools!
-//    Deep near-black crimson liquid with SMOOTH viscous meniscus specular sheen
-//    (NOT crumpled foil!), distinct organic dark coagulated clots, and genuine
-//    scattered splatter droplets & dried rim soaking into the stone floor.
+// 2. BLOOD / GORE — Realistic gritty battlefield bloodstains & spatter!
+//    Based on AAA game blood decal architecture (BG3 / Darktide / Witcher):
+//    - Mostly MATTE dried & oxidized rust-brown/blackish-crimson soaking into
+//      porous stone/dirt (NO glossy jelly/gelatin meniscus!)
+//    - Irregular jagged/smeared stain boundaries with micro-porosity breakup
+//    - Directional cast-off splatter streaks + multi-scale fine mist droplets
+//    - Subtle deep dark fresh pooling ONLY in thickest crevices with tiny
+//      pinpoint wet reflections (never plastic/jelly-like!)
 // ============================================================================
 const FRAG_BLOOD = COMMON_GLSL + `
-// Smooth low-frequency liquid dome + soft viscous ripples so specular reflections look WET and GLASSY!
-float smoothBloodSurface(vec2 p, float poolDepth, float t) {
-  vec2 slowFlow = vec2(
-    fbm4(p * 0.85 + vec2(t * 0.04, -t * 0.03)),
-    fbm4(p * 0.85 + vec2(4.2, 8.7) + vec2(-t * 0.03, t * 0.04))
-  );
-  // Meniscus dome rises smoothly near the puddle edge and flattens across the liquid pool
-  float meniscus = smoothstep(0.0, 0.42, poolDepth) * 0.65;
-  float gentleSwell = fbm4(p * 1.25 + slowFlow * 0.55) * 0.32 * poolDepth;
-  // Subtle thick coagulated islands floating smoothly inside deep pools
-  float clotLump = smoothstep(0.62, 0.88, fbm4(p * 2.1 + slowFlow * 0.35)) * 0.28 * smoothstep(0.3, 0.8, poolDepth);
-  return meniscus + gentleSwell + clotLump;
-}
-
 void main() {
-  vec2 p = worldCoord() * 1.35;
-  float t = u_time;
+  vec2 p = worldCoord() * 1.55;
+  float edgeFreedom = mix(1.30, 0.32, clamp(u_hardness, 0.0, 1.0));
 
-  // Large organic spreading fluid boundary (breaks brush tube into natural spilled blood pools!)
-  vec2 warp = vec2(
-    fbm4(p * 1.6 + vec2(2.3, 7.1)),
-    fbm4(p * 1.6 + vec2(8.1, 1.9))
+  // Multi-scale irregular organic stain warping (smeared & ragged, never a smooth tube!)
+  vec2 warpLg = vec2(
+    fbm4(p * 1.35 + vec2(2.3, 7.1)),
+    fbm4(p * 1.35 + vec2(8.1, 1.9))
   ) - 0.5;
-  vec2 fineWarp = vec2(
-    gnoise(p * 4.5 + warp * 2.0),
-    gnoise(p * 4.5 + vec2(5.7, 3.2) + warp * 2.0)
-  ) * 0.5;
+  vec2 warpSm = vec2(
+    fbm4(p * 4.4 + warpLg * 2.2),
+    fbm4(p * 4.4 + vec2(5.7, 3.2) + warpLg * 2.2)
+  ) - 0.5;
 
-  float mCore = sampleMask(v_uv + warp * 0.16 + fineWarp * 0.03);
-  float mOuter = sampleMask(v_uv + warp * 0.28);
+  float mBase  = sampleMask(v_uv);
+  float mCore  = sampleMask(v_uv + (warpLg * 0.17 + warpSm * 0.055) * edgeFreedom);
+  float mOuter = sampleMask(v_uv + (warpLg * 0.34 + warpSm * 0.09) * edgeFreedom);
 
-  // Crisp glossy liquid puddle edge with organic pooling lobes
-  float poolNoise = fbm4(p * 2.2 + warp * 1.4);
-  float rawDepth = mCore + (poolNoise - 0.48) * 0.48;
-  float puddleMask = smoothstep(0.28, 0.34, rawDepth); // tight meniscus edge (glossy liquid, NOT airbrush!)
-  float poolDepth = clamp((rawDepth - 0.28) / 0.62, 0.0, 1.0);
+  // Porous stone/ground absorption grunge (breaks solid blobs into realistic soaked battlefield stains!)
+  float grungeLg = fbm5(p * 2.6 + warpLg * 1.8);
+  float grungeHi = fbm5(p * 8.2 + warpSm * 1.5);
+  float microGrit = vnoise(p * 22.0 + warpLg * 2.0);
+  float stainField = mCore * (0.58 + 0.72 * grungeLg) - (1.0 - grungeHi) * 0.24 * (1.0 - mBase * 0.45);
 
-  // Authentic radial/organic splatter droplets scattered well outside the main blood pool!
-  float mSplatter = sampleMask(v_uv + warp * 0.36);
-  vec3 spBig  = voronoi(p * 3.4 + warp * 1.6, 0.96);
-  vec3 spMid  = voronoi(p * 6.4 - warp * 1.9, 0.96);
-  vec3 spTiny = voronoi(p * 11.8 + warp * 2.2, 0.95);
-  float splatterBand = smoothstep(0.005, 0.36, max(mOuter, mSplatter)) * (1.0 - puddleMask);
-  float dBig  = smoothstep(0.27 * (0.45 + 0.55 * spBig.z), 0.20 * (0.45 + 0.55 * spBig.z), spBig.x) * step(0.50, spBig.z);
-  float dMid  = smoothstep(0.23 * (0.4 + 0.6 * spMid.z),   0.15 * (0.4 + 0.6 * spMid.z),   spMid.x) * step(0.42, spMid.z);
-  float dTiny = smoothstep(0.19 * (0.4 + 0.6 * spTiny.z),  0.11 * (0.4 + 0.6 * spTiny.z),  spTiny.x) * step(0.38, spTiny.z);
-  float drops = clamp((dBig + dMid * 0.95 + dTiny * 0.9) * smoothstep(0.0, 0.16, splatterBand), 0.0, 1.0);
+  // Softness controlled by u_hardness: low hardness = wide soaked smears, high = crisper pooled stains
+  float edgeLo = mix(0.14, 0.34, clamp(u_hardness, 0.0, 1.0));
+  float edgeHi = mix(0.46, 0.42, clamp(u_hardness, 0.0, 1.0));
+  float stainMask = smoothstep(edgeLo, edgeHi, stainField);
 
-  float totalMask = clamp(max(puddleMask, drops), 0.0, 1.0);
-  if (totalMask < 0.005) {
+  // Directional arterial cast-off streaks + jagged impact tails radiating around the stain
+  float dirAng = floor(fbm4(p * 0.8) * 6.0) * 1.05 + 0.42;
+  vec2 dirVec = vec2(cos(dirAng), sin(dirAng));
+  vec2 streakP = vec2(dot(p, dirVec) * 0.42, dot(p, vec2(-dirVec.y, dirVec.x)) * 2.35);
+  vec3 stV = voronoi(streakP * 4.2 + warpLg * 1.1, 0.94);
+  float streakDrop = smoothstep(0.16 * (0.45 + 0.55 * stV.z), 0.06, stV.x) * step(0.55, stV.z);
+
+  // Multi-scale irregular battlefield blood spatter droplets & fine mist spray
+  vec3 sp1 = voronoi(p * 4.8 + warpLg * 1.9 + warpSm * 0.5, 0.96);
+  vec3 sp2 = voronoi(p * 10.5 - warpLg * 2.1, 0.96);
+  vec3 sp3 = voronoi(p * 21.0 + warpSm * 1.8, 0.95);
+  // Distort droplet radius with noise so droplets look jagged/irregular, not compass circles!
+  float dJagged = 0.75 + 0.45 * grungeHi;
+  float dropBig  = smoothstep(0.20 * dJagged * sp1.z, 0.09, sp1.x) * step(0.56, sp1.z);
+  float dropMed  = smoothstep(0.17 * dJagged * sp2.z, 0.07, sp2.x) * step(0.48, sp2.z);
+  float dropFine = smoothstep(0.15 * sp3.z, 0.05, sp3.x) * step(0.42, sp3.z);
+
+  float spatterEnv = smoothstep(0.01, 0.44, mOuter) * (1.0 - smoothstep(0.55, 0.95, stainMask)) * mix(1.15, 0.45, clamp(u_hardness, 0.0, 1.0));
+  float spatter = clamp((streakDrop * 0.95 + dropBig * 0.95 + dropMed * 0.85 + dropFine * 0.65) * spatterEnv, 0.0, 1.0);
+
+  float totalMask = clamp(max(stainMask, spatter), 0.0, 1.0);
+  if (totalMask < 0.008) {
     fragColor = vec4(0.0);
     return;
   }
 
-  // Smooth analytical liquid normal -> crisp, broad wet specular reflections like real fresh blood!
-  float effDepth = max(poolDepth, drops * 0.42);
-  float eps = 0.055;
-  float h0 = smoothBloodSurface(p, effDepth, t);
-  float hx = smoothBloodSurface(p + vec2(eps, 0.0), max(0.0, effDepth - 0.015), t);
-  float hy = smoothBloodSurface(p + vec2(0.0, eps), max(0.0, effDepth - 0.015), t);
-  // Meniscus slope right at puddle edge creates realistic curved wet rim reflections
-  float edgeX = smoothstep(0.28, 0.36, sampleMask(v_uv + vec2(0.009, 0.0) + warp * 0.16) + (poolNoise - 0.48) * 0.48) - puddleMask;
-  float edgeY = smoothstep(0.28, 0.36, sampleMask(v_uv + vec2(0.0, 0.009) + warp * 0.16) + (poolNoise - 0.48) * 0.48) - puddleMask;
-  vec3 N = normalize(vec3((h0 - hx) * 6.8 - edgeX * 2.4, (h0 - hy) * 6.8 - edgeY * 2.4, 1.0));
+  // Age / Oxidation gradient: edges, smears & thin splatter dry FAST into matte dark rust-brown;
+  // ONLY dense thick core pockets retain darker fresh arterial crimson!
+  float thickness = clamp((stainField - edgeLo) / max(0.22, 0.85 - edgeLo), 0.0, 1.0);
+  float poolCore = smoothstep(0.42, 0.85, thickness * (0.65 + 0.65 * grungeLg));
+  float driedCrust = smoothstep(0.50, 0.88, grungeHi) * (1.0 - poolCore * 0.55);
 
-  vec3 L1 = normalize(vec3(0.40, -0.46, 0.79));
-  vec3 L2 = normalize(vec3(-0.55, 0.36, 0.75));
-  vec3 H1 = normalize(L1 + vec3(0.0, 0.0, 1.0));
-  vec3 H2 = normalize(L2 + vec3(0.0, 0.0, 1.0));
+  // Gritty realistic battlefield blood palette (oxidized rust-brown -> dark arterial -> coagulated black-red)
+  vec3 soakedEdge  = vec3(0.11, 0.024, 0.016); // matte oxidized dried rust-brown stain
+  vec3 driedBlood  = vec3(0.21, 0.022, 0.018); // dark matte dried battlefield blood
+  vec3 freshDark   = vec3(0.32, 0.014, 0.016); // realistic deep dark arterial crimson (NEVER neon/jelly!)
+  vec3 coagulated  = vec3(0.065, 0.006, 0.008); // thick clotted venous black-crimson in deepest crevices
 
-  // Crisp glossy wet reflection ribbons along liquid contours + warm arterial sheen
-  float specSharp = pow(max(dot(N, H1), 0.0), 42.0);
-  float specBroad = pow(max(dot(N, H1), 0.0), 12.0) * 0.28;
-  float specFill  = pow(max(dot(N, H2), 0.0), 30.0) * 0.45;
+  vec3 col = mix(soakedEdge, driedBlood, smoothstep(0.05, 0.45, thickness));
+  col = mix(col, freshDark, poolCore * 0.82);
+  col = mix(col, coagulated, smoothstep(0.62, 0.95, thickness * grungeLg) * 0.78);
+  // Subtle porous ground grain variation so it feels absorbed into dirt/flagstone
+  col *= (0.78 + 0.34 * microGrit);
+  col = mix(col, soakedEdge * 0.72, driedCrust * 0.42);
 
-  // Real hemoglobin depth absorption (deep thick pool = near-black venous crimson; thin edge = oxblood)
-  float clotPatch = smoothstep(0.58, 0.84, fbm4(p * 2.6 + warp * 0.8));
-  float arterialVein = pow(clamp(ridgeFbm(p * 3.0 + warp * 1.1), 0.0, 1.0), 2.4);
-  vec3 driedRim   = vec3(0.24, 0.016, 0.020); // oxidized dark crimson border
-  vec3 arterial   = vec3(0.48, 0.020, 0.026); // rich realistic dark fresh blood
-  vec3 deepVenous = vec3(0.10, 0.005, 0.008); // deep pooled dark venous blood
-  vec3 goreClot   = vec3(0.045, 0.003, 0.006); // thick dark coagulated clots
-
-  vec3 col = mix(driedRim, arterial, smoothstep(0.04, 0.38, effDepth));
-  col = mix(col, deepVenous, smoothstep(0.36, 0.88, effDepth));
-  col = mix(col, goreClot, clotPatch * 0.68 * smoothstep(0.18, 0.75, effDepth));
-  col += vec3(0.22, 0.012, 0.016) * arterialVein * (0.45 + 0.35 * (1.0 - effDepth));
-
-  // Visible glossy wet surface reflections (makes pooled blood & droplets look unmistakably wet!)
-  float wetness = 0.72 + 0.28 * smoothstep(0.10, 0.70, effDepth);
-  col += vec3(0.98, 0.80, 0.80) * specSharp * 0.95 * wetness * u_intensity;
-  col += vec3(0.62, 0.14, 0.16) * specBroad * wetness;
-  col += vec3(0.82, 0.62, 0.66) * specFill * wetness;
-
-  // Thin dark soaking stain halo right around the blood puddle
-  float soakHalo = smoothstep(0.20, 0.29, rawDepth) * (1.0 - puddleMask) * 0.55;
-  if (totalMask < 0.5 && soakHalo > 0.02) {
-    col = mix(vec3(0.10, 0.01, 0.012), col, totalMask);
-  }
+  // Tiny pinpoint wet micro-glints ONLY inside the deepest fresh pool center (completely MATTE everywhere else!)
+  float wetZone = smoothstep(0.62, 0.92, poolCore) * (1.0 - driedCrust);
+  float microWetGlint = smoothstep(0.86, 0.97, vnoise(p * 11.5 + vec2(0.0, u_time * 0.02))) * wetZone;
+  col += vec3(0.55, 0.30, 0.28) * microWetGlint * 0.28 * u_intensity;
 
   col = applySubtleTint(col, vec3(0.42, 0.04, 0.055), u_color1);
-  float alpha = clamp(max(totalMask * (0.82 + 0.16 * effDepth), soakHalo), 0.0, 0.97);
+
+  // Realistic soaking alpha: thin oxidized edges let floor cracks/flagstones show cleanly through,
+  // while thick central pools & splatters read dark and stark on both dark stone and light sand!
+  float stainAlpha = stainMask * mix(0.46, 0.88, smoothstep(0.0, 0.82, thickness)) * (0.82 + 0.18 * grungeHi);
+  float spatterAlpha = spatter * (0.68 + 0.24 * microGrit);
+  float alpha = clamp(max(stainAlpha, spatterAlpha), 0.0, 0.92);
   fragColor = vec4(col * alpha, alpha);
 }
 `;
@@ -369,8 +363,9 @@ void main() {
 
   float fernEdge = ridgeFbm(q * 3.4 + vec2(2.1, 4.3));
   float fineRime = fbm5(p * 5.8 + warp * 1.4);
-  float mRaw = sampleMask(v_uv + warp * 0.14);
-  float m = smoothstep(0.18, 0.56, mRaw + (fernEdge - 0.48) * 0.44 + (fineRime - 0.5) * 0.18);
+  float edgeFreedom = mix(1.25, 0.32, clamp(u_hardness, 0.0, 1.0));
+  float mRaw = sampleMask(v_uv + warp * 0.14 * edgeFreedom);
+  float m = smoothstep(mix(0.14, 0.36, u_hardness), mix(0.62, 0.44, u_hardness), mRaw + (fernEdge - 0.48) * 0.44 * edgeFreedom + (fineRime - 0.5) * 0.18 * edgeFreedom);
   if (m < 0.005) {
     fragColor = vec4(0.0);
     return;
@@ -428,8 +423,9 @@ void main() {
   vec2 q = p + (drift - 0.5) * 0.75 + rockWarp * 0.38;
 
   float edgeCrag = fbm5(p * 3.2 + rockWarp);
-  float mRaw = sampleMask(v_uv + rockWarp * 0.12);
-  float m = smoothstep(0.18, 0.48, mRaw + (edgeCrag - 0.48) * 0.38);
+  float edgeFreedom = mix(1.25, 0.32, clamp(u_hardness, 0.0, 1.0));
+  float mRaw = sampleMask(v_uv + rockWarp * 0.12 * edgeFreedom);
+  float m = smoothstep(mix(0.14, 0.36, u_hardness), mix(0.54, 0.44, u_hardness), mRaw + (edgeCrag - 0.48) * 0.38 * edgeFreedom);
   if (m < 0.005) {
     fragColor = vec4(0.0);
     return;
@@ -498,12 +494,13 @@ void main() {
     fbm4(p * 1.05 + vec2(5.1, 2.7) + vec2(-t * 0.19, t * 0.24))
   );
   vec2 warp = flow - 0.5;
-  float mWarped = sampleMask(v_uv + warp * 0.18);
-  float mOuter  = sampleMask(v_uv + warp * 0.28);
+  float edgeFreedom = mix(1.25, 0.32, clamp(u_hardness, 0.0, 1.0));
+  float mWarped = sampleMask(v_uv + warp * 0.18 * edgeFreedom);
+  float mOuter  = sampleMask(v_uv + warp * 0.28 * edgeFreedom);
 
   // Glossy liquid puddle edge + a few corroded acid droplets around the pool
   float poolNoise = fbm4(p * 2.2 + warp * 1.3);
-  float pool = smoothstep(0.26, 0.35, mWarped + (poolNoise - 0.48) * 0.44);
+  float pool = smoothstep(mix(0.18, 0.36, u_hardness), mix(0.46, 0.42, u_hardness), mWarped + (poolNoise - 0.48) * 0.44 * edgeFreedom);
   vec3 sp = voronoi(p * 5.8 + warp * 1.5, 0.95);
   float drop = smoothstep(0.18, 0.10, sp.x) * step(0.62, sp.z) * smoothstep(0.02, 0.42, mOuter) * (1.0 - pool);
   float m = clamp(max(pool, drop), 0.0, 1.0);
@@ -619,8 +616,9 @@ void main() {
   float t = u_time;
 
   vec2 shoreWarp = vec2(fbm4(p * 1.7), fbm4(p * 1.7 + vec2(4.2, 7.8))) - 0.5;
-  float rawM = sampleMask(v_uv + shoreWarp * 0.14);
-  float m = smoothstep(0.16, 0.42, rawM);
+  float edgeFreedom = mix(1.25, 0.30, clamp(u_hardness, 0.0, 1.0));
+  float rawM = sampleMask(v_uv + shoreWarp * 0.14 * edgeFreedom);
+  float m = smoothstep(mix(0.12, 0.34, u_hardness), mix(0.50, 0.42, u_hardness), rawM);
   // Subtle dark wet stone bank right outside the waterline!
   float wetBank = smoothstep(0.06, 0.18, rawM) * (1.0 - m);
   if (m < 0.005 && wetBank < 0.01) {
@@ -701,8 +699,9 @@ void main() {
   float lightDiff = clamp((d0 - dLit) * 4.0 + 0.50, 0.0, 1.0);
 
   vec2 warp = vec2(d0 - 0.5, dLit - 0.5);
-  float m = sampleMask(v_uv + warp * 0.24);
-  float density = smoothstep(0.14, 0.78, m * (0.44 + 0.95 * d0));
+  float edgeFreedom = mix(1.25, 0.35, clamp(u_hardness, 0.0, 1.0));
+  float m = sampleMask(v_uv + warp * 0.24 * edgeFreedom);
+  float density = smoothstep(mix(0.10, 0.34, u_hardness), mix(0.84, 0.50, u_hardness), m * (0.44 + 0.95 * d0));
   if (density < 0.005) {
     fragColor = vec4(0.0);
     return;
@@ -735,9 +734,10 @@ void main() {
     fbm4(p * 1.15 + vec2(t * 0.24, -t * 0.18)),
     fbm4(p * 1.15 + vec2(4.1, 8.7) + vec2(-t * 0.20, t * 0.25))
   );
-  float mWarped = sampleMask(v_uv + (q - 0.5) * 0.24);
+  float edgeFreedom = mix(1.25, 0.35, clamp(u_hardness, 0.0, 1.0));
+  float mWarped = sampleMask(v_uv + (q - 0.5) * 0.24 * edgeFreedom);
   float abyss = fbm5(p * 1.55 + 1.85 * q);
-  float m = smoothstep(0.14, 0.62, mWarped * (0.62 + 0.68 * abyss));
+  float m = smoothstep(mix(0.10, 0.34, u_hardness), mix(0.68, 0.46, u_hardness), mWarped * (0.62 + 0.68 * abyss));
   if (m < 0.005) {
     fragColor = vec4(0.0);
     return;
@@ -794,12 +794,13 @@ void main() {
     fbm4(p * vec2(0.85, 2.1) + vec2(t * 0.35, t * 0.12)),
     fbm4(p * vec2(1.4, 2.6) + vec2(4.2, 7.9) + vec2(t * 0.25, -t * 0.08))
   ) - 0.5;
-  float mDrift = sampleMask(v_uv + windWarp * 0.26);
-  float mGust  = sampleMask(v_uv + windWarp * 0.36);
+  float edgeFreedom = mix(1.25, 0.32, clamp(u_hardness, 0.0, 1.0));
+  float mDrift = sampleMask(v_uv + windWarp * 0.26 * edgeFreedom);
+  float mGust  = sampleMask(v_uv + windWarp * 0.36 * edgeFreedom);
 
   // Sculpted snowbank patches that feather unevenly into wind-swept stone
   float bankNoise = fbm5(p * vec2(1.15, 2.2) + windWarp * 1.4);
-  float bank = smoothstep(0.28, 0.62, mDrift * (0.55 + 0.92 * bankNoise));
+  float bank = smoothstep(mix(0.20, 0.38, u_hardness), mix(0.68, 0.46, u_hardness), mDrift * (0.55 + 0.92 * bankNoise));
 
   // Wind-driven blowing spindrift streaks sweeping continuously across the snow
   float gust1 = fbm5(p * vec2(0.65, 2.8) + vec2(t * 2.2, t * 0.85));
@@ -1127,6 +1128,7 @@ function compileProgram(glCtx, key) {
     uTime: glCtx.getUniformLocation(prog, "u_time"),
     uIntensity: glCtx.getUniformLocation(prog, "u_intensity"),
     uScale: glCtx.getUniformLocation(prog, "u_scale"),
+    uHardness: glCtx.getUniformLocation(prog, "u_hardness"),
     uColor1: glCtx.getUniformLocation(prog, "u_color1"),
     uColor2: glCtx.getUniformLocation(prog, "u_color2"),
   };
@@ -1138,12 +1140,13 @@ function renderShaderInternal({
   shaderKey,
   width,
   height,
-  maxDim = 768,
+  maxDim = 640,
   offsetX = 0,
   offsetY = 0,
   timeSec = 0,
   intensity = 1.0,
   featureScalePx = 110,
+  hardness = 0.5,
   rgb1 = [255, 107, 26],
   rgb2 = [253, 224, 71],
   maskCanvas = null,
@@ -1185,6 +1188,7 @@ function renderShaderInternal({
   glCtx.uniform1f(entry.uTime, timeSec);
   glCtx.uniform1f(entry.uIntensity, intensity);
   glCtx.uniform1f(entry.uScale, featureScalePx);
+  glCtx.uniform1f(entry.uHardness, Math.max(0, Math.min(1, Number.isFinite(Number(hardness)) ? Number(hardness) : 0.5)));
   glCtx.uniform3f(entry.uColor1, rgb1[0] / 255, rgb1[1] / 255, rgb1[2] / 255);
   glCtx.uniform3f(entry.uColor2, rgb2[0] / 255, rgb2[1] / 255, rgb2[2] / 255);
 
@@ -1199,11 +1203,13 @@ export function renderRealisticBrushShader(targetCtx, {
   effect,
   width,
   height,
+  maxDim = 600,
   offsetX = 0,
   offsetY = 0,
   timeSec = 0,
   intensity = 1.0,
   brushPx = 80,
+  hardness = 0.5,
   rgb1 = [255, 107, 26],
   rgb2 = [253, 224, 71],
   maskCanvas = null,
@@ -1215,12 +1221,13 @@ export function renderRealisticBrushShader(targetCtx, {
     shaderKey,
     width,
     height,
-    maxDim: 768,
+    maxDim,
     offsetX,
     offsetY,
     timeSec,
     intensity,
     featureScalePx,
+    hardness,
     rgb1,
     rgb2,
     maskCanvas,
@@ -1234,6 +1241,7 @@ export function renderRealisticFogShader(targetCtx, {
   effect,
   width,
   height,
+  maxDim = 720,
   timeSec = 0,
 }) {
   const shaderKey = `fog:${effect || "clouds"}`;
@@ -1243,12 +1251,13 @@ export function renderRealisticFogShader(targetCtx, {
     shaderKey,
     width,
     height,
-    maxDim: 896,
+    maxDim,
     offsetX: 0,
     offsetY: 0,
     timeSec,
     intensity: 1.0,
     featureScalePx,
+    hardness: 0.5,
     rgb1: [255, 255, 255],
     rgb2: [255, 255, 255],
     maskCanvas: null,
@@ -1256,6 +1265,45 @@ export function renderRealisticFogShader(targetCtx, {
   if (!res) return false;
   targetCtx.drawImage(res.canvas, 0, 0, res.rw, res.rh, 0, 0, width, height);
   return true;
+}
+
+// Asynchronous background pre-warming: initializes WebGL2 and compiles shaders one-by-one in idle
+// slices (before the user touches the canvas!) so the very first FX Brush stroke has ZERO stutter/freeze!
+let prewarmQueued = false;
+export function prewarmRealisticShader(key = null) {
+  if (typeof document === "undefined" || glDisabled) return;
+  if (key && SHADER_SOURCES[key]) {
+    const glCtx = initGl();
+    if (glCtx) compileProgram(glCtx, key);
+    return;
+  }
+  if (prewarmQueued) return;
+  prewarmQueued = true;
+  const keys = [
+    "brush:fire",
+    "brush:blood",
+    "brush:ice",
+    "brush:smoke",
+    "brush:lava",
+    "brush:poison",
+    "brush:water",
+    "brush:lightning",
+    "brush:arcane",
+    "brush:snow",
+  ];
+  let idx = 0;
+  const schedule = (fn) => {
+    if (typeof requestIdleCallback === "function") requestIdleCallback(fn, { timeout: 600 });
+    else setTimeout(fn, 90);
+  };
+  const step = () => {
+    if (glDisabled || idx >= keys.length) return;
+    const glCtx = initGl();
+    if (!glCtx) return;
+    compileProgram(glCtx, keys[idx++]);
+    if (idx < keys.length) schedule(step);
+  };
+  schedule(step);
 }
 
 export function isRealisticShaderEngineAvailable() {

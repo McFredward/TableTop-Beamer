@@ -1372,6 +1372,11 @@
     <header class="camera-preview-header">
       <h2 id="xeno-voice-install-title">Install Voice Model</h2>
     </header>
+    <ol id="xeno-voice-install-steps" class="xeno-wizard-steps ai-install-steps" aria-label="Setup steps">
+      <li class="xeno-wizard-step is-current" data-install-step="1">1. Review &amp; Hardware</li>
+      <li class="xeno-wizard-step" data-install-step="2">2. Setup Runtime</li>
+      <li class="xeno-wizard-step" data-install-step="3">3. Download Voice</li>
+    </ol>
     <p id="xeno-voice-install-desc" class="xeno-ai-setup-dialog-text"></p>
     <p id="xeno-voice-install-summary" class="xeno-ai-setup-dialog-sub"></p>
     <div id="xeno-voice-install-specs" class="xeno-voice-install-specs"></div>
@@ -1388,6 +1393,39 @@
     <div class="app-update-actions">
       <button id="xeno-voice-install-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
       <button id="xeno-voice-install-confirm" class="rd-btn rd-btn-primary" type="button">Install Model</button>
+    </div>
+  </dialog>
+
+  <dialog id="ai-local-model-install-dialog" class="camera-preview xeno-setup-dialog xeno-voice-install-dialog" aria-labelledby="ai-local-install-title">
+    <header class="camera-preview-header">
+      <h2 id="ai-local-install-title">Setup Local AI Model</h2>
+    </header>
+    <ol id="ai-local-install-steps" class="xeno-wizard-steps ai-install-steps" aria-label="Setup steps">
+      <li class="xeno-wizard-step is-current" data-install-step="1">1. Review &amp; Hardware</li>
+      <li class="xeno-wizard-step" data-install-step="2">2. Install Runtime</li>
+      <li class="xeno-wizard-step" data-install-step="3">3. Download Weights</li>
+    </ol>
+    <p id="ai-local-install-desc" class="xeno-ai-setup-dialog-text"></p>
+    <p id="ai-local-install-summary" class="xeno-ai-setup-dialog-sub"></p>
+    <div id="ai-local-install-specs" class="xeno-voice-install-specs"></div>
+    <label id="ai-local-install-token-wrap" class="ai-studio-field ai-install-token-field" hidden>
+      <span>HuggingFace Access Token (required for gated FLUX.1 [dev] model)</span>
+      <input id="ai-local-install-token" type="password" autocomplete="off" placeholder="hf_… (paste your HuggingFace read token)" />
+    </label>
+    <div id="ai-local-install-progress-box" class="xeno-voice-install-progress-box" hidden>
+      <div class="xeno-install-progress-head">
+        <span id="ai-local-install-stage">Preparing installation…</span>
+        <strong id="ai-local-install-pct">0%</strong>
+      </div>
+      <div class="xeno-voice-progress">
+        <div id="ai-local-install-fill" class="xeno-voice-progress-fill" style="width: 0%"></div>
+      </div>
+    </div>
+    <p id="ai-local-install-error" class="xeno-verify-status is-error" hidden></p>
+    <div class="app-update-actions">
+      <button id="ai-local-install-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
+      <button id="ai-local-install-abort" class="rd-btn rd-btn-ghost is-danger" type="button" hidden>Cancel Download</button>
+      <button id="ai-local-install-confirm" class="rd-btn rd-btn-primary" type="button">Download &amp; Install</button>
     </div>
   </dialog>
 

@@ -861,6 +861,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         summaryTitle: sum.querySelector("span")?.textContent?.trim() || "",
         hasDuplicateMaskPad: Boolean(document.getElementById("platform-bm-pad-range")),
         hasCutOutFiguresToggle: document.getElementById("platform-bm-mask-figures-toggle")?.getAttribute("aria-checked") === "true",
+        cutOutDisabledWhenDetectOff: Boolean(document.getElementById("platform-bm-mask-figures-toggle")?.disabled),
         liveTrackLabel: document.querySelector("#platform-live-track .dashboard-switch-label")?.childNodes?.[0]?.textContent?.trim() || "",
       };
     });
@@ -875,8 +876,32 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       summaryTitle: "Map display",
       hasDuplicateMaskPad: false,
       hasCutOutFiguresToggle: true,
+      cutOutDisabledWhenDetectOff: true,
       liveTrackLabel: "Figure detection",
-    }, `Battlemap drawer & Figure detection / Cut out figures split must match spec: ${JSON.stringify(bmDrawerState)}`);
+    }, `Battlemap drawer & Figure detection / disabled Cut out figures split must match spec: ${JSON.stringify(bmDrawerState)}`);
+
+    // Verify server-side Figure detection hard gate: when enabled=false, detect-bases MUST return disabled:true & 0 detections!
+    const detectDisabledRes = await (await fetch(`http://127.0.0.1:${port}/api/platform/vision/detect-bases`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "wargame" }),
+    })).json();
+    assert.equal(detectDisabledRes.detections.length, 0, "detect-bases must return 0 detections when Figure detection is Off");
+    if (detectDisabledRes.available) {
+      assert.equal(detectDisabledRes.disabled, true, "detect-bases must report disabled:true when Figure detection is Off");
+    }
+
+    // Verify FX Brush exposes Size, Opacity & Hardness live sliders!
+    await page.click('button[data-tool-id="fx"]');
+    await wait(150);
+    const fxSliders = await page.evaluate(() => ({
+      hasSize: Boolean(document.getElementById("platform-fx-size-range")),
+      hasOpacity: Boolean(document.getElementById("platform-fx-opacity-range")),
+      hasHardness: Boolean(document.getElementById("platform-fx-hardness-range")),
+    }));
+    assert.deepEqual(fxSliders, { hasSize: true, hasOpacity: true, hasHardness: true }, "FX Brush must expose Size, Opacity & Hardness controls");
+    await page.click('button[data-tool-id="fx"]');
+    await wait(100);
 
     // Verify Measure tool exposes selectable display units (in, cm, mm, ft, m, sq) and persists unit on created rulers!
     await page.click('button[data-tool-id="ruler"]');
@@ -1324,6 +1349,48 @@ cv2.imwrite(out_dir + "/cam_small_3_small_removed.jpg", render_cam(bm_blk, True,
     assert.equal(rSmall3.ok, true);
     assert.equal(rSmall3.detections.length, 1, `Removed small miniature must unmask cleanly while large figure stays masked, got ${JSON.stringify(rSmall3.detections)}`);
     assert.ok(rSmall3.detections[0].cx < 0.4, "Remaining masked figure must be the left large miniature");
+
+    // Frame 7: FX Brush animation (flickering fire painted on table) MUST NEVER be detected as a figure,
+    // while a real physical miniature outside the FX brush IS still cleanly detected!
+    const fxGenCode = `
+import cv2, numpy as np, sys
+out_dir = sys.argv[1]
+W, H = 960, 540
+bm = np.full((H, W, 3), (85, 165, 115), dtype=np.uint8)
+# Paint a bright FX Fire stroke in the expected battlemap at (0.68, 0.50), while camera captured a
+# slightly later dimmer soot flicker (simulating 350ms projector-to-camera animation phase lag!)
+bm_fx = bm.copy()
+cv2.circle(bm_fx, (650, 270), 42, (60, 210, 255), -1)
+cv2.imwrite(out_dir + "/bm_fx.jpg", bm_fx)
+ref = np.full((H, W, 3), 185, dtype=np.uint8)
+cv2.imwrite(out_dir + "/ref_fx.jpg", ref)
+amb = np.full((H, W, 3), 75.0, dtype=np.float32)
+# Camera sees darker fire phase at (650, 270) PLUS a real dark physical miniature at (240, 270)!
+cam_proj = bm.copy()
+cv2.circle(cam_proj, (650, 270), 42, (10, 40, 95), -1)
+cam = np.clip(amb + 0.58 * cam_proj.astype(np.float32), 0, 255).astype(np.uint8)
+cv2.circle(cam, (240, 270), 22, (18, 20, 18), -1)
+cv2.imwrite(out_dir + "/cam_fx.jpg", cam)
+`;
+    const pyFx = spawn(pyBin, ["-c", fxGenCode, tmpDir]);
+    await new Promise((resolve, reject) => {
+      pyFx.once("exit", code => code === 0 ? resolve() : reject(new Error(`fxGen exited ${code}`)));
+    });
+    const rFx = await vision.detectBasesFromJpeg(fs.readFileSync(path.join(tmpDir, "cam_fx.jpg")), {
+      mode: "foreground-mask",
+      battlemapPath: path.join(tmpDir, "bm_fx.jpg"),
+      battlemapKey: "synth-fx-1",
+      sceneStaticKey: "synth-fx-1",
+      isAnimated: true,
+      fxBrushStrokes: [{ points: [[650 / 960, 270 / 540]], brushSizeIn: 5.5 }],
+      battlemapFit: "stretch",
+      tableRefPath: path.join(tmpDir, "ref_fx.jpg"),
+      boardWidthIn: 59.2,
+      boardHeightIn: 31.8,
+    });
+    assert.equal(rFx.ok, true);
+    assert.equal(rFx.detections.length, 1, `FX Brush animation must NOT be detected as a figure (only the 1 real mini!), got ${JSON.stringify(rFx.detections)}`);
+    assert.ok(rFx.detections[0].cx < 0.35, `Only the real left miniature should be detected, not the right FX fire: ${JSON.stringify(rFx.detections)}`);
   } finally {
     vision.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

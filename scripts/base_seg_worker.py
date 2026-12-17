@@ -271,6 +271,9 @@ class ForegroundObjectMasker:
         self._last_bm_key = None
         self._motion_touched_mask = None
         self._prev_output_dets = []
+        self._bm_video_min = None
+        self._bm_video_max = None
+        self._bm_video_scene_key = None
 
     def _load_table_ref(self, ref_path: str, out_w: int, out_h: int):
         if not ref_path or not os.path.isfile(ref_path):
@@ -368,6 +371,29 @@ class ForegroundObjectMasker:
                 cv2.rectangle(mask, (x0, y0), (x1, y1), val, thickness=cv2.FILLED)
         return mask
 
+    def _rasterize_fx_brushes(self, fx_strokes, W: int, H: int, board_w_in: float, board_h_in: float):
+        if not isinstance(fx_strokes, list) or not fx_strokes:
+            return None
+        mask = np.zeros((H, W), dtype=np.uint8)
+        for st in fx_strokes:
+            if not isinstance(st, dict):
+                continue
+            pts = st.get("points") or []
+            if not pts:
+                continue
+            size_in = max(0.5, float(st.get("brushSizeIn") or 3.0))
+            # Pad slightly (+28%) to cover licking flame tips, smoke tendrils & blood splatter
+            diam_px = int(round(((size_in / max(4.0, board_w_in)) * W + (size_in / max(4.0, board_h_in)) * H) * 0.5 * 1.28))
+            thick = max(12, diam_px)
+            pix = np.array([[int(round(float(p[0]) * W)), int(round(float(p[1]) * H))] for p in pts if len(p) >= 2], dtype=np.int32)
+            if len(pix) == 1:
+                cv2.circle(mask, (int(pix[0][0]), int(pix[0][1])), max(6, thick // 2), 255, thickness=-1)
+            elif len(pix) >= 2:
+                cv2.polylines(mask, [pix], isClosed=False, color=255, thickness=thick, lineType=cv2.LINE_AA)
+                cv2.circle(mask, (int(pix[0][0]), int(pix[0][1])), max(6, thick // 2), 255, thickness=-1)
+                cv2.circle(mask, (int(pix[-1][0]), int(pix[-1][1])), max(6, thick // 2), 255, thickness=-1)
+        return mask if np.any(mask) else None
+
     def detect(self, cam_bgr, req):
         t0 = time.perf_counter()
         board_w_in = max(4.0, float(req.get("boardWidthIn", 59.2)))
@@ -391,10 +417,12 @@ class ForegroundObjectMasker:
         if not has_battlemap and r_s is None:
             return [], (time.perf_counter() - t0) * 1000.0, "foreground-no-ref"
 
-        # Motion/hand detection between consecutive frames (reset on battlemap switch so a new map isn't treated as a hand!)
-        req_bm_key = req.get("battlemapKey") or ""
-        bm_switched = bool(req_bm_key and self._last_bm_key is not None and req_bm_key != self._last_bm_key)
-        self._last_bm_key = req_bm_key or self._last_bm_key
+        # Motion/hand detection between consecutive frames (keyed on sceneStaticKey so animated
+        # video frames do NOT reset motion detection or thrash ECC warp calibration!)
+        req_static_key = req.get("sceneStaticKey") or req.get("battlemapKey") or ""
+        is_animated_scene = bool(req.get("isAnimated"))
+        bm_switched = bool(req_static_key and self._last_bm_key is not None and req_static_key != self._last_bm_key)
+        self._last_bm_key = req_static_key or self._last_bm_key
         motion_mask = np.zeros((H, W), dtype=np.uint8)
         if not bm_switched and self._prev_cam_s is not None and self._prev_cam_s.shape == c_s.shape:
             frame_diff = np.mean(np.abs(c_s - self._prev_cam_s), axis=2)
@@ -408,12 +436,12 @@ class ForegroundObjectMasker:
         pad_px = max(0, int(round((pad_mm / 25.4) / board_w_in * W)))
         prev_mask = self._rasterize_polys(prev_polys, W, H, pad_px=pad_px) if prev_polys else None
         fog_mask = self._rasterize_fog(req.get("fogOfWar"), W, H)
+        fx_mask = self._rasterize_fx_brushes(req.get("fxBrushStrokes"), W, H, board_w_in, board_h_in)
 
         if has_battlemap:
             b_s = bm_bgr.astype(np.float32) / 255.0
-            bm_key = req.get("battlemapKey") or ""
-            warp_key = f"{cal_key}:{bm_key}:{W}x{H}"
-            if bm_key and self._warp_cache_key == warp_key:
+            warp_key = f"{cal_key}:{req_static_key}:{W}x{H}"
+            if req_static_key and self._warp_cache_key == warp_key:
                 warp_full = self._warp_cache_mat
             else:
                 warp_full = None
@@ -432,7 +460,7 @@ class ForegroundObjectMasker:
                         warp_full = wf
                 except Exception:
                     warp_full = None
-                if bm_key:
+                if req_static_key:
                     self._warp_cache_key = warp_key
                     self._warp_cache_mat = warp_full
 
@@ -460,6 +488,8 @@ class ForegroundObjectMasker:
                 valid = valid & (cv2.resize(pm_dil, (sW, sH), interpolation=cv2.INTER_NEAREST) == 0)
             if fog_mask is not None:
                 valid = valid & (cv2.resize((fog_mask > 127).astype(np.uint8), (sW, sH), interpolation=cv2.INTER_NEAREST) == 0)
+            if fx_mask is not None:
+                valid = valid & (cv2.resize((fx_mask > 127).astype(np.uint8), (sW, sH), interpolation=cv2.INTER_NEAREST) == 0)
             if np.count_nonzero(valid) < 200:
                 valid = np.ones((sH, sW), dtype=bool)
             valid_w = valid.reshape(-1, 1).astype(np.float32)
@@ -555,6 +585,31 @@ class ForegroundObjectMasker:
         c_luma = 0.114 * c_s[:, :, 0] + 0.587 * c_s[:, :, 1] + 0.299 * c_s[:, :, 2]
         p_luma = 0.114 * pred_band[:, :, 0] + 0.587 * pred_band[:, :, 1] + 0.299 * pred_band[:, :, 2]
 
+        # Automatic animated-video & FX-brush exclusion:
+        # 1) Moving battlemap video pixels fluctuate between capture time and camera arrival (~300-500ms lag).
+        #    Track the per-pixel temporal range (max - min) of projected frames and subtract it from expected
+        #    p_luma so moving flames/water/clouds NEVER trigger fake figures while genuinely dark minis still do!
+        if has_battlemap and is_animated_scene:
+            if (
+                self._bm_video_scene_key != req_static_key
+                or self._bm_video_min is None
+                or self._bm_video_min.shape != p_luma.shape
+            ):
+                self._bm_video_scene_key = req_static_key
+                self._bm_video_min = p_luma.copy()
+                self._bm_video_max = p_luma.copy()
+            else:
+                # Track running dynamic range with slow relaxation so active video motion stays covered
+                self._bm_video_min = np.minimum(self._bm_video_min + 0.015, p_luma)
+                self._bm_video_max = np.maximum(self._bm_video_max - 0.015, p_luma)
+            vid_var = np.maximum(0.0, self._bm_video_max - self._bm_video_min)
+            vid_var_blur = cv2.GaussianBlur(vid_var, (7, 7), 1.6)
+            p_luma = np.maximum(0.0, p_luma - vid_var_blur * 0.92)
+        else:
+            self._bm_video_scene_key = None
+            self._bm_video_min = None
+            self._bm_video_max = None
+
         cW = max(240, W // 2)
         cH = max(120, H // 2)
         sx = float(W) / float(cW)
@@ -563,6 +618,7 @@ class ForegroundObjectMasker:
         p_luma_c = cv2.resize(p_luma, (cW, cH), interpolation=cv2.INTER_AREA)
         b_luma_c = cv2.resize(b_luma, (cW, cH), interpolation=cv2.INTER_AREA)
         fog_c = cv2.resize(fog_mask, (cW, cH), interpolation=cv2.INTER_NEAREST) if fog_mask is not None else None
+        fx_c = cv2.resize(fx_mask, (cW, cH), interpolation=cv2.INTER_NEAREST) if fx_mask is not None else None
         prev_c = cv2.resize(prev_mask, (cW, cH), interpolation=cv2.INTER_NEAREST) if prev_mask is not None else None
         motion_c = cv2.resize(motion_mask, (cW, cH), interpolation=cv2.INTER_NEAREST)
 
@@ -600,6 +656,12 @@ class ForegroundObjectMasker:
             arr[:, -3:] = 0.0
             if fog_c is not None:
                 arr[fog_c > 127] = 0.0
+            # 2) FX Brush animations (Fire, Blood, Lava, Ice, Lightning, Smoke, etc.) are projected
+            #    effects and MUST NEVER be detected as physical figures! Zero out FX-covered pixels
+            #    unless a figure was ALREADY locked there (prev_c) before the FX was painted!
+            if fx_c is not None:
+                fx_suppress = (fx_c > 127) if prev_c is None else ((fx_c > 127) & (prev_c <= 127))
+                arr[fx_suppress] = 0.0
 
         interior = score_c[8:-8, 8:-8]
         if fog_c is not None:
@@ -723,6 +785,8 @@ class ForegroundObjectMasker:
                     fine_score = np.where(dark_zone_r, np.maximum(fine_score, fine_bright * 0.55), fine_score)
                 if fog_mask is not None:
                     fine_score[fog_mask[y0:y1, x0:x1] > 127] = 0.0
+                if fx_mask is not None and not was_prev:
+                    fine_score[fx_mask[y0:y1, x0:x1] > 127] = 0.0
 
                 # Map coarse object & other-object exclusions into ROI without fat blob closing
                 cx0 = max(0, int(math.floor(x0 / sx)))

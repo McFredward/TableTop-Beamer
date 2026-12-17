@@ -6316,3 +6316,34 @@ body.dir-obsidian-light .ai-model-badge.is-ok {
   font-size: 11.5px;
   color: var(--c-text-2);
 }
+
+.ai-setup-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.ai-install-steps {
+  margin: 0 0 12px !important;
+  font-size: 12px;
+}
+
+#ai-local-model-install-dialog [hidden],
+#xeno-voice-install-dialog [hidden] {
+  display: none !important;
+}
+
+.ai-install-token-field {
+  margin: 10px 0 6px;
+}
+
+.ai-install-token-field input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 12.5px;
+}

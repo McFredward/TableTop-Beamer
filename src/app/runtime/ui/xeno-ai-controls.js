@@ -2732,13 +2732,32 @@ if (!isFinalOutput) {
         openVoiceInstallDialog(chosenId, selectedVoiceModel, modelSel);
       });
 
+      const voiceSetupRow = document.createElement("div");
+      voiceSetupRow.className = "ai-setup-action-row";
+      const targetVoiceForSetup = selectedVoiceModel || XENO_VOICE_MODELS[0]?.id || "";
+      const targetVoiceState = targetVoiceForSetup ? latestSnapshot?.voiceStatus?.models?.[targetVoiceForSetup] : null;
+      const voiceInstallingNow = Boolean(latestSnapshot?.voiceStatus?.installing);
+      if (targetVoiceForSetup && (!targetVoiceState?.installed || voiceInstallingNow)) {
+        const setupVoiceBtn = document.createElement("button");
+        setupVoiceBtn.type = "button";
+        setupVoiceBtn.className = "rd-btn rd-btn-primary";
+        setupVoiceBtn.textContent = voiceInstallingNow
+          ? `Downloading Voice (${latestSnapshot?.voiceStatus?.progress || 0}%) — View Progress…`
+          : `Setup & Download Voice Model…`;
+        setupVoiceBtn.addEventListener("click", () => {
+          const idToOpen = (voiceInstallingNow && latestSnapshot?.voiceStatus?.installTarget) || modelSel.value || targetVoiceForSetup;
+          openVoiceInstallDialog(idToOpen, selectedVoiceModel, modelSel);
+        });
+        voiceSetupRow.append(setupVoiceBtn);
+      }
+
       const modelHintEl = document.createElement("small");
       modelHintEl.className = "xeno-voice-profile-desc";
       modelHintEl.textContent = activeModelDef
         ? `${activeModelDef.shortTag} · ${activeModelDef.languages} — ${activeModelDef.description}`
-        : "Pick a voice model above. Uninstalled models open an install popup with download details before downloading anything.";
+        : "Pick a voice model above. Uninstalled models open a guided setup popup with download progress before downloading anything.";
 
-      modelLbl.append(modelCaptionRow, modelSel, modelHintEl);
+      modelLbl.append(modelCaptionRow, modelSel, ...(voiceSetupRow.childElementCount ? [voiceSetupRow] : []), modelHintEl);
       modelWrap.append(modelLbl, modelTooltip);
       audioBox.append(modelWrap);
       bindHoverTooltipPosition(modelWrap, modelTooltip);
@@ -3603,12 +3622,23 @@ if (!isFinalOutput) {
     if (voiceInstallDialog?.open) voiceInstallDialog.close();
   }
 
+  function setVoiceInstallStep(stepNum) {
+    const stepsEl = document.getElementById("xeno-voice-install-steps");
+    if (!stepsEl) return;
+    for (const li of stepsEl.querySelectorAll("li[data-install-step]")) {
+      const n = Number(li.dataset.installStep) || 1;
+      li.classList.toggle("is-current", n === stepNum);
+      li.classList.toggle("is-done", n < stepNum);
+    }
+  }
+
   function updateVoiceInstallModalProgress(vs) {
     if (!vs || !voiceInstallDialog?.open) return;
     const pct = Math.max(0, Math.min(100, Number(vs.progress) || 0));
     if (voiceInstallStage) voiceInstallStage.textContent = vs.stage || "Installing voice model…";
     if (voiceInstallPct) voiceInstallPct.textContent = `${pct}%`;
     if (voiceInstallFill) voiceInstallFill.style.width = `${pct}%`;
+    setVoiceInstallStep(pct >= 55 ? 3 : (pct >= 15 ? 2 : 1));
   }
 
   function startVoiceInstallPoll(targetModelId) {
@@ -3703,6 +3733,7 @@ if (!isFinalOutput) {
         voiceInstallSpecs.append(span);
       }
     }
+    setVoiceInstallStep(1);
     if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = true;
     if (voiceInstallFill) voiceInstallFill.style.width = "0%";
     if (voiceInstallPct) voiceInstallPct.textContent = "0%";

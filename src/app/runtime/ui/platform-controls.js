@@ -227,6 +227,8 @@ let selectedDrawWidthPx = 6;
 let selectedEraseSize = "md"; // "sm" | "md" | "lg"
 let selectedFxAnimId = "brush-fire";
 let selectedFxBrushSizeIn = 3;
+let selectedFxOpacity = 0.94;
+let selectedFxHardness = 0.45;
 let selectedFxSoftEdge = true;
 let selectedFogMode = "reveal"; // "reveal" | "hide"
 let selectedFogShape = "rect"; // "rect" | "circle"
@@ -270,6 +272,7 @@ let lastUploadedBattlemapKey = null;
 // Optional anonymous object/base masking state (off by default)
 let baseDetectTimer = null;
 let baseDetectBusy = false;
+let activeBaseScanAbortCtrl = null;
 let lastDetectedBases = [];
 let baseModelStatus = { available: false, running: false, provider: null, probed: false };
 
@@ -909,21 +912,23 @@ function computeProjectedSceneKey() {
 }
 
 async function runAnonymousBaseScan({ silent = false } = {}) {
-  if (baseDetectBusy || !activeBoardId) return;
+  if (baseDetectBusy || !activeBoardId || !baseDetectTimer) return;
   if (isTouchDrawingActive()) return;
   baseDetectBusy = true;
   if (!silent) patchDashboardDynamicState();
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  activeBaseScanAbortCtrl = ctrl;
   try {
     await probeBaseModelStatusOnce();
-    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    if (!baseDetectTimer || ctrl?.signal?.aborted) return;
     const timeoutMs = baseModelStatus.running ? 2400 : 8000;
     const to = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
 
-    // Render the COMPLETE exact projected scene (Battlemap + Grid + Fog of War + Rulers + Circles +
-    // Boxes + Cones + Beams + Freehand + Notes + Labels, EXCLUDING ONLY figure blackout masks!) so
-    // the Photometric Figure Masker accounts for EVERYTHING the projector shines onto the table!
+    // Render the COMPLETE projected scene (Battlemap + Grid + Fog of War + Rulers + Stamps + Labels,
+    // EXCLUDING ONLY figure blackout masks!) using non-blocking async toBlob so the Dashboard UI never stalls!
     const bm = snapshot?.battlemap ?? null;
     const fog = snapshot?.fogOfWar ?? null;
+    const hasFxBrush = (snapshot?.stamps ?? []).some(s => s.kind === "fx-brush");
     const hasDynamicScene = Boolean(
       bm?.src ||
       snapshot?.config?.surface?.gridOverlay?.enabled ||
@@ -933,17 +938,26 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
       (snapshot?.deploymentPreset && snapshot.deploymentPreset !== "none"),
     );
     let battlemapKey = null;
+    let sceneStaticKey = null;
     let battlemapBase64 = null;
+    let isAnimated = false;
     if (hasDynamicScene) {
-      const isAnimated = Boolean(bm?.mediaType === "video" || (fog?.enabled && fog.effect && fog.effect !== "solid"));
-      const staticSceneKey = computeProjectedSceneKey();
-      battlemapKey = isAnimated ? `${staticSceneKey}|t=${Date.now()}` : staticSceneKey;
+      isAnimated = Boolean(bm?.mediaType === "video" || hasFxBrush || (fog?.enabled && fog.effect && fog.effect !== "solid"));
+      sceneStaticKey = computeProjectedSceneKey();
+      battlemapKey = isAnimated ? `${sceneStaticKey}|t=${Date.now()}` : sceneStaticKey;
       if (isAnimated || battlemapKey !== lastUploadedBattlemapKey) {
         const ps = snapshot?.config?.physicalSize;
         const ar = (ps?.width > 0 && ps?.height > 0) ? (ps.width / ps.height) : 16 / 9;
-        const capW = 960;
-        const capH = Math.max(240, Math.min(960, Math.round(capW / Math.max(0.4, Math.min(3.5, ar)))));
-        const dataUrl = window.TT_BEAMER_PLATFORM_OVERLAY?.renderProjectedBattlemapDataUrl?.(capW, capH);
+        const capW = 640;
+        const capH = Math.max(180, Math.min(640, Math.round(capW / Math.max(0.4, Math.min(3.5, ar)))));
+        const asyncCapture = window.TT_BEAMER_PLATFORM_OVERLAY?.renderProjectedBattlemapDataUrlAsync;
+        const dataUrl = typeof asyncCapture === "function"
+          ? await asyncCapture(capW, capH)
+          : window.TT_BEAMER_PLATFORM_OVERLAY?.renderProjectedBattlemapDataUrl?.(capW, capH);
+        if (!baseDetectTimer || ctrl?.signal?.aborted) {
+          if (to) clearTimeout(to);
+          return;
+        }
         if (dataUrl) {
           battlemapBase64 = dataUrl;
           if (!isAnimated) lastUploadedBattlemapKey = battlemapKey;
@@ -959,21 +973,24 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
       body: JSON.stringify({
         boardId: activeBoardId,
         ...(battlemapKey ? { battlemapKey } : {}),
+        ...(sceneStaticKey ? { sceneStaticKey } : {}),
+        ...(isAnimated ? { isAnimated: true } : {}),
         ...(battlemapBase64 ? { battlemapBase64 } : {}),
       }),
       ...(ctrl ? { signal: ctrl.signal } : {}),
     });
     if (to) clearTimeout(to);
-    if (!r.ok) return;
+    if (!baseDetectTimer || ctrl?.signal?.aborted || !r.ok) return;
     const body = await r.json().catch(() => ({}));
-    if (!body?.ok || !body?.available) {
-      if (!silent) setStatus("Object masking worker is not installed on this server.");
+    if (!baseDetectTimer || ctrl?.signal?.aborted) return;
+    if (!body?.ok || !body?.available || body?.disabled) {
+      if (!silent && !body?.disabled) setStatus("Object masking worker is not installed on this server.");
       return;
     }
     baseModelStatus.available = true;
     if (body.provider) baseModelStatus.provider = body.provider;
     if (body.reason === "no-camera-frame") {
-      if (!silent) setStatus("Auto-mask waiting for live camera frame…");
+      if (!silent) setStatus("Figure detection waiting for live camera frame…");
       return;
     }
     baseModelStatus.running = true;
@@ -981,50 +998,61 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
     const stabilized = stabilizeAnonymousBases(lastDetectedBases, rawDetections, snapshot?.config?.physicalSize);
     const changed = !silent || basesChangedSignificantly(lastDetectedBases, stabilized);
     lastDetectedBases = stabilized;
-    if (changed) {
+    if (changed && baseDetectTimer) {
       const res = await apiJson("/api/platform/bases/sync", {
         method: "POST",
-        body: { boardId: activeBoardId, bases: stabilized },
+        body: { boardId: activeBoardId, bases: stabilized, fromLiveScan: true },
       });
-      if (res.snapshot) applySnapshot(res.snapshot);
+      if (baseDetectTimer && res.snapshot) applySnapshot(res.snapshot);
     }
-    if (!silent) {
+    if (!silent && baseDetectTimer) {
       setStatus(stabilized.length
         ? `Detected ${stabilized.length} figure${stabilized.length === 1 ? "" : "s"} on table.`
         : "Figure detection active — no figures detected on table yet.");
     }
   } catch {
-    /* ignore transient camera/timeout errors while polling */
+    /* ignore transient camera/timeout/abort errors while polling */
   } finally {
+    if (activeBaseScanAbortCtrl === ctrl) activeBaseScanAbortCtrl = null;
     baseDetectBusy = false;
     patchDashboardDynamicState();
   }
 }
 
-function toggleBaseDetection() {
+async function toggleBaseDetection() {
   if (baseDetectTimer) {
     clearInterval(baseDetectTimer);
     baseDetectTimer = null;
+    try { activeBaseScanAbortCtrl?.abort(); } catch {}
+    activeBaseScanAbortCtrl = null;
     lastDetectedBases = [];
-    if (activeBoardId) {
-      void apiJson("/api/platform/bases/sync", {
-        method: "POST",
-        body: { boardId: activeBoardId, bases: [] },
-      }).then(res => { if (res?.snapshot) applySnapshot(res.snapshot); }).catch(() => {});
+    if (snapshot) {
+      snapshot.detectedBases = [];
+      if (snapshot.baseDetectionOptions) snapshot.baseDetectionOptions.enabled = false;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
     }
     setStatus("Figure detection off.");
     renderDashboardPanel();
+    if (activeBoardId) {
+      await updateBaseDetectionOptions({ enabled: false }).catch(() => {});
+    }
     return;
   }
   if (!hasConnectedCamera()) {
     setStatus("Requires an active camera to enable Figure detection.");
     return;
   }
-  // Keep user's explicit Map display "Mask figures" setting intact (defaults to true)
-  void runAnonymousBaseScan({ silent: false });
-  baseDetectTimer = setInterval(() => void runAnonymousBaseScan({ silent: true }), 1200);
-  setStatus("Figure detection active — tracking miniature positions on table.");
+  // Persist enabled:true on server BEFORE starting scan so server-side gate unlocks immediately!
+  if (snapshot?.baseDetectionOptions) snapshot.baseDetectionOptions.enabled = true;
+  baseDetectTimer = setInterval(() => void runAnonymousBaseScan({ silent: true }), 1400);
   renderDashboardPanel();
+  setStatus("Figure detection active — tracking miniature positions on table.");
+  if (activeBoardId) {
+    await updateBaseDetectionOptions({ enabled: true }).catch(() => {});
+  }
+  if (baseDetectTimer) {
+    void runAnonymousBaseScan({ silent: false });
+  }
 }
 
 async function updateBaseDetectionOptions(patch) {
@@ -2062,6 +2090,7 @@ function computeDashboardRenderKey(dockMode) {
     fog.effect || "solid",
     fog.operations?.length ?? 0,
     baseDetectTimer ? 1 : 0,
+    baseOpts.enabled === true ? 1 : 0,
     snapshot?.detectedBases?.length ?? 0,
     baseModelStatus.available ? 1 : 0,
     baseOpts.snapToBases !== false ? 1 : 0,
@@ -2606,19 +2635,29 @@ function renderDashboardPanel({ force = false } = {}) {
       bmBody.append(dashOpRow);
 
       // Dedicated Map Display toggle: whether detected figures should be cut out (masked black) from the projected battlemap (Default: On)
-      const bmBaseOpts = snapshot?.baseDetectionOptions ?? { blackoutBases: true };
+      // Greyed out & disabled whenever Figure detection above is OFF!
+      const bmBaseOpts = snapshot?.baseDetectionOptions ?? { enabled: false, blackoutBases: true };
+      const figDetectOn = Boolean(baseDetectTimer || bmBaseOpts.enabled === true);
       const maskFigsOn = bm.blackoutBases !== false && bmBaseOpts.blackoutBases !== false;
       const maskRow = document.createElement("div");
       maskRow.className = "platform-compact-chips";
+      const maskWrap = document.createElement("span");
+      maskWrap.className = "platform-tooltip-wrap";
+      const maskTip = figDetectOn
+        ? "Cut out detected physical figures (black silhouette mask) from the projected Battlemap so projector light never hits minis (default: On)"
+        : "Requires Figure detection to be enabled above (disabled while Figure detection is Off).";
+      maskWrap.title = maskTip;
       const maskSwitch = document.createElement("button");
       maskSwitch.id = "platform-bm-mask-figures-toggle";
       maskSwitch.type = "button";
       maskSwitch.setAttribute("role", "switch");
       maskSwitch.setAttribute("aria-checked", maskFigsOn ? "true" : "false");
-      maskSwitch.className = maskFigsOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+      maskSwitch.disabled = !figDetectOn;
+      maskSwitch.className = `${maskFigsOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost"}${figDetectOn ? "" : " is-camera-disabled"}`;
       maskSwitch.textContent = maskFigsOn ? "Cut out figures: On" : "Cut out figures: Off";
-      maskSwitch.title = "Cut out detected physical figures (black silhouette mask) from the projected Battlemap so projector light never hits minis (default: On)";
+      maskSwitch.title = maskTip;
       maskSwitch.addEventListener("click", async () => {
+        if (!figDetectOn) return;
         const nextVal = !maskFigsOn;
         await updateBaseDetectionOptions({ blackoutBases: nextVal });
         await setActiveBattlemap({ blackoutBases: nextVal });
@@ -2626,7 +2665,8 @@ function renderDashboardPanel({ force = false } = {}) {
           ? "Battlemap figure cutout enabled (detected figures are masked out)."
           : "Battlemap figure cutout disabled (map projects continuously across figures).");
       });
-      maskRow.append(maskSwitch);
+      maskWrap.append(maskSwitch);
+      maskRow.append(maskWrap);
       bmBody.append(maskRow);
     } else {
       const noMapHint = document.createElement("span");
@@ -2715,6 +2755,10 @@ function renderDashboardPanel({ force = false } = {}) {
       btn.addEventListener("click", () => {
         clearPendingMeasure();
         activeTool = (activeTool === card.id) ? "none" : card.id;
+        if (activeTool === "fx") {
+          // Immediately warm up the selected WebGL2 FX shader before the user puts brush to board!
+          window.TT_BEAMER_PLATFORM_OVERLAY?.prewarmFxShader?.(getSelectedBrushAnimation()?.effect || "fire");
+        }
         syncTouchStageLock();
         setStatus(toolStatusTips[activeTool] || "");
         renderDashboardPanel();
@@ -2921,7 +2965,10 @@ function renderDashboardPanel({ force = false } = {}) {
           b.addEventListener("click", () => {
             selectedFxAnimId = item.id;
             selectedFxBrushSizeIn = Number(item.defaultBrushSizeIn) || 3;
+            selectedFxOpacity = Number.isFinite(Number(item.opacity)) ? Number(item.opacity) : 0.94;
             selectedFxSoftEdge = item.softEdge !== false;
+            selectedFxHardness = selectedFxSoftEdge ? 0.45 : 0.95;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.prewarmFxShader?.(item.effect || "fire");
             setStatus(`FX Brush: ${item.name} (${selectedFxBrushSizeIn}") — paint directly on the board.`);
             renderDashboardPanel();
           });
@@ -2944,7 +2991,38 @@ function renderDashboardPanel({ force = false } = {}) {
           selectedFxBrushSizeIn = Number(sizeRange.value) || 3;
           renderDashboardPanel();
         });
-        sizeRow.append(document.createTextNode("Brush size"), sizeRange, sizeVal);
+        sizeRow.append(document.createTextNode("Size"), sizeRange, sizeVal);
+
+        // Opacity (Deckkraft) slider
+        const opRow = document.createElement("div");
+        opRow.className = "platform-slider-row";
+        const opVal = document.createElement("span");
+        opVal.id = "platform-fx-opacity-val";
+        opVal.textContent = `${Math.round(selectedFxOpacity * 100)}%`;
+        const opRange = document.createElement("input");
+        opRange.id = "platform-fx-opacity-range";
+        Object.assign(opRange, { type: "range", min: "0.10", max: "1.00", step: "0.05", value: String(selectedFxOpacity) });
+        opRange.addEventListener("input", () => {
+          selectedFxOpacity = Number(opRange.value) || 0.9;
+          opVal.textContent = `${Math.round(selectedFxOpacity * 100)}%`;
+        });
+        opRow.append(document.createTextNode("Opacity"), opRange, opVal);
+
+        // Hardness (Härte der Übergänge) slider: 0% = ultra-soft feather, 100% = sharp crisp edge
+        const hardRow = document.createElement("div");
+        hardRow.className = "platform-slider-row";
+        const hardVal = document.createElement("span");
+        hardVal.id = "platform-fx-hardness-val";
+        hardVal.textContent = `${Math.round(selectedFxHardness * 100)}%`;
+        const hardRange = document.createElement("input");
+        hardRange.id = "platform-fx-hardness-range";
+        Object.assign(hardRange, { type: "range", min: "0", max: "1", step: "0.05", value: String(selectedFxHardness) });
+        hardRange.addEventListener("input", () => {
+          selectedFxHardness = Number(hardRange.value);
+          selectedFxSoftEdge = selectedFxHardness < 0.92;
+          hardVal.textContent = `${Math.round(selectedFxHardness * 100)}%`;
+        });
+        hardRow.append(document.createTextNode("Hardness"), hardRange, hardVal);
 
         const quickSizeRow = document.createElement("div");
         quickSizeRow.className = "platform-compact-chips";
@@ -2959,16 +3037,6 @@ function renderDashboardPanel({ force = false } = {}) {
           });
           quickSizeRow.append(b);
         }
-        const softBtn = document.createElement("button");
-        softBtn.id = "platform-fx-soft-edge-btn";
-        softBtn.type = "button";
-        softBtn.className = selectedFxSoftEdge ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-        softBtn.textContent = selectedFxSoftEdge ? "Soft edge" : "Hard edge";
-        softBtn.addEventListener("click", () => {
-          selectedFxSoftEdge = !selectedFxSoftEdge;
-          renderDashboardPanel();
-        });
-        quickSizeRow.append(softBtn);
 
         const fxActionRow = document.createElement("div");
         fxActionRow.className = "platform-compact-chips";
@@ -3008,7 +3076,7 @@ function renderDashboardPanel({ force = false } = {}) {
         });
         fxActionRow.append(clearFxBtn, editAnimsBtn);
 
-        optBox.append(fxGrid, sizeRow, quickSizeRow, fxActionRow);
+        optBox.append(fxGrid, sizeRow, opRow, hardRow, quickSizeRow, fxActionRow);
       } else if (activeTool === "erase") {
         const eraseRow = document.createElement("div");
         eraseRow.className = "platform-compact-chips";
@@ -5053,11 +5121,12 @@ function buildFxBrushStamp(points, id = null) {
     strokeColor: anim?.color || "#ff6b1a",
     secondaryColor: anim?.secondaryColor || "#fde047",
     brushSizeIn: selectedFxBrushSizeIn,
-    opacity: anim?.opacity ?? 0.9,
+    opacity: selectedFxOpacity,
+    brushHardness: selectedFxHardness,
     intensity: anim?.intensity ?? 1.0,
     speed: anim?.speed ?? 1.0,
-    softEdge: selectedFxSoftEdge,
-    blendMode: anim?.blendMode || "screen",
+    softEdge: selectedFxHardness < 0.92,
+    blendMode: anim?.blendMode || "source-over",
     label: anim?.name || "FX Brush",
   };
 }

@@ -113,6 +113,7 @@ export function createPlatformService({
   function normalizeBaseDetectionOptions(raw) {
     const o = raw && typeof raw === "object" ? raw : {};
     return {
+      enabled: o.enabled === true,
       snapToBases: o.snapToBases !== false,
       blackoutBases: o.blackoutBases !== false,
       blackoutPaddingMm: Number.isFinite(Number(o.blackoutPaddingMm))
@@ -814,8 +815,16 @@ export function createPlatformService({
     return rt.deploymentPreset;
   }
 
-  function setDetectedBases(boardId, rawBases = []) {
+  function setDetectedBases(boardId, rawBases = [], { fromLiveScan = false } = {}) {
     const rt = ensureRuntime(boardId);
+    // Reject late in-flight scan results once Figure detection has been turned OFF!
+    if (fromLiveScan && rt.baseDetectionOptions?.enabled === false) {
+      if (rt.detectedBases?.length) {
+        rt.detectedBases = [];
+        emit(boardId);
+      }
+      return rt.detectedBases;
+    }
     rt.detectedBases = (Array.isArray(rawBases) ? rawBases : [])
       .map((b, i) => normalizeDetectedBase(b, i))
       .filter(Boolean)
@@ -827,6 +836,10 @@ export function createPlatformService({
   function setBaseDetectionOptions(boardId, patch = {}) {
     const rt = ensureRuntime(boardId);
     rt.baseDetectionOptions = normalizeBaseDetectionOptions({ ...(rt.baseDetectionOptions ?? {}), ...(patch ?? {}) });
+    // Turning Figure detection OFF immediately clears all detected figures & blackout masks!
+    if (patch?.enabled === false) {
+      rt.detectedBases = [];
+    }
     if (rt.battlemap && typeof patch?.blackoutBases === "boolean") {
       rt.battlemap = { ...rt.battlemap, blackoutBases: patch.blackoutBases };
     }

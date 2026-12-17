@@ -860,11 +860,30 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     });
     await page.keyboard.press("Space");
     await wait(120);
-    // Verify /api/platform/ai/hardware returns a structured report and Settings -> AI gates incompatible hardware cleanly
+    // Verify /api/platform/ai/hardware & /api/platform/ai/models/status return structured reports (0 weights auto-downloaded!)
     const hwResp = await (await fetch(`http://127.0.0.1:${port}/api/platform/ai/hardware`)).json();
     assert.equal(hwResp.ok, true);
     assert.equal(typeof hwResp.hardware.gpuDetected, "boolean");
     assert.ok(hwResp.hardware.modules?.i2v && hwResp.hardware.modules?.inpaint);
+
+    const modStatusResp = await (await fetch(`http://127.0.0.1:${port}/api/platform/ai/models/status`)).json();
+    assert.equal(modStatusResp.ok, true);
+    assert.equal(modStatusResp.status.installing, false);
+    assert.equal(modStatusResp.status.models["wan22-ti2v-5b"]?.installed, false, "Local AI weights must NEVER be pre-downloaded automatically");
+
+    // Verify guided local model setup dialog opens with 3-step stepper & properly hides gated token field for non-gated models
+    const dialogCheck = await page.evaluate(() => {
+      window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("wan22-ti2v-5b");
+      const dlg = document.getElementById("ai-local-model-install-dialog");
+      const steps = Array.from(document.querySelectorAll("#ai-local-install-steps li")).map(li => li.textContent.trim());
+      const tokenDisplay = getComputedStyle(document.getElementById("ai-local-install-token-wrap")).display;
+      const abortDisplay = getComputedStyle(document.getElementById("ai-local-install-abort")).display;
+      const voiceStepsCount = document.querySelectorAll("#xeno-voice-install-steps li").length;
+      if (dlg?.open) dlg.close();
+      return { stepsCount: steps.length, tokenHidden: tokenDisplay === "none", abortHidden: abortDisplay === "none", voiceStepsCount };
+    });
+    assert.deepEqual(dialogCheck, { stepsCount: 3, tokenHidden: true, abortHidden: true, voiceStepsCount: 3 },
+      `Guided local AI & Voice install popups must show 3-step stepper and properly hide hidden fields: ${JSON.stringify(dialogCheck)}`);
 
     const spaceAndAiCheck = await page.evaluate(async () => {
       const camBtn = document.getElementById("camera-automation-switch");

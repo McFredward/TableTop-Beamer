@@ -21,8 +21,10 @@ import {
   assertSafeRemoteUrl,
   createBattlemapLibraryService,
 } from "./battlemap-library.mjs";
+import path from "node:path";
 import { createBattlemapSourcesService } from "./battlemap-sources.mjs";
 import { detectAiHardware } from "./ai-hardware.mjs";
+import { createAiLocalModelsManager } from "./ai-local-models.mjs";
 
 export function createPlatformRouteHandler({
   platformService,
@@ -54,6 +56,13 @@ export function createPlatformRouteHandler({
 }) {
   const bmLibrary = battlemapLibrary || (battlemapsDir ? createBattlemapLibraryService({ battlemapsDir }) : null);
   const bmSources = battlemapSources || (bmLibrary ? createBattlemapSourcesService({ libraryService: bmLibrary }) : null);
+  const aiModelsRoot = process.env.TT_BEAMER_AI_MODELS_DIR
+    ? path.resolve(process.env.TT_BEAMER_AI_MODELS_DIR)
+    : path.resolve(process.cwd(), "config", "ai-models");
+  const aiLocalModels = createAiLocalModelsManager({
+    rootDir: process.cwd(),
+    modelsRootDir: aiModelsRoot,
+  });
   function requireSameOrigin(req, res) {
     const origin = req.headers.origin;
     if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) {
@@ -231,7 +240,10 @@ export function createPlatformRouteHandler({
           conf: Number.isFinite(Number(body.conf)) ? Number(body.conf) : undefined,
           battlemapBase64: typeof body.battlemapBase64 === "string" ? body.battlemapBase64 : undefined,
           battlemapKey: typeof body.battlemapKey === "string" ? body.battlemapKey : undefined,
+          sceneStaticKey: typeof body.sceneStaticKey === "string" ? body.sceneStaticKey : undefined,
+          isAnimated: body.isAnimated === true,
           mode: typeof body.mode === "string" ? body.mode : undefined,
+          force: body.force === true,
         });
         sendJson(res, 200, result);
         return true;
@@ -963,7 +975,9 @@ export function createPlatformRouteHandler({
         if (!requireSameOrigin(req, res)) return true;
         const body = await parseJsonBody(req);
         const targetBoardId = body.boardId || boardId;
-        const detectedBases = platformService.setDetectedBases(targetBoardId, body.bases ?? body.detectedBases ?? []);
+        const detectedBases = platformService.setDetectedBases(targetBoardId, body.bases ?? body.detectedBases ?? [], {
+          fromLiveScan: body.fromLiveScan === true,
+        });
         sendJson(res, 200, { ok: true, detectedBases, snapshot: platformService.getSnapshot(targetBoardId) });
         return true;
       }
@@ -983,6 +997,45 @@ export function createPlatformRouteHandler({
         const forceRefresh = searchParams.get("refresh") === "1" || searchParams.get("refresh") === "true";
         const hardware = await detectAiHardware({ forceRefresh });
         sendJson(res, 200, { ok: true, hardware });
+        return true;
+      }
+
+      // GET /api/platform/ai/models/status — live install status & progress for local Battlemap AI models
+      if (routePath === "/api/platform/ai/models/status" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, status: aiLocalModels.getStatus() });
+        return true;
+      }
+
+      // POST /api/platform/ai/models/install — trigger on-demand install + weight download with progress tracking
+      if (routePath === "/api/platform/ai/models/install" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const result = await aiLocalModels.startInstall(body.modelId, { hfToken: body.hfToken || "" });
+        if (!result.ok) {
+          sendJson(res, result.statusCode || 400, { ok: false, error: result.error });
+          return true;
+        }
+        sendJson(res, 200, result);
+        return true;
+      }
+
+      // POST /api/platform/ai/models/cancel — cancel an active local model download/installation
+      if (routePath === "/api/platform/ai/models/cancel" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        sendJson(res, 200, aiLocalModels.cancelInstall());
+        return true;
+      }
+
+      // DELETE /api/platform/ai/models — remove locally downloaded model weights to free disk space
+      if (routePath === "/api/platform/ai/models" && req.method === "DELETE") {
+        if (!requireSameOrigin(req, res)) return true;
+        const body = await parseJsonBody(req);
+        const result = aiLocalModels.removeModel(body.modelId || searchParams.get("modelId") || "");
+        if (!result.ok) {
+          sendJson(res, result.statusCode || 400, { ok: false, error: result.error });
+          return true;
+        }
+        sendJson(res, 200, result);
         return true;
       }
 
