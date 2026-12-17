@@ -2,7 +2,7 @@ const MAX_UPLOAD_FPS = 30;
 const CLASSIC_JPEG_BYTES_PER_MS = 750; // 6 Mbit/s Wi-Fi ceiling so 4K board uploads never starve Pi WebRTC video.
 const LIVE_JPEG_BYTES_PER_MS = 1800; // ~14 Mbit/s headroom for 1080p/720p live-track mode without drowning Pi Wi-Fi.
 const CAPTURE_TIMEOUT_MS = 4000;
-const ENCODE_TIMEOUT_MS = 6000;
+const ENCODE_TIMEOUT_MS = 10_000;
 const INITIAL_RETRY_MS = 2500;
 const MAX_RETRY_MS = 10_000;
 // Classic board games (Nemesis, etc., <= 3 FPS high-res): cap V4L2/track frameRate to <= 5 FPS
@@ -296,7 +296,7 @@ export async function bootOutputCamera() {
         let consecutiveErrors = 0;
         let mutedSince = 0;
         // Cache-bust worker URL so Pi Chromium always runs the matching encoder worker after updates!
-        worker = new Worker(new URL("./output-camera-encode.worker.js?v=3", import.meta.url), { type: "module" });
+        worker = new Worker(new URL("./output-camera-encode.worker.js?v=4", import.meta.url), { type: "module" });
         signal.addEventListener("abort", () => {
           clearTimeout(timer);
           worker.terminate();
@@ -388,12 +388,21 @@ export async function bootOutputCamera() {
               if (error) {
                 if (httpStatus === 400 && usePhoto) usePhoto = false;
                 consecutiveErrors++;
-                show("Camera upload interrupted. Retrying…", false, `Camera upload error: ${error}`);
-                if (consecutiveErrors >= 5) {
-                  fail(new Error(`Camera upload failed ${consecutiveErrors}x (${error}) — restarting stream`));
-                  return;
+                // Network / HTTP upload stalls (e.g. during large local AI model downloads on the PC)
+                // do NOT mean the Pi USB camera hardware failed — NEVER tear down a live USB track or
+                // trigger Pi `--heal-camera` (which kills USB & restarts Chromium!) on transient upload errors!
+                const isUploadNetworkError = /Camera upload|timed out|timeout|aborted|Failed to fetch|NetworkError|HTTP 5|HTTP 429/i.test(String(error));
+                if (isUploadNetworkError && track.readyState === "live") {
+                  show("Camera upload slowed — retrying…", false);
+                  delay = Math.max(delay, Math.min(3000, 900 * Math.min(4, consecutiveErrors)));
+                } else {
+                  show("Camera upload interrupted. Retrying…", false, `Camera upload error: ${error}`);
+                  if (consecutiveErrors >= 5) {
+                    fail(new Error(`Camera upload failed ${consecutiveErrors}x (${error}) — restarting stream`));
+                    return;
+                  }
+                  delay = Math.max(delay, 900);
                 }
-                delay = Math.max(delay, 900);
               } else {
                 consecutiveErrors = 0;
                 consecutiveOpenFailures = 0;

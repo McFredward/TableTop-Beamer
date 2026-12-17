@@ -39,7 +39,7 @@ self.onmessage = async ({ data }) => {
       headers: { "Content-Type": "image/jpeg" },
       body: jpeg,
       priority: "low",
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(9000),
     });
     const rawFps = response.headers.get("X-Camera-Target-Fps");
     const rawHighRes = response.headers.get("X-Camera-High-Res");

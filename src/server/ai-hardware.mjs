@@ -75,7 +75,7 @@ export const AI_MODEL_CATALOG = Object.freeze({
     Object.freeze({
       id: "flux1-fill-dev-fp8",
       name: "FLUX.1 Fill [dev] (HuggingFace Account)",
-      simpleLabel: "FLUX.1 Fill (Advanced)",
+      simpleLabel: "FLUX.1 Fill",
       minVramGb: 12,
       minVramOffloadGb: 8,
       minRamForOffloadGb: 24,

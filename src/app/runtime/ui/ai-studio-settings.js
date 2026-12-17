@@ -62,7 +62,7 @@ const FALLBACK_INPAINT_MODELS = Object.freeze([
   Object.freeze({
     id: "flux1-fill-dev-fp8",
     name: "FLUX.1 Fill [dev] (HuggingFace Account)",
-    simpleLabel: "FLUX.1 Fill (Advanced)",
+    simpleLabel: "FLUX.1 Fill",
     minVramGb: 12,
     vramLabel: "12+ GB GPU",
     diskLabel: "~12 GB",
@@ -105,6 +105,7 @@ const prefs = loadPrefs();
 let hwState = { loading: false, loaded: false, report: null, error: "" };
 let modelsState = { loaded: false, status: null };
 let installPollTimer = null;
+let lastRenderedStatusKey = "";
 let activeDialogModelId = null;
 let activeDialogModuleKey = null;
 
@@ -135,6 +136,23 @@ function resolveBestModelIdForModule(moduleKey) {
   return modHw?.recommendedModelId || models[0]?.id || null;
 }
 
+function buildStatusStructuralKey(st) {
+  if (!st) return "";
+  const inst = Object.keys(st.models || {}).filter(k => st.models[k]?.installed).sort().join(",");
+  return `${st.installing ? 1 : 0}|${st.targetModelId || ""}|${st.error || ""}|${inst}`;
+}
+
+function patchInstallingProgressLabelsInPlace(st) {
+  if (!st?.installing || !st.targetModelId) return;
+  const pct = Math.max(0, Math.min(100, Number(st.progress) || 0));
+  for (const btn of document.querySelectorAll(`button[data-open-model-setup="${st.targetModelId}"]`)) {
+    btn.textContent = `Installing (${pct}%) — View progress…`;
+  }
+  for (const badge of document.querySelectorAll(`[data-ai-status-pill="${st.targetModelId}"]`)) {
+    badge.textContent = `Installing ${pct}%…`;
+  }
+}
+
 async function refreshModelInstallStatus() {
   try {
     const res = await fetch("/api/platform/ai/models/status", { cache: "no-store" });
@@ -143,8 +161,15 @@ async function refreshModelInstallStatus() {
       modelsState.status = data.status;
       modelsState.loaded = true;
       updateInstallDialogProgress(data.status);
-      renderActiveStudioPanels();
-      window.dispatchEvent(new CustomEvent("tt-beamer:ai-models-updated", { detail: { status: data.status, hardware: hwState.report } }));
+      const nextKey = buildStatusStructuralKey(data.status);
+      if (nextKey !== lastRenderedStatusKey) {
+        lastRenderedStatusKey = nextKey;
+        renderActiveStudioPanels();
+        window.dispatchEvent(new CustomEvent("tt-beamer:ai-models-updated", { detail: { status: data.status, hardware: hwState.report } }));
+      } else {
+        // Lightweight in-place progress text update -> ZERO DOM rebuild / flicker while installing!
+        patchInstallingProgressLabelsInPlace(data.status);
+      }
       if (data.status.installing) startInstallPoll();
       else stopInstallPoll();
       return data.status;
@@ -256,6 +281,7 @@ function updateInstallDialogProgress(st) {
   const progressBox = document.getElementById("ai-local-install-progress-box");
   const doneBox = document.getElementById("ai-local-install-done");
   const stageEl = document.getElementById("ai-local-install-stage");
+  const detailEl = document.getElementById("ai-local-install-detail");
   const pctEl = document.getElementById("ai-local-install-pct");
   const fillEl = document.getElementById("ai-local-install-fill");
   const errEl = document.getElementById("ai-local-install-error");
@@ -275,6 +301,7 @@ function updateInstallDialogProgress(st) {
     if (progressBox) progressBox.hidden = false;
     if (doneBox) doneBox.hidden = true;
     if (stageEl) stageEl.textContent = st.stage || "Installing…";
+    if (detailEl) detailEl.textContent = st.detail || "";
     if (pctEl) pctEl.textContent = `${pct}%`;
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (confirmBtn) { confirmBtn.hidden = false; confirmBtn.disabled = true; confirmBtn.textContent = "Installing…"; }
@@ -396,6 +423,8 @@ function populateLocalInstallDialog(modelId) {
   if (doneBox) doneBox.hidden = !installedNow || installingThis;
   if (fillEl && !installingThis) fillEl.style.width = "0%";
   if (pctEl && !installingThis) pctEl.textContent = "0%";
+  const detailEl = document.getElementById("ai-local-install-detail");
+  if (detailEl && !installingThis) detailEl.textContent = "";
   setInstallDialogStep(installingThis ? 2 : (installedNow ? 4 : 1));
 
   if (confirmBtn) {
@@ -652,6 +681,7 @@ function renderStudioModulePanel(modKey) {
   h2.textContent = isI2v ? "Battlemap Video Animator" : "Battlemap AI Editor";
   const statusPill = document.createElement("span");
   statusPill.className = `ai-model-badge${hwBlocked ? " is-warn" : (selInstalled ? " is-ok" : "")}`;
+  statusPill.dataset.aiStatusPill = selModel.id;
   statusPill.textContent = hwBlocked
     ? "Unavailable"
     : (installingThis ? `Installing ${st.progress || 0}%…` : (selInstalled ? "Installed ✓" : "Not installed yet"));

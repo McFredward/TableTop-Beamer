@@ -72,7 +72,7 @@ export function createPlatformRouteHandler({
     return true;
   }
 
-  return async function handlePlatformRoute(req, res, routePath, searchParams) {
+  async function handlePlatformRoute(req, res, routePath, searchParams) {
     if (!routePath.startsWith("/api/platform")) return false;
 
     try {
@@ -1239,5 +1239,7 @@ export function createPlatformRouteHandler({
       sendJson(res, code, { error: err?.message || String(err) });
       return true;
     }
-  };
+  }
+  handlePlatformRoute.isAiModelInstalling = () => Boolean(aiLocalModels.getStatus()?.installing);
+  return handlePlatformRoute;
 }

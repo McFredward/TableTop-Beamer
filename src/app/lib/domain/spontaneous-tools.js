@@ -158,7 +158,7 @@ export function normalizeStamp(raw, now = Date.now()) {
       secondaryColor: safeColor(raw.secondaryColor, "#fde047"),
       brushSizeIn: Number(clamp(raw.brushSizeIn ?? raw.radius, 0.35, 24, 3).toFixed(2)),
       opacity: Number(clamp(raw.opacity ?? raw.fillOpacity, 0.05, 1, 0.9).toFixed(2)),
-      brushHardness: Number(clamp(raw.brushHardness, 0, 1, raw.softEdge === false ? 0.95 : 0.45).toFixed(2)),
+      brushHardness: Number(clamp(raw.brushHardness, 0.1, 1, raw.softEdge === false ? 0.95 : 0.5).toFixed(2)),
       intensity: Number(clamp(raw.intensity, 0.1, 2, 1).toFixed(2)),
       speed: Number(clamp(raw.speed, 0.1, 3, 1).toFixed(2)),
       softEdge: raw.softEdge !== false,

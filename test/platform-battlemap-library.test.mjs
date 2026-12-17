@@ -1185,11 +1185,15 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       steps: Array.from(document.querySelectorAll("#ai-local-install-steps li")).map(li => li.textContent.trim()),
       checks: document.querySelectorAll("#ai-local-install-checklist li").length,
       advancedCollapsed: document.getElementById("ai-local-install-advanced")?.open === false,
+      hfTokenHref: document.getElementById("ai-local-install-hf-token-link")?.getAttribute("href") || "",
+      hasDetailLine: Boolean(document.getElementById("ai-local-install-detail")),
     }));
     assert.equal(wizardCheck.open, true);
     assert.deepEqual(wizardCheck.steps, ["1. Ready", "2. Installing", "3. Done"]);
     assert.equal(wizardCheck.checks, 3);
     assert.equal(wizardCheck.advancedCollapsed, true);
+    assert.match(wizardCheck.hfTokenHref, /^https:\/\/huggingface\.co\/settings\/tokens\/new/);
+    assert.equal(wizardCheck.hasDetailLine, true);
     await page.evaluate(() => document.getElementById("ai-local-model-install-dialog")?.close?.());
 
     // Filter out any external network errors if offline, verify zero JS runtime errors

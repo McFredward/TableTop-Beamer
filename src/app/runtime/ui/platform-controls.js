@@ -3128,19 +3128,23 @@ function renderDashboardPanel({ force = false } = {}) {
         });
         opRow.append(document.createTextNode("Opacity"), opRange, opVal);
 
-        // Hardness (Härte der Übergänge) slider: 0% = ultra-soft feather, 100% = sharp crisp edge
+        // Hardness (Härte der Übergänge) slider: 10% (Soft / Airbrush) .. 100% (Sharp / Crisp)
+        const formatHardnessLabel = (v) => {
+          const pct = Math.round(Math.max(0.1, Math.min(1, Number(v) || 0.5)) * 100);
+          return pct <= 25 ? `${pct}% Soft` : (pct >= 90 ? `${pct}% Sharp` : `${pct}%`);
+        };
         const hardRow = document.createElement("div");
         hardRow.className = "platform-slider-row";
         const hardVal = document.createElement("span");
         hardVal.id = "platform-fx-hardness-val";
-        hardVal.textContent = `${Math.round(selectedFxHardness * 100)}%`;
+        hardVal.textContent = formatHardnessLabel(selectedFxHardness);
         const hardRange = document.createElement("input");
         hardRange.id = "platform-fx-hardness-range";
-        Object.assign(hardRange, { type: "range", min: "0", max: "1", step: "0.05", value: String(selectedFxHardness) });
+        Object.assign(hardRange, { type: "range", min: "0.10", max: "1.00", step: "0.05", value: String(Math.max(0.1, selectedFxHardness)) });
         hardRange.addEventListener("input", () => {
-          selectedFxHardness = Number(hardRange.value);
+          selectedFxHardness = Math.max(0.1, Number(hardRange.value) || 0.5);
           selectedFxSoftEdge = selectedFxHardness < 0.92;
-          hardVal.textContent = `${Math.round(selectedFxHardness * 100)}%`;
+          hardVal.textContent = formatHardnessLabel(selectedFxHardness);
         });
         hardRow.append(document.createTextNode("Hardness"), hardRange, hardVal);
 
@@ -3224,18 +3228,22 @@ function renderDashboardPanel({ force = false } = {}) {
         });
         eSizeRow.append(document.createTextNode("Size"), eSizeRange, eSizeVal);
 
-        // Eraser Hardness slider (controls soft feathered vs sharp edge when erasing FX brushes!)
+        // Eraser Hardness slider: 10% (Soft feathered fade) .. 100% (Sharp crisp cut)
+        const formatEraseHardness = (v) => {
+          const pct = Math.round(Math.max(0.1, Math.min(1, Number(v) || 0.5)) * 100);
+          return pct <= 25 ? `${pct}% Soft` : (pct >= 90 ? `${pct}% Sharp` : `${pct}%`);
+        };
         const eHardRow = document.createElement("div");
         eHardRow.className = "platform-slider-row";
         const eHardVal = document.createElement("span");
         eHardVal.id = "platform-erase-hardness-val";
-        eHardVal.textContent = `${Math.round(selectedEraseHardness * 100)}%`;
+        eHardVal.textContent = formatEraseHardness(selectedEraseHardness);
         const eHardRange = document.createElement("input");
         eHardRange.id = "platform-erase-hardness-range";
-        Object.assign(eHardRange, { type: "range", min: "0", max: "1", step: "0.05", value: String(selectedEraseHardness) });
+        Object.assign(eHardRange, { type: "range", min: "0.10", max: "1.00", step: "0.05", value: String(Math.max(0.1, selectedEraseHardness)) });
         eHardRange.addEventListener("input", () => {
-          selectedEraseHardness = Number(eHardRange.value);
-          eHardVal.textContent = `${Math.round(selectedEraseHardness * 100)}%`;
+          selectedEraseHardness = Math.max(0.1, Number(eHardRange.value) || 0.5);
+          eHardVal.textContent = formatEraseHardness(selectedEraseHardness);
         });
         eHardRow.append(document.createTextNode("Hardness"), eHardRange, eHardVal);
 
@@ -5902,6 +5910,86 @@ function wireStageInteractions() {
       activeStagePointerId = null;
     }
 
+    function commitFxEraseWithAutoPrune({ fxEraseStamp, removedStamps = [], removedRulers = [], boardId }) {
+      if (!boardId) return;
+      const existingStamps = snapshot?.stamps ?? [];
+      let prunedExistingStamps = [];
+      let keepNewEraseStamp = Boolean(fxEraseStamp);
+
+      if (fxEraseStamp) {
+        const pruneInfo = window.TT_BEAMER_PLATFORM_OVERLAY?.findFullyErasedFxBrushIds?.(
+          [...existingStamps, fxEraseStamp],
+          snapshot?.config?.physicalSize,
+        );
+        const dropIds = new Set([
+          ...(pruneInfo?.erasedPaintIds ?? []),
+          ...(pruneInfo?.pruneEraseIds ?? []),
+        ]);
+        if (dropIds.has(fxEraseStamp.id)) {
+          keepNewEraseStamp = false;
+        }
+        prunedExistingStamps = existingStamps.filter(st => dropIds.has(st.id)).map(st => structuredClone(st));
+        if (prunedExistingStamps.length) {
+          for (const st of prunedExistingStamps) {
+            if (selectedObject?.kind === "stamp" && selectedObject.id === st.id) selectObject(null);
+          }
+        }
+        snapshot.stamps = [
+          ...existingStamps.filter(st => !dropIds.has(st.id)),
+          ...(keepNewEraseStamp ? [fxEraseStamp] : []),
+        ];
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+        renderDashboardPanel();
+      }
+
+      const allDeletedStamps = [...removedStamps, ...prunedExistingStamps];
+      const keptErase = keepNewEraseStamp ? fxEraseStamp : null;
+      const visiblePrunedCount = prunedExistingStamps.filter(s => !(s.kind === "fx-brush" && s.fxMode === "erase")).length;
+      const totalDeletedVisible = removedStamps.length + removedRulers.length + visiblePrunedCount;
+
+      if (!keptErase && allDeletedStamps.length === 0 && removedRulers.length === 0) return;
+
+      void (async () => {
+        for (const st of prunedExistingStamps) {
+          await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } }).catch(() => {});
+        }
+        if (keptErase) {
+          await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: keptErase } }).catch(() => {});
+        }
+        await refreshSnapshot(boardId);
+      })();
+
+      const label = keptErase && totalDeletedVisible === 0
+        ? "Erase FX area"
+        : (keptErase
+          ? `Erase FX & ${totalDeletedVisible} item${totalDeletedVisible === 1 ? "" : "s"}`
+          : `Erase ${totalDeletedVisible} item${totalDeletedVisible === 1 ? "" : "s"}`);
+      setStatus(`${label} — Ctrl+Z to undo.`);
+      pushUndoEntry(label, async () => {
+        if (keptErase) {
+          await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: keptErase.id } });
+        }
+        for (const st of allDeletedStamps) {
+          await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
+        }
+        for (const r of removedRulers) {
+          await apiJson("/api/platform/tools/ruler", { method: "POST", body: { boardId, ruler: r } });
+        }
+        await refreshSnapshot(boardId);
+      }, async () => {
+        if (keptErase) {
+          await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: keptErase } });
+        }
+        for (const st of allDeletedStamps) {
+          await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+        }
+        for (const r of removedRulers) {
+          await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: r.id } });
+        }
+        await refreshSnapshot(boardId);
+      });
+    }
+
     // Finish Eraser drag -> record single grouped Undo entry for erased overlays, rulers & partial FX mask!
     if (erasingStroke) {
       erasingStroke = false;
@@ -5918,49 +6006,11 @@ function wireStageInteractions() {
       const fxEraseStamp = (!cancelled && fxPts && fxPts.length >= 1 && hasAnyPaintedFxBrush())
         ? buildFxEraseStamp(fxPts, { sizeIn: selectedEraseSizeIn, hardness: selectedEraseHardness })
         : null;
-      const totalRemoved = removedStamps.length + removedRulers.length;
-      if ((totalRemoved > 0 || fxEraseStamp) && boardId) {
-        if (fxEraseStamp) {
-          snapshot.stamps = [...(snapshot.stamps ?? []), fxEraseStamp];
-          window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
-          void apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: fxEraseStamp } })
-            .then(() => refreshSnapshot(boardId))
-            .catch(() => {});
-        } else {
-          void refreshSnapshot(boardId);
-        }
-        const label = fxEraseStamp && totalRemoved === 0
-          ? "Erase FX area"
-          : (fxEraseStamp ? `Erase FX & ${totalRemoved} item${totalRemoved === 1 ? "" : "s"}` : `Erase ${totalRemoved} item${totalRemoved === 1 ? "" : "s"}`);
-        setStatus(`${label} — Ctrl+Z to undo.`);
-        pushUndoEntry(label, async () => {
-          if (fxEraseStamp) {
-            await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: fxEraseStamp.id } });
-          }
-          for (const st of removedStamps) {
-            await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
-          }
-          for (const r of removedRulers) {
-            await apiJson("/api/platform/tools/ruler", { method: "POST", body: { boardId, ruler: r } });
-          }
-          await refreshSnapshot(boardId);
-        }, async () => {
-          if (fxEraseStamp) {
-            await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: fxEraseStamp } });
-          }
-          for (const st of removedStamps) {
-            await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
-          }
-          for (const r of removedRulers) {
-            await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: r.id } });
-          }
-          await refreshSnapshot(boardId);
-        });
-      }
+      commitFxEraseWithAutoPrune({ fxEraseStamp, removedStamps, removedRulers, boardId });
       return;
     }
 
-    // Finish FX Brush animated stroke (Paint OR partial FX Eraser!)
+    // Finish FX Brush animated stroke (Paint OR partial FX Eraser with automatic prune when 100% erased!)
     if (fxBrushPoints) {
       const pts = fxBrushPoints;
       fxBrushPoints = null;
@@ -5970,7 +6020,7 @@ function wireStageInteractions() {
       if (selectedFxMode === "erase") {
         if (!hasAnyPaintedFxBrush()) return;
         const stamp = buildFxEraseStamp(pts, { sizeIn: selectedFxBrushSizeIn, hardness: selectedFxHardness });
-        commitNewStamp(stamp, "Erase FX area");
+        commitFxEraseWithAutoPrune({ fxEraseStamp: stamp, boardId: activeBoardId });
         return;
       }
       const stamp = buildFxBrushStamp(pts);

@@ -373,11 +373,11 @@ const fogShaderFrameCache = new Map(); // key ("out"|"dash") -> { effect, w, h, 
 function drawFogAnimationLayer(fc, width, height, effect, now, output) {
   const t = now * 0.001;
   fc.save();
-  // Prefer photorealistic GPU WebGL2 atmospheric Fog shaders with frame-rate caching
-  // (45ms ~22fps on Dashboard preview so UI stays silky smooth, 30ms ~33fps on /output/).
+  // Photorealistic GPU WebGL2 atmospheric Fog shaders at full smooth cadence (~60fps) on BOTH
+  // Dashboard & /output/ (eliminates 30fps vs 48ms beat-aliasing that made Dashboard fog stutter!).
   const cacheKey = output ? "out" : "dash";
-  const minIntervalMs = output ? 30 : 48;
-  const maxDim = output ? 720 : 480;
+  const minIntervalMs = 15;
+  const maxDim = output ? 720 : 540;
   let cached = fogShaderFrameCache.get(cacheKey);
   if (!cached) {
     cached = { effect: null, w: 0, h: 0, at: -1e9, canvas: document.createElement("canvas") };
@@ -715,18 +715,23 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
   const fog = snapshot?.fogOfWar;
   if (!fog?.enabled && !previewFogOp) return;
   if (typeof document === "undefined") return;
+  // On Dashboard preview, composite Fog at capped <=960px offscreen resolution (4x faster fill-rate
+  // on 1080p/4K displays while keeping smooth 60fps Fog shaders visually crisp!).
+  const fogScale = output ? 1 : Math.min(1, 960 / Math.max(width, height));
+  const fw = Math.max(32, Math.round(width * fogScale));
+  const fh = Math.max(32, Math.round(height * fogScale));
   if (!fogOffscreen) fogOffscreen = document.createElement("canvas");
-  if (fogOffscreen.width !== width || fogOffscreen.height !== height) {
-    fogOffscreen.width = width;
-    fogOffscreen.height = height;
+  if (fogOffscreen.width !== fw || fogOffscreen.height !== fh) {
+    fogOffscreen.width = fw;
+    fogOffscreen.height = fh;
   }
   const softEdge = fog?.softEdge !== false;
-  const blurPx = softEdge ? Math.max(8, Math.round(Math.min(width, height) * 0.022)) : 0;
+  const blurPx = softEdge ? Math.max(8, Math.round(Math.min(fw, fh) * 0.022)) : 0;
   // Soft Gaussian blur is low-frequency: computing on a half-res offscreen canvas
   // (or 0.35x during live drag) is 4x-8x faster on mobile GPUs/CPUs and visually identical.
   const maskScale = blurPx > 0 ? (previewFogOp ? 0.35 : 0.5) : 1;
-  const scaledW = Math.max(32, Math.round(width * maskScale));
-  const scaledH = Math.max(32, Math.round(height * maskScale));
+  const scaledW = Math.max(32, Math.round(fw * maskScale));
+  const scaledH = Math.max(32, Math.round(fh * maskScale));
   const scaledBlur = blurPx > 0 ? Math.max(2, Math.round(blurPx * maskScale)) : 0;
   const pad = scaledBlur > 0 ? scaledBlur * 2 : 0;
   const maskW = scaledW + pad * 2;
@@ -801,7 +806,7 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
 
   // 2. Render full Fog artwork (or DM Peek digital Battlemap + subtle fog tint + FX) with normal source-over
   fc.save();
-  fc.clearRect(0, 0, width, height);
+  fc.clearRect(0, 0, fw, fh);
   fc.globalCompositeOperation = "source-over";
   const effect = fog?.effect || "solid";
   const liveCamEl = !output && typeof document !== "undefined" ? document.getElementById("dashboard-live-camera-canvas") : null;
@@ -812,23 +817,23 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
     // DM Peek Mode: show the hidden digital Battlemap ONLY inside the unrevealed Fog region on Dashboard,
     // while revealed areas stay 100% pure live camera! Add a cool subtle veil so the boundary reads immediately.
     fc.fillStyle = "#020617";
-    fc.fillRect(0, 0, width, height);
-    drawBattlemapRawToContext(fc, width, height, { alpha: 1.0, applyBrightness: false });
+    fc.fillRect(0, 0, fw, fh);
+    drawBattlemapRawToContext(fc, fw, fh, { alpha: 1.0, applyBrightness: false });
     fc.fillStyle = "rgba(6, 12, 30, 0.36)";
-    fc.fillRect(0, 0, width, height);
+    fc.fillRect(0, 0, fw, fh);
     if (effect !== "solid") {
       fc.save();
       fc.globalAlpha = 0.62;
-      drawFogAnimationLayer(fc, width, height, effect, now, false);
+      drawFogAnimationLayer(fc, fw, fh, effect, now, false);
       fc.restore();
     }
   } else {
-    drawFogAnimationLayer(fc, width, height, effect, now, output);
+    drawFogAnimationLayer(fc, fw, fh, effect, now, output);
   }
 
   // 3. Apply the cached (optionally feathered) unrevealed alpha mask ONCE with `destination-in`
   fc.globalCompositeOperation = "destination-in";
-  fc.drawImage(cachedFogMaskSource, 0, 0, width, height);
+  fc.drawImage(cachedFogMaskSource, 0, 0, fw, fh);
   fc.restore();
 
   c.save();
@@ -838,7 +843,7 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
       ? 0.92
       : Math.max(0.25, Math.min(0.88, Number(fog?.dashboardOpacity) || 0.56)));
   c.globalAlpha = output ? 1.0 : dashFogAlpha;
-  c.drawImage(fogOffscreen, 0, 0);
+  c.drawImage(fogOffscreen, 0, 0, fw, fh, 0, 0, width, height);
   c.restore();
 
   // Dashboard drag guide for live Reveal / Hide Fog of War stroke
@@ -1424,9 +1429,21 @@ function resolveStampBrushConfig(stamp) {
 // Fast ZERO-BLUR feathered stroke rasterizer into a union luminance mask (white on black with
 // globalCompositeOperation="lighten" = exact pixel-wise max(dst, src) union across overlapping strokes!).
 // Replaces expensive CPU `ctx.filter = "blur(...)"` (~80ms/frame -> <0.3ms/frame, 250x faster!).
+// Recalibrated perceptual hardness curve:
+//   hardness 0.10 (10% Soft / Airbrush) -> silky gradient edge inside the cursor ring (no bloated halo!)
+//   hardness 0.50 (50% Medium)          -> balanced natural transition
+//   hardness 1.00 (100% Sharp)          -> crisp, clean antialiased edge
+function resolveHardnessCurve(rawHardness) {
+  const clamped = Math.max(0.1, Math.min(1, Number.isFinite(Number(rawHardness)) ? Number(rawHardness) : 0.5));
+  const t = (clamped - 0.1) / 0.9; // 0 = softest (10%), 1 = sharpest (100%)
+  const outerScale = 1.0 + (1 - t) * 0.14;
+  const coreScale = 0.24 + 0.74 * Math.pow(t, 1.15);
+  return { h: clamped, t, outerScale, coreScale };
+}
+
 function drawStrokeIntoUnionMask(mc, pts, bx, by, width, height, brushPx, hardness, weight = 1.0, alphaMode = false) {
   if (!pts.length) return;
-  const h = Math.max(0, Math.min(1, Number.isFinite(Number(hardness)) ? Number(hardness) : 0.45));
+  const { t, outerScale, coreScale } = resolveHardnessCurve(hardness);
   const wMul = Math.max(0.1, Math.min(1, Number.isFinite(Number(weight)) ? Number(weight) : 1.0));
   const last = pts[pts.length - 1];
 
@@ -1440,14 +1457,14 @@ function drawStrokeIntoUnionMask(mc, pts, bx, by, width, height, brushPx, hardne
   if (pts.length === 1) {
     const cx = pts[0][0] * width - bx;
     const cy = pts[0][1] * height - by;
-    const outerR = Math.max(6, brushPx * (0.5 + (1 - h) * 0.24));
-    const innerR = outerR * (0.14 + h * 0.80);
+    const outerR = Math.max(6, brushPx * 0.5 * outerScale);
+    const innerR = outerR * Math.min(0.96, coreScale);
     const hi = Math.round(255 * wMul);
-    const mid = Math.round(165 * wMul);
+    const mid = Math.round(160 * wMul);
     const grad = mc.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
     if (alphaMode) {
       grad.addColorStop(0, `rgba(255,255,255,${wMul.toFixed(3)})`);
-      grad.addColorStop(0.55, `rgba(255,255,255,${(wMul * 0.62).toFixed(3)})`);
+      grad.addColorStop(0.55, `rgba(255,255,255,${(wMul * 0.58).toFixed(3)})`);
       grad.addColorStop(1, "rgba(255,255,255,0)");
     } else {
       grad.addColorStop(0, `rgb(${hi},${hi},${hi})`);
@@ -1475,24 +1492,22 @@ function drawStrokeIntoUnionMask(mc, pts, bx, by, width, height, brushPx, hardne
 
   mc.lineCap = "round";
   mc.lineJoin = "round";
-  if (h >= 0.93) {
+  if (t >= 0.96) {
     traceLocal();
     const v = Math.round(255 * wMul);
     mc.strokeStyle = alphaMode ? `rgba(255,255,255,${wMul.toFixed(3)})` : `rgb(${v},${v},${v})`;
     mc.lineWidth = Math.max(4, brushPx);
     mc.stroke();
   } else {
-    // 6 smooth concentric hardness-scaled bands (outermost soft halo -> crisp solid core).
-    // With `lighten` (max) compositing, each inner band cleanly overwrites only where brighter!
-    const featherSpan = (1 - h) * 0.52;
-    const steps = 6;
+    // 8 smooth concentric hardness-scaled bands (outermost soft airbrush edge -> solid core).
+    const steps = 8;
     for (let s = 0; s < steps; s++) {
-      const frac = s / (steps - 1); // 0 = outer edge, 1 = core
-      const widthScale = (1.0 + featherSpan) - frac * (featherSpan * 1.65 + (1 - h) * 0.16);
-      const val = Math.pow(0.16 + 0.84 * frac, 1.15) * wMul;
+      const frac = s / (steps - 1); // 0 = outer edge, 1 = solid core
+      const widthScale = outerScale - frac * (outerScale - coreScale);
+      const val = Math.pow(0.12 + 0.88 * frac, 1.15) * wMul;
       traceLocal();
       if (alphaMode) {
-        mc.strokeStyle = `rgba(255,255,255,${Math.min(1, val * 0.45).toFixed(3)})`;
+        mc.strokeStyle = `rgba(255,255,255,${Math.min(1, val * 0.42).toFixed(3)})`;
       } else {
         const c8 = Math.max(8, Math.min(255, Math.round(val * 255)));
         mc.strokeStyle = `rgb(${c8},${c8},${c8})`;
@@ -1512,7 +1527,7 @@ function drawStrokeIntoUnionMask(mc, pts, bx, by, width, height, brushPx, hardne
 //   - Eraser core (black = 0.0): mask * 0.0 = 100% cleanly erased!
 function drawEraseStrokeIntoUnionMask(mc, pts, bx, by, mw, mh, mScale, width, height, brushPx, hardness, alphaMode = false) {
   if (!pts.length || typeof document === "undefined") return;
-  const h = Math.max(0, Math.min(1, Number.isFinite(Number(hardness)) ? Number(hardness) : 0.5));
+  const { h, t, outerScale, coreScale } = resolveHardnessCurve(hardness);
   if (!fxEraseScratchOffscreen) fxEraseScratchOffscreen = document.createElement("canvas");
   if (fxEraseScratchOffscreen.width !== mw || fxEraseScratchOffscreen.height !== mh) {
     fxEraseScratchOffscreen.width = mw;
@@ -1545,8 +1560,8 @@ function drawEraseStrokeIntoUnionMask(mc, pts, bx, by, mw, mh, mScale, width, he
   if (pts.length === 1) {
     const cx = pts[0][0] * width - bx;
     const cy = pts[0][1] * height - by;
-    const outerR = Math.max(6, brushPx * (0.5 + (1 - h) * 0.24));
-    const innerR = outerR * (0.14 + h * 0.80);
+    const outerR = Math.max(6, brushPx * 0.5 * outerScale);
+    const innerR = outerR * Math.min(0.96, coreScale);
     const grad = sc.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
     grad.addColorStop(0, "rgb(0,0,0)");
     grad.addColorStop(0.55, "rgb(95,95,95)");
@@ -1568,18 +1583,17 @@ function drawEraseStrokeIntoUnionMask(mc, pts, bx, by, mw, mh, mScale, width, he
     };
     sc.lineCap = "round";
     sc.lineJoin = "round";
-    if (h >= 0.93) {
+    if (t >= 0.96) {
       traceLocal();
       sc.strokeStyle = "rgb(0,0,0)";
       sc.lineWidth = Math.max(4, brushPx);
       sc.stroke();
     } else {
-      const featherSpan = (1 - h) * 0.52;
-      const steps = 6;
+      const steps = 8;
       for (let s = 0; s < steps; s++) {
-        const frac = s / (steps - 1); // 0 = outer edge (light grey), 1 = core (pure black 0)
-        const widthScale = (1.0 + featherSpan) - frac * (featherSpan * 1.65 + (1 - h) * 0.16);
-        const keepFactor = 1.0 - Math.pow(0.16 + 0.84 * frac, 1.15);
+        const frac = s / (steps - 1); // 0 = outer edge (light grey), 1 = solid core (pure black 0)
+        const widthScale = outerScale - frac * (outerScale - coreScale);
+        const keepFactor = 1.0 - Math.pow(0.12 + 0.88 * frac, 1.15);
         const c8 = Math.max(0, Math.min(248, Math.round(keepFactor * 255)));
         traceLocal();
         sc.strokeStyle = `rgb(${c8},${c8},${c8})`;
@@ -1595,6 +1609,138 @@ function drawEraseStrokeIntoUnionMask(mc, pts, bx, by, mw, mh, mScale, width, he
   mc.globalCompositeOperation = "multiply";
   mc.drawImage(fxEraseScratchOffscreen, 0, 0);
   mc.restore();
+}
+
+// Fast (<0.5ms) coverage detector: finds any painted fx-brush strokes that have been 100% erased
+// by subsequent fxMode="erase" strokes, plus any orphaned erase masks that no longer affect any
+// remaining paint stroke -> keeps "On the table" completely accurate and free of ghost entries!
+let fxPruneCheckCanvas = null;
+function findFullyErasedFxBrushIds(stamps = [], physicalSize = null) {
+  const erasedPaintIds = [];
+  const pruneEraseIds = [];
+  if (typeof document === "undefined" || !Array.isArray(stamps) || !stamps.length) {
+    return { erasedPaintIds, pruneEraseIds };
+  }
+  const phys = physicalSize || snapshot?.config?.physicalSize || { width: 44, height: 30, unit: "in" };
+  const W = 1000;
+  const H = Math.max(300, Math.min(1200, Math.round(W * ((Number(phys.height) || 30) / Math.max(4, Number(phys.width) || 44)))));
+
+  const fxList = [];
+  for (let i = 0; i < stamps.length; i++) {
+    const st = stamps[i];
+    if (!st || st.kind !== "fx-brush") continue;
+    const pts = Array.isArray(st.points) && st.points.length ? st.points : (st.center ? [st.center] : []);
+    if (!pts.length) continue;
+    const sizeIn = Number(st.brushSizeIn) || Number(st.radius) || 3;
+    const diamX = unitToBoard(sizeIn, "x", phys, "in") * W;
+    const diamY = unitToBoard(sizeIn, "y", phys, "in") * H;
+    const brushPx = Math.max(10, (diamX + diamY) * 0.5);
+    const hardness = Number.isFinite(Number(st.brushHardness)) ? Number(st.brushHardness) : (st.softEdge === false ? 0.95 : 0.5);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const pt of pts) {
+      const px = pt[0] * W;
+      const py = pt[1] * H;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    const pad = Math.ceil(brushPx * 0.7 + 12);
+    fxList.push({
+      stamp: st,
+      plane: st.renderPlane === "surface" || st.renderPlane === "overlay" ? "surface" : "floor",
+      isErase: st.fxMode === "erase",
+      pts,
+      brushPx,
+      hardness,
+      bx: Math.max(0, Math.floor(minX - pad)),
+      by: Math.max(0, Math.floor(minY - pad)),
+      bx2: Math.min(W, Math.ceil(maxX + pad)),
+      by2: Math.min(H, Math.ceil(maxY + pad)),
+    });
+  }
+
+  if (!fxPruneCheckCanvas) fxPruneCheckCanvas = document.createElement("canvas");
+  const erasedSet = new Set();
+
+  for (let i = 0; i < fxList.length; i++) {
+    const p = fxList[i];
+    if (p.isErase) continue;
+    const erasersAfter = [];
+    for (let j = i + 1; j < fxList.length; j++) {
+      const e = fxList[j];
+      if (!e.isErase || e.plane !== p.plane) continue;
+      const targetAnim = e.stamp.brushAnimId || "all";
+      if (targetAnim !== "all" && targetAnim !== (p.stamp.brushAnimId || "brush-fire")) continue;
+      if (e.bx2 < p.bx || e.bx > p.bx2 || e.by2 < p.by || e.by > p.by2) continue;
+      erasersAfter.push(e);
+    }
+    if (!erasersAfter.length) continue;
+
+    const bw = Math.max(16, p.bx2 - p.bx);
+    const bh = Math.max(16, p.by2 - p.by);
+    const mScale = Math.min(1, 96 / Math.max(bw, bh));
+    const mw = Math.max(12, Math.round(bw * mScale));
+    const mh = Math.max(12, Math.round(bh * mScale));
+    if (fxPruneCheckCanvas.width !== mw || fxPruneCheckCanvas.height !== mh) {
+      fxPruneCheckCanvas.width = mw;
+      fxPruneCheckCanvas.height = mh;
+    }
+    const mc = fxPruneCheckCanvas.getContext("2d", { willReadFrequently: true });
+    if (!mc) continue;
+
+    mc.save();
+    mc.fillStyle = "#000000";
+    mc.fillRect(0, 0, mw, mh);
+    mc.scale(mScale, mScale);
+    drawStrokeIntoUnionMask(mc, p.pts, p.bx, p.by, W, H, p.brushPx, p.hardness, 1.0, false);
+    mc.restore();
+
+    const beforeData = mc.getImageData(0, 0, mw, mh).data;
+    let paintedPixels = 0;
+    for (let k = 0; k < beforeData.length; k += 4) {
+      if (beforeData[k] >= 28) paintedPixels++;
+    }
+    if (paintedPixels === 0) continue;
+
+    for (const e of erasersAfter) {
+      drawEraseStrokeIntoUnionMask(mc, e.pts, p.bx, p.by, mw, mh, mScale, W, H, e.brushPx, e.hardness, false);
+    }
+
+    const afterData = mc.getImageData(0, 0, mw, mh).data;
+    let remainingPixels = 0;
+    let maxVal = 0;
+    for (let k = 0; k < afterData.length; k += 4) {
+      const v = afterData[k];
+      if (v > maxVal) maxVal = v;
+      if (v >= 28) remainingPixels++;
+    }
+    if (maxVal < 26 || (remainingPixels / paintedPixels) < 0.015) {
+      erasedPaintIds.push(p.stamp.id);
+      erasedSet.add(p.stamp.id);
+    }
+  }
+
+  // Prune any erase strokes that have zero remaining paint strokes before them on the same plane
+  for (let i = 0; i < fxList.length; i++) {
+    const e = fxList[i];
+    if (!e.isErase) continue;
+    const targetAnim = e.stamp.brushAnimId || "all";
+    let affectsAnyRemainingPaint = false;
+    for (let j = 0; j < i; j++) {
+      const p = fxList[j];
+      if (p.isErase || p.plane !== e.plane || erasedSet.has(p.stamp.id)) continue;
+      if (targetAnim === "all" || targetAnim === (p.stamp.brushAnimId || "brush-fire")) {
+        affectsAnyRemainingPaint = true;
+        break;
+      }
+    }
+    if (!affectsAnyRemainingPaint) {
+      pruneEraseIds.push(e.stamp.id);
+    }
+  }
+
+  return { erasedPaintIds, pruneEraseIds };
 }
 
 function getOrBuildBrushMask(stamp, pts, bx, by, bw, bh, width, height, brushPx, softEdge, hardness = null, alphaMode = false) {
@@ -2123,9 +2269,9 @@ function drawFxBrushGroup(c, groupKey, stamps, width, height, now, output) {
     entry.maskSig = maskSig;
   }
 
-  // Smart FPS cache: blood stains are nearly static (240ms), live fire/lightning/etc. run at ~22fps on Dashboard & ~33fps on /output/
+  // Smart FPS cache: blood stains are nearly static (240ms), live fire/lightning/etc. run smoothly at ~60fps (15ms) with zero beat-aliasing!
   const isStaticFx = firstCfg.effect === "blood" && firstCfg.assetType !== "mp4";
-  const minIntervalMs = isStaticFx ? 240 : (output ? 30 : 48);
+  const minIntervalMs = isStaticFx ? 240 : 15;
   const maxRenderDim = output ? 640 : 448;
   const rScale = Math.min(1, maxRenderDim / Math.max(bw, bh));
   const rw = Math.max(16, Math.round(bw * rScale));
@@ -3520,6 +3666,7 @@ const api = {
   },
   renderProjectorOverlayMask,
   renderBrushEffectPreview,
+  findFullyErasedFxBrushIds,
   isPointShadowed(point) {
     return isPointInProjectorShadow(point, getOcclusionMasks());
   },

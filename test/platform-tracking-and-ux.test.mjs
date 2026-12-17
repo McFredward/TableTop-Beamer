@@ -620,11 +620,12 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     const eraseSliders = await page.evaluate(() => ({
       hasSize: Boolean(document.getElementById("platform-erase-size-range")),
       hasHardness: Boolean(document.getElementById("platform-erase-hardness-range")),
+      hardnessMin: document.getElementById("platform-erase-hardness-range")?.getAttribute("min") || "",
     }));
-    assert.deepEqual(eraseSliders, { hasSize: true, hasHardness: true }, "Erase tool must expose Size and Hardness sliders");
+    assert.deepEqual(eraseSliders, { hasSize: true, hasHardness: true, hardnessMin: "0.10" }, "Erase tool must expose Size and recalibrated 10%-100% Hardness sliders");
 
-    // Sweep across the placed 6" radius circle (0.30, 0.50), note (0.45, 0.70), and FX brush (0.19, 0.48)
-    await page.mouse.move(box.left + 0.14 * box.width, box.top + 0.45 * box.height);
+    // Sweep across the placed 6" radius circle (0.30, 0.50), note (0.45, 0.70), and partially clip edge of FX brush (0.19, 0.48)
+    await page.mouse.move(box.left + 0.25 * box.width, box.top + 0.48 * box.height);
     await page.mouse.down();
     await page.mouse.move(box.left + 0.30 * box.width, box.top + 0.50 * box.height, { steps: 6 });
     await page.mouse.move(box.left + 0.45 * box.width, box.top + 0.70 * box.height, { steps: 6 });
@@ -642,6 +643,27 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     });
     assert.deepEqual(afterUniversalErase, { hasRadius: false, hasNote: false, hasFxPaint: true, hasFxErase: true },
       `Erase tool must delete shapes/notes while partially erasing FX brushes (keeping paint stroke + adding erase mask): ${JSON.stringify(afterUniversalErase)}`);
+
+    // Now completely erase the entire FX brush with a large 10" sharp eraser -> MUST auto-prune from "On the table"!
+    await page.evaluate(() => {
+      const s = document.getElementById("platform-erase-size-range");
+      const h = document.getElementById("platform-erase-hardness-range");
+      if (s) { s.value = "10"; s.dispatchEvent(new Event("input")); s.dispatchEvent(new Event("change")); }
+      if (h) { h.value = "1"; h.dispatchEvent(new Event("input")); }
+    });
+    await page.mouse.move(box.left + 0.14 * box.width, box.top + 0.46 * box.height);
+    await page.mouse.down();
+    await page.mouse.move(box.left + 0.28 * box.width, box.top + 0.52 * box.height, { steps: 8 });
+    await page.mouse.up();
+    await wait(450);
+    const afterFullFxErase = await page.evaluate(() => {
+      const s = window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot();
+      const fx = (s.stamps ?? []).filter(x => x.kind === "fx-brush");
+      const onTableText = document.querySelector(".platform-on-table-wrap")?.textContent || "";
+      return { fxCount: fx.length, hasFireInOnTable: /\bFire\b/i.test(onTableText) };
+    });
+    assert.deepEqual(afterFullFxErase, { fxCount: 0, hasFireInOnTable: false },
+      `Fully erased FX brush must be auto-pruned from stamps and removed from "On the table": ${JSON.stringify(afterFullFxErase)}`);
 
     // FX Brush tool must ALSO provide its own Paint FX / FX Eraser toggle sharing Size & Hardness!
     await page.click('#platform-primary-tool-grid button[data-tool-id="fx"]');

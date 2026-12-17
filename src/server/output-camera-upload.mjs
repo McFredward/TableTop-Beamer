@@ -32,7 +32,7 @@ export function jpegDimensions(jpeg) {
 
 export function createOutputCameraUpload({
   address,
-  staleMs = 5000,
+  staleMs = 8500,
   defaultFps = DEFAULT_FRAMES_PER_SECOND,
   defaultHighRes = false,
 } = {}) {

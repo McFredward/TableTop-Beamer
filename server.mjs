@@ -6457,7 +6457,9 @@ const server = createServer(async (req, res) => {
       } else {
         res.writeHead(204, headers ?? undefined).end();
         const errText = `${report?.errorName || ""} ${report?.detail || ""}`;
-        const recoverableCameraError = !outputCamera.latestFrame() &&
+        const aiBusy = Boolean(handlePlatformRoute?.isAiModelInstalling?.());
+        const isNetworkUploadStall = /Camera upload|timed out|timeout|aborted|Failed to fetch|NetworkError|HTTP 5|HTTP 429/i.test(errText);
+        const recoverableCameraError = !aiBusy && !isNetworkUploadStall && !outputCamera.latestFrame() &&
           !/NotAllowedError|PermissionDeniedError|permission denied/i.test(errText) &&
           (report?.healRequested || /NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|No USB board camera|device busy|Board camera unavailable/i.test(errText));
         if (recoverableCameraError) {
