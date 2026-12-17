@@ -118,14 +118,14 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
     hfRepoId: "black-forest-labs/FLUX.1-Fill-dev",
     gated: true,
     estBytes: 12 * 1024 * 1024 * 1024,
-    extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.48.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "protobuf"],
+    extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.48.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "protobuf", "bitsandbytes>=0.45.0", "peft>=0.14.0"],
   }),
   "qwen-image-edit-fp8": Object.freeze({
     module: "inpaint",
     hfRepoId: "Qwen/Qwen-Image-Edit",
     gated: false,
     estBytes: 14 * 1024 * 1024 * 1024,
-    extraPipPkgs: ["diffusers>=0.33.0", "transformers>=4.50.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece"],
+    extraPipPkgs: ["diffusers>=0.33.0", "transformers>=4.50.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0", "peft>=0.14.0"],
   }),
 });
 
@@ -178,6 +178,16 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
   let cancelled = false;
   let activeInpaintChild = null;
   let inpaintCancelled = false;
+  // Persistent warm inpaint worker (keeps quantized model resident in VRAM across edits!)
+  const WARM_WORKER_IDLE_MS = 8 * 60 * 1000;
+  let warmWorker = null; // { child, rl, readyPromise, onMessage, stderrTail }
+  let warmIdleTimer = null;
+  const checkedVenvPkgs = new Set();
+  const QWEN_LIGHTNING_REPO = "lightx2v/Qwen-Image-Lightning";
+  const QWEN_LIGHTNING_FILENAMES = {
+    fast: "Qwen-Image-Edit-Lightning-8steps-V1.0-bf16.safetensors",
+    turbo: "Qwen-Image-Edit-Lightning-4steps-V1.0-bf16.safetensors",
+  };
   const state = {
     installing: false,
     targetModelId: null,
@@ -612,6 +622,22 @@ print(json.dumps({
           },
         });
 
+        // For Qwen-Image-Edit, also pre-fetch the tiny 8-step Lightning LoRA (~350 MB) for ~7x faster edits!
+        if (cleanId === "qwen-image-edit-fp8" && !cancelled) {
+          state.phase = "lora";
+          state.stage = "Downloading 8-step speed adapter…";
+          state.detail = `${QWEN_LIGHTNING_FILENAMES.fast} (~350 MB)`;
+          state.progress = 96;
+          try {
+            const loraDir = path.join(targetDir, "lora");
+            mkdirSync(loraDir, { recursive: true });
+            const loraPy = "import sys; from huggingface_hub import hf_hub_download; hf_hub_download(repo_id=sys.argv[1], filename=sys.argv[2], local_dir=sys.argv[3])";
+            await runCommand(venvPython, ["-c", loraPy, QWEN_LIGHTNING_REPO, QWEN_LIGHTNING_FILENAMES.fast, loraDir], { env: pipEnv });
+          } catch {
+            /* non-fatal: worker falls back gracefully if offline */
+          }
+        }
+
         state.phase = "verify";
         state.stage = "Finishing up…";
         state.detail = "Saving installation info…";
@@ -655,6 +681,40 @@ print(json.dumps({
     return { ok: true, status: getStatus() };
   }
 
+  function stopWarmWorker({ graceful = true } = {}) {
+    if (warmIdleTimer) {
+      clearTimeout(warmIdleTimer);
+      warmIdleTimer = null;
+    }
+    const w = warmWorker;
+    warmWorker = null;
+    if (!w) return;
+    w.onMessage = null;
+    try {
+      if (graceful && w.child && !w.child.killed && w.child.stdin?.writable) {
+        w.child.stdin.write(`${JSON.stringify({ cmd: "quit" })}\n`);
+      }
+    } catch {}
+    try {
+      if (w.child && !w.child.killed) {
+        if (!graceful) w.child.kill("SIGTERM");
+        else setTimeout(() => { try { if (!w.child.killed) w.child.kill("SIGTERM"); } catch {} }, 1500).unref();
+      }
+    } catch {}
+  }
+
+  function scheduleWarmWorkerIdleUnload() {
+    if (warmIdleTimer) clearTimeout(warmIdleTimer);
+    warmIdleTimer = setTimeout(() => {
+      if (!inpaintJob.running) {
+        stopWarmWorker({ graceful: true });
+      }
+    }, WARM_WORKER_IDLE_MS);
+    warmIdleTimer.unref?.();
+  }
+
+  process.once("exit", () => stopWarmWorker({ graceful: false }));
+
   function removeModel(modelId) {
     const cleanId = String(modelId || "").trim();
     if (!LOCAL_MODEL_REPOS[cleanId]) {
@@ -663,6 +723,7 @@ print(json.dumps({
     if (state.installing && state.targetModelId === cleanId) {
       return { ok: false, statusCode: 409, error: "Cancel the running download before removing this model." };
     }
+    stopWarmWorker({ graceful: false });
     const dir = path.join(weightsDir, cleanId);
     try {
       if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
@@ -681,9 +742,190 @@ print(json.dumps({
     if (activeInpaintChild && !activeInpaintChild.killed) {
       try { activeInpaintChild.kill("SIGTERM"); } catch {}
     }
+    stopWarmWorker({ graceful: false });
     inpaintJob.running = false;
     inpaintJob.stage = "Cancelled.";
     return { ok: true, job: getInpaintJobStatus() };
+  }
+
+  function runHelperSubprocess(cmd, args, { env = process.env } = {}) {
+    return new Promise((resolve, reject) => {
+      if (inpaintCancelled) {
+        reject(new Error("AI edit cancelled."));
+        return;
+      }
+      const child = spawn(cmd, args, {
+        cwd: rootDir,
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      lowerChildPriority(child);
+      activeInpaintChild = child;
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (c) => { stdout = (stdout + c.toString("utf8")).slice(-2000); });
+      child.stderr.on("data", (c) => { stderr = (stderr + c.toString("utf8")).slice(-2000); });
+      child.once("error", (err) => {
+        if (activeInpaintChild === child) activeInpaintChild = null;
+        reject(err);
+      });
+      child.once("exit", (code) => {
+        if (activeInpaintChild === child) activeInpaintChild = null;
+        if (inpaintCancelled) reject(new Error("AI edit cancelled."));
+        else if (code === 0) resolve({ stdout, stderr });
+        else reject(new Error(stderr.trim().split(/\r?\n/).slice(-2).join(" · ") || `Subprocess exited (${code})`));
+      });
+    });
+  }
+
+  async function ensureInpaintAccelerationReady({ modelId, quantization, speedMode, modelDir }) {
+    const pipCacheDir = path.join(baseDir, "pip-cache");
+    mkdirSync(pipCacheDir, { recursive: true });
+    const env = {
+      ...process.env,
+      PYTHONUNBUFFERED: "1",
+      PIP_CACHE_DIR: pipCacheDir,
+      PIP_DISABLE_PIP_VERSION_CHECK: "1",
+      HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
+    };
+
+    const wantsQuant = quantization !== "bf16";
+    const wantsLightning = modelId === "qwen-image-edit-fp8" && (speedMode === "fast" || speedMode === "turbo");
+    const wantsTorchao = quantization === "fp8" || (quantization === "auto" && modelId === "flux1-fill-dev-fp8");
+
+    const neededImports = [];
+    if (wantsQuant && !checkedVenvPkgs.has("bitsandbytes")) neededImports.push(["bitsandbytes", "bitsandbytes>=0.45.0"]);
+    if (wantsLightning && !checkedVenvPkgs.has("peft")) neededImports.push(["peft", "peft>=0.14.0"]);
+
+    if (neededImports.length) {
+      try {
+        const probeCode = `import importlib.util, json; mods=${JSON.stringify(neededImports.map(x => x[0]))}; print(json.dumps({m: bool(importlib.util.find_spec(m)) for m in mods}))`;
+        const { stdout } = await runHelperSubprocess(venvPython, ["-c", probeCode], { env });
+        const found = JSON.parse(stdout.trim() || "{}");
+        const toInstall = [];
+        for (const [mod, spec] of neededImports) {
+          if (found[mod]) checkedVenvPkgs.add(mod);
+          else toInstall.push(spec);
+        }
+        if (toInstall.length) {
+          inpaintJob.progress = 7;
+          inpaintJob.stage = "Installing GPU quantization speedup (one-time, ~20s)…";
+          await runHelperSubprocess(venvPython, ["-m", "pip", "install", "--progress-bar", "off", ...toInstall], { env });
+          for (const [mod] of neededImports) checkedVenvPkgs.add(mod);
+          // Restart warm worker if it was started before these packages existed
+          stopWarmWorker({ graceful: true });
+        }
+      } catch {
+        /* non-fatal: worker falls back cleanly if offline or unsupported platform */
+      }
+    }
+
+    if (wantsTorchao && !checkedVenvPkgs.has("torchao")) {
+      try {
+        const probeCode = "import importlib.util; print('1' if importlib.util.find_spec('torchao') else '0')";
+        const { stdout } = await runHelperSubprocess(venvPython, ["-c", probeCode], { env });
+        if (stdout.trim() === "1") {
+          checkedVenvPkgs.add("torchao");
+        } else {
+          inpaintJob.progress = 8;
+          inpaintJob.stage = "Installing FP8 Tensor Core engine (one-time)…";
+          await runHelperSubprocess(
+            venvPython,
+            ["-m", "pip", "install", "--progress-bar", "off", "torchao", "--extra-index-url", "https://download.pytorch.org/whl/cu124"],
+            { env },
+          );
+          checkedVenvPkgs.add("torchao");
+          stopWarmWorker({ graceful: true });
+        }
+      } catch {
+        // Mark checked so we don't retry torchao every edit on platforms without cu124 wheels (worker falls back to bnb 8-bit)
+        checkedVenvPkgs.add("torchao");
+      }
+    }
+
+    if (wantsLightning) {
+      const loraFile = QWEN_LIGHTNING_FILENAMES[speedMode];
+      const loraDir = path.join(modelDir, "lora");
+      const loraPath = path.join(loraDir, loraFile);
+      if (!existsSync(loraPath)) {
+        try {
+          mkdirSync(loraDir, { recursive: true });
+          inpaintJob.progress = 9;
+          inpaintJob.stage = `Downloading ${speedMode === "turbo" ? "4-step" : "8-step"} Lightning speed adapter (~350 MB, one-time)…`;
+          const dlCode = "import sys; from huggingface_hub import hf_hub_download; hf_hub_download(repo_id=sys.argv[1], filename=sys.argv[2], local_dir=sys.argv[3])";
+          await runHelperSubprocess(venvPython, ["-c", dlCode, QWEN_LIGHTNING_REPO, loraFile, loraDir], { env });
+        } catch {
+          /* non-fatal: worker falls back to standard steps if offline */
+        }
+      }
+    }
+  }
+
+  function ensureWarmWorker(workerScript) {
+    if (warmWorker && warmWorker.child && !warmWorker.child.killed && warmWorker.child.exitCode === null) {
+      return warmWorker.readyPromise.then(() => warmWorker);
+    }
+    stopWarmWorker({ graceful: false });
+
+    const child = spawn(venvPython, [workerScript, "--serve"], {
+      cwd: rootDir,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    lowerChildPriority(child);
+    const rl = readline.createInterface({ input: child.stdout });
+    const entry = {
+      child,
+      rl,
+      stderrTail: "",
+      onMessage: null,
+      readyPromise: null,
+    };
+
+    entry.readyPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const failReady = (err) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+      rl.on("line", (line) => {
+        let msg;
+        try { msg = JSON.parse(line); } catch { return; }
+        if (!settled && msg.event === "ready") {
+          settled = true;
+          resolve(entry);
+          return;
+        }
+        if (typeof entry.onMessage === "function") {
+          entry.onMessage(msg);
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        entry.stderrTail = (entry.stderrTail + chunk.toString("utf8")).slice(-2000);
+      });
+      child.once("error", (err) => {
+        if (warmWorker === entry) warmWorker = null;
+        failReady(err);
+        if (typeof entry.onMessage === "function") {
+          entry.onMessage({ event: "crash", error: err?.message || "AI worker error" });
+        }
+      });
+      child.once("exit", (code) => {
+        if (warmWorker === entry) warmWorker = null;
+        const tail = entry.stderrTail.trim().split(/\r?\n/).slice(-2).join(" · ");
+        const errMsg = tail || `Inpaint worker exited (${code})`;
+        failReady(new Error(errMsg));
+        if (typeof entry.onMessage === "function") {
+          entry.onMessage({ event: "crash", error: errMsg });
+        }
+      });
+    });
+
+    warmWorker = entry;
+    return entry.readyPromise;
   }
 
   function startInpaintJob({
@@ -692,8 +934,10 @@ print(json.dumps({
     imagePath,
     maskBuffer,
     prompt,
+    quantization = "auto",
+    speedMode = "fast",
     strength = 0.88,
-    steps = 28,
+    steps = 0,
     seed = -1,
     onComplete = null,
   } = {}) {
@@ -721,6 +965,13 @@ print(json.dumps({
       return { ok: false, statusCode: 500, error: "AI inpaint worker script is missing." };
     }
 
+    const cleanQuant = ["auto", "nf4", "fp8", "bf16"].includes(String(quantization || "").toLowerCase())
+      ? String(quantization).toLowerCase()
+      : "auto";
+    const cleanSpeed = ["fast", "turbo", "quality"].includes(String(speedMode || "").toLowerCase())
+      ? String(speedMode).toLowerCase()
+      : "fast";
+
     const jobId = `inpaint-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     mkdirSync(jobsDir, { recursive: true });
     const maskPath = path.join(jobsDir, `${jobId}-mask.png`);
@@ -728,11 +979,17 @@ print(json.dumps({
     writeFileSync(maskPath, maskBuffer);
 
     inpaintCancelled = false;
+    if (warmIdleTimer) {
+      clearTimeout(warmIdleTimer);
+      warmIdleTimer = null;
+    }
     Object.assign(inpaintJob, {
       running: true,
       jobId,
       mapId,
       modelId: resolvedModelId,
+      quantization: cleanQuant,
+      speedMode: cleanSpeed,
       prompt: String(prompt || "").trim(),
       progress: 5,
       stage: "Starting local AI editor…",
@@ -745,43 +1002,58 @@ print(json.dumps({
     void (async () => {
       try {
         const modelDir = path.join(weightsDir, resolvedModelId);
-        const child = spawn(venvPython, [
-          workerScript,
-          "--image", imagePath,
-          "--mask", maskPath,
-          "--prompt", String(prompt || "").trim(),
-          "--model-id", resolvedModelId,
-          "--model-dir", modelDir,
-          "--output", outputPath,
-          "--strength", String(Number(strength) || 0.88),
-          "--steps", String(Number(steps) || 28),
-          "--seed", String(Number.isFinite(Number(seed)) ? Math.round(Number(seed)) : -1),
-        ], {
-          cwd: rootDir,
-          windowsHide: true,
-          stdio: ["ignore", "pipe", "pipe"],
+        await ensureInpaintAccelerationReady({
+          modelId: resolvedModelId,
+          quantization: cleanQuant,
+          speedMode: cleanSpeed,
+          modelDir,
         });
-        activeInpaintChild = child;
-        let stderrTail = "";
-        const rl = readline.createInterface({ input: child.stdout });
-        rl.on("line", (line) => {
-          try {
-            const msg = JSON.parse(line);
-            if (typeof msg.pct === "number") inpaintJob.progress = Math.max(0, Math.min(99, Math.round(msg.pct)));
-            if (typeof msg.stage === "string" && msg.stage) inpaintJob.stage = msg.stage;
-          } catch {}
-        });
-        child.stderr.on("data", (chunk) => {
-          stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
-        });
+        if (inpaintCancelled) throw new Error("AI edit cancelled.");
+
+        const worker = await ensureWarmWorker(workerScript);
+        activeInpaintChild = worker.child;
 
         await new Promise((resolve, reject) => {
-          child.once("error", reject);
-          child.once("exit", (code) => {
-            if (inpaintCancelled) reject(new Error("AI edit cancelled."));
-            else if (code === 0) resolve();
-            else reject(new Error(stderrTail.trim().split(/\r?\n/).slice(-2).join(" · ") || `Inpaint worker exited (${code})`));
-          });
+          worker.onMessage = (msg) => {
+            if (msg.event === "crash") {
+              worker.onMessage = null;
+              reject(new Error(inpaintCancelled ? "AI edit cancelled." : (msg.error || "AI worker stopped unexpectedly.")));
+              return;
+            }
+            if (msg.jobId && msg.jobId !== jobId) return;
+            if (msg.event === "progress") {
+              if (typeof msg.pct === "number") inpaintJob.progress = Math.max(0, Math.min(99, Math.round(msg.pct)));
+              if (typeof msg.stage === "string" && msg.stage) inpaintJob.stage = msg.stage;
+            } else if (msg.event === "done") {
+              worker.onMessage = null;
+              if (typeof msg.stage === "string" && msg.stage) inpaintJob.stage = msg.stage;
+              resolve(msg);
+            } else if (msg.event === "error") {
+              worker.onMessage = null;
+              reject(new Error(msg.error || "AI edit failed."));
+            }
+          };
+
+          try {
+            worker.child.stdin.write(`${JSON.stringify({
+              cmd: "inpaint",
+              jobId,
+              image: imagePath,
+              mask: maskPath,
+              prompt: String(prompt || "").trim(),
+              modelId: resolvedModelId,
+              modelDir,
+              output: outputPath,
+              quantization: cleanQuant,
+              speedMode: cleanSpeed,
+              strength: Number(strength) || 0.88,
+              steps: Number(steps) || 0,
+              seed: Number.isFinite(Number(seed)) ? Math.round(Number(seed)) : -1,
+            })}\n`);
+          } catch (writeErr) {
+            worker.onMessage = null;
+            reject(writeErr);
+          }
         });
 
         const outBuf = readFileSync(outputPath);
@@ -791,8 +1063,8 @@ print(json.dumps({
           inpaintJob.versions = saved?.versions || null;
         }
         inpaintJob.progress = 100;
-        inpaintJob.stage = "Saved as new version!";
         inpaintJob.finishedAt = new Date().toISOString();
+        scheduleWarmWorkerIdleUnload();
       } catch (err) {
         inpaintJob.error = err?.message || "AI edit failed.";
         inpaintJob.stage = inpaintCancelled ? "Cancelled." : "Edit failed.";
@@ -815,5 +1087,7 @@ print(json.dumps({
     getInpaintJobStatus,
     startInpaintJob,
     cancelInpaintJob,
+    stopWarmWorker,
+    isBusy: () => Boolean(state.installing || inpaintJob.running),
   };
 }

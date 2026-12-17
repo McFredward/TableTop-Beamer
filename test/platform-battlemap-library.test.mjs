@@ -479,6 +479,25 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(rtx4090.modules.inpaint.recommendedModelId, "qwen-image-edit-fp8", "Zero-account Qwen-Image-Edit must be the automatic default for AI beginners");
   assert.equal(rtx4090.modules.inpaint.models.every(m => m.compatible), true);
 
+  // Quantization VRAM evaluation on RTX 4090 (24 GB):
+  // - Qwen-Image-Edit recommends 4-bit NF4 (~16 GB fits), warns on FP8 (~28 GB) & BF16 (~56 GB severe)!
+  const qwen4090 = rtx4090.modules.inpaint.models.find(m => m.id === "qwen-image-edit-fp8");
+  assert.equal(qwen4090.recommendedQuantization, "nf4");
+  const qNf4 = qwen4090.quantizationOptions.find(o => o.id === "nf4");
+  const qFp8 = qwen4090.quantizationOptions.find(o => o.id === "fp8");
+  const qBf16 = qwen4090.quantizationOptions.find(o => o.id === "bf16");
+  assert.equal(qNf4.exceedsVram, false);
+  assert.equal(qFp8.exceedsVram, true);
+  assert.match(qFp8.warning, /28 GB VRAM/i);
+  assert.equal(qBf16.exceedsVram, true);
+  assert.equal(qBf16.severeOverflow, true);
+  assert.match(qBf16.warning, /56 GB VRAM/i);
+  // - FLUX.1-Fill recommends 8-bit FP8 (~16 GB fits 24 GB!), warns on BF16 (~34 GB)!
+  const flux4090 = rtx4090.modules.inpaint.models.find(m => m.id === "flux1-fill-dev-fp8");
+  assert.equal(flux4090.recommendedQuantization, "fp8");
+  assert.equal(flux4090.quantizationOptions.find(o => o.id === "fp8").exceedsVram, false);
+  assert.equal(flux4090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, true);
+
   // 2. 12 GB GPU (any vendor, e.g. AMD RX 6700 XT / RTX 3060 12GB) -> balanced models unlocked, 24GB 14B gated!
   const mid12 = evaluateAiHardwareCapabilities({
     gpus: [{ name: "AMD Radeon RX 6700 XT", vendor: "amd", backend: "rocm", vramTotalMb: 12288 }],
@@ -1168,6 +1187,8 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       maskBadge: document.getElementById("bm-inpaint-mask-status")?.textContent || "",
       versionRows: document.querySelectorAll("#bm-editor-versions-list .bm-version-row").length,
       versionTexts: Array.from(document.querySelectorAll("#bm-editor-versions-list .bm-version-label-btn")).map(e => e.textContent),
+      speedButtons: Array.from(document.querySelectorAll("[data-inpaint-speed]")).map(e => e.dataset.inpaintSpeed),
+      hasQuantPill: Boolean(document.getElementById("bm-inpaint-quant-pill")),
     }));
     assert.equal(edCheck.hasRectBtn, true);
     assert.equal(edCheck.hasBrushBtn, true);
@@ -1175,7 +1196,95 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.match(edCheck.maskBadge, /Area marked/i);
     assert.equal(edCheck.versionRows, 2);
     assert.ok(edCheck.versionTexts.includes("Scorched Courtyard"), `Expected renamed version in editor list, got ${JSON.stringify(edCheck.versionTexts)}`);
+    assert.deepEqual(edCheck.speedButtons, ["fast", "turbo", "quality"]);
+    assert.equal(edCheck.hasQuantPill, true);
     await page.click("#bm-editor-close-btn");
+
+    // Verify Settings -> AI quantization selector + live VRAM warning when selecting an option exceeding measured GPU VRAM!
+    const quantUiCheck = await page.evaluate(async () => {
+      // Simulate a 24 GB RTX 4090 hardware response to verify exact VRAM warnings deterministically on any test host
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (url, init) => {
+        if (String(url).includes("/api/platform/ai/hardware")) {
+          const mockHw = {
+            ok: true,
+            hardware: {
+              gpuDetected: true,
+              gpuName: "NVIDIA GeForce RTX 4090",
+              vendor: "nvidia",
+              backend: "cuda",
+              vramTotalMb: 24564,
+              vramTotalGb: 24.0,
+              systemRamMb: 65536,
+              systemRamGb: 64.0,
+              modules: {
+                i2v: { compatible: true, recommendedModelId: "wan21-flf2v-14b-fp8", models: [] },
+                inpaint: {
+                  compatible: true,
+                  recommendedModelId: "qwen-image-edit-fp8",
+                  models: [
+                    {
+                      id: "qwen-image-edit-fp8",
+                      name: "Qwen-Image-Edit (Automatic · No Account)",
+                      simpleLabel: "Recommended",
+                      compatible: true,
+                      minVramGb: 12,
+                      diskLabel: "~14 GB",
+                      vramLabel: "12+ GB GPU",
+                      summary: "Fully automatic open-source map editor.",
+                      recommendedQuantization: "nf4",
+                      quantizationOptions: [
+                        { id: "auto", label: "Automatic (4-bit NF4 · ~16 GB)", shortLabel: "Auto (4-bit NF4)", resolvedId: "nf4", vramGb: 16, exceedsVram: false, severeOverflow: false, recommended: true, warning: "" },
+                        { id: "nf4", label: "4-bit NF4 (Fastest · Low VRAM)", shortLabel: "4-bit NF4", vramGb: 16, exceedsVram: false, severeOverflow: false, recommended: true, warning: "" },
+                        { id: "fp8", label: "8-bit FP8 (High Precision)", shortLabel: "8-bit FP8", vramGb: 28, exceedsVram: true, severeOverflow: false, recommended: false, warning: "Needs ~28 GB VRAM for full GPU speed (detected: 24.0 GB on NVIDIA GeForce RTX 4090)." },
+                        { id: "bf16", label: "Full Precision BF16 (Unquantized)", shortLabel: "BF16 (Full)", vramGb: 56, exceedsVram: true, severeOverflow: true, recommended: false, warning: "Requires ~56 GB VRAM (detected: 24.0 GB on NVIDIA GeForce RTX 4090)." },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          };
+          return new Response(JSON.stringify(mockHw), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return origFetch(url, init);
+      };
+      try {
+        window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("inpaint");
+        await window.TT_BEAMER_AI_STUDIO_SETTINGS?.refreshAiHardware?.({ forceRefresh: true });
+        const sel = document.getElementById("ai-inpaint-quantization");
+        const autoWarn = document.getElementById("ai-inpaint-quant-vram-notice")?.dataset.vramWarning;
+        // Switch to BF16 (56 GB > 24 GB) -> must display VRAM warning!
+        sel.value = "bf16";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        const bf16Notice = document.getElementById("ai-inpaint-quant-vram-notice");
+        const bf16Warn = bf16Notice?.dataset.vramWarning;
+        const bf16Text = bf16Notice?.textContent || "";
+        const fixBtn = bf16Notice?.querySelector(".ai-vram-fix-btn");
+        // Click 1-click fix button -> must restore clean fit!
+        fixBtn?.click();
+        const fixedWarn = document.getElementById("ai-inpaint-quant-vram-notice")?.dataset.vramWarning;
+        const hasSpeedSel = Boolean(document.getElementById("ai-inpaint-speed-mode"));
+        return {
+          hasQuantSel: Boolean(sel),
+          hasSpeedSel,
+          autoWarn,
+          bf16Warn,
+          bf16Text,
+          hadFixBtn: Boolean(fixBtn),
+          fixedWarn,
+        };
+      } finally {
+        window.fetch = origFetch;
+      }
+    });
+    assert.equal(quantUiCheck.hasQuantSel, true);
+    assert.equal(quantUiCheck.hasSpeedSel, true);
+    assert.equal(quantUiCheck.autoWarn, "false");
+    assert.equal(quantUiCheck.bf16Warn, "true");
+    assert.match(quantUiCheck.bf16Text, /Exceeds measured VRAM/i);
+    assert.equal(quantUiCheck.hadFixBtn, true);
+    assert.equal(quantUiCheck.fixedWarn, "false");
 
     // Verify beginner-friendly 3-step AI Setup Wizard (1. Ready -> 2. Installing -> 3. Done + 3 concise check rows + collapsed Advanced)
     await page.evaluate(() => window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("inpaint"));

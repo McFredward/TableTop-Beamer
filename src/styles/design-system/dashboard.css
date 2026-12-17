@@ -7128,7 +7128,112 @@ body.dir-obsidian-light #ai-local-model-install-dialog .app-update-actions butto
   min-height: 15px;
 }
 
-.dir-obsidian #ai-local-model-install-dialog label.ai-studio-field > span {
+.dir-obsidian #ai-local-model-install-dialog label.ai-studio-field > span,
+.dir-obsidian #ai-settings-page label.ai-studio-field > span {
   justify-self: start;
   text-align: left;
+}
+
+.ai-perf-settings-box {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2, rgba(255, 255, 255, 0.03));
+}
+
+.ai-vram-fit-note {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #34d399;
+  font-weight: 500;
+}
+
+body.dir-obsidian-light .ai-vram-fit-note {
+  color: #047857;
+}
+
+.ai-vram-warning-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.ai-vram-warning-box.is-severe {
+  border-color: rgba(239, 68, 68, 0.52);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+body.dir-obsidian-light .ai-vram-warning-box {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
+body.dir-obsidian-light .ai-vram-warning-box.is-severe {
+  background: #fef2f2;
+  border-color: #ef4444;
+  color: #991b1b;
+}
+
+.ai-vram-warning-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-vram-warning-copy strong {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ai-vram-warning-copy span {
+  font-size: 11.5px;
+  opacity: 0.92;
+}
+
+.ai-vram-fix-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.ai-speed-hint {
+  font-size: 11.5px;
+  color: var(--c-text-2);
+  line-height: 1.35;
+}
+
+.bm-inpaint-speed-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bm-inpaint-speed-seg {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2, rgba(255, 255, 255, 0.03));
+}
+
+.dir-obsidian #battlemap-editor-modal .bm-inpaint-speed-seg button.bm-seg-btn {
+  min-height: 0;
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-radius: 7px;
 }

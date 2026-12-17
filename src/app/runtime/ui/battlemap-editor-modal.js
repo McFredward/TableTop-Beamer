@@ -112,12 +112,17 @@ export function createBattlemapEditorModal({
     const installedId = models[prefModel]?.installed
       ? prefModel
       : (["qwen-image-edit-fp8", "flux1-fill-dev-fp8"].find(id => models[id]?.installed) || null);
+    const resolvedId = installedId || prefModel;
+    const quantInfo = studio?.getQuantizationInfo?.("inpaint", resolvedId) || null;
     return {
       hwLoaded: Boolean(hw),
       hwBlocked,
       hwReason: modHw?.reason || "Hardware requirements not met.",
       installed: Boolean(installedId),
-      modelId: installedId || prefModel,
+      modelId: resolvedId,
+      quantization: quantInfo?.quantization || prefs.inpaintQuantization || "auto",
+      quantOption: quantInfo?.option || null,
+      speedMode: prefs.inpaintSpeedMode || "fast",
       installing: Boolean(st?.installing && ["qwen-image-edit-fp8", "flux1-fill-dev-fp8"].includes(st?.targetModelId)),
       installPct: Number(st?.progress) || 0,
     };
@@ -553,6 +558,8 @@ export function createBattlemapEditorModal({
           versionLabel: versionLabelText.trim() || undefined,
           editTool,
           modelId: aiState.modelId,
+          quantization: aiState.quantization,
+          speedMode: aiState.speedMode,
         },
       });
       if (res?.job) {
@@ -972,6 +979,44 @@ export function createBattlemapEditorModal({
     verLblIn.addEventListener("input", () => { versionLabelText = verLblIn.value; });
     verLblField.append(vlSpan, verLblIn);
 
+    const speedRow = document.createElement("div");
+    speedRow.className = "bm-inpaint-speed-row";
+    const speedSeg = document.createElement("div");
+    speedSeg.className = "bm-inpaint-speed-seg";
+    speedSeg.setAttribute("role", "group");
+    speedSeg.setAttribute("aria-label", "AI generation speed");
+    for (const [id, lbl, tip] of [
+      ["fast", "⚡ Fast", "8-step Lightning (~10–15s on RTX 4090) — best balance of speed & crispness"],
+      ["turbo", "🚀 Turbo", "4-step Lightning (~6–9s on RTX 4090) — fastest live-table edits"],
+      ["quality", "✨ Quality", "Full 24–28 steps without Lightning adapter — slowest, maximum detail"],
+    ]) {
+      const sb = document.createElement("button");
+      sb.type = "button";
+      sb.dataset.inpaintSpeed = id;
+      sb.className = `bm-seg-btn${aiState.speedMode === id ? " is-active" : ""}`;
+      sb.textContent = lbl;
+      sb.title = tip;
+      sb.disabled = jobRunning || item.mediaType === "video";
+      sb.addEventListener("click", () => {
+        window.TT_BEAMER_AI_STUDIO_SETTINGS?.setPref?.("inpaintSpeedMode", id);
+        render();
+      });
+      speedSeg.append(sb);
+    }
+    speedRow.append(speedSeg);
+    if (aiState.quantOption) {
+      const qPill = document.createElement("span");
+      qPill.id = "bm-inpaint-quant-pill";
+      qPill.className = `ai-model-badge${aiState.quantOption.exceedsVram ? " is-warn" : ""}`;
+      qPill.textContent = aiState.quantOption.exceedsVram
+        ? `⚠ ${aiState.quantOption.shortLabel} > VRAM`
+        : `${aiState.quantOption.shortLabel}`;
+      qPill.title = aiState.quantOption.exceedsVram
+        ? (aiState.quantOption.warning || "Selected quantization exceeds measured VRAM. Adjust under Settings → AI.")
+        : `Active quantization: ${aiState.quantOption.label}. Change under Settings → AI.`;
+      speedRow.append(qPill);
+    }
+
     const actionRow = document.createElement("div");
     actionRow.className = "bm-inpaint-actions";
 
@@ -1027,7 +1072,7 @@ export function createBattlemapEditorModal({
       actionRow.append(genBtn);
     }
 
-    editCard.append(editHead, promptLbl, chipsRow, verLblField, actionRow);
+    editCard.append(editHead, promptLbl, chipsRow, verLblField, speedRow, actionRow);
 
     // Card 2: Saved Versions Manager
     const verCard = document.createElement("section");
@@ -1219,6 +1264,7 @@ export function createBattlemapEditorModal({
     backdrop.hidden = false;
     document.addEventListener("keydown", onGlobalKeyDown);
     window.addEventListener("tt-beamer:ai-models-updated", onAiModelsUpdated);
+    window.addEventListener("tt-beamer:ai-prefs-updated", onAiModelsUpdated);
     void onRefreshLibrary?.({ silent: true });
     void window.TT_BEAMER_AI_STUDIO_SETTINGS?.refreshAiHardware?.({ forceRefresh: false });
     render();
@@ -1230,6 +1276,7 @@ export function createBattlemapEditorModal({
     stopJobPoll();
     document.removeEventListener("keydown", onGlobalKeyDown);
     window.removeEventListener("tt-beamer:ai-models-updated", onAiModelsUpdated);
+    window.removeEventListener("tt-beamer:ai-prefs-updated", onAiModelsUpdated);
     if (backdropEl) backdropEl.hidden = true;
   }
 

@@ -15,6 +15,29 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+export const AI_QUANTIZATION_IDS = Object.freeze(["auto", "nf4", "fp8", "bf16"]);
+
+const QUANT_META = Object.freeze({
+  nf4: Object.freeze({
+    id: "nf4",
+    label: "4-bit NF4 (Fastest · Low VRAM)",
+    shortLabel: "4-bit NF4",
+    description: "4-bit bitsandbytes quantization. Fits comfortably in consumer GPU VRAM with near-original quality.",
+  }),
+  fp8: Object.freeze({
+    id: "fp8",
+    label: "8-bit FP8 (High Precision)",
+    shortLabel: "8-bit FP8",
+    description: "8-bit FP8 / Int8 weight quantization. Uses Ada / Hopper FP8 Tensor Cores when supported.",
+  }),
+  bf16: Object.freeze({
+    id: "bf16",
+    label: "Full Precision BF16 (Unquantized)",
+    shortLabel: "BF16 (Full)",
+    description: "Original unquantized 16-bit weights. Highest theoretical precision, very high VRAM requirement.",
+  }),
+});
+
 export const AI_MODEL_CATALOG = Object.freeze({
   i2v: Object.freeze([
     Object.freeze({
@@ -29,6 +52,11 @@ export const AI_MODEL_CATALOG = Object.freeze({
       license: "Apache 2.0",
       loopSupport: "Seamless loop",
       summary: "Great quality and speed for 12–16 GB graphics cards. Animates water, fire, and foliage while keeping the map sharp.",
+      quantizationProfiles: Object.freeze({
+        nf4: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
+        fp8: Object.freeze({ vramGb: 12, vramOffloadGb: 9 }),
+        bf16: Object.freeze({ vramGb: 20, vramOffloadGb: 14 }),
+      }),
     }),
     Object.freeze({
       id: "wan21-flf2v-14b-fp8",
@@ -42,6 +70,11 @@ export const AI_MODEL_CATALOG = Object.freeze({
       license: "Apache 2.0",
       loopSupport: "Seamless loop",
       summary: "Best visual quality and seamless loops for 24 GB graphics cards (RTX 3090 / 4090 / 5090).",
+      quantizationProfiles: Object.freeze({
+        nf4: Object.freeze({ vramGb: 14, vramOffloadGb: 10 }),
+        fp8: Object.freeze({ vramGb: 22, vramOffloadGb: 16 }),
+        bf16: Object.freeze({ vramGb: 38, vramOffloadGb: 28 }),
+      }),
     }),
     Object.freeze({
       id: "ltx-video-distilled",
@@ -55,6 +88,11 @@ export const AI_MODEL_CATALOG = Object.freeze({
       license: "Open Weights",
       loopSupport: "Fast + crossfade loop",
       summary: "Fastest clip generation (~30–60s) with automatic seamless loop fade.",
+      quantizationProfiles: Object.freeze({
+        nf4: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
+        fp8: Object.freeze({ vramGb: 10, vramOffloadGb: 8 }),
+        bf16: Object.freeze({ vramGb: 16, vramOffloadGb: 12 }),
+      }),
     }),
   ]),
   inpaint: Object.freeze([
@@ -71,6 +109,11 @@ export const AI_MODEL_CATALOG = Object.freeze({
       diskLabel: "~14 GB",
       license: "Apache 2.0",
       summary: "Fully automatic open-source map editor. No account or login needed.",
+      quantizationProfiles: Object.freeze({
+        nf4: Object.freeze({ vramGb: 16, vramOffloadGb: 10 }),
+        fp8: Object.freeze({ vramGb: 28, vramOffloadGb: 20 }),
+        bf16: Object.freeze({ vramGb: 56, vramOffloadGb: 42 }),
+      }),
     }),
     Object.freeze({
       id: "flux1-fill-dev-fp8",
@@ -85,6 +128,11 @@ export const AI_MODEL_CATALOG = Object.freeze({
       diskLabel: "~12 GB",
       license: "FLUX.1 [dev]",
       summary: "Alternative mask editor. Requires a free HuggingFace account and access token.",
+      quantizationProfiles: Object.freeze({
+        nf4: Object.freeze({ vramGb: 10, vramOffloadGb: 8 }),
+        fp8: Object.freeze({ vramGb: 16, vramOffloadGb: 12 }),
+        bf16: Object.freeze({ vramGb: 34, vramOffloadGb: 24 }),
+      }),
     }),
   ]),
 });
@@ -141,6 +189,75 @@ export function evaluateAiHardwareCapabilities(hwInfo = {}) {
   const backend = gpuDetected ? (primary?.backend || inferBackend(vendor)) : "cpu";
   const gpuName = gpuDetected ? String(primary.name || "GPU") : null;
 
+  const evalQuantOptions = (m) => {
+    const profiles = m.quantizationProfiles || {
+      nf4: { vramGb: Math.max(8, m.minVramGb), vramOffloadGb: Math.max(6, m.minVramOffloadGb || m.minVramGb) },
+      fp8: { vramGb: Math.max(12, Math.round(m.minVramGb * 1.4)), vramOffloadGb: Math.max(10, m.minVramGb) },
+      bf16: { vramGb: Math.max(20, Math.round(m.minVramGb * 2.4)), vramOffloadGb: Math.max(16, Math.round(m.minVramGb * 1.8)) },
+    };
+    // Highest precision that fits comfortably inside detected GPU VRAM without CPU offload / Windows shared RAM swap
+    const orderHighestFirst = ["bf16", "fp8", "nf4"];
+    let recommendedQuantization = "nf4";
+    if (gpuDetected) {
+      for (const qid of orderHighestFirst) {
+        const p = profiles[qid];
+        if (p && (vramTotalGb + VRAM_TOLERANCE_GB) >= p.vramGb) {
+          recommendedQuantization = qid;
+          break;
+        }
+      }
+    }
+
+    const concrete = ["nf4", "fp8", "bf16"].map((qid) => {
+      const meta = QUANT_META[qid];
+      const p = profiles[qid] || { vramGb: m.minVramGb, vramOffloadGb: m.minVramOffloadGb || m.minVramGb };
+      const exceedsVram = !gpuDetected || (vramTotalGb + VRAM_TOLERANCE_GB) < p.vramGb;
+      const severeOverflow = !gpuDetected || (vramTotalGb + VRAM_TOLERANCE_GB) < p.vramOffloadGb;
+      let warning = "";
+      if (!gpuDetected) {
+        warning = `Needs ~${p.vramGb} GB GPU VRAM — no compatible graphics card detected.`;
+      } else if (severeOverflow) {
+        warning = `Requires ~${p.vramGb} GB VRAM (detected: ${vramTotalGb.toFixed(1)} GB on ${gpuName}). Exceeds GPU memory even with CPU offload — generation will be very slow or fail.`;
+      } else if (exceedsVram) {
+        warning = `Needs ~${p.vramGb} GB VRAM for full GPU speed (detected: ${vramTotalGb.toFixed(1)} GB on ${gpuName}). Exceeds VRAM and will offload to system RAM (noticeably slower).`;
+      }
+      return {
+        id: qid,
+        label: meta.label,
+        shortLabel: meta.shortLabel,
+        description: meta.description,
+        vramGb: p.vramGb,
+        vramOffloadGb: p.vramOffloadGb,
+        exceedsVram,
+        severeOverflow,
+        needsOffload: exceedsVram,
+        recommended: qid === recommendedQuantization,
+        warning,
+      };
+    });
+
+    const rec = concrete.find(o => o.id === recommendedQuantization) || concrete[0];
+    const autoOption = {
+      id: "auto",
+      label: `Automatic (${rec.shortLabel} · ~${rec.vramGb} GB)`,
+      shortLabel: `Auto (${rec.shortLabel})`,
+      description: `Automatically chooses ${rec.shortLabel} to fit your detected GPU without VRAM overflow.`,
+      resolvedId: rec.id,
+      vramGb: rec.vramGb,
+      vramOffloadGb: rec.vramOffloadGb,
+      exceedsVram: rec.exceedsVram,
+      severeOverflow: rec.severeOverflow,
+      needsOffload: rec.needsOffload,
+      recommended: true,
+      warning: rec.warning,
+    };
+
+    return {
+      recommendedQuantization,
+      quantizationOptions: [autoOption, ...concrete],
+    };
+  };
+
   const evalModel = (m) => {
     const directOk = gpuDetected && (vramTotalGb + VRAM_TOLERANCE_GB) >= m.minVramGb;
     const offloadOk = !directOk && gpuDetected && Number.isFinite(m.minVramOffloadGb)
@@ -155,11 +272,14 @@ export function evaluateAiHardwareCapabilities(hwInfo = {}) {
     } else if (offloadOk) {
       reason = `Supported using GPU + system memory (${vramTotalGb.toFixed(1)} GB VRAM + ${systemRamGb.toFixed(0)} GB RAM).`;
     }
+    const { recommendedQuantization, quantizationOptions } = evalQuantOptions(m);
     return {
       ...m,
       compatible,
       viaCpuOffload: offloadOk,
       reason,
+      recommendedQuantization,
+      quantizationOptions,
     };
   };
 

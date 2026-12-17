@@ -869,8 +869,10 @@ export function createPlatformRouteHandler({
           imagePath,
           maskBuffer,
           prompt,
+          quantization: typeof body.quantization === "string" ? body.quantization.trim() : "auto",
+          speedMode: typeof body.speedMode === "string" ? body.speedMode.trim() : "fast",
           strength: Number(body.strength) || 0.88,
-          steps: Number(body.steps) || 28,
+          steps: Number.isFinite(Number(body.steps)) && Number(body.steps) > 0 ? Number(body.steps) : 0,
           seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : -1,
           onComplete: async (outBuf, usedModelId) => {
             return bmLibrary.createVersion(item.id, {
@@ -1240,6 +1242,6 @@ export function createPlatformRouteHandler({
       return true;
     }
   }
-  handlePlatformRoute.isAiModelInstalling = () => Boolean(aiLocalModels.getStatus()?.installing);
+  handlePlatformRoute.isAiModelInstalling = () => Boolean(aiLocalModels.isBusy?.() ?? aiLocalModels.getStatus()?.installing);
   return handlePlatformRoute;
 }

@@ -23,6 +23,11 @@ const FALLBACK_I2V_MODELS = Object.freeze([
     license: "Apache 2.0",
     loopSupport: "Seamless loop",
     summary: "Great quality and speed for 12–16 GB graphics cards.",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
+      fp8: Object.freeze({ vramGb: 12, vramOffloadGb: 9 }),
+      bf16: Object.freeze({ vramGb: 20, vramOffloadGb: 14 }),
+    }),
   }),
   Object.freeze({
     id: "wan21-flf2v-14b-fp8",
@@ -34,6 +39,11 @@ const FALLBACK_I2V_MODELS = Object.freeze([
     license: "Apache 2.0",
     loopSupport: "Seamless loop",
     summary: "Best visual quality and seamless loops for 24 GB graphics cards.",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 14, vramOffloadGb: 10 }),
+      fp8: Object.freeze({ vramGb: 22, vramOffloadGb: 16 }),
+      bf16: Object.freeze({ vramGb: 38, vramOffloadGb: 28 }),
+    }),
   }),
   Object.freeze({
     id: "ltx-video-distilled",
@@ -45,6 +55,11 @@ const FALLBACK_I2V_MODELS = Object.freeze([
     license: "Open Weights",
     loopSupport: "Fast + crossfade loop",
     summary: "Fastest clip generation (~30–60s) with automatic seamless fade.",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
+      fp8: Object.freeze({ vramGb: 10, vramOffloadGb: 8 }),
+      bf16: Object.freeze({ vramGb: 16, vramOffloadGb: 12 }),
+    }),
   }),
 ]);
 
@@ -58,6 +73,11 @@ const FALLBACK_INPAINT_MODELS = Object.freeze([
     diskLabel: "~14 GB",
     license: "Apache 2.0",
     summary: "Fully automatic open-source map editor. No account needed.",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 16, vramOffloadGb: 10 }),
+      fp8: Object.freeze({ vramGb: 28, vramOffloadGb: 20 }),
+      bf16: Object.freeze({ vramGb: 56, vramOffloadGb: 42 }),
+    }),
   }),
   Object.freeze({
     id: "flux1-fill-dev-fp8",
@@ -68,6 +88,11 @@ const FALLBACK_INPAINT_MODELS = Object.freeze([
     diskLabel: "~12 GB",
     license: "FLUX.1 [dev]",
     summary: "Alternative mask editor. Requires a free HuggingFace account.",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 10, vramOffloadGb: 8 }),
+      fp8: Object.freeze({ vramGb: 16, vramOffloadGb: 12 }),
+      bf16: Object.freeze({ vramGb: 34, vramOffloadGb: 24 }),
+    }),
   }),
 ]);
 
@@ -76,19 +101,97 @@ const LOOP_STRATEGIES = Object.freeze([
   { id: "ffmpeg-crossfade", label: "Crossfade loop (scripts/loop_video.sh)" },
 ]);
 
+const INPAINT_SPEED_MODES = Object.freeze([
+  { id: "fast", label: "Fast (8-step Lightning · Recommended)", shortLabel: "Fast", desc: "Best balance of speed (~10–15s on RTX 4090) and crisp battlemap details." },
+  { id: "turbo", label: "Turbo (4-step Lightning · Ultra Fast)", shortLabel: "Turbo", desc: "Fastest iterations (~6–9s on RTX 4090) for quick live-table edits." },
+  { id: "quality", label: "High Quality (Full Steps · Slower)", shortLabel: "Quality", desc: "Full 24–28 steps without speed adapter. Slowest, maximum fine detail." },
+]);
+
+function buildFallbackQuantOptions(model, rep) {
+  if (Array.isArray(model?.quantizationOptions) && model.quantizationOptions.length) {
+    return model.quantizationOptions;
+  }
+  const vramGb = Number(rep?.vramTotalGb) || 0;
+  const gpuDetected = Boolean(rep?.gpuDetected);
+  const gpuName = rep?.gpuName || "GPU";
+  const profiles = model?.quantizationProfiles || {
+    nf4: { vramGb: 14, vramOffloadGb: 10 },
+    fp8: { vramGb: 24, vramOffloadGb: 16 },
+    bf16: { vramGb: 40, vramOffloadGb: 30 },
+  };
+  const metas = {
+    nf4: { label: "4-bit NF4 (Fastest · Low VRAM)", shortLabel: "4-bit NF4" },
+    fp8: { label: "8-bit FP8 (High Precision)", shortLabel: "8-bit FP8" },
+    bf16: { label: "Full Precision BF16 (Unquantized)", shortLabel: "BF16 (Full)" },
+  };
+  let recId = "nf4";
+  if (gpuDetected) {
+    for (const qid of ["bf16", "fp8", "nf4"]) {
+      if (vramGb + 0.6 >= (profiles[qid]?.vramGb || 999)) {
+        recId = qid;
+        break;
+      }
+    }
+  }
+  const concrete = ["nf4", "fp8", "bf16"].map((qid) => {
+    const p = profiles[qid];
+    const exceedsVram = gpuDetected ? (vramGb + 0.6) < p.vramGb : false;
+    const severeOverflow = gpuDetected ? (vramGb + 0.6) < p.vramOffloadGb : false;
+    const warning = exceedsVram
+      ? (severeOverflow
+        ? `Requires ~${p.vramGb} GB VRAM (detected: ${vramGb.toFixed(1)} GB on ${gpuName}). Exceeds GPU memory even with CPU offload — generation will be very slow or fail.`
+        : `Needs ~${p.vramGb} GB VRAM for full GPU speed (detected: ${vramGb.toFixed(1)} GB on ${gpuName}). Exceeds VRAM and will offload to system RAM (noticeably slower).`)
+      : "";
+    return {
+      id: qid,
+      label: metas[qid].label,
+      shortLabel: metas[qid].shortLabel,
+      vramGb: p.vramGb,
+      vramOffloadGb: p.vramOffloadGb,
+      exceedsVram,
+      severeOverflow,
+      recommended: qid === recId,
+      warning,
+    };
+  });
+  const rec = concrete.find(o => o.id === recId) || concrete[0];
+  return [
+    {
+      id: "auto",
+      label: `Automatic (${rec.shortLabel} · ~${rec.vramGb} GB)`,
+      shortLabel: `Auto (${rec.shortLabel})`,
+      resolvedId: rec.id,
+      vramGb: rec.vramGb,
+      vramOffloadGb: rec.vramOffloadGb,
+      exceedsVram: rec.exceedsVram,
+      severeOverflow: rec.severeOverflow,
+      recommended: true,
+      warning: rec.warning,
+    },
+    ...concrete,
+  ];
+}
+
 function loadPrefs() {
   const defaults = {
     i2vEnabled: false,
     i2vModel: "wan22-ti2v-5b",
+    i2vQuantization: "auto",
     i2vLoopStrategy: "flf2v-native",
     inpaintEnabled: false,
     inpaintModel: "qwen-image-edit-fp8",
+    inpaintQuantization: "auto",
+    inpaintSpeedMode: "fast",
   };
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
-    return { ...defaults, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+    const merged = { ...defaults, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+    if (!["auto", "nf4", "fp8", "bf16"].includes(merged.inpaintQuantization)) merged.inpaintQuantization = "auto";
+    if (!["auto", "nf4", "fp8", "bf16"].includes(merged.i2vQuantization)) merged.i2vQuantization = "auto";
+    if (!["fast", "turbo", "quality"].includes(merged.inpaintSpeedMode)) merged.inpaintSpeedMode = "fast";
+    return merged;
   } catch {
     return defaults;
   }
@@ -759,10 +862,123 @@ function renderStudioModulePanel(modKey) {
     actions.append(rmBtn);
   }
 
+  // Preserve open state of Advanced options across re-renders (e.g. when switching models)
+  const prevAdvOpen = Boolean(document.getElementById(`ai-${modKey}-advanced`)?.open);
+
+  // Performance & Quantization settings (visible directly in the model card with live VRAM check!)
+  const quantOpts = buildFallbackQuantOptions(selModel, rep);
+  const currentQuantId = isI2v ? (prefs.i2vQuantization || "auto") : (prefs.inpaintQuantization || "auto");
+  const activeQuant = quantOpts.find(o => o.id === currentQuantId) || quantOpts[0];
+  const recQuantId = selModel?.recommendedQuantization || activeQuant?.resolvedId || "nf4";
+  const recQuantObj = quantOpts.find(o => o.id === recQuantId) || quantOpts[1] || quantOpts[0];
+
+  const perfBox = document.createElement("div");
+  perfBox.className = "ai-perf-settings-box";
+
+  const quantField = document.createElement("label");
+  quantField.className = `ai-studio-field${hwBlocked ? " is-hw-incompatible" : ""}`;
+  const quantLbl = document.createElement("span");
+  quantLbl.textContent = "Quantization (VRAM & Speed)";
+  const quantSel = document.createElement("select");
+  quantSel.id = isI2v ? "ai-i2v-quantization" : "ai-inpaint-quantization";
+  quantSel.disabled = hwBlocked;
+  const vramShort = rep?.gpuDetected ? `${rep.vramTotalGb.toFixed(0)} GB` : "";
+  for (const opt of quantOpts) {
+    let text = opt.id === "auto"
+      ? `${opt.label} — Recommended`
+      : `${opt.label} · ~${opt.vramGb} GB VRAM`;
+    if (opt.id !== "auto" && opt.exceedsVram && vramShort) {
+      text += ` ⚠ Exceeds ${vramShort}`;
+    } else if (opt.id !== "auto" && opt.recommended) {
+      text += " ✓ Best fit";
+    }
+    const oEl = new Option(text, opt.id, opt.id === currentQuantId, opt.id === currentQuantId);
+    if (opt.exceedsVram) oEl.dataset.exceedsVram = "true";
+    quantSel.add(oEl);
+  }
+  quantSel.addEventListener("change", () => {
+    const val = quantSel.value;
+    if (isI2v) prefs.i2vQuantization = val;
+    else prefs.inpaintQuantization = val;
+    savePrefs(prefs);
+    renderStudioModulePanel(modKey);
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  });
+  quantField.append(quantLbl, quantSel);
+  perfBox.append(quantField);
+
+  // Live VRAM fit confirmation OR explicit warning when selected quantization exceeds measured VRAM!
+  const vramNotice = document.createElement("div");
+  vramNotice.id = isI2v ? "ai-i2v-quant-vram-notice" : "ai-inpaint-quant-vram-notice";
+  if (rep?.gpuDetected && activeQuant) {
+    if (activeQuant.exceedsVram) {
+      vramNotice.className = `ai-vram-warning-box${activeQuant.severeOverflow ? " is-severe" : ""}`;
+      vramNotice.dataset.vramWarning = "true";
+      const wBody = document.createElement("div");
+      wBody.className = "ai-vram-warning-copy";
+      const wTitle = document.createElement("strong");
+      wTitle.textContent = `⚠ Exceeds measured VRAM (${rep.vramTotalGb.toFixed(1)} GB on ${rep.gpuName})`;
+      const wText = document.createElement("span");
+      wText.textContent = activeQuant.warning || `Needs ~${activeQuant.vramGb} GB VRAM.`;
+      wBody.append(wTitle, wText);
+      vramNotice.append(wBody);
+      if (activeQuant.id !== "auto" && recQuantObj && !recQuantObj.exceedsVram) {
+        const fixBtn = document.createElement("button");
+        fixBtn.type = "button";
+        fixBtn.className = "rd-btn rd-btn-ghost bm-mini-btn ai-vram-fix-btn";
+        fixBtn.textContent = `Use ${recQuantObj.shortLabel}`;
+        fixBtn.addEventListener("click", () => {
+          if (isI2v) prefs.i2vQuantization = "auto";
+          else prefs.inpaintQuantization = "auto";
+          savePrefs(prefs);
+          renderStudioModulePanel(modKey);
+          window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+        });
+        vramNotice.append(fixBtn);
+      }
+    } else {
+      vramNotice.className = "ai-vram-fit-note";
+      vramNotice.dataset.vramWarning = "false";
+      vramNotice.textContent = `✓ Fits inside your ${rep.vramTotalGb.toFixed(0)} GB GPU (~${activeQuant.vramGb} GB VRAM) — full GPU speed without RAM swap.`;
+    }
+  } else {
+    vramNotice.hidden = true;
+  }
+  perfBox.append(vramNotice);
+
+  // Speed mode selector for Battlemap AI Editor (Fast 8-step / Turbo 4-step / Quality)
+  if (!isI2v) {
+    const speedField = document.createElement("label");
+    speedField.className = `ai-studio-field${hwBlocked ? " is-hw-incompatible" : ""}`;
+    const speedLbl = document.createElement("span");
+    speedLbl.textContent = "Generation Speed";
+    const speedSel = document.createElement("select");
+    speedSel.id = "ai-inpaint-speed-mode";
+    speedSel.disabled = hwBlocked;
+    for (const sm of INPAINT_SPEED_MODES) {
+      speedSel.add(new Option(sm.label, sm.id, sm.id === prefs.inpaintSpeedMode, sm.id === prefs.inpaintSpeedMode));
+    }
+    speedSel.addEventListener("change", () => {
+      prefs.inpaintSpeedMode = speedSel.value;
+      savePrefs(prefs);
+      renderStudioModulePanel(modKey);
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    });
+    speedField.append(speedLbl, speedSel);
+    perfBox.append(speedField);
+
+    const activeSpeed = INPAINT_SPEED_MODES.find(s => s.id === prefs.inpaintSpeedMode) || INPAINT_SPEED_MODES[0];
+    const speedHint = document.createElement("div");
+    speedHint.className = "ai-speed-hint";
+    speedHint.textContent = activeSpeed.desc;
+    perfBox.append(speedHint);
+  }
+
   // Collapsed Advanced options (tucked away cleanly so AI beginners are never overwhelmed!)
   const adv = document.createElement("details");
   adv.id = `ai-${modKey}-advanced`;
   adv.className = "ai-advanced-details";
+  adv.open = prevAdvOpen;
   const advSum = document.createElement("summary");
   advSum.textContent = isI2v ? "Advanced options (AI model & loop mode)" : "Advanced options (AI model)";
   const advBody = document.createElement("div");
@@ -795,13 +1011,40 @@ function renderStudioModulePanel(modKey) {
       else prefs.inpaintModel = id;
       savePrefs(prefs);
       renderStudioModulePanel(modKey);
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
     }));
   }
   advBody.append(modelList);
   adv.append(advSum, advBody);
 
-  card.append(headRow, optInRow, actions, adv);
+  card.append(headRow, optInRow, actions, perfBox, adv);
   host.append(intro, banner, card);
+}
+
+function getQuantizationInfo(modKey = "inpaint", modelId = null) {
+  const isI2v = modKey === "i2v";
+  const models = getModelsForModule(modKey);
+  const id = modelId || (isI2v ? prefs.i2vModel : prefs.inpaintModel);
+  const model = models.find(m => m.id === id) || models[0];
+  const opts = buildFallbackQuantOptions(model, hwState.report);
+  const selectedId = isI2v ? (prefs.i2vQuantization || "auto") : (prefs.inpaintQuantization || "auto");
+  const selected = opts.find(o => o.id === selectedId) || opts[0];
+  return {
+    modelId: model?.id || id,
+    quantization: selectedId,
+    resolvedQuantization: selected?.resolvedId || selectedId,
+    option: selected,
+    options: opts,
+    speedMode: prefs.inpaintSpeedMode || "fast",
+  };
+}
+
+function setPref(key, value) {
+  if (!(key in prefs)) return;
+  prefs[key] = value;
+  savePrefs(prefs);
+  renderActiveStudioPanels();
+  window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
 }
 
 function bootAiStudioSettings() {
@@ -846,6 +1089,8 @@ if (typeof window !== "undefined") {
     getHardwareReport: () => hwState.report,
     getModelsStatus: () => modelsState.status,
     getPrefs: () => ({ ...prefs }),
+    setPref,
+    getQuantizationInfo,
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootAiStudioSettings);
   else bootAiStudioSettings();
