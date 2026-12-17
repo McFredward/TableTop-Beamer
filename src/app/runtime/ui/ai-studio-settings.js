@@ -65,33 +65,33 @@ const FALLBACK_I2V_MODELS = Object.freeze([
 
 const FALLBACK_INPAINT_MODELS = Object.freeze([
   Object.freeze({
+    id: "dnd-battlemaps-sdxl",
+    name: "D&D Battlemaps SDXL (RPG Maps · Recommended)",
+    simpleLabel: "Battlemap Specialist",
+    minVramGb: 8,
+    vramLabel: "8+ GB GPU",
+    diskLabel: "~6.7 GB",
+    license: "Open RAIL++-M",
+    summary: "Dedicated SDXL model fine-tuned on thousands of top-down 2D RPG battlemaps. Fast (~4s on RTX 4090), obeys prompts with true CFG, no account needed.",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 5, vramOffloadGb: 4 }),
+      fp8: Object.freeze({ vramGb: 6, vramOffloadGb: 5 }),
+      bf16: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
+    }),
+  }),
+  Object.freeze({
     id: "qwen-image-edit-fp8",
-    name: "Qwen-Image-Edit (Automatic · No Account)",
-    simpleLabel: "Recommended",
+    name: "Qwen-Image-Edit (Generalist · No Account)",
+    simpleLabel: "Qwen Generalist",
     minVramGb: 12,
     vramLabel: "12+ GB GPU",
     diskLabel: "~14 GB",
     license: "Apache 2.0",
-    summary: "Fully automatic open-source map editor. No account needed.",
+    summary: "Large 20B vision-language image editor for realistic maps and global style edits. No account needed.",
     quantizationProfiles: Object.freeze({
       nf4: Object.freeze({ vramGb: 16, vramOffloadGb: 10 }),
       fp8: Object.freeze({ vramGb: 28, vramOffloadGb: 20 }),
       bf16: Object.freeze({ vramGb: 56, vramOffloadGb: 42 }),
-    }),
-  }),
-  Object.freeze({
-    id: "flux1-fill-dev-fp8",
-    name: "FLUX.1 Fill [dev] (HuggingFace Account)",
-    simpleLabel: "FLUX.1 Fill",
-    minVramGb: 12,
-    vramLabel: "12+ GB GPU",
-    diskLabel: "~12 GB",
-    license: "FLUX.1 [dev]",
-    summary: "Alternative mask editor. Requires a free HuggingFace account.",
-    quantizationProfiles: Object.freeze({
-      nf4: Object.freeze({ vramGb: 10, vramOffloadGb: 8 }),
-      fp8: Object.freeze({ vramGb: 16, vramOffloadGb: 12 }),
-      bf16: Object.freeze({ vramGb: 34, vramOffloadGb: 24 }),
     }),
   }),
 ]);
@@ -102,9 +102,9 @@ const LOOP_STRATEGIES = Object.freeze([
 ]);
 
 const INPAINT_SPEED_MODES = Object.freeze([
-  { id: "fast", label: "Fast (8-step Lightning · Recommended)", shortLabel: "Fast", desc: "Best balance of speed (~10–15s on RTX 4090) and crisp battlemap details." },
-  { id: "turbo", label: "Turbo (4-step Lightning · Ultra Fast)", shortLabel: "Turbo", desc: "Fastest iterations (~6–9s on RTX 4090) for quick live-table edits." },
-  { id: "quality", label: "High Quality (Full Steps · Slower)", shortLabel: "Quality", desc: "Full 24–28 steps without speed adapter. Slowest, maximum fine detail." },
+  { id: "fast", label: "Fast (Balanced · Recommended)", shortLabel: "Fast", desc: "Best balance of speed (~4s SDXL / ~12s Qwen on RTX 4090) and crisp battlemap details." },
+  { id: "turbo", label: "Turbo (Ultra Fast)", shortLabel: "Turbo", desc: "Fastest iterations (~3s SDXL / ~7s Qwen on RTX 4090) for quick live-table edits." },
+  { id: "quality", label: "High Quality (Extra Steps)", shortLabel: "Quality", desc: "Extra refinement steps for maximum fine detail." },
 ]);
 
 function buildFallbackQuantOptions(model, rep) {
@@ -179,7 +179,7 @@ function loadPrefs() {
     i2vQuantization: "auto",
     i2vLoopStrategy: "flf2v-native",
     inpaintEnabled: false,
-    inpaintModel: "qwen-image-edit-fp8",
+    inpaintModel: "dnd-battlemaps-sdxl",
     inpaintQuantization: "auto",
     inpaintSpeedMode: "fast",
   };
@@ -188,6 +188,9 @@ function loadPrefs() {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
     const merged = { ...defaults, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+    if (!["dnd-battlemaps-sdxl", "qwen-image-edit-fp8"].includes(merged.inpaintModel)) {
+      merged.inpaintModel = "dnd-battlemaps-sdxl";
+    }
     if (!["auto", "nf4", "fp8", "bf16"].includes(merged.inpaintQuantization)) merged.inpaintQuantization = "auto";
     if (!["auto", "nf4", "fp8", "bf16"].includes(merged.i2vQuantization)) merged.i2vQuantization = "auto";
     if (!["fast", "turbo", "quality"].includes(merged.inpaintSpeedMode)) merged.inpaintSpeedMode = "fast";
@@ -446,7 +449,7 @@ function populateLocalInstallDialog(modelId) {
   const models = getModelsForModule(moduleKey);
   const modelInstallMeta = st?.models?.[model.id] || null;
   const compatible = rep ? model.compatible !== false : true;
-  const isGated = Boolean(modelInstallMeta?.gated || model.id === "flux1-fill-dev-fp8");
+  const isGated = Boolean(modelInstallMeta?.gated);
   const installedNow = Boolean(modelInstallMeta?.installed);
   const installingThis = Boolean(st?.installing && st.targetModelId === model.id);
 
@@ -495,7 +498,7 @@ function populateLocalInstallDialog(modelId) {
       }),
       makeChecklistRow({
         ok: !isGated,
-        title: isGated ? "Account token needed for FLUX.1" : "Fully automatic",
+        title: isGated ? "Account token needed for this model" : "Fully automatic",
         detail: isGated ? "Open Advanced options below to paste your token" : "No account, login, or manual setup needed",
       }),
     );

@@ -120,11 +120,12 @@ export function createBattlemapEditorModal({
     const modHw = hw?.modules?.inpaint || null;
     const hwBlocked = Boolean(hw && modHw && !modHw.compatible);
     const prefs = studio?.getPrefs?.() || {};
-    const prefModel = prefs.inpaintModel || modHw?.recommendedModelId || "qwen-image-edit-fp8";
+    const prefModel = prefs.inpaintModel || modHw?.recommendedModelId || "dnd-battlemaps-sdxl";
     const models = st?.models || {};
+    const inpaintIds = ["dnd-battlemaps-sdxl", "qwen-image-edit-fp8"];
     const installedId = models[prefModel]?.installed
       ? prefModel
-      : (["qwen-image-edit-fp8", "flux1-fill-dev-fp8"].find(id => models[id]?.installed) || null);
+      : (inpaintIds.find(id => models[id]?.installed) || null);
     const resolvedId = installedId || prefModel;
     const quantInfo = studio?.getQuantizationInfo?.("inpaint", resolvedId) || null;
     return {
@@ -136,7 +137,7 @@ export function createBattlemapEditorModal({
       quantization: quantInfo?.quantization || prefs.inpaintQuantization || "auto",
       quantOption: quantInfo?.option || null,
       speedMode: prefs.inpaintSpeedMode || "fast",
-      installing: Boolean(st?.installing && ["qwen-image-edit-fp8", "flux1-fill-dev-fp8"].includes(st?.targetModelId)),
+      installing: Boolean(st?.installing && inpaintIds.includes(st?.targetModelId)),
       installPct: Number(st?.progress) || 0,
     };
   }

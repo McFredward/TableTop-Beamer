@@ -476,10 +476,15 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(rtx4090.modules.i2v.recommendedModelId, "wan21-flf2v-14b-fp8");
   assert.equal(rtx4090.modules.i2v.models.every(m => m.compatible), true);
   assert.equal(rtx4090.modules.inpaint.compatible, true);
-  assert.equal(rtx4090.modules.inpaint.recommendedModelId, "qwen-image-edit-fp8", "Zero-account Qwen-Image-Edit must be the automatic default for AI beginners");
+  assert.equal(rtx4090.modules.inpaint.recommendedModelId, "dnd-battlemaps-sdxl", "Dedicated D&D Battlemaps SDXL must be the automatic default for RPG battlemaps");
   assert.equal(rtx4090.modules.inpaint.models.every(m => m.compatible), true);
+  assert.equal(rtx4090.modules.inpaint.models.some(m => m.id === "flux1-fill-dev-fp8"), false, "Deprecated FLUX.1-Fill must be completely removed");
 
   // Quantization VRAM evaluation on RTX 4090 (24 GB):
+  // - D&D Battlemaps SDXL recommends unquantized BF16 (~8 GB fits natively on any 8+ GB GPU!)
+  const sdxl4090 = rtx4090.modules.inpaint.models.find(m => m.id === "dnd-battlemaps-sdxl");
+  assert.equal(sdxl4090.recommendedQuantization, "bf16");
+  assert.equal(sdxl4090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, false);
   // - Qwen-Image-Edit recommends 4-bit NF4 (~16 GB fits), warns on FP8 (~28 GB) & BF16 (~56 GB severe)!
   const qwen4090 = rtx4090.modules.inpaint.models.find(m => m.id === "qwen-image-edit-fp8");
   assert.equal(qwen4090.recommendedQuantization, "nf4");
@@ -492,12 +497,6 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(qBf16.exceedsVram, true);
   assert.equal(qBf16.severeOverflow, true);
   assert.match(qBf16.warning, /56 GB VRAM/i);
-  // - FLUX.1-Fill recommends 4-bit NF4 (~10 GB, fastest & avoids int8 precision collapse), allows FP8 (~16 GB), warns on BF16 (~34 GB)!
-  const flux4090 = rtx4090.modules.inpaint.models.find(m => m.id === "flux1-fill-dev-fp8");
-  assert.equal(flux4090.recommendedQuantization, "nf4");
-  assert.equal(flux4090.quantizationOptions.find(o => o.id === "nf4").exceedsVram, false);
-  assert.equal(flux4090.quantizationOptions.find(o => o.id === "fp8").exceedsVram, false);
-  assert.equal(flux4090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, true);
 
   // 2. 12 GB GPU (any vendor, e.g. AMD RX 6700 XT / RTX 3060 12GB) -> balanced models unlocked, 24GB 14B gated!
   const mid12 = evaluateAiHardwareCapabilities({

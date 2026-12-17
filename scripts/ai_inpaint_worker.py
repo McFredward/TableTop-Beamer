@@ -2,7 +2,7 @@
 """
 Local Battlemap AI Inpainting Worker for TableTop Beamer.
 Runs inside the on-demand venv (<root>/config/ai-models/venv) using locally installed
-weights (Qwen-Image-Edit or FLUX.1 Fill [dev]).
+weights (D&D Battlemaps SDXL or Qwen-Image-Edit).
 
 Key speed & quality architecture:
   1. True GPU quantization (4-bit NF4 via bitsandbytes, 8-bit FP8 via torchao / bnb8,
@@ -28,15 +28,15 @@ import traceback
 
 # (resident_vram_gb, offload_min_vram_gb) per model & quantization mode
 MODEL_VRAM_PROFILES = {
+    "dnd-battlemaps-sdxl": {
+        "nf4": (5.0, 4.0),
+        "fp8": (6.0, 5.0),
+        "bf16": (8.0, 6.0),
+    },
     "qwen-image-edit-fp8": {
         "nf4": (16.5, 10.0),
         "fp8": (28.0, 20.0),
         "bf16": (56.0, 42.0),
-    },
-    "flux1-fill-dev-fp8": {
-        "nf4": (10.5, 8.0),
-        "fp8": (17.5, 12.0),
-        "bf16": (34.0, 28.0),
     },
 }
 
@@ -99,8 +99,8 @@ def resolve_quantization(model_id: str, requested: str, device: str, vram_gb: fl
         return "bf16"
     if req in ("nf4", "fp8", "bf16"):
         return req
-    # Auto: prefer full BF16 on workstation GPUs (>= 36/58 GB), otherwise 4-bit NF4 (bfloat16 compute)
-    # which avoids int8/torchao precision collapse on FLUX & Qwen while running fastest (~11-16 GB VRAM)!
+    # Auto: prefer full unquantized BF16 whenever it fits comfortably (e.g. D&D Battlemaps SDXL ~8 GB
+    # fits natively in full precision on any 8+ GB GPU!), otherwise 4-bit NF4 (bfloat16 compute).
     profiles = MODEL_VRAM_PROFILES.get(model_id, {})
     bf16_gb = profiles.get("bf16", (999.0, 999.0))[0]
     if vram_gb + 0.6 >= bf16_gb:
@@ -136,7 +136,7 @@ def find_qwen_lightning_lora(model_dir: str, speed_mode: str):
 
 
 # Concise visual geometry expansions for short (1-4 word) English & German RPG prompts.
-# Gives FLUX.1-Fill & Qwen concrete 90-degree overhead visual shapes instead of abstract nouns
+# Gives SDXL Battlemaps & Qwen concrete 90-degree overhead visual shapes instead of abstract nouns
 # (e.g., typing just "Graveyard" or "Friedhof" draws distinct tombstones, slabs & iron fence!).
 SHORT_PROMPT_EXPANSIONS = (
     (
@@ -193,7 +193,7 @@ SHORT_PROMPT_EXPANSIONS = (
 def expand_battlemap_prompt(raw_prompt: str) -> str:
     """
     Expands terse 1-4 word English/German prompts into vivid top-down battlemap geometry
-    so FLUX.1-Fill and Qwen reliably render unmistakable objects right inside the mask.
+    so SDXL Battlemaps and Qwen reliably render unmistakable objects right inside the mask.
     Longer descriptive prompts written by the user are preserved verbatim!
     """
     clean = str(raw_prompt or "").strip()
@@ -314,6 +314,25 @@ def match_border_tone(orig_crop, edited_crop, crop_mask):
         return edited_crop
 
 
+def find_sdxl_single_file(model_dir: str):
+    preferred = os.path.join(model_dir, "dDBattlemapsSDXL10_upscaleV10.safetensors")
+    if os.path.isfile(preferred):
+        return preferred
+    best = None
+    best_size = 0
+    for fn in os.listdir(model_dir):
+        if fn.lower().endswith(".safetensors"):
+            fp = os.path.join(model_dir, fn)
+            try:
+                sz = os.path.getsize(fp)
+            except OSError:
+                continue
+            if sz > best_size:
+                best_size = sz
+                best = fp
+    return best
+
+
 def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, cap):
     """
     Constructs PipelineQuantizationConfig (preferred) or returns fallback mode.
@@ -321,11 +340,10 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
     between torch and torchao can NEVER crash loading.
     Returns (quant_config_or_none, actual_quant_used, note_str).
     """
-    if quant_id == "bf16":
-        return None, "bf16", "Full precision BF16"
+    if quant_id == "bf16" or model_id == "dnd-battlemaps-sdxl":
+        return None, "bf16", "Full precision FP16/BF16"
 
     is_qwen = model_id == "qwen-image-edit-fp8"
-    is_flux = model_id == "flux1-fill-dev-fp8"
     PipelineQuantizationConfig = None
     try:
         PipelineQuantizationConfig = getattr(diffusers, "PipelineQuantizationConfig", None)
@@ -359,17 +377,12 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 mapping = {"transformer": DiffusersBnb(**t_kwargs)}
                 if is_qwen:
                     mapping["text_encoder"] = te_cfg
-                elif is_flux:
-                    mapping["text_encoder_2"] = te_cfg
                 return PipelineQuantizationConfig(quant_mapping=mapping), "nf4", "4-bit NF4 (bitsandbytes)"
-            # Even if PipelineQuantizationConfig failed to import (e.g. broken torchao in venv),
-            # signal direct component-level bitsandbytes loading!
             return "component_nf4", "nf4", "4-bit NF4 (bitsandbytes)"
         except Exception as exc:
             return None, "bf16", f"4-bit NF4 unavailable ({exc}); falling back to offloaded BF16"
 
     if quant_id == "fp8":
-        # Prefer torchao FP8 weight-only on Ada/Hopper (RTX 40/50 series, sm >= 8.9), Int8 on older CUDA
         try:
             TorchAoConfig = getattr(diffusers, "TorchAoConfig", None)
             import torchao.quantization as tao_q
@@ -385,29 +398,18 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 try:
                     import bitsandbytes  # noqa: F401
                     from transformers import BitsAndBytesConfig as TransformersBnb
-                    # Keep text encoder in clean 4-bit NF4 (bfloat16 compute) — avoid bnb int8 precision collapse!
-                    te_cfg = TransformersBnb(
-                        load_in_4bit=True,
-                        bnb_4bit_quant_type="nf4",
-                        bnb_4bit_use_double_quant=True,
-                        bnb_4bit_compute_dtype=dtype,
-                    )
-                    if is_flux:
-                        mapping["text_encoder_2"] = te_cfg
-                    elif is_qwen:
-                        mapping["text_encoder"] = te_cfg
+                    if is_qwen:
+                        mapping["text_encoder"] = TransformersBnb(
+                            load_in_4bit=True,
+                            bnb_4bit_quant_type="nf4",
+                            bnb_4bit_use_double_quant=True,
+                            bnb_4bit_compute_dtype=dtype,
+                        )
                 except Exception:
                     pass
                 return PipelineQuantizationConfig(quant_mapping=mapping), "fp8", note
         except Exception:
             pass
-
-        # Fallback when torchao FP8 is unavailable:
-        # NEVER use bitsandbytes load_in_8bit=True (LLM.int8) on FLUX transformers — it causes
-        # activation-outlier precision collapse (fuzzy squiggly artifacts & ignored prompts!).
-        # Instead fall back cleanly to 4-bit NF4 (bfloat16 compute), which is faster AND razor-sharp!
-        if is_flux:
-            return build_quant_config(diffusers, torch, model_id, "nf4", dtype, cap)
 
         try:
             import bitsandbytes  # noqa: F401
@@ -442,11 +444,10 @@ def load_component_bnb_overrides(diffusers, model_id: str, model_dir: str, mode:
     """
     overrides = {}
     is_qwen = model_id == "qwen-image-edit-fp8"
-    is_flux = model_id == "flux1-fill-dev-fp8"
     DiffusersBnb = getattr(diffusers, "BitsAndBytesConfig", None)
     from transformers import BitsAndBytesConfig as TransformersBnb
 
-    if DiffusersBnb is not None:
+    if DiffusersBnb is not None and is_qwen:
         if mode == "component_bnb8":
             t_kwargs = {"load_in_8bit": True}
         else:
@@ -456,14 +457,9 @@ def load_component_bnb_overrides(diffusers, model_id: str, model_dir: str, mode:
                 "bnb_4bit_use_double_quant": True,
                 "bnb_4bit_compute_dtype": dtype,
             }
-        if is_qwen:
-            t_kwargs["llm_int8_skip_modules"] = ["transformer_blocks.0.img_mod"]
+        t_kwargs["llm_int8_skip_modules"] = ["transformer_blocks.0.img_mod"]
         t_cfg = DiffusersBnb(**t_kwargs)
-        t_cls = None
-        if is_qwen:
-            t_cls = getattr(diffusers, "QwenImageTransformer2DModel", None)
-        elif is_flux:
-            t_cls = getattr(diffusers, "FluxTransformer2DModel", None)
+        t_cls = getattr(diffusers, "QwenImageTransformer2DModel", None)
         if t_cls is not None:
             overrides["transformer"] = t_cls.from_pretrained(
                 model_dir,
@@ -473,30 +469,18 @@ def load_component_bnb_overrides(diffusers, model_id: str, model_dir: str, mode:
                 local_files_only=True,
             )
 
-    te_cfg = TransformersBnb(
-        load_in_4bit=True,
-        bnb_4bit_quant_type="nf4",
-        bnb_4bit_use_double_quant=True,
-        bnb_4bit_compute_dtype=dtype,
-    )
     if is_qwen:
+        te_cfg = TransformersBnb(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=dtype,
+        )
         try:
             from transformers import Qwen2_5_VLForConditionalGeneration
             overrides["text_encoder"] = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                 model_dir,
                 subfolder="text_encoder",
-                quantization_config=te_cfg,
-                torch_dtype=dtype,
-                local_files_only=True,
-            )
-        except Exception:
-            pass
-    elif is_flux:
-        try:
-            from transformers import T5EncoderModel
-            overrides["text_encoder_2"] = T5EncoderModel.from_pretrained(
-                model_dir,
-                subfolder="text_encoder_2",
                 quantization_config=te_cfg,
                 torch_dtype=dtype,
                 local_files_only=True,
@@ -643,63 +627,100 @@ class InpaintEngine:
                 stage=f"Loading AI model ({quant_note})…",
             )
 
-            is_flux_fill = model_id == "flux1-fill-dev-fp8"
+            is_sdxl_bm = model_id == "dnd-battlemaps-sdxl"
             is_qwen_edit = model_id == "qwen-image-edit-fp8"
 
-            load_kwargs = {
-                "torch_dtype": self.dtype,
-                "local_files_only": True,
-            }
-            if isinstance(quant_cfg, str) and quant_cfg.startswith("component_"):
-                overrides = load_component_bnb_overrides(
-                    self.diffusers, model_id, model_dir, quant_cfg, self.dtype
-                )
-                load_kwargs.update(overrides)
-            elif quant_cfg is not None:
-                load_kwargs["quantization_config"] = quant_cfg
+            if is_sdxl_bm:
+                ckpt_path = find_sdxl_single_file(model_dir)
+                if not ckpt_path:
+                    raise FileNotFoundError(f"SDXL battlemap checkpoint (.safetensors) not found in {model_dir}")
+                sdxl_cfg_dir = os.path.join(model_dir, "sdxl-config")
+                has_local_cfg = os.path.isfile(os.path.join(sdxl_cfg_dir, "model_index.json"))
+                yaml_candidate = os.path.splitext(ckpt_path)[0] + ".yaml"
+                sdxl_kwargs = {
+                    "torch_dtype": self.dtype,
+                    "use_safetensors": True,
+                }
+                if os.path.isfile(yaml_candidate):
+                    sdxl_kwargs["original_config"] = yaml_candidate
+                if has_local_cfg:
+                    sdxl_kwargs["config"] = sdxl_cfg_dir
+                    sdxl_kwargs["local_files_only"] = True
+                try:
+                    base_pipe = self.diffusers.StableDiffusionXLPipeline.from_single_file(ckpt_path, **sdxl_kwargs)
+                except Exception as sdxl_err:
+                    if sdxl_kwargs.get("local_files_only"):
+                        emit("log", job_id=job_id, message=f"Retrying SDXL config load online ({sdxl_err})")
+                        sdxl_kwargs.pop("local_files_only", None)
+                        sdxl_kwargs.pop("config", None)
+                        base_pipe = self.diffusers.StableDiffusionXLPipeline.from_single_file(ckpt_path, **sdxl_kwargs)
+                    else:
+                        raise
+                pipe = self.diffusers.StableDiffusionXLInpaintPipeline.from_pipe(base_pipe)
+                # Use Karras DPM++ 2M for crisp 20-30 step SDXL battlemap art in ~3-5s on RTX 4090!
+                DPM = getattr(self.diffusers, "DPMSolverMultistepScheduler", None)
+                if DPM is not None:
+                    try:
+                        pipe.scheduler = DPM.from_config(pipe.scheduler.config, use_karras_sigmas=True)
+                    except Exception:
+                        pass
+                # Prevent NaN/black SDXL VAE output on FP16-only GPUs (BF16 on RTX 30/40/50 is natively NaN-free!)
+                if self.dtype == self.torch.float16 and hasattr(pipe, "upcast_vae"):
+                    try:
+                        pipe.upcast_vae()
+                    except Exception:
+                        pass
+            else:
+                load_kwargs = {
+                    "torch_dtype": self.dtype,
+                    "local_files_only": True,
+                }
+                if isinstance(quant_cfg, str) and quant_cfg.startswith("component_"):
+                    overrides = load_component_bnb_overrides(
+                        self.diffusers, model_id, model_dir, quant_cfg, self.dtype
+                    )
+                    load_kwargs.update(overrides)
+                elif quant_cfg is not None:
+                    load_kwargs["quantization_config"] = quant_cfg
 
-            pipe_cls = self.diffusers.AutoPipelineForInpainting
-            if is_flux_fill and hasattr(self.diffusers, "FluxFillPipeline"):
-                pipe_cls = self.diffusers.FluxFillPipeline
-            elif is_qwen_edit and hasattr(self.diffusers, "QwenImageEditInpaintPipeline"):
-                # Prefer native mask-aware QwenImageEditInpaintPipeline when available in diffusers!
-                pipe_cls = self.diffusers.QwenImageEditInpaintPipeline
-            elif is_qwen_edit and hasattr(self.diffusers, "QwenImageEditPipeline"):
-                pipe_cls = self.diffusers.QwenImageEditPipeline
+                pipe_cls = self.diffusers.AutoPipelineForInpainting
+                if is_qwen_edit and hasattr(self.diffusers, "QwenImageEditInpaintPipeline"):
+                    pipe_cls = self.diffusers.QwenImageEditInpaintPipeline
+                elif is_qwen_edit and hasattr(self.diffusers, "QwenImageEditPipeline"):
+                    pipe_cls = self.diffusers.QwenImageEditPipeline
 
-            try:
-                pipe = pipe_cls.from_pretrained(model_dir, **load_kwargs)
-            except Exception as quant_err:
-                if quant_cfg is not None:
-                    # First try direct component-level bitsandbytes quantization (bypasses pipe_quant_config/torchao!)
-                    if not (isinstance(quant_cfg, str) and quant_cfg.startswith("component_")) and actual_quant in ("nf4", "fp8"):
-                        try:
-                            emit("log", job_id=job_id, message=f"Retrying via direct component quantization ({quant_err})")
-                            comp_mode = "component_nf4" if (is_flux_fill or actual_quant == "nf4") else "component_bnb8"
-                            comp_overrides = load_component_bnb_overrides(
-                                self.diffusers, model_id, model_dir, comp_mode, self.dtype
-                            )
-                            if comp_overrides:
-                                pipe = pipe_cls.from_pretrained(
-                                    model_dir,
-                                    torch_dtype=self.dtype,
-                                    local_files_only=True,
-                                    **comp_overrides,
+                try:
+                    pipe = pipe_cls.from_pretrained(model_dir, **load_kwargs)
+                except Exception as quant_err:
+                    if quant_cfg is not None:
+                        if not (isinstance(quant_cfg, str) and quant_cfg.startswith("component_")) and actual_quant in ("nf4", "fp8"):
+                            try:
+                                emit("log", job_id=job_id, message=f"Retrying via direct component quantization ({quant_err})")
+                                comp_mode = "component_nf4" if actual_quant == "nf4" else "component_bnb8"
+                                comp_overrides = load_component_bnb_overrides(
+                                    self.diffusers, model_id, model_dir, comp_mode, self.dtype
                                 )
-                            else:
-                                raise RuntimeError("No quantized component classes available")
-                        except Exception as comp_err:
-                            emit("log", job_id=job_id, message=f"Component quant fallback ({comp_err}); loading with CPU offload")
+                                if comp_overrides:
+                                    pipe = pipe_cls.from_pretrained(
+                                        model_dir,
+                                        torch_dtype=self.dtype,
+                                        local_files_only=True,
+                                        **comp_overrides,
+                                    )
+                                else:
+                                    raise RuntimeError("No quantized component classes available")
+                            except Exception as comp_err:
+                                emit("log", job_id=job_id, message=f"Component quant fallback ({comp_err}); loading with CPU offload")
+                                actual_quant = "bf16"
+                                placement = choose_placement(model_id, "bf16", self.device, self.vram_gb)
+                                pipe = pipe_cls.from_pretrained(model_dir, torch_dtype=self.dtype, local_files_only=True)
+                        else:
+                            emit("log", job_id=job_id, message=f"Quantized load fallback ({quant_err}); loading with CPU offload")
                             actual_quant = "bf16"
                             placement = choose_placement(model_id, "bf16", self.device, self.vram_gb)
                             pipe = pipe_cls.from_pretrained(model_dir, torch_dtype=self.dtype, local_files_only=True)
                     else:
-                        emit("log", job_id=job_id, message=f"Quantized load fallback ({quant_err}); loading with CPU offload")
-                        actual_quant = "bf16"
-                        placement = choose_placement(model_id, "bf16", self.device, self.vram_gb)
-                        pipe = pipe_cls.from_pretrained(model_dir, torch_dtype=self.dtype, local_files_only=True)
-                else:
-                    raise
+                        raise
 
             # Remember original scheduler config so toggling Quality <-> Lightning restores it cleanly
             try:
@@ -734,7 +755,7 @@ class InpaintEngine:
         image_path = req["image"]
         mask_path = req["mask"]
         prompt_raw = str(req.get("prompt") or "").strip()
-        model_id = str(req.get("modelId") or "qwen-image-edit-fp8").strip()
+        model_id = str(req.get("modelId") or "dnd-battlemaps-sdxl").strip()
         model_dir = str(req["modelDir"])
         output_path = str(req["output"])
         quantization = str(req.get("quantization") or "auto").strip().lower()
@@ -775,29 +796,29 @@ class InpaintEngine:
             model_id, model_dir, quantization, speed_mode, job_id=job_id
         )
 
-        flux_cls = getattr(self.diffusers, "FluxFillPipeline", None)
+        sdxl_inpaint_cls = getattr(self.diffusers, "StableDiffusionXLInpaintPipeline", None)
         qwen_inpaint_cls = getattr(self.diffusers, "QwenImageEditInpaintPipeline", None)
         qwen_edit_cls = getattr(self.diffusers, "QwenImageEditPipeline", None)
 
-        is_flux_fill = model_id == "flux1-fill-dev-fp8" and flux_cls is not None and isinstance(self.pipe, flux_cls)
+        is_sdxl_bm = model_id == "dnd-battlemaps-sdxl" and sdxl_inpaint_cls is not None and isinstance(self.pipe, sdxl_inpaint_cls)
         is_qwen_inpaint = model_id == "qwen-image-edit-fp8" and qwen_inpaint_cls is not None and isinstance(self.pipe, qwen_inpaint_cls)
         is_qwen_edit = model_id == "qwen-image-edit-fp8" and not is_qwen_inpaint and qwen_edit_cls is not None and isinstance(self.pipe, qwen_edit_cls)
 
         # Choose optimal step count based on model + speed preset + Lightning LoRA availability
-        if is_qwen_inpaint or is_qwen_edit:
+        if is_sdxl_bm:
+            if requested_steps > 0 and speed_mode == "quality":
+                total_steps = max(14, min(45, requested_steps))
+            else:
+                total_steps = 16 if speed_mode == "turbo" else (24 if speed_mode == "fast" else 32)
+        elif is_qwen_inpaint or is_qwen_edit:
             if lightning_active:
                 total_steps = 4 if speed_mode == "turbo" else 8
             elif requested_steps > 0:
                 total_steps = max(8, min(40, requested_steps))
             else:
                 total_steps = 16 if speed_mode == "turbo" else (20 if speed_mode == "fast" else 28)
-        elif is_flux_fill:
-            if requested_steps > 0 and speed_mode == "quality":
-                total_steps = max(14, min(40, requested_steps))
-            else:
-                total_steps = 14 if speed_mode == "turbo" else (22 if speed_mode == "fast" else 28)
         else:
-            total_steps = max(8, min(40, requested_steps or 20))
+            total_steps = max(8, min(40, requested_steps or 24))
 
         gen = None
         if seed >= 0:
@@ -805,28 +826,20 @@ class InpaintEngine:
             gen = self.torch.Generator(device=gen_dev).manual_seed(seed)
 
         # Expand terse 1-4 word prompts (EN/DE) into concrete overhead visual shapes AND put the
-        # user's subject FIRST at token #1 (never buried behind boilerplate that dilutes CLIP-L!)
+        # user's subject FIRST at token #1 for maximum semantic weight!
         expanded_subject = expand_battlemap_prompt(prompt_raw)
         input_img = work_img
-        prompt_t5 = None
-        if is_qwen_edit:
+        if is_sdxl_bm:
+            prompt_styled = (
+                f"top-down dnd battlemap, {expanded_subject}, overhead 2D RPG map art, "
+                f"hand-drawn ink outlines, crisp details, cast ground shadows"
+            )
+        elif is_qwen_edit:
             input_img = paint_visual_mask_cue(work_img, work_mask)
             prompt_styled = (
                 f"Replace the red highlighted area completely with {expanded_subject} "
                 f"(removing all red markings). Strictly flat top-down 2D RPG battlemap view matching "
                 f"the hand-drawn art style, scale, lighting, and cast shadows."
-            )
-        elif is_flux_fill:
-            # CLIP-L (prompt, 77 tokens): pure subject FIRST for maximum semantic weight!
-            prompt_styled = (
-                f"{expanded_subject}, strictly flat 90-degree bird's-eye top-down 2D RPG battlemap "
-                f"illustration, hand-drawn black ink outlines"
-            )
-            # T5-XXL (prompt_2, 512 tokens): full natural-language top-down visual specification!
-            prompt_t5 = (
-                f"{expanded_subject}. Strictly flat 90-degree overhead bird's-eye top-down 2D tabletop RPG "
-                f"battlemap art matching the surrounding map's hand-drawn ink outlines, color palette, "
-                f"directional ground shadows, and subtle square grid."
             )
         else:
             prompt_styled = (
@@ -872,15 +885,17 @@ class InpaintEngine:
         if gen is not None:
             call_kwargs["generator"] = gen
 
-        if is_flux_fill:
-            call_kwargs["mask_image"] = work_mask
+        if is_sdxl_bm:
+            # Slightly soften mask edge fed to SDXL latent blending for seamless transition into surrounding terrain
+            call_kwargs["mask_image"] = work_mask.filter(ImageFilter.GaussianBlur(radius=3))
             call_kwargs["width"] = work_w
             call_kwargs["height"] = work_h
-            call_kwargs["max_sequence_length"] = 512
-            if prompt_t5:
-                call_kwargs["prompt_2"] = prompt_t5
-            # Balanced guidance avoids 18-step guidance=30 squiggly overshoot while staying super obedient
-            call_kwargs["guidance_scale"] = 18.0 if speed_mode == "turbo" else (22.0 if speed_mode == "fast" else 26.0)
+            call_kwargs["strength"] = 0.98
+            call_kwargs["guidance_scale"] = 8.0
+            call_kwargs["negative_prompt"] = (
+                "empty grass, empty dirt, empty mud, empty ground, blank patch, trees covering area, "
+                "foliage covering area, isometric, 3d perspective, tilted angle, side view, text, watermark, blurry, lowres"
+            )
         elif is_qwen_inpaint:
             call_kwargs["mask_image"] = work_mask
             call_kwargs["strength"] = 1.0
@@ -978,7 +993,7 @@ def main():
     parser.add_argument("--image")
     parser.add_argument("--mask")
     parser.add_argument("--prompt")
-    parser.add_argument("--model-id", default="qwen-image-edit-fp8")
+    parser.add_argument("--model-id", default="dnd-battlemaps-sdxl")
     parser.add_argument("--model-dir")
     parser.add_argument("--output")
     parser.add_argument("--quantization", default="auto")

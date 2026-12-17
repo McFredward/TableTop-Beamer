@@ -12,7 +12,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -113,12 +113,14 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
     estBytes: 12 * 1024 * 1024 * 1024,
     extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.48.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "imageio[ffmpeg]", "sentencepiece"],
   }),
-  "flux1-fill-dev-fp8": Object.freeze({
+  "dnd-battlemaps-sdxl": Object.freeze({
     module: "inpaint",
-    hfRepoId: "black-forest-labs/FLUX.1-Fill-dev",
-    gated: true,
-    estBytes: 12 * 1024 * 1024 * 1024,
-    extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.48.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "protobuf", "bitsandbytes>=0.45.0", "peft>=0.14.0"],
+    hfRepoId: "AdamDooley/dnd-battlemaps-sdxl-1.0-mirror",
+    sdxlConfigRepoId: "stabilityai/stable-diffusion-xl-base-1.0",
+    singleFileName: "dDBattlemapsSDXL10_upscaleV10.safetensors",
+    gated: false,
+    estBytes: Math.round(6.7 * 1024 * 1024 * 1024),
+    extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.48.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "omegaconf"],
   }),
   "qwen-image-edit-fp8": Object.freeze({
     module: "inpaint",
@@ -173,6 +175,12 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
   const jobsDir = path.join(baseDir, "jobs");
   const isWin = platform === "win32";
   const venvPython = path.join(venvDir, isWin ? "Scripts/python.exe" : "bin/python");
+
+  // Clean up deprecated FLUX.1-Fill weights automatically on startup to reclaim ~34 GB disk space!
+  const legacyFluxDir = path.join(weightsDir, "flux1-fill-dev-fp8");
+  if (existsSync(legacyFluxDir)) {
+    void rm(legacyFluxDir, { recursive: true, force: true }).catch(() => {});
+  }
 
   let activeChild = null;
   let cancelled = false;
@@ -622,6 +630,23 @@ print(json.dumps({
           },
         });
 
+        // For D&D Battlemaps SDXL, also fetch only the tiny (~5 MB) SDXL JSON/tokenizer config files so
+        // StableDiffusionXLPipeline.from_single_file() runs 100% offline with local_files_only=True!
+        if (cleanId === "dnd-battlemaps-sdxl" && !cancelled && repo.sdxlConfigRepoId) {
+          state.phase = "config";
+          state.stage = "Downloading offline SDXL pipeline config…";
+          state.detail = "Tokenizer & scheduler config (~5 MB)";
+          state.progress = 96;
+          const cfgDir = path.join(targetDir, "sdxl-config");
+          mkdirSync(cfgDir, { recursive: true });
+          const cfgPy = [
+            "import sys",
+            "from huggingface_hub import snapshot_download",
+            "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], allow_patterns=['model_index.json', '**/config.json', '**/scheduler_config.json', 'tokenizer/*', 'tokenizer_2/*'], max_workers=2)",
+          ].join("\n");
+          await runCommand(venvPython, ["-c", cfgPy, repo.sdxlConfigRepoId, cfgDir], { env: pipEnv });
+        }
+
         // For Qwen-Image-Edit, also pre-fetch the tiny 8-step Lightning LoRA (~350 MB) for ~7x faster edits!
         if (cleanId === "qwen-image-edit-fp8" && !cancelled) {
           state.phase = "lora";
@@ -790,11 +815,13 @@ print(json.dumps({
       HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
     };
 
-    const wantsQuant = quantization !== "bf16";
+    const isSdxl = modelId === "dnd-battlemaps-sdxl";
+    const wantsQuant = !isSdxl && (quantization !== "bf16");
     const wantsLightning = modelId === "qwen-image-edit-fp8" && (speedMode === "fast" || speedMode === "turbo");
-    const wantsTorchao = quantization === "fp8" || (quantization === "auto" && modelId === "flux1-fill-dev-fp8");
+    const wantsTorchao = !isSdxl && quantization === "fp8";
 
     const neededImports = [];
+    if (isSdxl && !checkedVenvPkgs.has("omegaconf")) neededImports.push(["omegaconf", "omegaconf"]);
     if (wantsQuant && !checkedVenvPkgs.has("bitsandbytes")) neededImports.push(["bitsandbytes", "bitsandbytes>=0.45.0"]);
     if (wantsLightning && !checkedVenvPkgs.has("peft")) neededImports.push(["peft", "peft>=0.14.0"]);
 
@@ -875,6 +902,25 @@ print(json.dumps({
       } catch {
         checkedVenvPkgs.add("torchao_health");
         if (wantsTorchao) checkedVenvPkgs.add("torchao");
+      }
+    }
+
+    if (isSdxl) {
+      const cfgDir = path.join(modelDir, "sdxl-config");
+      if (!existsSync(path.join(cfgDir, "model_index.json"))) {
+        try {
+          mkdirSync(cfgDir, { recursive: true });
+          inpaintJob.progress = 9;
+          inpaintJob.stage = "Downloading offline SDXL pipeline config (~5 MB, one-time)…";
+          const cfgPy = [
+            "import sys",
+            "from huggingface_hub import snapshot_download",
+            "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], allow_patterns=['model_index.json', '**/config.json', '**/scheduler_config.json', 'tokenizer/*', 'tokenizer_2/*'], max_workers=2)",
+          ].join("\n");
+          await runHelperSubprocess(venvPython, ["-c", cfgPy, LOCAL_MODEL_REPOS["dnd-battlemaps-sdxl"].sdxlConfigRepoId, cfgDir], { env });
+        } catch {
+          /* non-fatal if offline and already cached */
+        }
       }
     }
 
@@ -979,10 +1025,10 @@ print(json.dumps({
       return { ok: false, statusCode: 409, error: "An AI map edit is already running. Please wait or cancel it first." };
     }
     const installed = readInstalledMap();
-    const inpaintIds = ["qwen-image-edit-fp8", "flux1-fill-dev-fp8"];
+    const inpaintIds = ["dnd-battlemaps-sdxl", "qwen-image-edit-fp8"];
     const resolvedModelId = (modelId && installed[modelId]?.installed)
       ? modelId
-      : (inpaintIds.find(id => installed[id]?.installed) || modelId || "qwen-image-edit-fp8");
+      : (inpaintIds.find(id => installed[id]?.installed) || modelId || "dnd-battlemaps-sdxl");
 
     if (!installed[resolvedModelId]?.installed || !existsSync(venvPython)) {
       return {
