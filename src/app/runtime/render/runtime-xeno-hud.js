@@ -6,9 +6,11 @@ import {
   INTRUDER_ACTION_CARD_BACK,
 } from "../../lib/domain/xeno-ai-cards.js";
 import {
+  computeOffBoardScanTimeline,
   computeProjectorBoardBounds,
   computeXenoHudBoardCorners,
   DEFAULT_XENO_AI_HUD_LAYOUT,
+  getFindingSubCaption,
   normalizeXenoAiHudLayout,
   projectXenoHudCorners,
 } from "../../lib/domain/xeno-ai.js";
@@ -329,27 +331,34 @@ function createXenoHudController() {
   let lastBoardFrameNow = 0;
   let lastHudFrameNow = 0;
   let lastScanFocus = null;
+  let scanStartedAtNow = 0;
+  let lastTrackedScanKey = "";
+  let wasWantTableScan = false;
+  let boardScanStartedAtNow = 0;
+  let wasWantBoardScan = false;
 
   // Dark, menacing Nemesis sci-fi horror palettes for off-board predatory searchlight findings.
   // Never defaults to "CREW SIGNAL" / "SIGNAL" — generic unmarked spots stay badge-free so players
   // never confuse a fallback label with Nemesis's physical SIGNAL slot!
   function getFindingTheme(category, label) {
     const cleanLabel = typeof label === "string" && label.trim() ? label.trim().toUpperCase() : null;
-    switch (category) {
+    const cat = String(category || "").toLowerCase() || "player";
+    const subCaption = getFindingSubCaption(cat);
+    switch (cat) {
       case "slime":
-        return { accent: "#72d638", rgb: [88, 174, 38], coreRgb: [198, 232, 150], badgeBg: "rgba(5, 14, 3, 0.96)", text: "#c8f09c", label: cleanLabel || "SLIME DETECTED" };
+        return { category: "slime", accent: "#72d638", rgb: [88, 174, 38], coreRgb: [198, 232, 150], badgeBg: "rgba(5, 14, 3, 0.96)", text: "#c8f09c", subText: "#8dd960", label: cleanLabel || "SLIME DETECTED", subCaption };
       case "wound":
-        return { accent: "#e11d38", rgb: [204, 18, 42], coreRgb: [255, 148, 160], badgeBg: "rgba(22, 2, 5, 0.96)", text: "#ffb8c2", label: cleanLabel || "SERIOUS WOUND" };
+        return { category: "wound", accent: "#e11d38", rgb: [204, 18, 42], coreRgb: [255, 148, 160], badgeBg: "rgba(22, 2, 5, 0.96)", text: "#ffb8c2", subText: "#f4687d", label: cleanLabel || "SERIOUS WOUND", subCaption };
       case "larva":
-        return { accent: "#c82368", rgb: [188, 24, 96], coreRgb: [250, 155, 192], badgeBg: "rgba(22, 3, 13, 0.96)", text: "#f7bad4", label: cleanLabel || "LARVA HOST" };
+        return { category: "larva", accent: "#c82368", rgb: [188, 24, 96], coreRgb: [250, 155, 192], badgeBg: "rgba(22, 3, 13, 0.96)", text: "#f7bad4", subText: "#e56fa4", label: cleanLabel || "LARVA HOST", subCaption };
       case "contamination":
-        return { accent: "#d97706", rgb: [196, 88, 12], coreRgb: [248, 196, 122], badgeBg: "rgba(20, 8, 2, 0.96)", text: "#f8d49a", label: cleanLabel || "CONTAMINATED" };
+        return { category: "contamination", accent: "#d97706", rgb: [196, 88, 12], coreRgb: [248, 196, 122], badgeBg: "rgba(20, 8, 2, 0.96)", text: "#f8d49a", subText: "#e8a245", label: cleanLabel || "CONTAMINATED", subCaption };
       case "ammo":
-        return { accent: "#d64545", rgb: [176, 44, 52], coreRgb: [238, 172, 174], badgeBg: "rgba(18, 4, 6, 0.96)", text: "#f2c2c4", label: cleanLabel || "LOW AMMO" };
+        return { category: "ammo", accent: "#d64545", rgb: [176, 44, 52], coreRgb: [238, 172, 174], badgeBg: "rgba(18, 4, 6, 0.96)", text: "#f2c2c4", subText: "#d97c82", label: cleanLabel || "LOW AMMO", subCaption };
       case "hazard":
-        return { accent: "#dc2626", rgb: [198, 28, 34], coreRgb: [250, 164, 142], badgeBg: "rgba(22, 4, 4, 0.96)", text: "#fecaca", label: cleanLabel || "HAZARD ZONE" };
+        return { category: "hazard", accent: "#dc2626", rgb: [198, 28, 34], coreRgb: [250, 164, 142], badgeBg: "rgba(22, 4, 4, 0.96)", text: "#fecaca", subText: "#f07878", label: cleanLabel || "HAZARD ZONE", subCaption };
       default:
-        return { accent: "#c92a3e", rgb: [176, 22, 42], coreRgb: [242, 154, 150], badgeBg: "rgba(18, 3, 6, 0.96)", text: "#f5c0c6", label: cleanLabel };
+        return { category: "player", accent: "#c92a3e", rgb: [176, 22, 42], coreRgb: [242, 154, 150], badgeBg: "rgba(18, 3, 6, 0.96)", text: "#f5c0c6", subText: "#d97c86", label: cleanLabel, subCaption: null };
     }
   }
 
@@ -429,42 +438,416 @@ function createXenoHudController() {
     c.closePath();
   }
 
-  // Stark, menacing military-horror telemetry callout tag (strictly off-board, only on verified findings!)
-  function drawOffBoardFindingBadge(c, cx, cy, theme, alpha, canvasW, canvasH, now = 0) {
+  // Double-beat biological arterial heartbeat envelope (lub-dub every ~1.25s) for Wound trauma markings
+  function sampleHeartbeatPulse(t, phaseOffset = 0) {
+    const cycle = (((t * 0.80 + phaseOffset) % 1) + 1) % 1;
+    const lub = Math.exp(-Math.pow((cycle - 0.11) / 0.042, 2));
+    const dub = 0.72 * Math.exp(-Math.pow((cycle - 0.27) / 0.048, 2));
+    return Math.min(1, lub + dub);
+  }
+
+  // Pick a clean badge center avoiding BOTH the Xeno Hive HUD AND the main game board so
+  // neither active nor persistent threat dossier plates ever get clipped or hidden!
+  function computeSafeBadgePosition({
+    tx,
+    ty,
+    rx,
+    ry,
+    boxW,
+    boxH,
+    isOffProjector,
+    hudPixelCorners,
+    boardPoly,
+    canvasW,
+    canvasH,
+  }) {
+    const halfW = boxW * 0.5;
+    const halfH = boxH * 0.5;
+    const clampPos = (cx, cy) => [
+      Math.max(10 + halfW, Math.min(canvasW - 10 - halfW, cx)),
+      Math.max(10 + halfH, Math.min(canvasH - 10 - halfH, cy)),
+    ];
+
+    const polyBounds = (poly, pad = 12) => {
+      if (!Array.isArray(poly) || poly.length < 3) return null;
+      const xs = poly.map(p => p[0]);
+      const ys = poly.map(p => p[1]);
+      return {
+        minX: Math.min(...xs) - pad,
+        maxX: Math.max(...xs) + pad,
+        minY: Math.min(...ys) - pad,
+        maxY: Math.max(...ys) + pad,
+      };
+    };
+    const hudBox = polyBounds(hudPixelCorners, 12);
+    const boardBox = polyBounds(boardPoly, 6);
+    const overlapsBox = (cx, cy, box) => {
+      if (!box) return false;
+      return (cx + halfW) > box.minX && (cx - halfW) < box.maxX && (cy + halfH) > box.minY && (cy - halfH) < box.maxY;
+    };
+
+    const marginY = ry + halfH + 12;
+    const marginX = rx + halfW + 14;
+    const preferAbove = ty > canvasH * 0.52;
+    const rawCandidates = isOffProjector
+      ? [
+          [tx + (tx < canvasW * 0.5 ? marginX : -marginX), ty],
+          [tx, preferAbove ? ty - marginY : ty + marginY],
+          [tx, preferAbove ? ty + marginY : ty - marginY],
+        ]
+      : [
+          [tx, preferAbove ? ty - marginY : ty + marginY],
+          [tx, preferAbove ? ty + marginY : ty - marginY],
+          [tx < canvasW * 0.5 ? tx + marginX : tx - marginX, ty],
+          [tx < canvasW * 0.5 ? tx - marginX : tx + marginX, ty],
+        ];
+
+    let best = clampPos(rawCandidates[0][0], rawCandidates[0][1]);
+    let bestScore = Infinity;
+    for (let i = 0; i < rawCandidates.length; i++) {
+      const [cx, cy] = clampPos(rawCandidates[i][0], rawCandidates[i][1]);
+      const hitHud = overlapsBox(cx, cy, hudBox);
+      const hitBoard = overlapsBox(cx, cy, boardBox);
+      const score = (hitHud ? 1000 : 0) + (hitBoard ? 250 : 0) + i * 5;
+      if (score < bestScore) {
+        bestScore = score;
+        best = [cx, cy];
+      }
+      if (score === 0) break;
+    }
+    return best;
+  }
+
+  // Stark two-line Nemesis Threat Dossier Plate (strictly off-board, only on verified findings!)
+  // Shows both WHO/WHAT was detected ("▸ SLIME · PSYCHOLOGIN") and WHY the Hive marked it
+  // ("SLIMED · EXTREME DANGER") — stays glowing persistently once the searchlight visits!
+  function drawOffBoardFindingBadge(c, {
+    tx,
+    ty,
+    rx,
+    ry,
+    theme,
+    alpha,
+    isActive = true,
+    isOffProjector = false,
+    hudPixelCorners = null,
+    boardPoly = null,
+    canvasW,
+    canvasH,
+    now = 0,
+  }) {
     if (!theme?.label || alpha <= 0.05) return;
     c.save();
-    const flick = 0.88 + 0.12 * samplePredatoryFlicker(now * 0.001, cx * 0.02);
+    const t = now * 0.001;
+    const flick = 0.90 + 0.10 * samplePredatoryFlicker(t, tx * 0.02);
     c.globalAlpha = Math.max(0, Math.min(1, alpha * flick));
-    const fontSize = Math.max(10, Math.min(13.5, Math.round(Math.min(canvasW, canvasH) * 0.015)));
-    c.font = `800 ${fontSize}px monospace`;
-    const tagText = `▸ ${theme.label}`;
-    const textW = c.measureText(tagText).width;
-    const padX = 9;
-    const boxW = textW + padX * 2 + 4;
-    const boxH = fontSize + 10;
-    const bx = Math.max(10, Math.min(canvasW - boxW - 10, cx - boxW / 2));
-    const by = Math.max(10, Math.min(canvasH - boxH - 10, cy - boxH / 2));
 
-    // Sharp beveled dark steel plate with razor left threat bar (no playful bubble/diamond!)
+    const mainFont = Math.max(10, Math.min(13, Math.round(Math.min(canvasW, canvasH) * 0.0145)));
+    const subFont = Math.max(8, Math.round(mainFont * 0.74));
+    const tagText = `▸ ${theme.label}`;
+    const subText = theme.subCaption || null;
+
+    c.font = `800 ${mainFont}px monospace`;
+    const mainW = c.measureText(tagText).width;
+    let subW = 0;
+    if (subText) {
+      c.font = `700 ${subFont}px monospace`;
+      subW = c.measureText(subText).width;
+    }
+
+    const padX = 10;
+    const statusDotPad = 14;
+    const boxW = Math.max(mainW, subW) + padX * 2 + statusDotPad;
+    const boxH = subText ? (mainFont + subFont + 13) : (mainFont + 10);
+
+    const [cx, cy] = computeSafeBadgePosition({
+      tx,
+      ty,
+      rx,
+      ry,
+      boxW,
+      boxH,
+      isOffProjector,
+      hudPixelCorners,
+      boardPoly,
+      canvasW,
+      canvasH,
+    });
+    const bx = cx - boxW / 2;
+    const by = cy - boxH / 2;
+
+    // Sharp beveled dark steel dossier plate with razor left threat bar
     drawChamferedRect(c, bx, by, boxW, boxH, 4);
     c.fillStyle = theme.badgeBg;
     c.fill();
-    c.strokeStyle = theme.accent;
-    c.lineWidth = 1.4;
+    c.strokeStyle = isActive ? theme.accent : rgbaStr(theme.rgb, 0.82);
+    c.lineWidth = isActive ? 1.5 : 1.15;
     c.shadowColor = theme.accent;
-    c.shadowBlur = 8;
+    c.shadowBlur = isActive ? 10 : 5;
     c.stroke();
     c.shadowBlur = 0;
 
-    // Razor vertical crimson/acid threat bar on left edge
+    // Razor vertical threat bar on left edge
     c.fillStyle = theme.accent;
     c.fillRect(bx + 1, by + 2, 3, boxH - 4);
 
+    // Live pulsing status indicator dot on top-right of the plate ("marked & monitored")
+    const statusPulse = theme.category === "wound"
+      ? sampleHeartbeatPulse(t, tx * 0.01)
+      : (0.45 + 0.55 * Math.sin(t * (isActive ? 5.8 : 3.1) + tx * 0.01));
+    const dotX = bx + boxW - 8;
+    const dotY = by + (subText ? (mainFont * 0.65 + 4) : (boxH * 0.5));
+    c.fillStyle = rgbaStr(theme.coreRgb, 0.45 + 0.55 * statusPulse);
+    c.beginPath();
+    c.arc(dotX, dotY, isActive ? 2.6 : 2.1, 0, Math.PI * 2);
+    c.fill();
+
+    // Primary finding title
+    c.font = `800 ${mainFont}px monospace`;
     c.fillStyle = theme.text;
     c.textAlign = "left";
-    c.textBaseline = "middle";
-    c.fillText(tagText, bx + padX + 2, by + boxH / 2 + 0.5);
+    c.textBaseline = "top";
+    c.fillText(tagText, bx + padX + 1, by + 4.5);
+
+    // Secondary ominous explanation line so every player instantly knows WHY the Hive locked on
+    if (subText) {
+      c.font = `700 ${subFont}px monospace`;
+      c.fillStyle = theme.subText || theme.accent;
+      c.fillText(subText, bx + padX + 1, by + mainFont + 7.5);
+    }
     c.restore();
+  }
+
+  // Persistent "MARKED BY THE HIVE" living horror animation that REMAINS over a player's board
+  // even after the searchlight cone moves on to scan the next player — conveying "the AI sees everything"!
+  // Center stays clean/unobscured so physical tokens remain 100% readable under the projector.
+  function drawPersistentOffBoardMark(c, width, height, wp, {
+    now,
+    alpha,
+    isActive = false,
+    hudPixelCorners = null,
+    boardPoly = null,
+  }) {
+    if (!wp || !wp.theme || alpha <= 0.02) return;
+    const t = now * 0.001;
+    const theme = wp.theme;
+    const { x: tx, y: ty, rx, ry, isOffProjector } = wp;
+    const flick = samplePredatoryFlicker(t, tx * 0.013 + ty * 0.017);
+    const baseAlpha = alpha * (isActive ? 1.0 : 0.84) * flick;
+    const cat = theme.category;
+
+    c.save();
+    c.globalAlpha = Math.max(0, Math.min(1, baseAlpha));
+    try {
+      c.save();
+      c.translate(tx, ty);
+
+      if (cat === "slime") {
+        // Acid-olive bio-slime: creeping toxic rim glow + oozing bio-droplets along bottom/side edges
+        const pulse = 0.5 + 0.5 * Math.sin(t * 2.8 + tx * 0.02);
+        tracePredatoryAperture(c, rx + 2, ry + 2, 0.72);
+        c.strokeStyle = rgbaStr(theme.rgb, 0.65 + 0.25 * pulse);
+        c.lineWidth = isActive ? 2.2 : 1.7;
+        c.shadowColor = rgbaStr(theme.rgb, 0.8);
+        c.shadowBlur = isActive ? 12 : 7;
+        c.stroke();
+        c.shadowBlur = 0;
+
+        // Subtle oozing toxic tendrils creeping outward from perimeter (dark organic acid-olive, never cartoon!)
+        const dripCount = 6;
+        for (let d = 0; d < dripCount; d++) {
+          const frac = (d + 0.5) / dripCount;
+          const phase = ((t * 0.36 + d * 0.37) % 1);
+          const dxPos = -rx * 0.78 + frac * (rx * 1.56);
+          const dripLen = (6 + 13 * Math.sin(phase * Math.PI)) * (isActive ? 1.15 : 0.9);
+          const grad = c.createLinearGradient(dxPos, ry - 2, dxPos, ry + dripLen);
+          grad.addColorStop(0, rgbaStr(theme.rgb, 0.72));
+          grad.addColorStop(0.65, rgbaStr(theme.coreRgb, 0.52));
+          grad.addColorStop(1, rgbaStr(theme.rgb, 0));
+          c.strokeStyle = grad;
+          c.lineWidth = 2.1;
+          c.lineCap = "round";
+          c.beginPath();
+          c.moveTo(dxPos, ry - 1);
+          c.lineTo(dxPos + Math.sin(t * 2.1 + d * 1.7) * 1.6, ry + dripLen);
+          c.stroke();
+        }
+      } else if (cat === "wound") {
+        // Arterial crimson trauma: authentic double-beat heartbeat (lub-dub) expanding perimeter wave + live ECG trace!
+        const hb = sampleHeartbeatPulse(t, tx * 0.01);
+        const expand = hb * 9;
+        tracePredatoryAperture(c, rx + expand, ry + expand, 0.78);
+        c.strokeStyle = rgbaStr(theme.rgb, (0.28 + 0.56 * hb));
+        c.lineWidth = 1.6 + 1.4 * hb;
+        c.shadowColor = rgbaStr(theme.rgb, 0.9);
+        c.shadowBlur = 6 + 12 * hb;
+        c.stroke();
+        c.shadowBlur = 0;
+
+        // Inner crisp trauma outline
+        tracePredatoryAperture(c, rx, ry, 0.82);
+        c.strokeStyle = rgbaStr(theme.coreRgb, 0.32 + 0.38 * hb);
+        c.lineWidth = 1.2;
+        c.stroke();
+
+        // Subtle live arterial ECG spike trace along the upper frame edge
+        const ecgW = rx * 1.15;
+        const ecgY = -ry - 4;
+        const sweep = ((t * 0.80 + tx * 0.01) % 1);
+        c.strokeStyle = rgbaStr(theme.coreRgb, 0.65 + 0.30 * hb);
+        c.lineWidth = 1.3;
+        c.beginPath();
+        const steps = 28;
+        for (let s = 0; s <= steps; s++) {
+          const u = s / steps;
+          const x = -ecgW * 0.5 + u * ecgW;
+          const dist = Math.abs(u - sweep);
+          let dy = 0;
+          if (dist < 0.03) dy = -8.5 * (1 - dist / 0.03);
+          else if (dist < 0.06) dy = 4.2 * (1 - (dist - 0.03) / 0.03);
+          else if (dist < 0.11) dy = -3.2 * Math.sin(((dist - 0.06) / 0.05) * Math.PI);
+          if (s === 0) c.moveTo(x, ecgY + dy);
+          else c.lineTo(x, ecgY + dy);
+        }
+        c.stroke();
+      } else if (cat === "larva") {
+        // Parasitic crimson-magenta host: slow breathing concentric bio-pulse waves + barbed inner claw ticks!
+        for (let w = 0; w < 2; w++) {
+          const wave = ((t * 0.45 + w * 0.5 + tx * 0.01) % 1);
+          const grow = wave * 15;
+          const waveA = Math.sin(wave * Math.PI) * (isActive ? 0.62 : 0.48);
+          tracePredatoryAperture(c, rx + grow, ry + grow, 0.65);
+          c.strokeStyle = rgbaStr(theme.rgb, waveA);
+          c.lineWidth = 1.5;
+          c.stroke();
+        }
+        tracePredatoryAperture(c, rx, ry, 0.78);
+        c.strokeStyle = rgbaStr(theme.rgb, 0.78);
+        c.lineWidth = isActive ? 2.2 : 1.7;
+        c.shadowColor = rgbaStr(theme.rgb, 0.85);
+        c.shadowBlur = isActive ? 12 : 7;
+        c.stroke();
+        c.shadowBlur = 0;
+
+        // Twitching parasitic inward claw spines at midpoints
+        const twitch = 3 + 3.5 * Math.abs(Math.sin(t * 4.8 + tx * 0.02));
+        c.strokeStyle = rgbaStr(theme.coreRgb, 0.72);
+        c.lineWidth = 1.4;
+        for (const [sx, sy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          c.beginPath();
+          c.moveTo(sx * (rx + 4), sy * (ry + 4));
+          c.lineTo(sx * (rx - twitch), sy * (ry - twitch));
+          c.stroke();
+        }
+      } else {
+        // Contamination / Low Ammo / Hazard: crisp quarantined tactical perimeter with slow pulse
+        const pulse = 0.5 + 0.5 * Math.sin(t * 3.4 + tx * 0.015);
+        tracePredatoryAperture(c, rx, ry, 0.82);
+        c.strokeStyle = rgbaStr(theme.rgb, 0.62 + 0.28 * pulse);
+        c.lineWidth = isActive ? 2.1 : 1.6;
+        c.shadowColor = rgbaStr(theme.rgb, 0.75);
+        c.shadowBlur = isActive ? 10 : 6;
+        c.stroke();
+        c.shadowBlur = 0;
+      }
+
+      // Razor military-horror persistent lock-on corner brackets (stays framing the player board!)
+      if (!isOffProjector) {
+        const pad = isActive ? 6 : 8;
+        const bx0 = -rx - pad, by0 = -ry - pad;
+        const bw = (rx + pad) * 2, bh = (ry + pad) * 2;
+        const cl = Math.max(10, Math.min(bw, bh) * 0.19);
+        c.strokeStyle = rgbaStr(theme.coreRgb, isActive ? 0.90 : 0.72);
+        c.lineWidth = isActive ? 2.0 : 1.5;
+        c.lineCap = "square";
+        const drawCorner = (x0, y0, sx, sy) => {
+          c.beginPath();
+          c.moveTo(x0, y0 + sy * cl);
+          c.lineTo(x0, y0);
+          c.lineTo(x0 + sx * cl, y0);
+          c.stroke();
+        };
+        drawCorner(bx0, by0, 1, 1);
+        drawCorner(bx0 + bw, by0, -1, 1);
+        drawCorner(bx0 + bw, by0 + bh, -1, -1);
+        drawCorner(bx0, by0 + bh, 1, -1);
+      }
+      c.restore();
+
+      // Persistent Threat Dossier Plate stays visible & clear of HUD/board after visit!
+      drawOffBoardFindingBadge(c, {
+        tx,
+        ty,
+        rx,
+        ry,
+        theme,
+        alpha: baseAlpha,
+        isActive,
+        isOffProjector,
+        hudPixelCorners,
+        boardPoly,
+        canvasW: width,
+        canvasH: height,
+        now,
+      });
+    } finally {
+      c.restore();
+    }
+  }
+
+  // Clean ship-perimeter volumetric sweep when 0 off-board findings have been spotted yet:
+  // sweeps smoothly around the outer dark ship hull edge with ZERO confusing floating lens/circle on blank table!
+  function drawPerimeterSweepOnly(c, width, height, boardPoly, now, alpha, seedPhase = 0) {
+    if (alpha <= 0.015 || !Array.isArray(boardPoly) || boardPoly.length < 4) return;
+    const t = now * 0.001;
+    const bcx = boardPoly.reduce((s, p) => s + p[0], 0) / boardPoly.length;
+    const bcy = boardPoly.reduce((s, p) => s + p[1], 0) / boardPoly.length;
+    const sweepAngle = t * 0.62 + seedPhase;
+    const reach = Math.hypot(width, height) * 0.72;
+    const farX = bcx + Math.cos(sweepAngle) * reach;
+    const farY = bcy + Math.sin(sweepAngle) * reach;
+    const [origX, origY] = findBoardPerimeterAnchor(boardPoly, farX, farY, bcx, bcy);
+    const beamDir = Math.atan2(farY - origY, farX - origX);
+    const rgb = samplePredatoryRoamRgb(t, seedPhase);
+    const flick = samplePredatoryFlicker(t, seedPhase);
+
+    c.save();
+    c.globalAlpha = Math.max(0, Math.min(1, alpha * flick));
+    try {
+      const fanLen = Math.max(width, height) * 0.42;
+      const spread = 0.24;
+      const grad = c.createRadialGradient(origX, origY, 8, origX, origY, fanLen);
+      grad.addColorStop(0, rgbaStr(rgb, 0.34));
+      grad.addColorStop(0.35, rgbaStr(rgb, 0.16));
+      grad.addColorStop(0.75, rgbaStr(rgb, 0.05));
+      grad.addColorStop(1, rgbaStr(rgb, 0));
+
+      c.fillStyle = grad;
+      c.beginPath();
+      c.moveTo(origX, origY);
+      c.arc(origX, origY, fanLen, beamDir - spread, beamDir + spread);
+      c.closePath();
+      c.fill();
+
+      // Razor center sensor ray fading cleanly into outer margin darkness
+      const rayGrad = c.createLinearGradient(
+        origX,
+        origY,
+        origX + Math.cos(beamDir) * fanLen * 0.92,
+        origY + Math.sin(beamDir) * fanLen * 0.92,
+      );
+      rayGrad.addColorStop(0, rgbaStr([255, 175, 182], 0.52));
+      rayGrad.addColorStop(0.45, rgbaStr(rgb, 0.28));
+      rayGrad.addColorStop(1, rgbaStr(rgb, 0));
+      c.strokeStyle = rayGrad;
+      c.lineWidth = 1.6;
+      c.beginPath();
+      c.moveTo(origX, origY);
+      c.lineTo(origX + Math.cos(beamDir) * fanLen * 0.92, origY + Math.sin(beamDir) * fanLen * 0.92);
+      c.stroke();
+    } finally {
+      c.restore();
+    }
   }
 
   // Find the nearest anchor on the board perimeter to cast a volumetric searchlight cone outward
@@ -500,10 +883,11 @@ function createXenoHudController() {
     return bestPt;
   }
 
-  // Draw the menacing predatory searchlight cone ("Lichtkegel") — NO eyeball, NO playful bubble!
-  // Casts a razor-edged dark-horror thermal/optical beam from the ship hull perimeter onto the table,
-  // with subtle failing-power micro-flicker, fine CRT scanlines, drifting dark spores, and crisp
-  // tactical lock-on brackets when pausing over a real off-board discovery.
+  // Draw the menacing predatory searchlight cone ("Lichtkegel") — NO eyeball, NO confusing floating bubble!
+  // During sweep transitions (lock < 0.15), casts ONLY a taut directional searchlight beam sweeping directly
+  // toward the next finding (never stopping with a floating circle over blank tabletop!).
+  // Once acquired on a real off-board player board (lock >= 0.15), illuminates the finding with volumetric
+  // light, fine thermal CRT scanlines, and an internal laser scan pass (paired with drawPersistentOffBoardMark).
   function drawOffBoardSearchlightCone(c, width, height, {
     origX,
     origY,
@@ -517,9 +901,6 @@ function createXenoHudController() {
     coreRgb,
     lockAmount,
     seedPhase = 0,
-    isOffProjector = false,
-    findingTheme = null,
-    hudPixelCorners = null,
     now,
     alpha,
   }) {
@@ -541,10 +922,11 @@ function createXenoHudController() {
 
       // 1. Sharp Volumetric Predator Searchlight Beam ("Lichtkegel") cast from the ship hull
       if (dist > 14) {
-        const originHalfW = Math.max(4, Math.min(13, Math.min(rx, ry) * (0.13 - 0.04 * lock)));
+        const originHalfW = Math.max(4, Math.min(12, Math.min(rx, ry) * (0.12 - 0.03 * lock)));
         const relA = beamDir - angle;
         const poolHalfPerp = Math.hypot(rx * Math.sin(relA), ry * Math.cos(relA));
-        const targetHalfW = Math.max(18, poolHalfPerp * 0.92);
+        // Narrow taut beam while sweeping across margin; widens seamlessly onto target board on lock!
+        const targetHalfW = Math.max(14, poolHalfPerp * (0.38 + 0.56 * lock));
 
         const drawConeLayer = (widthScale, peakAlpha, useCore = false) => {
           const w0 = originHalfW * widthScale;
@@ -567,12 +949,12 @@ function createXenoHudController() {
         };
 
         // Layered menacing volumetric cone (deep dark outer wash + sharp taut inner shaft)
-        drawConeLayer(1.06, 0.09 + 0.03 * lock, false);
-        drawConeLayer(0.74, 0.13 + 0.06 * lock, false);
-        drawConeLayer(0.32, 0.09 + 0.04 * pulse, true);
+        drawConeLayer(1.06, 0.08 + 0.04 * lock, false);
+        drawConeLayer(0.72, 0.12 + 0.07 * lock, false);
+        drawConeLayer(0.30, 0.09 + 0.05 * pulse, true);
 
         // Razor subtle optical edge guide-rays framing the searchlight cone
-        c.strokeStyle = rgbaStr(rgb, 0.22 + 0.18 * lock);
+        c.strokeStyle = rgbaStr(rgb, 0.22 + 0.20 * lock);
         c.lineWidth = 1.1;
         for (const side of [-1, 1]) {
           c.beginPath();
@@ -583,8 +965,8 @@ function createXenoHudController() {
 
         // Faint drifting ash/bio-spores suspended inside the beam
         c.save();
-        for (let m = 0; m < 7; m++) {
-          const frac = ((m * 0.141 + t * 0.055 + seedPhase * 0.1) % 0.78) + 0.12;
+        for (let m = 0; m < 6; m++) {
+          const frac = ((m * 0.151 + t * 0.055 + seedPhase * 0.1) % 0.78) + 0.12;
           const lateral = Math.sin(t * 0.8 + m * 2.9 + seedPhase) * 0.44;
           const halfWAt = originHalfW + (targetHalfW - originHalfW) * frac;
           const mx = origX + dx * frac + perpX * halfWAt * lateral;
@@ -596,150 +978,89 @@ function createXenoHudController() {
         c.restore();
       }
 
-      // 2. Menacing Predatory Thermal / Optical Target Aperture at (tx, ty)
-      c.save();
-      c.translate(tx, ty);
-      c.rotate(angle);
+      // 2. Thermal Scanner Wash + Internal Laser Pass ONLY when acquired onto a real finding (lock >= 0.15)!
+      //    Mid-flight sweep renders ONLY the clean searchlight beam (zero confusing floating lens on empty table!).
+      if (lock >= 0.15) {
+        const lockGain = Math.min(1, (lock - 0.15) / 0.45);
+        c.save();
+        c.translate(tx, ty);
+        c.rotate(angle);
 
-      // Subtle dark shadow aura around the beam rim so light feels like slicing through darkness (not a floating bubble!)
-      const darkRimR = Math.max(rx, ry) * 1.42;
-      const darkAura = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.82, 0, 0, darkRimR);
-      darkAura.addColorStop(0, "rgba(0, 0, 0, 0)");
-      darkAura.addColorStop(0.45, rgbaStr(rgb, 0.14 + 0.08 * lock));
-      darkAura.addColorStop(0.78, "rgba(0, 0, 0, 0.34)");
-      darkAura.addColorStop(1, "rgba(0, 0, 0, 0)");
-      c.fillStyle = darkAura;
-      c.beginPath();
-      c.arc(0, 0, darkRimR, 0, Math.PI * 2);
-      c.fill();
-
-      // Clipped interior: dark-hollow thermal wash + crisp CRT/bio-scanner scanlines + internal sweep bar
-      c.save();
-      tracePredatoryAperture(c, rx, ry, sharpness);
-      c.clip();
-
-      const poolGrad = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.15, 0, 0, Math.max(rx, ry) * 1.04);
-      poolGrad.addColorStop(0, rgbaStr(coreRgb, 0.03));
-      poolGrad.addColorStop(0.68, rgbaStr(rgb, 0.12 + 0.06 * lock));
-      poolGrad.addColorStop(0.95, rgbaStr(rgb, 0.34 + 0.16 * lock));
-      poolGrad.addColorStop(1, rgbaStr(coreRgb, 0.16));
-      c.fillStyle = poolGrad;
-      c.fillRect(-rx - 4, -ry - 4, (rx + 4) * 2, (ry + 4) * 2);
-
-      // Fine horizontal tactical CRT scanlines inside the beam pool
-      c.strokeStyle = rgbaStr(rgb, 0.11 + 0.08 * lock);
-      c.lineWidth = 1;
-      for (let sy = -ry + 3; sy < ry; sy += 6) {
+        // Subtle dark shadow aura around the locked target rim so light feels like slicing through darkness
+        const darkRimR = Math.max(rx, ry) * 1.38;
+        const darkAura = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.82, 0, 0, darkRimR);
+        darkAura.addColorStop(0, "rgba(0, 0, 0, 0)");
+        darkAura.addColorStop(0.45, rgbaStr(rgb, 0.15 * lockGain));
+        darkAura.addColorStop(0.78, `rgba(0, 0, 0, ${(0.30 * lockGain).toFixed(3)})`);
+        darkAura.addColorStop(1, "rgba(0, 0, 0, 0)");
+        c.fillStyle = darkAura;
         c.beginPath();
-        c.moveTo(-rx, sy);
-        c.lineTo(rx, sy);
-        c.stroke();
-      }
+        c.arc(0, 0, darkRimR, 0, Math.PI * 2);
+        c.fill();
 
-      // Razor-thin internal thermal scan sweep across the illuminated card/object while dwelling!
-      if (lock > 0.22) {
-        const sweepPos = ((t * 1.15 + seedPhase) % 1) * 2 - 1; // -1..1
+        // Clipped interior: dark-hollow thermal edge wash + crisp CRT scanlines + active thermal sweep bar
+        c.save();
+        tracePredatoryAperture(c, rx, ry, sharpness);
+        c.clip();
+
+        const poolGrad = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.20, 0, 0, Math.max(rx, ry) * 1.04);
+        poolGrad.addColorStop(0, rgbaStr(coreRgb, 0.02 * lockGain));
+        poolGrad.addColorStop(0.70, rgbaStr(rgb, 0.13 * lockGain));
+        poolGrad.addColorStop(0.95, rgbaStr(rgb, 0.34 * lockGain));
+        poolGrad.addColorStop(1, rgbaStr(coreRgb, 0.16 * lockGain));
+        c.fillStyle = poolGrad;
+        c.fillRect(-rx - 4, -ry - 4, (rx + 4) * 2, (ry + 4) * 2);
+
+        // Fine horizontal tactical CRT scanlines inside the locked player board frame
+        c.strokeStyle = rgbaStr(rgb, 0.14 * lockGain);
+        c.lineWidth = 1;
+        for (let sy = -ry + 3; sy < ry; sy += 6) {
+          c.beginPath();
+          c.moveTo(-rx, sy);
+          c.lineTo(rx, sy);
+          c.stroke();
+        }
+
+        // Razor-thin internal thermal scan sweep across the illuminated card while inspecting!
+        const sweepPos = ((t * 1.2 + seedPhase) % 1) * 2 - 1;
         const ly = sweepPos * ry;
         const barH = Math.max(12, ry * 0.34);
         const lg = c.createLinearGradient(0, ly - barH, 0, ly + 4);
         lg.addColorStop(0, rgbaStr(rgb, 0));
-        lg.addColorStop(0.75, rgbaStr(rgb, 0.28 * lock));
-        lg.addColorStop(0.96, rgbaStr(coreRgb, 0.65 * lock));
+        lg.addColorStop(0.75, rgbaStr(rgb, 0.28 * lockGain));
+        lg.addColorStop(0.96, rgbaStr(coreRgb, 0.68 * lockGain));
         lg.addColorStop(1, rgbaStr(rgb, 0));
         c.fillStyle = lg;
         c.fillRect(-rx, ly - barH, rx * 2, barH + 4);
-      }
-      c.restore();
+        c.restore();
 
-      // Razor chromatic-aberration double rim (menacing predator optics edge!)
-      tracePredatoryAperture(c, rx, ry, sharpness);
-      c.strokeStyle = rgbaStr(rgb, 0.72 + 0.26 * lock);
-      c.lineWidth = 1.9 + 1.1 * lock;
-      c.shadowColor = rgbaStr(rgb, 0.85);
-      c.shadowBlur = 10 + 8 * lock;
-      c.stroke();
-
-      c.shadowBlur = 0;
-      c.strokeStyle = rgbaStr(coreRgb, 0.38 + 0.32 * lock);
-      c.lineWidth = 0.9;
-      c.stroke();
-
-      // Sharp military-horror corner lock-on brackets & cold hairlines (zero bouncy bubbles!)
-      if (lock > 0.22 && !isOffProjector) {
-        const tickAlpha = Math.min(1, (lock - 0.22) / 0.35);
-        // Tightening snap-in as lock approaches 1.0
-        const snapPad = 14 - 8 * tickAlpha;
-        const bx0 = -rx - snapPad, by0 = -ry - snapPad;
-        const bw = (rx + snapPad) * 2, bh = (ry + snapPad) * 2;
-        const cl = Math.max(11, Math.min(bw, bh) * 0.20);
-        c.strokeStyle = rgbaStr(coreRgb, 0.88 * tickAlpha);
-        c.lineWidth = 2.0;
-        c.lineCap = "square";
-        const drawBracket = (x0, y0, sx, sy) => {
-          c.beginPath();
-          c.moveTo(x0, y0 + sy * cl);
-          c.lineTo(x0, y0);
-          c.lineTo(x0 + sx * cl, y0);
-          c.stroke();
-        };
-        drawBracket(bx0, by0, 1, 1);
-        drawBracket(bx0 + bw, by0, -1, 1);
-        drawBracket(bx0 + bw, by0 + bh, -1, -1);
-        drawBracket(bx0, by0 + bh, 1, -1);
-
-        // Cold hairline crosshair ticks along the 4 edges (never covering card center text!)
-        c.strokeStyle = rgbaStr(rgb, 0.65 * tickAlpha);
-        c.lineWidth = 1.2;
-        const tickLen = Math.max(6, Math.min(rx, ry) * 0.14);
+        // Tightening optical lock cross-ticks along the 4 edges while actively inspecting
+        const snapPad = 14 - 8 * lockGain;
+        c.strokeStyle = rgbaStr(rgb, 0.68 * lockGain);
+        c.lineWidth = 1.25;
+        const tickLen = Math.max(6, Math.min(rx, ry) * 0.15);
         c.beginPath();
         c.moveTo(-rx - snapPad - tickLen, 0); c.lineTo(-rx - snapPad + 2, 0);
         c.moveTo(rx + snapPad - 2, 0); c.lineTo(rx + snapPad + tickLen, 0);
         c.moveTo(0, -ry - snapPad - tickLen); c.lineTo(0, -ry - snapPad + 2);
         c.moveTo(0, ry + snapPad - 2); c.lineTo(0, ry + snapPad + tickLen);
         c.stroke();
-      }
-      c.restore();
 
-      // 3. Stark telemetry finding tag ONLY when dwelling on a verified finding with an explicit label!
-      //    Choose above vs below (or beside) so the badge NEVER gets clipped by the Xeno Hive HUD!
-      if (findingTheme?.label && lock > 0.30) {
-        const badgeAlpha = Math.min(1, (lock - 0.30) / 0.30) * alpha;
-        let badgeX = tx;
-        const aboveY = ty - ry - 20;
-        const belowY = ty + ry + 20;
-        let badgeY = ty > height * 0.5 ? aboveY : belowY;
-        if (isOffProjector) {
-          badgeX = tx + (tx < width * 0.5 ? rx * 0.95 + 16 : -(rx * 0.95 + 16));
-        }
-        if (Array.isArray(hudPixelCorners) && hudPixelCorners.length === 4) {
-          const hMinX = Math.min(...hudPixelCorners.map(p => p[0])) - 18;
-          const hMaxX = Math.max(...hudPixelCorners.map(p => p[0])) + 18;
-          const hMinY = Math.min(...hudPixelCorners.map(p => p[1])) - 18;
-          const hMaxY = Math.max(...hudPixelCorners.map(p => p[1])) + 18;
-          const hitsHud = (bx, by) => bx >= hMinX && bx <= hMaxX && by >= hMinY && by <= hMaxY;
-          if (hitsHud(badgeX, badgeY)) {
-            const altY = badgeY === aboveY ? belowY : aboveY;
-            if (altY >= 24 && altY <= height - 24 && !hitsHud(badgeX, altY)) {
-              badgeY = altY;
-            } else {
-              // Place cleanly beside the finding box away from the HUD
-              badgeX = tx < (hMinX + hMaxX) * 0.5 ? (tx - rx - 76) : (tx + rx + 76);
-              badgeY = Math.max(24, Math.min(height - 24, ty));
-            }
-          }
-        }
-        drawOffBoardFindingBadge(c, badgeX, badgeY, findingTheme, badgeAlpha, width, height, now);
+        c.restore();
       }
     } finally {
       c.restore();
     }
   }
 
-  // Off-board dynamic roving searchlight layer ONLY (main board uses the classic crimson scan sweep,
-  // and this layer strictly masks out BOTH the game board AND the Xeno Hive HUD / Trigger Pad!).
+  // Off-board predatory searchlight + persistent "Marked by the Hive" layer ONLY.
+  // Driven by the exact same shared `computeOffBoardScanTimeline` as output-xeno-audio.js so
+  // every sweep, target acquisition lock, persistent category mark, and Nemesis alien cue stays
+  // synchronized! Strictly masks out BOTH the game board AND the Xeno Hive HUD / Trigger Pad.
   function drawOffBoardScanFocusLayer(c, width, height, {
     now,
     alpha,
+    elapsedSec = 0,
     hudPixelCorners,
     boardPoly,
     scanFocus,
@@ -751,7 +1072,6 @@ function createXenoHudController() {
     const spots = Array.isArray(scanFocus?.tableSpots) ? scanFocus.tableSpots : [];
     const t = now * 0.001;
 
-    // Build real off-board waypoints from detected findings + organic tabletop patrol points
     const resolveSpotCoords = (spot) => {
       let tx = null, ty = null, tw = null, th = null;
       if (output) {
@@ -785,7 +1105,6 @@ function createXenoHudController() {
       let drawX = tx;
       let drawY = ty;
       if (isOff) {
-        // Clamp off-projector target cleanly onto the visible rim facing the player
         const cx = width * 0.5, cy = height * 0.5;
         const dx = tx - cx, dy = ty - cy;
         const insetX = Math.max(46, Math.min(72, width * 0.055));
@@ -808,18 +1127,7 @@ function createXenoHudController() {
         isFinding: true,
         isOffProjector: isOff,
         theme,
-        dwellSec: 2.9,
       };
-    };
-
-    const pointInPoly = (px, py, poly) => {
-      if (!Array.isArray(poly) || poly.length < 3) return false;
-      let inside = false;
-      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const [xi, yi] = poly[i], [xj, yj] = poly[j];
-        if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)) inside = !inside;
-      }
-      return inside;
     };
 
     const scanSeed = Number.isFinite(Number(scanFocus?.scanSeed))
@@ -828,170 +1136,19 @@ function createXenoHudController() {
     const rand = makeScanPrng(scanSeed);
     const seedPhase = rand() * Math.PI * 2;
     const roamColorOffset = rand() * 4;
-    const reverseOrder = rand() > 0.5;
-    const snapHuntStyle = rand() > 0.48; // varies between taut predatory snap-dart vs slow prowling stalk!
 
-    const waypoints = [];
+    const resolvedSpots = [];
     for (const spot of spots) {
       const wp = resolveSpotCoords(spot);
-      if (wp) waypoints.push(wp);
-    }
-    // Vary waypoint visiting order per scanSeed so repeated scans never play the exact same sequence!
-    if (waypoints.length > 1) {
-      const shift = Math.floor(rand() * waypoints.length);
-      if (shift > 0) waypoints.push(...waypoints.splice(0, shift));
-      if (reverseOrder) waypoints.reverse();
+      if (wp) resolvedSpots.push(wp);
     }
 
-    // Broad set of perimeter margin anchors shuffled uniquely per scanSeed!
-    const roamCandidates = [
-      [0.09, 0.20],
-      [0.10, 0.52],
-      [0.11, 0.80],
-      [0.36, 0.06],
-      [0.62, 0.07],
-      [0.40, 0.93],
-      [0.64, 0.92],
-      [0.90, 0.18],
-      [0.91, 0.50],
-      [0.89, 0.82],
-    ];
-    for (let i = roamCandidates.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      [roamCandidates[i], roamCandidates[j]] = [roamCandidates[j], roamCandidates[i]];
-    }
-    const validRoam = [];
-    for (const [ux, uy] of roamCandidates) {
-      const rxp = ux * width;
-      const ryp = uy * height;
-      if (pointInPoly(rxp, ryp, boardPoly)) continue;
-      if (pointInPoly(rxp, ryp, hudPixelCorners)) continue;
-      if (waypoints.some(w => Math.hypot(w.x - rxp, w.y - ryp) < Math.min(width, height) * 0.14)) continue;
-      validRoam.push({
-        x: rxp,
-        y: ryp,
-        rx: Math.max(38, Math.min(78, Math.min(width, height) * (0.065 + rand() * 0.03))),
-        ry: Math.max(24, Math.min(54, Math.min(width, height) * (0.042 + rand() * 0.025))),
-        isFinding: false,
-        isOffProjector: false,
-        theme: null,
-        dwellSec: snapHuntStyle ? (0.35 + rand() * 0.35) : (0.65 + rand() * 0.45),
-      });
-    }
-
-    // Build a unique hunt path per scan (sometimes sweeping 2 roam points before snapping to a finding!)
-    const path = [];
-    if (waypoints.length) {
-      let roamPtr = 0;
-      const leadWithRoam = rand() > 0.45;
-      if (leadWithRoam && validRoam.length) {
-        path.push(validRoam[roamPtr++ % validRoam.length]);
-      }
-      for (let i = 0; i < waypoints.length; i++) {
-        path.push(waypoints[i]);
-        if (validRoam.length) {
-          path.push(validRoam[roamPtr++ % validRoam.length]);
-          if (snapHuntStyle && validRoam.length > 2 && i === 0) {
-            path.push(validRoam[roamPtr++ % validRoam.length]);
-          }
-        }
-      }
-    } else {
-      for (const r of validRoam.slice(0, 5)) path.push(r);
-    }
-    if (!path.length) return;
-
-    // Variable glide cadence & per-scan start offset so the show never starts at the same spot!
-    const glideSec = snapHuntStyle ? 1.10 : 1.55;
-    const segDurs = path.map(wp => glideSec + wp.dwellSec);
-    const totalCycle = segDurs.reduce((s, d) => s + d, 0);
-    const timeOffset = rand() * totalCycle;
-    let cycleT = (((t + timeOffset) % totalCycle) + totalCycle) % totalCycle;
-    let curIdx = 0;
-    for (let i = 0; i < path.length; i++) {
-      if (cycleT < segDurs[i]) { curIdx = i; break; }
-      cycleT -= segDurs[i];
-    }
-    const prevIdx = (curIdx - 1 + path.length) % path.length;
-    const fromWp = path[prevIdx];
-    const toWp = path[curIdx];
-
-    const roamRgb = samplePredatoryRoamRgb(t, roamColorOffset);
-    const defaultCore = [245, 168, 152];
-    const fromRgb = fromWp.theme ? fromWp.theme.rgb : roamRgb;
-    const toRgb = toWp.theme ? toWp.theme.rgb : roamRgb;
-    const fromCore = fromWp.theme ? fromWp.theme.coreRgb : defaultCore;
-    const toCore = toWp.theme ? toWp.theme.coreRgb : defaultCore;
-
-    let curX = toWp.x;
-    let curY = toWp.y;
-    let curRx = toWp.rx;
-    let curRy = toWp.ry;
-    let curAngle = 0;
-    let lockAmount = 0;
-    let curRgb = toRgb;
-    let curCoreRgb = toCore;
-    let sharpness = 0.25;
-
-    if (cycleT < glideSec && path.length > 1) {
-      const f = cycleT / glideSec;
-      // Predatory stalking snap-ease: swift hunt acceleration, razor halt onto target
-      const ease = snapHuntStyle
-        ? (f < 0.5 ? 4 * f * f * f : 1 - Math.pow(-2 * f + 2, 3) / 2)
-        : (f * f * (3 - 2 * f));
-      const mx = (fromWp.x + toWp.x) * 0.5;
-      const my = (fromWp.y + toWp.y) * 0.5;
-      const ddx = toWp.x - fromWp.x;
-      const ddy = toWp.y - fromWp.y;
-      const arcFlip = reverseOrder ? -1 : 1;
-      const arcMag = snapHuntStyle ? 0.08 : 0.16;
-      const arcSign = (curIdx % 2 === 0 ? 1 : -1) * arcFlip * arcMag;
-      const ctrlX = mx - ddy * arcSign;
-      const ctrlY = my + ddx * arcSign;
-      const inv = 1 - ease;
-      curX = inv * inv * fromWp.x + 2 * inv * ease * ctrlX + ease * ease * toWp.x;
-      curY = inv * inv * fromWp.y + 2 * inv * ease * ctrlY + ease * ease * toWp.y;
-
-      const tanX = 2 * inv * (ctrlX - fromWp.x) + 2 * ease * (toWp.x - ctrlX);
-      const tanY = 2 * inv * (ctrlY - fromWp.y) + 2 * ease * (toWp.y - ctrlY);
-      const travelAngle = Math.hypot(tanX, tanY) > 1e-3 ? Math.atan2(tanY, tanX) : 0;
-
-      // Elongate into a taut razor searchlight slit mid-sweep (never a bouncy bubble!)
-      const midFlight = Math.sin(ease * Math.PI);
-      const baseRx = fromWp.rx + (toWp.rx - fromWp.rx) * ease;
-      const baseRy = fromWp.ry + (toWp.ry - fromWp.ry) * ease;
-      curRx = baseRx * (1 + 0.42 * midFlight);
-      curRy = baseRy * (1 - 0.30 * midFlight);
-      curAngle = travelAngle * midFlight;
-      curRgb = lerpRgb(fromRgb, toRgb, ease);
-      curCoreRgb = lerpRgb(fromCore, toCore, ease);
-      lockAmount = toWp.isFinding ? Math.max(0, (f - 0.72) / 0.28) * 0.65 : 0;
-      sharpness = 0.15 + lockAmount * 0.75;
-    } else {
-      const dwellF = (cycleT - glideSec) / Math.max(0.1, toWp.dwellSec);
-      const fadeIn = Math.min(1, dwellF / 0.14);
-      const fadeOut = Math.min(1, (1 - dwellF) / 0.14);
-      const env = Math.min(fadeIn, fadeOut);
-      lockAmount = toWp.isFinding ? Math.max(0.28, env) : 0.16 * env;
-
-      // Cold micro-tracking jitter on findings vs deliberate horizontal prowling sweep on patrol
-      const driftR = toWp.isFinding ? 2.5 : 12;
-      curX = toWp.x + Math.cos(t * 2.2 + seedPhase) * driftR;
-      curY = toWp.y + Math.sin(t * 1.4 - seedPhase) * driftR * 0.55;
-      curRx = toWp.rx * (toWp.isFinding ? (1.03 - 0.04 * lockAmount) : (1.12 + 0.08 * Math.sin(t * 1.8)));
-      curRy = toWp.ry * (toWp.isFinding ? (1.03 - 0.04 * lockAmount) : (0.86 - 0.06 * Math.sin(t * 1.8)));
-      curAngle = toWp.isFinding ? 0 : Math.sin(t * 0.75 + seedPhase) * 0.28;
-      curRgb = toWp.theme ? lerpRgb(roamRgb, toWp.theme.rgb, 0.45 + 0.55 * lockAmount) : roamRgb;
-      curCoreRgb = toWp.theme ? toWp.theme.coreRgb : defaultCore;
-      sharpness = toWp.isFinding ? (0.45 + 0.55 * lockAmount) : 0.18;
-    }
-
-    const [origX, origY] = findBoardPerimeterAnchor(boardPoly, curX, curY, width * 0.5, height * 0.5);
+    const timeline = computeOffBoardScanTimeline(resolvedSpots, { scanSeed, elapsedSec });
 
     c.save();
     try {
       // Strict exclusion mask: keep both the Xeno Hive HUD (+10px) AND the main game board clear
-      // so the off-board searchlight cone NEVER bleeds onto the board or Trigger Pad!
+      // so off-board searchlight cones & persistent Hive markings NEVER bleed onto the board or Trigger Pad!
       c.beginPath();
       c.rect(0, 0, width, height);
       if (Array.isArray(hudPixelCorners) && hudPixelCorners.length === 4) {
@@ -1015,6 +1172,95 @@ function createXenoHudController() {
       }
       c.clip("evenodd");
 
+      // Case 1: 0 real off-board findings yet -> clean ship-perimeter volumetric sweep (NO confusing blank-table lens!)
+      if (timeline.mode === "perimeter_sweep") {
+        drawPerimeterSweepOnly(c, width, height, boardPoly, now, alpha, seedPhase);
+        return;
+      }
+
+      // Case 2: Real off-board player-board findings -> hunt from target to target AND leave persistent
+      //         living category-specific Hive markings + descriptions behind on every visited board!
+      const ordered = timeline.orderedSpots;
+      const activeIdx = timeline.activeIndex;
+      const prevIdx = timeline.prevIndex;
+      const toWp = ordered[activeIdx];
+      const visitedSet = new Set(timeline.visitedIndices);
+
+      // 2a. Render persistent "MARKED BY THE HIVE" animations on EVERY previously visited finding
+      for (const idx of timeline.visitedIndices) {
+        if (idx === activeIdx) continue;
+        drawPersistentOffBoardMark(c, width, height, ordered[idx], {
+          now,
+          alpha,
+          isActive: false,
+          hudPixelCorners,
+          boardPoly,
+        });
+      }
+
+      // 2b. Compute active searchlight cone geometry directly targeting `toWp`
+      const roamRgb = samplePredatoryRoamRgb(t, roamColorOffset);
+      const defaultCore = [245, 168, 152];
+      const toRgb = toWp.theme ? toWp.theme.rgb : roamRgb;
+      const toCore = toWp.theme ? toWp.theme.coreRgb : defaultCore;
+
+      let curX = toWp.x;
+      let curY = toWp.y;
+      let curRx = toWp.rx;
+      let curRy = toWp.ry;
+      let curAngle = 0;
+      let lockAmount = 1.0;
+      let curRgb = toRgb;
+      let curCoreRgb = toCore;
+      let sharpness = 0.85;
+
+      if (timeline.phase === "sweep") {
+        // Start from previous finding, or on Finding #0 emerge smoothly from the nearest ship hull edge!
+        const [hullOrigX, hullOrigY] = findBoardPerimeterAnchor(boardPoly, toWp.x, toWp.y, width * 0.5, height * 0.5);
+        const fromX = prevIdx >= 0 ? ordered[prevIdx].x : hullOrigX;
+        const fromY = prevIdx >= 0 ? ordered[prevIdx].y : hullOrigY;
+        const fromRgb = prevIdx >= 0 && ordered[prevIdx].theme ? ordered[prevIdx].theme.rgb : roamRgb;
+        const fromCore = prevIdx >= 0 && ordered[prevIdx].theme ? ordered[prevIdx].theme.coreRgb : defaultCore;
+
+        const f = timeline.phaseProgress;
+        const ease = f < 0.5 ? 4 * f * f * f : 1 - Math.pow(-2 * f + 2, 3) / 2;
+        const mx = (fromX + toWp.x) * 0.5;
+        const my = (fromY + toWp.y) * 0.5;
+        const ddx = toWp.x - fromX;
+        const ddy = toWp.y - fromY;
+        const arcSign = (activeIdx % 2 === 0 ? 1 : -1) * 0.07;
+        const ctrlX = mx - ddy * arcSign;
+        const ctrlY = my + ddx * arcSign;
+        const inv = 1 - ease;
+        curX = inv * inv * fromX + 2 * inv * ease * ctrlX + ease * ease * toWp.x;
+        curY = inv * inv * fromY + 2 * inv * ease * ctrlY + ease * ease * toWp.y;
+        curRx = toWp.rx;
+        curRy = toWp.ry;
+        curRgb = lerpRgb(fromRgb, toRgb, ease);
+        curCoreRgb = lerpRgb(fromCore, toCore, ease);
+        // Zero aperture mid-flight (clean searchlight beam only); ramps smoothly in the final 18% on approach
+        lockAmount = f > 0.82 ? ((f - 0.82) / 0.18) * 0.30 : 0;
+        sharpness = 0.45 + lockAmount * 0.45;
+      } else if (timeline.phase === "acquire") {
+        const f = timeline.phaseProgress;
+        const snap = 1 - Math.pow(1 - f, 3);
+        lockAmount = 0.30 + 0.70 * snap;
+        curRx = toWp.rx * (1.06 - 0.06 * snap);
+        curRy = toWp.ry * (1.06 - 0.06 * snap);
+        curRgb = lerpRgb(roamRgb, toRgb, 0.55 + 0.45 * snap);
+        curCoreRgb = toCore;
+        sharpness = 0.65 + 0.30 * snap;
+      } else {
+        // Inspect dwell: steady predatory lock with ultra-subtle organic tracking tremor
+        lockAmount = 1.0;
+        curX = toWp.x + Math.cos(t * 2.1 + seedPhase) * 1.8;
+        curY = toWp.y + Math.sin(t * 1.5 - seedPhase) * 1.2;
+        curRgb = toRgb;
+        curCoreRgb = toCore;
+        sharpness = 0.92;
+      }
+
+      const [origX, origY] = findBoardPerimeterAnchor(boardPoly, curX, curY, width * 0.5, height * 0.5);
       drawOffBoardSearchlightCone(c, width, height, {
         origX,
         origY,
@@ -1028,12 +1274,23 @@ function createXenoHudController() {
         coreRgb: curCoreRgb,
         lockAmount,
         seedPhase,
-        isOffProjector: Boolean(toWp.isOffProjector && cycleT >= glideSec * 0.72),
-        findingTheme: toWp.isFinding ? toWp.theme : null,
-        hudPixelCorners,
         now,
         alpha,
       });
+
+      // 2c. Draw the active persistent Hive mark + Threat Dossier Plate on `activeIdx` once locked (or revisited!)
+      if (visitedSet.has(activeIdx)) {
+        const activeMarkAlpha = timeline.phase === "acquire"
+          ? alpha * (0.45 + 0.55 * timeline.phaseProgress)
+          : alpha;
+        drawPersistentOffBoardMark(c, width, height, toWp, {
+          now,
+          alpha: activeMarkAlpha,
+          isActive: timeline.phase !== "sweep",
+          hudPixelCorners,
+          boardPoly,
+        });
+      }
     } finally {
       c.restore();
     }
@@ -1050,13 +1307,15 @@ function createXenoHudController() {
   }
 
   // Menacing classic on-board crimson laser sweep with per-scan choreography variety
-  // ("sweep_lr", "sweep_rl", "sweep_tb", "dual_pincer") + live AI Scout room lock-on flares!
+  // ("sweep_lr", "sweep_rl", "sweep_tb", "dual_pincer") + persistent live AI Scout room lock-ons!
   function drawFullBoardScanningSweep(c, width, height, now, alpha = 1, {
     includeDarkVeil = true,
     scanFocus = null,
     findRoomByName = null,
+    elapsedSec = 0,
   } = {}) {
     const t = now * 0.001;
+    const sweepT = Math.max(0, Number(elapsedSec) || 0);
     const choreography = scanFocus?.choreography || "sweep_lr";
     const seedPhase = ((Number(scanFocus?.scanSeed) || 0) % 997) * 0.013;
     const flick = samplePredatoryFlicker(t, seedPhase);
@@ -1145,21 +1404,24 @@ function createXenoHudController() {
         c.shadowBlur = 0;
       };
 
-      // Compute primary sweep front(s) & proximity function for live scouted room lock-ons
+      // Compute primary sweep front(s) & proximity/passed functions for persistent scouted room lock-ons
       let proximityToBeam = () => 0;
+      let hasBeamPassed = () => sweepT >= 1.5;
       if (choreography === "sweep_rl") {
-        const progress = 1.14 - ((t * 0.40) % 1.28);
+        const progress = 1.14 - ((sweepT * 0.40) % 1.28);
         const bx = progress * width;
         drawVerticalBeam(bx, -1);
         proximityToBeam = (cx) => Math.max(0, 1 - Math.abs(cx - bx) / (width * 0.22));
+        hasBeamPassed = (cx) => sweepT * 0.40 >= 1.28 || cx >= bx;
       } else if (choreography === "sweep_tb") {
-        const progress = ((t * 0.44) % 1.28) - 0.14;
+        const progress = ((sweepT * 0.44) % 1.28) - 0.14;
         const by = progress * height;
         drawHorizontalBeam(by, 1);
         proximityToBeam = (_cx, cy) => Math.max(0, 1 - Math.abs(cy - by) / (height * 0.24));
+        hasBeamPassed = (_cx, cy) => sweepT * 0.44 >= 1.28 || cy <= by;
       } else if (choreography === "dual_pincer") {
         // Two menacing crimson beams sweeping inward from opposite bulkheads!
-        const p = ((t * 0.34) % 1.15);
+        const p = ((sweepT * 0.34) % 1.15);
         const bxL = (p * 0.56 - 0.04) * width;
         const bxR = (1.04 - p * 0.56) * width;
         drawVerticalBeam(bxL, 1);
@@ -1168,15 +1430,17 @@ function createXenoHudController() {
           0,
           1 - Math.min(Math.abs(cx - bxL), Math.abs(cx - bxR)) / (width * 0.20),
         );
+        hasBeamPassed = (cx) => sweepT * 0.34 >= 1.15 || cx <= bxL || cx >= bxR;
       } else {
-        const progress = ((t * 0.42) % 1.28) - 0.14;
+        const progress = ((sweepT * 0.42) % 1.28) - 0.14;
         const bx = progress * width;
         drawVerticalBeam(bx, 1);
         proximityToBeam = (cx) => Math.max(0, 1 - Math.abs(cx - bx) / (width * 0.22));
+        hasBeamPassed = (cx) => sweepT * 0.42 >= 1.28 || cx <= bx;
       }
 
-      // Live AI Scout / Telemetry room lock-on flares on the board (makes every scan visibly react
-      // to real rooms — Larvae, Intruders, Combat Contact, Movement — differently each turn!)
+      // Live AI Scout / Telemetry room lock-on flares on the board: once the crimson sweep crosses a
+      // scouted room, it REMAINS marked with a subtle pulsing lock-on outline & crisp micro-tag for the rest of the scan!
       const focusRooms = Array.isArray(scanFocus?.rooms) ? scanFocus.rooms : [];
       if (focusRooms.length && typeof findRoomByName === "function") {
         for (let idx = 0; idx < focusRooms.length; idx++) {
@@ -1186,14 +1450,17 @@ function createXenoHudController() {
           const ctr = roomCentroid(roomObj, width, height);
           if (!ctr) continue;
           const prox = proximityToBeam(ctr[0], ctr[1]);
-          // Subtle lingering predatory pulse on the highest-priority scouted rooms, flaring hot as the laser crosses!
-          const basePulse = (idx < 2 ? 0.28 : 0.14) * (0.55 + 0.45 * Math.sin(t * 3.8 + idx * 1.9 + seedPhase));
-          const flare = Math.min(1, basePulse + prox * 0.85);
+          const marked = hasBeamPassed(ctr[0], ctr[1]);
+          // Once swept, retain a persistent menacing lock-on glow that flares hot whenever the laser re-crosses
+          const persistPulse = marked
+            ? (idx < 3 ? 0.54 : 0.38) * (0.72 + 0.28 * Math.sin(t * 3.4 + idx * 1.9 + seedPhase))
+            : 0;
+          const flare = Math.min(1, persistPulse + prox * 0.90);
           if (flare <= 0.08) continue;
 
           const isLarvaCue = typeof item.cue === "string" && item.cue.includes("LARVA");
           const strokeCol = isLarvaCue ? `rgba(214, 34, 114, ${0.88 * flare})` : `rgba(235, 28, 52, ${0.86 * flare})`;
-          const fillCol = isLarvaCue ? `rgba(170, 18, 86, ${0.22 * flare})` : `rgba(195, 16, 36, ${0.20 * flare})`;
+          const fillCol = isLarvaCue ? `rgba(170, 18, 86, ${0.22 * flare})` : `rgba(195, 16, 36, ${0.19 * flare})`;
 
           if (traceRoomPoly(c, roomObj, width, height)) {
             c.fillStyle = fillCol;
@@ -1219,6 +1486,25 @@ function createXenoHudController() {
             c.lineTo(x0, y0);
             c.lineTo(x0 - sx * cl, y0);
             c.stroke();
+          }
+
+          // Compact micro-tag below brackets for top scouted rooms once marked (e.g. "LARVA + CREW", "PREY CONTACT")
+          if (marked && item.cue && idx < 3) {
+            const fs = Math.max(8, Math.min(11, Math.round(width * 0.009)));
+            c.font = `800 ${fs}px monospace`;
+            const tw = c.measureText(item.cue).width + 10;
+            const th = fs + 6;
+            const bx = ctr[0] - tw / 2;
+            const by = ctr[1] + r + 5;
+            c.fillStyle = isLarvaCue ? "rgba(22, 3, 13, 0.90)" : "rgba(18, 2, 5, 0.90)";
+            c.strokeStyle = strokeCol;
+            c.lineWidth = 1.1;
+            c.fillRect(bx, by, tw, th);
+            c.strokeRect(bx, by, tw, th);
+            c.fillStyle = isLarvaCue ? "#f7bad4" : "#ffc0ca";
+            c.textAlign = "center";
+            c.textBaseline = "middle";
+            c.fillText(item.cue, ctr[0], by + th / 2 + 0.5);
           }
         }
       }
@@ -1258,6 +1544,11 @@ function createXenoHudController() {
       if (spotlightAlpha <= 0.004) lastSpotlightHighlights = null;
     }
 
+    if (wantScan && !wasWantBoardScan) {
+      boardScanStartedAtNow = now;
+    }
+    wasWantBoardScan = wantScan;
+
     if (wantScan && match?.scanFocus) {
       lastScanFocus = match.scanFocus;
     } else if (scanSweepAlpha <= 0.004) {
@@ -1288,10 +1579,11 @@ function createXenoHudController() {
 
     if (scanSweepAlpha > 0.005) {
       const scanEase = scanSweepAlpha * scanSweepAlpha * (3 - 2 * scanSweepAlpha);
-      // Menacing on-board crimson scanning sweep + live AI Scout room lock-on flares
+      // Menacing on-board crimson scanning sweep + persistent live AI Scout room lock-ons
       drawFullBoardScanningSweep(c, width, height, now, scanEase, {
         scanFocus: lastScanFocus,
         findRoomByName,
+        elapsedSec: Math.max(0, (now - boardScanStartedAtNow) * 0.001),
       });
     }
 
@@ -2611,7 +2903,7 @@ function createXenoHudController() {
       pixelCorners = boardCorners.map(([u, v]) => [m.boardX + u * m.boardW, m.boardY + v * m.boardH]);
     }
 
-    // Track off-board focus fade & draw ONLY off-board bio-iris locks outside the game board & HUD!
+    // Track off-board focus fade & draw ONLY off-board searchlight + persistent Hive markings outside the board & HUD!
     const hudDt = lastHudFrameNow > 0 ? Math.min(80, Math.max(4, now - lastHudFrameNow)) : 16;
     lastHudFrameNow = now;
     const wantTableScan = Boolean(
@@ -2624,14 +2916,26 @@ function createXenoHudController() {
     if (wantTableScan && match.scanFocus) {
       lastScanFocus = match.scanFocus;
     }
+    const activeScanFocus = wantTableScan ? (match.scanFocus ?? lastScanFocus) : lastScanFocus;
+    const activeSpotCount = Array.isArray(activeScanFocus?.tableSpots) ? activeScanFocus.tableSpots.length : 0;
+    const scanKey = `${activeScanFocus?.scanSeed ?? "none"}|${activeSpotCount > 0 ? 1 : 0}`;
+    if (wantTableScan && (!wasWantTableScan || scanKey !== lastTrackedScanKey)) {
+      scanStartedAtNow = now;
+      lastTrackedScanKey = scanKey;
+    } else if (!wantTableScan && tableScanAlpha <= 0.005) {
+      lastTrackedScanKey = "";
+    }
+    wasWantTableScan = wantTableScan;
+
     if (tableScanAlpha > 0.005) {
       const scanEase = tableScanAlpha * tableScanAlpha * (3 - 2 * tableScanAlpha);
       drawOffBoardScanFocusLayer(c, width, height, {
         now,
         alpha: scanEase,
+        elapsedSec: Math.max(0, (now - scanStartedAtNow) * 0.001),
         hudPixelCorners: pixelCorners,
         boardPoly,
-        scanFocus: wantTableScan ? (match.scanFocus ?? lastScanFocus) : lastScanFocus,
+        scanFocus: activeScanFocus,
         output,
         dashMetrics,
         remapPoint: activeRemap,

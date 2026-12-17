@@ -6,12 +6,16 @@ import path from "node:path";
 
 import {
   buildLocalScanFocus,
+  computeOffBoardScanTimeline,
   createInitialXenoMatch,
+  getFindingSubCaption,
   getXenoTriggerWellSubRect,
   mergeKnownTableSpots,
   normalizeCameraSpot,
   normalizeXenoAiHudLayout,
+  OFF_BOARD_SCAN_TIMING,
 } from "../src/app/lib/domain/xeno-ai.js";
+import { createOutputXenoAudio } from "../src/app/runtime/output-receiver/output-xeno-audio.js";
 import {
   detectCyanCalibrationQuad,
   expandOrientedQuad,
@@ -24,6 +28,7 @@ import {
   buildFastScoutPrompt,
   buildFastScoutSystemPrompt,
   buildXenoSystemPrompt,
+  buildXenoTurnPrompt,
 } from "../src/server/xeno-ai-prompts.mjs";
 import { createXenoAiEngine } from "../src/server/xeno-ai-engine.mjs";
 
@@ -475,4 +480,168 @@ test("Player-board anatomy rules, Slime vs Signal guard, standalone Larva priori
     await new Promise(r => setTimeout(r, 40));
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 }).catch(() => {});
   }
+});
+
+test("Persistent off-board Hive scan timeline, color-ring tactical prompts, and show-synced Nemesis scan audio", async () => {
+  // 1. Empty spots -> perimeter_sweep (no blank-table lens stops!)
+  const emptyTl = computeOffBoardScanTimeline([], { scanSeed: 123, elapsedSec: 1.5 });
+  assert.equal(emptyTl.mode, "perimeter_sweep");
+  assert.deepEqual(emptyTl.visitedIndices, []);
+
+  // 2. Multi-spot findings -> sweep -> acquire -> inspect with cumulative persistent visitedIndices!
+  const spots = [
+    { id: "s0", category: "slime", label: "SLIME · PSYCHOLOGIN" },
+    { id: "s1", category: "wound", label: "WOUND · MECHANIKER" },
+    { id: "s2", category: "larva", label: "LARVA · PILOTIN" },
+  ];
+  const { sweepSec, stepDur } = OFF_BOARD_SCAN_TIMING;
+  const tSweep0 = computeOffBoardScanTimeline(spots, { scanSeed: 777, elapsedSec: 0.4 });
+  assert.equal(tSweep0.mode, "finding_hunt");
+  assert.equal(tSweep0.activeIndex, 0);
+  assert.equal(tSweep0.phase, "sweep");
+  assert.deepEqual(tSweep0.visitedIndices, []);
+
+  const tLock0 = computeOffBoardScanTimeline(spots, { scanSeed: 777, elapsedSec: sweepSec + 0.15 });
+  assert.equal(tLock0.activeIndex, 0);
+  assert.equal(tLock0.phase, "acquire");
+  assert.deepEqual(tLock0.visitedIndices, [0]);
+
+  const tLock1 = computeOffBoardScanTimeline(spots, { scanSeed: 777, elapsedSec: stepDur + sweepSec + 0.8 });
+  assert.equal(tLock1.activeIndex, 1);
+  assert.equal(tLock1.phase, "inspect");
+  assert.deepEqual(tLock1.visitedIndices, [0, 1], "Spot 0 must remain persistently marked while inspecting Spot 1");
+
+  const tLock2 = computeOffBoardScanTimeline(spots, { scanSeed: 777, elapsedSec: stepDur * 2 + sweepSec + 0.8 });
+  assert.equal(tLock2.activeIndex, 2);
+  assert.deepEqual(tLock2.visitedIndices, [0, 1, 2], "All 3 visited spots must stay persistently marked simultaneously");
+
+  // Finding sub-captions & 30-char character-attributed labels
+  assert.equal(getFindingSubCaption("slime"), "SLIMED · EXTREME DANGER");
+  assert.equal(getFindingSubCaption("wound"), "CRITICAL TRAUMA");
+  assert.equal(getFindingSubCaption("larva"), "PARASITE HOST · LETHAL");
+  const attrSpot = normalizeCameraSpot({ cx: 0.12, cy: 0.62, cw: 0.14, ch: 0.18, category: "wound", label: "SERIOUS WOUND · MECHANIKER" });
+  assert.equal(attrSpot.label, "SERIOUS WOUND · MECHANIKER");
+
+  // 3. Tactical Color-Ring <-> Off-Board Player Board mapping in System, Turn & Fast Scout prompts
+  for (const diff of ["ruthless", "tactical", "cinematic"]) {
+    const sys = buildXenoSystemPrompt({ boardId: "nemesis-board-b", difficulty: diff });
+    assert.match(sys, /CHARACTER COLOR <-> MINIATURE BASE-RING MAPPING/i);
+    assert.match(sys, /White.*Psychologin/i);
+    assert.match(sys, /Orange.*Mechaniker/i);
+    assert.match(sys, /Green.*Pilotin/i);
+  }
+  const matchState = createInitialXenoMatch({ boardId: "nemesis-board-b", random: () => 0.2 });
+  matchState.knownTableSpots = [
+    { cx: 0.12, cy: 0.62, cw: 0.14, ch: 0.18, category: "slime", label: "SLIME · PSYCHOLOGIN", weight: 0.9, updatedTurn: 1 },
+  ];
+  const turnPrompt = buildXenoTurnPrompt({ state: matchState, boardObservation: null });
+  assert.match(turnPrompt, /RECENTLY SCOUTED OFF-BOARD PLAYER-BOARD FINDINGS/i);
+  assert.match(turnPrompt, /SLIME · PSYCHOLOGIN/);
+  assert.match(turnPrompt, /White=Psychologin, Orange=Mechaniker/i);
+
+  const scoutSys = buildFastScoutSystemPrompt();
+  assert.match(scoutSys, /SLIME · PSYCHOLOGIN/);
+  assert.match(scoutSys, /WOUND · MECHANIKER/);
+
+  // 4. Show-synchronized Nemesis scan audio reacts to live scanFocus & plays ship ambience + category alien cues!
+  const playedBuffers = [];
+  const makeGain = () => ({
+    gain: {
+      value: 0.3,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      cancelScheduledValues() {},
+      setTargetAtTime() {},
+    },
+    connect() {},
+    disconnect() {},
+  });
+  const makeFilter = () => ({
+    type: "lowpass",
+    frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+    Q: { setValueAtTime() {} },
+    connect() {},
+    disconnect() {},
+  });
+  const fakeCtx = {
+    state: "running",
+    currentTime: 0,
+    sampleRate: 22050,
+    destination: {},
+    createGain: makeGain,
+    createBiquadFilter: makeFilter,
+    createOscillator: () => ({
+      type: "sine",
+      frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+      connect() {},
+      start() {},
+      stop() {},
+      disconnect() {},
+    }),
+    createConvolver: () => ({ buffer: null, connect() {}, disconnect() {} }),
+    createBuffer: (ch, len) => ({
+      duration: len / 22050,
+      getChannelData: () => new Float32Array(len),
+    }),
+    createBufferSource: () => {
+      const src = {
+        buffer: null,
+        loop: false,
+        playbackRate: { setValueAtTime() {} },
+        connect() {},
+        disconnect() {},
+        addEventListener() {},
+        start() {
+          if (src.buffer?._assetPath) playedBuffers.push(src.buffer._assetPath);
+        },
+        stop() {},
+      };
+      return src;
+    },
+  };
+  const audio = createOutputXenoAudio({
+    getOutput: () => fakeCtx,
+    readSound: async (assetPath) => ({ duration: 2.4, _assetPath: assetPath }),
+    wakeOutput: async () => {},
+    getReadyAt: () => 0,
+  });
+
+  // Start scanning in perimeter mode (0 spots) -> loads hull + ventilation + boardScan
+  audio.updateSnapshot({
+    enabled: true,
+    config: { audio: { soundEffects: true, voiceEnabled: false, volume: 0.85 } },
+    match: {
+      phase: "scanning",
+      scanFocus: { source: "local", updatedAt: Date.now(), scanSeed: 55, rooms: [], tableSpots: [] },
+      audioCue: { id: "cue-scan-1", kind: "scanning", createdAt: Date.now() },
+    },
+  });
+  await new Promise(r => setTimeout(r, 40));
+  assert.ok(playedBuffers.some(p => p.includes("nemesis-hull.ogg")), "Nemesis hull ambience bed must run during scan");
+  assert.ok(playedBuffers.some(p => p.includes("nemesis-ventilation.ogg")), "Nemesis ventilation bed must run during scan");
+
+  // Mid-scan Live AI Scout discovers a SLIME finding -> updateFocus switches into synchronized finding_hunt!
+  audio.updateSnapshot({
+    enabled: true,
+    config: { audio: { soundEffects: true, voiceEnabled: false, volume: 0.85 } },
+    match: {
+      phase: "thinking",
+      scanFocus: {
+        source: "ai_scout",
+        updatedAt: Date.now() + 10,
+        scanSeed: 55,
+        rooms: [{ room: "011", weight: 0.9, cue: "LARVA + CREW" }],
+        tableSpots: [{ id: "scout-0", px: 0.14, py: 0.65, category: "slime", label: "SLIME · PSYCHOLOGIN" }],
+      },
+      audioCue: { id: "cue-scan-1", kind: "scanning", createdAt: Date.now() },
+    },
+  });
+  // Wait past sweepSec (1.05s) so the synchronized acquire moment fires the slime duct-hiss cue!
+  await new Promise(r => setTimeout(r, 1280));
+  assert.ok(
+    playedBuffers.some(p => p.includes("nemesis-alien-duct-hiss.ogg")),
+    `Expected slime duct-hiss synced at acquire lock, played: ${playedBuffers.join(", ")}`,
+  );
+  audio.stop();
 });

@@ -1351,7 +1351,7 @@ function normalizeSpotLabel(raw, category = null) {
     .replace(/[\r\n\t]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 26)
+    .slice(0, 30)
     .toUpperCase();
   if (cleaned) {
     // Guard against generic "CREW SIGNAL" / bare "SIGNAL" accidentally stamped onto Slime or generic boards
@@ -1829,4 +1829,110 @@ export function mergeAiScoutScanFocus(baseFocus, scoutResult, {
     rooms: scoutRooms.length ? scoutRooms : (baseFocus?.rooms ?? []),
     tableSpots: scoutSpots.length ? scoutSpots : (baseFocus?.tableSpots ?? []),
   });
+}
+
+export function getFindingSubCaption(category) {
+  switch (String(category || "").toLowerCase()) {
+    case "slime": return "SLIMED · EXTREME DANGER";
+    case "wound": return "CRITICAL TRAUMA";
+    case "larva": return "PARASITE HOST · LETHAL";
+    case "contamination": return "INFECTION RISK";
+    case "ammo": return "EXPOSED · LOW AMMO";
+    case "hazard": return "ACTIVE HAZARD";
+    default: return null;
+  }
+}
+
+export const OFF_BOARD_SCAN_TIMING = Object.freeze({
+  sweepSec: 1.05,
+  acquireSec: 0.45,
+  inspectSec: 2.25,
+  stepDur: 3.75,
+});
+
+function createTimelinePrng(seed) {
+  let s = (Math.abs(Math.trunc(Number(seed) || 0)) ^ 0x9e3779b9) >>> 0;
+  if (!s) s = 0x51a7c3d1;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
+
+// Shared deterministic off-board scan show timeline used by BOTH runtime-xeno-hud.js (visuals)
+// and output-xeno-audio.js (audio) so every searchlight sweep, lock-on thud, alien cue, and
+// persistent Hive marking stays tightly synchronized without extra network messages.
+export function computeOffBoardScanTimeline(spots, { scanSeed = 0, elapsedSec = 0 } = {}) {
+  const validSpots = Array.isArray(spots) ? spots.filter(Boolean) : [];
+  const { sweepSec, acquireSec, inspectSec, stepDur } = OFF_BOARD_SCAN_TIMING;
+  if (!validSpots.length) {
+    return {
+      mode: "perimeter_sweep",
+      orderedSpots: [],
+      activeIndex: -1,
+      prevIndex: -1,
+      phase: "sweep",
+      phaseProgress: 0,
+      visitedIndices: [],
+      cycleNumber: 0,
+      stepIndex: 0,
+      sweepSec,
+      acquireSec,
+      inspectSec,
+      stepDur,
+    };
+  }
+
+  const orderedSpots = [...validSpots];
+  if (orderedSpots.length > 1) {
+    const rand = createTimelinePrng(scanSeed);
+    const shift = Math.floor(rand() * orderedSpots.length);
+    if (shift > 0) orderedSpots.push(...orderedSpots.splice(0, shift));
+    if (rand() > 0.5) orderedSpots.reverse();
+  }
+
+  const elapsed = Math.max(0, Number(elapsedSec) || 0);
+  const stepIndex = Math.floor(elapsed / stepDur);
+  const cycleNumber = Math.floor(stepIndex / orderedSpots.length);
+  const activeIndex = stepIndex % orderedSpots.length;
+  const prevIndex = stepIndex === 0 ? -1 : ((stepIndex - 1) % orderedSpots.length);
+  const stepT = elapsed - stepIndex * stepDur;
+
+  let phase = "inspect";
+  let phaseProgress = 0;
+  if (stepT < sweepSec) {
+    phase = "sweep";
+    phaseProgress = Math.max(0, Math.min(1, stepT / sweepSec));
+  } else if (stepT < sweepSec + acquireSec) {
+    phase = "acquire";
+    phaseProgress = Math.max(0, Math.min(1, (stepT - sweepSec) / acquireSec));
+  } else {
+    phase = "inspect";
+    phaseProgress = Math.max(0, Math.min(1, (stepT - sweepSec - acquireSec) / inspectSec));
+  }
+
+  // Every finding whose first lock-on moment has passed stays persistently marked for the rest of the scan!
+  const visitedIndices = [];
+  for (let i = 0; i < orderedSpots.length; i++) {
+    const firstLockSec = i * stepDur + sweepSec;
+    if (elapsed >= firstLockSec) {
+      visitedIndices.push(i);
+    }
+  }
+
+  return {
+    mode: "finding_hunt",
+    orderedSpots,
+    activeIndex,
+    prevIndex,
+    phase,
+    phaseProgress,
+    visitedIndices,
+    cycleNumber,
+    stepIndex,
+    sweepSec,
+    acquireSec,
+    inspectSec,
+    stepDur,
+  };
 }
