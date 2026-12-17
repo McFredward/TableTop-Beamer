@@ -5642,3 +5642,278 @@ body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .pr
     gap: 9px;
   }
 }
+
+/* Never show Dashboard stage chrome / Fullscreen button on /output/ or /ssr projector outputs */
+body[data-output-role="final-output"] .platform-stage-chrome,
+body[data-output-role="final-output"] .platform-fs-top-bar,
+body[data-output-role="final-output"] .platform-fs-dock,
+body[data-output-role="final-output"] .platform-note-inline-editor,
+body[data-ssr-tab="true"] .platform-stage-chrome,
+body[data-ssr-tab="true"] .platform-fs-top-bar,
+body[data-ssr-tab="true"] .platform-fs-dock,
+body[data-ssr-tab="true"] .platform-note-inline-editor {
+  display: none !important;
+}
+
+/* Camera-gated controls: clearly grayed out + hover tooltip works via wrapper */
+.platform-tooltip-wrap {
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.platform-live-switch-wrap {
+  flex: 1 1 auto;
+}
+
+.is-camera-disabled,
+.dir-obsidian button.is-camera-disabled,
+.dir-obsidian select.is-camera-disabled {
+  opacity: 0.48 !important;
+  filter: grayscale(0.45);
+  cursor: not-allowed !important;
+}
+
+.platform-slider-row.is-camera-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.platform-slider-row.is-camera-disabled input[type="range"] {
+  cursor: not-allowed;
+}
+
+/* On the table header with compact Clear all button */
+.platform-on-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dir-obsidian button.platform-on-table-clear,
+.platform-on-table-clear {
+  min-height: 24px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #f87171;
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.dir-obsidian button.platform-on-table-clear:hover,
+.platform-on-table-clear:hover {
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.65);
+  color: #fecdd3;
+}
+
+body.dir-obsidian-light .platform-on-table-clear,
+body.dir-obsidian-light button.platform-on-table-clear {
+  color: #be123c;
+  border-color: rgba(190, 18, 60, 0.35);
+}
+
+body.dir-obsidian-light .platform-on-table-clear:hover,
+body.dir-obsidian-light button.platform-on-table-clear:hover {
+  background: rgba(225, 29, 72, 0.12);
+  border-color: rgba(190, 18, 60, 0.65);
+  color: #9f1239;
+}
+
+/* Fog of War 3x3 animation selector & FX Brush presets grid */
+.platform-fog-fx-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.platform-fx-brush-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.dir-obsidian button.platform-fx-chip,
+.platform-fx-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Floating Inline Note / Label Editor Popover on Board */
+.platform-note-inline-editor {
+  position: absolute;
+  z-index: 34;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 224px;
+  max-width: min(300px, calc(100% - 16px));
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--c-accent);
+  background: var(--c-bg-raised);
+  color: var(--c-text);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+
+.platform-note-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.platform-note-inline-row input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dir-obsidian button.platform-note-inline-btn,
+.platform-note-inline-btn {
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+.platform-note-inline-colors {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Settings -> Animations -> Brush Tab Editor */
+.brush-editor-row-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.25);
+}
+
+.brush-editor-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #22c55e;
+  flex: 0 0 auto;
+}
+
+.brush-editor-status-dot.is-off {
+  background: var(--c-text-3, #64748b);
+  opacity: 0.55;
+}
+
+.dir-obsidian #animation-editor-page .brush-editor-field,
+.brush-editor-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  margin-top: 8px;
+  text-align: left;
+}
+
+.dir-obsidian #animation-editor-page .brush-editor-field .anim-editor-field-label,
+.brush-editor-field .anim-editor-field-label {
+  text-align: left;
+  align-self: flex-start;
+}
+
+.dir-obsidian #animation-editor-page .brush-editor-checkbox,
+.brush-editor-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--c-text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.brush-editor-color-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.brush-editor-color-grid input[type="color"] {
+  width: 100%;
+  height: 36px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  cursor: pointer;
+}
+
+.brush-editor-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.brush-editor-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.brush-editor-slider-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.anim-editor-preview-swatch.brush-editor-preview-swatch {
+  display: block;
+  padding: 0;
+  background: #0b1120;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--c-border-str);
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+  align-self: start;
+}
+
+.anim-editor-preview-swatch.brush-editor-preview-swatch canvas {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: 220px;
+  border-radius: 0;
+  background: #0b1120;
+}
+
+#animation-editor-page .anim-editor-scope-tabs button {
+  padding: 6px 6px;
+}

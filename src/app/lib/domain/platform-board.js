@@ -3,6 +3,8 @@
 // Provides physical scale & unit math, board surface modes, layer presets,
 // parametric shapes (circle/ring/cone/rect/line), object states, and 2.5D elevation.
 
+import { normalizeBrushAnimationsList } from "./brush-animations.js";
+
 export const PLATFORM_SCHEMA = "tt-beamer.platform.v1";
 
 export const GAME_CATEGORIES = Object.freeze(["boardgame", "wargame", "rpg"]);
@@ -619,6 +621,7 @@ export function normalizePlatformConfig(raw) {
         showShadowsOnDashboard: raw.occlusionOptions.showShadowsOnDashboard === true,
       },
     } : {}),
+    ...(Array.isArray(raw.brushAnimations) ? { brushAnimations: normalizeBrushAnimationsList(raw.brushAnimations) } : {}),
   };
 }
 

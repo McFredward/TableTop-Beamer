@@ -3,13 +3,17 @@
 // synchronized across all clients and usable by both users and Game Extensions.
 
 import {
+  BRUSH_BLEND_MODES,
+  BRUSH_EFFECT_KINDS,
+} from "./brush-animations.js";
+import {
   normalizeObjectStates,
   normalizeUnit,
   RENDER_PLANES,
 } from "./platform-board.js";
 
-export const STAMP_KINDS = Object.freeze(["circle", "ring", "cone", "rect", "arrow", "effect", "freehand", "note"]);
-export const FOG_EFFECTS = Object.freeze(["solid", "mist", "clouds", "arcane", "embers"]);
+export const STAMP_KINDS = Object.freeze(["circle", "ring", "cone", "rect", "arrow", "effect", "freehand", "note", "fx-brush"]);
+export const FOG_EFFECTS = Object.freeze(["solid", "mist", "clouds", "arcane", "embers", "storm", "blizzard", "toxic", "void"]);
 export const CLIENT_ROLES = Object.freeze([
   Object.freeze({ id: "player-a", label: "Player A", color: "#38bdf8" }),
   Object.freeze({ id: "player-b", label: "Player B", color: "#f43f5e" }),
@@ -90,13 +94,14 @@ export function normalizeStamp(raw, now = Date.now()) {
   if (!raw || typeof raw !== "object") return null;
   const kind = STAMP_KINDS.includes(raw.kind) ? raw.kind : "circle";
   let points = null;
-  if (kind === "freehand") {
-    if (!Array.isArray(raw.points) || raw.points.length < 2) return null;
+  if (kind === "freehand" || kind === "fx-brush") {
+    const minPts = kind === "fx-brush" ? 1 : 2;
+    if (!Array.isArray(raw.points) || raw.points.length < minPts) return null;
     points = raw.points
       .filter(validPoint)
       .slice(0, 400)
       .map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))]);
-    if (points.length < 2) return null;
+    if (points.length < minPts) return null;
   }
   let center = validPoint(raw.center) ? [Number(raw.center[0]), Number(raw.center[1])] : null;
   if (!center && points?.length) {
@@ -143,6 +148,19 @@ export function normalizeStamp(raw, now = Date.now()) {
     sourceTag: typeof raw.sourceTag === "string" ? raw.sourceTag.slice(0, 64) : null,
     ...(typeof raw.animationType === "string" && raw.animationType.trim() ? { animationType: raw.animationType.trim().slice(0, 80) } : {}),
     ...(typeof raw.playbackMode === "string" && raw.playbackMode.trim() ? { playbackMode: raw.playbackMode.trim().slice(0, 32) } : {}),
+    ...(kind === "fx-brush" ? {
+      brushAnimId: typeof raw.brushAnimId === "string" && raw.brushAnimId.trim() ? raw.brushAnimId.trim().slice(0, 64) : "brush-fire",
+      effect: BRUSH_EFFECT_KINDS.includes(String(raw.effect || "").toLowerCase()) ? String(raw.effect).toLowerCase() : "fire",
+      assetType: raw.assetType === "mp4" ? "mp4" : "coded",
+      assetRef: typeof raw.assetRef === "string" && raw.assetRef.trim() ? raw.assetRef.trim().slice(0, 512) : (BRUSH_EFFECT_KINDS.includes(String(raw.effect || "").toLowerCase()) ? String(raw.effect).toLowerCase() : "fire"),
+      secondaryColor: safeColor(raw.secondaryColor, "#fde047"),
+      brushSizeIn: Number(clamp(raw.brushSizeIn ?? raw.radius, 0.35, 24, 3).toFixed(2)),
+      opacity: Number(clamp(raw.opacity ?? raw.fillOpacity, 0.05, 1, 0.9).toFixed(2)),
+      intensity: Number(clamp(raw.intensity, 0.1, 2, 1).toFixed(2)),
+      speed: Number(clamp(raw.speed, 0.1, 3, 1).toFixed(2)),
+      softEdge: raw.softEdge !== false,
+      blendMode: BRUSH_BLEND_MODES.includes(raw.blendMode) ? raw.blendMode : "screen",
+    } : {}),
     ...(states.length ? { states, activeStateId } : {}),
     createdAt: Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now,
     expiresAt: Number.isFinite(Number(raw.expiresAt)) ? Number(raw.expiresAt) : null,

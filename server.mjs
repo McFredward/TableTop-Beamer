@@ -536,7 +536,11 @@ const handlePlatformRoute = createPlatformRouteHandler({
     const blackoutActive = Boolean(bm?.src && bm.blackoutBases !== false && snap?.baseDetectionOptions?.blackoutBases !== false);
     const prevBlackoutPolys = blackoutActive
       ? (snap?.detectedBases ?? []).map(b => {
-        if (Array.isArray(b.polyNorm) && b.polyNorm.length >= 4) return b.polyNorm;
+        if (Array.isArray(b.polyNorm) && b.polyNorm.length >= 4) {
+          return Array.isArray(b.holesNorm) && b.holesNorm.length
+            ? { outer: b.polyNorm, holes: b.holesNorm }
+            : b.polyNorm;
+        }
         const rx = (Number(b.radiusIn) || 0.63) / Math.max(1, boardWIn);
         const ry = (Number(b.radiusIn) || 0.63) / Math.max(1, boardHIn);
         const pts = [];
@@ -548,7 +552,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
       })
       : null;
     const prevBlackoutPadMm = blackoutActive
-      ? Number(bm?.blackoutPaddingMm ?? snap?.baseDetectionOptions?.blackoutPaddingMm ?? 3)
+      ? Number(bm?.blackoutPaddingMm ?? snap?.baseDetectionOptions?.blackoutPaddingMm ?? 0.8)
       : 0;
     const resolvedBmKey = battlemapKey || (bm?.src ? `${bm.src}|${bm.fit || "stretch"}|${bm.rotationDeg || 0}|${bm.brightness ?? 1}` : null);
     const effectiveMode = mode !== "auto" ? mode : ((bm?.src || battlemapBase64) ? "foreground-mask" : "auto");

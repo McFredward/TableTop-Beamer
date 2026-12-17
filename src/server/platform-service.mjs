@@ -96,7 +96,7 @@ export function createPlatformService({
     const rot = [0, 90, 180, 270].includes(Number(raw.rotationDeg)) ? Number(raw.rotationDeg) : 0;
     const blackoutPaddingMm = Number.isFinite(Number(raw.blackoutPaddingMm))
       ? Math.max(0, Math.min(20, Number(raw.blackoutPaddingMm)))
-      : 3;
+      : 0.8;
     return {
       src,
       mediaType: isVideo ? "video" : "image",
@@ -117,7 +117,7 @@ export function createPlatformService({
       blackoutBases: o.blackoutBases !== false,
       blackoutPaddingMm: Number.isFinite(Number(o.blackoutPaddingMm))
         ? Number(Math.max(0, Math.min(20, Number(o.blackoutPaddingMm))).toFixed(1))
-        : 3,
+        : 0.8,
       showBaseRingsOnProjector: o.showBaseRingsOnProjector === true,
     };
   }
@@ -133,8 +133,19 @@ export function createPlatformService({
     const polyNorm = Array.isArray(raw.polyNorm) && raw.polyNorm.length >= 4
       ? raw.polyNorm
         .filter(p => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
-        .slice(0, 64)
+        .slice(0, 220)
         .map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))])
+      : null;
+    const holesNorm = Array.isArray(raw.holesNorm) && raw.holesNorm.length
+      ? raw.holesNorm
+        .slice(0, 8)
+        .map(hole => Array.isArray(hole)
+          ? hole
+            .filter(p => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+            .slice(0, 64)
+            .map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))])
+          : null)
+        .filter(h => Array.isArray(h) && h.length >= 3)
       : null;
     return {
       id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 48) : `base-${idx + 1}`,
@@ -142,6 +153,7 @@ export function createPlatformService({
       y: Number(y.toFixed(5)),
       radiusIn: Number(radiusIn.toFixed(3)),
       ...(polyNorm ? { polyNorm } : {}),
+      ...(holesNorm?.length ? { holesNorm } : {}),
     };
   }
 
@@ -747,7 +759,17 @@ export function createPlatformService({
     const rt = ensureRuntime(boardId);
     const current = rt.fogOfWar ?? normalizeFogOfWar();
     let next;
-    if (patch?.clear === true || patch?.reset === true) {
+    if (patch?.revealAll === true) {
+      next = normalizeFogOfWar({
+        ...current,
+        enabled: patch.enabled !== undefined ? patch.enabled === true : true,
+        ...(patch.dashboardOpacity !== undefined ? { dashboardOpacity: patch.dashboardOpacity } : {}),
+        ...(patch.softEdge !== undefined ? { softEdge: patch.softEdge } : {}),
+        ...(patch.dmPeekBattlemap !== undefined ? { dmPeekBattlemap: patch.dmPeekBattlemap } : {}),
+        ...(patch.effect !== undefined ? { effect: patch.effect } : {}),
+        operations: [{ id: "fog-reveal-all", mode: "reveal", shape: "rect", rect: [0, 0, 1, 1] }],
+      });
+    } else if (patch?.clear === true || patch?.reset === true) {
       next = normalizeFogOfWar({
         ...current,
         enabled: patch.enabled === true,

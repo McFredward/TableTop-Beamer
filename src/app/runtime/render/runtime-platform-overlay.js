@@ -26,6 +26,9 @@ import {
   buildFigureFacingConePolygon,
   TEAM_COLORS,
 } from "../../lib/domain/table-objects.js";
+import {
+  resolveBoardBrushAnimations,
+} from "../../lib/domain/brush-animations.js";
 
 let snapshot = null;
 let clientRole = "player-a";
@@ -49,6 +52,9 @@ let cachedFogMaskKey = "";
 let cachedFogMaskSource = null;
 let floorOffscreen = null;
 let screenOffscreen = null;
+let fxBrushWorkOffscreen = null;
+let fxBrushMaskCache = new Map();
+let fxBrushVideoCache = new Map();
 let battlemapMedia = { src: null, mediaType: null, el: null, ready: false };
 
 function ensureBattlemapMedia(bm) {
@@ -251,27 +257,219 @@ function drawFogAnimationLayer(fc, width, height, effect, now, output) {
       fc.fill();
     }
   } else if (effect === "embers") {
-    fc.fillStyle = output ? "#070303" : "#0b0505";
+    fc.fillStyle = output ? "#110403" : "#160604";
     fc.fillRect(0, 0, width, height);
-    for (let i = 0; i < 8; i++) {
-      const px = (0.1 + ((i * 0.13 + Math.sin(t * 0.25 + i) * 0.06) % 0.85)) * width;
-      const py = (0.15 + ((i * 0.27 + Math.cos(t * 0.22 + i) * 0.06) % 0.75)) * height;
-      const rad = Math.max(width, height) * 0.17;
+    // Pulsing volcanic magma glow beds beneath swirling dark ash
+    for (let i = 0; i < 12; i++) {
+      const pulse = 0.72 + 0.28 * Math.sin(t * (1.2 + (i % 4) * 0.45) + i * 1.9);
+      const px = (0.08 + ((i * 0.17 + Math.sin(t * 0.28 + i * 1.3) * 0.05 + 1) % 0.86)) * width;
+      const py = (0.1 + ((i * 0.23 + Math.cos(t * 0.24 + i * 1.7) * 0.05 + 1) % 0.82)) * height;
+      const rad = Math.max(width, height) * (0.14 + (i % 3) * 0.055);
       const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
-      grad.addColorStop(0, `rgba(180, 45, 24, ${output ? 0.14 : 0.18})`);
-      grad.addColorStop(1, "rgba(7, 3, 3, 0)");
+      const a0 = (output ? 0.36 : 0.46) * pulse;
+      grad.addColorStop(0, `rgba(234, 88, 12, ${a0.toFixed(3)})`);
+      grad.addColorStop(0.45, `rgba(185, 28, 28, ${(a0 * 0.55).toFixed(3)})`);
+      grad.addColorStop(1, "rgba(17, 4, 3, 0)");
       fc.fillStyle = grad;
       fc.beginPath();
       fc.arc(px, py, rad, 0, Math.PI * 2);
       fc.fill();
     }
-    for (let e = 0; e < 38; e++) {
-      const ex = (((Math.sin(e * 17.31) * 9123.4) % 1 + 1) % 1 + Math.sin(t * 0.9 + e) * 0.018 + 1) % 1;
-      const ey = (((Math.cos(e * 41.7) * 5321.1) % 1 + 1) % 1 - t * (0.025 + (e % 4) * 0.01) + 10) % 1;
-      const glow = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 3.4 + e * 2.1));
-      fc.fillStyle = e % 2 === 0 ? `rgba(251, 146, 60, ${(0.72 * glow).toFixed(3)})` : `rgba(253, 224, 71, ${(0.62 * glow).toFixed(3)})`;
+    // Warm billowing ash smoke plumes
+    for (let s = 0; s < 10; s++) {
+      const sx = ((((s * 0.13) + t * (0.015 + (s % 3) * 0.006)) % 1.3) - 0.15) * width;
+      const sy = (0.15 + ((s * 0.31) % 0.72) + Math.sin(t * 0.5 + s) * 0.04) * height;
+      const sr = Math.max(width, height) * (0.12 + (s % 3) * 0.04);
+      const sg = fc.createRadialGradient(sx, sy, 0, sx, sy, sr);
+      sg.addColorStop(0, "rgba(68, 34, 24, 0.26)");
+      sg.addColorStop(1, "rgba(17, 4, 3, 0)");
+      fc.fillStyle = sg;
       fc.beginPath();
-      fc.arc(ex * width, ey * height, 1.3 + (e % 3) * 0.75, 0, Math.PI * 2);
+      fc.arc(sx, sy, sr, 0, Math.PI * 2);
+      fc.fill();
+    }
+    // 72 vivid rising glowing embers with soft orange halos & motion tails
+    for (let e = 0; e < 72; e++) {
+      const speed = 0.035 + (e % 5) * 0.014;
+      const sway = Math.sin(t * (1.3 + (e % 3) * 0.4) + e * 2.1) * 0.025;
+      const ex = ((((Math.sin(e * 17.31) * 9123.4) % 1 + 1) % 1) + sway + t * 0.012 + 2) % 1;
+      const ey = ((((Math.cos(e * 41.7) * 5321.1) % 1 + 1) % 1) - t * speed + 20) % 1;
+      const px = ex * width;
+      const py = ey * height;
+      const glow = 0.48 + 0.52 * (0.5 + 0.5 * Math.sin(t * 4.2 + e * 2.3));
+      const r = 1.8 + (e % 4) * 1.1;
+      // Outer orange halo
+      fc.fillStyle = `rgba(249, 115, 22, ${(0.34 * glow).toFixed(3)})`;
+      fc.beginPath();
+      fc.arc(px, py, r * 2.8, 0, Math.PI * 2);
+      fc.fill();
+      // Rising spark trail
+      fc.strokeStyle = `rgba(251, 146, 60, ${(0.55 * glow).toFixed(3)})`;
+      fc.lineWidth = Math.max(1, r * 0.55);
+      fc.beginPath();
+      fc.moveTo(px, py);
+      fc.lineTo(px - 3 - (e % 3) * 2, py + 7 + (e % 4) * 3);
+      fc.stroke();
+      // Bright incandescent core
+      fc.fillStyle = e % 3 === 0
+        ? `rgba(254, 240, 138, ${(0.95 * glow).toFixed(3)})`
+        : `rgba(251, 146, 60, ${(0.92 * glow).toFixed(3)})`;
+      fc.beginPath();
+      fc.arc(px, py, r, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else if (effect === "storm") {
+    fc.fillStyle = output ? "#030712" : "#070c1b";
+    fc.fillRect(0, 0, width, height);
+    // Rolling dark thunderclouds
+    for (let i = 0; i < 16; i++) {
+      const speed = 0.024 + (i % 4) * 0.009;
+      const px = ((((i * 0.17) + t * speed) % 1.4) - 0.2) * width;
+      const py = (0.1 + ((i * 0.31) % 0.8) + Math.sin(t * 0.45 + i) * 0.04) * height;
+      const rad = Math.max(width, height) * (0.15 + (i % 3) * 0.05);
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      grad.addColorStop(0, "rgba(51, 65, 95, 0.44)");
+      grad.addColorStop(0.55, "rgba(30, 41, 68, 0.22)");
+      grad.addColorStop(1, "rgba(3, 7, 18, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+    // Periodic dramatic lightning flashes + forked arcs
+    const flashCycle = (t * 0.65) % 1;
+    const flashIdx = Math.floor(t * 0.65);
+    const flashIntensity = flashCycle < 0.09
+      ? Math.sin((flashCycle / 0.09) * Math.PI)
+      : (flashCycle > 0.12 && flashCycle < 0.18 ? 0.65 * Math.sin(((flashCycle - 0.12) / 0.06) * Math.PI) : 0);
+    if (flashIntensity > 0.04) {
+      const fx = (0.18 + (((Math.sin(flashIdx * 19.7) * 4321) % 1 + 1) % 1) * 0.64) * width;
+      const fy = (0.15 + (((Math.cos(flashIdx * 31.3) * 2341) % 1 + 1) % 1) * 0.55) * height;
+      const fRad = Math.max(width, height) * 0.32;
+      const fGrad = fc.createRadialGradient(fx, fy, 0, fx, fy, fRad);
+      fGrad.addColorStop(0, `rgba(191, 219, 254, ${(0.55 * flashIntensity).toFixed(3)})`);
+      fGrad.addColorStop(0.4, `rgba(96, 165, 250, ${(0.24 * flashIntensity).toFixed(3)})`);
+      fGrad.addColorStop(1, "rgba(3, 7, 18, 0)");
+      fc.fillStyle = fGrad;
+      fc.beginPath();
+      fc.arc(fx, fy, fRad, 0, Math.PI * 2);
+      fc.fill();
+      // Jagged lightning bolt
+      fc.strokeStyle = `rgba(240, 249, 255, ${(0.95 * flashIntensity).toFixed(3)})`;
+      fc.lineWidth = 2.4;
+      fc.beginPath();
+      let bx = fx;
+      let by = fy - fRad * 0.35;
+      fc.moveTo(bx, by);
+      for (let seg = 1; seg <= 7; seg++) {
+        bx += Math.sin(flashIdx * 7.3 + seg * 5.1) * 26;
+        by += (fRad * 0.72) / 7;
+        fc.lineTo(bx, by);
+      }
+      fc.stroke();
+    }
+    // Slanted driving rain streaks
+    fc.strokeStyle = "rgba(148, 197, 255, 0.32)";
+    fc.lineWidth = 1.25;
+    fc.beginPath();
+    for (let r = 0; r < 68; r++) {
+      const rx = ((((Math.sin(r * 13.7) * 7654) % 1 + 1) % 1) + t * 0.14) % 1 * width;
+      const ry = ((((Math.cos(r * 29.1) * 3456) % 1 + 1) % 1) + t * 0.52) % 1 * height;
+      fc.moveTo(rx, ry);
+      fc.lineTo(rx - 9, ry + 20);
+    }
+    fc.stroke();
+  } else if (effect === "blizzard") {
+    fc.fillStyle = output ? "#04111f" : "#081b2e";
+    fc.fillRect(0, 0, width, height);
+    // Sweeping icy frost clouds
+    for (let i = 0; i < 14; i++) {
+      const speed = 0.055 + (i % 4) * 0.016;
+      const px = ((((i * 0.18) + t * speed) % 1.45) - 0.22) * width;
+      const py = (0.08 + ((i * 0.29) % 0.84) + Math.sin(t * 0.8 + i) * 0.04) * height;
+      const rad = Math.max(width, height) * (0.16 + (i % 3) * 0.05);
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      grad.addColorStop(0, "rgba(224, 242, 254, 0.30)");
+      grad.addColorStop(0.55, "rgba(125, 211, 252, 0.16)");
+      grad.addColorStop(1, "rgba(4, 17, 31, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+    // Swirling snow squall particles
+    for (let f = 0; f < 90; f++) {
+      const layer = 0.5 + (f % 3) * 0.45;
+      const fx = ((((Math.sin(f * 21.3) * 6543) % 1 + 1) % 1) + t * 0.16 * layer) % 1 * width;
+      const fy = ((((Math.cos(f * 37.9) * 4321) % 1 + 1) % 1) + t * 0.085 * layer + Math.sin(t * 2.2 + f) * 0.015 + 4) % 1 * height;
+      const r = 1.3 + (f % 4) * 0.9;
+      fc.fillStyle = `rgba(240, 249, 255, ${(0.45 + (f % 3) * 0.18).toFixed(2)})`;
+      fc.beginPath();
+      fc.arc(fx, fy, r, 0, Math.PI * 2);
+      fc.fill();
+    }
+  } else if (effect === "toxic") {
+    fc.fillStyle = output ? "#031007" : "#06180c";
+    fc.fillRect(0, 0, width, height);
+    // Churning emerald & acid-green miasma plumes
+    for (let i = 0; i < 15; i++) {
+      const speed = 0.016 + (i % 4) * 0.007;
+      const px = ((((i * 0.19) + t * speed * (i % 2 ? 1 : -0.8)) % 1.4 + 1.4) % 1.4 - 0.2) * width;
+      const py = (0.1 + ((i * 0.33) % 0.8) + Math.cos(t * 0.55 + i) * 0.05) * height;
+      const rad = Math.max(width, height) * (0.14 + (i % 4) * 0.045);
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      const rgb = i % 3 === 0 ? "163, 230, 53" : "34, 197, 94";
+      grad.addColorStop(0, `rgba(${rgb}, ${output ? 0.30 : 0.38})`);
+      grad.addColorStop(0.55, "rgba(21, 128, 61, 0.16)");
+      grad.addColorStop(1, "rgba(3, 16, 7, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+    // Rising toxic spore & acid bubbles
+    for (let b = 0; b < 42; b++) {
+      const bx = ((((Math.sin(b * 15.7) * 8123) % 1 + 1) % 1) + Math.sin(t * 1.1 + b) * 0.015 + 1) % 1 * width;
+      const by = ((((Math.cos(b * 47.3) * 3912) % 1 + 1) % 1) - t * (0.02 + (b % 4) * 0.008) + 10) % 1 * height;
+      const pulse = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(t * 2.8 + b * 1.7));
+      const r = 2 + (b % 4) * 1.3;
+      fc.strokeStyle = `rgba(190, 242, 100, ${(0.72 * pulse).toFixed(3)})`;
+      fc.fillStyle = `rgba(74, 222, 128, ${(0.28 * pulse).toFixed(3)})`;
+      fc.lineWidth = 1.4;
+      fc.beginPath();
+      fc.arc(bx, by, r, 0, Math.PI * 2);
+      fc.fill();
+      fc.stroke();
+    }
+  } else if (effect === "void") {
+    fc.fillStyle = output ? "#03010a" : "#070316";
+    fc.fillRect(0, 0, width, height);
+    // Swirling cosmic abyss rifts
+    for (let i = 0; i < 10; i++) {
+      const ang = t * (0.14 + (i % 3) * 0.05) + i * 1.1;
+      const px = (0.5 + Math.cos(ang) * (0.18 + (i % 4) * 0.09)) * width;
+      const py = (0.5 + Math.sin(ang * 0.85) * (0.16 + (i % 3) * 0.1)) * height;
+      const rad = Math.max(width, height) * (0.14 + (i % 3) * 0.05);
+      const grad = fc.createRadialGradient(px, py, 0, px, py, rad);
+      const rgb = i % 2 === 0 ? "126, 34, 206" : "217, 70, 239";
+      grad.addColorStop(0, `rgba(${rgb}, ${output ? 0.28 : 0.36})`);
+      grad.addColorStop(0.55, "rgba(49, 46, 129, 0.18)");
+      grad.addColorStop(1, "rgba(3, 1, 10, 0)");
+      fc.fillStyle = grad;
+      fc.beginPath();
+      fc.arc(px, py, rad, 0, Math.PI * 2);
+      fc.fill();
+    }
+    // Twinkling astral void stars & inward-drifting rifts
+    for (let s = 0; s < 58; s++) {
+      const sx = (((Math.sin(s * 19.31) * 5371) % 1 + 1) % 1) * width;
+      const sy = (((Math.cos(s * 61.17) * 8191) % 1 + 1) % 1) * height;
+      const twinkle = 0.2 + 0.8 * Math.pow(0.5 + 0.5 * Math.sin(t * (2.2 + (s % 4) * 0.7) + s * 2.7), 2);
+      fc.fillStyle = s % 4 === 0
+        ? `rgba(240, 171, 252, ${(0.9 * twinkle).toFixed(3)})`
+        : `rgba(226, 232, 240, ${(0.75 * twinkle).toFixed(3)})`;
+      fc.beginPath();
+      fc.arc(sx, sy, 1.1 + (s % 3) * 0.85, 0, Math.PI * 2);
       fc.fill();
     }
   } else {
@@ -402,7 +600,7 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
     fc.fillRect(0, 0, width, height);
     if (effect !== "solid") {
       fc.save();
-      fc.globalAlpha = 0.28;
+      fc.globalAlpha = 0.62;
       drawFogAnimationLayer(fc, width, height, effect, now, false);
       fc.restore();
     }
@@ -522,7 +720,7 @@ function drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap) {
   const opts = snapshot?.baseDetectionOptions ?? {};
   const bm = snapshot?.battlemap ?? null;
   const wantBlackout = Boolean(hasBattlemap && bm?.blackoutBases !== false && opts.blackoutBases !== false);
-  const padIn = toUnit(Number(bm?.blackoutPaddingMm ?? opts.blackoutPaddingMm ?? 3), "mm", "in");
+  const padIn = toUnit(Number(bm?.blackoutPaddingMm ?? opts.blackoutPaddingMm ?? 0.8), "mm", "in");
   const padPxX = unitToBoard(padIn, "x", physicalSize, "in") * width;
   const padPxY = unitToBoard(padIn, "y", physicalSize, "in") * height;
   const padPx = Math.max(0, (padPxX + padPxY) * 0.5);
@@ -532,19 +730,21 @@ function drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap) {
     const cx = base.x * width;
     const cy = base.y * height;
     const hasPoly = Array.isArray(base.polyNorm) && base.polyNorm.length >= 4;
+    const holes = Array.isArray(base.holesNorm) && base.holesNorm.length ? base.holesNorm : null;
     const rx = Math.max(6, unitToBoard(base.radiusIn, "x", physicalSize, "in") * width);
     const ry = Math.max(6, unitToBoard(base.radiusIn, "y", physicalSize, "in") * height);
 
-    // 1. Battlemap Object Blackout: exact pixel-accurate silhouette (or circle fallback) painted pure #000000
-    // on projector so ZERO light hits figures, wings, weapons, or 3D terrain!
+    // 1. Battlemap Object Blackout: exact limb-accurate silhouette (with inner holes via evenodd!)
+    // painted pure #000000 on projector so ZERO light hits figures, arms, weapons, or 3D terrain!
     if (wantBlackout) {
       c.save();
       if (hasPoly) {
-        drawPolygonPath(c, base.polyNorm, width, height);
+        drawPolygonWithHolesPath(c, base.polyNorm, holes, width, height);
         if (output) {
           c.fillStyle = "#000000";
-          c.fill();
+          c.fill("evenodd");
           if (padPx > 0.4) {
+            drawPolygonPath(c, base.polyNorm, width, height);
             c.strokeStyle = "#000000";
             c.lineWidth = padPx * 2;
             c.lineJoin = "round";
@@ -554,9 +754,9 @@ function drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap) {
         } else {
           // On Dashboard, show a clean subtle mask contour without hiding the real figure in live camera!
           c.fillStyle = "rgba(2, 6, 23, 0.28)";
-          c.fill();
+          c.fill("evenodd");
           c.strokeStyle = "rgba(56, 189, 248, 0.85)";
-          c.lineWidth = 2;
+          c.lineWidth = 1.75;
           c.setLineDash([5, 3]);
           c.stroke();
         }
@@ -588,7 +788,7 @@ function drawDetectedBasesAndBlackout(c, width, height, output, hasBattlemap) {
         c.shadowBlur = 12;
       }
       if (hasPoly) {
-        drawPolygonPath(c, base.polyNorm, width, height);
+        drawPolygonWithHolesPath(c, base.polyNorm, holes, width, height);
         c.stroke();
       } else {
         c.beginPath();
@@ -677,6 +877,26 @@ function drawPolygonPath(c, polygon, width, height) {
     c.lineTo(polygon[i][0] * width, polygon[i][1] * height);
   }
   c.closePath();
+}
+
+function drawPolygonWithHolesPath(c, outerPoly, holesPolys, width, height) {
+  if (!Array.isArray(outerPoly) || outerPoly.length < 3) return;
+  c.beginPath();
+  c.moveTo(outerPoly[0][0] * width, outerPoly[0][1] * height);
+  for (let i = 1; i < outerPoly.length; i++) {
+    c.lineTo(outerPoly[i][0] * width, outerPoly[i][1] * height);
+  }
+  c.closePath();
+  if (Array.isArray(holesPolys)) {
+    for (const hole of holesPolys) {
+      if (!Array.isArray(hole) || hole.length < 3) continue;
+      c.moveTo(hole[0][0] * width, hole[0][1] * height);
+      for (let i = 1; i < hole.length; i++) {
+        c.lineTo(hole[i][0] * width, hole[i][1] * height);
+      }
+      c.closePath();
+    }
+  }
 }
 
 function drawPillLabel(c, text, normPoint, width, height, {
@@ -896,7 +1116,650 @@ function drawStatefulLayerRooms(c, board, width, height, plane, output, masks, p
   }
 }
 
-function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false) {
+function hexToRgbTriplet(hex, fallback = [255, 107, 26]) {
+  if (typeof hex !== "string") return fallback;
+  const h = hex.trim().replace(/^#/, "");
+  if (h.length === 3) {
+    return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+  }
+  if (h.length >= 6) {
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
+  }
+  return fallback;
+}
+
+function toBrushAssetUrl(ref) {
+  const s = String(ref || "").trim();
+  if (!s) return "";
+  if (/^(?:https?:\/\/|\/)/i.test(s)) return s;
+  return `/resources/${s.replace(/^\/+/, "")}`;
+}
+
+function ensureBrushVideo(assetRef, speed = 1) {
+  if (typeof document === "undefined" || !assetRef) return null;
+  const url = toBrushAssetUrl(assetRef);
+  if (!url) return null;
+  let entry = fxBrushVideoCache.get(url);
+  if (!entry) {
+    if (fxBrushVideoCache.size > 16) {
+      const oldestKey = fxBrushVideoCache.keys().next().value;
+      const old = fxBrushVideoCache.get(oldestKey);
+      try { old?.el?.pause?.(); old?.el?.removeAttribute?.("src"); old?.el?.load?.(); } catch {}
+      fxBrushVideoCache.delete(oldestKey);
+    }
+    const vid = document.createElement("video");
+    vid.muted = true;
+    vid.loop = true;
+    vid.playsInline = true;
+    vid.autoplay = true;
+    vid.preload = "auto";
+    vid.crossOrigin = "anonymous";
+    vid.src = url;
+    entry = { url, el: vid, ready: false };
+    vid.addEventListener("loadeddata", () => {
+      entry.ready = true;
+      vid.play().catch(() => {});
+    });
+    vid.load();
+    fxBrushVideoCache.set(url, entry);
+  }
+  if (entry.ready && entry.el) {
+    const rate = Math.max(0.25, Math.min(3, Number(speed) || 1));
+    if (Math.abs((entry.el.playbackRate || 1) - rate) > 0.05) {
+      try { entry.el.playbackRate = rate; } catch {}
+    }
+    if (entry.el.paused) entry.el.play().catch(() => {});
+  }
+  return entry;
+}
+
+function resolveStampBrushConfig(stamp) {
+  const defs = resolveBoardBrushAnimations(snapshot?.config);
+  const matched = stamp.brushAnimId ? defs.find(d => d.id === stamp.brushAnimId) : null;
+  return {
+    effect: matched?.effect || stamp.effect || "fire",
+    assetType: matched?.assetType || stamp.assetType || "coded",
+    assetRef: matched?.assetRef || stamp.assetRef || stamp.effect || "fire",
+    color: matched?.color || stamp.color || "#ff6b1a",
+    secondaryColor: matched?.secondaryColor || stamp.secondaryColor || "#fde047",
+    opacity: Number.isFinite(Number(matched?.opacity)) ? Number(matched.opacity) : (Number(stamp.opacity) || 0.9),
+    intensity: Number.isFinite(Number(matched?.intensity)) ? Number(matched.intensity) : (Number(stamp.intensity) || 1.0),
+    speed: Number.isFinite(Number(matched?.speed)) ? Number(matched.speed) : (Number(stamp.speed) || 1.0),
+    softEdge: stamp.softEdge !== undefined ? stamp.softEdge !== false : (matched ? matched.softEdge !== false : true),
+    blendMode: matched?.blendMode || stamp.blendMode || "screen",
+    enabled: matched ? matched.enabled !== false : true,
+  };
+}
+
+function getOrBuildBrushMask(stamp, pts, bx, by, bw, bh, width, height, brushPx, softEdge) {
+  const last = pts[pts.length - 1];
+  const key = `${stamp.id || "prev"}|${pts.length}|${last[0].toFixed(4)},${last[1].toFixed(4)}|${bx},${by},${bw},${bh}|${Math.round(brushPx)}|${softEdge ? 1 : 0}`;
+  const cached = fxBrushMaskCache.get(key);
+  if (cached) return cached;
+  if (fxBrushMaskCache.size >= 48) {
+    const firstKey = fxBrushMaskCache.keys().next().value;
+    fxBrushMaskCache.delete(firstKey);
+  }
+  const maskCanvas = document.createElement("canvas");
+  maskCanvas.width = bw;
+  maskCanvas.height = bh;
+  const mc = maskCanvas.getContext("2d");
+  if (!mc) return maskCanvas;
+
+  const traceLocal = () => {
+    mc.beginPath();
+    mc.moveTo(pts[0][0] * width - bx, pts[0][1] * height - by);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = ((pts[i][0] + pts[i + 1][0]) * 0.5) * width - bx;
+      const my = ((pts[i][1] + pts[i + 1][1]) * 0.5) * height - by;
+      mc.quadraticCurveTo(pts[i][0] * width - bx, pts[i][1] * height - by, mx, my);
+    }
+    mc.lineTo(last[0] * width - bx, last[1] * height - by);
+  };
+
+  if (pts.length === 1) {
+    const cx = pts[0][0] * width - bx;
+    const cy = pts[0][1] * height - by;
+    const r = Math.max(6, brushPx * 0.5);
+    if (softEdge) {
+      const grad = mc.createRadialGradient(cx, cy, r * 0.35, cx, cy, r * 1.15);
+      grad.addColorStop(0, "rgba(255,255,255,1)");
+      grad.addColorStop(0.68, "rgba(255,255,255,0.85)");
+      grad.addColorStop(1, "rgba(255,255,255,0)");
+      mc.fillStyle = grad;
+      mc.beginPath();
+      mc.arc(cx, cy, r * 1.15, 0, Math.PI * 2);
+      mc.fill();
+    } else {
+      mc.fillStyle = "#ffffff";
+      mc.beginPath();
+      mc.arc(cx, cy, r, 0, Math.PI * 2);
+      mc.fill();
+    }
+  } else {
+    mc.lineCap = "round";
+    mc.lineJoin = "round";
+    if (softEdge) {
+      // Smooth Gaussian-feathered stroke mask computed ONCE per stroke and cached!
+      // Eliminates concentric banding while keeping 60 FPS animation cost at zero.
+      const blurPx = Math.max(4, Math.min(28, Math.round(brushPx * 0.24)));
+      mc.save();
+      mc.filter = `blur(${blurPx}px)`;
+      traceLocal();
+      mc.strokeStyle = "#ffffff";
+      mc.lineWidth = Math.max(4, brushPx * 0.88);
+      mc.stroke();
+      mc.filter = "none";
+      mc.restore();
+    } else {
+      traceLocal();
+      mc.strokeStyle = "#ffffff";
+      mc.lineWidth = Math.max(4, brushPx);
+      mc.stroke();
+    }
+  }
+
+  fxBrushMaskCache.set(key, maskCanvas);
+  return maskCanvas;
+}
+
+// Rich procedural living element renderer shared by BOTH live board strokes AND Settings -> Animations live preview!
+function renderBrushEffectPattern(ec, bw, bh, cfg, now, offsetX = 0, offsetY = 0) {
+  const t = (now * 0.001) * Math.max(0.1, Number(cfg.speed) || 1);
+  const intensity = Math.max(0.15, Math.min(2.0, Number(cfg.intensity) || 1.0));
+  const [r1, g1, b1] = hexToRgbTriplet(cfg.color, [255, 107, 26]);
+  const [r2, g2, b2] = hexToRgbTriplet(cfg.secondaryColor, [253, 224, 71]);
+  const effect = cfg.effect || "fire";
+
+  ec.save();
+  ec.clearRect(0, 0, bw, bh);
+
+  if (cfg.assetType === "mp4" && cfg.assetRef) {
+    const vid = ensureBrushVideo(cfg.assetRef, cfg.speed);
+    if (vid?.ready && vid.el && vid.el.videoWidth > 0 && vid.el.videoHeight > 0) {
+      const vw = vid.el.videoWidth;
+      const vh = vid.el.videoHeight;
+      const scale = Math.max(bw / vw, bh / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      ec.drawImage(vid.el, (bw - dw) * 0.5, (bh - dh) * 0.5, dw, dh);
+      ec.restore();
+      return;
+    }
+  }
+
+  // Tile spacing anchored in world-space so adjacent/overlapping strokes blend seamlessly!
+  const cell = Math.max(42, Math.min(96, Math.round(Math.min(bw, bh) * 0.45 + 32)));
+  const gx0 = Math.floor(offsetX / cell) - 1;
+  const gx1 = Math.ceil((offsetX + bw) / cell) + 1;
+  const gy0 = Math.floor(offsetY / cell) - 1;
+  const gy1 = Math.ceil((offsetY + bh) / cell) + 1;
+  const hash2 = (x, y) => {
+    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  };
+
+  if (effect === "fire") {
+    // Warm flickering inferno base
+    ec.fillStyle = `rgba(${Math.round(r1 * 0.55)}, ${Math.round(g1 * 0.2)}, ${Math.round(b1 * 0.08)}, 0.85)`;
+    ec.fillRect(0, 0, bw, bh);
+    // Convective dancing flame plumes
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx + 19, gy - 7);
+        const driftY = ((t * (26 + h1 * 28) + h2 * cell) % (cell * 1.6)) - cell * 0.3;
+        const swayX = Math.sin(t * (3.6 + h2 * 2.5) + h1 * 12.5) * (cell * 0.22);
+        const px = gx * cell + h1 * cell + swayX - offsetX;
+        const py = gy * cell + h2 * cell - driftY - offsetY;
+        const flick = 0.72 + 0.28 * Math.sin(t * (7.5 + h1 * 5) + h2 * 9.3);
+        const rad = cell * (0.48 + h2 * 0.38) * flick * Math.min(1.3, 0.75 + intensity * 0.3);
+        const grad = ec.createRadialGradient(px, py, rad * 0.05, px, py, rad);
+        grad.addColorStop(0, `rgba(${r2}, ${g2}, ${b2}, ${Math.min(1, 0.92 * intensity).toFixed(3)})`);
+        grad.addColorStop(0.38, `rgba(${r1}, ${g1}, ${b1}, ${Math.min(1, 0.76 * intensity).toFixed(3)})`);
+        grad.addColorStop(0.75, `rgba(${Math.round(r1 * 0.75)}, ${Math.round(g1 * 0.25)}, 8, 0.35)`);
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        ec.fillStyle = grad;
+        ec.beginPath();
+        ec.arc(px, py, rad, 0, Math.PI * 2);
+        ec.fill();
+      }
+    }
+    // Incandescent rising sparks
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h = hash2(gx * 3 + 5, gy * 3 + 11);
+        const px = gx * cell + ((h * 1.7 + Math.sin(t * 2.8 + h * 15) * 0.22) * cell) - offsetX;
+        const py = gy * cell + (((h * 2.3 - t * (0.65 + h * 0.5)) % 1 + 1) % 1) * cell - offsetY;
+        const glow = 0.45 + 0.55 * Math.sin(t * 9 + h * 21);
+        ec.fillStyle = `rgba(255, 251, 210, ${(0.9 * glow).toFixed(3)})`;
+        ec.beginPath();
+        ec.arc(px, py, 1.4 + h * 2.1, 0, Math.PI * 2);
+        ec.fill();
+      }
+    }
+  } else if (effect === "ice") {
+    // Deep crystalline frost bed
+    ec.fillStyle = `rgba(${Math.round(r1 * 0.25)}, ${Math.round(g1 * 0.55)}, ${Math.round(b1 * 0.8)}, 0.85)`;
+    ec.fillRect(0, 0, bw, bh);
+    // Shimmering crystalline facets & frost patches
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx - 11, gy + 17);
+        const px = gx * cell + h1 * cell - offsetX;
+        const py = gy * cell + h2 * cell - offsetY;
+        const shimmer = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * (1.8 + h1 * 2.4) + h2 * 11));
+        const rad = cell * (0.45 + h1 * 0.35);
+        const grad = ec.createRadialGradient(px, py, 0, px, py, rad);
+        grad.addColorStop(0, `rgba(${r2}, ${g2}, ${b2}, ${(0.62 * shimmer * intensity).toFixed(3)})`);
+        grad.addColorStop(0.55, `rgba(${r1}, ${g1}, ${b1}, ${(0.38 * intensity).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(14, 116, 144, 0)");
+        ec.fillStyle = grad;
+        ec.beginPath();
+        ec.arc(px, py, rad, 0, Math.PI * 2);
+        ec.fill();
+
+        // Crisp crystalline star / ice crack lines
+        ec.strokeStyle = `rgba(${r2}, ${g2}, ${b2}, ${(0.72 * shimmer).toFixed(3)})`;
+        ec.lineWidth = 1.4;
+        const arm = 7 + h2 * 12;
+        const baseAng = h1 * Math.PI + Math.sin(t * 0.6 + h2 * 6) * 0.08;
+        ec.beginPath();
+        for (let k = 0; k < 3; k++) {
+          const a = baseAng + (k * Math.PI) / 3;
+          ec.moveTo(px - Math.cos(a) * arm, py - Math.sin(a) * arm);
+          ec.lineTo(px + Math.cos(a) * arm, py + Math.sin(a) * arm);
+        }
+        ec.stroke();
+      }
+    }
+  } else if (effect === "water") {
+    // Rich flowing water depth
+    const baseGrad = ec.createLinearGradient(0, 0, bw, bh);
+    baseGrad.addColorStop(0, `rgba(${Math.round(r1 * 0.42)}, ${Math.round(g1 * 0.56)}, ${Math.round(b1 * 0.72)}, 0.92)`);
+    baseGrad.addColorStop(1, `rgba(${Math.round(r1 * 0.26)}, ${Math.round(g1 * 0.44)}, ${Math.round(b1 * 0.64)}, 0.92)`);
+    ec.fillStyle = baseGrad;
+    ec.fillRect(0, 0, bw, bh);
+    // Animated caustic ripple rings & current waves
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx + 7, gy + 23);
+        const px = gx * cell + ((h1 + Math.sin(t * 0.7 + h2 * 6) * 0.12) * cell) - offsetX;
+        const py = gy * cell + ((h2 + Math.cos(t * 0.6 + h1 * 6) * 0.12) * cell) - offsetY;
+        const phase = (t * (0.42 + h1 * 0.25) + h2) % 1;
+        const rad = 6 + phase * cell * 0.72;
+        const fade = Math.sin(phase * Math.PI);
+        ec.strokeStyle = `rgba(${r2}, ${g2}, ${b2}, ${(0.58 * fade * intensity).toFixed(3)})`;
+        ec.lineWidth = 1.8;
+        ec.beginPath();
+        ec.ellipse(px, py, rad, rad * 0.72, h1 * 0.8, 0, Math.PI * 2);
+        ec.stroke();
+      }
+    }
+    // Gentle sunlit water crests
+    ec.strokeStyle = `rgba(${r2}, ${g2}, ${b2}, ${(0.34 * intensity).toFixed(3)})`;
+    ec.lineWidth = 2;
+    const stepY = 18;
+    const startWY = Math.floor(offsetY / stepY) * stepY;
+    for (let wy = startWY; wy <= offsetY + bh + stepY; wy += stepY) {
+      ec.beginPath();
+      for (let lx = 0; lx <= bw + 14; lx += 14) {
+        const wx = offsetX + lx;
+        const dy = Math.sin(wx * 0.045 + t * 2.4 + wy * 0.06) * 4.5;
+        if (lx === 0) ec.moveTo(lx, wy - offsetY + dy);
+        else ec.lineTo(lx, wy - offsetY + dy);
+      }
+      ec.stroke();
+    }
+  } else if (effect === "poison") {
+    ec.fillStyle = `rgba(${Math.round(r1 * 0.25)}, ${Math.round(g1 * 0.42)}, ${Math.round(b1 * 0.18)}, 0.88)`;
+    ec.fillRect(0, 0, bw, bh);
+    // Churning noxious acid clouds
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx + 13, gy - 9);
+        const px = gx * cell + (h1 + Math.sin(t * 1.1 + h2 * 8) * 0.18) * cell - offsetX;
+        const py = gy * cell + (h2 + Math.cos(t * 0.9 + h1 * 8) * 0.18) * cell - offsetY;
+        const rad = cell * (0.45 + h1 * 0.35);
+        const grad = ec.createRadialGradient(px, py, 0, px, py, rad);
+        grad.addColorStop(0, `rgba(${r1}, ${g1}, ${b1}, ${(0.68 * intensity).toFixed(3)})`);
+        grad.addColorStop(0.6, `rgba(${Math.round(r1 * 0.6)}, ${Math.round(g1 * 0.7)}, 16, 0.28)`);
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        ec.fillStyle = grad;
+        ec.beginPath();
+        ec.arc(px, py, rad, 0, Math.PI * 2);
+        ec.fill();
+        // Expanding & popping toxic bubbles
+        const bPhase = (t * (0.55 + h2 * 0.4) + h1) % 1;
+        const br = 2 + bPhase * 11;
+        const ba = Math.sin(bPhase * Math.PI);
+        ec.strokeStyle = `rgba(${r2}, ${g2}, ${b2}, ${(0.88 * ba * intensity).toFixed(3)})`;
+        ec.fillStyle = `rgba(${r2}, ${g2}, ${b2}, ${(0.25 * ba).toFixed(3)})`;
+        ec.lineWidth = 1.6;
+        ec.beginPath();
+        ec.arc(px, py, br, 0, Math.PI * 2);
+        ec.fill();
+        ec.stroke();
+      }
+    }
+  } else if (effect === "lightning") {
+    ec.fillStyle = `rgba(${Math.round(r1 * 0.2)}, ${Math.round(g1 * 0.28)}, ${Math.round(b1 * 0.55)}, 0.72)`;
+    ec.fillRect(0, 0, bw, bh);
+    // Electric plasma nodes & rapidly snapping jagged lightning arcs
+    const stepTick = Math.floor(t * 11);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx + stepTick * 0.17, gy - stepTick * 0.11);
+        const h2 = hash2(gx * 2 - 5, gy * 2 + 13);
+        const px = gx * cell + h2 * cell - offsetX;
+        const py = gy * cell + hash2(gy, gx) * cell - offsetY;
+        const glowR = cell * (0.35 + h1 * 0.3);
+        const grad = ec.createRadialGradient(px, py, 0, px, py, glowR);
+        grad.addColorStop(0, `rgba(${r2}, ${g2}, ${b2}, ${(0.55 * intensity).toFixed(3)})`);
+        grad.addColorStop(0.5, `rgba(${r1}, ${g1}, ${b1}, ${(0.35 * intensity).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        ec.fillStyle = grad;
+        ec.beginPath();
+        ec.arc(px, py, glowR, 0, Math.PI * 2);
+        ec.fill();
+
+        // Jagged arc bolt across the cell
+        const ang = h1 * Math.PI * 2;
+        const len = cell * (0.75 + h2 * 0.55);
+        const xEnd = px + Math.cos(ang) * len;
+        const yEnd = py + Math.sin(ang) * len;
+        const drawBolt = (strokeStyle, lw) => {
+          ec.strokeStyle = strokeStyle;
+          ec.lineWidth = lw;
+          ec.beginPath();
+          ec.moveTo(px, py);
+          const segs = 5;
+          for (let s = 1; s < segs; s++) {
+            const frac = s / segs;
+            const jitter = (hash2(gx * 13 + s + stepTick, gy * 17 - s) - 0.5) * 20;
+            const nx = -Math.sin(ang);
+            const ny = Math.cos(ang);
+            ec.lineTo(px + (xEnd - px) * frac + nx * jitter, py + (yEnd - py) * frac + ny * jitter);
+          }
+          ec.lineTo(xEnd, yEnd);
+          ec.stroke();
+        };
+        drawBolt(`rgba(${r1}, ${g1}, ${b1}, ${(0.65 * intensity).toFixed(3)})`, 4.5);
+        drawBolt(`rgba(${r2}, ${g2}, ${b2}, ${Math.min(1, 0.96 * intensity).toFixed(3)})`, 1.7);
+      }
+    }
+  } else if (effect === "lava") {
+    // Glowing molten magma core with drifting dark obsidian crust islands
+    ec.fillStyle = `rgba(${r1}, ${g1}, ${b1}, 0.96)`;
+    ec.fillRect(0, 0, bw, bh);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx + 31, gy - 17);
+        const px = gx * cell + (h1 + Math.sin(t * 0.45 + h2 * 7) * 0.14) * cell - offsetX;
+        const py = gy * cell + (h2 + Math.cos(t * 0.38 + h1 * 7) * 0.14) * cell - offsetY;
+        const pulse = 0.72 + 0.28 * Math.sin(t * 2.1 + h1 * 12);
+        const rad = cell * (0.55 + h2 * 0.25);
+        const grad = ec.createRadialGradient(px, py, 0, px, py, rad);
+        grad.addColorStop(0, `rgba(${r2}, ${g2}, ${b2}, ${(0.92 * pulse * intensity).toFixed(3)})`);
+        grad.addColorStop(0.55, `rgba(${r1}, ${g1}, ${b1}, 0.75)`);
+        grad.addColorStop(1, "rgba(124, 45, 18, 0)");
+        ec.fillStyle = grad;
+        ec.beginPath();
+        ec.arc(px, py, rad, 0, Math.PI * 2);
+        ec.fill();
+      }
+    }
+    // Floating cooled dark basalt plates leaving bright magma cracks between them
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx + 5, gy + 5);
+        const h2 = hash2(gx - 3, gy + 19);
+        const px = gx * cell + (0.5 + Math.sin(t * 0.32 + h1 * 9) * 0.12) * cell - offsetX;
+        const py = gy * cell + (0.5 + Math.cos(t * 0.28 + h2 * 9) * 0.12) * cell - offsetY;
+        const rPlate = cell * (0.26 + h1 * 0.14);
+        ec.fillStyle = "rgba(24, 12, 10, 0.76)";
+        ec.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (k * Math.PI * 2) / 6 + h2 * 3;
+          const rr = rPlate * (0.78 + 0.28 * hash2(gx * 7 + k, gy * 11 - k));
+          const vx = px + Math.cos(a) * rr;
+          const vy = py + Math.sin(a) * rr;
+          if (k === 0) ec.moveTo(vx, vy);
+          else ec.lineTo(vx, vy);
+        }
+        ec.closePath();
+        ec.fill();
+      }
+    }
+  } else if (effect === "smoke") {
+    ec.fillStyle = `rgba(${Math.round(r1 * 0.24)}, ${Math.round(g1 * 0.26)}, ${Math.round(b1 * 0.30)}, 0.55)`;
+    ec.fillRect(0, 0, bw, bh);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx + 11, gy - 13);
+        const driftX = ((t * (14 + h1 * 12) + h2 * cell) % (cell * 1.8)) - cell * 0.4;
+        const driftY = Math.sin(t * 0.7 + h1 * 9) * cell * 0.22;
+        const px = gx * cell + driftX - offsetX;
+        const py = gy * cell + h2 * cell + driftY - offsetY;
+        const rad = cell * (0.62 + h1 * 0.38);
+        const grad = ec.createRadialGradient(px, py, 0, px, py, rad);
+        grad.addColorStop(0, `rgba(${r2}, ${g2}, ${b2}, ${(0.46 * intensity).toFixed(3)})`);
+        grad.addColorStop(0.55, `rgba(${r1}, ${g1}, ${b1}, ${(0.32 * intensity).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(15, 23, 42, 0)");
+        ec.fillStyle = grad;
+        ec.beginPath();
+        ec.arc(px, py, rad, 0, Math.PI * 2);
+        ec.fill();
+      }
+    }
+  } else if (effect === "arcane") {
+    ec.fillStyle = `rgba(${Math.round(r1 * 0.26)}, ${Math.round(g1 * 0.14)}, ${Math.round(b1 * 0.42)}, 0.85)`;
+    ec.fillRect(0, 0, bw, bh);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx + 29, gy - 19);
+        const px = gx * cell + h1 * cell - offsetX;
+        const py = gy * cell + h2 * cell - offsetY;
+        const pulse = 0.55 + 0.45 * Math.sin(t * (2.4 + h1 * 2) + h2 * 10);
+        const rad = cell * (0.48 + h2 * 0.28);
+        const grad = ec.createRadialGradient(px, py, 0, px, py, rad);
+        grad.addColorStop(0, `rgba(${r2}, ${g2}, ${b2}, ${(0.72 * pulse * intensity).toFixed(3)})`);
+        grad.addColorStop(0.5, `rgba(${r1}, ${g1}, ${b1}, ${(0.45 * intensity).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        ec.fillStyle = grad;
+        ec.beginPath();
+        ec.arc(px, py, rad, 0, Math.PI * 2);
+        ec.fill();
+        // Slowly spinning mystic glyph rings
+        const ringR = cell * (0.22 + h1 * 0.16);
+        const spin = t * (h1 > 0.5 ? 1.1 : -0.9) + h2 * 6;
+        ec.strokeStyle = `rgba(${r2}, ${g2}, ${b2}, ${(0.65 * pulse).toFixed(3)})`;
+        ec.lineWidth = 1.4;
+        ec.beginPath();
+        ec.arc(px, py, ringR, spin, spin + Math.PI * 1.45);
+        ec.stroke();
+      }
+    }
+  } else if (effect === "snow") {
+    ec.fillStyle = `rgba(${Math.round(r1 * 0.72)}, ${Math.round(g1 * 0.78)}, ${Math.round(b1 * 0.88)}, 0.72)`;
+    ec.fillRect(0, 0, bw, bh);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx + 17, gy + 3);
+        const px = gx * cell + (((h1 + t * (0.38 + h2 * 0.25)) % 1 + 1) % 1) * cell - offsetX;
+        const py = gy * cell + (((h2 + t * (0.22 + h1 * 0.18)) % 1 + 1) % 1) * cell - offsetY;
+        const r = 1.6 + h1 * 2.8;
+        ec.fillStyle = `rgba(${r2}, ${g2}, ${b2}, ${(0.82 * intensity).toFixed(3)})`;
+        ec.beginPath();
+        ec.arc(px, py, r, 0, Math.PI * 2);
+        ec.fill();
+      }
+    }
+  } else if (effect === "blood") {
+    ec.fillStyle = `rgba(${Math.round(r1 * 0.75)}, ${Math.round(g1 * 0.25)}, ${Math.round(b1 * 0.25)}, 0.92)`;
+    ec.fillRect(0, 0, bw, bh);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const h1 = hash2(gx, gy);
+        const h2 = hash2(gx + 23, gy - 11);
+        const px = gx * cell + (h1 + Math.sin(t * 0.5 + h2 * 7) * 0.08) * cell - offsetX;
+        const py = gy * cell + (h2 + Math.cos(t * 0.45 + h1 * 7) * 0.08) * cell - offsetY;
+        const rad = cell * (0.48 + h1 * 0.34);
+        const grad = ec.createRadialGradient(px, py, 0, px, py, rad);
+        grad.addColorStop(0, `rgba(${r2}, ${g2}, ${b2}, ${(0.42 * intensity).toFixed(3)})`);
+        grad.addColorStop(0.6, `rgba(${r1}, ${g1}, ${b1}, 0.55)`);
+        grad.addColorStop(1, "rgba(40, 4, 8, 0)");
+        ec.fillStyle = grad;
+        ec.beginPath();
+        ec.arc(px, py, rad, 0, Math.PI * 2);
+        ec.fill();
+      }
+    }
+  } else {
+    ec.fillStyle = `rgba(${r1}, ${g1}, ${b1}, 0.85)`;
+    ec.fillRect(0, 0, bw, bh);
+  }
+  ec.restore();
+}
+
+function drawFxBrushStamp(c, stamp, width, height, now, output, isSelected) {
+  if (typeof document === "undefined") return;
+  const pts = Array.isArray(stamp.points) && stamp.points.length ? stamp.points : (stamp.center ? [stamp.center] : []);
+  if (!pts.length) return;
+  const cfg = resolveStampBrushConfig(stamp);
+  if (!cfg.enabled && output) return;
+
+  const physicalSize = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const sizeIn = Number(stamp.brushSizeIn) || Number(stamp.radius) || 3;
+  const diamX = unitToBoard(sizeIn, "x", physicalSize, "in") * width;
+  const diamY = unitToBoard(sizeIn, "y", physicalSize, "in") * height;
+  const brushPx = Math.max(14, (diamX + diamY) * 0.5);
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const pt of pts) {
+    const px = pt[0] * width;
+    const py = pt[1] * height;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+  const pad = Math.ceil(brushPx * 0.95 + 16);
+  const bx = Math.max(0, Math.floor(minX - pad));
+  const by = Math.max(0, Math.floor(minY - pad));
+  const bx2 = Math.min(width, Math.ceil(maxX + pad));
+  const by2 = Math.min(height, Math.ceil(maxY + pad));
+  const bw = Math.max(16, bx2 - bx);
+  const bh = Math.max(16, by2 - by);
+
+  if (!fxBrushWorkOffscreen) fxBrushWorkOffscreen = document.createElement("canvas");
+  if (fxBrushWorkOffscreen.width < bw || fxBrushWorkOffscreen.height < bh) {
+    fxBrushWorkOffscreen.width = Math.max(fxBrushWorkOffscreen.width, bw);
+    fxBrushWorkOffscreen.height = Math.max(fxBrushWorkOffscreen.height, bh);
+  }
+  const ec = fxBrushWorkOffscreen.getContext("2d");
+  if (!ec) return;
+
+  ec.save();
+  ec.clearRect(0, 0, bw, bh);
+  ec.beginPath();
+  ec.rect(0, 0, bw, bh);
+  ec.clip();
+  renderBrushEffectPattern(ec, bw, bh, cfg, now, bx, by);
+
+  const maskCanvas = getOrBuildBrushMask(stamp, pts, bx, by, bw, bh, width, height, brushPx, cfg.softEdge);
+  ec.globalCompositeOperation = "destination-in";
+  ec.drawImage(maskCanvas, 0, 0);
+  ec.restore();
+
+  c.save();
+  c.globalAlpha = Math.max(0.05, Math.min(1, cfg.opacity * (cfg.enabled ? 1 : 0.35)));
+  const validBlends = new Set(["screen", "lighter", "source-over", "multiply"]);
+  c.globalCompositeOperation = validBlends.has(cfg.blendMode) ? cfg.blendMode : "screen";
+  c.drawImage(fxBrushWorkOffscreen, 0, 0, bw, bh, bx, by, bw, bh);
+  c.restore();
+
+  if (isSelected && !output) {
+    c.save();
+    c.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    c.lineWidth = 2;
+    c.setLineDash([6, 4]);
+    c.strokeRect(bx + 2, by + 2, bw - 4, bh - 4);
+    c.restore();
+  }
+}
+
+// Live preview helper for Settings -> Animations -> Brush tab (renders a smooth S-curve brush stroke)
+function renderBrushEffectPreview(canvas, animDef, now = performance.now()) {
+  if (!canvas || !animDef) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const w = canvas.width || 320;
+  const h = canvas.height || 180;
+  ctx.save();
+  // Subtle dark slate grid backdrop so glow/opacity/blend modes read cleanly
+  ctx.fillStyle = "#0b1120";
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.10)";
+  ctx.lineWidth = 1;
+  for (let x = 0; x < w; x += 24) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+  }
+  for (let y = 0; y < h; y += 24) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+
+  const demoPts = [
+    [0.14, 0.64],
+    [0.32, 0.32],
+    [0.54, 0.62],
+    [0.74, 0.36],
+    [0.86, 0.50],
+  ];
+  const brushPx = Math.max(18, Math.min(h * 0.56, (Number(animDef.defaultBrushSizeIn) || 3) * 14));
+  if (!fxBrushWorkOffscreen) fxBrushWorkOffscreen = document.createElement("canvas");
+  if (fxBrushWorkOffscreen.width < w || fxBrushWorkOffscreen.height < h) {
+    fxBrushWorkOffscreen.width = Math.max(fxBrushWorkOffscreen.width, w);
+    fxBrushWorkOffscreen.height = Math.max(fxBrushWorkOffscreen.height, h);
+  }
+  const ec = fxBrushWorkOffscreen.getContext("2d");
+  if (ec) {
+    ec.save();
+    ec.clearRect(0, 0, w, h);
+    ec.beginPath();
+    ec.rect(0, 0, w, h);
+    ec.clip();
+    renderBrushEffectPattern(ec, w, h, animDef, now, 0, 0);
+    const fakeStamp = { id: `preview-${animDef.id || "fx"}-${Math.round(brushPx)}-${animDef.softEdge !== false ? 1 : 0}` };
+    const maskCanvas = getOrBuildBrushMask(fakeStamp, demoPts, 0, 0, w, h, w, h, brushPx, animDef.softEdge !== false);
+    ec.globalCompositeOperation = "destination-in";
+    ec.drawImage(maskCanvas, 0, 0);
+    ec.restore();
+
+    ctx.globalAlpha = Math.max(0.05, Math.min(1, Number(animDef.opacity) || 0.9));
+    const validBlends = new Set(["screen", "lighter", "source-over", "multiply"]);
+    ctx.globalCompositeOperation = validBlends.has(animDef.blendMode) ? animDef.blendMode : "screen";
+    ctx.drawImage(fxBrushWorkOffscreen, 0, 0, w, h, 0, 0, w, h);
+  }
+  ctx.restore();
+}
+
+function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false, now = performance.now()) {
+  if (stamp.kind === "fx-brush") {
+    const isSelected = !output && selectedObject?.kind === "stamp" && selectedObject.id === stamp.id;
+    drawFxBrushStamp(c, stamp, width, height, now, output, isSelected);
+    return;
+  }
   const physicalSize = snapshot?.config?.physicalSize ?? null;
   const style = contrastStyle();
   const color = stamp.color || "#38bdf8";
@@ -1018,7 +1881,7 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false
   const label = stamp.trackingStatus === "occluded"
     ? `${stamp.label || "Marker"} (Occluded)`
     : stamp.label;
-  if (label && stamp.center && stamp.kind !== "freehand") {
+  if (label && stamp.center && stamp.kind !== "freehand" && stamp.kind !== "fx-brush") {
     let labelPt = stamp.center;
     if (stamp.kind === "note") {
       labelPt = [stamp.center[0], Math.max(0.035, stamp.center[1] - 24 / Math.max(200, height))];
@@ -1846,7 +2709,7 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
 
   for (const stamp of [...(snapshot.stamps ?? []), ...(previewStamp ? [previewStamp] : [])]) {
     if ((stamp.renderPlane ?? "floor") === "floor") {
-      drawStamp(c, stamp, width, height, masks, pendingLabels, output);
+      drawStamp(c, stamp, width, height, masks, pendingLabels, output, now);
     }
   }
   for (const hl of snapshot.highlights ?? []) {
@@ -1865,16 +2728,22 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
   }
   drawPings(c, width, height, now);
 
-  // Live Freehand Eraser cursor guide on Dashboard only
+  // Live Eraser or FX Brush cursor guide on Dashboard only
   if (!output && previewEraserCursor?.point) {
     c.save();
-    c.strokeStyle = "#f43f5e";
-    c.fillStyle = "rgba(244, 63, 94, 0.16)";
+    const cursorColor = previewEraserCursor.color || "#f43f5e";
+    c.strokeStyle = cursorColor;
+    c.fillStyle = previewEraserCursor.fillColor || "rgba(244, 63, 94, 0.16)";
     c.lineWidth = 2;
-    c.setLineDash([5, 4]);
-    const r = Math.max(12, (previewEraserCursor.radiusNorm || 0.028) * Math.min(width, height));
+    c.setLineDash(previewEraserCursor.solid ? [] : [5, 4]);
+    const rx = previewEraserCursor.rxNorm
+      ? Math.max(8, previewEraserCursor.rxNorm * width)
+      : Math.max(12, (previewEraserCursor.radiusNorm || 0.028) * Math.min(width, height));
+    const ry = previewEraserCursor.ryNorm
+      ? Math.max(8, previewEraserCursor.ryNorm * height)
+      : rx;
     c.beginPath();
-    c.arc(previewEraserCursor.point[0] * width, previewEraserCursor.point[1] * height, r, 0, Math.PI * 2);
+    c.ellipse(previewEraserCursor.point[0] * width, previewEraserCursor.point[1] * height, rx, ry, 0, 0, Math.PI * 2);
     c.fill();
     c.stroke();
     c.restore();
@@ -1889,7 +2758,7 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
   drawStatefulLayerRooms(c, matchedBoard, width, height, "surface", output, masks, pendingLabels);
   for (const stamp of snapshot.stamps ?? []) {
     if (stamp.renderPlane === "surface" || stamp.renderPlane === "overlay") {
-      drawStamp(c, stamp, width, height, masks, pendingLabels, output);
+      drawStamp(c, stamp, width, height, masks, pendingLabels, output, now);
     }
   }
   for (const hl of snapshot.highlights ?? []) {
@@ -1947,7 +2816,7 @@ function renderProjectorOverlayMask(width = 320, height = 180) {
 // ALL Rulers + ALL Stamps/Circles/Boxes/Cones/Beams/Freehand/Notes + Labels, EXCLUDING ONLY the
 // figure blackout masks!) so the server's Photometric Figure Masker accounts for EVERYTHING the
 // projector shines onto the table!
-function renderProjectedBattlemapDataUrl(width = 480, height = 270) {
+function renderProjectedBattlemapDataUrl(width = 960, height = 540) {
   if (typeof document === "undefined" || !snapshot) return null;
   const w = Math.max(64, Math.round(width));
   const h = Math.max(64, Math.round(height));
@@ -2018,6 +2887,7 @@ const api = {
     pendingFrontPreview = next && typeof next === "object" ? next : null;
   },
   renderProjectorOverlayMask,
+  renderBrushEffectPreview,
   isPointShadowed(point) {
     return isPointInProjectorShadow(point, getOcclusionMasks());
   },

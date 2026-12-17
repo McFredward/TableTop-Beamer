@@ -23,7 +23,9 @@ import {
   DEFAULT_BATTLEMAP_CATEGORIES,
   filterAndSortBattlemaps,
 } from "../../lib/domain/battlemap-library.js";
+import { resolveBoardBrushAnimations } from "../../lib/domain/brush-animations.js";
 import { createBattlemapLibraryModal } from "./battlemap-library-modal.js";
+import "./brush-animation-editor.js";
 
 const BUILTIN_WARGAME_ID = "wargame";
 const LIVE_FPS_OPTIONS = Object.freeze([2, 5, 10, 15, 20]);
@@ -58,9 +60,11 @@ const TOOL_ICON_PATHS = Object.freeze({
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   shrink: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/>',
   pen: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
-  highlighter: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
+  highlighter: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2.4 2.4 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
   arrow: '<path d="M5 19 19 5"/><path d="M10 5h9v9"/>',
   eraser: '<path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>',
+  erase: '<path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>',
+  fx: '<path d="m12 3 1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7L12 3z"/><path d="M5 19c1.5-2 3.2-2.5 5-2.5 1.8 0 3 .8 4.2 1.7"/><path d="M19 14l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2z"/>',
 });
 
 function createToolIconSvg(iconId, className = "platform-tool-icon") {
@@ -76,7 +80,9 @@ function createToolIconSvg(iconId, className = "platform-tool-icon") {
 const PRIMARY_TOOL_CARDS = Object.freeze([
   { id: "ruler", label: "Measure", hint: "2 taps / drag" },
   { id: "fog", label: "Fog of War", hint: "Hide / reveal" },
-  { id: "draw", label: "Freehand", hint: "Pen & eraser" },
+  { id: "fx", label: "FX Brush", hint: "Paint fire, ice…" },
+  { id: "draw", label: "Freehand", hint: "Pen & marker" },
+  { id: "erase", label: "Erase", hint: "Sweep to delete" },
   { id: "radius", label: "Radius", hint: "Circle / aura" },
   { id: "box", label: "Box / Area", hint: "Drag W × H" },
   { id: "cone", label: "Cone", hint: "Drag to aim" },
@@ -98,6 +104,17 @@ const FOG_EFFECT_PRESETS = Object.freeze([
   { id: "clouds", label: "Clouds" },
   { id: "arcane", label: "Arcane" },
   { id: "embers", label: "Embers" },
+  { id: "storm", label: "Storm" },
+  { id: "blizzard", label: "Blizzard" },
+  { id: "toxic", label: "Toxic" },
+  { id: "void", label: "Void" },
+]);
+
+const FX_BRUSH_SIZE_PRESETS_IN = Object.freeze([1, 2, 3, 5, 8]);
+const ERASE_SIZE_PRESETS = Object.freeze([
+  { id: "sm", label: "Small", radiusNorm: 0.022 },
+  { id: "md", label: "Medium", radiusNorm: 0.036 },
+  { id: "lg", label: "Large", radiusNorm: 0.056 },
 ]);
 
 const RADIUS_PRESETS_IN = Object.freeze([3, 6, 9, 12, 18, 24]);
@@ -159,13 +176,17 @@ const DETECTED_SHAPE_LABELS = Object.freeze({
 let activeBoardId = null;
 let snapshot = null;
 let snapshotRequestSeq = 0;
-let activeTool = "none"; // "none" | "ruler" | "fog" | "draw" | "radius" | "box" | "cone" | "beam" | "note" | "ping"
+let activeTool = "none"; // "none" | "ruler" | "fog" | "fx" | "draw" | "erase" | "radius" | "box" | "cone" | "beam" | "note" | "ping"
 let selectedColor = COLOR_SWATCHES[0].hex;
 let selectedRadiusIn = 6;
 let selectedRadiusDashed = false;
 let selectedBoxDashed = false;
 let selectedDrawMode = "pen"; // "pen" | "highlighter" | "arrow" | "eraser"
 let selectedDrawWidthPx = 6;
+let selectedEraseSize = "md"; // "sm" | "md" | "lg"
+let selectedFxAnimId = "brush-fire";
+let selectedFxBrushSizeIn = 3;
+let selectedFxSoftEdge = true;
 let selectedFogMode = "reveal"; // "reveal" | "hide"
 let selectedFogShape = "rect"; // "rect" | "circle"
 let selectedNotePresetId = "note";
@@ -179,8 +200,10 @@ let rulerPointerDownClient = null; // { x, y } | null
 let pendingMeasureStart = null; // { point: [u,v], base: snapBase|null } | null
 let aimingStampStart = null; // { kind: "cone" | "beam" | "box" | "arrow", point: [u,v] } | null
 let freehandPoints = null; // [[u,v], ...] while dragging Freehand pen/highlighter
+let fxBrushPoints = null; // [[u,v], ...] while painting FX Brush animation
 let erasingStroke = false;
 let erasedStampsBatch = []; // stamps erased in one continuous drag (single Undo entry!)
+let erasedRulersBatch = []; // rulers erased in one continuous drag (single Undo entry!)
 let fogDragStart = null; // { point: [u,v], mode, shape } while dragging Fog of War
 let activeStagePointerId = null;
 let draggingStampId = null;
@@ -188,7 +211,13 @@ let draggingStampStartCenter = null;
 let draggingStampStartPoints = null;
 let draggingStampStartTarget = null;
 let draggingStampOffset = [0, 0];
+let draggingStampPointerDownClient = null;
+let inlineNoteEditStampId = null;
 let statusMessage = "";
+
+let cameraStreamingFromServer = false;
+let cameraAvailabilityProbed = false;
+let cameraProbeTimer = null;
 
 let selectedObject = null; // { kind: "ruler" | "stamp" | "room", id: string } | null
 
@@ -247,6 +276,56 @@ async function probeBaseModelStatusOnce() {
   return baseModelStatus;
 }
 
+const CAMERA_REQUIRED_TOOLTIP = "Requires an active camera — connect and activate a camera to use this feature.";
+
+function isOutputOrSsrPage() {
+  if (typeof document === "undefined" || typeof window === "undefined") return false;
+  if (document.body?.dataset?.outputRole === "final-output" || document.body?.dataset?.ssrTab === "true") return true;
+  const p = String(window.location?.pathname || "").replace(/\/+$/, "");
+  return p === "/output" || p === "/ssr";
+}
+
+function hasConnectedCamera() {
+  return Boolean(cameraStreamingFromServer || liveCameraState.streaming);
+}
+
+function isLiveCameraDisplayActive() {
+  return Boolean(hasConnectedCamera() && liveCamera.isEnabled());
+}
+
+async function probeCameraAvailability() {
+  if (isOutputOrSsrPage()) return false;
+  try {
+    const query = activeBoardId ? `?boardId=${encodeURIComponent(activeBoardId)}` : "";
+    const r = await fetch(`/api/platform/camera/calibration-map${query}`, { cache: "no-store" });
+    if (!r.ok) return hasConnectedCamera();
+    const data = await r.json().catch(() => ({}));
+    const prev = cameraStreamingFromServer;
+    cameraStreamingFromServer = Boolean(data?.cameraStreaming);
+    cameraAvailabilityProbed = true;
+    if (prev !== cameraStreamingFromServer) {
+      renderDashboardPanel({ force: true });
+      renderBoardModulesPanel();
+    } else {
+      patchDashboardDynamicState();
+    }
+    return cameraStreamingFromServer;
+  } catch {
+    return hasConnectedCamera();
+  }
+}
+
+function getEnabledBrushAnimations() {
+  const all = resolveBoardBrushAnimations(snapshot?.config);
+  const enabled = all.filter(a => a.enabled !== false);
+  return enabled.length ? enabled : all;
+}
+
+function getSelectedBrushAnimation() {
+  const list = getEnabledBrushAnimations();
+  return list.find(a => a.id === selectedFxAnimId) || list[0];
+}
+
 const liveCamera = createLiveTableCameraController({
   canvasId: "dashboard-live-camera-canvas",
   getBoardId: () => activeBoardId,
@@ -262,8 +341,15 @@ const liveCamera = createLiveTableCameraController({
     return { width: 16, height: 9 };
   },
   onStateChange: (nextState) => {
+    const prevStreaming = liveCameraState.streaming;
     liveCameraState = nextState;
-    patchDashboardDynamicState();
+    if (nextState.streaming) cameraStreamingFromServer = true;
+    if (prevStreaming !== nextState.streaming) {
+      renderDashboardPanel({ force: true });
+      renderBoardModulesPanel();
+    } else {
+      patchDashboardDynamicState();
+    }
   },
 });
 
@@ -351,9 +437,12 @@ function clearPendingMeasure() {
   rulerPointerDownClient = null;
   aimingStampStart = null;
   freehandPoints = null;
+  fxBrushPoints = null;
   erasingStroke = false;
   erasedStampsBatch = [];
+  erasedRulersBatch = [];
   fogDragStart = null;
+  draggingStampPointerDownClient = null;
   cachedStageRect = null;
   if (activeStagePointerId !== null) {
     const stage = document.getElementById("stage");
@@ -496,6 +585,24 @@ function findObjectAtStagePoint(pt, hitScale = 1.0) {
       for (let k = 0; k < st.points.length - 1; k++) {
         if (distPointToSegment(pt, st.points[k], st.points[k + 1]) < 0.024 * hitScale) {
           return { kind: "stamp", object: st };
+        }
+      }
+      continue;
+    }
+    if (st.kind === "fx-brush") {
+      const pts = Array.isArray(st.points) && st.points.length ? st.points : [st.center];
+      const rx = Math.max(0.024, unitToBoard((Number(st.brushSizeIn) || 3) * 0.5, "x", size, "in"));
+      const ry = Math.max(0.024, unitToBoard((Number(st.brushSizeIn) || 3) * 0.5, "y", size, "in"));
+      const thresh = Math.max(rx, ry) * hitScale;
+      if (pts.length === 1) {
+        if (Math.hypot(pt[0] - pts[0][0], pt[1] - pts[0][1]) <= thresh) {
+          return { kind: "stamp", object: st };
+        }
+      } else {
+        for (let k = 0; k < pts.length - 1; k++) {
+          if (distPointToSegment(pt, pts[k], pts[k + 1]) <= thresh) {
+            return { kind: "stamp", object: st };
+          }
         }
       }
       continue;
@@ -672,7 +779,13 @@ function stabilizeAnonymousBases(prevBases = [], rawDetections = [], physicalSiz
     }
 
     const polyNorm = Array.isArray(det?.polyNorm) && det.polyNorm.length >= 4
-      ? det.polyNorm.slice(0, 64).map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))])
+      ? det.polyNorm.slice(0, 220).map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))])
+      : null;
+    const holesNorm = Array.isArray(det?.holesNorm) && det.holesNorm.length
+      ? det.holesNorm
+        .slice(0, 8)
+        .map(h => Array.isArray(h) ? h.slice(0, 64).map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))]) : null)
+        .filter(h => Array.isArray(h) && h.length >= 3)
       : null;
 
     if (bestIdx >= 0) {
@@ -681,7 +794,8 @@ function stabilizeAnonymousBases(prevBases = [], rawDetections = [], physicalSiz
       // 0.25" stillness hysteresis: stationary minis lock rock-solid!
       const moved = bestDistIn >= 0.25;
       const radChanged = Math.abs(radiusIn - p.radiusIn) >= 0.12;
-      const polyUpdated = Boolean(polyNorm && (!p.polyNorm || moved || Math.abs(polyNorm.length - p.polyNorm.length) >= 4));
+      const holesChanged = (holesNorm?.length ?? 0) !== (p.holesNorm?.length ?? 0);
+      const polyUpdated = Boolean(polyNorm && (!p.polyNorm || moved || holesChanged || Math.abs(polyNorm.length - p.polyNorm.length) >= 4));
       next.push({
         id: p.id,
         x: moved ? Number(rx.toFixed(4)) : p.x,
@@ -689,6 +803,7 @@ function stabilizeAnonymousBases(prevBases = [], rawDetections = [], physicalSiz
         radiusIn: radChanged ? Number(radiusIn.toFixed(3)) : p.radiusIn,
         conf: Number(conf.toFixed(2)),
         ...(polyUpdated ? { polyNorm } : (p.polyNorm ? { polyNorm: p.polyNorm } : {})),
+        ...(polyUpdated ? (holesNorm?.length ? { holesNorm } : {}) : (p.holesNorm?.length ? { holesNorm: p.holesNorm } : {})),
       });
     } else {
       next.push({
@@ -698,6 +813,7 @@ function stabilizeAnonymousBases(prevBases = [], rawDetections = [], physicalSiz
         radiusIn: Number(radiusIn.toFixed(3)),
         conf: Number(conf.toFixed(2)),
         ...(polyNorm ? { polyNorm } : {}),
+        ...(holesNorm?.length ? { holesNorm } : {}),
       });
     }
   }
@@ -766,8 +882,8 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
       if (isAnimated || battlemapKey !== lastUploadedBattlemapKey) {
         const ps = snapshot?.config?.physicalSize;
         const ar = (ps?.width > 0 && ps?.height > 0) ? (ps.width / ps.height) : 16 / 9;
-        const capW = 480;
-        const capH = Math.max(160, Math.min(480, Math.round(capW / Math.max(0.4, Math.min(3.5, ar)))));
+        const capW = 960;
+        const capH = Math.max(240, Math.min(960, Math.round(capW / Math.max(0.4, Math.min(3.5, ar)))));
         const dataUrl = window.TT_BEAMER_PLATFORM_OVERLAY?.renderProjectedBattlemapDataUrl?.(capW, capH);
         if (dataUrl) {
           battlemapBase64 = dataUrl;
@@ -837,13 +953,21 @@ function toggleBaseDetection() {
         body: { boardId: activeBoardId, bases: [] },
       }).then(res => { if (res?.snapshot) applySnapshot(res.snapshot); }).catch(() => {});
     }
-    setStatus("Base detection off.");
+    setStatus("Figure mask off.");
     renderDashboardPanel();
     return;
   }
+  if (!hasConnectedCamera()) {
+    setStatus("Requires an active camera to enable Figure mask.");
+    return;
+  }
+  // Enabling Figure mask at the top automatically ensures battlemap blackout is active (no duplicate switch needed!)
+  if (snapshot?.baseDetectionOptions?.blackoutBases === false || snapshot?.battlemap?.blackoutBases === false) {
+    void updateBaseDetectionOptions({ blackoutBases: true });
+  }
   void runAnonymousBaseScan({ silent: false });
   baseDetectTimer = setInterval(() => void runAnonymousBaseScan({ silent: true }), 1200);
-  setStatus("Base detection active (anonymous snap & battlemap blackout).");
+  setStatus("Figure mask active — cutting out miniature silhouettes automatically.");
   renderDashboardPanel();
 }
 
@@ -1009,7 +1133,7 @@ async function activateBattlemapAutoOriented(item, fileForProbe = null) {
         brightness: resolvedBrightness,
         rotationDeg: resolvedRot,
         blackoutBases: bmOpts.blackoutBases !== false,
-        blackoutPaddingMm: bmOpts.blackoutPaddingMm ?? 3,
+        blackoutPaddingMm: bmOpts.blackoutPaddingMm ?? 0.8,
       },
     },
   });
@@ -1252,15 +1376,22 @@ function syncCameraRowLiveTrackSwitch() {
     if (liveTrackSwitch) {
       liveTrackSwitch.hidden = false;
       const isOn = Boolean(baseDetectTimer);
+      const camReady = hasConnectedCamera();
       const count = snapshot?.detectedBases?.length ?? 0;
+      liveTrackSwitch.disabled = !camReady && !isOn;
+      liveTrackSwitch.classList.toggle("is-camera-disabled", !camReady && !isOn);
       liveTrackSwitch.setAttribute("aria-checked", isOn ? "true" : "false");
-      liveTrackSwitch.title = isOn
-        ? "Optional base detection is active (snap & battlemap blackout) — click to turn off."
-        : "Optional anonymous base detection for tool snapping and battlemap blackout.";
+      liveTrackSwitch.title = !camReady && !isOn
+        ? CAMERA_REQUIRED_TOOLTIP
+        : (isOn
+          ? "Figure mask is active (fine miniature silhouette cutout & tool snapping) — click to turn off."
+          : "Cut out fine miniature silhouettes from the projected battlemap and snap tools to figures.");
       if (liveTrackInd) {
-        liveTrackInd.textContent = (baseDetectBusy && !isOn)
-          ? "Scanning…"
-          : (isOn ? (count > 0 ? `On (${count})` : "On") : "Off");
+        liveTrackInd.textContent = !camReady && !isOn
+          ? "No camera"
+          : ((baseDetectBusy && !isOn)
+            ? "Scanning…"
+            : (isOn ? (count > 0 ? `On (${count})` : "On") : "Off"));
       }
     }
   } else {
@@ -1290,6 +1421,7 @@ function syncBuiltinWargameBoardGuards() {
 function isTouchDrawingActive() {
   return Boolean(
     freehandPoints ||
+    fxBrushPoints ||
     fogDragStart ||
     aimingStampStart ||
     rulerDragStart ||
@@ -1342,10 +1474,19 @@ function renderMobileStageChrome() {
   const area = document.querySelector(".projection-area");
   if (!area) return;
 
-  const showChrome = hasDashboardTools() && shouldDockModularTools();
   let chrome = document.getElementById("platform-stage-chrome");
   let fsTop = document.getElementById("platform-fs-top-bar");
   let fsDock = document.getElementById("platform-fs-dock");
+
+  // Never show Dashboard stage chrome / Fullscreen buttons on /output/ or /ssr projector views!
+  if (isOutputOrSsrPage()) {
+    chrome?.remove();
+    fsTop?.remove();
+    fsDock?.remove();
+    return;
+  }
+
+  const showChrome = hasDashboardTools() && shouldDockModularTools();
 
   if (!showChrome) {
     chrome?.remove();
@@ -1484,6 +1625,48 @@ function renderMobileStageChrome() {
         });
         subStrip.append(b);
       }
+    } else if (activeTool === "fx") {
+      const fxList = getEnabledBrushAnimations();
+      const curFx = getSelectedBrushAnimation();
+      for (const item of fxList.slice(0, 8)) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = curFx?.id === item.id ? "platform-fs-chip is-active" : "platform-fs-chip";
+        const dot = document.createElement("span");
+        dot.className = "platform-chip-dot";
+        dot.style.backgroundColor = item.color || "#ff6b1a";
+        b.append(dot, document.createTextNode(item.name.split(" / ")[0]));
+        b.addEventListener("click", () => {
+          selectedFxAnimId = item.id;
+          selectedFxBrushSizeIn = item.defaultBrushSizeIn ?? selectedFxBrushSizeIn;
+          selectedFxSoftEdge = item.softEdge !== false;
+          renderDashboardPanel();
+        });
+        subStrip.append(b);
+      }
+      for (const sz of [1, 3, 5, 8]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = Math.abs(selectedFxBrushSizeIn - sz) < 0.2 ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = `${sz}"`;
+        b.addEventListener("click", () => {
+          selectedFxBrushSizeIn = sz;
+          renderDashboardPanel();
+        });
+        subStrip.append(b);
+      }
+    } else if (activeTool === "erase") {
+      for (const ep of ERASE_SIZE_PRESETS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = selectedEraseSize === ep.id ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = ep.label;
+        b.addEventListener("click", () => {
+          selectedEraseSize = ep.id;
+          renderDashboardPanel();
+        });
+        subStrip.append(b);
+      }
     } else if (activeTool === "fog") {
       const fog = snapshot?.fogOfWar ?? { enabled: false };
       const patchFog = async (patch) => {
@@ -1517,7 +1700,7 @@ function renderMobileStageChrome() {
       }
     }
 
-    if (activeTool !== "fog" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
+    if (activeTool !== "fog" && activeTool !== "fx" && activeTool !== "erase" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
       const colorsWrap = document.createElement("div");
       colorsWrap.className = "platform-fs-colors";
       for (const sw of COLOR_SWATCHES) {
@@ -1674,7 +1857,8 @@ async function refreshSnapshot(boardId = activeBoardId) {
 // ---------------------------------------------------------------------------
 
 function formatLiveCameraStateText(liveOn) {
-  if (!liveOn) return "Snapshot";
+  if (!hasConnectedCamera()) return "No camera";
+  if (!liveOn) return "Off";
   if (!liveCameraState.streaming) return liveCameraState.healing ? "Auto-healing…" : "Waiting…";
   return liveCameraState.measuredFps > 0 ? `Live · ${liveCameraState.measuredFps} fps` : "Live";
 }
@@ -1802,6 +1986,13 @@ function computeDashboardRenderKey(dockMode) {
     selectedBoxDashed ? 1 : 0,
     selectedDrawMode,
     selectedDrawWidthPx,
+    selectedEraseSize,
+    selectedFxAnimId,
+    selectedFxBrushSizeIn,
+    selectedFxSoftEdge ? 1 : 0,
+    (snapshot?.config?.brushAnimations ?? []).map(a => `${a.id}:${a.name}:${a.enabled !== false ? 1 : 0}:${a.color}`).join(","),
+    hasConnectedCamera() ? 1 : 0,
+    isLiveCameraDisplayActive() ? 1 : 0,
     selectedFogMode,
     selectedFogShape,
     selectedNotePresetId,
@@ -1853,20 +2044,49 @@ function patchDashboardDynamicState() {
   const host = (lastDashboardHostId === "dashboard-modular-tools-dock" ? dockHost : drawerHost) || dockHost || drawerHost;
   if (!host || !host.childElementCount) return;
 
-  // 1. Live camera switch & FPS selector
+  // 1. Live camera switch, FPS selector & camera-gated controls
+  const camConnected = hasConnectedCamera();
+  const liveCamActive = isLiveCameraDisplayActive();
   const liveOn = liveCamera.isEnabled();
   const liveSwitch = host.querySelector("#platform-live-camera-switch");
   if (liveSwitch) {
-    liveSwitch.setAttribute("aria-checked", liveOn ? "true" : "false");
+    liveSwitch.setAttribute("aria-checked", (liveOn && camConnected) ? "true" : "false");
+    liveSwitch.disabled = !camConnected;
+    liveSwitch.classList.toggle("is-camera-disabled", !camConnected);
+    liveSwitch.title = !camConnected ? CAMERA_REQUIRED_TOOLTIP : "Stream live tabletop camera behind overlays";
     const dot = liveSwitch.querySelector(".platform-live-dot");
-    if (dot) dot.classList.toggle("is-live", Boolean(liveOn && liveCameraState.streaming));
+    if (dot) dot.classList.toggle("is-live", Boolean(liveCamActive));
     const st = liveSwitch.querySelector(".platform-live-state");
     if (st) st.textContent = formatLiveCameraStateText(liveOn);
   }
   const fpsSel = host.querySelector("#platform-live-fps-select");
-  if (fpsSel && document.activeElement !== fpsSel) {
-    const curFps = String(liveCamera.getTargetFps?.() || getPreferredLiveCameraFps());
-    if (fpsSel.value !== curFps) fpsSel.value = curFps;
+  if (fpsSel) {
+    fpsSel.disabled = !liveCamActive;
+    fpsSel.classList.toggle("is-camera-disabled", !liveCamActive);
+    fpsSel.title = !liveCamActive ? CAMERA_REQUIRED_TOOLTIP : "Target framerate for live tabletop camera";
+    if (document.activeElement !== fpsSel) {
+      const curFps = String(liveCamera.getTargetFps?.() || getPreferredLiveCameraFps());
+      if (fpsSel.value !== curFps) fpsSel.value = curFps;
+    }
+  }
+  const dashOpRange = host.querySelector("#platform-bm-dash-opacity-range");
+  if (dashOpRange) {
+    dashOpRange.disabled = !liveCamActive;
+    const row = dashOpRange.closest(".platform-slider-row");
+    row?.classList.toggle("is-camera-disabled", !liveCamActive);
+    const tip = liveCamActive
+      ? "Blend digital battlemap over Dashboard live camera (0% = live camera only; projector always stays at 100%)"
+      : "Requires an active live camera — without a camera the battlemap is always shown directly on the dashboard.";
+    dashOpRange.title = tip;
+    if (row) row.title = tip;
+  }
+  const dmPeekBtn = host.querySelector("#platform-fog-dm-peek");
+  if (dmPeekBtn) {
+    dmPeekBtn.disabled = !liveCamActive;
+    dmPeekBtn.classList.toggle("is-camera-disabled", !liveCamActive);
+    dmPeekBtn.title = liveCamActive
+      ? "Show the digital Battlemap inside unrevealed Fog on Dashboard while revealed areas keep showing live camera"
+      : "Requires an active live camera — lets the DM peek at the battlemap under Fog while revealed areas show live camera.";
   }
 
   // 2. Quickbar Undo / Redo / Delete / Clear states (Dock + Fullscreen top bar)
@@ -1907,8 +2127,6 @@ function patchDashboardDynamicState() {
   if (bm?.src) {
     syncRangeValueInPlace(host, "platform-bm-brightness-range", "platform-bm-brightness-val", Number(bm.brightness ?? 0.78), v => `${Math.round(v * 100)}%`);
     syncRangeValueInPlace(host, "platform-bm-dash-opacity-range", "platform-bm-dash-opacity-val", dashMapOp, v => `${Math.round(v * 100)}%`);
-    const padMm = Number(bm.blackoutPaddingMm ?? snapshot?.baseDetectionOptions?.blackoutPaddingMm ?? 3);
-    syncRangeValueInPlace(host, "platform-bm-pad-range", "platform-bm-pad-val", padMm, v => `+${Math.round(v)}mm`);
   }
 
   // 4. Scoreboard live counters
@@ -2194,7 +2412,7 @@ function renderDashboardPanel({ force = false } = {}) {
 
     const bmSum = document.createElement("summary");
     const bmSumTitle = document.createElement("span");
-    bmSumTitle.textContent = "Map display & masking";
+    bmSumTitle.textContent = "Map display";
     const bmSumBadge = document.createElement("span");
     bmSumBadge.className = bm?.src ? "platform-drawer-badge is-on" : "platform-drawer-badge";
     bmSumBadge.textContent = bm?.src ? `${Math.round((bm.brightness ?? 0.78) * 100)}% · ${bm.fit || "stretch"}` : "Options";
@@ -2295,14 +2513,20 @@ function renderDashboardPanel({ force = false } = {}) {
       bmBody.append(brRow);
 
       const dashMapOp = Number(snapshot?.config?.surface?.dashboardBattlemapOpacity ?? 0);
+      const liveCamActive = isLiveCameraDisplayActive();
+      const dashOpTip = liveCamActive
+        ? "Blend digital battlemap over Dashboard live camera (0% = live camera only; projector always stays at 100%)"
+        : "Requires an active live camera — without a camera the battlemap is always shown directly on the dashboard.";
       const dashOpRow = document.createElement("div");
-      dashOpRow.className = "platform-slider-row";
+      dashOpRow.className = liveCamActive ? "platform-slider-row" : "platform-slider-row is-camera-disabled";
+      dashOpRow.title = dashOpTip;
       const dashOpVal = document.createElement("span");
       dashOpVal.id = "platform-bm-dash-opacity-val";
       dashOpVal.textContent = `${Math.round(dashMapOp * 100)}%`;
       const dashOpRange = document.createElement("input");
       dashOpRange.id = "platform-bm-dash-opacity-range";
-      dashOpRange.title = "Blend digital battlemap over Dashboard live camera (0% = live camera only; projector always stays at 100%)";
+      dashOpRange.title = dashOpTip;
+      dashOpRange.disabled = !liveCamActive;
       Object.assign(dashOpRange, { type: "range", min: "0", max: "1", step: "0.02", value: String(dashMapOp) });
       bindLiveRangeSlider(dashOpRange, dashOpVal, {
         format: v => `${Math.round(v * 100)}%`,
@@ -2323,58 +2547,10 @@ function renderDashboardPanel({ force = false } = {}) {
       });
       dashOpRow.append(document.createTextNode("Dashboard map"), dashOpRange, dashOpVal);
       bmBody.append(dashOpRow);
-
-      const blkRow = document.createElement("div");
-      blkRow.className = "platform-compact-chips";
-      const blkOn = bm.blackoutBases !== false && snapshot?.baseDetectionOptions?.blackoutBases !== false;
-      const blkToggle = document.createElement("button");
-      blkToggle.id = "platform-bm-blackout-btn";
-      blkToggle.type = "button";
-      blkToggle.className = blkOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-      blkToggle.textContent = blkOn ? "Mask figures: On" : "Mask figures: Off";
-      blkToggle.title = "Subtract exact silhouettes of physical figures/objects from the projected battlemap so they are never illuminated";
-      blkToggle.addEventListener("click", async () => {
-        await updateBaseDetectionOptions({ blackoutBases: !blkOn });
-        await setActiveBattlemap({ blackoutBases: !blkOn });
-      });
-      blkRow.append(blkToggle);
-      bmBody.append(blkRow);
-
-      if (blkOn) {
-        const padMm = Number(bm.blackoutPaddingMm ?? snapshot?.baseDetectionOptions?.blackoutPaddingMm ?? 3);
-        const padRow = document.createElement("div");
-        padRow.className = "platform-slider-row";
-        const padVal = document.createElement("span");
-        padVal.id = "platform-bm-pad-val";
-        padVal.textContent = `+${Math.round(padMm)}mm`;
-        const padRange = document.createElement("input");
-        padRange.id = "platform-bm-pad-range";
-        Object.assign(padRange, { type: "range", min: "0", max: "12", step: "1", value: String(padMm) });
-        bindLiveRangeSlider(padRange, padVal, {
-          format: v => `+${Math.round(v)}mm`,
-          onOptimistic: v => {
-            if (snapshot?.battlemap) snapshot.battlemap.blackoutPaddingMm = v;
-            if (snapshot?.baseDetectionOptions) snapshot.baseDetectionOptions.blackoutPaddingMm = v;
-            window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
-          },
-          onSync: async v => {
-            await updateBaseDetectionOptions({ blackoutPaddingMm: v });
-          },
-        });
-        padRow.append(document.createTextNode("Mask pad"), padRange, padVal);
-        bmBody.append(padRow);
-
-        if (!baseDetectTimer && (snapshot?.detectedBases?.length ?? 0) === 0) {
-          const tip = document.createElement("span");
-          tip.className = "platform-field-hint";
-          tip.textContent = "Turn on Figure mask above to mask miniatures automatically.";
-          bmBody.append(tip);
-        }
-      }
     } else {
       const noMapHint = document.createElement("span");
       noMapHint.className = "platform-field-hint";
-      noMapHint.textContent = "Select or upload a Battlemap to adjust fit, rotation, brightness, and figure masking.";
+      noMapHint.textContent = "Select or upload a Battlemap to adjust fit, rotation, and brightness.";
       bmBody.append(noMapHint);
     }
 
@@ -2423,19 +2599,21 @@ function renderDashboardPanel({ force = false } = {}) {
     toolGrid.className = "platform-tool-grid";
 
     const toolStatusTips = {
-      none: "Drag any placed overlay to move it, or tap a tool above.",
+      none: "Drag any placed overlay to move it, tap a Note to edit its text, or pick a tool.",
       ruler: "Tap 2 points (or drag) to measure live distance on the table.",
       fog: `Drag ${selectedFogShape === "circle" ? "a circle" : "a box"} on the table to ${selectedFogMode === "hide" ? "hide" : "reveal"} Fog of War.`,
+      fx: `Paint animated ${getSelectedBrushAnimation()?.name || "FX"} directly onto the map (drag or tap).`,
       draw: selectedDrawMode === "eraser"
-        ? "Drag over any drawing or arrow on the table to erase it."
+        ? "Sweep or click any overlay, drawing, FX brush, or ruler to erase it."
         : selectedDrawMode === "arrow"
           ? "Drag from start to target to draw a tactical arrow."
           : `Drag on the table to draw with ${selectedDrawMode === "highlighter" ? "Highlighter" : "Pen"}.`,
+      erase: "Sweep or click over drawings, circles, boxes, cones, notes, FX brushes, or rulers to delete them.",
       radius: `Tap on the table${isSnapToBasesEnabled() && (snapshot?.detectedBases?.length ?? 0) > 0 ? " or an object" : ""} to place a ${selectedRadiusIn}" radius.`,
       box: "Drag corner-to-corner on the table to draw a rectangular zone / cube.",
       cone: `Drag from origin to aim a ${selectedConeLengthIn}" (${selectedConeAngleDeg}°) cone.`,
       beam: `Drag from origin to target to draw a ${selectedBeamWidthIn}" wide beam.`,
-      note: `Tap on the table to drop a "${selectedNoteText || "Note"}" callout (drag to move).`,
+      note: "Tap on the table to place a Label and type its text right away (tap any existing label to edit).",
       ping: "Tap anywhere on the table to flash a 3-second pulsing spotlight.",
     };
 
@@ -2529,13 +2707,22 @@ function renderDashboardPanel({ force = false } = {}) {
         softBtn.addEventListener("click", () => void patchFog({ softEdge: !softOn }));
 
         const peekOn = fog.dmPeekBattlemap !== false;
+        const liveCamActive = isLiveCameraDisplayActive();
+        const peekWrap = document.createElement("span");
+        peekWrap.className = "platform-tooltip-wrap";
+        const peekTip = liveCamActive
+          ? "Show the digital Battlemap inside unrevealed Fog on Dashboard while revealed areas keep showing live camera"
+          : "Requires an active live camera — lets the DM peek at the battlemap under Fog while revealed areas show live camera.";
+        peekWrap.title = peekTip;
         const peekBtn = document.createElement("button");
         peekBtn.id = "platform-fog-dm-peek";
         peekBtn.type = "button";
-        peekBtn.className = peekOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        peekBtn.className = `${peekOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost"}${liveCamActive ? "" : " is-camera-disabled"}`;
         peekBtn.textContent = peekOn ? "DM peek: On" : "DM peek: Off";
-        peekBtn.title = "Show the digital Battlemap inside unrevealed Fog on Dashboard while revealed areas keep showing live camera";
+        peekBtn.disabled = !liveCamActive;
+        peekBtn.title = peekTip;
         peekBtn.addEventListener("click", () => void patchFog({ dmPeekBattlemap: !peekOn }));
+        peekWrap.append(peekBtn);
 
         const hideAllBtn = document.createElement("button");
         hideAllBtn.id = "platform-fog-hide-all";
@@ -2559,21 +2746,21 @@ function renderDashboardPanel({ force = false } = {}) {
         revealAllBtn.type = "button";
         revealAllBtn.className = "rd-btn rd-btn-ghost";
         revealAllBtn.textContent = "Reveal all";
-        revealAllBtn.title = "Remove Fog of War shroud completely";
+        revealAllBtn.title = "Reveal the entire table while keeping Fog of War enabled";
         revealAllBtn.addEventListener("click", async () => {
           const prevFog = structuredClone(snapshot?.fogOfWar ?? { enabled: false, operations: [] });
-          await patchFog({ clear: true, enabled: false });
-          setStatus("Fog of War cleared.");
+          await patchFog({ revealAll: true, enabled: true });
+          setStatus("Entire map revealed — Fog of War stays active (use Hide to shroud areas).");
           pushUndoEntry("Reveal all fog", async () => {
             await patchFog(prevFog);
           }, async () => {
-            await patchFog({ clear: true, enabled: false });
+            await patchFog({ revealAll: true, enabled: true });
           });
         });
 
         const fogRow3 = document.createElement("div");
         fogRow3.className = "platform-compact-chips";
-        fogRow2.append(softBtn, peekBtn);
+        fogRow2.append(softBtn, peekWrap);
         fogRow3.append(hideAllBtn, revealAllBtn);
 
         const fogFxWrap = document.createElement("div");
@@ -2596,6 +2783,137 @@ function renderDashboardPanel({ force = false } = {}) {
         fogFxWrap.append(fxLbl, fogFxRow);
 
         optBox.append(fogRow1, fogRow2, fogRow3, fogFxWrap);
+      } else if (activeTool === "fx") {
+        const fxList = getEnabledBrushAnimations();
+        const curFx = getSelectedBrushAnimation();
+        if (curFx && selectedFxAnimId !== curFx.id) selectedFxAnimId = curFx.id;
+
+        const fxGrid = document.createElement("div");
+        fxGrid.id = "platform-fx-brush-presets";
+        fxGrid.className = "platform-fx-brush-grid";
+        for (const item of fxList) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.fxAnimId = item.id;
+          b.className = curFx?.id === item.id ? "rd-btn rd-btn-primary platform-fx-chip" : "rd-btn rd-btn-ghost platform-fx-chip";
+          const dot = document.createElement("span");
+          dot.className = "platform-chip-dot";
+          dot.style.background = `radial-gradient(circle at 35% 35%, ${item.secondaryColor || "#fde047"}, ${item.color || "#ff6b1a"})`;
+          b.append(dot, document.createTextNode(item.name));
+          b.addEventListener("click", () => {
+            selectedFxAnimId = item.id;
+            selectedFxBrushSizeIn = Number(item.defaultBrushSizeIn) || 3;
+            selectedFxSoftEdge = item.softEdge !== false;
+            setStatus(`FX Brush: ${item.name} (${selectedFxBrushSizeIn}") — paint directly on the board.`);
+            renderDashboardPanel();
+          });
+          fxGrid.append(b);
+        }
+
+        const sizeRow = document.createElement("div");
+        sizeRow.className = "platform-slider-row";
+        const sizeVal = document.createElement("span");
+        sizeVal.id = "platform-fx-size-val";
+        sizeVal.textContent = `${selectedFxBrushSizeIn}"`;
+        const sizeRange = document.createElement("input");
+        sizeRange.id = "platform-fx-size-range";
+        Object.assign(sizeRange, { type: "range", min: "0.5", max: "12", step: "0.5", value: String(selectedFxBrushSizeIn) });
+        sizeRange.addEventListener("input", () => {
+          selectedFxBrushSizeIn = Number(sizeRange.value) || 3;
+          sizeVal.textContent = `${selectedFxBrushSizeIn}"`;
+        });
+        sizeRange.addEventListener("change", () => {
+          selectedFxBrushSizeIn = Number(sizeRange.value) || 3;
+          renderDashboardPanel();
+        });
+        sizeRow.append(document.createTextNode("Brush size"), sizeRange, sizeVal);
+
+        const quickSizeRow = document.createElement("div");
+        quickSizeRow.className = "platform-compact-chips";
+        for (const sz of FX_BRUSH_SIZE_PRESETS_IN) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = Math.abs(selectedFxBrushSizeIn - sz) < 0.2 ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = `${sz}"`;
+          b.addEventListener("click", () => {
+            selectedFxBrushSizeIn = sz;
+            renderDashboardPanel();
+          });
+          quickSizeRow.append(b);
+        }
+        const softBtn = document.createElement("button");
+        softBtn.id = "platform-fx-soft-edge-btn";
+        softBtn.type = "button";
+        softBtn.className = selectedFxSoftEdge ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        softBtn.textContent = selectedFxSoftEdge ? "Soft edge" : "Hard edge";
+        softBtn.addEventListener("click", () => {
+          selectedFxSoftEdge = !selectedFxSoftEdge;
+          renderDashboardPanel();
+        });
+        quickSizeRow.append(softBtn);
+
+        const fxActionRow = document.createElement("div");
+        fxActionRow.className = "platform-compact-chips";
+        const hasFxStrokes = (snapshot?.stamps ?? []).some(s => s.kind === "fx-brush");
+        const clearFxBtn = document.createElement("button");
+        clearFxBtn.id = "platform-fx-clear-btn";
+        clearFxBtn.type = "button";
+        clearFxBtn.className = hasFxStrokes ? "rd-btn rd-btn-ghost is-danger" : "rd-btn rd-btn-ghost";
+        clearFxBtn.textContent = "Clear FX";
+        clearFxBtn.disabled = !hasFxStrokes;
+        clearFxBtn.addEventListener("click", async () => {
+          const boardId = activeBoardId;
+          const toRemove = structuredClone((snapshot?.stamps ?? []).filter(s => s.kind === "fx-brush"));
+          if (!toRemove.length) return;
+          for (const st of toRemove) {
+            await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+          }
+          await refreshSnapshot(boardId);
+          setStatus(`Cleared ${toRemove.length} FX brush stroke${toRemove.length === 1 ? "" : "s"}.`);
+          pushUndoEntry("Clear FX brush strokes", async () => {
+            for (const st of toRemove) await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
+            await refreshSnapshot(boardId);
+          }, async () => {
+            for (const st of toRemove) await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+            await refreshSnapshot(boardId);
+          });
+        });
+
+        const editAnimsBtn = document.createElement("button");
+        editAnimsBtn.id = "platform-fx-open-editor-btn";
+        editAnimsBtn.type = "button";
+        editAnimsBtn.className = "rd-btn rd-btn-ghost";
+        editAnimsBtn.textContent = "Animations settings ↗";
+        editAnimsBtn.title = "Customize colors, speed, opacity, or add custom MP4/WebM brush animations in Settings → Animations";
+        editAnimsBtn.addEventListener("click", () => {
+          window.TT_BEAMER_ANIMATION_EDITOR_VIEW?.open?.("brush");
+        });
+        fxActionRow.append(clearFxBtn, editAnimsBtn);
+
+        optBox.append(fxGrid, sizeRow, quickSizeRow, fxActionRow);
+      } else if (activeTool === "erase") {
+        const eraseRow = document.createElement("div");
+        eraseRow.className = "platform-compact-chips";
+        const lbl = document.createElement("span");
+        lbl.className = "platform-field-hint";
+        lbl.textContent = "Eraser brush:";
+        eraseRow.append(lbl);
+        for (const ep of ERASE_SIZE_PRESETS) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.eraseSize = ep.id;
+          b.className = selectedEraseSize === ep.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = ep.label;
+          b.addEventListener("click", () => {
+            selectedEraseSize = ep.id;
+            renderDashboardPanel();
+          });
+          eraseRow.append(b);
+        }
+        const tip = document.createElement("span");
+        tip.className = "platform-field-hint";
+        tip.textContent = "Click or sweep over any drawing, circle, box, cone, beam, label, ruler, or FX brush to delete it.";
+        optBox.append(eraseRow, tip);
       } else if (activeTool === "draw") {
         const modeRow = document.createElement("div");
         modeRow.className = "platform-compact-chips platform-draw-subtools";
@@ -2790,7 +3108,7 @@ function renderDashboardPanel({ force = false } = {}) {
         optBox.append(chips, txtIn);
       }
 
-      if (activeTool !== "fog" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
+      if (activeTool !== "fog" && activeTool !== "fx" && activeTool !== "erase" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
         optBox.append(makeColorRow(selectedColor, (hex) => {
           selectedColor = hex;
           renderDashboardPanel();
@@ -2850,9 +3168,19 @@ function renderDashboardPanel({ force = false } = {}) {
     if (totalItems > 0) {
       const itemsSection = document.createElement("div");
       itemsSection.className = "platform-on-table-wrap";
+      const itemsHead = document.createElement("div");
+      itemsHead.className = "platform-on-table-head";
       const itemsTitle = document.createElement("span");
       itemsTitle.className = "platform-field-hint";
-      itemsTitle.textContent = `On the table (${totalItems}) — tap to select`;
+      itemsTitle.textContent = `On the table (${totalItems})`;
+      const onTableClearBtn = document.createElement("button");
+      onTableClearBtn.id = "platform-on-table-clear-btn";
+      onTableClearBtn.type = "button";
+      onTableClearBtn.className = "rd-btn rd-btn-ghost platform-on-table-clear";
+      onTableClearBtn.textContent = "Clear all";
+      onTableClearBtn.title = "Clear all items on the table (Ctrl+Z to undo)";
+      onTableClearBtn.addEventListener("click", () => void clearAllOverlays({ recordUndo: true }));
+      itemsHead.append(itemsTitle, onTableClearBtn);
 
       const chipWrap = document.createElement("div");
       chipWrap.className = "platform-object-chips";
@@ -2896,12 +3224,19 @@ function renderDashboardPanel({ force = false } = {}) {
         }));
       }
       for (const st of stamps) {
+        const defaultName = st.kind === "freehand"
+          ? "Sketch"
+          : (st.kind === "fx-brush" ? (resolveBoardBrushAnimations(snapshot?.config).find(a => a.id === st.brushAnimId)?.name || "FX Brush") : st.kind);
         chipWrap.append(makeItemChip({
           kind: "stamp",
           id: st.id,
-          label: st.label || (st.kind === "freehand" ? "Sketch" : st.kind),
+          label: st.label || defaultName,
           color: st.color || "#f59e0b",
-          onSelect: () => { activeTool = "none"; selectObject({ kind: "stamp", id: st.id }); },
+          onSelect: () => {
+            activeTool = "none";
+            selectObject({ kind: "stamp", id: st.id });
+            if (st.kind === "note") openInlineNoteEditor(st.id);
+          },
         }));
       }
       for (const rm of overlayRooms) {
@@ -2913,7 +3248,7 @@ function renderDashboardPanel({ force = false } = {}) {
           onSelect: () => { activeTool = "none"; selectObject({ kind: "room", id: rm.id }); },
         }));
       }
-      itemsSection.append(itemsTitle, chipWrap);
+      itemsSection.append(itemsHead, chipWrap);
 
       // Selected Stamp Inspector (compact resize / dashed / color / delete)
       const selStamp = getSelectedStamp();
@@ -3206,22 +3541,30 @@ function renderDashboardPanel({ force = false } = {}) {
     setupCard.append(depDet);
   }
 
-  // 4c. Live rectified camera toggle + FPS selector (grouped cleanly under Table & Camera)
+  // 4c. Live rectified camera toggle + FPS selector (grayed out with tooltip when no camera is active)
   if (f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot") {
+    const camConnected = hasConnectedCamera();
     const liveOn = liveCamera.isEnabled();
+    const liveCamActive = isLiveCameraDisplayActive();
     const liveRow = document.createElement("div");
     liveRow.className = "platform-live-row";
+
+    const liveSwitchWrap = document.createElement("span");
+    liveSwitchWrap.className = "platform-tooltip-wrap platform-live-switch-wrap";
+    liveSwitchWrap.title = camConnected ? "Stream live tabletop camera behind overlays" : CAMERA_REQUIRED_TOOLTIP;
 
     const liveSwitch = document.createElement("button");
     liveSwitch.id = "platform-live-camera-switch";
     liveSwitch.type = "button";
-    liveSwitch.className = "dashboard-switch platform-live-switch";
+    liveSwitch.className = `dashboard-switch platform-live-switch${!camConnected ? " is-camera-disabled" : ""}`;
     liveSwitch.setAttribute("role", "switch");
-    liveSwitch.setAttribute("aria-checked", liveOn ? "true" : "false");
+    liveSwitch.setAttribute("aria-checked", (liveOn && camConnected) ? "true" : "false");
+    liveSwitch.disabled = !camConnected;
+    liveSwitch.title = camConnected ? "Stream live tabletop camera behind overlays" : CAMERA_REQUIRED_TOOLTIP;
     const lbl = document.createElement("span");
     lbl.className = "dashboard-switch-label";
     const dot = document.createElement("span");
-    dot.className = `platform-live-dot${liveOn && liveCameraState.streaming ? " is-live" : ""}`;
+    dot.className = `platform-live-dot${liveCamActive ? " is-live" : ""}`;
     dot.setAttribute("aria-hidden", "true");
     const txt = document.createElement("span");
     txt.textContent = "Live camera";
@@ -3233,21 +3576,30 @@ function renderDashboardPanel({ force = false } = {}) {
     track.className = "dashboard-switch-track";
     track.setAttribute("aria-hidden", "true");
     liveSwitch.append(lbl, track);
-    liveSwitch.addEventListener("click", () => void setDashboardLiveCameraMode(!liveCamera.isEnabled()));
+    liveSwitch.addEventListener("click", () => {
+      if (!hasConnectedCamera() && !liveCamera.isEnabled()) return;
+      void setDashboardLiveCameraMode(!liveCamera.isEnabled());
+    });
+    liveSwitchWrap.append(liveSwitch);
 
+    const fpsWrap = document.createElement("span");
+    fpsWrap.className = "platform-tooltip-wrap";
+    fpsWrap.title = liveCamActive ? "Target framerate for live tabletop camera" : CAMERA_REQUIRED_TOOLTIP;
     const fpsSel = document.createElement("select");
     fpsSel.id = "platform-live-fps-select";
-    fpsSel.className = "platform-fps-select";
+    fpsSel.className = `platform-fps-select${liveCamActive ? "" : " is-camera-disabled"}`;
     fpsSel.setAttribute("aria-label", "Live camera FPS");
-    fpsSel.title = "Target framerate for live tabletop camera";
+    fpsSel.title = liveCamActive ? "Target framerate for live tabletop camera" : CAMERA_REQUIRED_TOOLTIP;
+    fpsSel.disabled = !liveCamActive;
     const curFps = liveCamera.getTargetFps?.() || getPreferredLiveCameraFps();
     const fpsChoices = LIVE_FPS_OPTIONS.includes(curFps) ? LIVE_FPS_OPTIONS : [...LIVE_FPS_OPTIONS, curFps].sort((a, b) => a - b);
     for (const val of fpsChoices) {
       fpsSel.add(new Option(`${val} fps`, String(val), val === curFps, val === curFps));
     }
     fpsSel.addEventListener("change", () => void setDashboardLiveCameraFps(Number(fpsSel.value)));
+    fpsWrap.append(fpsSel);
 
-    liveRow.append(liveSwitch, fpsSel);
+    liveRow.append(liveSwitchWrap, fpsWrap);
     setupCard.append(liveRow);
   }
 
@@ -3917,11 +4269,14 @@ function renderBoardModulesPanel() {
       });
     });
 
+    const camReadyForCal = hasConnectedCamera();
     const autoCalTableBtn = document.createElement("button");
     autoCalTableBtn.id = "platform-auto-calibrate-table";
     autoCalTableBtn.type = "button";
-    autoCalTableBtn.className = "rd-btn rd-btn-ghost";
+    autoCalTableBtn.className = camReadyForCal ? "rd-btn rd-btn-ghost" : "rd-btn rd-btn-ghost is-camera-disabled";
     autoCalTableBtn.textContent = "Auto-calibrate table (Camera)";
+    autoCalTableBtn.disabled = !camReadyForCal;
+    autoCalTableBtn.title = camReadyForCal ? "Automatically detect physical table corners & shape via camera" : CAMERA_REQUIRED_TOOLTIP;
     autoCalTableBtn.addEventListener("click", async () => {
       if (tableShapeSel.value !== currentTableShape.fitMode) {
         await savePatch({
@@ -4268,7 +4623,7 @@ function commitMeasurement(startAnchor, endAnchor, isLos) {
   });
 }
 
-function commitNewStamp(stampObj, undoLabel) {
+function commitNewStamp(stampObj, undoLabel, { openInlineEditor = false } = {}) {
   const boardId = activeBoardId;
   if (!boardId || !stampObj) return;
   void apiJson("/api/platform/tools/stamp", {
@@ -4278,16 +4633,186 @@ function commitNewStamp(stampObj, undoLabel) {
     const created = structuredClone(res?.stamp ?? stampObj);
     await refreshSnapshot(boardId);
     selectObject({ kind: "stamp", id: created.id });
+    if (openInlineEditor && (created.kind === "note" || created.kind === "ring")) {
+      openInlineNoteEditor(created.id, { selectAll: true });
+    }
     setStatus(`Placed ${created.label || undoLabel} — drag to move or Del to remove.`);
     pushUndoEntry(`Place ${undoLabel}`, async () => {
       const r = await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: created.id } });
       if (r.snapshot) applySnapshot(r.snapshot);
       if (selectedObject?.id === created.id) selectObject(null);
+      if (inlineNoteEditStampId === created.id) closeInlineNoteEditor();
     }, async () => {
       await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: created } });
       await refreshSnapshot(boardId);
       selectObject({ kind: "stamp", id: created.id });
     });
+  });
+}
+
+function closeInlineNoteEditor() {
+  inlineNoteEditStampId = null;
+  document.getElementById("platform-note-inline-editor")?.remove();
+}
+
+function openInlineNoteEditor(stampId, { selectAll = false } = {}) {
+  if (typeof document === "undefined" || isOutputOrSsrPage()) return;
+  const st = (snapshot?.stamps ?? []).find(s => s.id === stampId);
+  if (!st || !st.center) {
+    closeInlineNoteEditor();
+    return;
+  }
+  const area = document.querySelector(".projection-area");
+  const canvas = document.getElementById("fx-canvas") || document.getElementById("board-image");
+  if (!area || !canvas) return;
+
+  closeInlineNoteEditor();
+  inlineNoteEditStampId = stampId;
+
+  const areaRect = area.getBoundingClientRect();
+  const canvasRect = canvas.getBoundingClientRect();
+  const anchorX = (canvasRect.left - areaRect.left) + st.center[0] * canvasRect.width;
+  const anchorY = (canvasRect.top - areaRect.top) + st.center[1] * canvasRect.height;
+
+  const pop = document.createElement("div");
+  pop.id = "platform-note-inline-editor";
+  pop.className = "platform-note-inline-editor";
+  pop.dataset.stampId = stampId;
+  for (const evt of ["pointerdown", "pointermove", "pointerup", "touchstart", "mousedown", "click"]) {
+    pop.addEventListener(evt, e => e.stopPropagation());
+  }
+
+  const input = document.createElement("input");
+  input.id = "platform-note-inline-input";
+  input.type = "text";
+  input.value = st.label || "";
+  input.maxLength = 64;
+  input.placeholder = "Type label text…";
+  input.setAttribute("aria-label", "Edit label text");
+
+  let activeColor = st.color || selectedColor;
+  let committed = false;
+  const saveChanges = async ({ closeAfter = true } = {}) => {
+    if (committed) return;
+    committed = true;
+    const latest = (snapshot?.stamps ?? []).find(s => s.id === stampId) || st;
+    const nextLabel = input.value.trim() || "Note";
+    const changed = nextLabel !== (latest.label || "") || activeColor !== (latest.color || "");
+    if (closeAfter) closeInlineNoteEditor();
+    if (!changed) return;
+    selectedNoteText = nextLabel;
+    const prevSaved = structuredClone(latest);
+    const nextSaved = { ...structuredClone(latest), label: nextLabel, color: activeColor, strokeColor: activeColor };
+    latest.label = nextLabel;
+    latest.color = activeColor;
+    latest.strokeColor = activeColor;
+    window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot?.(snapshot);
+    const boardId = activeBoardId;
+    await apiJson("/api/platform/tools/stamp", {
+      method: "POST",
+      body: { boardId, stamp: nextSaved },
+    });
+    await refreshSnapshot(boardId);
+    setStatus(`Updated label: "${nextLabel}".`);
+    pushUndoEntry("Edit label", async () => {
+      await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: prevSaved } });
+      await refreshSnapshot(boardId);
+    }, async () => {
+      await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: nextSaved } });
+      await refreshSnapshot(boardId);
+    });
+  };
+
+  // Live optimistic update on the canvas as the user types!
+  input.addEventListener("input", () => {
+    const live = (snapshot?.stamps ?? []).find(s => s.id === stampId);
+    if (live) {
+      live.label = input.value;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot?.(snapshot);
+    }
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void saveChanges({ closeAfter: true });
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      const live = (snapshot?.stamps ?? []).find(s => s.id === stampId);
+      if (live) {
+        live.label = st.label || "";
+        live.color = st.color;
+        live.strokeColor = st.strokeColor;
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot?.(snapshot);
+      }
+      closeInlineNoteEditor();
+    }
+  });
+
+  const saveBtn = document.createElement("button");
+  saveBtn.id = "platform-note-inline-save";
+  saveBtn.type = "button";
+  saveBtn.className = "rd-btn rd-btn-primary platform-note-inline-btn";
+  saveBtn.textContent = "OK";
+  saveBtn.title = "Save label (Enter)";
+  saveBtn.addEventListener("click", () => void saveChanges({ closeAfter: true }));
+
+  const delBtn = document.createElement("button");
+  delBtn.id = "platform-note-inline-delete";
+  delBtn.type = "button";
+  delBtn.className = "rd-btn rd-btn-ghost platform-note-inline-btn";
+  delBtn.textContent = "×";
+  delBtn.title = "Delete label";
+  delBtn.addEventListener("click", () => {
+    committed = true;
+    closeInlineNoteEditor();
+    void deleteObjectByRef({ kind: "stamp", id: stampId }, { recordUndo: true });
+  });
+
+  const topRow = document.createElement("div");
+  topRow.className = "platform-note-inline-row";
+  topRow.append(input, saveBtn, delBtn);
+
+  const colorRow = document.createElement("div");
+  colorRow.className = "platform-note-inline-colors";
+  for (const sw of COLOR_SWATCHES) {
+    const dot = document.createElement("button");
+    dot.type = "button";
+    dot.className = activeColor?.toLowerCase() === sw.hex.toLowerCase() ? "platform-color-swatch is-active" : "platform-color-swatch";
+    dot.style.backgroundColor = sw.hex;
+    dot.title = sw.label;
+    dot.addEventListener("click", () => {
+      activeColor = sw.hex;
+      for (const b of colorRow.querySelectorAll(".platform-color-swatch")) {
+        b.classList.toggle("is-active", b === dot);
+      }
+      const live = (snapshot?.stamps ?? []).find(s => s.id === stampId);
+      if (live) {
+        live.color = sw.hex;
+        live.strokeColor = sw.hex;
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot?.(snapshot);
+      }
+    });
+    colorRow.append(dot);
+  }
+
+  pop.append(topRow, colorRow);
+  area.append(pop);
+
+  const popW = Math.max(220, pop.offsetWidth || 240);
+  const popH = Math.max(76, pop.offsetHeight || 82);
+  const left = Math.max(8, Math.min(Math.max(8, areaRect.width - popW - 8), anchorX - popW * 0.5));
+  const topAbove = anchorY - popH - 28;
+  const top = topAbove >= 8 ? topAbove : Math.min(Math.max(8, areaRect.height - popH - 8), anchorY + 18);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+
+  requestAnimationFrame(() => {
+    try {
+      input.focus();
+      if (selectAll) input.select();
+      else input.setSelectionRange(input.value.length, input.value.length);
+    } catch {}
   });
 }
 
@@ -4386,44 +4911,153 @@ function buildArrowStamp(start, end, id = null) {
   };
 }
 
-function getEraserRadiusNorm(isTouch = false) {
-  const base = selectedDrawWidthPx <= 3 ? 0.020 : (selectedDrawWidthPx >= 10 ? 0.042 : 0.030);
-  return isTouch ? base * 1.4 : base;
+function buildFxBrushStamp(points, id = null) {
+  const anim = getSelectedBrushAnimation();
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return {
+    id: id || `fx-${Date.now().toString(36)}`,
+    kind: "fx-brush",
+    center: [Number(((minX + maxX) * 0.5).toFixed(5)), Number(((minY + maxY) * 0.5).toFixed(5))],
+    points: points.map(([x, y]) => [Number(x.toFixed(5)), Number(y.toFixed(5))]),
+    brushAnimId: anim?.id || "brush-fire",
+    effect: anim?.effect || "fire",
+    assetType: anim?.assetType || "coded",
+    assetRef: anim?.assetRef || anim?.effect || "fire",
+    color: anim?.color || "#ff6b1a",
+    strokeColor: anim?.color || "#ff6b1a",
+    secondaryColor: anim?.secondaryColor || "#fde047",
+    brushSizeIn: selectedFxBrushSizeIn,
+    opacity: anim?.opacity ?? 0.9,
+    intensity: anim?.intensity ?? 1.0,
+    speed: anim?.speed ?? 1.0,
+    softEdge: selectedFxSoftEdge,
+    blendMode: anim?.blendMode || "screen",
+    label: anim?.name || "FX Brush",
+  };
 }
 
-function eraseDrawingAtPoint(pt, radiusNorm) {
+function getFxBrushCursorPreview(pt) {
+  const anim = getSelectedBrushAnimation();
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const rxNorm = Math.max(0.01, unitToBoard(selectedFxBrushSizeIn * 0.5, "x", size, "in"));
+  const ryNorm = Math.max(0.01, unitToBoard(selectedFxBrushSizeIn * 0.5, "y", size, "in"));
+  return {
+    point: pt,
+    rxNorm,
+    ryNorm,
+    color: anim?.color || "#ff6b1a",
+    fillColor: "rgba(255, 255, 255, 0.12)",
+    solid: !selectedFxSoftEdge,
+  };
+}
+
+function getEraserRadiusNorm(isTouch = false) {
+  if (activeTool === "erase") {
+    const preset = ERASE_SIZE_PRESETS.find(p => p.id === selectedEraseSize) || ERASE_SIZE_PRESETS[1];
+    return isTouch ? preset.radiusNorm * 1.35 : preset.radiusNorm;
+  }
+  const base = selectedDrawWidthPx <= 3 ? 0.022 : (selectedDrawWidthPx >= 10 ? 0.044 : 0.032);
+  return isTouch ? base * 1.35 : base;
+}
+
+function stampIntersectsEraser(st, pt, radiusNorm, physicalSize) {
+  if (!st?.center) return false;
+  if (st.kind === "freehand" && Array.isArray(st.points) && st.points.length >= 2) {
+    for (let k = 0; k < st.points.length - 1; k++) {
+      if (distPointToSegment(pt, st.points[k], st.points[k + 1]) <= radiusNorm) return true;
+    }
+    return false;
+  }
+  if (st.kind === "fx-brush") {
+    const pts = Array.isArray(st.points) && st.points.length ? st.points : [st.center];
+    const rx = unitToBoard((Number(st.brushSizeIn) || 3) * 0.5, "x", physicalSize, "in");
+    const ry = unitToBoard((Number(st.brushSizeIn) || 3) * 0.5, "y", physicalSize, "in");
+    const thresh = radiusNorm + Math.max(0.015, (rx + ry) * 0.5);
+    if (pts.length === 1) return Math.hypot(pt[0] - pts[0][0], pt[1] - pts[0][1]) <= thresh;
+    for (let k = 0; k < pts.length - 1; k++) {
+      if (distPointToSegment(pt, pts[k], pts[k + 1]) <= thresh) return true;
+    }
+    return false;
+  }
+  if (st.kind === "arrow" && st.target) {
+    return distPointToSegment(pt, st.center, st.target) <= radiusNorm;
+  }
+  if (st.kind === "note") {
+    const noteHit = Math.max(radiusNorm, 0.042);
+    return Math.hypot(pt[0] - st.center[0], pt[1] - st.center[1]) <= noteHit
+      || Math.hypot(pt[0] - st.center[0], pt[1] - (st.center[1] - 0.032)) <= noteHit;
+  }
+  if (Math.hypot(pt[0] - st.center[0], pt[1] - st.center[1]) <= Math.max(radiusNorm, 0.032)) {
+    return true;
+  }
+  const shapeKind = st.kind === "effect" ? "circle" : st.kind;
+  const poly = generateParametricPolygon({ ...st, kind: shapeKind }, st.center, physicalSize, st.rotationDeg ?? 0);
+  if (poly.length >= 3) {
+    if (pointInPolygon(pt, poly)) return true;
+    for (let k = 0; k < poly.length; k++) {
+      const nextPt = poly[(k + 1) % poly.length];
+      if (distPointToSegment(pt, poly[k], nextPt) <= radiusNorm) return true;
+    }
+  }
+  return false;
+}
+
+function eraseAnythingAtPoint(pt, radiusNorm) {
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
   const stamps = snapshot?.stamps ?? [];
-  const hits = [];
+  const rulers = snapshot?.rulers ?? [];
+  const hitStamps = [];
+  const hitRulers = [];
+
   for (const st of stamps) {
-    if (st.kind === "freehand" && Array.isArray(st.points) && st.points.length >= 2) {
-      for (let k = 0; k < st.points.length - 1; k++) {
-        if (distPointToSegment(pt, st.points[k], st.points[k + 1]) <= radiusNorm) {
-          hits.push(st);
-          break;
-        }
-      }
-    } else if (st.kind === "arrow" && st.center && st.target) {
-      if (distPointToSegment(pt, st.center, st.target) <= radiusNorm) {
-        hits.push(st);
-      }
+    if (stampIntersectsEraser(st, pt, radiusNorm, size)) {
+      hitStamps.push(st);
     }
   }
-  if (!hits.length) return;
-  const hitIds = new Set(hits.map(h => h.id));
-  for (const st of hits) {
-    if (!erasedStampsBatch.some(x => x.id === st.id)) {
-      erasedStampsBatch.push(structuredClone(st));
+  for (const r of rulers) {
+    if (r?.start && r?.end && distPointToSegment(pt, r.start, r.end) <= radiusNorm) {
+      hitRulers.push(r);
     }
-    if (selectedObject?.kind === "stamp" && selectedObject.id === st.id) selectObject(null);
   }
-  // Optimistic immediate removal on Dashboard + fire DELETE to server -> /output/!
-  snapshot.stamps = stamps.filter(s => !hitIds.has(s.id));
-  window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+  if (!hitStamps.length && !hitRulers.length) return;
+
   const boardId = activeBoardId;
-  for (const st of hits) {
-    void apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } }).catch(() => {});
+  if (hitStamps.length) {
+    const hitIds = new Set(hitStamps.map(h => h.id));
+    for (const st of hitStamps) {
+      if (!erasedStampsBatch.some(x => x.id === st.id)) {
+        erasedStampsBatch.push(structuredClone(st));
+      }
+      if (selectedObject?.kind === "stamp" && selectedObject.id === st.id) selectObject(null);
+      if (inlineNoteEditStampId === st.id) closeInlineNoteEditor();
+    }
+    snapshot.stamps = stamps.filter(s => !hitIds.has(s.id));
+    for (const st of hitStamps) {
+      void apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } }).catch(() => {});
+    }
   }
-  setStatus(`Erased ${erasedStampsBatch.length} drawing${erasedStampsBatch.length === 1 ? "" : "s"}…`);
+  if (hitRulers.length) {
+    const hitIds = new Set(hitRulers.map(h => h.id));
+    for (const r of hitRulers) {
+      if (!erasedRulersBatch.some(x => x.id === r.id)) {
+        erasedRulersBatch.push(structuredClone(r));
+      }
+      if (selectedObject?.kind === "ruler" && selectedObject.id === r.id) selectObject(null);
+    }
+    snapshot.rulers = rulers.filter(r => !hitIds.has(r.id));
+    for (const r of hitRulers) {
+      void apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: r.id } }).catch(() => {});
+    }
+  }
+  window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+  const totalErased = erasedStampsBatch.length + erasedRulersBatch.length;
+  setStatus(`Erased ${totalErased} item${totalErased === 1 ? "" : "s"}…`);
 }
 
 function buildFogOperationFromDrag(start, end, mode, shape, id = null) {
@@ -4455,7 +5089,11 @@ function wireStageInteractions() {
 
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fogDragStart) {
+    if (inlineNoteEditStampId) {
+      closeInlineNoteEditor();
+      return;
+    }
+    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fxBrushPoints || fogDragStart) {
       clearPendingMeasure();
       setStatus("Cancelled.");
     } else if (activeTool !== "none") {
@@ -4472,7 +5110,7 @@ function wireStageInteractions() {
   window.addEventListener("scroll", () => { cachedStageRect = null; }, { passive: true });
 
   stage.addEventListener("contextmenu", (event) => {
-    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fogDragStart) {
+    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fxBrushPoints || fogDragStart) {
       event.preventDefault();
       clearPendingMeasure();
       setStatus("Cancelled.");
@@ -4482,7 +5120,12 @@ function wireStageInteractions() {
   stage.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 && event.pointerType === "mouse") return;
     if (!hasDashboardTools()) return;
-    if (event.target.closest?.(".platform-stage-chrome, .platform-fs-dock, .platform-fs-top-bar")) return;
+    if (event.target.closest?.(".platform-stage-chrome, .platform-fs-dock, .platform-fs-top-bar, .platform-note-inline-editor")) return;
+    if (inlineNoteEditStampId) {
+      const saveBtn = document.getElementById("platform-note-inline-save");
+      if (saveBtn) saveBtn.click();
+      else closeInlineNoteEditor();
+    }
     if (activeStagePointerId !== null && event.pointerId !== activeStagePointerId) return;
     cachedStageRect = null;
     const pt = getStageNormPoint(event, { useCachedRect: true });
@@ -4493,7 +5136,7 @@ function wireStageInteractions() {
       try { stage.setPointerCapture(event.pointerId); } catch {}
     };
 
-    // 1. Direct pointer manipulation when no drawing tool is active: select or drag-to-move placed overlays!
+    // 1. Direct pointer manipulation when no drawing tool is active: select, click Note to edit, or drag-to-move placed overlays!
     if (activeTool === "none") {
       const hit = findObjectAtStagePoint(pt, isTouch ? 1.45 : 1.0);
       if (!hit) {
@@ -4514,6 +5157,7 @@ function wireStageInteractions() {
           : null;
         draggingStampStartTarget = Array.isArray(hit.object.target) ? [...hit.object.target] : null;
         draggingStampOffset = [hit.object.center[0] - pt[0], hit.object.center[1] - pt[1]];
+        draggingStampPointerDownClient = { x: event.clientX, y: event.clientY };
         syncTouchStageLock();
         captureStage();
         setStatus(`Moving ${hit.object.label || "overlay"}…`);
@@ -4565,15 +5209,39 @@ function wireStageInteractions() {
       return;
     }
 
+    // 3b. Universal Erase tool (click or drag-sweep deletes drawings, circles, boxes, cones, beams, notes, rulers & FX brushes!)
+    if (activeTool === "erase") {
+      captureStage();
+      erasingStroke = true;
+      erasedStampsBatch = [];
+      erasedRulersBatch = [];
+      const rNorm = getEraserRadiusNorm(isTouch);
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
+      eraseAnythingAtPoint(pt, rNorm);
+      return;
+    }
+
+    // 3c. FX Brush (freeform animated Fire / Ice / Water / Poison / Lightning / Lava / Video brush!)
+    if (activeTool === "fx") {
+      captureStage();
+      fxBrushPoints = [pt];
+      const preview = buildFxBrushStamp(fxBrushPoints, "preview-stamp");
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+      sendLiveStampPreview(preview, { immediate: true });
+      setStatus(`Painting ${preview.label}…`);
+      return;
+    }
+
     // 4. Freehand Suite: Pen / Highlighter / Arrow / Eraser
     if (activeTool === "draw") {
       captureStage();
       if (selectedDrawMode === "eraser") {
         erasingStroke = true;
         erasedStampsBatch = [];
+        erasedRulersBatch = [];
         const rNorm = getEraserRadiusNorm(isTouch);
         window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
-        eraseDrawingAtPoint(pt, rNorm);
+        eraseAnythingAtPoint(pt, rNorm);
         return;
       }
       if (selectedDrawMode === "arrow") {
@@ -4653,7 +5321,7 @@ function wireStageInteractions() {
           strokeColor: selectedColor,
           label: labelText || "Note",
         };
-      commitNewStamp(stamp, stamp.label);
+      commitNewStamp(stamp, stamp.label, { openInlineEditor: true });
       return;
     }
 
@@ -4681,9 +5349,9 @@ function wireStageInteractions() {
       const st = (snapshot?.stamps ?? []).find(s => s.id === draggingStampId);
       if (st) {
         const rawCenter = [pt[0] + draggingStampOffset[0], pt[1] + draggingStampOffset[1]];
-        const snapBase = st.kind === "freehand" || st.kind === "note" || st.kind === "arrow" ? null : findSnapBaseAtPoint(rawCenter, 1.35);
+        const snapBase = st.kind === "freehand" || st.kind === "fx-brush" || st.kind === "note" || st.kind === "arrow" ? null : findSnapBaseAtPoint(rawCenter, 1.35);
         const nextCenter = snapBase ? [...snapBase.position] : rawCenter;
-        if (st.kind === "freehand" && Array.isArray(draggingStampStartPoints) && draggingStampStartCenter) {
+        if ((st.kind === "freehand" || st.kind === "fx-brush") && Array.isArray(draggingStampStartPoints) && draggingStampStartCenter) {
           const dx = nextCenter[0] - draggingStampStartCenter[0];
           const dy = nextCenter[1] - draggingStampStartCenter[1];
           st.points = draggingStampStartPoints.map(([px, py]) => [px + dx, py + dy]);
@@ -4707,13 +5375,29 @@ function wireStageInteractions() {
       return;
     }
 
-    // 3. Live Freehand Eraser sweep / hover cursor
-    if (activeTool === "draw" && selectedDrawMode === "eraser") {
+    // 3. Live Universal Eraser or FX Brush sweep / hover cursor
+    if (activeTool === "erase" || (activeTool === "draw" && selectedDrawMode === "eraser")) {
       const rNorm = getEraserRadiusNorm(isTouch);
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
       if (erasingStroke) {
         if (isTouch) event.preventDefault();
-        eraseDrawingAtPoint(pt, rNorm);
+        eraseAnythingAtPoint(pt, rNorm);
+      }
+      return;
+    } else if (activeTool === "fx") {
+      if (!isTouch || fxBrushPoints) {
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(getFxBrushCursorPreview(pt));
+      }
+      if (fxBrushPoints) {
+        if (isTouch) event.preventDefault();
+        const last = fxBrushPoints[fxBrushPoints.length - 1];
+        const minStep = isTouch ? 0.008 : 0.005;
+        if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= minStep && fxBrushPoints.length < 320) {
+          fxBrushPoints.push(pt);
+          const preview = buildFxBrushStamp(fxBrushPoints, "preview-stamp");
+          window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+          sendLiveStampPreview(preview);
+        }
       }
       return;
     } else {
@@ -4801,24 +5485,33 @@ function wireStageInteractions() {
       activeStagePointerId = null;
     }
 
-    // Finish Eraser drag -> record single grouped Undo entry for all erased strokes!
+    // Finish Eraser drag -> record single grouped Undo entry for all erased overlays & rulers!
     if (erasingStroke) {
       erasingStroke = false;
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
-      const removed = erasedStampsBatch;
+      const removedStamps = erasedStampsBatch;
+      const removedRulers = erasedRulersBatch;
       erasedStampsBatch = [];
+      erasedRulersBatch = [];
       const boardId = activeBoardId;
-      if (removed.length > 0 && boardId) {
+      const totalRemoved = removedStamps.length + removedRulers.length;
+      if (totalRemoved > 0 && boardId) {
         void refreshSnapshot(boardId);
-        setStatus(`Erased ${removed.length} drawing${removed.length === 1 ? "" : "s"} — Ctrl+Z to undo.`);
-        pushUndoEntry(`Erase ${removed.length} drawing${removed.length === 1 ? "" : "s"}`, async () => {
-          for (const st of removed) {
+        setStatus(`Erased ${totalRemoved} item${totalRemoved === 1 ? "" : "s"} — Ctrl+Z to undo.`);
+        pushUndoEntry(`Erase ${totalRemoved} item${totalRemoved === 1 ? "" : "s"}`, async () => {
+          for (const st of removedStamps) {
             await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
+          }
+          for (const r of removedRulers) {
+            await apiJson("/api/platform/tools/ruler", { method: "POST", body: { boardId, ruler: r } });
           }
           await refreshSnapshot(boardId);
         }, async () => {
-          for (const st of removed) {
+          for (const st of removedStamps) {
             await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+          }
+          for (const r of removedRulers) {
+            await apiJson("/api/platform/tools/ruler", { method: "DELETE", body: { boardId, id: r.id } });
           }
           await refreshSnapshot(boardId);
         });
@@ -4826,23 +5519,38 @@ function wireStageInteractions() {
       return;
     }
 
-    // Finish drag-to-move stamp
+    // Finish FX Brush animated stroke (even a single tap drops a living animated patch!)
+    if (fxBrushPoints) {
+      const pts = fxBrushPoints;
+      fxBrushPoints = null;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
+      sendLiveStampPreview(null, { immediate: true });
+      if (cancelled || pts.length < 1) return;
+      const stamp = buildFxBrushStamp(pts);
+      commitNewStamp(stamp, stamp.label || "FX Brush");
+      return;
+    }
+
+    // Finish drag-to-move stamp (or click Note to open inline label editor!)
     if (draggingStampId) {
       const boardId = activeBoardId;
       const stampId = draggingStampId;
       const startCenter = draggingStampStartCenter;
       const startPoints = draggingStampStartPoints;
       const startTarget = draggingStampStartTarget;
+      const downClient = draggingStampPointerDownClient;
       draggingStampId = null;
       draggingStampStartCenter = null;
       draggingStampStartPoints = null;
       draggingStampStartTarget = null;
+      draggingStampPointerDownClient = null;
       syncTouchStageLock();
       window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(null);
       const st = (snapshot?.stamps ?? []).find(s => s.id === stampId);
       if (st && !cancelled && startCenter) {
         const endCenter = [...st.center];
-        const moved = Math.hypot(endCenter[0] - startCenter[0], endCenter[1] - startCenter[1]) > 0.003;
+        const dragPx = downClient && event ? Math.hypot(event.clientX - downClient.x, event.clientY - downClient.y) : 999;
+        const moved = Math.hypot(endCenter[0] - startCenter[0], endCenter[1] - startCenter[1]) > 0.003 && dragPx >= 7;
         if (moved) {
           const savedEnd = structuredClone(st);
           const savedStart = {
@@ -4865,6 +5573,14 @@ function wireStageInteractions() {
               await refreshSnapshot(boardId);
             });
           });
+        } else {
+          // Restore micro-jitter and open inline text editor directly on click for Notes / Labels!
+          st.center = startCenter;
+          if (startPoints) st.points = startPoints;
+          if (startTarget) st.target = startTarget;
+          if (st.kind === "note") {
+            openInlineNoteEditor(st.id, { selectAll: false });
+          }
         }
       } else if (st && startCenter) {
         st.center = startCenter;
@@ -4939,7 +5655,7 @@ function wireStageInteractions() {
       const stamp = start.kind === "cone"
         ? buildConeStamp(start.point, aimPt)
         : buildBeamStamp(start.point, aimPt);
-      commitNewStamp(stamp, stamp.label);
+      commitNewStamp(stamp, stamp.label, { openInlineEditor: true });
       return;
     }
 
@@ -4979,9 +5695,14 @@ const api = {
   deleteSelectedObject,
   setDashboardLiveCameraMode,
   setDashboardLiveCameraFps,
-  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || erasingStroke || fogDragStart),
+  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || fxBrushPoints || erasingStroke || fogDragStart),
   isStageToolActive,
   isTouchDrawingActive,
+  isWargameDockMode: shouldDockModularTools,
+  hasConnectedCamera,
+  refreshCameraAvailability: probeCameraAvailability,
+  openInlineNoteEditor,
+  closeInlineNoteEditor,
   hasOverlayHitAtClientPoint(clientX, clientY) {
     if (!hasDashboardTools() || activeTool !== "none") return false;
     const pt = getStageNormPointAtClient(clientX, clientY);
@@ -5092,6 +5813,12 @@ if (typeof window !== "undefined") {
     }
     wireNewBoardWizard();
     wireStageInteractions();
+    if (!isOutputOrSsrPage()) {
+      void probeCameraAvailability();
+      if (!cameraProbeTimer) {
+        cameraProbeTimer = setInterval(() => void probeCameraAvailability(), 4500);
+      }
+    }
     const initialBoard = document.getElementById("board-select")?.value || undefined;
     void refreshSnapshot(initialBoard);
   };

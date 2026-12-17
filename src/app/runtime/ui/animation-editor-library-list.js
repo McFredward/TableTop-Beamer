@@ -392,6 +392,16 @@
 
   function render() {
     renderScopeTabs();
+    if (state.scope === "brush") {
+      window.TT_BEAMER_BRUSH_ANIMATION_EDITOR?.renderAll?.({
+        ctx,
+        state,
+        boardId: getEditorBoardId(),
+      });
+      syncDirtyBar();
+      return;
+    }
+    window.TT_BEAMER_BRUSH_ANIMATION_EDITOR?.stopPreview?.();
     renderList();
     renderPane();
     renderPreview();
@@ -457,6 +467,16 @@
   }
 
   function renderList() {
+    if (state.scope === "brush") {
+      const boardId = getEditorBoardId();
+      window.TT_BEAMER_BRUSH_ANIMATION_EDITOR?.renderList?.({
+        ctx,
+        state,
+        boardId,
+        onSelect: () => window.TT_BEAMER_BRUSH_ANIMATION_EDITOR?.renderAll?.({ ctx, state, boardId }),
+      });
+      return;
+    }
     const list = ctx.animEditorList;
     const empty = ctx.animEditorEmpty;
     const count = ctx.animEditorCount;

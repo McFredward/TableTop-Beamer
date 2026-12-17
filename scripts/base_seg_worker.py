@@ -268,6 +268,7 @@ class ForegroundObjectMasker:
         self._ref_cache_path = None
         self._ref_cache_img = None
         self._prev_cam_s = None
+        self._last_bm_key = None
         self._motion_touched_mask = None
         self._prev_output_dets = []
 
@@ -317,14 +318,32 @@ class ForegroundObjectMasker:
         mask = np.zeros((H, W), dtype=np.uint8)
         if not polys:
             return mask
-        for poly in polys:
-            if not isinstance(poly, list) or len(poly) < 3:
+        hole_polys = []
+        for entry in polys:
+            if isinstance(entry, dict):
+                outer = entry.get("outer")
+                holes = entry.get("holes") or []
+            else:
+                outer = entry
+                holes = []
+            if not isinstance(outer, list) or len(outer) < 3:
                 continue
-            pts = np.array([[int(round(float(p[0]) * W)), int(round(float(p[1]) * H))] for p in poly], dtype=np.int32)
+            pts = np.array([[int(round(float(p[0]) * W)), int(round(float(p[1]) * H))] for p in outer], dtype=np.int32)
             cv2.fillPoly(mask, [pts], 255)
+            for h in holes:
+                if isinstance(h, list) and len(h) >= 3:
+                    hole_polys.append(np.array([[int(round(float(p[0]) * W)), int(round(float(p[1]) * H))] for p in h], dtype=np.int32))
         if pad_px > 0 and np.any(mask):
             k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad_px * 2 + 1, pad_px * 2 + 1))
             mask = cv2.dilate(mask, k)
+        if hole_polys:
+            hole_mask = np.zeros((H, W), dtype=np.uint8)
+            for hpts in hole_polys:
+                cv2.fillPoly(hole_mask, [hpts], 255)
+            if pad_px > 0 and np.any(hole_mask):
+                k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad_px * 2 + 1, pad_px * 2 + 1))
+                hole_mask = cv2.erode(hole_mask, k)
+            mask[hole_mask > 127] = 0
         return mask
 
     def _rasterize_fog(self, fog, W: int, H: int):
@@ -354,8 +373,8 @@ class ForegroundObjectMasker:
         board_w_in = max(4.0, float(req.get("boardWidthIn", 59.2)))
         board_h_in = max(4.0, float(req.get("boardHeightIn", 31.8)))
         aspect = max(0.4, min(3.5, board_w_in / board_h_in))
-        W = 480
-        H = max(160, min(480, int(round(W / aspect))))
+        W = 960
+        H = max(240, min(960, int(round(W / aspect))))
 
         grid = req.get("grid")
         surface = req.get("surface")
@@ -372,12 +391,15 @@ class ForegroundObjectMasker:
         if not has_battlemap and r_s is None:
             return [], (time.perf_counter() - t0) * 1000.0, "foreground-no-ref"
 
-        # Motion/hand detection between consecutive frames
+        # Motion/hand detection between consecutive frames (reset on battlemap switch so a new map isn't treated as a hand!)
+        req_bm_key = req.get("battlemapKey") or ""
+        bm_switched = bool(req_bm_key and self._last_bm_key is not None and req_bm_key != self._last_bm_key)
+        self._last_bm_key = req_bm_key or self._last_bm_key
         motion_mask = np.zeros((H, W), dtype=np.uint8)
-        if self._prev_cam_s is not None and self._prev_cam_s.shape == c_s.shape:
+        if not bm_switched and self._prev_cam_s is not None and self._prev_cam_s.shape == c_s.shape:
             frame_diff = np.mean(np.abs(c_s - self._prev_cam_s), axis=2)
             motion_raw = (frame_diff > 0.075).astype(np.uint8) * 255
-            motion_mask = cv2.dilate(motion_raw, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+            motion_mask = cv2.dilate(motion_raw, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21)))
         self._prev_cam_s = c_s.copy()
 
         # Closed-loop previously projected blackout polygons (dilated by active blackoutPaddingMm!)
@@ -525,105 +547,247 @@ class ForegroundObjectMasker:
             amb_mean = float(pred_band.mean())
             b_luma = np.zeros((H, W), dtype=np.float32)
 
-        # Signed darkness occlusion + dark-zone bright-object support across 5x5 shift neighborhood!
-        # Physical 3D objects placed on a projected table OCCLUDE/DARKEN the expected projection
-        # (pred_luma - cam_luma >> 0), whereas bright projected UI lines, glowing radius circles,
-        # rulers, labels, or white highlights only ever make camera BRIGHTER than predicted!
+        # Two-stage coarse-to-fine limb-accurate foreground segmentation:
+        # Stage A (half-res 480px, 5x5 shift ±6mm): immune to calibration jitter and bright UI rings;
+        #   locks onto real physical miniatures/terrain with zero false positives.
+        # Stage B (full-res 960px, per-object tight ROI with ±1px shift ±1.5mm and NO fat MORPH_CLOSE):
+        #   carves individual outstretched arms, swords, wings, and inner holes (RETR_CCOMP)!
         c_luma = 0.114 * c_s[:, :, 0] + 0.587 * c_s[:, :, 1] + 0.299 * c_s[:, :, 2]
         p_luma = 0.114 * pred_band[:, :, 0] + 0.587 * pred_band[:, :, 1] + 0.299 * pred_band[:, :, 2]
-        min_dark = np.full((H, W), 999.0, dtype=np.float32)
-        min_bright = np.full((H, W), 999.0, dtype=np.float32)
+
+        cW = max(240, W // 2)
+        cH = max(120, H // 2)
+        sx = float(W) / float(cW)
+        sy = float(H) / float(cH)
+        c_luma_c = cv2.resize(c_luma, (cW, cH), interpolation=cv2.INTER_AREA)
+        p_luma_c = cv2.resize(p_luma, (cW, cH), interpolation=cv2.INTER_AREA)
+        b_luma_c = cv2.resize(b_luma, (cW, cH), interpolation=cv2.INTER_AREA)
+        fog_c = cv2.resize(fog_mask, (cW, cH), interpolation=cv2.INTER_NEAREST) if fog_mask is not None else None
+        prev_c = cv2.resize(prev_mask, (cW, cH), interpolation=cv2.INTER_NEAREST) if prev_mask is not None else None
+        motion_c = cv2.resize(motion_mask, (cW, cH), interpolation=cv2.INTER_NEAREST)
+
+        min_dark_c = np.full((cH, cW), 999.0, dtype=np.float32)
+        min_bright_c = np.full((cH, cW), 999.0, dtype=np.float32)
         for dy in (-2, -1, 0, 1, 2):
             for dx in (-2, -1, 0, 1, 2):
-                sh_l = np.roll(np.roll(p_luma, dy, axis=0), dx, axis=1)
-                dark = np.maximum(0.0, sh_l - c_luma)
-                min_dark = np.minimum(min_dark, dark)
-                bright = np.maximum(0.0, c_luma - sh_l)
-                min_bright = np.minimum(min_bright, bright)
+                sh_l = np.roll(np.roll(p_luma_c, dy, axis=0), dx, axis=1)
+                dark = np.maximum(0.0, sh_l - c_luma_c)
+                min_dark_c = np.minimum(min_dark_c, dark)
+                bright = np.maximum(0.0, c_luma_c - sh_l)
+                min_bright_c = np.minimum(min_bright_c, bright)
 
         # Combine: primary signal is physical darkness occlusion; ONLY on genuinely very dark
         # non-UI map patches (b_luma < 0.20, c_luma < 0.78) allow bright white minis to trigger too.
         if has_battlemap:
-            dark_zone = (b_luma < 0.20) & (p_luma < 0.35) & (c_luma < 0.78)
-            score_map = np.where(dark_zone, np.maximum(min_dark, min_bright * 0.55), min_dark)
+            dark_zone_c = (b_luma_c < 0.20) & (p_luma_c < 0.35) & (c_luma_c < 0.78)
+            score_c = np.where(dark_zone_c, np.maximum(min_dark_c, min_bright_c * 0.55), min_dark_c)
         else:
-            score_map = min_dark
+            score_c = min_dark_c
 
-        # Keep a slim 3-4px border trim so miniatures near table rims are still masked accurately
-        score_map[:4, :] = 0.0
-        score_map[-3:, :] = 0.0
-        score_map[:, :4] = 0.0
-        score_map[:, -4:] = 0.0
-        if fog_mask is not None:
-            score_map[fog_mask > 127] = 0.0
+        # Keep a slim border trim so miniatures near table rims are still masked accurately
+        score_c[:4, :] = 0.0
+        score_c[-3:, :] = 0.0
+        score_c[:, :4] = 0.0
+        score_c[:, -4:] = 0.0
+        if fog_c is not None:
+            score_c[fog_c > 127] = 0.0
 
-        interior = score_map[8:-8, 8:-8]
-        if fog_mask is not None:
-            unfog = fog_mask[8:-8, 8:-8] == 0
+        interior = score_c[8:-8, 8:-8]
+        if fog_c is not None:
+            unfog = fog_c[8:-8, 8:-8] == 0
             interior = interior[unfog] if np.count_nonzero(unfog) > 200 else interior
         noise_med = float(np.median(interior)) if interior.size else 0.01
         noise_mad = float(np.median(np.abs(interior - noise_med))) + 1e-4 if interior.size else 0.01
         thr_high = max(0.20, noise_med + 8.5 * noise_mad)
         thr_low = max(0.11, noise_med + 4.5 * noise_mad)
+        fine_thr = max(0.095, noise_med + 3.6 * noise_mad)
 
-        seed = cv2.morphologyEx((score_map >= thr_high).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-        grow = cv2.morphologyEx((score_map >= thr_low).astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        seed_c = cv2.morphologyEx((score_c >= thr_high).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        grow_c = cv2.morphologyEx((score_c >= thr_low).astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
 
-        num_l, labels, stats, centroids = cv2.connectedComponentsWithStats(grow, connectivity=8)
+        num_l, labels_c, stats_c, centroids_c = cv2.connectedComponentsWithStats(grow_c, connectivity=8)
         detections = []
         active_moving_area = int(np.count_nonzero(motion_mask))
         # Track motion touching previously masked regions (for dark-room unmask probing)
         if self._motion_touched_mask is None or self._motion_touched_mask.shape != (H, W):
             self._motion_touched_mask = np.zeros((H, W), dtype=np.uint8)
-        if active_moving_area > 40:
+        if active_moving_area > 160:
             self._motion_touched_mask = cv2.bitwise_or(self._motion_touched_mask, motion_mask)
 
         # If a large hand/arm is actively sweeping across the table, hold previous masks steady!
         if active_moving_area > int(W * H * 0.06) and self._prev_output_dets:
             return self._prev_output_dets, (time.perf_counter() - t0) * 1000.0, "foreground-motion-hold"
 
+        neigh_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+        attach_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+
         for lbl in range(1, num_l):
-            area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < 18 or area > int(W * H * 0.25):
+            area_c = int(stats_c[lbl, cv2.CC_STAT_AREA])
+            if area_c < 16 or area_c > int(cW * cH * 0.25):
                 continue
-            comp = (labels == lbl)
-            seed_px = int(np.count_nonzero(seed & comp))
-            peak = float(score_map[comp].max())
-            if seed_px < 10 or peak < max(0.25, thr_high * 1.12):
+            comp_c = (labels_c == lbl)
+            seed_px = int(np.count_nonzero(seed_c & comp_c))
+            peak = float(score_c[comp_c].max())
+            if seed_px < 9 or peak < max(0.24, thr_high * 1.10):
                 continue
 
             # Hand / moving-object gate: ignore brand-new blobs that are actively moving right now
-            overlap_motion = int(np.count_nonzero((motion_mask > 0) & comp))
-            was_prev = prev_mask is not None and int(np.count_nonzero((prev_mask > 127) & comp)) > int(area * 0.25)
-            if not was_prev and overlap_motion > int(area * 0.40):
+            overlap_motion_c = int(np.count_nonzero((motion_c > 0) & comp_c))
+            was_prev = prev_c is not None and int(np.count_nonzero((prev_c > 127) & comp_c)) > int(area_c * 0.25)
+            if not was_prev and overlap_motion_c > int(area_c * 0.40):
                 continue
 
-            comp_u8 = comp.astype(np.uint8) * 255
-            cnts, _ = cv2.findContours(comp_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            if not cnts:
-                continue
-            best_cnt = max(cnts, key=cv2.contourArea)
-            eps = 0.009 * cv2.arcLength(best_cnt, True)
-            approx = cv2.approxPolyDP(best_cnt, eps, True).reshape(-1, 2)
-            if len(approx) < 4:
-                continue
-            if len(approx) > 56:
-                idxs = np.linspace(0, len(approx) - 1, 56, dtype=int)
-                approx = approx[idxs]
+            # Stage B: Full-resolution 960px limb-accurate refinement inside object's tight ROI
+            bx_c = int(stats_c[lbl, cv2.CC_STAT_LEFT])
+            by_c = int(stats_c[lbl, cv2.CC_STAT_TOP])
+            bw_c = int(stats_c[lbl, cv2.CC_STAT_WIDTH])
+            bh_c = int(stats_c[lbl, cv2.CC_STAT_HEIGHT])
+            pad_roi = 18
+            x0 = max(4, int(math.floor(bx_c * sx)) - pad_roi)
+            y0 = max(4, int(math.floor(by_c * sy)) - pad_roi)
+            x1 = min(W - 4, int(math.ceil((bx_c + bw_c) * sx)) + pad_roi)
+            y1 = min(H - 4, int(math.ceil((by_c + bh_c) * sy)) + pad_roi)
+            rw = x1 - x0
+            rh = y1 - y0
 
-            poly_norm = [[round(float(p[0]) / W, 5), round(float(p[1]) / H, 5)] for p in approx]
-            cx_norm = float(centroids[lbl][0]) / W
-            cy_norm = float(centroids[lbl][1]) / H
-            area_in2 = (float(area) / float(W * H)) * board_w_in * board_h_in
+            poly_norm = None
+            holes_norm = []
+            area_full = int(round(area_c * sx * sy))
+            cx_norm = float(centroids_c[lbl][0]) / cW
+            cy_norm = float(centroids_c[lbl][1]) / cH
+            rx_in = (float(bw_c) * 0.5 / cW) * board_w_in
+            ry_in = (float(bh_c) * 0.5 / cH) * board_h_in
+
+            if rw >= 10 and rh >= 10:
+                rc_s = c_s[y0:y1, x0:x1]
+                rp_s = pred_band[y0:y1, x0:x1]
+                rc_l = c_luma[y0:y1, x0:x1]
+                rp_l = p_luma[y0:y1, x0:x1]
+                rb_l = b_luma[y0:y1, x0:x1]
+
+                rp_l_pad = cv2.copyMakeBorder(rp_l, 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+                rp_s_pad = cv2.copyMakeBorder(rp_s, 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+                fine_dark = np.full((rh, rw), 999.0, dtype=np.float32)
+                fine_bright = np.full((rh, rw), 999.0, dtype=np.float32)
+                fine_col = np.full((rh, rw), 999.0, dtype=np.float32)
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        sh_l = rp_l_pad[1 + dy:1 + dy + rh, 1 + dx:1 + dx + rw]
+                        sh_s = rp_s_pad[1 + dy:1 + dy + rh, 1 + dx:1 + dx + rw]
+                        d_val = np.maximum(0.0, sh_l - rc_l)
+                        fine_dark = np.minimum(fine_dark, d_val)
+                        b_val = np.maximum(0.0, rc_l - sh_l)
+                        fine_bright = np.minimum(fine_bright, b_val)
+                        c_val = np.linalg.norm(rc_s - sh_s, axis=2)
+                        fine_col = np.minimum(fine_col, c_val)
+
+                # Color residual gated to non-bright-UI pixels captures painted light-toned arms/swords
+                # without ever letting bright projected rings/lines leak into the mask.
+                dark_col = np.where(rc_l <= rp_l + 0.035, fine_col * 0.42, 0.0)
+                fine_score = np.maximum(fine_dark, dark_col)
+                if has_battlemap:
+                    dark_zone_r = (rb_l < 0.20) & (rp_l < 0.35) & (rc_l < 0.78)
+                    fine_score = np.where(dark_zone_r, np.maximum(fine_score, fine_bright * 0.55), fine_score)
+                if fog_mask is not None:
+                    fine_score[fog_mask[y0:y1, x0:x1] > 127] = 0.0
+
+                # Map coarse object & other-object exclusions into ROI without fat blob closing
+                cx0 = max(0, int(math.floor(x0 / sx)))
+                cy0 = max(0, int(math.floor(y0 / sy)))
+                cx1 = min(cW, max(cx0 + 1, int(math.ceil(x1 / sx))))
+                cy1 = min(cH, max(cy0 + 1, int(math.ceil(y1 / sy))))
+                comp_roi = cv2.resize(comp_c[cy0:cy1, cx0:cx1].astype(np.uint8), (rw, rh), interpolation=cv2.INTER_NEAREST)
+                seed_roi = cv2.resize((seed_c & comp_c)[cy0:cy1, cx0:cx1].astype(np.uint8), (rw, rh), interpolation=cv2.INTER_NEAREST)
+                other_c = ((labels_c[cy0:cy1, cx0:cx1] > 0) & (labels_c[cy0:cy1, cx0:cx1] != lbl)).astype(np.uint8)
+                other_roi = cv2.resize(other_c, (rw, rh), interpolation=cv2.INTER_NEAREST)
+
+                # Allow thin arms/weapons protruding past coarse ±2px silhouette while keeping neighbor objects separate
+                neigh_roi = cv2.dilate(comp_roi, neigh_kernel)
+                if np.any(other_roi):
+                    neigh_roi[cv2.dilate(other_roi, attach_kernel) > 0] = 0
+
+                fine_cand = ((fine_score >= fine_thr).astype(np.uint8)) & neigh_roi
+                n_fc, flabels, fstats, _ = cv2.connectedComponentsWithStats(fine_cand, connectivity=8)
+                core_mask = np.zeros((rh, rw), dtype=np.uint8)
+                for fl in range(1, n_fc):
+                    f_comp = (flabels == fl)
+                    if np.any(f_comp & (seed_roi > 0)):
+                        core_mask[f_comp] = 1
+                if np.any(core_mask):
+                    # Also keep close limb tips (e.g. narrow sword/spear tip with 1-2px optical pinch)
+                    core_near = cv2.dilate(core_mask, attach_kernel)
+                    for fl in range(1, n_fc):
+                        if fstats[fl, cv2.CC_STAT_AREA] < 12:
+                            continue
+                        f_comp = (flabels == fl)
+                        if not np.any(core_mask & f_comp) and np.any(f_comp & (core_near > 0)):
+                            core_mask[f_comp] = 1
+
+                fine_area = int(np.count_nonzero(core_mask))
+                if fine_area >= 32:
+                    cnts, hier = cv2.findContours(core_mask * 255, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+                    if cnts and hier is not None:
+                        hier0 = hier[0]
+                        outer_indices = [i for i in range(len(cnts)) if hier0[i][3] == -1]
+                        if outer_indices:
+                            best_idx = max(outer_indices, key=lambda i: cv2.contourArea(cnts[i]))
+                            best_cnt = cnts[best_idx]
+                            perim = cv2.arcLength(best_cnt, True)
+                            eps = max(0.75, min(2.2, 0.0022 * perim))
+                            approx = cv2.approxPolyDP(best_cnt, eps, True).reshape(-1, 2)
+                            if len(approx) >= 4:
+                                if len(approx) > 180:
+                                    idxs = np.linspace(0, len(approx) - 1, 180, dtype=int)
+                                    approx = approx[idxs]
+                                poly_norm = [[round(float(p[0] + x0) / W, 5), round(float(p[1] + y0) / H, 5)] for p in approx]
+
+                                # Extract inner holes (e.g., open gap between raised arm/weapon and torso)
+                                child_holes = []
+                                for hi in range(len(cnts)):
+                                    if hier0[hi][3] != best_idx:
+                                        continue
+                                    h_area = cv2.contourArea(cnts[hi])
+                                    if h_area < 14.0:
+                                        continue
+                                    child_holes.append((h_area, cnts[hi]))
+                                child_holes.sort(key=lambda item: item[0], reverse=True)
+                                for _, hcnt in child_holes[:6]:
+                                    hperim = cv2.arcLength(hcnt, True)
+                                    heps = max(0.8, min(2.0, 0.004 * hperim))
+                                    happrox = cv2.approxPolyDP(hcnt, heps, True).reshape(-1, 2)
+                                    if len(happrox) < 3:
+                                        continue
+                                    if len(happrox) > 48:
+                                        hidxs = np.linspace(0, len(happrox) - 1, 48, dtype=int)
+                                        happrox = happrox[hidxs]
+                                    holes_norm.append([[round(float(p[0] + x0) / W, 5), round(float(p[1] + y0) / H, 5)] for p in happrox])
+
+                                area_full = fine_area
+                                ys_m, xs_m = np.nonzero(core_mask)
+                                cx_norm = float(xs_m.mean() + x0) / W
+                                cy_norm = float(ys_m.mean() + y0) / H
+                                rx_in = (float(xs_m.max() - xs_m.min() + 1) * 0.5 / W) * board_w_in
+                                ry_in = (float(ys_m.max() - ys_m.min() + 1) * 0.5 / H) * board_h_in
+
+            if poly_norm is None:
+                comp_u8 = comp_c.astype(np.uint8) * 255
+                cnts, _ = cv2.findContours(comp_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if not cnts:
+                    continue
+                best_cnt = max(cnts, key=cv2.contourArea)
+                eps = max(0.75, 0.004 * cv2.arcLength(best_cnt, True))
+                approx = cv2.approxPolyDP(best_cnt, eps, True).reshape(-1, 2)
+                if len(approx) < 4:
+                    continue
+                if len(approx) > 120:
+                    idxs = np.linspace(0, len(approx) - 1, 120, dtype=int)
+                    approx = approx[idxs]
+                poly_norm = [[round(float(p[0]) / cW, 5), round(float(p[1]) / cH, 5)] for p in approx]
+
+            area_in2 = (float(area_full) / float(W * H)) * board_w_in * board_h_in
             rad_in = math.sqrt(max(0.05, area_in2) / math.pi)
-            bx = float(stats[lbl, cv2.CC_STAT_LEFT])
-            by = float(stats[lbl, cv2.CC_STAT_TOP])
-            bw = float(stats[lbl, cv2.CC_STAT_WIDTH])
-            bh = float(stats[lbl, cv2.CC_STAT_HEIGHT])
-            rx_in = (bw * 0.5 / W) * board_w_in
-            ry_in = (bh * 0.5 / H) * board_h_in
 
-            detections.append({
+            det_obj = {
                 "cx": round(cx_norm, 5),
                 "cy": round(cy_norm, 5),
                 "rxIn": round(rx_in, 3),
@@ -633,7 +797,10 @@ class ForegroundObjectMasker:
                 "conf": round(min(0.99, peak / 0.9), 4),
                 "source": "foreground-mask",
                 "polyNorm": poly_norm,
-            })
+            }
+            if holes_norm:
+                det_obj["holesNorm"] = holes_norm
+            detections.append(det_obj)
 
         # Dark-room closed-loop safeguard: if ambient table is very dark (<0.15) and a previously
         # masked blob had ZERO motion in its neighborhood, preserve it until motion touches it!
@@ -642,15 +809,16 @@ class ForegroundObjectMasker:
                 p_poly = prev_det.get("polyNorm")
                 if not p_poly:
                     continue
-                p_mask = self._rasterize_polys([p_poly], W, H, pad_px=4)
-                touched = int(np.count_nonzero((self._motion_touched_mask > 0) & (p_mask > 0))) > 15
+                p_entry = {"outer": p_poly, "holes": prev_det.get("holesNorm") or []}
+                p_mask = self._rasterize_polys([p_entry], W, H, pad_px=8)
+                touched = int(np.count_nonzero((self._motion_touched_mask > 0) & (p_mask > 0))) > 60
                 already_found = any(
                     math.hypot((d["cx"] - prev_det["cx"]) * board_w_in, (d["cy"] - prev_det["cy"]) * board_h_in) < 1.2
                     for d in detections
                 )
                 if not already_found and not touched:
                     detections.append(prev_det)
-        if active_moving_area <= 40:
+        if active_moving_area <= 160:
             self._motion_touched_mask.fill(0)
 
         self._prev_output_dets = detections

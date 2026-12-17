@@ -25,7 +25,7 @@
   const state = {
     scope: "room",
     search: "",
-    selectedIds: { inside: null, outside: null, room: null },
+    selectedIds: { inside: null, outside: null, room: null, brush: null },
     open: false,
     // Editor-scoped board id. null = "use whatever board the
     // dashboard currently targets". Populated when the user picks a
@@ -218,6 +218,14 @@
     // currently-selected scope.
     if (ctx.animEditorAddButton && !ctx.animEditorAddButton._ttBeamerBound) {
       ctx.animEditorAddButton.addEventListener("click", () => {
+        if (state.scope === "brush") {
+          window.TT_BEAMER_BRUSH_ANIMATION_EDITOR?.createAnimation?.({
+            ctx,
+            state,
+            boardId: getEditorBoardId(),
+          });
+          return;
+        }
         createAnimation(state.scope);
       });
       ctx.animEditorAddButton._ttBeamerBound = true;
@@ -244,7 +252,7 @@
         // Selection ids are per-board: wipe them when hopping boards so
         // the library default-selects the first animation of the new
         // board rather than sticking on an id that doesn't exist there.
-        state.selectedIds = { inside: null, outside: null, room: null };
+        state.selectedIds = { inside: null, outside: null, room: null, brush: null };
         clearPaneCache();
         render();
       });
@@ -382,14 +390,21 @@
 
   function open(scope) {
     state.open = true;
-    if (scope && (scope === "inside" || scope === "outside" || scope === "room")) {
-      state.scope = scope;
-    }
     // Every open() re-inherits the dashboard's board id. The
     // editor's board picker is a session-scoped override, not a sticky
     // preference — reopening the editor always starts from the active
     // dashboard selection.
     state.editorBoardId = null;
+    if (scope && (scope === "inside" || scope === "outside" || scope === "room" || scope === "brush")) {
+      state.scope = scope;
+    } else {
+      const activeBoardId = getEditorBoardId();
+      if (activeBoardId === "wargame" || window.TT_BEAMER_PLATFORM_CONTROLS?.isWargameDockMode?.()) {
+        state.scope = "brush";
+      } else if (state.scope === "brush") {
+        state.scope = "room";
+      }
+    }
     if (ctx.animEditorPage) {
       ctx.animEditorPage.hidden = false;
     }
@@ -420,10 +435,11 @@
 
   function close() {
     state.open = false;
-    // Make sure the coded-preview rAF loop
-    // stops when the editor closes, even if the canvas isn't
+    // Make sure both classic coded-preview and brush-preview rAF loops
+    // stop when the editor closes, even if the canvas isn't
     // immediately garbage-collected.
     stopCodedPreview();
+    window.TT_BEAMER_BRUSH_ANIMATION_EDITOR?.stopPreview?.();
     if (ctx.animEditorPage) {
       ctx.animEditorPage.hidden = true;
     }
