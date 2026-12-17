@@ -1,10 +1,11 @@
 const MAX_UPLOAD_FPS = 30;
 const CLASSIC_JPEG_BYTES_PER_MS = 750; // 6 Mbit/s Wi-Fi ceiling so 4K board uploads never starve Pi WebRTC video.
 const LIVE_JPEG_BYTES_PER_MS = 1800; // ~14 Mbit/s headroom for 1080p/720p live-track mode without drowning Pi Wi-Fi.
-const CAPTURE_TIMEOUT_MS = 4000;
-const ENCODE_TIMEOUT_MS = 10_000;
+const CAPTURE_TIMEOUT_MS = 5000;
+const ENCODE_TIMEOUT_MS = 15_000;
 const INITIAL_RETRY_MS = 2500;
 const MAX_RETRY_MS = 10_000;
+const V4L2_REOPEN_DELAY_MS = 350;
 // Classic board games (Nemesis, etc., <= 3 FPS high-res): cap V4L2/track frameRate to <= 5 FPS
 // so Chromium on Raspberry Pi NEVER opens 3840x2160 MJPG @ 30 FPS (which pegs CPU ~200%+ and
 // starves WebRTC projection decode!). Matches the proven responsive 4K pipeline from e388119c.
@@ -63,9 +64,10 @@ function sendFrame(worker, frame, options, signal) {
     }
 
     const onAbort = () => finish(reject, signal.reason);
-    timer = setTimeout(() => finish(reject, new Error("Camera frame upload timed out")), ENCODE_TIMEOUT_MS);
+    // Resolve timeouts as non-fatal upload errors so captureNext() keeps the live USB camera track intact!
+    timer = setTimeout(() => finish(resolve, { error: "Camera frame upload timed out", timedOut: true }), ENCODE_TIMEOUT_MS);
     worker.onmessage = ({ data }) => finish(resolve, data);
-    worker.onerror = (event) => finish(reject, new Error(event.message || "Camera encoder failed"));
+    worker.onerror = (event) => finish(resolve, { error: event.message || "Camera encoder failed", workerError: true });
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       const payload = { frame, maxWidth: options?.maxWidth || 0, quality: options?.quality || 0.76 };
@@ -256,8 +258,18 @@ export async function bootOutputCamera() {
     retryDelayMs = Math.min(MAX_RETRY_MS, Math.round(retryDelayMs * 1.5));
   }
 
+  function isHardwareCameraError(error) {
+    const name = String(error?.name || "");
+    const msg = String(error?.message || "");
+    if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") return false;
+    if (error?.videoInputCount === 0) return true;
+    return /^(NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|OverconstrainedError)$/.test(name) ||
+      /No USB board camera|Camera disconnected|device busy/i.test(msg);
+  }
+
   function describeCameraError(error) {
     const name = error?.name || "";
+    const msg = String(error?.message || "");
     if (name === "NotAllowedError" || name === "PermissionDeniedError") {
       return "Camera permission denied in Chromium on the Pi.";
     }
@@ -267,7 +279,10 @@ export async function bootOutputCamera() {
     if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") {
       return "Board camera device busy on the Pi (retrying automatically…).";
     }
-    return `Board camera unavailable (${name || error?.message || "error"}, retrying automatically…).`;
+    if (/timed out|timeout|upload|Failed to fetch|NetworkError|grabFrame|takePhoto/i.test(msg)) {
+      return `Camera stream slowed (${msg || name || "timeout"}, retrying automatically…).`;
+    }
+    return `Camera stream interrupted (${name || msg || "error"}, retrying automatically…).`;
   }
 
   function start() {
@@ -294,9 +309,11 @@ export async function bootOutputCamera() {
         // never triggers a mid-stream V4L2 mode switch during live-track table calibration!).
         let usePhoto = openedHighRes && typeof capture.takePhoto === "function";
         let consecutiveErrors = 0;
+        let consecutiveGrabTimeouts = 0;
         let mutedSince = 0;
         // Cache-bust worker URL so Pi Chromium always runs the matching encoder worker after updates!
-        worker = new Worker(new URL("./output-camera-encode.worker.js?v=4", import.meta.url), { type: "module" });
+        const spawnEncoderWorker = () => new Worker(new URL("./output-camera-encode.worker.js?v=5", import.meta.url), { type: "module" });
+        worker = spawnEncoderWorker();
         signal.addEventListener("abort", () => {
           clearTimeout(timer);
           worker.terminate();
@@ -307,14 +324,16 @@ export async function bootOutputCamera() {
           controller.abort();
           active = null;
           waitingForDevice = disconnected;
-          consecutiveOpenFailures += 1;
+          const hwErr = disconnected || isHardwareCameraError(error);
+          if (hwErr) consecutiveOpenFailures += 1;
+          else consecutiveOpenFailures = 0;
           console.warn("[output-camera]", error);
           const errName = error?.name || "CameraStreamError";
-          const healRequested = errName !== "NotAllowedError" && errName !== "PermissionDeniedError" && consecutiveOpenFailures >= 2;
+          const healRequested = hwErr && consecutiveOpenFailures >= 2;
           show(
             healRequested
               ? "Board camera unavailable — requesting automatic Pi camera recovery…"
-              : "Board camera unavailable. Check the USB connection and Chromium camera permission.",
+              : (hwErr ? "Board camera unavailable. Check the USB connection and Chromium camera permission." : "Camera stream reconnecting…"),
             true,
             describeCameraError(error),
             {
@@ -349,7 +368,23 @@ export async function bootOutputCamera() {
                 else usePhoto = false;
               }
               if (signal.aborted) return;
-              if (!frame) frame = await withTimeout(capture.grabFrame(), CAPTURE_TIMEOUT_MS, "grabFrame");
+              if (!frame) {
+                try {
+                  frame = await withTimeout(capture.grabFrame(), CAPTURE_TIMEOUT_MS, "grabFrame");
+                  consecutiveGrabTimeouts = 0;
+                } catch (grabErr) {
+                  if (signal.aborted) return;
+                  consecutiveGrabTimeouts += 1;
+                  if (track.readyState === "live" && consecutiveGrabTimeouts < 4) {
+                    delay = Math.max(delay, 1200);
+                    if (!signal.aborted) {
+                      timer = setTimeout(captureNext, delay);
+                    }
+                    return;
+                  }
+                  throw grabErr;
+                }
+              }
               if (signal.aborted) {
                 frame.close?.();
                 return;
@@ -357,7 +392,12 @@ export async function bootOutputCamera() {
               const encodeOpts = classicLowFps
                 ? { maxWidth: 0, quality: 0.76 }
                 : (currentFps >= 12 ? { maxWidth: 1280, quality: 0.70 } : { maxWidth: 1600, quality: 0.74 });
-              const { bytes, status: httpStatus, error, nextFps, nextHighRes } = await sendFrame(worker, frame, encodeOpts, signal);
+              const { bytes, status: httpStatus, error, nextFps, nextHighRes, timedOut, workerError } = await sendFrame(worker, frame, encodeOpts, signal);
+              if (timedOut || workerError) {
+                // Recycle the stalled encoder worker cleanly without touching the live USB camera track!
+                try { worker.terminate(); } catch {}
+                if (!signal.aborted) worker = spawnEncoderWorker();
+              }
               if (Number.isFinite(nextFps) && nextFps >= 1 && nextFps <= MAX_UPLOAD_FPS) {
                 currentFps = nextFps;
                 delay = 1000 / currentFps;
@@ -373,12 +413,13 @@ export async function bootOutputCamera() {
                 return;
               }
               // When switching between classic board (4K low-FPS) and wargame live-track (1080p fast)
-              // outside an active calibration run, cleanly reopen with the matching V4L2 profile.
+              // outside an active calibration run, wait briefly for Linux V4L2 to release /dev/video0
+              // before reopening with the matching profile so we never trigger a false NotReadableError.
               if (!calibratingHighRes && serverHighRes !== openedHighRes) {
                 controller.abort();
                 active = null;
                 retryDelayMs = INITIAL_RETRY_MS;
-                start();
+                scheduleAutoRetry(V4L2_REOPEN_DELAY_MS);
                 return;
               }
               const bytesPerMs = (isHighResEffective() || currentFps <= 3)
@@ -426,7 +467,8 @@ export async function bootOutputCamera() {
         consecutiveOpenFailures += 1;
         console.warn("[output-camera]", error);
         const errName = error?.name || "CameraOpenError";
-        const healRequested = errName !== "NotAllowedError" && errName !== "PermissionDeniedError" && consecutiveOpenFailures >= 2;
+        const hwErr = isHardwareCameraError(error);
+        const healRequested = hwErr && consecutiveOpenFailures >= 2;
         show(
           healRequested
             ? "Board camera unavailable — requesting automatic Pi camera recovery…"

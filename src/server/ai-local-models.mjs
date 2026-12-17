@@ -113,21 +113,25 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
     estBytes: 12 * 1024 * 1024 * 1024,
     extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.48.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "imageio[ffmpeg]", "sentencepiece"],
   }),
-  "dnd-battlemaps-sdxl": Object.freeze({
+  "qwen-image-edit-2511": Object.freeze({
     module: "inpaint",
-    hfRepoId: "AdamDooley/dnd-battlemaps-sdxl-1.0-mirror",
-    sdxlConfigRepoId: "stabilityai/stable-diffusion-xl-base-1.0",
-    singleFileName: "dDBattlemapsSDXL10_upscaleV10.safetensors",
+    hfRepoId: "ovedrive/Qwen-Image-Edit-2511-4bit",
+    lightningRepoId: "lightx2v/Qwen-Image-Edit-2511-Lightning",
+    lightningFiles: Object.freeze({
+      fast: "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
+      turbo: "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+    }),
     gated: false,
-    estBytes: Math.round(6.7 * 1024 * 1024 * 1024),
-    extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.48.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "omegaconf"],
+    estBytes: Math.round(17.8 * 1024 * 1024 * 1024),
+    extraPipPkgs: ["diffusers>=0.37.0", "transformers>=4.51.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0", "peft>=0.14.0"],
   }),
-  "qwen-image-edit-fp8": Object.freeze({
+  "flux2-klein-4b": Object.freeze({
     module: "inpaint",
-    hfRepoId: "Qwen/Qwen-Image-Edit",
+    hfRepoId: "black-forest-labs/FLUX.2-klein-4B",
+    ignorePatterns: Object.freeze(["flux-2-klein-4b.safetensors"]),
     gated: false,
-    estBytes: 14 * 1024 * 1024 * 1024,
-    extraPipPkgs: ["diffusers>=0.33.0", "transformers>=4.50.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0", "peft>=0.14.0"],
+    estBytes: Math.round(16.0 * 1024 * 1024 * 1024),
+    extraPipPkgs: ["diffusers>=0.37.0", "transformers>=4.51.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0"],
   }),
 });
 
@@ -176,25 +180,31 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
   const isWin = platform === "win32";
   const venvPython = path.join(venvDir, isWin ? "Scripts/python.exe" : "bin/python");
 
-  // Clean up deprecated FLUX.1-Fill weights automatically on startup to reclaim ~34 GB disk space!
-  const legacyFluxDir = path.join(weightsDir, "flux1-fill-dev-fp8");
-  if (existsSync(legacyFluxDir)) {
-    void rm(legacyFluxDir, { recursive: true, force: true }).catch(() => {});
+  // Clean up deprecated legacy inpaint weight folders automatically on startup to reclaim disk space!
+  for (const legacyId of ["flux1-fill-dev-fp8", "dnd-battlemaps-sdxl", "qwen-image-edit-fp8"]) {
+    const legacyDir = path.join(weightsDir, legacyId);
+    if (existsSync(legacyDir)) {
+      void rm(legacyDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   let activeChild = null;
   let cancelled = false;
   let activeInpaintChild = null;
   let inpaintCancelled = false;
+  // Grace period after AI downloads/edits so Windows Defender / Wi-Fi settle never triggers camera self-heal
+  const AI_BUSY_COOLDOWN_MS = 45_000;
+  let lastAiActivityAt = 0;
+  const touchAiActivity = () => { lastAiActivityAt = Date.now(); };
   // Persistent warm inpaint worker (keeps quantized model resident in VRAM across edits!)
   const WARM_WORKER_IDLE_MS = 8 * 60 * 1000;
   let warmWorker = null; // { child, rl, readyPromise, onMessage, stderrTail }
   let warmIdleTimer = null;
   const checkedVenvPkgs = new Set();
-  const QWEN_LIGHTNING_REPO = "lightx2v/Qwen-Image-Lightning";
-  const QWEN_LIGHTNING_FILENAMES = {
-    fast: "Qwen-Image-Edit-Lightning-8steps-V1.0-bf16.safetensors",
-    turbo: "Qwen-Image-Edit-Lightning-4steps-V1.0-bf16.safetensors",
+  const QWEN_2511_LIGHTNING_REPO = "lightx2v/Qwen-Image-Edit-2511-Lightning";
+  const QWEN_2511_LIGHTNING_FILENAMES = {
+    fast: "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
+    turbo: "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
   };
   const state = {
     installing: false,
@@ -518,16 +528,20 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
         mkdirSync(targetDir, { recursive: true });
 
         const dlPyScript = `
-import collections, json, os, sys, threading, time
+import collections, fnmatch, json, os, sys, threading, time
 from huggingface_hub import HfApi, snapshot_download
 
 repo_id = sys.argv[1]
 local_dir = sys.argv[2]
+ignore_patterns = json.loads(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else []
 token = os.environ.get("HF_TOKEN") or None
+
+def is_ignored(rfn):
+    return any(fnmatch.fnmatch(rfn, pat) for pat in ignore_patterns)
 
 api = HfApi(token=token)
 info = api.model_info(repo_id=repo_id, files_metadata=True)
-siblings = list(info.siblings or [])
+siblings = [s for s in (info.siblings or []) if not is_ignored(getattr(s, "rfilename", "") or "")]
 total_bytes = sum((getattr(s, "size", 0) or 0) for s in siblings)
 files_total = len([s for s in siblings if (getattr(s, "size", 0) or 0) > 0])
 print(json.dumps({"event": "meta", "totalBytes": total_bytes, "filesTotal": files_total}), flush=True)
@@ -586,7 +600,10 @@ t = threading.Thread(target=monitor, daemon=True)
 t.start()
 try:
     # max_workers=2 keeps downloads fast while leaving LAN/Wi-Fi headroom for Pi camera & WebRTC stream!
-    snapshot_download(repo_id=repo_id, local_dir=local_dir, token=token, max_workers=2)
+    dl_kwargs = dict(repo_id=repo_id, local_dir=local_dir, token=token, max_workers=2)
+    if ignore_patterns:
+        dl_kwargs["ignore_patterns"] = ignore_patterns
+    snapshot_download(**dl_kwargs)
 finally:
     stop_evt.set()
     t.join(timeout=1.5)
@@ -599,7 +616,8 @@ print(json.dumps({
     "filesTotal": files_total or final_done,
 }), flush=True)
 `;
-        await runCommand(venvPython, ["-c", dlPyScript, repo.hfRepoId, targetDir], {
+        const ignoreJson = JSON.stringify(Array.isArray(repo.ignorePatterns) ? repo.ignorePatterns : []);
+        await runCommand(venvPython, ["-c", dlPyScript, repo.hfRepoId, targetDir, ignoreJson], {
           env: pipEnv,
           onLine: (line) => {
             try {
@@ -630,34 +648,17 @@ print(json.dumps({
           },
         });
 
-        // For D&D Battlemaps SDXL, also fetch only the tiny (~5 MB) SDXL JSON/tokenizer config files so
-        // StableDiffusionXLPipeline.from_single_file() runs 100% offline with local_files_only=True!
-        if (cleanId === "dnd-battlemaps-sdxl" && !cancelled && repo.sdxlConfigRepoId) {
-          state.phase = "config";
-          state.stage = "Downloading offline SDXL pipeline config…";
-          state.detail = "Tokenizer & scheduler config (~5 MB)";
-          state.progress = 96;
-          const cfgDir = path.join(targetDir, "sdxl-config");
-          mkdirSync(cfgDir, { recursive: true });
-          const cfgPy = [
-            "import sys",
-            "from huggingface_hub import snapshot_download",
-            "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], allow_patterns=['model_index.json', '**/config.json', '**/scheduler_config.json', 'tokenizer/*', 'tokenizer_2/*'], max_workers=2)",
-          ].join("\n");
-          await runCommand(venvPython, ["-c", cfgPy, repo.sdxlConfigRepoId, cfgDir], { env: pipEnv });
-        }
-
-        // For Qwen-Image-Edit, also pre-fetch the tiny 8-step Lightning LoRA (~350 MB) for ~7x faster edits!
-        if (cleanId === "qwen-image-edit-fp8" && !cancelled) {
+        // For Qwen-Image-Edit 2511, also pre-fetch the 8-step Lightning LoRA (~850 MB) for ~5x faster edits!
+        if (cleanId === "qwen-image-edit-2511" && !cancelled) {
           state.phase = "lora";
-          state.stage = "Downloading 8-step speed adapter…";
-          state.detail = `${QWEN_LIGHTNING_FILENAMES.fast} (~350 MB)`;
-          state.progress = 96;
+          state.stage = "Downloading 8-step Lightning speed adapter…";
+          state.detail = `${QWEN_2511_LIGHTNING_FILENAMES.fast} (~850 MB)`;
+          state.progress = 95;
           try {
             const loraDir = path.join(targetDir, "lora");
             mkdirSync(loraDir, { recursive: true });
             const loraPy = "import sys; from huggingface_hub import hf_hub_download; hf_hub_download(repo_id=sys.argv[1], filename=sys.argv[2], local_dir=sys.argv[3])";
-            await runCommand(venvPython, ["-c", loraPy, QWEN_LIGHTNING_REPO, QWEN_LIGHTNING_FILENAMES.fast, loraDir], { env: pipEnv });
+            await runCommand(venvPython, ["-c", loraPy, QWEN_2511_LIGHTNING_REPO, QWEN_2511_LIGHTNING_FILENAMES.fast, loraDir], { env: pipEnv });
           } catch {
             /* non-fatal: worker falls back gracefully if offline */
           }
@@ -689,6 +690,7 @@ print(json.dumps({
         state.detail = "";
       } finally {
         stopDiskMonitor();
+        touchAiActivity();
         state.installing = false;
       }
     })();
@@ -815,15 +817,41 @@ print(json.dumps({
       HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
     };
 
-    const isSdxl = modelId === "dnd-battlemaps-sdxl";
-    const wantsQuant = !isSdxl && (quantization !== "bf16");
-    const wantsLightning = modelId === "qwen-image-edit-fp8" && (speedMode === "fast" || speedMode === "turbo");
-    const wantsTorchao = !isSdxl && quantization === "fp8";
+    const isQwen2511 = modelId === "qwen-image-edit-2511";
+    const isFlux2Klein = modelId === "flux2-klein-4b";
+    const wantsBnb = isQwen2511 || (isFlux2Klein && quantization !== "bf16");
+    const wantsLightning = isQwen2511 && (speedMode === "fast" || speedMode === "turbo");
+    const wantsTorchao = isFlux2Klein && quantization === "fp8";
 
     const neededImports = [];
-    if (isSdxl && !checkedVenvPkgs.has("omegaconf")) neededImports.push(["omegaconf", "omegaconf"]);
-    if (wantsQuant && !checkedVenvPkgs.has("bitsandbytes")) neededImports.push(["bitsandbytes", "bitsandbytes>=0.45.0"]);
+    if (wantsBnb && !checkedVenvPkgs.has("bitsandbytes")) neededImports.push(["bitsandbytes", "bitsandbytes>=0.45.0"]);
     if (wantsLightning && !checkedVenvPkgs.has("peft")) neededImports.push(["peft", "peft>=0.14.0"]);
+
+    // Verify diffusers supports QwenImageEditPlusPipeline & Flux2KleinPipeline (diffusers >= 0.37.0)
+    if (!checkedVenvPkgs.has("diffusers_sota")) {
+      try {
+        const probePipe = [
+          "import diffusers, json",
+          "ok = hasattr(diffusers, 'QwenImageEditPlusPipeline') and hasattr(diffusers, 'Flux2KleinPipeline')",
+          "print(json.dumps({'ok': ok}))",
+        ].join("\n");
+        const { stdout } = await runHelperSubprocess(venvPython, ["-c", probePipe], { env });
+        const info = JSON.parse(stdout.trim() || "{}");
+        if (!info.ok) {
+          inpaintJob.progress = 7;
+          inpaintJob.stage = "Updating AI engine for 2026 models (one-time, ~20s)…";
+          await runHelperSubprocess(
+            venvPython,
+            ["-m", "pip", "install", "--upgrade", "--progress-bar", "off", "diffusers>=0.37.0", "transformers>=4.51.0"],
+            { env },
+          );
+          stopWarmWorker({ graceful: true });
+        }
+        checkedVenvPkgs.add("diffusers_sota");
+      } catch {
+        checkedVenvPkgs.add("diffusers_sota");
+      }
+    }
 
     if (neededImports.length) {
       try {
@@ -905,36 +933,17 @@ print(json.dumps({
       }
     }
 
-    if (isSdxl) {
-      const cfgDir = path.join(modelDir, "sdxl-config");
-      if (!existsSync(path.join(cfgDir, "model_index.json"))) {
-        try {
-          mkdirSync(cfgDir, { recursive: true });
-          inpaintJob.progress = 9;
-          inpaintJob.stage = "Downloading offline SDXL pipeline config (~5 MB, one-time)…";
-          const cfgPy = [
-            "import sys",
-            "from huggingface_hub import snapshot_download",
-            "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], allow_patterns=['model_index.json', '**/config.json', '**/scheduler_config.json', 'tokenizer/*', 'tokenizer_2/*'], max_workers=2)",
-          ].join("\n");
-          await runHelperSubprocess(venvPython, ["-c", cfgPy, LOCAL_MODEL_REPOS["dnd-battlemaps-sdxl"].sdxlConfigRepoId, cfgDir], { env });
-        } catch {
-          /* non-fatal if offline and already cached */
-        }
-      }
-    }
-
     if (wantsLightning) {
-      const loraFile = QWEN_LIGHTNING_FILENAMES[speedMode];
+      const loraFile = QWEN_2511_LIGHTNING_FILENAMES[speedMode];
       const loraDir = path.join(modelDir, "lora");
       const loraPath = path.join(loraDir, loraFile);
       if (!existsSync(loraPath)) {
         try {
           mkdirSync(loraDir, { recursive: true });
           inpaintJob.progress = 9;
-          inpaintJob.stage = `Downloading ${speedMode === "turbo" ? "4-step" : "8-step"} Lightning speed adapter (~350 MB, one-time)…`;
+          inpaintJob.stage = `Downloading ${speedMode === "turbo" ? "4-step" : "8-step"} Lightning speed adapter (~850 MB, one-time)…`;
           const dlCode = "import sys; from huggingface_hub import hf_hub_download; hf_hub_download(repo_id=sys.argv[1], filename=sys.argv[2], local_dir=sys.argv[3])";
-          await runHelperSubprocess(venvPython, ["-c", dlCode, QWEN_LIGHTNING_REPO, loraFile, loraDir], { env });
+          await runHelperSubprocess(venvPython, ["-c", dlCode, QWEN_2511_LIGHTNING_REPO, loraFile, loraDir], { env });
         } catch {
           /* non-fatal: worker falls back to standard steps if offline */
         }
@@ -1025,10 +1034,10 @@ print(json.dumps({
       return { ok: false, statusCode: 409, error: "An AI map edit is already running. Please wait or cancel it first." };
     }
     const installed = readInstalledMap();
-    const inpaintIds = ["dnd-battlemaps-sdxl", "qwen-image-edit-fp8"];
+    const inpaintIds = ["qwen-image-edit-2511", "flux2-klein-4b"];
     const resolvedModelId = (modelId && installed[modelId]?.installed)
       ? modelId
-      : (inpaintIds.find(id => installed[id]?.installed) || modelId || "dnd-battlemaps-sdxl");
+      : (inpaintIds.find(id => installed[id]?.installed) || modelId || "qwen-image-edit-2511");
 
     if (!installed[resolvedModelId]?.installed || !existsSync(venvPython)) {
       return {
@@ -1150,6 +1159,7 @@ print(json.dumps({
         inpaintJob.stage = inpaintCancelled ? "Cancelled." : "Edit failed.";
       } finally {
         activeInpaintChild = null;
+        touchAiActivity();
         inpaintJob.running = false;
         try { if (existsSync(maskPath)) rmSync(maskPath, { force: true }); } catch {}
         try { if (existsSync(outputPath)) rmSync(outputPath, { force: true }); } catch {}
@@ -1168,6 +1178,6 @@ print(json.dumps({
     startInpaintJob,
     cancelInpaintJob,
     stopWarmWorker,
-    isBusy: () => Boolean(state.installing || inpaintJob.running),
+    isBusy: () => Boolean(state.installing || inpaintJob.running || (lastAiActivityAt > 0 && (Date.now() - lastAiActivityAt) < AI_BUSY_COOLDOWN_MS)),
   };
 }

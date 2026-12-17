@@ -65,33 +65,34 @@ const FALLBACK_I2V_MODELS = Object.freeze([
 
 const FALLBACK_INPAINT_MODELS = Object.freeze([
   Object.freeze({
-    id: "dnd-battlemaps-sdxl",
-    name: "D&D Battlemaps SDXL (RPG Maps · Recommended)",
-    simpleLabel: "Battlemap Specialist",
-    minVramGb: 8,
-    vramLabel: "8+ GB GPU",
-    diskLabel: "~6.7 GB",
-    license: "Open RAIL++-M",
-    summary: "Dedicated SDXL model fine-tuned on thousands of top-down 2D RPG battlemaps. Fast (~4s on RTX 4090), obeys prompts with true CFG, no account needed.",
+    id: "qwen-image-edit-2511",
+    name: "Qwen-Image-Edit 2511 (Best Style & Context · Recommended)",
+    simpleLabel: "Qwen-Image-Edit 2511",
+    minVramGb: 12,
+    vramLabel: "12+ GB GPU (8 GB w/ RAM)",
+    diskLabel: "~18 GB",
+    license: "CC-BY-NC-SA 4.0 (4-bit)",
+    summary: "2026 state-of-the-art 20B vision-language editor (pre-quantized 4-bit NF4 + Lightning 4/8-step). Understands surrounding art style, lighting, and grid seamlessly. No account needed.",
+    preferredAutoQuant: "nf4",
     quantizationProfiles: Object.freeze({
-      nf4: Object.freeze({ vramGb: 5, vramOffloadGb: 4 }),
-      fp8: Object.freeze({ vramGb: 6, vramOffloadGb: 5 }),
-      bf16: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
+      nf4: Object.freeze({ vramGb: 18, vramOffloadGb: 10 }),
+      fp8: Object.freeze({ vramGb: 28, vramOffloadGb: 20 }),
+      bf16: Object.freeze({ vramGb: 56, vramOffloadGb: 42 }),
     }),
   }),
   Object.freeze({
-    id: "qwen-image-edit-fp8",
-    name: "Qwen-Image-Edit (Generalist · No Account)",
-    simpleLabel: "Qwen Generalist",
-    minVramGb: 12,
-    vramLabel: "12+ GB GPU",
-    diskLabel: "~14 GB",
+    id: "flux2-klein-4b",
+    name: "FLUX.2 Klein 4B (Ultra Fast 4-Step · Apache 2.0)",
+    simpleLabel: "FLUX.2 Klein 4B",
+    minVramGb: 10,
+    vramLabel: "10+ GB GPU (8 GB w/ RAM)",
+    diskLabel: "~16 GB",
     license: "Apache 2.0",
-    summary: "Large 20B vision-language image editor for realistic maps and global style edits. No account needed.",
+    summary: "Ultra-fast 2026 4-step context editor by Black Forest Labs (Qwen3-4B encoder). Edits battlemaps in ~2–4s on RTX 4090 and fits 10+ GB GPUs. No account needed.",
     quantizationProfiles: Object.freeze({
-      nf4: Object.freeze({ vramGb: 16, vramOffloadGb: 10 }),
-      fp8: Object.freeze({ vramGb: 28, vramOffloadGb: 20 }),
-      bf16: Object.freeze({ vramGb: 56, vramOffloadGb: 42 }),
+      nf4: Object.freeze({ vramGb: 9, vramOffloadGb: 6 }),
+      fp8: Object.freeze({ vramGb: 12, vramOffloadGb: 8 }),
+      bf16: Object.freeze({ vramGb: 16, vramOffloadGb: 11 }),
     }),
   }),
 ]);
@@ -102,9 +103,9 @@ const LOOP_STRATEGIES = Object.freeze([
 ]);
 
 const INPAINT_SPEED_MODES = Object.freeze([
-  { id: "fast", label: "Fast (Balanced · Recommended)", shortLabel: "Fast", desc: "Best balance of speed (~4s SDXL / ~12s Qwen on RTX 4090) and crisp battlemap details." },
-  { id: "turbo", label: "Turbo (Ultra Fast)", shortLabel: "Turbo", desc: "Fastest iterations (~3s SDXL / ~7s Qwen on RTX 4090) for quick live-table edits." },
-  { id: "quality", label: "High Quality (Extra Steps)", shortLabel: "Quality", desc: "Extra refinement steps for maximum fine detail." },
+  { id: "fast", label: "Fast (Balanced · Recommended)", shortLabel: "Fast", desc: "Best balance of speed (~8–12s Qwen 2511 8-step / ~3s FLUX.2 Klein 4-step on RTX 4090) and crisp seamless details." },
+  { id: "turbo", label: "Turbo (4-Step · Ultra Fast)", shortLabel: "Turbo", desc: "Fastest iterations (~5–7s Qwen 2511 4-step / ~2s FLUX.2 Klein on RTX 4090) for quick live-table edits." },
+  { id: "quality", label: "High Quality (Extra Steps)", shortLabel: "Quality", desc: "Full 20-step Qwen 2511 CFG / 8-step FLUX.2 Klein refinement for maximum detail." },
 ]);
 
 function buildFallbackQuantOptions(model, rep) {
@@ -179,7 +180,7 @@ function loadPrefs() {
     i2vQuantization: "auto",
     i2vLoopStrategy: "flf2v-native",
     inpaintEnabled: false,
-    inpaintModel: "dnd-battlemaps-sdxl",
+    inpaintModel: "qwen-image-edit-2511",
     inpaintQuantization: "auto",
     inpaintSpeedMode: "fast",
   };
@@ -188,8 +189,8 @@ function loadPrefs() {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
     const merged = { ...defaults, ...(parsed && typeof parsed === "object" ? parsed : {}) };
-    if (!["dnd-battlemaps-sdxl", "qwen-image-edit-fp8"].includes(merged.inpaintModel)) {
-      merged.inpaintModel = "dnd-battlemaps-sdxl";
+    if (!["qwen-image-edit-2511", "flux2-klein-4b"].includes(merged.inpaintModel)) {
+      merged.inpaintModel = "qwen-image-edit-2511";
     }
     if (!["auto", "nf4", "fp8", "bf16"].includes(merged.inpaintQuantization)) merged.inpaintQuantization = "auto";
     if (!["auto", "nf4", "fp8", "bf16"].includes(merged.i2vQuantization)) merged.i2vQuantization = "auto";
@@ -383,7 +384,7 @@ function updateInstallDialogProgress(st) {
   if (!dlg || !dlg.open || !st || !activeDialogModelId) return;
   const isThisTarget = st.targetModelId === activeDialogModelId;
   const checklistEl = document.getElementById("ai-local-install-checklist");
-  const advEl = document.getElementById("ai-local-install-advanced");
+  const modelBoxEl = document.getElementById("ai-local-install-model-box");
   const progressBox = document.getElementById("ai-local-install-progress-box");
   const doneBox = document.getElementById("ai-local-install-done");
   const stageEl = document.getElementById("ai-local-install-stage");
@@ -403,7 +404,7 @@ function updateInstallDialogProgress(st) {
   if (st.installing) {
     setInstallDialogStep(2);
     if (checklistEl) checklistEl.hidden = true;
-    if (advEl) advEl.hidden = true;
+    if (modelBoxEl) modelBoxEl.hidden = true;
     if (progressBox) progressBox.hidden = false;
     if (doneBox) doneBox.hidden = true;
     if (stageEl) stageEl.textContent = st.stage || "Installing…";
@@ -417,7 +418,7 @@ function updateInstallDialogProgress(st) {
   } else if (installedNow) {
     setInstallDialogStep(4); // all 3 steps green!
     if (checklistEl) checklistEl.hidden = true;
-    if (advEl) advEl.hidden = true;
+    if (modelBoxEl) modelBoxEl.hidden = true;
     if (progressBox) progressBox.hidden = true;
     if (doneBox) doneBox.hidden = false;
     if (confirmBtn) confirmBtn.hidden = true;
@@ -427,7 +428,7 @@ function updateInstallDialogProgress(st) {
   } else if (st.error) {
     setInstallDialogStep(1);
     if (checklistEl) checklistEl.hidden = false;
-    if (advEl) advEl.hidden = false;
+    if (modelBoxEl) modelBoxEl.hidden = false;
     if (progressBox) progressBox.hidden = true;
     if (doneBox) doneBox.hidden = true;
     if (errEl) { errEl.hidden = false; errEl.textContent = st.error; }
@@ -456,7 +457,7 @@ function populateLocalInstallDialog(modelId) {
   const titleEl = document.getElementById("ai-local-install-title");
   const descEl = document.getElementById("ai-local-install-desc");
   const checklistEl = document.getElementById("ai-local-install-checklist");
-  const advEl = document.getElementById("ai-local-install-advanced");
+  const modelBoxEl = document.getElementById("ai-local-install-model-box");
   const modelSel = document.getElementById("ai-local-install-model-select");
   const tokWrap = document.getElementById("ai-local-install-token-wrap");
   const tokInput = document.getElementById("ai-local-install-token");
@@ -479,6 +480,9 @@ function populateLocalInstallDialog(modelId) {
       : "Mark any area on a battlemap and let AI add or change details automatically.";
   }
 
+  const recommendedId = rep?.modules?.[moduleKey]?.recommendedModelId || models[0]?.id || null;
+  const isRecommendedChoice = model.id === recommendedId;
+
   if (checklistEl) {
     checklistEl.replaceChildren();
     checklistEl.hidden = installingThis || installedNow;
@@ -493,13 +497,13 @@ function populateLocalInstallDialog(modelId) {
       }),
       makeChecklistRow({
         ok: true,
-        title: `Best option chosen (${model.simpleLabel || model.name.split(" (")[0]})`,
-        detail: `${model.diskLabel || "~12 GB"} one-time download · runs offline on this PC`,
+        title: `${isRecommendedChoice ? "Recommended model" : "Selected model"}: ${model.simpleLabel || model.name.split(" (")[0]}`,
+        detail: `${model.diskLabel || "~8 GB"} one-time download · runs offline on this PC`,
       }),
       makeChecklistRow({
         ok: !isGated,
         title: isGated ? "Account token needed for this model" : "Fully automatic",
-        detail: isGated ? "Open Advanced options below to paste your token" : "No account, login, or manual setup needed",
+        detail: isGated ? "Paste your HuggingFace Read token below" : "No account, login, or manual setup needed",
       }),
     );
   }
@@ -518,9 +522,8 @@ function populateLocalInstallDialog(modelId) {
       modelSel.add(opt);
     }
   }
-  if (advEl) {
-    advEl.hidden = installingThis || installedNow || !compatible;
-    advEl.open = isGated && compatible;
+  if (modelBoxEl) {
+    modelBoxEl.hidden = installingThis || installedNow || !compatible;
   }
   if (tokWrap) tokWrap.hidden = !isGated || !compatible;
   if (tokInput && !isGated) tokInput.value = "";
@@ -761,9 +764,10 @@ function renderStudioModulePanel(modKey) {
       ? "Graphics card too small for this feature"
       : `Ready on ${rep.gpuName} (${rep.vramTotalGb.toFixed(0)} GB)`;
     const s = document.createElement("span");
+    const isRecSel = selModel.id === (modHw?.recommendedModelId || models[0]?.id);
     s.textContent = hwBlocked
       ? (modHw?.reason || "Hardware requirements not met.")
-      : `Best AI selected automatically: ${selModel.simpleLabel || selModel.name.split(" (")[0]} (${selModel.diskLabel || "~12 GB"})`;
+      : `${isRecSel ? "Recommended model" : "Selected model"}: ${selModel.simpleLabel || selModel.name.split(" (")[0]} (${selModel.diskLabel || "~8 GB"})`;
     infoCol.append(t, s);
   } else {
     banner.classList.add("is-insufficient");
@@ -983,7 +987,7 @@ function renderStudioModulePanel(modKey) {
   adv.className = "ai-advanced-details";
   adv.open = prevAdvOpen;
   const advSum = document.createElement("summary");
-  advSum.textContent = isI2v ? "Advanced options (AI model & loop mode)" : "Advanced options (AI model)";
+  advSum.textContent = isI2v ? "Change AI model & loop mode" : "Change AI model";
   const advBody = document.createElement("div");
   advBody.className = "ai-advanced-body";
 

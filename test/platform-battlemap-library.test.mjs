@@ -476,17 +476,14 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(rtx4090.modules.i2v.recommendedModelId, "wan21-flf2v-14b-fp8");
   assert.equal(rtx4090.modules.i2v.models.every(m => m.compatible), true);
   assert.equal(rtx4090.modules.inpaint.compatible, true);
-  assert.equal(rtx4090.modules.inpaint.recommendedModelId, "dnd-battlemaps-sdxl", "Dedicated D&D Battlemaps SDXL must be the automatic default for RPG battlemaps");
+  assert.equal(rtx4090.modules.inpaint.recommendedModelId, "qwen-image-edit-2511", "SOTA Qwen-Image-Edit 2511 must be the automatic default");
   assert.equal(rtx4090.modules.inpaint.models.every(m => m.compatible), true);
   assert.equal(rtx4090.modules.inpaint.models.some(m => m.id === "flux1-fill-dev-fp8"), false, "Deprecated FLUX.1-Fill must be completely removed");
+  assert.equal(rtx4090.modules.inpaint.models.some(m => m.id === "dnd-battlemaps-sdxl"), false, "Legacy SDXL must be completely removed");
 
   // Quantization VRAM evaluation on RTX 4090 (24 GB):
-  // - D&D Battlemaps SDXL recommends unquantized BF16 (~8 GB fits natively on any 8+ GB GPU!)
-  const sdxl4090 = rtx4090.modules.inpaint.models.find(m => m.id === "dnd-battlemaps-sdxl");
-  assert.equal(sdxl4090.recommendedQuantization, "bf16");
-  assert.equal(sdxl4090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, false);
-  // - Qwen-Image-Edit recommends 4-bit NF4 (~16 GB fits), warns on FP8 (~28 GB) & BF16 (~56 GB severe)!
-  const qwen4090 = rtx4090.modules.inpaint.models.find(m => m.id === "qwen-image-edit-fp8");
+  // - Qwen-Image-Edit 2511 recommends 4-bit NF4 (~18 GB fits), warns on FP8 (~28 GB) & BF16 (~56 GB severe)!
+  const qwen4090 = rtx4090.modules.inpaint.models.find(m => m.id === "qwen-image-edit-2511");
   assert.equal(qwen4090.recommendedQuantization, "nf4");
   const qNf4 = qwen4090.quantizationOptions.find(o => o.id === "nf4");
   const qFp8 = qwen4090.quantizationOptions.find(o => o.id === "fp8");
@@ -497,6 +494,10 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(qBf16.exceedsVram, true);
   assert.equal(qBf16.severeOverflow, true);
   assert.match(qBf16.warning, /56 GB VRAM/i);
+  // - FLUX.2 Klein 4B recommends full unquantized BF16 (~16 GB fits natively on RTX 4090!)
+  const flux24090 = rtx4090.modules.inpaint.models.find(m => m.id === "flux2-klein-4b");
+  assert.equal(flux24090.recommendedQuantization, "bf16");
+  assert.equal(flux24090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, false);
 
   // 2. 12 GB GPU (any vendor, e.g. AMD RX 6700 XT / RTX 3060 12GB) -> balanced models unlocked, 24GB 14B gated!
   const mid12 = evaluateAiHardwareCapabilities({
@@ -1268,21 +1269,21 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
                 i2v: { compatible: true, recommendedModelId: "wan21-flf2v-14b-fp8", models: [] },
                 inpaint: {
                   compatible: true,
-                  recommendedModelId: "qwen-image-edit-fp8",
+                  recommendedModelId: "qwen-image-edit-2511",
                   models: [
                     {
-                      id: "qwen-image-edit-fp8",
-                      name: "Qwen-Image-Edit (Automatic · No Account)",
-                      simpleLabel: "Recommended",
+                      id: "qwen-image-edit-2511",
+                      name: "Qwen-Image-Edit 2511 (Best Style & Context · Recommended)",
+                      simpleLabel: "Qwen-Image-Edit 2511",
                       compatible: true,
                       minVramGb: 12,
-                      diskLabel: "~14 GB",
+                      diskLabel: "~18 GB",
                       vramLabel: "12+ GB GPU",
-                      summary: "Fully automatic open-source map editor.",
+                      summary: "2026 state-of-the-art 20B vision-language editor.",
                       recommendedQuantization: "nf4",
                       quantizationOptions: [
-                        { id: "auto", label: "Automatic (4-bit NF4 · ~16 GB)", shortLabel: "Auto (4-bit NF4)", resolvedId: "nf4", vramGb: 16, exceedsVram: false, severeOverflow: false, recommended: true, warning: "" },
-                        { id: "nf4", label: "4-bit NF4 (Fastest · Low VRAM)", shortLabel: "4-bit NF4", vramGb: 16, exceedsVram: false, severeOverflow: false, recommended: true, warning: "" },
+                        { id: "auto", label: "Automatic (4-bit NF4 · ~18 GB)", shortLabel: "Auto (4-bit NF4)", resolvedId: "nf4", vramGb: 18, exceedsVram: false, severeOverflow: false, recommended: true, warning: "" },
+                        { id: "nf4", label: "4-bit NF4 (Fastest · Low VRAM)", shortLabel: "4-bit NF4", vramGb: 18, exceedsVram: false, severeOverflow: false, recommended: true, warning: "" },
                         { id: "fp8", label: "8-bit FP8 (High Precision)", shortLabel: "8-bit FP8", vramGb: 28, exceedsVram: true, severeOverflow: false, recommended: false, warning: "Needs ~28 GB VRAM for full GPU speed (detected: 24.0 GB on NVIDIA GeForce RTX 4090)." },
                         { id: "bf16", label: "Full Precision BF16 (Unquantized)", shortLabel: "BF16 (Full)", vramGb: 56, exceedsVram: true, severeOverflow: true, recommended: false, warning: "Requires ~56 GB VRAM (detected: 24.0 GB on NVIDIA GeForce RTX 4090)." },
                       ],
@@ -1333,21 +1334,23 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(quantUiCheck.hadFixBtn, true);
     assert.equal(quantUiCheck.fixedWarn, "false");
 
-    // Verify beginner-friendly 3-step AI Setup Wizard (1. Ready -> 2. Installing -> 3. Done + 3 concise check rows + collapsed Advanced)
+    // Verify beginner-friendly 3-step AI Setup Wizard (1. Ready -> 2. Installing -> 3. Done + 3 concise check rows + visible model selector)
     await page.evaluate(() => window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("inpaint"));
     await wait(150);
     const wizardCheck = await page.evaluate(() => ({
       open: Boolean(document.getElementById("ai-local-model-install-dialog")?.open),
       steps: Array.from(document.querySelectorAll("#ai-local-install-steps li")).map(li => li.textContent.trim()),
       checks: document.querySelectorAll("#ai-local-install-checklist li").length,
-      advancedCollapsed: document.getElementById("ai-local-install-advanced")?.open === false,
+      modelBoxVisible: document.getElementById("ai-local-install-model-box")?.hidden === false,
+      hasModelSelect: Boolean(document.getElementById("ai-local-install-model-select")),
       hfTokenHref: document.getElementById("ai-local-install-hf-token-link")?.getAttribute("href") || "",
       hasDetailLine: Boolean(document.getElementById("ai-local-install-detail")),
     }));
     assert.equal(wizardCheck.open, true);
     assert.deepEqual(wizardCheck.steps, ["1. Ready", "2. Installing", "3. Done"]);
     assert.equal(wizardCheck.checks, 3);
-    assert.equal(wizardCheck.advancedCollapsed, true);
+    assert.equal(wizardCheck.modelBoxVisible, true);
+    assert.equal(wizardCheck.hasModelSelect, true);
     assert.match(wizardCheck.hfTokenHref, /^https:\/\/huggingface\.co\/settings\/tokens\/new/);
     assert.equal(wizardCheck.hasDetailLine, true);
     await page.evaluate(() => document.getElementById("ai-local-model-install-dialog")?.close?.());

@@ -6458,10 +6458,15 @@ const server = createServer(async (req, res) => {
         res.writeHead(204, headers ?? undefined).end();
         const errText = `${report?.errorName || ""} ${report?.detail || ""}`;
         const aiBusy = Boolean(handlePlatformRoute?.isAiModelInstalling?.());
-        const isNetworkUploadStall = /Camera upload|timed out|timeout|aborted|Failed to fetch|NetworkError|HTTP 5|HTTP 429/i.test(errText);
+        const isNetworkUploadStall = /Camera upload|timed out|timeout|aborted|Failed to fetch|NetworkError|HTTP 5|HTTP 429|Camera stream (slowed|interrupted)|grabFrame|takePhoto|encoder/i.test(errText);
+        const isHardwareCameraFailure = report?.videoInputCount === 0 ||
+          /NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|OverconstrainedError|No USB board camera|device busy|Camera disconnected/i.test(errText);
+        // Only trigger Pi USB `--heal-camera` (which resets USB & restarts Chromium!) when the Pi
+        // explicitly reports repeated (>=2) genuine USB/V4L2 hardware failures — NEVER on transient
+        // upload timeouts, settings/AI downloads, or generic status messages!
         const recoverableCameraError = !aiBusy && !isNetworkUploadStall && !outputCamera.latestFrame() &&
           !/NotAllowedError|PermissionDeniedError|permission denied/i.test(errText) &&
-          (report?.healRequested || /NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|No USB board camera|device busy|Board camera unavailable/i.test(errText));
+          Boolean(report?.healRequested) && isHardwareCameraFailure;
         if (recoverableCameraError) {
           const recovery = piOutput.recoverCameraAfterFailure(
             req.socket.remoteAddress,

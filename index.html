@@ -1410,22 +1410,19 @@
     </ol>
     <p id="ai-local-install-desc" class="xeno-ai-setup-dialog-text"></p>
     <ul id="ai-local-install-checklist" class="ai-wizard-checklist"></ul>
-    <details id="ai-local-install-advanced" class="ai-advanced-details">
-      <summary>Advanced options</summary>
-      <div class="ai-advanced-body">
-        <label class="ai-studio-field">
-          <span>AI Model</span>
-          <select id="ai-local-install-model-select"></select>
-        </label>
-        <div id="ai-local-install-token-wrap" class="ai-studio-field ai-install-token-field" hidden>
-          <span>HuggingFace Token (optional, only for gated models)</span>
-          <div class="ai-hf-link-row">
-            <a id="ai-local-install-hf-token-link" class="rd-btn rd-btn-ghost ai-hf-link-btn" href="https://huggingface.co/settings/tokens/new?tokenType=read&amp;name=TableTop-Beamer" target="_blank" rel="noopener noreferrer">Create Token on HuggingFace ↗</a>
-          </div>
-          <input id="ai-local-install-token" type="password" autocomplete="off" placeholder="hf_… (paste your Read token here)" />
+    <div id="ai-local-install-model-box" class="ai-advanced-body">
+      <label class="ai-studio-field">
+        <span>AI Model</span>
+        <select id="ai-local-install-model-select"></select>
+      </label>
+      <div id="ai-local-install-token-wrap" class="ai-studio-field ai-install-token-field" hidden>
+        <span>HuggingFace Token (required for this model)</span>
+        <div class="ai-hf-link-row">
+          <a id="ai-local-install-hf-token-link" class="rd-btn rd-btn-ghost ai-hf-link-btn" href="https://huggingface.co/settings/tokens/new?tokenType=read&amp;name=TableTop-Beamer" target="_blank" rel="noopener noreferrer">Create Token on HuggingFace ↗</a>
         </div>
+        <input id="ai-local-install-token" type="password" autocomplete="off" placeholder="hf_… (paste your Read token here)" />
       </div>
-    </details>
+    </div>
     <div id="ai-local-install-progress-box" class="xeno-voice-install-progress-box" hidden>
       <div class="xeno-install-progress-head">
         <span id="ai-local-install-stage">Preparing automatic setup…</span>

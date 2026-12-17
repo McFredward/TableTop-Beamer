@@ -120,9 +120,9 @@ export function createBattlemapEditorModal({
     const modHw = hw?.modules?.inpaint || null;
     const hwBlocked = Boolean(hw && modHw && !modHw.compatible);
     const prefs = studio?.getPrefs?.() || {};
-    const prefModel = prefs.inpaintModel || modHw?.recommendedModelId || "dnd-battlemaps-sdxl";
+    const prefModel = prefs.inpaintModel || modHw?.recommendedModelId || "qwen-image-edit-2511";
     const models = st?.models || {};
-    const inpaintIds = ["dnd-battlemaps-sdxl", "qwen-image-edit-fp8"];
+    const inpaintIds = ["qwen-image-edit-2511", "flux2-klein-4b"];
     const installedId = models[prefModel]?.installed
       ? prefModel
       : (inpaintIds.find(id => models[id]?.installed) || null);
