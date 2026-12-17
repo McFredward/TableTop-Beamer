@@ -1,0 +1,1268 @@
+// Interactive Battlemap AI Inpaint & Version Editor Modal (#battlemap-editor-modal).
+// Lets the DM:
+//   1. Choose between Rectangle ("Rechteck") or Freehand Brush ("Brush") + Mask Eraser
+//      to mark any area directly on a battlemap image.
+//   2. Describe what should be added or changed in that area and run local AI Inpainting
+//      (or launch the 1-click beginner AI setup wizard if not installed yet).
+//   3. Save, inspect, compare, rename, upload, project, and delete multiple linked
+//      Versions of the same Battlemap right inside the editor!
+
+import { getVersionsForItem } from "../../lib/domain/battlemap-library.js";
+
+async function apiJson(url, { method = "GET", body = null } = {}) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+const PROMPT_SUGGESTIONS = Object.freeze([
+  "Burning merchant cart with glowing embers",
+  "Collapsed stone bridge over the river",
+  "Glowing arcane summoning circle on the floor",
+  "Fresh explosion crater with scorched rubble",
+]);
+
+export function createBattlemapEditorModal({
+  getLibraryData,
+  getActiveBattlemap,
+  onActivateMap,
+  onRefreshLibrary,
+  onSetStatus,
+  onOpenLibrary,
+}) {
+  let isOpen = false;
+  let currentItemId = null;
+  let maskTool = "rect"; // "rect" | "brush" | "eraser"
+  let brushSizePx = 54;
+  let promptText = "";
+  let versionLabelText = "";
+  let noticeMsg = "";
+  let errorMsg = "";
+  let renamingVersionId = null;
+  let renameDraft = "";
+  let confirmDeleteVersionId = null;
+
+  // Inpaint job state
+  let jobRunning = false;
+  let jobProgress = 0;
+  let jobStage = "";
+  let jobPollTimer = null;
+
+  // Canvas & mask state
+  let backdropEl = null;
+  let uploadVersionInputEl = null;
+  let displayCanvas = null;
+  let loadedImg = null;
+  let loadedImgSrc = null;
+  let maskCanvas = null; // offscreen canvas matching loadedImg natural dims (white alpha = masked)
+  let maskHistory = []; // ImageData stack for Undo (up to 18 steps)
+  let maskHasPixels = false;
+  let usedRectMask = false;
+  let usedBrushMask = false;
+
+  // Live pointer state on canvas
+  let pointerDown = false;
+  let activePointerId = null;
+  let rectStartPt = null; // [ix, iy] in image pixel coords
+  let rectCurrPt = null;
+  let lastBrushPt = null;
+  let hoverImgPt = null;
+
+  function resolveCurrentItem() {
+    const items = getLibraryData?.()?.items || [];
+    if (!items.length) return null;
+    if (currentItemId) {
+      const exact = items.find(i => i.id === currentItemId || i.name === currentItemId || i.src === currentItemId);
+      if (exact) return exact;
+    }
+    const activeBm = getActiveBattlemap?.();
+    if (activeBm?.src) {
+      const activeMatch = items.find(i => i.src === activeBm.src);
+      if (activeMatch) return activeMatch;
+    }
+    return items.find(i => i.mediaType !== "video") || items[0] || null;
+  }
+
+  function resolveVersions(item) {
+    const items = getLibraryData?.()?.items || [];
+    if (!item) return [];
+    const fam = getVersionsForItem(items, item);
+    return fam.length ? fam : [item];
+  }
+
+  function getAiInpaintState() {
+    const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    const hw = studio?.getHardwareReport?.() || null;
+    const st = studio?.getModelsStatus?.() || null;
+    const modHw = hw?.modules?.inpaint || null;
+    const hwBlocked = Boolean(hw && modHw && !modHw.compatible);
+    const prefs = studio?.getPrefs?.() || {};
+    const prefModel = prefs.inpaintModel || modHw?.recommendedModelId || "qwen-image-edit-fp8";
+    const models = st?.models || {};
+    const installedId = models[prefModel]?.installed
+      ? prefModel
+      : (["qwen-image-edit-fp8", "flux1-fill-dev-fp8"].find(id => models[id]?.installed) || null);
+    return {
+      hwLoaded: Boolean(hw),
+      hwBlocked,
+      hwReason: modHw?.reason || "Hardware requirements not met.",
+      installed: Boolean(installedId),
+      modelId: installedId || prefModel,
+      installing: Boolean(st?.installing && ["qwen-image-edit-fp8", "flux1-fill-dev-fp8"].includes(st?.targetModelId)),
+      installPct: Number(st?.progress) || 0,
+    };
+  }
+
+  function stopJobPoll() {
+    if (jobPollTimer) {
+      clearInterval(jobPollTimer);
+      jobPollTimer = null;
+    }
+  }
+
+  function startJobPoll() {
+    if (jobPollTimer) return;
+    jobPollTimer = setInterval(async () => {
+      try {
+        const res = await apiJson("/api/platform/battlemaps/inpaint/status");
+        const job = res?.job;
+        if (!job) return;
+        jobProgress = Number(job.progress) || 0;
+        jobStage = job.stage || "Generating new version…";
+        if (!job.running) {
+          stopJobPoll();
+          jobRunning = false;
+          if (job.error) {
+            errorMsg = job.error;
+            noticeMsg = "";
+          } else if (job.resultItem) {
+            await onRefreshLibrary?.({ silent: true });
+            currentItemId = job.resultItem.id;
+            clearMaskInternal({ renderAfter: false });
+            promptText = "";
+            versionLabelText = "";
+            noticeMsg = `Saved new version: ${job.resultItem.versionLabel || `v${job.resultItem.versionNumber || 2}`}`;
+            errorMsg = "";
+            onSetStatus?.(noticeMsg);
+          }
+          render();
+        } else {
+          updateProgressDomOnly();
+        }
+      } catch {}
+    }, 800);
+  }
+
+  function updateProgressDomOnly() {
+    const bar = document.getElementById("bm-inpaint-progress-fill");
+    const stage = document.getElementById("bm-inpaint-progress-stage");
+    const pct = document.getElementById("bm-inpaint-progress-pct");
+    if (bar) bar.style.width = `${Math.max(4, Math.min(100, jobProgress))}%`;
+    if (stage) stage.textContent = jobStage || "Generating…";
+    if (pct) pct.textContent = `${Math.round(jobProgress)}%`;
+  }
+
+  function ensureMaskCanvasForImage(w, h) {
+    if (!maskCanvas) maskCanvas = document.createElement("canvas");
+    if (maskCanvas.width !== w || maskCanvas.height !== h) {
+      maskCanvas.width = w;
+      maskCanvas.height = h;
+      maskHistory = [];
+      maskHasPixels = false;
+      usedRectMask = false;
+      usedBrushMask = false;
+    }
+  }
+
+  function pushMaskHistory() {
+    if (!maskCanvas || !maskCanvas.width || !maskCanvas.height) return;
+    const mc = maskCanvas.getContext("2d", { willReadFrequently: true });
+    if (!mc) return;
+    try {
+      maskHistory.push(mc.getImageData(0, 0, maskCanvas.width, maskCanvas.height));
+      if (maskHistory.length > 18) maskHistory.shift();
+    } catch {}
+  }
+
+  function recomputeMaskHasPixels() {
+    if (!maskCanvas || !maskCanvas.width || !maskCanvas.height) {
+      maskHasPixels = false;
+      return false;
+    }
+    const mc = maskCanvas.getContext("2d", { willReadFrequently: true });
+    if (!mc) return false;
+    const data = mc.getImageData(0, 0, maskCanvas.width, maskCanvas.height).data;
+    // Sample stride for instant performance even on 4K maps
+    const stride = Math.max(4, Math.floor((maskCanvas.width * maskCanvas.height) / 18000) * 4);
+    for (let i = 3; i < data.length; i += stride) {
+      if (data[i] > 20) {
+        maskHasPixels = true;
+        return true;
+      }
+    }
+    maskHasPixels = false;
+    return false;
+  }
+
+  function undoMask() {
+    if (!maskCanvas || !maskHistory.length) return;
+    const mc = maskCanvas.getContext("2d", { willReadFrequently: true });
+    if (!mc) return;
+    const prev = maskHistory.pop();
+    if (prev && prev.width === maskCanvas.width && prev.height === maskCanvas.height) {
+      mc.putImageData(prev, 0, 0);
+    }
+    recomputeMaskHasPixels();
+    redrawCanvas();
+    updateMaskBadgeDomOnly();
+  }
+
+  function clearMaskInternal({ renderAfter = true } = {}) {
+    if (maskCanvas && maskCanvas.width && maskCanvas.height) {
+      const mc = maskCanvas.getContext("2d");
+      mc?.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+    }
+    maskHistory = [];
+    maskHasPixels = false;
+    usedRectMask = false;
+    usedBrushMask = false;
+    rectStartPt = null;
+    rectCurrPt = null;
+    if (renderAfter) {
+      redrawCanvas();
+      updateMaskBadgeDomOnly();
+    }
+  }
+
+  function exportMaskPngDataUrl() {
+    if (!maskCanvas || !maskCanvas.width || !maskCanvas.height || !maskHasPixels) return null;
+    const out = document.createElement("canvas");
+    out.width = maskCanvas.width;
+    out.height = maskCanvas.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(maskCanvas, 0, 0);
+    return out.toDataURL("image/png");
+  }
+
+  function getImageCoordsFromEvent(ev) {
+    if (!displayCanvas || !loadedImg || !loadedImg.naturalWidth) return null;
+    const rect = displayCanvas.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+    const nx = (ev.clientX - rect.left) / rect.width;
+    const ny = (ev.clientY - rect.top) / rect.height;
+    return [
+      Math.max(0, Math.min(loadedImg.naturalWidth, nx * loadedImg.naturalWidth)),
+      Math.max(0, Math.min(loadedImg.naturalHeight, ny * loadedImg.naturalHeight)),
+    ];
+  }
+
+  function getScaledBrushRadiusImgPx() {
+    if (!displayCanvas || !loadedImg || !loadedImg.naturalWidth) return brushSizePx * 0.5;
+    const rect = displayCanvas.getBoundingClientRect();
+    const cssScale = rect.width > 0 ? loadedImg.naturalWidth / rect.width : 1;
+    return Math.max(4, brushSizePx * 0.5 * cssScale);
+  }
+
+  function paintBrushSegment(p0, p1, erase = false) {
+    if (!maskCanvas) return;
+    const mc = maskCanvas.getContext("2d");
+    if (!mc) return;
+    const r = getScaledBrushRadiusImgPx();
+    mc.save();
+    mc.globalCompositeOperation = erase ? "destination-out" : "source-over";
+    mc.strokeStyle = "#ffffff";
+    mc.fillStyle = "#ffffff";
+    mc.lineCap = "round";
+    mc.lineJoin = "round";
+    mc.lineWidth = r * 2;
+    if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 0.5) {
+      mc.beginPath();
+      mc.arc(p1[0], p1[1], r, 0, Math.PI * 2);
+      mc.fill();
+    } else {
+      mc.beginPath();
+      mc.moveTo(p0[0], p0[1]);
+      mc.lineTo(p1[0], p1[1]);
+      mc.stroke();
+    }
+    mc.restore();
+    if (!erase) {
+      maskHasPixels = true;
+      usedBrushMask = true;
+    }
+  }
+
+  function commitRectToMask(p0, p1) {
+    if (!maskCanvas) return;
+    const x = Math.min(p0[0], p1[0]);
+    const y = Math.min(p0[1], p1[1]);
+    const w = Math.abs(p1[0] - p0[0]);
+    const h = Math.abs(p1[1] - p0[1]);
+    if (w < 1 || h < 1) return;
+    const mc = maskCanvas.getContext("2d");
+    if (!mc) return;
+    mc.save();
+    mc.globalCompositeOperation = "source-over";
+    mc.fillStyle = "#ffffff";
+    mc.fillRect(x, y, w, h);
+    mc.restore();
+    maskHasPixels = true;
+    usedRectMask = true;
+  }
+
+  function updateMaskBadgeDomOnly() {
+    const badge = document.getElementById("bm-inpaint-mask-status");
+    const undoBtn = document.getElementById("bm-inpaint-mask-undo");
+    const clearBtn = document.getElementById("bm-inpaint-mask-clear");
+    if (badge) {
+      badge.className = maskHasPixels ? "bm-inpaint-mask-badge is-ready" : "bm-inpaint-mask-badge";
+      badge.textContent = maskHasPixels
+        ? "Area marked ✓"
+        : (maskTool === "rect" ? "Drag a rectangle on the map" : "Paint the area you want to edit");
+    }
+    if (undoBtn) undoBtn.disabled = maskHistory.length === 0;
+    if (clearBtn) clearBtn.disabled = !maskHasPixels;
+  }
+
+  function redrawCanvas() {
+    if (!displayCanvas || !displayCanvas.isConnected) return;
+    const ctx = displayCanvas.getContext("2d");
+    if (!ctx) return;
+
+    if (!loadedImg || !loadedImg.complete || !(loadedImg.naturalWidth > 0)) {
+      const w = displayCanvas.width || 640;
+      const h = displayCanvas.height || 400;
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = "#0b1120";
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "600 14px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Loading battlemap…", w * 0.5, h * 0.5);
+      return;
+    }
+
+    const iw = loadedImg.naturalWidth;
+    const ih = loadedImg.naturalHeight;
+    // Keep display canvas resolution crisp (max 1440px long side for instant 60fps interaction)
+    const scale = Math.min(1, 1440 / Math.max(iw, ih));
+    const cw = Math.max(64, Math.round(iw * scale));
+    const ch = Math.max(64, Math.round(ih * scale));
+    if (displayCanvas.width !== cw || displayCanvas.height !== ch) {
+      displayCanvas.width = cw;
+      displayCanvas.height = ch;
+    }
+
+    ctx.save();
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.drawImage(loadedImg, 0, 0, cw, ch);
+
+    // Draw translucent crimson selection mask overlay
+    if (maskCanvas && maskHasPixels) {
+      const tint = document.createElement("canvas");
+      tint.width = cw;
+      tint.height = ch;
+      const tc = tint.getContext("2d");
+      if (tc) {
+        tc.drawImage(maskCanvas, 0, 0, cw, ch);
+        tc.globalCompositeOperation = "source-in";
+        tc.fillStyle = "rgba(244, 63, 94, 0.52)";
+        tc.fillRect(0, 0, cw, ch);
+        ctx.drawImage(tint, 0, 0);
+      }
+    }
+
+    // Live drag rectangle preview
+    if (maskTool === "rect" && rectStartPt && rectCurrPt) {
+      const sx = cw / iw;
+      const sy = ch / ih;
+      const x = Math.min(rectStartPt[0], rectCurrPt[0]) * sx;
+      const y = Math.min(rectStartPt[1], rectCurrPt[1]) * sy;
+      const rw = Math.abs(rectCurrPt[0] - rectStartPt[0]) * sx;
+      const rh = Math.abs(rectCurrPt[1] - rectStartPt[1]) * sy;
+      ctx.fillStyle = "rgba(244, 63, 94, 0.36)";
+      ctx.fillRect(x, y, rw, rh);
+      ctx.strokeStyle = "#fda4af";
+      ctx.lineWidth = Math.max(2, cw * 0.0025);
+      ctx.setLineDash([8, 5]);
+      ctx.strokeRect(x, y, rw, rh);
+      ctx.setLineDash([]);
+    }
+
+    // Live brush / mask-eraser cursor ring
+    if ((maskTool === "brush" || maskTool === "eraser") && hoverImgPt) {
+      const sx = cw / iw;
+      const sy = ch / ih;
+      const rImg = getScaledBrushRadiusImgPx();
+      const rx = rImg * sx;
+      const ry = rImg * sy;
+      ctx.strokeStyle = maskTool === "eraser" ? "#38bdf8" : "#fda4af";
+      ctx.fillStyle = maskTool === "eraser" ? "rgba(56, 189, 248, 0.14)" : "rgba(244, 63, 94, 0.18)";
+      ctx.lineWidth = Math.max(2, cw * 0.0022);
+      ctx.setLineDash(maskTool === "eraser" ? [5, 4] : []);
+      ctx.beginPath();
+      ctx.ellipse(hoverImgPt[0] * sx, hoverImgPt[1] * sy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
+  function loadImageForItem(item) {
+    if (!item || item.mediaType === "video") {
+      loadedImg = null;
+      loadedImgSrc = null;
+      return;
+    }
+    if (loadedImgSrc === item.src && loadedImg?.complete && loadedImg.naturalWidth > 0) {
+      ensureMaskCanvasForImage(loadedImg.naturalWidth, loadedImg.naturalHeight);
+      redrawCanvas();
+      return;
+    }
+    loadedImgSrc = item.src;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (loadedImgSrc !== item.src) return;
+      loadedImg = img;
+      ensureMaskCanvasForImage(img.naturalWidth, img.naturalHeight);
+      redrawCanvas();
+      updateMaskBadgeDomOnly();
+    };
+    img.src = item.src;
+    loadedImg = img;
+  }
+
+  function wireCanvasPointerEvents(canvas) {
+    canvas.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 && ev.pointerType === "mouse") return;
+      if (!loadedImg || !loadedImg.naturalWidth) return;
+      const pt = getImageCoordsFromEvent(ev);
+      if (!pt) return;
+      ev.preventDefault();
+      pointerDown = true;
+      activePointerId = ev.pointerId;
+      try { canvas.setPointerCapture(ev.pointerId); } catch {}
+      pushMaskHistory();
+      hoverImgPt = pt;
+      if (maskTool === "rect") {
+        rectStartPt = pt;
+        rectCurrPt = pt;
+      } else {
+        lastBrushPt = pt;
+        paintBrushSegment(pt, pt, maskTool === "eraser");
+        if (maskTool === "eraser") recomputeMaskHasPixels();
+      }
+      redrawCanvas();
+      updateMaskBadgeDomOnly();
+    });
+
+    canvas.addEventListener("pointermove", (ev) => {
+      const pt = getImageCoordsFromEvent(ev);
+      hoverImgPt = pt;
+      if (!pointerDown || (activePointerId !== null && ev.pointerId !== activePointerId)) {
+        if (maskTool === "brush" || maskTool === "eraser") redrawCanvas();
+        return;
+      }
+      if (!pt) return;
+      ev.preventDefault();
+      if (maskTool === "rect") {
+        rectCurrPt = pt;
+      } else {
+        paintBrushSegment(lastBrushPt || pt, pt, maskTool === "eraser");
+        lastBrushPt = pt;
+      }
+      redrawCanvas();
+      updateMaskBadgeDomOnly();
+    });
+
+    const finishPointer = (ev, cancelled = false) => {
+      if (!pointerDown) return;
+      if (activePointerId !== null && ev?.pointerId !== undefined && ev.pointerId !== activePointerId) return;
+      pointerDown = false;
+      if (activePointerId !== null) {
+        try { canvas.releasePointerCapture(activePointerId); } catch {}
+        activePointerId = null;
+      }
+      if (!cancelled && maskTool === "rect" && rectStartPt && rectCurrPt) {
+        commitRectToMask(rectStartPt, rectCurrPt);
+      }
+      if (maskTool === "eraser") recomputeMaskHasPixels();
+      rectStartPt = null;
+      rectCurrPt = null;
+      lastBrushPt = null;
+      redrawCanvas();
+      updateMaskBadgeDomOnly();
+    };
+
+    canvas.addEventListener("pointerup", (ev) => finishPointer(ev, false));
+    canvas.addEventListener("pointercancel", (ev) => finishPointer(ev, true));
+    canvas.addEventListener("pointerleave", () => {
+      if (!pointerDown) {
+        hoverImgPt = null;
+        redrawCanvas();
+      }
+    });
+  }
+
+  async function submitInpaintEdit(item) {
+    if (!item || jobRunning) return;
+    errorMsg = "";
+    noticeMsg = "";
+    const prompt = promptText.trim();
+    if (!prompt) {
+      errorMsg = "Describe what you want to add or change first.";
+      render();
+      return;
+    }
+    const maskDataUrl = exportMaskPngDataUrl();
+    if (!maskDataUrl) {
+      errorMsg = "Mark an area on the battlemap first (Rectangle or Brush).";
+      render();
+      return;
+    }
+    const aiState = getAiInpaintState();
+    const editTool = usedRectMask && usedBrushMask ? "mixed" : (usedRectMask ? "rect" : "brush");
+
+    jobRunning = true;
+    jobProgress = 5;
+    jobStage = "Starting local AI editor…";
+    render();
+
+    try {
+      const res = await apiJson("/api/platform/battlemaps/inpaint", {
+        method: "POST",
+        body: {
+          mapId: item.id,
+          maskDataUrl,
+          prompt,
+          versionLabel: versionLabelText.trim() || undefined,
+          editTool,
+          modelId: aiState.modelId,
+        },
+      });
+      if (res?.job) {
+        jobProgress = Number(res.job.progress) || 5;
+        jobStage = res.job.stage || "Running local AI…";
+      }
+      startJobPoll();
+      render();
+    } catch (err) {
+      jobRunning = false;
+      if (err?.data?.needsSetup) {
+        errorMsg = "";
+        window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("inpaint");
+      } else {
+        errorMsg = err?.message || "Could not start AI edit.";
+      }
+      render();
+    }
+  }
+
+  function ensureUploadVersionInput() {
+    if (uploadVersionInputEl && uploadVersionInputEl.isConnected) return uploadVersionInputEl;
+    const inp = document.createElement("input");
+    inp.id = "bm-editor-upload-version-input";
+    inp.type = "file";
+    inp.accept = "image/png,image/jpeg,image/webp,video/mp4,video/webm,.png,.jpg,.jpeg,.webp,.mp4,.webm";
+    inp.hidden = true;
+    inp.addEventListener("change", () => {
+      const file = inp.files?.[0];
+      inp.value = "";
+      if (file) void handleUploadManualVersion(file);
+    });
+    document.body.append(inp);
+    uploadVersionInputEl = inp;
+    return inp;
+  }
+
+  async function handleUploadManualVersion(file) {
+    const item = resolveCurrentItem();
+    if (!item || !file) return;
+    errorMsg = "";
+    noticeMsg = `Saving "${file.name}" as new version…`;
+    render();
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read selected file."));
+        reader.readAsDataURL(file);
+      });
+      const defaultLabel = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 48) || "Variant";
+      const res = await apiJson("/api/platform/battlemaps/versions", {
+        method: "POST",
+        body: {
+          parentId: item.id,
+          imageDataUrl: dataUrl,
+          versionLabel: versionLabelText.trim() || defaultLabel,
+          editTool: "manual",
+        },
+      });
+      await onRefreshLibrary?.({ silent: true });
+      if (res?.item) {
+        currentItemId = res.item.id;
+        clearMaskInternal({ renderAfter: false });
+      }
+      versionLabelText = "";
+      noticeMsg = `Added version "${res?.item?.versionLabel || defaultLabel}".`;
+      onSetStatus?.(noticeMsg);
+    } catch (err) {
+      errorMsg = err?.message || "Could not save version.";
+      noticeMsg = "";
+    }
+    render();
+  }
+
+  async function saveVersionRename(verItem, nextLabel) {
+    const clean = String(nextLabel || "").trim();
+    if (!clean) return;
+    try {
+      await apiJson("/api/platform/battlemaps/versions", {
+        method: "PATCH",
+        body: { id: verItem.id, versionLabel: clean },
+      });
+      renamingVersionId = null;
+      renameDraft = "";
+      await onRefreshLibrary?.({ silent: true });
+      noticeMsg = `Renamed version to "${clean}".`;
+    } catch (err) {
+      errorMsg = err?.message || "Rename failed.";
+    }
+    render();
+  }
+
+  async function deleteVersion(verItem, allVersions) {
+    try {
+      await apiJson("/api/platform/battlemaps", {
+        method: "DELETE",
+        body: { name: verItem.name, id: verItem.id },
+      });
+      confirmDeleteVersionId = null;
+      await onRefreshLibrary?.({ silent: true });
+      if (currentItemId === verItem.id || currentItemId === verItem.name) {
+        const remaining = allVersions.filter(v => v.id !== verItem.id);
+        if (remaining.length) {
+          currentItemId = remaining[0].id;
+          clearMaskInternal({ renderAfter: false });
+        } else {
+          close();
+          return;
+        }
+      }
+      noticeMsg = `Deleted version "${verItem.versionLabel || `v${verItem.versionNumber || 1}`}".`;
+    } catch (err) {
+      errorMsg = err?.message || "Could not delete version.";
+    }
+    render();
+  }
+
+  function ensureBackdrop() {
+    if (backdropEl && backdropEl.isConnected) return backdropEl;
+    const existing = document.getElementById("battlemap-editor-modal");
+    if (existing) existing.remove();
+    const el = document.createElement("div");
+    el.id = "battlemap-editor-modal";
+    el.className = "bm-modal-backdrop bm-editor-backdrop";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-modal", "true");
+    el.setAttribute("aria-label", "Battlemap Editor & Versions");
+    el.hidden = true;
+    el.addEventListener("click", (ev) => {
+      if (ev.target === el) close();
+    });
+    document.body.append(el);
+    backdropEl = el;
+    return el;
+  }
+
+  function onGlobalKeyDown(ev) {
+    if (!isOpen) return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      close();
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
+      ev.preventDefault();
+      undoMask();
+    }
+  }
+
+  function onAiModelsUpdated() {
+    if (isOpen) render();
+  }
+
+  function render() {
+    if (!isOpen) return;
+    const backdrop = ensureBackdrop();
+    const item = resolveCurrentItem();
+    const activeBm = getActiveBattlemap?.() || null;
+    const versions = resolveVersions(item);
+    const aiState = getAiInpaintState();
+
+    const activeElId = document.activeElement?.id || "";
+    const selStart = document.activeElement?.selectionStart ?? null;
+
+    const modal = document.createElement("div");
+    modal.className = "bm-editor-modal";
+
+    // Header
+    const header = document.createElement("div");
+    header.className = "bm-editor-header";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "bm-editor-title-wrap";
+    const h2 = document.createElement("h2");
+    h2.textContent = "Battlemap Editor";
+    titleWrap.append(h2);
+    if (item) {
+      const verBadge = document.createElement("span");
+      verBadge.className = "bm-count-chip";
+      verBadge.textContent = `v${item.versionNumber || 1} · ${item.versionLabel || (item.parentId ? `Version ${item.versionNumber || 2}` : "Original")}`;
+      titleWrap.append(verBadge);
+    }
+
+    const headerActions = document.createElement("div");
+    headerActions.className = "bm-modal-header-actions";
+    if (item) {
+      const isLive = activeBm?.src === item.src;
+      const useBtn = document.createElement("button");
+      useBtn.id = "bm-editor-use-map-btn";
+      useBtn.type = "button";
+      useBtn.className = isLive ? "rd-btn rd-btn-ghost" : "rd-btn rd-btn-primary";
+      useBtn.textContent = isLive ? "Active on table ✓" : "Use this version";
+      useBtn.disabled = isLive;
+      useBtn.addEventListener("click", async () => {
+        await onActivateMap?.(item);
+        noticeMsg = `Projected "${item.versionLabel || item.title}" onto tabletop.`;
+        render();
+      });
+      headerActions.append(useBtn);
+    }
+
+    const closeBtn = document.createElement("button");
+    closeBtn.id = "bm-editor-close-btn";
+    closeBtn.type = "button";
+    closeBtn.className = "rd-btn rd-btn-ghost bm-close-btn";
+    closeBtn.textContent = "×";
+    closeBtn.setAttribute("aria-label", "Close Battlemap Editor");
+    closeBtn.addEventListener("click", () => close());
+    headerActions.append(closeBtn);
+    header.append(titleWrap, headerActions);
+
+    // Banners
+    const banners = document.createElement("div");
+    banners.className = "bm-banners";
+    if (errorMsg) {
+      const b = document.createElement("div");
+      b.className = "bm-banner is-error";
+      b.textContent = errorMsg;
+      banners.append(b);
+    } else if (noticeMsg) {
+      const b = document.createElement("div");
+      b.className = "bm-banner is-notice";
+      b.textContent = noticeMsg;
+      banners.append(b);
+    }
+
+    if (!item) {
+      const empty = document.createElement("div");
+      empty.className = "bm-empty-state";
+      empty.innerHTML = "<h3>No battlemap selected</h3><p>Upload or pick a battlemap from your Library first, then open it here to edit areas and manage versions.</p>";
+      const pickBtn = document.createElement("button");
+      pickBtn.type = "button";
+      pickBtn.className = "rd-btn rd-btn-primary";
+      pickBtn.textContent = "Open Battlemap Library";
+      pickBtn.addEventListener("click", () => {
+        close();
+        onOpenLibrary?.();
+      });
+      empty.append(pickBtn);
+      modal.append(header, banners, empty);
+      backdrop.replaceChildren(modal);
+      return;
+    }
+
+    // Main 2-column Workspace
+    const body = document.createElement("div");
+    body.className = "bm-editor-workspace";
+
+    // LEFT: Mask Toolbar + Interactive Canvas
+    const stageCol = document.createElement("div");
+    stageCol.className = "bm-editor-stage-col";
+
+    const toolbar = document.createElement("div");
+    toolbar.className = "bm-inpaint-toolbar";
+
+    // Mask Tool Switcher (Rectangle | Brush | Erase Mask)
+    const toolGroup = document.createElement("div");
+    toolGroup.className = "bm-seg-group";
+    toolGroup.setAttribute("role", "group");
+    toolGroup.setAttribute("aria-label", "Inpaint selection tool");
+    const tools = [
+      { id: "rect", elId: "bm-inpaint-tool-rect", label: "▭ Rectangle" },
+      { id: "brush", elId: "bm-inpaint-tool-brush", label: "● Brush" },
+      { id: "eraser", elId: "bm-inpaint-tool-eraser", label: "⌫ Erase mask" },
+    ];
+    for (const t of tools) {
+      const b = document.createElement("button");
+      b.id = t.elId;
+      b.type = "button";
+      b.dataset.maskTool = t.id;
+      b.className = maskTool === t.id ? "bm-seg-btn is-active" : "bm-seg-btn";
+      b.textContent = t.label;
+      b.disabled = item.mediaType === "video";
+      b.addEventListener("click", () => {
+        maskTool = t.id;
+        render();
+      });
+      toolGroup.append(b);
+    }
+    toolbar.append(toolGroup);
+
+    if (maskTool === "brush" || maskTool === "eraser") {
+      const szWrap = document.createElement("label");
+      szWrap.className = "bm-inpaint-size-wrap";
+      const szLbl = document.createElement("span");
+      szLbl.textContent = "Size";
+      const szRange = document.createElement("input");
+      szRange.id = "bm-inpaint-brush-size";
+      Object.assign(szRange, { type: "range", min: "14", max: "160", step: "4", value: String(brushSizePx) });
+      const szVal = document.createElement("strong");
+      szVal.id = "bm-inpaint-brush-size-val";
+      szVal.textContent = `${brushSizePx}px`;
+      szRange.addEventListener("input", () => {
+        brushSizePx = Number(szRange.value) || 54;
+        szVal.textContent = `${brushSizePx}px`;
+        redrawCanvas();
+      });
+      szWrap.append(szLbl, szRange, szVal);
+      toolbar.append(szWrap);
+    }
+
+    const maskActions = document.createElement("div");
+    maskActions.className = "bm-inpaint-mask-actions";
+
+    const undoBtn = document.createElement("button");
+    undoBtn.id = "bm-inpaint-mask-undo";
+    undoBtn.type = "button";
+    undoBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    undoBtn.textContent = "↩ Undo";
+    undoBtn.disabled = maskHistory.length === 0;
+    undoBtn.addEventListener("click", () => undoMask());
+
+    const clearBtn = document.createElement("button");
+    clearBtn.id = "bm-inpaint-mask-clear";
+    clearBtn.type = "button";
+    clearBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    clearBtn.textContent = "Clear mask";
+    clearBtn.disabled = !maskHasPixels;
+    clearBtn.addEventListener("click", () => clearMaskInternal({ renderAfter: true }));
+
+    const maskBadge = document.createElement("span");
+    maskBadge.id = "bm-inpaint-mask-status";
+    maskBadge.className = maskHasPixels ? "bm-inpaint-mask-badge is-ready" : "bm-inpaint-mask-badge";
+    maskBadge.textContent = maskHasPixels
+      ? "Area marked ✓"
+      : (maskTool === "rect" ? "Drag a rectangle on the map" : "Paint the area you want to edit");
+
+    maskActions.append(maskBadge, undoBtn, clearBtn);
+    toolbar.append(maskActions);
+
+    const canvasStage = document.createElement("div");
+    canvasStage.className = "bm-editor-canvas-stage";
+    if (item.mediaType === "video") {
+      const vid = document.createElement("video");
+      vid.className = "bm-editor-video-preview";
+      vid.src = item.src;
+      vid.muted = true;
+      vid.loop = true;
+      vid.autoplay = true;
+      vid.controls = true;
+      vid.playsInline = true;
+      canvasStage.append(vid);
+      const vidHint = document.createElement("span");
+      vidHint.className = "bm-editor-video-note";
+      vidHint.textContent = "AI Inpaint works on image battlemaps. You can still manage and switch versions on the right.";
+      canvasStage.append(vidHint);
+      displayCanvas = null;
+    } else {
+      const canvas = document.createElement("canvas");
+      canvas.id = "bm-inpaint-canvas";
+      canvas.className = `bm-inpaint-canvas is-tool-${maskTool}`;
+      wireCanvasPointerEvents(canvas);
+      displayCanvas = canvas;
+      canvasStage.append(canvas);
+    }
+
+    stageCol.append(toolbar, canvasStage);
+
+    // RIGHT SIDEBAR: Inpaint Prompt + Saved Versions Manager
+    const sideCol = document.createElement("aside");
+    sideCol.className = "bm-editor-side-col";
+
+    // Card 1: AI Inpaint Edit Controls
+    const editCard = document.createElement("section");
+    editCard.className = "bm-editor-card";
+
+    const editHead = document.createElement("div");
+    editHead.className = "bm-editor-card-head";
+    const eh3 = document.createElement("h3");
+    eh3.textContent = "AI Inpaint";
+    const aiPill = document.createElement("span");
+    aiPill.className = `ai-model-badge${aiState.hwBlocked ? " is-warn" : (aiState.installed ? " is-ok" : "")}`;
+    aiPill.textContent = aiState.hwBlocked
+      ? "GPU too small"
+      : (aiState.installing ? `Setting up ${aiState.installPct}%…` : (aiState.installed ? "AI Ready ✓" : "Setup needed"));
+    editHead.append(eh3, aiPill);
+
+    const promptLbl = document.createElement("label");
+    promptLbl.className = "bm-field";
+    const pSpan = document.createElement("span");
+    pSpan.textContent = "What should be added or changed?";
+    const promptIn = document.createElement("textarea");
+    promptIn.id = "bm-inpaint-prompt";
+    promptIn.rows = 3;
+    promptIn.placeholder = "e.g. burning wooden cart, collapsed stone bridge, glowing rune circle…";
+    promptIn.value = promptText;
+    promptIn.disabled = item.mediaType === "video" || jobRunning;
+    promptIn.addEventListener("input", () => { promptText = promptIn.value; });
+    promptLbl.append(pSpan, promptIn);
+
+    const chipsRow = document.createElement("div");
+    chipsRow.className = "bm-inpaint-suggestions";
+    for (const s of PROMPT_SUGGESTIONS) {
+      const c = document.createElement("button");
+      c.type = "button";
+      c.className = "bm-suggestion-chip";
+      c.textContent = s.split(" ").slice(0, 3).join(" ");
+      c.title = s;
+      c.disabled = item.mediaType === "video" || jobRunning;
+      c.addEventListener("click", () => {
+        promptText = s;
+        promptIn.value = s;
+      });
+      chipsRow.append(c);
+    }
+
+    const verLblField = document.createElement("label");
+    verLblField.className = "bm-field";
+    const vlSpan = document.createElement("span");
+    vlSpan.textContent = "Version name (optional)";
+    const verLblIn = document.createElement("input");
+    verLblIn.id = "bm-inpaint-version-label";
+    verLblIn.type = "text";
+    verLblIn.maxLength = 80;
+    verLblIn.placeholder = "e.g. After Fireball, Destroyed Bridge…";
+    verLblIn.value = versionLabelText;
+    verLblIn.disabled = jobRunning;
+    verLblIn.addEventListener("input", () => { versionLabelText = verLblIn.value; });
+    verLblField.append(vlSpan, verLblIn);
+
+    const actionRow = document.createElement("div");
+    actionRow.className = "bm-inpaint-actions";
+
+    if (jobRunning) {
+      const progBox = document.createElement("div");
+      progBox.className = "xeno-voice-install-progress-box";
+      progBox.innerHTML = `<div class="xeno-install-progress-head"><span id="bm-inpaint-progress-stage">${jobStage || "Generating…"}</span><strong id="bm-inpaint-progress-pct">${Math.round(jobProgress)}%</strong></div><div class="xeno-voice-progress"><div id="bm-inpaint-progress-fill" class="xeno-voice-progress-fill" style="width:${Math.max(4, Math.min(100, jobProgress))}%"></div></div>`;
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "rd-btn rd-btn-ghost is-danger bm-mini-btn";
+      stopBtn.textContent = "Cancel edit";
+      stopBtn.addEventListener("click", async () => {
+        await apiJson("/api/platform/battlemaps/inpaint/cancel", { method: "POST" }).catch(() => {});
+        stopJobPoll();
+        jobRunning = false;
+        noticeMsg = "AI edit cancelled.";
+        render();
+      });
+      actionRow.append(progBox, stopBtn);
+    } else if (aiState.hwBlocked) {
+      const genBtn = document.createElement("button");
+      genBtn.id = "bm-inpaint-generate-btn";
+      genBtn.type = "button";
+      genBtn.className = "rd-btn rd-btn-primary";
+      genBtn.textContent = "Generate new version";
+      genBtn.disabled = true;
+      genBtn.title = aiState.hwReason;
+      const warn = document.createElement("span");
+      warn.className = "ai-hw-warn-text";
+      warn.textContent = aiState.hwReason;
+      actionRow.append(genBtn, warn);
+    } else if (!aiState.installed) {
+      const setupBtn = document.createElement("button");
+      setupBtn.id = "bm-inpaint-setup-ai-btn";
+      setupBtn.type = "button";
+      setupBtn.className = "rd-btn rd-btn-primary";
+      setupBtn.textContent = aiState.installing ? `Setting up AI (${aiState.installPct}%)…` : "Start automatic AI setup…";
+      setupBtn.addEventListener("click", () => {
+        window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("inpaint");
+      });
+      const hint = document.createElement("span");
+      hint.className = "bm-panel-hint";
+      hint.textContent = "One-time automatic setup needed before generating AI edits.";
+      actionRow.append(setupBtn, hint);
+    } else {
+      const genBtn = document.createElement("button");
+      genBtn.id = "bm-inpaint-generate-btn";
+      genBtn.type = "button";
+      genBtn.className = "rd-btn rd-btn-primary";
+      genBtn.textContent = "Generate & save as version";
+      genBtn.disabled = item.mediaType === "video";
+      genBtn.addEventListener("click", () => void submitInpaintEdit(item));
+      actionRow.append(genBtn);
+    }
+
+    editCard.append(editHead, promptLbl, chipsRow, verLblField, actionRow);
+
+    // Card 2: Saved Versions Manager
+    const verCard = document.createElement("section");
+    verCard.className = "bm-editor-card bm-versions-card";
+
+    const verHead = document.createElement("div");
+    verHead.className = "bm-editor-card-head";
+    const vh3 = document.createElement("h3");
+    vh3.textContent = `Versions (${versions.length})`;
+    const addVerBtn = document.createElement("button");
+    addVerBtn.id = "bm-inpaint-upload-version-btn";
+    addVerBtn.type = "button";
+    addVerBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    addVerBtn.textContent = "+ Add variant";
+    addVerBtn.title = "Upload a modified image or video file as another version of this battlemap";
+    addVerBtn.addEventListener("click", () => ensureUploadVersionInput().click());
+    verHead.append(vh3, addVerBtn);
+
+    const verList = document.createElement("div");
+    verList.id = "bm-editor-versions-list";
+    verList.className = "bm-versions-list";
+
+    for (const v of versions) {
+      const isSelected = v.id === item.id;
+      const isLive = activeBm?.src === v.src;
+      const row = document.createElement("div");
+      row.className = `bm-version-row${isSelected ? " is-selected" : ""}${isLive ? " is-live" : ""}`;
+      row.dataset.versionId = v.id;
+
+      const thumb = document.createElement("button");
+      thumb.type = "button";
+      thumb.className = "bm-version-thumb";
+      thumb.title = "Open this version in the editor";
+      if (v.thumbSrc) {
+        const img = document.createElement("img");
+        img.src = v.thumbSrc;
+        img.alt = v.versionLabel || v.title;
+        thumb.append(img);
+      } else {
+        thumb.textContent = v.mediaType === "video" ? "▶" : "🗺";
+      }
+      thumb.addEventListener("click", () => {
+        if (currentItemId === v.id) return;
+        currentItemId = v.id;
+        clearMaskInternal({ renderAfter: false });
+        render();
+      });
+
+      const info = document.createElement("div");
+      info.className = "bm-version-info";
+      if (renamingVersionId === v.id) {
+        const renForm = document.createElement("form");
+        renForm.className = "bm-version-rename-form";
+        const renIn = document.createElement("input");
+        renIn.id = "bm-version-rename-input";
+        renIn.type = "text";
+        renIn.maxLength = 80;
+        renIn.value = renameDraft;
+        renIn.addEventListener("input", () => { renameDraft = renIn.value; });
+        const okBtn = document.createElement("button");
+        okBtn.type = "submit";
+        okBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
+        okBtn.textContent = "Save";
+        renForm.addEventListener("submit", (ev) => {
+          ev.preventDefault();
+          void saveVersionRename(v, renameDraft);
+        });
+        renForm.append(renIn, okBtn);
+        info.append(renForm);
+        setTimeout(() => renIn.focus(), 10);
+      } else {
+        const topLine = document.createElement("div");
+        topLine.className = "bm-version-top";
+        const numBadge = document.createElement("span");
+        numBadge.className = "bm-version-num";
+        numBadge.textContent = `v${v.versionNumber || 1}`;
+        const lblBtn = document.createElement("button");
+        lblBtn.type = "button";
+        lblBtn.className = "bm-version-label-btn";
+        lblBtn.textContent = v.versionLabel || (!v.parentId ? "Original" : `Version ${v.versionNumber || 2}`);
+        lblBtn.title = lblBtn.textContent;
+        lblBtn.addEventListener("click", () => {
+          currentItemId = v.id;
+          clearMaskInternal({ renderAfter: false });
+          render();
+        });
+        topLine.append(numBadge, lblBtn);
+        if (isLive) {
+          const liveTag = document.createElement("span");
+          liveTag.className = "bm-badge is-live";
+          liveTag.textContent = "LIVE";
+          topLine.append(liveTag);
+        }
+        info.append(topLine);
+        if (v.editPrompt) {
+          const pr = document.createElement("span");
+          pr.className = "bm-version-prompt";
+          pr.textContent = v.editPrompt;
+          pr.title = v.editPrompt;
+          info.append(pr);
+        }
+      }
+
+      const vActs = document.createElement("div");
+      vActs.className = "bm-version-actions";
+
+      const useVerBtn = document.createElement("button");
+      useVerBtn.type = "button";
+      useVerBtn.className = isLive ? "rd-btn rd-btn-ghost bm-mini-btn" : "rd-btn rd-btn-primary bm-mini-btn";
+      useVerBtn.textContent = isLive ? "Live" : "Use";
+      useVerBtn.disabled = isLive;
+      useVerBtn.title = "Project this version onto the table";
+      useVerBtn.addEventListener("click", async () => {
+        await onActivateMap?.(v);
+        render();
+      });
+
+      const renBtn = document.createElement("button");
+      renBtn.type = "button";
+      renBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+      renBtn.textContent = "✎";
+      renBtn.title = "Rename version";
+      renBtn.addEventListener("click", () => {
+        if (renamingVersionId === v.id) {
+          renamingVersionId = null;
+        } else {
+          renamingVersionId = v.id;
+          renameDraft = v.versionLabel || (!v.parentId ? "Original" : `Version ${v.versionNumber || 2}`);
+        }
+        render();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      const isConfirming = confirmDeleteVersionId === v.id;
+      delBtn.className = isConfirming ? "rd-btn rd-btn-ghost bm-tile-del-confirm bm-mini-btn" : "rd-btn rd-btn-ghost bm-mini-btn is-danger";
+      delBtn.textContent = isConfirming ? "Delete?" : "×";
+      delBtn.title = isConfirming ? "Click again to delete this version" : "Delete version";
+      delBtn.addEventListener("click", () => {
+        if (confirmDeleteVersionId === v.id) {
+          void deleteVersion(v, versions);
+        } else {
+          confirmDeleteVersionId = v.id;
+          render();
+        }
+      });
+
+      vActs.append(useVerBtn, renBtn, delBtn);
+      row.append(thumb, info, vActs);
+      verList.append(row);
+    }
+
+    verCard.append(verHead, verList);
+    sideCol.append(editCard, verCard);
+    body.append(stageCol, sideCol);
+
+    modal.append(header, banners, body);
+    backdrop.replaceChildren(modal);
+    if (item && item.mediaType !== "video" && displayCanvas) {
+      loadImageForItem(item);
+    }
+
+    if (activeElId === "bm-inpaint-prompt" || activeElId === "bm-inpaint-version-label") {
+      const restored = document.getElementById(activeElId);
+      if (restored) {
+        restored.focus();
+        if (typeof selStart === "number" && restored.setSelectionRange) {
+          try { restored.setSelectionRange(selStart, selStart); } catch {}
+        }
+      }
+    }
+  }
+
+  function open(itemOrId = null) {
+    isOpen = true;
+    errorMsg = "";
+    noticeMsg = "";
+    renamingVersionId = null;
+    confirmDeleteVersionId = null;
+    const requestedId = typeof itemOrId === "string" ? itemOrId : (itemOrId?.id || itemOrId?.name || null);
+    if (requestedId && requestedId !== currentItemId) {
+      currentItemId = requestedId;
+      clearMaskInternal({ renderAfter: false });
+    } else if (!currentItemId) {
+      const resolved = resolveCurrentItem();
+      currentItemId = resolved?.id || null;
+    }
+    const backdrop = ensureBackdrop();
+    backdrop.hidden = false;
+    document.addEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("tt-beamer:ai-models-updated", onAiModelsUpdated);
+    void onRefreshLibrary?.({ silent: true });
+    void window.TT_BEAMER_AI_STUDIO_SETTINGS?.refreshAiHardware?.({ forceRefresh: false });
+    render();
+  }
+
+  function close() {
+    if (!isOpen) return;
+    isOpen = false;
+    stopJobPoll();
+    document.removeEventListener("keydown", onGlobalKeyDown);
+    window.removeEventListener("tt-beamer:ai-models-updated", onAiModelsUpdated);
+    if (backdropEl) backdropEl.hidden = true;
+  }
+
+  function openActiveOrLibrary() {
+    const activeBm = getActiveBattlemap?.();
+    const items = getLibraryData?.()?.items || [];
+    const match = activeBm?.src ? items.find(i => i.src === activeBm.src) : null;
+    const target = match || items.find(i => i.mediaType !== "video") || items[0] || null;
+    if (target) {
+      // Close Settings page if user clicked "Open Battlemap Editor" from Settings -> AI!
+      const closeSettingsBtn = document.getElementById("ai-settings-close");
+      if (document.body?.getAttribute("data-ai-settings-open") === "true" && closeSettingsBtn) {
+        closeSettingsBtn.click();
+      }
+      open(target);
+    } else {
+      const closeSettingsBtn = document.getElementById("ai-settings-close");
+      if (document.body?.getAttribute("data-ai-settings-open") === "true" && closeSettingsBtn) {
+        closeSettingsBtn.click();
+      }
+      onOpenLibrary?.();
+    }
+  }
+
+  const api = {
+    open,
+    close,
+    openActiveOrLibrary,
+    isOpen: () => isOpen,
+    refreshIfOpen: () => { if (isOpen) render(); },
+  };
+  if (typeof window !== "undefined") {
+    window.TT_BEAMER_BATTLEMAP_EDITOR = api;
+  }
+  return api;
+}

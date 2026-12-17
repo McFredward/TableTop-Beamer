@@ -15,6 +15,8 @@ import {
   BUILTIN_CATEGORY_IDS,
   cleanBattlemapTitle,
   DEFAULT_BATTLEMAP_CATEGORIES,
+  getVersionRootId,
+  getVersionsForItem,
   inferCategoryFromMeta,
   normalizeBattlemapSettings,
   normalizeCustomCatalog,
@@ -562,6 +564,12 @@ export function createBattlemapLibraryService({
     sourceUrl = null,
     externalKey = null,
     settings = null,
+    parentId = null,
+    versionNumber = null,
+    versionLabel = null,
+    editPrompt = null,
+    editTool = null,
+    editModelId = null,
   }) {
     await loadIndexOnce();
     if (!Buffer.isBuffer(buffer) || !buffer.length) {
@@ -615,6 +623,12 @@ export function createBattlemapLibraryService({
       license,
       sourceUrl,
       externalKey,
+      parentId,
+      versionNumber,
+      versionLabel,
+      editPrompt,
+      editTool,
+      editModelId,
       settings: settings ? normalizeBattlemapSettings(settings) : {},
     });
 
@@ -824,6 +838,11 @@ export function createBattlemapLibraryService({
     if (typeof patch.title === "string" && patch.title.trim()) {
       item.title = patch.title.trim().slice(0, 120);
     }
+    if (patch.versionLabel !== undefined) {
+      const vl = typeof patch.versionLabel === "string" ? patch.versionLabel.trim().slice(0, 80) : "";
+      if (vl) item.versionLabel = vl;
+      else delete item.versionLabel;
+    }
     if (typeof patch.category === "string" && patch.category.trim()) {
       const catId = slugifyCategoryId(patch.category);
       const validIds = new Set(getAllCategories().map(c => c.id));
@@ -865,10 +884,95 @@ export function createBattlemapLibraryService({
     return item;
   }
 
+  async function getItem(nameOrId) {
+    await syncWithDisk();
+    return state.items.find(x => x.name === nameOrId || x.id === nameOrId || x.src === nameOrId) || null;
+  }
+
+  function getAbsPath(itemOrName) {
+    const fileName = typeof itemOrName === "string" ? path.basename(itemOrName) : itemOrName?.name;
+    if (!fileName || !/^[\w.-]+\.(?:png|jpe?g|webp|mp4|webm|mov)$/i.test(fileName)) return null;
+    return path.join(battlemapsDir, fileName);
+  }
+
+  async function listVersions(nameOrId) {
+    await syncWithDisk();
+    const target = state.items.find(x => x.name === nameOrId || x.id === nameOrId || x.src === nameOrId);
+    if (!target) return null;
+    const versions = getVersionsForItem(state.items, target);
+    const root = versions[0] || target;
+    return { rootId: getVersionRootId(root), root, versions };
+  }
+
+  async function createVersion(parentNameOrId, {
+    buffer,
+    originalName = null,
+    ext = null,
+    versionLabel = null,
+    editPrompt = null,
+    editTool = null,
+    editModelId = null,
+    title = null,
+    category = null,
+    tags = null,
+    settings = null,
+  } = {}) {
+    await syncWithDisk();
+    const parent = state.items.find(x => x.name === parentNameOrId || x.id === parentNameOrId || x.src === parentNameOrId);
+    if (!parent) {
+      throw new Error("Base battlemap not found in library.");
+    }
+    const existingFamily = getVersionsForItem(state.items, parent);
+    const root = existingFamily[0] || parent;
+    const rootId = root.id || root.name;
+    if (!root.versionLabel) {
+      root.versionLabel = "Original";
+    }
+    if (!root.versionNumber) {
+      root.versionNumber = 1;
+    }
+    const maxVer = existingFamily.reduce((acc, v) => Math.max(acc, Number(v.versionNumber) || 1), 1);
+    const nextVer = maxVer + 1;
+    const cleanLabel = (typeof versionLabel === "string" && versionLabel.trim())
+      ? versionLabel.trim().slice(0, 80)
+      : (typeof editPrompt === "string" && editPrompt.trim()
+        ? editPrompt.trim().slice(0, 44)
+        : `Version ${nextVer}`);
+    const resolvedTitle = (typeof title === "string" && title.trim())
+      ? title.trim().slice(0, 120)
+      : `${root.title || cleanBattlemapTitle(root.name)} (${cleanLabel})`.slice(0, 120);
+    const stem = sanitizeFileStem(root.name.replace(/\.[^.]+$/, "")).slice(0, 48);
+    const detected = ext || detectImageExtFromBuffer(buffer) || ".png";
+    const resolvedName = originalName || `${stem}-v${nextVer}${detected}`;
+
+    const item = await saveSingleMediaBuffer({
+      buffer,
+      originalName: resolvedName,
+      ext: detected,
+      title: resolvedTitle,
+      category: category || root.category,
+      tags: tags !== null ? tags : (root.tags || []),
+      source: editModelId ? "ai-inpaint" : "version",
+      author: root.author || null,
+      license: root.license || null,
+      sourceUrl: root.sourceUrl || null,
+      settings: settings || root.settings || {},
+      parentId: rootId,
+      versionNumber: nextVer,
+      versionLabel: cleanLabel,
+      editPrompt: editPrompt || null,
+      editTool: editTool || null,
+      editModelId: editModelId || null,
+    });
+    const versions = getVersionsForItem(state.items, root);
+    return { item, rootId, root, versions };
+  }
+
   async function deleteItem(nameOrId) {
     await syncWithDisk();
     const idx = state.items.findIndex(x => x.name === nameOrId || x.id === nameOrId);
-    const targetName = idx >= 0 ? state.items[idx].name : path.basename(String(nameOrId || "").trim());
+    const removedItem = idx >= 0 ? state.items[idx] : null;
+    const targetName = removedItem ? removedItem.name : path.basename(String(nameOrId || "").trim());
     if (!targetName || !/^[\w.-]+\.(?:png|jpe?g|webp|mp4|webm|mov)$/i.test(targetName)) {
       return { removed: false, name: null };
     }
@@ -877,6 +981,20 @@ export function createBattlemapLibraryService({
     await unlink(path.join(thumbsDir, thumbName)).catch(() => {});
     if (idx >= 0) {
       state.items.splice(idx, 1);
+      // If a root battlemap was deleted while child versions still exist, promote the earliest child so zero versions are orphaned!
+      if (removedItem && !removedItem.parentId) {
+        const oldRootId = removedItem.id || removedItem.name;
+        const children = state.items
+          .filter(x => x.parentId === oldRootId)
+          .sort((a, b) => (Number(a.versionNumber) || 2) - (Number(b.versionNumber) || 2));
+        if (children.length > 0) {
+          const newRoot = children[0];
+          delete newRoot.parentId;
+          for (let i = 1; i < children.length; i++) {
+            children[i].parentId = newRoot.id || newRoot.name;
+          }
+        }
+      }
       await saveIndex();
     }
     return { removed: true, name: targetName };
@@ -948,6 +1066,10 @@ export function createBattlemapLibraryService({
 
   return {
     list: syncWithDisk,
+    getItem,
+    getAbsPath,
+    listVersions,
+    createVersion,
     ingestBuffer,
     importFromUrl,
     updateItem,

@@ -381,17 +381,20 @@ class ForegroundObjectMasker:
             pts = st.get("points") or []
             if not pts:
                 continue
-            size_in = max(0.5, float(st.get("brushSizeIn") or 3.0))
-            # Pad slightly (+28%) to cover licking flame tips, smoke tendrils & blood splatter
-            diam_px = int(round(((size_in / max(4.0, board_w_in)) * W + (size_in / max(4.0, board_h_in)) * H) * 0.5 * 1.28))
-            thick = max(12, diam_px)
+            is_erase = st.get("fxMode") == "erase"
+            size_in = max(0.35, float(st.get("brushSizeIn") or 3.0))
+            # Pad paint strokes slightly (+28%) to cover licking flame tips & smoke; erase strokes use exact 1.0x brush size
+            pad_mul = 1.0 if is_erase else 1.28
+            diam_px = int(round(((size_in / max(4.0, board_w_in)) * W + (size_in / max(4.0, board_h_in)) * H) * 0.5 * pad_mul))
+            thick = max(8 if is_erase else 12, diam_px)
+            draw_val = 0 if is_erase else 255
             pix = np.array([[int(round(float(p[0]) * W)), int(round(float(p[1]) * H))] for p in pts if len(p) >= 2], dtype=np.int32)
             if len(pix) == 1:
-                cv2.circle(mask, (int(pix[0][0]), int(pix[0][1])), max(6, thick // 2), 255, thickness=-1)
+                cv2.circle(mask, (int(pix[0][0]), int(pix[0][1])), max(4, thick // 2), draw_val, thickness=-1)
             elif len(pix) >= 2:
-                cv2.polylines(mask, [pix], isClosed=False, color=255, thickness=thick, lineType=cv2.LINE_AA)
-                cv2.circle(mask, (int(pix[0][0]), int(pix[0][1])), max(6, thick // 2), 255, thickness=-1)
-                cv2.circle(mask, (int(pix[-1][0]), int(pix[-1][1])), max(6, thick // 2), 255, thickness=-1)
+                cv2.polylines(mask, [pix], isClosed=False, color=draw_val, thickness=thick, lineType=cv2.LINE_AA)
+                cv2.circle(mask, (int(pix[0][0]), int(pix[0][1])), max(4, thick // 2), draw_val, thickness=-1)
+                cv2.circle(mask, (int(pix[-1][0]), int(pix[-1][1])), max(4, thick // 2), draw_val, thickness=-1)
         return mask if np.any(mask) else None
 
     def detect(self, cam_bgr, req):

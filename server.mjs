@@ -561,6 +561,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
     const fxBrushStrokes = (snap?.stamps ?? [])
       .filter(s => s?.kind === "fx-brush")
       .map(s => ({
+        fxMode: s.fxMode === "erase" ? "erase" : "paint",
         points: Array.isArray(s.points) && s.points.length ? s.points : (s.center ? [s.center] : []),
         brushSizeIn: Number(s.brushSizeIn) || Number(s.radius) || 3,
       }))
@@ -570,7 +571,7 @@ const handlePlatformRoute = createPlatformRouteHandler({
     const isAnimatedScene = Boolean(
       isAnimated ||
       bm?.mediaType === "video" ||
-      fxBrushStrokes.length > 0 ||
+      fxBrushStrokes.some(s => s.fxMode !== "erase") ||
       (snap?.fogOfWar?.enabled && snap.fogOfWar.effect && snap.fogOfWar.effect !== "solid"),
     );
     const effectiveMode = mode !== "auto" ? mode : ((bm?.src || battlemapBase64) ? "foreground-mask" : "auto");

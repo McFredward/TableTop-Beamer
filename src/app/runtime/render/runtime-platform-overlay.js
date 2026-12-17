@@ -58,6 +58,7 @@ let cachedFogMaskSource = null;
 let floorOffscreen = null;
 let screenOffscreen = null;
 let fxBrushWorkOffscreen = null;
+let fxEraseScratchOffscreen = null;
 let fxBrushMaskCache = new Map();
 let fxBrushVideoCache = new Map();
 let battlemapMedia = {
@@ -1503,6 +1504,99 @@ function drawStrokeIntoUnionMask(mc, pts, bx, by, width, height, brushPx, hardne
   mc.restore();
 }
 
+// Partial feathered eraser for FX Brush union masks!
+// Uses a scratch canvas with `darken` concentric hardness bands (exact dual of `lighten`!)
+// composited via `multiply` onto the luminance union mask (or `destination-out` for MP4 alpha masks):
+//   - Outside eraser (white = 1.0): mask * 1.0 = untouched
+//   - Feathered rim (grey = 0.2..0.85): silky hardness-controlled fade
+//   - Eraser core (black = 0.0): mask * 0.0 = 100% cleanly erased!
+function drawEraseStrokeIntoUnionMask(mc, pts, bx, by, mw, mh, mScale, width, height, brushPx, hardness, alphaMode = false) {
+  if (!pts.length || typeof document === "undefined") return;
+  const h = Math.max(0, Math.min(1, Number.isFinite(Number(hardness)) ? Number(hardness) : 0.5));
+  if (!fxEraseScratchOffscreen) fxEraseScratchOffscreen = document.createElement("canvas");
+  if (fxEraseScratchOffscreen.width !== mw || fxEraseScratchOffscreen.height !== mh) {
+    fxEraseScratchOffscreen.width = mw;
+    fxEraseScratchOffscreen.height = mh;
+  }
+  const sc = fxEraseScratchOffscreen.getContext("2d");
+  if (!sc) return;
+
+  const last = pts[pts.length - 1];
+  sc.save();
+  if (alphaMode) {
+    sc.clearRect(0, 0, mw, mh);
+    sc.scale(mScale, mScale);
+    drawStrokeIntoUnionMask(sc, pts, bx, by, width, height, brushPx, h, 1.0, true);
+    sc.restore();
+    mc.save();
+    mc.setTransform(1, 0, 0, 1, 0, 0);
+    mc.globalCompositeOperation = "destination-out";
+    mc.drawImage(fxEraseScratchOffscreen, 0, 0);
+    mc.restore();
+    return;
+  }
+
+  // White background (multiplier = 1.0 everywhere outside the eraser stroke)
+  sc.fillStyle = "#ffffff";
+  sc.fillRect(0, 0, mw, mh);
+  sc.scale(mScale, mScale);
+  sc.globalCompositeOperation = "darken";
+
+  if (pts.length === 1) {
+    const cx = pts[0][0] * width - bx;
+    const cy = pts[0][1] * height - by;
+    const outerR = Math.max(6, brushPx * (0.5 + (1 - h) * 0.24));
+    const innerR = outerR * (0.14 + h * 0.80);
+    const grad = sc.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+    grad.addColorStop(0, "rgb(0,0,0)");
+    grad.addColorStop(0.55, "rgb(95,95,95)");
+    grad.addColorStop(1, "rgb(255,255,255)");
+    sc.fillStyle = grad;
+    sc.beginPath();
+    sc.arc(cx, cy, outerR, 0, Math.PI * 2);
+    sc.fill();
+  } else {
+    const traceLocal = () => {
+      sc.beginPath();
+      sc.moveTo(pts[0][0] * width - bx, pts[0][1] * height - by);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = ((pts[i][0] + pts[i + 1][0]) * 0.5) * width - bx;
+        const my = ((pts[i][1] + pts[i + 1][1]) * 0.5) * height - by;
+        sc.quadraticCurveTo(pts[i][0] * width - bx, pts[i][1] * height - by, mx, my);
+      }
+      sc.lineTo(last[0] * width - bx, last[1] * height - by);
+    };
+    sc.lineCap = "round";
+    sc.lineJoin = "round";
+    if (h >= 0.93) {
+      traceLocal();
+      sc.strokeStyle = "rgb(0,0,0)";
+      sc.lineWidth = Math.max(4, brushPx);
+      sc.stroke();
+    } else {
+      const featherSpan = (1 - h) * 0.52;
+      const steps = 6;
+      for (let s = 0; s < steps; s++) {
+        const frac = s / (steps - 1); // 0 = outer edge (light grey), 1 = core (pure black 0)
+        const widthScale = (1.0 + featherSpan) - frac * (featherSpan * 1.65 + (1 - h) * 0.16);
+        const keepFactor = 1.0 - Math.pow(0.16 + 0.84 * frac, 1.15);
+        const c8 = Math.max(0, Math.min(248, Math.round(keepFactor * 255)));
+        traceLocal();
+        sc.strokeStyle = `rgb(${c8},${c8},${c8})`;
+        sc.lineWidth = Math.max(3, brushPx * widthScale);
+        sc.stroke();
+      }
+    }
+  }
+  sc.restore();
+
+  mc.save();
+  mc.setTransform(1, 0, 0, 1, 0, 0);
+  mc.globalCompositeOperation = "multiply";
+  mc.drawImage(fxEraseScratchOffscreen, 0, 0);
+  mc.restore();
+}
+
 function getOrBuildBrushMask(stamp, pts, bx, by, bw, bh, width, height, brushPx, softEdge, hardness = null, alphaMode = false) {
   const h = Number.isFinite(Number(hardness)) ? Number(hardness) : (softEdge ? 0.45 : 0.95);
   const last = pts[pts.length - 1];
@@ -1921,7 +2015,9 @@ const fxGroupUnionCache = new Map(); // groupKey -> { maskSig, maskCanvas, maskA
 //   - Frame-cached at ~22fps on Dashboard (45ms) / ~33fps on /output/ (30ms) / 240ms for static blood!
 function drawFxBrushGroup(c, groupKey, stamps, width, height, now, output) {
   if (typeof document === "undefined" || !stamps?.length) return;
-  const firstCfg = resolveStampBrushConfig(stamps[0]);
+  const firstPaint = stamps.find(s => s?.fxMode !== "erase");
+  if (!firstPaint) return;
+  const firstCfg = resolveStampBrushConfig(firstPaint);
   if (!firstCfg.enabled && output) return;
 
   const physicalSize = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
@@ -1929,37 +2025,42 @@ function drawFxBrushGroup(c, groupKey, stamps, width, height, now, output) {
   let maxBrushPx = 14;
   let maxOpacity = 0.05;
   let avgHardness = 0;
-  let validCount = 0;
+  let paintCount = 0;
   const strokeMeta = [];
   const sigParts = [`${width}x${height}`, firstCfg.effect, firstCfg.assetType, firstCfg.assetRef, firstCfg.color, firstCfg.secondaryColor, firstCfg.intensity, firstCfg.blendMode];
 
   for (const st of stamps) {
     const pts = Array.isArray(st.points) && st.points.length ? st.points : (st.center ? [st.center] : []);
     if (!pts.length) continue;
-    const scfg = resolveStampBrushConfig(st);
+    const isErase = st.fxMode === "erase";
+    const scfg = isErase
+      ? { opacity: 1, hardness: Number.isFinite(Number(st.brushHardness)) ? Number(st.brushHardness) : (st.softEdge === false ? 0.95 : 0.5) }
+      : resolveStampBrushConfig(st);
     const sizeIn = Number(st.brushSizeIn) || Number(st.radius) || 3;
     const diamX = unitToBoard(sizeIn, "x", physicalSize, "in") * width;
     const diamY = unitToBoard(sizeIn, "y", physicalSize, "in") * height;
-    const brushPx = Math.max(14, (diamX + diamY) * 0.5);
-    if (brushPx > maxBrushPx) maxBrushPx = brushPx;
-    if (scfg.opacity > maxOpacity) maxOpacity = scfg.opacity;
-    avgHardness += scfg.hardness;
-    validCount++;
-    for (const pt of pts) {
-      const px = pt[0] * width;
-      const py = pt[1] * height;
-      if (px < minX) minX = px;
-      if (px > maxX) maxX = px;
-      if (py < minY) minY = py;
-      if (py > maxY) maxY = py;
+    const brushPx = Math.max(10, (diamX + diamY) * 0.5);
+    if (!isErase) {
+      if (brushPx > maxBrushPx) maxBrushPx = brushPx;
+      if (scfg.opacity > maxOpacity) maxOpacity = scfg.opacity;
+      avgHardness += scfg.hardness;
+      paintCount++;
+      for (const pt of pts) {
+        const px = pt[0] * width;
+        const py = pt[1] * height;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+      }
     }
     const last = pts[pts.length - 1];
-    sigParts.push(`${st.id || "p"}:${pts.length}:${pts[0][0].toFixed(3)},${pts[0][1].toFixed(3)}:${last[0].toFixed(3)},${last[1].toFixed(3)}:${Math.round(brushPx)}:${scfg.opacity.toFixed(2)}:${scfg.hardness.toFixed(2)}`);
-    strokeMeta.push({ stamp: st, pts, brushPx, cfg: scfg });
+    sigParts.push(`${isErase ? "E" : "P"}:${st.id || "p"}:${pts.length}:${pts[0][0].toFixed(3)},${pts[0][1].toFixed(3)}:${last[0].toFixed(3)},${last[1].toFixed(3)}:${Math.round(brushPx)}:${scfg.opacity.toFixed(2)}:${scfg.hardness.toFixed(2)}`);
+    strokeMeta.push({ stamp: st, isErase, pts, brushPx, cfg: scfg });
   }
-  if (!validCount) return;
+  if (!paintCount) return;
 
-  const groupHardness = avgHardness / validCount;
+  const groupHardness = avgHardness / paintCount;
   const pad = Math.ceil(maxBrushPx * 1.15 + 24);
   const bx = Math.max(0, Math.floor(minX - pad));
   const by = Math.max(0, Math.floor(minY - pad));
@@ -2010,8 +2111,12 @@ function drawFxBrushGroup(c, groupKey, stamps, width, height, now, output) {
       }
       mc.scale(mScale, mScale);
       for (const sm of strokeMeta) {
-        const relWeight = Math.max(0.15, Math.min(1, sm.cfg.opacity / Math.max(0.1, maxOpacity)));
-        drawStrokeIntoUnionMask(mc, sm.pts, bx, by, width, height, sm.brushPx, sm.cfg.hardness, relWeight, useAlphaMask);
+        if (sm.isErase) {
+          drawEraseStrokeIntoUnionMask(mc, sm.pts, bx, by, mw, mh, mScale, width, height, sm.brushPx, sm.cfg.hardness, useAlphaMask);
+        } else {
+          const relWeight = Math.max(0.15, Math.min(1, sm.cfg.opacity / Math.max(0.1, maxOpacity)));
+          drawStrokeIntoUnionMask(mc, sm.pts, bx, by, width, height, sm.brushPx, sm.cfg.hardness, relWeight, useAlphaMask);
+        }
       }
       mc.restore();
     }
@@ -2078,7 +2183,7 @@ function drawFxBrushGroup(c, groupKey, stamps, width, height, now, output) {
   // Selection outline on Dashboard for whichever individual stroke is selected (so Erase/Move still show feedback!)
   if (!output && selectedObject?.kind === "stamp") {
     for (const sm of strokeMeta) {
-      if (sm.stamp.id !== selectedObject.id) continue;
+      if (sm.isErase || sm.stamp.id !== selectedObject.id) continue;
       let sx0 = Infinity, sx1 = -Infinity, sy0 = Infinity, sy1 = -Infinity;
       for (const pt of sm.pts) {
         sx0 = Math.min(sx0, pt[0] * width);
@@ -3129,20 +3234,30 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
   drawFigureFloorZones(c, width, height);
   drawStatefulLayerRooms(c, matchedBoard, width, height, "floor", output, masks, pendingLabels);
 
-  // Group same-effect FX Brush strokes into unified sets so overlapping strokes merge seamlessly
-  // into ONE continuous volume (zero overpainting / seams) AND render in 1 shader call per effect!
+  // Group same-effect FX Brush strokes into unified sets chronologically so:
+  //   - Overlapping paint strokes merge seamlessly into ONE continuous volume (zero overpainting)
+  //   - Partial FX erase strokes carve out ONLY what was painted BEFORE them (painting again afterwards restores cleanly!)
   const allFloorStamps = [...(snapshot.stamps ?? []), ...(previewStamp ? [previewStamp] : [])]
     .filter(st => (st.renderPlane ?? "floor") === "floor");
   const floorFxGroups = new Map();
   const floorFxOrder = [];
   for (const stamp of allFloorStamps) {
     if (stamp.kind === "fx-brush") {
-      const gk = `floor:${stamp.brushAnimId || stamp.effect || "fire"}`;
-      if (!floorFxGroups.has(gk)) {
-        floorFxGroups.set(gk, []);
-        floorFxOrder.push(gk);
+      if (stamp.fxMode === "erase") {
+        const targetAnim = stamp.brushAnimId || "all";
+        for (const gk of floorFxOrder) {
+          if (targetAnim === "all" || gk === `floor:${targetAnim}`) {
+            floorFxGroups.get(gk).push(stamp);
+          }
+        }
+      } else {
+        const gk = `floor:${stamp.brushAnimId || stamp.effect || "fire"}`;
+        if (!floorFxGroups.has(gk)) {
+          floorFxGroups.set(gk, []);
+          floorFxOrder.push(gk);
+        }
+        floorFxGroups.get(gk).push(stamp);
       }
-      floorFxGroups.get(gk).push(stamp);
     }
   }
   for (const gk of floorFxOrder) {
@@ -3197,17 +3312,27 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
   drawTerrainObjects(c, width, height, output, pendingLabels);
   drawFigureMarkersAndFacing(c, width, height, output, pendingLabels);
   drawStatefulLayerRooms(c, matchedBoard, width, height, "surface", output, masks, pendingLabels);
-  const surfaceStamps = (snapshot.stamps ?? []).filter(st => st.renderPlane === "surface" || st.renderPlane === "overlay");
+  const surfaceStamps = [...(snapshot.stamps ?? []), ...(previewStamp && (previewStamp.renderPlane === "surface" || previewStamp.renderPlane === "overlay") ? [previewStamp] : [])]
+    .filter(st => st.renderPlane === "surface" || st.renderPlane === "overlay");
   const surfaceFxGroups = new Map();
   const surfaceFxOrder = [];
   for (const stamp of surfaceStamps) {
     if (stamp.kind === "fx-brush") {
-      const gk = `surface:${stamp.brushAnimId || stamp.effect || "fire"}`;
-      if (!surfaceFxGroups.has(gk)) {
-        surfaceFxGroups.set(gk, []);
-        surfaceFxOrder.push(gk);
+      if (stamp.fxMode === "erase") {
+        const targetAnim = stamp.brushAnimId || "all";
+        for (const gk of surfaceFxOrder) {
+          if (targetAnim === "all" || gk === `surface:${targetAnim}`) {
+            surfaceFxGroups.get(gk).push(stamp);
+          }
+        }
+      } else {
+        const gk = `surface:${stamp.brushAnimId || stamp.effect || "fire"}`;
+        if (!surfaceFxGroups.has(gk)) {
+          surfaceFxGroups.set(gk, []);
+          surfaceFxOrder.push(gk);
+        }
+        surfaceFxGroups.get(gk).push(stamp);
       }
-      surfaceFxGroups.get(gk).push(stamp);
     }
   }
   for (const gk of surfaceFxOrder) {

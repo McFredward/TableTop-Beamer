@@ -224,8 +224,17 @@ export function normalizeLibraryItem(raw) {
   const addedAt = typeof raw.addedAt === "string" && raw.addedAt ? raw.addedAt : (typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString());
   const updatedAt = typeof raw.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : addedAt;
   const lastUsedAt = typeof raw.lastUsedAt === "string" && raw.lastUsedAt ? raw.lastUsedAt : null;
+  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 80) : name;
+  const rawParentId = typeof raw.parentId === "string" && raw.parentId.trim() ? raw.parentId.trim().slice(0, 80) : null;
+  const parentId = rawParentId && rawParentId !== id && rawParentId !== name ? rawParentId : null;
+  const rawVerNum = Number(raw.versionNumber);
+  const versionNumber = Number.isFinite(rawVerNum) && rawVerNum >= 1 ? Math.round(rawVerNum) : (parentId ? 2 : 1);
+  const versionLabel = typeof raw.versionLabel === "string" && raw.versionLabel.trim() ? raw.versionLabel.trim().slice(0, 80) : null;
+  const editPrompt = typeof raw.editPrompt === "string" && raw.editPrompt.trim() ? raw.editPrompt.trim().slice(0, 500) : null;
+  const editTool = ["rect", "brush", "mixed", "manual"].includes(raw.editTool) ? raw.editTool : null;
+  const editModelId = typeof raw.editModelId === "string" && raw.editModelId.trim() ? raw.editModelId.trim().slice(0, 64) : null;
   return {
-    id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 80) : name,
+    id,
     name,
     title,
     src,
@@ -241,12 +250,62 @@ export function normalizeLibraryItem(raw) {
     updatedAt,
     lastUsedAt,
     source: typeof raw.source === "string" && raw.source.trim() ? raw.source.trim().slice(0, 48) : "upload",
+    ...(parentId ? { parentId } : {}),
+    ...(versionNumber > 1 || parentId ? { versionNumber } : { versionNumber: 1 }),
+    ...(versionLabel ? { versionLabel } : {}),
+    ...(editPrompt ? { editPrompt } : {}),
+    ...(editTool ? { editTool } : {}),
+    ...(editModelId ? { editModelId } : {}),
     ...(typeof raw.author === "string" && raw.author.trim() ? { author: raw.author.trim().slice(0, 100) } : {}),
     ...(typeof raw.license === "string" && raw.license.trim() ? { license: raw.license.trim().slice(0, 100) } : {}),
     ...(typeof raw.sourceUrl === "string" && /^https?:\/\//i.test(raw.sourceUrl) ? { sourceUrl: raw.sourceUrl.trim().slice(0, 500) } : {}),
     ...(typeof raw.externalKey === "string" && raw.externalKey.trim() ? { externalKey: raw.externalKey.trim().slice(0, 160) } : {}),
     settings: normalizeBattlemapSettings(raw.settings),
   };
+}
+
+export function getVersionRootId(item) {
+  if (!item) return "";
+  return item.parentId || item.id || item.name || "";
+}
+
+export function getVersionsForItem(items = [], itemOrId = null) {
+  if (!Array.isArray(items) || !items.length || !itemOrId) return [];
+  const target = typeof itemOrId === "string"
+    ? items.find(x => x && (x.id === itemOrId || x.name === itemOrId || x.src === itemOrId))
+    : itemOrId;
+  if (!target) return [];
+  const rootId = getVersionRootId(target);
+  const family = items.filter(x => x && getVersionRootId(x) === rootId);
+  family.sort((a, b) => {
+    const aRoot = !a.parentId ? 0 : 1;
+    const bRoot = !b.parentId ? 0 : 1;
+    if (aRoot !== bRoot) return aRoot - bRoot;
+    const va = Number(a.versionNumber) || 1;
+    const vb = Number(b.versionNumber) || 1;
+    if (va !== vb) return va - vb;
+    return String(a.addedAt || "").localeCompare(String(b.addedAt || ""));
+  });
+  return family;
+}
+
+export function groupBattlemapVersions(items = []) {
+  const byRoot = new Map();
+  const order = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item) continue;
+    const rootId = getVersionRootId(item);
+    if (!byRoot.has(rootId)) {
+      byRoot.set(rootId, []);
+      order.push(rootId);
+    }
+    byRoot.get(rootId).push(item);
+  }
+  return order.map((rootId) => {
+    const versions = getVersionsForItem(byRoot.get(rootId), byRoot.get(rootId)[0]);
+    const root = versions[0] || byRoot.get(rootId)[0];
+    return { rootId, root, versions };
+  });
 }
 
 export function filterAndSortBattlemaps(items = [], {

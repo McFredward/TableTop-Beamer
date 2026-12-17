@@ -150,7 +150,8 @@ export function normalizeStamp(raw, now = Date.now()) {
     ...(typeof raw.animationType === "string" && raw.animationType.trim() ? { animationType: raw.animationType.trim().slice(0, 80) } : {}),
     ...(typeof raw.playbackMode === "string" && raw.playbackMode.trim() ? { playbackMode: raw.playbackMode.trim().slice(0, 32) } : {}),
     ...(kind === "fx-brush" ? {
-      brushAnimId: typeof raw.brushAnimId === "string" && raw.brushAnimId.trim() ? raw.brushAnimId.trim().slice(0, 64) : "brush-fire",
+      fxMode: raw.fxMode === "erase" ? "erase" : "paint",
+      brushAnimId: typeof raw.brushAnimId === "string" && raw.brushAnimId.trim() ? raw.brushAnimId.trim().slice(0, 64) : (raw.fxMode === "erase" ? "all" : "brush-fire"),
       effect: BRUSH_EFFECT_KINDS.includes(String(raw.effect || "").toLowerCase()) ? String(raw.effect).toLowerCase() : "fire",
       assetType: raw.assetType === "mp4" ? "mp4" : "coded",
       assetRef: typeof raw.assetRef === "string" && raw.assetRef.trim() ? raw.assetRef.trim().slice(0, 512) : (BRUSH_EFFECT_KINDS.includes(String(raw.effect || "").toLowerCase()) ? String(raw.effect).toLowerCase() : "fire"),

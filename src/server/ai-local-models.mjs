@@ -95,20 +95,36 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
   const baseDir = modelsRootDir ? path.resolve(modelsRootDir) : path.resolve(rootDir, "config", "ai-models");
   const venvDir = path.join(baseDir, "venv");
   const weightsDir = path.join(baseDir, "weights");
+  const jobsDir = path.join(baseDir, "jobs");
   const isWin = platform === "win32";
   const venvPython = path.join(venvDir, isWin ? "Scripts/python.exe" : "bin/python");
 
   let activeChild = null;
   let cancelled = false;
+  let activeInpaintChild = null;
+  let inpaintCancelled = false;
   const state = {
     installing: false,
     targetModelId: null,
-    step: 1, // 1 = Review/Prepare, 2 = Runtime, 3 = Download Weights
+    step: 1, // 1 = Review/Prepare, 2 = Installing, 3 = Done
     stage: "",
     progress: 0,
     downloadedBytes: 0,
     totalBytes: 0,
     error: null,
+    finishedAt: null,
+  };
+  const inpaintJob = {
+    running: false,
+    jobId: null,
+    mapId: null,
+    modelId: null,
+    prompt: "",
+    progress: 0,
+    stage: "",
+    error: null,
+    resultItem: null,
+    versions: null,
     finishedAt: null,
   };
 
@@ -221,8 +237,8 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
     cancelled = false;
     state.installing = true;
     state.targetModelId = cleanId;
-    state.step = 1;
-    state.stage = `Preparing isolated environment for ${catalogModel.name}…`;
+    state.step = 2;
+    state.stage = "Preparing automatic setup…";
     state.progress = 4;
     state.downloadedBytes = 0;
     state.totalBytes = repo.estBytes;
@@ -235,19 +251,17 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
         mkdirSync(baseDir, { recursive: true });
         mkdirSync(weightsDir, { recursive: true });
 
-        // Step 1: Isolated Python venv
-        state.step = 1;
+        // Step 1/2: Isolated environment + graphics runtime
+        state.step = 2;
         if (!existsSync(venvPython)) {
           const hostPy = findHostPython(rootDir, platform);
-          state.stage = "Creating isolated Python virtual environment…";
+          state.stage = "Preparing AI engine…";
           state.progress = 10;
           await runCommand(hostPy, ["-m", "venv", venvDir]);
         }
         state.progress = 20;
 
-        // Step 2: Install PyTorch (CUDA/ROCm/DirectML/MPS) + Diffusers + HF Hub
-        state.step = 2;
-        state.stage = `Installing PyTorch (${String(hw.backend || "cpu").toUpperCase()}) runtime…`;
+        state.stage = "Installing graphics acceleration…";
         state.progress = 26;
         const pipEnv = {
           ...process.env,
@@ -259,13 +273,12 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
         await runCommand(venvPython, ["-m", "pip", "install", "--upgrade", ...torchArgs], { env: pipEnv });
         state.progress = 38;
 
-        state.stage = "Installing Diffusers & HuggingFace Hub packages…";
+        state.stage = "Installing AI components…";
         await runCommand(venvPython, ["-m", "pip", "install", "--upgrade", ...repo.extraPipPkgs], { env: pipEnv });
         state.progress = 48;
 
-        // Step 3: Download Model Weights with live byte-level progress from HuggingFace Hub
-        state.step = 3;
-        state.stage = `Connecting to HuggingFace (${repo.hfRepoId})…`;
+        // Download AI model with live byte-level progress
+        state.stage = "Starting model download…";
         state.progress = 50;
         const targetDir = path.join(weightsDir, cleanId);
         mkdirSync(targetDir, { recursive: true });
@@ -325,14 +338,14 @@ print(json.dumps({"event": "done", "downloadedBytes": final_bytes, "totalBytes":
                 const dlGb = (state.downloadedBytes / (1024 ** 3)).toFixed(2);
                 const totGb = (state.totalBytes / (1024 ** 3)).toFixed(2);
                 state.stage = state.totalBytes > 0
-                  ? `Downloading ${catalogModel.name} (${dlGb} / ${totGb} GB)…`
-                  : `Downloading ${catalogModel.name} (${dlGb} GB)…`;
+                  ? `Downloading AI model (${dlGb} / ${totGb} GB)…`
+                  : `Downloading AI model (${dlGb} GB)…`;
               }
             } catch {}
           },
         });
 
-        state.stage = "Verifying downloaded model weights…";
+        state.stage = "Finishing up…";
         state.progress = 98;
         writeFileSync(markerPathFor(cleanId), JSON.stringify({
           modelId: cleanId,
@@ -342,8 +355,9 @@ print(json.dumps({"event": "done", "downloadedBytes": final_bytes, "totalBytes":
           installedAt: new Date().toISOString(),
         }, null, 2));
 
+        state.step = 3;
         state.progress = 100;
-        state.stage = `${catalogModel.name} installed & ready!`;
+        state.stage = "Ready to use!";
         state.finishedAt = new Date().toISOString();
       } catch (err) {
         state.error = err?.message || "Local AI model installation failed.";
@@ -383,10 +397,148 @@ print(json.dumps({"event": "done", "downloadedBytes": final_bytes, "totalBytes":
     return { ok: true, status: getStatus() };
   }
 
+  function getInpaintJobStatus() {
+    return { ...inpaintJob };
+  }
+
+  function cancelInpaintJob() {
+    inpaintCancelled = true;
+    if (activeInpaintChild && !activeInpaintChild.killed) {
+      try { activeInpaintChild.kill("SIGTERM"); } catch {}
+    }
+    inpaintJob.running = false;
+    inpaintJob.stage = "Cancelled.";
+    return { ok: true, job: getInpaintJobStatus() };
+  }
+
+  function startInpaintJob({
+    modelId = null,
+    mapId,
+    imagePath,
+    maskBuffer,
+    prompt,
+    strength = 0.88,
+    steps = 28,
+    seed = -1,
+    onComplete = null,
+  } = {}) {
+    if (inpaintJob.running) {
+      return { ok: false, statusCode: 409, error: "An AI map edit is already running. Please wait or cancel it first." };
+    }
+    const installed = readInstalledMap();
+    const inpaintIds = ["qwen-image-edit-fp8", "flux1-fill-dev-fp8"];
+    const resolvedModelId = (modelId && installed[modelId]?.installed)
+      ? modelId
+      : (inpaintIds.find(id => installed[id]?.installed) || modelId || "qwen-image-edit-fp8");
+
+    if (!installed[resolvedModelId]?.installed || !existsSync(venvPython)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        needsSetup: true,
+        modelId: resolvedModelId,
+        error: "Battlemap AI Editor is not installed yet. Click 'Start automatic setup' to install it.",
+      };
+    }
+
+    const workerScript = path.resolve(rootDir, "scripts", "ai_inpaint_worker.py");
+    if (!existsSync(workerScript)) {
+      return { ok: false, statusCode: 500, error: "AI inpaint worker script is missing." };
+    }
+
+    const jobId = `inpaint-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    mkdirSync(jobsDir, { recursive: true });
+    const maskPath = path.join(jobsDir, `${jobId}-mask.png`);
+    const outputPath = path.join(jobsDir, `${jobId}-out.png`);
+    writeFileSync(maskPath, maskBuffer);
+
+    inpaintCancelled = false;
+    Object.assign(inpaintJob, {
+      running: true,
+      jobId,
+      mapId,
+      modelId: resolvedModelId,
+      prompt: String(prompt || "").trim(),
+      progress: 5,
+      stage: "Starting local AI editor…",
+      error: null,
+      resultItem: null,
+      versions: null,
+      finishedAt: null,
+    });
+
+    void (async () => {
+      try {
+        const modelDir = path.join(weightsDir, resolvedModelId);
+        const child = spawn(venvPython, [
+          workerScript,
+          "--image", imagePath,
+          "--mask", maskPath,
+          "--prompt", String(prompt || "").trim(),
+          "--model-id", resolvedModelId,
+          "--model-dir", modelDir,
+          "--output", outputPath,
+          "--strength", String(Number(strength) || 0.88),
+          "--steps", String(Number(steps) || 28),
+          "--seed", String(Number.isFinite(Number(seed)) ? Math.round(Number(seed)) : -1),
+        ], {
+          cwd: rootDir,
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        activeInpaintChild = child;
+        let stderrTail = "";
+        const rl = readline.createInterface({ input: child.stdout });
+        rl.on("line", (line) => {
+          try {
+            const msg = JSON.parse(line);
+            if (typeof msg.pct === "number") inpaintJob.progress = Math.max(0, Math.min(99, Math.round(msg.pct)));
+            if (typeof msg.stage === "string" && msg.stage) inpaintJob.stage = msg.stage;
+          } catch {}
+        });
+        child.stderr.on("data", (chunk) => {
+          stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
+        });
+
+        await new Promise((resolve, reject) => {
+          child.once("error", reject);
+          child.once("exit", (code) => {
+            if (inpaintCancelled) reject(new Error("AI edit cancelled."));
+            else if (code === 0) resolve();
+            else reject(new Error(stderrTail.trim().split(/\r?\n/).slice(-2).join(" · ") || `Inpaint worker exited (${code})`));
+          });
+        });
+
+        const outBuf = readFileSync(outputPath);
+        if (typeof onComplete === "function") {
+          const saved = await onComplete(outBuf, resolvedModelId);
+          inpaintJob.resultItem = saved?.item || null;
+          inpaintJob.versions = saved?.versions || null;
+        }
+        inpaintJob.progress = 100;
+        inpaintJob.stage = "Saved as new version!";
+        inpaintJob.finishedAt = new Date().toISOString();
+      } catch (err) {
+        inpaintJob.error = err?.message || "AI edit failed.";
+        inpaintJob.stage = inpaintCancelled ? "Cancelled." : "Edit failed.";
+      } finally {
+        activeInpaintChild = null;
+        inpaintJob.running = false;
+        try { if (existsSync(maskPath)) rmSync(maskPath, { force: true }); } catch {}
+        try { if (existsSync(outputPath)) rmSync(outputPath, { force: true }); } catch {}
+      }
+    })();
+
+    return { ok: true, job: getInpaintJobStatus() };
+  }
+
   return {
     getStatus,
     startInstall,
     cancelInstall,
     removeModel,
+    getInpaintJobStatus,
+    startInpaintJob,
+    cancelInpaintJob,
   };
 }

@@ -12,6 +12,8 @@ import {
   EXTERNAL_PORTAL_LINKS,
   filterAndSortBattlemaps,
   formatFileSize,
+  getVersionRootId,
+  getVersionsForItem,
 } from "../../lib/domain/battlemap-library.js";
 
 const PREF_SORT_KEY = "tt-beamer.battlemap.sort.v1";
@@ -61,6 +63,7 @@ const ICONS = Object.freeze({
   external: '<path d="M14 3h7v7M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  wand: '<path d="m15 4-1 2 2 1-2 1 1 2-2-1-1 2-1-2-2 1 1-2-2-1 2-1-1-2 2 1 1-2 1 2Z"/><path d="m3 21 9-9"/>',
 });
 
 export function createBattlemapLibraryModal({
@@ -72,6 +75,7 @@ export function createBattlemapLibraryModal({
   onUploadFiles,
   onRefreshLibrary,
   onSetStatus,
+  onOpenEditor,
 }) {
   let isOpen = false;
   let activeTab = "local"; // "local" | "online"
@@ -87,6 +91,7 @@ export function createBattlemapLibraryModal({
   let confirmDeleteName = null;
   let addingCategory = false;
   let newCategoryDraft = "";
+  const selectedVersionByRoot = new Map(); // rootId -> chosen version item.id for tile preview/projection
 
   // Online tab state
   let onlineSources = [];
@@ -789,11 +794,28 @@ export function createBattlemapLibraryModal({
       const grid = document.createElement("div");
       grid.className = "bm-tile-grid";
 
-      for (const item of filtered) {
+      // Deduplicate version families into one clean card per battlemap (with 1-click version pills on the card!)
+      const seenRoots = new Set();
+      const groupedEntries = [];
+      for (const candidate of filtered) {
+        const rootId = getVersionRootId(candidate);
+        if (seenRoots.has(rootId)) continue;
+        seenRoots.add(rootId);
+        const versions = getVersionsForItem(items, candidate);
+        const fam = versions.length ? versions : [candidate];
+        const chosenId = selectedVersionByRoot.get(rootId);
+        const displayItem = (chosenId && fam.find(v => v.id === chosenId))
+          || (activeBm?.src && fam.find(v => v.src === activeBm.src))
+          || fam[0];
+        groupedEntries.push({ rootId, item: displayItem, versions: fam });
+      }
+
+      for (const { rootId, item, versions } of groupedEntries) {
         const isActive = activeBm?.src === item.src;
         const tile = document.createElement("article");
         tile.className = isActive ? "bm-tile is-active" : "bm-tile";
         tile.dataset.battlemapName = item.name;
+        tile.dataset.versionRootId = rootId;
 
         // Thumbnail preview (clickable to project immediately!)
         const thumbBtn = document.createElement("button");
@@ -840,6 +862,12 @@ export function createBattlemapLibraryModal({
         typeBadge.className = item.mediaType === "video" ? "bm-badge is-video" : "bm-badge";
         typeBadge.textContent = item.mediaType === "video" ? "VIDEO" : "IMG";
         badgeRow.append(typeBadge);
+        if (versions.length > 1) {
+          const vBadge = document.createElement("span");
+          vBadge.className = "bm-badge is-versions";
+          vBadge.textContent = `${versions.length} VERSIONS`;
+          badgeRow.append(vBadge);
+        }
         if (item.settings?.gridCols && item.settings?.gridRows) {
           const gBadge = document.createElement("span");
           gBadge.className = "bm-badge";
@@ -912,6 +940,17 @@ export function createBattlemapLibraryModal({
           }
         });
 
+        const aiEditBtn = document.createElement("button");
+        aiEditBtn.type = "button";
+        aiEditBtn.className = "rd-btn rd-btn-ghost bm-tile-icon-btn";
+        aiEditBtn.dataset.openBmEditor = item.id;
+        aiEditBtn.title = "Open Battlemap Editor (AI Inpaint & Versions)";
+        aiEditBtn.setAttribute("aria-label", `AI Edit & Versions for ${item.title}`);
+        aiEditBtn.append(createSvgIcon(ICONS.wand, 14));
+        aiEditBtn.addEventListener("click", () => {
+          onOpenEditor?.(item);
+        });
+
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "rd-btn rd-btn-ghost bm-tile-icon-btn";
@@ -943,8 +982,28 @@ export function createBattlemapLibraryModal({
           }
         });
 
-        actions.append(projBtn, editBtn, delBtn);
-        body.append(titleEl, metaEl, actions);
+        actions.append(projBtn, aiEditBtn, editBtn, delBtn);
+
+        if (versions.length > 1) {
+          const verStrip = document.createElement("div");
+          verStrip.className = "bm-tile-version-strip";
+          for (const v of versions) {
+            const vp = document.createElement("button");
+            vp.type = "button";
+            vp.className = v.id === item.id ? "bm-ver-pill is-active" : "bm-ver-pill";
+            const vTag = v.versionLabel || (!v.parentId ? "Original" : `v${v.versionNumber || 2}`);
+            vp.textContent = `v${v.versionNumber || 1} ${vTag}`;
+            vp.title = `Switch tile to "${vTag}" (click Use map to project)`;
+            vp.addEventListener("click", () => {
+              selectedVersionByRoot.set(rootId, v.id);
+              renderGridOnly();
+            });
+            verStrip.append(vp);
+          }
+          body.append(titleEl, metaEl, verStrip, actions);
+        } else {
+          body.append(titleEl, metaEl, actions);
+        }
         tile.append(thumbWrap, body);
         grid.append(tile);
       }
@@ -1656,6 +1715,19 @@ export function createBattlemapLibraryModal({
 
     const leftFoot = document.createElement("div");
     leftFoot.className = "bm-edit-btns";
+    if (onOpenEditor) {
+      const openAiEdBtn = document.createElement("button");
+      openAiEdBtn.id = "bm-edit-open-ai-editor";
+      openAiEdBtn.type = "button";
+      openAiEdBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+      openAiEdBtn.textContent = "AI Inpaint & Versions →";
+      openAiEdBtn.addEventListener("click", () => {
+        editingItemName = null;
+        render();
+        onOpenEditor(editItem);
+      });
+      leftFoot.append(openAiEdBtn);
+    }
     if (editItem.settings && Object.keys(editItem.settings).length > 0) {
       const resetSettingsBtn = document.createElement("button");
       resetSettingsBtn.id = "bm-edit-reset-settings";
@@ -1735,8 +1807,11 @@ export function createBattlemapLibraryModal({
     h2.textContent = "Battlemap Library";
     const countChip = document.createElement("span");
     countChip.className = "bm-count-chip";
-    const nItems = (libData.items || []).length;
-    countChip.textContent = `${nItems} ${nItems === 1 ? "map" : "maps"}`;
+    const allLibItems = libData.items || [];
+    const nFamilies = new Set(allLibItems.map(getVersionRootId)).size;
+    countChip.textContent = allLibItems.length > nFamilies
+      ? `${nFamilies} ${nFamilies === 1 ? "map" : "maps"} · ${allLibItems.length} versions`
+      : `${nFamilies} ${nFamilies === 1 ? "map" : "maps"}`;
     titleGroup.append(h2, countChip);
 
     const tabs = document.createElement("div");

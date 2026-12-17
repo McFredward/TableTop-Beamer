@@ -476,6 +476,7 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(rtx4090.modules.i2v.recommendedModelId, "wan21-flf2v-14b-fp8");
   assert.equal(rtx4090.modules.i2v.models.every(m => m.compatible), true);
   assert.equal(rtx4090.modules.inpaint.compatible, true);
+  assert.equal(rtx4090.modules.inpaint.recommendedModelId, "qwen-image-edit-fp8", "Zero-account Qwen-Image-Edit must be the automatic default for AI beginners");
   assert.equal(rtx4090.modules.inpaint.models.every(m => m.compatible), true);
 
   // 2. 12 GB GPU (any vendor, e.g. AMD RX 6700 XT / RTX 3060 12GB) -> balanced models unlocked, 24GB 14B gated!
@@ -487,7 +488,7 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(mid12.modules.i2v.models.find(m => m.id === "wan22-ti2v-5b")?.compatible, true);
   const big14b = mid12.modules.i2v.models.find(m => m.id === "wan21-flf2v-14b-fp8");
   assert.equal(big14b?.compatible, false);
-  assert.match(big14b?.reason || "", /Hardware requirements not met/i);
+  assert.match(big14b?.reason || "", /Needs at least 22 GB VRAM/i);
 
   // 3. 4 GB GPU / CPU-only -> modules disabled with clear Hardware requirements not met reason!
   const low4 = evaluateAiHardwareCapabilities({
@@ -703,7 +704,7 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.ok(firstAsc.toLowerCase().includes("alpha"), `Expected alpha first in A-Z sort, got ${firstAsc}`);
 
     // Dedicated Edit Popup Modal (NOT inline sheet!): clicking pencil opens #bm-edit-modal-backdrop on top of library
-    await page.click("#bm-local-grid-host .bm-tile:first-child .bm-tile-icon-btn");
+    await page.click('#bm-local-grid-host .bm-tile:first-child button[aria-label^="Edit "]');
     await wait(200);
     const editPopupState = await page.evaluate(() => ({
       hasPopup: Boolean(document.getElementById("bm-edit-modal-backdrop") && document.getElementById("bm-edit-modal")),
@@ -1082,12 +1083,145 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(fsExited, true);
     await mobileCtx.close();
 
+    // 7. Battlemap Versions & Inpaint Editor E2E (Rectangle + Brush mask selection, Version management & simplified AI wizard!)
+    const libListNow = await (await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps`)).json();
+    const baseMap = libListNow.items.find(i => i.mediaType === "image") || libListNow.items[0];
+    assert.ok(baseMap && baseMap.mediaType === "image", "Must have an uploaded image battlemap to test versioning & inpaint");
+    const verDataUrl = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 480;
+      c.height = 300;
+      const g = c.getContext("2d");
+      g.fillStyle = "#2b303b";
+      g.fillRect(0, 0, 480, 300);
+      g.fillStyle = "#4b5563";
+      g.fillRect(60, 40, 360, 220);
+      return c.toDataURL("image/png");
+    });
+    const createVerRes = await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/versions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        parentId: baseMap.id,
+        imageDataUrl: verDataUrl,
+        versionLabel: "After Fireball",
+        editPrompt: "Scorched crater in courtyard",
+        editTool: "brush",
+      }),
+    });
+    assert.equal(createVerRes.status, 201, "POST /api/platform/battlemaps/versions must save new version");
+    const createdVerJson = await createVerRes.json();
+    assert.equal(createdVerJson.item.parentId, baseMap.id);
+    assert.equal(createdVerJson.item.versionNumber, 2);
+    assert.equal(createdVerJson.versions.length, 2);
+
+    // PATCH rename version
+    const patchVerRes = await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/versions`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: createdVerJson.item.id, versionLabel: "Scorched Courtyard" }),
+    });
+    assert.equal(patchVerRes.status, 200);
+    const patchedVer = await patchVerRes.json();
+    assert.equal(patchedVer.item.versionLabel, "Scorched Courtyard");
+
+    // Inpaint endpoint rejects missing prompt or missing mask cleanly & returns needsSetup when local AI isn't installed yet
+    const inpaintNoModel = await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/inpaint`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mapId: baseMap.id,
+        maskDataUrl: verDataUrl,
+        prompt: "Burning wagon",
+        editTool: "rect",
+      }),
+    });
+    assert.equal(inpaintNoModel.status, 409);
+    const inpaintNoModelJson = await inpaintNoModel.json();
+    assert.equal(inpaintNoModelJson.needsSetup, true);
+
+    // Open Battlemap Editor in browser on the 640x400 version -> test Rectangle & Brush mask drawing + Versions list inside editor!
+    await page.evaluate(async (id) => {
+      window.TT_BEAMER_BATTLEMAP_EDITOR?.open?.(id);
+    }, createdVerJson.item.id);
+    await page.waitForSelector("#bm-inpaint-canvas", { timeout: 6000 });
+    await page.waitForFunction(() => {
+      const c = document.getElementById("bm-inpaint-canvas");
+      return c && c.width >= 300 && c.getBoundingClientRect().width >= 200;
+    }, { timeout: 6000 });
+    await page.click("#bm-inpaint-tool-rect");
+    await wait(80);
+    const edBox = await page.$eval("#bm-inpaint-canvas", el => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    });
+    await page.mouse.move(edBox.x + edBox.w * 0.2, edBox.y + edBox.h * 0.2);
+    await page.mouse.down();
+    await page.mouse.move(edBox.x + edBox.w * 0.45, edBox.y + edBox.h * 0.45, { steps: 5 });
+    await page.mouse.up();
+    await page.click("#bm-inpaint-tool-brush");
+    await page.waitForSelector("#bm-inpaint-brush-size");
+    const edCheck = await page.evaluate(() => ({
+      hasRectBtn: Boolean(document.getElementById("bm-inpaint-tool-rect")),
+      hasBrushBtn: Boolean(document.getElementById("bm-inpaint-tool-brush")),
+      hasSizeSlider: Boolean(document.getElementById("bm-inpaint-brush-size")),
+      maskBadge: document.getElementById("bm-inpaint-mask-status")?.textContent || "",
+      versionRows: document.querySelectorAll("#bm-editor-versions-list .bm-version-row").length,
+      versionTexts: Array.from(document.querySelectorAll("#bm-editor-versions-list .bm-version-label-btn")).map(e => e.textContent),
+    }));
+    assert.equal(edCheck.hasRectBtn, true);
+    assert.equal(edCheck.hasBrushBtn, true);
+    assert.equal(edCheck.hasSizeSlider, true);
+    assert.match(edCheck.maskBadge, /Area marked/i);
+    assert.equal(edCheck.versionRows, 2);
+    assert.ok(edCheck.versionTexts.includes("Scorched Courtyard"), `Expected renamed version in editor list, got ${JSON.stringify(edCheck.versionTexts)}`);
+    await page.click("#bm-editor-close-btn");
+
+    // Verify beginner-friendly 3-step AI Setup Wizard (1. Ready -> 2. Installing -> 3. Done + 3 concise check rows + collapsed Advanced)
+    await page.evaluate(() => window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("inpaint"));
+    await wait(150);
+    const wizardCheck = await page.evaluate(() => ({
+      open: Boolean(document.getElementById("ai-local-model-install-dialog")?.open),
+      steps: Array.from(document.querySelectorAll("#ai-local-install-steps li")).map(li => li.textContent.trim()),
+      checks: document.querySelectorAll("#ai-local-install-checklist li").length,
+      advancedCollapsed: document.getElementById("ai-local-install-advanced")?.open === false,
+    }));
+    assert.equal(wizardCheck.open, true);
+    assert.deepEqual(wizardCheck.steps, ["1. Ready", "2. Installing", "3. Done"]);
+    assert.equal(wizardCheck.checks, 3);
+    assert.equal(wizardCheck.advancedCollapsed, true);
+    await page.evaluate(() => document.getElementById("ai-local-model-install-dialog")?.close?.());
+
     // Filter out any external network errors if offline, verify zero JS runtime errors
     const jsErrors = errors.filter(e => !e.includes("Failed to load resource") && !e.includes("ERR_"));
     assert.deepEqual(jsErrors, [], `Expected zero JS console/page errors, got: ${JSON.stringify(jsErrors)}`);
   } finally {
     if (browser) await browser.close().catch(() => {});
     try { proc.kill("SIGTERM"); } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("battlemap versioning: root deletion promotes v2 cleanly so zero versions are orphaned", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ttb-bm-ver-"));
+  try {
+    const svc = createBattlemapLibraryService({ battlemapsDir: tmpDir, enableThumbnails: false });
+    const png = makeMinimalPng(320, 200);
+    const base = (await svc.ingestBuffer(png, { filename: "tavern.png", title: "Tavern" })).item;
+    const v2 = (await svc.createVersion(base.id, { buffer: png, ext: ".png", versionLabel: "On Fire" })).item;
+    const v3 = (await svc.createVersion(v2.id, { buffer: png, ext: ".png", versionLabel: "Ruined" })).item;
+    assert.equal(v2.parentId, base.id);
+    assert.equal(v3.parentId, base.id, "Editing v2 must still attach to the true root family");
+    assert.equal(v3.versionNumber, 3);
+
+    // Delete original root -> v2 becomes the new root and v3 re-links to v2!
+    await svc.deleteItem(base.id);
+    const fam = await svc.listVersions(v3.id);
+    assert.equal(fam.versions.length, 2);
+    assert.equal(fam.root.id, v2.id);
+    assert.equal(fam.root.parentId, undefined);
+    assert.equal(fam.versions[1].parentId, v2.id);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

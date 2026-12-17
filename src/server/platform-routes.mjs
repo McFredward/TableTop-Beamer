@@ -766,6 +766,135 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // GET / POST / PATCH /api/platform/battlemaps/versions — list, create, or rename saved versions of a battlemap
+      if (routePath === "/api/platform/battlemaps/versions") {
+        if (!bmLibrary) { sendJson(res, 503, { error: "Battlemap library storage is unavailable." }); return true; }
+        if (req.method === "GET") {
+          const id = String(searchParams.get("id") || searchParams.get("name") || "").trim();
+          if (!id) { sendJson(res, 400, { error: "Missing battlemap id." }); return true; }
+          const family = await bmLibrary.listVersions(id);
+          if (!family) { sendJson(res, 404, { error: "Battlemap not found." }); return true; }
+          sendJson(res, 200, { ok: true, ...family });
+          return true;
+        }
+        if (req.method === "POST") {
+          if (!requireSameOrigin(req, res)) return true;
+          const body = await parseJsonBody(req, { maxBytes: 40 * 1024 * 1024 });
+          const parentId = String(body.parentId || body.mapId || "").trim();
+          const dataUrl = String(body.imageDataUrl || "").trim();
+          if (!parentId || !dataUrl.startsWith("data:")) {
+            sendJson(res, 400, { error: "parentId and imageDataUrl are required." });
+            return true;
+          }
+          const m = /^data:(image\/(?:png|jpeg|jpg|webp)|video\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+          if (!m) {
+            sendJson(res, 400, { error: "Unsupported data URL format for battlemap version." });
+            return true;
+          }
+          const mime = m[1].toLowerCase();
+          const extMap = { "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp", "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov" };
+          const buf = Buffer.from(m[2].replace(/\s+/g, ""), "base64");
+          try {
+            const created = await bmLibrary.createVersion(parentId, {
+              buffer: buf,
+              ext: extMap[mime] || ".png",
+              versionLabel: body.versionLabel || null,
+              editPrompt: body.editPrompt || null,
+              editTool: body.editTool || "manual",
+              editModelId: body.editModelId || null,
+              title: body.title || null,
+            });
+            sendJson(res, 201, { ok: true, ...created });
+          } catch (verErr) {
+            sendJson(res, 400, { error: verErr?.message || "Could not create battlemap version." });
+          }
+          return true;
+        }
+        if (req.method === "PATCH") {
+          if (!requireSameOrigin(req, res)) return true;
+          const body = await parseJsonBody(req);
+          const id = String(body.id || body.name || "").trim();
+          if (!id) { sendJson(res, 400, { error: "Missing version id." }); return true; }
+          const updated = await bmLibrary.updateItem(id, {
+            ...(body.versionLabel !== undefined ? { versionLabel: body.versionLabel } : {}),
+            ...(body.title !== undefined ? { title: body.title } : {}),
+          });
+          if (!updated) { sendJson(res, 404, { error: "Battlemap version not found." }); return true; }
+          const family = await bmLibrary.listVersions(updated.id);
+          sendJson(res, 200, { ok: true, item: updated, ...(family ? { rootId: family.rootId, versions: family.versions } : {}) });
+          return true;
+        }
+      }
+
+      // GET /api/platform/battlemaps/inpaint/status — poll active local AI battlemap edit progress
+      if (routePath === "/api/platform/battlemaps/inpaint/status" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, job: aiLocalModels.getInpaintJobStatus() });
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/inpaint/cancel — cancel running local AI battlemap edit
+      if (routePath === "/api/platform/battlemaps/inpaint/cancel" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        sendJson(res, 200, aiLocalModels.cancelInpaintJob());
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/inpaint — run local AI mask inpainting (Rectangle or Brush) & save result as new version!
+      if (routePath === "/api/platform/battlemaps/inpaint" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!bmLibrary) { sendJson(res, 503, { error: "Battlemap library storage is unavailable." }); return true; }
+        const body = await parseJsonBody(req, { maxBytes: 25 * 1024 * 1024 });
+        const mapId = String(body.mapId || body.id || "").trim();
+        const prompt = String(body.prompt || "").trim();
+        const maskDataUrl = String(body.maskDataUrl || "").trim();
+        if (!mapId) { sendJson(res, 400, { error: "Missing battlemap id." }); return true; }
+        if (!prompt) { sendJson(res, 400, { error: "Please describe what you want to add or change." }); return true; }
+        const maskMatch = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i.exec(maskDataUrl);
+        if (!maskMatch) { sendJson(res, 400, { error: "Please draw a rectangle or brush area on the battlemap first." }); return true; }
+        const item = await bmLibrary.getItem(mapId);
+        if (!item) { sendJson(res, 404, { error: "Battlemap not found in library." }); return true; }
+        if (item.mediaType === "video") {
+          sendJson(res, 400, { error: "AI Inpainting supports image battlemaps (PNG / JPG / WEBP)." });
+          return true;
+        }
+        const imagePath = bmLibrary.getAbsPath(item);
+        const maskBuffer = Buffer.from(maskMatch[1].replace(/\s+/g, ""), "base64");
+        const editTool = ["rect", "brush", "mixed"].includes(body.editTool) ? body.editTool : "brush";
+        const versionLabel = typeof body.versionLabel === "string" && body.versionLabel.trim()
+          ? body.versionLabel.trim().slice(0, 80)
+          : prompt.slice(0, 44);
+        const result = aiLocalModels.startInpaintJob({
+          modelId: typeof body.modelId === "string" ? body.modelId.trim() : null,
+          mapId: item.id,
+          imagePath,
+          maskBuffer,
+          prompt,
+          strength: Number(body.strength) || 0.88,
+          steps: Number(body.steps) || 28,
+          seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : -1,
+          onComplete: async (outBuf, usedModelId) => {
+            return bmLibrary.createVersion(item.id, {
+              buffer: outBuf,
+              ext: ".png",
+              versionLabel,
+              editPrompt: prompt,
+              editTool,
+              editModelId: usedModelId,
+            });
+          },
+        });
+        if (!result.ok) {
+          sendJson(res, result.statusCode || 400, {
+            ok: false,
+            error: result.error,
+            ...(result.needsSetup ? { needsSetup: true, modelId: result.modelId } : {}),
+          });
+          return true;
+        }
+        sendJson(res, 202, result);
+        return true;
+      }
+
       // POST / DELETE /api/platform/battlemaps/categories — manage custom user categories
       if (routePath === "/api/platform/battlemaps/categories") {
         if (!requireSameOrigin(req, res)) return true;

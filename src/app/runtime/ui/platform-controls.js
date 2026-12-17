@@ -23,9 +23,12 @@ import { createLiveTableCameraController } from "../vision/live-table-camera.js"
 import {
   DEFAULT_BATTLEMAP_CATEGORIES,
   filterAndSortBattlemaps,
+  getVersionRootId,
+  getVersionsForItem,
 } from "../../lib/domain/battlemap-library.js";
 import { resolveBoardBrushAnimations } from "../../lib/domain/brush-animations.js";
 import { createBattlemapLibraryModal } from "./battlemap-library-modal.js";
+import { createBattlemapEditorModal } from "./battlemap-editor-modal.js";
 import "./brush-animation-editor.js";
 import "./ai-studio-settings.js";
 
@@ -113,11 +116,7 @@ const FOG_EFFECT_PRESETS = Object.freeze([
 ]);
 
 const FX_BRUSH_SIZE_PRESETS_IN = Object.freeze([1, 2, 3, 5, 8]);
-const ERASE_SIZE_PRESETS = Object.freeze([
-  { id: "sm", label: "Small", radiusNorm: 0.022 },
-  { id: "md", label: "Medium", radiusNorm: 0.036 },
-  { id: "lg", label: "Large", radiusNorm: 0.056 },
-]);
+const ERASE_SIZE_PRESETS_IN = Object.freeze([1, 2.5, 5, 8]);
 
 const RADIUS_PRESETS_IN = Object.freeze([3, 6, 9, 12, 18, 24]);
 
@@ -224,7 +223,9 @@ let selectedRadiusDashed = false;
 let selectedBoxDashed = false;
 let selectedDrawMode = "pen"; // "pen" | "highlighter" | "arrow" | "eraser"
 let selectedDrawWidthPx = 6;
-let selectedEraseSize = "md"; // "sm" | "md" | "lg"
+let selectedEraseSizeIn = 2.5;
+let selectedEraseHardness = 0.5;
+let selectedFxMode = "paint"; // "paint" | "erase"
 let selectedFxAnimId = "brush-fire";
 let selectedFxBrushSizeIn = 3;
 let selectedFxOpacity = 0.94;
@@ -243,7 +244,8 @@ let rulerPointerDownClient = null; // { x, y } | null
 let pendingMeasureStart = null; // { point: [u,v], base: snapBase|null } | null
 let aimingStampStart = null; // { kind: "cone" | "beam" | "box" | "arrow", point: [u,v] } | null
 let freehandPoints = null; // [[u,v], ...] while dragging Freehand pen/highlighter
-let fxBrushPoints = null; // [[u,v], ...] while painting FX Brush animation
+let fxBrushPoints = null; // [[u,v], ...] while painting or partial-erasing FX Brush animation
+let fxErasePoints = null; // [[u,v], ...] while partial-erasing FX Brush with main Erase tool
 let erasingStroke = false;
 let erasedStampsBatch = []; // stamps erased in one continuous drag (single Undo entry!)
 let erasedRulersBatch = []; // rulers erased in one continuous drag (single Undo entry!)
@@ -293,6 +295,7 @@ let battlemapUploading = false;
 let battlemapError = "";
 let battlemapFileInputEl = null;
 let battlemapLibraryModal = null;
+let battlemapEditorModal = null;
 
 let lastCalibratedAt = null;
 let lastSyncedStreamFps = null;
@@ -482,6 +485,7 @@ function clearPendingMeasure() {
   aimingStampStart = null;
   freehandPoints = null;
   fxBrushPoints = null;
+  fxErasePoints = null;
   erasingStroke = false;
   erasedStampsBatch = [];
   erasedRulersBatch = [];
@@ -634,6 +638,7 @@ function findObjectAtStagePoint(pt, hitScale = 1.0) {
       continue;
     }
     if (st.kind === "fx-brush") {
+      if (st.fxMode === "erase") continue;
       const pts = Array.isArray(st.points) && st.points.length ? st.points : [st.center];
       const rx = Math.max(0.024, unitToBoard((Number(st.brushSizeIn) || 3) * 0.5, "x", size, "in"));
       const ry = Math.max(0.024, unitToBoard((Number(st.brushSizeIn) || 3) * 0.5, "y", size, "in"));
@@ -1068,6 +1073,27 @@ async function updateBaseDetectionOptions(patch) {
 // Battlemap Library & Active Battlemap Controls
 // ---------------------------------------------------------------------------
 
+function ensureBattlemapEditorModal() {
+  if (battlemapEditorModal) return battlemapEditorModal;
+  battlemapEditorModal = createBattlemapEditorModal({
+    getLibraryData: () => ({
+      items: battlemapLibrary,
+      categories: battlemapCategories,
+      customCatalogs: battlemapCustomCatalogs,
+    }),
+    getActiveBattlemap: () => snapshot?.battlemap ?? null,
+    onActivateMap: (item) => activateBattlemapAutoOriented(item),
+    onRefreshLibrary: (opts) => refreshBattlemapLibrary(opts),
+    onSetStatus: (msg) => setStatus(msg),
+    onOpenLibrary: () => openBattlemapLibrary({ tab: "local" }),
+  });
+  return battlemapEditorModal;
+}
+
+function openBattlemapEditor(itemOrId = null) {
+  ensureBattlemapEditorModal().open(itemOrId);
+}
+
 function ensureBattlemapLibraryModal() {
   if (battlemapLibraryModal) return battlemapLibraryModal;
   battlemapLibraryModal = createBattlemapLibraryModal({
@@ -1083,6 +1109,7 @@ function ensureBattlemapLibraryModal() {
     onUploadFiles: (files, opts) => uploadBattlemapFiles(files, opts),
     onRefreshLibrary: (opts) => refreshBattlemapLibrary(opts),
     onSetStatus: (msg) => setStatus(msg),
+    onOpenEditor: (item) => openBattlemapEditor(item),
   });
   return battlemapLibraryModal;
 }
@@ -1129,6 +1156,7 @@ async function refreshBattlemapLibrary({ silent = true } = {}) {
     battlemapError = "";
     renderDashboardPanel();
     battlemapLibraryModal?.refreshIfOpen();
+    battlemapEditorModal?.refreshIfOpen();
   } catch (err) {
     if (!silent) {
       battlemapError = err?.message || "Could not load battlemaps.";
@@ -1710,23 +1738,37 @@ function renderMobileStageChrome() {
         subStrip.append(b);
       }
     } else if (activeTool === "fx") {
-      const fxList = getEnabledBrushAnimations();
-      const curFx = getSelectedBrushAnimation();
-      for (const item of fxList.slice(0, 8)) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = curFx?.id === item.id ? "platform-fs-chip is-active" : "platform-fs-chip";
-        const dot = document.createElement("span");
-        dot.className = "platform-chip-dot";
-        dot.style.backgroundColor = item.color || "#ff6b1a";
-        b.append(dot, document.createTextNode(item.name.split(" / ")[0]));
-        b.addEventListener("click", () => {
-          selectedFxAnimId = item.id;
-          selectedFxBrushSizeIn = item.defaultBrushSizeIn ?? selectedFxBrushSizeIn;
-          selectedFxSoftEdge = item.softEdge !== false;
+      for (const [mId, mLbl] of [["paint", "Paint"], ["erase", "Eraser"]]) {
+        const mb = document.createElement("button");
+        mb.type = "button";
+        mb.className = selectedFxMode === mId ? "platform-fs-chip is-active" : "platform-fs-chip";
+        mb.textContent = mLbl;
+        mb.addEventListener("click", () => {
+          selectedFxMode = mId;
           renderDashboardPanel();
         });
-        subStrip.append(b);
+        subStrip.append(mb);
+      }
+      if (selectedFxMode !== "erase") {
+        const fxList = getEnabledBrushAnimations();
+        const curFx = getSelectedBrushAnimation();
+        for (const item of fxList.slice(0, 8)) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = curFx?.id === item.id ? "platform-fs-chip is-active" : "platform-fs-chip";
+          const dot = document.createElement("span");
+          dot.className = "platform-chip-dot";
+          dot.style.backgroundColor = item.color || "#ff6b1a";
+          b.append(dot, document.createTextNode(item.name.split(" / ")[0]));
+          b.addEventListener("click", () => {
+            selectedFxMode = "paint";
+            selectedFxAnimId = item.id;
+            selectedFxBrushSizeIn = item.defaultBrushSizeIn ?? selectedFxBrushSizeIn;
+            selectedFxSoftEdge = item.softEdge !== false;
+            renderDashboardPanel();
+          });
+          subStrip.append(b);
+        }
       }
       for (const sz of [1, 3, 5, 8]) {
         const b = document.createElement("button");
@@ -1740,13 +1782,13 @@ function renderMobileStageChrome() {
         subStrip.append(b);
       }
     } else if (activeTool === "erase") {
-      for (const ep of ERASE_SIZE_PRESETS) {
+      for (const sz of ERASE_SIZE_PRESETS_IN) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = selectedEraseSize === ep.id ? "platform-fs-chip is-active" : "platform-fs-chip";
-        b.textContent = ep.label;
+        b.className = Math.abs(selectedEraseSizeIn - sz) < 0.25 ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = `${sz}"`;
         b.addEventListener("click", () => {
-          selectedEraseSize = ep.id;
+          selectedEraseSizeIn = sz;
           renderDashboardPanel();
         });
         subStrip.append(b);
@@ -2053,7 +2095,7 @@ function computeDashboardRenderKey(dockMode) {
     `${s.id}|${s.label || s.kind}|${s.color}|${s.radius}|${s.dashed ? 1 : 0}`,
   ).join(";");
   const overlayRooms = (snapshot?.boardOverlayRooms ?? []).map(r => `${r.id}|${r.name}`).join(";");
-  const bmLibKey = battlemapLibrary.map(b => `${b.name}|${b.title || ""}|${b.category || ""}|${b.favorite ? 1 : 0}|${b.thumbSrc || ""}`).join(",");
+  const bmLibKey = battlemapLibrary.map(b => `${b.name}|${b.title || ""}|${b.category || ""}|${b.favorite ? 1 : 0}|${b.thumbSrc || ""}|${b.parentId || ""}|${b.versionNumber || 1}|${b.versionLabel || ""}`).join(",");
   const showLiveSwitch = Boolean(f.physicalScale || f.measuringTools || cfg?.surface?.backgroundMode === "camera-snapshot");
   // NOTE: Continuous range-slider numeric values (grid.opacity, grid.offsetX, grid.offsetY,
   // bm.brightness, surface.dashboardBattlemapOpacity, blackoutPaddingMm) are intentionally
@@ -2071,9 +2113,13 @@ function computeDashboardRenderKey(dockMode) {
     selectedBoxDashed ? 1 : 0,
     selectedDrawMode,
     selectedDrawWidthPx,
-    selectedEraseSize,
+    selectedEraseSizeIn,
+    selectedEraseHardness,
+    selectedFxMode,
     selectedFxAnimId,
     selectedFxBrushSizeIn,
+    selectedFxOpacity,
+    selectedFxHardness,
     selectedFxSoftEdge ? 1 : 0,
     (snapshot?.config?.brushAnimations ?? []).map(a => `${a.id}:${a.name}:${a.enabled !== false ? 1 : 0}:${a.color}`).join(","),
     hasConnectedCamera() ? 1 : 0,
@@ -2353,7 +2399,8 @@ function renderDashboardPanel({ force = false } = {}) {
     bmTitle.textContent = "Battlemap";
     const bmCountBadge = document.createElement("span");
     bmCountBadge.className = "platform-drawer-badge";
-    bmCountBadge.textContent = battlemapLibrary.length === 1 ? "1 map" : `${battlemapLibrary.length} maps`;
+    const uniqueMapCount = new Set(battlemapLibrary.map(getVersionRootId)).size;
+    bmCountBadge.textContent = uniqueMapCount === 1 ? "1 map" : `${uniqueMapCount} maps`;
     bmTitleWrap.append(bmTitle, bmCountBadge);
 
     const bmStateBadge = document.createElement("span");
@@ -2395,6 +2442,17 @@ function renderDashboardPanel({ force = false } = {}) {
 
       const quickCtrl = document.createElement("div");
       quickCtrl.className = "platform-bm-active-actions";
+      if (activeLibItem) {
+        const editAiBtn = document.createElement("button");
+        editAiBtn.id = "platform-battlemap-edit-ai-btn";
+        editAiBtn.type = "button";
+        editAiBtn.className = "rd-btn rd-btn-ghost platform-bm-mini-icon";
+        editAiBtn.textContent = "✦";
+        editAiBtn.title = "Open Battlemap Editor (AI Inpaint & Versions)";
+        editAiBtn.setAttribute("aria-label", "Open Battlemap Editor");
+        editAiBtn.addEventListener("click", () => openBattlemapEditor(activeLibItem));
+        quickCtrl.append(editAiBtn);
+      }
       if (bm.mediaType === "video") {
         const playBtn = document.createElement("button");
         playBtn.id = "platform-battlemap-play-btn";
@@ -2417,6 +2475,28 @@ function renderDashboardPanel({ force = false } = {}) {
 
       activeStrip.append(thumbEl, infoEl, quickCtrl);
       bmCard.append(activeStrip);
+
+      // Live 1-click Version Switcher if this battlemap has multiple saved versions!
+      const activeVersions = activeLibItem ? getVersionsForItem(battlemapLibrary, activeLibItem) : [];
+      if (activeVersions.length > 1) {
+        const verBar = document.createElement("div");
+        verBar.id = "platform-battlemap-versions";
+        verBar.className = "platform-bm-version-strip";
+        for (const v of activeVersions) {
+          const isCurVer = v.src === bm.src;
+          const vb = document.createElement("button");
+          vb.type = "button";
+          vb.className = isCurVer ? "bm-ver-pill is-active" : "bm-ver-pill";
+          const vLbl = v.versionLabel || (!v.parentId ? "Original" : `v${v.versionNumber || 2}`);
+          vb.textContent = `v${v.versionNumber || 1} ${vLbl}`;
+          vb.title = `Switch live table to "${vLbl}"`;
+          vb.addEventListener("click", () => {
+            if (!isCurVer) void activateBattlemapAutoOriented(v);
+          });
+          verBar.append(vb);
+        }
+        bmCard.append(verBar);
+      }
     }
 
     // Primary Action Row: Single prominent Battlemap Library CTA
@@ -2443,9 +2523,20 @@ function renderDashboardPanel({ force = false } = {}) {
       bmCard.append(errEl);
     }
 
-    // Quick-access visual mini-tiles (up to 4 recently used / favorites)
+    // Quick-access visual mini-tiles (up to 4 recently used / favorites, deduplicated per version family!)
     if (battlemapLibrary.length > 0) {
-      const recentTiles = filterAndSortBattlemaps(battlemapLibrary, { sortBy: "recent-used" }).slice(0, 4);
+      const sortedAll = filterAndSortBattlemaps(battlemapLibrary, { sortBy: "recent-used" });
+      const seenQuickRoots = new Set();
+      const recentTiles = [];
+      for (const candidate of sortedAll) {
+        const rid = getVersionRootId(candidate);
+        if (seenQuickRoots.has(rid)) continue;
+        seenQuickRoots.add(rid);
+        const fam = getVersionsForItem(battlemapLibrary, candidate);
+        const activeInFam = bm?.src ? fam.find(v => v.src === bm.src) : null;
+        recentTiles.push(activeInFam || fam[0] || candidate);
+        if (recentTiles.length >= 4) break;
+      }
       const quickStrip = document.createElement("div");
       quickStrip.id = "platform-battlemap-library";
       quickStrip.className = "platform-bm-quick-grid";
@@ -2949,6 +3040,34 @@ function renderDashboardPanel({ force = false } = {}) {
         const fxList = getEnabledBrushAnimations();
         const curFx = getSelectedBrushAnimation();
         if (curFx && selectedFxAnimId !== curFx.id) selectedFxAnimId = curFx.id;
+        const isFxEraseMode = selectedFxMode === "erase";
+
+        // Paint / Eraser mode switch (so FX Brush has its own built-in partial eraser sharing Size & Hardness!)
+        const fxModeRow = document.createElement("div");
+        fxModeRow.id = "platform-fx-mode-row";
+        fxModeRow.className = "platform-compact-chips";
+        const paintModeBtn = document.createElement("button");
+        paintModeBtn.id = "platform-fx-mode-paint";
+        paintModeBtn.type = "button";
+        paintModeBtn.className = !isFxEraseMode ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        paintModeBtn.textContent = "Paint FX";
+        paintModeBtn.addEventListener("click", () => {
+          selectedFxMode = "paint";
+          setStatus(`FX Brush: ${curFx?.name || "Fire"} (${selectedFxBrushSizeIn}") — paint directly on the board.`);
+          renderDashboardPanel();
+        });
+        const eraseModeBtn = document.createElement("button");
+        eraseModeBtn.id = "platform-fx-mode-erase";
+        eraseModeBtn.type = "button";
+        eraseModeBtn.className = isFxEraseMode ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+        eraseModeBtn.textContent = "FX Eraser";
+        eraseModeBtn.title = "Partially erase painted FX Brush areas with adjustable size and edge hardness";
+        eraseModeBtn.addEventListener("click", () => {
+          selectedFxMode = "erase";
+          setStatus(`FX Eraser (${selectedFxBrushSizeIn}" · ${Math.round(selectedFxHardness * 100)}% hardness) — swipe to erase part of an FX area.`);
+          renderDashboardPanel();
+        });
+        fxModeRow.append(paintModeBtn, eraseModeBtn);
 
         const fxGrid = document.createElement("div");
         fxGrid.id = "platform-fx-brush-presets";
@@ -2957,12 +3076,13 @@ function renderDashboardPanel({ force = false } = {}) {
           const b = document.createElement("button");
           b.type = "button";
           b.dataset.fxAnimId = item.id;
-          b.className = curFx?.id === item.id ? "rd-btn rd-btn-primary platform-fx-chip" : "rd-btn rd-btn-ghost platform-fx-chip";
+          b.className = !isFxEraseMode && curFx?.id === item.id ? "rd-btn rd-btn-primary platform-fx-chip" : "rd-btn rd-btn-ghost platform-fx-chip";
           const dot = document.createElement("span");
           dot.className = "platform-chip-dot";
           dot.style.background = `radial-gradient(circle at 35% 35%, ${item.secondaryColor || "#fde047"}, ${item.color || "#ff6b1a"})`;
           b.append(dot, document.createTextNode(item.name));
           b.addEventListener("click", () => {
+            selectedFxMode = "paint";
             selectedFxAnimId = item.id;
             selectedFxBrushSizeIn = Number(item.defaultBrushSizeIn) || 3;
             selectedFxOpacity = Number.isFinite(Number(item.opacity)) ? Number(item.opacity) : 0.94;
@@ -2993,7 +3113,7 @@ function renderDashboardPanel({ force = false } = {}) {
         });
         sizeRow.append(document.createTextNode("Size"), sizeRange, sizeVal);
 
-        // Opacity (Deckkraft) slider
+        // Opacity (Deckkraft) slider (shown in Paint mode)
         const opRow = document.createElement("div");
         opRow.className = "platform-slider-row";
         const opVal = document.createElement("span");
@@ -3040,7 +3160,7 @@ function renderDashboardPanel({ force = false } = {}) {
 
         const fxActionRow = document.createElement("div");
         fxActionRow.className = "platform-compact-chips";
-        const hasFxStrokes = (snapshot?.stamps ?? []).some(s => s.kind === "fx-brush");
+        const hasFxStrokes = (snapshot?.stamps ?? []).some(s => s.kind === "fx-brush" && s.fxMode !== "erase");
         const clearFxBtn = document.createElement("button");
         clearFxBtn.id = "platform-fx-clear-btn";
         clearFxBtn.type = "button";
@@ -3055,8 +3175,8 @@ function renderDashboardPanel({ force = false } = {}) {
             await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
           }
           await refreshSnapshot(boardId);
-          setStatus(`Cleared ${toRemove.length} FX brush stroke${toRemove.length === 1 ? "" : "s"}.`);
-          pushUndoEntry("Clear FX brush strokes", async () => {
+          setStatus("Cleared all FX brush effects.");
+          pushUndoEntry("Clear FX brush effects", async () => {
             for (const st of toRemove) await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
             await refreshSnapshot(boardId);
           }, async () => {
@@ -3076,30 +3196,67 @@ function renderDashboardPanel({ force = false } = {}) {
         });
         fxActionRow.append(clearFxBtn, editAnimsBtn);
 
-        optBox.append(fxGrid, sizeRow, opRow, hardRow, quickSizeRow, fxActionRow);
+        if (isFxEraseMode) {
+          const eraseHint = document.createElement("span");
+          eraseHint.className = "platform-field-hint";
+          eraseHint.textContent = "Swipe over painted FX areas to erase only where you draw.";
+          optBox.append(fxModeRow, eraseHint, sizeRow, hardRow, quickSizeRow, fxActionRow);
+        } else {
+          optBox.append(fxModeRow, fxGrid, sizeRow, opRow, hardRow, quickSizeRow, fxActionRow);
+        }
       } else if (activeTool === "erase") {
+        // Eraser Size slider (controls BOTH partial FX-brush erasing AND overlay hit radius!)
+        const eSizeRow = document.createElement("div");
+        eSizeRow.className = "platform-slider-row";
+        const eSizeVal = document.createElement("span");
+        eSizeVal.id = "platform-erase-size-val";
+        eSizeVal.textContent = `${selectedEraseSizeIn}"`;
+        const eSizeRange = document.createElement("input");
+        eSizeRange.id = "platform-erase-size-range";
+        Object.assign(eSizeRange, { type: "range", min: "0.5", max: "12", step: "0.5", value: String(selectedEraseSizeIn) });
+        eSizeRange.addEventListener("input", () => {
+          selectedEraseSizeIn = Number(eSizeRange.value) || 2.5;
+          eSizeVal.textContent = `${selectedEraseSizeIn}"`;
+        });
+        eSizeRange.addEventListener("change", () => {
+          selectedEraseSizeIn = Number(eSizeRange.value) || 2.5;
+          renderDashboardPanel();
+        });
+        eSizeRow.append(document.createTextNode("Size"), eSizeRange, eSizeVal);
+
+        // Eraser Hardness slider (controls soft feathered vs sharp edge when erasing FX brushes!)
+        const eHardRow = document.createElement("div");
+        eHardRow.className = "platform-slider-row";
+        const eHardVal = document.createElement("span");
+        eHardVal.id = "platform-erase-hardness-val";
+        eHardVal.textContent = `${Math.round(selectedEraseHardness * 100)}%`;
+        const eHardRange = document.createElement("input");
+        eHardRange.id = "platform-erase-hardness-range";
+        Object.assign(eHardRange, { type: "range", min: "0", max: "1", step: "0.05", value: String(selectedEraseHardness) });
+        eHardRange.addEventListener("input", () => {
+          selectedEraseHardness = Number(eHardRange.value);
+          eHardVal.textContent = `${Math.round(selectedEraseHardness * 100)}%`;
+        });
+        eHardRow.append(document.createTextNode("Hardness"), eHardRange, eHardVal);
+
         const eraseRow = document.createElement("div");
         eraseRow.className = "platform-compact-chips";
-        const lbl = document.createElement("span");
-        lbl.className = "platform-field-hint";
-        lbl.textContent = "Eraser brush:";
-        eraseRow.append(lbl);
-        for (const ep of ERASE_SIZE_PRESETS) {
+        for (const sz of ERASE_SIZE_PRESETS_IN) {
           const b = document.createElement("button");
           b.type = "button";
-          b.dataset.eraseSize = ep.id;
-          b.className = selectedEraseSize === ep.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-          b.textContent = ep.label;
+          b.dataset.eraseSizeIn = String(sz);
+          b.className = Math.abs(selectedEraseSizeIn - sz) < 0.25 ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = `${sz}"`;
           b.addEventListener("click", () => {
-            selectedEraseSize = ep.id;
+            selectedEraseSizeIn = sz;
             renderDashboardPanel();
           });
           eraseRow.append(b);
         }
         const tip = document.createElement("span");
         tip.className = "platform-field-hint";
-        tip.textContent = "Click or sweep over any drawing, circle, box, cone, beam, label, ruler, or FX brush to delete it.";
-        optBox.append(eraseRow, tip);
+        tip.textContent = "Swipe over FX effects to erase partially (soft or hard edge), or over shapes/drawings/rulers to delete them.";
+        optBox.append(eSizeRow, eHardRow, eraseRow, tip);
       } else if (activeTool === "draw") {
         const modeRow = document.createElement("div");
         modeRow.className = "platform-compact-chips platform-draw-subtools";
@@ -3348,7 +3505,7 @@ function renderDashboardPanel({ force = false } = {}) {
 
     // Placed Overlays ("On the table") right inside Tools Card when items exist
     const rulers = snapshot?.rulers ?? [];
-    const stamps = snapshot?.stamps ?? [];
+    const stamps = (snapshot?.stamps ?? []).filter(st => !(st.kind === "fx-brush" && st.fxMode === "erase"));
     const overlayRooms = snapshot?.boardOverlayRooms ?? [];
     const totalItems = rulers.length + stamps.length + overlayRooms.length;
     if (totalItems > 0) {
@@ -5111,6 +5268,7 @@ function buildFxBrushStamp(points, id = null) {
   return {
     id: id || `fx-${Date.now().toString(36)}`,
     kind: "fx-brush",
+    fxMode: "paint",
     center: [Number(((minX + maxX) * 0.5).toFixed(5)), Number(((minY + maxY) * 0.5).toFixed(5))],
     points: points.map(([x, y]) => [Number(x.toFixed(5)), Number(y.toFixed(5))]),
     brushAnimId: anim?.id || "brush-fire",
@@ -5131,7 +5289,55 @@ function buildFxBrushStamp(points, id = null) {
   };
 }
 
+function buildFxEraseStamp(points, { sizeIn = selectedEraseSizeIn, hardness = selectedEraseHardness, id = null } = {}) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return {
+    id: id || `fx-erase-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    kind: "fx-brush",
+    fxMode: "erase",
+    center: [Number(((minX + maxX) * 0.5).toFixed(5)), Number(((minY + maxY) * 0.5).toFixed(5))],
+    points: points.map(([x, y]) => [Number(x.toFixed(5)), Number(y.toFixed(5))]),
+    brushAnimId: "all",
+    effect: "fire",
+    assetType: "coded",
+    assetRef: "fire",
+    brushSizeIn: sizeIn,
+    opacity: 1,
+    brushHardness: hardness,
+    softEdge: hardness < 0.92,
+    label: "FX Eraser",
+  };
+}
+
+function hasAnyPaintedFxBrush() {
+  return (snapshot?.stamps ?? []).some(s => s?.kind === "fx-brush" && s.fxMode !== "erase");
+}
+
+function getEraseCursorPreview(pt, { sizeIn = selectedEraseSizeIn, hardness = selectedEraseHardness, isTouch = false } = {}) {
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const mul = isTouch ? 1.15 : 1.0;
+  const rxNorm = Math.max(0.008, unitToBoard(sizeIn * 0.5 * mul, "x", size, "in"));
+  const ryNorm = Math.max(0.008, unitToBoard(sizeIn * 0.5 * mul, "y", size, "in"));
+  return {
+    point: pt,
+    rxNorm,
+    ryNorm,
+    color: "#f43f5e",
+    fillColor: "rgba(244, 63, 94, 0.16)",
+    solid: hardness >= 0.92,
+  };
+}
+
 function getFxBrushCursorPreview(pt) {
+  if (selectedFxMode === "erase") {
+    return getEraseCursorPreview(pt, { sizeIn: selectedFxBrushSizeIn, hardness: selectedFxHardness });
+  }
   const anim = getSelectedBrushAnimation();
   const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
   const rxNorm = Math.max(0.01, unitToBoard(selectedFxBrushSizeIn * 0.5, "x", size, "in"));
@@ -5142,14 +5348,17 @@ function getFxBrushCursorPreview(pt) {
     ryNorm,
     color: anim?.color || "#ff6b1a",
     fillColor: "rgba(255, 255, 255, 0.12)",
-    solid: !selectedFxSoftEdge,
+    solid: selectedFxHardness >= 0.92,
   };
 }
 
 function getEraserRadiusNorm(isTouch = false) {
   if (activeTool === "erase") {
-    const preset = ERASE_SIZE_PRESETS.find(p => p.id === selectedEraseSize) || ERASE_SIZE_PRESETS[1];
-    return isTouch ? preset.radiusNorm * 1.35 : preset.radiusNorm;
+    const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+    const rx = unitToBoard(selectedEraseSizeIn * 0.5, "x", size, "in");
+    const ry = unitToBoard(selectedEraseSizeIn * 0.5, "y", size, "in");
+    const base = Math.max(0.012, (rx + ry) * 0.5);
+    return isTouch ? base * 1.2 : base;
   }
   const base = selectedDrawWidthPx <= 3 ? 0.022 : (selectedDrawWidthPx >= 10 ? 0.044 : 0.032);
   return isTouch ? base * 1.35 : base;
@@ -5157,20 +5366,11 @@ function getEraserRadiusNorm(isTouch = false) {
 
 function stampIntersectsEraser(st, pt, radiusNorm, physicalSize) {
   if (!st?.center) return false;
+  // FX Brush effects are erased PARTIALLY via feathered mask strokes (never whole-deleted on touch!)
+  if (st.kind === "fx-brush") return false;
   if (st.kind === "freehand" && Array.isArray(st.points) && st.points.length >= 2) {
     for (let k = 0; k < st.points.length - 1; k++) {
       if (distPointToSegment(pt, st.points[k], st.points[k + 1]) <= radiusNorm) return true;
-    }
-    return false;
-  }
-  if (st.kind === "fx-brush") {
-    const pts = Array.isArray(st.points) && st.points.length ? st.points : [st.center];
-    const rx = unitToBoard((Number(st.brushSizeIn) || 3) * 0.5, "x", physicalSize, "in");
-    const ry = unitToBoard((Number(st.brushSizeIn) || 3) * 0.5, "y", physicalSize, "in");
-    const thresh = radiusNorm + Math.max(0.015, (rx + ry) * 0.5);
-    if (pts.length === 1) return Math.hypot(pt[0] - pts[0][0], pt[1] - pts[0][1]) <= thresh;
-    for (let k = 0; k < pts.length - 1; k++) {
-      if (distPointToSegment(pt, pts[k], pts[k + 1]) <= thresh) return true;
     }
     return false;
   }
@@ -5398,26 +5598,36 @@ function wireStageInteractions() {
       return;
     }
 
-    // 3b. Universal Erase tool (click or drag-sweep deletes drawings, circles, boxes, cones, beams, notes, rulers & FX brushes!)
+    // 3b. Universal Erase tool:
+    //   - Partial feathered erasing over FX Brush effects (Size + Hardness!)
+    //   - Instant swipe-delete for drawings, circles, boxes, cones, beams, notes & rulers
     if (activeTool === "erase") {
       captureStage();
       erasingStroke = true;
       erasedStampsBatch = [];
       erasedRulersBatch = [];
       const rNorm = getEraserRadiusNorm(isTouch);
-      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(getEraseCursorPreview(pt, { isTouch }));
       eraseAnythingAtPoint(pt, rNorm);
+      if (hasAnyPaintedFxBrush()) {
+        fxErasePoints = [pt];
+        const preview = buildFxEraseStamp(fxErasePoints, { sizeIn: selectedEraseSizeIn, hardness: selectedEraseHardness, id: "preview-stamp" });
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+        sendLiveStampPreview(preview, { immediate: true });
+      }
       return;
     }
 
-    // 3c. FX Brush (freeform animated Fire / Ice / Water / Poison / Lightning / Lava / Video brush!)
+    // 3c. FX Brush (Paint animated Fire/Ice/Water/Blood/etc. OR partial FX Eraser with Size & Hardness!)
     if (activeTool === "fx") {
       captureStage();
       fxBrushPoints = [pt];
-      const preview = buildFxBrushStamp(fxBrushPoints, "preview-stamp");
+      const preview = selectedFxMode === "erase"
+        ? buildFxEraseStamp(fxBrushPoints, { sizeIn: selectedFxBrushSizeIn, hardness: selectedFxHardness, id: "preview-stamp" })
+        : buildFxBrushStamp(fxBrushPoints, "preview-stamp");
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
       sendLiveStampPreview(preview, { immediate: true });
-      setStatus(`Painting ${preview.label}…`);
+      setStatus(selectedFxMode === "erase" ? "Erasing FX area…" : `Painting ${preview.label}…`);
       return;
     }
 
@@ -5567,10 +5777,24 @@ function wireStageInteractions() {
     // 3. Live Universal Eraser or FX Brush sweep / hover cursor
     if (activeTool === "erase" || (activeTool === "draw" && selectedDrawMode === "eraser")) {
       const rNorm = getEraserRadiusNorm(isTouch);
-      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
+      if (activeTool === "erase") {
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(getEraseCursorPreview(pt, { isTouch }));
+      } else {
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.({ point: pt, radiusNorm: rNorm });
+      }
       if (erasingStroke) {
         if (isTouch) event.preventDefault();
         eraseAnythingAtPoint(pt, rNorm);
+        if (activeTool === "erase" && fxErasePoints) {
+          const last = fxErasePoints[fxErasePoints.length - 1];
+          const minStep = isTouch ? 0.008 : 0.005;
+          if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= minStep && fxErasePoints.length < 320) {
+            fxErasePoints.push(pt);
+            const preview = buildFxEraseStamp(fxErasePoints, { sizeIn: selectedEraseSizeIn, hardness: selectedEraseHardness, id: "preview-stamp" });
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+            sendLiveStampPreview(preview);
+          }
+        }
       }
       return;
     } else if (activeTool === "fx") {
@@ -5583,7 +5807,9 @@ function wireStageInteractions() {
         const minStep = isTouch ? 0.008 : 0.005;
         if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= minStep && fxBrushPoints.length < 320) {
           fxBrushPoints.push(pt);
-          const preview = buildFxBrushStamp(fxBrushPoints, "preview-stamp");
+          const preview = selectedFxMode === "erase"
+            ? buildFxEraseStamp(fxBrushPoints, { sizeIn: selectedFxBrushSizeIn, hardness: selectedFxHardness, id: "preview-stamp" })
+            : buildFxBrushStamp(fxBrushPoints, "preview-stamp");
           window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
           sendLiveStampPreview(preview);
         }
@@ -5676,20 +5902,41 @@ function wireStageInteractions() {
       activeStagePointerId = null;
     }
 
-    // Finish Eraser drag -> record single grouped Undo entry for all erased overlays & rulers!
+    // Finish Eraser drag -> record single grouped Undo entry for erased overlays, rulers & partial FX mask!
     if (erasingStroke) {
       erasingStroke = false;
+      const fxPts = fxErasePoints;
+      fxErasePoints = null;
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
+      sendLiveStampPreview(null, { immediate: true });
       const removedStamps = erasedStampsBatch;
       const removedRulers = erasedRulersBatch;
       erasedStampsBatch = [];
       erasedRulersBatch = [];
       const boardId = activeBoardId;
+      const fxEraseStamp = (!cancelled && fxPts && fxPts.length >= 1 && hasAnyPaintedFxBrush())
+        ? buildFxEraseStamp(fxPts, { sizeIn: selectedEraseSizeIn, hardness: selectedEraseHardness })
+        : null;
       const totalRemoved = removedStamps.length + removedRulers.length;
-      if (totalRemoved > 0 && boardId) {
-        void refreshSnapshot(boardId);
-        setStatus(`Erased ${totalRemoved} item${totalRemoved === 1 ? "" : "s"} — Ctrl+Z to undo.`);
-        pushUndoEntry(`Erase ${totalRemoved} item${totalRemoved === 1 ? "" : "s"}`, async () => {
+      if ((totalRemoved > 0 || fxEraseStamp) && boardId) {
+        if (fxEraseStamp) {
+          snapshot.stamps = [...(snapshot.stamps ?? []), fxEraseStamp];
+          window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
+          void apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: fxEraseStamp } })
+            .then(() => refreshSnapshot(boardId))
+            .catch(() => {});
+        } else {
+          void refreshSnapshot(boardId);
+        }
+        const label = fxEraseStamp && totalRemoved === 0
+          ? "Erase FX area"
+          : (fxEraseStamp ? `Erase FX & ${totalRemoved} item${totalRemoved === 1 ? "" : "s"}` : `Erase ${totalRemoved} item${totalRemoved === 1 ? "" : "s"}`);
+        setStatus(`${label} — Ctrl+Z to undo.`);
+        pushUndoEntry(label, async () => {
+          if (fxEraseStamp) {
+            await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: fxEraseStamp.id } });
+          }
           for (const st of removedStamps) {
             await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
           }
@@ -5698,6 +5945,9 @@ function wireStageInteractions() {
           }
           await refreshSnapshot(boardId);
         }, async () => {
+          if (fxEraseStamp) {
+            await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: fxEraseStamp } });
+          }
           for (const st of removedStamps) {
             await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
           }
@@ -5710,13 +5960,19 @@ function wireStageInteractions() {
       return;
     }
 
-    // Finish FX Brush animated stroke (even a single tap drops a living animated patch!)
+    // Finish FX Brush animated stroke (Paint OR partial FX Eraser!)
     if (fxBrushPoints) {
       const pts = fxBrushPoints;
       fxBrushPoints = null;
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
       sendLiveStampPreview(null, { immediate: true });
       if (cancelled || pts.length < 1) return;
+      if (selectedFxMode === "erase") {
+        if (!hasAnyPaintedFxBrush()) return;
+        const stamp = buildFxEraseStamp(pts, { sizeIn: selectedFxBrushSizeIn, hardness: selectedFxHardness });
+        commitNewStamp(stamp, "Erase FX area");
+        return;
+      }
       const stamp = buildFxBrushStamp(pts);
       commitNewStamp(stamp, stamp.label || "FX Brush");
       return;
@@ -5949,6 +6205,9 @@ const api = {
     renderDashboardPanel({ force: true });
     void refreshSnapshot(boardId);
   },
+  openBattlemapEditor(itemOrId) {
+    openBattlemapEditor(itemOrId);
+  },
   syncActiveBoard(boardId) {
     const target = boardId || document.getElementById("board-select")?.value || null;
     if (target && target !== activeBoardId) {
@@ -6005,6 +6264,7 @@ if (typeof window !== "undefined") {
     wireNewBoardWizard();
     wireStageInteractions();
     if (!isOutputOrSsrPage()) {
+      ensureBattlemapEditorModal();
       void probeCameraAvailability();
       if (!cameraProbeTimer) {
         cameraProbeTimer = setInterval(() => void probeCameraAvailability(), 4500);

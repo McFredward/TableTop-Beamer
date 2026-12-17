@@ -19,65 +19,72 @@ export const AI_MODEL_CATALOG = Object.freeze({
   i2v: Object.freeze([
     Object.freeze({
       id: "wan22-ti2v-5b",
-      name: "Wan 2.2 TI2V-5B (Recommended · Balanced)",
+      name: "Wan 2.2 TI2V-5B (Balanced)",
+      simpleLabel: "Balanced",
       minVramGb: 12,
       recommendedVramGb: 16,
       diskGb: 10,
-      vramLabel: "12–16 GB VRAM",
+      vramLabel: "12+ GB GPU",
       diskLabel: "~10 GB",
       license: "Apache 2.0",
-      loopSupport: "Native First-Last-Frame (FLF2V) seamless loops",
-      summary: "Fast local open-weight model ideal for consumer GPUs (RTX 3060 12GB / 4070 / 4080 / RX 7800 XT). Keeps static battlemap geometry rock-solid while animating water, torches, foliage & mist.",
+      loopSupport: "Seamless loop",
+      summary: "Great quality and speed for 12–16 GB graphics cards. Animates water, fire, and foliage while keeping the map sharp.",
     }),
     Object.freeze({
       id: "wan21-flf2v-14b-fp8",
-      name: "Wan 2.1 / 2.2 FLF2V 14B (FP8 / GGUF · Max Quality)",
+      name: "Wan 2.1 FLF2V 14B (High Quality)",
+      simpleLabel: "High Quality",
       minVramGb: 22,
       recommendedVramGb: 24,
       diskGb: 16,
-      vramLabel: "24 GB VRAM",
+      vramLabel: "24 GB GPU",
       diskLabel: "~16 GB",
       license: "Apache 2.0",
-      loopSupport: "Dedicated First-Last-Frame (FLF2V) architecture",
-      summary: "Highest visual fidelity and physically continuous seamless loops (Frame 0 → Frame 0) for 24 GB+ GPUs (RTX 3090 / 4090 / 5090 / RX 7900 XTX).",
+      loopSupport: "Seamless loop",
+      summary: "Best visual quality and seamless loops for 24 GB graphics cards (RTX 3090 / 4090 / 5090).",
     }),
     Object.freeze({
       id: "ltx-video-distilled",
-      name: "LTX-Video / LTX-2 Distilled (Fast Draft)",
+      name: "LTX-Video Distilled (Fast)",
+      simpleLabel: "Fast",
       minVramGb: 10,
       recommendedVramGb: 16,
       diskGb: 12,
-      vramLabel: "10–16 GB VRAM",
+      vramLabel: "10+ GB GPU",
       diskLabel: "~12 GB",
       license: "Open Weights",
-      loopSupport: "8-step distilled generation + FFmpeg seamless loop crossfade",
-      summary: "Very fast generation speed (~30–60s) when paired with the built-in FFmpeg seamless crossfade script (scripts/loop_video.sh).",
+      loopSupport: "Fast + crossfade loop",
+      summary: "Fastest clip generation (~30–60s) with automatic seamless loop fade.",
     }),
   ]),
   inpaint: Object.freeze([
     Object.freeze({
+      id: "qwen-image-edit-fp8",
+      name: "Qwen-Image-Edit (Automatic · No Account)",
+      simpleLabel: "Recommended",
+      minVramGb: 12,
+      minVramOffloadGb: 8,
+      minRamForOffloadGb: 24,
+      recommendedVramGb: 16,
+      diskGb: 14,
+      vramLabel: "12+ GB GPU (8 GB w/ RAM)",
+      diskLabel: "~14 GB",
+      license: "Apache 2.0",
+      summary: "Fully automatic open-source map editor. No account or login needed.",
+    }),
+    Object.freeze({
       id: "flux1-fill-dev-fp8",
-      name: "FLUX.1 Fill [dev] (FP8 · Recommended for Battlemaps)",
+      name: "FLUX.1 Fill [dev] (HuggingFace Account)",
+      simpleLabel: "FLUX.1 Fill (Advanced)",
       minVramGb: 12,
       minVramOffloadGb: 8,
       minRamForOffloadGb: 24,
       recommendedVramGb: 16,
       diskGb: 12,
-      vramLabel: "12–16 GB VRAM (8 GB w/ CPU offload)",
+      vramLabel: "12+ GB GPU (8 GB w/ RAM)",
       diskLabel: "~12 GB",
-      license: "FLUX.1 [dev] Non-Commercial",
-      summary: "State-of-the-art mask-based inpainting. Unmasked map pixels stay 100% locked while new objects (campfires, craters, ruins, traps) match the exact art style, lighting, and perspective.",
-    }),
-    Object.freeze({
-      id: "qwen-image-edit-fp8",
-      name: "Qwen-Image-Edit (FP8 / GGUF · Apache 2.0)",
-      minVramGb: 12,
-      recommendedVramGb: 16,
-      diskGb: 14,
-      vramLabel: "12–16 GB VRAM",
-      diskLabel: "~14 GB",
-      license: "Apache 2.0",
-      summary: "Open-source instruction & mask-assisted editor with strong style consistency and permissive Apache 2.0 license.",
+      license: "FLUX.1 [dev]",
+      summary: "Alternative mask editor. Requires a free HuggingFace account and access token.",
     }),
   ]),
 });
@@ -142,11 +149,11 @@ export function evaluateAiHardwareCapabilities(hwInfo = {}) {
     const compatible = directOk || offloadOk;
     let reason = "";
     if (!gpuDetected) {
-      reason = `Hardware requirements not met — no compatible GPU detected (requires ≥ ${m.minVramGb} GB VRAM).`;
+      reason = `Needs a graphics card with at least ${m.minVramGb} GB VRAM.`;
     } else if (!compatible) {
-      reason = `Hardware requirements not met — requires ≥ ${m.minVramGb} GB VRAM (detected: ${vramTotalGb.toFixed(1)} GB on ${gpuName}).`;
+      reason = `Needs at least ${m.minVramGb} GB VRAM (found ${vramTotalGb.toFixed(1)} GB on ${gpuName}).`;
     } else if (offloadOk) {
-      reason = `Compatible via CPU offload (${vramTotalGb.toFixed(1)} GB VRAM + ${systemRamGb.toFixed(0)} GB RAM).`;
+      reason = `Supported using GPU + system memory (${vramTotalGb.toFixed(1)} GB VRAM + ${systemRamGb.toFixed(0)} GB RAM).`;
     }
     return {
       ...m,
@@ -172,9 +179,9 @@ export function evaluateAiHardwareCapabilities(hwInfo = {}) {
     }
     let reason = "";
     if (!gpuDetected) {
-      reason = `Hardware requirements not met — no dedicated GPU with ≥ ${minReqVram} GB VRAM detected on this server.`;
+      reason = `Hardware requirements not met — needs a graphics card with at least ${minReqVram} GB VRAM.`;
     } else if (!compatible) {
-      reason = `Hardware requirements not met — detected ${gpuName} (${vramTotalGb.toFixed(1)} GB VRAM), but at least ${minReqVram} GB VRAM is required.`;
+      reason = `Hardware requirements not met — found ${gpuName} (${vramTotalGb.toFixed(1)} GB VRAM), needs at least ${minReqVram} GB.`;
     }
     return {
       compatible,

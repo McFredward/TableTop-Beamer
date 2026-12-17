@@ -135,8 +135,8 @@ if (!isFinalOutput) {
   const voiceInstallDialog = document.getElementById("xeno-voice-install-dialog");
   const voiceInstallTitle = document.getElementById("xeno-voice-install-title");
   const voiceInstallDesc = document.getElementById("xeno-voice-install-desc");
-  const voiceInstallSummary = document.getElementById("xeno-voice-install-summary");
-  const voiceInstallSpecs = document.getElementById("xeno-voice-install-specs");
+  const voiceInstallChecklist = document.getElementById("xeno-voice-install-checklist");
+  const voiceInstallDone = document.getElementById("xeno-voice-install-done");
   const voiceInstallProgressBox = document.getElementById("xeno-voice-install-progress-box");
   const voiceInstallStage = document.getElementById("xeno-voice-install-stage");
   const voiceInstallPct = document.getElementById("xeno-voice-install-pct");
@@ -3632,13 +3632,37 @@ if (!isFinalOutput) {
     }
   }
 
+  function makeVoiceCheckRow({ ok, title, detail }) {
+    const li = document.createElement("li");
+    li.className = `ai-wizard-check${ok ? " is-ok" : " is-warn"}`;
+    const icon = document.createElement("span");
+    icon.className = "ai-wizard-check-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = ok ? "✓" : "✕";
+    const body = document.createElement("div");
+    body.className = "ai-wizard-check-body";
+    const strong = document.createElement("strong");
+    strong.textContent = title;
+    body.append(strong);
+    if (detail) {
+      const sm = document.createElement("span");
+      sm.textContent = detail;
+      body.append(sm);
+    }
+    li.append(icon, body);
+    return li;
+  }
+
   function updateVoiceInstallModalProgress(vs) {
     if (!vs || !voiceInstallDialog?.open) return;
     const pct = Math.max(0, Math.min(100, Number(vs.progress) || 0));
-    if (voiceInstallStage) voiceInstallStage.textContent = vs.stage || "Installing voice model…";
+    if (voiceInstallChecklist) voiceInstallChecklist.hidden = true;
+    if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = false;
+    if (voiceInstallDone) voiceInstallDone.hidden = true;
+    if (voiceInstallStage) voiceInstallStage.textContent = vs.stage || "Installing voice…";
     if (voiceInstallPct) voiceInstallPct.textContent = `${pct}%`;
     if (voiceInstallFill) voiceInstallFill.style.width = `${pct}%`;
-    setVoiceInstallStep(pct >= 55 ? 3 : (pct >= 15 ? 2 : 1));
+    setVoiceInstallStep(pct >= 100 ? 4 : 2);
   }
 
   function startVoiceInstallPoll(targetModelId) {
@@ -3661,22 +3685,32 @@ if (!isFinalOutput) {
           stopVoiceInstallPoll();
           if (targetInstalled && voiceInstallCtx?.modelId === activeTarget && voiceInstallCtx?.installing) {
             voiceInstallCtx = null;
-            if (voiceInstallDialog?.open) voiceInstallDialog.close();
             await patchXenoAudio({ voiceModel: activeTarget });
             syncAudioPanelSwitches();
+            if (voiceInstallDialog?.open) {
+              setVoiceInstallStep(4);
+              if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = true;
+              if (voiceInstallChecklist) voiceInstallChecklist.hidden = true;
+              if (voiceInstallDone) voiceInstallDone.hidden = false;
+              if (voiceInstallConfirmBtn) voiceInstallConfirmBtn.hidden = true;
+              if (voiceInstallCancelBtn) voiceInstallCancelBtn.textContent = "Done";
+            }
             if (aiPageOpen) renderSettingsPanel();
             return;
           }
           if (voiceInstallCtx?.installing) {
             voiceInstallCtx.installing = false;
             if (voiceInstallDialog?.open) {
+              setVoiceInstallStep(1);
+              if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = true;
+              if (voiceInstallChecklist) voiceInstallChecklist.hidden = false;
               if (voiceInstallError) {
                 voiceInstallError.hidden = false;
-                voiceInstallError.textContent = `Installation failed: ${vs.error || "Unknown error"}`;
+                voiceInstallError.textContent = `Setup failed: ${vs.error || "Unknown error"}`;
               }
               if (voiceInstallConfirmBtn) {
                 voiceInstallConfirmBtn.disabled = false;
-                voiceInstallConfirmBtn.textContent = "Retry Install";
+                voiceInstallConfirmBtn.textContent = "Try again";
               }
               if (voiceInstallCancelBtn) {
                 voiceInstallCancelBtn.textContent = "Cancel";
@@ -3712,29 +3746,45 @@ if (!isFinalOutput) {
 
     if (voiceInstallTitle) {
       voiceInstallTitle.textContent = mode === "api-key"
-        ? `${modelDef.label} — API Key Required`
-        : mode === "unsupported"
-          ? `${modelDef.label} — GPU Required`
-          : `Install ${modelDef.label}?`;
+        ? `Set Up ${modelDef.label}`
+        : `Set Up AI Voice (${modelDef.label})`;
     }
-    if (voiceInstallDesc) voiceInstallDesc.textContent = modelDef.description;
-    if (voiceInstallSummary) {
-      voiceInstallSummary.textContent = mode === "unsupported"
-        ? (st?.reason || modelDef.installSummary)
-        : modelDef.installSummary;
+    if (voiceInstallDesc) {
+      voiceInstallDesc.textContent = mode === "api-key"
+        ? "This voice uses your cloud API key — no local download needed."
+        : "Automatic one-time setup so the Nemesis AI speaks directly on your table.";
     }
-    if (voiceInstallSpecs) {
-      voiceInstallSpecs.replaceChildren();
-      const chips = [modelDef.shortTag, `Download: ${modelDef.downloadSize}`, modelDef.vramHint, modelDef.languages];
-      for (const text of chips) {
-        const span = document.createElement("span");
-        span.className = "xeno-voice-install-chip";
-        span.textContent = text;
-        voiceInstallSpecs.append(span);
+    if (voiceInstallChecklist) {
+      voiceInstallChecklist.replaceChildren();
+      voiceInstallChecklist.hidden = false;
+      if (mode === "api-key") {
+        voiceInstallChecklist.append(
+          makeVoiceCheckRow({ ok: false, title: "API key required", detail: "Takes 10 seconds to paste in the next step" }),
+          makeVoiceCheckRow({ ok: true, title: "No download needed", detail: modelDef.languages || "Multilingual" }),
+        );
+      } else {
+        voiceInstallChecklist.append(
+          makeVoiceCheckRow({
+            ok: !isUnsupported,
+            title: isUnsupported ? "Hardware requirements not met" : "Computer ready",
+            detail: isUnsupported ? (st?.reason || modelDef.vramHint) : modelDef.vramHint,
+          }),
+          makeVoiceCheckRow({
+            ok: true,
+            title: `${modelDef.label} voice pack`,
+            detail: `${modelDef.downloadSize} one-time download · ${modelDef.languages}`,
+          }),
+          makeVoiceCheckRow({
+            ok: true,
+            title: "Fully automatic",
+            detail: "Everything is installed and activated for you",
+          }),
+        );
       }
     }
     setVoiceInstallStep(1);
     if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = true;
+    if (voiceInstallDone) voiceInstallDone.hidden = true;
     if (voiceInstallFill) voiceInstallFill.style.width = "0%";
     if (voiceInstallPct) voiceInstallPct.textContent = "0%";
     if (voiceInstallError) {
@@ -3748,6 +3798,7 @@ if (!isFinalOutput) {
     );
     if (alreadyInstallingThis) {
       voiceInstallCtx.installing = true;
+      if (voiceInstallChecklist) voiceInstallChecklist.hidden = true;
       if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = false;
       updateVoiceInstallModalProgress(latestSnapshot.voiceStatus);
       startVoiceInstallPoll(modelId);
@@ -3755,7 +3806,7 @@ if (!isFinalOutput) {
     if (voiceInstallCancelBtn) {
       voiceInstallCancelBtn.disabled = false;
       voiceInstallCancelBtn.textContent = alreadyInstallingThis
-        ? "Close (Keep Installing)"
+        ? "Run in background"
         : mode === "unsupported" ? "Close" : "Cancel";
     }
     if (voiceInstallConfirmBtn) {
@@ -3764,11 +3815,11 @@ if (!isFinalOutput) {
       } else if (mode === "api-key") {
         voiceInstallConfirmBtn.hidden = false;
         voiceInstallConfirmBtn.disabled = false;
-        voiceInstallConfirmBtn.textContent = "Configure API Key →";
+        voiceInstallConfirmBtn.textContent = "Enter API Key →";
       } else {
         voiceInstallConfirmBtn.hidden = false;
         voiceInstallConfirmBtn.disabled = alreadyInstallingThis;
-        voiceInstallConfirmBtn.textContent = alreadyInstallingThis ? "Installing…" : "Install Model";
+        voiceInstallConfirmBtn.textContent = alreadyInstallingThis ? "Installing…" : "Start automatic setup";
       }
     }
 
@@ -3816,14 +3867,16 @@ if (!isFinalOutput) {
       voiceInstallConfirmBtn.textContent = "Installing…";
     }
     if (voiceInstallCancelBtn) {
-      voiceInstallCancelBtn.textContent = "Close (Keep Installing)";
+      voiceInstallCancelBtn.textContent = "Run in background";
     }
     if (voiceInstallError) {
       voiceInstallError.hidden = true;
       voiceInstallError.textContent = "";
     }
+    setVoiceInstallStep(2);
+    if (voiceInstallChecklist) voiceInstallChecklist.hidden = true;
     if (voiceInstallProgressBox) voiceInstallProgressBox.hidden = false;
-    if (voiceInstallStage) voiceInstallStage.textContent = `Starting ${modelDef.label} installation…`;
+    if (voiceInstallStage) voiceInstallStage.textContent = "Preparing automatic setup…";
     if (voiceInstallPct) voiceInstallPct.textContent = "5%";
     if (voiceInstallFill) voiceInstallFill.style.width = "5%";
 

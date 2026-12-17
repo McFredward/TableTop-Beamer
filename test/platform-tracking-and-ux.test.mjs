@@ -613,9 +613,16 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     const hasOnTableClear = await page.evaluate(() => Boolean(document.getElementById("platform-on-table-clear-btn")));
     assert.equal(hasOnTableClear, true, "On the table section must show a Clear all button");
 
-    // Point 2: Universal Erase tool must sweep-delete ANY overlay (circle, box, note, fx-brush, ruler)!
+    // Point 2 + Partial FX Eraser: Universal Erase tool sweeps-deletes drawings/shapes/notes/rulers,
+    // while PARTIALLY erasing FX Brush regions (Size + Hardness) without deleting the whole FX stroke!
     await page.click('#platform-primary-tool-grid button[data-tool-id="erase"]');
     await wait(150);
+    const eraseSliders = await page.evaluate(() => ({
+      hasSize: Boolean(document.getElementById("platform-erase-size-range")),
+      hasHardness: Boolean(document.getElementById("platform-erase-hardness-range")),
+    }));
+    assert.deepEqual(eraseSliders, { hasSize: true, hasHardness: true }, "Erase tool must expose Size and Hardness sliders");
+
     // Sweep across the placed 6" radius circle (0.30, 0.50), note (0.45, 0.70), and FX brush (0.19, 0.48)
     await page.mouse.move(box.left + 0.14 * box.width, box.top + 0.45 * box.height);
     await page.mouse.down();
@@ -625,18 +632,25 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     await wait(400);
     const afterUniversalErase = await page.evaluate(() => {
       const s = window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot();
+      const fx = (s.stamps ?? []).filter(x => x.kind === "fx-brush");
       return {
         hasRadius: (s.stamps ?? []).some(x => x.kind === "circle"),
         hasNote: (s.stamps ?? []).some(x => x.kind === "note"),
-        hasFx: (s.stamps ?? []).some(x => x.kind === "fx-brush"),
+        hasFxPaint: fx.some(x => x.fxMode !== "erase"),
+        hasFxErase: fx.some(x => x.fxMode === "erase"),
       };
     });
-    assert.deepEqual(afterUniversalErase, { hasRadius: false, hasNote: false, hasFx: false },
-      `Universal Erase tool must delete circles, notes, and FX brushes when swept over: ${JSON.stringify(afterUniversalErase)}`);
+    assert.deepEqual(afterUniversalErase, { hasRadius: false, hasNote: false, hasFxPaint: true, hasFxErase: true },
+      `Erase tool must delete shapes/notes while partially erasing FX brushes (keeping paint stroke + adding erase mask): ${JSON.stringify(afterUniversalErase)}`);
 
-    // Point 11 (Settings -> Animations -> Brush tab): open Animations editor from FX Brush button -> auto-selects Brush scope with live preview & zero room logic!
+    // FX Brush tool must ALSO provide its own Paint FX / FX Eraser toggle sharing Size & Hardness!
     await page.click('#platform-primary-tool-grid button[data-tool-id="fx"]');
     await wait(120);
+    const fxModeBtns = await page.evaluate(() => ({
+      hasPaint: Boolean(document.getElementById("platform-fx-mode-paint")),
+      hasErase: Boolean(document.getElementById("platform-fx-mode-erase")),
+    }));
+    assert.deepEqual(fxModeBtns, { hasPaint: true, hasErase: true }, "FX Brush must expose Paint FX / FX Eraser mode toggle");
     await page.click("#platform-fx-open-editor-btn");
     await wait(350);
     const brushEditorState = await page.evaluate(() => {
@@ -1391,6 +1405,55 @@ cv2.imwrite(out_dir + "/cam_fx.jpg", cam)
     assert.equal(rFx.ok, true);
     assert.equal(rFx.detections.length, 1, `FX Brush animation must NOT be detected as a figure (only the 1 real mini!), got ${JSON.stringify(rFx.detections)}`);
     assert.ok(rFx.detections[0].cx < 0.35, `Only the real left miniature should be detected, not the right FX fire: ${JSON.stringify(rFx.detections)}`);
+
+    // Frame 8: When an FX Brush area is PARTIALLY ERASED (fxMode="erase"), a real miniature at that spot is detected again!
+    const fxErasedGenCode = `
+import cv2, numpy as np, sys
+out_dir = sys.argv[1]
+W, H = 960, 540
+bm = np.full((H, W, 3), (85, 165, 115), dtype=np.uint8)
+amb = np.full((H, W, 3), 75.0, dtype=np.float32)
+cam = np.clip(amb + 0.58 * bm.astype(np.float32), 0, 255).astype(np.uint8)
+cv2.circle(cam, (240, 270), 22, (18, 20, 18), -1)
+cv2.circle(cam, (650, 270), 22, (18, 20, 18), -1)
+cv2.imwrite(out_dir + "/bm_fx2.jpg", bm)
+cv2.imwrite(out_dir + "/cam_fx2.jpg", cam)
+`;
+    const pyFx2 = spawn(pyBin, ["-c", fxErasedGenCode, tmpDir]);
+    await new Promise((resolve, reject) => {
+      pyFx2.once("exit", code => code === 0 ? resolve() : reject(new Error(`fxErasedGen exited ${code}`)));
+    });
+    const rFxStillPainted = await vision.detectBasesFromJpeg(fs.readFileSync(path.join(tmpDir, "cam_fx2.jpg")), {
+      mode: "foreground-mask",
+      battlemapPath: path.join(tmpDir, "bm_fx2.jpg"),
+      battlemapKey: "synth-fx-2",
+      sceneStaticKey: "synth-fx-2",
+      isAnimated: true,
+      fxBrushStrokes: [{ fxMode: "paint", points: [[650 / 960, 270 / 540]], brushSizeIn: 5.5 }],
+      battlemapFit: "stretch",
+      tableRefPath: path.join(tmpDir, "ref_fx.jpg"),
+      boardWidthIn: 59.2,
+      boardHeightIn: 31.8,
+    });
+    assert.equal(rFxStillPainted.detections.length, 1, "Painted FX stroke must mask right spot");
+
+    const rFxErased = await vision.detectBasesFromJpeg(fs.readFileSync(path.join(tmpDir, "cam_fx2.jpg")), {
+      mode: "foreground-mask",
+      battlemapPath: path.join(tmpDir, "bm_fx2.jpg"),
+      battlemapKey: "synth-fx-3",
+      sceneStaticKey: "synth-fx-3",
+      isAnimated: true,
+      fxBrushStrokes: [
+        { fxMode: "paint", points: [[650 / 960, 270 / 540]], brushSizeIn: 5.5 },
+        { fxMode: "erase", points: [[650 / 960, 270 / 540]], brushSizeIn: 7.5 },
+      ],
+      battlemapFit: "stretch",
+      tableRefPath: path.join(tmpDir, "ref_fx.jpg"),
+      boardWidthIn: 59.2,
+      boardHeightIn: 31.8,
+    });
+    assert.equal(rFxErased.ok, true);
+    assert.equal(rFxErased.detections.length, 2, `Erasing the FX mask over the right spot must restore detection there, got ${JSON.stringify(rFxErased.detections)}`);
   } finally {
     vision.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
