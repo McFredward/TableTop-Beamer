@@ -492,9 +492,10 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(qBf16.exceedsVram, true);
   assert.equal(qBf16.severeOverflow, true);
   assert.match(qBf16.warning, /56 GB VRAM/i);
-  // - FLUX.1-Fill recommends 8-bit FP8 (~16 GB fits 24 GB!), warns on BF16 (~34 GB)!
+  // - FLUX.1-Fill recommends 4-bit NF4 (~10 GB, fastest & avoids int8 precision collapse), allows FP8 (~16 GB), warns on BF16 (~34 GB)!
   const flux4090 = rtx4090.modules.inpaint.models.find(m => m.id === "flux1-fill-dev-fp8");
-  assert.equal(flux4090.recommendedQuantization, "fp8");
+  assert.equal(flux4090.recommendedQuantization, "nf4");
+  assert.equal(flux4090.quantizationOptions.find(o => o.id === "nf4").exceedsVram, false);
   assert.equal(flux4090.quantizationOptions.find(o => o.id === "fp8").exceedsVram, false);
   assert.equal(flux4090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, true);
 

@@ -128,6 +128,7 @@ export const AI_MODEL_CATALOG = Object.freeze({
       diskLabel: "~12 GB",
       license: "FLUX.1 [dev]",
       summary: "Alternative mask editor. Requires a free HuggingFace account and access token.",
+      preferredAutoQuant: "nf4",
       quantizationProfiles: Object.freeze({
         nf4: Object.freeze({ vramGb: 10, vramOffloadGb: 8 }),
         fp8: Object.freeze({ vramGb: 16, vramOffloadGb: 12 }),
@@ -195,15 +196,21 @@ export function evaluateAiHardwareCapabilities(hwInfo = {}) {
       fp8: { vramGb: Math.max(12, Math.round(m.minVramGb * 1.4)), vramOffloadGb: Math.max(10, m.minVramGb) },
       bf16: { vramGb: Math.max(20, Math.round(m.minVramGb * 2.4)), vramOffloadGb: Math.max(16, Math.round(m.minVramGb * 1.8)) },
     };
-    // Highest precision that fits comfortably inside detected GPU VRAM without CPU offload / Windows shared RAM swap
-    const orderHighestFirst = ["bf16", "fp8", "nf4"];
+    // Highest precision that fits cleanly in GPU VRAM; inpaint models prefer 4-bit NF4 (bfloat16 compute)
+    // on <=24 GB consumer GPUs to avoid int8 precision collapse and keep VRAM headroom fast & clean.
     let recommendedQuantization = "nf4";
     if (gpuDetected) {
-      for (const qid of orderHighestFirst) {
-        const p = profiles[qid];
-        if (p && (vramTotalGb + VRAM_TOLERANCE_GB) >= p.vramGb) {
-          recommendedQuantization = qid;
-          break;
+      if ((vramTotalGb + VRAM_TOLERANCE_GB) >= (profiles.bf16?.vramGb || 999)) {
+        recommendedQuantization = "bf16";
+      } else if (m.preferredAutoQuant && profiles[m.preferredAutoQuant]) {
+        recommendedQuantization = m.preferredAutoQuant;
+      } else {
+        for (const qid of ["bf16", "fp8", "nf4"]) {
+          const p = profiles[qid];
+          if (p && (vramTotalGb + VRAM_TOLERANCE_GB) >= p.vramGb) {
+            recommendedQuantization = qid;
+            break;
+          }
         }
       }
     }

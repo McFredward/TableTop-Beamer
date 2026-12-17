@@ -99,12 +99,12 @@ def resolve_quantization(model_id: str, requested: str, device: str, vram_gb: fl
         return "bf16"
     if req in ("nf4", "fp8", "bf16"):
         return req
-    # Auto: pick highest precision that fits comfortably inside GPU VRAM without PCIe swap
+    # Auto: prefer full BF16 on workstation GPUs (>= 36/58 GB), otherwise 4-bit NF4 (bfloat16 compute)
+    # which avoids int8/torchao precision collapse on FLUX & Qwen while running fastest (~11-16 GB VRAM)!
     profiles = MODEL_VRAM_PROFILES.get(model_id, {})
-    for qid in ("bf16", "fp8", "nf4"):
-        res_gb = profiles.get(qid, (999.0, 999.0))[0]
-        if vram_gb + 0.6 >= res_gb:
-            return qid
+    bf16_gb = profiles.get("bf16", (999.0, 999.0))[0]
+    if vram_gb + 0.6 >= bf16_gb:
+        return "bf16"
     return "nf4"
 
 
@@ -141,7 +141,7 @@ def find_qwen_lightning_lora(model_dir: str, speed_mode: str):
 SHORT_PROMPT_EXPANSIONS = (
     (
         ("graveyard", "cemetery", "friedhof", "gräber", "grabstätte"),
-        "an old medieval graveyard with rows of distinct weathered grey stone tombstones, flat rectangular carved stone grave slabs, small stone crosses, dark brown dirt burial mounds, and a low black iron fence",
+        "a spooky medieval cemetery with weathered grey stone tombstones casting shadows, stone grave crosses, an open dug earth grave with wooden coffin, low stone cemetery walls, and a rusty black iron fence",
     ),
     (
         ("campfire", "bonfire", "lagerfeuer", "feuerstelle"),
@@ -350,7 +350,7 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 }
                 if is_qwen:
                     t_kwargs["llm_int8_skip_modules"] = ["transformer_blocks.0.img_mod"]
-                te_cfg = TransformersBnb(load_in_8bit=True) if is_flux else TransformersBnb(
+                te_cfg = TransformersBnb(
                     load_in_4bit=True,
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_use_double_quant=True,
@@ -385,23 +385,30 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 try:
                     import bitsandbytes  # noqa: F401
                     from transformers import BitsAndBytesConfig as TransformersBnb
-                    # Keep T5-XXL at 8-bit in FP8 mode for razor-sharp prompt comprehension (~5 GB vs 10 GB BF16)
+                    # Keep text encoder in clean 4-bit NF4 (bfloat16 compute) — avoid bnb int8 precision collapse!
+                    te_cfg = TransformersBnb(
+                        load_in_4bit=True,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_use_double_quant=True,
+                        bnb_4bit_compute_dtype=dtype,
+                    )
                     if is_flux:
-                        mapping["text_encoder_2"] = TransformersBnb(load_in_8bit=True)
+                        mapping["text_encoder_2"] = te_cfg
                     elif is_qwen:
-                        mapping["text_encoder"] = TransformersBnb(
-                            load_in_4bit=True,
-                            bnb_4bit_quant_type="nf4",
-                            bnb_4bit_use_double_quant=True,
-                            bnb_4bit_compute_dtype=dtype,
-                        )
+                        mapping["text_encoder"] = te_cfg
                 except Exception:
                     pass
                 return PipelineQuantizationConfig(quant_mapping=mapping), "fp8", note
         except Exception:
             pass
 
-        # Fallback: bitsandbytes 8-bit on transformer (+ 4-bit text encoder)
+        # Fallback when torchao FP8 is unavailable:
+        # NEVER use bitsandbytes load_in_8bit=True (LLM.int8) on FLUX transformers — it causes
+        # activation-outlier precision collapse (fuzzy squiggly artifacts & ignored prompts!).
+        # Instead fall back cleanly to 4-bit NF4 (bfloat16 compute), which is faster AND razor-sharp!
+        if is_flux:
+            return build_quant_config(diffusers, torch, model_id, "nf4", dtype, cap)
+
         try:
             import bitsandbytes  # noqa: F401
             DiffusersBnb = getattr(diffusers, "BitsAndBytesConfig", None)
@@ -410,7 +417,7 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 t_kwargs = {"load_in_8bit": True}
                 if is_qwen:
                     t_kwargs["llm_int8_skip_modules"] = ["transformer_blocks.0.img_mod"]
-                te_cfg = TransformersBnb(load_in_8bit=True) if is_flux else TransformersBnb(
+                te_cfg = TransformersBnb(
                     load_in_4bit=True,
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_use_double_quant=True,
@@ -419,8 +426,6 @@ def build_quant_config(diffusers, torch, model_id: str, quant_id: str, dtype, ca
                 mapping = {"transformer": DiffusersBnb(**t_kwargs)}
                 if is_qwen:
                     mapping["text_encoder"] = te_cfg
-                elif is_flux:
-                    mapping["text_encoder_2"] = te_cfg
                 return PipelineQuantizationConfig(quant_mapping=mapping), "fp8", "8-bit (bitsandbytes)"
             return "component_bnb8", "fp8", "8-bit (bitsandbytes)"
         except Exception as exc:
@@ -670,7 +675,7 @@ class InpaintEngine:
                     if not (isinstance(quant_cfg, str) and quant_cfg.startswith("component_")) and actual_quant in ("nf4", "fp8"):
                         try:
                             emit("log", job_id=job_id, message=f"Retrying via direct component quantization ({quant_err})")
-                            comp_mode = "component_bnb8" if actual_quant == "fp8" else "component_nf4"
+                            comp_mode = "component_nf4" if (is_flux_fill or actual_quant == "nf4") else "component_bnb8"
                             comp_overrides = load_component_bnb_overrides(
                                 self.diffusers, model_id, model_dir, comp_mode, self.dtype
                             )
