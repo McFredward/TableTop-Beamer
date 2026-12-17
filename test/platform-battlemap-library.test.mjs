@@ -22,6 +22,9 @@ import {
   createBattlemapSourcesService,
   decodeHtmlEntities,
 } from "../src/server/battlemap-sources.mjs";
+import {
+  evaluateAiHardwareCapabilities,
+} from "../src/server/ai-hardware.mjs";
 
 // Minimal valid WebM (VP8) builder using ffmpeg (plays natively in open-source headless Chromium)
 function makeMinimalWebm(tmpDir) {
@@ -462,6 +465,46 @@ test("online sources: Dyson Logos (battlemap-only filters), Dice Grimorium, Cust
   }
 });
 
+test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model, low-VRAM/CPU disables modules with notice", () => {
+  // 1. RTX 4090 (24 GB VRAM) -> ALL models unlocked, Wan 14B recommended!
+  const rtx4090 = evaluateAiHardwareCapabilities({
+    gpus: [{ name: "NVIDIA GeForce RTX 4090", vendor: "nvidia", backend: "cuda", vramTotalMb: 24564, vramFreeMb: 23200 }],
+    systemRamMb: 65536,
+  });
+  assert.equal(rtx4090.gpuDetected, true);
+  assert.equal(rtx4090.modules.i2v.compatible, true);
+  assert.equal(rtx4090.modules.i2v.recommendedModelId, "wan21-flf2v-14b-fp8");
+  assert.equal(rtx4090.modules.i2v.models.every(m => m.compatible), true);
+  assert.equal(rtx4090.modules.inpaint.compatible, true);
+  assert.equal(rtx4090.modules.inpaint.models.every(m => m.compatible), true);
+
+  // 2. 12 GB GPU (any vendor, e.g. AMD RX 6700 XT / RTX 3060 12GB) -> balanced models unlocked, 24GB 14B gated!
+  const mid12 = evaluateAiHardwareCapabilities({
+    gpus: [{ name: "AMD Radeon RX 6700 XT", vendor: "amd", backend: "rocm", vramTotalMb: 12288 }],
+    systemRamMb: 32768,
+  });
+  assert.equal(mid12.modules.i2v.compatible, true);
+  assert.equal(mid12.modules.i2v.models.find(m => m.id === "wan22-ti2v-5b")?.compatible, true);
+  const big14b = mid12.modules.i2v.models.find(m => m.id === "wan21-flf2v-14b-fp8");
+  assert.equal(big14b?.compatible, false);
+  assert.match(big14b?.reason || "", /Hardware requirements not met/i);
+
+  // 3. 4 GB GPU / CPU-only -> modules disabled with clear Hardware requirements not met reason!
+  const low4 = evaluateAiHardwareCapabilities({
+    gpus: [{ name: "NVIDIA GeForce GTX 1650", vendor: "nvidia", backend: "cuda", vramTotalMb: 4096 }],
+    systemRamMb: 16384,
+  });
+  assert.equal(low4.modules.i2v.compatible, false);
+  assert.equal(low4.modules.inpaint.compatible, false);
+  assert.match(low4.modules.i2v.reason, /Hardware requirements not met/i);
+  assert.match(low4.modules.inpaint.reason, /Hardware requirements not met/i);
+
+  const cpuOnly = evaluateAiHardwareCapabilities({ gpus: [], systemRamMb: 16384 });
+  assert.equal(cpuOnly.gpuDetected, false);
+  assert.equal(cpuOnly.modules.i2v.compatible, false);
+  assert.equal(cpuOnly.modules.inpaint.compatible, false);
+});
+
 test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Library Modal, Categories, Sorting, Edit & Online Discovery", async () => {
   const puppeteer = (await import("puppeteer")).default;
   const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
@@ -817,23 +860,37 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     });
     await page.keyboard.press("Space");
     await wait(120);
-    const spaceAndAiCheck = await page.evaluate(() => {
+    // Verify /api/platform/ai/hardware returns a structured report and Settings -> AI gates incompatible hardware cleanly
+    const hwResp = await (await fetch(`http://127.0.0.1:${port}/api/platform/ai/hardware`)).json();
+    assert.equal(hwResp.ok, true);
+    assert.equal(typeof hwResp.hardware.gpuDetected, "boolean");
+    assert.ok(hwResp.hardware.modules?.i2v && hwResp.hardware.modules?.inpaint);
+
+    const spaceAndAiCheck = await page.evaluate(async () => {
       const camBtn = document.getElementById("camera-automation-switch");
       if (camBtn && window.__ttbCamOnClick) {
         camBtn.removeEventListener("click", window.__ttbCamOnClick);
         camBtn.disabled = Boolean(window.__ttbCamPrev?.disabled);
         camBtn.hidden = Boolean(window.__ttbCamPrev?.hidden);
       }
+      await window.TT_BEAMER_AI_STUDIO_SETTINGS?.refreshAiHardware?.();
+      const hwRep = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getHardwareReport?.();
       const aiModuleIds = Array.from(document.querySelectorAll("#ai-module-tabs button[data-ai-module]")).map(b => b.dataset.aiModule);
       window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("i2v");
-      const i2vOptInDefault = document.getElementById("ai-i2v-enable-toggle")?.checked;
+      const i2vEl = document.getElementById("ai-i2v-enable-toggle");
+      const i2vOptInDefault = i2vEl?.checked;
+      const i2vDisabledMatchesHw = Boolean(i2vEl?.disabled) === !Boolean(hwRep?.modules?.i2v?.compatible);
       window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("inpaint");
-      const inpaintOptInDefault = document.getElementById("ai-inpaint-enable-toggle")?.checked;
+      const inpEl = document.getElementById("ai-inpaint-enable-toggle");
+      const inpaintOptInDefault = inpEl?.checked;
+      const inpaintDisabledMatchesHw = Boolean(inpEl?.disabled) === !Boolean(hwRep?.modules?.inpaint?.compatible);
       return {
         spaceToggledCamera: Boolean(window.__ttbSpaceCamClicked),
         aiModuleIds,
         i2vOptInDefault,
         inpaintOptInDefault,
+        i2vDisabledMatchesHw,
+        inpaintDisabledMatchesHw,
       };
     });
     assert.deepEqual(spaceAndAiCheck, {
@@ -841,7 +898,9 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       aiModuleIds: ["xeno", "i2v", "inpaint"],
       i2vOptInDefault: false,
       inpaintOptInDefault: false,
-    }, `Spacebar must never toggle Camera effects & Settings->AI must house all 3 opt-in AI modules: ${JSON.stringify(spaceAndAiCheck)}`);
+      i2vDisabledMatchesHw: true,
+      inpaintDisabledMatchesHw: true,
+    }, `Spacebar must never toggle Camera effects & Settings->AI must house all 3 opt-in hardware-gated AI modules: ${JSON.stringify(spaceAndAiCheck)}`);
 
     // 4. Verify live board switch flips Dashboard cleanly between Wargame / RPG and classic board (Tap action)
     await fetch(`http://127.0.0.1:${port}/api/live/command`, {

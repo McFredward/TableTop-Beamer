@@ -12,16 +12,16 @@ import {
 } from "../../lib/domain/brush-animations.js";
 
 const EFFECT_LABELS = Object.freeze({
-  fire: "Fire / Flames",
-  ice: "Ice / Frost",
-  water: "Water / Ripples",
-  poison: "Poison / Acid",
-  lightning: "Lightning / Arcs",
-  lava: "Lava / Magma",
-  smoke: "Smoke / Mist",
-  arcane: "Arcane Energy",
-  snow: "Snow / Drift",
-  blood: "Blood / Crimson",
+  fire: "Fire / Inferno",
+  ice: "Ice / Glacial Frost",
+  water: "Water / Caustics",
+  poison: "Poison / Corrosive Acid",
+  lightning: "Lightning / High-Voltage",
+  lava: "Lava / Molten Basalt",
+  smoke: "Smoke / Ash Plume",
+  arcane: "Arcane / Eldritch Rift",
+  snow: "Snow / Blizzard",
+  blood: "Blood / Gore",
 });
 
 const BLEND_LABELS = Object.freeze({

@@ -9,6 +9,7 @@ export const PLATFORM_SCHEMA = "tt-beamer.platform.v1";
 
 export const GAME_CATEGORIES = Object.freeze(["boardgame", "wargame", "rpg"]);
 export const LENGTH_UNITS = Object.freeze(["in", "cm", "mm"]);
+export const MEASURE_DISPLAY_UNITS = Object.freeze(["in", "cm", "mm", "ft", "m", "sq"]);
 export const BACKGROUND_MODES = Object.freeze(["image", "blank", "camera-snapshot"]);
 export const MAT_CONTRASTS = Object.freeze(["dark", "neutral", "light"]);
 export const GRID_KINDS = Object.freeze(["square", "hex", "ruler"]);
@@ -28,6 +29,10 @@ const MM_PER_UNIT = Object.freeze({
   mm: 1,
   cm: 10,
   in: 25.4,
+  // Standard tabletop RPG scales: 1" grid square = 5 ft (D&D/Pathfinder) or 1.5 m (metric RPG)
+  ft: 25.4 / 5,
+  m: 25.4 / 1.5,
+  sq: 25.4,
 });
 
 export const PHYSICAL_SIZE_PRESETS = Object.freeze([
@@ -68,11 +73,16 @@ export function normalizeUnit(unit, fallback = "in") {
   return LENGTH_UNITS.includes(key) ? key : fallback;
 }
 
+export function normalizeMeasureUnit(unit, fallback = "in") {
+  const key = String(unit || "").trim().toLowerCase();
+  return MEASURE_DISPLAY_UNITS.includes(key) ? key : fallback;
+}
+
 export function toUnit(value, fromUnit = "in", targetUnit = "in") {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
-  const src = MM_PER_UNIT[normalizeUnit(fromUnit)] ?? 25.4;
-  const dst = MM_PER_UNIT[normalizeUnit(targetUnit)] ?? 25.4;
+  const src = MM_PER_UNIT[normalizeMeasureUnit(fromUnit)] ?? 25.4;
+  const dst = MM_PER_UNIT[normalizeMeasureUnit(targetUnit)] ?? 25.4;
   return (n * src) / dst;
 }
 
@@ -136,7 +146,7 @@ export function measureBoardDistance(p1, p2, physicalSize, displayUnit) {
       angleDeg: Math.atan2(dyNorm, dxNorm) * (180 / Math.PI),
     };
   }
-  const unit = normalizeUnit(displayUnit ?? physicalSize.unit, physicalSize.unit);
+  const unit = normalizeMeasureUnit(displayUnit ?? physicalSize.unit, physicalSize.unit);
   const dx = boardToUnit(dxNorm, "x", physicalSize, unit);
   const dy = boardToUnit(dyNorm, "y", physicalSize, unit);
   const distance = Math.hypot(dx, dy);
@@ -158,6 +168,9 @@ export function formatDistance(distance, unit = "in", decimals = 1) {
   if (unit === "in") return `${formatted}"`;
   if (unit === "cm") return `${formatted} cm`;
   if (unit === "mm") return `${Math.round(distance)} mm`;
+  if (unit === "ft") return `${Math.abs(distance - Math.round(distance)) < 0.05 ? Math.round(distance) : formatted} ft`;
+  if (unit === "m") return `${formatted} m`;
+  if (unit === "sq") return `${formatted} sq`;
   return `${distance.toFixed(2)}`;
 }
 

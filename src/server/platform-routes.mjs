@@ -22,6 +22,7 @@ import {
   createBattlemapLibraryService,
 } from "./battlemap-library.mjs";
 import { createBattlemapSourcesService } from "./battlemap-sources.mjs";
+import { detectAiHardware } from "./ai-hardware.mjs";
 
 export function createPlatformRouteHandler({
   platformService,
@@ -974,6 +975,14 @@ export function createPlatformRouteHandler({
         const targetBoardId = body.boardId || boardId;
         const baseDetectionOptions = platformService.setBaseDetectionOptions(targetBoardId, body.options ?? body);
         sendJson(res, 200, { ok: true, baseDetectionOptions, snapshot: platformService.getSnapshot(targetBoardId) });
+        return true;
+      }
+
+      // GET /api/platform/ai/hardware — probe server GPU & VRAM across NVIDIA/AMD/Intel/Apple for local AI model gating
+      if (routePath === "/api/platform/ai/hardware" && req.method === "GET") {
+        const forceRefresh = searchParams.get("refresh") === "1" || searchParams.get("refresh") === "true";
+        const hardware = await detectAiHardware({ forceRefresh });
+        sendJson(res, 200, { ok: true, hardware });
         return true;
       }
 

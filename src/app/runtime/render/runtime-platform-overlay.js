@@ -29,6 +29,10 @@ import {
 import {
   resolveBoardBrushAnimations,
 } from "../../lib/domain/brush-animations.js";
+import {
+  renderRealisticBrushShader,
+  renderRealisticFogShader,
+} from "./runtime-fx-shader-engine.js";
 
 let snapshot = null;
 let clientRole = "player-a";
@@ -365,6 +369,12 @@ function drawBattlemapBackground(c, width, height, output) {
 function drawFogAnimationLayer(fc, width, height, effect, now, output) {
   const t = now * 0.001;
   fc.save();
+  // Prefer photorealistic GPU WebGL2 atmospheric Fog shaders (volumetric clouds, smoldering embers,
+  // forked storm lightning, cracked glacial frost, corrosive miasma, eldritch rifts, abyss void).
+  if (renderRealisticFogShader(fc, { effect, width, height, timeSec: t })) {
+    fc.restore();
+    return;
+  }
   if (effect === "mist") {
     fc.fillStyle = output ? "#030712" : "#020617";
     fc.fillRect(0, 0, width, height);
@@ -1850,7 +1860,7 @@ function drawFxBrushStamp(c, stamp, width, height, now, output, isSelected) {
     if (py < minY) minY = py;
     if (py > maxY) maxY = py;
   }
-  const pad = Math.ceil(brushPx * 0.95 + 16);
+  const pad = Math.ceil(brushPx * 1.18 + 26);
   const bx = Math.max(0, Math.floor(minX - pad));
   const by = Math.max(0, Math.floor(minY - pad));
   const bx2 = Math.min(width, Math.ceil(maxX + pad));
@@ -1866,22 +1876,45 @@ function drawFxBrushStamp(c, stamp, width, height, now, output, isSelected) {
   const ec = fxBrushWorkOffscreen.getContext("2d");
   if (!ec) return;
 
+  const maskCanvas = getOrBuildBrushMask(stamp, pts, bx, by, bw, bh, width, height, brushPx, cfg.softEdge);
+  const t = (now * 0.001) * Math.max(0.1, Number(cfg.speed) || 1);
+  const intensity = Math.max(0.15, Math.min(2.0, Number(cfg.intensity) || 1.0));
+  const rgb1 = hexToRgbTriplet(cfg.color, [255, 107, 26]);
+  const rgb2 = hexToRgbTriplet(cfg.secondaryColor, [253, 224, 71]);
+
   ec.save();
   ec.clearRect(0, 0, bw, bh);
   ec.beginPath();
   ec.rect(0, 0, bw, bh);
   ec.clip();
-  renderBrushEffectPattern(ec, bw, bh, cfg, now, bx, by);
 
-  const maskCanvas = getOrBuildBrushMask(stamp, pts, bx, by, bw, bh, width, height, brushPx, cfg.softEdge);
-  ec.globalCompositeOperation = "destination-in";
-  ec.drawImage(maskCanvas, 0, 0);
+  // For coded realistic VFX brushes, run the GPU WebGL2 shader with the stroke mask passed directly
+  // so flame tongues, blood splatter, frost crystals, lava crust & smoke erode the edge organically!
+  const usedShader = cfg.assetType !== "mp4" && renderRealisticBrushShader(ec, {
+    effect: cfg.effect || "fire",
+    width: bw,
+    height: bh,
+    offsetX: bx,
+    offsetY: by,
+    timeSec: t,
+    intensity,
+    brushPx,
+    rgb1,
+    rgb2,
+    maskCanvas,
+  });
+
+  if (!usedShader) {
+    renderBrushEffectPattern(ec, bw, bh, cfg, now, bx, by);
+    ec.globalCompositeOperation = "destination-in";
+    ec.drawImage(maskCanvas, 0, 0);
+  }
   ec.restore();
 
   c.save();
   c.globalAlpha = Math.max(0.05, Math.min(1, cfg.opacity * (cfg.enabled ? 1 : 0.35)));
   const validBlends = new Set(["screen", "lighter", "source-over", "multiply"]);
-  c.globalCompositeOperation = validBlends.has(cfg.blendMode) ? cfg.blendMode : "screen";
+  c.globalCompositeOperation = validBlends.has(cfg.blendMode) ? cfg.blendMode : "source-over";
   c.drawImage(fxBrushWorkOffscreen, 0, 0, bw, bh, bx, by, bw, bh);
   c.restore();
 
@@ -1930,21 +1963,41 @@ function renderBrushEffectPreview(canvas, animDef, now = performance.now()) {
   }
   const ec = fxBrushWorkOffscreen.getContext("2d");
   if (ec) {
+    const fakeStamp = { id: `preview-${animDef.id || "fx"}-${Math.round(brushPx)}-${animDef.softEdge !== false ? 1 : 0}` };
+    const maskCanvas = getOrBuildBrushMask(fakeStamp, demoPts, 0, 0, w, h, w, h, brushPx, animDef.softEdge !== false);
+    const t = (now * 0.001) * Math.max(0.1, Number(animDef.speed) || 1);
+    const intensity = Math.max(0.15, Math.min(2.0, Number(animDef.intensity) || 1.0));
+    const rgb1 = hexToRgbTriplet(animDef.color, [255, 107, 26]);
+    const rgb2 = hexToRgbTriplet(animDef.secondaryColor, [253, 224, 71]);
+
     ec.save();
     ec.clearRect(0, 0, w, h);
     ec.beginPath();
     ec.rect(0, 0, w, h);
     ec.clip();
-    renderBrushEffectPattern(ec, w, h, animDef, now, 0, 0);
-    const fakeStamp = { id: `preview-${animDef.id || "fx"}-${Math.round(brushPx)}-${animDef.softEdge !== false ? 1 : 0}` };
-    const maskCanvas = getOrBuildBrushMask(fakeStamp, demoPts, 0, 0, w, h, w, h, brushPx, animDef.softEdge !== false);
-    ec.globalCompositeOperation = "destination-in";
-    ec.drawImage(maskCanvas, 0, 0);
+    const usedShader = animDef.assetType !== "mp4" && renderRealisticBrushShader(ec, {
+      effect: animDef.effect || "fire",
+      width: w,
+      height: h,
+      offsetX: 0,
+      offsetY: 0,
+      timeSec: t,
+      intensity,
+      brushPx,
+      rgb1,
+      rgb2,
+      maskCanvas,
+    });
+    if (!usedShader) {
+      renderBrushEffectPattern(ec, w, h, animDef, now, 0, 0);
+      ec.globalCompositeOperation = "destination-in";
+      ec.drawImage(maskCanvas, 0, 0);
+    }
     ec.restore();
 
     ctx.globalAlpha = Math.max(0.05, Math.min(1, Number(animDef.opacity) || 0.9));
     const validBlends = new Set(["screen", "lighter", "source-over", "multiply"]);
-    ctx.globalCompositeOperation = validBlends.has(animDef.blendMode) ? animDef.blendMode : "screen";
+    ctx.globalCompositeOperation = validBlends.has(animDef.blendMode) ? animDef.blendMode : "source-over";
     ctx.drawImage(fxBrushWorkOffscreen, 0, 0, w, h, 0, 0, w, h);
   }
   ctx.restore();

@@ -859,7 +859,9 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         brStillSameNode,
         gridStillSameNode,
         summaryTitle: sum.querySelector("span")?.textContent?.trim() || "",
-        hasDuplicateMaskPad: Boolean(document.getElementById("platform-bm-pad-range") || document.getElementById("platform-bm-blackout-btn")),
+        hasDuplicateMaskPad: Boolean(document.getElementById("platform-bm-pad-range")),
+        hasCutOutFiguresToggle: document.getElementById("platform-bm-mask-figures-toggle")?.getAttribute("aria-checked") === "true",
+        liveTrackLabel: document.querySelector("#platform-live-track .dashboard-switch-label")?.childNodes?.[0]?.textContent?.trim() || "",
       };
     });
     assert.deepEqual(bmDrawerState, {
@@ -872,7 +874,23 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       gridStillSameNode: true,
       summaryTitle: "Map display",
       hasDuplicateMaskPad: false,
-    }, `Battlemap drawer & live range sliders must work without DOM teardown or duplicate mask pad: ${JSON.stringify(bmDrawerState)}`);
+      hasCutOutFiguresToggle: true,
+      liveTrackLabel: "Figure detection",
+    }, `Battlemap drawer & Figure detection / Cut out figures split must match spec: ${JSON.stringify(bmDrawerState)}`);
+
+    // Verify Measure tool exposes selectable display units (in, cm, mm, ft, m, sq) and persists unit on created rulers!
+    await page.click('button[data-tool-id="ruler"]');
+    await wait(150);
+    const measureUnits = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#platform-measure-unit-chips button[data-measure-unit]')).map(b => b.dataset.measureUnit));
+    assert.deepEqual(measureUnits, ["in", "cm", "mm", "ft", "m", "sq"], "Measure tool must allow choosing display unit");
+    await page.click('#platform-measure-unit-chips button[data-measure-unit="cm"]');
+    await wait(120);
+    const cmActive = await page.evaluate(() =>
+      document.querySelector('#platform-measure-unit-chips button[data-measure-unit="cm"]')?.getAttribute("aria-pressed"));
+    assert.equal(cmActive, "true", "Selecting cm unit in Measure tool must mark cm active");
+    await page.click('button[data-tool-id="ruler"]');
+    await wait(100);
 
     // Verify server ACTUALLY received the Grid Opacity live `input` update (even without `change`!)
     const liveGridSnap = await (await fetch(`http://127.0.0.1:${port}/api/platform/state?boardId=wargame`)).json();
@@ -1220,6 +1238,92 @@ cv2.imwrite(out_dir + "/cam_arms.jpg", cam)
     assert.ok(Array.isArray(armDet.holesNorm) && armDet.holesNorm.length >= 1,
       `Closed arm loop must preserve inner hole in holesNorm, got ${JSON.stringify(armDet.holesNorm)}`);
     assert.equal(inPoly([480 / 960, 234 / 540], armDet.holesNorm[0]), true, "Center of inner loop hole must lie inside holesNorm[0]");
+
+    // Frame 4-6: Small 25mm miniature on the RIGHT side of a 59" table alongside a large miniature!
+    // Must detect reliably on Frame 1, stay 100% LOCKED during closed-loop blackout (no ping-pong!),
+    // and unmask immediately when removed!
+    const smallGenCode = `
+import cv2, numpy as np, sys
+out_dir = sys.argv[1]
+W, H = 960, 540
+rng = np.random.default_rng(77)
+bm = np.full((H, W, 3), (75, 165, 115), dtype=np.uint8)
+# Subtle cobblestone variation across table
+noise = rng.integers(-14, 15, size=(H, W, 3), dtype=np.int16)
+bm = np.clip(bm.astype(np.int16) + noise, 20, 240).astype(np.uint8)
+cv2.imwrite(out_dir + "/bm_small.jpg", bm)
+ref = np.full((H, W, 3), 185, dtype=np.uint8)
+cv2.imwrite(out_dir + "/ref_small.jpg", ref)
+
+def render_cam(proj, has_large=True, has_small=True, cam_noise_seed=1):
+    r = np.random.default_rng(cam_noise_seed)
+    # Realistic dimmer ambient room (amb ~ 62) with slightly dimmer right-side vignette
+    xx = np.linspace(1.0, 0.86, W, dtype=np.float32)[None, :, None]
+    amb = np.full((H, W, 3), 62.0, dtype=np.float32) * xx
+    cam = amb + 0.56 * xx * cv2.GaussianBlur(proj.astype(np.float32), (3, 3), 0.7)
+    if has_large:
+        cv2.circle(cam, (240, 270), 26, (20.0, 22.0, 20.0), -1)
+    if has_small:
+        # Small 25mm miniature (~15px diameter at 960px on a 59" table!) positioned on the RIGHT side!
+        cv2.circle(cam, (855, 290), 8, (22.0, 24.0, 22.0), -1)
+    cam += r.normal(0.0, 1.5, size=cam.shape)
+    return np.clip(cam, 0, 255).astype(np.uint8)
+
+cv2.imwrite(out_dir + "/cam_small_1.jpg", render_cam(bm, True, True, 1))
+bm_blk = bm.copy()
+cv2.circle(bm_blk, (240, 270), 30, (0, 0, 0), -1)
+cv2.circle(bm_blk, (855, 290), 12, (0, 0, 0), -1)
+cv2.imwrite(out_dir + "/cam_small_2_blackout_still.jpg", render_cam(bm_blk, True, True, 2))
+cv2.imwrite(out_dir + "/cam_small_3_small_removed.jpg", render_cam(bm_blk, True, False, 3))
+`;
+    const pySmall = spawn(pyBin, ["-c", smallGenCode, tmpDir]);
+    await new Promise((resolve, reject) => {
+      pySmall.once("exit", code => code === 0 ? resolve() : reject(new Error(`smallGen exited ${code}`)));
+    });
+    const rSmall1 = await vision.detectBasesFromJpeg(fs.readFileSync(path.join(tmpDir, "cam_small_1.jpg")), {
+      mode: "foreground-mask",
+      battlemapPath: path.join(tmpDir, "bm_small.jpg"),
+      battlemapKey: "synth-small-right-1",
+      battlemapFit: "stretch",
+      tableRefPath: path.join(tmpDir, "ref_small.jpg"),
+      boardWidthIn: 59.2,
+      boardHeightIn: 31.8,
+    });
+    assert.equal(rSmall1.ok, true);
+    assert.equal(rSmall1.detections.length, 2, `Must detect BOTH large and small right-side 25mm miniature, got ${JSON.stringify(rSmall1.detections)}`);
+    const hasRightMini1 = rSmall1.detections.some(d => d.cx > 0.82 && Math.abs(d.cy - 290 / 540) < 0.08);
+    assert.equal(hasRightMini1, true, `Small 25mm miniature on the right side must be detected: ${JSON.stringify(rSmall1.detections)}`);
+
+    // Closed-loop frame while BOTH remain stationary under blackout -> BOTH must stay locked (0 flicker!)
+    const rSmall2 = await vision.detectBasesFromJpeg(fs.readFileSync(path.join(tmpDir, "cam_small_2_blackout_still.jpg")), {
+      mode: "foreground-mask",
+      battlemapPath: path.join(tmpDir, "bm_small.jpg"),
+      battlemapKey: "synth-small-right-1",
+      battlemapFit: "stretch",
+      tableRefPath: path.join(tmpDir, "ref_small.jpg"),
+      prevBlackoutPolys: rSmall1.detections.map(d => d.polyNorm),
+      prevBlackoutPadMm: 1.5,
+      boardWidthIn: 59.2,
+      boardHeightIn: 31.8,
+    });
+    assert.equal(rSmall2.ok, true);
+    assert.equal(rSmall2.detections.length, 2, `Small right-side miniature must stay locked stably during closed-loop blackout, got ${JSON.stringify(rSmall2.detections)}`);
+
+    // Remove small right-side miniature -> must unmask immediately while large figure stays masked!
+    const rSmall3 = await vision.detectBasesFromJpeg(fs.readFileSync(path.join(tmpDir, "cam_small_3_small_removed.jpg")), {
+      mode: "foreground-mask",
+      battlemapPath: path.join(tmpDir, "bm_small.jpg"),
+      battlemapKey: "synth-small-right-1",
+      battlemapFit: "stretch",
+      tableRefPath: path.join(tmpDir, "ref_small.jpg"),
+      prevBlackoutPolys: rSmall2.detections.map(d => d.polyNorm),
+      prevBlackoutPadMm: 1.5,
+      boardWidthIn: 59.2,
+      boardHeightIn: 31.8,
+    });
+    assert.equal(rSmall3.ok, true);
+    assert.equal(rSmall3.detections.length, 1, `Removed small miniature must unmask cleanly while large figure stays masked, got ${JSON.stringify(rSmall3.detections)}`);
+    assert.ok(rSmall3.detections[0].cx < 0.4, "Remaining masked figure must be the left large miniature");
   } finally {
     vision.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

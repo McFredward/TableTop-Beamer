@@ -7,6 +7,7 @@ import {
   BRUSH_EFFECT_KINDS,
 } from "./brush-animations.js";
 import {
+  normalizeMeasureUnit,
   normalizeObjectStates,
   normalizeUnit,
   RENDER_PLANES,
@@ -80,7 +81,7 @@ export function normalizeRuler(raw, now = Date.now()) {
     color: safeColor(raw.color, "#38bdf8"),
     start: [Number(raw.start[0]), Number(raw.start[1])],
     end: [Number(raw.end[0]), Number(raw.end[1])],
-    unit: raw.unit === "norm" ? "norm" : normalizeUnit(raw.unit, "in"),
+    unit: raw.unit === "norm" ? "norm" : normalizeMeasureUnit(raw.unit, "in"),
     rangeBands,
     checkLoS: raw.checkLoS === true,
     persistent: raw.persistent === true,

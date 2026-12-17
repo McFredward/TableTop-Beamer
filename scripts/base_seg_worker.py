@@ -566,8 +566,11 @@ class ForegroundObjectMasker:
         prev_c = cv2.resize(prev_mask, (cW, cH), interpolation=cv2.INTER_NEAREST) if prev_mask is not None else None
         motion_c = cv2.resize(motion_mask, (cW, cH), interpolation=cv2.INTER_NEAREST)
 
+        # Compute both ±2px (±6mm, immune to heavy jitter) and ±1px (±3mm, preserves small 20-32mm minis!)
         min_dark_c = np.full((cH, cW), 999.0, dtype=np.float32)
         min_bright_c = np.full((cH, cW), 999.0, dtype=np.float32)
+        min_dark_1c = np.full((cH, cW), 999.0, dtype=np.float32)
+        min_bright_1c = np.full((cH, cW), 999.0, dtype=np.float32)
         for dy in (-2, -1, 0, 1, 2):
             for dx in (-2, -1, 0, 1, 2):
                 sh_l = np.roll(np.roll(p_luma_c, dy, axis=0), dx, axis=1)
@@ -575,22 +578,28 @@ class ForegroundObjectMasker:
                 min_dark_c = np.minimum(min_dark_c, dark)
                 bright = np.maximum(0.0, c_luma_c - sh_l)
                 min_bright_c = np.minimum(min_bright_c, bright)
+                if abs(dx) <= 1 and abs(dy) <= 1:
+                    min_dark_1c = np.minimum(min_dark_1c, dark)
+                    min_bright_1c = np.minimum(min_bright_1c, bright)
 
         # Combine: primary signal is physical darkness occlusion; ONLY on genuinely very dark
         # non-UI map patches (b_luma < 0.20, c_luma < 0.78) allow bright white minis to trigger too.
         if has_battlemap:
             dark_zone_c = (b_luma_c < 0.20) & (p_luma_c < 0.35) & (c_luma_c < 0.78)
             score_c = np.where(dark_zone_c, np.maximum(min_dark_c, min_bright_c * 0.55), min_dark_c)
+            score_1c = np.where(dark_zone_c, np.maximum(min_dark_1c, min_bright_1c * 0.55), min_dark_1c)
         else:
             score_c = min_dark_c
+            score_1c = min_dark_1c
 
-        # Keep a slim border trim so miniatures near table rims are still masked accurately
-        score_c[:4, :] = 0.0
-        score_c[-3:, :] = 0.0
-        score_c[:, :4] = 0.0
-        score_c[:, -4:] = 0.0
-        if fog_c is not None:
-            score_c[fog_c > 127] = 0.0
+        # Keep a slim border trim so miniatures near table rims (including right side!) are masked reliably
+        for arr in (score_c, score_1c):
+            arr[:3, :] = 0.0
+            arr[-3:, :] = 0.0
+            arr[:, :3] = 0.0
+            arr[:, -3:] = 0.0
+            if fog_c is not None:
+                arr[fog_c > 127] = 0.0
 
         interior = score_c[8:-8, 8:-8]
         if fog_c is not None:
@@ -602,38 +611,62 @@ class ForegroundObjectMasker:
         thr_low = max(0.11, noise_med + 4.5 * noise_mad)
         fine_thr = max(0.095, noise_med + 3.6 * noise_mad)
 
-        seed_c = cv2.morphologyEx((score_c >= thr_high).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-        grow_c = cv2.morphologyEx((score_c >= thr_low).astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        # Dual-sensitivity seed & grow:
+        #   - Large/normal objects use ±2px score_c with 3x3 opening (zero false positives)
+        #   - Small 20-32mm miniatures use ±1px score_1c (so ±6mm shift doesn't erase them!)
+        #     and previously locked objects get closed-loop hysteresis inside active blackouts!
+        seed_large_c = cv2.morphologyEx((score_c >= thr_high).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        seed_small_c = (score_1c >= max(0.22, thr_high * 1.06)).astype(np.uint8)
+        if prev_c is not None:
+            seed_prev_c = ((score_1c >= max(0.13, thr_high * 0.68)) & (prev_c > 127)).astype(np.uint8)
+            seed_c = np.maximum(np.maximum(seed_large_c, seed_small_c), seed_prev_c)
+            grow_raw = (score_c >= thr_low) | (score_1c >= max(0.145, thr_low * 1.25)) | ((score_1c >= max(0.09, thr_low * 0.78)) & (prev_c > 127))
+        else:
+            seed_c = np.maximum(seed_large_c, seed_small_c)
+            grow_raw = (score_c >= thr_low) | (score_1c >= max(0.145, thr_low * 1.25))
+        grow_c = cv2.morphologyEx(grow_raw.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
 
         num_l, labels_c, stats_c, centroids_c = cv2.connectedComponentsWithStats(grow_c, connectivity=8)
         detections = []
+        det_luma_meta = []
         active_moving_area = int(np.count_nonzero(motion_mask))
-        # Track motion touching previously masked regions (for dark-room unmask probing)
+        # Track motion touching previously masked regions (for closed-loop unmask probing)
         if self._motion_touched_mask is None or self._motion_touched_mask.shape != (H, W):
             self._motion_touched_mask = np.zeros((H, W), dtype=np.uint8)
-        if active_moving_area > 160:
+        if active_moving_area > 120:
             self._motion_touched_mask = cv2.bitwise_or(self._motion_touched_mask, motion_mask)
 
         # If a large hand/arm is actively sweeping across the table, hold previous masks steady!
         if active_moving_area > int(W * H * 0.06) and self._prev_output_dets:
-            return self._prev_output_dets, (time.perf_counter() - t0) * 1000.0, "foreground-motion-hold"
+            return [m["det"] for m in self._prev_output_dets], (time.perf_counter() - t0) * 1000.0, "foreground-motion-hold"
 
         neigh_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
         attach_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
 
         for lbl in range(1, num_l):
             area_c = int(stats_c[lbl, cv2.CC_STAT_AREA])
-            if area_c < 16 or area_c > int(cW * cH * 0.25):
+            if area_c < 8 or area_c > int(cW * cH * 0.25):
                 continue
             comp_c = (labels_c == lbl)
+            was_prev = prev_c is not None and int(np.count_nonzero((prev_c > 127) & comp_c)) > max(2, int(area_c * 0.20))
             seed_px = int(np.count_nonzero(seed_c & comp_c))
-            peak = float(score_c[comp_c].max())
-            if seed_px < 9 or peak < max(0.24, thr_high * 1.10):
-                continue
+            peak_2 = float(score_c[comp_c].max())
+            peak_1 = float(score_1c[comp_c].max())
+            peak = max(peak_2, peak_1)
+
+            if was_prev:
+                # Hysteresis for already-masked miniatures (blackout lowers projected luminance inside the mask!)
+                if seed_px < 2 or peak < max(0.13, thr_high * 0.68):
+                    continue
+            else:
+                # Small new miniature (area_c 8..44) needs a crisp ±1px core; Stage B 960px verifies silhouette!
+                min_seed = 4 if area_c < 45 else 7
+                min_peak = max(0.22, thr_high * 1.06) if area_c < 45 else max(0.24, thr_high * 1.10)
+                if seed_px < min_seed or peak < min_peak:
+                    continue
 
             # Hand / moving-object gate: ignore brand-new blobs that are actively moving right now
             overlap_motion_c = int(np.count_nonzero((motion_c > 0) & comp_c))
-            was_prev = prev_c is not None and int(np.count_nonzero((prev_c > 127) & comp_c)) > int(area_c * 0.25)
             if not was_prev and overlap_motion_c > int(area_c * 0.40):
                 continue
 
@@ -706,7 +739,8 @@ class ForegroundObjectMasker:
                 if np.any(other_roi):
                     neigh_roi[cv2.dilate(other_roi, attach_kernel) > 0] = 0
 
-                fine_cand = ((fine_score >= fine_thr).astype(np.uint8)) & neigh_roi
+                eff_fine_thr = max(0.075, fine_thr * 0.80) if was_prev else fine_thr
+                fine_cand = ((fine_score >= eff_fine_thr).astype(np.uint8)) & neigh_roi
                 n_fc, flabels, fstats, _ = cv2.connectedComponentsWithStats(fine_cand, connectivity=8)
                 core_mask = np.zeros((rh, rw), dtype=np.uint8)
                 for fl in range(1, n_fc):
@@ -717,14 +751,20 @@ class ForegroundObjectMasker:
                     # Also keep close limb tips (e.g. narrow sword/spear tip with 1-2px optical pinch)
                     core_near = cv2.dilate(core_mask, attach_kernel)
                     for fl in range(1, n_fc):
-                        if fstats[fl, cv2.CC_STAT_AREA] < 12:
+                        if fstats[fl, cv2.CC_STAT_AREA] < 10:
                             continue
                         f_comp = (flabels == fl)
                         if not np.any(core_mask & f_comp) and np.any(f_comp & (core_near > 0)):
                             core_mask[f_comp] = 1
 
                 fine_area = int(np.count_nonzero(core_mask))
-                if fine_area >= 32:
+                min_fine_area = 16 if was_prev else 22
+                # Small newly detected blobs MUST prove a crisp 960px core (blocks single-pixel jitter!)
+                if not was_prev and area_c < 45:
+                    fine_peak = float(fine_score[core_mask > 0].max()) if fine_area > 0 else 0.0
+                    if fine_area < 22 or fine_peak < max(0.21, thr_high * 0.98):
+                        continue
+                if fine_area >= min_fine_area:
                     cnts, hier = cv2.findContours(core_mask * 255, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
                     if cnts and hier is not None:
                         hier0 = hier[0]
@@ -800,28 +840,53 @@ class ForegroundObjectMasker:
             }
             if holes_norm:
                 det_obj["holesNorm"] = holes_norm
+            # Record mean camera luminance inside this figure for closed-loop stationary-lock stability!
+            obj_entry = {"outer": poly_norm, "holes": holes_norm}
+            obj_mask = self._rasterize_polys([obj_entry], W, H, pad_px=0)
+            obj_mean_luma = float(c_luma[obj_mask > 127].mean()) if np.any(obj_mask > 127) else float(c_luma_c[comp_c].mean())
             detections.append(det_obj)
+            det_luma_meta.append({"det": det_obj, "meanLuma": obj_mean_luma})
 
-        # Dark-room closed-loop safeguard: if ambient table is very dark (<0.15) and a previously
-        # masked blob had ZERO motion in its neighborhood, preserve it until motion touches it!
-        if has_battlemap and amb_mean < 0.15 and prev_polys and self._prev_output_dets:
-            for prev_det in self._prev_output_dets:
+        # Closed-loop stationary-lock safeguard (ALL room lighting levels, crucial for small figures!):
+        # Once a miniature is masked by black projection (prev_mask), the expected signal drops from
+        # (projector - mini) down to (ambient - mini). For small 20-32mm minis this can oscillate near
+        # threshold if unchecked. Whenever NO motion touched the figure's neighborhood AND the camera
+        # luminance inside its polygon stayed identically dark as when it was detected, keep it locked!
+        # The moment a hand lifts/moves it (motion_mask hits OR empty-table brightness jumps up), it unmasks immediately!
+        if has_battlemap and prev_polys and self._prev_output_dets:
+            for prev_meta in self._prev_output_dets:
+                prev_det = prev_meta["det"]
+                prev_mean_luma = float(prev_meta.get("meanLuma", 0.0))
                 p_poly = prev_det.get("polyNorm")
                 if not p_poly:
                     continue
-                p_entry = {"outer": p_poly, "holes": prev_det.get("holesNorm") or []}
-                p_mask = self._rasterize_polys([p_entry], W, H, pad_px=8)
-                touched = int(np.count_nonzero((self._motion_touched_mask > 0) & (p_mask > 0))) > 60
                 already_found = any(
-                    math.hypot((d["cx"] - prev_det["cx"]) * board_w_in, (d["cy"] - prev_det["cy"]) * board_h_in) < 1.2
+                    math.hypot((d["cx"] - prev_det["cx"]) * board_w_in, (d["cy"] - prev_det["cy"]) * board_h_in) < 1.1
                     for d in detections
                 )
-                if not already_found and not touched:
+                if already_found:
+                    continue
+                p_entry = {"outer": p_poly, "holes": prev_det.get("holesNorm") or []}
+                p_mask_exact = self._rasterize_polys([p_entry], W, H, pad_px=0)
+                p_mask_pad = self._rasterize_polys([p_entry], W, H, pad_px=8)
+                inside_px = int(np.count_nonzero(p_mask_exact > 127))
+                if inside_px < 10:
+                    continue
+                touched_px = int(np.count_nonzero((self._motion_touched_mask > 0) & (p_mask_pad > 0)))
+                touched = touched_px > max(18, int(inside_px * 0.14))
+                if touched:
+                    continue
+                cur_mean_luma = float(c_luma[p_mask_exact > 127].mean())
+                cur_pred_luma = float(p_luma[p_mask_exact > 127].mean())
+                # Keep locked only if image inside mask stayed unchanged & physically darker than empty ambient table
+                unchanged_dark = abs(cur_mean_luma - prev_mean_luma) < 0.045 and (amb_mean < 0.16 or cur_mean_luma < cur_pred_luma - 0.055)
+                if unchanged_dark:
                     detections.append(prev_det)
-        if active_moving_area <= 160:
+                    det_luma_meta.append({"det": prev_det, "meanLuma": prev_mean_luma})
+        if active_moving_area <= 120:
             self._motion_touched_mask.fill(0)
 
-        self._prev_output_dets = detections
+        self._prev_output_dets = det_luma_meta
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return detections, elapsed_ms, "foreground-mask"
 

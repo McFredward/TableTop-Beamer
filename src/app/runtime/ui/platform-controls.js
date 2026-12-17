@@ -13,6 +13,7 @@ import {
   formatDistance,
   generateParametricPolygon,
   measureBoardDistance,
+  normalizeMeasureUnit,
   normalizePlatformFeatures,
   toUnit,
   unitToBoard,
@@ -173,6 +174,45 @@ const DETECTED_SHAPE_LABELS = Object.freeze({
   polygon: "Custom shape",
   unknown: "Not calibrated yet",
 });
+
+const MEASURE_UNIT_PREF_KEY = "tt-beamer.measure-unit.v1";
+const MEASURE_UNIT_OPTIONS = Object.freeze([
+  { id: "in", label: 'in (")', title: "Inches (physical table inches)" },
+  { id: "cm", label: "cm", title: "Centimeters (physical table cm)" },
+  { id: "mm", label: "mm", title: "Millimeters (physical table mm)" },
+  { id: "ft", label: "ft", title: 'RPG Feet (5 ft per 1" square — D&D / Pathfinder)' },
+  { id: "m", label: "m", title: 'RPG Meters (1.5 m per 1" square — Metric RPG)' },
+  { id: "sq", label: "sq", title: 'Grid Squares (1 sq per 1" square)' },
+]);
+
+function loadPreferredMeasureUnit() {
+  try {
+    const raw = window.localStorage.getItem(MEASURE_UNIT_PREF_KEY);
+    return raw ? normalizeMeasureUnit(raw, null) : null;
+  } catch {
+    return null;
+  }
+}
+
+let selectedMeasureUnit = loadPreferredMeasureUnit(); // null -> follows board physicalSize.unit
+
+function getSelectedMeasureUnit() {
+  if (selectedMeasureUnit) return normalizeMeasureUnit(selectedMeasureUnit, "in");
+  return normalizeMeasureUnit(snapshot?.config?.physicalSize?.unit || "in", "in");
+}
+
+function setSelectedMeasureUnit(unitId) {
+  selectedMeasureUnit = normalizeMeasureUnit(unitId, "in");
+  try { window.localStorage.setItem(MEASURE_UNIT_PREF_KEY, selectedMeasureUnit); } catch {}
+}
+
+function getMeasureRangeBandsForUnit(unit) {
+  if (unit === "cm") return [15, 30, 45, 60];
+  if (unit === "mm") return [100, 200, 300, 400];
+  if (unit === "ft") return [30, 60, 90, 120];
+  if (unit === "m") return [9, 18, 27, 36];
+  return [6, 12, 18, 24];
+}
 
 let activeBoardId = null;
 let snapshot = null;
@@ -792,17 +832,21 @@ function stabilizeAnonymousBases(prevBases = [], rawDetections = [], physicalSiz
     if (bestIdx >= 0) {
       usedPrev.add(bestIdx);
       const p = prevBases[bestIdx];
-      // 0.25" stillness hysteresis: stationary minis lock rock-solid!
+      // 0.25" stillness hysteresis + calmer contour updates for small minis (prevents rim jitter!)
       const moved = bestDistIn >= 0.25;
       const radChanged = Math.abs(radiusIn - p.radiusIn) >= 0.12;
       const holesChanged = (holesNorm?.length ?? 0) !== (p.holesNorm?.length ?? 0);
-      const polyUpdated = Boolean(polyNorm && (!p.polyNorm || moved || holesChanged || Math.abs(polyNorm.length - p.polyNorm.length) >= 4));
+      const isSmall = Math.min(radiusIn, p.radiusIn || radiusIn) < 0.85;
+      const polyLenDelta = p.polyNorm && polyNorm ? Math.abs(polyNorm.length - p.polyNorm.length) : 99;
+      const polyUpdated = Boolean(polyNorm && (!p.polyNorm || moved || holesChanged || radChanged || polyLenDelta >= (isSmall ? 6 : 4)));
       next.push({
         id: p.id,
         x: moved ? Number(rx.toFixed(4)) : p.x,
         y: moved ? Number(ry.toFixed(4)) : p.y,
         radiusIn: radChanged ? Number(radiusIn.toFixed(3)) : p.radiusIn,
         conf: Number(conf.toFixed(2)),
+        _hits: Math.min(10, (p._hits || 1) + 1),
+        _missed: 0,
         ...(polyUpdated ? { polyNorm } : (p.polyNorm ? { polyNorm: p.polyNorm } : {})),
         ...(polyUpdated ? (holesNorm?.length ? { holesNorm } : {}) : (p.holesNorm?.length ? { holesNorm: p.holesNorm } : {})),
       });
@@ -813,9 +857,23 @@ function stabilizeAnonymousBases(prevBases = [], rawDetections = [], physicalSiz
         y: Number(ry.toFixed(4)),
         radiusIn: Number(radiusIn.toFixed(3)),
         conf: Number(conf.toFixed(2)),
+        _hits: 1,
+        _missed: 0,
         ...(polyNorm ? { polyNorm } : {}),
         ...(holesNorm?.length ? { holesNorm } : {}),
       });
+    }
+  }
+
+  // 2-frame miss-grace for previously established figures (especially small 20-32mm minis!)
+  // Eliminates single-frame dropout flicker from camera/DLP banding while still unmasking cleanly on removal.
+  for (let j = 0; j < prevBases.length; j++) {
+    if (usedPrev.has(j)) continue;
+    const p = prevBases[j];
+    const hits = Number(p._hits) || 1;
+    const missed = (Number(p._missed) || 0) + 1;
+    if (hits >= 2 && missed <= 2) {
+      next.push({ ...p, _missed: missed });
     }
   }
   return next;
@@ -932,8 +990,8 @@ async function runAnonymousBaseScan({ silent = false } = {}) {
     }
     if (!silent) {
       setStatus(stabilized.length
-        ? `Masked ${stabilized.length} object${stabilized.length === 1 ? "" : "s"} on table.`
-        : "Auto-mask active — no objects detected on table yet.");
+        ? `Detected ${stabilized.length} figure${stabilized.length === 1 ? "" : "s"} on table.`
+        : "Figure detection active — no figures detected on table yet.");
     }
   } catch {
     /* ignore transient camera/timeout errors while polling */
@@ -954,21 +1012,18 @@ function toggleBaseDetection() {
         body: { boardId: activeBoardId, bases: [] },
       }).then(res => { if (res?.snapshot) applySnapshot(res.snapshot); }).catch(() => {});
     }
-    setStatus("Figure mask off.");
+    setStatus("Figure detection off.");
     renderDashboardPanel();
     return;
   }
   if (!hasConnectedCamera()) {
-    setStatus("Requires an active camera to enable Figure mask.");
+    setStatus("Requires an active camera to enable Figure detection.");
     return;
   }
-  // Enabling Figure mask at the top automatically ensures battlemap blackout is active (no duplicate switch needed!)
-  if (snapshot?.baseDetectionOptions?.blackoutBases === false || snapshot?.battlemap?.blackoutBases === false) {
-    void updateBaseDetectionOptions({ blackoutBases: true });
-  }
+  // Keep user's explicit Map display "Mask figures" setting intact (defaults to true)
   void runAnonymousBaseScan({ silent: false });
   baseDetectTimer = setInterval(() => void runAnonymousBaseScan({ silent: true }), 1200);
-  setStatus("Figure mask active — cutting out miniature silhouettes automatically.");
+  setStatus("Figure detection active — tracking miniature positions on table.");
   renderDashboardPanel();
 }
 
@@ -1385,8 +1440,8 @@ function syncCameraRowLiveTrackSwitch() {
       liveTrackSwitch.title = !camReady && !isOn
         ? CAMERA_REQUIRED_TOOLTIP
         : (isOn
-          ? "Figure mask is active (fine miniature silhouette cutout & tool snapping) — click to turn off."
-          : "Cut out fine miniature silhouettes from the projected battlemap and snap tools to figures.");
+          ? "Figure detection is active (live camera miniature tracking for snapping & optional battlemap cutout) — click to turn off."
+          : "Detect miniatures on the table via camera for tool snapping and battlemap figure cutout.");
       if (liveTrackInd) {
         liveTrackInd.textContent = !camReady && !isOn
           ? "No camera"
@@ -1964,7 +2019,7 @@ function computeDashboardRenderKey(dockMode) {
   const sel = selectedObject ? `${selectedObject.kind}:${selectedObject.id}` : "";
   const rulers = (snapshot?.rulers ?? []).map(r => {
     const d = measureBoardDistance(r.start, r.end, size, r.unit);
-    return `${r.id}|${r.label || ""}|${r.color}|${d.distance.toFixed(1)}`;
+    return `${r.id}|${r.label || ""}|${r.color}|${r.unit || ""}|${d.distance.toFixed(1)}`;
   }).join(";");
   const stamps = (snapshot?.stamps ?? []).map(s =>
     `${s.id}|${s.label || s.kind}|${s.color}|${s.radius}|${s.dashed ? 1 : 0}`,
@@ -1981,6 +2036,7 @@ function computeDashboardRenderKey(dockMode) {
     hasDashboardTools() ? 1 : 0,
     activeBoardId || "",
     activeTool,
+    getSelectedMeasureUnit(),
     selectedColor,
     selectedRadiusIn,
     selectedRadiusDashed ? 1 : 0,
@@ -2548,6 +2604,30 @@ function renderDashboardPanel({ force = false } = {}) {
       });
       dashOpRow.append(document.createTextNode("Dashboard map"), dashOpRange, dashOpVal);
       bmBody.append(dashOpRow);
+
+      // Dedicated Map Display toggle: whether detected figures should be cut out (masked black) from the projected battlemap (Default: On)
+      const bmBaseOpts = snapshot?.baseDetectionOptions ?? { blackoutBases: true };
+      const maskFigsOn = bm.blackoutBases !== false && bmBaseOpts.blackoutBases !== false;
+      const maskRow = document.createElement("div");
+      maskRow.className = "platform-compact-chips";
+      const maskSwitch = document.createElement("button");
+      maskSwitch.id = "platform-bm-mask-figures-toggle";
+      maskSwitch.type = "button";
+      maskSwitch.setAttribute("role", "switch");
+      maskSwitch.setAttribute("aria-checked", maskFigsOn ? "true" : "false");
+      maskSwitch.className = maskFigsOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+      maskSwitch.textContent = maskFigsOn ? "Cut out figures: On" : "Cut out figures: Off";
+      maskSwitch.title = "Cut out detected physical figures (black silhouette mask) from the projected Battlemap so projector light never hits minis (default: On)";
+      maskSwitch.addEventListener("click", async () => {
+        const nextVal = !maskFigsOn;
+        await updateBaseDetectionOptions({ blackoutBases: nextVal });
+        await setActiveBattlemap({ blackoutBases: nextVal });
+        setStatus(nextVal
+          ? "Battlemap figure cutout enabled (detected figures are masked out)."
+          : "Battlemap figure cutout disabled (map projects continuously across figures).");
+      });
+      maskRow.append(maskSwitch);
+      bmBody.append(maskRow);
     } else {
       const noMapHint = document.createElement("span");
       noMapHint.className = "platform-field-hint";
@@ -2649,7 +2729,44 @@ function renderDashboardPanel({ force = false } = {}) {
       optBox.id = "platform-tool-options";
       optBox.className = "platform-tool-options";
 
-      if (activeTool === "fog") {
+      if (activeTool === "ruler") {
+        const unitRow = document.createElement("div");
+        unitRow.id = "platform-measure-unit-chips";
+        unitRow.className = "platform-compact-chips";
+        const uLbl = document.createElement("span");
+        uLbl.className = "platform-field-hint";
+        uLbl.textContent = "Unit:";
+        unitRow.append(uLbl);
+        const curMeasureUnit = getSelectedMeasureUnit();
+        for (const uo of MEASURE_UNIT_OPTIONS) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.dataset.measureUnit = uo.id;
+          b.className = curMeasureUnit === uo.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = uo.label;
+          b.title = uo.title;
+          b.setAttribute("aria-pressed", curMeasureUnit === uo.id ? "true" : "false");
+          b.addEventListener("click", async () => {
+            setSelectedMeasureUnit(uo.id);
+            // If a ruler is currently selected on the table, immediately update its display unit too!
+            if (selectedObject?.kind === "ruler" && activeBoardId) {
+              const selRuler = (snapshot?.rulers ?? []).find(r => r.id === selectedObject.id);
+              if (selRuler) {
+                const updatedRuler = { ...selRuler, unit: uo.id, rangeBands: getMeasureRangeBandsForUnit(uo.id) };
+                const res = await apiJson("/api/platform/tools/ruler", {
+                  method: "POST",
+                  body: { boardId: activeBoardId, ruler: updatedRuler },
+                }).catch(() => null);
+                if (res?.snapshot) applySnapshot(res.snapshot);
+              }
+            }
+            setStatus(`Measure display unit: ${uo.label}`);
+            renderDashboardPanel();
+          });
+          unitRow.append(b);
+        }
+        optBox.append(unitRow);
+      } else if (activeTool === "fog") {
         const fog = snapshot?.fogOfWar ?? { enabled: false, softEdge: true, dmPeekBattlemap: true, effect: "solid", operations: [] };
         const patchFog = async (patch) => {
           const res = await apiJson("/api/platform/fog", {
@@ -4592,13 +4709,15 @@ function commitMeasurement(startAnchor, endAnchor, isLos) {
     setStatus('Bases touching (0.0").');
     return;
   }
+  const measureUnit = getSelectedMeasureUnit();
   const newRuler = {
     id: `ruler-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     start: seg.start,
     end: seg.end,
+    unit: measureUnit,
     color: selectedColor,
     checkLoS: isLos,
-    rangeBands: [6, 12, 18, 24],
+    rangeBands: getMeasureRangeBandsForUnit(measureUnit),
     persistent: true,
   };
   void apiJson("/api/platform/tools/ruler", {
@@ -5460,17 +5579,19 @@ function wireStageInteractions() {
 
       const endAnchor = { point: snapBase ? [...snapBase.position] : pt, base: snapBase };
       const seg = resolveMeasureSegment(activeStart, endAnchor);
+      const measureUnit = getSelectedMeasureUnit();
       const preview = {
         id: "preview-ruler",
         start: seg.start,
         end: seg.end,
+        unit: measureUnit,
         color: selectedColor,
         checkLoS: false,
-        rangeBands: [6, 12, 18, 24],
+        rangeBands: getMeasureRangeBandsForUnit(measureUnit),
       };
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewRuler(preview);
       sendLiveRulerPreview(preview);
-      const dist = measureBoardDistance(seg.start, seg.end, snapshot?.config?.physicalSize);
+      const dist = measureBoardDistance(seg.start, seg.end, snapshot?.config?.physicalSize, measureUnit);
       setStatus(`Distance: ${formatDistance(dist.distance, dist.unit, 1)}${seg.snapped ? " (rim)" : ""}`, { throttle: true });
     }
   }, true);
