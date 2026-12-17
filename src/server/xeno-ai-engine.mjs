@@ -108,6 +108,21 @@ export function createXenoAiEngine({
   let lastBoardObservation = null;
   let previousBoardObservation = null;
   let lastCameraProjection = null;
+  let scanSequence = 0;
+  let lastScanChoreography = null;
+  let recentScoutHistory = [];
+
+  function nextScanPresentationMeta() {
+    scanSequence += 1;
+    const choreos = ["sweep_lr", "sweep_rl", "sweep_tb", "dual_pincer"];
+    const pool = choreos.filter(c => c !== lastScanChoreography);
+    const pickIdx = Math.floor(Math.max(0, Math.min(0.999999, Number(random()) || 0)) * pool.length);
+    const choreography = pool[pickIdx] ?? choreos[scanSequence % choreos.length];
+    lastScanChoreography = choreography;
+    const randMix = Math.floor((Number(random()) || 0) * 0x7fffffff);
+    const scanSeed = ((now() ^ (scanSequence * 2654435761) ^ randMix) >>> 0) || (scanSequence * 997);
+    return { scanSeed, choreography };
+  }
   let triggerPadStatus = {
     state: "unknown", // unknown | empty | occupied | occluded
     lastChangedAt: 0,
@@ -920,6 +935,7 @@ export function createXenoAiEngine({
 
       // Build instant zero-latency focus targets (on-board active rooms + off-board tabletop/player-board hotspots
       // merged with AI-learned player-board locations from Turn 1+) BEFORE entering scanning!
+      const { scanSeed, choreography } = nextScanPresentationMeta();
       const initialScanFocus = cfg.boardHighlights?.enabled !== false
         ? buildLocalScanFocus({
             boardId,
@@ -930,6 +946,8 @@ export function createXenoAiEngine({
             cameraProjection: effectiveProjection,
             hudLayout: cfg.hudLayout,
             turn: match.turnNumber + 1,
+            scanSeed,
+            choreography,
             now: now(),
           })
         : null;
@@ -1016,7 +1034,13 @@ export function createXenoAiEngine({
         scoutTimer = setTimeout(abortScout, 15_000);
         void providers.invokeFastScout({
           systemPrompt: buildFastScoutSystemPrompt(),
-          userPrompt: buildFastScoutPrompt({ boardId, boardObservation: currentObs }),
+          userPrompt: buildFastScoutPrompt({
+            boardId,
+            boardObservation: currentObs,
+            recentScoutHistory,
+            turnNumber: expectedTurn,
+            scanSeed,
+          }),
           images: [images[0]],
           signal: scoutAbort.signal,
         }).then(scoutRes => {
@@ -1029,6 +1053,8 @@ export function createXenoAiEngine({
             boardId,
             cameraProjection: effectiveProjection,
             hudLayout: cfg.hudLayout,
+            scanSeed,
+            choreography,
             now: now(),
           });
           const nextKnown = mergeKnownTableSpots(
@@ -1037,6 +1063,13 @@ export function createXenoAiEngine({
             { turn: expectedTurn },
           );
           if (nextFocus) {
+            recentScoutHistory = [
+              ...recentScoutHistory.slice(-2),
+              {
+                rooms: (nextFocus.rooms ?? []).map(r => r.room),
+                spots: (nextFocus.tableSpots ?? []).map(s => s.label || s.category || "spot"),
+              },
+            ];
             match = {
               ...match,
               scanFocus: nextFocus,

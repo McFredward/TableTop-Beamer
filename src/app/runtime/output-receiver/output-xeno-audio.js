@@ -4,6 +4,8 @@
 
 const XENO_SFX_ASSETS = Object.freeze({
   boardScan: "/resources/sounds/xeno/xeno-board-scan.mp3",
+  hullDrone: "/resources/sounds/ambience/nemesis-hull.ogg",
+  ventilation: "/resources/sounds/ambience/nemesis-ventilation.ogg",
   crawl: "/resources/sounds/ambience/nemesis-alien-vent-crawl.ogg",
   corridorShriek: "/resources/sounds/ambience/nemesis-alien-corridor-shriek.ogg",
   shaftShriek: "/resources/sounds/ambience/nemesis-alien-shaft-shriek.ogg",
@@ -284,10 +286,14 @@ export function createOutputXenoAudio({
     const session = ++scannerSessionId;
     try {
       const ctx = getOutput();
-      const [buffer, hissBuf, growlBuf] = await Promise.all([
+      const [buffer, hullBuf, crawlBuf, hissBuf, growlBuf, throatBuf, farCallBuf] = await Promise.all([
         readSound(XENO_SFX_ASSETS.boardScan, ctx),
+        readSound(XENO_SFX_ASSETS.hullDrone, ctx).catch(() => null),
+        readSound(XENO_SFX_ASSETS.crawl, ctx).catch(() => null),
         readSound(XENO_SFX_ASSETS.ductHiss, ctx).catch(() => null),
         readSound(XENO_SFX_ASSETS.lowGrowl, ctx).catch(() => null),
+        readSound(XENO_SFX_ASSETS.distantThroat, ctx).catch(() => null),
+        readSound(XENO_SFX_ASSETS.farCall, ctx).catch(() => null),
         wakeOutput(ctx),
       ]);
       if (ctx.state === "closed" || session !== scannerSessionId || scannerNode) return;
@@ -295,11 +301,11 @@ export function createOutputXenoAudio({
       const now = Math.max(ctx.currentTime + 0.02, getReadyAt?.() ?? 0);
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.0001, now);
-      // Cinema-grade atmospheric Predator / Sauron's Eye scanner level with smooth fade-in
-      master.gain.linearRampToValueAtTime(0.28 * volume, now + 0.55);
+      // Oppressive derelict-ship Nemesis horror soundscape with smooth fade-in (zero playful synth beeps!)
+      master.gain.linearRampToValueAtTime(0.30 * volume, now + 0.65);
       master.connect(ctx.destination);
 
-      // Shared dark steel corridor reverb bus for sonar lock-on pings & subtle organic breaths
+      // Shared dark steel corridor reverb bus so organic alien stalking sounds sit deep inside the ship
       let reverbSend = null;
       let reverbNode = null;
       if (typeof ctx.createConvolver === "function") {
@@ -307,7 +313,7 @@ export function createOutputXenoAudio({
           reverbNode = ctx.createConvolver();
           reverbNode.buffer = getCorridorImpulse(ctx);
           reverbSend = ctx.createGain();
-          reverbSend.gain.setValueAtTime(0.36, now);
+          reverbSend.gain.setValueAtTime(0.44, now);
           reverbNode.connect(reverbSend);
           reverbSend.connect(master);
         } catch {
@@ -316,17 +322,17 @@ export function createOutputXenoAudio({
         }
       }
 
-      // Layer A: Deep ominous dual-detuned sub-bass Hive Drone (42 Hz + 42.55 Hz beating)
+      // Layer A: Barely-audible sub-bass bulkhead pressure rumble (37 Hz + 37.35 Hz, pure physical dread)
       const synthNodes = [];
       if (typeof ctx.createOscillator === "function") {
         try {
           const droneLp = typeof ctx.createBiquadFilter === "function" ? ctx.createBiquadFilter() : null;
           const droneGain = ctx.createGain();
-          droneGain.gain.setValueAtTime(0.24, now);
+          droneGain.gain.setValueAtTime(0.20, now);
           if (droneLp) {
             droneLp.type = "lowpass";
-            droneLp.frequency.setValueAtTime(145, now);
-            droneLp.Q.setValueAtTime(1.1, now);
+            droneLp.frequency.setValueAtTime(95, now);
+            droneLp.Q.setValueAtTime(0.9, now);
             droneLp.connect(droneGain);
           }
           droneGain.connect(master);
@@ -334,21 +340,20 @@ export function createOutputXenoAudio({
           const droneA = ctx.createOscillator();
           const droneB = ctx.createOscillator();
           droneA.type = "sine";
-          droneB.type = "triangle";
-          droneA.frequency.setValueAtTime(42, now);
-          droneB.frequency.setValueAtTime(42.55, now);
+          droneB.type = "sine";
+          droneA.frequency.setValueAtTime(37, now);
+          droneB.frequency.setValueAtTime(37.35, now);
           const subGainB = ctx.createGain();
-          subGainB.gain.setValueAtTime(0.35, now);
+          subGainB.gain.setValueAtTime(0.42, now);
           droneA.connect(droneLp || droneGain);
           droneB.connect(subGainB);
           subGainB.connect(droneLp || droneGain);
 
-          // Slow organic breathing LFO modulating the drone amplitude
           const lfo = ctx.createOscillator();
           const lfoGain = ctx.createGain();
           lfo.type = "sine";
-          lfo.frequency.setValueAtTime(0.21, now);
-          lfoGain.gain.setValueAtTime(0.08, now);
+          lfo.frequency.setValueAtTime(0.14, now);
+          lfoGain.gain.setValueAtTime(0.06, now);
           lfo.connect(lfoGain);
           lfoGain.connect(droneGain.gain);
 
@@ -360,36 +365,50 @@ export function createOutputXenoAudio({
         } catch {}
       }
 
-      // Layer B: Sweeping resonant bio-radar texture over crossfaded boardScan buffer (zero clicks!)
+      // Layer B: Muffled dark ship-hull & bulkhead sensor hum (heavily low-passed, zero harsh electronic buzz)
       let outputBus = master;
       let softener = null;
-      let sweepLfo = null;
-      let sweepLfoGain = null;
       if (typeof ctx.createBiquadFilter === "function") {
         softener = ctx.createBiquadFilter();
         softener.type = "lowpass";
-        softener.frequency.setValueAtTime(760, now);
-        softener.Q.setValueAtTime(2.4, now);
+        softener.frequency.setValueAtTime(420, now);
+        softener.Q.setValueAtTime(1.1, now);
         const texGain = ctx.createGain();
-        texGain.gain.setValueAtTime(0.56, now);
+        texGain.gain.setValueAtTime(0.26, now);
         softener.connect(texGain);
         texGain.connect(master);
         outputBus = softener;
         synthNodes.push(texGain);
+      }
 
-        if (typeof ctx.createOscillator === "function") {
-          try {
-            sweepLfo = ctx.createOscillator();
-            sweepLfoGain = ctx.createGain();
-            sweepLfo.type = "sine";
-            sweepLfo.frequency.setValueAtTime(0.28, now);
-            sweepLfoGain.gain.setValueAtTime(420, now);
-            sweepLfo.connect(sweepLfoGain);
-            sweepLfoGain.connect(softener.frequency);
-            sweepLfo.start(now);
-            synthNodes.push(sweepLfo, sweepLfoGain);
-          } catch {}
-        }
+      const liveSources = new Set();
+      let stopped = false;
+      let loopTimer = null;
+      let pulseTimer = null;
+
+      // Subtle continuous derelict hull creak/tension bed underneath the scan (if asset available)
+      if (hullBuf && Number.isFinite(hullBuf.duration) && hullBuf.duration > 1.0) {
+        try {
+          const hullSrc = ctx.createBufferSource();
+          hullSrc.buffer = hullBuf;
+          hullSrc.loop = true;
+          const hullLp = typeof ctx.createBiquadFilter === "function" ? ctx.createBiquadFilter() : null;
+          const hullGain = ctx.createGain();
+          hullGain.gain.setValueAtTime(0.34, now);
+          if (hullLp) {
+            hullLp.type = "lowpass";
+            hullLp.frequency.setValueAtTime(520, now);
+            hullSrc.connect(hullLp);
+            hullLp.connect(hullGain);
+            synthNodes.push(hullLp);
+          } else {
+            hullSrc.connect(hullGain);
+          }
+          hullGain.connect(master);
+          const randomOffset = Math.random() * Math.max(0.1, hullBuf.duration - 1.0);
+          hullSrc.start(now, randomOffset);
+          liveSources.add({ src: hullSrc, segGain: hullGain });
+        } catch {}
       }
 
       const dur = Number.isFinite(buffer?.duration) ? buffer.duration : 0;
@@ -399,78 +418,68 @@ export function createOutputXenoAudio({
       const xfade = Math.min(0.75, segDur * 0.28);
       const stride = Math.max(0.4, segDur - xfade);
 
-      const liveSources = new Set();
-      let stopped = false;
-      let loopTimer = null;
-      let pulseTimer = null;
-      let pulseStep = 0;
+      // Build a shuffled pool of authentic Nemesis alien stalking cues (vent crawl, hiss, throat rattle, growl, distant call)
+      const stalkingPool = [
+        { buf: crawlBuf, gain: 0.42, rateMin: 0.88, rateMax: 1.02 },
+        { buf: hissBuf, gain: 0.36, rateMin: 0.86, rateMax: 0.98 },
+        { buf: throatBuf, gain: 0.40, rateMin: 0.84, rateMax: 0.96 },
+        { buf: growlBuf, gain: 0.38, rateMin: 0.82, rateMax: 0.94 },
+        { buf: farCallBuf, gain: 0.24, rateMin: 0.86, rateMax: 0.95 },
+      ].filter(item => Boolean(item.buf));
+      for (let i = stalkingPool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [stalkingPool[i], stalkingPool[j]] = [stalkingPool[j], stalkingPool[i]];
+      }
+      let stalkCursor = 0;
 
-      // Layer C: Synchronized Eye-Lock Bio-Sonar Ping & subtle organic Predator breath/growl
-      const triggerScanPulse = () => {
+      // Layer C: Unpredictable authentic Nemesis alien stalking sounds in dark steel corridor reverb
+      // (NO bright musical oscillator pings or cartoon sonar chirps!)
+      const triggerStalkCue = () => {
         if (stopped || ctx.state === "closed") return;
-        const t = ctx.currentTime + 0.03;
-        pulseStep += 1;
+        const t = ctx.currentTime + 0.04;
 
-        // 1. Crisp eerie dual-harmonic Predator Eye Lock-On Ping
-        if (typeof ctx.createOscillator === "function") {
-          try {
-            const pGain = ctx.createGain();
-            pGain.gain.setValueAtTime(0.0001, t);
-            pGain.gain.linearRampToValueAtTime(0.22, t + 0.018);
-            pGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.58);
-            pGain.connect(master);
-            if (reverbNode) pGain.connect(reverbNode);
-
-            const o1 = ctx.createOscillator();
-            const o2 = ctx.createOscillator();
-            const baseHz = pulseStep % 3 === 0 ? 590 : 660;
-            o1.type = "sine";
-            o2.type = "triangle";
-            o1.frequency.setValueAtTime(baseHz, t);
-            o1.frequency.exponentialRampToValueAtTime(baseHz * 0.72, t + 0.45);
-            o2.frequency.setValueAtTime(baseHz * 1.498, t);
-            o2.frequency.exponentialRampToValueAtTime(baseHz * 1.08, t + 0.38);
-
-            const o2Gain = ctx.createGain();
-            o2Gain.gain.setValueAtTime(0.26, t);
-            o1.connect(pGain);
-            o2.connect(o2Gain);
-            o2Gain.connect(pGain);
-
-            o1.start(t);
-            o2.start(t);
-            o1.stop(t + 0.62);
-            o2.stop(t + 0.62);
-            o1.addEventListener?.("ended", () => {
-              try { o1.disconnect(); o2.disconnect(); o2Gain.disconnect(); pGain.disconnect(); } catch {}
-            }, { once: true });
-          } catch {}
-        }
-
-        // 2. Every 2nd lock cycle, blend a subtle dark-reverb alien vent breath or low throat rumble
-        const organicBuf = pulseStep % 4 === 2 ? hissBuf : (pulseStep % 4 === 0 ? growlBuf : null);
-        if (organicBuf) {
+        if (stalkingPool.length > 0) {
+          const item = stalkingPool[stalkCursor % stalkingPool.length];
+          stalkCursor += 1;
           try {
             const orgSrc = ctx.createBufferSource();
-            orgSrc.buffer = organicBuf;
-            orgSrc.playbackRate.setValueAtTime(pulseStep % 4 === 0 ? 0.88 : 0.96, t + 0.25);
+            orgSrc.buffer = item.buf;
+            const rate = item.rateMin + Math.random() * (item.rateMax - item.rateMin);
+            orgSrc.playbackRate.setValueAtTime(rate, t);
+
+            // Darken high harshness slightly so it blends naturally with Nemesis ship ambience
+            const orgLp = typeof ctx.createBiquadFilter === "function" ? ctx.createBiquadFilter() : null;
             const orgGain = ctx.createGain();
-            orgGain.gain.setValueAtTime(0.0001, t + 0.25);
-            orgGain.gain.linearRampToValueAtTime(0.26, t + 0.65);
-            orgGain.gain.exponentialRampToValueAtTime(0.0001, t + Math.min(2.6, organicBuf.duration || 2.2));
-            orgSrc.connect(orgGain);
-            orgGain.connect(reverbNode || master);
+            const clipDur = Math.min(3.2, (item.buf.duration || 2.0) / rate);
+            orgGain.gain.setValueAtTime(0.0001, t);
+            orgGain.gain.linearRampToValueAtTime(item.gain, t + Math.min(0.35, clipDur * 0.25));
+            orgGain.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.55, clipDur));
+
+            if (orgLp) {
+              orgLp.type = "lowpass";
+              orgLp.frequency.setValueAtTime(2200, t);
+              orgSrc.connect(orgLp);
+              orgLp.connect(orgGain);
+            } else {
+              orgSrc.connect(orgGain);
+            }
+            // Route softly into both dry and dark steel corridor reverb for ominous spatial depth
+            orgGain.connect(master);
+            if (reverbNode) orgGain.connect(reverbNode);
+
             const orgEntry = { src: orgSrc, segGain: orgGain };
             liveSources.add(orgEntry);
             orgSrc.addEventListener?.("ended", () => {
               liveSources.delete(orgEntry);
-              try { orgSrc.disconnect(); orgGain.disconnect(); } catch {}
+              try { orgSrc.disconnect(); orgLp?.disconnect(); orgGain.disconnect(); } catch {}
             }, { once: true });
-            orgSrc.start(t + 0.25);
+            orgSrc.start(t);
           } catch {}
         }
 
-        pulseTimer = setTimeout(triggerScanPulse, 3350);
+        // Irregular horror-movie pacing (2.5s..4.9s) so the predator feels alive, never metronomic
+        const nextWaitMs = Math.round(2500 + Math.random() * 2400);
+        pulseTimer = setTimeout(triggerStalkCue, nextWaitMs);
       };
 
       const spawnSegment = (startAt, first = false) => {
@@ -515,7 +524,7 @@ export function createOutputXenoAudio({
       };
 
       spawnSegment(now, true);
-      pulseTimer = setTimeout(triggerScanPulse, 900);
+      pulseTimer = setTimeout(triggerStalkCue, Math.round(700 + Math.random() * 900));
 
       scannerNode = {
         stop() {

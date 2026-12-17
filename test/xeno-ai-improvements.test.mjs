@@ -19,7 +19,12 @@ import {
   isCameraSpotPopulated,
   summarizeBoardDetections,
 } from "../src/app/runtime/vision/xeno-trigger-observer.js";
-import { buildBoardObservationSummary, buildXenoSystemPrompt } from "../src/server/xeno-ai-prompts.mjs";
+import {
+  buildBoardObservationSummary,
+  buildFastScoutPrompt,
+  buildFastScoutSystemPrompt,
+  buildXenoSystemPrompt,
+} from "../src/server/xeno-ai-prompts.mjs";
 import { createXenoAiEngine } from "../src/server/xeno-ai-engine.mjs";
 
 test("Point 1: hudRenderedSubRectCorners matches /ssr affine parallelogram & detectCyanCalibrationQuad locks pixel-exact offset", () => {
@@ -333,6 +338,141 @@ test("Extra Bugs A & B: Chosen Attack card stays visible on cube lift; Time Trac
     assert.equal(fallbackTurn.snapshot.match.round, 3, "Cube drop while passed must advance round & draw cards");
     assert.equal(turnCalls, callsBeforeFallback + 1, "Cube drop while passed must immediately execute next turn");
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await new Promise(r => setTimeout(r, 40));
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 }).catch(() => {});
+  }
+});
+
+test("Player-board anatomy rules, Slime vs Signal guard, standalone Larva priority & per-scan variety", async () => {
+  // 1. Dead/escaped off-board player sheets must be rejected by normalizeCameraSpot
+  assert.equal(normalizeCameraSpot({ cx: 0.12, cy: 0.62, cw: 0.14, ch: 0.18, category: "dead", label: "DEAD PLAYER" }), null);
+  assert.equal(normalizeCameraSpot({ cx: 0.88, cy: 0.18, cw: 0.14, ch: 0.18, category: "escaped", label: "ESCAPED" }), null);
+
+  // 2. Slime mislabeled as SIGNAL must snap cleanly to SLIME DETECTED, and generic player spots must NOT default to CREW SIGNAL
+  const fixedSlime = normalizeCameraSpot({ cx: 0.12, cy: 0.62, cw: 0.14, ch: 0.18, category: "slime", label: "SIGNAL" });
+  assert.equal(fixedSlime.category, "slime");
+  assert.equal(fixedSlime.label, "SLIME DETECTED");
+
+  const genericSpot = normalizeCameraSpot({ cx: 0.12, cy: 0.62, cw: 0.14, ch: 0.18, category: "player" });
+  assert.equal(genericSpot.label, undefined, "Generic player spot must never stamp a fake SIGNAL label");
+
+  // 3. Standalone Larva on the main board gets high priority ("LARVA SPOTTED") and scanSeed/choreography are preserved
+  const focus = buildLocalScanFocus({
+    boardId: "nemesis-board-b",
+    boardObservation: {
+      byRoom: {
+        "008": { larva: 1 },
+        "014": { fire: 1 },
+      },
+    },
+    scanSeed: 424242,
+    choreography: "dual_pincer",
+    turn: 2,
+  });
+  assert.equal(focus.scanSeed, 424242);
+  assert.equal(focus.choreography, "dual_pincer");
+  assert.equal(focus.rooms[0].room, "008");
+  assert.equal(focus.rooms[0].cue, "LARVA SPOTTED");
+
+  // 4. System & Fast Scout prompts explicitly encode dead/escaped mini on board, Slime vs Signal slot order, Slime danger & Larva value
+  const sysPrompt = buildXenoSystemPrompt({ boardId: "nemesis-board-b", difficulty: "tactical" });
+  assert.match(sysPrompt, /DEAD OR ESCAPED/i);
+  assert.match(sysPrompt, /SCHLEIM.*SLIME/i);
+  assert.match(sysPrompt, /TOP box.*SIGNAL/i);
+  assert.match(sysPrompt, /LARVA HOST/i);
+
+  const scoutSys = buildFastScoutSystemPrompt();
+  assert.match(scoutSys, /DEAD \/ ESCAPED RULE/i);
+  assert.match(scoutSys, /NEVER call a Slime marker `SIGNAL`/i);
+  assert.match(scoutSys, /LARVAE on the board/i);
+
+  const scoutUser = buildFastScoutPrompt({
+    boardId: "nemesis-board-b",
+    boardObservation: { byRoom: { "011": { larva: 1 } } },
+    recentScoutHistory: [{ rooms: ["016"], spots: ["SLIME DETECTED"] }],
+    turnNumber: 3,
+    scanSeed: 9911,
+  });
+  assert.match(scoutUser, /VARY THIS SCAN/i);
+  assert.match(scoutUser, /SLIME DETECTED/);
+
+  // 5. Consecutive scans with Live AI Scouts generate non-repeating choreography & forward recentScoutHistory!
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ttb-xeno-variety-"));
+  try {
+    const scoutPrompts = [];
+    const seenChoreos = [];
+    const seenSeeds = [];
+    const providers = {
+      async invokeFastScout({ userPrompt }) {
+        scoutPrompts.push(userPrompt);
+        return {
+          decision: {
+            rooms: [scoutPrompts.length === 1 ? "011" : "016"],
+            tableSpots: [{ cx: 0.12, cy: 0.62, cw: 0.14, ch: 0.18, category: "slime", label: "SLIME DETECTED" }],
+          },
+        };
+      },
+      async invokeStructured() {
+        await new Promise(r => setTimeout(r, 25));
+        return {
+          providerId: "mock",
+          model: "mock-v1",
+          decision: {
+            action: "pass",
+            cardId: null,
+            mode: null,
+            keepCardId: null,
+            move: null,
+            attack: null,
+            effect: null,
+            publicDirective: "Pass.",
+            thoughtProcess: "Pass.",
+            tacticalMemory: { revealedRooms: [], suspectedPlayerPlans: [], intruderTracking: [], strategyNotes: "" },
+            observedTableSpots: [],
+            clarificationQuestion: null,
+          },
+        };
+      },
+    };
+    const engine = createXenoAiEngine({
+      stateFilePath: path.join(dir, "state.json"),
+      providers,
+      getActiveBoardId: () => "nemesis-board-b",
+      getBoardConfig: () => ({
+        supported: true,
+        enabled: true,
+        difficulty: "tactical",
+        eventPhaseMode: "official-p27",
+        boardHighlights: { enabled: true, liveScoutHighlights: true, soundEffects: false },
+        hudLayout: { space: "board", x: 1.04, y: 0.08, width: 0.28, height: 0.72, rotationDeg: 0 },
+      }),
+      publishUpdate: (snap) => {
+        if (snap?.match?.phase === "scanning" && snap.match.scanFocus) {
+          seenChoreos.push(snap.match.scanFocus.choreography);
+          seenSeeds.push(snap.match.scanFocus.scanSeed);
+        }
+      },
+    });
+    engine.setEnabled("nemesis-board-b", true);
+    await engine.startNewMatch("nemesis-board-b");
+    await engine.triggerTurn({
+      boardId: "nemesis-board-b",
+      imageBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      boardObservation: { byRoom: { "011": { larva: 1 }, "016": { character: 1 } } },
+    });
+    await engine.nextRound({ boardId: "nemesis-board-b" });
+    await engine.triggerTurn({
+      boardId: "nemesis-board-b",
+      imageBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      boardObservation: { byRoom: { "011": { larva: 1 }, "016": { character: 1 } } },
+    });
+    assert.equal(seenChoreos.length, 2);
+    assert.notEqual(seenChoreos[0], seenChoreos[1], "Consecutive scans must vary board sweep choreography!");
+    assert.notEqual(seenSeeds[0], seenSeeds[1], "Consecutive scans must get unique scanSeed!");
+    assert.equal(scoutPrompts.length, 2);
+    assert.match(scoutPrompts[1], /Prev-1\[rooms:011/, "Second Live AI Scout must receive previous scan history to vary the show!");
+  } finally {
+    await new Promise(r => setTimeout(r, 40));
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 }).catch(() => {});
   }
 });

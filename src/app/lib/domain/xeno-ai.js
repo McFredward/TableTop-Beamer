@@ -1333,6 +1333,9 @@ const VALID_SPOT_CATEGORIES = new Set([
 function normalizeSpotCategory(raw) {
   const key = String(raw || "").trim().toLowerCase();
   if (!key) return null;
+  if (key.includes("dead") || key.includes("escap") || key.includes("eliminat") || key.includes("tot") || key.includes("entkomm")) {
+    return "inactive";
+  }
   if (VALID_SPOT_CATEGORIES.has(key)) return key;
   if (key.includes("slime") || key.includes("schleim")) return "slime";
   if (key.includes("wound") || key.includes("wund") || key.includes("injur") || key.includes("bleed")) return "wound";
@@ -1350,14 +1353,20 @@ function normalizeSpotLabel(raw, category = null) {
     .trim()
     .slice(0, 26)
     .toUpperCase();
-  if (cleaned) return cleaned;
+  if (cleaned) {
+    // Guard against generic "CREW SIGNAL" / bare "SIGNAL" accidentally stamped onto Slime or generic boards
+    if (category === "slime" && /\bSIGNAL\b/.test(cleaned) && !/\b(SLIME|SCHLEIM)\b/.test(cleaned)) {
+      return "SLIME DETECTED";
+    }
+    return cleaned;
+  }
   switch (category) {
     case "slime": return "SLIME DETECTED";
     case "wound": return "SERIOUS WOUND";
     case "larva": return "LARVA HOST";
     case "contamination": return "CONTAMINATED";
     case "ammo": return "LOW AMMO";
-    case "hazard": return "THREAT SIGNAL";
+    case "hazard": return "HAZARD ZONE";
     default: return null;
   }
 }
@@ -1372,6 +1381,8 @@ export function normalizeCameraSpot(raw) {
   const ch = clamp(Number(raw.ch), 0.04, 0.45, 0.16);
   const weight = clamp(Number(raw.weight), 0.15, 1.0, 0.75);
   const category = normalizeSpotCategory(raw.category ?? raw.label);
+  // Dead or escaped characters resting on their off-board player sheet are no longer active prey.
+  if (category === "inactive") return null;
   const label = normalizeSpotLabel(raw.label, category);
   const repeatStreak = Number.isInteger(raw.repeatStreak) && raw.repeatStreak >= 0 ? raw.repeatStreak : 0;
   return {
@@ -1582,9 +1593,14 @@ export function sanitizePublicScanFocus(raw) {
 
   if (!rooms.length && !tableSpots.length) return null;
   const source = ["local", "hybrid_memory", "ai_scout"].includes(raw.source) ? raw.source : "local";
+  const scanSeed = Number.isFinite(Number(raw.scanSeed)) ? (Math.abs(Math.trunc(Number(raw.scanSeed))) >>> 0) : null;
+  const validChoreos = ["sweep_lr", "sweep_rl", "sweep_tb", "dual_pincer"];
+  const choreography = validChoreos.includes(raw.choreography) ? raw.choreography : null;
   return {
     source,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : Date.now(),
+    ...(scanSeed !== null && { scanSeed }),
+    ...(choreography && { choreography }),
     rooms,
     tableSpots,
   };
@@ -1600,6 +1616,8 @@ export function buildLocalScanFocus({
   hudLayout = null,
   boardAspect = 16 / 9,
   turn = 0,
+  scanSeed = null,
+  choreography = null,
   now = Date.now(),
 } = {}) {
   const topology = boardId ? getBoardTopology(boardId) : null;
@@ -1632,9 +1650,10 @@ export function buildLocalScanFocus({
 
     let score = 0;
     let cue = null;
-    if ((cur.larva ?? 0) > 0 && chars > 0) { score += 11; cue = "LARVA + CREW"; }
-    else if (aliens > 0 && chars > 0) { score += 10; cue = "COMBAT CONTACT"; }
-    if (chars > 0) { score += 4.5 + Math.min(2, chars); cue ??= "CREW SIGNAL"; }
+    if ((cur.larva ?? 0) > 0 && chars > 0) { score += 13; cue = "LARVA + CREW"; }
+    else if (aliens > 0 && chars > 0) { score += 10.5; cue = "COMBAT CONTACT"; }
+    else if ((cur.larva ?? 0) > 0) { score += 8.0; cue = "LARVA SPOTTED"; }
+    if (chars > 0) { score += 4.5 + Math.min(2, chars); cue ??= "PREY CONTACT"; }
     if (aliens > 0) { score += 4.0 + Math.min(2, aliens); cue ??= "INTRUDER"; }
     if (changed) { score += 5.5; cue ??= "MOVEMENT"; }
     if (hazards > 0) {
@@ -1743,6 +1762,8 @@ export function buildLocalScanFocus({
   return sanitizePublicScanFocus({
     source: cleanKnown.length ? "hybrid_memory" : "local",
     updatedAt: now,
+    ...(scanSeed !== null && { scanSeed }),
+    ...(choreography && { choreography }),
     rooms,
     tableSpots,
   });
@@ -1753,6 +1774,8 @@ export function mergeAiScoutScanFocus(baseFocus, scoutResult, {
   cameraProjection = null,
   hudLayout = null,
   boardAspect = 16 / 9,
+  scanSeed = null,
+  choreography = null,
   now = Date.now(),
 } = {}) {
   const topology = boardId ? getBoardTopology(boardId) : null;
@@ -1801,6 +1824,8 @@ export function mergeAiScoutScanFocus(baseFocus, scoutResult, {
   return sanitizePublicScanFocus({
     source: "ai_scout",
     updatedAt: now,
+    scanSeed: scanSeed ?? baseFocus?.scanSeed ?? null,
+    choreography: choreography ?? baseFocus?.choreography ?? null,
     rooms: scoutRooms.length ? scoutRooms : (baseFocus?.rooms ?? []),
     tableSpots: scoutSpots.length ? scoutSpots : (baseFocus?.tableSpots ?? []),
   });

@@ -149,7 +149,15 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
     "  * When EdgeCrafter detects `corpse >= 1` AND `character == 0` in a room (especially a room where a previous fight occurred or `xeno-corpse` is also present!), DEFAULT to treating that room as containing ONLY a DEAD CORPSE (0 living Characters) unless you unmistakably see a tall, 3D upright standing human miniature with head, shoulders, weapon, and vertical cast shadow in Image 1!",
     "  * NEVER play PURSUIT or ATTACK targeting a room that only holds a Corpse token! Record confirmed deaths/corpse rooms permanently in `tacticalMemory`.",
     "- INJURY CUBES (`damage-cube`): Visually inspect next to every Intruder in Image 1 for small translucent red cubes marking its accumulated Injuries (wounds). Use what you see to prioritize SELF-HEALING or retreating a heavily wounded Queen/Breeder into a Technical Corridor / Surface Area -> Bag before it dies!",
-    "- PLAYER CHARACTER BOARDS (FULL TABLE VIEW): Image 1 is the FULL uncropped overhead camera view of the table (not just the game board). Inspect visible player character boards around the board edges for Light Wounds, Serious Wound cards, Larva miniatures sitting on a player board, Slime tokens, Contamination cards, and weapon ammo — prioritize attacking heavily wounded characters and time METAMORPHOSIS for maximum kills when players carry Larvae or Contamination!",
+    "- PLAYER CHARACTER BOARDS & OFF-BOARD STATUS ANATOMY (CRITICAL NEMESIS RULES!):",
+    "  * Image 1 is the FULL uncropped overhead camera view of the table (not just the game board). Inspect visible off-board player character boards carefully — remember boards on the opposite side of the table are rotated 180° (orient every board by its Character Name banner at the top!).",
+    "  * CHARACTER MINIATURE ON A PLAYER BOARD = DEAD OR ESCAPED! When a player's human Character miniature is sitting ON their own off-board Character Board (typically inside the large bottom-right square slot or resting on their sheet), that Character is ALREADY DEAD OR HAS ESCAPED THE SHIP — they are NO LONGER on the board! Record them as eliminated/escaped in `tacticalMemory` and NEVER target them or highlight their player board as active prey!",
+    "  * LARVA ON A PLAYER BOARD OR ON THE MAIN BOARD = HIGH-VALUE INTRUDER OPPORTUNITY! A small coiled Larva miniature sitting on a living player's Character Board means that player is an active **LARVA HOST** (prime lethal target for METAMORPHOSIS or focus-fire!). Likewise, a Larva miniature standing on the main ship board is VERY valuable to the Intruder — track it closely to infest nearby crew or evolve!",
+    "  * EXACT SLIME (`SCHLEIM`) vs SIGNAL (`SIGNAL`) SLOT LAYOUT: On the right side of each Nemesis Character Board, the left status column has TWO stacked icon boxes (measured from the Character Name banner downward):",
+    "    - TOP box (closer to the Character Name banner) = `SIGNAL` (small white antenna/radar wave icon).",
+    "    - BOTTOM box (directly below Signal, showing a bright GREEN bio-slime splatter) = `SCHLEIM` / `SLIME`.",
+    "    - A glass bead, clear dome, blue/green/red marker sitting over the GREEN SPLATTER icon means the player is **SLIMED (`VERSCHLEIMT`)**, NOT Signal! NEVER confuse the green Slime slot with the Signal slot above it!",
+    "  * TACTICAL DANGER OF SLIME (`VERSCHLEIMT`): A Slimed living Character is in MUCH GREATER DANGER — Intruders track them easily, Surprise Attacks trigger more brutally, and Slime-triggered Intruder Attack/Event effects punish them heavily! Factor Slime status aggressively into target selection alongside Light/Serious Wounds, Larva Hosts, Contamination cards, and low weapon ammo!",
     "",
     "=== EMERGENCY CLARIFICATION CHAT (USE SPARINGLY!) ===",
     "- You have an optional `clarificationQuestion` field in your turn decision JSON.",
@@ -324,7 +332,7 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
 
   sections.push(
     "",
-    "First perform your own independent full-board visual overview of the attached full-table photo (Image 1, alongside the overhead miniature reference chart Image 2 if attached): locate all Intruders (inspecting closely for tiny ~25mm coiled Larvae sitting near Characters!), all living Characters by base-ring color, flat red Corpse tokens (NEVER target a dead Corpse!), doors, hazards, and off-board player boards yourself — treat the automated detector list as fallible hints and note any discrepancies in `thoughtProcess`. Whenever 2+ living Characters share a room you attack or target with PURSUIT, explicitly name ONE specific Character by base ring color, class, or room position in BOTH `targetCharacter` and `publicDirective`. Record your independent visual survey and step-by-step tactical reasoning in `thoughtProcess`, update `tacticalMemory` (recording dead characters/corpses, newly revealed tiles, and exact Intruder types), and optionally include up to 3 normalized full-image bounding boxes (`{ cx, cy, cw, ch, category, label }` in `0..1`) in `observedTableSpots` ONLY for genuinely dramatic, REAL non-empty OFF-BOARD tactical discoveries on player character boards right now — e.g. `category: \"slime\"` (`label: \"SLIME DETECTED\"`), `category: \"wound\"` (`label: \"SERIOUS WOUND\"` / `\"HEAVY WOUNDS\"`), `category: \"larva\"` (`label: \"LARVA HOST\"`), `category: \"contamination\"` (`label: \"CONTAMINATED\"`), `category: \"ammo\"` (`label: \"LOW AMMO\"`), or `category: \"player\"` (`label: \"NEW ITEM / CHANGE\"`). NEVER point at empty white tabletop, static supply decks, the game board, or the projected HUD — and vary/rotate across different player findings rather than repeating the exact same unchanged spot every single turn! Return `[]` if nothing dramatic stands out off-board. Keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
+    "First perform your own independent full-board visual overview of the attached full-table photo (Image 1, alongside the overhead miniature reference chart Image 2 if attached): locate all Intruders (inspecting closely for tiny ~25mm coiled Larvae both on the ship board AND on player boards!), all living Characters by base-ring color, flat red Corpse tokens (NEVER target a dead Corpse!), doors, hazards, and off-board player boards yourself — remember a Character miniature resting on its own off-board Character Board means that Character is DEAD or ESCAPED (ignore as active prey!), and carefully distinguish the top `SIGNAL` antenna slot from the lower green-splatter `SLIME`/`SCHLEIM` slot right beneath it (Slimed living players are in extreme danger!). Treat the automated detector list as fallible hints and note any discrepancies in `thoughtProcess`. Whenever 2+ living Characters share a room you attack or target with PURSUIT, explicitly name ONE specific Character by base ring color, class, or room position in BOTH `targetCharacter` and `publicDirective`. Record your independent visual survey and step-by-step tactical reasoning in `thoughtProcess`, update `tacticalMemory` (recording dead/escaped characters, slimed/infested players, newly revealed tiles, and exact Intruder types), and optionally include up to 3 normalized full-image bounding boxes (`{ cx, cy, cw, ch, category, label }` in `0..1`) in `observedTableSpots` ONLY for genuinely dramatic, REAL non-empty OFF-BOARD tactical discoveries on ACTIVE living players' boards right now — e.g. `category: \"slime\"` (`label: \"SLIME DETECTED\"`), `category: \"wound\"` (`label: \"SERIOUS WOUND\"` / `\"HEAVY WOUNDS\"`), `category: \"larva\"` (`label: \"LARVA HOST\"`), `category: \"contamination\"` (`label: \"CONTAMINATED\"`), or `category: \"ammo\"` (`label: \"LOW AMMO\"`). NEVER point at dead/escaped player boards (character mini sitting on board), empty white tabletop, static supply decks, the game board, or the projected HUD — NEVER mislabel a green-splatter Slime marker as `SIGNAL` — and vary/rotate across different player findings rather than repeating the exact same unchanged spot every single turn! Return `[]` if nothing dramatic stands out off-board. Keep `clarificationQuestion: null` unless truly stuck in an emergency, and return your legal JSON decision matching the required schema.",
   );
 
   return sections.join("\n");
@@ -332,26 +340,56 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
 
 export function buildFastScoutSystemPrompt() {
   return [
-    "You are an ultra-fast visual attention scout for the Nemesis AI Hive Mind.",
-    "Given a single full-table overhead photo (game board with cyan room numbers 001..027 plus surrounding tabletop/player character boards), return ONLY compact JSON listing what is genuinely tactically interesting to the Hive Mind RIGHT NOW:",
-    "- `rooms`: 2 to 4 board room numbers (e.g. \"016\", \"024\", or \"CR-1\"/\"BUNKER\") currently holding active threats, characters, intruders, or high tension (verify directly in the photo; do not blindly copy detector hints).",
-    "- `tableSpots`: 0 to 3 normalized full-image bounding boxes (`{ cx, cy, cw, ch, category, label }` in `0..1`) strictly OUTSIDE the main game board (and excluding the dark projected Intruder Hive HUD panel) ONLY where you spot dramatic, REAL non-empty off-board cues on a player character board — e.g. `category: \"larva\"` (`\"LARVA HOST\"`), `category: \"wound\"` (`\"SERIOUS WOUND\"`), `category: \"slime\"` (`\"SLIME DETECTED\"`), `category: \"contamination\"` (`\"CONTAMINATED\"`), `category: \"ammo\"` (`\"LOW AMMO\"`). NEVER point at blank empty table surface, calm healthy boards, or static supply decks; return `[]` if nothing off-board stands out.",
+    "You are an ultra-fast predatory visual scout for the Nemesis AI Hive Mind.",
+    "Given a single full-table overhead photo (game board with cyan room numbers 001..027 plus surrounding off-board player character boards), return ONLY compact JSON listing what is genuinely compelling to the Hive Mind RIGHT NOW:",
+    "- `rooms`: 2 to 4 board room numbers (e.g. \"016\", \"024\", or \"CR-1\"/\"BUNKER\") currently holding active threats, LARVAE on the board (high priority!), Intruder miniatures, living Characters, Fire/Malfunction crises, or high tension (verify directly in the photo; do not blindly copy detector hints).",
+    "- `tableSpots`: 0 to 3 normalized full-image bounding boxes (`{ cx, cy, cw, ch, category, label }` in `0..1`) strictly OUTSIDE the main game board (and excluding the dark projected Intruder Hive HUD panel) ONLY where you spot REAL tactical threats on ACTIVE off-board player character boards:",
+    "  * DEAD / ESCAPED RULE: If a human Character miniature is standing ON a player's off-board Character Board (bottom-right square slot or resting on the sheet), that Character is DEAD or ESCAPED — SKIP that board unless a Larva is present! NEVER flag dead/escaped players as active prey.",
+    "  * EXACT SLIME (`SCHLEIM`) vs SIGNAL (`SIGNAL`) SLOTS: Orient every player board by its Character Name banner at the top (far-side boards are rotated 180°!). In the left status column on the right side of the card: TOP slot = `SIGNAL` (antenna arc icon); BOTTOM slot directly below it = `SCHLEIM` / `SLIME` (green splatter icon). A clear glass dome or marker on the GREEN SPLATTER is `category: \"slime\"`, `label: \"SLIME DETECTED\"` (high danger for that player!). NEVER call a Slime marker `SIGNAL`! Only label `SIGNAL ACTIVE` if a marker sits unambiguously on the TOP antenna slot.",
+    "  * Allowed dramatic off-board categories & crisp labels: `category: \"larva\"` (`\"LARVA HOST\"` when a Larva mini sits on a player board), `category: \"slime\"` (`\"SLIME DETECTED\"` — puts player in grave danger!), `category: \"wound\"` (`\"SERIOUS WOUND\"` or `\"HEAVY WOUNDS\"`), `category: \"contamination\"` (`\"CONTAMINATED\"`), `category: \"ammo\"` (`\"LOW AMMO\"`).",
+    "  * NEVER point at blank empty table surface, calm healthy boards, dead/escaped character boards, or static supply decks; return `[]` if nothing dramatic stands out off-board.",
+    "- VARIETY RULE: Make EVERY scan's spotlight show feel fresh and unpredictable! If previous scans already highlighted certain rooms/spots and other genuine threats/markers exist, rotate order and spotlight DIFFERENT active rooms & off-board findings this turn.",
     "Respond immediately with ONLY raw valid JSON matching the schema — no prose, no explanations.",
   ].join("\n");
 }
 
-export function buildFastScoutPrompt({ boardId, boardObservation = null } = {}) {
+export function buildFastScoutPrompt({
+  boardId,
+  boardObservation = null,
+  recentScoutHistory = [],
+  turnNumber = 0,
+  scanSeed = 0,
+} = {}) {
   const activeRooms = Object.entries(boardObservation?.byRoom ?? {})
     .filter(([, counts]) => Object.values(counts).some(v => v > 0))
-    .slice(0, 12)
+    .slice(0, 14)
     .map(([room, counts]) => {
       const items = Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${n}x${k}`).join(",");
       return `${room}(${items})`;
     });
+  const recentSummary = (Array.isArray(recentScoutHistory) ? recentScoutHistory : [])
+    .slice(-2)
+    .map((entry, idx) => {
+      const r = (entry?.rooms ?? []).join(",") || "none";
+      const s = (entry?.spots ?? []).join(",") || "none";
+      return `Prev-${idx + 1}[rooms:${r} | offboard:${s}]`;
+    })
+    .join("; ");
+  const focusAngles = [
+    "Hunt priority this sweep: check for Larvae on board/player boards, then Slimed/wounded living crew and ambushes.",
+    "Hunt priority this sweep: inspect flanking rooms, fire/malfunction crises, wounded player cards, and exposed corridors.",
+    "Hunt priority this sweep: sweep perimeter player boards for Slime/Wounds/Low Ammo and contest Intruder movement lanes.",
+    "Hunt priority this sweep: spotlight isolated living crew, active Larvae/Intruders, and recent board changes.",
+  ];
+  const angleIdx = Math.abs((Number(turnNumber) || 0) + (Number(scanSeed) || 0)) % focusAngles.length;
   return [
-    `Board: ${boardId || "nemesis"}.`,
+    `Board: ${boardId || "nemesis"} | Scan #${(Number(turnNumber) || 0) + 1} (seed ${Number(scanSeed) || 0}).`,
     activeRooms.length ? `Rough detector hints (unverified — inspect the photo yourself): ${activeRooms.join("; ")}.` : "Inspect the photo directly for active rooms.",
-    "Pick 2–4 tactically compelling board rooms in `rooms` and 0–3 genuinely noteworthy off-board player-board spots in `tableSpots` (Larva on a character board, Wound cards, Slime, low ammo — omit calm/static areas). Be instant.",
+    focusAngles[angleIdx],
+    recentSummary
+      ? `Recently spotlighted (VARY THIS SCAN — pick fresh rooms/angles/order instead of repeating the exact same show!): ${recentSummary}.`
+      : "Pick 2–4 tactically compelling board rooms in `rooms` (prioritizing Larvae, Intruders, and living Crew) and 0–3 genuinely noteworthy off-board findings on ACTIVE player boards in `tableSpots` (Slime on green splatter != Signal; ignore dead/escaped boards with a Character mini sitting on them).",
+    "Be instant.",
   ].join("\n");
 }
 

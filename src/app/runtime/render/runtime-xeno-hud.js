@@ -330,21 +330,26 @@ function createXenoHudController() {
   let lastHudFrameNow = 0;
   let lastScanFocus = null;
 
-  // Atmospheric color themes for off-board roving searchlight findings (Slime, Serious Wound, Larva, etc.)
+  // Dark, menacing Nemesis sci-fi horror palettes for off-board predatory searchlight findings.
+  // Never defaults to "CREW SIGNAL" / "SIGNAL" — generic unmarked spots stay badge-free so players
+  // never confuse a fallback label with Nemesis's physical SIGNAL slot!
   function getFindingTheme(category, label) {
+    const cleanLabel = typeof label === "string" && label.trim() ? label.trim().toUpperCase() : null;
     switch (category) {
       case "slime":
-        return { accent: "#39ff88", rgb: [57, 245, 136], coreRgb: [200, 255, 185], badgeBg: "rgba(4, 24, 12, 0.92)", text: "#9bffc4", label: label || "SLIME DETECTED" };
+        return { accent: "#72d638", rgb: [88, 174, 38], coreRgb: [198, 232, 150], badgeBg: "rgba(5, 14, 3, 0.96)", text: "#c8f09c", label: cleanLabel || "SLIME DETECTED" };
       case "wound":
-        return { accent: "#ff3352", rgb: [255, 54, 86], coreRgb: [255, 210, 175], badgeBg: "rgba(32, 4, 10, 0.92)", text: "#ffb4c0", label: label || "SERIOUS WOUND" };
+        return { accent: "#e11d38", rgb: [204, 18, 42], coreRgb: [255, 148, 160], badgeBg: "rgba(22, 2, 5, 0.96)", text: "#ffb8c2", label: cleanLabel || "SERIOUS WOUND" };
       case "larva":
-        return { accent: "#d956ff", rgb: [217, 86, 255], coreRgb: [255, 224, 175], badgeBg: "rgba(26, 6, 34, 0.92)", text: "#f5b8ff", label: label || "LARVA HOST" };
+        return { accent: "#c82368", rgb: [188, 24, 96], coreRgb: [250, 155, 192], badgeBg: "rgba(22, 3, 13, 0.96)", text: "#f7bad4", label: cleanLabel || "LARVA HOST" };
       case "contamination":
-        return { accent: "#facc15", rgb: [250, 204, 28], coreRgb: [255, 244, 185], badgeBg: "rgba(30, 20, 4, 0.92)", text: "#fef08a", label: label || "CONTAMINATED" };
+        return { accent: "#d97706", rgb: [196, 88, 12], coreRgb: [248, 196, 122], badgeBg: "rgba(20, 8, 2, 0.96)", text: "#f8d49a", label: cleanLabel || "CONTAMINATED" };
       case "ammo":
-        return { accent: "#38d9ff", rgb: [56, 217, 255], coreRgb: [210, 248, 255], badgeBg: "rgba(6, 22, 34, 0.92)", text: "#bae6fd", label: label || "LOW AMMO" };
+        return { accent: "#d64545", rgb: [176, 44, 52], coreRgb: [238, 172, 174], badgeBg: "rgba(18, 4, 6, 0.96)", text: "#f2c2c4", label: cleanLabel || "LOW AMMO" };
+      case "hazard":
+        return { accent: "#dc2626", rgb: [198, 28, 34], coreRgb: [250, 164, 142], badgeBg: "rgba(22, 4, 4, 0.96)", text: "#fecaca", label: cleanLabel || "HAZARD ZONE" };
       default:
-        return { accent: "#ff9b38", rgb: [255, 148, 48], coreRgb: [255, 232, 178], badgeBg: "rgba(28, 12, 4, 0.92)", text: "#ffdcb8", label: label || "CREW SIGNAL" };
+        return { accent: "#c92a3e", rgb: [176, 22, 42], coreRgb: [242, 154, 150], badgeBg: "rgba(18, 3, 6, 0.96)", text: "#f5c0c6", label: cleanLabel };
     }
   }
 
@@ -361,15 +366,27 @@ function createXenoHudController() {
     return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
   }
 
-  // Smoothly drifting atmospheric roaming palette (molten amber -> crimson -> deep bio-teal -> violet mist)
-  function sampleAtmosphericRoamRgb(t) {
+  // Seeded deterministic PRNG so /ssr and Dashboard render the exact same unique show per scanSeed
+  // while every new scan gets a completely different patrol order, sweep axis, and hunt rhythm!
+  function makeScanPrng(seed) {
+    let s = (Math.abs(Math.trunc(Number(seed) || 0)) ^ 0x9e3779b9) >>> 0;
+    if (!s) s = 0x51a7c3d1;
+    return () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 0x100000000;
+    };
+  }
+
+  // Ominous derelict-ship predatory roaming palette (deep blood crimson -> burned amber-rust ->
+  // arterial wine -> sickly acid-ash). Zero playful neon cyan/violet/rainbow tones!
+  function samplePredatoryRoamRgb(t, phaseOffset = 0) {
     const stops = [
-      [255, 142, 40],  // warm watchtower amber-gold
-      [245, 58, 78],   // dramatic deep crimson
-      [52, 205, 230],  // eerie bioluminescent teal
-      [178, 86, 255],  // uncanny alien violet
+      [188, 16, 30],   // arterial blood crimson
+      [184, 58, 14],   // burned bio-hazard rust/amber
+      [142, 12, 38],   // abyssal dark wine
+      [108, 134, 46],  // sickly dark acid-olive
     ];
-    const pos = ((t * 0.14) % stops.length + stops.length) % stops.length;
+    const pos = (((t * 0.11 + phaseOffset) % stops.length) + stops.length) % stops.length;
     const i0 = Math.floor(pos);
     const i1 = (i0 + 1) % stops.length;
     const f = pos - i0;
@@ -377,69 +394,76 @@ function createXenoHudController() {
     return lerpRgb(stops[i0], stops[i1], smooth);
   }
 
-  // Trace an organically morphing superellipse (`n = 2` circle/ellipse -> `n = 4` soft rounded frame)
-  // with subtle organic perimeter breathing when roaming!
-  function traceMorphingAperture(c, rx, ry, powerN, wobbleAmp = 0, wobblePhase = 0) {
-    const steps = 48;
-    const exp = 2 / Math.max(1.6, Math.min(6, powerN));
-    c.beginPath();
-    for (let i = 0; i <= steps; i++) {
-      const ang = (i / steps) * Math.PI * 2;
-      const ca = Math.cos(ang);
-      const sa = Math.sin(ang);
-      const wob = wobbleAmp > 0
-        ? 1 + wobbleAmp * (0.55 * Math.sin(ang * 3 + wobblePhase) + 0.45 * Math.cos(ang * 2 - wobblePhase * 1.3))
-        : 1;
-      const px = Math.sign(ca) * Math.pow(Math.abs(ca), exp) * rx * wob;
-      const py = Math.sign(sa) * Math.pow(Math.abs(sa), exp) * ry * wob;
-      if (i === 0) c.moveTo(px, py);
-      else c.lineTo(px, py);
+  // Irregular failing-bulkhead optical flicker (subtle eerie micro-stutter, never smooth toy bounce)
+  function samplePredatoryFlicker(t, seedPhase = 0) {
+    const slow = 0.90 + 0.10 * Math.sin(t * 2.7 + seedPhase);
+    const glitchWave = Math.sin(t * 19.3 + seedPhase * 2.1) * Math.sin(t * 7.1 - seedPhase);
+    const dip = glitchWave > 0.88 ? 0.72 : 1.0;
+    return slow * dip;
+  }
+
+  // Sharp angular chamfered/tactical optical aperture (replaces bouncy wobbly bubble!):
+  // `sharpness` 0 -> taut predatory elliptical spotlight lens; 1 -> razor chamfered military-horror reticle frame.
+  function tracePredatoryAperture(c, rx, ry, sharpness = 0.4) {
+    const k = Math.max(0, Math.min(1, sharpness));
+    if (k < 0.25) {
+      // Clean taut optical searchlight ellipse (zero cartoonish amoeba wobble!)
+      c.beginPath();
+      c.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      c.closePath();
+      return;
     }
+    // Chamfered 8-corner tactical optics frame morphing smoothly from wide octagon -> sharp target box
+    const cutFrac = 0.44 - 0.26 * k;
+    const cx = rx * cutFrac;
+    const cy = ry * cutFrac;
+    c.beginPath();
+    c.moveTo(-rx + cx, -ry);
+    c.lineTo(rx - cx, -ry);
+    c.lineTo(rx, -ry + cy);
+    c.lineTo(rx, ry - cy);
+    c.lineTo(rx - cx, ry);
+    c.lineTo(-rx + cx, ry);
+    c.lineTo(-rx, ry - cy);
+    c.lineTo(-rx, -ry + cy);
     c.closePath();
   }
 
-  // Draw a crisp, dramatic diegetic finding badge next to the off-board searchlight when dwelling
-  // on a real discovery (e.g. "SLIME DETECTED", "SERIOUS WOUND", "LARVA HOST") — strictly off-board!
-  function drawOffBoardFindingBadge(c, cx, cy, theme, alpha, canvasW, canvasH) {
+  // Stark, menacing military-horror telemetry callout tag (strictly off-board, only on verified findings!)
+  function drawOffBoardFindingBadge(c, cx, cy, theme, alpha, canvasW, canvasH, now = 0) {
     if (!theme?.label || alpha <= 0.05) return;
     c.save();
-    c.globalAlpha = Math.max(0, Math.min(1, alpha));
-    const fontSize = Math.max(10, Math.min(14, Math.round(Math.min(canvasW, canvasH) * 0.0155)));
+    const flick = 0.88 + 0.12 * samplePredatoryFlicker(now * 0.001, cx * 0.02);
+    c.globalAlpha = Math.max(0, Math.min(1, alpha * flick));
+    const fontSize = Math.max(10, Math.min(13.5, Math.round(Math.min(canvasW, canvasH) * 0.015)));
     c.font = `800 ${fontSize}px monospace`;
-    const textW = c.measureText(theme.label).width;
-    const padX = 10;
-    const dotSpace = 14;
-    const boxW = textW + padX * 2 + dotSpace;
-    const boxH = fontSize + 12;
+    const tagText = `▸ ${theme.label}`;
+    const textW = c.measureText(tagText).width;
+    const padX = 9;
+    const boxW = textW + padX * 2 + 4;
+    const boxH = fontSize + 10;
     const bx = Math.max(10, Math.min(canvasW - boxW - 10, cx - boxW / 2));
     const by = Math.max(10, Math.min(canvasH - boxH - 10, cy - boxH / 2));
 
-    drawChamferedRect(c, bx, by, boxW, boxH, 6);
+    // Sharp beveled dark steel plate with razor left threat bar (no playful bubble/diamond!)
+    drawChamferedRect(c, bx, by, boxW, boxH, 4);
     c.fillStyle = theme.badgeBg;
     c.fill();
     c.strokeStyle = theme.accent;
-    c.lineWidth = 1.8;
+    c.lineWidth = 1.4;
     c.shadowColor = theme.accent;
-    c.shadowBlur = 12;
+    c.shadowBlur = 8;
     c.stroke();
     c.shadowBlur = 0;
 
-    // Luminous tactical diamond beacon on left
-    const dx = bx + padX + 4;
-    const dy = by + boxH / 2;
+    // Razor vertical crimson/acid threat bar on left edge
     c.fillStyle = theme.accent;
-    c.beginPath();
-    c.moveTo(dx, dy - 4.5);
-    c.lineTo(dx + 4, dy);
-    c.lineTo(dx, dy + 4.5);
-    c.lineTo(dx - 4, dy);
-    c.closePath();
-    c.fill();
+    c.fillRect(bx + 1, by + 2, 3, boxH - 4);
 
     c.fillStyle = theme.text;
     c.textAlign = "left";
     c.textBaseline = "middle";
-    c.fillText(theme.label, dx + 9, dy + 0.5);
+    c.fillText(tagText, bx + padX + 2, by + boxH / 2 + 0.5);
     c.restore();
   }
 
@@ -476,10 +500,10 @@ function createXenoHudController() {
     return bestPt;
   }
 
-  // Draw the atmospheric morphing searchlight cone ("Lichtkegel") — NO eyeball!
-  // Casts a volumetric light cone from the ship perimeter to (tx, ty) that morphs smoothly between
-  // sweeping circular/elliptical/faceted spotlight shapes, shifts atmospheric colors, and pauses
-  // softly over interesting off-board items while keeping physical cards 100% legible.
+  // Draw the menacing predatory searchlight cone ("Lichtkegel") — NO eyeball, NO playful bubble!
+  // Casts a razor-edged dark-horror thermal/optical beam from the ship hull perimeter onto the table,
+  // with subtle failing-power micro-flicker, fine CRT scanlines, drifting dark spores, and crisp
+  // tactical lock-on brackets when pausing over a real off-board discovery.
   function drawOffBoardSearchlightCone(c, width, height, {
     origX,
     origY,
@@ -488,23 +512,25 @@ function createXenoHudController() {
     rx,
     ry,
     angle,
-    powerN,
-    wobbleAmp,
+    sharpness,
     rgb,
     coreRgb,
     lockAmount,
+    seedPhase = 0,
     isOffProjector = false,
     findingTheme = null,
+    hudPixelCorners = null,
     now,
     alpha,
   }) {
     if (alpha <= 0.015) return;
     const t = now * 0.001;
     const lock = Math.max(0, Math.min(1, lockAmount));
-    const breath = 0.5 + 0.5 * Math.sin(t * 3.8 + tx * 0.006);
+    const flicker = samplePredatoryFlicker(t, seedPhase);
+    const pulse = 0.5 + 0.5 * Math.sin(t * 4.4 + seedPhase);
 
     c.save();
-    c.globalAlpha = Math.max(0, Math.min(1, alpha));
+    c.globalAlpha = Math.max(0, Math.min(1, alpha * flicker));
     try {
       const dx = tx - origX;
       const dy = ty - origY;
@@ -513,141 +539,196 @@ function createXenoHudController() {
       const perpX = -Math.sin(beamDir);
       const perpY = Math.cos(beamDir);
 
-      // 1. Silky Volumetric Searchlight Cone ("Lichtkegel") from board rim -> spotlight pool
-      //    Layered nested cones with curved far caps + smooth radial fade eliminate ALL hard polygon seams!
+      // 1. Sharp Volumetric Predator Searchlight Beam ("Lichtkegel") cast from the ship hull
       if (dist > 14) {
-        const originHalfW = Math.max(6, Math.min(18, Math.min(rx, ry) * (0.18 - 0.05 * lock)));
-        // Match the spotlight's projected width perpendicular to the beam so cone edges kiss the pool tangentially!
+        const originHalfW = Math.max(4, Math.min(13, Math.min(rx, ry) * (0.13 - 0.04 * lock)));
         const relA = beamDir - angle;
         const poolHalfPerp = Math.hypot(rx * Math.sin(relA), ry * Math.cos(relA));
-        const targetHalfW = Math.max(20, poolHalfPerp * 0.96);
+        const targetHalfW = Math.max(18, poolHalfPerp * 0.92);
 
-        const drawSoftConeLayer = (widthScale, peakAlpha, useCore = false) => {
+        const drawConeLayer = (widthScale, peakAlpha, useCore = false) => {
           const w0 = originHalfW * widthScale;
           const w1 = targetHalfW * widthScale;
-          const grad = c.createLinearGradient(origX, origY, tx + Math.cos(beamDir) * w1 * 0.35, ty + Math.sin(beamDir) * w1 * 0.35);
+          const grad = c.createLinearGradient(origX, origY, tx + Math.cos(beamDir) * w1 * 0.25, ty + Math.sin(beamDir) * w1 * 0.25);
           const col = useCore ? coreRgb : rgb;
-          grad.addColorStop(0, rgbaStr(col, peakAlpha * 0.12));
-          grad.addColorStop(0.24, rgbaStr(col, peakAlpha * 0.68));
-          grad.addColorStop(0.72, rgbaStr(col, peakAlpha));
-          grad.addColorStop(0.92, rgbaStr(col, peakAlpha * 0.28));
+          grad.addColorStop(0, rgbaStr(col, peakAlpha * 0.16));
+          grad.addColorStop(0.28, rgbaStr(col, peakAlpha * 0.72));
+          grad.addColorStop(0.76, rgbaStr(col, peakAlpha));
+          grad.addColorStop(0.95, rgbaStr(col, peakAlpha * 0.22));
           grad.addColorStop(1, rgbaStr(col, 0));
           c.fillStyle = grad;
           c.beginPath();
           c.moveTo(origX - perpX * w0, origY - perpY * w0);
           c.lineTo(origX + perpX * w0, origY + perpY * w0);
           c.lineTo(tx + perpX * w1, ty + perpY * w1);
-          // Smooth semicircular far cap curving gently around the spotlight pool (zero flat cut line!)
           c.arc(tx, ty, w1, beamDir + Math.PI * 0.5, beamDir - Math.PI * 0.5, true);
           c.closePath();
           c.fill();
         };
 
-        // 3 nested feathered layers -> silky volumetric cinema beam with soft edges
-        drawSoftConeLayer(1.04, 0.08 + 0.03 * breath, false);
-        drawSoftConeLayer(0.84, 0.11 + 0.05 * lock, false);
-        drawSoftConeLayer(0.54, 0.10 + 0.04 * breath, true);
+        // Layered menacing volumetric cone (deep dark outer wash + sharp taut inner shaft)
+        drawConeLayer(1.06, 0.09 + 0.03 * lock, false);
+        drawConeLayer(0.74, 0.13 + 0.06 * lock, false);
+        drawConeLayer(0.32, 0.09 + 0.04 * pulse, true);
 
-        // Subtle drifting illuminated dust motes inside the volumetric cone (fading near both ends)
+        // Razor subtle optical edge guide-rays framing the searchlight cone
+        c.strokeStyle = rgbaStr(rgb, 0.22 + 0.18 * lock);
+        c.lineWidth = 1.1;
+        for (const side of [-1, 1]) {
+          c.beginPath();
+          c.moveTo(origX + perpX * originHalfW * side, origY + perpY * originHalfW * side);
+          c.lineTo(tx + perpX * targetHalfW * 0.94 * side, ty + perpY * targetHalfW * 0.94 * side);
+          c.stroke();
+        }
+
+        // Faint drifting ash/bio-spores suspended inside the beam
         c.save();
-        for (let m = 0; m < 10; m++) {
-          const frac = ((m * 0.113 + t * 0.08) % 0.80) + 0.10;
-          const lateral = Math.sin(t * 1.05 + m * 2.7) * 0.52;
+        for (let m = 0; m < 7; m++) {
+          const frac = ((m * 0.141 + t * 0.055 + seedPhase * 0.1) % 0.78) + 0.12;
+          const lateral = Math.sin(t * 0.8 + m * 2.9 + seedPhase) * 0.44;
           const halfWAt = originHalfW + (targetHalfW - originHalfW) * frac;
           const mx = origX + dx * frac + perpX * halfWAt * lateral;
           const my = origY + dy * frac + perpY * halfWAt * lateral;
-          const moteA = Math.sin(((frac - 0.10) / 0.80) * Math.PI) * (0.28 + 0.24 * Math.sin(t * 4.2 + m * 1.9));
+          const moteA = Math.sin(((frac - 0.12) / 0.78) * Math.PI) * (0.18 + 0.16 * Math.sin(t * 5.2 + m * 2.3));
           c.fillStyle = rgbaStr(coreRgb, moteA);
-          c.beginPath();
-          c.arc(mx, my, 1.3 + (m % 3) * 0.55, 0, Math.PI * 2);
-          c.fill();
+          c.fillRect(mx - 1, my - 1, 2, 2);
         }
         c.restore();
       }
 
-      // 2. Morphing Illuminated Spotlight Pool at (tx, ty)
+      // 2. Menacing Predatory Thermal / Optical Target Aperture at (tx, ty)
       c.save();
       c.translate(tx, ty);
       c.rotate(angle);
 
-      // Soft outer atmospheric bloom halo
-      const haloR = Math.max(rx, ry) * (1.58 + 0.12 * breath);
-      const halo = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.32, 0, 0, haloR);
-      halo.addColorStop(0, rgbaStr(rgb, 0.06 + 0.04 * (1 - lock)));
-      halo.addColorStop(0.55, rgbaStr(rgb, 0.24 + 0.12 * lock));
-      halo.addColorStop(0.82, rgbaStr(rgb, 0.10 + 0.06 * breath));
-      halo.addColorStop(1, rgbaStr(rgb, 0));
-      c.fillStyle = halo;
+      // Subtle dark shadow aura around the beam rim so light feels like slicing through darkness (not a floating bubble!)
+      const darkRimR = Math.max(rx, ry) * 1.42;
+      const darkAura = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.82, 0, 0, darkRimR);
+      darkAura.addColorStop(0, "rgba(0, 0, 0, 0)");
+      darkAura.addColorStop(0.45, rgbaStr(rgb, 0.14 + 0.08 * lock));
+      darkAura.addColorStop(0.78, "rgba(0, 0, 0, 0.34)");
+      darkAura.addColorStop(1, "rgba(0, 0, 0, 0)");
+      c.fillStyle = darkAura;
       c.beginPath();
-      c.arc(0, 0, haloR, 0, Math.PI * 2);
+      c.arc(0, 0, darkRimR, 0, Math.PI * 2);
       c.fill();
 
-      // Morphing spotlight pool contour (hollow-center luminous fill keeps physical cards legible!)
-      traceMorphingAperture(c, rx, ry, powerN, wobbleAmp, t * 2.1);
-      const poolGrad = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.12, 0, 0, Math.max(rx, ry) * 1.05);
-      poolGrad.addColorStop(0, rgbaStr(coreRgb, 0.08 + 0.05 * (1 - lock)));
-      poolGrad.addColorStop(0.62, rgbaStr(rgb, 0.16 + 0.07 * breath));
-      poolGrad.addColorStop(0.92, rgbaStr(coreRgb, 0.34 + 0.16 * lock));
-      poolGrad.addColorStop(1, rgbaStr(rgb, 0.08));
+      // Clipped interior: dark-hollow thermal wash + crisp CRT/bio-scanner scanlines + internal sweep bar
+      c.save();
+      tracePredatoryAperture(c, rx, ry, sharpness);
+      c.clip();
+
+      const poolGrad = c.createRadialGradient(0, 0, Math.min(rx, ry) * 0.15, 0, 0, Math.max(rx, ry) * 1.04);
+      poolGrad.addColorStop(0, rgbaStr(coreRgb, 0.03));
+      poolGrad.addColorStop(0.68, rgbaStr(rgb, 0.12 + 0.06 * lock));
+      poolGrad.addColorStop(0.95, rgbaStr(rgb, 0.34 + 0.16 * lock));
+      poolGrad.addColorStop(1, rgbaStr(coreRgb, 0.16));
       c.fillStyle = poolGrad;
-      c.fill();
+      c.fillRect(-rx - 4, -ry - 4, (rx + 4) * 2, (ry + 4) * 2);
 
-      // Luminous atmospheric rim outline
-      c.strokeStyle = rgbaStr(rgb, 0.65 + 0.30 * lock);
-      c.lineWidth = 2.2 + 1.4 * lock;
-      c.shadowColor = rgbaStr(rgb, 0.9);
-      c.shadowBlur = 14 + 10 * lock;
+      // Fine horizontal tactical CRT scanlines inside the beam pool
+      c.strokeStyle = rgbaStr(rgb, 0.11 + 0.08 * lock);
+      c.lineWidth = 1;
+      for (let sy = -ry + 3; sy < ry; sy += 6) {
+        c.beginPath();
+        c.moveTo(-rx, sy);
+        c.lineTo(rx, sy);
+        c.stroke();
+      }
+
+      // Razor-thin internal thermal scan sweep across the illuminated card/object while dwelling!
+      if (lock > 0.22) {
+        const sweepPos = ((t * 1.15 + seedPhase) % 1) * 2 - 1; // -1..1
+        const ly = sweepPos * ry;
+        const barH = Math.max(12, ry * 0.34);
+        const lg = c.createLinearGradient(0, ly - barH, 0, ly + 4);
+        lg.addColorStop(0, rgbaStr(rgb, 0));
+        lg.addColorStop(0.75, rgbaStr(rgb, 0.28 * lock));
+        lg.addColorStop(0.96, rgbaStr(coreRgb, 0.65 * lock));
+        lg.addColorStop(1, rgbaStr(rgb, 0));
+        c.fillStyle = lg;
+        c.fillRect(-rx, ly - barH, rx * 2, barH + 4);
+      }
+      c.restore();
+
+      // Razor chromatic-aberration double rim (menacing predator optics edge!)
+      tracePredatoryAperture(c, rx, ry, sharpness);
+      c.strokeStyle = rgbaStr(rgb, 0.72 + 0.26 * lock);
+      c.lineWidth = 1.9 + 1.1 * lock;
+      c.shadowColor = rgbaStr(rgb, 0.85);
+      c.shadowBlur = 10 + 8 * lock;
       c.stroke();
 
-      // Subtle crisp inner highlight filament
       c.shadowBlur = 0;
-      c.strokeStyle = rgbaStr(coreRgb, 0.45 + 0.35 * lock);
-      c.lineWidth = 1.1;
+      c.strokeStyle = rgbaStr(coreRgb, 0.38 + 0.32 * lock);
+      c.lineWidth = 0.9;
       c.stroke();
 
-      // When dwelling/stopped on a real finding, add subtle breathing focus corner ticks & soft pulse ring
-      if (lock > 0.28 && !isOffProjector) {
-        const tickAlpha = Math.min(1, (lock - 0.28) / 0.45);
-        const pad = 7;
-        const bx0 = -rx - pad, by0 = -ry - pad;
-        const bw = (rx + pad) * 2, bh = (ry + pad) * 2;
-        const cl = Math.max(12, Math.min(bw, bh) * 0.22);
-        c.strokeStyle = rgbaStr(coreRgb, 0.82 * tickAlpha);
-        c.lineWidth = 2.4;
-        c.lineCap = "round";
-        const drawTick = (x0, y0, sx, sy) => {
+      // Sharp military-horror corner lock-on brackets & cold hairlines (zero bouncy bubbles!)
+      if (lock > 0.22 && !isOffProjector) {
+        const tickAlpha = Math.min(1, (lock - 0.22) / 0.35);
+        // Tightening snap-in as lock approaches 1.0
+        const snapPad = 14 - 8 * tickAlpha;
+        const bx0 = -rx - snapPad, by0 = -ry - snapPad;
+        const bw = (rx + snapPad) * 2, bh = (ry + snapPad) * 2;
+        const cl = Math.max(11, Math.min(bw, bh) * 0.20);
+        c.strokeStyle = rgbaStr(coreRgb, 0.88 * tickAlpha);
+        c.lineWidth = 2.0;
+        c.lineCap = "square";
+        const drawBracket = (x0, y0, sx, sy) => {
           c.beginPath();
           c.moveTo(x0, y0 + sy * cl);
           c.lineTo(x0, y0);
           c.lineTo(x0 + sx * cl, y0);
           c.stroke();
         };
-        drawTick(bx0, by0, 1, 1);
-        drawTick(bx0 + bw, by0, -1, 1);
-        drawTick(bx0 + bw, by0 + bh, -1, -1);
-        drawTick(bx0, by0 + bh, 1, -1);
+        drawBracket(bx0, by0, 1, 1);
+        drawBracket(bx0 + bw, by0, -1, 1);
+        drawBracket(bx0 + bw, by0 + bh, -1, -1);
+        drawBracket(bx0, by0 + bh, 1, -1);
 
-        // Gentle expanding atmospheric sonar ripple while inspecting
-        const wave = (t * 0.65) % 1;
-        traceMorphingAperture(c, rx * (1 + wave * 0.34), ry * (1 + wave * 0.34), powerN, 0, 0);
-        c.strokeStyle = rgbaStr(rgb, (1 - wave) * 0.42 * tickAlpha);
-        c.lineWidth = 1.6;
+        // Cold hairline crosshair ticks along the 4 edges (never covering card center text!)
+        c.strokeStyle = rgbaStr(rgb, 0.65 * tickAlpha);
+        c.lineWidth = 1.2;
+        const tickLen = Math.max(6, Math.min(rx, ry) * 0.14);
+        c.beginPath();
+        c.moveTo(-rx - snapPad - tickLen, 0); c.lineTo(-rx - snapPad + 2, 0);
+        c.moveTo(rx + snapPad - 2, 0); c.lineTo(rx + snapPad + tickLen, 0);
+        c.moveTo(0, -ry - snapPad - tickLen); c.lineTo(0, -ry - snapPad + 2);
+        c.moveTo(0, ry + snapPad - 2); c.lineTo(0, ry + snapPad + tickLen);
         c.stroke();
       }
       c.restore();
 
-      // 3. Diegetic finding callout badge ONLY while pausing on a real discovery!
-      if (findingTheme && lock > 0.32) {
-        const badgeAlpha = Math.min(1, (lock - 0.32) / 0.35) * alpha;
+      // 3. Stark telemetry finding tag ONLY when dwelling on a verified finding with an explicit label!
+      //    Choose above vs below (or beside) so the badge NEVER gets clipped by the Xeno Hive HUD!
+      if (findingTheme?.label && lock > 0.30) {
+        const badgeAlpha = Math.min(1, (lock - 0.30) / 0.30) * alpha;
         let badgeX = tx;
-        let badgeY;
+        const aboveY = ty - ry - 20;
+        const belowY = ty + ry + 20;
+        let badgeY = ty > height * 0.5 ? aboveY : belowY;
         if (isOffProjector) {
           badgeX = tx + (tx < width * 0.5 ? rx * 0.95 + 16 : -(rx * 0.95 + 16));
-          badgeY = ty > height * 0.5 ? (ty - ry - 22) : (ty + ry + 22);
-        } else {
-          badgeY = ty > height * 0.5 ? (ty - ry - 22) : (ty + ry + 22);
         }
-        drawOffBoardFindingBadge(c, badgeX, badgeY, findingTheme, badgeAlpha, width, height);
+        if (Array.isArray(hudPixelCorners) && hudPixelCorners.length === 4) {
+          const hMinX = Math.min(...hudPixelCorners.map(p => p[0])) - 18;
+          const hMaxX = Math.max(...hudPixelCorners.map(p => p[0])) + 18;
+          const hMinY = Math.min(...hudPixelCorners.map(p => p[1])) - 18;
+          const hMaxY = Math.max(...hudPixelCorners.map(p => p[1])) + 18;
+          const hitsHud = (bx, by) => bx >= hMinX && bx <= hMaxX && by >= hMinY && by <= hMaxY;
+          if (hitsHud(badgeX, badgeY)) {
+            const altY = badgeY === aboveY ? belowY : aboveY;
+            if (altY >= 24 && altY <= height - 24 && !hitsHud(badgeX, altY)) {
+              badgeY = altY;
+            } else {
+              // Place cleanly beside the finding box away from the HUD
+              badgeX = tx < (hMinX + hMaxX) * 0.5 ? (tx - rx - 76) : (tx + rx + 76);
+              badgeY = Math.max(24, Math.min(height - 24, ty));
+            }
+          }
+        }
+        drawOffBoardFindingBadge(c, badgeX, badgeY, findingTheme, badgeAlpha, width, height, now);
       }
     } finally {
       c.restore();
@@ -741,22 +822,44 @@ function createXenoHudController() {
       return inside;
     };
 
+    const scanSeed = Number.isFinite(Number(scanFocus?.scanSeed))
+      ? Number(scanFocus.scanSeed)
+      : Math.trunc((Number(scanFocus?.updatedAt) || 1) % 1000003);
+    const rand = makeScanPrng(scanSeed);
+    const seedPhase = rand() * Math.PI * 2;
+    const roamColorOffset = rand() * 4;
+    const reverseOrder = rand() > 0.5;
+    const snapHuntStyle = rand() > 0.48; // varies between taut predatory snap-dart vs slow prowling stalk!
+
     const waypoints = [];
     for (const spot of spots) {
       const wp = resolveSpotCoords(spot);
       if (wp) waypoints.push(wp);
     }
+    // Vary waypoint visiting order per scanSeed so repeated scans never play the exact same sequence!
+    if (waypoints.length > 1) {
+      const shift = Math.floor(rand() * waypoints.length);
+      if (shift > 0) waypoints.push(...waypoints.splice(0, shift));
+      if (reverseOrder) waypoints.reverse();
+    }
 
-    // Add organic off-board roaming sweep anchors in real visible table margins (outside board & HUD)
-    // so the searchlight visibly wanders around the table and pauses on findings!
+    // Broad set of perimeter margin anchors shuffled uniquely per scanSeed!
     const roamCandidates = [
-      [0.10, 0.24],
-      [0.11, 0.76],
-      [0.44, 0.07],
-      [0.46, 0.93],
-      [0.91, 0.16],
-      [0.90, 0.84],
+      [0.09, 0.20],
+      [0.10, 0.52],
+      [0.11, 0.80],
+      [0.36, 0.06],
+      [0.62, 0.07],
+      [0.40, 0.93],
+      [0.64, 0.92],
+      [0.90, 0.18],
+      [0.91, 0.50],
+      [0.89, 0.82],
     ];
+    for (let i = roamCandidates.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [roamCandidates[i], roamCandidates[j]] = [roamCandidates[j], roamCandidates[i]];
+    }
     const validRoam = [];
     for (const [ux, uy] of roamCandidates) {
       const rxp = ux * width;
@@ -767,35 +870,43 @@ function createXenoHudController() {
       validRoam.push({
         x: rxp,
         y: ryp,
-        rx: Math.max(42, Math.min(82, Math.min(width, height) * 0.085)),
-        ry: Math.max(32, Math.min(62, Math.min(width, height) * 0.062)),
+        rx: Math.max(38, Math.min(78, Math.min(width, height) * (0.065 + rand() * 0.03))),
+        ry: Math.max(24, Math.min(54, Math.min(width, height) * (0.042 + rand() * 0.025))),
         isFinding: false,
         isOffProjector: false,
         theme: null,
-        dwellSec: 0.65,
+        dwellSec: snapHuntStyle ? (0.35 + rand() * 0.35) : (0.65 + rand() * 0.45),
       });
     }
 
-    // Interleave roaming sweep points with findings so the beam sweeps smoothly across the table
-    // and lingers meaningfully on every genuine discovery!
+    // Build a unique hunt path per scan (sometimes sweeping 2 roam points before snapping to a finding!)
     const path = [];
     if (waypoints.length) {
+      let roamPtr = 0;
+      const leadWithRoam = rand() > 0.45;
+      if (leadWithRoam && validRoam.length) {
+        path.push(validRoam[roamPtr++ % validRoam.length]);
+      }
       for (let i = 0; i < waypoints.length; i++) {
         path.push(waypoints[i]);
         if (validRoam.length) {
-          path.push(validRoam[i % validRoam.length]);
+          path.push(validRoam[roamPtr++ % validRoam.length]);
+          if (snapHuntStyle && validRoam.length > 2 && i === 0) {
+            path.push(validRoam[roamPtr++ % validRoam.length]);
+          }
         }
       }
     } else {
-      for (const r of validRoam.slice(0, 4)) path.push(r);
+      for (const r of validRoam.slice(0, 5)) path.push(r);
     }
     if (!path.length) return;
 
-    // Build variable-duration timeline (longer dwell on real findings, quick sweep on roam points)
-    const glideSec = 1.55;
+    // Variable glide cadence & per-scan start offset so the show never starts at the same spot!
+    const glideSec = snapHuntStyle ? 1.10 : 1.55;
     const segDurs = path.map(wp => glideSec + wp.dwellSec);
     const totalCycle = segDurs.reduce((s, d) => s + d, 0);
-    let cycleT = ((t % totalCycle) + totalCycle) % totalCycle;
+    const timeOffset = rand() * totalCycle;
+    let cycleT = (((t + timeOffset) % totalCycle) + totalCycle) % totalCycle;
     let curIdx = 0;
     for (let i = 0; i < path.length; i++) {
       if (cycleT < segDurs[i]) { curIdx = i; break; }
@@ -805,11 +916,12 @@ function createXenoHudController() {
     const fromWp = path[prevIdx];
     const toWp = path[curIdx];
 
-    const roamRgb = sampleAtmosphericRoamRgb(t);
+    const roamRgb = samplePredatoryRoamRgb(t, roamColorOffset);
+    const defaultCore = [245, 168, 152];
     const fromRgb = fromWp.theme ? fromWp.theme.rgb : roamRgb;
     const toRgb = toWp.theme ? toWp.theme.rgb : roamRgb;
-    const fromCore = fromWp.theme ? fromWp.theme.coreRgb : [255, 238, 195];
-    const toCore = toWp.theme ? toWp.theme.coreRgb : [255, 238, 195];
+    const fromCore = fromWp.theme ? fromWp.theme.coreRgb : defaultCore;
+    const toCore = toWp.theme ? toWp.theme.coreRgb : defaultCore;
 
     let curX = toWp.x;
     let curY = toWp.y;
@@ -819,18 +931,21 @@ function createXenoHudController() {
     let lockAmount = 0;
     let curRgb = toRgb;
     let curCoreRgb = toCore;
-    let powerN = 2.1;
-    let wobbleAmp = 0.04;
+    let sharpness = 0.25;
 
     if (cycleT < glideSec && path.length > 1) {
       const f = cycleT / glideSec;
-      // Smooth cubic ease with gentle deceleration as the light-cone zeroes in on the target
-      const ease = f * f * (3 - 2 * f);
+      // Predatory stalking snap-ease: swift hunt acceleration, razor halt onto target
+      const ease = snapHuntStyle
+        ? (f < 0.5 ? 4 * f * f * f : 1 - Math.pow(-2 * f + 2, 3) / 2)
+        : (f * f * (3 - 2 * f));
       const mx = (fromWp.x + toWp.x) * 0.5;
       const my = (fromWp.y + toWp.y) * 0.5;
       const ddx = toWp.x - fromWp.x;
       const ddy = toWp.y - fromWp.y;
-      const arcSign = (curIdx % 2 === 0 ? 1 : -1) * 0.14;
+      const arcFlip = reverseOrder ? -1 : 1;
+      const arcMag = snapHuntStyle ? 0.08 : 0.16;
+      const arcSign = (curIdx % 2 === 0 ? 1 : -1) * arcFlip * arcMag;
       const ctrlX = mx - ddy * arcSign;
       const ctrlY = my + ddx * arcSign;
       const inv = 1 - ease;
@@ -841,39 +956,34 @@ function createXenoHudController() {
       const tanY = 2 * inv * (ctrlY - fromWp.y) + 2 * ease * (toWp.y - ctrlY);
       const travelAngle = Math.hypot(tanX, tanY) > 1e-3 ? Math.atan2(tanY, tanX) : 0;
 
-      // Morph into an elongated sweeping searchlight oval mid-flight, then smooth into target shape!
+      // Elongate into a taut razor searchlight slit mid-sweep (never a bouncy bubble!)
       const midFlight = Math.sin(ease * Math.PI);
       const baseRx = fromWp.rx + (toWp.rx - fromWp.rx) * ease;
       const baseRy = fromWp.ry + (toWp.ry - fromWp.ry) * ease;
-      curRx = baseRx * (1 + 0.34 * midFlight);
-      curRy = baseRy * (1 - 0.18 * midFlight);
+      curRx = baseRx * (1 + 0.42 * midFlight);
+      curRy = baseRy * (1 - 0.30 * midFlight);
       curAngle = travelAngle * midFlight;
       curRgb = lerpRgb(fromRgb, toRgb, ease);
       curCoreRgb = lerpRgb(fromCore, toCore, ease);
-      // Gradually ramp lock on final 25% of approach if destination is a real finding
       lockAmount = toWp.isFinding ? Math.max(0, (f - 0.72) / 0.28) * 0.65 : 0;
-      powerN = 2.0 + 0.45 * Math.sin(t * 0.95) + lockAmount * 1.4;
-      wobbleAmp = 0.055 * (1 - lockAmount * 0.7);
+      sharpness = 0.15 + lockAmount * 0.75;
     } else {
       const dwellF = (cycleT - glideSec) / Math.max(0.1, toWp.dwellSec);
-      const fadeIn = Math.min(1, dwellF / 0.16);
-      const fadeOut = Math.min(1, (1 - dwellF) / 0.16);
+      const fadeIn = Math.min(1, dwellF / 0.14);
+      const fadeOut = Math.min(1, (1 - dwellF) / 0.14);
       const env = Math.min(fadeIn, fadeOut);
-      lockAmount = toWp.isFinding ? Math.max(0.25, env) : 0.18 * env;
+      lockAmount = toWp.isFinding ? Math.max(0.28, env) : 0.16 * env;
 
-      // Subtle curious searching drift while lingering over the spot
-      const driftR = toWp.isFinding ? 5.5 : 14;
-      curX = toWp.x + Math.cos(t * 1.9) * driftR;
-      curY = toWp.y + Math.sin(t * 1.5) * driftR * 0.8;
-      // Gently morph shape while dwelling (rounded rectangular scanner aperture on findings, organic oval on patrol)
-      const shapeBreath = 0.05 * Math.sin(t * 2.6);
-      curRx = toWp.rx * (1 + shapeBreath);
-      curRy = toWp.ry * (1 - shapeBreath * 0.6);
-      curAngle = toWp.isFinding ? Math.sin(t * 1.2) * 0.04 : Math.sin(t * 0.85) * 0.35;
-      curRgb = toWp.theme ? lerpRgb(roamRgb, toWp.theme.rgb, 0.35 + 0.65 * lockAmount) : roamRgb;
-      curCoreRgb = toWp.theme ? toWp.theme.coreRgb : [255, 238, 195];
-      powerN = toWp.isFinding ? (2.2 + 1.85 * lockAmount) : (2.0 + 0.55 * (0.5 + 0.5 * Math.sin(t * 1.1)));
-      wobbleAmp = toWp.isFinding ? 0.015 * (1 - lockAmount * 0.7) : 0.06;
+      // Cold micro-tracking jitter on findings vs deliberate horizontal prowling sweep on patrol
+      const driftR = toWp.isFinding ? 2.5 : 12;
+      curX = toWp.x + Math.cos(t * 2.2 + seedPhase) * driftR;
+      curY = toWp.y + Math.sin(t * 1.4 - seedPhase) * driftR * 0.55;
+      curRx = toWp.rx * (toWp.isFinding ? (1.03 - 0.04 * lockAmount) : (1.12 + 0.08 * Math.sin(t * 1.8)));
+      curRy = toWp.ry * (toWp.isFinding ? (1.03 - 0.04 * lockAmount) : (0.86 - 0.06 * Math.sin(t * 1.8)));
+      curAngle = toWp.isFinding ? 0 : Math.sin(t * 0.75 + seedPhase) * 0.28;
+      curRgb = toWp.theme ? lerpRgb(roamRgb, toWp.theme.rgb, 0.45 + 0.55 * lockAmount) : roamRgb;
+      curCoreRgb = toWp.theme ? toWp.theme.coreRgb : defaultCore;
+      sharpness = toWp.isFinding ? (0.45 + 0.55 * lockAmount) : 0.18;
     }
 
     const [origX, origY] = findBoardPerimeterAnchor(boardPoly, curX, curY, width * 0.5, height * 0.5);
@@ -913,13 +1023,14 @@ function createXenoHudController() {
         rx: curRx,
         ry: curRy,
         angle: curAngle,
-        powerN,
-        wobbleAmp,
+        sharpness,
         rgb: curRgb,
         coreRgb: curCoreRgb,
         lockAmount,
+        seedPhase,
         isOffProjector: Boolean(toWp.isOffProjector && cycleT >= glideSec * 0.72),
         findingTheme: toWp.isFinding ? toWp.theme : null,
+        hudPixelCorners,
         now,
         alpha,
       });
@@ -938,61 +1049,178 @@ function createXenoHudController() {
     return spotlightMaskCtx;
   }
 
-  // Classic on-board crimson scanning sweep across the game board
-  function drawFullBoardScanningSweep(c, width, height, now, alpha = 1, { includeDarkVeil = true } = {}) {
+  // Menacing classic on-board crimson laser sweep with per-scan choreography variety
+  // ("sweep_lr", "sweep_rl", "sweep_tb", "dual_pincer") + live AI Scout room lock-on flares!
+  function drawFullBoardScanningSweep(c, width, height, now, alpha = 1, {
+    includeDarkVeil = true,
+    scanFocus = null,
+    findRoomByName = null,
+  } = {}) {
     const t = now * 0.001;
-    const progress = ((t * 0.42) % 1.28) - 0.14;
-    const beamX = progress * width;
-    const trailW = Math.max(90, width * 0.20);
+    const choreography = scanFocus?.choreography || "sweep_lr";
+    const seedPhase = ((Number(scanFocus?.scanSeed) || 0) % 997) * 0.013;
+    const flick = samplePredatoryFlicker(t, seedPhase);
 
     c.save();
-    c.globalAlpha = Math.max(0, Math.min(1, alpha));
+    c.globalAlpha = Math.max(0, Math.min(1, alpha * flick));
     try {
       if (includeDarkVeil) {
-        // Subtle dark veil on the board so the crimson beam & reticles pop dramatically over running animations
-        c.fillStyle = "rgba(0, 0, 0, 0.34)";
+        // Dark oppressive ship-power-dip veil so crimson laser & scouted rooms pop ominously
+        c.fillStyle = "rgba(0, 0, 0, 0.42)";
         c.fillRect(0, 0, width, height);
       }
 
-      // Trailing crimson holographic wash behind the moving laser
-      const grad = c.createLinearGradient(beamX - trailW, 0, beamX + trailW * 0.18, 0);
-      grad.addColorStop(0, "rgba(255, 18, 48, 0)");
-      grad.addColorStop(0.55, "rgba(255, 22, 54, 0.18)");
-      grad.addColorStop(0.86, "rgba(255, 34, 68, 0.52)");
-      grad.addColorStop(0.95, "rgba(255, 190, 200, 0.85)");
-      grad.addColorStop(1, "rgba(255, 34, 68, 0)");
-      c.fillStyle = grad;
-      c.fillRect(beamX - trailW, 0, trailW * 1.18, height);
+      const drawVerticalBeam = (beamX, dirSign) => {
+        const trailW = Math.max(90, width * 0.20);
+        const startX = beamX - dirSign * trailW;
+        const endX = beamX + dirSign * trailW * 0.16;
+        const grad = c.createLinearGradient(startX, 0, endX, 0);
+        grad.addColorStop(0, "rgba(210, 12, 34, 0)");
+        grad.addColorStop(0.55, "rgba(215, 16, 40, 0.18)");
+        grad.addColorStop(0.86, "rgba(235, 22, 48, 0.54)");
+        grad.addColorStop(0.95, "rgba(255, 170, 180, 0.82)");
+        grad.addColorStop(1, "rgba(235, 22, 48, 0)");
+        c.fillStyle = grad;
+        c.fillRect(Math.min(startX, endX), 0, Math.abs(endX - startX), height);
 
-      // Razor-sharp glowing laser core line
-      c.strokeStyle = "#ff2a4a";
-      c.lineWidth = Math.max(4, width * 0.0045);
-      c.shadowColor = "#ff1e42";
-      c.shadowBlur = 24;
-      c.beginPath();
-      c.moveTo(beamX, 0);
-      c.lineTo(beamX, height);
-      c.stroke();
-
-      c.strokeStyle = "#ffe5ea";
-      c.lineWidth = Math.max(1.5, width * 0.0015);
-      c.shadowBlur = 8;
-      c.beginPath();
-      c.moveTo(beamX, 0);
-      c.lineTo(beamX, height);
-      c.stroke();
-      c.shadowBlur = 0;
-
-      // Subtle telemetry scan ticks trailing inside the beam
-      const tickStep = Math.max(36, Math.round(height / 16));
-      c.strokeStyle = "rgba(255, 95, 120, 0.45)";
-      c.lineWidth = 1.5;
-      for (let y = tickStep * 0.5; y < height; y += tickStep) {
-        const len = 10 + 14 * (0.5 + 0.5 * Math.sin(t * 7 + y * 0.08));
+        c.strokeStyle = "#e81938";
+        c.lineWidth = Math.max(4, width * 0.0044);
+        c.shadowColor = "#d90f30";
+        c.shadowBlur = 22;
         c.beginPath();
-        c.moveTo(beamX - len, y);
-        c.lineTo(beamX - 2, y);
+        c.moveTo(beamX, 0);
+        c.lineTo(beamX, height);
         c.stroke();
+
+        c.strokeStyle = "#ffdce2";
+        c.lineWidth = Math.max(1.4, width * 0.0014);
+        c.shadowBlur = 6;
+        c.beginPath();
+        c.moveTo(beamX, 0);
+        c.lineTo(beamX, height);
+        c.stroke();
+        c.shadowBlur = 0;
+
+        const tickStep = Math.max(36, Math.round(height / 16));
+        c.strokeStyle = "rgba(235, 65, 90, 0.42)";
+        c.lineWidth = 1.4;
+        for (let y = tickStep * 0.5; y < height; y += tickStep) {
+          const len = 10 + 13 * (0.5 + 0.5 * Math.sin(t * 7 + y * 0.08));
+          c.beginPath();
+          c.moveTo(beamX - dirSign * len, y);
+          c.lineTo(beamX - dirSign * 2, y);
+          c.stroke();
+        }
+      };
+
+      const drawHorizontalBeam = (beamY, dirSign) => {
+        const trailH = Math.max(70, height * 0.22);
+        const startY = beamY - dirSign * trailH;
+        const endY = beamY + dirSign * trailH * 0.16;
+        const grad = c.createLinearGradient(0, startY, 0, endY);
+        grad.addColorStop(0, "rgba(210, 12, 34, 0)");
+        grad.addColorStop(0.55, "rgba(215, 16, 40, 0.18)");
+        grad.addColorStop(0.86, "rgba(235, 22, 48, 0.54)");
+        grad.addColorStop(0.95, "rgba(255, 170, 180, 0.82)");
+        grad.addColorStop(1, "rgba(235, 22, 48, 0)");
+        c.fillStyle = grad;
+        c.fillRect(0, Math.min(startY, endY), width, Math.abs(endY - startY));
+
+        c.strokeStyle = "#e81938";
+        c.lineWidth = Math.max(4, height * 0.0055);
+        c.shadowColor = "#d90f30";
+        c.shadowBlur = 22;
+        c.beginPath();
+        c.moveTo(0, beamY);
+        c.lineTo(width, beamY);
+        c.stroke();
+
+        c.strokeStyle = "#ffdce2";
+        c.lineWidth = Math.max(1.4, height * 0.0018);
+        c.shadowBlur = 6;
+        c.beginPath();
+        c.moveTo(0, beamY);
+        c.lineTo(width, beamY);
+        c.stroke();
+        c.shadowBlur = 0;
+      };
+
+      // Compute primary sweep front(s) & proximity function for live scouted room lock-ons
+      let proximityToBeam = () => 0;
+      if (choreography === "sweep_rl") {
+        const progress = 1.14 - ((t * 0.40) % 1.28);
+        const bx = progress * width;
+        drawVerticalBeam(bx, -1);
+        proximityToBeam = (cx) => Math.max(0, 1 - Math.abs(cx - bx) / (width * 0.22));
+      } else if (choreography === "sweep_tb") {
+        const progress = ((t * 0.44) % 1.28) - 0.14;
+        const by = progress * height;
+        drawHorizontalBeam(by, 1);
+        proximityToBeam = (_cx, cy) => Math.max(0, 1 - Math.abs(cy - by) / (height * 0.24));
+      } else if (choreography === "dual_pincer") {
+        // Two menacing crimson beams sweeping inward from opposite bulkheads!
+        const p = ((t * 0.34) % 1.15);
+        const bxL = (p * 0.56 - 0.04) * width;
+        const bxR = (1.04 - p * 0.56) * width;
+        drawVerticalBeam(bxL, 1);
+        drawVerticalBeam(bxR, -1);
+        proximityToBeam = (cx) => Math.max(
+          0,
+          1 - Math.min(Math.abs(cx - bxL), Math.abs(cx - bxR)) / (width * 0.20),
+        );
+      } else {
+        const progress = ((t * 0.42) % 1.28) - 0.14;
+        const bx = progress * width;
+        drawVerticalBeam(bx, 1);
+        proximityToBeam = (cx) => Math.max(0, 1 - Math.abs(cx - bx) / (width * 0.22));
+      }
+
+      // Live AI Scout / Telemetry room lock-on flares on the board (makes every scan visibly react
+      // to real rooms — Larvae, Intruders, Combat Contact, Movement — differently each turn!)
+      const focusRooms = Array.isArray(scanFocus?.rooms) ? scanFocus.rooms : [];
+      if (focusRooms.length && typeof findRoomByName === "function") {
+        for (let idx = 0; idx < focusRooms.length; idx++) {
+          const item = focusRooms[idx];
+          const roomObj = findRoomByName(item.room);
+          if (!roomObj) continue;
+          const ctr = roomCentroid(roomObj, width, height);
+          if (!ctr) continue;
+          const prox = proximityToBeam(ctr[0], ctr[1]);
+          // Subtle lingering predatory pulse on the highest-priority scouted rooms, flaring hot as the laser crosses!
+          const basePulse = (idx < 2 ? 0.28 : 0.14) * (0.55 + 0.45 * Math.sin(t * 3.8 + idx * 1.9 + seedPhase));
+          const flare = Math.min(1, basePulse + prox * 0.85);
+          if (flare <= 0.08) continue;
+
+          const isLarvaCue = typeof item.cue === "string" && item.cue.includes("LARVA");
+          const strokeCol = isLarvaCue ? `rgba(214, 34, 114, ${0.88 * flare})` : `rgba(235, 28, 52, ${0.86 * flare})`;
+          const fillCol = isLarvaCue ? `rgba(170, 18, 86, ${0.22 * flare})` : `rgba(195, 16, 36, ${0.20 * flare})`;
+
+          if (traceRoomPoly(c, roomObj, width, height)) {
+            c.fillStyle = fillCol;
+            c.fill();
+            c.strokeStyle = strokeCol;
+            c.lineWidth = Math.max(2.2, width * 0.0028);
+            c.shadowColor = strokeCol;
+            c.shadowBlur = 12 * flare;
+            c.stroke();
+            c.shadowBlur = 0;
+          }
+
+          // Sharp tactical corner lock brackets over the scouted room center
+          const r = Math.max(16, Math.min(34, width * 0.022)) * (1.15 - 0.22 * flare);
+          const cl = r * 0.52;
+          c.strokeStyle = `rgba(255, 200, 208, ${0.85 * flare})`;
+          c.lineWidth = 1.8;
+          for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+            const x0 = ctr[0] + sx * r;
+            const y0 = ctr[1] + sy * r;
+            c.beginPath();
+            c.moveTo(x0, y0 - sy * cl);
+            c.lineTo(x0, y0);
+            c.lineTo(x0 - sx * cl, y0);
+            c.stroke();
+          }
+        }
       }
     } finally {
       c.restore();
@@ -1060,8 +1288,11 @@ function createXenoHudController() {
 
     if (scanSweepAlpha > 0.005) {
       const scanEase = scanSweepAlpha * scanSweepAlpha * (3 - 2 * scanSweepAlpha);
-      // Classic board-only crimson scanning sweep across the game board
-      drawFullBoardScanningSweep(c, width, height, now, scanEase);
+      // Menacing on-board crimson scanning sweep + live AI Scout room lock-on flares
+      drawFullBoardScanningSweep(c, width, height, now, scanEase, {
+        scanFocus: lastScanFocus,
+        findRoomByName,
+      });
     }
 
     const highlights = hasLiveHighlights ? liveHighlights : lastSpotlightHighlights;
