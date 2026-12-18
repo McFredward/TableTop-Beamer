@@ -299,7 +299,11 @@ stop_children
 
 "${NODE_PORTABLE_BIN}/node" scripts/install-vision.mjs || true
 
-# Truncate log so the user sees only this session's output.
+# Preserve previous session log for crash/bug-report diagnostics before starting fresh.
+mkdir -p "${SCRIPT_DIR}/logs"
+if [ -s "$LOG_FILE" ]; then
+  cp -f "$LOG_FILE" "${SCRIPT_DIR}/logs/start.previous.log" 2>/dev/null || true
+fi
 : > "$LOG_FILE"
 
 # Start the Node server. It manages its own Xvfb (ssr-render-host.mjs

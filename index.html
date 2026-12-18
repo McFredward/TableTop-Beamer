@@ -1033,6 +1033,16 @@
           Show diagnostic overlay (version · fps · canvas · frame cost)
         </label>
         <p id="diagnostic-overlay-status" class="status-line" aria-live="polite">Diagnostic overlay: hidden</p>
+        <hr class="diagnostics-divider" />
+        <h3 class="diagnostics-subheading">Bug report logs</h3>
+        <p class="settings-hint">
+          Downloads a single <code>.zip</code> archive with recent server logs, previous-session crash logs, captured browser errors, and system info. API keys, tokens, passwords, and local usernames are removed automatically.
+        </p>
+        <div class="diagnostics-actions">
+          <button id="download-diagnostic-logs-btn" class="rd-btn rd-btn-primary" type="button">Download Diagnostic Logs (.zip)</button>
+          <a class="rd-btn rd-btn-ghost" href="https://github.com/McFredward/TableTop-Beamer/issues/new/choose" target="_blank" rel="noopener noreferrer">Report Issue on GitHub ↗</a>
+        </div>
+        <p id="diagnostic-logs-summary" class="status-line" aria-live="polite">Ready to export diagnostic logs.</p>
       </section>
 
       <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="system" hidden>
@@ -1661,6 +1671,7 @@
       <button id="auto-calibration-accept" class="rd-btn rd-btn-primary" type="button" hidden>Accept</button>
     </div>
   </dialog>
+  <script type="module" src="/src/app/runtime/ui/diagnostic-logs.js"></script>
   <script type="module" src="/src/app/runtime/ui/dashboard-undo.js"></script>
   <script type="module" src="/src/app/runtime/ui/camera-preview.js"></script>
   <script type="module" src="/src/app/runtime/ui/projection-objects.js"></script>

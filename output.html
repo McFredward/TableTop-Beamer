@@ -155,6 +155,10 @@
        (vertex/midpoint/rotation drag, right-click menu, CTRL+Z undo, dirty-
        flag, sizing alignment) online on /output/. -->
   <script type="module">
+    import { installClientDiagnosticCapture } from "/src/app/runtime/ui/diagnostic-logs.js";
+    installClientDiagnosticCapture({ source: "output" });
+  </script>
+  <script type="module">
     import { bootAlignModeLoader } from "/src/app/runtime/output-receiver/output-align-mode-loader.js";
     // Wait for liveSync to be ready (set by the bootOutputLiveSync inline above).
     if (window.__ttbLiveSync) {

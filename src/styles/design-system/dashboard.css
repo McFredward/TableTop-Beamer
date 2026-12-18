@@ -8557,3 +8557,28 @@ body.dir-obsidian-light .bm-gen-result-card {
     padding: 6px 4px;
   }
 }
+
+.diagnostics-divider {
+  border: 0;
+  border-top: 1px solid var(--c-border);
+  margin: 14px 0 12px;
+}
+
+.diagnostics-subheading {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--c-text);
+}
+
+.diagnostics-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+
+.diagnostics-actions a.rd-btn {
+  text-decoration: none;
+}

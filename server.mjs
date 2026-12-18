@@ -21,6 +21,7 @@ import {
   localVisionOptions,
   saveVisionSettings,
 } from "./src/server/managed-vision.mjs";
+import { createDiagnosticCollector, rotateLogFileIfOversized } from "./src/server/diagnostics.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
 import { createCalibrationSession } from "./src/server/calibration-session.mjs";
@@ -571,6 +572,13 @@ function saveSpeechLanguage(language) {
   return save;
 }
 const LIVE_LOG_PATH = process.env.TT_BEAMER_LIVE_LOG_PATH ?? path.join(ROOT_DIR, "logs", "live-sync.jsonl");
+rotateLogFileIfOversized(LIVE_LOG_PATH);
+const diagnosticCollector = createDiagnosticCollector({
+  rootDir: ROOT_DIR,
+  liveLogPath: LIVE_LOG_PATH,
+  appVersion: appInfo.version,
+});
+diagnosticCollector.installConsoleCapture();
 const PROJECTION_PROFILES_PATH = path.join(ROOT_DIR, "config", "projection-profiles.json");
 const AUTO_CALIBRATED_PROFILE = "autocalibrated";
 const BOARD_STORAGE_DIR = path.join(ROOT_DIR, "config", "boards");
@@ -6901,9 +6909,78 @@ const server = createServer(async (req, res) => {
         boardCatalogEndpoint: "/api/boards",
         boardImportEndpoint: "/api/boards/import",
         liveTelemetryEndpoint: "/api/live/telemetry",
+        diagnosticsBundleEndpoint: "/api/diagnostics/bundle",
         postSupported: true,
         liveLogPath: LIVE_LOG_PATH,
       });
+      return;
+    }
+
+    if (routePath === "/api/diagnostics/summary" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ok: true, summary: diagnosticCollector.summary() });
+      return;
+    }
+
+    if (routePath === "/api/diagnostics/client-log" && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store");
+      if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) {
+        req.resume();
+        res.writeHead(403).end();
+        return;
+      }
+      let payload;
+      try { payload = await parseJsonBody(req, { maxBytes: 32768 }); }
+      catch { res.writeHead(400).end(); return; }
+      const rawEntries = Array.isArray(payload?.entries) ? payload.entries : (payload && typeof payload === "object" ? [payload] : []);
+      diagnosticCollector.recordClientEntries(rawEntries, {
+        userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : "",
+      });
+      res.writeHead(204).end();
+      return;
+    }
+
+    if (routePath === "/api/diagnostics/bundle" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      try {
+        const visionInfo = inspectVisionSettings({ root: ROOT_DIR });
+        const modelId = visionInfo.modelId || "nemesis";
+        const { filename, zipBuffer } = diagnosticCollector.buildBundle({
+          buildZip: buildZipArchive,
+          getSystemSnapshot: () => ({
+            selectedBoard: liveSessionState.snapshot.selectedBoard ?? null,
+            selectedLayout: liveSessionState.snapshot.selectedLayout ?? null,
+            activeClientRoles: [...liveClients.values()].map(c => c.role || "unknown"),
+            camera: {
+              connected: Boolean(cameraInput().latestFrame()),
+              outputCameraEnabled: Boolean(outputCamera.enabled),
+              automation: cameraAutomation.status(),
+            },
+            vision: {
+              modelId,
+              selectedMode: visionInfo.selectedMode,
+              resolvedCheckpoint: visionInfo.resolvedCheckpoint,
+              resolvedInstalled: visionInfo.resolvedInstalled,
+              device: visionInfo.device,
+              pythonReady: visionInfo.pythonReady,
+              status: cameraVision.modelStatus(modelId),
+            },
+            piControl: (() => {
+              try { return piOutput.status?.() ?? null; } catch { return null; }
+            })(),
+            liveTelemetry: { ...liveTelemetry.counters },
+          }),
+        });
+        res.writeHead(200, {
+          "Content-Type": "application/zip",
+          "Content-Length": zipBuffer.length,
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          "Cache-Control": "no-store",
+        });
+        res.end(zipBuffer);
+      } catch (error) {
+        sendJson(res, 500, { error: error?.message || "Failed to build diagnostic log bundle" });
+      }
       return;
     }
 
