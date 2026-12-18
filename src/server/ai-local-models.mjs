@@ -515,6 +515,25 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
           estBytes: Math.round(0.45 * 1024 ** 3),
         });
 
+        // On Windows, bitsandbytes 4-bit / transformers 5.x (used by Qwen-Image-Edit 2511 & NF4)
+        // expects the `triton` module, provided on PyPI by `triton-windows` matched to PyTorch's minor version.
+        if (isWin && (cleanId === "qwen-image-edit-2511" || cleanId === "flux2-klein-4b") && !cancelled) {
+          try {
+            const tritonPy = [
+              "import importlib.util, subprocess, sys, torch",
+              "if importlib.util.find_spec('triton') is None:",
+              "    ver = tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2])",
+              "    spec = 'triton-windows>=3.2.0,<3.3.0' if ver < (2, 7) else ('triton-windows>=3.3.0,<3.4.0' if ver < (2, 8) else 'triton-windows')",
+              "    subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--progress-bar', 'off', spec])",
+            ].join("\n");
+            state.stage = "Installing Windows GPU kernel support (triton-windows)…";
+            state.detail = "One-time setup (~40 MB)";
+            await runCommand(venvPython, ["-c", tritonPy], { env: pipEnv });
+          } catch {
+            /* non-fatal: lazy check in ensureInpaintAccelerationReady retries if needed */
+          }
+        }
+
         // Phase 3: Download AI Model Weights with live speed (MB/s), ETA, file count & active filename
         state.phase = "weights";
         state.stage = "Connecting to model server…";
@@ -876,6 +895,37 @@ print(json.dumps({
       }
     }
 
+    // On Windows, bitsandbytes 4-bit / transformers 5.x requires `triton` (provided by `triton-windows`)
+    if (isWin && wantsBnb && !checkedVenvPkgs.has("triton_windows")) {
+      try {
+        const probeCode = [
+          "import importlib.util, json, torch",
+          "ver = tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2])",
+          "has_triton = bool(importlib.util.find_spec('triton'))",
+          "print(json.dumps({'ver': list(ver), 'hasTriton': has_triton}))",
+        ].join("\n");
+        const { stdout } = await runHelperSubprocess(venvPython, ["-c", probeCode], { env });
+        const info = JSON.parse(stdout.trim() || "{}");
+        if (!info.hasTriton) {
+          const ver = Array.isArray(info.ver) ? info.ver : [2, 6];
+          const tritonSpec = (ver[0] < 2 || (ver[0] === 2 && ver[1] < 7))
+            ? "triton-windows>=3.2.0,<3.3.0"
+            : ((ver[0] === 2 && ver[1] < 8) ? "triton-windows>=3.3.0,<3.4.0" : "triton-windows");
+          inpaintJob.progress = 8;
+          inpaintJob.stage = "Installing Windows GPU kernel support (triton-windows, one-time)…";
+          await runHelperSubprocess(
+            venvPython,
+            ["-m", "pip", "install", "--progress-bar", "off", tritonSpec],
+            { env },
+          );
+          stopWarmWorker({ graceful: true });
+        }
+        checkedVenvPkgs.add("triton_windows");
+      } catch {
+        /* retry next run if transient network issue */
+      }
+    }
+
     // Always verify any already-installed torchao is compatible with installed PyTorch
     // (PyTorch <=2.6 lacks torch.utils._pytree.register_constant needed by torchao >=0.10)
     if (!checkedVenvPkgs.has("torchao_health") || (wantsTorchao && !checkedVenvPkgs.has("torchao"))) {
@@ -959,6 +1009,11 @@ print(json.dumps({
 
     const child = spawn(venvPython, [workerScript, "--serve"], {
       cwd: rootDir,
+      env: {
+        ...process.env,
+        PYTHONUNBUFFERED: "1",
+        ...(isWin ? { TORCHINDUCTOR_BUNDLE_TRITON_INTO_FX_GRAPH_CACHE: "0" } : {}),
+      },
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });

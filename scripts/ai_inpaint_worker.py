@@ -507,6 +507,8 @@ class InpaintEngine:
 
     def ensure_imports(self):
         if self.torch is None:
+            if sys.platform == "win32":
+                os.environ.setdefault("TORCHINDUCTOR_BUNDLE_TRITON_INTO_FX_GRAPH_CACHE", "0")
             import torch
             # Compatibility shim: PyTorch <=2.6 lacks torch.utils._pytree.register_constant
             try:
