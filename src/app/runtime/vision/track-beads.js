@@ -10,12 +10,38 @@ function gray(frame, x, y) {
   return a * (1 - v) + b * v;
 }
 
+function localStep(board, x, y, center, axis) {
+  const probe = axis === "x"
+    ? board.at({ x: x + 0.001, y })
+    : board.at({ x, y: y + 0.001 });
+  const local = { x: probe.x - center.x, y: probe.y - center.y };
+  // Near the board perimeter (e.g. bottom/right track slots inside refinePrintedBoard's
+  // edge-inset fade band), edge blending compresses the local finite-difference Jacobian
+  // even though the physical board is flat. Fall back to a nearby interior chord when distorted.
+  const coord = axis === "x" ? x : y;
+  if (coord > 0.08 && coord < 0.92) return local;
+  const start = coord >= 0.92 ? Math.max(0.08, coord - 0.10) : Math.min(0.88, coord + 0.06);
+  const end = start + 0.04;
+  const a = axis === "x" ? board.at({ x: start, y }) : board.at({ x, y: start });
+  const b = axis === "x" ? board.at({ x: end, y }) : board.at({ x, y: end });
+  const interior = { x: (b.x - a.x) / 40, y: (b.y - a.y) / 40 };
+  const localMag = Math.hypot(local.x, local.y);
+  const interiorMag = Math.hypot(interior.x, interior.y);
+  if (Number.isFinite(interiorMag) && interiorMag > 1e-6 &&
+      (localMag < interiorMag * 0.92 || localMag > interiorMag * 1.15)) {
+    return interior;
+  }
+  return local;
+}
+
 export function prepareTrackBeads(slots, board, reference, frameSize) {
   return slots.map(slot => {
     const x = slot.x / 1600, y = slot.y;
     const center = board.at({ x, y });
-    const vx = board.at({ x: x + 0.001, y });
-    const vy = board.at({ x, y: y + 0.001 });
+    const stepX = localStep(board, x, y, center, "x");
+    const stepY = localStep(board, x, y, center, "y");
+    const vx = { x: center.x + stepX.x, y: center.y + stepX.y };
+    const vy = { x: center.x + stepY.x, y: center.y + stepY.y };
     const grid = new Map();
     for (let row = -17; row <= 17; row++) {
       for (let col = -17; col <= 17; col++) {
@@ -213,13 +239,13 @@ function isFlankDisturbed(frame, slot, railModel, baseDx = 0, baseDy = 0) {
   return false;
 }
 
-function intensityFit(frame, slot, range = 2) {
+function intensityFit(frame, slot, range = 2, baseDx = 0, baseDy = 0) {
   const { samples, sum, variance } = slot;
   const n = samples.length;
   const values = new Float32Array(n);
   let best;
-  for (let dy = -range; dy <= range; dy++) {
-    for (let dx = -range; dx <= range; dx++) {
+  for (let dy = baseDy - range; dy <= baseDy + range; dy++) {
+    for (let dx = baseDx - range; dx <= baseDx + range; dx++) {
       let total = 0, square = 0, product = 0;
       for (const [i, sample] of samples.entries()) {
         const value = gray(frame, sample.x + dx, sample.y + dy);
@@ -280,9 +306,44 @@ function recoverZero(frame, endpoint, numbered, occluded, railModel) {
   const round = slot.track === "round";
   const maxCorrelation = round ? 0.52 : 0.65;
   if (endpoint.fit.correlation > maxCorrelation) return null;
-  const fit = intensityFit(frame, slot, 7);
+  let fit = intensityFit(frame, slot, 7);
+  // If the immediate neighbor (slot 1) drifted off the initial window due to board-corner warp
+  // or shift, also check slot 0 centered on the neighbor's offset (and extrapolated corner trend)
+  // so a displaced bare endpoint symbol never looks like a bead.
+  const neighbor = numbered.find(item => item.slot.value === 1);
+  if (neighbor) {
+    const neighborFit = neighbor.fit.correlation >= 0.55 ? neighbor.fit : intensityFit(frame, neighbor.slot, 7);
+    if (neighborFit && (Math.abs(neighborFit.dx) >= 3 || Math.abs(neighborFit.dy) >= 3)) {
+      const candidates = [[neighborFit.dx, neighborFit.dy]];
+      const prevNeighbor = numbered.find(item => item.slot.value === 2);
+      const prevFit = prevNeighbor
+        ? (prevNeighbor.fit.correlation >= 0.55 ? prevNeighbor.fit : intensityFit(frame, prevNeighbor.slot, 7))
+        : null;
+      if (prevFit) {
+        const extrapDx = Math.round(neighborFit.dx + (neighborFit.dx - prevFit.dx) * 1.5);
+        const extrapDy = Math.round(neighborFit.dy + (neighborFit.dy - prevFit.dy) * 1.5);
+        if (Math.abs(extrapDx - neighborFit.dx) >= 2 || Math.abs(extrapDy - neighborFit.dy) >= 2) {
+          candidates.push([extrapDx, extrapDy]);
+        }
+      }
+      for (const [cx, cy] of candidates) {
+        const shiftedFit = intensityFit(frame, slot, 6, cx, cy);
+        if (shiftedFit && (!fit || shiftedFit.correlation > fit.correlation)) fit = shiftedFit;
+      }
+      // Reject weak corner-warp proposals when the immediate neighbor itself warped >= 4px away
+      // from the rest of the rail and failed its local registration.
+      if (railModel && neighbor.fit.correlation < 0.45 &&
+          Math.hypot(neighborFit.dx - railModel.dx, neighborFit.dy - railModel.dy) >= 4 &&
+          (!fit || fit.highlights < 16)) {
+        return null;
+      }
+    }
+  }
   if (!fit || fit.correlation > maxCorrelation || fit.relativeHighlights < 16) return null;
   if (!round && slot.darkCoreCount >= 20 && fit.relativeCoreHighlights < 8 && fit.coreHighlights < 10) return null;
+  // Guard against empty dark-red round:0 icons whose low contrast produces small residual counts
+  // only by shifting leftward into the adjacent printed white arrow (`>`).
+  if (round && railModel && fit.dx <= railModel.dx - 3 && fit.highlights < 8 && fit.faintHighlights < 12) return null;
   // Opaque side-overlapping pieces (Escape Pods, Startspieler tokens) disturb the dark flank.
   if (isFlankDisturbed(frame, slot, railModel, fit.dx, fit.dy)) return null;
   const end = { slot, fit };
