@@ -1624,14 +1624,21 @@ function syncTouchStageLock() {
   const dockMode = shouldDockModularTools();
   if (dockMode) document.body.dataset.platformWargameMode = "1";
   else delete document.body.dataset.platformWargameMode;
-  if (dockMode && mobileStageSize === "tall") document.body.dataset.platformStageSize = "tall";
+  if (mobileStageSize === "tall") document.body.dataset.platformStageSize = "tall";
   else delete document.body.dataset.platformStageSize;
-  const fsActive = Boolean(mobileFullscreenStage && hasDashboardTools());
+  const inAlign = document.body.classList.contains("align-mode");
+  const fsActive = Boolean(mobileFullscreenStage && !isOutputOrSsrPage() && !inAlign);
+  const classicFs = Boolean(fsActive && !(hasDashboardTools() && shouldDockModularTools()));
   document.body.classList.toggle("platform-mobile-fullscreen-stage", fsActive);
+  document.body.classList.toggle("platform-fs-classic-board", classicFs);
+  if (!fsActive) {
+    document.body.classList.remove("platform-fs-no-dock");
+  }
 }
 
 function setMobileFullscreenStage(enabled) {
-  const next = Boolean(enabled) && hasDashboardTools();
+  const inAlign = typeof document !== "undefined" && document.body?.classList.contains("align-mode");
+  const next = Boolean(enabled) && !isOutputOrSsrPage() && !inAlign;
   if (mobileFullscreenStage === next) return;
   mobileFullscreenStage = next;
   cachedStageRect = null;
@@ -1660,22 +1667,20 @@ function renderMobileStageChrome() {
   let fsTop = document.getElementById("platform-fs-top-bar");
   let fsDock = document.getElementById("platform-fs-dock");
 
-  // Never show Dashboard stage chrome / Fullscreen buttons on /output/ or /ssr projector views!
-  if (isOutputOrSsrPage()) {
+  // Never show Dashboard stage chrome / Fullscreen buttons on /output/ or /ssr projector views or during Align Mode!
+  const inAlign = document.body?.classList.contains("align-mode");
+  if (isOutputOrSsrPage() || inAlign) {
+    if (mobileFullscreenStage) {
+      mobileFullscreenStage = false;
+      syncTouchStageLock();
+    }
     chrome?.remove();
     fsTop?.remove();
     fsDock?.remove();
     return;
   }
 
-  const showChrome = hasDashboardTools() && shouldDockModularTools();
-
-  if (!showChrome) {
-    chrome?.remove();
-    fsTop?.remove();
-    fsDock?.remove();
-    return;
-  }
+  const isModularBoard = hasDashboardTools() && shouldDockModularTools();
 
   const stopStageBubble = (el) => {
     for (const evt of ["pointerdown", "pointermove", "pointerup", "touchstart", "mousedown", "click"]) {
@@ -1683,7 +1688,7 @@ function renderMobileStageChrome() {
     }
   };
 
-  // 1. Compact Floating Stage Size / Fullscreen Pill (top-right of .projection-area in split view)
+  // 1. Compact Floating Stage Size / Fullscreen Pill (top-right of .projection-area on ALL boards!)
   if (!chrome) {
     chrome = document.createElement("div");
     chrome.id = "platform-stage-chrome";
@@ -1699,7 +1704,7 @@ function renderMobileStageChrome() {
     sizeBtn.type = "button";
     sizeBtn.className = mobileStageSize === "tall" ? "platform-stage-pill is-active" : "platform-stage-pill";
     sizeBtn.textContent = mobileStageSize === "tall" ? "Compact" : "Larger";
-    sizeBtn.title = mobileStageSize === "tall" ? "Return board to compact height" : "Make board larger for easier drawing";
+    sizeBtn.title = mobileStageSize === "tall" ? "Return board to compact height" : "Make board larger on mobile";
     sizeBtn.addEventListener("click", () => setMobileStageSize(mobileStageSize === "tall" ? "normal" : "tall"));
 
     const fsBtn = document.createElement("button");
@@ -1709,16 +1714,17 @@ function renderMobileStageChrome() {
     const ic = createToolIconSvg("expand", "platform-chip-icon");
     if (ic) fsBtn.append(ic);
     fsBtn.append(document.createTextNode("Fullscreen"));
-    fsBtn.title = "Expand board to fullscreen drawing mode";
+    fsBtn.title = isModularBoard ? "Expand board to fullscreen drawing mode" : "Expand board to fullscreen view (Esc to exit)";
     fsBtn.addEventListener("click", () => setMobileFullscreenStage(true));
 
     chrome.append(sizeBtn, fsBtn);
   }
 
-  // 2. Fullscreen Touch Draw Mode Bars (ONLY rendered when fullscreen draw mode is active)
+  // 2. Fullscreen Mode Bars (ONLY rendered when fullscreen mode is active)
   if (!mobileFullscreenStage) {
     fsTop?.remove();
     fsDock?.remove();
+    document.body.classList.remove("platform-fs-no-dock");
     return;
   }
 
@@ -1730,6 +1736,138 @@ function renderMobileStageChrome() {
     area.append(fsTop);
   }
   fsTop.replaceChildren();
+
+  // 2A. Classic Board Game Fullscreen Mode (Nemesis, Frostpunk, etc. — Desktop & Mobile!)
+  if (!isModularBoard) {
+    const boardSel = document.getElementById("board-select");
+    const boardTitle = boardSel?.selectedOptions?.[0]?.textContent?.trim() || "Board";
+    const qToggle = document.getElementById("quick-mode-toggle");
+    const qClear = document.getElementById("quick-mode-clear");
+    const qOff = document.getElementById("quick-mode-off");
+    const qPanel = document.getElementById("quick-mode-panel");
+    const qPicker = document.getElementById("quick-mode-animation-picker");
+    const stopAllBtn = document.getElementById("stop-all");
+
+    const curQuickMode = qClear?.getAttribute("aria-selected") === "true"
+      ? "clear"
+      : (qOff?.getAttribute("aria-selected") === "true" ? "off" : "toggle");
+    const pickerBtns = qPicker ? Array.from(qPicker.querySelectorAll("button")) : [];
+    const selectedAnimBtn = pickerBtns.find(b => b.classList.contains("is-selected") || b.getAttribute("aria-selected") === "true") || null;
+
+    const modePill = document.createElement("span");
+    modePill.className = curQuickMode === "off" ? "platform-fs-mode-badge" : "platform-fs-mode-badge is-active";
+    if (curQuickMode === "clear") {
+      modePill.textContent = `${boardTitle} · Clear room`;
+    } else if (curQuickMode === "toggle" && selectedAnimBtn) {
+      modePill.textContent = `${boardTitle} · ${selectedAnimBtn.textContent.trim()}`;
+    } else {
+      modePill.textContent = boardTitle;
+    }
+
+    const topActions = document.createElement("div");
+    topActions.className = "platform-fs-top-actions";
+
+    const hasRunning = detectClassicDashboardContent().hasRunningAnims;
+    if (stopAllBtn && hasRunning) {
+      const fsClearAll = document.createElement("button");
+      fsClearAll.id = "platform-fs-clear-all-btn";
+      fsClearAll.type = "button";
+      fsClearAll.className = "platform-stage-pill";
+      fsClearAll.textContent = "Clear All";
+      fsClearAll.title = "Stop all running animations";
+      fsClearAll.addEventListener("click", () => {
+        stopAllBtn.click();
+        setTimeout(() => renderMobileStageChrome(), 60);
+      });
+      topActions.append(fsClearAll);
+    }
+
+    const fsExit = document.createElement("button");
+    fsExit.id = "platform-fs-exit-btn";
+    fsExit.type = "button";
+    fsExit.className = "platform-stage-pill is-primary";
+    const shrinkIc = createToolIconSvg("shrink", "platform-chip-icon");
+    if (shrinkIc) fsExit.append(shrinkIc);
+    fsExit.append(document.createTextNode("Done"));
+    fsExit.title = "Exit fullscreen (Esc)";
+    fsExit.addEventListener("click", () => setMobileFullscreenStage(false));
+
+    topActions.append(fsExit);
+    fsTop.append(modePill, topActions);
+
+    const hasQuickPanel = Boolean(qPanel && !qPanel.hidden && (qToggle || pickerBtns.length > 0));
+    if (!hasQuickPanel) {
+      fsDock?.remove();
+      if (!document.body.classList.contains("platform-fs-no-dock")) {
+        document.body.classList.add("platform-fs-no-dock");
+      }
+      return;
+    }
+    if (document.body.classList.contains("platform-fs-no-dock")) {
+      document.body.classList.remove("platform-fs-no-dock");
+    }
+
+    if (!fsDock) {
+      fsDock = document.createElement("div");
+      fsDock.id = "platform-fs-dock";
+      fsDock.className = "platform-fs-dock is-classic";
+      stopStageBubble(fsDock);
+      area.append(fsDock);
+    } else {
+      fsDock.className = "platform-fs-dock is-classic";
+    }
+    fsDock.replaceChildren();
+
+    const strip = document.createElement("div");
+    strip.className = "platform-fs-subrow platform-fs-classic-row";
+
+    for (const [mId, mLbl, srcBtn] of [
+      ["toggle", "Toggle", qToggle],
+      ["clear", "Clear", qClear],
+      ["off", "Select", qOff],
+    ]) {
+      if (!srcBtn) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.fsQuickMode = mId;
+      b.className = curQuickMode === mId ? "platform-fs-chip is-active" : "platform-fs-chip";
+      b.textContent = mLbl;
+      b.addEventListener("click", () => {
+        srcBtn.click();
+        requestAnimationFrame(() => renderMobileStageChrome());
+      });
+      strip.append(b);
+    }
+
+    if (curQuickMode === "toggle" && pickerBtns.length > 0) {
+      const div = document.createElement("span");
+      div.className = "platform-fs-divider";
+      div.setAttribute("aria-hidden", "true");
+      strip.append(div);
+
+      for (const srcPill of pickerBtns) {
+        const isSel = srcPill.classList.contains("is-selected") || srcPill.getAttribute("aria-selected") === "true";
+        const pb = document.createElement("button");
+        pb.type = "button";
+        pb.dataset.fsQuickAnim = srcPill.dataset.animationId || "";
+        pb.className = isSel ? "platform-fs-chip is-active" : "platform-fs-chip";
+        pb.textContent = srcPill.textContent.trim();
+        pb.title = srcPill.title || pb.textContent;
+        pb.addEventListener("click", () => {
+          srcPill.click();
+          requestAnimationFrame(() => renderMobileStageChrome());
+        });
+        strip.append(pb);
+      }
+    }
+
+    fsDock.append(strip);
+    return;
+  }
+
+  if (document.body.classList.contains("platform-fs-no-dock")) {
+    document.body.classList.remove("platform-fs-no-dock");
+  }
 
   const undoMgr = window.TT_BEAMER_DASHBOARD_UNDO;
   const activeCard = PRIMARY_TOOL_CARDS.find(c => c.id === activeTool);
@@ -1774,6 +1912,8 @@ function renderMobileStageChrome() {
     fsDock.className = "platform-fs-dock";
     stopStageBubble(fsDock);
     area.append(fsDock);
+  } else {
+    fsDock.className = "platform-fs-dock";
   }
   fsDock.replaceChildren();
 
@@ -5777,7 +5917,7 @@ function wireStageInteractions() {
       closeInlineNoteEditor();
       return;
     }
-    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fxBrushPoints || fogDragStart) {
+    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fxBrushPoints || cutoutBrushPoints || fogDragStart) {
       clearPendingMeasure();
       setStatus("Cancelled.");
     } else if (activeTool !== "none") {
@@ -5794,7 +5934,7 @@ function wireStageInteractions() {
   window.addEventListener("scroll", () => { cachedStageRect = null; }, { passive: true });
 
   stage.addEventListener("contextmenu", (event) => {
-    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fxBrushPoints || fogDragStart) {
+    if (pendingMeasureStart || rulerDragStart || aimingStampStart || freehandPoints || fxBrushPoints || cutoutBrushPoints || fogDragStart) {
       event.preventDefault();
       clearPendingMeasure();
       setStatus("Cancelled.");
@@ -6658,6 +6798,26 @@ if (typeof window !== "undefined") {
     if (controlPanel) {
       mo.observe(controlPanel, { attributes: true, attributeFilter: ["data-active-view"] });
     }
+    if (document.body) {
+      let lastInAlign = document.body.classList.contains("align-mode");
+      const bodyAlignObs = new MutationObserver(() => {
+        const curInAlign = document.body.classList.contains("align-mode");
+        if (curInAlign !== lastInAlign) {
+          lastInAlign = curInAlign;
+          renderMobileStageChrome();
+        }
+      });
+      bodyAlignObs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    }
+    const quickPanel = document.getElementById("quick-mode-panel");
+    if (quickPanel) {
+      const qObs = new MutationObserver(() => {
+        if (mobileFullscreenStage && !shouldDockModularTools()) {
+          renderMobileStageChrome();
+        }
+      });
+      qObs.observe(quickPanel, { attributes: true, childList: true, subtree: true, attributeFilter: ["aria-selected", "class", "data-mode"] });
+    }
 
     syncDashboardToolButtonVisibility();
     const liveTrackSwitch = document.getElementById("platform-live-track");
@@ -6669,7 +6829,6 @@ if (typeof window !== "undefined") {
     wireStageInteractions();
     if (!isOutputOrSsrPage()) {
       ensureBattlemapEditorModal();
-      window.addEventListener("tt-beamer:ai-models-updated", () => renderDashboardPanel());
       void probeCameraAvailability();
       if (!cameraProbeTimer) {
         cameraProbeTimer = setInterval(() => void probeCameraAvailability(), 4500);

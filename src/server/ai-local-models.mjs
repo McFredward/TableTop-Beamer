@@ -95,22 +95,27 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
   "wan22-ti2v-5b": Object.freeze({
     module: "i2v",
     hfRepoId: "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+    ignorePatterns: Object.freeze(["assets/*", "examples/*"]),
     gated: false,
-    estBytes: 10 * 1024 * 1024 * 1024,
+    estBytes: Math.round(31.9 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.49.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "imageio[ffmpeg]", "sentencepiece", "ftfy"],
   }),
   "wan21-flf2v-14b-fp8": Object.freeze({
     module: "i2v",
     hfRepoId: "Wan-AI/Wan2.1-FLF2V-14B-720P-Diffusers",
+    ignorePatterns: Object.freeze(["assets/*"]),
     gated: false,
-    estBytes: 16 * 1024 * 1024 * 1024,
+    estBytes: Math.round(83.9 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.49.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "imageio[ffmpeg]", "sentencepiece", "ftfy"],
   }),
   "ltx-video-distilled": Object.freeze({
     module: "i2v",
-    hfRepoId: "Lightricks/LTX-Video",
+    // IMPORTANT: Never point at Lightricks/LTX-Video root archive (236+ GiB of 20 unrelated single-file checkpoints)!
+    // Lightricks/LTX-Video-0.9.5 is the clean Diffusers 2B repo (~23.7 GiB total).
+    hfRepoId: "Lightricks/LTX-Video-0.9.5",
+    ignorePatterns: Object.freeze(["media/*"]),
     gated: false,
-    estBytes: 12 * 1024 * 1024 * 1024,
+    estBytes: Math.round(23.7 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.48.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "imageio[ffmpeg]", "sentencepiece"],
   }),
   "qwen-image-edit-2511": Object.freeze({
@@ -122,7 +127,7 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
       turbo: "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
     }),
     gated: false,
-    estBytes: Math.round(17.8 * 1024 * 1024 * 1024),
+    estBytes: Math.round(16.6 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.37.0", "transformers>=4.51.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0", "peft>=0.14.0"],
   }),
   "flux2-klein-4b": Object.freeze({
@@ -130,7 +135,7 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
     hfRepoId: "black-forest-labs/FLUX.2-klein-4B",
     ignorePatterns: Object.freeze(["flux-2-klein-4b.safetensors"]),
     gated: false,
-    estBytes: Math.round(16.0 * 1024 * 1024 * 1024),
+    estBytes: Math.round(14.9 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.37.0", "transformers>=4.51.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0"],
   }),
   "flux2-klein-9b": Object.freeze({
@@ -138,7 +143,7 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
     hfRepoId: "black-forest-labs/FLUX.2-klein-9B",
     ignorePatterns: Object.freeze(["flux-2-klein-9b.safetensors"]),
     gated: true,
-    estBytes: Math.round(34.7 * 1024 * 1024 * 1024),
+    estBytes: Math.round(32.4 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.37.0", "transformers>=4.51.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0"],
   }),
 });
@@ -194,6 +199,16 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
     if (existsSync(legacyDir)) {
       void rm(legacyDir, { recursive: true, force: true }).catch(() => {});
     }
+  }
+  // Clean up any partial oversized Lightricks/LTX-Video archive downloads (which had 200+ GB of root .safetensors)
+  const ltxDir = path.join(weightsDir, "ltx-video-distilled");
+  if (existsSync(ltxDir) && !existsSync(path.join(ltxDir, "ready.json"))) {
+    void readdir(ltxDir).then(async (entries) => {
+      const hasLegacyArchiveBlobs = entries.some(n => /^ltxv-.*\.safetensors(?:\.incomplete)?$/i.test(n) || /^ltx-video-.*\.safetensors(?:\.incomplete)?$/i.test(n));
+      if (hasLegacyArchiveBlobs) {
+        await rm(ltxDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }).catch(() => {});
   }
 
   let activeChild = null;
@@ -257,6 +272,7 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
     for (const modelId of Object.keys(LOCAL_MODEL_REPOS)) {
       const mp = markerPathFor(modelId);
       const repo = LOCAL_MODEL_REPOS[modelId];
+      const cat = findCatalogModel(modelId);
       if (existsSync(mp)) {
         try {
           const meta = JSON.parse(readFileSync(mp, "utf8"));
@@ -265,6 +281,8 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
             installedAt: meta.installedAt || null,
             hfRepoId: repo.hfRepoId,
             gated: repo.gated,
+            estBytes: repo.estBytes,
+            diskGb: cat?.diskGb || null,
             path: path.relative(rootDir, path.join(weightsDir, modelId)).replace(/\\/g, "/"),
           };
           continue;
@@ -275,6 +293,8 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
         installedAt: null,
         hfRepoId: repo.hfRepoId,
         gated: repo.gated,
+        estBytes: repo.estBytes,
+        diskGb: cat?.diskGb || null,
         path: null,
       };
     }
@@ -1109,7 +1129,7 @@ print(json.dumps({
         statusCode: 409,
         needsSetup: true,
         modelId: resolvedModelId,
-        error: "Battlemap AI Editor is not installed yet. Click 'Start automatic setup' to install it.",
+        error: "Battlemap AI Editor is not installed yet. Open Settings → AI and click 'Install model' on a model card.",
       };
     }
 

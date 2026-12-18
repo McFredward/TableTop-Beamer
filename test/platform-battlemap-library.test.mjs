@@ -23,8 +23,12 @@ import {
   decodeHtmlEntities,
 } from "../src/server/battlemap-sources.mjs";
 import {
+  AI_MODEL_CATALOG,
   evaluateAiHardwareCapabilities,
 } from "../src/server/ai-hardware.mjs";
+import {
+  LOCAL_MODEL_REPOS,
+} from "../src/server/ai-local-models.mjs";
 
 // Minimal valid WebM (VP8) builder using ffmpeg (plays natively in open-source headless Chromium)
 function makeMinimalWebm(tmpDir) {
@@ -535,6 +539,26 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(cpuOnly.modules.inpaint.compatible, false);
 });
 
+test("Local AI model catalog: accurate disk space metadata and no 236 GB LTX archive bloat", () => {
+  const ltxRepo = LOCAL_MODEL_REPOS["ltx-video-distilled"];
+  assert.ok(ltxRepo, "ltx-video-distilled repo entry must exist");
+  assert.notEqual(ltxRepo.hfRepoId, "Lightricks/LTX-Video", "Must NOT download the 236 GB multi-checkpoint Lightricks/LTX-Video archive");
+  assert.equal(ltxRepo.hfRepoId, "Lightricks/LTX-Video-0.9.5");
+  assert.ok(Array.isArray(ltxRepo.ignorePatterns) && ltxRepo.ignorePatterns.includes("media/*"));
+  assert.ok(ltxRepo.estBytes > 20 * 1024 ** 3 && ltxRepo.estBytes < 30 * 1024 ** 3, "LTX-Video 0.9.5 must be ~24 GB, not 236 GB");
+
+  for (const modKey of ["i2v", "inpaint"]) {
+    for (const model of AI_MODEL_CATALOG[modKey]) {
+      const repo = LOCAL_MODEL_REPOS[model.id];
+      assert.ok(repo, `LOCAL_MODEL_REPOS must define ${model.id}`);
+      assert.ok(Number.isFinite(model.diskGb) && model.diskGb >= 10, `${model.id} must declare numeric diskGb`);
+      assert.match(model.diskLabel, /~\d+\s*GB\s+Disk/i, `${model.id} diskLabel must clearly state GB Disk`);
+      const estGib = repo.estBytes / (1024 ** 3);
+      assert.ok(Math.abs(estGib - model.diskGb) <= 2.0, `${model.id} diskGb (${model.diskGb}) must match estBytes (${estGib.toFixed(1)} GiB)`);
+    }
+  }
+});
+
 test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Library Modal, Categories, Sorting, Edit & Online Discovery", async () => {
   const puppeteer = (await import("puppeteer")).default;
   const { detectChromiumBinary } = await import("../src/server/ssr-browser-detect.mjs");
@@ -994,6 +1018,41 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     });
     assert.deepEqual(classicState, { board: "nemesis-board-a", quickVisible: true, dockHidden: true });
 
+    // Classic Board Game Fullscreen (Desktop & Mobile): Fullscreen button must be visible on Nemesis too,
+    // expand stage to fullscreen with Tap-Action quick dock, and exit cleanly via Done!
+    const classicFsBefore = await page.evaluate(() => {
+      const btn = document.getElementById("platform-stage-fullscreen-btn");
+      return Boolean(btn && getComputedStyle(btn).display !== "none");
+    });
+    assert.equal(classicFsBefore, true, "Normal board games (e.g. Nemesis) must also expose the Fullscreen button");
+    await page.click("#platform-stage-fullscreen-btn");
+    await wait(250);
+    const classicFsOpen = await page.evaluate(() => ({
+      fsBody: document.body.classList.contains("platform-mobile-fullscreen-stage"),
+      classicBody: document.body.classList.contains("platform-fs-classic-board"),
+      hasTopBar: Boolean(document.getElementById("platform-fs-top-bar")),
+      hasClassicDock: Boolean(document.querySelector("#platform-fs-dock.is-classic")),
+      modeChips: Array.from(document.querySelectorAll('#platform-fs-dock button[data-fs-quick-mode]')).map(b => b.dataset.fsQuickMode),
+      animChipCount: document.querySelectorAll('#platform-fs-dock button[data-fs-quick-anim]').length,
+    }));
+    assert.deepEqual(classicFsOpen.modeChips, ["toggle", "clear", "off"]);
+    assert.equal(classicFsOpen.fsBody, true);
+    assert.equal(classicFsOpen.classicBody, true);
+    assert.equal(classicFsOpen.hasTopBar, true);
+    assert.equal(classicFsOpen.hasClassicDock, true);
+    assert.ok(classicFsOpen.animChipCount >= 2, `Classic board fullscreen dock must mirror Nemesis quick animations, got ${classicFsOpen.animChipCount}`);
+    // Clicking Clear mode chip inside fullscreen dock must switch classic quick mode cleanly
+    await page.click('#platform-fs-dock button[data-fs-quick-mode="clear"]');
+    await wait(120);
+    const clearSynced = await page.evaluate(() => document.getElementById("quick-mode-clear")?.getAttribute("aria-selected"));
+    assert.equal(clearSynced, "true", "Fullscreen classic dock Clear button must sync with Tap action Clear mode");
+    await page.click('#platform-fs-dock button[data-fs-quick-mode="toggle"]');
+    await wait(120);
+    await page.click("#platform-fs-exit-btn");
+    await wait(180);
+    const classicFsClosed = await page.evaluate(() => !document.body.classList.contains("platform-mobile-fullscreen-stage"));
+    assert.equal(classicFsClosed, true, "Clicking Done must exit classic board Fullscreen");
+
     await fetch(`http://127.0.0.1:${port}/api/live/command`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1404,6 +1463,27 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.match(quantUiCheck.bf16Text, /Exceeds measured VRAM/i);
     assert.equal(quantUiCheck.hadFixBtn, true);
     assert.equal(quantUiCheck.fixedWarn, "false");
+
+    // Verify per-card Installed / Not installed status, explicit Disk size badge, and direct per-card Install wizard button!
+    const perCardWizardCheck = await page.evaluate(() => {
+      const card = document.querySelector('#ai-module-panel-inpaint .ai-model-card[data-ai-model-id="qwen-image-edit-2511"]');
+      const statusText = card?.querySelector('[data-ai-status-pill="qwen-image-edit-2511"]')?.textContent?.trim() || "";
+      const diskText = card?.querySelector('[data-ai-disk-spec="qwen-image-edit-2511"]')?.textContent?.trim() || "";
+      const installBtn = card?.querySelector('button[data-install-model-id="qwen-image-edit-2511"]');
+      installBtn?.click();
+      const dlg = document.getElementById("ai-local-model-install-dialog");
+      const selVal = document.getElementById("ai-local-install-model-select")?.value || "";
+      const checklistText = document.getElementById("ai-local-install-checklist")?.textContent || "";
+      const open = Boolean(dlg?.open);
+      if (dlg?.open) dlg.close();
+      return { statusText, diskText, hasInstallBtn: Boolean(installBtn), open, selVal, checklistText };
+    });
+    assert.equal(perCardWizardCheck.statusText, "Not installed", "Model card must explicitly show Not installed when weights are absent");
+    assert.match(perCardWizardCheck.diskText, /GB\s*Disk/i, "Model card must clearly show required disk space");
+    assert.equal(perCardWizardCheck.hasInstallBtn, true, "Not-installed model card must have a direct Install button");
+    assert.equal(perCardWizardCheck.open, true, "Clicking card Install button must open the guided Setup Wizard");
+    assert.equal(perCardWizardCheck.selVal, "qwen-image-edit-2511", "Wizard must open pre-selected to the exact clicked model");
+    assert.match(perCardWizardCheck.checklistText, /Required disk space/i, "Wizard checklist must display required disk space");
 
     // Verify beginner-friendly 3-step AI Setup Wizard (1. Ready -> 2. Installing -> 3. Done + separate ETA badge)
     await page.evaluate(() => window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("inpaint"));

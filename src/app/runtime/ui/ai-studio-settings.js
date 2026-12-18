@@ -16,13 +16,14 @@ const FALLBACK_I2V_MODELS = Object.freeze([
   Object.freeze({
     id: "wan22-ti2v-5b",
     name: "Wan 2.2 TI2V-5B (Balanced)",
-    simpleLabel: "Balanced",
+    simpleLabel: "Wan 2.2 TI2V-5B",
     minVramGb: 12,
-    vramLabel: "12+ GB GPU",
-    diskLabel: "~10 GB",
+    diskGb: 32,
+    vramLabel: "12+ GB VRAM",
+    diskLabel: "~32 GB Disk",
     license: "Apache 2.0",
     loopSupport: "Seamless loop",
-    summary: "Great quality and speed for 12–16 GB graphics cards.",
+    summary: "Great quality and speed for 12–16 GB graphics cards. Animates water, fire, and foliage while keeping the map sharp.",
     quantizationProfiles: Object.freeze({
       nf4: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
       fp8: Object.freeze({ vramGb: 12, vramOffloadGb: 9 }),
@@ -32,13 +33,14 @@ const FALLBACK_I2V_MODELS = Object.freeze([
   Object.freeze({
     id: "wan21-flf2v-14b-fp8",
     name: "Wan 2.1 FLF2V 14B (High Quality)",
-    simpleLabel: "High Quality",
+    simpleLabel: "Wan 2.1 FLF2V 14B",
     minVramGb: 22,
-    vramLabel: "24 GB GPU",
-    diskLabel: "~16 GB",
+    diskGb: 84,
+    vramLabel: "24 GB VRAM",
+    diskLabel: "~84 GB Disk",
     license: "Apache 2.0",
     loopSupport: "Seamless loop",
-    summary: "Best visual quality and seamless loops for 24 GB graphics cards.",
+    summary: "Best visual quality and native first/last-frame seamless loops for 24 GB graphics cards. Large 14B weights (~84 GB disk).",
     quantizationProfiles: Object.freeze({
       nf4: Object.freeze({ vramGb: 14, vramOffloadGb: 10 }),
       fp8: Object.freeze({ vramGb: 22, vramOffloadGb: 16 }),
@@ -47,14 +49,15 @@ const FALLBACK_I2V_MODELS = Object.freeze([
   }),
   Object.freeze({
     id: "ltx-video-distilled",
-    name: "LTX-Video Distilled (Fast)",
-    simpleLabel: "Fast",
+    name: "LTX-Video 0.9.5 (Fast)",
+    simpleLabel: "LTX-Video 0.9.5",
     minVramGb: 10,
-    vramLabel: "10+ GB GPU",
-    diskLabel: "~12 GB",
+    diskGb: 24,
+    vramLabel: "10+ GB VRAM",
+    diskLabel: "~24 GB Disk",
     license: "Open Weights",
     loopSupport: "Fast + crossfade loop",
-    summary: "Fastest clip generation (~30–60s) with automatic seamless fade.",
+    summary: "Fastest clip generation (~30–60s) with automatic seamless loop fade. Smallest video model download (~24 GB disk).",
     quantizationProfiles: Object.freeze({
       nf4: Object.freeze({ vramGb: 8, vramOffloadGb: 6 }),
       fp8: Object.freeze({ vramGb: 10, vramOffloadGb: 8 }),
@@ -69,8 +72,9 @@ const FALLBACK_INPAINT_MODELS = Object.freeze([
     name: "FLUX.2 Klein 4B (Fast & Zero Account · Recommended)",
     simpleLabel: "FLUX.2 Klein 4B",
     minVramGb: 10,
-    vramLabel: "10+ GB GPU (8 GB w/ RAM)",
-    diskLabel: "~16 GB",
+    diskGb: 15,
+    vramLabel: "10+ GB VRAM (8 GB w/ RAM)",
+    diskLabel: "~15 GB Disk",
     license: "Apache 2.0",
     summary: "Ultra-fast 2026 4-step unified model by Black Forest Labs. Battlemap inpainting AND prompt-to-battlemap generation (~3–5s warm on RTX 4090, no account needed).",
     quantizationProfiles: Object.freeze({
@@ -84,8 +88,9 @@ const FALLBACK_INPAINT_MODELS = Object.freeze([
     name: "FLUX.2 Klein 9B (Higher World Context · HF Token)",
     simpleLabel: "FLUX.2 Klein 9B",
     minVramGb: 12,
-    vramLabel: "12+ GB GPU (20+ GB ideal)",
-    diskLabel: "~35 GB",
+    diskGb: 33,
+    vramLabel: "12+ GB VRAM (20+ GB ideal)",
+    diskLabel: "~33 GB Disk",
     license: "FLUX Non-Commercial",
     hfLicenseUrl: "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B",
     summary: "Larger 9B unified 4-step FLUX.2 model with Qwen3-8B encoder for stronger spatial scale & seamless edge integration (~5–8s warm on RTX 4090). Requires free HuggingFace token.",
@@ -101,8 +106,9 @@ const FALLBACK_INPAINT_MODELS = Object.freeze([
     name: "Qwen-Image-Edit 2511 (20B Vision-Language Editor)",
     simpleLabel: "Qwen-Image-Edit 2511",
     minVramGb: 12,
-    vramLabel: "12+ GB GPU (8 GB w/ RAM)",
-    diskLabel: "~18 GB",
+    diskGb: 17,
+    vramLabel: "12+ GB VRAM (8 GB w/ RAM)",
+    diskLabel: "~17 GB Disk",
     license: "CC-BY-NC-SA 4.0 (4-bit)",
     summary: "20B vision-language map editor (pre-quantized 4-bit NF4 + Lightning 4/8-step) for complex prompt instructions. No account needed.",
     preferredAutoQuant: "nf4",
@@ -534,7 +540,7 @@ function populateLocalInstallDialog(modelId) {
       makeChecklistRow({
         ok: true,
         title: `${isRecommendedChoice ? "Recommended model" : "Selected model"}: ${model.simpleLabel || model.name.split(" (")[0]}`,
-        detail: `${model.diskLabel || "~8 GB"} one-time download · runs offline on this PC`,
+        detail: `Required disk space: ${model.diskLabel || "~15 GB Disk"} (one-time download · runs offline on this PC)`,
       }),
       makeChecklistRow({
         ok: !isGated,
@@ -549,7 +555,7 @@ function populateLocalInstallDialog(modelId) {
     for (const m of models) {
       const ok = !rep || m.compatible !== false;
       const opt = new Option(
-        `${m.name} (${m.diskLabel || "~12 GB"})${ok ? "" : " — GPU too small"}`,
+        `${m.name} — ${m.diskLabel || "~15 GB Disk"}${ok ? "" : " (GPU too small)"}`,
         m.id,
         m.id === model.id,
         m.id === model.id,
@@ -718,60 +724,198 @@ function setActiveAiModule(modId) {
   }
 }
 
-function makeModelCard(model, selectedId, onSelect) {
+function formatModelDiskBadge(model) {
+  const raw = String(model?.diskLabel || "").trim();
+  if (raw) return /disk/i.test(raw) ? raw : `${raw} Disk`;
+  if (Number.isFinite(Number(model?.diskGb)) && Number(model.diskGb) > 0) {
+    return `~${Math.round(Number(model.diskGb))} GB Disk`;
+  }
+  return "";
+}
+
+function makeModelCard(model, { selectedId, onSelect, onInstall, onRemove }) {
   const hwKnown = Boolean(hwState.report);
   const compatible = hwKnown ? model.compatible !== false : true;
-  const instMeta = modelsState.status?.models?.[model.id] || null;
+  const st = modelsState.status;
+  const instMeta = st?.models?.[model.id] || null;
   const installed = Boolean(instMeta?.installed);
-  const installingThis = Boolean(modelsState.status?.installing && modelsState.status?.targetModelId === model.id);
-
-  const card = document.createElement("button");
-  card.type = "button";
-  card.dataset.aiModelId = model.id;
-  card.disabled = !compatible;
+  const installingThis = Boolean(st?.installing && st?.targetModelId === model.id);
+  const installingOther = Boolean(st?.installing && st?.targetModelId && st.targetModelId !== model.id);
+  const isGated = Boolean(instMeta?.gated || model.hfLicenseUrl);
   const isSel = compatible && selectedId === model.id;
-  card.className = `ai-model-card${isSel ? " is-selected" : ""}${!compatible ? " is-hw-incompatible" : ""}`;
+
+  const card = document.createElement("div");
+  card.setAttribute("role", "group");
+  card.dataset.aiModelId = model.id;
+  card.dataset.aiInstalled = installed ? "true" : "false";
+  card.className = `ai-model-card${isSel ? " is-selected" : ""}${installed ? " is-installed" : ""}${!compatible ? " is-hw-incompatible" : ""}`;
+  if (compatible) card.tabIndex = 0;
   if (!compatible && model.reason) card.title = model.reason;
 
+  // Row 1: Title + Selected tag (left) | Explicit Installation Status Pill (right)
   const head = document.createElement("div");
   head.className = "ai-model-head";
+
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "ai-model-title-wrap";
   const title = document.createElement("strong");
   title.textContent = model.name;
-  const badges = document.createElement("div");
-  badges.className = "ai-model-badges";
-  for (const txt of [model.diskLabel, model.vramLabel]) {
-    if (!txt) continue;
-    const b = document.createElement("span");
-    b.className = "ai-model-badge";
-    b.textContent = txt;
-    badges.append(b);
+  titleWrap.append(title);
+  if (isSel) {
+    const selTag = document.createElement("span");
+    selTag.className = "ai-model-badge is-selected-pill";
+    selTag.textContent = "Selected";
+    titleWrap.append(selTag);
   }
-  if (!compatible) {
-    const warnBadge = document.createElement("span");
-    warnBadge.className = "ai-model-badge is-warn";
-    warnBadge.textContent = "GPU too small";
-    badges.append(warnBadge);
-  } else if (installed) {
-    const instBadge = document.createElement("span");
-    instBadge.className = "ai-model-badge is-ok";
-    instBadge.textContent = "Installed ✓";
-    badges.append(instBadge);
-  } else if (installingThis) {
-    const dlBadge = document.createElement("span");
-    dlBadge.className = "ai-model-badge is-ok";
-    dlBadge.textContent = `Installing ${modelsState.status?.progress || 0}%…`;
-    badges.append(dlBadge);
-  }
-  head.append(title, badges);
 
+  const statusPill = document.createElement("span");
+  statusPill.dataset.aiStatusPill = model.id;
+  if (!compatible) {
+    statusPill.className = "ai-model-badge is-warn";
+    statusPill.textContent = "GPU too small";
+  } else if (installingThis) {
+    statusPill.className = "ai-model-badge is-installing";
+    statusPill.textContent = `Installing ${st?.progress || 0}%…`;
+  } else if (installed) {
+    statusPill.className = "ai-model-badge is-ok";
+    statusPill.textContent = "Installed";
+  } else {
+    statusPill.className = "ai-model-badge is-not-installed";
+    statusPill.textContent = "Not installed";
+  }
+  head.append(titleWrap, statusPill);
+
+  // Row 2: Prominent storage, VRAM, account & loop specs
+  const specs = document.createElement("div");
+  specs.className = "ai-model-specs";
+  const diskText = formatModelDiskBadge(model);
+  if (diskText) {
+    const diskBadge = document.createElement("span");
+    diskBadge.className = "ai-model-badge is-disk";
+    diskBadge.dataset.aiDiskSpec = model.id;
+    diskBadge.textContent = diskText;
+    diskBadge.title = "Required free disk space for model weights";
+    specs.append(diskBadge);
+  }
+  if (model.vramLabel) {
+    const vramBadge = document.createElement("span");
+    vramBadge.className = "ai-model-badge";
+    vramBadge.textContent = model.vramLabel;
+    specs.append(vramBadge);
+  }
+  const acctBadge = document.createElement("span");
+  acctBadge.className = "ai-model-badge";
+  acctBadge.textContent = isGated ? "Free HF Token" : "No account needed";
+  specs.append(acctBadge);
+  if (model.loopSupport) {
+    const loopBadge = document.createElement("span");
+    loopBadge.className = "ai-model-badge";
+    loopBadge.textContent = model.loopSupport;
+    specs.append(loopBadge);
+  }
+
+  // Row 3: Concise description (+ hardware reason if incompatible)
   const desc = document.createElement("p");
   desc.className = "ai-model-desc";
   desc.textContent = model.summary;
-  card.append(head, desc);
+
+  // Row 4: Direct per-card actions (Install / Progress / Use / Remove)
+  const actionsRow = document.createElement("div");
+  actionsRow.className = "ai-model-card-actions";
+
+  if (!compatible) {
+    const blockedBtn = document.createElement("button");
+    blockedBtn.type = "button";
+    blockedBtn.className = "rd-btn rd-btn-ghost ai-card-action-btn";
+    blockedBtn.disabled = true;
+    blockedBtn.textContent = "GPU too small";
+    if (model.reason) blockedBtn.title = model.reason;
+    actionsRow.append(blockedBtn);
+  } else if (installingThis) {
+    const progBtn = document.createElement("button");
+    progBtn.type = "button";
+    progBtn.className = "rd-btn rd-btn-primary ai-card-action-btn";
+    progBtn.dataset.openModelSetup = model.id;
+    progBtn.textContent = `Installing (${st?.progress || 0}%) — View progress…`;
+    progBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onInstall(model.id);
+    });
+    actionsRow.append(progBtn);
+  } else if (!installed) {
+    const installBtn = document.createElement("button");
+    installBtn.type = "button";
+    installBtn.className = "rd-btn rd-btn-primary ai-card-action-btn";
+    installBtn.dataset.openModelSetup = model.id;
+    installBtn.dataset.installModelId = model.id;
+    installBtn.disabled = installingOther;
+    installBtn.textContent = "Install model…";
+    if (installingOther) {
+      installBtn.title = "Another AI model installation is currently running.";
+    } else {
+      installBtn.title = `Open guided setup wizard for ${model.simpleLabel || model.name} (${diskText || "local download"})`;
+    }
+    installBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (installingOther) return;
+      onSelect(model.id);
+      onInstall(model.id);
+    });
+    actionsRow.append(installBtn);
+  } else {
+    if (!isSel) {
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "rd-btn rd-btn-primary ai-card-action-btn";
+      useBtn.dataset.useModelId = model.id;
+      useBtn.textContent = "Use model";
+      useBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onSelect(model.id);
+      });
+      actionsRow.append(useBtn);
+    } else {
+      const activeNote = document.createElement("span");
+      activeNote.className = "ai-card-active-note";
+      activeNote.textContent = "Active model";
+      actionsRow.append(activeNote);
+    }
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "rd-btn rd-btn-ghost is-danger ai-card-action-btn";
+    rmBtn.dataset.removeModelId = model.id;
+    rmBtn.textContent = "Remove";
+    rmBtn.title = `Delete downloaded files for ${model.simpleLabel || model.name}`;
+    rmBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      rmBtn.disabled = true;
+      rmBtn.textContent = "Removing…";
+      await onRemove(model.id);
+    });
+    actionsRow.append(rmBtn);
+  }
+
+  card.append(head, specs, desc);
+  if (!compatible && model.reason) {
+    const hwNote = document.createElement("p");
+    hwNote.className = "ai-model-hw-note";
+    hwNote.textContent = model.reason;
+    card.append(hwNote);
+  }
+  card.append(actionsRow);
 
   card.addEventListener("click", () => {
     if (!compatible) return;
     onSelect(model.id);
+  });
+  card.addEventListener("keydown", (e) => {
+    if (!compatible) return;
+    if (e.target !== card) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelect(model.id);
+    }
   });
   return card;
 }
@@ -790,14 +934,15 @@ function renderStudioModulePanel(modKey) {
   const selectedId = isI2v ? prefs.i2vModel : prefs.inpaintModel;
   const selModel = models.find(m => m.id === selectedId) || models[0];
   const st = modelsState.status;
+  const installedCount = models.filter(m => Boolean(st?.models?.[m.id]?.installed)).length;
   const selInstalled = Boolean(st?.models?.[selModel.id]?.installed);
-  const installingThis = Boolean(st?.installing && st.targetModelId === selModel.id);
+  const installingMod = Boolean(st?.installing && models.some(m => m.id === st.targetModelId));
 
   // Clean 1-sentence plain-language intro
   const intro = document.createElement("p");
   intro.className = "ai-page-intro";
   intro.textContent = isI2v
-    ? "Turn static battlemaps into smooth looping videos directly on your PC. Nothing is downloaded until you start setup."
+    ? "Turn static battlemaps into smooth looping videos directly on your PC. Nothing is downloaded until you install a model below."
     : "Mark any area on a battlemap with a rectangle or brush and describe what to add or change. Everything runs locally on your PC.";
 
   // Compact GPU status banner
@@ -814,12 +959,12 @@ function renderStudioModulePanel(modKey) {
     const t = document.createElement("strong");
     t.textContent = hwBlocked
       ? "Graphics card too small for this feature"
-      : `Ready on ${rep.gpuName} (${rep.vramTotalGb.toFixed(0)} GB)`;
+      : `Ready on ${rep.gpuName} (${rep.vramTotalGb.toFixed(0)} GB VRAM)`;
     const s = document.createElement("span");
     const isRecSel = selModel.id === (modHw?.recommendedModelId || models[0]?.id);
     s.textContent = hwBlocked
       ? (modHw?.reason || "Hardware requirements not met.")
-      : `${isRecSel ? "Recommended model" : "Selected model"}: ${selModel.simpleLabel || selModel.name.split(" (")[0]} (${selModel.diskLabel || "~8 GB"})`;
+      : `${isRecSel ? "Recommended model" : "Selected model"}: ${selModel.simpleLabel || selModel.name.split(" (")[0]} (${formatModelDiskBadge(selModel) || "~15 GB Disk"})`;
     infoCol.append(t, s);
   } else {
     banner.classList.add("is-insufficient");
@@ -841,13 +986,35 @@ function renderStudioModulePanel(modKey) {
   headRow.className = "ai-simple-hero-head";
   const h2 = document.createElement("h2");
   h2.textContent = isI2v ? "Battlemap Video Animator" : "Battlemap AI Editor";
+
+  const headRight = document.createElement("div");
+  headRight.className = "ai-simple-hero-head-actions";
   const statusPill = document.createElement("span");
-  statusPill.className = `ai-model-badge${hwBlocked ? " is-warn" : (selInstalled ? " is-ok" : "")}`;
-  statusPill.dataset.aiStatusPill = selModel.id;
-  statusPill.textContent = hwBlocked
-    ? "Unavailable"
-    : (installingThis ? `Installing ${st.progress || 0}%…` : (selInstalled ? "Installed ✓" : "Not installed yet"));
-  headRow.append(h2, statusPill);
+  statusPill.className = `ai-model-badge${hwBlocked ? " is-warn" : (installingMod ? " is-installing" : (installedCount > 0 ? " is-ok" : " is-not-installed"))}`;
+  if (hwBlocked) {
+    statusPill.textContent = "Unavailable";
+  } else if (installingMod) {
+    statusPill.dataset.aiStatusPill = st.targetModelId;
+    statusPill.textContent = `Installing ${st.progress || 0}%…`;
+  } else if (installedCount > 0) {
+    statusPill.textContent = `${installedCount} of ${models.length} installed`;
+  } else {
+    statusPill.textContent = "No model installed";
+  }
+  headRight.append(statusPill);
+
+  if (!isI2v) {
+    const openEditorBtn = document.createElement("button");
+    openEditorBtn.id = "ai-open-battlemap-editor-btn";
+    openEditorBtn.type = "button";
+    openEditorBtn.className = "rd-btn rd-btn-ghost ai-card-action-btn";
+    openEditorBtn.textContent = "Open Battlemap Editor →";
+    openEditorBtn.addEventListener("click", () => {
+      window.TT_BEAMER_BATTLEMAP_EDITOR?.openActiveOrLibrary?.();
+    });
+    headRight.append(openEditorBtn);
+  }
+  headRow.append(h2, headRight);
 
   const optInRow = document.createElement("label");
   optInRow.className = `ai-optin-row${hwBlocked ? " is-hw-incompatible" : ""}`;
@@ -863,65 +1030,19 @@ function renderStudioModulePanel(modKey) {
     else prefs.inpaintEnabled = chk.checked;
     savePrefs(prefs);
     renderStudioModulePanel(modKey);
-    if (chk.checked && !selInstalled) {
+    if (chk.checked && !selInstalled && installedCount === 0) {
       openLocalModelInstallDialog(selModel.id);
     }
   });
   const optText = document.createElement("span");
   optText.innerHTML = hwBlocked
     ? `<strong>Enable ${isI2v ? "Video Animator" : "AI Map Editor"}</strong><small class="ai-hw-warn-text">${modHw?.reason || "Graphics card too small."}</small>`
-    : (selInstalled
-      ? `<strong>Enable ${isI2v ? "Video Animator" : "AI Map Editor"}</strong><small>Installed and ready on this PC</small>`
-      : `<strong>Enable ${isI2v ? "Video Animator" : "AI Map Editor"}</strong><small>One-click automatic setup (${selModel.diskLabel || "~12 GB"})</small>`);
+    : (installedCount > 0
+      ? `<strong>Enable ${isI2v ? "Video Animator" : "AI Map Editor"}</strong><small>${installedCount} local model${installedCount === 1 ? "" : "s"} installed and ready on this PC</small>`
+      : `<strong>Enable ${isI2v ? "Video Animator" : "AI Map Editor"}</strong><small>Install any model below to start using this feature locally</small>`);
   optInRow.append(chk, optText);
 
-  const actions = document.createElement("div");
-  actions.className = "ai-setup-action-row";
-
-  const setupBtn = document.createElement("button");
-  setupBtn.type = "button";
-  setupBtn.className = selInstalled ? "rd-btn rd-btn-ghost" : "rd-btn rd-btn-primary";
-  setupBtn.disabled = hwBlocked;
-  setupBtn.dataset.openModelSetup = selModel.id;
-  setupBtn.textContent = installingThis
-    ? `Installing (${st.progress || 0}%) — View progress…`
-    : (selInstalled ? "Installed ✓" : "Start automatic setup…");
-  if (hwBlocked) setupBtn.title = modHw?.reason || "Hardware requirements not met.";
-  setupBtn.addEventListener("click", () => {
-    if (hwBlocked) return;
-    openLocalModelInstallDialog(selModel.id);
-  });
-  actions.append(setupBtn);
-
-  if (!isI2v) {
-    const openEditorBtn = document.createElement("button");
-    openEditorBtn.id = "ai-open-battlemap-editor-btn";
-    openEditorBtn.type = "button";
-    openEditorBtn.className = "rd-btn rd-btn-ghost";
-    openEditorBtn.textContent = "Open Battlemap Editor →";
-    openEditorBtn.addEventListener("click", () => {
-      window.TT_BEAMER_BATTLEMAP_EDITOR?.openActiveOrLibrary?.();
-    });
-    actions.append(openEditorBtn);
-  }
-
-  if (selInstalled && !installingThis) {
-    const rmBtn = document.createElement("button");
-    rmBtn.type = "button";
-    rmBtn.className = "rd-btn rd-btn-ghost is-danger";
-    rmBtn.textContent = "Remove AI files";
-    rmBtn.addEventListener("click", async () => {
-      await fetch("/api/platform/ai/models", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ modelId: selModel.id }),
-      });
-      await refreshModelInstallStatus();
-    });
-    actions.append(rmBtn);
-  }
-
-  // Model selection is a primary setting — keep it directly visible (never hidden in a collapsed drawer!)
+  // Model selection is a primary setting — every card shows Installed/Not installed, disk size & direct Install button!
   const modelSection = document.createElement("div");
   modelSection.id = `ai-${modKey}-models-section`;
   modelSection.className = "ai-models-section";
@@ -929,22 +1050,40 @@ function renderStudioModulePanel(modKey) {
   modelHead.className = "ai-models-section-head";
   const modelTitle = document.createElement("span");
   modelTitle.className = "ai-models-section-label";
-  modelTitle.textContent = "AI Model";
-  modelHead.append(modelTitle);
+  modelTitle.textContent = "AI Models";
+  const modelHint = document.createElement("span");
+  modelHint.className = "ai-models-section-hint";
+  modelHint.textContent = "Required disk space & install status per model";
+  modelHead.append(modelTitle, modelHint);
+
   const modelList = document.createElement("div");
   modelList.className = "ai-model-list";
+  const selectModel = (id) => {
+    if (isI2v) prefs.i2vModel = id;
+    else prefs.inpaintModel = id;
+    savePrefs(prefs);
+    renderStudioModulePanel(modKey);
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  };
+  const removeModel = async (id) => {
+    await fetch("/api/platform/ai/models", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ modelId: id }),
+    });
+    await refreshModelInstallStatus();
+  };
   for (const m of models) {
-    modelList.append(makeModelCard(m, selectedId, (id) => {
-      if (isI2v) prefs.i2vModel = id;
-      else prefs.inpaintModel = id;
-      savePrefs(prefs);
-      renderStudioModulePanel(modKey);
-      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    modelList.append(makeModelCard(m, {
+      selectedId,
+      onSelect: selectModel,
+      onInstall: (id) => openLocalModelInstallDialog(id),
+      onRemove: removeModel,
     }));
   }
   modelSection.append(modelHead, modelList);
 
-  // Performance & Quantization settings (visible directly in the model card with live VRAM check!)
+  // Performance & Quantization settings (clearly tied to the currently selected model!)
   const quantOpts = buildFallbackQuantOptions(selModel, rep);
   const currentQuantId = isI2v ? (prefs.i2vQuantization || "auto") : (prefs.inpaintQuantization || "auto");
   const activeQuant = quantOpts.find(o => o.id === currentQuantId) || quantOpts[0];
@@ -953,6 +1092,11 @@ function renderStudioModulePanel(modKey) {
 
   const perfBox = document.createElement("div");
   perfBox.className = "ai-perf-settings-box";
+
+  const perfTitle = document.createElement("div");
+  perfTitle.className = "ai-perf-settings-head";
+  perfTitle.textContent = `Runtime settings · ${selModel.simpleLabel || selModel.name.split(" (")[0]}`;
+  perfBox.append(perfTitle);
 
   const quantField = document.createElement("label");
   quantField.className = `ai-studio-field${hwBlocked ? " is-hw-incompatible" : ""}`;
@@ -1072,7 +1216,7 @@ function renderStudioModulePanel(modKey) {
     perfBox.append(stratField);
   }
 
-  card.append(headRow, optInRow, actions, modelSection, perfBox);
+  card.append(headRow, optInRow, modelSection, perfBox);
   host.append(intro, banner, card);
 }
 

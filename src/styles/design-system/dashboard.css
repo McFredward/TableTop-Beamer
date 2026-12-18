@@ -429,7 +429,7 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
     --dashboard-board-height: clamp(260px, 42svh, 460px);
   }
 
-  body.dir-obsidian[data-platform-wargame-mode="1"][data-platform-stage-size="tall"]:not([data-output-role="final-output"]):not([data-ssr-tab="true"]) .app-shell {
+  body.dir-obsidian[data-platform-stage-size="tall"]:not([data-output-role="final-output"]):not([data-ssr-tab="true"]) .app-shell {
     --dashboard-board-height: clamp(340px, 64svh, 660px);
   }
 
@@ -1756,6 +1756,10 @@ body[data-output-role="final-output"] #ai-settings-page {
   align-items: center;
   gap: 10px;
   flex: 0 0 auto;
+}
+
+.ai-page-topbar-status[hidden] {
+  display: none !important;
 }
 
 .ai-topbar-pill {
@@ -3928,6 +3932,50 @@ body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .pr
   width: min(100%, calc((100dvh - 178px) * var(--board-aspect-num, 1.462))) !important;
   max-width: 100% !important;
   max-height: 100% !important;
+  margin: 0 !important;
+}
+
+body.platform-mobile-fullscreen-stage.platform-fs-classic-board:not([data-output-role="final-output"]) .projection-area {
+  padding: 52px 12px 72px !important;
+}
+
+body.platform-mobile-fullscreen-stage.platform-fs-classic-board:not([data-output-role="final-output"]) .projection-area .stage {
+  width: min(100%, calc((100dvh - 130px) * var(--board-aspect-num, 1.462))) !important;
+}
+
+body.platform-mobile-fullscreen-stage.platform-fs-classic-board.platform-fs-no-dock:not([data-output-role="final-output"]) .projection-area {
+  padding: 52px 12px 14px !important;
+}
+
+body.platform-mobile-fullscreen-stage.platform-fs-classic-board.platform-fs-no-dock:not([data-output-role="final-output"]) .projection-area .stage {
+  width: min(100%, calc((100dvh - 70px) * var(--board-aspect-num, 1.462))) !important;
+}
+
+body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .projection-area .stage.has-projection-margin {
+  --projection-extent-x: calc(1 + var(--projection-margin-left, 0) + var(--projection-margin-right, 0));
+  --projection-extent-y: calc(1 + var(--projection-margin-top, 0) + var(--projection-margin-bottom, 0));
+  width: min(
+    calc((100vw - 24px) / var(--projection-extent-x)),
+    calc((100dvh - 138px) * var(--board-aspect-num, 1.462) / var(--projection-extent-y))
+  ) !important;
+  max-width: 100% !important;
+}
+
+.platform-fs-dock.is-classic {
+  width: min(1160px, calc(100vw - 24px));
+  padding: 7px 12px calc(7px + env(safe-area-inset-bottom, 0px));
+}
+
+.platform-fs-classic-row {
+  justify-content: safe center;
+}
+
+.platform-fs-divider {
+  width: 1px;
+  height: 20px;
+  background: rgba(255, 255, 255, 0.22);
+  flex-shrink: 0;
+  margin: 0 2px;
 }
 
 .platform-fs-top-bar {
@@ -6281,16 +6329,16 @@ body.dir-obsidian-light button.platform-on-table-clear:hover {
 }
 
 .dir-obsidian #ai-settings-page button.ai-model-option:hover:not(:disabled),
-.dir-obsidian #ai-settings-page button.ai-model-card:hover:not(:disabled),
+.dir-obsidian #ai-settings-page .ai-model-card:hover:not(:disabled):not(.is-hw-incompatible),
 .ai-model-option:hover:not(:disabled),
-.ai-model-card:hover:not(:disabled) {
+.ai-model-card:hover:not(:disabled):not(.is-hw-incompatible) {
   border-color: var(--c-accent);
   background: var(--c-surface-2);
   color: var(--c-text);
 }
 
 .dir-obsidian #ai-settings-page button.ai-model-option.is-selected,
-.dir-obsidian #ai-settings-page button.ai-model-card.is-selected,
+.dir-obsidian #ai-settings-page .ai-model-card.is-selected,
 .ai-model-option.is-selected,
 .ai-model-card.is-selected {
   border-color: var(--c-accent);
@@ -6366,23 +6414,65 @@ body.dir-obsidian-light button.platform-on-table-clear:hover {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 
+.ai-model-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.ai-model-title-wrap strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--c-text);
+}
+
+.ai-model-specs,
 .ai-model-badges {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 5px;
 }
 
 .ai-model-badge {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--c-border);
   background: var(--c-bg-raised);
   color: var(--c-text-2);
+  white-space: nowrap;
+}
+
+.ai-model-badge.is-disk {
+  border-color: color-mix(in srgb, #38bdf8 48%, var(--c-border));
+  background: color-mix(in srgb, #38bdf8 13%, var(--c-bg-raised));
+  color: #7dd3fc;
+}
+
+.ai-model-badge.is-selected-pill {
+  border-color: color-mix(in srgb, var(--c-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--c-accent) 16%, var(--c-bg-raised));
+  color: var(--c-accent);
+}
+
+.ai-model-badge.is-not-installed {
+  border-color: var(--c-border-str);
+  background: var(--c-surface-2);
+  color: var(--c-text-2);
+}
+
+.ai-model-badge.is-installing {
+  border-color: color-mix(in srgb, #38bdf8 60%, transparent);
+  background: color-mix(in srgb, #38bdf8 18%, var(--c-bg-raised));
+  color: #7dd3fc;
 }
 
 .ai-model-badge.is-warn {
@@ -6395,6 +6485,106 @@ body.dir-obsidian-light button.platform-on-table-clear:hover {
   border-color: color-mix(in srgb, #10b981 60%, transparent);
   background: color-mix(in srgb, #10b981 18%, var(--c-bg-raised));
   color: #34d399;
+}
+
+.ai-model-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--c-border) 75%, transparent);
+}
+
+#ai-settings-page .ai-card-action-btn,
+.ai-card-action-btn {
+  width: auto !important;
+  flex: 0 0 auto;
+  min-height: 30px !important;
+  padding: 5px 13px !important;
+  border-radius: 8px !important;
+  font-size: 12px !important;
+  font-weight: 600;
+}
+
+.dir-obsidian #ai-settings-page button.rd-btn-primary.ai-card-action-btn {
+  background: var(--c-accent);
+  border-color: transparent;
+  color: var(--c-accent-fg);
+  font-weight: 650;
+}
+
+.dir-obsidian #ai-settings-page button.rd-btn-ghost.ai-card-action-btn {
+  background: var(--c-surface-2);
+  border-color: var(--c-border-str);
+  color: var(--c-text);
+}
+
+.dir-obsidian #ai-settings-page button.rd-btn-ghost.is-danger.ai-card-action-btn {
+  background: transparent;
+  border-color: color-mix(in srgb, #ef4444 42%, var(--c-border-str));
+  color: #f87171;
+}
+
+body.dir-obsidian-light #ai-settings-page button.rd-btn-ghost.is-danger.ai-card-action-btn {
+  color: #dc2626;
+  border-color: color-mix(in srgb, #dc2626 38%, var(--c-border-str));
+}
+
+@media (hover: hover) {
+  .dir-obsidian #ai-settings-page button.rd-btn-primary.ai-card-action-btn:hover:not(:disabled) {
+    background: var(--c-accent);
+    border-color: transparent;
+    color: var(--c-accent-fg);
+    filter: brightness(1.08);
+  }
+
+  .dir-obsidian #ai-settings-page button.rd-btn-ghost.ai-card-action-btn:hover:not(:disabled) {
+    background: var(--c-surface-3, var(--c-surface-2));
+    border-color: var(--c-accent);
+    color: var(--c-text);
+  }
+
+  .dir-obsidian #ai-settings-page button.rd-btn-ghost.is-danger.ai-card-action-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, #ef4444 14%, transparent);
+    border-color: #ef4444;
+    color: #fca5a5;
+  }
+
+  body.dir-obsidian-light #ai-settings-page button.rd-btn-ghost.is-danger.ai-card-action-btn:hover:not(:disabled) {
+    background: #fef2f2;
+    border-color: #dc2626;
+    color: #b91c1c;
+  }
+}
+
+.ai-card-active-note {
+  font-size: 12px;
+  font-weight: 600;
+  color: #34d399;
+}
+
+.ai-simple-hero-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-models-section-hint {
+  font-size: 11.5px;
+  color: var(--c-text-2);
+}
+
+.ai-perf-settings-head {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--c-text-2);
+  margin-bottom: 2px;
 }
 
 .ai-model-hw-note,
@@ -6415,8 +6605,22 @@ body.dir-obsidian-light .ai-hw-warn-text {
   color: #b45309 !important;
 }
 
-body.dir-obsidian-light .ai-model-badge.is-ok {
+body.dir-obsidian-light .ai-model-badge.is-ok,
+body.dir-obsidian-light .ai-card-active-note {
   color: #047857;
+}
+
+body.dir-obsidian-light .ai-model-badge.is-disk,
+body.dir-obsidian-light .ai-model-badge.is-installing {
+  color: #0369a1;
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+}
+
+body.dir-obsidian-light .ai-model-badge.is-not-installed {
+  color: #475569;
+  background: #f1f5f9;
+  border-color: #cbd5e1;
 }
 
 .ai-model-desc {
