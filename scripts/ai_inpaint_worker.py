@@ -170,35 +170,35 @@ def find_qwen_lightning_lora(model_dir: str, speed_mode: str):
 SHORT_PROMPT_EXPANSIONS = (
     (
         ("graveyard", "cemetery", "friedhof", "gräber", "grabstätte"),
-        "an old weathered graveyard with mossy grey stone tombstones, small leaning headstones, carved stone grave crosses, and small patches of worn dirt graves",
+        "a weathered top-down graveyard with many small compact mossy grey stone headstones, tiny flat stone grave slabs, small weathered stone crosses, and worn patches of dirt graves",
     ),
     (
         ("campfire", "bonfire", "lagerfeuer", "feuerstelle"),
-        "a warm glowing campfire with charred wooden logs, bright orange flames, a ring of grey hearth stones, scattered firewood, and rolled canvas bedrolls",
+        "a compact glowing campfire with charred wooden logs, bright orange flames, a small ring of grey hearth stones, scattered firewood, and rolled canvas bedrolls",
     ),
     (
         ("crater", "krater", "explosion", "bomb", "meteor"),
-        "a deep scorched blast crater with cracked blackened earth, shattered grey stone rubble, soot marks, and faint glowing embers",
+        "a scorched blast crater with cracked blackened earth, shattered grey stone rubble, soot marks, and faint glowing embers",
     ),
     (
         ("bridge", "brücke", "bruecke"),
-        "a weathered arched medieval grey stone bridge with stone flagstones and low stone parapet walls",
+        "a weathered top-down stone bridge with flagstones and low stone parapet walls",
     ),
     (
         ("ruin", "ruins", "ruine", "ruinen"),
-        "crumbling ancient mossy grey stone ruins with broken low masonry walls, fallen stone pillars, and cracked flagstones",
+        "crumbling ancient mossy grey stone ruins with low broken masonry walls, small fallen stone blocks, and cracked flagstones",
     ),
     (
         ("wagon", "cart", "karren", "kutsche"),
-        "a weathered wooden merchant wagon with spoked wooden wheels, stacked wooden crates, barrels, and a canvas tarp",
+        "a compact wooden merchant wagon seen directly from above with canvas cover, wooden crates, and barrels",
     ),
     (
         ("camp", "tent", "tents", "lager", "zelt", "zelte"),
-        "a medieval traveler camp with pitched canvas tents, wooden crates, barrels, and a stone-ringed firepit",
+        "a medieval traveler camp seen from directly above with several small pitched canvas tents, crates, barrels, and a small stone-ringed firepit",
     ),
     (
         ("altar", "shrine", "schrein", "tempel"),
-        "a carved mossy grey stone ritual altar on a circular stone dais with subtle carved runes and wax candles",
+        "a compact carved mossy stone ritual altar on a small circular stone dais with subtle carved runes and tiny wax candles",
     ),
     (
         ("pond", "lake", "pool", "teich", "see", "tümpel"),
@@ -206,15 +206,15 @@ SHORT_PROMPT_EXPANSIONS = (
     ),
     (
         ("portal", "rune", "runes", "magic circle", "summoning", "runenkreis"),
-        "a glowing circular arcane summoning circle with intricate luminous runes etched into the ground",
+        "a glowing circular arcane summoning circle with intricate luminous runes etched flat onto the ground",
     ),
     (
         ("tavern", "house", "hut", "cabin", "haus", "hütte", "taverne"),
-        "a medieval wooden building seen from directly overhead with weathered timber roof shingles and a stone chimney",
+        "a medieval wooden building roof seen from strictly 90 degrees directly overhead with weathered timber shingles and a stone chimney",
     ),
     (
         ("blood", "gore", "battlefield", "blut", "schlachtfeld"),
-        "a grim battle aftermath with dark dried blood stains, broken wooden shields, scattered arrows, and fallen weapons",
+        "a grim battle aftermath with dark dried blood stains, small broken wooden shields, scattered arrows, and fallen weapons",
     ),
 )
 
@@ -234,18 +234,19 @@ def expand_battlemap_prompt(raw_prompt: str) -> str:
 
 def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
     """
-    Computes a wide, global-context window around the user's drawn mask so the AI always
-    sees true object scale, neighboring structures, lighting, and grid across the battlemap:
-      - Uses the full battlemap directly whenever max(orig_w, orig_h) <= 1850.
-      - On larger 2K-4K maps, expands to >=2.6x mask span (min 1400px, >=78% of shorter map side)
-        so the model always has abundant global context for proportions and edge continuity.
+    Computes a balanced wide-context window around the user's drawn mask so the AI gets BOTH
+    generous global context (true object scale, neighboring features, lighting, grid) AND sharp
+    working resolution inside the edited area:
+      - Uses the full battlemap directly whenever max(orig_w, orig_h) <= 1600.
+      - On larger 2K-4K maps, expands to ~2.0x mask span (min 1150px, >=68% of shorter map side)
+        while preserving sharp pixel density on the edited region.
     """
     binary = mask_raw.point(lambda p: 255 if p > 12 else 0)
     bbox = binary.getbbox()
     if not bbox:
         return (0, 0, orig_w, orig_h), (0, 0, orig_w, orig_h), False
 
-    if max(orig_w, orig_h) <= 1850:
+    if max(orig_w, orig_h) <= 1600:
         return (0, 0, orig_w, orig_h), bbox, False
 
     mx0, my0, mx1, my1 = bbox
@@ -255,15 +256,15 @@ def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
     mid_y = (my0 + my1) // 2
 
     span = max(mw, mh)
-    min_global = int(round(min(orig_w, orig_h) * 0.78))
-    target_side = max(1400, min_global, int(round(span * 2.6)))
-    crop_w = min(orig_w, max(target_side, mw + 600))
-    crop_h = min(orig_h, max(target_side, mh + 600))
+    min_global = int(round(min(orig_w, orig_h) * 0.68))
+    target_side = max(1150, min_global, int(round(span * 1.85)))
+    crop_w = min(orig_w, max(target_side, mw + 480))
+    crop_h = min(orig_h, max(target_side, mh + 480))
 
     if crop_w < crop_h * 0.72:
-        crop_w = min(orig_w, int(round(crop_h * 0.80)))
+        crop_w = min(orig_w, int(round(crop_h * 0.78)))
     elif crop_h < crop_w * 0.72:
-        crop_h = min(orig_h, int(round(crop_w * 0.80)))
+        crop_h = min(orig_h, int(round(crop_w * 0.78)))
 
     cx0 = max(0, min(orig_w - crop_w, mid_x - crop_w // 2))
     cy0 = max(0, min(orig_h - crop_h, mid_y - crop_h // 2))
@@ -272,41 +273,83 @@ def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
 
     crop_area = (cx1 - cx0) * (cy1 - cy0)
     full_area = max(1, orig_w * orig_h)
-    if crop_area >= full_area * 0.78:
+    if crop_area >= full_area * 0.85:
         return (0, 0, orig_w, orig_h), bbox, False
     return (cx0, cy0, cx1, cy1), bbox, True
 
 
+def pick_contrast_tint(img_rgb):
+    """
+    Picks a high-contrast translucent highlight color that stands out unmistakably against
+    any battlemap palette (forest, dungeon, desert, snow, sci-fi, or red/lava hellscape).
+    """
+    from PIL import ImageStat
+
+    try:
+        r, g, b = ImageStat.Stat(img_rgb).mean[:3]
+        if r > g + 26 and r > 110:
+            return (0, 228, 255), "bright cyan"
+    except Exception:
+        pass
+    return (255, 36, 156), "bright magenta"
+
+
 def build_soft_mask_guide(img_rgb, mask_l):
     """
-    Creates Image 2 for multi-image context editing (image=[intact_original, soft_mask_guide]):
-      - Leaves the original map completely intact in Image 1 (no erased blobs, no solid wall
-        slicing through partially covered elements!).
-      - Overlays a soft, translucent magenta-red highlight on Image 2 so the model sees both
-        the exact edit region AND every underlying/adjacent structure crossing the boundary.
+    Creates a single-image soft translucent highlight guide for modern image-edit models
+    (FLUX.2 Klein & Qwen-Image-Edit 2511):
+      - Core of the mask gets a strong (~66%) high-contrast translucent tint with slightly
+        softened interior detail so the model MUST repaint the entire marked region to remove
+        the tint (preventing shy/ignored edits!).
+      - Boundary of the mask feathers smoothly from ~66% -> 0% with ZERO opaque blob erasure
+        and ZERO solid red scissor wall, so any partially crossed structure stays clearly
+        visible and gets integrated organically along the edge.
     """
     from PIL import Image, ImageFilter
 
-    soft = mask_l.filter(ImageFilter.GaussianBlur(radius=3))
-    tint_alpha = soft.point(lambda p: int(round((p / 255.0) * 118)))
-    highlight = Image.new("RGB", img_rgb.size, (255, 48, 128))
-    return Image.composite(highlight, img_rgb, tint_alpha)
+    tint_rgb, tint_name = pick_contrast_tint(img_rgb)
+    edge_blur = max(8, min(22, int(round(min(img_rgb.size) * 0.016))))
+    soft_mask = mask_l.filter(ImageFilter.GaussianBlur(radius=edge_blur))
+
+    # Slightly soften ONLY the deep interior (shrunk away from the edge) so interior features
+    # yield cleanly to the new subject while crossed boundary elements stay crisp & readable.
+    inner_soft = mask_l.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(radius=edge_blur))
+    interior_blur = img_rgb.filter(ImageFilter.GaussianBlur(radius=5))
+    interior_alpha = inner_soft.point(lambda p: int(round((p / 255.0) * 140)))
+    base = Image.composite(interior_blur, img_rgb, interior_alpha)
+
+    tint_alpha = soft_mask.point(lambda p: int(round((p / 255.0) * 168)))
+    highlight = Image.new("RGB", img_rgb.size, tint_rgb)
+    return Image.composite(highlight, base, tint_alpha), tint_name
 
 
 def build_organic_blend_mask(crop_mask, mask_span: int):
     """
-    Dilates the composite mask gently into a soft transition halo around the user's stroke so
-    the model can organically finish or blend partially crossed structures along the edge
-    without leaving a straight scissor cut, while keeping everything beyond the halo untouched.
+    Builds a non-ghosting organic transition mask for compositing the edited region back onto
+    the original battlemap:
+      - Expands slightly outward past the user's stroke using fast smooth downsampled dilation
+        so the entire edited interior stays 100% opaque (zero ghosting / double-exposure) AND
+        organically finished boundary elements just outside the stroke are preserved cleanly.
+      - Feathers smoothly beyond the halo back to original unchanged pixels.
     """
-    from PIL import ImageFilter
+    from PIL import Image, ImageFilter
 
-    halo_r = max(14, min(42, int(round(mask_span * 0.055))))
-    # PIL MaxFilter requires an odd kernel size
-    halo_k = max(3, (halo_r // 2) * 2 + 1)
-    feather_r = max(14, min(34, int(round(mask_span * 0.05))))
-    expanded = crop_mask.filter(ImageFilter.MaxFilter(halo_k))
-    return expanded.filter(ImageFilter.GaussianBlur(radius=feather_r))
+    feather_r = max(12, min(26, int(round(mask_span * 0.036))))
+    expand_px = max(14, int(round(feather_r * 1.15)))
+
+    w, h = crop_mask.size
+    ds = 4
+    sw = max(16, w // ds)
+    sh = max(16, h // ds)
+    small = crop_mask.resize((sw, sh), Image.Resampling.BILINEAR)
+    k = max(3, int(round((expand_px / ds) * 2)) | 1)
+    # Apply rounded expansion via MaxFilter + slight blur at 1/4 res, then upscale smoothly
+    dilated_small = small.filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.GaussianBlur(radius=max(1, feather_r / ds)))
+    blended = dilated_small.resize((w, h), Image.Resampling.BICUBIC)
+    # Guarantee the core user stroke stays solid 255 while keeping the gentle outer halo smooth
+    core = crop_mask.filter(ImageFilter.GaussianBlur(radius=max(4, feather_r // 3)))
+    from PIL import ImageChops
+    return ImageChops.lighter(blended, core)
 
 
 def match_border_tone(orig_crop, edited_crop, crop_mask):
@@ -723,18 +766,21 @@ class InpaintEngine:
             gen = self.torch.Generator(device="cpu").manual_seed(seed)
 
         expanded_subject = expand_battlemap_prompt(prompt_raw)
-        mask_guide_img = build_soft_mask_guide(work_img, work_mask)
+        mask_guide_img, tint_name = build_soft_mask_guide(work_img, work_mask)
 
-        # 100% generic, biome-agnostic prompt: works for any tabletop setting (fantasy, sci-fi,
-        # dungeon, city, tavern, ship, outdoor) with intact Image 1 context + Image 2 region guide!
+        # 100% generic, biome-agnostic single-image prompt: forces full replacement of the
+        # translucent-tinted area (no untouched twin to copy from!) while keeping crossed edges
+        # clearly visible through the feathered highlight so boundary elements finish organically.
         prompt_styled = (
-            f"Edit Image 1 by seamlessly integrating {expanded_subject} into the area highlighted in Image 2, "
-            f"completely removing any highlight tint. Keep everything outside the highlighted area consistent "
-            f"with Image 1. Strictly match Image 1's exact top-down overhead perspective, art style, linework, "
-            f"texture density, color palette, directional lighting, cast ground shadows, and realistic object "
-            f"scale relative to neighboring features and any grid in Image 1. Where the highlighted boundary "
-            f"crosses existing structures or overhanging elements, blend and finish their edges organically "
-            f"instead of leaving any abrupt straight cut or hard seam."
+            f"Replace the entire {tint_name} tinted area of this top-down 2D tabletop battlemap with "
+            f"{expanded_subject}, completely removing all {tint_name} tint so only natural map artwork remains. "
+            f"Fill the full tinted space with compact, realistically miniature-scaled top-down features "
+            f"strictly proportioned to neighboring map objects and any square grid (strictly 90-degree flat "
+            f"bird's-eye overhead view looking straight down, never oversized or tilted). "
+            f"Match the surrounding map's exact illustration style, ink linework, texture density, color palette, "
+            f"directional lighting, and cast ground shadows. Where the tinted boundary crosses existing structures "
+            f"or overhanging elements, blend and finish their edges organically with zero straight cuts or hard seams, "
+            f"while leaving everything outside the tinted region unchanged."
         )
 
         infer_start = time.monotonic()
@@ -777,7 +823,7 @@ class InpaintEngine:
             call_kwargs["generator"] = gen
 
         if is_qwen_2511:
-            call_kwargs["image"] = [work_img, mask_guide_img]
+            call_kwargs["image"] = mask_guide_img
             call_kwargs["guidance_scale"] = 1.0
             if lightning_active:
                 call_kwargs["true_cfg_scale"] = 1.0
@@ -785,11 +831,11 @@ class InpaintEngine:
             else:
                 call_kwargs["true_cfg_scale"] = 4.0
                 call_kwargs["negative_prompt"] = (
-                    "pink tint, magenta highlight, red border, straight cut edge, hard seam, pasted sticker, "
-                    "mismatched style, mismatched scale, mismatched colors, isometric, 3d perspective, side view, blurry, text, watermark"
+                    "pink tint, magenta highlight, cyan tint, red border, straight cut edge, hard seam, pasted sticker, "
+                    "oversized object, mismatched style, mismatched scale, mismatched colors, isometric, 3d perspective, side view, blurry, text, watermark"
                 )
         elif is_flux2_klein:
-            call_kwargs["image"] = [work_img, mask_guide_img]
+            call_kwargs["image"] = mask_guide_img
             call_kwargs["guidance_scale"] = 1.0
 
         with self.torch.inference_mode():
