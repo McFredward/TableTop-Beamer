@@ -388,12 +388,9 @@ Setup and gameplay guide: [**docs/USAGE.md — AI Intruder Player**](docs/USAGE.
 | **Controller** | Phone, tablet, or computer with a modern browser |
 | **Board camera (optional)** | 4K (3840 × 2160) or higher USB camera on the Pi, positioned to see the entire table (for live RPG table backdrop, auto-calibration, Nemesis piece recognition, and AI Intruder Player) |
 
-**Why DLP matters for board games:** On physical boards, most of the projected
-frame is black — only active rooms and effects are lit. Single-chip DLP
-projectors achieve much deeper blacks, sharper pixel edges, and better native
-contrast than typical LCD or budget LED projectors, so unlit board areas stay
-crisp and readable instead of being washed out by a grey light rectangle (this
-also keeps RPG Fog of War and 3D terrain cutouts dark).
+**Why DLP?** On physical boards, most of the frame is black — DLP projectors
+deliver deeper blacks and sharper edges than LCD or budget LED projectors, so
+unlit areas stay dark instead of showing a grey rectangle.
 
 **My reference setup:** BenQ TH671ST projector, ONKRON ceiling mount,
 Raspberry Pi 5 (8 GB), and an SVPRO IMX678 4K USB camera
