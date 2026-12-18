@@ -999,6 +999,7 @@ export function createPlatformRouteHandler({
           mapId: item.id,
           imagePath,
           prompt,
+          category: item.category || "",
           quantization: typeof body.quantization === "string" ? body.quantization.trim() : "auto",
           loopStrategy: typeof body.loopStrategy === "string" ? body.loopStrategy.trim() : "flf2v-native",
           durationSec: Number(body.durationSec) || 4,

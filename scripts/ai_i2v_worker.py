@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """
-Local AI Battlemap Video Animator (Image-to-Video with Seamless Looping).
+Local AI Battlemap Video Animator (Image-to-Video with Seamless Looping & HD Detail Preservation).
 
 Supports:
-  - ltx-video-distilled : Lightricks/LTX-Video-0.9.5 (LTXImageToVideoPipeline)
-  - wan22-ti2v-5b       : Wan-AI/Wan2.2-TI2V-5B-Diffusers (WanImageToVideoPipeline)
+  - ltx-video-distilled : Lightricks/LTX-Video-0.9.5 (LTXImageToVideoPipeline with timestep-aware VAE decode)
+  - wan22-ti2v-5b       : Wan-AI/Wan2.2-TI2V-5B-Diffusers (WanImageToVideoPipeline, native 720p)
   - wan21-flf2v-14b-fp8 : Wan-AI/Wan2.1-FLF2V-14B-720P-Diffusers (WanImageToVideoPipeline + native last_image loop)
 
-Outputs H.264 yuv420p MP4 (+faststart) with guaranteed seamless looping:
-  - Native FLF2V loop (first_frame == last_frame) for Wan 2.1 FLF2V 14B
-  - Half-split xfade seamless loop (same math as scripts/loop_video.sh) for all other models / crossfade mode
-
-Streams JSON progress events to stdout for live UI progress bar + ETA.
+Key Tabletop Battlemap Quality Safeguards:
+  1. Proper timestep-aware VAE decode (decode_timestep=0.05, decode_noise_scale=0.025) & full step count for LTX-Video 0.9.5.
+  2. Higher native generation resolution on 16-24 GB GPUs (up to 1088x704 LTX / 1280x704 Wan 720p).
+  3. Motion-guided HD detail restoration: static terrain, rocks, and grid lines keep original full-HD sharpness
+     with zero VAE blur or cliff shimmer, while genuine animated motion (swaying trees, birds, water, fire)
+     blends seamlessly with matched color tone.
+  4. Guaranteed seamless looping: native FLF2V loop (Wan 14B) or half-split xfade loop (scripts/loop_video.sh).
 """
 
 import argparse
@@ -47,7 +49,6 @@ def compute_video_dims(orig_w, orig_h, max_long, max_short, mult):
         return round_mult(max_long, mult, mult * 4, max_long), round_mult(max_short, mult, mult * 4, max_short)
     landscape = orig_w >= orig_h
     aspect = (orig_w / orig_h) if landscape else (orig_h / orig_w)
-    # Fit inside max_long x max_short while preserving original aspect ratio closely
     long_side = max_long
     short_side = long_side / max(1.0, aspect)
     if short_side > max_short:
@@ -61,6 +62,18 @@ def compute_video_dims(orig_w, orig_h, max_long, max_short, mult):
     )
 
 
+def compute_output_hd_dims(orig_w, orig_h, max_long=1600):
+    """Preserve original battlemap aspect ratio at crisp tabletop HD resolution (even dimensions for H.264)."""
+    if orig_w <= 0 or orig_h <= 0:
+        return 1280, 720
+    scale = min(1.0, float(max_long) / float(max(orig_w, orig_h)))
+    tw = max(64, int(round(orig_w * scale)))
+    th = max(64, int(round(orig_h * scale)))
+    tw -= tw % 2
+    th -= th % 2
+    return tw, th
+
+
 def find_ffmpeg():
     found = shutil.which("ffmpeg")
     if found:
@@ -72,10 +85,96 @@ def find_ffmpeg():
         return "ffmpeg"
 
 
-def encode_frames_to_mp4(frames, fps, out_path, loop_crossfade=False):
+def to_pil_rgb(fr):
     import numpy as np
     from PIL import Image
 
+    if isinstance(fr, Image.Image):
+        return fr.convert("RGB")
+    arr = np.asarray(fr)
+    if arr.dtype != np.uint8:
+        arr = np.clip(arr * (255.0 if arr.max() <= 1.05 else 1.0), 0, 255).astype(np.uint8)
+    return Image.fromarray(arr).convert("RGB")
+
+
+def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600):
+    """
+    Motion-guided HD detail restoration for locked-camera top-down battlemaps:
+      - Upscales frames cleanly to crisp tabletop HD resolution (up to original resolution / 1600px).
+      - Suppresses low-amplitude VAE boiling/shimmer on static rocks, grass, and grid lines so static
+        map areas keep 100% original crispness.
+      - Keeps real semantic animation (swaying canopies, flying birds, rippling water, flames) alive
+        and color-matched seamlessly to the original artwork.
+    """
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    pil_frames = [to_pil_rgb(f) for f in frames]
+    if len(pil_frames) < 2:
+        return pil_frames
+
+    tw, th = compute_output_hd_dims(orig_img.width, orig_img.height, max_long=max_long_out)
+    orig_hr_img = orig_img.resize((tw, th), Image.Resampling.LANCZOS)
+    orig_hr = np.asarray(orig_hr_img, dtype=np.float32)
+
+    f0_hr_img = pil_frames[0].resize((tw, th), Image.Resampling.LANCZOS)
+    f0_hr = np.asarray(f0_hr_img, dtype=np.float32)
+
+    # Low-frequency color tone correction between original map and VAE frame 0 so moving areas match seamlessly
+    diff0 = orig_hr - f0_hr
+    # Compute smooth low-freq correction at small scale (fast & artifact-free!)
+    cw = max(32, tw // 12)
+    ch = max(32, th // 12)
+    diff0_u8 = np.clip(diff0 * 0.5 + 128.0, 0, 255).astype(np.uint8)
+    lowfreq_img = (
+        Image.fromarray(diff0_u8)
+        .resize((cw, ch), Image.Resampling.BILINEAR)
+        .filter(ImageFilter.GaussianBlur(radius=2.5))
+        .resize((tw, th), Image.Resampling.BILINEAR)
+    )
+    lowfreq_corr = (np.asarray(lowfreq_img, dtype=np.float32) - 128.0) * 2.0
+
+    # Proxy resolution for clean noise-resistant motion detection
+    pw = max(64, min(256, tw // 4))
+    ph = max(64, int(round(pw * (th / float(max(1, tw))))))
+    f0_proxy = np.asarray(
+        pil_frames[0].resize((pw, ph), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius=1.6)),
+        dtype=np.float32,
+    )
+
+    out_frames = []
+    for idx, fr in enumerate(pil_frames):
+        if idx == 0:
+            out_frames.append(orig_hr_img.copy())
+            continue
+
+        ft_proxy = np.asarray(
+            fr.resize((pw, ph), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius=1.6)),
+            dtype=np.float32,
+        )
+        # Per-pixel max channel change relative to frame 0 (suppresses tiny <=6.5 VAE jitter/shimmer!)
+        delta = np.max(np.abs(ft_proxy - f0_proxy), axis=2)
+        motion_small = np.clip((delta - 6.5) / 15.5, 0.0, 1.0)
+        # Smoothly dilate & feather motion mask so moving edges blend invisibly
+        m_u8 = (motion_small * 255.0).astype(np.uint8)
+        m_img = (
+            Image.fromarray(m_u8, mode="L")
+            .filter(ImageFilter.MaxFilter(size=3))
+            .filter(ImageFilter.GaussianBlur(radius=3.5))
+            .resize((tw, th), Image.Resampling.BILINEAR)
+        )
+        motion = (np.asarray(m_img, dtype=np.float32) / 255.0)[..., None]
+
+        ft_hr = np.asarray(fr.resize((tw, th), Image.Resampling.LANCZOS), dtype=np.float32)
+        ft_matched = np.clip(ft_hr + lowfreq_corr, 0.0, 255.0)
+
+        blended = (1.0 - motion) * orig_hr + motion * ft_matched
+        out_frames.append(Image.fromarray(np.clip(blended, 0.0, 255.0).astype(np.uint8), mode="RGB"))
+
+    return out_frames
+
+
+def encode_frames_to_mp4(frames, fps, out_path, loop_crossfade=False):
     ffmpeg_bin = find_ffmpeg()
     with tempfile.TemporaryDirectory(prefix="ttb-i2v-enc-") as tmp:
         raw_mp4 = os.path.join(tmp, "raw.mp4")
@@ -85,14 +184,7 @@ def encode_frames_to_mp4(frames, fps, out_path, loop_crossfade=False):
         w, h = None, None
         saved_count = 0
         for idx, fr in enumerate(frames):
-            if isinstance(fr, Image.Image):
-                im = fr.convert("RGB")
-            else:
-                arr = np.asarray(fr)
-                if arr.dtype != np.uint8:
-                    arr = np.clip(arr * (255.0 if arr.max() <= 1.05 else 1.0), 0, 255).astype(np.uint8)
-                im = Image.fromarray(arr).convert("RGB")
-            # Ensure even dimensions for yuv420p H.264
+            im = to_pil_rgb(fr)
             iw, ih = im.size
             ew, eh = iw - (iw % 2), ih - (ih % 2)
             if (ew, eh) != (iw, ih):
@@ -111,7 +203,7 @@ def encode_frames_to_mp4(frames, fps, out_path, loop_crossfade=False):
             ffmpeg_bin, "-y", "-loglevel", "error",
             "-framerate", str(fps),
             "-i", os.path.join(frames_dir, "frame_%05d.png"),
-            "-c:v", "libx264", "-crf", "17", "-preset", "medium",
+            "-c:v", "libx264", "-crf", "16", "-preset", "medium",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
             raw_mp4,
         ]
@@ -119,10 +211,9 @@ def encode_frames_to_mp4(frames, fps, out_path, loop_crossfade=False):
 
         duration = saved_count / float(fps)
         if loop_crossfade and duration >= 1.2:
-            # Exact half-split xfade seamless loop (mirrors scripts/loop_video.sh):
-            # Starts at HALF, plays second half -> crossfades seamlessly across original seam into first half -> ends at HALF!
+            # Half-split xfade seamless loop (mirrors scripts/loop_video.sh with gentler fade to minimize ghosting)
             half = duration / 2.0
-            fade = min(half * 0.85, max(0.35, duration * 0.25))
+            fade = min(half * 0.72, max(0.35, min(0.85, duration * 0.20)))
             offset = max(0.05, half - fade)
             flt = (
                 f"[0:v]split=2[vA][vB];"
@@ -135,7 +226,7 @@ def encode_frames_to_mp4(frames, fps, out_path, loop_crossfade=False):
                 "-i", raw_mp4,
                 "-filter_complex", flt,
                 "-map", "[v]",
-                "-c:v", "libx264", "-crf", "18", "-preset", "medium",
+                "-c:v", "libx264", "-crf", "17", "-preset", "medium",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 out_path,
             ]
@@ -144,18 +235,58 @@ def encode_frames_to_mp4(frames, fps, out_path, loop_crossfade=False):
             shutil.copyfile(raw_mp4, out_path)
 
 
-def build_motion_prompts(user_prompt):
+def default_motion_for_category(category):
+    cat = (category or "").strip().lower()
+    if cat in ("forest", "wilds", "wilderness", "jungle", "swamp"):
+        return (
+            "Gentle wind sways the treetops and rustles leaves across the canopies, "
+            "a couple of tiny birds glide slowly across the clearing casting subtle shadows on the grass, "
+            "and soft dappled sunlight shifts gently"
+        )
+    if cat in ("dungeon", "cave", "crypt", "underdark"):
+        return (
+            "Soft warm torchlight gently flickers against stone walls, tiny dust motes drift slowly "
+            "through the air, and subtle wisps of cool mist curl quietly across the floor"
+        )
+    if cat in ("town", "tavern", "village", "city", "castle"):
+        return (
+            "Light wind gently moves banners and foliage, faint wisps of chimney smoke drift across the roofs, "
+            "and tiny birds glide calmly overhead"
+        )
+    if cat in ("water", "coast", "ship", "sea", "river"):
+        return (
+            "Gentle ripples and shimmering light reflections flow smoothly across the water surface, "
+            "while soft sea breeze sways nearby foliage"
+        )
+    if cat in ("winter", "snow", "ice", "arctic"):
+        return (
+            "Fine snowflakes drift lazily across the scene on a gentle winter breeze "
+            "while soft cold mist shifts quietly over the ground"
+        )
+    if cat in ("scifi", "space", "ship-deck", "cyberpunk"):
+        return (
+            "Subtle indicator lights softly pulse along consoles and faint atmospheric haze drifts slowly across the deck"
+        )
+    return (
+        "Gentle natural breeze softly sways any foliage or loose fabric in the scene, "
+        "tiny dust motes or distant birds drift calmly overhead, and ambient lighting breathes subtly"
+    )
+
+
+def build_motion_prompts(user_prompt, category=""):
     clean = (user_prompt or "").strip()
     if not clean:
-        clean = "subtle ambient environmental motion, gentle flickering light, soft drifting mist and natural surface ripples"
+        clean = default_motion_for_category(category)
     positive = (
-        f"Static locked overhead top-down 2D battlemap view. {clean}. "
-        "Completely stationary camera, zero camera movement, zero pan, zero zoom, zero tilt, "
-        "preserving exact terrain layout, crisp textures, and smooth continuous ambient motion."
+        f"Locked-off static overhead bird's-eye top-down 2D battlemap view. {clean}. "
+        "The camera stays completely fixed and motionless from directly above with zero panning, "
+        "zero zooming, and zero tilting; the ground, rocks, and architecture remain completely solid "
+        "and unchanged while only natural ambient elements move smoothly."
     )
     negative = (
-        "camera movement, panning, zooming, tilting, rotating, shaking, morphing terrain, "
-        "warping geometry, new objects appearing, characters walking, text, watermark, blurry, low quality"
+        "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain, "
+        "melting ground, crawling dots, flickering noise, camera movement, panning, zooming, "
+        "tilting, rotating, shaky camera, text, watermark"
     )
     return positive, negative
 
@@ -178,11 +309,11 @@ def resolve_quantization(quant, vram_gb, model_id):
         return "nf4" if vram_gb < 28 else "bf16"
     if model_id == "wan22-ti2v-5b":
         return "nf4" if vram_gb < 18 else "bf16"
-    # LTX-Video 0.9.5 (2B transformer): BF16 fits nicely in >=16 GB with offload, NF4 for <=14 GB
-    return "nf4" if vram_gb < 15 else "bf16"
+    # LTX-Video 0.9.5 has a tiny 3.85 GB transformer -> always use crisp BF16 on >=14 GB GPUs!
+    return "nf4" if vram_gb < 13 else "bf16"
 
 
-def maybe_load_transformer_quantized(model_dir, quant, torch_mod):
+def maybe_load_transformer_quantized(quant, torch_mod):
     if quant not in ("nf4", "fp8"):
         return None
     try:
@@ -199,7 +330,7 @@ def maybe_load_transformer_quantized(model_dir, quant, torch_mod):
         return None
 
 
-def make_step_callback(job_id, total_steps, start_pct=25, end_pct=88):
+def make_step_callback(job_id, total_steps, start_pct=22, end_pct=84):
     t0 = time.monotonic()
 
     def _cb(_pipe, step_idx, _timestep, callback_kwargs):
@@ -208,7 +339,7 @@ def make_step_callback(job_id, total_steps, start_pct=25, end_pct=88):
         pct = int(round(start_pct + frac * (end_pct - start_pct)))
         elapsed = max(0.1, time.monotonic() - t0)
         rem_steps = max(0, total_steps - done)
-        eta = int(round((elapsed / max(1, done)) * rem_steps)) if rem_steps > 0 else 2
+        eta = int(round((elapsed / max(1, done)) * rem_steps)) if rem_steps > 0 else 4
         emit(
             "progress",
             jobId=job_id,
@@ -231,7 +362,7 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
 
     dtype = torch_mod.bfloat16 if torch_mod.cuda.is_available() else torch_mod.float32
     load_kwargs = {"torch_dtype": dtype}
-    bnb_cfg = maybe_load_transformer_quantized(args.model_dir, quant, torch_mod)
+    bnb_cfg = maybe_load_transformer_quantized(quant, torch_mod)
     if bnb_cfg is not None and torch_mod.cuda.is_available():
         try:
             from diffusers import LTXVideoTransformer3DModel
@@ -251,19 +382,26 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
                 pass
 
     fps = 24
-    # LTX requires width & height divisible by 32, and num_frames = 8*k + 1
-    w, h = compute_video_dims(init_img.width, init_img.height, 768, 512, 32)
-    target_sec = max(2.0, min(6.0, float(args.duration_sec or 4.0)))
-    raw_frames = int(round(target_sec * fps))
-    num_frames = max(49, min(145, ((raw_frames - 1) // 8) * 8 + 1))
-    steps = max(12, min(40, int(args.steps or 24)))
+    # Use higher native resolution on 16-24 GB GPUs (LTX-Video 0.9.5 supports up to 1216x704, multiples of 32!)
+    if vram_gb >= 20:
+        max_long, max_short = 1088, 704
+    elif vram_gb >= 14:
+        max_long, max_short = 896, 576
+    else:
+        max_long, max_short = 768, 512
+    w, h = compute_video_dims(init_img.width, init_img.height, max_long, max_short, 32)
+    # Generate ~25% extra frames so half-split xfade loop still hits requested duration cleanly
+    target_sec = max(2.5, min(6.0, float(args.duration_sec or 4.0)))
+    raw_frames = int(round(target_sec * 1.25 * fps))
+    num_frames = max(65, min(161, ((raw_frames - 1) // 8) * 8 + 1))
+    steps = max(28, min(50, int(args.steps or 40)))
 
     resized = init_img.resize((w, h), Image.Resampling.LANCZOS)
     gen = None
     if args.seed >= 0:
         gen = torch_mod.Generator(device="cuda" if torch_mod.cuda.is_available() else "cpu").manual_seed(args.seed)
 
-    emit("progress", jobId=job_id, pct=24, stage=f"Generating {w}×{h} animated frames…", etaSec=None)
+    emit("progress", jobId=job_id, pct=20, stage=f"Generating {w}×{h} animated frames (LTX-0.9.5)…", etaSec=None)
     call_kwargs = {
         "image": resized,
         "prompt": positive,
@@ -273,6 +411,9 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
         "num_frames": num_frames,
         "num_inference_steps": steps,
         "guidance_scale": 3.0,
+        # Critical for LTX-Video 0.9.5 timestep-aware VAE decoder: prevents smudge/blur & speckled cliff artifacts!
+        "decode_timestep": 0.05,
+        "decode_noise_scale": 0.025,
         "callback_on_step_end": make_step_callback(job_id, steps),
     }
     if gen is not None:
@@ -283,7 +424,7 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
     with torch_mod.inference_mode():
         out = pipe(**call_kwargs)
     frames = out.frames[0]
-    return frames, fps, True  # Always apply seamless xfade loop for LTX-Video
+    return frames, fps, True
 
 
 def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
@@ -305,7 +446,7 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
     except Exception:
         pass
 
-    bnb_cfg = maybe_load_transformer_quantized(args.model_dir, quant, torch_mod)
+    bnb_cfg = maybe_load_transformer_quantized(quant, torch_mod)
     if bnb_cfg is not None and torch_mod.cuda.is_available():
         try:
             from diffusers import WanTransformer3DModel
@@ -320,23 +461,26 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
         pipe.enable_model_cpu_offload()
 
     fps = 16 if is_14b else 24
-    max_long = 960 if (is_14b and vram_gb >= 22) else 832
-    max_short = 544 if (is_14b and vram_gb >= 22) else 480
+    # Native 720p on >=20 GB GPUs (RTX 4090 / 3090 / 5090)!
+    if vram_gb >= 20:
+        max_long, max_short = (1280, 704) if not is_14b else (1120, 640)
+    else:
+        max_long, max_short = 832, 480
     w, h = compute_video_dims(init_img.width, init_img.height, max_long, max_short, 16)
-    target_sec = max(2.0, min(6.0, float(args.duration_sec or 4.0)))
-    raw_frames = int(round(target_sec * fps))
-    num_frames = max(33, min(121, ((raw_frames - 1) // 4) * 4 + 1))
-    steps = max(16, min(40, int(args.steps or (28 if is_14b else 24))))
+    target_sec = max(2.5, min(6.0, float(args.duration_sec or 4.0)))
+    sig = inspect.signature(pipe.__call__)
+    use_native_flf2v = bool(is_14b and args.loop_strategy != "ffmpeg-crossfade" and "last_image" in sig.parameters)
+    frame_mul = 1.0 if use_native_flf2v else 1.2
+    raw_frames = int(round(target_sec * frame_mul * fps))
+    num_frames = max(41, min(121, ((raw_frames - 1) // 4) * 4 + 1))
+    steps = max(24, min(44, int(args.steps or (32 if is_14b else 30))))
 
     resized = init_img.resize((w, h), Image.Resampling.LANCZOS)
     gen = None
     if args.seed >= 0:
         gen = torch_mod.Generator(device="cuda" if torch_mod.cuda.is_available() else "cpu").manual_seed(args.seed)
 
-    sig = inspect.signature(pipe.__call__)
-    use_native_flf2v = bool(is_14b and args.loop_strategy != "ffmpeg-crossfade" and "last_image" in sig.parameters)
-
-    emit("progress", jobId=job_id, pct=24, stage=f"Generating {w}×{h} animated frames…", etaSec=None)
+    emit("progress", jobId=job_id, pct=20, stage=f"Generating {w}×{h} animated frames ({label})…", etaSec=None)
     call_kwargs = {
         "image": resized,
         "prompt": positive,
@@ -358,7 +502,6 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
         out = pipe(**call_kwargs)
     frames = list(out.frames[0])
     if use_native_flf2v and len(frames) > 4:
-        # Drop exact duplicate final frame so the native first->last cycle loops with zero pause!
         frames = frames[:-1]
     return frames, fps, (not use_native_flf2v)
 
@@ -371,6 +514,7 @@ def main():
     parser.add_argument("--image", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--prompt", default="")
+    parser.add_argument("--category", default="")
     parser.add_argument("--quantization", default="auto")
     parser.add_argument("--loop-strategy", default="flf2v-native")
     parser.add_argument("--duration-sec", type=float, default=4.0)
@@ -387,7 +531,7 @@ def main():
             raise FileNotFoundError(f"Source battlemap not found: {args.image}")
         init_img = Image.open(args.image).convert("RGB")
         vram_gb = detect_gpu_vram_gb(torch)
-        positive, negative = build_motion_prompts(args.prompt)
+        positive, negative = build_motion_prompts(args.prompt, args.category)
 
         if args.model_id == "ltx-video-distilled":
             frames, fps, apply_xfade = run_ltx_video(args, init_img, positive, negative, torch, vram_gb)
@@ -399,8 +543,11 @@ def main():
         if args.loop_strategy == "ffmpeg-crossfade":
             apply_xfade = True
 
-        emit("progress", jobId=args.job_id, pct=92, stage="Creating seamless looping video…", etaSec=3)
-        encode_frames_to_mp4(frames, fps, args.output, loop_crossfade=apply_xfade)
+        emit("progress", jobId=args.job_id, pct=86, stage="Restoring full battlemap sharpness…", etaSec=4)
+        hd_frames = preserve_battlemap_sharpness(frames, init_img, max_long_out=1600)
+
+        emit("progress", jobId=args.job_id, pct=93, stage="Encoding seamless looping video…", etaSec=2)
+        encode_frames_to_mp4(hd_frames, fps, args.output, loop_crossfade=apply_xfade)
 
         gc.collect()
         if torch.cuda.is_available():

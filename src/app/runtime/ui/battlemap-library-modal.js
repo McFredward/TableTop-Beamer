@@ -69,10 +69,10 @@ const ICONS = Object.freeze({
 });
 
 const ANIMATE_PROMPT_SUGGESTIONS = Object.freeze([
-  { label: "Torchlight & Mist", prompt: "Subtle flickering torchlight, soft drifting mist, and gentle rippling water" },
-  { label: "Wind & Dust Motes", prompt: "Gentle wind rustling tree canopies and tall grass with soft drifting dust motes" },
-  { label: "Rising Embers", prompt: "Glowing embers slowly rising from flames with subtle heat shimmer" },
-  { label: "Light Rain Ripples", prompt: "Light rain ripples across puddles and gentle swaying foliage" },
+  { label: "Birds & Wind in Trees", prompt: "Gentle wind sways the treetops and rustles leaves, while tiny birds glide calmly across the clearing casting subtle shadows on the ground" },
+  { label: "Torchlight & Mist", prompt: "Warm torchlight flickers gently against stone surfaces while soft mist and tiny dust motes drift slowly across the floor" },
+  { label: "Rippling Water & Breeze", prompt: "Smooth shimmering ripples flow across the water surface while a gentle breeze softly sways nearby grass and foliage" },
+  { label: "Rising Embers & Ash", prompt: "Glowing orange embers and fine ash drift slowly upward from flames with subtle warm heat shimmer" },
 ]);
 
 const ANIMATE_DURATION_OPTIONS = Object.freeze([
@@ -203,6 +203,7 @@ export function createBattlemapLibraryModal({
   // Animate Battlemap (Local AI Image-to-Video) popup state
   let animateTargetItemId = null;
   let animPrompt = "";
+  let animVersionLabel = "";
   let animDurationSec = 4;
   let animLoopStrategy = "ffmpeg-crossfade";
   let animRunning = false;
@@ -318,6 +319,7 @@ export function createBattlemapLibraryModal({
         body: {
           mapId: targetItem.id,
           prompt: animPrompt.trim(),
+          versionLabel: animVersionLabel.trim() || undefined,
           modelId: chosenModelId,
           quantization: quantInfo?.quantization || prefs.i2vQuantization || "auto",
           loopStrategy: animLoopStrategy || prefs.i2vLoopStrategy || "flf2v-native",
@@ -1364,6 +1366,7 @@ export function createBattlemapLibraryModal({
             if (!i2vCap.aiReady) return;
             const studioPrefs = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getPrefs?.() || {};
             animateTargetItemId = item.id;
+            animVersionLabel = "";
             animError = "";
             animResultItem = null;
             animLoopStrategy = studioPrefs.i2vLoopStrategy || "flf2v-native";
@@ -2522,7 +2525,7 @@ export function createBattlemapLibraryModal({
     return overlay;
   }
 
-  function buildAnimatePopupModal(targetItem) {
+  function buildAnimatePopupModal(targetItem, allLibItems = []) {
     const i2vCap = getI2vCapability();
     const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
     const prefs = studio?.getPrefs?.() || {};
@@ -2530,6 +2533,15 @@ export function createBattlemapLibraryModal({
     const activeModelId = installedModels.some(m => m.id === prefs.i2vModel)
       ? prefs.i2vModel
       : (installedModels[0]?.id || prefs.i2vModel || "ltx-video-distilled");
+    const familyVersions = getVersionsForItem(allLibItems, targetItem);
+    const versionsList = familyVersions.length ? familyVersions : [targetItem];
+    const staticVersions = versionsList.filter(v => v.mediaType !== "video");
+    const effectiveTarget = targetItem.mediaType === "video" && staticVersions.length
+      ? staticVersions[0]
+      : targetItem;
+    if (effectiveTarget.id !== animateTargetItemId) {
+      animateTargetItemId = effectiveTarget.id;
+    }
 
     const overlay = document.createElement("div");
     overlay.id = "bm-animate-popup-overlay";
@@ -2581,22 +2593,69 @@ export function createBattlemapLibraryModal({
     // Source battlemap preview strip
     const srcStrip = document.createElement("div");
     srcStrip.className = "bm-anim-source-strip";
-    if (targetItem.thumbSrc || targetItem.src) {
+    if (effectiveTarget.thumbSrc || effectiveTarget.src) {
       const th = document.createElement("img");
       th.className = "bm-gen-result-thumb";
-      th.src = targetItem.thumbSrc || targetItem.src;
-      th.alt = targetItem.title || targetItem.name;
+      th.src = effectiveTarget.thumbSrc || effectiveTarget.src;
+      th.alt = effectiveTarget.title || effectiveTarget.name;
       srcStrip.append(th);
     }
     const srcInfo = document.createElement("div");
     srcInfo.className = "bm-gen-result-info";
     const srcTitle = document.createElement("strong");
-    srcTitle.textContent = targetItem.title || targetItem.name;
+    srcTitle.textContent = effectiveTarget.title || effectiveTarget.name;
     const srcMeta = document.createElement("span");
-    srcMeta.textContent = `${targetItem.width && targetItem.height ? `${targetItem.width}×${targetItem.height} · ` : ""}Saved as a seamless looping MP4 version`;
+    srcMeta.textContent = `${effectiveTarget.width && effectiveTarget.height ? `${effectiveTarget.width}×${effectiveTarget.height} · ` : ""}Creates a new seamless looping MP4 version (HD sharpness preserved)`;
     srcInfo.append(srcTitle, srcMeta);
     srcStrip.append(srcInfo);
     body.append(srcStrip);
+
+    // Explicit Source Version dropdown + optional new Version Name!
+    const verMetaGrid = document.createElement("div");
+    verMetaGrid.className = "bm-gen-grid-2";
+
+    const srcVerField = document.createElement("label");
+    srcVerField.className = "bm-field";
+    srcVerField.innerHTML = "<span>Source version to animate</span>";
+    const srcVerSel = document.createElement("select");
+    srcVerSel.id = "bm-anim-source-version";
+    srcVerSel.disabled = animRunning || staticVersions.length === 0;
+    for (const v of versionsList) {
+      const vTag = v.versionLabel || (!v.parentId ? "Original" : `Version ${v.versionNumber || 2}`);
+      const isVid = v.mediaType === "video";
+      const opt = new Option(
+        `v${v.versionNumber || 1} · ${vTag}${isVid ? " (Video — already animated)" : ""}`,
+        v.id,
+        v.id === effectiveTarget.id,
+        v.id === effectiveTarget.id,
+      );
+      opt.disabled = isVid;
+      srcVerSel.add(opt);
+    }
+    srcVerSel.addEventListener("change", () => {
+      if (!srcVerSel.value) return;
+      animateTargetItemId = srcVerSel.value;
+      selectedVersionByRoot.set(getVersionRootId(effectiveTarget), srcVerSel.value);
+      animResultItem = null;
+      animError = "";
+      render();
+    });
+    srcVerField.append(srcVerSel);
+
+    const newVerField = document.createElement("label");
+    newVerField.className = "bm-field";
+    newVerField.innerHTML = "<span>New version name (optional)</span>";
+    const newVerIn = document.createElement("input");
+    newVerIn.id = "bm-anim-version-label";
+    newVerIn.type = "text";
+    newVerIn.maxLength = 80;
+    newVerIn.placeholder = "e.g. Animated · Wind & Birds";
+    newVerIn.value = animVersionLabel;
+    newVerIn.disabled = animRunning;
+    newVerIn.addEventListener("input", () => { animVersionLabel = newVerIn.value; });
+    newVerField.append(newVerIn);
+    verMetaGrid.append(srcVerField, newVerField);
+    body.append(verMetaGrid);
 
     // Result preview card when animation completes
     if (animResultItem && !animRunning) {
@@ -2638,11 +2697,11 @@ export function createBattlemapLibraryModal({
     const promptField = document.createElement("label");
     promptField.className = "bm-field";
     const pLbl = document.createElement("span");
-    pLbl.textContent = "Ambient motion prompt (optional — camera stays locked top-down)";
+    pLbl.textContent = "What should move? (describe specific details like swaying trees, flying birds, water ripples)";
     const promptIn = document.createElement("textarea");
     promptIn.id = "bm-anim-prompt";
     promptIn.rows = 3;
-    promptIn.placeholder = "e.g. Flickering torchlight, gentle rippling water, and soft drifting mist…";
+    promptIn.placeholder = "e.g. Gentle wind swaying tree canopies, tiny birds flying across the clearing, soft dappled sunlight…";
     promptIn.value = animPrompt;
     promptIn.disabled = animRunning;
     promptIn.addEventListener("input", () => { animPrompt = promptIn.value; });
@@ -2786,7 +2845,7 @@ export function createBattlemapLibraryModal({
 
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
-      if (!animRunning) void submitAnimateBattlemap(targetItem);
+      if (!animRunning) void submitAnimateBattlemap(effectiveTarget);
     });
 
     form.append(head, body, foot);
@@ -2948,7 +3007,7 @@ export function createBattlemapLibraryModal({
 
     dialog.append(header, banners, body, dropOverlay);
     if (animateItem) {
-      backdrop.replaceChildren(dialog, buildAnimatePopupModal(animateItem));
+      backdrop.replaceChildren(dialog, buildAnimatePopupModal(animateItem, allLibItems));
     } else if (showGeneratePopup) {
       backdrop.replaceChildren(dialog, buildGeneratePopupModal(categories));
     } else if (editItem) {

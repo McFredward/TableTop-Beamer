@@ -1589,6 +1589,9 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
         activeBtn?.click();
         await new Promise(r => setTimeout(r, 120));
         const popupEl = document.getElementById("bm-animate-popup-overlay");
+        const srcVerSel = document.getElementById("bm-anim-source-version");
+        const srcVerOpts = Array.from(srcVerSel?.options || []).map(o => ({ text: o.text, disabled: o.disabled }));
+        const hasVerLabelInput = Boolean(document.getElementById("bm-anim-version-label"));
         const modelSelOpts = Array.from(document.getElementById("bm-anim-model-select")?.options || []).map(o => o.value);
         const submitEnabled = document.getElementById("bm-anim-submit-btn")?.disabled === false;
         document.getElementById("bm-anim-close-btn")?.click();
@@ -1601,6 +1604,8 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
           videoTileHasAnimate,
           enabledWhenInstalled,
           popupOpened: Boolean(popupEl),
+          hasSrcVerDropdown: Boolean(srcVerSel) && srcVerOpts.length >= 1,
+          hasVerLabelInput,
           modelSelOpts,
           submitEnabled,
         };
@@ -1614,6 +1619,8 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(animateUiCheck.videoTileHasAnimate, false, "Video tiles must NOT show AI Animate button");
     assert.equal(animateUiCheck.enabledWhenInstalled, true, "AI Animate button must become clickable once a video model is installed");
     assert.equal(animateUiCheck.popupOpened, true, "Clicking AI Animate must open the Animate Battlemap with AI popup");
+    assert.equal(animateUiCheck.hasSrcVerDropdown, true, "Animate popup must include an explicit Source version dropdown");
+    assert.equal(animateUiCheck.hasVerLabelInput, true, "Animate popup must include optional new version name input");
     assert.deepEqual(animateUiCheck.modelSelOpts, ["ltx-video-distilled"], "Animate popup model picker must list only installed video models");
     assert.equal(animateUiCheck.submitEnabled, true);
 
