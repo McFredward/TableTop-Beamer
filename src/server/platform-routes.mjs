@@ -933,12 +933,19 @@ export function createPlatformRouteHandler({
           steps: Number.isFinite(Number(body.steps)) && Number(body.steps) > 0 ? Number(body.steps) : 0,
           seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : -1,
           onComplete: async (outBuf, usedModelId) => {
+            const modelLabels = {
+              "flux2-klein-4b": "FLUX.2 Klein 4B",
+              "flux2-klein-9b": "FLUX.2 Klein 9B",
+              "qwen-image-edit-2511": "Qwen-Image-Edit 2511",
+            };
+            const modelAuthor = modelLabels[usedModelId] || usedModelId || "Local AI";
             return bmLibrary.ingestBuffer(outBuf, {
               filename: `${safeSlug}.png`,
               title,
               category,
               tags: ["ai-generated"],
               source: "ai-generate",
+              author: modelAuthor,
               editPrompt: prompt,
               editModelId: usedModelId,
             });

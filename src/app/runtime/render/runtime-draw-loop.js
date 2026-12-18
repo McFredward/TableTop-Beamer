@@ -1769,12 +1769,12 @@
   }
 
   function draw(now) {
-    if (now + 1 < nextRenderAt) {
+    if (now + 2.5 < nextRenderAt) {
       requestAnimationFrame(draw);
       return;
     }
     const intervalMs = effectiveFrameIntervalMs();
-    nextRenderAt = Math.max(nextRenderAt + intervalMs, now + intervalMs / 2);
+    nextRenderAt = intervalMs > 0 ? Math.max(nextRenderAt + intervalMs, now + intervalMs * 0.5) : 0;
 
     const state = ctx.state;
     const c = ctx.canvasCtx;

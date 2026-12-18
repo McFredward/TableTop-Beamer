@@ -944,16 +944,17 @@ class InpaintEngine:
             gen = self.torch.Generator(device="cpu").manual_seed(seed)
 
         grid_clause = (
-            "with a subtle faint square tabletop RPG grid"
+            " Overlaid with a very faint thin square grid."
             if include_grid
-            else "without any grid lines"
+            else ""
         )
+        # Keep the wrapper strictly genre-neutral and positively phrased (FLUX.2 Klein runs at
+        # guidance_scale=1.0 without negative prompting, so phrases like "no characters" or
+        # "natural textures / sunlight" actually inject unwanted figures, borders, or trees!).
         prompt_styled = (
-            f"Top-down 90-degree bird's-eye overhead 2D tabletop RPG battlemap illustration of {prompt_raw}. "
-            f"Strictly flat orthographic overhead view looking straight down, hand-drawn detailed terrain, "
-            f"crisp thin dark ink outlines, rich natural textures, directional sunlight with realistic cast "
-            f"ground shadows, {grid_clause}, no perspective tilt, no isometric view, no characters, no miniatures, "
-            f"no tokens, no borders, no UI, no text, no watermark."
+            f"Strictly 90-degree vertical top-down overhead map view looking straight down at {prompt_raw}. "
+            f"Uninhabited empty scene, edge-to-edge full-bleed flat orthographic overhead ground view, "
+            f"highly detailed authentic surfaces, lighting, and atmosphere strictly matching the described setting.{grid_clause}"
         )
 
         infer_start = time.monotonic()

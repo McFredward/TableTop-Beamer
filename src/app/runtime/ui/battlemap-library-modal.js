@@ -63,7 +63,7 @@ const ICONS = Object.freeze({
   external: '<path d="M14 3h7v7M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
-  wand: '<path d="m15 4-1 2 2 1-2 1 1 2-2-1-1 2-1-2-2 1 1-2-2-1 2-1-1-2 2 1 1-2 1 2Z"/><path d="m3 21 9-9"/>',
+  imagePlus: '<rect x="3" y="5" width="14" height="14" rx="2"/><circle cx="7.5" cy="9.5" r="1.25"/><path d="m3 16 3.5-3.5 3 3 2.2-2.2L17 18"/><path d="M20 3v6M17 6h6"/>',
   brushEdit: '<path d="M18.37 2.63a2.12 2.12 0 0 1 3 3L14 13l-4 1 1-4Z"/><path d="M9 14.5A3.5 3.5 0 0 0 5.5 18c0 1.2-.5 2-1.5 2.5 1.5.8 3.5.8 5 0a3.5 3.5 0 0 0 2-3.2"/><path d="M4 4h4M6 2v4"/>',
 });
 
@@ -83,6 +83,13 @@ const GENERATE_ASPECT_OPTIONS = Object.freeze([
   { id: "3:4", label: "3:4 Portrait (864×1152)" },
   { id: "9:16", label: "9:16 Tall (720×1280)" },
 ]);
+
+function formatAiModelDisplayName(modelId) {
+  if (modelId === "flux2-klein-4b") return "FLUX.2 Klein 4B";
+  if (modelId === "flux2-klein-9b") return "FLUX.2 Klein 9B";
+  if (modelId === "qwen-image-edit-2511") return "Qwen-Image-Edit 2511";
+  return typeof modelId === "string" && modelId.trim() ? modelId.trim() : "";
+}
 
 function describePresetForModel(modelId, speedId) {
   const isFlux2 = modelId === "flux2-klein-4b" || modelId === "flux2-klein-9b";
@@ -1028,8 +1035,7 @@ export function createBattlemapLibraryModal({
           attachVideoHoverPreview(thumbBtn, item.src, { isOnline: false });
         }
 
-        // Top badges
-
+        // Top badges (clean & minimal — keep thumbnail uncluttered!)
         const badgeRow = document.createElement("div");
         badgeRow.className = "bm-tile-badges";
         if (isActive) {
@@ -1038,10 +1044,12 @@ export function createBattlemapLibraryModal({
           act.textContent = "ACTIVE";
           badgeRow.append(act);
         }
-        const typeBadge = document.createElement("span");
-        typeBadge.className = item.mediaType === "video" ? "bm-badge is-video" : "bm-badge";
-        typeBadge.textContent = item.mediaType === "video" ? "VIDEO" : "IMG";
-        badgeRow.append(typeBadge);
+        if (item.mediaType === "video") {
+          const typeBadge = document.createElement("span");
+          typeBadge.className = "bm-badge is-video";
+          typeBadge.textContent = "VIDEO";
+          badgeRow.append(typeBadge);
+        }
         if (versions.length > 1) {
           const vBadge = document.createElement("span");
           vBadge.className = "bm-badge is-versions";
@@ -1053,11 +1061,6 @@ export function createBattlemapLibraryModal({
           gBadge.className = "bm-badge";
           gBadge.textContent = `${item.settings.gridCols}×${item.settings.gridRows}`;
           badgeRow.append(gBadge);
-        } else if (item.width && item.height) {
-          const dBadge = document.createElement("span");
-          dBadge.className = "bm-badge";
-          dBadge.textContent = `${item.width}×${item.height}`;
-          badgeRow.append(dBadge);
         }
         thumbBtn.append(badgeRow);
 
@@ -1091,19 +1094,53 @@ export function createBattlemapLibraryModal({
         const catPill = document.createElement("span");
         catPill.className = "bm-meta-cat";
         catPill.textContent = categoryLabelFor(item.category, categories);
+        metaEl.append(catPill);
+        if (item.width && item.height) {
+          const dimSpan = document.createElement("span");
+          dimSpan.textContent = `${item.width}×${item.height}`;
+          metaEl.append(dimSpan);
+        }
         const sizeSpan = document.createElement("span");
         sizeSpan.textContent = formatFileSize(item.sizeBytes);
-        metaEl.append(catPill, sizeSpan);
-        if (item.author) {
+        metaEl.append(sizeSpan);
+        const aiGenModelName = (item.source === "ai-generate" && !item.parentId)
+          ? (item.author || formatAiModelDisplayName(item.editModelId) || "AI Generated")
+          : "";
+        const sourceLabel = aiGenModelName || item.author || "";
+        if (sourceLabel) {
           const authSpan = document.createElement("span");
           authSpan.className = "bm-meta-author";
-          authSpan.textContent = item.author;
+          authSpan.textContent = sourceLabel;
+          authSpan.title = sourceLabel;
           metaEl.append(authSpan);
         }
 
-        // Actions
-        const actions = document.createElement("div");
-        actions.className = "bm-tile-actions";
+        // Compact single-line Version switcher when a map has multiple versions (keeps every tile tidy!)
+        let verRow = null;
+        if (versions.length > 1) {
+          verRow = document.createElement("div");
+          verRow.className = "bm-tile-version-row";
+          const verSel = document.createElement("select");
+          verSel.className = "bm-tile-version-select";
+          verSel.setAttribute("aria-label", `Select version for ${versions[0]?.title || item.title || item.name}`);
+          for (const v of versions) {
+            const vTag = v.versionLabel || (!v.parentId ? "Original" : `v${v.versionNumber || 2}`);
+            const optText = `v${v.versionNumber || 1} · ${vTag}`;
+            verSel.add(new Option(optText, v.id, v.id === item.id, v.id === item.id));
+          }
+          verSel.addEventListener("change", () => {
+            selectedVersionByRoot.set(rootId, verSel.value);
+            renderGridOnly();
+          });
+          verRow.append(verSel);
+        }
+
+        // Clean 2-row Footer Actions: Primary CTA row + Secondary utility row (zero squishing or clipping!)
+        const footer = document.createElement("div");
+        footer.className = "bm-tile-footer";
+
+        const primaryRow = document.createElement("div");
+        primaryRow.className = "bm-tile-actions";
 
         const projBtn = document.createElement("button");
         projBtn.type = "button";
@@ -1137,19 +1174,24 @@ export function createBattlemapLibraryModal({
         aiEditBtn.setAttribute("aria-label", `AI Edit for ${item.title}`);
         aiEditBtn.append(
           createSvgIcon(ICONS.brushEdit, 14),
-          document.createTextNode(aiCap.aiReady ? "AI Edit" : (hasMultipleVersions ? `Versions (${versions.length})` : "AI Edit")),
+          document.createTextNode(aiCap.aiReady ? "AI Edit" : (hasMultipleVersions ? "Versions" : "AI Edit")),
         );
         aiEditBtn.addEventListener("click", () => {
           if (!canOpenAiOrVersions) return;
           onOpenEditor?.(item);
         });
 
+        primaryRow.append(projBtn, aiEditBtn);
+
+        const utilRow = document.createElement("div");
+        utilRow.className = "bm-tile-util-row";
+
         const editBtn = document.createElement("button");
         editBtn.type = "button";
-        editBtn.className = "rd-btn rd-btn-ghost bm-tile-icon-btn";
+        editBtn.className = "rd-btn rd-btn-ghost bm-tile-util-btn";
         editBtn.title = "Edit title, category & tags";
         editBtn.setAttribute("aria-label", `Edit ${item.title}`);
-        editBtn.append(createSvgIcon(ICONS.edit, 14));
+        editBtn.append(createSvgIcon(ICONS.edit, 13), document.createTextNode("Details"));
         editBtn.addEventListener("click", () => {
           editingItemName = editingItemName === item.name ? null : item.name;
           confirmDeleteName = null;
@@ -1159,12 +1201,13 @@ export function createBattlemapLibraryModal({
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         const isConfirming = confirmDeleteName === item.name;
-        delBtn.className = isConfirming ? "rd-btn rd-btn-ghost bm-tile-del-confirm" : "rd-btn rd-btn-ghost bm-tile-icon-btn is-danger";
+        delBtn.className = isConfirming ? "rd-btn rd-btn-ghost bm-tile-util-btn bm-tile-del-confirm" : "rd-btn rd-btn-ghost bm-tile-util-btn is-danger";
         delBtn.title = isConfirming ? "Click again to permanently delete" : `Delete ${item.title}`;
+        delBtn.setAttribute("aria-label", isConfirming ? `Confirm delete ${item.title}` : `Delete ${item.title}`);
         if (isConfirming) {
-          delBtn.textContent = "Delete?";
+          delBtn.textContent = "Confirm delete?";
         } else {
-          delBtn.append(createSvgIcon(ICONS.trash, 14));
+          delBtn.append(createSvgIcon(ICONS.trash, 13), document.createTextNode("Delete"));
         }
         delBtn.addEventListener("click", () => {
           if (confirmDeleteName === item.name) {
@@ -1175,27 +1218,13 @@ export function createBattlemapLibraryModal({
           }
         });
 
-        actions.append(projBtn, aiEditBtn, editBtn, delBtn);
+        utilRow.append(editBtn, delBtn);
+        footer.append(primaryRow, utilRow);
 
-        if (versions.length > 1) {
-          const verStrip = document.createElement("div");
-          verStrip.className = "bm-tile-version-strip";
-          for (const v of versions) {
-            const vp = document.createElement("button");
-            vp.type = "button";
-            vp.className = v.id === item.id ? "bm-ver-pill is-active" : "bm-ver-pill";
-            const vTag = v.versionLabel || (!v.parentId ? "Original" : `v${v.versionNumber || 2}`);
-            vp.textContent = `v${v.versionNumber || 1} ${vTag}`;
-            vp.title = `Switch tile to "${vTag}" (click Use map to project)`;
-            vp.addEventListener("click", () => {
-              selectedVersionByRoot.set(rootId, v.id);
-              renderGridOnly();
-            });
-            verStrip.append(vp);
-          }
-          body.append(titleEl, metaEl, verStrip, actions);
+        if (verRow) {
+          body.append(titleEl, metaEl, verRow, footer);
         } else {
-          body.append(titleEl, metaEl, actions);
+          body.append(titleEl, metaEl, footer);
         }
         tile.append(thumbWrap, body);
         grid.append(tile);
@@ -1989,7 +2018,7 @@ export function createBattlemapLibraryModal({
 
     const overlay = document.createElement("div");
     overlay.id = "bm-generate-modal-overlay";
-    overlay.className = "bm-edit-modal-overlay";
+    overlay.className = "bm-edit-modal-backdrop";
     overlay.addEventListener("click", (ev) => {
       if (ev.target === overlay && !genRunning) {
         showGeneratePopup = false;
@@ -2167,15 +2196,30 @@ export function createBattlemapLibraryModal({
     gridCheckWrap.append(gridChk, gridTxt);
     fmtGrid.append(aspectField, gridCheckWrap);
 
-    // Installed-only AI Model selector + link to AI Settings
-    const modelRow = document.createElement("div");
-    modelRow.className = "bm-ai-model-row";
-    const modelField = document.createElement("label");
-    modelField.className = "bm-field bm-ai-model-field";
-    const mSpan = document.createElement("span");
-    mSpan.textContent = "Installed AI Model";
+    // Installed-only AI Model block + aligned AI Settings link
+    const modelBlock = document.createElement("div");
+    modelBlock.className = "bm-ai-engine-box";
+    const modelHead = document.createElement("div");
+    modelHead.className = "bm-ai-model-head";
+    const mSpan = document.createElement("label");
+    mSpan.htmlFor = "bm-gen-model-select";
+    mSpan.className = "bm-ai-model-label";
+    mSpan.textContent = "AI Model";
+    const aiSettingsLink = document.createElement("button");
+    aiSettingsLink.id = "bm-gen-ai-settings-link";
+    aiSettingsLink.type = "button";
+    aiSettingsLink.className = "bm-ai-settings-inline-link";
+    aiSettingsLink.textContent = "AI Settings →";
+    aiSettingsLink.title = "Install or configure AI models under Settings → AI";
+    aiSettingsLink.addEventListener("click", () => {
+      showGeneratePopup = false;
+      studio?.openAiSettingsPage?.("inpaint");
+    });
+    modelHead.append(mSpan, aiSettingsLink);
+
     const modelSel = document.createElement("select");
     modelSel.id = "bm-gen-model-select";
+    modelSel.className = "bm-ai-model-select";
     modelSel.disabled = genRunning || installedModels.length === 0;
     for (const m of installedModels) {
       modelSel.add(new Option(m.simpleLabel || m.name.split(" (")[0], m.id, m.id === activeModelId, m.id === activeModelId));
@@ -2184,19 +2228,7 @@ export function createBattlemapLibraryModal({
       studio?.setPref?.("inpaintModel", modelSel.value);
       render();
     });
-    modelField.append(mSpan, modelSel);
-
-    const aiSettingsLink = document.createElement("button");
-    aiSettingsLink.id = "bm-gen-ai-settings-link";
-    aiSettingsLink.type = "button";
-    aiSettingsLink.className = "rd-btn rd-btn-ghost bm-mini-btn bm-ai-settings-link";
-    aiSettingsLink.textContent = "AI Settings →";
-    aiSettingsLink.title = "Install or configure AI models under Settings → AI";
-    aiSettingsLink.addEventListener("click", () => {
-      showGeneratePopup = false;
-      studio?.openAiSettingsPage?.("inpaint");
-    });
-    modelRow.append(modelField, aiSettingsLink);
+    modelBlock.append(modelHead, modelSel);
 
     // Detail & Speed Preset (Draft / Balanced / High Detail)
     const speedWrap = document.createElement("div");
@@ -2204,7 +2236,7 @@ export function createBattlemapLibraryModal({
     const speedRow = document.createElement("div");
     speedRow.className = "bm-inpaint-speed-row";
     const speedSeg = document.createElement("div");
-    speedSeg.className = "bm-inpaint-speed-seg";
+    speedSeg.className = "bm-inpaint-speed-seg is-full";
     speedSeg.setAttribute("role", "group");
     speedSeg.setAttribute("aria-label", "Detail and speed preset");
     for (const [id, lbl] of [
@@ -2230,8 +2262,9 @@ export function createBattlemapLibraryModal({
     speedDesc.className = "ai-speed-hint";
     speedDesc.textContent = describePresetForModel(activeModelId, activeSpeed);
     speedWrap.append(speedRow, speedDesc);
+    modelBlock.append(speedWrap);
 
-    body.append(promptField, chips, metaGrid, fmtGrid, modelRow, speedWrap);
+    body.append(promptField, chips, metaGrid, fmtGrid, modelBlock);
 
     if (genRunning) {
       const progBox = document.createElement("div");
@@ -2372,7 +2405,7 @@ export function createBattlemapLibraryModal({
     genAiBtn.type = "button";
     genAiBtn.className = `rd-btn rd-btn-ghost bm-gen-ai-header-btn${!aiCap.aiReady ? " is-ai-unavailable" : ""}`;
     genAiBtn.disabled = !aiCap.aiReady;
-    genAiBtn.append(createSvgIcon(ICONS.wand, 15), document.createTextNode("Create with AI"));
+    genAiBtn.append(createSvgIcon(ICONS.imagePlus, 15), document.createTextNode("Create with AI"));
     genAiBtn.title = aiCap.aiReady
       ? "Generate a brand-new top-down battlemap directly from a text prompt"
       : aiCap.disabledReason;
@@ -2402,18 +2435,30 @@ export function createBattlemapLibraryModal({
     headerActions.append(genAiBtn, uploadBtn, closeBtn);
     header.append(titleGroup, tabs, headerActions);
 
-    // Status / Error Banner
+    // Status / Error Banner (dismissible with right-aligned × button; cleared on modal reopen)
     const banners = document.createElement("div");
     banners.className = "bm-banners";
-    if (modalError) {
+    if (modalError || modalNotice) {
+      const isErr = Boolean(modalError);
       const b = document.createElement("div");
-      b.className = "bm-banner is-error";
-      b.textContent = modalError;
-      banners.append(b);
-    } else if (modalNotice) {
-      const b = document.createElement("div");
-      b.className = "bm-banner is-notice";
-      b.textContent = modalNotice;
+      b.id = isErr ? "bm-library-error-banner" : "bm-library-notice-banner";
+      b.className = isErr ? "bm-banner is-error" : "bm-banner is-notice";
+      const txt = document.createElement("span");
+      txt.className = "bm-banner-text";
+      txt.textContent = isErr ? modalError : modalNotice;
+      const dismissBtn = document.createElement("button");
+      dismissBtn.id = "bm-banner-dismiss-btn";
+      dismissBtn.type = "button";
+      dismissBtn.className = "bm-banner-close";
+      dismissBtn.textContent = "×";
+      dismissBtn.title = "Dismiss message";
+      dismissBtn.setAttribute("aria-label", "Dismiss message");
+      dismissBtn.addEventListener("click", () => {
+        if (isErr) modalError = "";
+        else modalNotice = "";
+        render();
+      });
+      b.append(txt, dismissBtn);
       banners.append(b);
     }
 
@@ -2463,6 +2508,7 @@ export function createBattlemapLibraryModal({
     activeTab = tab === "online" ? "online" : "local";
     confirmDeleteName = null;
     modalError = "";
+    modalNotice = "";
     const backdrop = ensureBackdrop();
     backdrop.hidden = false;
     document.addEventListener("keydown", onGlobalKeyDown);
@@ -2484,6 +2530,8 @@ export function createBattlemapLibraryModal({
     showGeneratePopup = false;
     editingItemName = null;
     confirmDeleteName = null;
+    modalError = "";
+    modalNotice = "";
     dragDepth = 0;
     document.removeEventListener("keydown", onGlobalKeyDown);
     window.removeEventListener("tt-beamer:ai-models-updated", onAiStatusChanged);

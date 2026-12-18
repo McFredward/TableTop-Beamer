@@ -221,7 +221,7 @@
     const maxFps = Number(value?.maxFps);
     const maxPixelRatio = Number(value?.maxPixelRatio);
     return {
-      maxFps: DASHBOARD_PREVIEW_FPS.includes(maxFps) ? maxFps : 30,
+      maxFps: DASHBOARD_PREVIEW_FPS.includes(maxFps) ? maxFps : 60,
       maxPixelRatio: DASHBOARD_PREVIEW_PIXEL_RATIOS.includes(maxPixelRatio) ? maxPixelRatio : 1,
     };
   }

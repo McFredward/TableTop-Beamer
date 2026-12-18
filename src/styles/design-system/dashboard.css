@@ -4604,10 +4604,45 @@ body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .pr
 }
 
 .bm-banner {
-  padding: 8px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px 8px 16px;
   font-size: 12.5px;
   font-weight: 550;
   border-bottom: 1px solid var(--c-border);
+}
+
+.bm-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dir-obsidian button.bm-banner-close {
+  flex: 0 0 auto;
+  min-height: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0.72;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (hover: hover) {
+  .dir-obsidian button.bm-banner-close:hover {
+    opacity: 1;
+    background: rgba(148, 163, 184, 0.22);
+  }
 }
 
 .bm-banner.is-notice {
@@ -5114,19 +5149,74 @@ body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .pr
   color: var(--c-accent);
 }
 
+.bm-tile-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
 .bm-tile-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
-  margin-top: auto;
-  padding-top: 2px;
+  gap: 6px;
+}
+
+.bm-tile-util-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--c-border);
 }
 
 .dir-obsidian #battlemap-library-modal button.bm-tile-proj-btn {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 32px;
   padding: 5px 10px;
   font-size: 12px;
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-tile-ai-edit-btn {
+  flex: 0 0 auto;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dir-obsidian #battlemap-library-modal button.bm-tile-util-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-color: transparent;
+  background: transparent;
+  color: var(--c-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .dir-obsidian #battlemap-library-modal button.bm-tile-util-btn:hover:not(:disabled) {
+    background: var(--c-surface-2);
+    border-color: var(--c-border);
+    color: var(--c-text);
+  }
 }
 
 .dir-obsidian #battlemap-library-modal button.bm-tile-icon-btn {
@@ -5143,11 +5233,37 @@ body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .pr
 
 @media (hover: hover) {
   .dir-obsidian #battlemap-library-modal button.bm-tile-icon-btn.is-danger:hover:not(:disabled),
+  .dir-obsidian #battlemap-library-modal button.bm-tile-util-btn.is-danger:hover:not(:disabled),
   .dir-obsidian #battlemap-library-modal button.bm-tile-del-confirm:hover:not(:disabled) {
     border-color: var(--c-danger);
     color: var(--c-danger);
     background: var(--c-danger-bg);
   }
+}
+
+.bm-tile-version-row {
+  display: flex;
+  align-items: center;
+}
+
+.dir-obsidian #battlemap-library-modal select.bm-tile-version-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 7px;
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface-2);
+  color: var(--c-text);
+  cursor: pointer;
+}
+
+body.dir-obsidian-light #battlemap-library-modal select.bm-tile-version-select {
+  background: #f8fafc;
+  color: #0f172a;
 }
 
 /* Dedicated Nested Metadata Edit Popup Modal (#bm-edit-modal-backdrop) */
@@ -7349,48 +7465,124 @@ body.dir-obsidian-light .ai-eta-badge {
   color: var(--c-text-2);
 }
 
-/* Installed-only AI Model row + AI Settings link (Editor & Prompt Generator) */
-.bm-ai-model-row {
+/* Structured compact AI Engine box (Editor & Prompt Generator) */
+.bm-ai-engine-box {
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+}
+
+.bm-ai-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
-.bm-ai-model-field {
-  flex: 1 1 auto;
-  min-width: 0;
+.bm-ai-model-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--c-text-2);
+  margin: 0;
 }
 
-.bm-ai-settings-link {
+.dir-obsidian button.bm-ai-settings-inline-link {
+  min-height: 0;
+  height: auto;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--c-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .dir-obsidian button.bm-ai-settings-inline-link:hover {
+    background: color-mix(in srgb, var(--c-accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--c-accent) 30%, transparent);
+  }
+}
+
+.bm-ai-model-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dir-obsidian #battlemap-editor-modal select.bm-ai-model-select,
+.dir-obsidian #battlemap-library-modal select.bm-ai-model-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 7px;
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg-raised);
+  color: var(--c-text);
+}
+
+.dir-obsidian #battlemap-editor-modal input#bm-inpaint-version-label {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 9px;
+  font-size: 12.5px;
+}
+
+.bm-quant-inline-badge {
   flex: 0 0 auto;
   white-space: nowrap;
-  height: 34px;
+}
+
+.bm-inpaint-speed-seg.is-full {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+
+.dir-obsidian #battlemap-editor-modal .bm-inpaint-speed-seg.is-full button.bm-seg-btn,
+.dir-obsidian #battlemap-library-modal .bm-inpaint-speed-seg.is-full button.bm-seg-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.dir-obsidian #battlemap-editor-modal button.bm-editor-primary-cta {
+  width: 100%;
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--c-accent);
+  color: var(--c-accent-fg);
+  border: 1px solid transparent;
+}
+
+@media (hover: hover) {
+  .dir-obsidian #battlemap-editor-modal button.bm-editor-primary-cta:hover:not(:disabled) {
+    background: var(--c-accent-2);
+    color: var(--c-accent-fg);
+    border-color: transparent;
+  }
+}
+
+.dir-obsidian #battlemap-editor-modal .bm-editor-workspace {
+  grid-template-columns: minmax(0, 1fr) 380px;
 }
 
 .bm-inpaint-speed-wrap,
 .bm-gen-speed-wrap {
   display: grid;
   gap: 5px;
-}
-
-/* Clear labeled "AI Edit" buttons on Library tiles & Dashboard card */
-.bm-tile-ai-edit-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 9px;
-  height: 30px;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.platform-bm-ai-edit-btn {
-  padding: 0 9px;
-  height: 26px;
-  font-size: 11.5px;
-  font-weight: 600;
-  white-space: nowrap;
 }
 
 /* Greyed-out AI features when no local model is installed or hardware is insufficient */

@@ -53,6 +53,8 @@ let battlemapCaptureOffscreen = null;
 let fogOffscreen = null;
 let fogMaskOffscreen = null;
 let fogBlurOffscreen = null;
+let dmPeekCacheOffscreen = null;
+let cachedDmPeekKey = "";
 let cachedFogMaskKey = "";
 let cachedFogMaskSource = null;
 let floorOffscreen = null;
@@ -370,41 +372,13 @@ function drawBattlemapBackground(c, width, height, output) {
   return drawBattlemapRawToContext(c, width, height, { alpha: effectiveAlpha, applyBrightness: true });
 }
 
-const fogShaderFrameCache = new Map(); // key ("out"|"dash") -> { effect, w, h, at, canvas }
-
 function drawFogAnimationLayer(fc, width, height, effect, now, output) {
   const t = now * 0.001;
   fc.save();
-  // Photorealistic GPU WebGL2 atmospheric Fog shaders at full smooth cadence (~60fps) on BOTH
-  // Dashboard & /output/ (eliminates 30fps vs 48ms beat-aliasing that made Dashboard fog stutter!).
-  const cacheKey = output ? "out" : "dash";
-  const minIntervalMs = 15;
-  const maxDim = output ? 720 : 540;
-  let cached = fogShaderFrameCache.get(cacheKey);
-  if (!cached) {
-    cached = { effect: null, w: 0, h: 0, at: -1e9, canvas: document.createElement("canvas") };
-    fogShaderFrameCache.set(cacheKey, cached);
-  }
-  const cw = Math.max(8, Math.min(width, maxDim));
-  const ch = Math.max(8, Math.round(cw * (height / Math.max(1, width))));
-  const needsRedraw = cached.effect !== effect || cached.w !== cw || cached.h !== ch || (now - cached.at) >= minIntervalMs;
-  if (needsRedraw) {
-    if (cached.canvas.width !== cw || cached.canvas.height !== ch) {
-      cached.canvas.width = cw;
-      cached.canvas.height = ch;
-    }
-    const cctx = cached.canvas.getContext("2d");
-    if (cctx && renderRealisticFogShader(cctx, { effect, width: cw, height: ch, maxDim, timeSec: t })) {
-      cached.effect = effect;
-      cached.w = cw;
-      cached.h = ch;
-      cached.at = now;
-      fc.drawImage(cached.canvas, 0, 0, cw, ch, 0, 0, width, height);
-      fc.restore();
-      return;
-    }
-  } else if (cached.effect === effect && cached.w === cw && cached.h === ch) {
-    fc.drawImage(cached.canvas, 0, 0, cw, ch, 0, 0, width, height);
+  // Direct zero-double-copy WebGL2 Fog render straight into fogOffscreen at full cadence (~60fps).
+  // Eliminates the redundant intermediate 2D canvas readback & copy that previously stalled Dashboard!
+  const maxDim = output ? 720 : 512;
+  if (effect !== "solid" && renderRealisticFogShader(fc, { effect, width, height, maxDim, timeSec: t })) {
     fc.restore();
     return;
   }
@@ -717,9 +691,9 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
   const fog = snapshot?.fogOfWar;
   if (!fog?.enabled && !previewFogOp) return;
   if (typeof document === "undefined") return;
-  // On Dashboard preview, composite Fog at capped <=960px offscreen resolution (4x faster fill-rate
-  // on 1080p/4K displays while keeping smooth 60fps Fog shaders visually crisp!).
-  const fogScale = output ? 1 : Math.min(1, 960 / Math.max(width, height));
+  // On Dashboard preview, composite Fog at capped <=640px offscreen resolution (matches WebGL2
+  // Fog shader resolution -> ~2.25x faster fill-rate than 960px and silky 60fps alongside Live Camera!).
+  const fogScale = output ? 1 : Math.min(1, 640 / Math.max(width, height));
   const fw = Math.max(32, Math.round(width * fogScale));
   const fh = Math.max(32, Math.round(height * fogScale));
   if (!fogOffscreen) fogOffscreen = document.createElement("canvas");
@@ -817,12 +791,34 @@ function drawFogOfWar(c, width, height, output, now = performance.now()) {
 
   if (dmPeek) {
     // DM Peek Mode: show the hidden digital Battlemap ONLY inside the unrevealed Fog region on Dashboard,
-    // while revealed areas stay 100% pure live camera! Add a cool subtle veil so the boundary reads immediately.
-    fc.fillStyle = "#020617";
-    fc.fillRect(0, 0, fw, fh);
-    drawBattlemapRawToContext(fc, fw, fh, { alpha: 1.0, applyBrightness: false });
-    fc.fillStyle = "rgba(6, 12, 30, 0.36)";
-    fc.fillRect(0, 0, fw, fh);
+    // while revealed areas stay 100% pure live camera! Cache static rotated battlemaps so 8MP-40MP PNGs
+    // are NOT re-scaled & rotated on every single animation frame!
+    const bm = snapshot?.battlemap;
+    const isStaticBm = bm?.src && bm?.mediaType !== "video" && battlemapMedia?.el?.naturalWidth > 0;
+    if (isStaticBm) {
+      const dmKey = `${bm.src}|${bm.rotationDeg ?? 0}|${bm.fit ?? "stretch"}|${fw}x${fh}`;
+      if (!dmPeekCacheOffscreen) dmPeekCacheOffscreen = document.createElement("canvas");
+      if (dmKey !== cachedDmPeekKey || dmPeekCacheOffscreen.width !== fw || dmPeekCacheOffscreen.height !== fh) {
+        dmPeekCacheOffscreen.width = fw;
+        dmPeekCacheOffscreen.height = fh;
+        const dc = dmPeekCacheOffscreen.getContext("2d");
+        if (dc) {
+          dc.fillStyle = "#020617";
+          dc.fillRect(0, 0, fw, fh);
+          drawBattlemapRawToContext(dc, fw, fh, { alpha: 1.0, applyBrightness: false });
+          dc.fillStyle = "rgba(6, 12, 30, 0.36)";
+          dc.fillRect(0, 0, fw, fh);
+          cachedDmPeekKey = dmKey;
+        }
+      }
+      fc.drawImage(dmPeekCacheOffscreen, 0, 0, fw, fh);
+    } else {
+      fc.fillStyle = "#020617";
+      fc.fillRect(0, 0, fw, fh);
+      drawBattlemapRawToContext(fc, fw, fh, { alpha: 1.0, applyBrightness: false });
+      fc.fillStyle = "rgba(6, 12, 30, 0.36)";
+      fc.fillRect(0, 0, fw, fh);
+    }
     if (effect !== "solid") {
       fc.save();
       fc.globalAlpha = 0.62;

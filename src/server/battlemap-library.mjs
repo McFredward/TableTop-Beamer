@@ -648,6 +648,8 @@ export function createBattlemapLibraryService({
     license = null,
     sourceUrl = null,
     externalKey = null,
+    editPrompt = null,
+    editModelId = null,
     zipEntryFilter = null,
   } = {}) {
     await loadIndexOnce();
@@ -742,6 +744,8 @@ export function createBattlemapLibraryService({
       license,
       sourceUrl,
       externalKey,
+      editPrompt,
+      editModelId,
     });
     return { items: [item], item };
   }

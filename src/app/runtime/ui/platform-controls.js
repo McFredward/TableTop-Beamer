@@ -2563,31 +2563,6 @@ function renderDashboardPanel({ force = false } = {}) {
 
       const quickCtrl = document.createElement("div");
       quickCtrl.className = "platform-bm-active-actions";
-      if (activeLibItem) {
-        const aiCap = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getInpaintCapabilitySummary?.() || {
-          aiReady: false,
-          disabledReason: "AI Inpainting is not set up yet — open Settings → AI to install a local model.",
-        };
-        const activeVersions = getVersionsForItem(battlemapLibrary, activeLibItem);
-        const canOpenEd = aiCap.aiReady || activeVersions.length > 1;
-        const editAiBtn = document.createElement("button");
-        editAiBtn.id = "platform-battlemap-edit-ai-btn";
-        editAiBtn.type = "button";
-        editAiBtn.className = `rd-btn rd-btn-ghost platform-bm-ai-edit-btn${!canOpenEd ? " is-ai-unavailable" : ""}`;
-        editAiBtn.textContent = aiCap.aiReady ? "AI Edit" : (activeVersions.length > 1 ? `Versions (${activeVersions.length})` : "AI Edit");
-        editAiBtn.disabled = !canOpenEd;
-        editAiBtn.title = aiCap.aiReady
-          ? "Open Battlemap Editor (AI Inpaint & Versions)"
-          : (activeVersions.length > 1
-            ? `Manage saved versions (${activeVersions.length}) — ${aiCap.disabledReason}`
-            : aiCap.disabledReason);
-        editAiBtn.setAttribute("aria-label", "AI Edit Battlemap");
-        editAiBtn.addEventListener("click", () => {
-          if (!canOpenEd) return;
-          openBattlemapEditor(activeLibItem);
-        });
-        quickCtrl.append(editAiBtn);
-      }
       if (bm.mediaType === "video") {
         const playBtn = document.createElement("button");
         playBtn.id = "platform-battlemap-play-btn";

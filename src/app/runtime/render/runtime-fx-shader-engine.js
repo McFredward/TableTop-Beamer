@@ -1012,10 +1012,11 @@ const SHADER_SOURCES = Object.freeze({
 let glCanvas = null;
 let gl = null;
 let glDisabled = false;
+let parallelCompileExt = null;
 let quadVao = null;
 let maskTex = null;
 let dummyTex = null;
-const programCache = new Map();
+const programCache = new Map(); // key -> { state: "pending"|"ready"|"failed", prog, vs?, fs?, uniforms... }
 
 function initGl() {
   if (glDisabled || typeof document === "undefined") return null;
@@ -1023,15 +1024,17 @@ function initGl() {
 
   try {
     glCanvas = document.createElement("canvas");
-    glCanvas.width = 512;
-    glCanvas.height = 512;
+    // Grow-only high-water canvas: eliminates D3D11/ANGLE backbuffer reallocation ping-pong
+    // when Fog of War and FX Brush render at different sizes within the same frame!
+    glCanvas.width = 768;
+    glCanvas.height = 768;
     gl = glCanvas.getContext("webgl2", {
       alpha: true,
       premultipliedAlpha: true,
       antialias: false,
       depth: false,
       stencil: false,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
       powerPreference: "high-performance",
     });
     if (!gl) {
@@ -1039,9 +1042,12 @@ function initGl() {
       return null;
     }
 
+    parallelCompileExt = gl.getExtension("KHR_parallel_shader_compile") || null;
+
     glCanvas.addEventListener("webglcontextlost", (ev) => {
       ev.preventDefault();
       programCache.clear();
+      parallelCompileExt = null;
       quadVao = null;
       maskTex = null;
       dummyTex = null;
@@ -1078,48 +1084,70 @@ function initGl() {
   }
 }
 
-function compileProgram(glCtx, key) {
-  if (programCache.has(key)) return programCache.get(key);
+// Kick off shader compilation & linking asynchronously WITHOUT querying COMPILE_STATUS or
+// LINK_STATUS synchronously (which stalls the browser main thread for 250-600ms on Windows ANGLE/D3D11!).
+// With KHR_parallel_shader_compile, Chrome compiles HLSL/DXBC in background GPU worker threads!
+function startCompileAsync(glCtx, key) {
+  const existing = programCache.get(key);
+  if (existing) return existing;
   const fragSrc = SHADER_SOURCES[key];
   if (!fragSrc) return null;
 
-  const compile = (type, src) => {
-    const sh = glCtx.createShader(type);
-    glCtx.shaderSource(sh, src);
-    glCtx.compileShader(sh);
-    if (!glCtx.getShaderParameter(sh, glCtx.COMPILE_STATUS)) {
-      const log = glCtx.getShaderInfoLog(sh);
-      console.error(`[fx-shader-engine] Shader compile error (${key}):`, log);
-      glCtx.deleteShader(sh);
-      return null;
-    }
-    return sh;
-  };
+  const vs = glCtx.createShader(glCtx.VERTEX_SHADER);
+  glCtx.shaderSource(vs, VERT_SRC);
+  glCtx.compileShader(vs);
 
-  const vs = compile(glCtx.VERTEX_SHADER, VERT_SRC);
-  const fs = compile(glCtx.FRAGMENT_SHADER, fragSrc);
-  if (!vs || !fs) {
-    if (vs) glCtx.deleteShader(vs);
-    if (fs) glCtx.deleteShader(fs);
-    programCache.set(key, null);
-    return null;
-  }
+  const fs = glCtx.createShader(glCtx.FRAGMENT_SHADER);
+  glCtx.shaderSource(fs, fragSrc);
+  glCtx.compileShader(fs);
 
   const prog = glCtx.createProgram();
   glCtx.attachShader(prog, vs);
   glCtx.attachShader(prog, fs);
   glCtx.linkProgram(prog);
-  glCtx.deleteShader(vs);
-  glCtx.deleteShader(fs);
 
-  if (!glCtx.getProgramParameter(prog, glCtx.LINK_STATUS)) {
-    console.error(`[fx-shader-engine] Program link error (${key}):`, glCtx.getProgramInfoLog(prog));
-    glCtx.deleteProgram(prog);
-    programCache.set(key, null);
-    return null;
+  const entry = { state: "pending", prog, vs, fs };
+  programCache.set(key, entry);
+  return entry;
+}
+
+function getReadyProgram(glCtx, key, { allowBlocking = false } = {}) {
+  let entry = programCache.get(key);
+  if (!entry) {
+    entry = startCompileAsync(glCtx, key);
+    if (!entry) return null;
+  }
+  if (entry.state === "ready") return entry;
+  if (entry.state === "failed") return null;
+
+  // Non-blocking poll via KHR_parallel_shader_compile: never stall the main thread while
+  // background GPU threads finish compiling HLSL! Return null so 2D fallback paints seamlessly
+  // for the 1-3 frames until background compile finishes.
+  if (!allowBlocking && parallelCompileExt) {
+    if (!glCtx.getProgramParameter(entry.prog, parallelCompileExt.COMPLETION_STATUS_KHR)) {
+      return null;
+    }
   }
 
-  const entry = {
+  const { prog, vs, fs } = entry;
+  const linked = glCtx.getProgramParameter(prog, glCtx.LINK_STATUS);
+  if (!linked) {
+    const vsOk = vs ? glCtx.getShaderParameter(vs, glCtx.COMPILE_STATUS) : true;
+    const fsOk = fs ? glCtx.getShaderParameter(fs, glCtx.COMPILE_STATUS) : true;
+    if (!vsOk) console.error(`[fx-shader-engine] Vertex compile error (${key}):`, glCtx.getShaderInfoLog(vs));
+    if (!fsOk) console.error(`[fx-shader-engine] Fragment compile error (${key}):`, glCtx.getShaderInfoLog(fs));
+    console.error(`[fx-shader-engine] Program link error (${key}):`, glCtx.getProgramInfoLog(prog));
+    if (vs) glCtx.deleteShader(vs);
+    if (fs) glCtx.deleteShader(fs);
+    glCtx.deleteProgram(prog);
+    programCache.set(key, { state: "failed" });
+    return null;
+  }
+  if (vs) glCtx.deleteShader(vs);
+  if (fs) glCtx.deleteShader(fs);
+
+  const ready = {
+    state: "ready",
     prog,
     uMaskTex: glCtx.getUniformLocation(prog, "u_maskTex"),
     uHasMask: glCtx.getUniformLocation(prog, "u_hasMask"),
@@ -1132,8 +1160,8 @@ function compileProgram(glCtx, key) {
     uColor1: glCtx.getUniformLocation(prog, "u_color1"),
     uColor2: glCtx.getUniformLocation(prog, "u_color2"),
   };
-  programCache.set(key, entry);
-  return entry;
+  programCache.set(key, ready);
+  return ready;
 }
 
 function renderShaderInternal({
@@ -1153,7 +1181,7 @@ function renderShaderInternal({
 }) {
   const glCtx = initGl();
   if (!glCtx) return null;
-  const entry = compileProgram(glCtx, shaderKey);
+  const entry = getReadyProgram(glCtx, shaderKey, { allowBlocking: false });
   if (!entry) return null;
 
   const w = Math.max(8, Math.round(width));
@@ -1162,11 +1190,14 @@ function renderShaderInternal({
   const rw = Math.max(8, Math.round(w * downscale));
   const rh = Math.max(8, Math.round(h * downscale));
 
-  if (glCanvas.width !== rw || glCanvas.height !== rh) {
-    glCanvas.width = rw;
-    glCanvas.height = rh;
+  // Grow-only capacity: never shrink glCanvas back and forth between Fog & FX Brush!
+  if (glCanvas.width < rw || glCanvas.height < rh) {
+    glCanvas.width = Math.max(glCanvas.width, rw);
+    glCanvas.height = Math.max(glCanvas.height, rh);
   }
 
+  glCtx.enable(glCtx.SCISSOR_TEST);
+  glCtx.scissor(0, 0, rw, rh);
   glCtx.viewport(0, 0, rw, rh);
   glCtx.clearColor(0, 0, 0, 0);
   glCtx.clear(glCtx.COLOR_BUFFER_BIT);
@@ -1195,8 +1226,10 @@ function renderShaderInternal({
   glCtx.bindVertexArray(quadVao);
   glCtx.drawArrays(glCtx.TRIANGLE_STRIP, 0, 4);
   glCtx.bindVertexArray(null);
+  glCtx.disable(glCtx.SCISSOR_TEST);
 
-  return { canvas: glCanvas, rw, rh };
+  // WebGL viewport (0, 0, rw, rh) sits at bottom-left -> top-down 2D canvas source Y is glCanvas.height - rh!
+  return { canvas: glCanvas, sx: 0, sy: glCanvas.height - rh, rw, rh };
 }
 
 export function renderRealisticBrushShader(targetCtx, {
@@ -1233,7 +1266,7 @@ export function renderRealisticBrushShader(targetCtx, {
     maskCanvas,
   });
   if (!res) return false;
-  targetCtx.drawImage(res.canvas, 0, 0, res.rw, res.rh, 0, 0, width, height);
+  targetCtx.drawImage(res.canvas, res.sx, res.sy, res.rw, res.rh, 0, 0, width, height);
   return true;
 }
 
@@ -1263,18 +1296,18 @@ export function renderRealisticFogShader(targetCtx, {
     maskCanvas: null,
   });
   if (!res) return false;
-  targetCtx.drawImage(res.canvas, 0, 0, res.rw, res.rh, 0, 0, width, height);
+  targetCtx.drawImage(res.canvas, res.sx, res.sy, res.rw, res.rh, 0, 0, width, height);
   return true;
 }
 
-// Asynchronous background pre-warming: initializes WebGL2 and compiles shaders one-by-one in idle
-// slices (before the user touches the canvas!) so the very first FX Brush stroke has ZERO stutter/freeze!
+// Truly non-blocking background pre-warming: kicks off async compileShader + linkProgram
+// WITHOUT querying LINK_STATUS synchronously, so switching FX Brush or Fog effects NEVER freezes!
 let prewarmQueued = false;
 export function prewarmRealisticShader(key = null) {
   if (typeof document === "undefined" || glDisabled) return;
   if (key && SHADER_SOURCES[key]) {
     const glCtx = initGl();
-    if (glCtx) compileProgram(glCtx, key);
+    if (glCtx) startCompileAsync(glCtx, key);
     return;
   }
   if (prewarmQueued) return;
@@ -1290,17 +1323,24 @@ export function prewarmRealisticShader(key = null) {
     "brush:lightning",
     "brush:arcane",
     "brush:snow",
+    "fog:clouds",
+    "fog:embers",
+    "fog:storm",
+    "fog:blizzard",
+    "fog:toxic",
+    "fog:arcane",
+    "fog:void",
   ];
   let idx = 0;
   const schedule = (fn) => {
-    if (typeof requestIdleCallback === "function") requestIdleCallback(fn, { timeout: 600 });
-    else setTimeout(fn, 90);
+    if (typeof requestIdleCallback === "function") requestIdleCallback(fn, { timeout: 500 });
+    else setTimeout(fn, 60);
   };
   const step = () => {
     if (glDisabled || idx >= keys.length) return;
     const glCtx = initGl();
     if (!glCtx) return;
-    compileProgram(glCtx, keys[idx++]);
+    startCompileAsync(glCtx, keys[idx++]);
     if (idx < keys.length) schedule(step);
   };
   schedule(step);

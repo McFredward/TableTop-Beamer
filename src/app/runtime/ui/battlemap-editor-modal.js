@@ -1041,15 +1041,25 @@ export function createBattlemapEditorModal({
     // Banners
     const banners = document.createElement("div");
     banners.className = "bm-banners";
-    if (errorMsg) {
+    if (errorMsg || noticeMsg) {
+      const isErr = Boolean(errorMsg);
       const b = document.createElement("div");
-      b.className = "bm-banner is-error";
-      b.textContent = errorMsg;
-      banners.append(b);
-    } else if (noticeMsg) {
-      const b = document.createElement("div");
-      b.className = "bm-banner is-notice";
-      b.textContent = noticeMsg;
+      b.className = isErr ? "bm-banner is-error" : "bm-banner is-notice";
+      const txt = document.createElement("span");
+      txt.className = "bm-banner-text";
+      txt.textContent = isErr ? errorMsg : noticeMsg;
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "bm-banner-close";
+      dismissBtn.textContent = "×";
+      dismissBtn.title = "Dismiss message";
+      dismissBtn.setAttribute("aria-label", "Dismiss message");
+      dismissBtn.addEventListener("click", () => {
+        if (isErr) errorMsg = "";
+        else noticeMsg = "";
+        render();
+      });
+      b.append(txt, dismissBtn);
       banners.append(b);
     }
 
@@ -1252,51 +1262,15 @@ export function createBattlemapEditorModal({
     if (!aiState.aiReady) aiPill.title = aiState.disabledReason;
     editHead.append(eh3, aiPill);
 
-    // Installed-only AI Model switcher + direct link to AI Settings
-    const modelRow = document.createElement("div");
-    modelRow.className = "bm-ai-model-row";
-    const modelField = document.createElement("label");
-    modelField.className = "bm-field bm-ai-model-field";
-    const mSpan = document.createElement("span");
-    mSpan.textContent = "AI Model";
-    const modelSel = document.createElement("select");
-    modelSel.id = "bm-inpaint-model-select";
-    if (aiState.installedModels.length > 0) {
-      for (const m of aiState.installedModels) {
-        modelSel.add(new Option(m.simpleLabel || m.name.split(" (")[0], m.id, m.id === aiState.modelId, m.id === aiState.modelId));
-      }
-      modelSel.disabled = jobRunning || item.mediaType === "video";
-      modelSel.title = "Switch between your installed local AI models";
-      modelSel.addEventListener("change", () => {
-        window.TT_BEAMER_AI_STUDIO_SETTINGS?.setPref?.("inpaintModel", modelSel.value);
-        render();
-      });
-    } else {
-      modelSel.add(new Option("No model installed", "", true, true));
-      modelSel.disabled = true;
-      modelSel.title = aiState.disabledReason;
-    }
-    modelField.append(mSpan, modelSel);
-
-    const aiSettingsBtn = document.createElement("button");
-    aiSettingsBtn.id = "bm-inpaint-ai-settings-link";
-    aiSettingsBtn.type = "button";
-    aiSettingsBtn.className = "rd-btn rd-btn-ghost bm-mini-btn bm-ai-settings-link";
-    aiSettingsBtn.textContent = "AI Settings →";
-    aiSettingsBtn.title = "Install or configure AI models under Settings → AI";
-    aiSettingsBtn.addEventListener("click", () => {
-      window.TT_BEAMER_AI_STUDIO_SETTINGS?.openAiSettingsPage?.("inpaint");
-    });
-    modelRow.append(modelField, aiSettingsBtn);
-
+    // Step 1: Prompt & optional version name (primary user input right at the top!)
     const promptLbl = document.createElement("label");
     promptLbl.className = "bm-field";
     const pSpan = document.createElement("span");
     pSpan.textContent = "What should be added or changed?";
     const promptIn = document.createElement("textarea");
     promptIn.id = "bm-inpaint-prompt";
-    promptIn.rows = 3;
-    promptIn.placeholder = "e.g. burning wooden cart, collapsed stone bridge, glowing rune circle…";
+    promptIn.rows = 2;
+    promptIn.placeholder = "e.g. graveyard, burning cart, collapsed bridge, glowing rune circle…";
     promptIn.value = promptText;
     promptIn.disabled = aiDisabled || jobRunning;
     if (aiDisabled) promptIn.title = aiDisabledTip;
@@ -1327,19 +1301,73 @@ export function createBattlemapEditorModal({
     verLblIn.id = "bm-inpaint-version-label";
     verLblIn.type = "text";
     verLblIn.maxLength = 80;
-    verLblIn.placeholder = "e.g. After Fireball, Destroyed Bridge…";
+    verLblIn.placeholder = "Auto-named from prompt";
     verLblIn.value = versionLabelText;
     verLblIn.disabled = aiDisabled || jobRunning;
     if (aiDisabled) verLblIn.title = aiDisabledTip;
     verLblIn.addEventListener("input", () => { versionLabelText = verLblIn.value; });
     verLblField.append(vlSpan, verLblIn);
 
+    // Step 2: Compact, balanced AI Engine box (Model + Quantization + Quality preset + aligned AI Settings link)
+    const engineBox = document.createElement("div");
+    engineBox.className = "bm-ai-engine-box";
+
+    const modelHead = document.createElement("div");
+    modelHead.className = "bm-ai-model-head";
+    const mSpan = document.createElement("label");
+    mSpan.htmlFor = "bm-inpaint-model-select";
+    mSpan.className = "bm-ai-model-label";
+    mSpan.textContent = "AI Model";
+    const aiSettingsBtn = document.createElement("button");
+    aiSettingsBtn.id = "bm-inpaint-ai-settings-link";
+    aiSettingsBtn.type = "button";
+    aiSettingsBtn.className = "bm-ai-settings-inline-link";
+    aiSettingsBtn.textContent = "AI Settings →";
+    aiSettingsBtn.title = "Install or configure AI models under Settings → AI";
+    aiSettingsBtn.addEventListener("click", () => {
+      window.TT_BEAMER_AI_STUDIO_SETTINGS?.openAiSettingsPage?.("inpaint");
+    });
+    modelHead.append(mSpan, aiSettingsBtn);
+
+    const modelControlRow = document.createElement("div");
+    modelControlRow.className = "bm-ai-model-control";
+    const modelSel = document.createElement("select");
+    modelSel.id = "bm-inpaint-model-select";
+    modelSel.className = "bm-ai-model-select";
+    if (aiState.installedModels.length > 0) {
+      for (const m of aiState.installedModels) {
+        modelSel.add(new Option(m.simpleLabel || m.name.split(" (")[0], m.id, m.id === aiState.modelId, m.id === aiState.modelId));
+      }
+      modelSel.disabled = jobRunning || item.mediaType === "video";
+      modelSel.title = "Switch between your installed local AI models";
+      modelSel.addEventListener("change", () => {
+        window.TT_BEAMER_AI_STUDIO_SETTINGS?.setPref?.("inpaintModel", modelSel.value);
+        render();
+      });
+    } else {
+      modelSel.add(new Option("No model installed", "", true, true));
+      modelSel.disabled = true;
+      modelSel.title = aiState.disabledReason;
+    }
+    modelControlRow.append(modelSel);
+
+    if (aiState.quantOption) {
+      const qPill = document.createElement("span");
+      qPill.id = "bm-inpaint-quant-pill";
+      qPill.className = `ai-model-badge bm-quant-inline-badge${aiState.quantOption.exceedsVram ? " is-warn" : ""}`;
+      qPill.textContent = aiState.quantOption.exceedsVram
+        ? `${aiState.quantOption.shortLabel} > VRAM`
+        : `${aiState.quantOption.shortLabel}`;
+      qPill.title = aiState.quantOption.exceedsVram
+        ? (aiState.quantOption.warning || "Selected quantization exceeds measured VRAM. Adjust under Settings → AI.")
+        : `Active quantization: ${aiState.quantOption.label}. Change under Settings → AI.`;
+      modelControlRow.append(qPill);
+    }
+
     const speedWrap = document.createElement("div");
     speedWrap.className = "bm-inpaint-speed-wrap";
-    const speedRow = document.createElement("div");
-    speedRow.className = "bm-inpaint-speed-row";
     const speedSeg = document.createElement("div");
-    speedSeg.className = "bm-inpaint-speed-seg";
+    speedSeg.className = "bm-inpaint-speed-seg is-full";
     speedSeg.setAttribute("role", "group");
     speedSeg.setAttribute("aria-label", "Detail and speed preset");
     for (const [id, lbl] of [
@@ -1360,23 +1388,12 @@ export function createBattlemapEditorModal({
       });
       speedSeg.append(sb);
     }
-    speedRow.append(speedSeg);
-    if (aiState.quantOption) {
-      const qPill = document.createElement("span");
-      qPill.id = "bm-inpaint-quant-pill";
-      qPill.className = `ai-model-badge${aiState.quantOption.exceedsVram ? " is-warn" : ""}`;
-      qPill.textContent = aiState.quantOption.exceedsVram
-        ? `${aiState.quantOption.shortLabel} > VRAM`
-        : `${aiState.quantOption.shortLabel}`;
-      qPill.title = aiState.quantOption.exceedsVram
-        ? (aiState.quantOption.warning || "Selected quantization exceeds measured VRAM. Adjust under Settings → AI.")
-        : `Active quantization: ${aiState.quantOption.label}. Change under Settings → AI.`;
-      speedRow.append(qPill);
-    }
     const speedHint = document.createElement("span");
     speedHint.className = "ai-speed-hint";
     speedHint.textContent = describePresetForModel(aiState.modelId, aiState.speedMode);
-    speedWrap.append(speedRow, speedHint);
+    speedWrap.append(speedSeg, speedHint);
+
+    engineBox.append(modelHead, modelControlRow, speedWrap);
 
     const actionRow = document.createElement("div");
     actionRow.className = "bm-inpaint-actions";
@@ -1403,7 +1420,7 @@ export function createBattlemapEditorModal({
       const genBtn = document.createElement("button");
       genBtn.id = "bm-inpaint-generate-btn";
       genBtn.type = "button";
-      genBtn.className = "rd-btn rd-btn-primary is-ai-unavailable";
+      genBtn.className = "rd-btn rd-btn-primary is-ai-unavailable bm-editor-primary-cta";
       genBtn.textContent = "Generate & save as version";
       genBtn.disabled = true;
       genBtn.title = aiState.disabledReason;
@@ -1415,7 +1432,7 @@ export function createBattlemapEditorModal({
       const genBtn = document.createElement("button");
       genBtn.id = "bm-inpaint-generate-btn";
       genBtn.type = "button";
-      genBtn.className = "rd-btn rd-btn-primary";
+      genBtn.className = "rd-btn rd-btn-primary bm-editor-primary-cta";
       genBtn.textContent = "Generate & save as version";
       genBtn.disabled = item.mediaType === "video";
       if (item.mediaType === "video") genBtn.title = aiDisabledTip;
@@ -1423,7 +1440,7 @@ export function createBattlemapEditorModal({
       actionRow.append(genBtn);
     }
 
-    editCard.append(editHead, modelRow, promptLbl, chipsRow, verLblField, speedWrap, actionRow);
+    editCard.append(editHead, promptLbl, chipsRow, verLblField, engineBox, actionRow);
 
     // Card 2: Saved Versions Manager
     const verCard = document.createElement("section");

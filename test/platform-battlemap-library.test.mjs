@@ -742,17 +742,39 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     }));
     assert.equal(editPopupState.hasPopup, true, "Pencil button must open a dedicated Edit Popup modal");
     assert.equal(editPopupState.hasInlineSheet, false, "Inline edit sheet must be replaced by dedicated popup");
-    // Save edited title & favorite via popup -> closes popup while keeping Library open!
+    // Save edited title & favorite via popup -> closes popup while keeping Library open + shows dismissible notice banner!
     await page.$eval("#bm-edit-title", el => { el.value = "Alpha Edited Crypt"; });
     await page.click("#bm-edit-favorite");
     await page.click("#bm-edit-save-btn");
     await wait(300);
-    const afterEditPopup = await page.evaluate(() => ({
-      popupClosed: !document.getElementById("bm-edit-modal-backdrop"),
-      libraryStillOpen: Boolean(document.getElementById("battlemap-library-modal") && !document.getElementById("battlemap-library-modal").hidden),
-      updatedTitlePresent: Array.from(document.querySelectorAll("#bm-local-grid-host .bm-tile-title")).some(el => el.textContent === "Alpha Edited Crypt"),
-    }));
-    assert.deepEqual(afterEditPopup, { popupClosed: true, libraryStillOpen: true, updatedTitlePresent: true });
+    const afterEditPopup = await page.evaluate(() => {
+      const tile = document.querySelector("#bm-local-grid-host .bm-tile");
+      const tileRect = tile?.getBoundingClientRect();
+      const btns = Array.from(tile?.querySelectorAll(".bm-tile-footer button") || []);
+      const allButtonsInsideTile = Boolean(tileRect && btns.length >= 4 && btns.every(b => {
+        const br = b.getBoundingClientRect();
+        return br.left >= tileRect.left - 1 && br.right <= tileRect.right + 1;
+      }));
+      return {
+        popupClosed: !document.getElementById("bm-edit-modal-backdrop"),
+        libraryStillOpen: Boolean(document.getElementById("battlemap-library-modal") && !document.getElementById("battlemap-library-modal").hidden),
+        updatedTitlePresent: Array.from(document.querySelectorAll("#bm-local-grid-host .bm-tile-title")).some(el => el.textContent === "Alpha Edited Crypt"),
+        hasDismissibleBanner: Boolean(document.getElementById("bm-library-notice-banner") && document.getElementById("bm-banner-dismiss-btn")),
+        allButtonsInsideTile,
+      };
+    });
+    assert.deepEqual(afterEditPopup, {
+      popupClosed: true,
+      libraryStillOpen: true,
+      updatedTitlePresent: true,
+      hasDismissibleBanner: true,
+      allButtonsInsideTile: true,
+    });
+    // Dismiss notice banner via right-aligned × button!
+    await page.click("#bm-banner-dismiss-btn");
+    await wait(120);
+    const bannerGoneAfterX = await page.evaluate(() => !document.getElementById("bm-library-notice-banner"));
+    assert.equal(bannerGoneAfterX, true, "Clicking × on the Library notice banner must dismiss it");
 
     // Filter by Favorites (now 1 favorited via Edit Popup!)
     await page.click('button[data-category-id="favorites"]');
@@ -760,18 +782,21 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     const favCount = await page.evaluate(() => document.querySelectorAll("#bm-local-grid-host .bm-tile").length);
     assert.equal(favCount, 1, "Favorites category filter must show exactly 1 favorited battlemap");
 
-    // Project directly from Tile -> modal closes and battlemap becomes active!
+    // Project directly from Tile -> modal closes and battlemap becomes active (NO AI Edit button on Dashboard!)
     await page.click("#bm-local-grid-host .bm-tile:first-child .bm-tile-proj-btn");
     await wait(350);
     const afterProject = await page.evaluate(() => ({
       modalHidden: Boolean(document.getElementById("battlemap-library-modal")?.hidden),
       cardActive: Boolean(document.getElementById("platform-battlemap-card")?.classList.contains("is-active")),
+      hasDashboardAiEditBtn: Boolean(document.getElementById("platform-battlemap-edit-ai-btn")),
     }));
-    assert.deepEqual(afterProject, { modalHidden: true, cardActive: true });
+    assert.deepEqual(afterProject, { modalHidden: true, cardActive: true, hasDashboardAiEditBtn: false });
 
-    // 3. Open Discover Online tab inside Library Modal -> verify ONLY battlemap sources (no texture providers) & no Dyson Sci-Fi/Modern!
+    // 3. Open Discover Online tab inside Library Modal -> verify notice cleared on reopen, ONLY battlemap sources & no Dyson Sci-Fi/Modern!
     await page.click("#platform-battlemap-library-btn");
     await wait(200);
+    const noticeClearedOnReopen = await page.evaluate(() => !document.getElementById("bm-library-notice-banner"));
+    assert.equal(noticeClearedOnReopen, true, "Library notice banner must stay cleared when closing and reopening the Library");
     await page.click("#bm-tab-online");
     await wait(450);
     const onlineCheck = await page.evaluate(() => {
@@ -1418,12 +1443,24 @@ test("battlemap versioning: root deletion promotes v2 cleanly so zero versions a
   try {
     const svc = createBattlemapLibraryService({ battlemapsDir: tmpDir, enableThumbnails: false });
     const png = makeMinimalPng(320, 200);
-    const base = (await svc.ingestBuffer(png, { filename: "tavern.png", title: "Tavern" })).item;
-    const v2 = (await svc.createVersion(base.id, { buffer: png, ext: ".png", versionLabel: "On Fire" })).item;
+    const base = (await svc.ingestBuffer(png, { filename: "tavern.png", title: "Tavern", author: "u/MapMaker" })).item;
+    const v2 = (await svc.createVersion(base.id, { buffer: png, ext: ".png", versionLabel: "On Fire", editModelId: "flux2-klein-4b" })).item;
     const v3 = (await svc.createVersion(v2.id, { buffer: png, ext: ".png", versionLabel: "Ruined" })).item;
     assert.equal(v2.parentId, base.id);
+    assert.equal(v2.author, "u/MapMaker", "Inpaint version must keep original creator author, NOT replace it with AI model");
     assert.equal(v3.parentId, base.id, "Editing v2 must still attach to the true root family");
     assert.equal(v3.versionNumber, 3);
+    // Fully AI-generated battlemap stores model name as author & editModelId
+    const aiGen = (await svc.ingestBuffer(png, {
+      filename: "ww2-berlin.png",
+      title: "WWII Berlin",
+      source: "ai-generate",
+      author: "FLUX.2 Klein 4B",
+      editModelId: "flux2-klein-4b",
+    })).item;
+    assert.equal(aiGen.source, "ai-generate");
+    assert.equal(aiGen.author, "FLUX.2 Klein 4B");
+    assert.equal(aiGen.editModelId, "flux2-klein-4b");
 
     // Delete original root -> v2 becomes the new root and v3 re-links to v2!
     await svc.deleteItem(base.id);
