@@ -486,6 +486,15 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
                 pass
 
     pipe = WanImageToVideoPipeline.from_pretrained(args.model_dir, **load_kwargs)
+    if is_lightning:
+        # Official Lightx2v Wan 2.2 I2V-A14B 4-step Lightning recipe:
+        # FlowMatchEulerDiscreteScheduler(shift=5.0) + 4 steps -> exact 2+2 split at boundary_ratio=0.9 (t=[1000,938,833,625])!
+        # Using UniPCMultistepScheduler at 4-6 steps causes severe 2nd-order overshooting & cliff/terrain morphing!
+        try:
+            from diffusers import FlowMatchEulerDiscreteScheduler
+            pipe.scheduler = FlowMatchEulerDiscreteScheduler(shift=5.0)
+        except Exception:
+            pass
     if torch_mod.cuda.is_available():
         pipe.enable_model_cpu_offload()
         if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
@@ -510,7 +519,7 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
     raw_frames = int(round(target_sec * frame_mul * fps))
     num_frames = max(41, min(121, ((raw_frames - 1) // 4) * 4 + 1))
     if is_lightning:
-        steps = max(4, min(12, int(args.steps or 6)))
+        steps = max(4, min(8, int(args.steps or 4)))
         cfg_scale = 1.0
     else:
         steps = max(22, min(40, int(args.steps or (28 if is_14b else 30))))
