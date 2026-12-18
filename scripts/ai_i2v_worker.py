@@ -324,14 +324,14 @@ def build_motion_prompts(user_prompt, category="", system_prompt="", negative_pr
     else:
         if wants_living_entities:
             positive = (
-                f"Fixed overhead top-down 2D tabletop battlemap. All solid terrain, ground, cliffs, stones, walls, and fallen logs stay completely motionless and locked in place. "
-                f"{clean}. Smooth seamless looping motion while the overhead camera stays completely steady."
+                f"Fixed overhead top-down 2D tabletop battlemap. All solid architecture, structures, ground, and immovable props stay completely motionless and locked in place. "
+                f"{clean}. Smooth seamless looping motion while the overhead camera and overall lighting stay completely steady."
             )
         else:
             positive = (
                 f"Completely empty uninhabited top-down 2D tabletop battlemap with a fixed locked overhead camera. "
-                f"All solid terrain, ground, cliffs, stones, walls, and fallen logs stay completely motionless and rigidly fixed in place. "
-                f"{clean}. Smooth seamless looping ambient motion strictly on existing lightweight elements."
+                f"All solid architecture, structures, ground, and immovable props stay completely motionless and rigidly fixed in place. "
+                f"{clean}. Smooth seamless looping ambient motion strictly on existing lightweight environmental elements while overall lighting stays even."
             )
 
     custom_neg = (negative_prompt or "").strip()
@@ -339,7 +339,7 @@ def build_motion_prompts(user_prompt, category="", system_prompt="", negative_pr
         negative = custom_neg
     else:
         neg_parts = [
-            "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain, sliding rocks, moving logs, floating objects",
+            "worst quality, low quality, blurry, jittery, distorted, warping, morphing geometry, sliding objects, shifting architecture, floating objects, flickering brightness, exposure shift",
             "camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark",
         ]
         if not wants_living_entities:
