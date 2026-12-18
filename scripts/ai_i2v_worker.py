@@ -255,29 +255,41 @@ def default_motion_for_category(category):
     )
 
 
-def build_motion_prompts(user_prompt, category=""):
+def build_motion_prompts(user_prompt, category="", system_prompt="", negative_prompt=""):
     clean = (user_prompt or "").strip()
     if not clean:
         clean = default_motion_for_category(category)
-    # Keep positive prompt action-forward while blocking hallucinated blobby creatures/people
-    # unless the user explicitly asked for animals, birds, creatures, or characters!
-    wants_living_entities = any(
-        w in clean.lower()
-        for w in ("bird", "vogel", "vögel", "animal", "tier", "creature", "wesen", "person", "people", "soldier", "fish", "fisch", "butterfly", "insect", "dragon", "crowd")
-    )
-    positive = (
-        f"Fixed overhead top-down view. {clean}. "
-        "Smooth, natural environmental motion strictly on elements already present in the scene while the overhead camera stays steady."
-    )
-    neg_parts = [
-        "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain",
-        "camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark",
-    ]
-    if not wants_living_entities:
-        neg_parts.append(
-            "animals, birds, insects, creatures, monsters, people, characters, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects"
+
+    custom_sys = (system_prompt or "").strip()
+    if custom_sys:
+        if "{prompt}" in custom_sys:
+            positive = custom_sys.replace("{prompt}", clean)
+        else:
+            positive = f"{custom_sys.rstrip('. ')} . {clean}".replace(" . ", ". ")
+    else:
+        positive = (
+            f"Fixed overhead top-down view. {clean}. "
+            "Smooth, natural environmental motion strictly on elements already present in the scene while the overhead camera stays steady."
         )
-    negative = ", ".join(neg_parts)
+
+    custom_neg = (negative_prompt or "").strip()
+    if custom_neg:
+        negative = custom_neg
+    else:
+        # Block hallucinated blobby creatures/people unless the user explicitly requested them
+        wants_living_entities = any(
+            w in clean.lower()
+            for w in ("bird", "vogel", "vögel", "animal", "tier", "creature", "wesen", "person", "people", "soldier", "fish", "fisch", "butterfly", "insect", "dragon", "crowd")
+        )
+        neg_parts = [
+            "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain",
+            "camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark",
+        ]
+        if not wants_living_entities:
+            neg_parts.append(
+                "animals, birds, insects, creatures, monsters, people, characters, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects"
+            )
+        negative = ", ".join(neg_parts)
     return positive, negative
 
 
@@ -523,6 +535,8 @@ def main():
     parser.add_argument("--image", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--prompt", default="")
+    parser.add_argument("--system-prompt", default="")
+    parser.add_argument("--negative-prompt", default="")
     parser.add_argument("--category", default="")
     parser.add_argument("--quantization", default="auto")
     parser.add_argument("--loop-strategy", default="flf2v-native")
@@ -540,7 +554,12 @@ def main():
             raise FileNotFoundError(f"Source battlemap not found: {args.image}")
         init_img = Image.open(args.image).convert("RGB")
         vram_gb = detect_gpu_vram_gb(torch)
-        positive, negative = build_motion_prompts(args.prompt, args.category)
+        positive, negative = build_motion_prompts(
+            args.prompt,
+            args.category,
+            system_prompt=args.system_prompt,
+            negative_prompt=args.negative_prompt,
+        )
 
         if args.model_id == "ltx-video-distilled":
             frames, fps, apply_xfade = run_ltx_video(args, init_img, positive, negative, torch, vram_gb)

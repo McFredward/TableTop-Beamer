@@ -6612,6 +6612,88 @@ body.dir-obsidian-light #ai-settings-page button.rd-btn-ghost.is-danger.ai-card-
   margin-bottom: 2px;
 }
 
+.ai-model-badge[hidden] {
+  display: none !important;
+}
+
+.ai-prompt-settings-drawer,
+.bm-prompt-override-drawer {
+  margin-top: 4px;
+  border-radius: 9px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  overflow: hidden;
+}
+
+.ai-prompt-drawer-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-2);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.ai-prompt-drawer-summary:hover {
+  background: var(--c-surface-2);
+  color: var(--c-text);
+}
+
+.ai-prompt-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-prompt-drawer-summary::before {
+  content: "▸";
+  font-size: 11px;
+  margin-right: 6px;
+  opacity: 0.75;
+  transition: transform 140ms ease;
+}
+
+.ai-prompt-settings-drawer[open] > .ai-prompt-drawer-summary::before,
+.bm-prompt-override-drawer[open] > .ai-prompt-drawer-summary::before {
+  transform: rotate(90deg);
+}
+
+.ai-prompt-drawer-summary > span:first-child {
+  flex: 1 1 auto;
+}
+
+.ai-prompt-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 11px 11px;
+  border-top: 1px solid var(--c-border);
+}
+
+.ai-prompt-textarea,
+.bm-prompt-override-drawer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.ai-prompt-drawer-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .ai-model-hw-note,
 .ai-hw-warn-text {
   color: #fbbf24 !important;

@@ -787,12 +787,15 @@ export function createBattlemapEditorModal({
     render();
 
     try {
+      const promptTpls = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getPromptTemplates?.()?.custom || {};
       const res = await apiJson("/api/platform/battlemaps/inpaint", {
         method: "POST",
         body: {
           mapId: item.id,
           maskDataUrl,
           prompt,
+          systemPrompt: promptTpls.inpaintSystemPrompt || undefined,
+          negativePrompt: promptTpls.inpaintNegativePrompt || undefined,
           versionLabel: versionLabelText.trim() || undefined,
           editTool,
           modelId: aiState.modelId,
@@ -1436,6 +1439,73 @@ export function createBattlemapEditorModal({
 
     engineBox.append(modelHead, modelControlRow, speedWrap);
 
+    // Optional collapsible System & Negative Prompt override inside Battlemap Editor
+    const studioApi = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    const inpTpls = studioApi?.getPromptTemplates?.() || { defaults: {}, active: {}, custom: {} };
+    const inpPromptDrawer = document.createElement("details");
+    inpPromptDrawer.id = "bm-inpaint-prompt-settings-drawer";
+    inpPromptDrawer.className = "bm-prompt-override-drawer";
+    inpPromptDrawer.open = Boolean(document.getElementById("bm-inpaint-prompt-settings-drawer")?.open);
+    const inpSum = document.createElement("summary");
+    inpSum.className = "ai-prompt-drawer-summary";
+    inpSum.append(Object.assign(document.createElement("span"), { textContent: "System & Negative Prompt" }));
+    const inpCustomBadge = Object.assign(document.createElement("span"), {
+      className: "ai-model-badge is-selected-pill",
+      textContent: "Custom",
+      hidden: !Boolean(inpTpls.custom?.inpaintSystemPrompt || inpTpls.custom?.inpaintNegativePrompt),
+    });
+    inpSum.append(inpCustomBadge);
+    const inpDrawerBody = document.createElement("div");
+    inpDrawerBody.className = "ai-prompt-drawer-body";
+    const inpSysFld = document.createElement("label");
+    inpSysFld.className = "bm-field";
+    inpSysFld.innerHTML = "<span>System prompt ({prompt}, {tint})</span>";
+    const inpSysTa = document.createElement("textarea");
+    inpSysTa.id = "bm-inpaint-system-prompt";
+    inpSysTa.rows = 4;
+    inpSysTa.disabled = aiDisabled || jobRunning;
+    inpSysTa.value = inpTpls.active?.inpaintSystemPrompt || "";
+    const inpNegFld = document.createElement("label");
+    inpNegFld.className = "bm-field";
+    inpNegFld.innerHTML = "<span>Negative prompt</span>";
+    const inpNegTa = document.createElement("textarea");
+    inpNegTa.id = "bm-inpaint-negative-prompt";
+    inpNegTa.rows = 2;
+    inpNegTa.disabled = aiDisabled || jobRunning;
+    inpNegTa.value = inpTpls.active?.inpaintNegativePrompt || "";
+    const syncInpaintPromptPrefs = () => {
+      const sv = inpSysTa.value.trim();
+      const nv = inpNegTa.value.trim();
+      const sCustom = (sv && sv !== inpTpls.defaults?.inpaintSystemPrompt) ? sv : "";
+      const nCustom = (nv && nv !== inpTpls.defaults?.inpaintNegativePrompt) ? nv : "";
+      studioApi?.setPref?.("inpaintSystemPrompt", sCustom, { silent: true });
+      studioApi?.setPref?.("inpaintNegativePrompt", nCustom, { silent: true });
+      inpCustomBadge.hidden = !Boolean(sCustom || nCustom);
+    };
+    inpSysTa.addEventListener("input", syncInpaintPromptPrefs);
+    inpSysTa.addEventListener("change", syncInpaintPromptPrefs);
+    inpNegTa.addEventListener("input", syncInpaintPromptPrefs);
+    inpNegTa.addEventListener("change", syncInpaintPromptPrefs);
+    inpSysFld.append(inpSysTa);
+    inpNegFld.append(inpNegTa);
+
+    const inpResetBtn = document.createElement("button");
+    inpResetBtn.id = "bm-inpaint-prompts-reset";
+    inpResetBtn.type = "button";
+    inpResetBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    inpResetBtn.textContent = "Reset to defaults";
+    inpResetBtn.disabled = aiDisabled || jobRunning;
+    inpResetBtn.addEventListener("click", () => {
+      studioApi?.setPref?.("inpaintSystemPrompt", "", { silent: true });
+      studioApi?.setPref?.("inpaintNegativePrompt", "", { silent: true });
+      inpSysTa.value = inpTpls.defaults?.inpaintSystemPrompt || "";
+      inpNegTa.value = inpTpls.defaults?.inpaintNegativePrompt || "";
+      inpCustomBadge.hidden = true;
+    });
+    inpDrawerBody.append(inpSysFld, inpNegFld, inpResetBtn);
+    inpPromptDrawer.append(inpSum, inpDrawerBody);
+    engineBox.append(inpPromptDrawer);
+
     const actionRow = document.createElement("div");
     actionRow.className = "bm-inpaint-actions";
 
@@ -1704,7 +1774,12 @@ export function createBattlemapEditorModal({
       loadImageForItem(item);
     }
 
-    if (activeElId === "bm-inpaint-prompt" || activeElId === "bm-inpaint-version-label") {
+    if (
+      activeElId === "bm-inpaint-prompt"
+      || activeElId === "bm-inpaint-version-label"
+      || activeElId === "bm-inpaint-system-prompt"
+      || activeElId === "bm-inpaint-negative-prompt"
+    ) {
       const restored = document.getElementById(activeElId);
       if (restored) {
         restored.focus();

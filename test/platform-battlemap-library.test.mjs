@@ -1682,6 +1682,181 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     }
     assert.ok(videoTileLockCheck.editorAnimBtnCount >= 1, "Battlemap Editor Versions list must show Animate button on static versions when Video Animator is enabled");
 
+    // Verify customizable System & Negative Prompts in Settings -> AI AND inline inside Animate / Create / Editor popups!
+    const promptCustomizationCheck = await page.evaluate(async () => {
+      const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (url, init) => {
+        if (String(url).includes("/api/platform/ai/hardware")) {
+          return new Response(JSON.stringify({
+            ok: true,
+            hardware: {
+              gpuDetected: true,
+              gpuName: "NVIDIA GeForce RTX 4090",
+              vendor: "nvidia",
+              backend: "cuda",
+              vramTotalMb: 24564,
+              vramTotalGb: 24.0,
+              systemRamMb: 65536,
+              systemRamGb: 64.0,
+              modules: {
+                i2v: {
+                  compatible: true,
+                  recommendedModelId: "wan21-flf2v-14b-fp8",
+                  models: [
+                    { id: "wan21-flf2v-14b-fp8", name: "Wan 2.2 I2V-A14B (High Quality · 4-bit)", simpleLabel: "Wan 2.2 I2V-A14B", compatible: true, minVramGb: 16, diskGb: 22, diskLabel: "~22 GB Disk", vramLabel: "16+ GB VRAM", summary: "Dual-expert MoE." },
+                  ],
+                },
+                inpaint: {
+                  compatible: true,
+                  recommendedModelId: "flux2-klein-4b",
+                  models: [
+                    { id: "flux2-klein-4b", name: "FLUX.2 Klein 4B", simpleLabel: "FLUX.2 Klein 4B", compatible: true, minVramGb: 8, diskGb: 13, diskLabel: "~13 GB Disk", vramLabel: "8+ GB VRAM", summary: "Fast." },
+                  ],
+                },
+              },
+            },
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (String(url).includes("/api/platform/ai/models/status")) {
+          return new Response(JSON.stringify({
+            ok: true,
+            status: {
+              installing: false,
+              targetModelId: null,
+              models: {
+                "wan21-flf2v-14b-fp8": { installed: true, gated: false },
+                "flux2-klein-4b": { installed: true, gated: false },
+              },
+            },
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return origFetch(url, init);
+      };
+      try {
+        studio.setPref("i2vEnabled", true);
+        studio.setPref("inpaintEnabled", true);
+        await studio.refreshAiHardware({ forceRefresh: true });
+
+        // 1. Settings -> AI -> Video Animator prompt drawer
+        studio.setActiveAiModule("i2v");
+        await new Promise(r => setTimeout(r, 80));
+        const i2vDrawer = document.getElementById("ai-i2v-prompt-drawer");
+        i2vDrawer.open = true;
+        const i2vSys = document.getElementById("ai-i2v-system-prompt");
+        const i2vNeg = document.getElementById("ai-i2v-negative-prompt");
+        const i2vDefaultHasPlaceholder = i2vSys.value.includes("{prompt}");
+        i2vSys.value = "Overhead battlemap strictly still camera. {prompt}.";
+        i2vSys.dispatchEvent(new Event("input", { bubbles: true }));
+        i2vSys.dispatchEvent(new Event("change", { bubbles: true }));
+        i2vNeg.value = "monsters, birds, ghosts, morphing";
+        i2vNeg.dispatchEvent(new Event("input", { bubbles: true }));
+        const afterSettingsCustom = studio.getPromptTemplates().custom;
+        const settingsBadgeVisible = i2vDrawer.querySelector(".ai-model-badge.is-selected-pill")?.hidden === false;
+        const settingsDrawerStayedOpen = i2vDrawer.open === true;
+
+        // 2. Settings -> AI -> Battlemap Inpaint & Create prompt drawer
+        studio.setActiveAiModule("inpaint");
+        await new Promise(r => setTimeout(r, 80));
+        const inpDrawer = document.getElementById("ai-inpaint-prompt-drawer");
+        const hasAllInpaintInputs = Boolean(
+          inpDrawer
+          && document.getElementById("ai-inpaint-system-prompt")
+          && document.getElementById("ai-inpaint-negative-prompt")
+          && document.getElementById("ai-generate-system-prompt")
+          && document.getElementById("ai-generate-negative-prompt")
+          && document.getElementById("ai-inpaint-prompts-reset")
+        );
+
+        // 3. Inline drawer inside Animate Battlemap popup stays open on typing & syncs with Settings!
+        document.getElementById("platform-battlemap-library-btn")?.click();
+        await new Promise(r => setTimeout(r, 120));
+        document.querySelector("#battlemap-library-modal button[data-animate-bm-id]")?.click();
+        await new Promise(r => setTimeout(r, 120));
+        const animDrawer = document.getElementById("bm-anim-prompt-settings-drawer");
+        animDrawer.open = true;
+        const animSys = document.getElementById("bm-anim-system-prompt");
+        const animSyncedFromSettings = animSys.value === "Overhead battlemap strictly still camera. {prompt}.";
+        animSys.value = "Custom inline animate prompt: {prompt}";
+        animSys.dispatchEvent(new Event("input", { bubbles: true }));
+        animSys.dispatchEvent(new Event("change", { bubbles: true }));
+        const animDrawerStayedOpen = document.getElementById("bm-anim-prompt-settings-drawer")?.open === true;
+        const animInlineSaved = studio.getPromptTemplates().custom.i2vSystemPrompt;
+        document.getElementById("bm-anim-prompts-reset")?.click();
+        const animResetCleared = studio.getPromptTemplates().custom.i2vSystemPrompt === "" && studio.getPromptTemplates().custom.i2vNegativePrompt === "";
+        document.getElementById("bm-anim-close-btn")?.click();
+
+        // 4. Inline drawer inside Create with AI popup
+        document.getElementById("bm-modal-generate-ai-btn")?.click();
+        await new Promise(r => setTimeout(r, 120));
+        const genDrawer = document.getElementById("bm-gen-prompt-settings-drawer");
+        genDrawer.open = true;
+        const genSys = document.getElementById("bm-gen-system-prompt");
+        genSys.value = "Top-down crisp ink map of {prompt}";
+        genSys.dispatchEvent(new Event("input", { bubbles: true }));
+        genSys.dispatchEvent(new Event("change", { bubbles: true }));
+        const genDrawerStayedOpen = document.getElementById("bm-gen-prompt-settings-drawer")?.open === true;
+        const genInlineSaved = studio.getPromptTemplates().custom.generateSystemPrompt;
+        document.getElementById("bm-gen-prompts-reset")?.click();
+        document.getElementById("bm-gen-close-btn")?.click();
+
+        // 5. Inline drawer inside Battlemap Editor (AI Inpaint)
+        const firstImgId = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
+          .find(t => !t.querySelector(".bm-badge.is-video"))
+          ?.querySelector("button[data-open-bm-editor]")?.dataset?.openBmEditor || "";
+        window.TT_BEAMER_BATTLEMAP_EDITOR?.open?.(firstImgId);
+        await new Promise(r => setTimeout(r, 140));
+        const edDrawer = document.getElementById("bm-inpaint-prompt-settings-drawer");
+        edDrawer.open = true;
+        const edSys = document.getElementById("bm-inpaint-system-prompt");
+        edSys.value = "Fill {tint} mask cleanly with {prompt}";
+        edSys.dispatchEvent(new Event("input", { bubbles: true }));
+        edSys.dispatchEvent(new Event("change", { bubbles: true }));
+        const edDrawerStayedOpen = document.getElementById("bm-inpaint-prompt-settings-drawer")?.open === true;
+        const edInlineSaved = studio.getPromptTemplates().custom.inpaintSystemPrompt;
+        document.getElementById("bm-inpaint-prompts-reset")?.click();
+        const edResetCleared = studio.getPromptTemplates().custom.inpaintSystemPrompt === "";
+        document.getElementById("bm-editor-close-btn")?.click();
+        document.getElementById("bm-modal-close-btn")?.click();
+        studio.setPref("i2vEnabled", false);
+        studio.setPref("inpaintEnabled", false);
+
+        return {
+          i2vDefaultHasPlaceholder,
+          afterSettingsCustom,
+          settingsBadgeVisible,
+          settingsDrawerStayedOpen,
+          hasAllInpaintInputs,
+          animSyncedFromSettings,
+          animDrawerStayedOpen,
+          animInlineSaved,
+          animResetCleared,
+          genDrawerStayedOpen,
+          genInlineSaved,
+          edDrawerStayedOpen,
+          edInlineSaved,
+          edResetCleared,
+        };
+      } finally {
+        window.fetch = origFetch;
+      }
+    });
+    assert.equal(promptCustomizationCheck.i2vDefaultHasPlaceholder, true);
+    assert.equal(promptCustomizationCheck.afterSettingsCustom.i2vSystemPrompt, "Overhead battlemap strictly still camera. {prompt}.");
+    assert.equal(promptCustomizationCheck.afterSettingsCustom.i2vNegativePrompt, "monsters, birds, ghosts, morphing");
+    assert.equal(promptCustomizationCheck.settingsBadgeVisible, true, "Customized pill must appear when user edits prompt settings");
+    assert.equal(promptCustomizationCheck.settingsDrawerStayedOpen, true, "Settings prompt drawer must stay open while editing");
+    assert.equal(promptCustomizationCheck.hasAllInpaintInputs, true, "Inpaint & Create prompt customization controls must exist in Settings -> AI");
+    assert.equal(promptCustomizationCheck.animSyncedFromSettings, true, "Animate popup must sync custom prompts from Settings -> AI");
+    assert.equal(promptCustomizationCheck.animDrawerStayedOpen, true, "Animate inline prompt drawer must stay open while typing");
+    assert.equal(promptCustomizationCheck.animInlineSaved, "Custom inline animate prompt: {prompt}");
+    assert.equal(promptCustomizationCheck.animResetCleared, true, "Animate prompt Reset must restore defaults");
+    assert.equal(promptCustomizationCheck.genDrawerStayedOpen, true, "Create-with-AI inline prompt drawer must stay open while typing");
+    assert.equal(promptCustomizationCheck.genInlineSaved, "Top-down crisp ink map of {prompt}");
+    assert.equal(promptCustomizationCheck.edDrawerStayedOpen, true, "Battlemap Editor inline prompt drawer must stay open while typing");
+    assert.equal(promptCustomizationCheck.edInlineSaved, "Fill {tint} mask cleanly with {prompt}");
+    assert.equal(promptCustomizationCheck.edResetCleared, true, "Battlemap Editor prompt Reset must restore defaults");
+
     // Verify FX Brush first-click 2D fallback has ZERO rectangular flash (corner pixels outside brush circle MUST stay transparent)!
     const fxFlashCheck = await page.evaluate(() => {
       const ov = window.TT_BEAMER_PLATFORM_OVERLAY;
@@ -1803,4 +1978,26 @@ test("battlemap versioning: root deletion promotes v2 cleanly so zero versions a
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("ai_i2v_worker build_motion_prompts: honors custom system/negative prompts & anti-creature default guard", async () => {
+  const pyCode = [
+    "import importlib.util, json",
+    "spec = importlib.util.spec_from_file_location('ai_i2v_worker', 'scripts/ai_i2v_worker.py')",
+    "mod = importlib.util.module_from_spec(spec)",
+    "spec.loader.exec_module(mod)",
+    "p_def, n_def = mod.build_motion_prompts('Gentle wind swaying tree canopies', 'forest')",
+    "p_bird, n_bird = mod.build_motion_prompts('Small birds flying over trees', 'forest')",
+    "p_tpl, n_tpl = mod.build_motion_prompts('Swaying pines', 'forest', system_prompt='Locked camera. {prompt} Smooth loop.', negative_prompt='creatures, blur')",
+    "p_app, _ = mod.build_motion_prompts('Flickering torches', 'dungeon', system_prompt='Overhead map')",
+    "print(json.dumps({'p_def': p_def, 'n_def': n_def, 'n_bird': n_bird, 'p_tpl': p_tpl, 'n_tpl': n_tpl, 'p_app': p_app}))",
+  ].join("\n");
+  const out = execFileSync("python3", ["-c", pyCode], { cwd: process.cwd(), encoding: "utf8" });
+  const res = JSON.parse(out.trim());
+  assert.match(res.p_def, /Gentle wind swaying tree canopies/);
+  assert.match(res.n_def, /creatures|animals|birds/i, "Default negative prompt must block unrequested hallucinated creatures");
+  assert.doesNotMatch(res.n_bird, /birds/i, "Negative prompt must allow birds when user explicitly asks for birds");
+  assert.equal(res.p_tpl, "Locked camera. Swaying pines Smooth loop.");
+  assert.equal(res.n_tpl, "creatures, blur");
+  assert.equal(res.p_app, "Overhead map. Flickering torches");
 });

@@ -314,11 +314,14 @@ export function createBattlemapLibraryModal({
     animEtaSec = null;
     render();
     try {
+      const promptTpls = studio?.getPromptTemplates?.()?.custom || {};
       const res = await apiJson("/api/platform/battlemaps/animate", {
         method: "POST",
         body: {
           mapId: targetItem.id,
           prompt: animPrompt.trim(),
+          systemPrompt: promptTpls.i2vSystemPrompt || undefined,
+          negativePrompt: promptTpls.i2vNegativePrompt || undefined,
           versionLabel: animVersionLabel.trim() || undefined,
           modelId: chosenModelId,
           quantization: quantInfo?.quantization || prefs.i2vQuantization || "auto",
@@ -434,10 +437,13 @@ export function createBattlemapLibraryModal({
     genEtaSec = null;
     render();
     try {
+      const promptTpls = studio?.getPromptTemplates?.()?.custom || {};
       const res = await apiJson("/api/platform/battlemaps/generate", {
         method: "POST",
         body: {
           prompt: cleanPrompt,
+          systemPrompt: promptTpls.generateSystemPrompt || undefined,
+          negativePrompt: promptTpls.generateNegativePrompt || undefined,
           title: genTitle.trim() || undefined,
           category: genCategory || "auto",
           aspectRatio: genAspect || "16:9",
@@ -2467,6 +2473,72 @@ export function createBattlemapLibraryModal({
 
     body.append(promptField, chips, metaGrid, fmtGrid, modelBlock);
 
+    // Optional inline System & Negative Prompt customization drawer for Create with AI
+    const genTpls = studio?.getPromptTemplates?.() || { defaults: {}, active: {}, custom: {} };
+    const genPromptDrawer = document.createElement("details");
+    genPromptDrawer.id = "bm-gen-prompt-settings-drawer";
+    genPromptDrawer.className = "bm-prompt-override-drawer";
+    genPromptDrawer.open = Boolean(document.getElementById("bm-gen-prompt-settings-drawer")?.open);
+    const genSum = document.createElement("summary");
+    genSum.className = "ai-prompt-drawer-summary";
+    genSum.append(Object.assign(document.createElement("span"), { textContent: "System & Negative Prompt (Optional)" }));
+    const genCustomBadge = Object.assign(document.createElement("span"), {
+      className: "ai-model-badge is-selected-pill",
+      textContent: "Custom",
+      hidden: !Boolean(genTpls.custom?.generateSystemPrompt || genTpls.custom?.generateNegativePrompt),
+    });
+    genSum.append(genCustomBadge);
+    const genDrawerBody = document.createElement("div");
+    genDrawerBody.className = "ai-prompt-drawer-body";
+    const genSysFld = document.createElement("label");
+    genSysFld.className = "bm-field";
+    genSysFld.innerHTML = "<span>System prompt ({prompt} inserts your description)</span>";
+    const genSysTa = document.createElement("textarea");
+    genSysTa.id = "bm-gen-system-prompt";
+    genSysTa.rows = 3;
+    genSysTa.disabled = genRunning;
+    genSysTa.value = genTpls.active?.generateSystemPrompt || "";
+    const genNegFld = document.createElement("label");
+    genNegFld.className = "bm-field";
+    genNegFld.innerHTML = "<span>Negative prompt</span>";
+    const genNegTa = document.createElement("textarea");
+    genNegTa.id = "bm-gen-negative-prompt";
+    genNegTa.rows = 2;
+    genNegTa.disabled = genRunning;
+    genNegTa.value = genTpls.active?.generateNegativePrompt || "";
+    const syncGenPromptPrefs = () => {
+      const sv = genSysTa.value.trim();
+      const nv = genNegTa.value.trim();
+      const sCustom = (sv && sv !== genTpls.defaults?.generateSystemPrompt) ? sv : "";
+      const nCustom = (nv && nv !== genTpls.defaults?.generateNegativePrompt) ? nv : "";
+      studio?.setPref?.("generateSystemPrompt", sCustom, { silent: true });
+      studio?.setPref?.("generateNegativePrompt", nCustom, { silent: true });
+      genCustomBadge.hidden = !Boolean(sCustom || nCustom);
+    };
+    genSysTa.addEventListener("input", syncGenPromptPrefs);
+    genSysTa.addEventListener("change", syncGenPromptPrefs);
+    genNegTa.addEventListener("input", syncGenPromptPrefs);
+    genNegTa.addEventListener("change", syncGenPromptPrefs);
+    genSysFld.append(genSysTa);
+    genNegFld.append(genNegTa);
+
+    const genResetBtn = document.createElement("button");
+    genResetBtn.id = "bm-gen-prompts-reset";
+    genResetBtn.type = "button";
+    genResetBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    genResetBtn.textContent = "Reset to defaults";
+    genResetBtn.disabled = genRunning;
+    genResetBtn.addEventListener("click", () => {
+      studio?.setPref?.("generateSystemPrompt", "", { silent: true });
+      studio?.setPref?.("generateNegativePrompt", "", { silent: true });
+      genSysTa.value = genTpls.defaults?.generateSystemPrompt || "";
+      genNegTa.value = genTpls.defaults?.generateNegativePrompt || "";
+      genCustomBadge.hidden = true;
+    });
+    genDrawerBody.append(genSysFld, genNegFld, genResetBtn);
+    genPromptDrawer.append(genSum, genDrawerBody);
+    body.append(genPromptDrawer);
+
     if (genRunning) {
       const progBox = document.createElement("div");
       progBox.className = "xeno-voice-install-progress-box";
@@ -2651,7 +2723,7 @@ export function createBattlemapLibraryModal({
     newVerIn.id = "bm-anim-version-label";
     newVerIn.type = "text";
     newVerIn.maxLength = 80;
-    newVerIn.placeholder = "e.g. Animated · Wind & Birds";
+    newVerIn.placeholder = "e.g. Animated · Wind & Sunlight";
     newVerIn.value = animVersionLabel;
     newVerIn.disabled = animRunning;
     newVerIn.addEventListener("input", () => { animVersionLabel = newVerIn.value; });
@@ -2699,11 +2771,11 @@ export function createBattlemapLibraryModal({
     const promptField = document.createElement("label");
     promptField.className = "bm-field";
     const pLbl = document.createElement("span");
-    pLbl.textContent = "What should move? (describe specific details like swaying trees, flying birds, water ripples)";
+    pLbl.textContent = "What should move? (describe environmental details like swaying trees, drifting mist, water ripples)";
     const promptIn = document.createElement("textarea");
     promptIn.id = "bm-anim-prompt";
     promptIn.rows = 3;
-    promptIn.placeholder = "e.g. Gentle wind swaying tree canopies, tiny birds flying across the clearing, soft dappled sunlight…";
+    promptIn.placeholder = "e.g. Gentle wind swaying tree canopies, drifting mist, soft dappled sunlight…";
     promptIn.value = animPrompt;
     promptIn.disabled = animRunning;
     promptIn.addEventListener("input", () => { animPrompt = promptIn.value; });
@@ -2795,6 +2867,73 @@ export function createBattlemapLibraryModal({
     modelBlock.append(modelHead, modelSel);
 
     body.append(promptField, chips, optGrid, modelBlock);
+
+    // Optional inline System & Negative Prompt customization drawer for AI Animate
+    const animTpls = studio?.getPromptTemplates?.() || { defaults: {}, active: {}, custom: {} };
+    const animPromptDrawer = document.createElement("details");
+    animPromptDrawer.id = "bm-anim-prompt-settings-drawer";
+    animPromptDrawer.className = "bm-prompt-override-drawer";
+    animPromptDrawer.open = Boolean(document.getElementById("bm-anim-prompt-settings-drawer")?.open);
+    const animSum = document.createElement("summary");
+    animSum.className = "ai-prompt-drawer-summary";
+    animSum.append(Object.assign(document.createElement("span"), { textContent: "System & Negative Prompt (Optional)" }));
+    const animCustomBadge = Object.assign(document.createElement("span"), {
+      className: "ai-model-badge is-selected-pill",
+      textContent: "Custom",
+      hidden: !Boolean(animTpls.custom?.i2vSystemPrompt || animTpls.custom?.i2vNegativePrompt),
+    });
+    animSum.append(animCustomBadge);
+    const animDrawerBody = document.createElement("div");
+    animDrawerBody.className = "ai-prompt-drawer-body";
+
+    const animSysFld = document.createElement("label");
+    animSysFld.className = "bm-field";
+    animSysFld.innerHTML = "<span>System prompt ({prompt} inserts your motion text)</span>";
+    const animSysTa = document.createElement("textarea");
+    animSysTa.id = "bm-anim-system-prompt";
+    animSysTa.rows = 3;
+    animSysTa.disabled = animRunning;
+    animSysTa.value = animTpls.active?.i2vSystemPrompt || "";
+    const animNegFld = document.createElement("label");
+    animNegFld.className = "bm-field";
+    animNegFld.innerHTML = "<span>Negative prompt (things to avoid)</span>";
+    const animNegTa = document.createElement("textarea");
+    animNegTa.id = "bm-anim-negative-prompt";
+    animNegTa.rows = 3;
+    animNegTa.disabled = animRunning;
+    animNegTa.value = animTpls.active?.i2vNegativePrompt || "";
+    const syncAnimPromptPrefs = () => {
+      const sv = animSysTa.value.trim();
+      const nv = animNegTa.value.trim();
+      const sCustom = (sv && sv !== animTpls.defaults?.i2vSystemPrompt) ? sv : "";
+      const nCustom = (nv && nv !== animTpls.defaults?.i2vNegativePrompt) ? nv : "";
+      studio?.setPref?.("i2vSystemPrompt", sCustom, { silent: true });
+      studio?.setPref?.("i2vNegativePrompt", nCustom, { silent: true });
+      animCustomBadge.hidden = !Boolean(sCustom || nCustom);
+    };
+    animSysTa.addEventListener("input", syncAnimPromptPrefs);
+    animSysTa.addEventListener("change", syncAnimPromptPrefs);
+    animNegTa.addEventListener("input", syncAnimPromptPrefs);
+    animNegTa.addEventListener("change", syncAnimPromptPrefs);
+    animSysFld.append(animSysTa);
+    animNegFld.append(animNegTa);
+
+    const animResetBtn = document.createElement("button");
+    animResetBtn.id = "bm-anim-prompts-reset";
+    animResetBtn.type = "button";
+    animResetBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    animResetBtn.textContent = "Reset to defaults";
+    animResetBtn.disabled = animRunning;
+    animResetBtn.addEventListener("click", () => {
+      studio?.setPref?.("i2vSystemPrompt", "", { silent: true });
+      studio?.setPref?.("i2vNegativePrompt", "", { silent: true });
+      animSysTa.value = animTpls.defaults?.i2vSystemPrompt || "";
+      animNegTa.value = animTpls.defaults?.i2vNegativePrompt || "";
+      animCustomBadge.hidden = true;
+    });
+    animDrawerBody.append(animSysFld, animNegFld, animResetBtn);
+    animPromptDrawer.append(animSum, animDrawerBody);
+    body.append(animPromptDrawer);
 
     if (animRunning) {
       const progBox = document.createElement("div");

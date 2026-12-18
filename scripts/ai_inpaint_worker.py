@@ -767,21 +767,27 @@ class InpaintEngine:
 
         expanded_subject = expand_battlemap_prompt(prompt_raw)
         mask_guide_img, tint_name = build_soft_mask_guide(work_img, work_mask)
+        custom_sys = str(req.get("systemPrompt") or "").strip()
+        custom_neg = str(req.get("negativePrompt") or "").strip()
 
         # 100% generic, biome-agnostic single-image prompt: forces full replacement of the
         # translucent-tinted area (no untouched twin to copy from!) while keeping crossed edges
         # clearly visible through the feathered highlight so boundary elements finish organically.
-        prompt_styled = (
-            f"Replace the entire {tint_name} tinted area of this top-down 2D tabletop battlemap with "
-            f"{expanded_subject}, completely removing all {tint_name} tint so only natural map artwork remains. "
-            f"Fill the full tinted space with compact, realistically miniature-scaled top-down features "
-            f"strictly proportioned to neighboring map objects and any square grid (strictly 90-degree flat "
-            f"bird's-eye overhead view looking straight down, never oversized or tilted). "
-            f"Match the surrounding map's exact illustration style, ink linework, texture density, color palette, "
-            f"directional lighting, and cast ground shadows. Where the tinted boundary crosses existing structures "
-            f"or overhanging elements, blend and finish their edges organically with zero straight cuts or hard seams, "
-            f"while leaving everything outside the tinted region unchanged."
-        )
+        if custom_sys:
+            tpl = custom_sys.replace("{tint}", tint_name)
+            prompt_styled = tpl.replace("{prompt}", expanded_subject) if "{prompt}" in tpl else f"{tpl.rstrip('. ')}. {expanded_subject}"
+        else:
+            prompt_styled = (
+                f"Replace the entire {tint_name} tinted area of this top-down 2D tabletop battlemap with "
+                f"{expanded_subject}, completely removing all {tint_name} tint so only natural map artwork remains. "
+                f"Fill the full tinted space with compact, realistically miniature-scaled top-down features "
+                f"strictly proportioned to neighboring map objects and any square grid (strictly 90-degree flat "
+                f"bird's-eye overhead view looking straight down, never oversized or tilted). "
+                f"Match the surrounding map's exact illustration style, ink linework, texture density, color palette, "
+                f"directional lighting, and cast ground shadows. Where the tinted boundary crosses existing structures "
+                f"or overhanging elements, blend and finish their edges organically with zero straight cuts or hard seams, "
+                f"while leaving everything outside the tinted region unchanged."
+            )
 
         infer_start = time.monotonic()
 
@@ -830,7 +836,7 @@ class InpaintEngine:
                 call_kwargs["negative_prompt"] = " "
             else:
                 call_kwargs["true_cfg_scale"] = 4.0
-                call_kwargs["negative_prompt"] = (
+                call_kwargs["negative_prompt"] = custom_neg or (
                     "pink tint, magenta highlight, cyan tint, red border, straight cut edge, hard seam, pasted sticker, "
                     "oversized object, mismatched style, mismatched scale, mismatched colors, isometric, 3d perspective, side view, blurry, text, watermark"
                 )
@@ -948,14 +954,20 @@ class InpaintEngine:
             if include_grid
             else ""
         )
+        custom_sys = str(req.get("systemPrompt") or "").strip()
+        custom_neg = str(req.get("negativePrompt") or "").strip()
         # Keep the wrapper strictly genre-neutral and positively phrased (FLUX.2 Klein runs at
         # guidance_scale=1.0 without negative prompting, so phrases like "no characters" or
         # "natural textures / sunlight" actually inject unwanted figures, borders, or trees!).
-        prompt_styled = (
-            f"Strictly 90-degree vertical top-down overhead map view looking straight down at {prompt_raw}. "
-            f"Uninhabited empty scene, edge-to-edge full-bleed flat orthographic overhead ground view, "
-            f"highly detailed authentic surfaces, lighting, and atmosphere strictly matching the described setting.{grid_clause}"
-        )
+        if custom_sys:
+            base_prompt = custom_sys.replace("{prompt}", prompt_raw) if "{prompt}" in custom_sys else f"{custom_sys.rstrip('. ')}. {prompt_raw}"
+            prompt_styled = f"{base_prompt}{grid_clause}"
+        else:
+            prompt_styled = (
+                f"Strictly 90-degree vertical top-down overhead map view looking straight down at {prompt_raw}. "
+                f"Uninhabited empty scene, edge-to-edge full-bleed flat orthographic overhead ground view, "
+                f"highly detailed authentic surfaces, lighting, and atmosphere strictly matching the described setting.{grid_clause}"
+            )
 
         infer_start = time.monotonic()
 
@@ -1005,7 +1017,7 @@ class InpaintEngine:
                 call_kwargs["negative_prompt"] = " "
             else:
                 call_kwargs["true_cfg_scale"] = 4.0
-                call_kwargs["negative_prompt"] = (
+                call_kwargs["negative_prompt"] = custom_neg or (
                     "isometric, 3d perspective, tilted angle, side view, characters, people, miniatures, "
                     "text, watermark, frame, border, blurry"
                 )

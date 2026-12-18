@@ -132,6 +132,21 @@ const INPAINT_SPEED_MODES = Object.freeze([
   { id: "quality", label: "High Detail (Extra Steps · 1024px)", shortLabel: "High Detail", desc: "Full 1024px resolution with extra refinement steps (8-step FLUX.2 / 20-step full CFG Qwen) — maximum fine detail, slower." },
 ]);
 
+const DEFAULT_AI_PROMPTS = Object.freeze({
+  i2vSystemPrompt:
+    "Fixed overhead top-down view. {prompt}. Smooth, natural environmental motion strictly on elements already present in the scene while the overhead camera stays steady.",
+  i2vNegativePrompt:
+    "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain, camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark, animals, birds, insects, creatures, monsters, people, characters, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects",
+  inpaintSystemPrompt:
+    "Replace the entire {tint} tinted area of this top-down 2D tabletop battlemap with {prompt}, completely removing all {tint} tint so only natural map artwork remains. Fill the full tinted space with compact, realistically miniature-scaled top-down features strictly proportioned to neighboring map objects and any square grid (strictly 90-degree flat bird's-eye overhead view looking straight down, never oversized or tilted). Match the surrounding map's exact illustration style, ink linework, texture density, color palette, directional lighting, and cast ground shadows. Where the tinted boundary crosses existing structures or overhanging elements, blend and finish their edges organically with zero straight cuts or hard seams, while leaving everything outside the tinted region unchanged.",
+  inpaintNegativePrompt:
+    "pink tint, magenta highlight, cyan tint, red border, straight cut edge, hard seam, pasted sticker, oversized object, mismatched style, mismatched scale, mismatched colors, isometric, 3d perspective, side view, blurry, text, watermark",
+  generateSystemPrompt:
+    "Strictly 90-degree vertical top-down overhead map view looking straight down at {prompt}. Uninhabited empty scene, edge-to-edge full-bleed flat orthographic overhead ground view, highly detailed authentic surfaces, lighting, and atmosphere strictly matching the described setting.",
+  generateNegativePrompt:
+    "isometric, 3d perspective, tilted angle, side view, characters, people, miniatures, text, watermark, frame, border, blurry",
+});
+
 function formatEtaBadge(etaSec) {
   const s = Math.round(Number(etaSec));
   if (!Number.isFinite(s) || s <= 0 || s > 86400) return "";
@@ -214,10 +229,16 @@ function loadPrefs() {
     i2vModel: "wan22-ti2v-5b",
     i2vQuantization: "auto",
     i2vLoopStrategy: "flf2v-native",
+    i2vSystemPrompt: "",
+    i2vNegativePrompt: "",
     inpaintEnabled: false,
     inpaintModel: "flux2-klein-4b",
     inpaintQuantization: "auto",
     inpaintSpeedMode: "fast",
+    inpaintSystemPrompt: "",
+    inpaintNegativePrompt: "",
+    generateSystemPrompt: "",
+    generateNegativePrompt: "",
   };
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
@@ -933,9 +954,12 @@ function makeModelCard(model, { selectedId, onSelect, onInstall, onRemove }) {
 function renderStudioModulePanel(modKey) {
   const host = document.getElementById(`ai-module-panel-${modKey}`);
   if (!host) return;
+  const isI2v = modKey === "i2v";
+  const existingDrawer = document.getElementById(isI2v ? "ai-i2v-prompt-drawer" : "ai-inpaint-prompt-drawer");
+  const keepPromptDrawerOpen = Boolean(existingDrawer?.open);
+
   host.replaceChildren();
 
-  const isI2v = modKey === "i2v";
   const rep = hwState.report;
   const modHw = rep?.modules?.[modKey] || null;
   const models = getModelsForModule(modKey);
@@ -1227,6 +1251,89 @@ function renderStudioModulePanel(modKey) {
     perfBox.append(stratField);
   }
 
+  // Collapsible System & Negative Prompt customization drawer (optional power-user controls, 1-click Reset!)
+  const promptDrawer = document.createElement("details");
+  promptDrawer.id = isI2v ? "ai-i2v-prompt-drawer" : "ai-inpaint-prompt-drawer";
+  promptDrawer.className = "ai-prompt-settings-drawer";
+  promptDrawer.open = keepPromptDrawerOpen;
+  const drawerFields = isI2v
+    ? [
+      { key: "i2vSystemPrompt", id: "ai-i2v-system-prompt", label: "System prompt template", hint: "Use {prompt} where your motion description is inserted.", rows: 3 },
+      { key: "i2vNegativePrompt", id: "ai-i2v-negative-prompt", label: "Negative prompt", hint: "Elements the video model should avoid generating.", rows: 3 },
+    ]
+    : [
+      { key: "inpaintSystemPrompt", id: "ai-inpaint-system-prompt", label: "Inpaint system prompt", hint: "Use {prompt} for your edit text and {tint} for the mask guide color.", rows: 4 },
+      { key: "inpaintNegativePrompt", id: "ai-inpaint-negative-prompt", label: "Inpaint negative prompt", hint: "Applied by models with negative CFG (e.g. Qwen High Detail).", rows: 2 },
+      { key: "generateSystemPrompt", id: "ai-generate-system-prompt", label: "Create-from-prompt system prompt", hint: "Use {prompt} where your battlemap description is inserted.", rows: 3 },
+      { key: "generateNegativePrompt", id: "ai-generate-negative-prompt", label: "Create-from-prompt negative prompt", hint: "Applied by models with negative CFG.", rows: 2 },
+    ];
+  const hasAnyCustomPrompt = () => drawerFields.some(f => Boolean(String(prefs[f.key] || "").trim()));
+
+  const summary = document.createElement("summary");
+  summary.className = "ai-prompt-drawer-summary";
+  const sumTitle = document.createElement("span");
+  sumTitle.textContent = "System & Negative Prompts (Optional)";
+  const customBadge = document.createElement("span");
+  customBadge.className = "ai-model-badge is-selected-pill";
+  customBadge.textContent = "Customized";
+  customBadge.hidden = !hasAnyCustomPrompt();
+  summary.append(sumTitle, customBadge);
+
+  const drawerBody = document.createElement("div");
+  drawerBody.className = "ai-prompt-drawer-body";
+  const fieldInputs = [];
+  for (const f of drawerFields) {
+    const fld = document.createElement("label");
+    fld.className = "ai-studio-field";
+    const lbl = document.createElement("span");
+    lbl.textContent = f.label;
+    const ta = document.createElement("textarea");
+    ta.id = f.id;
+    ta.className = "ai-prompt-textarea";
+    ta.rows = f.rows;
+    ta.value = String(prefs[f.key] || "").trim() || DEFAULT_AI_PROMPTS[f.key] || "";
+    ta.placeholder = DEFAULT_AI_PROMPTS[f.key] || "";
+    const commitField = () => {
+      const val = ta.value.trim();
+      prefs[f.key] = (val && val !== DEFAULT_AI_PROMPTS[f.key]) ? val : "";
+      savePrefs(prefs);
+      customBadge.hidden = !hasAnyCustomPrompt();
+    };
+    ta.addEventListener("input", commitField);
+    ta.addEventListener("change", () => {
+      commitField();
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    });
+    const hint = document.createElement("small");
+    hint.className = "ai-speed-hint";
+    hint.textContent = f.hint;
+    fld.append(lbl, ta, hint);
+    drawerBody.append(fld);
+    fieldInputs.push({ f, ta });
+  }
+
+  const resetRow = document.createElement("div");
+  resetRow.className = "ai-prompt-drawer-actions";
+  const resetBtn = document.createElement("button");
+  resetBtn.id = isI2v ? "ai-i2v-prompts-reset" : "ai-inpaint-prompts-reset";
+  resetBtn.type = "button";
+  resetBtn.className = "rd-btn rd-btn-ghost ai-card-action-btn";
+  resetBtn.textContent = "Reset to defaults";
+  resetBtn.addEventListener("click", () => {
+    for (const { f, ta } of fieldInputs) {
+      prefs[f.key] = "";
+      ta.value = DEFAULT_AI_PROMPTS[f.key] || "";
+    }
+    savePrefs(prefs);
+    customBadge.hidden = true;
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  });
+  resetRow.append(resetBtn);
+  drawerBody.append(resetRow);
+
+  promptDrawer.append(summary, drawerBody);
+  perfBox.append(promptDrawer);
+
   card.append(headRow, optInRow, modelSection, perfBox);
   host.append(intro, banner, card);
 }
@@ -1331,12 +1438,30 @@ function getQuantizationInfo(modKey = "inpaint", modelId = null) {
   };
 }
 
-function setPref(key, value) {
+function getPromptTemplates() {
+  const keys = Object.keys(DEFAULT_AI_PROMPTS);
+  const active = {};
+  const custom = {};
+  for (const k of keys) {
+    const val = String(prefs[k] || "").trim();
+    custom[k] = val;
+    active[k] = val || DEFAULT_AI_PROMPTS[k];
+  }
+  return {
+    defaults: { ...DEFAULT_AI_PROMPTS },
+    custom,
+    active,
+  };
+}
+
+function setPref(key, value, { silent = false } = {}) {
   if (!(key in prefs)) return;
   prefs[key] = value;
   savePrefs(prefs);
   renderActiveStudioPanels();
-  window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  if (!silent) {
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+  }
 }
 
 function bootAiStudioSettings() {
@@ -1385,6 +1510,7 @@ if (typeof window !== "undefined") {
     getHardwareReport: () => hwState.report,
     getModelsStatus: () => modelsState.status,
     getPrefs: () => ({ ...prefs }),
+    getPromptTemplates,
     setPref,
     getQuantizationInfo,
   };
