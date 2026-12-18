@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import {
   detectAndTrackFiguresFromFrames,
@@ -354,4 +357,95 @@ test("server.mjs detectBaseObjects is archived cleanly in v2.3.0 and preserved i
   assert.ok(!srvSrc.includes("getCameraCalibrationMapForBoard"), "Undefined helper typo must not exist in server.mjs");
   assert.match(srvSrc, /detectBaseObjects:[\s\S]*?archived:\s*true/);
   assert.match(archSrc, /detectBaseObjects:[\s\S]*?getPlatformCameraCalibrationMap\(targetBoardId\)/);
+});
+
+test("Board-switch never triggers false 'Unsaved on /output/' from /ssr or inactive align mode", async (t) => {
+  // 1) Static contract checks for all 4 client-side guards
+  const persistSrc = fs.readFileSync(path.join(process.cwd(), "src/app/runtime/viewport/runtime-projection-profile-persistence.js"), "utf8");
+  const liveSyncSrc = fs.readFileSync(path.join(process.cwd(), "src/app/runtime/live-sync/runtime-live-sync-core.js"), "utf8");
+  const outputSyncSrc = fs.readFileSync(path.join(process.cwd(), "src/app/runtime/output-receiver/output-live-sync.js"), "utf8");
+  const projObjSrc = fs.readFileSync(path.join(process.cwd(), "src/app/runtime/ui/projection-objects.js"), "utf8");
+
+  assert.match(persistSrc, /function _isInteractiveOutputClient\(\)[\s\S]*?pathname !== "\/ssr"/, "/ssr must never POST /api/align-mode-dirty");
+  assert.ok((liveSyncSrc.match(/captureRemoteBaseline/g) || []).length >= 4, "runtime-live-sync-core must capture remote baseline on all grid apply paths");
+  assert.match(outputSyncSrc, /captureRemoteBaseline/, "output-live-sync must capture remote baseline on baseline grid snapshots");
+  assert.match(projObjSrc, /Boolean\(frames\.get\(frame\.boardId\)\?\.alignmentDirty\)\s*!==\s*Boolean\(frame\.alignmentDirty\)/, "projection-objects must coerce alignmentDirty to boolean before flagging dirtyChanged");
+
+  // 2) Live server E2E: /api/align-mode-dirty ignores dirty=true while alignMode is OFF,
+  //    accepts dirty=true while alignMode is ON, and board-switch resets dirty to false.
+  const port = await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ttb-dirty-guard-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const proc = spawn(process.execPath, ["server.mjs"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: "127.0.0.1",
+      TT_BEAMER_SSR_ENABLE: "0",
+      TT_BEAMER_VISION_AUTOSTART: "0",
+      TT_BEAMER_LIVE_LOG_PATH: path.join(tmpDir, "live-sync.jsonl"),
+    },
+    stdio: "ignore",
+  });
+  t.after(() => { try { proc.kill("SIGTERM"); } catch {} });
+
+  const base = `http://127.0.0.1:${port}`;
+  let ready = false;
+  for (let i = 0; i < 40; i++) {
+    try { if ((await fetch(`${base}/api/health`)).ok) { ready = true; break; } } catch {}
+    await new Promise(r => setTimeout(r, 150));
+  }
+  assert.equal(ready, true, "server did not start in time");
+
+  // Switch board with alignMode=false
+  await fetch(`${base}/api/live/command`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mutationType: "context-update", payload: { selectedBoard: "nemesis-board-b", selectedLayout: "nemesis-board-b" } }),
+  });
+
+  // Stale dirty=true POST while alignMode=false MUST be ignored
+  const ignoredRes = await fetch(`${base}/api/align-mode-dirty`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dirty: true }),
+  });
+  const ignoredJson = await ignoredRes.json();
+  assert.equal(ignoredRes.status, 200);
+  assert.equal(ignoredJson.alignModeDirtyOnOutput, false, "dirty=true must be ignored while alignMode is false");
+  assert.equal(ignoredJson.ignored, "align-mode-inactive");
+
+  // Wait past 100ms rate limit, enable alignMode=true, then dirty=true MUST be accepted
+  await new Promise(r => setTimeout(r, 130));
+  await fetch(`${base}/api/live/command`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mutationType: "context-update", payload: { alignMode: true } }),
+  });
+  const activeRes = await fetch(`${base}/api/align-mode-dirty`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dirty: true }),
+  });
+  const activeJson = await activeRes.json();
+  assert.equal(activeRes.status, 200);
+  assert.equal(activeJson.alignModeDirtyOnOutput, true, "dirty=true must be accepted while alignMode is active");
+
+  // Board switch clears dirty back to false
+  await fetch(`${base}/api/live/command`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mutationType: "context-update", payload: { selectedBoard: "nemesis-board-a", selectedLayout: "nemesis-board-a" } }),
+  });
+  const snapRes = await fetch(`${base}/api/live/snapshot`);
+  const snapJson = await snapRes.json();
+  assert.equal(snapJson.session?.snapshot?.alignModeDirtyOnOutput, false, "board switch must clear alignModeDirtyOnOutput");
 });

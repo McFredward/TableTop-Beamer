@@ -2682,6 +2682,7 @@ function applyLiveMutation({
     // so resolveEffectiveCodec reads the new board; restart SSR only if the
     // effective codec actually changed.
     if (nextBoardForCodec && nextBoardForCodec !== prevBoardForCodec) {
+      _setAlignModeDirty(false, "board-switch");
       projectionObjects.changeBoard();
       const boardDef = readConfiguredBoard(nextBoardForCodec);
       let pickName = sanitizeProfileName(boardDef?.lastUsedProfileName) ?? null;
@@ -7698,6 +7699,16 @@ const server = createServer(async (req, res) => {
       // The prefix `[align-mode-dirty] received dirty=` is grep-asserted by
       // test_phase36_align_handles.py::test_t9_dirty_flag_visible_on_dashboard.
       console.log(`[align-mode-dirty] received dirty=${Boolean(dirty)} from=http-post`);
+      // Never accept dirty=true while align mode is OFF (e.g. stale or
+      // board-switch race while no align handles are even mounted).
+      if (dirty && !liveSessionState.snapshot.alignMode) {
+        sendJson(res, 200, {
+          ok: true,
+          alignModeDirtyOnOutput: false,
+          ignored: "align-mode-inactive",
+        });
+        return;
+      }
       // Heartbeat semantics (D-06): if a still-dirty POST arrives during the grace window,
       // reset the timer so the flag stays set as long as /output/ keeps reporting dirty.
       if (dirty && _alignModeDirtyGraceTimer) {

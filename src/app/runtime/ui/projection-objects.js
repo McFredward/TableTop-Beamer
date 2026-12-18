@@ -942,7 +942,7 @@ window.TT_BEAMER_PROJECTION_OBJECTS = {
   setCalibrationPreview(frame) { calibrationPreview = frame; },
   apply(frame) {
     if (frame?.boardId) {
-      const dirtyChanged = frames.get(frame.boardId)?.alignmentDirty !== frame.alignmentDirty;
+      const dirtyChanged = Boolean(frames.get(frame.boardId)?.alignmentDirty) !== Boolean(frame.alignmentDirty);
       frames.set(frame.boardId, frame);
       if (dirtyChanged) window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.recomputeDirtyOnly();
     }

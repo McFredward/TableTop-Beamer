@@ -318,7 +318,7 @@
     // unconditional POST(true). With a loaded profile, POST(isDirty())
     // — accurate to the current divergence state, including
     // undo-to-baseline (→ false → dashboard unlocks).
-    if (ctx?.outputRole === ctx?.OUTPUT_ROLE_FINAL) {
+    if (_isInteractiveOutputClient()) {
       const hasLoadedProfile = _loadedProfileSnapshot !== null;
       const nextDirty = hasLoadedProfile ? isDirty() : true;
       void _postAlignModeDirtyToServer(nextDirty);
@@ -893,9 +893,19 @@
     }
   }
 
+  function _isInteractiveOutputClient() {
+    if (!ctx || ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL) return false;
+    // The hidden headless /ssr render tab runs index.html with OUTPUT_ROLE_FINAL
+    // solely to stream WebRTC frames; it has no interactive align handles and
+    // must never assert "Unsaved on /output/" to the dashboard.
+    const pathname = typeof window !== "undefined" ? window.location?.pathname?.replace(/\/$/, "") : "";
+    return pathname !== "/ssr";
+  }
+
   function _maybeStartOutputDirtyBroadcaster() {
-    // Only on /output/ (D-04). The dashboard never authoritatively writes the dirty flag.
-    if (!ctx || ctx.outputRole !== ctx.OUTPUT_ROLE_FINAL) return;
+    // Only on interactive /output/ (D-04). Neither the dashboard nor the hidden /ssr tab
+    // authoritatively writes the /output/ dirty flag.
+    if (!_isInteractiveOutputClient()) return;
     // Subscribe to the local dirty listener (added by plan 27-02 task 1).
     addDirtyListener((dirty) => {
       // Fire-and-forget POST. The 100 ms server rate limit prevents oscillation issues.
