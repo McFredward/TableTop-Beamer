@@ -43,10 +43,10 @@ templates, and optional local GPU AI.
 TableTop Beamer turns a ceiling-mounted short-throw projector into a live visual
 layer for real tabletops, built around two dedicated modes inside one app:
 
-| Mode | Best for | What it projects |
+| Mode | Use case | Highlights |
 |---|---|---|
-| **Board Games** | Physical board games (*Nemesis*, *Nemesis: Lockdown*, *Frostpunk*, or any custom board) | Room-fitted animations, weather, alarms, fires, lights, backdrops, and sound — plus optional camera auto-alignment, piece-reactive effects, and an AI Intruder Player for Nemesis |
-| **Tabletop RPGs &amp; Wargames** | *D&amp;D*, *Pathfinder*, skirmish games, and tabletop wargaming with real miniatures &amp; 3D terrain | Static or looping video battlemaps, Fog of War, animated FX brushes (fire, ice, blood, arcane, water, poison, smoke), physical-scale measurements &amp; spell templates (inches/cm), terrain cutouts, built-in map discovery, and optional 100% local GPU AI map tools |
+| **Board Games** | Physical boards (*Nemesis*, *Frostpunk*, or any custom board) | Room effects, weather, alarms, sound, optional camera automation |
+| **Tabletop RPGs &amp; Wargames** | Miniatures &amp; 3D terrain (*D&amp;D*, *Pathfinder*, skirmish) | Battlemaps, Fog of War, FX brushes, scale tools, optional local AI |
 
 **Board Games**
 
