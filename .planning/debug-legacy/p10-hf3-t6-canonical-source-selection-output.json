@@ -1,9 +1,0 @@
-{
-  "suite": "p10-hf3-t6-canonical-source-selection",
-  "boardId": "nemesis-lockdown-a",
-  "expectedSelectedPlayAreaId": "canonical-source-area",
-  "controlSelectedPlayAreaId": "canonical-source-area",
-  "finalSelectedPlayAreaId": "canonical-source-area",
-  "sourceParity": true,
-  "result": "PASS"
-}

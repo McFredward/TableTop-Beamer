@@ -48,52 +48,52 @@ layer for real tabletops, built around two dedicated modes inside one app:
 | **Board Games** | Physical board games (*Nemesis*, *Nemesis: Lockdown*, *Frostpunk*, or any custom board) | Room-fitted animations, weather, alarms, fires, lights, backdrops, and sound — plus optional camera auto-alignment, piece-reactive effects, and an AI Intruder Player for Nemesis |
 | **Tabletop RPGs &amp; Wargames** | *D&amp;D*, *Pathfinder*, skirmish games, and tabletop wargaming with real miniatures &amp; 3D terrain | Static or looping video battlemaps, Fog of War, animated FX brushes (fire, ice, blood, arcane, water, poison, smoke), physical-scale measurements &amp; spell templates (inches/cm), terrain cutouts, built-in map discovery, and optional 100% local GPU AI map tools |
 
-### Board Games at a glance
+**Board Games**
 
 <table>
   <tr>
     <td align="center" width="50%">
       <img
         src="readme-assets/example_board.gif"
-        width="250"
+        width="230"
         alt="Nemesis live camera-reactive tabletop scene: moving a physical fire token extinguishes the projected fire and ignites it in the new room"
       />
       <br />
-      <sub><strong>Nemesis</strong> — camera-reactive fire and room effects on the physical board</sub>
+      <sub><strong>Nemesis</strong><br />Camera-reactive fire and room effects</sub>
     </td>
     <td align="center" width="50%">
       <img
         src="readme-assets/example_board_frostpunk.gif"
-        width="250"
+        width="230"
         alt="Frostpunk tabletop scene with projected snowstorm and glowing generator tower"
       />
       <br />
-      <sub><strong>Frostpunk</strong> — projected snowstorm and glowing generator tower</sub>
+      <sub><strong>Frostpunk</strong><br />Projected snowstorm and glowing generator</sub>
     </td>
   </tr>
 </table>
 
-### Tabletop RPGs &amp; Wargames at a glance
+**Tabletop RPGs &amp; Wargames**
 
 <table>
   <tr>
     <td align="center" width="50%">
       <img
         src="readme-assets/rpg-fog-fx.gif"
-        width="420"
+        width="380"
         alt="Tabletop RPG battlemap projected onto a real table with physical miniatures, live Fog of War reveal, and painted Fire, Ice, Blood, and Arcane FX"
       />
       <br />
-      <sub><strong>Fog of War &amp; FX Brush</strong> — reveal areas and paint live effects around real miniatures</sub>
+      <sub><strong>Fog of War &amp; FX Brush</strong><br />Live fog and effects around real miniatures</sub>
     </td>
     <td align="center" width="50%">
       <img
         src="readme-assets/rpg-tools-scale.gif"
-        width="420"
+        width="380"
         alt="Calibrated physical-scale spell radius, cone template, black 3D terrain cutout, and live inch measurement projected onto a real table"
       />
       <br />
-      <sub><strong>Physical-scale tools</strong> — real-world inch/cm spell templates, 3D terrain cutouts, and ruler</sub>
+      <sub><strong>Physical-scale tools</strong><br />Real inch/cm templates, cutouts, and ruler</sub>
     </td>
   </tr>
 </table>
@@ -113,14 +113,14 @@ Everything runs in two synced browser views served from your PC:
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="./readme-assets/tab_animations.gif" width="420" alt="Control dashboard view" />
+      <img src="./readme-assets/tab_animations.gif" width="380" alt="Control dashboard view" />
       <br />
       <sub><strong>Control dashboard</strong> (<code>/</code>)</sub>
     </td>
     <td align="center" width="50%">
-      <img src="./readme-assets/output_mode.gif" width="420" alt="Fullscreen projector output view" />
+      <img src="./readme-assets/output_mode.gif" width="380" alt="Fullscreen projector output view" />
       <br />
-      <sub><strong>Projector output view</strong> (<code>/output</code>)</sub>
+      <sub><strong>Projector output</strong> (<code>/output</code>)</sub>
     </td>
   </tr>
 </table>
@@ -129,7 +129,7 @@ All open browsers stay in sync in real time, so a GM on a tablet and players on
 phones can interact with the table at the same time:
 
 <div align="center">
-  <img src="./readme-assets/rpg-multi-device.gif" width="640" alt="Live-synced tablet dashboard and smartphone fullscreen touch view controlling effects on the same battlemap" />
+  <img src="./readme-assets/rpg-multi-device.gif" width="600" alt="Live-synced tablet dashboard and smartphone fullscreen touch view controlling effects on the same battlemap" />
   <br />
   <sub><em>Live-synced tablet dashboard and smartphone fullscreen touch view over local Wi-Fi.</em></sub>
 </div>
@@ -142,36 +142,36 @@ Click any preview to watch the full demo videos and write-ups on Reddit:
   <tr>
     <td align="center" width="50%">
       <a href="https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/">
-        <img src="readme-assets/video-thumb-v22-update.jpg" width="380" alt="Watch the v2.2 update video on Reddit" />
+        <img src="readme-assets/video-thumb-v22-update.jpg" width="360" alt="Watch the v2.2 update video on Reddit" />
       </a>
       <br />
       <a href="https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/"><strong>v2.2 update &amp; how it's built</strong></a>
       <br />
-      <sub>Nemesis: Lockdown automation, synthetic 3D training data, dynamic ambience, and the optional AI Intruder Player</sub>
+      <sub>Lockdown automation, 3D training data,<br />ambience, and AI Intruder Player</sub>
     </td>
     <td align="center" width="50%">
       <a href="https://www.reddit.com/r/NemesisCrew/comments/1yavxyi/my_animated_nemesis_board_now_reacts_to_the/">
-        <img src="readme-assets/video-thumb-nemesis-camera.jpg" width="380" alt="Watch the camera-reactive Nemesis video on Reddit" />
+        <img src="readme-assets/video-thumb-nemesis-camera.jpg" width="360" alt="Watch the camera-reactive Nemesis video on Reddit" />
       </a>
       <br />
       <a href="https://www.reddit.com/r/NemesisCrew/comments/1yavxyi/my_animated_nemesis_board_now_reacts_to_the/"><strong>Camera-reactive Nemesis board</strong></a>
       <br />
-      <sub>Projection reacting automatically to physical tokens, miniatures, and track markers</sub>
+      <sub>Projection reacting automatically to<br />physical tokens, miniatures, and tracks</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <a href="https://www.reddit.com/r/Frostpunk/comments/1uhzu33/i_turned_frostpunk_the_board_game_into_a_live/">
-        <img src="readme-assets/video-thumb-frostpunk.jpg" width="380" alt="Watch the Frostpunk board demo video on Reddit" />
+        <img src="readme-assets/video-thumb-frostpunk.jpg" width="360" alt="Watch the Frostpunk board demo video on Reddit" />
       </a>
       <br />
       <a href="https://www.reddit.com/r/Frostpunk/comments/1uhzu33/i_turned_frostpunk_the_board_game_into_a_live/"><strong>Frostpunk: The Board Game</strong></a>
       <br />
-      <sub>Projected snowstorm and glowing generator tower on the physical board</sub>
+      <sub>Projected snowstorm and glowing<br />generator tower on the physical board</sub>
     </td>
     <td align="center" width="50%">
       <a href="https://www.reddit.com/r/NemesisCrew/comments/1ti1x4c/i_turned_nemesis_into_a_live_animated_board_game/">
-        <img src="readme-assets/video-thumb-nemesis-original.jpg" width="380" alt="Watch the original Nemesis demo video on Reddit" />
+        <img src="readme-assets/video-thumb-nemesis-original.jpg" width="360" alt="Watch the original Nemesis demo video on Reddit" />
       </a>
       <br />
       <a href="https://www.reddit.com/r/NemesisCrew/comments/1ti1x4c/i_turned_nemesis_into_a_live_animated_board_game/"><strong>Original Nemesis showcase</strong></a>
@@ -244,14 +244,14 @@ every overlay matches real-world dimensions:
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="./readme-assets/rpg-library-discovery.gif" width="420" alt="Looping animated battlemap projected on the table, Battlemap Library grid with hover video previews, and built-in Reddit battlemap discovery" />
+      <img src="./readme-assets/rpg-library-discovery.gif" width="380" alt="Looping animated battlemap projected on the table, Battlemap Library grid with hover video previews, and built-in Reddit battlemap discovery" />
       <br />
-      <sub><strong>Battlemap Library &amp; Discovery</strong> — looping video maps, categories, and built-in <code>r/battlemaps</code> search</sub>
+      <sub><strong>Battlemap Library &amp; Discovery</strong><br />Video maps, versions, and <code>r/battlemaps</code></sub>
     </td>
     <td align="center" width="50%">
-      <img src="./readme-assets/rpg-local-ai.gif" width="420" alt="Local GPU AI inpainting adding a graveyard to a forest battlemap with before/after switching, followed by generating a stone temple map and projecting it onto the table" />
+      <img src="./readme-assets/rpg-local-ai.gif" width="380" alt="Local GPU AI inpainting adding a graveyard to a forest battlemap with before/after switching, followed by generating a stone temple map and projecting it onto the table" />
       <br />
-      <sub><strong>Optional 100% Local GPU AI</strong> — non-destructive inpainting and prompt-to-battlemap generation</sub>
+      <sub><strong>Optional Local GPU AI</strong><br />Inpainting and map generation on your PC</sub>
     </td>
   </tr>
 </table>
@@ -293,14 +293,14 @@ out of the box:
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="./readme-assets/align_mode.gif" width="420" alt="Browser alignment grid mode" />
+      <img src="./readme-assets/align_mode.gif" width="380" alt="Browser alignment grid mode" />
       <br />
-      <sub><strong>Browser alignment grid</strong> — fit the projection precisely to any physical board</sub>
+      <sub><strong>Browser alignment grid</strong><br />Fit projection to any physical board</sub>
     </td>
     <td align="center" width="50%">
-      <img src="./readme-assets/edit_polygons.gif" width="420" alt="Room polygon editor" />
+      <img src="./readme-assets/edit_polygons.gif" width="380" alt="Room polygon editor" />
       <br />
-      <sub><strong>Room polygon editor</strong> — trace rooms, play areas, and clusters</sub>
+      <sub><strong>Room polygon editor</strong><br />Trace rooms, play areas, and clusters</sub>
     </td>
   </tr>
 </table>
@@ -539,7 +539,6 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 
 ---
 
-Architecture notes and past design decisions live under `.planning/phases/`.
 For bug reports or ideas, open a
 [GitHub issue](https://github.com/McFredward/TableTop-Beamer/issues) (attach the
 `.zip` archive from **Settings → System → Diagnostics → Download Diagnostic
