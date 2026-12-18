@@ -11,7 +11,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { readdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -102,11 +102,11 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
   }),
   "wan21-flf2v-14b-fp8": Object.freeze({
     module: "i2v",
-    hfRepoId: "Wan-AI/Wan2.1-FLF2V-14B-720P-Diffusers",
+    hfRepoId: "lopho/Wan2.2-I2V-A14B-Diffusers_nf4",
     ignorePatterns: Object.freeze(["assets/*"]),
     gated: false,
-    estBytes: Math.round(83.9 * 1024 * 1024 * 1024),
-    extraPipPkgs: ["diffusers>=0.32.0", "transformers>=4.49.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "imageio[ffmpeg]", "sentencepiece", "ftfy"],
+    estBytes: Math.round(21.7 * 1024 * 1024 * 1024),
+    extraPipPkgs: ["diffusers>=0.35.0", "transformers>=4.49.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "bitsandbytes>=0.45.0", "imageio[ffmpeg]", "sentencepiece", "ftfy"],
   }),
   "ltx-video-distilled": Object.freeze({
     module: "i2v",
@@ -391,6 +391,26 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
         statusCode: 400,
         error: modelHw?.reason || "Hardware requirements not met for this model.",
       };
+    }
+
+    // Pre-flight free disk space check: never fill up the user's drive to 0 bytes!
+    try {
+      mkdirSync(baseDir, { recursive: true });
+      const fsInfo = statfsSync(baseDir);
+      const freeBytes = Number(fsInfo?.bavail || 0) * Number(fsInfo?.bsize || 0);
+      const bufferBytes = 2 * 1024 ** 3;
+      const existingDir = path.join(weightsDir, cleanId);
+      const existingBytes = existsSync(existingDir) ? await computeDirSizeAsync(existingDir, 5000) : 0;
+      const remainingNeeded = Math.max(0, (repo.estBytes || 0) - existingBytes) + bufferBytes;
+      if (freeBytes > 0 && freeBytes < remainingNeeded) {
+        return {
+          ok: false,
+          statusCode: 507,
+          error: `Not enough free disk space: needs ~${formatBytesHuman(remainingNeeded)} free, but only ${formatBytesHuman(freeBytes)} is available on this drive. Remove an unused model or free up disk space first.`,
+        };
+      }
+    } catch {
+      /* best effort across filesystems */
     }
 
     cancelled = false;
@@ -748,9 +768,18 @@ print(json.dumps({
         state.detail = "";
         state.finishedAt = new Date().toISOString();
       } catch (err) {
-        state.error = err?.message || "Local AI model installation failed.";
+        const msg = err?.message || "Local AI model installation failed.";
+        state.error = msg;
         state.stage = cancelled ? "Installation cancelled." : "Installation failed.";
         state.detail = "";
+        // If download ran out of disk space, immediately reclaim partial files so the host drive never stays choked at 0 bytes!
+        if (/not enough space|enospc|os error 112|no space left/i.test(msg)) {
+          const partialDir = path.join(weightsDir, cleanId);
+          if (existsSync(partialDir) && !existsSync(markerPathFor(cleanId))) {
+            try { rmSync(partialDir, { recursive: true, force: true }); } catch {}
+          }
+          state.error = "Not enough free disk space on this drive — partial download files were automatically cleaned up.";
+        }
       } finally {
         stopDiskMonitor();
         touchAiActivity();

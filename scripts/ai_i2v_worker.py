@@ -221,29 +221,28 @@ def default_motion_for_category(category):
     cat = (category or "").strip().lower()
     if cat in ("forest", "wilds", "wilderness", "jungle", "swamp"):
         return (
-            "A steady breeze visibly sways the tree canopies and rustles green and autumn leaves back and forth, "
-            "several small woodland birds fly smoothly across the clearing casting moving shadows across the grass, "
-            "and dappled sunlight shifts gently through the branches"
+            "A gentle steady breeze softly sways the existing tree canopies and rustles green and autumn leaves back and forth, "
+            "while soft dappled sunlight and subtle cloud shadows drift slowly across the forest floor"
         )
     if cat in ("dungeon", "cave", "crypt", "underdark"):
         return (
-            "Warm torchlight visibly flickers and dances across stone walls, glowing dust motes drift slowly "
-            "through the air, and soft wisps of cool mist curl across the stone floor"
+            "Warm torchlight gently flickers and dances across stone walls "
+            "while faint translucent wisps of cool mist curl slowly across the stone floor"
         )
     if cat in ("town", "tavern", "village", "city", "castle"):
         return (
-            "A steady breeze flutters cloth banners and sways foliage, curling wisps of chimney smoke drift across the roofs, "
-            "and small birds fly smoothly overhead casting moving shadows"
+            "A gentle breeze flutters existing cloth banners and sways foliage "
+            "while faint wisps of chimney smoke and soft cloud shadows drift calmly across the roofs"
         )
     if cat in ("water", "coast", "ship", "sea", "river"):
         return (
-            "Sparkling ripples and flowing currents move visibly across the water surface "
-            "while a steady breeze sways nearby grass and foliage"
+            "Smooth shimmering ripples and gentle currents flow steadily across existing water surfaces "
+            "while a light breeze softly sways nearby grass and foliage"
         )
     if cat in ("winter", "snow", "ice", "arctic"):
         return (
-            "Snowflakes drift visibly across the scene on a winter breeze "
-            "while thin wisps of cold mist sweep softly across the snow"
+            "Fine snowflakes drift gently across the scene on a steady winter breeze "
+            "while soft thin mist sweeps quietly across the snow"
         )
     if cat in ("scifi", "space", "ship-deck", "cyberpunk"):
         return (
@@ -251,8 +250,8 @@ def default_motion_for_category(category):
             "and subtle energy glows shimmer gently"
         )
     return (
-        "A steady natural breeze visibly sways foliage and cloth in the scene, "
-        "small birds and drifting dust motes glide across the open space, and ambient lighting shifts softly"
+        "A gentle natural breeze softly sways existing foliage and loose cloth in the scene "
+        "while soft ambient light and subtle cloud shadows drift calmly across the ground"
     )
 
 
@@ -260,16 +259,25 @@ def build_motion_prompts(user_prompt, category=""):
     clean = (user_prompt or "").strip()
     if not clean:
         clean = default_motion_for_category(category)
-    # Keep positive prompt action-forward (never spam "static/motionless/unchanged" in positive prompt,
-    # which causes smaller video models like LTX-0.9.5 to freeze the entire video!)
+    # Keep positive prompt action-forward while blocking hallucinated blobby creatures/people
+    # unless the user explicitly asked for animals, birds, creatures, or characters!
+    wants_living_entities = any(
+        w in clean.lower()
+        for w in ("bird", "vogel", "vögel", "animal", "tier", "creature", "wesen", "person", "people", "soldier", "fish", "fisch", "butterfly", "insect", "dragon", "crowd")
+    )
     positive = (
         f"Fixed overhead top-down view. {clean}. "
-        "Smooth, clearly visible natural living motion across the scene while the overhead camera stays steady."
+        "Smooth, natural environmental motion strictly on elements already present in the scene while the overhead camera stays steady."
     )
-    negative = (
-        "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain, "
-        "camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark"
-    )
+    neg_parts = [
+        "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain",
+        "camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark",
+    ]
+    if not wants_living_entities:
+        neg_parts.append(
+            "animals, birds, insects, creatures, monsters, people, characters, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects"
+        )
+    negative = ", ".join(neg_parts)
     return positive, negative
 
 
@@ -409,53 +417,72 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
     return frames, fps, True
 
 
+def is_prequantized_model(model_dir):
+    cfg_path = os.path.join(model_dir, "transformer", "config.json")
+    try:
+        with open(cfg_path, "r", encoding="utf8") as f:
+            cfg = json.load(f)
+        return isinstance(cfg.get("quantization_config"), dict)
+    except Exception:
+        return False
+
+
 def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
     from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
     from PIL import Image
 
     job_id = args.job_id
     is_14b = args.model_id == "wan21-flf2v-14b-fp8"
-    quant = resolve_quantization(args.quantization, vram_gb, args.model_id)
-    label = "Wan 2.1 FLF2V 14B" if is_14b else "Wan 2.2 TI2V-5B"
+    prequant = is_prequantized_model(args.model_dir)
+    quant = "nf4" if prequant else resolve_quantization(args.quantization, vram_gb, args.model_id)
+    label = "Wan 2.2 I2V-A14B" if is_14b else "Wan 2.2 TI2V-5B"
     emit("progress", jobId=job_id, pct=12, stage=f"Loading {label} model…", etaSec=None)
 
     dtype = torch_mod.bfloat16 if torch_mod.cuda.is_available() else torch_mod.float32
     load_kwargs = {"torch_dtype": dtype}
     try:
         load_kwargs["vae"] = AutoencoderKLWan.from_pretrained(
-            args.model_dir, subfolder="vae", torch_dtype=torch_mod.float32
+            args.model_dir, subfolder="vae", torch_dtype=torch_mod.bfloat16 if torch_mod.cuda.is_available() else torch_mod.float32
         )
     except Exception:
         pass
 
-    bnb_cfg = maybe_load_transformer_quantized(quant, torch_mod)
-    if bnb_cfg is not None and torch_mod.cuda.is_available():
-        try:
-            from diffusers import WanTransformer3DModel
-            load_kwargs["transformer"] = WanTransformer3DModel.from_pretrained(
-                args.model_dir, subfolder="transformer", quantization_config=bnb_cfg, torch_dtype=dtype
-            )
-        except Exception:
-            pass
+    if not prequant:
+        bnb_cfg = maybe_load_transformer_quantized(quant, torch_mod)
+        if bnb_cfg is not None and torch_mod.cuda.is_available():
+            try:
+                from diffusers import WanTransformer3DModel
+                load_kwargs["transformer"] = WanTransformer3DModel.from_pretrained(
+                    args.model_dir, subfolder="transformer", quantization_config=bnb_cfg, torch_dtype=dtype
+                )
+            except Exception:
+                pass
 
     pipe = WanImageToVideoPipeline.from_pretrained(args.model_dir, **load_kwargs)
     if torch_mod.cuda.is_available():
         pipe.enable_model_cpu_offload()
+        if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
+            try:
+                pipe.vae.enable_tiling()
+            except Exception:
+                pass
 
     fps = 16 if is_14b else 24
-    # Native 720p on >=20 GB GPUs (RTX 4090 / 3090 / 5090)!
+    # Crisp 720p on >=20 GB GPUs (RTX 4090 / 3090 / 5090), balanced 480p on 12-16 GB GPUs
     if vram_gb >= 20:
-        max_long, max_short = (1280, 704) if not is_14b else (1120, 640)
+        max_long, max_short = (1024, 640) if is_14b else (1280, 704)
     else:
         max_long, max_short = 832, 480
     w, h = compute_video_dims(init_img.width, init_img.height, max_long, max_short, 16)
     target_sec = max(2.5, min(6.0, float(args.duration_sec or 4.0)))
     sig = inspect.signature(pipe.__call__)
-    use_native_flf2v = bool(is_14b and args.loop_strategy != "ffmpeg-crossfade" and "last_image" in sig.parameters)
+    # Wan 2.2 I2V-A14B (MoE) uses crossfade seamless loop; Wan 2.1 FLF2V supports native last_image if present
+    has_image_encoder = getattr(pipe, "image_encoder", None) is not None
+    use_native_flf2v = bool(is_14b and has_image_encoder and args.loop_strategy != "ffmpeg-crossfade" and "last_image" in sig.parameters)
     frame_mul = 1.0 if use_native_flf2v else 1.2
     raw_frames = int(round(target_sec * frame_mul * fps))
     num_frames = max(41, min(121, ((raw_frames - 1) // 4) * 4 + 1))
-    steps = max(24, min(44, int(args.steps or (32 if is_14b else 30))))
+    steps = max(22, min(40, int(args.steps or (28 if is_14b else 30))))
 
     resized = init_img.resize((w, h), Image.Resampling.LANCZOS)
     gen = None
@@ -471,7 +498,7 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
         "height": h,
         "num_frames": num_frames,
         "num_inference_steps": steps,
-        "guidance_scale": 5.0,
+        "guidance_scale": 3.5 if is_14b else 5.0,
         "callback_on_step_end": make_step_callback(job_id, steps),
     }
     if use_native_flf2v:

@@ -69,10 +69,10 @@ const ICONS = Object.freeze({
 });
 
 const ANIMATE_PROMPT_SUGGESTIONS = Object.freeze([
-  { label: "Birds & Wind in Trees", prompt: "Gentle wind sways the treetops and rustles leaves, while tiny birds glide calmly across the clearing casting subtle shadows on the ground" },
-  { label: "Torchlight & Mist", prompt: "Warm torchlight flickers gently against stone surfaces while soft mist and tiny dust motes drift slowly across the floor" },
-  { label: "Rippling Water & Breeze", prompt: "Smooth shimmering ripples flow across the water surface while a gentle breeze softly sways nearby grass and foliage" },
-  { label: "Rising Embers & Ash", prompt: "Glowing orange embers and fine ash drift slowly upward from flames with subtle warm heat shimmer" },
+  { label: "Wind in Trees & Light", prompt: "Gentle breeze softly sways the existing tree canopies and rustles leaves back and forth while soft dappled sunlight and subtle cloud shadows drift slowly across the ground" },
+  { label: "Torchlight & Mist", prompt: "Warm torchlight gently flickers against stone walls while soft translucent mist curls slowly across the floor" },
+  { label: "Rippling Water", prompt: "Smooth natural ripples and shimmering light reflections flow steadily across existing water surfaces while nearby grass sways softly" },
+  { label: "Drifting Snow & Fog", prompt: "Fine snowflakes and subtle cold mist drift lazily across the scene on a gentle winter breeze" },
 ]);
 
 const ANIMATE_DURATION_OPTIONS = Object.freeze([
@@ -104,7 +104,7 @@ function formatAiModelDisplayName(modelId) {
   if (modelId === "qwen-image-edit-2511") return "Qwen-Image-Edit 2511";
   if (modelId === "ltx-video-distilled") return "LTX-Video 0.9.5";
   if (modelId === "wan22-ti2v-5b") return "Wan 2.2 TI2V-5B";
-  if (modelId === "wan21-flf2v-14b-fp8") return "Wan 2.1 FLF2V 14B";
+  if (modelId === "wan21-flf2v-14b-fp8") return "Wan 2.2 I2V-A14B";
   return typeof modelId === "string" && modelId.trim() ? modelId.trim() : "";
 }
 
