@@ -897,6 +897,65 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // GET /api/platform/battlemaps/generate/status — poll active local AI text-to-battlemap generation
+      if (routePath === "/api/platform/battlemaps/generate/status" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, job: aiLocalModels.getInpaintJobStatus() });
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/generate/cancel — cancel running local AI battlemap generation
+      if (routePath === "/api/platform/battlemaps/generate/cancel" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        sendJson(res, 200, aiLocalModels.cancelInpaintJob());
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/generate — generate a brand-new battlemap purely from a text prompt!
+      if (routePath === "/api/platform/battlemaps/generate" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!bmLibrary) { sendJson(res, 503, { error: "Battlemap library storage is unavailable." }); return true; }
+        const body = await parseJsonBody(req, { maxBytes: 1024 * 1024 });
+        const prompt = String(body.prompt || "").trim();
+        if (!prompt) { sendJson(res, 400, { error: "Please describe the battlemap you want to generate." }); return true; }
+        const rawTitle = typeof body.title === "string" ? body.title.trim().slice(0, 100) : "";
+        const title = rawTitle || prompt.slice(0, 60).replace(/[.,;:!?]+$/, "").trim() || "AI Battlemap";
+        const category = typeof body.category === "string" && body.category.trim() && body.category.trim() !== "auto"
+          ? body.category.trim()
+          : undefined;
+        const safeSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "ai-battlemap";
+        const result = aiLocalModels.startGenerateJob({
+          modelId: typeof body.modelId === "string" ? body.modelId.trim() : null,
+          prompt,
+          aspectRatio: typeof body.aspectRatio === "string" ? body.aspectRatio.trim() : "16:9",
+          includeGrid: Boolean(body.includeGrid),
+          quantization: typeof body.quantization === "string" ? body.quantization.trim() : "auto",
+          speedMode: typeof body.speedMode === "string" ? body.speedMode.trim() : "fast",
+          steps: Number.isFinite(Number(body.steps)) && Number(body.steps) > 0 ? Number(body.steps) : 0,
+          seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : -1,
+          onComplete: async (outBuf, usedModelId) => {
+            return bmLibrary.ingestBuffer(outBuf, {
+              filename: `${safeSlug}.png`,
+              title,
+              category,
+              tags: ["ai-generated"],
+              source: "ai-generate",
+              editPrompt: prompt,
+              editModelId: usedModelId,
+            });
+          },
+        });
+        if (!result.ok) {
+          sendJson(res, result.statusCode || 400, {
+            ok: false,
+            error: result.error,
+            ...(result.needsSetup ? { needsSetup: true, modelId: result.modelId } : {}),
+          });
+          return true;
+        }
+        sendJson(res, 202, result);
+        return true;
+      }
+
       // POST / DELETE /api/platform/battlemaps/categories — manage custom user categories
       if (routePath === "/api/platform/battlemaps/categories") {
         if (!requireSameOrigin(req, res)) return true;

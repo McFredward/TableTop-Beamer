@@ -476,12 +476,16 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(rtx4090.modules.i2v.recommendedModelId, "wan21-flf2v-14b-fp8");
   assert.equal(rtx4090.modules.i2v.models.every(m => m.compatible), true);
   assert.equal(rtx4090.modules.inpaint.compatible, true);
-  assert.equal(rtx4090.modules.inpaint.recommendedModelId, "qwen-image-edit-2511", "SOTA Qwen-Image-Edit 2511 must be the automatic default");
+  assert.equal(rtx4090.modules.inpaint.recommendedModelId, "flux2-klein-4b", "FLUX.2 Klein 4B must be the #1 automatic default (fastest + best style + unified text-to-map)");
   assert.equal(rtx4090.modules.inpaint.models.every(m => m.compatible), true);
   assert.equal(rtx4090.modules.inpaint.models.some(m => m.id === "flux1-fill-dev-fp8"), false, "Deprecated FLUX.1-Fill must be completely removed");
   assert.equal(rtx4090.modules.inpaint.models.some(m => m.id === "dnd-battlemaps-sdxl"), false, "Legacy SDXL must be completely removed");
 
   // Quantization VRAM evaluation on RTX 4090 (24 GB):
+  // - FLUX.2 Klein 4B recommends full unquantized BF16 (~16 GB fits natively on RTX 4090!)
+  const flux24090 = rtx4090.modules.inpaint.models.find(m => m.id === "flux2-klein-4b");
+  assert.equal(flux24090.recommendedQuantization, "bf16");
+  assert.equal(flux24090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, false);
   // - Qwen-Image-Edit 2511 recommends 4-bit NF4 (~18 GB fits), warns on FP8 (~28 GB) & BF16 (~56 GB severe)!
   const qwen4090 = rtx4090.modules.inpaint.models.find(m => m.id === "qwen-image-edit-2511");
   assert.equal(qwen4090.recommendedQuantization, "nf4");
@@ -494,10 +498,6 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   assert.equal(qBf16.exceedsVram, true);
   assert.equal(qBf16.severeOverflow, true);
   assert.match(qBf16.warning, /56 GB VRAM/i);
-  // - FLUX.2 Klein 4B recommends full unquantized BF16 (~16 GB fits natively on RTX 4090!)
-  const flux24090 = rtx4090.modules.inpaint.models.find(m => m.id === "flux2-klein-4b");
-  assert.equal(flux24090.recommendedQuantization, "bf16");
-  assert.equal(flux24090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, false);
 
   // 2. 12 GB GPU (any vendor, e.g. AMD RX 6700 XT / RTX 3060 12GB) -> balanced models unlocked, 24GB 14B gated!
   const mid12 = evaluateAiHardwareCapabilities({
@@ -1160,6 +1160,22 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     const inpaintNoModelJson = await inpaintNoModel.json();
     assert.equal(inpaintNoModelJson.needsSetup, true);
 
+    // Text-to-Battlemap generate endpoint rejects missing prompt (400) & returns needsSetup (409) when no AI model installed
+    const genEmptyRes = await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "" }),
+    });
+    assert.equal(genEmptyRes.status, 400);
+    const genNoModelRes = await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "Sunlit forest clearing with stone ruins", aspectRatio: "16:9" }),
+    });
+    assert.equal(genNoModelRes.status, 409);
+    const genNoModelJson = await genNoModelRes.json();
+    assert.equal(genNoModelJson.needsSetup, true);
+
     // Open Battlemap Editor in browser on the 640x400 version -> test Rectangle & Brush mask drawing + Versions list inside editor!
     await page.evaluate(async (id) => {
       window.TT_BEAMER_BATTLEMAP_EDITOR?.open?.(id);
@@ -1190,6 +1206,11 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       versionTexts: Array.from(document.querySelectorAll("#bm-editor-versions-list .bm-version-label-btn")).map(e => e.textContent),
       speedButtons: Array.from(document.querySelectorAll("[data-inpaint-speed]")).map(e => e.dataset.inpaintSpeed),
       speedLabels: Array.from(document.querySelectorAll("[data-inpaint-speed]")).map(e => e.textContent.trim()),
+      hasModelSelect: Boolean(document.getElementById("bm-inpaint-model-select")),
+      hasAiSettingsLink: Boolean(document.getElementById("bm-inpaint-ai-settings-link")),
+      genDisabledWhenNoModel: document.getElementById("bm-inpaint-generate-btn")?.disabled === true,
+      genDisabledTitle: document.getElementById("bm-inpaint-generate-btn")?.title || "",
+      promptDisabledWhenNoModel: document.getElementById("bm-inpaint-prompt")?.disabled === true,
       hasQuantPill: Boolean(document.getElementById("bm-inpaint-quant-pill")),
       hasPanBtn: Boolean(document.getElementById("bm-inpaint-tool-pan")),
       zoomPctInitial: document.getElementById("bm-inpaint-zoom-reset")?.textContent?.trim() || "",
@@ -1202,8 +1223,13 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.match(edCheck.maskBadge, /Area marked/i);
     assert.equal(edCheck.versionRows, 2);
     assert.ok(edCheck.versionTexts.includes("Scorched Courtyard"), `Expected renamed version in editor list, got ${JSON.stringify(edCheck.versionTexts)}`);
-    assert.deepEqual(edCheck.speedButtons, ["fast", "turbo", "quality"]);
-    assert.deepEqual(edCheck.speedLabels, ["Fast", "Turbo", "Quality"]);
+    assert.deepEqual(edCheck.speedButtons, ["turbo", "fast", "quality"]);
+    assert.deepEqual(edCheck.speedLabels, ["Draft", "Balanced", "High Detail"]);
+    assert.equal(edCheck.hasModelSelect, true);
+    assert.equal(edCheck.hasAiSettingsLink, true);
+    assert.equal(edCheck.genDisabledWhenNoModel, true, "AI Inpaint generate button must be greyed out when no model is installed");
+    assert.match(edCheck.genDisabledTitle, /Settings|not set up|GPU|Hardware/i);
+    assert.equal(edCheck.promptDisabledWhenNoModel, true, "AI Inpaint prompt must be greyed out when no model is installed");
     assert.equal(edCheck.hasQuantPill, true);
 
     // Test Dashboard-style Zoom (+ button & wheel) + Pan (Move tool drag) + clicking anywhere on a Version tile!
@@ -1313,9 +1339,17 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
         fixBtn?.click();
         const fixedWarn = document.getElementById("ai-inpaint-quant-vram-notice")?.dataset.vramWarning;
         const hasSpeedSel = Boolean(document.getElementById("ai-inpaint-speed-mode"));
+        const modelsDirectlyVisible = Boolean(document.getElementById("ai-inpaint-models-section")) && !document.getElementById("ai-inpaint-advanced");
+        const topbarHiddenOnInpaint = document.getElementById("ai-page-topbar-status")?.hidden === true;
+        window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("xeno");
+        const topbarVisibleOnXeno = document.getElementById("ai-page-topbar-status")?.hidden === false;
+        window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("inpaint");
         return {
           hasQuantSel: Boolean(sel),
           hasSpeedSel,
+          modelsDirectlyVisible,
+          topbarHiddenOnInpaint,
+          topbarVisibleOnXeno,
           autoWarn,
           bf16Warn,
           bf16Text,
@@ -1328,13 +1362,16 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     });
     assert.equal(quantUiCheck.hasQuantSel, true);
     assert.equal(quantUiCheck.hasSpeedSel, true);
+    assert.equal(quantUiCheck.modelsDirectlyVisible, true, "AI Model cards must be directly visible in AI Settings (never collapsed)");
+    assert.equal(quantUiCheck.topbarHiddenOnInpaint, true, "Xeno AI provider connection badge must be hidden on Battlemap AI tabs");
+    assert.equal(quantUiCheck.topbarVisibleOnXeno, true, "Xeno AI provider connection badge must show on Nemesis AI Player tab");
     assert.equal(quantUiCheck.autoWarn, "false");
     assert.equal(quantUiCheck.bf16Warn, "true");
     assert.match(quantUiCheck.bf16Text, /Exceeds measured VRAM/i);
     assert.equal(quantUiCheck.hadFixBtn, true);
     assert.equal(quantUiCheck.fixedWarn, "false");
 
-    // Verify beginner-friendly 3-step AI Setup Wizard (1. Ready -> 2. Installing -> 3. Done + 3 concise check rows + visible model selector)
+    // Verify beginner-friendly 3-step AI Setup Wizard (1. Ready -> 2. Installing -> 3. Done + separate ETA badge)
     await page.evaluate(() => window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("inpaint"));
     await wait(150);
     const wizardCheck = await page.evaluate(() => ({
@@ -1343,6 +1380,7 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       checks: document.querySelectorAll("#ai-local-install-checklist li").length,
       modelBoxVisible: document.getElementById("ai-local-install-model-box")?.hidden === false,
       hasModelSelect: Boolean(document.getElementById("ai-local-install-model-select")),
+      hasEtaBadge: Boolean(document.getElementById("ai-local-install-eta")),
       hfTokenHref: document.getElementById("ai-local-install-hf-token-link")?.getAttribute("href") || "",
       hasDetailLine: Boolean(document.getElementById("ai-local-install-detail")),
     }));
@@ -1351,6 +1389,7 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(wizardCheck.checks, 3);
     assert.equal(wizardCheck.modelBoxVisible, true);
     assert.equal(wizardCheck.hasModelSelect, true);
+    assert.equal(wizardCheck.hasEtaBadge, true, "Install progress must have a dedicated ETA badge element");
     assert.match(wizardCheck.hfTokenHref, /^https:\/\/huggingface\.co\/settings\/tokens\/new/);
     assert.equal(wizardCheck.hasDetailLine, true);
     await page.evaluate(() => document.getElementById("ai-local-model-install-dialog")?.close?.());

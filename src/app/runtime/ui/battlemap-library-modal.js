@@ -64,7 +64,42 @@ const ICONS = Object.freeze({
   plus: '<path d="M12 5v14M5 12h14"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   wand: '<path d="m15 4-1 2 2 1-2 1 1 2-2-1-1 2-1-2-2 1 1-2-2-1 2-1-1-2 2 1 1-2 1 2Z"/><path d="m3 21 9-9"/>',
+  brushEdit: '<path d="M18.37 2.63a2.12 2.12 0 0 1 3 3L14 13l-4 1 1-4Z"/><path d="M9 14.5A3.5 3.5 0 0 0 5.5 18c0 1.2-.5 2-1.5 2.5 1.5.8 3.5.8 5 0a3.5 3.5 0 0 0 2-3.2"/><path d="M4 4h4M6 2v4"/>',
 });
+
+const GENERATE_PROMPT_SUGGESTIONS = Object.freeze([
+  "Sunlit forest clearing with mossy ancient stone ruins and a winding dirt path",
+  "Torchlit stone dungeon crossroads with iron floor grates and cracked flagstones",
+  "Cozy medieval wooden tavern interior with oak tables, bar counter, and stone hearth",
+  "Weathered arched stone bridge crossing a rocky river gorge with pine trees",
+  "Frozen alpine pass with deep snowdrifts, jagged ice fissures, and a collapsed sled",
+  "Desert canyon oasis with palm trees, clear turquoise pool, and canvas camp tents",
+]);
+
+const GENERATE_ASPECT_OPTIONS = Object.freeze([
+  { id: "16:9", label: "16:9 Widescreen (1280×720)" },
+  { id: "4:3", label: "4:3 Tabletop (1152×864)" },
+  { id: "1:1", label: "1:1 Square (1024×1024)" },
+  { id: "3:4", label: "3:4 Portrait (864×1152)" },
+  { id: "9:16", label: "9:16 Tall (720×1280)" },
+]);
+
+function describePresetForModel(modelId, speedId) {
+  const isFlux2 = modelId === "flux2-klein-4b";
+  if (speedId === "turbo") {
+    return isFlux2
+      ? "Draft: 4 steps at smaller resolution (896px) — fastest preview (~2–3s warm)."
+      : "Draft: 4-step Lightning at 896px — fastest preview (~6–9s warm).";
+  }
+  if (speedId === "quality") {
+    return isFlux2
+      ? "High Detail: 8 steps at full resolution — extra refinement (~5–7s warm)."
+      : "High Detail: 20 steps with full CFG — sharpest fine detail (~25–40s).";
+  }
+  return isFlux2
+    ? "Balanced: 4 steps at full resolution — crisp & fast (~3–4s warm, recommended)."
+    : "Balanced: 8-step Lightning at full resolution — best speed & quality (~10–15s warm).";
+}
 
 export function createBattlemapLibraryModal({
   getLibraryData,
@@ -125,8 +160,148 @@ export function createBattlemapLibraryModal({
   let modalError = "";
   let dragDepth = 0;
 
+  // Generate Battlemap from Prompt popup state
+  let showGeneratePopup = false;
+  let genPrompt = "";
+  let genTitle = "";
+  let genCategory = "auto";
+  let genAspect = "16:9";
+  let genIncludeGrid = false;
+  let genRunning = false;
+  let genProgress = 0;
+  let genStage = "";
+  let genEtaSec = null;
+  let genError = "";
+  let genResultItem = null;
+  let genPollTimer = null;
+
   let backdropEl = null;
   let fileInputEl = null;
+
+  function getAiCapability() {
+    const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    if (typeof studio?.getInpaintCapabilitySummary === "function") {
+      return studio.getInpaintCapabilitySummary();
+    }
+    return {
+      hwLoaded: false,
+      hwBlocked: false,
+      hwReason: "",
+      installedModels: [],
+      allModels: [],
+      aiReady: false,
+      installing: false,
+      installPct: 0,
+      disabledReason: "AI Battlemap features are not set up yet — open Settings → AI to install a local model.",
+    };
+  }
+
+  function stopGeneratePoll() {
+    if (genPollTimer) {
+      clearInterval(genPollTimer);
+      genPollTimer = null;
+    }
+  }
+
+  function updateGenerateProgressDomOnly() {
+    const fill = document.getElementById("bm-gen-progress-fill");
+    const stage = document.getElementById("bm-gen-progress-stage");
+    const pct = document.getElementById("bm-gen-progress-pct");
+    const eta = document.getElementById("bm-gen-progress-eta");
+    if (fill) fill.style.width = `${Math.max(4, Math.min(100, genProgress))}%`;
+    if (stage) stage.textContent = genStage || "Generating battlemap…";
+    if (pct) pct.textContent = `${Math.round(genProgress)}%`;
+    if (eta) {
+      const label = window.TT_BEAMER_AI_STUDIO_SETTINGS?.formatEtaBadge?.(genEtaSec) || "";
+      eta.textContent = label;
+      eta.hidden = !label;
+    }
+  }
+
+  function startGeneratePoll() {
+    if (genPollTimer) return;
+    genPollTimer = setInterval(async () => {
+      try {
+        const res = await apiJson("/api/platform/battlemaps/generate/status");
+        const job = res?.job;
+        if (!job) return;
+        genProgress = Number(job.progress) || 0;
+        genStage = job.stage || "Generating battlemap…";
+        genEtaSec = Number.isFinite(Number(job.etaSec)) && Number(job.etaSec) > 0 ? Number(job.etaSec) : null;
+        if (!job.running) {
+          stopGeneratePoll();
+          genRunning = false;
+          genEtaSec = null;
+          if (job.error) {
+            genError = job.error;
+          } else if (job.resultItem) {
+            genResultItem = job.resultItem;
+            genError = "";
+            modalNotice = `Generated battlemap "${job.resultItem.title}" and added it to your Library.`;
+            onSetStatus?.(modalNotice);
+            await onRefreshLibrary?.({ silent: true });
+          }
+          render();
+        } else {
+          updateGenerateProgressDomOnly();
+        }
+      } catch {}
+    }, 700);
+  }
+
+  async function submitGenerateBattlemap() {
+    const cleanPrompt = genPrompt.trim();
+    if (!cleanPrompt) {
+      genError = "Please describe the battlemap you want to generate.";
+      render();
+      return;
+    }
+    const aiCap = getAiCapability();
+    if (!aiCap.aiReady) {
+      genError = aiCap.disabledReason || "Please install a local AI model under Settings → AI first.";
+      render();
+      return;
+    }
+    const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    const prefs = studio?.getPrefs?.() || {};
+    const installedIds = aiCap.installedModels.map(m => m.id);
+    const chosenModelId = installedIds.includes(prefs.inpaintModel) ? prefs.inpaintModel : installedIds[0];
+    const quantInfo = studio?.getQuantizationInfo?.("inpaint", chosenModelId) || null;
+
+    genError = "";
+    genResultItem = null;
+    genRunning = true;
+    genProgress = 6;
+    genStage = "Starting local AI generator…";
+    genEtaSec = null;
+    render();
+    try {
+      const res = await apiJson("/api/platform/battlemaps/generate", {
+        method: "POST",
+        body: {
+          prompt: cleanPrompt,
+          title: genTitle.trim() || undefined,
+          category: genCategory || "auto",
+          aspectRatio: genAspect || "16:9",
+          includeGrid: Boolean(genIncludeGrid),
+          modelId: chosenModelId,
+          quantization: quantInfo?.quantization || prefs.inpaintQuantization || "auto",
+          speedMode: prefs.inpaintSpeedMode || "fast",
+        },
+      });
+      if (!res?.ok) throw new Error(res?.error || "Could not start battlemap generation.");
+      startGeneratePoll();
+    } catch (err) {
+      genRunning = false;
+      genEtaSec = null;
+      genError = err?.message || "Battlemap generation failed.";
+      render();
+    }
+  }
+
+  function onAiStatusChanged() {
+    if (isOpen) render();
+  }
 
   function stopAllHoverVideos() {
     for (const cleanup of activeHoverVideos) {
@@ -289,7 +464,11 @@ export function createBattlemapLibraryModal({
     if (!isOpen) return;
     if (ev.key === "Escape") {
       ev.preventDefault();
-      if (editingItemName) {
+      if (showGeneratePopup && !genRunning) {
+        showGeneratePopup = false;
+        genError = "";
+        render();
+      } else if (editingItemName) {
         editingItemName = null;
         render();
       } else {
@@ -940,14 +1119,27 @@ export function createBattlemapLibraryModal({
           }
         });
 
+        const aiCap = getAiCapability();
+        const hasMultipleVersions = versions.length > 1;
+        const canOpenAiOrVersions = aiCap.aiReady || hasMultipleVersions;
+
         const aiEditBtn = document.createElement("button");
         aiEditBtn.type = "button";
-        aiEditBtn.className = "rd-btn rd-btn-ghost bm-tile-icon-btn";
+        aiEditBtn.className = `rd-btn rd-btn-ghost bm-tile-ai-edit-btn${!canOpenAiOrVersions ? " is-ai-unavailable" : ""}`;
         aiEditBtn.dataset.openBmEditor = item.id;
-        aiEditBtn.title = "Open Battlemap Editor (AI Inpaint & Versions)";
-        aiEditBtn.setAttribute("aria-label", `AI Edit & Versions for ${item.title}`);
-        aiEditBtn.append(createSvgIcon(ICONS.wand, 14));
+        aiEditBtn.disabled = !canOpenAiOrVersions;
+        aiEditBtn.title = aiCap.aiReady
+          ? "AI Inpaint & Versions — edit areas of this battlemap with AI"
+          : (hasMultipleVersions
+            ? `Manage saved versions (${versions.length}) — ${aiCap.disabledReason}`
+            : aiCap.disabledReason);
+        aiEditBtn.setAttribute("aria-label", `AI Edit for ${item.title}`);
+        aiEditBtn.append(
+          createSvgIcon(ICONS.brushEdit, 14),
+          document.createTextNode(aiCap.aiReady ? "AI Edit" : (hasMultipleVersions ? `Versions (${versions.length})` : "AI Edit")),
+        );
         aiEditBtn.addEventListener("click", () => {
+          if (!canOpenAiOrVersions) return;
           onOpenEditor?.(item);
         });
 
@@ -1716,12 +1908,20 @@ export function createBattlemapLibraryModal({
     const leftFoot = document.createElement("div");
     leftFoot.className = "bm-edit-btns";
     if (onOpenEditor) {
+      const aiCap = getAiCapability();
+      const editVersions = getVersionsForItem(getLibraryData?.()?.items || [], editItem);
+      const canOpen = aiCap.aiReady || editVersions.length > 1;
       const openAiEdBtn = document.createElement("button");
       openAiEdBtn.id = "bm-edit-open-ai-editor";
       openAiEdBtn.type = "button";
-      openAiEdBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
-      openAiEdBtn.textContent = "AI Inpaint & Versions →";
+      openAiEdBtn.className = `rd-btn rd-btn-ghost bm-mini-btn${!canOpen ? " is-ai-unavailable" : ""}`;
+      openAiEdBtn.textContent = aiCap.aiReady ? "AI Edit & Versions →" : (editVersions.length > 1 ? `Manage Versions (${editVersions.length}) →` : "AI Edit & Versions →");
+      openAiEdBtn.disabled = !canOpen;
+      openAiEdBtn.title = canOpen
+        ? "Open Battlemap Editor (AI Inpaint & Versions)"
+        : aiCap.disabledReason;
       openAiEdBtn.addEventListener("click", () => {
+        if (!canOpen) return;
         editingItemName = null;
         render();
         onOpenEditor(editItem);
@@ -1773,6 +1973,322 @@ export function createBattlemapLibraryModal({
     form.append(head, body, foot);
     overlay.append(form);
     setTimeout(() => titleIn.focus(), 15);
+    return overlay;
+  }
+
+  function buildGeneratePopupModal(categories) {
+    const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    const aiCap = getAiCapability();
+    const prefs = studio?.getPrefs?.() || {};
+    const installedModels = aiCap.installedModels || [];
+    const activeModelId = installedModels.some(m => m.id === prefs.inpaintModel)
+      ? prefs.inpaintModel
+      : (installedModels[0]?.id || "");
+    const activeSpeed = prefs.inpaintSpeedMode || "fast";
+
+    const overlay = document.createElement("div");
+    overlay.id = "bm-generate-modal-overlay";
+    overlay.className = "bm-edit-modal-overlay";
+    overlay.addEventListener("click", (ev) => {
+      if (ev.target === overlay && !genRunning) {
+        showGeneratePopup = false;
+        genError = "";
+        render();
+      }
+    });
+
+    const form = document.createElement("form");
+    form.id = "bm-generate-modal";
+    form.className = "bm-edit-modal bm-generate-modal";
+    form.setAttribute("role", "dialog");
+    form.setAttribute("aria-modal", "true");
+    form.setAttribute("aria-label", "Generate Battlemap with AI");
+
+    const head = document.createElement("div");
+    head.className = "bm-edit-modal-head";
+    const h3 = document.createElement("h3");
+    h3.textContent = "Create Battlemap with AI";
+    const xBtn = document.createElement("button");
+    xBtn.id = "bm-gen-close-btn";
+    xBtn.type = "button";
+    xBtn.className = "rd-btn rd-btn-ghost bm-close-btn";
+    xBtn.textContent = "×";
+    xBtn.disabled = genRunning;
+    xBtn.setAttribute("aria-label", "Close AI Battlemap Generator");
+    xBtn.addEventListener("click", () => {
+      if (genRunning) return;
+      showGeneratePopup = false;
+      genError = "";
+      render();
+    });
+    head.append(h3, xBtn);
+
+    const body = document.createElement("div");
+    body.className = "bm-edit-modal-body";
+
+    if (genError) {
+      const errBanner = document.createElement("div");
+      errBanner.className = "bm-banner is-error";
+      errBanner.textContent = genError;
+      body.append(errBanner);
+    }
+
+    if (genResultItem && !genRunning) {
+      const resultCard = document.createElement("div");
+      resultCard.className = "bm-gen-result-card";
+      const thumb = document.createElement("img");
+      thumb.className = "bm-gen-result-thumb";
+      thumb.src = genResultItem.thumbSrc || genResultItem.src;
+      thumb.alt = genResultItem.title || "Generated battlemap";
+      const info = document.createElement("div");
+      info.className = "bm-gen-result-info";
+      const rTitle = document.createElement("strong");
+      rTitle.textContent = genResultItem.title || "Generated Battlemap";
+      const rMeta = document.createElement("span");
+      rMeta.textContent = `${genResultItem.width || "?"}×${genResultItem.height || "?"} · Saved to your Library`;
+      const rBtns = document.createElement("div");
+      rBtns.className = "bm-edit-btns";
+      const useNowBtn = document.createElement("button");
+      useNowBtn.id = "bm-gen-use-now-btn";
+      useNowBtn.type = "button";
+      useNowBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
+      useNowBtn.textContent = "Use on table";
+      useNowBtn.addEventListener("click", async () => {
+        const chosen = genResultItem;
+        showGeneratePopup = false;
+        await onActivateMap(chosen);
+        close();
+      });
+      const openEdBtn = document.createElement("button");
+      openEdBtn.type = "button";
+      openEdBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+      openEdBtn.textContent = "Open in AI Editor →";
+      openEdBtn.addEventListener("click", () => {
+        const chosen = genResultItem;
+        showGeneratePopup = false;
+        render();
+        onOpenEditor?.(chosen);
+      });
+      rBtns.append(useNowBtn, openEdBtn);
+      info.append(rTitle, rMeta, rBtns);
+      resultCard.append(thumb, info);
+      body.append(resultCard);
+    }
+
+    // Prompt field
+    const promptField = document.createElement("label");
+    promptField.className = "bm-field";
+    const pLbl = document.createElement("span");
+    pLbl.textContent = "Describe your battlemap (top-down 2D view is added automatically)";
+    const promptIn = document.createElement("textarea");
+    promptIn.id = "bm-gen-prompt";
+    promptIn.rows = 3;
+    promptIn.placeholder = "e.g. Ancient sunken temple courtyard in a misty swamp with broken stone bridges and glowing runes…";
+    promptIn.value = genPrompt;
+    promptIn.disabled = genRunning;
+    promptIn.required = true;
+    promptIn.addEventListener("input", () => { genPrompt = promptIn.value; });
+    promptField.append(pLbl, promptIn);
+
+    const chips = document.createElement("div");
+    chips.className = "bm-inpaint-suggestions";
+    for (const s of GENERATE_PROMPT_SUGGESTIONS) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "bm-suggestion-chip";
+      chip.textContent = s.split(" ").slice(0, 3).join(" ");
+      chip.title = s;
+      chip.disabled = genRunning;
+      chip.addEventListener("click", () => {
+        genPrompt = s;
+        promptIn.value = s;
+      });
+      chips.append(chip);
+    }
+
+    // Two-column compact metadata row: Title + Category
+    const metaGrid = document.createElement("div");
+    metaGrid.className = "bm-gen-grid-2";
+
+    const titleField = document.createElement("label");
+    titleField.className = "bm-field";
+    titleField.innerHTML = "<span>Title (optional)</span>";
+    const titleIn = document.createElement("input");
+    titleIn.id = "bm-gen-title";
+    titleIn.type = "text";
+    titleIn.maxLength = 100;
+    titleIn.placeholder = "Auto-named from prompt";
+    titleIn.value = genTitle;
+    titleIn.disabled = genRunning;
+    titleIn.addEventListener("input", () => { genTitle = titleIn.value; });
+    titleField.append(titleIn);
+
+    const catField = document.createElement("label");
+    catField.className = "bm-field";
+    catField.innerHTML = "<span>Category</span>";
+    const catSel = document.createElement("select");
+    catSel.id = "bm-gen-category";
+    catSel.disabled = genRunning;
+    catSel.add(new Option("Auto-detect", "auto", genCategory === "auto", genCategory === "auto"));
+    for (const c of categories) {
+      catSel.add(new Option(c.label, c.id, c.id === genCategory, c.id === genCategory));
+    }
+    catSel.addEventListener("change", () => { genCategory = catSel.value; });
+    catField.append(catSel);
+    metaGrid.append(titleField, catField);
+
+    // Format + Grid row
+    const fmtGrid = document.createElement("div");
+    fmtGrid.className = "bm-gen-grid-2";
+
+    const aspectField = document.createElement("label");
+    aspectField.className = "bm-field";
+    aspectField.innerHTML = "<span>Aspect ratio</span>";
+    const aspectSel = document.createElement("select");
+    aspectSel.id = "bm-gen-aspect";
+    aspectSel.disabled = genRunning;
+    for (const a of GENERATE_ASPECT_OPTIONS) {
+      aspectSel.add(new Option(a.label, a.id, a.id === genAspect, a.id === genAspect));
+    }
+    aspectSel.addEventListener("change", () => { genAspect = aspectSel.value; });
+    aspectField.append(aspectSel);
+
+    const gridCheckWrap = document.createElement("label");
+    gridCheckWrap.className = "bm-edit-check-row bm-gen-grid-check";
+    const gridChk = document.createElement("input");
+    gridChk.id = "bm-gen-grid";
+    gridChk.type = "checkbox";
+    gridChk.checked = genIncludeGrid;
+    gridChk.disabled = genRunning;
+    gridChk.addEventListener("change", () => { genIncludeGrid = gridChk.checked; });
+    const gridTxt = document.createElement("span");
+    gridTxt.textContent = "Draw subtle square grid in image";
+    gridCheckWrap.append(gridChk, gridTxt);
+    fmtGrid.append(aspectField, gridCheckWrap);
+
+    // Installed-only AI Model selector + link to AI Settings
+    const modelRow = document.createElement("div");
+    modelRow.className = "bm-ai-model-row";
+    const modelField = document.createElement("label");
+    modelField.className = "bm-field bm-ai-model-field";
+    const mSpan = document.createElement("span");
+    mSpan.textContent = "Installed AI Model";
+    const modelSel = document.createElement("select");
+    modelSel.id = "bm-gen-model-select";
+    modelSel.disabled = genRunning || installedModels.length === 0;
+    for (const m of installedModels) {
+      modelSel.add(new Option(m.simpleLabel || m.name.split(" (")[0], m.id, m.id === activeModelId, m.id === activeModelId));
+    }
+    modelSel.addEventListener("change", () => {
+      studio?.setPref?.("inpaintModel", modelSel.value);
+      render();
+    });
+    modelField.append(mSpan, modelSel);
+
+    const aiSettingsLink = document.createElement("button");
+    aiSettingsLink.id = "bm-gen-ai-settings-link";
+    aiSettingsLink.type = "button";
+    aiSettingsLink.className = "rd-btn rd-btn-ghost bm-mini-btn bm-ai-settings-link";
+    aiSettingsLink.textContent = "AI Settings →";
+    aiSettingsLink.title = "Install or configure AI models under Settings → AI";
+    aiSettingsLink.addEventListener("click", () => {
+      showGeneratePopup = false;
+      studio?.openAiSettingsPage?.("inpaint");
+    });
+    modelRow.append(modelField, aiSettingsLink);
+
+    // Detail & Speed Preset (Draft / Balanced / High Detail)
+    const speedWrap = document.createElement("div");
+    speedWrap.className = "bm-gen-speed-wrap";
+    const speedRow = document.createElement("div");
+    speedRow.className = "bm-inpaint-speed-row";
+    const speedSeg = document.createElement("div");
+    speedSeg.className = "bm-inpaint-speed-seg";
+    speedSeg.setAttribute("role", "group");
+    speedSeg.setAttribute("aria-label", "Detail and speed preset");
+    for (const [id, lbl] of [
+      ["turbo", "Draft"],
+      ["fast", "Balanced"],
+      ["quality", "High Detail"],
+    ]) {
+      const sb = document.createElement("button");
+      sb.type = "button";
+      sb.dataset.genSpeed = id;
+      sb.className = `bm-seg-btn${activeSpeed === id ? " is-active" : ""}`;
+      sb.textContent = lbl;
+      sb.title = describePresetForModel(activeModelId, id);
+      sb.disabled = genRunning;
+      sb.addEventListener("click", () => {
+        studio?.setPref?.("inpaintSpeedMode", id);
+        render();
+      });
+      speedSeg.append(sb);
+    }
+    speedRow.append(speedSeg);
+    const speedDesc = document.createElement("span");
+    speedDesc.className = "ai-speed-hint";
+    speedDesc.textContent = describePresetForModel(activeModelId, activeSpeed);
+    speedWrap.append(speedRow, speedDesc);
+
+    body.append(promptField, chips, metaGrid, fmtGrid, modelRow, speedWrap);
+
+    if (genRunning) {
+      const progBox = document.createElement("div");
+      progBox.className = "xeno-voice-install-progress-box";
+      const etaLabel = studio?.formatEtaBadge?.(genEtaSec) || "";
+      progBox.innerHTML = `<div class="xeno-install-progress-head"><span id="bm-gen-progress-stage">${genStage || "Generating battlemap…"}</span><span class="ai-progress-head-right"><span id="bm-gen-progress-eta" class="ai-eta-badge"${etaLabel ? "" : " hidden"}>${etaLabel}</span><strong id="bm-gen-progress-pct">${Math.round(genProgress)}%</strong></span></div><div class="xeno-voice-progress"><div id="bm-gen-progress-fill" class="xeno-voice-progress-fill" style="width:${Math.max(4, Math.min(100, genProgress))}%"></div></div>`;
+      body.append(progBox);
+    }
+
+    const foot = document.createElement("div");
+    foot.className = "bm-edit-modal-foot";
+    const leftFoot = document.createElement("div");
+    leftFoot.className = "bm-edit-btns";
+    if (genRunning) {
+      const abortBtn = document.createElement("button");
+      abortBtn.type = "button";
+      abortBtn.className = "rd-btn rd-btn-ghost is-danger bm-mini-btn";
+      abortBtn.textContent = "Cancel generation";
+      abortBtn.addEventListener("click", async () => {
+        await apiJson("/api/platform/battlemaps/generate/cancel", { method: "POST" }).catch(() => {});
+        stopGeneratePoll();
+        genRunning = false;
+        genEtaSec = null;
+        genError = "";
+        render();
+      });
+      leftFoot.append(abortBtn);
+    }
+    const rightFoot = document.createElement("div");
+    rightFoot.className = "bm-edit-btns";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "rd-btn rd-btn-ghost";
+    cancelBtn.textContent = "Close";
+    cancelBtn.disabled = genRunning;
+    cancelBtn.addEventListener("click", () => {
+      if (genRunning) return;
+      showGeneratePopup = false;
+      genError = "";
+      render();
+    });
+    const submitBtn = document.createElement("button");
+    submitBtn.id = "bm-gen-submit-btn";
+    submitBtn.type = "submit";
+    submitBtn.className = "rd-btn rd-btn-primary";
+    submitBtn.textContent = genRunning ? "Generating…" : "Generate Battlemap";
+    submitBtn.disabled = genRunning || !aiCap.aiReady;
+    rightFoot.append(cancelBtn, submitBtn);
+    foot.append(leftFoot, rightFoot);
+
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!genRunning) void submitGenerateBattlemap();
+    });
+
+    form.append(head, body, foot);
+    overlay.append(form);
+    if (!genRunning && !genResultItem) setTimeout(() => promptIn.focus(), 15);
     return overlay;
   }
 
@@ -1849,6 +2365,23 @@ export function createBattlemapLibraryModal({
 
     const headerActions = document.createElement("div");
     headerActions.className = "bm-modal-header-actions";
+    const aiCap = getAiCapability();
+    const genAiBtn = document.createElement("button");
+    genAiBtn.id = "bm-modal-generate-ai-btn";
+    genAiBtn.type = "button";
+    genAiBtn.className = `rd-btn rd-btn-ghost bm-gen-ai-header-btn${!aiCap.aiReady ? " is-ai-unavailable" : ""}`;
+    genAiBtn.disabled = !aiCap.aiReady;
+    genAiBtn.append(createSvgIcon(ICONS.wand, 15), document.createTextNode("Create with AI"));
+    genAiBtn.title = aiCap.aiReady
+      ? "Generate a brand-new top-down battlemap directly from a text prompt"
+      : aiCap.disabledReason;
+    genAiBtn.addEventListener("click", () => {
+      if (!aiCap.aiReady) return;
+      showGeneratePopup = true;
+      genError = "";
+      render();
+    });
+
     const uploadBtn = document.createElement("button");
     uploadBtn.id = "bm-modal-upload-btn";
     uploadBtn.type = "button";
@@ -1865,7 +2398,7 @@ export function createBattlemapLibraryModal({
     closeBtn.setAttribute("aria-label", "Close Battlemap Library");
     closeBtn.addEventListener("click", () => close());
 
-    headerActions.append(uploadBtn, closeBtn);
+    headerActions.append(genAiBtn, uploadBtn, closeBtn);
     header.append(titleGroup, tabs, headerActions);
 
     // Status / Error Banner
@@ -1898,7 +2431,9 @@ export function createBattlemapLibraryModal({
     dropOverlay.innerHTML = "<span>Drop images, videos, .zip packs, or .dd2vtt files to add to your Battlemap Library</span>";
 
     dialog.append(header, banners, body, dropOverlay);
-    if (editItem) {
+    if (showGeneratePopup) {
+      backdrop.replaceChildren(dialog, buildGeneratePopupModal(categories));
+    } else if (editItem) {
       backdrop.replaceChildren(dialog, buildEditPopupModal(editItem, categories));
     } else {
       backdrop.replaceChildren(dialog);
@@ -1930,6 +2465,8 @@ export function createBattlemapLibraryModal({
     const backdrop = ensureBackdrop();
     backdrop.hidden = false;
     document.addEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("tt-beamer:ai-models-updated", onAiStatusChanged);
+    window.addEventListener("tt-beamer:ai-prefs-updated", onAiStatusChanged);
     void onRefreshLibrary?.({ silent: true });
     if (activeTab === "online") {
       void fetchOnlineBrowse({ resetPage: !onlineResults.length });
@@ -1941,11 +2478,15 @@ export function createBattlemapLibraryModal({
   function close() {
     if (!isOpen) return;
     stopAllHoverVideos();
+    stopGeneratePoll();
     isOpen = false;
+    showGeneratePopup = false;
     editingItemName = null;
     confirmDeleteName = null;
     dragDepth = 0;
     document.removeEventListener("keydown", onGlobalKeyDown);
+    window.removeEventListener("tt-beamer:ai-models-updated", onAiStatusChanged);
+    window.removeEventListener("tt-beamer:ai-prefs-updated", onAiStatusChanged);
     if (backdropEl) {
       backdropEl.hidden = true;
       backdropEl.classList.remove("is-drag-over");

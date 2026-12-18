@@ -7299,3 +7299,183 @@ body.dir-obsidian-light .ai-vram-warning-box.is-severe {
 body.dir-obsidian-light #battlemap-editor-modal .bm-version-row:hover {
   background: rgba(15, 23, 42, 0.04);
 }
+
+/* Separate ETA badge & progress header alignment */
+.ai-progress-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ai-eta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
+body.dir-obsidian-light .ai-eta-badge {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #0369a1;
+}
+
+/* Prominent directly visible AI Model section in Settings -> AI */
+.ai-models-section {
+  display: grid;
+  gap: 8px;
+}
+
+.ai-models-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-models-section-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--c-text-2);
+}
+
+/* Installed-only AI Model row + AI Settings link (Editor & Prompt Generator) */
+.bm-ai-model-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.bm-ai-model-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bm-ai-settings-link {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  height: 34px;
+}
+
+.bm-inpaint-speed-wrap,
+.bm-gen-speed-wrap {
+  display: grid;
+  gap: 5px;
+}
+
+/* Clear labeled "AI Edit" buttons on Library tiles & Dashboard card */
+.bm-tile-ai-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  height: 30px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.platform-bm-ai-edit-btn {
+  padding: 0 9px;
+  height: 26px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Greyed-out AI features when no local model is installed or hardware is insufficient */
+button.is-ai-unavailable,
+button.is-ai-unavailable:hover {
+  opacity: 0.48;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
+}
+
+.bm-editor-card.is-ai-unconfigured textarea:disabled,
+.bm-editor-card.is-ai-unconfigured input:disabled,
+.bm-editor-card.is-ai-unconfigured select:disabled,
+.bm-editor-card.is-ai-unconfigured button:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+/* Generate Battlemap from Prompt popup inside Battlemap Library */
+.bm-generate-modal {
+  max-width: 560px;
+  width: min(94vw, 560px);
+}
+
+.bm-gen-ai-header-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bm-gen-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+
+.bm-gen-grid-check {
+  padding-bottom: 6px;
+}
+
+.bm-gen-result-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+body.dir-obsidian-light .bm-gen-result-card {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+}
+
+.bm-gen-result-thumb {
+  width: 96px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 7px;
+  flex-shrink: 0;
+  border: 1px solid var(--c-border);
+}
+
+.bm-gen-result-info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bm-gen-result-info strong {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bm-gen-result-info span {
+  font-size: 11.5px;
+  color: var(--c-text-2);
+}
+
+@media (max-width: 600px) {
+  .bm-gen-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}

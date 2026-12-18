@@ -789,12 +789,12 @@ class InpaintEngine:
             sec_per_step = elapsed / done
             rem_sec = max(0, int(round((total_steps - done) * sec_per_step)))
             pct = 26 + int(round((done / max(1, total_steps)) * 66))
-            eta_txt = f" (~{rem_sec}s left)" if rem_sec > 0 else ""
             emit(
                 "progress",
                 job_id=job_id,
                 pct=min(92, pct),
-                stage=f"Painting AI edit — step {done}/{total_steps}{eta_txt}",
+                stage=f"Painting AI edit — step {done}/{total_steps}",
+                etaSec=rem_sec if done < total_steps else 0,
             )
             return cb_kwargs
 
@@ -842,7 +842,7 @@ class InpaintEngine:
             except TypeError:
                 result = self.pipe(**call_kwargs).images[0]
 
-        emit("progress", job_id=job_id, pct=94, stage="Matching lighting & blending into battlemap…")
+        emit("progress", job_id=job_id, pct=94, stage="Matching lighting & blending into battlemap…", etaSec=0)
         edited_crop = result.convert("RGB").resize((crop_w, crop_h), Image.Resampling.LANCZOS)
         edited_crop = match_border_tone(crop_img, edited_crop, crop_mask)
 
@@ -867,6 +867,7 @@ class InpaintEngine:
             job_id=job_id,
             pct=100,
             stage=f"Saved new battlemap version ({total_sec}s)!",
+            etaSec=0,
             elapsedSec=total_sec,
             quantization=resolved_quant,
             lightning=lightning_active,
@@ -874,6 +875,183 @@ class InpaintEngine:
             cropped=was_cropped,
             workSize=[work_w, work_h],
             terrainHint=terrain_hint,
+        )
+
+    def run_generate(self, req: dict):
+        """
+        Generates a brand-new 90-degree top-down 2D RPG battlemap purely from a text prompt!
+        Natively supported by FLUX.2 Klein 4B (unified text-to-image + edit) and Qwen-Image-Edit 2511.
+        """
+        job_id = req.get("jobId")
+        prompt_raw = str(req.get("prompt") or "").strip()
+        model_id = str(req.get("modelId") or "flux2-klein-4b").strip()
+        model_dir = str(req["modelDir"])
+        output_path = str(req["output"])
+        quantization = str(req.get("quantization") or "auto").strip().lower()
+        speed_mode = str(req.get("speedMode") or "fast").strip().lower()
+        if speed_mode not in ("fast", "turbo", "quality"):
+            speed_mode = "fast"
+        aspect_ratio = str(req.get("aspectRatio") or "16:9").strip()
+        include_grid = bool(req.get("includeGrid", False))
+        requested_steps = int(req.get("steps") or 0)
+        seed = int(req.get("seed") if req.get("seed") is not None else -1)
+
+        t_start = time.monotonic()
+        emit("progress", job_id=job_id, pct=8, stage="Preparing battlemap canvas…", etaSec=None)
+
+        aspect_dims_fast = {
+            "16:9": (1280, 720),
+            "4:3": (1152, 864),
+            "1:1": (1024, 1024),
+            "3:4": (864, 1152),
+            "9:16": (720, 1280),
+        }
+        aspect_dims_turbo = {
+            "16:9": (1024, 576),
+            "4:3": (960, 720),
+            "1:1": (896, 896),
+            "3:4": (720, 960),
+            "9:16": (576, 1024),
+        }
+        dims_map = aspect_dims_turbo if speed_mode == "turbo" else aspect_dims_fast
+        work_w, work_h = dims_map.get(aspect_ratio, dims_map["16:9"])
+        work_w = round16(work_w, lo=512, hi=1280)
+        work_h = round16(work_h, lo=512, hi=1280)
+
+        resolved_quant, lightning_active, warm_hit = self.ensure_pipeline(
+            model_id, model_dir, quantization, speed_mode, job_id=job_id
+        )
+
+        is_qwen_2511 = model_id == "qwen-image-edit-2511"
+        is_flux2_klein = model_id == "flux2-klein-4b"
+
+        if is_flux2_klein:
+            if requested_steps > 0 and speed_mode == "quality":
+                total_steps = max(4, min(16, requested_steps))
+            else:
+                total_steps = 4 if speed_mode in ("turbo", "fast") else 8
+        elif is_qwen_2511:
+            if lightning_active:
+                total_steps = 4 if speed_mode == "turbo" else 8
+            elif requested_steps > 0:
+                total_steps = max(8, min(40, requested_steps))
+            else:
+                total_steps = 12 if speed_mode == "turbo" else (16 if speed_mode == "fast" else 20)
+        else:
+            total_steps = max(4, min(40, requested_steps or 8))
+
+        gen = None
+        if seed >= 0:
+            gen = self.torch.Generator(device="cpu").manual_seed(seed)
+
+        grid_clause = (
+            "with a subtle faint square tabletop RPG grid"
+            if include_grid
+            else "without any grid lines"
+        )
+        prompt_styled = (
+            f"Top-down 90-degree bird's-eye overhead 2D tabletop RPG battlemap illustration of {prompt_raw}. "
+            f"Strictly flat orthographic overhead view looking straight down, hand-drawn detailed terrain, "
+            f"crisp thin dark ink outlines, rich natural textures, directional sunlight with realistic cast "
+            f"ground shadows, {grid_clause}, no perspective tilt, no isometric view, no characters, no miniatures, "
+            f"no tokens, no borders, no UI, no text, no watermark."
+        )
+
+        infer_start = time.monotonic()
+
+        def step_cb(_pipe, step_idx, _timestep, cb_kwargs):
+            done = step_idx + 1
+            elapsed = max(0.05, time.monotonic() - infer_start)
+            sec_per_step = elapsed / done
+            rem_sec = max(0, int(round((total_steps - done) * sec_per_step)))
+            pct = 26 + int(round((done / max(1, total_steps)) * 68))
+            emit(
+                "progress",
+                job_id=job_id,
+                pct=min(94, pct),
+                stage=f"Generating battlemap — step {done}/{total_steps}",
+                etaSec=rem_sec if done < total_steps else 0,
+            )
+            return cb_kwargs
+
+        mode_tag = (
+            f"{'4-step Lightning' if total_steps == 4 else '8-step Lightning'}"
+            if lightning_active
+            else (f"{total_steps}-step FLUX.2" if is_flux2_klein else f"{total_steps} steps")
+        )
+        emit(
+            "progress",
+            job_id=job_id,
+            pct=25,
+            stage=f"Generating battlemap ({resolved_quant.upper()} · {mode_tag} · {work_w}×{work_h})…",
+            etaSec=None,
+        )
+
+        call_kwargs = {
+            "prompt": prompt_styled,
+            "width": work_w,
+            "height": work_h,
+            "num_inference_steps": total_steps,
+        }
+        if gen is not None:
+            call_kwargs["generator"] = gen
+
+        if is_flux2_klein:
+            call_kwargs["guidance_scale"] = 1.0
+        elif is_qwen_2511:
+            call_kwargs["guidance_scale"] = 1.0
+            if lightning_active:
+                call_kwargs["true_cfg_scale"] = 1.0
+                call_kwargs["negative_prompt"] = " "
+            else:
+                call_kwargs["true_cfg_scale"] = 4.0
+                call_kwargs["negative_prompt"] = (
+                    "isometric, 3d perspective, tilted angle, side view, characters, people, miniatures, "
+                    "text, watermark, frame, border, blurry"
+                )
+
+        from PIL import Image
+
+        with self.torch.inference_mode():
+            try:
+                result = self.pipe(**call_kwargs, callback_on_step_end=step_cb).images[0]
+            except TypeError:
+                try:
+                    result = self.pipe(**call_kwargs).images[0]
+                except Exception:
+                    if is_qwen_2511 and "image" not in call_kwargs:
+                        blank = Image.new("RGB", (work_w, work_h), (128, 128, 128))
+                        call_kwargs["image"] = [blank]
+                        result = self.pipe(**call_kwargs).images[0]
+                    else:
+                        raise
+            except Exception:
+                if is_qwen_2511 and "image" not in call_kwargs:
+                    blank = Image.new("RGB", (work_w, work_h), (128, 128, 128))
+                    call_kwargs["image"] = [blank]
+                    try:
+                        result = self.pipe(**call_kwargs, callback_on_step_end=step_cb).images[0]
+                    except TypeError:
+                        result = self.pipe(**call_kwargs).images[0]
+                else:
+                    raise
+
+        emit("progress", job_id=job_id, pct=96, stage="Saving battlemap to library…", etaSec=0)
+        final_img = result.convert("RGB")
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        final_img.save(output_path, format="PNG")
+        total_sec = round(time.monotonic() - t_start, 1)
+        emit(
+            "done",
+            job_id=job_id,
+            pct=100,
+            stage=f"Battlemap generated ({total_sec}s)!",
+            etaSec=0,
+            elapsedSec=total_sec,
+            quantization=resolved_quant,
+            lightning=lightning_active,
+            warmHit=warm_hit,
+            workSize=[work_w, work_h],
         )
 
 
@@ -901,6 +1079,8 @@ def run_serve_loop():
                 break
             elif cmd == "inpaint":
                 engine.run_inpaint(req)
+            elif cmd == "generate":
+                engine.run_generate(req)
             else:
                 emit("error", job_id=job_id, error=f"Unknown worker command: {cmd}")
         except Exception as exc:

@@ -69,6 +69,7 @@ export function createBattlemapEditorModal({
   let jobRunning = false;
   let jobProgress = 0;
   let jobStage = "";
+  let jobEtaSec = null;
   let jobPollTimer = null;
 
   // Canvas & mask state
@@ -113,32 +114,65 @@ export function createBattlemapEditorModal({
     return fam.length ? fam : [item];
   }
 
+  function describePresetForModel(modelId, speedId) {
+    const isFlux2 = modelId === "flux2-klein-4b";
+    if (speedId === "turbo") {
+      return isFlux2
+        ? "Draft: 4 steps at 896px — fastest preview (~2–3s warm)."
+        : "Draft: 4-step Lightning at 896px — fastest preview (~6–9s warm).";
+    }
+    if (speedId === "quality") {
+      return isFlux2
+        ? "High Detail: 8 steps at 1024px — extra refinement (~5–7s warm)."
+        : "High Detail: 20 steps with full CFG at 1024px — maximum detail (~25–40s).";
+    }
+    return isFlux2
+      ? "Balanced: 4 steps at 1024px — sharp & fast (~3–4s warm, recommended)."
+      : "Balanced: 8-step Lightning at 1024px — best speed & crispness (~10–15s warm).";
+  }
+
   function getAiInpaintState() {
     const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    const cap = studio?.getInpaintCapabilitySummary?.() || null;
     const hw = studio?.getHardwareReport?.() || null;
     const st = studio?.getModelsStatus?.() || null;
     const modHw = hw?.modules?.inpaint || null;
-    const hwBlocked = Boolean(hw && modHw && !modHw.compatible);
+    const hwBlocked = cap ? cap.hwBlocked : Boolean(hw && modHw && !modHw.compatible);
     const prefs = studio?.getPrefs?.() || {};
-    const prefModel = prefs.inpaintModel || modHw?.recommendedModelId || "qwen-image-edit-2511";
+    const prefModel = prefs.inpaintModel || modHw?.recommendedModelId || "flux2-klein-4b";
     const models = st?.models || {};
-    const inpaintIds = ["qwen-image-edit-2511", "flux2-klein-4b"];
+    const inpaintIds = ["flux2-klein-4b", "qwen-image-edit-2511"];
+    const installedModels = cap?.installedModels || inpaintIds
+      .filter(id => Boolean(models[id]?.installed))
+      .map(id => ({ id, simpleLabel: id === "flux2-klein-4b" ? "FLUX.2 Klein 4B" : "Qwen-Image-Edit 2511", name: id }));
     const installedId = models[prefModel]?.installed
       ? prefModel
-      : (inpaintIds.find(id => models[id]?.installed) || null);
+      : (installedModels[0]?.id || null);
     const resolvedId = installedId || prefModel;
     const quantInfo = studio?.getQuantizationInfo?.("inpaint", resolvedId) || null;
+    const installing = cap ? cap.installing : Boolean(st?.installing && inpaintIds.includes(st?.targetModelId));
+    const installPct = cap ? cap.installPct : (Number(st?.progress) || 0);
+    const disabledReason = cap?.disabledReason || (
+      hwBlocked
+        ? (modHw?.reason || "Hardware requirements not met.")
+        : (installing
+          ? `AI model setup is currently running (${installPct}%).`
+          : "AI Inpainting is not set up yet — open Settings → AI to install a local model.")
+    );
     return {
       hwLoaded: Boolean(hw),
       hwBlocked,
       hwReason: modHw?.reason || "Hardware requirements not met.",
       installed: Boolean(installedId),
+      installedModels,
+      aiReady: !hwBlocked && Boolean(installedId),
+      disabledReason,
       modelId: resolvedId,
       quantization: quantInfo?.quantization || prefs.inpaintQuantization || "auto",
       quantOption: quantInfo?.option || null,
       speedMode: prefs.inpaintSpeedMode || "fast",
-      installing: Boolean(st?.installing && inpaintIds.includes(st?.targetModelId)),
-      installPct: Number(st?.progress) || 0,
+      installing,
+      installPct,
     };
   }
 
@@ -158,9 +192,11 @@ export function createBattlemapEditorModal({
         if (!job) return;
         jobProgress = Number(job.progress) || 0;
         jobStage = job.stage || "Generating new version…";
+        jobEtaSec = Number.isFinite(Number(job.etaSec)) && Number(job.etaSec) > 0 ? Number(job.etaSec) : null;
         if (!job.running) {
           stopJobPoll();
           jobRunning = false;
+          jobEtaSec = null;
           if (job.error) {
             errorMsg = job.error;
             noticeMsg = "";
@@ -186,9 +222,15 @@ export function createBattlemapEditorModal({
     const bar = document.getElementById("bm-inpaint-progress-fill");
     const stage = document.getElementById("bm-inpaint-progress-stage");
     const pct = document.getElementById("bm-inpaint-progress-pct");
+    const eta = document.getElementById("bm-inpaint-progress-eta");
     if (bar) bar.style.width = `${Math.max(4, Math.min(100, jobProgress))}%`;
     if (stage) stage.textContent = jobStage || "Generating…";
     if (pct) pct.textContent = `${Math.round(jobProgress)}%`;
+    if (eta) {
+      const label = window.TT_BEAMER_AI_STUDIO_SETTINGS?.formatEtaBadge?.(jobEtaSec) || "";
+      eta.textContent = label;
+      eta.hidden = !label;
+    }
   }
 
   function ensureMaskCanvasForImage(w, h) {
@@ -1185,8 +1227,13 @@ export function createBattlemapEditorModal({
     sideCol.className = "bm-editor-side-col";
 
     // Card 1: AI Inpaint Edit Controls
+    const aiDisabled = !aiState.aiReady || item.mediaType === "video";
+    const aiDisabledTip = item.mediaType === "video"
+      ? "AI Inpainting supports image battlemaps (PNG / JPG / WEBP)."
+      : aiState.disabledReason;
+
     const editCard = document.createElement("section");
-    editCard.className = "bm-editor-card";
+    editCard.className = `bm-editor-card${!aiState.aiReady ? " is-ai-unconfigured" : ""}`;
 
     const editHead = document.createElement("div");
     editHead.className = "bm-editor-card-head";
@@ -1196,8 +1243,46 @@ export function createBattlemapEditorModal({
     aiPill.className = `ai-model-badge${aiState.hwBlocked ? " is-warn" : (aiState.installed ? " is-ok" : "")}`;
     aiPill.textContent = aiState.hwBlocked
       ? "GPU too small"
-      : (aiState.installing ? `Setting up ${aiState.installPct}%…` : (aiState.installed ? "AI Ready" : "Setup needed"));
+      : (aiState.installing ? `Setting up ${aiState.installPct}%…` : (aiState.installed ? "AI Ready" : "Not set up"));
+    if (!aiState.aiReady) aiPill.title = aiState.disabledReason;
     editHead.append(eh3, aiPill);
+
+    // Installed-only AI Model switcher + direct link to AI Settings
+    const modelRow = document.createElement("div");
+    modelRow.className = "bm-ai-model-row";
+    const modelField = document.createElement("label");
+    modelField.className = "bm-field bm-ai-model-field";
+    const mSpan = document.createElement("span");
+    mSpan.textContent = "AI Model";
+    const modelSel = document.createElement("select");
+    modelSel.id = "bm-inpaint-model-select";
+    if (aiState.installedModels.length > 0) {
+      for (const m of aiState.installedModels) {
+        modelSel.add(new Option(m.simpleLabel || m.name.split(" (")[0], m.id, m.id === aiState.modelId, m.id === aiState.modelId));
+      }
+      modelSel.disabled = jobRunning || item.mediaType === "video";
+      modelSel.title = "Switch between your installed local AI models";
+      modelSel.addEventListener("change", () => {
+        window.TT_BEAMER_AI_STUDIO_SETTINGS?.setPref?.("inpaintModel", modelSel.value);
+        render();
+      });
+    } else {
+      modelSel.add(new Option("No model installed", "", true, true));
+      modelSel.disabled = true;
+      modelSel.title = aiState.disabledReason;
+    }
+    modelField.append(mSpan, modelSel);
+
+    const aiSettingsBtn = document.createElement("button");
+    aiSettingsBtn.id = "bm-inpaint-ai-settings-link";
+    aiSettingsBtn.type = "button";
+    aiSettingsBtn.className = "rd-btn rd-btn-ghost bm-mini-btn bm-ai-settings-link";
+    aiSettingsBtn.textContent = "AI Settings →";
+    aiSettingsBtn.title = "Install or configure AI models under Settings → AI";
+    aiSettingsBtn.addEventListener("click", () => {
+      window.TT_BEAMER_AI_STUDIO_SETTINGS?.openAiSettingsPage?.("inpaint");
+    });
+    modelRow.append(modelField, aiSettingsBtn);
 
     const promptLbl = document.createElement("label");
     promptLbl.className = "bm-field";
@@ -1208,7 +1293,8 @@ export function createBattlemapEditorModal({
     promptIn.rows = 3;
     promptIn.placeholder = "e.g. burning wooden cart, collapsed stone bridge, glowing rune circle…";
     promptIn.value = promptText;
-    promptIn.disabled = item.mediaType === "video" || jobRunning;
+    promptIn.disabled = aiDisabled || jobRunning;
+    if (aiDisabled) promptIn.title = aiDisabledTip;
     promptIn.addEventListener("input", () => { promptText = promptIn.value; });
     promptLbl.append(pSpan, promptIn);
 
@@ -1219,8 +1305,8 @@ export function createBattlemapEditorModal({
       c.type = "button";
       c.className = "bm-suggestion-chip";
       c.textContent = s.split(" ").slice(0, 3).join(" ");
-      c.title = s;
-      c.disabled = item.mediaType === "video" || jobRunning;
+      c.title = aiDisabled ? aiDisabledTip : s;
+      c.disabled = aiDisabled || jobRunning;
       c.addEventListener("click", () => {
         promptText = s;
         promptIn.value = s;
@@ -1238,28 +1324,31 @@ export function createBattlemapEditorModal({
     verLblIn.maxLength = 80;
     verLblIn.placeholder = "e.g. After Fireball, Destroyed Bridge…";
     verLblIn.value = versionLabelText;
-    verLblIn.disabled = jobRunning;
+    verLblIn.disabled = aiDisabled || jobRunning;
+    if (aiDisabled) verLblIn.title = aiDisabledTip;
     verLblIn.addEventListener("input", () => { versionLabelText = verLblIn.value; });
     verLblField.append(vlSpan, verLblIn);
 
+    const speedWrap = document.createElement("div");
+    speedWrap.className = "bm-inpaint-speed-wrap";
     const speedRow = document.createElement("div");
     speedRow.className = "bm-inpaint-speed-row";
     const speedSeg = document.createElement("div");
     speedSeg.className = "bm-inpaint-speed-seg";
     speedSeg.setAttribute("role", "group");
-    speedSeg.setAttribute("aria-label", "AI generation speed");
-    for (const [id, lbl, tip] of [
-      ["fast", "Fast", "8-step Lightning (~10–15s on RTX 4090) — best balance of speed & crispness"],
-      ["turbo", "Turbo", "4-step Lightning (~6–9s on RTX 4090) — fastest live-table edits"],
-      ["quality", "Quality", "Full 24–28 steps without Lightning adapter — slowest, maximum detail"],
+    speedSeg.setAttribute("aria-label", "Detail and speed preset");
+    for (const [id, lbl] of [
+      ["turbo", "Draft"],
+      ["fast", "Balanced"],
+      ["quality", "High Detail"],
     ]) {
       const sb = document.createElement("button");
       sb.type = "button";
       sb.dataset.inpaintSpeed = id;
       sb.className = `bm-seg-btn${aiState.speedMode === id ? " is-active" : ""}`;
       sb.textContent = lbl;
-      sb.title = tip;
-      sb.disabled = jobRunning || item.mediaType === "video";
+      sb.title = aiDisabled ? aiDisabledTip : describePresetForModel(aiState.modelId, id);
+      sb.disabled = aiDisabled || jobRunning;
       sb.addEventListener("click", () => {
         window.TT_BEAMER_AI_STUDIO_SETTINGS?.setPref?.("inpaintSpeedMode", id);
         render();
@@ -1279,6 +1368,10 @@ export function createBattlemapEditorModal({
         : `Active quantization: ${aiState.quantOption.label}. Change under Settings → AI.`;
       speedRow.append(qPill);
     }
+    const speedHint = document.createElement("span");
+    speedHint.className = "ai-speed-hint";
+    speedHint.textContent = describePresetForModel(aiState.modelId, aiState.speedMode);
+    speedWrap.append(speedRow, speedHint);
 
     const actionRow = document.createElement("div");
     actionRow.className = "bm-inpaint-actions";
@@ -1286,7 +1379,8 @@ export function createBattlemapEditorModal({
     if (jobRunning) {
       const progBox = document.createElement("div");
       progBox.className = "xeno-voice-install-progress-box";
-      progBox.innerHTML = `<div class="xeno-install-progress-head"><span id="bm-inpaint-progress-stage">${jobStage || "Generating…"}</span><strong id="bm-inpaint-progress-pct">${Math.round(jobProgress)}%</strong></div><div class="xeno-voice-progress"><div id="bm-inpaint-progress-fill" class="xeno-voice-progress-fill" style="width:${Math.max(4, Math.min(100, jobProgress))}%"></div></div>`;
+      const etaLabel = window.TT_BEAMER_AI_STUDIO_SETTINGS?.formatEtaBadge?.(jobEtaSec) || "";
+      progBox.innerHTML = `<div class="xeno-install-progress-head"><span id="bm-inpaint-progress-stage">${jobStage || "Generating…"}</span><span class="ai-progress-head-right"><span id="bm-inpaint-progress-eta" class="ai-eta-badge"${etaLabel ? "" : " hidden"}>${etaLabel}</span><strong id="bm-inpaint-progress-pct">${Math.round(jobProgress)}%</strong></span></div><div class="xeno-voice-progress"><div id="bm-inpaint-progress-fill" class="xeno-voice-progress-fill" style="width:${Math.max(4, Math.min(100, jobProgress))}%"></div></div>`;
       const stopBtn = document.createElement("button");
       stopBtn.type = "button";
       stopBtn.className = "rd-btn rd-btn-ghost is-danger bm-mini-btn";
@@ -1295,35 +1389,23 @@ export function createBattlemapEditorModal({
         await apiJson("/api/platform/battlemaps/inpaint/cancel", { method: "POST" }).catch(() => {});
         stopJobPoll();
         jobRunning = false;
+        jobEtaSec = null;
         noticeMsg = "AI edit cancelled.";
         render();
       });
       actionRow.append(progBox, stopBtn);
-    } else if (aiState.hwBlocked) {
+    } else if (!aiState.aiReady) {
       const genBtn = document.createElement("button");
       genBtn.id = "bm-inpaint-generate-btn";
       genBtn.type = "button";
-      genBtn.className = "rd-btn rd-btn-primary";
-      genBtn.textContent = "Generate new version";
+      genBtn.className = "rd-btn rd-btn-primary is-ai-unavailable";
+      genBtn.textContent = "Generate & save as version";
       genBtn.disabled = true;
-      genBtn.title = aiState.hwReason;
-      const warn = document.createElement("span");
-      warn.className = "ai-hw-warn-text";
-      warn.textContent = aiState.hwReason;
-      actionRow.append(genBtn, warn);
-    } else if (!aiState.installed) {
-      const setupBtn = document.createElement("button");
-      setupBtn.id = "bm-inpaint-setup-ai-btn";
-      setupBtn.type = "button";
-      setupBtn.className = "rd-btn rd-btn-primary";
-      setupBtn.textContent = aiState.installing ? `Setting up AI (${aiState.installPct}%)…` : "Start automatic AI setup…";
-      setupBtn.addEventListener("click", () => {
-        window.TT_BEAMER_AI_STUDIO_SETTINGS?.openLocalModelInstallDialog?.("inpaint");
-      });
+      genBtn.title = aiState.disabledReason;
       const hint = document.createElement("span");
-      hint.className = "bm-panel-hint";
-      hint.textContent = "One-time automatic setup needed before generating AI edits.";
-      actionRow.append(setupBtn, hint);
+      hint.className = aiState.hwBlocked ? "ai-hw-warn-text" : "bm-panel-hint";
+      hint.textContent = aiState.disabledReason;
+      actionRow.append(genBtn, hint);
     } else {
       const genBtn = document.createElement("button");
       genBtn.id = "bm-inpaint-generate-btn";
@@ -1331,11 +1413,12 @@ export function createBattlemapEditorModal({
       genBtn.className = "rd-btn rd-btn-primary";
       genBtn.textContent = "Generate & save as version";
       genBtn.disabled = item.mediaType === "video";
+      if (item.mediaType === "video") genBtn.title = aiDisabledTip;
       genBtn.addEventListener("click", () => void submitInpaintEdit(item));
       actionRow.append(genBtn);
     }
 
-    editCard.append(editHead, promptLbl, chipsRow, verLblField, speedRow, actionRow);
+    editCard.append(editHead, modelRow, promptLbl, chipsRow, verLblField, speedWrap, actionRow);
 
     // Card 2: Saved Versions Manager
     const verCard = document.createElement("section");

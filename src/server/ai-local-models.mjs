@@ -226,12 +226,14 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
   };
   const inpaintJob = {
     running: false,
+    mode: "inpaint", // "inpaint" | "generate"
     jobId: null,
     mapId: null,
     modelId: null,
     prompt: "",
     progress: 0,
     stage: "",
+    etaSec: null,
     error: null,
     resultItem: null,
     versions: null,
@@ -657,8 +659,6 @@ print(json.dumps({
                 const parts = [];
                 const spdTxt = formatSpeedHuman(state.speedBps);
                 if (spdTxt) parts.push(spdTxt);
-                const etaTxt = formatEtaHuman(state.etaSec);
-                if (etaTxt) parts.push(etaTxt);
                 if (state.filesTotal > 0) parts.push(`${state.filesDone}/${state.filesTotal} files`);
                 if (state.currentFile) parts.push(state.currentFile.slice(0, 42));
                 state.detail = parts.join(" · ");
@@ -790,6 +790,7 @@ print(json.dumps({
     }
     stopWarmWorker({ graceful: false });
     inpaintJob.running = false;
+    inpaintJob.etaSec = null;
     inpaintJob.stage = "Cancelled.";
     return { ok: true, job: getInpaintJobStatus() };
   }
@@ -1089,10 +1090,10 @@ print(json.dumps({
       return { ok: false, statusCode: 409, error: "An AI map edit is already running. Please wait or cancel it first." };
     }
     const installed = readInstalledMap();
-    const inpaintIds = ["qwen-image-edit-2511", "flux2-klein-4b"];
+    const inpaintIds = ["flux2-klein-4b", "qwen-image-edit-2511"];
     const resolvedModelId = (modelId && installed[modelId]?.installed)
       ? modelId
-      : (inpaintIds.find(id => installed[id]?.installed) || modelId || "qwen-image-edit-2511");
+      : (inpaintIds.find(id => installed[id]?.installed) || modelId || "flux2-klein-4b");
 
     if (!installed[resolvedModelId]?.installed || !existsSync(venvPython)) {
       return {
@@ -1129,6 +1130,7 @@ print(json.dumps({
     }
     Object.assign(inpaintJob, {
       running: true,
+      mode: "inpaint",
       jobId,
       mapId,
       modelId: resolvedModelId,
@@ -1137,6 +1139,7 @@ print(json.dumps({
       prompt: String(prompt || "").trim(),
       progress: 5,
       stage: "Starting local AI editor…",
+      etaSec: null,
       error: null,
       resultItem: null,
       versions: null,
@@ -1168,12 +1171,18 @@ print(json.dumps({
             if (msg.event === "progress") {
               if (typeof msg.pct === "number") inpaintJob.progress = Math.max(0, Math.min(99, Math.round(msg.pct)));
               if (typeof msg.stage === "string" && msg.stage) inpaintJob.stage = msg.stage;
+              if ("etaSec" in msg) {
+                const etaVal = Number(msg.etaSec);
+                inpaintJob.etaSec = (msg.etaSec !== null && Number.isFinite(etaVal) && etaVal > 0) ? Math.round(etaVal) : null;
+              }
             } else if (msg.event === "done") {
               worker.onMessage = null;
+              inpaintJob.etaSec = null;
               if (typeof msg.stage === "string" && msg.stage) inpaintJob.stage = msg.stage;
               resolve(msg);
             } else if (msg.event === "error") {
               worker.onMessage = null;
+              inpaintJob.etaSec = null;
               reject(new Error(msg.error || "AI edit failed."));
             }
           };
@@ -1216,7 +1225,167 @@ print(json.dumps({
         activeInpaintChild = null;
         touchAiActivity();
         inpaintJob.running = false;
+        inpaintJob.etaSec = null;
         try { if (existsSync(maskPath)) rmSync(maskPath, { force: true }); } catch {}
+        try { if (existsSync(outputPath)) rmSync(outputPath, { force: true }); } catch {}
+      }
+    })();
+
+    return { ok: true, job: getInpaintJobStatus() };
+  }
+
+  function startGenerateJob({
+    modelId = null,
+    prompt,
+    aspectRatio = "16:9",
+    includeGrid = false,
+    quantization = "auto",
+    speedMode = "fast",
+    steps = 0,
+    seed = -1,
+    onComplete = null,
+  } = {}) {
+    if (inpaintJob.running) {
+      return { ok: false, statusCode: 409, error: "An AI battlemap job is already running. Please wait or cancel it first." };
+    }
+    const installed = readInstalledMap();
+    const genIds = ["flux2-klein-4b", "qwen-image-edit-2511"];
+    const resolvedModelId = (modelId && installed[modelId]?.installed)
+      ? modelId
+      : (genIds.find(id => installed[id]?.installed) || modelId || "flux2-klein-4b");
+
+    if (!installed[resolvedModelId]?.installed || !existsSync(venvPython)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        needsSetup: true,
+        modelId: resolvedModelId,
+        error: "AI Battlemap Generator is not set up yet. Open Settings → AI to install a local model.",
+      };
+    }
+
+    const workerScript = path.resolve(rootDir, "scripts", "ai_inpaint_worker.py");
+    if (!existsSync(workerScript)) {
+      return { ok: false, statusCode: 500, error: "AI worker script is missing." };
+    }
+
+    const cleanQuant = ["auto", "nf4", "fp8", "bf16"].includes(String(quantization || "").toLowerCase())
+      ? String(quantization).toLowerCase()
+      : "auto";
+    const cleanSpeed = ["fast", "turbo", "quality"].includes(String(speedMode || "").toLowerCase())
+      ? String(speedMode).toLowerCase()
+      : "fast";
+    const cleanAspect = ["16:9", "4:3", "1:1", "3:4", "9:16"].includes(String(aspectRatio || "").trim())
+      ? String(aspectRatio).trim()
+      : "16:9";
+
+    const jobId = `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    mkdirSync(jobsDir, { recursive: true });
+    const outputPath = path.join(jobsDir, `${jobId}-out.png`);
+
+    inpaintCancelled = false;
+    if (warmIdleTimer) {
+      clearTimeout(warmIdleTimer);
+      warmIdleTimer = null;
+    }
+    Object.assign(inpaintJob, {
+      running: true,
+      mode: "generate",
+      jobId,
+      mapId: null,
+      modelId: resolvedModelId,
+      quantization: cleanQuant,
+      speedMode: cleanSpeed,
+      prompt: String(prompt || "").trim(),
+      progress: 5,
+      stage: "Starting local AI generator…",
+      etaSec: null,
+      error: null,
+      resultItem: null,
+      versions: null,
+      finishedAt: null,
+    });
+
+    void (async () => {
+      try {
+        const modelDir = path.join(weightsDir, resolvedModelId);
+        await ensureInpaintAccelerationReady({
+          modelId: resolvedModelId,
+          quantization: cleanQuant,
+          speedMode: cleanSpeed,
+          modelDir,
+        });
+        if (inpaintCancelled) throw new Error("AI generation cancelled.");
+
+        const worker = await ensureWarmWorker(workerScript);
+        activeInpaintChild = worker.child;
+
+        await new Promise((resolve, reject) => {
+          worker.onMessage = (msg) => {
+            if (msg.event === "crash") {
+              worker.onMessage = null;
+              reject(new Error(inpaintCancelled ? "AI generation cancelled." : (msg.error || "AI worker stopped unexpectedly.")));
+              return;
+            }
+            if (msg.jobId && msg.jobId !== jobId) return;
+            if (msg.event === "progress") {
+              if (typeof msg.pct === "number") inpaintJob.progress = Math.max(0, Math.min(99, Math.round(msg.pct)));
+              if (typeof msg.stage === "string" && msg.stage) inpaintJob.stage = msg.stage;
+              if ("etaSec" in msg) {
+                const etaVal = Number(msg.etaSec);
+                inpaintJob.etaSec = (msg.etaSec !== null && Number.isFinite(etaVal) && etaVal > 0) ? Math.round(etaVal) : null;
+              }
+            } else if (msg.event === "done") {
+              worker.onMessage = null;
+              inpaintJob.etaSec = null;
+              if (typeof msg.stage === "string" && msg.stage) inpaintJob.stage = msg.stage;
+              resolve(msg);
+            } else if (msg.event === "error") {
+              worker.onMessage = null;
+              inpaintJob.etaSec = null;
+              reject(new Error(msg.error || "AI battlemap generation failed."));
+            }
+          };
+
+          try {
+            worker.child.stdin.write(`${JSON.stringify({
+              cmd: "generate",
+              jobId,
+              prompt: String(prompt || "").trim(),
+              modelId: resolvedModelId,
+              modelDir,
+              output: outputPath,
+              aspectRatio: cleanAspect,
+              includeGrid: Boolean(includeGrid),
+              quantization: cleanQuant,
+              speedMode: cleanSpeed,
+              steps: Number(steps) || 0,
+              seed: Number.isFinite(Number(seed)) ? Math.round(Number(seed)) : -1,
+            })}\n`);
+          } catch (writeErr) {
+            worker.onMessage = null;
+            reject(writeErr);
+          }
+        });
+
+        const outBuf = readFileSync(outputPath);
+        if (typeof onComplete === "function") {
+          const saved = await onComplete(outBuf, resolvedModelId);
+          inpaintJob.resultItem = saved?.item || null;
+          inpaintJob.versions = saved?.versions || null;
+        }
+        inpaintJob.progress = 100;
+        inpaintJob.etaSec = null;
+        inpaintJob.finishedAt = new Date().toISOString();
+        scheduleWarmWorkerIdleUnload();
+      } catch (err) {
+        inpaintJob.error = err?.message || "AI battlemap generation failed.";
+        inpaintJob.stage = inpaintCancelled ? "Cancelled." : "Generation failed.";
+      } finally {
+        activeInpaintChild = null;
+        touchAiActivity();
+        inpaintJob.running = false;
+        inpaintJob.etaSec = null;
         try { if (existsSync(outputPath)) rmSync(outputPath, { force: true }); } catch {}
       }
     })();
@@ -1231,6 +1400,7 @@ print(json.dumps({
     removeModel,
     getInpaintJobStatus,
     startInpaintJob,
+    startGenerateJob,
     cancelInpaintJob,
     stopWarmWorker,
     isBusy: () => Boolean(state.installing || inpaintJob.running || (lastAiActivityAt > 0 && (Date.now() - lastAiActivityAt) < AI_BUSY_COOLDOWN_MS)),

@@ -65,34 +65,34 @@ const FALLBACK_I2V_MODELS = Object.freeze([
 
 const FALLBACK_INPAINT_MODELS = Object.freeze([
   Object.freeze({
-    id: "qwen-image-edit-2511",
-    name: "Qwen-Image-Edit 2511 (Best Style & Context · Recommended)",
-    simpleLabel: "Qwen-Image-Edit 2511",
-    minVramGb: 12,
-    vramLabel: "12+ GB GPU (8 GB w/ RAM)",
-    diskLabel: "~18 GB",
-    license: "CC-BY-NC-SA 4.0 (4-bit)",
-    summary: "2026 state-of-the-art 20B vision-language editor (pre-quantized 4-bit NF4 + Lightning 4/8-step). Understands surrounding art style, lighting, and grid seamlessly. No account needed.",
-    preferredAutoQuant: "nf4",
-    quantizationProfiles: Object.freeze({
-      nf4: Object.freeze({ vramGb: 18, vramOffloadGb: 10 }),
-      fp8: Object.freeze({ vramGb: 28, vramOffloadGb: 20 }),
-      bf16: Object.freeze({ vramGb: 56, vramOffloadGb: 42 }),
-    }),
-  }),
-  Object.freeze({
     id: "flux2-klein-4b",
-    name: "FLUX.2 Klein 4B (Ultra Fast 4-Step · Apache 2.0)",
+    name: "FLUX.2 Klein 4B (Fastest & Best Style · Recommended)",
     simpleLabel: "FLUX.2 Klein 4B",
     minVramGb: 10,
     vramLabel: "10+ GB GPU (8 GB w/ RAM)",
     diskLabel: "~16 GB",
     license: "Apache 2.0",
-    summary: "Ultra-fast 2026 4-step context editor by Black Forest Labs (Qwen3-4B encoder). Edits battlemaps in ~2–4s on RTX 4090 and fits 10+ GB GPUs. No account needed.",
+    summary: "Ultra-fast 2026 4-step unified model by Black Forest Labs. Seamless battlemap inpainting AND direct prompt-to-battlemap generation (~3–5s warm on RTX 4090, no account needed).",
     quantizationProfiles: Object.freeze({
       nf4: Object.freeze({ vramGb: 9, vramOffloadGb: 6 }),
       fp8: Object.freeze({ vramGb: 12, vramOffloadGb: 8 }),
       bf16: Object.freeze({ vramGb: 16, vramOffloadGb: 11 }),
+    }),
+  }),
+  Object.freeze({
+    id: "qwen-image-edit-2511",
+    name: "Qwen-Image-Edit 2511 (20B Vision-Language Editor)",
+    simpleLabel: "Qwen-Image-Edit 2511",
+    minVramGb: 12,
+    vramLabel: "12+ GB GPU (8 GB w/ RAM)",
+    diskLabel: "~18 GB",
+    license: "CC-BY-NC-SA 4.0 (4-bit)",
+    summary: "20B vision-language map editor (pre-quantized 4-bit NF4 + Lightning 4/8-step) for complex prompt instructions. No account needed.",
+    preferredAutoQuant: "nf4",
+    quantizationProfiles: Object.freeze({
+      nf4: Object.freeze({ vramGb: 18, vramOffloadGb: 10 }),
+      fp8: Object.freeze({ vramGb: 28, vramOffloadGb: 20 }),
+      bf16: Object.freeze({ vramGb: 56, vramOffloadGb: 42 }),
     }),
   }),
 ]);
@@ -103,10 +103,21 @@ const LOOP_STRATEGIES = Object.freeze([
 ]);
 
 const INPAINT_SPEED_MODES = Object.freeze([
-  { id: "fast", label: "Fast (Balanced · Recommended)", shortLabel: "Fast", desc: "Best balance of speed (~8–12s Qwen 2511 8-step / ~3s FLUX.2 Klein 4-step on RTX 4090) and crisp seamless details." },
-  { id: "turbo", label: "Turbo (4-Step · Ultra Fast)", shortLabel: "Turbo", desc: "Fastest iterations (~5–7s Qwen 2511 4-step / ~2s FLUX.2 Klein on RTX 4090) for quick live-table edits." },
-  { id: "quality", label: "High Quality (Extra Steps)", shortLabel: "Quality", desc: "Full 20-step Qwen 2511 CFG / 8-step FLUX.2 Klein refinement for maximum detail." },
+  { id: "turbo", label: "Draft (Fastest · 896px)", shortLabel: "Draft", desc: "Lower resolution (896px) & minimum steps — fastest for quick live-table previews (~2–6s warm)." },
+  { id: "fast", label: "Balanced (Recommended · 1024px)", shortLabel: "Balanced", desc: "Full 1024px resolution with fast steps (4-step FLUX.2 / 8-step Qwen Lightning) — best speed & crispness (~3–12s warm)." },
+  { id: "quality", label: "High Detail (Extra Steps · 1024px)", shortLabel: "High Detail", desc: "Full 1024px resolution with extra refinement steps (8-step FLUX.2 / 20-step full CFG Qwen) — maximum fine detail, slower." },
 ]);
+
+function formatEtaBadge(etaSec) {
+  const s = Math.round(Number(etaSec));
+  if (!Number.isFinite(s) || s <= 0 || s > 86400) return "";
+  if (s < 60) return `ETA ~${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem >= 5 ? `ETA ~${m}m ${rem}s` : `ETA ~${m}m`;
+  const h = Math.floor(m / 60);
+  return `ETA ~${h}h ${m % 60}m`;
+}
 
 function buildFallbackQuantOptions(model, rep) {
   if (Array.isArray(model?.quantizationOptions) && model.quantizationOptions.length) {
@@ -180,7 +191,7 @@ function loadPrefs() {
     i2vQuantization: "auto",
     i2vLoopStrategy: "flf2v-native",
     inpaintEnabled: false,
-    inpaintModel: "qwen-image-edit-2511",
+    inpaintModel: "flux2-klein-4b",
     inpaintQuantization: "auto",
     inpaintSpeedMode: "fast",
   };
@@ -189,8 +200,8 @@ function loadPrefs() {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
     const merged = { ...defaults, ...(parsed && typeof parsed === "object" ? parsed : {}) };
-    if (!["qwen-image-edit-2511", "flux2-klein-4b"].includes(merged.inpaintModel)) {
-      merged.inpaintModel = "qwen-image-edit-2511";
+    if (!["flux2-klein-4b", "qwen-image-edit-2511"].includes(merged.inpaintModel)) {
+      merged.inpaintModel = "flux2-klein-4b";
     }
     if (!["auto", "nf4", "fp8", "bf16"].includes(merged.inpaintQuantization)) merged.inpaintQuantization = "auto";
     if (!["auto", "nf4", "fp8", "bf16"].includes(merged.i2vQuantization)) merged.i2vQuantization = "auto";
@@ -388,6 +399,7 @@ function updateInstallDialogProgress(st) {
   const progressBox = document.getElementById("ai-local-install-progress-box");
   const doneBox = document.getElementById("ai-local-install-done");
   const stageEl = document.getElementById("ai-local-install-stage");
+  const etaEl = document.getElementById("ai-local-install-eta");
   const detailEl = document.getElementById("ai-local-install-detail");
   const pctEl = document.getElementById("ai-local-install-pct");
   const fillEl = document.getElementById("ai-local-install-fill");
@@ -400,6 +412,7 @@ function updateInstallDialogProgress(st) {
 
   const pct = Math.max(0, Math.min(100, Number(st.progress) || 0));
   const installedNow = Boolean(st.models?.[activeDialogModelId]?.installed);
+  const etaLabel = formatEtaBadge(st.etaSec);
 
   if (st.installing) {
     setInstallDialogStep(2);
@@ -408,6 +421,10 @@ function updateInstallDialogProgress(st) {
     if (progressBox) progressBox.hidden = false;
     if (doneBox) doneBox.hidden = true;
     if (stageEl) stageEl.textContent = st.stage || "Installing…";
+    if (etaEl) {
+      etaEl.textContent = etaLabel;
+      etaEl.hidden = !etaLabel;
+    }
     if (detailEl) detailEl.textContent = st.detail || "";
     if (pctEl) pctEl.textContent = `${pct}%`;
     if (fillEl) fillEl.style.width = `${pct}%`;
@@ -420,6 +437,7 @@ function updateInstallDialogProgress(st) {
     if (checklistEl) checklistEl.hidden = true;
     if (modelBoxEl) modelBoxEl.hidden = true;
     if (progressBox) progressBox.hidden = true;
+    if (etaEl) { etaEl.textContent = ""; etaEl.hidden = true; }
     if (doneBox) doneBox.hidden = false;
     if (confirmBtn) confirmBtn.hidden = true;
     if (abortBtn) abortBtn.hidden = true;
@@ -430,6 +448,7 @@ function updateInstallDialogProgress(st) {
     if (checklistEl) checklistEl.hidden = false;
     if (modelBoxEl) modelBoxEl.hidden = false;
     if (progressBox) progressBox.hidden = true;
+    if (etaEl) { etaEl.textContent = ""; etaEl.hidden = true; }
     if (doneBox) doneBox.hidden = true;
     if (errEl) { errEl.hidden = false; errEl.textContent = st.error; }
     if (confirmBtn) { confirmBtn.hidden = false; confirmBtn.disabled = false; confirmBtn.textContent = "Try again"; }
@@ -532,6 +551,8 @@ function populateLocalInstallDialog(modelId) {
   if (doneBox) doneBox.hidden = !installedNow || installingThis;
   if (fillEl && !installingThis) fillEl.style.width = "0%";
   if (pctEl && !installingThis) pctEl.textContent = "0%";
+  const etaEl = document.getElementById("ai-local-install-eta");
+  if (etaEl && !installingThis) { etaEl.textContent = ""; etaEl.hidden = true; }
   const detailEl = document.getElementById("ai-local-install-detail");
   if (detailEl && !installingThis) detailEl.textContent = "";
   setInstallDialogStep(installingThis ? 2 : (installedNow ? 4 : 1));
@@ -657,6 +678,11 @@ function setActiveAiModule(modId) {
   for (const [id, el] of panels) {
     if (!el) continue;
     el.hidden = id !== valid;
+  }
+  // Provider connection pill ("Connected · ...") belongs exclusively to Nemesis AI Player!
+  const topbarStatus = document.getElementById("ai-page-topbar-status");
+  if (topbarStatus) {
+    topbarStatus.hidden = valid !== "xeno";
   }
   if (valid === "i2v" || valid === "inpaint") {
     if (!hwState.loaded && !hwState.loading) {
@@ -869,8 +895,28 @@ function renderStudioModulePanel(modKey) {
     actions.append(rmBtn);
   }
 
-  // Preserve open state of Advanced options across re-renders (e.g. when switching models)
-  const prevAdvOpen = Boolean(document.getElementById(`ai-${modKey}-advanced`)?.open);
+  // Model selection is a primary setting — keep it directly visible (never hidden in a collapsed drawer!)
+  const modelSection = document.createElement("div");
+  modelSection.id = `ai-${modKey}-models-section`;
+  modelSection.className = "ai-models-section";
+  const modelHead = document.createElement("div");
+  modelHead.className = "ai-models-section-head";
+  const modelTitle = document.createElement("span");
+  modelTitle.className = "ai-models-section-label";
+  modelTitle.textContent = "AI Model";
+  modelHead.append(modelTitle);
+  const modelList = document.createElement("div");
+  modelList.className = "ai-model-list";
+  for (const m of models) {
+    modelList.append(makeModelCard(m, selectedId, (id) => {
+      if (isI2v) prefs.i2vModel = id;
+      else prefs.inpaintModel = id;
+      savePrefs(prefs);
+      renderStudioModulePanel(modKey);
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    }));
+  }
+  modelSection.append(modelHead, modelList);
 
   // Performance & Quantization settings (visible directly in the model card with live VRAM check!)
   const quantOpts = buildFallbackQuantOptions(selModel, rep);
@@ -953,12 +999,12 @@ function renderStudioModulePanel(modKey) {
   }
   perfBox.append(vramNotice);
 
-  // Speed mode selector for Battlemap AI Editor (Fast 8-step / Turbo 4-step / Quality)
+  // Speed / Quality preset selector for Battlemap AI (Draft / Balanced / High Detail)
   if (!isI2v) {
     const speedField = document.createElement("label");
     speedField.className = `ai-studio-field${hwBlocked ? " is-hw-incompatible" : ""}`;
     const speedLbl = document.createElement("span");
-    speedLbl.textContent = "Generation Speed";
+    speedLbl.textContent = "Detail & Speed Preset";
     const speedSel = document.createElement("select");
     speedSel.id = "ai-inpaint-speed-mode";
     speedSel.disabled = hwBlocked;
@@ -981,16 +1027,6 @@ function renderStudioModulePanel(modKey) {
     perfBox.append(speedHint);
   }
 
-  // Collapsed Advanced options (tucked away cleanly so AI beginners are never overwhelmed!)
-  const adv = document.createElement("details");
-  adv.id = `ai-${modKey}-advanced`;
-  adv.className = "ai-advanced-details";
-  adv.open = prevAdvOpen;
-  const advSum = document.createElement("summary");
-  advSum.textContent = isI2v ? "Change AI model & loop mode" : "Change AI model";
-  const advBody = document.createElement("div");
-  advBody.className = "ai-advanced-body";
-
   if (isI2v) {
     const stratField = document.createElement("label");
     stratField.className = `ai-studio-field${hwBlocked ? " is-hw-incompatible" : ""}`;
@@ -1007,25 +1043,55 @@ function renderStudioModulePanel(modKey) {
       savePrefs(prefs);
     });
     stratField.append(stratLbl, stratSel);
-    advBody.append(stratField);
+    perfBox.append(stratField);
   }
 
-  const modelList = document.createElement("div");
-  modelList.className = "ai-model-list";
-  for (const m of models) {
-    modelList.append(makeModelCard(m, selectedId, (id) => {
-      if (isI2v) prefs.i2vModel = id;
-      else prefs.inpaintModel = id;
-      savePrefs(prefs);
-      renderStudioModulePanel(modKey);
-      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
-    }));
-  }
-  advBody.append(modelList);
-  adv.append(advSum, advBody);
-
-  card.append(headRow, optInRow, actions, perfBox, adv);
+  card.append(headRow, optInRow, actions, modelSection, perfBox);
   host.append(intro, banner, card);
+}
+
+function openAiSettingsPage(moduleKey = "inpaint") {
+  window.TT_BEAMER_BATTLEMAP_EDITOR?.close?.();
+  document.getElementById("bm-modal-close-btn")?.click?.();
+  const openSettingsBtn = document.getElementById("open-settings-view");
+  const aiSubtabBtn = document.getElementById("settings-subtab-ai");
+  openSettingsBtn?.click();
+  aiSubtabBtn?.click();
+  setActiveAiModule(moduleKey || "inpaint");
+}
+
+function getInpaintCapabilitySummary() {
+  const hw = hwState.report || null;
+  const st = modelsState.status || null;
+  const modHw = hw?.modules?.inpaint || null;
+  const hwBlocked = Boolean(hw && modHw && !modHw.compatible);
+  const hwReason = modHw?.reason || "Hardware requirements not met.";
+  const allModels = getModelsForModule("inpaint");
+  const installedMap = st?.models || {};
+  const installedModels = allModels.filter(m => Boolean(installedMap[m.id]?.installed));
+  const aiReady = !hwBlocked && installedModels.length > 0;
+  const inpaintIds = allModels.map(m => m.id);
+  const installing = Boolean(st?.installing && inpaintIds.includes(st?.targetModelId));
+  const installPct = Number(st?.progress) || 0;
+  let disabledReason = "";
+  if (hwBlocked) {
+    disabledReason = hwReason;
+  } else if (installing) {
+    disabledReason = `AI model setup is currently running (${installPct}%).`;
+  } else if (!aiReady) {
+    disabledReason = "AI Battlemap features are not set up yet — open Settings → AI to install a local model.";
+  }
+  return {
+    hwLoaded: Boolean(hw),
+    hwBlocked,
+    hwReason,
+    installedModels,
+    allModels,
+    aiReady,
+    installing,
+    installPct,
+    disabledReason,
+  };
 }
 
 function getQuantizationInfo(modKey = "inpaint", modelId = null) {
@@ -1093,6 +1159,9 @@ if (typeof window !== "undefined") {
     refreshAiHardware,
     refreshModelInstallStatus,
     openLocalModelInstallDialog,
+    openAiSettingsPage,
+    getInpaintCapabilitySummary,
+    formatEtaBadge,
     getHardwareReport: () => hwState.report,
     getModelsStatus: () => modelsState.status,
     getPrefs: () => ({ ...prefs }),
