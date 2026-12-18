@@ -151,3 +151,100 @@ test("zero fields detect beads across a lighting gradient even when the dark bea
   const reading = detectTrackBeads(scene, slots);
   assert.deepEqual(reading.objects.map(({ track, value }) => [track, value]), [["round", 0], ["self-destruct", 0]]);
 });
+
+test("bottom-edge registration compression and an adjacent white arrow never trigger false round 0 on an empty board", () => {
+  // Place rails near y = 0.9632 (inside refinePrintedBoard's edgeFade band) and add a bright white '>'
+  // arrow immediately left of slot 0, matching physical Nemesis Board B geometry.
+  const bottomY = 0.9632;
+  const edgeHeight = 600;
+  const edgeWidth = 900;
+  const edgeLayout = kinds.flatMap((track, idx) => Array.from({ length: 6 }, (_, i) => {
+    const cx = (idx === 0 ? 520 : 120) + 55 * i;
+    const cy = Math.round(bottomY * (edgeHeight - 1));
+    const x = cx / (edgeWidth - 1);
+    return {
+      track,
+      value: 5 - i,
+      cx,
+      cy,
+      x: x * 1600,
+      y: bottomY,
+      polygon: [{ x: x - 0.014, y: bottomY - 0.017 }, { x: x + 0.014, y: bottomY + 0.017 }],
+    };
+  }));
+  const renderEdgeBoard = ({ light = 0.72, occupied = [] } = {}) => {
+    const pixels = new Uint8Array(edgeWidth * edgeHeight).fill(Math.round(light * 30 + 38));
+    for (const { track, value, cx, cy } of edgeLayout) {
+      if (value === 0) {
+        // Printed bright white '>' arrow immediately to the left of endpoint slot 0.
+        for (let y = -6; y <= 6; y++) {
+          const tip = -13 - Math.abs(y) * 0.6;
+          for (let x = -18; x <= Math.round(tip); x++) {
+            pixels[(cy + y) * edgeWidth + cx + x] = Math.round(230 * light + 20);
+          }
+        }
+      }
+      for (let y = -11; y <= 11; y++) {
+        for (let x = -10; x <= 10; x++) {
+          const border = Math.abs(x) === 9 || Math.abs(y) === 10;
+          const glyph = Math.abs(x) <= 5 && Math.abs(y) <= 6 &&
+            (value === 0 ? Math.abs(x - y * 0.7) <= 1.2 : Math.abs(x - value + 3) <= 1 || Math.abs(y + 1) <= 1);
+          // Dark-red endpoint icon has lower grayscale intensity than white numbered digits.
+          const ink = value === 0 ? 110 : 185;
+          let level = glyph ? ink : border ? (value === 0 ? 105 : 145) : 30;
+          const radius = (x / 7.8) ** 2 + (y / 8.5) ** 2;
+          if (value === 0 && occupied.includes(track) && radius <= 1) {
+            level = radius > 0.76 ? 12 : 45 + 5 * (x - y) + (x < -1 && Math.abs(y) < 4 ? 115 : 0);
+          }
+          pixels[(cy + y) * edgeWidth + cx + x] = Math.round(level * light + 38);
+        }
+      }
+    }
+    return { width: edgeWidth, height: edgeHeight, pixels };
+  };
+  const edgeRef = renderEdgeBoard({ light: 1, occupied: [] });
+  // Simulate refinePrintedBoard's edgeFade/edgeInset smoothly compressing y by ~35% for y > 0.952.
+  const compressedReg = {
+    at({ x, y }) {
+      const fade = Math.max(0, 1 - Math.max(0, 1 - y) / 0.048);
+      const inset = 0.015 * fade * fade * (3 - 2 * fade);
+      return { x: x * (edgeWidth - 1), y: (y - inset) * (edgeHeight - 1) };
+    },
+  };
+  const edgeSlots = prepareTrackBeads(edgeLayout, compressedReg, edgeRef, edgeRef);
+  const emptyReading = detectTrackBeads(renderEdgeBoard({ light: 0.72, occupied: [] }), edgeSlots);
+  assert.deepEqual(emptyReading.objects, []);
+  assert.equal(emptyReading.emptyDestruction, true);
+
+  const occupiedReading = detectTrackBeads(renderEdgeBoard({ light: 0.72, occupied: ["round"] }), edgeSlots);
+  assert.deepEqual(occupiedReading.objects.map(({ track, value }) => [track, value]), [["round", 0]]);
+});
+
+test("progressive corner homography drift at slot 1 and slot 0 never triggers a false round 0 on an empty board", () => {
+  const scene = renderRails({ light: 0.72, shift: 0, occupied: [] });
+  // Shift slots 2, 1, and 0 progressively leftward (simulating corner homography warp) and add
+  // a bright white '>' arrow left of slot 0 so an unshifted search around (0,0) would land on it.
+  const roundZero = layout.find(e => e.track === "round" && e.value === 0);
+  const warpedSlots = slots.map(slot => {
+    if (slot.track !== "round") return slot;
+    const driftX = slot.value === 0 ? 10 : slot.value === 1 ? 6 : slot.value === 2 ? 5 : 0;
+    if (!driftX) return slot;
+    return {
+      ...slot,
+      samples: slot.samples.map(pt => ({ ...pt, x: pt.x + driftX })),
+      border: slot.border.map(pt => ({ ...pt, x: pt.x + driftX })),
+      outer: slot.outer.map(pt => ({ ...pt, x: pt.x + driftX })),
+      flanks: {
+        left: slot.flanks.left.map(pt => ({ ...pt, x: pt.x + driftX })),
+        right: slot.flanks.right.map(pt => ({ ...pt, x: pt.x + driftX })),
+      },
+    };
+  });
+  for (let y = -5; y <= 5; y++) {
+    for (let x = -16; x <= -12; x++) {
+      scene.pixels[(roundZero.cy + y) * width + roundZero.cx + x] = 210;
+    }
+  }
+  const reading = detectTrackBeads(scene, warpedSlots);
+  assert.deepEqual(reading.objects.filter(item => item.track === "round" && item.value === 0), []);
+});
