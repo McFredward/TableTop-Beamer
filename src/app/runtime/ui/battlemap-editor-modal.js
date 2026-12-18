@@ -1008,11 +1008,7 @@ export function createBattlemapEditorModal({
     titleWrap.className = "bm-editor-title-wrap";
     const h2 = document.createElement("h2");
     h2.textContent = "Battlemap AI Editor";
-    const localPill = document.createElement("span");
-    localPill.className = "bm-local-badge is-header";
-    localPill.textContent = "Local · Free";
-    localPill.title = "Runs 100% locally on your GPU — free & offline";
-    titleWrap.append(h2, localPill);
+    titleWrap.append(h2);
     if (item) {
       const verBadge = document.createElement("span");
       verBadge.className = "bm-count-chip";
@@ -1280,7 +1276,7 @@ export function createBattlemapEditorModal({
     const editHead = document.createElement("div");
     editHead.className = "bm-editor-card-head";
     const eh3 = document.createElement("h3");
-    eh3.textContent = "Local AI Inpaint";
+    eh3.textContent = "AI Inpaint";
     const aiPill = document.createElement("span");
     aiPill.className = `ai-model-badge${isVideoItem ? " is-warn" : (aiState.hwBlocked ? " is-warn" : (aiState.installed ? " is-ok" : ""))}`;
     if (isVideoItem) aiPill.dataset.aiVideoLocked = "true";

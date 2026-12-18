@@ -420,6 +420,7 @@ export function createXenoAiEngine({
     );
     const canRedo = Boolean(!isActiveScan && activeMatch && redoStack.length > 0 && redoStack[redoStack.length - 1]?.matchId === activeMatch.matchId);
     return {
+      boardId,
       supported: true,
       enabled: cfg.enabled,
       showInDashboard,

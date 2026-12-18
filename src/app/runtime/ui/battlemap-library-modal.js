@@ -69,14 +69,6 @@ const ICONS = Object.freeze({
   layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/>',
 });
 
-function createLocalAiBadge(text = "Local", { header = false } = {}) {
-  const badge = document.createElement("span");
-  badge.className = header ? "bm-local-badge is-header" : "bm-local-badge";
-  badge.textContent = text;
-  badge.title = "Runs 100% locally on your own computer (free & offline — no paid cloud service)";
-  return badge;
-}
-
 const ANIMATE_PROMPT_SUGGESTIONS = Object.freeze([
   { label: "Wind in Trees", prompt: "Gentle steady breeze softly sways the existing tree canopies and rustles leaves back and forth while ambient lighting stays completely even" },
   { label: "Torchlight & Mist", prompt: "Warm torchlight gently flickers near existing braziers while soft translucent mist curls slowly across the floor" },
@@ -1364,13 +1356,10 @@ export function createBattlemapLibraryModal({
         aiEditBtn.title = isVideoItem
           ? "Animated video versions cannot be edited with AI — open Versions to edit a static image version."
           : (aiCap.aiReady
-            ? "Local AI Inpaint — paint areas of this battlemap to modify locally on your GPU (free & offline)"
+            ? "AI Inpaint — paint areas of this battlemap to modify on your GPU"
             : aiCap.disabledReason);
-        aiEditBtn.setAttribute("aria-label", `AI Edit (Local) for ${item.title}`);
-        const editTop = document.createElement("span");
-        editTop.className = "bm-tile-ai-btn-top";
-        editTop.append(createSvgIcon(ICONS.brushEdit, 13), document.createTextNode("AI Edit"));
-        aiEditBtn.append(editTop, createLocalAiBadge("Local"));
+        aiEditBtn.setAttribute("aria-label", `AI Edit for ${item.title}`);
+        aiEditBtn.append(createSvgIcon(ICONS.brushEdit, 13), document.createTextNode("AI Edit"));
         aiEditBtn.addEventListener("click", () => {
           if (!canAiEditThis) return;
           onOpenEditor?.(item);
@@ -1387,13 +1376,10 @@ export function createBattlemapLibraryModal({
           aiAnimBtn.title = isVideoItem
             ? "Already an animated video — open Versions to animate a static image version."
             : (i2vCap.aiReady
-              ? "Animate this battlemap into a seamless looping video locally on your GPU (free & offline)"
+              ? "Animate this battlemap into a seamless looping video on your GPU"
               : i2vCap.disabledReason);
-          aiAnimBtn.setAttribute("aria-label", `AI Animate (Local) for ${item.title}`);
-          const animTop = document.createElement("span");
-          animTop.className = "bm-tile-ai-btn-top";
-          animTop.append(createSvgIcon(ICONS.filmAnimate, 13), document.createTextNode("AI Animate"));
-          aiAnimBtn.append(animTop, createLocalAiBadge("Local"));
+          aiAnimBtn.setAttribute("aria-label", `AI Animate for ${item.title}`);
+          aiAnimBtn.append(createSvgIcon(ICONS.filmAnimate, 13), document.createTextNode("AI Animate"));
           aiAnimBtn.addEventListener("click", () => {
             if (!canAiAnimThis) return;
             const studioPrefs = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getPrefs?.() || {};
@@ -2278,7 +2264,7 @@ export function createBattlemapLibraryModal({
     head.className = "bm-edit-modal-head";
     const h3 = document.createElement("h3");
     h3.className = "bm-modal-head-title-row";
-    h3.append(document.createTextNode("Create Battlemap with AI"), createLocalAiBadge("Local · Free", { header: true }));
+    h3.textContent = "Create Battlemap with AI";
     const xBtn = document.createElement("button");
     xBtn.id = "bm-gen-close-btn";
     xBtn.type = "button";
@@ -2673,7 +2659,7 @@ export function createBattlemapLibraryModal({
     head.className = "bm-edit-modal-head";
     const h3 = document.createElement("h3");
     h3.className = "bm-modal-head-title-row";
-    h3.append(document.createTextNode("Animate Battlemap with AI"), createLocalAiBadge("Local · Free", { header: true }));
+    h3.textContent = "Animate Battlemap with AI";
     const xBtn = document.createElement("button");
     xBtn.id = "bm-anim-close-btn";
     xBtn.type = "button";
@@ -3318,8 +3304,8 @@ export function createBattlemapLibraryModal({
         aiEdBtn.disabled = !canEditVer;
         aiEdBtn.title = isVid
           ? "Animated video versions cannot be edited with AI."
-          : (aiCap.aiReady ? "Open this version in the Local AI Editor" : aiCap.disabledReason);
-        aiEdBtn.append(document.createTextNode("AI Edit"), createLocalAiBadge("Local"));
+          : (aiCap.aiReady ? "Open this version in the Battlemap AI Editor" : aiCap.disabledReason);
+        aiEdBtn.textContent = "AI Edit";
         aiEdBtn.addEventListener("click", () => {
           if (!canEditVer) return;
           versionsModalRootId = null;
@@ -3338,8 +3324,8 @@ export function createBattlemapLibraryModal({
         animVerBtn.disabled = !canAnimVer;
         animVerBtn.title = isVid
           ? "This version is already an animated video."
-          : (i2vCap.aiReady ? "Create a seamless looping video from this version locally on your GPU" : i2vCap.disabledReason);
-        animVerBtn.append(document.createTextNode("Animate"), createLocalAiBadge("Local"));
+          : (i2vCap.aiReady ? "Create a seamless looping video from this version on your GPU" : i2vCap.disabledReason);
+        animVerBtn.textContent = "Animate";
         animVerBtn.addEventListener("click", () => {
           if (!canAnimVer) return;
           versionsModalRootId = null;
@@ -3492,9 +3478,9 @@ export function createBattlemapLibraryModal({
     genAiBtn.type = "button";
     genAiBtn.className = `rd-btn rd-btn-ghost bm-gen-ai-header-btn${!aiCap.aiReady ? " is-ai-unavailable" : ""}`;
     genAiBtn.disabled = !aiCap.aiReady;
-    genAiBtn.append(createSvgIcon(ICONS.imagePlus, 15), document.createTextNode("Create with AI"), createLocalAiBadge("Local"));
+    genAiBtn.append(createSvgIcon(ICONS.imagePlus, 15), document.createTextNode("Create with AI"));
     genAiBtn.title = aiCap.aiReady
-      ? "Generate a brand-new top-down battlemap locally on your GPU (free & offline)"
+      ? "Generate a brand-new top-down battlemap on your GPU"
       : aiCap.disabledReason;
     genAiBtn.addEventListener("click", () => {
       if (!aiCap.aiReady) return;

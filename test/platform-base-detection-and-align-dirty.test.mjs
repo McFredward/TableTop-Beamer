@@ -348,8 +348,10 @@ test("Terrain & Cardboard Box Immunity: onnxAuthoritative ignores massive static
   assert.equal(handTick.length, 3, "Moving hand covering table must pause tracking cleanly without dropping figures");
 });
 
-test("server.mjs detectBaseObjects uses defined getPlatformCameraCalibrationMap (no ReferenceError)", () => {
+test("server.mjs detectBaseObjects is archived cleanly in v2.3.0 and preserved in archive snapshot", () => {
   const srvSrc = fs.readFileSync(path.join(process.cwd(), "server.mjs"), "utf8");
+  const archSrc = fs.readFileSync(path.join(process.cwd(), "archive/wargame-figure-detection/server-detect-bases.snapshot.mjs"), "utf8");
   assert.ok(!srvSrc.includes("getCameraCalibrationMapForBoard"), "Undefined helper typo must not exist in server.mjs");
-  assert.match(srvSrc, /detectBaseObjects:[\s\S]*?getPlatformCameraCalibrationMap\(targetBoardId\)/);
+  assert.match(srvSrc, /detectBaseObjects:[\s\S]*?archived:\s*true/);
+  assert.match(archSrc, /detectBaseObjects:[\s\S]*?getPlatformCameraCalibrationMap\(targetBoardId\)/);
 });

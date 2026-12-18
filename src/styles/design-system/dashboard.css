@@ -82,8 +82,12 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
 
 .dashboard-camera-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
+}
+
+.dashboard-camera-row:has(button:not([hidden]) ~ button:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
 }
 
 .dashboard-tool-buttons {
@@ -102,7 +106,6 @@ body.dir-obsidian:not([data-output-role="final-output"]):not([data-ssr-tab="true
 }
 
 .dashboard-camera-row:not(:has(button:not([hidden]))) { display: none; }
-.dashboard-camera-row:has(button[hidden]) { grid-template-columns: minmax(0, 1fr); }
 .dashboard-tool-buttons { padding-top: 4px; }
 
 .dir-obsidian .dashboard-tools :is(.dashboard-camera-button, .dashboard-switch, .dashboard-tool-button) {
@@ -3311,9 +3314,15 @@ body[data-output-role="final-output"] #ai-settings-page {
   color: var(--c-text);
 }
 
+.platform-live-status-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .platform-live-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   background: var(--c-text-3, #64748b);
   flex: 0 0 auto;
@@ -3328,6 +3337,11 @@ body[data-output-role="final-output"] #ai-settings-page {
   font-size: 11px;
   font-weight: 500;
   color: var(--c-text-2);
+}
+
+.platform-live-fps-row {
+  justify-content: space-between;
+  align-items: center;
 }
 
 /* Redesigned Wargame / RPG Dashboard Section Cards & Active Mode Pill */
@@ -3803,7 +3817,7 @@ body[data-output-role="final-output"] #ai-settings-page {
 }
 
 /* Hide empty board-game cluster rail & Control/Active zone switch in Wargame / RPG mode */
-body[data-platform-camera-mode="live-track"] #cluster-pads,
+body[data-platform-camera-mode] #cluster-pads,
 body[data-platform-wargame-mode="1"] .mobile-zone-switch {
   display: none !important;
 }
@@ -4970,10 +4984,10 @@ body.platform-mobile-fullscreen-stage:not([data-output-role="final-output"]) .pr
   font-size: 12px;
 }
 
-/* Tile Grid */
+/* Tile Grid — generous min-width so action & utility buttons never truncate */
 .bm-tile-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(262px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -5836,8 +5850,8 @@ body.dir-obsidian-light #battlemap-library-modal select.bm-tile-version-select {
   }
 
   .bm-tile-grid {
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    gap: 9px;
+    grid-template-columns: repeat(auto-fill, minmax(min(252px, 100%), 1fr));
+    gap: 10px;
   }
 }
 
@@ -6242,75 +6256,32 @@ body.dir-obsidian-light button.platform-on-table-clear:hover {
   color: var(--c-text-3) !important;
 }
 
-/* Subtle "Local" pill on all Local AI buttons & modal headers (makes clear it is free & offline on GPU) */
-.bm-local-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 5px;
-  margin-left: 4px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, #10b981 42%, var(--c-border));
-  background: color-mix(in srgb, #10b981 12%, transparent);
-  color: #34d399;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.bm-local-badge.is-header {
-  padding: 2px 8px;
-  margin-left: 8px;
-  font-size: 10.5px;
-}
-
 .bm-modal-head-title-row {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 2px;
+  gap: 6px;
 }
 
-body.dir-obsidian-light .bm-local-badge {
-  color: #047857;
-  background: #ecfdf5;
-  border-color: #6ee7b7;
-}
-
-/* Uniform 3-button utility row & AI row on every Battlemap Library tile */
+/* Uniform 3-row footer on every Battlemap Library tile (clean single-line buttons, zero truncation) */
 .bm-tile-ai-row.is-single {
   grid-template-columns: 1fr;
 }
 
 .bm-tile-ai-row .bm-tile-ai-edit-btn,
 .bm-tile-ai-row .bm-tile-ai-animate-btn {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  padding: 5px 6px;
-  min-width: 0;
-  overflow: hidden;
-  line-height: 1.15;
-}
-
-.bm-tile-ai-btn-top {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  font-size: 11.5px;
+  gap: 5px;
+  padding: 0 8px;
+  min-width: 0;
+  min-height: 32px;
+  height: 32px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-}
-
-.bm-tile-ai-row .bm-local-badge {
-  margin-left: 0;
-  font-size: 8.5px;
-  padding: 0 5px;
 }
 
 #bm-versions-upload-btn {
@@ -6319,18 +6290,25 @@ body.dir-obsidian-light .bm-local-badge {
 }
 
 .bm-tile-util-row.is-triple {
-  display: grid;
-  grid-template-columns: 1.15fr 0.9fr 0.9fr;
-  gap: 5px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
 }
 
-.bm-tile-util-row.is-triple .bm-tile-util-btn {
-  padding: 5px 6px;
-  font-size: 11px;
-  min-width: 0;
+.dir-obsidian #battlemap-library-modal .bm-tile-util-row.is-triple button.bm-tile-util-btn {
+  flex: 1 0 auto;
+  min-width: max-content;
+  min-height: 28px;
+  height: auto;
+  padding: 4px 7px;
+  font-size: 11.5px;
+  line-height: 1.2;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
+  text-overflow: clip;
+  justify-content: center;
 }
 
 /* Standalone Versions Manager popup */
@@ -6376,14 +6354,14 @@ body.dir-obsidian-light .bm-local-badge {
 /* Settings -> AI Top-Level Game-Scoped Hub (Board Games · Nemesis vs Wargames / RPG · Battlemaps) */
 .ai-module-hub {
   display: grid;
-  grid-template-columns: minmax(250px, 1fr) minmax(380px, 1.7fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
   gap: 12px;
   margin-bottom: 20px;
 }
 
-@media (max-width: 820px) {
+@media (max-width: 860px) {
   .ai-module-hub {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -6391,6 +6369,7 @@ body.dir-obsidian-light .bm-local-badge {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  min-width: 0;
   padding: 12px 13px;
   border-radius: 12px;
   border: 1px solid var(--c-border);
@@ -6427,6 +6406,7 @@ body.dir-obsidian-light .bm-local-badge {
   white-space: nowrap;
 }
 
+.ai-scope-pill.is-gpu,
 .ai-scope-pill.is-local {
   border: 1px solid color-mix(in srgb, #10b981 48%, var(--c-border));
   background: color-mix(in srgb, #10b981 14%, var(--c-bg-raised));
@@ -6439,6 +6419,7 @@ body.dir-obsidian-light .bm-local-badge {
   color: #93c5fd;
 }
 
+body.dir-obsidian-light .ai-scope-pill.is-gpu,
 body.dir-obsidian-light .ai-scope-pill.is-local {
   color: #047857;
   background: #ecfdf5;
@@ -6526,14 +6507,14 @@ body.dir-obsidian-light #ai-settings-page .ai-module-tab-btn.active {
 
 .ai-studio-grid {
   display: grid;
-  grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.35fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
   gap: 16px;
   align-items: start;
 }
 
 @media (max-width: 900px) {
   .ai-studio-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -6541,6 +6522,7 @@ body.dir-obsidian-light #ai-settings-page .ai-module-tab-btn.active {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
   padding: 16px 18px;
   border-radius: var(--rd-r-lg);
   border: 1px solid var(--c-border-str);
@@ -8268,32 +8250,13 @@ body.dir-obsidian-light .bm-inpaint-mask-badge.is-video-locked {
   white-space: nowrap;
 }
 
-body.dir-obsidian-light .bm-version-tag-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-}
-
-.bm-version-tag-row .bm-badge {
-  font-size: 9.5px;
-  padding: 1px 6px;
-}
-
-.bm-inpaint-mask-badge.is-video-locked {
-  border-color: color-mix(in srgb, #f59e0b 50%, var(--c-border));
-  background: color-mix(in srgb, #f59e0b 14%, var(--c-surface));
-  color: #fbbf24;
-}
-
 body.dir-obsidian-light .bm-inpaint-mask-badge.is-video-locked {
   color: #b45309;
   background: #fef3c7;
   border-color: #fcd34d;
 }
 
-.bm-version-no-ai-tag {
+body.dir-obsidian-light .bm-version-no-ai-tag {
   color: #b45309;
   background: #fef3c7;
   border-color: #fcd34d;
@@ -8367,5 +8330,230 @@ body.dir-obsidian-light .bm-gen-result-card {
 @media (max-width: 600px) {
   .bm-gen-grid-2 {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Nemesis & Lockdown Rules cross-board selector styling */
+.xeno-rules-board-picker {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.xeno-rules-crossboard-hint {
+  margin: -4px 0 4px;
+  padding: 7px 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid color-mix(in srgb, var(--c-accent) 32%, var(--c-border));
+  background: color-mix(in srgb, var(--c-accent) 8%, var(--c-surface));
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+/* ============================================================================
+   v2.3.0 Global Responsive Polish (Mobile 375px · Tablet 768px · Laptop 1024px)
+   ============================================================================ */
+.ai-page-panel,
+.ai-page-rules-panel,
+.bm-editor-side-col,
+.bm-modal-body {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.bm-editor-header {
+  flex-wrap: wrap;
+}
+
+.bm-modal-header-actions {
+  flex-wrap: wrap;
+}
+
+.bm-version-actions {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 960px) {
+  /* Override desktop 2-column specificity cleanly so Battlemap AI Editor stacks without canvas overlap */
+  .dir-obsidian #battlemap-editor-modal .bm-editor-workspace {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .dir-obsidian #battlemap-editor-modal .bm-editor-stage-col {
+    flex: 0 0 auto;
+    overflow: hidden;
+  }
+
+  .dir-obsidian #battlemap-editor-modal .bm-editor-canvas-stage {
+    flex: 0 0 auto;
+    height: clamp(220px, 36vh, 340px);
+    min-height: 220px;
+    max-height: 340px;
+    overflow: hidden;
+  }
+
+  .dir-obsidian #battlemap-editor-modal .bm-editor-side-col {
+    flex: 0 0 auto;
+    border-left: none;
+    border-top: 1px solid var(--c-border);
+    overflow: visible;
+  }
+}
+
+@media (max-width: 760px) {
+  .dir-obsidian #battlemap-editor-modal {
+    padding: 0;
+  }
+
+  .dir-obsidian #battlemap-editor-modal .bm-editor-modal {
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+
+  .bm-modal-header {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .bm-modal-tabs {
+    order: 3;
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .dir-obsidian #battlemap-library-modal button.bm-tab-btn {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+
+  .bm-modal-header-actions {
+    margin-left: auto;
+    gap: 6px;
+  }
+
+  .bm-toolbar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .bm-search-wrap {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .bm-toolbar-right {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .bm-toolbar-right select {
+    flex: 1 1 130px;
+    min-width: 0;
+  }
+
+  .bm-modal-body {
+    padding: 10px 12px;
+  }
+
+  .bm-versions-modal {
+    width: 96vw;
+    max-height: 90dvh;
+  }
+
+  .bm-versions-modal .bm-edit-modal-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ai-page-body {
+    padding: 14px 12px 28px;
+    gap: 14px;
+  }
+
+  .ai-page-panel,
+  .ai-studio-card {
+    padding: 14px;
+  }
+
+  .ai-game-group-tabs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .ai-page-topbar {
+    gap: 10px;
+    padding: 10px 12px;
+  }
+
+  .ai-page-topbar-title .rd-h1 {
+    font-size: 18px;
+  }
+
+  .ai-page-topbar-status {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .ai-models-section-head {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .ai-model-card-head,
+  .ai-model-card-foot {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .bm-editor-header {
+    padding: 9px 10px;
+    gap: 8px;
+  }
+
+  .dir-obsidian #battlemap-editor-modal .bm-modal-header-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .dir-obsidian #battlemap-editor-modal .bm-modal-header-actions .rd-btn {
+    padding: 5px 9px;
+    font-size: 12px;
+  }
+
+  .bm-inpaint-toolbar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .bm-inpaint-mask-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .bm-gen-result-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .bm-gen-result-thumb {
+    width: 100%;
+    height: auto;
+    max-height: 140px;
+  }
+
+  .dir-obsidian .settings-subtab-switch button {
+    font-size: 12px;
+    padding: 6px 4px;
   }
 }

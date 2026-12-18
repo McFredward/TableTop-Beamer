@@ -231,9 +231,9 @@
             <span class="dashboard-switch-label">Camera effects <span id="camera-automation-indicator" aria-hidden="true">Off</span></span>
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
-          <button id="platform-live-track" class="dashboard-switch" type="button" role="switch"
+          <button id="platform-live-camera-switch" class="dashboard-switch" type="button" role="switch"
             aria-checked="false" hidden>
-            <span class="dashboard-switch-label">Figure detection <span id="platform-live-track-indicator" aria-hidden="true">Off</span></span>
+            <span class="dashboard-switch-label">Live camera <span class="platform-live-status-row"><span class="platform-live-dot" aria-hidden="true"></span><span id="platform-live-camera-indicator" class="platform-live-state" aria-hidden="true">Off</span></span></span>
             <span class="dashboard-switch-track" aria-hidden="true"></span>
           </button>
           <span id="camera-automation-status" class="sr-only" role="status"></span>
@@ -1320,7 +1320,7 @@
         <div class="ai-game-group" data-ai-game-group="wargames">
           <div class="ai-game-group-head">
             <span class="ai-game-group-label">Wargames / RPG · Battlemaps</span>
-            <span class="ai-scope-pill is-local">100% Local · Free on GPU</span>
+            <span class="ai-scope-pill is-gpu">Runs on your GPU</span>
           </div>
           <div class="ai-game-group-tabs">
             <button type="button" class="ai-module-tab-btn" data-ai-module="i2v" role="tab" aria-selected="false">
@@ -1329,7 +1329,7 @@
             </button>
             <button type="button" class="ai-module-tab-btn" data-ai-module="inpaint" role="tab" aria-selected="false">
               <span class="ai-module-tab-title">Battlemap Create &amp; Edit</span>
-              <span class="ai-module-tab-sub">Generate new battlemaps or paint local AI edits</span>
+              <span class="ai-module-tab-sub">Generate new battlemaps or paint AI edits directly on the map</span>
             </button>
           </div>
         </div>

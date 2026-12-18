@@ -53,7 +53,7 @@ let revision = 0;
 let renderedModels;
 
 function isReplacedByLiveTrack() {
-  return document.body?.dataset?.platformCameraMode === "live-track";
+  return Boolean(document.body?.dataset?.platformCameraMode);
 }
 
 function showModelProgress(models) {

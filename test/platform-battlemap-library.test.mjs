@@ -1627,26 +1627,29 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(animateUiCheck.submitEnabled, true);
 
     // Verify:
-    //   1) Image & Video tiles have 100% uniform button rows + subtle "Local" badges on Local AI buttons
+    //   1) Image & Video tiles have 100% uniform button rows & ZERO "Local" badge clutter
     //   2) Standalone Versions Manager popup is cleanly separated from AI Edit (with scroll-preserved Delete? confirmation!)
-    //   3) Mode-gated Settings tabs (Rooms / Play areas / Objects disabled in Wargame) & Animation scope tabs (Room/Inside/Outside vs Brush)
-    //   4) Top-level Game-Scoped AI Features Hub (Board Games · Nemesis vs Wargames / RPG · Battlemaps · 100% Local)
+    //   3) "Versions" utility button never clips horizontally on any tile
+    //   4) Mode-gated Settings tabs (Rooms / Play areas / Objects disabled in Wargame) & Animation scope tabs (Room/Inside/Outside vs Brush)
+    //   5) Top-level Game-Scoped AI Features Hub + Nemesis & Lockdown Rules editable EVEN WHILE on Wargame / RPG!
+    //   6) Topbar Live camera switch sits in .dashboard-camera-row (RPG figure detection removed & archived)
     const uxBatchCheck = await page.evaluate(async () => {
       const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
       studio.setPref("i2vEnabled", true);
       document.getElementById("platform-battlemap-library-btn")?.click();
       await new Promise(r => setTimeout(r, 140));
 
-      const createLocalBadge = document.querySelector("#bm-modal-generate-ai-btn .bm-local-badge")?.textContent?.trim() || "";
+      const localBadgeCount = document.querySelectorAll("#battlemap-library-modal .bm-local-badge").length;
       const tiles = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"));
       const imgTile = tiles.find(t => !t.querySelector(".bm-badge.is-video"));
       const vidTile = tiles.find(t => t.querySelector(".bm-badge.is-video"));
       const imgBtnCount = imgTile?.querySelectorAll(".bm-tile-footer button").length || 0;
       const vidBtnCount = vidTile?.querySelectorAll(".bm-tile-footer button").length || 0;
       const vidAiEditDisabled = Boolean(vidTile?.querySelector("button[data-open-bm-editor]")?.disabled);
-      const imgAiEditHasLocal = Boolean(imgTile?.querySelector("button[data-open-bm-editor] .bm-local-badge"));
       const vidVersBtn = vidTile?.querySelector("button[data-open-bm-versions]");
       const vidVersClickable = Boolean(vidVersBtn && !vidVersBtn.disabled);
+      const allVersionsButtonsUnclipped = Array.from(document.querySelectorAll("#battlemap-library-modal button[data-open-bm-versions]"))
+        .every(b => b.scrollWidth <= b.clientWidth + 1);
 
       // Click standalone Versions button on video tile -> opens dedicated Versions Manager popup!
       vidVersBtn?.click();
@@ -1667,6 +1670,7 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       const vidId = vidTile?.querySelector("button[data-open-bm-editor]")?.dataset?.openBmEditor || "";
       window.TT_BEAMER_BATTLEMAP_EDITOR?.open?.(vidId);
       await new Promise(r => setTimeout(r, 140));
+      const editorLocalBadgeCount = document.querySelectorAll("#battlemap-editor-modal .bm-local-badge").length;
       const editorVideoLocked = Boolean(document.getElementById("bm-editor-video-locked-banner"));
       const editorHasManageBtn = Boolean(document.getElementById("bm-editor-manage-versions-btn"));
       const editorHasDeleteBtn = Boolean(document.querySelector("#bm-editor-versions-list button.is-danger"));
@@ -1714,25 +1718,36 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       document.getElementById("anim-editor-back")?.click();
       await new Promise(r => setTimeout(r, 100));
 
-      // Verify top-level Game-Scoped AI Features Hub
+      // Verify top-level Game-Scoped AI Features Hub AND Nemesis & Lockdown Rules editable while on Wargame!
       document.getElementById("settings-subtab-ai")?.click();
-      await new Promise(r => setTimeout(r, 120));
+      await new Promise(r => setTimeout(r, 320));
       const aiHubGroups = Array.from(document.querySelectorAll("#ai-module-tabs .ai-game-group")).map(g => ({
         group: g.dataset.aiGameGroup,
         label: g.querySelector(".ai-game-group-label")?.textContent?.trim() || "",
         pill: g.querySelector(".ai-scope-pill")?.textContent?.trim() || "",
         modules: Array.from(g.querySelectorAll("button[data-ai-module]")).map(b => b.dataset.aiModule),
       }));
+      const rulesBoardSelect = document.getElementById("xeno-rules-board-select");
+      const rulesPlaystyleSelect = document.querySelector("[data-xeno-playstyle-select='1']");
+      const nemesisRulesEditableOnWargame = Boolean(
+        rulesBoardSelect && rulesBoardSelect.options.length >= 1 && rulesPlaystyleSelect && !rulesPlaystyleSelect.disabled
+      );
+      const rulesSelectedBoard = rulesBoardSelect?.value || "";
       document.getElementById("ai-page-back")?.click();
       document.getElementById("open-dashboard-view")?.click();
+      await new Promise(r => setTimeout(r, 100));
+
+      const topbarLiveCamInRow = Boolean(document.querySelector(".dashboard-camera-row #platform-live-camera-switch"));
+      const figureDetectRemoved = !document.getElementById("platform-live-track") && !document.getElementById("platform-bm-mask-figures-toggle");
 
       return {
-        createLocalBadge,
+        localBadgeCount,
+        editorLocalBadgeCount,
         imgBtnCount,
         vidBtnCount,
         vidAiEditDisabled,
-        imgAiEditHasLocal,
         vidVersClickable,
+        allVersionsButtonsUnclipped,
         versionsOverlayOpen,
         beforeScroll,
         afterScroll,
@@ -1746,13 +1761,18 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
         animScopesWargame,
         animScopesBoardGame,
         aiHubGroups,
+        nemesisRulesEditableOnWargame,
+        rulesSelectedBoard,
+        topbarLiveCamInRow,
+        figureDetectRemoved,
       };
     });
-    assert.equal(uxBatchCheck.createLocalBadge, "Local", "Create with AI button must display subtle Local badge");
+    assert.equal(uxBatchCheck.localBadgeCount, 0, "Battlemap Library must have zero 'Local' badges");
+    assert.equal(uxBatchCheck.editorLocalBadgeCount, 0, "Battlemap Editor must have zero 'Local' badges");
     assert.equal(uxBatchCheck.imgBtnCount, uxBatchCheck.vidBtnCount, `Image (${uxBatchCheck.imgBtnCount}) and Video (${uxBatchCheck.vidBtnCount}) tiles must have identical uniform button layout`);
     assert.equal(uxBatchCheck.vidAiEditDisabled, true, "Video tile AI Edit button must stay in the same slot but disabled");
-    assert.equal(uxBatchCheck.imgAiEditHasLocal, true, "Tile AI Edit button must display subtle Local badge");
     assert.equal(uxBatchCheck.vidVersClickable, true, "Dedicated Versions button must be clickable on every tile");
+    assert.equal(uxBatchCheck.allVersionsButtonsUnclipped, true, "Versions button label must never clip horizontally");
     assert.equal(uxBatchCheck.versionsOverlayOpen, true, "Clicking Versions must open the standalone Versions Manager popup");
     assert.equal(uxBatchCheck.confirmedLabel, "Delete?", "First click on × in Versions Manager must enter Delete? confirmation");
     assert.equal(uxBatchCheck.hasUploadVariant, true, "Standalone Versions Manager must offer + Upload Variant");
@@ -1773,7 +1793,44 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.match(uxBatchCheck.aiHubGroups[0].label, /Board Games|Nemesis/i);
     assert.deepEqual(uxBatchCheck.aiHubGroups[1].modules, ["i2v", "inpaint"]);
     assert.match(uxBatchCheck.aiHubGroups[1].label, /Wargames|RPG|Battlemaps/i);
-    assert.match(uxBatchCheck.aiHubGroups[1].pill, /Local/i);
+    assert.doesNotMatch(uxBatchCheck.aiHubGroups[1].pill, /Local/i, "AI Hub pill must not repeat 'Local'");
+    assert.equal(uxBatchCheck.nemesisRulesEditableOnWargame, true, "Nemesis & Lockdown Rules must be editable even while on Wargame / RPG board");
+    assert.match(uxBatchCheck.rulesSelectedBoard, /^nemesis-/, "Nemesis Rules board picker must select a Nemesis/Lockdown board");
+    assert.equal(uxBatchCheck.topbarLiveCamInRow, true, "Live camera switch must sit in the topbar .dashboard-camera-row slot");
+    assert.equal(uxBatchCheck.figureDetectRemoved, true, "Shelved RPG figure detection toggles must not appear in v2.3.0 UI");
+
+    // Verify responsive layout & zero horizontal clipping across Mobile (375), Tablet (768), Laptop (1024) & Desktop (1440)!
+    for (const vp of [
+      { width: 375, height: 812, name: "mobile-375" },
+      { width: 768, height: 1024, name: "tablet-768" },
+      { width: 1024, height: 768, name: "laptop-1024" },
+      { width: 1440, height: 920, name: "desktop-1440" },
+    ]) {
+      await page.setViewport({ width: vp.width, height: vp.height });
+      await wait(120);
+      const vpCheck = await page.evaluate(async () => {
+        const dashOverflow = document.documentElement.scrollWidth - window.innerWidth;
+        document.getElementById("platform-battlemap-library-btn")?.click();
+        await new Promise(r => setTimeout(r, 120));
+        const libOverflow = document.documentElement.scrollWidth - window.innerWidth;
+        const versUnclipped = Array.from(document.querySelectorAll("#battlemap-library-modal button[data-open-bm-versions]"))
+          .every(b => b.scrollWidth <= b.clientWidth + 1);
+        document.getElementById("bm-modal-close-btn")?.click();
+        document.getElementById("open-settings-view")?.click();
+        await new Promise(r => setTimeout(r, 80));
+        document.getElementById("settings-subtab-ai")?.click();
+        await new Promise(r => setTimeout(r, 120));
+        const aiOverflow = document.documentElement.scrollWidth - window.innerWidth;
+        document.getElementById("ai-page-back")?.click();
+        document.getElementById("open-dashboard-view")?.click();
+        return { dashOverflow, libOverflow, aiOverflow, versUnclipped };
+      });
+      assert.ok(vpCheck.dashOverflow <= 1, `${vp.name}: Dashboard horizontal overflow ${vpCheck.dashOverflow}px`);
+      assert.ok(vpCheck.libOverflow <= 1, `${vp.name}: Library horizontal overflow ${vpCheck.libOverflow}px`);
+      assert.ok(vpCheck.aiOverflow <= 1, `${vp.name}: AI Features horizontal overflow ${vpCheck.aiOverflow}px`);
+      assert.equal(vpCheck.versUnclipped, true, `${vp.name}: Versions button must never clip`);
+    }
+    await page.setViewport({ width: 1440, height: 920 });
 
     // Verify customizable System & Negative Prompts in Settings -> AI AND inline inside Animate / Create / Editor popups!
     const promptCustomizationCheck = await page.evaluate(async () => {
@@ -2109,15 +2166,26 @@ test("ai_i2v_worker build_motion_prompts & integer-frame loop crossfade: honors 
   assert.ok(res.lum_swing < 1.0, `Expected global exposure lock swing < 1.0, got ${res.lum_swing}`);
 });
 
-test("launchers set TableTop Beamer window title and print version under ASCII art", () => {
+test("launchers set TableTop Beamer window title, print version under ASCII art, and v2.3.0 lockstep + figure detection archive exist", () => {
   const bat = fs.readFileSync(path.join(process.cwd(), "start.bat"), "utf8");
   const ps1 = fs.readFileSync(path.join(process.cwd(), "start.ps1"), "utf8");
   const sh = fs.readFileSync(path.join(process.cwd(), "start.sh"), "utf8");
   const srv = fs.readFileSync(path.join(process.cwd(), "server.mjs"), "utf8");
+  const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
+  const lock = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package-lock.json"), "utf8"));
+  const cfg = fs.readFileSync(path.join(process.cwd(), "src/app/lib/shared/config.js"), "utf8");
   assert.match(bat, /title TableTop Beamer/);
   assert.match(ps1, /WindowTitle\s*=\s*'TableTop Beamer'/);
   assert.match(ps1, /TableTop Beamer \$AppVersion/);
   assert.match(sh, /\\033\]0;TableTop Beamer\\007/);
   assert.match(sh, /TableTop Beamer %s/);
   assert.match(srv, /\\x1b\]0;TableTop Beamer\\x07/);
+  assert.equal(pkg.version, "2.3.0");
+  assert.equal(lock.version, "2.3.0");
+  assert.equal(lock.packages[""].version, "2.3.0");
+  assert.match(cfg, /APP_VERSION\s*=\s*"2\.3\.0"/);
+  assert.ok(fs.existsSync(path.join(process.cwd(), "docs/archive/wargame-figure-detection-and-mask.md")));
+  assert.ok(fs.existsSync(path.join(process.cwd(), "archive/wargame-figure-detection/figure-detection-controls.snapshot.js")));
+  assert.ok(fs.existsSync(path.join(process.cwd(), "archive/wargame-figure-detection/projector-blackout-mask.snapshot.js")));
+  assert.ok(fs.existsSync(path.join(process.cwd(), "archive/wargame-figure-detection/server-detect-bases.snapshot.mjs")));
 });

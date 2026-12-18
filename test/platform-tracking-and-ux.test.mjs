@@ -405,7 +405,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       const dock = document.getElementById("dashboard-modular-tools-dock");
       const grid = document.getElementById("platform-primary-tool-grid");
       const camEffects = document.getElementById("camera-automation-switch");
-      const liveTrack = document.getElementById("platform-live-track");
+      const liveCam = document.getElementById("platform-live-camera-switch");
       const delBtn = document.getElementById("board-delete-current");
       const expBtn = document.getElementById("bundle-export-board");
       const dockText = dock?.textContent || "";
@@ -418,7 +418,8 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         toolIconCount: grid ? grid.querySelectorAll("button svg").length : 0,
         toolIds: grid ? Array.from(grid.querySelectorAll("button")).map(b => b.dataset.toolId) : [],
         cameraEffectsHidden: Boolean(camEffects && camEffects.hidden),
-        liveTrackInCameraRow: Boolean(liveTrack && !liveTrack.hidden && liveTrack.closest(".dashboard-camera-row")),
+        liveCamInCameraRow: Boolean(liveCam && !liveCam.hidden && liveCam.closest(".dashboard-camera-row")),
+        figureDetectRemoved: !document.getElementById("platform-live-track"),
         deleteBtnHidden: Boolean(delBtn && delBtn.hidden),
         exportBtnDisabled: Boolean(expBtn && expBtn.disabled),
         hasVisibleLayers: dockText.includes("Visible layers"),
@@ -438,7 +439,8 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       toolIconCount: 11,
       toolIds: ["ruler", "fog", "fx", "draw", "erase", "radius", "box", "cone", "cutout", "note", "ping"],
       cameraEffectsHidden: true,
-      liveTrackInCameraRow: true,
+      liveCamInCameraRow: true,
+      figureDetectRemoved: true,
       deleteBtnHidden: true,
       exportBtnDisabled: true,
       hasVisibleLayers: false,
@@ -447,25 +449,20 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       hasRemovedTools: false,
       hasGridDrawer: true,
       hasBattlemapDrawer: true,
-    }, `Cold start on built-in Wargame / RPG must show 11 icon VTT tools (including FX Brush & Erase, no Select/Move, LoS, or Blast), Grid & Battlemap drawers, and zero unit clutter: ${JSON.stringify(coldStartTools)}`);
+    }, `Cold start on built-in Wargame / RPG must show 11 icon VTT tools (including FX Brush & Erase, no Select/Move, LoS, or Blast), topbar Live camera switch, Grid & Battlemap drawers, and zero unit clutter: ${JSON.stringify(coldStartTools)}`);
 
     // Point 1 (Camera-less gating): without an active camera, camera-dependent controls must be disabled with clear tooltips!
     const cameraOffGate = await page.evaluate(async () => {
       await window.TT_BEAMER_PLATFORM_CONTROLS?.refreshCameraAvailability?.();
-      const liveTrack = document.getElementById("platform-live-track");
       const liveCam = document.getElementById("platform-live-camera-switch");
       const fpsSel = document.getElementById("platform-live-fps-select");
       return {
-        liveTrackDisabled: Boolean(liveTrack?.disabled),
-        liveTrackTitleHasCamera: /camera/i.test(liveTrack?.title || ""),
         liveCamDisabled: Boolean(liveCam?.disabled),
         liveCamTitleHasCamera: /camera/i.test(liveCam?.title || ""),
         fpsDisabled: Boolean(fpsSel?.disabled),
       };
     });
     assert.deepEqual(cameraOffGate, {
-      liveTrackDisabled: true,
-      liveTrackTitleHasCamera: true,
       liveCamDisabled: true,
       liveCamTitleHasCamera: true,
       fpsDisabled: true,
@@ -481,7 +478,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     });
     assert.equal(hoverStable, true, "Primary tool button DOM node must stay mounted (zero hover blink!)");
 
-    // Stateless Radius tool snaps cleanly onto anonymous detected base-1!
+    // Stateless Radius tool places a 6" circle stamp right where clicked (no stale automatic base-snap in v2.3.0)
     await page.click('#platform-primary-tool-grid button[data-tool-id="radius"]');
     await wait(200);
     const box = await page.evaluate(() => {
@@ -493,9 +490,9 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     await wait(350);
     const placedRadius = await page.evaluate(() => window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot().stamps[0]);
     assert.ok(placedRadius && placedRadius.kind === "circle" && placedRadius.radius === 6, "Radius click must place 6\" circle stamp");
-    assert.ok(Math.abs(placedRadius.center[0] - 0.30) < 0.005 && Math.abs(placedRadius.center[1] - 0.50) < 0.005, "Radius must snap cleanly to detected base center");
+    assert.ok(Math.abs(placedRadius.center[0] - 0.305) < 0.015 && Math.abs(placedRadius.center[1] - 0.502) < 0.015, "Radius must place cleanly at clicked coordinates");
 
-    // Click-to-click Measure between 2 anonymous detected bases snaps rim-to-rim with NO "Unit A" label!
+    // Click-to-click Measure places a clean ruler with NO "Unit A" label
     await page.click('#platform-primary-tool-grid button[data-tool-id="ruler"]');
     await wait(200);
     await page.mouse.click(box.left + 0.302 * box.width, box.top + 0.50 * box.height);
@@ -506,8 +503,8 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     await wait(400);
     const measured = await page.evaluate(() => window.TT_BEAMER_PLATFORM_OVERLAY.getSnapshot().rulers[0]);
     assert.ok(measured, "Click-to-click measure must create a ruler");
-    assert.equal(measured.label, "", "Anonymous base snap must NOT add 'Unit 1 <-> Unit 2' labels");
-    assert.ok(measured.start[0] > 0.31 && measured.end[0] < 0.64, "Endpoints must snap cleanly to base rims");
+    assert.equal(measured.label, "", "Measure tool must NOT add 'Unit 1 <-> Unit 2' labels");
+    assert.ok(Math.abs(measured.start[0] - 0.302) < 0.02 && Math.abs(measured.end[0] - 0.65) < 0.02, "Ruler endpoints must match clicked points");
 
     // Verify VTT DM tools: Freehand Pen + Eraser, Arrow, Box / Area, Note / Label & Touch stage lock!
     await page.click('#platform-primary-tool-grid button[data-tool-id="draw"]');
@@ -766,15 +763,18 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     assert.equal(camUploadRes.status, 204, `Test camera frame upload must succeed (204), got ${camUploadRes.status}`);
     await page.evaluate(() => window.TT_BEAMER_PLATFORM_CONTROLS?.refreshCameraAvailability?.());
     await wait(200);
-    const liveTrackUnlocked = await page.evaluate(() => !document.getElementById("platform-live-track")?.disabled);
-    assert.equal(liveTrackUnlocked, true, "Figure mask switch must unlock once a camera is streaming");
+    const liveCamUnlocked = await page.evaluate(() => !document.getElementById("platform-live-camera-switch")?.disabled);
+    assert.equal(liveCamUnlocked, true, "Topbar Live camera switch must unlock once a camera is streaming");
 
-    await page.click("#platform-live-track");
+    const liveCamBefore = await page.evaluate(() => document.getElementById("platform-live-camera-switch")?.getAttribute("aria-checked"));
+    await page.click("#platform-live-camera-switch");
     await wait(250);
-    const baseDetectChecked = await page.evaluate(() => document.getElementById("platform-live-track")?.getAttribute("aria-checked"));
-    assert.equal(baseDetectChecked, "true");
-    await page.click("#platform-live-track");
+    const liveCamAfter1 = await page.evaluate(() => document.getElementById("platform-live-camera-switch")?.getAttribute("aria-checked"));
+    assert.notEqual(liveCamAfter1, liveCamBefore, "Clicking topbar Live camera switch must toggle its checked state");
+    await page.click("#platform-live-camera-switch");
     await wait(250);
+    const liveCamAfter2 = await page.evaluate(() => document.getElementById("platform-live-camera-switch")?.getAttribute("aria-checked"));
+    assert.equal(liveCamAfter2, liveCamBefore, "Clicking topbar Live camera switch a second time must restore state");
 
     // Upload a bright green PORTRAIT test Battlemap PNG (90x160) -> verify auto-orientation picks
     // rotationDeg=90 & fit="stretch" for landscape table, and verify /output/ renders pure #000000
@@ -896,9 +896,8 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         gridStillSameNode,
         summaryTitle: sum.querySelector("span")?.textContent?.trim() || "",
         hasDuplicateMaskPad: Boolean(document.getElementById("platform-bm-pad-range")),
-        hasCutOutFiguresToggle: document.getElementById("platform-bm-mask-figures-toggle")?.getAttribute("aria-checked") === "true",
-        cutOutDisabledWhenDetectOff: Boolean(document.getElementById("platform-bm-mask-figures-toggle")?.disabled),
-        liveTrackLabel: document.querySelector("#platform-live-track .dashboard-switch-label")?.childNodes?.[0]?.textContent?.trim() || "",
+        hasCutOutFiguresToggle: Boolean(document.getElementById("platform-bm-mask-figures-toggle")),
+        liveCamLabel: document.querySelector("#platform-live-camera-switch .dashboard-switch-label")?.childNodes?.[0]?.textContent?.trim() || "",
       };
     });
     assert.deepEqual(bmDrawerState, {
@@ -911,21 +910,19 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       gridStillSameNode: true,
       summaryTitle: "Map display",
       hasDuplicateMaskPad: false,
-      hasCutOutFiguresToggle: true,
-      cutOutDisabledWhenDetectOff: true,
-      liveTrackLabel: "Figure detection",
-    }, `Battlemap drawer & Figure detection / disabled Cut out figures split must match spec: ${JSON.stringify(bmDrawerState)}`);
+      hasCutOutFiguresToggle: false,
+      liveCamLabel: "Live camera",
+    }, `Battlemap drawer & v2.3.0 topbar Live camera switch (with shelved figure detection removed) must match spec: ${JSON.stringify(bmDrawerState)}`);
 
-    // Verify server-side Figure detection hard gate: when enabled=false, detect-bases MUST return disabled:true & 0 detections!
+    // Verify server-side Figure detection is archived in v2.3.0: detect-bases MUST return disabled:true, archived:true & 0 detections!
     const detectDisabledRes = await (await fetch(`http://127.0.0.1:${port}/api/platform/vision/detect-bases`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ boardId: "wargame" }),
     })).json();
-    assert.equal(detectDisabledRes.detections.length, 0, "detect-bases must return 0 detections when Figure detection is Off");
-    if (detectDisabledRes.available) {
-      assert.equal(detectDisabledRes.disabled, true, "detect-bases must report disabled:true when Figure detection is Off");
-    }
+    assert.equal(detectDisabledRes.detections.length, 0, "detect-bases must return 0 detections when RPG figure detection is archived");
+    assert.equal(detectDisabledRes.disabled, true, "detect-bases must report disabled:true in v2.3.0");
+    assert.equal(detectDisabledRes.archived, true, "detect-bases must report archived:true in v2.3.0");
 
     // Verify FX Brush exposes Size, Opacity & Hardness live sliders AND keeps them global across effect switches!
     await page.click('button[data-tool-id="fx"]');
@@ -1108,8 +1105,8 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     }, ssrShotB64);
     await ssrPage.close();
     assert.ok(blackoutCheck, "/ssr projector screenshot must render");
-    assert.ok(blackoutCheck.onBase[0] <= 2 && blackoutCheck.onBase[1] <= 2 && blackoutCheck.onBase[2] <= 2,
-      `Detected miniature silhouette on battlemap must be pure #000000 black (zero projector light), got ${JSON.stringify(blackoutCheck.onBase)}`);
+    assert.ok(blackoutCheck.onBase[1] >= 120,
+      `Automatic RPG figure blackout is archived in v2.3.0 so battlemap must project continuously (no stale detected-base hole), got ${JSON.stringify(blackoutCheck.onBase)}`);
     assert.ok(blackoutCheck.onMap[1] >= 120,
       `Battlemap outside base must project bright green map pixels, got ${JSON.stringify(blackoutCheck.onMap)}`);
 
