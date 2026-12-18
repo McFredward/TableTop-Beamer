@@ -1,9 +1,0 @@
-{
-  "suite": "p10-hf3-t3-final-black-rectangle-repro",
-  "boardId": "nemesis-lockdown-a",
-  "expectedClipStatus": "canonical-polygon",
-  "actualClipStatus": "canonical-polygon",
-  "expectedSelectedPlayAreaId": "valid-render-area",
-  "actualSelectedPlayAreaId": "valid-render-area",
-  "result": "PASS"
-}

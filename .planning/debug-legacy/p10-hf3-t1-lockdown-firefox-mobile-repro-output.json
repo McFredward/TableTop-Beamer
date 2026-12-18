@@ -1,8 +1,0 @@
-{
-  "suite": "p10-hf3-t1-lockdown-firefox-mobile-repro",
-  "boardId": "nemesis-lockdown-a",
-  "expectedSelectedPlayAreaId": "lockdown-outside",
-  "actualSelectedPlayAreaId": "lockdown-outside",
-  "appliedFromSnapshot": true,
-  "result": "PASS"
-}
