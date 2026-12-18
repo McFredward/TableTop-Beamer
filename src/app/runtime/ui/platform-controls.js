@@ -1763,8 +1763,6 @@ function renderMobileStageChrome() {
           b.addEventListener("click", () => {
             selectedFxMode = "paint";
             selectedFxAnimId = item.id;
-            selectedFxBrushSizeIn = item.defaultBrushSizeIn ?? selectedFxBrushSizeIn;
-            selectedFxSoftEdge = item.softEdge !== false;
             renderDashboardPanel();
           });
           subStrip.append(b);
@@ -3098,10 +3096,6 @@ function renderDashboardPanel({ force = false } = {}) {
           b.addEventListener("click", () => {
             selectedFxMode = "paint";
             selectedFxAnimId = item.id;
-            selectedFxBrushSizeIn = Number(item.defaultBrushSizeIn) || 3;
-            selectedFxOpacity = Number.isFinite(Number(item.opacity)) ? Number(item.opacity) : 0.94;
-            selectedFxSoftEdge = item.softEdge !== false;
-            selectedFxHardness = selectedFxSoftEdge ? 0.45 : 0.95;
             window.TT_BEAMER_PLATFORM_OVERLAY?.prewarmFxShader?.(item.effect || "fire");
             setStatus(`FX Brush: ${item.name} (${selectedFxBrushSizeIn}") — paint directly on the board.`);
             renderDashboardPanel();

@@ -927,15 +927,44 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       assert.equal(detectDisabledRes.disabled, true, "detect-bases must report disabled:true when Figure detection is Off");
     }
 
-    // Verify FX Brush exposes Size, Opacity & Hardness live sliders!
+    // Verify FX Brush exposes Size, Opacity & Hardness live sliders AND keeps them global across effect switches!
     await page.click('button[data-tool-id="fx"]');
     await wait(150);
-    const fxSliders = await page.evaluate(() => ({
-      hasSize: Boolean(document.getElementById("platform-fx-size-range")),
-      hasOpacity: Boolean(document.getElementById("platform-fx-opacity-range")),
-      hasHardness: Boolean(document.getElementById("platform-fx-hardness-range")),
-    }));
+    const fxSliders = await page.evaluate(() => {
+      const sizeEl = document.getElementById("platform-fx-size-range");
+      const opEl = document.getElementById("platform-fx-opacity-range");
+      const hardEl = document.getElementById("platform-fx-hardness-range");
+      if (sizeEl && opEl && hardEl) {
+        sizeEl.value = "7.5";
+        sizeEl.dispatchEvent(new Event("input", { bubbles: true }));
+        opEl.value = "0.60";
+        opEl.dispatchEvent(new Event("input", { bubbles: true }));
+        hardEl.value = "0.85";
+        hardEl.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return {
+        hasSize: Boolean(sizeEl),
+        hasOpacity: Boolean(opEl),
+        hasHardness: Boolean(hardEl),
+      };
+    });
     assert.deepEqual(fxSliders, { hasSize: true, hasOpacity: true, hasHardness: true }, "FX Brush must expose Size, Opacity & Hardness controls");
+    // Switch to a different FX Brush effect -> Size, Opacity & Hardness must stay unchanged!
+    const fxSwitched = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('#platform-fx-brush-presets button[data-fx-anim-id]'));
+      const inactive = btns.find(b => !b.classList.contains("rd-btn-primary")) || btns[1] || btns[0];
+      inactive?.click();
+      return {
+        switchedId: inactive?.dataset.fxAnimId || null,
+        sizeAfter: document.getElementById("platform-fx-size-range")?.value,
+        opacityAfter: document.getElementById("platform-fx-opacity-range")?.value,
+        hardnessAfter: document.getElementById("platform-fx-hardness-range")?.value,
+      };
+    });
+    assert.ok(fxSwitched.switchedId, "Must have another FX Brush effect to switch to");
+    assert.equal(Number(fxSwitched.sizeAfter), 7.5, "FX Brush Size slider must persist when switching effects");
+    assert.ok(Math.abs(Number(fxSwitched.opacityAfter) - 0.6) < 0.01, `FX Brush Opacity slider must persist when switching effects, got ${fxSwitched.opacityAfter}`);
+    assert.ok(Math.abs(Number(fxSwitched.hardnessAfter) - 0.85) < 0.01, `FX Brush Hardness slider must persist when switching effects, got ${fxSwitched.hardnessAfter}`);
     await page.click('button[data-tool-id="fx"]');
     await wait(100);
 

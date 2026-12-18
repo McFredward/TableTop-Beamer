@@ -133,6 +133,14 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
     estBytes: Math.round(16.0 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.37.0", "transformers>=4.51.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0"],
   }),
+  "flux2-klein-9b": Object.freeze({
+    module: "inpaint",
+    hfRepoId: "black-forest-labs/FLUX.2-klein-9B",
+    ignorePatterns: Object.freeze(["flux-2-klein-9b.safetensors"]),
+    gated: true,
+    estBytes: Math.round(34.7 * 1024 * 1024 * 1024),
+    extraPipPkgs: ["diffusers>=0.37.0", "transformers>=4.51.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "sentencepiece", "bitsandbytes>=0.45.0"],
+  }),
 });
 
 function findCatalogModel(modelId) {
@@ -519,7 +527,7 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
 
         // On Windows, bitsandbytes 4-bit / transformers 5.x (used by Qwen-Image-Edit 2511 & NF4)
         // expects the `triton` module, provided on PyPI by `triton-windows` matched to PyTorch's minor version.
-        if (isWin && (cleanId === "qwen-image-edit-2511" || cleanId === "flux2-klein-4b") && !cancelled) {
+        if (isWin && (cleanId === "qwen-image-edit-2511" || cleanId === "flux2-klein-4b" || cleanId === "flux2-klein-9b") && !cancelled) {
           try {
             const tritonPy = [
               "import importlib.util, subprocess, sys, torch",
@@ -838,7 +846,7 @@ print(json.dumps({
     };
 
     const isQwen2511 = modelId === "qwen-image-edit-2511";
-    const isFlux2Klein = modelId === "flux2-klein-4b";
+    const isFlux2Klein = modelId === "flux2-klein-4b" || modelId === "flux2-klein-9b";
     const wantsBnb = isQwen2511 || (isFlux2Klein && quantization !== "bf16");
     const wantsLightning = isQwen2511 && (speedMode === "fast" || speedMode === "turbo");
     const wantsTorchao = isFlux2Klein && quantization === "fp8";
@@ -1090,7 +1098,7 @@ print(json.dumps({
       return { ok: false, statusCode: 409, error: "An AI map edit is already running. Please wait or cancel it first." };
     }
     const installed = readInstalledMap();
-    const inpaintIds = ["flux2-klein-4b", "qwen-image-edit-2511"];
+    const inpaintIds = ["flux2-klein-9b", "flux2-klein-4b", "qwen-image-edit-2511"];
     const resolvedModelId = (modelId && installed[modelId]?.installed)
       ? modelId
       : (inpaintIds.find(id => installed[id]?.installed) || modelId || "flux2-klein-4b");
@@ -1249,7 +1257,7 @@ print(json.dumps({
       return { ok: false, statusCode: 409, error: "An AI battlemap job is already running. Please wait or cancel it first." };
     }
     const installed = readInstalledMap();
-    const genIds = ["flux2-klein-4b", "qwen-image-edit-2511"];
+    const genIds = ["flux2-klein-9b", "flux2-klein-4b", "qwen-image-edit-2511"];
     const resolvedModelId = (modelId && installed[modelId]?.installed)
       ? modelId
       : (genIds.find(id => installed[id]?.installed) || modelId || "flux2-klein-4b");

@@ -98,7 +98,7 @@ export const AI_MODEL_CATALOG = Object.freeze({
   inpaint: Object.freeze([
     Object.freeze({
       id: "flux2-klein-4b",
-      name: "FLUX.2 Klein 4B (Fastest & Best Style · Recommended)",
+      name: "FLUX.2 Klein 4B (Fast & Zero Account · Recommended)",
       simpleLabel: "FLUX.2 Klein 4B",
       minVramGb: 10,
       minVramOffloadGb: 8,
@@ -108,11 +108,32 @@ export const AI_MODEL_CATALOG = Object.freeze({
       vramLabel: "10+ GB GPU (8 GB w/ RAM)",
       diskLabel: "~16 GB",
       license: "Apache 2.0",
-      summary: "Ultra-fast 2026 4-step unified model by Black Forest Labs. Seamless battlemap inpainting AND direct prompt-to-battlemap generation (~3–5s warm on RTX 4090, no account needed).",
+      summary: "Ultra-fast 2026 4-step unified model by Black Forest Labs. Battlemap inpainting AND prompt-to-battlemap generation (~3–5s warm on RTX 4090, no account needed).",
       quantizationProfiles: Object.freeze({
         nf4: Object.freeze({ vramGb: 9, vramOffloadGb: 6 }),
         fp8: Object.freeze({ vramGb: 12, vramOffloadGb: 8 }),
         bf16: Object.freeze({ vramGb: 16, vramOffloadGb: 11 }),
+      }),
+    }),
+    Object.freeze({
+      id: "flux2-klein-9b",
+      name: "FLUX.2 Klein 9B (Higher World Context · HF Token)",
+      simpleLabel: "FLUX.2 Klein 9B",
+      minVramGb: 12,
+      minVramOffloadGb: 8,
+      minRamForOffloadGb: 24,
+      recommendedVramGb: 20,
+      diskGb: 35,
+      vramLabel: "12+ GB GPU (20+ GB ideal)",
+      diskLabel: "~35 GB",
+      license: "FLUX Non-Commercial",
+      hfLicenseUrl: "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B",
+      summary: "Larger 9B unified 4-step FLUX.2 model with Qwen3-8B encoder for stronger spatial scale & seamless edge integration (~5–8s warm on RTX 4090). Requires free HuggingFace token.",
+      preferredAutoQuant: "nf4",
+      quantizationProfiles: Object.freeze({
+        nf4: Object.freeze({ vramGb: 12, vramOffloadGb: 8 }),
+        fp8: Object.freeze({ vramGb: 18, vramOffloadGb: 12 }),
+        bf16: Object.freeze({ vramGb: 35, vramOffloadGb: 24 }),
       }),
     }),
     Object.freeze({

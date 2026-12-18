@@ -486,6 +486,15 @@ test("AI hardware gating: RTX 4090 unlocks all models, 12GB GPU gates 14B model,
   const flux24090 = rtx4090.modules.inpaint.models.find(m => m.id === "flux2-klein-4b");
   assert.equal(flux24090.recommendedQuantization, "bf16");
   assert.equal(flux24090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, false);
+  // - FLUX.2 Klein 9B recommends 4-bit NF4 (~12 GB fits), allows FP8 (~18 GB), warns on full BF16 (~35 GB)!
+  const flux2_9b4090 = rtx4090.modules.inpaint.models.find(m => m.id === "flux2-klein-9b");
+  assert.ok(flux2_9b4090, "FLUX.2 Klein 9B must be offered in inpaint model list");
+  assert.equal(flux2_9b4090.compatible, true);
+  assert.equal(flux2_9b4090.recommendedQuantization, "nf4");
+  assert.equal(flux2_9b4090.quantizationOptions.find(o => o.id === "nf4").exceedsVram, false);
+  assert.equal(flux2_9b4090.quantizationOptions.find(o => o.id === "fp8").exceedsVram, false);
+  assert.equal(flux2_9b4090.quantizationOptions.find(o => o.id === "bf16").exceedsVram, true);
+  assert.match(flux2_9b4090.hfLicenseUrl || "", /huggingface\.co\/black-forest-labs\/FLUX\.2-klein-9B/);
   // - Qwen-Image-Edit 2511 recommends 4-bit NF4 (~18 GB fits), warns on FP8 (~28 GB) & BF16 (~56 GB severe)!
   const qwen4090 = rtx4090.modules.inpaint.models.find(m => m.id === "qwen-image-edit-2511");
   assert.equal(qwen4090.recommendedQuantization, "nf4");

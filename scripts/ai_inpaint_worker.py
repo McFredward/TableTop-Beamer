@@ -40,6 +40,11 @@ MODEL_VRAM_PROFILES = {
         "fp8": (12.0, 8.0),
         "bf16": (16.5, 11.0),
     },
+    "flux2-klein-9b": {
+        "nf4": (12.0, 8.0),
+        "fp8": (18.0, 12.0),
+        "bf16": (35.0, 24.0),
+    },
 }
 
 QWEN_2511_LIGHTNING_FILES = {
@@ -123,6 +128,9 @@ def resolve_quantization(model_id: str, requested: str, device: str, vram_gb: fl
     bf16_gb = profiles.get("bf16", (999.0, 999.0))[0]
     if vram_gb + 0.6 >= bf16_gb:
         return "bf16"
+    if model_id == "flux2-klein-9b":
+        # 4-bit NF4 (bfloat16 compute) keeps ~12 GB VRAM headroom on 16-24 GB GPUs without int8 drift
+        return "nf4"
     fp8_gb = profiles.get("fp8", (999.0, 999.0))[0]
     if vram_gb + 0.6 >= fp8_gb:
         return "fp8"
@@ -214,70 +222,30 @@ SHORT_PROMPT_EXPANSIONS = (
 def expand_battlemap_prompt(raw_prompt: str) -> str:
     clean = str(raw_prompt or "").strip()
     if not clean:
-        return "detailed fantasy battlemap feature"
+        return "detailed tabletop map feature"
     words = [w for w in clean.replace(",", " ").replace(".", " ").split() if w]
-    if len(words) <= 4:
+    if len(words) <= 2:
         low = clean.lower()
         for keys, expanded in SHORT_PROMPT_EXPANSIONS:
-            if any(k == low or f" {k} " in f" {low} " for k in keys):
+            if any(k == low for k in keys):
                 return expanded
     return clean
 
 
-def analyze_surrounding_terrain(crop_img, crop_mask) -> str:
-    """
-    Samples the unmasked ring around the user's mask in <2ms to describe the ambient ground
-    so the AI naturally grounds new objects in the exact surrounding biome & art palette.
-    """
-    from PIL import ImageChops, ImageFilter, ImageStat
-
-    try:
-        binary = crop_mask.point(lambda p: 255 if p > 32 else 0)
-        outer = binary.filter(ImageFilter.MaxFilter(51))
-        inner = binary.filter(ImageFilter.MaxFilter(7))
-        ring = ImageChops.subtract(outer, inner)
-        if not ring.getbbox():
-            ring = binary.point(lambda p: 0 if p > 127 else 255)
-        st = ImageStat.Stat(crop_img, mask=ring)
-        if not st.count or st.count[0] < 32:
-            return "surrounding map terrain"
-        r, g, b = st.mean[0], st.mean[1], st.mean[2]
-        hi = max(r, g, b)
-        lo = min(r, g, b)
-        sat = (hi - lo) / max(1.0, hi)
-        lum = 0.299 * r + 0.587 * g + 0.114 * b
-
-        if sat < 0.09 and lum > 170:
-            return "black-and-white hand-inked parchment map"
-        if lum > 195 and sat < 0.18:
-            return "snow and ice terrain"
-        if sat < 0.13 and lum < 115:
-            return "weathered grey stone dungeon floor"
-        if g >= r * 0.90 and g > b * 1.22:
-            return "sunlit mossy green grassy forest clearing" if lum > 90 else "dark mossy forest ground"
-        if r > g * 1.06 and g > b * 1.15 and lum > 105:
-            return "warm sandy earthen ground"
-        if b > r * 1.15 and b >= g * 1.02:
-            return "water and stone shoreline"
-        return "matching surrounding ground terrain"
-    except Exception:
-        return "matching surrounding ground terrain"
-
-
 def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
     """
-    Computes a square-balanced Fooocus-style context crop around the user's drawn mask:
-      - Guarantees generous surrounding context on ALL 4 sides even for skinny vertical
-        or horizontal brush strokes (never feeds a skinny 350x1024 strip that starves context!).
-      - Keeps ~70-85% of the ~1024x1024 crop showing surrounding trees, cliffs, floor,
-        lighting, and grid for authentic style & environment integration.
+    Computes a wide, global-context window around the user's drawn mask so the AI always
+    sees true object scale, neighboring structures, lighting, and grid across the battlemap:
+      - Uses the full battlemap directly whenever max(orig_w, orig_h) <= 1850.
+      - On larger 2K-4K maps, expands to >=2.6x mask span (min 1400px, >=78% of shorter map side)
+        so the model always has abundant global context for proportions and edge continuity.
     """
     binary = mask_raw.point(lambda p: 255 if p > 12 else 0)
     bbox = binary.getbbox()
     if not bbox:
         return (0, 0, orig_w, orig_h), (0, 0, orig_w, orig_h), False
 
-    if max(orig_w, orig_h) <= 1152:
+    if max(orig_w, orig_h) <= 1850:
         return (0, 0, orig_w, orig_h), bbox, False
 
     mx0, my0, mx1, my1 = bbox
@@ -286,17 +254,16 @@ def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
     mid_x = (mx0 + mx1) // 2
     mid_y = (my0 + my1) // 2
 
-    # Expand to a square-ish context window (~2.1x the larger mask span, min 960px)
     span = max(mw, mh)
-    target_side = max(960, int(round(span * 2.15)))
-    crop_w = min(orig_w, max(target_side, mw + 440))
-    crop_h = min(orig_h, max(target_side, mh + 440))
+    min_global = int(round(min(orig_w, orig_h) * 0.78))
+    target_side = max(1400, min_global, int(round(span * 2.6)))
+    crop_w = min(orig_w, max(target_side, mw + 600))
+    crop_h = min(orig_h, max(target_side, mh + 600))
 
-    # Avoid overly extreme aspect ratios so DiT attention sees balanced context on all sides
-    if crop_w < crop_h * 0.68:
-        crop_w = min(orig_w, int(round(crop_h * 0.78)))
-    elif crop_h < crop_w * 0.68:
-        crop_h = min(orig_h, int(round(crop_w * 0.78)))
+    if crop_w < crop_h * 0.72:
+        crop_w = min(orig_w, int(round(crop_h * 0.80)))
+    elif crop_h < crop_w * 0.72:
+        crop_h = min(orig_h, int(round(crop_w * 0.80)))
 
     cx0 = max(0, min(orig_w - crop_w, mid_x - crop_w // 2))
     cy0 = max(0, min(orig_h - crop_h, mid_y - crop_h // 2))
@@ -305,55 +272,41 @@ def compute_smart_crop(orig_w: int, orig_h: int, mask_raw, speed_mode: str):
 
     crop_area = (cx1 - cx0) * (cy1 - cy0)
     full_area = max(1, orig_w * orig_h)
-    if crop_area >= full_area * 0.82:
+    if crop_area >= full_area * 0.78:
         return (0, 0, orig_w, orig_h), bbox, False
     return (cx0, cy0, cx1, cy1), bbox, True
 
 
-def fooocus_fill_pil(img_rgb, mask_l):
+def build_soft_mask_guide(img_rgb, mask_l):
     """
-    Multi-scale iterative box-blur color bleed from surrounding unmasked pixels into the mask.
-    Clears conflicting old trees/props inside the mask and fills it with the exact ambient
-    grass/stone/snow color gradient of the surrounding battlemap.
+    Creates Image 2 for multi-image context editing (image=[intact_original, soft_mask_guide]):
+      - Leaves the original map completely intact in Image 1 (no erased blobs, no solid wall
+        slicing through partially covered elements!).
+      - Overlays a soft, translucent magenta-red highlight on Image 2 so the model sees both
+        the exact edit region AND every underlying/adjacent structure crossing the boundary.
     """
-    import numpy as np
     from PIL import Image, ImageFilter
 
-    raw = np.asarray(img_rgb, dtype=np.uint8)
-    cur = raw.copy()
-    m = np.asarray(mask_l, dtype=np.uint8)
-    unmasked = m < 127
-    if not np.any(unmasked) or np.all(unmasked):
-        return img_rgb
-    store = raw[unmasked]
-    for radius, repeats in ((96, 2), (48, 3), (24, 3), (12, 4), (5, 4)):
-        for _ in range(repeats):
-            cur = np.array(Image.fromarray(cur).filter(ImageFilter.BoxBlur(radius)), dtype=np.uint8, copy=True)
-            cur[unmasked] = store
-    return Image.fromarray(cur, mode="RGB")
+    soft = mask_l.filter(ImageFilter.GaussianBlur(radius=3))
+    tint_alpha = soft.point(lambda p: int(round((p / 255.0) * 118)))
+    highlight = Image.new("RGB", img_rgb.size, (255, 48, 128))
+    return Image.composite(highlight, img_rgb, tint_alpha)
 
 
-def paint_visual_mask_cue(img_rgb, mask_l):
+def build_organic_blend_mask(crop_mask, mask_span: int):
     """
-    Prepares a clean target image for vision-language / in-context editors (Qwen-Image-Edit-2511
-    & FLUX.2-klein-4B):
-      1. Smoothly clears old conflicting props inside the mask via fooocus_fill_pil (ambient
-         surrounding ground tone — zero leftover tree trunks, zero red color cast inside!).
-      2. Draws a crisp 3px bright red boundary strictly OUTSIDE the user's mask
-         (dilate(mask, 9) - dilate(mask, 3)) so:
-           - The model knows to the exact pixel where to paint the new feature.
-           - Because our final paste-back uses the user's original mask (inside the outline),
-             0.0% of red outline pixels can EVER leak onto the final battlemap!
+    Dilates the composite mask gently into a soft transition halo around the user's stroke so
+    the model can organically finish or blend partially crossed structures along the edge
+    without leaving a straight scissor cut, while keeping everything beyond the halo untouched.
     """
-    from PIL import Image, ImageChops, ImageFilter
+    from PIL import ImageFilter
 
-    binary = mask_l.point(lambda p: 255 if p > 32 else 0)
-    cleared = fooocus_fill_pil(img_rgb, binary)
-    outer = binary.filter(ImageFilter.MaxFilter(9))
-    inner = binary.filter(ImageFilter.MaxFilter(3))
-    outline = ImageChops.subtract(outer, inner)
-    red_layer = Image.new("RGB", img_rgb.size, (255, 32, 32))
-    return Image.composite(red_layer, cleared, outline)
+    halo_r = max(14, min(42, int(round(mask_span * 0.055))))
+    # PIL MaxFilter requires an odd kernel size
+    halo_k = max(3, (halo_r // 2) * 2 + 1)
+    feather_r = max(14, min(34, int(round(mask_span * 0.05))))
+    expanded = crop_mask.filter(ImageFilter.MaxFilter(halo_k))
+    return expanded.filter(ImageFilter.GaussianBlur(radius=feather_r))
 
 
 def match_border_tone(orig_crop, edited_crop, crop_mask):
@@ -624,7 +577,7 @@ class InpaintEngine:
             emit("progress", job_id=job_id, pct=14, stage=f"Loading AI model ({quant_note})…")
 
             is_qwen_2511 = model_id == "qwen-image-edit-2511"
-            is_flux2_klein = model_id == "flux2-klein-4b"
+            is_flux2_klein = model_id in ("flux2-klein-4b", "flux2-klein-9b")
 
             if is_qwen_2511:
                 pipe_cls = getattr(self.diffusers, "QwenImageEditPlusPipeline", None)
@@ -748,7 +701,7 @@ class InpaintEngine:
         )
 
         is_qwen_2511 = model_id == "qwen-image-edit-2511"
-        is_flux2_klein = model_id == "flux2-klein-4b"
+        is_flux2_klein = model_id in ("flux2-klein-4b", "flux2-klein-9b")
 
         if is_qwen_2511:
             if lightning_active:
@@ -770,15 +723,18 @@ class InpaintEngine:
             gen = self.torch.Generator(device="cpu").manual_seed(seed)
 
         expanded_subject = expand_battlemap_prompt(prompt_raw)
-        terrain_hint = analyze_surrounding_terrain(crop_img, crop_mask)
-        input_img = paint_visual_mask_cue(work_img, work_mask)
+        mask_guide_img = build_soft_mask_guide(work_img, work_mask)
 
+        # 100% generic, biome-agnostic prompt: works for any tabletop setting (fantasy, sci-fi,
+        # dungeon, city, tavern, ship, outdoor) with intact Image 1 context + Image 2 region guide!
         prompt_styled = (
-            f"Inside the red outlined cleared area, paint {expanded_subject} resting naturally on the "
-            f"{terrain_hint}, and completely remove the red outline. Keep all trees, terrain, objects, "
-            f"and subtle grid outside the red outline completely unchanged. Seamlessly match the exact "
-            f"hand-drawn 90-degree overhead top-down 2D RPG battlemap art style, thin ink linework, "
-            f"color palette, directional lighting, and cast ground shadows of the surrounding map."
+            f"Edit Image 1 by seamlessly integrating {expanded_subject} into the area highlighted in Image 2, "
+            f"completely removing any highlight tint. Keep everything outside the highlighted area consistent "
+            f"with Image 1. Strictly match Image 1's exact top-down overhead perspective, art style, linework, "
+            f"texture density, color palette, directional lighting, cast ground shadows, and realistic object "
+            f"scale relative to neighboring features and any grid in Image 1. Where the highlighted boundary "
+            f"crosses existing structures or overhanging elements, blend and finish their edges organically "
+            f"instead of leaving any abrupt straight cut or hard seam."
         )
 
         infer_start = time.monotonic()
@@ -821,7 +777,7 @@ class InpaintEngine:
             call_kwargs["generator"] = gen
 
         if is_qwen_2511:
-            call_kwargs["image"] = [input_img]
+            call_kwargs["image"] = [work_img, mask_guide_img]
             call_kwargs["guidance_scale"] = 1.0
             if lightning_active:
                 call_kwargs["true_cfg_scale"] = 1.0
@@ -829,11 +785,11 @@ class InpaintEngine:
             else:
                 call_kwargs["true_cfg_scale"] = 4.0
                 call_kwargs["negative_prompt"] = (
-                    "red outline, red line, red border, dark frame, pasted sticker, mismatched style, "
-                    "mismatched colors, isometric, 3d perspective, side view, blurry, text, watermark"
+                    "pink tint, magenta highlight, red border, straight cut edge, hard seam, pasted sticker, "
+                    "mismatched style, mismatched scale, mismatched colors, isometric, 3d perspective, side view, blurry, text, watermark"
                 )
         elif is_flux2_klein:
-            call_kwargs["image"] = input_img
+            call_kwargs["image"] = [work_img, mask_guide_img]
             call_kwargs["guidance_scale"] = 1.0
 
         with self.torch.inference_mode():
@@ -846,11 +802,9 @@ class InpaintEngine:
         edited_crop = result.convert("RGB").resize((crop_w, crop_h), Image.Resampling.LANCZOS)
         edited_crop = match_border_tone(crop_img, edited_crop, crop_mask)
 
-        # Soft feather mask edges proportional to masked region size so transitions blend natively
-        # (Outer red guide outline sits strictly outside crop_mask, so 0% red pixels can ever leak!)
+        # Organic transition halo lets partially crossed boundary elements finish cleanly without a straight cut
         mask_span = max(1, min(mx1 - mx0, my1 - my0))
-        feather_r = max(4, min(26, int(round(mask_span * 0.055))))
-        soft_crop_mask = crop_mask.filter(ImageFilter.GaussianBlur(radius=feather_r))
+        soft_crop_mask = build_organic_blend_mask(crop_mask, mask_span)
         blended_crop = Image.composite(edited_crop, crop_img, soft_crop_mask)
 
         if was_cropped:
@@ -874,7 +828,6 @@ class InpaintEngine:
             warmHit=warm_hit,
             cropped=was_cropped,
             workSize=[work_w, work_h],
-            terrainHint=terrain_hint,
         )
 
     def run_generate(self, req: dict):
@@ -923,7 +876,7 @@ class InpaintEngine:
         )
 
         is_qwen_2511 = model_id == "qwen-image-edit-2511"
-        is_flux2_klein = model_id == "flux2-klein-4b"
+        is_flux2_klein = model_id in ("flux2-klein-4b", "flux2-klein-9b")
 
         if is_flux2_klein:
             if requested_steps > 0 and speed_mode == "quality":

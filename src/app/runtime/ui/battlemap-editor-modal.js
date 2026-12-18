@@ -115,19 +115,20 @@ export function createBattlemapEditorModal({
   }
 
   function describePresetForModel(modelId, speedId) {
-    const isFlux2 = modelId === "flux2-klein-4b";
+    const isFlux2 = modelId === "flux2-klein-4b" || modelId === "flux2-klein-9b";
+    const is9b = modelId === "flux2-klein-9b";
     if (speedId === "turbo") {
       return isFlux2
-        ? "Draft: 4 steps at 896px — fastest preview (~2–3s warm)."
+        ? `Draft: 4 steps at 896px — fastest preview (${is9b ? "~4–6s" : "~2–3s"} warm).`
         : "Draft: 4-step Lightning at 896px — fastest preview (~6–9s warm).";
     }
     if (speedId === "quality") {
       return isFlux2
-        ? "High Detail: 8 steps at 1024px — extra refinement (~5–7s warm)."
+        ? `High Detail: 8 steps at 1024px — extra refinement (${is9b ? "~8–12s" : "~5–7s"} warm).`
         : "High Detail: 20 steps with full CFG at 1024px — maximum detail (~25–40s).";
     }
     return isFlux2
-      ? "Balanced: 4 steps at 1024px — sharp & fast (~3–4s warm, recommended)."
+      ? `Balanced: 4 steps at 1024px — sharp & fast (${is9b ? "~5–8s" : "~3–4s"} warm, recommended).`
       : "Balanced: 8-step Lightning at 1024px — best speed & crispness (~10–15s warm).";
   }
 
@@ -141,10 +142,14 @@ export function createBattlemapEditorModal({
     const prefs = studio?.getPrefs?.() || {};
     const prefModel = prefs.inpaintModel || modHw?.recommendedModelId || "flux2-klein-4b";
     const models = st?.models || {};
-    const inpaintIds = ["flux2-klein-4b", "qwen-image-edit-2511"];
+    const inpaintIds = ["flux2-klein-9b", "flux2-klein-4b", "qwen-image-edit-2511"];
     const installedModels = cap?.installedModels || inpaintIds
       .filter(id => Boolean(models[id]?.installed))
-      .map(id => ({ id, simpleLabel: id === "flux2-klein-4b" ? "FLUX.2 Klein 4B" : "Qwen-Image-Edit 2511", name: id }));
+      .map(id => ({
+        id,
+        simpleLabel: id === "flux2-klein-9b" ? "FLUX.2 Klein 9B" : (id === "flux2-klein-4b" ? "FLUX.2 Klein 4B" : "Qwen-Image-Edit 2511"),
+        name: id,
+      }));
     const installedId = models[prefModel]?.installed
       ? prefModel
       : (installedModels[0]?.id || null);
