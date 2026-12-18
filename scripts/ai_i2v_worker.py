@@ -429,14 +429,23 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
     return frames, fps, True
 
 
-def is_prequantized_model(model_dir):
+def read_transformer_config(model_dir):
     cfg_path = os.path.join(model_dir, "transformer", "config.json")
     try:
         with open(cfg_path, "r", encoding="utf8") as f:
-            cfg = json.load(f)
-        return isinstance(cfg.get("quantization_config"), dict)
+            return json.load(f)
     except Exception:
-        return False
+        return {}
+
+
+def is_prequantized_model(model_dir):
+    return isinstance(read_transformer_config(model_dir).get("quantization_config"), dict)
+
+
+def is_lightning_wan_model(model_dir):
+    cfg = read_transformer_config(model_dir)
+    src = str(cfg.get("_name_or_path") or "").lower()
+    return "lightning" in src or "lightx2v" in src
 
 
 def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
@@ -445,9 +454,15 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
 
     job_id = args.job_id
     is_14b = args.model_id == "wan21-flf2v-14b-fp8"
-    prequant = is_prequantized_model(args.model_dir)
+    t_cfg = read_transformer_config(args.model_dir)
+    if is_14b and t_cfg.get("in_channels") == 16:
+        raise RuntimeError(
+            "Installed Wan 2.2 I2V-A14B weights are an older 16-channel T2V repo — please click Remove and re-install Wan 2.2 I2V-A14B under Settings -> AI."
+        )
+    prequant = isinstance(t_cfg.get("quantization_config"), dict)
+    is_lightning = is_14b and is_lightning_wan_model(args.model_dir)
     quant = "nf4" if prequant else resolve_quantization(args.quantization, vram_gb, args.model_id)
-    label = "Wan 2.2 I2V-A14B" if is_14b else "Wan 2.2 TI2V-5B"
+    label = ("Wan 2.2 I2V-A14B Lightning" if is_lightning else "Wan 2.2 I2V-A14B") if is_14b else "Wan 2.2 TI2V-5B"
     emit("progress", jobId=job_id, pct=12, stage=f"Loading {label} model…", etaSec=None)
 
     dtype = torch_mod.bfloat16 if torch_mod.cuda.is_available() else torch_mod.float32
@@ -494,7 +509,12 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
     frame_mul = 1.0 if use_native_flf2v else 1.2
     raw_frames = int(round(target_sec * frame_mul * fps))
     num_frames = max(41, min(121, ((raw_frames - 1) // 4) * 4 + 1))
-    steps = max(22, min(40, int(args.steps or (28 if is_14b else 30))))
+    if is_lightning:
+        steps = max(4, min(12, int(args.steps or 6)))
+        cfg_scale = 1.0
+    else:
+        steps = max(22, min(40, int(args.steps or (28 if is_14b else 30))))
+        cfg_scale = 3.5 if is_14b else 5.0
 
     resized = init_img.resize((w, h), Image.Resampling.LANCZOS)
     gen = None
@@ -510,9 +530,11 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
         "height": h,
         "num_frames": num_frames,
         "num_inference_steps": steps,
-        "guidance_scale": 3.5 if is_14b else 5.0,
+        "guidance_scale": cfg_scale,
         "callback_on_step_end": make_step_callback(job_id, steps),
     }
+    if is_lightning:
+        call_kwargs["guidance_scale_2"] = 1.0
     if use_native_flf2v:
         call_kwargs["last_image"] = resized
     if gen is not None:

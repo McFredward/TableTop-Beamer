@@ -102,8 +102,9 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
   }),
   "wan21-flf2v-14b-fp8": Object.freeze({
     module: "i2v",
-    hfRepoId: "lopho/Wan2.2-I2V-A14B-Diffusers_nf4",
-    ignorePatterns: Object.freeze(["assets/*"]),
+    // Verified 36-channel Wan 2.2 I2V-A14B Lightning MoE pre-quantized to 4-bit NF4 (~21.6 GiB total).
+    hfRepoId: "shizuka2000/wan2.2-i2v-14b-nf4",
+    ignorePatterns: Object.freeze(["assets/*", ".ipynb_checkpoints/*", "**/.ipynb_checkpoints/*"]),
     gated: false,
     estBytes: Math.round(21.7 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.35.0", "transformers>=4.49.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "bitsandbytes>=0.45.0", "imageio[ffmpeg]", "sentencepiece", "ftfy"],
