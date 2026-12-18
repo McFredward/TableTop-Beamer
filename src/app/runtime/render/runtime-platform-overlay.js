@@ -59,6 +59,8 @@ let floorOffscreen = null;
 let screenOffscreen = null;
 let fxBrushWorkOffscreen = null;
 let fxEraseScratchOffscreen = null;
+let cutoutMaskOffscreen = null;
+let cutoutHatchCanvas = null;
 let fxBrushMaskCache = new Map();
 let fxBrushVideoCache = new Map();
 let battlemapMedia = {
@@ -2428,6 +2430,7 @@ function renderBrushEffectPreview(canvas, animDef, now = performance.now()) {
 }
 
 function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false, now = performance.now()) {
+  if (stamp.kind === "cutout") return;
   if (stamp.kind === "fx-brush") {
     const isSelected = !output && selectedObject?.kind === "stamp" && selectedObject.id === stamp.id;
     drawFxBrushStamp(c, stamp, width, height, now, output, isSelected);
@@ -2560,7 +2563,8 @@ function drawStamp(c, stamp, width, height, masks, pendingLabels, output = false
       labelPt = [stamp.center[0], Math.max(0.035, stamp.center[1] - 24 / Math.max(200, height))];
     } else if ((stamp.kind === "circle" || stamp.kind === "ring") && physicalSize) {
       const rVal = stamp.kind === "ring" ? (stamp.outerRadius ?? stamp.radius ?? 0) : (stamp.radius ?? 0);
-      if (rVal >= 1.8) {
+      const rIn = toUnit(rVal, stamp.unit ?? "in", "in");
+      if (rIn >= 1.5) {
         const rY = unitToBoard(rVal, "y", physicalSize, stamp.unit ?? "in");
         labelPt = [stamp.center[0], Math.max(0.035, stamp.center[1] - rY)];
       }
@@ -3351,6 +3355,167 @@ function hasAnyPlatformVisual(snap, matchedBoard, activeId, output) {
 // Note: When projectorOcclusionMask is active on projector output, we ALSO punch out occluded
 // regions from the main floor canvas (`c`) so even MP4/coded room & inside animations never bleed
 // onto 3D building walls or roofs!
+function getCutoutHatchCanvas() {
+  if (cutoutHatchCanvas || typeof document === "undefined") return cutoutHatchCanvas;
+  const tile = document.createElement("canvas");
+  tile.width = 16;
+  tile.height = 16;
+  const g = tile.getContext("2d");
+  if (g) {
+    g.fillStyle = "rgba(8, 12, 22, 0.78)";
+    g.fillRect(0, 0, 16, 16);
+    g.strokeStyle = "rgba(148, 163, 184, 0.24)";
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(-4, 16);
+    g.lineTo(16, -4);
+    g.moveTo(4, 20);
+    g.lineTo(20, 4);
+    g.stroke();
+  }
+  cutoutHatchCanvas = tile;
+  return cutoutHatchCanvas;
+}
+
+function drawSingleCutoutShape(ctx, stamp, width, height, phys, { fillStyle = "#000000", strokeStyle = null, strokeOnly = false } = {}) {
+  if (stamp.cutoutShape === "brush") {
+    const pts = Array.isArray(stamp.points) && stamp.points.length ? stamp.points : (stamp.center ? [stamp.center] : []);
+    if (!pts.length) return;
+    const sizeIn = Number(stamp.brushSizeIn) || 2.5;
+    const diamX = unitToBoard(sizeIn, "x", phys, "in") * width;
+    const diamY = unitToBoard(sizeIn, "y", phys, "in") * height;
+    const brushPx = Math.max(8, (diamX + diamY) * 0.5);
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (!strokeOnly) {
+      if (pts.length === 1) {
+        ctx.fillStyle = fillStyle;
+        ctx.beginPath();
+        ctx.arc(pts[0][0] * width, pts[0][1] * height, brushPx * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = fillStyle;
+        ctx.lineWidth = brushPx;
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0] * width, pts[0][1] * height);
+        for (let i = 1; i < pts.length - 1; i++) {
+          const mx = ((pts[i][0] + pts[i + 1][0]) * 0.5) * width;
+          const my = ((pts[i][1] + pts[i + 1][1]) * 0.5) * height;
+          ctx.quadraticCurveTo(pts[i][0] * width, pts[i][1] * height, mx, my);
+        }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last[0] * width, last[1] * height);
+        ctx.stroke();
+      }
+    } else if (strokeStyle) {
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      if (pts.length === 1) {
+        ctx.beginPath();
+        ctx.arc(pts[0][0] * width, pts[0][1] * height, brushPx * 0.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const [u, v] of pts) {
+          const px = u * width;
+          const py = v * height;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+        const r = brushPx * 0.5;
+        ctx.strokeRect(minX - r, minY - r, (maxX - minX) + brushPx, (maxY - minY) + brushPx);
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Rectangular physical cutout (buildings / walls / boxes)
+  const rect = Array.isArray(stamp.rect) && stamp.rect.length === 4 ? stamp.rect : null;
+  if (!rect) return;
+  const x = rect[0] * width;
+  const y = rect[1] * height;
+  const w = Math.max(2, (rect[2] - rect[0]) * width);
+  const h = Math.max(2, (rect[3] - rect[1]) * height);
+  ctx.save();
+  if (!strokeOnly) {
+    ctx.fillStyle = fillStyle;
+    ctx.fillRect(x, y, w, h);
+  }
+  if (strokeStyle) {
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = strokeOnly ? 2.4 : 1.8;
+    ctx.setLineDash([7, 5]);
+    ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
+  }
+  ctx.restore();
+}
+
+function drawManualCutouts(c, width, height, output = false) {
+  const cutouts = [
+    ...(snapshot?.stamps ?? []).filter(st => st?.kind === "cutout"),
+    ...(previewStamp?.kind === "cutout" ? [previewStamp] : []),
+  ];
+  if (!cutouts.length) return;
+  const phys = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+
+  if (output) {
+    // On /output/ projector: solid pure #000000 blackout so ZERO light falls onto physical buildings!
+    c.save();
+    c.globalCompositeOperation = "source-over";
+    c.globalAlpha = 1;
+    for (const st of cutouts) {
+      drawSingleCutoutShape(c, st, width, height, phys, { fillStyle: "#000000" });
+    }
+    c.restore();
+    return;
+  }
+
+  // On Dashboard: composite overlapping cutouts cleanly via offscreen mask so overlapping shapes
+  // form ONE smooth dark-hatched blackout layer while keeping individual outlines crisp & editable.
+  if (typeof document !== "undefined") {
+    if (!cutoutMaskOffscreen) cutoutMaskOffscreen = document.createElement("canvas");
+    if (cutoutMaskOffscreen.width !== width || cutoutMaskOffscreen.height !== height) {
+      cutoutMaskOffscreen.width = width;
+      cutoutMaskOffscreen.height = height;
+    }
+    const mc = cutoutMaskOffscreen.getContext("2d");
+    if (mc) {
+      mc.clearRect(0, 0, width, height);
+      mc.globalCompositeOperation = "source-over";
+      for (const st of cutouts) {
+        drawSingleCutoutShape(mc, st, width, height, phys, { fillStyle: "#ffffff" });
+      }
+      mc.globalCompositeOperation = "source-in";
+      const hatch = getCutoutHatchCanvas();
+      mc.fillStyle = (hatch && mc.createPattern(hatch, "repeat")) || "rgba(8, 12, 22, 0.78)";
+      mc.fillRect(0, 0, width, height);
+      mc.globalCompositeOperation = "source-over";
+      c.save();
+      c.drawImage(cutoutMaskOffscreen, 0, 0, width, height);
+      c.restore();
+    }
+  } else {
+    for (const st of cutouts) {
+      drawSingleCutoutShape(c, st, width, height, phys, { fillStyle: "rgba(8, 12, 22, 0.78)" });
+    }
+  }
+
+  // Crisp dashed outlines on Dashboard (bright cyan when selected or actively previewing)
+  for (const st of cutouts) {
+    const isSel = selectedObject?.kind === "stamp" && selectedObject.id === st.id;
+    const isPrev = st.id === "preview-stamp";
+    const outline = (isSel || isPrev) ? "#38bdf8" : "rgba(226, 232, 240, 0.85)";
+    if (st.cutoutShape !== "brush" || isSel || isPrev) {
+      drawSingleCutoutShape(c, st, width, height, phys, { strokeStyle: outline, strokeOnly: true });
+    }
+  }
+}
+
 function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, now = performance.now(), output = false, excludeBlackout = false } = {}) {
   if (!width || !height) return;
   const activeId = boardId || board?.id || null;
@@ -3410,7 +3575,7 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
     drawFxBrushGroup(c, gk, floorFxGroups.get(gk), width, height, now, output);
   }
   for (const stamp of allFloorStamps) {
-    if (stamp.kind !== "fx-brush") {
+    if (stamp.kind !== "fx-brush" && stamp.kind !== "cutout") {
       drawStamp(c, stamp, width, height, masks, pendingLabels, output, now);
     }
   }
@@ -3485,7 +3650,7 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
     drawFxBrushGroup(c, gk, surfaceFxGroups.get(gk), width, height, now, output);
   }
   for (const stamp of surfaceStamps) {
-    if (stamp.kind !== "fx-brush") {
+    if (stamp.kind !== "fx-brush" && stamp.kind !== "cutout") {
       drawStamp(c, stamp, width, height, masks, pendingLabels, output, now);
     }
   }
@@ -3505,6 +3670,9 @@ function drawBoardPlatformOverlays(c, board, { boardId = null, width, height, no
       placedBoxes: placedLabelBoxes,
     });
   }
+
+  // 4b. Manual Physical Cutouts (pure #000000 blackout on /output/ over physical buildings/terrain!)
+  drawManualCutouts(c, width, height, output);
 
   // 5. Scale Calibration reference box, standalone repeatable Measure Bar, & Dashboard Blind-Spot preview
   drawScaleCalibrationReference(c, width, height);

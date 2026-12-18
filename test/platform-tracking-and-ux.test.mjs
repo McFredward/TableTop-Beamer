@@ -436,7 +436,7 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       dockVisible: true,
       toolButtonCount: 11,
       toolIconCount: 11,
-      toolIds: ["ruler", "fog", "fx", "draw", "erase", "radius", "box", "cone", "beam", "note", "ping"],
+      toolIds: ["ruler", "fog", "fx", "draw", "erase", "radius", "box", "cone", "cutout", "note", "ping"],
       cameraEffectsHidden: true,
       liveTrackInCameraRow: true,
       deleteBtnHidden: true,
@@ -968,6 +968,75 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
     await page.click('button[data-tool-id="fx"]');
     await wait(100);
 
+    // Verify Radius tool lets user choose between inches (in) and centimeters (cm) and persists cm stamps!
+    await page.click('button[data-tool-id="radius"]');
+    await wait(150);
+    const radiusUnitCheck = await page.evaluate(() => ({
+      units: Array.from(document.querySelectorAll('#platform-radius-unit-chips button[data-radius-unit]')).map(b => b.dataset.radiusUnit),
+    }));
+    assert.deepEqual(radiusUnitCheck.units, ["in", "cm"], "Radius tool must allow choosing in or cm");
+    await page.click('#platform-radius-unit-chips button[data-radius-unit="cm"]');
+    await wait(120);
+    const radiusCmState = await page.evaluate(() => ({
+      cmActive: document.querySelector('#platform-radius-unit-chips button[data-radius-unit="cm"]')?.getAttribute("aria-pressed"),
+      optText: document.getElementById("platform-tool-options")?.textContent || "",
+    }));
+    assert.equal(radiusCmState.cmActive, "true");
+    assert.match(radiusCmState.optText, /15 cm/, "Switching Radius to cm must display cm presets");
+    // Click on stage to place a cm Radius circle
+    const stageBoxForTools = await page.$eval("#stage", el => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    });
+    await page.mouse.click(stageBoxForTools.x + stageBoxForTools.w * 0.28, stageBoxForTools.y + stageBoxForTools.h * 0.28);
+    await wait(300);
+    const radiusSnap = await (await fetch(`http://127.0.0.1:${port}/api/platform/state?boardId=wargame`)).json();
+    const placedCmCircle = (radiusSnap.snapshot.stamps || []).find(s => s.kind === "circle" && s.unit === "cm");
+    assert.ok(placedCmCircle, `Placing a Radius in cm mode must persist a unit="cm" circle stamp, got ${JSON.stringify(radiusSnap.snapshot.stamps)}`);
+    assert.match(placedCmCircle.label || "", /cm/i);
+    await fetch(`http://127.0.0.1:${port}/api/platform/tools/stamp`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "wargame", id: placedCmCircle.id }),
+    });
+    await wait(150);
+    await page.click('button[data-tool-id="radius"]');
+    await wait(100);
+
+    // Verify Manual Cutout tool (replaces Beam / Line!) supports Rectangle & Brush masks + Clear cutouts!
+    await page.click('button[data-tool-id="cutout"]');
+    await wait(150);
+    const cutoutShapes = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#platform-cutout-shape-chips button[data-cutout-shape]')).map(b => b.dataset.cutoutShape));
+    assert.deepEqual(cutoutShapes, ["rect", "brush"], "Cutout tool must offer Rectangle and Brush shapes");
+    // Drag a Rectangle cutout over top-left quadrant (12%..26%, 14%..34%)
+    await page.mouse.move(stageBoxForTools.x + stageBoxForTools.w * 0.12, stageBoxForTools.y + stageBoxForTools.h * 0.14);
+    await page.mouse.down();
+    await page.mouse.move(stageBoxForTools.x + stageBoxForTools.w * 0.26, stageBoxForTools.y + stageBoxForTools.h * 0.34, { steps: 4 });
+    await page.mouse.up();
+    await wait(300);
+    // Switch to Brush cutout -> verify size slider & paint a stroke
+    await page.click('#platform-cutout-shape-chips button[data-cutout-shape="brush"]');
+    await wait(120);
+    const hasCutoutSizeSlider = await page.evaluate(() => Boolean(document.getElementById("platform-cutout-size-range")));
+    assert.equal(hasCutoutSizeSlider, true, "Cutout Brush mode must expose a brush size slider");
+    await page.mouse.move(stageBoxForTools.x + stageBoxForTools.w * 0.72, stageBoxForTools.y + stageBoxForTools.h * 0.20);
+    await page.mouse.down();
+    await page.mouse.move(stageBoxForTools.x + stageBoxForTools.w * 0.80, stageBoxForTools.y + stageBoxForTools.h * 0.28, { steps: 4 });
+    await page.mouse.up();
+    await wait(300);
+    const cutoutSnap = await (await fetch(`http://127.0.0.1:${port}/api/platform/state?boardId=wargame`)).json();
+    const cutoutStamps = (cutoutSnap.snapshot.stamps || []).filter(s => s.kind === "cutout");
+    assert.equal(cutoutStamps.some(s => s.cutoutShape === "rect"), true, "Must persist rectangular Cutout mask");
+    assert.equal(cutoutStamps.some(s => s.cutoutShape === "brush"), true, "Must persist brushed Cutout mask");
+    // Test Clear cutouts button removes all cutouts cleanly
+    await page.click("#platform-cutout-clear-btn");
+    await wait(250);
+    const afterClearCutout = await (await fetch(`http://127.0.0.1:${port}/api/platform/state?boardId=wargame`)).json();
+    assert.equal((afterClearCutout.snapshot.stamps || []).filter(s => s.kind === "cutout").length, 0, "Clear cutouts must remove all manual cutouts");
+    await page.click('button[data-tool-id="cutout"]');
+    await wait(100);
+
     // Verify Measure tool exposes selectable display units (in, cm, mm, ft, m, sq) and persists unit on created rulers!
     await page.click('button[data-tool-id="ruler"]');
     await wait(150);
@@ -1059,6 +1128,17 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
         },
       }),
     });
+    // Also add a manual physical Cutout rect inside the revealed Fog zone ([0.10..0.28, 0.30..0.70]) ->
+    // proves Cutout punches pure #000000 black through BOTH battlemap AND revealed Fog on /ssr projector output!
+    const cutoutPostRes = await fetch(`http://127.0.0.1:${port}/api/platform/tools/stamp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        boardId: "wargame",
+        stamp: { id: "cutout-building-1", kind: "cutout", cutoutShape: "rect", rect: [0.10, 0.30, 0.28, 0.70], label: "Tavern" },
+      }),
+    });
+    assert.equal(cutoutPostRes.ok, true, "POST cutout stamp must succeed");
     const fogPage = await browser.newPage();
     await fogPage.setViewport({ width: 1280, height: 720 });
     await fogPage.goto(`http://127.0.0.1:${port}/ssr`, { waitUntil: "domcontentloaded" });
@@ -1073,15 +1153,23 @@ test("Points 2, 3, 4, 5, 6 & 7: Full E2E Server + Headless Chromium (Zero Hover 
       cv.height = img.height;
       const ctx = cv.getContext("2d");
       ctx.drawImage(img, 0, 0);
+      const cutoutPx = Array.from(ctx.getImageData(Math.round(cv.width * 0.24), Math.round(cv.height * 0.50), 1, 1).data);
       const revealed = Array.from(ctx.getImageData(Math.round(cv.width * 0.36), Math.round(cv.height * 0.50), 1, 1).data);
       const hidden = Array.from(ctx.getImageData(Math.round(cv.width * 0.66), Math.round(cv.height * 0.50), 1, 1).data);
-      return { revealed, hidden };
+      return { cutoutPx, revealed, hidden };
     }, fogShotB64);
     await fogPage.close();
+    assert.ok(fogCheck.cutoutPx[0] <= 2 && fogCheck.cutoutPx[1] <= 2 && fogCheck.cutoutPx[2] <= 2,
+      `Manual physical Cutout must project pure #000000 black over revealed battlemap, got ${JSON.stringify(fogCheck.cutoutPx)}`);
     assert.ok(fogCheck.revealed[1] >= 120, `Revealed Fog of War cutout must project green battlemap, got ${JSON.stringify(fogCheck.revealed)}`);
     assert.ok(fogCheck.hidden[0] <= 2 && fogCheck.hidden[1] <= 2 && fogCheck.hidden[2] <= 2,
       `Unrevealed Fog of War area must project pure #000000 black, got ${JSON.stringify(fogCheck.hidden)}`);
-    // Clear Fog of War afterwards
+    // Clear Cutout & Fog of War afterwards
+    await fetch(`http://127.0.0.1:${port}/api/platform/tools/stamp`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "wargame", id: "cutout-building-1" }),
+    });
     await fetch(`http://127.0.0.1:${port}/api/platform/fog`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },

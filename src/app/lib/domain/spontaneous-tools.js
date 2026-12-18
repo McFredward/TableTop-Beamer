@@ -13,7 +13,7 @@ import {
   RENDER_PLANES,
 } from "./platform-board.js";
 
-export const STAMP_KINDS = Object.freeze(["circle", "ring", "cone", "rect", "arrow", "effect", "freehand", "note", "fx-brush"]);
+export const STAMP_KINDS = Object.freeze(["circle", "ring", "cone", "rect", "arrow", "effect", "freehand", "note", "fx-brush", "cutout"]);
 export const FOG_EFFECTS = Object.freeze(["solid", "mist", "clouds", "arcane", "embers", "storm", "blizzard", "toxic", "void"]);
 export const CLIENT_ROLES = Object.freeze([
   Object.freeze({ id: "player-a", label: "Player A", color: "#38bdf8" }),
@@ -95,8 +95,10 @@ export function normalizeStamp(raw, now = Date.now()) {
   if (!raw || typeof raw !== "object") return null;
   const kind = STAMP_KINDS.includes(raw.kind) ? raw.kind : "circle";
   let points = null;
-  if (kind === "freehand" || kind === "fx-brush") {
-    const minPts = kind === "fx-brush" ? 1 : 2;
+  let rect = null;
+  const cutoutShape = kind === "cutout" ? (raw.cutoutShape === "brush" ? "brush" : "rect") : null;
+  if (kind === "freehand" || kind === "fx-brush" || (kind === "cutout" && cutoutShape === "brush")) {
+    const minPts = (kind === "fx-brush" || kind === "cutout") ? 1 : 2;
     if (!Array.isArray(raw.points) || raw.points.length < minPts) return null;
     points = raw.points
       .filter(validPoint)
@@ -104,7 +106,20 @@ export function normalizeStamp(raw, now = Date.now()) {
       .map(p => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))]);
     if (points.length < minPts) return null;
   }
+  if (kind === "cutout" && cutoutShape === "rect") {
+    const rArr = Array.isArray(raw.rect) && raw.rect.length === 4 ? raw.rect.map(Number) : null;
+    if (!rArr || !rArr.every(Number.isFinite)) return null;
+    const x0 = Math.max(-0.1, Math.min(1.1, Math.min(rArr[0], rArr[2])));
+    const y0 = Math.max(-0.1, Math.min(1.1, Math.min(rArr[1], rArr[3])));
+    const x1 = Math.max(-0.1, Math.min(1.1, Math.max(rArr[0], rArr[2])));
+    const y1 = Math.max(-0.1, Math.min(1.1, Math.max(rArr[1], rArr[3])));
+    if (x1 - x0 < 0.004 || y1 - y0 < 0.004) return null;
+    rect = [Number(x0.toFixed(5)), Number(y0.toFixed(5)), Number(x1.toFixed(5)), Number(y1.toFixed(5))];
+  }
   let center = validPoint(raw.center) ? [Number(raw.center[0]), Number(raw.center[1])] : null;
+  if (!center && rect) {
+    center = [Number(((rect[0] + rect[2]) * 0.5).toFixed(5)), Number(((rect[1] + rect[3]) * 0.5).toFixed(5))];
+  }
   if (!center && points?.length) {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const [x, y] of points) {
@@ -126,6 +141,7 @@ export function normalizeStamp(raw, now = Date.now()) {
     kind,
     center,
     ...(points ? { points } : {}),
+    ...(rect ? { rect } : {}),
     ...(target ? { target } : {}),
     unit,
     radius: clamp(raw.radius, 0.01, 500, 3),
@@ -163,6 +179,12 @@ export function normalizeStamp(raw, now = Date.now()) {
       speed: Number(clamp(raw.speed, 0.1, 3, 1).toFixed(2)),
       softEdge: raw.softEdge !== false,
       blendMode: BRUSH_BLEND_MODES.includes(raw.blendMode) ? raw.blendMode : "source-over",
+    } : {}),
+    ...(kind === "cutout" ? {
+      cutoutShape,
+      ...(cutoutShape === "brush" ? {
+        brushSizeIn: Number(clamp(raw.brushSizeIn ?? raw.radius, 0.35, 24, 2.5).toFixed(2)),
+      } : {}),
     } : {}),
     ...(states.length ? { states, activeStateId } : {}),
     createdAt: Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now,

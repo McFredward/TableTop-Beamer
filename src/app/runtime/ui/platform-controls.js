@@ -58,7 +58,7 @@ const TOOL_ICON_PATHS = Object.freeze({
   radius: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5" stroke-dasharray="2.5 2"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
   box: '<rect x="4" y="5" width="16" height="14" rx="1.5" stroke-dasharray="3.5 2.5"/><path d="M3 5h2M19 5h2M3 19h2M19 19h2"/>',
   cone: '<path d="M4 19 11 4.5a14 14 0 0 1 8.5 8.5L4 19z"/>',
-  beam: '<path d="M4 20 20 4"/><path d="M3 14.5 14.5 3" stroke-dasharray="2.5 2.5"/><path d="M9.5 21 21 9.5" stroke-dasharray="2.5 2.5"/>',
+  cutout: '<rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3.2 2.4"/><rect x="7.5" y="7.5" width="9" height="9" rx="1.2" fill="currentColor" stroke="none"/>',
   note: '<path d="M20 10c0 5.5-8 11-8 11S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',
   ping: '<circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="9.2" stroke-dasharray="3 3"/>',
   move: '<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>',
@@ -91,7 +91,7 @@ const PRIMARY_TOOL_CARDS = Object.freeze([
   { id: "radius", label: "Radius", hint: "Circle / aura" },
   { id: "box", label: "Box / Area", hint: "Drag W × H" },
   { id: "cone", label: "Cone", hint: "Drag to aim" },
-  { id: "beam", label: "Beam / Line", hint: "Drag width" },
+  { id: "cutout", label: "Cutout", hint: "Mask buildings" },
   { id: "note", label: "Note / Label", hint: "Map callout" },
   { id: "ping", label: "Ping", hint: "3s spotlight" },
 ]);
@@ -117,8 +117,15 @@ const FOG_EFFECT_PRESETS = Object.freeze([
 
 const FX_BRUSH_SIZE_PRESETS_IN = Object.freeze([1, 2, 3, 5, 8]);
 const ERASE_SIZE_PRESETS_IN = Object.freeze([1, 2.5, 5, 8]);
+const CUTOUT_BRUSH_SIZE_PRESETS_IN = Object.freeze([1, 2, 3, 5, 8]);
 
 const RADIUS_PRESETS_IN = Object.freeze([3, 6, 9, 12, 18, 24]);
+const RADIUS_PRESETS_CM = Object.freeze([5, 10, 15, 20, 30, 50]);
+const RADIUS_UNIT_PREF_KEY = "tt-beamer.radius-unit.v1";
+const RADIUS_UNIT_OPTIONS = Object.freeze([
+  { id: "in", label: 'in (")', title: "Inches (physical table inches)" },
+  { id: "cm", label: "cm", title: "Centimeters (physical table cm)" },
+]);
 
 const DRAW_WIDTH_PRESETS = Object.freeze([
   { label: "Thin", px: 3 },
@@ -136,7 +143,6 @@ const NOTE_PRESETS = Object.freeze([
 
 const CONE_LENGTH_PRESETS_IN = Object.freeze([8, 12, 18]);
 const CONE_ANGLE_PRESETS_DEG = Object.freeze([30, 45, 60, 90]);
-const BEAM_WIDTH_PRESETS_IN = Object.freeze([1, 2, 3]);
 
 const DEPLOYMENT_PRESETS = Object.freeze([
   { id: "none", label: "Off" },
@@ -213,12 +219,46 @@ function getMeasureRangeBandsForUnit(unit) {
   return [6, 12, 18, 24];
 }
 
+function loadPreferredRadiusUnit() {
+  try {
+    const raw = window.localStorage.getItem(RADIUS_UNIT_PREF_KEY);
+    return raw === "cm" || raw === "in" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+let selectedRadiusUnit = loadPreferredRadiusUnit(); // null -> follows board physicalSize.unit ("cm" | "in")
+
+function getSelectedRadiusUnit() {
+  if (selectedRadiusUnit === "cm" || selectedRadiusUnit === "in") return selectedRadiusUnit;
+  return snapshot?.config?.physicalSize?.unit === "cm" ? "cm" : "in";
+}
+
+function formatRadiusValue(value, unit) {
+  const decimals = Math.abs(value - Math.round(value)) < 0.05 ? 0 : 1;
+  return formatDistance(value, unit, decimals);
+}
+
+function setSelectedRadiusUnit(nextUnit) {
+  const clean = nextUnit === "cm" ? "cm" : "in";
+  const prev = getSelectedRadiusUnit();
+  if (prev !== clean) {
+    const converted = toUnit(selectedRadiusValue, prev, clean);
+    selectedRadiusValue = clean === "cm"
+      ? Math.max(1, Math.min(180, Math.round(converted)))
+      : Math.max(0.5, Math.min(72, Math.round(converted * 2) / 2));
+  }
+  selectedRadiusUnit = clean;
+  try { window.localStorage.setItem(RADIUS_UNIT_PREF_KEY, clean); } catch {}
+}
+
 let activeBoardId = null;
 let snapshot = null;
 let snapshotRequestSeq = 0;
-let activeTool = "none"; // "none" | "ruler" | "fog" | "fx" | "draw" | "erase" | "radius" | "box" | "cone" | "beam" | "note" | "ping"
+let activeTool = "none"; // "none" | "ruler" | "fog" | "fx" | "draw" | "erase" | "radius" | "box" | "cone" | "cutout" | "note" | "ping"
 let selectedColor = COLOR_SWATCHES[0].hex;
-let selectedRadiusIn = 6;
+let selectedRadiusValue = selectedRadiusUnit === "cm" ? 15 : 6;
 let selectedRadiusDashed = false;
 let selectedBoxDashed = false;
 let selectedDrawMode = "pen"; // "pen" | "highlighter" | "arrow" | "eraser"
@@ -237,14 +277,16 @@ let selectedNotePresetId = "note";
 let selectedNoteText = "Note";
 let selectedConeLengthIn = 8;
 let selectedConeAngleDeg = 45;
-let selectedBeamWidthIn = 1;
+let selectedCutoutShape = "rect"; // "rect" | "brush"
+let selectedCutoutBrushSizeIn = 2.5;
 
 let rulerDragStart = null; // { point: [u,v], base: snapBase|null } | null
 let rulerPointerDownClient = null; // { x, y } | null
 let pendingMeasureStart = null; // { point: [u,v], base: snapBase|null } | null
-let aimingStampStart = null; // { kind: "cone" | "beam" | "box" | "arrow", point: [u,v] } | null
+let aimingStampStart = null; // { kind: "cone" | "cutout-rect" | "box" | "arrow", point: [u,v] } | null
 let freehandPoints = null; // [[u,v], ...] while dragging Freehand pen/highlighter
 let fxBrushPoints = null; // [[u,v], ...] while painting or partial-erasing FX Brush animation
+let cutoutBrushPoints = null; // [[u,v], ...] while painting a manual physical Cutout brush mask
 let fxErasePoints = null; // [[u,v], ...] while partial-erasing FX Brush with main Erase tool
 let erasingStroke = false;
 let erasedStampsBatch = []; // stamps erased in one continuous drag (single Undo entry!)
@@ -254,6 +296,7 @@ let activeStagePointerId = null;
 let draggingStampId = null;
 let draggingStampStartCenter = null;
 let draggingStampStartPoints = null;
+let draggingStampStartRect = null;
 let draggingStampStartTarget = null;
 let draggingStampOffset = [0, 0];
 let draggingStampPointerDownClient = null;
@@ -485,6 +528,7 @@ function clearPendingMeasure() {
   aimingStampStart = null;
   freehandPoints = null;
   fxBrushPoints = null;
+  cutoutBrushPoints = null;
   fxErasePoints = null;
   erasingStroke = false;
   erasedStampsBatch = [];
@@ -652,6 +696,31 @@ function findObjectAtStagePoint(pt, hitScale = 1.0) {
           if (distPointToSegment(pt, pts[k], pts[k + 1]) <= thresh) {
             return { kind: "stamp", object: st };
           }
+        }
+      }
+      continue;
+    }
+    if (st.kind === "cutout") {
+      if (st.cutoutShape === "brush") {
+        const pts = Array.isArray(st.points) && st.points.length ? st.points : [st.center];
+        const rx = Math.max(0.022, unitToBoard((Number(st.brushSizeIn) || 2.5) * 0.5, "x", size, "in"));
+        const ry = Math.max(0.022, unitToBoard((Number(st.brushSizeIn) || 2.5) * 0.5, "y", size, "in"));
+        const thresh = Math.max(rx, ry) * hitScale;
+        if (pts.length === 1) {
+          if (Math.hypot(pt[0] - pts[0][0], pt[1] - pts[0][1]) <= thresh) {
+            return { kind: "stamp", object: st };
+          }
+        } else {
+          for (let k = 0; k < pts.length - 1; k++) {
+            if (distPointToSegment(pt, pts[k], pts[k + 1]) <= thresh) {
+              return { kind: "stamp", object: st };
+            }
+          }
+        }
+      } else if (Array.isArray(st.rect) && st.rect.length === 4) {
+        const pad = 0.012 * hitScale;
+        if (pt[0] >= st.rect[0] - pad && pt[0] <= st.rect[2] + pad && pt[1] >= st.rect[1] - pad && pt[1] <= st.rect[3] + pad) {
+          return { kind: "stamp", object: st };
         }
       }
       continue;
@@ -1534,6 +1603,7 @@ function isTouchDrawingActive() {
   return Boolean(
     freehandPoints ||
     fxBrushPoints ||
+    cutoutBrushPoints ||
     fogDragStart ||
     aimingStampStart ||
     rulerDragStart ||
@@ -1822,9 +1892,60 @@ function renderMobileStageChrome() {
         b.addEventListener("click", () => { selectedFogShape = sId; renderDashboardPanel(); });
         subStrip.append(b);
       }
+    } else if (activeTool === "radius") {
+      const rUnit = getSelectedRadiusUnit();
+      for (const uo of RADIUS_UNIT_OPTIONS) {
+        const ub = document.createElement("button");
+        ub.type = "button";
+        ub.className = rUnit === uo.id ? "platform-fs-chip is-active" : "platform-fs-chip";
+        ub.textContent = uo.id;
+        ub.addEventListener("click", () => {
+          setSelectedRadiusUnit(uo.id);
+          renderDashboardPanel();
+        });
+        subStrip.append(ub);
+      }
+      const presets = rUnit === "cm" ? RADIUS_PRESETS_CM : RADIUS_PRESETS_IN;
+      for (const rVal of presets) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = Math.abs(selectedRadiusValue - rVal) < 0.05 ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = formatRadiusValue(rVal, rUnit);
+        b.addEventListener("click", () => {
+          selectedRadiusValue = rVal;
+          renderDashboardPanel();
+        });
+        subStrip.append(b);
+      }
+    } else if (activeTool === "cutout") {
+      for (const [sId, sLbl] of [["rect", "Rect"], ["brush", "Brush"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = selectedCutoutShape === sId ? "platform-fs-chip is-active" : "platform-fs-chip";
+        b.textContent = sLbl;
+        b.addEventListener("click", () => {
+          selectedCutoutShape = sId;
+          window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
+          renderDashboardPanel();
+        });
+        subStrip.append(b);
+      }
+      if (selectedCutoutShape === "brush") {
+        for (const sz of [1, 2.5, 5, 8]) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = Math.abs(selectedCutoutBrushSizeIn - sz) < 0.25 ? "platform-fs-chip is-active" : "platform-fs-chip";
+          b.textContent = `${sz}"`;
+          b.addEventListener("click", () => {
+            selectedCutoutBrushSizeIn = sz;
+            renderDashboardPanel();
+          });
+          subStrip.append(b);
+        }
+      }
     }
 
-    if (activeTool !== "fog" && activeTool !== "fx" && activeTool !== "erase" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
+    if (activeTool !== "fog" && activeTool !== "fx" && activeTool !== "erase" && activeTool !== "cutout" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
       const colorsWrap = document.createElement("div");
       colorsWrap.className = "platform-fs-colors";
       for (const sw of COLOR_SWATCHES) {
@@ -2106,7 +2227,8 @@ function computeDashboardRenderKey(dockMode) {
     activeTool,
     getSelectedMeasureUnit(),
     selectedColor,
-    selectedRadiusIn,
+    selectedRadiusValue,
+    getSelectedRadiusUnit(),
     selectedRadiusDashed ? 1 : 0,
     selectedBoxDashed ? 1 : 0,
     selectedDrawMode,
@@ -2127,7 +2249,8 @@ function computeDashboardRenderKey(dockMode) {
     selectedNotePresetId,
     selectedConeLengthIn,
     selectedConeAngleDeg,
-    selectedBeamWidthIn,
+    selectedCutoutShape,
+    selectedCutoutBrushSizeIn,
     fog.enabled ? 1 : 0,
     fog.softEdge !== false ? 1 : 0,
     fog.dmPeekBattlemap !== false ? 1 : 0,
@@ -2832,11 +2955,13 @@ function renderDashboardPanel({ force = false } = {}) {
         : selectedDrawMode === "arrow"
           ? "Drag from start to target to draw a tactical arrow."
           : `Drag on the table to draw with ${selectedDrawMode === "highlighter" ? "Highlighter" : "Pen"}.`,
-      erase: "Sweep or click over drawings, circles, boxes, cones, notes, FX brushes, or rulers to delete them.",
-      radius: `Tap on the table${isSnapToBasesEnabled() && (snapshot?.detectedBases?.length ?? 0) > 0 ? " or an object" : ""} to place a ${selectedRadiusIn}" radius.`,
+      erase: "Sweep or click over drawings, circles, boxes, cones, cutouts, notes, FX brushes, or rulers to delete them.",
+      radius: `Tap on the table${isSnapToBasesEnabled() && (snapshot?.detectedBases?.length ?? 0) > 0 ? " or an object" : ""} to place a ${formatRadiusValue(selectedRadiusValue, getSelectedRadiusUnit())} radius.`,
       box: "Drag corner-to-corner on the table to draw a rectangular zone / cube.",
       cone: `Drag from origin to aim a ${selectedConeLengthIn}" (${selectedConeAngleDeg}°) cone.`,
-      beam: `Drag from origin to target to draw a ${selectedBeamWidthIn}" wide beam.`,
+      cutout: selectedCutoutShape === "brush"
+        ? `Paint over physical buildings or terrain (${selectedCutoutBrushSizeIn}" brush) to mask them completely black on the projector.`
+        : "Drag corner-to-corner over a physical building or terrain piece to mask it completely black on the projector.",
       note: "Tap on the table to place a Label and type its text right away (tap any existing label to edit).",
       ping: "Tap anywhere on the table to flash a 3-second pulsing spotlight.",
     };
@@ -3338,37 +3463,67 @@ function renderDashboardPanel({ force = false } = {}) {
         widthRow.append(clearDrawBtn);
         optBox.append(modeRow, widthRow);
       } else if (activeTool === "radius") {
+        const rUnit = getSelectedRadiusUnit();
+        const presets = rUnit === "cm" ? RADIUS_PRESETS_CM : RADIUS_PRESETS_IN;
+
+        const unitRow = document.createElement("div");
+        unitRow.id = "platform-radius-unit-chips";
+        unitRow.className = "platform-compact-chips";
+        const uLbl = document.createElement("span");
+        uLbl.className = "platform-field-hint";
+        uLbl.textContent = "Unit:";
+        unitRow.append(uLbl);
+        for (const uo of RADIUS_UNIT_OPTIONS) {
+          const ub = document.createElement("button");
+          ub.type = "button";
+          ub.dataset.radiusUnit = uo.id;
+          ub.className = rUnit === uo.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          ub.textContent = uo.label;
+          ub.title = uo.title;
+          ub.setAttribute("aria-pressed", rUnit === uo.id ? "true" : "false");
+          ub.addEventListener("click", () => {
+            setSelectedRadiusUnit(uo.id);
+            setStatus(`Radius unit set to ${uo.label} (${formatRadiusValue(selectedRadiusValue, uo.id)}).`);
+            renderDashboardPanel();
+          });
+          unitRow.append(ub);
+        }
+
         const chips = document.createElement("div");
         chips.className = "platform-compact-chips";
-        for (const rVal of RADIUS_PRESETS_IN) {
+        for (const rVal of presets) {
           const b = document.createElement("button");
           b.type = "button";
-          b.className = Math.abs(selectedRadiusIn - rVal) < 0.05 ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-          b.textContent = `${rVal}"`;
+          b.className = Math.abs(selectedRadiusValue - rVal) < 0.05 ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = formatRadiusValue(rVal, rUnit);
           b.addEventListener("click", () => {
-            selectedRadiusIn = rVal;
-            setStatus(`Radius set to ${rVal}" — click on the table to place.`);
+            selectedRadiusValue = rVal;
+            setStatus(`Radius set to ${formatRadiusValue(rVal, rUnit)} — click on the table to place.`);
             renderDashboardPanel();
           });
           chips.append(b);
         }
+        const maxVal = rUnit === "cm" ? 180 : 72;
         const customIn = document.createElement("input");
         customIn.id = "platform-radius-custom";
         customIn.type = "number";
         customIn.className = "platform-inline-num";
-        customIn.min = "0.5";
-        customIn.max = "72";
-        customIn.step = "0.5";
-        customIn.value = String(selectedRadiusIn);
-        customIn.title = `Custom radius (${unit})`;
-        customIn.setAttribute("aria-label", `Custom radius (${unit})`);
+        customIn.min = rUnit === "cm" ? "1" : "0.5";
+        customIn.max = String(maxVal);
+        customIn.step = rUnit === "cm" ? "1" : "0.5";
+        customIn.value = String(selectedRadiusValue);
+        customIn.title = `Custom radius (${rUnit})`;
+        customIn.setAttribute("aria-label", `Custom radius (${rUnit})`);
         customIn.addEventListener("change", () => {
           const v = Number(customIn.value);
-          if (Number.isFinite(v) && v >= 0.5 && v <= 72) {
-            selectedRadiusIn = v;
+          if (Number.isFinite(v) && v >= 0.5 && v <= maxVal) {
+            selectedRadiusValue = v;
             renderDashboardPanel();
           }
         });
+        const unitSuffix = document.createElement("span");
+        unitSuffix.className = "platform-field-hint";
+        unitSuffix.textContent = rUnit === "cm" ? "cm" : '"';
         const dashedBtn = document.createElement("button");
         dashedBtn.type = "button";
         dashedBtn.className = selectedRadiusDashed ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
@@ -3377,8 +3532,8 @@ function renderDashboardPanel({ force = false } = {}) {
           selectedRadiusDashed = !selectedRadiusDashed;
           renderDashboardPanel();
         });
-        chips.append(customIn, dashedBtn);
-        optBox.append(chips);
+        chips.append(customIn, unitSuffix, dashedBtn);
+        optBox.append(unitRow, chips);
       } else if (activeTool === "box") {
         const chips = document.createElement("div");
         chips.className = "platform-compact-chips";
@@ -3421,25 +3576,98 @@ function renderDashboardPanel({ force = false } = {}) {
           chips.append(b);
         }
         optBox.append(chips);
-      } else if (activeTool === "beam") {
-        const chips = document.createElement("div");
-        chips.className = "platform-compact-chips";
-        const wLbl = document.createElement("span");
-        wLbl.className = "platform-field-hint";
-        wLbl.textContent = "Width:";
-        chips.append(wLbl);
-        for (const w of BEAM_WIDTH_PRESETS_IN) {
+      } else if (activeTool === "cutout") {
+        const shapeRow = document.createElement("div");
+        shapeRow.id = "platform-cutout-shape-chips";
+        shapeRow.className = "platform-compact-chips";
+        const sLbl = document.createElement("span");
+        sLbl.className = "platform-field-hint";
+        sLbl.textContent = "Mask shape:";
+        shapeRow.append(sLbl);
+        for (const [sId, sLblText] of [["rect", "Rectangle"], ["brush", "Brush"]]) {
           const b = document.createElement("button");
           b.type = "button";
-          b.className = selectedBeamWidthIn === w ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-          b.textContent = `${w}"`;
+          b.dataset.cutoutShape = sId;
+          b.className = selectedCutoutShape === sId ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+          b.textContent = sLblText;
+          b.setAttribute("aria-pressed", selectedCutoutShape === sId ? "true" : "false");
           b.addEventListener("click", () => {
-            selectedBeamWidthIn = w;
+            selectedCutoutShape = sId;
+            window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
+            setStatus(sId === "brush"
+              ? `Cutout Brush (${selectedCutoutBrushSizeIn}") — paint over physical terrain to mask black.`
+              : "Cutout Rectangle — drag over a physical building to mask it completely black.");
             renderDashboardPanel();
           });
-          chips.append(b);
+          shapeRow.append(b);
         }
-        optBox.append(chips);
+        const clearCutoutBtn = document.createElement("button");
+        clearCutoutBtn.id = "platform-cutout-clear-btn";
+        clearCutoutBtn.type = "button";
+        clearCutoutBtn.className = "rd-btn rd-btn-ghost";
+        clearCutoutBtn.textContent = "Clear cutouts";
+        const hasCutouts = (snapshot?.stamps ?? []).some(s => s.kind === "cutout");
+        clearCutoutBtn.disabled = !hasCutouts;
+        clearCutoutBtn.title = "Remove all manual physical cutouts (Ctrl+Z to undo)";
+        clearCutoutBtn.addEventListener("click", async () => {
+          const toRemove = structuredClone((snapshot?.stamps ?? []).filter(s => s.kind === "cutout"));
+          if (!toRemove.length || !activeBoardId) return;
+          const boardId = activeBoardId;
+          for (const st of toRemove) {
+            await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+          }
+          await refreshSnapshot(boardId);
+          setStatus(`Cleared ${toRemove.length} cutout${toRemove.length === 1 ? "" : "s"}.`);
+          pushUndoEntry("Clear cutouts", async () => {
+            for (const st of toRemove) await apiJson("/api/platform/tools/stamp", { method: "POST", body: { boardId, stamp: st } });
+            await refreshSnapshot(boardId);
+          }, async () => {
+            for (const st of toRemove) await apiJson("/api/platform/tools/stamp", { method: "DELETE", body: { boardId, id: st.id } });
+            await refreshSnapshot(boardId);
+          });
+        });
+        shapeRow.append(clearCutoutBtn);
+        optBox.append(shapeRow);
+
+        if (selectedCutoutShape === "brush") {
+          const sizeRow = document.createElement("div");
+          sizeRow.className = "platform-slider-row";
+          const sizeVal = document.createElement("span");
+          sizeVal.id = "platform-cutout-size-val";
+          sizeVal.textContent = `${selectedCutoutBrushSizeIn}"`;
+          const sizeRange = document.createElement("input");
+          sizeRange.id = "platform-cutout-size-range";
+          Object.assign(sizeRange, { type: "range", min: "0.5", max: "12", step: "0.5", value: String(selectedCutoutBrushSizeIn) });
+          sizeRange.addEventListener("input", () => {
+            selectedCutoutBrushSizeIn = Number(sizeRange.value) || 2.5;
+            sizeVal.textContent = `${selectedCutoutBrushSizeIn}"`;
+          });
+          sizeRange.addEventListener("change", () => {
+            selectedCutoutBrushSizeIn = Number(sizeRange.value) || 2.5;
+            renderDashboardPanel();
+          });
+          sizeRow.append(document.createTextNode("Size"), sizeRange, sizeVal);
+
+          const quickRow = document.createElement("div");
+          quickRow.className = "platform-compact-chips";
+          for (const sz of CUTOUT_BRUSH_SIZE_PRESETS_IN) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = Math.abs(selectedCutoutBrushSizeIn - sz) < 0.2 ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+            b.textContent = `${sz}"`;
+            b.addEventListener("click", () => {
+              selectedCutoutBrushSizeIn = sz;
+              renderDashboardPanel();
+            });
+            quickRow.append(b);
+          }
+          optBox.append(sizeRow, quickRow);
+        } else {
+          const hint = document.createElement("span");
+          hint.className = "platform-field-hint";
+          hint.textContent = "Drag corner-to-corner over physical buildings — projected completely black on /output/.";
+          optBox.append(hint);
+        }
       } else if (activeTool === "note") {
         const chips = document.createElement("div");
         chips.className = "platform-compact-chips";
@@ -3467,7 +3695,7 @@ function renderDashboardPanel({ force = false } = {}) {
         optBox.append(chips, txtIn);
       }
 
-      if (activeTool !== "fog" && activeTool !== "fx" && activeTool !== "erase" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
+      if (activeTool !== "fog" && activeTool !== "fx" && activeTool !== "erase" && activeTool !== "cutout" && !(activeTool === "draw" && selectedDrawMode === "eraser")) {
         optBox.append(makeColorRow(selectedColor, (hex) => {
           selectedColor = hex;
           renderDashboardPanel();
@@ -3585,12 +3813,14 @@ function renderDashboardPanel({ force = false } = {}) {
       for (const st of stamps) {
         const defaultName = st.kind === "freehand"
           ? "Sketch"
-          : (st.kind === "fx-brush" ? (resolveBoardBrushAnimations(snapshot?.config).find(a => a.id === st.brushAnimId)?.name || "FX Brush") : st.kind);
+          : (st.kind === "fx-brush"
+            ? (resolveBoardBrushAnimations(snapshot?.config).find(a => a.id === st.brushAnimId)?.name || "FX Brush")
+            : (st.kind === "cutout" ? (st.cutoutShape === "brush" ? "Cutout (Brush)" : "Cutout (Rect)") : st.kind));
         chipWrap.append(makeItemChip({
           kind: "stamp",
           id: st.id,
           label: st.label || defaultName,
-          color: st.color || "#f59e0b",
+          color: st.kind === "cutout" ? "#1e293b" : (st.color || "#f59e0b"),
           onSelect: () => {
             activeTool = "none";
             selectObject({ kind: "stamp", id: st.id });
@@ -3639,17 +3869,40 @@ function renderDashboardPanel({ force = false } = {}) {
         card.append(head);
 
         if (selStamp.kind === "circle") {
+          const stampUnit = selStamp.unit === "cm" ? "cm" : "in";
+          const presets = stampUnit === "cm" ? RADIUS_PRESETS_CM : RADIUS_PRESETS_IN;
+          const unitChips = document.createElement("div");
+          unitChips.className = "platform-compact-chips";
+          for (const uo of RADIUS_UNIT_OPTIONS) {
+            const ub = document.createElement("button");
+            ub.type = "button";
+            ub.className = stampUnit === uo.id ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
+            ub.textContent = uo.label;
+            ub.addEventListener("click", async () => {
+              if (stampUnit === uo.id) return;
+              const converted = toUnit(selStamp.radius ?? 6, stampUnit, uo.id);
+              const nextR = uo.id === "cm"
+                ? Math.max(1, Math.round(converted))
+                : Math.max(0.5, Math.round(converted * 2) / 2);
+              await apiJson("/api/platform/tools/stamp", {
+                method: "POST",
+                body: { boardId: activeBoardId, stamp: { ...selStamp, unit: uo.id, radius: nextR, outerRadius: nextR, label: formatRadiusValue(nextR, uo.id) } },
+              });
+              await refreshSnapshot(activeBoardId);
+            });
+            unitChips.append(ub);
+          }
           const radChips = document.createElement("div");
           radChips.className = "platform-compact-chips";
-          for (const rv of RADIUS_PRESETS_IN) {
+          for (const rv of presets) {
             const b = document.createElement("button");
             b.type = "button";
             b.className = Math.abs((selStamp.radius ?? 0) - rv) < 0.05 ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
-            b.textContent = `${rv}"`;
+            b.textContent = formatRadiusValue(rv, stampUnit);
             b.addEventListener("click", async () => {
               await apiJson("/api/platform/tools/stamp", {
                 method: "POST",
-                body: { boardId: activeBoardId, stamp: { ...selStamp, radius: rv, outerRadius: rv, label: `${rv}"` } },
+                body: { boardId: activeBoardId, stamp: { ...selStamp, unit: stampUnit, radius: rv, outerRadius: rv, label: formatRadiusValue(rv, stampUnit) } },
               });
               await refreshSnapshot(activeBoardId);
             });
@@ -3667,16 +3920,18 @@ function renderDashboardPanel({ force = false } = {}) {
             await refreshSnapshot(activeBoardId);
           });
           radChips.append(dashBtn);
-          card.append(radChips);
+          card.append(unitChips, radChips);
         }
 
-        card.append(makeColorRow(selStamp.color, async (hex) => {
-          await apiJson("/api/platform/tools/stamp", {
-            method: "POST",
-            body: { boardId: activeBoardId, stamp: { ...selStamp, color: hex, strokeColor: hex } },
-          });
-          await refreshSnapshot(activeBoardId);
-        }));
+        if (selStamp.kind !== "cutout") {
+          card.append(makeColorRow(selStamp.color, async (hex) => {
+            await apiJson("/api/platform/tools/stamp", {
+              method: "POST",
+              body: { boardId: activeBoardId, stamp: { ...selStamp, color: hex, strokeColor: hex } },
+            });
+            await refreshSnapshot(activeBoardId);
+          }));
+        }
 
         const hint = document.createElement("span");
         hint.className = "platform-field-hint";
@@ -3985,7 +4240,7 @@ function renderDashboardPanel({ force = false } = {}) {
     const snapOn = baseOpts.snapToBases !== false;
     snapBtn.className = snapOn ? "rd-btn rd-btn-primary" : "rd-btn rd-btn-ghost";
     snapBtn.textContent = snapOn ? "Snap to objects: On" : "Snap to objects: Off";
-    snapBtn.title = "Snap Measure, Radius, Cone & Beam directly to detected tabletop objects";
+    snapBtn.title = "Snap Measure, Radius & Cone directly to detected tabletop objects";
     snapBtn.addEventListener("click", () => void updateBaseDetectionOptions({ snapToBases: !snapOn }));
 
     const blackoutBtn = document.createElement("button");
@@ -4387,7 +4642,7 @@ function renderNewBoardWizard() {
         "Measuring tape & overlays",
         wizard.features.measuringTools,
         v => { wizard.features.measuringTools = v; },
-        "Adds Measure, Line of Sight, Radius, Blast, Cone & Beam tools to the Dashboard.",
+        "Adds Measure, Line of Sight, Radius, Blast, Cone & Cutout tools to the Dashboard.",
       ).wrap,
       checkboxRow(
         "Toggleable layers",
@@ -4715,7 +4970,7 @@ function renderBoardModulesPanel() {
     "Measuring tape & DM tools",
     f.measuringTools,
     (enabled) => savePatch({ features: { measuringTools: enabled } }),
-    "Adds Measure, Fog of War, Freehand, Radius, Box, Cone, Beam, Note & Ping tools to the Dashboard.",
+    "Adds Measure, Fog of War, Freehand, Radius, Box, Cone, Cutout, Note & Ping tools to the Dashboard.",
   ).wrap);
   host.append(modMeasure);
 
@@ -5194,24 +5449,55 @@ function buildConeStamp(origin, aimPt, id = null) {
   };
 }
 
-function buildBeamStamp(origin, aimPt, id = null) {
-  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
-  const dist = measureBoardDistance(origin, aimPt, size, "in");
-  const lenIn = Math.max(1.5, Number(dist.distance.toFixed(1)));
-  const rot = angleDegBetweenBoardPoints(origin, aimPt);
-  const mid = [(origin[0] + aimPt[0]) * 0.5, (origin[1] + aimPt[1]) * 0.5];
+function buildCutoutRectStamp(p1, p2, id = null) {
+  const x0 = Math.max(-0.05, Math.min(1.05, Math.min(p1[0], p2[0])));
+  const y0 = Math.max(-0.05, Math.min(1.05, Math.min(p1[1], p2[1])));
+  const x1 = Math.max(x0 + 0.006, Math.min(1.05, Math.max(p1[0], p2[0])));
+  const y1 = Math.max(y0 + 0.006, Math.min(1.05, Math.max(p1[1], p2[1])));
   return {
-    id: id || `beam-${Date.now().toString(36)}`,
-    kind: "rect",
-    center: mid,
-    width: lenIn,
-    height: selectedBeamWidthIn,
-    rotationDeg: Number(rot.toFixed(1)),
-    unit: "in",
-    color: selectedColor,
-    strokeColor: selectedColor,
-    fillOpacity: 0.24,
-    label: `${selectedBeamWidthIn}" × ${lenIn}" Beam`,
+    id: id || `cutout-rect-${Date.now().toString(36)}`,
+    kind: "cutout",
+    cutoutShape: "rect",
+    rect: [Number(x0.toFixed(5)), Number(y0.toFixed(5)), Number(x1.toFixed(5)), Number(y1.toFixed(5))],
+    center: [Number(((x0 + x1) * 0.5).toFixed(5)), Number(((y0 + y1) * 0.5).toFixed(5))],
+    color: "#000000",
+    strokeColor: "#000000",
+    label: "Cutout (Rect)",
+  };
+}
+
+function buildCutoutBrushStamp(points, id = null) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return {
+    id: id || `cutout-brush-${Date.now().toString(36)}`,
+    kind: "cutout",
+    cutoutShape: "brush",
+    center: [Number(((minX + maxX) * 0.5).toFixed(5)), Number(((minY + maxY) * 0.5).toFixed(5))],
+    points: points.map(([x, y]) => [Number(x.toFixed(5)), Number(y.toFixed(5))]),
+    brushSizeIn: selectedCutoutBrushSizeIn,
+    color: "#000000",
+    strokeColor: "#000000",
+    label: "Cutout (Brush)",
+  };
+}
+
+function getCutoutBrushCursorPreview(pt) {
+  const size = snapshot?.config?.physicalSize ?? { width: 44, height: 30, unit: "in" };
+  const rxNorm = Math.max(0.008, unitToBoard(selectedCutoutBrushSizeIn * 0.5, "x", size, "in"));
+  const ryNorm = Math.max(0.008, unitToBoard(selectedCutoutBrushSizeIn * 0.5, "y", size, "in"));
+  return {
+    point: pt,
+    rxNorm,
+    ryNorm,
+    color: "#e2e8f0",
+    fillColor: "rgba(8, 12, 22, 0.45)",
+    solid: true,
   };
 }
 
@@ -5384,6 +5670,24 @@ function stampIntersectsEraser(st, pt, radiusNorm, physicalSize) {
   if (!st?.center) return false;
   // FX Brush effects are erased PARTIALLY via feathered mask strokes (never whole-deleted on touch!)
   if (st.kind === "fx-brush") return false;
+  if (st.kind === "cutout") {
+    if (st.cutoutShape === "brush") {
+      const pts = Array.isArray(st.points) && st.points.length ? st.points : [st.center];
+      const rx = unitToBoard((Number(st.brushSizeIn) || 2.5) * 0.5, "x", physicalSize, "in");
+      const ry = unitToBoard((Number(st.brushSizeIn) || 2.5) * 0.5, "y", physicalSize, "in");
+      const thresh = Math.max(radiusNorm, (rx + ry) * 0.5);
+      if (pts.length === 1) return Math.hypot(pt[0] - pts[0][0], pt[1] - pts[0][1]) <= thresh;
+      for (let k = 0; k < pts.length - 1; k++) {
+        if (distPointToSegment(pt, pts[k], pts[k + 1]) <= thresh) return true;
+      }
+      return false;
+    }
+    if (Array.isArray(st.rect) && st.rect.length === 4) {
+      return pt[0] >= st.rect[0] - radiusNorm && pt[0] <= st.rect[2] + radiusNorm
+        && pt[1] >= st.rect[1] - radiusNorm && pt[1] <= st.rect[3] + radiusNorm;
+    }
+    return false;
+  }
   if (st.kind === "freehand" && Array.isArray(st.points) && st.points.length >= 2) {
     for (let k = 0; k < st.points.length - 1; k++) {
       if (distPointToSegment(pt, st.points[k], st.points[k + 1]) <= radiusNorm) return true;
@@ -5560,6 +5864,7 @@ function wireStageInteractions() {
         draggingStampStartPoints = Array.isArray(hit.object.points)
           ? hit.object.points.map(p => [p[0], p[1]])
           : null;
+        draggingStampStartRect = Array.isArray(hit.object.rect) ? [...hit.object.rect] : null;
         draggingStampStartTarget = Array.isArray(hit.object.target) ? [...hit.object.target] : null;
         draggingStampOffset = [hit.object.center[0] - pt[0], hit.object.center[1] - pt[1]];
         draggingStampPointerDownClient = { x: event.clientX, y: event.clientY };
@@ -5677,36 +5982,53 @@ function wireStageInteractions() {
 
     // 5. Radius (1-tap drop, snaps to object center if enabled!)
     if (activeTool === "radius") {
-      const unit = snapshot?.config?.physicalSize?.unit || "in";
+      const rUnit = getSelectedRadiusUnit();
       const stamp = {
         id: `radius-${Date.now().toString(36)}`,
         kind: "circle",
         center: snappedPt,
-        radius: selectedRadiusIn,
-        outerRadius: selectedRadiusIn,
-        unit,
+        radius: selectedRadiusValue,
+        outerRadius: selectedRadiusValue,
+        unit: rUnit,
         color: selectedColor,
         strokeColor: selectedColor,
         fillOpacity: 0.14,
         dashed: selectedRadiusDashed,
-        label: formatDistance(selectedRadiusIn, unit, 0),
+        label: formatRadiusValue(selectedRadiusValue, rUnit),
       };
       commitNewStamp(stamp, `${stamp.label} radius`);
       return;
     }
 
-    // 6. Box / Area, Cone & Beam (drag live preview streamed to projector!)
-    if (activeTool === "box" || activeTool === "cone" || activeTool === "beam") {
+    // 5b. Manual Physical Cutout Mask (Rectangle or Brush — projects pure #000000 over physical buildings!)
+    if (activeTool === "cutout") {
+      captureStage();
+      if (selectedCutoutShape === "brush") {
+        cutoutBrushPoints = [pt];
+        const preview = buildCutoutBrushStamp(cutoutBrushPoints, "preview-stamp");
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+        sendLiveStampPreview(preview, { immediate: true });
+        setStatus("Painting physical cutout mask…");
+        return;
+      }
+      aimingStampStart = { kind: "cutout-rect", point: pt };
+      const preview = buildCutoutRectStamp(pt, [pt[0] + 0.015, pt[1] + 0.015], "preview-stamp");
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+      sendLiveStampPreview(preview, { immediate: true });
+      setStatus("Drag corner to size physical cutout…");
+      return;
+    }
+
+    // 6. Box / Area & Cone (drag live preview streamed to projector!)
+    if (activeTool === "box" || activeTool === "cone") {
       aimingStampStart = { kind: activeTool, point: activeTool === "box" ? pt : snappedPt };
       captureStage();
       const preview = activeTool === "box"
         ? buildBoxStamp(pt, [pt[0] + 0.04, pt[1] + 0.04], "preview-stamp")
-        : activeTool === "cone"
-          ? buildConeStamp(snappedPt, [snappedPt[0] + 0.08, snappedPt[1]], "preview-stamp")
-          : buildBeamStamp(snappedPt, [snappedPt[0] + 0.08, snappedPt[1]], "preview-stamp");
+        : buildConeStamp(snappedPt, [snappedPt[0] + 0.08, snappedPt[1]], "preview-stamp");
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
       sendLiveStampPreview(preview, { immediate: true });
-      setStatus(activeTool === "box" ? "Drag corner to size Box / Area…" : `Drag to aim ${activeTool}…`);
+      setStatus(activeTool === "box" ? "Drag corner to size Box / Area…" : "Drag to aim cone…");
       return;
     }
 
@@ -5764,12 +6086,22 @@ function wireStageInteractions() {
       const st = (snapshot?.stamps ?? []).find(s => s.id === draggingStampId);
       if (st) {
         const rawCenter = [pt[0] + draggingStampOffset[0], pt[1] + draggingStampOffset[1]];
-        const snapBase = st.kind === "freehand" || st.kind === "fx-brush" || st.kind === "note" || st.kind === "arrow" ? null : findSnapBaseAtPoint(rawCenter, 1.35);
+        const snapBase = st.kind === "freehand" || st.kind === "fx-brush" || st.kind === "cutout" || st.kind === "note" || st.kind === "arrow" ? null : findSnapBaseAtPoint(rawCenter, 1.35);
         const nextCenter = snapBase ? [...snapBase.position] : rawCenter;
-        if ((st.kind === "freehand" || st.kind === "fx-brush") && Array.isArray(draggingStampStartPoints) && draggingStampStartCenter) {
+        if ((st.kind === "freehand" || st.kind === "fx-brush" || (st.kind === "cutout" && st.cutoutShape === "brush")) && Array.isArray(draggingStampStartPoints) && draggingStampStartCenter) {
           const dx = nextCenter[0] - draggingStampStartCenter[0];
           const dy = nextCenter[1] - draggingStampStartCenter[1];
           st.points = draggingStampStartPoints.map(([px, py]) => [px + dx, py + dy]);
+        }
+        if (st.kind === "cutout" && Array.isArray(draggingStampStartRect) && draggingStampStartCenter) {
+          const dx = nextCenter[0] - draggingStampStartCenter[0];
+          const dy = nextCenter[1] - draggingStampStartCenter[1];
+          st.rect = [
+            draggingStampStartRect[0] + dx,
+            draggingStampStartRect[1] + dy,
+            draggingStampStartRect[2] + dx,
+            draggingStampStartRect[3] + dy,
+          ];
         }
         if (st.kind === "arrow" && Array.isArray(draggingStampStartTarget) && draggingStampStartCenter) {
           const dx = nextCenter[0] - draggingStampStartCenter[0];
@@ -5831,6 +6163,22 @@ function wireStageInteractions() {
         }
       }
       return;
+    } else if (activeTool === "cutout" && selectedCutoutShape === "brush") {
+      if (!isTouch || cutoutBrushPoints) {
+        window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(getCutoutBrushCursorPreview(pt));
+      }
+      if (cutoutBrushPoints) {
+        if (isTouch) event.preventDefault();
+        const last = cutoutBrushPoints[cutoutBrushPoints.length - 1];
+        const minStep = isTouch ? 0.008 : 0.005;
+        if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= minStep && cutoutBrushPoints.length < 320) {
+          cutoutBrushPoints.push(pt);
+          const preview = buildCutoutBrushStamp(cutoutBrushPoints, "preview-stamp");
+          window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
+          sendLiveStampPreview(preview);
+        }
+      }
+      return;
     } else {
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewEraserCursor?.(null);
     }
@@ -5849,30 +6197,30 @@ function wireStageInteractions() {
       return;
     }
 
-    // 4. Live drag preview for Box / Cone / Beam / Arrow
+    // 4. Live drag preview for Box / Cone / Cutout Rect / Arrow
     if (aimingStampStart) {
       if (isTouch) event.preventDefault();
       const preview = aimingStampStart.kind === "arrow"
         ? buildArrowStamp(aimingStampStart.point, pt, "preview-stamp")
         : aimingStampStart.kind === "box"
           ? buildBoxStamp(aimingStampStart.point, pt, "preview-stamp")
-          : aimingStampStart.kind === "cone"
-            ? buildConeStamp(aimingStampStart.point, pt, "preview-stamp")
-            : buildBeamStamp(aimingStampStart.point, pt, "preview-stamp");
+          : aimingStampStart.kind === "cutout-rect"
+            ? buildCutoutRectStamp(aimingStampStart.point, pt, "preview-stamp")
+            : buildConeStamp(aimingStampStart.point, pt, "preview-stamp");
       window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(preview);
       sendLiveStampPreview(preview);
       setStatus(aimingStampStart.kind === "arrow"
         ? "Aiming tactical arrow…"
         : aimingStampStart.kind === "box"
           ? `Box: ${preview.label}`
-          : aimingStampStart.kind === "cone"
-            ? `${selectedConeLengthIn}" Cone · ${Math.round(preview.rotationDeg)}°`
-            : `${selectedBeamWidthIn}" × ${preview.width}" Beam · ${Math.round(preview.rotationDeg)}°`, { throttle: true });
+          : aimingStampStart.kind === "cutout-rect"
+            ? "Sizing physical cutout mask…"
+            : `${selectedConeLengthIn}" Cone · ${Math.round(preview.rotationDeg)}°`, { throttle: true });
       return;
     }
 
     // 5. Snap highlight while hovering with placement tools
-    if (activeTool === "radius" || activeTool === "cone" || activeTool === "beam") {
+    if (activeTool === "radius" || activeTool === "cone") {
       if (isTouch) return;
       const hoverBase = findSnapBaseAtPoint(pt, 1.65);
       window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapTargetFigureId?.(hoverBase?.id ?? null);
@@ -6036,17 +6384,31 @@ function wireStageInteractions() {
       return;
     }
 
+    // Finish manual physical Cutout Brush stroke
+    if (cutoutBrushPoints) {
+      const pts = cutoutBrushPoints;
+      cutoutBrushPoints = null;
+      window.TT_BEAMER_PLATFORM_OVERLAY?.setPreviewStamp?.(null);
+      sendLiveStampPreview(null, { immediate: true });
+      if (cancelled || pts.length < 1) return;
+      const stamp = buildCutoutBrushStamp(pts);
+      commitNewStamp(stamp, "Cutout mask");
+      return;
+    }
+
     // Finish drag-to-move stamp (or click Note to open inline label editor!)
     if (draggingStampId) {
       const boardId = activeBoardId;
       const stampId = draggingStampId;
       const startCenter = draggingStampStartCenter;
       const startPoints = draggingStampStartPoints;
+      const startRect = draggingStampStartRect;
       const startTarget = draggingStampStartTarget;
       const downClient = draggingStampPointerDownClient;
       draggingStampId = null;
       draggingStampStartCenter = null;
       draggingStampStartPoints = null;
+      draggingStampStartRect = null;
       draggingStampStartTarget = null;
       draggingStampPointerDownClient = null;
       syncTouchStageLock();
@@ -6062,6 +6424,7 @@ function wireStageInteractions() {
             ...structuredClone(st),
             center: startCenter,
             ...(startPoints ? { points: startPoints } : {}),
+            ...(startRect ? { rect: startRect } : {}),
             ...(startTarget ? { target: startTarget } : {}),
           };
           void apiJson("/api/platform/tools/stamp", {
@@ -6082,6 +6445,7 @@ function wireStageInteractions() {
           // Restore micro-jitter and open inline text editor directly on click for Notes / Labels!
           st.center = startCenter;
           if (startPoints) st.points = startPoints;
+          if (startRect) st.rect = startRect;
           if (startTarget) st.target = startTarget;
           if (st.kind === "note") {
             openInlineNoteEditor(st.id, { selectAll: false });
@@ -6090,6 +6454,7 @@ function wireStageInteractions() {
       } else if (st && startCenter) {
         st.center = startCenter;
         if (startPoints) st.points = startPoints;
+        if (startRect) st.rect = startRect;
         if (startTarget) st.target = startTarget;
       }
       return;
@@ -6135,7 +6500,7 @@ function wireStageInteractions() {
       return;
     }
 
-    // Finish Arrow / Box / Cone / Beam drag
+    // Finish Arrow / Box / Cutout Rect / Cone drag
     if (aimingStampStart) {
       const start = aimingStampStart;
       aimingStampStart = null;
@@ -6154,12 +6519,16 @@ function wireStageInteractions() {
         commitNewStamp(stamp, `Box ${stamp.label}`);
         return;
       }
+      if (start.kind === "cutout-rect") {
+        if (Math.hypot(pt[0] - start.point[0], pt[1] - start.point[1]) < 0.008) return;
+        const stamp = buildCutoutRectStamp(start.point, pt);
+        commitNewStamp(stamp, "Cutout mask");
+        return;
+      }
       const aimPt = Math.hypot(pt[0] - start.point[0], pt[1] - start.point[1]) < 0.008
         ? [start.point[0] + 0.12, start.point[1]]
         : pt;
-      const stamp = start.kind === "cone"
-        ? buildConeStamp(start.point, aimPt)
-        : buildBeamStamp(start.point, aimPt);
+      const stamp = buildConeStamp(start.point, aimPt);
       commitNewStamp(stamp, stamp.label, { openInlineEditor: true });
       return;
     }
@@ -6200,7 +6569,7 @@ const api = {
   deleteSelectedObject,
   setDashboardLiveCameraMode,
   setDashboardLiveCameraFps,
-  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || fxBrushPoints || erasingStroke || fogDragStart),
+  isLocallyMeasuring: () => Boolean(rulerDragStart || pendingMeasureStart || aimingStampStart || freehandPoints || fxBrushPoints || cutoutBrushPoints || erasingStroke || fogDragStart),
   isStageToolActive,
   isTouchDrawingActive,
   isWargameDockMode: shouldDockModularTools,
@@ -6221,11 +6590,13 @@ const api = {
       if (st && draggingStampStartCenter) {
         st.center = draggingStampStartCenter;
         if (draggingStampStartPoints) st.points = draggingStampStartPoints;
+        if (draggingStampStartRect) st.rect = draggingStampStartRect;
         if (draggingStampStartTarget) st.target = draggingStampStartTarget;
       }
       draggingStampId = null;
       draggingStampStartCenter = null;
       draggingStampStartPoints = null;
+      draggingStampStartRect = null;
       draggingStampStartTarget = null;
       syncTouchStageLock();
     }
