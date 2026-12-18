@@ -1155,6 +1155,7 @@ function ensureBattlemapEditorModal() {
     onRefreshLibrary: (opts) => refreshBattlemapLibrary(opts),
     onSetStatus: (msg) => setStatus(msg),
     onOpenLibrary: () => openBattlemapLibrary({ tab: "local" }),
+    onOpenAnimate: (item) => ensureBattlemapLibraryModal().openAnimateFor(item),
   });
   return battlemapEditorModal;
 }

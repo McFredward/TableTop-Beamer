@@ -1624,25 +1624,63 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.deepEqual(animateUiCheck.modelSelOpts, ["ltx-video-distilled"], "Animate popup model picker must list only installed video models");
     assert.equal(animateUiCheck.submitEnabled, true);
 
-    // Verify animated video version is visually marked & blocked from AI editing (Library tile + Battlemap Editor)!
-    const videoTileLockCheck = await page.evaluate(() => {
+    // Verify animated video tile keeps Versions button clickable so users can easily manage/delete versions,
+    // while AI Inpaint inside the Battlemap Editor stays visibly locked + Editor has Animate buttons & preserves scroll on Delete confirm!
+    const videoTileLockCheck = await page.evaluate(async () => {
+      const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+      studio.setPref("i2vEnabled", true);
       document.getElementById("platform-battlemap-library-btn")?.click();
+      await new Promise(r => setTimeout(r, 120));
       const videoTile = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
         .find(t => t.querySelector(".bm-badge.is-video"));
       const aiEditBtn = videoTile?.querySelector("button[data-open-bm-editor]");
-      const res = {
+      const tileInfo = {
         foundVideoTile: Boolean(videoTile),
         disabled: Boolean(aiEditBtn?.disabled),
-        blockedReason: aiEditBtn?.dataset?.aiEditBlocked || "",
+        videoOnlyAttr: aiEditBtn?.dataset?.aiEditVideoOnly || "",
         btnText: aiEditBtn?.textContent?.trim() || "",
       };
+      // Click Versions on video tile -> opens Editor showing locked AI Inpaint banner!
+      aiEditBtn?.click();
+      await new Promise(r => setTimeout(r, 150));
+      const editorVideoLocked = Boolean(document.getElementById("bm-editor-video-locked-banner"));
+
+      // Verify scroll preservation when clicking × (Delete?) in Editor Versions list
+      const sideCol = document.querySelector("#battlemap-editor-modal .bm-editor-side-col");
+      if (sideCol) sideCol.scrollTop = 180;
+      const beforeScroll = sideCol?.scrollTop || 0;
+      const delX = document.querySelector("#bm-editor-versions-list .bm-version-actions button.is-danger");
+      delX?.click();
+      await new Promise(r => setTimeout(r, 60));
+      const afterSide = document.querySelector("#battlemap-editor-modal .bm-editor-side-col");
+      const afterScroll = afterSide?.scrollTop || 0;
+      const confirmedLabel = document.querySelector("#bm-editor-versions-list .bm-tile-del-confirm")?.textContent?.trim() || "";
+
+      document.getElementById("bm-editor-close-btn")?.click();
+      // Open Editor on a static image tile to confirm per-version Animate button exists when i2vEnabled=true
+      const imgTileBtn = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
+        .find(t => !t.querySelector(".bm-badge.is-video"))
+        ?.querySelector("button[data-open-bm-editor]");
+      // Force enable via multi-version or directly open Editor API
+      const firstImgId = imgTileBtn?.dataset?.openBmEditor || "";
+      window.TT_BEAMER_BATTLEMAP_EDITOR?.open?.(firstImgId);
+      await new Promise(r => setTimeout(r, 140));
+      const editorAnimBtnCount = document.querySelectorAll("#bm-editor-versions-list button[data-editor-animate-version]").length;
+      document.getElementById("bm-editor-close-btn")?.click();
       document.getElementById("bm-modal-close-btn")?.click();
-      return res;
+      studio.setPref("i2vEnabled", false);
+      return { ...tileInfo, editorVideoLocked, beforeScroll, afterScroll, confirmedLabel, editorAnimBtnCount };
     });
     assert.equal(videoTileLockCheck.foundVideoTile, true);
-    assert.equal(videoTileLockCheck.disabled, true, "Animated video battlemaps must disable AI Edit button on tile");
-    assert.equal(videoTileLockCheck.blockedReason, "video");
-    assert.match(videoTileLockCheck.btnText, /No AI Edit/i);
+    assert.equal(videoTileLockCheck.disabled, false, "Animated video tile must keep Versions button clickable to manage/delete versions");
+    assert.equal(videoTileLockCheck.videoOnlyAttr, "true");
+    assert.equal(videoTileLockCheck.btnText, "Versions");
+    assert.equal(videoTileLockCheck.editorVideoLocked, true, "Battlemap Editor must still visually lock AI Inpaint for animated video versions");
+    assert.equal(videoTileLockCheck.confirmedLabel, "Delete?", "First click on × must enter Delete? confirmation");
+    if (videoTileLockCheck.beforeScroll > 0) {
+      assert.equal(videoTileLockCheck.afterScroll, videoTileLockCheck.beforeScroll, "Clicking × (Delete?) must preserve sidebar scroll position");
+    }
+    assert.ok(videoTileLockCheck.editorAnimBtnCount >= 1, "Battlemap Editor Versions list must show Animate button on static versions when Video Animator is enabled");
 
     // Verify FX Brush first-click 2D fallback has ZERO rectangular flash (corner pixels outside brush circle MUST stay transparent)!
     const fxFlashCheck = await page.evaluate(() => {

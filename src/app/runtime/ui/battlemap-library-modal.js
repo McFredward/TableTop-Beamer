@@ -1315,26 +1315,28 @@ export function createBattlemapLibraryModal({
         const i2vCap = getI2vCapability();
         const isVideoItem = item.mediaType === "video";
         const hasMultipleVersions = versions.length > 1;
-        const canOpenAiOrVersions = !isVideoItem && (aiCap.aiReady || hasMultipleVersions);
+        // Never block opening the Editor on animated video tiles — users always need 1-click access
+        // to the Versions list to switch, rename, or delete versions (AI Inpaint itself stays clearly locked inside!).
+        const canOpenAiOrVersions = aiCap.aiReady || hasMultipleVersions || isVideoItem;
         const showAiAnimate = Boolean(i2vCap.enabled && !isVideoItem);
 
         const aiEditBtn = document.createElement("button");
         aiEditBtn.type = "button";
         aiEditBtn.className = `rd-btn rd-btn-ghost bm-tile-ai-edit-btn${!canOpenAiOrVersions ? " is-ai-unavailable" : ""}`;
         aiEditBtn.dataset.openBmEditor = item.id;
-        if (isVideoItem) aiEditBtn.dataset.aiEditBlocked = "video";
+        if (isVideoItem) aiEditBtn.dataset.aiEditVideoOnly = "true";
         aiEditBtn.disabled = !canOpenAiOrVersions;
         aiEditBtn.title = isVideoItem
-          ? "Animated video versions cannot be edited with AI — select a static image version to use AI Edit."
+          ? "Open Battlemap Editor to view, switch, or delete versions (AI Inpaint is disabled on animated video versions)."
           : (aiCap.aiReady
             ? "AI Inpaint & Versions — edit areas of this battlemap with AI"
             : (hasMultipleVersions
               ? `Manage saved versions (${versions.length}) — ${aiCap.disabledReason}`
               : aiCap.disabledReason));
-        aiEditBtn.setAttribute("aria-label", isVideoItem ? `AI Edit unavailable for animated video ${item.title}` : `AI Edit for ${item.title}`);
+        aiEditBtn.setAttribute("aria-label", isVideoItem ? `Versions for animated video ${item.title}` : `AI Edit for ${item.title}`);
         aiEditBtn.append(
-          createSvgIcon(ICONS.brushEdit, 14),
-          document.createTextNode(isVideoItem ? "No AI Edit" : (aiCap.aiReady ? "AI Edit" : (hasMultipleVersions ? "Versions" : "AI Edit"))),
+          createSvgIcon(isVideoItem ? ICONS.video : ICONS.brushEdit, 14),
+          document.createTextNode(isVideoItem ? "Versions" : (aiCap.aiReady ? "AI Edit" : (hasMultipleVersions ? "Versions" : "AI Edit"))),
         );
         aiEditBtn.addEventListener("click", () => {
           if (!canOpenAiOrVersions) return;
@@ -3075,8 +3077,23 @@ export function createBattlemapLibraryModal({
     }
   }
 
+  function openAnimateFor(itemOrId) {
+    const id = typeof itemOrId === "string" ? itemOrId : (itemOrId?.id || itemOrId?.name || null);
+    if (!id) return;
+    if (!isOpen) open({ tab: "local" });
+    else activeTab = "local";
+    const studioPrefs = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getPrefs?.() || {};
+    animateTargetItemId = id;
+    animVersionLabel = "";
+    animError = "";
+    animResultItem = null;
+    animLoopStrategy = studioPrefs.i2vLoopStrategy || "flf2v-native";
+    render();
+  }
+
   return {
     open,
+    openAnimateFor,
     close,
     isOpen: () => isOpen,
     refreshIfOpen: () => { if (isOpen) render(); },

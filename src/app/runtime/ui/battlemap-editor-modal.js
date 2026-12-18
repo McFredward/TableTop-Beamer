@@ -39,6 +39,7 @@ export function createBattlemapEditorModal({
   onRefreshLibrary,
   onSetStatus,
   onOpenLibrary,
+  onOpenAnimate,
 }) {
   let isOpen = false;
   let currentItemId = null;
@@ -990,6 +991,8 @@ export function createBattlemapEditorModal({
 
     const activeElId = document.activeElement?.id || "";
     const selStart = document.activeElement?.selectionStart ?? null;
+    const prevSideScroll = backdrop.querySelector(".bm-editor-side-col")?.scrollTop || 0;
+    const prevVerScroll = backdrop.querySelector("#bm-editor-versions-list")?.scrollTop || 0;
 
     const modal = document.createElement("div");
     modal.className = "bm-editor-modal";
@@ -1504,6 +1507,7 @@ export function createBattlemapEditorModal({
     const verList = document.createElement("div");
     verList.id = "bm-editor-versions-list";
     verList.className = "bm-versions-list";
+    const i2vCap = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getI2vCapabilitySummary?.() || { enabled: false, aiReady: false, disabledReason: "" };
 
     for (const v of versions) {
       const isSelected = v.id === item.id;
@@ -1652,8 +1656,33 @@ export function createBattlemapEditorModal({
         }
       });
 
-      vActs.append(useVerBtn, renBtn, delBtn);
-      row.append(thumb, info, vActs);
+      vActs.append(useVerBtn);
+
+      if (i2vCap.enabled && v.mediaType !== "video") {
+        const animVerBtn = document.createElement("button");
+        animVerBtn.type = "button";
+        animVerBtn.dataset.editorAnimateVersion = v.id;
+        animVerBtn.className = `rd-btn rd-btn-ghost bm-mini-btn${!i2vCap.aiReady ? " is-ai-unavailable" : ""}`;
+        animVerBtn.textContent = "Animate";
+        animVerBtn.disabled = !i2vCap.aiReady;
+        animVerBtn.title = i2vCap.aiReady
+          ? `Create an animated looping video version from v${v.versionNumber || 1}`
+          : i2vCap.disabledReason;
+        animVerBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (!i2vCap.aiReady) return;
+          close();
+          onOpenAnimate?.(v);
+        });
+        vActs.append(animVerBtn);
+      }
+
+      const rowMain = document.createElement("div");
+      rowMain.className = "bm-version-main";
+      rowMain.append(thumb, info);
+
+      vActs.append(renBtn, delBtn);
+      row.append(rowMain, vActs);
       verList.append(row);
     }
 
@@ -1663,6 +1692,14 @@ export function createBattlemapEditorModal({
 
     modal.append(header, banners, body);
     backdrop.replaceChildren(modal);
+    if (prevSideScroll > 0) {
+      sideCol.scrollTop = prevSideScroll;
+      requestAnimationFrame(() => { if (sideCol.isConnected) sideCol.scrollTop = prevSideScroll; });
+    }
+    if (prevVerScroll > 0) {
+      verList.scrollTop = prevVerScroll;
+      requestAnimationFrame(() => { if (verList.isConnected) verList.scrollTop = prevVerScroll; });
+    }
     if (item && item.mediaType !== "video" && displayCanvas) {
       loadImageForItem(item);
     }

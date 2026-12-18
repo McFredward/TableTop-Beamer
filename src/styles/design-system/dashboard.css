@@ -7098,12 +7098,20 @@ body.dir-obsidian-light .ai-wizard-done-icon {
 
 .bm-version-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 7px 8px;
   border-radius: 8px;
   border: 1px solid var(--c-border);
   background: var(--c-surface);
+}
+
+.bm-version-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .bm-version-row.is-selected {
@@ -7182,9 +7190,12 @@ body.dir-obsidian-light .ai-wizard-done-icon {
 
 .bm-version-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 5px;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--c-border) 65%, transparent);
 }
 
 .bm-version-rename-form {

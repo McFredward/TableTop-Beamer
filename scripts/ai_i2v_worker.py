@@ -99,12 +99,12 @@ def to_pil_rgb(fr):
 
 def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600):
     """
-    Motion-guided HD detail restoration for locked-camera top-down battlemaps:
-      - Upscales frames cleanly to crisp tabletop HD resolution (up to original resolution / 1600px).
-      - Suppresses low-amplitude VAE boiling/shimmer on static rocks, grass, and grid lines so static
-        map areas keep 100% original crispness.
-      - Keeps real semantic animation (swaying canopies, flying birds, rippling water, flames) alive
-        and color-matched seamlessly to the original artwork.
+    Motion-preserving HD frequency-detail restoration for top-down battlemaps:
+      - Keeps 100% of the video model's actual animated motion on EVERY frame (never freezes subtle motion!).
+      - Computes ONLY the high-frequency ink/grid/texture sharpness lost by the 3D Video-VAE
+        (missing_hf = (orig_hr - blur(orig_hr)) - (f0_hr - blur(f0_hr))) plus smooth tone alignment.
+      - Re-injects missing_hf on low-delta pixels and fades it gently to 0 on fast-moving areas
+        so flying birds / swaying canopies never inherit static background lines.
     """
     import numpy as np
     from PIL import Image, ImageFilter
@@ -120,12 +120,15 @@ def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600):
     f0_hr_img = pil_frames[0].resize((tw, th), Image.Resampling.LANCZOS)
     f0_hr = np.asarray(f0_hr_img, dtype=np.float32)
 
-    # Low-frequency color tone correction between original map and VAE frame 0 so moving areas match seamlessly
-    diff0 = orig_hr - f0_hr
-    # Compute smooth low-freq correction at small scale (fast & artifact-free!)
+    # Pure high-frequency sharpness lost by the VAE (zero-mean residual -> never suppresses movement!)
+    orig_blur = np.asarray(orig_hr_img.filter(ImageFilter.GaussianBlur(radius=2.2)), dtype=np.float32)
+    f0_blur = np.asarray(f0_hr_img.filter(ImageFilter.GaussianBlur(radius=2.2)), dtype=np.float32)
+    missing_hf = np.clip((orig_hr - orig_blur) - (f0_hr - f0_blur), -48.0, 48.0)
+
+    # Smooth low-frequency color/exposure alignment between original map and VAE frame 0
     cw = max(32, tw // 12)
     ch = max(32, th // 12)
-    diff0_u8 = np.clip(diff0 * 0.5 + 128.0, 0, 255).astype(np.uint8)
+    diff0_u8 = np.clip((orig_hr - f0_hr) * 0.5 + 128.0, 0, 255).astype(np.uint8)
     lowfreq_img = (
         Image.fromarray(diff0_u8)
         .resize((cw, ch), Image.Resampling.BILINEAR)
@@ -134,42 +137,21 @@ def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600):
     )
     lowfreq_corr = (np.asarray(lowfreq_img, dtype=np.float32) - 128.0) * 2.0
 
-    # Proxy resolution for clean noise-resistant motion detection
-    pw = max(64, min(256, tw // 4))
-    ph = max(64, int(round(pw * (th / float(max(1, tw))))))
-    f0_proxy = np.asarray(
-        pil_frames[0].resize((pw, ph), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius=1.6)),
-        dtype=np.float32,
-    )
-
     out_frames = []
     for idx, fr in enumerate(pil_frames):
+        ft_hr = np.asarray(fr.resize((tw, th), Image.Resampling.LANCZOS), dtype=np.float32)
         if idx == 0:
+            # Frame 0 matches exact original HD battlemap cleanly
             out_frames.append(orig_hr_img.copy())
             continue
 
-        ft_proxy = np.asarray(
-            fr.resize((pw, ph), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(radius=1.6)),
-            dtype=np.float32,
-        )
-        # Per-pixel max channel change relative to frame 0 (suppresses tiny <=6.5 VAE jitter/shimmer!)
-        delta = np.max(np.abs(ft_proxy - f0_proxy), axis=2)
-        motion_small = np.clip((delta - 6.5) / 15.5, 0.0, 1.0)
-        # Smoothly dilate & feather motion mask so moving edges blend invisibly
-        m_u8 = (motion_small * 255.0).astype(np.uint8)
-        m_img = (
-            Image.fromarray(m_u8, mode="L")
-            .filter(ImageFilter.MaxFilter(size=3))
-            .filter(ImageFilter.GaussianBlur(radius=3.5))
-            .resize((tw, th), Image.Resampling.BILINEAR)
-        )
-        motion = (np.asarray(m_img, dtype=np.float32) / 255.0)[..., None]
+        # Measure real per-pixel displacement vs frame 0 WITHOUT erasing subtle motion:
+        # only fade out the static high-frequency sharpening where strong displacement occurs (>22/255)
+        raw_delta = np.max(np.abs(ft_hr - f0_hr), axis=2)
+        detail_weight = np.clip(1.0 - (raw_delta - 12.0) / 28.0, 0.0, 1.0)[..., None]
 
-        ft_hr = np.asarray(fr.resize((tw, th), Image.Resampling.LANCZOS), dtype=np.float32)
-        ft_matched = np.clip(ft_hr + lowfreq_corr, 0.0, 255.0)
-
-        blended = (1.0 - motion) * orig_hr + motion * ft_matched
-        out_frames.append(Image.fromarray(np.clip(blended, 0.0, 255.0).astype(np.uint8), mode="RGB"))
+        enhanced = ft_hr + lowfreq_corr + (detail_weight * missing_hf)
+        out_frames.append(Image.fromarray(np.clip(enhanced, 0.0, 255.0).astype(np.uint8), mode="RGB"))
 
     return out_frames
 
@@ -239,37 +221,38 @@ def default_motion_for_category(category):
     cat = (category or "").strip().lower()
     if cat in ("forest", "wilds", "wilderness", "jungle", "swamp"):
         return (
-            "Gentle wind sways the treetops and rustles leaves across the canopies, "
-            "a couple of tiny birds glide slowly across the clearing casting subtle shadows on the grass, "
-            "and soft dappled sunlight shifts gently"
+            "A steady breeze visibly sways the tree canopies and rustles green and autumn leaves back and forth, "
+            "several small woodland birds fly smoothly across the clearing casting moving shadows across the grass, "
+            "and dappled sunlight shifts gently through the branches"
         )
     if cat in ("dungeon", "cave", "crypt", "underdark"):
         return (
-            "Soft warm torchlight gently flickers against stone walls, tiny dust motes drift slowly "
-            "through the air, and subtle wisps of cool mist curl quietly across the floor"
+            "Warm torchlight visibly flickers and dances across stone walls, glowing dust motes drift slowly "
+            "through the air, and soft wisps of cool mist curl across the stone floor"
         )
     if cat in ("town", "tavern", "village", "city", "castle"):
         return (
-            "Light wind gently moves banners and foliage, faint wisps of chimney smoke drift across the roofs, "
-            "and tiny birds glide calmly overhead"
+            "A steady breeze flutters cloth banners and sways foliage, curling wisps of chimney smoke drift across the roofs, "
+            "and small birds fly smoothly overhead casting moving shadows"
         )
     if cat in ("water", "coast", "ship", "sea", "river"):
         return (
-            "Gentle ripples and shimmering light reflections flow smoothly across the water surface, "
-            "while soft sea breeze sways nearby foliage"
+            "Sparkling ripples and flowing currents move visibly across the water surface "
+            "while a steady breeze sways nearby grass and foliage"
         )
     if cat in ("winter", "snow", "ice", "arctic"):
         return (
-            "Fine snowflakes drift lazily across the scene on a gentle winter breeze "
-            "while soft cold mist shifts quietly over the ground"
+            "Snowflakes drift visibly across the scene on a winter breeze "
+            "while thin wisps of cold mist sweep softly across the snow"
         )
     if cat in ("scifi", "space", "ship-deck", "cyberpunk"):
         return (
-            "Subtle indicator lights softly pulse along consoles and faint atmospheric haze drifts slowly across the deck"
+            "Console indicator lights pulse smoothly, soft steam vents drift across the deck, "
+            "and subtle energy glows shimmer gently"
         )
     return (
-        "Gentle natural breeze softly sways any foliage or loose fabric in the scene, "
-        "tiny dust motes or distant birds drift calmly overhead, and ambient lighting breathes subtly"
+        "A steady natural breeze visibly sways foliage and cloth in the scene, "
+        "small birds and drifting dust motes glide across the open space, and ambient lighting shifts softly"
     )
 
 
@@ -277,16 +260,15 @@ def build_motion_prompts(user_prompt, category=""):
     clean = (user_prompt or "").strip()
     if not clean:
         clean = default_motion_for_category(category)
+    # Keep positive prompt action-forward (never spam "static/motionless/unchanged" in positive prompt,
+    # which causes smaller video models like LTX-0.9.5 to freeze the entire video!)
     positive = (
-        f"Locked-off static overhead bird's-eye top-down 2D battlemap view. {clean}. "
-        "The camera stays completely fixed and motionless from directly above with zero panning, "
-        "zero zooming, and zero tilting; the ground, rocks, and architecture remain completely solid "
-        "and unchanged while only natural ambient elements move smoothly."
+        f"Fixed overhead top-down view. {clean}. "
+        "Smooth, clearly visible natural living motion across the scene while the overhead camera stays steady."
     )
     negative = (
         "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain, "
-        "melting ground, crawling dots, flickering noise, camera movement, panning, zooming, "
-        "tilting, rotating, shaky camera, text, watermark"
+        "camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark"
     )
     return positive, negative
 
@@ -382,19 +364,19 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
                 pass
 
     fps = 24
-    # Use higher native resolution on 16-24 GB GPUs (LTX-Video 0.9.5 supports up to 1216x704, multiples of 32!)
-    if vram_gb >= 20:
-        max_long, max_short = 1088, 704
-    elif vram_gb >= 14:
-        max_long, max_short = 896, 576
+    # Keep LTX-Video 0.9.5 (2B) in its proven active-motion sweet spot (832x544 / 768x512, multiples of 32):
+    # pushing 2B LTX above ~960px with 120+ frames causes temporal attention to collapse into frozen frames!
+    # Final output still gets crisp HD sharpness via preserve_battlemap_sharpness().
+    if vram_gb >= 14:
+        max_long, max_short = 832, 544
     else:
         max_long, max_short = 768, 512
     w, h = compute_video_dims(init_img.width, init_img.height, max_long, max_short, 32)
-    # Generate ~25% extra frames so half-split xfade loop still hits requested duration cleanly
+    # Generate ~22% extra frames so half-split xfade loop hits requested duration cleanly
     target_sec = max(2.5, min(6.0, float(args.duration_sec or 4.0)))
-    raw_frames = int(round(target_sec * 1.25 * fps))
-    num_frames = max(65, min(161, ((raw_frames - 1) // 8) * 8 + 1))
-    steps = max(28, min(50, int(args.steps or 40)))
+    raw_frames = int(round(target_sec * 1.22 * fps))
+    num_frames = max(65, min(145, ((raw_frames - 1) // 8) * 8 + 1))
+    steps = max(28, min(48, int(args.steps or 36)))
 
     resized = init_img.resize((w, h), Image.Resampling.LANCZOS)
     gen = None
@@ -410,7 +392,7 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
         "height": h,
         "num_frames": num_frames,
         "num_inference_steps": steps,
-        "guidance_scale": 3.0,
+        "guidance_scale": 3.5,
         # Critical for LTX-Video 0.9.5 timestep-aware VAE decoder: prevents smudge/blur & speckled cliff artifacts!
         "decode_timestep": 0.05,
         "decode_noise_scale": 0.025,
