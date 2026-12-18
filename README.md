@@ -48,37 +48,52 @@ layer for real tabletops, built around two dedicated modes inside one app:
 | **Board Games** | Physical board games (*Nemesis*, *Nemesis: Lockdown*, *Frostpunk*, or any custom board) | Room-fitted animations, weather, alarms, fires, lights, backdrops, and sound — plus optional camera auto-alignment, piece-reactive effects, and an AI Intruder Player for Nemesis |
 | **Tabletop RPGs &amp; Wargames** | *D&amp;D*, *Pathfinder*, skirmish games, and tabletop wargaming with real miniatures &amp; 3D terrain | Static or looping video battlemaps, Fog of War, animated FX brushes (fire, ice, blood, arcane, water, poison, smoke), physical-scale measurements &amp; spell templates (inches/cm), terrain cutouts, built-in map discovery, and optional 100% local GPU AI map tools |
 
+### Board Games at a glance
+
 <table>
   <tr>
     <td align="center" width="50%">
-      <strong>Board Games</strong><br />
       <img
         src="readme-assets/example_board.gif"
-        width="235"
+        width="250"
         alt="Nemesis live camera-reactive tabletop scene: moving a physical fire token extinguishes the projected fire and ignites it in the new room"
       />
+      <br />
+      <sub><strong>Nemesis</strong> — camera-reactive fire and room effects on the physical board</sub>
+    </td>
+    <td align="center" width="50%">
       <img
         src="readme-assets/example_board_frostpunk.gif"
-        width="235"
+        width="250"
         alt="Frostpunk tabletop scene with projected snowstorm and glowing generator tower"
       />
       <br />
-      <sub>Room animations, weather, and camera-reactive effects on physical game boards</sub>
+      <sub><strong>Frostpunk</strong> — projected snowstorm and glowing generator tower</sub>
     </td>
+  </tr>
+</table>
+
+### Tabletop RPGs &amp; Wargames at a glance
+
+<table>
+  <tr>
     <td align="center" width="50%">
-      <strong>Tabletop RPGs &amp; Wargames</strong><br />
       <img
         src="readme-assets/rpg-fog-fx.gif"
-        width="235"
+        width="420"
         alt="Tabletop RPG battlemap projected onto a real table with physical miniatures, live Fog of War reveal, and painted Fire, Ice, Blood, and Arcane FX"
       />
+      <br />
+      <sub><strong>Fog of War &amp; FX Brush</strong> — reveal areas and paint live effects around real miniatures</sub>
+    </td>
+    <td align="center" width="50%">
       <img
         src="readme-assets/rpg-tools-scale.gif"
-        width="235"
+        width="420"
         alt="Calibrated physical-scale spell radius, cone template, black 3D terrain cutout, and live inch measurement projected onto a real table"
       />
       <br />
-      <sub>Battlemaps, Fog of War, live FX brushes, and physical-scale templates under real miniatures</sub>
+      <sub><strong>Physical-scale tools</strong> — real-world inch/cm spell templates, 3D terrain cutouts, and ruler</sub>
     </td>
   </tr>
 </table>
@@ -95,13 +110,29 @@ Everything runs in two synced browser views served from your PC:
   display) connected to the projector. No controls or menus, only the calibrated
   projection fitted cleanly to your table or board.
 
-All open browsers stay in sync in real time, so a GM on a tablet and players on
-phones can interact with the table at the same time.
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./readme-assets/tab_animations.gif" width="420" alt="Control dashboard view" />
+      <br />
+      <sub><strong>Control dashboard</strong> (<code>/</code>)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./readme-assets/output_mode.gif" width="420" alt="Fullscreen projector output view" />
+      <br />
+      <sub><strong>Projector output view</strong> (<code>/output</code>)</sub>
+    </td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="./readme-assets/rpg-multi-device.gif" width="460" alt="Live-synced tablet dashboard and smartphone fullscreen touch view controlling effects on the same battlemap" />
-  <img src="./readme-assets/output_mode.gif" width="270" alt="Fullscreen projector output view" />
-</p>
+All open browsers stay in sync in real time, so a GM on a tablet and players on
+phones can interact with the table at the same time:
+
+<div align="center">
+  <img src="./readme-assets/rpg-multi-device.gif" width="640" alt="Live-synced tablet dashboard and smartphone fullscreen touch view controlling effects on the same battlemap" />
+  <br />
+  <sub><em>Live-synced tablet dashboard and smartphone fullscreen touch view over local Wi-Fi.</em></sub>
+</div>
 
 ### Watch it in action
 
@@ -157,7 +188,7 @@ Click any preview to watch the full demo videos and write-ups on Reddit:
 Switch to the built-in **Wargame / RPG** board to turn your physical gaming
 table into a projected battlemap surface for real miniatures and 3D terrain.
 
-### Fog of War &amp; animated FX Brushes
+### Fog of War, animated FX Brushes &amp; live table camera
 
 - **Live Fog of War.** Cover the whole map in one tap, reveal rooms as players
   explore, or re-hide explored areas. Supports **Classic** fog and animated
@@ -170,10 +201,6 @@ table into a projected battlemap surface for real miniatures and 3D terrain.
   turn on **Live camera** so your physical miniatures appear live behind the
   dashboard canvas — making it effortless to reveal fog or drop effects right
   next to real minis without guessing positions.
-
-<div align="center">
-  <img src="./readme-assets/rpg-fog-fx.gif" width="560" alt="Live tabletop recording showing Fog of War reveal, Arcane fog, and Fire, Ice, Blood, and Arcane FX brushes painted around real miniatures" />
-</div>
 
 ### Physical-scale tabletop tools &amp; 3D terrain cutouts
 
@@ -190,11 +217,7 @@ every overlay matches real-world dimensions:
   project pure black over physical 3D buildings, hills, or dungeon walls so they
   stay clean and readable without projected map glare.
 
-<div align="center">
-  <img src="./readme-assets/rpg-tools-scale.gif" width="560" alt="Live tabletop recording showing a calibrated 6-inch Radius template, 8-inch Cone, black 3D terrain Cutout, and live inch measurement" />
-</div>
-
-### Battlemap Library, looping video maps &amp; online discovery
+### Battlemap Library, Online Discovery &amp; Optional Local GPU AI
 
 - **Images and looping videos.** Upload your own JPG, PNG, WebP, MP4, or WebM
   battlemaps, organize them by category, favorite frequently used maps, preview
@@ -204,35 +227,34 @@ every overlay matches real-world dimensions:
   Logos**, **Dice Grimorium**, and Reddit (`r/battlemaps`, `r/dndmaps`,
   `r/FantasyMaps`, `r/Star_Wars_Maps`, `r/dungeondraft`, including animated
   video maps), or import from a direct URL or custom JSON/GitHub catalog.
+- **Optional 100% local GPU AI (Settings → AI).** Strictly opt-in — nothing is
+  downloaded unless you install a model, no cloud fees or mandatory accounts:
+  - **Create with AI:** Generate brand-new top-down 2D battlemaps from a prompt
+    (`FLUX.2 Klein 4B` / `9B`).
+  - **AI Inpainting Editor:** Paint a brush or rectangle mask over any area of a
+    map and describe what to add or change (e.g., a graveyard, crater, or
+    collapsed bridge); saves non-destructively as a new version with
+    before/after switching (`FLUX.2 Klein 4B/9B`, `Qwen-Image-Edit 2511`).
+  - **Video Animator:** Turn static battlemaps into seamless looping ambient
+    videos (`Wan 2.2 TI2V-5B`, `Wan 2.2 I2V-A14B`, `LTX-Video 0.9.5`).
+  - Automatic GPU &amp; VRAM check, disk-space estimates on every model card,
+    Draft / Balanced / High Detail speed presets, and customizable system &amp;
+    negative prompts.
 
-<div align="center">
-  <img src="./readme-assets/rpg-library-discovery.gif" width="600" alt="Looping animated battlemap projected on the table, Battlemap Library grid with hover video previews, and built-in Reddit battlemap discovery" />
-</div>
-
-### Optional 100% local GPU AI (Create, Edit &amp; Animate)
-
-> [!NOTE]
-> **Strictly opt-in and runs 100% locally on your own GPU.** Nothing is
-> downloaded unless you install a model under **Settings → AI**. No cloud
-> subscriptions, no per-image fees, and all generated maps stay on your PC.
-
-- **Battlemap Create with AI.** Describe any scene and generate a fresh
-  top-down 2D battlemap directly into your library (`FLUX.2 Klein 4B` or `9B`).
-- **Battlemap AI Editor (Inpainting).** Paint a brush or rectangle mask over any
-  area of an existing battlemap and describe what should change (e.g., a
-  graveyard, crater, or collapsed bridge). Results save non-destructively as new
-  map versions so you can switch between original and edited maps anytime
-  (`FLUX.2 Klein 4B/9B`, `Qwen-Image-Edit 2511`).
-- **Battlemap Animator (Image-to-Video).** Turn static battlemaps into seamless
-  looping ambient videos (`Wan 2.2 TI2V-5B`, `Wan 2.2 I2V-A14B`, `LTX-Video
-  0.9.5`).
-- **Beginner-friendly setup.** Automatic GPU &amp; VRAM check, disk-space
-  estimates on every model card, Draft / Balanced / High Detail speed presets,
-  and optional customizable system &amp; negative prompts.
-
-<div align="center">
-  <img src="./readme-assets/rpg-local-ai.gif" width="600" alt="Local GPU AI inpainting adding a graveyard to a forest battlemap with before/after switching, followed by generating a stone temple map and projecting it onto the table" />
-</div>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./readme-assets/rpg-library-discovery.gif" width="420" alt="Looping animated battlemap projected on the table, Battlemap Library grid with hover video previews, and built-in Reddit battlemap discovery" />
+      <br />
+      <sub><strong>Battlemap Library &amp; Discovery</strong> — looping video maps, categories, and built-in <code>r/battlemaps</code> search</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./readme-assets/rpg-local-ai.gif" width="420" alt="Local GPU AI inpainting adding a graveyard to a forest battlemap with before/after switching, followed by generating a stone temple map and projecting it onto the table" />
+      <br />
+      <sub><strong>Optional 100% Local GPU AI</strong> — non-destructive inpainting and prompt-to-battlemap generation</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -250,30 +272,13 @@ out of the box:
 - **Create any custom board.** Upload a photo or scan of any board game, draw
   your own room polygons, and group rooms into **clusters** so one tap triggers
   multiple areas at once.
-  <div align="center">
-  <img src="./readme-assets/edit_polygons.gif" width="75%" alt="Room polygon editor" />
-  </div>
 - **Browser alignment grid.** Drag, rotate, and scale the projection grid until
   it lines up with your physical board. Profiles are saved per board, and corner
   handles stay reachable inside the screen even when zoomed in far.
-  <div align="center">
-  <img src="./readme-assets/align_mode.gif" width="75%" alt="Browser alignment grid mode" />
-  </div>
-- **Phone-friendly dashboard &amp; Fullscreen touch control.** Trigger rooms,
-  adjust speed, opacity, and volume, and manage active effects from one screen.
-  <div align="center">
-  <img src="./readme-assets/tab_animations.gif" alt="Control dashboard on mobile" />
-  </div>
-- **Animation editor.** Combine built-in effects with your own GIF, MP4, and
-  audio uploads. Effects are organized into Room, Inside, and Outside lists with
-  drag-and-drop sorting.
-  <div align="center">
-  <img src="./readme-assets/edit_animations.gif" width="75%" alt="Animation editor" />
-  </div>
-- **Built-in effects.** Generated directly in the browser without video files,
-  so they stay sharp at any size and play smoothly: **Snow** and **Snowstorm**
-  (density, speed, flake size), **City Workers** (count, size, lighting),
-  **Heat**, scanners, alarms, hull flicker, solid color, and parallax space.
+- **Animation editor &amp; built-in effects.** Combine built-in procedural
+  effects (**Snow**, **Snowstorm**, **City Workers**, **Heat**, scanners,
+  alarms, hull flicker, solid color, parallax space) with your own GIF, MP4, and
+  audio uploads organized into Room, Inside, and Outside lists.
 - **Fades, live tweaking &amp; playback modes.** Add fade-in/fade-out to any
   animation, tweak running built-in effects live from the Active Animations
   list, and play any GIF or MP4 in loop, play-once, freeze-on-last-frame,
@@ -284,6 +289,27 @@ out of the box:
   draggable or camera-tracked pieces like the Lockdown Elevator.
 - **Board export &amp; import.** Export an entire board (artwork, rooms,
   animations, and sounds) into a single `.zip` file to back up or share.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./readme-assets/align_mode.gif" width="420" alt="Browser alignment grid mode" />
+      <br />
+      <sub><strong>Browser alignment grid</strong> — fit the projection precisely to any physical board</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./readme-assets/edit_polygons.gif" width="420" alt="Room polygon editor" />
+      <br />
+      <sub><strong>Room polygon editor</strong> — trace rooms, play areas, and clusters</sub>
+    </td>
+  </tr>
+</table>
+
+<div align="center">
+  <img src="./readme-assets/edit_animations.gif" width="600" alt="Animation editor" />
+  <br />
+  <sub><em>Animation editor — combine built-in procedural effects with custom GIF, MP4, and audio files.</em></sub>
+</div>
 
 ---
 
@@ -298,6 +324,10 @@ out of the box:
 - **Unified `Settings → AI` hub.** Organizes all optional AI modules by game
   mode — **Board Games** (*AI Intruder Player* and *Piece Recognition*) and
   **Wargames / RPG** (*Battlemap Animator* and *Battlemap Create &amp; Edit*).
+- **One-click bug-report logs (`Settings → System → Diagnostics`).** Export
+  recent server logs, previous-session crash logs, captured browser errors, and
+  a system snapshot as a single redacted `.zip` archive to attach to GitHub
+  issues.
 - **One-click updates.** Check and install new GitHub releases straight from the
   dashboard.
 
@@ -341,9 +371,11 @@ Recognition** (defaults automatically to the **most recent** installed model).
   to inspect the live camera feed, zoom in, filter detected pieces by type, and
   check track readings.
 
-![Game observations showing miniatures and tokens on a real Nemesis table and the round counter at 9, 1, and 0](readme-assets/camera-recognition.gif)
-
-*Recorded sequences from a real Nemesis table with live detections under active projection and track readings in the sidebar.*
+<div align="center">
+  <img src="readme-assets/camera-recognition.gif" width="760" alt="Game observations showing miniatures and tokens on a real Nemesis table and the round counter at 9, 1, and 0" />
+  <br />
+  <sub><em>Recorded sequences from a real Nemesis table with live detections under active projection and track readings in the sidebar.</em></sub>
+</div>
 
 ### AI Intruder Player (Nemesis only, optional)
 
@@ -357,10 +389,10 @@ TT-Beamer includes an optional AI opponent that plays the official *Intruder
 Player* variant (Rulebook p. 27) directly on the table:
 
 <div align="center">
-  <img src="readme-assets/ai-xeno-player.gif" width="576" alt="Live tabletop demo of the AI Intruder Player: dropping a red cube triggers a projected board scan, the AI highlights Intruder movement and special-effect targets directly on the Nemesis Lockdown board, and scans physical Event cards laid on the table" />
+  <img src="readme-assets/ai-xeno-player.gif" width="600" alt="Live tabletop demo of the AI Intruder Player: dropping a red cube triggers a projected board scan, the AI highlights Intruder movement and special-effect targets directly on the Nemesis Lockdown board, and scans physical Event cards laid on the table" />
+  <br />
+  <sub><em>Live play on Nemesis: Lockdown: dropping a red cube scans the board, the AI projects its chosen card and highlights Intruder moves directly on the board, and scans physical Event cards placed in the projected slots.</em></sub>
 </div>
-
-*Live play on Nemesis: Lockdown: dropping a red cube scans the board, the AI projects its chosen card and highlights Intruder moves directly on the board, and scans physical Event cards placed in the projected slots.*
 
 - **Reads the board and remembers the match.** Combines overhead camera photos,
   detected pieces, and the Intruder/Event card decks across the full game to
@@ -455,7 +487,7 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 |---|---|
 | [**INSTALL.md**](docs/INSTALL.md) | One-click launcher, manual setup, troubleshooting |
 | [**USAGE.md**](docs/USAGE.md) | Projection alignment, dashboard &amp; settings, animation editor, camera triggers, AI Intruder Player, export/import |
-| [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts (`loop_video.sh`, `projection_mapper.py`), manual Pi/camera setup, vision overrides, and diagnostics |
+| [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts (`loop_video.sh`, `projection_mapper.py`), manual Pi/camera setup, vision overrides, and diagnostic log bundles |
 | [**BOARD-VISION.md**](docs/BOARD-VISION.md) | Training the camera recognition model and submitting labeled photos |
 
 [Nemesis camera dataset on Hugging Face](https://huggingface.co/datasets/McFredward/tt-beamer-nemesis-board-vision)
@@ -509,7 +541,8 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 
 Architecture notes and past design decisions live under `.planning/phases/`.
 For bug reports or ideas, open a
-[GitHub issue](https://github.com/McFredward/TableTop-Beamer/issues) or message
-**McFredward** on Discord.
+[GitHub issue](https://github.com/McFredward/TableTop-Beamer/issues) (attach the
+`.zip` archive from **Settings → System → Diagnostics → Download Diagnostic
+Logs**) or message **McFredward** on Discord.
 
 [GNU General Public License v3.0](LICENCE)

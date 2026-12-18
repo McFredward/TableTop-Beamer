@@ -1,0 +1,58 @@
+name: Bug report
+description: Report a problem or unexpected behavior in TableTop Beamer
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! To help reproduce and fix it quickly, please attach your **Diagnostic Logs** archive from the app:
+        1. Open **Settings -> System -> Diagnostics** in TableTop Beamer.
+        2. Click **Download Diagnostic Logs (.zip)**.
+        3. Drag and drop the `.zip` file into the description below (API keys, tokens, passwords, and local usernames are removed automatically).
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode / Area
+      options:
+        - Board Games (Nemesis / Lockdown / Frostpunk / Custom)
+        - Tabletop RPGs & Wargames (Battlemaps / Fog / FX / Tools)
+        - Local GPU AI (Battlemap Create / Inpaint / Video Animator)
+        - Camera / Calibration / Piece Recognition
+        - AI Intruder Player (Nemesis)
+        - Raspberry Pi Output / Streaming / Audio
+        - Installation / Launcher / Updater
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Briefly describe what went wrong and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See error ...
+
+  - type: input
+    id: version
+    attributes:
+      label: TableTop Beamer version & OS
+      placeholder: "e.g., v2.3.0 on Windows 11 + Raspberry Pi 5"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostic logs (.zip) or screenshots
+      description: Drag and drop the `tt-beamer-diagnostics-*.zip` file from Settings -> System -> Diagnostics here (or paste any error message if the server could not start).

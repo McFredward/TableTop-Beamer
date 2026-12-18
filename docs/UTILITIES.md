@@ -316,6 +316,25 @@ For training datasets and EdgeCrafter fine-tuning steps, see
 
 Intended for troubleshooting and bug reports, not normal play.
 
+### One-click diagnostic log bundle (bug reports)
+
+Open **Settings → System → Diagnostics** and click **Download Diagnostic Logs
+(.zip)** (or fetch `GET /api/diagnostics/bundle` directly). The archive contains:
+
+- `system-summary.json` — TT-Beamer version, OS, Node.js version, memory,
+  active board, camera/Pi status, and Piece Recognition model status.
+- `server-console-buffer.log` — recent in-memory server console output.
+- `start.log` / `start.log.err` — current session launcher logs.
+- `start.previous.log` / `start.previous.log.err` — preserved logs from the
+  previous session (useful after a crash and restart).
+- `client-browser-errors.jsonl` — uncaught browser errors, promise rejections,
+  and key playback/sync warnings automatically forwarded from `/` and `/output`.
+- `live-sync.tail.jsonl` — recent tail of `logs/live-sync.jsonl`.
+- `vision-settings.json` — sanitized `.vision/settings.json` (if present).
+
+API keys, HuggingFace/GitHub tokens, Bearer headers, passwords, and local OS
+usernames are redacted automatically before creating the archive.
+
 ### Server diagnostic endpoints
 
 - **`GET /api/diag/ssr-screenshot`** — returns a JPEG of what the server's

@@ -598,8 +598,19 @@ if (-not (Test-PortBindable -ProbePort $Port)) {
   Write-Host ("[start]   -> shifted to free port {0}. Dashboard URLs updated." -f $Port) -ForegroundColor Green
 }
 
-# Truncate log so the user sees only this session's output.
+# Preserve previous session logs for crash/bug-report diagnostics before starting fresh.
+$LogsDir = Join-Path $ScriptDir 'logs'
+if (-not (Test-Path -LiteralPath $LogsDir)) {
+  New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null
+}
+if ((Test-Path -LiteralPath $LogFile) -and ((Get-Item -LiteralPath $LogFile).Length -gt 0)) {
+  Copy-Item -LiteralPath $LogFile -Destination (Join-Path $LogsDir 'start.previous.log') -Force -ErrorAction SilentlyContinue
+}
+if ((Test-Path -LiteralPath "$LogFile.err") -and ((Get-Item -LiteralPath "$LogFile.err").Length -gt 0)) {
+  Copy-Item -LiteralPath "$LogFile.err" -Destination (Join-Path $LogsDir 'start.previous.log.err') -Force -ErrorAction SilentlyContinue
+}
 "" | Set-Content -LiteralPath $LogFile
+"" | Set-Content -LiteralPath "$LogFile.err"
 
 $env:PORT = $Port
 $env:TT_BEAMER_UPDATE_LAUNCHER = '1'
