@@ -1170,6 +1170,9 @@ function detectClassicDashboardContent() {
 function shouldDockModularTools() {
   if (!hasDashboardTools()) return false;
   if (activeBoardId === BUILTIN_WARGAME_ID) return true;
+  const cat = String(snapshot?.config?.gameCategory || "").trim().toLowerCase();
+  if (cat === "boardgame") return false;
+  if (cat === "wargame" || cat === "rpg") return true;
   const { hasRoomAnims, hasInsideAnims, hasOutsideAnims } = detectClassicDashboardContent();
   return !hasRoomAnims && !hasInsideAnims && !hasOutsideAnims;
 }
@@ -1306,7 +1309,7 @@ function syncTouchStageLock() {
   }
   if (mobileStageSize === "tall") document.body.dataset.platformStageSize = "tall";
   else delete document.body.dataset.platformStageSize;
-  const inAlign = document.body.classList.contains("align-mode");
+  const inAlign = document.body.classList.contains("align-mode-active");
   const fsActive = Boolean(mobileFullscreenStage && !isOutputOrSsrPage() && !inAlign);
   const classicFs = Boolean(fsActive && !(hasDashboardTools() && shouldDockModularTools()));
   document.body.classList.toggle("platform-mobile-fullscreen-stage", fsActive);
@@ -1317,7 +1320,7 @@ function syncTouchStageLock() {
 }
 
 function setMobileFullscreenStage(enabled) {
-  const inAlign = typeof document !== "undefined" && document.body?.classList.contains("align-mode");
+  const inAlign = typeof document !== "undefined" && document.body?.classList.contains("align-mode-active");
   const next = Boolean(enabled) && !isOutputOrSsrPage() && !inAlign;
   if (mobileFullscreenStage === next) return;
   mobileFullscreenStage = next;
@@ -1348,7 +1351,7 @@ function renderMobileStageChrome() {
   let fsDock = document.getElementById("platform-fs-dock");
 
   // Never show Dashboard stage chrome / Fullscreen buttons on /output/ or /ssr projector views or during Align Mode!
-  const inAlign = document.body?.classList.contains("align-mode");
+  const inAlign = document.body?.classList.contains("align-mode-active");
   if (isOutputOrSsrPage() || inAlign) {
     if (mobileFullscreenStage) {
       mobileFullscreenStage = false;
@@ -1449,15 +1452,16 @@ function renderMobileStageChrome() {
 
     const hasRunning = detectClassicDashboardContent().hasRunningAnims;
     if (stopAllBtn && hasRunning) {
+      const isArmed = stopAllBtn.classList.contains("is-armed");
       const fsClearAll = document.createElement("button");
       fsClearAll.id = "platform-fs-clear-all-btn";
       fsClearAll.type = "button";
-      fsClearAll.className = "platform-stage-pill";
-      fsClearAll.textContent = "Clear All";
-      fsClearAll.title = "Stop all running animations";
+      fsClearAll.className = isArmed ? "platform-stage-pill is-armed is-danger" : "platform-stage-pill";
+      fsClearAll.textContent = isArmed ? "Confirm Clear All" : "Clear All";
+      fsClearAll.title = isArmed ? "Click again to stop all running animations" : "Stop all running animations";
       fsClearAll.addEventListener("click", () => {
         stopAllBtn.click();
-        setTimeout(() => renderMobileStageChrome(), 60);
+        setTimeout(() => renderMobileStageChrome(), 40);
       });
       topActions.append(fsClearAll);
     }
@@ -6287,6 +6291,9 @@ const api = {
     clearPendingMeasure();
     selectObject(null);
     window.TT_BEAMER_DASHBOARD_UNDO?.setActiveBoardId?.(boardId);
+    if (changed && boardId !== BUILTIN_WARGAME_ID && liveCamera.isEnabled()) {
+      liveCamera.setEnabled(false);
+    }
     liveCamera.invalidateMap();
     syncBuiltinWargameBoardGuards();
     syncDashboardToolButtonVisibility();
@@ -6343,15 +6350,24 @@ if (typeof window !== "undefined") {
       mo.observe(controlPanel, { attributes: true, attributeFilter: ["data-active-view"] });
     }
     if (document.body) {
-      let lastInAlign = document.body.classList.contains("align-mode");
+      let lastInAlign = document.body.classList.contains("align-mode-active");
       const bodyAlignObs = new MutationObserver(() => {
-        const curInAlign = document.body.classList.contains("align-mode");
+        const curInAlign = document.body.classList.contains("align-mode-active");
         if (curInAlign !== lastInAlign) {
           lastInAlign = curInAlign;
           renderMobileStageChrome();
         }
       });
       bodyAlignObs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    }
+    const stopAllEl = document.getElementById("stop-all");
+    if (stopAllEl) {
+      const stopObs = new MutationObserver(() => {
+        if (mobileFullscreenStage && !shouldDockModularTools()) {
+          renderMobileStageChrome();
+        }
+      });
+      stopObs.observe(stopAllEl, { attributes: true, attributeFilter: ["class"], childList: true, characterData: true, subtree: true });
     }
     const quickPanel = document.getElementById("quick-mode-panel");
     if (quickPanel) {

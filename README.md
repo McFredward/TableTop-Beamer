@@ -168,7 +168,7 @@ Works with any board game you set up, plus ready-to-use boards out of the box:
 - **Export and import.** Export an entire board (artwork, rooms, animations, and
   sounds) into a single `.zip` file to back up or move to another PC.
 - **Raspberry Pi management and live streaming.** Launch `/output/` fullscreen
-  on the Pi from **Projection → Pi output** (including browser refresh and Pi
+  on the Pi from **Projection → Pi control** (including browser refresh and Pi
   restart), install GitHub release updates with one click, and automatically
   drop MP4 animations to 480p if frame drops occur (switching back to full
   quality once load drops).
@@ -302,7 +302,7 @@ TT-Beamer is running.
 ```
 
 **Adding the Raspberry Pi & camera:** Connect the Pi to the projector and USB
-camera, then open **Projection → Pi output** on the server PC. Pair the Pi over
+camera, then open **Projection → Pi control** on the server PC. Pair the Pi over
 SSH from the dialog, or copy the **Manual setup command** into the Pi terminal.
 This opens the projection fullscreen and adds **TT-Beamer Output** to the Pi's
 application menu. For Nemesis camera features, clear the board, run

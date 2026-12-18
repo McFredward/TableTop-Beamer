@@ -458,8 +458,13 @@
 
   function isEditorBoardWargame() {
     const boardId = String(getEditorBoardId() || "").trim();
-    const boardObj = Array.isArray(ctx.state?.boards) ? ctx.state.boards.find(b => b?.id === boardId) : null;
-    return boardId === "wargame" || boardObj?.gameCategory === "wargame";
+    const boards = typeof ctx.getBoards === "function" ? ctx.getBoards() : [];
+    const boardObj = typeof ctx.getBoard === "function"
+      ? ctx.getBoard(boardId)
+      : (Array.isArray(boards) ? boards.find(b => b?.id === boardId) : null);
+    const cat = String(boardObj?.platform?.gameCategory || boardObj?.gameCategory || "").trim().toLowerCase();
+    if (cat === "boardgame") return false;
+    return boardId === "wargame" || cat === "wargame" || cat === "rpg";
   }
 
   function renderScopeTabs() {

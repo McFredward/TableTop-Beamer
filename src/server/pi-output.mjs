@@ -418,7 +418,7 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
           }
         }
         const outcome = fallbackRefresh
-          ? "refreshed-browser (sign in once in Pi output to enable USB-level reset)"
+          ? "refreshed-browser (sign in once under Projection → Pi control to enable USB-level reset)"
           : (res?.camera ? `${res.camera.status}${res.camera.device ? " " + res.camera.device : ""}` : "restarted");
         onStateChange?.({ active: false, outcome });
         return {

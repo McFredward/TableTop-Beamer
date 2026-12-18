@@ -158,6 +158,8 @@ if (!isFinalOutput) {
   let rulesBoardId = null;
   let rulesBoardSnapshot = null;
   let rulesBoardLoading = false;
+  let rulesBoardFailedId = null;
+  let rulesBoardError = "";
   let liveCameraConnected = null;
   let localAuditionCtx = null;
   let activeAuditionHandle = null;
@@ -440,13 +442,25 @@ if (!isFinalOutput) {
     }
 
     rulesBoardLoading = true;
+    rulesBoardError = "";
     try {
       const snap = await apiJson(`/api/xeno-ai/state?boardId=${encodeURIComponent(targetId)}`);
       if (rulesBoardId === targetId) {
-        rulesBoardSnapshot = snap ? { ...snap, boardId: snap.boardId || targetId } : null;
+        if (snap?.supported) {
+          rulesBoardSnapshot = { ...snap, boardId: snap.boardId || targetId };
+          rulesBoardFailedId = null;
+        } else {
+          rulesBoardSnapshot = null;
+          rulesBoardFailedId = targetId;
+          rulesBoardError = "Rules configuration is unavailable for this board.";
+        }
       }
       return rulesBoardSnapshot;
-    } catch {
+    } catch (err) {
+      if (rulesBoardId === targetId) {
+        rulesBoardFailedId = targetId;
+        rulesBoardError = err?.message || "Could not load Nemesis & Lockdown rules.";
+      }
       return null;
     } finally {
       rulesBoardLoading = false;
@@ -469,10 +483,15 @@ if (!isFinalOutput) {
       if (isXenoAiSupportedBoard(activeId)) {
         rulesBoardId = activeId;
         rulesBoardSnapshot = { ...latestSnapshot, boardId: activeId };
+        rulesBoardFailedId = null;
+        rulesBoardError = "";
       }
     }
     if (aiSettingsPage) aiSettingsPage.hidden = false;
     document.body.setAttribute("data-ai-settings-open", "true");
+    if (fromDashboard || startStep !== null) {
+      window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("xeno");
+    }
     syncInteractiveHudOverlay();
     renderSetupBanner();
     renderTopbarStatus();
@@ -3057,11 +3076,25 @@ if (!isFinalOutput) {
     } else {
       const note = document.createElement("p");
       note.className = "settings-hint";
+      const failed = Boolean(rulesBoardFailedId && rulesBoardFailedId === effectiveRulesBoardId);
       note.textContent = rulesBoardLoading
         ? "Loading Nemesis & Lockdown rules…"
-        : "Loading Nemesis & Lockdown board configuration…";
+        : (failed
+          ? (rulesBoardError || "Could not load Nemesis & Lockdown rules.")
+          : "Loading Nemesis & Lockdown board configuration…");
       rulesBox.append(note);
-      if (!rulesBoardLoading && effectiveRulesBoardId) {
+      if (failed && !rulesBoardLoading) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "rd-btn rd-btn-ghost";
+        retryBtn.textContent = "Retry";
+        retryBtn.addEventListener("click", () => {
+          rulesBoardFailedId = null;
+          rulesBoardError = "";
+          void ensureRulesBoardSnapshot(effectiveRulesBoardId, { force: true });
+        });
+        rulesBox.append(retryBtn);
+      } else if (!rulesBoardLoading && effectiveRulesBoardId) {
         void ensureRulesBoardSnapshot(effectiveRulesBoardId);
       }
     }

@@ -107,7 +107,7 @@ function bootCameraPreview() {
             signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
           }).then(r => r.ok ? r.json() : null).catch(() => null);
           const healHint = camStatus?.lastHealOutcome && /sign in once/i.test(camStatus.lastHealOutcome)
-            ? " Open Pi output → Repair camera once to install USB camera healing on the Pi."
+            ? " Open Projection → Pi control → Repair camera once to install USB camera healing on the Pi."
             : "";
           setStatus(camStatus?.healing
             ? "Board camera unavailable — auto-healing camera on the Pi…"

@@ -250,8 +250,12 @@
       ctx.animEditorBoardSelect.addEventListener("change", () => {
         const next = String(ctx.animEditorBoardSelect.value || "").trim();
         state.editorBoardId = next || null;
-        const nextBoardObj = Array.isArray(ctx.state?.boards) ? ctx.state.boards.find(b => b?.id === next) : null;
-        const nextIsWargame = next === "wargame" || nextBoardObj?.gameCategory === "wargame";
+        const boards = typeof ctx.getBoards === "function" ? ctx.getBoards() : [];
+        const nextBoardObj = typeof ctx.getBoard === "function"
+          ? ctx.getBoard(next)
+          : (Array.isArray(boards) ? boards.find(b => b?.id === next) : null);
+        const nextCat = String(nextBoardObj?.platform?.gameCategory || nextBoardObj?.gameCategory || "").trim().toLowerCase();
+        const nextIsWargame = nextCat === "boardgame" ? false : (next === "wargame" || nextCat === "wargame" || nextCat === "rpg");
         if (nextIsWargame && state.scope !== "brush") {
           state.scope = "brush";
         } else if (!nextIsWargame && state.scope === "brush") {

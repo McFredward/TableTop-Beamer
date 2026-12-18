@@ -1342,7 +1342,10 @@ function renderStudioModulePanel(modKey) {
   host.append(intro, banner, card);
 }
 
+let explicitModuleOpenPending = false;
+
 function openAiSettingsPage(moduleKey = "inpaint") {
+  explicitModuleOpenPending = Boolean(moduleKey && AI_MODULES.some((m) => m.id === moduleKey));
   window.TT_BEAMER_BATTLEMAP_EDITOR?.close?.();
   document.getElementById("bm-modal-close-btn")?.click?.();
   const openSettingsBtn = document.getElementById("open-settings-view");
@@ -1483,9 +1486,14 @@ function bootAiStudioSettings() {
 
   const mo = new MutationObserver(() => {
     if (document.body?.getAttribute("data-ai-settings-open") === "true") {
-      const boardVal = document.getElementById("board-select")?.value || "";
-      if (boardVal === "wargame" && activeModule === "xeno") {
+      const wasExplicit = explicitModuleOpenPending;
+      explicitModuleOpenPending = false;
+      const boardVal = String(document.getElementById("board-select")?.value || "").trim().toLowerCase();
+      const isNemesisBoard = boardVal.startsWith("nemesis") || boardVal.includes("lockdown");
+      if (!wasExplicit && boardVal === "wargame" && activeModule === "xeno") {
         setActiveAiModule("i2v");
+      } else if (!wasExplicit && isNemesisBoard && activeModule !== "xeno") {
+        setActiveAiModule("xeno");
       } else {
         setActiveAiModule(activeModule);
       }

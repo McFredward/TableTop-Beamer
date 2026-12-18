@@ -149,9 +149,15 @@
   function isWargameSettingsMode() {
     const state = ctx.state;
     const boardId = String(state?.selectedBoard || document.getElementById("board-select")?.value || "").trim();
-    const boardObj = Array.isArray(state?.boards) ? state.boards.find(b => b?.id === boardId) : null;
+    const boards = typeof ctx.getBoards === "function" ? ctx.getBoards() : (Array.isArray(state?.boards) ? state.boards : []);
+    const boardObj = typeof ctx.getBoard === "function"
+      ? ctx.getBoard(boardId)
+      : (Array.isArray(boards) ? boards.find(b => b?.id === boardId) : null);
+    const cat = String(boardObj?.platform?.gameCategory || boardObj?.gameCategory || "").trim().toLowerCase();
+    if (cat === "boardgame") return false;
     return boardId === "wargame"
-      || boardObj?.gameCategory === "wargame"
+      || cat === "wargame"
+      || cat === "rpg"
       || document.body?.dataset?.platformWargameMode === "1"
       || Boolean(window.TT_BEAMER_PLATFORM_CONTROLS?.isWargameDockMode?.());
   }

@@ -367,6 +367,7 @@
     }
     ctx.renderRoomOverlay();
     ctx.refreshGlobalButtons();
+    try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
     // Phase 28 B1 (D-03): fire-and-forget the silent auto-load of the
     // per-board remembered projection profile. ONLY on actual board switches
     // — syncRuntimePanelsFromState calls switchBoard(sameId) on every

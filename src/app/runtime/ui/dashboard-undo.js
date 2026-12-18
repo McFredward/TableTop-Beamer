@@ -141,6 +141,7 @@ function isDashboardShortcutContext() {
   if (document.body?.dataset?.outputRole === "final-output") return false;
   if (document.body?.classList?.contains("align-mode-active")) return false;
   if (document.body?.dataset?.animationEditorOpen === "true") return false;
+  if (document.body?.dataset?.aiSettingsOpen === "true") return false;
   const panel = document.getElementById("control-panel");
   if (panel?.dataset?.activeView === "settings") return false;
   if (document.querySelector("dialog[open]")) return false;
