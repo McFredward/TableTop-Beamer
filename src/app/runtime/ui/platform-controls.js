@@ -1622,9 +1622,13 @@ function syncTouchStageLock() {
   const active = isStageToolActive();
   if (active) document.body.dataset.platformTouchStage = "1";
   else delete document.body.dataset.platformTouchStage;
+  const prevDockMode = document.body.dataset.platformWargameMode === "1";
   const dockMode = shouldDockModularTools();
   if (dockMode) document.body.dataset.platformWargameMode = "1";
   else delete document.body.dataset.platformWargameMode;
+  if (prevDockMode !== dockMode) {
+    try { window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.(); } catch {}
+  }
   if (mobileStageSize === "tall") document.body.dataset.platformStageSize = "tall";
   else delete document.body.dataset.platformStageSize;
   const inAlign = document.body.classList.contains("align-mode");

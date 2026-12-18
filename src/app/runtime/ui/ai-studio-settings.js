@@ -732,6 +732,10 @@ function setActiveAiModule(modId) {
       btn.classList.toggle("is-active", isOn);
       btn.setAttribute("aria-selected", isOn ? "true" : "false");
     }
+    const activeGroup = valid === "xeno" ? "boardgames" : "wargames";
+    for (const grp of tabBar.querySelectorAll(".ai-game-group[data-ai-game-group]")) {
+      grp.classList.toggle("is-active-group", grp.dataset.aiGameGroup === activeGroup);
+    }
   }
   const panels = [
     ["xeno", document.getElementById("ai-module-panel-xeno")],

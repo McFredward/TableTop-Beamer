@@ -56,6 +56,7 @@ set "_TTB_ORIG_BAT=%~dpnx0"
 
 (
   echo @echo off
+  echo title TableTop Beamer
   echo set _TTB_SELF_SPAWNED=1
   echo set SSR_WIN_HEADLESS=
   echo call "%_TTB_ORIG_BAT%" %*
@@ -78,6 +79,8 @@ powershell.exe -NoProfile -Command "Start-Process -FilePath cmd.exe -ArgumentLis
 endlocal & exit /b 0
 
 :ttb_main
+
+title TableTop Beamer
 
 REM Phase 47 gap-closure-12: switch the console to UTF-8 so multi-byte
 REM characters from Node.js / mediasoup log output (em-dash, arrows,

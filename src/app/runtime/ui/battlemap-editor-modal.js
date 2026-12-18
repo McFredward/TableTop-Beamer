@@ -1007,8 +1007,12 @@ export function createBattlemapEditorModal({
     const titleWrap = document.createElement("div");
     titleWrap.className = "bm-editor-title-wrap";
     const h2 = document.createElement("h2");
-    h2.textContent = "Battlemap Editor";
-    titleWrap.append(h2);
+    h2.textContent = "Battlemap AI Editor";
+    const localPill = document.createElement("span");
+    localPill.className = "bm-local-badge is-header";
+    localPill.textContent = "Local · Free";
+    localPill.title = "Runs 100% locally on your GPU — free & offline";
+    titleWrap.append(h2, localPill);
     if (item) {
       const verBadge = document.createElement("span");
       verBadge.className = "bm-count-chip";
@@ -1019,6 +1023,18 @@ export function createBattlemapEditorModal({
     const headerActions = document.createElement("div");
     headerActions.className = "bm-modal-header-actions";
     if (item) {
+      const manageVersBtn = document.createElement("button");
+      manageVersBtn.id = "bm-editor-manage-versions-btn";
+      manageVersBtn.type = "button";
+      manageVersBtn.className = "rd-btn rd-btn-ghost";
+      manageVersBtn.textContent = `Manage Versions (${versions.length})`;
+      manageVersBtn.title = "Open standalone Versions Manager to rename, upload, or delete versions";
+      manageVersBtn.addEventListener("click", () => {
+        close();
+        window.TT_BEAMER_BATTLEMAP_LIBRARY_MODAL?.openVersionsFor?.(item);
+      });
+      headerActions.append(manageVersBtn);
+
       const isLive = activeBm?.src === item.src;
       const useBtn = document.createElement("button");
       useBtn.id = "bm-editor-use-map-btn";
@@ -1264,7 +1280,7 @@ export function createBattlemapEditorModal({
     const editHead = document.createElement("div");
     editHead.className = "bm-editor-card-head";
     const eh3 = document.createElement("h3");
-    eh3.textContent = "AI Inpaint";
+    eh3.textContent = "Local AI Inpaint";
     const aiPill = document.createElement("span");
     aiPill.className = `ai-model-badge${isVideoItem ? " is-warn" : (aiState.hwBlocked ? " is-warn" : (aiState.installed ? " is-ok" : ""))}`;
     if (isVideoItem) aiPill.dataset.aiVideoLocked = "true";
@@ -1557,22 +1573,25 @@ export function createBattlemapEditorModal({
       editCard.append(editHead, promptLbl, chipsRow, verLblField, engineBox, actionRow);
     }
 
-    // Card 2: Saved Versions Manager
+    // Card 2: Compact Version Switcher (full deletion/rename/upload management lives in standalone Versions Manager!)
     const verCard = document.createElement("section");
     verCard.className = "bm-editor-card bm-versions-card";
 
     const verHead = document.createElement("div");
     verHead.className = "bm-editor-card-head";
     const vh3 = document.createElement("h3");
-    vh3.textContent = `Versions (${versions.length})`;
-    const addVerBtn = document.createElement("button");
-    addVerBtn.id = "bm-inpaint-upload-version-btn";
-    addVerBtn.type = "button";
-    addVerBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
-    addVerBtn.textContent = "+ Add variant";
-    addVerBtn.title = "Upload a modified image or video file as another version of this battlemap";
-    addVerBtn.addEventListener("click", () => ensureUploadVersionInput().click());
-    verHead.append(vh3, addVerBtn);
+    vh3.textContent = `Switch Version (${versions.length})`;
+    const manageLinkBtn = document.createElement("button");
+    manageLinkBtn.id = "bm-editor-open-versions-manager";
+    manageLinkBtn.type = "button";
+    manageLinkBtn.className = "bm-ai-settings-inline-link";
+    manageLinkBtn.textContent = "Manage / Delete →";
+    manageLinkBtn.title = "Open dedicated Versions Manager to rename, upload variants, or delete versions";
+    manageLinkBtn.addEventListener("click", () => {
+      close();
+      window.TT_BEAMER_BATTLEMAP_LIBRARY_MODAL?.openVersionsFor?.(item);
+    });
+    verHead.append(vh3, manageLinkBtn);
 
     const verList = document.createElement("div");
     verList.id = "bm-editor-versions-list";
@@ -1696,36 +1715,6 @@ export function createBattlemapEditorModal({
         render();
       });
 
-      const renBtn = document.createElement("button");
-      renBtn.type = "button";
-      renBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
-      renBtn.textContent = "Rename";
-      renBtn.title = "Rename version";
-      renBtn.addEventListener("click", () => {
-        if (renamingVersionId === v.id) {
-          renamingVersionId = null;
-        } else {
-          renamingVersionId = v.id;
-          renameDraft = v.versionLabel || (!v.parentId ? "Original" : `Version ${v.versionNumber || 2}`);
-        }
-        render();
-      });
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      const isConfirming = confirmDeleteVersionId === v.id;
-      delBtn.className = isConfirming ? "rd-btn rd-btn-ghost bm-tile-del-confirm bm-mini-btn" : "rd-btn rd-btn-ghost bm-mini-btn is-danger";
-      delBtn.textContent = isConfirming ? "Delete?" : "×";
-      delBtn.title = isConfirming ? "Click again to delete this version" : "Delete version";
-      delBtn.addEventListener("click", () => {
-        if (confirmDeleteVersionId === v.id) {
-          void deleteVersion(v, versions);
-        } else {
-          confirmDeleteVersionId = v.id;
-          render();
-        }
-      });
-
       vActs.append(useVerBtn);
 
       if (i2vCap.enabled && v.mediaType !== "video") {
@@ -1751,7 +1740,6 @@ export function createBattlemapEditorModal({
       rowMain.className = "bm-version-main";
       rowMain.append(thumb, info);
 
-      vActs.append(renBtn, delBtn);
       row.append(rowMain, vActs);
       verList.append(row);
     }

@@ -456,11 +456,35 @@
     renderList();
   }
 
+  function isEditorBoardWargame() {
+    const boardId = String(getEditorBoardId() || "").trim();
+    const boardObj = Array.isArray(ctx.state?.boards) ? ctx.state.boards.find(b => b?.id === boardId) : null;
+    return boardId === "wargame" || boardObj?.gameCategory === "wargame";
+  }
+
   function renderScopeTabs() {
     const nav = ctx.animEditorScopeTabs;
     if (!nav) return;
+    const isWargame = isEditorBoardWargame();
+    if (isWargame && state.scope !== "brush") {
+      state.scope = "brush";
+    } else if (!isWargame && state.scope === "brush") {
+      state.scope = "room";
+    }
     for (const btn of nav.querySelectorAll("button[data-anim-scope]")) {
-      const isActive = btn.dataset.animScope === state.scope;
+      const sc = btn.dataset.animScope;
+      const isModeDisabled = isWargame ? (sc !== "brush") : (sc === "brush");
+      const isActive = !isModeDisabled && sc === state.scope;
+      btn.disabled = isModeDisabled;
+      btn.classList.toggle("is-mode-unavailable", isModeDisabled);
+      btn.setAttribute("aria-disabled", isModeDisabled ? "true" : "false");
+      if (isModeDisabled) {
+        btn.title = isWargame
+          ? "Only used for Board Games — not needed in Wargame / RPG mode"
+          : "Only available in Wargame / RPG mode";
+      } else {
+        btn.removeAttribute("title");
+      }
       btn.classList.toggle("active", isActive);
       btn.setAttribute("aria-selected", isActive ? "true" : "false");
     }

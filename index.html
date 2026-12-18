@@ -1304,10 +1304,35 @@
       <div id="ai-page-topbar-status" class="ai-page-topbar-status"></div>
     </header>
     <main class="ai-page-body">
-      <nav id="ai-module-tabs" class="rd-segmented ai-module-tabs" role="tablist" aria-label="AI modules">
-        <button type="button" data-ai-module="xeno" role="tab" aria-selected="true" class="active">Nemesis AI Player</button>
-        <button type="button" data-ai-module="i2v" role="tab" aria-selected="false">Battlemap Animator (Video)</button>
-        <button type="button" data-ai-module="inpaint" role="tab" aria-selected="false">Battlemap AI (Create &amp; Edit)</button>
+      <nav id="ai-module-tabs" class="ai-module-hub" role="tablist" aria-label="AI features by game mode">
+        <div class="ai-game-group" data-ai-game-group="boardgames">
+          <div class="ai-game-group-head">
+            <span class="ai-game-group-label">Board Games · Nemesis &amp; Lockdown</span>
+            <span class="ai-scope-pill is-cloud">Cloud / API</span>
+          </div>
+          <div class="ai-game-group-tabs">
+            <button type="button" class="ai-module-tab-btn active" data-ai-module="xeno" role="tab" aria-selected="true">
+              <span class="ai-module-tab-title">AI Intruder Player</span>
+              <span class="ai-module-tab-sub">Autonomous AI opponent &amp; voice narrator for Nemesis</span>
+            </button>
+          </div>
+        </div>
+        <div class="ai-game-group" data-ai-game-group="wargames">
+          <div class="ai-game-group-head">
+            <span class="ai-game-group-label">Wargames / RPG · Battlemaps</span>
+            <span class="ai-scope-pill is-local">100% Local · Free on GPU</span>
+          </div>
+          <div class="ai-game-group-tabs">
+            <button type="button" class="ai-module-tab-btn" data-ai-module="i2v" role="tab" aria-selected="false">
+              <span class="ai-module-tab-title">Battlemap Animator (Video)</span>
+              <span class="ai-module-tab-sub">Turn static battlemaps into seamless looping videos</span>
+            </button>
+            <button type="button" class="ai-module-tab-btn" data-ai-module="inpaint" role="tab" aria-selected="false">
+              <span class="ai-module-tab-title">Battlemap Create &amp; Edit</span>
+              <span class="ai-module-tab-sub">Generate new battlemaps or paint local AI edits</span>
+            </button>
+          </div>
+        </div>
       </nav>
 
       <section id="ai-module-panel-xeno" class="ai-module-panel" data-ai-module-panel="xeno">

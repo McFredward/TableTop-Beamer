@@ -8157,6 +8157,9 @@ server.on("close", () => {
   void cameraReceiver.stop();
 });
 server.listen(PORT, HOST, () => {
+  if (process.stdout.isTTY) {
+    try { process.stdout.write("\x1b]0;TableTop Beamer\x07"); } catch {}
+  }
   syncCameraStreamModeForBoard(getPlatformActiveBoardId());
   void releaseUpdater.check();
   if (!outputCamera.enabled) cameraReceiver.start();

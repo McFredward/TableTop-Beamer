@@ -1534,9 +1534,11 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       const btnsNoModel = Array.from(document.querySelectorAll("#battlemap-library-modal button[data-animate-bm-id]"));
       const countWhenEnabledNoModel = btnsNoModel.length;
       const allDisabledNoModel = btnsNoModel.length > 0 && btnsNoModel.every(b => b.disabled);
-      const videoTileHasAnimate = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
+      // Uniform tile buttons: video tiles keep the exact same AI Animate slot, disabled with a clear tooltip!
+      const videoTileAnimBtns = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
         .filter(t => t.querySelector(".bm-badge.is-video"))
-        .some(t => Boolean(t.querySelector("button[data-animate-bm-id]")));
+        .map(t => t.querySelector("button[data-animate-bm-id]"));
+      const videoTileAnimUniformDisabled = videoTileAnimBtns.length > 0 && videoTileAnimBtns.every(b => b && b.disabled && b.dataset.aiAnimVideoOnly === "true");
 
       // Mock RTX 4090 + installed LTX-Video 0.9.5 to verify active click -> centered Animate popup!
       window.fetch = async (url, init) => {
@@ -1584,7 +1586,7 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       try {
         await studio.refreshAiHardware({ forceRefresh: true });
         await new Promise(r => setTimeout(r, 120));
-        const activeBtn = document.querySelector("#battlemap-library-modal button[data-animate-bm-id]");
+        const activeBtn = document.querySelector("#battlemap-library-modal button[data-animate-bm-id]:not([disabled])");
         const enabledWhenInstalled = Boolean(activeBtn && !activeBtn.disabled);
         activeBtn?.click();
         await new Promise(r => setTimeout(r, 120));
@@ -1601,7 +1603,7 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
           countWhenDisabled,
           countWhenEnabledNoModel,
           allDisabledNoModel,
-          videoTileHasAnimate,
+          videoTileAnimUniformDisabled,
           enabledWhenInstalled,
           popupOpened: Boolean(popupEl),
           hasSrcVerDropdown: Boolean(srcVerSel) && srcVerOpts.length >= 1,
@@ -1616,7 +1618,7 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(animateUiCheck.countWhenDisabled, 0, "AI Animate button MUST NOT appear on tiles when Video Animator feature is disabled");
     assert.ok(animateUiCheck.countWhenEnabledNoModel > 0, "AI Animate button must appear on static image tiles once Video Animator is enabled");
     assert.equal(animateUiCheck.allDisabledNoModel, true, "AI Animate button must be disabled with notice if enabled before installing a video model");
-    assert.equal(animateUiCheck.videoTileHasAnimate, false, "Video tiles must NOT show AI Animate button");
+    assert.equal(animateUiCheck.videoTileAnimUniformDisabled, true, "Video tiles must keep the exact same uniform AI Animate slot, disabled with a tooltip");
     assert.equal(animateUiCheck.enabledWhenInstalled, true, "AI Animate button must become clickable once a video model is installed");
     assert.equal(animateUiCheck.popupOpened, true, "Clicking AI Animate must open the Animate Battlemap with AI popup");
     assert.equal(animateUiCheck.hasSrcVerDropdown, true, "Animate popup must include an explicit Source version dropdown");
@@ -1624,63 +1626,154 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.deepEqual(animateUiCheck.modelSelOpts, ["ltx-video-distilled"], "Animate popup model picker must list only installed video models");
     assert.equal(animateUiCheck.submitEnabled, true);
 
-    // Verify animated video tile keeps Versions button clickable so users can easily manage/delete versions,
-    // while AI Inpaint inside the Battlemap Editor stays visibly locked + Editor has Animate buttons & preserves scroll on Delete confirm!
-    const videoTileLockCheck = await page.evaluate(async () => {
+    // Verify:
+    //   1) Image & Video tiles have 100% uniform button rows + subtle "Local" badges on Local AI buttons
+    //   2) Standalone Versions Manager popup is cleanly separated from AI Edit (with scroll-preserved Delete? confirmation!)
+    //   3) Mode-gated Settings tabs (Rooms / Play areas / Objects disabled in Wargame) & Animation scope tabs (Room/Inside/Outside vs Brush)
+    //   4) Top-level Game-Scoped AI Features Hub (Board Games · Nemesis vs Wargames / RPG · Battlemaps · 100% Local)
+    const uxBatchCheck = await page.evaluate(async () => {
       const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
       studio.setPref("i2vEnabled", true);
       document.getElementById("platform-battlemap-library-btn")?.click();
-      await new Promise(r => setTimeout(r, 120));
-      const videoTile = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
-        .find(t => t.querySelector(".bm-badge.is-video"));
-      const aiEditBtn = videoTile?.querySelector("button[data-open-bm-editor]");
-      const tileInfo = {
-        foundVideoTile: Boolean(videoTile),
-        disabled: Boolean(aiEditBtn?.disabled),
-        videoOnlyAttr: aiEditBtn?.dataset?.aiEditVideoOnly || "",
-        btnText: aiEditBtn?.textContent?.trim() || "",
-      };
-      // Click Versions on video tile -> opens Editor showing locked AI Inpaint banner!
-      aiEditBtn?.click();
-      await new Promise(r => setTimeout(r, 150));
-      const editorVideoLocked = Boolean(document.getElementById("bm-editor-video-locked-banner"));
+      await new Promise(r => setTimeout(r, 140));
 
-      // Verify scroll preservation when clicking × (Delete?) in Editor Versions list
-      const sideCol = document.querySelector("#battlemap-editor-modal .bm-editor-side-col");
-      if (sideCol) sideCol.scrollTop = 180;
-      const beforeScroll = sideCol?.scrollTop || 0;
-      const delX = document.querySelector("#bm-editor-versions-list .bm-version-actions button.is-danger");
+      const createLocalBadge = document.querySelector("#bm-modal-generate-ai-btn .bm-local-badge")?.textContent?.trim() || "";
+      const tiles = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"));
+      const imgTile = tiles.find(t => !t.querySelector(".bm-badge.is-video"));
+      const vidTile = tiles.find(t => t.querySelector(".bm-badge.is-video"));
+      const imgBtnCount = imgTile?.querySelectorAll(".bm-tile-footer button").length || 0;
+      const vidBtnCount = vidTile?.querySelectorAll(".bm-tile-footer button").length || 0;
+      const vidAiEditDisabled = Boolean(vidTile?.querySelector("button[data-open-bm-editor]")?.disabled);
+      const imgAiEditHasLocal = Boolean(imgTile?.querySelector("button[data-open-bm-editor] .bm-local-badge"));
+      const vidVersBtn = vidTile?.querySelector("button[data-open-bm-versions]");
+      const vidVersClickable = Boolean(vidVersBtn && !vidVersBtn.disabled);
+
+      // Click standalone Versions button on video tile -> opens dedicated Versions Manager popup!
+      vidVersBtn?.click();
+      await new Promise(r => setTimeout(r, 120));
+      const versionsOverlayOpen = Boolean(document.getElementById("bm-versions-popup-overlay"));
+      const vBody = document.getElementById("bm-versions-manager-body");
+      if (vBody) vBody.scrollTop = 120;
+      const beforeScroll = vBody?.scrollTop || 0;
+      const delX = document.querySelector("#bm-versions-manager-list .bm-version-actions button.is-danger");
       delX?.click();
       await new Promise(r => setTimeout(r, 60));
-      const afterSide = document.querySelector("#battlemap-editor-modal .bm-editor-side-col");
-      const afterScroll = afterSide?.scrollTop || 0;
-      const confirmedLabel = document.querySelector("#bm-editor-versions-list .bm-tile-del-confirm")?.textContent?.trim() || "";
+      const afterScroll = document.getElementById("bm-versions-manager-body")?.scrollTop || 0;
+      const confirmedLabel = document.querySelector("#bm-versions-manager-list .bm-tile-del-confirm")?.textContent?.trim() || "";
+      const hasUploadVariant = Boolean(document.getElementById("bm-versions-upload-btn"));
+      document.getElementById("bm-versions-close-btn")?.click();
 
+      // Open Battlemap AI Editor on a video item directly -> verify locked banner + Manage Versions link & NO delete button inside AI Edit
+      const vidId = vidTile?.querySelector("button[data-open-bm-editor]")?.dataset?.openBmEditor || "";
+      window.TT_BEAMER_BATTLEMAP_EDITOR?.open?.(vidId);
+      await new Promise(r => setTimeout(r, 140));
+      const editorVideoLocked = Boolean(document.getElementById("bm-editor-video-locked-banner"));
+      const editorHasManageBtn = Boolean(document.getElementById("bm-editor-manage-versions-btn"));
+      const editorHasDeleteBtn = Boolean(document.querySelector("#bm-editor-versions-list button.is-danger"));
       document.getElementById("bm-editor-close-btn")?.click();
-      // Open Editor on a static image tile to confirm per-version Animate button exists when i2vEnabled=true
-      const imgTileBtn = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
-        .find(t => !t.querySelector(".bm-badge.is-video"))
-        ?.querySelector("button[data-open-bm-editor]");
-      // Force enable via multi-version or directly open Editor API
-      const firstImgId = imgTileBtn?.dataset?.openBmEditor || "";
+
+      // Open Battlemap AI Editor on static image tile -> verify Animate button exists on static versions
+      const firstImgId = imgTile?.querySelector("button[data-open-bm-editor]")?.dataset?.openBmEditor || "";
       window.TT_BEAMER_BATTLEMAP_EDITOR?.open?.(firstImgId);
       await new Promise(r => setTimeout(r, 140));
       const editorAnimBtnCount = document.querySelectorAll("#bm-editor-versions-list button[data-editor-animate-version]").length;
       document.getElementById("bm-editor-close-btn")?.click();
       document.getElementById("bm-modal-close-btn")?.click();
       studio.setPref("i2vEnabled", false);
-      return { ...tileInfo, editorVideoLocked, beforeScroll, afterScroll, confirmedLabel, editorAnimBtnCount };
+
+      // Verify Settings mode-gated tabs under Wargame / RPG (Rooms, Play areas, Objects disabled!)
+      document.getElementById("open-settings-view")?.click();
+      await new Promise(r => setTimeout(r, 120));
+      window.TT_BEAMER_RUNTIME_RUNTIME_CONTROLS?.syncSettingsSubtabVisibility?.();
+      const settingsWargameDisabled = {
+        rooms: Boolean(document.getElementById("settings-subtab-rooms")?.disabled),
+        areas: Boolean(document.getElementById("settings-subtab-areas")?.disabled),
+        objects: Boolean(document.getElementById("settings-subtab-objects")?.disabled),
+        board: Boolean(document.getElementById("settings-subtab-board")?.disabled),
+        ai: Boolean(document.getElementById("settings-subtab-ai")?.disabled),
+      };
+
+      // Verify Animation Editor scope tab gating: Wargame -> Brush enabled, Room/Inside/Outside disabled!
+      document.getElementById("settings-subtab-animations")?.click();
+      await new Promise(r => setTimeout(r, 160));
+      const animScopesWargame = Object.fromEntries(
+        Array.from(document.querySelectorAll(".anim-editor-scope-tabs button[data-anim-scope]")).map(b => [b.dataset.animScope, b.disabled])
+      );
+      // Switch Animation Editor board dropdown to a non-wargame board -> Brush disabled, Room/Inside/Outside enabled!
+      const animSel = document.getElementById("anim-editor-board-select");
+      let animScopesBoardGame = null;
+      const nonWargameOpt = Array.from(animSel?.options || []).find(o => o.value && o.value !== "wargame");
+      if (animSel && nonWargameOpt) {
+        animSel.value = nonWargameOpt.value;
+        animSel.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise(r => setTimeout(r, 100));
+        animScopesBoardGame = Object.fromEntries(
+          Array.from(document.querySelectorAll(".anim-editor-scope-tabs button[data-anim-scope]")).map(b => [b.dataset.animScope, b.disabled])
+        );
+      }
+      document.getElementById("anim-editor-back")?.click();
+      await new Promise(r => setTimeout(r, 100));
+
+      // Verify top-level Game-Scoped AI Features Hub
+      document.getElementById("settings-subtab-ai")?.click();
+      await new Promise(r => setTimeout(r, 120));
+      const aiHubGroups = Array.from(document.querySelectorAll("#ai-module-tabs .ai-game-group")).map(g => ({
+        group: g.dataset.aiGameGroup,
+        label: g.querySelector(".ai-game-group-label")?.textContent?.trim() || "",
+        pill: g.querySelector(".ai-scope-pill")?.textContent?.trim() || "",
+        modules: Array.from(g.querySelectorAll("button[data-ai-module]")).map(b => b.dataset.aiModule),
+      }));
+      document.getElementById("ai-page-back")?.click();
+      document.getElementById("open-dashboard-view")?.click();
+
+      return {
+        createLocalBadge,
+        imgBtnCount,
+        vidBtnCount,
+        vidAiEditDisabled,
+        imgAiEditHasLocal,
+        vidVersClickable,
+        versionsOverlayOpen,
+        beforeScroll,
+        afterScroll,
+        confirmedLabel,
+        hasUploadVariant,
+        editorVideoLocked,
+        editorHasManageBtn,
+        editorHasDeleteBtn,
+        editorAnimBtnCount,
+        settingsWargameDisabled,
+        animScopesWargame,
+        animScopesBoardGame,
+        aiHubGroups,
+      };
     });
-    assert.equal(videoTileLockCheck.foundVideoTile, true);
-    assert.equal(videoTileLockCheck.disabled, false, "Animated video tile must keep Versions button clickable to manage/delete versions");
-    assert.equal(videoTileLockCheck.videoOnlyAttr, "true");
-    assert.equal(videoTileLockCheck.btnText, "Versions");
-    assert.equal(videoTileLockCheck.editorVideoLocked, true, "Battlemap Editor must still visually lock AI Inpaint for animated video versions");
-    assert.equal(videoTileLockCheck.confirmedLabel, "Delete?", "First click on × must enter Delete? confirmation");
-    if (videoTileLockCheck.beforeScroll > 0) {
-      assert.equal(videoTileLockCheck.afterScroll, videoTileLockCheck.beforeScroll, "Clicking × (Delete?) must preserve sidebar scroll position");
+    assert.equal(uxBatchCheck.createLocalBadge, "Local", "Create with AI button must display subtle Local badge");
+    assert.equal(uxBatchCheck.imgBtnCount, uxBatchCheck.vidBtnCount, `Image (${uxBatchCheck.imgBtnCount}) and Video (${uxBatchCheck.vidBtnCount}) tiles must have identical uniform button layout`);
+    assert.equal(uxBatchCheck.vidAiEditDisabled, true, "Video tile AI Edit button must stay in the same slot but disabled");
+    assert.equal(uxBatchCheck.imgAiEditHasLocal, true, "Tile AI Edit button must display subtle Local badge");
+    assert.equal(uxBatchCheck.vidVersClickable, true, "Dedicated Versions button must be clickable on every tile");
+    assert.equal(uxBatchCheck.versionsOverlayOpen, true, "Clicking Versions must open the standalone Versions Manager popup");
+    assert.equal(uxBatchCheck.confirmedLabel, "Delete?", "First click on × in Versions Manager must enter Delete? confirmation");
+    assert.equal(uxBatchCheck.hasUploadVariant, true, "Standalone Versions Manager must offer + Upload Variant");
+    if (uxBatchCheck.beforeScroll > 0) {
+      assert.equal(uxBatchCheck.afterScroll, uxBatchCheck.beforeScroll, "Clicking × (Delete?) in Versions Manager must preserve scroll position");
     }
-    assert.ok(videoTileLockCheck.editorAnimBtnCount >= 1, "Battlemap Editor Versions list must show Animate button on static versions when Video Animator is enabled");
+    assert.equal(uxBatchCheck.editorVideoLocked, true, "Battlemap AI Editor must still visibly lock AI Inpaint for animated video versions");
+    assert.equal(uxBatchCheck.editorHasManageBtn, true, "Battlemap AI Editor must link directly to standalone Versions Manager");
+    assert.equal(uxBatchCheck.editorHasDeleteBtn, false, "Version deletion must live in standalone Versions Manager, cleanly separated from AI Edit");
+    assert.ok(uxBatchCheck.editorAnimBtnCount >= 1, "Battlemap Editor Versions switcher must show Animate button on static versions when Video Animator is enabled");
+    assert.deepEqual(uxBatchCheck.settingsWargameDisabled, { rooms: true, areas: true, objects: true, board: false, ai: false }, "Settings must grey out Rooms, Play areas & Objects in Wargame / RPG mode");
+    assert.deepEqual(uxBatchCheck.animScopesWargame, { room: true, inside: true, outside: true, brush: false }, "Animations must grey out Room/Inside/Outside and keep Brush active in Wargame / RPG mode");
+    if (uxBatchCheck.animScopesBoardGame) {
+      assert.deepEqual(uxBatchCheck.animScopesBoardGame, { room: false, inside: false, outside: false, brush: true }, "Animations must grey out Brush for Board Games");
+    }
+    assert.equal(uxBatchCheck.aiHubGroups.length, 2, "AI Features hub must clearly separate Board Games vs Wargames/RPG at top level");
+    assert.deepEqual(uxBatchCheck.aiHubGroups[0].modules, ["xeno"]);
+    assert.match(uxBatchCheck.aiHubGroups[0].label, /Board Games|Nemesis/i);
+    assert.deepEqual(uxBatchCheck.aiHubGroups[1].modules, ["i2v", "inpaint"]);
+    assert.match(uxBatchCheck.aiHubGroups[1].label, /Wargames|RPG|Battlemaps/i);
+    assert.match(uxBatchCheck.aiHubGroups[1].pill, /Local/i);
 
     // Verify customizable System & Negative Prompts in Settings -> AI AND inline inside Animate / Create / Editor popups!
     const promptCustomizationCheck = await page.evaluate(async () => {
@@ -2014,4 +2107,17 @@ test("ai_i2v_worker build_motion_prompts & integer-frame loop crossfade: honors 
   assert.ok(res.loop_len >= 40, `Expected looped clip length >= 40, got ${res.loop_len}`);
   assert.equal(res.wrap_diff, 3, "Wrap seam (last -> first) MUST connect exact consecutive original frames");
   assert.ok(res.lum_swing < 1.0, `Expected global exposure lock swing < 1.0, got ${res.lum_swing}`);
+});
+
+test("launchers set TableTop Beamer window title and print version under ASCII art", () => {
+  const bat = fs.readFileSync(path.join(process.cwd(), "start.bat"), "utf8");
+  const ps1 = fs.readFileSync(path.join(process.cwd(), "start.ps1"), "utf8");
+  const sh = fs.readFileSync(path.join(process.cwd(), "start.sh"), "utf8");
+  const srv = fs.readFileSync(path.join(process.cwd(), "server.mjs"), "utf8");
+  assert.match(bat, /title TableTop Beamer/);
+  assert.match(ps1, /WindowTitle\s*=\s*'TableTop Beamer'/);
+  assert.match(ps1, /TableTop Beamer \$AppVersion/);
+  assert.match(sh, /\\033\]0;TableTop Beamer\\007/);
+  assert.match(sh, /TableTop Beamer %s/);
+  assert.match(srv, /\\x1b\]0;TableTop Beamer\\x07/);
 });

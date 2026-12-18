@@ -72,8 +72,17 @@ LOG_FILE="${SCRIPT_DIR}/start.log"
 PID_FILE="${SCRIPT_DIR}/.server.pid"
 
 # -----------------------------------------------------------------------------
-# Banner
+# Banner & terminal window title
 # -----------------------------------------------------------------------------
+if [ -t 1 ]; then
+  printf '\033]0;TableTop Beamer\007'
+fi
+
+APP_VERSION=""
+if [ -f "${SCRIPT_DIR}/package.json" ]; then
+  APP_VERSION=$(sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/v\1/p' "${SCRIPT_DIR}/package.json" | head -n 1 || true)
+fi
+
 print_banner() {
   cat <<'BANNER'
 
@@ -82,10 +91,12 @@ print_banner() {
     | |   | |   |  _ \ / _ \/ _` | '_ ` _ \ / _ \ '__|
     | |   | |   | |_) |  __/ (_| | | | | | |  __/ |
     |_|   |_|   |____/ \___|\__,_|_| |_| |_|\___|_|
-
-   Click-and-run launcher (Linux)
-
 BANNER
+  if [ -n "$APP_VERSION" ]; then
+    printf '\n   TableTop Beamer %s · Click-and-run launcher (Linux)\n\n' "$APP_VERSION"
+  else
+    printf '\n   TableTop Beamer · Click-and-run launcher (Linux)\n\n'
+  fi
 }
 print_banner
 

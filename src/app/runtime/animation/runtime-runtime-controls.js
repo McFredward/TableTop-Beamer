@@ -144,13 +144,39 @@
     }
   }
 
+  const WARGAME_DISABLED_SETTINGS_TABS = new Set(["rooms", "areas", "objects"]);
+
+  function isWargameSettingsMode() {
+    const state = ctx.state;
+    const boardId = String(state?.selectedBoard || document.getElementById("board-select")?.value || "").trim();
+    const boardObj = Array.isArray(state?.boards) ? state.boards.find(b => b?.id === boardId) : null;
+    return boardId === "wargame"
+      || boardObj?.gameCategory === "wargame"
+      || document.body?.dataset?.platformWargameMode === "1"
+      || Boolean(window.TT_BEAMER_PLATFORM_CONTROLS?.isWargameDockMode?.());
+  }
+
   function syncSettingsSubtabVisibility() {
     const state = ctx.state;
-    const activeSubtab = normalizeSettingsSubtab(state.settingsSubtab);
+    const wargameMode = isWargameSettingsMode();
+    let activeSubtab = normalizeSettingsSubtab(state.settingsSubtab);
+    if (wargameMode && WARGAME_DISABLED_SETTINGS_TABS.has(activeSubtab)) {
+      activeSubtab = "board";
+      state.settingsSubtab = "board";
+    }
     document.body.dataset.settingsSection = activeSubtab;
     for (const button of ctx.settingsSubtabButtons) {
       const tabId = normalizeSettingsSubtab(button.dataset.settingsSubtab);
-      const isActive = tabId === activeSubtab;
+      const isModeDisabled = wargameMode && WARGAME_DISABLED_SETTINGS_TABS.has(tabId);
+      const isActive = !isModeDisabled && tabId === activeSubtab;
+      button.disabled = isModeDisabled;
+      button.classList.toggle("is-mode-unavailable", isModeDisabled);
+      button.setAttribute("aria-disabled", isModeDisabled ? "true" : "false");
+      if (isModeDisabled) {
+        button.title = "Only used for Board Games — not needed in Wargame / RPG mode";
+      } else {
+        button.removeAttribute("title");
+      }
       button.classList.toggle("active", isActive);
       button.setAttribute("aria-pressed", isActive ? "true" : "false");
     }
@@ -170,11 +196,16 @@
 
   function setSettingsSubtab(nextSubtab, { persist = true } = {}) {
     const state = ctx.state;
+    const normalizedNext = normalizeSettingsSubtab(nextSubtab);
+    if (isWargameSettingsMode() && WARGAME_DISABLED_SETTINGS_TABS.has(normalizedNext)) {
+      syncSettingsSubtabVisibility();
+      return;
+    }
     const fullPageSubtabs = new Set(["animations", "ai"]);
-    if (fullPageSubtabs.has(nextSubtab) && !fullPageSubtabs.has(state.settingsSubtab)) {
+    if (fullPageSubtabs.has(normalizedNext) && !fullPageSubtabs.has(state.settingsSubtab)) {
       state.settingsReturnSubtab = normalizeSettingsSubtab(state.settingsSubtab);
     }
-    state.settingsSubtab = normalizeSettingsSubtab(nextSubtab);
+    state.settingsSubtab = normalizedNext;
     syncSettingsSubtabVisibility();
     if (state.uiView === "settings") ctx.renderRoomOverlay();
     if (persist) {

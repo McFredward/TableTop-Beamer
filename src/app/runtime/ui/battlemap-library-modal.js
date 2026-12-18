@@ -66,7 +66,16 @@ const ICONS = Object.freeze({
   imagePlus: '<rect x="3" y="5" width="14" height="14" rx="2"/><circle cx="7.5" cy="9.5" r="1.25"/><path d="m3 16 3.5-3.5 3 3 2.2-2.2L17 18"/><path d="M20 3v6M17 6h6"/>',
   brushEdit: '<path d="M18.37 2.63a2.12 2.12 0 0 1 3 3L14 13l-4 1 1-4Z"/><path d="M9 14.5A3.5 3.5 0 0 0 5.5 18c0 1.2-.5 2-1.5 2.5 1.5.8 3.5.8 5 0a3.5 3.5 0 0 0 2-3.2"/><path d="M4 4h4M6 2v4"/>',
   filmAnimate: '<rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/><polygon points="10.5 9.2 15 12 10.5 14.8" fill="currentColor" stroke="none"/>',
+  layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/>',
 });
+
+function createLocalAiBadge(text = "Local", { header = false } = {}) {
+  const badge = document.createElement("span");
+  badge.className = header ? "bm-local-badge is-header" : "bm-local-badge";
+  badge.textContent = text;
+  badge.title = "Runs 100% locally on your own computer (free & offline — no paid cloud service)";
+  return badge;
+}
 
 const ANIMATE_PROMPT_SUGGESTIONS = Object.freeze([
   { label: "Wind in Trees", prompt: "Gentle steady breeze softly sways the existing tree canopies and rustles leaves back and forth while ambient lighting stays completely even" },
@@ -213,6 +222,15 @@ export function createBattlemapLibraryModal({
   let animError = "";
   let animResultItem = null;
   let animPollTimer = null;
+
+  // Standalone Versions Manager popup state (separated from AI Edit!)
+  let versionsModalRootId = null;
+  let versionsRenameId = null;
+  let versionsRenameDraft = "";
+  let versionsConfirmDeleteId = null;
+  let versionsError = "";
+  let versionsNotice = "";
+  let versionsUploadInputEl = null;
 
   let backdropEl = null;
   let fileInputEl = null;
@@ -635,6 +653,13 @@ export function createBattlemapLibraryModal({
       } else if (showGeneratePopup && !genRunning) {
         showGeneratePopup = false;
         genError = "";
+        render();
+      } else if (versionsModalRootId) {
+        versionsModalRootId = null;
+        versionsRenameId = null;
+        versionsConfirmDeleteId = null;
+        versionsError = "";
+        versionsNotice = "";
         render();
       } else if (editingItemName) {
         editingItemName = null;
@@ -1320,58 +1345,57 @@ export function createBattlemapLibraryModal({
         const aiCap = getAiCapability();
         const i2vCap = getI2vCapability();
         const isVideoItem = item.mediaType === "video";
-        const hasMultipleVersions = versions.length > 1;
-        // Never block opening the Editor on animated video tiles — users always need 1-click access
-        // to the Versions list to switch, rename, or delete versions (AI Inpaint itself stays clearly locked inside!).
-        const canOpenAiOrVersions = aiCap.aiReady || hasMultipleVersions || isVideoItem;
-        const showAiAnimate = Boolean(i2vCap.enabled && !isVideoItem);
+        const canAiEditThis = Boolean(aiCap.aiReady && !isVideoItem);
+        const canAiAnimThis = Boolean(i2vCap.aiReady && !isVideoItem);
+
+        // Uniform 3-row footer for BOTH image and video tiles (identical layout & alignment!)
+        primaryRow.classList.add("is-single");
+        primaryRow.append(projBtn);
+
+        const aiRow = document.createElement("div");
+        aiRow.className = `bm-tile-ai-row${i2vCap.enabled ? "" : " is-single"}`;
 
         const aiEditBtn = document.createElement("button");
         aiEditBtn.type = "button";
-        aiEditBtn.className = `rd-btn rd-btn-ghost bm-tile-ai-edit-btn${!canOpenAiOrVersions ? " is-ai-unavailable" : ""}`;
+        aiEditBtn.className = `rd-btn rd-btn-ghost bm-tile-ai-edit-btn${!canAiEditThis ? " is-ai-unavailable" : ""}`;
         aiEditBtn.dataset.openBmEditor = item.id;
         if (isVideoItem) aiEditBtn.dataset.aiEditVideoOnly = "true";
-        aiEditBtn.disabled = !canOpenAiOrVersions;
+        aiEditBtn.disabled = !canAiEditThis;
         aiEditBtn.title = isVideoItem
-          ? "Open Battlemap Editor to view, switch, or delete versions (AI Inpaint is disabled on animated video versions)."
+          ? "Animated video versions cannot be edited with AI — open Versions to edit a static image version."
           : (aiCap.aiReady
-            ? "AI Inpaint & Versions — edit areas of this battlemap with AI"
-            : (hasMultipleVersions
-              ? `Manage saved versions (${versions.length}) — ${aiCap.disabledReason}`
-              : aiCap.disabledReason));
-        aiEditBtn.setAttribute("aria-label", isVideoItem ? `Versions for animated video ${item.title}` : `AI Edit for ${item.title}`);
-        aiEditBtn.append(
-          createSvgIcon(isVideoItem ? ICONS.video : ICONS.brushEdit, 14),
-          document.createTextNode(isVideoItem ? "Versions" : (aiCap.aiReady ? "AI Edit" : (hasMultipleVersions ? "Versions" : "AI Edit"))),
-        );
+            ? "Local AI Inpaint — paint areas of this battlemap to modify locally on your GPU (free & offline)"
+            : aiCap.disabledReason);
+        aiEditBtn.setAttribute("aria-label", `AI Edit (Local) for ${item.title}`);
+        const editTop = document.createElement("span");
+        editTop.className = "bm-tile-ai-btn-top";
+        editTop.append(createSvgIcon(ICONS.brushEdit, 13), document.createTextNode("AI Edit"));
+        aiEditBtn.append(editTop, createLocalAiBadge("Local"));
         aiEditBtn.addEventListener("click", () => {
-          if (!canOpenAiOrVersions) return;
+          if (!canAiEditThis) return;
           onOpenEditor?.(item);
         });
+        aiRow.append(aiEditBtn);
 
-        let aiRow = null;
-        if (showAiAnimate) {
-          primaryRow.classList.add("is-single");
-          primaryRow.append(projBtn);
-
-          aiRow = document.createElement("div");
-          aiRow.className = "bm-tile-ai-row";
-
+        if (i2vCap.enabled) {
           const aiAnimBtn = document.createElement("button");
           aiAnimBtn.type = "button";
-          aiAnimBtn.className = `rd-btn rd-btn-ghost bm-tile-ai-animate-btn${!i2vCap.aiReady ? " is-ai-unavailable" : ""}`;
+          aiAnimBtn.className = `rd-btn rd-btn-ghost bm-tile-ai-animate-btn${!canAiAnimThis ? " is-ai-unavailable" : ""}`;
           aiAnimBtn.dataset.animateBmId = item.id;
-          aiAnimBtn.disabled = !i2vCap.aiReady;
-          aiAnimBtn.title = i2vCap.aiReady
-            ? "Animate this battlemap into a seamless looping video with local AI"
-            : i2vCap.disabledReason;
-          aiAnimBtn.setAttribute("aria-label", `AI Animate for ${item.title}`);
-          aiAnimBtn.append(
-            createSvgIcon(ICONS.filmAnimate, 14),
-            document.createTextNode("AI Animate"),
-          );
+          if (isVideoItem) aiAnimBtn.dataset.aiAnimVideoOnly = "true";
+          aiAnimBtn.disabled = !canAiAnimThis;
+          aiAnimBtn.title = isVideoItem
+            ? "Already an animated video — open Versions to animate a static image version."
+            : (i2vCap.aiReady
+              ? "Animate this battlemap into a seamless looping video locally on your GPU (free & offline)"
+              : i2vCap.disabledReason);
+          aiAnimBtn.setAttribute("aria-label", `AI Animate (Local) for ${item.title}`);
+          const animTop = document.createElement("span");
+          animTop.className = "bm-tile-ai-btn-top";
+          animTop.append(createSvgIcon(ICONS.filmAnimate, 13), document.createTextNode("AI Animate"));
+          aiAnimBtn.append(animTop, createLocalAiBadge("Local"));
           aiAnimBtn.addEventListener("click", () => {
-            if (!i2vCap.aiReady) return;
+            if (!canAiAnimThis) return;
             const studioPrefs = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getPrefs?.() || {};
             animateTargetItemId = item.id;
             animVersionLabel = "";
@@ -1380,14 +1404,31 @@ export function createBattlemapLibraryModal({
             animLoopStrategy = studioPrefs.i2vLoopStrategy || "flf2v-native";
             render();
           });
-
-          aiRow.append(aiEditBtn, aiAnimBtn);
-        } else {
-          primaryRow.append(projBtn, aiEditBtn);
+          aiRow.append(aiAnimBtn);
         }
 
         const utilRow = document.createElement("div");
-        utilRow.className = "bm-tile-util-row";
+        utilRow.className = "bm-tile-util-row is-triple";
+
+        const versionsBtn = document.createElement("button");
+        versionsBtn.type = "button";
+        versionsBtn.className = "rd-btn rd-btn-ghost bm-tile-util-btn";
+        versionsBtn.dataset.openBmVersions = rootId;
+        versionsBtn.title = `Manage, switch, rename, upload, or delete versions (${versions.length})`;
+        versionsBtn.setAttribute("aria-label", `Versions for ${item.title}`);
+        versionsBtn.append(
+          createSvgIcon(ICONS.layers, 13),
+          document.createTextNode(versions.length > 1 ? `Versions (${versions.length})` : "Versions"),
+        );
+        versionsBtn.addEventListener("click", () => {
+          versionsModalRootId = rootId;
+          versionsRenameId = null;
+          versionsConfirmDeleteId = null;
+          versionsError = "";
+          versionsNotice = "";
+          confirmDeleteName = null;
+          render();
+        });
 
         const editBtn = document.createElement("button");
         editBtn.type = "button";
@@ -1421,12 +1462,8 @@ export function createBattlemapLibraryModal({
           }
         });
 
-        utilRow.append(editBtn, delBtn);
-        if (aiRow) {
-          footer.append(primaryRow, aiRow, utilRow);
-        } else {
-          footer.append(primaryRow, utilRow);
-        }
+        utilRow.append(versionsBtn, editBtn, delBtn);
+        footer.append(primaryRow, aiRow, utilRow);
 
         if (verRow) {
           body.append(titleEl, metaEl, verRow, footer);
@@ -2144,27 +2181,23 @@ export function createBattlemapLibraryModal({
 
     const leftFoot = document.createElement("div");
     leftFoot.className = "bm-edit-btns";
-    if (onOpenEditor) {
-      const aiCap = getAiCapability();
-      const editVersions = getVersionsForItem(getLibraryData?.()?.items || [], editItem);
-      const canOpen = aiCap.aiReady || editVersions.length > 1;
-      const openAiEdBtn = document.createElement("button");
-      openAiEdBtn.id = "bm-edit-open-ai-editor";
-      openAiEdBtn.type = "button";
-      openAiEdBtn.className = `rd-btn rd-btn-ghost bm-mini-btn${!canOpen ? " is-ai-unavailable" : ""}`;
-      openAiEdBtn.textContent = aiCap.aiReady ? "AI Edit & Versions →" : (editVersions.length > 1 ? `Manage Versions (${editVersions.length}) →` : "AI Edit & Versions →");
-      openAiEdBtn.disabled = !canOpen;
-      openAiEdBtn.title = canOpen
-        ? "Open Battlemap Editor (AI Inpaint & Versions)"
-        : aiCap.disabledReason;
-      openAiEdBtn.addEventListener("click", () => {
-        if (!canOpen) return;
-        editingItemName = null;
-        render();
-        onOpenEditor(editItem);
-      });
-      leftFoot.append(openAiEdBtn);
-    }
+    const openVersBtn = document.createElement("button");
+    openVersBtn.id = "bm-edit-open-versions";
+    openVersBtn.type = "button";
+    openVersBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    const editVersions = getVersionsForItem(getLibraryData?.()?.items || [], editItem);
+    openVersBtn.textContent = `Manage Versions (${editVersions.length}) →`;
+    openVersBtn.title = "Switch, rename, upload, or delete versions of this battlemap";
+    openVersBtn.addEventListener("click", () => {
+      editingItemName = null;
+      versionsModalRootId = getVersionRootId(editItem);
+      versionsRenameId = null;
+      versionsConfirmDeleteId = null;
+      versionsError = "";
+      versionsNotice = "";
+      render();
+    });
+    leftFoot.append(openVersBtn);
     if (editItem.settings && Object.keys(editItem.settings).length > 0) {
       const resetSettingsBtn = document.createElement("button");
       resetSettingsBtn.id = "bm-edit-reset-settings";
@@ -2244,7 +2277,8 @@ export function createBattlemapLibraryModal({
     const head = document.createElement("div");
     head.className = "bm-edit-modal-head";
     const h3 = document.createElement("h3");
-    h3.textContent = "Create Battlemap with AI";
+    h3.className = "bm-modal-head-title-row";
+    h3.append(document.createTextNode("Create Battlemap with AI"), createLocalAiBadge("Local · Free", { header: true }));
     const xBtn = document.createElement("button");
     xBtn.id = "bm-gen-close-btn";
     xBtn.type = "button";
@@ -2638,7 +2672,8 @@ export function createBattlemapLibraryModal({
     const head = document.createElement("div");
     head.className = "bm-edit-modal-head";
     const h3 = document.createElement("h3");
-    h3.textContent = "Animate Battlemap with AI";
+    h3.className = "bm-modal-head-title-row";
+    h3.append(document.createTextNode("Animate Battlemap with AI"), createLocalAiBadge("Local · Free", { header: true }));
     const xBtn = document.createElement("button");
     xBtn.id = "bm-anim-close-btn";
     xBtn.type = "button";
@@ -2995,6 +3030,385 @@ export function createBattlemapLibraryModal({
     return overlay;
   }
 
+  function ensureVersionsUploadInput() {
+    if (versionsUploadInputEl && versionsUploadInputEl.isConnected) return versionsUploadInputEl;
+    const inp = document.createElement("input");
+    inp.id = "bm-versions-upload-input";
+    inp.type = "file";
+    inp.accept = "image/png,image/jpeg,image/webp,video/mp4,video/webm,.png,.jpg,.jpeg,.webp,.mp4,.webm";
+    inp.hidden = true;
+    inp.addEventListener("change", () => {
+      const file = inp.files?.[0];
+      inp.value = "";
+      if (file) void handleVersionsUpload(file);
+    });
+    document.body.append(inp);
+    versionsUploadInputEl = inp;
+    return inp;
+  }
+
+  async function handleVersionsUpload(file) {
+    const allItems = getLibraryData?.()?.items || [];
+    const rootItem = allItems.find(i => getVersionRootId(i) === versionsModalRootId);
+    if (!rootItem || !file) return;
+    versionsError = "";
+    versionsNotice = `Saving "${file.name}" as new version…`;
+    render();
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read selected file."));
+        reader.readAsDataURL(file);
+      });
+      const defaultLabel = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 48) || "Variant";
+      const res = await apiJson("/api/platform/battlemaps/versions", {
+        method: "POST",
+        body: {
+          parentId: rootItem.id,
+          imageDataUrl: dataUrl,
+          versionLabel: defaultLabel,
+          editTool: "manual",
+        },
+      });
+      await onRefreshLibrary?.({ silent: true });
+      if (res?.item) {
+        selectedVersionByRoot.set(versionsModalRootId, res.item.id);
+      }
+      versionsNotice = `Added version "${res?.item?.versionLabel || defaultLabel}".`;
+    } catch (err) {
+      versionsError = err?.message || "Could not upload variant.";
+      versionsNotice = "";
+    }
+    render();
+  }
+
+  async function saveVersionsRename(verItem, nextLabel) {
+    const clean = String(nextLabel || "").trim();
+    if (!clean) return;
+    versionsError = "";
+    try {
+      await apiJson("/api/platform/battlemaps/versions", {
+        method: "PATCH",
+        body: { id: verItem.id, versionLabel: clean },
+      });
+      versionsRenameId = null;
+      versionsRenameDraft = "";
+      await onRefreshLibrary?.({ silent: true });
+      versionsNotice = `Renamed version to "${clean}".`;
+    } catch (err) {
+      versionsError = err?.message || "Rename failed.";
+    }
+    render();
+  }
+
+  async function deleteManagedVersion(verItem, familyVersions) {
+    versionsError = "";
+    try {
+      await apiJson("/api/platform/battlemaps", {
+        method: "DELETE",
+        body: { id: verItem.id },
+      });
+      versionsConfirmDeleteId = null;
+      await onRefreshLibrary?.({ silent: true });
+      const remaining = familyVersions.filter(v => v.id !== verItem.id);
+      if (!remaining.length) {
+        versionsModalRootId = null;
+        modalNotice = `Deleted "${verItem.title || verItem.name}".`;
+      } else {
+        const nextRootId = getVersionRootId(remaining[0]);
+        versionsModalRootId = nextRootId;
+        selectedVersionByRoot.set(nextRootId, remaining[0].id);
+        versionsNotice = `Deleted version "${verItem.versionLabel || verItem.name}".`;
+      }
+    } catch (err) {
+      versionsError = err?.message || "Could not delete version.";
+    }
+    render();
+  }
+
+  function buildVersionsPopupModal(rootItem, allLibItems, activeBm) {
+    const familyVersions = getVersionsForItem(allLibItems, rootItem);
+    const versions = familyVersions.length ? familyVersions : [rootItem];
+    const rootId = getVersionRootId(rootItem);
+    const aiCap = getAiCapability();
+    const i2vCap = getI2vCapability();
+
+    const overlay = document.createElement("div");
+    overlay.id = "bm-versions-popup-overlay";
+    overlay.className = "bm-edit-modal-backdrop";
+    overlay.addEventListener("click", (ev) => {
+      if (ev.target === overlay) {
+        versionsModalRootId = null;
+        versionsRenameId = null;
+        versionsConfirmDeleteId = null;
+        versionsError = "";
+        versionsNotice = "";
+        render();
+      }
+    });
+
+    const modal = document.createElement("div");
+    modal.id = "bm-versions-popup-modal";
+    modal.className = "bm-edit-modal bm-versions-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", `Manage versions for ${rootItem.title || rootItem.name}`);
+
+    const head = document.createElement("div");
+    head.className = "bm-edit-modal-head";
+    const headTitle = document.createElement("div");
+    headTitle.className = "bm-versions-head-copy";
+    const h3 = document.createElement("h3");
+    h3.textContent = `Versions · ${versions[0]?.title || rootItem.title || rootItem.name}`;
+    const sub = document.createElement("span");
+    sub.className = "bm-versions-head-sub";
+    sub.textContent = `${versions.length} ${versions.length === 1 ? "version" : "versions"} — switch, rename, upload variants, or delete versions here.`;
+    headTitle.append(h3, sub);
+
+    const headRight = document.createElement("div");
+    headRight.className = "bm-edit-btns";
+    const addVerBtn = document.createElement("button");
+    addVerBtn.id = "bm-versions-upload-btn";
+    addVerBtn.type = "button";
+    addVerBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+    addVerBtn.textContent = "+ Upload Variant";
+    addVerBtn.title = "Upload a modified image or video file as another version of this battlemap";
+    addVerBtn.addEventListener("click", () => ensureVersionsUploadInput().click());
+
+    const xBtn = document.createElement("button");
+    xBtn.id = "bm-versions-close-btn";
+    xBtn.type = "button";
+    xBtn.className = "rd-btn rd-btn-ghost bm-close-btn";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", "Close Versions Manager");
+    xBtn.addEventListener("click", () => {
+      versionsModalRootId = null;
+      versionsRenameId = null;
+      versionsConfirmDeleteId = null;
+      versionsError = "";
+      versionsNotice = "";
+      render();
+    });
+    headRight.append(addVerBtn, xBtn);
+    head.append(headTitle, headRight);
+
+    const body = document.createElement("div");
+    body.id = "bm-versions-manager-body";
+    body.className = "bm-edit-modal-body bm-versions-modal-body";
+
+    if (versionsError || versionsNotice) {
+      const b = document.createElement("div");
+      b.className = versionsError ? "bm-banner is-error" : "bm-banner is-notice";
+      b.textContent = versionsError || versionsNotice;
+      body.append(b);
+    }
+
+    const list = document.createElement("div");
+    list.id = "bm-versions-manager-list";
+    list.className = "bm-versions-list";
+
+    for (const v of versions) {
+      const isLive = activeBm?.src === v.src;
+      const isSelected = selectedVersionByRoot.get(rootId) === v.id;
+      const isVid = v.mediaType === "video";
+      const row = document.createElement("div");
+      row.className = `bm-version-row${isSelected ? " is-selected" : ""}${isLive ? " is-live" : ""}`;
+      row.dataset.managedVersionId = v.id;
+
+      const thumb = document.createElement("button");
+      thumb.type = "button";
+      thumb.className = "bm-version-thumb";
+      thumb.title = "Select this version on the Library tile";
+      if (v.thumbSrc) {
+        const img = document.createElement("img");
+        img.src = v.thumbSrc;
+        img.alt = v.versionLabel || v.title || v.name;
+        thumb.append(img);
+      } else {
+        thumb.textContent = isVid ? "VID" : "MAP";
+      }
+      if (isVid && v.src) {
+        attachVideoHoverPreview(thumb, v.src, { isOnline: false });
+      }
+      thumb.addEventListener("click", () => {
+        selectedVersionByRoot.set(rootId, v.id);
+        render();
+      });
+
+      const info = document.createElement("div");
+      info.className = "bm-version-info";
+      if (versionsRenameId === v.id) {
+        const renForm = document.createElement("form");
+        renForm.className = "bm-version-rename-form";
+        const renIn = document.createElement("input");
+        renIn.id = "bm-versions-rename-input";
+        renIn.type = "text";
+        renIn.maxLength = 80;
+        renIn.value = versionsRenameDraft;
+        renIn.addEventListener("input", () => { versionsRenameDraft = renIn.value; });
+        const okBtn = document.createElement("button");
+        okBtn.type = "submit";
+        okBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
+        okBtn.textContent = "Save";
+        renForm.addEventListener("submit", (ev) => {
+          ev.preventDefault();
+          void saveVersionsRename(v, versionsRenameDraft);
+        });
+        renForm.append(renIn, okBtn);
+        info.append(renForm);
+        setTimeout(() => renIn.focus(), 10);
+      } else {
+        const topLine = document.createElement("div");
+        topLine.className = "bm-version-top";
+        const numBadge = document.createElement("span");
+        numBadge.className = "bm-version-num";
+        numBadge.textContent = `v${v.versionNumber || 1}`;
+        const lbl = document.createElement("strong");
+        lbl.className = "bm-version-title-text";
+        lbl.textContent = v.versionLabel || (!v.parentId ? "Original" : `Version ${v.versionNumber || 2}`);
+        topLine.append(numBadge, lbl);
+        if (isLive) {
+          topLine.append(Object.assign(document.createElement("span"), { className: "bm-badge is-live", textContent: "LIVE" }));
+        }
+        if (isVid) {
+          topLine.append(Object.assign(document.createElement("span"), { className: "bm-badge is-video", textContent: "VIDEO" }));
+        }
+        info.append(topLine);
+        const metaBits = [];
+        if (v.width && v.height) metaBits.push(`${v.width}×${v.height}`);
+        if (v.sizeBytes) metaBits.push(formatFileSize(v.sizeBytes));
+        if (v.editModelId) metaBits.push(formatAiModelDisplayName(v.editModelId));
+        if (metaBits.length) {
+          const metaLine = document.createElement("span");
+          metaLine.className = "bm-version-meta-line";
+          metaLine.textContent = metaBits.join(" · ");
+          info.append(metaLine);
+        }
+        if (v.editPrompt) {
+          const pr = document.createElement("span");
+          pr.className = "bm-version-prompt";
+          pr.textContent = v.editPrompt;
+          pr.title = v.editPrompt;
+          info.append(pr);
+        }
+      }
+
+      const vActs = document.createElement("div");
+      vActs.className = "bm-version-actions";
+
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = isLive ? "rd-btn rd-btn-ghost bm-mini-btn" : "rd-btn rd-btn-primary bm-mini-btn";
+      useBtn.textContent = isLive ? "Live" : "Use on table";
+      useBtn.disabled = isLive;
+      useBtn.addEventListener("click", async () => {
+        selectedVersionByRoot.set(rootId, v.id);
+        await onActivateMap(v);
+        render();
+      });
+      vActs.append(useBtn);
+
+      if (onOpenEditor) {
+        const canEditVer = Boolean(aiCap.aiReady && !isVid);
+        const aiEdBtn = document.createElement("button");
+        aiEdBtn.type = "button";
+        aiEdBtn.dataset.versionAiEdit = v.id;
+        aiEdBtn.className = `rd-btn rd-btn-ghost bm-mini-btn${!canEditVer ? " is-ai-unavailable" : ""}`;
+        aiEdBtn.disabled = !canEditVer;
+        aiEdBtn.title = isVid
+          ? "Animated video versions cannot be edited with AI."
+          : (aiCap.aiReady ? "Open this version in the Local AI Editor" : aiCap.disabledReason);
+        aiEdBtn.append(document.createTextNode("AI Edit"), createLocalAiBadge("Local"));
+        aiEdBtn.addEventListener("click", () => {
+          if (!canEditVer) return;
+          versionsModalRootId = null;
+          render();
+          onOpenEditor(v);
+        });
+        vActs.append(aiEdBtn);
+      }
+
+      if (i2vCap.enabled) {
+        const canAnimVer = Boolean(i2vCap.aiReady && !isVid);
+        const animVerBtn = document.createElement("button");
+        animVerBtn.type = "button";
+        animVerBtn.dataset.versionAnimate = v.id;
+        animVerBtn.className = `rd-btn rd-btn-ghost bm-mini-btn${!canAnimVer ? " is-ai-unavailable" : ""}`;
+        animVerBtn.disabled = !canAnimVer;
+        animVerBtn.title = isVid
+          ? "This version is already an animated video."
+          : (i2vCap.aiReady ? "Create a seamless looping video from this version locally on your GPU" : i2vCap.disabledReason);
+        animVerBtn.append(document.createTextNode("Animate"), createLocalAiBadge("Local"));
+        animVerBtn.addEventListener("click", () => {
+          if (!canAnimVer) return;
+          versionsModalRootId = null;
+          openAnimateFor(v);
+        });
+        vActs.append(animVerBtn);
+      }
+
+      const renBtn = document.createElement("button");
+      renBtn.type = "button";
+      renBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+      renBtn.textContent = "Rename";
+      renBtn.addEventListener("click", () => {
+        if (versionsRenameId === v.id) {
+          versionsRenameId = null;
+        } else {
+          versionsRenameId = v.id;
+          versionsRenameDraft = v.versionLabel || (!v.parentId ? "Original" : `Version ${v.versionNumber || 2}`);
+        }
+        render();
+      });
+
+      const isConfirming = versionsConfirmDeleteId === v.id;
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = isConfirming ? "rd-btn rd-btn-ghost bm-tile-del-confirm bm-mini-btn" : "rd-btn rd-btn-ghost bm-mini-btn is-danger";
+      delBtn.textContent = isConfirming ? "Delete?" : "×";
+      delBtn.title = isConfirming ? "Click again to permanently delete this version" : "Delete version";
+      delBtn.addEventListener("click", () => {
+        if (versionsConfirmDeleteId === v.id) {
+          void deleteManagedVersion(v, versions);
+        } else {
+          versionsConfirmDeleteId = v.id;
+          render();
+        }
+      });
+
+      vActs.append(renBtn, delBtn);
+
+      const rowMain = document.createElement("div");
+      rowMain.className = "bm-version-main";
+      rowMain.append(thumb, info);
+      row.append(rowMain, vActs);
+      list.append(row);
+    }
+
+    body.append(list);
+
+    const foot = document.createElement("div");
+    foot.className = "bm-edit-modal-foot";
+    const closeFootBtn = document.createElement("button");
+    closeFootBtn.type = "button";
+    closeFootBtn.className = "rd-btn rd-btn-ghost";
+    closeFootBtn.textContent = "Close";
+    closeFootBtn.addEventListener("click", () => {
+      versionsModalRootId = null;
+      versionsRenameId = null;
+      versionsConfirmDeleteId = null;
+      versionsError = "";
+      versionsNotice = "";
+      render();
+    });
+    foot.append(document.createElement("span"), closeFootBtn);
+
+    modal.append(head, body, foot);
+    overlay.append(modal);
+    return overlay;
+  }
+
   function render() {
     if (!isOpen) return;
     stopAllHoverVideos();
@@ -3004,10 +3418,13 @@ export function createBattlemapLibraryModal({
     const categories = libData.categories?.length ? libData.categories : DEFAULT_BATTLEMAP_CATEGORIES;
     const editItem = editingItemName ? (libData.items || []).find(i => i.name === editingItemName) : null;
     const animateItem = animateTargetItemId ? (libData.items || []).find(i => i.id === animateTargetItemId || i.name === animateTargetItemId) : null;
+    const versionsItem = versionsModalRootId ? (libData.items || []).find(i => getVersionRootId(i) === versionsModalRootId || i.id === versionsModalRootId) : null;
 
-    // Preserve scrollbar position when re-rendering the SAME tab (e.g. clicking Download, Favorite, Delete confirm!)
+    // Preserve scrollbar position when re-rendering the SAME tab or inside Versions Manager (e.g. Delete? confirm!)
     const prevScrollEl = backdrop.querySelector(".bm-modal-body");
     const preservedScrollTop = (activeTab === lastRenderedTab && prevScrollEl) ? prevScrollEl.scrollTop : 0;
+    const prevVersionsScrollEl = backdrop.querySelector("#bm-versions-manager-body");
+    const preservedVersionsScrollTop = (versionsItem && prevVersionsScrollEl) ? prevVersionsScrollEl.scrollTop : 0;
     lastRenderedTab = activeTab;
 
     // Preserve focus & selection if user is typing in a search box
@@ -3075,9 +3492,9 @@ export function createBattlemapLibraryModal({
     genAiBtn.type = "button";
     genAiBtn.className = `rd-btn rd-btn-ghost bm-gen-ai-header-btn${!aiCap.aiReady ? " is-ai-unavailable" : ""}`;
     genAiBtn.disabled = !aiCap.aiReady;
-    genAiBtn.append(createSvgIcon(ICONS.imagePlus, 15), document.createTextNode("Create with AI"));
+    genAiBtn.append(createSvgIcon(ICONS.imagePlus, 15), document.createTextNode("Create with AI"), createLocalAiBadge("Local"));
     genAiBtn.title = aiCap.aiReady
-      ? "Generate a brand-new top-down battlemap directly from a text prompt"
+      ? "Generate a brand-new top-down battlemap locally on your GPU (free & offline)"
       : aiCap.disabledReason;
     genAiBtn.addEventListener("click", () => {
       if (!aiCap.aiReady) return;
@@ -3151,6 +3568,15 @@ export function createBattlemapLibraryModal({
       backdrop.replaceChildren(dialog, buildAnimatePopupModal(animateItem, allLibItems));
     } else if (showGeneratePopup) {
       backdrop.replaceChildren(dialog, buildGeneratePopupModal(categories));
+    } else if (versionsItem) {
+      backdrop.replaceChildren(dialog, buildVersionsPopupModal(versionsItem, allLibItems, activeBm));
+      if (preservedVersionsScrollTop > 0) {
+        const nextVBody = backdrop.querySelector("#bm-versions-manager-body");
+        if (nextVBody) {
+          nextVBody.scrollTop = preservedVersionsScrollTop;
+          requestAnimationFrame(() => { if (nextVBody.isConnected) nextVBody.scrollTop = preservedVersionsScrollTop; });
+        }
+      }
     } else if (editItem) {
       backdrop.replaceChildren(dialog, buildEditPopupModal(editItem, categories));
     } else {
@@ -3202,6 +3628,11 @@ export function createBattlemapLibraryModal({
     isOpen = false;
     showGeneratePopup = false;
     animateTargetItemId = null;
+    versionsModalRootId = null;
+    versionsRenameId = null;
+    versionsConfirmDeleteId = null;
+    versionsError = "";
+    versionsNotice = "";
     editingItemName = null;
     confirmDeleteName = null;
     modalError = "";
@@ -3230,11 +3661,33 @@ export function createBattlemapLibraryModal({
     render();
   }
 
-  return {
+  function openVersionsFor(itemOrId) {
+    const allItems = getLibraryData?.()?.items || [];
+    const target = typeof itemOrId === "string"
+      ? allItems.find(i => i.id === itemOrId || i.name === itemOrId || getVersionRootId(i) === itemOrId)
+      : itemOrId;
+    const rootId = target ? getVersionRootId(target) : (typeof itemOrId === "string" ? itemOrId : null);
+    if (!rootId) return;
+    if (!isOpen) open({ tab: "local" });
+    else activeTab = "local";
+    versionsModalRootId = rootId;
+    versionsRenameId = null;
+    versionsConfirmDeleteId = null;
+    versionsError = "";
+    versionsNotice = "";
+    render();
+  }
+
+  const modalApi = {
     open,
     openAnimateFor,
+    openVersionsFor,
     close,
     isOpen: () => isOpen,
     refreshIfOpen: () => { if (isOpen) render(); },
   };
+  if (typeof window !== "undefined") {
+    window.TT_BEAMER_BATTLEMAP_LIBRARY_MODAL = modalApi;
+  }
+  return modalApi;
 }

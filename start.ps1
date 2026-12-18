@@ -1,4 +1,4 @@
-# start.ps1 - TT-Beamer click-and-run entry point (Windows 10/11 x64).
+﻿# start.ps1 - TT-Beamer click-and-run entry point (Windows 10/11 x64).
 #
 # Phase 45.
 #
@@ -33,6 +33,13 @@ $ErrorActionPreference = 'Stop'
 try {
   [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
   $OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {}
+
+try {
+  $Host.UI.RawUI.WindowTitle = 'TableTop Beamer'
+} catch {}
+try {
+  [Console]::Write(([char]27) + ']0;TableTop Beamer' + ([char]7))
 } catch {}
 
 # -----------------------------------------------------------------------------
@@ -82,6 +89,15 @@ $PidFile       = Join-Path $ScriptDir '.server.pid'
 # -----------------------------------------------------------------------------
 # Banner
 # -----------------------------------------------------------------------------
+$AppVersion = ''
+try {
+  $pkgPath = Join-Path $ScriptDir 'package.json'
+  if (Test-Path -LiteralPath $pkgPath) {
+    $pkg = Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($pkg.version) { $AppVersion = "v$($pkg.version)" }
+  }
+} catch {}
+
 Write-Host (@'
 
    _____ _____   ____
@@ -89,10 +105,13 @@ Write-Host (@'
     | |   | |   |  _ \ / _ \/ _` | '_ ` _ \ / _ \ '__|
     | |   | |   | |_) |  __/ (_| | | | | | |  __/ |
     |_|   |_|   |____/ \___|\__,_|_| |_| |_|\___|_|
-
-   Click-and-run launcher (Windows)
-
 '@)
+if ($AppVersion) {
+  Write-Host "   TableTop Beamer $AppVersion · Click-and-run launcher (Windows)"
+} else {
+  Write-Host "   TableTop Beamer · Click-and-run launcher (Windows)"
+}
+Write-Host ""
 
 if (-not (Test-Path -LiteralPath (Join-Path $ScriptDir 'package.json'))) {
   Write-Host "[start] ERROR: not in project root (no package.json found at $ScriptDir)" -ForegroundColor Red

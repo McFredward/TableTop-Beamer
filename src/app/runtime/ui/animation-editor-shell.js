@@ -199,6 +199,7 @@
     if (ctx.animEditorScopeTabs && !ctx.animEditorScopeTabs._ttBeamerBound) {
       for (const btn of ctx.animEditorScopeTabs.querySelectorAll("button[data-anim-scope]")) {
         btn.addEventListener("click", () => {
+          if (btn.disabled) return;
           const nextScope = btn.dataset.animScope;
           if (nextScope && nextScope !== state.scope) {
             state.scope = nextScope;
@@ -249,6 +250,13 @@
       ctx.animEditorBoardSelect.addEventListener("change", () => {
         const next = String(ctx.animEditorBoardSelect.value || "").trim();
         state.editorBoardId = next || null;
+        const nextBoardObj = Array.isArray(ctx.state?.boards) ? ctx.state.boards.find(b => b?.id === next) : null;
+        const nextIsWargame = next === "wargame" || nextBoardObj?.gameCategory === "wargame";
+        if (nextIsWargame && state.scope !== "brush") {
+          state.scope = "brush";
+        } else if (!nextIsWargame && state.scope === "brush") {
+          state.scope = "room";
+        }
         // Selection ids are per-board: wipe them when hopping boards so
         // the library default-selects the first animation of the new
         // board rather than sticking on an id that doesn't exist there.
