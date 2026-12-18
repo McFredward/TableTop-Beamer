@@ -457,6 +457,15 @@ function updateInstallDialogProgress(st) {
     if (errEl) errEl.hidden = true;
   } else if (installedNow) {
     setInstallDialogStep(4); // all 3 steps green!
+    if (activeDialogModuleKey === "i2v" && !prefs.i2vEnabled) {
+      prefs.i2vEnabled = true;
+      savePrefs(prefs);
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    } else if (activeDialogModuleKey === "inpaint" && !prefs.inpaintEnabled) {
+      prefs.inpaintEnabled = true;
+      savePrefs(prefs);
+      window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
+    }
     if (checklistEl) checklistEl.hidden = true;
     if (modelBoxEl) modelBoxEl.hidden = true;
     if (progressBox) progressBox.hidden = true;
@@ -1030,6 +1039,7 @@ function renderStudioModulePanel(modKey) {
     else prefs.inpaintEnabled = chk.checked;
     savePrefs(prefs);
     renderStudioModulePanel(modKey);
+    window.dispatchEvent(new CustomEvent("tt-beamer:ai-prefs-updated", { detail: { prefs: { ...prefs } } }));
     if (chk.checked && !selInstalled && installedCount === 0) {
       openLocalModelInstallDialog(selModel.id);
     }
@@ -1230,6 +1240,44 @@ function openAiSettingsPage(moduleKey = "inpaint") {
   setActiveAiModule(moduleKey || "inpaint");
 }
 
+function getI2vCapabilitySummary() {
+  const hw = hwState.report || null;
+  const st = modelsState.status || null;
+  const modHw = hw?.modules?.i2v || null;
+  const hwBlocked = Boolean(hw && modHw && !modHw.compatible);
+  const hwReason = modHw?.reason || "Hardware requirements not met.";
+  const allModels = getModelsForModule("i2v");
+  const installedMap = st?.models || {};
+  const installedModels = allModels.filter(m => Boolean(installedMap[m.id]?.installed));
+  const enabled = Boolean(prefs.i2vEnabled);
+  const aiReady = enabled && !hwBlocked && installedModels.length > 0;
+  const i2vIds = allModels.map(m => m.id);
+  const installing = Boolean(st?.installing && i2vIds.includes(st?.targetModelId));
+  const installPct = Number(st?.progress) || 0;
+  let disabledReason = "";
+  if (!enabled) {
+    disabledReason = "Battlemap Video Animator is disabled — enable it under Settings → AI.";
+  } else if (hwBlocked) {
+    disabledReason = hwReason;
+  } else if (installing) {
+    disabledReason = `Video AI model setup is currently running (${installPct}%).`;
+  } else if (!installedModels.length) {
+    disabledReason = "No local Video AI model installed yet — open Settings → AI → Battlemap Animator (Video) to install one.";
+  }
+  return {
+    enabled,
+    hwLoaded: Boolean(hw),
+    hwBlocked,
+    hwReason,
+    installedModels,
+    allModels,
+    aiReady,
+    installing,
+    installPct,
+    disabledReason,
+  };
+}
+
 function getInpaintCapabilitySummary() {
   const hw = hwState.report || null;
   const st = modelsState.status || null;
@@ -1330,6 +1378,7 @@ if (typeof window !== "undefined") {
     refreshModelInstallStatus,
     openLocalModelInstallDialog,
     openAiSettingsPage,
+    getI2vCapabilitySummary,
     getInpaintCapabilitySummary,
     formatEtaBadge,
     getHardwareReport: () => hwState.report,

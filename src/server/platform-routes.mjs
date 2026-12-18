@@ -963,6 +963,70 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // GET /api/platform/battlemaps/animate/status — poll active local AI video animation progress
+      if (routePath === "/api/platform/battlemaps/animate/status" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, job: aiLocalModels.getAnimateJobStatus() });
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/animate/cancel — cancel running local AI battlemap animation
+      if (routePath === "/api/platform/battlemaps/animate/cancel" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        sendJson(res, 200, aiLocalModels.cancelAnimateJob());
+        return true;
+      }
+
+      // POST /api/platform/battlemaps/animate — animate a static image battlemap into a seamless looping MP4 version!
+      if (routePath === "/api/platform/battlemaps/animate" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!bmLibrary) { sendJson(res, 503, { error: "Battlemap library storage is unavailable." }); return true; }
+        const body = await parseJsonBody(req, { maxBytes: 1024 * 1024 });
+        const mapId = String(body.mapId || body.id || "").trim();
+        const prompt = String(body.prompt || "").trim();
+        if (!mapId) { sendJson(res, 400, { error: "Missing battlemap id." }); return true; }
+        const item = await bmLibrary.getItem(mapId);
+        if (!item) { sendJson(res, 404, { error: "Battlemap not found in library." }); return true; }
+        if (item.mediaType === "video") {
+          sendJson(res, 400, { error: "This battlemap is already a video. Choose a static image battlemap to animate." });
+          return true;
+        }
+        const imagePath = bmLibrary.getAbsPath(item);
+        const versionLabel = typeof body.versionLabel === "string" && body.versionLabel.trim()
+          ? body.versionLabel.trim().slice(0, 80)
+          : (prompt ? `Animated · ${prompt.slice(0, 32)}` : "Animated loop");
+        const result = aiLocalModels.startAnimateJob({
+          modelId: typeof body.modelId === "string" ? body.modelId.trim() : null,
+          mapId: item.id,
+          imagePath,
+          prompt,
+          quantization: typeof body.quantization === "string" ? body.quantization.trim() : "auto",
+          loopStrategy: typeof body.loopStrategy === "string" ? body.loopStrategy.trim() : "flf2v-native",
+          durationSec: Number(body.durationSec) || 4,
+          steps: Number.isFinite(Number(body.steps)) && Number(body.steps) > 0 ? Number(body.steps) : 0,
+          seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : -1,
+          onComplete: async (outBuf, usedModelId) => {
+            return bmLibrary.createVersion(item.id, {
+              buffer: outBuf,
+              ext: ".mp4",
+              versionLabel,
+              editPrompt: prompt || "Seamless looping ambient animation",
+              editTool: "animate",
+              editModelId: usedModelId,
+            });
+          },
+        });
+        if (!result.ok) {
+          sendJson(res, result.statusCode || 400, {
+            ok: false,
+            error: result.error,
+            ...(result.needsSetup ? { needsSetup: true, modelId: result.modelId } : {}),
+          });
+          return true;
+        }
+        sendJson(res, 202, result);
+        return true;
+      }
+
       // POST / DELETE /api/platform/battlemaps/categories — manage custom user categories
       if (routePath === "/api/platform/battlemaps/categories") {
         if (!requireSameOrigin(req, res)) return true;

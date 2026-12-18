@@ -1508,6 +1508,198 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(wizardCheck.hasDetailLine, true);
     await page.evaluate(() => document.getElementById("ai-local-model-install-dialog")?.close?.());
 
+    // Verify AI Animate API status & setup guard
+    const animStatus = await (await fetch(`http://127.0.0.1:${port}/api/platform/battlemaps/animate/status`)).json();
+    assert.equal(animStatus.ok, true);
+    assert.equal(animStatus.job?.running, false);
+
+    // Verify AI Animate button on Battlemap Library tiles:
+    //   1) HIDDEN when Video Animator feature is disabled (default)
+    //   2) SHOWN ONLY on static image tiles (never on video tiles) when enabled
+    //   3) Opens centered Animate Battlemap with AI popup when a video model is installed!
+    const animateUiCheck = await page.evaluate(async () => {
+      const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+      const origFetch = window.fetch.bind(window);
+      // Close AI settings overlay and open Battlemap Library
+      document.getElementById("ai-settings-back-btn")?.click();
+      document.getElementById("platform-battlemap-library-btn")?.click();
+      await new Promise(r => setTimeout(r, 150));
+
+      studio.setPref("i2vEnabled", false);
+      await new Promise(r => setTimeout(r, 80));
+      const countWhenDisabled = document.querySelectorAll("#battlemap-library-modal button[data-animate-bm-id]").length;
+
+      studio.setPref("i2vEnabled", true);
+      await new Promise(r => setTimeout(r, 80));
+      const btnsNoModel = Array.from(document.querySelectorAll("#battlemap-library-modal button[data-animate-bm-id]"));
+      const countWhenEnabledNoModel = btnsNoModel.length;
+      const allDisabledNoModel = btnsNoModel.length > 0 && btnsNoModel.every(b => b.disabled);
+      const videoTileHasAnimate = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
+        .filter(t => t.querySelector(".bm-badge.is-video"))
+        .some(t => Boolean(t.querySelector("button[data-animate-bm-id]")));
+
+      // Mock RTX 4090 + installed LTX-Video 0.9.5 to verify active click -> centered Animate popup!
+      window.fetch = async (url, init) => {
+        if (String(url).includes("/api/platform/ai/hardware")) {
+          return new Response(JSON.stringify({
+            ok: true,
+            hardware: {
+              gpuDetected: true,
+              gpuName: "NVIDIA GeForce RTX 4090",
+              vendor: "nvidia",
+              backend: "cuda",
+              vramTotalMb: 24564,
+              vramTotalGb: 24.0,
+              systemRamMb: 65536,
+              systemRamGb: 64.0,
+              modules: {
+                i2v: {
+                  compatible: true,
+                  recommendedModelId: "ltx-video-distilled",
+                  models: [
+                    { id: "ltx-video-distilled", name: "LTX-Video 0.9.5 (Fast)", simpleLabel: "LTX-Video 0.9.5", compatible: true, minVramGb: 10, diskGb: 24, diskLabel: "~24 GB Disk", vramLabel: "10+ GB VRAM", summary: "Fastest clip generation." },
+                  ],
+                },
+                inpaint: { compatible: true, recommendedModelId: "flux2-klein-4b", models: [] },
+              },
+            },
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (String(url).includes("/api/platform/ai/models/status")) {
+          return new Response(JSON.stringify({
+            ok: true,
+            status: {
+              installing: false,
+              targetModelId: null,
+              models: {
+                "ltx-video-distilled": { installed: true, gated: false },
+                "wan22-ti2v-5b": { installed: false, gated: false },
+                "wan21-flf2v-14b-fp8": { installed: false, gated: false },
+              },
+            },
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return origFetch(url, init);
+      };
+      try {
+        await studio.refreshAiHardware({ forceRefresh: true });
+        await new Promise(r => setTimeout(r, 120));
+        const activeBtn = document.querySelector("#battlemap-library-modal button[data-animate-bm-id]");
+        const enabledWhenInstalled = Boolean(activeBtn && !activeBtn.disabled);
+        activeBtn?.click();
+        await new Promise(r => setTimeout(r, 120));
+        const popupEl = document.getElementById("bm-animate-popup-overlay");
+        const modelSelOpts = Array.from(document.getElementById("bm-anim-model-select")?.options || []).map(o => o.value);
+        const submitEnabled = document.getElementById("bm-anim-submit-btn")?.disabled === false;
+        document.getElementById("bm-anim-close-btn")?.click();
+        document.getElementById("bm-modal-close-btn")?.click();
+        studio.setPref("i2vEnabled", false);
+        return {
+          countWhenDisabled,
+          countWhenEnabledNoModel,
+          allDisabledNoModel,
+          videoTileHasAnimate,
+          enabledWhenInstalled,
+          popupOpened: Boolean(popupEl),
+          modelSelOpts,
+          submitEnabled,
+        };
+      } finally {
+        window.fetch = origFetch;
+      }
+    });
+    assert.equal(animateUiCheck.countWhenDisabled, 0, "AI Animate button MUST NOT appear on tiles when Video Animator feature is disabled");
+    assert.ok(animateUiCheck.countWhenEnabledNoModel > 0, "AI Animate button must appear on static image tiles once Video Animator is enabled");
+    assert.equal(animateUiCheck.allDisabledNoModel, true, "AI Animate button must be disabled with notice if enabled before installing a video model");
+    assert.equal(animateUiCheck.videoTileHasAnimate, false, "Video tiles must NOT show AI Animate button");
+    assert.equal(animateUiCheck.enabledWhenInstalled, true, "AI Animate button must become clickable once a video model is installed");
+    assert.equal(animateUiCheck.popupOpened, true, "Clicking AI Animate must open the Animate Battlemap with AI popup");
+    assert.deepEqual(animateUiCheck.modelSelOpts, ["ltx-video-distilled"], "Animate popup model picker must list only installed video models");
+    assert.equal(animateUiCheck.submitEnabled, true);
+
+    // Verify animated video version is visually marked & blocked from AI editing (Library tile + Battlemap Editor)!
+    const videoTileLockCheck = await page.evaluate(() => {
+      document.getElementById("platform-battlemap-library-btn")?.click();
+      const videoTile = Array.from(document.querySelectorAll("#battlemap-library-modal .bm-tile"))
+        .find(t => t.querySelector(".bm-badge.is-video"));
+      const aiEditBtn = videoTile?.querySelector("button[data-open-bm-editor]");
+      const res = {
+        foundVideoTile: Boolean(videoTile),
+        disabled: Boolean(aiEditBtn?.disabled),
+        blockedReason: aiEditBtn?.dataset?.aiEditBlocked || "",
+        btnText: aiEditBtn?.textContent?.trim() || "",
+      };
+      document.getElementById("bm-modal-close-btn")?.click();
+      return res;
+    });
+    assert.equal(videoTileLockCheck.foundVideoTile, true);
+    assert.equal(videoTileLockCheck.disabled, true, "Animated video battlemaps must disable AI Edit button on tile");
+    assert.equal(videoTileLockCheck.blockedReason, "video");
+    assert.match(videoTileLockCheck.btnText, /No AI Edit/i);
+
+    // Verify FX Brush first-click 2D fallback has ZERO rectangular flash (corner pixels outside brush circle MUST stay transparent)!
+    const fxFlashCheck = await page.evaluate(() => {
+      const ov = window.TT_BEAMER_PLATFORM_OVERLAY;
+      const snap = ov?.getSnapshot?.();
+      if (!ov || !snap) return { ok: false, reason: "no overlay" };
+      // Render a single FX Brush dot onto a clean canvas while simulating shader still compiling (by rendering blood or fire)
+      const c = document.createElement("canvas");
+      c.width = 600;
+      c.height = 400;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      const origSnap = structuredClone(snap);
+      const testSnap = structuredClone(snap);
+      testSnap.battlemap = null;
+      testSnap.fog = { enabled: false, ops: [] };
+      testSnap.stamps = [{
+        id: "fx-flash-test-dot",
+        kind: "fx-brush",
+        brushAnimId: "brush-fire",
+        fxMode: "paint",
+        points: [[0.5, 0.5]],
+        center: [0.5, 0.5],
+        brushSizeIn: 3,
+        brushOpacity: 0.95,
+        brushHardness: 0.5,
+      }];
+      // Temporarily disable WebGL2 getContext on fresh canvases so the 2D fallback path (exact path during async shader compile!) runs
+      const origGetCtx = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, opts) {
+        if (type === "webgl2") return null;
+        return origGetCtx.call(this, type, opts);
+      };
+      try {
+        // Force a fresh group key (blood -> fire -> ice) so maskAlphaCanvas fallback is exercised
+        testSnap.stamps[0].brushAnimId = "brush-ice";
+        ov.setSnapshot(testSnap);
+        ctx.clearRect(0, 0, c.width, c.height);
+        ov.drawBoardPlatformOverlays(ctx, { id: "wargame", rooms: [] }, {
+          boardId: "wargame",
+          width: c.width,
+          height: c.height,
+          now: performance.now(),
+          output: true,
+        });
+      } finally {
+        HTMLCanvasElement.prototype.getContext = origGetCtx;
+        ov.setSnapshot(origSnap);
+      }
+      // Center (300, 200) must have visible brush pixels; corner of padded bounding box (~220, 120) must be 100% transparent (alpha === 0)!
+      const centerPx = ctx.getImageData(300, 200, 1, 1).data;
+      const corner1 = ctx.getImageData(215, 115, 1, 1).data;
+      const corner2 = ctx.getImageData(385, 285, 1, 1).data;
+      return {
+        ok: true,
+        centerAlpha: centerPx[3],
+        corner1Alpha: corner1[3],
+        corner2Alpha: corner2[3],
+      };
+    });
+    assert.equal(fxFlashCheck.ok, true);
+    assert.ok(fxFlashCheck.centerAlpha > 40, `FX Brush center must render visibly (got alpha=${fxFlashCheck.centerAlpha})`);
+    assert.equal(fxFlashCheck.corner1Alpha, 0, `FX Brush padded corner MUST be completely transparent on frame 1 (got alpha=${fxFlashCheck.corner1Alpha})`);
+    assert.equal(fxFlashCheck.corner2Alpha, 0, `FX Brush opposite padded corner MUST be completely transparent on frame 1 (got alpha=${fxFlashCheck.corner2Alpha})`);
+
     // Filter out any external network errors if offline, verify zero JS runtime errors
     const jsErrors = errors.filter(e => !e.includes("Failed to load resource") && !e.includes("ERR_"));
     assert.deepEqual(jsErrors, [], `Expected zero JS console/page errors, got: ${JSON.stringify(jsErrors)}`);
@@ -1549,6 +1741,20 @@ test("battlemap versioning: root deletion promotes v2 cleanly so zero versions a
     assert.equal(fam.root.id, v2.id);
     assert.equal(fam.root.parentId, undefined);
     assert.equal(fam.versions[1].parentId, v2.id);
+
+    // Creating an animated MP4 version attaches cleanly to the same version family with mediaType === "video"
+    const fakeMp4 = Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex");
+    const animVer = (await svc.createVersion(v2.id, {
+      buffer: fakeMp4,
+      ext: ".mp4",
+      versionLabel: "Animated loop",
+      editTool: "animate",
+      editModelId: "ltx-video-distilled",
+    })).item;
+    assert.equal(animVer.parentId, v2.id);
+    assert.equal(animVer.mediaType, "video");
+    assert.equal(animVer.editTool, "animate");
+    assert.equal(animVer.versionLabel, "Animated loop");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

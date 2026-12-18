@@ -215,6 +215,8 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
   let cancelled = false;
   let activeInpaintChild = null;
   let inpaintCancelled = false;
+  let activeAnimateChild = null;
+  let animateCancelled = false;
   // Grace period after AI downloads/edits so Windows Defender / Wi-Fi settle never triggers camera self-heal
   const AI_BUSY_COOLDOWN_MS = 45_000;
   let lastAiActivityAt = 0;
@@ -250,6 +252,20 @@ export function createAiLocalModelsManager({ rootDir, modelsRootDir = null, plat
   const inpaintJob = {
     running: false,
     mode: "inpaint", // "inpaint" | "generate"
+    jobId: null,
+    mapId: null,
+    modelId: null,
+    prompt: "",
+    progress: 0,
+    stage: "",
+    etaSec: null,
+    error: null,
+    resultItem: null,
+    versions: null,
+    finishedAt: null,
+  };
+  const animateJob = {
+    running: false,
     jobId: null,
     mapId: null,
     modelId: null,
@@ -1421,6 +1437,185 @@ print(json.dumps({
     return { ok: true, job: getInpaintJobStatus() };
   }
 
+  function getAnimateJobStatus() {
+    return { ...animateJob };
+  }
+
+  function cancelAnimateJob() {
+    animateCancelled = true;
+    if (activeAnimateChild && !activeAnimateChild.killed) {
+      try { activeAnimateChild.kill("SIGTERM"); } catch {}
+    }
+    animateJob.running = false;
+    animateJob.etaSec = null;
+    animateJob.stage = "Cancelled.";
+    return { ok: true, job: getAnimateJobStatus() };
+  }
+
+  function startAnimateJob({
+    modelId = null,
+    mapId,
+    imagePath,
+    prompt = "",
+    quantization = "auto",
+    loopStrategy = "flf2v-native",
+    durationSec = 4,
+    steps = 0,
+    seed = -1,
+    onComplete = null,
+  } = {}) {
+    if (animateJob.running || inpaintJob.running) {
+      return { ok: false, statusCode: 409, error: "Another local AI job is already running. Please wait or cancel it first." };
+    }
+    const installed = readInstalledMap();
+    const i2vIds = ["ltx-video-distilled", "wan22-ti2v-5b", "wan21-flf2v-14b-fp8"];
+    const resolvedModelId = (modelId && i2vIds.includes(modelId) && installed[modelId]?.installed)
+      ? modelId
+      : (i2vIds.find(id => installed[id]?.installed) || (i2vIds.includes(modelId) ? modelId : "ltx-video-distilled"));
+
+    if (!installed[resolvedModelId]?.installed || !existsSync(venvPython)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        needsSetup: true,
+        modelId: resolvedModelId,
+        error: "Battlemap Video Animator is not installed yet. Open Settings → AI → Battlemap Animator (Video) and install a model.",
+      };
+    }
+
+    const workerScript = path.resolve(rootDir, "scripts", "ai_i2v_worker.py");
+    if (!existsSync(workerScript)) {
+      return { ok: false, statusCode: 500, error: "AI video animator worker script is missing." };
+    }
+
+    const cleanQuant = ["auto", "nf4", "fp8", "bf16"].includes(String(quantization || "").toLowerCase())
+      ? String(quantization).toLowerCase()
+      : "auto";
+    const cleanLoop = ["flf2v-native", "ffmpeg-crossfade"].includes(String(loopStrategy || "").toLowerCase())
+      ? String(loopStrategy).toLowerCase()
+      : "flf2v-native";
+    const cleanDuration = Math.max(2, Math.min(6, Number(durationSec) || 4));
+
+    const jobId = `anim-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    mkdirSync(jobsDir, { recursive: true });
+    const outputPath = path.join(jobsDir, `${jobId}-loop.mp4`);
+
+    // Free any resident inpaint model VRAM before starting video generation
+    stopWarmWorker({ graceful: false });
+    animateCancelled = false;
+    Object.assign(animateJob, {
+      running: true,
+      jobId,
+      mapId,
+      modelId: resolvedModelId,
+      quantization: cleanQuant,
+      loopStrategy: cleanLoop,
+      prompt: String(prompt || "").trim(),
+      progress: 4,
+      stage: "Starting local video animator…",
+      etaSec: null,
+      error: null,
+      resultItem: null,
+      versions: null,
+      finishedAt: null,
+    });
+
+    void (async () => {
+      try {
+        const modelDir = path.join(weightsDir, resolvedModelId);
+        const args = [
+          workerScript,
+          "--job-id", jobId,
+          "--model-id", resolvedModelId,
+          "--model-dir", modelDir,
+          "--image", imagePath,
+          "--output", outputPath,
+          "--prompt", String(prompt || "").trim(),
+          "--quantization", cleanQuant,
+          "--loop-strategy", cleanLoop,
+          "--duration-sec", String(cleanDuration),
+          "--steps", String(Number(steps) || 0),
+          "--seed", String(Number.isFinite(Number(seed)) ? Math.round(Number(seed)) : -1),
+        ];
+
+        await new Promise((resolve, reject) => {
+          const child = spawn(venvPython, args, {
+            cwd: rootDir,
+            env: {
+              ...process.env,
+              PYTHONUNBUFFERED: "1",
+              HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
+            },
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          lowerChildPriority(child);
+          activeAnimateChild = child;
+          let stderrTail = "";
+          let workerErr = "";
+          const rl = readline.createInterface({ input: child.stdout });
+          rl.on("line", (line) => {
+            let msg;
+            try { msg = JSON.parse(line); } catch { return; }
+            if (msg.jobId && msg.jobId !== jobId) return;
+            if (msg.event === "progress") {
+              if (typeof msg.pct === "number") animateJob.progress = Math.max(0, Math.min(99, Math.round(msg.pct)));
+              if (typeof msg.stage === "string" && msg.stage) animateJob.stage = msg.stage;
+              if ("etaSec" in msg) {
+                const etaVal = Number(msg.etaSec);
+                animateJob.etaSec = (msg.etaSec !== null && Number.isFinite(etaVal) && etaVal > 0) ? Math.round(etaVal) : null;
+              }
+            } else if (msg.event === "done") {
+              animateJob.etaSec = null;
+              if (typeof msg.stage === "string" && msg.stage) animateJob.stage = msg.stage;
+            } else if (msg.event === "error") {
+              workerErr = msg.error || "Video animation failed.";
+            }
+          });
+          child.stderr.on("data", (chunk) => {
+            stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
+          });
+          child.once("error", (err) => {
+            if (activeAnimateChild === child) activeAnimateChild = null;
+            reject(err);
+          });
+          child.once("exit", (code) => {
+            if (activeAnimateChild === child) activeAnimateChild = null;
+            if (animateCancelled) {
+              reject(new Error("AI animation cancelled."));
+            } else if (code === 0 && !workerErr) {
+              resolve();
+            } else {
+              const tail = stderrTail.trim().split(/\r?\n/).slice(-2).join(" · ");
+              reject(new Error(workerErr || tail || `Video worker exited (${code})`));
+            }
+          });
+        });
+
+        const outBuf = readFileSync(outputPath);
+        if (typeof onComplete === "function") {
+          const saved = await onComplete(outBuf, resolvedModelId);
+          animateJob.resultItem = saved?.item || null;
+          animateJob.versions = saved?.versions || null;
+        }
+        animateJob.progress = 100;
+        animateJob.etaSec = null;
+        animateJob.finishedAt = new Date().toISOString();
+      } catch (err) {
+        animateJob.error = err?.message || "AI video animation failed.";
+        animateJob.stage = animateCancelled ? "Cancelled." : "Animation failed.";
+      } finally {
+        activeAnimateChild = null;
+        touchAiActivity();
+        animateJob.running = false;
+        animateJob.etaSec = null;
+        try { if (existsSync(outputPath)) rmSync(outputPath, { force: true }); } catch {}
+      }
+    })();
+
+    return { ok: true, job: getAnimateJobStatus() };
+  }
+
   return {
     getStatus,
     startInstall,
@@ -1430,7 +1625,10 @@ print(json.dumps({
     startInpaintJob,
     startGenerateJob,
     cancelInpaintJob,
+    getAnimateJobStatus,
+    startAnimateJob,
+    cancelAnimateJob,
     stopWarmWorker,
-    isBusy: () => Boolean(state.installing || inpaintJob.running || (lastAiActivityAt > 0 && (Date.now() - lastAiActivityAt) < AI_BUSY_COOLDOWN_MS)),
+    isBusy: () => Boolean(state.installing || inpaintJob.running || animateJob.running || (lastAiActivityAt > 0 && (Date.now() - lastAiActivityAt) < AI_BUSY_COOLDOWN_MS)),
   };
 }

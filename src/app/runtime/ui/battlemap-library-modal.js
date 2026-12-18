@@ -65,7 +65,21 @@ const ICONS = Object.freeze({
   check: '<path d="M20 6 9 17l-5-5"/>',
   imagePlus: '<rect x="3" y="5" width="14" height="14" rx="2"/><circle cx="7.5" cy="9.5" r="1.25"/><path d="m3 16 3.5-3.5 3 3 2.2-2.2L17 18"/><path d="M20 3v6M17 6h6"/>',
   brushEdit: '<path d="M18.37 2.63a2.12 2.12 0 0 1 3 3L14 13l-4 1 1-4Z"/><path d="M9 14.5A3.5 3.5 0 0 0 5.5 18c0 1.2-.5 2-1.5 2.5 1.5.8 3.5.8 5 0a3.5 3.5 0 0 0 2-3.2"/><path d="M4 4h4M6 2v4"/>',
+  filmAnimate: '<rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/><polygon points="10.5 9.2 15 12 10.5 14.8" fill="currentColor" stroke="none"/>',
 });
+
+const ANIMATE_PROMPT_SUGGESTIONS = Object.freeze([
+  { label: "Torchlight & Mist", prompt: "Subtle flickering torchlight, soft drifting mist, and gentle rippling water" },
+  { label: "Wind & Dust Motes", prompt: "Gentle wind rustling tree canopies and tall grass with soft drifting dust motes" },
+  { label: "Rising Embers", prompt: "Glowing embers slowly rising from flames with subtle heat shimmer" },
+  { label: "Light Rain Ripples", prompt: "Light rain ripples across puddles and gentle swaying foliage" },
+]);
+
+const ANIMATE_DURATION_OPTIONS = Object.freeze([
+  { sec: 3, label: "~3s (Fast)" },
+  { sec: 4, label: "~4s (Standard)" },
+  { sec: 5, label: "~5s (Longer)" },
+]);
 
 const GENERATE_PROMPT_SUGGESTIONS = Object.freeze([
   "Sunlit forest clearing with mossy ancient stone ruins and a winding dirt path",
@@ -88,6 +102,9 @@ function formatAiModelDisplayName(modelId) {
   if (modelId === "flux2-klein-4b") return "FLUX.2 Klein 4B";
   if (modelId === "flux2-klein-9b") return "FLUX.2 Klein 9B";
   if (modelId === "qwen-image-edit-2511") return "Qwen-Image-Edit 2511";
+  if (modelId === "ltx-video-distilled") return "LTX-Video 0.9.5";
+  if (modelId === "wan22-ti2v-5b") return "Wan 2.2 TI2V-5B";
+  if (modelId === "wan21-flf2v-14b-fp8") return "Wan 2.1 FLF2V 14B";
   return typeof modelId === "string" && modelId.trim() ? modelId.trim() : "";
 }
 
@@ -183,8 +200,139 @@ export function createBattlemapLibraryModal({
   let genResultItem = null;
   let genPollTimer = null;
 
+  // Animate Battlemap (Local AI Image-to-Video) popup state
+  let animateTargetItemId = null;
+  let animPrompt = "";
+  let animDurationSec = 4;
+  let animLoopStrategy = "ffmpeg-crossfade";
+  let animRunning = false;
+  let animProgress = 0;
+  let animStage = "";
+  let animEtaSec = null;
+  let animError = "";
+  let animResultItem = null;
+  let animPollTimer = null;
+
   let backdropEl = null;
   let fileInputEl = null;
+
+  function getI2vCapability() {
+    const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    if (typeof studio?.getI2vCapabilitySummary === "function") {
+      return studio.getI2vCapabilitySummary();
+    }
+    return {
+      enabled: false,
+      hwLoaded: false,
+      hwBlocked: false,
+      hwReason: "",
+      installedModels: [],
+      allModels: [],
+      aiReady: false,
+      installing: false,
+      installPct: 0,
+      disabledReason: "Battlemap Video Animator is disabled — enable it under Settings → AI.",
+    };
+  }
+
+  function stopAnimatePoll() {
+    if (animPollTimer) {
+      clearInterval(animPollTimer);
+      animPollTimer = null;
+    }
+  }
+
+  function updateAnimateProgressDomOnly() {
+    const fill = document.getElementById("bm-anim-progress-fill");
+    const stage = document.getElementById("bm-anim-progress-stage");
+    const pct = document.getElementById("bm-anim-progress-pct");
+    const eta = document.getElementById("bm-anim-progress-eta");
+    if (fill) fill.style.width = `${Math.max(4, Math.min(100, animProgress))}%`;
+    if (stage) stage.textContent = animStage || "Animating battlemap…";
+    if (pct) pct.textContent = `${Math.round(animProgress)}%`;
+    if (eta) {
+      const label = window.TT_BEAMER_AI_STUDIO_SETTINGS?.formatEtaBadge?.(animEtaSec) || "";
+      eta.textContent = label;
+      eta.hidden = !label;
+    }
+  }
+
+  function startAnimatePoll(targetRootId) {
+    if (animPollTimer) return;
+    animPollTimer = setInterval(async () => {
+      try {
+        const res = await apiJson("/api/platform/battlemaps/animate/status");
+        const job = res?.job;
+        if (!job) return;
+        animProgress = Number(job.progress) || 0;
+        animStage = job.stage || "Animating battlemap…";
+        animEtaSec = Number.isFinite(Number(job.etaSec)) && Number(job.etaSec) > 0 ? Number(job.etaSec) : null;
+        if (!job.running) {
+          stopAnimatePoll();
+          animRunning = false;
+          animEtaSec = null;
+          if (job.error) {
+            animError = job.error;
+          } else if (job.resultItem) {
+            animResultItem = job.resultItem;
+            animError = "";
+            if (targetRootId && job.resultItem.id) {
+              selectedVersionByRoot.set(targetRootId, job.resultItem.id);
+            }
+            modalNotice = `Created animated loop "${job.resultItem.versionLabel || job.resultItem.title}" and saved it to your Library.`;
+            onSetStatus?.(modalNotice);
+            await onRefreshLibrary?.({ silent: true });
+          }
+          render();
+        } else {
+          updateAnimateProgressDomOnly();
+        }
+      } catch {}
+    }, 800);
+  }
+
+  async function submitAnimateBattlemap(targetItem) {
+    if (!targetItem) return;
+    const i2vCap = getI2vCapability();
+    if (!i2vCap.aiReady) {
+      animError = i2vCap.disabledReason || "Please install a local Video AI model under Settings → AI first.";
+      render();
+      return;
+    }
+    const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    const prefs = studio?.getPrefs?.() || {};
+    const installedIds = i2vCap.installedModels.map(m => m.id);
+    const chosenModelId = installedIds.includes(prefs.i2vModel) ? prefs.i2vModel : installedIds[0];
+    const quantInfo = studio?.getQuantizationInfo?.("i2v", chosenModelId) || null;
+
+    animError = "";
+    animResultItem = null;
+    animRunning = true;
+    animProgress = 5;
+    animStage = "Starting local video animator…";
+    animEtaSec = null;
+    render();
+    try {
+      const res = await apiJson("/api/platform/battlemaps/animate", {
+        method: "POST",
+        body: {
+          mapId: targetItem.id,
+          prompt: animPrompt.trim(),
+          modelId: chosenModelId,
+          quantization: quantInfo?.quantization || prefs.i2vQuantization || "auto",
+          loopStrategy: animLoopStrategy || prefs.i2vLoopStrategy || "flf2v-native",
+          durationSec: animDurationSec || 4,
+        },
+      });
+      if (!res?.ok) throw new Error(res?.error || "Could not start battlemap animation.");
+      startAnimatePoll(getVersionRootId(targetItem));
+    } catch (err) {
+      animRunning = false;
+      animEtaSec = null;
+      animError = err?.message || "Battlemap animation failed.";
+      render();
+    }
+  }
 
   function getAiCapability() {
     const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
@@ -472,7 +620,11 @@ export function createBattlemapLibraryModal({
     if (!isOpen) return;
     if (ev.key === "Escape") {
       ev.preventDefault();
-      if (showGeneratePopup && !genRunning) {
+      if (animateTargetItemId && !animRunning) {
+        animateTargetItemId = null;
+        animError = "";
+        render();
+      } else if (showGeneratePopup && !genRunning) {
         showGeneratePopup = false;
         genError = "";
         render();
@@ -1125,7 +1277,7 @@ export function createBattlemapLibraryModal({
           verSel.setAttribute("aria-label", `Select version for ${versions[0]?.title || item.title || item.name}`);
           for (const v of versions) {
             const vTag = v.versionLabel || (!v.parentId ? "Original" : `v${v.versionNumber || 2}`);
-            const optText = `v${v.versionNumber || 1} · ${vTag}`;
+            const optText = `v${v.versionNumber || 1} · ${vTag}${v.mediaType === "video" ? " (Video)" : ""}`;
             verSel.add(new Option(optText, v.id, v.id === item.id, v.id === item.id));
           }
           verSel.addEventListener("change", () => {
@@ -1158,30 +1310,70 @@ export function createBattlemapLibraryModal({
         });
 
         const aiCap = getAiCapability();
+        const i2vCap = getI2vCapability();
+        const isVideoItem = item.mediaType === "video";
         const hasMultipleVersions = versions.length > 1;
-        const canOpenAiOrVersions = aiCap.aiReady || hasMultipleVersions;
+        const canOpenAiOrVersions = !isVideoItem && (aiCap.aiReady || hasMultipleVersions);
+        const showAiAnimate = Boolean(i2vCap.enabled && !isVideoItem);
 
         const aiEditBtn = document.createElement("button");
         aiEditBtn.type = "button";
         aiEditBtn.className = `rd-btn rd-btn-ghost bm-tile-ai-edit-btn${!canOpenAiOrVersions ? " is-ai-unavailable" : ""}`;
         aiEditBtn.dataset.openBmEditor = item.id;
+        if (isVideoItem) aiEditBtn.dataset.aiEditBlocked = "video";
         aiEditBtn.disabled = !canOpenAiOrVersions;
-        aiEditBtn.title = aiCap.aiReady
-          ? "AI Inpaint & Versions — edit areas of this battlemap with AI"
-          : (hasMultipleVersions
-            ? `Manage saved versions (${versions.length}) — ${aiCap.disabledReason}`
-            : aiCap.disabledReason);
-        aiEditBtn.setAttribute("aria-label", `AI Edit for ${item.title}`);
+        aiEditBtn.title = isVideoItem
+          ? "Animated video versions cannot be edited with AI — select a static image version to use AI Edit."
+          : (aiCap.aiReady
+            ? "AI Inpaint & Versions — edit areas of this battlemap with AI"
+            : (hasMultipleVersions
+              ? `Manage saved versions (${versions.length}) — ${aiCap.disabledReason}`
+              : aiCap.disabledReason));
+        aiEditBtn.setAttribute("aria-label", isVideoItem ? `AI Edit unavailable for animated video ${item.title}` : `AI Edit for ${item.title}`);
         aiEditBtn.append(
           createSvgIcon(ICONS.brushEdit, 14),
-          document.createTextNode(aiCap.aiReady ? "AI Edit" : (hasMultipleVersions ? "Versions" : "AI Edit")),
+          document.createTextNode(isVideoItem ? "No AI Edit" : (aiCap.aiReady ? "AI Edit" : (hasMultipleVersions ? "Versions" : "AI Edit"))),
         );
         aiEditBtn.addEventListener("click", () => {
           if (!canOpenAiOrVersions) return;
           onOpenEditor?.(item);
         });
 
-        primaryRow.append(projBtn, aiEditBtn);
+        let aiRow = null;
+        if (showAiAnimate) {
+          primaryRow.classList.add("is-single");
+          primaryRow.append(projBtn);
+
+          aiRow = document.createElement("div");
+          aiRow.className = "bm-tile-ai-row";
+
+          const aiAnimBtn = document.createElement("button");
+          aiAnimBtn.type = "button";
+          aiAnimBtn.className = `rd-btn rd-btn-ghost bm-tile-ai-animate-btn${!i2vCap.aiReady ? " is-ai-unavailable" : ""}`;
+          aiAnimBtn.dataset.animateBmId = item.id;
+          aiAnimBtn.disabled = !i2vCap.aiReady;
+          aiAnimBtn.title = i2vCap.aiReady
+            ? "Animate this battlemap into a seamless looping video with local AI"
+            : i2vCap.disabledReason;
+          aiAnimBtn.setAttribute("aria-label", `AI Animate for ${item.title}`);
+          aiAnimBtn.append(
+            createSvgIcon(ICONS.filmAnimate, 14),
+            document.createTextNode("AI Animate"),
+          );
+          aiAnimBtn.addEventListener("click", () => {
+            if (!i2vCap.aiReady) return;
+            const studioPrefs = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getPrefs?.() || {};
+            animateTargetItemId = item.id;
+            animError = "";
+            animResultItem = null;
+            animLoopStrategy = studioPrefs.i2vLoopStrategy || "flf2v-native";
+            render();
+          });
+
+          aiRow.append(aiEditBtn, aiAnimBtn);
+        } else {
+          primaryRow.append(projBtn, aiEditBtn);
+        }
 
         const utilRow = document.createElement("div");
         utilRow.className = "bm-tile-util-row";
@@ -1219,7 +1411,11 @@ export function createBattlemapLibraryModal({
         });
 
         utilRow.append(editBtn, delBtn);
-        footer.append(primaryRow, utilRow);
+        if (aiRow) {
+          footer.append(primaryRow, aiRow, utilRow);
+        } else {
+          footer.append(primaryRow, utilRow);
+        }
 
         if (verRow) {
           body.append(titleEl, metaEl, verRow, footer);
@@ -2326,6 +2522,279 @@ export function createBattlemapLibraryModal({
     return overlay;
   }
 
+  function buildAnimatePopupModal(targetItem) {
+    const i2vCap = getI2vCapability();
+    const studio = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    const prefs = studio?.getPrefs?.() || {};
+    const installedModels = i2vCap.installedModels || [];
+    const activeModelId = installedModels.some(m => m.id === prefs.i2vModel)
+      ? prefs.i2vModel
+      : (installedModels[0]?.id || prefs.i2vModel || "ltx-video-distilled");
+
+    const overlay = document.createElement("div");
+    overlay.id = "bm-animate-popup-overlay";
+    overlay.className = "bm-edit-modal-backdrop";
+    overlay.addEventListener("click", (ev) => {
+      if (ev.target === overlay && !animRunning) {
+        animateTargetItemId = null;
+        animError = "";
+        render();
+      }
+    });
+
+    const form = document.createElement("form");
+    form.id = "bm-animate-popup-form";
+    form.className = "bm-edit-modal bm-generate-modal";
+    form.setAttribute("role", "dialog");
+    form.setAttribute("aria-modal", "true");
+    form.setAttribute("aria-label", "Animate Battlemap with AI");
+
+    const head = document.createElement("div");
+    head.className = "bm-edit-modal-head";
+    const h3 = document.createElement("h3");
+    h3.textContent = "Animate Battlemap with AI";
+    const xBtn = document.createElement("button");
+    xBtn.id = "bm-anim-close-btn";
+    xBtn.type = "button";
+    xBtn.className = "rd-btn rd-btn-ghost bm-close-btn";
+    xBtn.textContent = "×";
+    xBtn.disabled = animRunning;
+    xBtn.setAttribute("aria-label", "Close AI Animate popup");
+    xBtn.addEventListener("click", () => {
+      if (animRunning) return;
+      animateTargetItemId = null;
+      animError = "";
+      render();
+    });
+    head.append(h3, xBtn);
+
+    const body = document.createElement("div");
+    body.className = "bm-edit-modal-body";
+
+    if (animError) {
+      const errBanner = document.createElement("div");
+      errBanner.className = "bm-banner is-error";
+      errBanner.textContent = animError;
+      body.append(errBanner);
+    }
+
+    // Source battlemap preview strip
+    const srcStrip = document.createElement("div");
+    srcStrip.className = "bm-anim-source-strip";
+    if (targetItem.thumbSrc || targetItem.src) {
+      const th = document.createElement("img");
+      th.className = "bm-gen-result-thumb";
+      th.src = targetItem.thumbSrc || targetItem.src;
+      th.alt = targetItem.title || targetItem.name;
+      srcStrip.append(th);
+    }
+    const srcInfo = document.createElement("div");
+    srcInfo.className = "bm-gen-result-info";
+    const srcTitle = document.createElement("strong");
+    srcTitle.textContent = targetItem.title || targetItem.name;
+    const srcMeta = document.createElement("span");
+    srcMeta.textContent = `${targetItem.width && targetItem.height ? `${targetItem.width}×${targetItem.height} · ` : ""}Saved as a seamless looping MP4 version`;
+    srcInfo.append(srcTitle, srcMeta);
+    srcStrip.append(srcInfo);
+    body.append(srcStrip);
+
+    // Result preview card when animation completes
+    if (animResultItem && !animRunning) {
+      const resultCard = document.createElement("div");
+      resultCard.className = "bm-gen-result-card";
+      const vid = document.createElement("video");
+      vid.className = "bm-gen-result-thumb";
+      vid.src = animResultItem.src;
+      vid.autoplay = true;
+      vid.muted = true;
+      vid.loop = true;
+      vid.playsInline = true;
+      const info = document.createElement("div");
+      info.className = "bm-gen-result-info";
+      const rTitle = document.createElement("strong");
+      rTitle.textContent = animResultItem.versionLabel || "Animated Loop Ready";
+      const rMeta = document.createElement("span");
+      rMeta.textContent = `Seamless looping video · ${formatFileSize(animResultItem.sizeBytes)}`;
+      const rBtns = document.createElement("div");
+      rBtns.className = "bm-edit-btns";
+      const useNowBtn = document.createElement("button");
+      useNowBtn.id = "bm-anim-use-now-btn";
+      useNowBtn.type = "button";
+      useNowBtn.className = "rd-btn rd-btn-primary bm-mini-btn";
+      useNowBtn.textContent = "Use on table";
+      useNowBtn.addEventListener("click", async () => {
+        const chosen = animResultItem;
+        animateTargetItemId = null;
+        await onActivateMap(chosen);
+        close();
+      });
+      rBtns.append(useNowBtn);
+      info.append(rTitle, rMeta, rBtns);
+      resultCard.append(vid, info);
+      body.append(resultCard);
+    }
+
+    // Motion prompt
+    const promptField = document.createElement("label");
+    promptField.className = "bm-field";
+    const pLbl = document.createElement("span");
+    pLbl.textContent = "Ambient motion prompt (optional — camera stays locked top-down)";
+    const promptIn = document.createElement("textarea");
+    promptIn.id = "bm-anim-prompt";
+    promptIn.rows = 3;
+    promptIn.placeholder = "e.g. Flickering torchlight, gentle rippling water, and soft drifting mist…";
+    promptIn.value = animPrompt;
+    promptIn.disabled = animRunning;
+    promptIn.addEventListener("input", () => { animPrompt = promptIn.value; });
+    promptField.append(pLbl, promptIn);
+
+    const chips = document.createElement("div");
+    chips.className = "bm-inpaint-suggestions";
+    for (const s of ANIMATE_PROMPT_SUGGESTIONS) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "bm-suggestion-chip";
+      chip.textContent = s.label;
+      chip.title = s.prompt;
+      chip.disabled = animRunning;
+      chip.addEventListener("click", () => {
+        animPrompt = s.prompt;
+        promptIn.value = s.prompt;
+      });
+      chips.append(chip);
+    }
+
+    // Duration + Loop Mode
+    const optGrid = document.createElement("div");
+    optGrid.className = "bm-gen-grid-2";
+
+    const durField = document.createElement("label");
+    durField.className = "bm-field";
+    durField.innerHTML = "<span>Loop length</span>";
+    const durSel = document.createElement("select");
+    durSel.id = "bm-anim-duration";
+    durSel.disabled = animRunning;
+    for (const d of ANIMATE_DURATION_OPTIONS) {
+      durSel.add(new Option(d.label, String(d.sec), d.sec === animDurationSec, d.sec === animDurationSec));
+    }
+    durSel.addEventListener("change", () => { animDurationSec = Number(durSel.value) || 4; });
+    durField.append(durSel);
+
+    const loopField = document.createElement("label");
+    loopField.className = "bm-field";
+    loopField.innerHTML = "<span>Seamless loop method</span>";
+    const loopSel = document.createElement("select");
+    loopSel.id = "bm-anim-loop-strategy";
+    loopSel.disabled = animRunning;
+    for (const [lid, llbl] of [
+      ["flf2v-native", "Automatic seamless loop"],
+      ["ffmpeg-crossfade", "Crossfade loop (loop_video.sh)"],
+    ]) {
+      loopSel.add(new Option(llbl, lid, lid === animLoopStrategy, lid === animLoopStrategy));
+    }
+    loopSel.addEventListener("change", () => {
+      animLoopStrategy = loopSel.value;
+      studio?.setPref?.("i2vLoopStrategy", animLoopStrategy);
+    });
+    loopField.append(loopSel);
+    optGrid.append(durField, loopField);
+
+    // Installed-only Video AI Model block + AI Settings link
+    const modelBlock = document.createElement("div");
+    modelBlock.className = "bm-ai-engine-box";
+    const modelHead = document.createElement("div");
+    modelHead.className = "bm-ai-model-head";
+    const mSpan = document.createElement("label");
+    mSpan.htmlFor = "bm-anim-model-select";
+    mSpan.className = "bm-ai-model-label";
+    mSpan.textContent = "Video AI Model";
+    const aiSettingsLink = document.createElement("button");
+    aiSettingsLink.id = "bm-anim-ai-settings-link";
+    aiSettingsLink.type = "button";
+    aiSettingsLink.className = "bm-ai-settings-inline-link";
+    aiSettingsLink.textContent = "AI Settings →";
+    aiSettingsLink.title = "Install or configure Video AI models under Settings → AI";
+    aiSettingsLink.addEventListener("click", () => {
+      animateTargetItemId = null;
+      studio?.openAiSettingsPage?.("i2v");
+    });
+    modelHead.append(mSpan, aiSettingsLink);
+
+    const modelSel = document.createElement("select");
+    modelSel.id = "bm-anim-model-select";
+    modelSel.className = "bm-ai-model-select";
+    modelSel.disabled = animRunning || installedModels.length === 0;
+    for (const m of installedModels) {
+      modelSel.add(new Option(m.simpleLabel || m.name.split(" (")[0], m.id, m.id === activeModelId, m.id === activeModelId));
+    }
+    modelSel.addEventListener("change", () => {
+      studio?.setPref?.("i2vModel", modelSel.value);
+      render();
+    });
+    modelBlock.append(modelHead, modelSel);
+
+    body.append(promptField, chips, optGrid, modelBlock);
+
+    if (animRunning) {
+      const progBox = document.createElement("div");
+      progBox.className = "xeno-voice-install-progress-box";
+      const etaLabel = studio?.formatEtaBadge?.(animEtaSec) || "";
+      progBox.innerHTML = `<div class="xeno-install-progress-head"><span id="bm-anim-progress-stage">${animStage || "Animating battlemap…"}</span><span class="ai-progress-head-right"><span id="bm-anim-progress-eta" class="ai-eta-badge"${etaLabel ? "" : " hidden"}>${etaLabel}</span><strong id="bm-anim-progress-pct">${Math.round(animProgress)}%</strong></span></div><div class="xeno-voice-progress"><div id="bm-anim-progress-fill" class="xeno-voice-progress-fill" style="width:${Math.max(4, Math.min(100, animProgress))}%"></div></div>`;
+      body.append(progBox);
+    }
+
+    const foot = document.createElement("div");
+    foot.className = "bm-edit-modal-foot";
+    const leftFoot = document.createElement("div");
+    leftFoot.className = "bm-edit-btns";
+    if (animRunning) {
+      const abortBtn = document.createElement("button");
+      abortBtn.type = "button";
+      abortBtn.className = "rd-btn rd-btn-ghost is-danger bm-mini-btn";
+      abortBtn.textContent = "Cancel animation";
+      abortBtn.addEventListener("click", async () => {
+        await apiJson("/api/platform/battlemaps/animate/cancel", { method: "POST" }).catch(() => {});
+        stopAnimatePoll();
+        animRunning = false;
+        animEtaSec = null;
+        animError = "";
+        render();
+      });
+      leftFoot.append(abortBtn);
+    }
+    const rightFoot = document.createElement("div");
+    rightFoot.className = "bm-edit-btns";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "rd-btn rd-btn-ghost";
+    cancelBtn.textContent = "Close";
+    cancelBtn.disabled = animRunning;
+    cancelBtn.addEventListener("click", () => {
+      if (animRunning) return;
+      animateTargetItemId = null;
+      animError = "";
+      render();
+    });
+    const submitBtn = document.createElement("button");
+    submitBtn.id = "bm-anim-submit-btn";
+    submitBtn.type = "submit";
+    submitBtn.className = "rd-btn rd-btn-primary";
+    submitBtn.textContent = animRunning ? "Animating…" : "Animate Battlemap";
+    submitBtn.disabled = animRunning || !i2vCap.aiReady;
+    rightFoot.append(cancelBtn, submitBtn);
+    foot.append(leftFoot, rightFoot);
+
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!animRunning) void submitAnimateBattlemap(targetItem);
+    });
+
+    form.append(head, body, foot);
+    overlay.append(form);
+    if (!animRunning && !animResultItem) setTimeout(() => promptIn.focus(), 15);
+    return overlay;
+  }
+
   function render() {
     if (!isOpen) return;
     stopAllHoverVideos();
@@ -2334,6 +2803,7 @@ export function createBattlemapLibraryModal({
     const activeBm = getActiveBattlemap?.() || null;
     const categories = libData.categories?.length ? libData.categories : DEFAULT_BATTLEMAP_CATEGORIES;
     const editItem = editingItemName ? (libData.items || []).find(i => i.name === editingItemName) : null;
+    const animateItem = animateTargetItemId ? (libData.items || []).find(i => i.id === animateTargetItemId || i.name === animateTargetItemId) : null;
 
     // Preserve scrollbar position when re-rendering the SAME tab (e.g. clicking Download, Favorite, Delete confirm!)
     const prevScrollEl = backdrop.querySelector(".bm-modal-body");
@@ -2477,7 +2947,9 @@ export function createBattlemapLibraryModal({
     dropOverlay.innerHTML = "<span>Drop images, videos, .zip packs, or .dd2vtt files to add to your Battlemap Library</span>";
 
     dialog.append(header, banners, body, dropOverlay);
-    if (showGeneratePopup) {
+    if (animateItem) {
+      backdrop.replaceChildren(dialog, buildAnimatePopupModal(animateItem));
+    } else if (showGeneratePopup) {
       backdrop.replaceChildren(dialog, buildGeneratePopupModal(categories));
     } else if (editItem) {
       backdrop.replaceChildren(dialog, buildEditPopupModal(editItem, categories));
@@ -2526,8 +2998,10 @@ export function createBattlemapLibraryModal({
     if (!isOpen) return;
     stopAllHoverVideos();
     stopGeneratePoll();
+    stopAnimatePoll();
     isOpen = false;
     showGeneratePopup = false;
+    animateTargetItemId = null;
     editingItemName = null;
     confirmDeleteName = null;
     modalError = "";

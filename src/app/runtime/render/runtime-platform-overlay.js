@@ -2223,9 +2223,12 @@ function drawFxBrushGroup(c, groupKey, stamps, width, height, now, output) {
     }
     entry = {
       maskSig: "",
+      alphaMaskSig: "",
       maskCanvas: document.createElement("canvas"),
+      maskAlphaCanvas: null,
       renderCanvas: document.createElement("canvas"),
       renderedAt: -1e9,
+      usedShader: false,
       rw: 0,
       rh: 0,
     };
@@ -2269,13 +2272,13 @@ function drawFxBrushGroup(c, groupKey, stamps, width, height, now, output) {
 
   // Smart FPS cache: blood stains are nearly static (240ms), live fire/lightning/etc. run smoothly at ~60fps (15ms) with zero beat-aliasing!
   const isStaticFx = firstCfg.effect === "blood" && firstCfg.assetType !== "mp4";
-  const minIntervalMs = isStaticFx ? 240 : 15;
+  const minIntervalMs = (isStaticFx && entry.usedShader) ? 240 : 15;
   const maxRenderDim = output ? 640 : 448;
   const rScale = Math.min(1, maxRenderDim / Math.max(bw, bh));
   const rw = Math.max(16, Math.round(bw * rScale));
   const rh = Math.max(16, Math.round(bh * rScale));
 
-  if (maskChanged || entry.rw !== rw || entry.rh !== rh || (now - entry.renderedAt) >= minIntervalMs) {
+  if (maskChanged || !entry.usedShader || entry.rw !== rw || entry.rh !== rh || (now - entry.renderedAt) >= minIntervalMs) {
     if (entry.renderCanvas.width !== rw || entry.renderCanvas.height !== rh) {
       entry.renderCanvas.width = rw;
       entry.renderCanvas.height = rh;
@@ -2306,11 +2309,46 @@ function drawFxBrushGroup(c, groupKey, stamps, width, height, now, output) {
       });
 
       if (!usedShader) {
+        // IMPORTANT: 2D `destination-in` compositing uses the ALPHA channel, whereas WebGL2 union
+        // masks use white-on-opaque-black RGB (`alpha=255` across the entire bounding rect!).
+        // Never pass an opaque luminance mask to `destination-in` (that causes the entire padded
+        // rectangle to flash for ~1s while KHR_parallel_shader_compile finishes!).
+        let alphaMask = entry.maskCanvas;
+        if (!useAlphaMask) {
+          if (!entry.maskAlphaCanvas) entry.maskAlphaCanvas = document.createElement("canvas");
+          const amw = entry.maskCanvas.width;
+          const amh = entry.maskCanvas.height;
+          if (entry.alphaMaskSig !== entry.maskSig || entry.maskAlphaCanvas.width !== amw || entry.maskAlphaCanvas.height !== amh) {
+            if (entry.maskAlphaCanvas.width !== amw || entry.maskAlphaCanvas.height !== amh) {
+              entry.maskAlphaCanvas.width = amw;
+              entry.maskAlphaCanvas.height = amh;
+            }
+            const amc = entry.maskAlphaCanvas.getContext("2d");
+            if (amc) {
+              const amScale = amw / Math.max(1, bw);
+              amc.save();
+              amc.clearRect(0, 0, amw, amh);
+              amc.scale(amScale, amScale);
+              for (const sm of strokeMeta) {
+                if (sm.isErase) {
+                  drawEraseStrokeIntoUnionMask(amc, sm.pts, bx, by, amw, amh, amScale, width, height, sm.brushPx, sm.cfg.hardness, true);
+                } else {
+                  const relWeight = Math.max(0.15, Math.min(1, sm.cfg.opacity / Math.max(0.1, maxOpacity)));
+                  drawStrokeIntoUnionMask(amc, sm.pts, bx, by, width, height, sm.brushPx, sm.cfg.hardness, relWeight, true);
+                }
+              }
+              amc.restore();
+            }
+            entry.alphaMaskSig = entry.maskSig;
+          }
+          alphaMask = entry.maskAlphaCanvas;
+        }
         renderBrushEffectPattern(ec, rw, rh, firstCfg, now, bx * rScale, by * rScale);
         ec.globalCompositeOperation = "destination-in";
-        ec.drawImage(entry.maskCanvas, 0, 0, entry.maskCanvas.width, entry.maskCanvas.height, 0, 0, rw, rh);
+        ec.drawImage(alphaMask, 0, 0, alphaMask.width, alphaMask.height, 0, 0, rw, rh);
       }
       ec.restore();
+      entry.usedShader = Boolean(usedShader || firstCfg.assetType === "mp4");
       entry.rw = rw;
       entry.rh = rh;
       entry.renderedAt = now;
@@ -2411,9 +2449,10 @@ function renderBrushEffectPreview(canvas, animDef, now = performance.now()) {
       maskCanvas,
     });
     if (!usedShader) {
+      const alphaPreviewMask = getOrBuildBrushMask(fakeStamp, demoPts, 0, 0, w, h, w, h, brushPx, animDef.softEdge !== false, null, true);
       renderBrushEffectPattern(ec, w, h, animDef, now, 0, 0);
       ec.globalCompositeOperation = "destination-in";
-      ec.drawImage(maskCanvas, 0, 0);
+      ec.drawImage(alphaPreviewMask, 0, 0);
     }
     ec.restore();
 

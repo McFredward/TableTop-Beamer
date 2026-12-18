@@ -1196,12 +1196,16 @@ export function createBattlemapEditorModal({
 
     const maskBadge = document.createElement("span");
     maskBadge.id = "bm-inpaint-mask-status";
-    maskBadge.className = maskHasPixels ? "bm-inpaint-mask-badge is-ready" : "bm-inpaint-mask-badge";
-    maskBadge.textContent = maskHasPixels
-      ? "Area marked"
-      : (maskTool === "pan"
-        ? "Drag to move · Scroll to zoom"
-        : (maskTool === "rect" ? "Drag a rectangle on the map" : "Paint the area you want to edit"));
+    maskBadge.className = item.mediaType === "video"
+      ? "bm-inpaint-mask-badge is-video-locked"
+      : (maskHasPixels ? "bm-inpaint-mask-badge is-ready" : "bm-inpaint-mask-badge");
+    maskBadge.textContent = item.mediaType === "video"
+      ? "Animated video · View only"
+      : (maskHasPixels
+        ? "Area marked"
+        : (maskTool === "pan"
+          ? "Drag to move · Scroll to zoom"
+          : (maskTool === "rect" ? "Drag a rectangle on the map" : "Paint the area you want to edit")));
 
     maskActions.append(maskBadge, undoBtn, clearBtn);
     toolbar.append(maskActions);
@@ -1242,25 +1246,59 @@ export function createBattlemapEditorModal({
     sideCol.className = "bm-editor-side-col";
 
     // Card 1: AI Inpaint Edit Controls
-    const aiDisabled = !aiState.aiReady || item.mediaType === "video";
-    const aiDisabledTip = item.mediaType === "video"
-      ? "AI Inpainting supports image battlemaps (PNG / JPG / WEBP)."
+    const isVideoItem = item.mediaType === "video";
+    const aiDisabled = !aiState.aiReady || isVideoItem;
+    const aiDisabledTip = isVideoItem
+      ? "Animated video versions cannot be edited with AI. Switch to a static image version below."
       : aiState.disabledReason;
 
     const editCard = document.createElement("section");
-    editCard.className = `bm-editor-card${!aiState.aiReady ? " is-ai-unconfigured" : ""}`;
+    editCard.className = `bm-editor-card${aiDisabled ? " is-ai-unconfigured" : ""}${isVideoItem ? " is-video-locked" : ""}`;
 
     const editHead = document.createElement("div");
     editHead.className = "bm-editor-card-head";
     const eh3 = document.createElement("h3");
     eh3.textContent = "AI Inpaint";
     const aiPill = document.createElement("span");
-    aiPill.className = `ai-model-badge${aiState.hwBlocked ? " is-warn" : (aiState.installed ? " is-ok" : "")}`;
-    aiPill.textContent = aiState.hwBlocked
-      ? "GPU too small"
-      : (aiState.installing ? `Setting up ${aiState.installPct}%…` : (aiState.installed ? "AI Ready" : "Not set up"));
-    if (!aiState.aiReady) aiPill.title = aiState.disabledReason;
+    aiPill.className = `ai-model-badge${isVideoItem ? " is-warn" : (aiState.hwBlocked ? " is-warn" : (aiState.installed ? " is-ok" : ""))}`;
+    if (isVideoItem) aiPill.dataset.aiVideoLocked = "true";
+    aiPill.textContent = isVideoItem
+      ? "Animated · No AI Edit"
+      : (aiState.hwBlocked
+        ? "GPU too small"
+        : (aiState.installing ? `Setting up ${aiState.installPct}%…` : (aiState.installed ? "AI Ready" : "Not set up")));
+    if (aiDisabled) aiPill.title = aiDisabledTip;
     editHead.append(eh3, aiPill);
+
+    let videoLockBanner = null;
+    if (isVideoItem) {
+      videoLockBanner = document.createElement("div");
+      videoLockBanner.id = "bm-editor-video-locked-banner";
+      videoLockBanner.className = "bm-editor-video-lock-banner";
+      const copyWrap = document.createElement("div");
+      copyWrap.className = "bm-editor-video-lock-copy";
+      const strong = document.createElement("strong");
+      strong.textContent = "Animated version — AI editing disabled";
+      const span = document.createElement("span");
+      span.textContent = "Video versions cannot be modified with AI Inpaint. Select a static image version to edit with AI.";
+      copyWrap.append(strong, span);
+      videoLockBanner.append(copyWrap);
+      const staticVer = versions.find(v => v.mediaType !== "video");
+      if (staticVer) {
+        const switchBtn = document.createElement("button");
+        switchBtn.id = "bm-editor-switch-static-btn";
+        switchBtn.type = "button";
+        switchBtn.className = "rd-btn rd-btn-ghost bm-mini-btn";
+        switchBtn.textContent = `Switch to v${staticVer.versionNumber || 1}`;
+        switchBtn.title = `Switch to static image version (${staticVer.versionLabel || "Original"})`;
+        switchBtn.addEventListener("click", () => {
+          currentItemId = staticVer.id;
+          clearMaskInternal({ renderAfter: false });
+          render();
+        });
+        videoLockBanner.append(switchBtn);
+      }
+    }
 
     // Step 1: Prompt & optional version name (primary user input right at the top!)
     const promptLbl = document.createElement("label");
@@ -1440,7 +1478,11 @@ export function createBattlemapEditorModal({
       actionRow.append(genBtn);
     }
 
-    editCard.append(editHead, promptLbl, chipsRow, verLblField, engineBox, actionRow);
+    if (videoLockBanner) {
+      editCard.append(editHead, videoLockBanner, promptLbl, chipsRow, verLblField, engineBox, actionRow);
+    } else {
+      editCard.append(editHead, promptLbl, chipsRow, verLblField, engineBox, actionRow);
+    }
 
     // Card 2: Saved Versions Manager
     const verCard = document.createElement("section");
@@ -1544,6 +1586,19 @@ export function createBattlemapEditorModal({
           topLine.append(liveTag);
         }
         info.append(topLine);
+        if (v.mediaType === "video") {
+          const tagRow = document.createElement("div");
+          tagRow.className = "bm-version-tag-row";
+          const vidTag = document.createElement("span");
+          vidTag.className = "bm-badge is-video";
+          vidTag.textContent = "VIDEO";
+          const noAiTag = document.createElement("span");
+          noAiTag.className = "bm-version-no-ai-tag";
+          noAiTag.textContent = "No AI Edit";
+          noAiTag.title = "Animated versions cannot be edited with AI";
+          tagRow.append(vidTag, noAiTag);
+          info.append(tagRow);
+        }
         if (v.editPrompt) {
           const pr = document.createElement("span");
           pr.className = "bm-version-prompt";

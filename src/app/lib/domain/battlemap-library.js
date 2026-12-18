@@ -231,7 +231,7 @@ export function normalizeLibraryItem(raw) {
   const versionNumber = Number.isFinite(rawVerNum) && rawVerNum >= 1 ? Math.round(rawVerNum) : (parentId ? 2 : 1);
   const versionLabel = typeof raw.versionLabel === "string" && raw.versionLabel.trim() ? raw.versionLabel.trim().slice(0, 80) : null;
   const editPrompt = typeof raw.editPrompt === "string" && raw.editPrompt.trim() ? raw.editPrompt.trim().slice(0, 500) : null;
-  const editTool = ["rect", "brush", "mixed", "manual"].includes(raw.editTool) ? raw.editTool : null;
+  const editTool = ["rect", "brush", "mixed", "manual", "animate"].includes(raw.editTool) ? raw.editTool : null;
   const editModelId = typeof raw.editModelId === "string" && raw.editModelId.trim() ? raw.editModelId.trim().slice(0, 64) : null;
   return {
     id,

@@ -956,7 +956,7 @@ export function createBattlemapLibraryService({
       title: resolvedTitle,
       category: category || root.category,
       tags: tags !== null ? tags : (root.tags || []),
-      source: editModelId ? "ai-inpaint" : "version",
+      source: editTool === "animate" ? "ai-animate" : (editModelId ? "ai-inpaint" : "version"),
       author: root.author || null,
       license: root.license || null,
       sourceUrl: root.sourceUrl || null,
