@@ -170,6 +170,9 @@
                   });
                   ctx.state._lastAppliedAlignGridSnapshotKey = snapKey;
                   ctx.state._lastAppliedAlignGridBoardId = pollGridSnap.boardId || null;
+                  if (pollGridSnap.isBaseline || pollGridSnap.originatorClientId === "server-board-switch" || pollGridSnap.originatorClientId === "server-disk-restore") {
+                    try { window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.captureRemoteBaseline?.(pollGridSnap.profileId ?? null); } catch (_) {}
+                  }
                   _redrawHandlesAfterCornerDrag();
                   console.log(
                     `[align-grid-snapshot] poll eager-apply OK `
@@ -1052,6 +1055,9 @@
             });
             state._lastAppliedAlignGridSnapshotKey = snapKey;
             state._lastAppliedAlignGridBoardId = snap.boardId || null;
+            if (snap.isBaseline || snap.originatorClientId === "server-board-switch" || snap.originatorClientId === "server-disk-restore") {
+              try { window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.captureRemoteBaseline?.(snap.profileId ?? null); } catch (_) {}
+            }
             _redrawHandlesAfterCornerDrag();
             console.log(
               `[align-grid-snapshot] slow-path apply OK `
@@ -1393,6 +1399,10 @@
                         points: points2D,
                       });
                       ctx.state._lastAppliedAlignGridSnapshotKey = snapKey;
+                      ctx.state._lastAppliedAlignGridBoardId = helloGridSnap.boardId || null;
+                      if (helloGridSnap.isBaseline || helloGridSnap.originatorClientId === "server-board-switch" || helloGridSnap.originatorClientId === "server-disk-restore") {
+                        try { window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.captureRemoteBaseline?.(helloGridSnap.profileId ?? null); } catch (_) {}
+                      }
                       _redrawHandlesAfterCornerDrag();
                       console.log(
                         `[align-grid-snapshot] live-hello eager-apply OK `

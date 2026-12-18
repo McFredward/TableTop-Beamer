@@ -447,6 +447,11 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
         srcYs: snap.srcYs.slice(),
         points: points2D,
       });
+      if (snap.isBaseline || snap.originatorClientId === "server-board-switch" || snap.originatorClientId === "server-disk-restore") {
+        try {
+          window.TT_BEAMER_RUNTIME_PROJECTION_PROFILE_PERSISTENCE?.captureRemoteBaseline?.(snap.profileId ?? null);
+        } catch {}
+      }
       if (Number.isFinite(snapAt)) _lastAppliedSnapAtMs = snapAt;
       // Trigger handle-ui redraw so overlay lines reflect the new grid
       // immediately (matches runtime-live-sync-core.js's
@@ -588,7 +593,12 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     }
     if (mt === "context-update") {
       const snap = envelope?.session?.snapshot;
-      if (snap) reconcileSnapshot(snap);
+      if (snap) {
+        reconcileSnapshot(snap);
+        if (snap?.runtime?.lastAlignGridSnapshot) {
+          _applyAlignGridSnapshot(snap.runtime.lastAlignGridSnapshot);
+        }
+      }
     } else if (mt === "start-animation" && !liveSessionSnap) {
       console.info(`[output-live-sync] emit animationStart for id=${mutation.animation?.id ?? "?"} soundAssetRef=${JSON.stringify(mutation.animation?.soundAssetRef ?? null)}`);
       emit("animationStart", mutation.animation);
