@@ -10,6 +10,40 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.3.0] — 2026-12-18
+
+### Added
+
+- **Tabletop RPG & Wargame mode (`Wargame / RPG` board).** Dedicated tabletop projection workflow for physical miniatures and 3D terrain alongside classic board games:
+  - **Table calibration & real-world physical scale.** Automatic table-edge detection and one-time physical size calibration so all rulers and spell/AoE templates (**Radius** with `in`/`cm` toggle, **Cone**, **Box**, **Freehand**, **Notes**, and **Pings**) project 1:1 to real tabletop dimensions.
+  - **Fog of War & GPU FX Brush.** Classic and animated Arcane Fog of War with smooth reveals, plus live **Fire**, **Ice**, **Water**, **Blood**, **Poison**, **Smoke**, and **Arcane** WebGL2 brushes with shared brush sliders (Size, Opacity, Hardness), partial erasing, and full Undo/Redo.
+  - **3D terrain cutout masks.** Rectangle and freehand brush cutout masks project pure black over physical buildings and 3D terrain so projected light stays off tabletop scenery.
+  - **Optional live overhead camera backdrop.** Perspective-rectified live camera feed behind the dashboard canvas so you can see physical miniatures while painting fog and effects.
+  - **Battlemap Library, Versions Manager & Online Discovery.** Manage static battlemaps and seamlessly looping video maps with hover previews, dedicated non-destructive version management, and built-in online search for **Dyson Logos**, **Dice Grimorium**, and **Reddit** (`r/battlemaps`, `r/dndmaps`, `r/FantasyMaps`, …).
+- **Optional 100% local GPU AI for Battlemaps (`Settings → AI`).** Completely opt-in and disabled by default, running locally on your PC GPU with guided install wizards, disk/VRAM checks, and customizable system/negative prompts:
+  - **Battlemap Create & Edit:** Generate new battlemaps from text prompts and paint non-destructive inpainting edits saved as separate map versions (`FLUX.2 Klein 4B/9B`, `Qwen-Image-Edit 2511`).
+  - **Battlemap Animator:** Animate static battlemaps into seamless looping videos (`Wan 2.2 I2V-A14B`, `LTX-Video`).
+- **Upgraded default Nemesis vision model (`nemesis-edgecrafter-v4.1`).** Automatically downloaded and selected by default on fresh installs and updates (`nemesis-edgecrafter-24-cumulative-v2.onnx`, 24 classes, fine-tuned on real 4K live-game sessions under active projections for +16.2 pp whole-board mAP50-95).
+- **Piece Recognition controls in `Settings → AI`.** Unified **Settings → AI** hub grouped by game mode (*Board Games* vs *Wargames / RPG*), with live checkpoint and accelerator (`Auto`, `CUDA`, `DirectML`, `MIGraphX`, `CoreML`, `CPU`) switching without restarting the server and one-click SHA-256 verified model downloads (defaults to **Most recent installed (Auto)**).
+- **Fullscreen touch view for classic Board Games.** Mobile and desktop Fullscreen dashboard view is now available on classic board games as well as Wargame / RPG boards.
+- **One-click redacted diagnostic log bundle (`Settings → System → Diagnostics`).** Exports recent server logs, preserved previous-session crash logs (`start.previous.log`), captured browser errors, and a redacted system snapshot as a single `.zip` archive for GitHub bug reports, accompanied by a structured `.github/ISSUE_TEMPLATE/bug_report.yml`.
+
+### Changed
+
+- **Renamed `Projection → Pi output` to `Projection → Pi control`.** Clarifies Raspberry Pi pairing, fullscreen output launch, browser reload, HDMI audio repair, and Pi restart actions.
+- **Responsive UI & mode-aware tab gating.** Improved layout responsiveness across desktop, tablet, and mobile viewports; disabled non-applicable settings/animation tabs per mode while allowing Nemesis & Lockdown rules to be configured independently of the currently selected board.
+- **Terminal window title & startup version banner.** Launcher terminals now title themselves `TableTop Beamer` and print the active app version beneath the ASCII banner.
+- **Overhauled README and documentation.** Restructured `README.md` around both **Board Games** and **Tabletop RPGs & Wargames** with aligned demo GIFs, updated `docs/UTILITIES.md` to reference `nemesis-edgecrafter-v4.1`, and removed the internal `.planning/` directory.
+
+### Fixed
+
+- **Empty-board Nemesis Round 0 false Hyperspace Jump.** Guarded `prepareTrackBeads` against bottom/right perimeter Jacobian compression from `refinePrintedBoard`'s edge-inset fade band (which squashed Nemesis Board B's bottom track at `y = 0.9632`) and hardened `recoverZero` against corner homography drift and leftward white-arrow (`>`) shifts.
+- **False `"Unsaved on /output/"` indicator on board switch.** Prevented hidden `/ssr` tabs from posting alignment-dirty flags, captured fresh remote baselines on board switches, and ignored `dirty: true` reports while align mode is inactive.
+- **Board-switch default animations & classic Board Game regressions.** Ensured board default animations always load reliably on initial switch, restored Nemesis track `0` (Hyperspace Jump / Skull) detection, and fixed classic board game FX/fullscreen regressions.
+- **FX Brush & Fog of War polish.** Eliminated first-click FX rectangle flash, resolved mode-switch hitches, smoothed dashboard Fog of War rendering, preserved editor scroll position on delete confirmations, and fixed Windows `triton-windows` / PyTorch 4-bit compatibility.
+
+---
+
 ## [2.2.2] — 2026-12-14
 
 ### Added

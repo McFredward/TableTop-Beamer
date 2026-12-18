@@ -219,7 +219,7 @@ fetched automatically if its checksum changes.
   neither is active. **Live camera** works without loading the model.
 - **Model release & license:** Downloaded from the release configured in
   `config/camera-models.json` (currently
-  [nemesis-edgecrafter-v4](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v4)).
+  [nemesis-edgecrafter-v4.1](https://github.com/McFredward/TableTop-Beamer/releases/tag/nemesis-edgecrafter-v4.1)).
   EdgeCrafter is distributed under its
   [noncommercial license](https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md)
   — keep the bundled license and attribution files inside `.vision/`.
