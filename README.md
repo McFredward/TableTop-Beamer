@@ -272,26 +272,6 @@ out of the box:
 
 ---
 
-## Shared Platform Features
-
-- **Raspberry Pi management (`Projection → Pi control`).** Pair a Raspberry Pi
-  over SSH, launch `/output/` fullscreen on the projector, reload the browser,
-  repair HDMI audio, or restart the Pi directly from the dashboard.
-- **Live video streaming &amp; adaptive quality.** Renders on your PC and
-  streams live to the Pi, automatically stepping busy MP4 room animations down
-  to 480p if frame drops occur and restoring full quality once load drops.
-- **Unified `Settings → AI` hub.** Organizes all optional AI modules by game
-  mode — **Board Games** (*AI Intruder Player* and *Piece Recognition*) and
-  **Wargames / RPG** (*Battlemap Animator* and *Battlemap Create &amp; Edit*).
-- **One-click bug-report logs (`Settings → System → Diagnostics`).** Export
-  recent server logs, previous-session crash logs, captured browser errors, and
-  a system snapshot as a single redacted `.zip` archive to attach to GitHub
-  issues.
-- **One-click updates.** Check and install new GitHub releases straight from the
-  dashboard.
-
----
-
 ## Nemesis Extras (Optional)
 
 Everything in this section is optional and built specifically for **Nemesis**
