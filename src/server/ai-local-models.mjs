@@ -102,11 +102,12 @@ export const LOCAL_MODEL_REPOS = Object.freeze({
   }),
   "wan21-flf2v-14b-fp8": Object.freeze({
     module: "i2v",
-    // Verified 36-channel Wan 2.2 I2V-A14B Lightning MoE pre-quantized to 4-bit NF4 (~21.6 GiB total).
-    hfRepoId: "shizuka2000/wan2.2-i2v-14b-nf4",
-    ignorePatterns: Object.freeze(["assets/*", ".ipynb_checkpoints/*", "**/.ipynb_checkpoints/*"]),
+    // Verified 36-channel BASE (non-Lightning) Wan 2.2 I2V-A14B MoE pre-quantized to 4-bit NF4 (~21.9 GiB):
+    // Supports full CFG (active negative prompt!) + native First+Last Frame seamless looping without 4-step Lightning grizzel/exposure pump.
+    hfRepoId: "circulus/Wan2.2-I2V-A14B-bnb-diffusers",
+    ignorePatterns: Object.freeze(["assets/*", "scheduler/train.txt", ".ipynb_checkpoints/*", "**/.ipynb_checkpoints/*"]),
     gated: false,
-    estBytes: Math.round(21.7 * 1024 * 1024 * 1024),
+    estBytes: Math.round(21.9 * 1024 * 1024 * 1024),
     extraPipPkgs: ["diffusers>=0.35.0", "transformers>=4.49.0", "accelerate>=1.2.0", "safetensors", "huggingface_hub>=0.27.0", "bitsandbytes>=0.45.0", "imageio[ffmpeg]", "sentencepiece", "ftfy"],
   }),
   "ltx-video-distilled": Object.freeze({

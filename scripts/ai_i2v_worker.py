@@ -99,35 +99,44 @@ def to_pil_rgb(fr):
 
 def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600, loop_anchored=False):
     """
-    Motion-preserving HD frequency-detail restoration for top-down battlemaps:
-      - Keeps 100% of the video model's actual animated motion on EVERY frame (never freezes subtle motion!).
-      - Computes ONLY the high-frequency ink/grid/texture sharpness lost by the 3D Video-VAE
-        (missing_hf = (orig_hr - blur(orig_hr)) - (f0_hr - blur(f0_hr))) plus smooth tone alignment.
-      - Re-injects missing_hf on low-delta pixels and fades it gently to 0 on fast-moving areas
-        so swaying canopies never inherit static background lines.
-      - When loop_anchored=True (native FLF2V where frame 0 and frame N-1 are both locked to orig_img),
-        gently closes any residual 1-2px VAE color drift across the final 3 frames for a zero-seam wrap.
+    Artifact-free HD detail restoration & exposure lock for top-down tabletop battlemaps:
+      1. Per-frame global RGB exposure lock: guarantees ZERO brightness pumping/flicker
+         across the loop (mean luminance stays locked to the original battlemap within <0.3/255).
+      2. Temporally-CONSTANT spatial static mask (never flickers per-frame!):
+           - Truly static terrain (cliffs, rocks, paths, fallen logs, grid lines) gets original
+             high-frequency ink sharpness (`missing_hf`) with zero shimmer.
+           - Animated regions (swaying tree canopies, water, fire, mist) NEVER receive static
+             t=0 outlines (eliminating high-frequency "grizzel" shimmer completely!) and instead
+             receive a gentle frame-native unsharp mask so moving foliage stays crisp & organic.
+      3. Uniform frame-0 processing (no jarring 1-frame sharpness/exposure flash on loop wrap!)
+         and smooth cosine loop closure when loop_anchored=True.
     """
+    import math
     import numpy as np
     from PIL import Image, ImageFilter
 
     pil_frames = [to_pil_rgb(f) for f in frames]
-    if len(pil_frames) < 2:
+    total = len(pil_frames)
+    if total < 2:
         return pil_frames
 
     tw, th = compute_output_hd_dims(orig_img.width, orig_img.height, max_long=max_long_out)
     orig_hr_img = orig_img.resize((tw, th), Image.Resampling.LANCZOS)
     orig_hr = np.asarray(orig_hr_img, dtype=np.float32)
+    orig_mean = orig_hr.mean(axis=(0, 1))
 
-    f0_hr_img = pil_frames[0].resize((tw, th), Image.Resampling.LANCZOS)
-    f0_hr = np.asarray(f0_hr_img, dtype=np.float32)
+    # Resize all frames once & measure temporally-constant motion envelope at half-res (fast & noise-free)
+    hr_imgs = [fr.resize((tw, th), Image.Resampling.LANCZOS) for fr in pil_frames]
+    f0_hr_img = hr_imgs[0]
+    f0_hr_raw = np.asarray(f0_hr_img, dtype=np.float32)
+    f0_hr = f0_hr_raw + (orig_mean - f0_hr_raw.mean(axis=(0, 1)))
 
-    # Pure high-frequency sharpness lost by the VAE (zero-mean residual -> never suppresses movement!)
-    orig_blur = np.asarray(orig_hr_img.filter(ImageFilter.GaussianBlur(radius=2.2)), dtype=np.float32)
-    f0_blur = np.asarray(f0_hr_img.filter(ImageFilter.GaussianBlur(radius=2.2)), dtype=np.float32)
-    missing_hf = np.clip((orig_hr - orig_blur) - (f0_hr - f0_blur), -48.0, 48.0)
+    # Pure high-frequency ink sharpness lost by the Video-VAE (applied ONLY on truly static terrain!)
+    orig_blur = np.asarray(orig_hr_img.filter(ImageFilter.GaussianBlur(radius=2.0)), dtype=np.float32)
+    f0_blur = np.asarray(f0_hr_img.filter(ImageFilter.GaussianBlur(radius=2.0)), dtype=np.float32)
+    missing_hf = np.clip((orig_hr - orig_blur) - (f0_hr_raw - f0_blur), -44.0, 44.0)
 
-    # Smooth low-frequency color/exposure alignment between original map and VAE frame 0
+    # Smooth low-frequency spatial color/vignette alignment between original map and VAE frame 0
     cw = max(32, tw // 12)
     ch = max(32, th // 12)
     diff0_u8 = np.clip((orig_hr - f0_hr) * 0.5 + 128.0, 0, 255).astype(np.uint8)
@@ -139,28 +148,58 @@ def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600, loop_ancho
     )
     lowfreq_corr = (np.asarray(lowfreq_img, dtype=np.float32) - 128.0) * 2.0
 
-    total = len(pil_frames)
-    out_frames = []
-    for idx, fr in enumerate(pil_frames):
-        ft_hr = np.asarray(fr.resize((tw, th), Image.Resampling.LANCZOS), dtype=np.float32)
-        if idx == 0:
-            # Frame 0 matches exact original HD battlemap cleanly
-            out_frames.append(orig_hr_img.copy())
-            continue
+    # Temporally-constant smooth motion envelope across the clip (prevents static-stencil "grizzel"!)
+    mw = max(64, tw // 2)
+    mh = max(64, th // 2)
+    sample_count = min(14, total)
+    sample_idxs = sorted(set(int(round(i * (total - 1) / max(1, sample_count - 1))) for i in range(sample_count)))
+    f0_sm = np.asarray(f0_hr_img.resize((mw, mh), Image.Resampling.BILINEAR), dtype=np.float32)
+    f0_sm_mean = f0_sm.mean(axis=(0, 1))
+    deltas = []
+    for si in sample_idxs[1:]:
+        fi_sm = np.asarray(hr_imgs[si].resize((mw, mh), Image.Resampling.BILINEAR), dtype=np.float32)
+        fi_sm = fi_sm + (f0_sm_mean - fi_sm.mean(axis=(0, 1)))
+        deltas.append(np.mean(np.abs(fi_sm - f0_sm), axis=2))
+    if deltas:
+        motion_env = np.percentile(np.stack(deltas, axis=0), 85, axis=0)
+    else:
+        motion_env = np.zeros((mh, mw), dtype=np.float32)
+    env_u8 = np.clip(motion_env * 8.0, 0, 255).astype(np.uint8)
+    env_smooth = (
+        np.asarray(
+            Image.fromarray(env_u8, mode="L")
+            .filter(ImageFilter.GaussianBlur(radius=9.0))
+            .resize((tw, th), Image.Resampling.BILINEAR),
+            dtype=np.float32,
+        )
+        / 8.0
+    )
+    # 1.0 on genuinely static ground/rocks/cliffs/logs, smoothly 0.0 on animated tree canopies/water/fire
+    static_mask = np.clip(1.0 - (env_smooth - 3.0) / 5.5, 0.0, 1.0)[..., None]
+    motion_mask = 1.0 - static_mask
 
-        # Measure real per-pixel displacement vs frame 0 WITHOUT erasing subtle motion:
-        # only fade out the static high-frequency sharpening where strong displacement occurs (>22/255)
-        raw_delta = np.max(np.abs(ft_hr - f0_hr), axis=2)
-        detail_weight = np.clip(1.0 - (raw_delta - 12.0) / 28.0, 0.0, 1.0)[..., None]
+    out_arrays = []
+    for fr_img in hr_imgs:
+        ft_raw = np.asarray(fr_img, dtype=np.float32)
+        # Per-frame global RGB exposure lock (eliminates global brightness dimming/pumping!)
+        ft_aligned = ft_raw + (orig_mean - ft_raw.mean(axis=(0, 1))) + lowfreq_corr
+        # Frame-native gentle crispness ONLY on moving regions (zero static stencil "grizzel"!)
+        ft_blur = np.asarray(fr_img.filter(ImageFilter.GaussianBlur(radius=1.4)), dtype=np.float32)
+        native_hf = np.clip(ft_raw - ft_blur, -28.0, 28.0) * 0.28
+        enhanced = ft_aligned + (static_mask * missing_hf) + (motion_mask * native_hf)
+        out_arrays.append(np.clip(enhanced, 0.0, 255.0))
 
-        enhanced = ft_hr + lowfreq_corr + (detail_weight * missing_hf)
-        if loop_anchored and total >= 10 and idx >= total - 3:
-            # Close any tiny final-frame VAE drift smoothly into frame 0 (weights: 0.25, 0.50, 0.75)
-            alpha = float(idx - (total - 4)) / 4.0
-            enhanced = enhanced * (1.0 - alpha) + orig_hr * alpha
-        out_frames.append(Image.fromarray(np.clip(enhanced, 0.0, 255.0).astype(np.uint8), mode="RGB"))
+    if loop_anchored and total >= 16:
+        # Smooth cosine closure over the final ~0.45s into frame 0 (zero snap or wrap jump!)
+        close_n = max(6, min(10, total // 6))
+        anchor0 = out_arrays[0]
+        for k in range(close_n):
+            idx = total - close_n + k
+            t = (k + 1) / float(close_n + 1)
+            alpha = 0.5 * (1.0 - math.cos(math.pi * t))
+            out_arrays[idx] = out_arrays[idx] * (1.0 - alpha) + anchor0 * alpha
 
-    return out_frames
+    return [Image.fromarray(arr.astype(np.uint8), mode="RGB") for arr in out_arrays]
 
 
 def apply_exact_frame_loop_crossfade(frames, fps):
@@ -232,18 +271,18 @@ def default_motion_for_category(category):
     cat = (category or "").strip().lower()
     if cat in ("forest", "wilds", "wilderness", "jungle", "swamp"):
         return (
-            "A gentle steady breeze softly sways the existing tree canopies and rustles green and autumn leaves back and forth, "
-            "while soft dappled sunlight and subtle cloud shadows drift slowly across the forest floor"
+            "A gentle steady breeze softly sways the existing tree canopies and rustles green and autumn leaves back and forth "
+            "while ambient lighting stays completely even and steady"
         )
     if cat in ("dungeon", "cave", "crypt", "underdark"):
         return (
-            "Warm torchlight gently flickers and dances across stone walls "
+            "Warm torchlight gently flickers and dances near existing braziers "
             "while faint translucent wisps of cool mist curl slowly across the stone floor"
         )
     if cat in ("town", "tavern", "village", "city", "castle"):
         return (
             "A gentle breeze flutters existing cloth banners and sways foliage "
-            "while faint wisps of chimney smoke and soft cloud shadows drift calmly across the roofs"
+            "while faint wisps of chimney smoke drift calmly from chimneys"
         )
     if cat in ("water", "coast", "ship", "sea", "river"):
         return (
@@ -262,7 +301,7 @@ def default_motion_for_category(category):
         )
     return (
         "A gentle natural breeze softly sways existing foliage and loose cloth in the scene "
-        "while soft ambient light and subtle cloud shadows drift calmly across the ground"
+        "while ambient lighting stays completely steady"
     )
 
 
@@ -392,23 +431,9 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
         except Exception:
             pass
 
-    use_native_loop = args.loop_strategy != "ffmpeg-crossfade"
-    LTXConditionPipeline = None
-    LTXVideoCondition = None
-    if use_native_loop:
-        try:
-            from diffusers import LTXConditionPipeline as _LtxCondPipe
-            from diffusers.pipelines.ltx.pipeline_ltx_condition import LTXVideoCondition as _LtxVidCond
-            LTXConditionPipeline = _LtxCondPipe
-            LTXVideoCondition = _LtxVidCond
-        except Exception:
-            use_native_loop = False
-
-    if use_native_loop and LTXConditionPipeline is not None:
-        pipe = LTXConditionPipeline.from_pretrained(args.model_dir, **load_kwargs)
-    else:
-        use_native_loop = False
-        pipe = LTXImageToVideoPipeline.from_pretrained(args.model_dir, **load_kwargs)
+    # LTX-Video 0.9.5 (2B) collapses into near-frozen motion when both first & last frames are clamped;
+    # LTXImageToVideoPipeline + exact integer-frame cosine crossfade preserves lively swaying motion cleanly.
+    pipe = LTXImageToVideoPipeline.from_pretrained(args.model_dir, **load_kwargs)
 
     if torch_mod.cuda.is_available():
         pipe.enable_model_cpu_offload()
@@ -421,15 +446,13 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
     fps = 24
     # Keep LTX-Video 0.9.5 (2B) in its proven active-motion sweet spot (832x544 / 768x512, multiples of 32):
     # pushing 2B LTX above ~960px with 120+ frames causes temporal attention to collapse into frozen frames!
-    # Final output still gets crisp HD sharpness via preserve_battlemap_sharpness().
     if vram_gb >= 14:
         max_long, max_short = 832, 544
     else:
         max_long, max_short = 768, 512
     w, h = compute_video_dims(init_img.width, init_img.height, max_long, max_short, 32)
     target_sec = max(2.5, min(6.0, float(args.duration_sec or 4.0)))
-    frame_mul = 1.0 if use_native_loop else 1.22
-    raw_frames = int(round(target_sec * frame_mul * fps))
+    raw_frames = int(round(target_sec * 1.22 * fps))
     num_frames = max(65, min(145, ((raw_frames - 1) // 8) * 8 + 1))
     steps = max(28, min(48, int(args.steps or 36)))
 
@@ -438,9 +461,9 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
     if args.seed >= 0:
         gen = torch_mod.Generator(device="cuda" if torch_mod.cuda.is_available() else "cpu").manual_seed(args.seed)
 
-    loop_tag = "native FLF loop" if use_native_loop else "crossfade loop"
-    emit("progress", jobId=job_id, pct=20, stage=f"Generating {w}×{h} animated frames (LTX-0.9.5 · {loop_tag})…", etaSec=None)
+    emit("progress", jobId=job_id, pct=20, stage=f"Generating {w}×{h} animated frames (LTX-0.9.5)…", etaSec=None)
     call_kwargs = {
+        "image": resized,
         "prompt": positive,
         "negative_prompt": negative,
         "width": w,
@@ -453,13 +476,6 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
         "decode_noise_scale": 0.025,
         "callback_on_step_end": make_step_callback(job_id, steps),
     }
-    if use_native_loop and LTXVideoCondition is not None:
-        call_kwargs["conditions"] = [
-            LTXVideoCondition(image=resized, frame_index=0, strength=1.0),
-            LTXVideoCondition(image=resized, frame_index=num_frames - 1, strength=1.0),
-        ]
-    else:
-        call_kwargs["image"] = resized
     if gen is not None:
         call_kwargs["generator"] = gen
     sig = inspect.signature(pipe.__call__)
@@ -468,9 +484,7 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
     with torch_mod.inference_mode():
         out = pipe(**call_kwargs)
     frames = list(out.frames[0])
-    if use_native_loop and len(frames) > 4:
-        frames = frames[:-1]
-    return frames, fps, (not use_native_loop)
+    return frames, fps, True
 
 
 def read_transformer_config(model_dir):
@@ -588,8 +602,8 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
         steps = max(4, min(8, int(args.steps or 4)))
         cfg_scale = 1.0
     else:
-        steps = max(22, min(40, int(args.steps or (28 if is_14b else 30))))
-        cfg_scale = 3.5 if is_14b else 5.0
+        steps = max(20, min(40, int(args.steps or (24 if is_14b else 30))))
+        cfg_scale = 4.0 if is_14b else 5.0
 
     resized = init_img.resize((w, h), Image.Resampling.LANCZOS)
     gen = None

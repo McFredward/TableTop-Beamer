@@ -1994,7 +1994,13 @@ test("ai_i2v_worker build_motion_prompts & integer-frame loop crossfade: honors 
     "frames = [Image.fromarray(np.full((8, 8, 3), i * 3, dtype=np.uint8)) for i in range(60)]",
     "looped = mod.apply_exact_frame_loop_crossfade(frames, 24)",
     "wrap_diff = abs(int(np.asarray(looped[0])[0,0,0]) - int(np.asarray(looped[-1])[0,0,0]))",
-    "print(json.dumps({'p_def': p_def, 'n_def': n_def, 'n_bird': n_bird, 'p_tpl': p_tpl, 'n_tpl': n_tpl, 'p_app': p_app, 'loop_len': len(looped), 'wrap_diff': wrap_diff}))",
+    // Verify per-frame global exposure lock cancels +12 brightness pump & has zero frame-0 flash!
+    "orig_test = Image.fromarray(np.full((64, 64, 3), 90, dtype=np.uint8))",
+    "pump_frames = [Image.fromarray(np.full((64, 64, 3), 90 + int(14 * np.sin(np.pi * i / 19)), dtype=np.uint8)) for i in range(20)]",
+    "fixed = mod.preserve_battlemap_sharpness(pump_frames, orig_test, max_long_out=64, loop_anchored=True)",
+    "lums = [float(np.mean(np.asarray(im, dtype=np.float32))) for im in fixed]",
+    "lum_swing = max(lums) - min(lums)",
+    "print(json.dumps({'p_def': p_def, 'n_def': n_def, 'n_bird': n_bird, 'p_tpl': p_tpl, 'n_tpl': n_tpl, 'p_app': p_app, 'loop_len': len(looped), 'wrap_diff': wrap_diff, 'lum_swing': round(lum_swing, 3)}))",
   ].join("\n");
   const out = execFileSync("python3", ["-c", pyCode], { cwd: process.cwd(), encoding: "utf8" });
   const res = JSON.parse(out.trim());
@@ -2007,4 +2013,5 @@ test("ai_i2v_worker build_motion_prompts & integer-frame loop crossfade: honors 
   assert.equal(res.p_app, "Overhead map. Flickering torches");
   assert.ok(res.loop_len >= 40, `Expected looped clip length >= 40, got ${res.loop_len}`);
   assert.equal(res.wrap_diff, 3, "Wrap seam (last -> first) MUST connect exact consecutive original frames");
+  assert.ok(res.lum_swing < 1.0, `Expected global exposure lock swing < 1.0, got ${res.lum_swing}`);
 });

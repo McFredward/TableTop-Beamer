@@ -69,8 +69,8 @@ const ICONS = Object.freeze({
 });
 
 const ANIMATE_PROMPT_SUGGESTIONS = Object.freeze([
-  { label: "Wind in Trees & Light", prompt: "Gentle breeze softly sways the existing tree canopies and rustles leaves back and forth while soft dappled sunlight and subtle cloud shadows drift slowly across the ground" },
-  { label: "Torchlight & Mist", prompt: "Warm torchlight gently flickers against stone walls while soft translucent mist curls slowly across the floor" },
+  { label: "Wind in Trees", prompt: "Gentle steady breeze softly sways the existing tree canopies and rustles leaves back and forth while ambient lighting stays completely even" },
+  { label: "Torchlight & Mist", prompt: "Warm torchlight gently flickers near existing braziers while soft translucent mist curls slowly across the floor" },
   { label: "Rippling Water", prompt: "Smooth natural ripples and shimmering light reflections flow steadily across existing water surfaces while nearby grass sways softly" },
   { label: "Drifting Snow & Fog", prompt: "Fine snowflakes and subtle cold mist drift lazily across the scene on a gentle winter breeze" },
 ]);
