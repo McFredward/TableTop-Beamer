@@ -12,12 +12,8 @@
 
 **Projection mapping for physical board games, Tabletop RPGs, and wargames.**
 
-A ceiling-mounted short-throw projector turns your physical table into an
-interactive surface — controlled live from any phone, tablet, or laptop on your
-network. Animate physical **board games** with room effects, weather, alarms,
-and camera-reactive triggers, or run **Tabletop RPGs and wargames** with
-animated battlemaps, Fog of War, live FX brushes, physical-scale spell
-templates, and optional local GPU AI.
+Project live animations, battlemaps, Fog of War, and effects onto your table
+with a ceiling projector — controlled from any phone, tablet, or laptop.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENCE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20RPi-orange.svg)](#requirements)
