@@ -1980,9 +1980,10 @@ test("battlemap versioning: root deletion promotes v2 cleanly so zero versions a
   }
 });
 
-test("ai_i2v_worker build_motion_prompts: honors custom system/negative prompts & anti-creature default guard", async () => {
+test("ai_i2v_worker build_motion_prompts & integer-frame loop crossfade: honors custom prompts, anti-creature guard & exact wrap seam", async () => {
   const pyCode = [
-    "import importlib.util, json",
+    "import importlib.util, json, numpy as np",
+    "from PIL import Image",
     "spec = importlib.util.spec_from_file_location('ai_i2v_worker', 'scripts/ai_i2v_worker.py')",
     "mod = importlib.util.module_from_spec(spec)",
     "spec.loader.exec_module(mod)",
@@ -1990,14 +1991,20 @@ test("ai_i2v_worker build_motion_prompts: honors custom system/negative prompts 
     "p_bird, n_bird = mod.build_motion_prompts('Small birds flying over trees', 'forest')",
     "p_tpl, n_tpl = mod.build_motion_prompts('Swaying pines', 'forest', system_prompt='Locked camera. {prompt} Smooth loop.', negative_prompt='creatures, blur')",
     "p_app, _ = mod.build_motion_prompts('Flickering torches', 'dungeon', system_prompt='Overhead map')",
-    "print(json.dumps({'p_def': p_def, 'n_def': n_def, 'n_bird': n_bird, 'p_tpl': p_tpl, 'n_tpl': n_tpl, 'p_app': p_app}))",
+    "frames = [Image.fromarray(np.full((8, 8, 3), i * 3, dtype=np.uint8)) for i in range(60)]",
+    "looped = mod.apply_exact_frame_loop_crossfade(frames, 24)",
+    "wrap_diff = abs(int(np.asarray(looped[0])[0,0,0]) - int(np.asarray(looped[-1])[0,0,0]))",
+    "print(json.dumps({'p_def': p_def, 'n_def': n_def, 'n_bird': n_bird, 'p_tpl': p_tpl, 'n_tpl': n_tpl, 'p_app': p_app, 'loop_len': len(looped), 'wrap_diff': wrap_diff}))",
   ].join("\n");
   const out = execFileSync("python3", ["-c", pyCode], { cwd: process.cwd(), encoding: "utf8" });
   const res = JSON.parse(out.trim());
   assert.match(res.p_def, /Gentle wind swaying tree canopies/);
+  assert.match(res.p_def, /uninhabited|motionless/i, "Default positive prompt must keep scene uninhabited and solid terrain motionless even at CFG=1.0");
   assert.match(res.n_def, /creatures|animals|birds/i, "Default negative prompt must block unrequested hallucinated creatures");
   assert.doesNotMatch(res.n_bird, /birds/i, "Negative prompt must allow birds when user explicitly asks for birds");
   assert.equal(res.p_tpl, "Locked camera. Swaying pines Smooth loop.");
   assert.equal(res.n_tpl, "creatures, blur");
   assert.equal(res.p_app, "Overhead map. Flickering torches");
+  assert.ok(res.loop_len >= 40, `Expected looped clip length >= 40, got ${res.loop_len}`);
+  assert.equal(res.wrap_diff, 3, "Wrap seam (last -> first) MUST connect exact consecutive original frames");
 });

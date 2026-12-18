@@ -97,14 +97,16 @@ def to_pil_rgb(fr):
     return Image.fromarray(arr).convert("RGB")
 
 
-def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600):
+def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600, loop_anchored=False):
     """
     Motion-preserving HD frequency-detail restoration for top-down battlemaps:
       - Keeps 100% of the video model's actual animated motion on EVERY frame (never freezes subtle motion!).
       - Computes ONLY the high-frequency ink/grid/texture sharpness lost by the 3D Video-VAE
         (missing_hf = (orig_hr - blur(orig_hr)) - (f0_hr - blur(f0_hr))) plus smooth tone alignment.
       - Re-injects missing_hf on low-delta pixels and fades it gently to 0 on fast-moving areas
-        so flying birds / swaying canopies never inherit static background lines.
+        so swaying canopies never inherit static background lines.
+      - When loop_anchored=True (native FLF2V where frame 0 and frame N-1 are both locked to orig_img),
+        gently closes any residual 1-2px VAE color drift across the final 3 frames for a zero-seam wrap.
     """
     import numpy as np
     from PIL import Image, ImageFilter
@@ -137,6 +139,7 @@ def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600):
     )
     lowfreq_corr = (np.asarray(lowfreq_img, dtype=np.float32) - 128.0) * 2.0
 
+    total = len(pil_frames)
     out_frames = []
     for idx, fr in enumerate(pil_frames):
         ft_hr = np.asarray(fr.resize((tw, th), Image.Resampling.LANCZOS), dtype=np.float32)
@@ -151,70 +154,78 @@ def preserve_battlemap_sharpness(frames, orig_img, max_long_out=1600):
         detail_weight = np.clip(1.0 - (raw_delta - 12.0) / 28.0, 0.0, 1.0)[..., None]
 
         enhanced = ft_hr + lowfreq_corr + (detail_weight * missing_hf)
+        if loop_anchored and total >= 10 and idx >= total - 3:
+            # Close any tiny final-frame VAE drift smoothly into frame 0 (weights: 0.25, 0.50, 0.75)
+            alpha = float(idx - (total - 4)) / 4.0
+            enhanced = enhanced * (1.0 - alpha) + orig_hr * alpha
         out_frames.append(Image.fromarray(np.clip(enhanced, 0.0, 255.0).astype(np.uint8), mode="RGB"))
 
     return out_frames
 
 
+def apply_exact_frame_loop_crossfade(frames, fps):
+    """
+    Exact integer-frame half-split cosine-eased seamless loop (zero float-second rounding jitter!).
+    The output starts at original frame[mid] and ends at original frame[mid - 1], so the playback
+    wrap (last -> first) connects two exact consecutive original frames with ZERO seam jump!
+    """
+    import math
+    import numpy as np
+    from PIL import Image
+
+    n = len(frames)
+    if n < 12:
+        return frames
+    mid = n // 2
+    fade_n = max(6, min(mid - 2, int(round(min(0.85, (n / float(fps)) * 0.22) * fps))))
+    if fade_n < 4 or (n - fade_n) <= mid:
+        return frames
+
+    # Part A: frames[mid .. n - fade_n - 1]
+    out = list(frames[mid : n - fade_n])
+    # Smooth cosine-eased crossfade: tail frames[n - fade_n .. n - 1] -> head frames[0 .. fade_n - 1]
+    for i in range(fade_n):
+        t = (i + 0.5) / float(fade_n)
+        w_head = 0.5 * (1.0 - math.cos(math.pi * t))
+        a = np.asarray(frames[n - fade_n + i], dtype=np.float32)
+        b = np.asarray(frames[i], dtype=np.float32)
+        blended = np.clip(a * (1.0 - w_head) + b * w_head, 0.0, 255.0).astype(np.uint8)
+        out.append(Image.fromarray(blended, mode="RGB"))
+    # Part B: frames[fade_n .. mid - 1] -> ends right before frames[mid]!
+    out.extend(frames[fade_n:mid])
+    return out
+
+
 def encode_frames_to_mp4(frames, fps, out_path, loop_crossfade=False):
     ffmpeg_bin = find_ffmpeg()
+    pil_frames = [to_pil_rgb(fr) for fr in frames]
+    if len(pil_frames) < 2:
+        raise RuntimeError("Video model produced too few frames.")
+
+    iw, ih = pil_frames[0].size
+    ew, eh = iw - (iw % 2), ih - (ih % 2)
+    norm_frames = [
+        (im.resize((ew, eh), Image.Resampling.LANCZOS) if im.size != (ew, eh) else im)
+        for im in pil_frames
+    ]
+    if loop_crossfade:
+        norm_frames = apply_exact_frame_loop_crossfade(norm_frames, fps)
+
     with tempfile.TemporaryDirectory(prefix="ttb-i2v-enc-") as tmp:
-        raw_mp4 = os.path.join(tmp, "raw.mp4")
         frames_dir = os.path.join(tmp, "frames")
         os.makedirs(frames_dir, exist_ok=True)
-
-        w, h = None, None
-        saved_count = 0
-        for idx, fr in enumerate(frames):
-            im = to_pil_rgb(fr)
-            iw, ih = im.size
-            ew, eh = iw - (iw % 2), ih - (ih % 2)
-            if (ew, eh) != (iw, ih):
-                im = im.resize((ew, eh), Image.Resampling.LANCZOS)
-            if w is None:
-                w, h = im.size
-            elif im.size != (w, h):
-                im = im.resize((w, h), Image.Resampling.LANCZOS)
+        for idx, im in enumerate(norm_frames):
             im.save(os.path.join(frames_dir, f"frame_{idx:05d}.png"))
-            saved_count += 1
 
-        if saved_count < 2:
-            raise RuntimeError("Video model produced too few frames.")
-
-        cmd_raw = [
+        cmd = [
             ffmpeg_bin, "-y", "-loglevel", "error",
             "-framerate", str(fps),
             "-i", os.path.join(frames_dir, "frame_%05d.png"),
             "-c:v", "libx264", "-crf", "16", "-preset", "medium",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-            raw_mp4,
+            out_path,
         ]
-        subprocess.run(cmd_raw, check=True)
-
-        duration = saved_count / float(fps)
-        if loop_crossfade and duration >= 1.2:
-            # Half-split xfade seamless loop (mirrors scripts/loop_video.sh with gentler fade to minimize ghosting)
-            half = duration / 2.0
-            fade = min(half * 0.72, max(0.35, min(0.85, duration * 0.20)))
-            offset = max(0.05, half - fade)
-            flt = (
-                f"[0:v]split=2[vA][vB];"
-                f"[vA]trim=0:{half:.4f},setpts=PTS-STARTPTS[v1];"
-                f"[vB]trim=start={half:.4f},setpts=PTS-STARTPTS[v2];"
-                f"[v2][v1]xfade=transition=fade:duration={fade:.4f}:offset={offset:.4f}[v]"
-            )
-            cmd_loop = [
-                ffmpeg_bin, "-y", "-loglevel", "error",
-                "-i", raw_mp4,
-                "-filter_complex", flt,
-                "-map", "[v]",
-                "-c:v", "libx264", "-crf", "17", "-preset", "medium",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                out_path,
-            ]
-            subprocess.run(cmd_loop, check=True)
-        else:
-            shutil.copyfile(raw_mp4, out_path)
+        subprocess.run(cmd, check=True)
 
 
 def default_motion_for_category(category):
@@ -260,6 +271,11 @@ def build_motion_prompts(user_prompt, category="", system_prompt="", negative_pr
     if not clean:
         clean = default_motion_for_category(category)
 
+    wants_living_entities = any(
+        w in clean.lower()
+        for w in ("bird", "vogel", "vögel", "animal", "tier", "creature", "wesen", "person", "people", "soldier", "fish", "fisch", "butterfly", "insect", "dragon", "crowd")
+    )
+
     custom_sys = (system_prompt or "").strip()
     if custom_sys:
         if "{prompt}" in custom_sys:
@@ -267,27 +283,29 @@ def build_motion_prompts(user_prompt, category="", system_prompt="", negative_pr
         else:
             positive = f"{custom_sys.rstrip('. ')} . {clean}".replace(" . ", ". ")
     else:
-        positive = (
-            f"Fixed overhead top-down view. {clean}. "
-            "Smooth, natural environmental motion strictly on elements already present in the scene while the overhead camera stays steady."
-        )
+        if wants_living_entities:
+            positive = (
+                f"Fixed overhead top-down 2D tabletop battlemap. All solid terrain, ground, cliffs, stones, walls, and fallen logs stay completely motionless and locked in place. "
+                f"{clean}. Smooth seamless looping motion while the overhead camera stays completely steady."
+            )
+        else:
+            positive = (
+                f"Completely empty uninhabited top-down 2D tabletop battlemap with a fixed locked overhead camera. "
+                f"All solid terrain, ground, cliffs, stones, walls, and fallen logs stay completely motionless and rigidly fixed in place. "
+                f"{clean}. Smooth seamless looping ambient motion strictly on existing lightweight elements."
+            )
 
     custom_neg = (negative_prompt or "").strip()
     if custom_neg:
         negative = custom_neg
     else:
-        # Block hallucinated blobby creatures/people unless the user explicitly requested them
-        wants_living_entities = any(
-            w in clean.lower()
-            for w in ("bird", "vogel", "vögel", "animal", "tier", "creature", "wesen", "person", "people", "soldier", "fish", "fisch", "butterfly", "insect", "dragon", "crowd")
-        )
         neg_parts = [
-            "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain",
+            "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain, sliding rocks, moving logs, floating objects",
             "camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark",
         ]
         if not wants_living_entities:
             neg_parts.append(
-                "animals, birds, insects, creatures, monsters, people, characters, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects"
+                "animals, birds, insects, creatures, monsters, people, humans, characters, tiny figures, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects"
             )
         negative = ", ".join(neg_parts)
     return positive, negative
@@ -374,7 +392,24 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
         except Exception:
             pass
 
-    pipe = LTXImageToVideoPipeline.from_pretrained(args.model_dir, **load_kwargs)
+    use_native_loop = args.loop_strategy != "ffmpeg-crossfade"
+    LTXConditionPipeline = None
+    LTXVideoCondition = None
+    if use_native_loop:
+        try:
+            from diffusers import LTXConditionPipeline as _LtxCondPipe
+            from diffusers.pipelines.ltx.pipeline_ltx_condition import LTXVideoCondition as _LtxVidCond
+            LTXConditionPipeline = _LtxCondPipe
+            LTXVideoCondition = _LtxVidCond
+        except Exception:
+            use_native_loop = False
+
+    if use_native_loop and LTXConditionPipeline is not None:
+        pipe = LTXConditionPipeline.from_pretrained(args.model_dir, **load_kwargs)
+    else:
+        use_native_loop = False
+        pipe = LTXImageToVideoPipeline.from_pretrained(args.model_dir, **load_kwargs)
+
     if torch_mod.cuda.is_available():
         pipe.enable_model_cpu_offload()
         if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
@@ -392,9 +427,9 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
     else:
         max_long, max_short = 768, 512
     w, h = compute_video_dims(init_img.width, init_img.height, max_long, max_short, 32)
-    # Generate ~22% extra frames so half-split xfade loop hits requested duration cleanly
     target_sec = max(2.5, min(6.0, float(args.duration_sec or 4.0)))
-    raw_frames = int(round(target_sec * 1.22 * fps))
+    frame_mul = 1.0 if use_native_loop else 1.22
+    raw_frames = int(round(target_sec * frame_mul * fps))
     num_frames = max(65, min(145, ((raw_frames - 1) // 8) * 8 + 1))
     steps = max(28, min(48, int(args.steps or 36)))
 
@@ -403,9 +438,9 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
     if args.seed >= 0:
         gen = torch_mod.Generator(device="cuda" if torch_mod.cuda.is_available() else "cpu").manual_seed(args.seed)
 
-    emit("progress", jobId=job_id, pct=20, stage=f"Generating {w}×{h} animated frames (LTX-0.9.5)…", etaSec=None)
+    loop_tag = "native FLF loop" if use_native_loop else "crossfade loop"
+    emit("progress", jobId=job_id, pct=20, stage=f"Generating {w}×{h} animated frames (LTX-0.9.5 · {loop_tag})…", etaSec=None)
     call_kwargs = {
-        "image": resized,
         "prompt": positive,
         "negative_prompt": negative,
         "width": w,
@@ -418,6 +453,13 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
         "decode_noise_scale": 0.025,
         "callback_on_step_end": make_step_callback(job_id, steps),
     }
+    if use_native_loop and LTXVideoCondition is not None:
+        call_kwargs["conditions"] = [
+            LTXVideoCondition(image=resized, frame_index=0, strength=1.0),
+            LTXVideoCondition(image=resized, frame_index=num_frames - 1, strength=1.0),
+        ]
+    else:
+        call_kwargs["image"] = resized
     if gen is not None:
         call_kwargs["generator"] = gen
     sig = inspect.signature(pipe.__call__)
@@ -425,8 +467,10 @@ def run_ltx_video(args, init_img, positive, negative, torch_mod, vram_gb):
 
     with torch_mod.inference_mode():
         out = pipe(**call_kwargs)
-    frames = out.frames[0]
-    return frames, fps, True
+    frames = list(out.frames[0])
+    if use_native_loop and len(frames) > 4:
+        frames = frames[:-1]
+    return frames, fps, (not use_native_loop)
 
 
 def read_transformer_config(model_dir):
@@ -485,6 +529,22 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
             except Exception:
                 pass
 
+    if not os.path.isfile(os.path.join(args.model_dir, "scheduler", "scheduler_config.json")):
+        try:
+            from diffusers import UniPCMultistepScheduler
+            load_kwargs["scheduler"] = UniPCMultistepScheduler(
+                flow_shift=3.0,
+                prediction_type="flow_prediction",
+                use_flow_sigmas=True,
+                solver_order=2,
+                solver_type="bh2",
+                lower_order_final=True,
+                final_sigmas_type="zero",
+                dynamic_thresholding_ratio=0.995,
+            )
+        except Exception:
+            pass
+
     pipe = WanImageToVideoPipeline.from_pretrained(args.model_dir, **load_kwargs)
     if is_lightning:
         # Official Lightx2v Wan 2.2 I2V-A14B 4-step Lightning recipe:
@@ -512,9 +572,15 @@ def run_wan_video(args, init_img, positive, negative, torch_mod, vram_gb):
     w, h = compute_video_dims(init_img.width, init_img.height, max_long, max_short, 16)
     target_sec = max(2.5, min(6.0, float(args.duration_sec or 4.0)))
     sig = inspect.signature(pipe.__call__)
-    # Wan 2.2 I2V-A14B (MoE) uses crossfade seamless loop; Wan 2.1 FLF2V supports native last_image if present
-    has_image_encoder = getattr(pipe, "image_encoder", None) is not None
-    use_native_flf2v = bool(is_14b and has_image_encoder and args.loop_strategy != "ffmpeg-crossfade" and "last_image" in sig.parameters)
+    # Wan 2.2 I2V-A14B (expand_timesteps=False, 36-ch VAE mask) AND Wan 2.1 FLF2V natively support
+    # first+last frame conditioning (`image` + `last_image`) out of the box! Only Wan 2.2 TI2V-5B
+    # (expand_timesteps=True) lacks native last_image support and uses exact integer-frame crossfade.
+    supports_native_flf2v = bool(
+        is_14b
+        and not getattr(pipe.config, "expand_timesteps", False)
+        and "last_image" in sig.parameters
+    )
+    use_native_flf2v = bool(supports_native_flf2v and args.loop_strategy != "ffmpeg-crossfade")
     frame_mul = 1.0 if use_native_flf2v else 1.2
     raw_frames = int(round(target_sec * frame_mul * fps))
     num_frames = max(41, min(121, ((raw_frames - 1) // 4) * 4 + 1))
@@ -603,7 +669,7 @@ def main():
             apply_xfade = True
 
         emit("progress", jobId=args.job_id, pct=86, stage="Restoring full battlemap sharpness…", etaSec=4)
-        hd_frames = preserve_battlemap_sharpness(frames, init_img, max_long_out=1600)
+        hd_frames = preserve_battlemap_sharpness(frames, init_img, max_long_out=1600, loop_anchored=(not apply_xfade))
 
         emit("progress", jobId=args.job_id, pct=93, stage="Encoding seamless looping video…", etaSec=2)
         encode_frames_to_mp4(hd_frames, fps, args.output, loop_crossfade=apply_xfade)

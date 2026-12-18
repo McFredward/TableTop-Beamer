@@ -134,9 +134,9 @@ const INPAINT_SPEED_MODES = Object.freeze([
 
 const DEFAULT_AI_PROMPTS = Object.freeze({
   i2vSystemPrompt:
-    "Fixed overhead top-down view. {prompt}. Smooth, natural environmental motion strictly on elements already present in the scene while the overhead camera stays steady.",
+    "Completely empty uninhabited top-down 2D tabletop battlemap with a fixed locked overhead camera. All solid terrain, ground, cliffs, stones, walls, and fallen logs stay completely motionless and rigidly fixed in place. {prompt}. Smooth seamless looping ambient motion strictly on existing lightweight elements.",
   i2vNegativePrompt:
-    "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain, camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark, animals, birds, insects, creatures, monsters, people, characters, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects",
+    "worst quality, low quality, blurry, jittery, distorted, warping, morphing terrain, sliding rocks, moving logs, floating objects, camera panning, camera zooming, camera tilting, camera rotating, shaky camera, text, watermark, animals, birds, insects, creatures, monsters, people, humans, characters, tiny figures, walking figures, ghosts, blobs, specks, new objects appearing, disappearing objects",
   inpaintSystemPrompt:
     "Replace the entire {tint} tinted area of this top-down 2D tabletop battlemap with {prompt}, completely removing all {tint} tint so only natural map artwork remains. Fill the full tinted space with compact, realistically miniature-scaled top-down features strictly proportioned to neighboring map objects and any square grid (strictly 90-degree flat bird's-eye overhead view looking straight down, never oversized or tilted). Match the surrounding map's exact illustration style, ink linework, texture density, color palette, directional lighting, and cast ground shadows. Where the tinted boundary crosses existing structures or overhanging elements, blend and finish their edges organically with zero straight cuts or hard seams, while leaving everything outside the tinted region unchanged.",
   inpaintNegativePrompt:
