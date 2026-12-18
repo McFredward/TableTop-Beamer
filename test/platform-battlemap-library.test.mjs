@@ -972,8 +972,12 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
         camBtn.hidden = Boolean(window.__ttbCamPrev?.hidden);
       }
       await window.TT_BEAMER_AI_STUDIO_SETTINGS?.refreshAiHardware?.();
+      await window.TT_BEAMER_AI_STUDIO_SETTINGS?.refreshVisionSettings?.();
       const hwRep = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getHardwareReport?.();
       const aiModuleIds = Array.from(document.querySelectorAll("#ai-module-tabs button[data-ai-module]")).map(b => b.dataset.aiModule);
+      window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("vision");
+      const visionSelectVal = document.getElementById("ai-vision-model-select")?.value || "";
+      const visionCardCount = document.querySelectorAll("#ai-vision-model-list .ai-model-card").length;
       window.TT_BEAMER_AI_STUDIO_SETTINGS?.setActiveAiModule?.("i2v");
       const i2vEl = document.getElementById("ai-i2v-enable-toggle");
       const i2vOptInDefault = i2vEl?.checked;
@@ -985,6 +989,8 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       return {
         spaceToggledCamera: Boolean(window.__ttbSpaceCamClicked),
         aiModuleIds,
+        visionSelectVal,
+        visionCardCount,
         i2vOptInDefault,
         inpaintOptInDefault,
         i2vDisabledMatchesHw,
@@ -993,12 +999,14 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     });
     assert.deepEqual(spaceAndAiCheck, {
       spaceToggledCamera: false,
-      aiModuleIds: ["xeno", "i2v", "inpaint"],
+      aiModuleIds: ["xeno", "vision", "i2v", "inpaint"],
+      visionSelectVal: "auto",
+      visionCardCount: spaceAndAiCheck.visionCardCount >= 1 ? spaceAndAiCheck.visionCardCount : -1,
       i2vOptInDefault: false,
       inpaintOptInDefault: false,
       i2vDisabledMatchesHw: true,
       inpaintDisabledMatchesHw: true,
-    }, `Spacebar must never toggle Camera effects & Settings->AI must house all 3 opt-in hardware-gated AI modules: ${JSON.stringify(spaceAndAiCheck)}`);
+    }, `Spacebar must never toggle Camera effects & Settings->AI must house all 4 AI modules (with Piece Recognition defaulting to auto): ${JSON.stringify(spaceAndAiCheck)}`);
 
     // 4. Verify live board switch flips Dashboard cleanly between Wargame / RPG and classic board (Tap action)
     await fetch(`http://127.0.0.1:${port}/api/live/command`, {
@@ -1789,7 +1797,7 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       assert.deepEqual(uxBatchCheck.animScopesBoardGame, { room: false, inside: false, outside: false, brush: true }, "Animations must grey out Brush for Board Games");
     }
     assert.equal(uxBatchCheck.aiHubGroups.length, 2, "AI Features hub must clearly separate Board Games vs Wargames/RPG at top level");
-    assert.deepEqual(uxBatchCheck.aiHubGroups[0].modules, ["xeno"]);
+    assert.deepEqual(uxBatchCheck.aiHubGroups[0].modules, ["xeno", "vision"]);
     assert.match(uxBatchCheck.aiHubGroups[0].label, /Board Games|Nemesis/i);
     assert.deepEqual(uxBatchCheck.aiHubGroups[1].modules, ["i2v", "inpaint"]);
     assert.match(uxBatchCheck.aiHubGroups[1].label, /Wargames|RPG|Battlemaps/i);

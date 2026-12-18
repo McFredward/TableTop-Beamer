@@ -14,7 +14,13 @@ import { capturePowerLights, effectStartTime, jumpAbortSettings, makeEffectSeque
 import { normalizeSpeechLanguage, speechAssetForLanguage } from "./src/app/lib/domain/speech-language.js";
 import { boardShipAmbience, hasAlienAmbienceSounds, normalizeShipAmbience } from "./src/app/lib/domain/ship-ambience.js";
 import playAreaLayout from "./src/app/lib/domain/play-area-layout.cjs";
-import { createManagedVision, localVisionOptions } from "./src/server/managed-vision.mjs";
+import {
+  createManagedVision,
+  downloadVisionCheckpoint,
+  inspectVisionSettings,
+  localVisionOptions,
+  saveVisionSettings,
+} from "./src/server/managed-vision.mjs";
 import { createCameraPairing, readPairedCameraAddress } from "./src/server/camera-pairing.mjs";
 import { createPiOutput, isLocalPiRequest, readPiLauncher } from "./src/server/pi-output.mjs";
 import { createCalibrationSession } from "./src/server/calibration-session.mjs";
@@ -133,6 +139,27 @@ const cameraInput = () => outputCamera.enabled ? outputCamera : cameraReceiver;
 const cameraVision = createCameraVision({ latestFrame: () => cameraInput().latestFrame() });
 const cameraAutomation = createCameraAutomation();
 const managedVision = createManagedVision({ ...localVisionOptions({ root: ROOT_DIR }), vision: cameraVision });
+let visionDownloadState = {
+  active: false,
+  checkpoint: null,
+  fileName: null,
+  receivedBytes: 0,
+  totalBytes: 0,
+  percent: 0,
+  error: "",
+};
+function buildVisionSettingsPayload() {
+  const settings = inspectVisionSettings({ root: ROOT_DIR });
+  const modelId = settings.modelId || "nemesis";
+  return {
+    settings,
+    status: cameraVision.modelStatus(modelId),
+    automation: cameraAutomation.status(),
+    cameraConnected: Boolean(cameraInput().latestFrame()),
+    managed: managedVision.manages(modelId),
+    download: { ...visionDownloadState },
+  };
+}
 let cameraObservationViews = 0;
 process.on("exit", () => managedVision.stop());
 const cameraPairing = createCameraPairing({ file: PAIRED_CAMERA_PATH, setAddress: outputCamera.setAddress });
@@ -6422,6 +6449,109 @@ const server = createServer(async (req, res) => {
         models.set(model.id, model);
       }
       sendJson(res, 200, { models: [...models.values()] });
+      return;
+    }
+
+    if (routePath === "/api/camera/vision/settings" && ["GET", "POST"].includes(req.method)) {
+      res.setHeader("Cache-Control", "no-store");
+      if (req.method === "POST") {
+        if (req.headers.origin !== `http://${req.headers.host}`) {
+          req.resume();
+          res.writeHead(403).end();
+          return;
+        }
+        let payload;
+        try { payload = await parseJsonBody(req, { maxBytes: 1024 }); }
+        catch { res.writeHead(400).end(); return; }
+        if (!payload || typeof payload !== "object") { res.writeHead(400).end(); return; }
+        try {
+          saveVisionSettings({
+            root: ROOT_DIR,
+            ...(Object.prototype.hasOwnProperty.call(payload, "checkpoint") ? { checkpoint: payload.checkpoint } : {}),
+            ...(Object.prototype.hasOwnProperty.call(payload, "device") ? { device: payload.device } : {}),
+          });
+          managedVision.reconfigure(localVisionOptions({ root: ROOT_DIR }));
+        } catch (error) {
+          sendJson(res, 400, { error: error?.message || "Invalid vision settings" });
+          return;
+        }
+      }
+      sendJson(res, 200, buildVisionSettingsPayload());
+      return;
+    }
+
+    if (routePath === "/api/camera/vision/download" && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store");
+      if (req.headers.origin !== `http://${req.headers.host}`) {
+        req.resume();
+        res.writeHead(403).end();
+        return;
+      }
+      let payload;
+      try { payload = await parseJsonBody(req, { maxBytes: 1024 }); }
+      catch { res.writeHead(400).end(); return; }
+      const checkpoint = typeof payload?.checkpoint === "string" ? payload.checkpoint.trim() : "";
+      if (!checkpoint) {
+        sendJson(res, 400, { error: "Missing checkpoint identifier" });
+        return;
+      }
+      if (visionDownloadState.active) {
+        sendJson(res, 409, { error: "A vision model download is already in progress", ...buildVisionSettingsPayload() });
+        return;
+      }
+      const inspected = inspectVisionSettings({ root: ROOT_DIR });
+      const entry = inspected.checkpoints.find(item => item.id === checkpoint && item.downloadable);
+      if (!entry) {
+        sendJson(res, 400, { error: "Selected checkpoint is not an official downloadable release" });
+        return;
+      }
+      visionDownloadState = {
+        active: true,
+        checkpoint: entry.id,
+        fileName: entry.fileName,
+        receivedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        error: "",
+      };
+      const selectAfter = payload?.select === true;
+      void downloadVisionCheckpoint({
+        root: ROOT_DIR,
+        checkpoint: entry.id,
+        onProgress({ receivedBytes, totalBytes, percent }) {
+          visionDownloadState = {
+            ...visionDownloadState,
+            receivedBytes,
+            totalBytes,
+            percent,
+          };
+        },
+      }).then(() => {
+        if (selectAfter) {
+          saveVisionSettings({ root: ROOT_DIR, checkpoint: entry.id });
+        }
+        managedVision.reconfigure(localVisionOptions({ root: ROOT_DIR }));
+        visionDownloadState = {
+          active: false,
+          checkpoint: entry.id,
+          fileName: entry.fileName,
+          receivedBytes: visionDownloadState.receivedBytes,
+          totalBytes: visionDownloadState.totalBytes,
+          percent: 100,
+          error: "",
+        };
+      }).catch((error) => {
+        visionDownloadState = {
+          active: false,
+          checkpoint: entry.id,
+          fileName: entry.fileName,
+          receivedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          error: error?.message || "Checkpoint download failed",
+        };
+      });
+      sendJson(res, 202, buildVisionSettingsPayload());
       return;
     }
 

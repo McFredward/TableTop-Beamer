@@ -6354,7 +6354,7 @@ body.dir-obsidian-light button.platform-on-table-clear:hover {
 /* Settings -> AI Top-Level Game-Scoped Hub (Board Games · Nemesis vs Wargames / RPG · Battlemaps) */
 .ai-module-hub {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
   margin-bottom: 20px;
 }

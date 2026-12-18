@@ -1308,12 +1308,16 @@
         <div class="ai-game-group" data-ai-game-group="boardgames">
           <div class="ai-game-group-head">
             <span class="ai-game-group-label">Board Games · Nemesis &amp; Lockdown</span>
-            <span class="ai-scope-pill is-cloud">Cloud / API</span>
+            <span class="ai-scope-pill is-cloud">Cloud &amp; Vision</span>
           </div>
           <div class="ai-game-group-tabs">
             <button type="button" class="ai-module-tab-btn active" data-ai-module="xeno" role="tab" aria-selected="true">
               <span class="ai-module-tab-title">AI Intruder Player</span>
               <span class="ai-module-tab-sub">Autonomous AI opponent &amp; voice narrator for Nemesis</span>
+            </button>
+            <button type="button" class="ai-module-tab-btn" data-ai-module="vision" role="tab" aria-selected="false">
+              <span class="ai-module-tab-title">Piece Recognition</span>
+              <span class="ai-module-tab-sub">Camera AI model for automatic Nemesis animations</span>
             </button>
           </div>
         </div>
@@ -1343,6 +1347,7 @@
         <div id="xeno-ai-settings-host" class="ai-page-grid"></div>
       </section>
 
+      <section id="ai-module-panel-vision" class="ai-module-panel" data-ai-module-panel="vision" hidden></section>
       <section id="ai-module-panel-i2v" class="ai-module-panel" data-ai-module-panel="i2v" hidden></section>
       <section id="ai-module-panel-inpaint" class="ai-module-panel" data-ai-module-panel="inpaint" hidden></section>
     </main>

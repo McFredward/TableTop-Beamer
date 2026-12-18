@@ -10,20 +10,21 @@
   </a>
 </p>
 
-**Projection mapping for tabletop board games.**
+**Projection mapping for physical board games, Tabletop RPGs, and wargames.**
 
-A ceiling-mounted short-throw projector beams animations onto your board —
-alarms, fires, lights, intruders, weather, or space backdrops — controlled live
-from your phone. Works with any board game; for Nemesis and Nemesis: Lockdown,
-an optional board camera adds automatic alignment, piece-reactive effects, and
-an optional AI Intruder Player.
+A ceiling-mounted short-throw projector turns your physical table into an
+interactive surface — controlled live from any phone, tablet, or laptop on your
+network. Animate physical **board games** with room effects, weather, alarms,
+and camera-reactive triggers, or run **Tabletop RPGs and wargames** with
+animated battlemaps, Fog of War, live FX brushes, physical-scale spell
+templates, and optional local GPU AI.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENCE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20RPi-orange.svg)](#requirements)
 [![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Version](https://img.shields.io/badge/version-2.3.0-7c3aed.svg)](CHANGELOG.md)
 
-[Demo videos](#watch-it-in-action) · [Features](#features) · [Nemesis extras](#nemesis-extras-optional) · [Quick start](#quick-start) · [Training data](docs/BOARD-VISION.md)
+[What is it?](#what-is-it) · [Tabletop RPGs &amp; Wargames](#tabletop-rpgs--wargames) · [Board Games](#board-games) · [Nemesis extras](#nemesis-extras-optional) · [Quick start](#quick-start) · [Training data](docs/BOARD-VISION.md)
 
 <br>
 
@@ -39,27 +40,72 @@ an optional AI Intruder Player.
 
 ## What is it?
 
-TableTop Beamer turns a ceiling-mounted short-throw projector into an animated
-layer for physical board games. You draw **rooms** on your board, assign
-**animations** (alarms, fires, scanners, weather, GIFs, or MP4s), group rooms
-into **clusters**, and trigger everything from your phone during play.
+TableTop Beamer turns a ceiling-mounted short-throw projector into a live visual
+layer for real tabletops, built around two dedicated modes inside one app:
+
+| Mode | Best for | What it projects |
+|---|---|---|
+| **Board Games** | Physical board games (*Nemesis*, *Nemesis: Lockdown*, *Frostpunk*, or any custom board) | Room-fitted animations, weather, alarms, fires, lights, backdrops, and sound — plus optional camera auto-alignment, piece-reactive effects, and an AI Intruder Player for Nemesis |
+| **Tabletop RPGs &amp; Wargames** | *D&amp;D*, *Pathfinder*, skirmish games, and tabletop wargaming with real miniatures &amp; 3D terrain | Static or looping video battlemaps, Fog of War, animated FX brushes (fire, ice, blood, arcane, water, poison, smoke), physical-scale measurements &amp; spell templates (inches/cm), terrain cutouts, built-in map discovery, and optional 100% local GPU AI map tools |
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Board Games</strong><br />
+      <img
+        src="readme-assets/example_board.gif"
+        width="235"
+        alt="Nemesis live camera-reactive tabletop scene: moving a physical fire token extinguishes the projected fire and ignites it in the new room"
+      />
+      <img
+        src="readme-assets/example_board_frostpunk.gif"
+        width="235"
+        alt="Frostpunk tabletop scene with projected snowstorm and glowing generator tower"
+      />
+      <br />
+      <sub>Room animations, weather, and camera-reactive effects on physical game boards</sub>
+    </td>
+    <td align="center" width="50%">
+      <strong>Tabletop RPGs &amp; Wargames</strong><br />
+      <img
+        src="readme-assets/rpg-fog-fx.gif"
+        width="235"
+        alt="Tabletop RPG battlemap projected onto a real table with physical miniatures, live Fog of War reveal, and painted Fire, Ice, Blood, and Arcane FX"
+      />
+      <img
+        src="readme-assets/rpg-tools-scale.gif"
+        width="235"
+        alt="Calibrated physical-scale spell radius, cone template, black 3D terrain cutout, and live inch measurement projected onto a real table"
+      />
+      <br />
+      <sub>Battlemaps, Fog of War, live FX brushes, and physical-scale templates under real miniatures</sub>
+    </td>
+  </tr>
+</table>
+
+### How it runs
+
+Everything runs in two synced browser views served from your PC:
+
+- **Control dashboard** (`/`) — open on any phone, tablet, or laptop on your
+  network to switch boards or battlemaps, paint fog and effects, trigger room
+  animations, and control audio. Includes a **Fullscreen** touch view on both
+  mobile and desktop.
+- **Output view** (`/output`) — fullscreen on a Raspberry Pi (or secondary
+  display) connected to the projector. No controls or menus, only the calibrated
+  projection fitted cleanly to your table or board.
+
+All open browsers stay in sync in real time, so a GM on a tablet and players on
+phones can interact with the table at the same time.
 
 <p align="center">
-  <img
-    src="readme-assets/example_board.gif"
-    width="250"
-    alt="Nemesis live camera-reactive tabletop scene: moving a physical fire token from the Hibernatorium to an adjacent room extinguishes the projected fire and ignites it in the new room"
-  />
-  <img
-    src="readme-assets/example_board_frostpunk.gif"
-    width="250"
-    alt="Frostpunk tabletop scene with projected snowstorm and glowing generator tower"
-  />
+  <img src="./readme-assets/rpg-multi-device.gif" width="460" alt="Live-synced tablet dashboard and smartphone fullscreen touch view controlling effects on the same battlemap" />
+  <img src="./readme-assets/output_mode.gif" width="270" alt="Fullscreen projector output view" />
 </p>
 
 ### Watch it in action
 
-Click any preview to watch the full demo video and write-up on Reddit:
+Click any preview to watch the full demo videos and write-ups on Reddit:
 
 <table>
   <tr>
@@ -68,7 +114,7 @@ Click any preview to watch the full demo video and write-up on Reddit:
         <img src="readme-assets/video-thumb-v22-update.jpg" width="380" alt="Watch the v2.2 update video on Reddit" />
       </a>
       <br />
-      <a href="https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/"><strong>Current v2.2 update &amp; how it's built</strong></a>
+      <a href="https://www.reddit.com/r/NemesisCrew/comments/1yhsgte/update_to_my_animated_nemesis_project_lockdown/"><strong>v2.2 update &amp; how it's built</strong></a>
       <br />
       <sub>Nemesis: Lockdown automation, synthetic 3D training data, dynamic ambience, and the optional AI Intruder Player</sub>
     </td>
@@ -104,40 +150,120 @@ Click any preview to watch the full demo video and write-up on Reddit:
   </tr>
 </table>
 
-Everything runs in two browser views:
+---
 
-- **Control dashboard** (`/`) — open on your phone or tablet to trigger rooms,
-  adjust speed, opacity, and volume, and manage active effects.
-  <div align="center">
-  <img src="./readme-assets/tab_animations.gif" alt="Control dashboard on mobile" />
-  </div>
-- **Output view** (`/output`) — fullscreen on a Raspberry Pi connected to the
-  projector. No controls or menus, only the animations fitted onto your board.
-  <div align="center">
-  <img src="./readme-assets/output_mode.gif" alt="Fullscreen projector output view" />
-  </div>
+## Tabletop RPGs &amp; Wargames
 
-All open browsers stay in sync through the PC server, so multiple phones or
-tablets can control the table at once.
+Switch to the built-in **Wargame / RPG** board to turn your physical gaming
+table into a projected battlemap surface for real miniatures and 3D terrain.
+
+### Fog of War &amp; animated FX Brushes
+
+- **Live Fog of War.** Cover the whole map in one tap, reveal rooms as players
+  explore, or re-hide explored areas. Supports **Classic** fog and animated
+  **Arcane** fog with configurable brush size and softness.
+- **Animated FX Brush.** Paint live animated **Fire**, **Ice**, **Water**,
+  **Blood**, **Poison**, **Smoke**, and **Arcane** effects directly onto the
+  battlemap. Shared brush sliders (Size, Opacity, Hardness) stay consistent as
+  you switch between effects, with full **Undo / Redo** support.
+- **Live table camera backdrop (optional).** If you have an overhead camera,
+  turn on **Live camera** so your physical miniatures appear live behind the
+  dashboard canvas — making it effortless to reveal fog or drop effects right
+  next to real minis without guessing positions.
+
+<div align="center">
+  <img src="./readme-assets/rpg-fog-fx.gif" width="560" alt="Live tabletop recording showing Fog of War reveal, Arcane fog, and Fire, Ice, Blood, and Arcane FX brushes painted around real miniatures" />
+</div>
+
+### Physical-scale tabletop tools &amp; 3D terrain cutouts
+
+Calibrate your table's physical width and height (in inches or cm) once under
+**Projection → Calibrate**. Every projection fits edge-to-edge on the table, and
+every overlay matches real-world dimensions:
+
+- **Measure tool.** Drag between any two points on the table to display the real
+  physical distance in **inches** or **cm** right on the projection.
+- **Spell &amp; weapon templates.** Place calibrated **Radius** circles (with
+  inches/cm selection), **Cone** templates, **Box / Area** zones, **Freehand**
+  drawings, **Notes / Labels**, and live **Pings**.
+- **3D terrain cutouts.** Mask out areas with a **Cutout** brush or rectangle to
+  project pure black over physical 3D buildings, hills, or dungeon walls so they
+  stay clean and readable without projected map glare.
+
+<div align="center">
+  <img src="./readme-assets/rpg-tools-scale.gif" width="560" alt="Live tabletop recording showing a calibrated 6-inch Radius template, 8-inch Cone, black 3D terrain Cutout, and live inch measurement" />
+</div>
+
+### Battlemap Library, looping video maps &amp; online discovery
+
+- **Images and looping videos.** Upload your own JPG, PNG, WebP, MP4, or WebM
+  battlemaps, organize them by category, favorite frequently used maps, preview
+  videos on hover, and switch cleanly between **Versions** of any map.
+- **Built-in Online Discovery.** Search and one-click download thousands of
+  community battlemaps directly inside the Battlemap Library from **Dyson
+  Logos**, **Dice Grimorium**, and Reddit (`r/battlemaps`, `r/dndmaps`,
+  `r/FantasyMaps`, `r/Star_Wars_Maps`, `r/dungeondraft`, including animated
+  video maps), or import from a direct URL or custom JSON/GitHub catalog.
+
+<div align="center">
+  <img src="./readme-assets/rpg-library-discovery.gif" width="600" alt="Looping animated battlemap projected on the table, Battlemap Library grid with hover video previews, and built-in Reddit battlemap discovery" />
+</div>
+
+### Optional 100% local GPU AI (Create, Edit &amp; Animate)
+
+> [!NOTE]
+> **Strictly opt-in and runs 100% locally on your own GPU.** Nothing is
+> downloaded unless you install a model under **Settings → AI**. No cloud
+> subscriptions, no per-image fees, and all generated maps stay on your PC.
+
+- **Battlemap Create with AI.** Describe any scene and generate a fresh
+  top-down 2D battlemap directly into your library (`FLUX.2 Klein 4B` or `9B`).
+- **Battlemap AI Editor (Inpainting).** Paint a brush or rectangle mask over any
+  area of an existing battlemap and describe what should change (e.g., a
+  graveyard, crater, or collapsed bridge). Results save non-destructively as new
+  map versions so you can switch between original and edited maps anytime
+  (`FLUX.2 Klein 4B/9B`, `Qwen-Image-Edit 2511`).
+- **Battlemap Animator (Image-to-Video).** Turn static battlemaps into seamless
+  looping ambient videos (`Wan 2.2 TI2V-5B`, `Wan 2.2 I2V-A14B`, `LTX-Video
+  0.9.5`).
+- **Beginner-friendly setup.** Automatic GPU &amp; VRAM check, disk-space
+  estimates on every model card, Draft / Balanced / High Detail speed presets,
+  and optional customizable system &amp; negative prompts.
+
+<div align="center">
+  <img src="./readme-assets/rpg-local-ai.gif" width="600" alt="Local GPU AI inpainting adding a graveyard to a forest battlemap with before/after switching, followed by generating a stone temple map and projecting it onto the table" />
+</div>
 
 ---
 
-## Features
+## Board Games
 
-Works with any board game you set up, plus ready-to-use boards out of the box:
+Works with any physical board game you set up, plus ready-to-use boards shipped
+out of the box:
 
-- **Pre-shipped boards.** `Nemesis` (Boards A & B), `Nemesis: Lockdown` (Boards
-  A & B, with high-resolution board art and editable outside areas), and
-  `Frostpunk: The Board Game` are included with rooms and starter animations.
+- **Pre-shipped boards.** `Nemesis` (Boards A &amp; B), `Nemesis: Lockdown`
+  (Boards A &amp; B, with high-resolution board art and editable outside areas),
+  and `Frostpunk: The Board Game` are included with rooms and starter
+  animations.
   ([Lockdown A reference](https://awakenrealms.com/images/download/Nemesis_Lockdown/DE/DE_Nemesis_LD_Rulebook_280x280mm_bleed3mm-32-pages.pdf#page=4) ·
   [Lockdown B reference](https://www.nemesisgames.eu/documents/lockdown/Rulebook.pdf#page=31))
+- **Create any custom board.** Upload a photo or scan of any board game, draw
+  your own room polygons, and group rooms into **clusters** so one tap triggers
+  multiple areas at once.
+  <div align="center">
+  <img src="./readme-assets/edit_polygons.gif" width="75%" alt="Room polygon editor" />
+  </div>
 - **Browser alignment grid.** Drag, rotate, and scale the projection grid until
   it lines up with your physical board. Profiles are saved per board, and corner
   handles stay reachable inside the screen even when zoomed in far.
   <div align="center">
   <img src="./readme-assets/align_mode.gif" width="75%" alt="Browser alignment grid mode" />
   </div>
-- **Phone-friendly interface.** Built for one-thumb control during a game.
+- **Phone-friendly dashboard &amp; Fullscreen touch control.** Trigger rooms,
+  adjust speed, opacity, and volume, and manage active effects from one screen.
+  <div align="center">
+  <img src="./readme-assets/tab_animations.gif" alt="Control dashboard on mobile" />
+  </div>
 - **Animation editor.** Combine built-in effects with your own GIF, MP4, and
   audio uploads. Effects are organized into Room, Inside, and Outside lists with
   drag-and-drop sorting.
@@ -148,42 +274,47 @@ Works with any board game you set up, plus ready-to-use boards out of the box:
   so they stay sharp at any size and play smoothly: **Snow** and **Snowstorm**
   (density, speed, flake size), **City Workers** (count, size, lighting),
   **Heat**, scanners, alarms, hull flicker, solid color, and parallax space.
-- **Fades and live tweaking.** Add fade-in/fade-out to any animation, and adjust
-  a running built-in effect's settings directly from the Active Animations list
-  (with the option to keep the result as the new default).
-- **Playback modes.** Any GIF or MP4 can loop, play once, play and freeze on the
-  last frame, or bounce back and forth (boomerang). Frozen animations can be
-  tapped again to reverse mid-play, or started in reverse. Works for single
-  rooms, clusters, inside, and outside areas.
-- **Rooms, play areas, and clusters.** Draw custom room outlines and group rooms
-  so one tap triggers several areas at once.
-  <div align="center">
-  <img src="./readme-assets/edit_polygons.gif" width="75%" alt="Room polygon editor" />
-  </div>
-- **Sound effects and ambience.** Per-animation audio (loop and volume), master
+- **Fades, live tweaking &amp; playback modes.** Add fade-in/fade-out to any
+  animation, tweak running built-in effects live from the Active Animations
+  list, and play any GIF or MP4 in loop, play-once, freeze-on-last-frame,
+  boomerang, or reverse mode.
+- **Sound effects, ambience &amp; movable objects.** Per-animation audio, master
   volume, configurable ambient background audio (including camera-driven alien
-  shrieks on Nemesis), and Nemesis announcements in German and English.
-- **Movable objects.** Drag pieces like the Lockdown Elevator in the dashboard
-  or let the camera track them on the table.
-- **Export and import.** Export an entire board (artwork, rooms, animations, and
-  sounds) into a single `.zip` file to back up or move to another PC.
-- **Raspberry Pi management and live streaming.** Launch `/output/` fullscreen
-  on the Pi from **Projection → Pi control** (including browser refresh and Pi
-  restart), install GitHub release updates with one click, and automatically
-  drop MP4 animations to 480p if frame drops occur (switching back to full
-  quality once load drops).
+  shrieks on Nemesis), Nemesis announcements in German and English, and
+  draggable or camera-tracked pieces like the Lockdown Elevator.
+- **Board export &amp; import.** Export an entire board (artwork, rooms,
+  animations, and sounds) into a single `.zip` file to back up or share.
+
+---
+
+## Shared Platform Features
+
+- **Raspberry Pi management (`Projection → Pi control`).** Pair a Raspberry Pi
+  over SSH, launch `/output/` fullscreen on the projector, reload the browser,
+  repair HDMI audio, or restart the Pi directly from the dashboard.
+- **Live video streaming &amp; adaptive quality.** Renders on your PC and
+  streams live to the Pi, automatically stepping busy MP4 room animations down
+  to 480p if frame drops occur and restoring full quality once load drops.
+- **Unified `Settings → AI` hub.** Organizes all optional AI modules by game
+  mode — **Board Games** (*AI Intruder Player* and *Piece Recognition*) and
+  **Wargames / RPG** (*Battlemap Animator* and *Battlemap Create &amp; Edit*).
+- **One-click updates.** Check and install new GitHub releases straight from the
+  dashboard.
 
 ---
 
 ## Nemesis Extras (Optional)
 
 Everything in this section is optional and built specifically for **Nemesis**
-and **Nemesis: Lockdown** (Boards A & B) using a USB camera above the board.
+and **Nemesis: Lockdown** (Boards A &amp; B) using a USB camera above the board.
 
-### Board camera and automatic effects
+### Board camera &amp; Piece Recognition AI
 
 A USB camera connected to the Raspberry Pi sends photos to your PC, where
-everything runs locally (no cloud needed).
+recognition runs locally (no cloud needed). You can monitor detector status,
+choose the accelerator (CUDA, DirectML, MIGraphX, CoreML, or CPU), and pick or
+download any recognition model version under **Settings → AI → Piece
+Recognition** (defaults automatically to the **most recent** installed model).
 
 > [!IMPORTANT]
 > **All current real Nemesis training and test photos still come from my setup**
@@ -196,7 +327,7 @@ everything runs locally (no cloud needed).
 - **Automatic projection calibration.** Clear the board and start auto
   calibration: the projector displays test patterns while the camera fits the
   projection to the printed room outlines automatically and saves it as
-  `autocalibrated`. Tested on Nemesis (A & B) and Nemesis: Lockdown (A & B).
+  `autocalibrated`. Tested on Nemesis (A &amp; B) and Nemesis: Lockdown (A &amp; B).
   <div align="center">
   <img src="readme-assets/auto-calibration.gif" width="320" alt="Nemesis auto-calibration recording cutting from projected measurement points to the illuminated room outlines" />
   </div>
@@ -221,7 +352,7 @@ everything runs locally (no cloud needed).
 > regular tabletop Nemesis, leave the **AI Intruder Player** switch off — or
 > hide it completely under **Settings → AI**. Requires a connected board camera.
 
-For **Nemesis** and **Nemesis: Lockdown** (Boards A & B, standard Intruders),
+For **Nemesis** and **Nemesis: Lockdown** (Boards A &amp; B, standard Intruders),
 TT-Beamer includes an optional AI opponent that plays the official *Intruder
 Player* variant (Rulebook p. 27) directly on the table:
 
@@ -261,10 +392,10 @@ Setup and gameplay guide: [**docs/USAGE.md — AI Intruder Player**](docs/USAGE.
 | Part | What you need |
 |---|---|
 | **Projector** | Ceiling-mounted short-throw DLP projector |
-| **Output device** | Raspberry Pi 4/5 (or a Linux mini PC) connected to the projector |
-| **Server PC** | 64-bit Linux (Debian/Ubuntu) or Windows 10/11 PC (Intel or AMD) on the same home network. A dedicated GPU is recommended for camera effects. |
+| **Output device** | Raspberry Pi 4/5 (or a Linux mini PC / second display) connected to the projector |
+| **Server PC** | 64-bit Linux (Debian/Ubuntu) or Windows 10/11 PC (Intel or AMD) on the same home network. A dedicated GPU is recommended for Nemesis camera recognition, and a 10+ GB VRAM GPU is required only if you enable the optional local Battlemap AI models. |
 | **Controller** | Phone, tablet, or computer with a modern browser |
-| **Board camera (optional)** | 4K (3840 × 2160) or higher USB camera on the Pi, positioned to see the entire board (for Nemesis auto-calibration, camera effects, and AI Intruder Player) |
+| **Board camera (optional)** | 4K (3840 × 2160) or higher USB camera on the Pi, positioned to see the entire table (for live RPG table backdrop, auto-calibration, Nemesis piece recognition, and AI Intruder Player) |
 
 **My reference setup:** BenQ TH671ST projector, ONKRON ceiling mount,
 Raspberry Pi 5 (8 GB), and an SVPRO IMX678 4K USB camera
@@ -301,12 +432,18 @@ TT-Beamer is running.
   Output view (open on the Pi):      http://192.168.x.x:4173/output/
 ```
 
-**Adding the Raspberry Pi & camera:** Connect the Pi to the projector and USB
+**Adding the Raspberry Pi &amp; camera:** Connect the Pi to the projector and USB
 camera, then open **Projection → Pi control** on the server PC. Pair the Pi over
 SSH from the dialog, or copy the **Manual setup command** into the Pi terminal.
 This opens the projection fullscreen and adds **TT-Beamer Output** to the Pi's
-application menu. For Nemesis camera features, clear the board, run
-**Projection → Auto calibrate**, and turn on **Camera effects**.
+application menu.
+
+- **For Tabletop RPGs &amp; Wargames:** Select **Wargame / RPG**, run
+  **Projection → Calibrate** with your table dimensions, and open the
+  **Battlemap Library** to pick or discover a map.
+- **For Nemesis camera features:** Clear the board, run **Projection → Auto
+  calibrate**, and turn on **Camera effects** (model selection lives under
+  **Settings → AI → Piece Recognition**).
 
 Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 
@@ -317,7 +454,7 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 | Guide | Contents |
 |---|---|
 | [**INSTALL.md**](docs/INSTALL.md) | One-click launcher, manual setup, troubleshooting |
-| [**USAGE.md**](docs/USAGE.md) | Projection alignment, dashboard & settings, animation editor, camera triggers, AI Intruder Player, export/import |
+| [**USAGE.md**](docs/USAGE.md) | Projection alignment, dashboard &amp; settings, animation editor, camera triggers, AI Intruder Player, export/import |
 | [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts (`loop_video.sh`, `projection_mapper.py`), manual Pi/camera setup, vision overrides, and diagnostics |
 | [**BOARD-VISION.md**](docs/BOARD-VISION.md) | Training the camera recognition model and submitting labeled photos |
 
@@ -366,6 +503,7 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 
 - More pre-shipped boards (`Twilight Imperium IV`, `This War of Mine`, …)
 - Live editing for clusters (long-press a cluster pad to open it)
+- Miniature detection &amp; auto-masking for Tabletop RPG / Wargame tables
 
 ---
 

@@ -6,7 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { createManagedVision, localVisionOptions } from "../src/server/managed-vision.mjs";
+import {
+  createManagedVision,
+  downloadVisionCheckpoint,
+  inspectVisionSettings,
+  localVisionOptions,
+  saveVisionSettings,
+} from "../src/server/managed-vision.mjs";
 import { amdArchitecture, download, formatDownloadProgress, preferredBackends } from "../scripts/install-vision.mjs";
 
 test("the configured detector starts for its board and recovers from a process exit", () => {
@@ -269,4 +275,110 @@ test("model download renders a live console progress bar in TTY mode and milesto
     /Checksum mismatch/,
   );
   assert.equal(existsSync(badPath), false);
+});
+
+test("vision settings default to most recent installed, persist pinned selections, and reject unsafe paths", t => {
+  const root = mkdtempSync(join(tmpdir(), "ttb-vision-settings-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".vision"), { recursive: true });
+  writeFileSync(join(root, ".vision", "settings.json"), JSON.stringify({ roi: "100,100,800,600", tileSize: 960 }));
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative.onnx"), "v4");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v2.onnx"), "v41");
+  writeFileSync(join(root, ".vision", "custom-local-test.onnx"), "custom");
+
+  const initial = inspectVisionSettings({ root, env: {}, platform: "linux" });
+  assert.equal(initial.selectedMode, "auto");
+  assert.equal(initial.resolvedCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v2.onnx");
+  assert.equal(initial.autoCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v2.onnx");
+  assert.equal(initial.resolvedInstalled, true);
+  assert.ok(initial.checkpoints.some(c => c.id === ".vision/custom-local-test.onnx" && c.isCustom && c.installed));
+
+  // Pin an older preset + explicit device while preserving roi and tileSize
+  const pinned = saveVisionSettings({
+    root,
+    checkpoint: ".vision/nemesis-edgecrafter-24-cumulative.onnx",
+    device: "cpu",
+    env: {},
+    platform: "linux",
+  });
+  assert.equal(pinned.selectedMode, "manual");
+  assert.equal(pinned.configuredCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative.onnx");
+  assert.equal(pinned.resolvedCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative.onnx");
+  assert.equal(pinned.device, "cpu");
+  const persisted = JSON.parse(readFileSync(join(root, ".vision", "settings.json"), "utf8"));
+  assert.equal(persisted.roi, "100,100,800,600");
+  assert.equal(persisted.tileSize, 960);
+
+  // Pin a custom local checkpoint
+  const customPinned = saveVisionSettings({
+    root,
+    checkpoint: ".vision/custom-local-test.onnx",
+    env: {},
+    platform: "linux",
+  });
+  assert.equal(customPinned.selectedMode, "manual");
+  assert.equal(customPinned.resolvedCheckpoint, ".vision/custom-local-test.onnx");
+
+  // Reset back to Most recent (Auto) and auto device
+  const reset = saveVisionSettings({ root, checkpoint: "auto", device: "auto", env: {}, platform: "linux" });
+  assert.equal(reset.selectedMode, "auto");
+  assert.equal(reset.configuredCheckpoint, null);
+  assert.equal(reset.resolvedCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v2.onnx");
+  assert.equal(reset.device, "auto");
+
+  // Reject path traversal & unknown device
+  assert.throws(() => saveVisionSettings({ root, checkpoint: "../outside.onnx", env: {} }), /Invalid vision checkpoint/);
+  assert.throws(() => saveVisionSettings({ root, checkpoint: ".vision/nonexistent-custom.onnx", env: {} }), /Invalid vision checkpoint/);
+  assert.throws(() => saveVisionSettings({ root, device: "tpu", env: {} }), /Invalid vision accelerator/);
+});
+
+test("managedVision.reconfigure swaps checkpoint and accelerator live without restarting the server", t => {
+  const root = mkdtempSync(join(tmpdir(), "ttb-vision-reconf-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".vision", "venv", "bin"), { recursive: true });
+  const py = join(root, ".vision", "venv", "bin", "python");
+  writeFileSync(py, "");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v2.onnx"), "v41");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative.onnx"), "v4");
+
+  const calls = [];
+  let state = { phase: "not-connected" };
+  const vision = {
+    modelStatus: () => state,
+    reportModelStatus: ({ phase, error }) => { state = { phase, ...(error && { error }) }; },
+    resetModel: () => { state = { phase: "not-connected" }; },
+  };
+  const managed = createManagedVision({
+    ...localVisionOptions({ root, env: {}, platform: "linux" }),
+    vision,
+    start(executable, args) {
+      const worker = new EventEmitter();
+      worker.kill = () => { worker.killed = true; };
+      calls.push({ executable, args, worker });
+      return worker;
+    },
+  });
+  t.after(() => managed.stop());
+  managed.start(19300, { hasCamera: () => true, isRequested: () => true });
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].args.includes(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v2.onnx")));
+  assert.equal(calls[0].args[calls[0].args.indexOf("--device") + 1], "auto");
+
+  // Reconfigure to older checkpoint + cpu
+  saveVisionSettings({ root, checkpoint: ".vision/nemesis-edgecrafter-24-cumulative.onnx", device: "cpu", env: {}, platform: "linux" });
+  managed.reconfigure(localVisionOptions({ root, env: {}, platform: "linux" }));
+  assert.equal(calls[0].worker.killed, true);
+  calls[0].worker.emit("close", 0);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].args.includes(join(root, ".vision", "nemesis-edgecrafter-24-cumulative.onnx")));
+  assert.equal(calls[1].args[calls[1].args.indexOf("--device") + 1], "cpu");
+});
+
+test("downloadVisionCheckpoint verifies checksum and rejects non-official checkpoints", async t => {
+  const root = mkdtempSync(join(tmpdir(), "ttb-vision-dl-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await assert.rejects(
+    downloadVisionCheckpoint({ root, checkpoint: ".vision/nemesis.pth", fetchImpl: async () => { throw new Error("should not fetch"); } }),
+    /not an official downloadable release/,
+  );
 });
