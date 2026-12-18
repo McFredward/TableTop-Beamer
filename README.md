@@ -2,7 +2,7 @@
 
 <img src="readme-assets/tt-beamer-logo.svg" width="96" height="96" alt="TableTop Beamer logo" />
 
-# TableTop Beamer
+<h1>TableTop Beamer<br><sub><sub>Projection mapping for physical board games, Tabletop RPGs, and wargames.</sub></sub></h1>
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENCE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20RPi-orange.svg)](#requirements)
@@ -14,8 +14,6 @@
     <img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-ffdd00.svg?logo=buymeacoffee&amp;logoColor=black" alt="Buy me a coffee" />
   </a>
 </p>
-
-**Projection mapping for physical board games, Tabletop RPGs, and wargames.**
 
 Project live animations, battlemaps, Fog of War, and effects onto your table
 with a ceiling projector — controlled from any phone, tablet, or laptop.
