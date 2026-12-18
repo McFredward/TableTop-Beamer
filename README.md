@@ -185,61 +185,26 @@ Click any preview to watch the full demo videos and write-ups on Reddit:
 
 ## Tabletop RPGs &amp; Wargames
 
-Switch to the built-in **Wargame / RPG** board to turn your physical gaming
-table into a projected battlemap surface for real miniatures and 3D terrain.
+Switch to the built-in **Wargame / RPG** board to project battlemaps under real
+miniatures and 3D terrain:
 
-### Fog of War, animated FX Brushes &amp; live table camera
-
-- **Live Fog of War.** Cover the whole map in one tap, reveal rooms as players
-  explore, or re-hide explored areas. Supports **Classic** fog and animated
-  **Arcane** fog with configurable brush size and softness.
-- **Animated FX Brush.** Paint live animated **Fire**, **Ice**, **Water**,
-  **Blood**, **Poison**, **Smoke**, and **Arcane** effects directly onto the
-  battlemap. Shared brush sliders (Size, Opacity, Hardness) stay consistent as
-  you switch between effects, with full **Undo / Redo** support.
-- **Live table camera backdrop (optional).** If you have an overhead camera,
-  turn on **Live camera** so your physical miniatures appear live behind the
-  dashboard canvas — making it effortless to reveal fog or drop effects right
-  next to real minis without guessing positions.
-
-### Physical-scale tabletop tools &amp; 3D terrain cutouts
-
-Calibrate your table's physical width and height (in inches or cm) once under
-**Projection → Calibrate**. Every projection fits edge-to-edge on the table, and
-every overlay matches real-world dimensions:
-
-- **Measure tool.** Drag between any two points on the table to display the real
-  physical distance in **inches** or **cm** right on the projection.
-- **Spell &amp; weapon templates.** Place calibrated **Radius** circles (with
-  inches/cm selection), **Cone** templates, **Box / Area** zones, **Freehand**
-  drawings, **Notes / Labels**, and live **Pings**.
-- **3D terrain cutouts.** Mask out areas with a **Cutout** brush or rectangle to
-  project pure black over physical 3D buildings, hills, or dungeon walls so they
-  stay clean and readable without projected map glare.
-
-### Battlemap Library, Online Discovery &amp; Optional Local GPU AI
-
-- **Images and looping videos.** Upload your own JPG, PNG, WebP, MP4, or WebM
-  battlemaps, organize them by category, favorite frequently used maps, preview
-  videos on hover, and switch cleanly between **Versions** of any map.
-- **Built-in Online Discovery.** Search and one-click download thousands of
-  community battlemaps directly inside the Battlemap Library from **Dyson
-  Logos**, **Dice Grimorium**, and Reddit (`r/battlemaps`, `r/dndmaps`,
-  `r/FantasyMaps`, `r/Star_Wars_Maps`, `r/dungeondraft`, including animated
-  video maps), or import from a direct URL or custom JSON/GitHub catalog.
-- **Optional 100% local GPU AI (Settings → AI).** Strictly opt-in — nothing is
-  downloaded unless you install a model, no cloud fees or mandatory accounts:
-  - **Create with AI:** Generate brand-new top-down 2D battlemaps from a prompt
-    (`FLUX.2 Klein 4B` / `9B`).
-  - **AI Inpainting Editor:** Paint a brush or rectangle mask over any area of a
-    map and describe what to add or change (e.g., a graveyard, crater, or
-    collapsed bridge); saves non-destructively as a new version with
-    before/after switching (`FLUX.2 Klein 4B/9B`, `Qwen-Image-Edit 2511`).
-  - **Video Animator:** Turn static battlemaps into seamless looping ambient
-    videos (`Wan 2.2 TI2V-5B`, `Wan 2.2 I2V-A14B`, `LTX-Video 0.9.5`).
-  - Automatic GPU &amp; VRAM check, disk-space estimates on every model card,
-    Draft / Balanced / High Detail speed presets, and customizable system &amp;
-    negative prompts.
+- **Fog of War &amp; FX Brush.** Classic or animated Arcane fog, plus live
+  **Fire**, **Ice**, **Water**, **Blood**, **Poison**, **Smoke**, and
+  **Arcane** brushes with Undo / Redo.
+- **Physical-scale tools.** Calibrate your table size once for real-world
+  **inches / cm** measurements, **Radius**, **Cone**, **Box**, **Freehand**,
+  **Notes**, and **Pings**.
+- **3D terrain cutouts.** Mask out areas in black so projected light stays off
+  physical buildings and terrain.
+- **Live camera backdrop (optional).** Show the overhead camera feed behind the
+  dashboard so you see physical miniatures while placing fog and effects.
+- **Battlemap Library &amp; Discovery.** Static images, looping videos, map
+  versions, and built-in search for **Dyson Logos**, **Dice Grimorium**, and
+  **Reddit** (`r/battlemaps`, `r/dndmaps`, `r/FantasyMaps`, …).
+- **Optional local GPU AI (`Settings → AI`).** Opt-in and runs locally on your
+  PC: generate new battlemaps, paint inpainting edits as new versions
+  (`FLUX.2 Klein`, `Qwen-Image-Edit`), or animate maps into loops (`Wan 2.2`,
+  `LTX-Video`).
 
 <table>
   <tr>
