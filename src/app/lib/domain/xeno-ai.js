@@ -2239,3 +2239,81 @@ export function computeCardScanStageState(slotCount, elapsedSec = 0, {
     slots,
   };
 }
+
+// Compute the viewer-facing orientation for an off-board tabletop label at (x, y) around `boardPoly`
+// so players sitting on ANY side of the table (top, bottom, left, right) read the text right-side-up
+// rather than upside-down — even if the ceiling projector is rotated 90°/180° or tilted!
+export function computeOffBoardBadgeOrientation({
+  x,
+  y,
+  boardPoly = null,
+  canvasW = 1920,
+  canvasH = 1080,
+} = {}) {
+  let bcx = canvasW * 0.5;
+  let bcy = canvasH * 0.5;
+  let boardW = Math.max(1, canvasW * 0.55);
+  let boardH = Math.max(1, canvasH * 0.55);
+  let eRight = [1, 0];
+  let eDown = [0, 1];
+
+  if (Array.isArray(boardPoly) && boardPoly.length >= 4) {
+    const [pTL, pTR, pBR, pBL] = boardPoly;
+    bcx = (pTL[0] + pTR[0] + pBR[0] + pBL[0]) * 0.25;
+    bcy = (pTL[1] + pTR[1] + pBR[1] + pBL[1]) * 0.25;
+    const rx = ((pTR[0] - pTL[0]) + (pBR[0] - pBL[0])) * 0.5;
+    const ry = ((pTR[1] - pTL[1]) + (pBR[1] - pBL[1])) * 0.5;
+    const dx = ((pBL[0] - pTL[0]) + (pBR[0] - pTR[0])) * 0.5;
+    const dy = ((pBL[1] - pTL[1]) + (pBR[1] - pTR[1])) * 0.5;
+    const rLen = Math.hypot(rx, ry);
+    const dLen = Math.hypot(dx, dy);
+    if (rLen > 1 && dLen > 1) {
+      boardW = rLen;
+      boardH = dLen;
+      eRight = [rx / rLen, ry / rLen];
+      eDown = [dx / dLen, dy / dLen];
+    }
+  }
+
+  const relX = (Number(x) || 0) - bcx;
+  const relY = (Number(y) || 0) - bcy;
+  const localX = relX * eRight[0] + relY * eRight[1];
+  const localY = relX * eDown[0] + relY * eDown[1];
+
+  const halfW = boardW * 0.5;
+  const halfH = boardH * 0.5;
+  const outTop = Math.max(0, -localY - halfH);
+  const outBottom = Math.max(0, localY - halfH);
+  const outLeft = Math.max(0, -localX - halfW);
+  const outRight = Math.max(0, localX - halfW);
+
+  let side;
+  const maxOut = Math.max(outTop, outBottom, outLeft, outRight);
+  if (maxOut > 0.5) {
+    if (outBottom >= outTop && outBottom >= outLeft && outBottom >= outRight) side = "bottom";
+    else if (outTop >= outLeft && outTop >= outRight) side = "top";
+    else if (outLeft >= outRight) side = "left";
+    else side = "right";
+  } else {
+    const normX = localX / Math.max(1, halfW);
+    const normY = localY / Math.max(1, halfH);
+    if (Math.abs(normY) >= Math.abs(normX)) {
+      side = normY < 0 ? "top" : "bottom";
+    } else {
+      side = normX < 0 ? "left" : "right";
+    }
+  }
+
+  // `inward` points from the player sitting at `side` toward the game board, matching
+  // the canvas text's local "up" vector (sin(angle), -cos(angle)) so the text reads upright for them.
+  let inward;
+  if (side === "top") inward = [eDown[0], eDown[1]];
+  else if (side === "bottom") inward = [-eDown[0], -eDown[1]];
+  else if (side === "left") inward = [eRight[0], eRight[1]];
+  else inward = [-eRight[0], -eRight[1]];
+
+  const rawAngle = Math.atan2(inward[0], -inward[1]);
+  const angle = Math.abs(rawAngle) < 1e-6 ? 0 : rawAngle;
+  const along = [Math.cos(angle), Math.sin(angle)];
+  return { side, angle, inward, along };
+}

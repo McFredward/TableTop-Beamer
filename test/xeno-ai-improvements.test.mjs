@@ -10,6 +10,7 @@ import {
   CARD_SCAN_STAGE_TIMING,
   computeBoardScanSweepState,
   computeCardScanStageState,
+  computeOffBoardBadgeOrientation,
   computeOffBoardScanTimeline,
   createInitialXenoMatch,
   getFindingSubCaption,
@@ -777,4 +778,55 @@ test("Card Scanner stage always starts at Slot 1, checks off ALL cards (2/2 and 
       assert.equal(later.slots.filter(s => s.evaluating).length, 1, "Exactly one verified slot pulses evaluation highlight at a time");
     }
   }
+});
+
+test("Off-board tabletop threat labels orient right-side-up toward the player sitting at each table edge (including 180-deg ceiling projectors)", () => {
+  const approxEq = (a, b, tol = 1e-4) => Math.abs(a - b) <= tol;
+  const approxAngle = (a, b, tol = 1e-4) => {
+    const diff = Math.atan2(Math.sin(a - b), Math.cos(a - b));
+    return Math.abs(diff) <= tol;
+  };
+
+  // 1. Standard upright projected board (rectangular 800x500 centered at 700, 450)
+  const boardPoly = [[300, 200], [1100, 200], [1100, 700], [300, 700]];
+
+  const bottom = computeOffBoardBadgeOrientation({ x: 700, y: 860, boardPoly, canvasW: 1920, canvasH: 1080 });
+  assert.equal(bottom.side, "bottom");
+  assert.ok(approxAngle(bottom.angle, 0), `Bottom player should read upright (0 rad), got ${bottom.angle}`);
+
+  const top = computeOffBoardBadgeOrientation({ x: 700, y: 80, boardPoly, canvasW: 1920, canvasH: 1080 });
+  assert.equal(top.side, "top");
+  assert.ok(approxAngle(top.angle, Math.PI), `Top player should read rotated 180 deg, got ${top.angle}`);
+
+  const left = computeOffBoardBadgeOrientation({ x: 120, y: 450, boardPoly, canvasW: 1920, canvasH: 1080 });
+  assert.equal(left.side, "left");
+  assert.ok(approxAngle(left.angle, Math.PI / 2), `Left player should read rotated +90 deg, got ${left.angle}`);
+
+  const right = computeOffBoardBadgeOrientation({ x: 1300, y: 450, boardPoly, canvasW: 1920, canvasH: 1080 });
+  assert.equal(right.side, "right");
+  assert.ok(approxAngle(right.angle, -Math.PI / 2), `Right player should read rotated -90 deg, got ${right.angle}`);
+
+  // 2. Classic 4-player layout: players near the left/right ends of the LONG top/bottom edges
+  //    must STILL orient to top (180 deg) / bottom (0 deg), NOT flip to left/right!
+  const topLeftSeat = computeOffBoardBadgeOrientation({ x: 350, y: 90, boardPoly, canvasW: 1920, canvasH: 1080 });
+  assert.equal(topLeftSeat.side, "top");
+  assert.ok(approxAngle(topLeftSeat.angle, Math.PI));
+
+  const bottomRightSeat = computeOffBoardBadgeOrientation({ x: 1060, y: 820, boardPoly, canvasW: 1920, canvasH: 1080 });
+  assert.equal(bottomRightSeat.side, "bottom");
+  assert.ok(approxAngle(bottomRightSeat.angle, 0));
+
+  // 3. Upside-down 180-deg ceiling projector: board TL is at bottom-right, BR at top-left!
+  //    A physical North player sits at y=860 in projector pixels -> text up must point toward board center (0, -1),
+  //    so angle = 0 in projector pixels (which projects 180 deg onto the table -> upright for physical North player!).
+  const flippedBoard = [[1100, 700], [300, 700], [300, 200], [1100, 200]];
+  const flippedNorth = computeOffBoardBadgeOrientation({ x: 700, y: 860, boardPoly: flippedBoard, canvasW: 1920, canvasH: 1080 });
+  assert.equal(flippedNorth.side, "top");
+  assert.ok(approxAngle(flippedNorth.angle, 0));
+  assert.ok(approxEq(flippedNorth.inward[0], 0) && approxEq(flippedNorth.inward[1], -1));
+
+  const flippedSouth = computeOffBoardBadgeOrientation({ x: 700, y: 80, boardPoly: flippedBoard, canvasW: 1920, canvasH: 1080 });
+  assert.equal(flippedSouth.side, "bottom");
+  assert.ok(approxAngle(flippedSouth.angle, Math.PI));
+  assert.ok(approxEq(flippedSouth.inward[0], 0) && approxEq(flippedSouth.inward[1], 1));
 });

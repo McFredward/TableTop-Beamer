@@ -8,6 +8,7 @@ import {
 import {
   computeBoardScanSweepState,
   computeCardScanStageState,
+  computeOffBoardBadgeOrientation,
   computeOffBoardScanTimeline,
   computeProjectorBoardBounds,
   computeXenoHudBoardCorners,
@@ -461,14 +462,18 @@ function createXenoHudController() {
     ry,
     boxW,
     boxH,
+    orientation = null,
     isOffProjector,
     hudPixelCorners,
     boardPoly,
     canvasW,
     canvasH,
   }) {
-    const halfW = boxW * 0.5;
-    const halfH = boxH * 0.5;
+    const angle = Number(orientation?.angle) || 0;
+    const cosA = Math.abs(Math.cos(angle));
+    const sinA = Math.abs(Math.sin(angle));
+    const halfW = (boxW * cosA + boxH * sinA) * 0.5;
+    const halfH = (boxW * sinA + boxH * cosA) * 0.5;
     const clampPos = (cx, cy) => [
       Math.max(10 + halfW, Math.min(canvasW - 10 - halfW, cx)),
       Math.max(10 + halfH, Math.min(canvasH - 10 - halfH, cy)),
@@ -492,29 +497,32 @@ function createXenoHudController() {
       return (cx + halfW) > box.minX && (cx - halfW) < box.maxX && (cy + halfH) > box.minY && (cy - halfH) < box.maxY;
     };
 
-    const marginY = ry + halfH + 12;
-    const marginX = rx + halfW + 14;
-    const preferAbove = ty > canvasH * 0.52;
+    const ux = orientation?.inward?.[0] ?? 0;
+    const uy = orientation?.inward?.[1] ?? -1;
+    const ax = orientation?.along?.[0] ?? 1;
+    const ay = orientation?.along?.[1] ?? 0;
+    const spotExtentIn = Math.hypot(rx * ux, ry * uy);
+    const spotExtentAlong = Math.hypot(rx * ax, ry * ay);
+    const dIn = spotExtentIn + boxH * 0.5 + 12;
+    const dAlong = spotExtentAlong + boxW * 0.5 + 14;
+
+    const candInward = [tx + ux * dIn, ty + uy * dIn];
+    const candOutward = [tx - ux * dIn, ty - uy * dIn];
+    const candSideA = [tx + ax * dAlong, ty + ay * dAlong];
+    const candSideB = [tx - ax * dAlong, ty - ay * dAlong];
     const rawCandidates = isOffProjector
-      ? [
-          [tx + (tx < canvasW * 0.5 ? marginX : -marginX), ty],
-          [tx, preferAbove ? ty - marginY : ty + marginY],
-          [tx, preferAbove ? ty + marginY : ty - marginY],
-        ]
-      : [
-          [tx, preferAbove ? ty - marginY : ty + marginY],
-          [tx, preferAbove ? ty + marginY : ty - marginY],
-          [tx < canvasW * 0.5 ? tx + marginX : tx - marginX, ty],
-          [tx < canvasW * 0.5 ? tx - marginX : tx + marginX, ty],
-        ];
+      ? [candInward, candSideA, candSideB, candOutward]
+      : [candOutward, candInward, candSideA, candSideB];
 
     let best = clampPos(rawCandidates[0][0], rawCandidates[0][1]);
     let bestScore = Infinity;
     for (let i = 0; i < rawCandidates.length; i++) {
-      const [cx, cy] = clampPos(rawCandidates[i][0], rawCandidates[i][1]);
+      const [rawX, rawY] = rawCandidates[i];
+      const [cx, cy] = clampPos(rawX, rawY);
+      const clampShift = Math.hypot(cx - rawX, cy - rawY);
       const hitHud = overlapsBox(cx, cy, hudBox);
       const hitBoard = overlapsBox(cx, cy, boardBox);
-      const score = (hitHud ? 1000 : 0) + (hitBoard ? 250 : 0) + i * 5;
+      const score = (hitHud ? 1000 : 0) + (hitBoard ? 250 : 0) + (clampShift > 6 ? 120 + clampShift * 2 : 0) + i * 5;
       if (score < bestScore) {
         bestScore = score;
         best = [cx, cy];
@@ -526,10 +534,12 @@ function createXenoHudController() {
 
   // Stark two-line Nemesis Threat Dossier Plate (strictly off-board, only on verified findings!)
   // Shows both WHO/WHAT was detected ("▸ SLIME · PSYCHOLOGIN") and WHY the Hive marked it
-  // ("SLIMED · EXTREME DANGER") — stays glowing persistently once the searchlight visits!
+  // ("SLIMED · EXTREME DANGER") — automatically oriented to face the player at that table edge!
   function drawOffBoardFindingBadge(c, {
     tx,
     ty,
+    rawX = null,
+    rawY = null,
     rx,
     ry,
     theme,
@@ -566,6 +576,13 @@ function createXenoHudController() {
     const boxW = Math.max(mainW, subW) + padX * 2 + statusDotPad;
     const boxH = subText ? (mainFont + subFont + 13) : (mainFont + 10);
 
+    const orientation = computeOffBoardBadgeOrientation({
+      x: Number.isFinite(rawX) ? rawX : tx,
+      y: Number.isFinite(rawY) ? rawY : ty,
+      boardPoly,
+      canvasW,
+      canvasH,
+    });
     const [cx, cy] = computeSafeBadgePosition({
       tx,
       ty,
@@ -573,14 +590,19 @@ function createXenoHudController() {
       ry,
       boxW,
       boxH,
+      orientation,
       isOffProjector,
       hudPixelCorners,
       boardPoly,
       canvasW,
       canvasH,
     });
-    const bx = cx - boxW / 2;
-    const by = cy - boxH / 2;
+
+    // Rotate around badge center so players sitting on ANY side of the table read it right-side-up!
+    c.translate(cx, cy);
+    if (orientation.angle) c.rotate(orientation.angle);
+    const bx = -boxW / 2;
+    const by = -boxH / 2;
 
     // Sharp beveled dark steel dossier plate with razor left threat bar
     drawChamferedRect(c, bx, by, boxW, boxH, 4);
@@ -780,10 +802,12 @@ function createXenoHudController() {
       }
       c.restore();
 
-      // Persistent Threat Dossier Plate stays visible & clear of HUD/board after visit!
+      // Persistent Threat Dossier Plate stays visible, clear of HUD/board, and oriented toward the player!
       drawOffBoardFindingBadge(c, {
         tx,
         ty,
+        rawX: wp.rawX,
+        rawY: wp.rawY,
         rx,
         ry,
         theme,
@@ -1128,6 +1152,8 @@ function createXenoHudController() {
       return {
         x: drawX,
         y: drawY,
+        rawX: tx,
+        rawY: ty,
         rx: isOff ? Math.max(30, Math.min(48, Math.min(width, height) * 0.05)) : Math.max(44, Math.min(125, (tw || 120) * 0.48)),
         ry: isOff ? Math.max(26, Math.min(42, Math.min(width, height) * 0.044)) : Math.max(40, Math.min(115, (th || 120) * 0.48)),
         isFinding: true,
