@@ -4,6 +4,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createXenoAiEngine } from "../src/server/xeno-ai-engine.mjs";
+import { mergeTacticalMemory, normalizeRingColor } from "../src/app/lib/domain/xeno-ai.js";
+import { XENO_TURN_DECISION_SCHEMA, toGeminiSchema } from "../src/server/xeno-ai-providers.mjs";
 import {
   PLAYSTYLE_PROFILES,
   buildCardScanPrompt,
@@ -1366,4 +1368,77 @@ test("Xeno AI engine retries automatically when the model targets a 2-player roo
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("Character base-ring color roster persists across turns, normalizes DE/EN ring colors, and enforces color-first mapping in prompts & schema", () => {
+  assert.equal(normalizeRingColor("Lila Ring"), "Purple");
+  assert.equal(normalizeRingColor("rosa"), "Pink");
+  assert.equal(normalizeRingColor("Weißer Basisring"), "Grey");
+  assert.equal(normalizeRingColor("Grüner Ring"), "Green");
+  assert.equal(normalizeRingColor("Blau"), "Blue");
+
+  const mem1 = mergeTacticalMemory(null, {
+    revealedRooms: [{ room: "18", tileName: "Nest" }],
+    characterRoster: [
+      { ringColor: "Rosa", characterName: "Ärztin", boardPosition: "bottom-left", room: "010", status: "active" },
+      { ringColor: "Lila", characterName: "Kopfgeldjäger", boardPosition: "top-right", room: "018", status: "active, slimed" },
+      { ringColor: "Blau", characterName: "Captain", boardPosition: "mid-left", room: "004", status: "active" },
+    ],
+    suspectedPlayerPlans: [],
+    intruderTracking: [],
+    strategyNotes: "Round 1 survey.",
+  });
+  assert.equal(mem1.revealedRooms["018"], "Nest");
+  assert.equal(mem1.characterRoster.length, 3);
+  assert.equal(mem1.characterRoster.find(r => r.ringColor === "Pink")?.characterName, "Ärztin");
+  assert.equal(mem1.characterRoster.find(r => r.ringColor === "Purple")?.characterName, "Kopfgeldjäger");
+
+  // Turn 2: Pink's board banner is briefly occluded ("unknown") and Blue is omitted — both locked names must persist!
+  const mem2 = mergeTacticalMemory(mem1, {
+    revealedRooms: [{ room: "010", tileName: "Waffenkammer" }],
+    characterRoster: [
+      { ringColor: "Pink", characterName: "unknown", boardPosition: "", room: "011", status: "active, 1 serious wound" },
+      { ringColor: "Purple", characterName: "Kopfgeldjäger", boardPosition: "top-right", room: null, status: "dead (mini on board)" },
+    ],
+  });
+  assert.equal(mem2.revealedRooms["018"], "Nest");
+  assert.equal(mem2.revealedRooms["010"], "Waffenkammer");
+  assert.equal(mem2.characterRoster.length, 3);
+  const pink = mem2.characterRoster.find(r => r.ringColor === "Pink");
+  assert.equal(pink.characterName, "Ärztin");
+  assert.equal(pink.boardPosition, "bottom-left");
+  assert.equal(pink.room, "011");
+  assert.match(pink.status, /serious wound/);
+  assert.equal(mem2.characterRoster.find(r => r.ringColor === "Purple")?.room, null);
+  assert.equal(mem2.characterRoster.find(r => r.ringColor === "Blue")?.characterName, "Captain");
+
+  // System prompt must list all 7 official Nemesis ring colors and forbid shape-guessing
+  const sys = buildXenoSystemPrompt({ boardId: "nemesis-board-a" });
+  assert.match(sys, /NEVER try to identify which Character a miniature is by its sculpt, weapon, or pose/i);
+  assert.match(sys, /Purple.*Kopfgeldjäger/i);
+  assert.match(sys, /Pink.*Ärztin/i);
+  assert.match(sys, /NO Yellow character ring/i);
+
+  // Turn prompt renders the locked Character Roster clearly
+  const prompt = buildXenoTurnPrompt({
+    state: {
+      boardId: "nemesis-board-a",
+      round: 2,
+      turnNumber: 1,
+      hand: ["int_01"],
+      deck: ["int_02"],
+      discard: [],
+      history: [],
+      tacticalMemory: mem2,
+      rules: { difficulty: "tactical" },
+    },
+    boardObservation: { byRoom: { "011": { character: 1, alien: 1 } }, byCorridor: {} },
+  });
+  assert.match(prompt, /Pink ring -> Ärztin \[bottom-left\] \| Room: 011/);
+  assert.match(prompt, /Purple ring -> Kopfgeldjäger \[top-right\] \| Room: off-board\/dead/);
+
+  // Gemini schema conversion handles characterRoster cleanly
+  const gemini = toGeminiSchema(XENO_TURN_DECISION_SCHEMA);
+  assert.equal(gemini.properties.tacticalMemory.properties.characterRoster.type, "ARRAY");
+  assert.equal(gemini.properties.tacticalMemory.properties.characterRoster.items.properties.room.nullable, true);
 });

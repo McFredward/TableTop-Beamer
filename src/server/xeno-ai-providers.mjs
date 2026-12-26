@@ -207,6 +207,21 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
             required: ["room", "tileName"],
           },
         },
+        characterRoster: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              ringColor: { type: "string" },
+              characterName: { type: "string" },
+              boardPosition: { type: "string" },
+              room: { type: ["string", "null"] },
+              status: { type: "string" },
+            },
+            required: ["ringColor", "characterName", "boardPosition", "room", "status"],
+          },
+        },
         suspectedPlayerPlans: {
           type: "array",
           items: { type: "string" },
@@ -217,7 +232,7 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
         },
         strategyNotes: { type: "string" },
       },
-      required: ["revealedRooms", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
+      required: ["revealedRooms", "characterRoster", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
     },
   },
 });
@@ -310,6 +325,21 @@ export const XENO_CHAT_SCHEMA = Object.freeze({
             required: ["room", "tileName"],
           },
         },
+        characterRoster: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              ringColor: { type: "string" },
+              characterName: { type: "string" },
+              boardPosition: { type: "string" },
+              room: { type: ["string", "null"] },
+              status: { type: "string" },
+            },
+            required: ["ringColor", "characterName", "boardPosition", "room", "status"],
+          },
+        },
         suspectedPlayerPlans: {
           type: "array",
           items: { type: "string" },
@@ -320,7 +350,7 @@ export const XENO_CHAT_SCHEMA = Object.freeze({
         },
         strategyNotes: { type: "string" },
       },
-      required: ["revealedRooms", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
+      required: ["revealedRooms", "characterRoster", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
     },
   },
 });

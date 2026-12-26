@@ -19,6 +19,7 @@ import {
   getPublicXenoState,
   mergeAiScoutScanFocus,
   mergeKnownTableSpots,
+  mergeTacticalMemory,
   normalizeXenoAiConfig,
   normalizeXenoAiHudLayout,
   validateXenoDecision,
@@ -1660,7 +1661,7 @@ export function createXenoAiEngine({
       const out = response.decision ?? {};
       replyText = String(out.reply || "Understood.").trim();
       updatedMemory = out.tacticalMemory && typeof out.tacticalMemory === "object"
-        ? out.tacticalMemory
+        ? mergeTacticalMemory(match.tacticalMemory, out.tacticalMemory)
         : match.tacticalMemory;
       shouldReplay = out.action === "replay_last_turn" && canUndo;
 

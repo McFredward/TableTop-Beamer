@@ -537,7 +537,8 @@ test("Persistent off-board Hive scan timeline, color-ring tactical prompts, and 
   const turnPrompt = buildXenoTurnPrompt({ state: matchState, boardObservation: null });
   assert.match(turnPrompt, /RECENTLY SCOUTED OFF-BOARD PLAYER-BOARD FINDINGS/i);
   assert.match(turnPrompt, /SLIME · PSYCHOLOGIN/);
-  assert.match(turnPrompt, /White=Psychologin, Orange=Mechaniker/i);
+  assert.match(turnPrompt, /NEVER guess a miniature's character class from its overhead sculpt\/pose/i);
+  assert.match(turnPrompt, /tacticalMemory\.characterRoster/);
 
   const scoutSys = buildFastScoutSystemPrompt();
   assert.match(scoutSys, /SLIME · PSYCHOLOGIN/);

@@ -648,6 +648,7 @@ export function createInitialXenoMatch({
     history: [], // chronological list of turn summaries + board observations
     tacticalMemory: {
       revealedRooms: {},
+      characterRoster: [],
       suspectedPlayerPlans: [],
       intruderTracking: [],
       strategyNotes: "",
@@ -935,29 +936,166 @@ export function validateXenoDecision(state, decision, { boardObservation = null 
   return { valid: errors.length === 0, errors };
 }
 
+const RING_COLOR_ALIASES = Object.freeze({
+  blue: "Blue",
+  blau: "Blue",
+  blauer: "Blue",
+  red: "Red",
+  rot: "Red",
+  roter: "Red",
+  green: "Green",
+  grun: "Green",
+  "grün": "Green",
+  "grüner": "Green",
+  orange: "Orange",
+  oranger: "Orange",
+  purple: "Purple",
+  violet: "Purple",
+  violett: "Purple",
+  lila: "Purple",
+  grey: "Grey",
+  gray: "Grey",
+  grau: "Grey",
+  grauer: "Grey",
+  white: "Grey",
+  weiss: "Grey",
+  "weiß": "Grey",
+  "weißer": "Grey",
+  silver: "Grey",
+  silber: "Grey",
+  pink: "Pink",
+  rosa: "Pink",
+  rose: "Pink",
+  magenta: "Pink",
+});
+
+export function normalizeRingColor(raw) {
+  const cleaned = String(raw || "")
+    .trim()
+    .replace(/\b(ring|base|base-ring|basisring|farbring|color|farbe)\b/gi, "")
+    .replace(/[^a-zA-ZäöüÄÖÜß\s/-]/g, "")
+    .trim();
+  if (!cleaned) return "";
+  const lower = cleaned.toLowerCase();
+  if (RING_COLOR_ALIASES[lower]) return RING_COLOR_ALIASES[lower];
+  for (const token of lower.split(/[\s/-]+/)) {
+    if (RING_COLOR_ALIASES[token]) return RING_COLOR_ALIASES[token];
+  }
+  return cleaned.slice(0, 24);
+}
+
+function normalizeRevealedRoomsMap(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  if (Array.isArray(raw)) {
+    const out = {};
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const room = normalizeRoomNumber(item.room) || String(item.room || "").trim();
+      const tileName = String(item.tileName || item.name || "").trim();
+      if (room && tileName) out[room] = tileName.slice(0, 80);
+    }
+    return out;
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || "").trim();
+    if (!key || v == null) continue;
+    if (typeof v === "string" && v.trim()) {
+      out[key] = v.trim().slice(0, 80);
+    } else if (typeof v === "object" && typeof v.tileName === "string" && v.tileName.trim()) {
+      const rKey = normalizeRoomNumber(v.room) || key;
+      out[rKey] = v.tileName.trim().slice(0, 80);
+    }
+  }
+  return out;
+}
+
+function isPlaceholderName(name) {
+  const s = String(name || "").trim().toLowerCase();
+  return !s || s === "unknown" || s === "unbekannt" || s === "?" || s === "character" || s === "charakter" || s === "player";
+}
+
+export function mergeTacticalMemory(prevMemory, incomingMemory) {
+  const prev = prevMemory && typeof prevMemory === "object" ? prevMemory : {};
+  const base = {
+    revealedRooms: normalizeRevealedRoomsMap(prev.revealedRooms),
+    characterRoster: Array.isArray(prev.characterRoster) ? prev.characterRoster.map(e => ({ ...e })) : [],
+    suspectedPlayerPlans: Array.isArray(prev.suspectedPlayerPlans) ? [...prev.suspectedPlayerPlans] : [],
+    intruderTracking: Array.isArray(prev.intruderTracking) ? [...prev.intruderTracking] : [],
+    strategyNotes: typeof prev.strategyNotes === "string" ? prev.strategyNotes : "",
+  };
+  if (!incomingMemory || typeof incomingMemory !== "object") return base;
+
+  // Merge characterRoster by canonical ringColor so locked Color -> Character Board mappings
+  // persist cleanly even if a player's board banner is briefly occluded in a later frame.
+  const rosterByColor = new Map();
+  for (const entry of base.characterRoster) {
+    if (!entry || typeof entry !== "object") continue;
+    const color = normalizeRingColor(entry.ringColor);
+    if (!color) continue;
+    rosterByColor.set(color.toLowerCase(), {
+      ringColor: color,
+      characterName: String(entry.characterName || "").trim().slice(0, 48),
+      boardPosition: String(entry.boardPosition || "").trim().slice(0, 32),
+      room: entry.room ? (normalizeRoomNumber(entry.room) || String(entry.room).trim().slice(0, 24)) : null,
+      status: String(entry.status || "").trim().slice(0, 120),
+    });
+  }
+  if (Array.isArray(incomingMemory.characterRoster)) {
+    for (const rawEntry of incomingMemory.characterRoster) {
+      if (!rawEntry || typeof rawEntry !== "object") continue;
+      const color = normalizeRingColor(rawEntry.ringColor);
+      if (!color) continue;
+      const key = color.toLowerCase();
+      const existing = rosterByColor.get(key);
+      const rawName = String(rawEntry.characterName || "").trim().slice(0, 48);
+      const characterName = (!isPlaceholderName(rawName) || !existing?.characterName)
+        ? (rawName || existing?.characterName || "")
+        : existing.characterName;
+      const rawPos = String(rawEntry.boardPosition || "").trim().slice(0, 32);
+      const boardPosition = (!isPlaceholderName(rawPos) && rawPos) ? rawPos : (existing?.boardPosition || "");
+      const hasRoom = rawEntry.room !== undefined;
+      const nextRoom = hasRoom
+        ? (rawEntry.room === null || String(rawEntry.room).trim() === ""
+            ? null
+            : (normalizeRoomNumber(rawEntry.room) || String(rawEntry.room).trim().slice(0, 24)))
+        : (existing?.room ?? null);
+      const rawStatus = String(rawEntry.status || "").trim().slice(0, 120);
+      rosterByColor.set(key, {
+        ringColor: color,
+        characterName,
+        boardPosition,
+        room: nextRoom,
+        status: rawStatus || existing?.status || "active",
+      });
+    }
+  }
+
+  return {
+    revealedRooms: {
+      ...base.revealedRooms,
+      ...normalizeRevealedRoomsMap(incomingMemory.revealedRooms),
+    },
+    characterRoster: [...rosterByColor.values()].slice(0, 8),
+    suspectedPlayerPlans: Array.isArray(incomingMemory.suspectedPlayerPlans)
+      ? incomingMemory.suspectedPlayerPlans.slice(0, 12)
+      : base.suspectedPlayerPlans,
+    intruderTracking: Array.isArray(incomingMemory.intruderTracking)
+      ? incomingMemory.intruderTracking.slice(0, 24)
+      : base.intruderTracking,
+    strategyNotes: typeof incomingMemory.strategyNotes === "string"
+      ? incomingMemory.strategyNotes.slice(0, 1200)
+      : base.strategyNotes,
+  };
+}
+
 export function applyXenoDecision(state, decision, { now = Date.now(), boardSummary = "" } = {}) {
   const check = validateXenoDecision(state, decision);
   if (!check.valid) {
     throw new Error(`Invalid Intruder decision: ${check.errors.join(" ")}`);
   }
 
-  const nextMemory = decision.tacticalMemory && typeof decision.tacticalMemory === "object"
-    ? {
-        revealedRooms: {
-          ...(state.tacticalMemory?.revealedRooms ?? {}),
-          ...(decision.tacticalMemory.revealedRooms ?? {}),
-        },
-        suspectedPlayerPlans: Array.isArray(decision.tacticalMemory.suspectedPlayerPlans)
-          ? decision.tacticalMemory.suspectedPlayerPlans.slice(0, 12)
-          : (state.tacticalMemory?.suspectedPlayerPlans ?? []),
-        intruderTracking: Array.isArray(decision.tacticalMemory.intruderTracking)
-          ? decision.tacticalMemory.intruderTracking.slice(0, 24)
-          : (state.tacticalMemory?.intruderTracking ?? []),
-        strategyNotes: typeof decision.tacticalMemory.strategyNotes === "string"
-          ? decision.tacticalMemory.strategyNotes.slice(0, 1200)
-          : (state.tacticalMemory?.strategyNotes ?? ""),
-      }
-    : state.tacticalMemory;
+  const nextMemory = mergeTacticalMemory(state.tacticalMemory, decision.tacticalMemory);
 
   const nextKnownTableSpots = mergeKnownTableSpots(
     state.knownTableSpots,
