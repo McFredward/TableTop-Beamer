@@ -498,10 +498,7 @@ The TableTop Beamer source code and original assets are licensed under the
 TableTop Beamer is an unofficial, non-commercial fan project meant to be used
 with physical copies of the respective board games, and is not affiliated with
 or endorsed by any publisher. All trademarks, board artwork, and card artwork
-remain the sole property of their respective rights holders — including
+remain the sole property of their respective rights holders, including
 **Awaken Realms** (*Nemesis*, *Nemesis: Lockdown*) and **Glass Cannon Unplugged
-/ 11 bit studios** (*Frostpunk: The Board Game*) — and are explicitly excluded
+/ 11 bit studios** (*Frostpunk: The Board Game*), and are explicitly excluded
 from the GPL v3.0 license.
-
-If you are a rights holder and want any asset removed, please open an issue or
-contact the maintainer directly and it will be removed promptly.
