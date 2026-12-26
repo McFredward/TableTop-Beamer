@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  BOARD_SCAN_CHOREOGRAPHIES,
   buildLocalScanFocus,
+  CARD_SCAN_STAGE_TIMING,
+  computeBoardScanSweepState,
+  computeCardScanStageState,
   computeOffBoardScanTimeline,
   createInitialXenoMatch,
   getFindingSubCaption,
@@ -14,6 +18,7 @@ import {
   normalizeCameraSpot,
   normalizeXenoAiHudLayout,
   OFF_BOARD_SCAN_TIMING,
+  sanitizePublicScanFocus,
 } from "../src/app/lib/domain/xeno-ai.js";
 import { createOutputXenoAudio } from "../src/app/runtime/output-receiver/output-xeno-audio.js";
 import {
@@ -645,4 +650,131 @@ test("Persistent off-board Hive scan timeline, color-ring tactical prompts, and 
     `Expected slime duct-hiss synced at acquire lock, played: ${playedBuffers.join(", ")}`,
   );
   audio.stop();
+});
+
+test("Board scanning sweep variants cross 100% of board cleanly without mid-board cutoff and preserve choreography on empty detections", () => {
+  // 1. Even with 0 rooms and 0 off-board spots (e.g. Turn 1 before telemetry), sanitizePublicScanFocus / buildLocalScanFocus
+  //    must preserve scanSeed & choreography so ai_scout never flips the active beam direction mid-sweep!
+  const emptyWithMeta = buildLocalScanFocus({
+    boardId: "nemesis-board-b",
+    boardObservation: null,
+    knownTableSpots: [],
+    localTableSpots: [],
+    scanSeed: 777123,
+    choreography: "sweep_rl",
+    turn: 1,
+  });
+  assert.ok(emptyWithMeta, "Scan focus must keep choreography & scanSeed even with 0 initial rooms/spots");
+  assert.equal(emptyWithMeta.choreography, "sweep_rl");
+  assert.equal(emptyWithMeta.scanSeed, 777123);
+  assert.deepEqual(emptyWithMeta.rooms, []);
+  assert.deepEqual(emptyWithMeta.tableSpots, []);
+  assert.equal(sanitizePublicScanFocus({ rooms: [], tableSpots: [] }), null, "Truly empty object without seed/choreography still sanitizes to null");
+
+  // 2. Verify EVERY choreography variant (sweep_lr, sweep_rl, sweep_tb, dual_pincer) sweeps all the way
+  //    across [0, 1] and exits completely offscreen (including trail + glow) before wrapping!
+  const trailFracX = 0.25; // e.g. small 360px preview canvas where Math.max(90, width*0.20)/width = 0.25
+  const trailFracY = 0.29;
+  const glowFracX = 26 / 360;
+  const glowFracY = 26 / 240;
+
+  for (const choreo of BOARD_SCAN_CHOREOGRAPHIES) {
+    const startState = computeBoardScanSweepState(choreo, 0, { trailFracX, trailFracY, glowFracX, glowFracY });
+    assert.ok(startState.beams.length >= 1);
+
+    // Every beam starts 100% offscreen (leading glow + blur outside [0, 1])
+    for (const beam of startState.beams) {
+      const trail = beam.axis === "y" ? trailFracY : trailFracX;
+      const glow = beam.axis === "y" ? glowFracY : glowFracX;
+      if (beam.dirSign > 0) {
+        assert.ok(beam.pos + Math.max(trail * 0.16, glow) < 0, `${choreo} beam must enter from offscreen (<0), got pos=${beam.pos}`);
+      } else {
+        assert.ok(beam.pos - Math.max(trail * 0.16, glow) > 1, `${choreo} beam must enter from offscreen (>1), got pos=${beam.pos}`);
+      }
+    }
+
+    // Sample finely across 10 seconds to ensure continuous motion with NO mid-board jump/vanish!
+    const stepSec = 0.02;
+    let prevBeams = startState.beams;
+    const minSeen = startState.beams.map(b => b.pos);
+    const maxSeen = startState.beams.map(b => b.pos);
+    let sawWrap = false;
+
+    for (let t = stepSec; t <= 10.0; t += stepSec) {
+      const st = computeBoardScanSweepState(choreo, t, { trailFracX, trailFracY, glowFracX, glowFracY });
+      st.beams.forEach((beam, idx) => {
+        const prev = prevBeams[idx];
+        const trail = beam.axis === "y" ? trailFracY : trailFracX;
+        const glow = beam.axis === "y" ? glowFracY : glowFracX;
+        minSeen[idx] = Math.min(minSeen[idx], beam.pos);
+        maxSeen[idx] = Math.max(maxSeen[idx], beam.pos);
+        const delta = beam.pos - prev.pos;
+        const expectedSign = beam.dirSign;
+        if (delta * expectedSign < 0) {
+          // Wrap happened between prev and beam: BOTH the pre-wrap beam's trailing edge AND the post-wrap beam's leading edge must be 100% offscreen!
+          sawWrap = true;
+          if (expectedSign > 0) {
+            assert.ok(prev.pos - Math.max(trail, glow) > 1, `${choreo} beam #${idx} vanished prematurely at pos=${prev.pos} before trail exited >1!`);
+            assert.ok(beam.pos + Math.max(trail * 0.16, glow) < 0, `${choreo} beam #${idx} wrapped onto visible board at pos=${beam.pos}!`);
+          } else {
+            assert.ok(prev.pos + Math.max(trail, glow) < 0, `${choreo} beam #${idx} vanished prematurely at pos=${prev.pos} before trail exited <0!`);
+            assert.ok(beam.pos - Math.max(trail * 0.16, glow) > 1, `${choreo} beam #${idx} wrapped onto visible board at pos=${beam.pos}!`);
+          }
+        }
+      });
+      prevBeams = st.beams;
+    }
+
+    assert.ok(sawWrap, `${choreo} must complete at least one full loop within 10s`);
+    startState.beams.forEach((beam, idx) => {
+      assert.ok(minSeen[idx] < 0 && maxSeen[idx] > 1, `${choreo} beam #${idx} must sweep across entire [0..1] board (saw ${minSeen[idx].toFixed(2)}..${maxSeen[idx].toFixed(2)})`);
+    });
+  }
+});
+
+test("Card Scanner stage always starts at Slot 1, checks off ALL cards (2/2 and 3/3), and never wipes checkmarks", () => {
+  const { perSlotSec } = CARD_SCAN_STAGE_TIMING;
+
+  for (const slotCount of [2, 3]) {
+    // 1. At elapsed = 0: cleanly scanning Slot 0, zero premature checkmarks
+    const t0 = computeCardScanStageState(slotCount, 0);
+    assert.equal(t0.phase, "scanning");
+    assert.equal(t0.allScanned, false);
+    assert.equal(t0.activeIndex, 0);
+    assert.equal(t0.slots[0].state, "scanning");
+    assert.equal(t0.slots[1].state, "queued");
+
+    // 2. Each slot scans sequentially and transitions to "done" once its window passes
+    for (let i = 0; i < slotCount; i++) {
+      const mid = computeCardScanStageState(slotCount, i * perSlotSec + perSlotSec * 0.5);
+      assert.equal(mid.phase, "scanning");
+      assert.equal(mid.activeIndex, i);
+      assert.equal(mid.slots.filter(s => s.state === "done").length, i, `Expected ${i} checkmarks while scanning slot ${i + 1}/${slotCount}`);
+      assert.equal(mid.slots[i].state, "scanning");
+    }
+
+    // 3. Once the final slot completes: ALL slotCount cards (including the last card!) are marked "done" (✓)!
+    const justFinished = computeCardScanStageState(slotCount, slotCount * perSlotSec + 0.05);
+    assert.equal(justFinished.phase, "evaluating");
+    assert.equal(justFinished.allScanned, true);
+    assert.equal(
+      justFinished.slots.filter(s => s.state === "done").length,
+      slotCount,
+      `ALL ${slotCount}/${slotCount} cards must get checkmarks once scanned`,
+    );
+    assert.ok(justFinished.verifyFlash > 0, "Synchronized verify flash should fire once all cards finish scanning");
+
+    // 4. Even after waiting 15 seconds while the AI decides, ALL checkmarks remain intact (never reset back to 0/3 or 2/3!)
+    for (const laterSec of [slotCount * perSlotSec + 1.0, slotCount * perSlotSec + 4.5, 15.0]) {
+      const later = computeCardScanStageState(slotCount, laterSec);
+      assert.equal(later.phase, "evaluating");
+      assert.equal(later.allScanned, true);
+      assert.equal(
+        later.slots.filter(s => s.state === "done").length,
+        slotCount,
+        `At ${laterSec}s, all ${slotCount}/${slotCount} cards must retain their checkmarks`,
+      );
+      assert.equal(later.slots.filter(s => s.evaluating).length, 1, "Exactly one verified slot pulses evaluation highlight at a time");
+    }
+  }
 });

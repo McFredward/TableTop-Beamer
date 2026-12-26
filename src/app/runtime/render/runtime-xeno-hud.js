@@ -6,6 +6,8 @@ import {
   INTRUDER_ACTION_CARD_BACK,
 } from "../../lib/domain/xeno-ai-cards.js";
 import {
+  computeBoardScanSweepState,
+  computeCardScanStageState,
   computeOffBoardScanTimeline,
   computeProjectorBoardBounds,
   computeXenoHudBoardCorners,
@@ -330,12 +332,16 @@ function createXenoHudController() {
   let tableScanAlpha = 0;
   let lastBoardFrameNow = 0;
   let lastHudFrameNow = 0;
-  let lastScanFocus = null;
+  let lastBoardScanFocus = null;
+  let lastTableScanFocus = null;
   let scanStartedAtNow = 0;
   let lastTrackedScanKey = "";
   let wasWantTableScan = false;
   let boardScanStartedAtNow = 0;
   let wasWantBoardScan = false;
+  let lockedBoardChoreography = null;
+  let cardScanStartedAtNow = 0;
+  let wasCardScanning = false;
 
   // Dark, menacing Nemesis sci-fi horror palettes for off-board predatory searchlight findings.
   // Never defaults to "CREW SIGNAL" / "SIGNAL" — generic unmarked spots stay badge-free so players
@@ -1021,10 +1027,10 @@ function createXenoHudController() {
           c.stroke();
         }
 
-        // Razor-thin internal thermal scan sweep across the illuminated card while inspecting!
-        const sweepPos = ((t * 1.2 + seedPhase) % 1) * 2 - 1;
-        const ly = sweepPos * ry;
+        // Razor-thin internal thermal scan sweep across the illuminated card (exits cleanly before looping)
         const barH = Math.max(12, ry * 0.34);
+        const padSpan = ry * 2 + barH + 10;
+        const ly = (-ry - 5) + (((t * 1.15 + seedPhase) % 1) * padSpan);
         const lg = c.createLinearGradient(0, ly - barH, 0, ly + 4);
         lg.addColorStop(0, rgbaStr(rgb, 0));
         lg.addColorStop(0.75, rgbaStr(rgb, 0.28 * lockGain));
@@ -1311,14 +1317,17 @@ function createXenoHudController() {
   function drawFullBoardScanningSweep(c, width, height, now, alpha = 1, {
     includeDarkVeil = true,
     scanFocus = null,
+    choreographyOverride = null,
     findRoomByName = null,
     elapsedSec = 0,
   } = {}) {
     const t = now * 0.001;
     const sweepT = Math.max(0, Number(elapsedSec) || 0);
-    const choreography = scanFocus?.choreography || "sweep_lr";
+    const choreography = choreographyOverride || scanFocus?.choreography || "sweep_lr";
     const seedPhase = ((Number(scanFocus?.scanSeed) || 0) % 997) * 0.013;
     const flick = samplePredatoryFlicker(t, seedPhase);
+    const trailW = Math.max(90, width * 0.20);
+    const trailH = Math.max(70, height * 0.22);
 
     c.save();
     c.globalAlpha = Math.max(0, Math.min(1, alpha * flick));
@@ -1330,7 +1339,6 @@ function createXenoHudController() {
       }
 
       const drawVerticalBeam = (beamX, dirSign) => {
-        const trailW = Math.max(90, width * 0.20);
         const startX = beamX - dirSign * trailW;
         const endX = beamX + dirSign * trailW * 0.16;
         const grad = c.createLinearGradient(startX, 0, endX, 0);
@@ -1373,7 +1381,6 @@ function createXenoHudController() {
       };
 
       const drawHorizontalBeam = (beamY, dirSign) => {
-        const trailH = Math.max(70, height * 0.22);
         const startY = beamY - dirSign * trailH;
         const endY = beamY + dirSign * trailH * 0.16;
         const grad = c.createLinearGradient(0, startY, 0, endY);
@@ -1404,40 +1411,47 @@ function createXenoHudController() {
         c.shadowBlur = 0;
       };
 
-      // Compute primary sweep front(s) & proximity/passed functions for persistent scouted room lock-ons
-      let proximityToBeam = () => 0;
-      let hasBeamPassed = () => sweepT >= 1.5;
-      if (choreography === "sweep_rl") {
-        const progress = 1.14 - ((sweepT * 0.40) % 1.28);
-        const bx = progress * width;
-        drawVerticalBeam(bx, -1);
-        proximityToBeam = (cx) => Math.max(0, 1 - Math.abs(cx - bx) / (width * 0.22));
-        hasBeamPassed = (cx) => sweepT * 0.40 >= 1.28 || cx >= bx;
-      } else if (choreography === "sweep_tb") {
-        const progress = ((sweepT * 0.44) % 1.28) - 0.14;
-        const by = progress * height;
-        drawHorizontalBeam(by, 1);
-        proximityToBeam = (_cx, cy) => Math.max(0, 1 - Math.abs(cy - by) / (height * 0.24));
-        hasBeamPassed = (_cx, cy) => sweepT * 0.44 >= 1.28 || cy <= by;
-      } else if (choreography === "dual_pincer") {
-        // Two menacing crimson beams sweeping inward from opposite bulkheads!
-        const p = ((sweepT * 0.34) % 1.15);
-        const bxL = (p * 0.56 - 0.04) * width;
-        const bxR = (1.04 - p * 0.56) * width;
-        drawVerticalBeam(bxL, 1);
-        drawVerticalBeam(bxR, -1);
-        proximityToBeam = (cx) => Math.max(
-          0,
-          1 - Math.min(Math.abs(cx - bxL), Math.abs(cx - bxR)) / (width * 0.20),
-        );
-        hasBeamPassed = (cx) => sweepT * 0.34 >= 1.15 || cx <= bxL || cx >= bxR;
-      } else {
-        const progress = ((sweepT * 0.42) % 1.28) - 0.14;
-        const bx = progress * width;
-        drawVerticalBeam(bx, 1);
-        proximityToBeam = (cx) => Math.max(0, 1 - Math.abs(cx - bx) / (width * 0.22));
-        hasBeamPassed = (cx) => sweepT * 0.42 >= 1.28 || cx <= bx;
+      // Compute continuous full-board sweep positions so EVERY choreography crosses 100% of the board
+      // and exits completely (including its full trailing glow & blur) before restarting!
+      const sweepState = computeBoardScanSweepState(choreography, sweepT, {
+        trailFracX: trailW / Math.max(1, width),
+        trailFracY: trailH / Math.max(1, height),
+        glowFracX: 26 / Math.max(1, width),
+        glowFracY: 26 / Math.max(1, height),
+      });
+
+      for (const beam of sweepState.beams) {
+        if (beam.axis === "y") {
+          drawHorizontalBeam(beam.pos * height, beam.dirSign);
+        } else {
+          drawVerticalBeam(beam.pos * width, beam.dirSign);
+        }
       }
+
+      const proximityToBeam = (cx, cy) => {
+        let best = 0;
+        for (const beam of sweepState.beams) {
+          const d = beam.axis === "y"
+            ? Math.abs(cy - beam.pos * height) / Math.max(1, height * 0.24)
+            : Math.abs(cx - beam.pos * width) / Math.max(1, width * 0.22);
+          best = Math.max(best, Math.max(0, 1 - d));
+        }
+        return best;
+      };
+
+      const hasBeamPassed = (cx, cy) => {
+        if (sweepState.completedFirstPass) return true;
+        for (const beam of sweepState.beams) {
+          if (beam.axis === "y") {
+            const by = beam.pos * height;
+            if (beam.dirSign > 0 ? cy <= by : cy >= by) return true;
+          } else {
+            const bx = beam.pos * width;
+            if (beam.dirSign > 0 ? cx <= bx : cx >= bx) return true;
+          }
+        }
+        return false;
+      };
 
       // Live AI Scout / Telemetry room lock-on flares on the board: once the crimson sweep crosses a
       // scouted room, it REMAINS marked with a subtle pulsing lock-on outline & crisp micro-tag for the rest of the scan!
@@ -1546,13 +1560,17 @@ function createXenoHudController() {
 
     if (wantScan && !wasWantBoardScan) {
       boardScanStartedAtNow = now;
+      // Lock the choreography for the entire duration of this scan so an asynchronous ai_scout
+      // update can NEVER flip the active beam direction mid-board!
+      lockedBoardChoreography = match?.scanFocus?.choreography || "sweep_lr";
     }
     wasWantBoardScan = wantScan;
 
     if (wantScan && match?.scanFocus) {
-      lastScanFocus = match.scanFocus;
+      lastBoardScanFocus = match.scanFocus;
     } else if (scanSweepAlpha <= 0.004) {
-      lastScanFocus = null;
+      lastBoardScanFocus = null;
+      lockedBoardChoreography = null;
     }
 
     const rooms = board?.rooms ?? [];
@@ -1581,7 +1599,8 @@ function createXenoHudController() {
       const scanEase = scanSweepAlpha * scanSweepAlpha * (3 - 2 * scanSweepAlpha);
       // Menacing on-board crimson scanning sweep + persistent live AI Scout room lock-ons
       drawFullBoardScanningSweep(c, width, height, now, scanEase, {
-        scanFocus: lastScanFocus,
+        scanFocus: lastBoardScanFocus,
+        choreographyOverride: lockedBoardChoreography,
         findRoomByName,
         elapsedSec: Math.max(0, (now - boardScanStartedAtNow) * 0.001),
       });
@@ -2365,26 +2384,30 @@ function createXenoHudController() {
     c.restore();
   }
 
-  function drawCardScannerStage(c, sx, sy, sw, sh, match, now, pulse) {
+  function drawCardScannerStage(c, sx, sy, sw, sh, match, now, pulse, scanElapsedSec = 0) {
     const scan = match.activePlay?.cardScan;
     if (!scan) return;
     const t = now * 0.001;
     const isAttack = scan.kind === "attack";
     const isScanning = scan.status === "scanning";
+    const slotCount = scan.slotCount || 3;
+    const scanStage = isScanning ? computeCardScanStageState(slotCount, scanElapsedSec) : null;
     const title = isScanning
-      ? (isAttack ? "OPTICAL SCAN · EVALUATING ATTACKS" : "OPTICAL SCAN · DECODING EVENTS")
+      ? (scanStage?.allScanned
+          ? (isAttack ? "ALL ATTACKS SCANNED · SELECTING" : "ALL EVENTS SCANNED · SELECTING")
+          : (isAttack ? "OPTICAL SCAN · EVALUATING ATTACKS" : "OPTICAL SCAN · DECODING EVENTS"))
       : isAttack
-        ? `DRAW ${scan.slotCount} ATTACK CARDS · PLACE BELOW`
+        ? `DRAW ${slotCount} ATTACK CARDS · PLACE BELOW`
         : "PLANNING · PLACE 3 EVENT CARDS BELOW";
 
     // Pure #000000 stage backdrop so awaiting_cards stays glare-free for studio-clean 4K capture!
     c.fillStyle = "#000000";
     drawChamferedRect(c, sx, sy, sw, sh, 10);
     c.fill();
-    c.strokeStyle = isScanning ? "#38e8ff" : "#ff8a2e";
+    c.strokeStyle = isScanning ? (scanStage?.allScanned ? "#25e08a" : "#38e8ff") : "#ff8a2e";
     c.lineWidth = isScanning ? 2.4 : 2;
     if (isScanning) {
-      c.shadowColor = "rgba(56, 232, 255, 0.65)";
+      c.shadowColor = scanStage?.allScanned ? "rgba(37, 224, 138, 0.65)" : "rgba(56, 232, 255, 0.65)";
       c.shadowBlur = 12;
     }
     c.stroke();
@@ -2393,17 +2416,18 @@ function createXenoHudController() {
     // Top holographic header bar
     const fTitle = Math.max(8, Math.min(13, Math.round(sw * 0.036)));
     const headBarH = fTitle + 12;
-    c.fillStyle = isScanning ? "rgba(12, 46, 62, 0.85)" : "rgba(42, 20, 6, 0.72)";
+    c.fillStyle = isScanning
+      ? (scanStage?.allScanned ? "rgba(10, 48, 34, 0.85)" : "rgba(12, 46, 62, 0.85)")
+      : "rgba(42, 20, 6, 0.72)";
     c.fillRect(sx + 3, sy + 3, sw - 6, headBarH);
-    c.fillStyle = isScanning ? "#38e8ff" : "#ff8a2e";
+    c.fillStyle = isScanning ? (scanStage?.allScanned ? "#25e08a" : "#38e8ff") : "#ff8a2e";
     c.fillRect(sx + 3, sy + 3 + headBarH - 1.5, sw - 6, 1.5);
     c.font = `bold ${fTitle}px monospace`;
-    c.fillStyle = isScanning ? "#bff6ff" : "#ffd29b";
+    c.fillStyle = isScanning ? (scanStage?.allScanned ? "#b8ffdc" : "#bff6ff") : "#ffd29b";
     c.textAlign = "center";
     c.textBaseline = "middle";
     c.fillText(title, sx + sw / 2, sy + 3 + headBarH / 2, sw - 14);
 
-    const slotCount = scan.slotCount || 3;
     const gap = Math.max(7, sw * 0.026);
     const slotPillH = Math.max(15, Math.min(22, Math.round(sw * 0.052)));
     const topPad = headBarH + 10 + slotPillH + 6;
@@ -2412,28 +2436,30 @@ function createXenoHudController() {
     const slotH = Math.min(sh - topPad - footerH, slotW * (628 / 450));
     const slotY = sy + topPad + Math.max(0, (sh - topPad - footerH - slotH) / 2);
 
-    // During active scanning (AFTER 4K capture has already been taken!), sweep sequentially slot-by-slot
-    const scanCycle = (t * 0.92) % slotCount;
-    const activeScanIdx = Math.floor(scanCycle);
-    const slotLocalProgress = scanCycle - activeScanIdx; // 0..1 sweep down & up
-
     for (let i = 0; i < slotCount; i++) {
       const x = sx + gap + i * (slotW + gap);
-      const isFocusedSlot = isScanning && i === activeScanIdx;
-      const slotDone = isScanning && i < activeScanIdx;
+      const slotInfo = scanStage?.slots?.[i] ?? null;
+      const isFocusedSlot = isScanning && slotInfo?.state === "scanning";
+      const slotDone = isScanning && slotInfo?.state === "done";
+      const isEvaluatingSlot = Boolean(slotDone && slotInfo?.evaluating);
+      const slotLocalProgress = slotInfo?.progress ?? 0;
 
       // Sleek slot badge pill STRICTLY ABOVE each card slot (zero bleed onto card artwork!)
       const pillY = slotY - slotPillH - 5;
-      const pillAccent = isFocusedSlot ? "#38e8ff" : slotDone ? "#25e08a" : "#ff9a38";
+      const pillAccent = isFocusedSlot
+        ? "#38e8ff"
+        : slotDone
+          ? (isEvaluatingSlot ? "#6effb8" : "#25e08a")
+          : "#ff9a38";
       c.fillStyle = isFocusedSlot
         ? "rgba(16, 72, 92, 0.92)"
         : slotDone
-          ? "rgba(10, 52, 34, 0.88)"
+          ? (isEvaluatingSlot ? "rgba(14, 70, 48, 0.94)" : "rgba(10, 52, 34, 0.88)")
           : "rgba(38, 18, 6, 0.85)";
       drawChamferedRect(c, x, pillY, slotW, slotPillH, 4);
       c.fill();
       c.strokeStyle = pillAccent;
-      c.lineWidth = isFocusedSlot ? 1.8 : 1.2;
+      c.lineWidth = (isFocusedSlot || isEvaluatingSlot) ? 1.8 : 1.2;
       c.stroke();
 
       c.fillStyle = isFocusedSlot ? "#e0fbff" : slotDone ? "#9effcf" : "#ffd6a0";
@@ -2455,9 +2481,11 @@ function createXenoHudController() {
       c.strokeStyle = isFocusedSlot
         ? "rgba(56, 232, 255, 0.85)"
         : isScanning
-          ? (slotDone ? "rgba(37, 224, 138, 0.65)" : "rgba(255, 160, 64, 0.55)")
+          ? (slotDone
+              ? (isEvaluatingSlot ? "rgba(110, 255, 184, 0.90)" : "rgba(37, 224, 138, 0.72)")
+              : "rgba(255, 160, 64, 0.55)")
           : `rgba(255, 136, 46, ${0.58 + 0.28 * pulse})`;
-      c.lineWidth = isFocusedSlot ? 2.2 : 1.5;
+      c.lineWidth = (isFocusedSlot || isEvaluatingSlot) ? 2.2 : 1.5;
       if (!isScanning) c.setLineDash([6, 4]);
       c.strokeRect(x, slotY, slotW, slotH);
       c.setLineDash([]);
@@ -2466,10 +2494,17 @@ function createXenoHudController() {
       const inset = isFocusedSlot ? (1 + 2.5 * Math.sin(slotLocalProgress * Math.PI)) : 0;
       const cl = Math.max(9, Math.min(slotW, slotH) * 0.18);
       c.save();
-      c.strokeStyle = isFocusedSlot ? "#7ef4ff" : slotDone ? "#4ade80" : "#ffbe6b";
-      c.lineWidth = isFocusedSlot ? 2.8 : 2.1;
+      c.strokeStyle = isFocusedSlot
+        ? "#7ef4ff"
+        : slotDone
+          ? (isEvaluatingSlot ? "#9effcf" : "#4ade80")
+          : "#ffbe6b";
+      c.lineWidth = (isFocusedSlot || isEvaluatingSlot) ? 2.8 : 2.1;
       if (isFocusedSlot) {
         c.shadowColor = "#38e8ff";
+        c.shadowBlur = 10;
+      } else if (isEvaluatingSlot || (slotDone && (scanStage?.verifyFlash ?? 0) > 0.05)) {
+        c.shadowColor = "#25e08a";
         c.shadowBlur = 10;
       }
       for (const [bx, by, dx, dy] of [
@@ -2543,8 +2578,11 @@ function createXenoHudController() {
           c.arc(rx, laserY, rr, 0, Math.PI * 2);
           c.stroke();
         } else if (slotDone) {
-          // Faint emerald confirmation edge shimmer on already-scanned slots
-          c.fillStyle = `rgba(37, 224, 138, ${0.08 + 0.05 * pulse})`;
+          // Persistent emerald confirmation shimmer on every scanned slot (intensifies briefly when
+          // all slots complete and pulses softly on the slot currently being weighed by the AI)
+          const verifyBoost = (scanStage?.verifyFlash ?? 0) * 0.16;
+          const evalBoost = isEvaluatingSlot ? (0.08 + 0.06 * pulse) : 0;
+          c.fillStyle = `rgba(37, 224, 138, ${(0.07 + 0.04 * pulse + verifyBoost + evalBoost).toFixed(3)})`;
           c.fillRect(x, slotY, slotW, slotH);
         } else {
           // Subtle standby scan grid tick on queued slots
@@ -2577,16 +2615,22 @@ function createXenoHudController() {
       for (let b = 0; b < barCount; b++) {
         const wave = 0.28 + 0.72 * Math.abs(Math.sin(t * 7.2 + b * 0.55));
         const bh = Math.max(3, maxBarH * wave);
-        c.fillStyle = b % 3 === 0 ? "#ff8a2e" : "#38e8ff";
+        c.fillStyle = scanStage?.allScanned
+          ? (b % 3 === 0 ? "#38e8ff" : "#25e08a")
+          : (b % 3 === 0 ? "#ff8a2e" : "#38e8ff");
         c.fillRect(startX + b * (bw + barGap), barBaseY - bh, bw, bh);
       }
-      const phases = [
-        "DECODING CARD ARTWORK & BANNERS...",
-        "MATCHING INTRUDER SYMBOLS & HP...",
-        "SELECTING OPTIMAL HIVE ACTION...",
-      ];
-      const phaseTxt = phases[Math.floor(t / 1.8) % phases.length];
-      c.fillStyle = "#aef5ff";
+      const phases = scanStage?.allScanned
+        ? [
+            "ALL CARDS VERIFIED · COMPARING THREATS...",
+            "SELECTING OPTIMAL HIVE ACTION...",
+          ]
+        : [
+            "DECODING CARD ARTWORK & BANNERS...",
+            "MATCHING INTRUDER SYMBOLS & HP...",
+          ];
+      const phaseTxt = phases[Math.floor(Math.max(0, scanElapsedSec) / 1.4) % phases.length];
+      c.fillStyle = scanStage?.allScanned ? "#a8ffd4" : "#aef5ff";
       c.font = `bold ${Math.max(7, fTitle - 1.5)}px monospace`;
       c.textAlign = "center";
       c.textBaseline = "bottom";
@@ -2914,9 +2958,11 @@ function createXenoHudController() {
       ? Math.min(1, tableScanAlpha + hudDt / 420)
       : Math.max(0, tableScanAlpha - hudDt / 450);
     if (wantTableScan && match.scanFocus) {
-      lastScanFocus = match.scanFocus;
+      lastTableScanFocus = match.scanFocus;
+    } else if (!wantTableScan && tableScanAlpha <= 0.005) {
+      lastTableScanFocus = null;
     }
-    const activeScanFocus = wantTableScan ? (match.scanFocus ?? lastScanFocus) : lastScanFocus;
+    const activeScanFocus = wantTableScan ? (match.scanFocus ?? lastTableScanFocus) : lastTableScanFocus;
     const activeSpotCount = Array.isArray(activeScanFocus?.tableSpots) ? activeScanFocus.tableSpots.length : 0;
     const scanKey = `${activeScanFocus?.scanSeed ?? "none"}|${activeSpotCount > 0 ? 1 : 0}`;
     if (wantTableScan && (!wasWantTableScan || scanKey !== lastTrackedScanKey)) {
@@ -2926,6 +2972,15 @@ function createXenoHudController() {
       lastTrackedScanKey = "";
     }
     wasWantTableScan = wantTableScan;
+
+    // Track exact elapsed time of active card-scanning phase so card-by-card scanning always starts
+    // cleanly at Slot 1 and checks off ALL cards before entering evaluation!
+    const isCardScanningNow = match.phase === "card_scan" && match.activePlay?.cardScan?.status === "scanning";
+    if (isCardScanningNow && !wasCardScanning) {
+      cardScanStartedAtNow = now;
+    }
+    wasCardScanning = isCardScanningNow;
+    const cardScanElapsedSec = isCardScanningNow ? Math.max(0, (now - cardScanStartedAtNow) * 0.001) : 0;
 
     if (tableScanAlpha > 0.005) {
       const scanEase = tableScanAlpha * tableScanAlpha * (3 - 2 * tableScanAlpha);
@@ -3015,7 +3070,7 @@ function createXenoHudController() {
       const stageW = pw - pad * 2;
 
       if (match.phase === "card_scan") {
-        drawCardScannerStage(c, pad, stageY, stageW, stageH, match, now, pulse);
+        drawCardScannerStage(c, pad, stageY, stageW, stageH, match, now, pulse, cardScanElapsedSec);
       } else if (match.phase === "active_play" || match.phase === "passed") {
         drawPlayedCardStage(c, pad, stageY, stageW, stageH, match, now, palette, pulse);
       } else {

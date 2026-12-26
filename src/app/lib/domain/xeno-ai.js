@@ -1686,6 +1686,13 @@ export function projectCameraSpotToTableSpot(rawSpot, {
   };
 }
 
+export const BOARD_SCAN_CHOREOGRAPHIES = Object.freeze([
+  "sweep_lr",
+  "sweep_rl",
+  "sweep_tb",
+  "dual_pincer",
+]);
+
 export function sanitizePublicScanFocus(raw) {
   if (!raw || typeof raw !== "object") return null;
   const rooms = (Array.isArray(raw.rooms) ? raw.rooms : [])
@@ -1729,11 +1736,10 @@ export function sanitizePublicScanFocus(raw) {
     .filter(Boolean)
     .slice(0, 5);
 
-  if (!rooms.length && !tableSpots.length) return null;
   const source = ["local", "hybrid_memory", "ai_scout"].includes(raw.source) ? raw.source : "local";
   const scanSeed = Number.isFinite(Number(raw.scanSeed)) ? (Math.abs(Math.trunc(Number(raw.scanSeed))) >>> 0) : null;
-  const validChoreos = ["sweep_lr", "sweep_rl", "sweep_tb", "dual_pincer"];
-  const choreography = validChoreos.includes(raw.choreography) ? raw.choreography : null;
+  const choreography = BOARD_SCAN_CHOREOGRAPHIES.includes(raw.choreography) ? raw.choreography : null;
+  if (!rooms.length && !tableSpots.length && scanSeed === null && !choreography) return null;
   return {
     source,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : Date.now(),
@@ -2072,5 +2078,164 @@ export function computeOffBoardScanTimeline(spots, { scanSeed = 0, elapsedSec = 
     acquireSec,
     inspectSec,
     stepDur,
+  };
+}
+
+// Deterministic on-board scanning sweep state used by runtime-xeno-hud.js.
+// Every choreography sweeps continuously across 100% of the board (0..1) and only wraps
+// once every beam AND its entire trailing glow + shadow blur have fully exited the board —
+// never cutting off or disappearing mid-board!
+export function computeBoardScanSweepState(choreography = "sweep_lr", elapsedSec = 0, {
+  trailFracX = 0.20,
+  trailFracY = 0.22,
+  glowFracX = 0.02,
+  glowFracY = 0.025,
+} = {}) {
+  const choreo = BOARD_SCAN_CHOREOGRAPHIES.includes(choreography) ? choreography : "sweep_lr";
+  const elapsed = Math.max(0, Number(elapsedSec) || 0);
+  const tX = Math.max(0.12, Math.min(0.45, Number(trailFracX) || 0.20));
+  const tY = Math.max(0.12, Math.min(0.45, Number(trailFracY) || 0.22));
+  const gX = Math.max(0.01, Math.min(0.15, Number(glowFracX) || 0.02));
+  const gY = Math.max(0.01, Math.min(0.15, Number(glowFracY) || 0.025));
+
+  const entryX = Math.max(tX * 0.16, gX) + 0.02;
+  const exitX = Math.max(tX, gX) + 0.03;
+  const spanX = 1 + entryX + exitX;
+
+  const entryY = Math.max(tY * 0.16, gY) + 0.02;
+  const exitY = Math.max(tY, gY) + 0.03;
+  const spanY = 1 + entryY + exitY;
+
+  if (choreo === "sweep_rl") {
+    const speed = 0.40;
+    const dist = elapsed * speed;
+    const cyclePos = dist % spanX;
+    const pos = (1 + entryX) - cyclePos;
+    return {
+      choreography: choreo,
+      completedFirstPass: dist >= spanX,
+      span: spanX,
+      entryMargin: entryX,
+      exitMargin: exitX,
+      beams: [{ axis: "x", pos, dirSign: -1 }],
+    };
+  }
+
+  if (choreo === "sweep_tb") {
+    const speed = 0.44;
+    const dist = elapsed * speed;
+    const cyclePos = dist % spanY;
+    const pos = -entryY + cyclePos;
+    return {
+      choreography: choreo,
+      completedFirstPass: dist >= spanY,
+      span: spanY,
+      entryMargin: entryY,
+      exitMargin: exitY,
+      beams: [{ axis: "y", pos, dirSign: 1 }],
+    };
+  }
+
+  if (choreo === "dual_pincer") {
+    // Two opposing vertical beams entering from opposite bulkheads, crossing through the center,
+    // and sweeping ALL the way across to the opposite bulkheads until fully offscreen before looping!
+    const speed = 0.36;
+    const dist = elapsed * speed;
+    const cyclePos = dist % spanX;
+    const posL = -entryX + cyclePos;
+    const posR = (1 + entryX) - cyclePos;
+    return {
+      choreography: choreo,
+      completedFirstPass: dist >= spanX,
+      span: spanX,
+      entryMargin: entryX,
+      exitMargin: exitX,
+      beams: [
+        { axis: "x", pos: posL, dirSign: 1 },
+        { axis: "x", pos: posR, dirSign: -1 },
+      ],
+    };
+  }
+
+  const speed = 0.42;
+  const dist = elapsed * speed;
+  const cyclePos = dist % spanX;
+  const pos = -entryX + cyclePos;
+  return {
+    choreography: "sweep_lr",
+    completedFirstPass: dist >= spanX,
+    span: spanX,
+    entryMargin: entryX,
+    exitMargin: exitX,
+    beams: [{ axis: "x", pos, dirSign: 1 }],
+  };
+}
+
+export const CARD_SCAN_STAGE_TIMING = Object.freeze({
+  perSlotSec: 0.85,
+  verifyFlashSec: 0.45,
+  evalStepSec: 0.75,
+});
+
+// Deterministic optical Card Scanner stage timeline used by runtime-xeno-hud.js.
+// Starts cleanly at Slot 0, scans every slot sequentially, and once all slots finish scanning,
+// keeps EVERY slot (e.g. 2/2 or 3/3) permanently checked (`done`) while pulsing evaluation until chosen!
+export function computeCardScanStageState(slotCount, elapsedSec = 0, {
+  perSlotSec = CARD_SCAN_STAGE_TIMING.perSlotSec,
+  verifyFlashSec = CARD_SCAN_STAGE_TIMING.verifyFlashSec,
+  evalStepSec = CARD_SCAN_STAGE_TIMING.evalStepSec,
+} = {}) {
+  const count = Math.max(1, Math.min(6, Math.trunc(Number(slotCount) || 3)));
+  const slotDur = Math.max(0.2, Number(perSlotSec) || CARD_SCAN_STAGE_TIMING.perSlotSec);
+  const elapsed = Math.max(0, Number(elapsedSec) || 0);
+  const totalScanSec = count * slotDur;
+
+  if (elapsed < totalScanSec) {
+    const activeIndex = Math.min(count - 1, Math.floor(elapsed / slotDur));
+    const slotProgress = Math.max(0, Math.min(1, (elapsed - activeIndex * slotDur) / slotDur));
+    const slots = [];
+    for (let i = 0; i < count; i++) {
+      slots.push({
+        index: i,
+        state: i < activeIndex ? "done" : i === activeIndex ? "scanning" : "queued",
+        progress: i < activeIndex ? 1 : i === activeIndex ? slotProgress : 0,
+        evaluating: false,
+      });
+    }
+    return {
+      phase: "scanning",
+      slotCount: count,
+      activeIndex,
+      slotProgress,
+      allScanned: false,
+      verifyFlash: 0,
+      evaluatingIndex: -1,
+      slots,
+    };
+  }
+
+  const evalElapsed = elapsed - totalScanSec;
+  const flashDur = Math.max(0.05, Number(verifyFlashSec) || CARD_SCAN_STAGE_TIMING.verifyFlashSec);
+  const stepDur = Math.max(0.2, Number(evalStepSec) || CARD_SCAN_STAGE_TIMING.evalStepSec);
+  const verifyFlash = evalElapsed < flashDur ? Math.sin((evalElapsed / flashDur) * Math.PI) : 0;
+  const evaluatingIndex = Math.floor(evalElapsed / stepDur) % count;
+  const slots = [];
+  for (let i = 0; i < count; i++) {
+    slots.push({
+      index: i,
+      state: "done",
+      progress: 1,
+      evaluating: i === evaluatingIndex,
+    });
+  }
+  return {
+    phase: "evaluating",
+    slotCount: count,
+    activeIndex: -1,
+    slotProgress: 1,
+    allScanned: true,
+    verifyFlash,
+    evaluatingIndex,
+    slots,
   };
 }
