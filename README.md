@@ -488,4 +488,20 @@ For bug reports or ideas, open a
 `.zip` archive from **Settings → System → Diagnostics → Download Diagnostic
 Logs**) or message **McFredward** on Discord.
 
-[GNU General Public License v3.0](LICENCE)
+---
+
+## License &amp; Third-Party Assets
+
+The TableTop Beamer source code and original assets are licensed under the
+[GNU General Public License v3.0](LICENCE).
+
+TableTop Beamer is an unofficial, non-commercial fan project meant to be used
+with physical copies of the respective board games, and is not affiliated with
+or endorsed by any publisher. All trademarks, board artwork, and card artwork
+remain the sole property of their respective rights holders — including
+**Awaken Realms** (*Nemesis*, *Nemesis: Lockdown*) and **Glass Cannon Unplugged
+/ 11 bit studios** (*Frostpunk: The Board Game*) — and are explicitly excluded
+from the GPL v3.0 license.
+
+If you are a rights holder and want any asset removed, please open an issue or
+contact the maintainer directly and it will be removed promptly.
