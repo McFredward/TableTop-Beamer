@@ -1541,16 +1541,16 @@ export function sampleCameraPatchFromBitmap(bitmap, camCorners, sampleSize = 48,
   return out;
 }
 
-// Render an annotated full-table snapshot (JPEG base64, uncropped so visible player character boards
-// around the game board remain legible!) with crisp room numbers (001..027) overlaid on the board.
+// Render an annotated full-table snapshot at FULL native camera resolution (uncropped so visible
+// player character boards around the game board remain razor-sharp!) with crisp room numbers (001..027).
 export async function buildAnnotatedBoardJpeg(
   bitmap,
   board,
   registration,
-  { maxWidth = 2048, regWidth = null, regHeight = null } = {},
+  { maxWidth = 0, regWidth = null, regHeight = null } = {},
 ) {
   if (!bitmap) return null;
-  const scale = Math.min(1, maxWidth / bitmap.width);
+  const scale = maxWidth > 0 ? Math.min(1, maxWidth / bitmap.width) : 1;
   const width = Math.round(bitmap.width * scale);
   const height = Math.round(bitmap.height * scale);
   const canvas = document.createElement("canvas");
@@ -1564,7 +1564,11 @@ export async function buildAnnotatedBoardJpeg(
   if (board?.roomCatalog && registration?.at) {
     const regScaleX = width / (regWidth || bitmap.width);
     const regScaleY = height / (regHeight || bitmap.height);
-    ctx.font = `bold ${Math.max(11, Math.round(width * 0.012))}px monospace`;
+    const fontSize = Math.max(12, Math.round(width * 0.0085));
+    const badgeLineW = Math.max(1, Math.round(width / 1600));
+    const roomBw = Math.round(fontSize * 2.35);
+    const roomBh = Math.round(fontSize * 1.38);
+    ctx.font = `bold ${fontSize}px monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const room of board.roomCatalog) {
@@ -1573,13 +1577,11 @@ export async function buildAnnotatedBoardJpeg(
       const pts = room.polygon.map(([x, y]) => registration.at({ x, y }));
       const cx = (pts.reduce((s, p) => s + p.x, 0) / pts.length) * regScaleX;
       const cy = (pts.reduce((s, p) => s + p.y, 0) / pts.length) * regScaleY;
-      const bw = 32;
-      const bh = 16;
-      ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
-      ctx.fillRect(cx - bw / 2, cy - bh / 2, bw, bh);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.74)";
+      ctx.fillRect(cx - roomBw / 2, cy - roomBh / 2, roomBw, roomBh);
       ctx.strokeStyle = "rgba(0, 235, 255, 0.85)";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
+      ctx.lineWidth = badgeLineW;
+      ctx.strokeRect(cx - roomBw / 2, cy - roomBh / 2, roomBw, roomBh);
       ctx.fillStyle = "#5ef2ff";
       ctx.fillText(roomNum, cx, cy + 0.5);
     }
@@ -1591,19 +1593,19 @@ export async function buildAnnotatedBoardJpeg(
         const cx = p.x * regScaleX;
         const cy = p.y * regScaleY;
         const tag = node.shortTag || node.id;
-        const bw = 38;
-        const bh = 16;
+        const bw = Math.max(Math.round(fontSize * 2.8), Math.round(ctx.measureText(tag).width + fontSize * 0.7));
+        const bh = roomBh;
         ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
         ctx.fillRect(cx - bw / 2, cy - bh / 2, bw, bh);
         ctx.strokeStyle = "rgba(255, 175, 65, 0.9)";
-        ctx.lineWidth = 1.2;
+        ctx.lineWidth = badgeLineW * 1.2;
         ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
         ctx.fillStyle = "#ffc966";
         ctx.fillText(tag, cx, cy + 0.5);
       }
     }
   }
-  return canvas.toDataURL("image/jpeg", 0.88);
+  return canvas.toDataURL("image/jpeg", 0.90);
 }
 
 // Select the most critical rooms for high-resolution 4K close-up inspection (pure & Node-testable).

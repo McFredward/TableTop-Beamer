@@ -346,7 +346,7 @@ export function createXenoAiRouteHandler({
 
       if (routePath === "/api/xeno-ai/match/turn" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
-        const body = await parseJsonBody(req, { maxBytes: 8 * 1024 * 1024 }).catch(() => ({}));
+        const body = await parseJsonBody(req, { maxBytes: 16 * 1024 * 1024 }).catch(() => ({}));
         const boardId = body?.boardId || getActiveBoardId();
         const result = await engine.triggerTurn({
           boardId,
@@ -362,7 +362,7 @@ export function createXenoAiRouteHandler({
 
       if (routePath === "/api/xeno-ai/match/scan-cards" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
-        const body = await parseJsonBody(req, { maxBytes: 8 * 1024 * 1024 }).catch(() => ({}));
+        const body = await parseJsonBody(req, { maxBytes: 16 * 1024 * 1024 }).catch(() => ({}));
         const boardId = body?.boardId || getActiveBoardId();
         const result = await engine.resolveCardScan({
           boardId,
@@ -413,7 +413,7 @@ export function createXenoAiRouteHandler({
 
       if (routePath === "/api/xeno-ai/match/chat" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
-        const body = await parseJsonBody(req, { maxBytes: 8 * 1024 * 1024 });
+        const body = await parseJsonBody(req, { maxBytes: 16 * 1024 * 1024 });
         const boardId = body?.boardId || getActiveBoardId();
         const result = await engine.handleChatMessage({
           boardId,
@@ -455,7 +455,7 @@ export function createXenoAiRouteHandler({
 
       if (routePath === "/api/xeno-ai/match/undo-turn" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
-        const body = await parseJsonBody(req, { maxBytes: 8 * 1024 * 1024 }).catch(() => ({}));
+        const body = await parseJsonBody(req, { maxBytes: 16 * 1024 * 1024 }).catch(() => ({}));
         const boardId = body?.boardId || getActiveBoardId();
         const result = await engine.undoAndReplayTurn({
           boardId,
@@ -470,7 +470,7 @@ export function createXenoAiRouteHandler({
 
       if (routePath === "/api/xeno-ai/trigger-pad" && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
-        const body = await parseJsonBody(req, { maxBytes: 8 * 1024 * 1024 });
+        const body = await parseJsonBody(req, { maxBytes: 16 * 1024 * 1024 });
         const boardId = body?.boardId || getActiveBoardId();
         const result = await engine.handleTriggerPadObservation({
           boardId,
