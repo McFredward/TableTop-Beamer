@@ -894,3 +894,30 @@ test("Hardened TriggerPadDetector (requireRedMarker + minOccupyFrames) rejects n
   assert.equal(clr.changed, true);
   assert.equal(clr.state, "empty");
 });
+
+test("POST /api/xeno-ai/config persists excludeMetamorphosis house rule and triggers live engine sync", async () => {
+  const replies = [];
+  let savedPatch = null;
+  let boardChangedCalls = 0;
+  const handler = createXenoAiRouteHandler({
+    engine: {
+      getPublicSnapshot: () => ({ supported: true, enabled: true, config: { excludeMetamorphosis: Boolean(savedPatch?.excludeMetamorphosis) } }),
+      onBoardChanged: () => { boardChangedCalls += 1; },
+    },
+    providers: {},
+    credentialsStore: {},
+    getActiveBoardId: () => "nemesis-board-a",
+    updateBoardXenoConfig: async (_boardId, patch) => { savedPatch = patch; },
+    parseJsonBody: async () => ({ boardId: "nemesis-board-a", excludeMetamorphosis: true }),
+    sendJson: (_res, code, body) => replies.push({ code, body }),
+  });
+  const req = {
+    method: "POST",
+    headers: { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173" },
+    socket: { remoteAddress: "127.0.0.1" },
+  };
+  await handler(req, {}, "/api/xeno-ai/config", new URLSearchParams());
+  assert.equal(replies.at(-1).code, 200);
+  assert.equal(savedPatch?.excludeMetamorphosis, true);
+  assert.equal(boardChangedCalls, 1);
+});

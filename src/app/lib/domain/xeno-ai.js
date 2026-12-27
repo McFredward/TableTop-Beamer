@@ -538,6 +538,7 @@ export function normalizeXenoAiConfig(raw, boardId = null) {
     ? src.cardChoiceMode
     : "camera-scan";
   const difficulty = DIFFICULTY_MODES.includes(src.difficulty) ? src.difficulty : "tactical";
+  const excludeMetamorphosis = src.excludeMetamorphosis === true;
   const highlights = src.boardHighlights && typeof src.boardHighlights === "object" ? src.boardHighlights : {};
   const rawAudio = src.audio && typeof src.audio === "object" ? src.audio : {};
   const soundEffects = rawAudio.soundEffects !== undefined
@@ -555,6 +556,7 @@ export function normalizeXenoAiConfig(raw, boardId = null) {
     eventPhaseMode,
     cardChoiceMode,
     difficulty,
+    excludeMetamorphosis,
     hudLayout: normalizeXenoAiHudLayout(src.hudLayout),
     boardHighlights: {
       enabled: highlights.enabled !== false,
@@ -608,6 +610,8 @@ export function drawUpToHandLimit(deck, discard, hand, {
   return { deck: nextDeck, discard: nextDiscard, hand: nextHand, drawn: nextHand.length - hand.length, reshuffled };
 }
 
+export const METAMORPHOSIS_CARD_ID = INTRUDER_ACTION_CARDS.find(c => c.specialEffectId === "metamorphosis")?.id ?? "action-09";
+
 export function createInitialXenoMatch({
   boardId,
   config = null,
@@ -619,7 +623,10 @@ export function createInitialXenoMatch({
     throw new Error(`Board "${boardId}" does not support the Nemesis AI Intruder Player module.`);
   }
   const normalized = normalizeXenoAiConfig(config, boardId);
-  const allIds = INTRUDER_ACTION_CARDS.map(c => c.id);
+  const excludeMetamorphosis = Boolean(normalized.excludeMetamorphosis);
+  const allIds = INTRUDER_ACTION_CARDS
+    .filter(c => !excludeMetamorphosis || c.id !== METAMORPHOSIS_CARD_ID)
+    .map(c => c.id);
   const initialDeck = shuffleCards(allIds, random);
   const drawn = drawUpToHandLimit(initialDeck, [], [], { random });
   return {
@@ -658,7 +665,62 @@ export function createInitialXenoMatch({
       eventPhaseMode: normalized.eventPhaseMode,
       cardChoiceMode: normalized.cardChoiceMode,
       difficulty: normalized.difficulty,
+      excludeMetamorphosis,
     },
+  };
+}
+
+export function syncMatchMetamorphosisRule(state, excludeMetamorphosis, { random = Math.random } = {}) {
+  if (!state) return state;
+  const exclude = Boolean(excludeMetamorphosis);
+  const prevDeck = Array.isArray(state.deck) ? state.deck : [];
+  const prevHand = Array.isArray(state.hand) ? state.hand : [];
+  const prevDiscard = Array.isArray(state.discard) ? state.discard : [];
+  const activeCardId = state.activePlay?.action === "play" ? state.activePlay.cardId : null;
+  const nextRules = {
+    ...(state.rules && typeof state.rules === "object" ? state.rules : {}),
+    excludeMetamorphosis: exclude,
+  };
+
+  if (exclude) {
+    const hadInHand = prevHand.includes(METAMORPHOSIS_CARD_ID);
+    const hadInDeck = prevDeck.includes(METAMORPHOSIS_CARD_ID);
+    const hadInDiscard = prevDiscard.includes(METAMORPHOSIS_CARD_ID);
+    if (!hadInHand && !hadInDeck && !hadInDiscard) {
+      return state.rules?.excludeMetamorphosis === true ? state : { ...state, rules: nextRules };
+    }
+    let nextDeck = prevDeck.filter(id => id !== METAMORPHOSIS_CARD_ID);
+    let nextDiscard = prevDiscard.filter(id => id !== METAMORPHOSIS_CARD_ID);
+    let nextHand = prevHand.filter(id => id !== METAMORPHOSIS_CARD_ID);
+    let reshuffleAdd = 0;
+    if (hadInHand && !state.passedThisRound && state.phase !== "passed") {
+      const drawn = drawUpToHandLimit(nextDeck, nextDiscard, nextHand, { drawCount: 1, random });
+      nextDeck = drawn.deck;
+      nextDiscard = drawn.discard;
+      nextHand = drawn.hand;
+      if (drawn.reshuffled) reshuffleAdd = 1;
+    }
+    return {
+      ...state,
+      deck: nextDeck,
+      hand: nextHand,
+      discard: nextDiscard,
+      reshuffleCount: (state.reshuffleCount ?? 0) + reshuffleAdd,
+      rules: nextRules,
+    };
+  }
+
+  const alreadyPresent = prevDeck.includes(METAMORPHOSIS_CARD_ID)
+    || prevHand.includes(METAMORPHOSIS_CARD_ID)
+    || prevDiscard.includes(METAMORPHOSIS_CARD_ID)
+    || activeCardId === METAMORPHOSIS_CARD_ID;
+  if (alreadyPresent) {
+    return state.rules?.excludeMetamorphosis === false ? state : { ...state, rules: nextRules };
+  }
+  return {
+    ...state,
+    deck: shuffleCards([...prevDeck, METAMORPHOSIS_CARD_ID], random),
+    rules: nextRules,
   };
 }
 
@@ -1272,7 +1334,8 @@ export function completeActivePlay(state, { now = Date.now() } = {}) {
     return { ...state, phase: state.passedThisRound ? "passed" : "standby", updatedAt: now };
   }
   const playedCardId = state.activePlay.action === "play" ? state.activePlay.cardId : null;
-  const nextDiscard = playedCardId && !state.discard.includes(playedCardId)
+  const excludePlayedCard = Boolean(state.rules?.excludeMetamorphosis && playedCardId === METAMORPHOSIS_CARD_ID);
+  const nextDiscard = playedCardId && !excludePlayedCard && !state.discard.includes(playedCardId)
     ? [...state.discard, playedCardId]
     : state.discard;
   // When the Xeno Player has 0 cards remaining after resolving its last played card, PASS is the ONLY
@@ -1427,6 +1490,7 @@ export function getPublicXenoState(state, {
     handCount: state.hand.length,
     handLimit: XENO_HAND_LIMIT,
     deckCount: state.deck.length,
+    deckTotalCount: state.rules?.excludeMetamorphosis ? INTRUDER_ACTION_CARDS.length - 1 : INTRUDER_ACTION_CARDS.length,
     discardCount: state.discard.length,
     discardCards,
     cardBackRef: INTRUDER_ACTION_CARD_BACK,

@@ -1547,3 +1547,81 @@ test("Xeno AI engine attaches 4K Close-Up sheet, speaks PURSUIT targetCharacter,
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("Xeno AI engine live-syncs excludeMetamorphosis config toggles and propagates 9-card rule to system prompt", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-nometa-"));
+  try {
+    let excludeMeta = false;
+    let lastSystemPrompt = "";
+    const engine = createXenoAiEngine({
+      stateFilePath: path.join(dir, "runtime-xeno-ai.json"),
+      providers: {
+        getProviderStatus: () => ({ activeProvider: "antigravity-cli", model: "gemini-3-pro", ready: true }),
+        async invokeStructured({ systemPrompt, userPrompt }) {
+          lastSystemPrompt = systemPrompt;
+          const cardId = /-\s+(action-\d+):/.exec(userPrompt)[1];
+          return {
+            sessionId: "sess-nometa",
+            providerId: "antigravity-cli",
+            model: "gemini-3-pro",
+            decision: {
+              action: "pass",
+              cardId: null,
+              mode: null,
+              keepCardId: cardId,
+              move: null,
+              attack: null,
+              effect: null,
+              publicDirective: "Intruders pass.",
+              thoughtProcess: "Testing 9-card deck prompt.",
+              tacticalMemory: {
+                revealedRooms: [],
+                characterRoster: [],
+                corpseRooms: [],
+                suspectedPlayerPlans: [],
+                intruderTracking: [],
+                strategyNotes: "",
+              },
+            },
+          };
+        },
+      },
+      getActiveBoardId: () => "nemesis-board-a",
+      getBoardConfig: () => ({
+        supported: true,
+        enabled: true,
+        excludeMetamorphosis: excludeMeta,
+      }),
+      getLatestCameraJpeg: () => ({ jpeg: Buffer.from("live-board-".repeat(12)) }),
+      getLatestBoardObjects: () => null,
+      isCameraConnected: () => true,
+      random: () => 0.1,
+    });
+
+    await engine.setEnabled("nemesis-board-a", true, { startNew: true });
+    assert.equal(engine.getPublicSnapshot("nemesis-board-a").match.deckTotalCount, 10);
+
+    // Flip excludeMetamorphosis ON mid-match -> engine immediately strips action-09 and updates deckTotalCount to 9
+    excludeMeta = true;
+    engine.onBoardChanged("nemesis-board-a");
+    const snapExcluded = engine.getPublicSnapshot("nemesis-board-a");
+    assert.equal(snapExcluded.match.deckTotalCount, 9);
+    assert.equal(snapExcluded.match.rules.excludeMetamorphosis, true);
+    assert.equal(snapExcluded.match.handCount + snapExcluded.match.deckCount + snapExcluded.match.discardCount, 9);
+
+    // Turn trigger must send 9-card / Metamorphosis-disabled system prompt!
+    const res = await engine.triggerTurn({ boardId: "nemesis-board-a" });
+    assert.equal(res.ok, true);
+    assert.match(lastSystemPrompt, /9 Intruder Player Action cards/);
+    assert.match(lastSystemPrompt, /METAMORPHOSIS.*DISABLED|removed from the Intruder Action deck/i);
+
+    // Flip excludeMetamorphosis back OFF -> deckTotalCount returns to 10
+    excludeMeta = false;
+    engine.onBoardChanged("nemesis-board-a");
+    const snapRestored = engine.getPublicSnapshot("nemesis-board-a");
+    assert.equal(snapRestored.match.deckTotalCount, 10);
+    assert.equal(snapRestored.match.rules.excludeMetamorphosis, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

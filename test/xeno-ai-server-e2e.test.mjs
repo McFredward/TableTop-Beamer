@@ -120,18 +120,33 @@ test("Live server E2E: Xeno AI endpoints, optional board scoping, TTS cards, and
     assert.equal(enabled.match.discardCount, 0);
     assert.equal("hand" in enabled.match, false);
 
-    // 3. Config update: toggle Event Phase mode & HUD layout
+    // 3. Config update: toggle Event Phase mode, excludeMetamorphosis house rule & HUD layout
+    assert.equal(enabled.config.excludeMetamorphosis, false);
+    assert.equal(enabled.match.deckTotalCount, 10);
     const cfgRes = await (await fetch(`${base}/api/xeno-ai/config`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         boardId: "nemesis-board-a",
         eventPhaseMode: "bag-until-first-encounter",
+        excludeMetamorphosis: true,
         hudLayout: { x: 0.72, y: 0.1, width: 0.25, height: 0.78, rotationDeg: 90 },
       }),
     })).json();
     assert.equal(cfgRes.config.eventPhaseMode, "bag-until-first-encounter");
+    assert.equal(cfgRes.config.excludeMetamorphosis, true);
+    assert.equal(cfgRes.match.deckTotalCount, 9);
+    assert.equal(cfgRes.match.handCount + cfgRes.match.deckCount + cfgRes.match.discardCount, 9);
     assert.equal(cfgRes.config.hudLayout.rotationDeg, 90);
+    // Toggle excludeMetamorphosis back off -> restores 10-card deck cleanly
+    const cfgResBack = await (await fetch(`${base}/api/xeno-ai/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ boardId: "nemesis-board-a", excludeMetamorphosis: false }),
+    })).json();
+    assert.equal(cfgResBack.config.excludeMetamorphosis, false);
+    assert.equal(cfgResBack.match.deckTotalCount, 10);
+    assert.equal(cfgResBack.match.handCount + cfgResBack.match.deckCount + cfgResBack.match.discardCount, 10);
 
     // 4. Static TTS card images served with 200 OK JPEG
     for (const rel of [

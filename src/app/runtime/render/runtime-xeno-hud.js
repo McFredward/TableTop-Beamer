@@ -2833,7 +2833,7 @@ function createXenoHudController() {
     c.fillStyle = "rgba(180, 210, 225, 0.82)";
     c.font = `600 ${Math.max(6, fLabel - 1)}px monospace`;
     c.textBaseline = "bottom";
-    c.fillText(`DECK: ${match.deckCount}/10`, x + pad, y + h - 3, Math.max(18, leftW - pad - 2));
+    c.fillText(`DECK: ${match.deckCount}/${match.deckTotalCount ?? 10}`, x + pad, y + h - 3, Math.max(18, leftW - pad - 2));
 
     // Right half: Much Larger Public Face-Up Discard Pile!
     const rx = x + leftW + 4;

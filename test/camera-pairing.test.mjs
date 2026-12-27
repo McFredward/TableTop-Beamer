@@ -30,3 +30,23 @@ test("renewing a setup command invalidates the old token and expired tokens can'
   const expired = createCameraPairing({ setAddress: fail, lifetimeMs: -1 });
   assert.equal(await expired.accept("192.0.2.81", expired.issue().token), 403);
 });
+
+test("same-PC local pairing persists 127.0.0.1, normalizes IPv6 ::1, and invalidates pending remote invites", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "ttb-camera-pair-local-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "camera.json");
+  const seen = [];
+  const pairing = createCameraPairing({ file, setAddress: (address) => seen.push(address) });
+
+  // Issue a remote invite, then switch to local PC pairing -> remote invite must be invalidated
+  const { token } = pairing.issue();
+  assert.equal(await pairing.pairLocal(), 204);
+  assert.equal(readPairedCameraAddress(file), "127.0.0.1");
+  assert.deepEqual(seen, ["127.0.0.1"]);
+  assert.equal(await pairing.accept("192.0.2.81", token), 403);
+
+  // Token acceptance from IPv6 loopback ::1 normalizes cleanly to 127.0.0.1
+  const localToken = pairing.issue().token;
+  assert.equal(await pairing.accept("::1", localToken), 204);
+  assert.equal(readPairedCameraAddress(file), "127.0.0.1");
+});

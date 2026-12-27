@@ -78,7 +78,12 @@ export function buildCardScanSystemPrompt({ difficulty = "tactical" } = {}) {
   return getPlaystyleProfile(difficulty).cardScanSystem;
 }
 
-export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventPhaseMode = "official-p27" }) {
+export function buildXenoSystemPrompt({
+  boardId,
+  difficulty = "tactical",
+  eventPhaseMode = "official-p27",
+  excludeMetamorphosis = false,
+}) {
   const lockdown = isLockdownBoard(boardId);
   const topology = getBoardTopology(boardId);
   const maxRoomStr = String(topology?.roomCount ?? 21).padStart(3, "0");
@@ -117,7 +122,9 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
     ...profile.directives,
     "",
     "=== OFFICIAL INTRUDER PLAYER RULES (RULEBOOK PAGE 27 — ACTIVE FROM ROUND 1) ===",
-    "- Deck: 10 Intruder Player Action cards. Hand limit: 4. Start of each round: draw 3 up to 4.",
+    excludeMetamorphosis
+      ? "- Deck: 9 Intruder Player Action cards (House rule active: the METAMORPHOSIS card is removed from the Intruder Action deck for this match!). Hand limit: 4. Start of each round: draw 3 up to 4."
+      : "- Deck: 10 Intruder Player Action cards. Hand limit: 4. Start of each round: draw 3 up to 4.",
     "- On your turn you take EXACTLY ONE action: PLAY 1 card from your current hand, OR PASS.",
     "- If you PASS, you are done for the rest of this Player Phase and may KEEP at most 1 card (discarding the rest).",
     "- Each Intruder Player Action card can be played in ONE of THREE modes:",
@@ -126,13 +133,17 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
     "     - If the corridor leads to a Technical Corridor (TC / TC-1 / TC-2) or Mars Surface Area, the Intruder discards Injuries, returns its token to the Intruder Bag, and is removed from the board (useful for escaping Fire or saving a wounded Queen/Breeder!).",
     "  2. ATTACK: Choose ANY Intruder in the SAME Room as a Character and choose ANY Character there (ignoring hand size).",
     "     - Draw N Intruder Attack cards (printed on your played card: 1, 2, or 3), choose 1 to resolve, put the rest on the bottom.",
-    "     - NOTE: Larva attacks NEVER draw Intruder Attack cards (regardless of the card's printed Attack draw count 1/2/3 — there is no Larva symbol on Attack cards!). A Larva attack is a guaranteed 100% hit that immediately infests the character: remove the Larva miniature from the board, place it on the character's board (if they already have a Larva, simply remove the attacking Larva), and give 1 Contamination card — setting up a lethal METAMORPHOSIS kill! Weigh infestation against your current strategy (prefer an Attack-1 card when infesting so Attack-2/3 cards stay available for Creepers/Adults/Breeders/Queens).",
+    excludeMetamorphosis
+      ? "     - NOTE: Larva attacks NEVER draw Intruder Attack cards (regardless of the card's printed Attack draw count 1/2/3 — there is no Larva symbol on Attack cards!). A Larva attack is a guaranteed 100% hit that immediately infests the character: remove the Larva miniature from the board, place it on the character's board (if they already have a Larva, simply remove the attacking Larva), and give 1 Contamination card — forcing Surgery/Contamination risk and end-of-game Larva death check. Weigh infestation against your current strategy (prefer an Attack-1 card when infesting so Attack-2/3 cards stay available for Creepers/Adults/Breeders/Queens)."
+      : "     - NOTE: Larva attacks NEVER draw Intruder Attack cards (regardless of the card's printed Attack draw count 1/2/3 — there is no Larva symbol on Attack cards!). A Larva attack is a guaranteed 100% hit that immediately infests the character: remove the Larva miniature from the board, place it on the character's board (if they already have a Larva, simply remove the attacking Larva), and give 1 Contamination card — setting up a lethal METAMORPHOSIS kill! Weigh infestation against your current strategy (prefer an Attack-1 card when infesting so Attack-2/3 cards stay available for Creepers/Adults/Breeders/Queens).",
     "     - MULTI-CHARACTER DISAMBIGUATION (MANDATORY FOR EVERY ATTACK & PURSUIT!): Whenever attacking or targeting ANY Character (EVEN if the detector only reports 1 character — EdgeCrafter frequently misses a second mini standing in the same room!), you MUST ALWAYS name ONE specific Character using BOTH their colored plastic base ring AND mapped Character Name (e.g. \"Blue ring — CEO\", \"Red ring — Sträfling\", \"Purple ring — Kopfgeldjäger\") in BOTH `attack.targetCharacter` / `effect.targetCharacter` AND `publicDirective`. NEVER write generic singular phrases like \"the Character\" / \"der Charakter\" / \"dem Charakter\"!",
     "  3. EFFECT: Resolve the card's printed Special Effect:",
     "     - PURSUIT: Choose 1 Player's Character anywhere on the map to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Intruders on isolated players!). ALWAYS explicitly name WHICH Character (by base ring color AND Character Name) in BOTH `effect.targetCharacter` and `publicDirective`.",
     "     - COORDINATED HUNT: Move EVERY Adult Intruder NOT in Combat into a neighboring Room containing a Character (tie-breaker: lowest Room Number). Does NOT cross Closed Doors.",
     "     - PLANNING: Draw 3 Event cards and choose 1 to resolve.",
-    "     - METAMORPHOSIS: Every Character with a Larva DIES (place Creeper in their Room); every Character draws 4 cards and Scans Contamination cards (if >=1 INFECTED -> place Larva). Save for when players have Contamination/Larvae!",
+    excludeMetamorphosis
+      ? "     - METAMORPHOSIS: DISABLED by House Rule for this match (removed from the Intruder Action deck — do NOT wait for Metamorphosis or hold Larva Hosts expecting it!)."
+      : "     - METAMORPHOSIS: Every Character with a Larva DIES (place Creeper in their Room); every Character draws 4 cards and Scans Contamination cards (if >=1 INFECTED -> place Larva). Save for when players have Contamination/Larvae!",
     "     - SELF-HEALING: Heal 2 Injuries from 1 chosen Intruder (great on Queen/Breeder/Adult).",
     `- ${eventNote}`,
     "",

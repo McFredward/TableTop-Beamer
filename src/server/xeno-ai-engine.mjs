@@ -22,6 +22,7 @@ import {
   mergeTacticalMemory,
   normalizeXenoAiConfig,
   normalizeXenoAiHudLayout,
+  syncMatchMetamorphosisRule,
   validateXenoDecision,
 } from "../app/lib/domain/xeno-ai.js";
 import { getAttackCard, getEventCard } from "../app/lib/domain/xeno-ai-cards.js";
@@ -362,14 +363,19 @@ export function createXenoAiEngine({
     if (!match || match.boardId !== boardId) {
       match = createInitialXenoMatch({ boardId, config: cfg, random, now: now() });
     } else {
-      match = {
-        ...match,
-        rules: {
-          eventPhaseMode: cfg.eventPhaseMode,
-          cardChoiceMode: cfg.cardChoiceMode,
-          difficulty: cfg.difficulty,
+      match = syncMatchMetamorphosisRule(
+        {
+          ...match,
+          rules: {
+            eventPhaseMode: cfg.eventPhaseMode,
+            cardChoiceMode: cfg.cardChoiceMode,
+            difficulty: cfg.difficulty,
+            excludeMetamorphosis: Boolean(match.rules?.excludeMetamorphosis),
+          },
         },
-      };
+        cfg.excludeMetamorphosis,
+        { random },
+      );
     }
     return match;
   }
@@ -798,15 +804,20 @@ export function createXenoAiEngine({
       if (!found) {
         throw new Error(`Saved session "${sessionId}" not found for board "${target}".`);
       }
-      match = {
-        ...cloneObj(found),
-        rules: {
-          eventPhaseMode: cfg.eventPhaseMode,
-          cardChoiceMode: cfg.cardChoiceMode,
-          difficulty: cfg.difficulty,
+      match = syncMatchMetamorphosisRule(
+        {
+          ...cloneObj(found),
+          rules: {
+            eventPhaseMode: cfg.eventPhaseMode,
+            cardChoiceMode: cfg.cardChoiceMode,
+            difficulty: cfg.difficulty,
+            excludeMetamorphosis: Boolean(found.rules?.excludeMetamorphosis),
+          },
+          updatedAt: now(),
         },
-        updatedAt: now(),
-      };
+        cfg.excludeMetamorphosis,
+        { random },
+      );
       lastTurnUndoSnapshot = null;
     } else if (startNew) {
       if (match) upsertSavedSession(match);
@@ -1123,23 +1134,32 @@ export function createXenoAiEngine({
         });
       }
 
-      // Keep match rules synced with latest board config so mid-match playstyle switches take effect immediately
-      if (match.rules?.difficulty !== cfg.difficulty || match.rules?.eventPhaseMode !== cfg.eventPhaseMode) {
-        match = {
-          ...match,
-          rules: {
-            ...(match.rules ?? {}),
-            difficulty: cfg.difficulty,
-            eventPhaseMode: cfg.eventPhaseMode,
-            cardChoiceMode: cfg.cardChoiceMode,
+      // Keep match rules synced with latest board config so mid-match playstyle / house-rule switches take effect immediately
+      if (
+        match.rules?.difficulty !== cfg.difficulty
+        || match.rules?.eventPhaseMode !== cfg.eventPhaseMode
+        || Boolean(match.rules?.excludeMetamorphosis) !== Boolean(cfg.excludeMetamorphosis)
+      ) {
+        match = syncMatchMetamorphosisRule(
+          {
+            ...match,
+            rules: {
+              ...(match.rules ?? {}),
+              difficulty: cfg.difficulty,
+              eventPhaseMode: cfg.eventPhaseMode,
+              cardChoiceMode: cfg.cardChoiceMode,
+            },
           },
-        };
+          cfg.excludeMetamorphosis,
+          { random },
+        );
       }
 
       const systemPrompt = buildXenoSystemPrompt({
         boardId,
         difficulty: cfg.difficulty,
         eventPhaseMode: cfg.eventPhaseMode,
+        excludeMetamorphosis: Boolean(cfg.excludeMetamorphosis),
       });
 
       let validationErrors = null;
@@ -1692,23 +1712,32 @@ export function createXenoAiEngine({
         closeUpImageBase64,
       });
       const canUndo = Boolean(lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === match.matchId);
-      // Keep match rules synced with latest board config so mid-match playstyle switches take effect immediately
-      if (match.rules?.difficulty !== cfg.difficulty || match.rules?.eventPhaseMode !== cfg.eventPhaseMode) {
-        match = {
-          ...match,
-          rules: {
-            ...(match.rules ?? {}),
-            difficulty: cfg.difficulty,
-            eventPhaseMode: cfg.eventPhaseMode,
-            cardChoiceMode: cfg.cardChoiceMode,
+      // Keep match rules synced with latest board config so mid-match playstyle / house-rule switches take effect immediately
+      if (
+        match.rules?.difficulty !== cfg.difficulty
+        || match.rules?.eventPhaseMode !== cfg.eventPhaseMode
+        || Boolean(match.rules?.excludeMetamorphosis) !== Boolean(cfg.excludeMetamorphosis)
+      ) {
+        match = syncMatchMetamorphosisRule(
+          {
+            ...match,
+            rules: {
+              ...(match.rules ?? {}),
+              difficulty: cfg.difficulty,
+              eventPhaseMode: cfg.eventPhaseMode,
+              cardChoiceMode: cfg.cardChoiceMode,
+            },
           },
-        };
+          cfg.excludeMetamorphosis,
+          { random },
+        );
       }
 
       const systemPrompt = buildXenoSystemPrompt({
         boardId,
         difficulty: cfg.difficulty,
         eventPhaseMode: cfg.eventPhaseMode,
+        excludeMetamorphosis: Boolean(cfg.excludeMetamorphosis),
       });
       const userPrompt = buildXenoChatPrompt({
         state: match,
@@ -2122,6 +2151,13 @@ export function createXenoAiEngine({
     triggerAudioTest,
     getVoiceStatus,
     onBoardChanged() {
+      if (match?.boardId) {
+        const cfg = boardConfigFor(match.boardId);
+        if (cfg && Boolean(match.rules?.excludeMetamorphosis) !== Boolean(cfg.excludeMetamorphosis)) {
+          match = syncMatchMetamorphosisRule(match, cfg.excludeMetamorphosis, { random });
+          void persist();
+        }
+      }
       broadcast("xeno-ai-board-change");
     },
   };

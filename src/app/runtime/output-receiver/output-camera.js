@@ -23,7 +23,7 @@ const classicHighResRelaxedCameraConstraints = {
   video: {
     width: { ideal: 3840, max: 3840 },
     height: { ideal: 2160, max: 2160 },
-    frameRate: { ideal: 15, max: 30 },
+    frameRate: { ideal: 15 },
   },
 };
 const classicFallbackCameraConstraints = {
@@ -104,7 +104,7 @@ function sendFrame(worker, frame, options, signal) {
   });
 }
 
-const VIRTUAL_OR_ISP_CAMERA_RE = /\b(bcm2835|pispbe|rp1-cfe|rpi-hevc|hevc-dec|unicam|v4l2loopback|dummy)\b/i;
+const VIRTUAL_OR_ISP_CAMERA_RE = /\b(bcm2835|pispbe|rp1-cfe|rpi-hevc|hevc-dec|unicam|v4l2loopback|dummy|obs virtual camera|virtual camera|snap camera|manycam)\b/i;
 
 export async function openBoardCameraStream(mediaDevices = navigator.mediaDevices, { highResMode = false } = {}) {
   if (!mediaDevices?.getUserMedia) {
@@ -195,13 +195,12 @@ async function fetchOutputCameraConfig() {
 }
 
 export async function bootOutputCamera() {
-  const initialCfg = await fetchOutputCameraConfig();
-  if (!initialCfg?.enabled) return;
-
-  let currentFps = Math.max(1, Math.min(MAX_UPLOAD_FPS, Number(initialCfg.fps) || 10));
-  let serverHighRes = Boolean(initialCfg.highRes);
+  let configEnabled = false;
+  let currentFps = 10;
+  let serverHighRes = false;
   let calibratingHighRes = false;
   const isHighResEffective = () => serverHighRes || calibratingHighRes;
+  const isLocalHost = ["localhost", "127.0.0.1", "[::1]"].includes(window.location?.hostname || "");
   window.addEventListener("tt-beamer:camera-high-res", (ev) => {
     if (typeof ev?.detail?.highRes === "boolean") {
       calibratingHighRes = ev.detail.highRes;
@@ -214,6 +213,7 @@ export async function bootOutputCamera() {
   let lastReportedKey = null;
   let consecutiveOpenFailures = 0;
   function reportStatus(detail, meta = {}) {
+    if (!configEnabled) return;
     const cleaned = detail ? String(detail).trim().slice(0, 240) : "";
     const errorName = typeof meta.errorName === "string" ? meta.errorName.slice(0, 64) : "";
     const videoInputCount = Number.isInteger(meta.videoInputCount) ? meta.videoInputCount : null;
@@ -239,7 +239,7 @@ export async function bootOutputCamera() {
       const nextHighRes = res.headers.get("X-Camera-High-Res");
       if (nextHighRes !== null) serverHighRes = nextHighRes === "1";
       if (res.headers.get("X-Camera-Healing") === "1" && !status.hidden) {
-        message.textContent = "Board camera unavailable — auto-healing camera on Pi…";
+        message.textContent = "Board camera unavailable — auto-healing camera on output host…";
       }
     }).catch(() => {});
   }
@@ -248,15 +248,6 @@ export async function bootOutputCamera() {
     retry.hidden = !canRetry;
     status.hidden = !text;
     reportStatus(serverDetail, meta);
-  }
-
-  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    show("The board camera needs a trusted connection in Chromium.");
-    return;
-  }
-  if (!window.ImageCapture || !window.OffscreenCanvas) {
-    show("This browser cannot capture the board camera. Open this page in Chromium.");
-    return;
   }
 
   let active;
@@ -273,12 +264,25 @@ export async function bootOutputCamera() {
     }
   }
 
+  function stopCameraCapture() {
+    clearRetryTimer();
+    clearTimeout(timer);
+    if (active) {
+      active.abort();
+      active = null;
+    }
+    waitingForDevice = false;
+    message.textContent = "";
+    retry.hidden = true;
+    status.hidden = true;
+  }
+
   function scheduleAutoRetry(delay = retryDelayMs) {
     clearRetryTimer();
-    if (document.hidden) return;
+    if (document.hidden || !configEnabled) return;
     retryTimer = setTimeout(() => {
       retryTimer = null;
-      if (!active && !document.hidden) start();
+      if (configEnabled && !active && !document.hidden) start();
     }, delay);
     retryDelayMs = Math.min(MAX_RETRY_MS, Math.round(retryDelayMs * 1.5));
   }
@@ -296,22 +300,22 @@ export async function bootOutputCamera() {
     const name = error?.name || "";
     const msg = String(error?.message || "");
     if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-      return "Camera permission denied in Chromium on the Pi.";
+      return "Camera permission denied in the /output/ browser.";
     }
     if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-      return "No USB board camera detected on the Pi (retrying automatically…).";
+      return "No USB board camera detected (retrying automatically…).";
     }
     if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") {
-      return "Board camera device busy on the Pi (retrying automatically…).";
+      return "Board camera device busy (retrying automatically…).";
     }
     if (name === "CameraFrozenError" || /camera image frozen/i.test(msg)) {
-      return "Board camera image frozen on the Pi — restarting USB capture…";
+      return "Board camera image frozen — restarting USB capture…";
     }
     if (name === "CameraCaptureTimeoutError" || /grabFrame timed out|takePhoto timed out/i.test(msg)) {
       return `Board camera capture hung (${msg || name}) — restarting USB capture…`;
     }
     if (name === "CameraTrackMutedError" || /track stayed muted/i.test(msg)) {
-      return "Board camera video track stayed muted on the Pi — restarting USB capture…";
+      return "Board camera video track stayed muted — restarting USB capture…";
     }
     if (/timed out|timeout|upload|Failed to fetch|NetworkError/i.test(msg)) {
       return `Camera stream slowed (${msg || name || "timeout"}, retrying automatically…).`;
@@ -319,14 +323,28 @@ export async function bootOutputCamera() {
     return `Camera stream interrupted (${name || msg || "error"}, retrying automatically…).`;
   }
 
+  function checkBrowserCameraSupport() {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      const port = window.location?.port ? `:${window.location.port}` : "";
+      show(`The board camera needs a trusted connection (on this PC, open http://localhost${port}/output/).`);
+      return false;
+    }
+    if (!window.ImageCapture || !window.OffscreenCanvas) {
+      show("This browser cannot capture the board camera. Open /output/ in Chrome, Edge, or Chromium.");
+      return false;
+    }
+    return true;
+  }
+
   function start() {
-    if (active) return;
+    if (!configEnabled || active) return;
+    if (!checkBrowserCameraSupport()) return;
     clearRetryTimer();
     const controller = new AbortController();
     const { signal } = controller;
     active = controller;
     waitingForDevice = false;
-    show("Allow access to the board camera in Chromium.");
+    show("Allow access to the board camera in this browser.");
 
     void (async () => {
       let stream;
@@ -376,11 +394,11 @@ export async function bootOutputCamera() {
           else consecutiveOpenFailures = 0;
           console.warn("[output-camera]", error);
           const errName = error?.name || "CameraStreamError";
-          const healRequested = hwErr && consecutiveOpenFailures >= 2;
+          const healRequested = !isLocalHost && hwErr && consecutiveOpenFailures >= 2;
           show(
             healRequested
-              ? "Board camera unavailable — requesting automatic Pi camera recovery…"
-              : (hwErr ? "Board camera unavailable. Check the USB connection and Chromium camera permission." : "Camera stream reconnecting…"),
+              ? "Board camera unavailable — requesting automatic camera recovery…"
+              : (hwErr ? "Board camera unavailable. Check the USB connection and browser camera permission." : "Camera stream reconnecting…"),
             true,
             describeCameraError(error),
             {
@@ -473,10 +491,8 @@ export async function bootOutputCamera() {
                 serverHighRes = nextHighRes;
               }
               if (httpStatus === 403) {
-                controller.abort();
-                active = null;
-                show("", false, "Pi IP is not paired for camera uploads.");
-                scheduleAutoRetry(8000);
+                configEnabled = false;
+                stopCameraCapture();
                 return;
               }
               // When switching between classic board (4K low-FPS) and wargame live-track (1080p fast)
@@ -534,11 +550,11 @@ export async function bootOutputCamera() {
         console.warn("[output-camera]", error);
         const errName = error?.name || "CameraOpenError";
         const hwErr = isHardwareCameraError(error);
-        const healRequested = hwErr && consecutiveOpenFailures >= 2;
+        const healRequested = !isLocalHost && hwErr && consecutiveOpenFailures >= 2;
         show(
           healRequested
-            ? "Board camera unavailable — requesting automatic Pi camera recovery…"
-            : "Board camera unavailable. Check the USB connection and Chromium camera permission.",
+            ? "Board camera unavailable — requesting automatic camera recovery…"
+            : "Board camera unavailable. Check the USB connection and browser camera permission.",
           true,
           describeCameraError(error),
           {
@@ -555,18 +571,42 @@ export async function bootOutputCamera() {
     })();
   }
 
+  async function syncOutputCameraConfig() {
+    try {
+      const cfg = await fetchOutputCameraConfig();
+      const nextEnabled = Boolean(cfg?.enabled);
+      if (nextEnabled) {
+        currentFps = Math.max(1, Math.min(MAX_UPLOAD_FPS, Number(cfg.fps) || currentFps || 10));
+        serverHighRes = Boolean(cfg.highRes);
+      }
+      if (nextEnabled && !configEnabled) {
+        configEnabled = true;
+        retryDelayMs = INITIAL_RETRY_MS;
+        lastReportedKey = null;
+        if (!document.hidden) start();
+      } else if (!nextEnabled && configEnabled) {
+        configEnabled = false;
+        stopCameraCapture();
+      }
+    } catch {}
+  }
+
   retry.addEventListener("click", () => {
     retryDelayMs = INITIAL_RETRY_MS;
-    start();
+    if (configEnabled) start();
+    else void syncOutputCameraConfig();
   });
-  navigator.mediaDevices.addEventListener("devicechange", () => {
-    if ((waitingForDevice || !active) && !document.hidden) {
+  navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+    if (configEnabled && (waitingForDevice || !active) && !document.hidden) {
       retryDelayMs = INITIAL_RETRY_MS;
       start();
     }
   });
+  window.addEventListener("tt-beamer:camera-config-changed", () => {
+    void syncOutputCameraConfig();
+  });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !active) {
+    if (!document.hidden && configEnabled && !active) {
       retryDelayMs = INITIAL_RETRY_MS;
       start();
     }
@@ -578,7 +618,7 @@ export async function bootOutputCamera() {
     active = null;
   });
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted && restartOnShow) start();
+    if (event.persisted && restartOnShow && configEnabled) start();
   });
-  start();
+  await syncOutputCameraConfig();
 }

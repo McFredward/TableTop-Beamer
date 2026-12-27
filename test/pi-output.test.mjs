@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -295,7 +296,8 @@ test("openBoardCameraStream falls back across constraints and prioritizes physic
   assert.equal(attempted[0]?.video?.width?.ideal, 1920);
   assert.equal(attempted[2]?.video?.deviceId?.exact, "usb-svpro-4k");
 
-  // Classic high-res board mode must cap V4L2 frameRate to <= 5 FPS so Raspberry Pi never opens 4K @ 30 FPS!
+  // Classic high-res board mode must cap V4L2 frameRate to <= 5 FPS first, then fall back cleanly
+  // to relaxed 4K (15/30/60fps UVC/HDMI cameras on Pi, Linux PC, and Windows) before 1080p!
   const classicAttempted = [];
   const classicMock = {
     async getUserMedia(constraints) {
@@ -307,9 +309,75 @@ test("openBoardCameraStream falls back across constraints and prioritizes physic
   assert.equal(classicAttempted[0]?.video?.width?.ideal, 3840);
   assert.equal(classicAttempted[0]?.video?.height?.ideal, 2160);
   assert.equal(classicAttempted[0]?.video?.frameRate?.max, 5);
+
+  // Simulate 32e4:0678 / 30fps-or-60fps-only 4K camera rejecting max:5 with OverconstrainedError
+  const relaxedAttempted = [];
+  const relaxedMock = {
+    async getUserMedia(constraints) {
+      relaxedAttempted.push(constraints);
+      if (constraints?.video?.frameRate?.max === 5) {
+        const err = new Error("frameRate max 5 unsupported");
+        err.name = "OverconstrainedError";
+        throw err;
+      }
+      return { getVideoTracks: () => [{ label: "HDMI 4K Capture" }] };
+    },
+  };
+  const relaxedOpened = await openBoardCameraStream(relaxedMock, { highResMode: true });
+  assert.equal(relaxedOpened.deviceLabel, "HDMI 4K Capture");
+  assert.equal(relaxedAttempted.length, 2);
+  assert.equal(relaxedAttempted[1]?.video?.width?.ideal, 3840);
+  assert.equal(relaxedAttempted[1]?.video?.height?.ideal, 2160);
+  assert.equal(relaxedAttempted[1]?.video?.frameRate?.ideal, 15);
+  assert.equal(relaxedAttempted[1]?.video?.frameRate?.max, undefined);
+
+  // Virtual cameras (OBS Virtual Camera) on Windows/Linux must be deprioritized below physical USB cameras
+  const winAttempted = [];
+  const winMock = {
+    async getUserMedia(constraints) {
+      winAttempted.push(constraints);
+      if (constraints?.video?.deviceId?.exact === "usb-brio-4k") {
+        return { getVideoTracks: () => [{ label: "Logitech BRIO 4K" }] };
+      }
+      const err = new Error("NotReadableError");
+      err.name = "NotReadableError";
+      throw err;
+    },
+    async enumerateDevices() {
+      return [
+        { kind: "videoinput", deviceId: "obs-virt", label: "OBS Virtual Camera" },
+        { kind: "videoinput", deviceId: "usb-brio-4k", label: "Logitech BRIO 4K" },
+      ];
+    },
+  };
+  const winOpened = await openBoardCameraStream(winMock);
+  assert.equal(winOpened.deviceLabel, "Logitech BRIO 4K");
+  assert.equal(winAttempted[2]?.video?.deviceId?.exact, "usb-brio-4k");
 });
 
-test("setup-pi-output.sh checks live camera streaming on --remote and supports 5-stage USB/hub/xHCI self-healing & self-update", async () => {
+test("recoverCameraAfterFailure never attempts SSH recovery against loopback (same-PC Windows/Linux mode)", async t => {
+  const folder = await mkdtemp(join(tmpdir(), "ttb-pi-loopback-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const stateFile = join(folder, "state.json");
+  await writeFile(stateFile, JSON.stringify({
+    address: "127.0.0.1",
+    username: "localuser",
+    fingerprint: "SHA256:" + "d".repeat(43),
+    launchKey: "fixture-key",
+  }));
+  let sshCalled = false;
+  const pi = createPiOutput({
+    stateFile,
+    configuredAddress: () => "127.0.0.1",
+    networksFor: () => [{ includes: () => true }],
+    start: async () => { sshCalled = true; return {}; },
+  });
+  assert.equal(pi.recoverCameraAfterFailure("127.0.0.1", "192.168.0.16", 4173, { isStreaming: () => false }), undefined);
+  assert.equal(pi.recoverCameraAfterFailure("::ffff:127.0.0.1", "192.168.0.16", 4173, { isStreaming: () => false }), undefined);
+  assert.equal(sshCalled, false);
+});
+
+test("setup-pi-output.sh, pi-output.mjs, and output-camera.js support Raspberry Pi, generic Linux PCs, USB3 LPM quirks, and live local camera switching", async () => {
   const scriptPath = join(process.cwd(), "scripts/setup-pi-output.sh");
   const script = await readFile(scriptPath, "utf8");
   assert.match(script, /^# TT-BEAMER-PI-LAUNCHER-V\d+/m);
@@ -320,9 +388,149 @@ test("setup-pi-output.sh checks live camera streaming on --remote and supports 5
   assert.match(script, /find_safe_usb_reset_targets\(\)/);
   assert.match(script, /disable_camera_usb_autosuspend\(\)/);
   assert.match(script, /99-tt-beamer-camera-power\.rules/);
+  assert.match(script, /99-tt-beamer-wifi-powersave\.conf/);
+  assert.match(script, /usbcore\.quirks=/);
+  assert.match(script, /99-tt-beamer-camera-quirks\.conf/);
+  assert.match(script, /\/sys\/class\/net\/\*\/wireless/);
+  assert.match(script, /google-chrome/);
+  assert.match(script, /Audio: default/);
+  assert.match(script, /\[\[ \$\(uname -s\) == Linux \]\]/);
+  assert.doesNotMatch(script, /does not point to a Raspberry Pi/i, "Launcher must not hard-reject non-Pi Linux PCs");
   assert.match(script, /uhubctl -a cycle/);
   assert.match(script, /subtree_is_safe/);
   assert.match(script, /safeControllers/);
   assert.match(script, /heal_usb_camera\(\)/);
   assert.match(script, /camera_streaming == true/, "Fast-path exit on --remote must require live streaming camera");
+
+  // Verify pi-output.mjs parses generic Linux PC Display (e.g. DP-1 / default) and Audio: default
+  const piOutputSrc = await readFile(join(process.cwd(), "src/server/pi-output.mjs"), "utf8");
+  assert.match(piOutputSrc, /Audio: \(ready\|default\|no-display\|unavailable\)/);
+  assert.match(piOutputSrc, /Display: \(\[A-Za-z0-9\._-\]\+\)/);
+
+  // Verify output-camera.js uses grabFrame (no takePhoto EP0 thrashing), closes late ImageBitmaps,
+  // bounds openBoardCameraStream with timeout, and reacts to tt-beamer:camera-config-changed!
+  const outputCamSrc = await readFile(join(process.cwd(), "src/app/runtime/output-receiver/output-camera.js"), "utf8");
+  assert.doesNotMatch(outputCamSrc, /capture\.takePhoto\s*\(/, "Must not hammer takePhoto() on bStillCaptureMethod=0 USB cameras");
+  assert.match(outputCamSrc, /capture\.grabFrame\s*\(/);
+  assert.match(outputCamSrc, /lateBitmap\?\.close\?\.\(\)/);
+  assert.match(outputCamSrc, /OPEN_STREAM_TIMEOUT_MS/);
+  assert.match(outputCamSrc, /tt-beamer:camera-config-changed/);
+});
+
+test("Live server E2E: same-PC /output/ + camera pairing notifies open /output/ WS, accepts 4K upload, and enables auto-calibration", async (t) => {
+  const port = 15300 + Math.floor(Math.random() * 400);
+  const tmpDir = await mkdtemp(join(tmpdir(), "ttb-local-cam-e2e-"));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+
+  const server = spawn(process.execPath, ["server.mjs"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(port),
+      TT_BEAMER_SSR_AUTOSTART: "0",
+      TT_BEAMER_LIVE_LOG_PATH: join(tmpDir, "live.jsonl"),
+      TT_BEAMER_PAIRED_CAMERA_PATH: join(tmpDir, "runtime-output-camera.json"),
+      TT_BEAMER_XENO_STATE_PATH: join(tmpDir, "runtime-xeno-ai.json"),
+      TT_BEAMER_XENO_DISABLE_CLI_PROBE: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    try { server.kill("SIGTERM"); } catch {}
+  });
+
+  const base = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 12_000;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${base}/api/health`);
+      if (r.ok) break;
+    } catch {}
+    await new Promise(r => setTimeout(r, 150));
+  }
+
+  // 1. Before pairing, /api/camera/output-config is disabled
+  const beforeCfg = await (await fetch(`${base}/api/camera/output-config`)).json();
+  assert.equal(beforeCfg.enabled, false);
+
+  // 2. Connect a real /output/ WebSocket client (simulating already-open projector tab on same Windows/Linux PC)
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/live/ws?role=final-output&calibration=1`);
+  t.after(() => { try { ws.close(); } catch {} });
+  let gotHello = false;
+  let gotConfigChanged = false;
+  const helloReady = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("WS live-hello timeout")), 5000);
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.type === "live-hello" && !gotHello) {
+        gotHello = true;
+        clearTimeout(timer);
+        resolve();
+      }
+      if (msg.type === "camera-config-changed") {
+        gotConfigChanged = true;
+      }
+    });
+    ws.addEventListener("error", () => reject(new Error("WS error")));
+  });
+  await helloReady;
+
+  // 3. Pair same-PC camera via POST /api/camera/pair-local
+  const pairRes = await fetch(`${base}/api/camera/pair-local`, {
+    method: "POST",
+    headers: { Origin: base },
+  });
+  assert.equal(pairRes.status, 200);
+  const pairBody = await pairRes.json();
+  assert.equal(pairBody.address, "127.0.0.1");
+  assert.equal(pairBody.local, true);
+  assert.match(pairBody.outputUrl, /^http:\/\/localhost:\d+\/output\/$/);
+
+  // Give WS a brief tick to deliver camera-config-changed
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(gotConfigChanged, true, "Already-open /output/ WS must receive camera-config-changed immediately");
+
+  // 4. Now /api/camera/output-config is enabled for this PC
+  const afterCfg = await (await fetch(`${base}/api/camera/output-config`)).json();
+  assert.equal(afterCfg.enabled, true);
+
+  // 5. Upload a 4K JPEG frame from this PC (simulating /output/ browser camera)
+  const jpeg4k = Buffer.from("ffd8ffc0000b0808700f0001011100ffd9", "hex");
+  const upRes = await fetch(`${base}/api/camera/frame`, {
+    method: "POST",
+    headers: {
+      Origin: base,
+      "Content-Type": "image/jpeg",
+      "Content-Length": String(jpeg4k.length),
+    },
+    body: jpeg4k,
+  });
+  assert.equal(upRes.status, 204);
+
+  // 6. Camera status reports streaming + localMode: true + 3840x2160, and latest.jpg returns exact bytes
+  const camStatus = await (await fetch(`${base}/api/camera/status`)).json();
+  assert.equal(camStatus.status, "streaming");
+  assert.equal(camStatus.localMode, true);
+  assert.equal(camStatus.frame.width, 3840);
+  assert.equal(camStatus.frame.height, 2160);
+
+  const latestRes = await fetch(`${base}/api/camera/latest.jpg`);
+  assert.equal(latestRes.status, 200);
+  assert.deepEqual(Buffer.from(await latestRes.arrayBuffer()), jpeg4k);
+
+  // 7. Auto-calibration starts cleanly using the same-PC /output/ WS + same-PC camera!
+  const calRes = await fetch(`${base}/api/calibration`, {
+    method: "POST",
+    headers: { Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "start", boardId: "nemesis-board-a" }),
+  });
+  assert.equal(calRes.status, 200);
+  const calBody = await calRes.json();
+  assert.ok(calBody.id);
+  // Cleanly abort calibration
+  await fetch(`${base}/api/calibration`, {
+    method: "POST",
+    headers: { Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "abort", id: calBody.id }),
+  });
 });

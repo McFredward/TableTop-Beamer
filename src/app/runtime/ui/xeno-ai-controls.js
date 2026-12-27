@@ -926,7 +926,7 @@ if (!isFinalOutput) {
       };
       setKpi("round", `R${m.round}`);
       setKpi("hand", `${m.handCount}/${m.handLimit}`);
-      setKpi("deck", `${m.deckCount}/10`);
+      setKpi("deck", `${m.deckCount}/${m.deckTotalCount ?? 10}`);
       setKpi("discard", String(m.discardCount));
     }
     if (dashPadBar) {
@@ -2720,6 +2720,25 @@ if (!isFinalOutput) {
       playstyleWrap.append(playstyleLbl, tooltip);
       rulesBox.append(playstyleWrap);
       bindHoverTooltipPosition(playstyleWrap, tooltip);
+
+      const metaLabel = document.createElement("label");
+      metaLabel.className = "inline-checkbox xeno-audio-check";
+      const metaCheck = document.createElement("input");
+      metaCheck.type = "checkbox";
+      metaCheck.dataset.xenoExcludeMetamorphosisToggle = "1";
+      metaCheck.checked = cfg.excludeMetamorphosis === true;
+      metaCheck.addEventListener("change", () => {
+        void patchConfig({ excludeMetamorphosis: metaCheck.checked });
+      });
+      const metaText = document.createElement("span");
+      metaText.className = "xeno-audio-check-text";
+      const metaStrong = document.createElement("strong");
+      metaStrong.textContent = "Remove \"Metamorphosis\" card from Intruder deck (optional)";
+      const metaSmall = document.createElement("small");
+      metaSmall.textContent = "House rule (off by default): removes the 1 Metamorphosis action card so the Intruder deck has 9 cards instead of 10 — preventing instant Larva kills and whole-crew Contamination scans.";
+      metaText.append(metaStrong, metaSmall);
+      metaLabel.append(metaCheck, metaText);
+      rulesBox.append(metaLabel);
 
       const makeCheck = (caption, checked, onChange) => {
         const lbl = document.createElement("label");

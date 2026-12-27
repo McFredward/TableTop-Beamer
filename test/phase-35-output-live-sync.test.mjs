@@ -259,3 +259,29 @@ test("long one-shot cameraSounds are not cut off at 10s while playing and finish
   sendSnapshot([sound]);
   assert.deepEqual(stopped, [{ id: sound.id, transition: { finish: true } }]);
 });
+
+test("camera-config-changed WebSocket envelope emits onCameraConfigChange and dispatches window event for live same-PC /output/ activation", async (t) => {
+  installBrowserGlobals();
+  const dispatched = [];
+  globalThis.window.dispatchEvent = (ev) => { dispatched.push(ev?.type); return true; };
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+
+  let socket;
+  globalThis.WebSocket = class extends EventTarget {
+    constructor() { super(); socket = this; }
+    close() {}
+  };
+  const { bootOutputLiveSync } = await import("../src/app/runtime/output-receiver/output-live-sync.js");
+  const live = bootOutputLiveSync({ logger: {} });
+  t.after(live.stop);
+
+  let callbackCount = 0;
+  live.onCameraConfigChange(() => { callbackCount += 1; });
+
+  socket.dispatchEvent(new MessageEvent("message", {
+    data: JSON.stringify({ type: "camera-config-changed" }),
+  }));
+
+  assert.equal(callbackCount, 1);
+  assert.deepEqual(dispatched, ["tt-beamer:camera-config-changed"]);
+});

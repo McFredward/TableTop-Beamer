@@ -12,7 +12,14 @@ function bootCameraPreview() {
   const overlay = document.getElementById("camera-preview-overlay");
   const overlayContext = overlay.getContext("2d");
   const status = document.getElementById("camera-preview-status");
+  const localActions = document.getElementById("camera-preview-local-actions");
+  const enableLocalBtn = document.getElementById("camera-preview-enable-local");
+  const openLocalOutputBtn = document.getElementById("camera-preview-open-output");
   const metrics = document.getElementById("camera-preview-metrics");
+  const isLocalDashboard = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  const localOutputUrl = () => isLocalDashboard
+    ? `${location.origin}/output/`
+    : `http://localhost${location.port ? `:${location.port}` : ""}/output/`;
   const modeButtons = [...dialog.querySelectorAll("[data-camera-mode]")];
   const panel = document.getElementById("camera-view-panel");
   const game = createGameReview();
@@ -47,6 +54,7 @@ function bootCameraPreview() {
   function showFrame(visible) {
     canvas.hidden = !visible;
     overlay.hidden = !visible || mode === "raw";
+    if (localActions && visible) localActions.hidden = true;
     zoom.setAvailable(visible);
   }
 
@@ -109,11 +117,19 @@ function bootCameraPreview() {
           const healHint = camStatus?.lastHealOutcome && /sign in once/i.test(camStatus.lastHealOutcome)
             ? " Open Projection → Pi control → Repair camera once to install USB camera healing on the Pi."
             : "";
+          if (localActions) {
+            localActions.hidden = !isLocalDashboard;
+            if (enableLocalBtn) {
+              enableLocalBtn.hidden = Boolean(camStatus?.localMode);
+            }
+          }
           setStatus(camStatus?.healing
-            ? "Board camera unavailable — auto-healing camera on the Pi…"
+            ? "Board camera unavailable — auto-healing camera on the output host…"
             : camStatus?.detail
               ? `Waiting for the board camera — ${camStatus.detail}${healHint}`
-              : `Waiting for the board camera. Check camera access in /output/ on the Pi.${healHint}`);
+              : camStatus?.localMode
+                ? "Waiting for the board camera on this PC. Open /output/ and allow camera access in the browser."
+                : `Waiting for the board camera. Check camera access in /output/ on your Pi, Linux PC, or enable this PC below.${healHint}`);
           delay = 750;
         }
       } catch {
@@ -155,6 +171,28 @@ function bootCameraPreview() {
     if (mode === "game") void requestObservations(active.signal);
     void refresh(active.signal);
   }
+
+  enableLocalBtn?.addEventListener("click", async () => {
+    enableLocalBtn.disabled = true;
+    setStatus("Enabling board camera on this PC…");
+    try {
+      const response = await fetch("/api/camera/pair-local", {
+        method: "POST",
+        signal: AbortSignal.timeout(4000),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || `Could not enable local camera (${response.status}).`);
+      enableLocalBtn.hidden = true;
+      setStatus("Enabled for this PC. Open /output/ and allow camera access in the browser.");
+    } catch (error) {
+      setStatus(error.message || "Could not enable the camera on this PC.");
+    } finally {
+      enableLocalBtn.disabled = false;
+    }
+  });
+  openLocalOutputBtn?.addEventListener("click", () => {
+    window.open(localOutputUrl(), "_blank", "noopener");
+  });
 
   trigger.addEventListener("click", () => {
     dialog.showModal();

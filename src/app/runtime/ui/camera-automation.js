@@ -117,9 +117,9 @@ function show(state) {
     cameraPreviewBtn.dataset.cameraAlert = camBroken ? (cam.healing ? "healing" : "error") : "";
     cameraPreviewBtn.title = camBroken
       ? (cam.healing
-          ? "Board camera unavailable — automatic Pi USB recovery running…"
+          ? "Board camera unavailable — automatic camera recovery running…"
           : cam.status === "frozen"
-            ? "Board camera image frozen — automatic Pi USB recovery running…"
+            ? "Board camera image frozen — automatic camera recovery running…"
             : "Board camera stream interrupted — automatic recovery running…")
       : "";
   }
@@ -128,9 +128,9 @@ function show(state) {
   if (enabled && camBroken) {
     label = cam.healing ? "Recovering camera" : (cam.status === "frozen" ? "Camera frozen!" : "Camera offline!");
     text = cam.healing
-      ? "Board camera unavailable — automatic Pi USB recovery is running…"
+      ? "Board camera unavailable — automatic camera recovery is running…"
       : cam.status === "frozen"
-        ? "Board camera image froze — automatic Pi USB recovery is running…"
+        ? "Board camera image froze — automatic camera recovery is running…"
         : "Board camera stream interrupted — waiting for automatic recovery…";
   } else if (state.phase === "model") {
     const modelPhases = models.map(model => model.phase);

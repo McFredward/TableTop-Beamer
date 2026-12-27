@@ -228,6 +228,7 @@ export function createXenoAiRouteHandler({
           ...(body?.eventPhaseMode !== undefined && { eventPhaseMode: body.eventPhaseMode }),
           ...(body?.cardChoiceMode !== undefined && { cardChoiceMode: body.cardChoiceMode }),
           ...(body?.difficulty !== undefined && { difficulty: body.difficulty }),
+          ...(body?.excludeMetamorphosis !== undefined && { excludeMetamorphosis: Boolean(body.excludeMetamorphosis) }),
           ...(body?.language !== undefined && { language: body.language }),
           boardHighlights: nextHighlights,
           ...(nextAudio && { audio: nextAudio }),

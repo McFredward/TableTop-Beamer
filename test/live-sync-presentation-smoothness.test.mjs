@@ -420,7 +420,7 @@ test("warmShipBreakup caches room Path2Ds and drawEmberSpray allocates zero Path
 test("server.mjs omits snapshot from state-dirty, encodes WS broadcasts once, and guards active presentations", () => {
   const serverSrc = readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
   assert.match(serverSrc, /type !== "state-dirty" \? \{ snapshot: liveSessionState\.snapshot \} : \{\}/);
-  assert.match(serverSrc, /if \(!encoded\) \{\s*encoded = encodeWebSocketTextFrame\(JSON\.stringify\(payload\)\);\s*\}\s*client\.socket\.write\(encoded\);/);
+  assert.match(serverSrc, /if \(!encoded\) \{\s*encoded = encodeWebSocketTextFrame\(JSON\.stringify\(payload\)\);\s*\}\s*(?:try \{\s*)?client\.socket\.write\(encoded\);/);
   assert.match(serverSrc, /function activeSuppressingPresentation\(/);
   assert.match(serverSrc, /presentationActive,/);
   assert.match(serverSrc, /RUNTIME_ONLY_MUTATIONS = new Set\(/);

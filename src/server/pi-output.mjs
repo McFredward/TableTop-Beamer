@@ -163,8 +163,8 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
             finish(null, { restarted: true, hostname, launchKey });
             return;
           }
-          const display = /^Display: (HDMI[-A0-9]+|none)$/m.exec(stdout)?.[1];
-          const audio = /^Audio: (ready|no-display|unavailable)(?: ([a-z0-9_.:-]+))?$/im.exec(stdout);
+          const display = /^Display: ([A-Za-z0-9._-]+)$/m.exec(stdout)?.[1];
+          const audio = /^Audio: (ready|default|no-display|unavailable)(?: ([a-z0-9_.:-]+))?$/im.exec(stdout);
           const repair = /^Repair: (ready|unavailable)$/m.exec(stdout)?.[1];
           const cameraMatch = /^Camera: (ready|healed|unavailable)(?: ([a-z0-9_./:-]+))?$/im.exec(stdout);
           if (privateKey && ((code === 0 && !audio) || stderr.includes("Invalid paired launch request."))) {
@@ -374,7 +374,7 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
     if (starting) return;
     if (typeof isStreaming === "function" && isStreaming()) return;
     const address = peer?.replace(/^::ffff:/i, "");
-    if (!isIPv4(address) || address !== configuredAddress()) return;
+    if (!isIPv4(address) || address === "127.0.0.1" || address !== configuredAddress()) return;
     const now = Date.now();
     if (!force && cameraHealAttempts >= maxAutoCameraHeals) return;
     if (!force && lastCameraHealAt > 0 && now - lastCameraHealAt < cameraHealCooldownMs) return;

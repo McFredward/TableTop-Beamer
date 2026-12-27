@@ -16,7 +16,7 @@ fail() {
 }
 
 use_pi_desktop() {
-  local session type
+  local session type xauth_cand
   while read -r session; do
     type=$(loginctl show-session "$session" -p Type --value)
     [[ $(loginctl show-session "$session" -p Active --value) == yes ]] || continue
@@ -24,7 +24,13 @@ use_pi_desktop() {
       x11)
         DISPLAY=$(loginctl show-session "$session" -p Display --value)
         [[ -n $DISPLAY ]] || continue
-        export DISPLAY XAUTHORITY="$HOME/.Xauthority"
+        export DISPLAY
+        for xauth_cand in "$HOME/.Xauthority" "$XDG_RUNTIME_DIR/gdm/Xauthority" "$XDG_RUNTIME_DIR"/xauth_*; do
+          if [[ -r $xauth_cand ]]; then
+            export XAUTHORITY="$xauth_cand"
+            break
+          fi
+        done
         unset WAYLAND_DISPLAY
         return
         ;;
@@ -38,51 +44,84 @@ use_pi_desktop() {
         done
         ;;
     esac
-  done < <(loginctl list-sessions --no-legend | awk -v uid="$(id -u)" '$2 == uid && $4 != "" {print $1}')
-  fail "Sign in to the Pi desktop with the same user name and try again."
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk -v uid="$(id -u)" '$2 == uid && $4 != "" {print $1}')
+  # Fallback for minimal Linux desktops / display managers where loginctl omits Active=yes
+  for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
+    if [[ -S $socket ]]; then
+      export WAYLAND_DISPLAY=${socket##*/}
+      unset DISPLAY
+      return
+    fi
+  done
+  if [[ -S /tmp/.X11-unix/X0 ]]; then
+    export DISPLAY=":0"
+    for xauth_cand in "$HOME/.Xauthority" "$XDG_RUNTIME_DIR/gdm/Xauthority" "$XDG_RUNTIME_DIR"/xauth_*; do
+      if [[ -r $xauth_cand ]]; then
+        export XAUTHORITY="$xauth_cand"
+        break
+      fi
+    done
+    unset WAYLAND_DISPLAY
+    return
+  fi
+  fail "Sign in to the Linux desktop with the same user name and try again."
 }
 
 enable_hdmi() {
   local info
   hdmi_display=
   if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
-    info=$(wlr-randr) || fail "Could not read the Pi’s Wayland display settings."
-    hdmi_display=$(awk '/^HDMI-[A0-9-]+ / && !found {print $1; found=1}' <<<"$info")
-    if [[ -n $hdmi_display ]]; then
-      wlr-randr --output "$hdmi_display" --on --preferred || fail "Could not enable HDMI on the Pi."
+    if command -v wlr-randr >/dev/null 2>&1; then
+      info=$(wlr-randr 2>/dev/null || true)
+      hdmi_display=$(awk '/^HDMI-[A0-9-]+ / && !found {print $1; found=1}' <<<"$info")
+      if [[ -n $hdmi_display ]]; then
+        wlr-randr --output "$hdmi_display" --on --preferred 2>/dev/null || true
+      else
+        hdmi_display=$(awk '/^[A-Za-z0-9._-]+ / && !found {print $1; found=1}' <<<"$info")
+      fi
     fi
-  else
-    info=$(xrandr --query) || fail "Could not read the Pi’s X11 display settings."
+  elif command -v xrandr >/dev/null 2>&1; then
+    info=$(xrandr --query 2>/dev/null || true)
     hdmi_display=$(awk '$1 ~ /^HDMI-([A-Z]-)?[0-9]+$/ && $2 == "connected" {
       if (!first) first = $1
       if ($3 == "primary") primary = $1
       if ($0 ~ /[0-9]+x[0-9]+\+[0-9]+\+[0-9]+/ && !active) active = $1
     } END {print (primary ? primary : active ? active : first)}' <<<"$info")
     if [[ -n $hdmi_display ]]; then
-      xrandr --output "$hdmi_display" --auto --primary || fail "Could not enable HDMI on the Pi."
-      # Disable X11 screensaver & DPMS blanking permanently so HDMI video + audio never sleep mid-game!
-      xset s off -dpms s noblank 2>/dev/null || true
-      xset s reset 2>/dev/null || true
+      xrandr --output "$hdmi_display" --auto --primary 2>/dev/null || true
+    else
+      # Non-HDMI Linux PC display (e.g. DisplayPort, eDP, DVI): keep active layout and report its output name.
+      hdmi_display=$(awk '$2 == "connected" {
+        if (!first) first = $1
+        if ($3 == "primary") primary = $1
+        if ($0 ~ /[0-9]+x[0-9]+\+[0-9]+\+[0-9]+/ && !active) active = $1
+      } END {print (primary ? primary : active ? active : first)}' <<<"$info")
     fi
+    # Disable X11 screensaver & DPMS blanking permanently (works on HDMI, DP, eDP on any Linux PC!).
+    xset s off -dpms s noblank 2>/dev/null || true
+    xset s reset 2>/dev/null || true
   fi
-  printf 'Display: %s\n' "${hdmi_display:-none}"
+  printf 'Display: %s\n' "${hdmi_display:-default}"
 }
 
 disable_wifi_power_save() {
-  # Raspberry Pi brcmfmac Wi-Fi power management causes periodic 30s-2min stalls & ECONNRESET
-  # dropouts during continuous WebRTC + camera streaming. Disable power_save immediately AND
-  # persistently in NetworkManager so reconnects/reboots never turn it back on.
-  local iface iw_bin nm_conf nm_content
+  # Linux Wi-Fi power management (especially Raspberry Pi brcmfmac, plus many Intel/Realtek PC chips)
+  # causes periodic 30s-2min stalls & ECONNRESET dropouts during continuous WebRTC + camera streaming.
+  # Dynamically discovers ALL wireless interfaces (wlan0, wlp2s0, wlo1, etc.) so it works on any Linux PC
+  # and safely no-ops on wired Ethernet hosts.
+  local wireless_dir iface iw_bin nm_conf nm_content has_wifi=false
   iw_bin=$(command -v iw || command -v /usr/sbin/iw || command -v /sbin/iw || true)
-  if [[ -n $iw_bin ]]; then
-    for iface in wlan0 wlan1; do
-      [[ -d /sys/class/net/$iface/wireless ]] || continue
+  for wireless_dir in /sys/class/net/*/wireless; do
+    [[ -d $wireless_dir ]] || continue
+    has_wifi=true
+    iface=$(basename "${wireless_dir%/wireless}")
+    if [[ -n $iw_bin ]]; then
       "$iw_bin" dev "$iface" set power_save off 2>/dev/null \
         || sudo -n "$iw_bin" dev "$iface" set power_save off 2>/dev/null \
         || true
-    done
-  fi
-  if [[ -d /etc/NetworkManager/conf.d ]] && sudo -n true 2>/dev/null; then
+    fi
+  done
+  if [[ $has_wifi == true && -d /etc/NetworkManager/conf.d ]] && sudo -n true 2>/dev/null; then
     nm_conf="/etc/NetworkManager/conf.d/99-tt-beamer-wifi-powersave.conf"
     nm_content="[connection]
 wifi.powersave = 2"
@@ -138,11 +177,21 @@ prepare_hdmi_audio() {
   local port card card_number selection id name volume attempt
   audio_sink=
   if [[ ! $hdmi_display =~ ^HDMI-([A-Z]-)?([1-9][0-9]*)$ ]]; then
-    printf 'Audio: no-display\n'
+    if [[ -e /proc/asound/vc4hdmi0 || -e /proc/asound/vc4hdmi1 ]]; then
+      printf 'Audio: no-display\n'
+    else
+      # Non-Pi Linux PC (DisplayPort/eDP/GNOME Wayland): keep default system audio sink untouched.
+      printf 'Audio: default\n'
+    fi
     return
   fi
   port=${BASH_REMATCH[2]}
   card="vc4hdmi$((port - 1))"
+  if [[ ! -e "/proc/asound/$card" ]]; then
+    # Non-Pi Linux PC (Intel/AMD/NVIDIA HDA HDMI audio): keep the system's default PipeWire/PulseAudio sink untouched.
+    printf 'Audio: default\n'
+    return
+  fi
   card_number=$(readlink "/proc/asound/$card" || true)
   card_number=${card_number##*card}
 
@@ -747,6 +796,12 @@ with open(tmp, "w", encoding="utf-8") as f:
 import os
 os.replace(tmp, path)
 PY
+      elif [[ -z $cmdline_file && -d /etc/modprobe.d && ${usb_speed:-0} =~ ^[0-9]+$ && ${usb_speed:-0} -ge 5000 ]]; then
+        local quirk_conf="/etc/modprobe.d/99-tt-beamer-camera-quirks.conf"
+        local quirk_line="options usbcore quirks=${vid}:${pid}:k"
+        if [[ ! -r $quirk_conf ]] || ! grep -Fq -- "${vid}:${pid}:k" "$quirk_conf" 2>/dev/null; then
+          printf '# TT-Beamer: disable USB 3.0 LPM on SuperSpeed UVC camera\n%s\n' "$quirk_line" | sudo -n tee "$quirk_conf" >/dev/null 2>&1 || true
+        fi
       fi
     fi
   fi
@@ -964,8 +1019,10 @@ elif "pi 3" in model_raw:
     model = "pi3"
 elif "zero 2" in model_raw:
     model = "piz2"
-else:
+elif "raspberry" in model_raw:
     model = "pi"
+else:
+    model = "linux"
 
 all_videos = sorted(glob.glob("/sys/class/video4linux/video*"))
 usb_videos = [v for v in all_videos if "/usb" in (os.path.realpath(os.path.join(v, "device")) if os.path.exists(os.path.join(v, "device")) else "").lower()]
@@ -1266,8 +1323,8 @@ fi
 
 [[ $origin =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "Use the TT-Beamer server address from the dashboard."
 if [[ $mode == restart ]]; then
-  [[ -r /proc/device-tree/model && $(tr -d '\000' </proc/device-tree/model) == Raspberry\ Pi* ]] ||
-    fail "This SSH connection does not point to a Raspberry Pi."
+  [[ $(uname -s) == Linux ]] ||
+    fail "This SSH connection does not point to a Linux output host."
   printf 'Host: %s\n' "$(hostname -s)"
   if sudo -n true 2>/dev/null; then
     nohup sh -c 'sleep 3; sync; sudo -n systemctl reboot || sudo -n reboot' </dev/null >/dev/null 2>&1 &
@@ -1278,21 +1335,21 @@ if [[ $mode == restart ]]; then
     printf 'Restart: scheduled\n'
     exit 0
   else
-    fail "The Pi user does not have permission to reboot automatically."
+    fail "This user does not have permission to reboot automatically."
   fi
 fi
 if [[ $mode == remote ]]; then
-  [[ -r /proc/device-tree/model && $(tr -d '\000' </proc/device-tree/model) == Raspberry\ Pi* ]] ||
-    fail "This SSH connection does not point to a Raspberry Pi."
+  [[ $(uname -s) == Linux ]] ||
+    fail "This SSH connection does not point to a Linux output host."
   self_update_paired_launcher "$@"
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
   use_pi_desktop
   curl -fsS --connect-timeout 3 --max-time 5 "$origin/api/camera/status" >/dev/null ||
-    fail "The Pi could not reach TT-Beamer on the PC. Check the network and Windows firewall."
+    fail "The Linux output host could not reach TT-Beamer on the server PC. Check the network and firewall."
 fi
-[[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] || fail "Run this command in a terminal on the Raspberry Pi desktop."
-browser=$(command -v chromium || command -v chromium-browser) || fail "Install Chromium on Raspberry Pi OS and run this command again."
+[[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] || fail "Run this command in a terminal on the Linux desktop."
+browser=$(command -v chromium || command -v chromium-browser || command -v google-chrome || command -v google-chrome-stable) || fail "Install Chromium or Google Chrome and run this command again."
 
 # Only the dedicated projector profile is used. Leave other browser windows alone.
 profile_pid=
@@ -1401,7 +1458,7 @@ if [[ $mode == remote ]]; then
     --kiosk "$origin/output/" </dev/null >"$data_dir/browser.log" 2>&1 &
   browser_pid=$!
   sleep 1
-  kill -0 "$browser_pid" 2>/dev/null || fail "Chromium did not stay open on the Pi desktop."
+  kill -0 "$browser_pid" 2>/dev/null || fail "Browser did not stay open on the Linux desktop."
   printf '%s %s\n' "$browser_pid" "$audio_sink" > "$audio_binding_file"
   exit 0
 fi
@@ -1415,7 +1472,7 @@ if [[ $mode == kiosk ]]; then
   exec "$browser" "${browser_args[@]}" --kiosk "$origin/output/"
 fi
 
-command -v curl >/dev/null || fail "Install curl on Raspberry Pi OS and run this command again."
+command -v curl >/dev/null || fail "Install curl on this Linux host and run this command again."
 pair_camera
 
 mkdir -p "$data_dir" "${XDG_DATA_HOME:-$HOME/.local/share}/applications"

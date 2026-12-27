@@ -128,3 +128,34 @@ test("repeated byte-identical JPEG frames trigger frozen-camera detection and cl
   assert.equal(camera.snapshot().frozen, false);
   assert.equal(camera.latestFrame().jpeg, freshJpeg);
 });
+
+test("same-PC Windows/Linux loopback camera mode (127.0.0.1 / ::1 / same-host LAN IP) works while blocking remote peers", async () => {
+  const camera = createOutputCameraUpload({ address: "::1", staleMs: 500 });
+  assert.equal(camera.snapshot().address, "127.0.0.1");
+  assert.equal(camera.snapshot().localMode, true);
+
+  // Accepts IPv4 loopback, IPv6 loopback ::1, IPv4-mapped loopback, and same-host LAN IPv4
+  assert.equal(camera.config(request("127.0.0.1", { host: "localhost:4173", origin: "http://localhost:4173" })).enabled, true);
+  assert.equal(camera.config(request("::1", { host: "localhost:4173", origin: "http://localhost:4173" })).enabled, true);
+  assert.equal(camera.config(request("::ffff:127.0.0.1", { host: "127.0.0.1:4173", origin: "http://127.0.0.1:4173" })).enabled, true);
+  assert.equal(camera.config({
+    socket: { remoteAddress: "192.168.0.16", localAddress: "192.168.0.16" },
+    headers: { host: "192.168.0.16:4173", origin: "http://192.168.0.16:4173" },
+  }).enabled, true);
+
+  // Rejects other devices on the LAN!
+  assert.equal(camera.config({
+    socket: { remoteAddress: "192.168.0.99", localAddress: "192.168.0.16" },
+    headers: { host: "192.168.0.16:4173", origin: "http://192.168.0.16:4173" },
+  }).enabled, false);
+
+  // Upload over IPv6 loopback (::1, standard http://localhost:4173 on Windows/Linux) succeeds!
+  const uploadRes = await camera.upload(
+    request("::1", { host: "localhost:4173", origin: "http://localhost:4173" }),
+    async () => jpeg,
+  );
+  assert.equal(uploadRes.code, 204);
+  assert.equal(camera.snapshot().status, "streaming");
+  assert.equal(camera.snapshot().localMode, true);
+  assert.equal(camera.latestFrame().jpeg, jpeg);
+});

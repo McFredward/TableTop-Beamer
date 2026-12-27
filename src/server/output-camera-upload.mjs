@@ -9,6 +9,19 @@ const DEFAULT_FROZEN_FRAME_COUNT = 15;
 const DEFAULT_FROZEN_WINDOW_MS = 20_000;
 const JPEG_SIZE_MARKERS = new Set([0xc0, 0xc1, 0xc2]);
 
+function normalizePeerAddress(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed === "::1") return "127.0.0.1";
+  const stripped = trimmed.replace(/^::ffff:/i, "");
+  return isIP(stripped) === 4 ? stripped : null;
+}
+
+export function isLoopbackPeerAddress(raw) {
+  return normalizePeerAddress(raw) === "127.0.0.1";
+}
+
 export function jpegDimensions(jpeg) {
   if (jpeg.length < 16 || jpeg.readUInt16BE(0) !== 0xffd8 ||
       jpeg.readUInt16BE(jpeg.length - 2) !== 0xffd9) return null;
@@ -83,8 +96,7 @@ export function createOutputCameraUpload({
   }
 
   function setAddress(value) {
-    const next = value?.trim();
-    const valid = isIP(next) === 4 ? next : null;
+    const valid = normalizePeerAddress(value);
     if (ipv4 === valid) return;
     ipv4 = valid;
     addressRevision++;
@@ -104,8 +116,15 @@ export function createOutputCameraUpload({
   setAddress(address);
 
   function isAllowed(req) {
-    const peer = req.socket.remoteAddress?.replace(/^::ffff:/i, "");
-    return ipv4 !== null && ipv4 === peer;
+    if (ipv4 === null) return false;
+    const peer = normalizePeerAddress(req?.socket?.remoteAddress);
+    if (!peer) return false;
+    if (ipv4 === "127.0.0.1") {
+      if (peer === "127.0.0.1") return true;
+      const local = normalizePeerAddress(req?.socket?.localAddress);
+      return Boolean(local && local === peer);
+    }
+    return ipv4 === peer;
   }
 
   function effectiveStaleMs() {
@@ -275,6 +294,7 @@ export function createOutputCameraUpload({
         source: "output-browser",
         status: fresh ? "streaming" : frozen ? "frozen" : frame ? "stale" : "waiting",
         address: ipv4,
+        localMode: ipv4 === "127.0.0.1",
         frozen: !fresh && frozen,
         frozenMs: frozenDurationMs,
         staleMs: staleDurationMs,

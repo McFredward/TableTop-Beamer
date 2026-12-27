@@ -85,6 +85,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     calibrationPattern: new Set(),
     projectionObjects: new Set(),
     xenoAiChange: new Set(),
+    cameraConfigChanged: new Set(),
   };
   let alignMode = false;
   let profileId = null;
@@ -527,6 +528,15 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       emit("xenoAiChange", envelope.xenoAi);
       return;
     }
+    if (envelope.type === "camera-config-changed") {
+      emit("cameraConfigChanged");
+      try {
+        if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+          window.dispatchEvent(new CustomEvent("tt-beamer:camera-config-changed"));
+        }
+      } catch {}
+      return;
+    }
     if (envelope.type === "live-hello") {
       if (enableCalibration && typeof envelope.outputRevision === "string") {
         if (outputRevision && outputRevision !== envelope.outputRevision) {
@@ -857,6 +867,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
     onCalibrationPattern: on("calibrationPattern"),
     onProjectionObjects: on("projectionObjects"),
     onXenoAiChange: on("xenoAiChange"),
+    onCameraConfigChange: on("cameraConfigChanged"),
     getXenoAi: () => xenoAiSnapshot,
     getProjectionObjects: boardId => projectionObjectsByBoard.get(boardId),
     sendProjectionObjectAlignment(message) {

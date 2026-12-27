@@ -26,8 +26,10 @@ import {
 } from "../src/app/lib/domain/xeno-ai-topology.js";
 import { buildXenoSystemPrompt } from "../src/server/xeno-ai-prompts.mjs";
 import {
+  METAMORPHOSIS_CARD_ID,
   createInitialXenoMatch,
   advanceXenoRound,
+  syncMatchMetamorphosisRule,
   validateXenoDecision,
   applyXenoDecision,
   applyCardScanChoice,
@@ -674,4 +676,79 @@ test("mergeKnownTableSpots expires stale spots and buildLocalScanFocus ignores u
   assert.equal(focus.tableSpots.length, 2, "Only the fresh changed spot + active AI tactical spot should highlight");
   assert.ok(Math.abs(focus.tableSpots[0].py - 0.50) < 1e-3, "Fresh changed player board must rank #1");
   assert.ok(Math.abs(focus.tableSpots[1].py - 0.80) < 1e-3, "Active AI-flagged tactical board must rank #2");
+});
+
+test("Optional excludeMetamorphosis house rule defaults to false, removes action-09 cleanly on new & live matches, and updates system prompt", () => {
+  // 1. Default config keeps Metamorphosis enabled (10-card deck)
+  const defaultCfg = normalizeXenoAiConfig({}, "nemesis-board-a");
+  assert.equal(defaultCfg.excludeMetamorphosis, false);
+  const defaultMatch = createInitialXenoMatch({ boardId: "nemesis-board-a", config: defaultCfg, random: () => 0.25, now: 1000 });
+  assert.equal(defaultMatch.hand.length + defaultMatch.deck.length + defaultMatch.discard.length, 10);
+  assert.ok([...defaultMatch.hand, ...defaultMatch.deck].includes(METAMORPHOSIS_CARD_ID));
+  assert.equal(getPublicXenoState(defaultMatch).deckTotalCount, 10);
+
+  // 2. Enabling excludeMetamorphosis builds a 9-card deck with ZERO Metamorphosis (action-09)
+  const noMetaCfg = normalizeXenoAiConfig({ excludeMetamorphosis: true }, "nemesis-board-a");
+  assert.equal(noMetaCfg.excludeMetamorphosis, true);
+  const noMetaMatch = createInitialXenoMatch({ boardId: "nemesis-board-a", config: noMetaCfg, random: () => 0.25, now: 1000 });
+  assert.equal(noMetaMatch.rules.excludeMetamorphosis, true);
+  assert.equal(noMetaMatch.hand.length, 3);
+  assert.equal(noMetaMatch.deck.length, 6);
+  assert.equal(noMetaMatch.hand.length + noMetaMatch.deck.length + noMetaMatch.discard.length, 9);
+  assert.ok(![...noMetaMatch.hand, ...noMetaMatch.deck, ...noMetaMatch.discard].includes(METAMORPHOSIS_CARD_ID));
+  assert.equal(getPublicXenoState(noMetaMatch).deckTotalCount, 9);
+
+  // 3. Mid-match sync when Metamorphosis is currently in hand replaces it with 1 drawn card (not passed)
+  const midMatchWithMetaInHand = {
+    ...defaultMatch,
+    hand: ["action-01", METAMORPHOSIS_CARD_ID, "action-03"],
+    deck: ["action-04", "action-05", "action-06", "action-07", "action-08", "action-10"],
+    discard: ["action-02"],
+    passedThisRound: false,
+  };
+  const stripped = syncMatchMetamorphosisRule(midMatchWithMetaInHand, true, { random: () => 0.1 });
+  assert.equal(stripped.rules.excludeMetamorphosis, true);
+  assert.equal(stripped.hand.length, 3, "Replacement card must be drawn when stripping Metamorphosis from active hand");
+  assert.ok(!stripped.hand.includes(METAMORPHOSIS_CARD_ID));
+  assert.ok(!stripped.deck.includes(METAMORPHOSIS_CARD_ID));
+  assert.ok(!stripped.discard.includes(METAMORPHOSIS_CARD_ID));
+  assert.equal(stripped.hand.length + stripped.deck.length + stripped.discard.length, 9);
+
+  // 4. Mid-match sync while passed does NOT draw an extra replacement card
+  const passedWithMeta = {
+    ...midMatchWithMetaInHand,
+    hand: [METAMORPHOSIS_CARD_ID],
+    passedThisRound: true,
+    phase: "passed",
+  };
+  const strippedPassed = syncMatchMetamorphosisRule(passedWithMeta, true, { random: () => 0.1 });
+  assert.equal(strippedPassed.hand.length, 0);
+  assert.ok(!strippedPassed.deck.includes(METAMORPHOSIS_CARD_ID));
+
+  // 5. Completing an activePlay of Metamorphosis after house rule was turned on must NOT re-add action-09 to discard
+  const activeMeta = {
+    ...noMetaMatch,
+    activePlay: { action: "play", cardId: METAMORPHOSIS_CARD_ID, mode: "effect", playedAt: 2000 },
+  };
+  const completedMeta = completeActivePlay(activeMeta, { now: 3000 });
+  assert.ok(!completedMeta.discard.includes(METAMORPHOSIS_CARD_ID));
+
+  // 6. Toggling excludeMetamorphosis back off restores action-09 to deck once (no duplicates!)
+  const restored = syncMatchMetamorphosisRule(stripped, false, { random: () => 0.5 });
+  assert.equal(restored.rules.excludeMetamorphosis, false);
+  assert.ok(restored.deck.includes(METAMORPHOSIS_CARD_ID));
+  assert.equal(restored.hand.length + restored.deck.length + restored.discard.length, 10);
+  const restoredAgain = syncMatchMetamorphosisRule(restored, false, { random: () => 0.5 });
+  assert.equal(
+    [...restoredAgain.hand, ...restoredAgain.deck, ...restoredAgain.discard].filter(id => id === METAMORPHOSIS_CARD_ID).length,
+    1,
+  );
+
+  // 7. System prompt clearly communicates 9-card deck & Metamorphosis disabled vs default 10-card deck
+  const promptDefault = buildXenoSystemPrompt({ boardId: "nemesis-board-a", excludeMetamorphosis: false });
+  const promptNoMeta = buildXenoSystemPrompt({ boardId: "nemesis-board-a", excludeMetamorphosis: true });
+  assert.match(promptDefault, /10 Intruder Player Action cards/);
+  assert.match(promptNoMeta, /9 Intruder Player Action cards/);
+  assert.match(promptNoMeta, /METAMORPHOSIS.*DISABLED|removed from the Intruder Action deck/i);
+  assert.doesNotMatch(promptNoMeta, /setting up a lethal METAMORPHOSIS kill/);
 });

@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createCameraReceiver } from "./src/server/camera-receiver.mjs";
-import { createOutputCameraUpload } from "./src/server/output-camera-upload.mjs";
+import { createOutputCameraUpload, isLoopbackPeerAddress } from "./src/server/output-camera-upload.mjs";
 import { cameraFrameId, createCameraVision, isLocalCameraRequest, sendCameraFrame } from "./src/server/camera-vision.mjs";
 import {
   buildClusterStaggerSchedule, createCameraAutomation, createCameraClusterAnimations,
@@ -104,7 +104,7 @@ for (const file of [
   outputRevisionHash.update(file).update(readFileSync(path.join(ROOT_DIR, file)));
 }
 const OUTPUT_REVISION = outputRevisionHash.digest("hex").slice(0, 16);
-const PAIRED_CAMERA_PATH = path.join(ROOT_DIR, "config", "runtime-output-camera.json");
+const PAIRED_CAMERA_PATH = process.env.TT_BEAMER_PAIRED_CAMERA_PATH ?? path.join(ROOT_DIR, "config", "runtime-output-camera.json");
 const nativeCameraUrl = process.env.TT_BEAMER_CAMERA_URL;
 const fixedCameraAddress = process.env.TT_BEAMER_OUTPUT_CAMERA_IP;
 const cameraSetupAvailable = fixedCameraAddress === undefined && !nativeCameraUrl;
@@ -6186,10 +6186,10 @@ const server = createServer(async (req, res) => {
         const outputs = pairedClients.filter(([, client]) => client.calibrationOutput);
         let problem;
         if (!boardId) problem = "Select the board you want to calibrate.";
-        else if (pairedClients.length && !outputs.length) problem = "The Pi has an older Output page open. Reload /output/ and try again.";
-        else if (!outputs.length) problem = "Open /output/ on the paired Raspberry Pi and try again.";
-        else if (outputs.length > 1) problem = "Close the extra Output tabs on the Pi and try again.";
-        else if (!frame) problem = "Waiting for the board camera. Allow camera access on the Pi and try again.";
+        else if (pairedClients.length && !outputs.length) problem = "The output host has an older Output page open. Reload /output/ and try again.";
+        else if (!outputs.length) problem = "Open /output/ on the paired output device (Raspberry Pi, Linux PC, or this PC) and try again.";
+        else if (outputs.length > 1) problem = "Close the extra /output/ tabs on the paired output device and try again.";
+        else if (!frame) problem = "Waiting for the board camera. Allow camera access in /output/ and try again.";
         if (problem) {
           console.info(`[auto-calibration] ${problem}`);
           sendJson(res, 409, { error: problem });
@@ -6375,6 +6375,9 @@ const server = createServer(async (req, res) => {
       const result = await piOutput(request, announcedIp, listenPort);
       if (!res.destroyed) sendJson(res, result.code, result.body);
       if (result.code === 200 && (request?.action === "start" || request?.action === "refresh" || request?.action === "heal-camera")) {
+        for (const { role, socket } of liveClients.values()) {
+          if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
+        }
         const camRes = result.body?.camera;
         if (camRes?.status === "healed") {
           console.info(`[pi-output] Board camera auto-healed (${camRes.device || "usb"}).`);
@@ -6417,6 +6420,32 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && routePath === "/api/camera/pair-local") {
+      res.setHeader("Cache-Control", "no-store");
+      const host = req.headers.host;
+      if (!isLocalPiRequest(req) || !host || req.headers.origin !== "http://" + host) {
+        req.resume();
+        sendJson(res, 403, { error: "Open the dashboard on this PC to enable the local board camera." });
+        return;
+      }
+      if (!cameraSetupAvailable) {
+        req.resume();
+        sendJson(res, 409, { error: "Camera setup is controlled by a server environment variable." });
+        return;
+      }
+      const code = await cameraPairing.pairLocal();
+      if (code === 204) {
+        for (const { role, socket } of liveClients.values()) {
+          if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
+        }
+        const listenPort = server.address().port;
+        sendJson(res, 200, { address: "127.0.0.1", local: true, outputUrl: `http://localhost:${listenPort}/output/` });
+      } else {
+        sendJson(res, code, { error: "Could not save local board camera setting." });
+      }
+      return;
+    }
+
     if (req.method === "POST" && routePath === "/api/camera/pair") {
       res.setHeader("Cache-Control", "no-store");
       if (!cameraSetupAvailable || req.headers["content-type"] !== "application/json") {
@@ -6432,8 +6461,12 @@ const server = createServer(async (req, res) => {
         return;
       }
       const code = await cameraPairing.accept(req.socket.remoteAddress, token);
-      if (code === 204) res.writeHead(204).end();
-      else sendJson(res, code, { error: "Camera pairing failed. Get a new setup command from the dashboard." });
+      if (code === 204) {
+        for (const { role, socket } of liveClients.values()) {
+          if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
+        }
+        res.writeHead(204).end();
+      } else sendJson(res, code, { error: "Camera pairing failed. Get a new setup command from the dashboard." });
       return;
     }
 
@@ -6469,6 +6502,7 @@ const server = createServer(async (req, res) => {
         // (including wedged grabFrame timeouts, muted tracks, or frozen identical frames) — NEVER
         // on transient HTTP upload/network stalls or during local AI model installs!
         const recoverableCameraError = !aiBusy && !isNetworkUploadStall && !outputCamera.latestFrame() &&
+          !isLoopbackPeerAddress(req.socket.remoteAddress) &&
           !/NotAllowedError|PermissionDeniedError|permission denied/i.test(errText) &&
           Boolean(report?.healRequested) && isHardwareCameraFailure;
         if (recoverableCameraError) {
@@ -8356,7 +8390,7 @@ const midGameCameraWatchdogTimer = setInterval(() => {
   }
   if (!outputCamera.enabled) return;
   const piAddr = fixedCameraAddress ?? readPairedCameraAddress(PAIRED_CAMERA_PATH);
-  if (!piAddr) return;
+  if (!piAddr || isLoopbackPeerAddress(piAddr)) return;
   const aiBusy = Boolean(handlePlatformRoute?.isAiModelInstalling?.());
   if (aiBusy || snap.healing || snap.framesReceived <= 0) return;
   const midGameStalled = snap.status === "frozen" || (snap.status === "stale" && (snap.staleMs ?? 0) >= 25_000);

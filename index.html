@@ -272,7 +272,7 @@
           <button id="auto-calibration-start" class="rd-btn rd-btn-ghost" type="button"
             aria-haspopup="dialog" hidden>Auto calibrate</button>
           <button id="pi-output-open" class="rd-btn rd-btn-ghost" type="button"
-            aria-haspopup="dialog" title="Pair and remote-control your Raspberry Pi (fullscreen projection, refresh, repair, restart)" hidden>Pi control</button>
+            aria-haspopup="dialog" title="Pair and control a Raspberry Pi, Linux PC, or this PC as /output/ & board camera" hidden>Pi control</button>
         </div>
         <div id="dashboard-audio-tools" class="dashboard-tool-panel dashboard-audio-tools" hidden>
           <label class="speech-language-control">
@@ -1504,7 +1504,7 @@
 
   <dialog id="pi-output-dialog" class="camera-preview pi-output-dialog" aria-labelledby="pi-output-title">
     <header class="camera-preview-header">
-      <h2 id="pi-output-title">Raspberry Pi Control</h2>
+      <h2 id="pi-output-title">Output &amp; Camera Control</h2>
       <form method="dialog"><button class="rd-btn rd-btn-ghost" type="submit">Close</button></form>
     </header>
     <p id="pi-output-status" class="camera-preview-status" role="status"></p>
@@ -1513,17 +1513,17 @@
         <button id="pi-output-refresh" class="rd-btn rd-btn-ghost" type="button" hidden>Refresh browser</button>
         <button id="pi-output-repair-camera" class="rd-btn rd-btn-ghost" type="button" hidden>Repair camera</button>
         <button id="pi-output-repair-audio" class="rd-btn rd-btn-ghost" type="button" hidden>Repair audio</button>
-        <button id="pi-output-restart" class="rd-btn rd-btn-ghost" type="button" hidden>Restart Pi</button>
+        <button id="pi-output-restart" class="rd-btn rd-btn-ghost" type="button" hidden>Restart host</button>
       </div>
       <form id="pi-output-discovered" hidden>
-        <label for="pi-output-list">Raspberry Pi</label>
+        <label for="pi-output-list">Raspberry Pi / Linux PC</label>
         <select id="pi-output-list" required></select>
         <button class="rd-btn rd-btn-primary" type="submit">Use this device</button>
       </form>
       <form id="pi-output-login" autocomplete="off" novalidate hidden>
         <p id="pi-output-identity"></p>
         <div class="pi-output-fields">
-          <label for="pi-output-user">Pi user name</label>
+          <label for="pi-output-user">SSH user name</label>
           <input id="pi-output-user" required maxlength="32" spellcheck="false">
           <label for="pi-output-password">SSH password</label>
           <input id="pi-output-password" required type="password" maxlength="256">
@@ -1531,19 +1531,28 @@
         </div>
       </form>
       <details id="pi-output-device-options" class="camera-setup">
-        <summary>Find again or enter address</summary>
-        <button id="pi-output-find" class="rd-btn rd-btn-ghost" type="button">Find Raspberry Pi</button>
+        <summary>Find again or enter address (Raspberry Pi / Linux PC)</summary>
+        <button id="pi-output-find" class="rd-btn rd-btn-ghost" type="button">Find SSH devices</button>
         <form id="pi-output-device" novalidate>
-          <label for="pi-output-address">Pi address</label>
+          <label for="pi-output-address">Host IPv4 address</label>
           <input id="pi-output-address" required inputmode="decimal" spellcheck="false">
           <button class="rd-btn rd-btn-ghost" type="submit">Continue</button>
         </form>
       </details>
+      <details id="camera-local-setup" class="camera-setup">
+        <summary>Use camera &amp; /output/ on this PC (Windows / Linux)</summary>
+        <p>Run both the board camera and /output/ directly on this PC without a Raspberry Pi. Open /output/ on the projector display and allow camera access in the browser.</p>
+        <div class="camera-local-actions">
+          <button id="camera-local-enable" class="rd-btn rd-btn-primary" type="button">Use camera on this PC</button>
+          <button id="camera-local-open-output" class="rd-btn rd-btn-ghost" type="button">Open /output/</button>
+        </div>
+        <p id="camera-local-status" role="status"></p>
+      </details>
       <details id="camera-setup-manual" class="camera-setup">
-        <summary>Manual setup command</summary>
-        <p>Connect the USB camera to the Pi and open a terminal on the Pi desktop.</p>
+        <summary>Manual setup command (Raspberry Pi / Linux PC)</summary>
+        <p>Connect the USB camera to the Raspberry Pi or Linux PC and open a terminal on its desktop.</p>
         <div id="camera-setup-command-row" hidden>
-          <label for="camera-setup-command">Command to run on the Pi</label>
+          <label for="camera-setup-command">Command to run on the Linux host</label>
           <textarea id="camera-setup-command" rows="2" readonly spellcheck="false"></textarea>
           <button id="camera-setup-copy" class="rd-btn rd-btn-ghost" type="button">Copy command</button>
           <button id="camera-setup-renew" class="rd-btn rd-btn-ghost" type="button">Get a fresh command</button>
@@ -1578,6 +1587,10 @@
           <canvas id="camera-preview-overlay" aria-hidden="true" hidden></canvas>
         </div>
         <p id="camera-preview-status" class="camera-preview-status" role="status"></p>
+        <div id="camera-preview-local-actions" class="camera-preview-local-actions" hidden>
+          <button id="camera-preview-enable-local" class="rd-btn rd-btn-primary" type="button">Use camera on this PC (/output/)</button>
+          <button id="camera-preview-open-output" class="rd-btn rd-btn-ghost" type="button">Open /output/</button>
+        </div>
         <p id="camera-preview-metrics" class="camera-preview-metrics"></p>
       </div>
       <aside id="game-review" class="game-review" aria-label="Game observation" hidden>

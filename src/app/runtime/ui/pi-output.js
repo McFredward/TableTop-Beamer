@@ -1,3 +1,45 @@
+function localOutputUrl() {
+  const host = location.hostname;
+  if (["localhost", "127.0.0.1", "[::1]"].includes(host)) {
+    return `${location.origin}/output/`;
+  }
+  const port = location.port ? `:${location.port}` : "";
+  return `http://localhost${port}/output/`;
+}
+
+function bindLocalCameraSetup() {
+  const enableBtn = document.getElementById("camera-local-enable");
+  const openOutputBtn = document.getElementById("camera-local-open-output");
+  const status = document.getElementById("camera-local-status");
+  if (!enableBtn || !openOutputBtn || !status) return;
+  let busy = false;
+
+  enableBtn.addEventListener("click", async () => {
+    if (busy) return;
+    busy = true;
+    enableBtn.disabled = true;
+    status.textContent = "Enabling board camera on this PC…";
+    try {
+      const response = await fetch("/api/camera/pair-local", {
+        method: "POST",
+        signal: AbortSignal.timeout(4000),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || `Local camera setup failed (${response.status}).`);
+      status.textContent = "Enabled for this PC. Open /output/ on the projector display and allow camera access in the browser.";
+    } catch (error) {
+      status.textContent = error.message || "Could not enable the camera on this PC.";
+    } finally {
+      busy = false;
+      enableBtn.disabled = false;
+    }
+  });
+
+  openOutputBtn.addEventListener("click", () => {
+    window.open(localOutputUrl(), "_blank", "noopener");
+  });
+}
+
 function bindCameraSetup() {
   const details = document.getElementById("camera-setup-manual");
   const row = document.getElementById("camera-setup-command-row");
@@ -152,9 +194,11 @@ function bindPiOutput(dialog, trigger) {
             ? "Browser reopened. USB hardware reset requires passwordless sudo on the Pi."
             : `Browser reopened. USB camera still not detected${response.camera?.device && response.camera.device !== "no-usb-camera" ? ` (${response.camera.device})` : " — check cable/power"}.`
       : action === "refresh" ? "Browser refreshed" : "Fullscreen output running";
-    const display = response.display ? ` on ${response.display} · ${response.address}`
-      : ". Turn on the projector and refresh the browser to enable HDMI.";
+    const display = response.display === "default" ? ` · ${response.address}`
+      : response.display ? ` on ${response.display} · ${response.address}`
+      : ". Turn on the projector and refresh the browser to enable display output.";
     const audio = response.audio?.status === "ready" ? " · HDMI audio configured"
+      : response.audio?.status === "default" ? " · System audio"
       : response.audio?.status === "unavailable" ? " · No HDMI audio output found" : "";
     const camera = healingCamera ? ""
       : response.camera?.status === "healed" ? " · Board camera healed"
@@ -298,6 +342,7 @@ if (location.pathname.replace(/\/$/, "") !== "/ssr" && document.body.dataset.out
   const trigger = document.getElementById("pi-output-open");
   if (dialog && trigger) {
     bindPiOutput(dialog, trigger);
+    bindLocalCameraSetup();
     bindCameraSetup();
   }
 }
