@@ -2036,9 +2036,11 @@ body[data-output-role="final-output"] .cluster-pads {
 .camera-setup summary { width: fit-content; cursor: pointer; }
 .camera-setup p { margin: 8px 0; }
 .camera-local-actions,
-.camera-preview-local-actions {
+.camera-preview-local-actions,
+.camera-setup-platform-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin: 8px 0;
 }

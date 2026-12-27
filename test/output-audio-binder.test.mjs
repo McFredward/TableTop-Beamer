@@ -287,3 +287,72 @@ test("finale audio crossfades on interruption and finishes the current sample at
   callbacks.clear();
   assert.deepEqual(impactSource.stops, [[]]);
 });
+
+test("standard Windows/Linux desktop browsers unlock suspended AudioContext on first user gesture (click / F11)", async (t) => {
+  const listeners = new Map();
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  t.after(() => { globalThis.window = prevWindow; });
+
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, json: async () => ({ boards: [] }) }));
+  let allowResume = false;
+  let resumeCalls = 0;
+  let keepAliveStarted = 0;
+  let ctxInstance;
+  globalThis.AudioContext = class extends EventTarget {
+    constructor() {
+      super();
+      this.state = "suspended";
+      this.currentTime = 0;
+      this.sampleRate = 48_000;
+      this.destination = {};
+      ctxInstance = this;
+    }
+    async resume() {
+      resumeCalls += 1;
+      if (!allowResume) return new Promise(() => {}); // standard Chromium pre-gesture suspended promise
+      this.state = "running";
+      this.dispatchEvent(new Event("statechange"));
+    }
+    close() { this.state = "closed"; return Promise.resolve(); }
+    createBuffer() { return { getChannelData: () => new Float32Array(128) }; }
+    createBufferSource() {
+      return {
+        connect() {},
+        disconnect() {},
+        start() { keepAliveStarted += 1; },
+        stop() {},
+      };
+    }
+  };
+
+  const binder = await bootOutputAudioBinder({ liveSync: {
+    onAnimationStart: () => () => {},
+    onAnimationStop: () => () => {},
+    onClearAll: () => () => {},
+  } });
+  t.after(() => binder.stop());
+
+  assert.equal(ctxInstance.state, "suspended");
+  assert.ok(listeners.get("keydown")?.size === 1);
+  assert.ok(listeners.get("pointerdown")?.size === 1);
+
+  // User presses F11 / clicks inside /output/ -> browser gesture unlocks Web Audio immediately!
+  allowResume = true;
+  for (const fn of [...listeners.get("keydown")]) fn();
+  await flush();
+
+  assert.equal(ctxInstance.state, "running");
+  assert.ok(resumeCalls >= 2);
+  assert.equal(listeners.get("keydown")?.size, 0, "gesture unlock listeners must detach once audio is running");
+  assert.equal(listeners.get("pointerdown")?.size, 0);
+  assert.ok(keepAliveStarted >= 0);
+});

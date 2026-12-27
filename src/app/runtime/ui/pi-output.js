@@ -43,12 +43,31 @@ function bindLocalCameraSetup() {
 function bindCameraSetup() {
   const details = document.getElementById("camera-setup-manual");
   const row = document.getElementById("camera-setup-command-row");
+  const platform = document.getElementById("camera-setup-platform");
+  const commandLabel = document.getElementById("camera-setup-command-label");
   const command = document.getElementById("camera-setup-command");
   const status = document.getElementById("camera-setup-status");
   const copy = document.getElementById("camera-setup-copy");
   const renew = document.getElementById("camera-setup-renew");
   let expiresAt = 0;
+  let lastInvite = null;
   let loading = false;
+
+  function renderCommand() {
+    if (!lastInvite) return;
+    const { origin, token } = lastInvite;
+    const isWindows = platform?.value === "windows";
+    if (isWindows) {
+      if (commandLabel) commandLabel.textContent = "Command to run in Windows PowerShell";
+      command.value = `iwr -UseBasicParsing '${origin}/scripts/setup-windows-output.ps1' -OutFile "$env:TEMP\\tt-beamer-win-setup.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\tt-beamer-win-setup.ps1" '${origin}' '${token}'`;
+      status.textContent = "Run in Windows PowerShell within five minutes. In Chrome or Edge, choose Allow while visiting the site. Output switches to fullscreen when the first image arrives.";
+    } else {
+      if (commandLabel) commandLabel.textContent = "Command to run on the Raspberry Pi / Linux host";
+      const installer = '"$HOME/tt-beamer-pi-setup.sh"';
+      command.value = `curl -fsS '${origin}/scripts/setup-pi-output.sh' -o ${installer} && bash ${installer} '${origin}' '${token}'`;
+      status.textContent = "Run the command within five minutes. In Chromium or Chrome, choose Allow while visiting the site. Output opens in fullscreen when the first image arrives.";
+    }
+  }
 
   async function loadCommand() {
     if (loading) return;
@@ -59,20 +78,20 @@ function bindCameraSetup() {
       const response = await fetch("/api/camera/setup", { method: "POST", signal: AbortSignal.timeout(4000) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
-      const { origin, token } = data;
-      const installer = '"$HOME/tt-beamer-pi-setup.sh"';
-      command.value = `curl -fsS '${origin}/scripts/setup-pi-output.sh' -o ${installer} && bash ${installer} '${origin}' '${token}'`;
+      lastInvite = { origin: data.origin, token: data.token };
       expiresAt = data.expiresAt;
+      renderCommand();
       row.hidden = false;
-      status.textContent = "Run the command within five minutes. In Chromium, choose Allow while visiting the site. Output opens in fullscreen when the first image arrives.";
     } catch (error) {
       expiresAt = 0;
+      lastInvite = null;
       status.textContent = error.message || "Camera setup is unavailable. Close and reopen the setup to try again.";
     } finally {
       loading = false;
     }
   }
 
+  platform?.addEventListener("change", renderCommand);
   details.addEventListener("toggle", () => {
     if (details.open && Date.now() >= expiresAt) void loadCommand();
   });
@@ -80,13 +99,14 @@ function bindCameraSetup() {
   copy.addEventListener("click", async () => {
     if (Date.now() >= expiresAt) await loadCommand();
     if (row.hidden) return;
+    const targetShell = platform?.value === "windows" ? "Windows PowerShell" : "terminal";
     try {
       await navigator.clipboard.writeText(command.value);
-      status.textContent = "Copied. Paste the command into the Pi terminal and allow camera access in Chromium.";
+      status.textContent = `Copied. Paste the command into ${targetShell} and allow camera access in the browser.`;
     } catch {
       command.focus();
       command.select();
-      status.textContent = "The command is selected. Copy it and paste it into the Pi terminal.";
+      status.textContent = `The command is selected. Copy it and paste it into ${targetShell}.`;
     }
   });
 }

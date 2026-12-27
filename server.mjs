@@ -165,6 +165,7 @@ let cameraObservationViews = 0;
 process.on("exit", () => managedVision.stop());
 const cameraPairing = createCameraPairing({ file: PAIRED_CAMERA_PATH, setAddress: outputCamera.setAddress });
 const PI_LAUNCHER_ROUTE = "/scripts/setup-pi-output.sh";
+const WIN_LAUNCHER_ROUTE = "/scripts/setup-windows-output.ps1";
 const piOutput = createPiOutput({
   stateFile: path.join(ROOT_DIR, "config", "runtime-output-pi.json"),
   launcherFile: path.join(ROOT_DIR, PI_LAUNCHER_ROUTE.slice(1)),
@@ -3719,6 +3720,8 @@ const MIME_TYPES = {
   ".ogg":  "audio/ogg",
   ".aac":  "audio/aac",
   ".m4a":  "audio/mp4",
+  ".sh":   "text/plain; charset=utf-8",
+  ".ps1":  "text/plain; charset=utf-8",
 };
 
 function getMimeType(filePath) {
@@ -5845,8 +5848,10 @@ async function handleStaticFile(req, res, routePath) {
       headers["cache-control"] = "no-cache";
     }
 
-    if (routePath === PI_LAUNCHER_ROUTE) {
-      const launcher = await readPiLauncher(resolvedPath);
+    if (routePath === PI_LAUNCHER_ROUTE || routePath === WIN_LAUNCHER_ROUTE) {
+      const launcher = routePath === PI_LAUNCHER_ROUTE
+        ? await readPiLauncher(resolvedPath)
+        : await readFile(resolvedPath);
       res.writeHead(200, { ...headers, "content-length": String(launcher.length), "cache-control": "no-cache" });
       res.end(req.method === "HEAD" ? undefined : launcher);
       return;

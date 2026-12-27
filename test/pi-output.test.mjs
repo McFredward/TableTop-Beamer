@@ -533,4 +533,16 @@ test("Live server E2E: same-PC /output/ + camera pairing notifies open /output/ 
     headers: { Origin: base, "Content-Type": "application/json" },
     body: JSON.stringify({ action: "abort", id: calBody.id }),
   });
+
+  // 8. Windows PowerShell output launcher script is served cleanly with text/plain MIME and no-cache
+  const psRes = await fetch(`${base}/scripts/setup-windows-output.ps1`);
+  assert.equal(psRes.status, 200);
+  assert.match(psRes.headers.get("content-type") || "", /text\/plain/i);
+  const psText = await psRes.text();
+  assert.match(psText, /^# TT-BEAMER-WIN-LAUNCHER-V\d+/m);
+  assert.match(psText, /chrome\.exe/);
+  assert.match(psText, /msedge\.exe/);
+  assert.match(psText, /--unsafely-treat-insecure-origin-as-secure=/);
+  assert.match(psText, /--autoplay-policy=no-user-gesture-required/);
+  assert.match(psText, /\/api\/camera\/pair/);
 });

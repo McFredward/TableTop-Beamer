@@ -476,6 +476,40 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
     syncShipAmbience();
     preloadSelectedSounds();
   });
+  // Standard desktop browsers (Windows/Linux Chrome & Edge without --autoplay-policy) keep
+  // AudioContext suspended until the first user gesture (click, tap, F11, or keypress).
+  // Calling output.resume() directly inside the gesture unlocks Web Audio automatically.
+  const unlockAudioOnGesture = () => {
+    try {
+      const output = getAudioOutput();
+      if (output.state === "running") {
+        removeGestureUnlockListeners();
+        return;
+      }
+      void output.resume().then(() => {
+        if (context === output && output.state === "running") {
+          removeGestureUnlockListeners();
+          void wakeOutput(output)?.catch(() => {});
+          syncShipAmbience();
+        }
+      }).catch(() => {});
+    } catch {}
+  };
+  const gestureEvents = ["pointerdown", "keydown", "click"];
+  function addGestureUnlockListeners() {
+    if (typeof globalThis.window?.addEventListener !== "function") return;
+    for (const ev of gestureEvents) {
+      globalThis.window.addEventListener(ev, unlockAudioOnGesture, { capture: true, passive: true });
+    }
+  }
+  function removeGestureUnlockListeners() {
+    if (typeof globalThis.window?.removeEventListener !== "function") return;
+    for (const ev of gestureEvents) {
+      globalThis.window.removeEventListener(ev, unlockAudioOnGesture, { capture: true });
+    }
+  }
+  addGestureUnlockListeners();
+
   // Kiosk Chromium can open the audio device while the output connects.
   wake();
   syncShipAmbience();
@@ -483,6 +517,7 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
 
   return {
     stop() {
+      removeGestureUnlockListeners();
       offStart?.();
       offStop?.();
       offClear?.();
