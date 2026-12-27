@@ -70,16 +70,27 @@ enable_hdmi() {
 
 disable_wifi_power_save() {
   # Raspberry Pi brcmfmac Wi-Fi power management causes periodic 30s-2min stalls & ECONNRESET
-  # dropouts during continuous WebRTC + camera streaming. Disable power_save best-effort.
-  local iface iw_bin
+  # dropouts during continuous WebRTC + camera streaming. Disable power_save immediately AND
+  # persistently in NetworkManager so reconnects/reboots never turn it back on.
+  local iface iw_bin nm_conf nm_content
   iw_bin=$(command -v iw || command -v /usr/sbin/iw || command -v /sbin/iw || true)
-  [[ -n $iw_bin ]] || return 0
-  for iface in wlan0 wlan1; do
-    [[ -d /sys/class/net/$iface/wireless ]] || continue
-    "$iw_bin" dev "$iface" set power_save off 2>/dev/null \
-      || sudo -n "$iw_bin" dev "$iface" set power_save off 2>/dev/null \
-      || true
-  done
+  if [[ -n $iw_bin ]]; then
+    for iface in wlan0 wlan1; do
+      [[ -d /sys/class/net/$iface/wireless ]] || continue
+      "$iw_bin" dev "$iface" set power_save off 2>/dev/null \
+        || sudo -n "$iw_bin" dev "$iface" set power_save off 2>/dev/null \
+        || true
+    done
+  fi
+  if [[ -d /etc/NetworkManager/conf.d ]] && sudo -n true 2>/dev/null; then
+    nm_conf="/etc/NetworkManager/conf.d/99-tt-beamer-wifi-powersave.conf"
+    nm_content="[connection]
+wifi.powersave = 2"
+    if [[ ! -r $nm_conf ]] || [[ $(cat "$nm_conf" 2>/dev/null || true) != "$nm_content" ]]; then
+      printf '%s\n' "$nm_content" | sudo -n tee "$nm_conf" >/dev/null 2>&1 || true
+      sudo -n nmcli general reload conf >/dev/null 2>&1 || true
+    fi
+  fi
 }
 
 select_hdmi_sink() {
@@ -691,6 +702,52 @@ ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{idVendor}==\"$vid\", ATTR{idProduct}==
     if [[ ! -r $rule_file ]] || [[ $(cat "$rule_file" 2>/dev/null || true) != "$rule_content" ]]; then
       printf '%s\n' "$rule_content" | sudo -n tee "$rule_file" >/dev/null 2>&1 || true
       sudo -n udevadm control --reload-rules >/dev/null 2>&1 || true
+    fi
+
+    # On USB 3.0 SuperSpeed UVC cameras (e.g. 32e4:0678 on Raspberry Pi 5 xhci-hcd),
+    # sysfs `usb3_hardware_lpm_u1` stays `enabled` and causes permanent `-110 (ETIMEDOUT)`
+    # camera DSP lockups during UVC control transfers. Persistently disable USB 3.0 LPM
+    # for this exact VID:PID via kernel quirk `usbcore.quirks=VID:PID:k` (USB_QUIRK_NO_LPM).
+    if [[ -n ${vid:-} && -n ${pid:-} && $vid =~ ^[0-9a-f]{4}$ && $pid =~ ^[0-9a-f]{4}$ ]]; then
+      local cmdline_file="" usb_speed=""
+      usb_speed=$(python3 - "$probe_json" <<'PY' 2>/dev/null || true
+import json, os, sys
+devs = json.loads(sys.argv[1]).get("usbDevices") or []
+for d in devs:
+    p = os.path.join(d, "speed")
+    if os.path.isfile(p):
+        try:
+            print(open(p).read().strip())
+            break
+        except OSError:
+            pass
+PY
+      )
+      if [[ -r /boot/firmware/cmdline.txt ]]; then
+        cmdline_file="/boot/firmware/cmdline.txt"
+      elif [[ -r /boot/cmdline.txt ]]; then
+        cmdline_file="/boot/cmdline.txt"
+      fi
+      if [[ -n $cmdline_file && ${usb_speed:-0} =~ ^[0-9]+$ && ${usb_speed:-0} -ge 5000 ]]; then
+        sudo -n python3 - "$cmdline_file" "${vid}:${pid}:k" <<'PY' 2>/dev/null || true
+import re, sys
+path, entry = sys.argv[1], sys.argv[2]
+raw = open(path, "r", encoding="utf-8").read().strip()
+if not raw:
+    sys.exit(0)
+if re.search(r'(?:^|,)%s(?:,|\s|$)' % re.escape(entry), raw):
+    sys.exit(0)
+if "usbcore.quirks=" in raw:
+    updated = re.sub(r'(usbcore\.quirks=\S+)', r'\1,' + entry, raw, count=1)
+else:
+    updated = f"{raw} usbcore.quirks={entry}"
+tmp = path + ".ttb.tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    f.write(updated + "\n")
+import os
+os.replace(tmp, path)
+PY
+      fi
     fi
   fi
 }

@@ -6452,8 +6452,15 @@ const server = createServer(async (req, res) => {
       } else {
         res.writeHead(204, headers ?? undefined).end();
         const errText = `${report?.errorName || ""} ${report?.detail || ""}`;
+        if (report?.detail || report?.errorName) {
+          console.warn(
+            `[camera-status] ${report?.errorName || "info"}: ${report?.detail || "(no detail)"}`
+            + `${report?.consecutiveFailures ? ` (failures=${report.consecutiveFailures})` : ""}`
+            + `${report?.healRequested ? " [healRequested]" : ""}`,
+          );
+        }
         const aiBusy = Boolean(handlePlatformRoute?.isAiModelInstalling?.());
-        const isCaptureHardwareStall = /CameraFrozenError|CameraCaptureTimeoutError|CameraTrackMutedError|grabFrame timed out|takePhoto timed out|track stayed muted|camera image frozen/i.test(errText);
+        const isCaptureHardwareStall = /CameraFrozenError|CameraCaptureTimeoutError|CameraOpenTimeoutError|CameraTrackMutedError|grabFrame timed out|takePhoto timed out|openBoardCameraStream timed out|track stayed muted|camera image frozen/i.test(errText);
         const isNetworkUploadStall = !isCaptureHardwareStall &&
           /Camera upload|Failed to fetch|NetworkError|HTTP 5|HTTP 429|Camera stream slowed|encoder/i.test(errText);
         const isHardwareCameraFailure = isCaptureHardwareStall || report?.videoInputCount === 0 ||

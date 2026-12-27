@@ -2,19 +2,28 @@ const MAX_UPLOAD_FPS = 30;
 const CLASSIC_JPEG_BYTES_PER_MS = 750; // 6 Mbit/s Wi-Fi ceiling so 4K board uploads never starve Pi WebRTC video.
 const LIVE_JPEG_BYTES_PER_MS = 1800; // ~14 Mbit/s headroom for 1080p/720p live-track mode without drowning Pi Wi-Fi.
 const CAPTURE_TIMEOUT_MS = 5000;
+const OPEN_STREAM_TIMEOUT_MS = 15_000;
 const ENCODE_TIMEOUT_MS = 15_000;
 const INITIAL_RETRY_MS = 2500;
 const MAX_RETRY_MS = 10_000;
 const V4L2_REOPEN_DELAY_MS = 350;
-// Classic board games (Nemesis, etc., <= 3 FPS high-res): cap V4L2/track frameRate to <= 5 FPS
-// so Chromium on Raspberry Pi NEVER opens 3840x2160 MJPG @ 30 FPS (which pegs CPU ~200%+ and
-// starves WebRTC projection decode!). Matches the proven responsive 4K pipeline from e388119c.
+// Classic board games (Nemesis, etc., <= 3 FPS high-res): try <= 5 FPS first for cameras that
+// natively support low-FPS 4K, then fall back to 15-30 FPS 4K (e.g. 32e4:0678 HDMI USB cameras
+// that only expose 30/60fps MJPG & 15fps YUYV) before falling back to 1080p.
 const classicHighResCameraConstraints = {
   audio: false,
   video: {
     width: { ideal: 3840, max: 3840 },
     height: { ideal: 2160, max: 2160 },
     frameRate: { ideal: 5, max: 5 },
+  },
+};
+const classicHighResRelaxedCameraConstraints = {
+  audio: false,
+  video: {
+    width: { ideal: 3840, max: 3840 },
+    height: { ideal: 2160, max: 2160 },
+    frameRate: { ideal: 15, max: 30 },
   },
 };
 const classicFallbackCameraConstraints = {
@@ -44,12 +53,28 @@ const liveFallbackCameraConstraints = {
   },
 };
 
-function withTimeout(promise, ms, label) {
+function withTimeout(promise, ms, label, onLateResolve = null) {
   let timer;
+  let timedOut = false;
+  const wrapped = Promise.resolve(promise).then(
+    (value) => {
+      if (timedOut && typeof onLateResolve === "function") {
+        try { onLateResolve(value); } catch {}
+      }
+      return value;
+    },
+    (err) => {
+      if (timedOut) return undefined;
+      throw err;
+    },
+  );
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    timer = setTimeout(() => {
+      timedOut = true;
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
   });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([wrapped, timeout]).finally(() => clearTimeout(timer));
 }
 
 function sendFrame(worker, frame, options, signal) {
@@ -86,7 +111,7 @@ export async function openBoardCameraStream(mediaDevices = navigator.mediaDevice
     throw new Error("getUserMedia unavailable");
   }
   const attempts = highResMode
-    ? [classicHighResCameraConstraints, classicFallbackCameraConstraints]
+    ? [classicHighResCameraConstraints, classicHighResRelaxedCameraConstraints, classicFallbackCameraConstraints]
     : [liveCameraConstraints, liveFallbackCameraConstraints];
   let firstError = null;
   for (const constraints of attempts) {
@@ -263,8 +288,8 @@ export async function bootOutputCamera() {
     const msg = String(error?.message || "");
     if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") return false;
     if (error?.videoInputCount === 0) return true;
-    return /^(NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|OverconstrainedError|CameraFrozenError|CameraCaptureTimeoutError|CameraTrackMutedError)$/.test(name) ||
-      /No USB board camera|Camera disconnected|device busy|grabFrame timed out|takePhoto timed out|track stayed muted|camera image frozen/i.test(msg);
+    return /^(NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|OverconstrainedError|CameraFrozenError|CameraCaptureTimeoutError|CameraOpenTimeoutError|CameraTrackMutedError)$/.test(name) ||
+      /No USB board camera|Camera disconnected|device busy|grabFrame timed out|takePhoto timed out|getUserMedia timed out|openBoardCameraStream timed out|track stayed muted|camera image frozen/i.test(msg);
   }
 
   function describeCameraError(error) {
@@ -308,15 +333,25 @@ export async function bootOutputCamera() {
       let worker;
       try {
         const openedHighRes = serverHighRes || currentFps <= 3;
-        const opened = await openBoardCameraStream(navigator.mediaDevices, { highResMode: openedHighRes });
+        const opened = await withTimeout(
+          openBoardCameraStream(navigator.mediaDevices, { highResMode: openedHighRes }),
+          OPEN_STREAM_TIMEOUT_MS,
+          "openBoardCameraStream",
+          (late) => { late?.stream?.getTracks?.().forEach((t) => t.stop()); },
+        ).catch((err) => {
+          if (/timed out/i.test(String(err?.message || ""))) {
+            err.name = "CameraOpenTimeoutError";
+          }
+          throw err;
+        });
         stream = opened.stream;
         if (signal.aborted) return;
         const track = stream.getVideoTracks()[0];
         const capture = new ImageCapture(track);
-        // Use hardware still-JPEG takePhoto() ONLY when the stream started in classic low-FPS
-        // high-res mode (consistent from frame 1 -> zero OffscreenCanvas 4K re-encoding CPU and
-        // never triggers a mid-stream V4L2 mode switch during live-track table calibration!).
-        let usePhoto = openedHighRes && typeof capture.takePhoto === "function";
+        // Always use grabFrame() from the already-running V4L2 video ring buffer instead of
+        // calling takePhoto() thousands of times per match: USB 3.0 HDMI/UVC cameras without
+        // hardware still capture (bStillCaptureMethod=0, e.g. 32e4:0678) trigger EP0 UVC control
+        // queries (GET_DEF/SET_CUR/commit) on takePhoto/reopen which can deadlock with USB 3.0 LPM!
         let consecutiveErrors = 0;
         let consecutiveGrabTimeouts = 0;
         let mutedSince = 0;
@@ -376,30 +411,29 @@ export async function bootOutputCamera() {
               mutedSince = 0;
               let frame = null;
               const classicLowFps = isHighResEffective() || currentFps <= 3;
-              if (usePhoto && classicLowFps) {
-                const photo = await withTimeout(capture.takePhoto(), CAPTURE_TIMEOUT_MS, "takePhoto").catch(() => null);
-                if (photo?.type === "image/jpeg") frame = photo;
-                else usePhoto = false;
-              }
               if (signal.aborted) return;
-              if (!frame) {
-                try {
-                  frame = await withTimeout(capture.grabFrame(), CAPTURE_TIMEOUT_MS, "grabFrame");
-                  consecutiveGrabTimeouts = 0;
-                } catch (grabErr) {
-                  if (signal.aborted) return;
-                  consecutiveGrabTimeouts += 1;
-                  if (track.readyState === "live" && consecutiveGrabTimeouts < 3) {
-                    delay = Math.max(delay, 1200);
-                    if (!signal.aborted) {
-                      timer = setTimeout(captureNext, delay);
-                    }
-                    return;
+              try {
+                // Close any late-resolving ImageBitmap after timeout so V4L2/shared-memory buffers never leak!
+                frame = await withTimeout(
+                  capture.grabFrame(),
+                  CAPTURE_TIMEOUT_MS,
+                  "grabFrame",
+                  (lateBitmap) => { lateBitmap?.close?.(); },
+                );
+                consecutiveGrabTimeouts = 0;
+              } catch (grabErr) {
+                if (signal.aborted) return;
+                consecutiveGrabTimeouts += 1;
+                if (track.readyState === "live" && consecutiveGrabTimeouts < 3) {
+                  delay = Math.max(delay, 1200);
+                  if (!signal.aborted) {
+                    timer = setTimeout(captureNext, delay);
                   }
-                  const timeoutErr = new Error(grabErr?.message || "grabFrame timed out repeatedly");
-                  timeoutErr.name = "CameraCaptureTimeoutError";
-                  throw timeoutErr;
+                  return;
                 }
+                const timeoutErr = new Error(grabErr?.message || "grabFrame timed out repeatedly");
+                timeoutErr.name = "CameraCaptureTimeoutError";
+                throw timeoutErr;
               }
               if (signal.aborted) {
                 frame.close?.();
@@ -460,7 +494,6 @@ export async function bootOutputCamera() {
                 : LIVE_JPEG_BYTES_PER_MS;
               delay = Math.max(delay, (bytes || 0) / bytesPerMs);
               if (error) {
-                if (httpStatus === 400 && usePhoto) usePhoto = false;
                 consecutiveErrors++;
                 // Network / HTTP upload stalls (e.g. during large local AI model downloads on the PC)
                 // do NOT mean the Pi USB camera hardware failed — NEVER tear down a live USB track or
