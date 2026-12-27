@@ -118,7 +118,7 @@ function bindPiOutput(dialog, trigger) {
       body: JSON.stringify(data), signal: AbortSignal.timeout(timeout),
     });
     const result = await response.json().catch(() => null);
-    if (!response.ok || !result) throw new Error(result?.error || `Pi output request failed (${response.status}).`);
+    if (!response.ok || !result) throw new Error(result?.error || `Output & camera request failed (${response.status}).`);
     return result;
   }
 
@@ -251,7 +251,7 @@ function bindPiOutput(dialog, trigger) {
   async function search(reopen = false) {
     clearIdentity();
     discovered.hidden = true;
-    status.textContent = "Looking for Raspberry Pi on the local network…";
+    status.textContent = "Looking for Raspberry Pi / Linux PCs on the local network…";
     const result = await request({ action: "find" }, 23000).catch(error => {
       options.open = true;
       throw error;
@@ -277,11 +277,11 @@ function bindPiOutput(dialog, trigger) {
       await identify(paired[0].address, paired[0]);
     } else if (!choices.length) {
       options.open = true;
-      status.textContent = "No Pi found. Check that SSH is enabled or enter its IPv4 address.";
+      status.textContent = "No SSH device found. Check that SSH is enabled, enter an IPv4 address, or use this PC below.";
       address.focus();
     } else {
-      status.textContent = pis.length ? "Select the Raspberry Pi that is connected to the projector."
-        : "Select the Raspberry Pi from the SSH devices found.";
+      status.textContent = pis.length ? "Select the Raspberry Pi or Linux PC connected to the projector."
+        : "Select the Linux output host from the SSH devices found.";
       list.focus();
     }
   }
@@ -300,7 +300,7 @@ function bindPiOutput(dialog, trigger) {
     event.preventDefault();
     const value = address.value.trim();
     if (!value) {
-      status.textContent = "Enter the Raspberry Pi’s IPv4 address.";
+      status.textContent = "Enter the host’s IPv4 address.";
       address.focus();
       return;
     }
@@ -311,18 +311,18 @@ function bindPiOutput(dialog, trigger) {
     event.preventDefault();
     if (busy) return;
     if (!selected) {
-      status.textContent = "Find the Raspberry Pi before signing in.";
+      status.textContent = "Select a host before signing in.";
       options.open = true;
       return;
     }
     const user = username.value.trim();
     if (!/^[a-z0-9_][a-z0-9_.-]{0,31}$/i.test(user)) {
-      status.textContent = "Enter the SSH user name for the Raspberry Pi.";
+      status.textContent = "Enter the SSH user name.";
       username.focus();
       return;
     }
     if (!password.value) {
-      status.textContent = "Enter the SSH password for the Raspberry Pi.";
+      status.textContent = "Enter the SSH password.";
       password.focus();
       return;
     }

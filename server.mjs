@@ -6546,7 +6546,7 @@ const server = createServer(async (req, res) => {
           if (recovery) void recovery.then(result => {
             if (!result) return;
             if (result.repair === "ready" && result.audio?.status === "ready") console.info("[pi-output] HDMI audio recovered.");
-            else console.warn("[pi-output] Could not fully restore HDMI audio. See Pi output › Repair audio.");
+            else console.warn("[pi-output] Could not fully restore HDMI audio. See Output & camera › Repair audio.");
           }).catch(error => console.warn("[pi-output] Could not restore HDMI audio:", error.message));
         }
       }

@@ -115,7 +115,7 @@ function bootCameraPreview() {
             signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
           }).then(r => r.ok ? r.json() : null).catch(() => null);
           const healHint = camStatus?.lastHealOutcome && /sign in once/i.test(camStatus.lastHealOutcome)
-            ? " Open Projection → Pi control → Repair camera once to install USB camera healing on the Pi."
+            ? " Open Projection → Output & camera → Repair camera once to install USB camera healing on the output host."
             : "";
           if (localActions) {
             localActions.hidden = !isLocalDashboard;

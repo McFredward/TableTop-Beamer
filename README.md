@@ -408,11 +408,11 @@ TT-Beamer is running.
   Output view (open on the Pi):      http://192.168.x.x:4173/output/
 ```
 
-**Adding the Raspberry Pi &amp; camera:** Connect the Pi to the projector and USB
-camera, then open **Projection → Pi control** on the server PC. Pair the Pi over
-SSH from the dialog, or copy the **Manual setup command** into the Pi terminal.
-This opens the projection fullscreen and adds **TT-Beamer Output** to the Pi's
-application menu.
+**Output &amp; camera (Raspberry Pi, Linux PC, or this PC):** Open
+**Projection → Output &amp; camera** on the server PC. You can pair a Raspberry Pi
+or any Linux PC over SSH (or via the manual setup command), or click
+**Use camera on this PC** to run both `/output/` and the board camera directly on
+the same Windows or Linux machine.
 
 - **For Tabletop RPGs &amp; Wargames:** Select **Wargame / RPG**, run
   **Projection → Calibrate** with your table dimensions, and open the
