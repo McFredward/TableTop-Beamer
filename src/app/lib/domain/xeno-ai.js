@@ -1141,10 +1141,13 @@ export function mergeTacticalMemory(prevMemory, incomingMemory) {
     }
   }
 
-  const mergedCorpseRooms = normalizeCorpseRooms([
-    ...base.corpseRooms,
-    ...(Array.isArray(incomingMemory.corpseRooms) ? incomingMemory.corpseRooms : []),
-  ]);
+  // Corpses are movable Heavy Objects in Nemesis (players can pick them up and carry them
+  // to another room such as the Laboratory). When incomingMemory provides a corpseRooms array,
+  // treat it as the current snapshot so moved/picked-up corpses are removed from their old room;
+  // only fall back to base.corpseRooms when the field is omitted.
+  const nextCorpseRooms = Array.isArray(incomingMemory.corpseRooms)
+    ? normalizeCorpseRooms(incomingMemory.corpseRooms)
+    : base.corpseRooms;
 
   return {
     revealedRooms: {
@@ -1152,7 +1155,7 @@ export function mergeTacticalMemory(prevMemory, incomingMemory) {
       ...normalizeRevealedRoomsMap(incomingMemory.revealedRooms),
     },
     characterRoster: [...rosterByColor.values()].slice(0, 8),
-    corpseRooms: mergedCorpseRooms.slice(0, 20),
+    corpseRooms: nextCorpseRooms.slice(0, 20),
     suspectedPlayerPlans: Array.isArray(incomingMemory.suspectedPlayerPlans)
       ? incomingMemory.suspectedPlayerPlans.slice(0, 12)
       : base.suspectedPlayerPlans,

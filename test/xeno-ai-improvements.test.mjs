@@ -158,7 +158,7 @@ test("Points 4a & 6: Corpse guard warns against dead-corpse rooms & Larva detect
   assert.match(summary, /Room 011:.*DEAD CORPSE LIKELY/i);
   assert.match(summary, /Room 004:.*coiled Larva mini/i);
   assert.match(summary, /Room 004:.*NO colored base ring/i);
-  assert.match(summary, /Room 014:.*CONFIRMED CORPSE ROOM/i);
+  assert.match(summary, /Room 014:.*LAST-SEEN CORPSE ROOM/i);
 
   // 4K Close-Up room selection prioritizes rooms with characters, aliens, larvae, and corpses
   const picked = selectCloseUpRoomIds({

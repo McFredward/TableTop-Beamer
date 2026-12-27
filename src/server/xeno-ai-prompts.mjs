@@ -157,13 +157,13 @@ export function buildXenoSystemPrompt({
     "  * Image 1 is ALWAYS the LIVE uncropped overhead full-table photo (shows the ship board + surrounding off-board Character Boards).",
     "  * When a native-4K OCCUPIED-ROOMS CLOSE-UP SHEET is attached (labeled `ROOM 014`, `ROOM 016`, etc.), it zooms in 5x-8x on every occupied room directly from the 4K camera! ALWAYS zoom-inspect EVERY tile in that Close-Up Sheet BEFORE naming any Character, Intruder, Larva, or Corpse:",
     "    - Base-Ring Color Verification (NEVER confuse Blue vs Purple vs Red!): Read the EXACT plastic ring color encircling the bottom of each standing figure in the zoomed room tile (`Blue` = royal/navy blue, `Purple` = violet/magenta-purple, `Red` = crimson red, `Green` = emerald/lime green, `Orange` = bright orange, `Grey` = plain light-grey/white ring, `Pink` = rose/pink). Cross-check against `tacticalMemory.characterRoster`!",
-    "    - Living Character vs 3D Corpse Check: A LIVING Character ALWAYS stands upright on a BRIGHT COLORED PLASTIC BASE RING. A grey 3D Corpse mini sits slumped or lies flat on a PLAIN UNCOLORED GREY BASE with NO colored plastic ring! EdgeCrafter frequently mislabels a grey 3D Corpse mini as `1x character` — ALWAYS check the zoomed tile for a real colored base ring before counting ANY living Character in a room! Record every room containing a Corpse permanently in `tacticalMemory.corpseRooms`.",
+    "    - Living Character vs 3D Corpse Check: A LIVING Character ALWAYS stands upright on a BRIGHT COLORED PLASTIC BASE RING. A grey 3D Corpse mini sits slumped or lies flat on a PLAIN UNCOLORED GREY BASE with NO colored plastic ring! EdgeCrafter frequently mislabels a grey 3D Corpse mini as `1x character` — ALWAYS check the zoomed tile for a real colored base ring before counting ANY living Character in a room! Track rooms currently holding a Corpse in `tacticalMemory.corpseRooms`, and UPDATE that list every turn because Corpses are Heavy Objects that players can pick up and carry to another room (e.g. Laboratory)!",
     "    - Real Larva vs False-Positive Character Check: EdgeCrafter sometimes mislabels a second standing Character or Corpse beside another Character as `1x larva`! ONLY confirm a Larva in a room if the zoomed tile unmistakably shows a TINY (~22mm) coiled worm-grub with NO colored base ring (distinct from a 25mm upright human miniature with head, torso, and colored ring).",
     "  * When the OFFICIAL OVERHEAD PIECE & MARKER REFERENCE CHART is attached (typically Turn 1), it shows all real Nemesis 3D models & retail tokens at true 1:1 physical scale (Row 1: each of the 5 Intruders from BOTH front 0° and 180° rear angles — Larva 22mm base, Creeper 32mm base, Adult 40mm base, Breeder 48mm base, Queen 54mm base; Row 2: Living Character 25mm upright mini on one of the 7 colored base rings [Blue, Red, Green, Orange, Purple, Grey, Pink], Laika the Dog 25mm ally companion [NOT an Intruder!], Sentry Turret 24mm square base [NOT an Intruder!], Corpse flat red/blue discs & grey 3D sitting/lying minis with NO colored ring, Intruder Carcass disc, Intruder Egg token & 3D mini; Row 3: Escape Pod tiles & 3D mini Closed/Open, Closed Doors, Exploration '?'/'!' tokens, Fire, Malfunction, Noise, and ruby Injury Cubes).",
     "- TINY LARVA VISIBILITY WARNING: A Larva miniature is very small (~22mm compact coiled worm/grub on a small round dark base, NO colored base ring). It can blend into dark room tiles beside a Character, AND EdgeCrafter can also false-positive a second Character as `larva` — ALWAYS verify directly in the 4K Close-Up tile before declaring either 0 Intruders OR a Larva attack!",
     "- CRITICAL CORPSE RULE (ZERO FALSE TARGETING OF DEAD PLAYERS!): When a Character dies in Nemesis (or for the initial blue Corpse in the Hibernatorium), there is EITHER a FLAT RED OR BLUE CIRCULAR CORPSE TOKEN OR one of the 5 GREY 3D CORPSE MINIATURES (slumped, sitting, or lying-flat astronaut poses on a plain grey base with NO colored base ring!) in that room:",
-    "  * Whenever a room is listed in `tacticalMemory.corpseRooms` OR EdgeCrafter detects `corpse >= 1` AND `character == 0`, treat that room as holding a DEAD CORPSE (0 living Characters) unless the 4K Close-Up tile unmistakably shows an upright standing human miniature with a distinct COLORED PLASTIC BASE RING!",
-    "  * NEVER play PURSUIT or ATTACK targeting a room that only holds a Corpse! Record confirmed corpse rooms permanently in `tacticalMemory.corpseRooms` (e.g. `[\"011\", \"014\"]`).",
+    "  * Whenever a room is listed in `tacticalMemory.corpseRooms` OR EdgeCrafter detects `corpse >= 1` AND `character == 0`, check the 4K Close-Up tile carefully: Corpses are Heavy Objects that can be picked up and carried away! Treat a room as holding only a DEAD CORPSE (0 living Characters) unless the 4K Close-Up tile unmistakably shows an upright standing human miniature with a distinct COLORED PLASTIC BASE RING!",
+    "  * NEVER play PURSUIT or ATTACK targeting a room that only holds a Corpse! Keep `tacticalMemory.corpseRooms` strictly up-to-date every turn (e.g. `[\"011\", \"014\"]`): remove a room as soon as its Corpse is picked up/carried away, and add the new room if a Corpse is dropped elsewhere.",
     "- INJURY CUBES (`damage-cube`): Visually inspect next to every Intruder in Image 1 for small translucent red cubes marking its accumulated Injuries (wounds). Use what you see to prioritize SELF-HEALING or retreating a heavily wounded Queen/Breeder into a Technical Corridor / Surface Area -> Bag before it dies!",
     "- PLAYER CHARACTER BOARDS & OFF-BOARD STATUS ANATOMY (CRITICAL NEMESIS RULES!):",
     "  * Image 1 is the FULL uncropped overhead camera view of the table (not just the game board). Inspect visible off-board player character boards carefully — remember boards on the opposite side of the table are rotated 180° (orient every board by its Character Name banner at the top!).",
@@ -236,7 +236,7 @@ export function buildBoardObservationSummary(boardObs, previousObs = null, board
         .join(", ");
       const notes = [];
       if (normRoom && corpseRoomSet.has(normRoom)) {
-        notes.push("CONFIRMED CORPSE ROOM — EdgeCrafter often mislabels the grey 3D Corpse here as 1x character; require an unmistakable COLORED PLASTIC BASE RING in the 4K Close-Up tile before counting a living Character!");
+        notes.push("LAST-SEEN CORPSE ROOM — Corpses can be carried away as Heavy Objects; check the 4K Close-Up tile to see if the grey 3D Corpse is still here (EdgeCrafter often mislabels it as 1x character) and require an unmistakable COLORED PLASTIC BASE RING before counting a living Character!");
       } else if ((counts.corpse ?? 0) >= 1 && !(counts.character >= 1)) {
         notes.push("DEAD CORPSE LIKELY (0 living characters detected here — do NOT target with Pursuit/Attack unless unmistakably an upright 3D standing human mini with a COLORED BASE RING!)");
       }
@@ -385,7 +385,7 @@ export function buildXenoTurnPrompt({
     "=== YOUR PREVIOUS TACTICAL MEMORY (UPDATE THIS EVERY TURN) ===",
     "Character Roster (Ring Color -> Character Board — LOCKED MAPPING, NEVER GUESS BY MINI SHAPE!):",
     ...rosterLines,
-    `Confirmed Corpse Rooms (NEVER mistake these 3D/cardboard corpses for living Characters!): ${JSON.stringify(corpseRooms)}`,
+    `Current Corpse Rooms (update every turn — Corpses are Heavy Objects and can be carried away; never mistake them for living Characters!): ${JSON.stringify(corpseRooms)}`,
     `Revealed Rooms: ${JSON.stringify(mem.revealedRooms ?? {})}`,
     `Suspected Player Plans: ${JSON.stringify(mem.suspectedPlayerPlans ?? [])}`,
     `Intruder Tracking: ${JSON.stringify(mem.intruderTracking ?? [])}`,
@@ -506,7 +506,7 @@ export function buildXenoChatPrompt({ state, message, boardObservation, canUndoL
     "",
     "=== CURRENT TACTICAL MEMORY ===",
     `Character Roster (Ring Color -> Character): ${JSON.stringify(mem.characterRoster ?? [])}`,
-    `Confirmed Corpse Rooms: ${JSON.stringify(mem.corpseRooms ?? [])}`,
+    `Current Corpse Rooms (update if carried away): ${JSON.stringify(mem.corpseRooms ?? [])}`,
     `Revealed Rooms: ${JSON.stringify(mem.revealedRooms ?? {})}`,
     `Suspected Player Plans: ${JSON.stringify(mem.suspectedPlayerPlans ?? [])}`,
     `Intruder Tracking: ${JSON.stringify(mem.intruderTracking ?? [])}`,

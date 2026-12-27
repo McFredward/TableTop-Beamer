@@ -29,6 +29,7 @@ import {
   METAMORPHOSIS_CARD_ID,
   createInitialXenoMatch,
   advanceXenoRound,
+  mergeTacticalMemory,
   syncMatchMetamorphosisRule,
   validateXenoDecision,
   applyXenoDecision,
@@ -647,6 +648,15 @@ test("validateXenoDecision rejects vague singular targets when 2+ living Charact
   const pub = getPublicXenoState(applied);
   assert.equal(pub.activePlay.targetCharacter, "Blue ring — CEO");
   assert.deepEqual(applied.tacticalMemory.corpseRooms, ["011", "014"]);
+
+  // 8. Corpses are movable Heavy Objects: carrying a corpse from 011 to 006 updates corpseRooms cleanly,
+  //    while omitting corpseRooms preserves the last-seen snapshot.
+  const kept = mergeTacticalMemory(applied.tacticalMemory, { strategyNotes: "Tracking crew." });
+  assert.deepEqual(kept.corpseRooms, ["011", "014"]);
+  const moved = mergeTacticalMemory(kept, { corpseRooms: ["6", "014"] });
+  assert.deepEqual(moved.corpseRooms, ["006", "014"]);
+  const allCarried = mergeTacticalMemory(moved, { corpseRooms: [] });
+  assert.deepEqual(allCarried.corpseRooms, []);
 });
 
 test("mergeKnownTableSpots expires stale spots and buildLocalScanFocus ignores unchanged static clutter when tactical or changed spots exist", () => {
