@@ -141,6 +141,8 @@ test("the newest installed EdgeCrafter checkpoint is preferred and local overrid
   assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-24-cumulative.onnx");
   writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v2.onnx"), "");
   assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-24-cumulative-v2.onnx");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v3.onnx"), "");
+  assert.equal(options({}).checkpoint, ".vision/nemesis-edgecrafter-24-cumulative-v3.onnx");
   assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis-edgecrafter-18.onnx" }).checkpoint,
     ".vision/nemesis-edgecrafter-18.onnx");
   assert.equal(options({ TT_BEAMER_VISION_CHECKPOINT: ".vision/nemesis.pth" }).checkpoint, ".vision/nemesis.pth");
@@ -284,12 +286,13 @@ test("vision settings default to most recent installed, persist pinned selection
   writeFileSync(join(root, ".vision", "settings.json"), JSON.stringify({ roi: "100,100,800,600", tileSize: 960 }));
   writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative.onnx"), "v4");
   writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v2.onnx"), "v41");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v3.onnx"), "v42dev");
   writeFileSync(join(root, ".vision", "custom-local-test.onnx"), "custom");
 
   const initial = inspectVisionSettings({ root, env: {}, platform: "linux" });
   assert.equal(initial.selectedMode, "auto");
-  assert.equal(initial.resolvedCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v2.onnx");
-  assert.equal(initial.autoCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v2.onnx");
+  assert.equal(initial.resolvedCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v3.onnx");
+  assert.equal(initial.autoCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v3.onnx");
   assert.equal(initial.resolvedInstalled, true);
   assert.ok(initial.checkpoints.some(c => c.id === ".vision/custom-local-test.onnx" && c.isCustom && c.installed));
 
@@ -323,7 +326,7 @@ test("vision settings default to most recent installed, persist pinned selection
   const reset = saveVisionSettings({ root, checkpoint: "auto", device: "auto", env: {}, platform: "linux" });
   assert.equal(reset.selectedMode, "auto");
   assert.equal(reset.configuredCheckpoint, null);
-  assert.equal(reset.resolvedCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v2.onnx");
+  assert.equal(reset.resolvedCheckpoint, ".vision/nemesis-edgecrafter-24-cumulative-v3.onnx");
   assert.equal(reset.device, "auto");
 
   // Reject path traversal & unknown device
@@ -338,6 +341,7 @@ test("managedVision.reconfigure swaps checkpoint and accelerator live without re
   mkdirSync(join(root, ".vision", "venv", "bin"), { recursive: true });
   const py = join(root, ".vision", "venv", "bin", "python");
   writeFileSync(py, "");
+  writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v3.onnx"), "v42dev");
   writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v2.onnx"), "v41");
   writeFileSync(join(root, ".vision", "nemesis-edgecrafter-24-cumulative.onnx"), "v4");
 
@@ -361,7 +365,7 @@ test("managedVision.reconfigure swaps checkpoint and accelerator live without re
   t.after(() => managed.stop());
   managed.start(19300, { hasCamera: () => true, isRequested: () => true });
   assert.equal(calls.length, 1);
-  assert.ok(calls[0].args.includes(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v2.onnx")));
+  assert.ok(calls[0].args.includes(join(root, ".vision", "nemesis-edgecrafter-24-cumulative-v3.onnx")));
   assert.equal(calls[0].args[calls[0].args.indexOf("--device") + 1], "auto");
 
   // Reconfigure to older checkpoint + cpu
