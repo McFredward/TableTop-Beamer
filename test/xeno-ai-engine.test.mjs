@@ -1538,7 +1538,7 @@ test("Xeno AI engine attaches 4K Close-Up sheet, speaks PURSUIT targetCharacter,
     assert.equal(res.ok, true);
     assert.equal(capturedImages.length, 3, "Must attach full table + 4K Close-Up sheet + Reference chart on Turn 1");
     assert.equal(capturedImages[1].base64, fakeCloseUp);
-    assert.match(capturedPrompt, /4K OCCUPIED-ROOMS CLOSE-UP SHEET/);
+    assert.match(capturedPrompt, /4K OCCUPIED-ROOMS & UPRIGHT PLAYER-BOARDS CLOSE-UP SHEET/);
 
     // 3. PURSUIT spoken narration received effect.targetCharacter (localized to German!)
     assert.equal(spokenTexts.length, 1);

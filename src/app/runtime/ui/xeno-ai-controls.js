@@ -21,6 +21,7 @@ import {
   createTriggerPadDetector,
   detectCyanCalibrationQuad,
   detectObjectInCameraQuad,
+  detectOffBoardPlayerBoardCrops,
   expandOrientedQuad,
   findOffBoardInterestRegions,
   hudRenderedSubRectCorners,
@@ -3339,6 +3340,7 @@ if (!isFinalOutput) {
       // Instant zero-latency off-board tabletop/player-board interest detection + camera->projector projection!
       let cameraProjection = null;
       let localTableSpots = [];
+      let playerBoardCrops = [];
       try {
         const fullProj = buildCameraProjectionHomographies({
           surface,
@@ -3371,6 +3373,11 @@ if (!isFinalOutput) {
             excludeQuads: [fullProj?.boardCamQuad, hudCamQuad].filter(Boolean),
             maxSpots: 4,
           }).filter(spot => isCameraSpotPopulated(currGrid.rgb, currGrid.width, currGrid.height, spot));
+          playerBoardCrops = detectOffBoardPlayerBoardCrops(currGrid.rgb, currGrid.width, currGrid.height, {
+            boardQuad: fullProj?.boardCamQuad ?? null,
+            hudQuad: hudCamQuad ?? null,
+            maxBoards: 6,
+          });
           prevFullTableRgb = currGrid.rgb;
           prevFullTableKey = tableKey;
         }
@@ -3382,12 +3389,13 @@ if (!isFinalOutput) {
         regWidth: cachedRegistration?.width,
         regHeight: cachedRegistration?.height,
       });
-      // Build native-4K close-up crops of every occupied room (characters, intruders, larvae, corpses)
-      // so the VLM can clearly distinguish colored base rings (Blue/Purple/Red/Green) and grey 3D corpses!
+      // Build native-4K close-up crops of every occupied room (cyan headers) AND upright-rotated
+      // off-board Player Character Boards (amber headers) so the VLM reads every ring color,
+      // printed Character Name, portrait, Slime/Wound marker, and 3D corpse without guessing!
       let closeUpImageBase64 = null;
       try {
         const closeUpRooms = selectCloseUpRoomIds(boardObservation, { maxRooms: 8 });
-        if (closeUpRooms.length) {
+        if (closeUpRooms.length || playerBoardCrops.length) {
           closeUpImageBase64 = buildOccupiedRoomsCloseUpJpeg(
             bitmap,
             board,
@@ -3397,6 +3405,7 @@ if (!isFinalOutput) {
               tileSize: 300,
               regWidth: cachedRegistration?.width,
               regHeight: cachedRegistration?.height,
+              playerBoardCrops,
             },
           );
         }

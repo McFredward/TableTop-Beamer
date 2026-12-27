@@ -1640,17 +1640,228 @@ export function selectCloseUpRoomIds(boardObservation, { maxRooms = 8, extraRoom
     .map(([room]) => room);
 }
 
-// Render a crisp native-4K "Occupied Rooms Close-Up Contact Sheet" JPEG showing zoomed crops of
-// every room containing characters, intruders, larvae, or corpses. Gives the VLM 5x-8x clearer
-// miniature base-ring colors (Blue vs Purple vs Red vs Green) and slumped grey 3D corpse details!
+// Detect off-board player Character Boards around the perimeter of the registered game board
+// using a dual-orientation sliding board-window matcher (horizontal vs vertical Nemesis board).
+// Locks tightly onto printed Character Boards (high print gradient + dark/mid cardboard), rejects
+// blank table, dark floor/jeans, and glowing projector HUDs, and rotates each board 100% upright!
+export function detectOffBoardPlayerBoardCrops(currRgb, gridW, gridH, {
+  boardQuad = null,
+  hudQuad = null,
+  maxBoards = 6,
+} = {}) {
+  const expectedLen = gridW * gridH * 3;
+  if (!currRgb || currRgb.length !== expectedLen || gridW < 16 || gridH < 12) return [];
+
+  let bMinX = 0.22, bMaxX = 0.78, bMinY = 0.16, bMaxY = 0.80;
+  let cameraFlipped180 = false;
+  if (Array.isArray(boardQuad) && boardQuad.length >= 4) {
+    bMinX = Math.max(0.05, Math.min(...boardQuad.map(p => p[0])));
+    bMaxX = Math.min(0.95, Math.max(...boardQuad.map(p => p[0])));
+    bMinY = Math.max(0.04, Math.min(...boardQuad.map(p => p[1])));
+    bMaxY = Math.min(0.96, Math.max(...boardQuad.map(p => p[1])));
+    const dx = boardQuad[1][0] - boardQuad[0][0];
+    const dy = boardQuad[1][1] - boardQuad[0][1];
+    if (Math.abs(Math.atan2(dy, dx)) > Math.PI * 0.6) cameraFlipped180 = true;
+  }
+
+  const expBoard = Array.isArray(boardQuad) ? expandCameraQuad(boardQuad, 0.012) : null;
+  const expHud = Array.isArray(hudQuad) ? expandCameraQuad(hudQuad, 0.03) : null;
+
+  // Precompute per-pixel texture, cardboard score, and HUD/board exclusion masks on the 96x54 grid
+  const pxCount = gridW * gridH;
+  const pxBlocked = new Uint8Array(pxCount);
+  const pxGlare = new Uint8Array(pxCount);
+  const pxPrint = new Float32Array(pxCount);
+  const pxDark = new Uint8Array(pxCount);
+  const tableLumas = [];
+
+  for (let y = 0; y < gridH; y++) {
+    const ny = (y + 0.5) / gridH;
+    const yn = Math.min(gridH - 1, y + 1);
+    for (let x = 0; x < gridW; x++) {
+      const idx = y * gridW + x;
+      const nx = (x + 0.5) / gridW;
+      if ((expBoard && pointInQuad([nx, ny], expBoard)) || (expHud && pointInQuad([nx, ny], expHud))) {
+        pxBlocked[idx] = 1;
+        continue;
+      }
+      const p = idx * 3;
+      const r = currRgb[p], g = currRgb[p + 1], b = currRgb[p + 2];
+      const luma = (r * 77 + g * 150 + b * 29) >> 8;
+      tableLumas.push(luma);
+      // Projected HUD glow is strongly cyan/blue-tinted (distinct from neutral white tabletop!)
+      if (b >= 218 && (b - r) >= 16) {
+        pxGlare[idx] = 1;
+      }
+      const xr = Math.min(gridW - 1, x + 1);
+      const pr = (y * gridW + xr) * 3;
+      const pd = (yn * gridW + x) * 3;
+      const grad = (Math.abs(r - currRgb[pr]) + Math.abs(g - currRgb[pr + 1]) + Math.abs(b - currRgb[pr + 2])
+        + Math.abs(r - currRgb[pd]) + Math.abs(g - currRgb[pd + 1]) + Math.abs(b - currRgb[pd + 2])) / 6;
+      // Printed Nemesis Character Boards have strong fine texture (white lettering, icons, portrait) on dark-to-mid cardboard
+      if (!pxGlare[idx] && luma >= 20 && luma <= 178 && grad >= 9) {
+        pxPrint[idx] = Math.min(45, grad);
+      }
+      if (!pxGlare[idx] && luma >= 18 && luma <= 148) {
+        pxDark[idx] = 1;
+      }
+    }
+  }
+
+  tableLumas.sort((a, b) => a - b);
+  const whiteTableLuma = tableLumas.length ? tableLumas[Math.floor(tableLumas.length * 0.8)] : 205;
+
+  const leftLimit = Math.max(0.18, Math.min(0.30, bMinX + 0.02));
+  const rightStart = Math.min(0.82, Math.max(0.70, bMaxX - 0.02));
+  const topEnd = Math.min(0.36, Math.max(0.26, bMinY + 0.14));
+  const botStart = Math.max(0.60, Math.min(0.74, bMaxY - 0.15));
+
+  // Perimeter sectors (left 3 + right 3 cover all standard 1-5 player layouts around the ship board)
+  const sectors = [
+    { label: "TOP-LEFT", x0: 0.002, x1: leftLimit, y0: 0.04, y1: topEnd, side: "left", vPos: "top" },
+    { label: "LEFT", x0: 0.002, x1: leftLimit, y0: Math.max(0.25, topEnd - 0.04), y1: Math.min(0.72, botStart + 0.04), side: "left", vPos: "mid" },
+    { label: "BOTTOM-LEFT", x0: 0.002, x1: leftLimit, y0: botStart, y1: 0.99, side: "left", vPos: "bottom" },
+    { label: "TOP-RIGHT", x0: rightStart, x1: 0.96, y0: 0.04, y1: topEnd, side: "right", vPos: "top" },
+    { label: "RIGHT", x0: rightStart, x1: 0.96, y0: Math.max(0.25, topEnd - 0.04), y1: Math.min(0.72, botStart + 0.04), side: "right", vPos: "mid" },
+    { label: "BOTTOM-RIGHT", x0: rightStart, x1: 0.96, y0: botStart, y1: 0.99, side: "right", vPos: "bottom" },
+  ];
+
+  // Expected normalized footprint of a Nemesis Character Board on a 16:9 4K overhead table view
+  const winShapes = [
+    { orient: "horiz", w: 0.165, h: 0.19 },
+    { orient: "vert", w: 0.115, h: 0.26 },
+  ];
+
+  const candidates = [];
+  for (const sec of sectors) {
+    let best = null;
+    for (const shape of winShapes) {
+      // Mid-left / mid-right boards are sideways; top/bottom corners are usually horizontal (still test both!)
+      const winW = Math.min(shape.w, Math.max(0.09, sec.x1 - sec.x0));
+      const winH = Math.min(shape.h, Math.max(0.14, sec.y1 - sec.y0));
+      const gw = Math.max(4, Math.round(winW * gridW));
+      const gh = Math.max(4, Math.round(winH * gridH));
+      const sx0 = Math.max(0, Math.floor(sec.x0 * gridW));
+      const sx1 = Math.max(sx0, Math.min(gridW - gw, Math.ceil(sec.x1 * gridW) - gw));
+      const sy0 = Math.max(0, Math.floor(sec.y0 * gridH));
+      const sy1 = Math.max(sy0, Math.min(gridH - gh, Math.ceil(sec.y1 * gridH) - gh));
+
+      for (let gy = sy0; gy <= sy1; gy += 1) {
+        for (let gx = sx0; gx <= sx1; gx += 1) {
+          let total = 0, valid = 0, blocked = 0, glare = 0, dark = 0, printHits = 0, printSum = 0;
+          for (let y = gy; y < gy + gh; y++) {
+            const rowOff = y * gridW;
+            for (let x = gx; x < gx + gw; x++) {
+              total++;
+              const idx = rowOff + x;
+              if (pxBlocked[idx]) { blocked++; continue; }
+              valid++;
+              if (pxGlare[idx]) { glare++; continue; }
+              if (pxDark[idx]) dark++;
+              const pr = pxPrint[idx];
+              if (pr > 0) { printHits++; printSum += pr; }
+            }
+          }
+          if (total < 16 || blocked > total * 0.25 || glare > total * 0.14 || valid < total * 0.65) continue;
+          const darkRatio = dark / valid;
+          const printRatio = printHits / valid;
+          const meanPrint = printHits > 0 ? printSum / printHits : 0;
+          // Must have substantial printed cardboard (not blank white table, not flat dark floor/jeans!)
+          if (darkRatio < 0.22 || printRatio < 0.20 || meanPrint < 13.0) continue;
+          // Prefer natural orientation for each table edge slightly on close ties
+          const naturalBonus = (sec.vPos === "mid" ? (shape.orient === "vert" ? 1.15 : 0.92) : (shape.orient === "horiz" ? 1.12 : 0.95));
+          // Slight penalty for extreme outer border frames where floor/box edges sit
+          const cx = (gx + gw / 2) / gridW;
+          const edgePenalty = (cx < 0.05 || cx > 0.94) ? 0.78 : 1.0;
+          const score = (printSum * 0.7 + printHits * 6.5) * naturalBonus * edgePenalty;
+          if (!best || score > best.score) {
+            best = {
+              label: sec.label,
+              orient: shape.orient,
+              side: sec.side,
+              vPos: sec.vPos,
+              x0: Math.max(0, gx / gridW - 0.008),
+              y0: Math.max(0, gy / gridH - 0.01),
+              cw: Math.min(1, gw / gridW + 0.016),
+              ch: Math.min(1, gh / gridH + 0.02),
+              score,
+            };
+          }
+        }
+      }
+    }
+
+    if (best) {
+      let rotDeg = 0;
+      if (best.orient === "horiz") {
+        rotDeg = (best.y0 + best.ch / 2 < (bMinY + bMaxY) / 2) ? 180 : 0;
+      } else {
+        // On a 16:9 overhead view, left-side player boards have top banner facing right toward the board ->
+        // rotating -90 deg CCW puts the top banner upright at the top! Right-side boards -> +90 deg CW.
+        rotDeg = best.side === "right" ? 90 : -90;
+      }
+      if (cameraFlipped180) {
+        rotDeg = ((rotDeg + 180 + 540) % 360) - 180;
+      }
+      // Clamp crop cleanly inside [0..1]
+      const cw = Math.min(best.cw, 1 - best.x0);
+      const ch = Math.min(best.ch, 1 - best.y0);
+      // Verify the crop isn't purely dark floor on dark tables
+      if (whiteTableLuma > 80 || best.score > 450) {
+        candidates.push({
+          label: best.label,
+          x0: best.x0,
+          y0: best.y0,
+          cw,
+          ch,
+          rotationDeg: rotDeg,
+          score: best.score,
+        });
+      }
+    }
+  }
+
+  // Deduplicate overlapping crops (IoU > 0.35)
+  candidates.sort((a, b) => b.score - a.score);
+  const kept = [];
+  for (const cand of candidates) {
+    const dup = kept.some(k => {
+      const ix0 = Math.max(cand.x0, k.x0);
+      const iy0 = Math.max(cand.y0, k.y0);
+      const ix1 = Math.min(cand.x0 + cand.cw, k.x0 + k.cw);
+      const iy1 = Math.min(cand.y0 + cand.ch, k.y0 + k.ch);
+      if (ix1 <= ix0 || iy1 <= iy0) return false;
+      const inter = (ix1 - ix0) * (iy1 - iy0);
+      const union = cand.cw * cand.ch + k.cw * k.ch - inter;
+      return union > 0 && inter / union > 0.35;
+    });
+    if (!dup) kept.push(cand);
+    if (kept.length >= maxBoards) break;
+  }
+
+  const order = new Map(["TOP-LEFT", "LEFT", "BOTTOM-LEFT", "TOP-RIGHT", "RIGHT", "BOTTOM-RIGHT"].map((k, i) => [k, i]));
+  kept.sort((a, b) => (order.get(a.label) ?? 99) - (order.get(b.label) ?? 99));
+  return kept;
+}
+
+// Render a crisp native-4K "Occupied Rooms + Upright Player Boards Close-Up Contact Sheet" JPEG!
+// Top section: 5x-8x zoomed crops of every room containing characters, intruders, larvae, or corpses
+//   -> crystal-clear colored base rings (Blue/Purple/Red/Green/Orange/Grey/Pink) & 3D corpses.
+// Bottom section (optional): upright-rotated 4K crops of every detected off-board Player Character Board
+//   -> crystal-clear printed Character Name banner, portrait, board color, Slime vs Signal & wounds!
 export function buildOccupiedRoomsCloseUpJpeg(
   bitmap,
   board,
   registration,
   roomIds,
-  { tileSize = 300, regWidth = null, regHeight = null } = {},
+  { tileSize = 300, regWidth = null, regHeight = null, playerBoardCrops = [] } = {},
 ) {
-  if (!bitmap || !board?.roomCatalog || !registration?.at || !Array.isArray(roomIds) || !roomIds.length) {
+  if (!bitmap || !board?.roomCatalog || !registration?.at) {
+    return null;
+  }
+  const safeRoomIds = Array.isArray(roomIds) ? roomIds : [];
+  const safeBoards = Array.isArray(playerBoardCrops) ? playerBoardCrops.filter(b => b && b.cw > 0.04 && b.ch > 0.05).slice(0, 6) : [];
+  if (!safeRoomIds.length && !safeBoards.length) {
     return null;
   }
   const scaleX = bitmap.width / (regWidth || bitmap.width);
@@ -1658,7 +1869,7 @@ export function buildOccupiedRoomsCloseUpJpeg(
   const vNodes = getVirtualSurfaceNodes(board?.boardId || board?.id);
   const tiles = [];
 
-  for (const roomId of roomIds) {
+  for (const roomId of safeRoomIds) {
     const room = board.roomCatalog.find(r => r.name === roomId && Array.isArray(r.polygon) && r.polygon.length >= 3);
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     if (room) {
@@ -1696,16 +1907,24 @@ export function buildOccupiedRoomsCloseUpJpeg(
       tiles.push({ roomId, sx, sy, sw, sh });
     }
   }
-  if (!tiles.length) return null;
+  if (!tiles.length && !safeBoards.length) return null;
 
-  const cols = tiles.length <= 2 ? tiles.length : (tiles.length <= 4 ? 2 : (tiles.length <= 6 ? 3 : 4));
-  const rows = Math.ceil(tiles.length / cols);
   const headerH = 28;
   const pad = 6;
-  const cellW = tileSize;
-  const cellH = tileSize + headerH;
-  const outW = cols * cellW + (cols + 1) * pad;
-  const outH = rows * cellH + (rows + 1) * pad;
+  const roomCols = tiles.length ? (tiles.length <= 2 ? tiles.length : (tiles.length <= 4 ? 2 : (tiles.length <= 6 ? 3 : 4))) : 0;
+  const roomRows = roomCols ? Math.ceil(tiles.length / roomCols) : 0;
+  const roomsW = roomCols ? (roomCols * tileSize + (roomCols + 1) * pad) : 0;
+  const roomsH = roomRows ? (roomRows * (tileSize + headerH) + (roomRows + 1) * pad) : 0;
+
+  const boardTileW = 420;
+  const boardTileH = 260;
+  const boardCols = safeBoards.length ? Math.min(safeBoards.length <= 2 ? safeBoards.length : (safeBoards.length <= 4 ? 2 : 3), 3) : 0;
+  const boardRows = boardCols ? Math.ceil(safeBoards.length / boardCols) : 0;
+  const boardsW = boardCols ? (boardCols * boardTileW + (boardCols + 1) * pad) : 0;
+  const boardsH = boardRows ? (boardRows * (boardTileH + headerH) + (boardRows + 1) * pad) : 0;
+
+  const outW = Math.max(roomsW, boardsW);
+  const outH = roomsH + boardsH;
 
   const canvas = document.createElement("canvas");
   canvas.width = outW;
@@ -1717,21 +1936,61 @@ export function buildOccupiedRoomsCloseUpJpeg(
   ctx.imageSmoothingQuality = "high";
 
   tiles.forEach((tile, idx) => {
-    const col = idx % cols;
-    const row = Math.floor(idx / cols);
-    const dx = pad + col * (cellW + pad);
-    const dy = pad + row * (cellH + pad);
+    const col = idx % roomCols;
+    const row = Math.floor(idx / roomCols);
+    const dx = pad + col * (tileSize + pad);
+    const dy = pad + row * (tileSize + headerH + pad);
     ctx.fillStyle = "#111a28";
-    ctx.fillRect(dx, dy, cellW, headerH);
-    ctx.drawImage(bitmap, tile.sx, tile.sy, tile.sw, tile.sh, dx, dy + headerH, cellW, tileSize);
+    ctx.fillRect(dx, dy, tileSize, headerH);
+    ctx.drawImage(bitmap, tile.sx, tile.sy, tile.sw, tile.sh, dx, dy + headerH, tileSize, tileSize);
     ctx.strokeStyle = "rgba(0, 235, 255, 0.85)";
     ctx.lineWidth = 2;
-    ctx.strokeRect(dx + 1, dy + 1, cellW - 2, cellH - 2);
+    ctx.strokeRect(dx + 1, dy + 1, tileSize - 2, tileSize + headerH - 2);
     ctx.fillStyle = "#5ef2ff";
     ctx.font = "bold 16px monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(`ROOM ${tile.roomId}`, dx + cellW / 2, dy + headerH / 2 + 0.5);
+    ctx.fillText(`ROOM ${tile.roomId}`, dx + tileSize / 2, dy + headerH / 2 + 0.5);
+  });
+
+  safeBoards.forEach((bCrop, idx) => {
+    const col = idx % boardCols;
+    const row = Math.floor(idx / boardCols);
+    const dx = pad + col * (boardTileW + pad);
+    const dy = roomsH + pad + row * (boardTileH + headerH + pad);
+    const sx = Math.max(0, Math.round(bCrop.x0 * bitmap.width));
+    const sy = Math.max(0, Math.round(bCrop.y0 * bitmap.height));
+    const sw = Math.max(32, Math.min(bitmap.width - sx, Math.round(bCrop.cw * bitmap.width)));
+    const sh = Math.max(32, Math.min(bitmap.height - sy, Math.round(bCrop.ch * bitmap.height)));
+    const rotRad = ((Number(bCrop.rotationDeg) || 0) * Math.PI) / 180;
+    const quarterTurn = Math.abs(Math.round((Number(bCrop.rotationDeg) || 0) / 90)) % 2 === 1;
+    const effW = quarterTurn ? sh : sw;
+    const effH = quarterTurn ? sw : sh;
+    const fitScale = Math.min(boardTileW / effW, boardTileH / effH);
+    const drawW = sw * fitScale;
+    const drawH = sh * fitScale;
+
+    ctx.fillStyle = "#1c1528";
+    ctx.fillRect(dx, dy, boardTileW, headerH);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(dx, dy + headerH, boardTileW, boardTileH);
+    ctx.clip();
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(dx, dy + headerH, boardTileW, boardTileH);
+    ctx.translate(dx + boardTileW / 2, dy + headerH + boardTileH / 2);
+    if (rotRad) ctx.rotate(rotRad);
+    ctx.drawImage(bitmap, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.restore();
+
+    ctx.strokeStyle = "rgba(255, 196, 70, 0.9)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(dx + 1, dy + 1, boardTileW - 2, boardTileH + headerH - 2);
+    ctx.fillStyle = "#ffd875";
+    ctx.font = "bold 15px monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`PLAYER BOARD · ${bCrop.label}`, dx + boardTileW / 2, dy + headerH / 2 + 0.5);
   });
 
   return canvas.toDataURL("image/jpeg", 0.92);

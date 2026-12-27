@@ -5,6 +5,7 @@ import {
   buildCameraProjectionHomographies,
   createTriggerPadDetector,
   detectObjectInCameraQuad,
+  detectOffBoardPlayerBoardCrops,
   findOffBoardInterestRegions,
   fitHomography2D,
   fitSurfaceProjectorToCameraHomography,
@@ -920,4 +921,51 @@ test("POST /api/xeno-ai/config persists excludeMetamorphosis house rule and trig
   assert.equal(replies.at(-1).code, 200);
   assert.equal(savedPatch?.excludeMetamorphosis, true);
   assert.equal(boardChangedCalls, 1);
+});
+
+test("detectOffBoardPlayerBoardCrops finds horizontal & sideways Player Character Boards around the board, excludes HUD, and rotates each upright", () => {
+  const W = 96, H = 54;
+  // Bright white tabletop baseline
+  const rgb = new Uint8Array(W * H * 3).fill(218);
+  const paintTexturedBoard = (x0, y0, x1, y1) => {
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const p = (y * W + x) * 3;
+        // High-contrast printed cardboard pattern (alternating dark charcoal & light text/icons)
+        const v = ((x + y) % 2 === 0) ? 42 : 98;
+        rgb[p] = v; rgb[p + 1] = v + 6; rgb[p + 2] = v + 12;
+      }
+    }
+  };
+  // 1. Top-left horizontal player board (upside down -> must rotate 180 deg)
+  paintTexturedBoard(4, 4, 19, 13);
+  // 2. Mid-left sideways vertical player board (facing right -> must rotate -90 deg CCW)
+  paintTexturedBoard(3, 18, 13, 33);
+  // 3. Bottom-left horizontal player board (upright -> 0 deg)
+  paintTexturedBoard(4, 38, 19, 48);
+  // 4. Mid-right area inside HUD quad (must be EXCLUDED!)
+  paintTexturedBoard(78, 18, 90, 34);
+
+  const boardQuad = [[0.24, 0.16], [0.76, 0.16], [0.76, 0.80], [0.24, 0.80]];
+  const hudQuad = [[0.78, 0.25], [0.97, 0.25], [0.97, 0.72], [0.78, 0.72]];
+
+  const crops = detectOffBoardPlayerBoardCrops(rgb, W, H, { boardQuad, hudQuad, maxBoards: 6 });
+  const byLabel = Object.fromEntries(crops.map(c => [c.label, c]));
+
+  assert.ok(byLabel["TOP-LEFT"], "Must detect top-left player board");
+  assert.equal(byLabel["TOP-LEFT"].rotationDeg, 180);
+  assert.ok(byLabel["LEFT"], "Must detect mid-left sideways player board");
+  assert.equal(byLabel["LEFT"].rotationDeg, -90);
+  assert.ok(byLabel["BOTTOM-LEFT"], "Must detect bottom-left upright player board");
+  assert.equal(byLabel["BOTTOM-LEFT"].rotationDeg, 0);
+  assert.equal(byLabel["RIGHT"], undefined, "Must exclude projected Xeno HUD area");
+
+  // 180-degree flipped ceiling camera reverses all upright rotations by 180 deg
+  const flippedBoardQuad = [[0.76, 0.80], [0.24, 0.80], [0.24, 0.16], [0.76, 0.16]];
+  const flipped = Object.fromEntries(
+    detectOffBoardPlayerBoardCrops(rgb, W, H, { boardQuad: flippedBoardQuad, hudQuad, maxBoards: 6 }).map(c => [c.label, c]),
+  );
+  assert.equal(flipped["TOP-LEFT"].rotationDeg, 0);
+  assert.equal(flipped["LEFT"].rotationDeg, 90);
+  assert.equal(Math.abs(flipped["BOTTOM-LEFT"].rotationDeg), 180);
 });
