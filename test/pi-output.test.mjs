@@ -7,6 +7,7 @@ import test from "node:test";
 import { piNeighbors, piNetworks } from "../src/server/pi-discovery.mjs";
 import { createPiOutput, isLocalPiRequest } from "../src/server/pi-output.mjs";
 import { openBoardCameraStream } from "../src/app/runtime/output-receiver/output-camera.js";
+import { chooseInitialOutputTab, formatOutputCameraSummary } from "../src/app/runtime/ui/pi-output.js";
 
 test("Pi discovery uses the interface netmask and reads Windows and Linux neighbor records", () => {
   const interfaceAddress = { address: "192.168.2.80", family: "IPv4", netmask: "255.255.254.0", internal: false };
@@ -545,4 +546,42 @@ test("Live server E2E: same-PC /output/ + camera pairing notifies open /output/ 
   assert.match(psText, /--unsafely-treat-insecure-origin-as-secure=/);
   assert.match(psText, /--autoplay-policy=no-user-gesture-required/);
   assert.match(psText, /\/api\/camera\/pair/);
+});
+
+test("Output & camera tabbed dialog selects the right initial tab, formats live status summary, and exposes all 3 setup tabs", async () => {
+  // 1. Smart initial tab selection
+  assert.equal(chooseInitialOutputTab(null), "local");
+  assert.equal(chooseInitialOutputTab({ address: null, localMode: false }), "local");
+  assert.equal(chooseInitialOutputTab({ address: "127.0.0.1", localMode: true, status: "streaming" }), "local");
+  assert.equal(chooseInitialOutputTab({ address: "192.168.0.29", localMode: false, status: "streaming" }), "ssh");
+
+  // 2. Live status summary formatting
+  assert.equal(formatOutputCameraSummary(null).state, "idle");
+  const localStreaming = formatOutputCameraSummary({
+    address: "127.0.0.1",
+    localMode: true,
+    status: "streaming",
+    frame: { width: 3840, height: 2160 },
+  });
+  assert.equal(localStreaming.state, "streaming");
+  assert.match(localStreaming.text, /This PC \(127\.0\.0\.1\).*3840 × 2160/);
+
+  const remoteFrozen = formatOutputCameraSummary({
+    address: "192.168.0.29",
+    localMode: false,
+    status: "frozen",
+  });
+  assert.equal(remoteFrozen.state, "warn");
+  assert.match(remoteFrozen.text, /192\.168\.0\.29.*frozen/i);
+
+  // 3. index.html exposes the 3-tab structure cleanly
+  const html = await readFile(join(process.cwd(), "index.html"), "utf8");
+  assert.match(html, /id="output-tab-local"[^>]*data-output-tab="local"/);
+  assert.match(html, /id="output-tab-ssh"[^>]*data-output-tab="ssh"/);
+  assert.match(html, /id="output-tab-manual"[^>]*data-output-tab="manual"/);
+  assert.match(html, /id="output-panel-local"/);
+  assert.match(html, /id="output-panel-ssh"/);
+  assert.match(html, /id="output-panel-manual"/);
+  assert.match(html, /id="camera-setup-os-windows"/);
+  assert.match(html, /id="camera-setup-os-linux"/);
 });

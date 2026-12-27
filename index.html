@@ -1507,66 +1507,84 @@
       <h2 id="pi-output-title">Output &amp; Camera</h2>
       <form method="dialog"><button class="rd-btn rd-btn-ghost" type="submit">Close</button></form>
     </header>
-    <p id="pi-output-status" class="camera-preview-status" role="status"></p>
-    <div class="pi-output-controls">
-      <div class="pi-output-actions">
-        <button id="pi-output-refresh" class="rd-btn rd-btn-ghost" type="button" hidden>Refresh browser</button>
-        <button id="pi-output-repair-camera" class="rd-btn rd-btn-ghost" type="button" hidden>Repair camera</button>
-        <button id="pi-output-repair-audio" class="rd-btn rd-btn-ghost" type="button" hidden>Repair audio</button>
-        <button id="pi-output-restart" class="rd-btn rd-btn-ghost" type="button" hidden>Restart host</button>
-      </div>
-      <form id="pi-output-discovered" hidden>
-        <label for="pi-output-list">Raspberry Pi / Linux PC</label>
-        <select id="pi-output-list" required></select>
-        <button class="rd-btn rd-btn-primary" type="submit">Use this device</button>
-      </form>
-      <form id="pi-output-login" autocomplete="off" novalidate hidden>
-        <p id="pi-output-identity"></p>
-        <div class="pi-output-fields">
-          <label for="pi-output-user">SSH user name</label>
-          <input id="pi-output-user" required maxlength="32" spellcheck="false">
-          <label for="pi-output-password">SSH password</label>
-          <input id="pi-output-password" required type="password" maxlength="256">
-          <button id="pi-output-submit" class="rd-btn rd-btn-primary" type="submit">Start fullscreen</button>
-        </div>
-      </form>
-      <details id="pi-output-device-options" class="camera-setup">
-        <summary>Find again or enter address (Raspberry Pi / Linux PC)</summary>
-        <button id="pi-output-find" class="rd-btn rd-btn-ghost" type="button">Find SSH devices</button>
-        <form id="pi-output-device" novalidate>
-          <label for="pi-output-address">Host IPv4 address</label>
-          <input id="pi-output-address" required inputmode="decimal" spellcheck="false">
-          <button class="rd-btn rd-btn-ghost" type="submit">Continue</button>
-        </form>
-      </details>
-      <details id="camera-local-setup" class="camera-setup">
-        <summary>Use camera &amp; /output/ on this PC (Windows / Linux)</summary>
-        <p>Run both the board camera and /output/ directly on this Windows or Linux PC without a second device. Open /output/ on the projector display, press F11 for fullscreen, and allow camera access in Chrome or Edge.</p>
-        <div class="camera-local-actions">
-          <button id="camera-local-enable" class="rd-btn rd-btn-primary" type="button">Use camera on this PC</button>
-          <button id="camera-local-open-output" class="rd-btn rd-btn-ghost" type="button">Open /output/</button>
-        </div>
-        <p id="camera-local-status" role="status"></p>
-      </details>
-      <details id="camera-setup-manual" class="camera-setup">
-        <summary>Manual setup command (Raspberry Pi / Linux / Windows PC)</summary>
-        <p>Connect the USB camera to the output device and run the matching setup command in a terminal or PowerShell window.</p>
-        <div id="camera-setup-command-row" hidden>
-          <div class="camera-setup-platform-row">
-            <label for="camera-setup-platform">Output OS</label>
-            <select id="camera-setup-platform">
-              <option value="linux">Raspberry Pi / Linux (Bash)</option>
-              <option value="windows">Windows (PowerShell)</option>
-            </select>
-          </div>
-          <label id="camera-setup-command-label" for="camera-setup-command">Command to run on the output host</label>
-          <textarea id="camera-setup-command" rows="2" readonly spellcheck="false"></textarea>
-          <button id="camera-setup-copy" class="rd-btn rd-btn-ghost" type="button">Copy command</button>
-          <button id="camera-setup-renew" class="rd-btn rd-btn-ghost" type="button">Get a fresh command</button>
-        </div>
-        <p id="camera-setup-status" role="status"></p>
-      </details>
+    <div id="output-camera-active-summary" class="output-camera-summary" data-state="idle" role="status">
+      <span class="output-camera-summary-dot" aria-hidden="true"></span>
+      <span id="output-camera-active-summary-text">Checking current output camera…</span>
     </div>
+    <div class="camera-preview-controls output-setup-tabs" role="tablist" aria-label="Output setup mode">
+      <button id="output-tab-local" class="rd-btn rd-btn-ghost" type="button" role="tab"
+        data-output-tab="local" aria-selected="true" aria-controls="output-panel-local">This PC</button>
+      <button id="output-tab-ssh" class="rd-btn rd-btn-ghost" type="button" role="tab"
+        data-output-tab="ssh" aria-selected="false" aria-controls="output-panel-ssh" tabindex="-1">Pi / Linux (SSH)</button>
+      <button id="output-tab-manual" class="rd-btn rd-btn-ghost" type="button" role="tab"
+        data-output-tab="manual" aria-selected="false" aria-controls="output-panel-manual" tabindex="-1">Manual / Windows</button>
+    </div>
+
+    <section id="output-panel-local" class="output-tab-panel" role="tabpanel" aria-labelledby="output-tab-local">
+      <p class="output-tab-lead">Projector and USB board camera are connected directly to this Windows or Linux PC.</p>
+      <div class="camera-local-actions">
+        <button id="camera-local-enable" class="rd-btn rd-btn-primary" type="button">Use camera on this PC</button>
+        <button id="camera-local-open-output" class="rd-btn rd-btn-ghost" type="button">Open /output/</button>
+      </div>
+      <p class="output-tab-hint">Drag <code>/output/</code> to the projector screen, press <strong>F11</strong> for fullscreen, and allow camera access in Chrome or Edge.</p>
+      <p id="camera-local-status" class="camera-preview-status" role="status"></p>
+    </section>
+
+    <section id="output-panel-ssh" class="output-tab-panel" role="tabpanel" aria-labelledby="output-tab-ssh" hidden>
+      <p class="output-tab-lead">Pair and remote-control a Raspberry Pi or Linux PC over SSH (fullscreen, refresh, camera &amp; audio repair, restart).</p>
+      <p id="pi-output-status" class="camera-preview-status" role="status"></p>
+      <div class="pi-output-controls">
+        <div class="pi-output-actions">
+          <button id="pi-output-refresh" class="rd-btn rd-btn-ghost" type="button" hidden>Refresh browser</button>
+          <button id="pi-output-repair-camera" class="rd-btn rd-btn-ghost" type="button" hidden>Repair camera</button>
+          <button id="pi-output-repair-audio" class="rd-btn rd-btn-ghost" type="button" hidden>Repair audio</button>
+          <button id="pi-output-restart" class="rd-btn rd-btn-ghost" type="button" hidden>Restart host</button>
+        </div>
+        <form id="pi-output-discovered" hidden>
+          <label for="pi-output-list">Raspberry Pi / Linux PC</label>
+          <select id="pi-output-list" required></select>
+          <button class="rd-btn rd-btn-primary" type="submit">Use this device</button>
+        </form>
+        <form id="pi-output-login" autocomplete="off" novalidate hidden>
+          <p id="pi-output-identity"></p>
+          <div class="pi-output-fields">
+            <label for="pi-output-user">SSH user name</label>
+            <input id="pi-output-user" required maxlength="32" spellcheck="false">
+            <label for="pi-output-password">SSH password</label>
+            <input id="pi-output-password" required type="password" maxlength="256">
+            <button id="pi-output-submit" class="rd-btn rd-btn-primary" type="submit">Start fullscreen</button>
+          </div>
+        </form>
+        <details id="pi-output-device-options" class="camera-setup">
+          <summary>Scan network or enter IP address</summary>
+          <button id="pi-output-find" class="rd-btn rd-btn-ghost" type="button">Scan SSH devices</button>
+          <form id="pi-output-device" novalidate>
+            <label for="pi-output-address">Host IPv4 address</label>
+            <input id="pi-output-address" required inputmode="decimal" spellcheck="false">
+            <button class="rd-btn rd-btn-ghost" type="submit">Continue</button>
+          </form>
+        </details>
+      </div>
+    </section>
+
+    <section id="output-panel-manual" class="output-tab-panel" role="tabpanel" aria-labelledby="output-tab-manual" hidden>
+      <p class="output-tab-lead">Set up a second Windows PC on your network, or a Linux PC / Raspberry Pi without SSH.</p>
+      <div class="camera-setup-platform-row" role="group" aria-label="Output operating system">
+        <button id="camera-setup-os-windows" class="rd-btn rd-btn-ghost" type="button"
+          data-setup-platform="windows" aria-pressed="true">Windows (PowerShell)</button>
+        <button id="camera-setup-os-linux" class="rd-btn rd-btn-ghost" type="button"
+          data-setup-platform="linux" aria-pressed="false">Linux / Raspberry Pi (Bash)</button>
+      </div>
+      <div id="camera-setup-command-row" class="camera-setup" hidden>
+        <label id="camera-setup-command-label" for="camera-setup-command">Command to run in Windows PowerShell</label>
+        <textarea id="camera-setup-command" rows="3" readonly spellcheck="false"></textarea>
+        <div class="camera-local-actions">
+          <button id="camera-setup-copy" class="rd-btn rd-btn-primary" type="button">Copy command</button>
+          <button id="camera-setup-renew" class="rd-btn rd-btn-ghost" type="button">New command</button>
+        </div>
+      </div>
+      <p id="camera-setup-status" class="camera-preview-status" role="status"></p>
+    </section>
   </dialog>
 
   <dialog id="camera-preview" class="camera-preview" aria-labelledby="camera-preview-title">
