@@ -1441,4 +1441,109 @@ test("Character base-ring color roster persists across turns, normalizes DE/EN r
   const gemini = toGeminiSchema(XENO_TURN_DECISION_SCHEMA);
   assert.equal(gemini.properties.tacticalMemory.properties.characterRoster.type, "ARRAY");
   assert.equal(gemini.properties.tacticalMemory.properties.characterRoster.items.properties.room.nullable, true);
+  assert.equal(gemini.properties.tacticalMemory.properties.corpseRooms.type, "ARRAY");
+});
+
+test("Xeno AI engine attaches 4K Close-Up sheet, speaks PURSUIT targetCharacter, and refuses blind turns when camera is frozen/offline", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-xeno-closeup-"));
+  try {
+    let cameraOnline = false;
+    let capturedImages = [];
+    let capturedPrompt = "";
+    const spokenTexts = [];
+    const refPath = path.join(process.cwd(), "resources", "xeno-ai", "reference", "nemesis-pieces-overhead.jpg");
+
+    const engine = createXenoAiEngine({
+      stateFilePath: path.join(dir, "runtime-xeno-ai.json"),
+      referenceImagePath: refPath,
+      providers: {
+        async invokeStructured({ userPrompt, images }) {
+          capturedPrompt = userPrompt;
+          capturedImages = images;
+          const pursuitCard = /-\s+(action-0[1-4]):/.exec(userPrompt)?.[1]
+            || /-\s+(action-\d+):/.exec(userPrompt)[1];
+          return {
+            sessionId: "sess-closeup",
+            providerId: "antigravity-cli",
+            model: "gemini-3-pro",
+            decision: {
+              action: "play",
+              cardId: pursuitCard,
+              mode: "effect",
+              keepCardId: null,
+              move: null,
+              attack: null,
+              effect: {
+                targetRoom: "016",
+                targetCharacter: "Red ring — Sträfling",
+                intruderType: null,
+                coordinatedMoves: [],
+                affectedRooms: [],
+              },
+              publicDirective: "PURSUIT: Sträfling (roter Ring) in Raum 016 führt einen Geräuschwurf durch.",
+              thoughtProcess: "Verified red ring in 4K Close-Up tile.",
+              tacticalMemory: {
+                revealedRooms: [],
+                characterRoster: [],
+                corpseRooms: ["014"],
+                suspectedPlayerPlans: [],
+                intruderTracking: [],
+                strategyNotes: "Room 014 holds only a 3D corpse.",
+              },
+            },
+          };
+        },
+      },
+      voiceService: {
+        getStatus: () => ({ selectedModelReady: true }),
+        async synthesize(text) {
+          spokenTexts.push(text);
+          return { clipUrl: "/api/xeno-ai/voice/xv_0123456789abcdef", provider: "mock" };
+        },
+      },
+      getSpeechLanguage: () => "de",
+      getActiveBoardId: () => "nemesis-board-a",
+      getBoardConfig: () => ({
+        supported: true,
+        enabled: true,
+        cardChoiceMode: "camera-scan",
+        audio: { voiceEnabled: true, voiceModel: "piper" },
+      }),
+      getLatestCameraJpeg: () => (cameraOnline ? { jpeg: Buffer.from("live-full-board-".repeat(8)) } : null),
+      getLatestBoardObjects: () => null,
+      isCameraConnected: () => cameraOnline,
+      getCameraStatus: () => (cameraOnline
+        ? { status: "streaming", frozen: false, healing: false }
+        : { status: "frozen", frozen: true, healing: true, detail: "Board camera image is frozen" }),
+      random: () => 0.0, // guarantees action-01..03 (PURSUIT) in hand!
+    });
+
+    await engine.setEnabled("nemesis-board-a", true, { startNew: true });
+
+    // 1. While camera is frozen/offline and no custom image provided -> refuses blind turn!
+    await assert.rejects(
+      () => engine.triggerTurn({ boardId: "nemesis-board-a" }),
+      /camera.*recovering|froze|offline/i,
+    );
+    assert.equal(engine.getPublicSnapshot("nemesis-board-a").cameraStatus.frozen, true);
+
+    // 2. Once camera is online -> attaches Image 1 (full board) + Image 2 (4K close-up sheet) + Image 3 (reference chart)
+    cameraOnline = true;
+    const fakeCloseUp = Buffer.from("fake-4k-occupied-rooms-closeup-".repeat(6)).toString("base64");
+    const res = await engine.triggerTurn({
+      boardId: "nemesis-board-a",
+      closeUpImageBase64: fakeCloseUp,
+      boardObservation: { byRoom: { "016": { character: 1 } }, byCorridor: {} },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(capturedImages.length, 3, "Must attach full table + 4K Close-Up sheet + Reference chart on Turn 1");
+    assert.equal(capturedImages[1].base64, fakeCloseUp);
+    assert.match(capturedPrompt, /4K OCCUPIED-ROOMS CLOSE-UP SHEET/);
+
+    // 3. PURSUIT spoken narration received effect.targetCharacter (localized to German!)
+    assert.equal(spokenTexts.length, 1);
+    assert.match(spokenTexts[0], /Sträfling \(roter Ring\) muss sofort einen Geräuschwurf durchführen/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

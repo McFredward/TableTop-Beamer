@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const DEFAULT_FRAMES_PER_SECOND = 10;
 const MIN_FRAMES_PER_SECOND = 1;
 const MAX_FRAMES_PER_SECOND = 30;
+const DEFAULT_FROZEN_FRAME_COUNT = 15;
+const DEFAULT_FROZEN_WINDOW_MS = 20_000;
 const JPEG_SIZE_MARKERS = new Set([0xc0, 0xc1, 0xc2]);
 
 export function jpegDimensions(jpeg) {
@@ -35,6 +38,8 @@ export function createOutputCameraUpload({
   staleMs = 8500,
   defaultFps = DEFAULT_FRAMES_PER_SECOND,
   defaultHighRes = false,
+  frozenFrameCount = DEFAULT_FROZEN_FRAME_COUNT,
+  frozenWindowMs = DEFAULT_FROZEN_WINDOW_MS,
 } = {}) {
   let ipv4;
   let addressRevision = 0;
@@ -55,6 +60,10 @@ export function createOutputCameraUpload({
   let intervalStart = 0;
   let intervalFrames = 0;
   let intervalBytes = 0;
+  let lastFrameHash = null;
+  let identicalFrameCount = 0;
+  let identicalSince = 0;
+  let frozen = false;
 
   function setTargetFps(fps) {
     const n = Math.round(Number(fps));
@@ -87,6 +96,10 @@ export function createOutputCameraUpload({
     healing = false;
     lastHealOutcome = null;
     rate = null;
+    lastFrameHash = null;
+    identicalFrameCount = 0;
+    identicalSince = 0;
+    frozen = false;
   }
   setAddress(address);
 
@@ -102,6 +115,7 @@ export function createOutputCameraUpload({
   }
 
   function latestFrame() {
+    if (frozen) return null;
     return frame && performance.now() - frame.arrival < effectiveStaleMs() ? frame : null;
   }
 
@@ -130,7 +144,33 @@ export function createOutputCameraUpload({
       const dimensions = jpegDimensions(jpeg);
       if (jpeg.length !== length || !dimensions) return { code: 400, error: "Invalid camera JPEG" };
       const arrival = performance.now();
-      if (!latestFrame()) {
+      const digest = createHash("sha1").update(jpeg).digest("hex");
+      if (digest === lastFrameHash) {
+        identicalFrameCount += 1;
+      } else {
+        lastFrameHash = digest;
+        identicalFrameCount = 1;
+        identicalSince = arrival;
+      }
+      const isFrozenNow = identicalFrameCount >= frozenFrameCount && (arrival - identicalSince) >= frozenWindowMs;
+      const wasFresh = Boolean(latestFrame());
+      frozen = isFrozenNow;
+      if (frozen) {
+        detail = "Board camera image is frozen (identical frames repeated) — recovering camera…";
+        lastErrorName = "CameraFrozenError";
+        rate = null;
+        return {
+          code: 204,
+          frozen: true,
+          headers: {
+            "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
+            "X-Camera-High-Res": highResMode ? "1" : "0",
+            "X-Camera-Frozen": "1",
+            ...(healing ? { "X-Camera-Healing": "1" } : {}),
+          },
+        };
+      }
+      if (!wasFresh) {
         generation++;
         intervalStart = arrival;
         intervalFrames = 0;
@@ -158,6 +198,7 @@ export function createOutputCameraUpload({
       }
       return {
         code: 204,
+        frozen: false,
         headers: {
           "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
           "X-Camera-High-Res": highResMode ? "1" : "0",
@@ -227,9 +268,16 @@ export function createOutputCameraUpload({
     latestFrame,
     snapshot() {
       const fresh = latestFrame();
+      const nowPerf = performance.now();
+      const staleDurationMs = !fresh && frame ? Math.max(0, Math.round(nowPerf - frame.arrival)) : 0;
+      const frozenDurationMs = frozen && identicalSince > 0 ? Math.max(0, Math.round(nowPerf - identicalSince)) : 0;
       return {
         source: "output-browser",
-        status: fresh ? "streaming" : frame ? "stale" : "waiting",
+        status: fresh ? "streaming" : frozen ? "frozen" : frame ? "stale" : "waiting",
+        address: ipv4,
+        frozen: !fresh && frozen,
+        frozenMs: frozenDurationMs,
+        staleMs: staleDurationMs,
         detail: fresh ? null : detail,
         healing: !fresh && healing,
         lastHealOutcome: fresh ? null : lastHealOutcome,
@@ -241,7 +289,7 @@ export function createOutputCameraUpload({
         highResMode,
         frame: fresh && {
           sequence: fresh.sequence, width: fresh.width, height: fresh.height,
-          receivedAt: fresh.receivedAt, ageMs: Math.round(performance.now() - fresh.arrival),
+          receivedAt: fresh.receivedAt, ageMs: Math.round(nowPerf - fresh.arrival),
         },
         rate: fresh ? rate : null,
       };

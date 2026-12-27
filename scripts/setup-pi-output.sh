@@ -60,10 +60,26 @@ enable_hdmi() {
     } END {print (primary ? primary : active ? active : first)}' <<<"$info")
     if [[ -n $hdmi_display ]]; then
       xrandr --output "$hdmi_display" --auto --primary || fail "Could not enable HDMI on the Pi."
+      # Disable X11 screensaver & DPMS blanking permanently so HDMI video + audio never sleep mid-game!
+      xset s off -dpms s noblank 2>/dev/null || true
       xset s reset 2>/dev/null || true
     fi
   fi
   printf 'Display: %s\n' "${hdmi_display:-none}"
+}
+
+disable_wifi_power_save() {
+  # Raspberry Pi brcmfmac Wi-Fi power management causes periodic 30s-2min stalls & ECONNRESET
+  # dropouts during continuous WebRTC + camera streaming. Disable power_save best-effort.
+  local iface iw_bin
+  iw_bin=$(command -v iw || command -v /usr/sbin/iw || command -v /sbin/iw || true)
+  [[ -n $iw_bin ]] || return 0
+  for iface in wlan0 wlan1; do
+    [[ -d /sys/class/net/$iface/wireless ]] || continue
+    "$iw_bin" dev "$iface" set power_save off 2>/dev/null \
+      || sudo -n "$iw_bin" dev "$iface" set power_save off 2>/dev/null \
+      || true
+  done
 }
 
 select_hdmi_sink() {
@@ -1265,6 +1281,7 @@ if [[ $mode == remote ]]; then
     fail "The paired TT-Beamer output window is no longer open."
   fi
   enable_hdmi
+  disable_wifi_power_save
   if [[ $recover == true ]]; then
     prepare_hdmi_audio
     if [[ -n $audio_sink ]] && grep -Fxq -- "$profile_pid $audio_sink" "$audio_binding_file" 2>/dev/null; then
@@ -1334,6 +1351,7 @@ fi
 
 [[ -z $profile_pid ]] || fail "TT-Beamer Output is already open. Close its window to run setup again."
 enable_hdmi
+disable_wifi_power_save
 prepare_hdmi_audio
 if [[ $mode == kiosk ]]; then
   heal_usb_camera false >/dev/null 2>&1 || true

@@ -431,6 +431,7 @@ export function evaluateDisconnect({
   if (pcConnectionState === "failed") reasons.push("pc-failed");
   if (pcConnectionState === "disconnected") reasons.push("pc-disconnected");
   if (pcConnectionState === "closed") reasons.push("pc-closed");
+  if (pcConnectionState === "ws-closed") reasons.push("ws-closed");
   // Frame staleness only meaningful when PC is supposedly connected — a
   // disconnected PC already triggers via the explicit reason above.
   // Phase 33 iteration 2 (2026-05-09): use FRAME_STALE_THRESHOLD_MS (30s)

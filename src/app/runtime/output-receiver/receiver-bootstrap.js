@@ -310,6 +310,8 @@ export async function bootReceiver({ logger = console, liveSync = null } = {}) {
   // setTimeout so the producer-ready handler can cancel it and jump to an
   // immediate retry. Null when no retry is pending.
   let pendingRetryTimeout = null;
+  let fastReconnectProbeTimer = null;
+  let givenUpRecoveryProbeTimer = null;
   let lastFrameAtMs = performance.now();
   let lastHeartbeatAtMs = performance.now();
   let frameCount = 0;
@@ -430,6 +432,21 @@ export async function bootReceiver({ logger = console, liveSync = null } = {}) {
       pcState = "new";
     }
 
+    function stopRecoveryProbes() {
+      if (fastReconnectProbeTimer != null) {
+        try { clearInterval(fastReconnectProbeTimer); } catch {}
+        fastReconnectProbeTimer = null;
+      }
+      if (givenUpRecoveryProbeTimer != null) {
+        try { clearInterval(givenUpRecoveryProbeTimer); } catch {}
+        givenUpRecoveryProbeTimer = null;
+      }
+    }
+
+    if (next === ConnectionState.CONNECTED || next === ConnectionState.STOPPED) {
+      stopRecoveryProbes();
+    }
+
     // 03-T2: GIVEN_UP entry side-effects — stop retry monitor, clear
     // backoff state (so a manual Retry starts fresh), surface the overlay.
     if (next === ConnectionState.GIVEN_UP) {
@@ -437,6 +454,10 @@ export async function bootReceiver({ logger = console, liveSync = null } = {}) {
       if (pendingRetryTimeout != null) {
         try { clearTimeout(pendingRetryTimeout); } catch {}
         pendingRetryTimeout = null;
+      }
+      if (fastReconnectProbeTimer != null) {
+        try { clearInterval(fastReconnectProbeTimer); } catch {}
+        fastReconnectProbeTimer = null;
       }
       if (typeof countdownStop === "function") { countdownStop(); countdownStop = null; }
       // Clear sessionStorage so a manual Retry truly starts at attempt=1.
@@ -463,11 +484,55 @@ export async function bootReceiver({ logger = console, liveSync = null } = {}) {
       } catch (e) {
         logger?.warn?.(`[receiver] showGivenUpOverlay failed: ${e?.message}`);
       }
+      // Headless ceiling-mounted kiosk safety net: quietly probe /api/ssr/ready
+      // every 10s so if Wi-Fi or the server comes back, the Pi self-recovers
+      // automatically without requiring anyone to click the Retry button.
+      if (givenUpRecoveryProbeTimer == null) {
+        givenUpRecoveryProbeTimer = setInterval(async () => {
+          if (currentState !== ConnectionState.GIVEN_UP && currentState !== ConnectionState.HOST_DOWN) {
+            stopRecoveryProbes();
+            return;
+          }
+          try {
+            const r = await fetch("/api/ssr/ready", { cache: "no-store", signal: AbortSignal.timeout(2500) });
+            if (!r.ok) return;
+            const j = await r.json().catch(() => null);
+            if (j?.ready === true && (currentState === ConnectionState.GIVEN_UP || currentState === ConnectionState.HOST_DOWN)) {
+              logger?.log?.("[receiver] /api/ssr/ready recovered while in GIVEN_UP/HOST_DOWN — auto-reconnecting");
+              stopRecoveryProbes();
+              void doManualRetry();
+            }
+          } catch {}
+        }, 10_000);
+      }
+    }
+
+    if (next === ConnectionState.HOST_DOWN && givenUpRecoveryProbeTimer == null) {
+      givenUpRecoveryProbeTimer = setInterval(async () => {
+        if (currentState !== ConnectionState.HOST_DOWN) {
+          stopRecoveryProbes();
+          return;
+        }
+        try {
+          const r = await fetch("/api/ssr/ready", { cache: "no-store", signal: AbortSignal.timeout(2500) });
+          if (!r.ok) return;
+          const j = await r.json().catch(() => null);
+          if (j?.ready === true && currentState === ConnectionState.HOST_DOWN) {
+            logger?.log?.("[receiver] render host recovered while in HOST_DOWN — auto-reconnecting");
+            stopRecoveryProbes();
+            void doManualRetry();
+          }
+        } catch {}
+      }, 6_000);
     }
 
     // Hide the GivenUp overlay on any transition out of GIVEN_UP. This
     // covers the manual-Retry path (operator clicked → CONNECTING).
     if (prev === ConnectionState.GIVEN_UP && next !== ConnectionState.GIVEN_UP) {
+      if (givenUpRecoveryProbeTimer != null) {
+        try { clearInterval(givenUpRecoveryProbeTimer); } catch {}
+        givenUpRecoveryProbeTimer = null;
+      }
       try { hideGivenUpOverlay({ doc: (typeof document !== "undefined" ? document : null) }); } catch {}
     }
   }
@@ -594,10 +659,36 @@ export async function bootReceiver({ logger = console, liveSync = null } = {}) {
       });
     } catch {}
     if (pendingRetryTimeout != null) { try { clearTimeout(pendingRetryTimeout); } catch {} }
+    if (fastReconnectProbeTimer != null) { try { clearInterval(fastReconnectProbeTimer); } catch {} fastReconnectProbeTimer = null; }
     pendingRetryTimeout = setTimeout(() => {
       pendingRetryTimeout = null;
+      if (fastReconnectProbeTimer != null) { try { clearInterval(fastReconnectProbeTimer); } catch {} fastReconnectProbeTimer = null; }
       tryConnect();
     }, delay);
+    // During longer backoff windows (> 3s, e.g. 5s/10s/30s), probe /api/ssr/ready
+    // every 3s so the moment Wi-Fi / server recovers, we reconnect immediately instead
+    // of sitting blank for up to 30 seconds!
+    if (delay > 3000) {
+      fastReconnectProbeTimer = setInterval(async () => {
+        if (currentState !== ConnectionState.RECONNECTING || pendingRetryTimeout == null || tryConnectInFlight) {
+          if (fastReconnectProbeTimer != null) { try { clearInterval(fastReconnectProbeTimer); } catch {} fastReconnectProbeTimer = null; }
+          return;
+        }
+        try {
+          const r = await fetch("/api/ssr/ready", { cache: "no-store", signal: AbortSignal.timeout(2000) });
+          if (!r.ok) return;
+          const j = await r.json().catch(() => null);
+          if (j?.ready === true && currentState === ConnectionState.RECONNECTING && pendingRetryTimeout != null) {
+            logger?.log?.("[receiver] /api/ssr/ready ready during backoff — reconnecting immediately");
+            try { clearTimeout(pendingRetryTimeout); } catch {}
+            pendingRetryTimeout = null;
+            if (fastReconnectProbeTimer != null) { try { clearInterval(fastReconnectProbeTimer); } catch {} fastReconnectProbeTimer = null; }
+            if (typeof countdownStop === "function") { countdownStop(); countdownStop = null; }
+            void tryConnect();
+          }
+        } catch {}
+      }, 3000);
+    }
   }
 
   /**
@@ -1336,6 +1427,8 @@ export async function bootReceiver({ logger = console, liveSync = null } = {}) {
       if (overlayHidePoller) { clearInterval(overlayHidePoller); overlayHidePoller = null; }
       if (typeof countdownStop === "function") { countdownStop(); countdownStop = null; }
       if (pendingRetryTimeout != null) { try { clearTimeout(pendingRetryTimeout); } catch {} pendingRetryTimeout = null; }
+      if (fastReconnectProbeTimer != null) { try { clearInterval(fastReconnectProbeTimer); } catch {} fastReconnectProbeTimer = null; }
+      if (givenUpRecoveryProbeTimer != null) { try { clearInterval(givenUpRecoveryProbeTimer); } catch {} givenUpRecoveryProbeTimer = null; }
       try {
         inputForwarder.teardown();
       } catch {}

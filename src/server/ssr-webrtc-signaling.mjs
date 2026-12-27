@@ -168,7 +168,7 @@ function tryDecodeFrame(buf) {
   if (opcode === 0x8) {
     return { kind: "frame", frame: { close: true, text: null }, consumed: 2 };
   }
-  if (opcode !== 0x1) {
+  if (opcode !== 0x1 && opcode !== 0x9 && opcode !== 0xa) {
     return { kind: "protocol-error", consumed: 1 };
   }
   const masked = (secondByte & 0x80) === 0x80;
@@ -203,11 +203,22 @@ function tryDecodeFrame(buf) {
   for (let i = 0; i < payload.length; i += 1) {
     unmasked[i] = payload[i] ^ mask[i % 4];
   }
+  if (opcode === 0x9) {
+    return { kind: "frame", frame: { close: false, ping: true, payload: unmasked }, consumed: need };
+  }
+  if (opcode === 0xa) {
+    return { kind: "frame", frame: { close: false, pong: true }, consumed: need };
+  }
   return {
     kind: "frame",
     frame: { close: false, text: unmasked.toString("utf8") },
     consumed: need,
   };
+}
+
+function encodeControlFrame(opcode, payload = Buffer.alloc(0)) {
+  const body = Buffer.isBuffer(payload) ? payload.subarray(0, 125) : Buffer.alloc(0);
+  return Buffer.concat([Buffer.from([0x80 | (opcode & 0x0f), body.length]), body]);
 }
 
 /**
@@ -366,6 +377,10 @@ export function attachWebRtcSignaling(server, { logger = console } = {}) {
         "",
       ].join("\r\n"),
     );
+    try {
+      socket.setNoDelay(true);
+      socket.setKeepAlive(true, 10_000);
+    } catch {}
 
     const conn = makeConnState(role);
     conn.remoteAddr = req.socket?.remoteAddress ?? null;
@@ -432,9 +447,12 @@ export function attachWebRtcSignaling(server, { logger = console } = {}) {
     // 3s heartbeat-stale indicator fires and causes a reconnect storm.
     // Heartbeats are cheap (~30 bytes per consumer per second).
     let heartbeatTimer = null;
+    let lastConsumerActivityAt = Date.now();
+    let heartbeatTickCount = 0;
     if (role === "consumer" || role === "ssr-tab") {
       heartbeatTimer = setInterval(() => {
         try {
+          heartbeatTickCount += 1;
           // h17: piggyback FULL ssr-stats blob (which includes fps) plus
           // the static server-info snapshot so the consumer's diagnostic
           // overlay can render decoder, encoder, board, gifs, etc. on
@@ -450,8 +468,18 @@ export function attachWebRtcSignaling(server, { logger = console } = {}) {
           }
           const frame = encodeTextFrame(JSON.stringify(payload));
           socket.write(frame);
+          // Every ~9s send a WS Ping on consumer sockets to verify bidirectional liveness
+          // and promptly reap half-open Wi-Fi sockets.
+          if (role === "consumer" && heartbeatTickCount % 6 === 0) {
+            if (Date.now() - lastConsumerActivityAt > 35_000) {
+              logger.warn(`[ssr-signal] consumer ping timeout addr=${conn.remoteAddr}`);
+              try { socket.destroy(); } catch (_) {}
+              return;
+            }
+            socket.write(encodeControlFrame(0x9));
+          }
         } catch {
-          // socket already closing — let close handler clean up
+          try { socket.destroy(); } catch (_) {}
         }
       }, 1500);
       // Don't keep the process alive on the heartbeat alone.
@@ -743,6 +771,7 @@ export function attachWebRtcSignaling(server, { logger = console } = {}) {
     }
 
     socket.on("data", (chunk) => {
+      lastConsumerActivityAt = Date.now();
       // Append to per-socket reassembly buffer, then drain in a loop.
       recvBuf = recvBuf.length === 0 ? chunk : Buffer.concat([recvBuf, chunk]);
       if (recvBuf.length > RECV_BUF_MAX) {
@@ -764,6 +793,13 @@ export function attachWebRtcSignaling(server, { logger = console } = {}) {
         if (r.frame.close) {
           try { socket.end(); } catch (_) {}
           return;
+        }
+        if (r.frame.ping) {
+          try { socket.write(encodeControlFrame(0xa, r.frame.payload)); } catch (_) {}
+          continue;
+        }
+        if (r.frame.pong) {
+          continue;
         }
         let parsed;
         try { parsed = JSON.parse(r.frame.text); }

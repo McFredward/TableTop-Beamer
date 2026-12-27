@@ -140,7 +140,29 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
     chosenCardName: "Bite",
     chosenCardText: "The character suffers 1 Serious Wound.",
   }, { language: "en" });
-  assert.match(atkChosenEn, /The Queen resolves the attack in Room 16 against Scientist\. Chosen Attack card: Bite\. Effect: The character suffers 1 Serious Wound/);
+  assert.match(atkChosenEn, /The Queen resolves the attack in Room 16 against Scientist\. Chosen Attack card: Bite\. Effect: Scientist suffers 1 Serious Wound/);
+
+  // German attack card personalizes "Der Charakter" / "The Character" AND localizes English ring prefixes!
+  const atkChosenDe = buildXenoSpokenNarration({
+    kind: "attack",
+    intruderType: "Adult",
+    targetRoomId: "021",
+    targetCharacter: "Blue ring — CEO",
+    chosenCardName: "SCRATCH",
+    chosenCardText: "The Character suffers 1 Light Wound and receives 1 Contamination card.",
+  }, { language: "de" });
+  assert.match(atkChosenDe, /gegen CEO \(blauer Ring\)/);
+  assert.match(atkChosenDe, /Effekt: CEO \(blauer Ring\) suffers 1 Light Wound/);
+  assert.doesNotMatch(atkChosenDe, /\bThe Character\b|\bder Charakter\b/i);
+
+  // Pursuit narration in German names the exact targeted Character with localized ring color!
+  const pursuitDe = buildXenoSpokenNarration({
+    kind: "effect",
+    specialEffectId: "pursuit",
+    targetRoomId: "016",
+    targetCharacter: "Red ring — Sträfling",
+  }, { language: "de" });
+  assert.match(pursuitDe, /Spezialeffekt Verfolgung in Raum 16\. Sträfling \(roter Ring\) muss sofort einen Geräuschwurf durchführen/);
 
   const effectDe = buildXenoSpokenNarration({
     kind: "effect",
@@ -148,7 +170,8 @@ test("buildXenoSpokenNarration generates explanatory German and English instruct
     targetRoomId: "008",
     specialEffectId: "metamorphosis",
   }, { language: "de" });
-  assert.match(effectDe, /Spezialeffekt Metamorphose in Raum 8\. Der Kriecher entwickelt sich weiter/);
+  assert.match(effectDe, /Spezialeffekt Metamorphose\. Jeder Charakter mit einer Larve stirbt sofort/);
+  assert.match(effectDe, /scannen ihre Kontaminationskarten/);
 
   const passEn = buildXenoSpokenNarration({ kind: "pass", keptCount: 1 }, { language: "en" });
   assert.match(passEn, /Intruder Player passes.*keeps one card in hand/);

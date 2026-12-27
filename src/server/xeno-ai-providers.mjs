@@ -222,6 +222,10 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
             required: ["ringColor", "characterName", "boardPosition", "room", "status"],
           },
         },
+        corpseRooms: {
+          type: "array",
+          items: { type: "string" },
+        },
         suspectedPlayerPlans: {
           type: "array",
           items: { type: "string" },
@@ -232,7 +236,7 @@ export const XENO_TURN_DECISION_SCHEMA = Object.freeze({
         },
         strategyNotes: { type: "string" },
       },
-      required: ["revealedRooms", "characterRoster", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
+      required: ["revealedRooms", "characterRoster", "corpseRooms", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
     },
   },
 });
@@ -340,6 +344,10 @@ export const XENO_CHAT_SCHEMA = Object.freeze({
             required: ["ringColor", "characterName", "boardPosition", "room", "status"],
           },
         },
+        corpseRooms: {
+          type: "array",
+          items: { type: "string" },
+        },
         suspectedPlayerPlans: {
           type: "array",
           items: { type: "string" },
@@ -350,7 +358,7 @@ export const XENO_CHAT_SCHEMA = Object.freeze({
         },
         strategyNotes: { type: "string" },
       },
-      required: ["revealedRooms", "characterRoster", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
+      required: ["revealedRooms", "characterRoster", "corpseRooms", "suspectedPlayerPlans", "intruderTracking", "strategyNotes"],
     },
   },
 });

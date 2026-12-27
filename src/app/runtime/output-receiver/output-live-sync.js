@@ -49,8 +49,10 @@ import { audioStopTransition, presentationFor, sequenceAudio } from "../../lib/d
 import { normalizeSpeechLanguage } from "../../lib/domain/speech-language.js";
 import { shipAmbienceScene } from "../../lib/domain/ship-ambience.js";
 
-const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 5000, 10000, 30000];
-const AMBIENCE_SNAPSHOT_EXPIRY_MS = 3500;
+const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 3000, 5000];
+export const AMBIENCE_SNAPSHOT_EXPIRY_MS = 12_000;
+const STALE_WS_SILENCE_MS = 35_000;
+const STALE_WS_CONNECTING_MS = 12_000;
 
 /**
  * Boot a thin live-sync subscriber for the /output/ thin path.
@@ -111,6 +113,9 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
   let _envelopeShapeLogged = false;
 
   let ws = null;
+  let wsOpenedAt = 0;
+  let wsCreatedAt = 0;
+  let lastWsMessageAt = 0;
   let stopped = false;
   let attempt = 0;
   let reconnectTimer = null;
@@ -646,6 +651,7 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
 
   function connect() {
     if (stopped) return;
+    wsCreatedAt = Date.now();
     try {
       ws = new WebSocket(wsUrl);
     } catch (e) {
@@ -653,8 +659,12 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       scheduleReconnect();
       return;
     }
-    ws.addEventListener("open", () => {
+    const activeSocket = ws;
+    activeSocket.addEventListener("open", () => {
+      if (ws !== activeSocket) return;
       attempt = 0;
+      wsOpenedAt = Date.now();
+      lastWsMessageAt = wsOpenedAt;
       logger?.log?.("[output-live-sync] WS open");
       // Phase 36 iter2 h7 (2026-05-10): flush any mutations that were
       // queued while ws was not OPEN. Operator UAT root cause: profile-
@@ -689,18 +699,21 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       // NOTE: emit("connect") is fired from dispatch() on live-hello,
       // not here. Adding it here would double-fire onConnect handlers.
     });
-    ws.addEventListener("message", (event) => {
+    activeSocket.addEventListener("message", (event) => {
+      if (ws !== activeSocket) return;
+      lastWsMessageAt = Date.now();
       try { dispatch(JSON.parse(event.data)); }
       catch { /* malformed envelope — silently skip per T-35-B-03 */ }
     });
-    ws.addEventListener("close", () => {
+    activeSocket.addEventListener("close", () => {
+      if (ws !== activeSocket) return;
       logger?.log?.(`[output-live-sync] WS close — reconnect in ${delayMs()}ms`);
       attempt += 1;
       expireShipAmbience();
       emit("disconnect");
       scheduleReconnect();
     });
-    ws.addEventListener("error", () => {
+    activeSocket.addEventListener("error", () => {
       // close handler owns the reconnect schedule; error is informational.
     });
   }
@@ -734,6 +747,26 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
           const pollGrid = snap?.runtime?.lastAlignGridSnapshot;
           if (pollGrid) _applyAlignGridSnapshot(pollGrid);
         } catch {}
+        // Self-heal half-open or wedged WebSockets: if HTTP polling succeeded while WS is
+        // stuck CONNECTING (> 12s) or CLOSED without a scheduled reconnect, recycle cleanly.
+        const nowMs = Date.now();
+        if (ws && ws.readyState === WebSocket.CONNECTING && wsCreatedAt > 0 && nowMs - wsCreatedAt > STALE_WS_CONNECTING_MS) {
+          logger?.warn?.("[output-live-sync] WS stuck CONNECTING while HTTP is reachable — recycling");
+          const stale = ws;
+          ws = null;
+          try { stale.close(); } catch {}
+          scheduleReconnect();
+        } else if (ws && ws.readyState === WebSocket.OPEN && lastWsMessageAt > 0 && nowMs - lastWsMessageAt > STALE_WS_SILENCE_MS) {
+          // If server snapshot version moved ahead of anything WS delivered and WS has been quiet > 35s, recycle half-open socket.
+          const snapVer = Number(j?.version ?? j?.session?.version ?? 0);
+          if (snapVer > 0 && !clientId) {
+            logger?.warn?.("[output-live-sync] WS half-open (no hello/messages for >35s) — recycling");
+            const stale = ws;
+            ws = null;
+            try { stale.close(); } catch {}
+            scheduleReconnect();
+          }
+        }
       }
     } catch {
       /* ignore — next tick retries */

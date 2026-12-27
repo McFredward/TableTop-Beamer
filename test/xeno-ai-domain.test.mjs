@@ -595,7 +595,8 @@ test("validateXenoDecision rejects vague singular targets when 2+ living Charact
   }, { boardObservation: twoPlayersObs });
   assert.equal(specificAttack.valid, true);
 
-  // 4. Generic targetCharacter in a 1-player room -> still accepted!
+  // 4. Generic targetCharacter EVEN in a detector-reported 1-player room -> STILL rejected!
+  //    (EdgeCrafter often misses a second mini standing beside the first, so vague "the Character" is never allowed.)
   const soloRoom = validateXenoDecision(baseState, {
     action: "play",
     cardId: "action-01",
@@ -603,7 +604,47 @@ test("validateXenoDecision rejects vague singular targets when 2+ living Charact
     attack: { room: "018", intruderType: "Adult", targetCharacter: "Character in Room 018" },
     publicDirective: "Adult in Room 018 attacks the Character in Room 018.",
   }, { boardObservation: onePlayerObs });
-  assert.equal(soloRoom.valid, true);
+  assert.equal(soloRoom.valid, false);
+
+  // 5. German Aftermath character names & ring colors pass validation AND expose targetCharacter publicly!
+  const germanTarget = validateXenoDecision(baseState, {
+    action: "play",
+    cardId: "action-01",
+    mode: "attack",
+    attack: { room: "018", intruderType: "Adult", targetCharacter: "Red ring — Sträfling" },
+    publicDirective: "Adult in Raum 018 greift Sträfling (roter Ring) an!",
+  }, { boardObservation: onePlayerObs });
+  assert.equal(germanTarget.valid, true);
+
+  // 6. PURSUIT rejects generic "der Charakter" and accepts explicit named target
+  const pursuitState = { ...baseState, hand: ["action-02"] }; // action-02 = PURSUIT
+  assert.equal(validateXenoDecision(pursuitState, {
+    action: "play",
+    cardId: "action-02",
+    mode: "effect",
+    effect: { targetRoom: "016", targetCharacter: "der Charakter", intruderType: null, coordinatedMoves: [], affectedRooms: [] },
+    publicDirective: "Der Charakter in Raum 016 muss einen Geräuschwurf machen.",
+  }, { boardObservation: onePlayerObs }).valid, false);
+  assert.equal(validateXenoDecision(pursuitState, {
+    action: "play",
+    cardId: "action-02",
+    mode: "effect",
+    effect: { targetRoom: "016", targetCharacter: "Blue ring — CEO", intruderType: null, coordinatedMoves: [], affectedRooms: [] },
+    publicDirective: "CEO (blauer Ring) in Raum 016 muss einen Geräuschwurf durchführen.",
+  }, { boardObservation: onePlayerObs }).valid, true);
+
+  // 7. Public activePlay exposes targetCharacter so HUD never falls back to generic "the Character"
+  const applied = applyXenoDecision(baseState, {
+    action: "play",
+    cardId: "action-01",
+    mode: "attack",
+    attack: { room: "018", intruderType: "Adult", targetCharacter: "Blue ring — CEO" },
+    publicDirective: "Adult greift CEO (blauer Ring) in Raum 018 an.",
+    tacticalMemory: { corpseRooms: ["014", "11"] },
+  });
+  const pub = getPublicXenoState(applied);
+  assert.equal(pub.activePlay.targetCharacter, "Blue ring — CEO");
+  assert.deepEqual(applied.tacticalMemory.corpseRooms, ["011", "014"]);
 });
 
 test("mergeKnownTableSpots expires stale spots and buildLocalScanFocus ignores unchanged static clutter when tactical or changed spots exist", () => {

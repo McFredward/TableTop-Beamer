@@ -1,6 +1,7 @@
 const output = location.pathname.replace(/\/$/, "") === "/ssr" || document.body.dataset.outputRole === "final-output";
 const local = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 const button = output ? null : document.getElementById("camera-automation-switch");
+const cameraPreviewBtn = output ? null : document.getElementById("camera-preview-open");
 const status = button && document.getElementById("camera-automation-status");
 const indicator = button && document.getElementById("camera-automation-indicator");
 const modelProgress = button && document.getElementById("camera-model-progress");
@@ -110,9 +111,28 @@ function show(state) {
   }
   const models = enabled ? state.modelProgress ?? [] : [];
   showModelProgress(models.filter(model => model.phase !== "ready"));
-  const text = descriptions[state.phase] ?? descriptions.host;
+  const cam = state.cameraStatus ?? null;
+  const camBroken = Boolean(cam && (cam.status === "frozen" || (cam.status === "stale" && (cam.framesReceived ?? 0) > 0)));
+  if (cameraPreviewBtn) {
+    cameraPreviewBtn.dataset.cameraAlert = camBroken ? (cam.healing ? "healing" : "error") : "";
+    cameraPreviewBtn.title = camBroken
+      ? (cam.healing
+          ? "Board camera unavailable — automatic Pi USB recovery running…"
+          : cam.status === "frozen"
+            ? "Board camera image frozen — automatic Pi USB recovery running…"
+            : "Board camera stream interrupted — automatic recovery running…")
+      : "";
+  }
+  let text = descriptions[state.phase] ?? descriptions.host;
   let label = enabled ? phaseLabels[state.phase] ?? "On" : "Off";
-  if (state.phase === "model") {
+  if (enabled && camBroken) {
+    label = cam.healing ? "Recovering camera" : (cam.status === "frozen" ? "Camera frozen!" : "Camera offline!");
+    text = cam.healing
+      ? "Board camera unavailable — automatic Pi USB recovery is running…"
+      : cam.status === "frozen"
+        ? "Board camera image froze — automatic Pi USB recovery is running…"
+        : "Board camera stream interrupted — waiting for automatic recovery…";
+  } else if (state.phase === "model") {
     const modelPhases = models.map(model => model.phase);
     if (modelPhases.includes("error")) label = "Model error";
     else if (modelPhases.some(phase => ["starting", "loading", "preparing", "inference"].includes(phase))) label = "Starting model";

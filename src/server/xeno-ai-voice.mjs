@@ -383,15 +383,62 @@ export function buildXenoSpokenNarration(event, { language = "de", markerPadEnab
   return adaptForPadMode(baseLine);
 }
 
+const RING_COLOR_DE = Object.freeze({
+  blue: "blauer Ring",
+  red: "roter Ring",
+  green: "grüner Ring",
+  orange: "oranger Ring",
+  purple: "lila Ring",
+  violet: "lila Ring",
+  grey: "grauer Ring",
+  gray: "grauer Ring",
+  white: "grauer Ring",
+  pink: "pinker Ring",
+  rose: "pinker Ring",
+});
+
+function localizeTargetCharacter(rawTarget, lang) {
+  const raw = String(rawTarget || "").trim();
+  if (!raw) return "";
+  if (lang !== "de") return raw;
+  // Convert patterns like "Purple ring — Kopfgeldjäger" or "Blue ring - CEO" into natural German "Kopfgeldjäger (lila Ring)"
+  const m = raw.match(/^(blue|red|green|orange|purple|violet|grey|gray|white|pink|rose)\s+(?:base\s+)?ring\s*(?:—|–|-|:)\s*(.+)$/i);
+  if (m) {
+    const colorDe = RING_COLOR_DE[m[1].toLowerCase()] || `${m[1]} Ring`;
+    const name = m[2].trim();
+    return `${name} (${colorDe})`;
+  }
+  const mSolo = raw.match(/^(blue|red|green|orange|purple|violet|grey|gray|white|pink|rose)\s+(?:base\s+)?ring$/i);
+  if (mSolo) {
+    return RING_COLOR_DE[mSolo[1].toLowerCase()] || raw;
+  }
+  return raw;
+}
+
+function personalizeCardEffectText(text, targetChar, lang) {
+  const cleaned = String(text || "").trim();
+  if (!cleaned || !targetChar) return cleaned;
+  if (lang === "de") {
+    return cleaned
+      .replace(/\b(?:The\s+|the\s+)Character\b/g, targetChar)
+      .replace(/\b(?:Der|der|Dem|dem|Den|den)\s+Charakter\b/g, targetChar)
+      .replace(/\b(?:the\s+|The\s+)?character\b/gi, targetChar);
+  }
+  return cleaned.replace(/\b(?:The|the)\s+[Cc]haracter\b/g, targetChar);
+}
+
 function buildXenoSpokenNarrationCore(event, lang) {
   const kind = String(event?.kind || "").toLowerCase();
   const intruder = formatIntruderName(event?.intruderType, lang);
   const fromRoom = cleanRoomNumber(event?.sourceRoomId);
   const toRoom = cleanRoomNumber(event?.targetRoomId);
   const corridor = event?.corridorNumber != null ? String(event.corridorNumber).trim() : "";
-  const targetChar = String(event?.targetCharacter || "").trim();
+  const targetChar = localizeTargetCharacter(event?.targetCharacter, lang);
   const cardName = String(event?.chosenCardName || "").trim();
-  const cardText = shortenEffectText(event?.chosenCardText || "");
+  const rawCardText = shortenEffectText(event?.chosenCardText || "");
+  const cardText = kind === "attack" && targetChar
+    ? personalizeCardEffectText(rawCardText, targetChar, lang)
+    : rawCardText;
 
   if (kind === "test") {
     return lang === "de"
@@ -471,9 +518,11 @@ function buildXenoSpokenNarrationCore(event, lang) {
     }
     if (/^\s*larv(a|e)\b/i.test(String(event?.intruderType || ""))) {
       if (lang === "de") {
-        return cleanSpokenText(`Infektion${roomDe}. Die Larve greift${targetDe} an. Keine Angriffskarten ziehen: Entferne die Larve vom Brett, lege sie auf das Charakter-Tableau und gib dem Spieler eine Kontaminationskarte. Entferne danach den roten Würfel.`);
+        const recipient = targetChar || "dem Spieler";
+        return cleanSpokenText(`Infektion${roomDe}. Die Larve greift${targetDe} an. Keine Angriffskarten ziehen: Entferne die Larve vom Brett, lege sie auf das Charakter-Tableau und gib ${recipient} eine Kontaminationskarte. Entferne danach den roten Würfel.`);
       }
-      return cleanSpokenText(`Infestation${roomEn}. The Larva strikes${targetEn}. Do not draw Intruder Attack cards: remove the Larva from the board, place it on the Character board, and give the player one Contamination card. Then remove the red cube.`);
+      const recipient = targetChar || "the player";
+      return cleanSpokenText(`Infestation${roomEn}. The Larva strikes${targetEn}. Do not draw Intruder Attack cards: remove the Larva from the board, place it on the Character board, and give ${recipient} one Contamination card. Then remove the red cube.`);
     }
     const count = Number(event?.attackDrawCount) || 1;
     if (lang === "de") {
@@ -517,8 +566,8 @@ function buildXenoSpokenNarrationCore(event, lang) {
     }
     if (effId === "metamorphosis") {
       return lang === "de"
-        ? cleanSpokenText(`Spezialeffekt Metamorphose${room ? ` in Raum ${room}` : ""}. ${intruder} entwickelt sich weiter. Ersetze die Figur entsprechend den Regeln durch das nächste Stadium und entferne danach den roten Würfel.`)
-        : cleanSpokenText(`Special effect: Metamorphosis${room ? ` in Room ${room}` : ""}. ${intruder} evolves. Replace the miniature with the next life stage per the rules, then remove the red cube.`);
+        ? cleanSpokenText("Spezialeffekt Metamorphose. Jeder Charakter mit einer Larve stirbt sofort und platziert einen Kriecher in seinem Raum. Alle aktiven Charaktere ziehen 4 Karten und scannen ihre Kontaminationskarten. Entferne danach den roten Würfel.")
+        : cleanSpokenText("Special effect: Metamorphosis. Every Character with a Larva dies immediately and places a Creeper in their room. All active Characters draw 4 cards and scan their Contamination cards. Then remove the red cube.");
     }
     if (effId === "pursuit") {
       if (targetChar) {

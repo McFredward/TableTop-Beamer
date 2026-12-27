@@ -91,3 +91,40 @@ test("highResMode calibration keeps camera generation stable across slower frame
 
   camera.setHighResMode(false);
 });
+
+test("repeated byte-identical JPEG frames trigger frozen-camera detection and clear once a fresh frame arrives", async () => {
+  const camera = createOutputCameraUpload({
+    address,
+    staleMs: 500,
+    frozenFrameCount: 4,
+    frozenWindowMs: 25,
+  });
+  // Distinct second valid JPEG (1920x1080 SOF)
+  const freshJpeg = Buffer.from("ffd8ffc0000b080438078001011100ffd9", "hex");
+
+  assert.equal((await camera.upload(request(), async () => jpeg)).code, 204);
+  assert.equal(camera.snapshot().status, "streaming");
+  assert.equal(camera.snapshot().frozen, false);
+
+  await sleep(30);
+  await camera.upload(request(), async () => jpeg);
+  await camera.upload(request(), async () => jpeg);
+  const frozenUpload = await camera.upload(request(), async () => jpeg);
+  assert.equal(frozenUpload.code, 204);
+  assert.equal(frozenUpload.frozen, true);
+  assert.equal(frozenUpload.headers["X-Camera-Frozen"], "1");
+  assert.equal(camera.latestFrame(), null, "Frozen camera must NOT return stale frames to vision/Xeno");
+  assert.equal(camera.snapshot().status, "frozen");
+  assert.equal(camera.snapshot().frozen, true);
+
+  // New distinct JPEG frame recovers camera immediately!
+  const recovered = await camera.upload(
+    request(address, { "content-length": String(freshJpeg.length) }),
+    async () => freshJpeg,
+  );
+  assert.equal(recovered.code, 204);
+  assert.equal(recovered.frozen, false);
+  assert.equal(camera.snapshot().status, "streaming");
+  assert.equal(camera.snapshot().frozen, false);
+  assert.equal(camera.latestFrame().jpeg, freshJpeg);
+});

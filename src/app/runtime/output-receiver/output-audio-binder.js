@@ -75,7 +75,17 @@ export async function bootOutputAudioBinder({ logger = console, liveSync = null 
       if (!AudioContext) throw new Error("Web Audio is unavailable");
       const output = new AudioContext({ latencyHint: "playback" });
       const holdForDevice = () => {
-        if (context === output && output.state === "running") readyAt = output.currentTime + OUTPUT_WAKE_SECONDS;
+        if (context !== output) return;
+        if (output.state === "running") {
+          readyAt = output.currentTime + OUTPUT_WAKE_SECONDS;
+        } else if (
+          (output.state === "suspended" || output.state === "interrupted")
+          && disconnectedAt === undefined
+          && (ambienceMix !== null || active.size > 0 || releasing.size > 0 || xenoAudio.isAudible())
+        ) {
+          // PipeWire/HDMI audio glitch suspended AudioContext mid-session — auto-resume immediately!
+          void wakeOutput(output)?.catch(() => {});
+        }
       };
       output.addEventListener("statechange", holdForDevice);
       output.addEventListener("sinkchange", holdForDevice);

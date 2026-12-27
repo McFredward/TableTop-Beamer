@@ -27,6 +27,7 @@ import {
   expandOrientedQuad,
   hudRenderedSubRectCorners,
   isCameraSpotPopulated,
+  selectCloseUpRoomIds,
   summarizeBoardDetections,
 } from "../src/app/runtime/vision/xeno-trigger-observer.js";
 import {
@@ -150,11 +151,25 @@ test("Points 4a & 6: Corpse guard warns against dead-corpse rooms & Larva detect
     byRoom: {
       "011": { corpse: 1, "xeno-corpse": 1, fire: 1 },
       "004": { character: 1, larva: 1 },
+      "014": { character: 1 },
     },
     byCorridor: {},
-  }, null, "nemesis-board-b");
+  }, null, "nemesis-board-b", { corpseRooms: ["014"] });
   assert.match(summary, /Room 011:.*DEAD CORPSE LIKELY/i);
   assert.match(summary, /Room 004:.*coiled Larva mini/i);
+  assert.match(summary, /Room 004:.*NO colored base ring/i);
+  assert.match(summary, /Room 014:.*CONFIRMED CORPSE ROOM/i);
+
+  // 4K Close-Up room selection prioritizes rooms with characters, aliens, larvae, and corpses
+  const picked = selectCloseUpRoomIds({
+    byRoom: {
+      "002": { fire: 1 },
+      "014": { corpse: 1 },
+      "016": { character: 2, alien: 1 },
+      "021": { character: 1, larva: 1 },
+    },
+  }, { maxRooms: 4 });
+  assert.deepEqual(picked, ["016", "021", "014"]);
 
   const fakeBoard = {
     boardId: "nemesis-board-b",

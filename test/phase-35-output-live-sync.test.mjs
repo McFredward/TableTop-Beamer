@@ -155,10 +155,12 @@ test("the output reloads only when its deployed revision changes", async (t) => 
 test("ship ambience expires when snapshots go silent and stops immediately on socket close", async (t) => {
   installBrowserGlobals();
   t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  const { bootOutputLiveSync, AMBIENCE_SNAPSHOT_EXPIRY_MS } = await import("../src/app/runtime/output-receiver/output-live-sync.js");
+  assert.equal(AMBIENCE_SNAPSHOT_EXPIRY_MS, 12_000);
   let expiry;
   const setTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
-    if (delay === 3500) {
+    if (delay === AMBIENCE_SNAPSHOT_EXPIRY_MS) {
       expiry = callback;
       return 99999;
     }
@@ -169,7 +171,6 @@ test("ship ambience expires when snapshots go silent and stops immediately on so
     constructor() { super(); socket = this; }
     close() {}
   };
-  const { bootOutputLiveSync } = await import("../src/app/runtime/output-receiver/output-live-sync.js");
   const live = bootOutputLiveSync({ logger: {} });
   t.after(live.stop);
   const received = [];

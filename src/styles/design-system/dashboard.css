@@ -856,6 +856,44 @@ body:not([data-output-role="final-output"]) .projection-area .stage.has-projecti
   box-shadow: 0 0 8px rgba(56, 189, 248, 0.75);
 }
 
+.xeno-pad-bar[data-pad-state="offline"] {
+  border-color: color-mix(in srgb, #ef4444 75%, var(--c-border));
+  background: color-mix(in srgb, #ef4444 16%, var(--c-surface));
+  color: #fecaca;
+}
+
+.xeno-pad-bar[data-pad-state="offline"] .xeno-pad-dot {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.85);
+}
+
+.xeno-pad-bar[data-pad-state="offline"] .xeno-pad-preview {
+  border-color: rgba(239, 68, 68, 0.85);
+}
+
+.xeno-pad-bar[data-pad-state="healing"] {
+  border-color: color-mix(in srgb, #f59e0b 70%, var(--c-border));
+  background: color-mix(in srgb, #f59e0b 14%, var(--c-surface));
+  color: #fde68a;
+}
+
+.xeno-pad-bar[data-pad-state="healing"] .xeno-pad-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
+}
+
+.dashboard-camera-button[data-camera-alert="error"] {
+  border-color: rgba(239, 68, 68, 0.85) !important;
+  background: rgba(239, 68, 68, 0.16) !important;
+  color: #fecaca !important;
+}
+
+.dashboard-camera-button[data-camera-alert="healing"] {
+  border-color: rgba(245, 158, 11, 0.85) !important;
+  background: rgba(245, 158, 11, 0.14) !important;
+  color: #fde68a !important;
+}
+
 .xeno-pad-label {
   flex: 1 1 auto;
   min-width: 0;

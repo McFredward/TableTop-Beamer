@@ -207,7 +207,7 @@ function startThroughSsh({ action, address, username, password, privateKey, fing
 export function createPiOutput({ stateFile, launcherFile, configuredAddress, issueToken,
   networksFor = piNetworks, namesFor = findPiNames, readNeighbors = readPiNeighbors,
   probe = probePiSsh, inspect = inspectHost, start = startThroughSsh,
-  cameraHealCooldownMs = 60_000, maxAutoCameraHeals = 2 }) {
+  cameraHealCooldownMs = 60_000, maxAutoCameraHeals = 3 }) {
   let searching = false;
   let starting = false;
   let restartRecoveryAttempted = false;

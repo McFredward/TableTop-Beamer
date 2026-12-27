@@ -1606,6 +1606,135 @@ export async function buildAnnotatedBoardJpeg(
   return canvas.toDataURL("image/jpeg", 0.88);
 }
 
+// Select the most critical rooms for high-resolution 4K close-up inspection (pure & Node-testable).
+// Prioritizes rooms with detected characters, aliens, larvae, or corpses so the VLM gets 5x-8x
+// sharper pixels on every miniature's colored base ring, slumped grey 3D corpse (no ring),
+// injury cubes, and tiny coiled Larvae.
+export function selectCloseUpRoomIds(boardObservation, { maxRooms = 8, extraRoomIds = [] } = {}) {
+  const scored = new Map();
+  const byRoom = boardObservation?.byRoom ?? {};
+  for (const [rawRoom, counts] of Object.entries(byRoom)) {
+    const room = normalizeRoomNumber(rawRoom);
+    if (!room || !counts || typeof counts !== "object") continue;
+    const chars = Number(counts.character) || 0;
+    const aliens = Number(counts.alien) || 0;
+    const larvae = Number(counts.larva) || 0;
+    const corpses = Number(counts.corpse) || 0;
+    const xenoCorpses = Number(counts["xeno-corpse"]) || 0;
+    const score = (chars > 0 ? 40 + chars * 12 : 0)
+      + (aliens > 0 ? 36 + aliens * 10 : 0)
+      + (larvae > 0 ? 34 + larvae * 10 : 0)
+      + (corpses > 0 ? 28 + corpses * 6 : 0)
+      + (xenoCorpses > 0 ? 12 : 0);
+    if (score > 0) scored.set(room, score);
+  }
+  for (const rawExtra of Array.isArray(extraRoomIds) ? extraRoomIds : []) {
+    const room = normalizeRoomNumber(rawExtra);
+    if (room && !scored.has(room)) scored.set(room, 18);
+  }
+  return [...scored.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, Math.max(1, Math.min(12, Number(maxRooms) || 8)))
+    .map(([room]) => room);
+}
+
+// Render a crisp native-4K "Occupied Rooms Close-Up Contact Sheet" JPEG showing zoomed crops of
+// every room containing characters, intruders, larvae, or corpses. Gives the VLM 5x-8x clearer
+// miniature base-ring colors (Blue vs Purple vs Red vs Green) and slumped grey 3D corpse details!
+export function buildOccupiedRoomsCloseUpJpeg(
+  bitmap,
+  board,
+  registration,
+  roomIds,
+  { tileSize = 300, regWidth = null, regHeight = null } = {},
+) {
+  if (!bitmap || !board?.roomCatalog || !registration?.at || !Array.isArray(roomIds) || !roomIds.length) {
+    return null;
+  }
+  const scaleX = bitmap.width / (regWidth || bitmap.width);
+  const scaleY = bitmap.height / (regHeight || bitmap.height);
+  const vNodes = getVirtualSurfaceNodes(board?.boardId || board?.id);
+  const tiles = [];
+
+  for (const roomId of roomIds) {
+    const room = board.roomCatalog.find(r => r.name === roomId && Array.isArray(r.polygon) && r.polygon.length >= 3);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    if (room) {
+      for (const [x, y] of room.polygon) {
+        const pt = registration.at({ x, y });
+        if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+        const px = pt.x * scaleX;
+        const py = pt.y * scaleY;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+      }
+    } else if (vNodes?.[roomId]) {
+      const node = vNodes[roomId];
+      const c = registration.at({ x: node.center[0], y: node.center[1] });
+      const e = registration.at({ x: node.center[0] + node.radius * 1.35, y: node.center[1] });
+      if (c && e) {
+        const cx = c.x * scaleX;
+        const cy = c.y * scaleY;
+        const rad = Math.max(80, Math.hypot((e.x - c.x) * scaleX, (e.y - c.y) * scaleY));
+        minX = cx - rad; maxX = cx + rad; minY = cy - rad; maxY = cy + rad;
+      }
+    }
+    if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) continue;
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    // Pad ~28% around the room polygon into a square crop so minis & colored rings near borders stay intact
+    const side = Math.max(96, Math.max(maxX - minX, maxY - minY) * 1.28);
+    const sx = Math.max(0, Math.min(bitmap.width - side, cx - side / 2));
+    const sy = Math.max(0, Math.min(bitmap.height - side, cy - side / 2));
+    const sw = Math.min(side, bitmap.width - sx);
+    const sh = Math.min(side, bitmap.height - sy);
+    if (sw >= 32 && sh >= 32) {
+      tiles.push({ roomId, sx, sy, sw, sh });
+    }
+  }
+  if (!tiles.length) return null;
+
+  const cols = tiles.length <= 2 ? tiles.length : (tiles.length <= 4 ? 2 : (tiles.length <= 6 ? 3 : 4));
+  const rows = Math.ceil(tiles.length / cols);
+  const headerH = 28;
+  const pad = 6;
+  const cellW = tileSize;
+  const cellH = tileSize + headerH;
+  const outW = cols * cellW + (cols + 1) * pad;
+  const outH = rows * cellH + (rows + 1) * pad;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#090d14";
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  tiles.forEach((tile, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const dx = pad + col * (cellW + pad);
+    const dy = pad + row * (cellH + pad);
+    ctx.fillStyle = "#111a28";
+    ctx.fillRect(dx, dy, cellW, headerH);
+    ctx.drawImage(bitmap, tile.sx, tile.sy, tile.sw, tile.sh, dx, dy + headerH, cellW, tileSize);
+    ctx.strokeStyle = "rgba(0, 235, 255, 0.85)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(dx + 1, dy + 1, cellW - 2, cellH - 2);
+    ctx.fillStyle = "#5ef2ff";
+    ctx.font = "bold 16px monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`ROOM ${tile.roomId}`, dx + cellW / 2, dy + headerH / 2 + 0.5);
+  });
+
+  return canvas.toDataURL("image/jpeg", 0.92);
+}
+
 // Crop the beamed Card Scanner area upright directly from full 4K camera resolution
 // with SLOT 0/1/2 headers burned in so even rotated ceiling cameras yield crisp upright cards.
 export function buildCardScannerCropJpeg(bitmap, camCorners, slotCount = 3) {

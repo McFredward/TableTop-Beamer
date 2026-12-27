@@ -649,6 +649,7 @@ export function createInitialXenoMatch({
     tacticalMemory: {
       revealedRooms: {},
       characterRoster: [],
+      corpseRooms: [],
       suspectedPlayerPlans: [],
       intruderTracking: [],
       strategyNotes: "",
@@ -794,25 +795,25 @@ export function buildBoardHighlightsForDecision(boardId, card, decision) {
   return highlights;
 }
 
-const CHARACTER_DISAMBIGUATOR_RE = /\b(red|blue|green|yellow|pink|purple|violet|orange|white|black|grey|gray|cyan|brown|teal|magenta|gold|silver|rot\w*|blau\w*|gr(?:ü|ue)n\w*|gelb\w*|rosa|lila|wei(?:ß|ss)\w*|schwarz\w*|grau\w*|captain|soldier|scout|pilot|mechanic|scientist|medic|android|survivor|janitor|hacker|lab\s*rat|sentry|ceo|convict|xenobiologist|bounty|psychologist|soldat\w*|sp(?:ä|ae)her\w*|mechaniker\w*|wissenschaftler\w*|sanit(?:ä|ae)ter\w*|kapit(?:ä|ae)n\w*|ring|base|north|south|east|west|top|bottom|left|right|upper|lower|center|near|beside|next\s+to|wound\w*|injur\w*|slime\w*|larv\w*|door|corridor|oben|unten|links|rechts|verletzt\w*|schleim\w*)\b/i;
+const CHARACTER_DISAMBIGUATOR_RE = /\b(red|blue|green|yellow|pink|purple|violet|orange|white|black|grey|gray|cyan|brown|teal|magenta|gold|silver|rot\w*|blau\w*|gr(?:ü|ue)n\w*|gelb\w*|rosa|lila|violett\w*|wei(?:ß|ss)\w*|schwarz\w*|grau\w*|captain|soldier|scout|pilot\w*|mechanic|scientist|medic|android\w*|survivor|janitor|hacker|lab\s*rat|sentry|guard|ceo|vorstand|gesch(?:ä|ae)ftsf(?:ü|ue)hrer\w*|convict|str(?:ä|ae)fling\w*|xenobiolog\w*|bounty(?:\s*hunter)?|kopfgeldj(?:ä|ae)ger\w*|psycholog\w*|soldat\w*|sp(?:ä|ae)her\w*|aufkl(?:ä|ae)rer\w*|mechaniker\w*|wissenschaftler\w*|sanit(?:ä|ae)ter\w*|(?:ä|ae)rztin|kapit(?:ä|ae)n\w*|hausmeister\w*|wachmann|wachposten|laborratte|(?:ü|ue)berlebend\w*|ring|base|north|south|east|west|top|bottom|left|right|upper|lower|center|near|beside|next\s+to|wound\w*|injur\w*|slime\w*|larv\w*|door|corridor|oben|unten|links|rechts|verletzt\w*|schleim\w*)\b/i;
 
 function isGenericCharacterTarget(text) {
   const cleaned = String(text || "")
     .replace(/\b(?:in\s+)?room\s+\d{1,3}\b/gi, " ")
-    .replace(/\bin\s+\d{1,3}\b/gi, " ")
-    .replace(/\b(?:the|a|an|one|der|die|das|den|dem|ein|eine|einen)\b/gi, " ")
+    .replace(/\bin\s+(?:raum\s+)?\d{1,3}\b/gi, " ")
+    .replace(/\b(?:the|a|an|one|der|die|das|den|dem|ein|eine|einen|einem)\b/gi, " ")
     .replace(/[^a-zA-ZäöüÄÖÜß0-9\s-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned) return true;
-  return /^(?:living\s+)?(?:character|player|crew(?:\s*member)?|human|target|person|miniature|mini|figure|spieler|charakter|figur)$/i.test(cleaned);
+  return /^(?:living\s+|active\s+|lebend\w*\s+)?(?:character|player|crew(?:\s*member)?|human|target|person|miniature|mini|figure|spieler|charakter|figur|ziel|beute)$/i.test(cleaned);
 }
 
-function isDirectiveAmbiguousForMultiPlayers(publicDirective) {
+function isDirectiveAmbiguousForCharacterTarget(publicDirective) {
   const text = String(publicDirective || "").trim();
   if (!text) return false;
   if (CHARACTER_DISAMBIGUATOR_RE.test(text)) return false;
-  return /\b(?:the\s+|a\s+|den\s+|dem\s+)?(?:character|player|crew\s*member|spieler|charakter)\b/i.test(text);
+  return /\b(?:the\s+|a\s+|den\s+|dem\s+|der\s+)?(?:character|player|crew\s*member|spieler|charakter)\b/i.test(text);
 }
 
 function roomLivingCharacterCount(boardObservation, room) {
@@ -878,17 +879,17 @@ export function validateXenoDecision(state, decision, { boardObservation = null 
       errors.push(`Attack requires a valid room (${maxRoomLabel}), got "${decision.attack?.room}".`);
     } else {
       const charCount = roomLivingCharacterCount(boardObservation, room);
-      if (charCount >= 2) {
-        const target = String(decision.attack?.targetCharacter || "").trim();
-        if (isGenericCharacterTarget(target)) {
-          errors.push(
-            `Room ${room} has ${charCount} living Characters — attack.targetCharacter ("${target || "empty"}") is ambiguous. Name ONE specific Character by base ring color (e.g. pink/green/red/blue/yellow), character class, or room position.`,
-          );
-        } else if (isDirectiveAmbiguousForMultiPlayers(decision.publicDirective)) {
-          errors.push(
-            `Room ${room} has ${charCount} living Characters — publicDirective must also identify which specific Character is attacked (by base ring color, class, or room position), not just "the Character".`,
-          );
-        }
+      const target = String(decision.attack?.targetCharacter || "").trim();
+      // ALWAYS require a specific Character name / base ring color (never generic "the Character" / "dem Charakter"),
+      // even if EdgeCrafter under-counted 2+ minis in the room as 1!
+      if (isGenericCharacterTarget(target)) {
+        errors.push(
+          `Room ${room} attack.targetCharacter ("${target || "empty"}") is too generic/ambiguous${charCount >= 2 ? ` (${charCount} living Characters detected)` : ""}. Name ONE specific Character by base ring color AND Character Name (e.g. "Blue ring — CEO", "Red ring — Sträfling", "Purple ring — Kopfgeldjäger").`,
+        );
+      } else if (isDirectiveAmbiguousForCharacterTarget(decision.publicDirective)) {
+        errors.push(
+          `Room ${room} publicDirective must explicitly name which specific Character is attacked (ring color + Character Name), never generic "the Character" / "dem Charakter".`,
+        );
       }
     }
   } else if (decision.mode === "effect") {
@@ -898,17 +899,15 @@ export function validateXenoDecision(state, decision, { boardObservation = null 
         errors.push(`PURSUIT requires a valid targetRoom (${maxRoomLabel}) with a Character, got "${decision.effect?.targetRoom}".`);
       } else {
         const charCount = roomLivingCharacterCount(boardObservation, room);
-        if (charCount >= 2) {
-          const target = String(decision.effect?.targetCharacter || "").trim();
-          if (isGenericCharacterTarget(target)) {
-            errors.push(
-              `Room ${room} has ${charCount} living Characters — effect.targetCharacter ("${target || "empty"}") is ambiguous for PURSUIT. Name ONE specific Character by base ring color, character class, or room position.`,
-            );
-          } else if (isDirectiveAmbiguousForMultiPlayers(decision.publicDirective)) {
-            errors.push(
-              `Room ${room} has ${charCount} living Characters — publicDirective must identify which specific Character performs the PURSUIT Noise roll.`,
-            );
-          }
+        const target = String(decision.effect?.targetCharacter || "").trim();
+        if (isGenericCharacterTarget(target)) {
+          errors.push(
+            `Room ${room} effect.targetCharacter ("${target || "empty"}") is too generic/ambiguous for PURSUIT${charCount >= 2 ? ` (${charCount} living Characters detected)` : ""}. Name ONE specific Character by base ring color AND Character Name.`,
+          );
+        } else if (isDirectiveAmbiguousForCharacterTarget(decision.publicDirective)) {
+          errors.push(
+            `Room ${room} publicDirective must explicitly identify which specific Character performs the PURSUIT Noise roll (ring color + Character Name), never generic "the Character" / "dem Charakter".`,
+          );
         }
       }
     } else if (card.specialEffectId === "self_healing") {
@@ -1017,9 +1016,18 @@ function isPlaceholderName(name) {
 
 export function mergeTacticalMemory(prevMemory, incomingMemory) {
   const prev = prevMemory && typeof prevMemory === "object" ? prevMemory : {};
+  const normalizeCorpseRooms = list => {
+    const out = new Set();
+    for (const r of Array.isArray(list) ? list : []) {
+      const norm = normalizeRoomNumber(r);
+      if (norm) out.add(norm);
+    }
+    return [...out].sort();
+  };
   const base = {
     revealedRooms: normalizeRevealedRoomsMap(prev.revealedRooms),
     characterRoster: Array.isArray(prev.characterRoster) ? prev.characterRoster.map(e => ({ ...e })) : [],
+    corpseRooms: normalizeCorpseRooms(prev.corpseRooms),
     suspectedPlayerPlans: Array.isArray(prev.suspectedPlayerPlans) ? [...prev.suspectedPlayerPlans] : [],
     intruderTracking: Array.isArray(prev.intruderTracking) ? [...prev.intruderTracking] : [],
     strategyNotes: typeof prev.strategyNotes === "string" ? prev.strategyNotes : "",
@@ -1071,12 +1079,18 @@ export function mergeTacticalMemory(prevMemory, incomingMemory) {
     }
   }
 
+  const mergedCorpseRooms = normalizeCorpseRooms([
+    ...base.corpseRooms,
+    ...(Array.isArray(incomingMemory.corpseRooms) ? incomingMemory.corpseRooms : []),
+  ]);
+
   return {
     revealedRooms: {
       ...base.revealedRooms,
       ...normalizeRevealedRoomsMap(incomingMemory.revealedRooms),
     },
     characterRoster: [...rosterByColor.values()].slice(0, 8),
+    corpseRooms: mergedCorpseRooms.slice(0, 20),
     suspectedPlayerPlans: Array.isArray(incomingMemory.suspectedPlayerPlans)
       ? incomingMemory.suspectedPlayerPlans.slice(0, 12)
       : base.suspectedPlayerPlans,
@@ -1381,6 +1395,13 @@ export function getPublicXenoState(state, {
           isLarvaAttack: Boolean(
             state.activePlay.mode === "attack" && isLarvaIntruderType(state.activePlay.decision?.attack?.intruderType),
           ),
+          targetCharacter: state.activePlay.decision?.attack?.targetCharacter
+            ?? state.activePlay.decision?.effect?.targetCharacter
+            ?? null,
+          intruderType: state.activePlay.decision?.attack?.intruderType
+            ?? state.activePlay.decision?.move?.intruderType
+            ?? state.activePlay.decision?.effect?.intruderType
+            ?? null,
           card: getActionCard(state.activePlay.cardId),
           cardScan: state.activePlay.cardScan ?? null,
         }),

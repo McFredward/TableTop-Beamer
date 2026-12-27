@@ -212,6 +212,7 @@ const xenoAiEngine = createXenoAiEngine({
     const st = cameraInput()?.snapshot?.();
     return Boolean(st?.status === "streaming" || st?.connected === true || Boolean(cameraInput()?.latestFrame?.()));
   },
+  getCameraStatus: () => cameraInput()?.snapshot?.() ?? null,
   publishUpdate(xenoAi) {
     for (const { role, socket } of liveClients.values()) {
       if (role === "control" || role === "final-output") {
@@ -232,6 +233,7 @@ const handleXenoAiRoute = createXenoAiRouteHandler({
     const st = cameraInput()?.snapshot?.();
     return Boolean(st?.status === "streaming" || st?.connected === true || Boolean(cameraInput()?.latestFrame?.()));
   },
+  getCameraStatus: () => cameraInput()?.snapshot?.() ?? null,
   updateBoardXenoConfig: async (boardId, normalized) => {
     await persistBoardProfileToBoardFile(boardId, { xenoAi: normalized });
   },
@@ -3090,8 +3092,8 @@ function tryDecodeWebSocketFrame(buf) {
   const firstByte = buf[0];
   const secondByte = buf[1];
   const opcode = firstByte & 0x0f;
-  // Opcodes we accept: 0x1 (text) and 0x8 (close). Anything else is a
-  // protocol error — consume the header byte to make forward progress.
+  // Opcodes we accept: 0x1 (text), 0x8 (close), 0x9 (ping), 0xA (pong).
+  // Anything else is a protocol error — consume the header byte to make forward progress.
   if (opcode === 0x8) {
     // Close frames: we don't care about the body, just signal close. Still
     // need enough bytes for the 2-byte header + optional mask+payload.
@@ -3099,7 +3101,7 @@ function tryDecodeWebSocketFrame(buf) {
     // Don't bother parsing close payload; the caller will close the socket.
     return { kind: "frame", frame: { close: true, text: null }, consumed: 2 };
   }
-  if (opcode !== 0x1) {
+  if (opcode !== 0x1 && opcode !== 0x9 && opcode !== 0xa) {
     return { kind: "protocol-error", consumed: 1 };
   }
   const masked = (secondByte & 0x80) === 0x80;
@@ -3140,6 +3142,12 @@ function tryDecodeWebSocketFrame(buf) {
   for (let i = 0; i < payload.length; i += 1) {
     unmasked[i] = payload[i] ^ mask[i % 4];
   }
+  if (opcode === 0x9) {
+    return { kind: "frame", frame: { close: false, ping: true, payload: unmasked }, consumed: need };
+  }
+  if (opcode === 0xa) {
+    return { kind: "frame", frame: { close: false, pong: true }, consumed: need };
+  }
   return {
     kind: "frame",
     frame: { close: false, text: unmasked.toString("utf8") },
@@ -3147,12 +3155,21 @@ function tryDecodeWebSocketFrame(buf) {
   };
 }
 
+function encodeWebSocketControlFrame(opcode, payload = Buffer.alloc(0)) {
+  const body = Buffer.isBuffer(payload) ? payload.subarray(0, 125) : Buffer.alloc(0);
+  return Buffer.concat([Buffer.from([0x80 | (opcode & 0x0f), body.length]), body]);
+}
+
 function sendLiveSocketMessage(socket, payload) {
-  if (!socket || socket.destroyed) {
+  if (!socket || socket.destroyed || socket.writable === false) {
     return;
   }
-  const encoded = encodeWebSocketTextFrame(JSON.stringify(payload));
-  socket.write(encoded);
+  try {
+    const encoded = encodeWebSocketTextFrame(JSON.stringify(payload));
+    socket.write(encoded);
+  } catch {
+    try { socket.destroy(); } catch {}
+  }
 }
 
 function publishCalibrationPreview(preview) {
@@ -3249,7 +3266,13 @@ function broadcastLiveSession(type, extra = {}, { finalFirst = false } = {}) {
     if (!encoded) {
       encoded = encodeWebSocketTextFrame(JSON.stringify(payload));
     }
-    client.socket.write(encoded);
+    try {
+      client.socket.write(encoded);
+    } catch {
+      try { client.socket.destroy(); } catch {}
+      liveClients.delete(clientId);
+      lastBroadcastVersionByClient.delete(clientId);
+    }
   }
 }
 
@@ -3398,6 +3421,10 @@ function attachLiveWebSocket(server) {
       "",
     ];
     socket.write(responseHeaders.join("\r\n"));
+    try {
+      socket.setNoDelay(true);
+      socket.setKeepAlive(true, 10_000);
+    } catch {}
 
     const requestUrl = new URL(req.url || "/api/live/ws", "http://localhost");
     const role = requestUrl.searchParams.get("role") || "control";
@@ -3454,11 +3481,39 @@ function attachLiveWebSocket(server) {
     // sends junk without ever completing a frame.
     let recvBuf = Buffer.alloc(0);
     const RECV_BUF_MAX = 8 * 1024 * 1024 + 1024; // payload cap + header headroom
+    let lastSocketActivityAt = Date.now();
+    // Active RFC 6455 Ping/Pong keepalive so half-open Wi-Fi sockets (e.g. Raspberry Pi
+    // brcmfmac drops / ECONNRESET) are detected & evicted within ~30s instead of hanging silently.
+    const livePingTimer = setInterval(() => {
+      if (socket.destroyed) {
+        clearInterval(livePingTimer);
+        return;
+      }
+      if (Date.now() - lastSocketActivityAt > 35_000) {
+        logSessionEvent("ping-timeout", { clientId, role });
+        try { socket.destroy(); } catch {}
+        return;
+      }
+      try {
+        socket.write(encodeWebSocketControlFrame(0x9));
+      } catch {
+        try { socket.destroy(); } catch {}
+      }
+    }, 10_000);
+    livePingTimer.unref?.();
 
     function handleDecodedFrame(frame) {
+      lastSocketActivityAt = Date.now();
       if (frame.close) {
         socket.end();
         return false; // stop draining
+      }
+      if (frame.ping) {
+        try { socket.write(encodeWebSocketControlFrame(0xa, frame.payload)); } catch {}
+        return true;
+      }
+      if (frame.pong) {
+        return true;
       }
       try {
         const parsed = JSON.parse(frame.text || "{}");
@@ -3562,6 +3617,7 @@ function attachLiveWebSocket(server) {
     }
 
     socket.on("data", (chunk) => {
+      lastSocketActivityAt = Date.now();
       // Append the new bytes to the per-socket reassembly buffer. Bound the
       // accumulator so a stuck client cannot exhaust server memory.
       recvBuf = recvBuf.length === 0 ? chunk : Buffer.concat([recvBuf, chunk]);
@@ -3605,6 +3661,7 @@ function attachLiveWebSocket(server) {
     });
 
     socket.on("close", () => {
+      clearInterval(livePingTimer);
       if (calibrationOutput) endCalibration(calibration.forOutput(clientId)?.id);
       projectionObjects.cancelDrag(clientId);
       platformService.removeClientRole(clientId);
@@ -6396,12 +6453,14 @@ const server = createServer(async (req, res) => {
         res.writeHead(204, headers ?? undefined).end();
         const errText = `${report?.errorName || ""} ${report?.detail || ""}`;
         const aiBusy = Boolean(handlePlatformRoute?.isAiModelInstalling?.());
-        const isNetworkUploadStall = /Camera upload|timed out|timeout|aborted|Failed to fetch|NetworkError|HTTP 5|HTTP 429|Camera stream (slowed|interrupted)|grabFrame|takePhoto|encoder/i.test(errText);
-        const isHardwareCameraFailure = report?.videoInputCount === 0 ||
+        const isCaptureHardwareStall = /CameraFrozenError|CameraCaptureTimeoutError|CameraTrackMutedError|grabFrame timed out|takePhoto timed out|track stayed muted|camera image frozen/i.test(errText);
+        const isNetworkUploadStall = !isCaptureHardwareStall &&
+          /Camera upload|Failed to fetch|NetworkError|HTTP 5|HTTP 429|Camera stream slowed|encoder/i.test(errText);
+        const isHardwareCameraFailure = isCaptureHardwareStall || report?.videoInputCount === 0 ||
           /NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|OverconstrainedError|No USB board camera|device busy|Camera disconnected/i.test(errText);
-        // Only trigger Pi USB `--heal-camera` (which resets USB & restarts Chromium!) when the Pi
-        // explicitly reports repeated (>=2) genuine USB/V4L2 hardware failures — NEVER on transient
-        // upload timeouts, settings/AI downloads, or generic status messages!
+        // Trigger Pi USB `--heal-camera` when the Pi reports genuine USB/V4L2 hardware failures
+        // (including wedged grabFrame timeouts, muted tracks, or frozen identical frames) — NEVER
+        // on transient HTTP upload/network stalls or during local AI model installs!
         const recoverableCameraError = !aiBusy && !isNetworkUploadStall && !outputCamera.latestFrame() &&
           !/NotAllowedError|PermissionDeniedError|permission denied/i.test(errText) &&
           Boolean(report?.healRequested) && isHardwareCameraFailure;
@@ -6428,14 +6487,16 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && routePath === "/api/camera/frame") {
-      const { code, error, headers } = await outputCamera.upload(req, readRawBody);
+      const { code, error, headers, frozen } = await outputCamera.upload(req, readRawBody);
       if (res.destroyed) return;
       if (error) {
         req.resume();
         sendJson(res, code, { error });
       } else {
         res.writeHead(code || 204, headers ?? undefined).end();
-        piOutput.noteCameraHealthy();
+        if (!frozen) {
+          piOutput.noteCameraHealthy();
+        }
         // Do NOT kill Chromium + cycle HDMI on first camera frame by default (causes Pi desktop
         // flash & camera drop right after connecting!). Operators can trigger HDMI audio repair
         // anytime via Pi output › Repair audio, or opt in via TT_BEAMER_AUTO_RECOVER_PI_AUDIO=1.
@@ -6605,7 +6666,7 @@ const server = createServer(async (req, res) => {
         return { ...report, id, name: report.name ?? cameraModelPresets.models.find(model => model.id === id)?.name ?? id,
           managed: managedVision.manages(id) };
       });
-      sendJson(res, 200, { ...state, modelProgress });
+      sendJson(res, 200, { ...state, modelProgress, cameraStatus: cameraInput()?.snapshot?.() ?? null });
       return;
     }
 
@@ -8272,7 +8333,51 @@ try {
   );
 }
 
+// Mid-game board camera watchdog: if a previously streaming Pi camera silently stalls (>=25s)
+// or freezes on identical frames mid-session, automatically run Pi USB self-heal without
+// requiring a manual server restart, and notify open dashboards / Xeno AI immediately.
+let lastObservedCameraHealth = null;
+const midGameCameraWatchdogTimer = setInterval(() => {
+  const snap = cameraInput()?.snapshot?.();
+  if (!snap) return;
+  const healthKey = `${snap.status}|${snap.healing ? 1 : 0}|${snap.frozen ? 1 : 0}`;
+  if (healthKey !== lastObservedCameraHealth) {
+    lastObservedCameraHealth = healthKey;
+    if (xenoAiEngine.isEnabledFor?.()) {
+      xenoAiEngine.onBoardChanged?.();
+    }
+  }
+  if (!outputCamera.enabled) return;
+  const piAddr = fixedCameraAddress ?? readPairedCameraAddress(PAIRED_CAMERA_PATH);
+  if (!piAddr) return;
+  const aiBusy = Boolean(handlePlatformRoute?.isAiModelInstalling?.());
+  if (aiBusy || snap.healing || snap.framesReceived <= 0) return;
+  const midGameStalled = snap.status === "frozen" || (snap.status === "stale" && (snap.staleMs ?? 0) >= 25_000);
+  if (!midGameStalled) return;
+  const listenPort = server.address()?.port;
+  const announcedIp = getAnnouncedIp();
+  if (!listenPort || !announcedIp) return;
+  const reason = snap.status === "frozen" ? "mid-game-camera-frozen" : "mid-game-camera-stale";
+  const recovery = piOutput.recoverCameraAfterFailure(piAddr, announcedIp, listenPort, {
+    reason,
+    isStreaming: () => Boolean(outputCamera.latestFrame()),
+    onStateChange: (st) => {
+      outputCamera.setHealingState(st);
+      if (xenoAiEngine.isEnabledFor?.()) xenoAiEngine.onBoardChanged?.();
+    },
+  });
+  if (recovery) {
+    console.warn(`[pi-output] Board camera ${snap.status} mid-game (${snap.status === "frozen" ? `${Math.round((snap.frozenMs ?? 0) / 1000)}s identical` : `${Math.round((snap.staleMs ?? 0) / 1000)}s stale`}) — starting automatic USB recovery…`);
+    void recovery.then((healRes) => {
+      if (!healRes) return;
+      console.info(`[pi-output] Mid-game camera self-heal completed (${healRes.camera?.status || "done"}).`);
+    }).catch((err) => console.warn("[pi-output] Mid-game camera self-heal failed:", err.message));
+  }
+}, 5_000);
+midGameCameraWatchdogTimer.unref?.();
+
 server.on("close", () => {
+  clearInterval(midGameCameraWatchdogTimer);
   managedVision.stop();
   void cameraReceiver.stop();
 });

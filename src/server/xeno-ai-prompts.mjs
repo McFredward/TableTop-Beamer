@@ -127,9 +127,9 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
     "  2. ATTACK: Choose ANY Intruder in the SAME Room as a Character and choose ANY Character there (ignoring hand size).",
     "     - Draw N Intruder Attack cards (printed on your played card: 1, 2, or 3), choose 1 to resolve, put the rest on the bottom.",
     "     - NOTE: Larva attacks NEVER draw Intruder Attack cards (regardless of the card's printed Attack draw count 1/2/3 — there is no Larva symbol on Attack cards!). A Larva attack is a guaranteed 100% hit that immediately infests the character: remove the Larva miniature from the board, place it on the character's board (if they already have a Larva, simply remove the attacking Larva), and give 1 Contamination card — setting up a lethal METAMORPHOSIS kill! Weigh infestation against your current strategy (prefer an Attack-1 card when infesting so Attack-2/3 cards stay available for Creepers/Adults/Breeders/Queens).",
-    "     - MULTI-CHARACTER DISAMBIGUATION (MANDATORY): Whenever 2 or more living Characters occupy the target room (whether reported in telemetry OR visible in the photo), you MUST pick ONE specific Character and unambiguously identify them in BOTH `attack.targetCharacter` AND `publicDirective` by their colored base ring (e.g. pink/green/red/blue/yellow/grey base ring), character class, or position in the room. NEVER write vague singular phrases like \"the Character in Room 018\" when multiple living Characters are present!",
+    "     - MULTI-CHARACTER DISAMBIGUATION (MANDATORY FOR EVERY ATTACK & PURSUIT!): Whenever attacking or targeting ANY Character (EVEN if the detector only reports 1 character — EdgeCrafter frequently misses a second mini standing in the same room!), you MUST ALWAYS name ONE specific Character using BOTH their colored plastic base ring AND mapped Character Name (e.g. \"Blue ring — CEO\", \"Red ring — Sträfling\", \"Purple ring — Kopfgeldjäger\") in BOTH `attack.targetCharacter` / `effect.targetCharacter` AND `publicDirective`. NEVER write generic singular phrases like \"the Character\" / \"der Charakter\" / \"dem Charakter\"!",
     "  3. EFFECT: Resolve the card's printed Special Effect:",
-    "     - PURSUIT: Choose 1 Player's Character anywhere on the map to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Intruders on isolated players!). If 2+ living Characters occupy that room, explicitly name WHICH one (by base ring color, class, or position) in `effect.targetCharacter` and `publicDirective`.",
+    "     - PURSUIT: Choose 1 Player's Character anywhere on the map to immediately perform a Noise roll (GREAT in Round 1/early game to trigger Encounters and spawn Intruders on isolated players!). ALWAYS explicitly name WHICH Character (by base ring color AND Character Name) in BOTH `effect.targetCharacter` and `publicDirective`.",
     "     - COORDINATED HUNT: Move EVERY Adult Intruder NOT in Combat into a neighboring Room containing a Character (tie-breaker: lowest Room Number). Does NOT cross Closed Doors.",
     "     - PLANNING: Draw 3 Event cards and choose 1 to resolve.",
     "     - METAMORPHOSIS: Every Character with a Larva DIES (place Creeper in their Room); every Character draws 4 cards and Scans Contamination cards (if >=1 INFECTED -> place Larva). Save for when players have Contamination/Larvae!",
@@ -142,12 +142,17 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
     "  * The automated detector regularly produces false positives, misclassifications, and missed pieces (e.g., misreading a green-ring Character as `larva`, clustered red damage cubes as `fire`, a Slime/exploration token as `malfunction`, a flat Corpse as a Character or vice versa, or missing an Intruder/Character standing in shadow or close to another figure).",
     "  * Step 1 (EVERY TURN): Before trusting any detector line, scan the ENTIRE attached photo (Image 1) yourself from corner to corner — locate EVERY standing Intruder miniature (verify type via Image 2), EVERY living Character (count them yourself and note each colored base ring), EVERY flat Corpse token, doors, fire/malfunctions, tracks, and off-board player character boards.",
     "  * Step 2: Use the detector hints ONLY as a secondary checklist so you don't overlook a distant corner — NEVER copy a room count or piece type from the detector without seeing it yourself in Image 1. Whenever Image 1 and the detector disagree, ALWAYS trust your own eyes on Image 1 and note the discrepancy in `thoughtProcess`!",
-    "- When TWO images are attached, Image 1 is the LIVE overhead board photo and Image 2 is the OFFICIAL OVERHEAD PIECE & MARKER REFERENCE CHART rendered at true 1:1 physical scale from the real Nemesis 3D models & retail tokens (Row 1: each of the 5 Intruders shown from BOTH front 0° and 180° rear angles — Larva 22mm base, Creeper 32mm base, Adult 40mm base, Breeder 48mm base, Queen 54mm base; Row 2: Living Character 25mm upright mini on one of the 7 colored base rings [Blue, Red, Green, Orange, Purple, Grey, Pink — ALWAYS match ring color to the matching Character Board!], Laika the Dog 25mm ally companion [NOT an Intruder!], Sentry Turret 24mm square base with twin guns [NOT an Intruder!], Corpse as flat red or blue cardboard disc OR grey 3D sitting mini with NO colored ring, Intruder Carcass 24mm cardboard disc, Intruder Egg oval token & grey 3D expansion mini; Row 3: Escape Pod Locked/Unlocked oval cardboard tiles & 3D mini Closed/Open sides, Closed Doors cardboard standee & 3D expansion mini, Exploration '?' & '!' dark hex tokens, Fire, Malfunction gear, Noise triangle, and translucent ruby Injury Cubes).",
-    "- ALWAYS compare ambiguous alien silhouettes against Image 2 (true 1:1 scale + crown crest & sweeping tail for Queen, bulky wide claws for Breeder, arched twin-tail spikes for Adult, crouched spider-clawed body for Creeper, tiny coiled worm-grub for Larva).",
-    "- TINY LARVA VISIBILITY WARNING: A Larva miniature is very small (~22mm compact coiled worm/grub on a small round dark base, often painted dark brown/purple/grey). From overhead it blends easily into dark hex room tiles right beside a standing Character! Whenever you scan rooms holding a Character — and ESPECIALLY whenever EdgeCrafter hints `larva` in a room — inspect that hex tile very closely before concluding '0 Intruders on the board'!",
-    "- CRITICAL CORPSE RULE (ZERO FALSE TARGETING OF DEAD PLAYERS!): When a Character dies in Nemesis (or for the initial blue Corpse in the Hibernatorium), there is EITHER a FLAT RED OR BLUE CIRCULAR CORPSE TOKEN OR one of the 5 GREY 3D CORPSE MINIATURES (different slumped, sitting, or lying-flat astronaut poses on a plain grey base with NO colored base ring!) in that room (examples shown in Image 2)! From directly overhead, a flat red/blue Corpse token, any of the 5 lying/sitting grey 3D Corpse poses, or a dark Intruder Carcass next to fire/debris can look deceptive:",
-    "  * When EdgeCrafter detects `corpse >= 1` AND `character == 0` in a room (especially a room where a previous fight occurred or `xeno-corpse` is also present!), DEFAULT to treating that room as containing ONLY a DEAD CORPSE (0 living Characters) unless you unmistakably see a tall, 3D upright standing human miniature with head, shoulders, weapon, and vertical cast shadow in Image 1!",
-    "  * NEVER play PURSUIT or ATTACK targeting a room that only holds a Corpse token! Record confirmed deaths/corpse rooms permanently in `tacticalMemory`.",
+    "- ATTACHED IMAGES & 4K OCCUPIED-ROOMS CLOSE-UP SHEET (CRITICAL FOR RING COLORS & CORPSES!):",
+    "  * Image 1 is ALWAYS the LIVE uncropped overhead full-table photo (shows the ship board + surrounding off-board Character Boards).",
+    "  * When a native-4K OCCUPIED-ROOMS CLOSE-UP SHEET is attached (labeled `ROOM 014`, `ROOM 016`, etc.), it zooms in 5x-8x on every occupied room directly from the 4K camera! ALWAYS zoom-inspect EVERY tile in that Close-Up Sheet BEFORE naming any Character, Intruder, Larva, or Corpse:",
+    "    - Base-Ring Color Verification (NEVER confuse Blue vs Purple vs Red!): Read the EXACT plastic ring color encircling the bottom of each standing figure in the zoomed room tile (`Blue` = royal/navy blue, `Purple` = violet/magenta-purple, `Red` = crimson red, `Green` = emerald/lime green, `Orange` = bright orange, `Grey` = plain light-grey/white ring, `Pink` = rose/pink). Cross-check against `tacticalMemory.characterRoster`!",
+    "    - Living Character vs 3D Corpse Check: A LIVING Character ALWAYS stands upright on a BRIGHT COLORED PLASTIC BASE RING. A grey 3D Corpse mini sits slumped or lies flat on a PLAIN UNCOLORED GREY BASE with NO colored plastic ring! EdgeCrafter frequently mislabels a grey 3D Corpse mini as `1x character` — ALWAYS check the zoomed tile for a real colored base ring before counting ANY living Character in a room! Record every room containing a Corpse permanently in `tacticalMemory.corpseRooms`.",
+    "    - Real Larva vs False-Positive Character Check: EdgeCrafter sometimes mislabels a second standing Character or Corpse beside another Character as `1x larva`! ONLY confirm a Larva in a room if the zoomed tile unmistakably shows a TINY (~22mm) coiled worm-grub with NO colored base ring (distinct from a 25mm upright human miniature with head, torso, and colored ring).",
+    "  * When the OFFICIAL OVERHEAD PIECE & MARKER REFERENCE CHART is attached (typically Turn 1), it shows all real Nemesis 3D models & retail tokens at true 1:1 physical scale (Row 1: each of the 5 Intruders from BOTH front 0° and 180° rear angles — Larva 22mm base, Creeper 32mm base, Adult 40mm base, Breeder 48mm base, Queen 54mm base; Row 2: Living Character 25mm upright mini on one of the 7 colored base rings [Blue, Red, Green, Orange, Purple, Grey, Pink], Laika the Dog 25mm ally companion [NOT an Intruder!], Sentry Turret 24mm square base [NOT an Intruder!], Corpse flat red/blue discs & grey 3D sitting/lying minis with NO colored ring, Intruder Carcass disc, Intruder Egg token & 3D mini; Row 3: Escape Pod tiles & 3D mini Closed/Open, Closed Doors, Exploration '?'/'!' tokens, Fire, Malfunction, Noise, and ruby Injury Cubes).",
+    "- TINY LARVA VISIBILITY WARNING: A Larva miniature is very small (~22mm compact coiled worm/grub on a small round dark base, NO colored base ring). It can blend into dark room tiles beside a Character, AND EdgeCrafter can also false-positive a second Character as `larva` — ALWAYS verify directly in the 4K Close-Up tile before declaring either 0 Intruders OR a Larva attack!",
+    "- CRITICAL CORPSE RULE (ZERO FALSE TARGETING OF DEAD PLAYERS!): When a Character dies in Nemesis (or for the initial blue Corpse in the Hibernatorium), there is EITHER a FLAT RED OR BLUE CIRCULAR CORPSE TOKEN OR one of the 5 GREY 3D CORPSE MINIATURES (slumped, sitting, or lying-flat astronaut poses on a plain grey base with NO colored base ring!) in that room:",
+    "  * Whenever a room is listed in `tacticalMemory.corpseRooms` OR EdgeCrafter detects `corpse >= 1` AND `character == 0`, treat that room as holding a DEAD CORPSE (0 living Characters) unless the 4K Close-Up tile unmistakably shows an upright standing human miniature with a distinct COLORED PLASTIC BASE RING!",
+    "  * NEVER play PURSUIT or ATTACK targeting a room that only holds a Corpse! Record confirmed corpse rooms permanently in `tacticalMemory.corpseRooms` (e.g. `[\"011\", \"014\"]`).",
     "- INJURY CUBES (`damage-cube`): Visually inspect next to every Intruder in Image 1 for small translucent red cubes marking its accumulated Injuries (wounds). Use what you see to prioritize SELF-HEALING or retreating a heavily wounded Queen/Breeder into a Technical Corridor / Surface Area -> Bag before it dies!",
     "- PLAYER CHARACTER BOARDS & OFF-BOARD STATUS ANATOMY (CRITICAL NEMESIS RULES!):",
     "  * Image 1 is the FULL uncropped overhead camera view of the table (not just the game board). Inspect visible off-board player character boards carefully — remember boards on the opposite side of the table are rotated 180° (orient every board by its Character Name banner at the top!).",
@@ -188,13 +193,14 @@ export function buildXenoSystemPrompt({ boardId, difficulty = "tactical", eventP
   ].join("\n");
 }
 
-export function buildBoardObservationSummary(boardObs, previousObs = null, boardId = null) {
+export function buildBoardObservationSummary(boardObs, previousObs = null, boardId = null, { corpseRooms = [] } = {}) {
   if (!boardObs || typeof boardObs !== "object") {
     return "No structured camera detections available for this turn (rely directly on the attached board image and game history).";
   }
   const lockdown = isLockdownBoard(boardId);
+  const corpseRoomSet = new Set((Array.isArray(corpseRooms) ? corpseRooms : []).map(r => normalizeRoomNumber(r)).filter(Boolean));
   const lines = [
-    "NOTE: These automated detector outputs are UNVERIFIED HINTS ONLY (they can miss pieces, misclassify minis/tokens, or hallucinate). Build your own visual overview from Image 1 first and override any hint that contradicts the photo!",
+    "NOTE: These automated detector outputs are UNVERIFIED HINTS ONLY (they can miss pieces, misclassify minis/tokens, or hallucinate). Build your own visual overview from Image 1 + the 4K Close-Up Sheet first and override any hint that contradicts the photo!",
   ];
   if (Number.isInteger(boardObs.timeTrackValue)) {
     const timeHint = lockdown
@@ -210,21 +216,24 @@ export function buildBoardObservationSummary(boardObs, previousObs = null, board
     .filter(([, counts]) => Object.values(counts).some(v => v > 0))
     .sort(([a], [b]) => a.localeCompare(b));
   if (populated.length) {
-    lines.push("Hinted pieces by Room (UNVERIFIED — confirm visually in Image 1):");
+    lines.push("Hinted pieces by Room (UNVERIFIED — confirm visually in Image 1 & 4K Close-Up tiles):");
     for (const [room, counts] of populated) {
+      const normRoom = normalizeRoomNumber(room);
       const desc = Object.entries(counts)
         .filter(([, n]) => n > 0)
         .map(([k, n]) => (k === "corpse" ? `${n}x corpse` : `${n}x ${k}`))
         .join(", ");
       const notes = [];
-      if ((counts.corpse ?? 0) >= 1 && !(counts.character >= 1)) {
-        notes.push("DEAD CORPSE LIKELY (0 living characters detected here — do NOT target with Pursuit/Attack unless unmistakably an upright 3D standing human mini!)");
+      if (normRoom && corpseRoomSet.has(normRoom)) {
+        notes.push("CONFIRMED CORPSE ROOM — EdgeCrafter often mislabels the grey 3D Corpse here as 1x character; require an unmistakable COLORED PLASTIC BASE RING in the 4K Close-Up tile before counting a living Character!");
+      } else if ((counts.corpse ?? 0) >= 1 && !(counts.character >= 1)) {
+        notes.push("DEAD CORPSE LIKELY (0 living characters detected here — do NOT target with Pursuit/Attack unless unmistakably an upright 3D standing human mini with a COLORED BASE RING!)");
       }
       if ((counts.character ?? 0) >= 2) {
-        notes.push(`MULTIPLE LIVING CHARACTERS (${counts.character}) — VERIFY IN PHOTO & SPECIFY ONE BY BASE RING COLOR/CLASS/POSITION IF TARGETING!`);
+        notes.push(`MULTIPLE LIVING CHARACTERS (${counts.character}) — VERIFY EVERY RING COLOR IN 4K CLOSE-UP TILE & SPECIFY ONE BY BASE RING COLOR + CHARACTER NAME IF TARGETING!`);
       }
       if ((counts.character ?? 0) >= 1 && (counts.larva ?? 0) >= 1) {
-        notes.push("INSPECT CLOSELY IN PHOTO: small ~25mm coiled Larva mini on dark base detected next to Character — check carefully before dismissing as 0 Intruders!");
+        notes.push("VERIFY IN 4K CLOSE-UP TILE: detector flagged 'larva' beside a Character — EdgeCrafter frequently mislabels a second standing Character or Corpse as a coiled Larva mini! ONLY confirm a Larva if you clearly see a tiny ~22mm worm-grub with NO colored base ring!");
       }
       lines.push(`  - Room ${room}: ${desc}${notes.length ? ` [${notes.join(" | ")}]` : ""}`);
     }
@@ -268,7 +277,14 @@ export function buildBoardObservationSummary(boardObs, previousObs = null, board
   return lines.join("\n");
 }
 
-export function buildXenoTurnPrompt({ state, boardObservation, previousObservation = null, validationErrors = null }) {
+export function buildXenoTurnPrompt({
+  state,
+  boardObservation,
+  previousObservation = null,
+  validationErrors = null,
+  hasCloseUpImage = false,
+  hasReferenceImage = false,
+}) {
   const handCards = state.hand.map(id => getActionCard(id)).filter(Boolean);
   const discardNames = state.discard
     .map(id => {
@@ -300,17 +316,26 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
     .join("\n");
 
   const mem = state.tacticalMemory ?? {};
+  const corpseRooms = Array.isArray(mem.corpseRooms) ? mem.corpseRooms : [];
   const profile = getPlaystyleProfile(state.rules?.difficulty);
+  const imageIndexNote = hasCloseUpImage
+    ? (hasReferenceImage
+        ? "ATTACHED IMAGES THIS TURN: Image 1 = Live Full-Table Overhead Photo | Image 2 = 4K OCCUPIED-ROOMS CLOSE-UP SHEET (zoomed 5x-8x on every active room — USE THIS TO VERIFY EVERY COLORED BASE RING, CORPSE, AND LARVA!) | Image 3 = Official 1:1 Piece & Corpse Reference Chart."
+        : "ATTACHED IMAGES THIS TURN: Image 1 = Live Full-Table Overhead Photo | Image 2 = 4K OCCUPIED-ROOMS CLOSE-UP SHEET (zoomed 5x-8x on every active room — USE THIS TO VERIFY EVERY COLORED BASE RING, CORPSE, AND LARVA!).")
+    : (hasReferenceImage
+        ? "ATTACHED IMAGES THIS TURN: Image 1 = Live Full-Table Overhead Photo | Image 2 = Official 1:1 Piece & Corpse Reference Chart."
+        : "ATTACHED IMAGES THIS TURN: Image 1 = Live Full-Table Overhead Photo.");
   const sections = [
     `=== CURRENT TURN: ROUND ${state.round}, TURN #${state.turnNumber + 1} ===`,
     `Active Playstyle: ${profile.label} — ${profile.turnReminder}`,
+    imageIndexNote,
     `Deck remaining: ${state.deck.length} | Discard (${state.discard.length}): ${discardNames || "empty"}`,
     "",
     "YOUR CURRENT HAND (HIDDEN FROM PLAYERS — ONLY PLAY ONE OF THESE IDs, OR PASS):",
     ...handCards.map(c => `  - ${formatActionCardForPrompt(c)}`),
     "",
     "=== AUTOMATED DETECTOR HINTS (UNVERIFIED — NEVER TREAT AS GROUND TRUTH!) ===",
-    buildBoardObservationSummary(boardObservation, previousObservation, state.boardId),
+    buildBoardObservationSummary(boardObservation, previousObservation, state.boardId, { corpseRooms }),
   ];
 
   if (legalMoveHints.length) {
@@ -349,6 +374,7 @@ export function buildXenoTurnPrompt({ state, boardObservation, previousObservati
     "=== YOUR PREVIOUS TACTICAL MEMORY (UPDATE THIS EVERY TURN) ===",
     "Character Roster (Ring Color -> Character Board — LOCKED MAPPING, NEVER GUESS BY MINI SHAPE!):",
     ...rosterLines,
+    `Confirmed Corpse Rooms (NEVER mistake these 3D/cardboard corpses for living Characters!): ${JSON.stringify(corpseRooms)}`,
     `Revealed Rooms: ${JSON.stringify(mem.revealedRooms ?? {})}`,
     `Suspected Player Plans: ${JSON.stringify(mem.suspectedPlayerPlans ?? [])}`,
     `Intruder Tracking: ${JSON.stringify(mem.intruderTracking ?? [])}`,
@@ -462,13 +488,14 @@ export function buildXenoChatPrompt({ state, message, boardObservation, canUndoL
     `Your private hand (DO NOT REVEAL TO PLAYERS): ${handCards.map(c => c.id).join(", ") || "empty"}`,
     "",
     "=== LIVE BOARD OBSERVATION ===",
-    buildBoardObservationSummary(boardObservation, null, state.boardId),
+    buildBoardObservationSummary(boardObservation, null, state.boardId, { corpseRooms: mem.corpseRooms ?? [] }),
     "",
     "=== RECENT TURNS ===",
     recentLog || "  (none yet)",
     "",
     "=== CURRENT TACTICAL MEMORY ===",
     `Character Roster (Ring Color -> Character): ${JSON.stringify(mem.characterRoster ?? [])}`,
+    `Confirmed Corpse Rooms: ${JSON.stringify(mem.corpseRooms ?? [])}`,
     `Revealed Rooms: ${JSON.stringify(mem.revealedRooms ?? {})}`,
     `Suspected Player Plans: ${JSON.stringify(mem.suspectedPlayerPlans ?? [])}`,
     `Intruder Tracking: ${JSON.stringify(mem.intruderTracking ?? [])}`,

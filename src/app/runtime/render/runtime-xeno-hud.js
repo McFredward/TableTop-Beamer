@@ -2244,8 +2244,22 @@ function createXenoHudController() {
         : play.mode === "attack"
           ? (play.isLarvaAttack ? "▶ INFESTATION · NO ATTACK CARDS" : `▶ ATTACK · DRAW ${card?.attackDrawCount ?? 1}`)
           : `▶ EFFECT · ${card?.specialEffectName || "ACTION"}`;
+    const rawScanBody = play.cardScan?.chosenCardText || play.cardScan?.reasoningPublic || play.publicDirective || "";
+    const attackTarget = hasScanOverlay && play.cardScan?.kind === "attack"
+      ? String(play.targetCharacter || "").trim()
+      : "";
+    const personalizedScanBody = attackTarget
+      ? (() => {
+          const replaced = rawScanBody
+            .replace(/\b(?:The|the)\s+[Cc]haracter\b/g, attackTarget)
+            .replace(/\b(?:Der|der|Dem|dem|Den|den)\s+Charakter\b/g, attackTarget);
+          return replaced.toLowerCase().includes(attackTarget.toLowerCase())
+            ? replaced
+            : `TARGET: ${attackTarget} · ${replaced}`;
+        })()
+      : rawScanBody;
     const bodyText = hasScanOverlay
-      ? (play.cardScan.chosenCardText || play.cardScan.reasoningPublic || play.publicDirective || "")
+      ? personalizedScanBody
       : (play.publicDirective || card?.specialEffectText || "");
 
     const titleFont = Math.max(8, Math.min(15, Math.round(sw * 0.044)));

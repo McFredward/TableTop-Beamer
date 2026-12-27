@@ -59,6 +59,17 @@ test("evaluateDisconnect: pc-disconnected yields disconnected", () => {
   assert.ok(r.reasons.includes("pc-disconnected"));
 });
 
+test("evaluateDisconnect: ws-closed yields immediate disconnect without waiting for heartbeat timeout", () => {
+  const r = evaluateDisconnect({
+    pcConnectionState: "ws-closed",
+    lastFrameAtMs: 5000,
+    lastHeartbeatAtMs: 5000,
+    nowMs: 5000,
+  });
+  assert.equal(r.disconnected, true);
+  assert.ok(r.reasons.includes("ws-closed"));
+});
+
 test("evaluateDisconnect: frame stale > FRAME_STALE_THRESHOLD_MS yields disconnected when connected", () => {
   // Phase 33 iteration 2 (2026-05-09): FRAME_STALE_THRESHOLD_MS is now
   // 30000 ms (split from heartbeat threshold). Local GIF decode bursts on

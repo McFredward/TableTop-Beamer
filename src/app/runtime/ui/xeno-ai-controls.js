@@ -17,6 +17,7 @@ import {
   buildAnnotatedBoardJpeg,
   buildCameraProjectionHomographies,
   buildCardScannerCropJpeg,
+  buildOccupiedRoomsCloseUpJpeg,
   createTriggerPadDetector,
   detectCyanCalibrationQuad,
   detectObjectInCameraQuad,
@@ -28,6 +29,7 @@ import {
   mapProjectorRectToCamera,
   sampleCameraPatchFromBitmap,
   sampleFullCameraRgbGrid,
+  selectCloseUpRoomIds,
   shiftCameraQuad,
   summarizeBoardDetections,
 } from "../vision/xeno-trigger-observer.js";
@@ -161,6 +163,7 @@ if (!isFinalOutput) {
   let rulesBoardFailedId = null;
   let rulesBoardError = "";
   let liveCameraConnected = null;
+  let liveCameraStatus = null; // { status, frozen, healing, detail } | null
   let localAuditionCtx = null;
   let activeAuditionHandle = null;
   let testingAudioBusy = false;
@@ -218,6 +221,39 @@ if (!isFinalOutput) {
   let thoughtsScope = "match"; // "match" | "all"
   let lastThoughtsRenderKey = "";
   let thoughtsFetchInFlight = false;
+
+  function renderTriggerPadOfflinePreview(camStatus) {
+    if (!dashPadPreview || !dashPadPreviewCtx) return;
+    dashPadPreview.hidden = false;
+    dashPadPreviewCtx.save();
+    dashPadPreviewCtx.fillStyle = camStatus?.healing ? "#2b1d08" : "#2d0b10";
+    dashPadPreviewCtx.fillRect(0, 0, 48, 48);
+    dashPadPreviewCtx.strokeStyle = camStatus?.healing ? "#f59e0b" : "#ef4444";
+    dashPadPreviewCtx.lineWidth = 2;
+    dashPadPreviewCtx.strokeRect(1, 1, 46, 46);
+    // Diagonal slash icon so a frozen/lost camera is unmistakably NEVER mistaken for a live crop!
+    dashPadPreviewCtx.beginPath();
+    dashPadPreviewCtx.moveTo(8, 8);
+    dashPadPreviewCtx.lineTo(40, 40);
+    dashPadPreviewCtx.moveTo(40, 8);
+    dashPadPreviewCtx.lineTo(8, 40);
+    dashPadPreviewCtx.strokeStyle = camStatus?.healing ? "rgba(245, 158, 11, 0.7)" : "rgba(239, 68, 68, 0.78)";
+    dashPadPreviewCtx.lineWidth = 2.5;
+    dashPadPreviewCtx.stroke();
+    dashPadPreviewCtx.restore();
+    dashPadPreview.title = camStatus?.healing
+      ? "Board camera recovering on Pi…"
+      : camStatus?.frozen
+        ? "Board camera frozen — automatic recovery running…"
+        : "Board camera offline — waiting for live stream…";
+  }
+
+  function formatOfflineCameraLabel(camStatus) {
+    if (camStatus?.healing) return "Camera recovering on Pi…";
+    if (camStatus?.frozen || camStatus?.status === "frozen") return "Camera FROZEN — auto-recovery running…";
+    if (camStatus?.detail) return `Camera offline · ${camStatus.detail}`;
+    return "Camera offline — stream interrupted!";
+  }
 
   function renderTriggerPadPreview(patch, obs) {
     if (!dashPadPreview || !dashPadPreviewCtx || !patch || patch.length !== 48 * 48 * 3) return;
@@ -648,16 +684,35 @@ if (!isFinalOutput) {
     return false;
   }
 
+  function getCameraStatusInfo(snap = latestSnapshot) {
+    return liveCameraStatus ?? snap?.cameraStatus ?? null;
+  }
+
   async function refreshCameraStatus() {
     try {
       const st = await fetch("/api/camera/status", { cache: "no-store" })
         .then(r => (r.ok ? r.json() : null))
         .catch(() => null);
-      const next = Boolean(st?.status === "streaming" || st?.connected === true || st?.frame?.sequence || st?.frameId);
+      const next = Boolean(st?.status === "streaming" || st?.connected === true || (st?.frame?.sequence && !st?.frozen));
+      const nextStatus = st ? {
+        status: st.status || (next ? "streaming" : "stale"),
+        frozen: Boolean(st.frozen),
+        healing: Boolean(st.healing),
+        detail: st.detail || null,
+      } : null;
       const prev = liveCameraConnected;
+      const prevKey = JSON.stringify(liveCameraStatus);
+      const nextKey = JSON.stringify(nextStatus);
       liveCameraConnected = next;
-      if (latestSnapshot) latestSnapshot.cameraConnected = next;
-      if (prev !== next) {
+      liveCameraStatus = nextStatus;
+      if (latestSnapshot) {
+        latestSnapshot.cameraConnected = next;
+        latestSnapshot.cameraStatus = nextStatus;
+      }
+      if (!next && latestSnapshot?.enabled) {
+        renderTriggerPadOfflinePreview(nextStatus);
+      }
+      if (prev !== next || prevKey !== nextKey) {
         renderDashboard();
         renderTopbarStatus();
         if (aiPageOpen && !voiceInstallDialog?.open) renderSettingsPanel();
@@ -878,9 +933,14 @@ if (!isFinalOutput) {
       dashPadBar.hidden = !markerPadEnabled;
     }
     if (m && markerPadEnabled && dashPadBar && dashPadLabel) {
+      const camStatus = getCameraStatusInfo(snap);
       const liveRedPx = Number.isFinite(lastPadObs?.redPixels) ? Math.round(lastPadObs.redPixels) : null;
       const redSuffix = liveRedPx !== null ? ` · Red ${liveRedPx}px` : "";
-      if (padAutoLock) {
+      if (!camReady) {
+        dashPadBar.dataset.padState = camStatus?.healing ? "healing" : "offline";
+        dashPadLabel.textContent = formatOfflineCameraLabel(camStatus);
+        renderTriggerPadOfflinePreview(camStatus);
+      } else if (padAutoLock) {
         dashPadBar.dataset.padState = "calibrating";
         dashPadLabel.textContent = padAutoLock.phase === "wait_dark_clear"
           ? "Pad ROI locked · clearing beacon…"
@@ -3188,7 +3248,7 @@ if (!isFinalOutput) {
 
   async function captureCameraTurnContext(boardId, { forScanner = false, slotCount = 3 } = {}) {
     const status = await fetch("/api/camera/status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
-    const streaming = status?.status === "streaming" || status?.connected === true;
+    const streaming = Boolean(status && (status.status === "streaming" || status.connected === true) && !status.frozen);
     const frameKey = status?.frame?.sequence ?? status?.frameId ?? null;
     if (!streaming || !frameKey) return {};
     const fetched = await readLatestCameraFrame(AbortSignal.timeout(2500));
@@ -3303,7 +3363,32 @@ if (!isFinalOutput) {
         regWidth: cachedRegistration?.width,
         regHeight: cachedRegistration?.height,
       });
-      return { boardObservation, imageBase64, localTableSpots, cameraProjection };
+      // Build native-4K close-up crops of every occupied room (characters, intruders, larvae, corpses)
+      // so the VLM can clearly distinguish colored base rings (Blue/Purple/Red/Green) and grey 3D corpses!
+      let closeUpImageBase64 = null;
+      try {
+        const closeUpRooms = selectCloseUpRoomIds(boardObservation, { maxRooms: 8 });
+        if (closeUpRooms.length) {
+          closeUpImageBase64 = buildOccupiedRoomsCloseUpJpeg(
+            bitmap,
+            board,
+            cachedRegistration?.registration,
+            closeUpRooms,
+            {
+              tileSize: 300,
+              regWidth: cachedRegistration?.width,
+              regHeight: cachedRegistration?.height,
+            },
+          );
+        }
+      } catch {}
+      return {
+        boardObservation,
+        imageBase64,
+        ...(closeUpImageBase64 && { closeUpImageBase64 }),
+        localTableSpots,
+        cameraProjection,
+      };
     } finally {
       bitmap.close();
     }
@@ -3319,11 +3404,39 @@ if (!isFinalOutput) {
     padPollInFlight = true;
     try {
       const status = await fetch("/api/camera/status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null);
-      const streaming = status?.status === "streaming" || status?.connected === true;
+      const streaming = Boolean(status && (status.status === "streaming" || status.connected === true) && !status.frozen);
+      const nextCamStatus = status ? {
+        status: status.status || (streaming ? "streaming" : "stale"),
+        frozen: Boolean(status.frozen),
+        healing: Boolean(status.healing),
+        detail: status.detail || null,
+      } : { status: "stale", frozen: false, healing: false, detail: "Camera unreachable" };
       const frameKey = status?.frame?.sequence ?? status?.frameId ?? null;
       if (!streaming) {
+        const wasConnected = liveCameraConnected !== false || JSON.stringify(liveCameraStatus) !== JSON.stringify(nextCamStatus);
         prevCameraStreaming = false;
+        liveCameraConnected = false;
+        liveCameraStatus = nextCamStatus;
+        if (latestSnapshot) {
+          latestSnapshot.cameraConnected = false;
+          latestSnapshot.cameraStatus = nextCamStatus;
+        }
+        renderTriggerPadOfflinePreview(nextCamStatus);
+        if (dashPadBar && dashPadLabel) {
+          dashPadBar.dataset.padState = nextCamStatus.healing ? "healing" : "offline";
+          dashPadLabel.textContent = formatOfflineCameraLabel(nextCamStatus);
+        }
+        if (wasConnected) renderDashboard();
         return;
+      }
+      if (liveCameraConnected !== true || liveCameraStatus?.status !== "streaming") {
+        liveCameraConnected = true;
+        liveCameraStatus = nextCamStatus;
+        if (latestSnapshot) {
+          latestSnapshot.cameraConnected = true;
+          latestSnapshot.cameraStatus = nextCamStatus;
+        }
+        renderDashboard();
       }
       const justReconnected = !prevCameraStreaming;
       prevCameraStreaming = true;

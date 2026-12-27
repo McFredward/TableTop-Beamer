@@ -263,8 +263,8 @@ export async function bootOutputCamera() {
     const msg = String(error?.message || "");
     if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") return false;
     if (error?.videoInputCount === 0) return true;
-    return /^(NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|OverconstrainedError)$/.test(name) ||
-      /No USB board camera|Camera disconnected|device busy/i.test(msg);
+    return /^(NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError|OverconstrainedError|CameraFrozenError|CameraCaptureTimeoutError|CameraTrackMutedError)$/.test(name) ||
+      /No USB board camera|Camera disconnected|device busy|grabFrame timed out|takePhoto timed out|track stayed muted|camera image frozen/i.test(msg);
   }
 
   function describeCameraError(error) {
@@ -279,7 +279,16 @@ export async function bootOutputCamera() {
     if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") {
       return "Board camera device busy on the Pi (retrying automatically…).";
     }
-    if (/timed out|timeout|upload|Failed to fetch|NetworkError|grabFrame|takePhoto/i.test(msg)) {
+    if (name === "CameraFrozenError" || /camera image frozen/i.test(msg)) {
+      return "Board camera image frozen on the Pi — restarting USB capture…";
+    }
+    if (name === "CameraCaptureTimeoutError" || /grabFrame timed out|takePhoto timed out/i.test(msg)) {
+      return `Board camera capture hung (${msg || name}) — restarting USB capture…`;
+    }
+    if (name === "CameraTrackMutedError" || /track stayed muted/i.test(msg)) {
+      return "Board camera video track stayed muted on the Pi — restarting USB capture…";
+    }
+    if (/timed out|timeout|upload|Failed to fetch|NetworkError/i.test(msg)) {
       return `Camera stream slowed (${msg || name || "timeout"}, retrying automatically…).`;
     }
     return `Camera stream interrupted (${name || msg || "error"}, retrying automatically…).`;
@@ -311,8 +320,11 @@ export async function bootOutputCamera() {
         let consecutiveErrors = 0;
         let consecutiveGrabTimeouts = 0;
         let mutedSince = 0;
+        let lastFingerprint = null;
+        let identicalFingerprintCount = 0;
+        let identicalFingerprintSince = 0;
         // Cache-bust worker URL so Pi Chromium always runs the matching encoder worker after updates!
-        const spawnEncoderWorker = () => new Worker(new URL("./output-camera-encode.worker.js?v=5", import.meta.url), { type: "module" });
+        const spawnEncoderWorker = () => new Worker(new URL("./output-camera-encode.worker.js?v=6", import.meta.url), { type: "module" });
         worker = spawnEncoderWorker();
         signal.addEventListener("abort", () => {
           clearTimeout(timer);
@@ -355,7 +367,9 @@ export async function bootOutputCamera() {
             if (track.muted) {
               if (!mutedSince) mutedSince = performance.now();
               if (performance.now() - mutedSince > 6000) {
-                fail(new Error("Camera track stayed muted for >6s — restarting capture"));
+                const mutedErr = new Error("Camera track stayed muted for >6s — restarting capture");
+                mutedErr.name = "CameraTrackMutedError";
+                fail(mutedErr, true);
                 return;
               }
             } else {
@@ -375,14 +389,16 @@ export async function bootOutputCamera() {
                 } catch (grabErr) {
                   if (signal.aborted) return;
                   consecutiveGrabTimeouts += 1;
-                  if (track.readyState === "live" && consecutiveGrabTimeouts < 4) {
+                  if (track.readyState === "live" && consecutiveGrabTimeouts < 3) {
                     delay = Math.max(delay, 1200);
                     if (!signal.aborted) {
                       timer = setTimeout(captureNext, delay);
                     }
                     return;
                   }
-                  throw grabErr;
+                  const timeoutErr = new Error(grabErr?.message || "grabFrame timed out repeatedly");
+                  timeoutErr.name = "CameraCaptureTimeoutError";
+                  throw timeoutErr;
                 }
               }
               if (signal.aborted) {
@@ -392,11 +408,28 @@ export async function bootOutputCamera() {
               const encodeOpts = classicLowFps
                 ? { maxWidth: 0, quality: 0.76 }
                 : (currentFps >= 12 ? { maxWidth: 1280, quality: 0.70 } : { maxWidth: 1600, quality: 0.74 });
-              const { bytes, status: httpStatus, error, nextFps, nextHighRes, timedOut, workerError } = await sendFrame(worker, frame, encodeOpts, signal);
+              const { bytes, status: httpStatus, fingerprint, serverFrozen, error, nextFps, nextHighRes, timedOut, workerError } = await sendFrame(worker, frame, encodeOpts, signal);
               if (timedOut || workerError) {
                 // Recycle the stalled encoder worker cleanly without touching the live USB camera track!
                 try { worker.terminate(); } catch {}
                 if (!signal.aborted) worker = spawnEncoderWorker();
+              }
+              // Detect wedged Linux UVC/V4L2 streams that keep yielding the exact same frozen frame forever!
+              if (!error && fingerprint) {
+                if (fingerprint === lastFingerprint) {
+                  identicalFingerprintCount += 1;
+                } else {
+                  lastFingerprint = fingerprint;
+                  identicalFingerprintCount = 1;
+                  identicalFingerprintSince = performance.now();
+                }
+                const frozenLocally = identicalFingerprintCount >= 15 && (performance.now() - identicalFingerprintSince) >= 20_000;
+                if (serverFrozen || frozenLocally) {
+                  const frozenErr = new Error("Board camera image frozen (identical frames repeated) — restarting capture");
+                  frozenErr.name = "CameraFrozenError";
+                  fail(frozenErr, true);
+                  return;
+                }
               }
               if (Number.isFinite(nextFps) && nextFps >= 1 && nextFps <= MAX_UPLOAD_FPS) {
                 currentFps = nextFps;

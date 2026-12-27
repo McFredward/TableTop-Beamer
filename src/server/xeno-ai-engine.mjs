@@ -87,6 +87,7 @@ export function createXenoAiEngine({
   getLatestCameraJpeg,
   getLatestBoardObjects,
   isCameraConnected = null,
+  getCameraStatus = null,
   publishUpdate,
   now = Date.now,
   random = Math.random,
@@ -399,11 +400,25 @@ export function createXenoAiEngine({
     return typeof isCameraConnected === "function" ? Boolean(isCameraConnected()) : true;
   }
 
+  function getCameraHealthSummary() {
+    const raw = typeof getCameraStatus === "function" ? getCameraStatus() : null;
+    if (!raw || typeof raw !== "object") return null;
+    return {
+      status: raw.status || (getCameraConnected() ? "streaming" : "stale"),
+      frozen: Boolean(raw.frozen),
+      healing: Boolean(raw.healing),
+      detail: raw.detail || null,
+      staleMs: Number(raw.staleMs) || 0,
+      frozenMs: Number(raw.frozenMs) || 0,
+    };
+  }
+
   function getPublicSnapshot(boardId = getActiveBoardId?.()) {
     const cfg = boardConfigFor(boardId);
     const cameraConnected = getCameraConnected();
+    const cameraStatus = getCameraHealthSummary();
     if (!cfg) {
-      return { supported: false, enabled: false, showInDashboard, allowThoughtViewer, cameraConnected, config: null, match: null, savedSessions: [] };
+      return { supported: false, enabled: false, showInDashboard, allowThoughtViewer, cameraConnected, cameraStatus, config: null, match: null, savedSessions: [] };
     }
     const activeMatch = cfg.enabled ? ensureMatchFor(boardId) : (match?.boardId === boardId ? match : null);
     const isActiveScan = Boolean(
@@ -427,6 +442,7 @@ export function createXenoAiEngine({
       showInDashboard,
       allowThoughtViewer,
       cameraConnected,
+      cameraStatus,
       busy,
       config: cfg,
       voiceStatus: voiceService?.getStatus?.(getSpeechLanguage?.() || "de", cfg?.audio?.voiceProfile, cfg?.audio?.voiceModel) ?? null,
@@ -482,7 +498,7 @@ export function createXenoAiEngine({
     let intruderType = dec?.move?.intruderType ?? dec?.attack?.intruderType ?? dec?.effect?.intruderType ?? null;
     let sourceRoomId = dec?.move?.fromRoom ?? dec?.effect?.fromRoom ?? null;
     let targetRoomId = dec?.move?.toRoom ?? dec?.attack?.room ?? dec?.effect?.targetRoom ?? dec?.effect?.toRoom ?? null;
-    let targetCharacter = dec?.attack?.targetCharacter ?? null;
+    let targetCharacter = dec?.attack?.targetCharacter ?? dec?.effect?.targetCharacter ?? null;
     let corridorNumber = card?.moveDirection ?? null;
     let breakDoor = Boolean(dec?.move?.breakDoor);
     let specialEffectId = card?.specialEffectId ?? null;
@@ -727,7 +743,7 @@ export function createXenoAiEngine({
     };
   }
 
-  function collectImages(customImageBase64 = null, { includeReference = false } = {}) {
+  function collectImages(customImageBase64 = null, { includeReference = false, closeUpImageBase64 = null } = {}) {
     const images = [];
     if (typeof customImageBase64 === "string" && customImageBase64.length > 64) {
       const cleaned = customImageBase64.replace(/^data:image\/\w+;base64,/, "");
@@ -737,6 +753,10 @@ export function createXenoAiEngine({
       if (latest?.jpeg && Buffer.isBuffer(latest.jpeg)) {
         images.push({ base64: latest.jpeg.toString("base64"), mimeType: "image/jpeg" });
       }
+    }
+    if (typeof closeUpImageBase64 === "string" && closeUpImageBase64.length > 64) {
+      const cleanedCloseUp = closeUpImageBase64.replace(/^data:image\/\w+;base64,/, "");
+      images.push({ base64: cleanedCloseUp, mimeType: "image/jpeg" });
     }
     if (includeReference && referenceImageBase64 && images.length > 0) {
       images.push({ base64: referenceImageBase64, mimeType: "image/jpeg" });
@@ -860,6 +880,7 @@ export function createXenoAiEngine({
     boardId = getActiveBoardId?.(),
     boardObservation = null,
     imageBase64 = null,
+    closeUpImageBase64 = null,
     autoAdvanceIfPassed = true,
     localTableSpots = null,
     cameraProjection = null,
@@ -870,6 +891,19 @@ export function createXenoAiEngine({
     }
     if (busy) {
       return { skipped: true, reason: "already-thinking", snapshot: getPublicSnapshot(boardId) };
+    }
+    const hasCustomImage = typeof imageBase64 === "string" && imageBase64.length > 64;
+    if (typeof isCameraConnected === "function" && !getCameraConnected() && !hasCustomImage) {
+      const camHealth = getCameraHealthSummary();
+      const camErr = camHealth?.healing
+        ? "Board camera is recovering on the Pi — wait a few seconds for a live frame before triggering the turn."
+        : camHealth?.frozen
+          ? "Board camera image froze — automatic USB recovery is running. Wait for a fresh frame."
+          : "Board camera stream interrupted — cannot take a turn without a live image. Waiting for recovery…";
+      ensureMatchFor(boardId);
+      match = { ...match, lastError: camErr, updatedAt: now() };
+      broadcast("xeno-ai-camera-offline");
+      throw new Error(camErr);
     }
     ensureMatchFor(boardId);
 
@@ -1012,7 +1046,11 @@ export function createXenoAiEngine({
 
       // On resumed CLI sessions (providerSessionId already established), the overhead miniature reference chart
       // is already in conversation history — skip re-sending it on Turn 2+ to cut latency dramatically!
-      const images = collectImages(imageBase64, { includeReference: !match.providerSessionId });
+      const hasCloseUpImage = typeof closeUpImageBase64 === "string" && closeUpImageBase64.length > 64;
+      const images = collectImages(imageBase64, {
+        includeReference: !match.providerSessionId,
+        closeUpImageBase64: hasCloseUpImage ? closeUpImageBase64 : null,
+      });
 
       match = { ...match, phase: "thinking", updatedAt: now() };
       broadcast("xeno-ai-thinking");
@@ -1115,6 +1153,8 @@ export function createXenoAiEngine({
           boardObservation: currentObs,
           previousObservation: prevObs,
           validationErrors,
+          hasCloseUpImage,
+          hasReferenceImage: !match.providerSessionId && Boolean(referenceImageBase64),
         });
         const response = await providers.invokeStructured({
           sessionId: nextSessionId,
@@ -1140,6 +1180,7 @@ export function createXenoAiEngine({
           model: response.model ?? null,
           elapsedMs: Math.max(0, now() - attemptStart),
           hasCameraImage: images.length > 0,
+          hasCloseUpImage,
           hand: [...match.hand],
           deckCount: match.deck.length,
           discardCount: match.discard.length,
@@ -1283,6 +1324,26 @@ export function createXenoAiEngine({
     }
     if (busy) {
       return { skipped: true, reason: "busy", snapshot: getPublicSnapshot(boardId) };
+    }
+    const hasCustomScanImage = typeof imageBase64 === "string" && imageBase64.length > 64;
+    if (typeof isCameraConnected === "function" && !getCameraConnected() && !hasCustomScanImage) {
+      const camHealth = getCameraHealthSummary();
+      const camErr = camHealth?.healing
+        ? "Board camera is recovering on the Pi — wait for a live frame before scanning cards."
+        : camHealth?.frozen
+          ? "Board camera image froze — automatic USB recovery is running. Wait for a fresh frame."
+          : "Board camera stream interrupted — cannot scan physical cards without a live camera image.";
+      match = {
+        ...match,
+        lastError: camErr,
+        activePlay: {
+          ...match.activePlay,
+          cardScan: { ...match.activePlay.cardScan, lastWarning: camErr },
+        },
+        updatedAt: now(),
+      };
+      broadcast("xeno-ai-camera-offline");
+      throw new Error(camErr);
     }
     const preScanSnapshot = cloneObj(match);
     const abort = new AbortController();
@@ -1549,6 +1610,7 @@ export function createXenoAiEngine({
     correctionNote = "",
     boardObservation = null,
     imageBase64 = null,
+    closeUpImageBase64 = null,
   } = {}) {
     const cfg = boardConfigFor(boardId);
     if (!cfg?.enabled || !match || match.boardId !== boardId) {
@@ -1581,7 +1643,7 @@ export function createXenoAiEngine({
     restoreLastTurnState({ chatMessages: chat });
     await persist();
     broadcast("xeno-ai-undo-replay");
-    return triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
+    return triggerTurn({ boardId, boardObservation, imageBase64, closeUpImageBase64, autoAdvanceIfPassed: true });
   }
 
   async function handleChatMessage({
@@ -1589,6 +1651,7 @@ export function createXenoAiEngine({
     message,
     boardObservation = null,
     imageBase64 = null,
+    closeUpImageBase64 = null,
   } = {}) {
     const cfg = boardConfigFor(boardId);
     if (!cfg?.enabled) {
@@ -1624,7 +1687,10 @@ export function createXenoAiEngine({
 
     try {
       const obs = buildBoardObservationFromDetections(boardObservation) ?? lastBoardObservation;
-      const images = collectImages(imageBase64, { includeReference: !match.providerSessionId });
+      const images = collectImages(imageBase64, {
+        includeReference: !match.providerSessionId,
+        closeUpImageBase64,
+      });
       const canUndo = Boolean(lastTurnUndoSnapshot && lastTurnUndoSnapshot.matchId === match.matchId);
       // Keep match rules synced with latest board config so mid-match playstyle switches take effect immediately
       if (match.rules?.difficulty !== cfg.difficulty || match.rules?.eventPhaseMode !== cfg.eventPhaseMode) {
@@ -1707,7 +1773,7 @@ export function createXenoAiEngine({
     }
 
     if (shouldReplay) {
-      const turnRes = await triggerTurn({ boardId, boardObservation, imageBase64, autoAdvanceIfPassed: true });
+      const turnRes = await triggerTurn({ boardId, boardObservation, imageBase64, closeUpImageBase64, autoAdvanceIfPassed: true });
       return { ok: true, replayed: true, reply: replyText, snapshot: turnRes.snapshot };
     }
     return { ok: true, replayed: false, reply: replyText, snapshot: getPublicSnapshot(boardId) };
@@ -1886,6 +1952,7 @@ export function createXenoAiEngine({
     heartbeat = false,
     boardObservation = null,
     imageBase64 = null,
+    closeUpImageBase64 = null,
     scannerCropUsed = null,
     localTableSpots = null,
     cameraProjection = null,
@@ -1976,6 +2043,7 @@ export function createXenoAiEngine({
           boardId,
           boardObservation,
           imageBase64,
+          closeUpImageBase64,
           autoAdvanceIfPassed: true,
           localTableSpots,
           cameraProjection,
