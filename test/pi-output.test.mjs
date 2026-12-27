@@ -564,7 +564,7 @@ test("Output & camera tabbed dialog selects the right initial tab, formats live 
     frame: { width: 3840, height: 2160 },
   });
   assert.equal(localStreaming.state, "streaming");
-  assert.match(localStreaming.text, /This PC \(127\.0\.0\.1\).*3840 × 2160/);
+  assert.match(localStreaming.text, /This PC.*3840×2160/);
 
   const remoteFrozen = formatOutputCameraSummary({
     address: "192.168.0.29",

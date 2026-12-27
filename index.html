@@ -1509,81 +1509,72 @@
     </header>
     <div id="output-camera-active-summary" class="output-camera-summary" data-state="idle" role="status">
       <span class="output-camera-summary-dot" aria-hidden="true"></span>
-      <span id="output-camera-active-summary-text">Checking current output camera…</span>
+      <span id="output-camera-active-summary-text">Checking…</span>
     </div>
-    <div class="camera-preview-controls output-setup-tabs" role="tablist" aria-label="Output setup mode">
-      <button id="output-tab-local" class="rd-btn rd-btn-ghost" type="button" role="tab"
+    <div class="output-setup-tabs" role="tablist" aria-label="Output setup mode">
+      <button id="output-tab-local" class="output-tab-btn" type="button" role="tab"
         data-output-tab="local" aria-selected="true" aria-controls="output-panel-local">This PC</button>
-      <button id="output-tab-ssh" class="rd-btn rd-btn-ghost" type="button" role="tab"
-        data-output-tab="ssh" aria-selected="false" aria-controls="output-panel-ssh" tabindex="-1">Pi / Linux (SSH)</button>
-      <button id="output-tab-manual" class="rd-btn rd-btn-ghost" type="button" role="tab"
-        data-output-tab="manual" aria-selected="false" aria-controls="output-panel-manual" tabindex="-1">Manual / Windows</button>
+      <button id="output-tab-ssh" class="output-tab-btn" type="button" role="tab"
+        data-output-tab="ssh" aria-selected="false" aria-controls="output-panel-ssh" tabindex="-1">Pi / Linux</button>
+      <button id="output-tab-manual" class="output-tab-btn" type="button" role="tab"
+        data-output-tab="manual" aria-selected="false" aria-controls="output-panel-manual" tabindex="-1">Manual</button>
     </div>
 
     <section id="output-panel-local" class="output-tab-panel" role="tabpanel" aria-labelledby="output-tab-local">
-      <p class="output-tab-lead">Projector and USB board camera are connected directly to this Windows or Linux PC.</p>
-      <div class="camera-local-actions">
-        <button id="camera-local-enable" class="rd-btn rd-btn-primary" type="button">Use camera on this PC</button>
+      <div class="output-local-grid">
+        <button id="camera-local-enable" class="rd-btn rd-btn-primary" type="button">Use this PC</button>
         <button id="camera-local-open-output" class="rd-btn rd-btn-ghost" type="button">Open /output/</button>
       </div>
-      <p class="output-tab-hint">Drag <code>/output/</code> to the projector screen, press <strong>F11</strong> for fullscreen, and allow camera access in Chrome or Edge.</p>
-      <p id="camera-local-status" class="camera-preview-status" role="status"></p>
+      <p class="output-tab-hint">Move <code>/output/</code> to projector · F11 fullscreen</p>
+      <p id="camera-local-status" class="output-inline-status" role="status"></p>
     </section>
 
     <section id="output-panel-ssh" class="output-tab-panel" role="tabpanel" aria-labelledby="output-tab-ssh" hidden>
-      <p class="output-tab-lead">Pair and remote-control a Raspberry Pi or Linux PC over SSH (fullscreen, refresh, camera &amp; audio repair, restart).</p>
-      <p id="pi-output-status" class="camera-preview-status" role="status"></p>
       <div class="pi-output-controls">
         <div class="pi-output-actions">
-          <button id="pi-output-refresh" class="rd-btn rd-btn-ghost" type="button" hidden>Refresh browser</button>
+          <button id="pi-output-refresh" class="rd-btn rd-btn-ghost" type="button" hidden>Refresh</button>
           <button id="pi-output-repair-camera" class="rd-btn rd-btn-ghost" type="button" hidden>Repair camera</button>
           <button id="pi-output-repair-audio" class="rd-btn rd-btn-ghost" type="button" hidden>Repair audio</button>
-          <button id="pi-output-restart" class="rd-btn rd-btn-ghost" type="button" hidden>Restart host</button>
+          <button id="pi-output-restart" class="rd-btn rd-btn-ghost" type="button" hidden>Restart</button>
         </div>
-        <form id="pi-output-discovered" hidden>
-          <label for="pi-output-list">Raspberry Pi / Linux PC</label>
-          <select id="pi-output-list" required></select>
-          <button class="rd-btn rd-btn-primary" type="submit">Use this device</button>
+        <form id="pi-output-discovered" class="output-inline-row" hidden>
+          <select id="pi-output-list" aria-label="Discovered SSH device" required></select>
+          <button class="rd-btn rd-btn-primary" type="submit">Connect</button>
         </form>
-        <form id="pi-output-login" autocomplete="off" novalidate hidden>
-          <p id="pi-output-identity"></p>
+        <form id="pi-output-login" class="output-login-card" autocomplete="off" novalidate hidden>
+          <p id="pi-output-identity" class="output-identity"></p>
           <div class="pi-output-fields">
-            <label for="pi-output-user">SSH user name</label>
-            <input id="pi-output-user" required maxlength="32" spellcheck="false">
-            <label for="pi-output-password">SSH password</label>
-            <input id="pi-output-password" required type="password" maxlength="256">
-            <button id="pi-output-submit" class="rd-btn rd-btn-primary" type="submit">Start fullscreen</button>
+            <input id="pi-output-user" aria-label="SSH user name" placeholder="User" required maxlength="32" spellcheck="false">
+            <input id="pi-output-password" aria-label="SSH password" placeholder="Password" required type="password" maxlength="256">
+            <button id="pi-output-submit" class="rd-btn rd-btn-primary" type="submit">Start</button>
           </div>
         </form>
-        <details id="pi-output-device-options" class="camera-setup">
-          <summary>Scan network or enter IP address</summary>
-          <button id="pi-output-find" class="rd-btn rd-btn-ghost" type="button">Scan SSH devices</button>
-          <form id="pi-output-device" novalidate>
-            <label for="pi-output-address">Host IPv4 address</label>
-            <input id="pi-output-address" required inputmode="decimal" spellcheck="false">
-            <button class="rd-btn rd-btn-ghost" type="submit">Continue</button>
-          </form>
-        </details>
+        <form id="pi-output-device" class="output-inline-row output-ip-row" novalidate>
+          <button id="pi-output-find" class="rd-btn rd-btn-ghost" type="button">Scan</button>
+          <input id="pi-output-address" aria-label="Host IPv4 address" placeholder="IPv4 address" required inputmode="decimal" spellcheck="false">
+          <button class="rd-btn rd-btn-ghost" type="submit">Connect</button>
+        </form>
+        <p id="pi-output-status" class="output-inline-status" role="status"></p>
       </div>
     </section>
 
     <section id="output-panel-manual" class="output-tab-panel" role="tabpanel" aria-labelledby="output-tab-manual" hidden>
-      <p class="output-tab-lead">Set up a second Windows PC on your network, or a Linux PC / Raspberry Pi without SSH.</p>
-      <div class="camera-setup-platform-row" role="group" aria-label="Output operating system">
-        <button id="camera-setup-os-windows" class="rd-btn rd-btn-ghost" type="button"
-          data-setup-platform="windows" aria-pressed="true">Windows (PowerShell)</button>
-        <button id="camera-setup-os-linux" class="rd-btn rd-btn-ghost" type="button"
-          data-setup-platform="linux" aria-pressed="false">Linux / Raspberry Pi (Bash)</button>
-      </div>
-      <div id="camera-setup-command-row" class="camera-setup" hidden>
-        <label id="camera-setup-command-label" for="camera-setup-command">Command to run in Windows PowerShell</label>
-        <textarea id="camera-setup-command" rows="3" readonly spellcheck="false"></textarea>
-        <div class="camera-local-actions">
-          <button id="camera-setup-copy" class="rd-btn rd-btn-primary" type="button">Copy command</button>
-          <button id="camera-setup-renew" class="rd-btn rd-btn-ghost" type="button">New command</button>
+      <div class="output-manual-bar">
+        <div class="output-os-switch" role="group" aria-label="Output operating system">
+          <button id="camera-setup-os-windows" class="output-os-btn" type="button"
+            data-setup-platform="windows" aria-pressed="true">Windows</button>
+          <button id="camera-setup-os-linux" class="output-os-btn" type="button"
+            data-setup-platform="linux" aria-pressed="false">Linux / Pi</button>
+        </div>
+        <div class="output-manual-actions">
+          <button id="camera-setup-copy" class="rd-btn rd-btn-primary" type="button">Copy</button>
+          <button id="camera-setup-renew" class="rd-btn rd-btn-ghost" type="button">New</button>
         </div>
       </div>
-      <p id="camera-setup-status" class="camera-preview-status" role="status"></p>
+      <div id="camera-setup-command-row" class="camera-setup" hidden>
+        <textarea id="camera-setup-command" aria-label="Setup command" rows="5" readonly spellcheck="false"></textarea>
+      </div>
+      <p id="camera-setup-status" class="output-inline-status" role="status"></p>
     </section>
   </dialog>
 

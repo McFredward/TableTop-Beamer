@@ -18,38 +18,36 @@ export function formatOutputCameraSummary(camStatus) {
   if (!camStatus || (!camStatus.address && camStatus.status !== "streaming")) {
     return {
       state: "idle",
-      text: "No board camera paired yet — choose your setup below.",
+      text: "Not configured",
     };
   }
-  const target = camStatus.localMode
-    ? "This PC (127.0.0.1)"
-    : (camStatus.address || "External camera");
+  const target = camStatus.localMode ? "This PC" : (camStatus.address || "External");
   if (camStatus.status === "streaming") {
     const dims = camStatus.frame?.width && camStatus.frame?.height
-      ? ` (${camStatus.frame.width} × ${camStatus.frame.height})`
+      ? ` ${camStatus.frame.width}×${camStatus.frame.height}`
       : "";
     return {
       state: "streaming",
-      text: `Active: ${target} · Camera streaming${dims}`,
+      text: `${target} · Streaming${dims}`,
     };
   }
   if (camStatus.healing) {
     return {
       state: "warn",
-      text: `Paired: ${target} · Auto-healing camera…`,
+      text: `${target} · Recovering camera…`,
     };
   }
   if (camStatus.status === "frozen") {
     return {
       state: "warn",
-      text: `Paired: ${target} · Camera image frozen — recovering…`,
+      text: `${target} · Frozen — recovering…`,
     };
   }
   return {
     state: "warn",
     text: camStatus.localMode
-      ? `Paired: ${target} · Open /output/ and allow camera access`
-      : `Paired: ${target} · Waiting for camera stream`,
+      ? `${target} · Waiting for /output/`
+      : `${target} · Waiting for camera`,
   };
 }
 
@@ -62,30 +60,26 @@ function bindLocalCameraSetup({ onPaired } = {}) {
 
   function syncStatus(camStatus) {
     const isLocalActive = Boolean(camStatus?.localMode);
-    enableBtn.textContent = isLocalActive ? "Enabled on this PC" : "Use camera on this PC";
-    if (isLocalActive && camStatus?.status === "streaming") {
-      status.textContent = "This PC is streaming the board camera from /output/.";
-    } else if (isLocalActive && !status.textContent) {
-      status.textContent = "Ready on this PC. Open /output/ on the projector display and allow camera access.";
-    }
+    enableBtn.textContent = isLocalActive ? "Active on this PC" : "Use this PC";
+    if (isLocalActive) status.textContent = "";
   }
 
   enableBtn.addEventListener("click", async () => {
     if (busy) return;
     busy = true;
     enableBtn.disabled = true;
-    status.textContent = "Enabling board camera on this PC…";
+    status.textContent = "Enabling…";
     try {
       const response = await fetch("/api/camera/pair-local", {
         method: "POST",
         signal: AbortSignal.timeout(4000),
       });
       const data = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(data?.error || `Local camera setup failed (${response.status}).`);
-      status.textContent = "Enabled for this PC. Open /output/ on the projector display and allow camera access in the browser.";
+      if (!response.ok) throw new Error(data?.error || `Failed (${response.status}).`);
+      status.textContent = "";
       await onPaired?.();
     } catch (error) {
-      status.textContent = error.message || "Could not enable the camera on this PC.";
+      status.textContent = error.message || "Could not enable on this PC.";
     } finally {
       busy = false;
       enableBtn.disabled = false;
@@ -103,7 +97,6 @@ function bindManualCameraSetup() {
   const row = document.getElementById("camera-setup-command-row");
   const winBtn = document.getElementById("camera-setup-os-windows");
   const linuxBtn = document.getElementById("camera-setup-os-linux");
-  const commandLabel = document.getElementById("camera-setup-command-label");
   const command = document.getElementById("camera-setup-command");
   const status = document.getElementById("camera-setup-status");
   const copy = document.getElementById("camera-setup-copy");
@@ -126,14 +119,12 @@ function bindManualCameraSetup() {
     if (!lastInvite) return;
     const { origin, token } = lastInvite;
     if (activePlatform === "windows") {
-      if (commandLabel) commandLabel.textContent = "Command to run in Windows PowerShell";
-      command.value = `iwr -UseBasicParsing '${origin}/scripts/setup-windows-output.ps1' -OutFile "$env:TEMP\\tt-beamer-win-setup.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\tt-beamer-win-setup.ps1" '${origin}' '${token}'`;
-      status.textContent = "Run in Windows PowerShell within five minutes. In Chrome or Edge, allow camera access. Output switches to fullscreen when the first image arrives.";
+      command.value = `$f="$env:TEMP\\ttb-setup.ps1"; iwr -UseBasicParsing '${origin}/scripts/setup-windows-output.ps1' -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f '${origin}' '${token}'`;
+      status.textContent = "Run in PowerShell · valid 5 min";
     } else {
-      if (commandLabel) commandLabel.textContent = "Command to run on the Raspberry Pi / Linux host";
       const installer = '"$HOME/tt-beamer-pi-setup.sh"';
       command.value = `curl -fsS '${origin}/scripts/setup-pi-output.sh' -o ${installer} && bash ${installer} '${origin}' '${token}'`;
-      status.textContent = "Run in a terminal on the Linux desktop within five minutes. In Chromium or Chrome, allow camera access. Output switches to fullscreen when the first image arrives.";
+      status.textContent = "Run in terminal · valid 5 min";
     }
   }
 
@@ -141,7 +132,7 @@ function bindManualCameraSetup() {
     if (loading) return;
     loading = true;
     row.hidden = true;
-    status.textContent = "Preparing a setup command…";
+    status.textContent = "Generating command…";
     try {
       const response = await fetch("/api/camera/setup", { method: "POST", signal: AbortSignal.timeout(4000) });
       const data = await response.json();
@@ -153,7 +144,7 @@ function bindManualCameraSetup() {
     } catch (error) {
       expiresAt = 0;
       lastInvite = null;
-      status.textContent = error.message || "Camera setup is unavailable. Close and reopen the dialog to try again.";
+      status.textContent = error.message || "Unavailable.";
     } finally {
       loading = false;
     }
@@ -165,14 +156,13 @@ function bindManualCameraSetup() {
   copy.addEventListener("click", async () => {
     if (Date.now() >= expiresAt) await loadCommand();
     if (row.hidden) return;
-    const targetShell = activePlatform === "windows" ? "Windows PowerShell" : "terminal";
     try {
       await navigator.clipboard.writeText(command.value);
-      status.textContent = `Copied. Paste the command into ${targetShell} and allow camera access in the browser.`;
+      status.textContent = "Copied.";
     } catch {
       command.focus();
       command.select();
-      status.textContent = `The command is selected. Copy it and paste it into ${targetShell}.`;
+      status.textContent = "Selected — press Ctrl+C.";
     }
   });
 
@@ -190,7 +180,6 @@ function bindPiOutput(dialog, trigger) {
   const tabPanels = new Map(tabButtons.map(btn => [btn.dataset.outputTab, document.getElementById(btn.getAttribute("aria-controls"))]));
 
   const find = document.getElementById("pi-output-find");
-  const options = document.getElementById("pi-output-device-options");
   const device = document.getElementById("pi-output-device");
   const discovered = document.getElementById("pi-output-discovered");
   const list = document.getElementById("pi-output-list");
@@ -223,7 +212,7 @@ function bindPiOutput(dialog, trigger) {
       return camStatus;
     } catch {
       if (summaryEl) summaryEl.dataset.state = "idle";
-      if (summaryTextEl) summaryTextEl.textContent = "Choose how your projector output and board camera are connected.";
+      if (summaryTextEl) summaryTextEl.textContent = "Not configured";
       return null;
     }
   }
@@ -272,18 +261,18 @@ function bindPiOutput(dialog, trigger) {
       body: JSON.stringify(data), signal: AbortSignal.timeout(timeout),
     });
     const result = await response.json().catch(() => null);
-    if (!response.ok || !result) throw new Error(result?.error || `Output & camera request failed (${response.status}).`);
+    if (!response.ok || !result) throw new Error(result?.error || `Request failed (${response.status}).`);
     return result;
   }
 
   async function act(callback) {
     if (busy) return;
     busy = true;
-    const controls = [find, device.querySelector("button"), discovered.querySelector("button"), list, submit, refresh, repairCamera, restart, repairAudio].filter(Boolean);
+    const controls = [find, ...device.querySelectorAll("button"), discovered.querySelector("button"), list, submit, refresh, repairCamera, restart, repairAudio].filter(Boolean);
     for (const control of controls) control.disabled = true;
     try { await callback(); }
     catch (error) {
-      status.textContent = error.name === "TimeoutError" ? "The remote host took too long to respond. Try again." : error.message;
+      status.textContent = error.name === "TimeoutError" ? "Host timed out." : error.message;
     } finally {
       busy = false;
       for (const control of controls) control.disabled = false;
@@ -305,13 +294,12 @@ function bindPiOutput(dialog, trigger) {
     selected = { ...result, address: value };
     loginAction = action;
     username.value = result.username ?? "";
-    identity.textContent = result.trusted ? `Linux output host at ${value}` : `First connection to ${value} · ${result.fingerprint}`;
+    identity.textContent = result.trusted ? value : `${value} · ${result.fingerprint}`;
     submit.textContent = action === "repair-audio" ? "Repair audio"
       : action === "heal-camera" ? "Repair camera"
-      : action === "refresh" ? "Refresh browser"
-      : action === "restart" ? "Restart host"
-      : result.trusted ? "Start fullscreen" : "Trust device and start fullscreen";
-    options.open = false;
+      : action === "refresh" ? "Refresh"
+      : action === "restart" ? "Restart"
+      : result.trusted ? "Start" : "Trust & start";
     login.hidden = false;
     status.textContent = "";
     (result.username ? password : username).focus();
@@ -321,10 +309,10 @@ function bindPiOutput(dialog, trigger) {
     const repairing = action === "repair-audio";
     const healingCamera = action === "heal-camera";
     const restarting = action === "restart";
-    status.textContent = repairing ? "Reopening HDMI audio on the remote host. This can take two minutes."
-      : healingCamera ? "Resetting USB camera and reopening browser on the remote host…"
-      : restarting ? "Restarting the remote host…"
-      : action === "refresh" ? "Refreshing the browser on the remote host…" : "Starting fullscreen output on the remote host…";
+    status.textContent = repairing ? "Repairing HDMI audio…"
+      : healingCamera ? "Resetting USB camera…"
+      : restarting ? "Restarting host…"
+      : action === "refresh" ? "Refreshing…" : "Starting…";
     const response = await request({ action, ...fields }, repairing ? 165000 : healingCamera ? 110000 : 30000);
     selected = { address: response.address, fingerprint: fields.fingerprint, trusted: true,
       username: fields.username ?? selected?.username, autoStart: response.autoStart };
@@ -333,39 +321,32 @@ function bindPiOutput(dialog, trigger) {
     if (repairCamera) repairCamera.hidden = false;
     if (restart) restart.hidden = false;
     repairAudio.hidden = false;
-    const name = response.hostname ? `${response.hostname} · ` : "";
+    const name = response.hostname || response.address;
     if (restarting) {
-      status.textContent = `${name}Host is restarting (${response.address}). Wait ~30–60 seconds for it to boot back up.`;
+      status.textContent = `${name} restarting…`;
       return;
     }
-    const output = repairing
-      ? response.repair === "ready" && response.audio?.status === "ready"
-        ? "HDMI audio restarted and browser reopened" : "Browser reopened. HDMI audio could not be fully reset."
-      : healingCamera
-        ? (response.camera?.status === "healed" || response.camera?.status === "ready")
-          ? "USB camera healed and browser reopened"
-          : response.camera?.device === "no-sudo"
-            ? "Browser reopened. USB hardware reset requires passwordless sudo on the host."
-            : `Browser reopened. USB camera still not detected${response.camera?.device && response.camera.device !== "no-usb-camera" ? ` (${response.camera.device})` : " — check cable/power"}.`
-      : action === "refresh" ? "Browser refreshed" : "Fullscreen output running";
-    const display = response.display === "default" ? ` · ${response.address}`
-      : response.display ? ` on ${response.display} · ${response.address}`
-      : ". Turn on the projector and refresh the browser to enable display output.";
-    const audio = response.audio?.status === "ready" ? " · HDMI audio configured"
-      : response.audio?.status === "default" ? " · System audio"
-      : response.audio?.status === "unavailable" ? " · No HDMI audio output found" : "";
-    const camera = healingCamera ? ""
-      : response.camera?.status === "healed" ? " · Board camera healed"
-      : response.camera?.status === "ready" ? " · Board camera ready"
-      : response.camera?.status === "unavailable" ? " · Board camera not found on USB"
-      : response.camera === null ? " · Click Repair camera once to install USB camera auto-healing" : "";
-    status.textContent = name + output + display + audio + camera;
+    const parts = [name];
+    if (response.display && response.display !== "default") parts.push(response.display);
+    if (repairing) {
+      parts.push(response.repair === "ready" && response.audio?.status === "ready" ? "Audio ready" : "Audio reset failed");
+    } else if (healingCamera) {
+      parts.push((response.camera?.status === "healed" || response.camera?.status === "ready")
+        ? "Camera healed"
+        : response.camera?.device === "no-sudo" ? "Needs passwordless sudo" : "Camera not found");
+    } else {
+      parts.push(action === "refresh" ? "Refreshed" : "Running");
+      if (response.camera?.status === "healed") parts.push("Camera healed");
+      else if (response.camera?.status === "ready") parts.push("Camera ready");
+      else if (response.camera?.status === "unavailable") parts.push("No USB camera");
+    }
+    status.textContent = parts.join(" · ");
     void refreshCameraSummary();
   }
 
   async function identify(value, known) {
     clearIdentity();
-    status.textContent = "Reading the host’s SSH identity…";
+    status.textContent = `Connecting to ${value}…`;
     const result = known?.trusted ? known : await request({ action: "identify", address: value });
     if (result.autoStart) {
       try {
@@ -373,7 +354,7 @@ function bindPiOutput(dialog, trigger) {
         return;
       } catch (error) {
         showLogin(value, result);
-        status.textContent = `${error.message} Sign in to set up automatic launch again.`;
+        status.textContent = error.message;
         return;
       }
     }
@@ -392,7 +373,7 @@ function bindPiOutput(dialog, trigger) {
         await launch(action, { address: current.address, fingerprint: current.fingerprint });
       } catch (error) {
         showLogin(current.address, current, action);
-        status.textContent = `${error.message} Sign in to update the launcher and try again.`;
+        status.textContent = error.message;
       }
     });
   }
@@ -406,11 +387,8 @@ function bindPiOutput(dialog, trigger) {
   async function search(reopen = false) {
     clearIdentity();
     discovered.hidden = true;
-    status.textContent = "Looking for Raspberry Pi / Linux PCs on the local network…";
-    const result = await request({ action: "find" }, 23000).catch(error => {
-      options.open = true;
-      throw error;
-    });
+    status.textContent = "Scanning network…";
+    const result = await request({ action: "find" }, 23000);
     const pis = result.devices.filter(item => item.raspberry);
     choices = result.devices;
     function optionGroup(label, devices) {
@@ -424,19 +402,17 @@ function bindPiOutput(dialog, trigger) {
     const groups = [];
     if (pis.length) groups.push(optionGroup("Raspberry Pi / Paired", pis));
     const otherDevices = choices.filter(item => !item.raspberry);
-    if (otherDevices.length) groups.push(optionGroup("Other SSH devices", otherDevices));
+    if (otherDevices.length) groups.push(optionGroup("Other SSH hosts", otherDevices));
     list.replaceChildren(...groups);
     discovered.hidden = !choices.length;
     const paired = choices.filter(item => item.autoStart);
     if (reopen && paired.length === 1) {
       await identify(paired[0].address, paired[0]);
     } else if (!choices.length) {
-      options.open = true;
-      status.textContent = "No SSH device found. Enter an IPv4 address below, or switch to This PC / Manual / Windows.";
+      status.textContent = "No SSH host found.";
       address.focus();
     } else {
-      status.textContent = pis.length ? "Select the Raspberry Pi or Linux PC connected to the projector."
-        : "Select the Linux output host from the SSH devices found.";
+      status.textContent = "";
       list.focus();
     }
   }
@@ -463,7 +439,7 @@ function bindPiOutput(dialog, trigger) {
     event.preventDefault();
     const value = address.value.trim();
     if (!value) {
-      status.textContent = "Enter the host’s IPv4 address.";
+      status.textContent = "Enter an IPv4 address.";
       address.focus();
       return;
     }
@@ -474,18 +450,17 @@ function bindPiOutput(dialog, trigger) {
     event.preventDefault();
     if (busy) return;
     if (!selected) {
-      status.textContent = "Select a host before signing in.";
-      options.open = true;
+      status.textContent = "Select a host first.";
       return;
     }
     const user = username.value.trim();
     if (!/^[a-z0-9_][a-z0-9_.-]{0,31}$/i.test(user)) {
-      status.textContent = "Enter the SSH user name.";
+      status.textContent = "Enter SSH user name.";
       username.focus();
       return;
     }
     if (!password.value) {
-      status.textContent = "Enter the SSH password.";
+      status.textContent = "Enter SSH password.";
       password.focus();
       return;
     }
