@@ -3819,7 +3819,7 @@ async function _getOrEncodeMp4Variant({ cacheDir, cacheFile, inflightMap, ffmpeg
       // -f mp4 forces format detection — the temp filename doesn't
       // carry a .mp4 extension at the very end (it has .tmp-PID-TS).
       const args = ["-y", "-i", sourceAbsPath, "-vf", ffmpegVf, "-an", "-f", "mp4", tmpFile];
-      const proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
+      const proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
       let stderr = "";
       proc.stderr.on("data", (chunk) => { stderr += String(chunk); });
       proc.on("error", reject);

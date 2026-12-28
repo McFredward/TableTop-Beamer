@@ -598,3 +598,28 @@ test("Fast scout schema & model selector support Gemini schema conversion and sa
   assert.equal(resolveFastScoutModel("codex-cli", "gpt-5.4"), "gpt-5.4");
   assert.equal(resolveFastScoutModel("antigravity-cli", ""), "");
 });
+
+test("CLI probes and runs hide Windows console and disable Claude terminal title overrides", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-cli-winhide-"));
+  try {
+    const store = createXenoCredentialsStore({ filePath: path.join(dir, "creds.json"), env: {} });
+    const execCalls = [];
+    const fakeExec = async (bin, args, opts) => {
+      execCalls.push({ bin, args, opts });
+      return { stdout: JSON.stringify({ loggedIn: true, email: "test@example.com" }), stderr: "" };
+    };
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      execFn: fakeExec,
+      resolveBinaryFn: async bin => (bin === "claude" ? "C:\\Users\\test\\.local\\bin\\claude.exe" : null),
+      disableCliAutoDetect: false,
+    });
+    const st = await providers.getCliStatus("claude-code-cli");
+    assert.equal(st.authenticated, true);
+    assert.equal(execCalls.length, 1);
+    assert.equal(execCalls[0].opts.windowsHide, true, "claude auth status must pass windowsHide: true");
+    assert.equal(execCalls[0].opts.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE, "1", "claude auth status must disable terminal title override");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

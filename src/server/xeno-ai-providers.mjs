@@ -42,7 +42,12 @@ function buildEnhancedEnv(extra = {}) {
   const sep = process.platform === "win32" ? ";" : ":";
   const existing = (process.env.PATH || "").split(sep).filter(Boolean);
   const merged = [...new Set([...extraCliBinDirs(), ...existing])];
-  return { ...process.env, PATH: merged.join(sep), ...extra };
+  return {
+    ...process.env,
+    PATH: merged.join(sep),
+    CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
+    ...extra,
+  };
 }
 
 function isExecutableFile(filePath) {
@@ -64,7 +69,7 @@ export async function resolveCliBinary(bin, execFn = execFileAsync) {
   }
   const cmd = process.platform === "win32" ? "where" : "which";
   try {
-    const { stdout } = await execFn(cmd, [bin], { timeout: 3000, env: buildEnhancedEnv() });
+    const { stdout } = await execFn(cmd, [bin], { timeout: 3000, env: buildEnhancedEnv(), windowsHide: true });
     const first = String(stdout || "").split(/\r?\n/).map(s => s.trim()).find(Boolean);
     return first || null;
   } catch {
@@ -539,7 +544,7 @@ export function createXenoAiProviders({
 
     if (providerId === "claude-code-cli") {
       try {
-        const { stdout } = await execFn(binPath, ["auth", "status"], { timeout: 6000, env: enhancedEnv });
+        const { stdout } = await execFn(binPath, ["auth", "status"], { timeout: 6000, env: enhancedEnv, windowsHide: true });
         const parsed = JSON.parse(stdout);
         return {
           providerId,
@@ -564,7 +569,7 @@ export function createXenoAiProviders({
 
     if (providerId === "codex-cli") {
       try {
-        const { stdout, stderr } = await execFn(binPath, ["login", "status"], { timeout: 6000, env: enhancedEnv });
+        const { stdout, stderr } = await execFn(binPath, ["login", "status"], { timeout: 6000, env: enhancedEnv, windowsHide: true });
         const text = `${stdout}\n${stderr}`.trim();
         const loggedIn = /logged in/i.test(text) && !/not logged in/i.test(text);
         return {
@@ -592,8 +597,8 @@ export function createXenoAiProviders({
     if (providerId === "antigravity-cli") {
       try {
         const [usageRes, modelsRes] = await Promise.all([
-          execFn(binPath, ["usage"], { timeout: 8000, env: enhancedEnv }),
-          execFn(binPath, ["models"], { timeout: 8000, env: enhancedEnv }).catch(() => ({ stdout: "" })),
+          execFn(binPath, ["usage"], { timeout: 8000, env: enhancedEnv, windowsHide: true }),
+          execFn(binPath, ["models"], { timeout: 8000, env: enhancedEnv, windowsHide: true }).catch(() => ({ stdout: "" })),
         ]);
         const stdout = usageRes.stdout || "";
         const lines = stdout.trim().split(/[\r\n]+/).filter(Boolean);
@@ -737,6 +742,7 @@ export function createXenoAiProviders({
           stdio: ["ignore", "pipe", "pipe"],
           env: buildEnhancedEnv(),
           shell: process.platform === "win32" && cmd.bin.endsWith(".cmd"),
+          windowsHide: true,
         });
         record.proc = proc;
       } catch (spawnErr) {
@@ -929,6 +935,7 @@ export function createXenoAiProviders({
     const proc = spawnFn(binPath, args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: buildEnhancedEnv(extraEnv),
+      windowsHide: true,
     });
     const record = {
       status: "pending",
@@ -1210,9 +1217,9 @@ export function createXenoAiProviders({
     const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
     const binPath = entry?.cliBinary ? await findBinary(entry.cliBinary) : null;
     if (binPath && providerId === "claude-code-cli") {
-      await execFn(binPath, ["auth", "logout"], { timeout: 6000, env: buildEnhancedEnv() });
+      await execFn(binPath, ["auth", "logout"], { timeout: 6000, env: buildEnhancedEnv(), windowsHide: true });
     } else if (binPath && providerId === "codex-cli") {
-      await execFn(binPath, ["logout"], { timeout: 6000, env: buildEnhancedEnv() });
+      await execFn(binPath, ["logout"], { timeout: 6000, env: buildEnhancedEnv(), windowsHide: true });
     } else if (providerId === "antigravity-cli") {
       await credentialsStore.clearVerification?.(providerId);
       invalidateReadinessCache();
@@ -1364,7 +1371,7 @@ export function createXenoAiProviders({
   async function runCliProcess(bin, args, { stdinText = null, timeoutMs = 120_000, cwd = cliWorkspaceDir, extraEnv = {}, signal } = {}) {
     const resolvedBin = (await findBinary(bin)) || bin;
     return new Promise((resolve, reject) => {
-      const proc = spawnFn(resolvedBin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: buildEnhancedEnv(extraEnv) });
+      const proc = spawnFn(resolvedBin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: buildEnhancedEnv(extraEnv), windowsHide: true });
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => {

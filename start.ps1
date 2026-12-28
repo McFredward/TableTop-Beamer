@@ -872,6 +872,12 @@ try {
   $reader = [System.IO.StreamReader]::new($logStream, [System.Text.Encoding]::UTF8)
   do {
     while (($line = $reader.ReadLine()) -ne $null) { Write-Host $line }
+    try {
+      if ($Host.UI.RawUI.WindowTitle -ne 'TableTop Beamer') {
+        $Host.UI.RawUI.WindowTitle = 'TableTop Beamer'
+        [Console]::Write(([char]27) + ']0;TableTop Beamer' + ([char]7))
+      }
+    } catch {}
   } while (-not $proc.WaitForExit(250))
   while (($line = $reader.ReadLine()) -ne $null) { Write-Host $line }
   $serverExitCode = $proc.ExitCode

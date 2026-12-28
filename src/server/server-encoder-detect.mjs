@@ -34,7 +34,7 @@ async function probeFfmpegEncoders() {
       const proc = spawn(
         "ffmpeg",
         ["-hide_banner", "-encoders"],
-        { stdio: ["ignore", "pipe", "pipe"] },
+        { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
       );
       let buf = "";
       proc.stdout.on("data", (d) => {
@@ -66,7 +66,7 @@ function probeNvidiaSmi() {
       const proc = spawn(
         "nvidia-smi",
         ["-L"],
-        { stdio: ["ignore", "pipe", "pipe"] },
+        { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
       );
       proc.on("error", () => resolve(false));
       proc.on("exit", (code) => resolve(code === 0));

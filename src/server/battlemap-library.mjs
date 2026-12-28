@@ -400,7 +400,7 @@ export function createBattlemapLibraryService({
         await mkdir(thumbsDir, { recursive: true });
         const tmpAbs = `${thumbAbs}.tmp-${process.pid}-${Date.now()}.jpg`;
         const runFfmpeg = (args) => new Promise((resolve) => {
-          const proc = spawn(ffmpegBin, args, { stdio: "ignore" });
+          const proc = spawn(ffmpegBin, args, { stdio: "ignore", windowsHide: true });
           const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} resolve(false); }, 15000);
           proc.on("error", () => { clearTimeout(timer); resolve(false); });
           proc.on("close", (code) => { clearTimeout(timer); resolve(code === 0); });
