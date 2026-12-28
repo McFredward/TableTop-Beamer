@@ -343,7 +343,7 @@ version if frame drops occur, keeping playback in sync and switching back to
 full resolution once load drops.
 
 - Toggle it under **Settings → System → Adaptive video quality (auto 480p on
-  frame drops)** (on by default; saved per browser).
+  frame drops)** (saved per browser).
 - Looping MP4s share one decoder across rooms and are unaffected.
 
 ---
@@ -410,10 +410,9 @@ TT-Beamer includes an optional AI opponent for **Nemesis** and **Nemesis:
 Lockdown** (Boards A & B, standard Intruders) based on the official *Intruder
 Player* variant (Rulebook p. 27).
 
-> The AI Intruder Player starts **off by default** (and can be hidden completely
-> under **Settings → AI**) and requires a connected board camera. Showing the
-> AI's internal thoughts on the dashboard is also **off by default** so its
-> moves stay unpredictable (can be enabled in **Settings → AI**).
+> The AI Intruder Player is optional (and can be hidden completely under
+> **Settings → AI**) and requires a connected board camera. Viewing the AI's
+> internal thoughts on the dashboard can also be enabled in **Settings → AI**.
 
 #### 1. Setup wizard (`Settings → AI`)
 
@@ -447,7 +446,7 @@ to the left) and moves with your alignment profile:
 
 - **Start or resume:** Turning **AI Intruder Player** on checks for saved
   sessions on the current board so you can resume a paused match or start fresh.
-- **Physical Trigger Pad *(optional, on by default)*:** Enable or disable
+- **Physical Trigger Pad *(optional)*:** Enable or disable
   **Marker Trigger Pad on HUD** in **Settings → AI**. Whenever lighting or HUD
   placement changes, click **Zero Pad** on the dashboard (or **Re-calibrate
   Empty Trigger Pad** in settings) so the camera learns the empty table surface:
@@ -479,7 +478,7 @@ menu):
 
 - **Intruder AI Sound Effects:** Scanner hum, Intruder shrieks, footsteps, door
   breaches, and action cues during AI turns (independent of **Ambience**).
-- **Voice Narration *(off by default)*:** Reads each Intruder action aloud in
+- **Voice Narration *(optional)*:** Reads each Intruder action aloud in
   the language set under **Audio → Voice language**. Picking an uninstalled
   model in **Voice Model** offers to install it automatically:
   - **Local GPU:** `Qwen3-TTS 0.6B Fast`, `Chatterbox Multilingual`,

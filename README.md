@@ -319,7 +319,7 @@ Recognition** (defaults automatically to the **most recent** installed model).
 ### AI Intruder Player (Nemesis only, optional)
 
 > [!NOTE]
-> **100% optional, Nemesis-only, and turned off by default.** If you prefer
+> **Optional and Nemesis-only.** If you prefer
 > regular tabletop Nemesis, leave the **AI Intruder Player** switch off — or
 > hide it completely under **Settings → AI**. Requires a connected board camera.
 
@@ -351,7 +351,7 @@ Player* variant (Rulebook p. 27) directly on the table:
   API key via their official CLI tools (`claude`, `codex`, `gemini`).
 - **Audio, optional voice, and table controls.** Includes scan/action sound
   effects, optional spoken narration (local models like Qwen3-TTS, Chatterbox,
-  Kokoro, Piper, or OpenAI/Gemini TTS — off by default), **Undo / Redo**, a
+  Kokoro, Piper, or OpenAI/Gemini TTS), **Undo / Redo**, a
   **Chat with Intruder** box for corrections, and session resume after restarts.
 
 Setup and gameplay guide: [**docs/USAGE.md — AI Intruder Player**](docs/USAGE.md#ai-intruder-player-nemesis-only-optional).
@@ -452,7 +452,7 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
   **Switch to Force H.264** if fast effects like the Snowstorm stutter —
   software VP9 only reaches ~15 fps unless your PC supports hardware VP9
   encoding.
-- **Adaptive video quality.** Enabled by default in **Settings → System**: if
+- **Adaptive video quality.** In **Settings → System**: if
   several MP4 room animations run at once and frames start dropping, TT-Beamer
   temporarily lowers them to 480p and switches back once performance recovers.
   Turn this off if you prefer constant full resolution.

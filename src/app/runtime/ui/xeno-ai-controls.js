@@ -2490,7 +2490,7 @@ if (!isFinalOutput) {
     const visSmall = document.createElement("small");
     visSmall.textContent = lockedNoCam
       ? "A connected board camera is required to show the AI Intruder Player option. Connect your camera in Dashboard → Camera first."
-      : "Shown by default on Nemesis & Nemesis: Lockdown boards (the AI itself still starts Off until you enable it). Turn this off to hide the panel from the Dashboard.";
+      : "Shown on Nemesis & Nemesis: Lockdown boards. Turn this off to hide the panel from the Dashboard.";
     visText.append(visStrong, visSmall);
     visLabel.append(visCheck, visText);
     visBar.append(visLabel);
@@ -2522,7 +2522,7 @@ if (!isFinalOutput) {
     const thoughtStrong = document.createElement("strong");
     thoughtStrong.textContent = "Allow viewing AI thoughts in Dashboard";
     const thoughtSmall = document.createElement("small");
-    thoughtSmall.textContent = "Disabled by default. Adds a toggle in the Dashboard AI Intruder Player panel to inspect and scroll through the AI's reasoning. Note: reading the AI's thoughts makes the game easier — it is recommended to keep this off for more unpredictability.";
+    thoughtSmall.textContent = "Adds a toggle in the Dashboard AI Intruder Player panel to inspect and scroll through the AI's reasoning. Note: reading the AI's thoughts makes the game easier, so keeping this off preserves unpredictability.";
     thoughtText.append(thoughtStrong, thoughtSmall);
     thoughtLabel.append(thoughtCheck, thoughtText);
     visBar.append(thoughtLabel);
@@ -2736,7 +2736,7 @@ if (!isFinalOutput) {
       const metaStrong = document.createElement("strong");
       metaStrong.textContent = "Remove \"Metamorphosis\" card from Intruder deck (optional)";
       const metaSmall = document.createElement("small");
-      metaSmall.textContent = "House rule (off by default): removes the 1 Metamorphosis action card so the Intruder deck has 9 cards instead of 10 — preventing instant Larva kills and whole-crew Contamination scans.";
+      metaSmall.textContent = "House rule: removes the 1 Metamorphosis action card so the Intruder deck has 9 cards instead of 10, preventing instant Larva kills and whole-crew Contamination scans.";
       metaText.append(metaStrong, metaSmall);
       metaLabel.append(metaCheck, metaText);
       rulesBox.append(metaLabel);
@@ -3013,7 +3013,7 @@ if (!isFinalOutput) {
       const voiceNarrationCheck = makeAudioCheck(
         "Intruder AI voice narration",
         selectedModelReady
-          ? "Explains each Intruder action, card effect, and next board step aloud on-the-fly using Audio → Voice language (off by default; also in Audio menu)."
+          ? "Explains each Intruder action, card effect, and next board step aloud on-the-fly using Audio → Voice language (also in Audio menu)."
           : "Select and install a Voice Model above to enable Intruder AI voice narration.",
         audioCfg.voiceEnabled === true,
         voiceEnabled => patchConfig({ audio: { voiceEnabled } }),

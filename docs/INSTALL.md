@@ -165,8 +165,8 @@ For manual camera flags or using µStreamer, see
 
 ### AI Intruder Player (Nemesis & Lockdown only)
 
-The AI Intruder Player is optional and off by default (and can be hidden
-completely under **Settings → AI**). You do not need to install any AI tools or
+The AI Intruder Player is optional (and can be hidden completely under
+**Settings → AI**). You do not need to install any AI tools or
 voice engines yourself: once a board camera is connected, open **Settings → AI**
 and follow the built-in 3-step setup wizard. See
 [USAGE.md — AI Intruder Player](USAGE.md#ai-intruder-player-nemesis-only-optional).
