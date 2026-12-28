@@ -535,6 +535,46 @@ test("Live server E2E: same-PC /output/ + camera pairing notifies open /output/ 
     body: JSON.stringify({ action: "abort", id: calBody.id }),
   });
 
+  // 7b. Switching output device mode away from This PC to Pi / Linux and Manual disables local camera immediately
+  gotConfigChanged = false;
+  const switchSshRes = await fetch(`${base}/api/camera/switch-mode`, {
+    method: "POST",
+    headers: { Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "ssh" }),
+  });
+  assert.equal(switchSshRes.status, 200);
+  const switchSshBody = await switchSshRes.json();
+  assert.equal(switchSshBody.mode, "ssh");
+  assert.equal(switchSshBody.local, false);
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(gotConfigChanged, true, "Switching to Pi / Linux must notify open /output/ WS to stop local camera");
+  const cfgAfterSsh = await (await fetch(`${base}/api/camera/output-config`)).json();
+  assert.equal(cfgAfterSsh.enabled, false, "Local PC /output/ must be disabled after switching to Pi / Linux");
+  const statusAfterSsh = await (await fetch(`${base}/api/camera/status`)).json();
+  assert.equal(statusAfterSsh.outputMode, "ssh");
+  assert.equal(statusAfterSsh.localMode, false);
+
+  const switchManualRes = await fetch(`${base}/api/camera/switch-mode`, {
+    method: "POST",
+    headers: { Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "manual" }),
+  });
+  assert.equal(switchManualRes.status, 200);
+  const statusAfterManual = await (await fetch(`${base}/api/camera/status`)).json();
+  assert.equal(statusAfterManual.outputMode, "manual");
+  assert.equal(statusAfterManual.localMode, false);
+  assert.equal(statusAfterManual.address, null);
+
+  // Switch back to This PC -> local /output/ config turns back on immediately
+  const switchLocalRes = await fetch(`${base}/api/camera/switch-mode`, {
+    method: "POST",
+    headers: { Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "local" }),
+  });
+  assert.equal(switchLocalRes.status, 200);
+  const cfgBackLocal = await (await fetch(`${base}/api/camera/output-config`)).json();
+  assert.equal(cfgBackLocal.enabled, true);
+
   // 8. Windows PowerShell output launcher script is served cleanly with text/plain MIME and no-cache
   const psRes = await fetch(`${base}/scripts/setup-windows-output.ps1`);
   assert.equal(psRes.status, 200);
@@ -554,9 +594,13 @@ test("Output & camera tabbed dialog selects the right initial tab, formats live 
   assert.equal(chooseInitialOutputTab({ address: null, localMode: false }), "local");
   assert.equal(chooseInitialOutputTab({ address: "127.0.0.1", localMode: true, status: "streaming" }), "local");
   assert.equal(chooseInitialOutputTab({ address: "192.168.0.29", localMode: false, status: "streaming" }), "ssh");
+  assert.equal(chooseInitialOutputTab({ address: null, localMode: false, outputMode: "ssh" }), "ssh");
+  assert.equal(chooseInitialOutputTab({ address: null, localMode: false, outputMode: "manual" }), "manual");
 
   // 2. Live status summary formatting
   assert.equal(formatOutputCameraSummary(null).state, "idle");
+  assert.equal(formatOutputCameraSummary({ address: null, localMode: false, outputMode: "ssh" }).text, "Pi / Linux · Not connected");
+  assert.equal(formatOutputCameraSummary({ address: null, localMode: false, outputMode: "manual" }).text, "Manual · Run setup command");
   const localStreaming = formatOutputCameraSummary({
     address: "127.0.0.1",
     localMode: true,

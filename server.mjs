@@ -6112,7 +6112,8 @@ const server = createServer(async (req, res) => {
 
     if (req.method === "GET" && routePath === "/api/camera/status") {
       res.setHeader("Cache-Control", "no-store");
-      sendJson(res, 200, cameraInput().snapshot());
+      const snap = nativeCameraUrl ? cameraReceiver.snapshot() : outputCamera.snapshot();
+      sendJson(res, 200, { ...snap, outputMode: cameraPairing.getMode() });
       return;
     }
 
@@ -6401,6 +6402,70 @@ const server = createServer(async (req, res) => {
       }
       const origin = `http://${address}:${server.address().port}`;
       sendJson(res, 200, { origin, ...cameraPairing.issue() });
+      return;
+    }
+
+    if (req.method === "POST" && routePath === "/api/camera/switch-mode") {
+      res.setHeader("Cache-Control", "no-store");
+      const host = req.headers.host;
+      if (!isLocalPiRequest(req) || !host || req.headers.origin !== "http://" + host) {
+        req.resume();
+        sendJson(res, 403, { error: "Open the dashboard on this PC to switch the output device." });
+        return;
+      }
+      if (!cameraSetupAvailable) {
+        req.resume();
+        sendJson(res, 409, { error: "Camera setup is controlled by a server environment variable." });
+        return;
+      }
+      let body;
+      try {
+        body = JSON.parse(await readRawBody(req, { maxBytes: 256 }));
+      } catch {
+        if (!res.destroyed) sendJson(res, 400, { error: "Invalid output mode request." });
+        return;
+      }
+      const mode = typeof body?.mode === "string" ? body.mode.trim() : "";
+      if (!["local", "ssh", "manual"].includes(mode)) {
+        sendJson(res, 400, { error: "Unsupported output mode." });
+        return;
+      }
+      let nextAddress = null;
+      if (mode === "local") {
+        nextAddress = "127.0.0.1";
+      } else if (mode === "ssh") {
+        const curAddr = cameraPairing.getAddress();
+        if (cameraPairing.getMode() === "ssh" && curAddr && curAddr !== "127.0.0.1") {
+          nextAddress = curAddr;
+        } else {
+          nextAddress = await piOutput.rememberedAddress();
+        }
+      } else if (mode === "manual") {
+        const curAddr = cameraPairing.getAddress();
+        if (cameraPairing.getMode() === "manual" && curAddr && curAddr !== "127.0.0.1") {
+          nextAddress = curAddr;
+        } else {
+          nextAddress = null;
+        }
+      }
+      const code = await cameraPairing.setMode(mode, { address: nextAddress });
+      if (code === 204) {
+        piOutput.noteCameraHealthy();
+        for (const { role, socket } of liveClients.values()) {
+          if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
+        }
+        if (xenoAiEngine.isEnabledFor?.()) {
+          xenoAiEngine.onBoardChanged?.();
+        }
+        sendJson(res, 200, {
+          mode,
+          address: cameraPairing.getAddress(),
+          local: mode === "local",
+          status: { ...outputCamera.snapshot(), outputMode: cameraPairing.getMode() },
+        });
+      } else {
+        sendJson(res, code, { error: "Could not switch output device mode." });
+      }
       return;
     }
 

@@ -363,6 +363,11 @@ export function createPiOutput({ stateFile, launcherFile, configuredAddress, iss
     clearPostConnectCameraWatchdog();
   };
 
+  request.rememberedAddress = async () => {
+    const saved = await remembered();
+    return isIPv4(saved?.address) ? saved.address : null;
+  };
+
   // Automatically self-heal the board camera on the configured, paired Pi when Chromium reports
   // repeated NotFoundError / NotReadableError / 0 frames (e.g. wedged USB UVC or stale V4L2 cache).
   request.recoverCameraAfterFailure = (peer, serverAddress, port, {

@@ -8,6 +8,9 @@ function localOutputUrl() {
 }
 
 export function chooseInitialOutputTab(camStatus) {
+  if (camStatus?.outputMode === "local" || camStatus?.outputMode === "ssh" || camStatus?.outputMode === "manual") {
+    return camStatus.outputMode;
+  }
   if (camStatus && camStatus.address && !camStatus.localMode) {
     return "ssh";
   }
@@ -16,6 +19,18 @@ export function chooseInitialOutputTab(camStatus) {
 
 export function formatOutputCameraSummary(camStatus) {
   if (!camStatus || (!camStatus.address && camStatus.status !== "streaming")) {
+    if (camStatus?.outputMode === "ssh") {
+      return {
+        state: "idle",
+        text: "Pi / Linux · Not connected",
+      };
+    }
+    if (camStatus?.outputMode === "manual") {
+      return {
+        state: "idle",
+        text: "Manual · Run setup command",
+      };
+    }
     return {
       state: "idle",
       text: "Not configured",
@@ -188,8 +203,11 @@ function bindManualCameraSetup() {
   });
 
   return {
-    activate() {
-      if (Date.now() >= expiresAt) void loadCommand();
+    activate({ force = false } = {}) {
+      if (force || Date.now() >= expiresAt) void loadCommand();
+    },
+    setError(message) {
+      if (message) status.textContent = message;
     },
   };
 }
@@ -258,6 +276,43 @@ function bindPiOutput(dialog, trigger) {
   const localSetup = bindLocalCameraSetup({ onPaired: refreshCameraSummary });
   const manualSetup = bindManualCameraSetup();
 
+  async function switchOutputMode(mode, expectedGen) {
+    try {
+      const response = await fetch("/api/camera/switch-mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+        signal: AbortSignal.timeout(4000),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || `Failed (${response.status}).`);
+      if (expectedGen !== tabSessionGen) return false;
+      if (data?.status) {
+        summaryReqSeq += 1;
+        lastCamStatus = data.status;
+        const summary = formatOutputCameraSummary(data.status);
+        if (summaryEl) summaryEl.dataset.state = summary.state;
+        if (summaryTextEl) summaryTextEl.textContent = summary.text;
+        localSetup.syncStatus(data.status);
+      } else {
+        await refreshCameraSummary();
+      }
+      return true;
+    } catch (error) {
+      if (expectedGen !== tabSessionGen) return false;
+      const msg = error.message || "Could not switch output device.";
+      if (mode === "local") {
+        const localStatus = document.getElementById("camera-local-status");
+        if (localStatus) localStatus.textContent = msg;
+      } else if (mode === "ssh") {
+        status.textContent = msg;
+      } else if (mode === "manual") {
+        manualSetup.setError(msg);
+      }
+      return false;
+    }
+  }
+
   function selectTab(tabName, { triggerAuto = true, userInitiated = false } = {}) {
     tabSessionGen += 1;
     const gen = tabSessionGen;
@@ -270,10 +325,22 @@ function bindPiOutput(dialog, trigger) {
       const panel = tabPanels.get(btn.dataset.outputTab);
       if (panel) panel.hidden = !isSelected;
     }
-    if (activeTab === "local") {
-      if (userInitiated && !lastCamStatus?.localMode) {
-        void localSetup.enable();
-      }
+    if (userInitiated) {
+      const needsModeSwitch = activeTab === "local"
+        ? !lastCamStatus?.localMode
+        : lastCamStatus?.outputMode !== activeTab || Boolean(lastCamStatus?.localMode);
+      void (async () => {
+        if (needsModeSwitch) {
+          await switchOutputMode(activeTab, gen);
+          if (!dialog.open || gen !== tabSessionGen) return;
+        }
+        if (activeTab === "ssh" && !sshScannedInSession && !busy) {
+          sshScannedInSession = true;
+          void act(() => search(true, gen));
+        } else if (activeTab === "manual") {
+          manualSetup.activate({ force: needsModeSwitch });
+        }
+      })();
       return;
     }
     if (!triggerAuto) return;

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCameraPairing, readPairedCameraAddress } from "../src/server/camera-pairing.mjs";
+import { createCameraPairing, readPairedCameraAddress, readPairedCameraConfig } from "../src/server/camera-pairing.mjs";
 
 test("one-time pairing records the request's actual IPv4 address and persists it", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "ttb-camera-pair-"));
@@ -49,4 +49,25 @@ test("same-PC local pairing persists 127.0.0.1, normalizes IPv6 ::1, and invalid
   const localToken = pairing.issue().token;
   assert.equal(await pairing.accept("::1", localToken), 204);
   assert.equal(readPairedCameraAddress(file), "127.0.0.1");
+});
+
+test("setMode persists explicit local / ssh / manual output device switches cleanly", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "ttb-camera-modes-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "camera.json");
+  const seen = [];
+  const pairing = createCameraPairing({ file, setAddress: (address) => seen.push(address) });
+
+  assert.equal(await pairing.setMode("local"), 204);
+  assert.deepEqual(readPairedCameraConfig(file), { address: "127.0.0.1", mode: "local" });
+
+  assert.equal(await pairing.setMode("ssh", { address: "192.168.0.29" }), 204);
+  assert.deepEqual(readPairedCameraConfig(file), { address: "192.168.0.29", mode: "ssh" });
+
+  assert.equal(await pairing.setMode("manual"), 204);
+  assert.deepEqual(readPairedCameraConfig(file), { address: null, mode: "manual" });
+
+  assert.equal(await pairing.setMode("ssh", { address: "127.0.0.1" }), 204);
+  assert.deepEqual(readPairedCameraConfig(file), { address: null, mode: "ssh" });
+  assert.deepEqual(seen, ["127.0.0.1", "192.168.0.29", null, null]);
 });
