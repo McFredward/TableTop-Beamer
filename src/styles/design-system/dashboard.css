@@ -6471,14 +6471,16 @@ body.dir-obsidian-light .ai-scope-pill.is-cloud {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
   gap: 8px;
+  flex: 1 1 auto;
 }
 
 #ai-settings-page .ai-module-tab-btn {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 3px;
+  gap: 4px;
   width: 100%;
+  height: 100%;
   padding: 10px 12px;
   border-radius: 9px;
   border: 1px solid var(--c-border);
@@ -6487,6 +6489,10 @@ body.dir-obsidian-light .ai-scope-pill.is-cloud {
   text-align: left;
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+#ai-settings-page .ai-module-tab-btn .ai-scope-pill {
+  margin-top: auto;
 }
 
 #ai-settings-page .ai-module-tab-btn:hover {

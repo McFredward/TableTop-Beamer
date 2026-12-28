@@ -1732,8 +1732,14 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
       const aiHubGroups = Array.from(document.querySelectorAll("#ai-module-tabs .ai-game-group")).map(g => ({
         group: g.dataset.aiGameGroup,
         label: g.querySelector(".ai-game-group-label")?.textContent?.trim() || "",
-        pill: g.querySelector(".ai-scope-pill")?.textContent?.trim() || "",
+        headerPillCount: g.querySelectorAll(".ai-game-group-head .ai-scope-pill").length,
         modules: Array.from(g.querySelectorAll("button[data-ai-module]")).map(b => b.dataset.aiModule),
+        modulePills: Object.fromEntries(
+          Array.from(g.querySelectorAll("button[data-ai-module]")).map(b => [
+            b.dataset.aiModule,
+            b.querySelector(".ai-scope-pill")?.textContent?.trim() || "",
+          ])
+        ),
       }));
       const rulesBoardSelect = document.getElementById("xeno-rules-board-select");
       const rulesPlaystyleSelect = document.querySelector("[data-xeno-playstyle-select='1']");
@@ -1799,9 +1805,14 @@ test("E2E Server + Headless Chromium: Prominent Dock Battlemap Card, Tile Librar
     assert.equal(uxBatchCheck.aiHubGroups.length, 2, "AI Features hub must clearly separate Board Games vs Wargames/RPG at top level");
     assert.deepEqual(uxBatchCheck.aiHubGroups[0].modules, ["xeno", "vision"]);
     assert.match(uxBatchCheck.aiHubGroups[0].label, /Board Games|Nemesis/i);
+    assert.equal(uxBatchCheck.aiHubGroups[0].headerPillCount, 0, "Board Games group header must not show a shared scope pill");
+    assert.equal(uxBatchCheck.aiHubGroups[0].modulePills.xeno, "Cloud", "AI Intruder Player must show its own Cloud badge");
+    assert.match(uxBatchCheck.aiHubGroups[0].modulePills.vision, /GPU|Local/i, "Piece Recognition must show its own local compute badge");
     assert.deepEqual(uxBatchCheck.aiHubGroups[1].modules, ["i2v", "inpaint"]);
     assert.match(uxBatchCheck.aiHubGroups[1].label, /Wargames|RPG|Battlemaps/i);
-    assert.doesNotMatch(uxBatchCheck.aiHubGroups[1].pill, /Local/i, "AI Hub pill must not repeat 'Local'");
+    assert.equal(uxBatchCheck.aiHubGroups[1].headerPillCount, 0, "Wargames/RPG group header must not show a shared scope pill");
+    assert.equal(uxBatchCheck.aiHubGroups[1].modulePills.i2v, "Runs on your GPU", "Battlemap Animator must show its own GPU badge");
+    assert.equal(uxBatchCheck.aiHubGroups[1].modulePills.inpaint, "Runs on your GPU", "Battlemap Create & Edit must show its own GPU badge");
     assert.equal(uxBatchCheck.nemesisRulesEditableOnWargame, true, "Nemesis & Lockdown Rules must be editable even while on Wargame / RPG board");
     assert.match(uxBatchCheck.rulesSelectedBoard, /^nemesis-/, "Nemesis Rules board picker must select a Nemesis/Lockdown board");
     assert.equal(uxBatchCheck.topbarLiveCamInRow, true, "Live camera switch must sit in the topbar .dashboard-camera-row slot");
