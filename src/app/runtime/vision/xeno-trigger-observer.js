@@ -1640,208 +1640,1008 @@ export function selectCloseUpRoomIds(boardObservation, { maxRooms = 8, extraRoom
     .map(([room]) => room);
 }
 
-// Detect off-board player Character Boards around the perimeter of the registered game board
-// using a dual-orientation sliding board-window matcher (horizontal vs vertical Nemesis board).
-// Locks tightly onto printed Character Boards (high print gradient + dark/mid cardboard), rejects
-// blank table, dark floor/jeans, and glowing projector HUDs, and rotates each board 100% upright!
+// Compute 2D convex hull of [x, y] points using Andrew's monotone chain (CCW order).
+function convexHull2D(points) {
+  if (!Array.isArray(points) || points.length < 3) return points || [];
+  const pts = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function pointInConvexPolygon(pt, poly, margin = 0) {
+  if (!poly || poly.length < 3) return true;
+  const [px, py] = pt;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const ex = b[0] - a[0];
+    const ey = b[1] - a[1];
+    const len = Math.hypot(ex, ey) || 1;
+    // Signed distance inside CCW polygon (positive = inside)
+    const signedDist = (ex * (py - a[1]) - ey * (px - a[0])) / len;
+    if (signedDist < -margin) return false;
+  }
+  return true;
+}
+
+// Detect off-board player Character Boards anywhere in the 360-degree perimeter around
+// the registered game board (rectangular, square, oval, or round tables) at ANY continuous
+// orientation angle (-180..+180 deg) and ANY camera rotation.
+// Pipeline:
+//   1. Derive physical scale (cm -> isotropic coords) directly from boardQuad (84x56 cm).
+//   2. Estimate dominant tabletop color from smooth off-board pixels and flood-fill outward
+//      from boardQuad to compute the convex tabletop hull (works on round & rectangular tables
+//      and eliminates off-table floor, clothes, chairs, and game boxes).
+//   3. Extract connected foreground blobs inside the tabletop hull, rejecting small single
+//      cards (<110 cm^2 vs ~216 cm^2 Character Boards), and fit each blob's continuous angle
+//      via PCA principal axis + oriented 18x12 cm rectangle refinement.
+//   4. Disambiguate theta vs theta+180 deg via board-inward radial normal (top name banner
+//      faces the main game board), yielding exact continuous rotationDeg for upright cropping.
 export function detectOffBoardPlayerBoardCrops(currRgb, gridW, gridH, {
   boardQuad = null,
   hudQuad = null,
   maxBoards = 6,
+  aspect = null,
 } = {}) {
   const expectedLen = gridW * gridH * 3;
   if (!currRgb || currRgb.length !== expectedLen || gridW < 16 || gridH < 12) return [];
 
-  let bMinX = 0.22, bMaxX = 0.78, bMinY = 0.16, bMaxY = 0.80;
-  let cameraFlipped180 = false;
-  if (Array.isArray(boardQuad) && boardQuad.length >= 4) {
-    bMinX = Math.max(0.05, Math.min(...boardQuad.map(p => p[0])));
-    bMaxX = Math.min(0.95, Math.max(...boardQuad.map(p => p[0])));
-    bMinY = Math.max(0.04, Math.min(...boardQuad.map(p => p[1])));
-    bMaxY = Math.min(0.96, Math.max(...boardQuad.map(p => p[1])));
-    const dx = boardQuad[1][0] - boardQuad[0][0];
-    const dy = boardQuad[1][1] - boardQuad[0][1];
-    if (Math.abs(Math.atan2(dy, dx)) > Math.PI * 0.6) cameraFlipped180 = true;
-  }
+  const isoAspect = (Number.isFinite(aspect) && aspect > 0.2 && aspect < 5)
+    ? aspect
+    : (gridW / gridH);
 
-  const expBoard = Array.isArray(boardQuad) ? expandCameraQuad(boardQuad, 0.012) : null;
+  let bCxIso = 0.5 * isoAspect;
+  let bCyIso = 0.48;
+  let cmIso = 0.0117;
+  let boardIsoPts = null;
+  if (Array.isArray(boardQuad) && boardQuad.length >= 4) {
+    boardIsoPts = boardQuad.slice(0, 4).map(([nx, ny]) => [nx * isoAspect, ny]);
+    bCxIso = boardIsoPts.reduce((s, p) => s + p[0], 0) / 4;
+    bCyIso = boardIsoPts.reduce((s, p) => s + p[1], 0) / 4;
+    const e01 = Math.hypot(boardIsoPts[1][0] - boardIsoPts[0][0], boardIsoPts[1][1] - boardIsoPts[0][1]);
+    const e23 = Math.hypot(boardIsoPts[2][0] - boardIsoPts[3][0], boardIsoPts[2][1] - boardIsoPts[3][1]);
+    const e03 = Math.hypot(boardIsoPts[3][0] - boardIsoPts[0][0], boardIsoPts[3][1] - boardIsoPts[0][1]);
+    const e12 = Math.hypot(boardIsoPts[2][0] - boardIsoPts[1][0], boardIsoPts[2][1] - boardIsoPts[1][1]);
+    const wAvg = (e01 + e23) / 2;
+    const hAvg = (e03 + e12) / 2;
+    const boardLong = Math.max(wAvg, hAvg);
+    const boardShort = Math.min(wAvg, hAvg);
+    if (boardLong > 0.15 && boardShort > 0.1) {
+      // Nemesis main board is ~84x56 cm; Character Boards are ~18.0x12.0 cm (~1.50:1)
+      cmIso = ((boardLong / 84) + (boardShort / 56)) / 2;
+    }
+  }
+  const coreW = Math.max(0.10, Math.min(0.36, cmIso * 18.0));
+  const coreH = Math.max(0.068, Math.min(0.25, cmIso * 12.0));
+  const cellW = isoAspect / gridW;
+  const cellH = 1 / gridH;
+  const cellAreaCm2 = (cellW * cellH) / (cmIso * cmIso);
+
+  const expBoard = Array.isArray(boardQuad) ? expandCameraQuad(boardQuad, 0.015) : null;
   const expHud = Array.isArray(hudQuad) ? expandCameraQuad(hudQuad, 0.03) : null;
 
-  // Precompute per-pixel texture, cardboard score, and HUD/board exclusion masks on the 96x54 grid
+  // 1. Precompute masks, luma, and 3x3 Sobel gradients
   const pxCount = gridW * gridH;
   const pxBlocked = new Uint8Array(pxCount);
   const pxGlare = new Uint8Array(pxCount);
-  const pxPrint = new Float32Array(pxCount);
-  const pxDark = new Uint8Array(pxCount);
-  const tableLumas = [];
+  const pxLuma = new Uint8Array(pxCount);
+  const pxSobelX = new Float32Array(pxCount);
+  const pxSobelY = new Float32Array(pxCount);
+  const pxGmag = new Float32Array(pxCount);
 
   for (let y = 0; y < gridH; y++) {
     const ny = (y + 0.5) / gridH;
-    const yn = Math.min(gridH - 1, y + 1);
     for (let x = 0; x < gridW; x++) {
       const idx = y * gridW + x;
       const nx = (x + 0.5) / gridW;
-      if ((expBoard && pointInQuad([nx, ny], expBoard)) || (expHud && pointInQuad([nx, ny], expHud))) {
-        pxBlocked[idx] = 1;
-        continue;
-      }
       const p = idx * 3;
       const r = currRgb[p], g = currRgb[p + 1], b = currRgb[p + 2];
       const luma = (r * 77 + g * 150 + b * 29) >> 8;
-      tableLumas.push(luma);
-      // Projected HUD glow is strongly cyan/blue-tinted (distinct from neutral white tabletop!)
-      if (b >= 218 && (b - r) >= 16) {
+      pxLuma[idx] = luma;
+      const inBoard = Boolean(expBoard && pointInQuad([nx, ny], expBoard));
+      const inHud = Boolean(expHud && pointInQuad([nx, ny], expHud));
+      if (inBoard || inHud) {
+        pxBlocked[idx] = 1;
+        continue;
+      }
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      if ((b >= 218 && (b - r) >= 16) || (luma >= 228 && maxC >= 244 && (maxC - minC) >= 15)) {
         pxGlare[idx] = 1;
-      }
-      const xr = Math.min(gridW - 1, x + 1);
-      const pr = (y * gridW + xr) * 3;
-      const pd = (yn * gridW + x) * 3;
-      const grad = (Math.abs(r - currRgb[pr]) + Math.abs(g - currRgb[pr + 1]) + Math.abs(b - currRgb[pr + 2])
-        + Math.abs(r - currRgb[pd]) + Math.abs(g - currRgb[pd + 1]) + Math.abs(b - currRgb[pd + 2])) / 6;
-      // Printed Nemesis Character Boards have strong fine texture (white lettering, icons, portrait) on dark-to-mid cardboard
-      if (!pxGlare[idx] && luma >= 20 && luma <= 178 && grad >= 9) {
-        pxPrint[idx] = Math.min(45, grad);
-      }
-      if (!pxGlare[idx] && luma >= 18 && luma <= 148) {
-        pxDark[idx] = 1;
       }
     }
   }
 
-  tableLumas.sort((a, b) => a - b);
-  const whiteTableLuma = tableLumas.length ? tableLumas[Math.floor(tableLumas.length * 0.8)] : 205;
+  for (let y = 0; y < gridH; y++) {
+    const ym = Math.max(0, y - 1);
+    const yp = Math.min(gridH - 1, y + 1);
+    for (let x = 0; x < gridW; x++) {
+      const idx = y * gridW + x;
+      const xm = Math.max(0, x - 1);
+      const xp = Math.min(gridW - 1, x + 1);
+      const l00 = pxLuma[ym * gridW + xm], l01 = pxLuma[ym * gridW + x], l02 = pxLuma[ym * gridW + xp];
+      const l10 = pxLuma[y * gridW + xm],                                 l12 = pxLuma[y * gridW + xp];
+      const l20 = pxLuma[yp * gridW + xm], l21 = pxLuma[yp * gridW + x], l22 = pxLuma[yp * gridW + xp];
+      const gx = (-l00 + l02 - 2 * l10 + 2 * l12 - l20 + l22) * 0.25;
+      const gy = (-l00 - 2 * l01 - l02 + l20 + 2 * l21 + l22) * 0.25;
+      pxSobelX[idx] = gx;
+      pxSobelY[idx] = gy;
+      pxGmag[idx] = Math.hypot(gx, gy);
+    }
+  }
 
-  const leftLimit = Math.max(0.18, Math.min(0.30, bMinX + 0.02));
-  const rightStart = Math.min(0.82, Math.max(0.70, bMaxX - 0.02));
-  const topEnd = Math.min(0.36, Math.max(0.26, bMinY + 0.14));
-  const botStart = Math.max(0.60, Math.min(0.74, bMaxY - 0.15));
+  // 2. Estimate dominant tabletop color from smooth pixels in the off-board annulus around boardQuad
+  const annulusPad = Math.max(0.28, coreW * 1.45);
+  const binCounts = new Int32Array(8 * 8 * 8);
+  const binR = new Float64Array(8 * 8 * 8);
+  const binG = new Float64Array(8 * 8 * 8);
+  const binB = new Float64Array(8 * 8 * 8);
+  let smoothTotal = 0;
 
-  // Perimeter sectors (left 3 + right 3 cover all standard 1-5 player layouts around the ship board)
-  const sectors = [
-    { label: "TOP-LEFT", x0: 0.002, x1: leftLimit, y0: 0.04, y1: topEnd, side: "left", vPos: "top" },
-    { label: "LEFT", x0: 0.002, x1: leftLimit, y0: Math.max(0.25, topEnd - 0.04), y1: Math.min(0.72, botStart + 0.04), side: "left", vPos: "mid" },
-    { label: "BOTTOM-LEFT", x0: 0.002, x1: leftLimit, y0: botStart, y1: 0.99, side: "left", vPos: "bottom" },
-    { label: "TOP-RIGHT", x0: rightStart, x1: 0.96, y0: 0.04, y1: topEnd, side: "right", vPos: "top" },
-    { label: "RIGHT", x0: rightStart, x1: 0.96, y0: Math.max(0.25, topEnd - 0.04), y1: Math.min(0.72, botStart + 0.04), side: "right", vPos: "mid" },
-    { label: "BOTTOM-RIGHT", x0: rightStart, x1: 0.96, y0: botStart, y1: 0.99, side: "right", vPos: "bottom" },
-  ];
+  // Compute distance of each pixel to boardQuad bounding region (in isotropic coords)
+  let bMinIx = bCxIso - 0.45, bMaxIx = bCxIso + 0.45, bMinIy = bCyIso - 0.30, bMaxIy = bCyIso + 0.30;
+  if (boardIsoPts) {
+    bMinIx = Math.min(...boardIsoPts.map(p => p[0]));
+    bMaxIx = Math.max(...boardIsoPts.map(p => p[0]));
+    bMinIy = Math.min(...boardIsoPts.map(p => p[1]));
+    bMaxIy = Math.max(...boardIsoPts.map(p => p[1]));
+  }
 
-  // Expected normalized footprint of a Nemesis Character Board on a 16:9 4K overhead table view
-  const winShapes = [
-    { orient: "horiz", w: 0.165, h: 0.19 },
-    { orient: "vert", w: 0.115, h: 0.26 },
-  ];
+  for (let y = 1; y < gridH - 1; y++) {
+    const iy = (y + 0.5) / gridH;
+    for (let x = 1; x < gridW - 1; x++) {
+      const idx = y * gridW + x;
+      if (pxBlocked[idx] || pxGlare[idx] || pxGmag[idx] >= 8.5) continue;
+      const ix = ((x + 0.5) / gridW) * isoAspect;
+      // Prefer smooth pixels within reach of the main board (inside tabletop, away from outer floor!)
+      const nearBoard = ix >= bMinIx - annulusPad && ix <= bMaxIx + annulusPad
+        && iy >= bMinIy - annulusPad && iy <= bMaxIy + annulusPad;
+      if (!nearBoard) continue;
+      const p = idx * 3;
+      const r = currRgb[p], g = currRgb[p + 1], b = currRgb[p + 2];
+      const bi = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+      binCounts[bi]++;
+      binR[bi] += r;
+      binG[bi] += g;
+      binB[bi] += b;
+      smoothTotal++;
+    }
+  }
 
+  let bestBin = -1, bestBinScore = -1;
+  for (let bi = 0; bi < binCounts.length; bi++) {
+    if (binCounts[bi] <= 0) continue;
+    // Aggregate 3x3x3 neighborhood in 32-step RGB cube so colors near bin borders don't split
+    const br = (bi >> 6) & 7, bg = (bi >> 3) & 7, bb = bi & 7;
+    let sc = 0;
+    for (let dr = -1; dr <= 1; dr++) {
+      const nr = br + dr; if (nr < 0 || nr > 7) continue;
+      for (let dg = -1; dg <= 1; dg++) {
+        const ng = bg + dg; if (ng < 0 || ng > 7) continue;
+        for (let db = -1; db <= 1; db++) {
+          const nb = bb + db; if (nb < 0 || nb > 7) continue;
+          const nbi = (nr << 6) | (ng << 3) | nb;
+          sc += binCounts[nbi] * ((dr === 0 && dg === 0 && db === 0) ? 1.0 : 0.45);
+        }
+      }
+    }
+    if (sc > bestBinScore) { bestBinScore = sc; bestBin = bi; }
+  }
+
+  let tR = 212, tG = 212, tB = 212;
+  if (bestBin >= 0 && smoothTotal >= 20) {
+    const br = (bestBin >> 6) & 7, bg = (bestBin >> 3) & 7, bb = bestBin & 7;
+    let cSum = 0, rSum = 0, gSum = 0, bSum = 0;
+    for (let dr = -1; dr <= 1; dr++) {
+      const nr = br + dr; if (nr < 0 || nr > 7) continue;
+      for (let dg = -1; dg <= 1; dg++) {
+        const ng = bg + dg; if (ng < 0 || ng > 7) continue;
+        for (let db = -1; db <= 1; db++) {
+          const nb = bb + db; if (nb < 0 || nb > 7) continue;
+          const nbi = (nr << 6) | (ng << 3) | nb;
+          cSum += binCounts[nbi];
+          rSum += binR[nbi];
+          gSum += binG[nbi];
+          bSum += binB[nbi];
+        }
+      }
+    }
+    if (cSum > 0) { tR = rSum / cSum; tG = gSum / cSum; tB = bSum / cSum; }
+  }
+  const tableLuma = (tR * 77 + tG * 150 + tB * 29) / 256;
+  const isDarkTable = tableLuma < 115;
+
+  // Build an illumination-adaptive coarse 8x5 local tabletop brightness field so uneven
+  // overhead lamps / camera vignetting across a large table never eat glossy board artwork
+  // on the bright side NOR fail to slice open narrow white gaps between cards on the dim side!
+  const lGridW = 8, lGridH = 5;
+  const localLuma = new Float32Array(lGridW * lGridH).fill(-1);
+  if (!isDarkTable) {
+    for (let ty = 0; ty < lGridH; ty++) {
+      const y0 = Math.floor((ty * gridH) / lGridH);
+      const y1 = Math.floor(((ty + 1) * gridH) / lGridH);
+      for (let tx = 0; tx < lGridW; tx++) {
+        const x0 = Math.floor((tx * gridW) / lGridW);
+        const x1 = Math.floor(((tx + 1) * gridW) / lGridW);
+        const vals = [];
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const idx = y * gridW + x;
+            if (pxBlocked[idx] || pxGlare[idx] || pxGmag[idx] >= 7.5) continue;
+            const luma = pxLuma[idx];
+            // Only sample genuine tabletop-brightness pixels (reject dark clothes/sweaters & clipped 255 glare!)
+            if (luma < tableLuma * 0.78 || luma > Math.min(242, tableLuma * 1.18)) continue;
+            const p = idx * 3;
+            const scale = luma / Math.max(1, tableLuma);
+            const shadeDist = (Math.abs(currRgb[p] - tR * scale)
+              + Math.abs(currRgb[p + 1] - tG * scale)
+              + Math.abs(currRgb[p + 2] - tB * scale)) / 3;
+            if (shadeDist <= 16) vals.push(luma);
+          }
+        }
+        if (vals.length >= 10) {
+          vals.sort((a, b) => a - b);
+          const rawLoc = vals[Math.floor(vals.length * 0.55)];
+          localLuma[ty * lGridW + tx] = Math.max(tableLuma * 0.80, Math.min(Math.min(240, tableLuma * 1.15), rawLoc));
+        }
+      }
+    }
+    // Fill any tile covered entirely by the main board/HUD from nearest populated tile
+    for (let ty = 0; ty < lGridH; ty++) {
+      for (let tx = 0; tx < lGridW; tx++) {
+        if (localLuma[ty * lGridW + tx] >= 0) continue;
+        let bestD = Infinity, bestV = tableLuma;
+        for (let sy = 0; sy < lGridH; sy++) {
+          for (let sx = 0; sx < lGridW; sx++) {
+            const v = localLuma[sy * lGridW + sx];
+            if (v < 0) continue;
+            const d = Math.hypot(sx - tx, sy - ty);
+            if (d < bestD) { bestD = d; bestV = v; }
+          }
+        }
+        localLuma[ty * lGridW + tx] = bestV;
+      }
+    }
+  }
+  const sampleLocalTableLuma = (x, y) => {
+    if (isDarkTable) return tableLuma;
+    const fx = Math.max(0, Math.min(lGridW - 1.001, ((x + 0.5) / gridW) * lGridW - 0.5));
+    const fy = Math.max(0, Math.min(lGridH - 1.001, ((y + 0.5) / gridH) * lGridH - 0.5));
+    const x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const x1 = Math.min(lGridW - 1, x0 + 1), y1 = Math.min(lGridH - 1, y0 + 1);
+    const ux = fx - x0, uy = fy - y0;
+    const top = localLuma[y0 * lGridW + x0] * (1 - ux) + localLuma[y0 * lGridW + x1] * ux;
+    const bot = localLuma[y1 * lGridW + x0] * (1 - ux) + localLuma[y1 * lGridW + x1] * ux;
+    return top * (1 - uy) + bot * uy;
+  };
+
+  // Classify bare tabletop pixels (`pxTable`) vs foreground objects (`pxFg`)
+  const pxTable = new Uint8Array(pxCount);
+  const pxFg = new Uint8Array(pxCount);
+  const pxPrint = new Float32Array(pxCount);
+
+  for (let y = 0; y < gridH; y++) {
+    for (let x = 0; x < gridW; x++) {
+      const idx = y * gridW + x;
+      if (pxBlocked[idx] || pxGlare[idx]) continue;
+      const p = idx * 3;
+      const r = currRgb[p], g = currRgb[p + 1], b = currRgb[p + 2];
+      const luma = pxLuma[idx];
+      let isBareTable = false;
+      if (!isDarkTable) {
+        const locL = sampleLocalTableLuma(x, y);
+        const dist = (Math.abs(r - tR) + Math.abs(g - tG) + Math.abs(b - tB)) / 3;
+        const scale = luma / Math.max(1, tableLuma);
+        const shadeDist = (Math.abs(r - tR * scale) + Math.abs(g - tG * scale) + Math.abs(b - tB * scale)) / 3;
+        // 3-tier illumination-adaptive bare tabletop classifier:
+        // (a) Direct match to dominant tabletop RGB (tolerates slight cool/warm shadow tint shifts);
+        // (b) Tight local-brightness hue match (locL - 14) slices open 1px bare-table gaps even on dim
+        //     sides of the table without eating glossy ceiling-lamp reflections on Character Boards;
+        // (c) Smooth shadowed tabletop (pxGmag < 8.5) separates shaded cards & holders cleanly.
+        if (dist <= 20 && luma >= locL - 28) {
+          isBareTable = true;
+        } else if (luma >= locL - 16 && shadeDist <= 14) {
+          isBareTable = true;
+        } else if (pxGmag[idx] < 8.5 && luma >= locL - 34 && shadeDist <= 18) {
+          isBareTable = true;
+        } else if (pxGmag[idx] < 6.5 && luma >= locL * 0.72 && shadeDist <= 16) {
+          isBareTable = true;
+        }
+      } else {
+        const dist = (Math.abs(r - tR) + Math.abs(g - tG) + Math.abs(b - tB)) / 3;
+        isBareTable = dist <= 18 || (dist <= 24 && pxGmag[idx] < 9.0);
+      }
+      if (isBareTable) {
+        pxTable[idx] = 1;
+      }
+    }
+  }
+
+  // Flood-fill connected tabletop starting from pixels adjacent to boardQuad -> exact convex tabletop hull!
+  // This cleanly bounds round, oval, square, and rectangular tables and rejects off-table floor/clothes/boxes!
+  const pxTableReach = new Uint8Array(pxCount);
+  const bfsQueue = new Int32Array(pxCount);
+  let qHead = 0, qTail = 0;
+  for (let y = 0; y < gridH; y++) {
+    for (let x = 0; x < gridW; x++) {
+      const idx = y * gridW + x;
+      if (!pxTable[idx]) continue;
+      // Seed flood-fill from table pixels within 8 cm of boardQuad (or inside central 60% if no boardQuad)
+      const ix = ((x + 0.5) / gridW) * isoAspect;
+      const iy = (y + 0.5) / gridH;
+      const isSeed = boardIsoPts
+        ? (ix >= bMinIx - cmIso * 10 && ix <= bMaxIx + cmIso * 10 && iy >= bMinIy - cmIso * 10 && iy <= bMaxIy + cmIso * 10)
+        : (x > gridW * 0.2 && x < gridW * 0.8 && y > gridH * 0.2 && y < gridH * 0.8);
+      if (isSeed) {
+        pxTableReach[idx] = 1;
+        bfsQueue[qTail++] = idx;
+      }
+    }
+  }
+  while (qHead < qTail) {
+    const cur = bfsQueue[qHead++];
+    const cx = cur % gridW;
+    const cy = (cur - cx) / gridW;
+    const neighbors = [];
+    if (cx > 0) neighbors.push(cur - 1);
+    if (cx + 1 < gridW) neighbors.push(cur + 1);
+    if (cy > 0) neighbors.push(cur - gridW);
+    if (cy + 1 < gridH) neighbors.push(cur + gridW);
+    for (let i = 0; i < neighbors.length; i++) {
+      const ni = neighbors[i];
+      if (!pxTableReach[ni] && (pxTable[ni] || pxGlare[ni])) {
+        pxTableReach[ni] = 1;
+        bfsQueue[qTail++] = ni;
+      }
+    }
+  }
+
+  // Build convex hull of reachable tabletop + main board corners in isotropic coordinates
+  const hullInput = [];
+  if (boardIsoPts) {
+    for (const p of boardIsoPts) hullInput.push(p);
+  }
+  for (let y = 0; y < gridH; y++) {
+    let leftX = -1, rightX = -1;
+    for (let x = 0; x < gridW; x++) {
+      if (pxTableReach[y * gridW + x]) {
+        if (leftX < 0) leftX = x;
+        rightX = x;
+      }
+    }
+    if (leftX >= 0) {
+      const iy = (y + 0.5) / gridH;
+      hullInput.push([((leftX + 0.5) / gridW) * isoAspect, iy]);
+      if (rightX !== leftX) hullInput.push([((rightX + 0.5) / gridW) * isoAspect, iy]);
+    }
+  }
+  const tableHull = hullInput.length >= 12 ? convexHull2D(hullInput) : null;
+  // Tight 2.2 cm margin keeps flush corner/rim Character Boards inside while excluding off-table
+  // sideboards, game boxes, clothing, and floor outside round or rectangular tables!
+  const hullMargin = cmIso * 2.2;
+
+  const pxInTable = new Uint8Array(pxCount);
+  for (let y = 0; y < gridH; y++) {
+    const iy = (y + 0.5) / gridH;
+    for (let x = 0; x < gridW; x++) {
+      const idx = y * gridW + x;
+      const ix = ((x + 0.5) / gridW) * isoAspect;
+      if (!tableHull || pointInConvexPolygon([ix, iy], tableHull, hullMargin)) {
+        pxInTable[idx] = 1;
+      }
+    }
+  }
+
+  // Mark foreground pixels inside the tabletop hull
+  for (let idx = 0; idx < pxCount; idx++) {
+    if (!pxInTable[idx] || pxBlocked[idx] || pxGlare[idx]) continue;
+    if (!isDarkTable) {
+      if (!pxTable[idx]) pxFg[idx] = 1;
+    } else {
+      // On dark playmats/tables, foreground boards stand out via color difference OR fine print texture
+      if (!pxTable[idx] || pxGmag[idx] >= 8.5) pxFg[idx] = 1;
+    }
+  }
+
+  // On dark tables, bridge tiny 1px smooth interior pixels inside printed Character Boards
+  if (isDarkTable) {
+    const closed = Uint8Array.from(pxFg);
+    for (let y = 1; y < gridH - 1; y++) {
+      for (let x = 1; x < gridW - 1; x++) {
+        const idx = y * gridW + x;
+        if (pxFg[idx] || !pxInTable[idx] || pxBlocked[idx] || pxGlare[idx]) continue;
+        let cnt = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (pxFg[(y + dy) * gridW + (x + dx)]) cnt++;
+          }
+        }
+        if (cnt >= 5) closed[idx] = 1;
+      }
+    }
+    pxFg.set(closed);
+  }
+
+  // Compute internal foreground-only print gradient (NEVER crosses bare-tabletop silhouette edges!)
+  for (let y = 0; y < gridH; y++) {
+    const ym = Math.max(0, y - 1);
+    const yp = Math.min(gridH - 1, y + 1);
+    for (let x = 0; x < gridW; x++) {
+      const idx = y * gridW + x;
+      if (!pxFg[idx]) continue;
+      const xm = Math.max(0, x - 1);
+      const xp = Math.min(gridW - 1, x + 1);
+      const p = idx * 3;
+      const nIdx = [y * gridW + xm, y * gridW + xp, ym * gridW + x, yp * gridW + x];
+      let diffSum = 0, diffCount = 0;
+      for (let k = 0; k < 4; k++) {
+        const ni = nIdx[k];
+        if (!pxFg[ni]) continue;
+        const np = ni * 3;
+        diffSum += (Math.abs(currRgb[p] - currRgb[np])
+          + Math.abs(currRgb[p + 1] - currRgb[np + 1])
+          + Math.abs(currRgb[p + 2] - currRgb[np + 2])) / 3;
+        diffCount++;
+      }
+      if (diffCount >= 2) {
+        const intGrad = diffSum / diffCount;
+        if (intGrad >= 6.0) pxPrint[idx] = Math.min(34, intGrad);
+      }
+    }
+  }
+
+  // 3. Extract 4-connected foreground components inside the tabletop hull.
+  // First label un-eroded blobs (preserving boards with specular glare holes like bright portraits/pods).
+  // Then ONLY for oversized merged blobs (> 330 cm^2, e.g. a Character Board bridged by 1px to an
+  // adjacent card/holder), snap thin 1px bridges via 1px core erosion + label regrowth!
+  const pxBlobId = new Int32Array(pxCount);
+  const rawBlobs = [];
+  let nextBlobId = 1;
+  for (let start = 0; start < pxCount; start++) {
+    if (!pxFg[start] || pxBlobId[start] !== 0) continue;
+    const blobId = nextBlobId++;
+    qHead = 0;
+    qTail = 0;
+    pxBlobId[start] = blobId;
+    bfsQueue[qTail++] = start;
+    const pixels = [];
+    while (qHead < qTail) {
+      const cur = bfsQueue[qHead++];
+      pixels.push(cur);
+      const cx = cur % gridW;
+      const cy = (cur - cx) / gridW;
+      if (cx > 0 && pxFg[cur - 1] && pxBlobId[cur - 1] === 0) { pxBlobId[cur - 1] = blobId; bfsQueue[qTail++] = cur - 1; }
+      if (cx + 1 < gridW && pxFg[cur + 1] && pxBlobId[cur + 1] === 0) { pxBlobId[cur + 1] = blobId; bfsQueue[qTail++] = cur + 1; }
+      if (cy > 0 && pxFg[cur - gridW] && pxBlobId[cur - gridW] === 0) { pxBlobId[cur - gridW] = blobId; bfsQueue[qTail++] = cur - gridW; }
+      if (cy + 1 < gridH && pxFg[cur + gridW] && pxBlobId[cur + gridW] === 0) { pxBlobId[cur + gridW] = blobId; bfsQueue[qTail++] = cur + gridW; }
+    }
+    rawBlobs.push({ id: blobId, pixels });
+  }
+
+  // Selectively split oversized merged blobs (> 330 cm^2, e.g. a board bridged by 1px to adjacent cards)
+  // via 1px bridge opening — ONLY commit the split if genuine Character Board cores (>= 90 cm^2) survive!
+  if (!isDarkTable) {
+    for (const rb of rawBlobs) {
+      if (rb.pixels.length * cellAreaCm2 <= 330) continue;
+      // Mark core pixels strictly inside this blob (all 4 cardinal neighbors belong to rb.id)
+      const coreSet = new Set();
+      for (let i = 0; i < rb.pixels.length; i++) {
+        const idx = rb.pixels[i];
+        const x = idx % gridW;
+        const y = (idx - x) / gridW;
+        const lOk = x === 0 || pxBlobId[idx - 1] === rb.id;
+        const rOk = x === gridW - 1 || pxBlobId[idx + 1] === rb.id;
+        const uOk = y === 0 || pxBlobId[idx - gridW] === rb.id;
+        const dOk = y === gridH - 1 || pxBlobId[idx + gridW] === rb.id;
+        if (lOk && rOk && uOk && dOk) coreSet.add(idx);
+      }
+      // Label connected components of coreSet
+      const subLabels = new Map();
+      const subSizes = [];
+      for (const seedIdx of coreSet) {
+        if (subLabels.has(seedIdx)) continue;
+        const subId = nextBlobId++;
+        qHead = 0;
+        qTail = 0;
+        subLabels.set(seedIdx, subId);
+        bfsQueue[qTail++] = seedIdx;
+        let sz = 0;
+        while (qHead < qTail) {
+          const cur = bfsQueue[qHead++];
+          sz++;
+          const cx = cur % gridW;
+          const cy = (cur - cx) / gridW;
+          if (cx > 0 && coreSet.has(cur - 1) && !subLabels.has(cur - 1)) { subLabels.set(cur - 1, subId); bfsQueue[qTail++] = cur - 1; }
+          if (cx + 1 < gridW && coreSet.has(cur + 1) && !subLabels.has(cur + 1)) { subLabels.set(cur + 1, subId); bfsQueue[qTail++] = cur + 1; }
+          if (cy > 0 && coreSet.has(cur - gridW) && !subLabels.has(cur - gridW)) { subLabels.set(cur - gridW, subId); bfsQueue[qTail++] = cur - gridW; }
+          if (cy + 1 < gridH && coreSet.has(cur + gridW) && !subLabels.has(cur + gridW)) { subLabels.set(cur + gridW, subId); bfsQueue[qTail++] = cur + gridW; }
+        }
+        subSizes.push({ subId, sz });
+      }
+      // Only commit the split if at least 1 substantial board core (>= 90 cm^2) survived erosion!
+      if (subSizes.some(s => s.sz * cellAreaCm2 >= 90) && subSizes.length >= 2) {
+        // Assign core pixels to their new sub-IDs, clear old rb.id on border pixels, then grow 1px back!
+        for (let i = 0; i < rb.pixels.length; i++) {
+          const idx = rb.pixels[i];
+          pxBlobId[idx] = subLabels.get(idx) || 0;
+        }
+        // Grow sub-IDs back 1px into unassigned rb pixels
+        const regrown = new Map();
+        for (let i = 0; i < rb.pixels.length; i++) {
+          const idx = rb.pixels[i];
+          if (pxBlobId[idx] !== 0) continue;
+          const x = idx % gridW;
+          const y = (idx - x) / gridW;
+          const nb = (x > 0 && subLabels.get(idx - 1))
+            || (x + 1 < gridW && subLabels.get(idx + 1))
+            || (y > 0 && subLabels.get(idx - gridW))
+            || (y + 1 < gridH && subLabels.get(idx + gridW))
+            || 0;
+          if (nb) regrown.set(idx, nb);
+        }
+        for (const [idx, id] of regrown) pxBlobId[idx] = id;
+      }
+    }
+  }
+
+  // Gather pixels & PCA statistics per labeled blob
+  const blobMap = new Map();
+  for (let idx = 0; idx < pxCount; idx++) {
+    const id = pxBlobId[idx];
+    if (!id) continue;
+    let entry = blobMap.get(id);
+    if (!entry) {
+      entry = { id, pixels: [], sumX: 0, sumY: 0, printHits: 0, printSum: 0 };
+      blobMap.set(id, entry);
+    }
+    entry.pixels.push(idx);
+    const cx = idx % gridW;
+    const cy = (idx - cx) / gridW;
+    entry.sumX += ((cx + 0.5) / gridW) * isoAspect;
+    entry.sumY += (cy + 0.5) / gridH;
+    const pr = pxPrint[idx];
+    if (pr > 0) { entry.printHits++; entry.printSum += pr; }
+  }
+
+  const blobs = [];
+  for (const entry of blobMap.values()) {
+    const pixels = entry.pixels;
+    const areaCm2 = pixels.length * cellAreaCm2;
+    // Single Nemesis card is ~55 cm^2; a Nemesis Character Board is ~216 cm^2!
+    if (areaCm2 < 105) continue;
+    const printRatio = entry.printHits / pixels.length;
+    if (printRatio < 0.16) continue;
+    const mx = entry.sumX / pixels.length;
+    const my = entry.sumY / pixels.length;
+    let cxx = 0, cyy = 0, cxy = 0;
+    for (let i = 0; i < pixels.length; i++) {
+      const cur = pixels[i];
+      const cx = cur % gridW;
+      const cy = (cur - cx) / gridW;
+      const dx = ((cx + 0.5) / gridW) * isoAspect - mx;
+      const dy = (cy + 0.5) / gridH - my;
+      cxx += dx * dx;
+      cyy += dy * dy;
+      cxy += dx * dy;
+    }
+    cxx /= pixels.length;
+    cyy /= pixels.length;
+    cxy /= pixels.length;
+    const pcaTheta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+    blobs.push({
+      id: entry.id,
+      pixels,
+      areaCm2,
+      mx,
+      my,
+      pcaTheta,
+      printRatio,
+      meanPrint: entry.printHits > 0 ? entry.printSum / entry.printHits : 0,
+    });
+  }
+  if (!blobs.length) return [];
+
+  const isoToGridX = ix => Math.floor((ix / isoAspect) * gridW);
+  const isoToGridY = iy => Math.floor(iy * gridH);
+
+  // Precompute normalized sampling points for oriented 18x12 cm rectangle scoring
+  const intSamples = [];
+  for (let iy = 0; iy < 6; iy++) {
+    const v = ((iy + 0.5) / 6 - 0.5) * 0.90;
+    const qy = iy < 3 ? 0 : 1;
+    for (let ix = 0; ix < 9; ix++) {
+      const u = ((ix + 0.5) / 9 - 0.5) * 0.90;
+      const qx = ix < 4 ? 0 : (ix > 4 ? 1 : -1);
+      intSamples.push([u, v, qx >= 0 ? (qy * 2 + qx) : -1, ix, iy]);
+    }
+  }
+  const haloSamples = [];
+  for (let i = 0; i < 9; i++) {
+    const u = ((i + 0.5) / 9 - 0.5) * 1.02;
+    haloSamples.push([u, -0.58], [u, 0.58]);
+  }
+  for (let i = 0; i < 5; i++) {
+    const v = ((i + 0.5) / 5 - 0.5) * 0.94;
+    haloSamples.push([-0.58, v], [0.58, v]);
+  }
+  const edgeSamples = [];
+  for (let i = 0; i < 8; i++) {
+    const u = ((i + 0.5) / 8 - 0.5) * 0.86;
+    edgeSamples.push([u, -0.50, 0], [u, 0.50, 0]);
+  }
+  for (let i = 0; i < 4; i++) {
+    const v = ((i + 0.5) / 4 - 0.5) * 0.80;
+    edgeSamples.push([-0.50, v, 1], [0.50, v, 1]);
+  }
+
+  const evalOrientedRect = (cxIso, cyIso, thetaRad, targetBlobId) => {
+    const cosT = Math.cos(thetaRad);
+    const sinT = Math.sin(thetaRad);
+    let inBounds = 0, valid = 0, blocked = 0, glare = 0, fgHits = 0, tableHits = 0;
+    let printHits = 0, printSum = 0;
+    const qValid = [0, 0, 0, 0];
+    const qFg = [0, 0, 0, 0];
+    const qPrint = [0, 0, 0, 0];
+    const colFg = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const colValid = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const rowFg = [0, 0, 0, 0, 0, 0];
+    const rowValid = [0, 0, 0, 0, 0, 0];
+
+    for (let i = 0; i < intSamples.length; i++) {
+      const u = intSamples[i][0] * coreW;
+      const v = intSamples[i][1] * coreH;
+      const q = intSamples[i][2];
+      const ix = intSamples[i][3];
+      const iy = intSamples[i][4];
+      const gx = isoToGridX(cxIso + u * cosT - v * sinT);
+      const gy = isoToGridY(cyIso + u * sinT + v * cosT);
+      if (gx < 0 || gx >= gridW || gy < 0 || gy >= gridH) continue;
+      inBounds++;
+      const idx = gy * gridW + gx;
+      if (pxBlocked[idx]) { blocked++; continue; }
+      valid++;
+      if (pxGlare[idx]) { glare++; continue; }
+      // Strictly score pixels belonging to THIS connected blob so the fitted rectangle can NEVER
+      // jump across a white gap onto neighboring loose cards (prevents 90-deg flips & card-cluster FPs!)
+      const isFg = pxBlobId[idx] === targetBlobId ? 1 : 0;
+      const isTbl = pxTable[idx];
+      const pr = isFg ? pxPrint[idx] : 0;
+      if (isFg) fgHits++;
+      if (isTbl) tableHits++;
+      if (pr > 0) { printHits++; printSum += pr; }
+      colValid[ix]++;
+      rowValid[iy]++;
+      if (isFg) { colFg[ix]++; rowFg[iy]++; }
+      if (q >= 0) {
+        qValid[q]++;
+        if (isFg) qFg[q]++;
+        if (pr > 0) qPrint[q]++;
+      }
+    }
+
+    const total = intSamples.length;
+    if (inBounds < total * 0.78 || blocked > inBounds * 0.14 || glare > inBounds * 0.16 || valid < inBounds * 0.72) {
+      return null;
+    }
+    const fgRatio = fgHits / valid;
+    const tableRatio = tableHits / valid;
+    const printRatio = printHits / valid;
+    const meanPrint = printHits > 0 ? printSum / printHits : 0;
+    if (fgRatio < 0.60 || printRatio < 0.22 || meanPrint < 9.0) return null;
+    if (!isDarkTable && tableRatio > 0.30) return null;
+
+    // Reject rows of short 8.8 cm cards (empty outer rows), 90-deg flipped boxes sticking into bare table,
+    // and pairs of loose cards with a bare-table gap slicing through the interior!
+    let splitPenalty = 1.0;
+    if (!isDarkTable) {
+      let innerGaps = 0;
+      for (let c = 1; c <= 7; c++) {
+        if (colValid[c] >= 4 && (colFg[c] / colValid[c]) < 0.48) innerGaps++;
+      }
+      for (let r = 1; r <= 4; r++) {
+        if (rowValid[r] >= 6 && (rowFg[r] / rowValid[r]) < 0.48) innerGaps++;
+      }
+      if (innerGaps >= 2) return null;
+      if (innerGaps === 1) splitPenalty *= 0.50;
+
+      // Outer border rows/cols normally carry board cardboard (soft penalty preserves boards with
+      // ceiling-lamp glare on one corner like glossy light banners, while penalizing short card strips!)
+      let emptyBorderSides = 0;
+      for (const c of [0, 8]) {
+        if (colValid[c] >= 4 && (colFg[c] / colValid[c]) < 0.36) emptyBorderSides++;
+      }
+      for (const r of [0, 5]) {
+        if (rowValid[r] >= 6 && (rowFg[r] / rowValid[r]) < 0.36) emptyBorderSides++;
+      }
+      if (emptyBorderSides >= 3) return null;
+      if (emptyBorderSides === 2) splitPenalty *= 0.70;
+      else if (emptyBorderSides === 1) splitPenalty *= 0.84;
+    }
+
+    let quadsSolid = 0, quadsPrinted = 0, minQuadFg = 1;
+    for (let q = 0; q < 4; q++) {
+      if (qValid[q] < 4) continue;
+      const qf = qFg[q] / qValid[q];
+      const qp = qPrint[q] / qValid[q];
+      if (qf < minQuadFg) minQuadFg = qf;
+      if (qf >= 0.56) quadsSolid++;
+      if (qf >= 0.48 && qp >= 0.14) quadsPrinted++;
+    }
+    if (quadsSolid < 3 || quadsPrinted < 3) return null;
+
+    // Outer halo ring contrast: clean bare tabletop just outside the 4 sides locks angle & center sharply!
+    let haloValid = 0, haloFg = 0, haloPrint = 0;
+    for (let i = 0; i < haloSamples.length; i++) {
+      const u = haloSamples[i][0] * coreW;
+      const v = haloSamples[i][1] * coreH;
+      const gx = isoToGridX(cxIso + u * cosT - v * sinT);
+      const gy = isoToGridY(cyIso + u * sinT + v * cosT);
+      if (gx < 0 || gx >= gridW || gy < 0 || gy >= gridH) continue;
+      const idx = gy * gridW + gx;
+      if (pxBlocked[idx] || pxGlare[idx]) continue;
+      haloValid++;
+      if (pxBlobId[idx] === targetBlobId) {
+        haloFg++;
+        if (pxPrint[idx] > 0) haloPrint++;
+      }
+    }
+    const haloFgRatio = haloValid >= 6 ? haloFg / haloValid : 0;
+    const haloPrintRatio = haloValid >= 6 ? haloPrint / haloValid : 0;
+
+    // Perimeter border Sobel alignment perpendicular to the 4 sides
+    let borderAlign = 0, borderCount = 0;
+    for (let i = 0; i < edgeSamples.length; i++) {
+      const u = edgeSamples[i][0] * coreW;
+      const v = edgeSamples[i][1] * coreH;
+      const isVertEdge = edgeSamples[i][2] === 1;
+      const gx = isoToGridX(cxIso + u * cosT - v * sinT);
+      const gy = isoToGridY(cyIso + u * sinT + v * cosT);
+      if (gx < 0 || gx >= gridW || gy < 0 || gy >= gridH) continue;
+      const idx = gy * gridW + gx;
+      if (pxBlocked[idx] || pxGlare[idx]) continue;
+      const sx = pxSobelX[idx], sy = pxSobelY[idx];
+      const normComp = isVertEdge ? Math.abs(sx * cosT + sy * sinT) : Math.abs(-sx * sinT + sy * cosT);
+      const tangComp = isVertEdge ? Math.abs(-sx * sinT + sy * cosT) : Math.abs(sx * cosT + sy * sinT);
+      borderAlign += Math.max(0, normComp - tangComp * 0.45);
+      borderCount++;
+    }
+    const meanBorder = borderCount > 0 ? Math.min(35, borderAlign / borderCount) : 0;
+
+    // Strictly neutral radial facing guard: NEVER biases rectangular corner seats (flat 1.0 for absFacing >= 0.30),
+    // only gently penalizes truly sideways 90-deg-flipped orientations (absFacing < 0.30, >72 deg off-facing)!
+    const vInX = bCxIso - cxIso;
+    const vInY = bCyIso - cyIso;
+    const vLen = Math.hypot(vInX, vInY) || 1;
+    const absFacing = Math.abs((sinT * vInX - cosT * vInY) / vLen);
+    const facingFactor = absFacing < 0.30 ? (0.68 + (absFacing / 0.30) * 0.32) : 1.0;
+
+    const cleanFill = fgRatio * fgRatio * Math.pow(Math.max(0, 1 - tableRatio), 1.8);
+    const compactness = Math.max(0.35, 1.0 + (fgRatio - haloFgRatio) * 1.20 + (printRatio - haloPrintRatio) * 0.55);
+    const quadBonus = 0.65 + 0.08 * quadsSolid + 0.07 * quadsPrinted + 0.18 * minQuadFg;
+    const edgeBonus = 1.0 + (meanBorder / 35) * 0.45;
+    const baseSignal = (printRatio * meanPrint * 12.0 + fgRatio * 55.0) * cleanFill;
+    const score = baseSignal * compactness * quadBonus * edgeBonus * splitPenalty * facingFactor;
+
+    return { cxIso, cyIso, thetaRad, score, fgRatio, printRatio };
+  };
+
+  // 4. Fit exact oriented Character Board(s) to every surviving foreground blob!
+  const DEG = Math.PI / 180;
   const candidates = [];
-  for (const sec of sectors) {
-    let best = null;
-    for (const shape of winShapes) {
-      // Mid-left / mid-right boards are sideways; top/bottom corners are usually horizontal (still test both!)
-      const winW = Math.min(shape.w, Math.max(0.09, sec.x1 - sec.x0));
-      const winH = Math.min(shape.h, Math.max(0.14, sec.y1 - sec.y0));
-      const gw = Math.max(4, Math.round(winW * gridW));
-      const gh = Math.max(4, Math.round(winH * gridH));
-      const sx0 = Math.max(0, Math.floor(sec.x0 * gridW));
-      const sx1 = Math.max(sx0, Math.min(gridW - gw, Math.ceil(sec.x1 * gridW) - gw));
-      const sy0 = Math.max(0, Math.floor(sec.y0 * gridH));
-      const sy1 = Math.max(sy0, Math.min(gridH - gh, Math.ceil(sec.y1 * gridH) - gh));
 
-      for (let gy = sy0; gy <= sy1; gy += 1) {
-        for (let gx = sx0; gx <= sx1; gx += 1) {
-          let total = 0, valid = 0, blocked = 0, glare = 0, dark = 0, printHits = 0, printSum = 0;
-          for (let y = gy; y < gy + gh; y++) {
-            const rowOff = y * gridW;
-            for (let x = gx; x < gx + gw; x++) {
-              total++;
-              const idx = rowOff + x;
-              if (pxBlocked[idx]) { blocked++; continue; }
-              valid++;
-              if (pxGlare[idx]) { glare++; continue; }
-              if (pxDark[idx]) dark++;
-              const pr = pxPrint[idx];
-              if (pr > 0) { printHits++; printSum += pr; }
-            }
-          }
-          if (total < 16 || blocked > total * 0.25 || glare > total * 0.14 || valid < total * 0.65) continue;
-          const darkRatio = dark / valid;
-          const printRatio = printHits / valid;
-          const meanPrint = printHits > 0 ? printSum / printHits : 0;
-          // Must have substantial printed cardboard (not blank white table, not flat dark floor/jeans!)
-          if (darkRatio < 0.22 || printRatio < 0.20 || meanPrint < 13.0) continue;
-          // Prefer natural orientation for each table edge slightly on close ties
-          const naturalBonus = (sec.vPos === "mid" ? (shape.orient === "vert" ? 1.15 : 0.92) : (shape.orient === "horiz" ? 1.12 : 0.95));
-          // Slight penalty for extreme outer border frames where floor/box edges sit
-          const cx = (gx + gw / 2) / gridW;
-          const edgePenalty = (cx < 0.05 || cx > 0.94) ? 0.78 : 1.0;
-          const score = (printSum * 0.7 + printHits * 6.5) * naturalBonus * edgePenalty;
-          if (!best || score > best.score) {
-            best = {
-              label: sec.label,
-              orient: shape.orient,
-              side: sec.side,
-              vPos: sec.vPos,
-              x0: Math.max(0, gx / gridW - 0.008),
-              y0: Math.max(0, gy / gridH - 0.01),
-              cw: Math.min(1, gw / gridW + 0.016),
-              ch: Math.min(1, gh / gridH + 0.02),
-              score,
-            };
-          }
+  const fitFromSeed = (seedCxIso, seedCyIso, targetBlobId, preferredTheta = null) => {
+    const testAngles = [];
+    for (let deg = 0; deg < 180; deg += 10) testAngles.push(deg * DEG);
+    if (preferredTheta !== null) {
+      testAngles.push(preferredTheta, preferredTheta + Math.PI * 0.5);
+    }
+    let bestCoarse = null;
+    for (const ang of testAngles) {
+      const r = evalOrientedRect(seedCxIso, seedCyIso, ang, targetBlobId);
+      if (r && (!bestCoarse || r.score > bestCoarse.score)) bestCoarse = r;
+    }
+    if (!bestCoarse) return null;
+
+    let bestMed = bestCoarse;
+    const stepPos1 = coreH * 0.18;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const tx = bestCoarse.cxIso + dx * stepPos1;
+        const ty = bestCoarse.cyIso + dy * stepPos1;
+        for (let dDeg = -9; dDeg <= 9; dDeg += 3) {
+          const r = evalOrientedRect(tx, ty, bestCoarse.thetaRad + dDeg * DEG, targetBlobId);
+          if (r && r.score > bestMed.score) bestMed = r;
         }
       }
     }
 
-    if (best) {
-      let rotDeg = 0;
-      if (best.orient === "horiz") {
-        rotDeg = (best.y0 + best.ch / 2 < (bMinY + bMaxY) / 2) ? 180 : 0;
-      } else {
-        // On a 16:9 overhead view, left-side player boards have top banner facing right toward the board ->
-        // rotating -90 deg CCW puts the top banner upright at the top! Right-side boards -> +90 deg CW.
-        rotDeg = best.side === "right" ? 90 : -90;
+    let bestFine = bestMed;
+    const stepPos2 = coreH * 0.07;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const tx = bestMed.cxIso + dx * stepPos2;
+        const ty = bestMed.cyIso + dy * stepPos2;
+        for (let dDeg = -3; dDeg <= 3; dDeg += 1) {
+          const r = evalOrientedRect(tx, ty, bestMed.thetaRad + dDeg * DEG, targetBlobId);
+          if (r && r.score > bestFine.score) bestFine = r;
+        }
       }
-      if (cameraFlipped180) {
-        rotDeg = ((rotDeg + 180 + 540) % 360) - 180;
-      }
-      // Clamp crop cleanly inside [0..1]
-      const cw = Math.min(best.cw, 1 - best.x0);
-      const ch = Math.min(best.ch, 1 - best.y0);
-      // Verify the crop isn't purely dark floor on dark tables
-      if (whiteTableLuma > 80 || best.score > 450) {
-        candidates.push({
-          label: best.label,
-          x0: best.x0,
-          y0: best.y0,
-          cw,
-          ch,
-          rotationDeg: rotDeg,
-          score: best.score,
+    }
+    return bestFine;
+  };
+
+  for (const blob of blobs) {
+    const blobSeeds = [];
+    if (blob.areaCm2 <= 245) {
+      // Pure isolated Character Board: test PCA centroid + small offsets in case specular glare shifted centroid
+      blobSeeds.push({ cxIso: blob.mx, cyIso: blob.my, theta: blob.pcaTheta });
+      const off = coreH * 0.22;
+      blobSeeds.push(
+        { cxIso: blob.mx - off, cyIso: blob.my, theta: blob.pcaTheta },
+        { cxIso: blob.mx + off, cyIso: blob.my, theta: blob.pcaTheta },
+        { cxIso: blob.mx, cyIso: blob.my - off, theta: blob.pcaTheta },
+        { cxIso: blob.mx, cyIso: blob.my + off, theta: blob.pcaTheta },
+      );
+    } else {
+      // Character Board touching 1+ adjacent cards or merged cluster:
+      // sub-sample interior grid centers across the blob so the true board center is ALWAYS tested!
+      blobSeeds.push({ cxIso: blob.mx, cyIso: blob.my, theta: blob.pcaTheta });
+      const step = Math.max(2, Math.round((coreH * 0.38) * gridH));
+      const seen = new Set();
+      for (let i = 0; i < blob.pixels.length; i++) {
+        const cur = blob.pixels[i];
+        const x = cur % gridW;
+        const y = (cur - x) / gridW;
+        const key = `${Math.floor(x / step)},${Math.floor(y / step)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        blobSeeds.push({
+          cxIso: ((x + 0.5) / gridW) * isoAspect,
+          cyIso: (y + 0.5) / gridH,
+          theta: blob.pcaTheta,
         });
       }
     }
+
+    for (const s of blobSeeds) {
+      const fit = fitFromSeed(s.cxIso, s.cyIso, blob.id, s.theta);
+      if (!fit || fit.score < 110) continue;
+
+      // 5. Continuous 180-deg upright disambiguation via board-inward radial normal:
+      // eUp(theta) = (+sin(theta), -cos(theta)) faces the main game board center (bCxIso, bCyIso)!
+      let theta = fit.thetaRad;
+      const vInX = bCxIso - fit.cxIso;
+      const vInY = bCyIso - fit.cyIso;
+      const dotIn = Math.sin(theta) * vInX + (-Math.cos(theta)) * vInY;
+      if (dotIn < 0) theta += Math.PI;
+
+      let rotDeg = ((-theta) * 180) / Math.PI;
+      while (rotDeg <= -180) rotDeg += 360;
+      while (rotDeg > 180) rotDeg -= 360;
+      rotDeg = Math.round(rotDeg * 10) / 10;
+      if (Object.is(rotDeg, -0)) rotDeg = 0;
+
+      const bwIso = coreW * 1.24;
+      const bhIso = coreH * 1.24;
+      const cx = Math.max(0.01, Math.min(0.99, fit.cxIso / isoAspect));
+      const cy = Math.max(0.01, Math.min(0.99, fit.cyIso));
+
+      const cosR = Math.abs(Math.cos(theta));
+      const sinR = Math.abs(Math.sin(theta));
+      const aabbW = (bwIso * cosR + bhIso * sinR) / isoAspect;
+      const aabbH = bwIso * sinR + bhIso * cosR;
+      const x0 = Math.max(0, cx - aabbW / 2);
+      const y0 = Math.max(0, cy - aabbH / 2);
+      const cw = Math.min(1 - x0, Math.min(1, cx + aabbW / 2) - x0);
+      const ch = Math.min(1 - y0, Math.min(1, cy + aabbH / 2) - y0);
+
+      const azDeg = (Math.atan2(fit.cyIso - bCyIso, fit.cxIso - bCxIso) * 180) / Math.PI;
+      let compass = "LEFT";
+      if (azDeg >= -112.5 && azDeg < -67.5) compass = "TOP";
+      else if (azDeg >= -67.5 && azDeg < -22.5) compass = "TOP-RIGHT";
+      else if (azDeg >= -22.5 && azDeg < 22.5) compass = "RIGHT";
+      else if (azDeg >= 22.5 && azDeg < 67.5) compass = "BOTTOM-RIGHT";
+      else if (azDeg >= 67.5 && azDeg < 112.5) compass = "BOTTOM";
+      else if (azDeg >= 112.5 && azDeg < 157.5) compass = "BOTTOM-LEFT";
+      else if (azDeg >= -157.5 && azDeg < -112.5) compass = "TOP-LEFT";
+
+      candidates.push({
+        label: compass,
+        compass,
+        azDeg,
+        theta,
+        cx,
+        cy,
+        cxIso: fit.cxIso,
+        cyIso: fit.cyIso,
+        bwIso,
+        bhIso,
+        x0,
+        y0,
+        cw,
+        ch,
+        rotationDeg: rotDeg,
+        score: fit.score,
+      });
+    }
   }
 
-  // Deduplicate overlapping crops (IoU > 0.35)
+  // Exact oriented-rectangle overlap deduplication
+  const orientedOverlapRatio = (a, b) => {
+    const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
+    const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
+    const halfW = coreW * 0.54;
+    const halfH = coreH * 0.54;
+    let hits = 0;
+    for (let iy = 0; iy < 5; iy++) {
+      const v = ((iy + 0.5) / 5 - 0.5) * coreH;
+      for (let ix = 0; ix < 5; ix++) {
+        const u = ((ix + 0.5) / 5 - 0.5) * coreW;
+        const px = a.cxIso + u * cosA - v * sinA;
+        const py = a.cyIso + u * sinA + v * cosA;
+        const dx = px - b.cxIso;
+        const dy = py - b.cyIso;
+        const bu = dx * cosB + dy * sinB;
+        const bv = -dx * sinB + dy * cosB;
+        if (Math.abs(bu) <= halfW && Math.abs(bv) <= halfH) hits++;
+      }
+    }
+    return hits / 25;
+  };
+
   candidates.sort((a, b) => b.score - a.score);
+  const topScore = candidates[0]?.score || 0;
+  const minAcceptedScore = Math.max(110, topScore * 0.36);
   const kept = [];
+  const minCenterDist = coreH * 1.02;
   for (const cand of candidates) {
-    const dup = kept.some(k => {
-      const ix0 = Math.max(cand.x0, k.x0);
-      const iy0 = Math.max(cand.y0, k.y0);
-      const ix1 = Math.min(cand.x0 + cand.cw, k.x0 + k.cw);
-      const iy1 = Math.min(cand.y0 + cand.ch, k.y0 + k.ch);
-      if (ix1 <= ix0 || iy1 <= iy0) return false;
-      const inter = (ix1 - ix0) * (iy1 - iy0);
-      const union = cand.cw * cand.ch + k.cw * k.ch - inter;
-      return union > 0 && inter / union > 0.35;
-    });
+    if (cand.score < minAcceptedScore) break;
+    const dup = kept.some(k =>
+      Math.hypot(cand.cxIso - k.cxIso, cand.cyIso - k.cyIso) < minCenterDist
+      || orientedOverlapRatio(cand, k) >= 0.18
+      || orientedOverlapRatio(k, cand) >= 0.18
+    );
     if (!dup) kept.push(cand);
     if (kept.length >= maxBoards) break;
   }
 
-  const order = new Map(["TOP-LEFT", "LEFT", "BOTTOM-LEFT", "TOP-RIGHT", "RIGHT", "BOTTOM-RIGHT"].map((k, i) => [k, i]));
-  kept.sort((a, b) => (order.get(a.label) ?? 99) - (order.get(b.label) ?? 99));
-  return kept;
+  const cwOrder = az => ((az + 157.5 + 360) % 360);
+  kept.sort((a, b) => cwOrder(a.azDeg) - cwOrder(b.azDeg));
+
+  const labelTotals = new Map();
+  for (const k of kept) labelTotals.set(k.compass, (labelTotals.get(k.compass) || 0) + 1);
+  const labelSeen = new Map();
+  return kept.map(k => {
+    const total = labelTotals.get(k.compass) || 1;
+    const idx = (labelSeen.get(k.compass) || 0) + 1;
+    labelSeen.set(k.compass, idx);
+    return {
+      label: total > 1 ? `${k.compass} #${idx}` : k.compass,
+      cx: k.cx,
+      cy: k.cy,
+      bwIso: k.bwIso,
+      bhIso: k.bhIso,
+      x0: k.x0,
+      y0: k.y0,
+      cw: k.cw,
+      ch: k.ch,
+      rotationDeg: k.rotationDeg,
+      score: Math.round(k.score * 10) / 10,
+    };
+  });
 }
 
 // Render a crisp native-4K "Occupied Rooms + Upright Player Boards Close-Up Contact Sheet" JPEG!
@@ -1860,7 +2660,9 @@ export function buildOccupiedRoomsCloseUpJpeg(
     return null;
   }
   const safeRoomIds = Array.isArray(roomIds) ? roomIds : [];
-  const safeBoards = Array.isArray(playerBoardCrops) ? playerBoardCrops.filter(b => b && b.cw > 0.04 && b.ch > 0.05).slice(0, 6) : [];
+  const safeBoards = Array.isArray(playerBoardCrops)
+    ? playerBoardCrops.filter(b => b && ((b.bwIso > 0.04 && b.bhIso > 0.04) || (b.cw > 0.04 && b.ch > 0.05))).slice(0, 6)
+    : [];
   if (!safeRoomIds.length && !safeBoards.length) {
     return null;
   }
@@ -1958,17 +2760,7 @@ export function buildOccupiedRoomsCloseUpJpeg(
     const row = Math.floor(idx / boardCols);
     const dx = pad + col * (boardTileW + pad);
     const dy = roomsH + pad + row * (boardTileH + headerH + pad);
-    const sx = Math.max(0, Math.round(bCrop.x0 * bitmap.width));
-    const sy = Math.max(0, Math.round(bCrop.y0 * bitmap.height));
-    const sw = Math.max(32, Math.min(bitmap.width - sx, Math.round(bCrop.cw * bitmap.width)));
-    const sh = Math.max(32, Math.min(bitmap.height - sy, Math.round(bCrop.ch * bitmap.height)));
     const rotRad = ((Number(bCrop.rotationDeg) || 0) * Math.PI) / 180;
-    const quarterTurn = Math.abs(Math.round((Number(bCrop.rotationDeg) || 0) / 90)) % 2 === 1;
-    const effW = quarterTurn ? sh : sw;
-    const effH = quarterTurn ? sw : sh;
-    const fitScale = Math.min(boardTileW / effW, boardTileH / effH);
-    const drawW = sw * fitScale;
-    const drawH = sh * fitScale;
 
     ctx.fillStyle = "#1c1528";
     ctx.fillRect(dx, dy, boardTileW, headerH);
@@ -1978,9 +2770,45 @@ export function buildOccupiedRoomsCloseUpJpeg(
     ctx.clip();
     ctx.fillStyle = "#0b0e14";
     ctx.fillRect(dx, dy + headerH, boardTileW, boardTileH);
-    ctx.translate(dx + boardTileW / 2, dy + headerH + boardTileH / 2);
-    if (rotRad) ctx.rotate(rotRad);
-    ctx.drawImage(bitmap, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+
+    if (Number.isFinite(bCrop.cx) && Number.isFinite(bCrop.cy) && Number.isFinite(bCrop.bwIso) && Number.isFinite(bCrop.bhIso)) {
+      // Exact continuous arbitrary-angle affine crop: works at ANY angle (-180..+180 deg) with zero clipped corners!
+      const cxPx = bCrop.cx * bitmap.width;
+      const cyPx = bCrop.cy * bitmap.height;
+      const bwPx = Math.max(32, bCrop.bwIso * bitmap.height);
+      const bhPx = Math.max(32, bCrop.bhIso * bitmap.height);
+      const fitScale = Math.min(boardTileW / bwPx, boardTileH / bhPx);
+      const cosA = Math.abs(Math.cos(rotRad));
+      const sinA = Math.abs(Math.sin(rotRad));
+      const halfSrcW = (bwPx * cosA + bhPx * sinA) * 0.54;
+      const halfSrcH = (bwPx * sinA + bhPx * cosA) * 0.54;
+      const srcX0 = Math.max(0, Math.floor(cxPx - halfSrcW));
+      const srcY0 = Math.max(0, Math.floor(cyPx - halfSrcH));
+      const srcX1 = Math.min(bitmap.width, Math.ceil(cxPx + halfSrcW));
+      const srcY1 = Math.min(bitmap.height, Math.ceil(cyPx + halfSrcH));
+      const srcW = Math.max(1, srcX1 - srcX0);
+      const srcH = Math.max(1, srcY1 - srcY0);
+
+      ctx.translate(dx + boardTileW / 2, dy + headerH + boardTileH / 2);
+      ctx.scale(fitScale, fitScale);
+      if (rotRad) ctx.rotate(rotRad);
+      ctx.drawImage(bitmap, srcX0, srcY0, srcW, srcH, srcX0 - cxPx, srcY0 - cyPx, srcW, srcH);
+    } else {
+      const sx = Math.max(0, Math.round(bCrop.x0 * bitmap.width));
+      const sy = Math.max(0, Math.round(bCrop.y0 * bitmap.height));
+      const sw = Math.max(32, Math.min(bitmap.width - sx, Math.round(bCrop.cw * bitmap.width)));
+      const sh = Math.max(32, Math.min(bitmap.height - sy, Math.round(bCrop.ch * bitmap.height)));
+      const cosA = Math.abs(Math.cos(rotRad));
+      const sinA = Math.abs(Math.sin(rotRad));
+      const effW = sw * cosA + sh * sinA;
+      const effH = sw * sinA + sh * cosA;
+      const fitScale = Math.min(boardTileW / effW, boardTileH / effH);
+      const drawW = sw * fitScale;
+      const drawH = sh * fitScale;
+      ctx.translate(dx + boardTileW / 2, dy + headerH + boardTileH / 2);
+      if (rotRad) ctx.rotate(rotRad);
+      ctx.drawImage(bitmap, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+    }
     ctx.restore();
 
     ctx.strokeStyle = "rgba(255, 196, 70, 0.9)";

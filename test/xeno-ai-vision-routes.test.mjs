@@ -923,49 +923,137 @@ test("POST /api/xeno-ai/config persists excludeMetamorphosis house rule and trig
   assert.equal(boardChangedCalls, 1);
 });
 
-test("detectOffBoardPlayerBoardCrops finds horizontal & sideways Player Character Boards around the board, excludes HUD, and rotates each upright", () => {
-  const W = 96, H = 54;
-  // Bright white tabletop baseline
-  const rgb = new Uint8Array(W * H * 3).fill(218);
-  const paintTexturedBoard = (x0, y0, x1, y1) => {
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        const p = (y * W + x) * 3;
-        // High-contrast printed cardboard pattern (alternating dark charcoal & light text/icons)
-        const v = ((x + y) % 2 === 0) ? 42 : 98;
-        rgb[p] = v; rgb[p + 1] = v + 6; rgb[p + 2] = v + 12;
+test("detectOffBoardPlayerBoardCrops detects Character Boards around rectangular & round tables at arbitrary continuous angles, excludes HUD, and stays upright under rotated cameras", () => {
+  const angularDiffDeg = (a, b) => {
+    let d = ((a - b + 540) % 360) - 180;
+    return Math.abs(d);
+  };
+
+  // Helper: paint an oriented high-contrast printed Character Board centered at isotropic (cxIso, cyIso)
+  // with long-axis angle `thetaDeg` (so upright rotation needed is `-thetaDeg` modulo 360)
+  const paintOrientedBoard = (rgb, W, H, cxIso, cyIso, bwIso, bhIso, thetaDeg) => {
+    const aspect = W / H;
+    const rad = (thetaDeg * Math.PI) / 180;
+    const cosT = Math.cos(rad), sinT = Math.sin(rad);
+    for (let y = 0; y < H; y++) {
+      const iy = (y + 0.5) / H;
+      for (let x = 0; x < W; x++) {
+        const ix = ((x + 0.5) / W) * aspect;
+        const dx = ix - cxIso;
+        const dy = iy - cyIso;
+        const u = dx * cosT + dy * sinT;
+        const v = -dx * sinT + dy * cosT;
+        if (Math.abs(u) <= bwIso / 2 && Math.abs(v) <= bhIso / 2) {
+          const p = (y * W + x) * 3;
+          // High-contrast printed cardboard pattern (alternating dark charcoal & light text/icons)
+          const checker = (Math.floor((u + bwIso) * 90) + Math.floor((v + bhIso) * 90)) % 2 === 0;
+          const val = checker ? 38 : 104;
+          rgb[p] = val; rgb[p + 1] = val + 5; rgb[p + 2] = val + 10;
+        }
       }
     }
   };
-  // 1. Top-left horizontal player board (upside down -> must rotate 180 deg)
-  paintTexturedBoard(4, 4, 19, 13);
-  // 2. Mid-left sideways vertical player board (facing right -> must rotate -90 deg CCW)
-  paintTexturedBoard(3, 18, 13, 33);
-  // 3. Bottom-left horizontal player board (upright -> 0 deg)
-  paintTexturedBoard(4, 38, 19, 48);
-  // 4. Mid-right area inside HUD quad (must be EXCLUDED!)
-  paintTexturedBoard(78, 18, 90, 34);
 
-  const boardQuad = [[0.24, 0.16], [0.76, 0.16], [0.76, 0.80], [0.24, 0.80]];
-  const hudQuad = [[0.78, 0.25], [0.97, 0.25], [0.97, 0.72], [0.78, 0.72]];
+  // --- Scenario 1: Rectangular table (horizontal + sideways boards + projected HUD exclusion) ---
+  const W = 160, H = 90;
+  const aspect = W / H;
+  const rgb = new Uint8Array(W * H * 3).fill(218);
+  const boardQuad = [[0.26, 0.22], [0.74, 0.22], [0.74, 0.76], [0.26, 0.76]];
+  const hudQuad = [[0.78, 0.26], [0.97, 0.26], [0.97, 0.72], [0.78, 0.72]];
+  // Physical board scale: w = 0.48*1.778 = 0.853, h = 0.54 -> cmIso ~ 0.0099 -> Character Board ~ 0.18 x 0.12
+  const bw = 0.18, bh = 0.12;
+  // 1. Top-left board (slightly tilted -12 deg around 180 -> theta = 168 deg -> rot = -168 deg)
+  paintOrientedBoard(rgb, W, H, 0.14 * aspect, 0.14, bw, bh, 168);
+  // 2. Mid-left sideways board (facing right -> theta = +90 deg -> rot = -90 deg)
+  paintOrientedBoard(rgb, W, H, 0.11 * aspect, 0.50, bw, bh, 90);
+  // 3. Bottom-left board (upright -> theta = 0 deg -> rot = 0 deg)
+  paintOrientedBoard(rgb, W, H, 0.14 * aspect, 0.86, bw, bh, 0);
+  // 4. Inside projected HUD quad on the right -> MUST be excluded!
+  paintOrientedBoard(rgb, W, H, 0.87 * aspect, 0.50, bw, bh, -90);
 
-  const crops = detectOffBoardPlayerBoardCrops(rgb, W, H, { boardQuad, hudQuad, maxBoards: 6 });
+  const crops = detectOffBoardPlayerBoardCrops(rgb, W, H, { boardQuad, hudQuad, maxBoards: 6, aspect });
   const byLabel = Object.fromEntries(crops.map(c => [c.label, c]));
 
   assert.ok(byLabel["TOP-LEFT"], "Must detect top-left player board");
-  assert.equal(byLabel["TOP-LEFT"].rotationDeg, 180);
+  assert.ok(angularDiffDeg(byLabel["TOP-LEFT"].rotationDeg, -168) <= 6, `Expected ~-168°, got ${byLabel["TOP-LEFT"].rotationDeg}°`);
   assert.ok(byLabel["LEFT"], "Must detect mid-left sideways player board");
-  assert.equal(byLabel["LEFT"].rotationDeg, -90);
+  assert.ok(angularDiffDeg(byLabel["LEFT"].rotationDeg, -90) <= 6, `Expected ~-90°, got ${byLabel["LEFT"].rotationDeg}°`);
   assert.ok(byLabel["BOTTOM-LEFT"], "Must detect bottom-left upright player board");
-  assert.equal(byLabel["BOTTOM-LEFT"].rotationDeg, 0);
+  assert.ok(angularDiffDeg(byLabel["BOTTOM-LEFT"].rotationDeg, 0) <= 6, `Expected ~0°, got ${byLabel["BOTTOM-LEFT"].rotationDeg}°`);
   assert.equal(byLabel["RIGHT"], undefined, "Must exclude projected Xeno HUD area");
 
-  // 180-degree flipped ceiling camera reverses all upright rotations by 180 deg
-  const flippedBoardQuad = [[0.76, 0.80], [0.24, 0.80], [0.24, 0.16], [0.76, 0.16]];
-  const flipped = Object.fromEntries(
-    detectOffBoardPlayerBoardCrops(rgb, W, H, { boardQuad: flippedBoardQuad, hudQuad, maxBoards: 6 }).map(c => [c.label, c]),
-  );
-  assert.equal(flipped["TOP-LEFT"].rotationDeg, 0);
-  assert.equal(flipped["LEFT"].rotationDeg, 90);
-  assert.equal(Math.abs(flipped["BOTTOM-LEFT"].rotationDeg), 180);
+  // --- Scenario 2: Round table with 5 players at arbitrary non-cardinal continuous angles ---
+  const roundRgb = new Uint8Array(W * H * 3);
+  // Dark floor outside the round table + warm cream round tabletop in the middle
+  for (let y = 0; y < H; y++) {
+    const iy = (y + 0.5) / H;
+    for (let x = 0; x < W; x++) {
+      const ix = ((x + 0.5) / W) * aspect;
+      const inTable = Math.hypot(ix - 0.5 * aspect, iy - 0.5) <= 0.49;
+      const p = (y * W + x) * 3;
+      roundRgb[p] = inTable ? 216 : 36;
+      roundRgb[p + 1] = inTable ? 205 : 32;
+      roundRgb[p + 2] = inTable ? 186 : 28;
+    }
+  }
+  const rBoardQuad = [[0.35, 0.32], [0.65, 0.32], [0.65, 0.68], [0.35, 0.68]];
+  const rBw = 0.125, rBh = 0.083;
+  // 5 round-table seats at arbitrary continuous angles around the circle (including TOP & BOTTOM & 45-deg diagonals!)
+  const seats = [
+    { azDeg: -135, jitter: 5 },  // TOP-LEFT diagonal (~-140 deg upright rot)
+    { azDeg: -50, jitter: -4 },  // TOP-RIGHT diagonal (~+144 deg upright rot)
+    { azDeg: 36, jitter: 6 },    // BOTTOM-RIGHT diagonal (~+48 deg upright rot)
+    { azDeg: 95, jitter: -3 },   // BOTTOM (~-2 deg upright rot)
+    { azDeg: 170, jitter: 4 },   // LEFT (~-84 deg upright rot)
+  ];
+  const expectedSeats = [];
+  for (const s of seats) {
+    const az = (s.azDeg * Math.PI) / 180;
+    const cxIso = 0.5 * aspect + Math.cos(az) * 0.37;
+    const cyIso = 0.5 + Math.sin(az) * 0.37;
+    const thetaDeg = s.azDeg - 90 + s.jitter; // long axis tangent to circle, top edge facing board center!
+    let expRot = -thetaDeg;
+    while (expRot <= -180) expRot += 360;
+    while (expRot > 180) expRot -= 360;
+    paintOrientedBoard(roundRgb, W, H, cxIso, cyIso, rBw, rBh, thetaDeg);
+    expectedSeats.push({ cx: cxIso / aspect, cy: cyIso, expRot });
+  }
+
+  const roundCrops = detectOffBoardPlayerBoardCrops(roundRgb, W, H, { boardQuad: rBoardQuad, maxBoards: 6, aspect });
+  assert.equal(roundCrops.length, 5, `Expected all 5 round-table boards, got ${roundCrops.length}`);
+  for (const exp of expectedSeats) {
+    const match = roundCrops.find(c => Math.hypot((c.cx - exp.cx) * aspect, c.cy - exp.cy) < 0.06);
+    assert.ok(match, `Missing round-table board near (${exp.cx.toFixed(2)}, ${exp.cy.toFixed(2)})`);
+    assert.ok(
+      angularDiffDeg(match.rotationDeg, exp.expRot) <= 8,
+      `Round-table angle mismatch at (${exp.cx.toFixed(2)}, ${exp.cy.toFixed(2)}): expected ${exp.expRot.toFixed(1)}°, got ${match.rotationDeg}°`,
+    );
+  }
+
+  // --- Scenario 3: 180-degree physically rotated ceiling camera (rotate whole image 180 deg!) ---
+  const rot180Rgb = new Uint8Array(W * H * 3);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const src = ((H - 1 - y) * W + (W - 1 - x)) * 3;
+      const dst = (y * W + x) * 3;
+      rot180Rgb[dst] = roundRgb[src];
+      rot180Rgb[dst + 1] = roundRgb[src + 1];
+      rot180Rgb[dst + 2] = roundRgb[src + 2];
+    }
+  }
+  const rot180Quad = rBoardQuad.map(([nx, ny]) => [1 - nx, 1 - ny]);
+  const rot180Crops = detectOffBoardPlayerBoardCrops(rot180Rgb, W, H, { boardQuad: rot180Quad, maxBoards: 6, aspect });
+  assert.equal(rot180Crops.length, 5, "Must still detect all 5 boards under a 180-deg rotated ceiling camera");
+  for (const exp of expectedSeats) {
+    const rx = 1 - exp.cx, ry = 1 - exp.cy;
+    let expRot180 = exp.expRot + 180;
+    while (expRot180 <= -180) expRot180 += 360;
+    while (expRot180 > 180) expRot180 -= 360;
+    const match = rot180Crops.find(c => Math.hypot((c.cx - rx) * aspect, c.cy - ry) < 0.06);
+    assert.ok(match, `Missing 180-deg rotated camera board near (${rx.toFixed(2)}, ${ry.toFixed(2)})`);
+    assert.ok(
+      angularDiffDeg(match.rotationDeg, expRot180) <= 8,
+      `180-deg camera rotation mismatch: expected ${expRot180.toFixed(1)}°, got ${match.rotationDeg}°`,
+    );
+  }
 });

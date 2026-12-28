@@ -3373,11 +3373,18 @@ if (!isFinalOutput) {
             excludeQuads: [fullProj?.boardCamQuad, hudCamQuad].filter(Boolean),
             maxSpots: 4,
           }).filter(spot => isCameraSpotPopulated(currGrid.rgb, currGrid.width, currGrid.height, spot));
-          playerBoardCrops = detectOffBoardPlayerBoardCrops(currGrid.rgb, currGrid.width, currGrid.height, {
-            boardQuad: fullProj?.boardCamQuad ?? null,
-            hudQuad: hudCamQuad ?? null,
-            maxBoards: 6,
-          });
+          const boardGrid = sampleFullCameraRgbGrid(bitmap, 160, 90);
+          playerBoardCrops = detectOffBoardPlayerBoardCrops(
+            boardGrid?.rgb || currGrid.rgb,
+            boardGrid?.width || currGrid.width,
+            boardGrid?.height || currGrid.height,
+            {
+              boardQuad: fullProj?.boardCamQuad ?? null,
+              hudQuad: hudCamQuad ?? null,
+              maxBoards: 6,
+              aspect: bitmap.width / Math.max(1, bitmap.height),
+            },
+          );
           prevFullTableRgb = currGrid.rgb;
           prevFullTableKey = tableKey;
         }
