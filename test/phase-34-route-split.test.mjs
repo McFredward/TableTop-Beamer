@@ -13,88 +13,29 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import path from "node:path";
+import { resolvePublicStaticFile } from "../src/server/static-file-security.mjs";
 
 const SERVER_SRC = readFileSync("./server.mjs", "utf8");
+const ROOT_DIR = process.cwd();
 
-// Extract the resolveStaticPath function body for targeted assertions.
-function extractResolveStaticPath() {
-  const marker = "function resolveStaticPath(";
-  const start = SERVER_SRC.indexOf(marker);
-  assert.ok(start >= 0, "server.mjs must contain function resolveStaticPath(");
-  let depth = 0;
-  let i = SERVER_SRC.indexOf("{", start);
-  assert.ok(i >= 0, "resolveStaticPath: opening brace not found");
-  const bodyStart = i;
-  for (; i < SERVER_SRC.length; i++) {
-    if (SERVER_SRC[i] === "{") depth++;
-    else if (SERVER_SRC[i] === "}") {
-      depth--;
-      if (depth === 0) { i++; break; }
-    }
-  }
-  return SERVER_SRC.slice(start, i);
-}
-
-const resolveStaticPathSrc = extractResolveStaticPath();
-
-// EXPECTED: RED on master, GREEN after 34-B
+// Verify server.mjs delegates static resolution to the hardened allowlist module
 test("resolveStaticPath(/ssr) returns index.html path (post-Track-B)", () => {
-  // Post-34-B: resolveStaticPath must have a branch for routePath === "/ssr"
-  // that maps to path.join(ROOT_DIR, "index.html").
-  // Current master has no such branch — the /ssr route does not exist yet.
-  const hasSsrBranch = /routePath\s*===\s*["']\/ssr["']/.test(resolveStaticPathSrc);
-  assert.ok(
-    hasSsrBranch,
-    "resolveStaticPath must contain a branch for routePath === '/ssr' (post-34-B). " +
-    "Currently server.mjs has no /ssr route — Track B must add it.",
-  );
-  // Also assert the /ssr branch resolves to index.html (not output.html).
-  // We check the block following the /ssr === check.
-  const ssrBranchIdx = resolveStaticPathSrc.search(/routePath\s*===\s*["']\/ssr["']/);
-  const afterSsrBranch = resolveStaticPathSrc.slice(ssrBranchIdx, ssrBranchIdx + 200);
-  assert.ok(
-    /index\.html/.test(afterSsrBranch),
-    "The /ssr branch in resolveStaticPath must resolve to index.html (full app for SSR tab).",
-  );
+  assert.match(SERVER_SRC, /function resolveStaticPath\([\s\S]{0,200}resolvePublicStaticFile/);
+  const resolved = resolvePublicStaticFile("/ssr", "/ssr", { rootDir: ROOT_DIR });
+  assert.equal(resolved?.filePath, path.join(ROOT_DIR, "index.html"));
 });
 
-// EXPECTED: RED on master, GREEN after 34-B
+// Verify /output maps to output.html (thin consumer)
 test("resolveStaticPath(/output) returns output.html path (post-Track-B)", () => {
-  // Post-34-B: resolveStaticPath must map /output → output.html (thin consumer).
-  // Current master maps both /output and /output/final to index.html.
-  // Find the block that handles routePath === "/output".
-  const outputBranchMatch = resolveStaticPathSrc.match(
-    /routePath\s*===\s*["']\/output["'][^}]{0,200}/s,
-  );
-  assert.ok(
-    outputBranchMatch,
-    "resolveStaticPath must contain a branch for routePath === '/output'.",
-  );
-  const outputBlock = outputBranchMatch[0];
-  assert.ok(
-    /output\.html/.test(outputBlock),
-    "The /output branch in resolveStaticPath must resolve to output.html (thin consumer, post-34-B). " +
-    "Current master returns index.html — Track B must change it to output.html.",
-  );
+  const resolved = resolvePublicStaticFile("/output", "/output", { rootDir: ROOT_DIR });
+  assert.equal(resolved?.filePath, path.join(ROOT_DIR, "output.html"));
 });
 
-// EXPECTED: RED on master, GREEN after 34-B
+// Verify /output/final maps to output.html (thin consumer)
 test("resolveStaticPath(/output/final) returns output.html path (post-Track-B)", () => {
-  // Post-34-B: /output/final must also map to output.html.
-  // Current master maps it to index.html.
-  const finalBranchMatch = resolveStaticPathSrc.match(
-    /routePath\s*===\s*["']\/output\/final["'][^}]{0,300}/s,
-  );
-  assert.ok(
-    finalBranchMatch,
-    "resolveStaticPath must contain a branch for routePath === '/output/final'.",
-  );
-  const finalBlock = finalBranchMatch[0];
-  assert.ok(
-    /output\.html/.test(finalBlock),
-    "The /output/final branch must resolve to output.html (post-34-B). " +
-    "Current master returns index.html — Track B must change it to output.html.",
-  );
+  const resolved = resolvePublicStaticFile("/output/final", "/output/final", { rootDir: ROOT_DIR });
+  assert.equal(resolved?.filePath, path.join(ROOT_DIR, "output.html"));
 });
 
 // EXPECTED: GREEN on master (regression)

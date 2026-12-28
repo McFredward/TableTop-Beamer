@@ -10,6 +10,31 @@ up into one MINOR release section at cut-time.
 
 ---
 
+## [2.3.1] — 2026-12-28
+
+### Added
+
+- **Upgraded default Nemesis camera model (`nemesis-edgecrafter-v4.2`).** Automatically downloaded and selected on fresh installs and updates (`nemesis-edgecrafter-24-cumulative-v3.onnx`, 24 classes, warm-start fine-tuned on 4 cleaned real 4K live-game sessions plus re-labeled damage-cube and Board A legacy tiles):
+  - **+2.99 pp whole-board `mAP50-95`** (`0.7950 -> 0.8249`) across 61 strictly unseen 4K live-game boards (`+3.85 pp` tiled `mAP50-95`, `+2.84 pp` `AP50`).
+  - Major per-class F1 improvements including `xeno-egg` (**+32.78 pp**, `0.9558` F1), `corpse` (**+10.16 pp**, `0.9755` F1), `character` (**+4.07 pp**), `exploration-token` (**+2.72 pp**), `damage-cube` (**+2.70 pp**), and `escape-pod` (`1.0000` F1), with zero forgetting on OG Nemesis and Lockdown.
+- **Redesigned `Output & Camera` dialog with instant device switching (`This PC`, `Pi / Linux`, `Manual`).** Switching tabs immediately switches the active output and camera target across the server and connected `/output/` clients, supports running `/output/` and the board camera directly on the same Windows or Linux PC, supports generic Linux PCs alongside Raspberry Pi, and adds a Windows PowerShell output launcher (`scripts/setup-windows-output.ps1`) with desktop browser audio unlock.
+- **Optional `Exclude Metamorphosis` Nemesis house rule.** Removes the *Metamorphosis* card from the AI Intruder Player deck when enabled under **Settings → AI → Nemesis & Lockdown Rules**.
+
+### Changed
+
+- **Stronger AI Intruder Player vision & tabletop orientation.** Sends full native camera resolution snapshots to the AI, adds continuous 360-degree arbitrary-angle off-board Player Character Board detection with upright affine crops, replaces the overhead piece reference with an authentic 1:1 3D render (including 180-degree views, blue corpse token, open 3D escape pod, standalone Laika, and 3D Sentry Turret), enforces persistent base-ring color-to-character roster mapping, allows carried corpses to update `corpseRooms`, orients off-board threat labels toward each player's table edge, and removes generic `"TABLETOP ACTIVITY"` filler labels.
+- **Cleaner `Settings → AI` layout & full-window scrolling.** Placed **Nemesis & Lockdown Rules** as a full-width two-column block directly under **AI Model Access**, added separate per-card compute badges (`Cloud`, `Local · GPU / CPU`, `Runs on your GPU`), expanded the **AI Features** scroll container across the full viewport width so mouse-wheel scrolling works anywhere in the window, and shortened the README header and DLP explanation with a third-party board-game asset rights notice.
+- **Smarter per-device camera fallback.** Deprioritizes virtual cameras (including `OBS Virtual Camera` and `Meta Quest` entries) behind physical USB cameras and tries 4K/1080p first in the per-device fallback loop.
+
+### Fixed
+
+- **Hardened LAN static-file serving security.** Locked `server.mjs` static-file handling (`src/server/static-file-security.mjs`) to a strict deny-by-default allowlist with symlink-escape protection so credentials (`config/ai-credentials.local.json`), logs, `.env`, `.git`, and server source files cannot be fetched over the network.
+- **Pi 5 & mid-game camera reliability.** Prevented Raspberry Pi 5 USB3 U1 LPM camera lockups, replaced `takePhoto()` EP0 thrashing with `grabFrame()`, persisted Wi-Fi power-save disable on output hosts, and added mid-game frozen/stale camera detection with automatic recovery.
+- **AI Intruder scan & card scanner animations.** Eliminated mid-sweep board scan cutoffs and ensured card scanner checkmarks render consistently across all scanned cards.
+- **Windows console window title stability.** Passed `windowsHide: true` and `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` to CLI subprocesses (`claude`, `codex`, `agy`, `ffmpeg`) and guarded `start.ps1` so the Windows launcher window stays titled `TableTop Beamer` instead of changing to `claude`.
+
+---
+
 ## [2.3.0] — 2026-12-18
 
 ### Added

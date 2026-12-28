@@ -2185,7 +2185,7 @@ test("ai_i2v_worker build_motion_prompts & integer-frame loop crossfade: honors 
   assert.ok(res.lum_swing < 1.0, `Expected global exposure lock swing < 1.0, got ${res.lum_swing}`);
 });
 
-test("launchers set TableTop Beamer window title, print version under ASCII art, and v2.3.0 lockstep + figure detection archive exist", () => {
+test("launchers set TableTop Beamer window title, print version under ASCII art, and v2.3.1 lockstep + figure detection archive exist", () => {
   const bat = fs.readFileSync(path.join(process.cwd(), "start.bat"), "utf8");
   const ps1 = fs.readFileSync(path.join(process.cwd(), "start.ps1"), "utf8");
   const sh = fs.readFileSync(path.join(process.cwd(), "start.sh"), "utf8");
@@ -2199,10 +2199,10 @@ test("launchers set TableTop Beamer window title, print version under ASCII art,
   assert.match(sh, /\\033\]0;TableTop Beamer\\007/);
   assert.match(sh, /TableTop Beamer %s/);
   assert.match(srv, /\\x1b\]0;TableTop Beamer\\x07/);
-  assert.equal(pkg.version, "2.3.0");
-  assert.equal(lock.version, "2.3.0");
-  assert.equal(lock.packages[""].version, "2.3.0");
-  assert.match(cfg, /APP_VERSION\s*=\s*"2\.3\.0"/);
+  assert.equal(pkg.version, "2.3.1");
+  assert.equal(lock.version, "2.3.1");
+  assert.equal(lock.packages[""].version, "2.3.1");
+  assert.match(cfg, /APP_VERSION\s*=\s*"2\.3\.1"/);
   assert.ok(fs.existsSync(path.join(process.cwd(), "docs/archive/wargame-figure-detection-and-mask.md")));
   assert.ok(fs.existsSync(path.join(process.cwd(), "archive/wargame-figure-detection/figure-detection-controls.snapshot.js")));
   assert.ok(fs.existsSync(path.join(process.cwd(), "archive/wargame-figure-detection/projector-blackout-mask.snapshot.js")));
