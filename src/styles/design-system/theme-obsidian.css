@@ -2060,9 +2060,14 @@ body[data-output-role="final-output"] .cluster-pads {
 }
 .output-tab-panel[hidden] { display: none; }
 .output-local-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
   gap: 8px;
+}
+.output-local-grid > button {
+  flex: 1 1 0;
+}
+.output-local-grid > button[hidden] {
+  display: none;
 }
 .pi-output-dialog .rd-btn-primary {
   border-color: color-mix(in srgb, var(--c-accent, #32d3a3) 55%, transparent);

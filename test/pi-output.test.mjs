@@ -574,6 +574,23 @@ test("Output & camera tabbed dialog selects the right initial tab, formats live 
   assert.equal(remoteFrozen.state, "warn");
   assert.match(remoteFrozen.text, /192\.168\.0\.29.*frozen/i);
 
+  assert.equal(
+    formatOutputCameraSummary({ address: "127.0.0.1", localMode: true, status: "waiting" }).text,
+    "This PC · Waiting for /output/",
+  );
+  assert.equal(
+    formatOutputCameraSummary({ address: "127.0.0.1", localMode: true, status: "waiting", lastErrorName: "NotAllowedError" }).text,
+    "This PC · Allow camera in /output/",
+  );
+  assert.equal(
+    formatOutputCameraSummary({ address: "127.0.0.1", localMode: true, status: "waiting", videoInputCount: 0 }).text,
+    "This PC · No camera found",
+  );
+  assert.equal(
+    formatOutputCameraSummary({ address: "127.0.0.1", localMode: true, status: "waiting", lastErrorName: "NotReadableError" }).text,
+    "This PC · Camera busy",
+  );
+
   // 3. index.html exposes the 3-tab structure cleanly
   const html = await readFile(join(process.cwd(), "index.html"), "utf8");
   assert.match(html, /id="output-tab-local"[^>]*data-output-tab="local"/);

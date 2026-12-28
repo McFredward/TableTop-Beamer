@@ -43,11 +43,21 @@ export function formatOutputCameraSummary(camStatus) {
       text: `${target} · Frozen — recovering…`,
     };
   }
+  if (camStatus.localMode) {
+    if (camStatus.lastErrorName === "NotAllowedError" || camStatus.lastErrorName === "PermissionDeniedError") {
+      return { state: "warn", text: `${target} · Allow camera in /output/` };
+    }
+    if (camStatus.lastErrorName === "NotFoundError" || camStatus.lastErrorName === "DevicesNotFoundError" || camStatus.videoInputCount === 0) {
+      return { state: "warn", text: `${target} · No camera found` };
+    }
+    if (camStatus.lastErrorName === "NotReadableError") {
+      return { state: "warn", text: `${target} · Camera busy` };
+    }
+    return { state: "warn", text: `${target} · Waiting for /output/` };
+  }
   return {
     state: "warn",
-    text: camStatus.localMode
-      ? `${target} · Waiting for /output/`
-      : `${target} · Waiting for camera`,
+    text: `${target} · Waiting for camera`,
   };
 }
 
@@ -55,20 +65,24 @@ function bindLocalCameraSetup({ onPaired } = {}) {
   const enableBtn = document.getElementById("camera-local-enable");
   const openOutputBtn = document.getElementById("camera-local-open-output");
   const status = document.getElementById("camera-local-status");
-  if (!enableBtn || !openOutputBtn || !status) return { syncStatus() {} };
+  if (!enableBtn || !openOutputBtn || !status) return { syncStatus() {}, async enable() { return false; } };
   let busy = false;
+  let isLocalActive = false;
 
   function syncStatus(camStatus) {
-    const isLocalActive = Boolean(camStatus?.localMode);
-    enableBtn.textContent = isLocalActive ? "Active on this PC" : "Use this PC";
-    if (isLocalActive) status.textContent = "";
+    isLocalActive = Boolean(camStatus?.localMode);
+    enableBtn.hidden = isLocalActive;
+    enableBtn.textContent = "Use this PC";
+    openOutputBtn.classList.toggle("rd-btn-primary", isLocalActive);
+    openOutputBtn.classList.toggle("rd-btn-ghost", !isLocalActive);
+    if (isLocalActive && !busy) status.textContent = "";
   }
 
-  enableBtn.addEventListener("click", async () => {
-    if (busy) return;
+  async function enable() {
+    if (busy) return false;
     busy = true;
     enableBtn.disabled = true;
-    status.textContent = "Enabling…";
+    status.textContent = "Switching to this PC…";
     try {
       const response = await fetch("/api/camera/pair-local", {
         method: "POST",
@@ -78,19 +92,26 @@ function bindLocalCameraSetup({ onPaired } = {}) {
       if (!response.ok) throw new Error(data?.error || `Failed (${response.status}).`);
       status.textContent = "";
       await onPaired?.();
+      return true;
     } catch (error) {
       status.textContent = error.message || "Could not enable on this PC.";
+      return false;
     } finally {
       busy = false;
       enableBtn.disabled = false;
     }
+  }
+
+  enableBtn.addEventListener("click", () => {
+    void enable();
   });
 
   openOutputBtn.addEventListener("click", () => {
+    if (!isLocalActive) void enable();
     window.open(localOutputUrl(), "_blank", "noopener");
   });
 
-  return { syncStatus };
+  return { syncStatus, enable };
 }
 
 function bindManualCameraSetup() {
@@ -200,17 +221,34 @@ function bindPiOutput(dialog, trigger) {
   let busy = false;
   let activeTab = "local";
   let sshScannedInSession = false;
+  let tabSessionGen = 0;
+  let userSelectedTabInOpen = false;
+  let lastCamStatus = null;
+  let summaryPollTimer = null;
+  let summaryReqSeq = 0;
+
+  function stopSummaryPoll() {
+    if (summaryPollTimer) {
+      clearInterval(summaryPollTimer);
+      summaryPollTimer = null;
+    }
+  }
 
   async function refreshCameraSummary() {
+    const seq = ++summaryReqSeq;
     try {
       const res = await fetch("/api/camera/status", { cache: "no-store", signal: AbortSignal.timeout(2500) });
       const camStatus = res.ok ? await res.json() : null;
+      if (seq !== summaryReqSeq) return lastCamStatus;
+      lastCamStatus = camStatus;
       const summary = formatOutputCameraSummary(camStatus);
       if (summaryEl) summaryEl.dataset.state = summary.state;
       if (summaryTextEl) summaryTextEl.textContent = summary.text;
       localSetup.syncStatus(camStatus);
       return camStatus;
     } catch {
+      if (seq !== summaryReqSeq) return lastCamStatus;
+      lastCamStatus = null;
       if (summaryEl) summaryEl.dataset.state = "idle";
       if (summaryTextEl) summaryTextEl.textContent = "Not configured";
       return null;
@@ -220,7 +258,10 @@ function bindPiOutput(dialog, trigger) {
   const localSetup = bindLocalCameraSetup({ onPaired: refreshCameraSummary });
   const manualSetup = bindManualCameraSetup();
 
-  function selectTab(tabName, { triggerAuto = true } = {}) {
+  function selectTab(tabName, { triggerAuto = true, userInitiated = false } = {}) {
+    tabSessionGen += 1;
+    const gen = tabSessionGen;
+    if (userInitiated) userSelectedTabInOpen = true;
     activeTab = tabPanels.has(tabName) ? tabName : "local";
     for (const btn of tabButtons) {
       const isSelected = btn.dataset.outputTab === activeTab;
@@ -229,17 +270,23 @@ function bindPiOutput(dialog, trigger) {
       const panel = tabPanels.get(btn.dataset.outputTab);
       if (panel) panel.hidden = !isSelected;
     }
+    if (activeTab === "local") {
+      if (userInitiated && !lastCamStatus?.localMode) {
+        void localSetup.enable();
+      }
+      return;
+    }
     if (!triggerAuto) return;
     if (activeTab === "ssh" && !sshScannedInSession && !busy) {
       sshScannedInSession = true;
-      void act(() => search(true));
+      void act(() => search(true, gen));
     } else if (activeTab === "manual") {
       manualSetup.activate();
     }
   }
 
   for (const btn of tabButtons) {
-    btn.addEventListener("click", () => selectTab(btn.dataset.outputTab));
+    btn.addEventListener("click", () => selectTab(btn.dataset.outputTab, { userInitiated: true }));
     btn.addEventListener("keydown", event => {
       const idx = tabButtons.indexOf(btn);
       let nextIdx = -1;
@@ -250,7 +297,7 @@ function bindPiOutput(dialog, trigger) {
       if (nextIdx < 0) return;
       event.preventDefault();
       const target = tabButtons[nextIdx];
-      selectTab(target.dataset.outputTab);
+      selectTab(target.dataset.outputTab, { userInitiated: true });
       target.focus();
     });
   }
@@ -344,15 +391,17 @@ function bindPiOutput(dialog, trigger) {
     void refreshCameraSummary();
   }
 
-  async function identify(value, known) {
+  async function identify(value, known, expectedGen = tabSessionGen) {
     clearIdentity();
     status.textContent = `Connecting to ${value}…`;
     const result = known?.trusted ? known : await request({ action: "identify", address: value });
+    if (!dialog.open || activeTab !== "ssh" || expectedGen !== tabSessionGen) return;
     if (result.autoStart) {
       try {
         await launch("start", { address: value, fingerprint: result.fingerprint, username: result.username });
         return;
       } catch (error) {
+        if (!dialog.open || activeTab !== "ssh" || expectedGen !== tabSessionGen) return;
         showLogin(value, result);
         status.textContent = error.message;
         return;
@@ -384,11 +433,12 @@ function bindPiOutput(dialog, trigger) {
   repairAudio.addEventListener("click", () => runForSelected("repair-audio"));
 
   let choices = [];
-  async function search(reopen = false) {
+  async function search(reopen = false, expectedGen = tabSessionGen) {
     clearIdentity();
     discovered.hidden = true;
     status.textContent = "Scanning network…";
     const result = await request({ action: "find" }, 23000);
+    if (!dialog.open || activeTab !== "ssh" || expectedGen !== tabSessionGen) return;
     const pis = result.devices.filter(item => item.raspberry);
     choices = result.devices;
     function optionGroup(label, devices) {
@@ -407,7 +457,7 @@ function bindPiOutput(dialog, trigger) {
     discovered.hidden = !choices.length;
     const paired = choices.filter(item => item.autoStart);
     if (reopen && paired.length === 1) {
-      await identify(paired[0].address, paired[0]);
+      await identify(paired[0].address, paired[0], expectedGen);
     } else if (!choices.length) {
       status.textContent = "No SSH host found.";
       address.focus();
@@ -419,21 +469,30 @@ function bindPiOutput(dialog, trigger) {
 
   trigger.addEventListener("click", () => {
     sshScannedInSession = false;
+    userSelectedTabInOpen = false;
+    lastCamStatus = null;
+    stopSummaryPoll();
     dialog.showModal();
+    summaryPollTimer = setInterval(() => {
+      if (dialog.open) void refreshCameraSummary();
+    }, 2000);
     void (async () => {
       const camStatus = await refreshCameraSummary();
+      if (!dialog.open || userSelectedTabInOpen) return;
       const initialTab = chooseInitialOutputTab(camStatus);
-      selectTab(initialTab, { triggerAuto: true });
+      selectTab(initialTab, { triggerAuto: true, userInitiated: false });
     })();
   });
   find.addEventListener("click", () => {
     sshScannedInSession = true;
-    void act(() => search());
+    const gen = tabSessionGen;
+    void act(() => search(false, gen));
   });
   discovered.addEventListener("submit", event => {
     event.preventDefault();
     const choice = choices.find(item => item.address === list.value);
-    if (choice) void act(() => identify(choice.address, choice));
+    const gen = tabSessionGen;
+    if (choice) void act(() => identify(choice.address, choice, gen));
   });
   device.addEventListener("submit", event => {
     event.preventDefault();
@@ -443,7 +502,8 @@ function bindPiOutput(dialog, trigger) {
       address.focus();
       return;
     }
-    void act(() => identify(value));
+    const gen = tabSessionGen;
+    void act(() => identify(value, undefined, gen));
   });
   address.addEventListener("input", clearIdentity);
   login.addEventListener("submit", event => {
@@ -471,7 +531,11 @@ function bindPiOutput(dialog, trigger) {
       await pending;
     });
   });
-  dialog.addEventListener("close", () => { password.value = ""; });
+  dialog.addEventListener("close", () => {
+    tabSessionGen += 1;
+    stopSummaryPoll();
+    password.value = "";
+  });
   trigger.hidden = false;
 }
 

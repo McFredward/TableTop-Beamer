@@ -6419,8 +6419,12 @@ const server = createServer(async (req, res) => {
       }
       const code = await cameraPairing.pairLocal();
       if (code === 204) {
+        piOutput.noteCameraHealthy();
         for (const { role, socket } of liveClients.values()) {
           if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
+        }
+        if (xenoAiEngine.isEnabledFor?.()) {
+          xenoAiEngine.onBoardChanged?.();
         }
         const listenPort = server.address().port;
         sendJson(res, 200, { address: "127.0.0.1", local: true, outputUrl: `http://localhost:${listenPort}/output/` });
