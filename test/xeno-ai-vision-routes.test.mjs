@@ -793,6 +793,7 @@ test("findOffBoardInterestRegions ignores blank table, board & HUD interiors, an
   assert.equal(spots1.length, 1, `Expected 1 off-board player-board cluster, got ${JSON.stringify(spots1)}`);
   assert.ok(spots1[0].cx > 0.78, `Expected cluster on right table margin, got cx=${spots1[0].cx}`);
   assert.equal(spots1[0].changed, false);
+  assert.equal(spots1[0].label, undefined, "Generic off-board regions must not emit filler text labels");
 
   // 3. Next turn: global exposure drops by -18 AND player places red wound markers on a second board at bottom-right (0.81..0.95, 0.72..0.92)
   const frame2 = Uint8Array.from(frame1, v => Math.max(0, v - 18));
@@ -801,6 +802,7 @@ test("findOffBoardInterestRegions ignores blank table, board & HUD interiors, an
   const spots2 = findOffBoardInterestRegions(frame2, frame1, W, H, { excludeQuads: [boardQuad, hudQuad] });
   assert.ok(spots2.length >= 1);
   assert.equal(spots2[0].changed, true, "Newly changed player-board region must rank #1 with changed=true");
+  assert.equal(spots2[0].label, undefined, "Changed generic regions must NOT emit TABLETOP ACTIVITY text");
   assert.ok(spots2[0].cy > 0.62, `Expected changed spot in lower-right region, got cy=${spots2[0].cy}`);
 });
 

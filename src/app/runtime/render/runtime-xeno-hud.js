@@ -344,11 +344,24 @@ function createXenoHudController() {
   let cardScanStartedAtNow = 0;
   let wasCardScanning = false;
 
+  const GENERIC_NON_EXPLICIT_LABELS = new Set([
+    "TABLETOP ACTIVITY",
+    "TABLE ACTIVITY",
+    "CREW BOARD",
+    "PLAYER BOARD",
+    "AREA OF INTEREST",
+    "ACTIVITY",
+    "MOVEMENT",
+    "UNKNOWN",
+    "GENERIC",
+  ]);
+
   // Dark, menacing Nemesis sci-fi horror palettes for off-board predatory searchlight findings.
-  // Never defaults to "CREW SIGNAL" / "SIGNAL" — generic unmarked spots stay badge-free so players
-  // never confuse a fallback label with Nemesis's physical SIGNAL slot!
+  // Generic/unmarked spots stay badge-free (no "TABLETOP ACTIVITY" or "CREW BOARD" filler text) so
+  // text plates appear ONLY when an explicit finding was detected!
   function getFindingTheme(category, label) {
-    const cleanLabel = typeof label === "string" && label.trim() ? label.trim().toUpperCase() : null;
+    const rawLabel = typeof label === "string" && label.trim() ? label.trim().toUpperCase() : null;
+    const cleanLabel = rawLabel && !GENERIC_NON_EXPLICIT_LABELS.has(rawLabel) ? rawLabel : null;
     const cat = String(category || "").toLowerCase() || "player";
     const subCaption = getFindingSubCaption(cat);
     switch (cat) {

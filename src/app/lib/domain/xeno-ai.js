@@ -1572,6 +1572,18 @@ function normalizeSpotCategory(raw) {
   return "player";
 }
 
+const GENERIC_NON_EXPLICIT_SPOT_LABELS = new Set([
+  "TABLETOP ACTIVITY",
+  "TABLE ACTIVITY",
+  "CREW BOARD",
+  "PLAYER BOARD",
+  "AREA OF INTEREST",
+  "ACTIVITY",
+  "MOVEMENT",
+  "UNKNOWN",
+  "GENERIC",
+]);
+
 function normalizeSpotLabel(raw, category = null) {
   const cleaned = String(raw || "")
     .replace(/[\r\n\t]+/g, " ")
@@ -1579,7 +1591,7 @@ function normalizeSpotLabel(raw, category = null) {
     .trim()
     .slice(0, 30)
     .toUpperCase();
-  if (cleaned) {
+  if (cleaned && !GENERIC_NON_EXPLICIT_SPOT_LABELS.has(cleaned)) {
     // Guard against generic "CREW SIGNAL" / bare "SIGNAL" accidentally stamped onto Slime or generic boards
     if (category === "slime" && /\bSIGNAL\b/.test(cleaned) && !/\b(SLIME|SCHLEIM)\b/.test(cleaned)) {
       return "SLIME DETECTED";

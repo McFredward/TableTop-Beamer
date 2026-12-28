@@ -210,6 +210,12 @@ test("Point 5: Non-empty off-board filter rejects blank tabletop, preserves dram
   assert.equal(spot1.category, "slime");
   assert.equal(spot1.label, "SLIME DETECTED");
 
+  // Generic filler labels ("TABLETOP ACTIVITY", "CREW BOARD") must normalize to no label so no generic text badge is shown
+  const genericActivity = normalizeCameraSpot({ cx: 0.85, cy: 0.13, cw: 0.13, ch: 0.12, category: "player", label: "TABLETOP ACTIVITY" });
+  assert.equal(genericActivity.label, undefined);
+  const genericCrew = normalizeCameraSpot({ cx: 0.85, cy: 0.13, cw: 0.13, ch: 0.12, category: "player", label: "CREW BOARD" });
+  assert.equal(genericCrew.label, undefined);
+
   // Repeating the exact same unchanged spot 4 turns in a row increments repeatStreak and drops it once stale!
   let known = [];
   for (let t = 1; t <= 4; t++) {

@@ -3149,8 +3149,7 @@ export function findOffBoardInterestRegions(currRgb, prevRgb, gridW, gridH, {
     cw: c.cw,
     ch: c.ch,
     changed: c.changed,
-    category: c.changed ? "player" : "player",
-    label: c.changed ? "TABLETOP ACTIVITY" : "CREW BOARD",
+    category: "player",
     weight: Math.round(Math.min(1, Math.max(0.45, 0.45 + 0.55 * (c.rawScore / topScore))) * 1000) / 1000,
   }));
 }

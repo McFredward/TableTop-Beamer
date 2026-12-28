@@ -81,6 +81,7 @@ import {
 // Phase-31 h15: hardware-agnostic resource header helper (Connection: close
 // for /resources/animations/* etc.) — see module header for rationale.
 import { buildStaticResourceHeaders } from "./src/server/static-resource-headers.mjs";
+import { resolvePublicStaticFile, verifyRealStaticPath } from "./src/server/static-file-security.mjs";
 
 // Phase 32 D-B5: module-scoped signalingState reference so the /api/ssr/ready
 // route handler can read state.videoProducer without touching the boot block.
@@ -3730,20 +3731,11 @@ function getMimeType(filePath) {
 }
 
 function toSafePath(urlPath) {
-  const cleaned = decodeURIComponent(urlPath.split("?")[0] || "/");
-  const normalized = path.normalize(cleaned).replace(/^([.][.][/\\])+/, "");
-  // Phase 47 gap-closure-9: path.normalize("/") returns "\\" on Windows
-  // and "/" on POSIX. Without the win32 branch, the dashboard request
-  // for "/" fell through to a directory stat and handleStaticFile used
-  // the directory's stat.size as Content-Length, truncating the
-  // index.html response to a fragment with no <!DOCTYPE html> (browser
-  // dropped into Quirks Mode and rendered a blank page).
-  const isRoot = normalized === "/" || normalized === "\\";
-  const fullPath = path.join(ROOT_DIR, isRoot ? "index.html" : normalized);
-  if (!fullPath.startsWith(ROOT_DIR)) {
-    return null;
-  }
-  return fullPath;
+  const resolved = resolvePublicStaticFile(urlPath || "/", null, {
+    rootDir: ROOT_DIR,
+    battlemapsDir: BATTLEMAPS_DIR,
+  });
+  return resolved ? resolved.filePath : null;
 }
 
 function sendJson(res, statusCode, body) {
@@ -5788,53 +5780,32 @@ async function handleGlobalDefaultsSave(req, res) {
 }
 
 function resolveStaticPath(urlValue, routePath) {
-  if (routePath === "/vendor/calibration-opencv.js") {
-    return path.join(ROOT_DIR, "node_modules", "@techstark", "opencv-js", "dist", "opencv.js");
-  }
-  if (routePath === "/vendor/polygon-clipping.js") {
-    return path.join(ROOT_DIR, "node_modules", "polygon-clipping", "dist", "polygon-clipping.umd.min.js");
-  }
-  // Phase 34 D-04: SSR Chromium tab navigates here for the full app.
-  // Localhost-only enforcement is layered at the ssr-tab WS role guard
-  // (ssr-webrtc-signaling.mjs:269); the HTTP response itself is the same
-  // index.html bytes the dashboard receives, so no fingerprinting risk.
-  if (routePath === "/ssr") {
-    return path.join(ROOT_DIR, "index.html");
-  }
-  // Phase 34 D-04: thin consumer page (Pi /output/, /output/final).
-  // Replaces the previous "return index.html for /output" mapping.
-  if (routePath === "/output/final" || routePath === "/output") {
-    return path.join(ROOT_DIR, "output.html");
-  }
-  if (routePath.startsWith("/config/battlemaps/")) {
-    const rel = decodeURIComponent(routePath.slice("/config/battlemaps/".length));
-    const normalized = path.normalize(rel).replace(/^([.][.][/\\])+/, "");
-    const resolved = path.resolve(BATTLEMAPS_DIR, normalized);
-    if (resolved !== BATTLEMAPS_DIR && resolved.startsWith(`${BATTLEMAPS_DIR}${path.sep}`)) {
-      return resolved;
-    }
-    return null;
-  }
-  return toSafePath(urlValue || "/");
+  return resolvePublicStaticFile(urlValue || routePath || "/", routePath, {
+    rootDir: ROOT_DIR,
+    battlemapsDir: BATTLEMAPS_DIR,
+  });
 }
 
 async function handleStaticFile(req, res, routePath) {
-  const targetPath = resolveStaticPath(req.url, routePath);
-  if (!targetPath) {
-    res.writeHead(403);
+  const resolvedEntry = resolveStaticPath(req.url, routePath);
+  if (!resolvedEntry) {
+    res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
     res.end("forbidden");
     return;
   }
 
   try {
-    let fileStat = await stat(targetPath);
-    const resolvedPath = fileStat.isDirectory() ? path.join(targetPath, "index.html") : targetPath;
-    // gap-closure-9: when targetPath was a directory, fileStat is the
-    // DIRECTORY's stat, but we're about to serve `resolvedPath` (the
-    // index.html inside it). Re-stat so Content-Length and Range bounds
-    // reflect the file we actually stream — not the directory metadata.
-    if (fileStat.isDirectory()) {
-      fileStat = await stat(resolvedPath);
+    const fileStat = await stat(resolvedEntry.filePath);
+    if (!fileStat.isFile()) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+      res.end("forbidden");
+      return;
+    }
+    const resolvedPath = await verifyRealStaticPath(resolvedEntry.filePath, resolvedEntry.allowedBaseDir);
+    if (!resolvedPath) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+      res.end("forbidden");
+      return;
     }
     const contentType = getMimeType(resolvedPath);
     // Phase-31 h15 (2026-05-06): hardware-agnostic GIF/MP4 fetch fix.
@@ -5892,6 +5863,10 @@ async function handleStaticFile(req, res, routePath) {
           headers["content-range"] = `bytes ${start}-${end}/${totalSize}`;
           headers["content-length"] = String(end - start + 1);
           res.writeHead(206, headers);
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
           createReadStream(resolvedPath, { start, end }).pipe(res);
           return;
         }
@@ -5910,6 +5885,10 @@ async function handleStaticFile(req, res, routePath) {
     headers["accept-ranges"] = "bytes";
     headers["content-length"] = String(fileStat.size);
     res.writeHead(200, headers);
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
     createReadStream(resolvedPath).pipe(res);
   } catch {
     res.writeHead(404, {
@@ -7349,12 +7328,16 @@ const server = createServer(async (req, res) => {
 
       const imagePaths = { boardImagePath: null };
       const imageEntries = new Map();
+      const boardAssetsRoot = path.resolve(ROOT_DIR, "config", "boards", "assets");
+      const resourcesRoot = path.resolve(ROOT_DIR, "resources");
       for (const [packageField, metadataField] of Object.entries(BOARD_PACKAGE_IMAGE_FIELDS)) {
         const relPath = String(board?.metadata?.[metadataField] || "").replace(/^\/+/, "");
         if (!relPath) continue;
         try {
           const resolvedPath = path.resolve(ROOT_DIR, relPath);
-          if (!resolvedPath.startsWith(ROOT_DIR + path.sep)) continue;
+          const inBoardAssets = resolvedPath.startsWith(boardAssetsRoot + path.sep);
+          const inResources = resolvedPath.startsWith(resourcesRoot + path.sep);
+          if (!inBoardAssets && !inResources) continue;
           const data = await readFile(resolvedPath);
           imageEntries.set(relPath, { path: relPath, data });
           imagePaths[packageField] = relPath;
@@ -7383,12 +7366,12 @@ const server = createServer(async (req, res) => {
       };
       collectRefs(board);
 
-      // Read each resource file from disk.
+      // Read each resource file from disk (strictly confined to resources/).
       const resourceEntries = [];
       for (const relPath of referencedPaths) {
         try {
-          const resolved = path.join(ROOT_DIR, relPath);
-          if (!resolved.startsWith(ROOT_DIR)) continue;
+          const resolved = path.resolve(ROOT_DIR, relPath);
+          if (!resolved.startsWith(resourcesRoot + path.sep)) continue;
           const buf = await readFile(resolved);
           resourceEntries.push({ path: relPath, data: buf });
         } catch { /* missing — skip silently */ }
