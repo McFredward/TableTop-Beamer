@@ -104,7 +104,7 @@ function sendFrame(worker, frame, options, signal) {
   });
 }
 
-const VIRTUAL_OR_ISP_CAMERA_RE = /\b(bcm2835|pispbe|rp1-cfe|rpi-hevc|hevc-dec|unicam|v4l2loopback|dummy|obs virtual camera|virtual camera|snap camera|manycam)\b/i;
+const VIRTUAL_OR_ISP_CAMERA_RE = /\b(bcm2835|pispbe|rp1-cfe|rpi-hevc|hevc-dec|unicam|v4l2loopback|dummy|obs virtual camera|virtual camera|snap camera|manycam|meta quest)\b/i;
 
 export async function openBoardCameraStream(mediaDevices = navigator.mediaDevices, { highResMode = false } = {}) {
   if (!mediaDevices?.getUserMedia) {
@@ -142,10 +142,19 @@ export async function openBoardCameraStream(mediaDevices = navigator.mediaDevice
 
   for (const dev of videoInputs) {
     if (!dev?.deviceId) continue;
-    for (const video of [
-      { deviceId: { exact: dev.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      { deviceId: { exact: dev.deviceId } },
-    ]) {
+    const perDeviceAttempts = highResMode
+      ? [
+          { deviceId: { exact: dev.deviceId }, width: { ideal: 3840, max: 3840 }, height: { ideal: 2160, max: 2160 } },
+          { deviceId: { exact: dev.deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          { deviceId: { exact: dev.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          { deviceId: { exact: dev.deviceId } },
+        ]
+      : [
+          { deviceId: { exact: dev.deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          { deviceId: { exact: dev.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          { deviceId: { exact: dev.deviceId } },
+        ];
+    for (const video of perDeviceAttempts) {
       try {
         const stream = await mediaDevices.getUserMedia({ audio: false, video });
         return {
@@ -156,6 +165,9 @@ export async function openBoardCameraStream(mediaDevices = navigator.mediaDevice
       } catch (err) {
         if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError" || err?.name === "SecurityError") {
           throw err;
+        }
+        if (err?.name === "NotReadableError" || err?.name === "NotFoundError" || err?.name === "DevicesNotFoundError") {
+          break;
         }
       }
     }
