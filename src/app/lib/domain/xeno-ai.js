@@ -102,7 +102,7 @@ export const XENO_VOICE_MODELS = Object.freeze([
     vramHint: "0 GB VRAM",
     languages: "German & English (native)",
     description: "Studio-quality cloud neural voice with natural horror/sci-fi acting in under 1 second and zero local VRAM usage. Requires an OpenAI API key.",
-    installSummary: "No local download required — configure and verify an OpenAI API key under AI Model Access on the left to unlock OpenAI Cloud Neural voice.",
+    installSummary: "No local download required — configure and verify an OpenAI API key under AI Model Access above to unlock OpenAI Cloud Neural voice.",
   }),
   Object.freeze({
     id: "gemini-tts",
@@ -114,7 +114,7 @@ export const XENO_VOICE_MODELS = Object.freeze([
     vramHint: "0 GB VRAM",
     languages: "German & English (native)",
     description: "Studio-quality Google Gemini 2.5 native neural voices in German & English with zero local VRAM usage. Requires a Google Gemini API key.",
-    installSummary: "No local download required — configure and verify a Google Gemini API key under AI Model Access on the left to unlock Gemini Cloud Neural voice.",
+    installSummary: "No local download required — configure and verify a Google Gemini API key under AI Model Access above to unlock Gemini Cloud Neural voice.",
   }),
   Object.freeze({
     id: "piper",

@@ -1858,15 +1858,12 @@ body[data-output-role="final-output"] #ai-settings-page {
 
 .ai-page-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.95fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
 
 @media (max-width: 920px) {
-  .ai-page-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .ai-page-topbar {
     flex-wrap: wrap;
     padding: 12px 16px;
@@ -8371,13 +8368,61 @@ body.dir-obsidian-light .bm-gen-result-card {
   }
 }
 
-/* Nemesis & Lockdown Rules cross-board selector styling */
+/* Nemesis & Lockdown Rules full-width block layout (below AI Model Access) */
+.xeno-rules-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
 .xeno-rules-board-picker {
-  display: grid;
-  gap: 5px;
+  display: inline-flex !important;
+  align-items: center;
+  gap: 8px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--c-text-2);
+}
+
+.xeno-rules-board-picker select {
+  min-width: 210px;
+}
+
+.xeno-rules-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.xeno-rules-col-gameplay {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.xeno-rules-col-audio {
+  display: grid;
+  align-content: start;
+}
+
+.xeno-rules-col-audio .xeno-audio-card {
+  margin-top: 0;
+}
+
+@media (max-width: 860px) {
+  .xeno-rules-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .xeno-rules-board-picker {
+    width: 100%;
+  }
+  .xeno-rules-board-picker select {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
 }
 
 .xeno-rules-crossboard-hint {

@@ -2563,10 +2563,13 @@ if (!isFinalOutput) {
     const rulesBox = document.createElement("section");
     rulesBox.className = "ai-page-panel ai-page-rules-panel";
 
+    const rulesHeader = document.createElement("div");
+    rulesHeader.className = "xeno-rules-header";
+
     const rulesHeading = document.createElement("h2");
     rulesHeading.className = "ai-page-panel-title";
     rulesHeading.textContent = "Nemesis & Lockdown Rules";
-    rulesBox.append(rulesHeading);
+    rulesHeader.append(rulesHeading);
 
     // Always let users pick which Nemesis / Lockdown board they want to configure
     if (nemesisBoards.length > 0) {
@@ -2592,18 +2595,26 @@ if (!isFinalOutput) {
         void ensureRulesBoardSnapshot(nextId, { force: true });
       });
       boardPickerLbl.append(boardPickerSel);
-      rulesBox.append(boardPickerLbl);
+      rulesHeader.append(boardPickerLbl);
+    }
+    rulesBox.append(rulesHeader);
 
-      if (editingDifferentBoard) {
-        const activeHint = document.createElement("p");
-        activeHint.className = "settings-hint xeno-rules-crossboard-hint";
-        const targetLabel = nemesisBoards.find(b => b.id === effectiveRulesBoardId)?.name || effectiveRulesBoardId;
-        activeHint.textContent = `Editing rules for ${targetLabel} while another board is active. Changes save directly to that board.`;
-        rulesBox.append(activeHint);
-      }
+    if (nemesisBoards.length > 0 && editingDifferentBoard) {
+      const activeHint = document.createElement("p");
+      activeHint.className = "settings-hint xeno-rules-crossboard-hint";
+      const targetLabel = nemesisBoards.find(b => b.id === effectiveRulesBoardId)?.name || effectiveRulesBoardId;
+      activeHint.textContent = `Editing rules for ${targetLabel} while another board is active. Changes save directly to that board.`;
+      rulesBox.append(activeHint);
     }
 
     if (effectiveRulesSnap?.supported && cfg) {
+      const rulesColumns = document.createElement("div");
+      rulesColumns.className = "xeno-rules-columns";
+      const gameplayCol = document.createElement("div");
+      gameplayCol.className = "xeno-rules-col-gameplay";
+      const audioCol = document.createElement("div");
+      audioCol.className = "xeno-rules-col-audio";
+
       const patchConfig = async patch => {
         const snap = await apiJson("/api/xeno-ai/config", {
           boardId: effectiveRulesBoardId,
@@ -2625,7 +2636,7 @@ if (!isFinalOutput) {
         for (const [val, text] of options) sel.add(new Option(text, val, false, val === current));
         sel.addEventListener("change", () => void onChange(sel.value));
         lbl.append(sel);
-        rulesBox.append(lbl);
+        gameplayCol.append(lbl);
       };
 
       makeSelect("Event Phase Rules (Round-1 Mode)", [
@@ -2719,7 +2730,7 @@ if (!isFinalOutput) {
 
       playstyleLbl.append(playstyleCaptionRow, playstyleSel);
       playstyleWrap.append(playstyleLbl, tooltip);
-      rulesBox.append(playstyleWrap);
+      gameplayCol.append(playstyleWrap);
       bindHoverTooltipPosition(playstyleWrap, tooltip);
 
       const metaLabel = document.createElement("label");
@@ -2739,7 +2750,7 @@ if (!isFinalOutput) {
       metaSmall.textContent = "House rule: removes the 1 Metamorphosis action card so the Intruder deck has 9 cards instead of 10, preventing instant Larva kills and whole-crew Contamination scans.";
       metaText.append(metaStrong, metaSmall);
       metaLabel.append(metaCheck, metaText);
-      rulesBox.append(metaLabel);
+      gameplayCol.append(metaLabel);
 
       const makeCheck = (caption, checked, onChange) => {
         const lbl = document.createElement("label");
@@ -2749,7 +2760,7 @@ if (!isFinalOutput) {
         inp.checked = checked;
         inp.addEventListener("change", () => void onChange(inp.checked));
         lbl.append(inp, caption);
-        rulesBox.append(lbl);
+        gameplayCol.append(lbl);
       };
 
       makeCheck("Highlight alien moves, attacks & effects on board", cfg.boardHighlights.enabled,
@@ -2779,7 +2790,7 @@ if (!isFinalOutput) {
       scoutSmall.textContent = "Runs a tiny fast vision scout in parallel while the Hive Mind thinks (~2–4s, +0s turn time) so AI-selected focus reticles appear live on the board and surrounding player boards during scanning. Uses one extra lightweight AI call per turn. When off, uses instant zero-call local scanning plus AI-learned table memory.";
       scoutText.append(scoutStrong, scoutSmall);
       scoutLabel.append(scoutCheck, scoutText);
-      rulesBox.append(scoutLabel);
+      gameplayCol.append(scoutLabel);
 
       const markerPadLabel = document.createElement("label");
       markerPadLabel.className = "inline-checkbox xeno-audio-check";
@@ -2798,7 +2809,7 @@ if (!isFinalOutput) {
       markerPadSmall.textContent = "Projects the red-cube drop pad on the table for hands-free turns. Turn off to hide the marker pad completely and control turns using Dashboard buttons only.";
       markerPadText.append(markerPadStrong, markerPadSmall);
       markerPadLabel.append(markerPadCheck, markerPadText);
-      rulesBox.append(markerPadLabel);
+      gameplayCol.append(markerPadLabel);
 
       if (cfg.triggerZone.cameraEnabled !== false) {
         const rebaseBtn = document.createElement("button");
@@ -2814,7 +2825,7 @@ if (!isFinalOutput) {
           schedulePadCalibration({ delayMs: 2200, clearServerPad: true });
           if (dashStatus) dashStatus.textContent = "Learning empty Trigger Pad surface…";
         });
-        rulesBox.append(rebaseBtn);
+        gameplayCol.append(rebaseBtn);
       }
 
       // ── Xeno Audio & Deep Voice Card (synced with Dashboard/Settings → Audio) ──
@@ -3152,7 +3163,9 @@ if (!isFinalOutput) {
 
       testRow.append(testVoiceBtn, testSfxBtn);
       audioBox.append(testRow);
-      rulesBox.append(audioBox);
+      audioCol.append(audioBox);
+      rulesColumns.append(gameplayCol, audioCol);
+      rulesBox.append(rulesColumns);
     } else {
       const note = document.createElement("p");
       note.className = "settings-hint";
