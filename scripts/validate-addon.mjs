@@ -6,7 +6,7 @@
 
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateAddonManifest } from "../src/server/addon-sdk.mjs";
 
 const UNSCOPED_CSS_PATTERNS = [
@@ -97,7 +97,7 @@ export async function validateAddonDirectory(targetDir) {
   return { ok: errors.length === 0, errors, warnings, id: manifest?.id ?? null };
 }
 
-const isCli = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isCli = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isCli) {
   const dirArg = process.argv[2];
   if (!dirArg) {
