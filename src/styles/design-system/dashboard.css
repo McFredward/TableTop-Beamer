@@ -9255,6 +9255,17 @@ body[data-addon-active="1"] #camera-model-progress {
   font-weight: 700;
 }
 
+.mr-jack-lantern {
+  display: grid;
+  grid-template-columns: repeat(3, 56px);
+}
+
+.mr-jack-lantern .rd-btn {
+  justify-content: center;
+  min-height: 44px;
+  font-size: 20px;
+}
+
 /* The scene draws character names where the cell names sit. */
 .mr-jack-tracking .room-zone-label {
   display: none;

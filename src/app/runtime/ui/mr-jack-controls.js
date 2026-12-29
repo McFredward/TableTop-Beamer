@@ -1,13 +1,15 @@
 // Dashboard panel for the Mr. Jack board: pick a character, tap its cell, and
-// footprints mark the cells it can reach. Also toggles manholes, gaslights
-// and police cordons.
+// footprints mark the cells it can reach. Also aims Watson's lantern and toggles
+// manholes, gaslights and police cordons.
 
 import {
   CELLS,
   CHARACTERS,
+  DIRECTIONS,
   EXITS,
   GASLIGHTS,
   getCharacter,
+  getLanternCells,
   MANHOLES,
   MR_JACK_BOARD_ID,
   restoreState,
@@ -71,6 +73,31 @@ function describeStatus() {
   return `${selected.name} en ${state.positions[selected.id]}, 1 à ${selected.range} pas. Touche une case pour le déplacer.${warning}`;
 }
 
+function describeLantern() {
+  const cells = getLanternCells(state);
+  if (!cells.length) return "Faisceau bloqué juste devant Watson.";
+  const seen = CHARACTERS.filter(({ id }) => cells.includes(state.positions[id])).map(({ name }) => name);
+  return `Éclaire ${cells.join(", ")}. Personnages éclairés : ${seen.join(", ") || "aucun"}.`;
+}
+
+function lanternControls() {
+  const [heading, pad] = group("Lanterne de Watson", DIRECTIONS.map(({ id, name, arrow }) => {
+    const el = button(
+      arrow,
+      () => send("aim-lantern", { direction: id }),
+      { pressed: state.lantern === id, color: getCharacter("watson").color },
+    );
+    el.setAttribute("aria-label", name);
+    el.title = name;
+    return el;
+  }));
+  pad.classList.add("mr-jack-lantern");
+  const status = document.createElement("p");
+  status.className = "status-line";
+  status.textContent = describeLantern();
+  return [heading, pad, status];
+}
+
 function render() {
   // The view switcher owns `hidden`, so board-specific visibility needs its own class.
   panel.classList.toggle("modular-panel-hidden", !state);
@@ -88,6 +115,7 @@ function render() {
       { pressed: state.selected === id, color },
     ))),
     statusEl,
+    ...lanternControls(),
     ...group("Égouts fermés", MANHOLES.map(cell => button(
       cell,
       () => send("toggle-manhole", { cell }),
@@ -104,7 +132,7 @@ function render() {
       { pressed: state.cordons.includes(id), color: "#3b82f6" },
     ))),
     ...group("Partie", [button("Remettre en place de départ", () => {
-      if (window.confirm("Remettre les personnages, égouts, lampadaires et barrières en position de départ ?")) send("setup");
+      if (window.confirm("Remettre les personnages, la lanterne, les égouts, lampadaires et barrières en position de départ ?")) send("setup");
     })]),
   );
   if (focusLabel) {

@@ -1,9 +1,11 @@
-// Mr. Jack companion: tracks characters, covered manholes, lit gaslights and cordons.
+// Mr. Jack companion: tracks characters, Watson's lantern, covered manholes, lit
+// gaslights and cordons.
 // The scene itself is drawn by src/app/runtime/render/mr-jack-scene.js.
 
 import {
   CELLS,
   createInitialState,
+  DIRECTIONS,
   EXITS,
   GASLIGHTS,
   getCharacter,
@@ -37,6 +39,10 @@ export function applyMrJackAction(state, action, payload = {}) {
     }
     return { ...state, selected: character, positions: { ...state.positions, [character]: cell } };
   }
+  if (action === "aim-lantern") {
+    if (!DIRECTIONS.some(direction => direction.id === payload.direction)) fail("Unknown direction.");
+    return { ...state, lantern: payload.direction };
+  }
   if (action === "toggle-manhole") {
     if (!MANHOLES.includes(payload.cell)) fail("Unknown manhole.");
     return { ...state, coveredManholes: toggle(state.coveredManholes, payload.cell) };
@@ -58,7 +64,7 @@ export const mrJackExtension = {
   version: "1.0.0",
   category: "boardgame",
   description: "Movement, sewers and gaslights for Mr. Jack (London, revised edition).",
-  actions: ["setup", "select", "place", "toggle-manhole", "toggle-gaslight", "toggle-cordon"],
+  actions: ["setup", "select", "place", "aim-lantern", "toggle-manhole", "toggle-gaslight", "toggle-cordon"],
   builtin: true,
   handleAction(action, payload, ctx) {
     if (ctx.boardId !== MR_JACK_BOARD_ID) fail("The Mr. Jack board is not active.");

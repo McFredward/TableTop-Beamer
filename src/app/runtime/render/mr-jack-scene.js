@@ -1,5 +1,5 @@
 // Draws the Mr. Jack scene on the dashboard and the projector: gaslight glow,
-// fumes and flies over open manholes, police cordons, footprints on reachable cells,
+// the beam of Watson's lantern, fumes and flies over open manholes, police cordons, footprints on reachable cells,
 // a cartoon brawl where stopping means arresting the character already there, and a
 // runner on each open exit within reach.
 // Coordinates are board image units, so hexagons stay regular.
@@ -8,9 +8,11 @@ import {
   BOARD_SIZE,
   CELLS,
   CHARACTERS,
+  DIRECTIONS,
   EXITS,
   getCharacter,
   getIlluminatedCells,
+  getLanternCells,
   getReachableCells,
   getReachableExits,
   MANHOLES,
@@ -28,6 +30,7 @@ const ESCAPE_MS = 1500;
 
 const glowSprites = new Map();
 let glowSize = "";
+let beam = { key: "" };
 let fumeSprite = null;
 let footprintSprite = null;
 let policeGlowSprite = null;
@@ -108,6 +111,68 @@ function drawGaslight(c, id, now, scaleX, scaleY) {
     Math.round((x - GLOW_RADIUS) * scaleX),
     Math.round((y - GLOW_RADIUS) * scaleY),
   );
+  c.restore();
+}
+
+// Like the gaslights, the beam is rendered once per aim, at the canvas resolution.
+function getBeam({ positions, lantern }, scaleX, scaleY) {
+  const key = [positions.watson, lantern, scaleX, scaleY].join();
+  if (beam.key === key) return beam;
+  const cells = getLanternCells({ positions, lantern });
+  const [x, y] = centerOf(positions.watson);
+  const { vector: [dx, dy] } = DIRECTIONS.find(item => item.id === lantern);
+  const reach = cells.length + 0.5;
+  const endX = x + dx * reach;
+  const endY = y + dy * reach;
+  const margin = 110;
+  const left = Math.min(x, endX) - margin;
+  const top = Math.min(y, endY) - margin;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil((Math.abs(endX - x) + margin * 2) * scaleX);
+  canvas.height = Math.ceil((Math.abs(endY - y) + margin * 2) * scaleY);
+  const c = canvas.getContext("2d");
+  c.scale(scaleX, scaleY);
+  c.translate(-left, -top);
+
+  if (cells.length) {
+    // Every lit cell gets a wash, so the last one reads as clearly as the first.
+    c.filter = "blur(9px)";
+    c.fillStyle = "rgba(255, 224, 150, 0.3)";
+    c.beginPath();
+    for (const cell of cells) traceCell(c, cell);
+    c.fill();
+
+    const length = Math.hypot(dx, dy);
+    const [sideX, sideY] = [-dy / length, dx / length];
+    const corner = (steps, side) => [x + dx * steps + sideX * side, y + dy * steps + sideY * side];
+    const gradient = c.createLinearGradient(...corner(0.4, 0), ...corner(reach, 0));
+    gradient.addColorStop(0, "rgba(255, 250, 225, 0.95)");
+    gradient.addColorStop(0.3, "rgba(255, 236, 175, 0.6)");
+    gradient.addColorStop(1, "rgba(255, 224, 150, 0.35)");
+    c.fillStyle = gradient;
+    c.beginPath();
+    for (const point of [corner(0.4, -9), corner(reach, -58), corner(reach, 58), corner(0.4, 9)]) c.lineTo(...point);
+    c.fill();
+    c.filter = "none";
+  }
+
+  // The lantern itself, on Watson's front edge: shows the aim even when blocked.
+  c.translate(x + dx * 0.4, y + dy * 0.4);
+  radialFill(c, 34, [
+    [0, "rgba(255, 252, 235, 1)"],
+    [0.3, "rgba(255, 226, 150, 0.9)"],
+    [1, "rgba(255, 190, 90, 0)"],
+  ]);
+  beam = { key, canvas, left, top };
+  return beam;
+}
+
+function drawLantern(c, state, now, scaleX, scaleY) {
+  const { canvas, left, top } = getBeam(state, scaleX, scaleY);
+  c.save();
+  c.globalCompositeOperation = "lighter";
+  c.globalAlpha = 0.92 + 0.05 * Math.sin(now / 310) + 0.03 * Math.sin(now / 83);
+  c.drawImage(canvas, Math.round(left * scaleX), Math.round(top * scaleY));
   c.restore();
 }
 
@@ -453,6 +518,7 @@ function draw(c, { boardId, width, height, now, output }) {
   const scaleX = width / BOARD_SIZE.width;
   const scaleY = height / BOARD_SIZE.height;
   for (const id of state.litGaslights) drawGaslight(c, id, now, scaleX, scaleY);
+  drawLantern(c, state, now, scaleX, scaleY);
   c.save();
   c.scale(scaleX, scaleY);
   for (const id of MANHOLES) {

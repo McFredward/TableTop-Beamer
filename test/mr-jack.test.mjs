@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  CELLS, createInitialState, getIlluminatedCells, getReachableCells, getReachableExits, MANHOLES, restoreState,
+  CELLS, createInitialState, getIlluminatedCells, getLanternCells, getReachableCells, getReachableExits, MANHOLES, restoreState,
 } from "../src/app/lib/domain/mr-jack.js";
 import { applyMrJackAction } from "../src/server/extensions/mr-jack.mjs";
 
@@ -127,13 +127,31 @@ test("leaving takes one more step than the corner cell, and cordons block it", (
   assert.deepEqual(exits("holmes", "G6", ["ne"], []).map(item => item.exit), ["sw"]);
 });
 
+test("Watson's lantern lights a straight line up to the first obstacle", () => {
+  const lit = (watson, lantern) => getLanternCells({ positions: { ...createInitialState().positions, watson }, lantern });
+  // Bert on I3 does not stop the light, and Watson's cell is not lit.
+  assert.deepEqual(lit("I7", "n"), ["I6", "I5", "I4", "I3", "I2", "I1"]);
+  assert.deepEqual(lit("I7", "ne"), []); // building J6
+  assert.deepEqual(lit("I7", "nw"), []); // gaslight H7, though it is shut off
+  assert.deepEqual(lit("I7", "s"), []); // board edge
+  assert.deepEqual(lit("E1", "s"), ["E2", "E3", "E4", "E5", "E6", "E7"]);
+});
+
+test("the lantern can be aimed in the six directions only", () => {
+  const start = createInitialState();
+  assert.equal(applyMrJackAction(start, "aim-lantern", { direction: "sw" }).lantern, "sw");
+  assert.throws(() => applyMrJackAction(start, "aim-lantern", { direction: "e" }), /direction/);
+});
+
 test("a state saved by an older version is completed", () => {
   const saved = createInitialState();
   saved.positions.holmes = "H5";
   delete saved.litGaslights;
   delete saved.cordons;
+  delete saved.lantern;
   assert.equal(restoreState(saved).positions.holmes, "H5");
   assert.equal(restoreState(saved).litGaslights.length, 6);
   assert.deepEqual(restoreState(saved).cordons, ["ne", "sw"]);
+  assert.equal(restoreState(saved).lantern, "ne");
   assert.deepEqual(restoreState(undefined), createInitialState());
 });

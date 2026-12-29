@@ -32,6 +32,17 @@ export const CHARACTERS = Object.freeze([
 export const BOARD_SIZE = Object.freeze({ width: 1802, height: 1516 });
 const GRID = { x0: 132.4, dx: 127.007, y0: 142.56, dy: 154.876 };
 
+// The six ways Watson can point his lantern. `offset` is in columns and half hexes,
+// `vector` leads to the next hex in board image units.
+export const DIRECTIONS = Object.freeze([
+  { id: "nw", name: "Haut gauche", arrow: "↖", offset: [-1, -1] },
+  { id: "n", name: "Haut", arrow: "↑", offset: [0, -2] },
+  { id: "ne", name: "Haut droite", arrow: "↗", offset: [1, -1] },
+  { id: "sw", name: "Bas gauche", arrow: "↙", offset: [-1, 1] },
+  { id: "s", name: "Bas", arrow: "↓", offset: [0, 2] },
+  { id: "se", name: "Bas droite", arrow: "↘", offset: [1, 1] },
+].map(item => ({ ...item, vector: [item.offset[0] * GRID.dx, (item.offset[1] * GRID.dy) / 2] })));
+
 // The four ways out of the district. `ends` spans the opening between the houses,
 // in board image units; a police cordon closes it. Leaving takes one step from `cell`.
 export const EXITS = Object.freeze([
@@ -67,6 +78,7 @@ function buildCells() {
         center: [x / BOARD_SIZE.width, y / BOARD_SIZE.height],
         polygon: [[-w, 0], [-w / 2, -h], [w / 2, -h], [w, 0], [w / 2, h], [-w / 2, h]]
           .map(([px, py]) => [(x + px) / BOARD_SIZE.width, (y + py) / BOARD_SIZE.height]),
+        adjacent: {},
         neighbors: [],
       });
       byPosition.set(`${col}:${half}`, id);
@@ -74,9 +86,12 @@ function buildCells() {
   });
   for (const [key, id] of byPosition) {
     const [col, half] = key.split(":").map(Number);
-    cells.get(id).neighbors = [[0, -2], [0, 2], [-1, -1], [-1, 1], [1, -1], [1, 1]]
-      .map(([dc, dh]) => byPosition.get(`${col + dc}:${half + dh}`))
-      .filter(Boolean);
+    const cell = cells.get(id);
+    for (const { id: direction, offset: [dc, dh] } of DIRECTIONS) {
+      const next = byPosition.get(`${col + dc}:${half + dh}`);
+      if (next) cell.adjacent[direction] = next;
+    }
+    cell.neighbors = Object.values(cell.adjacent);
   }
   return cells;
 }
@@ -94,6 +109,7 @@ export function createInitialState() {
     coveredManholes: ["B7", "L1"],
     litGaslights: ["B6", "C1", "F6", "H3", "K6", "L2"],
     cordons: ["ne", "sw"],
+    lantern: "ne",
   };
 }
 
@@ -105,6 +121,20 @@ export function restoreState(saved) {
 /** Street cells lit by a gaslight: the ones next to it. */
 export function getIlluminatedCells(gaslight) {
   return CELLS.get(gaslight).neighbors.filter(id => CELLS.get(id).passable);
+}
+
+/**
+ * Cells lit by Watson's lantern, nearest first: straight ahead up to the first
+ * obstacle. Characters do not stop the light, and Watson's own cell stays dark.
+ */
+export function getLanternCells({ positions, lantern }) {
+  const cells = [];
+  let next = CELLS.get(positions.watson).adjacent[lantern];
+  while (next && CELLS.get(next).passable) {
+    cells.push(next);
+    next = CELLS.get(next).adjacent[lantern];
+  }
+  return cells;
 }
 
 // Breadth-first search from `start`, as cell -> { steps, from }. An open manhole is one step from every other open one.
