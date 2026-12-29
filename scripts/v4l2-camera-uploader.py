@@ -31,7 +31,7 @@ import urllib.parse
 
 # ── Bandwidth pacing (matches output-camera.js) ────────────────────────────
 CLASSIC_JPEG_BYTES_PER_MS = 750.0   # ~6 Mbit/s ceiling for 4K classic boards
-LIVE_JPEG_BYTES_PER_MS = 2500.0     # ~20 Mbit/s headroom for 1080p/720p live-track (10-20 fps)
+LIVE_JPEG_BYTES_PER_MS = 3500.0     # ~28 Mbit/s headroom so native 1080p@10fps & 720p@15-20fps MJPG never alias down
 MAX_UPLOAD_FPS = 30
 MIN_VALID_JPEG_BYTES = 1000
 MAX_VALID_JPEG_BYTES = 7_900_000
@@ -622,25 +622,27 @@ class V4L2Stream:
             self.close()
             raise
 
-    def read_frame(self, want_copy: bool, timeout: float = 1.0):
+    def read_frame(self, want_copy_fn, timeout: float = 1.0):
         r, _, _ = select.select([self.fd], [], [], timeout)
         if not r:
-            return False, None
+            return False, None, 0.0
         b = v4l2_buffer(type=V4L2_BUF_TYPE_VIDEO_CAPTURE, memory=V4L2_MEMORY_MMAP)
         try:
             fcntl.ioctl(self.fd, VIDIOC_DQBUF, b)
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EINTR):
-                return False, None
+                return False, None, 0.0
             raise
+        frame_at = time.monotonic()
         raw = None
         try:
-            if want_copy and b.bytesused >= MIN_VALID_JPEG_BYTES:
+            want = want_copy_fn(frame_at) if callable(want_copy_fn) else bool(want_copy_fn)
+            if want and b.bytesused >= MIN_VALID_JPEG_BYTES:
                 raw = bytes(self.bufs[b.index][1][: b.bytesused])
         finally:
             # Always re-queue immediately BEFORE any network I/O so UVC ring never stalls!
             fcntl.ioctl(self.fd, VIDIOC_QBUF, b)
-        return True, raw
+        return True, raw, frame_at
 
     def close(self):
         if self.fd >= 0:
@@ -900,12 +902,13 @@ def main():
 
             try:
                 while not stop and browser_still_running():
-                    now = time.monotonic()
-                    want_upload = now >= next_upload_at
-                    got_frame, raw = stream.read_frame(want_copy=want_upload, timeout=0.5)
-                    now = time.monotonic()
+                    got_frame, raw, frame_at = stream.read_frame(
+                        want_copy_fn=lambda t: t >= next_upload_at,
+                        timeout=0.5,
+                    )
 
                     if not got_frame:
+                        now = time.monotonic()
                         if now - last_frame_at >= SELECT_STALL_TIMEOUT_SEC:
                             stall_count += 1
                             last_frame_at = now
@@ -913,16 +916,15 @@ def main():
                                 raise RuntimeError("V4L2 capture timed out repeatedly")
                         continue
 
-                    last_frame_at = now
+                    last_frame_at = frame_at
                     stall_count = 0
-                    if not want_upload or raw is None:
+                    if raw is None:
                         continue
 
                     jpeg = sanitize_mjpg_frame(raw)
                     if jpeg is None:
                         continue
 
-                    upload_started = time.monotonic()
                     try:
                         status, hdrs, _ = client.post_frame(jpeg)
                     except Exception as exc:
@@ -990,11 +992,11 @@ def main():
                         )
                         bw_delay_sec = (len(jpeg) / bytes_per_ms) / 1000.0
                         delay_sec = max(period_sec, bw_delay_sec)
-                        # Subtract a small phase-jitter margin in live mode so V4L2 frame boundaries
-                        # (e.g. 100ms at 10fps or 66.7ms at 15fps) don't alias down to half framerate.
-                        if not high_res and target_fps >= 5:
-                            delay_sec = max(0.0, delay_sec - 0.012)
-                        next_upload_at = upload_started + delay_sec
+                        # Place the next-upload gate at the midpoint between V4L2 frame (k-1) and k
+                        # so discrete camera cadences (e.g. 30fps -> 10/15fps) never alias down to half rate.
+                        half_cam_period = 0.5 / max(1, req_fps)
+                        margin_sec = min(half_cam_period, 0.45 * period_sec)
+                        next_upload_at = frame_at + max(0.0, delay_sec - margin_sec)
                     else:
                         next_upload_at = time.monotonic() + 1.0
             except Exception as exc:
