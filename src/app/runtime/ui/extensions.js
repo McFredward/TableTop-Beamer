@@ -43,6 +43,7 @@ function initSsrOutputHost() {
   let extensions = [];
   let activeBoardId = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.() || "";
   let mounted = null; // { addonId, boardId, moduleUrl, sdk, cleanup }
+  let mounting = null; // { seq, addonId, boardId, moduleUrl }
   let mountSeq = 0;
 
   async function unmountCurrent() {
@@ -58,7 +59,6 @@ function initSsrOutputHost() {
   }
 
   async function syncMountedOutput() {
-    const seq = ++mountSeq;
     const currentBoard = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || null;
     const boardId = activeBoardId || currentBoard?.id || "";
     const targetExt = boardId
@@ -68,16 +68,31 @@ function initSsrOutputHost() {
       : null;
 
     const moduleUrl = targetExt?.outputModule || targetExt?.outputScript || null;
-    if (!targetExt || !moduleUrl || !moduleUrl.startsWith(`/extensions/${targetExt.id}/`)) {
-      await unmountCurrent();
-      return;
-    }
-    if (mounted && mounted.addonId === targetExt.id && mounted.moduleUrl === moduleUrl) {
+    if (
+      targetExt
+      && moduleUrl
+      && moduleUrl.startsWith(`/extensions/${targetExt.id}/`)
+      && (
+        (mounted && mounted.addonId === targetExt.id && mounted.moduleUrl === moduleUrl)
+        || (mounting && mounting.addonId === targetExt.id && mounting.moduleUrl === moduleUrl)
+      )
+    ) {
       return;
     }
 
+    const seq = ++mountSeq;
+    if (!targetExt || !moduleUrl || !moduleUrl.startsWith(`/extensions/${targetExt.id}/`)) {
+      mounting = null;
+      await unmountCurrent();
+      return;
+    }
+
+    mounting = { seq, addonId: targetExt.id, boardId, moduleUrl };
     await unmountCurrent();
-    if (seq !== mountSeq) return;
+    if (seq !== mountSeq) {
+      if (mounting?.seq === seq) mounting = null;
+      return;
+    }
 
     const sdk = createAddonClientContext({
       addonId: targetExt.id,
@@ -109,6 +124,8 @@ function initSsrOutputHost() {
     } catch (err) {
       console.warn(`[extensions:ssr] Failed to mount outputModule '${moduleUrl}':`, err?.message || err);
       sdk.dispose();
+    } finally {
+      if (mounting?.seq === seq) mounting = null;
     }
   }
 
@@ -169,6 +186,7 @@ function initDashboardExtensionsHost() {
     loadedOnce: false,
     activeBoard: null,
     mounted: null, // { addonId, boardId, moduleUrl, sdk, cleanup, settingsCleanup }
+    mounting: null, // { seq, addonId, boardId, moduleUrl }
     mountSeq: 0,
     registeredAiTabs: new Map(), // moduleId -> { addonId, moduleUrl }
     updatePromptShownKey: "",
@@ -580,7 +598,6 @@ function initDashboardExtensionsHost() {
   }
 
   async function syncMountedAddonForBoard(board) {
-    const seq = ++state.mountSeq;
     const targetBoard = board || window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || null;
     state.activeBoard = targetBoard;
     const addonMeta = resolveExtensionForBoard(targetBoard, state.extensions)
@@ -595,24 +612,38 @@ function initDashboardExtensionsHost() {
     const isAddonBoard = Boolean(
       targetBoard && (targetBoard.addonId || targetBoard.platform?.gameCategory === "addon" || addonMeta?.board?.id === targetBoard.id),
     );
-    if (!isAddonBoard || !addonMeta) {
-      await unmountActiveAddon();
-      return;
-    }
-
-    const moduleUrl = addonMeta.dashboardModule || null;
+    const moduleUrl = addonMeta?.dashboardModule || null;
     if (
-      state.mounted
-      && state.mounted.addonId === addonMeta.id
-      && state.mounted.boardId === targetBoard.id
-      && state.mounted.moduleUrl === moduleUrl
+      isAddonBoard
+      && addonMeta
+      && (
+        (state.mounted
+          && state.mounted.addonId === addonMeta.id
+          && state.mounted.boardId === targetBoard.id
+          && state.mounted.moduleUrl === moduleUrl)
+        || (state.mounting
+          && state.mounting.addonId === addonMeta.id
+          && state.mounting.boardId === targetBoard.id
+          && state.mounting.moduleUrl === moduleUrl)
+      )
     ) {
       syncDashboardHostVisibility();
       return;
     }
 
+    const seq = ++state.mountSeq;
+    if (!isAddonBoard || !addonMeta) {
+      state.mounting = null;
+      await unmountActiveAddon();
+      return;
+    }
+
+    state.mounting = { seq, addonId: addonMeta.id, boardId: targetBoard.id, moduleUrl };
     await unmountActiveAddon();
-    if (seq !== state.mountSeq) return;
+    if (seq !== state.mountSeq) {
+      if (state.mounting?.seq === seq) state.mounting = null;
+      return;
+    }
 
     if (document.body) {
       document.body.dataset.addonActive = "1";
@@ -710,6 +741,8 @@ function initDashboardExtensionsHost() {
       }
       state.mounted = { addonId: addonMeta.id, boardId: targetBoard.id, moduleUrl, sdk, cleanup: null, settingsCleanup: null };
       syncDashboardHostVisibility();
+    } finally {
+      if (state.mounting?.seq === seq) state.mounting = null;
     }
   }
 
