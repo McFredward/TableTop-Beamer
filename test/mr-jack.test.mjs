@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  CELLS, createInitialState, getIlluminatedCells, getLanternCells, getReachableCells, getReachableExits, MANHOLES, restoreState,
+  CELLS, createInitialState, getIlluminatedCells, getLanternCells, getReachableCells, getReachableExits,
+  getWitnessReport, MANHOLES, restoreState,
 } from "../src/app/lib/domain/mr-jack.js";
 import { applyMrJackAction } from "../src/server/extensions/mr-jack.mjs";
 
@@ -141,6 +142,44 @@ test("the lantern can be aimed in the six directions only", () => {
   const start = createInitialState();
   assert.equal(applyMrJackAction(start, "aim-lantern", { direction: "sw" }).lantern, "sw");
   assert.throws(() => applyMrJackAction(start, "aim-lantern", { direction: "e" }), /direction/);
+});
+
+test("a call for witnesses sees gaslight, lantern and neighbors", () => {
+  const seen = state => getWitnessReport(state).filter(item => item.seen).map(item => item.id).sort();
+  const start = createInitialState();
+  assert.deepEqual(seen(start), ["bert", "holmes", "lestrade", "smith"]); // next to F6 or H3
+  const dark = { ...start, litGaslights: [] };
+  assert.deepEqual(seen(dark), []);
+  assert.deepEqual(seen({ ...dark, lantern: "n" }), ["bert"]); // and not Watson
+  const paired = applyMrJackAction(dark, "place", { character: "gull", cell: "I6" });
+  assert.deepEqual(seen(paired), ["gull", "watson"]);
+  assert.deepEqual(getWitnessReport(paired).find(item => item.id === "gull").companions, ["watson"]);
+});
+
+test("Jack's answer clears the other group, once per call, and can be undone", () => {
+  const act = (state, ...steps) => steps.reduce((current, [action, payload]) => applyMrJackAction(current, action, payload), state);
+  const start = createInitialState();
+  assert.throws(() => act(start, ["testify", { seen: true }]), /awaits/);
+  const answered = act(start, ["toggle-call"], ["testify", { seen: true }]);
+  assert.deepEqual([...answered.innocents].sort(), ["goodley", "gull", "stealthy", "watson"]);
+  assert.throws(() => act(answered, ["testify", { seen: false }]), /awaits/);
+  const undone = act(answered, ["undo-testimony"]);
+  assert.deepEqual(undone.innocents, []);
+  assert.equal(act(undone, ["testify", { seen: false }]).innocents.length, 4);
+  // A next call adds to the innocents, but can never clear everybody.
+  const nextCall = act(answered, ["toggle-call"], ["toggle-call"]);
+  assert.equal(act(nextCall, ["testify", { seen: true }]).innocents.length, 4);
+  assert.throws(() => act(nextCall, ["testify", { seen: false }]), /no suspect/);
+});
+
+test("display settings are checked and survive a new game", () => {
+  const start = createInitialState();
+  const changed = applyMrJackAction(start, "configure", { setting: "rings", value: "always" });
+  assert.equal(applyMrJackAction(changed, "setup").settings.rings, "always");
+  assert.equal(restoreState({ settings: { rings: "never" } }).settings.links, true);
+  for (const bad of [{ setting: "rings", value: "often" }, { setting: "links", value: "yes" }, { setting: "x", value: true }]) {
+    assert.throws(() => applyMrJackAction(start, "configure", bad), /setting/);
+  }
 });
 
 test("a state saved by an older version is completed", () => {

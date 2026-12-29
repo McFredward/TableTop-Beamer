@@ -1,7 +1,7 @@
 // Draws the Mr. Jack scene on the dashboard and the projector: gaslight glow,
 // the beam of Watson's lantern, fumes and flies over open manholes, police cordons, footprints on reachable cells,
-// a cartoon brawl where stopping means arresting the character already there, and a
-// runner on each open exit within reach.
+// a cartoon brawl where stopping means arresting the character already there, a
+// runner on each open exit within reach, and rings telling who is seen or innocent.
 // Coordinates are board image units, so hexagons stay regular.
 
 import {
@@ -15,6 +15,7 @@ import {
   getLanternCells,
   getReachableCells,
   getReachableExits,
+  getWitnessReport,
   MANHOLES,
   MR_JACK_BOARD_ID,
   restoreState,
@@ -27,6 +28,12 @@ const FOOTPRINT_RADIUS = 56;
 const POLICE_GLOW_RADIUS = 100;
 const POLICE_FLASH_MS = 1400;
 const ESCAPE_MS = 1500;
+const RING_RADIUS = 60;
+const RING_STYLES = {
+  seen: { color: "#fff3cf", dash: [] },
+  unseen: { color: "#6f8dff", dash: [16, 15] },
+  innocent: { color: "#4ade80", dash: [] },
+};
 
 const glowSprites = new Map();
 let glowSize = "";
@@ -481,6 +488,106 @@ function drawEscape(c, { cell, ends: [[x1, y1], [x2, y2]] }, color, now) {
   c.restore();
 }
 
+// Open eye, closed eye or check mark, in a badge about 30 units wide.
+function drawRingBadge(c, kind, color) {
+  c.fillStyle = "#0b1220";
+  c.strokeStyle = color;
+  c.lineWidth = 3;
+  c.beginPath();
+  c.arc(0, 0, 17, 0, Math.PI * 2);
+  c.fill();
+  c.stroke();
+  c.beginPath();
+  if (kind === "innocent") {
+    c.moveTo(-7, 0);
+    c.lineTo(-2, 6);
+    c.lineTo(8, -6);
+  } else if (kind === "seen") {
+    c.moveTo(-11, 0);
+    c.quadraticCurveTo(0, -12, 11, 0);
+    c.quadraticCurveTo(0, 12, -11, 0);
+  } else {
+    c.moveTo(-10, -2);
+    c.quadraticCurveTo(0, 8, 10, -2);
+    for (const [x, y, tipX] of [[-6, 2, -8], [0, 4, 0], [6, 2, 8]]) {
+      c.moveTo(x, y);
+      c.lineTo(tipX, y + 5);
+    }
+  }
+  c.stroke();
+  if (kind !== "seen") return;
+  c.fillStyle = color;
+  c.beginPath();
+  c.arc(0, 0, 3.5, 0, Math.PI * 2);
+  c.fill();
+}
+
+// A ring around the pawn, which hides the middle of its cell.
+function drawRing(c, cell, kind, now) {
+  const { color, dash } = RING_STYLES[kind];
+  const [x, y] = centerOf(cell);
+  c.save();
+  c.translate(x, y);
+  c.lineCap = "round";
+  c.strokeStyle = color;
+  c.setLineDash(dash);
+  c.beginPath();
+  c.arc(0, 0, RING_RADIUS, 0, Math.PI * 2);
+  if (kind === "seen") {
+    c.globalAlpha = 0.25 + 0.15 * Math.sin(now / 420);
+    c.lineWidth = 17;
+    c.stroke();
+  }
+  c.globalAlpha = kind === "unseen" ? 0.8 : 1;
+  c.lineWidth = 6;
+  c.stroke();
+  c.setLineDash([]);
+  c.globalAlpha = 1;
+  // Upper right corner of the hexagon: never in the way of the lantern.
+  c.translate(RING_RADIUS * 0.5, -RING_RADIUS * 0.866);
+  drawRingBadge(c, kind, color);
+  c.restore();
+}
+
+// Joins the rings of two neighbors, who see each other.
+function drawCompanionLink(c, from, to, now) {
+  const [x1, y1] = centerOf(from);
+  const [x2, y2] = centerOf(to);
+  const margin = RING_RADIUS / Math.hypot(x2 - x1, y2 - y1);
+  const at = t => [x1 + (x2 - x1) * t, y1 + (y2 - y1) * t];
+  c.save();
+  c.lineCap = "round";
+  c.strokeStyle = RING_STYLES.seen.color;
+  c.beginPath();
+  c.moveTo(...at(margin));
+  c.lineTo(...at(1 - margin));
+  c.globalAlpha = 0.35 + 0.15 * Math.sin(now / 420);
+  c.lineWidth = 30;
+  c.stroke();
+  c.globalAlpha = 1;
+  c.lineWidth = 11;
+  c.stroke();
+  c.restore();
+}
+
+function drawWitnesses(c, state, now) {
+  const { rings, links, innocents: markInnocents } = state.settings;
+  const showSight = rings === "always" || (rings === "call" && state.calling);
+  const report = getWitnessReport(state);
+  if (showSight && links) {
+    for (const { id, companions } of report) {
+      for (const other of companions) {
+        if (id < other) drawCompanionLink(c, state.positions[id], state.positions[other], now);
+      }
+    }
+  }
+  for (const { id, seen } of report) {
+    const cell = state.positions[id];
+    if (markInnocents && state.innocents.includes(id)) drawRing(c, cell, "innocent", now);
+    else if (showSight) drawRing(c, cell, seen ? "seen" : "unseen", now);
+  }
+}
+
 function drawCharacterName(c, { id, name, color }, state) {
   const [x, y] = centerOf(state.positions[id]);
   c.save();
@@ -527,7 +634,9 @@ function draw(c, { boardId, width, height, now, output }) {
   for (const exit of EXITS) {
     if (state.cordons.includes(exit.id)) drawCordon(c, exit, now);
   }
-  const { cells, exits } = getReachable(state);
+  drawWitnesses(c, state, now);
+  // During a call for witnesses nobody moves: only who is seen matters.
+  const { cells, exits } = state.calling ? { cells: [], exits: [] } : getReachable(state);
   for (const item of cells) {
     if (item.occupiedBy) drawBrawl(c, item, getCharacter(state.selected).color, now);
     else drawFootprints(c, item);

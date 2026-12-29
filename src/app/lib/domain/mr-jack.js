@@ -52,6 +52,11 @@ export const EXITS = Object.freeze([
   { id: "se", name: "Bas droite", cell: "L7", ends: [[1512, 1343], [1667, 1286]] },
 ]);
 
+// Display settings, kept from one game to the next: when to show who is seen
+// ("call" means during a call for witnesses), and which extra marks to draw.
+export const RING_MODES = Object.freeze(["call", "always", "never"]);
+const DEFAULT_SETTINGS = Object.freeze({ rings: "call", links: true, innocents: true });
+
 function cellType(id) {
   if (MANHOLES.includes(id)) return "manhole";
   if (GASLIGHTS.includes(id)) return "gaslight";
@@ -110,12 +115,16 @@ export function createInitialState() {
     litGaslights: ["B6", "C1", "F6", "H3", "K6", "L2"],
     cordons: ["ne", "sw"],
     lantern: "ne",
+    calling: false, // a call for witnesses is under way
+    innocents: [],
+    innocentsBefore: null, // what undoing the last testimony restores
+    settings: { ...DEFAULT_SETTINGS },
   };
 }
 
 /** Fills in what a missing or older saved state lacks. */
 export function restoreState(saved) {
-  return { ...createInitialState(), ...saved };
+  return { ...createInitialState(), ...saved, settings: { ...DEFAULT_SETTINGS, ...saved?.settings } };
 }
 
 /** Street cells lit by a gaslight: the ones next to it. */
@@ -135,6 +144,21 @@ export function getLanternCells({ positions, lantern }) {
     next = CELLS.get(next).adjacent[lantern];
   }
   return cells;
+}
+
+/**
+ * What a call for witnesses finds, per character: seen when next to a lit
+ * gaslight, in the lantern's beam, or next to another character.
+ */
+export function getWitnessReport(state) {
+  const beam = getLanternCells(state);
+  return CHARACTERS.map(({ id }) => {
+    const cell = state.positions[id];
+    const { neighbors } = CELLS.get(cell);
+    const companions = CHARACTERS.filter(other => neighbors.includes(state.positions[other.id])).map(other => other.id);
+    const lit = beam.includes(cell) || neighbors.some(next => state.litGaslights.includes(next));
+    return { id, seen: lit || companions.length > 0, companions };
+  });
 }
 
 // Breadth-first search from `start`, as cell -> { steps, from }. An open manhole is one step from every other open one.

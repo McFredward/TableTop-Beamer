@@ -1,6 +1,6 @@
 // Dashboard panel for the Mr. Jack board: pick a character, tap its cell, and
 // footprints mark the cells it can reach. Also aims Watson's lantern and toggles
-// manholes, gaslights and police cordons.
+// manholes, gaslights and police cordons, and runs the calls for witnesses.
 
 import {
   CELLS,
@@ -10,12 +10,14 @@ import {
   GASLIGHTS,
   getCharacter,
   getLanternCells,
+  getWitnessReport,
   MANHOLES,
   MR_JACK_BOARD_ID,
   restoreState,
 } from "../../lib/domain/mr-jack.js";
 
 const TAP_SLOP_PX = 8;
+const RING_MODE_LABELS = { call: "Anneaux à l'appel", always: "Anneaux toujours", never: "Anneaux jamais" };
 
 const panel = document.getElementById("mr-jack-panel");
 const controlPanel = document.getElementById("control-panel");
@@ -49,6 +51,13 @@ function button(label, onClick, { pressed = null, color = null } = {}) {
   if (pressed !== null) el.setAttribute("aria-pressed", String(pressed));
   if (color) el.style.setProperty("--mr-jack-color", color);
   el.addEventListener("click", onClick);
+  return el;
+}
+
+function statusLine(text) {
+  const el = document.createElement("p");
+  el.className = "status-line";
+  el.textContent = text;
   return el;
 }
 
@@ -92,10 +101,37 @@ function lanternControls() {
     return el;
   }));
   pad.classList.add("mr-jack-lantern");
-  const status = document.createElement("p");
-  status.className = "status-line";
-  status.textContent = describeLantern();
-  return [heading, pad, status];
+  return [heading, pad, statusLine(describeLantern())];
+}
+
+function witnessControls() {
+  const { calling, innocents, innocentsBefore } = state;
+  const lines = [];
+  const buttons = [button("Appel à témoins", () => send("toggle-call"), { pressed: calling })];
+  if (calling) {
+    const report = getWitnessReport(state);
+    const names = seen => report.filter(item => item.seen === seen).map(({ id }) => getCharacter(id).name).join(", ") || "aucun";
+    lines.push(`Vus : ${names(true)}.`, `Non vus : ${names(false)}.`);
+    if (!innocentsBefore) {
+      buttons.push(
+        button("Jack est vu", () => send("testify", { seen: true })),
+        button("Jack est non vu", () => send("testify", { seen: false })),
+      );
+    }
+  }
+  if (innocentsBefore) buttons.push(button("Annuler le témoignage", () => send("undo-testimony")));
+  if (innocents.length) lines.push(`Innocents : ${innocents.map(id => getCharacter(id).name).join(", ")}.`);
+  return [...group("Témoins", buttons), ...lines.map(statusLine)];
+}
+
+function displayControls() {
+  const { rings, links, innocents } = state.settings;
+  const set = (setting, value) => () => send("configure", { setting, value });
+  return group("Affichage vu / non vu", [
+    ...Object.entries(RING_MODE_LABELS).map(([mode, label]) => button(label, set("rings", mode), { pressed: rings === mode })),
+    button("Liens entre voisins", set("links", !links), { pressed: links }),
+    button("Marque des innocents", set("innocents", !innocents), { pressed: innocents }),
+  ]);
 }
 
 function render() {
@@ -110,12 +146,13 @@ function render() {
   panel.replaceChildren(
     heading,
     ...group("Personnage", CHARACTERS.map(({ id, name, color }) => button(
-      `${name} · ${state.positions[id]}`,
+      `${name} · ${state.positions[id]}${state.innocents.includes(id) ? " ✓" : ""}`,
       () => send("select", { character: state.selected === id ? null : id }),
       { pressed: state.selected === id, color },
     ))),
     statusEl,
     ...lanternControls(),
+    ...witnessControls(),
     ...group("Égouts fermés", MANHOLES.map(cell => button(
       cell,
       () => send("toggle-manhole", { cell }),
@@ -131,8 +168,9 @@ function render() {
       () => send("toggle-cordon", { exit: id }),
       { pressed: state.cordons.includes(id), color: "#3b82f6" },
     ))),
+    ...displayControls(),
     ...group("Partie", [button("Remettre en place de départ", () => {
-      if (window.confirm("Remettre les personnages, la lanterne, les égouts, lampadaires et barrières en position de départ ?")) send("setup");
+      if (window.confirm("Remettre les personnages, la lanterne, les égouts, lampadaires et barrières en position de départ, et effacer les innocents ?")) send("setup");
     })]),
   );
   if (focusLabel) {
