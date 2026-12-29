@@ -31,7 +31,7 @@ import urllib.parse
 
 # ── Bandwidth pacing (matches output-camera.js) ────────────────────────────
 CLASSIC_JPEG_BYTES_PER_MS = 750.0   # ~6 Mbit/s ceiling for 4K classic boards
-LIVE_JPEG_BYTES_PER_MS = 1800.0     # ~14 Mbit/s headroom for 1080p live-track
+LIVE_JPEG_BYTES_PER_MS = 2500.0     # ~20 Mbit/s headroom for 1080p/720p live-track (10-20 fps)
 MAX_UPLOAD_FPS = 30
 MIN_VALID_JPEG_BYTES = 1000
 MAX_VALID_JPEG_BYTES = 7_900_000
@@ -908,9 +908,14 @@ def main():
                             })
                             raise RuntimeError("Camera image frozen")
 
-                        # Mode switch between 4K classic board & 1080p live-track mode
-                        if high_res != opened_high_res:
-                            print(f"[v4l2-uploader] Switching mode highRes {opened_high_res} -> {high_res}", flush=True)
+                        # Mode switch between 4K classic board, 1080p (5-10 fps) & 720p (15-20 fps) live-track modes
+                        want_w, want_h, _ = choose_mjpg_mode(modes, high_res=high_res, target_fps=target_fps)
+                        if high_res != opened_high_res or (want_w, want_h) != (req_w, req_h):
+                            print(
+                                f"[v4l2-uploader] Switching mode {req_w}x{req_h} (highRes={opened_high_res}) "
+                                f"-> {want_w}x{want_h} (highRes={high_res}, targetFps={target_fps})",
+                                flush=True,
+                            )
                             break
 
                         period_sec = 1.0 / max(1, min(MAX_UPLOAD_FPS, target_fps))
@@ -919,6 +924,10 @@ def main():
                         )
                         bw_delay_sec = (len(jpeg) / bytes_per_ms) / 1000.0
                         delay_sec = max(period_sec, bw_delay_sec)
+                        # Subtract a small phase-jitter margin in live mode so V4L2 frame boundaries
+                        # (e.g. 100ms at 10fps or 66.7ms at 15fps) don't alias down to half framerate.
+                        if not high_res and target_fps >= 5:
+                            delay_sec = max(0.0, delay_sec - 0.012)
                         next_upload_at = upload_started + delay_sec
                     else:
                         next_upload_at = time.monotonic() + 1.0

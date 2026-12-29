@@ -373,6 +373,11 @@
       _persistLoadedProfileToLs();
       _recomputeAndNotifyDirty();
       if (includeObjectEdits) _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true });
+      try {
+        window.dispatchEvent(new CustomEvent("ttb:calibration-changed", {
+          detail: { boardId, profileId: _loadedProfileName },
+        }));
+      } catch {}
       return { ok: true, name: _loadedProfileName };
     } catch (err) {
       _showAlignErrorToast("Save failed: " + (err?.message || err));
@@ -413,6 +418,11 @@
       _persistLoadedProfileToLs();
       _recomputeAndNotifyDirty();
       _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true });
+      try {
+        window.dispatchEvent(new CustomEvent("ttb:calibration-changed", {
+          detail: { boardId, profileId: name },
+        }));
+      } catch {}
       return { ok: true, name };
     } catch (err) {
       _showAlignErrorToast("Save failed: " + (err?.message || err));
@@ -944,6 +954,11 @@
     if (broadcast) {
       try { _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true }); } catch {}
     }
+    try {
+      window.dispatchEvent(new CustomEvent("ttb:calibration-changed", {
+        detail: { boardId: getCurrentBoardId(), profileId: _loadedProfileName },
+      }));
+    } catch {}
   }
 
   // Phase 28 B1 (D-03 fallback): silent default-geometry restore for the
@@ -969,6 +984,11 @@
     if (broadcast) {
       try { _gridStateApi?.broadcastGridSnapshot?.({ force: true, isBaseline: true }); } catch {}
     }
+    try {
+      window.dispatchEvent(new CustomEvent("ttb:calibration-changed", {
+        detail: { boardId: getCurrentBoardId(), profileId: _loadedProfileName },
+      }));
+    } catch {}
   }
 
   function init(dependencies) {
