@@ -4819,7 +4819,7 @@ async function ensureBuiltinWargameBoard() {
 
 function enrichAddonBoardWithPlatformState(board) {
   if (!board || typeof board !== "object" || !board.boardId) return board;
-  const savedCfg = platformService?.getSnapshot?.(board.boardId)?.config ?? null;
+  const savedCfg = platformService?.getConfigOverride?.(board.boardId) ?? null;
   if (!savedCfg || typeof savedCfg !== "object") return board;
   const snapSrc = savedCfg.surface?.snapshotSrc;
   const aspectRatio = Number(savedCfg.surface?.tableShape?.aspectRatio);

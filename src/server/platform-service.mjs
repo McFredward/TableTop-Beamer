@@ -1101,6 +1101,7 @@ export function createPlatformService({
   return {
     getSnapshot,
     getPlatformConfig,
+    getConfigOverride: (boardId) => runtimeByBoard.get(boardId)?.configOverride ?? null,
     updateConfig,
     patchBoardState,
     setLayerState,
