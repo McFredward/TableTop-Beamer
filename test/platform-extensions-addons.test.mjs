@@ -469,8 +469,8 @@ test("security: static allowlist blocks extensions.local.json & extensions/, and
   const rootDir = process.cwd();
   assert.equal(resolvePublicStaticFile("/config/extensions.local.json", "/config/extensions.local.json", { rootDir }), null);
   assert.equal(resolvePublicStaticFile("/config/ai-credentials.local.json", "/config/ai-credentials.local.json", { rootDir }), null);
-  assert.equal(resolvePublicStaticFile("/extensions/card-table/index.mjs", "/extensions/card-table/index.mjs", { rootDir }), null);
-  assert.equal(resolvePublicStaticFile("/extensions/card-table-data/card-net/card-net.onnx", "/extensions/card-table-data/card-net/card-net.onnx", { rootDir }), null);
+  assert.equal(resolvePublicStaticFile("/extensions/sample-addon/index.mjs", "/extensions/sample-addon/index.mjs", { rootDir }), null);
+  assert.equal(resolvePublicStaticFile("/extensions/sample-addon-data/models/weights.onnx", "/extensions/sample-addon-data/models/weights.onnx", { rootDir }), null);
 
   const host = createPlatformExtensionHost({ platformService: {}, getBoard: () => null });
   let isLocal = false;
@@ -497,9 +497,9 @@ test("security: static allowlist blocks extensions.local.json & extensions/, and
   // Remote client gets 403 on install
   const resRemote = createFakeRes();
   await routeHandler(
-    createFakeReq({ url: "/api/platform/extensions/card-table/install", method: "POST", headers: { origin: "http://127.0.0.1:8787" } }),
+    createFakeReq({ url: "/api/platform/extensions/sample-addon/install", method: "POST", headers: { origin: "http://127.0.0.1:8787" } }),
     resRemote,
-    "/api/platform/extensions/card-table/install",
+    "/api/platform/extensions/sample-addon/install",
     new URLSearchParams(),
   );
   assert.equal(resRemote.statusCode, 403);
@@ -508,9 +508,9 @@ test("security: static allowlist blocks extensions.local.json & extensions/, and
   isLocal = true;
   const resCrossOrigin = createFakeRes();
   await routeHandler(
-    createFakeReq({ url: "/api/platform/extensions/card-table/install", method: "POST", headers: { origin: "http://evil.example" } }),
+    createFakeReq({ url: "/api/platform/extensions/sample-addon/install", method: "POST", headers: { origin: "http://evil.example" } }),
     resCrossOrigin,
-    "/api/platform/extensions/card-table/install",
+    "/api/platform/extensions/sample-addon/install",
     new URLSearchParams(),
   );
   assert.equal(resCrossOrigin.statusCode, 403);

@@ -169,7 +169,7 @@ export function validateAddonManifest(raw) {
   }
   const id = typeof raw.id === "string" ? raw.id.trim() : "";
   if (!EXTENSION_ID_RE.test(id)) {
-    errors.push("`id` must be lowercase alphanumeric + hyphens (1-64 chars), e.g. 'card-table'.");
+    errors.push("`id` must be lowercase alphanumeric + hyphens (1-64 chars), e.g. 'my-addon'.");
   }
   if (typeof raw.name !== "string" || !raw.name.trim()) {
     errors.push("`name` must be a non-empty string.");

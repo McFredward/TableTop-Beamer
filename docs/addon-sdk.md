@@ -68,6 +68,8 @@ This document defines the architecture, UX rules, security boundaries, and SDK A
 
 ## 2. Directory Layout
 
+Installed layout inside TableTop Beamer (your add-on's GitHub repository root contains the files inside `my-game/` directly — do **not** wrap them in an `extensions/` subfolder inside your repo):
+
 ```text
 extensions/
   my-game/                     # Managed by installer (replaced on update)
