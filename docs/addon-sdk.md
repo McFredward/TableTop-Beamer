@@ -305,18 +305,42 @@ export function mount(sdk) {
 
 ---
 
-## 5. Validation & Testing Checklist
+## 5. Model Weights, GitHub Releases & Catalog Registration
 
-Before opening a PR to add an extension to `EXTENSION_CATALOG`:
+### Hosting Trained Model Weights via GitHub Releases (Mandatory for ML Add-ons)
+
+Just like TableTop Beamer hosts its Nemesis vision weights via GitHub Releases, add-ons that use local ML models (ONNX, PyTorch, Whisper, etc.) or large binary assets **must**:
+
+1. **Publish weights as GitHub Release assets** on the add-on's own GitHub repository (e.g., `https://github.com/<owner>/<repo>/releases/download/<tag>/<model>.onnx`). Do **not** commit large binary weights directly to Git history.
+2. **Download on demand into `extensions/<id>-data/`** (never into `extensions/<id>/`, which is atomically replaced during add-on updates).
+3. **Verify SHA-256 checksums** before moving downloaded files into place (atomic `.part` -> final rename) and remove corrupted files immediately.
+4. **Provide a graceful fallback** (or clear status message) if the user is offline or the release is temporarily unreachable.
+5. **Keep the release public** before requesting official catalog registration so every TableTop Beamer user can download both the add-on code and its model weights automatically without authentication.
+
+### Official Catalog Registration vs. Local Custom GitHub Testing
+
+- **Official Catalog (`EXTENSION_CATALOG` in `src/server/extension-catalog.mjs`):**
+  - An add-on must be registered in `EXTENSION_CATALOG` (pointing to its public GitHub repository and a reviewed 40-character commit SHA) before it appears in **Settings -> Add-ons** for all TableTop Beamer users.
+  - Once registered, TableTop Beamer downloads the add-on directly from the add-on's GitHub repository (`codeload.github.com/<owner>/<repo>/tar.gz/<commit>`) and the add-on downloads its own weights from its own GitHub Releases.
+- **Local Custom GitHub Add-ons (for development & private testing):**
+  - Under **Settings -> Add-ons -> Add custom add-on (GitHub URL)** on localhost, developers can paste any GitHub URL (`https://github.com/owner/repo`, optional branch/tag/commit) to add, install, check for updates, and remove an add-on **locally only**.
+  - Custom entries are stored exclusively in gitignored `config/extensions.local.json` (blocked from static HTTP access) and never committed to TableTop Beamer. For private repositories, TableTop Beamer falls back to local `git` / SSH credentials configured on the host PC.
+
+---
+
+## 6. Validation & Testing Checklist
+
+Before opening a PR to register an add-on in `EXTENSION_CATALOG`:
 
 1. Run the SDK validator:
    ```bash
    node scripts/validate-addon.mjs extensions/<id>
    ```
-2. Verify local testing via gitignored `config/extensions.local.json`:
-   - Install under **Settings -> Add-ons** (no restart).
+2. Verify all model weights/large assets are published on a public **GitHub Release** of your add-on repository with SHA-256 verification and stored under `extensions/<id>-data/`.
+3. Verify local testing via **Settings -> Add-ons -> Add custom add-on (GitHub URL)** (`config/extensions.local.json`):
+   - Add & install via your GitHub repository URL (no restart).
    - Select your board in **Settings -> Board -> Board** dropdown.
    - Verify header, Dark/Light theme toggle, `Dashboard | Settings` navigation, and `Camera / Projection / Audio` tools stay intact.
-   - Switch to **Wargame / RPG** or **Nemesis** and back to your add-on board — verify webcam/mic/timers stop cleanly and remount cleanly.
+   - Switch to **Wargame / RPG** or **Nemesis** and back to your add-on board — verify camera streams, mics, workers, and timers stop cleanly and remount cleanly.
    - Verify `/extensions/<id>/index.mjs` and `/extensions/<id>-data/...` return `404`.
-   - Remove under **Settings -> Add-ons** — verify the board disappears from the Boards dropdown and `extensions/<id>-data/` is preserved.
+   - Remove / delete under **Settings -> Add-ons** — verify the board disappears from the Boards dropdown and `extensions/<id>-data/` is preserved.

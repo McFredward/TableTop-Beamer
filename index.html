@@ -1213,11 +1213,29 @@
       <section id="settings-addons-panel" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="addons" hidden>
         <h2>Add-ons</h2>
         <p class="settings-hint addon-trust-note">
-          Optional community add-ons run locally with TableTop Beamer server permissions. Only reviewed commits can be installed here; add-on data is kept separate so updates preserve your settings.
+          Registered community add-ons download code and model weights directly from their GitHub repository and GitHub Releases. Add-on data is kept separate so updates preserve your settings.
         </p>
         <p id="addons-remote-notice" class="settings-hint addon-remote-notice" hidden>
-          Open the dashboard on the TableTop Beamer PC to install, update, or remove add-ons.
+          Open the dashboard on the TableTop Beamer PC to add, install, update, or remove add-ons.
         </p>
+        <form id="addon-custom-form" class="addon-custom-card" hidden>
+          <div class="addon-custom-head">
+            <h3 class="addon-card-title">Add custom add-on (GitHub URL)</h3>
+            <span class="addon-badge is-accent">Local only</span>
+          </div>
+          <div class="addon-custom-fields">
+            <input id="addon-custom-url" type="text" autocomplete="off" spellcheck="false"
+              placeholder="https://github.com/owner/repo"
+              aria-label="GitHub repository URL" required />
+            <input id="addon-custom-ref" type="text" autocomplete="off" spellcheck="false"
+              placeholder="Branch, tag, or commit (optional)"
+              aria-label="Branch, tag, or commit (optional)" />
+          </div>
+          <div class="addon-custom-actions">
+            <button id="addon-custom-submit" type="submit" class="rd-btn rd-btn-primary">Add &amp; install</button>
+            <span class="settings-hint">Saved locally on this PC only (<code>config/extensions.local.json</code>).</span>
+          </div>
+        </form>
         <div id="addons-list" class="addons-list" aria-live="polite"></div>
         <p id="addons-status" class="status-line" role="status" aria-live="polite" hidden></p>
       </section>

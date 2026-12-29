@@ -13,7 +13,13 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { extract } from "tar";
-import { EXTENSION_CATALOG, loadExtensionCatalog } from "./extension-catalog.mjs";
+import {
+  EXTENSION_CATALOG,
+  loadExtensionCatalog,
+  parseGithubAddonSource,
+  readLocalCatalogEntries,
+  writeLocalCatalogEntries,
+} from "./extension-catalog.mjs";
 
 export const INSTALLED_COMMIT_FILE = ".installed-commit";
 const MAX_ARCHIVE_BYTES = 100 * 1024 * 1024;
@@ -112,6 +118,111 @@ async function buildArchiveFromGitClone(cloneUrl, commit, workDir, destTar) {
   await runGit(repoDir, ["archive", "--format=tar.gz", "--prefix=addon/", commit, "-o", destTar]);
 }
 
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+
+function slugifyAddonId(raw) {
+  const s = String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return SAFE_ID_RE.test(s) ? s : "custom-addon";
+}
+
+function extractStaticManifestFields(sourceText) {
+  const text = String(sourceText || "");
+  const readStr = (key) => {
+    const m = new RegExp(`\\b${key}\\s*:\\s*(?:"([^"\\\\\\r\\n]{1,280})"|'([^'\\\\\\r\\n]{1,280})')`).exec(text);
+    return (m?.[1] || m?.[2] || "").trim();
+  };
+  return {
+    id: readStr("id").toLowerCase(),
+    name: readStr("name"),
+    description: readStr("description"),
+  };
+}
+
+async function resolveGithubCommitViaGit(cloneUrl, ref, cwd) {
+  const args = ref
+    ? ["ls-remote", cloneUrl, ref, `refs/heads/${ref}`, `refs/tags/${ref}^{}`, `refs/tags/${ref}`]
+    : ["ls-remote", cloneUrl, "HEAD"];
+  const { stdout } = await runGit(cwd, args, 30_000);
+  const lines = String(stdout || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const sha = line.split(/\s+/)[0]?.toLowerCase() || "";
+    if (COMMIT_SHA_RE.test(sha)) return sha;
+  }
+  return null;
+}
+
+async function resolveGithubCommit({ source, fetcher, cwd }) {
+  const { repository, ref, httpsCloneUrl, sshCloneUrl, preferSsh } = source;
+  if (ref && COMMIT_SHA_RE.test(ref)) {
+    return {
+      commit: ref.toLowerCase(),
+      cloneUrl: preferSsh ? sshCloneUrl : null,
+      repoDescription: "",
+    };
+  }
+  // 1. Try public GitHub REST API (zero Git CLI requirement for public repos!)
+  if (!preferSsh) {
+    const apiRef = ref ? encodeURIComponent(ref) : "HEAD";
+    try {
+      const [commitRes, repoRes] = await Promise.all([
+        fetcher(`https://api.github.com/repos/${repository}/commits/${apiRef}`, {
+          headers: {
+            "User-Agent": "TableTop-Beamer-Addon-Installer",
+            Accept: "application/vnd.github+json",
+          },
+          signal: AbortSignal.timeout(20_000),
+        }),
+        fetcher(`https://api.github.com/repos/${repository}`, {
+          headers: {
+            "User-Agent": "TableTop-Beamer-Addon-Installer",
+            Accept: "application/vnd.github+json",
+          },
+          signal: AbortSignal.timeout(20_000),
+        }).catch(() => null),
+      ]);
+      if (commitRes.ok) {
+        const data = await commitRes.json().catch(() => ({}));
+        const sha = typeof data?.sha === "string" ? data.sha.trim().toLowerCase() : "";
+        if (COMMIT_SHA_RE.test(sha)) {
+          const repoData = repoRes?.ok ? await repoRes.json().catch(() => ({})) : {};
+          return {
+            commit: sha,
+            cloneUrl: null,
+            repoDescription: typeof repoData?.description === "string" ? repoData.description.trim() : "",
+          };
+        }
+      }
+    } catch {
+      // Fall through to git ls-remote fallback (private repos or API rate limits)
+    }
+  }
+
+  // 2. Fallback to local `git ls-remote` (supports private repos via user's local Git/SSH credentials)
+  const candidates = preferSsh ? [sshCloneUrl, httpsCloneUrl] : [httpsCloneUrl, sshCloneUrl];
+  for (const candidateUrl of candidates) {
+    try {
+      const sha = await resolveGithubCommitViaGit(candidateUrl, ref, cwd);
+      if (sha) {
+        return {
+          commit: sha,
+          cloneUrl: candidateUrl,
+          repoDescription: "",
+        };
+      }
+    } catch {
+      // Try next clone URL
+    }
+  }
+  throw Object.assign(
+    new Error(`Could not resolve '${repository}'${ref ? ` (ref '${ref}')` : ""} on GitHub. Check the URL/branch, or ensure local Git/SSH access is configured for private repos.`),
+    { statusCode: 404 },
+  );
+}
+
 async function fetchEntryTarball(entry, workDir, destTar, fetcher) {
   if (entry.localOverride && entry.archiveUrl) {
     if (entry.archiveUrl.startsWith("file://")) {
@@ -130,7 +241,25 @@ async function fetchEntryTarball(entry, workDir, destTar, fetcher) {
     return;
   }
   const url = `https://codeload.github.com/${entry.repository}/tar.gz/${entry.commit}`;
-  await downloadHttpTarball(url, destTar, fetcher);
+  try {
+    await downloadHttpTarball(url, destTar, fetcher);
+  } catch (err) {
+    // For local custom entries pointing at a private repo, retry via local Git credentials automatically.
+    if (entry.localOverride && (err?.statusCode === 404 || err?.statusCode === 403)) {
+      const fallbackUrls = [`https://github.com/${entry.repository}.git`, `git@github.com:${entry.repository}.git`];
+      let lastErr = err;
+      for (const fallback of fallbackUrls) {
+        try {
+          await buildArchiveFromGitClone(fallback, entry.commit, workDir, destTar);
+          return;
+        } catch (gitErr) {
+          lastErr = gitErr;
+        }
+      }
+      throw lastErr;
+    }
+    throw err;
+  }
 }
 
 export function createExtensionInstaller({
@@ -170,6 +299,7 @@ export function createExtensionInstaller({
         author: entry.author,
         repository: entry.repository,
         commit: entry.commit,
+        ref: entry.ref || "",
         homepage: entry.homepage,
         installed,
         installing: inFlightInstall.has(entry.id),
@@ -333,9 +463,135 @@ export function createExtensionInstaller({
     }
   }
 
+  async function addCustomFromGithub({ url, ref = "", installNow = true } = {}) {
+    await extensionHost?.ensureDiscovered?.();
+    const source = parseGithubAddonSource(url, ref);
+    const resolved = await resolveGithubCommit({ source, fetcher, cwd: rootDir });
+
+    await mkdir(extensionsDir, { recursive: true });
+    const probeWorkDir = path.join(extensionsDir, `.probe-${randomUUID().slice(0, 8)}`);
+    const tarPath = path.join(probeWorkDir, "addon.tar.gz");
+    const extractDir = path.join(probeWorkDir, "unpacked");
+    await mkdir(extractDir, { recursive: true });
+
+    let manifestFields = { id: "", name: "", description: "" };
+    try {
+      await fetchEntryTarball({
+        id: slugifyAddonId(source.repository.split("/")[1]),
+        repository: source.repository,
+        commit: resolved.commit,
+        localOverride: true,
+        ...(resolved.cloneUrl ? { cloneUrl: resolved.cloneUrl } : {}),
+      }, probeWorkDir, tarPath, fetcher);
+
+      await extract({
+        file: tarPath,
+        cwd: extractDir,
+        strip: 1,
+        strict: true,
+        preserveOwner: false,
+        filter: (_entryPath, tarEntry) => tarEntry?.type === "File" || tarEntry?.type === "Directory",
+      });
+      const indexPath = path.join(extractDir, "index.mjs");
+      const indexInfo = await lstat(indexPath).catch(() => null);
+      if (!indexInfo || !indexInfo.isFile() || indexInfo.isSymbolicLink()) {
+        throw Object.assign(
+          new Error(`Repository '${source.repository}' does not contain a valid TableTop Beamer add-on index.mjs.`),
+          { statusCode: 422 },
+        );
+      }
+      const indexSource = await readFile(indexPath, "utf8");
+      manifestFields = extractStaticManifestFields(indexSource);
+    } finally {
+      await rm(probeWorkDir, { recursive: true, force: true }).catch(() => {});
+    }
+
+    const repoSlug = source.repository.split("/")[1] || "custom-addon";
+    const addonId = SAFE_ID_RE.test(manifestFields.id) ? manifestFields.id : slugifyAddonId(repoSlug);
+    const addonName = manifestFields.name || repoSlug;
+    const addonDesc = manifestFields.description || resolved.repoDescription || `Custom local add-on from ${source.repository}.`;
+    const newEntry = {
+      id: addonId,
+      label: `${addonName} Addon`,
+      name: addonName,
+      description: addonDesc,
+      author: source.repository.split("/")[0],
+      repository: source.repository,
+      commit: resolved.commit,
+      homepage: source.homepage,
+      ...(source.ref ? { ref: source.ref } : {}),
+      ...(resolved.cloneUrl ? { cloneUrl: resolved.cloneUrl } : {}),
+      localOverride: true,
+    };
+
+    const existingLocal = readLocalCatalogEntries(localCatalogPath).filter(item => item.id !== addonId);
+    writeLocalCatalogEntries(localCatalogPath, [...existingLocal, newEntry]);
+
+    let installResult = null;
+    if (installNow) {
+      installResult = await install(addonId);
+    }
+    return {
+      entry: newEntry,
+      ...(installResult || { id: addonId, commit: resolved.commit, installed: false }),
+    };
+  }
+
+  async function refreshCustom(rawId) {
+    const id = typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
+    if (!SAFE_ID_RE.test(id)) {
+      throw Object.assign(new Error("Invalid add-on id."), { statusCode: 400 });
+    }
+    const localEntries = readLocalCatalogEntries(localCatalogPath);
+    const idx = localEntries.findIndex(item => item.id === id);
+    if (idx < 0) {
+      throw Object.assign(new Error(`Add-on '${id}' is not a custom local add-on.`), { statusCode: 404 });
+    }
+    const cur = localEntries[idx];
+    const source = parseGithubAddonSource(cur.cloneUrl || cur.homepage || cur.repository, cur.ref || "");
+    const resolved = await resolveGithubCommit({ source, fetcher, cwd: rootDir });
+    const updatedEntry = {
+      ...cur,
+      commit: resolved.commit,
+      ...(resolved.cloneUrl ? { cloneUrl: resolved.cloneUrl } : {}),
+    };
+    localEntries[idx] = updatedEntry;
+    writeLocalCatalogEntries(localCatalogPath, localEntries);
+    const extDir = path.join(extensionsDir, id);
+    const installedCommit = await readInstalledCommit(extDir);
+    return {
+      id,
+      previousCommit: cur.commit,
+      commit: resolved.commit,
+      installedCommit,
+      updateAvailable: Boolean(installedCommit && installedCommit !== resolved.commit),
+    };
+  }
+
+  async function forgetCustom(rawId) {
+    const id = typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
+    if (!SAFE_ID_RE.test(id)) {
+      throw Object.assign(new Error("Invalid add-on id."), { statusCode: 400 });
+    }
+    const localEntries = readLocalCatalogEntries(localCatalogPath);
+    if (!localEntries.some(item => item.id === id)) {
+      throw Object.assign(new Error(`Add-on '${id}' is not in the local custom catalog.`), { statusCode: 404 });
+    }
+    const extDir = path.join(extensionsDir, id);
+    const installedCommit = await readInstalledCommit(extDir);
+    if (installedCommit) {
+      await uninstall(id);
+    }
+    writeLocalCatalogEntries(localCatalogPath, localEntries.filter(item => item.id !== id));
+    return { id, forgotten: true, dataPreserved: true };
+  }
+
   return {
     getAvailable,
     install,
     uninstall,
+    addCustomFromGithub,
+    refreshCustom,
+    forgetCustom,
   };
 }

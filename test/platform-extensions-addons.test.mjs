@@ -20,7 +20,7 @@ import { createPlatformService } from "../src/server/platform-service.mjs";
 import { createXenoAiProviders } from "../src/server/xeno-ai-providers.mjs";
 import { shouldUseTableCalibration } from "../src/app/runtime/calibration/table-calibration.js";
 import { validateAddonDirectory } from "../scripts/validate-addon.mjs";
-import { loadExtensionCatalog, normalizeCatalogEntry } from "../src/server/extension-catalog.mjs";
+import { EXTENSION_CATALOG, loadExtensionCatalog, normalizeCatalogEntry, parseGithubAddonSource } from "../src/server/extension-catalog.mjs";
 import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
 import { createPlatformRouteHandler } from "../src/server/platform-routes.mjs";
 import { resolvePublicStaticFile } from "../src/server/static-file-security.mjs";
@@ -987,4 +987,147 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   assert.equal(put2.statusCode, 200);
   assert.equal(JSON.parse(put2.bodyText()).targetFps, 15);
   assert.equal(JSON.parse(put2.bodyText()).highResMode, false);
+});
+
+test("custom GitHub URL add-ons persist locally only, support refresh/forget, and official catalog starts empty", async () => {
+  // Official curated catalog has zero registered add-ons right now
+  assert.equal(EXTENSION_CATALOG.length, 0);
+
+  // URL parser coverage
+  assert.deepEqual(parseGithubAddonSource("https://github.com/acme/dice-roller").repository, "acme/dice-roller");
+  const fromTree = parseGithubAddonSource("https://github.com/acme/dice-roller/tree/feat/sdk-v1");
+  assert.equal(fromTree.repository, "acme/dice-roller");
+  assert.equal(fromTree.ref, "feat/sdk-v1");
+  const fromSsh = parseGithubAddonSource("git@github.com:acme/dice-roller.git", "main");
+  assert.equal(fromSsh.repository, "acme/dice-roller");
+  assert.equal(fromSsh.ref, "main");
+  assert.equal(fromSsh.preferSsh, true);
+  assert.throws(() => parseGithubAddonSource("https://evil.example.com/acme/dice-roller"), /github\.com/i);
+  assert.throws(() => parseGithubAddonSource("https://github.com/acme/dice-roller", "--evil-flag"), /Invalid branch/i);
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-custom-gh-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const localCatalogPath = path.join(tmp, "config", "extensions.local.json");
+    const dataDir = path.join(extensionsDir, "dice-roller-data");
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(path.join(dataDir, "user-prefs.json"), '{"saved":true}\n', "utf8");
+
+    // Build two fake GitHub tarballs (commit A and commit B)
+    const buildTar = async (label, ver) => {
+      const stage = path.join(tmp, `pkg-${label}`);
+      const top = path.join(stage, `dice-roller-${label}`);
+      await mkdir(top, { recursive: true });
+      await writeFile(
+        path.join(top, "index.mjs"),
+        `export default {\n  id: "dice-roller",\n  name: "Dice Roller",\n  version: "${ver}",\n  description: "Custom GitHub test add-on",\n  handleAction: async () => ({ ok: true }),\n};\n`,
+        "utf8",
+      );
+      const outTar = path.join(tmp, `dice-${label}.tar.gz`);
+      await createTar({ gzip: true, file: outTar, cwd: stage }, [`dice-roller-${label}`]);
+      return readFile(outTar);
+    };
+    const tarA = await buildTar("a", "1.0.0");
+    const tarB = await buildTar("b", "1.1.0");
+    let latestSha = COMMIT_A;
+
+    const fakeFetcher = async (url) => {
+      if (url.includes("/api.github.com/repos/acme/dice-roller/commits/")) {
+        return { ok: true, status: 200, json: async () => ({ sha: latestSha }) };
+      }
+      if (url === "https://api.github.com/repos/acme/dice-roller") {
+        return { ok: true, status: 200, json: async () => ({ description: "Repo desc" }) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        const { Readable } = await import("node:stream");
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarA.length) }), body: Readable.from([tarA]) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_B}`)) {
+        const { Readable } = await import("node:stream");
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarB.length) }), body: Readable.from([tarB]) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null } });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: [],
+      localCatalogPath,
+      fetcher: fakeFetcher,
+    });
+
+    // Remote client must be blocked from adding custom GitHub add-ons
+    let isLocal = false;
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => isLocal,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const sameOriginHeaders = { origin: "http://127.0.0.1:8787" };
+
+    const remoteReq = createFakeReq({ url: "/api/platform/extensions/custom", method: "POST", headers: sameOriginHeaders });
+    remoteReq._body = JSON.stringify({ url: "https://github.com/acme/dice-roller", ref: "main" });
+    const remoteRes = createFakeRes();
+    await routes(remoteReq, remoteRes, "/api/platform/extensions/custom", new URLSearchParams());
+    assert.equal(remoteRes.statusCode, 403);
+
+    // Localhost adds & installs custom GitHub add-on -> saved ONLY to localCatalogPath
+    isLocal = true;
+    const addReq = createFakeReq({ url: "/api/platform/extensions/custom", method: "POST", headers: sameOriginHeaders });
+    addReq._body = JSON.stringify({ url: "https://github.com/acme/dice-roller", ref: "main" });
+    const addRes = createFakeRes();
+    await routes(addReq, addRes, "/api/platform/extensions/custom", new URLSearchParams());
+    assert.equal(addRes.statusCode, 200);
+    const added = JSON.parse(addRes.bodyText());
+    assert.equal(added.ok, true);
+    assert.equal(added.id, "dice-roller");
+    assert.equal(added.installed, true);
+    assert.equal(added.available.length, 1);
+    assert.equal(added.available[0].localOverride, true);
+    assert.equal(added.available[0].ref, "main");
+    const savedLocal = JSON.parse(await readFile(localCatalogPath, "utf8"));
+    assert.equal(savedLocal.extensions.length, 1);
+    assert.equal(savedLocal.extensions[0].commit, COMMIT_A);
+
+    // Upstream pushes commit B -> refresh detects update without reinstalling yet
+    latestSha = COMMIT_B;
+    const refReq = createFakeReq({ url: "/api/platform/extensions/dice-roller/refresh", method: "POST", headers: sameOriginHeaders });
+    refReq._body = "{}";
+    const refRes = createFakeRes();
+    await routes(refReq, refRes, "/api/platform/extensions/dice-roller/refresh", new URLSearchParams());
+    assert.equal(refRes.statusCode, 200);
+    const refreshed = JSON.parse(refRes.bodyText());
+    assert.equal(refreshed.updateAvailable, true);
+    assert.equal(refreshed.commit, COMMIT_B);
+    assert.equal(refreshed.available[0].update, true);
+
+    // Forget removes both installed code and local catalog entry while preserving -data/
+    const forgetReq = createFakeReq({ url: "/api/platform/extensions/dice-roller/forget", method: "POST", headers: sameOriginHeaders });
+    forgetReq._body = "{}";
+    const forgetRes = createFakeRes();
+    await routes(forgetReq, forgetRes, "/api/platform/extensions/dice-roller/forget", new URLSearchParams());
+    assert.equal(forgetRes.statusCode, 200);
+    const forgotten = JSON.parse(forgetRes.bodyText());
+    assert.equal(forgotten.forgotten, true);
+    assert.equal(forgotten.available.length, 0);
+    const savedAfter = JSON.parse(await readFile(localCatalogPath, "utf8"));
+    assert.equal(savedAfter.extensions.length, 0);
+    const preserved = await readFile(path.join(dataDir, "user-prefs.json"), "utf8");
+    assert.equal(preserved.trim(), '{"saved":true}');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 });

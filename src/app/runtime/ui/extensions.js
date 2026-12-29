@@ -166,6 +166,10 @@ function initDashboardExtensionsHost() {
   const listEl = document.getElementById("addons-list");
   const statusEl = document.getElementById("addons-status");
   const remoteNoticeEl = document.getElementById("addons-remote-notice");
+  const customFormEl = document.getElementById("addon-custom-form");
+  const customUrlInput = document.getElementById("addon-custom-url");
+  const customRefInput = document.getElementById("addon-custom-ref");
+  const customSubmitBtn = document.getElementById("addon-custom-submit");
   const addonsTabBtn = document.getElementById("settings-subtab-addons");
   const settingsBtn = document.getElementById("open-settings-view");
   const dashboardBtn = document.getElementById("open-dashboard-view");
@@ -191,6 +195,7 @@ function initDashboardExtensionsHost() {
     registeredAiTabs: new Map(), // moduleId -> { addonId, moduleUrl }
     updatePromptShownKey: "",
     updatePopupBusy: false,
+    addingCustom: false,
     restarting: false,
   };
 
@@ -796,6 +801,7 @@ function initDashboardExtensionsHost() {
         repository: entry.repository || "",
         homepage: entry.homepage || "",
         commit: entry.commit || "",
+        ref: entry.ref || "",
         installedCommit: entry.installedCommit || "",
         installed: Boolean(entry.installed || live),
         managed: Boolean(entry.managed),
@@ -805,6 +811,7 @@ function initDashboardExtensionsHost() {
         localOverride: Boolean(entry.localOverride),
         installing: Boolean(entry.installing || state.busyIds.get(entry.id) === "installing"),
         updating: Boolean(state.busyIds.get(entry.id) === "updating"),
+        refreshing: Boolean(state.busyIds.get(entry.id) === "refreshing"),
         removing: Boolean(entry.removing || state.busyIds.get(entry.id) === "removing"),
         boardId: live?.board?.id || null,
         boardName: live?.board?.name || entry.name || entry.id,
@@ -840,7 +847,14 @@ function initDashboardExtensionsHost() {
     }
 
     if (remoteNoticeEl) {
-      remoteNoticeEl.hidden = state.localClient || cards.length === 0;
+      remoteNoticeEl.hidden = state.localClient;
+    }
+    if (customFormEl) {
+      customFormEl.hidden = !state.localClient;
+    }
+    if (customSubmitBtn) {
+      customSubmitBtn.disabled = state.addingCustom || state.restarting;
+      customSubmitBtn.textContent = state.addingCustom ? "Adding & installing…" : "Add & install";
     }
 
     listEl.replaceChildren();
@@ -848,10 +862,12 @@ function initDashboardExtensionsHost() {
       const empty = document.createElement("div");
       empty.className = "addon-empty-state";
       const title = document.createElement("strong");
-      title.textContent = "No add-ons available yet";
+      title.textContent = "No registered add-ons yet";
       const copy = document.createElement("p");
       copy.className = "settings-hint";
-      copy.textContent = "Installed add-ons appear directly in the Boards dropdown under Settings -> Board. Developers can follow docs/addon-sdk.md to build custom board add-ons.";
+      copy.textContent = state.localClient
+        ? "Add a custom GitHub add-on above for local testing, or follow docs/addon-sdk.md to build and register an official add-on."
+        : "Installed add-ons appear in Settings -> Board. Open this dashboard on the TableTop Beamer PC to add custom GitHub add-ons locally.";
       empty.append(title, copy);
       listEl.append(empty);
       return;
@@ -890,6 +906,13 @@ function initDashboardExtensionsHost() {
           repoLink.textContent = item.repository;
           meta.append(repoLink);
         }
+        if (item.ref) {
+          const refPill = document.createElement("code");
+          refPill.className = "addon-commit-pill";
+          refPill.title = `Tracking Git ref ${item.ref}`;
+          refPill.textContent = item.ref;
+          meta.append(refPill);
+        }
         if (item.commit) {
           const sha = document.createElement("code");
           sha.className = "addon-commit-pill";
@@ -913,7 +936,7 @@ function initDashboardExtensionsHost() {
         badges.append(buildBadge("Developer folder", "muted"));
       }
       if (item.localOverride) {
-        badges.append(buildBadge("Local catalog", "accent"));
+        badges.append(buildBadge("Local custom", "accent"));
       }
 
       head.append(titleWrap, badges);
@@ -928,7 +951,7 @@ function initDashboardExtensionsHost() {
 
       const actions = document.createElement("div");
       actions.className = "addon-card-actions";
-      const isBusy = item.installing || item.updating || item.removing || state.restarting;
+      const isBusy = item.installing || item.updating || item.refreshing || item.removing || state.restarting;
 
       if (item.update && item.managed && !item.restartRequired) {
         const updateBtn = document.createElement("button");
@@ -988,6 +1011,17 @@ function initDashboardExtensionsHost() {
         actions.append(installBtn);
       }
 
+      if (item.localOverride && !item.update && !item.restartRequired && item.repository && state.localClient) {
+        const refreshBtn = document.createElement("button");
+        refreshBtn.type = "button";
+        refreshBtn.className = "rd-btn rd-btn-ghost";
+        refreshBtn.dataset.addonAction = "refresh";
+        refreshBtn.disabled = isBusy;
+        refreshBtn.textContent = item.refreshing ? "Checking…" : "Check updates";
+        refreshBtn.addEventListener("click", () => void triggerRefreshCustom(item));
+        actions.append(refreshBtn);
+      }
+
       if (item.installed && item.managed) {
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
@@ -1011,6 +1045,32 @@ function initDashboardExtensionsHost() {
           void triggerRemove(item);
         });
         actions.append(removeBtn);
+      }
+
+      if (item.localOverride && state.localClient) {
+        const forgetBtn = document.createElement("button");
+        forgetBtn.type = "button";
+        const isArmedForget = state.armedRemoveId === `forget:${item.id}`;
+        forgetBtn.className = isArmedForget ? "rd-btn rd-btn-ghost is-danger is-armed" : "rd-btn rd-btn-ghost is-danger";
+        forgetBtn.dataset.addonAction = "forget";
+        forgetBtn.disabled = isBusy;
+        forgetBtn.textContent = isArmedForget ? "Confirm delete" : (item.installed ? "Remove & delete" : "Delete from list");
+        forgetBtn.addEventListener("click", () => {
+          const armKey = `forget:${item.id}`;
+          if (state.armedRemoveId !== armKey) {
+            disarmRemove();
+            state.armedRemoveId = armKey;
+            state.armTimer = setTimeout(() => {
+              state.armedRemoveId = null;
+              renderAddonsList();
+            }, REMOVE_ARM_TIMEOUT_MS);
+            renderAddonsList();
+            return;
+          }
+          disarmRemove();
+          void triggerForgetCustom(item);
+        });
+        actions.append(forgetBtn);
       }
 
       if (actions.childElementCount > 0) {
@@ -1162,6 +1222,118 @@ function initDashboardExtensionsHost() {
       renderAddonsList();
     }
   }
+
+  async function triggerRefreshCustom(item) {
+    if (state.busyIds.has(item.id)) return;
+    state.errorsById.delete(item.id);
+    state.busyIds.set(item.id, "refreshing");
+    setStatus(`Checking ${item.repository} on GitHub for newer commits…`);
+    renderAddonsList();
+    try {
+      const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Update check failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      syncAddonsTabUpdateBadge();
+      if (data.updateAvailable) {
+        setStatus(`Update found for ${item.name} (${String(data.commit || "").slice(0, 7)}). Click Update to install.`);
+      } else {
+        setStatus(`${item.name} is already up to date (${String(data.commit || "").slice(0, 7)}).`);
+      }
+    } catch (err) {
+      const msg = err?.message || String(err);
+      state.errorsById.set(item.id, msg);
+      setStatus(msg, true);
+    } finally {
+      state.busyIds.delete(item.id);
+      renderAddonsList();
+    }
+  }
+
+  async function triggerForgetCustom(item) {
+    if (state.busyIds.has(item.id)) return;
+    state.errorsById.delete(item.id);
+    state.busyIds.set(item.id, "removing");
+    setStatus(`Deleting ${item.name} from local add-on list…`);
+    renderAddonsList();
+    const removedBoardId = item.boardId || item.id;
+    try {
+      if (state.mounted?.addonId === item.id) {
+        await unmountActiveAddon();
+      }
+      const response = await fetch(`/api/platform/extensions/${encodeURIComponent(item.id)}/forget`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Delete failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
+      await refreshBoardCatalog({ removedBoardId });
+      setStatus(`${item.name} deleted from local list. Saved data in extensions/${item.id}-data/ was kept.`);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      state.errorsById.set(item.id, msg);
+      setStatus(msg, true);
+    } finally {
+      state.busyIds.delete(item.id);
+      renderAddonsList();
+    }
+  }
+
+  customFormEl?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (state.addingCustom || !state.localClient) return;
+    const url = (customUrlInput?.value || "").trim();
+    const ref = (customRefInput?.value || "").trim();
+    if (!url) return;
+    state.addingCustom = true;
+    setStatus(`Resolving and installing add-on from ${url}…`);
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, ref, install: true }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Add-on install failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      if (customUrlInput) customUrlInput.value = "";
+      if (customRefInput) customRefInput.value = "";
+      syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
+      await refreshBoardCatalog();
+      const name = data?.entry?.name || data?.id || "Add-on";
+      if (data.restartRequired && state.canRestart) {
+        await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+      } else if (data.restartRequired) {
+        setStatus(`${name} updated locally. Restart TableTop Beamer to apply.`);
+      } else {
+        setStatus(`${name} added locally and installed — now selectable under Boards.`);
+      }
+    } catch (err) {
+      setStatus(err?.message || String(err), true);
+    } finally {
+      state.addingCustom = false;
+      renderAddonsList();
+    }
+  });
 
   window.addEventListener("ttb:board-changed", (event) => {
     const board = event?.detail?.board || null;

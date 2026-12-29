@@ -1430,7 +1430,27 @@ export function createPlatformRouteHandler({
         restartServer();
         return true;
       }
-      const installMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/(install|uninstall)$/.exec(routePath);
+      if (routePath === "/api/platform/extensions/custom" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to add custom add-ons." });
+          return true;
+        }
+        if (!extensionInstaller?.addCustomFromGithub) {
+          sendJson(res, 503, { error: "Add-on installer is unavailable." });
+          return true;
+        }
+        const body = await parseJsonBody(req);
+        const result = await extensionInstaller.addCustomFromGithub({
+          url: body?.url ?? body?.repository ?? "",
+          ref: body?.ref ?? "",
+          installNow: body?.install !== false,
+        });
+        const available = await extensionInstaller.getAvailable();
+        sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
+        return true;
+      }
+      const installMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/(install|uninstall|refresh|forget)$/.exec(routePath);
       if (installMatch && req.method === "POST") {
         if (!requireSameOrigin(req, res)) return true;
         if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
@@ -1444,7 +1464,11 @@ export function createPlatformRouteHandler({
         const [, extId, op] = installMatch;
         const result = op === "install"
           ? await extensionInstaller.install(extId)
-          : await extensionInstaller.uninstall(extId);
+          : op === "uninstall"
+            ? await extensionInstaller.uninstall(extId)
+            : op === "refresh"
+              ? await extensionInstaller.refreshCustom(extId)
+              : await extensionInstaller.forgetCustom(extId);
         const available = await extensionInstaller.getAvailable();
         sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
         return true;
