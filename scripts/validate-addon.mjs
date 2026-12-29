@@ -17,6 +17,8 @@ const UNSCOPED_CSS_PATTERNS = [
   { re: /(?:^|[\r\n}])\s*#stage\b/g, msg: "Global `#stage` selector collides with TableTop Beamer's core `#stage`." },
 ];
 
+const DIRECT_VIDEO_GUM_RE = /\bgetUserMedia\s*\(\s*\{[^}]*\bvideo\b/s;
+
 async function walkFiles(dir, relBase = "") {
   const out = [];
   const entries = await readdir(dir, { withFileTypes: true });
@@ -89,6 +91,18 @@ export async function validateAddonDirectory(targetDir) {
         rule.re.lastIndex = 0;
         if (rule.re.test(stripped)) {
           errors.push(`${cssFile.rel}: ${rule.msg}`);
+        }
+      }
+    }
+
+    // Check that integrated dashboardModule never calls getUserMedia({ video }) directly
+    if (manifest.dashboardModule) {
+      const dashBase = path.basename(manifest.dashboardModule);
+      const dashFile = files.find(f => !f.isSymlink && path.basename(f.rel) === dashBase);
+      if (dashFile) {
+        const js = await readFile(dashFile.abs, "utf8");
+        if (DIRECT_VIDEO_GUM_RE.test(js)) {
+          errors.push(`${dashFile.rel}: Must not call getUserMedia({ video }) directly. Use sdk.camera (/output/ camera feed) instead.`);
         }
       }
     }

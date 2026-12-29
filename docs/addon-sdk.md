@@ -32,17 +32,26 @@ This document defines the architecture, UX rules, security boundaries, and SDK A
    - Prefix or container-scope DOM IDs so they never collide with TableTop Beamer's `#stage`, `#control-panel`, or other add-ons.
    - Load stylesheets via `sdk.loadStylesheet(...)` so TableTop Beamer automatically removes them when switching to another board.
 
-5. **Clean Mount / Unmount Lifecycle**
+5. **Single Output & Camera Pipeline (`Pi / Linux` or `This PC` via `/output/`)**
+   - In TableTop Beamer, **Output & Camera** (`Projection -> Output & camera`) is the single source of truth for **both** the board camera and projector output across every board (Nemesis, Wargame / RPG, and all Add-ons):
+     - **Pi / Linux (`outputMode: "ssh"` / `"manual"`):** `/output/` runs on the Pi / Linux device, captures the USB camera, streams frames to `/api/camera/latest.jpg`, and displays `/ssr`.
+     - **This PC (`outputMode: "local"`):** `/output/` runs in a local browser window on this PC, captures the USB camera, streams frames to `/api/camera/latest.jpg`, and displays `/ssr`.
+   - **Mandatory browser & camera rules:**
+     - **Never call `navigator.mediaDevices.getUserMedia({ video })` in the Dashboard.** Always consume the board camera through `sdk.camera` (`/api/camera/status` + `/api/camera/latest.jpg`), and never render a duplicate local webcam selector or separate beamer popup window.
+     - **`/output/` (board camera capture + projector) & `/ssr` require a Chromium-based browser** (Chrome, Edge, or Chromium — `ImageCapture`, `OffscreenCanvas`, WebRTC).
+     - **The Dashboard works in any modern browser** (phone, tablet, desktop — Chrome, Edge, Firefox, Safari). Add-on dashboard modules must not crash on Chromium-only APIs such as `track.requestFrame()` without fallback (use `sdk.camera.openStream()`, which handles cross-browser canvas streaming automatically).
+
+6. **Clean Mount / Unmount Lifecycle**
    - Switching from an add-on board to another board (e.g. Nemesis or Wargame) calls your `unmount()` / `sdk.onCleanup(...)` handlers and aborts `sdk.signal`.
-   - On unmount you **must** release webcams, microphones, `setInterval`/`requestAnimationFrame` loops, Web Workers, `EventSource` connections, and projector output streams.
+   - On unmount you **must** release camera stream readers, microphones, `setInterval`/`requestAnimationFrame` loops, Web Workers, `EventSource` connections, and projector output streams.
    - Switching back to the add-on board calls `mount(sdk)` again and must restore cleanly without requiring a browser reload.
 
-6. **Board-Scoped Projector Output (`/ssr`)**
+7. **Board-Scoped Projector Output (`/ssr`)**
    - `/ssr` renders the stream sent to `/output/` (Raspberry Pi, Linux, or Windows projector).
    - Provide an `outputModule` exporting `mount(sdk)` (returning a cleanup function or exporting `unmount()`).
    - TableTop Beamer mounts `outputModule` **only while your add-on's board is active** and unmounts it immediately when the user switches to another board.
 
-7. **Security, Privacy & Data Separation**
+8. **Security, Privacy & Data Separation**
    - Add-ons execute inside the local TableTop Beamer Node.js process; catalog entries always pin an exact reviewed 40-character Git commit SHA.
    - Serve **only** static client files inside a dedicated `page/` (or `client/`) directory via `createStaticAssetHandler(...)`. Never expose `index.mjs`, server source files, or `-data/` over HTTP.
    - Restrict hardware/local API routes to localhost using `isLocalRequest(req)`.
@@ -129,6 +138,7 @@ export default defineAddon({
 | `name` | `id` | Display name in **Boards** dropdown and topbar |
 | `subtitle` | `""` | Optional short subtitle |
 | `aspectRatio` | `[16, 9]` | Default stage aspect ratio |
+| `camera` | `{ highRes: true, fps: 2 }` | Preferred `/output/` camera capture mode while this board is active |
 | `disabledSettingsTabs` | `["rooms", "areas", "objects", "animations"]` | Settings subtabs disabled while this board is active |
 | `hasCustomStage` | `true` | Whether `mount(sdk)` renders into `sdk.stageHost` |
 | `hideClassicBoardPanels` | `true` | Hides Nemesis/printed-board room/animation panels |
@@ -179,11 +189,29 @@ export async function mount(sdk) {
     // React if canvas/WebGL colors depend on dark vs light theme
   });
 
+  // Subscribe to TableTop Beamer's central Output & Camera (/output/ on Pi or This PC)
+  sdk.camera.onStatusChange((rawStatus, summary) => {
+    status.textContent = summary.text;
+  });
+  // Optional: attach the cross-browser /output/ camera stream to a <video>
+  // const { stream } = sdk.camera.openStream();
+  // videoEl.srcObject = stream;
+
   return () => {
-    // Stop timers, cameras, mics, workers, EventSources here
+    // Stop timers, mics, workers, EventSources here
   };
 }
 ```
+
+### `sdk.camera` Reference
+
+| Method | Description |
+| --- | --- |
+| `sdk.camera.getStatus()` | Fetches `GET /api/camera/status` (`outputMode`: `"local"` \| `"ssh"` \| `"manual"`, `status`, `address`, `frame`) |
+| `sdk.camera.formatStatus(raw)` | Formats a consistent summary `{ state, mode, modeLabel, streaming, text, hint }` |
+| `sdk.camera.onStatusChange(cb)` | Subscribes to live status changes (and `Output & camera` tab switches); auto-cleaned on unmount |
+| `sdk.camera.openStream(opts)` | Returns `{ stream, stop, hasFrame, waitForFirstFrame }` backed purely by `/api/camera/latest.jpg` (cross-browser, zero `getUserMedia` prompt) |
+| `sdk.camera.openSettings()` | Opens TableTop Beamer's central **Projection -> Output & camera** dialog |
 
 ### `/ssr` Output Module (`outputModule`)
 

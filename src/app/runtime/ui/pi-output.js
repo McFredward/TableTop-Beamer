@@ -263,6 +263,7 @@ function bindPiOutput(dialog, trigger) {
       if (summaryEl) summaryEl.dataset.state = summary.state;
       if (summaryTextEl) summaryTextEl.textContent = summary.text;
       localSetup.syncStatus(camStatus);
+      window.dispatchEvent(new CustomEvent("ttb:output-camera-changed", { detail: camStatus }));
       return camStatus;
     } catch {
       if (seq !== summaryReqSeq) return lastCamStatus;
@@ -294,6 +295,7 @@ function bindPiOutput(dialog, trigger) {
         if (summaryEl) summaryEl.dataset.state = summary.state;
         if (summaryTextEl) summaryTextEl.textContent = summary.text;
         localSetup.syncStatus(data.status);
+        window.dispatchEvent(new CustomEvent("ttb:output-camera-changed", { detail: data.status }));
       } else {
         await refreshCameraSummary();
       }
@@ -604,6 +606,11 @@ function bindPiOutput(dialog, trigger) {
     password.value = "";
   });
   trigger.hidden = false;
+  window.TT_BEAMER_OUTPUT_CAMERA = {
+    openDialog: () => trigger.click(),
+    getLastStatus: () => lastCamStatus,
+    refresh: () => refreshCameraSummary(),
+  };
 }
 
 if (typeof window !== "undefined" && typeof document !== "undefined" &&

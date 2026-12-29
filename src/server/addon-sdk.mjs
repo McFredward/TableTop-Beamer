@@ -77,6 +77,13 @@ export function defineAddonBoard(addonId, rawBoard) {
     ? [...new Set(rawBoard.disabledSettingsTabs.map(t => String(t || "").trim().toLowerCase()).filter(t => ALLOWED_SETTINGS_TABS.has(t) && t !== "board" && t !== "addons"))]
     : [...DEFAULT_DISABLED_SETTINGS_TABS];
 
+  const camRaw = rawBoard.camera && typeof rawBoard.camera === "object" ? rawBoard.camera : {};
+  const camFps = Number(camRaw.fps);
+  const camera = {
+    highRes: camRaw.highRes !== false,
+    fps: Number.isFinite(camFps) && camFps >= 1 && camFps <= 20 ? Math.round(camFps) : 2,
+  };
+
   return {
     id,
     name,
@@ -84,6 +91,7 @@ export function defineAddonBoard(addonId, rawBoard) {
     imageWidth,
     imageHeight,
     surfaceColor,
+    camera,
     disabledSettingsTabs,
     hasCustomStage: rawBoard.hasCustomStage !== false,
     hideClassicBoardPanels: rawBoard.hideClassicBoardPanels !== false,

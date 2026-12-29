@@ -8855,6 +8855,12 @@ body[data-addon-active="1"] #camera-model-progress {
   min-width: 0;
 }
 
+.ttb-addon-row[hidden],
+.ttb-addon-card[hidden],
+.ttb-addon-drawer[hidden] {
+  display: none !important;
+}
+
 .ttb-addon-row > button,
 .ttb-addon-row > input,
 .ttb-addon-row > select {

@@ -184,6 +184,204 @@ export const ui = Object.freeze({
 });
 
 /**
+ * Normalize TableTop Beamer's `/api/camera/status` response into a concise
+ * mode + status summary consistent across This PC (`/output/`) and Pi / Linux.
+ */
+export function formatOutputCameraStatus(camStatus) {
+  const mode = camStatus?.outputMode === "local" || camStatus?.localMode
+    ? "local"
+    : (camStatus?.outputMode === "manual" ? "manual" : "ssh");
+  const modeLabel = mode === "local"
+    ? "This PC (/output/)"
+    : (mode === "manual"
+      ? (camStatus?.address ? `Manual (${camStatus.address})` : "Manual (/output/)")
+      : (camStatus?.address ? `Pi / Linux (${camStatus.address})` : "Pi / Linux"));
+
+  if (!camStatus || (!camStatus.address && camStatus.status !== "streaming" && !camStatus.localMode)) {
+    return {
+      state: "idle",
+      mode,
+      modeLabel,
+      streaming: false,
+      text: `${modeLabel} · Not connected`,
+      hint: mode === "local"
+        ? "Open Projection -> Output & camera and launch /output/ in Chrome or Edge."
+        : "Open Projection -> Output & camera to connect your Pi / Linux output device.",
+    };
+  }
+
+  if (camStatus.status === "streaming") {
+    const dims = camStatus.frame?.width && camStatus.frame?.height
+      ? ` ${camStatus.frame.width}×${camStatus.frame.height}`
+      : "";
+    return {
+      state: "streaming",
+      mode,
+      modeLabel,
+      streaming: true,
+      text: `${modeLabel} · Streaming${dims}`,
+      hint: "",
+    };
+  }
+
+  if (camStatus.healing || camStatus.status === "frozen") {
+    return {
+      state: "warn",
+      mode,
+      modeLabel,
+      streaming: false,
+      text: `${modeLabel} · Recovering camera…`,
+      hint: "TableTop Beamer is recovering the /output/ camera automatically.",
+    };
+  }
+
+  return {
+    state: "warn",
+    mode,
+    modeLabel,
+    streaming: false,
+    text: mode === "local"
+      ? `${modeLabel} · Waiting for /output/`
+      : `${modeLabel} · Waiting for camera`,
+    hint: mode === "local"
+      ? "Open /output/ in Chrome, Edge, or Chromium on this PC and allow camera access there."
+      : "Make sure /output/ is running on your Pi / Linux device with the USB camera connected.",
+  };
+}
+
+/**
+ * Create a cross-browser MediaStream fed exclusively from TableTop Beamer's
+ * central `/output/` camera endpoint (`/api/camera/latest.jpg`).
+ * NEVER calls `navigator.mediaDevices.getUserMedia` in the Dashboard and works
+ * in Chrome, Edge, Firefox, and Safari (falls back cleanly when
+ * `CanvasCaptureMediaStreamTrack.requestFrame` is unavailable).
+ */
+export function createOutputCameraStream({
+  signal = null,
+  pollIntervalMs = 80,
+  idleIntervalMs = 450,
+  onFrame = null,
+} = {}) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1280;
+  canvas.height = 720;
+  const context = canvas.getContext("2d", { alpha: false });
+  if (context) {
+    context.fillStyle = "#000";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  const probe = typeof canvas.captureStream === "function" ? canvas.captureStream(0) : null;
+  const probeTrack = probe?.getVideoTracks?.()[0] || null;
+  const hasManualFrame = Boolean(probeTrack && typeof probeTrack.requestFrame === "function");
+  let stream;
+  if (hasManualFrame) {
+    stream = probe;
+  } else {
+    probeTrack?.stop?.();
+    stream = typeof canvas.captureStream === "function" ? canvas.captureStream(15) : new MediaStream();
+  }
+
+  const track = stream.getVideoTracks()[0] || null;
+  let stopped = false;
+  let knownId = "";
+  let hasFirstFrame = false;
+  let resolveFirst = null;
+  const firstFramePromise = new Promise((resolve) => { resolveFirst = resolve; });
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    resolveFirst?.(false);
+    try {
+      for (const t of stream.getTracks()) t.stop();
+    } catch {}
+  };
+
+  if (track) {
+    const origStop = track.stop.bind(track);
+    try {
+      Object.defineProperty(track, "label", {
+        value: "TableTop Beamer (/output/ camera)",
+        configurable: true,
+      });
+    } catch {}
+    track.getSettings = () => ({
+      deviceId: "ttb-output-camera",
+      width: hasFirstFrame ? canvas.width : 0,
+      height: hasFirstFrame ? canvas.height : 0,
+    });
+    track.getCapabilities = () => ({});
+    track.stop = () => {
+      stopped = true;
+      origStop();
+    };
+  }
+
+  if (signal) {
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  }
+
+  async function pullOnce() {
+    if (stopped) return false;
+    const url = knownId
+      ? `/api/camera/latest.jpg?after=${encodeURIComponent(knownId)}`
+      : "/api/camera/latest.jpg";
+    const res = await fetch(url, {
+      cache: "no-store",
+      ...(signal ? { signal } : {}),
+    });
+    if (res.status !== 200) return false;
+    const id = res.headers.get("X-Camera-Frame-Id") || "";
+    const blob = await res.blob();
+    if (stopped) return false;
+    const bitmap = await createImageBitmap(blob);
+    try {
+      if (stopped) return false;
+      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+      }
+      context?.drawImage(bitmap, 0, 0);
+      knownId = id;
+      hasFirstFrame = true;
+      if (hasManualFrame) {
+        try { track?.requestFrame?.(); } catch {}
+      }
+      resolveFirst?.(true);
+      onFrame?.({ width: bitmap.width, height: bitmap.height, frameId: id });
+      return true;
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  void (async () => {
+    while (!stopped) {
+      let got = false;
+      try {
+        got = await pullOnce();
+      } catch {
+        got = false;
+      }
+      if (stopped) break;
+      await new Promise(r => setTimeout(r, got ? pollIntervalMs : idleIntervalMs));
+    }
+  })();
+
+  return {
+    stream,
+    stop,
+    hasFrame: () => hasFirstFrame,
+    waitForFirstFrame: (timeoutMs = 12_000) => Promise.race([
+      firstFramePromise,
+      new Promise(r => setTimeout(() => r(false), timeoutMs)),
+    ]),
+  };
+}
+
+/**
  * Construct the scoped runtime SDK context passed into an add-on's `mount(sdk)` function.
  */
 export function createAddonClientContext({
@@ -257,6 +455,71 @@ export function createAddonClientContext({
     });
   }
 
+  async function getCameraStatus() {
+    try {
+      const res = await fetch("/api/camera/status", {
+        cache: "no-store",
+        signal: abortController.signal,
+      });
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function onCameraStatusChange(callback, { pollMs = 3000 } = {}) {
+    if (typeof callback !== "function") return () => {};
+    let active = true;
+    let lastJson = "";
+    const emit = (status) => {
+      if (!active || disposed) return;
+      const key = JSON.stringify(status ?? null);
+      if (key === lastJson) return;
+      lastJson = key;
+      try {
+        callback(status, formatOutputCameraStatus(status));
+      } catch {}
+    };
+    const onEvent = (event) => emit(event?.detail ?? null);
+    window.addEventListener("ttb:output-camera-changed", onEvent);
+    const poll = () => { void getCameraStatus().then(emit); };
+    poll();
+    const timer = window.setInterval(poll, pollMs);
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      window.removeEventListener("ttb:output-camera-changed", onEvent);
+      clearInterval(timer);
+    };
+    onCleanup(stop);
+    return stop;
+  }
+
+  function openOutputCameraSettings() {
+    if (typeof window.TT_BEAMER_OUTPUT_CAMERA?.openDialog === "function") {
+      window.TT_BEAMER_OUTPUT_CAMERA.openDialog();
+      return true;
+    }
+    const btn = document.getElementById("pi-output-open");
+    if (btn) {
+      btn.click();
+      return true;
+    }
+    return false;
+  }
+
+  const camera = Object.freeze({
+    getStatus: getCameraStatus,
+    formatStatus: formatOutputCameraStatus,
+    onStatusChange: onCameraStatusChange,
+    openStream: (opts = {}) => {
+      const handle = createOutputCameraStream({ signal: abortController.signal, ...opts });
+      onCleanup(() => handle.stop());
+      return handle;
+    },
+    openSettings: openOutputCameraSettings,
+  });
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -312,6 +575,7 @@ export function createAddonClientContext({
     setCustomStageActive,
     setTopbarSubtitle,
     apiFetch,
+    camera,
     onCleanup,
     switchBoard: (nextBoardId) => onSwitchBoard?.(nextBoardId),
     ui,

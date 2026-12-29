@@ -130,6 +130,13 @@ function syncCameraStreamModeForBoard(boardId = getPlatformActiveBoardId()) {
     outputCamera.setHighResMode?.(true);
     return;
   }
+  const board = readConfiguredBoard(boardId);
+  const addonCam = board?.platform?.addon?.board?.camera;
+  if (addonCam && typeof addonCam === "object") {
+    outputCamera.setHighResMode?.(addonCam.highRes !== false);
+    outputCamera.setTargetFps?.(Number.isFinite(Number(addonCam.fps)) ? Number(addonCam.fps) : 2);
+    return;
+  }
   if (isLiveTrackCameraBoard(boardId)) {
     outputCamera.setHighResMode?.(false);
     outputCamera.setTargetFps?.(platformLiveCameraFps);

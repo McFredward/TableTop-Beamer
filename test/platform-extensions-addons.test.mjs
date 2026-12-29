@@ -608,6 +608,12 @@ test("addon-sdk validates manifests, builds virtual boards, serves safe static a
     await writeFile(path.join(pageDir, "addon-bad.css"), ".ttb-addon-sdk-test .box { color: var(--c-text); }\n", "utf8");
     const goodResult = await validateAddonDirectory(tmpDir);
     assert.equal(goodResult.ok, true, goodResult.errors.join("; "));
+
+    // Validator MUST reject direct getUserMedia({ video }) in dashboardModule!
+    await writeFile(path.join(pageDir, "addon-client.js"), "export function mount() { navigator.mediaDevices.getUserMedia({ video: true }); }\n", "utf8");
+    const gumResult = await validateAddonDirectory(tmpDir);
+    assert.equal(gumResult.ok, false);
+    assert.ok(gumResult.errors.some(e => e.includes("getUserMedia({ video })")));
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
