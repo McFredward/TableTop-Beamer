@@ -274,6 +274,18 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // GET /api/platform/camera/stream-settings — read active live camera target & measured FPS
+      if (routePath === "/api/platform/camera/stream-settings" && req.method === "GET") {
+        const stream = typeof getCameraStreamSettings === "function" ? getCameraStreamSettings() : null;
+        sendJson(res, 200, {
+          ok: true,
+          targetFps: stream?.targetFps ?? 10,
+          streamFps: stream?.streamFps ?? null,
+          highResMode: Boolean(stream?.highResMode),
+        });
+        return true;
+      }
+
       // PUT /api/platform/camera/stream-settings — adjust live camera target FPS (pushed dynamically to Pi!)
       if (routePath === "/api/platform/camera/stream-settings" && req.method === "PUT") {
         if (!requireSameOrigin(req, res)) return true;

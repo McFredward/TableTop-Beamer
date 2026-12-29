@@ -17,6 +17,22 @@ function resolveExtensionForBoard(board, extensionsList) {
 }
 
 function initSsrOutputHost() {
+  if (!document.getElementById("addon-ssr-output-host-style")) {
+    const style = document.createElement("style");
+    style.id = "addon-ssr-output-host-style";
+    style.textContent = [
+      "body.ssr-calibration-preview-active #addon-ssr-output-host,",
+      "body.ssr-calibration-preview-active #addon-ssr-output-host *,",
+      "body.ssr-scale-preview-active #addon-ssr-output-host,",
+      "body.ssr-scale-preview-active #addon-ssr-output-host *,",
+      "body.align-mode-active #addon-ssr-output-host,",
+      "body.align-mode-active #addon-ssr-output-host * {",
+      "  visibility: hidden !important;",
+      "  pointer-events: none !important;",
+      "}",
+    ].join("\n");
+    document.head?.append(style);
+  }
   const outputHost = document.createElement("div");
   outputHost.id = "addon-ssr-output-host";
   outputHost.className = "addon-ssr-output-host";

@@ -249,17 +249,21 @@ export function formatOutputCameraStatus(camStatus) {
   };
 }
 
+export const LIVE_CAMERA_FPS_OPTIONS = Object.freeze([2, 5, 10, 15, 20]);
+
 /**
  * Create a cross-browser MediaStream fed exclusively from TableTop Beamer's
  * central `/output/` camera endpoint (`/api/camera/latest.jpg`).
  * NEVER calls `navigator.mediaDevices.getUserMedia` in the Dashboard and works
  * in Chrome, Edge, Firefox, and Safari (falls back cleanly when
  * `CanvasCaptureMediaStreamTrack.requestFrame` is unavailable).
+ * Adapts polling cadence dynamically to TableTop Beamer's live camera target FPS.
  */
 export function createOutputCameraStream({
   signal = null,
-  pollIntervalMs = 80,
-  idleIntervalMs = 450,
+  pollIntervalMs = null,
+  idleIntervalMs = 400,
+  targetFps = 10,
   onFrame = null,
 } = {}) {
   const canvas = document.createElement("canvas");
@@ -279,19 +283,40 @@ export function createOutputCameraStream({
     stream = probe;
   } else {
     probeTrack?.stop?.();
-    stream = typeof canvas.captureStream === "function" ? canvas.captureStream(15) : new MediaStream();
+    stream = typeof canvas.captureStream === "function" ? canvas.captureStream(20) : new MediaStream();
   }
 
   const track = stream.getVideoTracks()[0] || null;
   let stopped = false;
   let knownId = "";
   let hasFirstFrame = false;
+  let activeFps = Math.max(1, Math.min(30, Math.round(Number(targetFps) || 10)));
   let resolveFirst = null;
   const firstFramePromise = new Promise((resolve) => { resolveFirst = resolve; });
+
+  const effectivePollMs = () => {
+    if (Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) > 0) {
+      return Math.max(16, Math.round(Number(pollIntervalMs)));
+    }
+    return Math.max(20, Math.min(250, Math.floor(800 / Math.max(1, activeFps))));
+  };
+
+  const onFpsEvent = (event) => {
+    const next = Number(event?.detail?.fps);
+    if (Number.isFinite(next) && next >= 1 && next <= 30) {
+      activeFps = Math.round(next);
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("ttb:live-camera-fps-changed", onFpsEvent);
+  }
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("ttb:live-camera-fps-changed", onFpsEvent);
+    }
     resolveFirst?.(false);
     try {
       for (const t of stream.getTracks()) t.stop();
@@ -310,10 +335,14 @@ export function createOutputCameraStream({
       deviceId: "ttb-output-camera",
       width: hasFirstFrame ? canvas.width : 0,
       height: hasFirstFrame ? canvas.height : 0,
+      frameRate: activeFps,
     });
-    track.getCapabilities = () => ({});
+    track.getCapabilities = () => ({ frameRate: { min: 2, max: 20 } });
     track.stop = () => {
       stopped = true;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("ttb:live-camera-fps-changed", onFpsEvent);
+      }
       origStop();
     };
   }
@@ -358,7 +387,21 @@ export function createOutputCameraStream({
   }
 
   void (async () => {
+    try {
+      const sRes = await fetch("/api/platform/camera/stream-settings", {
+        cache: "no-store",
+        ...(signal ? { signal } : {}),
+      });
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        const srvFps = Number(sData?.targetFps);
+        if (Number.isFinite(srvFps) && srvFps >= 1 && srvFps <= 30) {
+          activeFps = Math.round(srvFps);
+        }
+      }
+    } catch {}
     while (!stopped) {
+      const t0 = performance.now();
       let got = false;
       try {
         got = await pullOnce();
@@ -366,13 +409,21 @@ export function createOutputCameraStream({
         got = false;
       }
       if (stopped) break;
-      await new Promise(r => setTimeout(r, got ? pollIntervalMs : idleIntervalMs));
+      const targetDelay = got ? effectivePollMs() : Math.min(idleIntervalMs, effectivePollMs() * 2);
+      const waitMs = Math.max(12, targetDelay - (performance.now() - t0));
+      await new Promise(r => setTimeout(r, waitMs));
     }
   })();
 
   return {
     stream,
     stop,
+    setTargetFps: (fps) => {
+      const next = Math.max(1, Math.min(30, Math.round(Number(fps) || 10)));
+      activeFps = next;
+      return activeFps;
+    },
+    getTargetFps: () => activeFps,
     hasFrame: () => hasFirstFrame,
     waitForFirstFrame: (timeoutMs = 12_000) => Promise.race([
       firstFramePromise,
@@ -511,16 +562,150 @@ export function createAddonClientContext({
     return false;
   }
 
+  async function getLiveCameraFps() {
+    try {
+      const res = await fetch("/api/platform/camera/stream-settings", {
+        cache: "no-store",
+        signal: abortController.signal,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const fps = Number(data?.targetFps);
+        if (Number.isFinite(fps) && fps >= 1 && fps <= 30) return Math.round(fps);
+      }
+    } catch {}
+    const fallback = Number(board?.camera?.fps);
+    return Number.isFinite(fallback) && fallback >= 1 ? Math.round(fallback) : 10;
+  }
+
+  async function setLiveCameraFps(fps) {
+    const clamped = Math.max(1, Math.min(30, Math.round(Number(fps) || 10)));
+    try {
+      window.dispatchEvent(new CustomEvent("ttb:live-camera-fps-changed", {
+        detail: { boardId, fps: clamped },
+      }));
+    } catch {}
+    try {
+      await fetch("/api/platform/camera/stream-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fps: clamped }),
+        signal: abortController.signal,
+      });
+    } catch {}
+    if (boardId) {
+      try {
+        await fetch("/api/platform/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            boardId,
+            config: { surface: { liveCameraFps: clamped } },
+          }),
+          signal: abortController.signal,
+        });
+      } catch {}
+    }
+    try { window.TT_BEAMER_PLATFORM_CONTROLS?.syncActiveBoard?.(boardId); } catch {}
+    return clamped;
+  }
+
+  function onLiveCameraFpsChange(callback) {
+    if (typeof callback !== "function") return () => {};
+    const handler = (event) => {
+      const fps = Number(event?.detail?.fps);
+      if (Number.isFinite(fps) && fps >= 1 && fps <= 30) {
+        try { callback(Math.round(fps)); } catch {}
+      }
+    };
+    window.addEventListener("ttb:live-camera-fps-changed", handler);
+    const stop = () => window.removeEventListener("ttb:live-camera-fps-changed", handler);
+    onCleanup(stop);
+    return stop;
+  }
+
+  /**
+   * Build the exact same "Live camera FPS" row used by Wargame / RPG so
+   * add-ons expose camera framerate identically in the Dashboard sidebar.
+   */
+  function createLiveFpsRow({ id = "addon-live-fps-select", label = "Live camera FPS" } = {}) {
+    const row = document.createElement("div");
+    row.className = "platform-live-row platform-live-fps-row";
+
+    const lbl = document.createElement("span");
+    lbl.className = "platform-field-label";
+    lbl.textContent = label;
+
+    const sel = document.createElement("select");
+    sel.id = id;
+    sel.className = "platform-fps-select";
+    sel.setAttribute("aria-label", label);
+    sel.title = "Target framerate for live tabletop camera (2 fps uses full 4K)";
+
+    const defaultFps = Number(board?.camera?.fps) || 10;
+    const populate = (curFps) => {
+      const choices = LIVE_CAMERA_FPS_OPTIONS.includes(curFps)
+        ? LIVE_CAMERA_FPS_OPTIONS
+        : [...LIVE_CAMERA_FPS_OPTIONS, curFps].sort((a, b) => a - b);
+      sel.replaceChildren();
+      for (const val of choices) {
+        sel.add(new Option(`${val} fps`, String(val), val === curFps, val === curFps));
+      }
+    };
+    populate(defaultFps);
+    sel.addEventListener("change", () => {
+      const next = Number(sel.value) || 10;
+      void setLiveCameraFps(next);
+    });
+    onLiveCameraFpsChange((nextFps) => {
+      if (document.activeElement !== sel) {
+        if (![...sel.options].some(o => Number(o.value) === nextFps)) populate(nextFps);
+        sel.value = String(nextFps);
+      }
+    });
+    void getLiveCameraFps().then((srvFps) => {
+      if (!disposed && document.activeElement !== sel) {
+        if (![...sel.options].some(o => Number(o.value) === srvFps)) populate(srvFps);
+        sel.value = String(srvFps);
+      }
+    });
+
+    row.append(lbl, sel);
+    return { row, select: sel };
+  }
+
+  async function getCalibrationMap() {
+    try {
+      const q = boardId ? `?boardId=${encodeURIComponent(boardId)}` : "";
+      const res = await fetch(`/api/platform/camera/calibration-map${q}`, {
+        cache: "no-store",
+        signal: abortController.signal,
+      });
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
+  }
+
   const camera = Object.freeze({
     getStatus: getCameraStatus,
     formatStatus: formatOutputCameraStatus,
     onStatusChange: onCameraStatusChange,
     openStream: (opts = {}) => {
-      const handle = createOutputCameraStream({ signal: abortController.signal, ...opts });
+      const handle = createOutputCameraStream({
+        signal: abortController.signal,
+        targetFps: Number(board?.camera?.fps) || 10,
+        ...opts,
+      });
       onCleanup(() => handle.stop());
       return handle;
     },
     openSettings: openOutputCameraSettings,
+    getLiveFps: getLiveCameraFps,
+    setLiveFps: setLiveCameraFps,
+    onLiveFpsChange: onLiveCameraFpsChange,
+    createLiveFpsRow,
+    getCalibrationMap,
   });
 
   async function getAiStatus() {

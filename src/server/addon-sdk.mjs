@@ -81,10 +81,18 @@ export function defineAddonBoard(addonId, rawBoard) {
     : [...DEFAULT_DISABLED_SETTINGS_TABS];
 
   const camRaw = rawBoard.camera && typeof rawBoard.camera === "object" ? rawBoard.camera : {};
+  const rawCamMode = typeof camRaw.mode === "string" ? camRaw.mode.trim().toLowerCase() : "";
+  const isLiveCam = rawCamMode === "live" || camRaw.highRes === false || camRaw.liveFpsControl === true;
   const camFps = Number(camRaw.fps);
+  const defaultFps = isLiveCam ? 10 : 2;
+  const resolvedFps = Number.isFinite(camFps) && camFps >= 1 && camFps <= 20 ? Math.round(camFps) : defaultFps;
   const camera = {
-    highRes: camRaw.highRes !== false,
-    fps: Number.isFinite(camFps) && camFps >= 1 && camFps <= 20 ? Math.round(camFps) : 2,
+    mode: isLiveCam ? "live" : "highres",
+    highRes: isLiveCam
+      ? (typeof camRaw.highRes === "boolean" ? camRaw.highRes : resolvedFps <= 2)
+      : (camRaw.highRes !== false),
+    fps: resolvedFps,
+    liveFpsControl: isLiveCam ? (camRaw.liveFpsControl !== false) : Boolean(camRaw.liveFpsControl),
   };
 
   const rawCalMode = typeof rawBoard.calibrationMode === "string"

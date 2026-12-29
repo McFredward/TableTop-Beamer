@@ -1255,6 +1255,7 @@
                 }
                 : null,
             );
+            document.body?.classList?.toggle("ssr-calibration-preview-active", Boolean(payload.preview));
             renderedPreview = payload.preview?.id;
             if (renderedPreview) {
               const id = renderedPreview;
@@ -1309,6 +1310,9 @@
               ? { boardId: payload.boardId || activeId, ...payload.scaleCheck }
               : null;
             window.TT_BEAMER_PLATFORM_OVERLAY?.setScalePreview?.(sc);
+            if (document.body?.dataset?.ssrTab === "true") {
+              document.body.classList.toggle("ssr-scale-preview-active", Boolean(sc));
+            }
             return;
           }
           if (payload?.type === "live-hello") {
@@ -1951,6 +1955,7 @@
           window.TT_BEAMER_PROJECTION_OBJECTS?.setCalibrationPreview(null);
           window.TT_BEAMER_PLATFORM_OVERLAY?.setCalibrationPreview?.(null);
         }
+        document.body?.classList?.remove("ssr-calibration-preview-active", "ssr-scale-preview-active");
         liveSync.wsConnected = false;
         window.setTimeout(connectLiveSyncSocket, 1200);
       });

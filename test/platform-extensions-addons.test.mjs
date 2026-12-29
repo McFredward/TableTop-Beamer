@@ -910,3 +910,81 @@ test("extension-catalog handles Windows UTF-8 BOM in extensions.local.json and r
   assert.equal(r202.statusCode, 202);
   assert.equal(restarted, true);
 });
+
+test("addon-sdk normalizes live-camera board mode and platform stream-settings GET/PUT routes stay in sync", async () => {
+  // Default camera stays highres 2 fps for classic board add-ons
+  const classic = defineAddon({
+    id: "classic-cam",
+    name: "Classic Cam",
+    board: { id: "classic-cam", name: "Classic Cam" },
+    dashboardModule: "/extensions/classic-cam/client.js",
+    handleAction: async () => ({ ok: true }),
+  });
+  assert.deepEqual(classic.board.camera, { mode: "highres", highRes: true, fps: 2, liveFpsControl: false });
+
+  // Live-camera add-on normalizes to 10 fps smooth stream with unified liveFpsControl
+  const live = defineAddon({
+    id: "live-cam",
+    name: "Live Cam",
+    board: { id: "live-cam", name: "Live Cam", camera: { mode: "live" } },
+    dashboardModule: "/extensions/live-cam/client.js",
+    handleAction: async () => ({ ok: true }),
+  });
+  assert.deepEqual(live.board.camera, { mode: "live", highRes: false, fps: 10, liveFpsControl: true });
+
+  // Explicit fps 2 in live mode sets highRes true while preserving liveFpsControl
+  const live4k = defineAddon({
+    id: "live-4k",
+    name: "Live 4K",
+    board: { id: "live-4k", name: "Live 4K", camera: { mode: "live", fps: 2 } },
+    dashboardModule: "/extensions/live-4k/client.js",
+    handleAction: async () => ({ ok: true }),
+  });
+  assert.deepEqual(live4k.board.camera, { mode: "live", highRes: true, fps: 2, liveFpsControl: true });
+
+  // GET & PUT /api/platform/camera/stream-settings work symmetrically
+  let curFps = 10;
+  let highRes = false;
+  const routeHandler = createPlatformRouteHandler({
+    platformService: { getSnapshot: () => null },
+    getActiveBoardId: () => "live-cam",
+    getBoard: () => buildVirtualAddonBoard(live),
+    getCameraStreamSettings: () => ({ targetFps: curFps, streamFps: curFps, highResMode: highRes }),
+    setCameraStreamSettings: ({ fps }) => {
+      curFps = Math.max(1, Math.min(30, Math.round(Number(fps) || 10)));
+      highRes = curFps <= 2;
+      return { targetFps: curFps, highResMode: highRes };
+    },
+    parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+    sendJson: (res, code, data) => {
+      res.writeHead(code, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    },
+  });
+
+  const get1 = createFakeRes();
+  await routeHandler(
+    createFakeReq({ url: "/api/platform/camera/stream-settings", method: "GET" }),
+    get1,
+    "/api/platform/camera/stream-settings",
+    new URLSearchParams(),
+  );
+  assert.equal(get1.statusCode, 200);
+  assert.deepEqual(JSON.parse(get1.bodyText()), { ok: true, targetFps: 10, streamFps: 10, highResMode: false });
+
+  const putReq = createFakeReq({ url: "/api/platform/camera/stream-settings", method: "PUT" });
+  putReq._body = JSON.stringify({ fps: 2 });
+  const put1 = createFakeRes();
+  await routeHandler(putReq, put1, "/api/platform/camera/stream-settings", new URLSearchParams());
+  assert.equal(put1.statusCode, 200);
+  assert.equal(JSON.parse(put1.bodyText()).targetFps, 2);
+  assert.equal(JSON.parse(put1.bodyText()).highResMode, true);
+
+  const putReq2 = createFakeReq({ url: "/api/platform/camera/stream-settings", method: "PUT" });
+  putReq2._body = JSON.stringify({ fps: 15 });
+  const put2 = createFakeRes();
+  await routeHandler(putReq2, put2, "/api/platform/camera/stream-settings", new URLSearchParams());
+  assert.equal(put2.statusCode, 200);
+  assert.equal(JSON.parse(put2.bodyText()).targetFps, 15);
+  assert.equal(JSON.parse(put2.bodyText()).highResMode, false);
+});

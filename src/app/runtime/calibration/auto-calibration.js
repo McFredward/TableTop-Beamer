@@ -1075,6 +1075,9 @@ export function bindAutoCalibration() {
       if (profiles?.getCurrentBoardId() === run.session.boardId) {
         profiles.applyAndCaptureSnapshot(grid, profileId, { broadcast: false, remember: true });
       }
+      window.dispatchEvent(new CustomEvent("ttb:calibration-changed", {
+        detail: { boardId: run.session.boardId, profileId },
+      }));
       await stop(run);
       dialog.close();
     } catch (error) {

@@ -125,6 +125,11 @@ function isLiveTrackCameraBoard(boardId) {
   const plat = board?.platform;
   return Boolean(plat && (plat.boardType === "freeform" || plat.boardType === "table" || plat.cameraMode === "live-track"));
 }
+function isAddonLiveCameraBoard(board) {
+  const addonCam = board?.platform?.addon?.board?.camera;
+  if (!addonCam || typeof addonCam !== "object") return false;
+  return addonCam.mode === "live" || addonCam.highRes === false || addonCam.liveFpsControl === true;
+}
 function syncCameraStreamModeForBoard(boardId = getPlatformActiveBoardId()) {
   if (calibration?.current?.()) {
     outputCamera.setHighResMode?.(true);
@@ -133,13 +138,26 @@ function syncCameraStreamModeForBoard(boardId = getPlatformActiveBoardId()) {
   const board = readConfiguredBoard(boardId);
   const addonCam = board?.platform?.addon?.board?.camera;
   if (addonCam && typeof addonCam === "object") {
-    outputCamera.setHighResMode?.(addonCam.highRes !== false);
-    outputCamera.setTargetFps?.(Number.isFinite(Number(addonCam.fps)) ? Number(addonCam.fps) : 2);
+    if (isAddonLiveCameraBoard(board)) {
+      const savedFps = Number(platformService?.getSnapshot?.(boardId)?.config?.surface?.liveCameraFps);
+      const targetFps = Number.isFinite(savedFps) && savedFps >= 1 && savedFps <= 30
+        ? Math.round(savedFps)
+        : (Number.isFinite(Number(addonCam.fps)) ? Math.round(Number(addonCam.fps)) : platformLiveCameraFps);
+      outputCamera.setHighResMode?.(targetFps <= 2);
+      outputCamera.setTargetFps?.(targetFps);
+    } else {
+      outputCamera.setHighResMode?.(addonCam.highRes !== false);
+      outputCamera.setTargetFps?.(Number.isFinite(Number(addonCam.fps)) ? Number(addonCam.fps) : 2);
+    }
     return;
   }
   if (isLiveTrackCameraBoard(boardId)) {
-    outputCamera.setHighResMode?.(false);
-    outputCamera.setTargetFps?.(platformLiveCameraFps);
+    const savedFps = Number(platformService?.getSnapshot?.(boardId)?.config?.surface?.liveCameraFps);
+    const targetFps = Number.isFinite(savedFps) && savedFps >= 1 && savedFps <= 30
+      ? Math.round(savedFps)
+      : platformLiveCameraFps;
+    outputCamera.setHighResMode?.(targetFps <= 2);
+    outputCamera.setTargetFps?.(targetFps);
   } else {
     outputCamera.setHighResMode?.(true);
     outputCamera.setTargetFps?.(2);
@@ -447,7 +465,12 @@ const handlePlatformRoute = createPlatformRouteHandler({
   setCameraStreamSettings: ({ fps } = {}) => {
     const nextFps = outputCamera.setTargetFps?.(fps) ?? 10;
     if (Number.isFinite(Number(fps))) platformLiveCameraFps = nextFps;
-    return { targetFps: nextFps };
+    const activeId = getPlatformActiveBoardId();
+    const activeBoard = readConfiguredBoard(activeId);
+    if (!calibration?.current?.() && (isLiveTrackCameraBoard(activeId) || isAddonLiveCameraBoard(activeBoard))) {
+      outputCamera.setHighResMode?.(nextFps <= 2);
+    }
+    return { targetFps: nextFps, highResMode: outputCamera.getHighResMode?.() ?? false };
   },
   saveBoardAssetDataUrl: async (prefix, dataUrl) => {
     const safePrefix = sanitizeBoardFileName(prefix) || "board-asset";

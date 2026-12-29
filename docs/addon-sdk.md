@@ -40,6 +40,10 @@ This document defines the architecture, UX rules, security boundaries, and SDK A
      - **This PC (`outputMode: "local"`):** `/output/` runs in a local browser window on this PC, captures the USB camera, streams frames to `/api/camera/latest.jpg`, and displays `/ssr`.
    - **Mandatory browser & camera rules:**
      - **Never call `navigator.mediaDevices.getUserMedia({ video })` in the Dashboard.** Always consume the board camera through `sdk.camera` (`/api/camera/status` + `/api/camera/latest.jpg`), and never render a duplicate local webcam selector or separate beamer popup window.
+     - **Never duplicate TableTop Beamer's built-in settings.** Do not build redundant `Camera & table setup`, `Output & camera`, `Projector (/output/)` calibration, or `AI Settings` / `Test AI` drawers inside your add-on dashboard:
+       - Use `board.camera: { mode: "live", highRes: false, fps: 10, liveFpsControl: true }` + `sdk.camera.createLiveFpsRow()` so live camera framerate (`2 / 5 / 10 / 15 / 20 fps`) is adjusted in the exact same places as **Wargame / RPG** (Dashboard sidebar and **Settings -> Board**).
+       - Use `board.calibrationMode: "table"` + `sdk.camera.getCalibrationMap()` to consume TableTop Beamer's **Projection -> Auto calibrate** optical `surface` map automatically (instead of asking the user to run a second dot-pattern projector calibration).
+       - Use `settings.ai` + `sdk.ai.mountProviderSetup(...)` so AI configuration and connection tests live solely in **Settings -> AI -> Add-ons**.
      - **`/output/` (board camera capture + projector) & `/ssr` require a Chromium-based browser** (Chrome, Edge, or Chromium — `ImageCapture`, `OffscreenCanvas`, WebRTC).
      - **The Dashboard works in any modern browser** (phone, tablet, desktop — Chrome, Edge, Firefox, Safari). Add-on dashboard modules must not crash on Chromium-only APIs such as `track.requestFrame()` without fallback (use `sdk.camera.openStream()`, which handles cross-browser canvas streaming automatically).
 
@@ -140,7 +144,7 @@ export default defineAddon({
 | `name` | `id` | Display name in **Boards** dropdown and topbar |
 | `subtitle` | `""` | Optional short subtitle |
 | `aspectRatio` | `[16, 9]` | Default stage aspect ratio |
-| `camera` | `{ highRes: true, fps: 2 }` | Preferred `/output/` camera capture mode while this board is active |
+| `camera` | `{ mode: "highres", highRes: true, fps: 2, liveFpsControl: false }` | Preferred `/output/` camera capture mode while this board is active. Set `{ mode: "live", highRes: false, fps: 10, liveFpsControl: true }` for smooth live video (matching Wargame / RPG; `2 fps` automatically switches to full 4K, and **Auto calibrate** always uses 4K) |
 | `calibrationMode` | `"table"` | `"table"` makes **Calibrate** and **Auto calibrate** calibrate the full physical table surface (like Wargame / RPG); `"board"` uses printed-board calibration |
 | `disabledSettingsTabs` | `["rooms", "areas", "objects", "animations"]` | Settings subtabs disabled while this board is active |
 | `hasCustomStage` | `true` | Whether `mount(sdk)` renders into `sdk.stageHost` |
@@ -213,7 +217,12 @@ export async function mount(sdk) {
 | `sdk.camera.getStatus()` | Fetches `GET /api/camera/status` (`outputMode`: `"local"` \| `"ssh"` \| `"manual"`, `status`, `address`, `frame`) |
 | `sdk.camera.formatStatus(raw)` | Formats a consistent summary `{ state, mode, modeLabel, streaming, text, hint }` |
 | `sdk.camera.onStatusChange(cb)` | Subscribes to live status changes (and `Output & camera` tab switches); auto-cleaned on unmount |
-| `sdk.camera.openStream(opts)` | Returns `{ stream, stop, hasFrame, waitForFirstFrame }` backed purely by `/api/camera/latest.jpg` (cross-browser, zero `getUserMedia` prompt) |
+| `sdk.camera.openStream(opts)` | Returns `{ stream, stop, setTargetFps, getTargetFps, hasFrame, waitForFirstFrame }` backed purely by `/api/camera/latest.jpg` (cross-browser, zero `getUserMedia` prompt, dynamically follows the active live FPS) |
+| `sdk.camera.getLiveFps()` | Reads the active live camera target FPS from `GET /api/platform/camera/stream-settings` |
+| `sdk.camera.setLiveFps(fps)` | Updates the server stream FPS (`PUT /api/platform/camera/stream-settings`), persists `surface.liveCameraFps` per board, and syncs Dashboard + **Settings -> Board** |
+| `sdk.camera.onLiveFpsChange(cb)` | Subscribes to live FPS changes (`ttb:live-camera-fps-changed`); auto-cleaned on unmount |
+| `sdk.camera.createLiveFpsRow(opts)` | Builds the exact same **Live camera FPS** (`2 / 5 / 10 / 15 / 20 fps`) row used by Wargame / RPG, bidirectionally synced with **Settings -> Board** |
+| `sdk.camera.getCalibrationMap()` | Fetches `GET /api/platform/camera/calibration-map?boardId=...` (`{ available, grid, surface, profileId }`) from TableTop Beamer's **Projection -> Auto calibrate** |
 | `sdk.camera.openSettings()` | Opens TableTop Beamer's central **Projection -> Output & camera** dialog |
 
 ### Shared Multi-Provider AI & Settings Contributions (`settings.ai`, `hostApi.ai`, `sdk.ai`)
@@ -274,6 +283,8 @@ Add-ons that use an LLM (vision, rules Q&A, voice parsing, etc.) MUST NOT hardco
 | `sdk.ai.testConnection()` | Runs a quick verification ping via `POST /api/platform/ai/test` |
 
 ### `/ssr` Output Module (`outputModule`)
+
+TableTop Beamer automatically suppresses `#addon-ssr-output-host` while **Projection -> Auto calibrate** preview, **Global scale** calibration, or manual **Calibrate** align-mode is active, so add-on overlays never cover calibration targets on `/output/`.
 
 ```js
 export function mount(sdk) {
