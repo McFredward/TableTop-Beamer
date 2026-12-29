@@ -9254,12 +9254,12 @@ body[data-addon-active="1"] #camera-model-progress {
   cursor: not-allowed;
 }
 
-.addon-card-actions .rd-btn.is-danger {
+.dir-obsidian #settings-addons-panel .addon-card-actions button.rd-btn.is-danger {
   color: var(--c-danger, #ef4444);
   border-color: color-mix(in srgb, var(--c-danger, #ef4444) 40%, var(--c-border));
 }
 
-.addon-card-actions .rd-btn.is-danger.is-armed {
+.dir-obsidian #settings-addons-panel .addon-card-actions button.rd-btn.is-danger.is-armed {
   background: color-mix(in srgb, var(--c-danger, #ef4444) 18%, transparent);
   border-color: var(--c-danger, #ef4444);
 }
@@ -9290,14 +9290,24 @@ body[data-addon-active="1"] #camera-model-progress {
 
 .addon-custom-dialog-form {
   display: grid;
-  gap: 10px;
+  gap: 12px;
+  margin-top: 4px;
 }
 
 .addon-custom-field {
   display: grid;
   gap: 5px;
+  justify-items: stretch;
+  text-align: left;
   font-size: 12px;
   font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.addon-custom-field > span {
+  display: block;
+  justify-self: start;
+  text-align: left;
   color: var(--c-text-2);
 }
 
