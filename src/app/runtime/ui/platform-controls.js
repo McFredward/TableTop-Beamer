@@ -1440,8 +1440,9 @@ function renderMobileStageChrome() {
   }
   fsTop.replaceChildren();
 
-  // 2A. Classic Board Game Fullscreen Mode (Nemesis, Frostpunk, etc. — Desktop & Mobile!)
+  // 2A. Classic Board Game & Add-on Fullscreen Mode (Nemesis, Frostpunk, Add-ons — Desktop & Mobile!)
   if (!isModularBoard) {
+    const isAddonBoard = document.body?.dataset?.addonActive === "1";
     const boardSel = document.getElementById("board-select");
     const boardTitle = boardSel?.selectedOptions?.[0]?.textContent?.trim() || "Board";
     const qToggle = document.getElementById("quick-mode-toggle");
@@ -1458,8 +1459,10 @@ function renderMobileStageChrome() {
     const selectedAnimBtn = pickerBtns.find(b => b.classList.contains("is-selected") || b.getAttribute("aria-selected") === "true") || null;
 
     const modePill = document.createElement("span");
-    modePill.className = curQuickMode === "off" ? "platform-fs-mode-badge" : "platform-fs-mode-badge is-active";
-    if (curQuickMode === "clear") {
+    modePill.className = (isAddonBoard || curQuickMode === "off") ? "platform-fs-mode-badge" : "platform-fs-mode-badge is-active";
+    if (isAddonBoard) {
+      modePill.textContent = boardTitle;
+    } else if (curQuickMode === "clear") {
       modePill.textContent = `${boardTitle} · Clear room`;
     } else if (curQuickMode === "toggle" && selectedAnimBtn) {
       modePill.textContent = `${boardTitle} · ${selectedAnimBtn.textContent.trim()}`;
@@ -1470,7 +1473,7 @@ function renderMobileStageChrome() {
     const topActions = document.createElement("div");
     topActions.className = "platform-fs-top-actions";
 
-    const hasRunning = detectClassicDashboardContent().hasRunningAnims;
+    const hasRunning = !isAddonBoard && detectClassicDashboardContent().hasRunningAnims;
     if (stopAllBtn && hasRunning) {
       const isArmed = stopAllBtn.classList.contains("is-armed");
       const fsClearAll = document.createElement("button");
@@ -1499,7 +1502,7 @@ function renderMobileStageChrome() {
     topActions.append(fsExit);
     fsTop.append(modePill, topActions);
 
-    const hasQuickPanel = Boolean(qPanel && !qPanel.hidden && (qToggle || pickerBtns.length > 0));
+    const hasQuickPanel = !isAddonBoard && Boolean(qPanel && !qPanel.hidden && (qToggle || pickerBtns.length > 0));
     if (!hasQuickPanel) {
       fsDock?.remove();
       if (!document.body.classList.contains("platform-fs-no-dock")) {

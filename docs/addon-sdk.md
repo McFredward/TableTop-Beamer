@@ -25,6 +25,8 @@ This document defines the architecture, UX rules, security boundaries, and SDK A
      - Accents & states: `--c-accent`, `--c-accent-fg`, `--c-accent-bg`, `--c-danger`, `--c-warn`
      - Radii: `--rd-r-sm`, `--rd-r-md`, `--rd-r-lg`, `--rd-r-pill`
    - Prefer the SDK UI builders (`sdk.ui.createCard`, `createDrawer`, `createButton`, `createRow`, `createField`, `createBadge`, `createStatus`) and `.rd-btn` / `.rd-btn-primary` / `.rd-btn-ghost` classes so primary play controls sit cleanly at the top and secondary tools fold into collapsible drawers.
+   - Keep `sdk.stageHost` pure in normal Dashboard view (no bottom toolbar under the board/table); place quick action controls with icons in the right sidebar (`sdk.dashboardHost`, matching Wargame / RPG) and show a bottom bar inside `sdk.stageHost` only when `body.platform-mobile-fullscreen-stage` (Fullscreen) is active.
+   - Disable browser video overlays on live camera `<video>` elements (`disablePictureInPicture`, `disableRemotePlayback`, and `pointer-events: none`) so browsers never show a Picture-in-Picture hover button over the stage.
    - Always test both **Obsidian Dark** and **Obsidian Light** themes (via the top-right theme toggle).
 
 4. **Strict DOM & CSS Isolation**
