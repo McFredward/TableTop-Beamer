@@ -224,6 +224,7 @@ export async function mount(sdk) {
 | `sdk.camera.createLiveFpsRow(opts)` | Builds the exact same **Live camera FPS** (`2 / 5 / 10 / 15 / 20 fps`) row used by Wargame / RPG, bidirectionally synced with **Settings -> Board** |
 | `sdk.camera.getCalibrationMap()` | Fetches `GET /api/platform/camera/calibration-map?boardId=...` (`{ available, grid, surface, profileId }`) from TableTop Beamer's **Projection -> Auto calibrate** |
 | `sdk.camera.openSettings()` | Opens TableTop Beamer's central **Projection -> Output & camera** dialog |
+| `sdk.setTopSwitch(opts)` | Mounts a top-bar toggle slider beside `Camera` (matching Nemesis's `Camera effects` and Wargames' `Live camera`, e.g., quick **Cloud AI** on/off switch); auto-cleaned on unmount |
 
 ### Shared Multi-Provider AI & Settings Contributions (`settings.ai`, `hostApi.ai`, `sdk.ai`)
 

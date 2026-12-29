@@ -501,6 +501,88 @@ export function createAddonClientContext({
     }
   }
 
+  /**
+   * Register a top-row toggle switch (slider) right beside the Camera button,
+   * matching Nemesis's "Camera effects" and Wargame / RPG's "Live camera" switch.
+   * Automatically hidden and unbound when the add-on unmounts.
+   */
+  function setTopSwitch({
+    label = "AI features",
+    checked = false,
+    onLabel = "On",
+    offLabel = "Off",
+    title = "",
+    disabled = false,
+    onToggle = null,
+  } = {}) {
+    const btn = document.getElementById("addon-top-switch");
+    const titleEl = document.getElementById("addon-top-switch-title");
+    const indEl = document.getElementById("addon-top-switch-indicator");
+    if (!btn) {
+      return { setChecked() {}, setDisabled() {}, setLabel() {}, remove() {} };
+    }
+    let isChecked = Boolean(checked);
+    let active = true;
+
+    const applyUi = () => {
+      if (!active) return;
+      btn.setAttribute("aria-checked", String(isChecked));
+      if (indEl) indEl.textContent = isChecked ? onLabel : offLabel;
+    };
+
+    if (titleEl) titleEl.textContent = label;
+    btn.title = title || "";
+    btn.disabled = Boolean(disabled);
+    btn.hidden = false;
+    applyUi();
+
+    const handleClick = () => {
+      if (!active || btn.disabled) return;
+      const next = !isChecked;
+      isChecked = next;
+      applyUi();
+      if (typeof onToggle === "function") {
+        try {
+          const result = onToggle(next);
+          if (typeof result === "boolean") {
+            isChecked = result;
+            applyUi();
+          }
+        } catch {}
+      }
+    };
+    btn.addEventListener("click", handleClick);
+
+    const remove = () => {
+      if (!active) return;
+      active = false;
+      btn.removeEventListener("click", handleClick);
+      btn.hidden = true;
+      btn.disabled = false;
+      btn.setAttribute("aria-checked", "false");
+      btn.title = "";
+      if (indEl) indEl.textContent = "Off";
+    };
+    onCleanup(remove);
+
+    return {
+      setChecked(val) {
+        isChecked = Boolean(val);
+        applyUi();
+      },
+      setDisabled(val) {
+        if (!active) return;
+        btn.disabled = Boolean(val);
+      },
+      setLabel(nextLabel, nextTitle) {
+        if (!active) return;
+        if (titleEl && typeof nextLabel === "string") titleEl.textContent = nextLabel;
+        if (typeof nextTitle === "string") btn.title = nextTitle;
+      },
+      remove,
+    };
+  }
+
   async function apiFetch(relPath, init = {}) {
     const clean = String(relPath || "").replace(/^\/+/, "");
     return fetch(`${baseUrl}${clean}`, {
@@ -845,6 +927,7 @@ export function createAddonClientContext({
     loadStylesheet,
     setCustomStageActive,
     setTopbarSubtitle,
+    setTopSwitch,
     apiFetch,
     camera,
     ai,
