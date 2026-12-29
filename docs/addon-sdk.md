@@ -139,6 +139,7 @@ export default defineAddon({
 | `subtitle` | `""` | Optional short subtitle |
 | `aspectRatio` | `[16, 9]` | Default stage aspect ratio |
 | `camera` | `{ highRes: true, fps: 2 }` | Preferred `/output/` camera capture mode while this board is active |
+| `calibrationMode` | `"table"` | `"table"` makes **Calibrate** and **Auto calibrate** calibrate the full physical table surface (like Wargame / RPG); `"board"` uses printed-board calibration |
 | `disabledSettingsTabs` | `["rooms", "areas", "objects", "animations"]` | Settings subtabs disabled while this board is active |
 | `hasCustomStage` | `true` | Whether `mount(sdk)` renders into `sdk.stageHost` |
 | `hideClassicBoardPanels` | `true` | Hides Nemesis/printed-board room/animation panels |
@@ -212,6 +213,63 @@ export async function mount(sdk) {
 | `sdk.camera.onStatusChange(cb)` | Subscribes to live status changes (and `Output & camera` tab switches); auto-cleaned on unmount |
 | `sdk.camera.openStream(opts)` | Returns `{ stream, stop, hasFrame, waitForFirstFrame }` backed purely by `/api/camera/latest.jpg` (cross-browser, zero `getUserMedia` prompt) |
 | `sdk.camera.openSettings()` | Opens TableTop Beamer's central **Projection -> Output & camera** dialog |
+
+### Shared Multi-Provider AI & Settings Contributions (`settings.ai`, `hostApi.ai`, `sdk.ai`)
+
+Add-ons that use an LLM (vision, rules Q&A, voice parsing, etc.) MUST NOT hardcode a single vendor CLI or force manual terminal installs. Instead, declare a `settings.ai` tab in `index.mjs` and call TableTop Beamer's shared multi-provider AI service:
+
+- **Subscriptions (automatic CLI install + browser sign-in):** Google Antigravity, Claude Code, OpenAI Codex
+- **API Keys (automatic verification):** Anthropic API, OpenAI API, Google Gemini API
+
+1. Declare `settings.ai` in `index.mjs`:
+   ```js
+   settings: {
+     ai: {
+       id: "my-game-ai",
+       title: "My Game AI",
+       subtitle: "Vision lookup & rules assistant",
+       scopeLabel: "Cloud",
+       scopeKind: "cloud", // "cloud" | "local" | "gpu"
+       module: "/extensions/my-game/addon-ai-settings.js",
+     },
+   },
+   ```
+   When installed, TableTop Beamer automatically adds a **My Game AI** tab under **Settings -> AI -> Add-ons** (and auto-selects it when opening Settings -> AI while your board is active). Uninstalling the add-on removes the tab automatically.
+
+2. Mount the shared **AI Model Access** setup widget inside `addon-ai-settings.js`:
+   ```js
+   export function mount(sdk) {
+     const grid = document.createElement("div");
+     grid.className = "addon-ai-grid";
+     const providerSlot = document.createElement("div");
+     grid.append(providerSlot);
+     sdk.aiPanelHost.append(grid);
+     // Embeds TableTop Beamer's full 6-provider auto-install / sign-in / API-key wizard:
+     sdk.ai.mountProviderSetup(providerSlot);
+   }
+   ```
+
+3. Call `hostApi.ai.prompt(...)` from your server route `handleRequest(req, res, hostApi)`:
+   ```js
+   const out = await hostApi.ai.prompt({
+     systemPrompt: "Return JSON only.",
+     userPrompt: "Parse this command.",
+     images: [{ base64: jpegBase64, mimeType: "image/jpeg" }], // optional
+     schema: myJsonSchema,       // omit + set responseFormat: "text" for plain text
+     responseFormat: "json",     // "json" | "text"
+     modelTier: "fast",          // "fast" (Haiku/Flash/mini) | "default"
+     effort: "low",              // "low" | "medium" | "high"
+   });
+   // out: { ok, text, json, providerId, providerLabel, providerKind, model, usage: { tokensIn, tokensOut, costUsd }, ms }
+   ```
+
+| `sdk.ai` Method | Description |
+| --- | --- |
+| `sdk.ai.getStatus()` | Fetches `GET /api/platform/ai/provider-status` (masked active provider, model, ready/verified flags) |
+| `sdk.ai.onStatusChange(cb)` | Subscribes to live AI provider changes (`ttb:ai-provider-changed`); auto-cleaned on unmount |
+| `sdk.ai.openSettings(moduleId?)` | Opens **Settings -> AI** directly onto this add-on's AI tab |
+| `sdk.ai.mountProviderSetup(el)` | Mounts TableTop Beamer's shared 6-provider **AI Model Access** setup panel into `el` |
+| `sdk.ai.testConnection()` | Runs a quick verification ping via `POST /api/platform/ai/test` |
 
 ### `/ssr` Output Module (`outputModule`)
 

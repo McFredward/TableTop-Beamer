@@ -95,15 +95,23 @@ export async function validateAddonDirectory(targetDir) {
       }
     }
 
-    // Check that integrated dashboardModule never calls getUserMedia({ video }) directly
-    if (manifest.dashboardModule) {
-      const dashBase = path.basename(manifest.dashboardModule);
-      const dashFile = files.find(f => !f.isSymlink && path.basename(f.rel) === dashBase);
-      if (dashFile) {
-        const js = await readFile(dashFile.abs, "utf8");
-        if (DIRECT_VIDEO_GUM_RE.test(js)) {
-          errors.push(`${dashFile.rel}: Must not call getUserMedia({ video }) directly. Use sdk.camera (/output/ camera feed) instead.`);
-        }
+    // Check that integrated dashboard & settings modules never call getUserMedia({ video }) directly
+    const clientModuleRoutes = [
+      manifest.dashboardModule,
+      manifest.settings?.ai?.module,
+      manifest.settings?.board,
+      manifest.settings?.system,
+    ].filter(Boolean);
+    for (const modRoute of clientModuleRoutes) {
+      const modBase = path.basename(modRoute);
+      const modFile = files.find(f => !f.isSymlink && path.basename(f.rel) === modBase);
+      if (!modFile) {
+        errors.push(`Declared client module '${modRoute}' not found in add-on files.`);
+        continue;
+      }
+      const js = await readFile(modFile.abs, "utf8");
+      if (DIRECT_VIDEO_GUM_RE.test(js)) {
+        errors.push(`${modFile.rel}: Must not call getUserMedia({ video }) directly. Use sdk.camera (/output/ camera feed) instead.`);
       }
     }
   }

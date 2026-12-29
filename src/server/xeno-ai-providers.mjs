@@ -1788,6 +1788,381 @@ export function createXenoAiProviders({
     };
   }
 
+  function normalizeGenericUsage(usage) {
+    if (!usage || typeof usage !== "object") {
+      return { tokensIn: 0, tokensOut: 0, costUsd: 0 };
+    }
+    const tokensIn = Number(
+      (usage.input_tokens ?? usage.promptTokenCount ?? usage.prompt_tokens ?? 0)
+      + (usage.cache_creation_input_tokens ?? 0)
+      + (usage.cache_read_input_tokens ?? 0),
+    ) || 0;
+    const tokensOut = Number(
+      usage.output_tokens ?? usage.candidatesTokenCount ?? usage.completion_tokens ?? 0,
+    ) || 0;
+    const costUsd = Number(usage.total_cost_usd ?? usage.costUsd ?? 0) || 0;
+    return { tokensIn, tokensOut, costUsd };
+  }
+
+  async function callAnthropicGenericApi({ apiKey, model, systemPrompt, userPrompt, images, schema, responseFormat, signal }) {
+    const content = [];
+    for (const img of images) {
+      content.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: img.mimeType || "image/jpeg",
+          data: img.base64,
+        },
+      });
+    }
+    content.push({ type: "text", text: userPrompt });
+    const wantJson = responseFormat !== "text" && schema;
+    const payload = {
+      model,
+      max_tokens: 1800,
+      ...(systemPrompt ? { system: systemPrompt } : {}),
+      messages: [{ role: "user", content }],
+      ...(wantJson ? {
+        tools: [{
+          name: "submit_structured_response",
+          description: "Submit the structured JSON response.",
+          input_schema: schema,
+        }],
+        tool_choice: { type: "tool", name: "submit_structured_response" },
+      } : {}),
+    };
+    const res = await fetchFn("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error?.message || `Anthropic API HTTP ${res.status}`);
+    const textParts = (data.content || []).filter(b => b.type === "text").map(b => b.text || "").join("\n");
+    if (wantJson) {
+      const toolBlock = (data.content || []).find(b => b.type === "tool_use" && b.input);
+      const parsed = toolBlock ? toolBlock.input : extractJsonFromText(textParts);
+      return { text: JSON.stringify(parsed), json: parsed, usage: normalizeGenericUsage(data.usage) };
+    }
+    return { text: textParts.trim(), json: null, usage: normalizeGenericUsage(data.usage) };
+  }
+
+  async function callOpenAiGenericApi({ apiKey, model, systemPrompt, userPrompt, images, schema, responseFormat, signal }) {
+    const content = [{ type: "input_text", text: userPrompt }];
+    for (const img of images) {
+      content.push({
+        type: "input_image",
+        image_url: `data:${img.mimeType || "image/jpeg"};base64,${img.base64}`,
+        detail: "high",
+      });
+    }
+    const wantJson = responseFormat !== "text" && schema;
+    const payload = {
+      model,
+      ...(systemPrompt ? { instructions: systemPrompt } : {}),
+      input: [{ role: "user", content }],
+      ...(wantJson ? {
+        text: {
+          format: {
+            type: "json_schema",
+            name: "structured_response",
+            strict: true,
+            schema,
+          },
+        },
+      } : {}),
+    };
+    const res = await fetchFn("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error?.message || `OpenAI API HTTP ${res.status}`);
+    const outputText = data.output_text ||
+      (data.output || []).flatMap(item => item.content || []).map(c => c.text || "").join("\n");
+    const parsed = wantJson ? extractJsonFromText(outputText) : null;
+    return {
+      text: wantJson ? JSON.stringify(parsed) : String(outputText || "").trim(),
+      json: parsed,
+      usage: normalizeGenericUsage(data.usage),
+    };
+  }
+
+  async function callGoogleGenericApi({ apiKey, model, systemPrompt, userPrompt, images, schema, responseFormat, signal }) {
+    const parts = [];
+    for (const img of images) {
+      parts.push({
+        inline_data: {
+          mime_type: img.mimeType || "image/jpeg",
+          data: img.base64,
+        },
+      });
+    }
+    parts.push({ text: userPrompt });
+    const wantJson = responseFormat !== "text" && schema;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetchFn(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(systemPrompt ? { system_instruction: { parts: [{ text: systemPrompt }] } } : {}),
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          ...(wantJson ? { responseMimeType: "application/json", responseSchema: toGeminiSchema(schema) } : {}),
+          temperature: 0.25,
+        },
+      }),
+      signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error?.message || `Google Gemini API HTTP ${res.status}`);
+    const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("\n") || "";
+    const parsed = wantJson ? extractJsonFromText(text) : null;
+    return {
+      text: wantJson ? JSON.stringify(parsed) : text.trim(),
+      json: parsed,
+      usage: normalizeGenericUsage(data.usageMetadata),
+    };
+  }
+
+  /**
+   * Generic stateless multimodal/text AI prompt shared across all TableTop Beamer add-ons.
+   * Uses whichever of the 6 providers (Google Antigravity, Claude Code, OpenAI Codex subscriptions
+   * or Anthropic, OpenAI, Google Gemini API keys) the user configured under Settings -> AI.
+   */
+  async function invokeGenericPrompt({
+    providerId = credentialsStore.getActiveProvider(),
+    model = null,
+    modelTier = "fast",
+    effort = "low",
+    systemPrompt = "",
+    userPrompt = "",
+    images = [],
+    schema = null,
+    responseFormat = schema ? "json" : "text",
+    timeoutMs = 90_000,
+    signal = null,
+  } = {}) {
+    const started = Date.now();
+    const entry = PROVIDER_CATALOG.find(p => p.id === providerId);
+    if (!entry) {
+      throw new Error(`Unsupported AI provider "${providerId}". Open Settings -> AI to connect a provider.`);
+    }
+    const configuredModel = credentialsStore.getModel(providerId);
+    const resolvedModel = model !== null && model !== undefined && String(model).trim()
+      ? String(model).trim()
+      : (modelTier === "fast" ? resolveFastScoutModel(providerId, configuredModel) : configuredModel);
+    const cleanImages = (Array.isArray(images) ? images : [])
+      .filter(img => img && typeof img.base64 === "string" && img.base64.length > 0)
+      .map(img => ({ base64: img.base64, mimeType: img.mimeType || "image/jpeg" }));
+    const wantJson = responseFormat !== "text";
+
+    // Fast direct REST path for API-key providers (instant single-shot, native vision & schema, exact tokens)
+    if (entry.kind === "api-key") {
+      const apiKey = credentialsStore.resolveApiKey(providerId).key;
+      if (!apiKey) {
+        throw new Error(`No API key configured for ${entry.label}. Open Settings -> AI to connect an AI provider.`);
+      }
+      const apiArgs = {
+        apiKey,
+        model: resolvedModel || entry.defaultModel,
+        systemPrompt: String(systemPrompt || ""),
+        userPrompt: String(userPrompt || ""),
+        images: cleanImages,
+        schema: wantJson ? schema : null,
+        responseFormat: wantJson ? "json" : "text",
+        signal,
+      };
+      const out = providerId === "anthropic-api"
+        ? await callAnthropicGenericApi(apiArgs)
+        : providerId === "openai-api"
+          ? await callOpenAiGenericApi(apiArgs)
+          : await callGoogleGenericApi(apiArgs);
+      return {
+        ok: true,
+        text: out.text,
+        json: out.json,
+        providerId,
+        providerLabel: entry.label,
+        providerKind: entry.kind,
+        model: apiArgs.model,
+        usage: out.usage,
+        ms: Date.now() - started,
+      };
+    }
+
+    // Official subscription CLI providers (Google Antigravity, Claude Code, OpenAI Codex)
+    const binPath = await findBinary(entry.cliBinary);
+    if (!binPath) {
+      throw new Error(`${entry.label} is not installed yet. Open Settings -> AI to install and sign in automatically.`);
+    }
+
+    const workspaceDir = await ensureCliWorkspace();
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-addon-ai-"));
+    try {
+      const imagePaths = [];
+      for (let i = 0; i < cleanImages.length; i++) {
+        const ext = cleanImages[i].mimeType === "image/png" ? "png" : "jpg";
+        const filePath = path.join(tmpDir, `image-${i + 1}.${ext}`);
+        await writeFile(filePath, Buffer.from(cleanImages[i].base64, "base64"));
+        imagePaths.push(filePath);
+      }
+      let schemaPath = null;
+      if (wantJson && schema) {
+        schemaPath = path.join(tmpDir, "schema.json");
+        await writeFile(schemaPath, JSON.stringify(schema, null, 2), "utf8");
+      }
+
+      if (providerId === "claude-code-cli") {
+        // Lean stateless Claude Code call (stream-json when images are present so images pass inline without tool calls)
+        if (cleanImages.length > 0) {
+          const args = [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
+            "--disable-slash-commands",
+          ];
+          if (resolvedModel) args.push("--model", resolvedModel);
+          if (effort) args.push("--effort", effort);
+          if (systemPrompt) args.push("--system-prompt", String(systemPrompt));
+          if (wantJson && schema) args.push("--json-schema", JSON.stringify(schema));
+          const blocks = cleanImages.map(img => ({
+            type: "image",
+            source: { type: "base64", media_type: img.mimeType, data: img.base64 },
+          }));
+          blocks.push({ type: "text", text: String(userPrompt || "") });
+          const stdinText = `${JSON.stringify({ type: "user", message: { role: "user", content: blocks } })}\n`;
+          const { stdout } = await runCliProcess("claude", args, { stdinText, timeoutMs, cwd: workspaceDir, signal });
+          const resultEv = stdout.split("\n").map(l => { try { return JSON.parse(l); } catch { return null; } }).find(ev => ev?.type === "result");
+          if (!resultEv || resultEv.is_error) {
+            throw new Error(resultEv?.result || "Claude Code returned an error. Check Settings -> AI.");
+          }
+          const parsed = wantJson ? (resultEv.structured_output ?? extractJsonFromText(resultEv.result)) : null;
+          const usage = normalizeGenericUsage({ ...(resultEv.usage || {}), total_cost_usd: resultEv.total_cost_usd });
+          return {
+            ok: true,
+            text: wantJson ? JSON.stringify(parsed) : String(resultEv.result || "").trim(),
+            json: parsed,
+            providerId,
+            providerLabel: entry.label,
+            providerKind: entry.kind,
+            model: resolvedModel || configuredModel || "",
+            usage,
+            ms: Date.now() - started,
+          };
+        }
+
+        const args = [
+          "-p", "--output-format", "json",
+          "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
+          "--disable-slash-commands",
+        ];
+        if (resolvedModel) args.push("--model", resolvedModel);
+        if (effort) args.push("--effort", effort);
+        if (systemPrompt) args.push("--system-prompt", String(systemPrompt));
+        if (wantJson && schema) args.push("--json-schema", JSON.stringify(schema));
+        const { stdout } = await runCliProcess("claude", args, {
+          stdinText: String(userPrompt || ""),
+          timeoutMs,
+          cwd: workspaceDir,
+          signal,
+        });
+        const envelope = parseCliJsonEnvelope(stdout);
+        const rawText = String(envelope.result ?? envelope.response ?? "");
+        const parsed = wantJson ? (envelope.structured_output ?? extractJsonFromText(rawText)) : null;
+        const usage = normalizeGenericUsage({ ...(envelope.usage || {}), total_cost_usd: envelope.total_cost_usd });
+        return {
+          ok: true,
+          text: wantJson ? JSON.stringify(parsed) : rawText.trim(),
+          json: parsed,
+          providerId,
+          providerLabel: entry.label,
+          providerKind: entry.kind,
+          model: resolvedModel || configuredModel || "",
+          usage,
+          ms: Date.now() - started,
+        };
+      }
+
+      if (providerId === "codex-cli") {
+        const outPath = path.join(tmpDir, "out.txt");
+        const args = ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "-C", workspaceDir];
+        if (resolvedModel) args.push("-m", resolvedModel);
+        for (const p of imagePaths) args.push("--image", p);
+        if (schemaPath) args.push("--output-schema", schemaPath);
+        args.push("-o", outPath, "--json", "-");
+        const combinedPrompt = [systemPrompt, userPrompt].filter(Boolean).join("\n\n");
+        await runCliProcess("codex", args, { stdinText: combinedPrompt, timeoutMs, cwd: workspaceDir, signal });
+        const outRaw = (await readFile(outPath, "utf8")).trim();
+        const parsed = wantJson ? extractJsonFromText(outRaw) : null;
+        return {
+          ok: true,
+          text: wantJson ? JSON.stringify(parsed) : outRaw,
+          json: parsed,
+          providerId,
+          providerLabel: entry.label,
+          providerKind: entry.kind,
+          model: resolvedModel || configuredModel || "",
+          usage: { tokensIn: 0, tokensOut: 0, costUsd: 0 },
+          ms: Date.now() - started,
+        };
+      }
+
+      if (providerId === "antigravity-cli") {
+        const effectiveModel = resolveEffectiveAgyModel(resolvedModel);
+        const args = [
+          "--output-format", "json",
+          "--disable-slash-commands",
+          "--dangerously-skip-permissions",
+        ];
+        if (imagePaths.length) args.push("--add-dir", tmpDir);
+        if (schemaPath) args.push("--json-schema", schemaPath);
+        if (effectiveModel) args.push("--model", effectiveModel);
+        if (effort && effectiveModel) args.push("--effort", effort);
+        const imageNote = imagePaths.length
+          ? `\n\nInspect the attached image file(s) once:\n${imagePaths.map(p => `- ${p}`).join("\n")}\nDo not run shell scripts.`
+          : "";
+        const fullPrompt = `${systemPrompt ? `${systemPrompt}\n\n` : ""}${userPrompt}${imageNote}`;
+        let promptArg = fullPrompt;
+        if (fullPrompt.length > 24_000) {
+          const promptPath = path.join(tmpDir, "prompt.txt");
+          await writeFile(promptPath, fullPrompt, "utf8");
+          promptArg = `Read and follow all instructions in ${promptPath} strictly.`;
+        }
+        args.push(`-p=${promptArg}`);
+        const { stdout } = await runCliProcess("agy", args, { stdinText: null, timeoutMs, cwd: workspaceDir, signal });
+        const envelope = parseCliJsonEnvelope(stdout);
+        const rawText = String(envelope.response ?? envelope.result ?? "");
+        const parsed = wantJson ? (envelope.structured_output ?? extractJsonFromText(rawText)) : null;
+        return {
+          ok: true,
+          text: wantJson ? JSON.stringify(parsed) : rawText.trim(),
+          json: parsed,
+          providerId,
+          providerLabel: entry.label,
+          providerKind: entry.kind,
+          model: effectiveModel || configuredModel || "",
+          usage: normalizeGenericUsage(envelope.usage),
+          ms: Date.now() - started,
+        };
+      }
+
+      throw new Error(`Unsupported AI provider "${providerId}".`);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
   return {
     getAllStatuses,
     getAccessReadiness,
@@ -1802,6 +2177,7 @@ export function createXenoAiProviders({
     logoutSubscription,
     invokeStructured,
     invokeFastScout,
+    invokeGenericPrompt,
     testConnection,
     verifyProvider,
   };

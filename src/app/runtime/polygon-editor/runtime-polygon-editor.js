@@ -368,6 +368,9 @@
     function isTableSurfaceAlignBoard(b) {
       if (!b) return false;
       const snapCfg = window.TT_BEAMER_PLATFORM_OVERLAY?.getSnapshot?.()?.config;
+      const addonCalMode = b?.platform?.addon?.board?.calibrationMode ?? snapCfg?.addon?.board?.calibrationMode;
+      if (addonCalMode === "table") return true;
+      if (addonCalMode === "board") return false;
       const bg = snapCfg?.surface?.backgroundMode ?? b?.platform?.surface?.backgroundMode;
       const cat = snapCfg?.gameCategory ?? b?.platform?.gameCategory;
       const src = b?.source ?? b?.metadata?.source;

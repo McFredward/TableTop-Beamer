@@ -6416,6 +6416,24 @@ body.dir-obsidian-light button.platform-on-table-clear:hover {
   background: color-mix(in srgb, var(--c-accent) 4%, var(--c-surface));
 }
 
+.ai-game-group[data-ai-game-group="addons"] {
+  grid-column: 1 / -1;
+}
+
+.addon-ai-module-panel .ai-page-intro {
+  margin: 0 0 16px;
+}
+
+.addon-ai-module-panel .addon-ai-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.addon-ai-module-panel .xeno-provider-access-slot:empty {
+  display: none;
+}
+
 .ai-game-group-head {
   display: flex;
   align-items: center;

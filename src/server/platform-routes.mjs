@@ -1262,6 +1262,26 @@ export function createPlatformRouteHandler({
         return true;
       }
 
+      // GET /api/platform/ai/provider-status — safe masked summary of active AI model provider for add-ons & UI
+      if (routePath === "/api/platform/ai/provider-status" && req.method === "GET") {
+        const status = await extensionHost.getAiProviderStatus();
+        const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
+        sendJson(res, 200, { ok: true, status, localClient });
+        return true;
+      }
+
+      // POST /api/platform/ai/test — quick verification ping against the configured AI provider (localhost only)
+      if (routePath === "/api/platform/ai/test" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to test AI providers." });
+          return true;
+        }
+        const result = await extensionHost.testAiConnection();
+        sendJson(res, result?.ok ? 200 : 400, result);
+        return true;
+      }
+
       // GET /api/platform/ai/hardware — probe server GPU & VRAM across NVIDIA/AMD/Intel/Apple for local AI model gating
       if (routePath === "/api/platform/ai/hardware" && req.method === "GET") {
         const forceRefresh = searchParams.get("refresh") === "1" || searchParams.get("refresh") === "true";

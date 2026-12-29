@@ -260,7 +260,7 @@ const platformService = createPlatformService({
   stateFile: process.env.TT_BEAMER_PLATFORM_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-platform-state.json"),
   getBoard: (boardId) => readConfiguredBoard(boardId),
   persistBoardPlatform: async (boardId, normalized) => {
-    await persistBoardProfileToBoardFile(boardId, { platform: normalized });
+    return await persistBoardProfileToBoardFile(boardId, { platform: normalized });
   },
   persistBoardRooms: async (boardId, roomCatalog) => {
     await persistBoardProfileToBoardFile(boardId, { roomCatalog });

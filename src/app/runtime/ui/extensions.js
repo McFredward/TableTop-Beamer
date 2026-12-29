@@ -149,7 +149,73 @@ function initDashboardExtensionsHost() {
     activeBoard: null,
     mounted: null, // { addonId, boardId, moduleUrl, sdk, cleanup, settingsCleanup }
     mountSeq: 0,
+    registeredAiTabs: new Map(), // moduleId -> { addonId, moduleUrl }
   };
+
+  function syncAddonSettingsContributions() {
+    const aiHub = window.TT_BEAMER_AI_STUDIO_SETTINGS;
+    if (!aiHub?.registerAddonAiModule) return;
+
+    const desiredIds = new Set();
+    for (const ext of state.extensions) {
+      const aiSpec = ext?.settings?.ai;
+      if (!aiSpec?.id || !aiSpec?.module) continue;
+      desiredIds.add(aiSpec.id);
+      const prev = state.registeredAiTabs.get(aiSpec.id);
+      if (prev && prev.addonId === ext.id && prev.moduleUrl === aiSpec.module) continue;
+      if (prev) {
+        aiHub.unregisterAddonAiModule?.(aiSpec.id);
+      }
+      const ok = aiHub.registerAddonAiModule({
+        id: aiSpec.id,
+        addonId: ext.id,
+        boardId: ext.board?.id || ext.id,
+        title: aiSpec.title || `${ext.name || ext.id} AI`,
+        subtitle: aiSpec.subtitle || "",
+        scopeLabel: aiSpec.scopeLabel || "Cloud",
+        scopeKind: aiSpec.scopeKind || "cloud",
+        usesSharedModelAccess: aiSpec.usesSharedModelAccess !== false,
+        moduleUrl: aiSpec.module,
+        mount: async (panelEl, { registerProviderSlot } = {}) => {
+          const aiSdk = createAddonClientContext({
+            addonId: ext.id,
+            boardId: ext.board?.id || ext.id,
+            board: ext.board || null,
+            aiPanelHost: panelEl,
+            aiModuleId: aiSpec.id,
+            registerAiProviderSlot: registerProviderSlot,
+            localClient: state.localClient,
+            onSwitchBoard: (nextBoardId) => {
+              window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.switchBoard?.(nextBoardId, {
+                emitLiveContext: true,
+                reason: "addon-ai-switch-board",
+              });
+            },
+          });
+          const mod = await import(aiSpec.module);
+          let cleanup = null;
+          if (typeof mod?.mount === "function") {
+            const res = await mod.mount(aiSdk);
+            cleanup = typeof res === "function" ? res : (typeof res?.unmount === "function" ? () => res.unmount() : null);
+          }
+          return async () => {
+            try { await cleanup?.(); } catch {}
+            aiSdk.dispose();
+          };
+        },
+      });
+      if (ok) {
+        state.registeredAiTabs.set(aiSpec.id, { addonId: ext.id, moduleUrl: aiSpec.module });
+      }
+    }
+
+    for (const modId of [...state.registeredAiTabs.keys()]) {
+      if (!desiredIds.has(modId)) {
+        aiHub.unregisterAddonAiModule?.(modId);
+        state.registeredAiTabs.delete(modId);
+      }
+    }
+  }
 
   function setStatus(message, isError = false) {
     if (!statusEl) return;
@@ -271,6 +337,7 @@ function initDashboardExtensionsHost() {
       stageHost,
       dashboardHost,
       settingsHost,
+      aiModuleId: addonMeta.settings?.ai?.id || targetBoard.platform?.addon?.settings?.ai?.id || null,
       localClient: state.localClient,
       onSwitchBoard: (nextBoardId) => {
         window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.switchBoard?.(nextBoardId, {
@@ -644,6 +711,7 @@ function initDashboardExtensionsHost() {
       state.available = Array.isArray(data?.available) ? data.available : [];
       state.localClient = Boolean(data?.localClient);
       state.loadedOnce = true;
+      syncAddonSettingsContributions();
       renderAddonsList();
       await syncMountedAddonForBoard(window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || state.activeBoard);
     } catch (err) {
@@ -673,6 +741,7 @@ function initDashboardExtensionsHost() {
       }
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
+      syncAddonSettingsContributions();
       await refreshBoardCatalog();
       if (data.restartRequired) {
         setStatus(`${item.name} updated. Restart TableTop Beamer to apply.`);
@@ -715,6 +784,7 @@ function initDashboardExtensionsHost() {
       }
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
+      syncAddonSettingsContributions();
       await refreshBoardCatalog({ removedBoardId });
       setStatus(`${item.name} removed. Saved data in extensions/${item.id}-data/ was kept.`);
     } catch (err) {

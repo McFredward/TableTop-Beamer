@@ -182,6 +182,7 @@ export function createPlatformService({
           fogOfWar: normalizeFogOfWar(data.fogOfWar),
           deploymentPreset: VALID_DEPLOYMENT_PRESETS.has(data.deploymentPreset) ? data.deploymentPreset : "none",
           baseDetectionOptions: normalizeBaseDetectionOptions(data.baseDetectionOptions),
+          configOverride: data.configOverride && typeof data.configOverride === "object" ? normalizePlatformConfig(data.configOverride) : null,
         }));
       }
     } catch (err) {
@@ -211,6 +212,7 @@ export function createPlatformService({
         ...(rt.fogOfWar && (rt.fogOfWar.enabled || rt.fogOfWar.operations?.length) ? { fogOfWar: rt.fogOfWar } : {}),
         ...(rt.deploymentPreset && rt.deploymentPreset !== "none" ? { deploymentPreset: rt.deploymentPreset } : {}),
         ...(rt.baseDetectionOptions ? { baseDetectionOptions: rt.baseDetectionOptions } : {}),
+        ...(rt.configOverride ? { configOverride: rt.configOverride } : {}),
       };
     }
     const json = JSON.stringify(payload, null, 2) + "\n";
@@ -243,6 +245,7 @@ export function createPlatformService({
       deploymentPreset: seed.deploymentPreset ?? "none",
       detectedBases: [],
       baseDetectionOptions: seed.baseDetectionOptions ?? normalizeBaseDetectionOptions(),
+      configOverride: seed.configOverride ?? null,
       pings: [],
       activeLosCheck: null,
       teamScreenActive: null,
@@ -281,8 +284,23 @@ export function createPlatformService({
 
   function getPlatformConfig(boardId) {
     const board = getBoard?.(boardId);
-    if (!board?.platform) return null;
-    const normalized = normalizePlatformConfig(board.platform);
+    const rt = runtimeByBoard.get(boardId) || null;
+    if (!board?.platform && !rt?.configOverride) return null;
+    const base = board?.platform ? normalizePlatformConfig(board.platform) : null;
+    let normalized = base;
+    if (rt?.configOverride) {
+      normalized = normalizePlatformConfig({
+        ...(base ?? {}),
+        ...rt.configOverride,
+        ...(base?.surface || rt.configOverride.surface ? { surface: { ...(base?.surface ?? {}), ...(rt.configOverride.surface ?? {}) } } : {}),
+      });
+      // Always keep live add-on metadata fresh from the loaded extension manifest
+      if (board?.platform?.addon) {
+        normalized = { ...normalized, addon: board.platform.addon };
+      }
+    } else if (board?.platform?.addon && normalized) {
+      normalized = { ...normalized, addon: board.platform.addon };
+    }
     if (normalized?.hud) normalized.hud = normalizeHudConfig(normalized.hud);
     return normalized;
   }
@@ -375,8 +393,13 @@ export function createPlatformService({
     };
     const normalized = normalizePlatformConfig(merged);
     if (normalized.hud) normalized.hud = normalizeHudConfig(normalized.hud);
-    await persistBoardPlatform(boardId, normalized);
+    const persistedToFile = await persistBoardPlatform(boardId, normalized);
     const rt = ensureRuntime(boardId);
+    if (persistedToFile === false) {
+      rt.configOverride = normalized;
+    } else {
+      rt.configOverride = null;
+    }
     if (normalized.activeLayerPresetId && !rt.activeLayerPresetId) {
       rt.activeLayerPresetId = normalized.activeLayerPresetId;
     }

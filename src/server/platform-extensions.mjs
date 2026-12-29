@@ -9,8 +9,10 @@ import {
   ADDON_SDK_VERSION,
   buildVirtualAddonBoard,
   defineAddonBoard,
+  defineAddonSettings,
   normalizeAddonRoutePath,
 } from "./addon-sdk.mjs";
+import { PROVIDER_CATALOG } from "./xeno-ai-credentials.mjs";
 
 export function createGenericAiTtsService({
   providers = null,
@@ -20,27 +22,82 @@ export function createGenericAiTtsService({
 } = {}) {
   return {
     getCapabilities() {
+      const activeProvider = credentialsStore?.getActiveProvider?.() ?? null;
+      const entry = PROVIDER_CATALOG.find(p => p.id === activeProvider) || null;
       return {
         aiAvailable: Boolean(providers && credentialsStore),
-        activeProvider: credentialsStore?.getActiveProvider?.() ?? null,
+        activeProvider,
+        activeProviderLabel: entry?.label || activeProvider,
+        activeProviderKind: entry?.kind || null,
         activeModel: credentialsStore?.getModel?.() ?? null,
         ttsAvailable: Boolean(voiceService),
         language: getSpeechLanguage(),
       };
     },
 
-    async promptAi({ systemPrompt = "", userPrompt = "", imagePath = null, sessionId = null } = {}) {
-      if (!providers || typeof providers.runTurn !== "function") {
+    async getProviderStatus() {
+      if (!providers || !credentialsStore) {
+        return {
+          configured: false,
+          ready: false,
+          verified: false,
+          providerId: null,
+          providerLabel: null,
+          providerKind: null,
+          activeModel: "",
+          accountLabel: null,
+          detail: "AI provider service is not configured.",
+        };
+      }
+      const providerId = credentialsStore.getActiveProvider?.() ?? null;
+      const entry = PROVIDER_CATALOG.find(p => p.id === providerId) || null;
+      const activeModel = credentialsStore.getModel?.(providerId) ?? "";
+      const readiness = typeof providers.getAccessReadiness === "function"
+        ? await providers.getAccessReadiness().catch(() => null)
+        : null;
+      const activeStatus = readiness?.activeStatus || null;
+      return {
+        configured: Boolean(activeStatus?.authenticated || readiness?.ready),
+        ready: Boolean(readiness?.ready),
+        verified: Boolean(activeStatus?.verified || readiness?.verified),
+        providerId,
+        providerLabel: entry?.label || providerId,
+        providerKind: entry?.kind || null,
+        activeModel,
+        accountLabel: activeStatus?.accountLabel || null,
+        detail: readiness?.detail || activeStatus?.detail || "",
+      };
+    },
+
+    async promptAi(req = {}) {
+      if (!providers) {
+        return { ok: false, error: "AI provider service is not configured." };
+      }
+      const invokeFn = typeof providers.invokeGenericPrompt === "function"
+        ? providers.invokeGenericPrompt
+        : (typeof providers.runTurn === "function" ? providers.runTurn : null);
+      if (!invokeFn) {
+        return { ok: false, error: "AI provider service does not support generic prompts." };
+      }
+      try {
+        const res = await invokeFn(req);
+        if (res && typeof res === "object" && "ok" in res) {
+          return res;
+        }
+        return { ok: true, result: res };
+      } catch (err) {
+        return { ok: false, error: err?.message || String(err) };
+      }
+    },
+
+    async testConnection() {
+      if (!providers || typeof providers.testConnection !== "function") {
         return { ok: false, error: "AI provider service is not configured." };
       }
       try {
-        const res = await providers.runTurn({
-          systemPrompt,
-          userPrompt,
-          imagePath,
-          sessionId,
-        });
-        return { ok: true, result: res };
+        const res = await providers.testConnection();
+        const entry = PROVIDER_CATALOG.find(p => p.id === res?.providerId) || null;
+        return { ...res, providerLabel: entry?.label || res?.providerId || "" };
       } catch (err) {
         return { ok: false, error: err?.message || String(err) };
       }
@@ -83,13 +140,30 @@ export function createPlatformExtensionHost({
   }
 
   function buildHostApi(extensionId) {
+    const ai = {
+      getStatus: () => aiTtsService?.getProviderStatus?.() ?? Promise.resolve({
+        configured: false,
+        ready: false,
+        verified: false,
+        providerId: null,
+        providerLabel: null,
+        providerKind: null,
+        activeModel: "",
+        accountLabel: null,
+        detail: "AI unavailable",
+      }),
+      getCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
+      prompt: (req) => aiTtsService ? aiTtsService.promptAi(req) : Promise.resolve({ ok: false, error: "AI unavailable" }),
+      testConnection: () => aiTtsService?.testConnection?.() ?? Promise.resolve({ ok: false, error: "AI unavailable" }),
+    };
     return {
       sdkVersion: ADDON_SDK_VERSION,
       extensionId,
       getCameraSnapshot: () => getCameraFrame?.() ?? null,
-      getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
+      getAiCapabilities: ai.getCapabilities,
       speak: (text, opts) => aiTtsService ? aiTtsService.speak({ text, ...opts }) : Promise.resolve({ ok: false, text, synthesized: false }),
-      promptAi: (req) => aiTtsService ? aiTtsService.promptAi(req) : Promise.resolve({ ok: false, error: "AI unavailable" }),
+      promptAi: ai.prompt,
+      ai,
       ...(typeof hostHelpers.resolveCliBinary === "function" ? { resolveCliBinary: hostHelpers.resolveCliBinary } : {}),
       ...(typeof hostHelpers.extractJsonFromText === "function" ? { extractJsonFromText: hostHelpers.extractJsonFromText } : {}),
     };
@@ -135,9 +209,13 @@ export function createPlatformExtensionHost({
     }
     const openPath = normalizeExtensionRoutePath(extension.id, extension.openPath);
     const dashboardModule = normalizeExtensionRoutePath(extension.id, extension.dashboardModule);
-    const settingsModule = normalizeExtensionRoutePath(extension.id, extension.settingsModule);
+    const settingsModule = normalizeExtensionRoutePath(extension.id, extension.settings?.board ?? extension.settingsModule);
     const outputModule = normalizeExtensionRoutePath(extension.id, extension.outputModule ?? extension.outputScript);
     const board = extension.board ? defineAddonBoard(extension.id, extension.board) : null;
+    const settings = defineAddonSettings(extension.id, extension.settings, {
+      name: String(extension.name || extension.id).slice(0, 80),
+      legacySettingsModule: settingsModule,
+    });
     const record = {
       sdkVersion: String(extension.sdkVersion || ADDON_SDK_VERSION).slice(0, 24),
       id: extension.id,
@@ -151,6 +229,7 @@ export function createPlatformExtensionHost({
       init: typeof extension.init === "function" ? extension.init : null,
       dispose: typeof extension.dispose === "function" ? extension.dispose : null,
       board,
+      settings,
       dashboardModule,
       settingsModule,
       outputModule,
@@ -313,5 +392,17 @@ export function createPlatformExtensionHost({
     handleRequest,
     has: (id) => extensions.has(id),
     getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
+    getAiProviderStatus: () => aiTtsService?.getProviderStatus?.() ?? Promise.resolve({
+      configured: false,
+      ready: false,
+      verified: false,
+      providerId: null,
+      providerLabel: null,
+      providerKind: null,
+      activeModel: "",
+      accountLabel: null,
+      detail: "AI unavailable",
+    }),
+    testAiConnection: () => aiTtsService?.testConnection?.() ?? Promise.resolve({ ok: false, error: "AI unavailable" }),
   };
 }

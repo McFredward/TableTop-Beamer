@@ -391,7 +391,10 @@ export function createAddonClientContext({
   stageHost = null,
   dashboardHost = null,
   settingsHost = null,
+  aiPanelHost = null,
   outputHost = null,
+  aiModuleId = null,
+  registerAiProviderSlot = null,
   localClient = false,
   onSwitchBoard = null,
 } = {}) {
@@ -520,6 +523,85 @@ export function createAddonClientContext({
     openSettings: openOutputCameraSettings,
   });
 
+  async function getAiStatus() {
+    try {
+      const res = await fetch("/api/platform/ai/provider-status", {
+        cache: "no-store",
+        signal: abortController.signal,
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.status ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function onAiStatusChange(callback) {
+    if (typeof callback !== "function") return () => {};
+    let active = true;
+    const emit = (status) => {
+      if (!active || disposed) return;
+      try { callback(status); } catch {}
+    };
+    const onEvent = (event) => {
+      if (event?.detail) emit(event.detail);
+      else void getAiStatus().then(emit);
+    };
+    window.addEventListener("ttb:ai-provider-changed", onEvent);
+    void getAiStatus().then(emit);
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      window.removeEventListener("ttb:ai-provider-changed", onEvent);
+    };
+    onCleanup(stop);
+    return stop;
+  }
+
+  function openAiSettings(targetModuleId = null) {
+    const modId = targetModuleId || aiModuleId || `${addonId}-ai`;
+    if (typeof window.TT_BEAMER_AI_STUDIO_SETTINGS?.openAiSettingsPage === "function") {
+      window.TT_BEAMER_AI_STUDIO_SETTINGS.openAiSettingsPage(modId);
+      return true;
+    }
+    document.getElementById("open-settings-view")?.click?.();
+    document.getElementById("settings-subtab-ai")?.click?.();
+    return false;
+  }
+
+  function mountAiProviderSetup(containerEl) {
+    if (!containerEl) return () => {};
+    if (typeof registerAiProviderSlot === "function") {
+      registerAiProviderSlot(containerEl);
+    }
+    const unmount = window.TT_BEAMER_AI_ACCESS?.mountProviderSetup?.(containerEl);
+    const stop = () => {
+      if (typeof registerAiProviderSlot === "function") registerAiProviderSlot(null);
+      if (typeof unmount === "function") unmount();
+    };
+    onCleanup(stop);
+    return stop;
+  }
+
+  async function testAiConnection() {
+    const res = await fetch("/api/platform/ai/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: abortController.signal,
+    });
+    return await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  }
+
+  const ai = Object.freeze({
+    getStatus: getAiStatus,
+    onStatusChange: onAiStatusChange,
+    openSettings: openAiSettings,
+    mountProviderSetup: mountAiProviderSetup,
+    testConnection: testAiConnection,
+  });
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -545,6 +627,9 @@ export function createAddonClientContext({
       settingsHost.replaceChildren();
       settingsHost.hidden = true;
     }
+    if (aiPanelHost) {
+      aiPanelHost.replaceChildren();
+    }
     if (outputHost) {
       outputHost.replaceChildren();
     }
@@ -562,6 +647,7 @@ export function createAddonClientContext({
     stageHost,
     dashboardHost,
     settingsHost,
+    aiPanelHost,
     outputHost,
     signal: abortController.signal,
     isLocalClient: () => Boolean(localClient),
@@ -576,6 +662,7 @@ export function createAddonClientContext({
     setTopbarSubtitle,
     apiFetch,
     camera,
+    ai,
     onCleanup,
     switchBoard: (nextBoardId) => onSwitchBoard?.(nextBoardId),
     ui,

@@ -20,6 +20,9 @@ const ALLOWED_SETTINGS_TABS = new Set([
   "addons",
 ]);
 const DEFAULT_DISABLED_SETTINGS_TABS = Object.freeze(["rooms", "areas", "objects", "animations"]);
+const BUILTIN_AI_MODULE_IDS = new Set(["xeno", "vision", "i2v", "inpaint"]);
+const ALLOWED_AI_SCOPE_KINDS = new Set(["cloud", "local", "gpu"]);
+const ALLOWED_CALIBRATION_MODES = new Set(["table", "board"]);
 
 const MIME_BY_EXT = Object.freeze({
   ".html": "text/html; charset=utf-8",
@@ -84,6 +87,11 @@ export function defineAddonBoard(addonId, rawBoard) {
     fps: Number.isFinite(camFps) && camFps >= 1 && camFps <= 20 ? Math.round(camFps) : 2,
   };
 
+  const rawCalMode = typeof rawBoard.calibrationMode === "string"
+    ? rawBoard.calibrationMode.trim().toLowerCase()
+    : "";
+  const calibrationMode = ALLOWED_CALIBRATION_MODES.has(rawCalMode) ? rawCalMode : "table";
+
   return {
     id,
     name,
@@ -92,6 +100,7 @@ export function defineAddonBoard(addonId, rawBoard) {
     imageHeight,
     surfaceColor,
     camera,
+    calibrationMode,
     disabledSettingsTabs,
     hasCustomStage: rawBoard.hasCustomStage !== false,
     hideClassicBoardPanels: rawBoard.hideClassicBoardPanels !== false,
@@ -100,6 +109,45 @@ export function defineAddonBoard(addonId, rawBoard) {
     hideCameraEffectsSwitch: rawBoard.hideCameraEffectsSwitch !== false,
     showPlatformFeatures: rawBoard.showPlatformFeatures === true,
     projectionManagedByAddon: rawBoard.projectionManagedByAddon === true,
+  };
+}
+
+/**
+ * Normalize optional Settings contributions declared by an add-on (`settings.ai`, `settings.board`, `settings.system`).
+ */
+export function defineAddonSettings(addonId, rawSettings, { name = addonId, legacySettingsModule = null } = {}) {
+  const src = rawSettings && typeof rawSettings === "object" ? rawSettings : {};
+  let ai = null;
+  if (src.ai && typeof src.ai === "object") {
+    const mod = normalizeAddonRoutePath(addonId, src.ai.module);
+    const rawId = typeof src.ai.id === "string" && src.ai.id.trim()
+      ? src.ai.id.trim().toLowerCase()
+      : `${addonId}-ai`;
+    const scopeKind = ALLOWED_AI_SCOPE_KINDS.has(String(src.ai.scopeKind || "").trim().toLowerCase())
+      ? String(src.ai.scopeKind).trim().toLowerCase()
+      : "cloud";
+    const defaultScopeLabel = scopeKind === "gpu" ? "Runs on your GPU" : (scopeKind === "local" ? "Local · GPU / CPU" : "Cloud");
+    if (mod && EXTENSION_ID_RE.test(rawId) && !BUILTIN_AI_MODULE_IDS.has(rawId)) {
+      ai = {
+        id: rawId,
+        title: typeof src.ai.title === "string" && src.ai.title.trim() ? src.ai.title.trim().slice(0, 64) : `${name} AI`,
+        subtitle: typeof src.ai.subtitle === "string" ? src.ai.subtitle.trim().slice(0, 140) : "",
+        scopeLabel: typeof src.ai.scopeLabel === "string" && src.ai.scopeLabel.trim()
+          ? src.ai.scopeLabel.trim().slice(0, 32)
+          : defaultScopeLabel,
+        scopeKind,
+        usesSharedModelAccess: src.ai.usesSharedModelAccess !== false && scopeKind === "cloud",
+        module: mod,
+      };
+    }
+  }
+  const board = normalizeAddonRoutePath(addonId, src.board ?? legacySettingsModule);
+  const system = normalizeAddonRoutePath(addonId, src.system);
+  if (!ai && !board && !system) return null;
+  return {
+    ...(ai ? { ai } : {}),
+    ...(board ? { board } : {}),
+    ...(system ? { system } : {}),
   };
 }
 
@@ -142,8 +190,45 @@ export function validateAddonManifest(raw) {
   if (raw.board !== undefined && raw.board !== null) {
     if (typeof raw.board !== "object") {
       errors.push("`board` must be an object descriptor.");
-    } else if (raw.board.id !== undefined && !EXTENSION_ID_RE.test(String(raw.board.id).trim().toLowerCase())) {
-      errors.push("`board.id` must be lowercase alphanumeric + hyphens.");
+    } else {
+      if (raw.board.id !== undefined && !EXTENSION_ID_RE.test(String(raw.board.id).trim().toLowerCase())) {
+        errors.push("`board.id` must be lowercase alphanumeric + hyphens.");
+      }
+      if (raw.board.calibrationMode !== undefined && !ALLOWED_CALIBRATION_MODES.has(String(raw.board.calibrationMode).trim().toLowerCase())) {
+        errors.push("`board.calibrationMode` must be 'table' or 'board'.");
+      }
+    }
+  }
+
+  if (raw.settings !== undefined && raw.settings !== null) {
+    if (typeof raw.settings !== "object") {
+      errors.push("`settings` must be an object descriptor.");
+    } else {
+      if (raw.settings.ai !== undefined && raw.settings.ai !== null) {
+        if (typeof raw.settings.ai !== "object") {
+          errors.push("`settings.ai` must be an object with `{ id, title, module }`.");
+        } else {
+          if (!normalizeAddonRoutePath(id, raw.settings.ai.module)) {
+            errors.push(`\`settings.ai.module\` must start with '/extensions/${id}/' and contain no '..' or spaces.`);
+          }
+          if (raw.settings.ai.id !== undefined) {
+            const aiId = String(raw.settings.ai.id || "").trim().toLowerCase();
+            if (!EXTENSION_ID_RE.test(aiId)) {
+              errors.push("`settings.ai.id` must be lowercase alphanumeric + hyphens.");
+            } else if (BUILTIN_AI_MODULE_IDS.has(aiId)) {
+              errors.push(`\`settings.ai.id\` cannot collide with built-in AI module '${aiId}'.`);
+            }
+          }
+          if (raw.settings.ai.scopeKind !== undefined && !ALLOWED_AI_SCOPE_KINDS.has(String(raw.settings.ai.scopeKind).trim().toLowerCase())) {
+            errors.push("`settings.ai.scopeKind` must be 'cloud', 'local', or 'gpu'.");
+          }
+        }
+      }
+      for (const sField of ["board", "system"]) {
+        if (raw.settings[sField] !== undefined && raw.settings[sField] !== null && !normalizeAddonRoutePath(id, raw.settings[sField])) {
+          errors.push(`\`settings.${sField}\` must start with '/extensions/${id}/' and contain no '..' or spaces.`);
+        }
+      }
     }
   }
 
@@ -160,6 +245,10 @@ export function defineAddon(spec) {
   }
   const id = spec.id.trim();
   const board = spec.board ? defineAddonBoard(id, spec.board) : null;
+  const settings = defineAddonSettings(id, spec.settings, {
+    name: spec.name.trim(),
+    legacySettingsModule: spec.settingsModule,
+  });
   const outputModule = normalizeAddonRoutePath(id, spec.outputModule ?? spec.outputScript);
   return {
     sdkVersion: spec.sdkVersion || ADDON_SDK_VERSION,
@@ -170,8 +259,9 @@ export function defineAddon(spec) {
     category: String(spec.category || "game").slice(0, 32),
     actions: Array.isArray(spec.actions) ? spec.actions : [],
     board,
+    settings,
     dashboardModule: normalizeAddonRoutePath(id, spec.dashboardModule),
-    settingsModule: normalizeAddonRoutePath(id, spec.settingsModule),
+    settingsModule: settings?.board ?? normalizeAddonRoutePath(id, spec.settingsModule),
     outputModule,
     outputScript: outputModule,
     openPath: normalizeAddonRoutePath(id, spec.openPath),
@@ -310,11 +400,18 @@ export function buildVirtualAddonBoard(addonMeta) {
         terrainOcclusion3d: false,
         tableHud: false,
       },
+      ...(board.calibrationMode === "table" ? {
+        surface: {
+          backgroundMode: "blank",
+          tableShape: { fitMode: "table-shape", detectedKind: "unknown", contour: null },
+        },
+      } : {}),
       addon: {
         id: addonMeta.id,
         name: addonMeta.name,
         version: addonMeta.version,
         board,
+        settings: addonMeta.settings || null,
         dashboardModule: addonMeta.dashboardModule || null,
         settingsModule: addonMeta.settingsModule || null,
         outputModule: addonMeta.outputModule || addonMeta.outputScript || null,

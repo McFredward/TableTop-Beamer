@@ -15,6 +15,10 @@ import {
   isLocalRequest,
   validateAddonManifest,
 } from "../src/server/addon-sdk.mjs";
+import { createGenericAiTtsService } from "../src/server/platform-extensions.mjs";
+import { createPlatformService } from "../src/server/platform-service.mjs";
+import { createXenoAiProviders } from "../src/server/xeno-ai-providers.mjs";
+import { shouldUseTableCalibration } from "../src/app/runtime/calibration/table-calibration.js";
 import { validateAddonDirectory } from "../scripts/validate-addon.mjs";
 import { loadExtensionCatalog, normalizeCatalogEntry } from "../src/server/extension-catalog.mjs";
 import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
@@ -617,4 +621,220 @@ test("addon-sdk validates manifests, builds virtual boards, serves safe static a
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("addon-sdk supports settings.ai contributions, full-table calibration mode, and virtual board calibration persistence", async () => {
+  // Reject built-in AI module ID collision
+  const badCollision = validateAddonManifest({
+    id: "card-demo",
+    name: "Card Demo",
+    handleAction: async () => ({}),
+    settings: { ai: { id: "xeno", module: "/extensions/card-demo/ai.js" } },
+  });
+  assert.equal(badCollision.ok, false);
+  assert.ok(badCollision.errors.some(e => e.includes("collide")));
+
+  // Valid full-table board + settings.ai manifest
+  const manifest = defineAddon({
+    id: "card-demo",
+    name: "Card Demo",
+    board: { id: "card-demo", name: "Card Demo", calibrationMode: "table" },
+    settings: {
+      ai: {
+        id: "card-demo-ai",
+        title: "Card Demo AI",
+        subtitle: "Card lookup & voice rules",
+        scopeKind: "cloud",
+        module: "/extensions/card-demo/addon-ai-settings.js",
+      },
+    },
+    dashboardModule: "/extensions/card-demo/addon-client.js",
+    handleAction: async () => ({ ok: true }),
+  });
+  assert.equal(manifest.board.calibrationMode, "table");
+  assert.equal(manifest.settings?.ai?.id, "card-demo-ai");
+  assert.equal(manifest.settings?.ai?.scopeLabel, "Cloud");
+  assert.equal(manifest.settings?.ai?.usesSharedModelAccess, true);
+
+  // Virtual add-on board uses full-table calibration (just like Wargame / RPG!)
+  const vboard = buildVirtualAddonBoard(manifest);
+  assert.equal(vboard.platform.surface?.backgroundMode, "blank");
+  assert.equal(shouldUseTableCalibration(vboard), true);
+
+  // Printed-board add-on can opt out via calibrationMode: "board"
+  const printedBoard = buildVirtualAddonBoard(defineAddon({
+    id: "printed-demo",
+    name: "Printed Demo",
+    board: { id: "printed-demo", name: "Printed Demo", calibrationMode: "board" },
+    dashboardModule: "/extensions/printed-demo/addon-client.js",
+    handleAction: async () => ({ ok: true }),
+  }));
+  assert.equal(shouldUseTableCalibration(printedBoard), false);
+
+  // Virtual add-on board table calibration persists across restarts in runtime-platform-state.json
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-addon-cal-"));
+  try {
+    const stateFile = path.join(tmpDir, "runtime-platform-state.json");
+    const svc1 = createPlatformService({
+      stateFile,
+      getBoard: (id) => (id === "card-demo" ? vboard : null),
+      persistBoardPlatform: async () => false, // virtual board has no config/boards/*.json
+      publishUpdate: () => {},
+    });
+    const updated = await svc1.updateConfig("card-demo", {
+      physicalSize: { width: 48, height: 32, unit: "in" },
+      surface: {
+        backgroundMode: "camera-snapshot",
+        snapshotSrc: "/config/boards/assets/card-demo-table.jpg",
+        tableShape: { fitMode: "table-shape", detectedKind: "rectangle", aspectRatio: 1.5, contour: [[0, 0], [1, 0], [1, 1], [0, 1]] },
+      },
+    });
+    assert.equal(updated.config.physicalSize.width, 48);
+    assert.equal(updated.config.surface.tableShape.detectedKind, "rectangle");
+    assert.equal(updated.config.addon?.id, "card-demo");
+    await new Promise(r => setTimeout(r, 80));
+
+    // Reload fresh PlatformService from stateFile -> calibration persists!
+    const svc2 = createPlatformService({
+      stateFile,
+      getBoard: (id) => (id === "card-demo" ? vboard : null),
+      persistBoardPlatform: async () => false,
+      publishUpdate: () => {},
+    });
+    const reloaded = svc2.getSnapshot("card-demo");
+    assert.equal(reloaded.config.physicalSize.width, 48);
+    assert.equal(reloaded.config.surface.snapshotSrc, "/config/boards/assets/card-demo-table.jpg");
+    assert.equal(reloaded.config.surface.tableShape.aspectRatio, 1.5);
+    assert.equal(reloaded.config.addon?.id, "card-demo");
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("shared multi-provider hostApi.ai executes generic prompts across API keys and subscription CLIs with masked status", async () => {
+  const apiKeys = {
+    "anthropic-api": "sk-ant-secret-1234567890",
+    "openai-api": "sk-openai-secret-1234567890",
+    "google-api": "AIza-google-secret-1234567890",
+  };
+  let activeProvider = "anthropic-api";
+  const fakeCreds = {
+    getActiveProvider: () => activeProvider,
+    getModel: (p = activeProvider) => (p === "anthropic-api" ? "claude-sonnet-4-6" : p === "openai-api" ? "gpt-5.2" : p === "google-api" ? "gemini-2.5-pro" : ""),
+    getEffort: () => "low",
+    resolveApiKey: (p) => ({ key: apiKeys[p] || "", source: "local" }),
+    getVerification: () => ({ ok: true }),
+  };
+
+  const fetchCalls = [];
+  const fakeFetch = async (url, init) => {
+    fetchCalls.push({ url, body: JSON.parse(init.body) });
+    if (url.includes("api.anthropic.com")) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            content: [{ type: "tool_use", name: "submit_structured_response", input: { ok: true, card: "Lightning Bolt" } }],
+            usage: { input_tokens: 110, output_tokens: 24 },
+          };
+        },
+      };
+    }
+    if (url.includes("api.openai.com")) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            output_text: '{"ok":true,"card":"Sol Ring"}',
+            usage: { input_tokens: 80, output_tokens: 18 },
+          };
+        },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          candidates: [{ content: { parts: [{ text: "2" }] } }],
+          usageMetadata: { promptTokenCount: 55, candidatesTokenCount: 3 },
+        };
+      },
+    };
+  };
+
+  const providers = createXenoAiProviders({
+    credentialsStore: fakeCreds,
+    fetchFn: fakeFetch,
+    disableCliAutoDetect: true,
+  });
+  const aiTts = createGenericAiTtsService({ providers, credentialsStore: fakeCreds });
+  const host = createPlatformExtensionHost({ platformService: {}, aiTtsService: aiTts, getBoard: () => null });
+
+  const schema = {
+    type: "object",
+    properties: { ok: { type: "boolean" }, card: { type: "string" } },
+    required: ["ok", "card"],
+    additionalProperties: false,
+  };
+
+  // 1. Anthropic API (fast tier -> claude-haiku-4-5 + image + schema)
+  const r1 = await aiTts.promptAi({
+    systemPrompt: "Read card.",
+    userPrompt: "Which card?",
+    images: [{ base64: Buffer.from("img").toString("base64"), mimeType: "image/jpeg" }],
+    schema,
+    modelTier: "fast",
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.providerId, "anthropic-api");
+  assert.equal(r1.model, "claude-haiku-4-5");
+  assert.equal(r1.json.card, "Lightning Bolt");
+  assert.equal(r1.usage.tokensIn, 110);
+
+  // 2. OpenAI API (fast tier -> gpt-4.1-mini + schema)
+  activeProvider = "openai-api";
+  const r2 = await aiTts.promptAi({ systemPrompt: "Read.", userPrompt: "Card?", schema, modelTier: "fast" });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.providerId, "openai-api");
+  assert.equal(r2.model, "gpt-4.1-mini");
+  assert.equal(r2.json.card, "Sol Ring");
+
+  // 3. Google Gemini API (plain text mode -> no schema)
+  activeProvider = "google-api";
+  const r3 = await aiTts.promptAi({ systemPrompt: "Pick number.", userPrompt: "1. Lose 2 life", responseFormat: "text", modelTier: "fast" });
+  assert.equal(r3.ok, true);
+  assert.equal(r3.providerId, "google-api");
+  assert.equal(r3.model, "gemini-2.5-flash");
+  assert.equal(r3.text, "2");
+  assert.equal(r3.json, null);
+
+  // 4. GET /api/platform/ai/provider-status returns safe masked status with zero leaked API keys!
+  const routeHandler = createPlatformRouteHandler({
+    platformService: { getSnapshot: () => null },
+    extensionHost: host,
+    isLocalControlRequest: () => true,
+    getActiveBoardId: () => "default",
+    getBoard: () => null,
+    parseJsonBody: async () => ({}),
+    sendJson: (res, code, data) => {
+      res.writeHead(code, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    },
+  });
+  const statusRes = createFakeRes();
+  await routeHandler(
+    createFakeReq({ url: "/api/platform/ai/provider-status", method: "GET" }),
+    statusRes,
+    "/api/platform/ai/provider-status",
+    new URLSearchParams(),
+  );
+  assert.equal(statusRes.statusCode, 200);
+  const rawBody = statusRes.bodyText();
+  assert.equal(rawBody.includes("AIza-google-secret"), false, "provider-status must NEVER leak API keys");
+  const statusJson = JSON.parse(rawBody);
+  assert.equal(statusJson.status.providerId, "google-api");
+  assert.equal(statusJson.status.providerLabel, "Google Gemini API");
 });

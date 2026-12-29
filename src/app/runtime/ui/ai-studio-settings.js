@@ -291,7 +291,8 @@ function savePrefs(p) {
   } catch {}
 }
 
-let activeModule = "xeno"; // "xeno" | "vision" | "i2v" | "inpaint"
+let activeModule = "xeno"; // "xeno" | "vision" | "i2v" | "inpaint" | registered add-on AI module id
+const addonAiModules = new Map(); // moduleId -> { id, addonId, boardId, title, subtitle, scopeLabel, scopeKind, usesSharedModelAccess, moduleUrl, tabBtn, panelEl, mountFn, mounted, loading, sdk, cleanup, providerSlotEl }
 const prefs = loadPrefs();
 let hwState = { loading: false, loaded: false, report: null, error: "" };
 let modelsState = { loaded: false, status: null };
@@ -1242,8 +1243,176 @@ function renderActiveStudioPanels() {
   renderStudioModulePanel("inpaint");
 }
 
+function ensureAddonsAiGroup() {
+  const tabBar = document.getElementById("ai-module-tabs");
+  if (!tabBar) return null;
+  let group = document.getElementById("ai-addons-group");
+  if (!group) {
+    group = document.createElement("div");
+    group.id = "ai-addons-group";
+    group.className = "ai-game-group";
+    group.dataset.aiGameGroup = "addons";
+    const head = document.createElement("div");
+    head.className = "ai-game-group-head";
+    const label = document.createElement("span");
+    label.className = "ai-game-group-label";
+    label.textContent = "Add-ons";
+    head.append(label);
+    const tabs = document.createElement("div");
+    tabs.id = "ai-addons-group-tabs";
+    tabs.className = "ai-game-group-tabs";
+    group.append(head, tabs);
+    tabBar.append(group);
+  }
+  return group;
+}
+
+function removeAddonsAiGroupIfEmpty() {
+  if (addonAiModules.size > 0) return;
+  document.getElementById("ai-addons-group")?.remove();
+}
+
+function registerAddonAiModule({
+  id,
+  addonId,
+  boardId = null,
+  title,
+  subtitle = "",
+  scopeLabel = "Cloud",
+  scopeKind = "cloud",
+  usesSharedModelAccess = true,
+  moduleUrl = null,
+  mount = null,
+} = {}) {
+  if (!id || AI_MODULES.some(m => m.id === id)) return false;
+  if (addonAiModules.has(id)) {
+    const existing = addonAiModules.get(id);
+    if (existing.moduleUrl === moduleUrl && existing.addonId === addonId) {
+      return true;
+    }
+    unregisterAddonAiModule(id);
+  }
+
+  const group = ensureAddonsAiGroup();
+  const tabsWrap = group?.querySelector("#ai-addons-group-tabs");
+  const pageBody = document.querySelector("#ai-settings-page .ai-page-body");
+  if (!tabsWrap || !pageBody) return false;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "ai-module-tab-btn";
+  btn.dataset.aiModule = id;
+  btn.dataset.aiAddonId = addonId || id;
+  btn.setAttribute("role", "tab");
+  btn.setAttribute("aria-selected", "false");
+
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "ai-module-tab-title";
+  titleSpan.textContent = title || addonId || id;
+  const subSpan = document.createElement("span");
+  subSpan.className = "ai-module-tab-sub";
+  subSpan.textContent = subtitle || "";
+  const pill = document.createElement("span");
+  const pillClass = scopeKind === "gpu" ? "is-gpu" : (scopeKind === "local" ? "is-local" : "is-cloud");
+  pill.className = `ai-scope-pill ${pillClass}`;
+  pill.textContent = scopeLabel || (scopeKind === "gpu" ? "Runs on your GPU" : (scopeKind === "local" ? "Local · GPU / CPU" : "Cloud"));
+  btn.append(titleSpan, subSpan, pill);
+  btn.addEventListener("click", () => setActiveAiModule(id));
+  tabsWrap.append(btn);
+
+  const panel = document.createElement("section");
+  panel.id = `ai-module-panel-${id}`;
+  panel.className = "ai-module-panel addon-ai-module-panel";
+  panel.dataset.aiModulePanel = id;
+  panel.dataset.aiAddonId = addonId || id;
+  panel.hidden = true;
+  pageBody.append(panel);
+
+  addonAiModules.set(id, {
+    id,
+    addonId: addonId || id,
+    boardId: boardId ? String(boardId).trim().toLowerCase() : null,
+    title: title || addonId || id,
+    subtitle,
+    scopeLabel,
+    scopeKind,
+    usesSharedModelAccess: usesSharedModelAccess !== false,
+    moduleUrl,
+    mountFn: typeof mount === "function" ? mount : null,
+    tabBtn: btn,
+    panelEl: panel,
+    mounted: false,
+    loading: false,
+    cleanup: null,
+    providerSlotEl: null,
+  });
+  return true;
+}
+
+function unregisterAddonAiModule(id) {
+  const rec = addonAiModules.get(id);
+  if (!rec) return false;
+  addonAiModules.delete(id);
+  if (rec.providerSlotEl) {
+    window.TT_BEAMER_AI_ACCESS?.restoreDefaultSlot?.();
+    rec.providerSlotEl = null;
+  }
+  try {
+    if (typeof rec.cleanup === "function") void rec.cleanup();
+  } catch (err) {
+    console.warn(`[ai-studio-settings] cleanup failed for add-on AI tab '${id}':`, err?.message || err);
+  }
+  rec.tabBtn?.remove();
+  rec.panelEl?.remove();
+  removeAddonsAiGroupIfEmpty();
+  if (activeModule === id) {
+    setActiveAiModule("xeno");
+  }
+  return true;
+}
+
+async function ensureAddonAiModuleMounted(rec) {
+  if (!rec || rec.mounted || rec.loading) return;
+  rec.loading = true;
+  try {
+    let cleanup = null;
+    if (typeof rec.mountFn === "function") {
+      const res = await rec.mountFn(rec.panelEl, {
+        registerProviderSlot: (slotEl) => {
+          rec.providerSlotEl = slotEl || null;
+          if (activeModule === rec.id && slotEl) {
+            window.TT_BEAMER_AI_ACCESS?.mountProviderSetup?.(slotEl);
+          }
+        },
+      });
+      cleanup = typeof res === "function" ? res : (typeof res?.unmount === "function" ? () => res.unmount() : null);
+    }
+    if (!addonAiModules.has(rec.id)) {
+      try { await cleanup?.(); } catch {}
+      return;
+    }
+    rec.cleanup = cleanup;
+    rec.mounted = true;
+    if (activeModule === rec.id && rec.providerSlotEl) {
+      window.TT_BEAMER_AI_ACCESS?.mountProviderSetup?.(rec.providerSlotEl);
+    }
+  } catch (err) {
+    console.error(`[ai-studio-settings] Failed to mount add-on AI tab '${rec.id}':`, err);
+    if (rec.panelEl) {
+      const p = document.createElement("p");
+      p.className = "settings-hint";
+      p.textContent = `Could not load ${rec.title}: ${err?.message || err}`;
+      rec.panelEl.replaceChildren(p);
+    }
+  } finally {
+    rec.loading = false;
+  }
+}
+
 function setActiveAiModule(modId) {
-  const valid = modId === "vision" || modId === "i2v" || modId === "inpaint" ? modId : "xeno";
+  const isBuiltin = modId === "xeno" || modId === "vision" || modId === "i2v" || modId === "inpaint";
+  const addonRec = !isBuiltin ? addonAiModules.get(modId) || null : null;
+  const valid = isBuiltin ? modId : (addonRec ? addonRec.id : "xeno");
   activeModule = valid;
   const tabBar = document.getElementById("ai-module-tabs");
   if (tabBar) {
@@ -1253,7 +1422,9 @@ function setActiveAiModule(modId) {
       btn.classList.toggle("is-active", isOn);
       btn.setAttribute("aria-selected", isOn ? "true" : "false");
     }
-    const activeGroup = (valid === "xeno" || valid === "vision") ? "boardgames" : "wargames";
+    const activeGroup = addonRec
+      ? "addons"
+      : ((valid === "xeno" || valid === "vision") ? "boardgames" : "wargames");
     for (const grp of tabBar.querySelectorAll(".ai-game-group[data-ai-game-group]")) {
       grp.classList.toggle("is-active-group", grp.dataset.aiGameGroup === activeGroup);
     }
@@ -1263,15 +1434,26 @@ function setActiveAiModule(modId) {
     ["vision", document.getElementById("ai-module-panel-vision")],
     ["i2v", document.getElementById("ai-module-panel-i2v")],
     ["inpaint", document.getElementById("ai-module-panel-inpaint")],
+    ...[...addonAiModules.values()].map(rec => [rec.id, rec.panelEl]),
   ];
   for (const [id, el] of panels) {
     if (!el) continue;
     el.hidden = id !== valid;
   }
-  // Provider connection pill ("Connected · ...") belongs exclusively to Nemesis AI Player!
+  // Shared AI Model Access slot management: move seamlessly between Nemesis and Add-on AI tabs
+  if (addonRec) {
+    if (addonRec.mounted && addonRec.providerSlotEl) {
+      window.TT_BEAMER_AI_ACCESS?.mountProviderSetup?.(addonRec.providerSlotEl);
+    } else if (!addonRec.mounted) {
+      void ensureAddonAiModuleMounted(addonRec);
+    }
+  } else {
+    window.TT_BEAMER_AI_ACCESS?.restoreDefaultSlot?.();
+  }
+  // Provider connection pill ("Connected · ...") appears on Nemesis AI Player and cloud add-on AI tabs!
   const topbarStatus = document.getElementById("ai-page-topbar-status");
   if (topbarStatus) {
-    topbarStatus.hidden = valid !== "xeno";
+    topbarStatus.hidden = !(valid === "xeno" || Boolean(addonRec?.usesSharedModelAccess));
   }
   if (valid === "vision") {
     if (!visionState.loaded && !visionState.loading) {
@@ -1874,7 +2056,9 @@ function renderStudioModulePanel(modKey) {
 let explicitModuleOpenPending = false;
 
 function openAiSettingsPage(moduleKey = "inpaint") {
-  explicitModuleOpenPending = Boolean(moduleKey && AI_MODULES.some((m) => m.id === moduleKey));
+  explicitModuleOpenPending = Boolean(
+    moduleKey && (AI_MODULES.some((m) => m.id === moduleKey) || addonAiModules.has(moduleKey)),
+  );
   window.TT_BEAMER_BATTLEMAP_EDITOR?.close?.();
   document.getElementById("bm-modal-close-btn")?.click?.();
   const openSettingsBtn = document.getElementById("open-settings-view");
@@ -2019,7 +2203,12 @@ function bootAiStudioSettings() {
       explicitModuleOpenPending = false;
       const boardVal = String(document.getElementById("board-select")?.value || "").trim().toLowerCase();
       const isNemesisBoard = boardVal.startsWith("nemesis") || boardVal.includes("lockdown");
-      if (!wasExplicit && boardVal === "wargame" && (activeModule === "xeno" || activeModule === "vision")) {
+      const matchingAddonAi = !wasExplicit && boardVal
+        ? [...addonAiModules.values()].find(m => m.boardId === boardVal || m.addonId === boardVal) || null
+        : null;
+      if (matchingAddonAi) {
+        setActiveAiModule(matchingAddonAi.id);
+      } else if (!wasExplicit && boardVal === "wargame" && (activeModule === "xeno" || activeModule === "vision" || addonAiModules.has(activeModule))) {
         setActiveAiModule("i2v");
       } else if (!wasExplicit && isNemesisBoard && activeModule !== "xeno" && activeModule !== "vision") {
         setActiveAiModule("xeno");
@@ -2046,6 +2235,10 @@ function bootAiStudioSettings() {
 if (typeof window !== "undefined") {
   window.TT_BEAMER_AI_STUDIO_SETTINGS = {
     setActiveAiModule,
+    getActiveAiModule: () => activeModule,
+    registerAddonAiModule,
+    unregisterAddonAiModule,
+    getRegisteredAddonAiModules: () => [...addonAiModules.keys()],
     refreshAiHardware,
     refreshModelInstallStatus,
     refreshVisionSettings,

@@ -186,6 +186,8 @@ if (!isFinalOutput) {
   let aiPageOpen = false;
   let returnToDashboardOnClose = false;
   let draftApiKeyByProvider = Object.create(null);
+  let externalProviderSlot = null;
+  let xenoProviderSlot = null;
   let wizard = {
     step: 1, // 1 = choose provider, 2 = connect/install/login/verify, 3 = ready summary
     providerId: null,
@@ -558,6 +560,111 @@ if (!isFinalOutput) {
     syncInteractiveHudOverlay();
   }
 
+  function getProviderSummary() {
+    const activeId = providerData?.activeProvider || null;
+    const item = providerData?.summary?.catalog?.find(c => c.id === activeId) || null;
+    const activeStatus = activeId ? providerData?.statuses?.[activeId] || null : null;
+    return {
+      configured: Boolean(activeStatus?.authenticated || providerData?.readiness?.ready),
+      ready: Boolean(providerData?.readiness?.ready),
+      verified: Boolean(activeStatus?.verified || providerData?.readiness?.verified),
+      providerId: activeId,
+      providerLabel: item?.label || activeId,
+      providerKind: item?.kind || activeStatus?.kind || null,
+      activeModel: providerData?.activeModel || "",
+      accountLabel: activeStatus?.accountLabel || null,
+      remoteBlocked: Boolean(providerData?.remoteBlocked),
+    };
+  }
+
+  function emitProviderChanged() {
+    try {
+      window.dispatchEvent(new CustomEvent("ttb:ai-provider-changed", { detail: getProviderSummary() }));
+    } catch {}
+  }
+
+  function buildProviderAccessSection({ isExternal = false } = {}) {
+    const provBox = document.createElement("section");
+    provBox.className = "ai-page-panel xeno-wizard";
+
+    const provHeading = document.createElement("h2");
+    provHeading.className = "ai-page-panel-title";
+    provHeading.textContent = "AI Model Access";
+    provBox.append(provHeading);
+
+    if (isExternal) {
+      const sharedHint = document.createElement("p");
+      sharedHint.className = "settings-hint";
+      sharedHint.textContent = "Shared across TableTop Beamer — pick an existing AI subscription (Google Antigravity, Claude Code, OpenAI Codex) or enter an API key. Installation, sign-in, and verification are handled automatically.";
+      provBox.append(sharedHint);
+    }
+
+    if (providerData?.remoteBlocked) {
+      const p = document.createElement("p");
+      p.className = "settings-hint";
+      p.textContent = "For security, AI provider credentials and subscription sign-in can only be managed directly on the TT-Beamer host (localhost).";
+      provBox.append(p);
+    } else if (providerData?.statuses) {
+      provBox.append(renderWizardStepper());
+      if (wizard.step === 1) renderWizardStep1(provBox);
+      else if (wizard.step === 2) renderWizardStep2(provBox);
+      else renderWizardStep3(provBox, { isExternal });
+    } else {
+      const p = document.createElement("p");
+      p.className = "settings-hint";
+      p.textContent = "Loading AI provider status…";
+      provBox.append(p);
+    }
+    return provBox;
+  }
+
+  function renderProviderAccessSlots() {
+    const useExternal = Boolean(externalProviderSlot && externalProviderSlot.isConnected);
+    if (useExternal) {
+      externalProviderSlot.replaceChildren(buildProviderAccessSection({ isExternal: true }));
+      if (xenoProviderSlot && xenoProviderSlot.isConnected) {
+        xenoProviderSlot.replaceChildren();
+      }
+    } else if (xenoProviderSlot && xenoProviderSlot.isConnected) {
+      xenoProviderSlot.replaceChildren(buildProviderAccessSection({ isExternal: false }));
+    }
+  }
+
+  window.TT_BEAMER_AI_ACCESS = {
+    mountProviderSetup(targetEl) {
+      if (externalProviderSlot && externalProviderSlot !== targetEl) {
+        externalProviderSlot.replaceChildren();
+      }
+      externalProviderSlot = targetEl || null;
+      if (externalProviderSlot) {
+        renderProviderAccessSlots();
+        renderTopbarStatus();
+        if (!providerData) void refreshProviderData();
+      } else {
+        renderTopbarStatus();
+        renderSettingsPanel();
+      }
+      return () => {
+        if (externalProviderSlot === targetEl) {
+          externalProviderSlot.replaceChildren();
+          externalProviderSlot = null;
+          renderTopbarStatus();
+          renderSettingsPanel();
+        }
+      };
+    },
+    restoreDefaultSlot() {
+      if (externalProviderSlot) {
+        externalProviderSlot.replaceChildren();
+        externalProviderSlot = null;
+        renderTopbarStatus();
+        renderSettingsPanel();
+      }
+    },
+    refresh: () => refreshProviderData(),
+    getSummary: () => getProviderSummary(),
+  };
+
   window.TT_BEAMER_AI_SETTINGS_VIEW = {
     isOpen: () => aiPageOpen,
     open: (opts) => openAiPage(opts),
@@ -577,7 +684,8 @@ if (!isFinalOutput) {
       : "Not configured";
     aiPageTopbarStatus.append(pill);
 
-    if (ready && latestSnapshot?.supported && (!latestSnapshot.enabled || pendingActivation)) {
+    const activeMod = window.TT_BEAMER_AI_STUDIO_SETTINGS?.getActiveAiModule?.() || "xeno";
+    if (activeMod === "xeno" && ready && latestSnapshot?.supported && (!latestSnapshot.enabled || pendingActivation)) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "rd-btn rd-btn-primary ai-topbar-activate";
@@ -1607,6 +1715,7 @@ if (!isFinalOutput) {
     renderSetupBanner();
     renderTopbarStatus();
     renderSettingsPanel();
+    emitProviderChanged();
   }
 
   async function verifyProviderNow(providerId, { activate = true, advanceToStep3 = true } = {}) {
@@ -1668,6 +1777,7 @@ if (!isFinalOutput) {
       renderSetupBanner();
       renderTopbarStatus();
       renderSettingsPanel();
+      emitProviderChanged();
     }
   }
 
@@ -1851,7 +1961,7 @@ if (!isFinalOutput) {
             if (st?.authenticated && !st?.verified) {
               void verifyProviderNow(item.id, { activate: true, advanceToStep3: true });
             } else {
-              settingsHost?.querySelector("input[type='password']")?.focus?.();
+              (externalProviderSlot || settingsHost)?.querySelector("input[type='password']")?.focus?.();
             }
           }
         });
@@ -2076,8 +2186,9 @@ if (!isFinalOutput) {
           renderSetupBanner();
           renderTopbarStatus();
           renderSettingsPanel();
+          emitProviderChanged();
           if (verifyFeedback?.tone === "error") {
-            settingsHost?.querySelector("input[type='password']")?.focus?.();
+            (externalProviderSlot || settingsHost)?.querySelector("input[type='password']")?.focus?.();
           }
         }
       };
@@ -2272,7 +2383,7 @@ if (!isFinalOutput) {
     host.append(card);
   }
 
-  function renderWizardStep3(host) {
+  function renderWizardStep3(host, { isExternal = false } = {}) {
     const activeId = providerData.activeProvider;
     const item = providerData.summary.catalog.find(c => c.id === activeId);
     const activeStatus = providerData.statuses[activeId];
@@ -2295,7 +2406,7 @@ if (!isFinalOutput) {
     }
     card.append(statusP);
 
-    if (latestSnapshot?.supported && (!latestSnapshot.enabled || pendingActivation)) {
+    if (!isExternal && latestSnapshot?.supported && (!latestSnapshot.enabled || pendingActivation)) {
       const ctaBtn = document.createElement("button");
       ctaBtn.type = "button";
       ctaBtn.className = "rd-btn rd-btn-primary xeno-wizard-activate-btn";
@@ -2327,6 +2438,7 @@ if (!isFinalOutput) {
       providerData = await apiJson("/api/xeno-ai/providers/settings", { model: modelSelect.value });
       renderTopbarStatus();
       renderSettingsPanel();
+      emitProviderChanged();
     });
     modelLabel.append(modelSelect);
 
@@ -2388,6 +2500,7 @@ if (!isFinalOutput) {
       renderSetupBanner();
       renderTopbarStatus();
       renderSettingsPanel();
+      emitProviderChanged();
       void refreshVoiceStatus();
     });
 
@@ -2528,31 +2641,10 @@ if (!isFinalOutput) {
     visBar.append(thoughtLabel);
     settingsHost.append(visBar);
 
-    const provBox = document.createElement("section");
-    provBox.className = "ai-page-panel xeno-wizard";
-
-    const provHeading = document.createElement("h2");
-    provHeading.className = "ai-page-panel-title";
-    provHeading.textContent = "AI Model Access";
-    provBox.append(provHeading);
-
-    if (providerData?.remoteBlocked) {
-      const p = document.createElement("p");
-      p.className = "settings-hint";
-      p.textContent = "For security, AI provider credentials and subscription sign-in can only be managed directly on the TT-Beamer host (localhost).";
-      provBox.append(p);
-    } else if (providerData?.statuses) {
-      provBox.append(renderWizardStepper());
-      if (wizard.step === 1) renderWizardStep1(provBox);
-      else if (wizard.step === 2) renderWizardStep2(provBox);
-      else renderWizardStep3(provBox);
-    } else {
-      const p = document.createElement("p");
-      p.className = "settings-hint";
-      p.textContent = "Loading AI provider status…";
-      provBox.append(p);
-    }
-    settingsHost.append(provBox);
+    xenoProviderSlot = document.createElement("div");
+    xenoProviderSlot.className = "xeno-provider-access-slot";
+    settingsHost.append(xenoProviderSlot);
+    renderProviderAccessSlots();
 
     // B) Board-specific Nemesis & Lockdown Rules & Vision Settings (always editable, even when another board is active!)
     const nemesisBoards = getInstalledNemesisBoards();

@@ -32,6 +32,9 @@ const TABLE_GRID_LEVELS = Object.freeze([
 
 export function shouldUseTableCalibration(board) {
   if (!board || typeof board !== "object") return false;
+  const addonCalMode = board.platform?.addon?.board?.calibrationMode;
+  if (addonCalMode === "table") return true;
+  if (addonCalMode === "board") return false;
   const source = board.metadata?.source;
   const bgMode = board.platform?.surface?.backgroundMode;
   if (source === "platform-blank" || source === "platform-table") return true;
