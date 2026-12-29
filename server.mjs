@@ -39,6 +39,7 @@ import { createPlatformService } from "./src/server/platform-service.mjs";
 import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
 import { createExtensionInstaller } from "./src/server/extension-installer.mjs";
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
+import { mrJackExtension } from "./src/server/extensions/mr-jack.mjs";
 import { rosterImporterExtension } from "./src/server/extensions/roster-importer.mjs";
 import { soloAiDirectorExtension } from "./src/server/extensions/solo-ai-director.mjs";
 import appInfo from "./package.json" with { type: "json" };
@@ -296,6 +297,7 @@ const extensionInstaller = createExtensionInstaller({
 });
 platformExtensionHost.register({ ...rosterImporterExtension, builtin: true });
 platformExtensionHost.register({ ...soloAiDirectorExtension, builtin: true });
+platformExtensionHost.register({ ...mrJackExtension, builtin: true });
 void platformExtensionHost.discoverDirectory();
 
 function getPlatformActiveBoardId() {

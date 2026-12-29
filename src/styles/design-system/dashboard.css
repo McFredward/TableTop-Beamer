@@ -9233,3 +9233,29 @@ body[data-addon-active="1"] #camera-model-progress {
   font-size: 12px;
   color: var(--c-danger, #ef4444);
 }
+
+/* Mr. Jack companion panel */
+#mr-jack-panel h3 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+}
+
+.mr-jack-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mr-jack-group .rd-btn {
+  border-left: 4px solid var(--mr-jack-color, currentColor);
+}
+
+.mr-jack-group .rd-btn[aria-pressed="true"] {
+  outline: 2px solid var(--mr-jack-color, currentColor);
+  font-weight: 700;
+}
+
+/* The scene draws character names where the cell names sit. */
+.mr-jack-tracking .room-zone-label {
+  display: none;
+}

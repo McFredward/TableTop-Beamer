@@ -58,6 +58,10 @@ config/ai-credentials.local.json*
 config/extensions.local.json*
 config/xeno-voice-runtime/
 config/active-board.json
+
+# Built locally by scripts/create-mr-jack-board.mjs (copyrighted artwork).
+config/boards/mr-jack.json
+config/boards/assets/mr-jack.*
 config/battlemaps/
 /extensions/
 

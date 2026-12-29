@@ -1907,6 +1907,7 @@ function applySnapshot(next) {
   window.TT_BEAMER_DASHBOARD_UNDO?.setActiveBoardId?.(activeBoardId);
   window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(snapshot);
   window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(snapshot);
+  window.TT_BEAMER_MR_JACK?.applySnapshot(snapshot);
 
   const nextCalAt = next.config?.surface?.tableShape?.calibratedAt ?? null;
   if (nextCalAt && nextCalAt !== lastCalibratedAt) {
