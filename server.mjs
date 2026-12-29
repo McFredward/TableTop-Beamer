@@ -275,6 +275,7 @@ const genericAiTts = createGenericAiTtsService({
   credentialsStore: xenoAiCredentials,
   getSpeechLanguage: () => speechLanguage,
 });
+let platformExtensionHost = null;
 const platformService = createPlatformService({
   stateFile: process.env.TT_BEAMER_PLATFORM_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-platform-state.json"),
   getBoard: (boardId) => readConfiguredBoard(boardId),
@@ -299,7 +300,7 @@ const platformService = createPlatformService({
     }
   },
 });
-const platformExtensionHost = createPlatformExtensionHost({
+platformExtensionHost = createPlatformExtensionHost({
   platformService,
   aiTtsService: genericAiTts,
   getBoard: (boardId) => readConfiguredBoard(boardId),
@@ -314,7 +315,9 @@ const extensionInstaller = createExtensionInstaller({
 });
 platformExtensionHost.register({ ...rosterImporterExtension, builtin: true });
 platformExtensionHost.register({ ...soloAiDirectorExtension, builtin: true });
-void platformExtensionHost.discoverDirectory();
+void platformExtensionHost.discoverDirectory().then(() => {
+  syncCameraStreamModeForBoard();
+}).catch(() => {});
 
 function getPlatformActiveBoardId() {
   if (liveSessionState.snapshot.selectedBoard) return liveSessionState.snapshot.selectedBoard;
