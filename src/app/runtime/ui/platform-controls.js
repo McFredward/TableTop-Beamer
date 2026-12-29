@@ -4486,15 +4486,26 @@ function renderBoardModulesPanel() {
   const hideForAddon = isAddonBoardActive()
     && activeBoard?.platform?.addon?.board?.showPlatformFeatures !== true
     && !addonLiveCam;
+  const isAddonLiveCamOnly = isAddonBoardActive()
+    && activeBoard?.platform?.addon?.board?.showPlatformFeatures !== true
+    && Boolean(addonLiveCam);
   if (panel) {
     panel.classList.toggle("modular-panel-hidden", hideForAddon);
+    const heading = panel.querySelector(":scope > h2");
+    const introHint = panel.querySelector(":scope > p.settings-hint");
+    if (heading) {
+      heading.textContent = isAddonLiveCamOnly ? "Camera (this board)" : "Optional features (this board)";
+    }
+    if (introHint) {
+      introHint.hidden = isAddonLiveCamOnly;
+    }
   }
   host.replaceChildren();
   if (hideForAddon) return;
 
   // For live-camera add-on boards (e.g. Card Table), show the exact same unified Live camera
   // framerate control in Settings -> Board as RPG / Wargames without exposing irrelevant Wargame modules.
-  if (isAddonBoardActive() && activeBoard?.platform?.addon?.board?.showPlatformFeatures !== true && addonLiveCam) {
+  if (isAddonLiveCamOnly) {
     const camCard = document.createElement("div");
     camCard.className = "platform-module-card";
     const body = document.createElement("div");
