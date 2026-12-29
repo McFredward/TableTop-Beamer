@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createOutputCameraUpload } from "../src/server/output-camera-upload.mjs";
 
@@ -177,7 +178,10 @@ test("native Linux V4L2 uploader claims nativeActive, disables browser capture, 
   assert.equal(camera.snapshot().nativeUploader, true);
 
   // Browser client sees enabled:false + nativeActive:true, while native client still sees enabled:true
+  // AND isPairedPeer() stays true so /output/ auto-calibration still recognizes the paired Pi!
   assert.deepEqual(camera.config(request(address)), { enabled: false, nativeActive: true, fps: 10, highRes: false });
+  assert.equal(camera.isPairedPeer(request(address)), true);
+  assert.equal(camera.isPairedPeer(request("192.168.0.99")), false);
   assert.deepEqual(camera.config(request(address, { "x-camera-uploader": "native" })), { enabled: true, fps: 10, highRes: false });
 
   // Browser upload during native mode receives X-Camera-Native-Active: 1 so Chromium yields /dev/video0
@@ -207,4 +211,62 @@ test("native Linux V4L2 uploader claims nativeActive, disables browser capture, 
   await sleep(95);
   assert.equal(camera.config(request(address)).enabled, true);
   assert.equal(camera.snapshot().nativeUploader, false);
+});
+
+test("v4l2-camera-uploader.py chooses exact MJPG modes and cleanly negotiates EBUSY yield with /output/ browser", () => {
+  const pyCode = `
+import errno, importlib.util
+spec = importlib.util.spec_from_file_location("v4l2_up", "scripts/v4l2-camera-uploader.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+modes = [(3840, 2160, [30.0, 60.0]), (1920, 1080, [15.0, 30.0]), (1280, 720, [15.0, 30.0])]
+assert mod.choose_mjpg_mode(modes, high_res=True, target_fps=2) == (3840, 2160, 30)
+assert mod.choose_mjpg_mode(modes, high_res=False, target_fps=10) == (1920, 1080, 15)
+assert mod.choose_mjpg_mode(modes, high_res=False, target_fps=15) == (1280, 720, 15)
+assert mod.choose_mjpg_mode(modes, high_res=False, target_fps=20) == (1280, 720, 30)
+
+class DummyClient:
+    def __init__(self):
+        self.posts = []
+    def post_status(self, payload, timeout=3.0):
+        self.posts.append(payload)
+        return 204, {}, b""
+
+attempts = {"n": 0}
+class YieldingStream:
+    def __init__(self, dev, w, h, fps):
+        self.width, self.height, self.fps = w, h, fps
+    def open(self):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise OSError(errno.EBUSY, "Device or resource busy")
+
+c1 = DummyClient()
+st, claimed = mod.open_stream_with_yield(
+    "/dev/video0", 1920, 1080, 15, c1, False,
+    stream_cls=YieldingStream, sleep_fn=lambda _s: None, yield_retries=5,
+)
+assert claimed is True and st.width == 1920 and attempts["n"] == 3
+assert c1.posts == [{"nativeActive": True, "detail": ""}]
+
+class StuckStream:
+    def __init__(self, dev, w, h, fps):
+        pass
+    def open(self):
+        raise OSError(errno.EBUSY, "Device or resource busy")
+
+c2 = DummyClient()
+raised = False
+try:
+    mod.open_stream_with_yield(
+        "/dev/video0", 1920, 1080, 15, c2, False,
+        stream_cls=StuckStream, sleep_fn=lambda _s: None, yield_retries=3,
+    )
+except OSError as exc:
+    raised = (exc.errno == errno.EBUSY)
+assert raised
+assert c2.posts == [{"nativeActive": True, "detail": ""}, {"nativeActive": False}]
+`;
+  execFileSync("python3", ["-c", pyCode], { cwd: process.cwd(), stdio: "pipe" });
 });

@@ -8775,9 +8775,13 @@ body.platform-mobile-fullscreen-stage[data-addon-custom-stage="1"]:not([data-out
   display: none !important;
 }
 
-body[data-addon-custom-stage="1"] #stage,
-body[data-addon-custom-stage="1"] #projection-object-feedback,
+body[data-addon-custom-stage="1"]:not(.align-mode-active) #stage,
+body[data-addon-custom-stage="1"]:not(.align-mode-active) #projection-object-feedback,
 body[data-addon-custom-stage="1"] #cluster-pads {
+  display: none !important;
+}
+
+body[data-addon-custom-stage="1"].align-mode-active #addon-stage-host {
   display: none !important;
 }
 

@@ -126,6 +126,11 @@ function isLiveTrackCameraBoard(boardId) {
   const plat = board?.platform;
   return Boolean(plat && (plat.boardType === "freeform" || plat.boardType === "table" || plat.cameraMode === "live-track"));
 }
+function isAddonLiveCameraBoard(board) {
+  const addonCam = board?.platform?.addon?.board?.camera;
+  if (!addonCam || typeof addonCam !== "object") return false;
+  return addonCam.mode === "live" || addonCam.highRes === false || addonCam.liveFpsControl === true;
+}
 function syncCameraStreamModeForBoard(boardId = getPlatformActiveBoardId()) {
   if (calibration?.current?.()) {
     outputCamera.setHighResMode?.(true);
@@ -134,13 +139,26 @@ function syncCameraStreamModeForBoard(boardId = getPlatformActiveBoardId()) {
   const board = readConfiguredBoard(boardId);
   const addonCam = board?.platform?.addon?.board?.camera;
   if (addonCam && typeof addonCam === "object") {
-    outputCamera.setHighResMode?.(addonCam.highRes !== false);
-    outputCamera.setTargetFps?.(Number.isFinite(Number(addonCam.fps)) ? Number(addonCam.fps) : 2);
+    if (isAddonLiveCameraBoard(board)) {
+      const savedFps = Number(platformService?.getSnapshot?.(boardId)?.config?.surface?.liveCameraFps);
+      const targetFps = Number.isFinite(savedFps) && savedFps >= 1 && savedFps <= 30
+        ? Math.round(savedFps)
+        : (Number.isFinite(Number(addonCam.fps)) ? Math.round(Number(addonCam.fps)) : platformLiveCameraFps);
+      outputCamera.setHighResMode?.(targetFps <= 2);
+      outputCamera.setTargetFps?.(targetFps);
+    } else {
+      outputCamera.setHighResMode?.(addonCam.highRes !== false);
+      outputCamera.setTargetFps?.(Number.isFinite(Number(addonCam.fps)) ? Number(addonCam.fps) : 2);
+    }
     return;
   }
   if (isLiveTrackCameraBoard(boardId)) {
-    outputCamera.setHighResMode?.(false);
-    outputCamera.setTargetFps?.(platformLiveCameraFps);
+    const savedFps = Number(platformService?.getSnapshot?.(boardId)?.config?.surface?.liveCameraFps);
+    const targetFps = Number.isFinite(savedFps) && savedFps >= 1 && savedFps <= 30
+      ? Math.round(savedFps)
+      : platformLiveCameraFps;
+    outputCamera.setHighResMode?.(targetFps <= 2);
+    outputCamera.setTargetFps?.(targetFps);
   } else {
     outputCamera.setHighResMode?.(true);
     outputCamera.setTargetFps?.(2);
@@ -258,6 +276,7 @@ const genericAiTts = createGenericAiTtsService({
   credentialsStore: xenoAiCredentials,
   getSpeechLanguage: () => speechLanguage,
 });
+let platformExtensionHost = null;
 const platformService = createPlatformService({
   stateFile: process.env.TT_BEAMER_PLATFORM_STATE_PATH ?? path.join(ROOT_DIR, "config", "runtime-platform-state.json"),
   getBoard: (boardId) => readConfiguredBoard(boardId),
@@ -282,7 +301,7 @@ const platformService = createPlatformService({
     }
   },
 });
-const platformExtensionHost = createPlatformExtensionHost({
+platformExtensionHost = createPlatformExtensionHost({
   platformService,
   aiTtsService: genericAiTts,
   getBoard: (boardId) => readConfiguredBoard(boardId),
@@ -298,7 +317,9 @@ const extensionInstaller = createExtensionInstaller({
 platformExtensionHost.register({ ...rosterImporterExtension, builtin: true });
 platformExtensionHost.register({ ...soloAiDirectorExtension, builtin: true });
 platformExtensionHost.register({ ...mrJackExtension, builtin: true });
-void platformExtensionHost.discoverDirectory();
+void platformExtensionHost.discoverDirectory().then(() => {
+  syncCameraStreamModeForBoard();
+}).catch(() => {});
 
 function getPlatformActiveBoardId() {
   if (liveSessionState.snapshot.selectedBoard) return liveSessionState.snapshot.selectedBoard;
@@ -449,7 +470,12 @@ const handlePlatformRoute = createPlatformRouteHandler({
   setCameraStreamSettings: ({ fps } = {}) => {
     const nextFps = outputCamera.setTargetFps?.(fps) ?? 10;
     if (Number.isFinite(Number(fps))) platformLiveCameraFps = nextFps;
-    return { targetFps: nextFps };
+    const activeId = getPlatformActiveBoardId();
+    const activeBoard = readConfiguredBoard(activeId);
+    if (!calibration?.current?.() && (isLiveTrackCameraBoard(activeId) || isAddonLiveCameraBoard(activeBoard))) {
+      outputCamera.setHighResMode?.(nextFps <= 2);
+    }
+    return { targetFps: nextFps, highResMode: outputCamera.getHighResMode?.() ?? false };
   },
   saveBoardAssetDataUrl: async (prefix, dataUrl) => {
     const safePrefix = sanitizeBoardFileName(prefix) || "board-asset";
@@ -4793,6 +4819,30 @@ async function ensureBuiltinWargameBoard() {
   }
 }
 
+function enrichAddonBoardWithPlatformState(board) {
+  if (!board || typeof board !== "object" || !board.boardId) return board;
+  const savedCfg = platformService?.getConfigOverride?.(board.boardId) ?? null;
+  if (!savedCfg || typeof savedCfg !== "object") return board;
+  const snapSrc = savedCfg.surface?.snapshotSrc;
+  const aspectRatio = Number(savedCfg.surface?.tableShape?.aspectRatio);
+  const nextMeta = { ...(board.metadata ?? {}) };
+  if (typeof snapSrc === "string" && snapSrc.startsWith("/config/boards/assets/")) {
+    nextMeta.imageSrc = snapSrc;
+  }
+  if (Number.isFinite(aspectRatio) && aspectRatio > 0.25 && aspectRatio < 4.5 && nextMeta.imageWidth) {
+    nextMeta.imageHeight = Math.max(100, Math.round(nextMeta.imageWidth / aspectRatio));
+  }
+  return {
+    ...board,
+    metadata: nextMeta,
+    platform: {
+      ...(board.platform ?? {}),
+      ...(savedCfg.physicalSize ? { physicalSize: savedCfg.physicalSize } : {}),
+      ...(savedCfg.surface ? { surface: { ...(board.platform?.surface ?? {}), ...savedCfg.surface } } : {}),
+    },
+  };
+}
+
 // Phase 16: all boards are catalog entries in config/boards/.
 // The built-in Wargame mode is always ensured so it sits directly in the board dropdown.
 async function loadBoardCatalog() {
@@ -4801,7 +4851,8 @@ async function loadBoardCatalog() {
   const storedBoards = await loadCanonicalBoardsFromStorage();
   const storedIds = new Set(storedBoards.map(b => b.boardId));
   const addonBoards = (platformExtensionHost.getExtensionBoards?.() || [])
-    .filter(b => b?.boardId && !storedIds.has(b.boardId));
+    .filter(b => b?.boardId && !storedIds.has(b.boardId))
+    .map(enrichAddonBoardWithPlatformState);
   const boards = [
     ...storedBoards.sort((a, b) => {
       if (a.boardId === WARGAME_MODE_BOARD_ID) return 1;
@@ -6175,7 +6226,7 @@ const server = createServer(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       const query = new URL(req.url, "http://localhost").searchParams;
       const local = isLocalCameraRequest(req) && (req.method === "GET" || req.headers.origin === "http://" + req.headers.host);
-      const fromOutput = outputCamera.config(req).enabled && req.headers.origin === "http://" + req.headers.host;
+      const fromOutput = outputCamera.isPairedPeer(req) && req.headers.origin === "http://" + req.headers.host;
       if (!local && (req.method !== "POST" || !fromOutput)) {
         req.resume();
         sendJson(res, 403, { error: "Open calibration on the TT-Beamer PC." });
@@ -6221,7 +6272,7 @@ const server = createServer(async (req, res) => {
         const gridAt = liveSessionState.snapshot.runtime?.lastAlignGridSnapshot?.at ?? null;
         const frame = outputCamera.latestFrame();
         const pairedClients = [...liveClients].filter(([, client]) => client.role === "final-output" &&
-          !client.socket.destroyed && outputCamera.config({ socket: client.socket }).enabled);
+          !client.socket.destroyed && outputCamera.isPairedPeer({ socket: client.socket }));
         const outputs = pairedClients.filter(([, client]) => client.calibrationOutput);
         let problem;
         if (!boardId) problem = "Select the board you want to calibrate.";
@@ -6303,7 +6354,7 @@ const server = createServer(async (req, res) => {
         run.resolvePreview = resolve;
         run.previewExpiry = setTimeout(() => endCalibration(id), Math.max(0, run.deadline - performance.now()));
         run.previewExpiry.unref();
-        const timeout = setTimeout(() => resolve(false), 3500);
+        const timeout = setTimeout(() => resolve(false), 7500);
         publishCalibrationPreview(preview);
         const shown = await promise;
         clearTimeout(timeout);
@@ -8356,7 +8407,8 @@ function readConfiguredBoard(boardId) {
     const outer = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`), "utf8"));
     return outer?.board ?? outer;
   } catch {
-    return platformExtensionHost?.getExtensionBoard?.(boardId) ?? null;
+    const addon = platformExtensionHost?.getExtensionBoard?.(boardId) ?? null;
+    return addon ? enrichAddonBoardWithPlatformState(addon) : null;
   }
 }
 

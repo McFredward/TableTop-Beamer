@@ -31,13 +31,15 @@ import urllib.parse
 
 # ── Bandwidth pacing (matches output-camera.js) ────────────────────────────
 CLASSIC_JPEG_BYTES_PER_MS = 750.0   # ~6 Mbit/s ceiling for 4K classic boards
-LIVE_JPEG_BYTES_PER_MS = 1800.0     # ~14 Mbit/s headroom for 1080p live-track
+LIVE_JPEG_BYTES_PER_MS = 3500.0     # ~28 Mbit/s headroom so native 1080p@10fps & 720p@15-20fps MJPG never alias down
 MAX_UPLOAD_FPS = 30
 MIN_VALID_JPEG_BYTES = 1000
 MAX_VALID_JPEG_BYTES = 7_900_000
 FROZEN_FRAME_COUNT = 15
 FROZEN_WINDOW_SEC = 20.0
 SELECT_STALL_TIMEOUT_SEC = 5.0
+FIRST_FRAME_TIMEOUT_SEC = 2.5
+MODE_SWITCH_SETTLE_SEC = 0.30
 INTERNAL_V4L2_HINTS = (
     "bcm2835",
     "pispbe",
@@ -622,25 +624,27 @@ class V4L2Stream:
             self.close()
             raise
 
-    def read_frame(self, want_copy: bool, timeout: float = 1.0):
+    def read_frame(self, want_copy_fn, timeout: float = 1.0):
         r, _, _ = select.select([self.fd], [], [], timeout)
         if not r:
-            return False, None
+            return False, None, 0.0
         b = v4l2_buffer(type=V4L2_BUF_TYPE_VIDEO_CAPTURE, memory=V4L2_MEMORY_MMAP)
         try:
             fcntl.ioctl(self.fd, VIDIOC_DQBUF, b)
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EINTR):
-                return False, None
+                return False, None, 0.0
             raise
+        frame_at = time.monotonic()
         raw = None
         try:
-            if want_copy and b.bytesused >= MIN_VALID_JPEG_BYTES:
+            want = want_copy_fn(frame_at) if callable(want_copy_fn) else bool(want_copy_fn)
+            if want and b.bytesused >= MIN_VALID_JPEG_BYTES:
                 raw = bytes(self.bufs[b.index][1][: b.bytesused])
         finally:
             # Always re-queue immediately BEFORE any network I/O so UVC ring never stalls!
             fcntl.ioctl(self.fd, VIDIOC_QBUF, b)
-        return True, raw
+        return True, raw, frame_at
 
     def close(self):
         if self.fd >= 0:
@@ -687,6 +691,63 @@ def write_state_file(path: str, value: str):
         os.replace(tmp, path)
     except OSError:
         pass
+
+
+def open_stream_with_yield(
+    dev_path: str,
+    width: int,
+    height: int,
+    fps: int,
+    client,
+    claimed_native: bool,
+    should_stop=lambda: False,
+    stream_cls=V4L2Stream,
+    sleep_fn=time.sleep,
+    yield_retries: int = 12,
+    yield_interval: float = 0.3,
+):
+    """
+    Open the V4L2 MJPG stream. If /dev/video* returns EBUSY (e.g. Chromium's
+    /output/ browser fallback currently holds the camera), signal nativeActive=True
+    to the server so /output/ releases the device cleanly, then retry briefly.
+    If the device stays busy after all retries, release nativeActive=False so
+    browser fallback is never stranded.
+    """
+    stream = stream_cls(dev_path, width, height, fps)
+    try:
+        stream.open()
+        return stream, claimed_native
+    except OSError as first_exc:
+        if getattr(first_exc, "errno", 0) != errno.EBUSY:
+            raise
+        print(
+            f"[v4l2-uploader] {dev_path} busy (EBUSY) — signaling /output/ browser to yield camera.",
+            flush=True,
+        )
+        st_code, _, _ = client.post_status({"nativeActive": True, "detail": ""})
+        if st_code != 204:
+            raise
+        last_exc = first_exc
+        for _ in range(max(1, int(yield_retries))):
+            if should_stop():
+                break
+            sleep_fn(yield_interval)
+            if should_stop():
+                break
+            retry_stream = stream_cls(dev_path, width, height, fps)
+            try:
+                retry_stream.open()
+                return retry_stream, True
+            except OSError as retry_exc:
+                last_exc = retry_exc
+                if getattr(retry_exc, "errno", 0) != errno.EBUSY:
+                    client.post_status({"nativeActive": False})
+                    raise
+            except Exception:
+                client.post_status({"nativeActive": False})
+                raise
+        client.post_status({"nativeActive": False})
+        raise last_exc
 
 
 def main():
@@ -790,9 +851,16 @@ def main():
                     continue
 
             req_w, req_h, req_fps = choose_mjpg_mode(modes, high_res=high_res, target_fps=target_fps)
-            stream = V4L2Stream(dev_path, req_w, req_h, req_fps)
             try:
-                stream.open()
+                stream, claimed_native = open_stream_with_yield(
+                    dev_path,
+                    req_w,
+                    req_h,
+                    req_fps,
+                    client,
+                    claimed_native,
+                    should_stop=lambda: stop or not browser_still_running(),
+                )
             except Exception as exc:
                 consecutive_hw_failures += 1
                 print(f"[v4l2-uploader] Failed to open {dev_path} ({exc})", flush=True)
@@ -822,24 +890,34 @@ def main():
                     write_state_file(args.ready_file, "ready")
                 else:
                     write_state_file(args.ready_file, "ready")
+            else:
+                write_state_file(args.ready_file, "ready")
 
             opened_high_res = high_res
             next_upload_at = 0.0
-            last_frame_at = time.monotonic()
+            opened_at = time.monotonic()
+            last_frame_at = opened_at
+            got_any_frame = False
             stall_count = 0
             last_fp = None
             identical_count = 0
             identical_since = 0.0
             disabled_403 = False
+            mode_switched = False
 
             try:
                 while not stop and browser_still_running():
-                    now = time.monotonic()
-                    want_upload = now >= next_upload_at
-                    got_frame, raw = stream.read_frame(want_copy=want_upload, timeout=0.5)
-                    now = time.monotonic()
+                    got_frame, raw, frame_at = stream.read_frame(
+                        want_copy_fn=lambda t: t >= next_upload_at,
+                        timeout=0.5,
+                    )
 
                     if not got_frame:
+                        now = time.monotonic()
+                        if not got_any_frame and (now - opened_at) >= FIRST_FRAME_TIMEOUT_SEC:
+                            raise RuntimeError(
+                                f"V4L2 produced no initial frame within {FIRST_FRAME_TIMEOUT_SEC:.1f}s after mode switch"
+                            )
                         if now - last_frame_at >= SELECT_STALL_TIMEOUT_SEC:
                             stall_count += 1
                             last_frame_at = now
@@ -847,16 +925,16 @@ def main():
                                 raise RuntimeError("V4L2 capture timed out repeatedly")
                         continue
 
-                    last_frame_at = now
+                    got_any_frame = True
+                    last_frame_at = frame_at
                     stall_count = 0
-                    if not want_upload or raw is None:
+                    if raw is None:
                         continue
 
                     jpeg = sanitize_mjpg_frame(raw)
                     if jpeg is None:
                         continue
 
-                    upload_started = time.monotonic()
                     try:
                         status, hdrs, _ = client.post_frame(jpeg)
                     except Exception as exc:
@@ -908,9 +986,15 @@ def main():
                             })
                             raise RuntimeError("Camera image frozen")
 
-                        # Mode switch between 4K classic board & 1080p live-track mode
-                        if high_res != opened_high_res:
-                            print(f"[v4l2-uploader] Switching mode highRes {opened_high_res} -> {high_res}", flush=True)
+                        # Mode switch between 4K classic board, 1080p (5-10 fps) & 720p (15-20 fps) live-track modes
+                        want_w, want_h, want_fps = choose_mjpg_mode(modes, high_res=high_res, target_fps=target_fps)
+                        if high_res != opened_high_res or (want_w, want_h, want_fps) != (req_w, req_h, req_fps):
+                            print(
+                                f"[v4l2-uploader] Switching mode {req_w}x{req_h}@{req_fps} (highRes={opened_high_res}) "
+                                f"-> {want_w}x{want_h}@{want_fps} (highRes={high_res}, targetFps={target_fps})",
+                                flush=True,
+                            )
+                            mode_switched = True
                             break
 
                         period_sec = 1.0 / max(1, min(MAX_UPLOAD_FPS, target_fps))
@@ -919,7 +1003,11 @@ def main():
                         )
                         bw_delay_sec = (len(jpeg) / bytes_per_ms) / 1000.0
                         delay_sec = max(period_sec, bw_delay_sec)
-                        next_upload_at = upload_started + delay_sec
+                        # Place the next-upload gate at the midpoint between V4L2 frame (k-1) and k
+                        # so discrete camera cadences (e.g. 30fps -> 10/15fps) never alias down to half rate.
+                        half_cam_period = 0.5 / max(1, req_fps)
+                        margin_sec = min(half_cam_period, 0.45 * period_sec)
+                        next_upload_at = frame_at + max(0.0, delay_sec - margin_sec)
                     else:
                         next_upload_at = time.monotonic() + 1.0
             except Exception as exc:
@@ -943,7 +1031,10 @@ def main():
                     except Exception:
                         pass
             elif not stop and dev_path is None:
-                time.sleep(0.5)
+                time.sleep(0.4)
+            elif not stop and mode_switched:
+                # Let USB UVC bridge finish DMA teardown before reopening in the new resolution
+                time.sleep(MODE_SWITCH_SETTLE_SEC)
     finally:
         if claimed_native:
             client.post_status({"nativeActive": False}, timeout=1.5)

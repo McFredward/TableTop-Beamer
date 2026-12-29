@@ -298,6 +298,7 @@ export function createOutputCameraUpload({
 
   return {
     get enabled() { return ipv4 !== null; },
+    isPairedPeer: (req) => isAllowed(req),
     setAddress,
     setTargetFps,
     getTargetFps: () => targetFps,

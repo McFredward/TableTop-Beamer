@@ -35,6 +35,43 @@ import "./ai-studio-settings.js";
 const BUILTIN_WARGAME_ID = "wargame";
 const LIVE_FPS_OPTIONS = Object.freeze([2, 5, 10, 15, 20]);
 
+function broadcastLiveCameraFpsChanged(boardId, fps) {
+  try {
+    window.dispatchEvent(new CustomEvent("ttb:live-camera-fps-changed", {
+      detail: { boardId, fps },
+    }));
+  } catch {}
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("ttb:live-camera-fps-changed", (event) => {
+    const fps = Number(event?.detail?.fps);
+    if (!Number.isFinite(fps) || fps < 1 || fps > 30) return;
+    const clamped = Math.round(fps);
+    const eventBoardId = event?.detail?.boardId || "";
+    if (eventBoardId && activeBoardId && eventBoardId !== activeBoardId) return;
+    lastSyncedStreamFps = clamped;
+    if (snapshot?.config?.surface) snapshot.config.surface.liveCameraFps = clamped;
+    const settingsSel = document.getElementById("platform-settings-live-fps");
+    if (settingsSel && document.activeElement !== settingsSel) {
+      if (![...settingsSel.options].some(o => Number(o.value) === clamped)) {
+        settingsSel.add(new Option(`${clamped} fps`, String(clamped)));
+      }
+      settingsSel.value = String(clamped);
+    }
+  });
+}
+
+function getAddonLiveCameraConfig(board = null) {
+  const activeBoard = board || window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.();
+  const cam = activeBoard?.platform?.addon?.board?.camera;
+  if (!cam || typeof cam !== "object") return null;
+  if (cam.mode === "live" || cam.highRes === false || cam.liveFpsControl === true) {
+    return cam;
+  }
+  return null;
+}
+
 const COLOR_SWATCHES = Object.freeze([
   { id: "cyan", label: "Blue", hex: "#38bdf8" },
   { id: "red", label: "Red", hex: "#f43f5e" },
@@ -1102,12 +1139,14 @@ function getPreferredLiveCameraEnabled() {
 function getPreferredLiveCameraFps() {
   const raw = Number(snapshot?.config?.surface?.liveCameraFps);
   if (Number.isFinite(raw) && raw >= 1 && raw <= 30) return Math.round(raw);
+  const addonCam = getAddonLiveCameraConfig();
+  if (addonCam && Number.isFinite(Number(addonCam.fps))) return Math.round(Number(addonCam.fps));
   return liveCamera.getTargetFps?.() || 10;
 }
 
-async function syncStreamFpsToServer(fps) {
+async function syncStreamFpsToServer(fps, { force = false } = {}) {
   const clamped = Math.max(1, Math.min(30, Math.round(Number(fps) || 10)));
-  if (lastSyncedStreamFps === clamped) return;
+  if (!force && lastSyncedStreamFps === clamped) return;
   lastSyncedStreamFps = clamped;
   try {
     await apiJson("/api/platform/camera/stream-settings", {
@@ -1122,7 +1161,8 @@ async function setDashboardLiveCameraFps(fps) {
   liveCamera.setTargetFps(clamped);
   if (snapshot?.config?.surface) snapshot.config.surface.liveCameraFps = clamped;
   patchDashboardDynamicState();
-  await syncStreamFpsToServer(clamped);
+  broadcastLiveCameraFpsChanged(activeBoardId, clamped);
+  await syncStreamFpsToServer(clamped, { force: true });
   const surface = snapshot?.config?.surface ?? {};
   try {
     const res = await apiJson("/api/platform/config", {
@@ -1922,7 +1962,7 @@ function applySnapshot(next) {
   if (liveCamera.isEnabled() !== wantLive) {
     liveCamera.setEnabled(wantLive);
   }
-  if (wantLive && snapshot?.config?.surface?.liveCameraFps) {
+  if ((wantLive || Boolean(getAddonLiveCameraConfig())) && wantFps) {
     void syncStreamFpsToServer(wantFps);
   }
 
@@ -4443,12 +4483,55 @@ function renderBoardModulesPanel() {
   const host = document.getElementById("platform-settings-body");
   if (!host) return;
   const activeBoard = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.();
-  const hideForAddon = isAddonBoardActive() && activeBoard?.platform?.addon?.board?.showPlatformFeatures !== true;
+  const addonLiveCam = isAddonBoardActive() ? getAddonLiveCameraConfig(activeBoard) : null;
+  const hideForAddon = isAddonBoardActive()
+    && activeBoard?.platform?.addon?.board?.showPlatformFeatures !== true
+    && !addonLiveCam;
+  const isAddonLiveCamOnly = isAddonBoardActive()
+    && activeBoard?.platform?.addon?.board?.showPlatformFeatures !== true
+    && Boolean(addonLiveCam);
   if (panel) {
     panel.classList.toggle("modular-panel-hidden", hideForAddon);
+    const heading = panel.querySelector(":scope > h2");
+    const introHint = panel.querySelector(":scope > p.settings-hint");
+    if (heading) {
+      heading.textContent = isAddonLiveCamOnly ? "Camera (this board)" : "Optional features (this board)";
+    }
+    if (introHint) {
+      introHint.hidden = isAddonLiveCamOnly;
+    }
   }
   host.replaceChildren();
   if (hideForAddon) return;
+
+  // For live-camera add-on boards (e.g. Card Table), show the exact same unified Live camera
+  // framerate control in Settings -> Board as RPG / Wargames without exposing irrelevant Wargame modules.
+  if (isAddonLiveCamOnly) {
+    const camCard = document.createElement("div");
+    camCard.className = "platform-module-card";
+    const body = document.createElement("div");
+    body.className = "platform-module-body";
+
+    const liveFpsSel = document.createElement("select");
+    liveFpsSel.id = "platform-settings-live-fps";
+    const curFps = getPreferredLiveCameraFps();
+    const fpsChoices = LIVE_FPS_OPTIONS.includes(curFps) ? LIVE_FPS_OPTIONS : [...LIVE_FPS_OPTIONS, curFps].sort((a, b) => a - b);
+    for (const val of fpsChoices) {
+      liveFpsSel.add(new Option(`${val} fps${val === 10 ? " (Recommended)" : ""}`, String(val), val === curFps, val === curFps));
+    }
+    liveFpsSel.addEventListener("change", () => {
+      void setDashboardLiveCameraFps(Number(liveFpsSel.value) || 10);
+    });
+
+    body.append(
+      labeledField("Live camera framerate", liveFpsSel, {
+        hint: "Higher FPS streams smoother live video (2 fps switches to full 4K; Auto calibrate always uses 4K).",
+      }),
+    );
+    camCard.append(body);
+    host.append(camCard);
+    return;
+  }
 
   const cfg = snapshot?.config ?? {};
   const f = activeFeatures();
