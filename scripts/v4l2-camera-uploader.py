@@ -38,6 +38,8 @@ MAX_VALID_JPEG_BYTES = 7_900_000
 FROZEN_FRAME_COUNT = 15
 FROZEN_WINDOW_SEC = 20.0
 SELECT_STALL_TIMEOUT_SEC = 5.0
+FIRST_FRAME_TIMEOUT_SEC = 2.5
+MODE_SWITCH_SETTLE_SEC = 0.30
 INTERNAL_V4L2_HINTS = (
     "bcm2835",
     "pispbe",
@@ -893,12 +895,15 @@ def main():
 
             opened_high_res = high_res
             next_upload_at = 0.0
-            last_frame_at = time.monotonic()
+            opened_at = time.monotonic()
+            last_frame_at = opened_at
+            got_any_frame = False
             stall_count = 0
             last_fp = None
             identical_count = 0
             identical_since = 0.0
             disabled_403 = False
+            mode_switched = False
 
             try:
                 while not stop and browser_still_running():
@@ -909,6 +914,10 @@ def main():
 
                     if not got_frame:
                         now = time.monotonic()
+                        if not got_any_frame and (now - opened_at) >= FIRST_FRAME_TIMEOUT_SEC:
+                            raise RuntimeError(
+                                f"V4L2 produced no initial frame within {FIRST_FRAME_TIMEOUT_SEC:.1f}s after mode switch"
+                            )
                         if now - last_frame_at >= SELECT_STALL_TIMEOUT_SEC:
                             stall_count += 1
                             last_frame_at = now
@@ -916,6 +925,7 @@ def main():
                                 raise RuntimeError("V4L2 capture timed out repeatedly")
                         continue
 
+                    got_any_frame = True
                     last_frame_at = frame_at
                     stall_count = 0
                     if raw is None:
@@ -984,6 +994,7 @@ def main():
                                 f"-> {want_w}x{want_h}@{want_fps} (highRes={high_res}, targetFps={target_fps})",
                                 flush=True,
                             )
+                            mode_switched = True
                             break
 
                         period_sec = 1.0 / max(1, min(MAX_UPLOAD_FPS, target_fps))
@@ -1020,7 +1031,10 @@ def main():
                     except Exception:
                         pass
             elif not stop and dev_path is None:
-                time.sleep(0.5)
+                time.sleep(0.4)
+            elif not stop and mode_switched:
+                # Let USB UVC bridge finish DMA teardown before reopening in the new resolution
+                time.sleep(MODE_SWITCH_SETTLE_SEC)
     finally:
         if claimed_native:
             client.post_status({"nativeActive": False}, timeout=1.5)
