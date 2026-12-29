@@ -1211,31 +1211,16 @@
       </section>
 
       <section id="settings-addons-panel" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="addons" hidden>
-        <h2>Add-ons</h2>
+        <div class="addons-panel-head">
+          <h2>Add-ons</h2>
+          <button id="addon-open-custom-btn" type="button" class="rd-btn rd-btn-ghost" hidden>+ Add from GitHub</button>
+        </div>
         <p class="settings-hint addon-trust-note">
-          Community add-ons install directly from GitHub: standard board games are hosted as pure <strong>Board Packages</strong> (exported board <code>.zip</code> contents — artwork, rooms, animations, audio, zero code), while special boards with custom controls or ML models use the <strong>Add-on SDK</strong> and GitHub Releases.
+          Install Board Packages (exported board <code>.zip</code> contents, zero code) or SDK add-ons directly from GitHub.
         </p>
         <p id="addons-remote-notice" class="settings-hint addon-remote-notice" hidden>
           Open the dashboard on the TableTop Beamer PC to add, install, update, or remove add-ons.
         </p>
-        <form id="addon-custom-form" class="addon-custom-card" hidden>
-          <div class="addon-custom-head">
-            <h3 class="addon-card-title">Add custom board package or add-on (GitHub URL)</h3>
-            <span class="addon-badge is-accent">Local only</span>
-          </div>
-          <div class="addon-custom-fields">
-            <input id="addon-custom-url" type="text" autocomplete="off" spellcheck="false"
-              placeholder="https://github.com/owner/repo"
-              aria-label="GitHub repository URL" required />
-            <input id="addon-custom-ref" type="text" autocomplete="off" spellcheck="false"
-              placeholder="Branch, tag, or commit (optional)"
-              aria-label="Branch, tag, or commit (optional)" />
-          </div>
-          <div class="addon-custom-actions">
-            <button id="addon-custom-submit" type="submit" class="rd-btn rd-btn-primary">Add &amp; install</button>
-            <span class="settings-hint">Saved locally on this PC only (<code>config/extensions.local.json</code>).</span>
-          </div>
-        </form>
         <div id="addons-list" class="addons-list" aria-live="polite"></div>
         <p id="addons-status" class="status-line" role="status" aria-live="polite" hidden></p>
       </section>
@@ -1558,6 +1543,33 @@
       <button id="addon-update-later" class="rd-btn rd-btn-ghost" type="button">Later</button>
       <button id="addon-update-install" class="rd-btn rd-btn-primary" type="button" hidden>Update</button>
     </div>
+  </dialog>
+
+  <dialog id="addon-custom-dialog" class="camera-preview app-update-dialog addon-custom-dialog" aria-labelledby="addon-custom-dialog-title">
+    <header class="camera-preview-header">
+      <h2 id="addon-custom-dialog-title">Add from GitHub URL</h2>
+      <span class="addon-badge is-accent">Local only</span>
+    </header>
+    <p class="camera-preview-status addon-custom-dialog-hint">
+      Enter a GitHub repository for a Board Package (exported board <code>.zip</code> contents, no SDK) or an SDK add-on. Saved locally on this PC only (<code>config/extensions.local.json</code>).
+    </p>
+    <form id="addon-custom-form" class="addon-custom-dialog-form">
+      <label class="addon-custom-field">
+        <span>GitHub repository URL</span>
+        <input id="addon-custom-url" type="text" autocomplete="off" spellcheck="false"
+          placeholder="https://github.com/owner/repo" required />
+      </label>
+      <label class="addon-custom-field">
+        <span>Branch, tag, or commit (optional)</span>
+        <input id="addon-custom-ref" type="text" autocomplete="off" spellcheck="false"
+          placeholder="main" />
+      </label>
+      <p id="addon-custom-dialog-status" class="addon-custom-dialog-status" role="status" aria-live="polite" hidden></p>
+      <div class="app-update-actions">
+        <button id="addon-custom-cancel" class="rd-btn rd-btn-ghost" type="button">Cancel</button>
+        <button id="addon-custom-submit" class="rd-btn rd-btn-primary" type="submit">Add &amp; install</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="pi-output-dialog" class="camera-preview pi-output-dialog" aria-labelledby="pi-output-title">

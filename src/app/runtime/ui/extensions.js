@@ -166,9 +166,13 @@ function initDashboardExtensionsHost() {
   const listEl = document.getElementById("addons-list");
   const statusEl = document.getElementById("addons-status");
   const remoteNoticeEl = document.getElementById("addons-remote-notice");
+  const openCustomBtn = document.getElementById("addon-open-custom-btn");
+  const customDialog = document.getElementById("addon-custom-dialog");
   const customFormEl = document.getElementById("addon-custom-form");
   const customUrlInput = document.getElementById("addon-custom-url");
   const customRefInput = document.getElementById("addon-custom-ref");
+  const customDialogStatusEl = document.getElementById("addon-custom-dialog-status");
+  const customCancelBtn = document.getElementById("addon-custom-cancel");
   const customSubmitBtn = document.getElementById("addon-custom-submit");
   const addonsTabBtn = document.getElementById("settings-subtab-addons");
   const settingsBtn = document.getElementById("open-settings-view");
@@ -860,9 +864,13 @@ function initDashboardExtensionsHost() {
     if (remoteNoticeEl) {
       remoteNoticeEl.hidden = state.localClient;
     }
-    if (customFormEl) {
-      customFormEl.hidden = !state.localClient;
+    if (openCustomBtn) {
+      openCustomBtn.hidden = !state.localClient;
+      openCustomBtn.disabled = state.addingCustom || state.restarting;
     }
+    if (customUrlInput) customUrlInput.disabled = state.addingCustom;
+    if (customRefInput) customRefInput.disabled = state.addingCustom;
+    if (customCancelBtn) customCancelBtn.disabled = state.addingCustom;
     if (customSubmitBtn) {
       customSubmitBtn.disabled = state.addingCustom || state.restarting;
       customSubmitBtn.textContent = state.addingCustom ? "Adding & installing…" : "Add & install";
@@ -877,7 +885,7 @@ function initDashboardExtensionsHost() {
       const copy = document.createElement("p");
       copy.className = "settings-hint";
       copy.textContent = state.localClient
-        ? "Add a GitHub board package (exported board zip contents) or SDK add-on above for local testing, or follow docs/addon-sdk.md to register an official add-on."
+        ? "Click \"+ Add from GitHub\" above to install a Board Package or SDK add-on locally, or follow docs/addon-sdk.md to register an official add-on."
         : "Installed add-ons appear in Settings -> Board. Open this dashboard on the TableTop Beamer PC to add custom GitHub board packages or SDK add-ons locally.";
       empty.append(title, copy);
       listEl.append(empty);
@@ -1320,6 +1328,36 @@ function initDashboardExtensionsHost() {
     }
   }
 
+  function setCustomDialogStatus(message, isError = false) {
+    if (!customDialogStatusEl) return;
+    const text = String(message || "").trim();
+    customDialogStatusEl.textContent = text;
+    customDialogStatusEl.hidden = !text;
+    customDialogStatusEl.classList.toggle("is-error", Boolean(isError && text));
+  }
+
+  function closeCustomDialog() {
+    if (!customDialog || state.addingCustom) return;
+    setCustomDialogStatus("");
+    if (customDialog.open) customDialog.close();
+  }
+
+  openCustomBtn?.addEventListener("click", () => {
+    if (!customDialog || !state.localClient || state.addingCustom) return;
+    setCustomDialogStatus("");
+    if (!customDialog.open) customDialog.showModal();
+    customUrlInput?.focus();
+  });
+
+  customCancelBtn?.addEventListener("click", closeCustomDialog);
+  customDialog?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeCustomDialog();
+  });
+  customDialog?.addEventListener("click", (event) => {
+    if (event.target === customDialog) closeCustomDialog();
+  });
+
   customFormEl?.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (state.addingCustom || !state.localClient) return;
@@ -1327,7 +1365,7 @@ function initDashboardExtensionsHost() {
     const ref = (customRefInput?.value || "").trim();
     if (!url) return;
     state.addingCustom = true;
-    setStatus(`Resolving and installing add-on from ${url}…`);
+    setCustomDialogStatus(`Resolving and installing from ${url}…`);
     renderAddonsList();
     try {
       const response = await fetch("/api/platform/extensions/custom", {
@@ -1343,6 +1381,8 @@ function initDashboardExtensionsHost() {
       if (Array.isArray(data.available)) state.available = data.available;
       if (customUrlInput) customUrlInput.value = "";
       if (customRefInput) customRefInput.value = "";
+      setCustomDialogStatus("");
+      if (customDialog?.open) customDialog.close();
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
       await refreshBoardCatalog();
@@ -1355,7 +1395,7 @@ function initDashboardExtensionsHost() {
         setStatus(`${name} added locally and installed — now selectable under Boards.`);
       }
     } catch (err) {
-      setStatus(err?.message || String(err), true);
+      setCustomDialogStatus(err?.message || String(err), true);
     } finally {
       state.addingCustom = false;
       renderAddonsList();

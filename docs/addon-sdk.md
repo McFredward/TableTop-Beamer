@@ -33,7 +33,7 @@ This document defines the architecture, UX rules, security boundaries, and packa
    ```bash
    node scripts/validate-addon.mjs /path/to/my-board-game-repo
    ```
-5. Test locally via **Settings -> Add-ons -> Add custom board package or add-on (GitHub URL)**, or submit a PR adding your repository + pinned commit SHA to `EXTENSION_CATALOG` (`kind: "board-package"`).
+5. Test locally via **Settings -> Add-ons -> + Add from GitHub**, or submit a PR adding your repository + pinned commit SHA to `EXTENSION_CATALOG` (`kind: "board-package"`).
    - TableTop Beamer imports the board, assets, and referenced resources automatically (never overwriting built-in boards or shared resources used by other boards).
    - Updates apply live without restarting TableTop Beamer, while keeping any local projector calibration profiles you saved on your PC.
    - Removing the add-on under **Settings -> Add-ons** removes the board and cleans up add-on-owned assets while preserving any resources still referenced by other boards.
@@ -363,7 +363,7 @@ Just like TableTop Beamer hosts its Nemesis vision weights via GitHub Releases, 
   - An add-on must be registered in `EXTENSION_CATALOG` (pointing to its public GitHub repository and a reviewed 40-character commit SHA) before it appears in **Settings -> Add-ons** for all TableTop Beamer users.
   - Once registered, TableTop Beamer downloads the add-on directly from the add-on's GitHub repository (`codeload.github.com/<owner>/<repo>/tar.gz/<commit>`) and the add-on downloads its own weights from its own GitHub Releases.
 - **Local Custom GitHub Add-ons (for development & private testing):**
-  - Under **Settings -> Add-ons -> Add custom add-on (GitHub URL)** on localhost, developers can paste any GitHub URL (`https://github.com/owner/repo`, optional branch/tag/commit) to add, install, check for updates, and remove an add-on **locally only**.
+  - Under **Settings -> Add-ons -> + Add from GitHub** on localhost, developers can paste any GitHub URL (`https://github.com/owner/repo`, optional branch/tag/commit) in the modal dialog to add, install, check for updates, and remove an add-on **locally only**.
   - Custom entries are stored exclusively in gitignored `config/extensions.local.json` (blocked from static HTTP access) and never committed to TableTop Beamer. For private repositories, TableTop Beamer falls back to local `git` / SSH credentials configured on the host PC.
 
 ---
@@ -378,10 +378,10 @@ Before opening a PR to register an add-on (Board Package or SDK Add-on) in `EXTE
    ```
 2. **If building a Board Package Add-on (standard board game):**
    - Verify there is **no `index.mjs`** and that `package.json` has `schema: "tt-beamer.board-package.v4"` directly at the repository root alongside `config/boards/assets/...` and `resources/...`.
-   - Test adding via **Settings -> Add-ons -> Add custom board package or add-on (GitHub URL)** — verify it appears in **Settings -> Board**, updates apply live without restart, and removing cleans up cleanly.
+   - Test adding via **Settings -> Add-ons -> + Add from GitHub** — verify it appears in **Settings -> Board**, updates apply live without restart, and removing cleans up cleanly.
 3. **If building an SDK Add-on (custom controls or custom ML/detection model):**
    - Verify all model weights/large assets are published on a public **GitHub Release** of your add-on repository with SHA-256 verification and stored under `extensions/<id>-data/`.
-   - Verify local testing via **Settings -> Add-ons -> Add custom board package or add-on (GitHub URL)** (`config/extensions.local.json`):
+   - Verify local testing via **Settings -> Add-ons -> + Add from GitHub** (`config/extensions.local.json`):
      - Add & install via your GitHub repository URL (no restart).
      - Select your board in **Settings -> Board -> Board** dropdown.
      - Verify header, Dark/Light theme toggle, `Dashboard | Settings` navigation, and `Camera / Projection / Audio` tools stay intact.
