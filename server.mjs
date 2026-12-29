@@ -30,13 +30,14 @@ import { createReleaseUpdater, isLocalUpdateRequest, UPDATE_EXIT_CODE } from "./
 import { normalizeProjectionObject } from "./src/app/lib/domain/projection-objects.js";
 import { normalizeXenoAiConfig } from "./src/app/lib/domain/xeno-ai.js";
 import { createXenoCredentialsStore } from "./src/server/xeno-ai-credentials.mjs";
-import { createXenoAiProviders } from "./src/server/xeno-ai-providers.mjs";
+import { createXenoAiProviders, extractJsonFromText, resolveCliBinary } from "./src/server/xeno-ai-providers.mjs";
 import { createXenoVoiceService } from "./src/server/xeno-ai-voice.mjs";
 import { createXenoAiEngine } from "./src/server/xeno-ai-engine.mjs";
 import { createXenoAiRouteHandler } from "./src/server/xeno-ai-routes.mjs";
 import { normalizePlatformConfig, normalizeTableShape } from "./src/app/lib/domain/platform-board.js";
 import { createPlatformService } from "./src/server/platform-service.mjs";
 import { createGenericAiTtsService, createPlatformExtensionHost } from "./src/server/platform-extensions.mjs";
+import { createExtensionInstaller } from "./src/server/extension-installer.mjs";
 import { createPlatformRouteHandler } from "./src/server/platform-routes.mjs";
 import { rosterImporterExtension } from "./src/server/extensions/roster-importer.mjs";
 import { soloAiDirectorExtension } from "./src/server/extensions/solo-ai-director.mjs";
@@ -278,9 +279,15 @@ const platformExtensionHost = createPlatformExtensionHost({
   getBoard: (boardId) => readConfiguredBoard(boardId),
   getCameraFrame: () => cameraInput()?.latestFrame?.() ?? null,
   extensionsDir: path.join(ROOT_DIR, "extensions"),
+  hostHelpers: { resolveCliBinary, extractJsonFromText },
 });
-platformExtensionHost.register(rosterImporterExtension);
-platformExtensionHost.register(soloAiDirectorExtension);
+const extensionInstaller = createExtensionInstaller({
+  rootDir: ROOT_DIR,
+  extensionsDir: path.join(ROOT_DIR, "extensions"),
+  extensionHost: platformExtensionHost,
+});
+platformExtensionHost.register({ ...rosterImporterExtension, builtin: true });
+platformExtensionHost.register({ ...soloAiDirectorExtension, builtin: true });
 void platformExtensionHost.discoverDirectory();
 
 function getPlatformActiveBoardId() {
@@ -407,6 +414,8 @@ function getPlatformCameraCalibrationMap(boardId) {
 const handlePlatformRoute = createPlatformRouteHandler({
   platformService,
   extensionHost: platformExtensionHost,
+  extensionInstaller,
+  isLocalControlRequest: isLocalUpdateRequest,
   getActiveBoardId: getPlatformActiveBoardId,
   getBoard: (boardId) => readConfiguredBoard(boardId),
   broadcastPreviewRuler: (boardId, ruler) => broadcastPlatformPreviewRuler(boardId, ruler),
@@ -5901,6 +5910,11 @@ async function handleStaticFile(req, res, routePath) {
 const server = createServer(async (req, res) => {
   try {
     const routePath = normalizeRoutePath(req.url || "/");
+
+    if (routePath === "/extensions" || routePath.startsWith("/extensions/")) {
+      await platformExtensionHost.handleRequest(req, res, routePath);
+      return;
+    }
 
     if (routePath === "/api/update") {
       res.setHeader("Cache-Control", "no-store");

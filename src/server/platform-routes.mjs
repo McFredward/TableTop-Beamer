@@ -29,6 +29,8 @@ import { createAiLocalModelsManager } from "./ai-local-models.mjs";
 export function createPlatformRouteHandler({
   platformService,
   extensionHost,
+  extensionInstaller = null,
+  isLocalControlRequest = null,
   getActiveBoardId,
   getBoard,
   saveNewBoard,
@@ -1356,9 +1358,31 @@ export function createPlatformRouteHandler({
         return true;
       }
 
-      // GET /api/platform/extensions & POST /api/platform/extensions/:id/action
+      // GET /api/platform/extensions, POST /api/platform/extensions/:id/{install,uninstall,action}
       if (routePath === "/api/platform/extensions" && req.method === "GET") {
-        sendJson(res, 200, { ok: true, extensions: extensionHost.list() });
+        await extensionHost.ensureDiscovered?.();
+        const available = extensionInstaller ? await extensionInstaller.getAvailable() : [];
+        const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
+        sendJson(res, 200, { ok: true, extensions: extensionHost.list(), available, localClient });
+        return true;
+      }
+      const installMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/(install|uninstall)$/.exec(routePath);
+      if (installMatch && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to install or remove add-ons." });
+          return true;
+        }
+        if (!extensionInstaller) {
+          sendJson(res, 503, { error: "Add-on installer is unavailable." });
+          return true;
+        }
+        const [, extId, op] = installMatch;
+        const result = op === "install"
+          ? await extensionInstaller.install(extId)
+          : await extensionInstaller.uninstall(extId);
+        const available = await extensionInstaller.getAvailable();
+        sendJson(res, 200, { ok: true, ...result, extensions: extensionHost.list(), available });
         return true;
       }
       const extMatch = /^\/api\/platform\/extensions\/([\w.-]+)\/action$/.exec(routePath);

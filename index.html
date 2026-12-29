@@ -203,6 +203,7 @@
           <button id="settings-subtab-projection" type="button" data-settings-subtab="projection">Projection</button>
           <button id="settings-subtab-system" type="button" data-settings-subtab="system">System</button>
           <button id="settings-subtab-ai" type="button" data-settings-subtab="ai">AI</button>
+          <button id="settings-subtab-addons" type="button" data-settings-subtab="addons">Add-ons</button>
         </nav>
         <div class="settings-handle-controls settings-fields settings-only view-hidden" data-view="settings"
           data-settings-tab="board rooms areas objects" role="group" aria-label="Editing handles" hidden>
@@ -263,6 +264,7 @@
             <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
         </div>
+        <div id="dashboard-addons-launcher" class="dashboard-addons-launcher" aria-label="Installed add-ons" hidden></div>
         <div id="dashboard-platform-tools" class="dashboard-tool-panel dashboard-platform-tools" hidden></div>
         <div id="dashboard-projection-tools" class="dashboard-tool-panel dashboard-projection-tools" hidden>
           <button id="align-mode-button" class="rd-btn rd-btn-ghost align-mode-toggle" type="button"
@@ -1197,6 +1199,18 @@
         <p id="ssr-server-rendering-status" class="status-line" aria-live="polite">Server-side rendering: loading…</p>
       </section>
 
+      <section id="settings-addons-panel" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="addons" hidden>
+        <h2>Add-ons</h2>
+        <p class="settings-hint addon-trust-note">
+          Optional community add-ons run locally with TableTop Beamer server permissions. Only reviewed commits can be installed here; add-on data is kept separate so updates preserve your settings.
+        </p>
+        <p id="addons-remote-notice" class="settings-hint addon-remote-notice" hidden>
+          Open the dashboard on the TableTop Beamer PC to install, update, or remove add-ons.
+        </p>
+        <div id="addons-list" class="addons-list" aria-live="polite"></div>
+        <p id="addons-status" class="status-line" role="status" aria-live="polite" hidden></p>
+      </section>
+
       <footer class="hint dashboard-only" data-view="dashboard">Note: for real projector targeting, move the browser to
         the projector, open the /output path and use fullscreen.</footer>
     </aside>
@@ -1717,6 +1731,7 @@
   <script type="module" src="/src/app/runtime/render/runtime-platform-hud.js"></script>
   <script type="module" src="/src/app/runtime/ui/platform-controls.js"></script>
   <script type="module" src="/src/app/runtime/ui/dashboard-tools.js"></script>
+  <script type="module" src="/src/app/runtime/ui/extensions.js"></script>
 
   <!-- Phase 24 W3.1-C4.5: pure self-contained utility IIFE; hoisted to top of
        runtime block so any consumer (e.g. animation-editor-view.js) sees it at

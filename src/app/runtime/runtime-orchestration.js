@@ -279,6 +279,7 @@ const SETTINGS_SUBTAB_LABELS = {
   projection: "Projection",
   system: "System",
   ai: "AI",
+  addons: "Add-ons",
 };
 
 // Control IDs whose ownership belongs exclusively to the Settings view.

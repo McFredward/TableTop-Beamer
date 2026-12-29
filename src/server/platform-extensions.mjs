@@ -67,8 +67,31 @@ export function createPlatformExtensionHost({
   getBoard,
   getCameraFrame = null,
   extensionsDir = null,
+  hostHelpers = {},
 }) {
   const extensions = new Map();
+  let discoveryPromise = null;
+
+  function normalizeExtensionRoutePath(extensionId, rawPath) {
+    if (typeof rawPath !== "string") return null;
+    const trimmed = rawPath.trim();
+    const prefix = `/extensions/${extensionId}/`;
+    if (!trimmed.startsWith(prefix)) return null;
+    if (/[\s\0\\]/.test(trimmed) || trimmed.includes("..")) return null;
+    return trimmed;
+  }
+
+  function buildHostApi(extensionId) {
+    return {
+      extensionId,
+      getCameraSnapshot: () => getCameraFrame?.() ?? null,
+      getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
+      speak: (text, opts) => aiTtsService ? aiTtsService.speak({ text, ...opts }) : Promise.resolve({ ok: false, text, synthesized: false }),
+      promptAi: (req) => aiTtsService ? aiTtsService.promptAi(req) : Promise.resolve({ ok: false, error: "AI unavailable" }),
+      ...(typeof hostHelpers.resolveCliBinary === "function" ? { resolveCliBinary: hostHelpers.resolveCliBinary } : {}),
+      ...(typeof hostHelpers.extractJsonFromText === "function" ? { extractJsonFromText: hostHelpers.extractJsonFromText } : {}),
+    };
+  }
 
   function buildContext(boardId, extensionId) {
     return {
@@ -93,6 +116,11 @@ export function createPlatformExtensionHost({
     };
   }
 
+  function toPublicMeta(entry) {
+    const { handleAction: _ha, handleRequest, init: _init, dispose: _dispose, ...meta } = entry;
+    return { ...meta, hasHttpRoutes: typeof handleRequest === "function" };
+  }
+
   function register(extension) {
     if (!extension || typeof extension.id !== "string" || !/^[\w.-]{1,64}$/.test(extension.id)) {
       throw new Error("Extension must have a valid alphanumeric id.");
@@ -100,7 +128,12 @@ export function createPlatformExtensionHost({
     if (typeof extension.handleAction !== "function") {
       throw new Error(`Extension '${extension.id}' must define handleAction(action, payload, ctx).`);
     }
-    extensions.set(extension.id, {
+    if (extension.handleRequest !== undefined && typeof extension.handleRequest !== "function") {
+      throw new TypeError(`Extension '${extension.id}' handleRequest must be a function.`);
+    }
+    const openPath = normalizeExtensionRoutePath(extension.id, extension.openPath);
+    const outputScript = normalizeExtensionRoutePath(extension.id, extension.outputScript);
+    const record = {
       id: extension.id,
       name: String(extension.name || extension.id).slice(0, 80),
       version: String(extension.version || "1.0.0").slice(0, 24),
@@ -108,37 +141,93 @@ export function createPlatformExtensionHost({
       category: String(extension.category || "general").slice(0, 32),
       actions: Array.isArray(extension.actions) ? extension.actions : [],
       handleAction: extension.handleAction,
+      handleRequest: typeof extension.handleRequest === "function" ? extension.handleRequest : null,
+      init: typeof extension.init === "function" ? extension.init : null,
+      dispose: typeof extension.dispose === "function" ? extension.dispose : null,
+      openPath,
+      outputScript,
       builtin: extension.builtin === true,
-    });
-    return extensions.get(extension.id);
-  }
-
-  async function discoverDirectory(dir = extensionsDir) {
-    if (!dir || !existsSync(dir)) return [];
-    const loaded = [];
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const indexPath = path.join(dir, entry.name, "index.mjs");
-      if (!existsSync(indexPath)) continue;
+    };
+    extensions.set(extension.id, record);
+    if (record.init) {
       try {
-        const mod = await import(pathToFileURL(indexPath).href);
-        const ext = mod.default ?? mod.extension;
-        if (ext) {
-          register({ ...ext, builtin: false });
-          loaded.push(ext.id);
-        }
+        void Promise.resolve(record.init(buildHostApi(record.id))).catch((err) => {
+          console.warn(`[platform-extensions] init failed for '${record.id}':`, err?.message || err);
+        });
       } catch (err) {
-        console.warn(`[platform-extensions] Failed to load '${entry.name}':`, err?.message || err);
+        console.warn(`[platform-extensions] init threw for '${record.id}':`, err?.message || err);
       }
     }
-    return loaded;
+    return toPublicMeta(record);
+  }
+
+  async function loadExtensionFromDir(dirPath, { expectedId = null, bustCache = false } = {}) {
+    const indexPath = path.join(dirPath, "index.mjs");
+    if (!existsSync(indexPath)) {
+      throw new Error(`Extension entrypoint not found: ${indexPath}`);
+    }
+    const moduleUrl = pathToFileURL(indexPath).href + (bustCache ? `?t=${Date.now()}` : "");
+    const mod = await import(moduleUrl);
+    const ext = mod.default ?? mod.extension;
+    if (!ext || typeof ext !== "object") {
+      throw new Error(`Extension '${path.basename(dirPath)}' did not export a default extension object.`);
+    }
+    if (expectedId && ext.id !== expectedId) {
+      throw new Error(`Extension exported id '${ext.id}', expected '${expectedId}'.`);
+    }
+    return register({ ...ext, builtin: false });
+  }
+
+  async function unregister(extensionId) {
+    const existing = extensions.get(extensionId);
+    if (!existing || existing.builtin) return false;
+    extensions.delete(extensionId);
+    if (existing.dispose) {
+      try {
+        await existing.dispose();
+      } catch (err) {
+        console.warn(`[platform-extensions] dispose failed for '${extensionId}':`, err?.message || err);
+      }
+    }
+    return true;
+  }
+
+  function discoverDirectory(dir = extensionsDir) {
+    const run = (async () => {
+      if (!dir || !existsSync(dir)) return [];
+      const loaded = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+        const dirPath = path.join(dir, entry.name);
+        const indexPath = path.join(dirPath, "index.mjs");
+        if (!existsSync(indexPath)) continue;
+        try {
+          const meta = await loadExtensionFromDir(dirPath);
+          loaded.push(meta.id);
+        } catch (err) {
+          console.warn(`[platform-extensions] Failed to load '${entry.name}':`, err?.message || err);
+        }
+      }
+      return loaded;
+    })();
+    if (dir === extensionsDir) {
+      discoveryPromise = run;
+    }
+    return run;
+  }
+
+  async function ensureDiscovered() {
+    if (discoveryPromise) {
+      await discoveryPromise.catch(() => []);
+    }
   }
 
   function list() {
-    return [...extensions.values()].map(({ handleAction, ...meta }) => meta);
+    return [...extensions.values()].map(toPublicMeta);
   }
 
   async function invoke(extensionId, action, payload, boardId) {
+    await ensureDiscovered();
     const ext = extensions.get(extensionId);
     if (!ext) {
       const err = new Error(`Unknown extension '${extensionId}'.`);
@@ -149,11 +238,46 @@ export function createPlatformExtensionHost({
     return await ext.handleAction(action, payload ?? {}, ctx);
   }
 
+  async function handleRequest(req, res, routePath = null) {
+    await ensureDiscovered();
+    const pathname = typeof routePath === "string"
+      ? routePath
+      : new URL(req.url || "/", "http://localhost").pathname;
+    const match = /^\/extensions\/([a-z0-9][a-z0-9._-]{0,63})(?:\/|$)/i.exec(pathname);
+    const extId = match?.[1] ?? null;
+    const ext = extId ? extensions.get(extId) : null;
+    if (!ext || typeof ext.handleRequest !== "function") {
+      req.resume();
+      if (!res.headersSent) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+        res.end("not found");
+      }
+      return false;
+    }
+    try {
+      await ext.handleRequest(req, res, buildHostApi(ext.id));
+      return true;
+    } catch (err) {
+      console.warn(`[platform-extensions] Request error in '${ext.id}':`, err?.message || err);
+      if (!res.headersSent) {
+        res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+        res.end("Extension error");
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+      return true;
+    }
+  }
+
   return {
     register,
+    unregister,
     discoverDirectory,
+    ensureDiscovered,
+    loadExtensionFromDir,
     list,
     invoke,
+    handleRequest,
     has: (id) => extensions.has(id),
     getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
   };
