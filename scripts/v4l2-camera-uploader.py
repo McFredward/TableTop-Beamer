@@ -689,6 +689,63 @@ def write_state_file(path: str, value: str):
         pass
 
 
+def open_stream_with_yield(
+    dev_path: str,
+    width: int,
+    height: int,
+    fps: int,
+    client,
+    claimed_native: bool,
+    should_stop=lambda: False,
+    stream_cls=V4L2Stream,
+    sleep_fn=time.sleep,
+    yield_retries: int = 12,
+    yield_interval: float = 0.3,
+):
+    """
+    Open the V4L2 MJPG stream. If /dev/video* returns EBUSY (e.g. Chromium's
+    /output/ browser fallback currently holds the camera), signal nativeActive=True
+    to the server so /output/ releases the device cleanly, then retry briefly.
+    If the device stays busy after all retries, release nativeActive=False so
+    browser fallback is never stranded.
+    """
+    stream = stream_cls(dev_path, width, height, fps)
+    try:
+        stream.open()
+        return stream, claimed_native
+    except OSError as first_exc:
+        if getattr(first_exc, "errno", 0) != errno.EBUSY:
+            raise
+        print(
+            f"[v4l2-uploader] {dev_path} busy (EBUSY) — signaling /output/ browser to yield camera.",
+            flush=True,
+        )
+        st_code, _, _ = client.post_status({"nativeActive": True, "detail": ""})
+        if st_code != 204:
+            raise
+        last_exc = first_exc
+        for _ in range(max(1, int(yield_retries))):
+            if should_stop():
+                break
+            sleep_fn(yield_interval)
+            if should_stop():
+                break
+            retry_stream = stream_cls(dev_path, width, height, fps)
+            try:
+                retry_stream.open()
+                return retry_stream, True
+            except OSError as retry_exc:
+                last_exc = retry_exc
+                if getattr(retry_exc, "errno", 0) != errno.EBUSY:
+                    client.post_status({"nativeActive": False})
+                    raise
+            except Exception:
+                client.post_status({"nativeActive": False})
+                raise
+        client.post_status({"nativeActive": False})
+        raise last_exc
+
+
 def main():
     parser = argparse.ArgumentParser(description="Zero-decode V4L2 MJPG direct camera uploader for TT-Beamer")
     parser.add_argument("--origin", required=True, help="TT-Beamer server origin, e.g. http://192.168.0.16:4173")
@@ -790,9 +847,16 @@ def main():
                     continue
 
             req_w, req_h, req_fps = choose_mjpg_mode(modes, high_res=high_res, target_fps=target_fps)
-            stream = V4L2Stream(dev_path, req_w, req_h, req_fps)
             try:
-                stream.open()
+                stream, claimed_native = open_stream_with_yield(
+                    dev_path,
+                    req_w,
+                    req_h,
+                    req_fps,
+                    client,
+                    claimed_native,
+                    should_stop=lambda: stop or not browser_still_running(),
+                )
             except Exception as exc:
                 consecutive_hw_failures += 1
                 print(f"[v4l2-uploader] Failed to open {dev_path} ({exc})", flush=True)
@@ -822,6 +886,8 @@ def main():
                     write_state_file(args.ready_file, "ready")
                 else:
                     write_state_file(args.ready_file, "ready")
+            else:
+                write_state_file(args.ready_file, "ready")
 
             opened_high_res = high_res
             next_upload_at = 0.0
@@ -909,11 +975,11 @@ def main():
                             raise RuntimeError("Camera image frozen")
 
                         # Mode switch between 4K classic board, 1080p (5-10 fps) & 720p (15-20 fps) live-track modes
-                        want_w, want_h, _ = choose_mjpg_mode(modes, high_res=high_res, target_fps=target_fps)
-                        if high_res != opened_high_res or (want_w, want_h) != (req_w, req_h):
+                        want_w, want_h, want_fps = choose_mjpg_mode(modes, high_res=high_res, target_fps=target_fps)
+                        if high_res != opened_high_res or (want_w, want_h, want_fps) != (req_w, req_h, req_fps):
                             print(
-                                f"[v4l2-uploader] Switching mode {req_w}x{req_h} (highRes={opened_high_res}) "
-                                f"-> {want_w}x{want_h} (highRes={high_res}, targetFps={target_fps})",
+                                f"[v4l2-uploader] Switching mode {req_w}x{req_h}@{req_fps} (highRes={opened_high_res}) "
+                                f"-> {want_w}x{want_h}@{want_fps} (highRes={high_res}, targetFps={target_fps})",
                                 flush=True,
                             )
                             break
