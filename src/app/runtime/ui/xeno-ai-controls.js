@@ -186,6 +186,7 @@ if (!isFinalOutput) {
   let aiPageOpen = false;
   let returnToDashboardOnClose = false;
   let draftApiKeyByProvider = Object.create(null);
+  let draftLoginCodeByProvider = Object.create(null);
   let externalProviderSlot = null;
   let xenoProviderSlot = null;
   let wizard = {
@@ -592,12 +593,10 @@ if (!isFinalOutput) {
     provHeading.textContent = "AI Model Access";
     provBox.append(provHeading);
 
-    if (isExternal) {
-      const sharedHint = document.createElement("p");
-      sharedHint.className = "settings-hint";
-      sharedHint.textContent = "Shared across TableTop Beamer — pick an existing AI subscription (Google Antigravity, Claude Code, OpenAI Codex) or enter an API key. Installation, sign-in, and verification are handled automatically.";
-      provBox.append(sharedHint);
-    }
+    const sharedHint = document.createElement("p");
+    sharedHint.className = "settings-hint";
+    sharedHint.textContent = "Shared across Nemesis AI Player and all installed Add-ons — sign in once per CLI and reuse it everywhere.";
+    provBox.append(sharedHint);
 
     if (providerData?.remoteBlocked) {
       const p = document.createElement("p");
@@ -636,6 +635,10 @@ if (!isFinalOutput) {
         externalProviderSlot.replaceChildren();
       }
       externalProviderSlot = targetEl || null;
+      if (providerData?.readiness?.ready && !wizard.userChoseStep) {
+        wizard.step = 3;
+        wizard.providerId = providerData.activeProvider;
+      }
       if (externalProviderSlot) {
         renderProviderAccessSlots();
         renderTopbarStatus();
@@ -657,6 +660,10 @@ if (!isFinalOutput) {
       if (externalProviderSlot) {
         externalProviderSlot.replaceChildren();
         externalProviderSlot = null;
+        if (providerData?.readiness?.ready && !wizard.userChoseStep) {
+          wizard.step = 3;
+          wizard.providerId = providerData.activeProvider;
+        }
         renderTopbarStatus();
         renderSettingsPanel();
       }
@@ -1786,9 +1793,11 @@ if (!isFinalOutput) {
     wizard.pollTimer = setInterval(async () => {
       if (wizard.step !== 2 || wizard.providerId !== providerId || verifyBusy) return;
       try {
+        const prev = wizard.setupState;
         const st = await apiJson(`/api/xeno-ai/providers/setup-status?providerId=${encodeURIComponent(providerId)}`);
         wizard.setupState = st;
         if (st.phase === "verified") {
+          delete draftLoginCodeByProvider[providerId];
           stopWizardPolling();
           await refreshProviderData();
           wizard.providerId = providerId;
@@ -1797,13 +1806,31 @@ if (!isFinalOutput) {
           renderTopbarStatus();
           renderSettingsPanel();
         } else if (st.phase === "authenticated") {
+          delete draftLoginCodeByProvider[providerId];
           stopWizardPolling();
           await verifyProviderNow(providerId, { activate: true, advanceToStep3: true });
         } else if (st.phase === "failed") {
           stopWizardPolling();
           renderSettingsPanel();
         } else {
-          renderSettingsPanel();
+          // Do not destroy & recreate the code input while the user is typing/pasting into it!
+          const activeEl = document.activeElement;
+          const keepCodeInput = Boolean(
+            activeEl?.matches?.("[data-xeno-login-code]")
+            && st.phase === "awaiting_login"
+            && prev?.phase === "awaiting_login"
+            && st.url === prev?.url
+            && Boolean(st.needsCodeInput) === Boolean(prev?.needsCodeInput),
+          );
+          if (keepCodeInput) {
+            const statusEl = (externalProviderSlot || settingsHost)?.querySelector("[data-xeno-login-status]");
+            if (statusEl) {
+              const elapsed = Number.isFinite(st.elapsedSec) && st.elapsedSec > 0 ? ` (${st.elapsedSec}s)` : "";
+              statusEl.textContent = `${st.message || "Waiting for sign-in to finish…"}${elapsed}`;
+            }
+          } else {
+            renderSettingsPanel();
+          }
         }
       } catch {}
     }, 1200);
@@ -1901,6 +1928,42 @@ if (!isFinalOutput) {
     const catalog = providerData.summary.catalog;
     const statuses = providerData.statuses;
 
+    const authedSubs = catalog.filter(c => c.kind === "subscription" && statuses[c.id]?.authenticated);
+    if (authedSubs.length > 0 && !providerData.readiness?.ready) {
+      const reuseCard = document.createElement("div");
+      reuseCard.className = "xeno-wizard-helper-row";
+      const txt = document.createElement("span");
+      txt.className = "settings-hint";
+      txt.textContent = `Existing CLI sign-in detected (${authedSubs.map(c => c.label).join(", ")}) — click to reuse immediately without signing in again:`;
+      reuseCard.append(txt);
+      for (const item of authedSubs) {
+        const st = statuses[item.id];
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "rd-btn rd-btn-primary xeno-inline-btn";
+        btn.textContent = `Use ${item.label}`;
+        btn.addEventListener("click", async () => {
+          if (st?.verified) {
+            await apiJson("/api/xeno-ai/providers/settings", { provider: item.id });
+            await refreshProviderData();
+            wizard.providerId = item.id;
+            wizard.step = 3;
+            wizard.userChoseStep = true;
+            renderSetupBanner();
+            renderTopbarStatus();
+            renderSettingsPanel();
+          } else {
+            wizard.providerId = item.id;
+            wizard.step = 2;
+            wizard.userChoseStep = true;
+            void verifyProviderNow(item.id, { activate: true, advanceToStep3: true });
+          }
+        });
+        reuseCard.append(btn);
+      }
+      host.append(reuseCard);
+    }
+
     const makeGroup = (heading, subtitle, items) => {
       const block = document.createElement("div");
       block.className = "xeno-wizard-group";
@@ -1933,7 +1996,7 @@ if (!isFinalOutput) {
           badge.textContent = "✓ Ready";
         } else if (st?.authenticated) {
           badge.classList.add("is-ready");
-          badge.textContent = "Signed In";
+          badge.textContent = "Signed In (Reuse)";
         } else if (item.kind === "subscription") {
           badge.textContent = st?.installed ? "Sign In" : "Auto-Setup";
         } else {
@@ -1946,9 +2009,22 @@ if (!isFinalOutput) {
         desc.textContent = item.shortDesc || "";
 
         card.append(top, desc);
-        card.addEventListener("click", () => {
+        card.addEventListener("click", async () => {
           if (item.kind === "subscription") {
-            void beginSubscriptionWizard(item.id);
+            if (st?.authenticated && st?.verified) {
+              // Already signed in & verified on this PC (e.g. via Xeno AI or Card Table): reuse instantly!
+              stopWizardPolling();
+              await apiJson("/api/xeno-ai/providers/settings", { provider: item.id });
+              await refreshProviderData();
+              wizard.providerId = item.id;
+              wizard.step = 3;
+              wizard.userChoseStep = true;
+              renderSetupBanner();
+              renderTopbarStatus();
+              renderSettingsPanel();
+            } else {
+              void beginSubscriptionWizard(item.id);
+            }
           } else {
             stopWizardPolling();
             wizard.providerId = item.id;
@@ -2270,6 +2346,7 @@ if (!isFinalOutput) {
         const elapsed = Number.isFinite(s.elapsedSec) && s.elapsedSec > 0 ? ` (${s.elapsedSec}s)` : "";
         const msg = document.createElement("p");
         msg.className = "xeno-verify-status is-checking";
+        msg.dataset.xenoLoginStatus = "1";
         msg.textContent = `${s.message || `Waiting for ${item.label} sign-in to finish…`}${elapsed}`;
         progress.append(msg);
 
@@ -2318,26 +2395,56 @@ if (!isFinalOutput) {
           codeInputRow.className = "xeno-auth-row";
           const codeInput = document.createElement("input");
           codeInput.type = "text";
-          codeInput.placeholder = "Paste the authorization code from your browser";
+          codeInput.autocomplete = "off";
+          codeInput.dataset.xenoLoginCode = "1";
+          codeInput.value = draftLoginCodeByProvider[providerId] ?? "";
+          codeInput.placeholder = "Paste authorization code (or callback URL) from your browser";
+          codeInput.addEventListener("input", () => {
+            draftLoginCodeByProvider[providerId] = codeInput.value;
+          });
           const sendBtn = document.createElement("button");
           sendBtn.type = "button";
           sendBtn.className = "rd-btn rd-btn-primary xeno-inline-btn";
           sendBtn.textContent = "Submit Code";
-          sendBtn.addEventListener("click", async () => {
-            if (!codeInput.value.trim()) return;
+          const submitCode = async () => {
+            const val = codeInput.value.trim();
+            if (!val || sendBtn.disabled) return;
             sendBtn.disabled = true;
+            sendBtn.textContent = "Signing in…";
             try {
               const res = await apiJson("/api/xeno-ai/providers/login-input", {
                 providerId,
-                code: codeInput.value.trim(),
+                code: val,
               });
               wizard.setupState = res;
-              renderSettingsPanel();
+              if (res.phase === "verified") {
+                delete draftLoginCodeByProvider[providerId];
+                stopWizardPolling();
+                await refreshProviderData();
+                wizard.providerId = providerId;
+                wizard.step = 3;
+                renderSetupBanner();
+                renderTopbarStatus();
+                renderSettingsPanel();
+              } else if (res.phase === "authenticated") {
+                delete draftLoginCodeByProvider[providerId];
+                stopWizardPolling();
+                await verifyProviderNow(providerId, { activate: true, advanceToStep3: true });
+              } else {
+                renderSettingsPanel();
+              }
             } catch (err) {
               verifyFeedback = { providerId, tone: "error", message: `Code submission failed: ${err.message}` };
               renderSettingsPanel();
             }
+          };
+          codeInput.addEventListener("keydown", e => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void submitCode();
+            }
           });
+          sendBtn.addEventListener("click", () => void submitCode());
           codeInputRow.append(codeInput, sendBtn);
           progress.append(codeInputRow);
         }

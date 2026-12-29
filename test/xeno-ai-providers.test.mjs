@@ -648,3 +648,60 @@ test("invokeGenericPrompt fails immediately instead of hanging when a subscripti
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("startSubscriptionLogin for Google Antigravity uses 'agy login --no-browser', captures OAuth URL, and forwards pasted auth code", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-agy-login-"));
+  try {
+    const store = createXenoCredentialsStore({ filePath: path.join(dir, "creds.json"), env: {} });
+    let signedIn = false;
+    const spawned = [];
+    const written = [];
+    const fakeSpawn = (bin, args, opts) => {
+      spawned.push({ bin, args, opts });
+      const ee = new EventEmitter();
+      ee.stdout = new EventEmitter();
+      ee.stderr = new EventEmitter();
+      ee.stdin = {
+        write(chunk) {
+          written.push(String(chunk));
+          signedIn = true;
+          setTimeout(() => ee.emit("exit", 0), 30);
+        },
+        end() {},
+      };
+      ee.kill = () => {};
+      setTimeout(() => {
+        ee.stdout.emit(
+          "data",
+          Buffer.from("Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?client_id=test\n\nPaste the authorization code (or full callback URL) and press Enter:\n"),
+        );
+      }, 20);
+      return ee;
+    };
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      execFn: async (bin, args) => {
+        if (!signedIn) throw new Error("Error: Please sign in to view account usage.");
+        if (args[0] === "usage") return { stdout: "Quota: 99% remaining\n", stderr: "" };
+        return { stdout: "gemini-2.5-pro\n", stderr: "" };
+      },
+      spawnFn: fakeSpawn,
+      resolveBinaryFn: async bin => (bin === "agy" ? "C:\\Users\\test\\AppData\\Local\\agy\\bin\\agy.exe" : null),
+      disableCliAutoDetect: false,
+    });
+    const loginRes = await providers.startSubscriptionLogin("antigravity-cli", { allowAutoInstall: false });
+    assert.equal(spawned.length, 1);
+    assert.deepEqual(spawned[0].args, ["login", "--no-browser"]);
+    assert.equal(spawned[0].opts.windowsHide, true);
+    assert.equal(loginRes.phase, "awaiting_login");
+    assert.equal(loginRes.url, "https://accounts.google.com/o/oauth2/auth?client_id=test");
+    assert.equal(loginRes.needsCodeInput, true);
+
+    const doneRes = await providers.submitLoginInput("antigravity-cli", "4/0A-fake-code");
+    assert.equal(written[0], "4/0A-fake-code\n");
+    assert.equal(doneRes.phase, "authenticated");
+    assert.equal(doneRes.authenticated, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

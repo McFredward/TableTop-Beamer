@@ -713,6 +713,8 @@ export function createAddonClientContext({
     offLabel = "Off",
     title = "",
     disabled = false,
+    disabledTitle = "",
+    disabledIndicator = "",
     onToggle = null,
   } = {}) {
     const btn = document.getElementById("addon-top-switch");
@@ -722,22 +724,31 @@ export function createAddonClientContext({
       return { setChecked() {}, setDisabled() {}, setLabel() {}, remove() {} };
     }
     let isChecked = Boolean(checked);
+    let isDisabled = Boolean(disabled);
+    let normalTitle = title || "";
+    let curDisabledTitle = disabledTitle || "";
+    let curDisabledIndicator = disabledIndicator || "";
     let active = true;
 
     const applyUi = () => {
       if (!active) return;
-      btn.setAttribute("aria-checked", String(isChecked));
-      if (indEl) indEl.textContent = isChecked ? onLabel : offLabel;
+      btn.disabled = isDisabled;
+      btn.setAttribute("aria-disabled", String(isDisabled));
+      btn.setAttribute("aria-checked", String(isDisabled ? false : isChecked));
+      btn.title = (isDisabled && curDisabledTitle) ? curDisabledTitle : normalTitle;
+      if (indEl) {
+        indEl.textContent = (isDisabled && curDisabledIndicator)
+          ? curDisabledIndicator
+          : (isChecked ? onLabel : offLabel);
+      }
     };
 
     if (titleEl) titleEl.textContent = label;
-    btn.title = title || "";
-    btn.disabled = Boolean(disabled);
     btn.hidden = false;
     applyUi();
 
     const handleClick = () => {
-      if (!active || btn.disabled) return;
+      if (!active || isDisabled || btn.disabled) return;
       const next = !isChecked;
       isChecked = next;
       applyUi();
@@ -759,6 +770,7 @@ export function createAddonClientContext({
       btn.removeEventListener("click", handleClick);
       btn.hidden = true;
       btn.disabled = false;
+      btn.removeAttribute("aria-disabled");
       btn.setAttribute("aria-checked", "false");
       btn.title = "";
       if (indEl) indEl.textContent = "Off";
@@ -770,14 +782,22 @@ export function createAddonClientContext({
         isChecked = Boolean(val);
         applyUi();
       },
-      setDisabled(val) {
+      setDisabled(val, opts = null) {
         if (!active) return;
-        btn.disabled = Boolean(val);
+        isDisabled = Boolean(val);
+        if (opts && typeof opts === "object") {
+          if (typeof opts.title === "string") curDisabledTitle = opts.title;
+          if (typeof opts.indicator === "string") curDisabledIndicator = opts.indicator;
+        } else if (typeof opts === "string") {
+          curDisabledTitle = opts;
+        }
+        applyUi();
       },
       setLabel(nextLabel, nextTitle) {
         if (!active) return;
         if (titleEl && typeof nextLabel === "string") titleEl.textContent = nextLabel;
-        if (typeof nextTitle === "string") btn.title = nextTitle;
+        if (typeof nextTitle === "string") normalTitle = nextTitle;
+        applyUi();
       },
       remove,
     };
