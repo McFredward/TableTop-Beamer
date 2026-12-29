@@ -157,7 +157,11 @@
     return Object.fromEntries(ctx.getBoards().map((board) => {
       // Built-in Wargame / RPG boards hide the Nemesis cluster-pads rail, so never
       // shrink or shift them right for a left cluster gutter on mobile portrait!
-      const hidesClusterRail = board.id === "wargame" || board.platform?.gameCategory === "wargame" || board.platform?.gameCategory === "rpg";
+      const hidesClusterRail = board.id === "wargame"
+        || board.platform?.gameCategory === "wargame"
+        || board.platform?.gameCategory === "rpg"
+        || board.platform?.gameCategory === "addon"
+        || Boolean(board.addonId);
       const profile = mobileProfile && !hidesClusterRail
         ? { ...ctx.BOARD_ZOOM_DEFAULT, scale: mobileProfile.scale, panX: mobileProfile.panX }
         : { ...ctx.BOARD_ZOOM_DEFAULT };

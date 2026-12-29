@@ -5,6 +5,12 @@
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  ADDON_SDK_VERSION,
+  buildVirtualAddonBoard,
+  defineAddonBoard,
+  normalizeAddonRoutePath,
+} from "./addon-sdk.mjs";
 
 export function createGenericAiTtsService({
   providers = null,
@@ -73,16 +79,12 @@ export function createPlatformExtensionHost({
   let discoveryPromise = null;
 
   function normalizeExtensionRoutePath(extensionId, rawPath) {
-    if (typeof rawPath !== "string") return null;
-    const trimmed = rawPath.trim();
-    const prefix = `/extensions/${extensionId}/`;
-    if (!trimmed.startsWith(prefix)) return null;
-    if (/[\s\0\\]/.test(trimmed) || trimmed.includes("..")) return null;
-    return trimmed;
+    return normalizeAddonRoutePath(extensionId, rawPath);
   }
 
   function buildHostApi(extensionId) {
     return {
+      sdkVersion: ADDON_SDK_VERSION,
       extensionId,
       getCameraSnapshot: () => getCameraFrame?.() ?? null,
       getAiCapabilities: () => aiTtsService?.getCapabilities?.() ?? { aiAvailable: false, ttsAvailable: false },
@@ -132,8 +134,12 @@ export function createPlatformExtensionHost({
       throw new TypeError(`Extension '${extension.id}' handleRequest must be a function.`);
     }
     const openPath = normalizeExtensionRoutePath(extension.id, extension.openPath);
-    const outputScript = normalizeExtensionRoutePath(extension.id, extension.outputScript);
+    const dashboardModule = normalizeExtensionRoutePath(extension.id, extension.dashboardModule);
+    const settingsModule = normalizeExtensionRoutePath(extension.id, extension.settingsModule);
+    const outputModule = normalizeExtensionRoutePath(extension.id, extension.outputModule ?? extension.outputScript);
+    const board = extension.board ? defineAddonBoard(extension.id, extension.board) : null;
     const record = {
+      sdkVersion: String(extension.sdkVersion || ADDON_SDK_VERSION).slice(0, 24),
       id: extension.id,
       name: String(extension.name || extension.id).slice(0, 80),
       version: String(extension.version || "1.0.0").slice(0, 24),
@@ -144,8 +150,12 @@ export function createPlatformExtensionHost({
       handleRequest: typeof extension.handleRequest === "function" ? extension.handleRequest : null,
       init: typeof extension.init === "function" ? extension.init : null,
       dispose: typeof extension.dispose === "function" ? extension.dispose : null,
+      board,
+      dashboardModule,
+      settingsModule,
+      outputModule,
       openPath,
-      outputScript,
+      outputScript: outputModule,
       builtin: extension.builtin === true,
     };
     extensions.set(extension.id, record);
@@ -226,6 +236,27 @@ export function createPlatformExtensionHost({
     return [...extensions.values()].map(toPublicMeta);
   }
 
+  function getExtensionBoards() {
+    const out = [];
+    for (const record of extensions.values()) {
+      if (!record.board) continue;
+      const virtualBoard = buildVirtualAddonBoard(toPublicMeta(record));
+      if (virtualBoard) out.push(virtualBoard);
+    }
+    return out;
+  }
+
+  function getExtensionBoard(boardId) {
+    const target = String(boardId || "").trim().toLowerCase();
+    if (!target) return null;
+    for (const record of extensions.values()) {
+      if (record.board?.id === target) {
+        return buildVirtualAddonBoard(toPublicMeta(record));
+      }
+    }
+    return null;
+  }
+
   async function invoke(extensionId, action, payload, boardId) {
     await ensureDiscovered();
     const ext = extensions.get(extensionId);
@@ -276,6 +307,8 @@ export function createPlatformExtensionHost({
     ensureDiscovered,
     loadExtensionFromDir,
     list,
+    getExtensionBoards,
+    getExtensionBoard,
     invoke,
     handleRequest,
     has: (id) => extensions.has(id),

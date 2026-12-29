@@ -1363,7 +1363,8 @@ export function createPlatformRouteHandler({
         await extensionHost.ensureDiscovered?.();
         const available = extensionInstaller ? await extensionInstaller.getAvailable() : [];
         const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
-        sendJson(res, 200, { ok: true, extensions: extensionHost.list(), available, localClient });
+        const activeBoardId = typeof getActiveBoardId === "function" ? (getActiveBoardId() || null) : null;
+        sendJson(res, 200, { ok: true, extensions: extensionHost.list(), available, localClient, activeBoardId });
         return true;
       }
       const installMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/(install|uninstall)$/.exec(routePath);

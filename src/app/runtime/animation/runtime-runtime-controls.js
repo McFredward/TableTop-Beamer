@@ -146,15 +146,21 @@
 
   const WARGAME_DISABLED_SETTINGS_TABS = new Set(["rooms", "areas", "objects"]);
 
-  function isWargameSettingsMode() {
+  function getActiveBoardObject() {
     const state = ctx.state;
     const boardId = String(state?.selectedBoard || document.getElementById("board-select")?.value || "").trim();
     const boards = typeof ctx.getBoards === "function" ? ctx.getBoards() : (Array.isArray(state?.boards) ? state.boards : []);
-    const boardObj = typeof ctx.getBoard === "function"
+    return typeof ctx.getBoard === "function"
       ? ctx.getBoard(boardId)
       : (Array.isArray(boards) ? boards.find(b => b?.id === boardId) : null);
+  }
+
+  function isWargameSettingsMode() {
+    const state = ctx.state;
+    const boardId = String(state?.selectedBoard || document.getElementById("board-select")?.value || "").trim();
+    const boardObj = getActiveBoardObject();
     const cat = String(boardObj?.platform?.gameCategory || boardObj?.gameCategory || "").trim().toLowerCase();
-    if (cat === "boardgame") return false;
+    if (cat === "boardgame" || cat === "addon" || boardObj?.addonId) return false;
     return boardId === "wargame"
       || cat === "wargame"
       || cat === "rpg"
@@ -162,24 +168,44 @@
       || Boolean(window.TT_BEAMER_PLATFORM_CONTROLS?.isWargameDockMode?.());
   }
 
+  function getModeDisabledSettingsTabs() {
+    const boardObj = getActiveBoardObject();
+    const cat = String(boardObj?.platform?.gameCategory || "").trim().toLowerCase();
+    if (cat === "addon" || boardObj?.addonId) {
+      const configured = boardObj?.platform?.addon?.board?.disabledSettingsTabs;
+      const list = Array.isArray(configured) ? configured : ["rooms", "areas", "objects", "animations"];
+      return {
+        tabs: new Set(list.filter(t => t !== "board" && t !== "addons")),
+        reason: `Not used by ${boardObj?.label || boardObj?.id || "this add-on"}`,
+      };
+    }
+    if (isWargameSettingsMode()) {
+      return {
+        tabs: WARGAME_DISABLED_SETTINGS_TABS,
+        reason: "Only used for Board Games — not needed in Wargame / RPG mode",
+      };
+    }
+    return { tabs: new Set(), reason: "" };
+  }
+
   function syncSettingsSubtabVisibility() {
     const state = ctx.state;
-    const wargameMode = isWargameSettingsMode();
+    const { tabs: disabledTabs, reason: disabledReason } = getModeDisabledSettingsTabs();
     let activeSubtab = normalizeSettingsSubtab(state.settingsSubtab);
-    if (wargameMode && WARGAME_DISABLED_SETTINGS_TABS.has(activeSubtab)) {
+    if (disabledTabs.has(activeSubtab)) {
       activeSubtab = "board";
       state.settingsSubtab = "board";
     }
     document.body.dataset.settingsSection = activeSubtab;
     for (const button of ctx.settingsSubtabButtons) {
       const tabId = normalizeSettingsSubtab(button.dataset.settingsSubtab);
-      const isModeDisabled = wargameMode && WARGAME_DISABLED_SETTINGS_TABS.has(tabId);
+      const isModeDisabled = disabledTabs.has(tabId);
       const isActive = !isModeDisabled && tabId === activeSubtab;
       button.disabled = isModeDisabled;
       button.classList.toggle("is-mode-unavailable", isModeDisabled);
       button.setAttribute("aria-disabled", isModeDisabled ? "true" : "false");
       if (isModeDisabled) {
-        button.title = "Only used for Board Games — not needed in Wargame / RPG mode";
+        button.title = disabledReason;
       } else {
         button.removeAttribute("title");
       }
@@ -203,7 +229,7 @@
   function setSettingsSubtab(nextSubtab, { persist = true } = {}) {
     const state = ctx.state;
     const normalizedNext = normalizeSettingsSubtab(nextSubtab);
-    if (isWargameSettingsMode() && WARGAME_DISABLED_SETTINGS_TABS.has(normalizedNext)) {
+    if (getModeDisabledSettingsTabs().tabs.has(normalizedNext)) {
       syncSettingsSubtabVisibility();
       return;
     }

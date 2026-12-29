@@ -1167,7 +1167,16 @@ function detectClassicDashboardContent() {
   return { hasRoomAnims, hasInsideAnims, hasOutsideAnims, hasRunningAnims };
 }
 
+function isAddonBoardActive() {
+  const cat = String(snapshot?.config?.gameCategory || "").trim().toLowerCase();
+  if (cat === "addon") return true;
+  const active = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.();
+  if (active && (active.addonId || active.platform?.gameCategory === "addon")) return true;
+  return document.body?.dataset?.addonActive === "1";
+}
+
 function shouldDockModularTools() {
+  if (isAddonBoardActive()) return false;
   if (!hasDashboardTools()) return false;
   if (activeBoardId === BUILTIN_WARGAME_ID) return true;
   const cat = String(snapshot?.config?.gameCategory || "").trim().toLowerCase();
@@ -1233,7 +1242,14 @@ function syncCameraRowLiveCameraSwitch() {
   const camModelProgress = document.getElementById("camera-model-progress");
   const dockMode = shouldDockModularTools();
 
-  if (dockMode) {
+  if (isAddonBoardActive()) {
+    if (document.body?.dataset?.platformCameraMode === "live-camera") {
+      delete document.body.dataset.platformCameraMode;
+    }
+    if (liveCamSwitch) liveCamSwitch.hidden = true;
+    if (camEffectsSwitch) camEffectsSwitch.hidden = true;
+    if (camModelProgress) camModelProgress.hidden = true;
+  } else if (dockMode) {
     if (document.body) document.body.dataset.platformCameraMode = "live-camera";
     if (camEffectsSwitch) camEffectsSwitch.hidden = true;
     if (camModelProgress) camModelProgress.hidden = true;
@@ -1266,15 +1282,19 @@ function syncCameraRowLiveCameraSwitch() {
 function syncBuiltinWargameBoardGuards() {
   const selBoard = activeBoardId || document.getElementById("board-select")?.value || "";
   const isWargame = selBoard === BUILTIN_WARGAME_ID;
+  const isAddon = isAddonBoardActive();
+  const locked = isWargame || isAddon;
   const delBtn = document.getElementById("board-delete-current");
   if (delBtn) {
-    delBtn.hidden = isWargame;
-    if (isWargame) delBtn.disabled = true;
+    delBtn.hidden = locked;
+    if (locked) delBtn.disabled = true;
   }
   const expBtn = document.getElementById("bundle-export-board");
   if (expBtn) {
-    expBtn.disabled = isWargame;
-    expBtn.title = isWargame ? "Built-in Wargame / RPG mode cannot be exported." : "";
+    expBtn.disabled = locked;
+    expBtn.title = isAddon
+      ? "Add-on boards are managed under Settings -> Add-ons."
+      : (isWargame ? "Built-in Wargame / RPG mode cannot be exported." : "");
   }
 }
 
@@ -4415,9 +4435,16 @@ function wireNewBoardWizard() {
 // ---------------------------------------------------------------------------
 
 function renderBoardModulesPanel() {
+  const panel = document.getElementById("platform-settings-panel");
   const host = document.getElementById("platform-settings-body");
   if (!host) return;
+  const activeBoard = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.();
+  const hideForAddon = isAddonBoardActive() && activeBoard?.platform?.addon?.board?.showPlatformFeatures !== true;
+  if (panel) {
+    panel.classList.toggle("modular-panel-hidden", hideForAddon);
+  }
   host.replaceChildren();
+  if (hideForAddon) return;
 
   const cfg = snapshot?.config ?? {};
   const f = activeFeatures();

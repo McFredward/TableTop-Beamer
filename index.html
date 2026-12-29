@@ -111,6 +111,7 @@
           <g class="projection-object-docks"></g>
         </svg>
       </div>
+      <div id="addon-stage-host" class="addon-stage-host" aria-label="Add-on stage" hidden></div>
       <p id="projection-object-feedback" class="projection-object-feedback" role="status" hidden></p>
       <!-- Phase 23 W2 v6: cluster rail moved OUT of #stage entirely.
            position:fixed + JS-driven sync to the stage's bounding
@@ -264,7 +265,6 @@
             <svg class="dashboard-tool-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
         </div>
-        <div id="dashboard-addons-launcher" class="dashboard-addons-launcher" aria-label="Installed add-ons" hidden></div>
         <div id="dashboard-platform-tools" class="dashboard-tool-panel dashboard-platform-tools" hidden></div>
         <div id="dashboard-projection-tools" class="dashboard-tool-panel dashboard-projection-tools" hidden>
           <button id="align-mode-button" class="rd-btn rd-btn-ghost align-mode-toggle" type="button"
@@ -423,6 +423,9 @@
 
       <section id="dashboard-modular-tools-dock" class="panel dashboard-only dashboard-modular-tools-dock modular-panel-hidden"
         data-view="dashboard" data-dashboard-zone="trigger" hidden></section>
+
+      <section id="dashboard-addon-host" class="dashboard-only dashboard-addon-host modular-panel-hidden"
+        data-view="dashboard" data-dashboard-zone="trigger" aria-label="Add-on controls" hidden></section>
 
       <section id="quick-mode-panel" class="panel dashboard-only" data-view="dashboard"
         data-dashboard-zone="trigger">
@@ -640,6 +643,9 @@
         <p class="settings-hint">Every board shares the same modular features — turn on only what this board needs.</p>
         <div id="platform-settings-body"></div>
       </section>
+
+      <section id="settings-addon-board-host" class="panel settings-only view-hidden settings-addon-board-host"
+        data-view="settings" data-settings-tab="board" hidden></section>
 
       <!-- Phase 21-2: tabbed import UX (package | image) with two-step flow. -->
       <section class="panel settings-only view-hidden" data-view="settings" data-settings-tab="objects" hidden>

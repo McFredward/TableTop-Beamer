@@ -4621,6 +4621,10 @@ function toRuntimeBoard(boardDefinition, dimensions = null) {
       roomIds: [...cluster.roomIds],
     })),
     ...(boardDefinition.metadata?.source ? { source: boardDefinition.metadata.source } : {}),
+    ...(boardDefinition.metadata?.subtitle ? { subtitle: boardDefinition.metadata.subtitle } : {}),
+    ...(boardDefinition.metadata?.addonId ? { addonId: boardDefinition.metadata.addonId } : {}),
+    ...(boardDefinition.metadata?.exportable === false ? { exportable: false } : {}),
+    ...(boardDefinition.metadata?.deletable === false ? { deletable: false } : {}),
     ...(boardDefinition.platform ? { platform: boardDefinition.platform } : {}),
     ...(boardDefinition.cameraTracks && { cameraTracks: boardDefinition.cameraTracks }),
   };
@@ -4628,6 +4632,15 @@ function toRuntimeBoard(boardDefinition, dimensions = null) {
     base.imageWidth = dimensions.width;
     base.imageHeight = dimensions.height;
     base.aspectRatio = dimensions.width / dimensions.height;
+  } else if (
+    Number.isFinite(Number(boardDefinition.metadata?.imageWidth))
+    && Number.isFinite(Number(boardDefinition.metadata?.imageHeight))
+    && Number(boardDefinition.metadata.imageWidth) > 0
+    && Number(boardDefinition.metadata.imageHeight) > 0
+  ) {
+    base.imageWidth = Number(boardDefinition.metadata.imageWidth);
+    base.imageHeight = Number(boardDefinition.metadata.imageHeight);
+    base.aspectRatio = base.imageWidth / base.imageHeight;
   }
   return base;
 }
@@ -4768,18 +4781,25 @@ async function ensureBuiltinWargameBoard() {
 // The built-in Wargame mode is always ensured so it sits directly in the board dropdown.
 async function loadBoardCatalog() {
   await ensureBuiltinWargameBoard();
+  await platformExtensionHost.ensureDiscovered?.();
   const storedBoards = await loadCanonicalBoardsFromStorage();
-  const boards = storedBoards.sort((a, b) => {
-    if (a.boardId === WARGAME_MODE_BOARD_ID) return 1;
-    if (b.boardId === WARGAME_MODE_BOARD_ID) return -1;
-    return a.boardId.localeCompare(b.boardId);
-  });
+  const storedIds = new Set(storedBoards.map(b => b.boardId));
+  const addonBoards = (platformExtensionHost.getExtensionBoards?.() || [])
+    .filter(b => b?.boardId && !storedIds.has(b.boardId));
+  const boards = [
+    ...storedBoards.sort((a, b) => {
+      if (a.boardId === WARGAME_MODE_BOARD_ID) return 1;
+      if (b.boardId === WARGAME_MODE_BOARD_ID) return -1;
+      return a.boardId.localeCompare(b.boardId);
+    }),
+    ...addonBoards.sort((a, b) => a.boardId.localeCompare(b.boardId)),
+  ];
   const runtimeBoards = await Promise.all(
     boards.map(async (board) => {
       const dims = await _resolveBoardImageDimensions(board.metadata.imageSrc);
       const rt = toRuntimeBoard(board, dims);
       if (BUILTIN_BOARD_IDS.has(board.boardId)) rt.builtin = true;
-      if (NON_EXPORTABLE_BOARD_IDS.has(board.boardId)) rt.exportable = false;
+      if (NON_EXPORTABLE_BOARD_IDS.has(board.boardId) || board.metadata?.exportable === false) rt.exportable = false;
       return rt;
     }),
   );
@@ -5589,6 +5609,10 @@ async function handleBoardDelete(req, res) {
   }
   if (BUILTIN_BOARD_IDS.has(boardId)) {
     sendJson(res, 409, { error: "cannot delete a built-in board", code: "DELETE_BUILTIN_FORBIDDEN", boardId });
+    return;
+  }
+  if (platformExtensionHost.getExtensionBoard?.(boardId)) {
+    sendJson(res, 409, { error: "Remove this add-on board under Settings -> Add-ons.", code: "DELETE_ADDON_FORBIDDEN", boardId });
     return;
   }
   const safeFileName = sanitizeBoardFileName(boardId);
@@ -7390,6 +7414,10 @@ const server = createServer(async (req, res) => {
         sendJson(res, 403, { ok: false, error: "The built-in Wargame / RPG mode cannot be exported." });
         return;
       }
+      if (platformExtensionHost.getExtensionBoard?.(safeFileName)) {
+        sendJson(res, 403, { ok: false, error: "Add-on boards cannot be exported as board packages." });
+        return;
+      }
       // Phase 26: board JSON is now self-contained — both static
       // catalog data AND live-state fields live inline. The package
       // exports the unified board verbatim; no separate boardProfile
@@ -8302,7 +8330,7 @@ function readConfiguredBoard(boardId) {
     const outer = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`), "utf8"));
     return outer?.board ?? outer;
   } catch {
-    return null;
+    return platformExtensionHost?.getExtensionBoard?.(boardId) ?? null;
   }
 }
 

@@ -7,6 +7,15 @@ import os from "node:os";
 import path from "node:path";
 import { create as createTar } from "tar";
 import { createPlatformExtensionHost } from "../src/server/platform-extensions.mjs";
+import {
+  buildVirtualAddonBoard,
+  createStaticAssetHandler,
+  defineAddon,
+  defineAddonBoard,
+  isLocalRequest,
+  validateAddonManifest,
+} from "../src/server/addon-sdk.mjs";
+import { validateAddonDirectory } from "../scripts/validate-addon.mjs";
 import { loadExtensionCatalog, normalizeCatalogEntry } from "../src/server/extension-catalog.mjs";
 import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
 import { createPlatformRouteHandler } from "../src/server/platform-routes.mjs";
@@ -515,4 +524,91 @@ test("security: static allowlist blocks extensions.local.json & extensions/, and
   assert.equal(body.ok, true);
   assert.equal(body.localClient, true);
   assert.deepEqual(body.available, []);
+});
+
+test("addon-sdk validates manifests, builds virtual boards, serves safe static assets, and rejects unscoped CSS", async () => {
+  const manifest = defineAddon({
+    id: "mtg-companion",
+    name: "MTG Companion",
+    description: "Board-integrated card game add-on",
+    board: {
+      id: "mtg-companion",
+      name: "MTG Companion",
+      subtitle: "Card game",
+      aspectRatio: [16, 9],
+      disabledSettingsTabs: ["rooms", "areas", "objects", "animations"],
+    },
+    dashboardModule: "/extensions/mtg-companion/addon-client.js",
+    outputModule: "/extensions/mtg-companion/output.js",
+    handleAction: async () => ({ ok: true }),
+  });
+
+  const check = validateAddonManifest(manifest);
+  assert.equal(check.ok, true);
+  assert.equal(manifest.board.id, "mtg-companion");
+  assert.deepEqual(manifest.board.disabledSettingsTabs, ["rooms", "areas", "objects", "animations"]);
+
+  // Virtual board synthesized cleanly in memory
+  const vboard = buildVirtualAddonBoard(manifest);
+  assert.equal(vboard.boardId, "mtg-companion");
+  assert.equal(vboard.metadata.addonId, "mtg-companion");
+  assert.equal(vboard.metadata.exportable, false);
+  assert.equal(vboard.metadata.deletable, false);
+  assert.equal(vboard.platform.gameCategory, "addon");
+  assert.equal(vboard.platform.addon.dashboardModule, "/extensions/mtg-companion/addon-client.js");
+
+  // Extension host exposes virtual boards cleanly
+  const host = createPlatformExtensionHost({ platformService: {}, getBoard: () => null });
+  host.register(manifest);
+  assert.equal(host.getExtensionBoards().length, 1);
+  assert.equal(host.getExtensionBoard("mtg-companion")?.boardId, "mtg-companion");
+  assert.equal(host.getExtensionBoard("unknown"), null);
+
+  // isLocalRequest blocks proxied and remote addresses
+  assert.equal(isLocalRequest({ socket: { remoteAddress: "127.0.0.1" }, headers: {} }), true);
+  assert.equal(isLocalRequest({ socket: { remoteAddress: "127.0.0.1" }, headers: { "x-forwarded-for": "10.0.0.5" } }), false);
+  assert.equal(isLocalRequest({ socket: { remoteAddress: "192.168.0.12" }, headers: {} }), false);
+
+  // createStaticAssetHandler serves allowed files and rejects traversal / server files
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-sdk-val-"));
+  try {
+    const pageDir = path.join(tmpDir, "page");
+    await mkdir(pageDir, { recursive: true });
+    await writeFile(path.join(pageDir, "addon-client.js"), "export function mount() {}\n", "utf8");
+    await writeFile(path.join(pageDir, "addon-bad.css"), "body { background: red; }\n.panel { color: blue; }\n", "utf8");
+    await writeFile(path.join(tmpDir, "index.mjs"), `
+      export default {
+        id: "sdk-test",
+        name: "SDK Test",
+        board: { id: "sdk-test", name: "SDK Test" },
+        dashboardModule: "/extensions/sdk-test/addon-client.js",
+        async handleAction() { return {}; },
+      };
+    `, "utf8");
+
+    const handler = createStaticAssetHandler({
+      baseUrl: "/extensions/sdk-test/",
+      rootDir: pageDir,
+    });
+    const okRes = createFakeRes();
+    await handler(createFakeReq({ url: "/extensions/sdk-test/addon-client.js" }), okRes);
+    assert.equal(okRes.statusCode, 200);
+
+    const blockedRes = createFakeRes();
+    await handler(createFakeReq({ url: "/extensions/sdk-test/../index.mjs" }), blockedRes);
+    assert.equal(blockedRes.statusCode, 404);
+
+    // Validator MUST reject unscoped `body` and `.panel` CSS!
+    const badResult = await validateAddonDirectory(tmpDir);
+    assert.equal(badResult.ok, false);
+    assert.ok(badResult.errors.some(e => e.includes("Unscoped `body`")));
+    assert.ok(badResult.errors.some(e => e.includes("Unscoped `.panel`")));
+
+    // Fix CSS to scoped selector -> validator passes cleanly
+    await writeFile(path.join(pageDir, "addon-bad.css"), ".ttb-addon-sdk-test .box { color: var(--c-text); }\n", "utf8");
+    const goodResult = await validateAddonDirectory(tmpDir);
+    assert.equal(goodResult.ok, true, goodResult.errors.join("; "));
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
 });

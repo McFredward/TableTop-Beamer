@@ -291,6 +291,11 @@
     if (isActualSwitch) {
       window.TT_BEAMER_PLATFORM_CONTROLS?.onBoardChanged?.(board.id);
     }
+    try {
+      window.dispatchEvent(new CustomEvent("ttb:board-changed", {
+        detail: { boardId: board.id, board, isActualSwitch, reason },
+      }));
+    } catch { /* ignore listener errors */ }
     // Persist the active board id in localStorage so a
     // page reload lands on whatever the user last had open (falling
     // back to the first available board if that id no longer exists).
@@ -411,6 +416,8 @@
     emitBoardLayoutContextMutation,
     shouldPreserveLifecycleStatusFeedback,
     switchBoard,
+    getActiveBoardId: () => ctx?.state?.boardId || "",
+    getActiveBoard: () => (ctx?.state?.boardId ? ctx.getBoard?.(ctx.state.boardId) : null),
     // Phase 28 B1: exported so other modules / future tests can dry-run the
     // auto-load behavior without going through switchBoard.
     autoLoadRememberedProjectionProfile,

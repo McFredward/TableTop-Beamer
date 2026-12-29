@@ -80,6 +80,7 @@
     }
 
     for (const entry of ctx.settingsViewGroups) {
+      if (expectSettings && entry.classList.contains("modular-panel-hidden")) continue;
       const belongsToSection = !entry.dataset.settingsTab ||
         entry.dataset.settingsTab.split(/\s+/).includes(ctx.state.settingsSubtab ?? "board");
       if (isViewGroupVisible(entry) !== (expectSettings && belongsToSection)) {
