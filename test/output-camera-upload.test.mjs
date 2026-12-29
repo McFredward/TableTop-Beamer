@@ -159,3 +159,52 @@ test("same-PC Windows/Linux loopback camera mode (127.0.0.1 / ::1 / same-host LA
   assert.equal(camera.snapshot().localMode, true);
   assert.equal(camera.latestFrame().jpeg, jpeg);
 });
+
+test("native Linux V4L2 uploader claims nativeActive, disables browser capture, and releases cleanly on exit or TTL expiry", async () => {
+  const camera = createOutputCameraUpload({ address, staleMs: 60, nativeUploaderTtlMs: 80 });
+
+  // Initially browser capture is enabled
+  assert.deepEqual(camera.config(request(address)), { enabled: true, fps: 10, highRes: false });
+  assert.equal(camera.snapshot().nativeUploader, false);
+
+  // Native uploader claims nativeActive via output-status
+  const claim = await camera.reportStatus(
+    request(address, { "content-type": "application/json", "x-camera-uploader": "native" }),
+    async () => Buffer.from(JSON.stringify({ nativeActive: true, detail: "" })),
+  );
+  assert.equal(claim.code, 204);
+  assert.equal(claim.nativeTransition, true);
+  assert.equal(camera.snapshot().nativeUploader, true);
+
+  // Browser client sees enabled:false + nativeActive:true, while native client still sees enabled:true
+  assert.deepEqual(camera.config(request(address)), { enabled: false, nativeActive: true, fps: 10, highRes: false });
+  assert.deepEqual(camera.config(request(address, { "x-camera-uploader": "native" })), { enabled: true, fps: 10, highRes: false });
+
+  // Browser upload during native mode receives X-Camera-Native-Active: 1 so Chromium yields /dev/video0
+  const browserUp = await camera.upload(request(address), async () => jpeg);
+  assert.equal(browserUp.code, 204);
+  assert.equal(browserUp.headers["X-Camera-Native-Active"], "1");
+
+  // Native frame upload refreshes nativeActive without setting X-Camera-Native-Active on itself
+  const nativeUp = await camera.upload(request(address, { "x-camera-uploader": "native" }), async () => jpeg);
+  assert.equal(nativeUp.code, 204);
+  assert.equal(nativeUp.headers["X-Camera-Native-Active"], undefined);
+
+  // Explicit nativeActive:false immediately restores browser fallback
+  const release = await camera.reportStatus(
+    request(address, { "content-type": "application/json", "x-camera-uploader": "native" }),
+    async () => Buffer.from(JSON.stringify({ nativeActive: false })),
+  );
+  assert.equal(release.code, 204);
+  assert.equal(release.nativeTransition, true);
+  assert.deepEqual(camera.config(request(address)), { enabled: true, fps: 10, highRes: false });
+  assert.equal(camera.snapshot().nativeUploader, false);
+
+  // Unclean native uploader crash expires automatically via TTL so browser fallback takes over
+  const nativeUp2 = await camera.upload(request(address, { "x-camera-uploader": "native" }), async () => jpeg);
+  assert.equal(nativeUp2.nativeTransition, true);
+  assert.equal(camera.config(request(address)).enabled, false);
+  await sleep(95);
+  assert.equal(camera.config(request(address)).enabled, true);
+  assert.equal(camera.snapshot().nativeUploader, false);
+});

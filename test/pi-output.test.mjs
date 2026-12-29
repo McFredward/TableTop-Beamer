@@ -416,6 +416,19 @@ test("setup-pi-output.sh, pi-output.mjs, and output-camera.js support Raspberry 
   assert.match(outputCamSrc, /lateBitmap\?\.close\?\.\(\)/);
   assert.match(outputCamSrc, /OPEN_STREAM_TIMEOUT_MS/);
   assert.match(outputCamSrc, /tt-beamer:camera-config-changed/);
+  assert.match(outputCamSrc, /scheduleNativeFallbackCheck/);
+
+  // Verify browser OffscreenCanvas encoder uses CPU-backed willReadFrequently:true to avoid
+  // Pi 5 gpu-process glReadPixels stalls during 4K convertToBlob().
+  const workerSrc = await readFile(join(process.cwd(), "src/app/runtime/output-receiver/output-camera-encode.worker.js"), "utf8");
+  assert.match(workerSrc, /willReadFrequently:\s*true/);
+  assert.match(workerSrc, /X-Camera-Native-Active/);
+
+  // Verify setup-pi-output.sh integrates native V4L2 MJPG uploader with safe stop/sync/start lifecycle
+  assert.match(script, /v4l2-camera-uploader\.py/);
+  assert.match(script, /stop_v4l2_uploader/);
+  assert.match(script, /sync_v4l2_uploader/);
+  assert.match(script, /start_v4l2_uploader/);
 });
 
 test("Live server E2E: same-PC /output/ + camera pairing notifies open /output/ WS, accepts 4K upload, and enables auto-calibration", async (t) => {
@@ -586,6 +599,15 @@ test("Live server E2E: same-PC /output/ + camera pairing notifies open /output/ 
   assert.match(psText, /--unsafely-treat-insecure-origin-as-secure=/);
   assert.match(psText, /--autoplay-policy=no-user-gesture-required/);
   assert.match(psText, /\/api\/camera\/pair/);
+
+  // 9. Native Linux V4L2 MJPG uploader script is served cleanly with text/plain MIME and no-cache
+  const pyRes = await fetch(`${base}/scripts/v4l2-camera-uploader.py`);
+  assert.equal(pyRes.status, 200);
+  assert.match(pyRes.headers.get("content-type") || "", /text\/plain/i);
+  const pyText = await pyRes.text();
+  assert.match(pyText, /^#!\/usr\/bin\/env python3\n/);
+  assert.match(pyText, /STANDARD_MJPEG_DHT/);
+  assert.match(pyText, /X-Camera-Uploader/);
 });
 
 test("Output & camera tabbed dialog selects the right initial tab, formats live status summary, and exposes all 3 setup tabs", async () => {

@@ -8,6 +8,10 @@ profile_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chromium-tt-beamer-output"
 saved_origin_file="$data_dir/server"
 audio_binding_file="$data_dir/audio-route"
 camera_info_file="$data_dir/camera-usb-info.json"
+v4l2_script="$data_dir/v4l2-camera-uploader.py"
+v4l2_pid_file="$data_dir/v4l2-camera-uploader.pid"
+v4l2_ready_file="$data_dir/v4l2-camera.ready"
+browser_pid_file="$data_dir/browser.pid"
 launcher="$data_dir/setup-pi-output.sh"
 
 fail() {
@@ -807,7 +811,82 @@ PY
   fi
 }
 
+stop_v4l2_uploader() {
+  local up_pid="" attempt
+  if [[ -r $v4l2_pid_file ]]; then
+    up_pid=$(tr -dc '0-9' <"$v4l2_pid_file" 2>/dev/null || true)
+  fi
+  if [[ -n $up_pid ]] && kill -0 "$up_pid" 2>/dev/null; then
+    kill -TERM "$up_pid" 2>/dev/null || true
+    for attempt in {1..15}; do
+      kill -0 "$up_pid" 2>/dev/null || break
+      sleep 0.15
+    done
+    kill -KILL "$up_pid" 2>/dev/null || true
+  fi
+  rm -f -- "$v4l2_pid_file" "$v4l2_ready_file" 2>/dev/null || true
+}
+
+v4l2_uploader_active_or_fallback() {
+  local up_pid=""
+  if [[ -r $v4l2_pid_file ]]; then
+    up_pid=$(tr -dc '0-9' <"$v4l2_pid_file" 2>/dev/null || true)
+    if [[ -n $up_pid ]] && kill -0 "$up_pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  if [[ -r $v4l2_ready_file ]] && grep -qx 'fallback' "$v4l2_ready_file" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+sync_v4l2_uploader() {
+  mkdir -p "$data_dir"
+  local tmp
+  tmp=$(mktemp "$data_dir/.v4l2-uploader.XXXXXX" 2>/dev/null) || return 0
+  if curl -fsS --connect-timeout 2 --max-time 4 "$origin/scripts/v4l2-camera-uploader.py" 2>/dev/null \
+      | tr -d '\r' > "$tmp" \
+      && [[ -s $tmp ]] \
+      && head -n 1 "$tmp" | grep -q '^#!/usr/bin/env python3$' \
+      && python3 -m py_compile "$tmp" 2>/dev/null; then
+    chmod 700 "$tmp" 2>/dev/null || true
+    mv -f -- "$tmp" "$v4l2_script"
+    return 0
+  fi
+  rm -f -- "$tmp" 2>/dev/null || true
+}
+
+start_v4l2_uploader() {
+  local watch_pid=${1:-} attempt up_pid state
+  [[ -r $v4l2_script ]] || return 0
+  stop_v4l2_uploader
+  rm -f -- "$v4l2_ready_file" 2>/dev/null || true
+  local args=(--origin "$origin" --pid-file "$v4l2_pid_file" --ready-file "$v4l2_ready_file")
+  if [[ -n $watch_pid ]]; then
+    args+=(--browser-pid "$watch_pid")
+  else
+    rm -f -- "$browser_pid_file" 2>/dev/null || true
+    args+=(--browser-pid-file "$browser_pid_file")
+  fi
+  nohup python3 "$v4l2_script" "${args[@]}" </dev/null >"$data_dir/v4l2-camera.log" 2>&1 &
+  up_pid=$!
+  # Wait up to 2.5s for native V4L2 MJPG capture to claim the camera (or exit with code 3 fallback)
+  # BEFORE launching Chromium so VideoCaptureService never opens /dev/video0 at 4K@30fps.
+  for attempt in {1..25}; do
+    if [[ -r $v4l2_ready_file ]]; then
+      state=$(tr -d '\r\n' <"$v4l2_ready_file" 2>/dev/null || true)
+      if [[ $state == ready || $state == fallback ]]; then
+        break
+      fi
+    fi
+    kill -0 "$up_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+}
+
 release_stale_camera_holders() {
+  stop_v4l2_uploader
   local dev holders pid comm
   for dev in /dev/video*; do
     [[ -c $dev ]] || continue
@@ -1419,6 +1498,7 @@ if [[ $mode == remote ]]; then
     $profile_command == *"--kiosk "*"$origin/output/"* &&
     $profile_command == *"--password-store=basic"* && $profile_command == *"--autoplay-policy=no-user-gesture-required"* ]] &&
     { [[ -z $audio_sink ]] || grep -Fxq -- "$profile_pid $audio_sink" "$audio_binding_file" 2>/dev/null; } &&
+    v4l2_uploader_active_or_fallback &&
     camera_permission check; then
     disable_camera_usb_autosuspend
     printf 'Camera: ready streaming\n'
@@ -1426,6 +1506,7 @@ if [[ $mode == remote ]]; then
   fi
 
   had_running_browser=false
+  stop_v4l2_uploader
   if [[ -n $profile_pid ]]; then
     had_running_browser=true
     kill -TERM "$profile_pid" || fail "Could not close the previous TT-Beamer output window."
@@ -1454,9 +1535,12 @@ if [[ $mode == remote ]]; then
   heal_usb_camera "$force_camera_reset"
   camera_permission allow || fail "Could not grant the TT-Beamer site camera access in its Chromium profile."
   mkdir -p "$data_dir"
+  sync_v4l2_uploader
+  start_v4l2_uploader
   nohup "$browser" "${browser_args[@]}" \
     --kiosk "$origin/output/" </dev/null >"$data_dir/browser.log" 2>&1 &
   browser_pid=$!
+  printf '%s\n' "$browser_pid" > "$browser_pid_file"
   sleep 1
   kill -0 "$browser_pid" 2>/dev/null || fail "Browser did not stay open on the Linux desktop."
   printf '%s %s\n' "$browser_pid" "$audio_sink" > "$audio_binding_file"
@@ -1468,7 +1552,10 @@ enable_hdmi
 disable_wifi_power_save
 prepare_hdmi_audio
 if [[ $mode == kiosk ]]; then
+  stop_v4l2_uploader
   heal_usb_camera false >/dev/null 2>&1 || true
+  sync_v4l2_uploader
+  start_v4l2_uploader "$$"
   exec "$browser" "${browser_args[@]}" --kiosk "$origin/output/"
 fi
 
@@ -1507,6 +1594,8 @@ while kill -0 "$browser_pid" 2>/dev/null; do
     # Allow Chromium to save the permission in this profile before reopening it.
     sleep 2
     stop_setup_browser
+    sync_v4l2_uploader
+    start_v4l2_uploader "$$"
     exec "$browser" "${browser_args[@]}" --kiosk "$origin/output/"
   fi
   sleep 2

@@ -265,6 +265,7 @@ export async function bootOutputCamera() {
   let active;
   let timer;
   let retryTimer;
+  let nativeFallbackTimer;
   let retryDelayMs = INITIAL_RETRY_MS;
   let restartOnShow = false;
   let waitingForDevice = false;
@@ -276,8 +277,25 @@ export async function bootOutputCamera() {
     }
   }
 
+  function clearNativeFallbackTimer() {
+    if (nativeFallbackTimer) {
+      clearTimeout(nativeFallbackTimer);
+      nativeFallbackTimer = null;
+    }
+  }
+
+  function scheduleNativeFallbackCheck() {
+    clearNativeFallbackTimer();
+    if (document.hidden) return;
+    nativeFallbackTimer = setTimeout(() => {
+      nativeFallbackTimer = null;
+      if (!document.hidden && !configEnabled) void syncOutputCameraConfig();
+    }, 15_000);
+  }
+
   function stopCameraCapture() {
     clearRetryTimer();
+    clearNativeFallbackTimer();
     clearTimeout(timer);
     if (active) {
       active.abort();
@@ -389,7 +407,7 @@ export async function bootOutputCamera() {
         let identicalFingerprintCount = 0;
         let identicalFingerprintSince = 0;
         // Cache-bust worker URL so Pi Chromium always runs the matching encoder worker after updates!
-        const spawnEncoderWorker = () => new Worker(new URL("./output-camera-encode.worker.js?v=6", import.meta.url), { type: "module" });
+        const spawnEncoderWorker = () => new Worker(new URL("./output-camera-encode.worker.js?v=7", import.meta.url), { type: "module" });
         worker = spawnEncoderWorker();
         signal.addEventListener("abort", () => {
           clearTimeout(timer);
@@ -472,7 +490,15 @@ export async function bootOutputCamera() {
               const encodeOpts = classicLowFps
                 ? { maxWidth: 0, quality: 0.76 }
                 : (currentFps >= 12 ? { maxWidth: 1280, quality: 0.70 } : { maxWidth: 1600, quality: 0.74 });
-              const { bytes, status: httpStatus, fingerprint, serverFrozen, error, nextFps, nextHighRes, timedOut, workerError } = await sendFrame(worker, frame, encodeOpts, signal);
+              const { bytes, status: httpStatus, fingerprint, serverFrozen, nativeActive, error, nextFps, nextHighRes, timedOut, workerError } = await sendFrame(worker, frame, encodeOpts, signal);
+              if (nativeActive) {
+                // Native Linux V4L2 MJPG uploader took over: yield /dev/video0 immediately so
+                // Chromium's VideoCaptureService shuts down and stops decoding 4K@30fps!
+                configEnabled = false;
+                stopCameraCapture();
+                scheduleNativeFallbackCheck();
+                return;
+              }
               if (timedOut || workerError) {
                 // Recycle the stalled encoder worker cleanly without touching the live USB camera track!
                 try { worker.terminate(); } catch {}
@@ -587,11 +613,13 @@ export async function bootOutputCamera() {
     try {
       const cfg = await fetchOutputCameraConfig();
       const nextEnabled = Boolean(cfg?.enabled);
+      const nativeActive = Boolean(cfg?.nativeActive);
       if (nextEnabled) {
         currentFps = Math.max(1, Math.min(MAX_UPLOAD_FPS, Number(cfg.fps) || currentFps || 10));
         serverHighRes = Boolean(cfg.highRes);
       }
       if (nextEnabled && !configEnabled) {
+        clearNativeFallbackTimer();
         configEnabled = true;
         retryDelayMs = INITIAL_RETRY_MS;
         lastReportedKey = null;
@@ -599,6 +627,11 @@ export async function bootOutputCamera() {
       } else if (!nextEnabled && configEnabled) {
         configEnabled = false;
         stopCameraCapture();
+        if (nativeActive) scheduleNativeFallbackCheck();
+      } else if (!nextEnabled && nativeActive) {
+        scheduleNativeFallbackCheck();
+      } else {
+        clearNativeFallbackTimer();
       }
     } catch {}
   }
@@ -625,6 +658,7 @@ export async function bootOutputCamera() {
   });
   window.addEventListener("pagehide", () => {
     clearRetryTimer();
+    clearNativeFallbackTimer();
     restartOnShow = Boolean(active);
     active?.abort();
     active = null;

@@ -174,6 +174,7 @@ let cameraObservationViews = 0;
 process.on("exit", () => managedVision.stop());
 const cameraPairing = createCameraPairing({ file: PAIRED_CAMERA_PATH, setAddress: outputCamera.setAddress });
 const PI_LAUNCHER_ROUTE = "/scripts/setup-pi-output.sh";
+const V4L2_UPLOADER_ROUTE = "/scripts/v4l2-camera-uploader.py";
 const WIN_LAUNCHER_ROUTE = "/scripts/setup-windows-output.ps1";
 const piOutput = createPiOutput({
   stateFile: path.join(ROOT_DIR, "config", "runtime-output-pi.json"),
@@ -3743,6 +3744,7 @@ const MIME_TYPES = {
   ".aac":  "audio/aac",
   ".m4a":  "audio/mp4",
   ".sh":   "text/plain; charset=utf-8",
+  ".py":   "text/plain; charset=utf-8",
   ".ps1":  "text/plain; charset=utf-8",
 };
 
@@ -5864,8 +5866,8 @@ async function handleStaticFile(req, res, routePath) {
       headers["cache-control"] = "no-cache";
     }
 
-    if (routePath === PI_LAUNCHER_ROUTE || routePath === WIN_LAUNCHER_ROUTE) {
-      const launcher = routePath === PI_LAUNCHER_ROUTE
+    if (routePath === PI_LAUNCHER_ROUTE || routePath === V4L2_UPLOADER_ROUTE || routePath === WIN_LAUNCHER_ROUTE) {
+      const launcher = (routePath === PI_LAUNCHER_ROUTE || routePath === V4L2_UPLOADER_ROUTE)
         ? await readPiLauncher(resolvedPath)
         : await readFile(resolvedPath);
       res.writeHead(200, { ...headers, "content-length": String(launcher.length), "cache-control": "no-cache" });
@@ -6580,13 +6582,18 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && routePath === "/api/camera/output-status") {
-      const { code, error, headers, report } = await outputCamera.reportStatus(req, readRawBody);
+      const { code, error, headers, report, nativeTransition } = await outputCamera.reportStatus(req, readRawBody);
       if (res.destroyed) return;
       if (error) {
         req.resume();
         sendJson(res, code, { error });
       } else {
         res.writeHead(204, headers ?? undefined).end();
+        if (nativeTransition) {
+          for (const { role, socket } of liveClients.values()) {
+            if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
+          }
+        }
         const errText = `${report?.errorName || ""} ${report?.detail || ""}`;
         if (report?.detail || report?.errorName) {
           console.warn(
@@ -6631,13 +6638,18 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && routePath === "/api/camera/frame") {
-      const { code, error, headers, frozen } = await outputCamera.upload(req, readRawBody);
+      const { code, error, headers, frozen, nativeTransition } = await outputCamera.upload(req, readRawBody);
       if (res.destroyed) return;
       if (error) {
         req.resume();
         sendJson(res, code, { error });
       } else {
         res.writeHead(code || 204, headers ?? undefined).end();
+        if (nativeTransition) {
+          for (const { role, socket } of liveClients.values()) {
+            if (role === "final-output" && !socket.destroyed) sendLiveSocketMessage(socket, { type: "camera-config-changed" });
+          }
+        }
         if (!frozen) {
           piOutput.noteCameraHealthy();
         }

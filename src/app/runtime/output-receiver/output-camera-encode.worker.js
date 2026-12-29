@@ -7,10 +7,13 @@ async function encode(bitmap, maxWidth = 0, quality = 0.76) {
     const scale = maxWidth > 0 && bitmap.width > maxWidth ? (maxWidth / bitmap.width) : 1;
     const w = Math.max(64, Math.round(bitmap.width * scale));
     const h = Math.max(64, Math.round(bitmap.height * scale));
-    // Recreate OffscreenCanvas when dimensions change so Pi Chromium GPU/Skia 2D context never corrupts!
+    // Recreate OffscreenCanvas when dimensions change so Pi Chromium GPU/Skia 2D context never corrupts.
+    // willReadFrequently: true keeps the 2D canvas CPU-backed instead of GPU-backed, preventing
+    // Chromium's gpu-process from stalling VizCompositor for 67-117 ms on a 33 MB 4K glReadPixels
+    // readback during convertToBlob() (which froze HDMI video playback every ~1s on Raspberry Pi 5).
     if (!canvas || !context || canvas.width !== w || canvas.height !== h) {
       canvas = new OffscreenCanvas(w, h);
-      context = canvas.getContext("2d", { alpha: false });
+      context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
     }
     context.drawImage(bitmap, 0, 0, w, h);
     return await canvas.convertToBlob({ type: "image/jpeg", quality });
@@ -64,11 +67,13 @@ self.onmessage = async ({ data }) => {
     const rawFps = response.headers.get("X-Camera-Target-Fps");
     const rawHighRes = response.headers.get("X-Camera-High-Res");
     const serverFrozen = response.headers.get("X-Camera-Frozen") === "1";
+    const nativeActive = response.headers.get("X-Camera-Native-Active") === "1";
     self.postMessage({
       bytes: jpeg.size,
       status: response.status,
       fingerprint,
       serverFrozen,
+      nativeActive,
       error: response.ok ? null : `Camera upload returned HTTP ${response.status}`,
       ...(rawFps !== null ? { nextFps: Number(rawFps) } : {}),
       ...(rawHighRes !== null ? { nextHighRes: rawHighRes === "1" } : {}),

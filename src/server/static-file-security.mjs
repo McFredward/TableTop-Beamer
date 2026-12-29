@@ -88,6 +88,7 @@ export function resolvePublicStaticFile(urlValue, routePath, {
     ["/vendor/calibration-opencv.js", path.join(resolvedRoot, "node_modules", "@techstark", "opencv-js", "dist", "opencv.js")],
     ["/vendor/polygon-clipping.js", path.join(resolvedRoot, "node_modules", "polygon-clipping", "dist", "polygon-clipping.umd.min.js")],
     ["/scripts/setup-pi-output.sh", path.join(resolvedRoot, "scripts", "setup-pi-output.sh")],
+    ["/scripts/v4l2-camera-uploader.py", path.join(resolvedRoot, "scripts", "v4l2-camera-uploader.py")],
     ["/scripts/setup-windows-output.ps1", path.join(resolvedRoot, "scripts", "setup-windows-output.ps1")],
     ["/src/app.js", path.join(resolvedRoot, "src", "app.js")],
     ["/src/styles.css", path.join(resolvedRoot, "src", "styles.css")],

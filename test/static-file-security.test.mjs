@@ -85,6 +85,7 @@ test("resolvePublicStaticFile enforces strict allowlist and blocks secrets, logs
     ["/vendor/calibration-opencv.js", path.join(ROOT, "node_modules", "@techstark", "opencv-js", "dist", "opencv.js")],
     ["/vendor/polygon-clipping.js", path.join(ROOT, "node_modules", "polygon-clipping", "dist", "polygon-clipping.umd.min.js")],
     ["/scripts/setup-pi-output.sh", path.join(ROOT, "scripts", "setup-pi-output.sh")],
+    ["/scripts/v4l2-camera-uploader.py", path.join(ROOT, "scripts", "v4l2-camera-uploader.py")],
     ["/scripts/setup-windows-output.ps1", path.join(ROOT, "scripts", "setup-windows-output.ps1")],
     ["/config/global-defaults.json", path.join(ROOT, "config", "global-defaults.json")],
     ["/config/boards/assets/board.jpg", path.join(ROOT, "config", "boards", "assets", "board.jpg")],

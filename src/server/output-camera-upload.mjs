@@ -53,6 +53,7 @@ export function createOutputCameraUpload({
   defaultHighRes = false,
   frozenFrameCount = DEFAULT_FROZEN_FRAME_COUNT,
   frozenWindowMs = DEFAULT_FROZEN_WINDOW_MS,
+  nativeUploaderTtlMs = 12_000,
 } = {}) {
   let ipv4;
   let addressRevision = 0;
@@ -77,6 +78,10 @@ export function createOutputCameraUpload({
   let identicalFrameCount = 0;
   let identicalSince = 0;
   let frozen = false;
+  let nativeUploaderUntil = 0;
+
+  const isNativeUploaderHeader = (req) => String(req?.headers?.["x-camera-uploader"] || "").toLowerCase() === "native";
+  const isNativeUploaderActive = () => nativeUploaderUntil > performance.now();
 
   function setTargetFps(fps) {
     const n = Math.round(Number(fps));
@@ -112,6 +117,7 @@ export function createOutputCameraUpload({
     identicalFrameCount = 0;
     identicalSince = 0;
     frozen = false;
+    nativeUploaderUntil = 0;
   }
   setAddress(address);
 
@@ -154,6 +160,7 @@ export function createOutputCameraUpload({
     if (pending) return { code: 429, error: "A camera frame is being received" };
 
     pending = true;
+    const isNative = isNativeUploaderHeader(req);
     const revision = addressRevision;
     const timeout = setTimeout(() => req.destroy(), effectiveStaleMs());
     timeout.unref();
@@ -163,6 +170,12 @@ export function createOutputCameraUpload({
       const dimensions = jpegDimensions(jpeg);
       if (jpeg.length !== length || !dimensions) return { code: 400, error: "Invalid camera JPEG" };
       const arrival = performance.now();
+      let nativeTransition = false;
+      if (isNative) {
+        const wasNative = isNativeUploaderActive();
+        nativeUploaderUntil = arrival + Math.max(effectiveStaleMs(), nativeUploaderTtlMs);
+        nativeTransition = !wasNative;
+      }
       const digest = createHash("sha1").update(jpeg).digest("hex");
       if (digest === lastFrameHash) {
         identicalFrameCount += 1;
@@ -181,11 +194,13 @@ export function createOutputCameraUpload({
         return {
           code: 204,
           frozen: true,
+          nativeTransition,
           headers: {
             "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
             "X-Camera-High-Res": highResMode ? "1" : "0",
             "X-Camera-Frozen": "1",
             ...(healing ? { "X-Camera-Healing": "1" } : {}),
+            ...(!isNative && isNativeUploaderActive() ? { "X-Camera-Native-Active": "1" } : {}),
           },
         };
       }
@@ -218,9 +233,11 @@ export function createOutputCameraUpload({
       return {
         code: 204,
         frozen: false,
+        nativeTransition,
         headers: {
           "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
           "X-Camera-High-Res": highResMode ? "1" : "0",
+          ...(!isNative && isNativeUploaderActive() ? { "X-Camera-Native-Active": "1" } : {}),
         },
       };
     } catch {
@@ -238,19 +255,29 @@ export function createOutputCameraUpload({
       return { code: 403, error: "Camera status update is not allowed for this client" };
     }
     try {
+      const isNative = isNativeUploaderHeader(req);
       const raw = await readRawBody(req, { maxBytes: 1024 });
       const parsed = JSON.parse(raw.toString("utf8"));
+      let nativeTransition = false;
+      if (isNative && typeof parsed?.nativeActive === "boolean") {
+        const wasNative = isNativeUploaderActive();
+        nativeUploaderUntil = parsed.nativeActive
+          ? performance.now() + Math.max(effectiveStaleMs(), nativeUploaderTtlMs)
+          : 0;
+        nativeTransition = parsed.nativeActive !== wasNative;
+      }
       const msg = typeof parsed?.detail === "string" ? parsed.detail.trim().slice(0, 240) : "";
       const errName = typeof parsed?.errorName === "string" ? parsed.errorName.trim().slice(0, 64) : null;
       const vidCount = Number.isInteger(parsed?.videoInputCount) && parsed.videoInputCount >= 0 ? parsed.videoInputCount : null;
       const failCount = Number.isInteger(parsed?.consecutiveFailures) && parsed.consecutiveFailures >= 0 ? parsed.consecutiveFailures : 0;
       const healRequested = Boolean(parsed?.healRequested);
-      detail = msg || null;
-      lastErrorName = errName || null;
+      if ("detail" in (parsed || {}) || msg) detail = msg || null;
+      if ("errorName" in (parsed || {}) || errName) lastErrorName = errName || null;
       if (vidCount !== null) videoInputCount = vidCount;
       consecutiveFailures = failCount;
       return {
         code: 204,
+        nativeTransition,
         headers: {
           "X-Camera-Target-Fps": String(highResMode ? Math.min(targetFps, 3) : targetFps),
           "X-Camera-High-Res": highResMode ? "1" : "0",
@@ -278,9 +305,12 @@ export function createOutputCameraUpload({
     getHighResMode: () => highResMode,
     setHealingState,
     config(req) {
-      return isAllowed(req)
-        ? { enabled: true, fps: highResMode ? Math.min(targetFps, 3) : targetFps, highRes: highResMode }
-        : { enabled: false };
+      if (!isAllowed(req)) return { enabled: false };
+      const fps = highResMode ? Math.min(targetFps, 3) : targetFps;
+      if (!isNativeUploaderHeader(req) && isNativeUploaderActive()) {
+        return { enabled: false, nativeActive: true, fps, highRes: highResMode };
+      }
+      return { enabled: true, fps, highRes: highResMode };
     },
     upload,
     reportStatus,
@@ -292,6 +322,7 @@ export function createOutputCameraUpload({
       const frozenDurationMs = frozen && identicalSince > 0 ? Math.max(0, Math.round(nowPerf - identicalSince)) : 0;
       return {
         source: "output-browser",
+        nativeUploader: isNativeUploaderActive(),
         status: fresh ? "streaming" : frozen ? "frozen" : frame ? "stale" : "waiting",
         address: ipv4,
         localMode: ipv4 === "127.0.0.1",
