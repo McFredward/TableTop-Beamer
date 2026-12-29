@@ -623,3 +623,28 @@ test("CLI probes and runs hide Windows console and disable Claude terminal title
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("invokeGenericPrompt fails immediately instead of hanging when a subscription CLI is not logged in", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-cli-unauth-"));
+  try {
+    const store = createXenoCredentialsStore({ filePath: path.join(dir, "creds.json"), env: {} });
+    let spawnCalled = 0;
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      execFn: async () => { throw new Error("Error: Please sign in to view account usage."); },
+      spawnFn: () => { spawnCalled++; throw new Error("should not spawn unauthenticated CLI"); },
+      resolveBinaryFn: async bin => (bin === "agy" ? "/usr/local/bin/agy" : null),
+      disableCliAutoDetect: false,
+    });
+    await assert.rejects(
+      () => providers.invokeGenericPrompt({
+        providerId: "antigravity-cli",
+        userPrompt: "Which card?",
+      }),
+      /not logged in/i,
+    );
+    assert.equal(spawnCalled, 0, "unauthenticated subscription CLI must never be spawned");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

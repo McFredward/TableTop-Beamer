@@ -608,7 +608,8 @@ export function createXenoAiProviders({
           models = parsedModels;
           cachedAgyModels = parsedModels;
         }
-        const authed = lines.length > 0 && !/authentication required|not logged in/i.test(stdout);
+        const authed = lines.length > 0 && !/authentication required|not logged in|please sign in/i.test(stdout);
+        cliAuthCache.set(providerId, { authenticated: authed, at: Date.now() });
         return {
           providerId,
           kind: "subscription",
@@ -1368,19 +1369,49 @@ export function createXenoAiProviders({
     return cliWorkspaceDir;
   }
 
+  const cliAuthCache = new Map(); // providerId -> { authenticated, at }
+
+  async function ensureSubscriptionCliAuthenticated(providerId, entry) {
+    if (disableCliAutoDetect) return;
+    const now = Date.now();
+    const cached = cliAuthCache.get(providerId);
+    if (cached && now - cached.at < (cached.authenticated ? 30_000 : 2_000)) {
+      if (!cached.authenticated) {
+        throw new Error(`${entry.label} is not logged in. Open Settings -> AI to sign in.`);
+      }
+      return;
+    }
+    const status = await getCliStatus(providerId);
+    const authed = Boolean(status?.authenticated);
+    cliAuthCache.set(providerId, { authenticated: authed, at: Date.now() });
+    if (!authed) {
+      throw new Error(`${entry.label} is not logged in. Open Settings -> AI to sign in.`);
+    }
+  }
+
+  function killCliProc(proc) {
+    try { proc.kill("SIGTERM"); } catch {}
+    if (process.platform === "win32" && proc?.pid) {
+      try {
+        spawnFn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      } catch {}
+    }
+  }
+
   async function runCliProcess(bin, args, { stdinText = null, timeoutMs = 120_000, cwd = cliWorkspaceDir, extraEnv = {}, signal } = {}) {
     const resolvedBin = (await findBinary(bin)) || bin;
     return new Promise((resolve, reject) => {
-      const proc = spawnFn(resolvedBin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: buildEnhancedEnv(extraEnv), windowsHide: true });
+      const stdio = [stdinText === null ? "ignore" : "pipe", "pipe", "pipe"];
+      const proc = spawnFn(resolvedBin, args, { cwd, stdio, env: buildEnhancedEnv(extraEnv), windowsHide: true });
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => {
-        try { proc.kill("SIGTERM"); } catch {}
+        killCliProc(proc);
         reject(new Error(`${bin} timed out after ${Math.round(timeoutMs / 1000)}s.`));
       }, timeoutMs);
       const onAbort = () => {
         clearTimeout(timer);
-        try { proc.kill("SIGTERM"); } catch {}
+        killCliProc(proc);
         reject(new Error(`${bin} request aborted.`));
       };
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -1401,8 +1432,10 @@ export function createXenoAiProviders({
           resolve({ stdout, stderr });
         }
       });
-      if (stdinText !== null) proc.stdin?.write(stdinText);
-      proc.stdin?.end();
+      if (stdinText !== null && proc.stdin) {
+        proc.stdin.write(stdinText);
+        proc.stdin.end();
+      }
     });
   }
 
@@ -2007,6 +2040,7 @@ export function createXenoAiProviders({
     if (!binPath) {
       throw new Error(`${entry.label} is not installed yet. Open Settings -> AI to install and sign in automatically.`);
     }
+    await ensureSubscriptionCliAuthenticated(providerId, entry);
 
     const workspaceDir = await ensureCliWorkspace();
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-addon-ai-"));
