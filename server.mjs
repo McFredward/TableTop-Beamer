@@ -6199,7 +6199,7 @@ const server = createServer(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       const query = new URL(req.url, "http://localhost").searchParams;
       const local = isLocalCameraRequest(req) && (req.method === "GET" || req.headers.origin === "http://" + req.headers.host);
-      const fromOutput = outputCamera.config(req).enabled && req.headers.origin === "http://" + req.headers.host;
+      const fromOutput = outputCamera.isPairedPeer(req) && req.headers.origin === "http://" + req.headers.host;
       if (!local && (req.method !== "POST" || !fromOutput)) {
         req.resume();
         sendJson(res, 403, { error: "Open calibration on the TT-Beamer PC." });
@@ -6245,7 +6245,7 @@ const server = createServer(async (req, res) => {
         const gridAt = liveSessionState.snapshot.runtime?.lastAlignGridSnapshot?.at ?? null;
         const frame = outputCamera.latestFrame();
         const pairedClients = [...liveClients].filter(([, client]) => client.role === "final-output" &&
-          !client.socket.destroyed && outputCamera.config({ socket: client.socket }).enabled);
+          !client.socket.destroyed && outputCamera.isPairedPeer({ socket: client.socket }));
         const outputs = pairedClients.filter(([, client]) => client.calibrationOutput);
         let problem;
         if (!boardId) problem = "Select the board you want to calibrate.";

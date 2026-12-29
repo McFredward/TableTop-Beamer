@@ -177,7 +177,10 @@ test("native Linux V4L2 uploader claims nativeActive, disables browser capture, 
   assert.equal(camera.snapshot().nativeUploader, true);
 
   // Browser client sees enabled:false + nativeActive:true, while native client still sees enabled:true
+  // AND isPairedPeer() stays true so /output/ auto-calibration still recognizes the paired Pi!
   assert.deepEqual(camera.config(request(address)), { enabled: false, nativeActive: true, fps: 10, highRes: false });
+  assert.equal(camera.isPairedPeer(request(address)), true);
+  assert.equal(camera.isPairedPeer(request("192.168.0.99")), false);
   assert.deepEqual(camera.config(request(address, { "x-camera-uploader": "native" })), { enabled: true, fps: 10, highRes: false });
 
   // Browser upload during native mode receives X-Camera-Native-Active: 1 so Chromium yields /dev/video0
