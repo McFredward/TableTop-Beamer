@@ -423,6 +423,11 @@ const handlePlatformRoute = createPlatformRouteHandler({
   extensionHost: platformExtensionHost,
   extensionInstaller,
   isLocalControlRequest: isLocalUpdateRequest,
+  serverBootId: releaseUpdater.status(false)?.bootId ?? randomUUID(),
+  canRestartServer: () => process.env.TT_BEAMER_UPDATE_LAUNCHER === "1",
+  restartServer: () => {
+    setTimeout(() => void shutdownServer(UPDATE_EXIT_CODE), 120);
+  },
   getActiveBoardId: getPlatformActiveBoardId,
   getBoard: (boardId) => readConfiguredBoard(boardId),
   broadcastPreviewRuler: (boardId, ruler) => broadcastPlatformPreviewRuler(boardId, ruler),

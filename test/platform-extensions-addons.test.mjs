@@ -838,3 +838,75 @@ test("shared multi-provider hostApi.ai executes generic prompts across API keys 
   assert.equal(statusJson.status.providerId, "google-api");
   assert.equal(statusJson.status.providerLabel, "Google Gemini API");
 });
+
+test("extension-catalog handles Windows UTF-8 BOM in extensions.local.json and restart route gates on local + launcher", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-bom-cat-"));
+  try {
+    const localFile = path.join(tmpDir, "extensions.local.json");
+    // Prefix with UTF-8 BOM (EF BB BF) as written by Windows PowerShell Set-Content -Encoding UTF8
+    await writeFile(localFile, `\uFEFF${JSON.stringify({
+      extensions: [{
+        id: "bom-addon",
+        name: "BOM Addon",
+        repository: "owner/bom-addon",
+        commit: COMMIT_A,
+      }],
+    })}`, "utf8");
+    const loaded = loadExtensionCatalog({ catalog: [], localCatalogPath: localFile });
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].id, "bom-addon");
+    assert.equal(loaded[0].commit, COMMIT_A);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+
+  const host = createPlatformExtensionHost({ platformService: {}, getBoard: () => null });
+  let restarted = false;
+  let managed = false;
+  let local = true;
+  const routeHandler = createPlatformRouteHandler({
+    platformService: { getSnapshot: () => null },
+    extensionHost: host,
+    isLocalControlRequest: () => local,
+    serverBootId: "boot-test-1",
+    canRestartServer: () => managed,
+    restartServer: () => { restarted = true; },
+    getActiveBoardId: () => "default",
+    getBoard: () => null,
+    parseJsonBody: async () => ({}),
+    sendJson: (res, code, data) => {
+      res.writeHead(code, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    },
+  });
+
+  // Unmanaged server -> canRestart false, POST /restart -> 409
+  const get1 = createFakeRes();
+  await routeHandler(createFakeReq({ url: "/api/platform/extensions", method: "GET" }), get1, "/api/platform/extensions", new URLSearchParams());
+  assert.equal(JSON.parse(get1.bodyText()).canRestart, false);
+  assert.equal(JSON.parse(get1.bodyText()).bootId, "boot-test-1");
+
+  const r409 = createFakeRes();
+  await routeHandler(createFakeReq({ url: "/api/platform/extensions/restart", method: "POST", headers: { origin: "http://127.0.0.1:8787" } }), r409, "/api/platform/extensions/restart", new URLSearchParams());
+  assert.equal(r409.statusCode, 409);
+  assert.equal(restarted, false);
+
+  // Remote client -> 403 even when managed
+  managed = true;
+  local = false;
+  const r403 = createFakeRes();
+  await routeHandler(createFakeReq({ url: "/api/platform/extensions/restart", method: "POST", headers: { origin: "http://127.0.0.1:8787" } }), r403, "/api/platform/extensions/restart", new URLSearchParams());
+  assert.equal(r403.statusCode, 403);
+  assert.equal(restarted, false);
+
+  // Local + managed -> canRestart true, POST /restart -> 202 and calls restartServer()
+  local = true;
+  const get2 = createFakeRes();
+  await routeHandler(createFakeReq({ url: "/api/platform/extensions", method: "GET" }), get2, "/api/platform/extensions", new URLSearchParams());
+  assert.equal(JSON.parse(get2.bodyText()).canRestart, true);
+
+  const r202 = createFakeRes();
+  await routeHandler(createFakeReq({ url: "/api/platform/extensions/restart", method: "POST", headers: { origin: "http://127.0.0.1:8787" } }), r202, "/api/platform/extensions/restart", new URLSearchParams());
+  assert.equal(r202.statusCode, 202);
+  assert.equal(restarted, true);
+});

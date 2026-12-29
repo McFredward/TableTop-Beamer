@@ -86,7 +86,8 @@ export function loadExtensionCatalog({
   }
   if (localCatalogPath && existsSync(localCatalogPath)) {
     try {
-      const parsed = JSON.parse(readFileSync(localCatalogPath, "utf8"));
+      const rawText = readFileSync(localCatalogPath, "utf8").replace(/^\uFEFF/, "");
+      const parsed = JSON.parse(rawText);
       const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.extensions) ? parsed.extensions : []);
       for (const raw of rows) {
         const entry = normalizeCatalogEntry(raw, { localOverride: true });

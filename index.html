@@ -1524,6 +1524,19 @@
     </div>
   </dialog>
 
+  <dialog id="addon-update-dialog" class="camera-preview app-update-dialog" aria-labelledby="addon-update-title">
+    <header class="camera-preview-header">
+      <h2 id="addon-update-title">Add-on update</h2>
+    </header>
+    <p id="addon-update-status" class="camera-preview-status" role="status"></p>
+    <ul id="addon-update-list" class="addon-update-list" hidden></ul>
+    <progress id="addon-update-progress" max="100" aria-label="Add-on update progress" hidden></progress>
+    <div class="app-update-actions">
+      <button id="addon-update-later" class="rd-btn rd-btn-ghost" type="button">Later</button>
+      <button id="addon-update-install" class="rd-btn rd-btn-primary" type="button" hidden>Update</button>
+    </div>
+  </dialog>
+
   <dialog id="pi-output-dialog" class="camera-preview pi-output-dialog" aria-labelledby="pi-output-title">
     <header class="camera-preview-header">
       <h2 id="pi-output-title">Output &amp; Camera</h2>

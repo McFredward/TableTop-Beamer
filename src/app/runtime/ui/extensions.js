@@ -5,6 +5,7 @@ import { createAddonClientContext } from "../../lib/addon-sdk.js";
 
 const SSR_POLL_INTERVAL_MS = 1500;
 const REMOVE_ARM_TIMEOUT_MS = 4500;
+const DISMISSED_ADDON_UPDATE_KEY = "ttb-dismissed-addon-updates";
 
 function resolveExtensionForBoard(board, extensionsList) {
   if (!board) return null;
@@ -141,6 +142,8 @@ function initDashboardExtensionsHost() {
     extensions: [],
     available: [],
     localClient: false,
+    canRestart: false,
+    bootId: null,
     busyIds: new Map(),
     errorsById: new Map(),
     armedRemoveId: null,
@@ -150,7 +153,275 @@ function initDashboardExtensionsHost() {
     mounted: null, // { addonId, boardId, moduleUrl, sdk, cleanup, settingsCleanup }
     mountSeq: 0,
     registeredAiTabs: new Map(), // moduleId -> { addonId, moduleUrl }
+    updatePromptShownKey: "",
+    updatePopupBusy: false,
+    restarting: false,
   };
+
+  const updateDialog = document.getElementById("addon-update-dialog");
+  const updateTitleEl = document.getElementById("addon-update-title");
+  const updateStatusEl = document.getElementById("addon-update-status");
+  const updateListEl = document.getElementById("addon-update-list");
+  const updateProgressEl = document.getElementById("addon-update-progress");
+  const updateLaterBtn = document.getElementById("addon-update-later");
+  const updateInstallBtn = document.getElementById("addon-update-install");
+
+  function getUpdatableAddons() {
+    return state.available.filter(entry => Boolean(entry?.installed && entry?.managed && entry?.update && !entry?.restartRequired));
+  }
+
+  function buildUpdateFingerprint(items) {
+    return items.map(e => `${e.id}:${e.commit}`).sort().join(",");
+  }
+
+  function syncAddonsTabUpdateBadge() {
+    if (!addonsTabBtn) return;
+    const updatableCount = getUpdatableAddons().length;
+    const restartCount = state.available.filter(e => Boolean(e?.restartRequired)).length;
+    const count = updatableCount + restartCount;
+    let badge = addonsTabBtn.querySelector(".addon-tab-update-badge");
+    if (count > 0) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "addon-tab-update-badge";
+        addonsTabBtn.append(badge);
+      }
+      badge.textContent = String(count);
+      badge.title = updatableCount > 0
+        ? `${updatableCount} add-on ${updatableCount === 1 ? "update" : "updates"} available`
+        : "Restart required to activate add-on update";
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  async function triggerServerRestartAndReload({ onProgress = null } = {}) {
+    if (!state.canRestart || state.restarting) return false;
+    state.restarting = true;
+    const prevBootId = state.bootId;
+    onProgress?.("Restarting TableTop Beamer to activate the updated add-on…", 100);
+    try {
+      const res = await fetch("/api/platform/extensions/restart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error || `Restart failed (HTTP ${res.status}).`);
+      }
+    } catch (err) {
+      state.restarting = false;
+      throw err;
+    }
+
+    const deadline = Date.now() + 90_000;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 900));
+      try {
+        const probe = await fetch("/api/platform/extensions", { cache: "no-store", signal: AbortSignal.timeout(2500) });
+        if (probe.ok) {
+          const data = await probe.json().catch(() => null);
+          if (data?.ok && (!prevBootId || (data.bootId && data.bootId !== prevBootId))) {
+            onProgress?.("Add-on update ready. Reloading the dashboard…", 100);
+            setTimeout(() => location.reload(), 450);
+            return true;
+          }
+        }
+      } catch {
+        onProgress?.("Waiting for TableTop Beamer to restart…", null);
+      }
+    }
+    state.restarting = false;
+    onProgress?.("Server took too long to restart. Reload the page once TableTop Beamer is back.", null);
+    return false;
+  }
+
+  function renderUpdateDialogItems(items) {
+    if (!updateListEl) return;
+    updateListEl.replaceChildren();
+    if (!items || items.length <= 1) {
+      updateListEl.hidden = true;
+      return;
+    }
+    for (const item of items) {
+      const li = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = item.name || item.id;
+      const meta = document.createElement("span");
+      const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
+      const toSha = item.commit ? item.commit.slice(0, 7) : "?";
+      meta.textContent = `${fromSha} -> ${toSha}`;
+      li.append(name, meta);
+      updateListEl.append(li);
+    }
+    updateListEl.hidden = false;
+  }
+
+  function presentAddonUpdateDialog(items) {
+    if (!updateDialog || !items.length || state.updatePopupBusy) return;
+    const isMulti = items.length > 1;
+    if (updateTitleEl) updateTitleEl.textContent = isMulti ? "Add-on updates" : "Add-on update";
+    if (updateStatusEl) {
+      if (isMulti) {
+        updateStatusEl.textContent = state.localClient
+          ? `${items.length} installed add-ons have updates available.`
+          : `${items.length} installed add-ons have updates available. Open the dashboard on the TableTop Beamer PC to install.`;
+      } else {
+        const item = items[0];
+        const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
+        const toSha = item.commit ? item.commit.slice(0, 7) : "?";
+        const suffix = state.localClient ? "" : " Open the dashboard on the TableTop Beamer PC to install.";
+        updateStatusEl.textContent = `${item.name || item.id} has a new update available (${fromSha} -> ${toSha}).${suffix}`;
+      }
+    }
+    renderUpdateDialogItems(items);
+    if (updateProgressEl) {
+      updateProgressEl.hidden = true;
+      updateProgressEl.removeAttribute("value");
+    }
+    if (updateLaterBtn) {
+      updateLaterBtn.disabled = false;
+      updateLaterBtn.textContent = "Later";
+    }
+    if (updateInstallBtn) {
+      updateInstallBtn.hidden = !state.localClient;
+      updateInstallBtn.disabled = false;
+      updateInstallBtn.textContent = state.canRestart
+        ? (isMulti ? "Update all and restart" : "Update and restart")
+        : (isMulti ? "Update all" : "Update");
+    }
+    if (!updateDialog.open) {
+      updateDialog.showModal();
+    }
+    if (state.localClient && updateInstallBtn && !updateInstallBtn.hidden) {
+      updateInstallBtn.focus();
+    } else {
+      updateLaterBtn?.focus?.();
+    }
+  }
+
+  function maybePromptAddonUpdates() {
+    if (!updateDialog || state.updatePopupBusy) return;
+    const isSsr = new URLSearchParams(location.search).get("ssr") === "1";
+    if (isSsr) return;
+    const updatable = getUpdatableAddons();
+    if (!updatable.length) return;
+    const key = buildUpdateFingerprint(updatable);
+    if (state.updatePromptShownKey === key) return;
+    try {
+      if (sessionStorage.getItem(DISMISSED_ADDON_UPDATE_KEY) === key) return;
+    } catch {}
+    const appUpdateDialog = document.getElementById("app-update-dialog");
+    if (appUpdateDialog?.open) {
+      appUpdateDialog.addEventListener("close", () => maybePromptAddonUpdates(), { once: true });
+      return;
+    }
+    state.updatePromptShownKey = key;
+    presentAddonUpdateDialog(updatable);
+  }
+
+  function dismissAddonUpdateDialog() {
+    if (!updateDialog || state.updatePopupBusy) return;
+    const updatable = getUpdatableAddons();
+    const key = buildUpdateFingerprint(updatable);
+    if (key) {
+      try { sessionStorage.setItem(DISMISSED_ADDON_UPDATE_KEY, key); } catch {}
+    }
+    if (updateDialog.open) updateDialog.close();
+  }
+
+  updateLaterBtn?.addEventListener("click", dismissAddonUpdateDialog);
+  updateDialog?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    if (!state.updatePopupBusy) dismissAddonUpdateDialog();
+  });
+  updateInstallBtn?.addEventListener("click", async () => {
+    if (state.updatePopupBusy) return;
+    const targets = getUpdatableAddons();
+    if (!targets.length) {
+      if (updateDialog?.open) updateDialog.close();
+      return;
+    }
+    state.updatePopupBusy = true;
+    if (updateLaterBtn) updateLaterBtn.disabled = true;
+    if (updateInstallBtn) updateInstallBtn.hidden = true;
+    if (updateProgressEl) {
+      updateProgressEl.hidden = false;
+      updateProgressEl.removeAttribute("value");
+    }
+
+    let anyRestartRequired = false;
+    const failures = [];
+    for (let i = 0; i < targets.length; i++) {
+      const item = targets[i];
+      if (updateStatusEl) {
+        updateStatusEl.textContent = targets.length > 1
+          ? `Updating ${item.name || item.id} (${i + 1}/${targets.length})…`
+          : `Downloading and installing ${item.name || item.id} update…`;
+      }
+      if (updateProgressEl && targets.length > 1) {
+        updateProgressEl.value = Math.round((i / targets.length) * 90);
+      }
+      try {
+        const res = await triggerInstall(item, true, { quietRestart: true });
+        if (res?.restartRequired) anyRestartRequired = true;
+      } catch (err) {
+        failures.push(`${item.name || item.id}: ${err?.message || err}`);
+      }
+    }
+
+    if (failures.length) {
+      state.updatePopupBusy = false;
+      if (updateProgressEl) updateProgressEl.hidden = true;
+      if (updateStatusEl) updateStatusEl.textContent = `Update failed: ${failures.join(" · ")}`;
+      if (updateLaterBtn) {
+        updateLaterBtn.disabled = false;
+        updateLaterBtn.textContent = "Close";
+      }
+      if (updateInstallBtn) {
+        updateInstallBtn.hidden = !state.localClient || getUpdatableAddons().length === 0;
+        updateInstallBtn.textContent = "Retry";
+      }
+      return;
+    }
+
+    if (anyRestartRequired && state.canRestart) {
+      try {
+        await triggerServerRestartAndReload({
+          onProgress: (msg, pct) => {
+            if (updateStatusEl) updateStatusEl.textContent = msg;
+            if (updateProgressEl) {
+              updateProgressEl.hidden = false;
+              if (Number.isFinite(pct)) updateProgressEl.value = pct;
+              else updateProgressEl.removeAttribute("value");
+            }
+          },
+        });
+        return;
+      } catch (err) {
+        if (updateStatusEl) {
+          updateStatusEl.textContent = `Update installed, but automatic restart failed (${err?.message || err}). Please restart TableTop Beamer manually.`;
+        }
+      }
+    } else if (anyRestartRequired) {
+      if (updateStatusEl) {
+        const label = targets.length === 1 ? `${targets[0].name || targets[0].id} updated.` : `${targets.length} add-ons updated.`;
+        updateStatusEl.textContent = `${label} Restart TableTop Beamer to activate the new version.`;
+      }
+    } else if (updateStatusEl) {
+      updateStatusEl.textContent = "Add-on update complete.";
+    }
+
+    state.updatePopupBusy = false;
+    if (updateProgressEl) updateProgressEl.hidden = true;
+    if (updateListEl) updateListEl.hidden = true;
+    if (updateLaterBtn) {
+      updateLaterBtn.disabled = false;
+      updateLaterBtn.textContent = "Close";
+    }
+    if (updateInstallBtn) updateInstallBtn.hidden = true;
+  });
 
   function syncAddonSettingsContributions() {
     const aiHub = window.TT_BEAMER_AI_STUDIO_SETTINGS;
@@ -606,12 +877,46 @@ function initDashboardExtensionsHost() {
 
       const actions = document.createElement("div");
       actions.className = "addon-card-actions";
-      const isBusy = item.installing || item.updating || item.removing;
+      const isBusy = item.installing || item.updating || item.removing || state.restarting;
+
+      if (item.update && item.managed && !item.restartRequired) {
+        const updateBtn = document.createElement("button");
+        updateBtn.type = "button";
+        updateBtn.className = "rd-btn rd-btn-primary";
+        updateBtn.dataset.addonAction = "update";
+        updateBtn.disabled = isBusy || !state.localClient;
+        updateBtn.textContent = item.updating ? "Updating…" : (state.canRestart ? "Update and restart" : "Update");
+        updateBtn.addEventListener("click", () => void triggerInstall(item, true));
+        actions.append(updateBtn);
+      }
+
+      if (item.restartRequired && state.canRestart && state.localClient) {
+        const restartBtn = document.createElement("button");
+        restartBtn.type = "button";
+        restartBtn.className = "rd-btn rd-btn-primary";
+        restartBtn.dataset.addonAction = "restart";
+        restartBtn.disabled = isBusy;
+        restartBtn.textContent = state.restarting ? "Restarting…" : "Restart now";
+        restartBtn.addEventListener("click", async () => {
+          renderAddonsList();
+          try {
+            await triggerServerRestartAndReload({
+              onProgress: (msg) => setStatus(msg),
+            });
+          } catch (err) {
+            setStatus(err?.message || String(err), true);
+            renderAddonsList();
+          }
+        });
+        actions.append(restartBtn);
+      }
 
       if (item.installed && item.boardId) {
         const selectBtn = document.createElement("button");
         selectBtn.type = "button";
-        selectBtn.className = "rd-btn rd-btn-primary";
+        const hasPendingPrimary = (item.update && item.managed && !item.restartRequired)
+          || (item.restartRequired && state.canRestart && state.localClient);
+        selectBtn.className = hasPendingPrimary ? "rd-btn rd-btn-ghost" : "rd-btn rd-btn-primary";
         selectBtn.dataset.addonAction = "select-board";
         selectBtn.dataset.boardId = item.boardId;
         selectBtn.disabled = isBusy;
@@ -630,17 +935,6 @@ function initDashboardExtensionsHost() {
         installBtn.textContent = item.installing ? "Installing…" : "Install";
         installBtn.addEventListener("click", () => void triggerInstall(item, false));
         actions.append(installBtn);
-      }
-
-      if (item.update && item.managed && !item.restartRequired) {
-        const updateBtn = document.createElement("button");
-        updateBtn.type = "button";
-        updateBtn.className = "rd-btn rd-btn-ghost";
-        updateBtn.dataset.addonAction = "update";
-        updateBtn.disabled = isBusy || !state.localClient;
-        updateBtn.textContent = item.updating ? "Updating…" : "Update";
-        updateBtn.addEventListener("click", () => void triggerInstall(item, true));
-        actions.append(updateBtn);
       }
 
       if (item.installed && item.managed) {
@@ -675,7 +969,16 @@ function initDashboardExtensionsHost() {
       if (item.restartRequired) {
         const note = document.createElement("p");
         note.className = "addon-card-note";
-        note.textContent = "Update installed. Restart TableTop Beamer to activate the new version.";
+        note.textContent = state.canRestart
+          ? "Update installed. Click Restart now to activate the new version."
+          : "Update installed. Restart TableTop Beamer to activate the new version.";
+        card.append(note);
+      } else if (item.update && item.managed) {
+        const note = document.createElement("p");
+        note.className = "addon-card-note";
+        const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
+        const toSha = item.commit ? item.commit.slice(0, 7) : "?";
+        note.textContent = `Update available (${fromSha} -> ${toSha}). Saved data in extensions/${item.id}-data/ is kept.`;
         card.append(note);
       } else if (item.installed && item.boardId) {
         const note = document.createElement("p");
@@ -710,9 +1013,13 @@ function initDashboardExtensionsHost() {
       state.extensions = Array.isArray(data?.extensions) ? data.extensions : [];
       state.available = Array.isArray(data?.available) ? data.available : [];
       state.localClient = Boolean(data?.localClient);
+      state.canRestart = Boolean(data?.canRestart);
+      if (typeof data?.bootId === "string" && data.bootId) state.bootId = data.bootId;
       state.loadedOnce = true;
       syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
       renderAddonsList();
+      maybePromptAddonUpdates();
       await syncMountedAddonForBoard(window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || state.activeBoard);
     } catch (err) {
       if (state.loadedOnce) {
@@ -721,8 +1028,8 @@ function initDashboardExtensionsHost() {
     }
   }
 
-  async function triggerInstall(item, isUpdate) {
-    if (state.busyIds.has(item.id)) return;
+  async function triggerInstall(item, isUpdate, { quietRestart = false } = {}) {
+    if (state.busyIds.has(item.id)) return null;
     disarmRemove();
     state.errorsById.delete(item.id);
     state.busyIds.set(item.id, isUpdate ? "updating" : "installing");
@@ -742,8 +1049,11 @@ function initDashboardExtensionsHost() {
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
       syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
       await refreshBoardCatalog();
-      if (data.restartRequired) {
+      if (data.restartRequired && isUpdate && state.canRestart && !quietRestart) {
+        await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+      } else if (data.restartRequired) {
         setStatus(`${item.name} updated. Restart TableTop Beamer to apply.`);
       } else {
         const loaded = state.extensions.find(e => e.id === item.id);
@@ -751,12 +1061,16 @@ function initDashboardExtensionsHost() {
           ? `${item.name} installed — now selectable under Boards.`
           : `${item.name} is ready.`);
       }
+      return data;
     } catch (err) {
       const msg = err?.message || String(err);
       state.errorsById.set(item.id, msg);
       setStatus(msg, true);
+      if (quietRestart) throw err;
+      return null;
     } finally {
       state.busyIds.delete(item.id);
+      syncAddonsTabUpdateBadge();
       renderAddonsList();
     }
   }
@@ -785,6 +1099,7 @@ function initDashboardExtensionsHost() {
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
       syncAddonSettingsContributions();
+      syncAddonsTabUpdateBadge();
       await refreshBoardCatalog({ removedBoardId });
       setStatus(`${item.name} removed. Saved data in extensions/${item.id}-data/ was kept.`);
     } catch (err) {

@@ -8695,6 +8695,64 @@ body.dir-obsidian-light .bm-gen-result-card {
   grid-column: span 3;
 }
 
+#settings-subtab-addons {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.addon-tab-update-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--c-warn, #f59e0b);
+  color: #111317;
+}
+
+.addon-update-list {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--rd-r-sm, 8px);
+  background: var(--c-surface);
+  font-size: 12.5px;
+}
+
+.addon-update-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.addon-update-list li span {
+  font-family: var(--rd-font-mono, monospace);
+  font-size: 11.5px;
+  color: var(--c-text-2);
+}
+
+.dir-obsidian .app-update-dialog button.rd-btn-primary {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: #051610;
+  font-weight: 650;
+}
+
+.dir-obsidian .app-update-dialog button.rd-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
 /* Integrated Add-on Stage & Dashboard Host Slots */
 .addon-stage-host {
   position: relative;

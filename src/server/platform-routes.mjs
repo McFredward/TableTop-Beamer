@@ -31,6 +31,9 @@ export function createPlatformRouteHandler({
   extensionHost,
   extensionInstaller = null,
   isLocalControlRequest = null,
+  serverBootId = null,
+  canRestartServer = null,
+  restartServer = null,
   getActiveBoardId,
   getBoard,
   saveNewBoard,
@@ -1378,13 +1381,37 @@ export function createPlatformRouteHandler({
         return true;
       }
 
-      // GET /api/platform/extensions, POST /api/platform/extensions/:id/{install,uninstall,action}
+      // GET /api/platform/extensions, POST /api/platform/extensions/:id/{install,uninstall,action}, POST /api/platform/extensions/restart
       if (routePath === "/api/platform/extensions" && req.method === "GET") {
         await extensionHost.ensureDiscovered?.();
         const available = extensionInstaller ? await extensionInstaller.getAvailable() : [];
         const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
         const activeBoardId = typeof getActiveBoardId === "function" ? (getActiveBoardId() || null) : null;
-        sendJson(res, 200, { ok: true, extensions: extensionHost.list(), available, localClient, activeBoardId });
+        const canRestart = Boolean(localClient && typeof canRestartServer === "function" && canRestartServer());
+        sendJson(res, 200, {
+          ok: true,
+          extensions: extensionHost.list(),
+          available,
+          localClient,
+          canRestart,
+          bootId: serverBootId || null,
+          activeBoardId,
+        });
+        return true;
+      }
+      if (routePath === "/api/platform/extensions/restart" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (typeof isLocalControlRequest !== "function" || !isLocalControlRequest(req)) {
+          sendJson(res, 403, { error: "Open the dashboard on the TableTop Beamer PC to restart." });
+          return true;
+        }
+        if (typeof canRestartServer !== "function" || !canRestartServer() || typeof restartServer !== "function") {
+          sendJson(res, 409, { error: "Automatic restart requires launching TableTop Beamer with its start script." });
+          return true;
+        }
+        req.resume();
+        sendJson(res, 202, { ok: true, restarting: true, bootId: serverBootId || null });
+        restartServer();
         return true;
       }
       const installMatch = /^\/api\/platform\/extensions\/([a-z0-9][a-z0-9-]{0,63})\/(install|uninstall)$/.exec(routePath);
