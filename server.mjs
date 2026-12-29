@@ -4817,6 +4817,30 @@ async function ensureBuiltinWargameBoard() {
   }
 }
 
+function enrichAddonBoardWithPlatformState(board) {
+  if (!board || typeof board !== "object" || !board.boardId) return board;
+  const savedCfg = platformService?.getSnapshot?.(board.boardId)?.config ?? null;
+  if (!savedCfg || typeof savedCfg !== "object") return board;
+  const snapSrc = savedCfg.surface?.snapshotSrc;
+  const aspectRatio = Number(savedCfg.surface?.tableShape?.aspectRatio);
+  const nextMeta = { ...(board.metadata ?? {}) };
+  if (typeof snapSrc === "string" && snapSrc.startsWith("/config/boards/assets/")) {
+    nextMeta.imageSrc = snapSrc;
+  }
+  if (Number.isFinite(aspectRatio) && aspectRatio > 0.25 && aspectRatio < 4.5 && nextMeta.imageWidth) {
+    nextMeta.imageHeight = Math.max(100, Math.round(nextMeta.imageWidth / aspectRatio));
+  }
+  return {
+    ...board,
+    metadata: nextMeta,
+    platform: {
+      ...(board.platform ?? {}),
+      ...(savedCfg.physicalSize ? { physicalSize: savedCfg.physicalSize } : {}),
+      ...(savedCfg.surface ? { surface: { ...(board.platform?.surface ?? {}), ...savedCfg.surface } } : {}),
+    },
+  };
+}
+
 // Phase 16: all boards are catalog entries in config/boards/.
 // The built-in Wargame mode is always ensured so it sits directly in the board dropdown.
 async function loadBoardCatalog() {
@@ -4825,7 +4849,8 @@ async function loadBoardCatalog() {
   const storedBoards = await loadCanonicalBoardsFromStorage();
   const storedIds = new Set(storedBoards.map(b => b.boardId));
   const addonBoards = (platformExtensionHost.getExtensionBoards?.() || [])
-    .filter(b => b?.boardId && !storedIds.has(b.boardId));
+    .filter(b => b?.boardId && !storedIds.has(b.boardId))
+    .map(enrichAddonBoardWithPlatformState);
   const boards = [
     ...storedBoards.sort((a, b) => {
       if (a.boardId === WARGAME_MODE_BOARD_ID) return 1;
@@ -6327,7 +6352,7 @@ const server = createServer(async (req, res) => {
         run.resolvePreview = resolve;
         run.previewExpiry = setTimeout(() => endCalibration(id), Math.max(0, run.deadline - performance.now()));
         run.previewExpiry.unref();
-        const timeout = setTimeout(() => resolve(false), 3500);
+        const timeout = setTimeout(() => resolve(false), 7500);
         publishCalibrationPreview(preview);
         const shown = await promise;
         clearTimeout(timeout);
@@ -8380,7 +8405,8 @@ function readConfiguredBoard(boardId) {
     const outer = JSON.parse(readFileSync(path.join(BOARD_STORAGE_DIR, `${safeFileName}.json`), "utf8"));
     return outer?.board ?? outer;
   } catch {
-    return platformExtensionHost?.getExtensionBoard?.(boardId) ?? null;
+    const addon = platformExtensionHost?.getExtensionBoard?.(boardId) ?? null;
+    return addon ? enrichAddonBoardWithPlatformState(addon) : null;
   }
 }
 

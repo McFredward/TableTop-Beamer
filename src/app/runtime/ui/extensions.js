@@ -25,6 +25,8 @@ function initSsrOutputHost() {
       "body.ssr-calibration-preview-active #addon-ssr-output-host *,",
       "body.ssr-scale-preview-active #addon-ssr-output-host,",
       "body.ssr-scale-preview-active #addon-ssr-output-host *,",
+      "body.auto-calibration-active #addon-ssr-output-host,",
+      "body.auto-calibration-active #addon-ssr-output-host *,",
       "body.align-mode-active #addon-ssr-output-host,",
       "body.align-mode-active #addon-ssr-output-host * {",
       "  visibility: hidden !important;",

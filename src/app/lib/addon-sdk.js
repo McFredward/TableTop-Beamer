@@ -3,6 +3,12 @@
 // theme synchronization, and lifecycle helpers for add-ons mounted natively
 // inside TableTop Beamer's Dashboard, Stage, Settings, and /ssr Output.
 
+import {
+  buildBoardToCameraMapper,
+  buildRectificationLut,
+  warpRgbaWithLut,
+} from "../runtime/vision/live-table-camera.js";
+
 export const ADDON_SDK_VERSION = "1.0.0";
 
 /**
@@ -251,20 +257,61 @@ export function formatOutputCameraStatus(camStatus) {
 
 export const LIVE_CAMERA_FPS_OPTIONS = Object.freeze([2, 5, 10, 15, 20]);
 
+function computeGridAspectRatio(rawGrid) {
+  const rawPts = rawGrid?.points;
+  if (!Array.isArray(rawPts) || !rawPts.length) return null;
+  let tl, tr, bl, br;
+  if (Array.isArray(rawPts[0])) {
+    const rows = rawPts.length;
+    const cols = rawPts[0]?.length || 0;
+    if (rows < 2 || cols < 2) return null;
+    tl = rawPts[0][0];
+    tr = rawPts[0][cols - 1];
+    bl = rawPts[rows - 1][0];
+    br = rawPts[rows - 1][cols - 1];
+  } else {
+    let maxR = 0;
+    let maxC = 0;
+    for (const p of rawPts) {
+      if (Number.isInteger(p?.row) && p.row > maxR) maxR = p.row;
+      if (Number.isInteger(p?.col) && p.col > maxC) maxC = p.col;
+    }
+    if (maxR < 1 || maxC < 1) return null;
+    tl = rawPts.find(p => p?.row === 0 && p?.col === 0);
+    tr = rawPts.find(p => p?.row === 0 && p?.col === maxC);
+    bl = rawPts.find(p => p?.row === maxR && p?.col === 0);
+    br = rawPts.find(p => p?.row === maxR && p?.col === maxC);
+  }
+  if (!tl || !tr || !bl || !br) return null;
+  const topW = Math.hypot((Number(tr.x) - Number(tl.x)) * 16, (Number(tr.y) - Number(tl.y)) * 9);
+  const botW = Math.hypot((Number(br.x) - Number(bl.x)) * 16, (Number(br.y) - Number(bl.y)) * 9);
+  const leftH = Math.hypot((Number(bl.x) - Number(tl.x)) * 16, (Number(bl.y) - Number(tl.y)) * 9);
+  const rightH = Math.hypot((Number(br.x) - Number(tr.x)) * 16, (Number(br.y) - Number(tr.y)) * 9);
+  const ratio = ((topW + botW) * 0.5) / Math.max(1e-4, (leftH + rightH) * 0.5);
+  return Number.isFinite(ratio) && ratio >= 0.4 && ratio <= 3.5 ? ratio : null;
+}
+
 /**
  * Create a cross-browser MediaStream fed exclusively from TableTop Beamer's
  * central `/output/` camera endpoint (`/api/camera/latest.jpg`).
  * NEVER calls `navigator.mediaDevices.getUserMedia` in the Dashboard and works
  * in Chrome, Edge, Firefox, and Safari (falls back cleanly when
  * `CanvasCaptureMediaStreamTrack.requestFrame` is unavailable).
- * Adapts polling cadence dynamically to TableTop Beamer's live camera target FPS.
+ * Adapts polling cadence dynamically to TableTop Beamer's live camera target FPS
+ * and, when `rectifyToTable` is enabled and table calibration is available,
+ * perspective-crops and rectifies each frame to the calibrated tabletop surface
+ * (matching Wargame / RPG's cropped live table view).
  */
 export function createOutputCameraStream({
   signal = null,
   pollIntervalMs = null,
   idleIntervalMs = 400,
   targetFps = 10,
+  rectifyToTable = false,
+  boardId = null,
+  maxRectifiedWidth = 1440,
   onFrame = null,
+  onRectifyChange = null,
 } = {}) {
   const canvas = document.createElement("canvas");
   canvas.width = 1280;
@@ -288,11 +335,83 @@ export function createOutputCameraStream({
 
   const track = stream.getVideoTracks()[0] || null;
   let stopped = false;
+  let paused = false;
   let knownId = "";
   let hasFirstFrame = false;
+  let rectified = false;
   let activeFps = Math.max(1, Math.min(30, Math.round(Number(targetFps) || 10)));
   let resolveFirst = null;
   const firstFramePromise = new Promise((resolve) => { resolveFirst = resolve; });
+
+  // Perspective rectification state (used when rectifyToTable === true)
+  let calMeta = null;
+  let calMapper = null;
+  let calLut = null;
+  let calLutKey = "";
+  let calFetchedAt = 0;
+  let calLoading = false;
+  let scratchCanvas = null;
+  let scratchCtx = null;
+  let outImageData = null;
+
+  const setRectifiedState = (next) => {
+    const val = Boolean(next);
+    if (rectified === val) return;
+    rectified = val;
+    try { onRectifyChange?.(rectified); } catch {}
+  };
+
+  async function refreshCalibrationMap(force = false) {
+    if (!rectifyToTable || stopped || calLoading) return;
+    const now = performance.now();
+    if (!force && calMapper && now - calFetchedAt < 30_000) return;
+    calLoading = true;
+    calFetchedAt = now;
+    try {
+      const q = boardId ? `?boardId=${encodeURIComponent(boardId)}` : "";
+      const res = await fetch(`/api/platform/camera/calibration-map${q}`, {
+        cache: "no-store",
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok || stopped) return;
+      const data = await res.json();
+      if (stopped) return;
+      const hasSurface = Array.isArray(data?.surface) && data.surface.length > 0;
+      const hasGrid = Boolean(data?.grid && Array.isArray(data.grid.points) && data.grid.points.length > 0);
+      if (hasSurface && hasGrid) {
+        const aspect = (Number(data.aspectRatio) > 0.25 && Number(data.aspectRatio) < 4.5)
+          ? Number(data.aspectRatio)
+          : (computeGridAspectRatio(data.grid) || (16 / 9));
+        const key = [
+          data.profileId || "auto",
+          aspect.toFixed(4),
+          data.surface.length,
+          JSON.stringify(data.surface[0]),
+          JSON.stringify(data.grid.points[0]),
+          JSON.stringify(data.grid.points.at(-1)),
+        ].join("|");
+        if (calMeta?.key !== key || !calMapper) {
+          const nextMapper = buildBoardToCameraMapper({ grid: data.grid, surface: data.surface });
+          if (nextMapper) {
+            calMapper = nextMapper;
+            calMeta = { key, aspectRatio: aspect };
+            calLut = null;
+            calLutKey = "";
+          }
+        }
+      } else {
+        calMapper = null;
+        calMeta = null;
+        calLut = null;
+        calLutKey = "";
+        setRectifiedState(false);
+      }
+    } catch {
+      // Best-effort; falls back cleanly to raw stream.
+    } finally {
+      calLoading = false;
+    }
+  }
 
   const effectivePollMs = () => {
     if (Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) > 0) {
@@ -307,8 +426,17 @@ export function createOutputCameraStream({
       activeFps = Math.round(next);
     }
   };
+  const onCalEvent = () => {
+    if (!rectifyToTable || stopped) return;
+    calLut = null;
+    calLutKey = "";
+    void refreshCalibrationMap(true);
+  };
   if (typeof window !== "undefined") {
     window.addEventListener("ttb:live-camera-fps-changed", onFpsEvent);
+    if (rectifyToTable) {
+      window.addEventListener("ttb:calibration-changed", onCalEvent);
+    }
   }
 
   const stop = () => {
@@ -316,6 +444,7 @@ export function createOutputCameraStream({
     stopped = true;
     if (typeof window !== "undefined") {
       window.removeEventListener("ttb:live-camera-fps-changed", onFpsEvent);
+      window.removeEventListener("ttb:calibration-changed", onCalEvent);
     }
     resolveFirst?.(false);
     try {
@@ -342,6 +471,7 @@ export function createOutputCameraStream({
       stopped = true;
       if (typeof window !== "undefined") {
         window.removeEventListener("ttb:live-camera-fps-changed", onFpsEvent);
+        window.removeEventListener("ttb:calibration-changed", onCalEvent);
       }
       origStop();
     };
@@ -353,7 +483,10 @@ export function createOutputCameraStream({
   }
 
   async function pullOnce() {
-    if (stopped) return false;
+    if (stopped || paused) return false;
+    if (rectifyToTable && !calMapper && performance.now() - calFetchedAt > 5000) {
+      void refreshCalibrationMap(false);
+    }
     const url = knownId
       ? `/api/camera/latest.jpg?after=${encodeURIComponent(knownId)}`
       : "/api/camera/latest.jpg";
@@ -364,22 +497,71 @@ export function createOutputCameraStream({
     if (res.status !== 200) return false;
     const id = res.headers.get("X-Camera-Frame-Id") || "";
     const blob = await res.blob();
-    if (stopped) return false;
+    if (stopped || paused) return false;
     const bitmap = await createImageBitmap(blob);
     try {
-      if (stopped) return false;
-      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
+      if (stopped || paused) return false;
+      let outW = bitmap.width;
+      let outH = bitmap.height;
+      let isFrameRectified = false;
+
+      if (rectifyToTable && calMapper && calMeta && context) {
+        const sw = bitmap.width > 1920 ? 1920 : bitmap.width;
+        const sh = bitmap.width > 1920 ? Math.max(16, Math.round(bitmap.height * (1920 / bitmap.width))) : bitmap.height;
+        const maxDim = activeFps >= 15
+          ? Math.min(1152, maxRectifiedWidth, sw)
+          : Math.min(maxRectifiedWidth, sw);
+        const aspect = calMeta.aspectRatio || (16 / 9);
+        if (aspect >= 1) {
+          outW = Math.max(64, Math.round(maxDim / 2) * 2);
+          outH = Math.max(64, Math.round((outW / aspect) / 2) * 2);
+        } else {
+          outH = Math.max(64, Math.round(maxDim / 2) * 2);
+          outW = Math.max(64, Math.round((outH * aspect) / 2) * 2);
+        }
+        const wantKey = `${calMeta.key}|${outW}x${outH}`;
+        if (!calLut || calLutKey !== wantKey) {
+          calLut = buildRectificationLut(calMapper, outW, outH);
+          calLutKey = wantKey;
+        }
+        if (!scratchCanvas) {
+          scratchCanvas = document.createElement("canvas");
+          scratchCtx = scratchCanvas.getContext("2d", { willReadFrequently: true });
+        }
+        if (scratchCanvas.width !== sw || scratchCanvas.height !== sh) {
+          scratchCanvas.width = sw;
+          scratchCanvas.height = sh;
+        }
+        scratchCtx.drawImage(bitmap, 0, 0, sw, sh);
+        const rawRgba = scratchCtx.getImageData(0, 0, sw, sh).data;
+        if (canvas.width !== outW || canvas.height !== outH) {
+          canvas.width = outW;
+          canvas.height = outH;
+          outImageData = null;
+        }
+        if (!outImageData || outImageData.width !== outW || outImageData.height !== outH) {
+          outImageData = context.createImageData(outW, outH);
+        }
+        warpRgbaWithLut({ width: sw, height: sh, rgba: rawRgba }, calLut, outImageData.data);
+        context.putImageData(outImageData, 0, 0);
+        isFrameRectified = true;
+      } else {
+        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+        }
+        context?.drawImage(bitmap, 0, 0);
+        isFrameRectified = false;
       }
-      context?.drawImage(bitmap, 0, 0);
+
+      setRectifiedState(isFrameRectified);
       knownId = id;
       hasFirstFrame = true;
       if (hasManualFrame) {
         try { track?.requestFrame?.(); } catch {}
       }
       resolveFirst?.(true);
-      onFrame?.({ width: bitmap.width, height: bitmap.height, frameId: id });
+      onFrame?.({ width: outW, height: outH, frameId: id, rectified: isFrameRectified });
       return true;
     } finally {
       bitmap.close();
@@ -400,7 +582,14 @@ export function createOutputCameraStream({
         }
       }
     } catch {}
+    if (rectifyToTable) {
+      await refreshCalibrationMap(true);
+    }
     while (!stopped) {
+      if (paused) {
+        await new Promise(r => setTimeout(r, 150));
+        continue;
+      }
       const t0 = performance.now();
       let got = false;
       try {
@@ -424,6 +613,17 @@ export function createOutputCameraStream({
       return activeFps;
     },
     getTargetFps: () => activeFps,
+    setPaused: (next) => {
+      paused = Boolean(next);
+      return paused;
+    },
+    isPaused: () => paused,
+    isRectified: () => rectified,
+    invalidateCalibration: () => {
+      calLut = null;
+      calLutKey = "";
+      void refreshCalibrationMap(true);
+    },
     hasFrame: () => hasFirstFrame,
     waitForFirstFrame: (timeoutMs = 12_000) => Promise.race([
       firstFramePromise,
@@ -769,6 +969,39 @@ export function createAddonClientContext({
     }
   }
 
+  function isCalibrationOrAlignActive() {
+    if (typeof document === "undefined" || !document.body) return false;
+    return (
+      document.body.classList.contains("align-mode-active")
+      || document.body.classList.contains("auto-calibration-active")
+    );
+  }
+
+  function onCalibrationActivity(callback) {
+    if (typeof callback !== "function" || typeof document === "undefined" || !document.body) return () => {};
+    let active = true;
+    let last = isCalibrationOrAlignActive();
+    const emit = () => {
+      if (!active || disposed) return;
+      const next = isCalibrationOrAlignActive();
+      if (next === last) return;
+      last = next;
+      try { callback(next); } catch {}
+    };
+    const obs = new MutationObserver(emit);
+    obs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    window.addEventListener("ttb:calibration-active", emit);
+    try { callback(last); } catch {}
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      obs.disconnect();
+      window.removeEventListener("ttb:calibration-active", emit);
+    };
+    onCleanup(stop);
+    return stop;
+  }
+
   const camera = Object.freeze({
     getStatus: getCameraStatus,
     formatStatus: formatOutputCameraStatus,
@@ -777,6 +1010,8 @@ export function createAddonClientContext({
       const handle = createOutputCameraStream({
         signal: abortController.signal,
         targetFps: Number(board?.camera?.fps) || 10,
+        rectifyToTable: board?.calibrationMode === "table",
+        boardId,
         ...opts,
       });
       onCleanup(() => handle.stop());
@@ -788,6 +1023,8 @@ export function createAddonClientContext({
     onLiveFpsChange: onLiveCameraFpsChange,
     createLiveFpsRow,
     getCalibrationMap,
+    isCalibrationActive: isCalibrationOrAlignActive,
+    onCalibrationActivity,
   });
 
   async function getAiStatus() {

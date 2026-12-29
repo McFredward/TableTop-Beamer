@@ -259,6 +259,9 @@ export function createPlatformRouteHandler({
         const map = typeof getCameraCalibrationMap === "function" ? getCameraCalibrationMap(boardId) : null;
         const frame = typeof getLatestCameraFrame === "function" ? getLatestCameraFrame() : null;
         const stream = typeof getCameraStreamSettings === "function" ? getCameraStreamSettings() : null;
+        const snapCfg = platformService?.getSnapshot?.(boardId)?.config ?? null;
+        const rawAspect = Number(snapCfg?.surface?.tableShape?.aspectRatio);
+        const aspectRatio = Number.isFinite(rawAspect) && rawAspect > 0.25 && rawAspect < 4.5 ? rawAspect : null;
         sendJson(res, 200, {
           ok: true,
           boardId,
@@ -267,6 +270,7 @@ export function createPlatformRouteHandler({
           frameSequence: Number(frame?.sequence) || 0,
           targetFps: stream?.targetFps ?? 10,
           streamFps: stream?.streamFps ?? null,
+          aspectRatio,
           grid: map?.grid ?? null,
           surface: map?.surface ?? null,
           profileId: map?.profileId ?? null,

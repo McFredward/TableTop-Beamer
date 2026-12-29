@@ -25,8 +25,8 @@ import { createProjectionObjectFinder, projectionObjectSearchRegion } from "../v
 import { boardPointAtProjection, cameraPointOnProjector, isProjectionObjectPoint,
   placeProjectionObjectPose, validProjectionObjectCorners } from "../../lib/domain/projection-objects.js";
 
-async function jsonRequest(path, body, signal) {
-  const deadline = AbortSignal.timeout(5000);
+async function jsonRequest(path, body, signal, timeoutMs = 15000) {
+  const deadline = AbortSignal.timeout(timeoutMs);
   const response = await fetch(path, {
     cache: "no-store", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     ...(body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
@@ -39,12 +39,19 @@ async function jsonRequest(path, body, signal) {
 
 async function capture(id, pattern, signal, keepColor = false, maxWidth, targetSize = null) {
   const { step } = await jsonRequest("/api/calibration", { action: "pattern", id, ...pattern }, signal);
-  const timeout = AbortSignal.timeout(9500);
+  const timeout = AbortSignal.timeout(16000);
   const combined = AbortSignal.any([signal, timeout]);
   while (!combined.aborted) {
-    const response = await fetch("/api/calibration?" + new URLSearchParams({ id, step }), {
-      cache: "no-store", signal: combined,
-    });
+    let response;
+    try {
+      response = await fetch("/api/calibration?" + new URLSearchParams({ id, step }), {
+        cache: "no-store", signal: combined,
+      });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (timeout.aborted || err?.name === "TimeoutError") break;
+      throw err;
+    }
     if (response.status === 200) {
       const blob = await response.blob();
       return {
@@ -58,6 +65,7 @@ async function capture(id, pattern, signal, keepColor = false, maxWidth, targetS
     }
     await new Promise(resolve => setTimeout(resolve, 220));
   }
+  if (signal?.aborted) signal.throwIfAborted();
   throw new Error("The projector did not confirm a fresh camera image. Keep its Output window in the foreground.");
 }
 
@@ -910,6 +918,14 @@ export function bindAutoCalibration() {
   modeShapeBtn?.addEventListener("click", () => void switchLiveTableMode("table-shape"));
   modeRectBtn?.addEventListener("click", () => void switchLiveTableMode("rectangle"));
 
+  function setAutoCalibrationActive(active) {
+    const on = Boolean(active);
+    document.body?.classList?.toggle("auto-calibration-active", on);
+    try {
+      window.dispatchEvent(new CustomEvent("ttb:calibration-active", { detail: { active: on } }));
+    } catch {}
+  }
+
   async function stop(run) {
     clearTimeout(scalePreviewTimer);
     if (run.isStandaloneScale) {
@@ -922,6 +938,7 @@ export function bindAutoCalibration() {
       await jsonRequest("/api/calibration", { action: "stop", id: run.session.id }).catch(() => {});
     }
     operation = null;
+    setAutoCalibrationActive(false);
     start.disabled = false;
     if (stepPill) stepPill.hidden = true;
     if (tableModeBar) tableModeBar.hidden = true;
@@ -936,6 +953,7 @@ export function bindAutoCalibration() {
     const run = { controller: new AbortController(), wizardStep: 1 };
     const { signal } = run.controller;
     operation = run;
+    setAutoCalibrationActive(true);
     start.disabled = true;
     accept.hidden = true;
     accept.disabled = false;

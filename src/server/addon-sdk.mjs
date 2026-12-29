@@ -310,7 +310,7 @@ export function createStaticAssetHandler({
   rootDir,
   allowedExtensions = [".html", ".js", ".css", ".svg", ".png", ".jpg", ".webp", ".json"],
   indexFile = null,
-  cacheControl = "no-cache",
+  cacheControl = "no-store",
 } = {}) {
   if (!baseUrl || !baseUrl.endsWith("/")) {
     throw new Error("createStaticAssetHandler requires baseUrl ending with '/'.");
