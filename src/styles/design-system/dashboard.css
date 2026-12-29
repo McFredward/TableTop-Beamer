@@ -9176,6 +9176,12 @@ body[data-addon-active="1"] #camera-model-progress {
   color: var(--c-info, #38bdf8);
 }
 
+.addon-badge.is-pkg {
+  border-color: color-mix(in srgb, var(--c-text-2) 32%, var(--c-border));
+  background: color-mix(in srgb, var(--c-surface-3, var(--c-surface-2)) 82%, transparent);
+  color: var(--c-text);
+}
+
 .addon-card-desc {
   margin: 0;
   font-size: 12.5px;

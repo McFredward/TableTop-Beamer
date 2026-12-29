@@ -1,6 +1,12 @@
 // Curated catalog of optional community add-ons for TableTop Beamer.
-// Every public entry pins an exact reviewed Git commit SHA so users only ever
-// install audited code (add-ons execute inside the TT-Beamer Node.js process).
+// Two formats are supported from GitHub repositories:
+//   1. Board Package Add-ons (`kind: "board-package"`): pure data + media matching
+//      an exported board `.zip` (`package.json` with `tt-beamer.board-package.v4`,
+//      `config/boards/assets/...`, `resources/...`). Zero executable code — use
+//      this for all standard board games with rooms, objects, animations, and audio.
+//   2. SDK Add-ons (`kind: "sdk"`): Node.js + browser modules (`index.mjs`) ONLY
+//      for special boards with custom dashboard controls or custom ML/CV models.
+// Every public entry pins an exact reviewed Git commit SHA.
 //
 // Operators/developers testing private or local add-ons can place a gitignored
 // `config/extensions.local.json` file alongside `config/ai-credentials.local.json`
@@ -92,9 +98,21 @@ export function parseGithubAddonSource(rawUrl, rawRef = "") {
  * and the exact commit has been reviewed.
  */
 export const EXTENSION_CATALOG = Object.freeze([
-  // Example:
+  // Example Board Package Add-on (standard board game, no SDK/code):
+  // {
+  //   id: "example-board",
+  //   kind: "board-package",
+  //   label: "Example Board",
+  //   name: "Example Board",
+  //   description: "Board layout, rooms, animations, and audio.",
+  //   author: "example-owner",
+  //   repository: "example-owner/example-board-package",
+  //   commit: "<40-char reviewed commit sha>",
+  // },
+  // Example SDK Add-on (custom controls or custom recognition model):
   // {
   //   id: "example-addon",
+  //   kind: "sdk",
   //   label: "Example Addon",
   //   name: "Example",
   //   description: "Short description shown under Settings -> Add-ons.",
@@ -122,8 +140,10 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
     ? raw.homepage.trim().slice(0, 240)
     : `https://github.com/${repository}`;
 
+  const kind = raw.kind === "board-package" || raw.kind === "sdk" ? raw.kind : "";
   const entry = {
     id,
+    ...(kind ? { kind } : {}),
     label,
     name,
     description,
@@ -180,6 +200,7 @@ export function writeLocalCatalogEntries(localCatalogPath, entries) {
     seen.add(norm.id);
     const serialized = {
       id: norm.id,
+      ...(norm.kind ? { kind: norm.kind } : {}),
       label: norm.label,
       name: norm.name,
       description: norm.description,

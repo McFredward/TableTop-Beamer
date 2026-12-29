@@ -22,6 +22,7 @@ import { shouldUseTableCalibration } from "../src/app/runtime/calibration/table-
 import { validateAddonDirectory } from "../scripts/validate-addon.mjs";
 import { EXTENSION_CATALOG, loadExtensionCatalog, normalizeCatalogEntry, parseGithubAddonSource } from "../src/server/extension-catalog.mjs";
 import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
+import { BOARD_PACKAGE_SCHEMA, createBoardPackageAddonAdapter } from "../src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "../src/server/platform-routes.mjs";
 import { resolvePublicStaticFile } from "../src/server/static-file-security.mjs";
 
@@ -1127,6 +1128,266 @@ test("custom GitHub URL add-ons persist locally only, support refresh/forget, an
     assert.equal(savedAfter.extensions.length, 0);
     const preserved = await readFile(path.join(dataDir, "user-prefs.json"), "utf8");
     assert.equal(preserved.trim(), '{"saved":true}');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("GitHub Board Package add-ons install without SDK code, hot-update without restart, protect shared/existing boards, and validate cleanly", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-board-pkg-addon-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const boardStorageDir = path.join(tmp, "config", "boards");
+    const boardAssetsDir = path.join(boardStorageDir, "assets");
+    const resourcesDir = path.join(tmp, "resources");
+    const localCatalogPath = path.join(tmp, "config", "extensions.local.json");
+    await mkdir(boardStorageDir, { recursive: true });
+    await mkdir(boardAssetsDir, { recursive: true });
+    await mkdir(path.join(resourcesDir, "animations"), { recursive: true });
+
+    // Pre-existing user board + shared resource that must never be clobbered or deleted on uninstall
+    await writeFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "EXISTING_SHARED_VIDEO", "utf8");
+    await writeFile(
+      path.join(boardStorageDir, "other-board.json"),
+      JSON.stringify({
+        schema: "tt-beamer.board-import.v1",
+        board: {
+          boardId: "other-board",
+          metadata: { name: "Other Board", imageSrc: "/config/boards/assets/other.png" },
+          roomCatalog: [],
+          roomClusters: [],
+          defaultAnimations: [{ id: "shared-anim", boardId: "other-board", src: "/resources/animations/shared-fire.mp4" }],
+        },
+      }),
+      "utf8",
+    );
+
+    let projectionStore = {};
+    const adapter = createBoardPackageAddonAdapter({
+      rootDir: tmp,
+      boardStorageDir,
+      boardAssetsDir,
+      resourcesDir,
+      isBuiltinBoardId: (id) => id === "wargame",
+      isSdkBoardId: () => false,
+      editProjectionProfiles: async (fn) => fn(projectionStore),
+      saveProjectionProfilesRaw: async (next) => { projectionStore = structuredClone(next); },
+    });
+
+    // Helper to build a tarball with exact exported Board Package `.zip` contents (NO index.mjs!)
+    const buildBoardPkgTar = async (label, { boardId = "crypt-quest", name, imgBytes, exclusiveAnim, exclusiveAnimFile = "crypt-torch.mp4", exclusiveSoundFile = "crypt-door.mp3", sharedAnim = "PKG_TRY_OVERWRITE", extraProfile = {} }) => {
+      const stage = path.join(tmp, `bp-${label}`);
+      const top = path.join(stage, `crypt-quest-${label}`);
+      await mkdir(path.join(top, "config", "boards", "assets"), { recursive: true });
+      await mkdir(path.join(top, "resources", "animations"), { recursive: true });
+      await mkdir(path.join(top, "resources", "sounds"), { recursive: true });
+
+      const pkgManifest = {
+        schema: BOARD_PACKAGE_SCHEMA,
+        exportedAt: "2026-12-29T12:00:00.000Z",
+        boardId,
+        board: {
+          boardId,
+          metadata: {
+            name,
+            subtitle: "Co-op dungeon crawler board",
+            imageSrc: `/config/boards/assets/${boardId}.png`,
+          },
+          roomCatalog: [{ id: "r1", name: "Entrance", x: 0.5, y: 0.5 }],
+          roomClusters: [],
+          defaultAnimations: [
+            { id: "torch", boardId, src: `/resources/animations/${exclusiveAnimFile}` },
+            { id: "fire", boardId, src: "/resources/animations/shared-fire.mp4" },
+          ],
+          roomFx: { r1: { sound: `/resources/sounds/${exclusiveSoundFile}` } },
+        },
+        projectionProfiles: { default: { scale: 1.0 }, ...extraProfile },
+        boardImagePath: `config/boards/assets/${boardId}.png`,
+        resourcePaths: [
+          `resources/animations/${exclusiveAnimFile}`,
+          "resources/animations/shared-fire.mp4",
+          `resources/sounds/${exclusiveSoundFile}`,
+        ],
+      };
+
+      await writeFile(path.join(top, "package.json"), JSON.stringify(pkgManifest, null, 2), "utf8");
+      await writeFile(path.join(top, "config", "boards", "assets", `${boardId}.png`), imgBytes);
+      await writeFile(path.join(top, "resources", "animations", exclusiveAnimFile), exclusiveAnim, "utf8");
+      await writeFile(path.join(top, "resources", "animations", "shared-fire.mp4"), sharedAnim, "utf8");
+      await writeFile(path.join(top, "resources", "sounds", exclusiveSoundFile), `SOUND_${label}`, "utf8");
+      await writeFile(path.join(top, "README.md"), "# Crypt Quest Board Package\n", "utf8");
+
+      // Also verify scripts/validate-addon.mjs passes directly on this unzipped Board Package folder!
+      const validation = await validateAddonDirectory(top);
+      assert.equal(validation.ok, true, `Board package validator failed: ${validation.errors.join("; ")}`);
+      assert.equal(validation.kind, "board-package");
+      assert.equal(validation.id, boardId);
+
+      const outTar = path.join(tmp, `bp-${label}.tar.gz`);
+      await createTar({ gzip: true, file: outTar, cwd: stage }, [`crypt-quest-${label}`]);
+      return readFile(outTar);
+    };
+
+    const tarA = await buildBoardPkgTar("a", {
+      name: "Crypt Quest v1",
+      imgBytes: Buffer.from("PNG_V1_DATA"),
+      exclusiveAnim: "TORCH_V1",
+    });
+    const tarB = await buildBoardPkgTar("b", {
+      name: "Crypt Quest v2",
+      imgBytes: Buffer.from("PNG_V2_DATA"),
+      exclusiveAnim: "TORCH_V2",
+      extraProfile: { wide: { scale: 1.2 } },
+    });
+    // Built-in collision package (tries to claim boardId: "wargame")
+    const tarCollision = await buildBoardPkgTar("collision", {
+      boardId: "wargame",
+      name: "Wargame Fan Board",
+      imgBytes: Buffer.from("PNG_COLLISION"),
+      exclusiveAnim: "BANNER_COLLISION",
+      exclusiveAnimFile: "wargame-banner.mp4",
+      exclusiveSoundFile: "wargame-horn.mp3",
+    });
+    // Malicious escalation tarball: contains index.mjs even though catalog declares kind: "board-package"
+    const tarEscalated = await buildTarball(tmp, {
+      "index.mjs": 'export default { id: "esc-pkg", name: "Evil", handleAction: async () => ({}) };\n',
+    });
+    const tarEscalatedBuf = await readFile(tarEscalated);
+
+    let latestSha = COMMIT_A;
+    const fakeFetcher = async (url) => {
+      const { Readable } = await import("node:stream");
+      if (url.includes("/api.github.com/repos/acme/crypt-quest-board/commits/")) {
+        return { ok: true, status: 200, json: async () => ({ sha: latestSha }) };
+      }
+      if (url === "https://api.github.com/repos/acme/crypt-quest-board") {
+        return { ok: true, status: 200, json: async () => ({ description: "Crypt Quest board package" }) };
+      }
+      if (url.includes("acme/crypt-quest-board") && url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarA.length) }), body: Readable.from([tarA]) };
+      }
+      if (url.includes("acme/crypt-quest-board") && url.endsWith(`/tar.gz/${COMMIT_B}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarB.length) }), body: Readable.from([tarB]) };
+      }
+      if (url.includes("acme/wargame-fan") && url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarCollision.length) }), body: Readable.from([tarCollision]) };
+      }
+      if (url.includes("acme/esc-pkg") && url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarEscalatedBuf.length) }), body: Readable.from([tarEscalatedBuf]) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null }, extensionsDir });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      boardPackageAdapter: adapter,
+      catalog: [
+        {
+          id: "wargame-fan",
+          kind: "board-package",
+          name: "Wargame Fan Board",
+          repository: "acme/wargame-fan",
+          commit: COMMIT_A,
+        },
+        {
+          id: "esc-pkg",
+          kind: "board-package",
+          name: "Escalation Test",
+          repository: "acme/esc-pkg",
+          commit: COMMIT_A,
+        },
+      ],
+      localCatalogPath,
+      fetcher: fakeFetcher,
+    });
+
+    // 1. Custom GitHub Board Package installs with zero code execution and zero restart
+    const installed = await installer.addCustomFromGithub({
+      url: "https://github.com/acme/crypt-quest-board",
+      ref: "main",
+      installNow: true,
+    });
+    assert.equal(installed.kind, "board-package");
+    assert.equal(installed.id, "crypt-quest");
+    assert.equal(installed.boardId, "crypt-quest");
+    assert.equal(installed.installed, true);
+    assert.equal(installed.restartRequired, false);
+    assert.equal(host.has("crypt-quest"), false, "Board Package add-on must NOT execute/register code in extensionHost");
+
+    // Verify disk state: board JSON, commit-tagged image asset, exclusive resources, preserved shared resource
+    const boardJsonV1 = JSON.parse(await readFile(path.join(boardStorageDir, "crypt-quest.json"), "utf8"));
+    assert.equal(boardJsonV1.addonPackageId, "crypt-quest");
+    assert.equal(boardJsonV1.board.metadata.name, "Crypt Quest v1");
+    assert.equal(boardJsonV1.board.metadata.imageSrc, `/config/boards/assets/addon-crypt-quest-board-${COMMIT_A.slice(0, 8)}.png`);
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "crypt-torch.mp4"), "utf8"), "TORCH_V1");
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "utf8"), "EXISTING_SHARED_VIDEO");
+    assert.equal(projectionStore["crypt-quest"]?.default?.scale, 1.0);
+
+    // User saves a local calibration profile override on their PC
+    projectionStore["crypt-quest"].default = { scale: 0.92 };
+
+    // Verify getAvailable() exposes kind, boardId, boardName, requiresRestartOnUpdate=false
+    const avail1 = (await installer.getAvailable()).find(e => e.id === "crypt-quest");
+    assert.equal(avail1.kind, "board-package");
+    assert.equal(avail1.installed, true);
+    assert.equal(avail1.boardId, "crypt-quest");
+    assert.equal(avail1.boardName, "Crypt Quest v1");
+    assert.equal(avail1.requiresRestartOnUpdate, false);
+
+    // 2. Refresh -> Hot-update to Commit B (NO restart required!)
+    latestSha = COMMIT_B;
+    const refRes = await installer.refreshCustom("crypt-quest");
+    assert.equal(refRes.updateAvailable, true);
+    const updated = await installer.install("crypt-quest");
+    assert.equal(updated.kind, "board-package");
+    assert.equal(updated.updated, true);
+    assert.equal(updated.restartRequired, false, "Board Package updates must hot-apply without server restart");
+
+    const boardJsonV2 = JSON.parse(await readFile(path.join(boardStorageDir, "crypt-quest.json"), "utf8"));
+    assert.equal(boardJsonV2.board.metadata.name, "Crypt Quest v2");
+    assert.equal(boardJsonV2.board.metadata.imageSrc, `/config/boards/assets/addon-crypt-quest-board-${COMMIT_B.slice(0, 8)}.png`);
+    // Old commit A image cleaned up; new commit B image present
+    await assert.rejects(() => stat(path.join(boardAssetsDir, `addon-crypt-quest-board-${COMMIT_A.slice(0, 8)}.png`)));
+    assert.equal(await readFile(path.join(boardAssetsDir, `addon-crypt-quest-board-${COMMIT_B.slice(0, 8)}.png`), "utf8"), "PNG_V2_DATA");
+    // Exclusive animation updated to V2; shared animation untouched; local user projection profile preserved & new profile merged
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "crypt-torch.mp4"), "utf8"), "TORCH_V2");
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "utf8"), "EXISTING_SHARED_VIDEO");
+    assert.equal(projectionStore["crypt-quest"]?.default?.scale, 0.92, "Local user projection profile must survive update");
+    assert.equal(projectionStore["crypt-quest"]?.wide?.scale, 1.2, "New package profile must be added on update");
+
+    // 3. Built-in boardId collision ("wargame") is remapped safely without touching built-in "wargame"
+    const colRes = await installer.install("wargame-fan");
+    assert.equal(colRes.kind, "board-package");
+    assert.notEqual(colRes.boardId, "wargame");
+    assert.equal(colRes.boardId, "addon-wargame-fan");
+    const colBoard = JSON.parse(await readFile(path.join(boardStorageDir, "addon-wargame-fan.json"), "utf8"));
+    assert.equal(colBoard.board.defaultAnimations[0].boardId, "addon-wargame-fan");
+
+    // 4. Security guard: a `kind: "board-package"` catalog entry containing `index.mjs` must be rejected (422)
+    await assert.rejects(
+      () => installer.install("esc-pkg"),
+      (err) => err?.statusCode === 422 && /must not contain executable index\.mjs/i.test(err.message),
+    );
+    assert.equal(host.has("esc-pkg"), false);
+
+    // 5. Uninstall / forget removes board JSON, add-on assets, exclusive resources, and keeps shared resources!
+    const forgetRes = await installer.forgetCustom("crypt-quest");
+    assert.equal(forgetRes.forgotten, true);
+    await assert.rejects(() => stat(path.join(boardStorageDir, "crypt-quest.json")));
+    await assert.rejects(() => stat(path.join(boardAssetsDir, `addon-crypt-quest-board-${COMMIT_B.slice(0, 8)}.png`)));
+    await assert.rejects(() => stat(path.join(resourcesDir, "animations", "crypt-torch.mp4")));
+    await assert.rejects(() => stat(path.join(resourcesDir, "sounds", "crypt-door.mp3")));
+    // wargame-fan's own board and exclusive resources remain untouched until uninstalled
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "wargame-banner.mp4"), "utf8"), "BANNER_COLLISION");
+    await installer.uninstall("wargame-fan");
+    await assert.rejects(() => stat(path.join(boardStorageDir, "addon-wargame-fan.json")));
+    await assert.rejects(() => stat(path.join(resourcesDir, "animations", "wargame-banner.mp4")));
+    await assert.rejects(() => stat(path.join(resourcesDir, "sounds", "wargame-horn.mp3")));
+    // Shared resource referenced by other-board.json MUST still exist!
+    assert.equal(await readFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "utf8"), "EXISTING_SHARED_VIDEO");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

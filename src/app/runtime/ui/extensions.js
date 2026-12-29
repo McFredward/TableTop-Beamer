@@ -326,9 +326,10 @@ function initDashboardExtensionsHost() {
       updateLaterBtn.textContent = "Later";
     }
     if (updateInstallBtn) {
+      const needsRestart = items.some(item => item.kind !== "board-package" && item.requiresRestartOnUpdate !== false);
       updateInstallBtn.hidden = !state.localClient;
       updateInstallBtn.disabled = false;
-      updateInstallBtn.textContent = state.canRestart
+      updateInstallBtn.textContent = (needsRestart && state.canRestart)
         ? (isMulti ? "Update all and restart" : "Update and restart")
         : (isMulti ? "Update all" : "Update");
     }
@@ -751,12 +752,13 @@ function initDashboardExtensionsHost() {
     }
   }
 
-  async function refreshBoardCatalog({ removedBoardId = null } = {}) {
+  async function refreshBoardCatalog({ removedBoardId = null, updatedBoardId = null } = {}) {
     const zoneLoader = window.TT_BEAMER_RUNTIME_ZONE_LOADER;
     if (!zoneLoader) return;
     await zoneLoader.loadExternalBoardZones?.();
     zoneLoader.syncBoardSelectOptions?.();
-    if (removedBoardId && window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.() === removedBoardId) {
+    const activeId = window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.();
+    if (removedBoardId && activeId === removedBoardId) {
       const boardSel = document.getElementById("board-select");
       const fallbackId = boardSel?.options?.[0]?.value || "";
       if (fallbackId) {
@@ -765,6 +767,11 @@ function initDashboardExtensionsHost() {
           reason: "addon-removed",
         });
       }
+    } else if (updatedBoardId && activeId === updatedBoardId) {
+      window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.switchBoard?.(updatedBoardId, {
+        emitLiveContext: true,
+        reason: "addon-updated",
+      });
     }
   }
 
@@ -794,6 +801,7 @@ function initDashboardExtensionsHost() {
       const live = loadedById.get(entry.id) || null;
       cards.push({
         id: entry.id,
+        kind: entry.kind || "sdk",
         name: entry.name || live?.name || entry.id,
         label: entry.label || `${entry.name || entry.id} Addon`,
         description: entry.description || live?.description || "",
@@ -807,14 +815,15 @@ function initDashboardExtensionsHost() {
         managed: Boolean(entry.managed),
         developerFolder: Boolean(entry.developerFolder),
         update: Boolean(entry.update),
+        requiresRestartOnUpdate: entry.requiresRestartOnUpdate !== false && entry.kind !== "board-package",
         restartRequired: Boolean(entry.restartRequired),
         localOverride: Boolean(entry.localOverride),
         installing: Boolean(entry.installing || state.busyIds.get(entry.id) === "installing"),
         updating: Boolean(state.busyIds.get(entry.id) === "updating"),
         refreshing: Boolean(state.busyIds.get(entry.id) === "refreshing"),
         removing: Boolean(entry.removing || state.busyIds.get(entry.id) === "removing"),
-        boardId: live?.board?.id || null,
-        boardName: live?.board?.name || entry.name || entry.id,
+        boardId: live?.board?.id || entry.boardId || null,
+        boardName: live?.board?.name || entry.boardName || entry.name || entry.id,
         inCatalog: true,
       });
     }
@@ -823,6 +832,7 @@ function initDashboardExtensionsHost() {
       if (ext?.builtin || catalogIds.has(ext.id)) continue;
       cards.push({
         id: ext.id,
+        kind: "sdk",
         name: ext.name || ext.id,
         label: ext.name || ext.id,
         description: ext.description || "",
@@ -835,6 +845,7 @@ function initDashboardExtensionsHost() {
         managed: false,
         developerFolder: true,
         update: false,
+        requiresRestartOnUpdate: true,
         restartRequired: false,
         localOverride: false,
         installing: false,
@@ -866,8 +877,8 @@ function initDashboardExtensionsHost() {
       const copy = document.createElement("p");
       copy.className = "settings-hint";
       copy.textContent = state.localClient
-        ? "Add a custom GitHub add-on above for local testing, or follow docs/addon-sdk.md to build and register an official add-on."
-        : "Installed add-ons appear in Settings -> Board. Open this dashboard on the TableTop Beamer PC to add custom GitHub add-ons locally.";
+        ? "Add a GitHub board package (exported board zip contents) or SDK add-on above for local testing, or follow docs/addon-sdk.md to register an official add-on."
+        : "Installed add-ons appear in Settings -> Board. Open this dashboard on the TableTop Beamer PC to add custom GitHub board packages or SDK add-ons locally.";
       empty.append(title, copy);
       listEl.append(empty);
       return;
@@ -925,6 +936,11 @@ function initDashboardExtensionsHost() {
 
       const badges = document.createElement("div");
       badges.className = "addon-card-badges";
+      if (item.kind === "board-package") {
+        badges.append(buildBadge("Board package", "pkg"));
+      } else {
+        badges.append(buildBadge("SDK add-on", "muted"));
+      }
       if (item.restartRequired) {
         badges.append(buildBadge("Restart required", "warn"));
       } else if (item.update) {
@@ -959,7 +975,9 @@ function initDashboardExtensionsHost() {
         updateBtn.className = "rd-btn rd-btn-primary";
         updateBtn.dataset.addonAction = "update";
         updateBtn.disabled = isBusy || !state.localClient;
-        updateBtn.textContent = item.updating ? "Updating…" : (state.canRestart ? "Update and restart" : "Update");
+        updateBtn.textContent = item.updating
+          ? "Updating…"
+          : (item.requiresRestartOnUpdate && state.canRestart ? "Update and restart" : "Update");
         updateBtn.addEventListener("click", () => void triggerInstall(item, true));
         actions.append(updateBtn);
       }
@@ -1089,7 +1107,9 @@ function initDashboardExtensionsHost() {
         note.className = "addon-card-note";
         const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
         const toSha = item.commit ? item.commit.slice(0, 7) : "?";
-        note.textContent = `Update available (${fromSha} -> ${toSha}). Saved data in extensions/${item.id}-data/ is kept.`;
+        note.textContent = item.kind === "board-package"
+          ? `Update available (${fromSha} -> ${toSha}). Updates immediately without restart.`
+          : `Update available (${fromSha} -> ${toSha}). Saved data in extensions/${item.id}-data/ is kept.`;
         card.append(note);
       } else if (item.installed && item.boardId) {
         const note = document.createElement("p");
@@ -1161,15 +1181,18 @@ function initDashboardExtensionsHost() {
       if (Array.isArray(data.available)) state.available = data.available;
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
-      await refreshBoardCatalog();
+      await refreshBoardCatalog({
+        updatedBoardId: isUpdate && data.kind === "board-package" ? (data.boardId || item.boardId || null) : null,
+      });
       if (data.restartRequired && isUpdate && state.canRestart && !quietRestart) {
         await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
       } else if (data.restartRequired) {
         setStatus(`${item.name} updated. Restart TableTop Beamer to apply.`);
       } else {
         const loaded = state.extensions.find(e => e.id === item.id);
-        setStatus(loaded?.board
-          ? `${item.name} installed — now selectable under Boards.`
+        const hasBoard = Boolean(loaded?.board || data.boardId);
+        setStatus(hasBoard
+          ? `${item.name} ${isUpdate ? "updated" : "installed"} — now selectable under Boards.`
           : `${item.name} is ready.`);
       }
       return data;
@@ -1212,7 +1235,9 @@ function initDashboardExtensionsHost() {
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
       await refreshBoardCatalog({ removedBoardId });
-      setStatus(`${item.name} removed. Saved data in extensions/${item.id}-data/ was kept.`);
+      setStatus(data.kind === "board-package" || item.kind === "board-package"
+        ? `${item.name} removed from Boards.`
+        : `${item.name} removed. Saved data in extensions/${item.id}-data/ was kept.`);
     } catch (err) {
       const msg = err?.message || String(err);
       state.errorsById.set(item.id, msg);
@@ -1282,7 +1307,9 @@ function initDashboardExtensionsHost() {
       syncAddonSettingsContributions();
       syncAddonsTabUpdateBadge();
       await refreshBoardCatalog({ removedBoardId });
-      setStatus(`${item.name} deleted from local list. Saved data in extensions/${item.id}-data/ was kept.`);
+      setStatus(item.kind === "board-package"
+        ? `${item.name} deleted from local list.`
+        : `${item.name} deleted from local list. Saved data in extensions/${item.id}-data/ was kept.`);
     } catch (err) {
       const msg = err?.message || String(err);
       state.errorsById.set(item.id, msg);

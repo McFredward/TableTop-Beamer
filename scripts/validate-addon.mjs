@@ -8,6 +8,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateAddonManifest } from "../src/server/addon-sdk.mjs";
+import { inspectBoardPackageDir, validateBoardPackageDir } from "../src/server/board-package-addon.mjs";
 
 const UNSCOPED_CSS_PATTERNS = [
   { re: /(?:^|[\r\n}])\s*body\b/g, msg: "Unscoped `body` selector (scope under `.ttb-addon-<id>` instead)." },
@@ -47,9 +48,7 @@ export async function validateAddonDirectory(targetDir) {
 
   const indexPath = path.join(resolved, "index.mjs");
   const indexStat = await lstat(indexPath).catch(() => null);
-  if (!indexStat || !indexStat.isFile() || indexStat.isSymbolicLink()) {
-    return { ok: false, errors: [`Missing regular file: ${indexPath}`], warnings };
-  }
+  const hasIndex = Boolean(indexStat && indexStat.isFile() && !indexStat.isSymbolicLink());
 
   // 1. Check symlinks across the entire add-on directory
   const files = await walkFiles(resolved);
@@ -57,6 +56,32 @@ export async function validateAddonDirectory(targetDir) {
     if (file.isSymlink) {
       errors.push(`Symlink not allowed in add-on package: ${file.rel}`);
     }
+  }
+
+  // If no index.mjs is present, validate as a zero-code Board Package Add-on (exported board zip contents).
+  if (!hasIndex) {
+    const pkgInfo = await inspectBoardPackageDir(resolved);
+    if (pkgInfo) {
+      const pkgResult = await validateBoardPackageDir(resolved);
+      const mergedErrors = [...errors, ...pkgResult.errors];
+      return {
+        ok: mergedErrors.length === 0,
+        kind: "board-package",
+        errors: mergedErrors,
+        warnings: [...warnings, ...pkgResult.warnings],
+        id: pkgResult.id,
+      };
+    }
+    return {
+      ok: false,
+      kind: "unknown",
+      errors: [
+        ...errors,
+        `Directory is neither an SDK add-on (missing ${indexPath}) nor a Board Package add-on (missing package.json with schema 'tt-beamer.board-package.v4').`,
+      ],
+      warnings,
+      id: null,
+    };
   }
 
   // 2. Import & validate manifest
@@ -116,7 +141,7 @@ export async function validateAddonDirectory(targetDir) {
     }
   }
 
-  return { ok: errors.length === 0, errors, warnings, id: manifest?.id ?? null };
+  return { ok: errors.length === 0, kind: "sdk", errors, warnings, id: manifest?.id ?? null };
 }
 
 const isCli = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
@@ -130,7 +155,8 @@ if (isCli) {
   for (const w of result.warnings) console.warn(`WARN:  ${w}`);
   for (const e of result.errors) console.error(`ERROR: ${e}`);
   if (result.ok) {
-    console.log(`OK: Add-on '${result.id}' passed all TableTop Beamer SDK checks.`);
+    const label = result.kind === "board-package" ? "Board package add-on" : "SDK add-on";
+    console.log(`OK: ${label} '${result.id}' passed all TableTop Beamer checks.`);
     process.exit(0);
   } else {
     console.error(`FAILED: ${result.errors.length} error(s) found.`);

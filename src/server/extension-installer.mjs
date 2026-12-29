@@ -1,8 +1,13 @@
 // Secure on-demand installer, updater, and uninstaller for curated TT-Beamer add-ons.
+// Supports both:
+//   1. Board Package Add-ons (`package.json` with schema `tt-beamer.board-package.v4`):
+//      pure board data + media (matching exported `.zip` contents), zero code execution,
+//      instant hot-install and hot-update with NO server restart required.
+//   2. SDK Add-ons (`index.mjs`): Node.js + browser modules for special boards with
+//      custom controls or custom ML/detection models.
 // Downloads exact pinned Git commits as tar.gz archives (using the bundled `tar` package,
-// no extra dependencies), accepts only regular files and directories, writes `.installed-commit`
-// so developer folders without that marker are never touched, and hot-loads newly installed
-// add-ons into `platformExtensionHost` without restarting the server.
+// no extra dependencies), accepts only regular files and directories, and writes
+// `.installed-commit` so developer folders without that marker are never touched.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -14,6 +19,11 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { extract } from "tar";
 import {
+  BOARD_PACKAGE_SCHEMA,
+  BOARD_PACKAGE_STATE_FILE,
+  inspectBoardPackageDir,
+} from "./board-package-addon.mjs";
+import {
   EXTENSION_CATALOG,
   loadExtensionCatalog,
   parseGithubAddonSource,
@@ -22,7 +32,7 @@ import {
 } from "./extension-catalog.mjs";
 
 export const INSTALLED_COMMIT_FILE = ".installed-commit";
-const MAX_ARCHIVE_BYTES = 100 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES = 500 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 90_000;
 const GIT_TIMEOUT_MS = 90_000;
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -43,6 +53,32 @@ async function readInstalledCommit(extDir) {
   } catch {
     return null;
   }
+}
+
+async function readBoardPackageState(extDir) {
+  try {
+    const raw = await readFile(path.join(extDir, BOARD_PACKAGE_STATE_FILE), "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && parsed.kind === "board-package" && typeof parsed.boardId === "string" && parsed.boardId.trim()) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function detectPackageKind(extractDir) {
+  const indexPath = path.join(extractDir, "index.mjs");
+  const indexInfo = await lstat(indexPath).catch(() => null);
+  if (indexInfo && indexInfo.isFile() && !indexInfo.isSymbolicLink()) {
+    return { kind: "sdk", indexPath };
+  }
+  const pkgInfo = await inspectBoardPackageDir(extractDir);
+  if (pkgInfo) {
+    return { kind: "board-package", pkgInfo };
+  }
+  return null;
 }
 
 function runGit(cwd, args, timeoutMs = GIT_TIMEOUT_MS) {
@@ -266,6 +302,7 @@ export function createExtensionInstaller({
   rootDir = process.cwd(),
   extensionsDir = path.join(rootDir, "extensions"),
   extensionHost,
+  boardPackageAdapter = null,
   catalog = EXTENSION_CATALOG,
   localCatalogPath = path.join(rootDir, "config", "extensions.local.json"),
   fetcher = fetch,
@@ -287,12 +324,27 @@ export function createExtensionInstaller({
       const dirStat = await pathStat(extDir);
       const indexStat = dirStat?.isDirectory() ? await pathStat(path.join(extDir, "index.mjs")) : null;
       const installedCommit = dirStat?.isDirectory() ? await readInstalledCommit(extDir) : null;
+      const boardPackageState = dirStat?.isDirectory() ? await readBoardPackageState(extDir) : null;
       const developerFolder = Boolean(dirStat?.isDirectory() && !installedCommit);
-      const installed = Boolean(indexStat?.isFile() && (extensionHost?.has?.(entry.id) || installedCommit || developerFolder));
+      const kind = boardPackageState
+        ? "board-package"
+        : (indexStat?.isFile() ? "sdk" : (entry.kind || "sdk"));
+
+      let installed = false;
+      if (boardPackageState) {
+        const boardPresent = typeof boardPackageAdapter?.hasInstalledBoard === "function"
+          ? await boardPackageAdapter.hasInstalledBoard(boardPackageState.boardId)
+          : true;
+        installed = Boolean(installedCommit && boardPresent);
+      } else {
+        installed = Boolean(indexStat?.isFile() && (extensionHost?.has?.(entry.id) || installedCommit || developerFolder));
+      }
+
       const managed = Boolean(installedCommit);
       const update = Boolean(installed && managed && installedCommit !== entry.commit);
       results.push({
         id: entry.id,
+        kind,
         label: entry.label,
         name: entry.name,
         description: entry.description,
@@ -301,6 +353,8 @@ export function createExtensionInstaller({
         commit: entry.commit,
         ref: entry.ref || "",
         homepage: entry.homepage,
+        boardId: boardPackageState?.boardId || null,
+        boardName: boardPackageState?.boardName || entry.name,
         installed,
         installing: inFlightInstall.has(entry.id),
         removing: inFlightRemove.has(entry.id),
@@ -308,6 +362,7 @@ export function createExtensionInstaller({
         developerFolder,
         installedCommit,
         update,
+        requiresRestartOnUpdate: kind !== "board-package",
         restartRequired: restartNeeded.has(entry.id),
         localOverride: Boolean(entry.localOverride),
       });
@@ -328,6 +383,7 @@ export function createExtensionInstaller({
     }
 
     const wasInstalled = Boolean(existingDir?.isDirectory() && existingCommit);
+    const previousBoardPkgState = wasInstalled ? await readBoardPackageState(destDir) : null;
     await mkdir(extensionsDir, { recursive: true });
     const workDir = path.join(extensionsDir, `.install-${entry.id}-${randomUUID().slice(0, 8)}`);
     const tarPath = path.join(workDir, "addon.tar.gz");
@@ -350,10 +406,64 @@ export function createExtensionInstaller({
         },
       });
 
-      const indexPath = path.join(extractDir, "index.mjs");
-      const indexInfo = await lstat(indexPath).catch(() => null);
-      if (!indexInfo || !indexInfo.isFile() || indexInfo.isSymbolicLink()) {
-        throw Object.assign(new Error("Downloaded add-on archive does not contain a valid index.mjs."), { statusCode: 422 });
+      const detected = await detectPackageKind(extractDir);
+      if (!detected) {
+        throw Object.assign(
+          new Error(`Downloaded archive does not contain a valid index.mjs (SDK add-on) or package.json with schema '${BOARD_PACKAGE_SCHEMA}' (Board Package add-on).`),
+          { statusCode: 422 },
+        );
+      }
+      // Security boundary: a catalog entry explicitly declared as a zero-code board package
+      // must never silently escalate into executing an `index.mjs` SDK module.
+      if (entry.kind === "board-package" && detected.kind !== "board-package") {
+        throw Object.assign(
+          new Error("Board package add-on must not contain executable index.mjs."),
+          { statusCode: 422 },
+        );
+      }
+
+      if (detected.kind === "board-package") {
+        if (!boardPackageAdapter?.installFromDir) {
+          throw Object.assign(new Error("Board package add-on installer is unavailable."), { statusCode: 503 });
+        }
+        const pkgState = await boardPackageAdapter.installFromDir(extractDir, {
+          addonId: entry.id,
+          commit: entry.commit,
+          previousState: previousBoardPkgState,
+        });
+
+        // Store only tiny managed metadata in extensions/<id>/ (no duplicate media copy).
+        const stateDir = path.join(workDir, "pkg-state");
+        await mkdir(stateDir, { recursive: true });
+        await writeFile(path.join(stateDir, INSTALLED_COMMIT_FILE), `${entry.commit}\n`, "utf8");
+        await writeFile(path.join(stateDir, BOARD_PACKAGE_STATE_FILE), `${JSON.stringify(pkgState, null, 2)}\n`, "utf8");
+
+        if (!wasInstalled) {
+          await rename(stateDir, destDir);
+        } else {
+          const backupDir = path.join(extensionsDir, `.backup-${entry.id}-${randomUUID().slice(0, 8)}`);
+          await rename(destDir, backupDir);
+          try {
+            await rename(stateDir, destDir);
+          } catch (swapErr) {
+            await rename(backupDir, destDir).catch(() => {});
+            throw swapErr;
+          }
+          await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+        }
+        restartNeeded.delete(entry.id);
+        return {
+          id: entry.id,
+          kind: "board-package",
+          commit: entry.commit,
+          installed: true,
+          updated: wasInstalled,
+          restartRequired: false,
+          boardId: pkgState.boardId,
+          boardName: pkgState.boardName,
+          resourcesWritten: pkgState.resourcesWritten,
+          resourcesSkipped: pkgState.resourcesSkipped,
+        };
       }
 
       await writeFile(path.join(extractDir, INSTALLED_COMMIT_FILE), `${entry.commit}\n`, "utf8");
@@ -368,6 +478,7 @@ export function createExtensionInstaller({
           restartNeeded.delete(entry.id);
           return {
             id: entry.id,
+            kind: "sdk",
             commit: entry.commit,
             installed: true,
             updated: false,
@@ -383,7 +494,7 @@ export function createExtensionInstaller({
         }
       }
 
-      // Managed update: atomic swap preserving extensions/<id>-data/ beside it; user restarts to load updated ESM modules.
+      // Managed SDK update: atomic swap preserving extensions/<id>-data/ beside it; user restarts to load updated ESM modules.
       const backupDir = path.join(extensionsDir, `.backup-${entry.id}-${randomUUID().slice(0, 8)}`);
       await rename(destDir, backupDir);
       try {
@@ -396,6 +507,7 @@ export function createExtensionInstaller({
       restartNeeded.add(entry.id);
       return {
         id: entry.id,
+        kind: "sdk",
         commit: entry.commit,
         installed: true,
         updated: true,
@@ -454,10 +566,24 @@ export function createExtensionInstaller({
     }
     inFlightRemove.add(id);
     try {
+      const boardPkgState = await readBoardPackageState(destDir);
+      if (boardPkgState) {
+        const cleanup = await boardPackageAdapter?.uninstall?.(boardPkgState);
+        await rm(destDir, { recursive: true, force: true });
+        restartNeeded.delete(id);
+        return {
+          id,
+          kind: "board-package",
+          boardId: boardPkgState.boardId,
+          removed: true,
+          dataPreserved: false,
+          ...(cleanup ? { cleanup } : {}),
+        };
+      }
       await extensionHost?.unregister?.(id);
       await rm(destDir, { recursive: true, force: true });
       restartNeeded.delete(id);
-      return { id, removed: true, dataPreserved: true };
+      return { id, kind: "sdk", removed: true, dataPreserved: true };
     } finally {
       inFlightRemove.delete(id);
     }
@@ -474,6 +600,7 @@ export function createExtensionInstaller({
     const extractDir = path.join(probeWorkDir, "unpacked");
     await mkdir(extractDir, { recursive: true });
 
+    let detectedKind = "sdk";
     let manifestFields = { id: "", name: "", description: "" };
     try {
       await fetchEntryTarball({
@@ -492,16 +619,24 @@ export function createExtensionInstaller({
         preserveOwner: false,
         filter: (_entryPath, tarEntry) => tarEntry?.type === "File" || tarEntry?.type === "Directory",
       });
-      const indexPath = path.join(extractDir, "index.mjs");
-      const indexInfo = await lstat(indexPath).catch(() => null);
-      if (!indexInfo || !indexInfo.isFile() || indexInfo.isSymbolicLink()) {
+      const detected = await detectPackageKind(extractDir);
+      if (!detected) {
         throw Object.assign(
-          new Error(`Repository '${source.repository}' does not contain a valid TableTop Beamer add-on index.mjs.`),
+          new Error(`Repository '${source.repository}' is neither a Board Package add-on (missing package.json with schema '${BOARD_PACKAGE_SCHEMA}') nor an SDK add-on (missing index.mjs).`),
           { statusCode: 422 },
         );
       }
-      const indexSource = await readFile(indexPath, "utf8");
-      manifestFields = extractStaticManifestFields(indexSource);
+      detectedKind = detected.kind;
+      if (detected.kind === "board-package") {
+        manifestFields = {
+          id: slugifyAddonId(detected.pkgInfo.boardId),
+          name: detected.pkgInfo.name,
+          description: detected.pkgInfo.description,
+        };
+      } else {
+        const indexSource = await readFile(detected.indexPath, "utf8");
+        manifestFields = extractStaticManifestFields(indexSource);
+      }
     } finally {
       await rm(probeWorkDir, { recursive: true, force: true }).catch(() => {});
     }
@@ -509,10 +644,15 @@ export function createExtensionInstaller({
     const repoSlug = source.repository.split("/")[1] || "custom-addon";
     const addonId = SAFE_ID_RE.test(manifestFields.id) ? manifestFields.id : slugifyAddonId(repoSlug);
     const addonName = manifestFields.name || repoSlug;
-    const addonDesc = manifestFields.description || resolved.repoDescription || `Custom local add-on from ${source.repository}.`;
+    const addonDesc = manifestFields.description
+      || resolved.repoDescription
+      || (detectedKind === "board-package"
+        ? `Board package from ${source.repository}.`
+        : `Custom local add-on from ${source.repository}.`);
     const newEntry = {
       id: addonId,
-      label: `${addonName} Addon`,
+      kind: detectedKind,
+      label: detectedKind === "board-package" ? addonName : `${addonName} Addon`,
       name: addonName,
       description: addonDesc,
       author: source.repository.split("/")[0],

@@ -1,8 +1,46 @@
 # TableTop Beamer Add-on SDK & Development Principles
 
-This document defines the architecture, UX rules, security boundaries, and SDK API for developing community add-ons for **TableTop Beamer**.
+This document defines the architecture, UX rules, security boundaries, and packaging formats for community add-ons in **TableTop Beamer**.
 
-## 1. Core Principles (Mandatory)
+## 0. Board Package vs. Add-on SDK — Choose the Right Format (Mandatory)
+
+> **Core rule:** The **Add-on SDK** (`index.mjs`) is **ONLY** for special boards or games that bring genuinely custom features that TableTop Beamer does not have built in — such as custom Dashboard controls, custom recognition / ML models, custom game engines, or custom `/ssr` rendering.
+>
+> If your game is a **normal board game** with board artwork, rooms, play areas, objects, animations, and audio, **do NOT build an SDK add-on**. Export it as a **Board Package** instead — you can host the exact exported package contents directly in a GitHub repository and distribute/install it through **Settings -> Add-ons** with **zero code**.
+
+| Criterion | Board Package Add-on (`kind: "board-package"`) | SDK Add-on (`kind: "sdk"`) |
+| --- | --- | --- |
+| **When to use** | Standard board games: board artwork, rooms, clusters, play areas, objects, animations (GIF/MP4/WebM), audio, projection profiles | Special games needing custom Dashboard controls, custom ML/CV models, custom rules/engines, custom `/ssr` overlays, or custom AI workflows |
+| **Executable code** | **None** (pure data + media, zero JS executed) | Node.js server entrypoint (`index.mjs`) + browser ES modules |
+| **GitHub repo contents** | Exact unzipped contents of **Settings -> Board -> Export Board (`.zip`)**: `package.json` (`schema: "tt-beamer.board-package.v4"`), `config/boards/assets/...`, `resources/...` | `index.mjs`, optional `server/`, `page/`, plus model weights via **GitHub Releases** |
+| **Install & updates** | Instant hot-install and hot-update (**no server restart**) | Hot-install; updates require server restart to reload ESM |
+| **Distribution** | Official `EXTENSION_CATALOG` or local custom GitHub URL (`Settings -> Add-ons`) | Official `EXTENSION_CATALOG` or local custom GitHub URL (`Settings -> Add-ons`) |
+
+### Hosting a Board Package Add-on on GitHub (Zero SDK)
+
+1. Build your board in TableTop Beamer as usual (board image, rooms, play areas, objects, animations, sounds, projection profiles).
+2. Export it via **Settings -> Board -> Export Board (`.zip`)**.
+3. Extract the `.zip` directly into the root of your GitHub repository (do **not** add an `index.mjs`):
+   ```text
+   my-board-game-repo/
+     package.json                      # schema: "tt-beamer.board-package.v4"
+     config/boards/assets/my-board.png # board artwork (and optional calibration image)
+     resources/animations/...          # referenced animations (GIF / MP4 / WebM)
+     resources/sounds/...              # referenced sound effects / speech
+     README.md                         # optional documentation (ignored by installer)
+   ```
+4. Validate locally before publishing:
+   ```bash
+   node scripts/validate-addon.mjs /path/to/my-board-game-repo
+   ```
+5. Test locally via **Settings -> Add-ons -> Add custom board package or add-on (GitHub URL)**, or submit a PR adding your repository + pinned commit SHA to `EXTENSION_CATALOG` (`kind: "board-package"`).
+   - TableTop Beamer imports the board, assets, and referenced resources automatically (never overwriting built-in boards or shared resources used by other boards).
+   - Updates apply live without restarting TableTop Beamer, while keeping any local projector calibration profiles you saved on your PC.
+   - Removing the add-on under **Settings -> Add-ons** removes the board and cleans up add-on-owned assets while preserving any resources still referenced by other boards.
+
+---
+
+## 1. Core Principles for SDK Add-ons (Mandatory)
 
 1. **Board-First Integration — No Separate App Window**
    - Installing an add-on under **Settings -> Add-ons** adds **zero** launch buttons or banners to the Dashboard.
@@ -332,17 +370,21 @@ Just like TableTop Beamer hosts its Nemesis vision weights via GitHub Releases, 
 
 ## 6. Validation & Testing Checklist
 
-Before opening a PR to register an add-on in `EXTENSION_CATALOG`:
+Before opening a PR to register an add-on (Board Package or SDK Add-on) in `EXTENSION_CATALOG`:
 
-1. Run the SDK validator:
+1. Run the validator (auto-detects both Board Package repos and SDK Add-on repos):
    ```bash
-   node scripts/validate-addon.mjs extensions/<id>
+   node scripts/validate-addon.mjs <path-to-repo-or-extensions-dir>
    ```
-2. Verify all model weights/large assets are published on a public **GitHub Release** of your add-on repository with SHA-256 verification and stored under `extensions/<id>-data/`.
-3. Verify local testing via **Settings -> Add-ons -> Add custom add-on (GitHub URL)** (`config/extensions.local.json`):
-   - Add & install via your GitHub repository URL (no restart).
-   - Select your board in **Settings -> Board -> Board** dropdown.
-   - Verify header, Dark/Light theme toggle, `Dashboard | Settings` navigation, and `Camera / Projection / Audio` tools stay intact.
-   - Switch to **Wargame / RPG** or **Nemesis** and back to your add-on board — verify camera streams, mics, workers, and timers stop cleanly and remount cleanly.
-   - Verify `/extensions/<id>/index.mjs` and `/extensions/<id>-data/...` return `404`.
-   - Remove / delete under **Settings -> Add-ons** — verify the board disappears from the Boards dropdown and `extensions/<id>-data/` is preserved.
+2. **If building a Board Package Add-on (standard board game):**
+   - Verify there is **no `index.mjs`** and that `package.json` has `schema: "tt-beamer.board-package.v4"` directly at the repository root alongside `config/boards/assets/...` and `resources/...`.
+   - Test adding via **Settings -> Add-ons -> Add custom board package or add-on (GitHub URL)** — verify it appears in **Settings -> Board**, updates apply live without restart, and removing cleans up cleanly.
+3. **If building an SDK Add-on (custom controls or custom ML/detection model):**
+   - Verify all model weights/large assets are published on a public **GitHub Release** of your add-on repository with SHA-256 verification and stored under `extensions/<id>-data/`.
+   - Verify local testing via **Settings -> Add-ons -> Add custom board package or add-on (GitHub URL)** (`config/extensions.local.json`):
+     - Add & install via your GitHub repository URL (no restart).
+     - Select your board in **Settings -> Board -> Board** dropdown.
+     - Verify header, Dark/Light theme toggle, `Dashboard | Settings` navigation, and `Camera / Projection / Audio` tools stay intact.
+     - Switch to **Wargame / RPG** or **Nemesis** and back to your add-on board — verify camera streams, mics, workers, and timers stop cleanly and remount cleanly.
+     - Verify `/extensions/<id>/index.mjs` and `/extensions/<id>-data/...` return `404`.
+     - Remove / delete under **Settings -> Add-ons** — verify the board disappears from the Boards dropdown and `extensions/<id>-data/` is preserved.
