@@ -8,6 +8,7 @@
 
 import { lstat, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { normalizeAddonVersion } from "./addon-sdk.mjs";
 
 export const BOARD_PACKAGE_SCHEMA = "tt-beamer.board-package.v4";
 export const BOARD_IMPORT_SCHEMA = "tt-beamer.board-import.v1";
@@ -128,6 +129,7 @@ export async function inspectBoardPackageDir(dirPath) {
   const board = manifest.board;
   const boardId = String(board.boardId || manifest.boardId || "").trim();
   const name = String(board.metadata?.name || boardId || "").trim();
+  const version = normalizeAddonVersion(manifest.version ?? board.metadata?.version ?? "");
   const description = String(
     manifest.description
     || board.metadata?.description
@@ -139,6 +141,7 @@ export async function inspectBoardPackageDir(dirPath) {
     manifest,
     boardId,
     name,
+    version,
     description,
     boardImagePath: normalizeRelPath(manifest.boardImagePath || ""),
     calibrationImagePath: normalizeRelPath(manifest.calibrationImagePath || ""),
@@ -185,7 +188,9 @@ export async function validateBoardPackageDir(dirPath) {
 
   const boardId = String(board.boardId || manifest.boardId || "").trim();
   const safeId = defaultSanitizeBoardFileName(boardId);
+  const version = normalizeAddonVersion(manifest.version ?? board.metadata?.version ?? "");
   if (!safeId) errors.push("board.boardId must be a non-empty valid identifier.");
+  if (!version) errors.push("package.json must declare a non-empty 'version' string chosen by the add-on (e.g. '1.0.0', '2.1', '2026.12').");
   if (!String(board.metadata?.name || "").trim()) errors.push("board.metadata.name is required.");
   if (!String(board.metadata?.imageSrc || "").trim()) errors.push("board.metadata.imageSrc is required.");
 
@@ -231,6 +236,7 @@ export async function validateBoardPackageDir(dirPath) {
     warnings,
     id: safeId || null,
     name: String(board.metadata?.name || safeId || "").trim() || null,
+    version: version || null,
   };
 }
 
@@ -300,6 +306,12 @@ export function createBoardPackageAddonAdapter({
     if (!pkgInfo) {
       throw Object.assign(
         new Error(`Board package is missing a valid package.json with schema '${BOARD_PACKAGE_SCHEMA}'.`),
+        { statusCode: 422 },
+      );
+    }
+    if (!pkgInfo.version) {
+      throw Object.assign(
+        new Error("Board package package.json must declare a non-empty 'version' string (e.g. '1.0.0')."),
         { statusCode: 422 },
       );
     }
@@ -490,6 +502,7 @@ export function createBoardPackageAddonAdapter({
       schema: BOARD_PACKAGE_STATE_SCHEMA,
       kind: "board-package",
       addonId,
+      version: pkgInfo.version,
       boardId: targetBoardId,
       originalBoardId,
       boardName: board.metadata.name,

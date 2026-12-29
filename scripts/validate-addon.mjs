@@ -70,6 +70,7 @@ export async function validateAddonDirectory(targetDir) {
         errors: mergedErrors,
         warnings: [...warnings, ...pkgResult.warnings],
         id: pkgResult.id,
+        version: pkgResult.version,
       };
     }
     return {
@@ -141,7 +142,7 @@ export async function validateAddonDirectory(targetDir) {
     }
   }
 
-  return { ok: errors.length === 0, kind: "sdk", errors, warnings, id: manifest?.id ?? null };
+  return { ok: errors.length === 0, kind: "sdk", errors, warnings, id: manifest?.id ?? null, version: manifest?.version ?? null };
 }
 
 const isCli = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
@@ -156,7 +157,8 @@ if (isCli) {
   for (const e of result.errors) console.error(`ERROR: ${e}`);
   if (result.ok) {
     const label = result.kind === "board-package" ? "Board package add-on" : "SDK add-on";
-    console.log(`OK: ${label} '${result.id}' passed all TableTop Beamer checks.`);
+    const verSuffix = result.version ? ` (${result.version})` : "";
+    console.log(`OK: ${label} '${result.id}'${verSuffix} passed all TableTop Beamer checks.`);
     process.exit(0);
   } else {
     console.error(`FAILED: ${result.errors.length} error(s) found.`);

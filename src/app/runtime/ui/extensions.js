@@ -7,6 +7,28 @@ const SSR_POLL_INTERVAL_MS = 1500;
 const REMOVE_ARM_TIMEOUT_MS = 4500;
 const DISMISSED_ADDON_UPDATE_KEY = "ttb-dismissed-addon-updates";
 
+function formatAddonVersion(raw) {
+  const v = typeof raw === "string" ? raw.trim() : "";
+  if (!v) return "";
+  if (/^[vV]/.test(v)) return v;
+  return /^\d/.test(v) ? `v${v}` : v;
+}
+
+function formatAddonUpdateRange(item) {
+  const fromVer = formatAddonVersion(item?.installedVersion);
+  const toVer = formatAddonVersion(item?.version);
+  const fromSha = item?.installedCommit ? item.installedCommit.slice(0, 7) : "";
+  const toSha = item?.commit ? item.commit.slice(0, 7) : "";
+  if (fromVer && toVer && fromVer !== toVer) {
+    return `${fromVer} -> ${toVer}`;
+  }
+  if (toVer && fromSha && toSha) {
+    return `${toVer} (${fromSha} -> ${toSha})`;
+  }
+  if (toVer) return toVer;
+  return `${fromSha || "?"} -> ${toSha || "?"}`;
+}
+
 function resolveExtensionForBoard(board, extensionsList) {
   if (!board) return null;
   const addonId = board.addonId || board.platform?.addon?.id || null;
@@ -294,9 +316,7 @@ function initDashboardExtensionsHost() {
       const name = document.createElement("strong");
       name.textContent = item.name || item.id;
       const meta = document.createElement("span");
-      const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
-      const toSha = item.commit ? item.commit.slice(0, 7) : "?";
-      meta.textContent = `${fromSha} -> ${toSha}`;
+      meta.textContent = formatAddonUpdateRange(item);
       li.append(name, meta);
       updateListEl.append(li);
     }
@@ -314,10 +334,8 @@ function initDashboardExtensionsHost() {
           : `${items.length} installed add-ons have updates available. Open the dashboard on the TableTop Beamer PC to install.`;
       } else {
         const item = items[0];
-        const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
-        const toSha = item.commit ? item.commit.slice(0, 7) : "?";
         const suffix = state.localClient ? "" : " Open the dashboard on the TableTop Beamer PC to install.";
-        updateStatusEl.textContent = `${item.name || item.id} has a new update available (${fromSha} -> ${toSha}).${suffix}`;
+        updateStatusEl.textContent = `${item.name || item.id} has an update available (${formatAddonUpdateRange(item)}).${suffix}`;
       }
     }
     renderUpdateDialogItems(items);
@@ -806,6 +824,8 @@ function initDashboardExtensionsHost() {
       cards.push({
         id: entry.id,
         kind: entry.kind || "sdk",
+        version: entry.version || live?.version || "",
+        installedVersion: entry.installedVersion || (entry.installed || live ? (live?.version || entry.version || "") : ""),
         name: entry.name || live?.name || entry.id,
         label: entry.label || `${entry.name || entry.id} Addon`,
         description: entry.description || live?.description || "",
@@ -837,6 +857,8 @@ function initDashboardExtensionsHost() {
       cards.push({
         id: ext.id,
         kind: "sdk",
+        version: ext.version || "",
+        installedVersion: ext.version || "",
         name: ext.name || ext.id,
         label: ext.name || ext.id,
         description: ext.description || "",
@@ -903,10 +925,23 @@ function initDashboardExtensionsHost() {
       const titleWrap = document.createElement("div");
       titleWrap.className = "addon-card-title-wrap";
 
+      const titleRow = document.createElement("div");
+      titleRow.className = "addon-card-title-row";
+
       const title = document.createElement("h3");
       title.className = "addon-card-title";
       title.textContent = item.name;
-      titleWrap.append(title);
+      titleRow.append(title);
+
+      const displayVersion = formatAddonVersion(item.installed ? (item.installedVersion || item.version) : item.version);
+      if (displayVersion) {
+        const verTag = document.createElement("span");
+        verTag.className = "addon-version-tag";
+        verTag.textContent = displayVersion;
+        verTag.title = item.installed ? `Installed version ${displayVersion}` : `Available version ${displayVersion}`;
+        titleRow.append(verTag);
+      }
+      titleWrap.append(titleRow);
 
       if (item.author || item.repository) {
         const meta = document.createElement("div");
@@ -952,7 +987,12 @@ function initDashboardExtensionsHost() {
       if (item.restartRequired) {
         badges.append(buildBadge("Restart required", "warn"));
       } else if (item.update) {
-        badges.append(buildBadge("Update available", "warn"));
+        const targetVer = formatAddonVersion(item.version);
+        const curVer = formatAddonVersion(item.installedVersion);
+        badges.append(buildBadge(
+          targetVer && targetVer !== curVer ? `Update -> ${targetVer}` : "Update available",
+          "warn",
+        ));
       } else if (item.installed) {
         badges.append(buildBadge("Installed", "ok"));
       }
@@ -1113,11 +1153,10 @@ function initDashboardExtensionsHost() {
       } else if (item.update && item.managed) {
         const note = document.createElement("p");
         note.className = "addon-card-note";
-        const fromSha = item.installedCommit ? item.installedCommit.slice(0, 7) : "?";
-        const toSha = item.commit ? item.commit.slice(0, 7) : "?";
+        const delta = formatAddonUpdateRange(item);
         note.textContent = item.kind === "board-package"
-          ? `Update available (${fromSha} -> ${toSha}). Updates immediately without restart.`
-          : `Update available (${fromSha} -> ${toSha}). Saved data in extensions/${item.id}-data/ is kept.`;
+          ? `Update available: ${delta}. Updates immediately without restart.`
+          : `Update available: ${delta}. Saved data in extensions/${item.id}-data/ is kept.`;
         card.append(note);
       } else if (item.installed && item.boardId) {
         const note = document.createElement("p");
@@ -1276,9 +1315,17 @@ function initDashboardExtensionsHost() {
       if (Array.isArray(data.available)) state.available = data.available;
       syncAddonsTabUpdateBadge();
       if (data.updateAvailable) {
-        setStatus(`Update found for ${item.name} (${String(data.commit || "").slice(0, 7)}). Click Update to install.`);
+        const delta = formatAddonUpdateRange({
+          installedVersion: data.installedVersion || item.installedVersion,
+          version: data.version || item.version,
+          installedCommit: data.installedCommit || item.installedCommit,
+          commit: data.commit || item.commit,
+        });
+        setStatus(`Update found for ${item.name} (${delta}). Click Update to install.`);
       } else {
-        setStatus(`${item.name} is already up to date (${String(data.commit || "").slice(0, 7)}).`);
+        const ver = formatAddonVersion(data.version || item.installedVersion || item.version);
+        const sha = String(data.commit || "").slice(0, 7);
+        setStatus(`${item.name} is already up to date (${ver ? `${ver} · ${sha}` : sha}).`);
       }
     } catch (err) {
       const msg = err?.message || String(err);

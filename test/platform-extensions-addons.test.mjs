@@ -319,7 +319,7 @@ test("extension-installer downloads, strips symlinks, coalesces clicks, updates 
     });
 
     tarBadId = await buildTarball(tmpDir, {
-      "index.mjs": `export default { id: "wrong-id", async handleAction() { return {}; } };`,
+      "index.mjs": `export default { id: "wrong-id", version: "1.0.0", async handleAction() { return {}; } };`,
     });
 
     tarNoIndex = await buildTarball(tmpDir, {
@@ -535,6 +535,7 @@ test("addon-sdk validates manifests, builds virtual boards, serves safe static a
   const manifest = defineAddon({
     id: "mtg-companion",
     name: "MTG Companion",
+    version: "1.0.0",
     description: "Board-integrated card game add-on",
     board: {
       id: "mtg-companion",
@@ -585,6 +586,7 @@ test("addon-sdk validates manifests, builds virtual boards, serves safe static a
       export default {
         id: "sdk-test",
         name: "SDK Test",
+        version: "1.2.3",
         board: { id: "sdk-test", name: "SDK Test" },
         dashboardModule: "/extensions/sdk-test/addon-client.js",
         async handleAction() { return {}; },
@@ -629,6 +631,7 @@ test("addon-sdk supports settings.ai contributions, full-table calibration mode,
   const badCollision = validateAddonManifest({
     id: "card-demo",
     name: "Card Demo",
+    version: "1.0.0",
     handleAction: async () => ({}),
     settings: { ai: { id: "xeno", module: "/extensions/card-demo/ai.js" } },
   });
@@ -639,6 +642,7 @@ test("addon-sdk supports settings.ai contributions, full-table calibration mode,
   const manifest = defineAddon({
     id: "card-demo",
     name: "Card Demo",
+    version: "1.0.0",
     board: { id: "card-demo", name: "Card Demo", calibrationMode: "table" },
     settings: {
       ai: {
@@ -666,6 +670,7 @@ test("addon-sdk supports settings.ai contributions, full-table calibration mode,
   const printedBoard = buildVirtualAddonBoard(defineAddon({
     id: "printed-demo",
     name: "Printed Demo",
+    version: "1.0.0",
     board: { id: "printed-demo", name: "Printed Demo", calibrationMode: "board" },
     dashboardModule: "/extensions/printed-demo/addon-client.js",
     handleAction: async () => ({ ok: true }),
@@ -917,6 +922,7 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   const classic = defineAddon({
     id: "classic-cam",
     name: "Classic Cam",
+    version: "1.0.0",
     board: { id: "classic-cam", name: "Classic Cam" },
     dashboardModule: "/extensions/classic-cam/client.js",
     handleAction: async () => ({ ok: true }),
@@ -927,6 +933,7 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   const live = defineAddon({
     id: "live-cam",
     name: "Live Cam",
+    version: "1.0.0",
     board: { id: "live-cam", name: "Live Cam", camera: { mode: "live" } },
     dashboardModule: "/extensions/live-cam/client.js",
     handleAction: async () => ({ ok: true }),
@@ -937,6 +944,7 @@ test("addon-sdk normalizes live-camera board mode and platform stream-settings G
   const live4k = defineAddon({
     id: "live-4k",
     name: "Live 4K",
+    version: "1.0.0",
     board: { id: "live-4k", name: "Live 4K", camera: { mode: "live", fps: 2 } },
     dashboardModule: "/extensions/live-4k/client.js",
     handleAction: async () => ({ ok: true }),
@@ -1103,7 +1111,7 @@ test("custom GitHub URL add-ons persist locally only, support refresh/forget, an
     assert.equal(savedLocal.extensions.length, 1);
     assert.equal(savedLocal.extensions[0].commit, COMMIT_A);
 
-    // Upstream pushes commit B -> refresh detects update without reinstalling yet
+    // Upstream pushes commit B (version 1.1.0) -> refresh detects BOTH commit and new target version!
     latestSha = COMMIT_B;
     const refReq = createFakeReq({ url: "/api/platform/extensions/dice-roller/refresh", method: "POST", headers: sameOriginHeaders });
     refReq._body = "{}";
@@ -1113,7 +1121,11 @@ test("custom GitHub URL add-ons persist locally only, support refresh/forget, an
     const refreshed = JSON.parse(refRes.bodyText());
     assert.equal(refreshed.updateAvailable, true);
     assert.equal(refreshed.commit, COMMIT_B);
+    assert.equal(refreshed.installedVersion, "1.0.0");
+    assert.equal(refreshed.version, "1.1.0");
     assert.equal(refreshed.available[0].update, true);
+    assert.equal(refreshed.available[0].installedVersion, "1.0.0");
+    assert.equal(refreshed.available[0].version, "1.1.0");
 
     // Forget removes both installed code and local catalog entry while preserving -data/
     const forgetReq = createFakeReq({ url: "/api/platform/extensions/dice-roller/forget", method: "POST", headers: sameOriginHeaders });
@@ -1175,7 +1187,7 @@ test("GitHub Board Package add-ons install without SDK code, hot-update without 
     });
 
     // Helper to build a tarball with exact exported Board Package `.zip` contents (NO index.mjs!)
-    const buildBoardPkgTar = async (label, { boardId = "crypt-quest", name, imgBytes, exclusiveAnim, exclusiveAnimFile = "crypt-torch.mp4", exclusiveSoundFile = "crypt-door.mp3", sharedAnim = "PKG_TRY_OVERWRITE", extraProfile = {} }) => {
+    const buildBoardPkgTar = async (label, { boardId = "crypt-quest", name, version = "1.0", imgBytes, exclusiveAnim, exclusiveAnimFile = "crypt-torch.mp4", exclusiveSoundFile = "crypt-door.mp3", sharedAnim = "PKG_TRY_OVERWRITE", extraProfile = {} }) => {
       const stage = path.join(tmp, `bp-${label}`);
       const top = path.join(stage, `crypt-quest-${label}`);
       await mkdir(path.join(top, "config", "boards", "assets"), { recursive: true });
@@ -1184,6 +1196,7 @@ test("GitHub Board Package add-ons install without SDK code, hot-update without 
 
       const pkgManifest = {
         schema: BOARD_PACKAGE_SCHEMA,
+        ...(version !== null ? { version } : {}),
         exportedAt: "2026-12-29T12:00:00.000Z",
         boardId,
         board: {
@@ -1230,11 +1243,13 @@ test("GitHub Board Package add-ons install without SDK code, hot-update without 
 
     const tarA = await buildBoardPkgTar("a", {
       name: "Crypt Quest v1",
+      version: "1.0",
       imgBytes: Buffer.from("PNG_V1_DATA"),
       exclusiveAnim: "TORCH_V1",
     });
     const tarB = await buildBoardPkgTar("b", {
       name: "Crypt Quest v2",
+      version: "2.0-beta.1",
       imgBytes: Buffer.from("PNG_V2_DATA"),
       exclusiveAnim: "TORCH_V2",
       extraProfile: { wide: { scale: 1.2 } },
@@ -1329,22 +1344,35 @@ test("GitHub Board Package add-ons install without SDK code, hot-update without 
     // User saves a local calibration profile override on their PC
     projectionStore["crypt-quest"].default = { scale: 0.92 };
 
-    // Verify getAvailable() exposes kind, boardId, boardName, requiresRestartOnUpdate=false
+    // Verify getAvailable() exposes kind, version, installedVersion, boardId, boardName, requiresRestartOnUpdate=false
     const avail1 = (await installer.getAvailable()).find(e => e.id === "crypt-quest");
     assert.equal(avail1.kind, "board-package");
+    assert.equal(avail1.version, "1.0");
+    assert.equal(avail1.installedVersion, "1.0");
     assert.equal(avail1.installed, true);
     assert.equal(avail1.boardId, "crypt-quest");
     assert.equal(avail1.boardName, "Crypt Quest v1");
     assert.equal(avail1.requiresRestartOnUpdate, false);
 
-    // 2. Refresh -> Hot-update to Commit B (NO restart required!)
+    // 2. Refresh -> Detects target version 2.0-beta.1 -> Hot-update to Commit B (NO restart required!)
     latestSha = COMMIT_B;
     const refRes = await installer.refreshCustom("crypt-quest");
     assert.equal(refRes.updateAvailable, true);
+    assert.equal(refRes.installedVersion, "1.0");
+    assert.equal(refRes.version, "2.0-beta.1");
+    const availPending = (await installer.getAvailable()).find(e => e.id === "crypt-quest");
+    assert.equal(availPending.installedVersion, "1.0");
+    assert.equal(availPending.version, "2.0-beta.1");
+    assert.equal(availPending.update, true);
     const updated = await installer.install("crypt-quest");
     assert.equal(updated.kind, "board-package");
+    assert.equal(updated.version, "2.0-beta.1");
     assert.equal(updated.updated, true);
     assert.equal(updated.restartRequired, false, "Board Package updates must hot-apply without server restart");
+    const avail2 = (await installer.getAvailable()).find(e => e.id === "crypt-quest");
+    assert.equal(avail2.installedVersion, "2.0-beta.1");
+    assert.equal(avail2.version, "2.0-beta.1");
+    assert.equal(avail2.update, false);
 
     const boardJsonV2 = JSON.parse(await readFile(path.join(boardStorageDir, "crypt-quest.json"), "utf8"));
     assert.equal(boardJsonV2.board.metadata.name, "Crypt Quest v2");
@@ -1388,6 +1416,94 @@ test("GitHub Board Package add-ons install without SDK code, hot-update without 
     await assert.rejects(() => stat(path.join(resourcesDir, "sounds", "wargame-horn.mp3")));
     // Shared resource referenced by other-board.json MUST still exist!
     assert.equal(await readFile(path.join(resourcesDir, "animations", "shared-fire.mp4"), "utf8"), "EXISTING_SHARED_VIDEO");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("mandatory author-chosen add-on version is enforced for both SDK and Board Package add-ons", async () => {
+  // Author may choose any clean version format
+  for (const goodVersion of ["1.0.0", "2.1", "2026.12", "v3.0-beta.1", "0.9+build7"]) {
+    const ok = validateAddonManifest({
+      id: "ver-demo",
+      name: "Version Demo",
+      version: goodVersion,
+      handleAction: async () => ({}),
+    });
+    assert.equal(ok.ok, true, `Expected '${goodVersion}' to be valid: ${ok.errors.join("; ")}`);
+  }
+
+  // Missing or invalid versions must be rejected in SDK manifests
+  for (const badVersion of [undefined, "", "   ", "has spaces", "../evil"]) {
+    const bad = validateAddonManifest({
+      id: "ver-demo",
+      name: "Version Demo",
+      version: badVersion,
+      handleAction: async () => ({}),
+    });
+    assert.equal(bad.ok, false);
+    assert.ok(bad.errors.some(e => e.includes("`version`")));
+  }
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-addon-ver-"));
+  try {
+    // Board package without `version` fails validator and installer (422)
+    const bpDir = path.join(tmp, "no-ver-bp");
+    await mkdir(path.join(bpDir, "config", "boards", "assets"), { recursive: true });
+    await writeFile(path.join(bpDir, "config", "boards", "assets", "b.png"), "PNG", "utf8");
+    await writeFile(path.join(bpDir, "package.json"), JSON.stringify({
+      schema: BOARD_PACKAGE_SCHEMA,
+      boardId: "no-ver",
+      board: { boardId: "no-ver", metadata: { name: "No Ver", imageSrc: "/config/boards/assets/b.png" }, roomCatalog: [], roomClusters: [] },
+      boardImagePath: "config/boards/assets/b.png",
+      resourcePaths: [],
+    }), "utf8");
+    const bpVal = await validateAddonDirectory(bpDir);
+    assert.equal(bpVal.ok, false);
+    assert.ok(bpVal.errors.some(e => e.includes("'version'")));
+
+    const bpTarPath = path.join(tmp, "no-ver-bp.tar.gz");
+    await createTar({ gzip: true, file: bpTarPath, cwd: tmp }, ["no-ver-bp"]);
+    const bpTarBuf = await readFile(bpTarPath);
+
+    // SDK add-on without `version` fails addCustomFromGithub (422)
+    const sdkTarPath = await buildTarball(tmp, {
+      "index.mjs": 'export default { id: "no-ver-sdk", name: "No Ver SDK", handleAction: async () => ({}) };\n',
+    });
+    const sdkTarBuf = await readFile(sdkTarPath);
+
+    const fakeFetcher = async (url) => {
+      const { Readable } = await import("node:stream");
+      if (url.includes("/commits/")) return { ok: true, status: 200, json: async () => ({ sha: COMMIT_A }) };
+      if (url.includes("acme/no-ver-bp") && url.includes("tar.gz")) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(bpTarBuf.length) }), body: Readable.from([bpTarBuf]) };
+      }
+      if (url.includes("acme/no-ver-sdk") && url.includes("tar.gz")) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(sdkTarBuf.length) }), body: Readable.from([sdkTarBuf]) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null } });
+    const adapter = createBoardPackageAddonAdapter({ rootDir: tmp });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir: path.join(tmp, "extensions"),
+      extensionHost: host,
+      boardPackageAdapter: adapter,
+      catalog: [],
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: fakeFetcher,
+    });
+
+    await assert.rejects(
+      () => installer.addCustomFromGithub({ url: "https://github.com/acme/no-ver-bp" }),
+      (err) => err?.statusCode === 422 && /version/i.test(err.message),
+    );
+    await assert.rejects(
+      () => installer.addCustomFromGithub({ url: "https://github.com/acme/no-ver-sdk" }),
+      (err) => err?.statusCode === 422 && /version/i.test(err.message),
+    );
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

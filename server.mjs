@@ -7592,6 +7592,7 @@ const server = createServer(async (req, res) => {
       // files live at their canonical paths inside the archive.
       const manifest = {
         schema: BOARD_PACKAGE_SCHEMA,
+        version: normalizeNonEmptyString(board?.metadata?.version) || "1.0.0",
         exportedAt: new Date().toISOString(),
         boardId,
         // Phase 29 D-07: filter the outgoing board payload to LIVE fields only.

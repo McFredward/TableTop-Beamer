@@ -20,10 +20,10 @@ This document defines the architecture, UX rules, security boundaries, and packa
 
 1. Build your board in TableTop Beamer as usual (board image, rooms, play areas, objects, animations, sounds, projection profiles).
 2. Export it via **Settings -> Board -> Export Board (`.zip`)**.
-3. Extract the `.zip` directly into the root of your GitHub repository (do **not** add an `index.mjs`):
+3. Extract the `.zip` directly into the root of your GitHub repository (do **not** add an `index.mjs`) and set your own `"version"` string in `package.json` (mandatory — TableTop Beamer exports `"version": "1.0.0"` by default; bump it whenever you publish an update, using any numbering scheme you prefer such as `"1.1.0"`, `"2.0"`, or `"2026.12"`):
    ```text
    my-board-game-repo/
-     package.json                      # schema: "tt-beamer.board-package.v4"
+     package.json                      # schema: "tt-beamer.board-package.v4", version: "1.0.0"
      config/boards/assets/my-board.png # board artwork (and optional calibration image)
      resources/animations/...          # referenced animations (GIF / MP4 / WebM)
      resources/sounds/...              # referenced sound effects / speech
@@ -33,7 +33,7 @@ This document defines the architecture, UX rules, security boundaries, and packa
    ```bash
    node scripts/validate-addon.mjs /path/to/my-board-game-repo
    ```
-5. Test locally via **Settings -> Add-ons -> + Add from GitHub**, or submit a PR adding your repository + pinned commit SHA to `EXTENSION_CATALOG` (`kind: "board-package"`).
+5. Test locally via **Settings -> Add-ons -> + Add from GitHub**, or submit a PR adding your repository, `version`, and pinned commit SHA to `EXTENSION_CATALOG` (`kind: "board-package"`).
    - TableTop Beamer imports the board, assets, and referenced resources automatically (never overwriting built-in boards or shared resources used by other boards).
    - Updates apply live without restarting TableTop Beamer, while keeping any local projector calibration profiles you saved on your PC.
    - Removing the add-on under **Settings -> Add-ons** removes the board and cleans up add-on-owned assets while preserving any resources still referenced by other boards.
@@ -95,7 +95,12 @@ This document defines the architecture, UX rules, security boundaries, and packa
    - Provide an `outputModule` exporting `mount(sdk)` (returning a cleanup function or exporting `unmount()`).
    - TableTop Beamer mounts `outputModule` **only while your add-on's board is active** and unmounts it immediately when the user switches to another board.
 
-8. **Security, Privacy & Data Separation**
+8. **Mandatory Author-Chosen Version Number**
+   - **Every add-on (both Board Package Add-ons and SDK Add-ons) MUST declare a non-empty `version` string** (`"version"` in `package.json` for Board Packages, `version` in `defineAddon({ ... })` for SDK Add-ons).
+   - The add-on author decides the versioning scheme freely (e.g. `"1.0.0"`, `"2.1"`, `"2026.12"`, `"1.4.0-beta.1"` — 1–32 chars matching `[A-Za-z0-9._+-]`).
+   - Bump `version` on each release so TableTop Beamer can clearly show users what version is currently installed and which version an update upgrades to (e.g. `v1.0.0 -> v1.2.0`).
+
+9. **Security, Privacy & Data Separation**
    - Add-ons execute inside the local TableTop Beamer Node.js process; catalog entries always pin an exact reviewed 40-character Git commit SHA.
    - Serve **only** static client files inside a dedicated `page/` (or `client/`) directory via `createStaticAssetHandler(...)`. Never expose `index.mjs`, server source files, or `-data/` over HTTP.
    - Restrict hardware/local API routes to localhost using `isLocalRequest(req)`.

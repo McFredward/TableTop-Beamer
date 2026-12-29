@@ -14,6 +14,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { normalizeAddonVersion } from "./addon-sdk.mjs";
 
 const EXTENSION_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -102,6 +103,7 @@ export const EXTENSION_CATALOG = Object.freeze([
   // {
   //   id: "example-board",
   //   kind: "board-package",
+  //   version: "1.0.0",
   //   label: "Example Board",
   //   name: "Example Board",
   //   description: "Board layout, rooms, animations, and audio.",
@@ -113,6 +115,7 @@ export const EXTENSION_CATALOG = Object.freeze([
   // {
   //   id: "example-addon",
   //   kind: "sdk",
+  //   version: "1.0.0",
   //   label: "Example Addon",
   //   name: "Example",
   //   description: "Short description shown under Settings -> Add-ons.",
@@ -141,9 +144,11 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
     : `https://github.com/${repository}`;
 
   const kind = raw.kind === "board-package" || raw.kind === "sdk" ? raw.kind : "";
+  const version = normalizeAddonVersion(raw.version);
   const entry = {
     id,
     ...(kind ? { kind } : {}),
+    ...(version ? { version } : {}),
     label,
     name,
     description,
@@ -201,6 +206,7 @@ export function writeLocalCatalogEntries(localCatalogPath, entries) {
     const serialized = {
       id: norm.id,
       ...(norm.kind ? { kind: norm.kind } : {}),
+      ...(norm.version ? { version: norm.version } : {}),
       label: norm.label,
       name: norm.name,
       description: norm.description,

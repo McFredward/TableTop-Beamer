@@ -18,6 +18,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { extract } from "tar";
+import { normalizeAddonVersion } from "./addon-sdk.mjs";
 import {
   BOARD_PACKAGE_SCHEMA,
   BOARD_PACKAGE_STATE_FILE,
@@ -32,6 +33,7 @@ import {
 } from "./extension-catalog.mjs";
 
 export const INSTALLED_COMMIT_FILE = ".installed-commit";
+export const INSTALLED_VERSION_FILE = ".installed-version";
 const MAX_ARCHIVE_BYTES = 500 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 90_000;
 const GIT_TIMEOUT_MS = 90_000;
@@ -50,6 +52,15 @@ async function readInstalledCommit(extDir) {
     const raw = await readFile(path.join(extDir, INSTALLED_COMMIT_FILE), "utf8");
     const commit = raw.trim().toLowerCase();
     return /^[0-9a-f]{40}$/.test(commit) ? commit : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readInstalledVersion(extDir) {
+  try {
+    const raw = await readFile(path.join(extDir, INSTALLED_VERSION_FILE), "utf8");
+    return normalizeAddonVersion(raw) || null;
   } catch {
     return null;
   }
@@ -171,11 +182,55 @@ function extractStaticManifestFields(sourceText) {
     const m = new RegExp(`\\b${key}\\s*:\\s*(?:"([^"\\\\\\r\\n]{1,280})"|'([^'\\\\\\r\\n]{1,280})')`).exec(text);
     return (m?.[1] || m?.[2] || "").trim();
   };
+  let version = normalizeAddonVersion(readStr("version"));
+  if (!version) {
+    const constMatch = /\bconst\s+(?:ADDON_)?VERSION\s*=\s*(?:"([^"\\\r\n]{1,64})"|'([^'\\\r\n]{1,64})')/.exec(text);
+    version = normalizeAddonVersion(constMatch?.[1] || constMatch?.[2] || "");
+  }
   return {
     id: readStr("id").toLowerCase(),
     name: readStr("name"),
+    version,
     description: readStr("description"),
   };
+}
+
+async function probeRawGithubMetadata({ repository, commit, kindHint = "", fetcher }) {
+  const tryFetchText = async (fileName) => {
+    const res = await fetcher(`https://raw.githubusercontent.com/${repository}/${commit}/${fileName}`, {
+      headers: { "User-Agent": "TableTop-Beamer-Addon-Installer" },
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => null);
+    if (!res?.ok || typeof res.text !== "function") return null;
+    return res.text().catch(() => null);
+  };
+  const order = kindHint === "board-package" ? ["package.json", "index.mjs"] : ["index.mjs", "package.json"];
+  for (const fileName of order) {
+    const text = await tryFetchText(fileName);
+    if (!text) continue;
+    if (fileName === "index.mjs") {
+      const fields = extractStaticManifestFields(text);
+      if (fields.version || fields.id || fields.name) {
+        return { kind: "sdk", ...fields };
+      }
+    } else {
+      try {
+        const parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
+        if (parsed?.schema === BOARD_PACKAGE_SCHEMA && parsed?.board && typeof parsed.board === "object") {
+          return {
+            kind: "board-package",
+            id: slugifyAddonId(parsed.board.boardId || parsed.boardId || ""),
+            name: String(parsed.board.metadata?.name || parsed.board.boardId || "").trim(),
+            version: normalizeAddonVersion(parsed.version ?? parsed.board.metadata?.version ?? ""),
+            description: String(parsed.description || parsed.board.metadata?.description || parsed.board.metadata?.subtitle || "").trim().slice(0, 280),
+          };
+        }
+      } catch {
+        // Not valid board package JSON
+      }
+    }
+  }
+  return null;
 }
 
 async function resolveGithubCommitViaGit(cloneUrl, ref, cwd) {
@@ -325,6 +380,16 @@ export function createExtensionInstaller({
       const indexStat = dirStat?.isDirectory() ? await pathStat(path.join(extDir, "index.mjs")) : null;
       const installedCommit = dirStat?.isDirectory() ? await readInstalledCommit(extDir) : null;
       const boardPackageState = dirStat?.isDirectory() ? await readBoardPackageState(extDir) : null;
+      const liveExt = extensionHost?.list?.().find(ext => ext.id === entry.id) || null;
+      let installedVersion = dirStat?.isDirectory()
+        ? (await readInstalledVersion(extDir)) || normalizeAddonVersion(boardPackageState?.version) || normalizeAddonVersion(liveExt?.version) || null
+        : null;
+      if (!installedVersion && indexStat?.isFile()) {
+        try {
+          const idxSrc = await readFile(path.join(extDir, "index.mjs"), "utf8");
+          installedVersion = extractStaticManifestFields(idxSrc).version || null;
+        } catch {}
+      }
       const developerFolder = Boolean(dirStat?.isDirectory() && !installedCommit);
       const kind = boardPackageState
         ? "board-package"
@@ -342,9 +407,12 @@ export function createExtensionInstaller({
 
       const managed = Boolean(installedCommit);
       const update = Boolean(installed && managed && installedCommit !== entry.commit);
+      const version = normalizeAddonVersion(entry.version) || installedVersion || "";
       results.push({
         id: entry.id,
         kind,
+        version,
+        installedVersion: installed ? installedVersion : null,
         label: entry.label,
         name: entry.name,
         description: entry.description,
@@ -436,6 +504,7 @@ export function createExtensionInstaller({
         const stateDir = path.join(workDir, "pkg-state");
         await mkdir(stateDir, { recursive: true });
         await writeFile(path.join(stateDir, INSTALLED_COMMIT_FILE), `${entry.commit}\n`, "utf8");
+        await writeFile(path.join(stateDir, INSTALLED_VERSION_FILE), `${pkgState.version}\n`, "utf8");
         await writeFile(path.join(stateDir, BOARD_PACKAGE_STATE_FILE), `${JSON.stringify(pkgState, null, 2)}\n`, "utf8");
 
         if (!wasInstalled) {
@@ -451,10 +520,19 @@ export function createExtensionInstaller({
           }
           await rm(backupDir, { recursive: true, force: true }).catch(() => {});
         }
+        if (entry.localOverride && pkgState.version && entry.version !== pkgState.version) {
+          const localRows = readLocalCatalogEntries(localCatalogPath);
+          const idx = localRows.findIndex(r => r.id === entry.id);
+          if (idx >= 0) {
+            localRows[idx] = { ...localRows[idx], version: pkgState.version };
+            writeLocalCatalogEntries(localCatalogPath, localRows);
+          }
+        }
         restartNeeded.delete(entry.id);
         return {
           id: entry.id,
           kind: "board-package",
+          version: pkgState.version,
           commit: entry.commit,
           installed: true,
           updated: wasInstalled,
@@ -466,7 +544,17 @@ export function createExtensionInstaller({
         };
       }
 
+      const sdkStaticFields = extractStaticManifestFields(await readFile(detected.indexPath, "utf8"));
+      const sdkVersion = sdkStaticFields.version || normalizeAddonVersion(entry.version);
+      if (!sdkVersion) {
+        throw Object.assign(
+          new Error("Add-on index.mjs must declare a non-empty 'version' string (e.g. '1.0.0')."),
+          { statusCode: 422 },
+        );
+      }
+
       await writeFile(path.join(extractDir, INSTALLED_COMMIT_FILE), `${entry.commit}\n`, "utf8");
+      await writeFile(path.join(extractDir, INSTALLED_VERSION_FILE), `${sdkVersion}\n`, "utf8");
 
       if (!wasInstalled) {
         await rename(extractDir, destDir);
@@ -475,10 +563,15 @@ export function createExtensionInstaller({
             expectedId: entry.id,
             bustCache: true,
           });
+          const runtimeVersion = normalizeAddonVersion(loaded?.version) || sdkVersion;
+          if (runtimeVersion !== sdkVersion) {
+            await writeFile(path.join(destDir, INSTALLED_VERSION_FILE), `${runtimeVersion}\n`, "utf8");
+          }
           restartNeeded.delete(entry.id);
           return {
             id: entry.id,
             kind: "sdk",
+            version: runtimeVersion,
             commit: entry.commit,
             installed: true,
             updated: false,
@@ -504,10 +597,19 @@ export function createExtensionInstaller({
         throw swapErr;
       }
       await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      if (entry.localOverride && sdkVersion && entry.version !== sdkVersion) {
+        const localRows = readLocalCatalogEntries(localCatalogPath);
+        const idx = localRows.findIndex(r => r.id === entry.id);
+        if (idx >= 0) {
+          localRows[idx] = { ...localRows[idx], version: sdkVersion };
+          writeLocalCatalogEntries(localCatalogPath, localRows);
+        }
+      }
       restartNeeded.add(entry.id);
       return {
         id: entry.id,
         kind: "sdk",
+        version: sdkVersion,
         commit: entry.commit,
         installed: true,
         updated: true,
@@ -601,7 +703,7 @@ export function createExtensionInstaller({
     await mkdir(extractDir, { recursive: true });
 
     let detectedKind = "sdk";
-    let manifestFields = { id: "", name: "", description: "" };
+    let manifestFields = { id: "", name: "", version: "", description: "" };
     try {
       await fetchEntryTarball({
         id: slugifyAddonId(source.repository.split("/")[1]),
@@ -631,11 +733,24 @@ export function createExtensionInstaller({
         manifestFields = {
           id: slugifyAddonId(detected.pkgInfo.boardId),
           name: detected.pkgInfo.name,
+          version: detected.pkgInfo.version,
           description: detected.pkgInfo.description,
         };
+        if (!manifestFields.version) {
+          throw Object.assign(
+            new Error(`Board Package '${source.repository}' must declare a non-empty 'version' string in package.json (e.g. "1.0.0").`),
+            { statusCode: 422 },
+          );
+        }
       } else {
         const indexSource = await readFile(detected.indexPath, "utf8");
         manifestFields = extractStaticManifestFields(indexSource);
+        if (!manifestFields.version) {
+          throw Object.assign(
+            new Error(`SDK Add-on '${source.repository}' must declare a non-empty 'version' string in index.mjs (e.g. version: "1.0.0").`),
+            { statusCode: 422 },
+          );
+        }
       }
     } finally {
       await rm(probeWorkDir, { recursive: true, force: true }).catch(() => {});
@@ -652,6 +767,7 @@ export function createExtensionInstaller({
     const newEntry = {
       id: addonId,
       kind: detectedKind,
+      version: manifestFields.version,
       label: detectedKind === "board-package" ? addonName : `${addonName} Addon`,
       name: addonName,
       description: addonDesc,
@@ -690,20 +806,86 @@ export function createExtensionInstaller({
     const cur = localEntries[idx];
     const source = parseGithubAddonSource(cur.cloneUrl || cur.homepage || cur.repository, cur.ref || "");
     const resolved = await resolveGithubCommit({ source, fetcher, cwd: rootDir });
+
+    let probedMeta = null;
+    if (resolved.commit !== cur.commit || !cur.version) {
+      // Fast path for public repos: read raw manifest file without downloading full tarball
+      if (!resolved.cloneUrl && !cur.archiveUrl) {
+        probedMeta = await probeRawGithubMetadata({
+          repository: cur.repository,
+          commit: resolved.commit,
+          kindHint: cur.kind || "",
+          fetcher,
+        });
+      }
+      // Fallback (private repos, git clone, or test mock fetchers): inspect archive
+      if (!probedMeta?.version) {
+        await mkdir(extensionsDir, { recursive: true });
+        const probeWorkDir = path.join(extensionsDir, `.probe-ref-${randomUUID().slice(0, 8)}`);
+        const tarPath = path.join(probeWorkDir, "addon.tar.gz");
+        const extractDir = path.join(probeWorkDir, "unpacked");
+        await mkdir(extractDir, { recursive: true });
+        try {
+          await fetchEntryTarball({
+            ...cur,
+            commit: resolved.commit,
+            ...(resolved.cloneUrl ? { cloneUrl: resolved.cloneUrl } : {}),
+            localOverride: true,
+          }, probeWorkDir, tarPath, fetcher);
+          await extract({
+            file: tarPath,
+            cwd: extractDir,
+            strip: 1,
+            strict: true,
+            preserveOwner: false,
+            filter: (_entryPath, tarEntry) => tarEntry?.type === "File" || tarEntry?.type === "Directory",
+          });
+          const detected = await detectPackageKind(extractDir);
+          if (detected?.kind === "board-package") {
+            probedMeta = {
+              kind: "board-package",
+              name: detected.pkgInfo.name,
+              version: detected.pkgInfo.version,
+              description: detected.pkgInfo.description,
+            };
+          } else if (detected?.kind === "sdk") {
+            const fields = extractStaticManifestFields(await readFile(detected.indexPath, "utf8"));
+            probedMeta = { kind: "sdk", ...fields };
+          }
+        } catch {
+          // Best-effort version probe on refresh; install() still strictly enforces version
+        } finally {
+          await rm(probeWorkDir, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    }
+
+    const nextVersion = normalizeAddonVersion(probedMeta?.version) || cur.version || "";
     const updatedEntry = {
       ...cur,
       commit: resolved.commit,
+      ...(nextVersion ? { version: nextVersion } : {}),
+      ...(probedMeta?.name ? { name: probedMeta.name } : {}),
+      ...(probedMeta?.description ? { description: probedMeta.description } : {}),
       ...(resolved.cloneUrl ? { cloneUrl: resolved.cloneUrl } : {}),
     };
     localEntries[idx] = updatedEntry;
     writeLocalCatalogEntries(localCatalogPath, localEntries);
     const extDir = path.join(extensionsDir, id);
     const installedCommit = await readInstalledCommit(extDir);
+    const boardPkgState = await readBoardPackageState(extDir);
+    const installedVersion = (await readInstalledVersion(extDir))
+      || normalizeAddonVersion(boardPkgState?.version)
+      || normalizeAddonVersion(extensionHost?.list?.().find(e => e.id === id)?.version)
+      || null;
     return {
       id,
       previousCommit: cur.commit,
       commit: resolved.commit,
+      previousVersion: cur.version || null,
+      version: nextVersion || null,
       installedCommit,
+      installedVersion,
       updateAvailable: Boolean(installedCommit && installedCommit !== resolved.commit),
     };
   }

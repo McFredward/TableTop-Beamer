@@ -8,6 +8,17 @@ import path from "node:path";
 export const ADDON_SDK_VERSION = "1.0.0";
 
 const EXTENSION_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const ADDON_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/;
+
+/**
+ * Normalize an author-chosen add-on version string (e.g. "1.0.0", "2.1", "2026.12", "v1.3-beta.1").
+ * Returns the trimmed version string when valid, or "" otherwise.
+ */
+export function normalizeAddonVersion(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return "";
+  const v = String(raw).trim();
+  return ADDON_VERSION_RE.test(v) ? v : "";
+}
 const ALLOWED_SETTINGS_TABS = new Set([
   "board",
   "rooms",
@@ -174,6 +185,9 @@ export function validateAddonManifest(raw) {
   if (typeof raw.name !== "string" || !raw.name.trim()) {
     errors.push("`name` must be a non-empty string.");
   }
+  if (!normalizeAddonVersion(raw.version)) {
+    errors.push("`version` must be a non-empty version string chosen by the add-on (e.g. '1.0.0', '2.1', '2026.12').");
+  }
   if (typeof raw.handleAction !== "function") {
     errors.push("`handleAction(action, payload, ctx)` must be a function.");
   }
@@ -262,7 +276,7 @@ export function defineAddon(spec) {
     sdkVersion: spec.sdkVersion || ADDON_SDK_VERSION,
     id,
     name: spec.name.trim().slice(0, 80),
-    version: String(spec.version || "1.0.0").slice(0, 24),
+    version: normalizeAddonVersion(spec.version),
     description: String(spec.description || "").slice(0, 280),
     category: String(spec.category || "game").slice(0, 32),
     actions: Array.isArray(spec.actions) ? spec.actions : [],
