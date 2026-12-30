@@ -17,16 +17,12 @@ function formatAddonVersion(raw) {
 function formatAddonUpdateRange(item) {
   const fromVer = formatAddonVersion(item?.installedVersion);
   const toVer = formatAddonVersion(item?.version);
-  const fromSha = item?.installedCommit ? item.installedCommit.slice(0, 7) : "";
-  const toSha = item?.commit ? item.commit.slice(0, 7) : "";
   if (fromVer && toVer && fromVer !== toVer) {
     return `${fromVer} -> ${toVer}`;
   }
-  if (toVer && fromSha && toSha) {
-    return `${toVer} (${fromSha} -> ${toSha})`;
-  }
   if (toVer) return toVer;
-  return `${fromSha || "?"} -> ${toSha || "?"}`;
+  if (fromVer) return fromVer;
+  return "new version";
 }
 
 function resolveExtensionForBoard(board, extensionsList) {
@@ -1069,19 +1065,12 @@ function initDashboardExtensionsHost() {
           repoLink.textContent = item.repository;
           meta.append(repoLink);
         }
-        if (item.ref) {
+        if (item.ref && item.ref !== "main") {
           const refPill = document.createElement("code");
           refPill.className = "addon-commit-pill";
-          refPill.title = `Tracking Git ref ${item.ref}`;
+          refPill.title = `Installed from non-main branch ${item.ref}`;
           refPill.textContent = item.ref;
           meta.append(refPill);
-        }
-        if (item.commit) {
-          const sha = document.createElement("code");
-          sha.className = "addon-commit-pill";
-          sha.title = `Pinned commit ${item.commit}`;
-          sha.textContent = item.commit.slice(0, 7);
-          meta.append(sha);
         }
         titleWrap.append(meta);
       }
@@ -1090,8 +1079,6 @@ function initDashboardExtensionsHost() {
       badges.className = "addon-card-badges";
       if (item.kind === "board-package") {
         badges.append(buildBadge("Board package", "pkg"));
-      } else {
-        badges.append(buildBadge("SDK add-on", "muted"));
       }
       if (item.restartRequired) {
         badges.append(buildBadge("Restart required", "warn"));
@@ -1104,9 +1091,6 @@ function initDashboardExtensionsHost() {
         ));
       } else if (item.installed) {
         badges.append(buildBadge("Installed", "ok"));
-      }
-      if (item.developerFolder) {
-        badges.append(buildBadge("Developer folder", "muted"));
       }
       if (item.localOverride) {
         badges.append(buildBadge("Local custom", "accent"));
@@ -1315,11 +1299,6 @@ function initDashboardExtensionsHost() {
         note.className = "addon-card-note";
         note.textContent = `Selectable in Settings -> Board as "${item.boardName}".`;
         card.append(note);
-      } else if (item.developerFolder) {
-        const note = document.createElement("p");
-        note.className = "addon-card-note";
-        note.textContent = `Loaded from local folder extensions/${item.id}/. Managed manually.`;
-        card.append(note);
       }
 
       const cardErr = state.errorsById.get(item.id);
@@ -1334,6 +1313,8 @@ function initDashboardExtensionsHost() {
       listEl.append(card);
     }
   }
+
+  let bgCheckFollowupTimer = null;
 
   async function refresh({ checkUpdates = false } = {}) {
     try {
@@ -1355,6 +1336,12 @@ function initDashboardExtensionsHost() {
       syncProgressPolling();
       maybePromptAddonUpdates();
       await syncMountedAddonForBoard(window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || state.activeBoard);
+      if (data?.checkingUpdates && !bgCheckFollowupTimer) {
+        bgCheckFollowupTimer = window.setTimeout(() => {
+          bgCheckFollowupTimer = null;
+          void refresh({ checkUpdates: false });
+        }, 1800);
+      }
     } catch (err) {
       if (state.loadedOnce) {
         setStatus(`Could not load add-ons: ${err?.message || err}`, true);
@@ -1365,7 +1352,7 @@ function initDashboardExtensionsHost() {
   async function triggerCheckAllUpdates() {
     if (state.checkingUpdates) return;
     state.checkingUpdates = true;
-    setStatus("Checking main branches on GitHub for new add-on versions…");
+    setStatus("Checking for add-on updates…");
     renderAddonsList();
     try {
       const response = await fetch("/api/platform/extensions/check-updates", {
@@ -1381,10 +1368,14 @@ function initDashboardExtensionsHost() {
       if (Array.isArray(data.available)) state.available = data.available;
       syncAddonsTabUpdateBadge();
       const count = Number(data.updatesAvailable) || 0;
+      const failed = Number(data.failed) || 0;
+      const checked = Number(data.checked) || 0;
       if (count > 0) {
-        setStatus(`${count} add-on ${count === 1 ? "update" : "updates"} available on main.`);
+        setStatus(`${count} add-on ${count === 1 ? "update" : "updates"} available.`);
+      } else if (failed > 0 && checked === 0) {
+        setStatus("Could not reach GitHub right now (offline or unreachable).");
       } else {
-        setStatus("All add-ons are up to date with main.");
+        setStatus("All add-ons are up to date.");
       }
     } catch (err) {
       setStatus(err?.message || String(err), true);
@@ -1553,8 +1544,7 @@ function initDashboardExtensionsHost() {
         setStatus(`Update found for ${item.name} (${delta}). Click Update to install.`);
       } else {
         const ver = formatAddonVersion(data.version || item.installedVersion || item.version);
-        const sha = String(data.commit || "").slice(0, 7);
-        setStatus(`${item.name} is already up to date (${ver ? `${ver} · ${sha}` : sha}).`);
+        setStatus(`${item.name} is already up to date${ver ? ` (${ver})` : ""}.`);
       }
     } catch (err) {
       const msg = err?.message || String(err);

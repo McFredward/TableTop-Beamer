@@ -1920,3 +1920,80 @@ test("add-on updates strictly track the main branch, ignore other branches, and 
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("offline or hanging GitHub update checks never block startup or GET /api/platform/extensions", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-offline-check-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    let abortHanging = null;
+    const offlineFetcher = async () => new Promise((_resolve, reject) => {
+      abortHanging = () => reject(new Error("ENOTFOUND api.github.com"));
+    });
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null }, extensionsDir });
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: [{
+        id: "offline-addon",
+        kind: "sdk",
+        version: "1.0.0",
+        name: "Offline Addon",
+        repository: "acme/offline-addon",
+      }],
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: offlineFetcher,
+    });
+
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => true,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async () => ({}),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+
+    // Even while GitHub hangs completely, GET /api/platform/extensions?check=1 MUST return immediately (< 250 ms)
+    const t0 = Date.now();
+    const res = createFakeRes();
+    await routes(
+      createFakeReq({ url: "/api/platform/extensions?check=1", method: "GET" }),
+      res,
+      "/api/platform/extensions",
+      new URLSearchParams("check=1"),
+    );
+    const elapsedMs = Date.now() - t0;
+    assert.equal(res.statusCode, 200);
+    assert.ok(elapsedMs < 250, `Expected non-blocking response (<250ms), took ${elapsedMs}ms`);
+    const body = JSON.parse(res.bodyText());
+    assert.equal(body.ok, true);
+    assert.equal(body.checkingUpdates, true);
+    assert.equal(body.available.length, 1);
+
+    // Abort the hung network call and verify checkForUpdates resolves cleanly with failed=1 and never throws
+    abortHanging?.();
+    await new Promise(r => setTimeout(r, 20));
+    const immediateOfflineInstaller = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: [{ id: "offline-addon", kind: "sdk", version: "1.0.0", name: "Offline Addon", repository: "acme/offline-addon" }],
+      localCatalogPath: path.join(tmp, "config", "extensions.local.json"),
+      fetcher: async () => { throw new Error("getaddrinfo ENOTFOUND api.github.com"); },
+    });
+    const resOffline = await immediateOfflineInstaller.checkForUpdates({ force: true, background: true });
+    assert.equal(resOffline.updatesAvailable, 0);
+    assert.equal(resOffline.failed, 1);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});

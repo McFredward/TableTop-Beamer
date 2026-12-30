@@ -48,6 +48,7 @@ const DOWNLOAD_TIMEOUT_MS = 90_000;
 const MODEL_DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const GIT_TIMEOUT_MS = 90_000;
 const MAIN_CHECK_TTL_MS = 5 * 60 * 1000;
+const MAIN_CHECK_ERROR_COOLDOWN_MS = 60 * 1000;
 const DEFAULT_TRACKED_BRANCH = "main";
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -451,7 +452,7 @@ async function resolveGithubCommitViaGit(cloneUrl, ref, cwd) {
   return null;
 }
 
-async function resolveGithubCommit({ source, fetcher, cwd }) {
+async function resolveGithubCommit({ source, fetcher, cwd, apiTimeoutMs = 20_000, allowGitFallback = true }) {
   const { repository, httpsCloneUrl, sshCloneUrl, preferSsh } = source;
   // Always default strictly to the `main` branch; other branches are ignored unless
   // an explicit local override ref was specified.
@@ -473,14 +474,14 @@ async function resolveGithubCommit({ source, fetcher, cwd }) {
             "User-Agent": "TableTop-Beamer-Addon-Installer",
             Accept: "application/vnd.github+json",
           },
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(apiTimeoutMs),
         }),
         fetcher(`https://api.github.com/repos/${repository}`, {
           headers: {
             "User-Agent": "TableTop-Beamer-Addon-Installer",
             Accept: "application/vnd.github+json",
           },
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(apiTimeoutMs),
         }).catch(() => null),
       ]);
       if (commitRes.ok) {
@@ -496,28 +497,30 @@ async function resolveGithubCommit({ source, fetcher, cwd }) {
         }
       }
     } catch {
-      // Fall through to git ls-remote fallback (private repos or API rate limits)
+      // Fall through to git ls-remote fallback if permitted (private repos or API rate limits)
     }
   }
 
-  // 2. Fallback to local `git ls-remote` (supports private repos via user's local Git/SSH credentials)
-  const candidates = preferSsh ? [sshCloneUrl, httpsCloneUrl] : [httpsCloneUrl, sshCloneUrl];
-  for (const candidateUrl of candidates) {
-    try {
-      const sha = await resolveGithubCommitViaGit(candidateUrl, ref, cwd);
-      if (sha) {
-        return {
-          commit: sha,
-          cloneUrl: candidateUrl,
-          repoDescription: "",
-        };
+  // 2. Fallback to local `git ls-remote` (only for private/local overrides or explicit installs)
+  if (allowGitFallback) {
+    const candidates = preferSsh ? [sshCloneUrl, httpsCloneUrl] : [httpsCloneUrl, sshCloneUrl];
+    for (const candidateUrl of candidates) {
+      try {
+        const sha = await resolveGithubCommitViaGit(candidateUrl, ref, cwd);
+        if (sha) {
+          return {
+            commit: sha,
+            cloneUrl: candidateUrl,
+            repoDescription: "",
+          };
+        }
+      } catch {
+        // Try next clone URL
       }
-    } catch {
-      // Try next clone URL
     }
   }
   throw Object.assign(
-    new Error(`Could not resolve branch '${ref}' in '${repository}' on GitHub. Make sure the repository has a '${ref}' branch (or configure local Git/SSH access for private repos).`),
+    new Error(`Could not resolve branch '${ref}' in '${repository}' on GitHub. Make sure the repository has a '${ref}' branch (or check your internet connection).`),
     { statusCode: 404 },
   );
 }
@@ -577,6 +580,8 @@ export function createExtensionInstaller({
   const restartNeeded = new Set();
   const installProgressById = new Map();
   const liveMainState = new Map();
+  const lastCheckFailedAt = new Map();
+  let inFlightUpdateCheck = null;
   let customAddProgress = null;
 
   function isUpdateAvailable({ installed, managed, installedVersion, targetVersion, installedCommit, targetCommit }) {
@@ -589,7 +594,7 @@ export function createExtensionInstaller({
     return Boolean(targetCommit && installedCommit && installedCommit !== targetCommit);
   }
 
-  async function probeEntryOnMain(entry, { allowNonMainRef = false } = {}) {
+  async function probeEntryOnMain(entry, { allowNonMainRef = false, background = false } = {}) {
     // Only check the `main` branch unless explicitly invoked for a custom non-main local ref.
     const explicitRef = entry.localOverride && typeof entry.ref === "string" ? entry.ref.trim() : "";
     if (explicitRef && explicitRef !== DEFAULT_TRACKED_BRANCH && !allowNonMainRef) {
@@ -600,7 +605,13 @@ export function createExtensionInstaller({
       (entry.localOverride && entry.cloneUrl) || entry.homepage || entry.repository,
       branch,
     );
-    const resolved = await resolveGithubCommit({ source, fetcher, cwd: rootDir });
+    const resolved = await resolveGithubCommit({
+      source,
+      fetcher,
+      cwd: rootDir,
+      apiTimeoutMs: background ? 8_000 : 20_000,
+      allowGitFallback: Boolean(entry.localOverride),
+    });
 
     let probedMeta = null;
     if (!resolved.cloneUrl && !(entry.localOverride && entry.archiveUrl)) {
@@ -665,7 +676,7 @@ export function createExtensionInstaller({
     return state;
   }
 
-  async function checkForUpdates({ ids = null, force = false } = {}) {
+  async function checkForUpdates({ ids = null, force = false, background = false } = {}) {
     await extensionHost?.ensureDiscovered?.();
     const idFilter = Array.isArray(ids) && ids.length ? new Set(ids.map(v => String(v).toLowerCase())) : null;
     const entries = getCatalogEntries().filter(entry => !idFilter || idFilter.has(entry.id));
@@ -692,8 +703,14 @@ export function createExtensionInstaller({
         results.push({ id: entry.id, cached: true, commit: cached.commit, version: cached.version });
         return;
       }
+      const failedAt = lastCheckFailedAt.get(entry.id) || 0;
+      if (!force && failedAt && (now - failedAt) < MAIN_CHECK_ERROR_COOLDOWN_MS) {
+        results.push({ id: entry.id, ok: false, cachedError: true });
+        return;
+      }
       try {
-        const live = await probeEntryOnMain(entry, { allowNonMainRef: false });
+        const live = await probeEntryOnMain(entry, { allowNonMainRef: false, background });
+        lastCheckFailedAt.delete(entry.id);
         if (live && entry.localOverride && localById.has(entry.id)) {
           const prev = localById.get(entry.id);
           if (prev.commit !== live.commit || (live.version && prev.version !== live.version)) {
@@ -710,6 +727,7 @@ export function createExtensionInstaller({
         }
         results.push({ id: entry.id, ok: true, commit: live?.commit || null, version: live?.version || null });
       } catch (err) {
+        lastCheckFailedAt.set(entry.id, Date.now());
         results.push({ id: entry.id, ok: false, error: err?.message || String(err) });
       }
     }));
@@ -719,12 +737,42 @@ export function createExtensionInstaller({
     }
     const available = await getAvailable();
     const updatesAvailable = available.filter(item => item.update).length;
+    const failed = results.filter(r => r.ok === false).length;
     return {
       checked: results.filter(r => r.ok || r.cached).length,
+      failed,
       updatesAvailable,
       results,
       available,
     };
+  }
+
+  function triggerBackgroundUpdateCheck() {
+    if (inFlightUpdateCheck) return false;
+    const entries = getCatalogEntries();
+    if (!entries.length) return false;
+    const now = Date.now();
+    const hasStale = entries.some((entry) => {
+      const explicitRef = entry.localOverride && typeof entry.ref === "string" ? entry.ref.trim() : "";
+      if (explicitRef && explicitRef !== DEFAULT_TRACKED_BRANCH) return false;
+      if (entry.localOverride && entry.archiveUrl?.startsWith("file://")) return false;
+      const cached = liveMainState.get(entry.id);
+      if (cached && (now - cached.checkedAt) < MAIN_CHECK_TTL_MS) return false;
+      const failedAt = lastCheckFailedAt.get(entry.id) || 0;
+      if (failedAt && (now - failedAt) < MAIN_CHECK_ERROR_COOLDOWN_MS) return false;
+      return true;
+    });
+    if (!hasStale) return false;
+    inFlightUpdateCheck = checkForUpdates({ force: false, background: true })
+      .catch(() => null)
+      .finally(() => {
+        inFlightUpdateCheck = null;
+      });
+    return true;
+  }
+
+  function isCheckingUpdates() {
+    return Boolean(inFlightUpdateCheck);
   }
 
   function setProgress(id, patch) {
@@ -1667,6 +1715,8 @@ export function createExtensionInstaller({
     getAvailable,
     getActiveProgress,
     checkForUpdates,
+    triggerBackgroundUpdateCheck,
+    isCheckingUpdates,
     install,
     downloadModels,
     uninstall,

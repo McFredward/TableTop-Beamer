@@ -1400,11 +1400,14 @@ export function createPlatformRouteHandler({
       // GET /api/platform/extensions, POST /api/platform/extensions/:id/{install,uninstall,action}, POST /api/platform/extensions/restart
       if (routePath === "/api/platform/extensions" && req.method === "GET") {
         await extensionHost.ensureDiscovered?.();
-        if (searchParams.get("check") === "1" && extensionInstaller?.checkForUpdates) {
-          await extensionInstaller.checkForUpdates({ force: false }).catch(() => {});
+        // Never block startup or dashboard loading on GitHub reachability:
+        // trigger background check (coalesced & TTL-cached) and respond immediately.
+        if (searchParams.get("check") === "1" && extensionInstaller?.triggerBackgroundUpdateCheck) {
+          extensionInstaller.triggerBackgroundUpdateCheck();
         }
         const available = extensionInstaller ? await extensionInstaller.getAvailable() : [];
         const activeProgress = extensionInstaller?.getActiveProgress?.() || null;
+        const checkingUpdates = Boolean(extensionInstaller?.isCheckingUpdates?.());
         const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
         const activeBoardId = typeof getActiveBoardId === "function" ? (getActiveBoardId() || null) : null;
         const canRestart = Boolean(localClient && typeof canRestartServer === "function" && canRestartServer());
@@ -1413,6 +1416,7 @@ export function createPlatformRouteHandler({
           extensions: extensionHost.list(),
           available,
           activeProgress,
+          checkingUpdates,
           localClient,
           canRestart,
           bootId: serverBootId || null,
@@ -1432,6 +1436,7 @@ export function createPlatformRouteHandler({
         sendJson(res, 200, {
           ok: true,
           checked: result.checked,
+          failed: result.failed || 0,
           updatesAvailable: result.updatesAvailable,
           results: result.results,
           extensions: extensionHost.list(),

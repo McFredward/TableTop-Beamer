@@ -334,7 +334,7 @@ platformExtensionHost.register({ ...rosterImporterExtension, builtin: true });
 platformExtensionHost.register({ ...soloAiDirectorExtension, builtin: true });
 void platformExtensionHost.discoverDirectory().then(() => {
   syncCameraStreamModeForBoard();
-  void extensionInstaller.checkForUpdates({ force: false }).catch(() => {});
+  extensionInstaller.triggerBackgroundUpdateCheck?.();
 }).catch(() => {});
 
 function getPlatformActiveBoardId() {
