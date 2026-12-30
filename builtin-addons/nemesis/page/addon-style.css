@@ -1059,3 +1059,70 @@
 .xeno-audio-test-row .xeno-inline-btn {
   margin-top: 0;
 }
+
+/* Nemesis & Lockdown Rules full-width block layout (below AI Model Access) */
+.xeno-rules-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.xeno-rules-board-picker {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.xeno-rules-board-picker select {
+  min-width: 210px;
+}
+
+.xeno-rules-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.xeno-rules-col-gameplay {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.xeno-rules-col-audio {
+  display: grid;
+  align-content: start;
+}
+
+.xeno-rules-col-audio .xeno-audio-card {
+  margin-top: 0;
+}
+
+@media (max-width: 860px) {
+  .xeno-rules-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .xeno-rules-board-picker {
+    width: 100%;
+  }
+  .xeno-rules-board-picker select {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+}
+
+.xeno-rules-crossboard-hint {
+  margin: -4px 0 4px;
+  padding: 7px 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid color-mix(in srgb, var(--c-accent) 32%, var(--c-border));
+  background: color-mix(in srgb, var(--c-accent) 8%, var(--c-surface));
+  font-size: 11.5px;
+  line-height: 1.4;
+}

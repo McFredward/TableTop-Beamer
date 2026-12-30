@@ -84,9 +84,9 @@
   }
 
   function describeBuiltinTrackRule(scope, def, boardId) {
-    if (boardId !== "nemesis-board-a" && boardId !== "nemesis-board-b") return null;
+    if (!ctx?.getBoard?.(boardId)?.cameraTracks?.trackLayout) return null;
     if (scope === "room" && def.assetType === "coded" && def.assetRef === "special-scanning") {
-      return "Round track 8–1 (Cryochamber)";
+      return "Round track 8–1";
     }
     if (scope === "inside" && def.assetType === "coded" && def.assetRef === "intruder-alert") {
       return "Self-destruct track 3–1";
@@ -1032,7 +1032,7 @@
           const notice = document.createElement("div");
           notice.className = "anim-editor-trigger-notice";
           const p = document.createElement("p");
-          p.textContent = `Triggered automatically by Classic Nemesis built-in rule: ${builtinTrack}. Choose any Trigger mode above to customize or override it.`;
+          p.textContent = `Triggered automatically by board track rule: ${builtinTrack}. Choose any Trigger mode above to customize or override it.`;
           notice.append(p);
           body.append(notice);
         }

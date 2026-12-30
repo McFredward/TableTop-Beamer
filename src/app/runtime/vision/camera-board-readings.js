@@ -74,7 +74,7 @@ export async function registerCameraBoard(board, frame, signal) {
     cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),
   })]);
   if (!response.ok) throw new Error("The board reference artwork is unavailable.");
-  const classic = isClassicNemesisBoard(board.boardId);
+  const classic = isClassicNemesisBoard(board);
   const reference = await readImage(await response.blob(), classic);
   signal.throwIfAborted();
   const registration = registerBoard(cv, reference, frame);

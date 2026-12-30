@@ -12,13 +12,15 @@ import { localVisionOptions } from "../src/server/managed-vision.mjs";
 
 const primaryModel = getCameraModelPresets().find(m => Array.isArray(m.checkpoints) && m.checkpoints.some(c => c.backend === "onnx"));
 const edgeCheckpoints = (primaryModel?.checkpoints ?? []).filter(item => item.backend === "onnx");
-const edge = edgeCheckpoints.find(item => item.releaseTag);
-const release = `https://github.com/McFredward/TableTop-Beamer/releases/download/${edge.releaseTag}`;
-const files = [
-  ["EdgeCrafter-LICENSE.md", "c4ef193229424252f99717c62af22eef637a768cd16139eb5b019934d8372795"],
-  ["EdgeCrafter-NOTICE.md", "8ca0bdf4c7f6c17d1b201c4b7936071ac884c7220e9f3cc85d8c992ed6f3d69d"],
-  [edge.fileName, edge.checkpointSha256],
-];
+const edge = edgeCheckpoints.find(item => item.releaseTag) ?? null;
+const release = edge ? `https://github.com/McFredward/TableTop-Beamer/releases/download/${edge.releaseTag}` : null;
+const files = edge
+  ? [
+    ["EdgeCrafter-LICENSE.md", "c4ef193229424252f99717c62af22eef637a768cd16139eb5b019934d8372795"],
+    ["EdgeCrafter-NOTICE.md", "8ca0bdf4c7f6c17d1b201c4b7936071ac884c7220e9f3cc85d8c992ed6f3d69d"],
+    [edge.fileName, edge.checkpointSha256],
+  ]
+  : [];
 const uvVersion = "0.9.28";
 const uvArchives = {
   "win32-x64": ["x86_64-pc-windows-msvc.zip", "9cb567fcd92f31431220ce620787043b946c30b9bb46ca213780e5ef471453be"],
@@ -313,7 +315,7 @@ async function provision(root) {
   const env = { ...process.env, UV_CACHE_DIR: resolve(directory, "uv-cache"),
     UV_PYTHON_INSTALL_DIR: resolve(directory, "python") };
   let options = localVisionOptions({ root });
-  if (!options.checkpointConfigured && (!options.modelId || options.modelId === "nemesis")) {
+  if (!options.checkpointConfigured && edge && release && (!options.modelId || options.modelId === primaryModel?.id)) {
     const installedIndex = edgeCheckpoints.findIndex(item => item.fileName === basename(options.checkpoint));
     const releaseIndex = edgeCheckpoints.indexOf(edge);
     const installed = installedIndex >= 0 && installedIndex <= releaseIndex ? edgeCheckpoints[installedIndex] : null;

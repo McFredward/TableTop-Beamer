@@ -23,58 +23,22 @@ export function animationGateOpen(rule, startedAnimations) {
   return startedAnimations.has(animationEventKey(scope, animationId)) === (timing === "after-start");
 }
 
-// Modular fallback track geometry for boards whose saved JSON predates an
-// explicit `board.cameraTracks` entry. Boards can override or declare their own
-// `cameraTracks.timeTrack` directly in `config/boards/<board>.json`.
-const DEFAULT_BOARD_TRACKS = new Map([
-  ["nemesis-lockdown-b", {
-    label: "Time Track",
-    axis: "x",
-    crossCenter: 0.044,
-    crossBand: 0.098,
-    maxAxisDelta: 0.017,
-    endMargin: 0.042,
-    // Calibrated 15..0 slot centers on nemesis-lockdown-b-hd.png (u-axis).
-    slots: [
-      [15, 0.449], [14, 0.480], [13, 0.511], [12, 0.542], [11, 0.574], [10, 0.605], [9, 0.636],
-      [8, 0.673], [7, 0.704], [6, 0.736], [5, 0.767], [4, 0.799], [3, 0.830], [2, 0.861], [1, 0.892], [0, 0.923],
-    ],
-  }],
-  ["nemesis-lockdown-a", {
-    label: "Time Track",
-    axis: "y",
-    crossCenter: 0.030,
-    crossBand: 0.082,
-    maxAxisDelta: 0.025,
-    endMargin: 0.055,
-    // Calibrated 15..0 slot centers on nemesis-lockdown-a-hd.png (v-axis).
-    slots: [
-      [15, 0.826], [14, 0.780], [13, 0.733], [12, 0.687], [11, 0.640], [10, 0.594], [9, 0.547],
-      [8, 0.491], [7, 0.445], [6, 0.398], [5, 0.351], [4, 0.305], [3, 0.258], [2, 0.212], [1, 0.165], [0, 0.119],
-    ],
-  }],
-  ["nemesis-board-a", { label: "Time & Self-Destruct Track", bounds: { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1.00 } }],
-  ["nemesis-board-b", { label: "Time & Self-Destruct Track", bounds: { minX: 0.02, maxX: 0.99, minY: 0.89, maxY: 1.00 } }],
-]);
-
-export function resolveBoardTrack(board, boardId = board?.boardId ?? board?.id ?? null) {
+// Track geometry is declared per board under `board.cameraTracks.timeTrack`
+// inside each board/add-on JSON (no board-specific presets hardcoded in Core).
+export function resolveBoardTrack(board) {
   const configured = board?.cameraTracks?.timeTrack;
-  if (configured && typeof configured === "object") return configured;
-  return boardId ? (DEFAULT_BOARD_TRACKS.get(boardId) ?? null) : null;
+  return configured && typeof configured === "object" ? configured : null;
 }
 
-export function hasTrackRegionForBoard(board, boardId = typeof board === "string" ? board : (board?.boardId ?? board?.id ?? null)) {
-  const b = typeof board === "string" ? null : board;
-  return Boolean(resolveBoardTrack(b, boardId));
+export function hasTrackRegionForBoard(board) {
+  return Boolean(typeof board === "object" && resolveBoardTrack(board));
 }
 
-export function isOnTrackRegion(trackOrBoard, point, boardId = null) {
+export function isOnTrackRegion(trackOrBoard, point) {
   if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
-  const track = typeof trackOrBoard === "string"
-    ? resolveBoardTrack(null, trackOrBoard)
-    : (trackOrBoard && (Array.isArray(trackOrBoard.slots) || trackOrBoard.bounds)
-        ? trackOrBoard
-        : resolveBoardTrack(trackOrBoard, boardId));
+  const track = trackOrBoard && typeof trackOrBoard === "object" && (Array.isArray(trackOrBoard.slots) || trackOrBoard.bounds)
+    ? trackOrBoard
+    : resolveBoardTrack(typeof trackOrBoard === "object" ? trackOrBoard : null);
   if (!track) return false;
   if (track.bounds && typeof track.bounds === "object") {
     const { minX = 0, maxX = 1, minY = 0, maxY = 1 } = track.bounds;
@@ -94,10 +58,10 @@ export function isOnTrackRegion(trackOrBoard, point, boardId = null) {
   return along >= minAlong - margin && along <= maxAlong + margin;
 }
 
-export function lockdownTrackSlotFor(boardOrId, point) {
-  const track = typeof boardOrId === "string"
-    ? resolveBoardTrack(null, boardOrId)
-    : (boardOrId && Array.isArray(boardOrId.slots) ? boardOrId : resolveBoardTrack(boardOrId));
+export function lockdownTrackSlotFor(boardOrTrack, point) {
+  const track = boardOrTrack && typeof boardOrTrack === "object" && Array.isArray(boardOrTrack.slots)
+    ? boardOrTrack
+    : resolveBoardTrack(typeof boardOrTrack === "object" ? boardOrTrack : null);
   if (!track || !Array.isArray(track.slots) || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
   const along = track.axis === "x" ? point.x : point.y;
   const cross = track.axis === "x" ? point.y : point.x;
