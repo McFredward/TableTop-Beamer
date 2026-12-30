@@ -181,12 +181,12 @@ Click any preview to watch the full demo videos and write-ups on Reddit:
 
 TableTop Beamer ships slim with no hardcoded boards or bundled game media.
 Browse, favorite, install, and update games directly inside the built-in
-**Add-on Store** (**Settings → Add-ons**):
+**Add-on Library** (**Settings → Add-ons**):
 
 <div align="center">
-  <img src="readme-assets/addon-store.gif" width="760" alt="TableTop Beamer Add-on Store showing official add-on tiles, the Detail View with AI and board highlights, and the Add Custom GitHub or local Git folder tab" />
+  <img src="readme-assets/addon-store.gif" width="760" alt="TableTop Beamer Add-on Library showing official add-on tiles, the Detail View with AI and board highlights, and the Add Custom GitHub or local Git folder tab" />
   <br />
-  <sub><em>Built-in Add-on Store: browse tiles, inspect details and AI requirements, or add custom GitHub / local Git repositories.</em></sub>
+  <sub><em>Built-in Add-on Library: browse tiles, inspect details and AI requirements, or add custom GitHub / local Git repositories.</em></sub>
 </div>
 
 ### Official Add-ons
@@ -240,7 +240,7 @@ Click any card to open its repository with full feature overview, GIF demos, and
 ### Building your own add-on
 
 You can add any custom GitHub repository or local Git folder directly from the
-**Add Custom** tab in the Add-on Store. TableTop Beamer tracks `main`-branch
+**Add Custom** tab in the Add-on Library. TableTop Beamer tracks `main`-branch
 version bumps automatically and supports two formats (see
 [**docs/addon-sdk.md**](docs/addon-sdk.md)):
 
