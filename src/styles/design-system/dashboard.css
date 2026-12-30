@@ -5831,3 +5831,959 @@ body[data-addon-hide-room-labels="1"] .room-zone-label {
 .addon-models-note.is-missing {
   color: var(--c-warn, #f59e0b);
 }
+
+/* =========================================================================
+   Full-Viewport Add-ons Store & Library Modal (#addon-store-modal)
+   Mirrors the Battlemap Library modal aesthetics in Obsidian Dark & Light.
+   ========================================================================= */
+
+.as-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(6, 9, 15, 0.72);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  box-sizing: border-box;
+}
+
+.as-modal-backdrop[hidden] {
+  display: none !important;
+}
+
+.dir-obsidian #addon-store-modal .as-modal {
+  position: relative;
+  width: min(1160px, 100%);
+  height: min(860px, calc(100vh - 36px));
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--rd-r-lg, 14px);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg-raised);
+  color: var(--c-text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.dir-obsidian #addon-store-modal button.rd-btn,
+.dir-obsidian #addon-store-modal a.rd-btn {
+  min-height: 34px;
+  height: auto;
+  padding: 6px 12px;
+  border-radius: var(--rd-r-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  text-decoration: none;
+  box-sizing: border-box;
+}
+
+.dir-obsidian #addon-store-modal button.rd-btn-primary {
+  background: var(--c-accent);
+  color: var(--c-accent-fg);
+  border: 1px solid transparent;
+}
+
+.dir-obsidian #addon-store-modal button.rd-btn-ghost,
+.dir-obsidian #addon-store-modal a.rd-btn-ghost {
+  background: var(--c-surface-2);
+  color: var(--c-text);
+  border: 1px solid var(--c-border-str);
+}
+
+@media (hover: hover) {
+  .dir-obsidian #addon-store-modal button.rd-btn-primary:hover:not(:disabled) {
+    background: var(--c-accent-2, var(--c-accent));
+    color: var(--c-accent-fg);
+    border-color: transparent;
+    filter: brightness(1.06);
+  }
+
+  .dir-obsidian #addon-store-modal button.rd-btn-ghost:hover:not(:disabled),
+  .dir-obsidian #addon-store-modal a.rd-btn-ghost:hover {
+    background: var(--c-surface-3, var(--c-surface-2));
+    color: var(--c-text);
+    border-color: var(--c-accent);
+  }
+}
+
+.dir-obsidian #addon-store-modal button.rd-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.as-inline-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+
+.as-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+}
+
+.as-modal-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.as-modal-title-group h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--c-text);
+}
+
+.as-count-chip {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface-2);
+  color: var(--c-text-2);
+}
+
+.as-modal-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface-2);
+}
+
+.dir-obsidian #addon-store-modal button.as-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  height: auto;
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--rd-r-sm);
+  background: transparent;
+  color: var(--c-text-2);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .dir-obsidian #addon-store-modal button.as-tab-btn:hover:not(:disabled) {
+    background: var(--c-surface-3, var(--c-surface));
+    color: var(--c-text);
+    border-color: transparent;
+  }
+}
+
+.dir-obsidian #addon-store-modal button.as-tab-btn.is-active {
+  background: var(--c-accent);
+  color: var(--c-accent-fg);
+  border-color: transparent;
+}
+
+.as-modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dir-obsidian #addon-store-modal button.as-close-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.as-banners {
+  display: flex;
+  flex-direction: column;
+}
+
+.as-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px 8px 16px;
+  font-size: 12.5px;
+  font-weight: 550;
+  border-bottom: 1px solid var(--c-border);
+}
+
+.as-banner.is-notice {
+  background: var(--c-accent-bg);
+  color: var(--c-text);
+}
+
+.as-banner.is-update {
+  background: color-mix(in srgb, #f59e0b 14%, var(--c-surface));
+  color: var(--c-text);
+}
+
+.as-banner.is-error {
+  background: var(--c-danger-bg);
+  color: var(--c-danger);
+}
+
+.as-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dir-obsidian #addon-store-modal button.as-banner-close {
+  flex: 0 0 auto;
+  min-height: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0.72;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dir-obsidian #addon-store-modal button.as-mini-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.as-modal-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.as-browse-pane,
+.as-custom-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.as-browse-pane[hidden],
+.as-custom-pane[hidden] {
+  display: none !important;
+}
+
+.as-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.as-search-wrap {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 190px;
+  display: flex;
+  align-items: center;
+}
+
+.as-search-wrap .as-inline-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--c-text-2);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.dir-obsidian #addon-store-modal input.as-search-input {
+  width: 100%;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 34px 0 38px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.dir-obsidian #addon-store-modal input.as-search-input:focus {
+  outline: none;
+  border-color: var(--c-accent);
+}
+
+.dir-obsidian #addon-store-modal button.as-search-clear-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--c-text-2);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dir-obsidian #addon-store-modal button.as-search-clear-btn[hidden] {
+  display: none !important;
+}
+
+.dir-obsidian #addon-store-modal label.as-sort-wrap {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--c-text-2);
+  white-space: nowrap;
+}
+
+.dir-obsidian #addon-store-modal select.as-select {
+  min-height: 36px;
+  height: 36px;
+  width: auto;
+  padding: 0 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 12.5px;
+}
+
+.as-filter-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dir-obsidian #addon-store-modal button.as-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  height: auto;
+  padding: 5px 11px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface-2);
+  color: var(--c-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .dir-obsidian #addon-store-modal button.as-filter-chip:hover:not(:disabled) {
+    background: var(--c-surface-3, var(--c-surface));
+    border-color: var(--c-accent);
+  }
+}
+
+.dir-obsidian #addon-store-modal button.as-filter-chip.is-active {
+  border-color: var(--c-accent);
+  background: var(--c-accent-bg);
+  color: var(--c-accent);
+}
+
+.dir-obsidian-light #addon-store-modal button.as-filter-chip.is-active {
+  color: var(--c-accent-2, var(--c-accent));
+}
+
+.as-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
+  gap: 14px;
+}
+
+.as-tile {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+  overflow: hidden;
+  transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.as-tile:hover {
+  border-color: color-mix(in srgb, var(--c-accent) 70%, var(--c-border-str));
+  transform: translateY(-1px);
+}
+
+.as-tile.is-active {
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 1px var(--c-accent);
+}
+
+.as-tile-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #0a0d12;
+  overflow: hidden;
+}
+
+.dir-obsidian #addon-store-modal button.as-tile-thumb,
+.dir-obsidian #addon-store-modal .as-tile-thumb {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: #0a0d12;
+  display: block;
+  overflow: hidden;
+  cursor: pointer;
+  position: relative;
+  transform: none;
+}
+
+.dir-obsidian #addon-store-modal .as-tile-thumb.as-tile-thumb-static {
+  cursor: default;
+}
+
+.dir-obsidian #addon-store-modal .as-tile-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  transition: transform 220ms ease;
+}
+
+.as-tile:hover .as-tile-thumb img {
+  transform: scale(1.03);
+}
+
+.as-tile-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: radial-gradient(circle at 35% 30%, #1e293b, #090d14 78%);
+  color: #e2e8f0;
+}
+
+.as-tile-placeholder.is-boardgame {
+  background: radial-gradient(circle at 35% 30%, #1f2a44, #090d14 78%);
+}
+
+.as-tile-placeholder.is-wargame {
+  background: radial-gradient(circle at 35% 30%, #1e352f, #090d14 78%);
+}
+
+.as-tile-monogram {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  opacity: 0.9;
+}
+
+.as-tile-placeholder-cat {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #94a3b8;
+}
+
+.as-tile-badges {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.as-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(9, 13, 20, 0.84);
+  color: #f1f5f9;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.as-badge.is-live {
+  background: var(--c-accent);
+  color: var(--c-accent-fg);
+  border-color: transparent;
+}
+
+.as-badge.is-installed {
+  background: #22c55e;
+  color: #052e16;
+  border-color: transparent;
+}
+
+.as-badge.is-warn {
+  background: #f59e0b;
+  color: #111827;
+  border-color: transparent;
+}
+
+.as-badge.is-custom {
+  background: rgba(56, 189, 248, 0.92);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.dir-obsidian #addon-store-modal button.as-tile-fav {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(9, 13, 20, 0.72);
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .dir-obsidian #addon-store-modal button.as-tile-fav:hover:not(:disabled) {
+    background: rgba(9, 13, 20, 0.92);
+    border-color: #fbbf24;
+    color: #fbbf24;
+  }
+}
+
+.dir-obsidian #addon-store-modal button.as-tile-fav.is-fav {
+  background: #f59e0b;
+  color: #0b0d10;
+  border-color: #fbbf24;
+}
+
+.as-tile-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px 12px;
+  flex: 1 1 auto;
+}
+
+.as-tile-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.as-tile-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--c-text);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.as-version-chip {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--rd-font-mono, monospace);
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  color: var(--c-text-2);
+}
+
+.as-tile-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--c-text-2);
+}
+
+.as-meta-cat {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-str);
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.as-meta-author {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 170px;
+}
+
+.as-meta-link {
+  margin-left: auto;
+  color: var(--c-text-2);
+  display: inline-flex;
+  align-items: center;
+}
+
+.as-meta-link:hover {
+  color: var(--c-accent);
+}
+
+.as-tile-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--c-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.as-progress-box {
+  display: grid;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+}
+
+.as-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.as-progress-label {
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.as-progress-detail {
+  font-family: var(--rd-font-mono, monospace);
+  font-size: 10.5px;
+  color: var(--c-text-2);
+}
+
+.as-progress-box progress {
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  accent-color: var(--c-accent);
+  background: var(--c-surface);
+}
+
+.as-models-note {
+  font-size: 11.5px;
+  color: var(--c-text-2);
+}
+
+.as-models-note.is-missing {
+  color: var(--c-warn, #f59e0b);
+}
+
+.as-tile-error {
+  font-size: 11.5px;
+  color: var(--c-danger, #ef4444);
+  line-height: 1.35;
+}
+
+.as-tile-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.as-tile-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dir-obsidian #addon-store-modal button.as-tile-primary-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 33px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+}
+
+.as-tile-util-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--c-border);
+}
+
+.dir-obsidian #addon-store-modal button.as-tile-util-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-color: transparent;
+  background: transparent;
+  color: var(--c-text-2);
+}
+
+@media (hover: hover) {
+  .dir-obsidian #addon-store-modal button.as-tile-util-btn:hover:not(:disabled) {
+    background: var(--c-surface-2);
+    border-color: var(--c-border);
+    color: var(--c-text);
+  }
+}
+
+.dir-obsidian #addon-store-modal button.as-tile-util-btn.is-danger:hover:not(:disabled),
+.dir-obsidian #addon-store-modal button.as-tile-util-btn.is-danger.is-armed {
+  border-color: var(--c-danger, #ef4444);
+  color: var(--c-danger, #ef4444);
+  background: var(--c-danger-bg);
+}
+
+.as-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 40px 20px;
+  border-radius: var(--rd-r-md);
+  border: 1px dashed var(--c-border-str);
+  background: var(--c-surface);
+  color: var(--c-text-2);
+}
+
+.as-empty-state h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--c-text);
+}
+
+.as-empty-state p {
+  margin: 0;
+  max-width: 460px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.as-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Add Custom tab forms */
+.as-custom-forms-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.as-custom-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: var(--rd-r-md);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-surface);
+}
+
+.as-custom-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--c-text);
+}
+
+.as-custom-card-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.as-custom-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--c-text-2);
+}
+
+.as-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dir-obsidian #addon-store-modal label.as-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-2);
+  text-align: left;
+}
+
+.dir-obsidian #addon-store-modal label.as-field > span {
+  align-self: flex-start;
+  text-align: left;
+}
+
+.dir-obsidian #addon-store-modal .as-field input,
+.dir-obsidian #addon-store-modal .as-field select {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--rd-r-sm);
+  border: 1px solid var(--c-border-str);
+  background: var(--c-bg-raised);
+  color: var(--c-text);
+  font-size: 13px;
+}
+
+.dir-obsidian #addon-store-modal .as-field input:focus,
+.dir-obsidian #addon-store-modal .as-field select:focus {
+  outline: none;
+  border-color: var(--c-accent);
+}
+
+.as-local-path-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.as-local-path-row input {
+  flex: 1 1 auto;
+}
+
+.as-custom-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--c-text-2);
+}
+
+.as-custom-status.is-error {
+  color: var(--c-danger, #ef4444);
+}
+
+.as-custom-form-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.as-custom-list-host {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.as-custom-list-head h3 {
+  margin: 6px 0 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--c-text);
+}
+
+@media (max-width: 820px) {
+  .as-custom-forms-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .as-modal-backdrop {
+    padding: 0;
+  }
+
+  .dir-obsidian #addon-store-modal .as-modal {
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+
+  .as-tile-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+    gap: 10px;
+  }
+}

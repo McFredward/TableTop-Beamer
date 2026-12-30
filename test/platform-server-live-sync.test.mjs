@@ -209,6 +209,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       "/src/app/lib/domain/vision-platform.js",
       "/src/app/runtime/ui/stage-fullscreen.js",
       "/src/app/runtime/ui/new-board-wizard.js",
+      "/src/app/runtime/ui/addon-store-modal.js",
       "/src/app/runtime/ui/ai-provider-access.js",
       "/src/app/runtime/ui/ai-studio-settings.js",
     ];
@@ -225,6 +226,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
     const catalogIds = (exts.available || []).map(e => e.id).sort();
     assert.deepEqual(catalogIds, ["frostpunk", "nemesis", "wargame"], "Official add-on catalog must list all 3 McFredward add-ons");
     assert.ok((exts.available || []).every(e => e.installed === false), "Fresh isolated server starts with 0 add-ons installed");
+    assert.ok((exts.available || []).every(e => Boolean(e.category && e.previewImage && Array.isArray(e.tags) && e.tags.length > 0)), "Official add-on entries must include Store category, previewImage, and tags");
 
     // 3. Connect Player A, Player B, and a real final-output WebSocket (with browser same-origin header)
     clientA = await connectWs(port, "/api/live/ws?role=control", baseUrl);
@@ -337,7 +339,12 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       await page.setViewport({ width: 1280, height: 800 });
       await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 15000 });
       await page.waitForFunction(
-        () => Boolean(window.TT_BEAMER_NEW_BOARD_WIZARD && window.TT_BEAMER_STAGE_FULLSCREEN && window.TT_BEAMER_AI_SETTINGS_VIEW),
+        () => Boolean(
+          window.TT_BEAMER_NEW_BOARD_WIZARD
+          && window.TT_BEAMER_STAGE_FULLSCREEN
+          && window.TT_BEAMER_AI_SETTINGS_VIEW
+          && window.TT_BEAMER_EXTENSIONS_UI?.openStore
+        ),
         { timeout: 10000 },
       );
 
@@ -452,6 +459,142 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.ok(!wizardCheck.dialogBg.startsWith("rgba(") || wizardCheck.dialogBg.endsWith(", 1)"), `Wizard dialog must have solid opaque background, got ${wizardCheck.dialogBg}`);
       assert.equal(wizardCheck.aiEmptyVisible, true, "Core AI Settings must show clean empty state when 0 AI add-ons are installed");
       assert.equal(wizardCheck.closedAfter, true, "Wizard dialog must close cleanly");
+
+      // Add-on Store / Library Modal E2E: tiles, favorites, sort, search, filter chips, Installed & Add Custom tabs
+      await page.click("#empty-state-open-addons");
+      await page.waitForFunction(() => {
+        const m = document.getElementById("addon-store-modal");
+        return Boolean(m && !m.hidden && m.querySelectorAll(".as-tile").length === 3);
+      }, { timeout: 8000 });
+
+      const storeCheck = await page.evaluate(() => {
+        const modal = document.getElementById("addon-store-modal");
+        const panel = modal.querySelector(".as-modal");
+        const tileIdsInitial = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+        const versions = [...modal.querySelectorAll(".as-version-chip")].map(el => el.textContent.trim());
+        const thumbRatios = [...modal.querySelectorAll(".as-tile-thumb-wrap")].map(el => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 ? r.width / r.height : 0;
+        });
+        const chipRadii = [...modal.querySelectorAll(".as-filter-chip, .as-tile-primary-btn, .as-tile-fav")].map(el =>
+          parseFloat(getComputedStyle(el).borderTopLeftRadius),
+        );
+        const panelBg = getComputedStyle(panel).backgroundColor;
+
+        // Favorite Wargame -> persists to localStorage and jumps to tile #1 under default favorites-first sort
+        modal.querySelector('[data-addon-fav="wargame"]')?.click();
+        const favBtnActive = modal.querySelector('[data-addon-fav="wargame"]')?.classList.contains("is-fav");
+        const idsAfterFav = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+        const persistedFavs = JSON.parse(window.localStorage.getItem("tt-beamer.addons.favorites.v1") || "[]");
+
+        // Filter by Favorites chip
+        modal.querySelector('[data-addon-filter="favorites"]')?.click();
+        const idsFavFilter = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+
+        // Filter by Board Games chip
+        modal.querySelector('[data-addon-filter="boardgame"]')?.click();
+        const idsBoardFilter = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+
+        // Reset to All and test Sort dropdown (name-desc, name-asc)
+        modal.querySelector('[data-addon-filter="all"]')?.click();
+        const sortSel = document.getElementById("as-sort-select");
+        sortSel.value = "name-desc";
+        sortSel.dispatchEvent(new Event("change", { bubbles: true }));
+        const idsNameDesc = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+        const persistedSort = window.localStorage.getItem("tt-beamer.addons.sort.v1");
+
+        // Test live search + clear button
+        const searchEl = document.getElementById("as-search-input");
+        searchEl.value = "frost";
+        searchEl.dispatchEvent(new Event("input", { bubbles: true }));
+        const idsSearch = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+        modal.querySelector(".as-search-clear-btn")?.click();
+        const idsAfterClear = [...modal.querySelectorAll(".as-tile")].map(el => el.dataset.addonId);
+
+        // Switch to Installed tab (0 installed -> clean empty state with Browse Store CTA)
+        modal.querySelector('[data-addon-store-tab="installed"]')?.click();
+        const installedEmptyTitle = modal.querySelector(".as-empty-state h3")?.textContent || "";
+
+        // Switch to Add Custom tab (GitHub URL + Local Git folder forms)
+        modal.querySelector('[data-addon-store-tab="custom"]')?.click();
+        const hasGhForm = Boolean(document.getElementById("as-custom-github-form"));
+        const hasLocalForm = Boolean(document.getElementById("as-custom-local-form"));
+        const localSubmitDisabled = Boolean(document.getElementById("as-custom-local-submit")?.disabled);
+        const customPaneVisible = !modal.querySelector(".as-custom-pane")?.hidden;
+
+        // Close via × button
+        document.getElementById("as-close-btn")?.click();
+        const closedAfterClick = modal.hidden === true;
+
+        // Clicking Settings -> Add-ons "+ Add custom" must open Store modal on custom tab WITHOUT opening legacy #addon-custom-dialog
+        document.getElementById("addon-open-custom-btn")?.click();
+        const openedCustomViaBtn = modal.hidden === false && !modal.querySelector(".as-custom-pane")?.hidden;
+        const legacyCustomDialogOpen = Boolean(document.getElementById("addon-custom-dialog")?.open);
+
+        // Light mode check + Escape close
+        document.body.classList.remove("dir-obsidian-dark");
+        document.body.classList.add("dir-obsidian-light");
+        const lightBg = getComputedStyle(panel).backgroundColor;
+        document.body.classList.remove("dir-obsidian-light");
+        document.body.classList.add("dir-obsidian-dark");
+
+        return {
+          tileIdsInitial,
+          versions,
+          thumbRatios,
+          chipRadii,
+          panelBg,
+          lightBg,
+          favBtnActive,
+          idsAfterFav,
+          persistedFavs,
+          idsFavFilter,
+          idsBoardFilter,
+          idsNameDesc,
+          persistedSort,
+          idsSearch,
+          idsAfterClear,
+          installedEmptyTitle,
+          hasGhForm,
+          hasLocalForm,
+          localSubmitDisabled,
+          customPaneVisible,
+          closedAfterClick,
+          openedCustomViaBtn,
+          legacyCustomDialogOpen,
+        };
+      });
+      await page.keyboard.press("Escape");
+      const closedAfterEscape = await page.evaluate(() => document.getElementById("addon-store-modal")?.hidden === true);
+
+      assert.deepEqual(storeCheck.tileIdsInitial, ["frostpunk", "nemesis", "wargame"], "Store must render all 3 official add-ons");
+      assert.deepEqual(storeCheck.versions, ["v1.0.0", "v1.0.0", "v1.0.0"], "Store tiles must show clean semantic versions");
+      for (const ratio of storeCheck.thumbRatios) {
+        assert.ok(Math.abs(ratio - 1.6) < 0.12, `Tile thumbnail must maintain 16:10 aspect ratio (~1.6), got ${ratio}`);
+      }
+      for (const r of storeCheck.chipRadii) {
+        assert.ok(r <= 12, `Store buttons/chips must use crisp rounded rect (<=12px), not round pills; got ${r}px`);
+      }
+      assert.ok(!storeCheck.panelBg.startsWith("rgba(") || storeCheck.panelBg.endsWith(", 1)"), `Dark Store modal must be opaque, got ${storeCheck.panelBg}`);
+      assert.ok(!storeCheck.lightBg.startsWith("rgba(") || storeCheck.lightBg.endsWith(", 1)"), `Light Store modal must be opaque, got ${storeCheck.lightBg}`);
+      assert.equal(storeCheck.favBtnActive, true, "Clicking favorite star must highlight it");
+      assert.deepEqual(storeCheck.idsAfterFav, ["wargame", "frostpunk", "nemesis"], "Favoriting Wargame must promote it to tile #1");
+      assert.deepEqual(storeCheck.persistedFavs, ["wargame"], "Favorites must persist to localStorage");
+      assert.deepEqual(storeCheck.idsFavFilter, ["wargame"], "Favorites filter chip must isolate favorited tiles");
+      assert.deepEqual(storeCheck.idsBoardFilter, ["frostpunk", "nemesis"], "Board Games filter chip must match boardgame add-ons");
+      assert.deepEqual(storeCheck.idsNameDesc, ["wargame", "nemesis", "frostpunk"], "Name (Z-A) sort must order tiles descending");
+      assert.equal(storeCheck.persistedSort, "name-desc", "Selected sort must persist to localStorage");
+      assert.deepEqual(storeCheck.idsSearch, ["frostpunk"], "Live search must filter tiles");
+      assert.equal(storeCheck.idsAfterClear.length, 3, "Clearing search must restore all 3 tiles");
+      assert.equal(storeCheck.installedEmptyTitle, "No add-ons installed yet");
+      assert.equal(storeCheck.hasGhForm, true);
+      assert.equal(storeCheck.hasLocalForm, true);
+      assert.equal(storeCheck.localSubmitDisabled, true, "Local Git folder submit must stay disabled until a Git repo branch is read");
+      assert.equal(storeCheck.customPaneVisible, true);
+      assert.equal(storeCheck.closedAfterClick, true, "Clicking close button must hide Store modal");
+      assert.equal(storeCheck.openedCustomViaBtn, true, "Clicking + Add custom must open Store modal directly on Add Custom tab");
+      assert.equal(storeCheck.legacyCustomDialogOpen, false, "Legacy #addon-custom-dialog must NOT open alongside Store modal");
+      assert.equal(closedAfterEscape, true, "Pressing Escape must close Store modal");
 
       // Core 3D occlusion geometry module runs cleanly inside real Chromium
       const occlusionCheck = await page.evaluate(async () => {

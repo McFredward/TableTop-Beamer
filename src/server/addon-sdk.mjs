@@ -849,6 +849,10 @@ export function defineAddon(spec) {
   const bootModules = Array.isArray(spec.bootModules)
     ? [...new Set(spec.bootModules.map(p => normalizeAddonRoutePath(id, p)).filter(Boolean))]
     : [];
+  const rawPreview = typeof spec.previewImage === "string" ? spec.previewImage.trim() : "";
+  const previewImage = (rawPreview && !rawPreview.includes("..") && (rawPreview.startsWith(`/extensions/${id}/`) || rawPreview.startsWith("/config/boards/assets/")))
+    ? rawPreview
+    : null;
   return {
     sdkVersion: spec.sdkVersion || ADDON_SDK_VERSION,
     id,
@@ -856,6 +860,7 @@ export function defineAddon(spec) {
     version: normalizeAddonVersion(spec.version),
     description: String(spec.description || "").slice(0, 280),
     category: String(spec.category || "game").slice(0, 32),
+    ...(previewImage ? { previewImage } : {}),
     actions: Array.isArray(spec.actions) ? spec.actions : [],
     board,
     ...(boards.length > 0 ? { boards } : {}),

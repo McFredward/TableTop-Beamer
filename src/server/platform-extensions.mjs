@@ -327,6 +327,10 @@ export function createPlatformExtensionHost({
     if (cameraModels.length > 0) {
       registerCameraModelPresets(cameraModels);
     }
+    const rawPreview = typeof extension.previewImage === "string" ? extension.previewImage.trim() : "";
+    const previewImage = (rawPreview && !rawPreview.includes("..") && (rawPreview.startsWith(`/extensions/${extension.id}/`) || rawPreview.startsWith("/config/boards/assets/")))
+      ? rawPreview
+      : null;
     const record = {
       sdkVersion: String(extension.sdkVersion || ADDON_SDK_VERSION).slice(0, 24),
       id: extension.id,
@@ -334,6 +338,7 @@ export function createPlatformExtensionHost({
       version: String(extension.version || "1.0.0").slice(0, 24),
       description: String(extension.description || "").slice(0, 240),
       category: String(extension.category || "general").slice(0, 32),
+      ...(previewImage ? { previewImage } : {}),
       actions: Array.isArray(extension.actions) ? extension.actions : [],
       handleAction: extension.handleAction,
       handleRequest: typeof extension.handleRequest === "function" ? extension.handleRequest : null,

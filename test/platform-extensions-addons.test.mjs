@@ -33,6 +33,13 @@ import { createXenoAiProviders } from "../src/server/xeno-ai-providers.mjs";
 import { shouldUseTableCalibration } from "../src/app/runtime/calibration/table-calibration.js";
 import { validateAddonDirectory } from "../scripts/validate-addon.mjs";
 import { EXTENSION_CATALOG, loadExtensionCatalog, normalizeCatalogEntry, parseGithubAddonSource, readDisabledDeveloperAddonIds } from "../src/server/extension-catalog.mjs";
+import {
+  ADDON_STORE_CATEGORIES,
+  ADDON_STORE_SORT_OPTIONS,
+  filterAndSortAddons,
+  loadAddonFavorites,
+  saveAddonFavorites,
+} from "../src/app/runtime/ui/addon-store-modal.js";
 import { createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
 import { BOARD_PACKAGE_SCHEMA, createBoardPackageAddonAdapter } from "../src/server/board-package-addon.mjs";
 import { createPlatformRouteHandler } from "../src/server/platform-routes.mjs";
@@ -2893,4 +2900,85 @@ test("Core multi-board SDK & Board Package add-ons: standalone package codec/ass
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("Add-on Store catalog metadata normalization, favorites persistence, filtering, and sorting", () => {
+  // 1. Official catalog entries expose category, safe previewImage, and tags
+  assert.equal(EXTENSION_CATALOG.length, 3);
+  for (const raw of EXTENSION_CATALOG) {
+    const norm = normalizeCatalogEntry(raw);
+    assert.ok(norm, `Catalog entry ${raw.id} must normalize cleanly`);
+    assert.ok(norm.category === "boardgame" || norm.category === "wargame", `${raw.id} must declare valid category`);
+    assert.match(norm.previewImage, /^https:\/\/raw\.githubusercontent\.com\/McFredward\//, `${raw.id} previewImage must point to official raw GitHub artwork`);
+    assert.ok(Array.isArray(norm.tags) && norm.tags.length >= 2, `${raw.id} must have searchable tags`);
+  }
+
+  // 2. normalizeCatalogEntry rejects unsafe previewImage URLs and accepts safe local/GitHub paths
+  const unsafePreview = normalizeCatalogEntry({
+    id: "evil-img",
+    repository: "user/repo",
+    previewImage: "https://evil.example/tracker.png",
+    tags: ["Sci-Fi", "sci-fi", "  "],
+  });
+  assert.equal(unsafePreview.previewImage, undefined);
+  assert.deepEqual(unsafePreview.tags, ["sci-fi"]);
+
+  const traversalPreview = normalizeCatalogEntry({
+    id: "trav-img",
+    repository: "user/repo",
+    previewImage: "/extensions/trav-img/../secret.png",
+  });
+  assert.equal(traversalPreview.previewImage, undefined);
+
+  const safeLocalPreview = normalizeCatalogEntry({
+    id: "pkg-img",
+    kind: "board-package",
+    repository: "user/repo",
+    previewImage: "/config/boards/assets/board.png",
+  });
+  assert.equal(safeLocalPreview.category, "boardgame");
+  assert.equal(safeLocalPreview.previewImage, "/config/boards/assets/board.png");
+
+  // 3. Favorites storage round-trip
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  saveAddonFavorites(new Set(["Wargame", "nemesis"]), fakeStorage);
+  const loadedFavs = loadAddonFavorites(fakeStorage);
+  assert.deepEqual([...loadedFavs].sort(), ["nemesis", "wargame"]);
+
+  // 4. Filter + sort pipeline
+  assert.ok(ADDON_STORE_SORT_OPTIONS.some(o => o.id === "favorites-first"));
+  assert.ok(ADDON_STORE_CATEGORIES.some(c => c.id === "boardgame"));
+  const sample = [
+    { id: "frostpunk", name: "Frostpunk", author: "McFredward", category: "boardgame", kind: "board-package", installed: false, tags: ["survival", "hex"] },
+    { id: "nemesis", name: "Nemesis & Lockdown", author: "Alice", category: "boardgame", kind: "sdk", installed: true, managed: true, update: true, tags: ["sci-fi", "xeno ai"] },
+    { id: "wargame", name: "Wargame / RPG", author: "Zed", category: "wargame", kind: "sdk", installed: false, localOverride: true, tags: ["battlemaps", "fog of war"] },
+  ];
+
+  // Favorites first puts wargame on top even if uninstalled, then installed nemesis, then frostpunk
+  assert.deepEqual(
+    filterAndSortAddons(sample, { sort: "favorites-first", favorites: new Set(["wargame"]) }).map(x => x.id),
+    ["wargame", "nemesis", "frostpunk"],
+  );
+  // Installed first puts nemesis first, then favorited wargame, then frostpunk
+  assert.deepEqual(
+    filterAndSortAddons(sample, { sort: "installed-first", favorites: new Set(["wargame"]) }).map(x => x.id),
+    ["nemesis", "wargame", "frostpunk"],
+  );
+  assert.deepEqual(filterAndSortAddons(sample, { sort: "name-asc" }).map(x => x.id), ["frostpunk", "nemesis", "wargame"]);
+  assert.deepEqual(filterAndSortAddons(sample, { sort: "name-desc" }).map(x => x.id), ["wargame", "nemesis", "frostpunk"]);
+  assert.deepEqual(filterAndSortAddons(sample, { sort: "author-asc" }).map(x => x.id), ["nemesis", "frostpunk", "wargame"]);
+
+  // Filters & search
+  assert.deepEqual(filterAndSortAddons(sample, { filter: "favorites", favorites: new Set(["wargame"]) }).map(x => x.id), ["wargame"]);
+  assert.deepEqual(filterAndSortAddons(sample, { filter: "boardgame" }).map(x => x.id), ["nemesis", "frostpunk"]);
+  assert.deepEqual(filterAndSortAddons(sample, { filter: "wargame" }).map(x => x.id), ["wargame"]);
+  assert.deepEqual(filterAndSortAddons(sample, { filter: "updates" }).map(x => x.id), ["nemesis"]);
+  assert.deepEqual(filterAndSortAddons(sample, { filter: "custom" }).map(x => x.id), ["wargame"]);
+  assert.deepEqual(filterAndSortAddons(sample, { tab: "installed" }).map(x => x.id), ["nemesis"]);
+  assert.deepEqual(filterAndSortAddons(sample, { search: "fog of war" }).map(x => x.id), ["wargame"]);
+  assert.deepEqual(filterAndSortAddons(sample, { search: "alice" }).map(x => x.id), ["nemesis"]);
 });

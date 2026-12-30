@@ -103,34 +103,58 @@ export const EXTENSION_CATALOG = Object.freeze([
   {
     id: "frostpunk",
     kind: "board-package",
+    category: "boardgame",
     version: "1.0.0",
     label: "Frostpunk",
     name: "Frostpunk",
     description: "Frostpunk: The Board Game board layout, hex zones, generator heat and blizzard animations, and audio effects.",
     author: "McFredward",
     repository: "McFredward/tt-beamer-addon-frostpunk",
+    previewImage: "https://raw.githubusercontent.com/McFredward/tt-beamer-addon-frostpunk/main/config/boards/assets/frostpunk-mpfzrpgp.png",
+    tags: ["board game", "survival", "hex", "animations"],
   },
   {
     id: "nemesis",
     kind: "sdk",
+    category: "boardgame",
     version: "1.0.0",
     label: "Nemesis & Lockdown",
     name: "Nemesis & Lockdown",
     description: "Nemesis (Boards A/B) and Nemesis: Lockdown (Boards A/B) with camera piece recognition, ship ambience, and AI Intruder Player.",
     author: "McFredward",
     repository: "McFredward/tt-beamer-addon-nemesis",
+    previewImage: "https://raw.githubusercontent.com/McFredward/tt-beamer-addon-nemesis/main/config/boards/assets/nemesis-board-b-mosj50c8.jpg",
+    tags: ["board game", "sci-fi", "camera ai", "xeno ai"],
   },
   {
     id: "wargame",
     kind: "sdk",
+    category: "wargame",
     version: "1.0.0",
     label: "Wargame / RPG",
     name: "Wargame / RPG",
     description: "Modular tabletop mode for wargames and RPG battlemaps with table calibration, Fog of War, WebGL2 FX brushes, terrain cutouts, rulers, and Battlemap Library.",
     author: "McFredward",
     repository: "McFredward/tt-beamer-addon-wargame",
+    previewImage: "https://raw.githubusercontent.com/McFredward/tt-beamer-addon-wargame/main/config/boards/assets/wargame-preview.svg",
+    tags: ["wargame", "rpg", "battlemaps", "fog of war"],
   },
 ]);
+
+const VALID_ADDON_CATEGORIES = new Set(["boardgame", "wargame", "rpg", "utility", "other"]);
+
+function normalizePreviewImageUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return "";
+  if (trimmed.startsWith("/config/boards/assets/") || trimmed.startsWith("/extensions/")) {
+    return trimmed.includes("..") ? "" : trimmed;
+  }
+  if (/^https:\/\/(?:raw\.githubusercontent\.com|github\.com)\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return "";
+}
 
 export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   if (!raw || typeof raw !== "object") return null;
@@ -160,11 +184,20 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
     : (repository ? `https://github.com/${repository}` : "");
 
   const kind = raw.kind === "board-package" || raw.kind === "sdk" ? raw.kind : "";
+  const rawCat = typeof raw.category === "string" ? raw.category.trim().toLowerCase() : "";
+  const category = VALID_ADDON_CATEGORIES.has(rawCat) ? rawCat : (kind === "board-package" ? "boardgame" : "");
+  const previewImage = normalizePreviewImageUrl(raw.previewImage);
+  const tags = Array.isArray(raw.tags)
+    ? [...new Set(raw.tags.map(t => (typeof t === "string" ? t.trim().toLowerCase().slice(0, 32) : "")).filter(Boolean))].slice(0, 8)
+    : [];
   const version = normalizeAddonVersion(raw.version);
   const entry = {
     id,
     ...(kind ? { kind } : {}),
+    ...(category ? { category } : {}),
     ...(version ? { version } : {}),
+    ...(previewImage ? { previewImage } : {}),
+    ...(tags.length ? { tags } : {}),
     label,
     name,
     description,

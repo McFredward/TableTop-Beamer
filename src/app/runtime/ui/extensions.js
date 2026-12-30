@@ -2,6 +2,7 @@
 // and board-scoped /ssr Output Host for TableTop Beamer.
 
 import { createAddonClientContext } from "../../lib/addon-sdk.js";
+import { createAddonStoreModal } from "./addon-store-modal.js";
 
 const SSR_POLL_INTERVAL_MS = 1500;
 const REMOVE_ARM_TIMEOUT_MS = 4500;
@@ -219,6 +220,7 @@ function initDashboardExtensionsHost() {
   const statusEl = document.getElementById("addons-status");
   const remoteNoticeEl = document.getElementById("addons-remote-notice");
   const checkUpdatesBtn = document.getElementById("addon-check-updates-btn");
+  const openStoreBtn = document.getElementById("addon-open-store-btn");
   const openCustomBtn = document.getElementById("addon-open-custom-btn");
   const openLocalBtn = document.getElementById("addon-open-local-btn");
   const customDialog = document.getElementById("addon-custom-dialog");
@@ -723,11 +725,15 @@ function initDashboardExtensionsHost() {
   }
 
   function setStatus(message, isError = false) {
-    if (!statusEl) return;
     const text = String(message || "").trim();
-    statusEl.textContent = text;
-    statusEl.hidden = !text;
-    statusEl.classList.toggle("is-error", Boolean(isError && text));
+    if (statusEl) {
+      statusEl.textContent = text;
+      statusEl.hidden = !text;
+      statusEl.classList.toggle("is-error", Boolean(isError && text));
+    }
+    if (storeModal?.isOpen?.() && text) {
+      storeModal.setBanner(isError ? "" : text, isError ? text : "");
+    }
   }
 
   function disarmRemove() {
@@ -1009,22 +1015,27 @@ function initDashboardExtensionsHost() {
     return span;
   }
 
-  function renderAddonsList() {
-    if (!listEl) return;
+  function buildAddonCards() {
     const loadedById = new Map(state.extensions.map(ext => [ext.id, ext]));
     const catalogIds = new Set(state.available.map(entry => entry.id));
 
     const cards = [];
     for (const entry of state.available) {
       const live = loadedById.get(entry.id) || null;
+      const liveBoards = Array.isArray(live?.boards) ? live.boards : (live?.board ? [live.board] : []);
+      const boardIds = liveBoards.map(b => b?.id).filter(Boolean);
+      if (!boardIds.length && entry.boardId) boardIds.push(entry.boardId);
       cards.push({
         id: entry.id,
         kind: entry.kind || "sdk",
+        category: entry.category || live?.category || (entry.kind === "board-package" ? "boardgame" : "other"),
+        tags: Array.isArray(entry.tags) ? entry.tags : [],
+        previewImage: entry.previewImage || live?.previewImage || live?.board?.imageSrc || liveBoards.find(b => b?.imageSrc)?.imageSrc || "",
         builtin: Boolean(entry.builtin),
         version: entry.version || live?.version || "",
         installedVersion: entry.installedVersion || (entry.installed || live ? (live?.version || entry.version || "") : ""),
         name: entry.name || live?.name || entry.id,
-        label: entry.label || `${entry.name || entry.id} Addon`,
+        label: entry.label || `${entry.name || entry.id} Add-on`,
         description: entry.description || live?.description || "",
         author: entry.author || "",
         repository: entry.repository || "",
@@ -1048,17 +1059,23 @@ function initDashboardExtensionsHost() {
         progress: entry.progress || null,
         models: Array.isArray(entry.models) ? entry.models : [],
         missingRequiredModels: Number(entry.missingRequiredModels) || 0,
-        boardId: live?.board?.id || entry.boardId || null,
-        boardName: live?.board?.name || entry.boardName || entry.name || entry.id,
+        boardId: live?.board?.id || liveBoards[0]?.id || entry.boardId || null,
+        boardIds,
+        boardName: live?.board?.name || liveBoards[0]?.name || entry.boardName || entry.name || entry.id,
         inCatalog: true,
       });
     }
 
     for (const ext of state.extensions) {
       if (ext?.builtin || catalogIds.has(ext.id)) continue;
+      const extBoards = Array.isArray(ext.boards) ? ext.boards : (ext.board ? [ext.board] : []);
+      const extBoardIds = extBoards.map(b => b?.id).filter(Boolean);
       cards.push({
         id: ext.id,
         kind: "sdk",
+        category: ext.category || "other",
+        tags: [],
+        previewImage: ext.previewImage || ext.board?.imageSrc || extBoards.find(b => b?.imageSrc)?.imageSrc || "",
         version: ext.version || "",
         installedVersion: ext.version || "",
         name: ext.name || ext.id,
@@ -1084,11 +1101,21 @@ function initDashboardExtensionsHost() {
         progress: null,
         models: Array.isArray(ext.models) ? ext.models : [],
         missingRequiredModels: 0,
-        boardId: ext.board?.id || null,
-        boardName: ext.board?.name || ext.name || ext.id,
+        boardId: ext.board?.id || extBoards[0]?.id || null,
+        boardIds: extBoardIds,
+        boardName: ext.board?.name || extBoards[0]?.name || ext.name || ext.id,
         inCatalog: false,
       });
     }
+    return cards;
+  }
+
+  let storeModal = null;
+
+  function renderAddonsList() {
+    const cards = buildAddonCards();
+    storeModal?.render?.();
+    if (!listEl) return;
 
     if (remoteNoticeEl) {
       remoteNoticeEl.hidden = state.localClient;
@@ -1726,13 +1753,6 @@ function initDashboardExtensionsHost() {
     if (customDialog.open) customDialog.close();
   }
 
-  openCustomBtn?.addEventListener("click", () => {
-    if (!customDialog || !state.localClient || state.addingCustom) return;
-    setCustomDialogStatus("");
-    if (!customDialog.open) customDialog.showModal();
-    customUrlInput?.focus();
-  });
-
   customCancelBtn?.addEventListener("click", closeCustomDialog);
   customDialog?.addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -2022,8 +2042,171 @@ function initDashboardExtensionsHost() {
     });
   }
 
+  storeModal = createAddonStoreModal({
+    getState: () => ({
+      cards: buildAddonCards(),
+      localClient: state.localClient,
+      canRestart: state.canRestart,
+      restarting: state.restarting,
+      checkingUpdates: state.checkingUpdates,
+      addingCustom: state.addingCustom,
+      addingLocal: state.addingLocal,
+      activeProgress: state.activeProgress,
+      armedRemoveId: state.armedRemoveId,
+      errorsById: state.errorsById,
+      activeBoardId: state.activeBoard?.id || window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoardId?.() || "",
+    }),
+    onInstall: (item, isUpdate) => triggerInstall(item, isUpdate),
+    onDownloadModels: (item) => triggerDownloadModels(item),
+    onRemove: (item) => triggerRemove(item),
+    onForgetCustom: (item) => triggerForgetCustom(item),
+    onSelectBoard: (boardId) => selectAddonBoard(boardId),
+    onCheckUpdates: () => triggerCheckAllUpdates(),
+    onRestart: async () => {
+      renderAddonsList();
+      try {
+        await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+      } catch (err) {
+        setStatus(err?.message || String(err), true);
+        renderAddonsList();
+      }
+    },
+    onOpenUpdateDialog: (items) => presentAddonUpdateDialog(items),
+    onSubmitCustomGithub: async ({ url, ref, onError, onSuccess }) => {
+      if (state.addingCustom || !state.localClient) return false;
+      state.addingCustom = true;
+      state.activeProgress = { id: "__custom__", stage: "resolving", label: `Resolving ${url}…`, detail: "", percent: null };
+      renderAddonsList();
+      syncProgressPolling();
+      try {
+        const response = await fetch("/api/platform/extensions/custom", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, ref, install: true }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data?.ok === false) {
+          throw new Error(data?.error || `Add-on install failed (HTTP ${response.status}).`);
+        }
+        if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+        if (Array.isArray(data.available)) state.available = data.available;
+        state.activeProgress = null;
+        syncAddonSettingsContributions();
+        syncAddonsTabUpdateBadge();
+        await refreshBoardCatalog();
+        const name = data?.entry?.name || data?.id || "Add-on";
+        const modelSuffix = data.modelsDownloaded > 0
+          ? ` (${data.modelsDownloaded} ${data.modelsDownloaded === 1 ? "model" : "models"} downloaded)`
+          : "";
+        if (data.restartRequired && state.canRestart) {
+          await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+        } else if (data.restartRequired) {
+          onSuccess?.(`${name} installed locally${modelSuffix}. Restart TableTop Beamer to apply.`);
+        } else {
+          onSuccess?.(`${name} added and installed${modelSuffix} — now selectable under Boards.`);
+        }
+        return true;
+      } catch (err) {
+        onError?.(err?.message || String(err));
+        return false;
+      } finally {
+        state.addingCustom = false;
+        state.activeProgress = null;
+        renderAddonsList();
+        syncProgressPolling();
+      }
+    },
+    onInspectLocalGit: async (folderPath) => {
+      const response = await fetch("/api/platform/extensions/local-git-info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: folderPath }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || "Folder is not a valid Git repository.");
+      }
+      return data;
+    },
+    onBrowseLocalFolder: async () => {
+      const response = await fetch("/api/platform/extensions/browse-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || "Could not open folder picker.");
+      }
+      return data;
+    },
+    onSubmitLocalFolder: async ({ path: folderPath, branch, onError, onSuccess }) => {
+      if (state.addingLocal || !state.localClient) return false;
+      state.addingLocal = true;
+      state.activeProgress = { id: "__local__", stage: "loading", label: `Installing from local Git folder (${branch})…`, detail: folderPath, percent: null };
+      renderAddonsList();
+      syncProgressPolling();
+      try {
+        const response = await fetch("/api/platform/extensions/local-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: folderPath, branch }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data?.ok === false) {
+          throw new Error(data?.error || `Local add-on install failed (HTTP ${response.status}).`);
+        }
+        if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+        if (Array.isArray(data.available)) state.available = data.available;
+        state.activeProgress = null;
+        syncAddonSettingsContributions();
+        syncAddonsTabUpdateBadge();
+        await refreshBoardCatalog();
+        const name = data?.entry?.name || data?.id || "Add-on";
+        if (data.restartRequired && state.canRestart) {
+          await triggerServerRestartAndReload({ onProgress: (msg) => setStatus(msg) });
+        } else if (data.restartRequired) {
+          onSuccess?.(`${name} installed from local Git folder. Restart TableTop Beamer to apply.`);
+        } else {
+          onSuccess?.(`${name} added from local Git folder (${branch}) — now selectable under Boards.`);
+        }
+        return true;
+      } catch (err) {
+        onError?.(err?.message || String(err));
+        return false;
+      } finally {
+        state.addingLocal = false;
+        state.activeProgress = null;
+        renderAddonsList();
+        syncProgressPolling();
+      }
+    },
+    onArmRemove: (id) => {
+      disarmRemove();
+      state.armedRemoveId = id;
+      state.armTimer = setTimeout(() => {
+        state.armedRemoveId = null;
+        renderAddonsList();
+      }, REMOVE_ARM_TIMEOUT_MS);
+      renderAddonsList();
+    },
+    onDisarmRemove: () => disarmRemove(),
+    onOpen: () => void refresh({ checkUpdates: true }),
+  });
+
+  openStoreBtn?.addEventListener("click", () => {
+    storeModal.open({ tab: "store" });
+  });
+
+  openCustomBtn?.addEventListener("click", () => {
+    if (!state.localClient) return;
+    storeModal.open({ tab: "custom" });
+  });
+
   checkUpdatesBtn?.addEventListener("click", () => void triggerCheckAllUpdates());
-  addonsTabBtn?.addEventListener("click", () => void refresh({ checkUpdates: true }));
+  addonsTabBtn?.addEventListener("click", () => {
+    storeModal.open({ tab: "store" });
+  });
   settingsBtn?.addEventListener("click", () => {
     syncDashboardHostVisibility();
     if (document.body.dataset.settingsSection === "addons") void refresh({ checkUpdates: true });
@@ -2033,6 +2216,10 @@ function initDashboardExtensionsHost() {
   window.TT_BEAMER_EXTENSIONS_UI = {
     refresh,
     selectAddonBoard,
+    openStore: (opts) => storeModal.open(opts),
+    closeStore: () => storeModal.close(),
+    isStoreOpen: () => storeModal.isOpen(),
+    getStoreFavorites: () => [...storeModal.getFavorites()],
     getMountedAddon: () => state.mounted?.addonId || null,
   };
   void refresh({ checkUpdates: true });

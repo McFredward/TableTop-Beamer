@@ -1348,9 +1348,23 @@ export function createExtensionInstaller({
         })
         : false;
       const progress = installProgressById.get(entry.id) || null;
+      const localBoardImageSrc = liveExt?.previewImage
+        || liveExt?.board?.imageSrc
+        || (Array.isArray(liveExt?.boards) ? liveExt.boards.find(b => b?.imageSrc)?.imageSrc : "")
+        || "";
+      const previewImage = (installed && localBoardImageSrc)
+        ? localBoardImageSrc
+        : (entry.previewImage || "");
+      const category = entry.category
+        || (typeof liveExt?.category === "string" && liveExt.category.trim() ? liveExt.category.trim().toLowerCase() : "")
+        || (kind === "board-package" ? "boardgame" : "other");
+      const tags = Array.isArray(entry.tags) ? entry.tags : [];
       results.push({
         id: entry.id,
         kind,
+        category,
+        tags,
+        previewImage,
         version,
         installedVersion: installed ? installedVersion : null,
         label: entry.label,
