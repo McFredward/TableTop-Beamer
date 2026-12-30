@@ -47,6 +47,8 @@ const MAX_MODEL_BYTES = 4 * 1024 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 90_000;
 const MODEL_DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const GIT_TIMEOUT_MS = 90_000;
+const MAIN_CHECK_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_TRACKED_BRANCH = "main";
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 async function pathStat(targetPath) {
@@ -436,9 +438,10 @@ async function probeRawGithubMetadata({ repository, commit, kindHint = "", fetch
 }
 
 async function resolveGithubCommitViaGit(cloneUrl, ref, cwd) {
-  const args = ref
-    ? ["ls-remote", cloneUrl, ref, `refs/heads/${ref}`, `refs/tags/${ref}^{}`, `refs/tags/${ref}`]
-    : ["ls-remote", cloneUrl, "HEAD"];
+  const targetRef = ref || DEFAULT_TRACKED_BRANCH;
+  const args = targetRef === DEFAULT_TRACKED_BRANCH
+    ? ["ls-remote", cloneUrl, `refs/heads/${DEFAULT_TRACKED_BRANCH}`]
+    : ["ls-remote", cloneUrl, targetRef, `refs/heads/${targetRef}`, `refs/tags/${targetRef}^{}`, `refs/tags/${targetRef}`];
   const { stdout } = await runGit(cwd, args, 30_000);
   const lines = String(stdout || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   for (const line of lines) {
@@ -449,8 +452,11 @@ async function resolveGithubCommitViaGit(cloneUrl, ref, cwd) {
 }
 
 async function resolveGithubCommit({ source, fetcher, cwd }) {
-  const { repository, ref, httpsCloneUrl, sshCloneUrl, preferSsh } = source;
-  if (ref && COMMIT_SHA_RE.test(ref)) {
+  const { repository, httpsCloneUrl, sshCloneUrl, preferSsh } = source;
+  // Always default strictly to the `main` branch; other branches are ignored unless
+  // an explicit local override ref was specified.
+  const ref = (source.ref && String(source.ref).trim()) ? String(source.ref).trim() : DEFAULT_TRACKED_BRANCH;
+  if (COMMIT_SHA_RE.test(ref)) {
     return {
       commit: ref.toLowerCase(),
       cloneUrl: preferSsh ? sshCloneUrl : null,
@@ -459,7 +465,7 @@ async function resolveGithubCommit({ source, fetcher, cwd }) {
   }
   // 1. Try public GitHub REST API (zero Git CLI requirement for public repos!)
   if (!preferSsh) {
-    const apiRef = ref ? encodeURIComponent(ref) : "HEAD";
+    const apiRef = encodeURIComponent(ref);
     try {
       const [commitRes, repoRes] = await Promise.all([
         fetcher(`https://api.github.com/repos/${repository}/commits/${apiRef}`, {
@@ -511,7 +517,7 @@ async function resolveGithubCommit({ source, fetcher, cwd }) {
     }
   }
   throw Object.assign(
-    new Error(`Could not resolve '${repository}'${ref ? ` (ref '${ref}')` : ""} on GitHub. Check the URL/branch, or ensure local Git/SSH access is configured for private repos.`),
+    new Error(`Could not resolve branch '${ref}' in '${repository}' on GitHub. Make sure the repository has a '${ref}' branch (or configure local Git/SSH access for private repos).`),
     { statusCode: 404 },
   );
 }
@@ -570,7 +576,156 @@ export function createExtensionInstaller({
   const inFlightRemove = new Set();
   const restartNeeded = new Set();
   const installProgressById = new Map();
+  const liveMainState = new Map();
   let customAddProgress = null;
+
+  function isUpdateAvailable({ installed, managed, installedVersion, targetVersion, installedCommit, targetCommit }) {
+    if (!installed || !managed) return false;
+    // Primary rule: updates are recognized strictly when the add-on's declared `version` changes.
+    // Commits on `main` without a version bump (e.g. README/CI edits) do NOT trigger updates.
+    if (installedVersion && targetVersion) {
+      return installedVersion !== targetVersion;
+    }
+    return Boolean(targetCommit && installedCommit && installedCommit !== targetCommit);
+  }
+
+  async function probeEntryOnMain(entry, { allowNonMainRef = false } = {}) {
+    // Only check the `main` branch unless explicitly invoked for a custom non-main local ref.
+    const explicitRef = entry.localOverride && typeof entry.ref === "string" ? entry.ref.trim() : "";
+    if (explicitRef && explicitRef !== DEFAULT_TRACKED_BRANCH && !allowNonMainRef) {
+      return null;
+    }
+    const branch = explicitRef && allowNonMainRef ? explicitRef : DEFAULT_TRACKED_BRANCH;
+    const source = parseGithubAddonSource(
+      (entry.localOverride && entry.cloneUrl) || entry.homepage || entry.repository,
+      branch,
+    );
+    const resolved = await resolveGithubCommit({ source, fetcher, cwd: rootDir });
+
+    let probedMeta = null;
+    if (!resolved.cloneUrl && !(entry.localOverride && entry.archiveUrl)) {
+      probedMeta = await probeRawGithubMetadata({
+        repository: entry.repository,
+        commit: resolved.commit,
+        kindHint: entry.kind || "",
+        fetcher,
+      });
+    }
+    if (!probedMeta?.version) {
+      await mkdir(extensionsDir, { recursive: true });
+      const probeWorkDir = path.join(extensionsDir, `.probe-main-${randomUUID().slice(0, 8)}`);
+      const tarPath = path.join(probeWorkDir, "addon.tar.gz");
+      const extractDir = path.join(probeWorkDir, "unpacked");
+      await mkdir(extractDir, { recursive: true });
+      try {
+        await fetchEntryTarball({
+          ...entry,
+          commit: resolved.commit,
+          ...(resolved.cloneUrl ? { cloneUrl: resolved.cloneUrl } : {}),
+        }, probeWorkDir, tarPath, fetcher);
+        await extract({
+          file: tarPath,
+          cwd: extractDir,
+          strip: 1,
+          strict: true,
+          preserveOwner: false,
+          filter: (_entryPath, tarEntry) => tarEntry?.type === "File" || tarEntry?.type === "Directory",
+        });
+        const detected = await detectPackageKind(extractDir);
+        if (detected?.kind === "board-package") {
+          probedMeta = {
+            kind: "board-package",
+            name: detected.pkgInfo.name,
+            version: detected.pkgInfo.version,
+            description: detected.pkgInfo.description,
+          };
+        } else if (detected?.kind === "sdk") {
+          const fields = extractStaticManifestFields(await readFile(detected.indexPath, "utf8"));
+          probedMeta = { kind: "sdk", ...fields };
+        }
+      } catch {
+        // Non-fatal fallback
+      } finally {
+        await rm(probeWorkDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
+    const version = normalizeAddonVersion(probedMeta?.version) || normalizeAddonVersion(entry.version) || "";
+    const state = {
+      commit: resolved.commit,
+      version,
+      kind: probedMeta?.kind || entry.kind || "",
+      name: probedMeta?.name || entry.name || "",
+      description: probedMeta?.description || entry.description || "",
+      cloneUrl: resolved.cloneUrl || (entry.localOverride ? entry.cloneUrl : null) || null,
+      branch,
+      checkedAt: Date.now(),
+    };
+    liveMainState.set(entry.id, state);
+    return state;
+  }
+
+  async function checkForUpdates({ ids = null, force = false } = {}) {
+    await extensionHost?.ensureDiscovered?.();
+    const idFilter = Array.isArray(ids) && ids.length ? new Set(ids.map(v => String(v).toLowerCase())) : null;
+    const entries = getCatalogEntries().filter(entry => !idFilter || idFilter.has(entry.id));
+    const now = Date.now();
+    const results = [];
+    let localChanged = false;
+    const localRows = readLocalCatalogEntries(localCatalogPath);
+    const localById = new Map(localRows.map(r => [r.id, r]));
+
+    await Promise.all(entries.map(async (entry) => {
+      // Non-`main` branches are strictly ignored for automatic update detection.
+      const explicitRef = entry.localOverride && typeof entry.ref === "string" ? entry.ref.trim() : "";
+      if (explicitRef && explicitRef !== DEFAULT_TRACKED_BRANCH) {
+        results.push({ id: entry.id, skipped: true, reason: `Tracking non-main branch '${explicitRef}'` });
+        return;
+      }
+      // Static file:// archive overrides in tests have no live GitHub `main` branch.
+      if (entry.localOverride && entry.archiveUrl?.startsWith("file://")) {
+        results.push({ id: entry.id, skipped: true, reason: "Local file archive" });
+        return;
+      }
+      const cached = liveMainState.get(entry.id);
+      if (!force && cached && (now - cached.checkedAt) < MAIN_CHECK_TTL_MS) {
+        results.push({ id: entry.id, cached: true, commit: cached.commit, version: cached.version });
+        return;
+      }
+      try {
+        const live = await probeEntryOnMain(entry, { allowNonMainRef: false });
+        if (live && entry.localOverride && localById.has(entry.id)) {
+          const prev = localById.get(entry.id);
+          if (prev.commit !== live.commit || (live.version && prev.version !== live.version)) {
+            localById.set(entry.id, {
+              ...prev,
+              commit: live.commit,
+              ...(live.version ? { version: live.version } : {}),
+              ...(live.name ? { name: live.name } : {}),
+              ...(live.description ? { description: live.description } : {}),
+              ...(live.cloneUrl ? { cloneUrl: live.cloneUrl } : {}),
+            });
+            localChanged = true;
+          }
+        }
+        results.push({ id: entry.id, ok: true, commit: live?.commit || null, version: live?.version || null });
+      } catch (err) {
+        results.push({ id: entry.id, ok: false, error: err?.message || String(err) });
+      }
+    }));
+
+    if (localChanged) {
+      writeLocalCatalogEntries(localCatalogPath, [...localById.values()]);
+    }
+    const available = await getAvailable();
+    const updatesAvailable = available.filter(item => item.update).length;
+    return {
+      checked: results.filter(r => r.ok || r.cached).length,
+      updatesAvailable,
+      results,
+      available,
+    };
+  }
 
   function setProgress(id, patch) {
     if (!patch) {
@@ -847,8 +1002,17 @@ export function createExtensionInstaller({
       const missingRequiredModels = models.filter(m => m.required && !m.installed).length;
 
       const managed = Boolean(installedCommit);
-      const update = Boolean(installed && managed && installedCommit !== entry.commit);
-      const version = normalizeAddonVersion(entry.version) || installedVersion || "";
+      const live = liveMainState.get(entry.id) || null;
+      const effectiveCommit = live?.commit || entry.commit || "";
+      const version = normalizeAddonVersion(live?.version) || normalizeAddonVersion(entry.version) || installedVersion || "";
+      const update = isUpdateAvailable({
+        installed,
+        managed,
+        installedVersion,
+        targetVersion: normalizeAddonVersion(live?.version) || normalizeAddonVersion(entry.version) || "",
+        installedCommit,
+        targetCommit: effectiveCommit,
+      });
       const progress = installProgressById.get(entry.id) || null;
       results.push({
         id: entry.id,
@@ -856,12 +1020,12 @@ export function createExtensionInstaller({
         version,
         installedVersion: installed ? installedVersion : null,
         label: entry.label,
-        name: entry.name,
-        description: entry.description,
+        name: live?.name || entry.name,
+        description: live?.description || entry.description,
         author: entry.author,
         repository: entry.repository,
-        commit: entry.commit,
-        ref: entry.ref || "",
+        commit: effectiveCommit,
+        ref: entry.ref || DEFAULT_TRACKED_BRANCH,
         homepage: entry.homepage,
         boardId: boardPackageState?.boardId || null,
         boardName: boardPackageState?.boardName || entry.name,
@@ -902,6 +1066,37 @@ export function createExtensionInstaller({
         customAddProgress = { id: entry.id, updatedAt: Date.now(), ...patch };
       }
     };
+
+    // Resolve latest `main` commit if catalog entry tracks `main` dynamically (no static commit)
+    // or if `liveMainState` already discovered a newer version on `main`.
+    let effectiveEntry = entry;
+    const live = liveMainState.get(entry.id) || null;
+    if (live?.commit && (!entry.commit || (live.version && live.version !== entry.version))) {
+      effectiveEntry = {
+        ...entry,
+        commit: live.commit,
+        ...(live.version ? { version: live.version } : {}),
+        ...(live.cloneUrl && entry.localOverride ? { cloneUrl: live.cloneUrl } : {}),
+      };
+    } else if (!effectiveEntry.commit) {
+      emit({
+        stage: "resolving",
+        label: `Resolving ${entry.name} (${DEFAULT_TRACKED_BRANCH})…`,
+        detail: "Checking main branch on GitHub",
+        percent: null,
+      });
+      const resolvedMain = await probeEntryOnMain(entry, { allowNonMainRef: false });
+      if (!resolvedMain?.commit) {
+        throw Object.assign(new Error(`Could not resolve '${DEFAULT_TRACKED_BRANCH}' branch for '${entry.repository}'.`), { statusCode: 404 });
+      }
+      effectiveEntry = {
+        ...entry,
+        commit: resolvedMain.commit,
+        ...(resolvedMain.version ? { version: resolvedMain.version } : {}),
+        ...(resolvedMain.cloneUrl && entry.localOverride ? { cloneUrl: resolvedMain.cloneUrl } : {}),
+      };
+    }
+    entry = effectiveEntry;
 
     const wasInstalled = Boolean(existingDir?.isDirectory() && existingCommit);
     const previousBoardPkgState = wasInstalled ? await readBoardPackageState(destDir) : null;
@@ -1386,70 +1581,40 @@ export function createExtensionInstaller({
       throw Object.assign(new Error(`Add-on '${id}' is not a custom local add-on.`), { statusCode: 404 });
     }
     const cur = localEntries[idx];
-    const source = parseGithubAddonSource(cur.cloneUrl || cur.homepage || cur.repository, cur.ref || "");
-    const resolved = await resolveGithubCommit({ source, fetcher, cwd: rootDir });
-
-    let probedMeta = null;
-    if (resolved.commit !== cur.commit || !cur.version) {
-      // Fast path for public repos: read raw manifest file without downloading full tarball
-      if (!resolved.cloneUrl && !cur.archiveUrl) {
-        probedMeta = await probeRawGithubMetadata({
-          repository: cur.repository,
-          commit: resolved.commit,
-          kindHint: cur.kind || "",
-          fetcher,
-        });
-      }
-      // Fallback (private repos, git clone, or test mock fetchers): inspect archive
-      if (!probedMeta?.version) {
-        await mkdir(extensionsDir, { recursive: true });
-        const probeWorkDir = path.join(extensionsDir, `.probe-ref-${randomUUID().slice(0, 8)}`);
-        const tarPath = path.join(probeWorkDir, "addon.tar.gz");
-        const extractDir = path.join(probeWorkDir, "unpacked");
-        await mkdir(extractDir, { recursive: true });
-        try {
-          await fetchEntryTarball({
-            ...cur,
-            commit: resolved.commit,
-            ...(resolved.cloneUrl ? { cloneUrl: resolved.cloneUrl } : {}),
-            localOverride: true,
-          }, probeWorkDir, tarPath, fetcher);
-          await extract({
-            file: tarPath,
-            cwd: extractDir,
-            strip: 1,
-            strict: true,
-            preserveOwner: false,
-            filter: (_entryPath, tarEntry) => tarEntry?.type === "File" || tarEntry?.type === "Directory",
-          });
-          const detected = await detectPackageKind(extractDir);
-          if (detected?.kind === "board-package") {
-            probedMeta = {
-              kind: "board-package",
-              name: detected.pkgInfo.name,
-              version: detected.pkgInfo.version,
-              description: detected.pkgInfo.description,
-            };
-          } else if (detected?.kind === "sdk") {
-            const fields = extractStaticManifestFields(await readFile(detected.indexPath, "utf8"));
-            probedMeta = { kind: "sdk", ...fields };
-          }
-        } catch {
-          // Best-effort version probe on refresh; install() still strictly enforces version
-        } finally {
-          await rm(probeWorkDir, { recursive: true, force: true }).catch(() => {});
-        }
-      }
+    // Refresh strictly checks the `main` branch (ignoring other branches).
+    const explicitRef = typeof cur.ref === "string" ? cur.ref.trim() : "";
+    if (explicitRef && explicitRef !== DEFAULT_TRACKED_BRANCH) {
+      const extDir = path.join(extensionsDir, id);
+      const installedCommit = await readInstalledCommit(extDir);
+      const boardPkgState = await readBoardPackageState(extDir);
+      const installedVersion = (await readInstalledVersion(extDir))
+        || normalizeAddonVersion(boardPkgState?.version)
+        || normalizeAddonVersion(extensionHost?.list?.().find(e => e.id === id)?.version)
+        || null;
+      return {
+        id,
+        ignoredBranch: explicitRef,
+        previousCommit: cur.commit,
+        commit: cur.commit,
+        previousVersion: cur.version || null,
+        version: cur.version || null,
+        installedCommit,
+        installedVersion,
+        updateAvailable: false,
+      };
     }
 
-    const nextVersion = normalizeAddonVersion(probedMeta?.version) || cur.version || "";
+    const live = await probeEntryOnMain({ ...cur, ref: DEFAULT_TRACKED_BRANCH }, { allowNonMainRef: false });
+    const nextCommit = live?.commit || cur.commit;
+    const nextVersion = normalizeAddonVersion(live?.version) || cur.version || "";
     const updatedEntry = {
       ...cur,
-      commit: resolved.commit,
+      ref: DEFAULT_TRACKED_BRANCH,
+      commit: nextCommit,
       ...(nextVersion ? { version: nextVersion } : {}),
-      ...(probedMeta?.name ? { name: probedMeta.name } : {}),
-      ...(probedMeta?.description ? { description: probedMeta.description } : {}),
-      ...(resolved.cloneUrl ? { cloneUrl: resolved.cloneUrl } : {}),
+      ...(live?.name ? { name: live.name } : {}),
+      ...(live?.description ? { description: live.description } : {}),
+      ...(live?.cloneUrl ? { cloneUrl: live.cloneUrl } : {}),
     };
     localEntries[idx] = updatedEntry;
     writeLocalCatalogEntries(localCatalogPath, localEntries);
@@ -1460,15 +1625,23 @@ export function createExtensionInstaller({
       || normalizeAddonVersion(boardPkgState?.version)
       || normalizeAddonVersion(extensionHost?.list?.().find(e => e.id === id)?.version)
       || null;
+    const updateAvailable = isUpdateAvailable({
+      installed: Boolean(installedCommit),
+      managed: Boolean(installedCommit),
+      installedVersion,
+      targetVersion: nextVersion,
+      installedCommit,
+      targetCommit: nextCommit,
+    });
     return {
       id,
       previousCommit: cur.commit,
-      commit: resolved.commit,
+      commit: nextCommit,
       previousVersion: cur.version || null,
       version: nextVersion || null,
       installedCommit,
       installedVersion,
-      updateAvailable: Boolean(installedCommit && installedCommit !== resolved.commit),
+      updateAvailable,
     };
   }
 
@@ -1493,6 +1666,7 @@ export function createExtensionInstaller({
   return {
     getAvailable,
     getActiveProgress,
+    checkForUpdates,
     install,
     downloadModels,
     uninstall,

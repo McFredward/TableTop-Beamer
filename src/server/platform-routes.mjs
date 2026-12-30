@@ -1400,6 +1400,9 @@ export function createPlatformRouteHandler({
       // GET /api/platform/extensions, POST /api/platform/extensions/:id/{install,uninstall,action}, POST /api/platform/extensions/restart
       if (routePath === "/api/platform/extensions" && req.method === "GET") {
         await extensionHost.ensureDiscovered?.();
+        if (searchParams.get("check") === "1" && extensionInstaller?.checkForUpdates) {
+          await extensionInstaller.checkForUpdates({ force: false }).catch(() => {});
+        }
         const available = extensionInstaller ? await extensionInstaller.getAvailable() : [];
         const activeProgress = extensionInstaller?.getActiveProgress?.() || null;
         const localClient = typeof isLocalControlRequest === "function" ? Boolean(isLocalControlRequest(req)) : false;
@@ -1414,6 +1417,25 @@ export function createPlatformRouteHandler({
           canRestart,
           bootId: serverBootId || null,
           activeBoardId,
+        });
+        return true;
+      }
+      if (routePath === "/api/platform/extensions/check-updates" && req.method === "POST") {
+        if (!requireSameOrigin(req, res)) return true;
+        if (!extensionInstaller?.checkForUpdates) {
+          sendJson(res, 503, { error: "Add-on update checker is unavailable." });
+          return true;
+        }
+        const body = await parseJsonBody(req).catch(() => ({}));
+        const ids = Array.isArray(body?.ids) ? body.ids : null;
+        const result = await extensionInstaller.checkForUpdates({ ids, force: true });
+        sendJson(res, 200, {
+          ok: true,
+          checked: result.checked,
+          updatesAvailable: result.updatesAvailable,
+          results: result.results,
+          extensions: extensionHost.list(),
+          available: result.available,
         });
         return true;
       }

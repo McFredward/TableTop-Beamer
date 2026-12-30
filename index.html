@@ -1213,10 +1213,13 @@
       <section id="settings-addons-panel" class="panel settings-only view-hidden" data-view="settings" data-settings-tab="addons" hidden>
         <div class="addons-panel-head">
           <h2>Add-ons</h2>
-          <button id="addon-open-custom-btn" type="button" class="rd-btn rd-btn-ghost" hidden>+ Add from GitHub</button>
+          <div class="addons-panel-head-actions">
+            <button id="addon-check-updates-btn" type="button" class="rd-btn rd-btn-ghost" hidden>Check updates</button>
+            <button id="addon-open-custom-btn" type="button" class="rd-btn rd-btn-ghost" hidden>+ Add from GitHub</button>
+          </div>
         </div>
         <p class="settings-hint addon-trust-note">
-          Install Board Packages (exported board <code>.zip</code> contents, zero code) or SDK add-ons directly from GitHub.
+          Install Board Packages (exported board <code>.zip</code> contents, zero code) or SDK add-ons directly from GitHub. Updates track each add-on's <code>main</code> branch version.
         </p>
         <p id="addons-remote-notice" class="settings-hint addon-remote-notice" hidden>
           Open the dashboard on the TableTop Beamer PC to add, install, update, or remove add-ons.
@@ -1560,7 +1563,7 @@
           placeholder="https://github.com/owner/repo" required />
       </label>
       <label class="addon-custom-field">
-        <span>Branch, tag, or commit (optional)</span>
+        <span>Branch (optional — defaults to main; updates only track main)</span>
         <input id="addon-custom-ref" type="text" autocomplete="off" spellcheck="false"
           placeholder="main" />
       </label>

@@ -389,13 +389,21 @@ How TableTop Beamer handles declared `models`:
 4. **On-demand & optional models:** Optional models (`required: false`) or missing models can be downloaded anytime via the **Download models** button on the add-on card (`POST /api/platform/extensions/:id/models/download`).
 5. **Public releases required for catalog registration:** Keep the add-on's GitHub Releases public before submitting a PR to `EXTENSION_CATALOG` so every TableTop Beamer user can download both the add-on and its weights without authentication. (For local custom testing of private repos, TableTop Beamer falls back to local `gh release download` when available.)
 
-### Official Catalog Registration vs. Local Custom GitHub Testing
+### Official Catalog Registration, `main`-Branch Updates & Local Testing
 
 - **Official Catalog (`EXTENSION_CATALOG` in `src/server/extension-catalog.mjs`):**
-  - An add-on must be registered in `EXTENSION_CATALOG` (pointing to its public GitHub repository and a reviewed 40-character commit SHA) before it appears in **Settings -> Add-ons** for all TableTop Beamer users.
-  - Once registered, TableTop Beamer downloads the add-on directly from the add-on's GitHub repository (`codeload.github.com/<owner>/<repo>/tar.gz/<commit>`) and the add-on downloads its own weights from its own GitHub Releases.
+  - An add-on must be registered once in `EXTENSION_CATALOG` (pointing to its public GitHub repository) before it appears in **Settings -> Add-ons** for all TableTop Beamer users.
+  - TableTop Beamer downloads the add-on directly from its GitHub repository (`main` branch) and downloads any declared `models` from its **GitHub Releases**.
+- **How Add-on Developers Release Updates (Automatic via `main` Branch):**
+  1. Develop and test changes on feature/dev branches — **TableTop Beamer strictly checks the `main` branch and ignores all other branches**.
+  2. When ready to release, bump the add-on's `version` string (`version` in `index.mjs` for SDK Add-ons, or `"version"` in `package.json` for Board Package Add-ons).
+  3. If ML weights changed, publish the new model file as a public **GitHub Release** asset and update `releaseTag`, `asset`, and `sha256` in `models: [...]`.
+  4. Merge/push to **`main`**.
+  - TableTop Beamer checks `main` automatically on startup (and via **Settings -> Add-ons -> Check updates**):
+    - Commits on `main` that do **not** change `version` (e.g. README or CI fixes) do **not** trigger an update notification.
+    - As soon as `version` on `main` differs from the installed version, TableTop Beamer surfaces the update (`v1.0.0 -> v1.1.0`) in the startup update dialog and under **Settings -> Add-ons** — no PR to TableTop Beamer is needed for routine add-on updates.
 - **Local Custom GitHub Add-ons (for development & private testing):**
-  - Under **Settings -> Add-ons -> + Add from GitHub** on localhost, developers can paste any GitHub URL (`https://github.com/owner/repo`, optional branch/tag/commit) in the modal dialog to add, install, check for updates, and remove an add-on **locally only**.
+  - Under **Settings -> Add-ons -> + Add from GitHub** on localhost, developers can paste any GitHub URL (`https://github.com/owner/repo`, defaults to `main`) in the modal dialog to add, install, check for updates, and remove an add-on **locally only**.
   - Custom entries are stored exclusively in gitignored `config/extensions.local.json` (blocked from static HTTP access) and never committed to TableTop Beamer. For private repositories, TableTop Beamer falls back to local `git` / SSH credentials configured on the host PC.
 
 ---

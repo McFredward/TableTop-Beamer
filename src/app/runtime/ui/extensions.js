@@ -188,6 +188,7 @@ function initDashboardExtensionsHost() {
   const listEl = document.getElementById("addons-list");
   const statusEl = document.getElementById("addons-status");
   const remoteNoticeEl = document.getElementById("addons-remote-notice");
+  const checkUpdatesBtn = document.getElementById("addon-check-updates-btn");
   const openCustomBtn = document.getElementById("addon-open-custom-btn");
   const customDialog = document.getElementById("addon-custom-dialog");
   const customFormEl = document.getElementById("addon-custom-form");
@@ -229,6 +230,7 @@ function initDashboardExtensionsHost() {
     updatePopupBusy: false,
     updatePopupTargetId: null,
     addingCustom: false,
+    checkingUpdates: false,
     restarting: false,
   };
 
@@ -988,6 +990,11 @@ function initDashboardExtensionsHost() {
     if (remoteNoticeEl) {
       remoteNoticeEl.hidden = state.localClient;
     }
+    if (checkUpdatesBtn) {
+      checkUpdatesBtn.hidden = state.available.length === 0;
+      checkUpdatesBtn.disabled = state.checkingUpdates || state.addingCustom || state.restarting;
+      checkUpdatesBtn.textContent = state.checkingUpdates ? "Checking…" : "Check updates";
+    }
     if (openCustomBtn) {
       openCustomBtn.hidden = !state.localClient;
       openCustomBtn.disabled = state.addingCustom || state.restarting;
@@ -1233,17 +1240,6 @@ function initDashboardExtensionsHost() {
         actions.append(dlBtn);
       }
 
-      if (item.localOverride && !item.update && !item.restartRequired && item.repository && state.localClient) {
-        const refreshBtn = document.createElement("button");
-        refreshBtn.type = "button";
-        refreshBtn.className = "rd-btn rd-btn-ghost";
-        refreshBtn.dataset.addonAction = "refresh";
-        refreshBtn.disabled = isBusy;
-        refreshBtn.textContent = item.refreshing ? "Checking…" : "Check updates";
-        refreshBtn.addEventListener("click", () => void triggerRefreshCustom(item));
-        actions.append(refreshBtn);
-      }
-
       if (item.installed && item.managed) {
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
@@ -1339,9 +1335,10 @@ function initDashboardExtensionsHost() {
     }
   }
 
-  async function refresh() {
+  async function refresh({ checkUpdates = false } = {}) {
     try {
-      const response = await fetch("/api/platform/extensions", { cache: "no-store" });
+      const url = checkUpdates ? "/api/platform/extensions?check=1" : "/api/platform/extensions";
+      const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       state.extensions = Array.isArray(data?.extensions) ? data.extensions : [];
@@ -1362,6 +1359,38 @@ function initDashboardExtensionsHost() {
       if (state.loadedOnce) {
         setStatus(`Could not load add-ons: ${err?.message || err}`, true);
       }
+    }
+  }
+
+  async function triggerCheckAllUpdates() {
+    if (state.checkingUpdates) return;
+    state.checkingUpdates = true;
+    setStatus("Checking main branches on GitHub for new add-on versions…");
+    renderAddonsList();
+    try {
+      const response = await fetch("/api/platform/extensions/check-updates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.ok === false) {
+        throw new Error(data?.error || `Update check failed (HTTP ${response.status}).`);
+      }
+      if (Array.isArray(data.extensions)) state.extensions = data.extensions;
+      if (Array.isArray(data.available)) state.available = data.available;
+      syncAddonsTabUpdateBadge();
+      const count = Number(data.updatesAvailable) || 0;
+      if (count > 0) {
+        setStatus(`${count} add-on ${count === 1 ? "update" : "updates"} available on main.`);
+      } else {
+        setStatus("All add-ons are up to date with main.");
+      }
+    } catch (err) {
+      setStatus(err?.message || String(err), true);
+    } finally {
+      state.checkingUpdates = false;
+      renderAddonsList();
     }
   }
 
@@ -1678,10 +1707,11 @@ function initDashboardExtensionsHost() {
     });
   }
 
-  addonsTabBtn?.addEventListener("click", () => void refresh());
+  checkUpdatesBtn?.addEventListener("click", () => void triggerCheckAllUpdates());
+  addonsTabBtn?.addEventListener("click", () => void refresh({ checkUpdates: true }));
   settingsBtn?.addEventListener("click", () => {
     syncDashboardHostVisibility();
-    if (document.body.dataset.settingsSection === "addons") void refresh();
+    if (document.body.dataset.settingsSection === "addons") void refresh({ checkUpdates: true });
   });
   dashboardBtn?.addEventListener("click", () => syncDashboardHostVisibility());
 
@@ -1690,7 +1720,7 @@ function initDashboardExtensionsHost() {
     selectAddonBoard,
     getMountedAddon: () => state.mounted?.addonId || null,
   };
-  void refresh();
+  void refresh({ checkUpdates: true });
 }
 
 const normalizedPath = window.location.pathname.replace(/\/$/, "") || "/";

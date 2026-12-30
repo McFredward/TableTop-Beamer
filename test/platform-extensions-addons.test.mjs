@@ -1758,3 +1758,165 @@ test("declarative SDK GitHub Release models validate, download with live progres
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("add-on updates strictly track the main branch, ignore other branches, and only trigger when version changes", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ttb-main-updates-"));
+  try {
+    const extensionsDir = path.join(tmp, "extensions");
+    const COMMIT_C = "cccccccccccccccccccccccccccccccccccccccc";
+    const COMMIT_DEV = "dddddddddddddddddddddddddddddddddddddddd";
+
+    const makeSdkTar = async (label, version, extraText = "") => {
+      const p = await buildTarball(tmp, {
+        "index.mjs": `export default {\n  id: "main-tracker",\n  name: "Main Tracker",\n  version: "${version}",\n  description: "Tracks main branch",\n  handleAction: async () => ({ ok: true }),\n};\n`,
+        ...(extraText ? { "README.md": extraText } : {}),
+      }, { topDir: `main-tracker-${label}` });
+      return readFile(p);
+    };
+
+    const tarV1 = await makeSdkTar("v1", "1.0.0", "v1 readme");
+    // Same version on main (README edit only) -> MUST NOT trigger an update!
+    const tarV1Docs = await makeSdkTar("v1-docs", "1.0.0", "updated readme only");
+    // Bumped version on main -> MUST trigger an update!
+    const tarV12 = await makeSdkTar("v12", "1.2.0", "v1.2 release");
+
+    let mainState = { sha: COMMIT_A, version: "1.0.0" };
+    // Another branch (`dev`) always has a newer version 9.9.9 -> MUST be ignored!
+    const devState = { sha: COMMIT_DEV, version: "9.9.9" };
+    const requestedBranches = [];
+
+    const fakeFetcher = async (url) => {
+      const { Readable } = await import("node:stream");
+      const commitMatch = /\/api\.github\.com\/repos\/acme\/main-tracker\/commits\/([^/?#]+)/.exec(url);
+      if (commitMatch) {
+        const branch = decodeURIComponent(commitMatch[1]);
+        requestedBranches.push(branch);
+        if (branch === "main") return { ok: true, status: 200, json: async () => ({ sha: mainState.sha }) };
+        if (branch === "dev") return { ok: true, status: 200, json: async () => ({ sha: devState.sha }) };
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+      if (url === "https://api.github.com/repos/acme/main-tracker") {
+        return { ok: true, status: 200, json: async () => ({ description: "Main tracker repo" }) };
+      }
+      if (url.startsWith("https://raw.githubusercontent.com/acme/main-tracker/")) {
+        if (url.endsWith(`/${COMMIT_A}/index.mjs`)) {
+          return { ok: true, status: 200, text: async () => `export default { id: "main-tracker", name: "Main Tracker", version: "1.0.0" };` };
+        }
+        if (url.endsWith(`/${COMMIT_B}/index.mjs`)) {
+          return { ok: true, status: 200, text: async () => `export default { id: "main-tracker", name: "Main Tracker", version: "1.0.0" };` };
+        }
+        if (url.endsWith(`/${COMMIT_C}/index.mjs`)) {
+          return { ok: true, status: 200, text: async () => `export default { id: "main-tracker", name: "Main Tracker", version: "1.2.0" };` };
+        }
+        return { ok: false, status: 404, text: async () => "" };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_A}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV1.length) }), body: Readable.from([tarV1]) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_B}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV1Docs.length) }), body: Readable.from([tarV1Docs]) };
+      }
+      if (url.endsWith(`/tar.gz/${COMMIT_C}`)) {
+        return { ok: true, status: 200, headers: new Headers({ "content-length": String(tarV12.length) }), body: Readable.from([tarV12]) };
+      }
+      return { ok: false, status: 404, headers: new Headers(), body: null };
+    };
+
+    const host = createPlatformExtensionHost({ platformService: { getSnapshot: () => null }, extensionsDir });
+    const localCatalogPath = path.join(tmp, "config", "extensions.local.json");
+    // Registered entry with NO hardcoded commit -> dynamically resolves & tracks `main`!
+    // Plus a local non-main test entry (`ref: "dev"`) which must be ignored by checkForUpdates().
+    await mkdir(path.dirname(localCatalogPath), { recursive: true });
+    await writeFile(localCatalogPath, JSON.stringify({
+      extensions: [{
+        id: "dev-branch-addon",
+        kind: "sdk",
+        version: "1.0.0",
+        name: "Dev Branch Addon",
+        repository: "acme/main-tracker",
+        ref: "dev",
+        commit: COMMIT_A,
+      }],
+    }), "utf8");
+
+    const installer = createExtensionInstaller({
+      rootDir: tmp,
+      extensionsDir,
+      extensionHost: host,
+      catalog: [{
+        id: "main-tracker",
+        kind: "sdk",
+        name: "Main Tracker",
+        repository: "acme/main-tracker",
+      }],
+      localCatalogPath,
+      fetcher: fakeFetcher,
+    });
+
+    // 1. Install dynamically resolves `main` (v1.0.0)
+    const inst = await installer.install("main-tracker");
+    assert.equal(inst.installed, true);
+    assert.equal(inst.version, "1.0.0");
+    assert.equal(inst.commit, COMMIT_A);
+    assert.ok(requestedBranches.every(b => b === "main"), `Only 'main' must ever be queried, saw: ${requestedBranches.join(",")}`);
+
+    // 2. Push commit B to `main` with SAME version "1.0.0" (README change) -> MUST NOT trigger update!
+    mainState = { sha: COMMIT_B, version: "1.0.0" };
+    const checkSame = await installer.checkForUpdates({ force: true });
+    assert.equal(checkSame.updatesAvailable, 0, "Commit on main without version change must NOT be flagged as an update");
+    const availSame = checkSame.available.find(e => e.id === "main-tracker");
+    assert.equal(availSame.update, false);
+    assert.equal(availSame.installedVersion, "1.0.0");
+    assert.equal(availSame.version, "1.0.0");
+    // Non-main branch entry was skipped and never queried `dev`
+    const devResult = checkSame.results.find(r => r.id === "dev-branch-addon");
+    assert.equal(devResult.skipped, true);
+    assert.ok(requestedBranches.every(b => b === "main"), `Non-main branches must be ignored, saw: ${requestedBranches.join(",")}`);
+
+    // 3. Push commit C to `main` with bumped version "1.2.0" -> check-updates API detects update!
+    mainState = { sha: COMMIT_C, version: "1.2.0" };
+    const routes = createPlatformRouteHandler({
+      platformService: { getSnapshot: () => null },
+      extensionHost: host,
+      extensionInstaller: installer,
+      isLocalControlRequest: () => true,
+      getActiveBoardId: () => "default",
+      getBoard: () => null,
+      saveNewBoard: async () => {},
+      persistBoardFull: async () => {},
+      parseJsonBody: async (req) => JSON.parse(req._body || "{}"),
+      sendJson: (res, code, data) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      },
+    });
+    const checkReq = createFakeReq({
+      url: "/api/platform/extensions/check-updates",
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:8787" },
+    });
+    checkReq._body = "{}";
+    const checkRes = createFakeRes();
+    await routes(checkReq, checkRes, "/api/platform/extensions/check-updates", new URLSearchParams());
+    assert.equal(checkRes.statusCode, 200);
+    const checkBody = JSON.parse(checkRes.bodyText());
+    assert.equal(checkBody.updatesAvailable, 1);
+    const availNew = checkBody.available.find(e => e.id === "main-tracker");
+    assert.equal(availNew.update, true);
+    assert.equal(availNew.installedVersion, "1.0.0");
+    assert.equal(availNew.version, "1.2.0");
+    assert.equal(availNew.commit, COMMIT_C);
+
+    // 4. Install update -> downloads exact COMMIT_C (v1.2.0) and clears update flag
+    const upd = await installer.install("main-tracker");
+    assert.equal(upd.updated, true);
+    assert.equal(upd.commit, COMMIT_C);
+    assert.equal(upd.version, "1.2.0");
+    const availAfter = (await installer.getAvailable()).find(e => e.id === "main-tracker");
+    assert.equal(availAfter.update, false);
+    assert.equal(availAfter.installedVersion, "1.2.0");
+    assert.equal(availAfter.version, "1.2.0");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});

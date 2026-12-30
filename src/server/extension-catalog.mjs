@@ -6,7 +6,8 @@
 //      this for all standard board games with rooms, objects, animations, and audio.
 //   2. SDK Add-ons (`kind: "sdk"`): Node.js + browser modules (`index.mjs`) ONLY
 //      for special boards with custom dashboard controls or custom ML/CV models.
-// Every public entry pins an exact reviewed Git commit SHA.
+// Registered add-ons track the repository's `main` branch; other branches are ignored,
+// and updates are detected whenever the add-on's declared `version` on `main` changes.
 //
 // Operators/developers testing private or local add-ons can place a gitignored
 // `config/extensions.local.json` file alongside `config/ai-credentials.local.json`
@@ -99,29 +100,25 @@ export function parseGithubAddonSource(rawUrl, rawRef = "") {
  * and the exact commit has been reviewed.
  */
 export const EXTENSION_CATALOG = Object.freeze([
-  // Example Board Package Add-on (standard board game, no SDK/code):
+  // Example Board Package Add-on (standard board game, no SDK/code; tracks `main` branch):
   // {
   //   id: "example-board",
   //   kind: "board-package",
-  //   version: "1.0.0",
   //   label: "Example Board",
   //   name: "Example Board",
   //   description: "Board layout, rooms, animations, and audio.",
   //   author: "example-owner",
   //   repository: "example-owner/example-board-package",
-  //   commit: "<40-char reviewed commit sha>",
   // },
-  // Example SDK Add-on (custom controls or custom recognition model):
+  // Example SDK Add-on (custom controls or custom recognition model; tracks `main` branch):
   // {
   //   id: "example-addon",
   //   kind: "sdk",
-  //   version: "1.0.0",
   //   label: "Example Addon",
   //   name: "Example",
   //   description: "Short description shown under Settings -> Add-ons.",
   //   author: "example-owner",
   //   repository: "example-owner/example-addon",
-  //   commit: "<40-char reviewed commit sha>",
   // },
 ]);
 
@@ -129,10 +126,16 @@ export function normalizeCatalogEntry(raw, { localOverride = false } = {}) {
   if (!raw || typeof raw !== "object") return null;
   const id = typeof raw.id === "string" ? raw.id.trim().toLowerCase() : "";
   const repository = typeof raw.repository === "string" ? raw.repository.trim() : "";
-  const commit = typeof raw.commit === "string" ? raw.commit.trim().toLowerCase() : "";
-  if (!EXTENSION_ID_RE.test(id) || !REPO_RE.test(repository) || !COMMIT_RE.test(commit)) {
+  const rawCommit = typeof raw.commit === "string" ? raw.commit.trim().toLowerCase() : "";
+  if (!EXTENSION_ID_RE.test(id) || !REPO_RE.test(repository)) {
     return null;
   }
+  // When `commit` is explicitly specified, it must be a valid 40-char SHA.
+  // Entries without a static commit dynamically resolve the latest `main` branch commit.
+  if (rawCommit && !COMMIT_RE.test(rawCommit)) {
+    return null;
+  }
+  const commit = rawCommit;
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 80) : id;
   const label = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim().slice(0, 80) : `${name} Addon`;
   const description = typeof raw.description === "string" ? raw.description.trim().slice(0, 280) : "";
@@ -212,7 +215,7 @@ export function writeLocalCatalogEntries(localCatalogPath, entries) {
       description: norm.description,
       author: norm.author,
       repository: norm.repository,
-      commit: norm.commit,
+      ...(norm.commit ? { commit: norm.commit } : {}),
       homepage: norm.homepage,
       ...(norm.ref ? { ref: norm.ref } : {}),
       ...(norm.cloneUrl ? { cloneUrl: norm.cloneUrl } : {}),
