@@ -169,3 +169,13 @@ test("Git installation fast-forwards the release branch while retaining edits to
   assert.equal(await readFile(path.join(root, "config/boards/local.json"), "utf8"), "my room outlines");
   assert.equal(await readFile(path.join(root, "config/runtime-active-grid.json"), "utf8"), "my grid");
 });
+
+test("APP_VERSION in config.js and README badge stay in lockstep with package.json", async () => {
+  const pkg = JSON.parse(await readFile("package.json", "utf8"));
+  const cfgSrc = await readFile("src/app/lib/shared/config.js", "utf8");
+  const readmeSrc = await readFile("README.md", "utf8");
+  const cfgMatch = cfgSrc.match(/const APP_VERSION\s*=\s*"([^"]+)"/);
+  assert.ok(cfgMatch, "APP_VERSION constant must exist in src/app/lib/shared/config.js");
+  assert.equal(cfgMatch[1], pkg.version, "UI APP_VERSION must match package.json version");
+  assert.ok(readmeSrc.includes(`version-${pkg.version}-`), "README version badge must match package.json version");
+});
