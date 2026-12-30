@@ -169,7 +169,7 @@ export const EXTENSION_CATALOG = Object.freeze([
     id: "wargame",
     kind: "sdk",
     category: "wargame",
-    version: "1.0.4",
+    version: "1.0.5",
     label: "Wargame / RPG",
     name: "Wargame / RPG",
     description: "Modular tabletop mode for wargames and RPG battlemaps with table calibration, Fog of War, WebGL2 FX brushes, terrain cutouts, rulers, and Battlemap Library.",

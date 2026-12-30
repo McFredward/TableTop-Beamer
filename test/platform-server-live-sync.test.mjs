@@ -696,7 +696,7 @@ test("Scenario G: Real server.mjs serves all modular platform assets, APIs, and 
       assert.ok(storeCheck.detailHighlightCount >= 4, "Nemesis Detail View must list add-on highlights");
       assert.equal(storeCheck.detailBoardCount, 4, "Nemesis Detail View must list all 4 included boards");
       assert.equal(storeCheck.returnedToGrid, true, "Back button in Detail View must return cleanly to Store grid");
-      assert.deepEqual(storeCheck.versions, ["v1.0.0", "v1.0.3", "v1.0.4"], "Store tiles must show clean semantic versions");
+      assert.deepEqual(storeCheck.versions, ["v1.0.0", "v1.0.3", "v1.0.5"], "Store tiles must show clean semantic versions");
       for (const ratio of storeCheck.thumbRatios) {
         assert.ok(Math.abs(ratio - 1.6) < 0.12, `Tile thumbnail must maintain 16:10 aspect ratio (~1.6), got ${ratio}`);
       }
