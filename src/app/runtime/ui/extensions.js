@@ -463,6 +463,7 @@ function initDashboardExtensionsHost() {
 
   function maybePromptAddonUpdates() {
     if (!updateDialog || state.updatePopupBusy) return;
+    if (storeModal?.isOpen?.()) return;
     const isSsr = new URLSearchParams(location.search).get("ssr") === "1";
     if (isSsr) return;
     const updatable = getUpdatableAddons();
@@ -1112,7 +1113,7 @@ function initDashboardExtensionsHost() {
 
   let bgCheckFollowupTimer = null;
 
-  async function refresh({ checkUpdates = false } = {}) {
+  async function refresh({ checkUpdates = false, promptUpdates = false } = {}) {
     try {
       const url = checkUpdates ? "/api/platform/extensions?check=1" : "/api/platform/extensions";
       const response = await fetch(url, { cache: "no-store" });
@@ -1130,12 +1131,15 @@ function initDashboardExtensionsHost() {
       syncAddonsTabUpdateBadge();
       renderAddonsList();
       syncProgressPolling();
-      maybePromptAddonUpdates();
+      if (promptUpdates) {
+        maybePromptAddonUpdates();
+      }
       await syncMountedAddonForBoard(window.TT_BEAMER_RUNTIME_BOARD_SWITCH?.getActiveBoard?.() || state.activeBoard);
       if (data?.checkingUpdates && !bgCheckFollowupTimer) {
+        const shouldPromptOnFollowup = Boolean(promptUpdates);
         bgCheckFollowupTimer = window.setTimeout(() => {
           bgCheckFollowupTimer = null;
-          void refresh({ checkUpdates: false });
+          void refresh({ checkUpdates: false, promptUpdates: shouldPromptOnFollowup });
         }, 1800);
       }
     } catch (err) {
@@ -1147,6 +1151,10 @@ function initDashboardExtensionsHost() {
 
   async function triggerCheckAllUpdates() {
     if (state.checkingUpdates) return;
+    if (bgCheckFollowupTimer) {
+      clearTimeout(bgCheckFollowupTimer);
+      bgCheckFollowupTimer = null;
+    }
     state.checkingUpdates = true;
     setStatus("Checking for add-on updates…");
     renderAddonsList();
@@ -1162,6 +1170,12 @@ function initDashboardExtensionsHost() {
       }
       if (Array.isArray(data.extensions)) state.extensions = data.extensions;
       if (Array.isArray(data.available)) state.available = data.available;
+      // Updates found via manual "Check updates" inside the Add-on Store are already
+      // visible directly on the tiles — never open the startup Add-on Update popup here.
+      const updatable = getUpdatableAddons();
+      if (updatable.length) {
+        state.updatePromptShownKey = buildUpdateFingerprint(updatable);
+      }
       syncAddonsTabUpdateBadge();
       const count = Number(data.updatesAvailable) || 0;
       const failed = Number(data.failed) || 0;
@@ -1571,7 +1585,7 @@ function initDashboardExtensionsHost() {
       renderAddonsList();
     },
     onDisarmRemove: () => disarmRemove(),
-    onOpen: () => void refresh({ checkUpdates: true }),
+    onOpen: () => void refresh({ checkUpdates: true, promptUpdates: false }),
   });
 
   settingsBtn?.addEventListener("click", () => {
@@ -1588,7 +1602,7 @@ function initDashboardExtensionsHost() {
     getStoreFavorites: () => [...storeModal.getFavorites()],
     getMountedAddon: () => state.mounted?.addonId || null,
   };
-  void refresh({ checkUpdates: true });
+  void refresh({ checkUpdates: true, promptUpdates: true });
 }
 
 const normalizedPath = window.location.pathname.replace(/\/$/, "") || "/";
