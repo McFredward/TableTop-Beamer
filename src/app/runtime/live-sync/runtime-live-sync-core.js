@@ -1272,7 +1272,7 @@
             return;
           }
           if (payload?.type === "xeno-ai") {
-            window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);
+            try { window.TT_BEAMER_XENO_AI?.applySnapshot?.(payload.xenoAi); } catch {}
             return;
           }
           if (payload?.type === "platform-state") {
@@ -1316,16 +1316,22 @@
             return;
           }
           if (payload?.type === "live-hello") {
-            window.TT_BEAMER_PROJECTION_OBJECTS?.apply(payload.projectionObjects);
-            if (payload.xenoAi !== undefined) window.TT_BEAMER_XENO_AI?.applySnapshot(payload.xenoAi);
-            if (payload.platform !== undefined) {
-              window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot(payload.platform);
-              window.TT_BEAMER_PLATFORM_HUD?.setSnapshot(payload.platform);
-              window.TT_BEAMER_PLATFORM_CONTROLS?.applySnapshot(payload.platform);
+            try { window.TT_BEAMER_PROJECTION_OBJECTS?.apply?.(payload.projectionObjects); } catch {}
+            if (payload.xenoAi !== undefined) {
+              try { window.TT_BEAMER_XENO_AI?.applySnapshot?.(payload.xenoAi); } catch {}
             }
-            window.TT_BEAMER_PLATFORM_CONTROLS?.setSender?.(msg => {
-              if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
-            });
+            if (payload.platform !== undefined) {
+              try {
+                window.TT_BEAMER_PLATFORM_OVERLAY?.setSnapshot?.(payload.platform);
+                window.TT_BEAMER_PLATFORM_HUD?.setSnapshot?.(payload.platform);
+                window.TT_BEAMER_PLATFORM_CONTROLS?.applySnapshot?.(payload.platform);
+              } catch {}
+            }
+            try {
+              window.TT_BEAMER_PLATFORM_CONTROLS?.setSender?.(msg => {
+                if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+              });
+            } catch {}
           }
           if (payload?.type === "speech-language-update" || payload?.type === "live-hello") {
             window.TT_BEAMER_SPEECH_LANGUAGE?.apply(payload.speechLanguage);

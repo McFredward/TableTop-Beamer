@@ -353,6 +353,7 @@ const extensionInstaller = createExtensionInstaller({
   },
 });
 void platformExtensionHost.discoverDirectory().then(() => {
+  configuredBoardCache.clear();
   syncCameraStreamModeForBoard();
   extensionInstaller.triggerBackgroundUpdateCheck?.();
 }).catch(() => {});
@@ -5072,6 +5073,7 @@ async function persistBoardProfileToBoardFile(boardId, profile) {
     outer = inner;
   }
   await writeFile(filePath, `${JSON.stringify(outer, null, 2)}\n`, "utf8");
+  configuredBoardCache.delete(safeFileName);
   const updatedEvents = cameraAnimationEvents(inner);
   if (boardId === liveSessionState.snapshot?.selectedBoard && JSON.stringify(previousEvents) !== JSON.stringify(updatedEvents)) {
     cameraAutomation.reset();
@@ -8624,7 +8626,7 @@ function readConfiguredBoard(boardId) {
       const outer = JSON.parse(readFileSync(filePath, "utf8"));
       const inner = outer?.board ?? outer;
       if (isOrphanedAddonOverride(inner)) {
-        configuredBoardCache.set(safeFileName, { mtimeMs: st.mtimeMs, size: st.size, board: null });
+        configuredBoardCache.delete(safeFileName);
         return null;
       }
       const merged = mergeAddonMetadataIntoStoredBoard(inner);

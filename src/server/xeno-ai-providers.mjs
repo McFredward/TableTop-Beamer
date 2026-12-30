@@ -222,6 +222,9 @@ export function createXenoAiProviders({
   const activeLogins = new Map(); // providerId -> { status, url, code, needsCodeInput, output, startedAt, proc, error }
   const activeInstalls = new Map(); // providerId -> { status, message, output, error, startedAt, finishedAt, promise }
   let readinessCache = null; // { value, expiresAt }
+  let statusesCache = null; // { value, expiresAt }
+  let inFlightStatuses = null; // { epoch, promise }
+  let statusCacheEpoch = 0;
   let cachedAgyModels = null; // string[] | null
 
   function resolveEffectiveAgyModel(requestedModel, availableModels = cachedAgyModels) {
@@ -234,7 +237,10 @@ export function createXenoAiProviders({
   }
 
   function invalidateReadinessCache() {
+    statusCacheEpoch += 1;
     readinessCache = null;
+    statusesCache = null;
+    inFlightStatuses = null;
   }
 
   function stopLoginProcess(providerId) {
@@ -396,7 +402,7 @@ export function createXenoAiProviders({
     return { providerId, installed: false, authenticated: false };
   }
 
-  async function getAllStatuses() {
+  async function computeAllStatuses() {
     const active = credentialsStore.getActiveProvider();
     const summary = credentialsStore.getPublicSummary();
     const entries = await Promise.all(PROVIDER_CATALOG.map(async item => {
@@ -451,7 +457,6 @@ export function createXenoAiProviders({
         ? "ok"
         : (authenticatedProviders.length > 0 ? "active_provider_not_configured" : "no_credentials"),
     };
-    readinessCache = { value: readiness, expiresAt: Date.now() + 8000 };
     return {
       activeProvider: active,
       activeModel: credentialsStore.getModel(active),
@@ -462,12 +467,46 @@ export function createXenoAiProviders({
     };
   }
 
+  async function getAllStatuses({ force = false } = {}) {
+    const nowMs = Date.now();
+    if (!force && statusesCache && nowMs < statusesCache.expiresAt) {
+      return statusesCache.value;
+    }
+    if (!force && inFlightStatuses && inFlightStatuses.epoch === statusCacheEpoch) {
+      return inFlightStatuses.promise;
+    }
+    const epoch = statusCacheEpoch;
+    const promise = computeAllStatuses().then((result) => {
+      if (epoch === statusCacheEpoch) {
+        const exp = Date.now() + 8000;
+        readinessCache = { value: result.readiness, expiresAt: exp };
+        statusesCache = { value: result, expiresAt: exp };
+      }
+      return result;
+    }).finally(() => {
+      if (inFlightStatuses?.promise === promise) {
+        inFlightStatuses = null;
+      }
+    });
+    inFlightStatuses = { epoch, promise };
+    return promise;
+  }
+
   async function getAccessReadiness({ force = false } = {}) {
     if (!force && readinessCache && Date.now() < readinessCache.expiresAt) {
       return readinessCache.value;
     }
-    const all = await getAllStatuses();
+    const all = await getAllStatuses({ force });
     return all.readiness;
+  }
+
+  function getCachedReadiness() {
+    if (readinessCache && Date.now() < readinessCache.expiresAt) {
+      return readinessCache.value;
+    }
+    // Kick off a single coalesced background refresh without blocking fast state endpoints
+    void getAllStatuses().catch(() => {});
+    return readinessCache?.value ?? null;
   }
 
   function installCli(providerId, { autoStartLogin = false } = {}) {
@@ -1945,6 +1984,7 @@ export function createXenoAiProviders({
   return {
     getAllStatuses,
     getAccessReadiness,
+    getCachedReadiness,
     invalidateReadinessCache,
     getCliStatus,
     installCli,

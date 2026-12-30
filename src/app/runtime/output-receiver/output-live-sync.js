@@ -517,14 +517,14 @@ export function bootOutputLiveSync({ logger = console, role = "final-output", ur
       }
       if (envelope.xenoAi !== undefined) {
         xenoAiSnapshot = envelope.xenoAi;
-        window.TT_BEAMER_XENO_AI?.applySnapshot(envelope.xenoAi);
+        try { window.TT_BEAMER_XENO_AI?.applySnapshot?.(envelope.xenoAi); } catch {}
         emit("xenoAiChange", envelope.xenoAi);
       }
       if (envelope.type === "projection-objects") return;
     }
     if (envelope.type === "xeno-ai") {
       xenoAiSnapshot = envelope.xenoAi;
-      window.TT_BEAMER_XENO_AI?.applySnapshot(envelope.xenoAi);
+      try { window.TT_BEAMER_XENO_AI?.applySnapshot?.(envelope.xenoAi); } catch {}
       emit("xenoAiChange", envelope.xenoAi);
       return;
     }

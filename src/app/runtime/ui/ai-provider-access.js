@@ -117,23 +117,32 @@ function renderAllSlots() {
   notifySlotsChanged();
 }
 
+let inFlightRefreshPromise = null;
+
 export async function refreshProviderData() {
-  try {
-    providerData = await apiJson("/api/platform/ai/providers");
-    if (!wizard.userChoseStep && providerData?.readiness) {
-      if (providerData.readiness.ready) {
-        wizard.step = 3;
-        wizard.providerId = providerData.activeProvider;
-      } else {
-        wizard.step = 1;
+  if (inFlightRefreshPromise) return inFlightRefreshPromise;
+  const run = (async () => {
+    try {
+      providerData = await apiJson("/api/platform/ai/providers");
+      if (!wizard.userChoseStep && providerData?.readiness) {
+        if (providerData.readiness.ready) {
+          wizard.step = 3;
+          wizard.providerId = providerData.activeProvider;
+        } else {
+          wizard.step = 1;
+        }
       }
+    } catch (err) {
+      providerData = { remoteBlocked: true, error: err.message };
     }
-  } catch (err) {
-    providerData = { remoteBlocked: true, error: err.message };
-  }
-  renderAllSlots();
-  emitProviderChanged();
-  return providerData;
+    renderAllSlots();
+    emitProviderChanged();
+    return providerData;
+  })().finally(() => {
+    if (inFlightRefreshPromise === run) inFlightRefreshPromise = null;
+  });
+  inFlightRefreshPromise = run;
+  return run;
 }
 
 async function verifyProviderNow(providerId, { activate = true, advanceToStep3 = true } = {}) {

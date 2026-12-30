@@ -741,3 +741,52 @@ test("startSubscriptionLogin for Google Antigravity uses 'agy login --no-browser
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("getAllStatuses coalesces concurrent CLI probes, caches results, and getCachedReadiness never blocks", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ttb-probe-coalesce-"));
+  try {
+    const store = createXenoCredentialsStore({ filePath: path.join(dir, "creds.json"), env: {} });
+    let execCount = 0;
+    const providers = createXenoAiProviders({
+      credentialsStore: store,
+      execFn: async (_bin, args) => {
+        execCount += 1;
+        await new Promise(r => setTimeout(r, 40));
+        if (args[0] === "usage") return { stdout: "Quota: 90%\n", stderr: "" };
+        if (args[0] === "models") return { stdout: "gemini-2.5-pro\n", stderr: "" };
+        return { stdout: "", stderr: "" };
+      },
+      resolveBinaryFn: async bin => (bin === "agy" ? "/fake/bin/agy" : null),
+      disableCliAutoDetect: false,
+    });
+
+    // Non-blocking getCachedReadiness returns immediately while triggering a single background probe
+    const initial = providers.getCachedReadiness();
+    assert.equal(initial, null);
+
+    // 6 concurrent callers must share ONE underlying CLI probe pass (2 execs for agy usage+models, NOT 12!)
+    const results = await Promise.all([
+      providers.getAllStatuses(),
+      providers.getAllStatuses(),
+      providers.getAllStatuses(),
+      providers.getAccessReadiness(),
+      providers.getAccessReadiness(),
+      providers.getAllStatuses(),
+    ]);
+    assert.equal(execCount, 2, "Concurrent getAllStatuses/getAccessReadiness must coalesce into a single CLI probe pass");
+    assert.equal(results[0].statuses["antigravity-cli"].authenticated, true);
+
+    // Subsequent call within TTL hits cache with zero extra CLI spawns
+    const cached = await providers.getAllStatuses();
+    assert.equal(execCount, 2);
+    assert.equal(cached.statuses["antigravity-cli"].authenticated, true);
+    assert.equal(providers.getCachedReadiness()?.authenticatedProviders?.includes("antigravity-cli"), true);
+
+    // Invalidation forces a fresh probe on next call
+    providers.invalidateReadinessCache();
+    await providers.getAllStatuses();
+    assert.equal(execCount, 4);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
