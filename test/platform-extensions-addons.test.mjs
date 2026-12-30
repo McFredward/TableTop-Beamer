@@ -40,7 +40,7 @@ import {
   loadAddonFavorites,
   saveAddonFavorites,
 } from "../src/app/runtime/ui/addon-store-modal.js";
-import { compareAddonVersions, createExtensionInstaller, INSTALLED_COMMIT_FILE } from "../src/server/extension-installer.mjs";
+import { compareAddonVersions, createExtensionInstaller, INSTALLED_COMMIT_FILE, swapDirectorySafely } from "../src/server/extension-installer.mjs";
 import { downloadVisionCheckpoint } from "../src/server/managed-vision.mjs";
 import { registerCameraModelPresets, unregisterCameraModelPresets } from "../src/server/camera-vision.mjs";
 import { BOARD_PACKAGE_SCHEMA, createBoardPackageAddonAdapter } from "../src/server/board-package-addon.mjs";
@@ -3386,6 +3386,55 @@ test("add-on update check never proposes a downgrade (e.g. v1.0.3 -> v1.0.2) and
     assert.equal(avail.installedVersion, "1.0.3");
     assert.equal(avail.version, "1.0.3", "Stale catalog v1.0.2 must not overwrite displayed v1.0.3");
     assert.equal(avail.update, false, "Must NEVER propose a downgrade (v1.0.3 -> v1.0.2)");
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("swapDirectorySafely recovers cleanly from Windows EPERM directory locks via in-place sync", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "ttb-win-eperm-"));
+  try {
+    const destDir = path.join(tmpDir, "nemesis");
+    const newDir = path.join(tmpDir, "staging");
+    const backupDir = path.join(tmpDir, ".backup-nemesis-deadbeef");
+
+    await mkdir(path.join(destDir, "camera-model-adapters"), { recursive: true });
+    await mkdir(path.join(destDir, "resources", "animations"), { recursive: true });
+    await writeFile(path.join(destDir, "index.mjs"), 'export default { version: "1.0.3" };\n', "utf8");
+    await writeFile(path.join(destDir, "obsolete.txt"), "old-file", "utf8");
+    await writeFile(path.join(destDir, "camera-model-adapters", "nemesis-piece-review.onnx"), "UNCHANGED_LOCKED_ONNX_BYTES", "utf8");
+    await writeFile(path.join(destDir, INSTALLED_COMMIT_FILE), `${COMMIT_A}\n`, "utf8");
+    await writeFile(path.join(destDir, ".installed-version"), "1.0.3\n", "utf8");
+
+    await mkdir(path.join(newDir, "camera-model-adapters"), { recursive: true });
+    await mkdir(path.join(newDir, "resources", "animations"), { recursive: true });
+    await writeFile(path.join(newDir, "index.mjs"), 'export default { version: "1.0.4" };\n', "utf8");
+    await writeFile(path.join(newDir, "camera-model-adapters", "nemesis-piece-review.onnx"), "UNCHANGED_LOCKED_ONNX_BYTES", "utf8");
+    await writeFile(path.join(newDir, "resources", "animations", "burst.gif"), "NEW_BURST_GIF", "utf8");
+    await writeFile(path.join(newDir, INSTALLED_COMMIT_FILE), `${COMMIT_B}\n`, "utf8");
+    await writeFile(path.join(newDir, ".installed-version"), "1.0.4\n", "utf8");
+
+    // Simulate persistent Windows NTFS EPERM on directory rename (held by ONNX mmap / AV / stream)
+    let renameCalls = 0;
+    const alwaysEpermRename = async () => {
+      renameCalls++;
+      const err = new Error("EPERM: operation not permitted, rename");
+      err.code = "EPERM";
+      throw err;
+    };
+
+    const result = await swapDirectorySafely(newDir, destDir, backupDir, {
+      renameFn: alwaysEpermRename,
+      delaysMs: [1, 1],
+    });
+    assert.equal(result.mode, "in-place");
+    assert.equal(renameCalls, 3, "Must retry rename before falling back to in-place sync");
+    assert.equal(await readFile(path.join(destDir, "index.mjs"), "utf8"), 'export default { version: "1.0.4" };\n');
+    assert.equal(await readFile(path.join(destDir, "resources", "animations", "burst.gif"), "utf8"), "NEW_BURST_GIF");
+    assert.equal(await readFile(path.join(destDir, "camera-model-adapters", "nemesis-piece-review.onnx"), "utf8"), "UNCHANGED_LOCKED_ONNX_BYTES");
+    assert.equal((await readFile(path.join(destDir, ".installed-version"), "utf8")).trim(), "1.0.4");
+    assert.equal((await readFile(path.join(destDir, INSTALLED_COMMIT_FILE), "utf8")).trim(), COMMIT_B);
+    await assert.rejects(() => stat(path.join(destDir, "obsolete.txt")), "Obsolete files must be pruned during in-place sync");
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }

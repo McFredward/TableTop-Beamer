@@ -29,7 +29,7 @@ up into one MINOR release section at cut-time.
 ### Fixed
 
 - **Server performance & startup stability.** Fixed a 1 MB/s SSR state-polling / board-clone leak introduced during the add-on migration, resolved a `BOARD_STORAGE_DIR` / `configuredBoardCache` startup TDZ error that prevented restoring `runtime-platform-state.json` on restart, unified Nemesis Light Flicker across Boards A/B, and restored default `Outside Space` hydration on hot-install.
-- **AI Settings switches & Add-on update checks.** Coalesced concurrent CLI provider probes, fixed a `window.TT_BEAMER_XENO_AI` overwrite that broke `live-hello` syncing, invalidated `configuredBoardCache` on board profile writes so all AI toggle switches save immediately, and added semantic version comparison so add-on update prompts never propose a downgrade.
+- **AI Settings switches & Add-on update reliability.** Coalesced concurrent CLI provider probes, fixed a `window.TT_BEAMER_XENO_AI` overwrite that broke `live-hello` syncing, invalidated `configuredBoardCache` on board profile writes so all AI toggle switches save immediately, added semantic version comparison so add-on update prompts never propose a downgrade, kept the startup Add-on Update popup strictly to startup (never interrupting manual **Check updates** in the Add-on Store), and fixed Windows `EPERM` directory-rename failures during add-on updates by releasing vision handles and falling back to an in-place file sync when NTFS locks a directory.
 
 ---
 

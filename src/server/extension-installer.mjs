@@ -45,6 +45,166 @@ import {
 export const INSTALLED_COMMIT_FILE = ".installed-commit";
 export const INSTALLED_VERSION_FILE = ".installed-version";
 
+const RETRYABLE_FS_LOCK_CODES = new Set(["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"]);
+
+function isRetryableFsLockError(err) {
+  return Boolean(err && RETRYABLE_FS_LOCK_CODES.has(err.code));
+}
+
+function sleepMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function hashFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(filePath);
+    stream.on("data", chunk => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", reject);
+  });
+}
+
+async function renameWithRetry(src, dst, { renameFn = rename, delaysMs = [80, 160, 300, 500, 800] } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
+    try {
+      await renameFn(src, dst);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableFsLockError(err) || attempt === delaysMs.length) {
+        throw err;
+      }
+      await sleepMs(delaysMs[attempt]);
+    }
+  }
+  throw lastErr;
+}
+
+async function filesHaveIdenticalBytes(fileA, fileB) {
+  try {
+    const [stA, stB] = await Promise.all([stat(fileA), stat(fileB)]);
+    if (!stA.isFile() || !stB.isFile() || stA.size !== stB.size) return false;
+    const [hashA, hashB] = await Promise.all([hashFileSha256(fileA), hashFileSha256(fileB)]);
+    return hashA === hashB;
+  } catch {
+    return false;
+  }
+}
+
+async function copyFileWithWindowsLockFallback(srcFile, dstFile) {
+  if (await filesHaveIdenticalBytes(srcFile, dstFile)) return;
+  const delays = [60, 150, 300, 500];
+  let lastErr = null;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      await copyFile(srcFile, dstFile);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableFsLockError(err)) throw err;
+      if (attempt < delays.length) {
+        await sleepMs(delays[attempt]);
+      }
+    }
+  }
+  // If overwriting in-place fails due to a read/mmap lock on dstFile, move only
+  // that single file aside inside the same directory (Windows often permits renaming
+  // a single file even when truncating it fails) and copy the fresh file in.
+  const stalePath = `${dstFile}.stale-${randomUUID().slice(0, 8)}`;
+  try {
+    await rename(dstFile, stalePath);
+    await copyFile(srcFile, dstFile);
+    await unlink(stalePath).catch(() => {});
+    return;
+  } catch {
+    await rename(stalePath, dstFile).catch(() => {});
+  }
+  throw lastErr;
+}
+
+async function syncDirectoryInPlace(srcDir, destDir) {
+  await mkdir(destDir, { recursive: true });
+  const expectedRelPaths = new Set();
+  const deferredMetaFiles = [];
+
+  async function copyTree(curSrc, curDst, relPrefix = "") {
+    const entries = await readdir(curSrc, { withFileTypes: true });
+    for (const entry of entries) {
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const srcPath = path.join(curSrc, entry.name);
+      const dstPath = path.join(curDst, entry.name);
+      expectedRelPaths.add(rel);
+      if (entry.isDirectory()) {
+        await mkdir(dstPath, { recursive: true });
+        await copyTree(srcPath, dstPath, rel);
+      } else if (entry.isFile()) {
+        if (!relPrefix && (entry.name === INSTALLED_COMMIT_FILE || entry.name === INSTALLED_VERSION_FILE || entry.name === BOARD_PACKAGE_STATE_FILE)) {
+          deferredMetaFiles.push({ srcPath, dstPath });
+        } else {
+          await copyFileWithWindowsLockFallback(srcPath, dstPath);
+        }
+      }
+    }
+  }
+
+  await copyTree(srcDir, destDir);
+
+  // Best-effort prune of obsolete files & directories no longer present in the updated add-on.
+  async function pruneTree(curDst, relPrefix = "") {
+    let entries;
+    try {
+      entries = await readdir(curDst, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const dstPath = path.join(curDst, entry.name);
+      if (!expectedRelPaths.has(rel)) {
+        await rm(dstPath, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }).catch(() => {});
+      } else if (entry.isDirectory()) {
+        await pruneTree(dstPath, rel);
+      }
+    }
+  }
+
+  await pruneTree(destDir);
+
+  // Commit metadata markers LAST so an interrupted update never appears up to date.
+  for (const { srcPath, dstPath } of deferredMetaFiles) {
+    await copyFileWithWindowsLockFallback(srcPath, dstPath);
+  }
+}
+
+export async function swapDirectorySafely(newDir, destDir, backupDir, { renameFn = rename, delaysMs = [80, 160, 300, 500, 800] } = {}) {
+  try {
+    await renameWithRetry(destDir, backupDir, { renameFn, delaysMs });
+  } catch (err) {
+    if (!isRetryableFsLockError(err)) throw err;
+    // Windows NTFS blocks renaming a directory when any child file handle is open
+    // (e.g. ONNX mmap, active media stream, AV scanner, or Explorer). Sync in-place
+    // instead: unchanged locked files are skipped safely and changed files are updated.
+    await syncDirectoryInPlace(newDir, destDir);
+    await rm(newDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }).catch(() => {});
+    return { mode: "in-place" };
+  }
+  try {
+    await renameWithRetry(newDir, destDir, { renameFn, delaysMs });
+  } catch (swapErr) {
+    await renameWithRetry(backupDir, destDir, { renameFn, delaysMs }).catch(() => {});
+    if (isRetryableFsLockError(swapErr)) {
+      await syncDirectoryInPlace(newDir, destDir);
+      await rm(newDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }).catch(() => {});
+      return { mode: "in-place" };
+    }
+    throw swapErr;
+  }
+  await rm(backupDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }).catch(() => {});
+  return { mode: "atomic-rename" };
+}
+
 const SEMVER_LIKE_RE = /^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i;
 
 /**
@@ -856,6 +1016,7 @@ export function createExtensionInstaller({
   extensionsDir = path.join(rootDir, "extensions"),
   extensionHost,
   boardPackageAdapter = null,
+  onBeforeUpdate = null,
   onBeforeUninstall = null,
   catalog = EXTENSION_CATALOG,
   localCatalogPath = path.join(rootDir, "config", "extensions.local.json"),
@@ -1678,17 +1839,10 @@ export function createExtensionInstaller({
         await writeFile(path.join(stateDir, BOARD_PACKAGE_STATE_FILE), `${JSON.stringify(pkgState, null, 2)}\n`, "utf8");
 
         if (!wasInstalled) {
-          await rename(stateDir, destDir);
+          await renameWithRetry(stateDir, destDir);
         } else {
           const backupDir = path.join(extensionsDir, `.backup-${entry.id}-${randomUUID().slice(0, 8)}`);
-          await rename(destDir, backupDir);
-          try {
-            await rename(stateDir, destDir);
-          } catch (swapErr) {
-            await rename(backupDir, destDir).catch(() => {});
-            throw swapErr;
-          }
-          await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+          await swapDirectorySafely(stateDir, destDir, backupDir);
         }
         if (entry.localOverride && pkgState.version && entry.version !== pkgState.version) {
           const localRows = readLocalCatalogEntries(localCatalogPath);
@@ -1807,16 +1961,21 @@ export function createExtensionInstaller({
         }
       }
 
-      // Managed SDK update: atomic swap preserving extensions/<id>-data/ beside it; user restarts to load updated ESM modules.
-      const backupDir = path.join(extensionsDir, `.backup-${entry.id}-${randomUUID().slice(0, 8)}`);
-      await rename(destDir, backupDir);
-      try {
-        await rename(extractDir, destDir);
-      } catch (swapErr) {
-        await rename(backupDir, destDir).catch(() => {});
-        throw swapErr;
+      // Managed SDK update: release active vision/model file handles first (critical on Windows NTFS),
+      // then atomically swap or fall back cleanly to an in-place sync preserving extensions/<id>-data/.
+      const liveExt = extensionHost?.list?.().find(ext => ext.id === entry.id) || null;
+      const diskCameraModels = await loadDeclaredCameraModelsFromDir(destDir);
+      const cameraModelIds = [...new Set([
+        ...(Array.isArray(liveExt?.cameraModels) ? liveExt.cameraModels.map(m => m?.id).filter(Boolean) : []),
+        ...diskCameraModels.map(m => m?.id).filter(Boolean),
+      ])];
+      if (typeof onBeforeUpdate === "function") {
+        try {
+          await onBeforeUpdate({ id: entry.id, cameraModelIds });
+        } catch { /* best-effort */ }
       }
-      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      const backupDir = path.join(extensionsDir, `.backup-${entry.id}-${randomUUID().slice(0, 8)}`);
+      await swapDirectorySafely(extractDir, destDir, backupDir);
       if (entry.localOverride && sdkVersion && entry.version !== sdkVersion) {
         const localRows = readLocalCatalogEntries(localCatalogPath);
         const idx = localRows.findIndex(r => r.id === entry.id);
@@ -2092,7 +2251,7 @@ export function createExtensionInstaller({
       }
       await extensionHost?.unregister?.(id, { uninstall: true });
       const weightCleanup = await removeAddonModelWeights(id, destDir, liveExt);
-      await rm(destDir, { recursive: true, force: true });
+      await rm(destDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
       restartNeeded.delete(id);
       return {
         id,
