@@ -18,7 +18,7 @@
 Project live animations, battlemaps, Fog of War, and effects onto your table
 with a ceiling projector — controlled from any phone, tablet, or laptop.
 
-[What is it?](#what-is-it) · [Tabletop RPGs &amp; Wargames](#tabletop-rpgs--wargames) · [Board Games](#board-games) · [Nemesis extras](#nemesis-extras-optional) · [Quick start](#quick-start) · [Training data](docs/BOARD-VISION.md)
+[What is it?](#what-is-it) · [Add-ons &amp; SDK](#add-ons--sdk) · [Tabletop RPGs &amp; Wargames](#tabletop-rpgs--wargames) · [Board Games](#board-games) · [Nemesis extras](#nemesis-extras-optional) · [Quick start](#quick-start) · [Training data](docs/BOARD-VISION.md)
 
 <br>
 
@@ -177,9 +177,39 @@ Click any preview to watch the full demo videos and write-ups on Reddit:
 
 ---
 
+## Add-ons &amp; SDK
+
+TableTop Beamer ships slim with no hardcoded boards or bundled game media.
+Install ready-to-use games and modes with one click from the built-in
+**Add-on Store** (**Settings → Add-ons**), filter or pin favorites, and receive
+automatic update notifications whenever an add-on bumps its version on `main`:
+
+| Official Add-on | Type | Highlights |
+|---|---|---|
+| [**Wargame / RPG**](https://github.com/McFredward/tt-beamer-addon-wargame) | SDK Add-on | Full-table calibration, Fog of War, WebGL2 FX brushes, rulers, terrain cutouts, Battlemap Library, optional local GPU AI |
+| [**Nemesis &amp; Nemesis Lockdown**](https://github.com/McFredward/tt-beamer-addon-nemesis) | SDK Add-on | All 4 boards (Nemesis A/B, Lockdown A/B), animations, ship ambience, local camera piece recognition (weights on add-on Releases), optional AI Intruder Player |
+| [**Frostpunk**](https://github.com/McFredward/tt-beamer-addon-frostpunk) | Board Package | Mapped hex zones, generator heat glow, snowstorm overlays, and sound effects (hot-installs with zero code) |
+
+### Building your own add-on
+
+You can also add any custom GitHub repository or local Git folder directly from
+the **Add Custom** tab in the Add-on Store. Two packaging formats are supported
+(see [**docs/addon-sdk.md**](docs/addon-sdk.md)):
+
+- **Board Package (zero code):** For standard board games with board artwork,
+  rooms, play areas, animations, and audio. Export your board via **Settings →
+  Board → Export Board (`.zip`)** and host the extracted files on GitHub.
+  Installs and updates live without restarting the server.
+- **Add-on SDK (`index.mjs`):** For games that need custom dashboard controls,
+  custom `/ssr` projector overlays, custom game engines, or local camera / AI
+  models (with weights hosted on your repository's GitHub Releases).
+
+---
+
 ## Tabletop RPGs &amp; Wargames
 
-Switch to the built-in **Wargame / RPG** board to project battlemaps under real
+Install the **Wargame / RPG** add-on from the Add-on Store (**Settings →
+Add-ons**) and select it under **Boards** to project battlemaps under real
 miniatures and 3D terrain:
 
 - **Fog of War &amp; FX Brush.** Classic or animated Arcane fog, plus live
@@ -193,8 +223,10 @@ miniatures and 3D terrain:
 - **Live camera backdrop (optional).** Show the overhead camera feed behind the
   dashboard so you see physical miniatures while placing fog and effects.
 - **Battlemap Library &amp; Discovery.** Static images, looping videos, map
-  versions, and built-in search for **Dyson Logos**, **Dice Grimorium**, and
-  **Reddit** (`r/battlemaps`, `r/dndmaps`, `r/FantasyMaps`, …).
+  versions, built-in search for **Dyson Logos**, **Dice Grimorium**, and
+  **Lemmy Battlemaps**, custom JSON / GitHub catalogs, plus direct browser
+  shortcuts for `r/battlemaps` and `r/animatedbattlemaps` (drag &amp; drop or
+  paste an image URL straight into the Library).
 - **Optional local GPU AI (`Settings → AI`).** Opt-in and runs locally on your
   PC: generate new battlemaps, paint inpainting edits as new versions
   (`FLUX.2 Klein`, `Qwen-Image-Edit`), or animate maps into loops (`Wan 2.2`,
@@ -203,9 +235,9 @@ miniatures and 3D terrain:
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="./readme-assets/rpg-library-discovery.gif" width="380" alt="Looping animated battlemap projected on the table, Battlemap Library grid with hover video previews, and built-in Reddit battlemap discovery" />
+      <img src="./readme-assets/rpg-library-discovery.gif" width="380" alt="Looping animated battlemap projected on the table, Battlemap Library grid with hover video previews, and online battlemap discovery" />
       <br />
-      <sub><strong>Battlemap Library &amp; Discovery</strong><br />Video maps, versions, and <code>r/battlemaps</code></sub>
+      <sub><strong>Battlemap Library &amp; Discovery</strong><br />Video maps, versions, and online catalogs</sub>
     </td>
     <td align="center" width="50%">
       <img src="./readme-assets/rpg-local-ai.gif" width="380" alt="Local GPU AI inpainting adding a graveyard to a forest battlemap with before/after switching, followed by generating a stone temple map and projecting it onto the table" />
@@ -219,13 +251,13 @@ miniatures and 3D terrain:
 
 ## Board Games
 
-Works with any physical board game you set up, plus ready-to-use boards shipped
-out of the box:
+Works with any physical board game you set up, plus ready-to-use game add-ons
+installable from the Add-on Store:
 
-- **Pre-shipped boards.** `Nemesis` (Boards A &amp; B), `Nemesis: Lockdown`
-  (Boards A &amp; B, with high-resolution board art and editable outside areas),
-  and `Frostpunk: The Board Game` are included with rooms and starter
-  animations.
+- **Installable board add-ons.** `Nemesis` (Boards A &amp; B), `Nemesis:
+  Lockdown` (Boards A &amp; B, with high-resolution board art and editable
+  outside areas), and `Frostpunk: The Board Game` can be installed with one
+  click via **Settings → Add-ons**, complete with rooms and starter animations.
   ([Lockdown A reference](https://awakenrealms.com/images/download/Nemesis_Lockdown/DE/DE_Nemesis_LD_Rulebook_280x280mm_bleed3mm-32-pages.pdf#page=4) ·
   [Lockdown B reference](https://www.nemesisgames.eu/documents/lockdown/Rulebook.pdf#page=31))
 - **Create any custom board.** Upload a photo or scan of any board game, draw
@@ -274,8 +306,10 @@ out of the box:
 
 ## Nemesis Extras (Optional)
 
-Everything in this section is optional and built specifically for **Nemesis**
-and **Nemesis: Lockdown** (Boards A &amp; B) using a USB camera above the board.
+Everything in this section is optional and included in the **Nemesis &amp;
+Nemesis Lockdown** add-on (installable from **Settings → Add-ons**) for
+**Nemesis** and **Nemesis: Lockdown** (Boards A &amp; B) using a USB camera
+above the board.
 
 ### Board camera &amp; Piece Recognition AI
 
@@ -414,6 +448,9 @@ to run both `/output/` and the board camera directly on the same Windows or Linu
 machine, pair a Raspberry Pi / Linux PC over SSH, or copy the **Manual setup
 command** for Linux or Windows (PowerShell).
 
+- **Install games &amp; modes:** Open **Settings → Add-ons** to install
+  **Wargame / RPG**, **Nemesis &amp; Nemesis Lockdown**, **Frostpunk**, or a
+  community add-on (or create your own board under **Settings → Board**).
 - **For Tabletop RPGs &amp; Wargames:** Select **Wargame / RPG**, run
   **Projection → Calibrate** with your table dimensions, and open the
   **Battlemap Library** to pick or discover a map.
@@ -431,6 +468,7 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 |---|---|
 | [**INSTALL.md**](docs/INSTALL.md) | One-click launcher, manual setup, troubleshooting |
 | [**USAGE.md**](docs/USAGE.md) | Projection alignment, dashboard &amp; settings, animation editor, camera triggers, AI Intruder Player, export/import |
+| [**addon-sdk.md**](docs/addon-sdk.md) | Building Board Package add-ons (zero code) and full SDK add-ons with custom controls, `/ssr` overlays, and GitHub Release ML models |
 | [**UTILITIES.md**](docs/UTILITIES.md) | Optional helper scripts (`loop_video.sh`, `projection_mapper.py`), manual Pi/camera setup, vision overrides, and diagnostic log bundles |
 | [**BOARD-VISION.md**](docs/BOARD-VISION.md) | Training the camera recognition model and submitting labeled photos |
 
@@ -477,7 +515,7 @@ Full setup guide and troubleshooting: [**docs/INSTALL.md**](docs/INSTALL.md).
 
 ## Roadmap
 
-- More pre-shipped boards (`Twilight Imperium IV`, `This War of Mine`, …)
+- More official &amp; community add-ons (`Twilight Imperium IV`, `This War of Mine`, …)
 - Live editing for clusters (long-press a cluster pad to open it)
 - Miniature detection &amp; auto-masking for Tabletop RPG / Wargame tables
 
@@ -497,8 +535,9 @@ The TableTop Beamer source code and original assets are licensed under the
 
 TableTop Beamer is an unofficial, non-commercial fan project meant to be used
 with physical copies of the respective board games, and is not affiliated with
-or endorsed by any publisher. All trademarks, board artwork, and card artwork
-remain the sole property of their respective rights holders, including
-**Awaken Realms** (*Nemesis*, *Nemesis: Lockdown*) and **Glass Cannon Unplugged
-/ 11 bit studios** (*Frostpunk: The Board Game*), and are explicitly excluded
-from the GPL v3.0 license.
+or endorsed by any publisher. Game-specific board and card artwork lives in the
+respective standalone add-on repositories. All trademarks, board artwork, and
+card artwork remain the sole property of their respective rights holders,
+including **Awaken Realms** (*Nemesis*, *Nemesis: Lockdown*) and **Glass Cannon
+Unplugged / 11 bit studios** (*Frostpunk: The Board Game*), and are explicitly
+excluded from the GPL v3.0 license.
