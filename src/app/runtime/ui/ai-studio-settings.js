@@ -191,7 +191,7 @@ function renderEmptyState({ boards, effectiveBoardId }) {
     if (titleEl) titleEl.textContent = "No boards installed";
     if (bodyEl) {
       bodyEl.textContent =
-        "Install boards with AI features (such as piece recognition, an AI opponent, or local map tools) from the Add-on Store to configure them here.";
+        "Install boards with AI features (such as piece recognition, an AI opponent, or local map tools) from the Add-on Library to configure them here.";
     }
   } else {
     const boardEntry = boards.find((b) => normalizeId(b.id) === normalizeId(effectiveBoardId));
@@ -200,8 +200,8 @@ function renderEmptyState({ boards, effectiveBoardId }) {
     if (titleEl) titleEl.textContent = `No AI features for ${boardLabel}`;
     if (bodyEl) {
       bodyEl.textContent = otherBoardsHaveAi
-        ? `${boardLabel} does not include AI features. Switch to another board using the dropdown above, or install more boards from the Add-on Store.`
-        : `${boardLabel} does not include AI features. Install a board with AI features from the Add-on Store to configure it here.`;
+        ? `${boardLabel} does not include AI features. Switch to another board using the dropdown above, or install more boards from the Add-on Library.`
+        : `${boardLabel} does not include AI features. Install a board with AI features from the Add-on Library to configure it here.`;
     }
   }
   emptyEl.hidden = false;

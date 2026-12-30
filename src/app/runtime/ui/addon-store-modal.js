@@ -778,7 +778,7 @@ export function createAddonStoreModal({
     backBtn.type = "button";
     backBtn.id = "as-detail-back-btn";
     backBtn.className = "rd-btn rd-btn-ghost";
-    backBtn.append(createSvgIcon(ICONS.arrowLeft, 15), document.createTextNode(activeTab === "installed" ? "Back to Installed" : "Back to Store"));
+    backBtn.append(createSvgIcon(ICONS.arrowLeft, 15), document.createTextNode(activeTab === "installed" ? "Back to Installed" : "Back to Library"));
     backBtn.addEventListener("click", () => closeDetail());
 
     const topRight = document.createElement("div");
@@ -1316,11 +1316,11 @@ export function createAddonStoreModal({
 
       if (activeTab === "installed" && !cards.some(c => c.installed)) {
         h.textContent = "No add-ons installed yet";
-        p.textContent = "Browse the Store tab to install boards and game modes with one click, or add your own GitHub repository.";
+        p.textContent = "Browse the Library tab to install boards and game modes with one click, or add your own GitHub repository.";
         const goStore = document.createElement("button");
         goStore.type = "button";
         goStore.className = "rd-btn rd-btn-primary";
-        goStore.textContent = "Browse Store";
+        goStore.textContent = "Browse Library";
         goStore.addEventListener("click", () => { activeTab = "store"; activeFilter = "all"; render(); });
         actions.append(goStore);
       } else if (activeFilter === "favorites") {
@@ -1400,7 +1400,7 @@ export function createAddonStoreModal({
     backdrop.className = "as-modal-backdrop";
     backdrop.setAttribute("role", "dialog");
     backdrop.setAttribute("aria-modal", "true");
-    backdrop.setAttribute("aria-label", "Add-on Store & Library");
+    backdrop.setAttribute("aria-label", "Add-on Library");
     backdrop.hidden = true;
     backdrop.addEventListener("click", (ev) => {
       if (ev.target === backdrop) close();
@@ -1426,7 +1426,7 @@ export function createAddonStoreModal({
     tabsWrap.setAttribute("role", "tablist");
 
     const tabSpecs = [
-      { id: "store", label: "Store", icon: ICONS.store },
+      { id: "store", label: "Library", icon: ICONS.store },
       { id: "installed", label: "Installed", icon: ICONS.installed },
       { id: "custom", label: "Add Custom", icon: ICONS.plus },
     ];
@@ -1464,7 +1464,7 @@ export function createAddonStoreModal({
     closeBtn.type = "button";
     closeBtn.className = "rd-btn rd-btn-ghost as-close-btn";
     closeBtn.id = "as-close-btn";
-    closeBtn.setAttribute("aria-label", "Close Add-ons Store");
+    closeBtn.setAttribute("aria-label", "Close Add-on Library");
     closeBtn.textContent = "×";
     closeBtn.addEventListener("click", () => close());
 
@@ -1802,7 +1802,7 @@ export function createAddonStoreModal({
       const lbl = btn.querySelector(".as-tab-label");
       if (lbl) {
         if (id === "installed") lbl.textContent = `Installed (${installedCount})`;
-        else if (id === "store") lbl.textContent = "Store";
+        else if (id === "store") lbl.textContent = "Library";
         else lbl.textContent = "Add Custom";
       }
     }

@@ -184,7 +184,7 @@ Browse, favorite, install, and update games directly inside the built-in
 **Add-on Library** (**Settings → Add-ons**):
 
 <div align="center">
-  <img src="readme-assets/addon-store.gif" width="760" alt="TableTop Beamer Add-on Library showing official add-on tiles, the Detail View with AI and board highlights, and the Add Custom GitHub or local Git folder tab" />
+  <img src="readme-assets/addon-library.gif" width="760" alt="TableTop Beamer Add-on Library showing official add-on tiles, the Detail View with AI and board highlights, and the Add Custom GitHub or local Git folder tab" />
   <br />
   <sub><em>Built-in Add-on Library: browse tiles, inspect details and AI requirements, or add custom GitHub / local Git repositories.</em></sub>
 </div>
